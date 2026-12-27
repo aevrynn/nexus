@@ -24,7 +24,7 @@ LIVE_TESTS = {
     "tests/reverse_dns_ruleset_cache_e2e.py", "tests/protocols_e2e.py", "tests/tcp_tls_ech_e2e.py",
     "tests/naive_h2_h3_connect_udp_e2e.py", "tests/log_ring_drain_tls_fragment_e2e.py",
     "scripts/install-interop-peers.sh", "tests/interop_singbox_xray.py", "tests/interop_xray.py",
-    "tests/interop_ss2022_udp.py", "tests/wireguard_multi_peer_e2e.py", "tests/bench_wireguard.py",
+    "tests/interop_ss2022_udp.py", "tests/mux_e2e.py", "tests/wireguard_multi_peer_e2e.py", "tests/bench_wireguard.py",
 }
 
 # These implementations are also exercised against an independent peer or

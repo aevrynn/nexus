@@ -167,9 +167,11 @@ namespace relay::mux_pool_detail {
             std::shared_ptr<CarrierT> best;
             std::size_t best_streams = std::numeric_limits<std::size_t>::max();
             for (auto const& c : carriers) {
-                if (!c || c->canceled) continue;
-                if (c->starting || c->running) ++active;
-                if (c.get() == exclude || c->starting || !c->running || !Traits::can_open_more(*c)) continue;
+                // Starting carriers hold starting_. A cold burst must wait for
+                // the handshake and recheck, even with max_connections == 1.
+                if (!c || c->canceled || !c->running) continue;
+                ++active;
+                if (c.get() == exclude || !Traits::can_open_more(*c)) continue;
                 auto n = c->proto.active_streams();
                 if (cfg.max_streams > 0 && n >= cfg.max_streams) continue;
                 if (n < best_streams) { best_streams = n; best = c; }
@@ -183,7 +185,6 @@ namespace relay::mux_pool_detail {
             -> capy::task<std::expected<std::shared_ptr<CarrierT>, TunnelConnectResult>> {
             if (was_reused) *was_reused = false;
             if (stopped || stop.stop_requested()) co_return std::unexpected(TunnelConnectResult::failed);
-            std::erase_if(carriers, [](auto const& c) { return !c || (!c->usable() && c->drained()); });
             auto [existing, full] = pick_existing(exclude);
             if (existing) { if (was_reused) *was_reused = true; co_return existing; }
             if (full) co_return std::unexpected(TunnelConnectResult::failed);
@@ -193,6 +194,8 @@ namespace relay::mux_pool_detail {
             std::tie(existing, full) = pick_existing(exclude);
             if (existing) { if (was_reused) *was_reused = true; co_return existing; }
             if (full) co_return std::unexpected(TunnelConnectResult::failed);
+            // Clean up only when growing the pool. Reuse needs a single scan.
+            std::erase_if(carriers, [](auto const& c) { return !c || (!c->usable() && c->drained()); });
             auto carrier = std::make_shared<CarrierT>(env, cfg, direct);
             carrier->starting = true;
             struct StartGuard { CarrierT& c; bool committed = false; ~StartGuard() noexcept { c.starting = false; if (!committed) c.cancel(); } } start_guard{*carrier};
@@ -250,8 +253,26 @@ namespace relay::mux_pool_detail {
         StreamT stream_;
         mutable pro::proxy<TunnelFacade> fallback_;
         bool ready_ = false, resp_checked_ = false;
-        std::vector<std::uint8_t> resp_accum_, early_rx_;
-        std::size_t early_pos_ = 0;
+
+        auto response_error(std::span<std::uint8_t const> first) -> capy::task<std::string> {
+            // Only errors carry a varint length and a message (up to 4096 bytes).
+            std::array<std::uint8_t, 1 + 5 + 4096> storage;
+            std::ranges::copy(first, storage.begin());
+            auto used = first.size();
+            for (;;) {
+                auto decoded = mux::sing::decode_stream_response(std::span(storage).first(used));
+                if (!decoded) co_return std::move(decoded.error());
+                if (*decoded) {
+                    auto& msg = (*decoded)->first.message;
+                    co_return msg.empty() ? std::format("remote {} error", Traits::label) : std::move(msg);
+                }
+                auto tail = std::span(storage).subspan(used);
+                if (tail.empty()) co_return std::format("oversized {} response", Traits::label);
+                auto n = co_await stream_.read(tail);
+                if (!n || !*n || *n > tail.size()) co_return std::format("{} response EOF", Traits::label);
+                used += *n;
+            }
+        }
 
         auto open_stream(bool udp, bool paddr, net::ProxyAddress dest, Clock::time_point deadline)
             -> capy::task<TunnelConnectResult> {
@@ -348,45 +369,27 @@ namespace relay::mux_pool_detail {
         auto read(std::span<std::uint8_t> bytes) -> capy::task<std::expected<std::size_t, std::string>> {
             if (fallback_) co_return co_await fallback_->read(bytes);
             if (!ready_ || stop_.stop_requested()) co_return std::unexpected(std::format("{} tunnel closed", Traits::label));
-            if (early_pos_ < early_rx_.size()) {
-                auto n = std::min(bytes.size(), early_rx_.size() - early_pos_);
-                std::copy_n(early_rx_.data() + early_pos_, n, bytes.begin());
-                early_pos_ += n;
-                if (early_pos_ == early_rx_.size()) { early_rx_.clear(); early_pos_ = 0; }
-                session_.touched = Clock::now();
-                co_return n;
-            }
-            while (!resp_checked_) {
-                std::array<std::uint8_t, 512> tmp{};
-                auto r = co_await stream_.read(tmp);
-                if (!r || *r == 0) { cancel(); co_return std::unexpected(std::format("{} response EOF", Traits::label)); }
-                resp_accum_.insert(resp_accum_.end(), tmp.begin(), tmp.begin() + *r);
-                auto decoded = mux::sing::decode_stream_response(resp_accum_);
-                if (!decoded) { cancel(); co_return std::unexpected(decoded.error()); }
-                if (!*decoded) {
-                    if (resp_accum_.size() > 4096) {
-                        cancel();
-                        co_return std::unexpected(std::format("oversized {} response", Traits::label));
-                    }
-                    continue;
-                }
-                if ((*decoded)->first.status != mux::sing::status_success) {
-                    auto msg = (*decoded)->first.message;
+            if (bytes.empty()) co_return 0;
+            if (!resp_checked_) {
+                // A successful response has a one-byte header. Bound the first
+                // read by the caller's space, leaving excess in the stream queue.
+                auto prefix = bytes.first(std::min<std::size_t>(512, bytes.size()));
+                auto n = co_await stream_.read(prefix);
+                if (!n || !*n || *n > prefix.size()) {
                     cancel();
-                    co_return std::unexpected(msg.empty() ? std::format("remote {} error", Traits::label) : std::move(msg));
+                    co_return std::unexpected(std::format("{} response EOF", Traits::label));
+                }
+                if (prefix[0] != mux::sing::status_success) {
+                    auto error = co_await response_error(prefix.first(*n));
+                    cancel();
+                    co_return std::unexpected(std::move(error));
                 }
                 resp_checked_ = true;
-                auto consumed = (*decoded)->second;
-                if (consumed < resp_accum_.size()) {
-                    auto avail = resp_accum_.size() - consumed;
-                    auto n = std::min(bytes.size(), avail);
-                    std::copy_n(resp_accum_.data() + consumed, n, bytes.begin());
-                    if (n < avail) early_rx_.assign(resp_accum_.begin() + consumed + n, resp_accum_.end());
-                    resp_accum_.clear();
+                if (*n > 1) {
+                    std::memmove(bytes.data(), bytes.data()+1, *n-1);
                     session_.touched = Clock::now();
-                    co_return n;
+                    co_return *n-1;
                 }
-                resp_accum_.clear();
             }
             auto r = co_await stream_.read(bytes);
             if (!r) { cancel(); co_return std::unexpected(r.error()); }

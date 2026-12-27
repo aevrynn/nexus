@@ -159,7 +159,8 @@ transport "websocket" {
 | `download-settings` | 仅出站 | 子块：必填 `server`；可选 `host`、`path`、`protocol`（`h1`\|`h2`\|`h3`, def `h2`）、`tls { server-name; ca-file; verify #true; }`（`h3` 必填 `tls`） | 未设置 | 上下行物理分离通道配置。 |
 
 ### 3.4 通用多路复用 `multiplex`
-仅支持 `smux`（别名 `smux-v2`）与 `h2mux`（`smux-v1` 已移除；**`anytls` 不支持 `multiplex`**）：
+Nexus 支持 `smux`（别名 `smux-v2`）与 `h2mux`。与 sing-box 1.14.11 互通时，请在出站选择 `h2mux`，并在对端入站启用多路复用。该版本的 sing-box 默认使用 SMUX v1 帧，Nexus 只接受 SMUX v2 帧。`anytls` 不支持额外的 `multiplex`。
+
 - **出站**（`vless` / `shadowsocks` / `trojan` / `snell`）：`enabled`（默认 `#true`）、`protocol`（`"smux"`\|`"smux-v2"`\|`"h2mux"`，默认 `"smux-v2"`）、`max-connections`（`1..u32_max`，默认 `4`）、`min-streams`（`1..u32_max`，默认 `4`）、`max-streams`（`0..u32_max`，默认 `0` = 不限，非零时须 `>= min-streams`）、`padding`（默认 `#false`）、`only-tcp`（默认 `#false`）。
 - **入站**（`vless` / `shadowsocks` / `trojan`）：`enabled`（默认 `#true`）、`padding`（默认 `#false`）、`max-streams`（`0..u32_max`，默认 `0` = 不限）。
 

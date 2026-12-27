@@ -117,7 +117,11 @@ TLS 服务端证书链验签路径（`src/net/tls/certificate_trust.cpp`）基�
 - **多节点配置与出站结构紧凑化**（`src/base/utility/utility.cppm`、`src/app/config/config.cppm`、`src/app/config/config.cpp`、`src/relay/tunnel_facade.cppm`、`src/app/config/reload.cpp`）：
   - 对 `VlessOutbound`、`PasswordTlsOutbound`、`vless::detail::ClientProfile` 与 `TunnelFactory` 中的低频可选字段使用 `utility::IndirectOptional` 与 `IndirectMoveOnlyFunction` 装箱，控制大规模节点订阅场景下的单节点常驻内存占用；
   - 通过 `utility::SharedString` 驻留重复的 `uuid_file` / `ca_file` 路径并在出站构建批次内复用文件读取；
-  - 校验与运行时映射全面收口至开放寻址 SIMD 容器：`config` 名称表迁移至 `containers::FlatStringMap`，gRPC、smux、AnyTLS 与 DoH H2 池的节点式整型映射迁移至 `containers::FlatHashMap`（消除每条流节点堆分配），MASQUE HTTP/3 采用零协程帧 `net::OperationToken`，并彻底移除废弃 `connect_tunnel_chain` / `TunnelLayerFactory` 与 `TunnelFacade` 7 项历史约定及 22 组死隧道存根方法；重载标识将大体积节点定义收敛为 BLAKE3 摘要并在启动装配完成后释放原始重载源文本。
+  - 配置名称表使用 `containers::FlatStringMap`。gRPC、AnyTLS 与 DoH H2 池使用 `containers::FlatHashMap` 索引流或连接。MASQUE HTTP/3 通过 `net::OperationToken` 传递取消信号。重载时比较 BLAKE3 摘要，启动装配完成后释放原始重载文本。
+- **多路复用与 UDP 回包的内存占用**
+  - SMUX 使用 `LruSlab` 分块保存流，表扩容时等待中的流地址保持稳定。只有显式释放才会移除流。SMUX 与 H2Mux 按流通知读写，环形队列排空就归还存储。每个工作线程共享一组空闲缓冲，64 B 到 32 KiB 的各个二次幂容量最多缓存一块，合计小于 64 KiB。更大的队列在排空时直接释放。
+  - H2Mux 的单个写协程借用 nghttp2 的序列化结果，底层写入完成后才能请求下一段输出。收到 `END_STREAM` 发送回调时只记录流 ID，实际写入完成才通知半关闭的调用方。
+  - 流式 UDP 直连回包在首次直连时启动。Linux 通过一个 epoll 描述符监听两个地址族，空闲等待期间归还 64 KiB 接收缓冲。XUDP 使用自己的读取器，只有普通分帧隧道需要额外的 16 KiB 读取缓冲。
 - **每线程空闲池回收与 `mimalloc` 页面归还**（`src/base/platform/socket_protect.cpp`、`src/relay/server_runtime.cpp`、`src/app/tools/proxy_run.cppm`）：
   - `platform::register_thread_reclaim_hook` 提供零堆分配的 `thread_local` 回收钩子注册表，涵盖流转发缓冲池（`src/net/socket/stream_relay.cppm`）、数据报收发 Slab（`src/net/socket/datagram_driver.cppm`）、TLS 应用 I/O 缓冲池（`src/net/tls/corosio_application_io.cppm`）、Shadowsocks 流缓冲池（`src/protocols/proxy/shadowsocks/corosio_client.cppm`）、SOCKS5 UDP 回复 scratch（`src/protocols/proxy/socks5/udp_alias_relay.cpp`）及回退 splice 管道池（`src/relay/session_splice_linux.cpp`）。
   - Worker 常规轮询按 `500 ms` TTL 清理 `DirectBufferPool` 与 `SplicePipePool`；当活跃会话清零且本地空闲池排空持续 `250 ms`（空闲稳态），或处于启动阶段切换、网络切换及内存压力回收（`apply_memory_reclaim`）时，调用 `platform::reclaim_allocator_memory(true)` 依次触发全部线程局部回收钩子，并经弱 ELF 符号 `nexus_mimalloc_collect` 执行 `mi_collect(true)` 将空闲堆页归还操作系统。

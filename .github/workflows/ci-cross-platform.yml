@@ -549,6 +549,7 @@ jobs:
           sing-box version
           xray version
           python3 tests/interop_singbox_xray.py
+          python3 tests/mux_e2e.py "$NEXUS_BIN" --interop
           python3 tests/interop_xray.py
           python3 tests/interop_ss2022_udp.py "$NEXUS_BIN"
       - name: Check workspace composition, recovery and DNS updates
