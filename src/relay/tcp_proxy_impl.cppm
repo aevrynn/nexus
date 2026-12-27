@@ -148,8 +148,6 @@ namespace relay::tcp_proxy_detail {
                             transport_->stream.reset();
                             transport_->socket.reset();
                             if constexpr (Carrier == UpstreamCarrier::detour) lower_.cancel();
-                            buffered_.clear();
-                            buffered_offset_ = 0;
                             continue;
                         }
                     }
@@ -198,6 +196,10 @@ namespace relay::tcp_proxy_detail {
                 auto count = std::min(bytes.size(), buffered_.size() - buffered_offset_);
                 std::copy_n(buffered_.data() + buffered_offset_, count, bytes.begin());
                 buffered_offset_ += count;
+                if (buffered_offset_ == buffered_.size()) {
+                    std::string{}.swap(buffered_);
+                    buffered_offset_ = 0;
+                }
                 if (count) session_.touched = Clock::now();
                 co_return count;
             }

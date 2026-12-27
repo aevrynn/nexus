@@ -139,18 +139,26 @@ namespace relay::tcp_proxy_detail {
     auto http_connect(Stream& stream, BasicTcpProxyProfile<TlsProfile> const& profile, corosio::endpoint target,
         std::string& buffered, Clock::time_point deadline, std::string_view domain = {}) -> capy::task<bool> {
         {
-            auto host = domain.empty() ? target.address().to_string() : std::string(domain);
-            auto authority = domain.empty() && target.is_v6() ? "[" + host + "]:" + std::to_string(target.port()) :
-                host + ":" + std::to_string(target.port());
+            auto authority = domain.empty() ? target.address().to_string() : std::string(domain);
+            if (domain.empty() && target.is_v6()) {
+                authority.insert(0, 1, '[');
+                authority.push_back(']');
+            }
+            authority.push_back(':');
+            authority += std::to_string(target.port());
+            constexpr std::string_view method = "CONNECT ", host = " HTTP/1.1\r\nHost: ";
+            constexpr std::string_view auth = "Proxy-Authorization: Basic ";
+            auto auth_size = profile.username.empty() ? 0 :
+                auth.size() + 4 * ((profile.username.size() + profile.password.size() + 3) / 3) + 2;
             std::string request;
-            request.reserve(1024);
+            request.reserve(method.size() + host.size() + 2 * authority.size() + auth_size + 4);
             struct Wipe {
                 std::string& bytes;
                 ~Wipe() { utility::secure_zero(bytes.data(), bytes.size()); }
             } wipe{request};
-            request = "CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority + "\r\n";
+            request.append(method).append(authority).append(host).append(authority).append("\r\n");
             if (!profile.username.empty()) {
-                request += "Proxy-Authorization: Basic ";
+                request += auth;
                 append_basic_auth(request, profile.username, profile.password);
                 request += "\r\n";
             }
@@ -162,22 +170,38 @@ namespace relay::tcp_proxy_detail {
         std::size_t informational = 0;
         http::HeaderBoundary boundary;
         std::array<std::uint8_t, 4096> input;
+        // Borrow a complete response directly from the read buffer. Only a
+        // fragmented header needs assembly, and only tunnel data escapes.
+        std::string partial;
+        std::string_view pending;
         for (;;) {
-            auto state = boundary.inspect(buffered);
+            auto state = boundary.inspect(pending);
             if (state == http::HeaderBoundaryStatus::too_large) co_return false;
             if (state == http::HeaderBoundaryStatus::incomplete) {
+                if (partial.empty() && !pending.empty()) partial.assign(pending);
                 auto size = co_await stream.read(input, deadline);
                 if (!size || !*size || *size > input.size()) co_return false;
-                buffered.append(reinterpret_cast<char const*>(input.data()), *size);
+                pending = {reinterpret_cast<char const*>(input.data()), *size};
+                if (!partial.empty()) {
+                    partial.append(pending);
+                    pending = partial;
+                }
                 continue;
             }
-            auto header = http::inspect_header(buffered);
+            auto header = http::inspect_header(pending);
             if (header.status != http::HeaderStatus::complete) co_return false;
             auto status = connect_response_status(header);
             if (!status || *status == 101 || *status >= 300) co_return false;
-            buffered.erase(0, header.consumed);
-            if (*status >= 200) co_return true;
+            pending.remove_prefix(header.consumed);
+            if (*status >= 200) {
+                if (!pending.empty()) buffered.assign(pending);
+                co_return true;
+            }
             if (++informational > 8) co_return false;
+            if (!partial.empty()) {
+                partial.erase(0, header.consumed);
+                pending = partial;
+            }
             boundary = {};
         }
     }

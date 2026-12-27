@@ -125,7 +125,15 @@ func handleConn(c net.Conn, cfg *tls.Config, mode, secret, innerSNI string) {
 			line, err := br.ReadString('\n'); if err != nil { return }
 			if line == "\r\n" { break }
 		}
-		if _, err := tc.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil { return }
+		reply := "HTTP/1.1 200 Connection Established\r\n\r\n"
+		if secret == "fragmented" {
+			// Force several reads, with the final header split across TLS writes.
+			hints := "HTTP/1.1 103 Early Hints\r\nX-Info: " + strings.Repeat("x", 6000) + "\r\n\r\nHTTP/1."
+			if _, err := tc.Write([]byte(hints)); err != nil { return }
+			reply = "1 200 Connection Established\r\n\r\n"
+		}
+		if secret != "" { reply += "first\x00packet" }
+		if _, err := tc.Write([]byte(reply)); err != nil { return }
 	default:
 		return
 	}
@@ -275,6 +283,18 @@ def run_suite(binary: Path) -> None:
                     if socks5_roundtrip(front, msg) != msg:
                         raise RuntimeError(f"{mode} static ECH echo mismatch")
         print("[PASS] Static ech-config-file across Trojan, VLESS, HTTP-CONNECT TLS", flush=True)
+
+        for shape in ("coalesced", "fragmented"):
+            with run_peer(peer_bin, root, "http-connect", shape) as port:
+                cfg, front = write_config(root, "http-connect", port, f'ech-config-file "{root / "ech.bin"}"')
+                with nexus_process(binary, cfg), socks5_connect(front, "127.0.0.1", 80) as conn:
+                    greeting = b"first\x00packet"
+                    if exact(conn, len(greeting)) != greeting:
+                        raise RuntimeError(f"{shape}: lost CONNECT read-ahead")
+                    conn.sendall(b"echo")
+                    if exact(conn, 4) != b"echo":
+                        raise RuntimeError(f"{shape}: CONNECT read-ahead replayed")
+        print("[PASS] HTTP-CONNECT TLS preserves server-first data exactly once", flush=True)
 
         # 2. RFC 9849 HelloRetryRequest + fingerprint "chrome" (server forces P-256 HRR).
         with run_peer(peer_bin, root, "trojan", TROJAN_PASS, hrr=True) as port:
