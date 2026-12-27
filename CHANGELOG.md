@@ -5,10 +5,16 @@ All notable changes to Nexus are documented in this file.
 ## [0.1.0] - Unreleased (Release Candidate)
 
 ### December 27 candidate update
+- Keep the QUIC hostname available to TUN routing after the handshake, including when one UDP socket contacts multiple destinations. Support the default VLESS XUDP transport for TUN and FakeIP traffic.
+- Share a proxy tunnel across concurrent UDP DNS queries. Retry truncated replies over TCP through the same outbound.
+- Keep successful DNS answers when the other address family has a temporary failure. Handle large replies and address lists within DNS wire limits.
+- Retry pending provider changes after a failed reload, even if the server returns HTTP 304. Revalidate unchanged remote rules without reading and hashing their bodies again.
+- Let active multiplexed streams finish when a peer sends GOAWAY. Release inactive UDP sessions and discard old network state on interface changes.
+- Preserve source-address predicates in nested mapped rules. Refresh Tailscale DNS settings without interrupting active connections.
 - Share TLS connection setup across transports and reuse the same multiplexing loops with and without padding. Release large stream buffers when traffic subsides.
 - Resume blocked UDP replies when the send slot becomes available. Reuse XUDP read and reply loops and keep reply authorization scoped to the active session.
 - Parse Tailscale control objects once, retaining duplicate and unknown field checks. Share DNS rule dependencies across views when checking for cycles.
-- Use one `-Oz` release profile. Train the core, compression libraries, liburing and mimalloc together. The PGO scripts select the training and release profiles automatically.
+- Use one `-Oz` release profile with full LTO. Train the core, compression libraries, liburing and mimalloc together. Use the upstream BLAKE3 SSE2 backend on x86-64 and NEON on ARM64.
 - Pin mcpp 2026.12.27.2 in CI.
 
 ### December 26 candidate update

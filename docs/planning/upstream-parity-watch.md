@@ -15,6 +15,14 @@
 
 ## 对 Nexus 的影响
 
+### 2026-12-27 传输与路由复核
+
+本次重新核对了 sing-box `testing`，分支仍指向 `744473e9`。
+
+- [UDP 连接路由](https://github.com/SagerNet/sing-box/blob/744473e946427f6558e5c8a8422d51bc171f06a8/route/route.go#L256)在建立连接时保存嗅探结果。Nexus 的 [TUN 转发](../../src/app/tools/tun_udp_quic.cppm)需要在同一套接字上分别处理不同目标，因此只复用同一条流已确认的 QUIC 元数据，保留对每个包的规则检查。
+- [VLESS 出站](https://github.com/SagerNet/sing-box/blob/744473e946427f6558e5c8a8422d51bc171f06a8/protocol/vless/outbound.go#L87)默认使用 XUDP。Nexus 的 TUN 和 FakeIP 现在共用 [XUDP 客户端](../../src/protocols/proxy/vless/xudp/client_io.cppm)。[隔离网络测试](../../tests/tun_udp_policy_support.py)覆盖经该路径建立 QUIC 连接和双向传输。
+- [双栈查询](https://github.com/SagerNet/sing-box/blob/744473e946427f6558e5c8a8422d51bc171f06a8/dns/client.go#L455)并发请求 A 和 AAAA。Nexus 的[地址合并](../../src/net/dns/address_sequence.cppm)保留单个地址族临时失败时另一族的有效结果。取消、策略拒绝和冲突的规范名称仍按错误处理。
+
 ### 本轮适配
 
 sing-box 的 `testing` 分支已改写历史。本轮按 `e4bce070` 和 `744473e9` 的源码树及 [go.mod](https://github.com/SagerNet/sing-box/blob/744473e946427f6558e5c8a8422d51bc171f06a8/go.mod) 比较，WireGuard 和 Tailscale 的变化来自依赖升级。
