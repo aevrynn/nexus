@@ -4,6 +4,7 @@ import containers.inplace_vector;
 import crypto;
 import glaze;
 import corosio;
+import tailscale.control_json;
 
 namespace tailscale::control_messages {
     namespace detail {
@@ -26,29 +27,11 @@ namespace tailscale::control_messages {
         using detail::RegisterJson;
         using detail::NodeJson;
         using detail::MapJson;
-        struct Options : glaze::opts {bool validate_trailing_whitespace=true,validate_skipped=true;};
-        inline constexpr auto options=[] {Options value;value.null_terminated=false;value.error_on_unknown_keys=true;return value;}();
+        using control_json::field;
+        using control_json::read;
+        using control_json::trim;
         auto failure(Error error,unsigned status=0) noexcept -> std::unexpected<Failure> {return std::unexpected(Failure{error,status});}
         auto bytes(std::span<std::uint8_t const> input) noexcept -> std::string_view {return {reinterpret_cast<char const*>(input.data()),input.size()};}
-        auto trim(std::string_view text) noexcept -> std::string_view {
-            auto space=[](char c) {return c==' ' || c=='\r' || c=='\n' || c=='\t';};
-            while (!text.empty() && space(text.front())) text.remove_prefix(1);while (!text.empty() && space(text.back())) text.remove_suffix(1);return text;
-        }
-        auto field(Raw const& raw) noexcept -> JsonField {
-            auto value=trim(raw.str);return {value.empty() ? Presence::missing : value=="null" ? Presence::null_value : Presence::value,value};
-        }
-        template<class T> auto read(T& value,std::string_view json) -> bool {return !glaze::read<options>(value,json);}
-        auto unique_object(std::string_view json) -> std::expected<void,Failure> {
-            // Go merges repeated map/object fields. Reject repeats rather
-            // than lose an earlier security capability in a last raw slice.
-            containers::inplace_vector<std::pair<std::string_view,Raw>,64> fields;
-            if (!read(fields,json)) return failure(Error::json);
-            for (std::size_t i=0;i<fields.size();++i) {
-                if (fields[i].first.contains('\\')) return failure(Error::schema);
-                for (std::size_t j=0;j<i;++j) if (fields[i].first==fields[j].first) return failure(Error::duplicate);
-            }
-            return {};
-        }
         auto boolean(Raw const& raw,bool& value) -> bool {auto f=field(raw);return f.presence!=Presence::value || read(value,f.json);}
         auto string(Raw const& raw,std::size_t bound,bool escapes=false) -> std::expected<std::string_view,Failure> {
             auto f=field(raw);if (f.presence!=Presence::value) return std::string_view{};
@@ -147,8 +130,9 @@ namespace tailscale::control_messages {
             return {};
         }
         auto node(Raw const& raw) -> std::expected<PeerCandidate,Failure> {
-            if (auto unique=unique_object(raw.str);!unique) return std::unexpected(unique.error());
-            NodeJson wire;if (!read(wire,raw.str)) return failure(Error::schema);PeerCandidate result;
+            NodeJson wire{};
+            if (auto parsed=control_json::read_object(wire,raw.str);!parsed) return std::unexpected(parsed.error());
+            PeerCandidate result;
             if (!read(result.id,wire.ID.str) || result.id<=0) return failure(Error::identity);
             auto key=public_key<control::NodePublic>(wire.Key,"nodekey:");if (!key) return std::unexpected(key.error());result.key=*key;
             if (active(wire.KeySignature,"\"\"") || active(wire.Capabilities,"[]") || active(wire.CapMap,"{}") ||
@@ -325,8 +309,8 @@ namespace tailscale::control_messages {
     auto parse_register(unsigned status,std::span<std::uint8_t const> input) noexcept -> std::expected<RegisterReply,Failure> {
         if (status!=200) return failure(Error::http_status,status);if (input.empty() || input.size()>max_json_bytes) return failure(Error::size);
         try {
-            if (auto unique=unique_object(bytes(input));!unique) return std::unexpected(unique.error());
-            RegisterJson wire;if (!trim(bytes(input)).starts_with('{') || !read(wire,bytes(input))) return failure(Error::json);
+            RegisterJson wire{};
+            if (auto parsed=control_json::read_object(wire,bytes(input),Error::json);!parsed) return std::unexpected(parsed.error());
             bool expired=false,authorized=false;
             if (!boolean(wire.NodeKeyExpired,expired) || !boolean(wire.MachineAuthorized,authorized)) return failure(Error::schema);
             auto error=string(wire.Error,4096,true),url=string(wire.AuthURL,8192,true),signature=string(wire.NodeKeySignature,8192,true);
@@ -357,8 +341,8 @@ namespace tailscale::control_messages {
         if (!origin.connection_generation || !origin.stream_generation || !nonzero(origin.local_node.view())) return failure(Error::state);
         if (input.empty() || input.size()>max_json_bytes) return failure(Error::size);
         try {
-            if (auto unique=unique_object(bytes(input));!unique) return std::unexpected(unique.error());
-            MapJson wire;if (!trim(bytes(input)).starts_with('{') || !read(wire,bytes(input))) return failure(Error::json);
+            MapJson wire{};
+            if (auto parsed=control_json::read_object(wire,bytes(input),Error::json);!parsed) return std::unexpected(parsed.error());
             if ((!filters && (active(wire.PacketFilter,"null") || active(wire.PacketFilters,"null"))) || active(wire.TKAInfo,"null") || active(wire.PeersChangedPatch,"[]") ||
                 active(wire.PeerSeenChange,"{}") || active(wire.OnlineChange,"{}")) return failure(Error::unsupported_security);
             if (!boolean(wire.KeepAlive,output.keep_alive_)) return failure(Error::schema);

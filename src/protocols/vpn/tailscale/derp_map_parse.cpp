@@ -5,6 +5,7 @@ import containers.inplace_vector;
 import glaze;
 import platform.ip_address;
 import tailscale.control_messages;
+import tailscale.control_json;
 
 namespace tailscale::derp_selector {
     auto valid_ip_literal(std::string_view text, std::uint8_t expected_size) noexcept -> bool {
@@ -50,49 +51,12 @@ namespace tailscale::derp_selector {
         namespace cm = control_messages;
         using detail::Raw;
 
-        struct GlazeOptions : glaze::opts {
-            bool validate_trailing_whitespace = true;
-            bool validate_skipped = true;
-        };
-
-        inline constexpr auto strict_opts = [] {
-            GlazeOptions o{};
-            o.null_terminated = false;
-            o.error_on_unknown_keys = true;
-            return o;
-        }();
+        using control_json::read;
+        using control_json::field;
+        static_assert(max_regions == control_json::Fields::capacity());
 
         auto fail(cm::Error e) noexcept -> std::unexpected<cm::Failure> {
             return std::unexpected(cm::Failure{e});
-        }
-
-        auto trim(std::string_view s) noexcept -> std::string_view {
-            auto ws = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
-            while (!s.empty() && ws(s.front())) s.remove_prefix(1);
-            while (!s.empty() && ws(s.back())) s.remove_suffix(1);
-            return s;
-        }
-
-        auto presence_of(Raw const& raw) noexcept -> cm::JsonField {
-            auto v = trim(raw.str);
-            return {v.empty() ? cm::Presence::missing : v == "null" ? cm::Presence::null_value : cm::Presence::value, v};
-        }
-
-        template<class T>
-        auto read_strict(T& value, std::string_view json) -> bool {
-            return !glaze::read<strict_opts>(value, json);
-        }
-
-        auto unique_object(std::string_view json) -> std::expected<void, cm::Failure> {
-            containers::inplace_vector<std::pair<std::string_view, Raw>, 64> fields;
-            if (!read_strict(fields, json)) return fail(cm::Error::json);
-            for (std::size_t i = 0; i < fields.size(); ++i) {
-                if (fields[i].first.contains('\\')) return fail(cm::Error::schema);
-                for (std::size_t j = 0; j < i; ++j) {
-                    if (fields[i].first == fields[j].first) return fail(cm::Error::duplicate);
-                }
-            }
-            return {};
         }
 
         auto parse_region_key(std::string_view key) noexcept -> std::optional<std::uint16_t> {
@@ -104,16 +68,16 @@ namespace tailscale::derp_selector {
         }
 
         auto read_bool_opt(Raw const& raw, bool& out) -> bool {
-            auto f = presence_of(raw);
-            return f.presence != cm::Presence::value || read_strict(out, f.json);
+            auto f = field(raw);
+            return f.presence != cm::Presence::value || read(out, f.json);
         }
 
         auto read_str_opt(Raw const& raw, std::size_t limit) -> std::expected<std::string_view, cm::Failure> {
-            auto f = presence_of(raw);
+            auto f = field(raw);
             if (f.presence != cm::Presence::value) return std::string_view{};
             if (f.json.size() > limit + 2) return fail(cm::Error::limit);
             std::string_view out;
-            if (!read_strict(out, f.json) || out.contains('\\')) return fail(cm::Error::schema);
+            if (!read(out, f.json) || out.contains('\\')) return fail(cm::Error::schema);
             return out;
         }
 
@@ -134,20 +98,19 @@ namespace tailscale::derp_selector {
         }
 
         auto parse_node(std::uint16_t region_id, Raw const& raw) -> std::expected<DerpNodeSpec, cm::Failure> {
-            auto node_f = presence_of(raw);
+            auto node_f = field(raw);
             if (node_f.presence != cm::Presence::value) return fail(cm::Error::schema);
-            if (auto u = unique_object(node_f.json); !u) return std::unexpected(u.error());
-            detail::DerpNodeJson nwire;
-            if (!read_strict(nwire, node_f.json)) return fail(cm::Error::schema);
+            detail::DerpNodeJson nwire{};
+            if (auto result = control_json::read_object(nwire, node_f.json); !result) return std::unexpected(result.error());
             std::uint16_t node_rid = 0;
-            if (!read_strict(node_rid, presence_of(nwire.RegionID).json) || node_rid != region_id)
+            if (!read(node_rid, field(nwire.RegionID).json) || node_rid != region_id)
                 return fail(cm::Error::schema);
             std::int32_t derp_port = 0, stun_port = 0;
-            if (presence_of(nwire.DERPPort).presence == cm::Presence::value &&
-                (!read_strict(derp_port, presence_of(nwire.DERPPort).json) || derp_port < 0 || derp_port > 65535))
+            if (field(nwire.DERPPort).presence == cm::Presence::value &&
+                (!read(derp_port, field(nwire.DERPPort).json) || derp_port < 0 || derp_port > 65535))
                 return fail(cm::Error::schema);
-            if (presence_of(nwire.STUNPort).presence == cm::Presence::value &&
-                (!read_strict(stun_port, presence_of(nwire.STUNPort).json) || stun_port < -1 || stun_port > 65535))
+            if (field(nwire.STUNPort).presence == cm::Presence::value &&
+                (!read(stun_port, field(nwire.STUNPort).json) || stun_port < -1 || stun_port > 65535))
                 return fail(cm::Error::schema);
             bool insecure = false, stun_only = false, can80 = false;
             if (!read_bool_opt(nwire.InsecureForTests, insecure) ||
@@ -223,28 +186,25 @@ namespace tailscale::derp_selector {
         -> std::expected<bool, cm::Failure> {
         if (input.presence != cm::Presence::value) return false;
         try {
-            if (auto u = unique_object(input.json); !u) return std::unexpected(u.error());
-            detail::DerpMapJson wire;
-            if (!read_strict(wire, input.json)) return fail(cm::Error::schema);
+            detail::DerpMapJson wire{};
+            if (auto result = control_json::read_object(wire, input.json); !result) return std::unexpected(result.error());
 
             // Stage only supplied fields. The live map stays intact until
             // validation of both scores and regions has succeeded.
             std::optional<decltype(target.region_scores)> scores;
             bool changed = false;
 
-            if (auto hf = presence_of(wire.HomeParams); hf.presence == cm::Presence::value) {
-                if (auto u = unique_object(hf.json); !u) return std::unexpected(u.error());
-                detail::HomeParamsJson hp;
-                if (!read_strict(hp, hf.json)) return fail(cm::Error::schema);
-                if (auto sf = presence_of(hp.RegionScore); sf.presence == cm::Presence::value) {
-                    if (auto u = unique_object(sf.json); !u) return std::unexpected(u.error());
-                    containers::inplace_vector<std::pair<std::string_view, Raw>, max_regions> raw_scores;
-                    if (!read_strict(raw_scores, sf.json)) return fail(cm::Error::schema);
+            if (auto hf = field(wire.HomeParams); hf.presence == cm::Presence::value) {
+                detail::HomeParamsJson hp{};
+                if (auto result = control_json::read_object(hp, hf.json); !result) return std::unexpected(result.error());
+                if (auto sf = field(hp.RegionScore); sf.presence == cm::Presence::value) {
+                    control_json::Fields raw_scores;
+                    if (auto result = control_json::read_unique(raw_scores, sf.json); !result) return std::unexpected(result.error());
                     containers::FlatHashMap<std::uint16_t, double> parsed_scores;
                     for (auto const& [k, v] : raw_scores) {
                         auto rid = parse_region_key(k);
                         double sc = 0.0;
-                        if (!rid || !read_strict(sc, presence_of(v).json)) return fail(cm::Error::schema);
+                        if (!rid || !read(sc, field(v).json)) return fail(cm::Error::schema);
                         if (sc > 0.0 && std::isfinite(sc)) parsed_scores[*rid] = sc;
                     }
                     if (target.region_scores != parsed_scores) {
@@ -257,24 +217,22 @@ namespace tailscale::derp_selector {
             bool omit_defaults = target.omit_default_regions;
             if (!read_bool_opt(wire.omitDefaultRegions, omit_defaults)) return fail(cm::Error::schema);
 
-            if (auto rf_all = presence_of(wire.Regions); rf_all.presence == cm::Presence::value) {
-                if (auto u = unique_object(rf_all.json); !u) return std::unexpected(u.error());
-                containers::inplace_vector<std::pair<std::string_view, Raw>, max_regions> raw_regions;
-                if (!read_strict(raw_regions, rf_all.json)) return fail(cm::Error::schema);
+            if (auto rf_all = field(wire.Regions); rf_all.presence == cm::Presence::value) {
+                control_json::Fields raw_regions;
+                if (auto result = control_json::read_unique(raw_regions, rf_all.json); !result) return std::unexpected(result.error());
                 std::map<std::uint16_t, DerpRegionSpec> parsed_regions;
                 std::size_t total_nodes = 0;
 
                 for (auto const& [key, val] : raw_regions) {
                     auto id = parse_region_key(key);
                     if (!id) return fail(cm::Error::schema);
-                    auto rf = presence_of(val);
+                    auto rf = field(val);
                     if (rf.presence == cm::Presence::null_value) continue;
                     if (rf.presence != cm::Presence::value) return fail(cm::Error::schema);
-                    if (auto u = unique_object(rf.json); !u) return std::unexpected(u.error());
-                    detail::DerpRegionJson rwire;
+                    detail::DerpRegionJson rwire{};
+                    if (auto result = control_json::read_object(rwire, rf.json); !result) return std::unexpected(result.error());
                     std::uint16_t region_id = 0;
-                    if (!read_strict(rwire, rf.json) ||
-                        !read_strict(region_id, presence_of(rwire.RegionID).json) || region_id != *id)
+                    if (!read(region_id, field(rwire.RegionID).json) || region_id != *id)
                         return fail(cm::Error::schema);
                     auto rcode = read_str_opt(rwire.RegionCode, 64);
                     auto rname = read_str_opt(rwire.RegionName, 128);
@@ -284,12 +242,12 @@ namespace tailscale::derp_selector {
                         return fail(cm::Error::schema);
 
                     DerpRegionSpec region{*id, std::string(*rcode), std::string(*rname), avoid, no_measure, {}};
-                    if (auto nf = presence_of(rwire.Nodes); nf.presence == cm::Presence::value) {
+                    if (auto nf = field(rwire.Nodes); nf.presence == cm::Presence::value) {
                         containers::inplace_vector<Raw, max_nodes_per_region> raw_nodes;
-                        if (!read_strict(raw_nodes, nf.json)) return fail(cm::Error::schema);
+                        if (!read(raw_nodes, nf.json)) return fail(cm::Error::schema);
                         region.nodes.reserve(raw_nodes.size());
                         for (auto const& rn : raw_nodes) {
-                            if (presence_of(rn).presence == cm::Presence::null_value) continue;
+                            if (field(rn).presence == cm::Presence::null_value) continue;
                             auto parsed = parse_node(*id, rn);
                             if (!parsed) return std::unexpected(parsed.error());
                             if (++total_nodes > max_total_nodes) return fail(cm::Error::limit);

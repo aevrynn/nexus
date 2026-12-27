@@ -3,6 +3,7 @@ import tailscale.control;
 import tailscale.control_messages;
 import tailscale.snapshot;
 import tailscale.map_session;
+import tailscale.derp_selector;
 namespace c=tailscale::control;namespace m=tailscale::control_messages;
 namespace s=tailscale::snapshot;namespace ms=tailscale::map_session;
 
@@ -15,6 +16,32 @@ auto main()->int {
     std::array<std::uint8_t,32> bytes{};bytes.fill(0x11);auto key=*c::NodePublic::from_bytes(bytes);
     auto state=std::make_unique<ms::State>();auto scratch=std::make_unique<s::Scratch>();
     auto candidate=std::make_unique<m::MapCandidate>();std::vector<std::uint8_t> buffer(m::max_json_bytes);
+    auto bytes_of=[](std::string_view text) {
+        return std::span(reinterpret_cast<std::uint8_t const*>(text.data()),text.size());
+    };
+    auto check_map=[&](std::string_view json,m::Error error) {
+        auto result=m::parse_map(bytes_of(json),{key,1,1},*candidate);
+        return !result && result.error().error==error && !candidate->view();
+    };
+    require(check_map(R"({"KeepAlive":true,"KeepAlive":false})",m::Error::duplicate),28);
+    require(check_map(R"({"Unknown":null})",m::Error::json),29);
+    require(check_map(R"({"Keep\u0041live":true})",m::Error::schema),30);
+    require(check_map(R"({"Node":{"ID":1,"Unknown":0}})",m::Error::schema),31);
+    require(check_map(R"({"Node":{"ID":1,"CapMap":{},"CapMap":null}})",m::Error::duplicate),32);
+    require(check_map(R"({"KeepAlive":true} [])",m::Error::json),33);
+    auto reg=m::parse_register(200,bytes_of(R"( { "AuthURL": null, "MachineAuthorized": true, "Login": { "ID":1 } } )"));
+    require(reg && reg->state==m::RegistrationState::authorized && reg->auth_url.presence==m::Presence::null_value &&
+            reg->user.presence==m::Presence::missing && reg->login.json==R"({ "ID":1 })",34);
+    reg=m::parse_register(200,bytes_of(R"({"Login":{"ID":}})"));
+    require(!reg && reg.error().error==m::Error::json,35);
+    namespace derp=tailscale::derp_selector;
+    derp::DerpMap map;
+    auto apply=[&](std::string_view input) { return derp::apply_derp_map_delta(map,{m::Presence::value,input}); };
+    require(apply(R"({"HomeParams":{"RegionScore":{"1":2.5}}})").has_value() && map.score_for(1)==2.5,36);
+    auto bad=apply(R"({"HomeParams":{"RegionScore":{"1":1,"1":2}}})");
+    require(!bad && bad.error().error==m::Error::duplicate && map.score_for(1)==2.5,37);
+    bad=apply(R"({"HomeParams":{"RegionScore":{"1":1}},"Regions":{"2":{"RegionID":2,"Nodes":[{"Extra":0}]}}})");
+    require(!bad && bad.error().error==m::Error::schema && map.regions.empty() && map.score_for(1)==2.5,38);
     auto node=std::format(R"({{"Node":{{"ID":1,"Key":"nodekey:{}"}},"Peers":[{{"ID":2,"Key":"nodekey:{}"}}]}})",std::string(64,'1'),std::string(64,'2'));
     auto node_filter=node.substr(0,node.size()-1)+R"(,"PacketFilter":[]})";
     auto node_bytes=std::span(reinterpret_cast<std::uint8_t const*>(node_filter.data()),node_filter.size());

@@ -7,6 +7,8 @@ module;
 export module glaze;
 
 export namespace glaze {
+    using ::glz::for_each_field;
+    using ::glz::reflect;
     using ::glz::raw_json_view;
     using ::glz::read;
     using ::glz::read_json;
