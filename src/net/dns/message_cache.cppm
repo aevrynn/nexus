@@ -113,7 +113,7 @@ export namespace dns {
         containers::IntrusiveLruTable<Entry> entries_;
         detail::PendingIndex<Pending> pending_;
         std::vector<std::weak_ptr<QueryFlight>> flights_;
-        std::size_t sweep_after_=0;
+        std::size_t sweep_after_=0, expiry_cursor_=0;
         std::uint64_t sequence_=0;
         std::size_t bytes_ = 0;
         std::size_t capacity_ = default_capacity;
@@ -256,7 +256,20 @@ export namespace dns {
         [[nodiscard]] auto max_pending() const noexcept -> std::size_t { return max_pending_; }
         auto optimistic() const noexcept -> bool {return stale_window_.count()>0 && !refresh_stop_.stop_requested();}
         [[nodiscard]] auto entry_count() const noexcept -> std::size_t { return entries_.size(); }
-        auto clear_entries() noexcept -> void { entries_.clear(); bytes_=0; }
+        auto clear_entries() noexcept -> void {
+            entries_={};
+            expiry_cursor_=bytes_=0;
+        }
+        auto prune(Clock::time_point now) noexcept -> void {
+            entries_.sweep(expiry_cursor_,256,[&](Entry const& entry) noexcept {
+                auto const& view=entry.key.view;
+                if ((!view.local || !view.snapshot.expired()) &&
+                    (now<entry.expires || (entry.response.stale_allowed && now<stale_until(entry)))) return false;
+                bytes_-=entry.cost;
+                return true;
+            });
+            if (entries_.empty() && expiry_cursor_) clear_entries();
+        }
         auto refresh_token() const noexcept -> std::stop_token {return refresh_stop_.get_token();}
         auto stop_refreshes() noexcept -> void {refresh_stop_.request_stop();}
         template<class Include,class Emit>
