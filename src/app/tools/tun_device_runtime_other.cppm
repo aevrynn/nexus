@@ -69,7 +69,7 @@ export namespace cli::tun_enabled {
             return {};
         }
 
-        [[nodiscard]] auto check_policy_health() -> bool { return true; }
+        [[nodiscard]] auto poll_policy() -> std::expected<bool, std::string_view> { return true; }
 
         auto release(std::string&, bool&) noexcept -> void {
             bridge_pump.reset(); bridge.reset();

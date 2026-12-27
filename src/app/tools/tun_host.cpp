@@ -289,19 +289,21 @@ namespace cli::tun_enabled {
         bool const poll_policy = check_policy && !events.has_policy_watch();
         try {
             while (!stop_flag.load(std::memory_order_acquire)) {
+                bool policy_pending = false;
                 if (check_policy && Clock::now() >= next_policy_check) {
-                    bool policy_ok = true;
+                    std::expected<bool, std::string_view> policy{true};
                     // A live route-set update can wait for netlink acknowledgements.
                     // Keep forwarding packets until its transaction finishes.
                     {
                         std::unique_lock lock(policy_mutex, std::try_to_lock);
-                        if (lock.owns_lock()) policy_ok = device.check_policy_health();
+                        if (lock.owns_lock()) policy = device.poll_policy();
                     }
-                    if (!policy_ok || (cfg.auto_redirect && !routing.healthy())) {
-                        record_failure("TUN strict-route policy changed");
+                    if (!policy || (cfg.auto_redirect && !routing.healthy())) {
+                        record_failure(policy ? "TUN auto-redirect failed" : std::string(policy.error()));
                         break;
                     }
-                    next_policy_check = Clock::now() + std::chrono::milliseconds(100);
+                    policy_pending = !*policy;
+                    next_policy_check = policy_pending ? Clock::time_point{} : Clock::now() + std::chrono::milliseconds(100);
                 }
                 tx_notify.store(false, std::memory_order_relaxed);
                 auto now = now_ms();
@@ -350,7 +352,7 @@ namespace cli::tun_enabled {
 #endif
                     , std::memory_order_release);
                 if (stop_flag.load(std::memory_order_acquire)) break;
-                if (active || tx_notify.exchange(false, std::memory_order_acq_rel)) {
+                if (active || policy_pending || tx_notify.exchange(false, std::memory_order_acq_rel)) {
                     routing.poll(std::chrono::milliseconds(0));
                 } else {
                     if (!device.has_uring_rx()) events.stop_uring();

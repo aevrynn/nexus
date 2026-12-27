@@ -40,7 +40,7 @@ export namespace cli::tun_enabled {
         auto update_routes(std::vector<packet::TunAddress> excludes,
             std::vector<packet::TunAddress> includes) -> std::expected<void, std::string>;
         [[nodiscard]] auto native_handle() const noexcept -> int { return policy_.native_handle(); }
-        [[nodiscard]] auto healthy() -> bool;
+        [[nodiscard]] auto poll(bool incremental = true) -> std::expected<bool, std::string_view>;
         auto stop() noexcept -> bool;
     };
 

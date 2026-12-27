@@ -563,12 +563,14 @@ jobs:
           python3 tests/tcp_tls_ech_e2e.py "$NEXUS_BIN"
           python3 tests/naive_h2_h3_connect_udp_e2e.py --nexus "$NEXUS_BIN"
           python3 tests/log_ring_drain_tls_fragment_e2e.py
+      - name: Install isolated TUN and WireGuard test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq dbus-daemon python3-gi gir1.2-glib-2.0 wireguard-tools
       - name: Check dual-stack TUN and strict routing in isolated namespaces
         run: sudo env NEXUS_IO_BACKEND=epoll PATH="$RUNNER_TEMP/peers:/usr/sbin:/usr/bin:/sbin:/bin" python3 tests/tun_inbound_e2e.py "$NEXUS_BIN"
       - name: Check multi-peer WireGuard with the Linux kernel
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq wireguard-tools
           sudo env NEXUS_IO_BACKEND=epoll python3 tests/wireguard_multi_peer_e2e.py "$NEXUS_BIN"
           sudo env NEXUS_IO_BACKEND=epoll python3 tests/bench_wireguard.py "$NEXUS_BIN" --scenario loopback --trials 1
       - name: Exercise concurrent traffic, reload and control streams

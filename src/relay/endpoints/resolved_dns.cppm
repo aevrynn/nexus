@@ -35,6 +35,8 @@ export namespace endpoint {
         packet::tun_network_detail::LinkRecord link_;
         Clock::time_point next_check_{};
         HostDnsCleanup cleanup_;
+        bool attached_ = false, previously_attached_ = false, retry_read_ = false;
+        std::chrono::milliseconds retry_link_{5};
         bool servers_attempted_=false,domains_attempted_=false,dot_attempted_=false,started_=false,stopped_=false;
         static auto failure(Error code,int native=0) noexcept -> std::unexpected<Failure> {return platform::resolved::fail(code,native);}
         auto issue(Failure problem,bool uncertain=true) noexcept -> void {if(!cleanup_.failure)cleanup_.failure=problem;cleanup_.uncertain|=uncertain;}
@@ -59,31 +61,101 @@ export namespace endpoint {
             bool domains=observed.domain_count==0 || (domains_attempted_ && observed.domain_count==desired_.domain_count && observed.domains==desired_.domains);
             return servers && domains;
         }
-      public:
-        static constexpr bool enabled=true;
-        [[nodiscard]] static auto is_timeout(Failure const& problem) noexcept -> bool {return problem.code==Error::timeout;}
-        [[nodiscard]] static auto describe(Failure const& problem,bool startup) noexcept -> std::string_view {
-            switch(problem.code) {
-                case Error::canceled:return startup ? "endpoint startup canceled" : "host DNS check canceled";
-                case Error::timeout:return startup ? "endpoint startup deadline expired" : "host DNS check deadline expired";
-                case Error::conflict:return "host DNS settings conflict with existing link settings, routing domains or TUN coverage";
-                case Error::ownership:return "host DNS settings or resolver service ownership changed";
-                case Error::capacity:return "host DNS resolver data exceeds its bounded capacity";
-                case Error::protocol:return "host DNS configuration or resolver reply is invalid";
-                case Error::state:return "host DNS owner is not in the required state";
-                default:return "host DNS resolver operation failed";
-            }
+        auto detach() noexcept -> void {
+            // A new daemon owns a new set of link properties. Never roll back
+            // a previous owner's writes against that new daemon.
+            servers_attempted_ = domains_attempted_ = dot_attempted_ = attached_ = retry_read_ = false;
+            cleanup_ = {};
+            retry_link_ = std::chrono::milliseconds(5);
         }
+        auto apply(Clock::time_point deadline) -> std::expected<void,Failure> {
+            auto owner = identity(deadline);
+            if (!owner) return owner;
+            auto dot = client_.set_dns_over_tls("no", deadline);
+            if (dot) dot_attempted_ = true;
+            else if (dot.error().code != Error::remote ||
+                     (dot.error().system != std::errc::function_not_supported &&
+                      dot.error().system != std::errc::operation_not_supported)) {
+                dot_attempted_ = dot.error().submitted;
+                cleanup_.uncertain |= dot.error().submitted;
+                return dot;
+            }
+            servers_attempted_ = true;
+            auto changed = client_.set_servers(desired_, deadline);
+            if (!changed) {
+                servers_attempted_ = changed.error().submitted;
+                cleanup_.uncertain |= changed.error().submitted;
+                return changed;
+            }
+            auto current = client_.snapshot(deadline);
+            if (!current) return std::unexpected(current.error());
+            if (*current != expected(false)) {
+                cleanup_.preserved = true;
+                return failure(Error::conflict);
+            }
+            owner = identity(deadline);
+            if (!owner) return owner;
+            domains_attempted_ = true;
+            changed = client_.set_domains(desired_, deadline);
+            if (!changed) {
+                domains_attempted_ = changed.error().submitted;
+                cleanup_.uncertain |= changed.error().submitted;
+                return changed;
+            }
+            current = client_.snapshot(deadline);
+            if (!current) return std::unexpected(current.error());
+            if (*current != desired_) {
+                cleanup_.preserved = true;
+                return failure(Error::conflict);
+            }
+            (void)client_.flush_caches(deadline);
+            return {};
+        }
+        auto check(Clock::time_point deadline) -> std::expected<bool,Failure> {
+            auto owner = identity(deadline);
+            if (!owner) return std::unexpected(owner.error());
+            if (!attached_) {
+                auto link = client_.find_link(deadline);
+                if (!link) return std::unexpected(link.error());
+                if (!*link) {
+                    next_check_ = Clock::now() + retry_link_;
+                    retry_link_ = std::min(2 * retry_link_, std::chrono::milliseconds(100));
+                    return false;
+                }
+            }
+            auto current = client_.snapshot(deadline);
+            if (!current) return std::unexpected(current.error());
+            bool const empty = !current->server_count && !current->domain_count;
+            // Only a confirmed owner transition authorizes reapplying a blank
+            // lease. A change by the same daemon is a real policy conflict.
+            if ((empty && attached_) || (!empty && (!previously_attached_ || *current != desired_))) {
+                cleanup_.preserved = true;
+                return failure(Error::conflict);
+            }
+            auto competing = client_.competing_domains(deadline);
+            if (!competing) return std::unexpected(competing.error());
+            if (*competing) return failure(Error::conflict);
+            if (empty) {
+                if (auto result = apply(deadline); !result) return std::unexpected(result.error());
+            }
+            owner = identity(deadline);
+            if (!owner) return std::unexpected(owner.error());
+            client_.mark_clean();
+            attached_ = previously_attached_ = true;
+            retry_read_ = false;
+            next_check_ = Clock::now() + std::chrono::milliseconds(250);
+            return true;
+        }
+      public:
         ResolvedHostDns()=default;
         ~ResolvedHostDns(){(void)stop(Clock::now()+std::chrono::seconds(2));}
         ResolvedHostDns(ResolvedHostDns const&)=delete;
         auto operator=(ResolvedHostDns const&) -> ResolvedHostDns& = delete;
         ResolvedHostDns(ResolvedHostDns&&)=delete;
         auto operator=(ResolvedHostDns&&) -> ResolvedHostDns& = delete;
-        [[nodiscard]] auto start(Lease& lease,HostDnsOptions const& options,bool default_route,Clock::time_point deadline,Clock::time_point rollback_deadline,bool local_stub=false) -> std::expected<void,Failure> {
+        [[nodiscard]] auto prepare(Lease& lease,HostDnsOptions const& options,bool default_route,Clock::time_point deadline,bool local_stub=false) -> std::expected<void,Failure> {
             if(started_ || stopped_)return failure(Error::state);
-            auto abort=[&](Failure problem)->std::expected<void,Failure>{(void)stop(rollback_deadline);return std::unexpected(problem);};
-            if(options.backend!=HostDnsBackend::resolved || !options.valid())return abort(Failure{Error::protocol});
+            if(options.backend!=HostDnsBackend::resolved || !options.valid())return failure(Error::protocol);
             auto const& network=lease.network_options();
             for(std::size_t i=0;i<options.server_count;++i) {
                 auto const& server=options.servers[i];auto family=server.ipv6 ? std::uint8_t{6} : std::uint8_t{4};
@@ -92,57 +164,53 @@ export namespace endpoint {
                 for(std::size_t j=0;j<network.address_count;++j){auto const& item=network.addresses[j];family_configured|=item.family==family;local|=item.family==family && item.bytes==server.address;}
                 for(std::size_t j=0;j<network.route_count;++j)covered|=packet::tun_network_detail::contains(network.routes[j],address);
                 if (!family_configured || (local_stub ? !local : local || !covered))
-                    return abort(Failure{Error::conflict});
+                    return failure(Error::conflict);
                 auto& desired=desired_.servers[i];desired.address=server.address;desired.family=family;desired.port=0;
             }
             desired_.server_count=options.server_count;desired_.domain_count=1;desired_.domains[0].name[0]='.';desired_.domains[0].route_only=true;
-            auto proof=lease.verified_device(deadline);if(!proof)return abort(kernel_failure(proof.error()));link_=*proof;lease_=&lease;
-            auto opened=client_.open(link_.index,deadline);if(!opened)return abort(opened.error());
-            auto baseline=client_.snapshot(deadline);if(!baseline)return abort(baseline.error());
-            if(baseline->server_count || baseline->domain_count)return abort(Failure{Error::conflict});
-            auto competing=client_.competing_domains(deadline);if(!competing)return abort(competing.error());if(*competing)return abort(Failure{Error::conflict});
-            auto owner=identity(deadline);if(!owner)return abort(owner.error());
-            auto dot=client_.set_dns_over_tls("no",deadline);
-            if(dot)dot_attempted_=true;
-            else if(dot.error().code!=Error::remote ||
-                    (dot.error().system!=std::errc::function_not_supported &&
-                     dot.error().system!=std::errc::operation_not_supported)) {
-                dot_attempted_=dot.error().submitted;
-                cleanup_.uncertain|=dot.error().submitted;
-                return abort(dot.error());
-            }
-            servers_attempted_=true;
-            auto changed=client_.set_servers(desired_,deadline);
-            if(!changed){servers_attempted_=changed.error().submitted;cleanup_.uncertain|=changed.error().submitted;return abort(changed.error());}
-            auto current=client_.snapshot(deadline);if(!current)return abort(current.error());
-            if(*current!=expected(false)){cleanup_.preserved=true;return abort(Failure{Error::ownership});}
-            owner=identity(deadline);if(!owner)return abort(owner.error());
-            domains_attempted_=true;changed=client_.set_domains(desired_,deadline);
-            if(!changed){domains_attempted_=changed.error().submitted;cleanup_.uncertain|=changed.error().submitted;return abort(changed.error());}
-            current=client_.snapshot(deadline);if(!current)return abort(current.error());
-            if(*current!=desired_){cleanup_.preserved=true;return abort(Failure{Error::ownership});}
-            owner=identity(deadline);if(!owner)return abort(owner.error());
-            (void)client_.flush_caches(deadline);
-            client_.mark_clean();next_check_=Clock::now()+std::chrono::milliseconds(250);started_=true;return {};
+            auto proof=lease.verified_device(deadline);if(!proof)return std::unexpected(kernel_failure(proof.error()));link_=*proof;lease_=&lease;
+            auto opened = client_.open(link_.index, deadline);
+            if (opened) started_ = true;
+            return opened;
         }
-        [[nodiscard]] auto poll_events(Clock::time_point deadline) -> std::expected<bool,Failure> {
-            if(!started_ || stopped_)return failure(Error::state);
-            for(unsigned batch=0;batch<8;++batch) {
-                auto events=client_.process(deadline);if(!events)return std::unexpected(events.error());
-                if(client_.revoked())return failure(Error::ownership);
-                if(!*events)break;
+        auto set_stop_token(std::stop_token stop) noexcept -> void { client_.set_stop_token(std::move(stop)); }
+        // false means the daemon or its link is still becoming available.
+        // The caller bounds the entire handoff, including repeated restarts.
+        [[nodiscard]] auto poll(Clock::time_point now, Clock::time_point deadline) -> std::expected<bool,Failure> {
+            if (!started_ || stopped_) return failure(Error::state);
+            for (;;) {
+                auto events = client_.process(deadline);
+                if (!events) return std::unexpected(events.error());
+                if (!*events) break;
             }
-            return client_.dirty();
-        }
-        [[nodiscard]] auto poll(Clock::time_point now,Clock::time_point deadline) -> std::expected<void,Failure> {
-            auto dirty=poll_events(deadline);if(!dirty)return std::unexpected(dirty.error());
-            if(!*dirty && now<next_check_)return {};
-            auto owner=identity(deadline);if(!owner)return owner;
-            auto current=client_.snapshot(deadline);if(!current)return std::unexpected(current.error());
-            if(*current!=desired_)return failure(Error::ownership);
-            auto competing=client_.competing_domains(deadline);if(!competing)return std::unexpected(competing.error());if(*competing)return failure(Error::conflict);
-            owner=identity(deadline);if(!owner)return owner;
-            client_.mark_clean();next_check_=Clock::now()+std::chrono::milliseconds(250);return {};
+            if (client_.owner_changed()) {
+                detach();
+                if (client_.missing()) {
+                    next_check_ = Clock::time_point::max();
+                    return false;
+                }
+            } else if (client_.revoked()) return failure(Error::ownership);
+            else if (!client_.dirty() && now < next_check_) return attached_ && !retry_read_;
+            auto result = check(attached_ ? std::min(deadline, now + std::chrono::milliseconds(200)) : deadline);
+            if (client_.owner_changed()) {
+                // A method call may itself have consumed NameOwnerChanged.
+                detach();
+                next_check_ = Clock::time_point{};
+                return false;
+            }
+            if (!result && attached_) {
+                // The old owner can stop answering just before the bus reports
+                // its departure. Retry reads only. Never infer a new owner here.
+                auto const& error = result.error();
+                if (error.code == Error::timeout || (error.code == Error::remote &&
+                    (error.system == std::errc::timed_out || error.system == std::errc::host_unreachable))) {
+                    retry_read_ = true;
+                    client_.mark_clean();
+                    next_check_ = Clock::now() + std::chrono::milliseconds(50);
+                    return false;
+                }
+            }
+            return result;
         }
         [[nodiscard]] auto next_poll() const noexcept -> Clock::time_point {return next_check_;}
         [[nodiscard]] auto native_handle() const noexcept -> int {return client_.native_handle();}
@@ -181,6 +249,10 @@ export namespace endpoint {
                     }
                 }
             } else cleanup_.restored=true;
+            if (client_.owner_changed()) {
+                detach();
+                cleanup_.preserved = true;
+            }
             client_.close();stopped_=true;cleanup_.descriptors_closed=client_.native_handle()<0;return cleanup_;
         }
         [[nodiscard]] auto cleanup() const noexcept -> HostDnsCleanup {return cleanup_;}

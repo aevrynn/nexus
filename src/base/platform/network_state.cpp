@@ -316,15 +316,18 @@ namespace platform::network {
             routes.push_back(route);
             return {};
         }
-        auto drain_watch(detail::MonitorBackend& backend, bool* saw_topology = nullptr)
+        auto drain_watch(detail::MonitorBackend& backend, Clock::time_point deadline, bool* saw_topology = nullptr)
             -> std::expected<std::size_t, nl::Failure> {
-            return backend.watch.drain(backend.query.receive_buffer(),
+            auto progress = backend.watch.poll(backend.query.receive_buffer(),
                 [saw_topology](nl::Message msg) -> std::expected<void, nl::Failure> {
                     if (saw_topology && msg.header.nlmsg_type != abi::RTM_NEWNEIGH &&
                         msg.header.nlmsg_type != abi::RTM_NEWNEIGH + 1)
                         *saw_topology = true;
                     return {};
-                });
+                }, deadline);
+            if (!progress) return std::unexpected(progress.error());
+            if (!progress->drained) return nl::fail(nl::Error::timeout);
+            return progress->count;
         }
     }
 
@@ -347,10 +350,10 @@ namespace platform::network {
     auto Monitor::poll(Clock::time_point deadline) -> std::expected<bool, MonitorFailure> {
         if (backend_.watch.native_handle() < 0) return fail_monitor(MonitorError::closed);
         bool saw_topology = false;
-        auto notices = drain_watch(backend_, &saw_topology);
+        auto notices = drain_watch(backend_, deadline, &saw_topology);
         if (!notices) { saw_topology = true; invalidate(); }
         else if (*notices && saw_topology) invalidate();
-        if (!notices && notices.error().code != nl::Error::uncertain && notices.error().code != nl::Error::limit)
+        if (!notices && notices.error().code != nl::Error::uncertain)
             return std::unexpected(to_monitor_failure(notices.error()));
         if (auto current = get()) {
             if (!*notices) return false;
@@ -378,9 +381,9 @@ namespace platform::network {
         invalidate();
         if (generation_ == std::numeric_limits<std::uint64_t>::max()) return fail_monitor(MonitorError::sequence_exhausted);
         while (Clock::now() < deadline) {
-            auto previous = drain_watch(backend_);
+            auto previous = drain_watch(backend_, deadline);
             if (!previous) {
-                if (previous.error().code == nl::Error::uncertain || previous.error().code == nl::Error::limit) continue;
+                if (previous.error().code == nl::Error::uncertain) continue;
                 return std::unexpected(to_monitor_failure(previous.error()));
             }
             auto candidate = std::make_shared<Snapshot>();
@@ -402,9 +405,9 @@ namespace platform::network {
                 if (!neighbors) return std::unexpected(to_monitor_failure(neighbors.error()));
                 finalize_neighbors_and_gateways(*candidate);
             }
-            auto changed = drain_watch(backend_);
+            auto changed = drain_watch(backend_, deadline);
             if (!changed) {
-                if (changed.error().code == nl::Error::uncertain || changed.error().code == nl::Error::limit) continue;
+                if (changed.error().code == nl::Error::uncertain) continue;
                 return std::unexpected(to_monitor_failure(changed.error()));
             }
             if (*changed) continue;

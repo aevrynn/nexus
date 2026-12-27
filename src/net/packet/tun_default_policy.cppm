@@ -20,11 +20,6 @@ export namespace packet {
     namespace tun_policy_detail {
         namespace a=platform::netlink_abi; namespace n=platform::netlink; namespace r=platform::routing; namespace t=tun_network_detail;
         using Clock=std::chrono::steady_clock; inline constexpr std::size_t kInlineRuleExcludeCap=64;
-        struct AddrHash { auto operator()(TunAddress const& v) const noexcept -> std::size_t { std::size_t h=(std::size_t(v.family)<<8)^v.prefix; for (auto b:v.bytes) h=(h^b)*1099511628211ull; return h; } };
-        struct RouteKey { TunAddress destination{}; std::uint32_t table=0,priority=0,index=0; auto operator==(RouteKey const&) const -> bool = default; };
-        struct RouteKeyHash { auto operator()(RouteKey const& k) const noexcept -> std::size_t { return AddrHash{}(k.destination)^(std::size_t(k.table)*2654435761ull)^(std::size_t(k.priority)<<16)^k.index; } };
-        inline auto route_key(t::GatewayRouteRecord const& v) noexcept -> RouteKey { return {v.destination,v.table,v.priority,v.index}; }
-        inline auto same_key(t::GatewayRouteRecord const& l,t::GatewayRouteRecord const& r) noexcept -> bool { return route_key(l)==route_key(r); }
         inline auto same_key(r::Rule const& l,r::Rule const& r) noexcept -> bool {return r::same_selector(l,r);}
         inline auto valid_ifname(std::array<char,16> const& name) noexcept -> bool { auto nul=std::ranges::find(name,'\0'); return name[0]!='\0' && nul!=name.end() && std::ranges::all_of(std::span(name).subspan(static_cast<std::size_t>(nul-name.begin())),[](char c){return c=='\0';}); }
         inline auto valid_policy_prefix(TunAddress const& p,bool allow_default) noexcept -> bool { return (allow_default && !p.prefix) ? ((p.family==4 || p.family==6) && std::ranges::all_of(p.bytes,[](auto b){return b==0;})) : (p.prefix && t::valid(p,true)); }
@@ -81,9 +76,9 @@ export namespace packet {
             entries.for_each([&](auto& entry){ if(d::same_key(entry.value,value)) handle(entry); });
         }
         auto owns_table(std::uint32_t tbl) const noexcept -> bool { return tbl==options_.capture_table || tbl==options_.bypass_table || (use_route_table_ && tbl==options_.route_table); }
-        auto observe() -> std::expected<void,TunPolicyFailure> {
+        auto observe(bool* drained=nullptr) -> std::expected<void,TunPolicyFailure> {
             namespace d=tun_policy_detail;
-            auto drained=watch_.drain(socket_.receive_buffer(),[&](d::n::Message message)->std::expected<void,d::n::Failure> {
+            auto visit=[&](d::n::Message message)->std::expected<void,d::n::Failure> {
                 auto copy=message;
                 if(message.header.nlmsg_type==d::a::RTM_NEWRULE || message.header.nlmsg_type==d::a::RTM_DELRULE) {
                     copy.header.nlmsg_type=d::a::RTM_NEWRULE;
@@ -96,11 +91,13 @@ export namespace packet {
                     auto parsed=d::t::parse_route<Route>(copy);if(!parsed)return std::unexpected(parsed.error());
                     event(message,*parsed,routes_);
                     if (parsed->table == d::a::RT_TABLE_MAIN) {
-                        auto& path = default_paths_[parsed->destination.family == 4 ? 0 : 1];
-                        if (!path.observe(*parsed, message.header.nlmsg_type == d::a::RTM_NEWROUTE)) drift_ = true;
+                        auto family=parsed->destination.family==4 ? 0 : 1;
+                        if (!d::observe_main(default_paths_[family],*parsed,message.header.nlmsg_type==d::a::RTM_NEWROUTE,
+                            started_ && blocked_[family],std::uint32_t(index_))) drift_=true;
                     }
                     if(watch_local_ && parsed->table==d::a::RT_TABLE_LOCAL && parsed->type==d::a::RTN_LOCAL &&
-                       (!fib_local_ || parsed->index==std::uint32_t(index_)))drift_=true;
+                       !d::observe_local(*parsed,message.header.nlmsg_type==d::a::RTM_NEWROUTE,std::uint32_t(index_),
+                        fib_local_,options_.bypass_table,routes_)) drift_=true;
                     if(message.header.nlmsg_pid!=socket_.port_id() && owns_table(parsed->table))drift_=true;
                 } else if(message.header.nlmsg_type==d::a::RTM_NEWNETCONF || message.header.nlmsg_type==d::a::RTM_DELNETCONF) {
                     auto observed=reverse_.observe(message);if(!observed)return observed;
@@ -112,8 +109,11 @@ export namespace packet {
                     reverse_.changed_link(parsed->index); drift_|=reverse_.drifted();
                 } else return d::n::fail(d::n::Error::protocol);
                 return {};
-            });
-            if(!drained){invalidate();return failure(drained.error());}
+            };
+            auto result=watch_.poll(socket_.receive_buffer(),visit,Clock::now()+(drained ? d::n::Watch::poll_slice : std::chrono::milliseconds(250)));
+            if(!result){invalidate();return failure(result.error());}
+            if(drained)*drained=result->drained;
+            else if(!result->drained){invalidate();return failure({d::n::Error::timeout,{}});}
             return {};
         }
         auto synchronize() -> std::expected<void,platform::netlink::Failure> { auto r=observe(); return !r ? std::unexpected(r.error().netlink.value_or(platform::netlink::Failure{platform::netlink::Error::uncertain,{}})) : std::expected<void,platform::netlink::Failure>{}; }
@@ -200,9 +200,6 @@ export namespace packet {
             namespace d=tun_policy_detail; Route r{}; r.destination=dest; r.destination.family=family; r.table=table; r.index=static_cast<std::uint32_t>(index_);
             r.priority=1024; r.protocol=d::a::RTPROT_STATIC; r.scope=family==4?d::a::RT_SCOPE_LINK:d::a::RT_SCOPE_UNIVERSE; r.type=d::a::RTN_UNICAST; r.source=tun_source_[family==4?0:1]; return r;
         }
-        auto make_throw_route(TunAddress const& dest) const noexcept -> Route {
-            namespace d=tun_policy_detail; Route r{}; r.destination=dest; r.table=options_.route_table; r.priority=1023; r.protocol=d::a::RTPROT_STATIC; r.scope=d::a::RT_SCOPE_UNIVERSE; r.type=d::a::RTN_THROW; return r;
-        }
         auto build_route_table_entries(std::span<TunAddress const> excludes,std::span<TunAddress const> includes,auto&& emit) const -> void {
             namespace d=tun_policy_detail; d::PrefixIndex const exc_index(excludes);
             containers::FlatHashSet<TunAddress,d::AddrHash> exc_seen, inc_seen; exc_seen.reserve(excludes.size()); inc_seen.reserve(includes.size());
@@ -210,7 +207,7 @@ export namespace packet {
                 bool has_fam=std::ranges::any_of(includes,[fam](auto const& p){return p.family==fam;});
                 if (!has_fam) emit(make_tun_route(fam,options_.route_table));
                 else for (auto const& inc : includes) if (inc.family==fam && !exc_index.covers(inc) && inc_seen.insert(inc).second) emit(make_tun_route(fam,options_.route_table,inc));
-                for (auto const& exc : excludes) if (exc.family==fam && exc_seen.insert(exc).second) emit(make_throw_route(exc));
+                for (auto const& exc : excludes) if (exc.family==fam && exc_seen.insert(exc).second) emit(d::make_throw_route(exc,options_.route_table));
             }
         }
         auto preflight(TunNetworkOptions const& network,Clock::time_point deadline,std::span<TunAddress const> excludes,std::array<char,16> const& device_name,TunRedirectOptions const& redirect,std::span<TunAddress const> includes={}) -> std::expected<void,TunPolicyFailure> {
@@ -458,7 +455,14 @@ export namespace packet {
             if (!sync_attempted()) { erase_unattempted(); try { rebuild_route_index(); } catch (...) {} return drift_ ? fail(TunPolicyError::drift) : res; }
             try { return rollback(prev_drift) ? res : fail(TunPolicyError::drift); } catch (...) { invalidate_route_table(); throw; }
         }
-        [[nodiscard]] auto check() -> std::expected<void,TunPolicyFailure> { if(!started_ || stopped_) return fail(TunPolicyError::state); auto o=observe(); return !o ? o : (drift_ || uncertain_) ? std::expected<void,TunPolicyFailure>(fail(TunPolicyError::drift)) : std::expected<void,TunPolicyFailure>{}; }
+        [[nodiscard]] auto poll(bool incremental=true) -> std::expected<bool,TunPolicyFailure> {
+            if(!started_ || stopped_)return fail(TunPolicyError::state);
+            bool drained=true;
+            if(auto r=observe(incremental ? &drained : nullptr);!r)return std::unexpected(r.error());
+            if(drift_ || uncertain_)return fail(TunPolicyError::drift);
+            return drained;
+        }
+        [[nodiscard]] auto check() -> std::expected<void,TunPolicyFailure> { return poll(false).transform([](bool){}); }
         [[nodiscard]] auto stop(Clock::time_point deadline) noexcept -> TunPolicyCleanup {
             if(stopped_)return cleanup_;started_=false;
             if constexpr(Socket::cancellable)socket_.disable_cancellation();

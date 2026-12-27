@@ -377,8 +377,9 @@ export namespace cli::tun_enabled {
             return {};
         }
 
-        [[nodiscard]] auto check_policy_health() -> bool {
-            return !strict || strict->healthy();
+        [[nodiscard]] auto poll_policy() -> std::expected<bool, std::string_view> {
+            if (strict) return strict->poll();
+            return true;
         }
 
         auto release(std::string& error_out, bool& had_error) noexcept -> void {

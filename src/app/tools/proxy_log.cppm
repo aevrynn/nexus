@@ -89,6 +89,7 @@ export namespace cli::run_detail {
 
     inline auto log_detail(logging::Runtime const& logs, std::string_view detail) noexcept -> std::string_view {
         constexpr auto public_diagnostics = std::to_array<std::string_view>({
+            "TUN host DNS conflict", "TUN host DNS ownership changed", "TUN host DNS unavailable", "TUN auto-redirect failed",
             "TUN strict-route policy changed", "TUN bridge closed", "TUN device error", "TUN device closed", "TUN device invalid",
             "DNS over TLS is unavailable in this build", "DNS over HTTPS is unavailable in this build",
             "DNS over HTTP/3 is unavailable in this build", "DNS over QUIC is unavailable in this build",

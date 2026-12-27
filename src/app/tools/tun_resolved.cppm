@@ -10,7 +10,7 @@ export namespace cli::tun_enabled {
         TunResolvedLease();
         ~TunResolvedLease();
         auto start(packet::TunNetworkLease<>& network, std::string_view address) -> bool;
-        [[nodiscard]] auto healthy() const noexcept -> bool;
+        [[nodiscard]] auto error() const noexcept -> std::string_view;
         auto stop() noexcept -> bool;
     };
 }

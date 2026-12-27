@@ -77,6 +77,7 @@ export namespace platform::resolved {
         };
 
         int fd_ = -1;
+        std::stop_token stop_;
         std::uint32_t next_serial_ = 1;
         std::array<std::uint8_t, dbus::kMaxRequestBytes> tx_{};
         std::size_t tx_head_ = 0, tx_tail_ = 0;
@@ -202,10 +203,12 @@ export namespace platform::resolved {
         Bus(Bus&&) = delete;
         auto operator=(Bus&&) -> Bus& = delete;
 
+        auto set_stop_token(std::stop_token stop) noexcept -> void { stop_ = std::move(stop); }
+
         template<bool ObserveCancellation = true>
-        static auto budget(Clock::time_point deadline) noexcept -> std::expected<void, Failure> {
+        auto budget(Clock::time_point deadline) const noexcept -> std::expected<void, Failure> {
             static_assert(noexcept(Hooks::canceled()));
-            if constexpr (ObserveCancellation) if (Hooks::canceled()) return fail(Error::canceled);
+            if constexpr (ObserveCancellation) if (stop_.stop_requested() || Hooks::canceled()) return fail(Error::canceled);
             if (Clock::now() >= deadline) return fail(Error::timeout);
             return {};
         }
@@ -285,26 +288,6 @@ export namespace platform::resolved {
             return req;
         }
 
-        template<bool ObserveCancellation = true, class Done>
-        [[nodiscard]] auto until(Done done, Clock::time_point deadline) -> std::expected<void, Failure> {
-            if (fd_ < 0) return fail(Error::state);
-            while (!done()) {
-                auto checked = budget<ObserveCancellation>(deadline);
-                if (!checked) return checked;
-                unsigned count = 0;
-                std::optional<Message> unused;
-                if (auto d = drain_frames(0, unused, 64, count); !d) return d;
-                if (done()) return {};
-                auto got = recv_available();
-                if (!got) return std::unexpected(got.error());
-                if (*got || count == 64) continue;
-                auto w = wait_io<ObserveCancellation>(true, false, deadline);
-                if (done()) return {};
-                if (!w) return std::unexpected(w.error());
-            }
-            return {};
-        }
-
         template<bool ObserveCancellation = true>
         [[nodiscard]] auto call(Request const& req, Clock::time_point deadline) -> std::expected<Message, Failure> {
             auto checked = budget<ObserveCancellation>(deadline);
@@ -333,7 +316,11 @@ export namespace platform::resolved {
                 if (matched) return *matched;
                 auto got = recv_available();
                 if (!got) return fail(got.error().code, got.error().system.value(), true);
-                if (*got || count == 64) continue;
+                if (*got || count == 64) {
+                    if (auto remaining = budget<ObserveCancellation>(deadline); !remaining)
+                        return fail(remaining.error().code, remaining.error().system.value(), true);
+                    continue;
+                }
                 if (auto w = wait_io<ObserveCancellation>(true, false, deadline); !w) {
                     return fail(w.error().code, w.error().system.value(), true);
                 }

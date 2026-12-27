@@ -2,6 +2,12 @@
 
 按当前跟踪分支的最新源码核对 Nexus。这里记录上游版本、适用范围和待验证事项。现有能力以[内核支持矩阵](proxy-kernel-support-matrix.md)为准，性能数据见[基准记录](../operations/benchmarks.md)。
 
+## 2026-12-27 Linux TUN 与系统 DNS
+
+[sing-box `744473e9`](https://github.com/SagerNet/sing-box/blob/744473e946427f6558e5c8a8422d51bc171f06a8/go.mod) 锁定的 [sing-tun `302c4921`](https://github.com/SagerNet/sing-tun/blob/302c4921e72c/tun_linux.go#L1538-L1576) 和 [开发分支 `d50bfc2e`](https://github.com/SagerNet/sing-tun/blob/d50bfc2ed814a05b46bc8ab1083a89e778cd7a97/tun_linux.go) 通过 `resolvectl` 异步配置系统 DNS，关闭接口时执行 `revert`。这条路径没有持续监听 resolved 的进程更换，也无法据此保证重启后会重新写入设置。
+
+Nexus 让 TUN 在 resolved 短暂重启时保持运行，使用 D-Bus 的 `NameOwnerChanged` 发现新进程并重新核对接口。仅在新进程上的配置为空且没有冲突时补写。隔离回归覆盖服务缺席、接口延迟出现、已有相同配置、其他程序改写和退出清理。详见 [Linux 服务运维](../operations/linux-service.md)。
+
 ## 2026-12-24 复核
 
 | 上游 | 分支 | 当前提交 | 对照重点 |

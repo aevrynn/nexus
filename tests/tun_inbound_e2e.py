@@ -14,6 +14,7 @@ from pathlib import Path
 from e2e_harness import (echo_pair, enter_test_network, free_port, ip, isolated_network,
                          line, nexus_process, peer_network, process)
 from tun_dns_support import check_crash_recovery, check_kernel_bypass, check_metric_replacement, check_strict_dns
+from tun_resolved_support import check_resolved_restart
 from tun_udp_policy_support import check_quic_xudp, check_udp_policy
 
 
@@ -460,3 +461,4 @@ if __name__ == "__main__":
         isolated_network(__file__, *sys.argv[1:], timeout=60)
         if not (options.ordered or options.native_ss or options.strict_inner):
             isolated_network(__file__, binary, "--strict-inner", timeout=45)
+            check_resolved_restart(binary)

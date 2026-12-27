@@ -4,6 +4,18 @@ import platform.netlink_abi;
 import platform.netlink_codec;
 
 namespace platform::netlink {
+    auto Watch::receive(std::span<std::uint8_t> input) -> std::expected<std::span<std::uint8_t const>,Failure> {
+        abi::sockaddr_nl source{};unsigned size=sizeof(source);
+        auto received=abi::recvfrom(fd_,input.data(),input.size(),abi::MSG_TRUNC,reinterpret_cast<abi::sockaddr*>(&source),&size);
+        if(received<0) {
+            auto code=error();
+            return fail(code==std::errc::no_buffer_space?Error::uncertain:Error::system,code);
+        }
+        if(!received || static_cast<std::size_t>(received)>input.size())return fail(Error::uncertain);
+        if(size!=sizeof(source)||source.nl_family!=abi::AF_NETLINK||source.nl_pid||!source.nl_groups||(source.nl_groups&~groups_))return fail(Error::protocol);
+        return input.first(static_cast<std::size_t>(received));
+    }
+
     auto Watch::open(std::span<int const> groups) noexcept -> std::expected<void,Failure> {
         if(fd_>=0 || groups.empty())return fail(Error::configuration);
         fd_=abi::socket(abi::AF_NETLINK,abi::SOCK_RAW|abi::SOCK_NONBLOCK|abi::SOCK_CLOEXEC,abi::NETLINK_ROUTE);

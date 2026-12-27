@@ -53,7 +53,6 @@ namespace {
         check(!nft::encode("inet_filter",nullptr,129),"foreign name rejected");
         redirect.port=0;
         check(!nft::encode(table,&redirect,129),"absent listener rejected");
-
         auto contains_seq=[](std::span<std::uint8_t const> hay, std::span<std::uint8_t const> needle) {
             return std::ranges::search(hay,needle).begin()!=hay.end();
         };
@@ -94,7 +93,6 @@ namespace {
             }
             check(guard_idx<fake_idx && fake_idx<local_idx && local_idx<dns_idx && dns_idx<excl_idx,
                 "prerouting rule order: port guard < fakeip < local_destinations < dns < excludes");
-
             // Self-port 53 skips intercept_dns rule to prevent redirect loop
             nft::Redirect p32123{.port=32123,.ipv4=!v6,.ipv6=v6,.intercept_dns=true,.socket_mark=42};
             nft::Redirect p53{.port=53,.ipv4=!v6,.ipv6=v6,.intercept_dns=true,.socket_mark=42};
@@ -102,7 +100,6 @@ namespace {
             check(e32123 && e53 &&
                 std::ranges::count(commands(*e53),0xa06)+2==std::ranges::count(commands(*e32123),0xa06),
                 "port 53 skips intercept_dns to avoid self-redirect loop");
-
             // Verify UDP tproxy_prerouting orders port guard < protected/FakeIP < local_destinations < intercept_udp_dns < excludes/includes
             nft::Redirect udp_ordered{.port=32123,.ipv4=!v6,.ipv6=v6,.intercept_dns=true,.intercept_udp_dns=true,
                 .socket_mark=42,.excludes=std::span(&excluded,1),.protected_destinations=std::span(&fake_ip,1),
@@ -134,7 +131,6 @@ namespace {
             check(e_udp53 && std::ranges::count(commands(*e_udp53),0xa06)+2==std::ranges::count(commands(*enc_udp),0xa06),
                 "tproxy_port 53 skips intercept_udp_dns to avoid self-redirect loop");
         }
-
         nft::Prefix fake_ip{4,29,{198,18,0,0}};
         // Verify UID range uses byteorder + big-endian bounds on little-endian hosts (1000..1100 = 0x03e8..0x044c).
         nft::UidRange uid_r{1000,1100};
@@ -145,7 +141,6 @@ namespace {
         check(contains_seq(enc_uid->bytes,be1000) && contains_seq(enc_uid->bytes,be1100),"uid range uses big-endian bounds");
         if constexpr (std::endian::native==std::endian::little)
             check(contains_str(enc_uid->bytes,std::string_view("byteorder\0",10)),"little-endian uid range emits byteorder expr");
-
         // Verify staged encoding splits large CIDR sets AND max-selector subchains into <=16 KiB datagrams + atomic commit.
         std::vector<nft::Prefix> many_locals, many_v6;
         for (std::uint8_t i=1; i<=96; ++i) many_locals.push_back({6,128,{0xfe,0x80,0,0,0,0,0,0,0,0,0,0,0,0,0,i}});
@@ -217,7 +212,6 @@ routing {{ final "direct"; }}
              "auto-route #true; auto-redirect #true; connect-ip-outbound \"peer\"",
              "auto-route #true; auto-redirect #true; auto-redirect #false","auto-redirect \"true\""})
             check(!parse(spec),spec);
-
         // Wave 30D + Wave 4B-1: auto-redirect combined with route-address-set, route-address, TPROXY mark, MAC filters, udp-mapping
         auto combined=config::parse_kdl(R"kdl(schema-version 1
 role "client"
@@ -256,7 +250,6 @@ routing {
         check(!parse("auto-route #true; auto-redirect #true; auto-redirect-tproxy-mark 0"),"zero tproxy-mark rejected");
         check(!parse("auto-route #true; auto-redirect-tproxy-port 15444"),"tproxy-port requires auto-redirect");
         check(!parse("auto-route #true; auto-redirect #true; auto-redirect-tproxy-port 0"),"zero tproxy-port rejected");
-
         // Wave 30D: include-package & mutual exclusion with exclude-package & >64 packages/CIDRs
         std::string pkgs;
         for (int i=0;i<80;++i) pkgs+=std::format("include-package \"com.example.app{}\"\n",i);
@@ -267,7 +260,6 @@ routing {
         check(!parse("gso #true"),"deleted gso rejected");
         check(!parse("vnet-hdr #true"),"deleted vnet-hdr rejected");
         check(!parse("endpoint-independent-nat #false"),"deleted endpoint-independent-nat rejected");
-
         // Wave 30D: >64 direct route-address and route-exclude CIDRs + duplicate CIDR deduplication
         std::string many_cidrs="auto-route #true; strict-route #true\n";
         for (int i=0;i<90;++i) {
@@ -278,7 +270,6 @@ routing {
         auto big_cfg=parse(many_cidrs);
         check(big_cfg && big_cfg->inbounds[0].tun->route_includes.size()==90 &&
             big_cfg->inbounds[0].tun->route_excludes.size()==90,">64 route-address/route-exclude parsed and deduplicated");
-
         // Wave 30D: nftables interval sets (>64 excludes + includes), UDP TPROXY lo-order, iiftype ether, atomic replace
         std::vector<nft::Prefix> big_exc, big_inc;
         for (int i=0;i<80;++i) {
@@ -336,7 +327,6 @@ routing {
         auto repl_cmds=commands(*enc_repl);
         check(repl_cmds.size()>3 && repl_cmds[1]==0xa02 && repl_cmds[2]==0xa00,
             "atomic replace emits DELTABLE then NEWTABLE in one batch");
-
         // Dual-stack route-address includes are family-scoped (IPv4-only includes must not bypass IPv6, and vice versa).
         auto count_output_rules=[&](nft::Transaction const& tx) {
             std::size_t n=0;
@@ -369,7 +359,6 @@ routing {
             count_output_rules(*e_v6)==base_out+1,"IPv6-only includes add only incl_v6 rule without bypassing IPv4");
         check(has_bytes(e_both->bytes,"incl_v4") && has_bytes(e_both->bytes,"incl_v6") &&
             count_output_rules(*e_both)==base_out+2,"dual-family includes add both incl_v4 and incl_v6 rules");
-
         // FakeIP IPv4 CIDR validation rejects /31 and /32 while accepting /30
         auto parse_fakeip=[](std::string_view cidr) {
             return config::parse_kdl(std::format(R"kdl(schema-version 1
@@ -389,7 +378,6 @@ routing {{ final "direct"; }}
         check(parse_fakeip("198.18.0.0/30").has_value(),"fake-ip /30 accepted");
         check(!parse_fakeip("198.18.0.0/31").has_value(),"fake-ip /31 rejected");
         check(!parse_fakeip("198.18.0.0/32").has_value(),"fake-ip /32 rejected");
-
         // OpenConnect strict DTLS (dtls #true, dtls-fallback #false) allowed with detour "direct", rejected with proxy detour
         auto parse_oc_detour=[](std::string_view target) {
             std::string extra_hop = target == "hop" ? "    outbound \"hop\" type=\"socks5\" { server host=\"127.0.0.1\" port=1081; }\n" : "";
@@ -415,7 +403,6 @@ routing {{ final "oc"; }}
         auto oc_direct=parse_oc_detour("direct");
         check(oc_direct.has_value(),oc_direct ? "ok" : "OpenConnect strict DTLS allowed over direct detour: "+oc_direct.error());
         check(!parse_oc_detour("hop").has_value(),"OpenConnect strict DTLS rejected over proxy detour");
-
         // TUN KDL route-address accepts /0 (IPv4 & IPv6), while route-exclude and interface addresses still reject /0.
         auto parse_tun_field=[](std::string_view field,std::string_view cidr) {
             return config::parse_kdl(std::format(R"kdl(schema-version 1
@@ -444,13 +431,10 @@ outbounds { outbound "direct" type="direct"; }
 routing { final "direct"; }
 )kdl").has_value(),"KDL TUN inet4-address /0 rejected");
 #if defined(__linux__)
-        // SmallList inline compaction & tail reallocation stability + PrefixIndex O(log N) coverage.
         namespace pd = packet::tun_policy_detail;
         packet::tun_network_detail::GatewayRouteRecord original{};
-        original.destination.family = 4;
-        original.index = 7;
-        auto replacement = original;
-        replacement.priority = 20300;
+        original.destination.family = 4; original.index = 7;
+        auto replacement = original; replacement.priority = 20300;
         pd::DefaultRoutePath path;
         check(!path.observe(original, true), "new default is drift");
         path.remember(original);
@@ -461,7 +445,23 @@ routing { final "direct"; }
         auto changed = replacement;
         changed.gateway.emplace()[0] = 192;
         check(!path.observe(changed, true) && !path.observe(original, false), "gateway or route loss is drift");
-        path.remember(changed);
+        changed = replacement;
+        changed.source.emplace()[0] = 192;
+        check(!path.observe(changed,true), "metric cannot hide a preferred source change");
+        pd::DefaultRoutePath inactive;
+        check(pd::observe_main(inactive,original,true,true,8) && pd::observe_main(inactive,original,false,true,8),
+            "blocked family main table is not copied");
+        check(!pd::observe_main(inactive,original,true,false,8) && !pd::observe_main(inactive,original,false,true,7),
+            "missing family guard or changed TUN interface still fails");
+        pd::SmallList<pd::Entry<decltype(original)>,1> mirrored;
+        changed.table = 60001;
+        mirrored.push_back({changed});
+        auto local = original;
+        local.destination = {4,*changed.source,32};
+        check(!pd::observe_local(local,false,8,true,60001,mirrored), "FIB cannot protect a removed preferred source");
+        local.destination.bytes[3]++;
+        check(pd::observe_local(local,false,8,true,60001,mirrored), "unrelated local address follows FIB");
+        path.remember(replacement);
         check(!path.observe(replacement, true), "metric can affect competing defaults");
         pd::SmallList<int, 4> sl;
         for (int i = 0; i < 4; ++i) sl.push_back(i);
@@ -478,7 +478,6 @@ routing { final "direct"; }
         int const tail0 = sl[1];
         sl.push_back(99);
         check(sl.size() == pre_append + 1 && sl[1] == tail0 && sl[pre_append] == 99, "SmallList append after compaction preserves tail indices");
-
         std::vector<packet::TunAddress> excs;
         excs.push_back({4, {10, 0, 0, 0}, 8});
         excs.push_back({4, {10, 1, 0, 0}, 16}); // redundant child pruned by PrefixIndex

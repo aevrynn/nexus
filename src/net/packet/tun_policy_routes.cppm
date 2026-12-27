@@ -1,5 +1,6 @@
 export module packet.tun_policy_routes;
 import std;
+import platform.netlink_abi;
 import containers.inplace_vector;
 import packet.tun_network_types;
 import packet.tun_network_records;
@@ -10,7 +11,9 @@ export namespace packet::tun_policy_detail {
         containers::inplace_vector<T,InlineN> head_; std::vector<T> tail_;
     public:
         [[nodiscard]] auto size() const noexcept -> std::size_t { return head_.size()+tail_.size(); }
-        auto operator[](std::size_t i) noexcept -> T& { return i<head_.size() ? head_[i] : tail_[i-head_.size()]; }
+        auto operator[](this auto& self,std::size_t i) noexcept -> decltype(auto) {
+            return i<self.head_.size() ? self.head_[i] : self.tail_[i-self.head_.size()];
+        }
         auto push_back(T value) -> void { if (tail_.empty() && head_.size()<InlineN) head_.push_back(std::move(value)); else tail_.push_back(std::move(value)); }
         auto reserve_extra(std::size_t n) -> void { tail_.reserve(tail_.size() + n); }
         auto sort_head(auto&& cmp) -> void { if (tail_.empty()) std::ranges::sort(head_,cmp); }
@@ -23,6 +26,12 @@ export namespace packet::tun_policy_detail {
             while (head_.size()>w) head_.pop_back(); std::erase_if(tail_,pred);
         }
     };
+
+    struct AddrHash { auto operator()(TunAddress const& v) const noexcept -> std::size_t { std::size_t h=(std::size_t(v.family)<<8)^v.prefix; for (auto b:v.bytes) h=(h^b)*1099511628211ull; return h; } };
+    struct RouteKey { TunAddress destination{}; std::uint32_t table=0,priority=0,index=0; auto operator==(RouteKey const&) const -> bool = default; };
+    struct RouteKeyHash { auto operator()(RouteKey const& k) const noexcept -> std::size_t { return AddrHash{}(k.destination)^(std::size_t(k.table)*2654435761ull)^(std::size_t(k.priority)<<16)^k.index; } };
+    inline auto route_key(tun_network_detail::GatewayRouteRecord const& v) noexcept -> RouteKey { return {v.destination,v.table,v.priority,v.index}; }
+    inline auto same_key(tun_network_detail::GatewayRouteRecord const& l,tun_network_detail::GatewayRouteRecord const& r) noexcept -> bool { return route_key(l)==route_key(r); }
 
     // A metric change cannot change the winning route when this is the only
     // default in its family. Keep both metrics across separate netlink drains
@@ -56,6 +65,41 @@ export namespace packet::tun_policy_detail {
             return true;
         }
     };
+
+    // Only active families copy main routes into the bypass table. A family
+    // protected by an installed unreachable rule does not depend on its MAIN.
+    // Device notifications, rule ownership and private tables are checked by
+    // the caller independently of this decision.
+    inline auto observe_main(DefaultRoutePath& path,tun_network_detail::GatewayRouteRecord const& route,
+        bool added,bool blocked,std::uint32_t tun_index) noexcept -> bool {
+        if (blocked) return route.index!=tun_index;
+        return path.observe(route,added);
+    }
+
+    // FIB follows local address changes, but a mirrored route's preferred
+    // source is still tied to the address present when it was installed.
+    inline auto observe_local(tun_network_detail::GatewayRouteRecord const& route,bool added,
+        std::uint32_t tun_index,bool fib_local,std::uint32_t bypass_table,auto const& routes) noexcept -> bool {
+        if (route.index==tun_index || !fib_local) return false;
+        auto const& removed=route.destination;
+        if (added || removed.prefix!=(removed.family==4 ? 32 : 128)) return true;
+        // Preflight places the mirrored routes first. Avoid walking the entire
+        // dynamic include/exclude table on an unrelated local address change.
+        for (std::size_t i=0;i<routes.size();++i) {
+            auto const& value=routes[i].value;
+            if (value.table!=bypass_table) break;
+            if (value.destination.family==removed.family && value.source && *value.source==removed.bytes) return false;
+        }
+        return true;
+    }
+
+    inline auto make_throw_route(TunAddress const& dest,std::uint32_t table) noexcept -> tun_network_detail::GatewayRouteRecord {
+        namespace a=platform::netlink_abi;
+        tun_network_detail::GatewayRouteRecord r{};
+        r.destination=dest; r.table=table; r.priority=1023; r.protocol=a::RTPROT_STATIC;
+        r.scope=a::RT_SCOPE_UNIVERSE; r.type=a::RTN_THROW;
+        return r;
+    }
 
     inline auto cidr_covers(TunAddress const& o,TunAddress const& i) noexcept -> bool {
         if (o.family!=i.family || o.prefix>i.prefix) return false;

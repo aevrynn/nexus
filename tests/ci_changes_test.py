@@ -69,7 +69,7 @@ class JobSelection(unittest.TestCase):
         # The short soak already runs on ordinary Linux changes.
         inputs.remove("tests/soak_handover_stability_e2e.py")
         inputs.update({"tests/e2e_harness.py", "tests/quic_loopback.py", "tests/dns_detour_support.py",
-                       "tests/tun_dns_support.py", "tests/tun_udp_policy_support.py"})
+                       "tests/tun_dns_support.py", "tests/tun_resolved_support.py", "tests/tun_udp_policy_support.py"})
         self.assertEqual(LIVE_TESTS, inputs)
         for path in sorted(inputs):
             self.assertTrue((root / path).is_file(), path)
@@ -82,6 +82,10 @@ class JobSelection(unittest.TestCase):
         for path in ("src/protocols/vpn/wireguard/peer.cppm", "src/relay/endpoints/wireguard_detour.cppm",
                      "src/protocols/proxy/shadowsocks/chunk.cpp", "src/relay/shadowsocks_native.cppm",
                      "src/app/config/tun.cpp", "src/app/tools/tun_udp.cppm", "src/net/packet/memory.cpp",
+                     "src/app/tools/tun_resolved.cpp", "src/relay/endpoints/resolved_dns.cppm",
+                     "src/base/platform/resolved_bus.cpp", "src/base/platform/resolved_client.cppm",
+                     "src/base/platform/resolved_codec.cppm", "src/base/platform/dbus_wire.cppm",
+                     "src/base/platform/netlink_watch.cpp", "src/base/platform/netlink_watch.cppm",
                      "src/net/udp/bridge.cpp", "src/net/udp-runtime/resolve.cppm",
                      "src/relay/l3_mux.cppm", "src/relay/l3_mux.cpp", "src/relay/l3_tunnel.cppm",
                      "src/net/tcp/receive.cpp"):

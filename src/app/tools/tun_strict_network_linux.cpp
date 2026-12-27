@@ -93,7 +93,7 @@ namespace cli::tun_enabled {
 
     auto StrictTunNetwork::update_routes(std::vector<packet::TunAddress> excludes,
         std::vector<packet::TunAddress> includes) -> std::expected<void, std::string> {
-        if (!healthy()) return std::unexpected("TUN strict-route policy changed");
+        if (auto ready = poll(false); !ready) return std::unexpected(std::string(ready.error()));
         std::optional<NftStorage> nft;
         if (redirect_) nft.emplace(build_nft_redirect(*redirect_, excludes, includes, policy_.local_destinations()));
         auto apply = [&](auto const& next_excludes, auto const& next_includes) -> std::expected<void, std::string> {
@@ -123,11 +123,14 @@ namespace cli::tun_enabled {
         return {};
     }
 
-    auto StrictTunNetwork::healthy() -> bool {
+    auto StrictTunNetwork::poll(bool incremental) -> std::expected<bool, std::string_view> {
 #ifdef NEXUS_TUN_HOST_DNS
-        if (!resolver_.healthy()) return false;
+        if (auto error = resolver_.error(); !error.empty()) return std::unexpected(error);
 #endif
-        return !failed_ && !stopped_ && policy_.check().has_value();
+        if (!failed_ && !stopped_) {
+            if (auto result = policy_.poll(incremental)) return *result;
+        }
+        return std::unexpected("TUN strict-route policy changed");
     }
 
     auto StrictTunNetwork::stop() noexcept -> bool {

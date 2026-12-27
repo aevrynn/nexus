@@ -55,9 +55,11 @@ run0 install -d -o nexus -g nexus -m 0700 /etc/nexus/secrets
 
 - 当 `dns.listen` 绑定本机 TUN 的 IPv4 或 IPv6 地址时，Nexus 会等接口完成地址配置再启动 DNS 监听。此顺序也适用于自行管理系统 DNS 的部署。
 - 开启 `host-dns "resolved"` 前确认 `systemd-resolved` 正在运行，并将 `dns.listen` 绑定到本机 TUN 地址的 53 端口。分别检查 UDP/53 和 TCP/53。若需劫持转发中的 TCP DNS 请求，还要设置 `dns-hijack-tcp #true`。
+- 使用 `host-dns "resolved"` 时，`systemd-resolved` 短暂重启不必重建 TUN。Nexus 监听系统总线上的服务归属变化，最多给新进程 3 秒接管。确认仍是同一块 TUN 且没有冲突的路由域后，已有的相同设置会保留，空的服务器和域列表会重新配置。同一进程中手动清空设置会触发冲突保护。
+- 遇到 `TUN host DNS conflict` 时检查 `resolvectl status` 的接口 DNS 和 `~.` 路由域，Nexus 保留外部修改。遇到 `TUN host DNS unavailable` 时检查 `journalctl -b -u systemd-resolved -u nexus` 中的服务状态和 D-Bus 错误。`TUN host DNS ownership changed` 表示设备或服务归属无法核实。
 - 保留上游服务器所在的物理出口和 TUN 排除路由，避免把出站连接再次送回 TUN。域名分流同时核对嗅探结果和 DNS 反向映射。
 - Linux 严格路由由主进程直接维护。正常停机请使用 `systemctl stop`。随包提供的服务单元在私有 `RuntimeDirectory` 中为每个 `INVOCATION_ID` 保留恢复记录，退出时运行 `ExecStopPost=/usr/bin/nexus --cleanup-tun`。正常回收后记录已删除，退出钩子直接返回。异常退出后只撤销仍匹配的策略规则、路由和接口 `rp_filter` 变更。手写服务单元需同时配置权限为 `0700` 的 `RuntimeDirectory` 和该退出钩子。直接运行 CLI 时，`SIGKILL` 会跳过用户态清理，可能残留策略规则、旁路路由和 `rp_filter` 设置。
-- NetworkManager 为某个地址族的唯一默认路由先增后删地替换 metric 时，只要出口、网关和其他路由属性不变，现有连接会继续使用原路径。默认路由丢失、网关变化或多个默认路由之间的优先级变化仍会触发 `TUN strict-route policy changed`。排查时对照 `ip -ts monitor route` 和服务日志。
+- NetworkManager 为某个地址族的唯一默认路由先增后删地替换 metric 时，只要出口、网关和其他路由属性不变，现有连接会继续使用原路径。已用不可达规则隔离的地址族不依赖主表中的外部默认路由。正在使用的默认路由丢失、网关变化或多个默认路由之间的优先级变化仍会触发 `TUN strict-route policy changed`。排查时对照 `ip -ts monitor route` 和服务日志。
 - 通过 `http-clients` 指定规则下载使用的解析器和出站。若仅下载使用 IPv4，可单独设置 [`domain-strategy "ipv4_only"`](../configuration/services.md)，同时保留全局 `prefer_ipv6`。
 - `check` 可离线检查配置。首次下载、证书验证和实际规则内容要在运行时验证。可先用临时配置在回环地址上测试 SOCKS 和 DNS，使用独立端口、控制套接字和状态目录，退出后再切换 TUN。
 
@@ -93,6 +95,8 @@ run0 journalctl -u nexus.service -b -n 40 --no-pager
 ```
 
 核对本地直连、代理链、拒绝规则和双栈解析，确认没有重启循环。原服务手动启动时，保持新服务手动启动即可。若原服务开机启动，验证通过后再执行 `run0 systemctl disable sing-box.service` 和 `run0 systemctl enable nexus.service`。二进制升级后执行 `run0 systemctl restart nexus.service`。仅变更可热更新的配置时使用 `run0 systemctl reload nexus.service`。
+
+检查升级是否成功时，先核对 `systemctl show nexus -p MainPID -p ActiveState -p NRestarts`。对 `Type=simple` 的单元，看到新 PID 后还要确认 `/proc/<PID>/exe` 指向预期版本、控制套接字可响应，并逐一核对配置中的入站监听。单独运行 `ss -Hlntp` 时，本地地址是第 4 列，第 5 列为对端地址。只检查明确配置的 UDP 监听，出站临时端口会随连接变化。超时记录最后失败的检查项，回退后再次执行同样的核验。
 
 ### 恢复原服务
 

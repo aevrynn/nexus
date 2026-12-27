@@ -5,6 +5,11 @@
 
 import std;
 import platform.linux_random;
+#if defined(__linux__)
+import platform.netlink_abi;
+import platform.netlink_codec;
+import platform.netlink_watch;
+#endif
 import platform.stream_peer;
 import platform.network_state;
 import platform.network_selection;
@@ -162,6 +167,37 @@ namespace {
         if (srv >= 0) ::close(srv);
     }
 
+#if defined(__linux__)
+    auto test_netlink_watch() -> void {
+        namespace nl = platform::netlink;
+        namespace abi = platform::netlink_abi;
+        using Header = abi::nlmsghdr;
+        using Bytes = std::span<std::uint8_t const>;
+        // The scheduling boundary falls inside a multi-message datagram.
+        std::array<Header, 65> batch{};
+        for (auto& h : batch) h = {.nlmsg_len=sizeof(Header), .nlmsg_type=abi::RTM_NEWROUTE};
+        unsigned calls = 0, seen = 0;
+        auto receive = [&]() -> std::expected<Bytes,nl::Failure> {
+            if (calls++ == 0) return nl::fail(nl::Error::system, std::make_error_code(std::errc::interrupted));
+            if (calls <= 66) return Bytes(reinterpret_cast<std::uint8_t const*>(batch.data()), sizeof(batch));
+            return nl::fail(nl::Error::system, std::make_error_code(std::errc::resource_unavailable_try_again));
+        };
+        auto visit = [&](nl::Message) -> std::expected<void,nl::Failure> { ++seen; return {}; };
+        auto pass = nl::watch_detail::consume(receive, visit, [&]{ return seen >= 64; });
+        expect(pass && !pass->drained && pass->count == 65 && seen == 65, "netlink yields only after a whole datagram");
+        auto rest = nl::watch_detail::consume(receive, visit, []{ return false; });
+        expect(rest && rest->drained && rest->count == 64 * 65 && seen == 65 * 65, "resume through EAGAIN without a message ceiling");
+        calls = 1;
+        batch.back().nlmsg_type = abi::NLMSG_OVERRUN;
+        auto lost = nl::watch_detail::consume(receive, visit, []{ return true; });
+        expect(!lost && lost.error().code == nl::Error::uncertain, "overrun at the end of a batch still fails");
+        auto overflow = nl::watch_detail::consume([]() -> std::expected<Bytes,nl::Failure> {
+            return nl::fail(nl::Error::uncertain, std::make_error_code(std::errc::no_buffer_space));
+        }, visit, []{ return true; });
+        expect(!overflow && overflow.error().code == nl::Error::uncertain, "ENOBUFS cannot be reported as a yield");
+    }
+#endif
+
     auto test_tun_pump() -> void {
         using Pump = packet::TunDevicePump<MockTun>;
         MockTun tun{};
@@ -242,6 +278,9 @@ auto main() -> int {
     test_finalize_neighbors_and_gateways();
     test_process_owner_helpers();
     test_tun_pump();
+#if defined(__linux__)
+    test_netlink_watch();
+#endif
     if (failures) {
         std::cerr << "platform-entropy-tun-pump-unit failed (" << failures << " checks)\n";
         return 1;

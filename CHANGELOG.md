@@ -5,6 +5,8 @@ All notable changes to Nexus are documented in this file.
 ## [0.1.0] - Unreleased (Release Candidate)
 
 ### December 27 candidate update
+- Keep the Linux TUN running across brief systemd-resolved restarts. Recheck the interface before restoring missing DNS settings, preserve external edits and report DNS failures separately from strict routing changes.
+- Process bursts of route notifications between packet batches. Ignore unrelated routes in a blocked address family while checking for loss of a mirrored route's preferred source.
 - Keep the QUIC hostname available to TUN routing after the handshake, including when one UDP socket contacts multiple destinations. Support the default VLESS XUDP transport for TUN and FakeIP traffic.
 - Share a proxy tunnel across concurrent UDP DNS queries. Retry truncated replies over TCP through the same outbound.
 - Keep successful DNS answers when the other address family has a temporary failure. Handle large replies and address lists within DNS wire limits.
