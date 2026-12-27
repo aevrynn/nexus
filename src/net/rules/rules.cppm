@@ -79,11 +79,15 @@ export namespace rules {
         using IpIndex = std::vector<IpGroup>;
         struct Ipv4Interval { std::uint32_t first, last; };
         struct Ipv6Interval { std::array<std::uint8_t, 16> first, last; };
-        struct AnyIndex {
+        struct IpIntervals {
             std::vector<Ipv4Interval> ipv4;
             std::vector<Ipv6Interval> ipv6;
+            [[nodiscard]] auto empty() const noexcept -> bool { return ipv4.empty() && ipv6.empty(); }
+        };
+        struct AnyIndex {
+            IpIntervals destination;
             std::vector<std::uint32_t> domains, suffixes, remainder;
-            bool has_ip = false, has_domain = false;
+            std::shared_ptr<IpIntervals const> source;
         };
         bool uses_source_uid_ = false, uses_process_ = false, uses_dns_context_ = false;
         std::vector<Entry> entries_;

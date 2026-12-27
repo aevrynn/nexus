@@ -225,7 +225,7 @@ namespace rules {
                 }
                 auto any_idx = entry.kind == Kind::any && rule.children.size() >= 16 ?
                     any_detail::compile_any_index(result.entries_, result.children_, static_cast<std::uint32_t>(first),
-                        static_cast<std::uint32_t>(rule.children.size()), Kind::ip, Kind::domain, Kind::suffix, result.any_indexes_) :
+                        static_cast<std::uint32_t>(rule.children.size()), Kind::ip, Kind::source_ip, Kind::domain, Kind::suffix, result.any_indexes_) :
                     std::numeric_limits<std::uint32_t>::max();
                 entry.children = {static_cast<std::uint32_t>(first), static_cast<std::uint32_t>(rule.children.size()), any_idx};
             }

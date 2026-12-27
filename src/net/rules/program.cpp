@@ -238,7 +238,7 @@ namespace rules {
                 if (auto built = any_detail::build_any_index<Matcher::AnyIndex>(
                         m.entries_, inst.last - inst.first,
                         [&](std::size_t k) { return m.roots_[inst.first + k]; },
-                        Matcher::Kind::ip, Matcher::Kind::domain, Matcher::Kind::suffix)) {
+                        Matcher::Kind::ip, Matcher::Kind::source_ip, Matcher::Kind::domain, Matcher::Kind::suffix)) {
                     inst.local_any_index = static_cast<std::uint32_t>(program.local_any_indexes_.size());
                     program.local_any_indexes_.push_back(std::move(*built));
                     continue;

@@ -29,6 +29,20 @@ int main() {
     RuleSet source_rules{{{"source-ip-cidr","192.0.2.0/24",{}}},2};
     auto source_matcher=Matcher::compile(source_rules);
     auto source_program=RouteProgram::compile(std::vector<ProgramRule>{{source_rules,{ProgramActionKind::reject}}},1);
+    // One mixed OR exercises both nested and per-instruction CIDR indexes.
+    RuleSet mixed;
+    for (int i=0;i<32;++i)
+        mixed.rules.push_back({"source-ip-cidr",std::format("192.0.2.{}/32",i),{}});
+    mixed.rules.push_back({"source-ip-cidr","2001:db8:1::/48",{}});
+    mixed.rules.push_back({"ip-cidr","198.51.100.0/24",{}});
+    auto mixed_program=RouteProgram::compile(std::vector<ProgramRule>{{mixed,{ProgramActionKind::reject}}},1);
+    auto mixed_matcher=Matcher::compile(RuleSet{{{"or","",std::move(mixed.rules)}},2});
+    if (!mixed_program || !mixed_matcher) return 3;
+    std::array<ProgramAddress,1> source_only{{{{192,0,2,1},4}}};
+    std::array<ProgramAddress,1> destination_only{{{{198,51,100,1},4}}};
+    std::array<std::uint8_t,16> mapped{0,0,0,0,0,0,0,0,0,0,255,255,192,0,2,31};
+    std::array<std::uint8_t,16> ipv6{0x20,1,0x0d,0xb8,0,1};
+    std::array<std::uint8_t,4> miss{192,0,2,32};
     RuleSet dns_ctx_rules{{
         {"and","",std::vector<Rule>{{"dns-server-address","corp=100.100.100.0/24",{}},{"dns-search-domain","corp=corp.ts.net",{}}}},
         {"dns-search-domain","internal.lan",{}}
@@ -80,6 +94,19 @@ int main() {
             auto step=program->next({.explicit_domain="ABABABAC.test"});
             auto source_match=source_matcher->match({.source_ip_bytes=source});
             auto source_step=source_program->next({.source_ip_bytes=source});
+            auto check_mixed=[&](std::optional<std::span<std::uint8_t const>> src,
+                                 std::span<ProgramAddress const> dst,Matcher::Truth expected) {
+                auto value=mixed_matcher->match_truth_mapped({.source_ip_bytes=src},dst);
+                auto result=mixed_program->preflight(ProgramInput{.source_ip_bytes=src,.candidates=dst});
+                auto kind=expected==Matcher::Truth::yes ? ProgramPreflightKind::step :
+                    expected==Matcher::Truth::unknown ? ProgramPreflightKind::uncertain : ProgramPreflightKind::exhausted;
+                return value && *value==expected && result && result->kind==kind;
+            };
+            ok &= check_mixed(mapped,{},Matcher::Truth::yes) && check_mixed(ipv6,{},Matcher::Truth::yes) &&
+                  check_mixed(miss,source_only,Matcher::Truth::no) && check_mixed({},source_only,Matcher::Truth::unknown) &&
+                  check_mixed({},destination_only,Matcher::Truth::yes) && check_mixed(source,{},Matcher::Truth::yes);
+            auto strict=mixed_matcher->match({.source_ip_bytes=mapped});
+            ok &= strict && !*strict;
             auto dctx_m=dns_ctx_matcher->match({.dns_server_addresses=dns_addrs,.dns_search_domains=dns_search});
             auto dctx_r0=dns_ctx_program->match_with_rule({.dns_server_addresses=dns_addrs});
             auto dctx_r1=dns_ctx_program->match_with_rule({.dns_search_domains=dns_search});

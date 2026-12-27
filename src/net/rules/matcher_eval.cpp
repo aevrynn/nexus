@@ -388,20 +388,22 @@ namespace rules {
     auto Matcher::eval_any_index(AnyIndex const& idx, Prepared const& input) const noexcept -> Truth {
         using namespace matcher_detail;
         bool unknown = false;
-        if (idx.has_domain) {
+        if (!idx.domains.empty() || !idx.suffixes.empty()) {
             if (input.input.domain) {
-                if (any_detail::match_any_domain(entries_, idx, *input.input.domain, input.domain_normalized))
-                    return Truth::yes;
+                if (any_detail::match_any_domain(entries_, idx, *input.input.domain, input.domain_normalized)) return Truth::yes;
             } else if (!input.domain_absent) unknown = true;
         }
-        if (idx.has_ip) {
+        if (idx.source) {
+            if (!input.source_family) unknown = true;
+            else if (any_detail::match_any_ip_one(*idx.source, input.source_address, input.source_family, input.match_mapped_ipv4)) return Truth::yes;
+        }
+        if (!idx.destination.empty()) {
             if (input.candidates) {
                 for (auto const& c : *input.candidates)
-                    if (any_detail::match_any_ip_one(idx, c.bytes, c.size == 4 ? af_inet : af_inet6, input.match_mapped_ipv4))
+                    if (any_detail::match_any_ip_one(idx.destination, c.bytes, c.size == 4 ? af_inet : af_inet6, input.match_mapped_ipv4))
                         return Truth::yes;
             } else if (input.input.ip) {
-                if (any_detail::match_any_ip_one(idx, input.address, input.family, input.match_mapped_ipv4))
-                    return Truth::yes;
+                if (any_detail::match_any_ip_one(idx.destination, input.address, input.family, input.match_mapped_ipv4)) return Truth::yes;
             } else unknown = true;
         }
         for (auto cid : idx.remainder) {

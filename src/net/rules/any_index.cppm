@@ -138,33 +138,45 @@ export namespace rules::any_detail {
 
     template<class Idx>
     auto build_any_index(auto const& entries, std::size_t count, auto&& next_cid,
-        auto ip_kind, auto domain_kind, auto suffix_kind) -> std::optional<Idx> {
+        auto ip_kind, auto source_ip_kind, auto domain_kind, auto suffix_kind) -> std::optional<Idx> {
         Idx compiled{};
+        std::shared_ptr<decltype(compiled.destination)> source;
         for (std::size_t i = 0; i < count; ++i) {
             auto cid = static_cast<std::uint32_t>(next_cid(i));
             auto const& ce = entries[cid];
-            if (ce.kind == ip_kind) {
-                compiled.has_ip = true;
+            if (ce.kind == ip_kind || ce.kind == source_ip_kind) {
+                if (ce.kind == source_ip_kind && !source)
+                    source = std::make_shared<decltype(compiled.destination)>();
+                auto& ranges = ce.kind == ip_kind ? compiled.destination : *source;
                 if (ce.ip.family == 4) {
                     auto [lo, hi] = ipv4_range(ce.ip.address, ce.ip.prefix);
-                    compiled.ipv4.push_back({lo, hi});
+                    ranges.ipv4.push_back({lo, hi});
                 } else {
                     auto [lo, hi] = ipv6_range(ce.ip.address, ce.ip.prefix);
-                    compiled.ipv6.push_back({lo, hi});
+                    ranges.ipv6.push_back({lo, hi});
                 }
             } else if (ce.kind == domain_kind) {
-                compiled.has_domain = true;
                 compiled.domains.push_back(cid);
             } else if (ce.kind == suffix_kind) {
-                compiled.has_domain = true;
                 compiled.suffixes.push_back(cid);
             } else {
                 compiled.remainder.push_back(cid);
             }
         }
-        if (!compiled.has_ip && !compiled.has_domain) return std::nullopt;
-        merge_v4(compiled.ipv4);
-        merge_v6(compiled.ipv6);
+        if (compiled.remainder.size() == count) return std::nullopt;
+        auto merge = [](auto& ranges) {
+            auto v4 = ranges.ipv4.size(), v6 = ranges.ipv6.size();
+            merge_v4(ranges.ipv4);
+            merge_v6(ranges.ipv6);
+            // The index is immutable. Release space for collapsed prefixes.
+            if (ranges.ipv4.size() < v4) ranges.ipv4.shrink_to_fit();
+            if (ranges.ipv6.size() < v6) ranges.ipv6.shrink_to_fit();
+        };
+        merge(compiled.destination);
+        if (source) {
+            merge(*source);
+            compiled.source = std::move(source);
+        }
         auto cmp = [&](std::uint32_t a, std::uint32_t b) { return entries[a].text < entries[b].text; };
         std::ranges::sort(compiled.domains, cmp);
         std::ranges::sort(compiled.suffixes, cmp);
@@ -172,11 +184,11 @@ export namespace rules::any_detail {
     }
 
     inline auto compile_any_index(auto const& entries, auto const& children,
-        std::uint32_t first, std::uint32_t count, auto ip_kind, auto domain_kind, auto suffix_kind,
+        std::uint32_t first, std::uint32_t count, auto ip_kind, auto source_ip_kind, auto domain_kind, auto suffix_kind,
         auto& any_indexes) -> std::uint32_t {
         using Idx = typename std::remove_reference_t<decltype(any_indexes)>::value_type;
         auto built = build_any_index<Idx>(entries, count,
-            [&](std::size_t i) { return children[first + i]; }, ip_kind, domain_kind, suffix_kind);
+            [&](std::size_t i) { return children[first + i]; }, ip_kind, source_ip_kind, domain_kind, suffix_kind);
         if (!built) return std::numeric_limits<std::uint32_t>::max();
         auto id = static_cast<std::uint32_t>(any_indexes.size());
         any_indexes.push_back(std::move(*built));
