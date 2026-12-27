@@ -48,9 +48,9 @@ namespace {
         using Driver=net::DatagramDriver<Protocol,Socket,64,64>;
         Socket& socket;
         Driver* driver=nullptr;
-        bool alive=true,business=true,broken=false,stalled=false,no_output=false;
+        bool alive=true,business=true,broken=false,stalled=false,no_output=false,renotified=false;
         unsigned action=0,outputs=0,transmissions=0,mtu_rejections=0,received=0,expiries=0,requested=0,stops=0,drains=0;
-        Clock::time_point expiry=Clock::now()+8ms;
+        net::DatagramDeadline expiry=Clock::now()+8ms;
         explicit Protocol(Socket& value):socket(value) {}
         auto request_stop() noexcept -> void { ++requested; business=false; broken|=!alive; }
         auto stop() noexcept -> void { ++stops; broken|=socket.read_active || socket.send_active; alive=false; }
@@ -73,6 +73,10 @@ namespace {
     }
     auto Protocol::output(std::span<std::uint8_t> bytes,Clock::time_point) -> std::expected<std::optional<net::DatagramOutput>,Failure> {
         broken|=!alive || !business || socket.send_active;
+        if (action==35 && !std::exchange(renotified,true)) {
+            driver->notify();
+            return std::optional<net::DatagramOutput>{};
+        }
         if (no_output || outputs) return std::optional<net::DatagramOutput>{};
         ++outputs; for (std::size_t i=0;i<bytes.size();++i) bytes[i]=static_cast<std::uint8_t>(i*73);
         if (action==3) driver->finish();
@@ -81,14 +85,14 @@ namespace {
     }
     auto Protocol::transmitted(std::uint64_t token,Clock::time_point) -> std::expected<void,Failure> {
         ++transmissions; broken|=!alive || !business || socket.send_active || token!=91;
-        if (action==4 || action==31) driver->finish();
+        if (action==4 || action==31 || action==35) driver->finish();
         if (action==13) return std::unexpected(Failure::transmitted);
         return {};
     }
     auto Protocol::expire(Clock::time_point time) -> std::expected<void,Failure> {
         ++expiries; broken|=!alive || !business;
         if (!stalled) expiry=time+8ms;
-        if (action==5 || action==32) driver->finish();
+        if (action==5 || action==32 || action==33) driver->finish();
         if (action==14) return std::unexpected(Failure::expiry);
         return {};
     }
@@ -100,11 +104,17 @@ namespace {
         Protocol::Driver driver;
         bool done=false,controller_ok=true,task_error=false;
         unsigned mode;
-        Trial(bool uring,unsigned kind):context(io::make_io_context(uring)),driver(socket,protocol,kind==1 ? net::DatagramDeadline{began+70ms} : net::DatagramDeadline{began+500ms}),mode(kind) { protocol.driver=&driver; }
+        Trial(bool uring,unsigned kind):context(io::make_io_context(uring)),driver(socket,protocol,(kind==33 || kind==34) ? net::DatagramDeadline{} :
+            net::DatagramDeadline{began+(kind==1 ? 70ms : 500ms)}),mode(kind) { protocol.driver=&driver; }
     };
     auto control(Trial& trial) -> capy::task<capy::results<>> {
         auto& socket=trial.socket; auto& protocol=trial.protocol;
-        if (trial.mode==32) {
+        if (trial.mode==35) co_return capy::results<>{};
+        if (trial.mode==34) {
+            auto [error]=co_await socket.started.wait();
+            if (error) co_return capy::results<>{error};
+            trial.driver.cancel();
+        } else if (trial.mode==32 || trial.mode==33) {
             auto [error]=co_await socket.started.wait();
             if (error) co_return capy::results<>{error};
             protocol.expiry=Clock::now();
@@ -163,7 +173,8 @@ namespace {
         Trial trial(uring,mode); auto& socket=trial.socket; auto& protocol=trial.protocol;
         protocol.action=mode;
         if (mode==32) protocol.expiry=Clock::time_point::max();
-        if (mode==4 || mode==13) socket.hold=false;
+        if (mode>=33) protocol.expiry.reset();
+        if (mode==4 || mode==13 || mode==35) socket.hold=false;
         if (mode==6) socket.send_error=std::make_error_code(std::errc::permission_denied);
         if (mode==19 || mode==20 || mode==22 || mode==31) socket.send_error=std::make_error_code(std::errc::message_size);
         if (mode==24 || mode==25) socket.send_error=std::error_code(net::kWsaMsgSize,std::system_category());
@@ -180,7 +191,7 @@ namespace {
         case 26: case 27: case 28: case 30:
             success=!trial.driver.failure() && socket.receives==2 && protocol.received==1 && !trial.task_error; break;
         case 29: success=fault(trial,net::DatagramError::receive) && socket.receives==1 && !protocol.received; break;
-        case 32: success=!trial.driver.failure() && protocol.expiries==1 && !trial.task_error; break;
+        case 32: case 33: success=!trial.driver.failure() && protocol.expiries==1 && !trial.task_error; break;
         case 0: success=!trial.driver.failure() && protocol.transmissions==1 && protocol.expiries>=4 && !trial.task_error; break;
         case 1: { auto elapsed=trial.ended-trial.began; success=fault(trial,net::DatagramError::deadline) && protocol.received==1 && !protocol.transmissions && elapsed>=65ms && elapsed<130ms; break; }
         case 2: case 3: case 4: case 5: success=!trial.driver.failure() && !trial.task_error; break;
@@ -195,6 +206,8 @@ namespace {
         case 14: success=protocol_fault(trial,Protocol::Failure::expiry); break;
         case 15: case 16: success=fault(trial,net::DatagramError::expiry_stalled); break;
         case 17: success=!trial.driver.failure() && protocol.received==1 && !trial.task_error; break;
+        case 35: success=!trial.driver.failure() && protocol.renotified && protocol.transmissions==1 && !trial.task_error; break;
+        case 34: success=fault(trial,net::DatagramError::canceled) && !protocol.expiries; break;
         case 18: success=fault(trial,net::DatagramError::canceled); break;
         case 19: success=!trial.driver.failure() && protocol.transmissions==1 && !trial.task_error; break;
         case 20: case 21: success=fault(trial,net::DatagramError::send) && !protocol.transmissions; break;
@@ -204,6 +217,55 @@ namespace {
         }
         if (!success) { std::println("driver details mode={} failure={} task={} expiry={} received={} output={} tx={}",mode,trial.driver.failure() ? static_cast<int>(trial.driver.failure()->index()) : -1,trial.task_error,protocol.expiries,protocol.received,protocol.outputs,protocol.transmissions); return 2; }
         return 0;
+    }
+    auto live_batch_writer(bool uring) -> bool {
+        if (!net::datagram_detail::supports_sync_udp_batch()) return true;
+        io::io_context ctx=io::make_io_context(uring);
+        io::udp_socket socket(ctx);
+        io::endpoint lo(io::ipv4_address::loopback(),0);
+        if (socket.open(lo.address().family()) || socket.bind(lo)) return false;
+        struct Batch {
+            using Failure=int;
+            net::DatagramDriver<Batch>* driver=nullptr;
+            io::endpoint peer;
+            unsigned sent=0,received=0;
+            auto request_stop() noexcept -> void {}
+            auto stop() noexcept -> void {}
+            auto drain() noexcept -> void {}
+            auto next_expiry() const noexcept -> net::DatagramDeadline { return {}; }
+            auto expire(Clock::time_point) -> std::expected<void,int> { return {}; }
+            auto output(std::span<std::uint8_t>,Clock::time_point)
+                -> std::expected<std::optional<net::DatagramOutput>,int> { return std::unexpected(1); }
+            auto output_batch(std::span<std::uint8_t> bytes,Clock::time_point)
+                -> std::expected<std::optional<net::DatagramBatchOutput>,int> {
+                if (sent==2) return std::optional<net::DatagramBatchOutput>{};
+                std::size_t total=sent ? 23 : 1200*2+17;
+                for (std::size_t i=0;i<total;++i)
+                    bytes[i]=static_cast<std::uint8_t>(sent ? 4 : 1+i/1200);
+                return net::DatagramBatchOutput{peer,total,1200,sent+1};
+            }
+            auto transmitted(std::uint64_t token,Clock::time_point) -> std::expected<void,int> {
+                if (token!=++sent) return std::unexpected(2);
+                if (received==4 && sent==2) driver->finish();
+                return {};
+            }
+            auto receive(io::endpoint from,std::span<std::uint8_t const> bytes,Clock::time_point)
+                -> std::expected<void,int> {
+                constexpr std::array<std::size_t,4> sizes{1200,1200,17,23};
+                if (from!=peer || received>=sizes.size() || bytes.size()!=sizes[received] ||
+                    !std::ranges::all_of(bytes,[this](auto b) {return b==received+1;})) return std::unexpected(3);
+                if (++received==4 && sent==2) driver->finish();
+                return {};
+            }
+        } protocol;
+        protocol.peer=socket.local_endpoint();
+        net::DatagramDriver<Batch> driver(socket,protocol,Clock::now()+2s);
+        protocol.driver=&driver;
+        bool ok=false;
+        capy::run_async(ctx.get_executor(),[&](capy::results<> result) { ok=!std::get<0>(result); },
+            [](std::exception_ptr) noexcept {})(driver.run());
+        ctx.run_for(2500ms);
+        return ok && driver.drained() && !driver.failure() && protocol.sent==2 && protocol.received==4;
     }
     auto live_gro_scenario(bool uring,bool cancel_mode,bool rebind=false) -> int {
         io::io_context ctx=io::make_io_context(uring);
@@ -328,7 +390,8 @@ auto main() -> int {
         net::is_message_size_error(std::make_error_code(std::errc::permission_denied))) return 1;
     for (bool uring:{false,true}) {
         if (uring && !io::has_uring) continue;
-        for (unsigned mode=0;mode<33;++mode) if (auto error=scenario(uring,mode)) { std::println("datagram driver backend={} scenario={} failed {}",uring,mode,error); return 1; }
+        for (unsigned mode=0;mode<36;++mode) if (auto error=scenario(uring,mode)) { std::println("datagram driver backend={} scenario={} failed {}",uring,mode,error); return 1; }
+        if (!live_batch_writer(uring)) { std::println("driver batch writer backend={} failed",uring); return 1; }
         if (auto error=live_gro_scenario(uring,false,true)) { std::println("driver rebind backend={} failed {}",uring,error); return 1; }
         for (bool cancel_mode:{false,true}) if (auto error=live_gro_scenario(uring,cancel_mode)) { std::println("datagram driver GRO backend={} cancel={} failed {}",uring,cancel_mode,error); return 1; }
     }

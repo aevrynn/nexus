@@ -91,6 +91,54 @@ auto timeout_and_drain(bool uring) -> bool {
         !state.payload_live && state.tunnel.borrow_intact;
 }
 
+auto deferred_direct(bool uring) -> bool {
+    auto ctx=io::make_io_context(uring);
+    n::UdpSocket a,b,sender;
+    if (!a.open() || !b.open() || !sender.open() ||
+        !a.bind({4,{127,0,0,1},0}) || !b.bind({4,{127,0,0,1},0})) return false;
+    auto dest=b.local_endpoint();
+    if (!dest) return false;
+    d::DirectSocketWait ready(ctx);
+    bool active=false,delivered=false,done=false;
+    auto listen=[&]() -> capy::task<> {
+        auto [ec]=co_await ready.started();
+        if (ec) co_return;
+        active=true;
+        std::array<std::uint8_t,32> bytes;
+        while (co_await ready.wait(false)) {
+            auto received=b.receive(bytes);
+            if (!received) co_return;
+            if (*received) { delivered=(**received).size==1 && bytes[0]==42; break; }
+        }
+        done=true;
+    };
+    capy::run_async(ctx.get_executor())(listen());
+    ctx.poll();
+    bool deferred=!active;
+    ready.watch({a.native_handle(),-1});
+    ctx.restart(); ctx.poll();
+    // Add a readable second socket while the first wait is outstanding.
+    std::array<std::uint8_t,1> payload{42};
+    bool sent=sender.send(*dest,payload).has_value();
+    ready.watch({a.native_handle(),b.native_handle()});
+    ctx.restart(); ctx.run_for(1s);
+    ready.stop();
+    if (!done) { ctx.restart(); ctx.run_for(100ms); }
+    if (!deferred || !active || !sent || !delivered || !done) return false;
+
+    d::DirectSocketWait idle(ctx);
+    bool released=false;
+    auto cancel=[&]() -> capy::task<> {
+        (void)co_await idle.started();
+        released=!co_await idle.wait(false);
+    };
+    capy::run_async(ctx.get_executor())(cancel());
+    ctx.restart(); ctx.poll();
+    idle.stop();
+    ctx.restart(); ctx.run_for(100ms);
+    return released;
+}
+
 auto expired_direct() -> bool {
     auto policy=::rules::RouteProgram::compile_policy(std::span<::rules::ProgramRule const>{},0,2);
     if(!policy)return false;
@@ -156,5 +204,6 @@ auto main() -> int {
     if(!timeout_and_drain(false))return 2;
     if(io::has_uring && !timeout_and_drain(true))return 3;
     if (!domain_cache_views()) return 4;
+    if (!deferred_direct(false) || (io::has_uring && !deferred_direct(true))) return 5;
     std::println("stream datagram deadline: domain cache ownership and invalidation, expired direct skip, late XUDP write rejection and payload held through cancellation acknowledgement passed");
 }

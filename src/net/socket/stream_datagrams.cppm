@@ -5,6 +5,7 @@ import containers.inplace_vector;
 import net.datagram_frame;
 import net.udp_direct;
 import platform.stream_peer;
+import platform.byte_pool;
 import rules;
 import capy;
 import corosio;
@@ -94,18 +95,23 @@ export namespace net::stream_datagrams {
     auto download(State& state) -> capy::task<capy::results<>> {
         using namespace std::chrono_literals;
         try {
-            std::array<std::uint8_t,65536> bytes{};
+            auto [err]=co_await state.direct_wake.started();
+            if (err) state.session.close();
+            platform::ThreadLocalBytePool<65536,2> buffer;
             while (!state.session.closed) {
+                if (!buffer.acquire()) { state.session.close(); break; }
+                auto bytes=std::span(buffer.get(),buffer.size);
                 bool dropped=false; auto result=state.direct.poll(bytes,&dropped);
                 if (!result) { state.session.close(); break; }
                 if (*result) {
                     auto const& reply=**result;
-                    auto const addr=peer_address(reply.source); auto const data=std::span(bytes).first(reply.size);
+                    auto const addr=peer_address(reply.source); auto const data=bytes.first(reply.size);
                     auto const sr=try_send_reply_sync(state,addr,data,false);
                     if (sr==SyncReplyResult::failed || (sr==SyncReplyResult::need_async && !co_await send_reply(state,addr,data,Clock::now()+300s,false))) { state.session.close(); break; }
                     continue;
                 }
-                state.direct_wake.watch(state.direct.native_handles());
+                // The possibly suspended reply above no longer borrows the packet.
+                buffer.reset();
                 if (!co_await state.direct_wake.wait(dropped)) { state.session.close(); break; }
             }
         } catch (...) { state.session.close(); state.cancel(); throw; }
@@ -136,13 +142,15 @@ export namespace net::stream_datagrams {
                 } else {
                     auto peer=index<state.routed.soft_cap() ? ProxyAddress{} : peer_address(state.fixed.peer(index-state.routed.soft_cap()));
                     DatagramDecoder decoder(slot.framing,peer);
-                    std::array<std::uint8_t,16384> bytes{};
+                    platform::ThreadLocalBytePool<16384,4> buffer;
+                    if (!buffer.acquire()) { state.session.close(); state.cancel(); co_return capy::results<>{}; }
+                    auto bytes=std::span(buffer.get(),buffer.size);
                     while (!state.session.closed && !slot.rotating) {
                         auto n=co_await slot.tunnel->read(bytes);
-                        if (!n || !*n) { if (!slot.rotating) state.session.close(); break; }
+                        if (!n || !*n || *n>bytes.size()) { if (!slot.rotating) state.session.close(); break; }
                         std::size_t offset=0;
                         while (offset<*n && !state.session.closed && !slot.rotating) {
-                            auto packet=decoder.next(std::span(bytes).subspan(offset,*n-offset)); offset+=packet.consumed;
+                            auto packet=decoder.next(bytes.subspan(offset,*n-offset)); offset+=packet.consumed;
                             if (packet.status==DatagramStatus::incomplete) break;
                             if (packet.status!=DatagramStatus::accepted || packet.destination.family==ProxyAddressFamily::domain) { state.session.close(); break; }
                             UdpEndpoint source{packet.destination.family==ProxyAddressFamily::ipv4 ? std::uint8_t{4} : std::uint8_t{6},{},packet.destination.port};

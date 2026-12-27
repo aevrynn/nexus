@@ -90,7 +90,7 @@ export namespace net::stream_datagrams {
         auto slot_at(std::size_t index) -> Slot& { return index<routed.soft_cap() ? routed.slot(index) : fixed.slot(index-routed.soft_cap()); }
         auto notify_pending() noexcept -> void { pending_wake.set(); timeout_wake.set(); }
         auto wake_all() noexcept -> void {
-            pending_wake.set(); space_wake.set(); timeout_wake.set(); direct_wake.notify();
+            pending_wake.set(); space_wake.set(); timeout_wake.set();
             auto w=[](Slot& s) noexcept { s.readiness.set(); s.reader_done.set(); s.auth_wake.set(); };
             routed.for_each(w); fixed.for_each(w);
         }
@@ -294,7 +294,7 @@ export namespace net::stream_datagrams {
                 }
             } else {
                 auto sent=state.direct.send_selected(target,selected->target,payload,deadline);
-                state.direct_wake.watch_and_notify(state.direct.native_handles());
+                state.direct_wake.watch(state.direct.native_handles());
                 if (!sent) {
                     auto error=std::get_if<std::error_code>(&sent.error());
                     if (!error || (*error!=std::errc::resource_unavailable_try_again && *error!=std::errc::interrupted)) {

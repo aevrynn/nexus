@@ -19,10 +19,6 @@ import :tcp_listener_helpers;
 import :platform;
 
 namespace relay {
-    auto direct_wake_requires_eager_notify() noexcept -> bool {
-        return true;
-    }
-
     namespace tcp_listener_detail {
         // Explicitly detach a Windows socket's underlying FILE_OBJECT from its IOCP
         // (FileReplaceCompletionInformation = 61) so callers can verify success before

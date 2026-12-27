@@ -169,11 +169,8 @@ namespace relay {
                         if(selected->outbound==0){
                             auto credit=slot->session.reserve_principal_datagram(true,packet->payload.size());
                             if(!credit){(void)receiver.consume();return 0;}
-                            auto const before_fds=state.direct.native_handles();
                             auto sent=state.direct.send_selected(udp_target,selected->target,packet->payload,now+std::chrono::seconds(10));
-                            auto const after_fds=state.direct.native_handles();
-                            if(after_fds!=before_fds){state.direct_wake.watch(after_fds);state.direct_wake.notify();}
-                            else if(direct_wake_requires_eager_notify()) state.direct_wake.notify();
+                            state.direct_wake.watch(state.direct.native_handles());
                             if(sent){
                                 credit->complete(packet->payload.size());
                                 slot->session.record_datagram_route(false,*selected);

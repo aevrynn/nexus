@@ -76,6 +76,44 @@ export namespace net {
             std::span<std::uint8_t const> payload) noexcept -> std::expected<std::size_t, std::error_code>;
         [[nodiscard]] auto send_udp_gso_sync(platform::UdpGsoSender& sender, int fd, corosio::endpoint const& peer,
             std::span<std::uint8_t const> payload, std::uint16_t segment_size) noexcept -> std::expected<std::size_t, std::error_code>;
+        // All drivers share the same asynchronous wait state machine. Only
+        // selecting the next deadline and handling expiry needs the protocol.
+        using ArmTimer=bool (*)(void*,std::error_code) noexcept;
+        auto wait_expiry(void* owner,ArmTimer arm,capy::async_event& wake,DatagramDeadline& armed)
+            -> capy::task<capy::results<>> {
+            std::error_code error;
+            while (arm(owner,error)) {
+                if (armed) {
+                    struct Clear { DatagramDeadline& value; ~Clear() { value.reset(); } } clear{armed};
+                    auto [ec]=co_await corosio::timeout(wake.wait(),*armed);
+                    error=ec && !capy::is_timeout(ec) ? ec : std::error_code{};
+                } else {
+                    auto [ec]=co_await wake.wait();
+                    error=ec;
+                }
+            }
+            co_return capy::results<>{};
+        }
+        // A short final segment is allowed. A partial GSO fallback has already
+        // sent whole segments: never retry that prefix or acknowledge it twice.
+        struct SendProgress {
+            std::size_t sent=0;
+            std::error_code error;
+            bool complete=false;
+        };
+        inline auto send_sync(platform::UdpGsoSender& sender,int fd,DatagramBatchOutput const& packet,
+                              std::uint8_t const* data) noexcept -> SendProgress {
+            std::span<std::uint8_t const> bytes(data,packet.total_size);
+            if (packet.total_size>packet.segment_size) {
+                auto sent=send_udp_gso_sync(sender,fd,packet.peer,bytes,packet.segment_size);
+                if (!sent) return {0,sent.error(),true};
+                return {*sent,{},*sent==packet.total_size};
+            }
+            auto sent=send_udp_single_sync(fd,packet.peer,bytes);
+            if (!sent) return {0,sent.error(),true};
+            if (*sent==1) return {packet.total_size,{},true};
+            return {};
+        }
     }
     // One executor, one borrowed concrete UDP socket and one typed protocol.
     // Protocol request_stop gates business only; stop/drain may delete native
@@ -88,9 +126,6 @@ export namespace net {
         using Failure=std::variant<DatagramFailure,typename Protocol::Failure>;
     private:
         static constexpr std::size_t kRecvBatch=32,kMaxSyncSendBurst=128,kSendBatchSlabSize=65536;
-        static auto is_transient_peer_send_error(std::error_code const& e) noexcept -> bool {
-            return datagram_detail::is_transient_peer_send_error(e);
-        }
         auto discard_receive_error(std::error_code const& e) noexcept -> bool {
             // A truncated UDP datagram is consumed even on a connected socket.
             // Classify it before querying the peer, which requires a syscall.
@@ -244,6 +279,7 @@ export namespace net {
         auto packet_reader(bool reprobe) -> capy::task<capy::results<>> {
             std::array<std::uint8_t,ReceiveCapacity> bytes;
             auto const initial=rebind_epoch_;
+            bool const sync=datagram_detail::supports_sync_udp_batch();
             while (!stopped_ && (!reprobe || initial==rebind_epoch_)) {
                 auto const seen_rebind=rebind_epoch_;
                 corosio::endpoint source;
@@ -257,7 +293,7 @@ export namespace net {
                 }
                 if (size>bytes.size()) continue;
                 if (!invoke([&] { return protocol_.receive(source,std::span(bytes).first(size),now); })) break;
-                if (seen_rebind==rebind_epoch_ && datagram_detail::supports_sync_udp_batch()) {
+                if (seen_rebind==rebind_epoch_ && sync) {
                     if constexpr (requires(Socket& s) { { s.native_handle() } -> std::same_as<int>; }) {
                         if (int const fd=socket_.native_handle(); !stopped_ && fd>=0) {
                             if (auto slab=datagram_detail::recv_batch_slab(kRecvBatch*ReceiveCapacity)) {
@@ -293,171 +329,135 @@ export namespace net {
             auto now=DatagramClock::now();
             bool dirty=false;
             std::size_t sync_burst=0;
-            // Only a blocked batch needs private storage across an async send.
-            std::unique_ptr<std::uint8_t[]> spill;
-            std::size_t spill_capacity=0;
             auto flush_signals=[&]() noexcept { wake_expiry(); if (dirty) { changed_.set(); dirty=false; } };
+            constexpr bool native=requires(Socket& s) { { s.native_handle() } -> std::same_as<int>; };
+            constexpr bool batching=native && requires(Protocol& p,std::span<std::uint8_t> sp) { p.output_batch(sp,now); };
+            bool const sync=native && datagram_detail::supports_sync_udp_batch();
             while (!stopped_) {
                 auto const seen_rebind=rebind_epoch_;
-                if (sync_burst==0) write_work_.clear();
+                // Clear before asking for output so a notification raised by
+                // that callback survives an empty result.
+                write_work_.clear();
                 if (expired(now)) break;
-                if (datagram_detail::supports_sync_udp_batch()) {
-                    if constexpr (requires(Socket& s) { { s.native_handle() } -> std::same_as<int>; } &&
-                                  requires(std::span<std::uint8_t> sp) { protocol_.output_batch(sp, now); }) {
-                        if (int const fd=socket_.native_handle(); fd>=0 && sync_burst<kMaxSyncSendBurst) {
-                            if (auto slab=datagram_detail::send_batch_slab(kSendBatchSlabSize)) {
-                                std::optional<DatagramBatchOutput> batch;
-                                if (!invoke([&] -> std::expected<void,typename Protocol::Failure> {
-                                    auto r=protocol_.output_batch(std::span(slab.data,kSendBatchSlabSize),now);
-                                    if (!r) return std::unexpected(std::move(r.error()));
-                                    batch=std::move(*r); return {};
-                                })) break;
-                                if (!batch) {
-                                    spill.reset(); spill_capacity=0;
-                                    slab.release(); write_work_.clear(); flush_signals(); sync_burst=0;
-                                    auto [werr]=co_await write_work_.wait();
-                                    if (werr && !stopped_) fail({DatagramError::canceled,werr});
-                                    now=DatagramClock::now(); continue;
-                                }
-                                if (!batch->total_size || !batch->segment_size || batch->total_size>kSendBatchSlabSize || batch->segment_size>SendCapacity) {
-                                    fail({DatagramError::invalid_output}); break;
-                                }
-                                std::error_code error; std::size_t sent_bytes=0; bool sent_sync=false;
-                                if (batch->total_size>batch->segment_size) {
-                                    auto res=datagram_detail::send_udp_gso_sync(gso_sender_,fd,batch->peer,{slab.data,batch->total_size},batch->segment_size);
-                                    if (res) { sent_bytes=*res; sent_sync=(sent_bytes==batch->total_size); }
-                                    else { error=res.error(); sent_sync=true; }
-                                } else {
-                                    auto res=datagram_detail::send_udp_single_sync(fd,batch->peer,{slab.data,batch->total_size});
-                                    if (res && *res==1) { sent_bytes=batch->total_size; sent_sync=true; }
-                                    else if (!res) { error=res.error(); sent_sync=true; }
-                                }
-                                if (!sent_sync && !error) {
-                                    auto const rem=batch->total_size-sent_bytes;
-                                    std::unique_ptr<std::uint8_t[]> detached;
-                                    auto const* src=bytes.data();
-                                    if (rem<=bytes.size()) std::memcpy(bytes.data(),slab.data+sent_bytes,rem);
-                                    else if (rem>=kSendBatchSlabSize/2) {
-                                        detached=datagram_detail::detach_send_batch(slab);
-                                        src=detached.get()+sent_bytes;
-                                    } else {
-                                        if (rem>spill_capacity) {
-                                            spill.reset(new (std::nothrow) std::uint8_t[rem]);
-                                            if (!spill) { fail({DatagramError::allocation}); break; }
-                                            spill_capacity=rem;
-                                        }
-                                        std::memcpy(spill.get(),slab.data+sent_bytes,rem);
-                                        src=spill.get();
-                                    }
-                                    slab.release(); flush_signals(); sync_burst=0;
-                                    for (std::size_t off=0;off<rem && !stopped_ && seen_rebind==rebind_epoch_;) {
-                                        auto const seg=std::min<std::size_t>(batch->segment_size,rem-off);
-                                        std::size_t n=0;
-                                        std::tie(error,n)=co_await socket_.send_to(capy::const_buffer(src+off,seg),batch->peer);
-                                        if (error || n!=seg) { if (!error) error=std::make_error_code(std::errc::io_error); break; }
-                                        off+=n; sent_bytes+=n;
-                                    }
-                                    if (detached) datagram_detail::return_send_batch(std::move(detached),kSendBatchSlabSize);
-                                    now=DatagramClock::now();
-                                } else {
-                                    slab.release();
-                                    if (sent_sync && !error) {
-                                        ++sync_burst;
-                                        if (batch->total_size>batch->segment_size || (sync_burst&7u)==0u) now=DatagramClock::now();
-                                    } else { sync_burst=0; now=DatagramClock::now(); }
-                                }
-                                if (stopped_ || expired(now)) break;
-                                if constexpr (requires { protocol_.mtu_rejected(batch->token, now); }) {
-                                    if (seen_rebind==rebind_epoch_ && is_message_size_error(error) && !batch->mtu_probe && batch->mtu_recoverable && sent_bytes==0) {
-                                        if (!invoke([&] { return protocol_.mtu_rejected(batch->token,now); })) break;
-                                        dirty=true; flush_signals(); continue;
-                                    }
-                                }
-                                bool const drop_peer_error=error && ((seen_rebind!=rebind_epoch_) || (batch->mtu_probe && is_message_size_error(error)) || (unconnected_socket() && is_transient_peer_send_error(error)));
-                                if (error && !drop_peer_error) { fail({DatagramError::send,error}); break; }
-                                if (!invoke([&] { return protocol_.transmitted(batch->token,now); })) break;
-                                dirty=true; if (!sent_sync || error) flush_signals();
-                                continue;
-                            }
-                        }
-                    }
+                int fd=-1;
+                if constexpr (native) {
+                    if (sync && sync_burst<kMaxSyncSendBurst) fd=socket_.native_handle();
                 }
-                std::optional<DatagramOutput> packet;
-                if (!invoke([&] -> std::expected<void,typename Protocol::Failure> {
-                    auto result=protocol_.output(bytes,now);
-                    if (!result) return std::unexpected(std::move(result.error()));
-                    packet=std::move(*result); return {};
+                auto slab=batching && fd>=0 ? datagram_detail::send_batch_slab(kSendBatchSlabSize)
+                                            : datagram_detail::SlabLease{};
+                std::optional<DatagramBatchOutput> packet;
+                bool const batch=bool(slab);
+                if (!invoke([&]() -> std::expected<void,typename Protocol::Failure> {
+                    if constexpr (batching) if (batch) {
+                        auto r=protocol_.output_batch(std::span(slab.data,kSendBatchSlabSize),now);
+                        if (!r) return std::unexpected(std::move(r.error()));
+                        packet=std::move(*r);
+                        return {};
+                    }
+                    auto r=protocol_.output(bytes,now);
+                    if (!r) return std::unexpected(std::move(r.error()));
+                    if (*r) {
+                        auto const& item=**r;
+                        packet=DatagramBatchOutput{item.peer,item.size,static_cast<std::uint16_t>(item.size),
+                            item.token,item.mtu_probe,item.mtu_recoverable};
+                    }
+                    return {};
                 })) break;
                 if (!packet) {
-                    write_work_.clear(); flush_signals(); sync_burst=0;
+                    slab.release(); flush_signals(); sync_burst=0;
                     auto [error]=co_await write_work_.wait();
                     if (error && !stopped_) fail({DatagramError::canceled,error});
                     now=DatagramClock::now(); continue;
                 }
-                if (packet->size>bytes.size()) { fail({DatagramError::invalid_output}); break; }
-                std::error_code error; std::size_t size=0; bool sent_sync=false;
-                if (datagram_detail::supports_sync_udp_batch()) {
-                    if constexpr (requires(Socket& s) { { s.native_handle() } -> std::same_as<int>; }) {
-                        if (int const fd=socket_.native_handle(); sync_burst<kMaxSyncSendBurst && fd>=0) {
-                            auto res=datagram_detail::send_udp_single_sync(fd,packet->peer,{bytes.data(),packet->size});
-                            if (res && *res==1) { size=packet->size; sent_sync=true; ++sync_burst; if ((sync_burst&15u)==0u) now=DatagramClock::now(); }
-                            else if (!res) { error=res.error(); sent_sync=true; sync_burst=0; now=DatagramClock::now(); }
-                        }
-                    }
+                auto const total=packet->total_size;
+                if (batch ? (!total || !packet->segment_size || total>kSendBatchSlabSize || packet->segment_size>SendCapacity)
+                          : total>SendCapacity) { fail({DatagramError::invalid_output}); break; }
+                datagram_detail::SendProgress progress;
+                if (seen_rebind!=rebind_epoch_) progress.complete=true;
+                else if constexpr (native) {
+                    if (fd>=0) progress=datagram_detail::send_sync(gso_sender_,fd,*packet,batch ? slab.data : bytes.data());
                 }
-                if (!sent_sync) {
-                    // The sole pending array is immutable through this await.
-                    // The independent expiry task continues during socket EAGAIN.
+                if (progress.complete) {
+                    slab.release();
+                    if (progress.error) { sync_burst=0; now=DatagramClock::now(); }
+                    else if ((++sync_burst & (batch ? 7u : 15u))==0 || total>packet->segment_size)
+                        now=DatagramClock::now();
+                } else {
+                    // One send site for zero-length datagrams, ordinary packets
+                    // and unsent GSO tails. Release TLS before any suspension.
+                    std::unique_ptr<std::uint8_t[]> detached;
+                    auto const* src=bytes.data();
+                    auto const remaining=total-progress.sent;
+                    if constexpr (batching) if (batch) {
+                        if (remaining<=bytes.size()) std::memcpy(bytes.data(),slab.data+progress.sent,remaining);
+                        else {
+                            detached=datagram_detail::detach_send_batch(slab);
+                            src=detached.get()+progress.sent;
+                        }
+                        slab.release();
+                    }
                     flush_signals(); sync_burst=0;
-                    std::tie(error,size)=co_await socket_.send_to(capy::const_buffer(bytes.data(),packet->size),packet->peer);
+                    std::size_t off=0;
+                    bool short_send=false;
+                    do {
+                        auto const segment=std::min<std::size_t>(packet->segment_size,remaining-off);
+                        auto [error,n]=co_await socket_.send_to(capy::const_buffer(src+off,segment),packet->peer);
+                        if (error) { progress.error=error; break; }
+                        if (n!=segment) { short_send=true; break; }
+                        off+=n; progress.sent+=n;
+                    } while (off<remaining && !stopped_ && seen_rebind==rebind_epoch_);
+                    if constexpr (batching) if (detached)
+                        datagram_detail::return_send_batch(std::move(detached),kSendBatchSlabSize);
                     now=DatagramClock::now();
+                    if (short_send && !stopped_ && !expired(now) && (!batch || seen_rebind==rebind_epoch_)) {
+                        if (batch) fail({DatagramError::send,std::make_error_code(std::errc::io_error)});
+                        else fail({DatagramError::short_send});
+                        break;
+                    }
                 }
                 if (stopped_ || expired(now)) break;
-                if constexpr (requires { protocol_.mtu_rejected(packet->token,now); }) {
-                    if (seen_rebind==rebind_epoch_ && is_message_size_error(error) && !packet->mtu_probe && packet->mtu_recoverable) {
-                        if (!invoke([&] { return protocol_.mtu_rejected(packet->token,now); })) break;
-                        dirty=true; if (!sent_sync) flush_signals(); continue;
+                if (auto const& error=progress.error; error && seen_rebind==rebind_epoch_) {
+                    bool const mtu=is_message_size_error(error);
+                    if constexpr (requires { protocol_.mtu_rejected(packet->token,now); }) {
+                        if (mtu && !packet->mtu_probe && packet->mtu_recoverable && !progress.sent) {
+                            if (!invoke([&] { return protocol_.mtu_rejected(packet->token,now); })) break;
+                            dirty=true; flush_signals(); continue;
+                        }
+                    }
+                    if (!(mtu && packet->mtu_probe) &&
+                        !(datagram_detail::is_transient_peer_send_error(error) && unconnected_socket())) {
+                        fail({DatagramError::send,error}); break;
                     }
                 }
-                // Drop local PMTU probe rejections and per-peer transient errors on unconnected sockets.
-                bool const drop_peer_error=error && ((seen_rebind!=rebind_epoch_) || (packet->mtu_probe && is_message_size_error(error)) || (unconnected_socket() && is_transient_peer_send_error(error)));
-                if (error && !drop_peer_error) { fail({DatagramError::send,error}); break; }
-                if (error) {
-                    if (!invoke([&] { return protocol_.transmitted(packet->token,now); })) break;
-                    dirty=true; flush_signals(); continue;
-                }
-                if (size!=packet->size) { fail({DatagramError::short_send}); break; }
                 if (!invoke([&] { return protocol_.transmitted(packet->token,now); })) break;
-                dirty=true; if (!sent_sync) flush_signals();
+                dirty=true; if (!progress.complete || progress.error) flush_signals();
             }
             co_return capy::results<>{};
         }
-        auto timer() -> capy::task<capy::results<>> {
-            while (!stopped_) {
-                expiry_work_.clear(); auto time=DatagramClock::now();
-                if (expired(time)) break;
-                DatagramDeadline next;
-                if (!invoke([&] -> std::expected<void,typename Protocol::Failure> { next=protocol_.next_expiry(); return {}; })) break;
-                if (next && *next<=time) {
-                    if (!invoke([&] { return protocol_.expire(time); })) break;
+        auto arm_timer(std::error_code error) noexcept -> bool {
+            if (stopped_) return false;
+            if (error) { fail({DatagramError::canceled,error}); return false; }
+            expiry_work_.clear();
+            auto const now=DatagramClock::now();
+            if (expired(now)) return false;
+            return invoke([&]() -> std::expected<void,typename Protocol::Failure> {
+                DatagramDeadline next=protocol_.next_expiry();
+                if (next && *next<=now) {
+                    auto result=protocol_.expire(now);
+                    if (!result) return std::unexpected(std::move(result.error()));
+                    if (stopped_) return {};
                     write_work_.set(); changed_.set();
-                    if (!invoke([&] -> std::expected<void,typename Protocol::Failure> { next=protocol_.next_expiry(); return {}; })) break;
-                    if (next && *next<=time) { fail({DatagramError::expiry_stalled}); break; }
+                    next=protocol_.next_expiry();
+                    if (next && *next<=now) { fail({DatagramError::expiry_stalled}); return {}; }
                 }
-                if (deadline_ && (!next || *deadline_<*next)) next=deadline_;
-                if (next) {
-                    armed_deadline_=next;
-                    struct Clear { DatagramDeadline& armed; ~Clear() { armed.reset(); } } clear{armed_deadline_};
-                    auto [error]=co_await corosio::timeout(expiry_work_.wait(),*next);
-                    if (error && !stopped_ && !capy::is_timeout(error) && error!=capy::cond::canceled)
-                        fail({DatagramError::canceled,error});
-                } else {
-                    armed_deadline_.reset();
-                    auto [error]=co_await expiry_work_.wait();
-                    if (error && !stopped_) fail({DatagramError::canceled,error});
-                }
-            }
-            co_return capy::results<>{};
+                armed_deadline_=deadline_ && (!next || *deadline_<*next) ? deadline_ : next;
+                return {};
+            });
+        }
+        auto timer() -> capy::task<capy::results<>> {
+            return datagram_detail::wait_expiry(this,[](void* owner,std::error_code error) noexcept {
+                return static_cast<DatagramDriver*>(owner)->arm_timer(error);
+            },expiry_work_,armed_deadline_);
         }
     public:
         DatagramDriver(Socket& socket,Protocol& protocol,DatagramDeadline deadline={}) noexcept
