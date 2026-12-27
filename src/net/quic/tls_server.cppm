@@ -87,6 +87,7 @@ export namespace quic {
             flight_.reset(); application_.reset(); state_=State::completing; return 0;
         }
     public:
+        using SharedHandshakeTransport=void;
         TlsServer(tls::ServerCredential const& credential,std::string_view required_alpn,
             std::shared_ptr<tls::EchServerKeys const> ech_keys={}) noexcept
             : credential_(&credential),alpn_(required_alpn),ech_(std::move(ech_keys)) {}

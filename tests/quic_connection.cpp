@@ -176,10 +176,38 @@ namespace {
         return 0;
     }
     struct FailingHandshake : Collector {
+        // Early-data policies must retain the full application-facing owner
+        // even when their ordinary handshake supports a shared transport.
+        using SharedHandshakeTransport=void;
         int error;
         auto supports_early_data() const noexcept -> bool { return true; }
-        template<class C> auto start(C&) -> int { return error; }
+        template<class C> auto start(C& connection) -> int {
+            static_assert(requires { connection.resolve_client_early_data(false); });
+            return error;
+        }
     };
+    struct SharedCollector {
+        using SharedHandshakeTransport=void;
+        unsigned calls=0;
+        template<class C> auto start(C&) -> int { return n::err_callback_failure; }
+        template<class C> auto receive(C& transport,n::ngtcp2_encryption_level,std::uint64_t,
+            std::span<std::uint8_t const>) -> int {
+            static_assert(!requires { transport.stop(); });
+            ++calls;
+            return transport.complete_handshake()==n::err_invalid_argument ? 0 : n::err_callback_failure;
+        }
+    };
+    auto shared_transport() -> bool {
+        Memory memory; Path path(true); SharedCollector collector; Application app;
+        q::Connection connection(collector,app);
+        if (connection.start(true,cid({}),cid(hex<8>("f067a5502a4262b5")),path.value,settings(),
+                             parameters(true),memory.callbacks())) return false;
+        auto packet=hex<1200>(client_packet);
+        if (connection.read(path.value,nullptr,packet,2) || collector.calls!=1 || connection.key_slots()!=2) return false;
+        connection.stop();
+        return !memory.used && memory.allocations==memory.frees && app.closed_calls==1 &&
+            !app.close_error && !app.handshake_calls && !app.business_calls;
+    }
     auto excessive_load_accounting() -> bool {
         auto const before=q::excessive_load_total();
         for (int error : {n::err_handshake_timeout,n::err_excessive_load}) {
@@ -375,6 +403,7 @@ namespace {
 auto main() -> int {
     try {
         if (auto result=reference_initial()) { std::println("QUIC reference Initial case {} failed",result); return result; }
+        if (!shared_transport()) { std::println("QUIC shared transport failed"); return 131; }
         if (!excessive_load_accounting()) { std::println("QUIC excessive load accounting failed"); return 130; }
         if (auto result=delayed_probe_timeout()) { std::println("QUIC delayed probe case {} failed",result); return 120+result; }
         if (auto result=retry_integrity()) { std::println("QUIC Retry case {} failed",result); return 20+result; }

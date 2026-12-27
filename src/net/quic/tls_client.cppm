@@ -173,6 +173,7 @@ export namespace quic {
             flight_.reset(); state_=State::completing; return 0;
         }
     public:
+        using SharedHandshakeTransport=void;
         TlsClient(tls::ClientHello hello,std::uint16_t group,CertificatePolicy policy,std::string_view required_alpn)
             : template_(std::move(hello)),policy_(std::move(policy)),alpn_(required_alpn),groups_{group},group_count_(group ? 1 : 0) {}
         TlsClient(tls::ClientHello hello,std::span<std::uint16_t const> groups,CertificatePolicy policy,std::string_view required_alpn)

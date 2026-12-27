@@ -169,6 +169,7 @@ export namespace quic {
         std::variant<Plain,Resuming> tls_;
 
     public:
+        using SharedHandshakeTransport=void;
         SelectableTlsClient(tls::ClientHello hello,std::span<std::uint16_t const> groups,CertificatePolicy identity,
             std::string_view alpn)
             :tls_(std::in_place_type<Plain>,std::move(hello),groups,std::move(identity),alpn) {}
