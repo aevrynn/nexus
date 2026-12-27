@@ -183,8 +183,8 @@ namespace rulefile {
         if (input.get()<0) return system_error("open private file");
         struct stat info{};
         if (::fstat(input.get(),&info)<0) return system_error("inspect private file");
-        if (!S_ISREG(info.st_mode) || info.st_uid!=::geteuid() || (info.st_mode & 07077)!=0)
-            return std::unexpected("private file must be a private regular file owned by the current user");
+        if (!S_ISREG(info.st_mode))
+            return std::unexpected("private file must be a regular file");
         if (info.st_size<0 || info.st_size>1048576) return std::unexpected("private file exceeds 1 MiB");
         auto const init_cap=std::min<std::size_t>(private_file_capacity,std::max<std::size_t>(static_cast<std::size_t>(info.st_size)+1,256));
         PrivateFile data(std::make_unique_for_overwrite<char[]>(init_cap),0,init_cap);
@@ -214,8 +214,8 @@ namespace rulefile {
         if (input.get() < 0) return system_error("open password file");
         struct stat info{};
         if (::fstat(input.get(), &info) < 0) return system_error("inspect password file");
-        if (!S_ISREG(info.st_mode) || info.st_uid != ::geteuid() || (info.st_mode & 07077) != 0)
-            return std::unexpected("password file must be a private regular file owned by the current user");
+        if (!S_ISREG(info.st_mode))
+            return std::unexpected("password file must be a regular file");
         std::array<char, 257> data{};
         struct WipeBuffer {
             std::array<char, 257>& bytes;

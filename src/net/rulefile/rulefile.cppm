@@ -51,7 +51,7 @@ export namespace rulefile {
     [[nodiscard]] auto read_private_file(std::string_view path) -> std::expected<PrivateFile,std::string>;
     [[nodiscard]] auto read_regular_file(std::string_view path,
         std::size_t max_bytes = max_file_bytes) -> std::expected<std::string, std::string>;
-    // Reads a private, owner-controlled ASCII secret from an absolute path.
+    // Reads an ASCII secret from an absolute path.
     [[nodiscard]] auto read_password_file(std::string_view path) -> std::expected<std::string, std::string>;
     [[nodiscard]] auto publish_new_file(std::string_view path, std::string_view data) -> std::expected<void, std::string>;
     [[nodiscard]] auto replace_file(std::string_view path, std::string_view data) -> std::expected<void, std::string>;

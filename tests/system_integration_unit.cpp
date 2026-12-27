@@ -91,7 +91,7 @@ namespace {
         auto unit = platform::render_systemd_unit(sys_spec);
         require(unit.has_value() && unit->contains("User=nexus") && unit->contains("Group=nexus") &&
             unit->contains("StateDirectory=nexus") && unit->contains("TimeoutStopSec=45s") &&
-            unit->contains("RuntimeDirectoryMode=0700") &&
+            unit->contains("ConfigurationDirectoryMode=0755") && unit->contains("RuntimeDirectoryMode=0700") &&
             unit->contains("ExecStopPost=\"/usr/bin/nexus\" --cleanup-tun") &&
             unit->contains("AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_ADMIN") &&
             unit->contains("ExecStartPre=\"/usr/bin/nexus\" check --config \"/etc/nexus/config.kdl\"") &&

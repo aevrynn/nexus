@@ -89,50 +89,6 @@ namespace rulefile {
             }
         };
 
-        auto is_private_owned_handle(HANDLE h) noexcept -> bool {
-            if (!is_regular_non_reparse(h)) return false;
-            std::vector<std::byte> tok_buf;
-            PSID cur_user = current_user_sid(tok_buf);
-            if (!cur_user) return false;
-
-            PSID owner_sid = nullptr;
-            PACL dacl = nullptr;
-            PSECURITY_DESCRIPTOR sd = nullptr;
-            if (::GetSecurityInfo(h, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-                    &owner_sid, nullptr, &dacl, nullptr, &sd) != ERROR_SUCCESS)
-                return false;
-            struct SdGuard { PSECURITY_DESCRIPTOR p; ~SdGuard() { if (p) ::LocalFree(p); } } guard{sd};
-            if (!owner_sid || !::IsValidSid(owner_sid) || !::EqualSid(owner_sid, cur_user)) return false;
-            if (!dacl) return false;
-
-            std::array<std::byte, SECURITY_MAX_SID_SIZE> sys_sid_buf{}, adm_sid_buf{};
-            DWORD sys_sz = static_cast<DWORD>(sys_sid_buf.size()), adm_sz = static_cast<DWORD>(adm_sid_buf.size());
-            bool has_sys = ::CreateWellKnownSid(WinLocalSystemSid, nullptr, sys_sid_buf.data(), &sys_sz) != 0;
-            bool has_adm = ::CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, adm_sid_buf.data(), &adm_sz) != 0;
-            auto allowed_sid = [&](PSID sid) noexcept -> bool {
-                if (!sid || !::IsValidSid(sid)) return false;
-                if (::EqualSid(sid, cur_user)) return true;
-                if (has_sys && ::EqualSid(sid, sys_sid_buf.data())) return true;
-                if (has_adm && ::EqualSid(sid, adm_sid_buf.data())) return true;
-                return false;
-            };
-            ACL_SIZE_INFORMATION info{};
-            if (!::GetAclInformation(dacl, &info, sizeof(info), AclSizeInformation)) return false;
-            for (DWORD i = 0; i < info.AceCount; ++i) {
-                LPVOID raw_ace = nullptr;
-                if (!::GetAce(dacl, i, &raw_ace) || !raw_ace) return false;
-                auto const* hdr = static_cast<ACE_HEADER const*>(raw_ace);
-                if (hdr->AceType == ACCESS_DENIED_ACE_TYPE || hdr->AceType == ACCESS_DENIED_OBJECT_ACE_TYPE) continue;
-                if (hdr->AceType == ACCESS_ALLOWED_ACE_TYPE) {
-                    auto const* ace = static_cast<ACCESS_ALLOWED_ACE const*>(raw_ace);
-                    if (!allowed_sid(reinterpret_cast<PSID>(const_cast<DWORD*>(&ace->SidStart)))) return false;
-                    continue;
-                }
-                return false;
-            }
-            return true;
-        }
-
         auto is_absolute_win_path(std::string_view path) noexcept -> bool {
             if (path.empty() || path.find('\0') != path.npos) return false;
             std::filesystem::path p{std::string(path)};
@@ -228,13 +184,11 @@ namespace rulefile {
     auto read_private_file(std::string_view path) -> std::expected<PrivateFile, std::string> {
         if (!is_absolute_win_path(path)) return std::unexpected("private file path must be absolute");
         std::filesystem::path p{std::string(path)};
-        if (auto sym = platform::is_reparse_or_symlink(p); sym && *sym)
-            return std::unexpected("private file must be a private regular file owned by the current user");
-        WinHandle input(::CreateFileW(p.c_str(), GENERIC_READ | READ_CONTROL, FILE_SHARE_READ,
+        WinHandle input(::CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ,
             nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
         if (input.value == INVALID_HANDLE_VALUE) return win_error("open private file");
-        if (!is_private_owned_handle(input.value))
-            return std::unexpected("private file must be a private regular file owned by the current user");
+        if (!is_regular_non_reparse(input.value))
+            return std::unexpected("private file must be a regular file");
         LARGE_INTEGER sz{};
         if (!::GetFileSizeEx(input.value, &sz)) return win_error("inspect private file");
         if (sz.QuadPart < 0 || sz.QuadPart > 1048576) return std::unexpected("private file exceeds 1 MiB");
@@ -264,13 +218,11 @@ namespace rulefile {
     auto read_password_file(std::string_view path) -> std::expected<std::string, std::string> {
         if (!is_absolute_win_path(path)) return std::unexpected("password path must be absolute");
         std::filesystem::path p{std::string(path)};
-        if (auto sym = platform::is_reparse_or_symlink(p); sym && *sym)
-            return std::unexpected("password file must be a private regular file owned by the current user");
-        WinHandle input(::CreateFileW(p.c_str(), GENERIC_READ | READ_CONTROL, FILE_SHARE_READ,
+        WinHandle input(::CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ,
             nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
         if (input.value == INVALID_HANDLE_VALUE) return win_error("open password file");
-        if (!is_private_owned_handle(input.value))
-            return std::unexpected("password file must be a private regular file owned by the current user");
+        if (!is_regular_non_reparse(input.value))
+            return std::unexpected("password file must be a regular file");
         std::array<char, 257> data{};
         struct WipeBuffer {
             std::array<char, 257>& bytes;

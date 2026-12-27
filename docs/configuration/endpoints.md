@@ -43,7 +43,7 @@
 
 | KDL 键 | 必填 | 类型 / 范围 | 默认值 | 说明与约束 |
 | --- | --- | --- | --- | --- |
-| `private-key-file` | **是** | 绝对路径（`0600`） | — | WireGuard 私钥文件。 |
+| `private-key-file` | **是** | 绝对路径（运行账号可读） | — | WireGuard 私钥文件。 |
 | `local-address` / `address` | 否 | 可重复 IP 或 CIDR | `10.0.0.2`（仅设 IPv6 时清除默认 IPv4） | 本端隧道地址。 |
 | `listen-port` | 否 | `0..65535` | `0` | 本地 UDP 监听端口。 |
 | `connect-timeout-ms` | 否 | `1..3600000` | `10000` | — |
@@ -60,7 +60,7 @@
 | `control-server-name` / `ca-file` / `control-key` | 字符串 / 绝对路径 / 公钥串 | 系统 CA；省略 `control-key` 时自动 `GET /key?v=<capver>` 拉取 | 显式填 `control-key` 启用强公钥固定。 |
 | `derp { ... }` 或可重复 `derp-candidate { ... }` | 互斥；省略时自动消费控制面动态 `DERPMap` | 自动选择 `home_derp` | 块内字段：**必填 `region`/`region-id`（`1..65535`）+ `server`（或 `server-address`）且端口非零**；可选 `server-url`（`https://...`）、`authority`、`server-name`、`ca-file`、`public-key`/`server-key`。 |
 | `listen` / `listen-port` | `host="<num-ip>" port=<0..65535>` / `0..65535` | `0.0.0.0:0` | 本地 WireGuard UDP 监听。 |
-| `auth-key-file` / `state-dir` | 绝对路径（`0600`）/ 绝对目录 | 未设置 | 节点认证密钥与持久化状态目录。 |
+| `auth-key-file` / `state-dir` | 绝对路径（运行账号可读）/ 绝对目录 | 未设置 | 节点认证密钥与持久化状态目录。 |
 | `hostname` / `ephemeral` | `1..63` B / `#bool` | `""` / `#false` | 节点名与临时节点标志。 |
 | `accept-routes` / `advertise-routes`(`advertise-route`) | `#bool` / CIDR 列表（允许 `/0`） | `#false` / 空 | 接收/广播子网路由。 |
 | `exit-node` / `exit-node-allow-lan-access` | 节点名或 IP / `#bool` | `""` / `#true` | 出口节点与局域网直连放行。 |

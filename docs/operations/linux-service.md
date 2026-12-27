@@ -10,7 +10,7 @@ Nexus 提供完整的独立 Linux 二进制、CLI 服务管理命令（`nexus se
 | 持久状态 | `/var/lib/nexus/`（多实例平级目录 `/var/lib/nexus-%i/`，`StateDirectory=nexus-%i`） | 策略组手动选择（`selectors.state`）、FakeIP WAL/检查点等影响正确性的持久状态 |
 | 可丢弃缓存 | `/var/cache/nexus/`（多实例平级目录 `/var/cache/nexus-%i/`，`CacheDirectory=nexus-%i`） | DNS 磁盘快照（`NXDN04`）与远程规则集内容寻址缓存，可独立清理而不破坏持久状态 |
 | 运行时目录 | `/run/nexus/`（多实例平级目录 `/run/nexus-%i/`，`RuntimeDirectory=nexus-%i`） | 本地 IPC 控制套接字（`control.sock`）、实例独占锁与运行期状态 |
-| 凭据文件 | `/etc/nexus/secrets/`（目录 `0700`，文件 `0600`，属主 `nexus`） | 密钥、UUID、密码与控制面 Bearer Token，严禁组/其他用户可读 |
+| 凭据文件 | `/etc/nexus/secrets/`（权限由管理员配置） | 密钥、UUID、密码与控制面 Bearer Token，仅授权需要的账号读取 |
 | 日志输出 | 默认继承 `stderr`（由 `journald` 收集） | 也可在 `log { ... }` 中显式配置轮转文件 sink 或原生 `journald` sink（`log-journald` 特性） |
 
 仓库在 `packaging/systemd/` 提供标准单实例单元 [nexus.service](../../packaging/systemd/nexus.service) 与模板单元 [nexus@.service](../../packaging/systemd/nexus@.service)，以及 OpenWrt 的 [nexus.init](../../packaging/openwrt/nexus.init)。多实例部署时除隔离状态与运行目录外，还须确保监听端口、TUN 设备名、nftables 表名与 `fwmark` 不发生冲突（见[Linux 网络集成](../platform/linux/networking.md)）。
@@ -44,11 +44,12 @@ Nexus 提供完整的独立 Linux 二进制、CLI 服务管理命令（`nexus se
 run0 pacman -U ./nexus-0.1.0-1-x86_64.pkg.tar.zst
 pacman -Q nexus
 getent passwd nexus
-run0 install -d -o root -g nexus -m 0750 /etc/nexus /etc/nexus/rules
+run0 install -d -o root -g nexus -m 0755 /etc/nexus
+run0 install -d -o root -g nexus -m 0755 /etc/nexus/rules
 run0 install -d -o nexus -g nexus -m 0700 /etc/nexus/secrets
 ```
 
-将主配置和本地规则集以 `root:nexus`、`0640` 安装。将凭据分文件保存为 `nexus:nexus`、`0600`，在 KDL 中引用绝对路径。配置里的远程规则、缓存及状态目录应独立于旧服务。不要把旧服务的缓存数据库作为 Nexus 状态文件。
+顶层目录允许普通用户列出文件名。无内联凭据且允许本地用户查看的主配置和规则可使用 `0644`。含敏感信息时可用 `root:nexus`、`0640`。凭据文件权限由管理员设置，服务账号需有读取权限。`nexus generate` 将结果写到标准输出，重定向创建文件时由 shell 和 `umask` 决定权限。配置里的远程规则、缓存及状态目录应独立于旧服务。不要把旧服务的缓存数据库作为 Nexus 状态文件。
 
 从 sing-box 迁移时，逐项核对入站、出站链、DNS、路由顺序和控制面。`convert-config` 只能辅助导入，无法自动复现整套系统路由。特别注意以下几项。
 

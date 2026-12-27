@@ -111,7 +111,7 @@ namespace {
         if (t::ClientCredential::create_pem("not a cert", client_p256.key_pem)) return false;
         if (t::ClientCredential::create_pem(client_p256.cert_pem, "not a key")) return false;
 
-        // File loading (0600 private key succeeds; 0644 rejected)
+        // The OS controls read access, including group-readable service credentials.
         auto dir = std::filesystem::temp_directory_path() / ("nexus-mtls-test-" + std::to_string(::getpid()));
         std::filesystem::create_directories(dir);
         struct Cleanup { std::filesystem::path d; ~Cleanup() { std::error_code ec; std::filesystem::remove_all(d, ec); } } cleanup{dir};
@@ -119,8 +119,8 @@ namespace {
         auto key_path = dir / "client.key";
         { std::ofstream f(cert_path, std::ios::binary); f << client_p256.cert_pem; }
         { std::ofstream f(key_path, std::ios::binary); f << client_p256.key_pem; }
-        ::chmod(key_path.c_str(), 0644);
-        if (t::ClientCredential::load_files(cert_path.string(), key_path.string())) return false;
+        ::chmod(key_path.c_str(), 0640);
+        if (!t::ClientCredential::load_files(cert_path.string(), key_path.string())) return false;
         ::chmod(key_path.c_str(), 0600);
         auto from_files = t::load_client_credential(cert_path.string(), key_path.string());
         if (!from_files || !std::ranges::equal(from_files->certificate(), client_p256.cert_der)) return false;

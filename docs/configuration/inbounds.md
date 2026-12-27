@@ -62,7 +62,7 @@ user-limits {
 | KDL 键 | 类型 | 默认值 | 说明与约束 |
 | --- | --- | --- | --- |
 | `certificate-file` | 绝对路径 | `""` | 证书链 PEM 文件；必须与 `private-key-file` 成对出现，与 `certificate-provider` 互斥。 |
-| `private-key-file` | 绝对路径 | `""` | 私钥 PEM 文件（`0600`）；与 `certificate-file` 成对。 |
+| `private-key-file` | 绝对路径 | `""` | 私钥 PEM 文件（运行账号可读）；与 `certificate-file` 成对。 |
 | `certificate-provider` | 有效名称 | `""` | 引用 `"acme"`（需配置 `services { acme }`）或 `certificate-providers` 中声明的 `tailscale` 标签；与静态证书及 `cert-hot-reload #true` 互斥。 |
 | `cert-hot-reload` | `#bool` | `#false` | 监听证书文件变化自动热重载；与 `certificate-provider` 及 REALITY 互斥。 |
 | `ech-key-file` | 绝对路径 | `""` | 服务端 ECH 密钥文件；**在 `vless` XHTTP H3、`http` H3、`naive` H3/`both` 上被拒绝**。 |

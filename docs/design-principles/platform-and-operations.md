@@ -31,7 +31,7 @@
 - **Winsock2 套接字与系统 DNS 陷阱防护**：共享 UDP 套接字必须关闭 `SIO_UDP_CONNRESET`，防止对端返回 ICMP Port Unreachable 导致后续无关联 `recvfrom` 触发 `WSAECONNRESET` 误杀；出站网卡绑定区分 `IP_UNICAST_IF`（网络字节序大端）与 `IPV6_UNICAST_IF`（主机字节序）；系统 DNS 采集必须剔除已废弃的站点本地伪 IPv6 DNS（`fec0::/10`）；进程反查对伪 PID `0`（`:System Idle Process`）与 `4`（`:System`）做显式映射。
 - **回环防火墙放行**：部分 Windows 环境会拦截未放行程序在 `127.0.0.1` 上的监听端口；按可执行文件绝对路径幂等添加防火墙规则（优先原生 COM `INetFwPolicy2`，若涉及命令行须剥离 `\\?\` 前缀并读取 `stdout` 报错）。
 - **系统代理原子快照与优雅降级**：开启前完整快照 `ProxyEnable` / `ProxyServer` / `ProxyOverride`，同步清理残留 PAC 标志，退出时精确还原；无桌面环境（如无 `gsettings`）时优雅降级，不阻断代理核心启动。
-- **单实例唤醒、文件 DACL 校验与提权沙箱**：Windows 用命名 Mutex、Linux/macOS 用 `$XDG_RUNTIME_DIR` UDS 实现单实例互斥与二次启动唤醒前台；私有状态/密钥文件使用基于进程 `TokenOwner`/`TokenUser` SID 的受保护 DACL 并拒绝重解析点，桌面端启动内核前校验可执行文件 DACL 禁止 `Everyone`/`Users` 写入（`desktop/src/os_platform_windows.cpp`），提权 TUN 助手对 `config.kdl` 执行严格沙箱暂存（`desktop/src/tun_helper_kdl_stage.cpp`）；记录 UAC 取消状态避免反复弹窗，诊断模式禁止修改宿主机防火墙与系统代理；验证收进托盘后事件循环空闲 CPU 趋近于 0%。
+- **单实例唤醒、文件 DACL 校验与提权沙箱**：Windows 用命名 Mutex、Linux/macOS 用 `$XDG_RUNTIME_DIR` UDS 实现单实例互斥与二次启动唤醒前台；程序创建的私有状态和托管密钥使用基于进程 `TokenOwner`/`TokenUser` SID 的受保护 DACL 并拒绝重解析点，桌面端启动内核前校验可执行文件 DACL 禁止 `Everyone`/`Users` 写入（`desktop/src/os_platform_windows.cpp`），提权 TUN 助手对 `config.kdl` 执行严格沙箱暂存（`desktop/src/tun_helper_kdl_stage.cpp`）；记录 UAC 取消状态避免反复弹窗，诊断模式禁止修改宿主机防火墙与系统代理；验证收进托盘后事件循环空闲 CPU 趋近于 0%。
 
 ## 5. 路由器与嵌入式打包
 

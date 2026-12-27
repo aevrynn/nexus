@@ -460,6 +460,18 @@ routing {{ final "direct"; }}
 
 auto main() -> int {
     TempDir tmp("nexus-w38-r6");
+    auto credential = (tmp.path / "credential").string();
+    write_text(credential, "fixture\n");
+    for (auto mode : {0600, 0640, 0644}) {
+        check(::chmod(credential.c_str(), mode) == 0, "set credential mode");
+        check(rulefile::read_password_file(credential) == "fixture", "OS-readable password");
+        check(rulefile::read_private_file(credential).has_value(), "OS-readable key");
+    }
+    auto link = (tmp.path / "credential-link").string();
+    fs::create_symlink(credential, link);
+    check(!rulefile::read_password_file(link) && !rulefile::read_private_file(link), "reject credential symlinks");
+    check(!rulefile::read_password_file(tmp.path.string()) && !rulefile::read_private_file(tmp.path.string()),
+          "reject credential directories");
     test_r6_1_print_merged_persists_secrets(tmp);
     test_r6_2_proxy_single_to_dual_rematches_family();
     run_r6_3_case("address", false);

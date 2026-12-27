@@ -121,7 +121,7 @@ export namespace platform {
             out += "User=nexus\n";
             out += "Group=nexus\n";
             out += "ConfigurationDirectory=nexus\n";
-            out += "ConfigurationDirectoryMode=0750\n";
+            out += "ConfigurationDirectoryMode=0755\n";
             out += "StateDirectory=nexus\n";
             out += "StateDirectoryMode=0700\n";
             out += "CacheDirectory=nexus\n";
