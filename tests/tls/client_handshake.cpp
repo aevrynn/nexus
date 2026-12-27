@@ -1,5 +1,8 @@
 import std;
 import tls.client_handshake;
+import tls.outbound_fragment;
+import capy;
+import corosio;
 static thread_local int fail_after=-1;
 void* operator new(std::size_t size) {
     if (fail_after==0) { fail_after=-1; throw std::bad_alloc{}; }
@@ -14,7 +17,56 @@ using Bytes=std::vector<std::uint8_t>; using View=std::span<std::uint8_t const>;
 auto read(std::string const& file) -> Bytes { std::ifstream f("tests/fixtures/tls-trust/"+file,std::ios::binary); return Bytes(std::istreambuf_iterator<char>(f),{}); }
 auto hex(std::string_view s) -> Bytes { auto n=[](char x){return x<='9'?x-'0':x-'a'+10;}; Bytes b; for (std::size_t i=0;i<s.size();i+=2) b.push_back(static_cast<std::uint8_t>((n(s[i])<<4)|n(s[i+1]))); return b; }
 auto dns(std::string_view s) -> View { return {reinterpret_cast<std::uint8_t const*>(s.data()),s.size()}; }
+
+namespace {
+    struct FragmentSink {
+        Bytes sent;
+        std::vector<std::size_t> requests;
+        std::size_t limit=64;
+        auto write_some(capy::const_buffer bytes) -> capy::task<capy::results<std::size_t>> {
+            requests.push_back(bytes.size());
+            auto size=std::min(bytes.size(),limit);
+            auto* first=static_cast<std::uint8_t const*>(bytes.data());
+            sent.insert(sent.end(),first,first+size);
+            co_return capy::results<std::size_t>{std::error_code{},size};
+        }
+    };
+
+    auto check_fragments(bool& passed) -> capy::task<void> {
+        // Dummy CCS, short ClientHello, then two bytes of the next record.
+        auto wire=hex("140303000101160303000501000001001703");
+        auto records=hex("1403030001011603030003010000160303000201001703");
+        auto deadline=std::chrono::steady_clock::time_point::max();
+        t::OutboundFragmentOptions opts{.enabled=true,.min_bytes=3,.max_bytes=3,.fallback_delay_ms=0};
+        FragmentSink tcp;
+        if (co_await t::write_fragmented_client_hello(tcp,wire,opts,deadline)) co_return;
+        if (tcp.sent!=wire || tcp.requests!=std::vector<std::size_t>{6,3,3,3,1,2}) co_return;
+        opts.record_fragment=true;
+        FragmentSink both;
+        if (co_await t::write_fragmented_client_hello(both,wire,opts,deadline)) co_return;
+        if (both.sent!=records || both.requests!=std::vector<std::size_t>{6,8,7,2}) co_return;
+        opts.enabled=false;
+        FragmentSink tls_only;
+        if (co_await t::write_fragmented_client_hello(tls_only,wire,opts,deadline)) co_return;
+        if (tls_only.sent!=records || tls_only.requests!=std::vector<std::size_t>{6,15,2}) co_return;
+        FragmentSink partial;
+        partial.limit=2;
+        if (co_await t::write_fragmented_client_hello(partial,wire,opts,deadline) || partial.sent!=records) co_return;
+        FragmentSink stopped;
+        stopped.limit=0;
+        auto ec=co_await t::write_fragmented_client_hello(stopped,wire,opts,deadline);
+        passed=ec==std::errc::broken_pipe && stopped.requests.size()==1;
+    }
+}
+
 int main() {
+    {
+        auto context=corosio::make_io_context(false);
+        bool passed=false;
+        capy::run_async(context.get_executor())(check_fragments(passed));
+        (void)context.run();
+        if (!passed) return 40;
+    }
     auto ch=read("client_wire.bin"), sh=read("server_wire.bin"), cert=read("certificate.bin"), sig=read("flight-signature.bin"), root=read("root.der");
     if (ch.empty() || sh.empty() || cert.empty() || sig.size()!=256 || root.empty()) return 1;
     auto private_bytes=hex("49af42ba7f7994852d713ef2784bcbcaa7911de26adc5642cb634540e7ea5005"); std::array<View,1> anchors{root};

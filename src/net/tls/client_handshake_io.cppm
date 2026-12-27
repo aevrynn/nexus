@@ -63,6 +63,7 @@ export namespace tls {
         [[nodiscard]] auto fragment_options() const noexcept -> OutboundFragmentOptions const& { return fragment_; }
         auto set_client_credential(SharedClientCredential credential) noexcept -> void;
         [[nodiscard]] auto negotiated() const noexcept -> EncryptedExtensions const*;
+        [[nodiscard]] auto take_ech_retry_configs() && noexcept -> crypto::Bytes { return std::move(ech_retry_configs_); }
         [[nodiscard]] auto ech_retry_configs() const noexcept -> std::span<std::uint8_t const> { return ech_retry_configs_; }
         [[nodiscard]] auto take_application_records() -> std::expected<ApplicationRecords,ClientHandshakeIoError>;
     };

@@ -5,6 +5,7 @@ import tls.outbound_fragment;
 import platform.socket_options;
 import tls.application_io;
 import tls.corosio_application;
+import net.unified_stream;
 import capy;
 import corosio;
 
@@ -26,22 +27,18 @@ export namespace tls::detail {
         while (!handshake.complete()) {
             auto tick=handshake.tick(now());
             if (!tick) co_return LoopResult{std::error_code{}, std::optional<AsyncHandshakeError>(tick.error()==ClientHandshakeIoError::timeout ? AsyncHandshakeError::timeout : AsyncHandshakeError::protocol)};
-            if (!handshake.pending_output().empty()) {
-                auto pending=handshake.pending_output();
-                if (fragmented_client_hellos < 2 && handshake.fragment_options().active() && has_client_hello_record(pending)) {
-                    auto error=co_await write_fragmented_client_hello(socket,pending,handshake.fragment_options(),deadline);
-                    if (error) {
-                        if (capy::is_timeout(error)) { (void)handshake.cancel(); co_return LoopResult{error, std::optional<AsyncHandshakeError>(AsyncHandshakeError::timeout)}; }
-                        auto tick2=handshake.tick(now());
-                        if (!tick2) co_return LoopResult{error, std::optional<AsyncHandshakeError>(tick2.error()==ClientHandshakeIoError::timeout ? AsyncHandshakeError::timeout : AsyncHandshakeError::protocol)};
-                        (void)handshake.cancel(); co_return LoopResult{error, std::optional<AsyncHandshakeError>(AsyncHandshakeError::transport)};
-                    }
+            if (auto pending=handshake.pending_output(); !pending.empty()) {
+                std::error_code error;
+                std::size_t n=pending.size();
+                auto slice=fragmented_client_hellos<2 && handshake.fragment_options().active()
+                    ? locate_client_hello_record(pending) : std::nullopt;
+                if (slice) {
+                    error=co_await write_client_hello(socket,pending,*slice,handshake.fragment_options(),deadline);
                     ++fragmented_client_hellos;
-                    auto written=handshake.written(pending.size(),now());
-                    if (!written) co_return LoopResult{std::error_code{}, std::optional<AsyncHandshakeError>(written.error()==ClientHandshakeIoError::timeout ? AsyncHandshakeError::timeout : AsyncHandshakeError::protocol)};
-                    continue;
+                } else {
+                    auto [ec,sent]=co_await socket.write_some(capy::const_buffer(pending.data(),pending.size()));
+                    error=ec; n=sent;
                 }
-                auto [error,n]=co_await socket.write_some(capy::const_buffer(pending.data(),pending.size()));
                 if (error || n==0 || n>pending.size()) {
                     if (capy::is_timeout(error)) { (void)handshake.cancel(); co_return LoopResult{error, std::optional<AsyncHandshakeError>(AsyncHandshakeError::timeout)}; }
                     auto tick2=handshake.tick(now());
@@ -116,6 +113,7 @@ export namespace tls::detail {
         [[nodiscard]] auto negotiated() const noexcept -> EncryptedExtensions const* {
             return state_==State::ready ? &*negotiated_ : nullptr;
         }
+        [[nodiscard]] auto take_ech_retry_configs() && noexcept -> crypto::Bytes { return std::move(ech_retry_configs_); }
         [[nodiscard]] auto ech_retry_configs() const noexcept -> std::span<std::uint8_t const> {
             return ech_retry_configs_;
         }
@@ -134,8 +132,7 @@ export namespace tls::detail {
             auto result=co_await corosio_handshake(socket_,*handshake_);
             if (canceled_ || !result) {
                 if (canceled_) (void)handshake_->cancel();
-                else if (auto rc=handshake_->ech_retry_configs(); !rc.empty())
-                    ech_retry_configs_.assign(rc.begin(),rc.end());
+                else ech_retry_configs_=std::move(*handshake_).take_ech_retry_configs();
                 state_=State::stopped; handshake_.reset();
                 co_return std::unexpected(canceled_ ? AsyncHandshakeError::transport : result.error());
             }
@@ -178,3 +175,12 @@ export namespace tls::detail {
             -> capy::task<std::expected<void,AsyncHandshakeError>>;
     };
 }
+
+// Own the handshake coroutine once for each common transport. Other layered
+// sockets continue to instantiate their own statically bound operations.
+template auto tls::detail::ClientConnection<corosio::tcp_socket>::start()
+    -> capy::task<std::expected<void,tls::detail::AsyncHandshakeError>>;
+template auto tls::detail::ClientConnection<net::UnifiedStreamSocket>::start()
+    -> capy::task<std::expected<void,tls::detail::AsyncHandshakeError>>;
+template auto tls::detail::ClientConnection<tls::detail::FastOpenSocket>::start()
+    -> capy::task<std::expected<void,tls::detail::AsyncHandshakeError>>;

@@ -83,20 +83,6 @@ export namespace tls {
         }
 
         template<class Socket>
-        auto write_all_chunk(Socket& socket, std::span<std::uint8_t const> chunk)
-            -> capy::task<std::error_code> {
-            std::size_t off = 0;
-            while (off < chunk.size()) {
-                auto [ec, n] = co_await socket.write_some(
-                    capy::const_buffer(chunk.data() + off, chunk.size() - off));
-                if (ec || n == 0 || n > chunk.size() - off)
-                    co_return ec ? ec : std::make_error_code(std::errc::broken_pipe);
-                off += n;
-            }
-            co_return std::error_code{};
-        }
-
-        template<class Socket>
         auto stagger_after_chunk(Socket& socket, std::chrono::milliseconds budget,
                                  std::chrono::steady_clock::time_point deadline) -> capy::task<void> {
             if (budget.count() <= 0) co_return;
@@ -105,7 +91,9 @@ export namespace tls {
             if (stop_at <= now) co_return;
             while (now < stop_at) {
                 if (tcp_acked_all(socket)) co_return;
-                auto step = std::min(stop_at, now + std::chrono::milliseconds(2));
+                auto step = stop_at;
+                if constexpr (requires { socket.native_handle(); })
+                    step = std::min(stop_at, now + std::chrono::milliseconds(2));
                 auto [ec] = co_await corosio::delay(step);
                 if (ec) co_return;
                 now = std::chrono::steady_clock::now();
@@ -189,78 +177,111 @@ export namespace tls {
         return std::nullopt;
     }
 
-    [[nodiscard]] inline auto plan_client_hello_splits(std::span<std::uint8_t const> wire,
-                                                       OutboundFragmentOptions const& opts,
-                                                       std::uint64_t seed) -> std::vector<std::size_t> {
-        if (wire.size() <= 1 || !is_client_hello_record(wire))
-            return wire.empty() ? std::vector<std::size_t>{} : std::vector<std::size_t>{wire.size()};
-        std::size_t lo = std::clamp<std::size_t>(opts.min_bytes, 1, 16384);
-        std::size_t hi = std::clamp<std::size_t>(std::max<std::size_t>(opts.min_bytes, opts.max_bytes), lo, 16384);
-        std::uint64_t prng = seed ? seed : 0x5eed1234abcd5678ULL;
-        auto next_step = [&]() -> std::size_t {
-            if (lo == hi) return lo;
-            return lo + static_cast<std::size_t>(utility::next_splitmix64(prng) % (hi - lo + 1));
+    namespace detail {
+        struct FragmentPlan {
+            crypto::Bytes records;
+            std::vector<std::size_t> chunks;
+            std::chrono::milliseconds gap{};
         };
-        std::optional<std::size_t> mandatory_cut;
-        if (auto sni = locate_client_hello_sni(wire); sni && sni->host_len >= 2) {
-            auto cut = detail::choose_sni_cut(wire, *sni, prng);
-            if (cut > 0 && cut < wire.size()) mandatory_cut = cut;
-        }
-        std::vector<std::size_t> chunks;
-        chunks.reserve(wire.size() / std::max<std::size_t>(lo, 1) + 4);
-        std::size_t pos = 0;
-        while (pos < wire.size()) {
-            std::size_t remaining = wire.size() - pos;
-            std::size_t take = std::min(remaining, next_step());
-            if (mandatory_cut && pos < *mandatory_cut && pos + take > *mandatory_cut) {
-                take = *mandatory_cut - pos;
+
+        // The caller has located one complete ClientHello. Split the payload
+        // for new TLS records, or the original wire image for TCP-only splits.
+        [[nodiscard]] auto plan_fragments(std::span<std::uint8_t const> wire,
+                                           OutboundFragmentOptions opts, std::uint64_t seed) -> FragmentPlan {
+            auto lo = std::clamp<std::size_t>(opts.min_bytes, 1, 16384);
+            auto hi = std::clamp<std::size_t>(std::max(opts.min_bytes, opts.max_bytes), lo, 16384);
+            std::uint64_t prng = seed ? seed : 0x5eed1234abcd5678ULL;
+            auto cut = wire.size();
+            if (auto sni = locate_client_hello_sni(wire); sni && sni->host_len >= 2)
+                cut = choose_sni_cut(wire, *sni, prng);
+
+            FragmentPlan plan;
+            std::size_t pos = opts.record_fragment ? 5 : 0;
+            auto capacity = (wire.size() - pos) / lo + 2;
+            if (opts.record_fragment) plan.records.reserve(wire.size() + capacity * 5);
+            if (opts.enabled) plan.chunks.reserve(capacity);
+            while (pos < wire.size()) {
+                auto step = lo == hi ? lo : lo + static_cast<std::size_t>(utility::next_splitmix64(prng) % (hi - lo + 1));
+                auto take = std::min(step, (pos < cut ? cut : wire.size()) - pos);
+                if (opts.record_fragment) {
+                    auto& out = plan.records;
+                    out.push_back(0x16);
+                    out.push_back(wire[1]);
+                    out.push_back(wire[2]);
+                    out.push_back(static_cast<std::uint8_t>(take >> 8));
+                    out.push_back(static_cast<std::uint8_t>(take & 0xff));
+                    auto payload = wire.subspan(pos, take);
+                    out.insert(out.end(), payload.begin(), payload.end());
+                }
+                if (opts.enabled) plan.chunks.push_back(take + (opts.record_fragment ? 5 : 0));
+                pos += take;
             }
-            if (take == 0) take = 1;
-            chunks.push_back(take);
-            pos += take;
+            if (opts.fallback_delay_ms && plan.chunks.size() > 1)
+                plan.gap = std::chrono::milliseconds(std::clamp<std::uint32_t>(
+                    opts.fallback_delay_ms / static_cast<std::uint32_t>(plan.chunks.size() - 1), 1, 25));
+            return plan;
         }
-        return chunks;
+
+        template<class Socket>
+        auto write_client_hello(Socket& socket, std::span<std::uint8_t const> wire,
+                                ClientHelloSlice slice, OutboundFragmentOptions opts,
+                                std::chrono::steady_clock::time_point deadline) -> capy::task<std::error_code> {
+            auto chunk = wire.first(slice.offset);
+            auto tail = wire.subspan(slice.offset + slice.length);
+            FragmentPlan plan;
+            std::span<std::uint8_t const> remaining;
+            std::size_t index = 0;
+            for (;;) {
+                // Drain each span in this frame, including partial writes of
+                // the optional CCS prefix and any bytes following the hello.
+                while (!chunk.empty()) {
+                    auto [ec, n] = co_await socket.write_some(capy::const_buffer(chunk.data(), chunk.size()));
+                    if (ec || n == 0 || n > chunk.size())
+                        co_return ec ? ec : std::make_error_code(std::errc::broken_pipe);
+                    chunk = chunk.subspan(n);
+                }
+                if (slice.length) {
+                    auto hello = wire.subspan(slice.offset, slice.length);
+                    slice.length = 0;
+                    auto seed = random_seed();
+                    enable_tcp_nodelay(socket);
+                    deadline = std::min(deadline, std::chrono::steady_clock::now() +
+                                        std::chrono::milliseconds(opts.fallback_delay_ms));
+                    plan = plan_fragments(hello, opts, seed);
+                    remaining = opts.record_fragment ? std::span<std::uint8_t const>(plan.records) : hello;
+                } else if (remaining.empty()) {
+                    if (tail.empty()) co_return std::error_code{};
+                    chunk = std::exchange(tail, {});
+                    continue;
+                } else if (plan.gap.count() > 0) {
+                    co_await stagger_after_chunk(socket, plan.gap, deadline);
+                }
+                auto size = plan.chunks.empty() ? remaining.size() : plan.chunks[index++];
+                chunk = remaining.first(size);
+                remaining = remaining.subspan(size);
+            }
+        }
+    }
+
+    [[nodiscard]] inline auto plan_client_hello_splits(std::span<std::uint8_t const> wire,
+                                                       OutboundFragmentOptions const& options,
+                                                       std::uint64_t seed) -> std::vector<std::size_t> {
+        if (!is_client_hello_record(wire))
+            return wire.empty() ? std::vector<std::size_t>{} : std::vector<std::size_t>{wire.size()};
+        auto opts = options;
+        opts.record_fragment = false;
+        opts.enabled = true;
+        return detail::plan_fragments(wire, opts, seed).chunks;
     }
 
     [[nodiscard]] inline auto fragment_client_hello_records(std::span<std::uint8_t const> wire,
-                                                            OutboundFragmentOptions const& opts,
+                                                            OutboundFragmentOptions const& options,
                                                             std::uint64_t seed) -> crypto::Bytes {
-        if (!is_client_hello_record(wire))
-            return crypto::Bytes(wire.begin(), wire.end());
-        auto payload = wire.subspan(5);
-        if (payload.size() <= 1)
-            return crypto::Bytes(wire.begin(), wire.end());
-        std::size_t lo = std::clamp<std::size_t>(opts.min_bytes, 1, 16384);
-        std::size_t hi = std::clamp<std::size_t>(std::max<std::size_t>(opts.min_bytes, opts.max_bytes), lo, 16384);
-        std::uint64_t prng = seed ? seed : 0x5eed1234abcd5678ULL;
-        auto next_step = [&]() -> std::size_t {
-            if (lo == hi) return lo;
-            return lo + static_cast<std::size_t>(utility::next_splitmix64(prng) % (hi - lo + 1));
-        };
-        std::optional<std::size_t> mandatory_cut;
-        if (auto sni = locate_client_hello_sni(wire); sni && sni->host_len >= 2) {
-            auto cut = detail::choose_sni_cut(wire, *sni, prng);
-            if (cut > 5 && cut < wire.size()) mandatory_cut = cut - 5;
-        }
-        crypto::Bytes out;
-        out.reserve(wire.size() + (payload.size() / std::max<std::size_t>(lo, 1) + 2) * 5);
-        std::size_t pos = 0;
-        while (pos < payload.size()) {
-            std::size_t remaining = payload.size() - pos;
-            std::size_t take = std::min(remaining, next_step());
-            if (mandatory_cut && pos < *mandatory_cut && pos + take > *mandatory_cut)
-                take = *mandatory_cut - pos;
-            if (take == 0) take = 1;
-            out.push_back(0x16);
-            out.push_back(wire[1]);
-            out.push_back(wire[2]);
-            out.push_back(static_cast<std::uint8_t>(take >> 8));
-            out.push_back(static_cast<std::uint8_t>(take & 0xff));
-            out.insert(out.end(), payload.begin() + static_cast<std::ptrdiff_t>(pos),
-                       payload.begin() + static_cast<std::ptrdiff_t>(pos + take));
-            pos += take;
-        }
-        return out;
+        if (!is_client_hello_record(wire)) return crypto::Bytes(wire.begin(), wire.end());
+        auto opts = options;
+        opts.record_fragment = true;
+        opts.enabled = false;
+        return detail::plan_fragments(wire, opts, seed).records;
     }
 
     template<class Socket>
@@ -269,75 +290,6 @@ export namespace tls {
                                        std::chrono::steady_clock::time_point deadline)
         -> capy::task<std::error_code> {
         auto slice = opts.active() ? locate_client_hello_record(wire) : std::nullopt;
-        if (!slice) co_return co_await detail::write_all_chunk(socket, wire);
-        if (slice->offset > 0) {
-            auto ec = co_await detail::write_all_chunk(socket, wire.first(slice->offset));
-            if (ec) co_return ec;
-        }
-        auto ch = wire.subspan(slice->offset, slice->length);
-        auto tail = wire.subspan(slice->offset + slice->length);
-        auto seed = detail::random_seed();
-        detail::enable_tcp_nodelay(socket);
-        auto total_cap = std::chrono::milliseconds(opts.fallback_delay_ms);
-        auto start_time = std::chrono::steady_clock::now();
-        auto delay_limit = std::min(deadline, start_time + total_cap);
-
-        if (opts.record_fragment) {
-            auto fragmented = fragment_client_hello_records(ch, opts, seed);
-            if (!opts.enabled) {
-                auto ec = co_await detail::write_all_chunk(socket, fragmented);
-                if (ec || tail.empty()) co_return ec;
-                co_return co_await detail::write_all_chunk(socket, tail);
-            }
-            // Send record-by-record with bounded stagger.
-            std::vector<std::size_t> rec_sizes;
-            for (std::size_t off = 0; off + 5 <= fragmented.size();) {
-                auto len = std::size_t{detail::read_u16_be(fragmented, off + 3)};
-                if (5 + len > fragmented.size() - off) break;
-                rec_sizes.push_back(5 + len);
-                off += 5 + len;
-            }
-            if (rec_sizes.size() <= 1) {
-                auto ec = co_await detail::write_all_chunk(socket, fragmented);
-                if (ec || tail.empty()) co_return ec;
-                co_return co_await detail::write_all_chunk(socket, tail);
-            }
-            auto per_gap = opts.fallback_delay_ms > 0
-                ? std::chrono::milliseconds(std::clamp<std::uint32_t>(
-                    opts.fallback_delay_ms / static_cast<std::uint32_t>(rec_sizes.size() - 1), 1, 25))
-                : std::chrono::milliseconds(0);
-            std::size_t off = 0;
-            for (std::size_t i = 0; i < rec_sizes.size(); ++i) {
-                auto ec = co_await detail::write_all_chunk(
-                    socket, std::span<std::uint8_t const>(fragmented).subspan(off, rec_sizes[i]));
-                if (ec) co_return ec;
-                off += rec_sizes[i];
-                if (i + 1 < rec_sizes.size() && per_gap.count() > 0)
-                    co_await detail::stagger_after_chunk(socket, per_gap, delay_limit);
-            }
-            if (!tail.empty()) co_return co_await detail::write_all_chunk(socket, tail);
-            co_return std::error_code{};
-        }
-
-        auto chunks = plan_client_hello_splits(ch, opts, seed);
-        if (chunks.size() <= 1) {
-            auto ec = co_await detail::write_all_chunk(socket, ch);
-            if (ec || tail.empty()) co_return ec;
-            co_return co_await detail::write_all_chunk(socket, tail);
-        }
-        auto per_gap = opts.fallback_delay_ms > 0
-            ? std::chrono::milliseconds(std::clamp<std::uint32_t>(
-                opts.fallback_delay_ms / static_cast<std::uint32_t>(chunks.size() - 1), 1, 25))
-            : std::chrono::milliseconds(0);
-        std::size_t off = 0;
-        for (std::size_t i = 0; i < chunks.size(); ++i) {
-            auto ec = co_await detail::write_all_chunk(socket, ch.subspan(off, chunks[i]));
-            if (ec) co_return ec;
-            off += chunks[i];
-            if (i + 1 < chunks.size() && per_gap.count() > 0)
-                co_await detail::stagger_after_chunk(socket, per_gap, delay_limit);
-        }
-        if (!tail.empty()) co_return co_await detail::write_all_chunk(socket, tail);
-        co_return std::error_code{};
+        return detail::write_client_hello(socket, wire, slice.value_or(ClientHelloSlice{}), opts, deadline);
     }
 }

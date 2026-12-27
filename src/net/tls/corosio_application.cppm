@@ -81,31 +81,19 @@ export namespace tls::detail {
                     }
                 }
 #endif
-                if (output.size()>=ApplicationInput::kMinDirectReadBuffer) {
-                    auto res=co_await connection_.read_into(output,deadline,policy);
-                    if (!res) { reading_=false; co_return std::unexpected(res.error()); }
-                    if (res->kind==AsyncReadKind::backpressure) { reading_=false; co_return AsyncStreamReadResult{AsyncStreamReadKind::backpressure,0,{}}; }
-                    if (res->kind==AsyncReadKind::eof) { closed_=true; reading_=false; co_return AsyncStreamReadResult{AsyncStreamReadKind::eof,0,{}}; }
-                    if (res->data_size>0) { deferred_event_=std::move(res->deferred_event); reading_=false; co_return AsyncStreamReadResult{AsyncStreamReadKind::data,res->data_size,{}}; }
-                    if (!res->event) continue;
-                    auto event=std::move(*res->event);
-                    if (event.kind==ApplicationEventKind::data) { buffered_=std::move(event.data); offset_=0; continue; }
-                    if (event.kind==ApplicationEventKind::close_notify) closed_=true;
-                    reading_=false; co_return AsyncStreamReadResult{AsyncStreamReadKind::event,0,std::move(event)};
+                // A short destination can still hold a complete small record.
+                // feed_into returns owned plaintext when the record cannot fit.
+                auto res=co_await connection_.read_into(output,deadline,policy);
+                if (!res) { reading_=false; co_return std::unexpected(res.error()); }
+                if (res->kind==AsyncReadKind::backpressure) { reading_=false; co_return AsyncStreamReadResult{AsyncStreamReadKind::backpressure,0,{}}; }
+                if (res->kind==AsyncReadKind::eof) { closed_=true; reading_=false; co_return AsyncStreamReadResult{AsyncStreamReadKind::eof,0,{}}; }
+                if (res->data_size>0) {
+                    deferred_event_=std::move(res->deferred_event);
+                    reading_=false; co_return AsyncStreamReadResult{AsyncStreamReadKind::data,res->data_size,{}};
                 }
-                auto result=co_await connection_.read(deadline,policy);
-                if (!result) { reading_=false; co_return std::unexpected(result.error()); }
-                if (result->kind==AsyncReadKind::backpressure) { reading_=false; co_return AsyncStreamReadResult{AsyncStreamReadKind::backpressure,0,{}}; }
-                if (result->kind==AsyncReadKind::eof) { closed_=true; reading_=false; co_return AsyncStreamReadResult{AsyncStreamReadKind::eof,0,{}}; }
-                auto event=std::move(*result->event);
-                if (event.kind==ApplicationEventKind::data) {
-                    if (!event.data.empty() && event.data.size()<=output.size()) {
-                        auto count=event.data.size(); std::copy_n(event.data.begin(),count,output.begin());
-                        crypto::Bytes{}.swap(event.data); reading_=false;
-                        co_return AsyncStreamReadResult{AsyncStreamReadKind::data,count,{}};
-                    }
-                    buffered_=std::move(event.data); continue;
-                }
+                if (!res->event) continue;
+                auto event=std::move(*res->event);
+                if (event.kind==ApplicationEventKind::data) { buffered_=std::move(event.data); offset_=0; continue; }
                 if (event.kind==ApplicationEventKind::close_notify) closed_=true;
                 reading_=false; co_return AsyncStreamReadResult{AsyncStreamReadKind::event,0,std::move(event)};
             }

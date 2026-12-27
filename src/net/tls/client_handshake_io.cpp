@@ -14,10 +14,8 @@ namespace tls {
         if (this!=&o) { state_=o.state_; handshake_=std::move(o.handshake_); legacy_=std::move(o.legacy_); recovery_=std::move(o.recovery_); probe_=std::move(o.probe_); output_=std::move(o.output_); offset_=o.offset_; finished_output_=o.finished_output_; overflow_output_=o.overflow_output_; now_=o.now_; deadline_=o.deadline_; fragment_=o.fragment_; ech_retry_configs_=std::move(o.ech_retry_configs_); o.state_=State::failed; o.handshake_.reset(); o.output_.clear(); o.offset_=0; } return *this;
     }
     auto ClientHandshakeIo::fail(ClientHandshakeIoError error) -> std::unexpected<ClientHandshakeIoError> {
-        if (handshake_ && !handshake_->ech_retry_configs().empty()) {
-            auto rc = handshake_->ech_retry_configs();
-            ech_retry_configs_.assign(rc.begin(), rc.end());
-        }
+        if (handshake_ && !handshake_->ech_retry_configs().empty())
+            ech_retry_configs_ = std::move(*handshake_).take_ech_retry_configs();
         state_=State::failed; handshake_.reset(); legacy_.reset(); recovery_.reset(); probe_.reset(); output_.clear(); offset_=0; return std::unexpected(error);
     }
     auto ClientHandshakeIo::check_time(std::uint64_t now) -> std::expected<void,ClientHandshakeIoError> {

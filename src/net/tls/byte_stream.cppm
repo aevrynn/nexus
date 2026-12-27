@@ -9,6 +9,23 @@ import net.unified_stream;
 
 export namespace tls::detail {
     enum class ByteStreamError { state,io,protocol,timeout };
+
+    // Keep the lock operation inside the caller's frame. All transports use
+    // the same cancellation and deadline machinery for a contended writer.
+    class WriterLock {
+        using Plain=capy::async_mutex::lock_guard_awaiter;
+        using Timed=decltype(corosio::timeout(std::declval<Plain>(),std::chrono::steady_clock::time_point{}));
+        using Result=capy::results<capy::async_mutex::lock_guard>;
+        std::variant<Result,Plain,Timed> operation_;
+    public:
+        WriterLock(capy::async_mutex& writer,ApplicationDeadline deadline);
+        WriterLock(WriterLock&&) noexcept;
+        ~WriterLock();
+        auto await_ready() -> bool;
+        auto await_suspend(std::coroutine_handle<> h,capy::await_context const* ctx) -> std::coroutine_handle<>;
+        auto await_resume() -> Result;
+    };
+
     // One reader and one serialized writer per authenticated TLS connection.
     // No proxy protocol is known here. The owner cancels and drains before
     // destroying this object or any borrowed prefetched plaintext.
@@ -74,15 +91,13 @@ export namespace tls::detail {
                 if (result->event && (result->event->kind==ApplicationEventKind::fatal_alert || result->event->kind==ApplicationEventKind::user_canceled))
                     co_return fail(ByteStreamError::protocol);
                 if (result->kind==AsyncStreamReadKind::backpressure || (result->event && result->event->kind==ApplicationEventKind::key_update_requested)) {
-                    auto operation=writer_.scoped_lock();
-                    auto [error,lock]=deadline ? co_await corosio::timeout(std::move(operation),*deadline) : co_await std::move(operation);
+                    auto [error,lock]=co_await WriterLock(writer_,deadline);
                     if (error || failed_ || !co_await connection_.flush(deadline)) co_return fail(ByteStreamError::io);
                 }
             }
         }
         auto send(std::span<std::uint8_t const> input,ApplicationDeadline deadline={}) -> capy::task<bool> {
-            auto operation=writer_.scoped_lock();
-            auto [error,lock]=deadline ? co_await corosio::timeout(std::move(operation),*deadline) : co_await std::move(operation);
+            auto [error,lock]=co_await WriterLock(writer_,deadline);
             if (error || failed_) co_return false;
             while (connection_.pending_output()) {
                 if (!co_await connection_.flush(deadline) || failed_) { (void)fail(ByteStreamError::io); co_return false; }
@@ -92,8 +107,7 @@ export namespace tls::detail {
             co_return true;
         }
         auto key_update(bool request,ApplicationDeadline deadline={}) -> capy::task<bool> {
-            auto operation=writer_.scoped_lock();
-            auto [error,lock]=deadline ? co_await corosio::timeout(std::move(operation),*deadline) : co_await std::move(operation);
+            auto [error,lock]=co_await WriterLock(writer_,deadline);
             if (error || failed_) co_return false;
             while (connection_.pending_output()) {
                 if (!co_await connection_.flush(deadline) || failed_) { (void)fail(ByteStreamError::io); co_return false; }
@@ -103,8 +117,7 @@ export namespace tls::detail {
             co_return true;
         }
         auto close_output(ApplicationDeadline deadline={}) -> capy::task<bool> {
-            auto operation=writer_.scoped_lock();
-            auto [error,lock]=deadline ? co_await corosio::timeout(std::move(operation),*deadline) : co_await std::move(operation);
+            auto [error,lock]=co_await WriterLock(writer_,deadline);
             if (error || failed_) co_return false;
             while (connection_.pending_output()) {
                 if (!co_await connection_.flush(deadline) || failed_) { (void)fail(ByteStreamError::io); co_return false; }
@@ -120,3 +133,36 @@ export namespace tls::detail {
 template class tls::detail::ByteStream<corosio::tcp_socket>;
 template class tls::detail::ByteStream<net::UnifiedStreamSocket>;
 template class tls::detail::ByteStream<tls::detail::FastOpenSocket>;
+
+module :private;
+
+namespace tls::detail {
+    WriterLock::WriterLock(capy::async_mutex& writer,ApplicationDeadline deadline)
+        : operation_(std::in_place_type<Plain>,writer.scoped_lock()) {
+        if (!deadline) return;
+        auto& op=std::get<Plain>(operation_);
+        // Capy acquires the uncontended lock in await_ready. Keep its guard
+        // immediately and avoid constructing a timeout (and its stop source).
+        if (op.await_ready()) operation_.emplace<Result>(op.await_resume());
+        else operation_.emplace<Timed>(corosio::timeout(std::move(op),*deadline));
+    }
+    WriterLock::WriterLock(WriterLock&&) noexcept=default;
+    WriterLock::~WriterLock()=default;
+
+    auto WriterLock::await_ready() -> bool {
+        if (auto* plain=std::get_if<Plain>(&operation_)) return plain->await_ready();
+        if (auto* timed=std::get_if<Timed>(&operation_)) return timed->await_ready();
+        return true;
+    }
+
+    auto WriterLock::await_suspend(std::coroutine_handle<> h,capy::await_context const* ctx) -> std::coroutine_handle<> {
+        if (auto* plain=std::get_if<Plain>(&operation_)) return plain->await_suspend(h,ctx);
+        return std::get<Timed>(operation_).await_suspend(h,ctx);
+    }
+
+    auto WriterLock::await_resume() -> Result {
+        if (auto* plain=std::get_if<Plain>(&operation_)) return plain->await_resume();
+        if (auto* timed=std::get_if<Timed>(&operation_)) return timed->await_resume();
+        return std::move(std::get<Result>(operation_));
+    }
+}

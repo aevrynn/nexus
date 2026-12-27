@@ -326,8 +326,7 @@ export namespace tls::detail {
                     if (canceled_) { owner_.reset(); co_return ConnectResult::failed; }
                     if (ready) { guard.done=true; co_return ConnectResult::connected; }
                     auto timeout=ready.error()==AsyncHandshakeError::timeout || ConnectClock::now()>=deadline;
-                    auto rc=owner_->ech_retry_configs();
-                    std::vector<std::uint8_t> retry_wire(rc.begin(),rc.end());
+                    auto retry_wire=std::move(*owner_).take_ech_retry_configs();
                     owner_.reset();
                     if (timeout) co_return ConnectResult::timeout;
                     if (auto const* next=pick_ech_retry(retry_wire)) { active_ech=next; candidates={}; continue; }
@@ -352,12 +351,11 @@ export namespace tls::detail {
                 candidates=**resolved;
             }
             if (mode_==TransportMode::fast_open) {
-                std::vector<corosio::endpoint> fast_eps(candidates.begin(),candidates.end());
                 for (int attempt=0; attempt<2; ++attempt) {
                     auto hs=make_handshake(deadline,nullptr,active_ech);
                     if (!hs) co_return hs.error();
-                    auto eps_copy = attempt == 0 ? fast_eps : std::move(fast_eps);
-                    fast_=std::make_unique<net::FastOpenStream>(context_,std::move(eps_copy),deadline,options_);
+                    fast_=std::make_unique<net::FastOpenStream>(context_,
+                        std::vector<corosio::endpoint>(candidates.begin(),candidates.end()),deadline,options_);
                     bind_transport(*fast_);
                     owner_=std::make_unique<ClientConnection<Socket>>(socket_,std::move(**hs));
                     auto ready=co_await owner_->start();
@@ -368,8 +366,7 @@ export namespace tls::detail {
                         co_return ConnectResult::connected;
                     }
                     auto timeout=ready.error()==AsyncHandshakeError::timeout || ConnectClock::now()>=deadline;
-                    auto rc=owner_->ech_retry_configs();
-                    std::vector<std::uint8_t> retry_wire(rc.begin(),rc.end());
+                    auto retry_wire=std::move(*owner_).take_ech_retry_configs();
                     owner_.reset(); socket_.reset(); tcp_mask_.reset(); inner_socket_.reset(); fast_.reset();
                     if (timeout) co_return ConnectResult::timeout;
                     if (auto const* next=pick_ech_retry(retry_wire)) { active_ech=next; continue; }
@@ -416,8 +413,7 @@ export namespace tls::detail {
                         co_return ConnectResult::connected;
                     }
                     auto timeout=ready.error()==AsyncHandshakeError::timeout || ConnectClock::now()>=deadline;
-                    auto rc=owner_->ech_retry_configs();
-                    std::vector<std::uint8_t> retry_wire(rc.begin(),rc.end());
+                    auto retry_wire=std::move(*owner_).take_ech_retry_configs();
                     owner_.reset(); socket_.reset(); tcp_mask_.reset(); inner_socket_.reset(); tcp_.reset();
                     if (timeout) co_return ConnectResult::timeout;
                     if (auto const* next=pick_ech_retry(retry_wire)) { active_ech=next; continue; }

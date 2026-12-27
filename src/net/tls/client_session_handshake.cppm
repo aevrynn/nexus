@@ -35,6 +35,7 @@ export namespace tls {
             client_credential_=std::move(credential);
             if (handshake_ && !ech_rejected_) handshake_->set_client_credential(client_credential_);
         }
+        [[nodiscard]] auto take_ech_retry_configs() && noexcept -> crypto::Bytes { return std::move(ech_retry_configs_); }
         [[nodiscard]] auto ech_retry_configs() const noexcept -> std::span<std::uint8_t const> { return ech_retry_configs_; }
         ClientSessionHandshake(ClientSessionHandshake const&)=delete;
         auto operator=(ClientSessionHandshake const&) -> ClientSessionHandshake& = delete;

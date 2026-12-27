@@ -173,7 +173,27 @@ namespace tls {
         if (failed_ || overflow_ || peer_closed_ || input_finished_ || input_detached_) return std::unexpected(ApplicationIoError::invalid_state);
         if (response_pending_) return ApplicationIoFeedInto{};
         try {
-            auto const overhead=records_->read_overhead();
+            auto open_record=[&](std::span<std::uint8_t const> rec_bytes, std::size_t consumed)
+                -> std::expected<ApplicationIoFeedInto,ApplicationIoError> {
+                auto const overhead=records_->read_overhead();
+                if (rec_bytes.size()>=overhead && plaintext_out.size()>=rec_bytes.size()-overhead) {
+                    auto opened=records_->open_data_into(rec_bytes,plaintext_out);
+                    if (!opened && opened.error()==RecordError::record_overflow) return overflow_failure();
+                    if (opened) {
+                        if (opened->event) {
+                            if (auto side=handle_opened_event(*opened->event); !side) return std::unexpected(side.error());
+                            return ApplicationIoFeedInto{consumed,0,std::move(opened->event)};
+                        }
+                        return ApplicationIoFeedInto{consumed,opened->data_size,std::nullopt};
+                    }
+                    if (opened.error()!=RecordError::invalid_input) return fail(ApplicationIoError::record_error);
+                }
+                auto event=records_->open_event(rec_bytes);
+                if (!event && event.error()==RecordError::record_overflow) return overflow_failure();
+                if (!event) return fail(ApplicationIoError::record_error);
+                if (auto side=handle_opened_event(*event); !side) return std::unexpected(side.error());
+                return ApplicationIoFeedInto{consumed,0,std::move(*event)};
+            };
             if (input_.pending_bytes()==0 && bytes.size()>=5) {
                 bool const tls12=records_->tls12();
                 auto const type=bytes[0];
@@ -187,20 +207,9 @@ namespace tls {
                     if (records_->signal_overflow()) return overflow_failure();
                     return fail(ApplicationIoError::record_error);
                 }
-                auto const needed=(5+length>overhead) ? (5+length-overhead) : std::size_t{0};
-                if (bytes.size()>=5+length && plaintext_out.size()>=needed) {
-                    auto opened=records_->open_data_into(bytes.first(5+length),plaintext_out);
-                    if (!opened && opened.error()==RecordError::record_overflow) return overflow_failure();
-                    if (!opened) {
-                        if (opened.error()!=RecordError::invalid_input) return fail(ApplicationIoError::record_error);
-                    } else {
-                        if (opened->event) {
-                            if (auto side=handle_opened_event(*opened->event); !side) return std::unexpected(side.error());
-                            return ApplicationIoFeedInto{5+length,0,std::move(opened->event)};
-                        }
-                        return ApplicationIoFeedInto{5+length,opened->data_size,std::nullopt};
-                    }
-                }
+                // Even when plaintext must be owned, a complete ciphertext
+                // record can be opened directly from the transport buffer.
+                if (bytes.size()>=5+length) return open_record(bytes.first(5+length),5+length);
             }
             auto framed=input_.feed(bytes,records_->tls12() ? RecordFraming::tls12_gcm : RecordFraming::ciphertext);
             if (!framed) {
@@ -208,24 +217,7 @@ namespace tls {
                 return fail(ApplicationIoError::record_error);
             }
             if (!framed->record) return ApplicationIoFeedInto{framed->consumed,0,std::nullopt};
-            auto const rec_bytes=std::span<std::uint8_t const>{framed->record->bytes};
-            if (rec_bytes.size()>=overhead && plaintext_out.size()>=rec_bytes.size()-overhead) {
-                auto opened=records_->open_data_into(rec_bytes,plaintext_out);
-                if (!opened && opened.error()==RecordError::record_overflow) return overflow_failure();
-                if (opened) {
-                    if (opened->event) {
-                        if (auto side=handle_opened_event(*opened->event); !side) return std::unexpected(side.error());
-                        return ApplicationIoFeedInto{framed->consumed,0,std::move(opened->event)};
-                    }
-                    return ApplicationIoFeedInto{framed->consumed,opened->data_size,std::nullopt};
-                }
-                if (opened.error()!=RecordError::invalid_input) return fail(ApplicationIoError::record_error);
-            }
-            auto event=records_->open_event(rec_bytes);
-            if (!event && event.error()==RecordError::record_overflow) return overflow_failure();
-            if (!event) return fail(ApplicationIoError::record_error);
-            if (auto side=handle_opened_event(*event); !side) return std::unexpected(side.error());
-            return ApplicationIoFeedInto{framed->consumed,0,std::move(*event)};
+            return open_record(framed->record->bytes,framed->consumed);
         } catch (...) { cancel(); throw; }
     }
     auto ApplicationIo::detach_input() noexcept -> bool {
