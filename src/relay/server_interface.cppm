@@ -337,7 +337,7 @@ export namespace relay {
         [[nodiscard]] static auto create() -> std::expected<std::unique_ptr<Server>, std::error_code>;
         [[nodiscard]] static auto create_routing_only() -> std::expected<std::unique_ptr<Server>, std::error_code>;
         [[nodiscard]] static auto create_shared(io::io_context& external_context) -> std::expected<std::unique_ptr<Server>, std::error_code>;
-        [[nodiscard]] auto share_outbounds() -> std::expected<SharedOutboundsHandle, std::string>;
+        [[nodiscard]] auto share_outbounds(std::uint64_t config_generation = 0) -> std::expected<SharedOutboundsHandle, std::string>;
         auto reserve_outbounds(std::size_t count) -> void { if (can_mutate_outbounds()) outbounds.reserve(count); }
         [[nodiscard]] auto use_shared_outbounds(SharedOutboundsHandle shared) -> std::expected<void, std::string>;
         [[nodiscard]] auto shared_outbounds_handle() const noexcept -> SharedOutboundsHandle const& { return shared_outbounds; }

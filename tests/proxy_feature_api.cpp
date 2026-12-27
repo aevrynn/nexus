@@ -152,11 +152,11 @@ auto main() -> int {
         std::array shared_detours{relay::OutboundDetour{5, 4}, relay::OutboundDetour{4, 3}};
         if (!(*builder)->set_outbound_detours(shared_detours)) return 63;
 #endif
-        auto shared = (*builder)->share_outbounds();
-        if (!shared || !*shared) return 64;
+        auto shared = (*builder)->share_outbounds(41);
+        if (!shared || !*shared || (*shared)->config_generation()!=41) return 64;
         // Idempotent share returns the exact same immutable handle.
         auto shared_again = (*builder)->share_outbounds();
-        if (!shared_again || shared_again->get() != shared->get()) return 65;
+        if (!shared_again || shared_again->get() != shared->get() || (*shared_again)->config_generation()!=41) return 65;
         // Immutable once shared: further outbound mutation is rejected.
         if ((*builder)->set_outbound_detours({})) return 66;
         // Separate io_context listeners (e.g. mixed + tun) share the same factory table.

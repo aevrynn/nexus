@@ -158,15 +158,18 @@ namespace relay {
         std::optional<std::size_t> max_bootstrap_index_;
         std::optional<std::size_t> tor_outbound_index_;
         std::optional<config::TorServiceConfig> tor_config_;
+        std::uint64_t config_generation_ = 0;
         SharedOutbounds(std::vector<TunnelFactory> factories, std::optional<std::size_t> max_bootstrap_index,
-            std::optional<std::size_t> tor_outbound_index, std::optional<config::TorServiceConfig> tor_config) noexcept
+            std::optional<std::size_t> tor_outbound_index, std::optional<config::TorServiceConfig> tor_config,
+            std::uint64_t config_generation) noexcept
             : factories_(std::move(factories)), max_bootstrap_index_(max_bootstrap_index),
-              tor_outbound_index_(tor_outbound_index), tor_config_(std::move(tor_config)) {}
+              tor_outbound_index_(tor_outbound_index), tor_config_(std::move(tor_config)), config_generation_(config_generation) {}
         [[nodiscard]] auto factories() const noexcept -> std::vector<TunnelFactory> const& { return factories_; }
     public:
         SharedOutbounds() = default;
         SharedOutbounds(SharedOutbounds const&) = delete;
         auto operator=(SharedOutbounds const&) -> SharedOutbounds& = delete;
+        [[nodiscard]] auto config_generation() const noexcept -> std::uint64_t { return config_generation_; }
         [[nodiscard]] auto size() const noexcept -> std::size_t { return factories_.size(); }
         [[nodiscard]] auto empty() const noexcept -> bool { return factories_.empty(); }
         [[nodiscard]] auto max_bootstrap_index() const noexcept -> std::optional<std::size_t> { return max_bootstrap_index_; }

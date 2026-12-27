@@ -202,14 +202,14 @@ namespace relay {
         return tunnel_ ? tunnel_->read(bytes) : closed_packet_read();
     }
     auto PacketTunnel::cancel() noexcept -> void {if(tunnel_)tunnel_->cancel();}
-    auto Server::share_outbounds() -> std::expected<SharedOutboundsHandle, std::string> {
+    auto Server::share_outbounds(std::uint64_t config_generation) -> std::expected<SharedOutboundsHandle, std::string> {
         if (running || (listener && listener->is_open()) || !sessions.empty() || !workers.empty())
             return std::unexpected("stop the server before sharing outbounds");
         if (shared_outbounds) return shared_outbounds;
         if (borrowed_outbounds) return std::unexpected("cannot share borrowed outbounds");
         outbounds.shrink_to_fit();
         shared_outbounds = SharedOutboundsHandle(new SharedOutbounds(
-            std::move(outbounds), max_bootstrap_index, tor_outbound_index, tor_config));
+            std::move(outbounds), max_bootstrap_index, tor_outbound_index, tor_config, config_generation));
         outbounds.clear();
         return shared_outbounds;
     }

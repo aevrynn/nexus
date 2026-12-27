@@ -19,14 +19,32 @@ namespace cli {
             ~SecretKey() { utility::secure_zero(bytes.data(),bytes.size()); }
         };
 
-        struct OutboundsGenRegistry { std::mutex mu; std::vector<std::pair<std::weak_ptr<relay::SharedOutbounds const>, std::uint64_t>> entries; };
-        auto outbounds_gen_registry() noexcept -> OutboundsGenRegistry& { static OutboundsGenRegistry reg; return reg; }
-        auto record_outbounds_generation(relay::SharedOutboundsHandle const& handle, std::uint64_t gen) noexcept -> void {
-            if (!handle || gen == 0) return;
-            try { auto& reg = outbounds_gen_registry(); std::lock_guard lk(reg.mu);
-                  std::erase_if(reg.entries, [](auto const& e) { return e.first.expired(); });
-                  reg.entries.emplace_back(handle, gen); } catch (...) {}
+        [[gnu::cold,gnu::noinline]] auto configuration_error(std::string_view prefix,std::string_view detail)
+            -> std::unexpected<std::string> {
+            std::string message;
+            message.reserve(prefix.size()+detail.size());
+            message.append(prefix).append(detail);
+            return std::unexpected(std::move(message));
         }
+
+        // Record the actual factory slot at registration. Apply detours only
+        // after the last endpoint so forward references remain valid.
+        struct OutboundRegistration {
+            relay::Server& server;
+            std::vector<relay::OutboundDetour> detours{};
+
+            auto finish(std::expected<std::size_t,std::string> const& added,
+                        std::optional<std::size_t> detour, std::string_view prefix,
+                        config::MultiplexConfig const* multiplex=nullptr) -> std::expected<void,std::string> {
+                if (!added) return configuration_error(prefix,added.error());
+                if (multiplex && multiplex->enabled) {
+                    if (auto wrapped=server.wrap_outbound_multiplex(*added,*multiplex); !wrapped)
+                        return configuration_error(prefix,wrapped.error());
+                }
+                if (detour) detours.push_back({*added,*detour});
+                return {};
+            }
+        };
 
         auto configure_server_base(relay::Server& server, config::Config const& config,
             std::span<DnsProtection const> protection, std::uint64_t config_generation) -> std::expected<void, std::string> {
@@ -37,10 +55,10 @@ namespace cli {
                 if (!result) { return std::unexpected("DNS configuration: "+result.error().message()); }
             }
             if (auto result=server.set_direct_connect_timeout(config.direct_connect_timeout_ms); !result) {
-                return std::unexpected("configuration: "+result.error());
+                return configuration_error("configuration: ",result.error());
             }
             if (auto result=server.set_direct_tcp_options(config.direct_tcp_options); !result) {
-                return std::unexpected("configuration: "+result.error());
+                return configuration_error("configuration: ",result.error());
             }
             return {};
         }
@@ -50,6 +68,8 @@ namespace cli {
         std::span<DnsProtection const> protection, std::uint64_t config_generation) -> relay::DnsRouting {
         relay::DnsRouting routing;
         routing.final=cfg.final;
+        routing.view_finals.reserve(cfg.views.size());
+        routing.servers.reserve(cfg.servers.size());
         for (auto const& view:cfg.views) routing.view_finals.push_back(view.final);
         routing.disable_cache=cfg.disable_cache;
         routing.edns=cfg.edns;
@@ -126,7 +146,9 @@ namespace cli {
         using ::encoding::decode_key;
         cli::ScopedVpnDnsBuildGeneration vpn_gen_scope(config_generation);
         if (auto base = configure_server_base(server, config, protection, config_generation); !base) return base;
-        server.reserve_outbounds(config.tunnel_count());
+        auto const proxies=config.proxy_count();
+        server.reserve_outbounds(proxies+config.routable_endpoint_count());
+        OutboundRegistration registration{server};
         relay::ScopedOutboundLoadCache load_cache;
         auto to_kx=[](config::TlsKeyExchange k) {
             return k==config::TlsKeyExchange::x25519 ? relay::TlsKeyExchange::x25519 :
@@ -140,11 +162,8 @@ namespace cli {
             std::optional<net::finalmask::Config> fm;
             if (outbound.finalmask) fm = *outbound.finalmask;
             auto prepared=server.add_vless(outbound.host,outbound.port,outbound.uuid_file,outbound.server_name,outbound.ca_file,to_kx(outbound.key_exchange),outbound.bootstrap_index,reality,outbound.vision,outbound.connect_timeout_ms,outbound.effective_tcp_options(),outbound.transport,outbound.grpc,outbound.tcp_fast_open.value_or(false),outbound.fingerprint,outbound.record_size_limit,outbound.packetaddr,outbound.fixed_udp,outbound.xhttp,outbound.effective_certificate_sha256(),outbound.effective_ech(),outbound.effective_tls_fragment(),outbound.effective_alpn(),outbound.encryption,std::move(fm));
-            if (!prepared) { return std::unexpected("configuration: "+prepared.error()); }
-            if (outbound.multiplex && outbound.multiplex->enabled) {
-                if (auto wrapped=server.wrap_outbound_multiplex(*prepared,*outbound.multiplex); !wrapped)
-                    return std::unexpected("configuration: "+wrapped.error());
-            }
+            if (auto result=registration.finish(prepared,outbound.detour_index,"configuration: ",
+                    outbound.multiplex ? &*outbound.multiplex : nullptr); !result) return result;
         }
         for (auto const& named : config.shadowsocks_outbounds) {
             auto const& outbound=named.config;
@@ -168,22 +187,16 @@ namespace cli {
             auto prepared=server.add_shadowsocks(outbound.host,outbound.port,bytes,outbound.bootstrap_index,outbound.udp_over_tcp,
                 outbound.connect_timeout_ms,outbound.tcp_options,outbound.tcp_fast_open.value_or(false),identity_keys,
                 outbound.method=="2022-blake3-chacha20-poly1305" ? relay::ShadowsocksCipher::chacha20 : relay::ShadowsocksCipher::aes,outbound.udp_native);
-            if (!prepared) { return std::unexpected("configuration: "+prepared.error()); }
-            if (outbound.multiplex && outbound.multiplex->enabled) {
-                if (auto wrapped=server.wrap_outbound_multiplex(*prepared,*outbound.multiplex); !wrapped)
-                    return std::unexpected("configuration: "+wrapped.error());
-            }
+            if (auto result=registration.finish(prepared,outbound.detour_index,"configuration: ",
+                    outbound.multiplex ? &*outbound.multiplex : nullptr); !result) return result;
         }
         for (auto const& named:config.trojan_outbounds) {
             auto const& outbound=named.config;
             std::optional<net::finalmask::Config> fm; if (outbound.finalmask) fm=*outbound.finalmask;
             auto prepared=server.add_trojan(outbound.host,outbound.port,outbound.password_file,outbound.server_name,outbound.ca_file,to_kx(outbound.key_exchange),
                 outbound.bootstrap_index,outbound.connect_timeout_ms,outbound.tcp_options,outbound.tcp_fast_open.value_or(false),outbound.fingerprint,outbound.record_size_limit,outbound.certificate_sha256,outbound.transport,outbound.grpc,outbound.ech,outbound.tls_fragment,outbound.alpn,std::move(fm));
-            if (!prepared) { return std::unexpected("Trojan configuration: "+prepared.error()); }
-            if (outbound.multiplex && outbound.multiplex->enabled) {
-                if (auto wrapped=server.wrap_outbound_multiplex(*prepared,*outbound.multiplex); !wrapped)
-                    return std::unexpected("Trojan configuration: "+wrapped.error());
-            }
+            if (auto result=registration.finish(prepared,outbound.detour_index,"Trojan configuration: ",
+                    outbound.multiplex ? &*outbound.multiplex : nullptr); !result) return result;
         }
         for (auto const& named:config.anytls_outbounds) {
             auto const& outbound=named.config.connection;
@@ -192,7 +205,7 @@ namespace cli {
             std::optional<net::finalmask::Config> fm; if (outbound.finalmask) fm=*outbound.finalmask;
             auto prepared=server.add_anytls(outbound.host,outbound.port,outbound.password_file,outbound.server_name,outbound.ca_file,to_kx(outbound.key_exchange),
                 outbound.bootstrap_index,outbound.connect_timeout_ms,outbound.tcp_options,pool,outbound.tcp_fast_open.value_or(false),outbound.fingerprint,outbound.record_size_limit,outbound.certificate_sha256,outbound.transport,outbound.grpc,outbound.ech,outbound.tls_fragment,outbound.alpn,std::move(fm));
-            if (!prepared) { return std::unexpected("AnyTLS configuration: "+prepared.error()); }
+            if (auto result=registration.finish(prepared,outbound.detour_index,"AnyTLS configuration: "); !result) return result;
         }
         for (auto const& named:config.hysteria2_outbounds) {
             auto const& outbound=named.config.connection;
@@ -203,67 +216,67 @@ namespace cli {
                 transport.salamander_password_file ? std::optional<std::string_view>(*transport.salamander_password_file) : std::nullopt,
                 transport.max_udp_payload_size,transport.disable_path_mtu_discovery,transport.send_bps,transport.receive_bps,transport.disable_compensation,outbound.fingerprint,transport.lazy_tcp_response,outbound.ech,transport.receive_windows,outbound.certificate_sha256,transport.port_ranges,transport.hop_interval_ms,transport.hop_interval_max_ms,
                 relay::Hysteria2DialTuning{transport.connection_reuse,transport.max_streams_per_connection.value_or(0),transport.pool_idle_timeout_ms.value_or(60000),transport.congestion_control});
-            if (!prepared) { return std::unexpected("Hysteria2 configuration: "+prepared.error()); }
+            if (auto result=registration.finish(prepared,outbound.detour_index,"Hysteria2 configuration: "); !result) return result;
         }
         for (auto const& named:config.snell_outbounds) {
             auto const& c=named.config;
             auto prepared=server.add_snell(c);
-            if(!prepared){return std::unexpected("Snell configuration: "+prepared.error());}
-            if(c.multiplex&&c.multiplex->enabled){
-                if(auto wrapped=server.wrap_outbound_multiplex(*prepared,*c.multiplex);!wrapped)
-                    return std::unexpected("Snell configuration: "+wrapped.error());
-            }
+            if (auto result=registration.finish(prepared,c.detour_index,"Snell configuration: ",
+                    c.multiplex ? &*c.multiplex : nullptr); !result) return result;
         }
         for (auto const& n : config.shadowtls_outbounds) { auto const& o = n.config.connection;
             auto options=o.tcp_options;
             options.tcp_fast_open=o.tcp_fast_open;
-            if (auto r = server.add_shadowtls(o.host, o.port, o.password_file, o.server_name, o.ca_file, to_kx(o.key_exchange), o.bootstrap_index, o.connect_timeout_ms, std::move(options), o.fingerprint, n.config.strict_tls13, o.certificate_sha256); !r) {
-                return std::unexpected("ShadowTLS configuration: "+r.error()); }
+            auto prepared=server.add_shadowtls(o.host, o.port, o.password_file, o.server_name, o.ca_file, to_kx(o.key_exchange), o.bootstrap_index, o.connect_timeout_ms, std::move(options), o.fingerprint, n.config.strict_tls13, o.certificate_sha256);
+            if (auto result=registration.finish(prepared,o.detour_index,"ShadowTLS configuration: "); !result) return result;
         }
         for (auto const& n : config.tuic_outbounds) { auto const& t = n.config;
             auto fm = t.finalmask ? std::optional<net::finalmask::Config>(*t.finalmask) : std::nullopt;
-            if (auto r = server.add_tuic(t.host, t.port, t.uuid_file, t.password_file, t.server_name, t.ca_file, to_kx(t.key_exchange), t.fingerprint, t.congestion_control, t.udp_over_stream, t.heartbeat_ms, t.handshake_timeout_ms, t.idle_timeout_ms, t.native_bytes, t.bootstrap_index, t.connect_timeout_ms, t.tcp_options, t.ech, t.certificate_sha256, t.zero_rtt_handshake, std::move(fm)); !r) {
-                return std::unexpected("TUIC configuration: "+r.error()); }
+            auto prepared=server.add_tuic(t.host, t.port, t.uuid_file, t.password_file, t.server_name, t.ca_file, to_kx(t.key_exchange), t.fingerprint, t.congestion_control, t.udp_over_stream, t.heartbeat_ms, t.handshake_timeout_ms, t.idle_timeout_ms, t.native_bytes, t.bootstrap_index, t.connect_timeout_ms, t.tcp_options, t.ech, t.certificate_sha256, t.zero_rtt_handshake, std::move(fm));
+            if (auto result=registration.finish(prepared,t.detour_index,"TUIC configuration: "); !result) return result;
         }
         for (auto const& n : config.masque_outbounds) { auto const& m = n.config;
             relay::MasqueIpOptions ip{m.connect_ip, m.path, m.mtu, m.local_v4, m.local_v6, m.protocol, m.connect_headers};
-            if (auto r = server.add_masque(m.host, m.port, m.authority, m.bearer_file, m.server_name, m.ca_file, to_kx(m.key_exchange), m.fingerprint, m.handshake_timeout_ms, m.idle_timeout_ms, m.native_bytes, m.bootstrap_index, m.connect_timeout_ms, m.tcp_options, std::move(ip), m.ech, m.certificate_sha256, m.remote_public_key_spki); !r) {
-                return std::unexpected("MASQUE outbound configuration: "+r.error()); }
+            auto prepared=server.add_masque(m.host, m.port, m.authority, m.bearer_file, m.server_name, m.ca_file, to_kx(m.key_exchange), m.fingerprint, m.handshake_timeout_ms, m.idle_timeout_ms, m.native_bytes, m.bootstrap_index, m.connect_timeout_ms, m.tcp_options, std::move(ip), m.ech, m.certificate_sha256, m.remote_public_key_spki);
+            if (auto result=registration.finish(prepared,m.detour_index,"MASQUE outbound configuration: "); !result) return result;
         }
         for (auto const& n : config.ssh_outbounds) { auto const& s = n.config;
             auto pw = s.password_file ? std::optional<std::string_view>(*s.password_file) : std::nullopt;
             auto pk = s.private_key_file ? std::optional<std::string_view>(*s.private_key_file) : std::nullopt;
             auto pp = s.private_key_passphrase_file ? std::optional<std::string_view>(*s.private_key_passphrase_file) : std::nullopt;
-            if (auto r = server.add_ssh(s.host, s.port, s.user, pw, pk, s.host_key_sha256, s.cipher, s.bootstrap_index, s.connect_timeout_ms, s.keepalive_interval_ms, s.max_sessions, s.tcp_options, s.tcp_fast_open.value_or(false), pp, s.client_version); !r) {
-                return std::unexpected("SSH outbound configuration: "+r.error()); }
+            auto prepared=server.add_ssh(s.host, s.port, s.user, pw, pk, s.host_key_sha256, s.cipher, s.bootstrap_index, s.connect_timeout_ms, s.keepalive_interval_ms, s.max_sessions, s.tcp_options, s.tcp_fast_open.value_or(false), pp, s.client_version);
+            if (auto result=registration.finish(prepared,s.detour_index,"SSH outbound configuration: "); !result) return result;
         }
         for (auto const& named : config.naive_outbounds) {
-            auto added = server.add_naive(named.config);
-            if (!added) return std::unexpected("NaiveProxy outbound configuration: "+added.error());
+            auto prepared=server.add_naive(named.config);
+            if (auto result=registration.finish(prepared,named.config.detour_index,"NaiveProxy outbound configuration: "); !result) return result;
         }
         for (auto const& named:config.tcp_proxy_outbounds) {
-            auto added=server.add_tcp_proxy(named.config);
-            if (!added) {return std::unexpected("TCP proxy configuration: "+added.error());}
+            auto prepared=server.add_tcp_proxy(named.config);
+            if (auto result=registration.finish(prepared,named.config.detour_index,"TCP proxy configuration: "); !result) return result;
         }
+        auto endpoint_index=proxies+2;
         for (auto const& ep : config.endpoints) {
             if (!ep.is_routable()) continue;
+            if (auto target=ep.detour_index()) registration.detours.push_back({endpoint_index,*target});
+            ++endpoint_index;
             switch (ep.kind) {
             case config::EndpointKind::wireguard:
                 if (auto r = server.add_wireguard(std::get<config::WireGuardEndpoint>(ep.config)); !r)
-                    return std::unexpected("WireGuard endpoint configuration: " + r.error());
+                    return configuration_error("WireGuard endpoint configuration: ",r.error());
                 break;
             case config::EndpointKind::tailscale:
                 if (auto r = cli::tailscale_outbound::prepare_one(server, std::get<config::TailscaleEndpoint>(ep.config), ep.name,
                         config.dns ? &*config.dns : nullptr, config_generation); !r)
-                    return std::unexpected("Tailscale endpoint configuration: " + r.error());
+                    return configuration_error("Tailscale endpoint configuration: ",r.error());
                 break;
             case config::EndpointKind::openvpn_client:
                 if (auto r = server.add_openvpn(std::get<config::OpenVpnClientEndpoint>(ep.config)); !r)
-                    return std::unexpected("OpenVPN endpoint configuration: " + r.error());
+                    return configuration_error("OpenVPN endpoint configuration: ",r.error());
                 break;
             case config::EndpointKind::openconnect:
                 if (auto r = server.add_openconnect(std::get<config::OpenConnectEndpoint>(ep.config)); !r)
-                    return std::unexpected("OpenConnect endpoint configuration: " + r.error());
+                    return configuration_error("OpenConnect endpoint configuration: ",r.error());
                 break;
             case config::EndpointKind::masque_client: {
                 auto const& m = std::get<config::MasqueClientEndpoint>(ep.config);
@@ -289,7 +302,7 @@ namespace cli {
                         to_kx(m.key_exchange), m.fingerprint, m.handshake_timeout_ms, m.idle_timeout_ms, m.native_bytes,
                         m.bootstrap_index, m.connect_timeout_ms, m.tcp_options, std::move(ip), m.ech,
                         m.certificate_sha256, m.remote_public_key_spki); !r)
-                    return std::unexpected("MASQUE client endpoint configuration: " + r.error());
+                    return configuration_error("MASQUE client endpoint configuration: ",r.error());
                 break;
             }
             case config::EndpointKind::openvpn_server:
@@ -297,31 +310,8 @@ namespace cli {
                 break;
             }
         }
-        std::vector<relay::OutboundDetour> detours;
-        std::size_t base=2;
-        auto collect_detours=[&](auto const& list, auto get_detour) {
-            for(std::size_t i=0;i<list.size();++i) if(auto d=get_detour(list[i])) detours.push_back({i+base,*d});
-            base+=list.size();
-        };
-        collect_detours(config.vless_outbounds,[](auto const& n){return n.config.detour_index;});
-        collect_detours(config.shadowsocks_outbounds,[](auto const& n){return n.config.detour_index;});
-        collect_detours(config.trojan_outbounds,[](auto const& n){return n.config.detour_index;});
-        collect_detours(config.anytls_outbounds,[](auto const& n){return n.config.connection.detour_index;});
-        collect_detours(config.hysteria2_outbounds,[](auto const& n){return n.config.connection.detour_index;});
-        collect_detours(config.snell_outbounds,[](auto const& n){return n.config.detour_index;});
-        collect_detours(config.shadowtls_outbounds,[](auto const& n){return n.config.connection.detour_index;});
-        collect_detours(config.tuic_outbounds,[](auto const& n){return n.config.detour_index;});
-        collect_detours(config.masque_outbounds,[](auto const& n){return n.config.detour_index;});
-        collect_detours(config.ssh_outbounds,[](auto const& n){return n.config.detour_index;});
-        collect_detours(config.naive_outbounds,[](auto const& n){return n.config.detour_index;});
-        collect_detours(config.tcp_proxy_outbounds,[](auto const& named){return named.config.detour_index;});
-        for (auto const& ep : config.endpoints) {
-            if (!ep.is_routable()) continue;
-            if (auto d = ep.detour_index()) detours.push_back({base, *d});
-            ++base;
-        }
-        if (auto result=server.set_outbound_detours(detours); !result) {
-            return std::unexpected("configuration: "+result.error());
+        if (auto result=server.set_outbound_detours(registration.detours); !result) {
+            return configuration_error("configuration: ",result.error());
         }
         return {};
     }
@@ -333,21 +323,14 @@ namespace cli {
         cli::tailscale_outbound::ScopedDetourSlot ts_slot;
         if (auto ok = configure_outbounds(**builder, config, protection, config_generation); !ok) return std::unexpected(std::move(ok.error()));
         if (tor_service) if (auto added = (*builder)->add_tor(*tor_service); !added) return std::unexpected("tor outbound registration failed: " + added.error());
-        auto shared = (*builder)->share_outbounds();
+        auto shared = (*builder)->share_outbounds(config_generation);
         if (!shared) return std::unexpected(std::move(shared.error()));
-        ts_slot.publish(*shared); record_outbounds_generation(*shared, config_generation);
+        ts_slot.publish(*shared);
         return *shared;
     }
 
     auto outbounds_config_generation(relay::SharedOutboundsHandle const& handle) noexcept -> std::uint64_t {
-        if (!handle) return 0;
-        auto& reg = outbounds_gen_registry(); std::lock_guard lk(reg.mu);
-        std::uint64_t found = 0;
-        std::erase_if(reg.entries, [&](auto const& e) {
-            auto sp = e.first.lock(); if (!sp) return true;
-            if (sp.get() == handle.get()) found = e.second; return false;
-        });
-        return found;
+        return handle ? handle->config_generation() : 0;
     }
 
     auto configure_outbounds(relay::Server& server, config::Config const& config,
@@ -356,7 +339,7 @@ namespace cli {
         if (!shared) return configure_outbounds(server, config, protection, config_generation);
         if (auto base = configure_server_base(server, config, protection, config_generation); !base) return base;
         if (auto attached = server.use_shared_outbounds(std::move(shared)); !attached)
-            return std::unexpected("configuration: " + attached.error());
+            return configuration_error("configuration: ",attached.error());
         return {};
     }
 
