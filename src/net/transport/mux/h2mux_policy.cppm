@@ -21,6 +21,9 @@ export namespace mux::h2mux {
 
     namespace detail {
         struct StreamState {
+            // Stable while owned by streams. Link only after the peer and
+            // the user have both finished, in either order.
+            StreamState* reclaim_next = nullptr;
             std::int32_t id = 0;
             std::vector<std::uint8_t> rx;
             std::size_t rx_off = 0, uncredited = 0;
@@ -41,6 +44,7 @@ export namespace mux::h2mux {
             std::uint64_t send_seq = 0;
             std::size_t open_count_ = 0;
             std::size_t active_user_streams_ = 0;
+            StreamState* reclaim_head_ = nullptr;
             bool draining = false;
             capy::async_event* rx_ev = nullptr;
             capy::async_event* tx_ev = nullptr;
@@ -58,18 +62,26 @@ export namespace mux::h2mux {
             }
             auto failure() const noexcept -> std::optional<int> { return failure_code; }
             auto memory_charge() const noexcept -> std::size_t { return 0; }
-            auto cleanup() noexcept -> void { streams.clear(); accepted.clear(); open_count_ = 0; active_user_streams_ = 0; }
+            auto cleanup() noexcept -> void {
+                reclaim_head_ = nullptr;
+                streams.clear(); accepted.clear(); open_count_ = 0; active_user_streams_ = 0;
+            }
+            auto take_reclaimable() noexcept -> StreamState* {
+                return reclaim_head_ ? std::exchange(reclaim_head_, reclaim_head_->reclaim_next) : nullptr;
+            }
             auto track_stream_inserted() noexcept -> void { ++open_count_; ++active_user_streams_; }
             auto mark_closed(StreamState& st) noexcept -> void {
                 if (st.closed) return;
                 st.closed = true;
-                if (!st.released && open_count_ > 0) --open_count_;
+                if (st.released) st.reclaim_next = std::exchange(reclaim_head_, &st);
+                else if (open_count_ > 0) --open_count_;
             }
             auto mark_released(StreamState& st) noexcept -> void {
                 if (st.released) return;
                 st.released = true;
                 if (active_user_streams_ > 0) --active_user_streams_;
-                if (!st.closed && open_count_ > 0) --open_count_;
+                if (st.closed) st.reclaim_next = std::exchange(reclaim_head_, &st);
+                else if (open_count_ > 0) --open_count_;
             }
 
             auto find(std::int32_t id) noexcept -> StreamState* {

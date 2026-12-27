@@ -3,16 +3,16 @@ export module mux.smux_session;
 import std;
 import capy;
 import corosio;
+export import mux.stream;
 import mux.smux_wire;
 import mux.smux_streams;
 
 export namespace mux::smux {
-    template<class SessionT> class Stream;
-
     template<class Lower>
     class Session {
     public:
-        using StreamHandle = Stream<Session>;
+        static constexpr std::string_view closed_message = "smux stream closed";
+        using StreamHandle = mux::Stream<Session>;
     private:
         struct PendingCtrl {
             Command cmd = Command::fin;
@@ -23,6 +23,7 @@ export namespace mux::smux {
         Lower& lower_;
         StreamTable streams_;
         capy::async_mutex write_mutex_;
+        std::array<std::uint8_t,header_size> write_header_;
         std::vector<std::uint8_t> write_buf_;
         capy::async_event changed_, space_, opened_, window_changed_, ctrl_ready_;
         std::deque<std::uint32_t> accepted_;
@@ -42,14 +43,16 @@ export namespace mux::smux {
         auto send_locked(Command cmd, std::uint32_t sid, std::span<std::uint8_t const> payload = {})
             -> capy::task<bool> {
             FrameHeader hdr{streams_.version(), cmd, static_cast<std::uint16_t>(payload.size()), sid};
-            auto raw_hdr = encode_header(hdr);
-            if (payload.empty()) co_return co_await lower_.send(raw_hdr);
+            // All callers keep write_mutex_ locked until the lower write finishes.
+            // Header-only frames also need storage that survives suspension.
+            write_header_ = encode_header(hdr);
+            if (payload.empty()) return lower_.send(write_header_);
             write_buf_.clear();
             auto const total = header_size + payload.size();
             if (write_buf_.capacity() < total) write_buf_.reserve(total);
-            write_buf_.insert(write_buf_.end(), raw_hdr.begin(), raw_hdr.end());
+            write_buf_.insert(write_buf_.end(), write_header_.begin(), write_header_.end());
             write_buf_.insert(write_buf_.end(), payload.begin(), payload.end());
-            co_return co_await lower_.send(write_buf_);
+            return lower_.send(write_buf_);
         }
 
         auto write_frame(Command cmd, std::uint32_t sid, std::span<std::uint8_t const> payload = {})
@@ -363,51 +366,6 @@ export namespace mux::smux {
             space_.set();
             changed_.set();
             window_changed_.set();
-        }
-    };
-
-    template<class SessionT>
-    class Stream {
-        SessionT* session_ = nullptr;
-        std::uint32_t sid_ = 0;
-        static auto closed_read() -> capy::task<std::expected<std::size_t, std::string>> {
-            co_return std::unexpected(std::string("smux stream closed"));
-        }
-        static auto closed_write() -> capy::task<bool> { co_return false; }
-    public:
-        Stream() noexcept = default;
-        Stream(SessionT& session, std::uint32_t sid) noexcept : session_(&session), sid_(sid) {}
-        Stream(Stream const&) = delete;
-        auto operator=(Stream const&) -> Stream& = delete;
-        Stream(Stream&& other) noexcept
-            : session_(std::exchange(other.session_, nullptr)), sid_(std::exchange(other.sid_, 0)) {}
-        auto operator=(Stream&& other) noexcept -> Stream& {
-            if (this != &other) {
-                if (session_ && sid_) session_->release_stream(sid_);
-                session_ = std::exchange(other.session_, nullptr);
-                sid_ = std::exchange(other.sid_, 0);
-            }
-            return *this;
-        }
-        ~Stream() {
-            if (session_ && sid_) session_->release_stream(sid_);
-        }
-        [[nodiscard]] auto id() const noexcept -> std::uint32_t { return sid_; }
-        auto read(std::span<std::uint8_t> out,
-            std::optional<std::chrono::steady_clock::time_point> deadline = {}) {
-            return (!session_ || !sid_) ? closed_read() : session_->read_stream(sid_, out, deadline);
-        }
-        auto send(std::span<std::uint8_t const> bytes) {
-            return (!session_ || !sid_) ? closed_write() : session_->write_stream(sid_, bytes);
-        }
-        auto close_output() {
-            return (!session_ || !sid_) ? closed_write() : session_->close_stream_output(sid_);
-        }
-        auto cancel() noexcept -> void {
-            if (session_ && sid_) {
-                session_->release_stream(sid_);
-                sid_ = 0;
-            }
         }
     };
 }

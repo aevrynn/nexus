@@ -34,12 +34,12 @@ namespace relay::mux_pool_detail {
         bool use_padding = false;
         explicit PaddedLower(bool pad) noexcept : use_padding(pad) {}
         auto read(std::span<std::uint8_t> dst) -> capy::task<std::expected<std::size_t, std::string>> {
-            co_return co_await (use_padding ? padded.read(dst) : raw.read(dst));
+            return use_padding ? padded.read(dst) : raw.read(dst);
         }
         auto send(std::span<std::uint8_t const> src) -> capy::task<bool> {
-            co_return co_await (use_padding ? padded.send(src) : raw.send(src));
+            return use_padding ? padded.send(src) : raw.send(src);
         }
-        auto close_output() -> capy::task<bool> { co_return co_await raw.close_output(); }
+        auto close_output() { return raw.close_output(); }
         auto cancel() noexcept -> void { raw.cancel(); }
     };
 

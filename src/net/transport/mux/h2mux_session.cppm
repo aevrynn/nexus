@@ -3,21 +3,22 @@ export module mux.h2mux_session;
 import std;
 import capy;
 import corosio;
+export import mux.stream;
 import http2.session_core;
 import nghttp2;
 export import mux.h2mux_policy;
 
 export namespace mux::h2mux {
-    template<class SessionT> class Stream;
+    template<class Lower> class Session;
 
-    template<class Lower>
-    class Session {
-    public:
-        using StreamHandle = Stream<Session>;
-    private:
+    // All stream operations use the HTTP/2 core. Only the connection's two
+    // I/O loops depend on the lower transport. Cancellation can also originate
+    // from a failed stream operation and is dispatched once per connection.
+    class Streams {
+        template<class Lower> friend class Session;
         using Core = http2::detail::SessionCore<detail::Policy>;
-
-        Lower& lower_;
+        void* const lower_;
+        void (*const cancel_lower_)(void*) noexcept;
         Limits limits_;
         capy::async_event rx_ev_, tx_ev_, accept_ev_, write_ev_;
         Core core_;
@@ -36,35 +37,31 @@ export namespace mux::h2mux {
         }
 
         struct RunGuard {
-            Session& owner;
+            Streams& owner;
             ~RunGuard() { owner.running_ = false; owner.cancel(); }
         };
         struct PartGuard {
-            Session& owner;
+            Streams& owner;
             ~PartGuard() { owner.cancel(); }
         };
 
         auto reclaim() noexcept -> void {
             if (core_.active()) return;
-            auto& map = core_.policy().streams;
-            for (auto it = map.begin(); it != map.end();) {
-                auto& st = it->second;
-                if (st && st->released && st->closed) {
-                    if (st->uncredited && core_.native())
-                        (void)h2::nghttp2_session_consume_connection(core_.native(), st->uncredited);
-                    it = map.erase(it);
-                } else {
-                    ++it;
-                }
+            auto& policy = core_.policy();
+            while (auto* st = policy.take_reclaimable()) {
+                if (st->uncredited && core_.native())
+                    (void)h2::nghttp2_session_consume_connection(core_.native(), st->uncredited);
+                policy.streams.erase(st->id);
             }
         }
 
-        auto read_loop() -> capy::task<capy::results<>> {
+        template<class Lower>
+        auto read_loop(Lower& lower) -> capy::task<capy::results<>> {
             PartGuard guard{*this};
             constexpr std::size_t kBuf = 16640;
             auto buf = std::make_unique_for_overwrite<std::uint8_t[]>(kBuf);
             while (!closed_) {
-                auto r = co_await lower_.read(std::span<std::uint8_t>(buf.get(), kBuf));
+                auto r = co_await lower.read(std::span<std::uint8_t>(buf.get(), kBuf));
                 if (closed_) break;
                 if (!r || *r == 0 || *r > kBuf) break;
                 std::span<std::uint8_t const> pending(buf.get(), *r);
@@ -82,7 +79,8 @@ export namespace mux::h2mux {
             co_return capy::results<>{};
         }
 
-        auto write_loop() -> capy::task<capy::results<>> {
+        template<class Lower>
+        auto write_loop(Lower& lower) -> capy::task<capy::results<>> {
             PartGuard guard{*this};
             constexpr std::size_t kBuf = 16384;
             auto buf = std::make_unique_for_overwrite<std::uint8_t[]>(kBuf);
@@ -96,7 +94,7 @@ export namespace mux::h2mux {
                     co_return capy::results<>{std::make_error_code(std::errc::protocol_error)};
                 }
                 if (*out > 0) {
-                    if (!co_await lower_.send(std::span<std::uint8_t const>(buf.get(), *out))) {
+                    if (!co_await lower.send(std::span<std::uint8_t const>(buf.get(), *out))) {
                         cancel();
                         co_return capy::results<>{std::make_error_code(std::errc::io_error)};
                     }
@@ -113,9 +111,10 @@ export namespace mux::h2mux {
             co_return capy::results<>{};
         }
 
-    public:
-        Session(Lower& lower, bool client, Limits limits = {})
-            : lower_(lower), limits_(limits),
+        template<class Lower>
+        Streams(Lower& lower, bool client, Limits limits)
+            : lower_(std::addressof(lower)), cancel_lower_([](void* p) noexcept { static_cast<Lower*>(p)->cancel(); }),
+              limits_(limits),
               core_(make_core_limits(limits), http2::detail::LocalAccounting(limits.library_bytes),
                     client, limits, &rx_ev_, &tx_ev_, &accept_ev_, &write_ev_),
               client_(client) {
@@ -124,9 +123,13 @@ export namespace mux::h2mux {
             if (!started) closed_ = true;
             else write_ev_.set();
         }
-        ~Session() { cancel(); }
-        Session(Session const&) = delete;
-        auto operator=(Session const&) -> Session& = delete;
+        ~Streams() { cancel(); }
+        Streams(Streams const&) = delete;
+        auto operator=(Streams const&) -> Streams& = delete;
+
+    public:
+        static constexpr std::string_view closed_message = "h2mux stream closed";
+        using StreamHandle = mux::Stream<Streams>;
 
         auto cancel() noexcept -> void {
             if (closed_) return;
@@ -139,7 +142,7 @@ export namespace mux::h2mux {
                     st->tx_off = st->tx_bytes = 0;
                 }
             }
-            lower_.cancel();
+            cancel_lower_(lower_);
             rx_ev_.set();
             tx_ev_.set();
             accept_ev_.set();
@@ -162,16 +165,6 @@ export namespace mux::h2mux {
                 cap = std::min(cap, remote_cap);
             }
             return pol.streams.size() < cap || pol.open_count() < cap;
-        }
-
-        auto run() -> capy::task<capy::results<>> {
-            if (running_ || closed_)
-                co_return capy::results<>{std::make_error_code(std::errc::operation_canceled)};
-            running_ = true;
-            RunGuard guard{*this};
-            auto [err, r, w] = co_await capy::when_all(read_loop(), write_loop());
-            (void)r; (void)w;
-            co_return capy::results<>{err};
         }
 
         auto open_stream() -> capy::task<std::expected<std::uint32_t, StreamError>> {
@@ -332,46 +325,20 @@ export namespace mux::h2mux {
         }
     };
 
-    template<class SessionT>
-    class Stream {
-        SessionT* session_ = nullptr;
-        std::uint32_t sid_ = 0;
-        static auto closed_read() -> capy::task<std::expected<std::size_t, std::string>> {
-            co_return std::unexpected(std::string("h2mux stream closed"));
-        }
-        static auto closed_write() -> capy::task<bool> { co_return false; }
+    template<class Lower>
+    class Session final : public Streams {
     public:
-        Stream() noexcept = default;
-        Stream(SessionT& session, std::uint32_t sid) noexcept : session_(&session), sid_(sid) {}
-        Stream(Stream const&) = delete;
-        auto operator=(Stream const&) -> Stream& = delete;
-        Stream(Stream&& other) noexcept
-            : session_(std::exchange(other.session_, nullptr)), sid_(std::exchange(other.sid_, 0)) {}
-        auto operator=(Stream&& other) noexcept -> Stream& {
-            if (this != &other) {
-                if (session_ && sid_) session_->release_stream(sid_);
-                session_ = std::exchange(other.session_, nullptr);
-                sid_ = std::exchange(other.sid_, 0);
-            }
-            return *this;
-        }
-        ~Stream() { if (session_ && sid_) session_->release_stream(sid_); }
-        [[nodiscard]] auto id() const noexcept -> std::uint32_t { return sid_; }
-        auto read(std::span<std::uint8_t> out,
-                  std::optional<std::chrono::steady_clock::time_point> deadline = {}) {
-            return (!session_ || !sid_) ? closed_read() : session_->read_stream(sid_, out, deadline);
-        }
-        auto send(std::span<std::uint8_t const> bytes) {
-            return (!session_ || !sid_) ? closed_write() : session_->write_stream(sid_, bytes);
-        }
-        auto close_output() {
-            return (!session_ || !sid_) ? closed_write() : session_->close_stream_output(sid_);
-        }
-        auto cancel() noexcept -> void {
-            if (session_ && sid_) {
-                session_->release_stream(sid_);
-                sid_ = 0;
-            }
+        Session(Lower& lower, bool client, Limits limits = {}) : Streams(lower, client, limits) {}
+
+        auto run() -> capy::task<capy::results<>> {
+            if (running_ || closed_)
+                co_return capy::results<>{std::make_error_code(std::errc::operation_canceled)};
+            running_ = true;
+            RunGuard guard{*this};
+            auto& lower = *static_cast<Lower*>(lower_);
+            auto [err, r, w] = co_await capy::when_all(read_loop(lower), write_loop(lower));
+            (void)r; (void)w;
+            co_return capy::results<>{err};
         }
     };
 }

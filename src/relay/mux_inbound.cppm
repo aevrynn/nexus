@@ -86,15 +86,14 @@ namespace relay::mux_in {
         co_return (*parsed)->first;
     }
 
-    template<class SessionT>
+    template<class VirtualStream>
     struct SingMuxServerStream {
-        using VirtualStream = typename SessionT::StreamHandle;
         VirtualStream stream;
         Session& parent;
         bool response_written = false;
 
-        SingMuxServerStream(SessionT& owner, std::uint32_t sid, Session& p)
-            : stream(owner, sid), parent(p) {}
+        SingMuxServerStream(VirtualStream&& handle, Session& p)
+            : stream(std::move(handle)), parent(p) {}
 
         auto read(std::span<std::uint8_t> out, std::optional<Clock::time_point> dl = {}) {
             parent.touched = Clock::now();
@@ -102,7 +101,10 @@ namespace relay::mux_in {
         }
         auto send(std::span<std::uint8_t const> bytes, std::optional<Clock::time_point> = {}) -> capy::task<bool> {
             parent.touched = Clock::now();
-            if (response_written) co_return co_await stream.send(bytes);
+            if (response_written) return stream.send(bytes);
+            return send_first(bytes);
+        }
+        auto send_first(std::span<std::uint8_t const> bytes) -> capy::task<bool> {
             std::vector<std::uint8_t> prefixed;
             prefixed.reserve(1 + bytes.size());
             prefixed.push_back(mux::sing::status_success);
@@ -152,23 +154,17 @@ namespace relay::mux_in {
         }
     }
 
-    template<class SessionT>
+    template<class Stream>
     auto serve_mux_child(Session& parent, corosio::io_context& context, rules::RouteProgram const& policy,
-        SessionT& mux, std::uint32_t sid) -> capy::task<> {
+        Stream stream) -> capy::task<> {
         auto lease = parent.quota ? parent.quota->try_acquire() : std::nullopt;
-        if (parent.quota && !lease) {
-            mux.release_stream(sid);
-            co_return;
-        }
+        if (parent.quota && !lease) co_return;
         Session child(context);
         child.quota = std::move(lease);
         init_multiplexed_child(child, parent, Clock::now() + std::chrono::seconds(10));
-        if (!child.admit_principal_child(parent)) {
-            mux.release_stream(sid);
-            co_return;
-        }
+        if (!child.admit_principal_child(parent)) co_return;
 
-        SingMuxServerStream<SessionT> incoming(mux, sid, parent);
+        SingMuxServerStream incoming(std::move(stream), parent);
         std::stop_callback stop_parent(parent.stop.get_token(), [&]() noexcept { child.close(); });
         std::stop_callback stop_child(child.stop.get_token(), [&]() noexcept { incoming.cancel(); });
         if (child.closed) co_return;
@@ -246,15 +242,16 @@ namespace relay::mux_in {
             while (!parent.closed) {
                 auto sid = co_await mux.accept_stream();
                 if (!sid) break;
+                // Own the accepted ID before any operation that can throw.
+                typename MuxSession::StreamHandle stream(mux, *sid);
                 ++active_children;
                 try {
                     capy::run_async(context.get_executor(),
                         [on_child_done]() noexcept { on_child_done(); },
                         [on_child_done](std::exception_ptr) noexcept { on_child_done(); })(
-                        serve_mux_child(parent, context, policy, mux, *sid));
+                        serve_mux_child(parent, context, policy, std::move(stream)));
                 } catch (...) {
                     on_child_done();
-                    mux.release_stream(*sid);
                 }
             }
             co_return capy::results<>{};

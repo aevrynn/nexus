@@ -460,6 +460,17 @@ namespace {
         valid_ok = !raw->failed && raw->rx.size() == 3 && raw->rx[0] == 0 && raw->rx[1] == 'o' && raw->rx[2] == 'k';
         craw.sock.close();
     }
+    void test_h2mux_reclaim_order() {
+        mux::h2mux::detail::Policy policy(false, {}, nullptr, nullptr, nullptr, nullptr);
+        mux::h2mux::detail::StreamState a, b;
+        policy.track_stream_inserted(); policy.track_stream_inserted();
+        policy.mark_closed(a); policy.mark_released(b);
+        require(!policy.take_reclaimable() && policy.open_count()==0 && policy.active_user_streams()==1, "half-released streams survive");
+        policy.mark_released(a); policy.mark_closed(b);
+        policy.mark_closed(a); policy.mark_released(b);
+        require(policy.take_reclaimable()==&b && policy.take_reclaimable()==&a && !policy.take_reclaimable(), "reclaim once in either order");
+        require(!policy.active_user_streams(), "no remaining stream leases");
+    }
     void test_h2mux_invalid_requests_no_dos() {
         constexpr std::size_t kMaxStreams = 4;
         auto ctx = io::make_io_context(false);
@@ -482,6 +493,7 @@ auto main() -> int {
     test_h2mux_and_autodetect(mux::sing::proto_h2mux, true, 4, 65000, false);
     test_h2mux_and_autodetect(mux::sing::proto_h2mux, false, 4, 9000, true);
     test_h2mux_and_autodetect(mux::sing::proto_smux, true, 4, 16000, false);
+    test_h2mux_reclaim_order();
     test_h2mux_invalid_requests_no_dos();
     std::println("WAVE 31B TRANSPORT & H2MUX UNIT TESTS PASSED");
     return 0;

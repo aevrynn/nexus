@@ -12,7 +12,7 @@ namespace relay {
     namespace {
         struct SmuxTraits {
             using Proto = mux::smux::Session<mux_pool_detail::PaddedLower>;
-            using Stream = mux::smux::Stream<Proto>;
+            using Stream = Proto::StreamHandle;
             using StreamId = std::uint32_t;
             static constexpr std::uint8_t proto_id = mux::sing::proto_smux;
             static constexpr std::string_view label = "mux";
