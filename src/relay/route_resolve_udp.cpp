@@ -71,6 +71,7 @@ namespace relay {
                 } else input.domain_absent[static_cast<std::size_t>(rules::DomainSource::reverse_dns)] = true;
             }
             auto const original_ip = input.ip;
+            rules::RouteDestination destination;
             bool keep_literal = false, resolved_sniff = false;
             auto resolve = [&](std::optional<std::string_view> target_domain, ResolveOverride ov = {}) -> capy::task<bool> {
                 if (!target_domain) co_return true;
