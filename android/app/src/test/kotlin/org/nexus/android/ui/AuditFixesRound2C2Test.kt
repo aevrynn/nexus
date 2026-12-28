@@ -12,7 +12,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.nexus.android.bridge.core.CoreProcessSupervisor
-import org.nexus.android.bridge.core.CoreValidationResult
+import org.nexus.android.bridge.workspace.RouteExplanation
 import org.nexus.android.bridge.ipc.NexusControlClient
 import org.nexus.android.bridge.model.AndroidStoragePaths
 import org.nexus.android.bridge.profile.SecretFileIO
@@ -431,13 +431,12 @@ class AuditFixesRound2C2Test {
                     assertEquals("rule", routeMode)
                     assertTrue("Snapshot KDL must exist during explain", configFile.isFile)
                     assertTrue("Private explain secret must remain alive through explain call", capturedExplainSecret.get()!!.isFile)
-                    CoreValidationResult(true, "MATCH direct")
+                    RouteExplanation("none", "route", "direct")
                 },
             )
 
             assertNotNull(result)
-            assertTrue(result!!.ok)
-            assertEquals("MATCH direct", result.output)
+            assertEquals("direct", result!!.outbound)
             assertFalse("Entire explain temp parent dir must be deleted after explain", capturedRunDir.get()!!.exists())
             assertFalse("Private explain secretsDir must be deleted after explain", capturedSecretsDir.get()!!.exists())
             assertEquals("Live shared secretsDir must remain untouched", "BOOT-LIVE-SECRET", liveSentinel.readText())

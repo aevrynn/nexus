@@ -1,6 +1,5 @@
 package org.nexus.android.bridge.workspace
 
-import java.io.File
 
 data class OvpnConvertedNode(
     val tag: String = "",
@@ -61,23 +60,11 @@ object OvpnImportBridge {
         return false
     }
 
-    fun buildConvertOvpnArgs(
-        ovpnFile: File,
-        secretsDir: File,
-        emitNodesJson: Boolean = true,
-    ): List<String> = buildList {
-        add("convert-config")
-        add("--from"); add("ovpn")
-        if (emitNodesJson) add("--emit-nodes-json")
-        add("--secrets-dir"); add(secretsDir.absolutePath)
-        add(ovpnFile.absolutePath)
-    }
-
-    fun parseConvertOvpnNodesJson(rawOutput: String, fallbackOk: Boolean = false): OvpnConvertResult {
+    fun parseConvertOvpnNodesJson(rawOutput: String): OvpnConvertResult {
         val obj = WorkspaceSyncBridge.extractJsonObject(rawOutput)
             ?: return OvpnConvertResult(
                 ok = false,
-                errors = listOf(rawOutput.trim().take(512).ifEmpty { "Empty response from nexus convert-config" }),
+                errors = listOf("配置组件返回了无效数据"),
             )
         val warnings = WorkspaceJsonCodec.readStringList(obj.optJSONArray("warnings"))
         val errors = WorkspaceJsonCodec.readStringList(obj.optJSONArray("errors"))
@@ -110,7 +97,7 @@ object OvpnImportBridge {
                 }
             }
         }
-        val ok = nodes.isNotEmpty() && errors.isEmpty() && (fallbackOk || !obj.has("ok") || obj.optBoolean("ok", true))
+        val ok = nodes.isNotEmpty() && errors.isEmpty() && obj.optBoolean("ok", true)
         return OvpnConvertResult(
             ok = ok,
             nodes = nodes,

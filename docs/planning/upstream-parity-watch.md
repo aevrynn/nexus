@@ -2,6 +2,14 @@
 
 按当前跟踪分支的最新源码核对 Nexus。这里记录上游版本、适用范围和待验证事项。现有能力以[内核支持矩阵](proxy-kernel-support-matrix.md)为准，性能数据见[基准记录](../operations/benchmarks.md)。
 
+## 2026-12-28 连接与切网
+
+最新复核使用 [sing-box testing 20061654](https://github.com/SagerNet/sing-box/tree/20061654e0aa2892c59952fe3eaa64dac67214a6)。该分支重写了历史，按源码树与上一轮记录比较。
+
+- [WireGuard](https://github.com/SagerNet/sing-box/blob/20061654e0aa2892c59952fe3eaa64dac67214a6/protocol/wireguard/endpoint.go) 跟踪指定接口及网络命名空间，接口变动时重新绑定。Nexus 已统一[手动与自动切网通知](../../src/app/tools/proxy_selector_state.cppm)，包含当前监听器、重载后仍有会话的旧监听器、端点和 TUN。绑定接口的出站按[前后两份网络快照](../../src/relay/outbound_context.cpp)判断是否需要清理上下文。独立网络命名空间内的接口变化需要单独观测。
+- [Hysteria 2](https://github.com/SagerNet/sing-box/blob/20061654e0aa2892c59952fe3eaa64dac67214a6/protocol/hysteria2/portmap.go) 调整 Realm 的端口映射和拨号选项。该能力与 Nexus 的端口跳跃不同，暂未引入自动端口映射。
+- 本轮在回环环境核对配置导入、分享、Xray 与 sing-box 互通、多路复用、SS-2022 UDP 和 TUN。以上测试不覆盖真实网卡热插拔。
+
 ## 2026-12-28 导入格式与互通
 
 CI 从 sing-box 的 `testing` 分支构建 Linux 对端，并在运行摘要和 `sing-box.commit` 中保存实际提交。本轮核对 [364ff31c 的弃用清单](https://github.com/SagerNet/sing-box/blob/364ff31cce3efa40cd19f273efda32d23be0bc76/experimental/deprecated/constants.go) 和对应的解析器。字段迁移见[导入说明](../reference/cli.md#6-配置导入转换-convert-config)和 [DNS 配置](../configuration/dns-and-routing.md)。

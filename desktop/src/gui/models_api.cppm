@@ -45,7 +45,6 @@ namespace desktop_ui_helpers {
         ControlConfigParsed control;
     };
 
-    auto parse_host_control_config(desktop::DesktopHostConfig const& host) -> ControlConfigParsed;
     auto sanitize_http_error(int status_code, std::string_view body, bool en) -> std::string;
     auto prepare_config_before_start(
         std::filesystem::path const& cfg_dir,
@@ -214,7 +213,7 @@ namespace desktop_ui_helpers {
     auto poll_telemetry_async(
         slint::ComponentWeakHandle<nexus_ui::AppWindow> weak_ui,
         desktop::AsyncWorker& worker,
-        desktop::HttpControlClient const& http_ctrl,
+        desktop::HttpControlClient& http_ctrl,
         std::vector<desktop::OutboundGroupSnapshot>& cached_groups,
         std::unordered_set<std::string> const& pinned_members,
         MemberModel& member_model,
@@ -223,5 +222,6 @@ namespace desktop_ui_helpers {
         bool refresh_groups_too,
         std::function<void()> on_tray_sync = {},
         std::function<void(std::uint64_t, std::uint64_t)> on_traffic_totals = {},
-        std::function<void(std::vector<desktop::OutboundGroupSnapshot> const&, std::optional<desktop::ModeSnapshot> const&)> on_groups_synced = {}) -> void;
+        std::function<void(std::vector<desktop::OutboundGroupSnapshot> const&, std::optional<desktop::ModeSnapshot> const&)> on_groups_synced = {},
+        desktop::CoreSupervisor* attached = nullptr) -> void;
 }

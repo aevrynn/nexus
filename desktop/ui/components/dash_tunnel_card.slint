@@ -235,6 +235,7 @@ export component DashboardTunnelCard inherits Rectangle {
                                     : ControlInspectState.tun-detail != "" ? ControlInspectState.tun-detail
                                     : ControlInspectState.dns-detail != "" ? ControlInspectState.dns-detail
                                     : I18n.t("运行降级", "Degraded"))
+                            : root.core-running && WorkspaceState.service-mode ? I18n.t("服务已连接", "Service attached")
                             : root.core-running ? I18n.t("已连接", "Connected")
                             : I18n.t("未连接", "Disconnected");
                         font-size: root.show-detail ? 14px : root.compact ? 24px : 30px;
@@ -252,7 +253,7 @@ export component DashboardTunnelCard inherits Rectangle {
                         clicked => { ControlInspectState.copy-tailscale-auth-url(); }
                     }
 
-                    if root.needs-restart : NexusButton {
+                    if root.needs-restart && !WorkspaceState.service-mode : NexusButton {
                         btn-height: 22px;
                         warn: true;
                         label: I18n.t("重启生效", "Restart");
@@ -343,11 +344,12 @@ export component DashboardTunnelCard inherits Rectangle {
                         has-icon: true;
                         icon: @image-url("../icons/power.svg");
                         label: root.core-toggling ? I18n.t("切换中…", "Switching…")
+                            : WorkspaceState.service-mode ? (root.core-running ? I18n.t("断开管理", "Detach") : I18n.t("连接服务", "Attach"))
                             : root.core-running ? I18n.t("断开连接", "Disconnect")
                             : root.is-error ? I18n.t("重试连接", "Retry connection") : I18n.t("连接", "Connect");
                         clicked => { root.toggle-core(); }
                     }
-                    if root.empty-workspace && !root.core-running : NexusButton {
+                    if !WorkspaceState.service-mode && root.empty-workspace && !root.core-running : NexusButton {
                         btn-height: 40px;
                         label: I18n.t("粘贴导入", "Paste to import");
                         clicked => { root.import-clipboard(); }

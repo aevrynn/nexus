@@ -12,7 +12,7 @@ public enum WorkspaceBridgeError: Error, LocalizedError, Equatable, Sendable {
 
     public var errorDescription: String? {
         switch self {
-        case .hookUnavailable: return "核心未就绪"
+        case .hookUnavailable: return "工作区组件缺失或版本不匹配，请重新安装应用"
         case .emptyPassphrase: return "同步口令为空"
         case .emptySelection: return "未选择导出项"
         case .rawConfigNotShareable: return "原始配置不支持分享"

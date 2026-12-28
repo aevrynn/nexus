@@ -3,6 +3,8 @@ module desktop.core_supervisor;
 import std;
 import platform.core_shutdown;
 import desktop.os;
+import desktop.http_control;
+import desktop.control_config;
 import desktop.tun_helper_protocol;
 
 namespace desktop {
@@ -22,8 +24,23 @@ namespace desktop {
         }
     }
 
-    CoreSupervisor::CoreSupervisor(std::filesystem::path binary)
-        : binary_(std::move(binary)) {}
+    CoreSupervisor::CoreSupervisor(std::filesystem::path binary, std::filesystem::path service_config)
+        : binary_(std::move(binary)), service_config_(std::move(service_config)) {}
+
+    auto CoreSupervisor::attach(this CoreSupervisor& self, HttpControlClient& control)
+        -> std::expected<void, std::string> {
+        if (!self.external()) return std::unexpected("No external service configured");
+        std::unique_lock lifecycle(self.lifecycle_mu_);
+        auto result = desktop_ui_helpers::attach_local_service(self.service_config_, control);
+        std::scoped_lock state(self.state_mu_);
+        if (!result) {
+            self.last_error_ = result.error();
+            return result;
+        }
+        self.attached_ = true;
+        self.last_error_.clear();
+        return {};
+    }
 
     CoreSupervisor::~CoreSupervisor() { stop(); }
 
@@ -68,6 +85,7 @@ namespace desktop {
         auto const now = std::chrono::steady_clock::now();
         {
             std::scoped_lock lk(self.state_mu_);
+            if (self.external()) return self.attached_;
             if (self.stopping_) return false;
             if (self.persistent_helper_active_) {
                 if ((now - self.helper_last_checked_) < std::chrono::milliseconds(750)) {
@@ -110,6 +128,7 @@ namespace desktop {
 
     auto CoreSupervisor::start(this CoreSupervisor& self, std::filesystem::path const& config_path, CoreStartOptions opts) -> bool {
         std::unique_lock lifecycle_lock(self.lifecycle_mu_);
+        if (self.external()) return false;
         if (self.running()) return true;
 
         auto set_error = [&](std::string msg, bool cancelled = false) {
@@ -190,6 +209,11 @@ namespace desktop {
         bool stop_helper = false;
         {
             std::scoped_lock lk(self.state_mu_);
+            if (self.external()) {
+                self.attached_ = false;
+                self.last_error_.clear();
+                return;
+            }
             if (self.persistent_helper_active_) {
                 stop_helper = true;
                 self.stopping_ = true;
@@ -239,35 +263,5 @@ namespace desktop {
         args.push_back("--config");
         args.push_back(os::path_to_utf8(config_path));
         return run_core_capture(args, "配置校验通过", "配置校验失败");
-    }
-
-    auto CoreSupervisor::explain_rule(
-        this CoreSupervisor const& self,
-        std::filesystem::path const& config_path,
-        std::string_view inbound,
-        std::string_view network,
-        std::string_view target,
-        std::string_view extra_options) -> ValidationResult {
-        std::error_code ec;
-        if (!std::filesystem::is_regular_file(self.binary_, ec)) {
-            return {false, "未找到服务组件"};
-        }
-        if (inbound.empty() || network.empty() || target.empty()) {
-            return {false, "入站名称、协议 (tcp/udp) 与目标 host:port 不能为空"};
-        }
-        std::vector<std::string> args{
-            os::path_to_utf8(self.binary_), "rule", "explain",
-            os::path_to_utf8(config_path), std::string(inbound), std::string(network), std::string(target), "--oneline",
-        };
-        std::string cur;
-        for (char ch : extra_options) {
-            if (std::isspace(static_cast<unsigned char>(ch))) {
-                if (!cur.empty()) { args.push_back(std::move(cur)); cur.clear(); }
-            } else {
-                cur.push_back(ch);
-            }
-        }
-        if (!cur.empty()) args.push_back(std::move(cur));
-        return run_core_capture(args, "ok", "rule explain failed");
     }
 }

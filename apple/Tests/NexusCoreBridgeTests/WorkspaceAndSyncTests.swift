@@ -265,6 +265,24 @@ final class WorkspaceAndSyncTests: XCTestCase {
         XCTAssertTrue(refreshed.ok)
         XCTAssertEqual(refreshed.matchedNodes, 2)
         XCTAssertEqual(refreshed.addedNodes, 1)
+        var feed = ws
+        feed.subscriptions = [WorkspaceSubscriptionItem(id: "sub_1", name: "Feed", usage: .init(totalBytes: 8192))]
+        let usage = SubscriptionInfoParser.parseHeaders(userinfo: "download=75", profileTitle: "Plan")
+        let updated = try await bridge.refreshedWorkspace(
+            workspace: feed, subscriptionID: "sub_1", payload: "vless://...", usage: usage, nowMs: 123
+        )
+        XCTAssertEqual(updated.subscriptions.first?.updatedAtMs, 123)
+        XCTAssertEqual(updated.subscriptions.first?.usage.downloadBytes, 75)
+        XCTAssertEqual(updated.subscriptions.first?.usage.totalBytes, 8192)
+        XCTAssertEqual(updated.subscriptions.first?.usage.profileTitle, "Plan")
+        do {
+            _ = try await bridge.refreshedWorkspace(
+                workspace: ws, subscriptionID: "missing", payload: "", usage: usage, nowMs: 124
+            )
+            XCTFail("Returned workspace is missing the refreshed subscription")
+        } catch WorkspaceBridgeError.invalidJSON {
+            // The caller retains its current workspace.
+        }
 
         // raw_configs must be rejected on share export.
         do {

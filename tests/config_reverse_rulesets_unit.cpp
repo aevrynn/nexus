@@ -65,14 +65,14 @@ routing {
               "inline DNS rule-set missing");
         auto& dns = *parsed->dns;
         check(dns.rule_files.front().rules == std::vector<std::size_t>{0, 3}, "DNS rule-set order");
-        cli::RuleFileInput input("config.kdl");
-        check(cli::load_dns_rules(dns, input).has_value(), "bind shared inline DNS rule-set");
+        route_config::RuleFileInput input("config.kdl");
+        check(route_config::load_dns_rules(dns, input).has_value(), "bind shared inline DNS rule-set");
         auto original = dns.rules[0].rule_set.matcher;
         check(original && dns.rules[3].rule_set.matcher == original && !dns.rules[1].rule_set.matcher,
               "nonadjacent DNS rules should share their matcher");
         auto next = dns;
         next.rule_files.front().file.inline_rules->rules = {{"domain", "updated.example", {}}};
-        check(cli::load_dns_rules(next, input).has_value() && next.rules[0].rule_set.matcher != original &&
+        check(route_config::load_dns_rules(next, input).has_value() && next.rules[0].rule_set.matcher != original &&
               next.rules[0].rule_set.matcher == next.rules[3].rule_set.matcher && dns.rules[3].rule_set.matcher == original,
               "reloading DNS rules should leave the active generation unchanged");
     }
@@ -179,7 +179,7 @@ routing {
 )kdl";
         auto parsed = config::parse_kdl(with_rev);
         check(parsed.has_value(), parsed ? "" : "valid reverse config rejected: " + parsed.error());
-        auto files = cli::load_route_files(*parsed, "/tmp/nonexistent.kdl");
+        auto files = route_config::load_route_files(*parsed, "/tmp/nonexistent.kdl");
         check(files.has_value(), files ? "" : "inline load_route_files failed: " + files.error());
         auto program = rules::RouteProgram::compile(files->ordered, 2);
         check(program.has_value(), "RouteProgram::compile failed");
@@ -294,7 +294,7 @@ routing {
               directions->ordered_tcp->rules.size() == 3 && directions->ordered_tcp->rules[0].set_index == 0 &&
               directions->ordered_tcp->rules[1].set_index == 0 && !directions->ordered_tcp->rules[0].ip_cidr_match_source &&
               directions->ordered_tcp->rules[1].ip_cidr_match_source, "two directions share one rule-set definition");
-        auto files = cli::load_route_files(*parsed, "/tmp/c.kdl", true);
+        auto files = route_config::load_route_files(*parsed, "/tmp/c.kdl", true);
         check(files.has_value(), "nexus check offline remote placeholder failed");
     }
 
@@ -328,12 +328,12 @@ routing {
             std::ofstream(cfgd / "10-net.kdl.bak") << "THIS IS INVALID KDL AND MUST BE IGNORED {{{{";
             std::ofstream(cfgd / ".hidden.kdl") << "THIS IS HIDDEN AND MUST BE IGNORED {{{{";
         }
-        cli::set_working_directory(wd);
+        route_config::set_working_directory(wd);
         auto merged = cli::read_config_source(cfgd.string(), true);
         check(merged.has_value(), merged ? "" : "read_config_source dir failed: " + merged.error());
         auto parsed = config::parse_kdl(*merged);
         check(parsed.has_value(), parsed ? "" : "parse merged dir failed: " + parsed.error());
-        auto files = cli::load_route_files(*parsed, cfgd.string());
+        auto files = route_config::load_route_files(*parsed, cfgd.string());
         check(files.has_value(), files ? "" : "load_route_files via -D working dir failed: " + files.error());
 
         // Duplicate inbound tag across two files must fail naming both files

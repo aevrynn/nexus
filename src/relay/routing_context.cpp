@@ -79,10 +79,8 @@ namespace relay {
 
         auto compile_ordered_rules(OrderedRuleInput input,std::size_t fallback,std::size_t outbound_count)
             -> std::expected<OrderedTcpPolicy,std::string> {
-            if(fallback>=outbound_count || fallback==1 || !input.sniff_timeout_ms || input.sniff_timeout_ms>10000)
-                return std::unexpected("invalid ordered TCP fallback or sniff timeout");
-            auto program=rules::RouteProgram::compile(input.rules,outbound_count);
-            if(!program)return std::unexpected(program.error().message);
+            auto program=rules::RouteProgram::compile_ordered(input.rules,fallback,outbound_count,input.sniff_timeout_ms);
+            if(!program)return std::unexpected(std::move(program.error()));
             return OrderedTcpPolicy{std::move(*program),fallback,std::chrono::milliseconds(input.sniff_timeout_ms),
                 input.skip_unknown ? sniff::UnknownRoutePolicy::skip : sniff::UnknownRoutePolicy::pause,input.udp,
                 input.sniff_max_packets,input.sniff_max_bytes,input.sniff_max_flows,std::move(input.sniff_skip_ports)};

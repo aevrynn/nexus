@@ -2,7 +2,7 @@ import std;
 import capy;
 import corosio;
 import cli.dns_transports;
-import cli.rule_explain_query;
+import policy.explain_query;
 import config;
 import dns.corosio_query;
 import dns.corosio_resolver;
@@ -361,8 +361,8 @@ routing { final "direct" }
             std::string("source-user=alice"), std::string("network-is-expensive=false"),
             std::string("network-is-constrained=false"), std::string("wifi-bssid=00:11:22:33:44:55"), std::string("process-name=curl")
         };
-        std::vector<char*> argv_ptrs; for (auto& s : args_storage) argv_ptrs.push_back(s.data());
-        auto parsed_q = cli::explain::parse_query_args("tcp", "example.com:443", argv_ptrs);
+        std::vector<std::string_view> options(args_storage.begin(), args_storage.end());
+        auto parsed_q = diagnostics::parse_query_args("tcp", "example.com:443", options);
         require(parsed_q.has_value() && parsed_q->input.network_type == rules::NetworkType::wifi &&
             parsed_q->input.client == "chromium" && parsed_q->input.route_mode == rules::RouteMode::global &&
             parsed_q->default_if_addrs.size() == 1 && parsed_q->input.source_gid == 1001, "rule explain metadata parsed");

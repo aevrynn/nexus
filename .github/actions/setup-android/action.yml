@@ -11,6 +11,26 @@ runs:
         # job adds latency and makes Android builds depend on its availability.
         check-latest: false
     - uses: gradle/actions/setup-gradle@v6
+    - uses: ./.github/actions/setup-mcpp
+    - name: Cache Android NDK and host compiler
+      uses: actions/cache@v6
+      with:
+        path: |
+          ~/.mcpp/registry
+          ~/.mcpp/cache
+          ~/.mcpp/indices
+        key: android-provider-v${{ env.MCPP_VER }}-${{ hashFiles('mcpp/android-client/mcpp.*', '3rdparty/mcpp-index/**/*.lua', '3rdparty/patches/**') }}
+        restore-keys: |
+          android-provider-v${{ env.MCPP_VER }}-
+    - name: Cache native client dependencies
+      uses: actions/cache@v6
+      with:
+        path: |
+          ~/.mcpp/build-cache
+          mcpp/android-client/target
+        key: android-jni-v${{ env.MCPP_VER }}-${{ hashFiles('mcpp/android-client/*', 'src/app/provider/**', 'src/app/config/**', 'src/app/policy/**', 'src/app/diagnostics/**', 'src/base/**', 'src/net/**', '3rdparty/modules/**') }}
+        restore-keys: |
+          android-jni-v${{ env.MCPP_VER }}-
     - name: Accept Android SDK licenses
       shell: bash
       run: |

@@ -147,7 +147,7 @@ routing { final "direct"; })kdl";
         rm.sync(*running);
         cli::run_detail::ControlOperations ops;
         cli::LocalControl ctrl;
-        auto names = cli::outbound_names(*running);
+        auto names = route_config::outbound_names(*running);
         control_api::HttpControlServer http;
         auto snap_fn = [&](control_api::SnapshotFields f, std::optional<std::uint64_t> cid) {
             auto s = cli::run_detail::build_control_api_snapshot(listeners, running, 1, names, nullptr, nullptr, ops, ctrl, &rm, f, cid);
@@ -177,7 +177,7 @@ routing { final "direct"; })kdl";
             "GET /v1/rules surfaces target_display_name");
         // Omit display_name fields when unset.
         running = *cfg_fb;
-        auto names_fb = cli::outbound_names(*running);
+        auto names_fb = route_config::outbound_names(*running);
         auto snap_fb = [&](control_api::SnapshotFields f, std::optional<std::uint64_t> cid) {
             return cli::run_detail::build_control_api_snapshot(listeners, running, 1, names_fb, nullptr, nullptr, ops, ctrl, nullptr, f, cid);
         };
@@ -215,7 +215,7 @@ routing {{
         cli::run_detail::ListenerReload reloader;
         cli::run_detail::TunLiveReload tun_reloader;
         reloader.tcp_admission = std::make_shared<relay::TcpAdmission>();
-        auto files0 = cli::load_route_files(*cfg1, cfg_path.string());
+        auto files0 = route_config::load_route_files(*cfg1, cfg_path.string());
         auto dns_prot0 = cli::prepare_dns_transports(*cfg1);
         require(files0 && dns_prot0, "initial files/dns");
         auto shared0 = cli::build_shared_outbounds(*cfg1, *dns_prot0);
@@ -248,7 +248,7 @@ routing {{
         std::optional<config::Config> running = *cfg1;
         logging::Runtime logs;
         cli::DnsMessageRuntime dns_messages(logs);
-        std::optional<cli::RouteFiles> group_files = *files0;
+        std::optional<route_config::RouteFiles> group_files = *files0;
         std::optional<cli::run_detail::OutboundGroupHealth> group_health;
         std::shared_ptr<platform::network::Monitor> network;
         std::string reload_id, reload_src = k1;
@@ -259,7 +259,7 @@ routing {{
         cli::SelectorState sel_state;
         cli::run_detail::RuntimeRouteModeController rm;
         rm.sync(*running);
-        auto out_names = cli::outbound_names(*running);
+        auto out_names = route_config::outbound_names(*running);
         auto run_dispatch = [&](std::string const& kdl_next) {
             std::ofstream(cfg_path, std::ios::binary | std::ios::trunc) << kdl_next;
             auto parsed = config::parse_kdl(kdl_next);

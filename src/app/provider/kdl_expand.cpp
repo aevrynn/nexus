@@ -72,32 +72,31 @@ namespace provider {
         }
     }
 
-    auto convert_config_to_nodes_json(std::string_view input, ConvertOptions const& opts)
-        -> std::expected<std::pair<std::string, std::vector<std::string>>, std::string> {
+    auto visit_converted_nodes(std::string_view input, ConvertOptions const& opts, ConvertedNodeSink emit)
+        -> std::expected<std::vector<std::string>, std::string> {
         auto parsed = parse_subscription(input, opts.format, opts.allow_external_files);
         if (!parsed) return std::unexpected(parsed.error());
         auto doc = std::move(*parsed);
         if (auto ok = apply_filter(doc.proxies, opts.filter); !ok) return std::unexpected(ok.error());
         if (doc.proxies.empty()) return provider_error("no matching proxies after filtering");
 
-        auto dedent_two = [](std::string_view src) -> std::string {
-            std::string out;
-            out.reserve(src.size());
-            std::size_t pos = 0;
-            while (pos < src.size()) {
-                auto nl = src.find('\n', pos);
-                auto end = (nl == std::string_view::npos) ? src.size() : (nl + 1);
-                auto line = src.substr(pos, end - pos);
-                if (line.starts_with("  ")) line.remove_prefix(2);
-                out.append(line);
+        // A node is returned outside its enclosing outbounds/endpoints block.
+        auto dedent_two = [](std::string& kdl) {
+            std::size_t written = 0;
+            for (std::size_t pos = 0; pos < kdl.size();) {
+                auto nl = kdl.find('\n', pos);
+                auto end = nl == kdl.npos ? kdl.size() : nl + 1;
+                if (std::string_view(kdl).substr(pos).starts_with("  ")) pos += 2;
+                if (written != pos) std::char_traits<char>::move(kdl.data() + written, kdl.data() + pos, end - pos);
+                written += end - pos;
                 pos = end;
             }
-            return out;
+            kdl.resize(written);
         };
 
         std::set<std::string> used_secrets;
-        std::string fallback_ca = !opts.ca_file.empty() ? opts.ca_file : opts.filter.ca_file;
-        std::string json = "{\"nodes\":[";
+        auto const& fallback_ca = !opts.ca_file.empty() ? opts.ca_file : opts.filter.ca_file;
+        ConvertOptions const placeholders{.inline_placeholders = true};
         std::size_t emitted = 0;
         bool any_insecure = false;
         for (auto const& p : doc.proxies) {
@@ -105,8 +104,7 @@ namespace provider {
             // Decide structured vs custom_kdl BEFORE writing files to secrets_dir so structured-only
             // imports never leave unused duplicate secret files on disk (and honor fallback --ca-file).
             bool structured = can_emit_lossless_structured_node(p, fallback_ca);
-            ConvertOptions node_opts = opts;
-            if (structured) node_opts.inline_placeholders = true;
+            auto const& node_opts = structured ? placeholders : opts;
             std::set<std::string> pending_secrets;
             std::vector<detail::StagedSecret> staged_secrets;
             SecretWriter writer = [&](std::string_view hint, std::string_view content) -> std::expected<std::string, std::string> {
@@ -124,8 +122,23 @@ namespace provider {
                     continue;
                 }
             }
-            if (emitted++) json.push_back(',');
-            auto standalone = dedent_two(*kdl);
+            dedent_two(*kdl);
+            emit(p, structured, std::move(*kdl), node_secrets);
+            ++emitted;
+        }
+        if (emitted == 0) return provider_error("no valid proxies could be emitted");
+        if (any_insecure)
+            doc.warnings.push_back("upstream skip-cert-verify/insecure was upgraded to verified TLS (specify --ca-file or trust system CAs)");
+        return std::move(doc.warnings);
+    }
+
+    auto convert_config_to_nodes_json(std::string_view input, ConvertOptions const& opts)
+        -> std::expected<std::pair<std::string, std::vector<std::string>>, std::string> {
+        std::string json = "{\"nodes\":[";
+        bool first = true;
+        auto append = [&](ParsedProxy const& p, bool structured, std::string&& standalone,
+                          std::span<std::string const> node_secrets) {
+            if (!std::exchange(first, false)) json.push_back(',');
             std::string_view primary_secret = node_secrets.empty() ? std::string_view{} : std::string_view(node_secrets.front());
             std::string_view disp = p.display_name.empty() ? std::string_view(p.tag) : std::string_view(p.display_name);
             json += "{\"tag\":";
@@ -158,12 +171,11 @@ namespace provider {
                 }
             }
             json.push_back('}');
-        }
-        if (emitted == 0) return provider_error("no valid proxies could be emitted");
-        if (any_insecure)
-            doc.warnings.push_back("upstream skip-cert-verify/insecure was upgraded to verified TLS (specify --ca-file or trust system CAs)");
+        };
+        auto warnings = visit_converted_nodes(input, opts, append);
+        if (!warnings) return std::unexpected(std::move(warnings.error()));
         json += "]}\n";
-        return std::pair{std::move(json), std::move(doc.warnings)};
+        return std::pair{std::move(json), std::move(*warnings)};
     }
 
     auto expand_provider_views(std::string_view raw_kdl,ProviderKdlViews const& provider_outbounds_kdl)

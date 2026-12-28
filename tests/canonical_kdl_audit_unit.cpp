@@ -280,13 +280,13 @@ routing {
             std::ofstream out(tmp / "rules" / "blocked.kdl", std::ios::binary);
             out << "rule type=\"domain-suffix\" value=\"blocked.example\"\n";
         }
-        auto prev_wd = cli::working_directory();
+        auto prev_wd = route_config::working_directory();
         utility::scope_exit cleanup([&] {
-            cli::restore_working_directory(prev_wd);
+            route_config::restore_working_directory(prev_wd);
             std::filesystem::remove_all(tmp, ec);
         });
-        cli::set_working_directory(tmp);
-        auto loaded = cli::load_route_files(*parsed_child, "ignored.kdl");
+        route_config::set_working_directory(tmp);
+        auto loaded = route_config::load_route_files(*parsed_child, "ignored.kdl");
         require(loaded.has_value() && !loaded->ordered.empty(),
             loaded ? "" : "-D load_route_files failed: " + loaded.error());
     }

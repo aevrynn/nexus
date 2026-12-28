@@ -39,7 +39,7 @@ export namespace cli::run_detail {
         std::unique_ptr<relay::SharedDnsGeneration>& dns;
         DnsMessageRuntime& messages;
         std::shared_ptr<relay::RouteSnapshots>& routes;
-        std::optional<RouteFiles>& group_files;
+        std::optional<route_config::RouteFiles>& group_files;
         std::optional<OutboundGroupHealth>& group_health;
         std::shared_ptr<relay::SnellReplayRegistry>& replay;
         std::shared_ptr<::platform::network::Monitor>& network;
@@ -140,7 +140,7 @@ export namespace cli::run_detail {
                 if (secrets_changed) rebuilt->invalidate_network();
                 candidate_health.emplace(std::move(*rebuilt));
             }
-            RuleFileInput rule_input(path);
+            route_config::RuleFileInput rule_input(path);
             auto staged_remote = remote_rulesets.prepare_reload(*config, input, rule_input, stop);
             if (!staged_remote) return std::unexpected(std::move(staged_remote.error()));
             if (!system_secrets_id.empty()) {
@@ -149,10 +149,10 @@ export namespace cli::run_detail {
                 if (*next_msec != system_secrets_id) return std::unexpected("system endpoint credential change requires restart");
             }
             if (config->dns) {
-                auto loaded = load_dns_rules(*config->dns, rule_input, config->state);
+                auto loaded = route_config::load_dns_rules(*config->dns, rule_input, config->state);
                 if (!loaded) return std::unexpected(std::move(loaded.error()));
             }
-            auto files = cli::load_route_files(*config, rule_input);
+            auto files = route_config::load_route_files(*config, rule_input);
             if (!files) return std::unexpected(std::move(files.error()));
             auto next = listener_generation + 1;
             bool committed = false;
@@ -211,7 +211,7 @@ export namespace cli::run_detail {
             }
             auto const pipes = config->tcp_splice_pipes.value_or(default_tcp_splice_pipes());
             if (pipes && !platform::ignore_sigpipe()) return std::unexpected("cannot configure TCP splice");
-            auto counters = outbound_traffic ? outbound_traffic->bind(cli::outbound_names(*config)) : nullptr;
+            auto counters = outbound_traffic ? outbound_traffic->bind(route_config::outbound_names(*config)) : nullptr;
             bool const need_traffic = traffic_stats || config->defaults.find_process ||
                 std::ranges::any_of(config->selectors, [](auto const& g) { return g.interrupt_exist_connections; });
             for (auto const& entry : config->inbounds) {
@@ -378,7 +378,7 @@ export namespace cli::run_detail {
         bool secrets_changed = (*next_secrets != outbound_secrets_id);
         auto check_early_system_secrets = [&]() -> std::expected<void, std::string> {
             if (running.system_secrets_id.empty()) return {};
-            cli::RuleFileInput early_input(config_path);
+            route_config::RuleFileInput early_input(config_path);
             if (requested.dns && !requested.dns->rule_files.empty()) {
                 auto staged = running.remote_rulesets.prepare_reload(requested, input, early_input, running.stop);
                 if (!staged) return std::unexpected(std::move(staged.error()));
@@ -405,7 +405,7 @@ export namespace cli::run_detail {
                         "cannot persist pruned selector state: {}", running.log.private_text(ok.error()));
             } catch (...) {}
         };
-        auto next_outbound_names = update_outbound_names ? cli::outbound_names(requested) : std::vector<std::string>{};
+        auto next_outbound_names = update_outbound_names ? route_config::outbound_names(requested) : std::vector<std::string>{};
         auto sync_meta = [&]() noexcept {
             if (update_outbound_names && running.config) route_outbound_names.swap(next_outbound_names);
         };

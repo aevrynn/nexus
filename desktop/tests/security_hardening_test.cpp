@@ -3,6 +3,7 @@
 #endif
 
 import std;
+import provider;
 import desktop.client_db;
 import desktop.control_config;
 import desktop.desktop_host_config;
@@ -28,13 +29,6 @@ namespace {
         std::filesystem::remove_all(dir, ec);
         std::filesystem::create_directories(dir, ec);
         return dir;
-    }
-
-    auto read_all_text(std::filesystem::path const& p) -> std::string {
-        std::ifstream in(p, std::ios::binary);
-        std::ostringstream ss;
-        if (in) ss << in.rdbuf();
-        return ss.str();
     }
 
     // H-6 & M-11: Core Workspace v2 structured codec parity (JSON + SQLite + node edit preservation).
@@ -175,13 +169,38 @@ namespace {
                ov_item.node.extra.ovpn_pull_filters[0].action == "reject",
             "H-6: editing OpenVPN node preserves ovpn_remote_random, ovpn_reneg_bytes/pkts, and ovpn_pull_filters");
 
-        auto conv = desktop::parse_convert_ovpn_nodes_json(
-            R"({"nodes":[{"tag":"ov1","protocol":"openvpn-client","host":"v.example.net","port":1194,"node":{"protocol":"openvpn-client","server":"v.example.net","port":1194,"extra":{"ovpn_remote_random":true,"ovpn_reneg_bytes":4096,"ovpn_reneg_pkts":2048,"ovpn_pull_filters":[{"action":"reject","prefix":"route 0.0.0.0"}]}}}]})");
-        expect(conv.ok && conv.nodes.size() == 1 && conv.nodes[0].node.has_value() &&
-               conv.nodes[0].node->extra.ovpn_remote_random && conv.nodes[0].node->extra.ovpn_reneg_bytes == 4096 &&
-               conv.nodes[0].node->extra.ovpn_reneg_pkts == 2048 && conv.nodes[0].node->extra.ovpn_pull_filters.size() == 1 &&
-               conv.nodes[0].node->extra.ovpn_pull_filters[0].prefix == "route 0.0.0.0",
-            "parse_convert_ovpn_nodes_json preserves ovpn_remote_random, reneg_bytes/pkts, and pull_filters");
+        constexpr std::string_view advanced =
+            "client\ndev tun\nremote vpn.example.net 1194 udp\nremote-random\n"
+            "reneg-bytes 4096\nreneg-pkts 2048\npull-filter reject \"route 0.0.0.0\"\n"
+            "<ca>\n-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n</ca>\n";
+        auto profile = dir / "advanced.ovpn";
+        std::ofstream(profile, std::ios::binary) << advanced;
+        auto text = desktop::read_ovpn_file(profile);
+        expect(text && *text == advanced, "bounded profile read preserves content");
+        auto converted = desktop::convert_ovpn(*text, dir / "secrets");
+        expect(converted && converted->outbounds.size() == 1, "advanced OpenVPN import");
+        auto const& ovpn = converted->outbounds.front();
+        expect(ovpn.kind == "custom_kdl" && ovpn.custom_kdl.contains("route 0.0.0.0") &&
+               ovpn.custom_kdl.contains("4096") && ovpn.custom_kdl.contains("2048") &&
+               !ovpn.custom_kdl.contains("MIIB"), "lossless OpenVPN import retains advanced options");
+        auto json = provider::convert_config_to_nodes_json(advanced, {
+            .format = provider::ProviderFormat::ovpn, .secrets_dir = (dir / "secrets").string(),
+        });
+        expect(json && json->second == converted->warnings, "desktop and CLI import warnings agree");
+        auto cli = desktop::json_parse(json->first);
+        expect(cli && cli->is_object(), "CLI emits valid node JSON");
+        auto const* nodes = desktop::json_find(std::get<desktop::JsonObject>(cli->data), "nodes");
+        expect(nodes && nodes->is_array() && std::get<desktop::JsonArray>(nodes->data).size() == 1, "one CLI node");
+        auto const& first = std::get<desktop::JsonArray>(nodes->data).front();
+        expect(first.is_object() && desktop::json_get_string(std::get<desktop::JsonObject>(first.data), "kdl") == ovpn.custom_kdl,
+               "desktop and CLI preserve the same standalone KDL");
+        expect(!desktop::read_ovpn_file(dir), "OpenVPN import rejects a directory");
+        std::filesystem::resize_file(profile, 0);
+        expect(!desktop::read_ovpn_file(profile), "OpenVPN import rejects empty profiles");
+        std::filesystem::resize_file(profile, 4 * 1024 * 1024 + 1);
+        expect(!desktop::read_ovpn_file(profile), "OpenVPN import rejects oversized profiles");
+        expect(!desktop::convert_ovpn("client\ndev tun\nremote vpn.test 1194\nca /outside.pem\n", dir / "secrets"),
+               "OpenVPN import rejects external credential files");
 
         std::error_code ec;
         std::filesystem::remove_all(dir, ec);
@@ -293,48 +312,6 @@ namespace {
         std::filesystem::remove_all(dir, ec);
     }
 
-    // L-1: ScopedTempFile owns path ONLY after exclusive creation succeeds; refuses to delete pre-existing files.
-    auto test_l1_scoped_temp_file_exclusive_ownership() -> void {
-        auto dir = make_temp_dir("l1-scoped-tmp");
-        auto existing = dir / "preexisting.ovpn";
-        expect(desktop::write_private_file_exclusive(existing, "ORIGINAL-DO-NOT-DELETE"), "seed preexisting file");
-
-        {
-            desktop_ui_helpers::ScopedTempFile tmp{};
-            expect(!tmp.create_private_exclusive(existing, "CLOBBER"),
-                "L-1: create_private_exclusive fails on already-existing path");
-            expect(!tmp.ok && tmp.path.empty(), "L-1: failed exclusive creation grants no path ownership");
-            tmp.wipe_and_remove();
-        }
-        std::error_code ec;
-        expect(std::filesystem::exists(existing, ec) && read_all_text(existing) == "ORIGINAL-DO-NOT-DELETE",
-            "L-1: preexisting file survives failed create_private_exclusive and guard destruction intact");
-
-        {
-            desktop_ui_helpers::ScopedTempFile unowned{};
-            unowned.path = existing;
-            unowned.ok = false;
-            unowned.wipe_and_remove();
-        }
-        expect(std::filesystem::exists(existing, ec) && read_all_text(existing) == "ORIGINAL-DO-NOT-DELETE",
-            "L-1: unowned ScopedTempFile (ok==false) never deletes target path");
-
-        auto fresh = dir / "fresh-temp.ovpn";
-        {
-            desktop_ui_helpers::ScopedTempFile owned{};
-            expect(owned.create_private_exclusive(fresh, "TEMP-SECRET") && owned.ok && owned.path == fresh,
-                "L-1: successful exclusive creation grants ownership");
-#ifndef _WIN32
-            struct stat st{};
-            expect(::stat(fresh.c_str(), &st) == 0 && (st.st_mode & 0777) == 0600,
-                "L-1: owned temp file has 0600 permissions");
-#endif
-        }
-        expect(!std::filesystem::exists(fresh, ec), "L-1: owned temp file removed on scope exit");
-
-        std::filesystem::remove_all(dir, ec);
-    }
-
     // L-2: Delete unused staging directory on structured-only commit; retain only files referenced by custom_kdl.
     auto test_l2_ovpn_staging_dir_cleanup_and_retention() -> void {
         auto dir = make_temp_dir("l2-staging");
@@ -413,17 +390,23 @@ namespace {
     auto test_audit_security_and_parity_regressions() -> void {
         auto dir = make_temp_dir("audit-regressions");
         auto tok_file = dir / "ctl.tok";
-        { std::ofstream(tok_file) << "  secret-tok-123 \r\n"; }
-
+        { std::ofstream(tok_file) << "desktop-test-token-123\r\n"; }
+        auto const bearer = " bearer-token-file=\"" + tok_file.generic_string() + "\"\n";
         auto c1 = desktop_ui_helpers::parse_control_config(
-            "// control http-listen=\"127.0.0.1:9999\"\n/* control { http-listen \"127.0.0.1:8888\" } */\n"
-            "control {\n  http-listen \"127.0.0.1:19191\"\n  bearer-token-file \"ctl.tok\"\n}\n", dir);
-        expect(c1.http_host == "127.0.0.1" && c1.http_port == 19191 && c1.bearer_token == "secret-tok-123",
-            "parse_control_config handles multi-line KDL 2.0 control { ... } block");
+            "// control http-listen=\"127.0.0.1:9999\"\n/* control http-listen=\"127.0.0.1:8888\" */\n"
+            "control http-listen=\"127.0.0.1:19191\"" + bearer);
+        expect(c1.http_host == "127.0.0.1" && c1.http_port == 19191 && c1.bearer_token == "desktop-test-token-123",
+            "control projection shares the KDL parser and preserves the bearer");
         auto c2 = desktop_ui_helpers::parse_control_config(
-            "control \\\n  http-listen=\"[::]:19292\" \\\n  bearer-token-file=\"ctl.tok\"\n", dir);
-        expect(c2.http_host == "::1" && c2.http_port == 19292 && c2.bearer_token == "secret-tok-123",
-            "parse_control_config handles slash-continued control node");
+            "control \\\n  http-listen=\"[::]:19292\" \\\n" + bearer);
+        expect(c2.http_host == "::1" && c2.http_port == 19292 && c2.bearer_token == "desktop-test-token-123",
+            "control projection handles line continuations and wildcard IPv6");
+        expect(!desktop_ui_helpers::parse_control_config("control http-listen=\"10.1.2.3:19292\"" + bearer).http_port,
+            "a service configuration never sends its token to a remote host");
+        expect(!desktop_ui_helpers::parse_control_config("control http-listen=\"127.0.0.1:18080\"\ncontrol http-listen=\"[::1]:18081\"\n").http_port,
+            "reject duplicate control nodes instead of silently adopting the last one");
+        expect(!desktop_ui_helpers::parse_control_config("/- control http-listen=\"127.0.0.1:18080\"\n").http_port,
+            "ignored control nodes do not fall back to another listener");
 
         auto host = desktop::make_default_desktop_host_config(dir, "/run/nexus.sock");
         host.max_emitted_outbounds = 0;
@@ -476,7 +459,6 @@ auto main() -> int {
         test_h6_m11_structured_codec_sqlite_and_edit_parity();
         test_m7_disable_tun_preserves_disabled_proxies();
         test_m8_import_cancellation_token_and_cleanup();
-        test_l1_scoped_temp_file_exclusive_ownership();
         test_l2_ovpn_staging_dir_cleanup_and_retention();
         test_audit_security_and_parity_regressions();
         std::println("nexus-desktop-r2-c2-fixes-tests: ALL PASSED");

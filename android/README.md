@@ -1,22 +1,23 @@
 # Nexus Android 客户端工程（Kotlin 2.x + Jetpack Compose Material 3）
 
-本目录是 Nexus 的免 Root Android 客户端工程，遵循 Gradle 官方控制三件套（`gradlew` Wrapper + `*.gradle.kts` Kotlin DSL + `gradle/libs.versions.toml` Version Catalog），详细系统交互设计见 [non-root-integration-guide.md](../docs/platform/android/non-root-integration-guide.md)。
+Android 10 及以上的 ARM64 客户端使用 Kotlin 与 Compose。工作区在应用进程内处理，VPN 和代理转发由服务托管的独立进程完成。详见[系统集成指南](../docs/platform/android/non-root-integration-guide.md)。
 
 ## 模块划分
 
-- `:core-bridge`：免 Root 系统桥接层（纯 Kotlin 2.x，零 JNI）：
+- `:core-bridge` 提供系统桥接和配置库接口。
+  - [WorkspaceNative](core-bridge/src/main/kotlin/org/nexus/android/bridge/workspace/WorkspaceNative.kt) 通过 JNI 加载 `libnexus_workspace.so`。工作区合成、订阅刷新、OpenVPN 导入、分享、同步编解码、规则诊断和 UDP 探测直接调用原生库。规则诊断从隔离快照读取配置，直接返回匹配结果，出站名可含空格和非 ASCII 字符。缺少库时返回组件错误，不会尝试启动管理 CLI。
   - `CidrRouteCalculator`：API ≤32 CIDR 前缀减法与私有网段预设、API 33+ `IpPrefix` 排除辅助
   - `DefaultNetworkMonitor`：非 VPN 底层物理网监控、`LinkProperties` DNS/搜索域与 Private DNS 严格模式检测
-  - `UdsServerSocket` / `bridge.vpn.ProtectSocketServer`：`noBackupFilesDir` 文件系统 UDS（`< 108B` 校验、零 JNI `SCM_RIGHTS` + `SO_PEERCRED` 同 UID 校验、强制关闭 FD 防泄漏）
-  - `AndroidDnsBridge`：Android 10+ `DnsResolver.getInstance().rawQuery(underlyingNetwork, ...)` 原始 DNS wire 透传桥
+  - `UdsServerSocket` 和 `ProtectSocketServer` 在 `noBackupFilesDir` 下使用私有 UDS，校验对端 UID，通过 `SCM_RIGHTS` 传递文件描述符并关闭本进程的副本。
+  - `AndroidDnsBridge` 将本地 DNS 查询交给当前物理网络的 `DnsResolver.rawQuery`。
   - `ConnectionOwnerResolver`：API 29+ `ConnectivityManager.getConnectionOwnerUid` + UID→包名 LRU 缓存
   - `NexusControlClient` / `NexusWsClient`：AF_UNIX `NEXUS/1` 控制与本地 HTTP `/v1/` + `/metrics`、多路复用 `/v1/ws` WebSocket 客户端
-  - `CoreProcessSupervisor`：`nativeLibraryDir/libnexus.so` 原生子进程托管、配置预校验、滚动日志缓冲与指数退避重启
-  - `NexusClientDatabase`（SQLite 3 WAL Schema v2，零第三方依赖）：统一持久化 `subscriptions`、`outbounds` + `outbound_payloads`（垂直拆分 `ON DELETE CASCADE`）、`groups`、`routing_schemes`、`raw_configs`、`workspace_meta`、`node_telemetry`、`traffic_ledger` 与 `host_kv`；`0600` 权限锁定并支持 `shrinkMemory()` 低内存回收
-  - `SecretFileIO` / `ShareLinkParser` / `WorkspaceSyncBridge` / `WebDavSyncClient`：`0600` 凭据与同步密钥隔离（WebDAV 密码与 E2EE 同步口令绝不落入 SQLite 或 `workspace.json`）、`nexus://share/v1/` 便携分享与 E2EE WebDAV 同步
-  - `CoreArtifactVerifier`：内核 ELF64 / SHA-256 校验与离线规则集扫描
-  - `NexusVpnService`：进程内 `VpnService` + 独立隔离原生子进程（`libnexus.so`）、`specialUse` 前台服务、`onRevoke()` 优雅退场与省电/低内存策略
-- `:app`：Material 3 Adaptive Jetpack Compose UI（`NexusTheme` 四套主题预设 `SYSTEM` / `PAPER` / `OBSIDIAN` / `STUDIO_AMBER`、WCAG AA 对比度、`>= 48dp` 触控热区、减弱动态效果、Edge-to-Edge 与 IME 避让、重绘自适应与 Android 13+ 单色桌面图标 `ic_launcher_{background,foreground,monochrome}.xml` 及 `NexusPrismMark`，涵盖 `OverviewScreen` / `ProxiesScreen` / `GroupsScreen` / `RoutingScreen` / `TrafficScreen` / `ConnectionsScreen` / `SplitTunnelScreen` / `ConfigScreen` / `LogsScreen` 与设置页 TUN/入站平滑跳转）、`TileService` 下拉快捷开关与 `BootReceiver`。
+  - `CoreProcessSupervisor` 校验并启动 `nativeLibraryDir/libnexus.so`，读取日志、监控退出并回收转发进程。该文件是 `aarch64-linux-musl` 静态可执行程序。
+  - `NexusClientDatabase` 使用 SQLite WAL（版本 2）保存工作区、订阅、出站、策略组、路由、遥测和流量账本。
+  - `WorkspaceSyncBridge` 调用原生分享和同步接口，`WebDavSyncClient` 传输加密快照。
+  - `CoreArtifactVerifier` 检查转发程序的 ELF 架构和 SHA-256 摘要。
+  - `NexusVpnService` 负责 VPN 授权后的 TUN 建立、描述符交接和网络变化通知。撤销授权或转发进程意外退出时，服务释放 VPN。
+- `:app` 提供 Compose UI、工作区操作、分应用设置、连接诊断、快捷开关和开机启动。
 
 ## 本机凭据
 
@@ -24,19 +25,20 @@ WebDAV 密码、同步口令和入站密码使用 AndroidKeyStore 中的密钥�
 
 ## 构建与预览
 
-配置 JDK 27 和 Android SDK 后，在项目根目录运行以下命令。首次运行需要联网下载依赖，缓存齐全后可加 `--offline`。
+CI 使用 Linux x86_64、JDK 27、Android SDK 37.1 和 `mcpp`。从仓库根目录执行下列命令。Gradle 调用 [构建脚本](../scripts/build-android-workspace.sh)，`mcpp` 按 [android-client 清单](../mcpp/android-client/mcpp.toml) 选择 NDK `30.0.16248370`，最低 API 29。第一次构建需要下载依赖。
 
 ```bash
 cd android
 ./gradlew :core-bridge:testDebugUnitTest :app:testDebugUnitTest :app:testDebugScreenshotTestDefaultTestSuite :app:assembleDebug
-android preview render :app -- --offline
 ```
 
 截图比对失败时，在 `app/build/reports/tests/testDebugScreenshotTestDefaultTestSuite/index.html` 查看差异。CI 也会将对比结果上传到 `nexus-android-test-reports`。确认界面变化符合预期后，在 `android/` 运行 `./gradlew :app:updateDebugScreenshotTestDefaultTestSuite` 更新基准，再运行 `./gradlew :app:testDebugScreenshotTestDefaultTestSuite` 验证。
 
-同步交叉编译好的 `aarch64-linux-musl` 静态内核并打包 Release APK：
+JVM 单测通过 `:buildHostWorkspace` 加载 Linux x86_64 主机库。APK 通过 `:core-bridge:buildAndroidWorkspace` 打包 ARM64 JNI 库。仅运行上述测试和调试构建无需指定转发程序。
+
+要验证 VPN 或打包完整客户端，在 `android/` 下将 `NEXUS_CORE_BIN` 指向单独构建的 ARM64 静态程序。下面沿用发布工作流的文件名。`preBuild` 会执行 `:app:syncNexusCore`，检查 ELF 架构、复制为 `libnexus.so` 并生成 `nexus-core.sha256`。也可用 `-PnexusCoreBin` 指定绝对路径。
 
 ```bash
-./gradlew :app:syncNexusCore -PnexusCoreBin="$PWD/../target/android-arm64/nexus"
+export NEXUS_CORE_BIN="$PWD/../dist-android-core/nexus-arm64"
 ./gradlew :app:assembleRelease
 ```

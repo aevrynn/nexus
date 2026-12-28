@@ -108,6 +108,12 @@ export namespace platform::network {
         std::uint32_t interface_index = 0;
         std::string_view network_namespace{};
         auto operator==(EgressResetScope const&) const -> bool = default;
+        [[nodiscard]] auto bound_to_link() const noexcept -> bool {
+            return !bind_interface.empty() || interface_index != 0;
+        }
+        [[nodiscard]] auto watches_host() const noexcept -> bool {
+            return network_namespace.empty() && (auto_detect_interface || !routing_mark || bound_to_link());
+        }
     };
 
     struct EgressPrefix {
@@ -174,9 +180,7 @@ export namespace platform::network {
 
     [[nodiscard]] inline auto egress_scope_changed(Snapshot const& previous, Snapshot const& current,
         EgressResetScope const& scope) -> bool {
-        if (!scope.network_namespace.empty()) return false;
-        if (!scope.auto_detect_interface && scope.routing_mark != 0 &&
-            scope.bind_interface.empty() && scope.interface_index == 0) return false;
+        if (!scope.watches_host()) return false;
         return compute_egress_fingerprint(previous, scope) != compute_egress_fingerprint(current, scope);
     }
 
@@ -198,7 +202,8 @@ export namespace platform::network {
                 last_interface_index_ != scope.interface_index;
             if (!scope_changed && snap.generation == last_generation_) return false;
             last_generation_ = snap.generation;
-            auto next = compute_egress_fingerprint(snap, scope);
+            if (!scope_changed && !scope.watches_host()) return false;
+            auto next = scope.watches_host() ? compute_egress_fingerprint(snap, scope) : EgressFingerprint{};
             if (scope_changed) {
                 initialized_ = true;
                 last_bind_interface_ = std::string(scope.bind_interface);
@@ -209,10 +214,7 @@ export namespace platform::network {
                 last_ = std::move(next);
                 return false;
             }
-            bool const skip = !scope.network_namespace.empty() ||
-                (!scope.auto_detect_interface && scope.routing_mark != 0 &&
-                 scope.bind_interface.empty() && scope.interface_index == 0);
-            bool const changed = !skip && (next != last_);
+            bool const changed = next != last_;
             last_ = std::move(next);
             return changed;
         }
@@ -220,11 +222,11 @@ export namespace platform::network {
         [[nodiscard]] auto observe_change(std::shared_ptr<Snapshot const> const& snap, EgressResetScope const& scope)
             -> std::optional<std::pair<std::shared_ptr<Snapshot const>, std::shared_ptr<Snapshot const>>> {
             if (!snap) return std::nullopt;
-            auto prev = last_snapshot_;
-            bool const changed = observe(*snap, scope);
-            last_snapshot_ = snap;
-            if (!changed) return std::nullopt;
-            return std::pair{std::move(prev), snap};
+            if (!observe(*snap, scope)) {
+                if (last_snapshot_ != snap) last_snapshot_ = snap;
+                return std::nullopt;
+            }
+            return std::pair{std::exchange(last_snapshot_, snap), snap};
         }
     };
 

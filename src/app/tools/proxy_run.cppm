@@ -80,7 +80,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
     std::shared_ptr<relay::RouteSnapshots> route_snapshots; std::shared_ptr<dns::ReverseCache> reverse_cache;
     RemoteRulesetManager remote_rulesets; LocalRulesetWatcher local_rulesets{std::chrono::milliseconds(200), std::chrono::milliseconds(1000), &notify_proxy_control_wakeup};
     cli::ProxyProviderManager proxy_providers; std::optional<cli::ProxyProviderManager::StagedReload> initial_providers;
-    std::optional<OutboundGroupHealth> group_health; std::optional<cli::RouteFiles> group_route_files;
+    std::optional<OutboundGroupHealth> group_health; std::optional<route_config::RouteFiles> group_route_files;
     std::string_view reload_unavailable="no traffic rule files configured"; cli::DnsMessageRuntime dns_messages(logs);
     cli::LocalControl control; control_api::HttpControlServer http_control; std::optional<config::ControlHttpConfig> control_http_config;
     std::optional<config::NtpConfig> ntp_config; config::ServicesConfig services_config{};
@@ -137,12 +137,12 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
                 ::platform::network::SystemInterfaceSelection(network,*config->direct_network,binding));
         }
         shutdown_grace=std::chrono::milliseconds(config->shutdown_grace_ms.value_or(0));
-        cli::RuleFileInput rule_input(run_args.config_path);
+        route_config::RuleFileInput rule_input(run_args.config_path);
         auto fetched = remote_rulesets.fetch_initial(*config, reload_source, rule_input, stop);
         if (stop.stop_requested() || win_stop.signaled()) return 0;
         if (!fetched) return log_failure(logs,logging::Domain::route,"remote rule-set failed",fetched.error());
         if (config->dns) {
-            if (auto loaded=load_dns_rules(*config->dns, rule_input, config->state); !loaded) return log_failure(logs,logging::Domain::core,"proxy configuration failed",loaded.error());
+            if (auto loaded=route_config::load_dns_rules(*config->dns, rule_input, config->state); !loaded) return log_failure(logs,logging::Domain::core,"proxy configuration failed",loaded.error());
             if (config->dns->reverse_mapping) reverse_cache=make_reverse_cache(config->dns->cache_capacity);
         }
         auto shared_outbounds=cli::build_shared_outbounds(*config,{},config->services.tor ? &*config->services.tor : nullptr,1);
@@ -153,7 +153,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
         hy2.resize(config->inbounds.size());masque.resize(config->inbounds.size());tuic.resize(config->inbounds.size());tun.resize(config->inbounds.size());
         if (auto ok = init_run_listeners(*config, workers, listeners, shared_io, &shared_pool); !ok) return log_failure(logs,logging::Domain::core,"cannot initialize proxy",ok.error());
         if (auto pipes=config->tcp_splice_pipes.value_or(default_tcp_splice_pipes()); pipes && !configure_splice(listeners,pipes)) return log_failure(logs,logging::Domain::core,"cannot configure TCP splice");
-        auto route_files=cli::load_route_files(*config,rule_input);
+        auto route_files=route_config::load_route_files(*config,rule_input);
         if(!route_files) {return log_failure(logs,logging::Domain::core,"routing rules",route_files.error());}
         udp->resize(listeners.size(),std::ranges::any_of(config->inbounds,[](auto const& entry) { return entry.shadowsocks.has_value(); }));
         auto configure=[&](relay::Server& server, std::size_t index) -> int {
@@ -168,7 +168,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
             if(auto configured=masque.configure(index,entry,acme_credential,&cert_reloaders,&logs);!configured) return log_failure(logs,logging::Domain::core,"MASQUE configuration",configured.error());
             if(auto configured=tuic.configure(index,entry,acme_credential,&cert_reloaders,&logs);!configured) return log_failure(logs,logging::Domain::core,"TUIC configuration",configured.error());
             auto entry_cfg=entry;
-            if (entry_cfg.tun) if (auto ok=cli::apply_tun_route_sets(*entry_cfg.tun,*route_files); !ok) return log_failure(logs,logging::Domain::core,"TUN route-set",ok.error());
+            if (entry_cfg.tun) if (auto ok=route_config::apply_tun_route_sets(*entry_cfg.tun,*route_files); !ok) return log_failure(logs,logging::Domain::core,"TUN route-set",ok.error());
             if(auto configured=tun.configure(index,entry_cfg,*config);!configured) return log_failure(logs,logging::Domain::core,"TUN configuration",configured.error());
             if(entry.tun && entry.tun->socket_mark && !config->direct_tcp_options.binding.routing_mark) {
                 auto opts=config->direct_tcp_options;opts.binding.routing_mark=entry.tun->socket_mark;
@@ -256,7 +256,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
                 }
         }
 #endif
-        if (!control_socket.empty() || control_http_config) route_outbound_names=cli::outbound_names(*config);
+        if (!control_socket.empty() || control_http_config) route_outbound_names=route_config::outbound_names(*config);
         if (auto sec=cli::outbound_secrets_fingerprint(*config); !sec) return log_failure(logs,logging::Domain::core,"outbound credentials",sec.error());
         else outbound_secrets_id=std::move(*sec);
         auto hosts_hash_fn = [&](std::size_t idx) { return idx < dns_transports->size() ? cli::dns_protection_hosts_hash((*dns_transports)[idx].get()) : std::nullopt; };
@@ -330,7 +330,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
         if (reload_config && !cli::system_endpoints_reload_compatible(*reload_config, checked))
             return std::unexpected("system endpoint change requires restart");
         if (!masque_secrets_id.empty()) {
-            cli::RuleFileInput pre_input(run_args.config_path);
+            route_config::RuleFileInput pre_input(run_args.config_path);
             if (checked.dns && !checked.dns->rule_files.empty()) {
                 if (auto staged = remote_rulesets.prepare_reload(checked, input, pre_input, stop); !staged)
                     return std::unexpected(std::move(staged.error()));
@@ -378,6 +378,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
         if (reload_config) (void)interrupt_group_sessions(listeners, *reload_config, candidate);
         return persist ? durable : true;
     };
+    auto notify_network = make_network_notifier(listeners, listener_reload.retired_tcp, host.endpoint_server, tun, dns_messages);
     auto manage=[&](cli::ControlRole role,std::span<std::string_view const> command,bool http_mode=false) -> std::expected<std::string,std::string> {
         if (command.front()=="log-level") return logs.control(role==cli::ControlRole::administrator,command.subspan(1));
         if (command.front()=="logs") return role==cli::ControlRole::administrator ? logs.control_logs(command.subspan(1),http_mode) : std::unexpected("permission-denied");
@@ -394,7 +395,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
                 [&](config::Config& cfg) { cfg = cli::run_detail::apply_selector_choices_safely(cfg, selector_state.choices(), nullptr, nullptr, &*reload_config); },
                 [&](config::Config const& cfg, std::string_view expanded_kdl) -> std::expected<bool, std::string> {
                     if (masque_secrets_id.empty()) return false;
-                    cli::RuleFileInput pre_input(run_args.config_path);
+                    route_config::RuleFileInput pre_input(run_args.config_path);
                     if (cfg.dns && !cfg.dns->rule_files.empty())
                         if (auto staged = remote_rulesets.prepare_reload(cfg, expanded_kdl, pre_input, stop); !staged) return std::unexpected(std::move(staged.error()));
                     auto next_msec = cli::system_endpoint_secrets_fingerprint(cfg, &pre_input);
@@ -406,8 +407,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
         if (command.front() == "status") { (void)sync_health(); cur_health = read_runtime_health(); }
         auto reset = [&] {
             if (!snapshot) snapshot = std::make_shared<platform::network::Snapshot>();
-            notify_manual_network_change(listeners, listener_reload.retired_tcp, host.endpoint_server.get(), snapshot);
-            tun.request_network_change({}, snapshot); dns_messages.reset_network();
+            notify_network({}, snapshot);
         };
         return control_request(listeners,reload_config,workers,route_outbound_names,command,select,generation,snapshot.get(),
             group_health ? &*group_health : nullptr,role,control_operations,control,reverse_cache.get(),&route_mode,&outbound_prober,
@@ -418,7 +418,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
     if (ready && host.healthy() && !stop.stop_requested() && !win_stop.signaled()) ready(ctx);
     while (!stopped.load(std::memory_order_relaxed) && !win_stop.signaled() && host.healthy()) {
         refresh_network();
-        handle_network_generation_change(listeners, dns_messages, tun, reverse_cache, group_health, outbound_prober, control_operations, network, network_reset, reload_config);
+        handle_network_generation_change(notify_network, reverse_cache, group_health, outbound_prober, control_operations, network, network_reset, reload_config);
         constexpr std::array<std::string_view, 1> change{"network-change"};
         if (network_change_requested.exchange(false, std::memory_order_relaxed))
             (void)manage(cli::ControlRole::administrator, change);

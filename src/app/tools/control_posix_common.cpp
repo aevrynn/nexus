@@ -2,6 +2,7 @@ module;
 #include <cerrno>
 #include <fcntl.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -12,6 +13,32 @@ import platform.unique_fd;
 
 namespace cli {
     namespace control_detail {
+        auto validate_control_socket_path(std::string_view path) noexcept -> bool {
+            return path.starts_with('/') && path.size() < sizeof(sockaddr_un{}.sun_path) &&
+                !path.ends_with('/') && !path.contains('\0');
+        }
+
+        auto dispatch_control_request(std::string_view wire, ControlRole role, ControlHandler handler)
+            -> std::expected<std::string, std::string> {
+            std::array<std::string_view, 8> arguments;
+            std::size_t count = 0;
+            auto const split = wire.find(' ');
+            if (split == wire.npos || wire.substr(0, split) != kControlVersion)
+                return std::unexpected("unsupported-version");
+            wire.remove_prefix(split + 1);
+            while (!wire.empty()) {
+                auto const end = wire.find('\0');
+                auto const token = wire.substr(0, end);
+                if (count == arguments.size() || token.empty()) return std::unexpected("invalid-request");
+                arguments[count++] = token;
+                if (end == wire.npos) break;
+                wire.remove_prefix(end + 1);
+                if (wire.empty()) return std::unexpected("invalid-request");
+            }
+            if (!count) return std::unexpected("invalid-request");
+            return handler(role, std::span(arguments).first(count));
+        }
+
         auto control_system_error(std::string_view action, int err) -> std::string {
             return std::string(action) + ": " + std::error_code(err, std::generic_category()).message();
         }

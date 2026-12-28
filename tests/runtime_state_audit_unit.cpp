@@ -359,16 +359,16 @@ routing {{
             listeners.push_back({std::move(*s), 0, relay::Inbound::socks5});
         }
         relay::RouteSnapshots snapshots;
-        cli::RuleFileInput ri1(cfg_p.string());
-        auto files1 = cli::load_route_files(*cfg, ri1);
+        route_config::RuleFileInput ri1(cfg_p.string());
+        auto files1 = route_config::load_route_files(*cfg, ri1);
         check(bool(files1), "Bug7 load initial files");
         cli::run_detail::TunLiveReload tun_reload;
         check(tun_reload.record_initial_route_sets(*cfg, *files1).has_value(), "Bug7 record initial");
         check(cli::run_detail::publish_group_routes(listeners, snapshots, *cfg, *files1).has_value(), "Bug7 publish gen 1");
 
         write_file(inc, "rule type=\"ip-cidr\" value=\"10.10.0.0/16\"\nrule type=\"ip-cidr\" value=\"172.20.0.0/16\"\n");
-        cli::RuleFileInput ri2(cfg_p.string());
-        auto files2 = cli::load_route_files(*cfg, ri2);
+        route_config::RuleFileInput ri2(cfg_p.string());
+        auto files2 = route_config::load_route_files(*cfg, ri2);
         check(bool(files2), "Bug7 load updated files");
 
         std::array<std::vector<std::string>, 2> kernel_inc{std::vector<std::string>{"10.10.0.0/16"}, std::vector<std::string>{"10.10.0.0/16"}};
@@ -435,7 +435,7 @@ routing {{
         check(cli::run_detail::reclaim_retired_generations(ret, false, rec, 2) && rec.size() == 1 && rec[0].direct_upload == 300, "R4 bucket_cap");
         auto ap = tmp.path / "a.psk", bp = tmp.path / "b.psk"; write_file(ap, "supersecretpsk123456\n"); write_file(bp, "supersecretpsk123456\n");
         std::error_code pec; std::filesystem::permissions(ap, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write, pec); std::filesystem::permissions(bp, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write, pec);
-        config::Config zcfg{}, sc{}; zcfg.direct_outbound_name = "d"; zcfg.dns = config::DnsRouting{}; zcfg.dns->servers.push_back({.name = "u"}); zcfg.dns->final = 0; cli::RouteFiles zfiles{}; std::vector<cli::run_detail::Listener> no_l; auto snaps = std::make_shared<relay::RouteSnapshots>();
+        config::Config zcfg{}, sc{}; zcfg.direct_outbound_name = "d"; zcfg.dns = config::DnsRouting{}; zcfg.dns->servers.push_back({.name = "u"}); zcfg.dns->final = 0; route_config::RouteFiles zfiles{}; std::vector<cli::run_detail::Listener> no_l; auto snaps = std::make_shared<relay::RouteSnapshots>();
         sc.inbounds = {{.snell = config::SnellInbound{.psk_file = ap.string(), .replay_window_seconds = 60}}, {.snell = config::SnellInbound{.psk_file = bp.string(), .replay_window_seconds = 120}}};
         check(bool(cli::run_detail::publish_group_routes(no_l, *snaps, zcfg, zfiles)) && cli::run_detail::dns_rule_source(snaps)().view == 1 && cli::run_detail::snell_candidate_has_internal_conflict(sc), "R4/R5 0-in DNS & Snell conflict");
     }

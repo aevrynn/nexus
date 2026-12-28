@@ -70,25 +70,16 @@ namespace desktop_ui_helpers {
         desktop::CoreSupervisor const& supervisor,
         std::string const& payload,
         bool is_en) -> desktop::ValidationResult {
-        auto tmp = cfg_dir / ".validate-draft.kdl";
-        if (!desktop::os::write_file_atomic_0600(tmp, payload)) {
+        // Keep relative paths anchored at the live configuration directory.
+        std::random_device random;
+        auto tmp = cfg_dir / std::format(".validate-{:08x}{:08x}.kdl", random(), random());
+        if (!desktop::write_private_file_exclusive(tmp, payload))
             return {false, tr(is_en, "写入校验文件失败", "Validation write failed")};
-        }
-        auto res = supervisor.validate_config(tmp);
-        std::error_code ec;
-        std::filesystem::remove(tmp, ec);
-        return res;
-    }
-
-    auto parse_host_control_config(desktop::DesktopHostConfig const& host) -> ControlConfigParsed {
-        ControlConfigParsed out{};
-        if (!host.control_http_listen.empty()) parse_http_listen_spec(host.control_http_listen, out);
-        if (!host.control_bearer_file.empty()) {
-            std::filesystem::path bp(std::u8string_view(
-                reinterpret_cast<char8_t const*>(host.control_bearer_file.data()), host.control_bearer_file.size()));
-            out.bearer_token = read_trimmed_token(bp);
-        }
-        return out;
+        struct Cleanup {
+            std::filesystem::path const& path;
+            ~Cleanup() { std::error_code ec; std::filesystem::remove(path, ec); }
+        } cleanup{tmp};
+        return supervisor.validate_config(tmp);
     }
 
     auto sanitize_http_error(int status_code, std::string_view body, bool en) -> std::string {
@@ -130,7 +121,7 @@ namespace desktop_ui_helpers {
                 return res;
             }
         }
-        res.control = parse_control_config(composed_text, cfg_dir);
+        res.control = parse_control_config(composed_text);
         res.composed_text = std::move(composed_text);
         res.ok = true;
         return res;

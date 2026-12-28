@@ -61,6 +61,30 @@ private func cFuncPtr<T>(_ fn: T) -> UnsafeMutableRawPointer {
 }
 #endif
 
+#if os(macOS)
+// The handle is immutable and never closed. dlsym is thread-safe and the bound
+// functions outlive all actors. Drop the annotation when Darwin has a Sendable handle.
+private final class WorkspaceLibrary: @unchecked Sendable {
+    static let bundled = WorkspaceLibrary()
+    private let handle: UnsafeMutableRawPointer
+
+    private init?() {
+        guard let frameworks = Bundle.main.privateFrameworksURL else { return nil }
+        let url = frameworks.appendingPathComponent("libnexus_workspace.dylib")
+        let image: UnsafeMutableRawPointer? = url.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return nil }
+            return Darwin.dlopen(path, RTLD_NOW | RTLD_LOCAL | RTLD_FIRST)
+        }
+        guard let image else { return nil }
+        handle = image
+    }
+
+    func symbol(_ name: String) -> UnsafeMutableRawPointer? {
+        name.withCString { Darwin.dlsym(handle, $0) }
+    }
+}
+#endif
+
 public extension EmbeddedCoreHooks {
     /// Registers an explicit embedded hook implementation (e.g. direct Swift/ObjC bridging in an iOS
     /// host app or Network Extension). Pass `nil` to clear and revert to `dlsym` C-ABI discovery.
@@ -146,16 +170,22 @@ public extension EmbeddedCoreHooks {
     }
     #endif
 
-    /// Default resolver checking linked `NexusCoreC` (self-contained XCFramework) symbols first,
-    /// then `RTLD_DEFAULT` (`dlsym`) for dynamically or statically exported `include/nexus/core_c_api.h` symbols.
+    /// Resolve each workspace operation from the bundled library when present.
+    /// Runtime symbols continue to use the linked framework or process exports.
     static func defaultCAPISymbolResolver(_ symbolName: String) -> UnsafeMutableRawPointer? {
+        #if os(macOS)
+        if symbolName.hasPrefix("nexus_core_workspace_") || symbolName.hasPrefix("nexus_core_compose_") ||
+            symbolName == "nexus_core_check_config_text" || symbolName == "nexus_core_convert_config",
+           let library = WorkspaceLibrary.bundled {
+            return library.symbol(symbolName)
+        }
+        #endif
         #if canImport(NexusCoreC)
         if let direct = staticLinkedCAPISymbol(symbolName) {
             return direct
         }
         #endif
         #if canImport(Darwin)
-        // On Darwin, RTLD_DEFAULT is ((void *)-2).
         let rtldDefault = UnsafeMutableRawPointer(bitPattern: -2)
         return symbolName.withCString { Darwin.dlsym(rtldDefault, $0) }
         #elseif canImport(Glibc)
@@ -166,22 +196,10 @@ public extension EmbeddedCoreHooks {
         #endif
     }
 
-    /// Returns `true` when embedded compose hooks are registered or `nexus_core_compose_workspace`
-    /// is linked into the current process.
-    static func canComposeWorkspace(
-        symbolResolver: EmbeddedCAPISymbolResolver = EmbeddedCoreHooks.defaultCAPISymbolResolver
-    ) -> Bool {
-        if let registered = RegisteredEmbeddedHooksBox.shared.get(), registered.composeWorkspace != nil {
-            return true
-        }
-        return symbolResolver("nexus_core_compose_workspace") != nil
-    }
-
-    /// Production iOS / Network Extension embedded C-ABI `EmbeddedCoreHooks` binding all symbols in
-    /// `include/nexus/core_c_api.h` (including `-4` buffer-sizing Workspace v2 compose, refresh,
-    /// raw-KDL override, share, and sync APIs) without requiring a subprocess.
+    /// Bind optional workspace hooks only for operations exported by this image.
     static func embeddedCAPI(
         useRegisteredOverride: Bool = true,
+        includeWorkspace: Bool = true,
         symbolResolver: @escaping EmbeddedCAPISymbolResolver = EmbeddedCoreHooks.defaultCAPISymbolResolver
     ) -> EmbeddedCoreHooks {
         if useRegisteredOverride, let registered = RegisteredEmbeddedHooksBox.shared.get() {
@@ -195,32 +213,30 @@ public extension EmbeddedCoreHooks {
         typealias TunBridgeEnableFn = @convention(c) (Int32, UInt16, PacketOutputFn?, UnsafeMutableRawPointer?) -> Int32
         typealias TunBridgeInjectFn = @convention(c) (UnsafePointer<UInt8>?, Int) -> Int32
         typealias RuntimeInfoFn = @convention(c) (UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?) -> Int32
-        typealias ComposeWorkspaceFn = @convention(c) (
-            UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?,
-            UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?,
-            UnsafeMutablePointer<CChar>?, Int
-        ) -> Int32
-        typealias RefreshSubFn = @convention(c) (
+        func workspaceSymbol(_ name: String) -> UnsafeMutableRawPointer? {
+            includeWorkspace ? symbolResolver(name) : nil
+        }
+        typealias RefreshSubFn = @Sendable @convention(c) (
             UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, Int64,
             UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?,
             UnsafeMutablePointer<CChar>?, Int
         ) -> Int32
-        typealias ComposeRawFn = @convention(c) (
+        typealias ComposeRawFn = @Sendable @convention(c) (
             UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, Int32, Int32,
             UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?,
             UnsafeMutablePointer<CChar>?, Int
         ) -> Int32
-        typealias TwoStrSizedFn = @convention(c) (
+        typealias TwoStrSizedFn = @Sendable @convention(c) (
             UnsafePointer<CChar>?, UnsafePointer<CChar>?,
             UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?,
             UnsafeMutablePointer<CChar>?, Int
         ) -> Int32
-        typealias ThreeStrSizedFn = @convention(c) (
+        typealias ThreeStrSizedFn = @Sendable @convention(c) (
             UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?,
             UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?,
             UnsafeMutablePointer<CChar>?, Int
         ) -> Int32
-        typealias FourStrSizedFn = @convention(c) (
+        typealias FourStrSizedFn = @Sendable @convention(c) (
             UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?,
             UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?,
             UnsafeMutablePointer<CChar>?, Int
@@ -254,121 +270,114 @@ public extension EmbeddedCoreHooks {
                 guard let sym = symbolResolver("nexus_core_request_network_change") else { return }
                 unsafeBitCast(sym, to: VoidFn.self)()
             },
-            composeWorkspace: { wsJSON, hostJSON, secretsDir, activeProfileID in
-                guard let sym = symbolResolver("nexus_core_compose_workspace") else {
-                    return (-1, "", "Embedded symbol unavailable: nexus_core_compose_workspace")
-                }
-                let fn = unsafeBitCast(sym, to: ComposeWorkspaceFn.self)
-                return wsJSON.withCString { wsPtr in
-                    hostJSON.withCString { hostPtr in
-                        secretsDir.withCString { secPtr in
-                            activeProfileID.withCString { activePtr in
-                                Self.callSizedCAPI(symbolName: "nexus_core_compose_workspace") { outB, outC, outL, errB, errC in
-                                    fn(wsPtr, hostPtr, secPtr, activePtr, outB, outC, outL, errB, errC)
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            refreshSubscription: { wsJSON, subID, payload, format, nowMs in
-                guard let sym = symbolResolver("nexus_core_workspace_refresh_subscription") else {
-                    return (-1, "", "Embedded symbol unavailable: nexus_core_workspace_refresh_subscription")
-                }
-                let fn = unsafeBitCast(sym, to: RefreshSubFn.self)
-                return wsJSON.withCString { wsPtr in
-                    subID.withCString { subPtr in
-                        payload.withCString { payPtr in
-                            format.withCString { fmtPtr in
-                                Self.callSizedCAPI(symbolName: "nexus_core_workspace_refresh_subscription") { outB, outC, outL, errB, errC in
-                                    fn(wsPtr, subPtr, payPtr, fmtPtr, nowMs, outB, outC, outL, errB, errC)
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            composeRawKdlOverride: { rawKdl, hostJSON, secretsDir, wsJSON, untrusted, overrideDns in
-                guard let sym = symbolResolver("nexus_core_compose_raw_kdl_override") else {
-                    return (-1, "", "Embedded symbol unavailable: nexus_core_compose_raw_kdl_override")
-                }
-                let fn = unsafeBitCast(sym, to: ComposeRawFn.self)
-                return rawKdl.withCString { rawPtr in
-                    hostJSON.withCString { hostPtr in
-                        secretsDir.withCString { secPtr in
-                            wsJSON.withCString { wsPtr in
-                                Self.callSizedCAPI(symbolName: "nexus_core_compose_raw_kdl_override") { outB, outC, outL, errB, errC in
-                                    fn(
-                                        rawPtr, hostPtr, secPtr, wsPtr,
-                                        untrusted ? 1 : 0, overrideDns ? 1 : 0,
-                                        outB, outC, outL, errB, errC
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            exportShare: { wsJSON, entityIDs in
-                guard let sym = symbolResolver("nexus_core_workspace_export_share") else {
-                    return (-1, "", "Embedded symbol unavailable: nexus_core_workspace_export_share")
-                }
-                let fn = unsafeBitCast(sym, to: TwoStrSizedFn.self)
-                let csv = entityIDs.joined(separator: ",")
-                return wsJSON.withCString { wsPtr in
-                    csv.withCString { csvPtr in
-                        Self.callSizedCAPI(symbolName: "nexus_core_workspace_export_share") { outB, outC, outL, errB, errC in
-                            fn(wsPtr, csvPtr, outB, outC, outL, errB, errC)
-                        }
-                    }
-                }
-            },
-            importShare: { wsJSON, uri, subID in
-                guard let sym = symbolResolver("nexus_core_workspace_import_share") else {
-                    return (-1, "", "Embedded symbol unavailable: nexus_core_workspace_import_share")
-                }
-                let fn = unsafeBitCast(sym, to: ThreeStrSizedFn.self)
-                return wsJSON.withCString { wsPtr in
-                    uri.withCString { uriPtr in
-                        subID.withCString { subPtr in
-                            Self.callSizedCAPI(symbolName: "nexus_core_workspace_import_share") { outB, outC, outL, errB, errC in
-                                fn(wsPtr, uriPtr, subPtr, outB, outC, outL, errB, errC)
-                            }
-                        }
-                    }
-                }
-            },
-            sealSync: { wsJSON, passphrase, deviceLabel, secretsDir in
-                guard let sym = symbolResolver("nexus_core_workspace_seal_sync_v2") else {
-                    return (-1, "", "Embedded symbol unavailable: nexus_core_workspace_seal_sync_v2")
-                }
+            composeWorkspace: workspaceSymbol("nexus_core_compose_workspace").map { sym -> ComposeWorkspaceHook in
                 let fn = unsafeBitCast(sym, to: FourStrSizedFn.self)
-                let initialCap = min(8 * 1024 * 1024, max(64 * 1024, wsJSON.utf8.count * 2 + 4096))
-                return wsJSON.withCString { wsPtr in
-                    passphrase.withCString { passPtr in
-                        deviceLabel.withCString { lblPtr in
+                return { wsJSON, hostJSON, secretsDir, activeProfileID in
+                    wsJSON.withCString { wsPtr in
+                        hostJSON.withCString { hostPtr in
                             secretsDir.withCString { secPtr in
-                                Self.callSizedCAPI(
-                                    symbolName: "nexus_core_workspace_seal_sync_v2",
-                                    initialCapacity: initialCap
-                                ) { outB, outC, outL, errB, errC in
-                                    fn(wsPtr, passPtr, lblPtr, secPtr, outB, outC, outL, errB, errC)
+                                activeProfileID.withCString { activePtr in
+                                    Self.callSizedCAPI(symbolName: "nexus_core_compose_workspace") { outB, outC, outL, errB, errC in
+                                        fn(wsPtr, hostPtr, secPtr, activePtr, outB, outC, outL, errB, errC)
+                                    }
                                 }
                             }
                         }
                     }
                 }
             },
-            openSync: { envJSON, passphrase, secretsDir in
-                guard let sym = symbolResolver("nexus_core_workspace_open_sync_v2") else {
-                    return (-1, "", "Embedded symbol unavailable: nexus_core_workspace_open_sync_v2")
+            refreshSubscription: workspaceSymbol("nexus_core_workspace_refresh_subscription").map { sym -> RefreshSubscriptionHook in
+                let fn = unsafeBitCast(sym, to: RefreshSubFn.self)
+                return { wsJSON, subID, payload, format, nowMs in
+                    wsJSON.withCString { wsPtr in
+                        subID.withCString { subPtr in
+                            payload.withCString { payPtr in
+                                format.withCString { fmtPtr in
+                                    Self.callSizedCAPI(symbolName: "nexus_core_workspace_refresh_subscription") { outB, outC, outL, errB, errC in
+                                        fn(wsPtr, subPtr, payPtr, fmtPtr, nowMs, outB, outC, outL, errB, errC)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
+            },
+            composeRawKdlOverride: workspaceSymbol("nexus_core_compose_raw_kdl_override").map { sym -> ComposeRawKdlOverrideHook in
+                let fn = unsafeBitCast(sym, to: ComposeRawFn.self)
+                return { rawKdl, hostJSON, secretsDir, wsJSON, untrusted, overrideDns in
+                    rawKdl.withCString { rawPtr in
+                        hostJSON.withCString { hostPtr in
+                            secretsDir.withCString { secPtr in
+                                wsJSON.withCString { wsPtr in
+                                    Self.callSizedCAPI(symbolName: "nexus_core_compose_raw_kdl_override") { outB, outC, outL, errB, errC in
+                                        fn(
+                                            rawPtr, hostPtr, secPtr, wsPtr,
+                                            untrusted ? 1 : 0, overrideDns ? 1 : 0,
+                                            outB, outC, outL, errB, errC
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            exportShare: workspaceSymbol("nexus_core_workspace_export_share").map { sym -> ExportShareHook in
+                let fn = unsafeBitCast(sym, to: TwoStrSizedFn.self)
+                return { wsJSON, entityIDs in
+                    let csv = entityIDs.joined(separator: ",")
+                    return wsJSON.withCString { wsPtr in
+                        csv.withCString { csvPtr in
+                            Self.callSizedCAPI(symbolName: "nexus_core_workspace_export_share") { outB, outC, outL, errB, errC in
+                                fn(wsPtr, csvPtr, outB, outC, outL, errB, errC)
+                            }
+                        }
+                    }
+                }
+            },
+            importShare: workspaceSymbol("nexus_core_workspace_import_share").map { sym -> ImportShareHook in
                 let fn = unsafeBitCast(sym, to: ThreeStrSizedFn.self)
-                return envJSON.withCString { envPtr in
-                    passphrase.withCString { passPtr in
-                        secretsDir.withCString { secPtr in
-                            Self.callSizedCAPI(symbolName: "nexus_core_workspace_open_sync_v2") { outB, outC, outL, errB, errC in
-                                fn(envPtr, passPtr, secPtr, outB, outC, outL, errB, errC)
+                return { wsJSON, uri, subID in
+                    wsJSON.withCString { wsPtr in
+                        uri.withCString { uriPtr in
+                            subID.withCString { subPtr in
+                                Self.callSizedCAPI(symbolName: "nexus_core_workspace_import_share") { outB, outC, outL, errB, errC in
+                                    fn(wsPtr, uriPtr, subPtr, outB, outC, outL, errB, errC)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            sealSync: workspaceSymbol("nexus_core_workspace_seal_sync_v2").map { sym -> SealSyncHook in
+                let fn = unsafeBitCast(sym, to: FourStrSizedFn.self)
+                return { wsJSON, passphrase, deviceLabel, secretsDir in
+                    let initialCap = min(8 * 1024 * 1024, max(64 * 1024, wsJSON.utf8.count * 2 + 4096))
+                    return wsJSON.withCString { wsPtr in
+                        passphrase.withCString { passPtr in
+                            deviceLabel.withCString { lblPtr in
+                                secretsDir.withCString { secPtr in
+                                    Self.callSizedCAPI(
+                                        symbolName: "nexus_core_workspace_seal_sync_v2",
+                                        initialCapacity: initialCap
+                                    ) { outB, outC, outL, errB, errC in
+                                        fn(wsPtr, passPtr, lblPtr, secPtr, outB, outC, outL, errB, errC)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            openSync: workspaceSymbol("nexus_core_workspace_open_sync_v2").map { sym -> OpenSyncHook in
+                let fn = unsafeBitCast(sym, to: ThreeStrSizedFn.self)
+                return { envJSON, passphrase, secretsDir in
+                    envJSON.withCString { envPtr in
+                        passphrase.withCString { passPtr in
+                            secretsDir.withCString { secPtr in
+                                Self.callSizedCAPI(symbolName: "nexus_core_workspace_open_sync_v2") { outB, outC, outL, errB, errC in
+                                    fn(envPtr, passPtr, secPtr, outB, outC, outL, errB, errC)
+                                }
                             }
                         }
                     }
@@ -419,7 +428,7 @@ public extension EmbeddedCoreHooks {
 
     private static func callSizedCAPI(
         symbolName: String,
-        initialCapacity: Int = 0,
+        initialCapacity: Int = 64 * 1024,
         _ invoke: (
             _ outBuf: UnsafeMutablePointer<CChar>?,
             _ outCap: Int,
@@ -429,28 +438,21 @@ public extension EmbeddedCoreHooks {
         ) -> Int32
     ) -> (code: Int32, resultJSON: String, errorMessage: String) {
         let maxCap = 32 * 1024 * 1024
-        var cap = max(0, min(initialCapacity, maxCap))
+        // A null size probe still runs composition and can write secret files.
+        // Give typical calls room to finish on the first attempt.
+        var cap = min(initialCapacity, maxCap)
         for _ in 0..<4 {
             var needed: Int = 0
             var errBuf = [CChar](repeating: 0, count: 1024)
-            let rc: Int32
-            let output: String
-            if cap == 0 {
-                rc = errBuf.withUnsafeMutableBufferPointer { errPtr in
-                    invoke(nil, 0, &needed, errPtr.baseAddress!, errPtr.count)
+            var outBuf = [CChar](repeating: 0, count: cap)
+            let rc = outBuf.withUnsafeMutableBufferPointer { outPtr in
+                errBuf.withUnsafeMutableBufferPointer { errPtr in
+                    invoke(outPtr.baseAddress, outPtr.count, &needed, errPtr.baseAddress!, errPtr.count)
                 }
-                output = ""
-            } else {
-                var outBuf = [CChar](repeating: 0, count: cap)
-                rc = outBuf.withUnsafeMutableBufferPointer { outPtr in
-                    errBuf.withUnsafeMutableBufferPointer { errPtr in
-                        invoke(outPtr.baseAddress, outPtr.count, &needed, errPtr.baseAddress!, errPtr.count)
-                    }
-                }
-                output = rc == -4 ? "" : decodeCString(outBuf, maxBytes: needed)
             }
             if rc != -4 {
-                return (rc, output, decodeCString(errBuf))
+                guard needed >= 0, needed < cap else { return (-1, "", "Invalid output length from \(symbolName)") }
+                return (rc, decodeCString(outBuf, maxBytes: needed), decodeCString(errBuf))
             }
             guard needed >= 0, needed < maxCap else {
                 return (-1, "", "Invalid buffer size from \(symbolName): \(needed)")
@@ -462,7 +464,8 @@ public extension EmbeddedCoreHooks {
 
     private static func decodeCString(_ buf: [CChar], maxBytes: Int? = nil) -> String {
         let limit = maxBytes.map { max(0, min($0, buf.count)) } ?? buf.count
-        let prefix = buf.prefix(limit).prefix { $0 != 0 }
-        return String(decoding: prefix.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        return buf.withUnsafeBytes { bytes in
+            String(decoding: bytes.prefix(limit).prefix { $0 != 0 }, as: UTF8.self)
+        }
     }
 }

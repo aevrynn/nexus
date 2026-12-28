@@ -17,7 +17,7 @@ sysroot = "musl@system"
 default = { path = "../../3rdparty/mcpp-index" }
 
 [dependencies]
-nexus = { path = "../..", default-features = false, features = ["profile-sidecar", "android-sidecar"] }
+nexus = { path = "../..", default-features = false, features = ["profile-sidecar", "android-sidecar", "runtime-only"] }
 
 [build]
 lock_wait = "5m"

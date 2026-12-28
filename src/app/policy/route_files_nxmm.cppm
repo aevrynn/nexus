@@ -1,31 +1,21 @@
 // Automatic .srs -> .nxmm sidecar compilation cache and zero-copy ordered-program loader.
-export module cli.route_files_nxmm;
+export module policy.route_files_nxmm;
 import std;
-import blake3;
+import state.core;
+import encoding.hex;
 import config;
 import config.routing;
 import platform.os_fs;
 import rules;
 import rules.rule_input;
-import cli.tun_route_sets;
+import policy.tun_route_sets;
 
-export namespace cli::nxmm_detail {
+export namespace route_config::nxmm_detail {
     inline constexpr std::uint32_t kNxmmSidecarVersion = 2u;
 
     [[nodiscard]] auto blake3_hex(std::string_view data) -> std::string {
-        blake3::blake3_hasher hasher{};
-        blake3::blake3_hasher_init(&hasher);
-        blake3::blake3_hasher_update(&hasher, data.data(), data.size());
-        std::array<std::uint8_t, 32> digest{};
-        blake3::blake3_hasher_finalize(&hasher, digest.data(), digest.size());
-        constexpr std::string_view kHex = "0123456789abcdef";
-        std::string out;
-        out.reserve(64);
-        for (auto b : digest) {
-            out.push_back(kHex[b >> 4]);
-            out.push_back(kHex[b & 0x0fu]);
-        }
-        return out;
+        auto digest = state::rule_blake3(data);
+        return encoding::hex_encode({reinterpret_cast<std::uint8_t const*>(digest.data()), digest.size()});
     }
 
     [[nodiscard]] auto sidecar_path(std::filesystem::path const& cache_dir,

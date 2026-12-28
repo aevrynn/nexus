@@ -70,24 +70,42 @@ extension NexusAppModel {
         guard !isChangingConnection else { return }
         isChangingConnection = true
         defer { isChangingConnection = false }
-        await setServiceRunning(!isRunning)
+        if isRunning {
+            await stopService()
+        } else {
+            await startService()
+        }
     }
 
-    func setServiceRunning(_ shouldRun: Bool) async {
-        if shouldRun {
-            if canComposeLocally {
-                _ = try? await composeAndPublishActiveWorkspace()
-            }
-            #if os(macOS)
-            if daemonState == .notRegistered && tunElevationMode == .persistentDaemon {
-                try? daemonController.register()
-                daemonState = daemonController.status()
-            }
-            #endif
-            await refreshStatus()
-            await refreshGroupsAndMetrics()
+    func restartService() async {
+        guard !isChangingConnection else { return }
+        isChangingConnection = true
+        defer { isChangingConnection = false }
+        await startService(restarting: true)
+    }
+
+    private func startService(restarting: Bool = false) async {
+        guard ensureStorageWritable() else { return }
+        do {
+            _ = try await composeAndPublishActiveWorkspace()
+        } catch {
+            actionErrorMessage = "生成运行配置失败：\(NexusDisplayCopy.friendlyErrorMessage(error))"
             return
         }
+        guard !Task.isCancelled else { return }
+        // Leave the current service running if the next configuration cannot be published.
+        if restarting { await stopService() }
+        #if os(macOS)
+        if daemonState == .notRegistered && tunElevationMode == .persistentDaemon {
+            try? daemonController.register()
+            daemonState = daemonController.status()
+        }
+        #endif
+        await refreshStatus()
+        await refreshGroupsAndMetrics()
+    }
+
+    private func stopService() async {
         embeddedCoreHooks?.requestStop()
         #if os(macOS)
         if daemonState == .enabled {

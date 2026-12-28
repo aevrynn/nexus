@@ -26,7 +26,7 @@ namespace {
 
     auto resolve_path(std::string_view raw) -> std::filesystem::path {
         std::filesystem::path p(raw);
-        if (p.is_relative()) if (auto wd = cli::working_directory()) p = *wd / p;
+        if (p.is_relative()) if (auto wd = route_config::working_directory()) p = *wd / p;
         return p;
     }
 

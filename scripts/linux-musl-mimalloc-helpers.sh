@@ -81,8 +81,19 @@ verify_binary() {
             }
             echo "  nexus check socks5.kdl: PASS"
         fi
-        LLVM_PROFILE_FILE=/dev/null "$bin" generate uuid >/dev/null
-        echo "  nexus generate uuid: PASS"
+        if [[ "$CLIENT_ONLY" -eq 1 || ",$FEATURES," == *,runtime-only,* ]]; then
+            grep -q '"runtime-only"' <<< "$ver_out" || { echo "FAIL: runtime-only entry missing" >&2; return 1; }
+            local commands
+            commands="$(awk '/^commands:$/ {in_commands=1;next} /^Use nexus / {exit} in_commands && /^  [a-z]/ {print $1}' <<< "$help_out")"
+            if [[ "$commands" != $'run\ncheck\nversion' ]]; then
+                echo "FAIL: unexpected runtime commands: $commands" >&2
+                return 1
+            fi
+            echo "  runtime commands: PASS"
+        else
+            LLVM_PROFILE_FILE=/dev/null "$bin" generate uuid >/dev/null
+            echo "  nexus generate uuid: PASS"
+        fi
     else
         echo "  (skipping live execution check for cross-arch $ARCH on $HOST_ARCH host)"
     fi

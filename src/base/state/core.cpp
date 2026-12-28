@@ -1,5 +1,6 @@
 module state.core;
 import std;
+import crypto;
 import blake3;
 
 namespace state {
@@ -35,6 +36,24 @@ namespace state {
         auto valid_tier(Tier tier) noexcept -> bool {
             return tier >= Tier::authority && tier <= Tier::secret;
         }
+    }
+
+    auto rule_blake3(std::string_view body) noexcept -> Fingerprint {
+        blake3::blake3_hasher state;
+        blake3::blake3_hasher_init(&state);
+        blake3::blake3_hasher_update(&state, body.data(), body.size());
+        Fingerprint hash;
+        blake3::blake3_hasher_finalize(&state, reinterpret_cast<std::uint8_t*>(hash.data()), hash.size());
+        return hash;
+    }
+
+    auto rule_sha256(std::string_view body) -> std::expected<Fingerprint, StateError> {
+        auto bytes = std::span(reinterpret_cast<std::uint8_t const*>(body.data()), body.size());
+        auto hash = ::crypto::digest(::crypto::Hash::sha256, bytes);
+        Fingerprint result{};
+        if (!hash || hash->size() != result.size()) return std::unexpected(StateError{Stage::digest});
+        std::ranges::copy(std::as_bytes(std::span(*hash)), result.begin());
+        return result;
     }
 
     auto fingerprint(std::span<std::byte const> bytes) noexcept -> Fingerprint {

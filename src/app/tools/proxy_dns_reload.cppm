@@ -118,7 +118,7 @@ export namespace cli::run_detail {
         }
         [[nodiscard]] auto consume_updated() noexcept -> bool { return updated_.exchange(false, std::memory_order_acq_rel); }
 
-        auto fetch_initial(config::Config const& config, std::string_view source, RuleFileInput& input,
+        auto fetch_initial(config::Config const& config, std::string_view source, route_config::RuleFileInput& input,
             ConfigFetchStop stop = {}) -> std::expected<void, std::string> {
             if (stop.stop_requested()) return std::unexpected("remote rule-set load canceled");
             auto specs_exp = collect(config);
@@ -152,7 +152,7 @@ export namespace cli::run_detail {
                 auto fetched = cli::fetch_managed_ruleset(config, source, spec, {}, true, stop.token);
                 if (stop.stop_requested()) return std::unexpected("remote rule-set load canceled");
                 if (!fetched) return std::unexpected("remote rule-set " + spec.url + ": " + fetched.error());
-                if (auto ok = cli::verify_remote_ruleset_sha256(spec, fetched->body); !ok)
+                if (auto ok = route_config::verify_remote_ruleset_sha256(spec, fetched->body); !ok)
                     return std::unexpected(std::move(ok.error()));
                 auto done_steady = std::chrono::steady_clock::now();
                 auto fetched_at = fetched->fetched_at ? fetched->fetched_at : cli::current_unix_seconds();
@@ -168,12 +168,12 @@ export namespace cli::run_detail {
             return {};
         }
 
-        auto seed_cached(RuleFileInput& input) -> void {
+        auto seed_cached(route_config::RuleFileInput& input) -> void {
             std::lock_guard lock(mutex_);
             for (auto const& entry : entries_) input.seed_shared(entry.spec.url, entry.body);
         }
 
-        auto prepare_reload(config::Config const& config, std::string_view source, RuleFileInput& input,
+        auto prepare_reload(config::Config const& config, std::string_view source, route_config::RuleFileInput& input,
             ConfigFetchStop stop = {}) -> std::expected<StagedReload, std::string> {
             if (stop.stop_requested()) return std::unexpected("remote rule-set load canceled");
             auto specs_exp = collect(config);
@@ -197,7 +197,7 @@ export namespace cli::run_detail {
                 auto found = by_url.find(spec.url);
                 auto const* it = found == by_url.end() ? nullptr : found->second;
                 if (it && same_identity(*it, spec, csig) && it->body && !it->body->empty() &&
-                    cli::verify_remote_ruleset_sha256(spec, *it->body).has_value()) {
+                    route_config::verify_remote_ruleset_sha256(spec, *it->body).has_value()) {
                     auto rem_unix = cli::compute_remaining_refresh_ms(it->fetched_at, now_unix, spec.update_interval_ms);
                     auto steady_elapsed_ms = (it->fetched_steady != std::chrono::steady_clock::time_point{})
                         ? std::chrono::duration_cast<std::chrono::milliseconds>(now - it->fetched_steady).count() : 0;
@@ -220,7 +220,7 @@ export namespace cli::run_detail {
                 auto fetched = cli::fetch_managed_ruleset(config, source, spec, {}, true, stop.token);
                 if (stop.stop_requested()) return std::unexpected("remote rule-set load canceled");
                 if (!fetched) return std::unexpected("remote rule-set " + spec.url + ": " + fetched.error());
-                if (auto ok = cli::verify_remote_ruleset_sha256(spec, fetched->body); !ok)
+                if (auto ok = route_config::verify_remote_ruleset_sha256(spec, fetched->body); !ok)
                     return std::unexpected(std::move(ok.error()));
                 auto done_steady = std::chrono::steady_clock::now();
                 auto fetched_at = fetched->fetched_at ? fetched->fetched_at : cli::current_unix_seconds();
@@ -329,7 +329,7 @@ export namespace cli::run_detail {
                         continue;
                     }
                     if (!res->unchanged && !res->body.empty() && (!entries_[idx].body || res->body != *entries_[idx].body)) {
-                        if (auto ok = cli::verify_remote_ruleset_sha256(spec, res->body); !ok) {
+                        if (auto ok = route_config::verify_remote_ruleset_sha256(spec, res->body); !ok) {
                             logs.emit(logging::Level::warn, logging::Domain::route, 103, {},
                                 "remote rule-set refresh failed: {}", logs.private_text(ok.error()));
                             continue;

@@ -381,8 +381,6 @@ namespace {
                desktop_ui_helpers::palette_fuzzy_score("hk01", "HK-Edge-01") &&
                desktop_ui_helpers::palette_fuzzy_score("zzz", "HK-Edge-01") < 0,
             "palette_fuzzy_score ranks exact > subsequence and rejects non-matches");
-        auto ex = desktop_ui_helpers::parse_explain_summary("matched-rule: geosite-dev\noutbound: HK-Edge-01\n");
-        expect(ex.rule == "geosite-dev" && ex.outbound == "HK-Edge-01", "parse_explain_summary extracts rule and outbound");
         expect(desktop_ui_helpers::is_fakeip_address("198.18.0.42") &&
                desktop_ui_helpers::is_fakeip_address("198.19.12.34") &&
                desktop_ui_helpers::is_fakeip_address("fc00::1") &&
@@ -414,12 +412,7 @@ namespace {
                desktop_ui_helpers::normalize_component_state(comps.dns) == "degraded",
             "unhealthy component triggers degraded state");
 
-        // 5. UTF-8-safe CJK truncation (never splits multi-byte codepoints)
-        auto ex_cjk = desktop_ui_helpers::parse_explain_summary("香港高速专线节点规则匹配演示超长文本测试截断逻辑验证");
-        expect(ex_cjk.rule.size() <= 48 && ex_cjk.rule.size() % 3 == 0,
-            "parse_explain_summary truncates CJK fallback lines at valid UTF-8 boundaries");
-
-        // 6. L3 endpoint classifier & .ovpn text detector
+        // 5. L3 endpoint classifier & .ovpn text detector
         expect(desktop::is_l3_endpoint_protocol("wireguard") && desktop::is_l3_endpoint_protocol("tailscale") &&
                desktop::is_l3_endpoint_protocol("openvpn-client") && desktop::is_l3_endpoint_protocol("openconnect") &&
                desktop::is_l3_endpoint_protocol("masque-client") && !desktop::is_l3_endpoint_protocol("snell") &&

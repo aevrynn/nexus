@@ -1,38 +1,32 @@
-export module cli.rule_explain_query;
+export module policy.explain_query;
 import std;
 import http.connect;
 import platform.ip_address;
 import rules;
 
-export namespace cli::explain {
-    inline constexpr std::string_view usage=
-        "usage: nexus rule explain <config> <inbound> <tcp|udp|icmp> <host[:port]> "
-        "[--oneline] [dns-qtype=TYPE] [--expect-outbound=NAME] [--expect-action=ACTION] [--expect-dns=RESULT] "
-        "[source-ip=IP] [source-port=PORT] [source-uid=UID] [source-gid=GID] [source-user=NAME] "
-        "[process-name=NAME] [process-path=PATH] [package-name=NAME] [source-interface=NAME] "
-        "[network-type=wifi|cellular|ethernet|other] [network-is-expensive=true|false] [network-is-constrained=true|false] "
-        "[wifi-ssid=NAME] [wifi-bssid=MAC] [default-interface-address=IP] [route-mode=rule|global|direct] "
-        "[resolved-ip=IP] [auth-user=NAME] [protocol=http|tls|dns|ssh|stun|quic|bittorrent|dtls|rdp|ntp|wireguard|tailscale-disco] [client=NAME] "
-        "[tls-ech=true|false] [dscp=0..63] [source-mac=MAC] [gateway-mac=MAC] [sniffed-domain=NAME|-] [fakeip-domain=NAME|-] [reverse-domain=NAME|-]\n";
-
+export namespace diagnostics {
     struct Query {
         rules::ProgramInput input;
         std::vector<rules::ProgramAddress> resolved;
         std::vector<std::string_view> resolved_text;
         std::vector<rules::ProgramAddress> default_if_addrs;
         std::optional<std::string_view> process_name;
-        bool oneline=false, show_dns=false;
+        bool show_dns=false;
         std::uint16_t dns_qtype=1;
-        std::optional<std::string_view> expect_outbound, expect_action, expect_dns;
     };
 
     struct ExplainOutcome {
-        std::string route_label{"default"};
+        std::optional<std::size_t> rule_index;
+        std::string dns{"none"};
         std::string action{"route"};
         std::string outbound;
         std::uint32_t udp_timeout_ms=0;
         bool udp_adaptive=false;
         std::optional<rules::Protocol> protocol;
+
+        [[nodiscard]] auto route_label() const -> std::string {
+            return rule_index ? "rule:" + std::to_string(*rule_index + 1) : "default";
+        }
     };
 
     inline auto argument_port(std::string_view text) -> std::optional<std::uint16_t> {
@@ -66,7 +60,7 @@ export namespace cli::explain {
         return {};
     }
 
-    inline auto parse_query_args(std::string_view network,std::string_view authority,std::span<char*> options)
+    inline auto parse_query_args(std::string_view network,std::string_view authority,std::span<std::string_view const> options)
         -> std::expected<Query,std::string> {
         using Kind=http::HostKind;
         Query result;
@@ -100,15 +94,11 @@ export namespace cli::explain {
             return true;
         };
         for (std::string_view option : options) {
-            if (option=="--oneline") { result.oneline=true; continue; }
             auto separator=option.find('=');
             if (separator==option.npos || separator+1==option.size()) return std::unexpected("expected option=value");
             auto key=option.substr(0,separator);
             auto value=option.substr(separator+1);
-            if (key=="--expect-outbound" && !result.expect_outbound) result.expect_outbound=value;
-            else if (key=="--expect-action" && !result.expect_action) result.expect_action=value;
-            else if (key=="--expect-dns" && !result.expect_dns) { result.expect_dns=value; result.show_dns=true; }
-            else if (key=="dns-qtype") {
+            if (key=="dns-qtype") {
                 auto qt=parse_dns_qtype(value);
                 if (!qt) return std::unexpected("invalid dns-qtype");
                 result.dns_qtype=*qt; result.show_dns=true;
@@ -144,7 +134,7 @@ export namespace cli::explain {
             else if (key=="wifi-ssid" && !input.wifi_ssid) input.wifi_ssid=value;
             else if (key=="wifi-bssid" && !input.wifi_bssid && rules::parse_mac(value))
                 input.wifi_bssid=rules::parse_mac(value);
-            else if (key=="default-interface-address" && result.default_if_addrs.size()<64) {
+            else if (key=="default-interface-address") {
                 auto ip=::platform::parse_ip_address(value);
                 if (!ip) return std::unexpected("invalid default-interface-address");
                 result.default_if_addrs.push_back({ip->bytes,ip->size});
@@ -169,7 +159,7 @@ export namespace cli::explain {
             } else if (key=="sniffed-domain" && domain(input.sniffed_domain,3,value)) {}
             else if (key=="fakeip-domain" && domain(input.fakeip_domain,1,value)) {}
             else if (key=="reverse-domain" && domain(input.reverse_domain,2,value)) {}
-            else if (key=="resolved-ip" && input.explicit_domain && result.resolved.size()<64) {
+            else if (key=="resolved-ip" && input.explicit_domain) {
                 auto ip=::platform::parse_ip_address(value);
                 if (!ip) return std::unexpected("invalid resolved-ip");
                 result.resolved.push_back({ip->bytes,ip->size});

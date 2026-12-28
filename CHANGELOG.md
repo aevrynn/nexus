@@ -5,6 +5,10 @@ All notable changes to Nexus are documented in this file.
 ## [0.1.0] - Unreleased (Release Candidate)
 
 ### December 28 candidate update
+- Run workspace composition, import, share and sync in the GUI through C++, JNI or Swift bindings. Desktop clients can attach to a running local service and detach without stopping it.
+- Strip management commands from bundled client runtimes. The optional `runtime-only` feature keeps server protocol support independent of command selection. The full CLI still supports automation.
+- Share route evaluation across the CLI, desktop and Android. Preserve outbound names containing spaces, respect direct and global routing modes, and avoid requiring address resolution for a known route.
+- Run the Android DNS bridge with cancellable requests and bounded concurrency. Keep the JNI configuration library separate from the VPN executable.
 - Add `http-reuse` to group and manual delay probes. Measure a second HEAD on the same connection when possible, with one deadline for both requests. Share immutable probe settings across group members.
 - Let a more urgent DNS query open a separate tunnel during a slow handshake. Count timed-out tunnels by connection stage independently of the number of affected queries.
 - Match A and AAAA routing policy consistently across TCP and UDP, including nested mapped rules. Preserve DNS server and search domain lists beyond 64 entries.

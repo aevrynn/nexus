@@ -17,6 +17,11 @@ namespace desktop_ui_helpers {
         ui.on_toggle_system_proxy([&ws_ctx, &sys_proxy](bool on) {
             auto& u = ws_ctx.ui;
             bool const en = is_en_ui(u);
+            if (ws_ctx.supervisor.external() && on) {
+                u.set_system_proxy_enabled(false);
+                push_toast(u, tr(en, "当前使用独立服务的入站", "The service has its own inbounds"), "info");
+                return;
+            }
             auto endpoint = on ? desktop::select_system_proxy_endpoint(read_inbounds_from_ui(u)) : std::nullopt;
             if (on && !endpoint) {
                 u.set_system_proxy_enabled(false);
@@ -122,12 +127,11 @@ namespace desktop_ui_helpers {
                     }
                 }
                 if (elev_ok) {
-                    auto ctl = parse_control_config(cfg_text, data_dir);
+                    auto ctl = parse_control_config(cfg_text);
                     supervisor.stop();
                     if (supervisor.start(config_path, start_opts)) {
                         running = true;
-                        http_ctrl.set_endpoint(ctl.http_host, ctl.http_port);
-                        http_ctrl.set_bearer_token(ctl.bearer_token);
+                        http_ctrl.set_endpoint(std::move(ctl.http_host), ctl.http_port, std::move(ctl.bearer_token));
                         summary = tr(en, "已重启", "Restarted");
                     } else {
                         running = false;

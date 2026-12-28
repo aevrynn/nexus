@@ -160,7 +160,7 @@ class MainActivity : ComponentActivity() {
             controlClient = controlClient,
             storagePaths = storagePaths,
         )
-        syncCoordinator = WorkspaceSyncCoordinator(workspaceCoordinator, socketPaths, supervisor)
+        syncCoordinator = WorkspaceSyncCoordinator(workspaceCoordinator, socketPaths)
 
         setContent {
             val scope = rememberCoroutineScope()
@@ -403,10 +403,9 @@ class MainActivity : ComponentActivity() {
                     onFlushFakeIp = { controlClient.flushFakeIp() },
                     onExplainRule = { target, routeMode ->
                         workspaceCoordinator.explainRule(target, routeMode, running = running)
-                            ?.takeIf { it.ok }
                             ?.let {
-                                parseExplainOneline(
-                                    rawOutput = it.output,
+                                summarizeRoute(
+                                    route = it,
                                     running = running,
                                     resolveOutbound = { raw -> resolveDisplayTargetTag(raw, workspaceState.document) },
                                 )

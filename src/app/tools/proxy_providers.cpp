@@ -44,7 +44,7 @@ namespace cli {
         }
 
         auto base_directory_for(std::string_view config_path) -> std::filesystem::path {
-            auto wd = cli::working_directory();
+            auto wd = route_config::working_directory();
             if (config_path.empty()) return wd.value_or(std::filesystem::current_path());
             std::filesystem::path p(config_path);
             if (p.is_relative() && wd) p = *wd / p;

@@ -86,10 +86,6 @@ export namespace desktop::os {
         std::chrono::milliseconds timeout,
         std::string_view timeout_msg,
         CaptureOutput streams = CaptureOutput::stdout_only) -> CapturedProcResult;
-    [[nodiscard]] inline auto run_workspace_command(std::vector<std::string> const& args) -> CapturedProcResult {
-        return run_capture_bounded(args, 16u * 1024u * 1024u, std::chrono::seconds(15),
-            "Core workspace command timed out");
-    }
 
     [[nodiscard]] auto accept_unix_same_uid(int listen_fd, std::uint32_t expected_uid) -> UnixAcceptResult;
 

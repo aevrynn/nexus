@@ -68,57 +68,80 @@ namespace desktop {
             return {base + query, base + std::string(kWorkspaceSyncBlobV2) + query};
         }
 
-        auto prune_old_backups(std::filesystem::path const& backups_dir, std::size_t max_keep) -> void {
-            if (max_keep == 0 || backups_dir.empty()) return;
-            std::error_code ec;
-            std::vector<std::filesystem::path> files;
-            for (auto const& ent : std::filesystem::directory_iterator(backups_dir, ec)) {
-                if (ec || !ent.is_regular_file(ec)) continue;
-                auto fn = ent.path().filename().string();
-                if (fn.starts_with("workspace-backup-") && fn.ends_with(".json")) files.push_back(ent.path());
-            }
-            if (files.size() <= max_keep) return;
-            std::ranges::sort(files, [](auto const& a, auto const& b) {
-                return a.filename().string() < b.filename().string();
-            });
-            for (std::size_t i = 0; i + max_keep < files.size(); ++i) {
-                std::filesystem::remove(files[i], ec);
-            }
+        auto is_workspace_backup(std::string_view name) -> bool {
+            if (!name.starts_with("workspace-backup-") || !name.ends_with(".json")) return false;
+            name.remove_prefix(std::string_view("workspace-backup-").size());
+            name.remove_suffix(5);
+            auto digits = [](char ch) { return ch >= '0' && ch <= '9'; };
+            return name.size() >= 23 && name[16] == '-' &&
+                std::ranges::all_of(name.substr(0, 16), digits) && std::ranges::all_of(name.substr(17), digits);
         }
 
-        auto write_backup_0600(
-            std::filesystem::path const& src,
-            std::filesystem::path const& backups_dir,
-            std::size_t max_keep,
-            bool& had_source) -> std::string {
-            had_source = false;
+        auto prune_old_backups(std::filesystem::path const& backups_dir, std::size_t max_keep) -> void {
             std::error_code ec;
-            if (!std::filesystem::is_regular_file(src, ec)) return {};
-            std::ifstream in(src, std::ios::binary);
-            if (!in) return {};
-            std::ostringstream ss;
-            ss << in.rdbuf();
-            auto data = ss.str();
-            if (data.empty()) return {};
-            had_source = true;
-            std::filesystem::create_directories(backups_dir, ec);
-            os::chmod_private_dir(backups_dir);
-            static std::atomic<std::uint64_t> bseq{0};
-            auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::system_clock::now().time_since_epoch()).count();
-            auto dst = backups_dir / std::format("workspace-backup-{:016d}-{:06d}.json", ms, bseq.fetch_add(1, std::memory_order_relaxed));
-            if (!os::write_file_exclusive_0600(dst, data, true)) return {};
-            prune_old_backups(backups_dir, max_keep);
-            return os::path_to_utf8(dst);
+            std::vector<std::filesystem::path> files;
+            std::filesystem::directory_iterator it(backups_dir, ec), end;
+            for (; !ec && it != end; it.increment(ec)) {
+                if (!is_workspace_backup(os::path_to_utf8(it->path().filename()))) continue;
+                auto st = it->symlink_status(ec);
+                if (ec) return;
+                if (std::filesystem::is_regular_file(st)) files.push_back(it->path());
+            }
+            if (ec || files.size() <= max_keep) return;
+            std::ranges::sort(files);
+            for (std::size_t i = 0; i < files.size() - max_keep; ++i)
+                std::filesystem::remove(files[i], ec);
+        }
+
+        auto strong_etag(std::string_view tag) -> bool {
+            return tag.size() >= 2 && tag.front() == '"' && tag.back() == '"' &&
+                std::ranges::all_of(tag.substr(1, tag.size() - 2), [](unsigned char c) {
+                    return c >= 0x21 && c != '"' && c != 0x7f;
+                });
+        }
+
+        auto remote_conflict(WebDavConfig const& cfg, std::string_view file_url, std::int64_t local_revision,
+                             bool precondition_failed) -> WebDavSyncOutcome {
+            WebDavSyncOutcome out{};
+            auto get = webdav_request("GET", file_url, cfg.username, cfg.password);
+            if (!get.transport_ok || get.status_code < 200 || get.status_code >= 300) {
+                if (precondition_failed) {
+                    out.status = WebDavSyncStatus::conflict;
+                    out.message = "Remote snapshot changed concurrently (HTTP 412)";
+                } else {
+                    out.message = !get.transport_ok
+                        ? (get.error.empty() ? "WebDAV GET failed during conflict check" : std::move(get.error))
+                        : std::format("WebDAV GET failed during conflict check (HTTP {})", get.status_code);
+                }
+                return out;
+            }
+            auto meta = parse_sync_envelope_meta(get.body);
+            out.status = WebDavSyncStatus::conflict;
+            out.remote_etag = std::move(get.etag);
+            out.remote_revision = meta.revision;
+            out.remote_updated_at_ms = meta.updated_at_ms;
+            out.remote_device_label = std::move(meta.device_label);
+            out.message = meta.valid
+                ? std::format("Remote sync conflict (remote rev {}, local rev {})", meta.revision, local_revision)
+                : "Remote snapshot is corrupt or unrecognized";
+            return out;
         }
     }
 
-    auto backup_workspace_file_0600(
-        std::filesystem::path const& local_workspace_path,
-        std::filesystem::path const& backups_dir,
-        std::size_t max_keep) -> std::string {
-        bool had_src = false;
-        return write_backup_0600(local_workspace_path, backups_dir, max_keep, had_src);
+    auto backup_workspace_0600(
+        std::string_view workspace_json, std::filesystem::path const& backups_dir, std::size_t max_keep) -> std::string {
+        if (workspace_json.empty() || backups_dir.empty() || !max_keep) return {};
+        std::error_code ec;
+        if (auto parent = backups_dir.parent_path(); !parent.empty()) std::filesystem::create_directories(parent, ec);
+        if (ec || !os::create_private_dir_exclusive(backups_dir) ||
+            !os::secure_verify_private_dir(backups_dir, "workspace backups")) return {};
+        static std::atomic<std::uint64_t> seq{0};
+        auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        auto dst = backups_dir / std::format("workspace-backup-{:016d}-{:06d}.json", ms, seq.fetch_add(1, std::memory_order_relaxed));
+        if (!os::write_file_exclusive_0600(dst, workspace_json, true)) return {};
+        prune_old_backups(backups_dir, max_keep);
+        return os::path_to_utf8(dst);
     }
 
     auto validate_webdav_url(std::string_view url) -> std::expected<std::string, std::string> {
@@ -180,30 +203,9 @@ namespace desktop {
             if (!force_overwrite) put_hdrs.emplace_back("If-None-Match", "*");
         } else if (head.status_code >= 200 && head.status_code < 300) {
             if (!force_overwrite) {
-                bool const etag_mismatch = cfg.last_etag.empty() || head.etag != cfg.last_etag;
-                if (etag_mismatch || head.etag.empty()) {
-                    auto get = webdav_request("GET", file_url, cfg.username, cfg.password);
-                    if (!get.transport_ok || get.status_code < 200 || get.status_code >= 300) {
-                        out.status = WebDavSyncStatus::error;
-                        out.message = !get.transport_ok
-                            ? (get.error.empty() ? "WebDAV GET failed during conflict check" : get.error)
-                            : std::format("WebDAV GET failed during conflict check (HTTP {})", get.status_code);
-                        return out;
-                    }
-                    auto meta = parse_sync_envelope_meta(get.body);
-                    if (!meta.valid || etag_mismatch || meta.revision != cfg.last_revision) {
-                        out.status = WebDavSyncStatus::conflict;
-                        out.remote_etag = !get.etag.empty() ? get.etag : head.etag;
-                        out.remote_revision = meta.valid ? meta.revision : 0;
-                        out.remote_updated_at_ms = meta.valid ? meta.updated_at_ms : 0;
-                        out.remote_device_label = meta.valid ? meta.device_label : std::string("unknown");
-                        out.message = meta.valid
-                            ? std::format("Remote sync conflict (remote rev {}, local rev {})", meta.revision, local_revision)
-                            : "Remote snapshot is corrupt or unrecognized; inspect remote or force overwrite";
-                        return out;
-                    }
-                }
-                if (!head.etag.empty()) put_hdrs.emplace_back("If-Match", head.etag);
+                if (!strong_etag(head.etag) || head.etag != cfg.last_etag)
+                    return remote_conflict(cfg, file_url, local_revision, false);
+                put_hdrs.emplace_back("If-Match", std::move(head.etag));
             }
         } else {
             out.message = std::format("WebDAV HEAD returned HTTP {}", head.status_code);
@@ -212,30 +214,18 @@ namespace desktop {
 
         auto put = webdav_request("PUT", file_url, cfg.username, cfg.password, put_hdrs, envelope_json);
         if (!put.transport_ok) { out.message = put.error.empty() ? "WebDAV PUT failed" : put.error; return out; }
-        if (put.status_code == 412) {
-            auto get = webdav_request("GET", file_url, cfg.username, cfg.password);
-            out.status = WebDavSyncStatus::conflict;
-            if (get.transport_ok && get.status_code >= 200 && get.status_code < 300) {
-                auto meta = parse_sync_envelope_meta(get.body);
-                out.remote_etag = get.etag;
-                if (meta.valid) {
-                    out.remote_revision = meta.revision;
-                    out.remote_updated_at_ms = meta.updated_at_ms;
-                    out.remote_device_label = meta.device_label;
-                }
-            }
-            out.message = "Remote snapshot changed concurrently (HTTP 412)";
-            return out;
-        }
+        if (put.status_code == 412) return remote_conflict(cfg, file_url, local_revision, true);
         if (put.status_code < 200 || put.status_code >= 300) {
             out.message = std::format("WebDAV PUT failed (HTTP {})", put.status_code);
             return out;
         }
         out.status = WebDavSyncStatus::ok;
-        out.remote_etag = put.etag;
-        if (out.remote_etag.empty()) {
-            auto h2 = webdav_request("HEAD", file_url, cfg.username, cfg.password);
-            if (h2.transport_ok) out.remote_etag = h2.etag;
+        // A later HEAD may already describe another writer's snapshot.
+        if (strong_etag(put.etag)) out.remote_etag = std::move(put.etag);
+        else {
+            auto current = webdav_request("GET", file_url, cfg.username, cfg.password);
+            if (current.transport_ok && current.status_code == 200 && current.body == envelope_json && strong_etag(current.etag))
+                out.remote_etag = std::move(current.etag);
         }
         out.remote_revision = local_revision;
         out.message = "Encrypted snapshot uploaded";
@@ -244,8 +234,6 @@ namespace desktop {
 
     auto webdav_pull_envelope(
         WebDavConfig const& cfg,
-        std::filesystem::path const& local_workspace_path,
-        std::filesystem::path const& backups_dir,
         std::int64_t local_revision,
         bool force_pull) -> WebDavSyncOutcome {
         WebDavSyncOutcome out{};
@@ -262,10 +250,10 @@ namespace desktop {
         auto meta = parse_sync_envelope_meta(get.body);
         if (!meta.valid) { out.message = "Remote file is not a valid encrypted sync snapshot"; return out; }
 
-        out.remote_etag = get.etag;
+        if (strong_etag(get.etag)) out.remote_etag = std::move(get.etag);
         out.remote_revision = meta.revision;
         out.remote_updated_at_ms = meta.updated_at_ms;
-        out.remote_device_label = meta.device_label;
+        out.remote_device_label = std::move(meta.device_label);
         bool const pull_conflict =
             (cfg.last_revision > 0 && local_revision > cfg.last_revision) ||
             (cfg.last_revision == 0 && local_revision > 1) ||
@@ -275,14 +263,6 @@ namespace desktop {
             out.message = std::format("Local configuration has unsynced edits or newer revision (local rev {}, remote rev {})",
                                       local_revision, meta.revision);
             return out;
-        }
-        if (!local_workspace_path.empty() && !backups_dir.empty()) {
-            bool had_src = false;
-            out.backup_path = write_backup_0600(local_workspace_path, backups_dir, 5, had_src);
-            if (had_src && out.backup_path.empty()) {
-                out.message = "Failed to create pre-pull local backup; pull aborted";
-                return out;
-            }
         }
         out.status = WebDavSyncStatus::ok;
         out.envelope_json = std::move(get.body);

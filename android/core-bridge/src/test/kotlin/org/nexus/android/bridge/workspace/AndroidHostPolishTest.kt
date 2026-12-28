@@ -49,9 +49,7 @@ class AndroidHostPolishTest {
 
             // Simulate deleted .sync-secrets.json while explicit inbound username remains in SQLite host_kv.
             assertTrue(store.secretFile.delete())
-            val coreFile = File(dir, "core-missing-secret.json")
-            store.writeCoreHostFile(coreFile, sockets)
-            val missingInbs = JSONObject(coreFile.readText(Charsets.UTF_8)).getJSONArray("inbounds")
+            val missingInbs = JSONObject(store.load(sockets).toCoreJson()).getJSONArray("inbounds")
             assertEquals(1, missingInbs.length())
             val inb0 = missingInbs.getJSONObject(0)
             assertTrue(inb0.getBoolean("allow_lan"))
@@ -66,9 +64,7 @@ class AndroidHostPolishTest {
             )
             store.save(nonLoopCfg)
             store.secretFile.writeText("{corrupt-json", Charsets.UTF_8)
-            val coreCorrupt = File(dir, "core-corrupt-secret.json")
-            store.writeCoreHostFile(coreCorrupt, sockets)
-            val corruptInb = JSONObject(coreCorrupt.readText(Charsets.UTF_8)).getJSONArray("inbounds").getJSONObject(0)
+            val corruptInb = JSONObject(store.load(sockets).toCoreJson()).getJSONArray("inbounds").getJSONObject(0)
             assertEquals("lan-admin", corruptInb.getString("username"))
             assertFalse(corruptInb.has("password"))
         } finally {

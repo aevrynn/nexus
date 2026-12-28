@@ -193,13 +193,13 @@ namespace cli::run_detail {
 
 export namespace cli::run_detail {
     inline auto publish_group_routes(auto const& listeners, relay::RouteSnapshots& snapshots,
-        config::Config const& config, RouteFiles const& files, bool replace_dns_policy = false,
+        config::Config const& config, route_config::RouteFiles const& files, bool replace_dns_policy = false,
         std::optional<functional::function_ref<std::expected<void, std::string>()>> before_publish = {},
         OutboundGroupHealth const* health = nullptr,
         std::shared_ptr<rules::RuntimeRouteMode const> runtime_mode = {},
         std::uint64_t config_generation = 0, std::span<DnsProtection const> pinned_dns_transports = {},
         relay::SharedOutboundsHandle fallback_outbounds = {}) -> std::expected<void, std::string> {
-        auto routes = project_routes(config, files);
+        auto routes = route_config::project_routes(config, files.ordered);
         if (health) routes.distribution = health->filter_distribution(config, std::move(routes.distribution));
         auto next = std::make_shared<std::vector<relay::RouteSnapshot>>();
         next->reserve(listeners.size());
@@ -220,7 +220,7 @@ export namespace cli::run_detail {
         auto group_tags = build_group_tag_map(config);
         for (std::size_t index = 0; index < listeners.size(); ++index) {
             auto candidate = listeners[index].server->compile_route_snapshot({}, routes.default_outbound,
-                config.inbounds[index].name, routes.program(config), routes.distribution);
+                config.inbounds[index].name, cli::route_program(config,routes), routes.distribution);
             if (!candidate) return std::unexpected(std::move(candidate.error()));
             if (runtime_mode) candidate->matcher.set_runtime_mode(runtime_mode);
             candidate->dns = dns; candidate->dns_transports = *transports; candidate->dns_runtime = dns_runtime;
@@ -233,7 +233,7 @@ export namespace cli::run_detail {
     }
 
     inline auto apply_group_health_selection(auto const& listeners, relay::RouteSnapshots& snapshots,
-        config::Config& running, RouteFiles const& files, OutboundGroupHealth const& health,
+        config::Config& running, route_config::RouteFiles const& files, OutboundGroupHealth const& health,
         OutboundGroupHealth::Selection const& picked, RuntimeRouteModeController* route_mode = nullptr,
         relay::SharedOutboundsHandle fallback_outbounds = {}) -> std::expected<void, std::string> {
         if (picked.balance_changed) {

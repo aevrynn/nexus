@@ -96,15 +96,27 @@ class AndroidHostConfigStore(
         return config
     }
 
-    fun writeCoreHostFile(targetFile: File, paths: RuntimeSocketPaths): File {
-        writeCoreHostFileWithConfig(targetFile, paths)
-        return targetFile
-    }
-
-    fun writeCoreHostFileWithConfig(targetFile: File, paths: RuntimeSocketPaths): AndroidHostConfig {
-        val cfg = load(paths)
-        SecretFileIO.atomicWriteSecret0600(targetFile, cfg.toCoreJson(indentSpaces = 2))
-        return cfg
+    // A completed transfer only changes the public sync cursor. Updating it in
+    // SQLite alongside the document avoids re-encrypting or replacing host keys.
+    fun commitSyncIfUnchanged(
+        paths: RuntimeSocketPaths,
+        expectedHost: AndroidHostConfig,
+        expectedWorkspace: WorkspaceDocument,
+        replacement: WorkspaceDocument?,
+        etag: String,
+        revision: Long,
+        beforeCommit: () -> Unit = {},
+    ): Boolean {
+        val previousHost = db.getHostKv(NexusClientDatabase.KV_ANDROID_HOST_CONFIG)
+        val current = load(paths)
+        val a = current.android
+        val original = expectedHost.android
+        if (a.webdavUrl != original.webdavUrl || a.webdavUsername != original.webdavUsername ||
+            a.webdavPassword != original.webdavPassword || a.syncPassphrase != original.syncPassphrase ||
+            a.lastSyncedEtag != original.lastSyncedEtag || a.lastSyncedRevision != original.lastSyncedRevision
+        ) return false
+        val nextHost = current.copy(android = a.copy(lastSyncedEtag = etag, lastSyncedRevision = revision))
+        return db.commitWorkspaceIfUnchanged(expectedWorkspace, replacement, nextHost, previousHost, beforeCommit)
     }
 
     private fun readSyncSecrets(): StoredHostSecrets {

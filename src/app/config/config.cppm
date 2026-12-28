@@ -446,6 +446,9 @@ export namespace config {
     [[nodiscard]] auto resolve_workers_spec(std::string_view spec, std::optional<unsigned> max_cap, unsigned host_parallelism,
         std::optional<unsigned> auto_parallelism = {}) -> std::expected<unsigned, std::string>;
     void attach_source_monitor(Config&, std::shared_ptr<platform::network::Monitor>&);
+    // Project the local control endpoint without resolving providers or loading routing resources.
+    [[nodiscard]] auto parse_control_http(std::string_view input)
+        -> std::expected<std::optional<ControlHttpConfig>, std::string>;
     [[nodiscard, gnu::cold]] auto parse_kdl(std::string_view input) -> std::expected<Config, std::string>;
     [[nodiscard, gnu::cold]] auto parse_provider_manifest(std::string_view input) -> std::expected<Config, std::string>;
     auto outbound_index(Config const&,std::string_view,std::optional<std::string> const&,std::string_view) -> std::optional<std::size_t>;

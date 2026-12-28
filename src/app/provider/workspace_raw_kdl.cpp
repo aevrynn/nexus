@@ -9,6 +9,7 @@ import encoding.hex;
 import functional;
 import glaze;
 import platform.ip_address;
+import platform.os_fs;
 import provider.secret_file;
 import :detail;
 
@@ -288,15 +289,15 @@ namespace provider::ws_detail {
             });
         }
 
-        auto lexical_relative_under(std::filesystem::path const& base_dir, std::filesystem::path const& target)
+        auto lexical_relative_under(std::filesystem::path const& base_dir, std::string_view target)
             -> std::optional<std::filesystem::path> {
-            std::vector<std::filesystem::path> bp, tp;
-            for (auto const& c : base_dir) { if (c.empty() || c == ".") continue; if (c == "..") return std::nullopt; bp.push_back(c); }
-            for (auto const& c : target) { if (c.empty() || c == ".") continue; if (c == "..") return std::nullopt; tp.push_back(c); }
-            if (bp.empty() || tp.size() <= bp.size()) return std::nullopt;
-            for (std::size_t i = 0; i < bp.size(); ++i) if (tp[i] != bp[i]) return std::nullopt;
-            std::filesystem::path rel;
-            for (std::size_t i = bp.size(); i < tp.size(); ++i) rel /= tp[i];
+            // Reject traversal before normalization. No filesystem lookups may resolve symlinks here.
+            if (platform::has_dot_component(target, false)) return std::nullopt;
+            auto rel = std::filesystem::path(target).lexically_normal().lexically_relative(base_dir);
+            if (rel.empty() || rel == "." || rel.is_absolute()) return std::nullopt;
+            auto const& name = rel.native();
+            if (name.size() >= 2 && name[0] == '.' && name[1] == '.' &&
+                (name.size() == 2 || name[2] == std::filesystem::path::preferred_separator)) return std::nullopt;
             return rel;
         }
 
@@ -328,7 +329,7 @@ namespace provider::ws_detail {
         if (!secrets_dir.empty()) {
             auto base_r = resolve_secrets_dir_lexical(secrets_dir);
             if (!base_r) return std::unexpected(base_r.error());
-            abs_base = std::move(*base_r);
+            abs_base = base_r->lexically_normal();
         }
         std::size_t total_bytes = 0;
         for (auto& ob : ws.outbounds) {
@@ -348,7 +349,7 @@ namespace provider::ws_detail {
                                        ref + "' which cannot be bundled without secrets_dir");
                     return false;
                 }
-                auto rel = lexical_relative_under(*abs_base, target_p);
+                auto rel = lexical_relative_under(*abs_base, ref);
                 if (!rel) return false;
                 auto content = read_safe_secret_file(*abs_base, *rel, kMaxSingleSyncSecretBytes);
                 if (!content)

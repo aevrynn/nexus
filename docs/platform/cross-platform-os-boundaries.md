@@ -1,6 +1,6 @@
 # Cross-Platform OS Boundary & Portability Matrix
 
-Updated: 2026-12-14 (`[target.'cfg(...)'.build]` Cross-Platform Module Split + Standardized Core Binary & Path Matrix).
+This matrix covers the [workspace bindings](../architecture/config-boundary.md) and the separate platform requirements for running the forwarding service.
 
 ## 1. Core Decoupling Summary
 
@@ -35,6 +35,8 @@ Standalone Core (`nexus` CLI / system service) and GUI clients (`nexus-desktop` 
 
 ### 3.1 Cross-Platform Summary Matrix
 
+The executable paths below select the forwarding program. Slint clients link the C++ configuration library directly. Android and Apple clients use native bindings. Workspace composition, sharing and sync do not require a separate management CLI.
+
 | Platform & Role | Core Binary / Packaging | Config Dir | Data Dir | Cache Dir | Log Dir | Runtime / IPC | Settings Controls (`Settings → Storage`) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | **Linux — Standalone Core (`nexus`)** | `/usr/bin/nexus`; ships `nexus.service` + `nexus@.service` + `/usr/lib/sysusers.d/nexus.conf` (`User=nexus`) | System: `/etc/nexus`<br>User CLI: `~/.config/nexus` | System: `/var/lib/nexus`<br>User CLI: `~/.local/share/nexus` | System: `/var/cache/nexus`<br>User CLI: `~/.cache/nexus` | System: journald / `/var/log/nexus`<br>User CLI: `~/.local/state/nexus` | System: `/run/nexus`<br>User CLI: `$XDG_RUNTIME_DIR/nexus` | CLI flags / config file (no GUI) |
@@ -42,9 +44,9 @@ Standalone Core (`nexus` CLI / system service) and GUI clients (`nexus-desktop` 
 | **Windows — Standalone Core (`nexus.exe`)** | Service / CLI `nexus.exe` | Service: `%ProgramData%\Nexus`<br>CLI: `%APPDATA%\Nexus` | Service: `%ProgramData%\Nexus`<br>CLI: `%APPDATA%\Nexus` | `%ProgramData%\Nexus\cache` / `%LOCALAPPDATA%\Nexus\cache` | `%ProgramData%\Nexus\logs` / `%LOCALAPPDATA%\Nexus\logs` | `\\.\pipe\nexus-control` (owner/admin DACL) | CLI / SCM service config |
 | **Windows — Desktop GUI (`nexus-desktop.exe`)** | Lookup: `core_binary_path` → exe-adjacent `nexus.exe` → `PATH` (`nexus.exe`) | `%APPDATA%\NexusDesktop` | `%APPDATA%\NexusDesktop` | `%LOCALAPPDATA%\NexusDesktop\cache` | `%LOCALAPPDATA%\NexusDesktop\logs` | `\\.\pipe\nexus-desktop-control` (owner-only DACL) | Inspect paths, Open Folder, Override Core / Data / Log, Reset to Default |
 | **macOS — Standalone Core (`nexus`)** | `/usr/local/bin/nexus` or Homebrew; optional `launchd` daemon | System: `/usr/local/etc/nexus`<br>CLI: `~/.config/nexus` | System: `/usr/local/var/lib/nexus`<br>CLI: `~/.local/share/nexus` | `~/Library/Caches/Nexus` | System: `/usr/local/var/log/nexus`<br>CLI: `~/Library/Logs/Nexus` | `/var/run/nexus/c.sock` (`<104B`) | CLI / `launchd` plist |
-| **macOS — GUI App (`Nexus.app`)** | `Nexus.app/Contents/Helpers/nexus` (+ `/Library/Application Support/NexusDesktop/bin/nexus` if TUN daemon installed); non-sandboxed allows override | `~/Library/Application Support/NexusDesktop` (or App Group `group.org.nexus.apple`) | `~/Library/Application Support/NexusDesktop` (or `<AppGroup>/data`) | `~/Library/Caches/NexusDesktop` (or `<AppGroup>/cache`) | `~/Library/Logs/NexusDesktop` (or `<AppGroup>/logs`) | `<AppGroup>/c.sock` or `/var/run/nexus-desktop/c.sock` (`<104B`) | Inspect paths, Reveal in Finder, optional Core/Data/Log override (non-sandboxed), Reset to Default |
+| **macOS — GUI App (`Nexus.app`)** | `Contents/Frameworks/libnexus_workspace.dylib` for configuration and `Contents/Helpers/nexus` for forwarding (+ `/Library/Application Support/NexusDesktop/bin/nexus` if TUN daemon installed); non-sandboxed allows override | `~/Library/Application Support/NexusDesktop` (or App Group `group.org.nexus.apple`) | `~/Library/Application Support/NexusDesktop` (or `<AppGroup>/data`) | `~/Library/Caches/NexusDesktop` (or `<AppGroup>/cache`) | `~/Library/Logs/NexusDesktop` (or `<AppGroup>/logs`) | `<AppGroup>/c.sock` or `/var/run/nexus-desktop/c.sock` (`<104B`) | Inspect paths, Reveal in Finder, optional Core/Data/Log override (non-sandboxed), Reset to Default |
 | **iOS (`Nexus` + `NEPacketTunnelProvider`)** | Embedded in-process dynamic framework (`NexusCoreC.framework` / `NexusCore.xcframework`, **no external executable**) | `<AppGroup>/data` (`group.org.nexus.apple`) | `<AppGroup>/data` (`nexus-client.db`, runtime, state) | `<AppGroup>/cache` | `<AppGroup>/logs` | `<AppGroup>/c.sock` (`<104B`) | Storage breakdown, Clear Cache, Export/Import backup (**NO Core binary input**) |
-| **Android (`Nexus` APK)** | APK-bundled static `aarch64-linux-musl` ELF sidecar packaged as `jniLibs/arm64-v8a/libnexus.so` (`useLegacyPackaging = true`, launched via `ProcessBuilder` from `applicationInfo.nativeLibraryDir`, zero JNI) | `filesDir/nexus-app/data` | `filesDir/nexus-app/data` (`nexus-client.db`, `0600` secrets) | `cacheDir/nexus-app` | `filesDir/nexus-app/logs` | Private short-path UDS (`<108B`, `p.sock`/`c.sock`/`d.sock`/`t.sock`) | Path/storage overview, Clear Cache, Export/Import backup (**NO external binary input**) |
+| **Android (`Nexus` APK)** | `libnexus_workspace.so` for JNI and `libnexus.so` for the ARM64 forwarding process | `filesDir/nexus-app/data` | `filesDir/nexus-app/data` (`nexus-client.db`, `0600` secrets) | `cacheDir/nexus-app` | `filesDir/nexus-app/logs` | Private short-path UDS (`<108B`, `p.sock`/`c.sock`/`d.sock`/`t.sock`) | Path/storage overview, Clear Cache, Export/Import backup (**NO external binary input**) |
 
 ### 3.2 Linux Desktop (`nexus-desktop`) vs Standalone Core (`nexus`)
 
@@ -88,6 +90,8 @@ Standalone Core (`nexus` CLI / system service) and GUI clients (`nexus-desktop` 
 
 ### 3.4 macOS (`Nexus.app` + Optional Privileged TUN Daemon)
 
+The signed release bundles `Contents/Frameworks/libnexus_workspace.dylib`. [EmbeddedCoreCAPIHooks](../../apple/Sources/NexusCoreBridge/EmbeddedCoreCAPIHooks.swift) first looks for native symbols already linked into the app and can load the bundled library once. Missing workspace symbols produce an error. The forwarding executable is never a fallback for these calls.
+
 - **Namespace Separation & Security Constraints**:
   - Standalone Core CLI/service uses `/usr/local/etc/nexus/config.kdl`, `/usr/local/var/lib/nexus`, `/usr/local/var/log/nexus/daemon.log`, `~/.config/nexus`, and `/var/run/nexus/c.sock`.
   - `Nexus.app` uses `NexusDesktop` directories (or App Group `group.org.nexus.apple` when sharing with `NEPacketTunnelProvider`) and `/var/run/nexus-desktop/c.sock` for its optional privileged TUN helper daemon.
@@ -107,7 +111,7 @@ Standalone Core (`nexus` CLI / system service) and GUI clients (`nexus-desktop` 
 ### 3.5 iOS (`Nexus` + `NEPacketTunnelProvider`)
 
 - **In-Process Core & Sandbox Constraint**:
-  - Core is embedded **in-process as a dynamic framework** (`NexusCoreC.framework` inside `NexusCore.xcframework`) in both the host app and the `NEPacketTunnelProvider` extension. iOS forbids spawning external executables (`fork`/`exec`).
+  - The host and the `NEPacketTunnelProvider` extension embed `NexusCoreC.framework` from `NexusCore.xcframework`. The host calls configuration functions directly. The extension runs the tunnel through the embedded runtime API.
   - **Hard UI Invariant**: iOS Settings **MUST NOT** expose a Core binary path input or arbitrary directory override.
 - **Standard Directories** (App Group shared container `group.org.nexus.apple`):
   - `<AppGroup>/data/` — `nexus-client.db` (WAL), generated runtime config, selector state (credentials remain strictly in Apple Keychain).
@@ -118,8 +122,9 @@ Standalone Core (`nexus` CLI / system service) and GUI clients (`nexus-desktop` 
 
 ### 3.6 Android (`Nexus` APK)
 
-- **Bundled Static Sidecar ELF & W^X `noexec` Constraint (Zero JNI)**:
-  - Core ships strictly as a standalone static `aarch64-linux-musl` ELF executable packaged inside the APK as `jniLibs/arm64-v8a/libnexus.so` (`useLegacyPackaging = true`) and launched as a child process via `ProcessBuilder` from `applicationInfo.nativeLibraryDir`, respecting Android 10+ W^X `noexec` enforcement on writable app data directories with zero JNI.
+- **Native components in the ARM64 APK**
+  - The app loads `libnexus_workspace.so` through JNI. [mcpp/android-client](../../mcpp/android-client/mcpp.toml) builds it with Android NDK 30 for API 29 or newer. It handles workspace composition, import, sharing, sync and UDP probes.
+  - The forwarding service starts `libnexus.so`, a static `aarch64-linux-musl` executable. `useLegacyPackaging = true` extracts the binary into `applicationInfo.nativeLibraryDir` so `ProcessBuilder` can launch it. TUN packets stay in the forwarding process.
   - **Hard UI Invariant**: Android Settings **MUST NOT** expose arbitrary external Core binary path inputs or arbitrary filesystem directory overrides.
 - **Standard Directories** (naturally sandbox-isolated per app UID):
   - **Data**: `filesDir/nexus-app/data` — `nexus-client.db` (SQLite 3 WAL), generated runtime config, `0600` secret files (with sync/remote credentials backed by Android Keystore), selector state. Excluded from OS cloud auto-backup (`data_extraction_rules` / `full_backup_content`).
@@ -162,9 +167,9 @@ Path overrides are **strictly host-local** and MUST NEVER be serialized into por
 5. **UI Isolation Boundary**:
    - Keep path inspection, folder actions and overrides in Settings → Storage. See the [client workflow](../design-principles/client-experience.md).
 
-### 4.3 Core CLI & KDL Directory Primitives (Zero-Side-Channel Reuse)
+### 4.3 Runtime directories and launch options
 
-GUI clients **MUST** reuse Core's native CLI flags and KDL directory fields via `HostConfig` rather than inventing parallel path side-channels or environment-variable hacks. Both standalone `nexus` (systemd `/etc/nexus`, `/var/lib/nexus`, `/var/cache/nexus`, `/run/nexus`, or manual `-D`/`-c`/`-C`) and GUI clients (`nexus-desktop` / `NexusDesktop` / App Group `group.org.nexus.apple` / Android `filesDir/nexus-app`) pass paths through the exact same Core contract while remaining 100% isolated on disk:
+Clients pass host paths to the configuration library. It emits native KDL settings for state, cache, logs and control sockets. A separately managed forwarding process can then load the resulting configuration using the same launch options as a standalone service. Embedded hosts use the runtime C API.
 
 - **Core CLI Flags** (used by Desktop/CLI process supervision and validation):
   - `-D` / `--directory <dir>`: sets Core's working directory (e.g., `<data_dir>` or standalone instance root).

@@ -53,26 +53,6 @@ enum AppSection: String, CaseIterable, Identifiable, Hashable {
 /// Manual proxy node, L3 endpoint CRUD, `.ovpn` profile import, and vault-aware Core
 /// workspace composition/publishing actions for `NexusAppModel`.
 extension NexusAppModel {
-    static func makeComposerBridge(
-        paths: AppleResolvedPaths,
-        secretVault: WorkspaceSecretVault,
-        embeddedHooks: EmbeddedCoreHooks?
-    ) -> WorkspaceComposerBridge {
-        #if os(iOS)
-        let hooks = embeddedHooks ?? EmbeddedCoreHooks.embeddedCAPI()
-        #else
-        let hooks: EmbeddedCoreHooks
-        if let embeddedHooks {
-            hooks = embeddedHooks
-        } else if EmbeddedCoreHooks.canComposeWorkspace() {
-            hooks = EmbeddedCoreHooks.embeddedCAPI()
-        } else {
-            hooks = EmbeddedCoreHooks.cliBacked(coreBinaryPath: paths.coreBinaryPath)
-        }
-        #endif
-        return WorkspaceComposerBridge(hooks: hooks, secretVault: secretVault)
-    }
-
     var activePublishTarget: ApplePublishTarget {
         AppleStoragePaths.resolvePublishTarget(
             paths: resolvedPaths,
@@ -99,23 +79,6 @@ extension NexusAppModel {
         return (result, target)
     }
 
-    var canComposeLocally: Bool {
-        if let hooks = embeddedCoreHooks {
-            return hooks.composeWorkspace != nil
-        }
-        #if os(iOS)
-        return EmbeddedCoreHooks.canComposeWorkspace()
-        #elseif os(macOS)
-        if EmbeddedCoreHooks.canComposeWorkspace() { return true }
-        if let bin = resolvedPaths.coreBinaryPath, !bin.isEmpty {
-            return FileManager.default.isExecutableFile(atPath: bin)
-        }
-        return false
-        #else
-        return false
-        #endif
-    }
-
     /// Publishes composed runtime KDL via `WorkspaceComposerBridge` and triggers daemon reload when running.
     /// Secret GC is deferred until confirmed publish (offline) or confirmed live reload (online).
     func applyWorkspaceAfterMutation(successStatus: String? = nil) async {
@@ -123,7 +86,6 @@ extension NexusAppModel {
             _ = await reloadConfig()
             return
         }
-        guard canComposeLocally else { return }
         do {
             let published = try await composeAndPublishActiveWorkspace()
             _ = await composerBridge.commitAppliedSecretGeneration(

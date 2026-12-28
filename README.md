@@ -20,9 +20,11 @@ Nexus 是用 C++26 编写的代理内核和多端客户端。独立内核 `nexus
 
 ## 选择客户端
 
+原生客户端直接调用配置库处理工作区、导入、分享和同步。图形界面无需另装管理 CLI。随客户端分发的转发程序只提供 `run`、`check` 和 `version`，脚本可使用[完整命令行版](docs/reference/cli.md)。
+
 | 平台 | 使用方式 |
 | --- | --- |
-| [Linux 与 Windows 桌面](desktop/README.md) | 使用 `nexus-desktop` 管理工作区、连接和出站。桌面包自带独立的客户端内核。 |
+| [Linux 与 Windows 桌面](desktop/README.md) | 使用随包内核，或[连接本机服务](desktop/README.md#连接已有服务)。 |
 | [Android](android/README.md) | 通过系统 `VpnService` 接管流量，支持快捷设置。 |
 | [macOS 与 iOS](apple/README.md) | 使用 SwiftUI 客户端和系统隧道扩展。安装要求见平台说明。 |
 | [Web 控制台](web/README.md) | 在已启用 HTTP 控制面的内核上使用内置仪表盘。 |

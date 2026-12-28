@@ -117,7 +117,7 @@ private struct ConnectionView: View {
             let url = try result.get()
             guard let config, url.startAccessingSecurityScopedResource() else { throw CocoaError(.fileReadNoPermission) }
             defer { url.stopAccessingSecurityScopedResource() }
-            let bridge = EmbeddedCoreBridge(hooks: .embeddedCAPI())
+            let bridge = EmbeddedCoreBridge(hooks: .embeddedCAPI(includeWorkspace: false))
             try await bridge.importConfiguration(from: url, to: config)
             configured = true
             failure = nil

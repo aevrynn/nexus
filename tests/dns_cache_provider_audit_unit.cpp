@@ -214,7 +214,7 @@ namespace {
         check(bool(parsed), parsed ? "parse_kdl" : std::format("parse_kdl: {}", parsed.error()));
         if (!parsed) return nullptr;
         auto h = std::make_unique<SocksHost>(); h->cfg = std::move(*parsed);
-        auto rf = cli::load_route_files(h->cfg, ""); auto dt = cli::prepare_dns_transports(h->cfg);
+        auto rf = route_config::load_route_files(h->cfg, ""); auto dt = cli::prepare_dns_transports(h->cfg);
         auto srv = relay::Server::create();
         check(bool(rf) && bool(dt) && bool(srv), "prepare socks host");
         if (!rf || !dt || !srv) return nullptr;
@@ -318,7 +318,7 @@ dns {{ servers {{ udp "up" host="127.0.0.1" port={}; }}
   strategy "{}"
   rules {{ - domain="typed.test" query-type="A" to="up"; }}; final "up"; }})kdl",
             ss_port, key_path.string(), udp_dns.port, dual ? "prefer_ipv4" : "ipv4_only");
-        auto cfg = config::parse_kdl(kdl); auto files = cfg ? cli::load_route_files(*cfg, "") : std::unexpected(std::string("cfg"));
+        auto cfg = config::parse_kdl(kdl); auto files = cfg ? route_config::load_route_files(*cfg, "") : std::unexpected(std::string("cfg"));
         auto parent = relay::Server::create();
         check(bool(cfg) && bool(files) && bool(parent), "R5-2: setup SS UDP"); if (!cfg || !files || !parent) return;
         check(bool(cli::configure_outbounds(**parent, *cfg, {})), "R5-2: outbounds");

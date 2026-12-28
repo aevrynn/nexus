@@ -217,6 +217,8 @@ export namespace rules {
     public:
         [[nodiscard]] static auto compile(std::span<ProgramRule const>, std::size_t outbound_count)
             -> std::expected<RouteProgram, Error>;
+        [[nodiscard]] static auto compile_ordered(std::span<ProgramRule const> rules, std::size_t fallback,
+            std::size_t outbound_count, std::uint32_t sniff_timeout_ms) -> std::expected<RouteProgram, std::string>;
         [[nodiscard]] static auto compile_policy(std::span<ProgramRule const>, std::size_t default_outbound,
             std::size_t outbound_count, SourceMetadata source = SourceMetadata::unavailable,
             std::optional<std::string_view> inbound = {}, AuthMetadata auth = AuthMetadata::unavailable)

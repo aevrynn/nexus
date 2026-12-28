@@ -402,7 +402,7 @@ namespace cli {
         return hash_secret_paths(paths);
     }
 
-    auto system_endpoint_secrets_fingerprint(config::Config const& cfg, RuleFileInput* rule_input,
+    auto system_endpoint_secrets_fingerprint(config::Config const& cfg, route_config::RuleFileInput* rule_input,
         std::optional<functional::function_ref<std::optional<std::string>(std::size_t)>> hosts_lookup) -> std::expected<std::string, std::string> {
         std::vector<std::string> paths; std::vector<std::pair<std::string, std::string>> hosts_hashes; bool uses_dns_view = false;
         auto add = [&](std::string_view p) { if (!p.empty()) paths.emplace_back(p); }; auto add_opt = [&](std::optional<std::string> const& p) { if (p && !p->empty()) paths.push_back(*p); }; auto add_fm = [&](auto const& fm) { if (fm) for (auto const& u : fm->udp) add(u.salamander.password_file); };

@@ -75,9 +75,7 @@ namespace desktop_ui_helpers {
         load_workspace_state(ctx, true);
         ctx.host.control_socket.clear();
 
-        auto init_ctl = parse_host_control_config(ctx.host);
-        ctx.http_ctrl.set_endpoint(init_ctl.http_host, init_ctl.http_port);
-        ctx.http_ctrl.set_bearer_token(init_ctl.bearer_token);
+        ctx.ui.global<nexus_ui::WorkspaceState>().set_service_mode(ctx.supervisor.external());
 
         auto notices = desktop::normalize_desktop_host_config(ctx.host, is_en_ui(ctx.ui));
         sync_workspace_to_ui(ctx);

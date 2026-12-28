@@ -13,9 +13,11 @@ Linux 和 Windows 客户端使用 Slint 1.19.1。macOS 也可以编译这套界�
 
 客户端通过回环地址上的 HTTP `/v1` 和 WebSocket `/v1/ws` 与核心通信，使用 Bearer Token 验证请求。桌面端在工作线程上读取、解析剪贴板内容，提交导入时再核对当前工作区的出站 ID。Linux 读取剪贴板需要 Wayland 下的 `wl-paste` 或 X11 下的 `xclip`、`xsel`，复制到 Wayland 剪贴板需要 `wl-copy`。
 
-工作区、订阅、路由、规则集、出站遥测、小时流量账本和本机选项保存在私有 SQLite 数据库中。`nexus workspace compose` 生成下发给核心的配置。WebDAV 密码与同步口令保存在权限受限的独立凭据文件中，不写入数据库或便携备份。
+工作区、订阅、路由、规则集、出站遥测、小时流量账本和本机选项保存在私有 SQLite 数据库中。WebDAV 密码与同步口令保存在权限受限的独立凭据文件中，不写入数据库或便携备份。
 
-切换页面时，桌面端检查 SQLite 的 `data_version`。其他连接提交修改后才重新读取工作区，本进程内的编辑直接更新当前数据。读取失败时保留上次成功的内容，暂停写入工作区。修复数据库后重新打开出站页即可重试。新保存的本地出站会省略全部为默认值的协议扩展，导出和同步仍使用完整字段。
+[配置合成](src/gui/workspace_recompose.cpp)、订阅导入、[分享与同步](src/gui/workspace_sync_flow.cpp)直接调用 [app-provider](../src/app/provider/) 的 C++ 接口。这些操作不需要启动转发进程或另装管理 CLI。[完整配置检查](src/core_supervisor.cpp)和运行仍使用服务程序，配置合成成功后还会检查外部资源。
+
+切换页面时，桌面端检查 SQLite 的 `data_version`。其他连接提交修改后才重新读取工作区，本进程内的编辑直接更新当前数据。读取失败时保留上次成功的内容，暂停写入工作区。修复数据库后重新打开出站页即可重试。新保存的本地出站会省略全部为默认值的协议扩展。导出和同步使用共享工作区格式。
 
 出站组保留一份成员数据，筛选和排序只调整索引。列表按可见范围创建卡片，默认按配置顺序显示，同组置顶项优先。按延迟排序时，有有效测量值的成员排在未测或超时项前，同延迟时按显示名称排序。
 
@@ -25,6 +27,16 @@ Linux 和 Windows 客户端使用 Slint 1.19.1。macOS 也可以编译这套界�
 
 - **提权 TUN 助手与运行时凭据沙箱（`nexus-tun-helper`）**：macOS（LaunchDaemon `io.nexus.tun-helper`）与 Windows（`NexusTunHelper` 系统服务）在启动提权 TUN 前会先校验已钉住的二进制 SHA-256（含 Windows `wintun.dll`、可执行文件 DACL 禁 `Everyone`/`Users` 写权限与 `SYSTEM`/`Administrators` 目录属主校验）以及调用者属主，随后对 `config.kdl` 执行严格沙箱校验（拒绝原始字符串、多行字符串、`\` 续行、类型注解、非 ASCII 裸 token、未知转义、`\r`/`\v`/`\f` 注释与换行逃逸、特权服务/提供源块以及 `rulesets`/`protect-path`/`netns` 等越界路径）并将 `workdir/secrets` 内的凭据文件安全复制到仅限 `root`/`SYSTEM` 访问的隔离运行时暂存目录（macOS `/Library/Application Support/Nexus/runtime` `0700/0600`；Windows `%ProgramData%\Nexus\helper\runtime` `D:P(A;OICI;GA;;;SY)`），停机、失败或卸载时立即清零擦除。
 - **架构规范**：详见 [配置边界与统一 SQLite 存储](../docs/architecture/config-boundary.md) 与 [多平台集成与运维原则](../docs/design-principles/platform-and-operations.md)。
+
+## 连接已有服务
+
+默认由桌面端启动随包的转发程序。关闭到托盘时连接继续，退出应用时回收桌面端启动的进程。
+
+若已使用系统服务，在设置的存储路径中填写“服务”，例如 `/etc/nexus/config.kdl`，应用后重启客户端。也可以在桌面端的 `paths.json` 中设置 `service_config_path`。清空该项并重启即可恢复随包模式。
+
+- 指定独立服务的单个 KDL 文件。桌面端只解析顶层 `control`，使用回环地址上的 HTTP 接口，并读取其中引用的 `bearer-token-file`。桌面账号需要对相应文件有读取权限。连接前通过 `GET /v1/status` 核对运行状态。
+- 连接后可查看流量、日志和连接，切换服务的出站与模式。显式重载由服务读取自己的配置。TUN、启动、停止与重启由系统服务管理器负责。断开管理或退出客户端时服务继续转发。
+- 服务配置与本地工作区分别保存。离线诊断使用本地工作区快照，返回规则索引、出站、动作及 DNS 决策。编辑工作区不会覆盖服务配置。连接失败时保留本地数据，可在首页重试，无需启动第二个内核。
 
 ## 大型工作区实测
 

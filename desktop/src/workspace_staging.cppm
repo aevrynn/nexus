@@ -4,34 +4,6 @@ import std;
 import desktop.workspace_models;
 
 export namespace desktop_ui_helpers {
-    // Owns a temporary file ONLY after exclusive private creation (O_EXCL / CREATE_NEW) succeeds.
-    // Cleanup never touches or deletes a path that creation refused to create.
-    struct ScopedTempFile {
-        std::filesystem::path path;
-        bool ok = false;
-
-        ScopedTempFile() = default;
-        ScopedTempFile(ScopedTempFile const&) = delete;
-        auto operator=(ScopedTempFile const&) -> ScopedTempFile& = delete;
-        ScopedTempFile(ScopedTempFile&& o) noexcept
-            : path(std::move(o.path)), ok(std::exchange(o.ok, false)) {
-            o.path.clear();
-        }
-        auto operator=(ScopedTempFile&& o) noexcept -> ScopedTempFile& {
-            if (this != &o) {
-                wipe_and_remove();
-                path = std::move(o.path);
-                ok = std::exchange(o.ok, false);
-                o.path.clear();
-            }
-            return *this;
-        }
-        ~ScopedTempFile() { wipe_and_remove(); }
-
-        [[nodiscard]] auto create_private_exclusive(std::filesystem::path candidate, std::string_view content) -> bool;
-        auto wipe_and_remove() noexcept -> void;
-    };
-
     struct ScopedPrivateDir {
         std::filesystem::path path;
         bool committed = false;

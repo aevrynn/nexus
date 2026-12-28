@@ -32,7 +32,7 @@ routing { final "auto-grp"; })kdl";
     std::optional<config::Config> running = *parsed;
     cli::run_detail::ControlOperations ops;
     cli::LocalControl ctrl;
-    auto names = cli::outbound_names(*running);
+    auto names = route_config::outbound_names(*running);
     auto pub = [](config::Config const&, std::string_view, std::string_view, bool) -> std::expected<bool, std::string> { return true; };
 
     std::array<std::string_view, 2> cmd_gh{"group-health", "auto-grp"};

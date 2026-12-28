@@ -48,9 +48,12 @@
 | 位置 | 职责 |
 | --- | --- |
 | [app-config](../../src/app/config/) | 解析 KDL 主配置，校验字段、引用和编译特性 |
-| [app-provider](../../src/app/provider/) | 订阅转换、工作区合成和同步 |
+| [app-provider](../../src/app/provider/) | GUI 和管理命令共用的订阅转换、工作区合成、分享与同步 |
+| [client](../../src/app/client/) | [工作区 C 接口](../../src/app/client/workspace_c_api.cpp)。macOS 配置库见 [apple-client](../../mcpp/apple-client/)，Android 的 JNI 入口见 [android-client](../../mcpp/android-client/jni.cpp) |
+| [app-policy](../../src/app/policy/) | 本地规则加载、DNS 策略、全局出站选择与离线路由解释。GUI 使用结构化结果，CLI 提供输出格式和断言 |
+| [diagnostics](../../src/app/diagnostics/) | 可由客户端与命令行复用的诊断逻辑 |
 | [control_api](../../src/app/control_api/) | 本地 IPC、HTTP API、事件流、指标与嵌入式 Web 控制台 |
-| [tools](../../src/app/tools/) | CLI、[运行时装配](../../src/app/tools/proxy_run.cppm)、[C ABI 实现](../../src/app/tools/core_c_api.cpp)及平台集成。公共头文件见 [core_c_api.h](../../include/nexus/core_c_api.h)。 |
+| [tools](../../src/app/tools/) | [运行入口](../../src/app/tools/main.cpp)、[管理命令](../../src/app/tools/management.cpp)、[运行时装配](../../src/app/tools/proxy_run.cppm)、[运行时 C 接口](../../src/app/tools/core_c_api.cpp)及平台集成。公共头文件见 [core_c_api.h](../../include/nexus/core_c_api.h)。 |
 
 ## 其他目录
 

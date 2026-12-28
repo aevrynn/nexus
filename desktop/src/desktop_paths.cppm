@@ -23,6 +23,7 @@ export namespace desktop {
     // NEVER serialized into workspace.json, WebDAV sync envelopes, or nexus://share/v1/ bundles.
     struct DesktopPathOverrides {
         std::string core_binary_path;
+        std::string service_config_path;
         std::string data_dir;
         std::string config_dir;
         std::string cache_dir;
@@ -58,6 +59,7 @@ export namespace desktop {
         std::filesystem::path log_dir;
         std::filesystem::path runtime_dir;
         std::filesystem::path core_binary_path;
+        std::filesystem::path service_config_path;
         CoreBinarySource core_source = CoreBinarySource::missing;
         DesktopPathOverrides overrides{};
 

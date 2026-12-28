@@ -1,20 +1,84 @@
 package org.nexus.android.ui
 
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.collect
 import org.nexus.android.bridge.vpn.NexusVpnService
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.nexus.android.bridge.ipc.ControlOperationResult
+import org.nexus.android.bridge.profile.SecretFileIO
+import org.nexus.android.bridge.workspace.ComposeResult
 import org.nexus.android.bridge.workspace.WorkspaceDefaults
+import java.io.IOException
+
+internal data class ReloadRollback(
+    val previous: ComposeResult,
+    val previousKdl: String?,
+    val previousGcSafe: Boolean,
+    val nextGcSafe: Boolean,
+)
+
+// Only a definite rejection permits rollback. Lost replies can mean that the
+// runtime has already switched, so keep both generations until confirmation.
+internal fun WorkspaceCoordinator.completeReload(result: ControlOperationResult): ControlOperationResult {
+    val rollback = reloadRollback
+    if (rollback != null && result.state != "pending") {
+        reloadRollback = null
+        if (result.ok && !result.restartRequired) {
+            collectPreviousSecrets = rollback.nextGcSafe
+        } else if (!result.restartRequired) {
+            val file = socketPaths.composedConfigFile
+            try {
+                if (file.isFile && file.readText() == lastCompose.kdl) {
+                    if (rollback.previousKdl == null) {
+                        if (!file.delete()) throw IOException("无法删除未生效的配置")
+                    } else if (rollback.previousKdl != lastCompose.kdl) {
+                        SecretFileIO.atomicWriteSecret0600(file, rollback.previousKdl)
+                    }
+                    collectPreviousSecrets = rollback.previousGcSafe
+                    lastCompose = rollback.previous
+                }
+            } catch (_: IOException) {
+                return result.copy(state = "invalid", detail = "无法恢复上一份配置").also { recordReload(it) }
+            }
+        }
+    }
+    if (result.state == "pending" && result.operationId <= 0L) reloadRollback = null
+    recordReload(result)
+    return result
+}
 
 // Serialize writing the composed file with the operation that consumes it.
 internal suspend fun WorkspaceCoordinator.reloadCurrentRunning(): ControlOperationResult = withContext(Dispatchers.IO) {
     composeMutex.withLock {
         if (isStorageBlocked) return@withLock ControlOperationResult(false, "invalid", detail = storageBlockReason)
-        val compose = composeForLaunchLocked()
-        if (compose.ok) performReload()
-        else ControlOperationResult(false, "invalid", detail = compose.errors.firstOrNull().orEmpty())
+        if (pendingReload.value != null) {
+            reloadAfterPending = true
+            return@withLock ControlOperationResult(false, "pending")
+        }
+        val previous = lastCompose
+        val safe = collectPreviousSecrets
+        val target = socketPaths.composedConfigFile
+        val oldKdl = try {
+            if (target.isFile) target.readText() else null
+        } catch (_: IOException) {
+            return@withLock ControlOperationResult(false, "invalid", detail = "无法读取上一份配置")
+        }
+        val compose = composeForLaunchLocked(currentKdl = oldKdl)
+        if (!compose.ok) return@withLock ControlOperationResult(false, "invalid", detail = compose.errors.firstOrNull().orEmpty())
+        reloadRollback = ReloadRollback(previous, oldKdl, safe, collectPreviousSecrets)
+        collectPreviousSecrets = false
+        // Once the new KDL is published, finish this single IPC request even
+        // when the initiating screen disappears. Do not retry a lost reply.
+        withContext(NonCancellable) {
+            val result = try {
+                controlClient.reloadDetailed()
+            } catch (_: IOException) {
+                ControlOperationResult(false, "pending")
+            }
+            completeReload(result)
+        }
     }
 }
 
@@ -61,22 +125,29 @@ internal suspend fun WorkspaceCoordinator.observeReload(
     startedAt: Long,
     publish: (WorkspaceUiState, String) -> Unit,
 ) {
-    pendingReload.collectLatest { ticket ->
-        if (ticket == null) return@collectLatest
+    pendingReload.collect { ticket ->
+        if (ticket == null) return@collect
         val outcome = controlClient.followOperation(ticket, 60_000L)
-        if (NexusVpnService.startedAtMs.value != startedAt || !NexusVpnService.runningState.value) return@collectLatest
-        composeMutex.withLock {
-            if (pendingReload.value !== ticket) return@withLock
-            val initial = loadInitialState()
-            if (outcome.state == "pending") {
-                publish(initial, "无法确认配置是否生效，请检查运行状态")
-                pendingReload.value = null
-            } else {
-                recordReload(outcome)
-                publish(initial.copy(runtimeHealth = initial.runtimeHealth.copy(
-                    restartRequired = outcome.restartRequired, restartReasons = outcome.restartReasons,
-                )), outcome.feedback("配置已生效"))
+        if (NexusVpnService.startedAtMs.value != startedAt || !NexusVpnService.runningState.value) return@collect
+        val (completed, changed) = withContext(Dispatchers.IO) {
+            composeMutex.withLock {
+                if (pendingReload.value !== ticket) return@withLock null
+                val changed = reloadAfterPending
+                reloadAfterPending = false
+                if (outcome.state == "pending") {
+                    pendingReload.value = null
+                    reloadRollback = null
+                    outcome to false
+                } else {
+                    completeReload(outcome) to changed
+                }
             }
+        } ?: return@collect
+        val message = when {
+            completed.state == "pending" -> "无法确认配置是否生效，请检查运行状态"
+            changed -> reloadCurrentRunning().feedback("配置已生效")
+            else -> completed.feedback("配置已生效")
         }
+        publish(loadInitialState(), message)
     }
 }

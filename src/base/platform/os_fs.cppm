@@ -15,6 +15,26 @@ export namespace platform {
         auto operator==(OsFileStat const&) const -> bool = default;
     };
 
+    // Remove a component without creating a filesystem::path or allocating a string per segment.
+    [[nodiscard]] inline auto take_path_component(std::string_view& path) noexcept -> std::string_view {
+        constexpr auto separators = std::filesystem::path::preferred_separator == '\\' ? "/\\" : "/";
+        while (!path.empty()) {
+            auto end = path.find_first_of(separators);
+            auto part = path.substr(0, end);
+            path = end == path.npos ? std::string_view{} : path.substr(end + 1);
+            if (!part.empty()) return part;
+        }
+        return {};
+    }
+
+    [[nodiscard]] inline auto has_dot_component(std::string_view path, bool reject_current) noexcept -> bool {
+        while (!path.empty()) {
+            auto part = take_path_component(path);
+            if (part == ".." || (reject_current && part == ".")) return true;
+        }
+        return false;
+    }
+
     [[nodiscard]] auto is_absolute_path(std::string_view path) noexcept -> bool;
     [[nodiscard]] auto stat_file(std::string_view path, bool follow_links = true) noexcept -> OsFileStat;
     [[nodiscard]] auto ignore_sigpipe() noexcept -> bool;

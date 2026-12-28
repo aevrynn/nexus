@@ -72,9 +72,6 @@ namespace desktop_ui_helpers {
     auto persist_workspace_db(WorkspaceUiContext& ctx) -> bool;
     auto persist_host_db(WorkspaceUiContext& ctx) -> bool;
     auto persist_telemetry_db(WorkspaceUiContext& ctx) -> bool;
-    auto next_temp_runtime_path(std::filesystem::path const& data_dir, std::string_view prefix, std::string_view ext = ".json") -> std::filesystem::path;
-    auto make_temp_compose_workspace(std::filesystem::path const& data_dir, desktop::WorkspaceDocument const& doc) -> ScopedTempFile;
-    auto make_temp_compose_host(std::filesystem::path const& data_dir, desktop::DesktopHostConfig const& host) -> ScopedTempFile;
     auto sync_offline_group_members_to_ui(
         WorkspaceUiContext& ctx, desktop::GroupItem const& group, desktop::WorkspaceTargetIndex const& targets,
         std::span<std::string_view const> ids, desktop::TelemetryStoreData::DelayIndex const& delays) -> void;
@@ -95,10 +92,14 @@ namespace desktop_ui_helpers {
     auto persist_workspace_and_host(WorkspaceUiContext& ctx, bool en) -> std::vector<std::string>;
     auto resolve_effective_active_target(WorkspaceUiContext const& ctx) -> std::string;
 
-    // Pure Core Workspace v2 composer (supports both managed Workspace v2 and Settings->Advanced Raw Config).
+    auto explain_workspace(
+        std::filesystem::path const& data_dir, std::filesystem::path const& config_path,
+        desktop::WorkspaceDocument const& doc, desktop::DesktopHostConfig const& host,
+        std::string_view active, std::string_view inbound, std::string_view network, std::string_view target,
+        std::string_view metadata, bool en) -> std::expected<ExplainSummary, std::string>;
+
+    // In-process workspace composer (supports both managed Workspace v2 and Settings->Advanced Raw Config).
     auto compose_workspace_v2(
-        std::filesystem::path const& data_dir,
-        std::filesystem::path const& binary_path,
         std::filesystem::path const& secrets_dir,
         desktop::WorkspaceDocument const& doc_snap,
         desktop::DesktopHostConfig const& host_snap,
@@ -118,7 +119,7 @@ namespace desktop_ui_helpers {
         bool const en = is_en_ui(ctx.ui);
         bool const prefer_persistent = ctx.ui.get_tun_elevate_persistent();
         ctx.ui.set_core_toggling(true);
-        if (ctx.supervisor.running()) {
+        if (ctx.supervisor.external() || ctx.supervisor.running()) {
             ctx.running_selector_members.clear();
             busy_guard->dismiss();
             run_toggle(std::string{}, prefer_persistent, en);
@@ -153,7 +154,7 @@ namespace desktop_ui_helpers {
             };
             try {
                 auto composed_exp = compose_workspace_v2(
-                    data_dir, ctx.supervisor.binary_path(), ctx.secrets_dir, doc_snap, host_snap, active_id, prev_secrets, en);
+                    ctx.secrets_dir, doc_snap, host_snap, active_id, prev_secrets, en);
                 if (!composed_exp) { fail_toggle(composed_exp.error()); return; }
                 auto composed = std::move(*composed_exp);
                 std::string cfg_text = composed.kdl;

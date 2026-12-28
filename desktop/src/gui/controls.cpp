@@ -417,23 +417,27 @@ namespace desktop_ui_helpers {
             auto doc_snap = ctx.ws_ctx.doc;
             auto host_snap = ctx.ws_ctx.host;
             auto active_id = resolve_effective_active_target(ctx.ws_ctx);
-            auto const data_dir = ctx.ws_ctx.paths.data_dir;
-            ctx.worker.post([&ctx, en, data_dir, i = std::move(i), n = std::move(n), t = std::move(t), e = std::move(e),
-                             doc_snap = std::move(doc_snap), host_snap = std::move(host_snap), active_id = std::move(active_id)] {
-                auto draft = data_dir / "runtime" / ".explain-draft.kdl";
-                bool use_draft = false;
-                auto composed = compose_workspace_v2(
-                    data_dir, ctx.supervisor.binary_path(), ctx.ws_ctx.secrets_dir, doc_snap, host_snap, active_id, {}, en);
-                if (composed && desktop::os::write_file_atomic_0600(draft, composed->kdl)) use_draft = true;
-                auto const eff_inb = select_active_inbound_tag(host_snap, i);
-                auto res = ctx.supervisor.explain_rule(use_draft ? draft : ctx.config_path, eff_inb, n, t, e);
-                if (use_draft) { std::error_code ec; std::filesystem::remove(draft, ec); }
-                auto summary = res.ok ? parse_explain_summary(res.message) : ExplainSummary{};
-                on_ui_thread(ctx.weak_ui, [ok = res.ok, msg = std::move(res.message), summary = std::move(summary)](auto& s) {
-                    s->set_explain_ok(ok); s->set_explain_result(slint::SharedString(msg));
+            ctx.worker.post([weak = ctx.weak_ui, data = ctx.ws_ctx.paths.data_dir, config = ctx.config_path, en,
+                             i = std::move(i), n = std::move(n), t = std::move(t), e = std::move(e),
+                             doc = std::move(doc_snap), host = std::move(host_snap), active = std::move(active_id)] {
+                auto result = explain_workspace(data, config, doc, host, active, i, n, t, e, en);
+                auto ok = result && !result->action.starts_with("needs-");
+                auto text = result ? result->rule : std::move(result.error());
+                if (ok) {
+                    if (result->action == "reject") text += tr(en, " · 拦截", " · Reject");
+                    else if (result->action == "hijack-dns") text += tr(en, " · 接管 DNS", " · DNS hijack");
+                    else {
+                        if (result->action == "bypass") text += tr(en, " · 绕过", " · Bypass");
+                        text += " → " + result->outbound;
+                    }
+                    if (result->dns != "none") text += " · DNS " + result->dns;
+                    if (result->udp_timeout_ms) text += std::format(" · UDP {} ms", result->udp_timeout_ms);
+                }
+                on_ui_thread(weak, [ok, text = std::move(text), result = std::move(result)](auto& s) {
+                    s->set_explain_ok(ok); s->set_explain_result(slint::SharedString(text));
                     auto const& cs = s->template global<nexus_ui::ControlInspectState>();
-                    cs.set_matched_rule_index(ok ? summary.rule_index : -1);
-                    cs.set_matched_rule_summary(slint::SharedString(ok ? summary.rule : ""));
+                    cs.set_matched_rule_index(ok ? result->rule_index : -1);
+                    cs.set_matched_rule_summary(slint::SharedString(ok ? result->rule : ""));
                 });
             });
         });

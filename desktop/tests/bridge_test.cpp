@@ -11,6 +11,7 @@
 import std;
 import desktop.async_worker;
 import desktop.core_supervisor;
+import desktop.ui_presentation;
 import desktop.http_control;
 import desktop.share_link;
 import desktop.single_instance;
@@ -323,8 +324,9 @@ namespace {
         desktop::CoreSupervisor sup(bin);
         auto val = sup.validate_config(cfg_path);
         expect(val.ok, "live CoreSupervisor::validate_config: " + val.message);
-        auto exp_ok = sup.explain_rule(cfg_path, "local", "tcp", "example.com:443", "resolved-ip=93.184.216.34 --expect-outbound=direct");
-        expect(exp_ok.ok && exp_ok.message.contains("outbound=direct"), "live CoreSupervisor::explain_rule: " + exp_ok.message);
+        auto exp_ok = desktop_ui_helpers::explain_rule(cfg_path, "local", "tcp", "example.com:443",
+            "resolved-ip=93.184.216.34", {}, true);
+        expect(exp_ok && exp_ok->outbound == "direct", "in-process rule diagnosis selects direct");
         // Check whether the provided Core binary was built with control-http before starting the HTTP control test.
         bool has_http_ctrl = false;
         if (FILE* fp = ::popen((std::string("\"") + bin + "\" version --json 2>/dev/null").c_str(), "r")) {
@@ -346,6 +348,30 @@ namespace {
         desktop::HttpControlClient authed("127.0.0.1", http_port, "desktop-live-secret-token");
         expect(authed.health().ok, "live Nexus /v1/health reachable");
         expect(unauth.status().status_code == 401, "unauthenticated /v1/status rejected with 401");
+        {
+            desktop::CoreSupervisor external(tmp / "no-executable", cfg_path);
+            desktop::HttpControlClient api({}, 0);
+            expect(external.external() && !external.running(), "service selected but not yet attached");
+            expect(!external.start(cfg_path), "service mode never spawns a child");
+            expect(external.attach(api).has_value() && external.running() && api.status().ok,
+                "attach to the running service without an executable");
+            auto generation = api.endpoint_generation();
+            auto other = tmp / "wrong-token.kdl";
+            auto invalid = tmp / "other.tok";
+            { std::ofstream(invalid) << "different-test-token\n"; }
+            { std::ofstream(other) << std::format("control http-listen=\"127.0.0.1:{}\" bearer-token-file=\"{}\"\n",
+                http_port, invalid.string()); }
+            desktop::CoreSupervisor denied({}, other);
+            expect(!denied.attach(api) && !denied.running() && api.endpoint_generation() == generation && api.status().ok,
+                "failed authentication cannot replace the active endpoint or its bearer");
+            external.stop();
+            expect(!external.running() && sup.running() && authed.status().ok, "detach preserves external service");
+            expect(external.attach(api).has_value(), "can reattach");
+            api.set_endpoint("127.0.0.1", http_port, "different-test-token");
+            expect(api.endpoint_generation() != generation && api.status().status_code == 401,
+                "token rotation invalidates pending requests even at the same address");
+        }
+        expect(sup.running() && authed.status().ok, "service survives supervisor destruction");
         auto st = authed.status();
         expect(st.ok && st.status_code == 200, "authenticated /v1/status 200 OK");
         auto ob1 = authed.outbounds();

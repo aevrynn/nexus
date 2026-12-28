@@ -51,7 +51,23 @@ export namespace cli::run_detail {
         return closed;
     }
 
-    inline auto handle_network_generation_change(auto& listeners, auto& dns_messages, auto& tun, auto& reverse_cache,
+    // Keep the live handles by reference. A reload can replace any of the listener generations.
+    inline auto make_network_notifier(auto& listeners, auto const& retired_tcp, auto const& endpoint, auto& tun, auto& dns) {
+        using Snapshot = std::shared_ptr<platform::network::Snapshot const>;
+        return [&](Snapshot const& previous, Snapshot const& current) {
+            auto notify = [&](auto& active) {
+                for (auto& listener : active)
+                    if (listener.server) listener.server->request_network_change(previous, current);
+            };
+            notify(listeners);
+            for (auto const& generation : retired_tcp) if (generation) notify(generation->listeners);
+            if (endpoint) endpoint->request_network_change(previous, current);
+            tun.request_network_change(previous, current);
+            dns.reset_network();
+        };
+    }
+
+    inline auto handle_network_generation_change(auto const& notify, auto& reverse_cache,
         auto& group_health, auto& prober, auto& control_operations, auto const& network,
         ::platform::network::EgressResetTracker& tracker, std::optional<config::Config> const& active_config) -> void {
         auto snap = network ? network->get() : nullptr;
@@ -69,19 +85,9 @@ export namespace cli::run_detail {
         if (!delta) return;
         if (group_health) group_health->invalidate_network();
         prober.invalidate_network();
-        for (auto& l : listeners) l.server->request_network_change(delta->first, delta->second);
-        tun.request_network_change(delta->first, delta->second);
-        dns_messages.reset_network();
+        notify(delta->first, delta->second);
         if (reverse_cache) (void)reverse_cache->clear();
         control_operations.record(std::remove_cvref_t<decltype(control_operations)>::EventKind::network_changed);
-    }
-
-    inline auto notify_manual_network_change(auto& listeners, auto const& retired_tcp, relay::Server* endpoint_server,
-        std::shared_ptr<::platform::network::Snapshot const> const& curr) -> void {
-        for (auto& l : listeners) if (l.server) l.server->request_network_change({}, curr);
-        for (auto const& gen : retired_tcp)
-            if (gen) for (auto& l : gen->listeners) if (l.server) l.server->request_network_change({}, curr);
-        if (endpoint_server) endpoint_server->request_network_change({}, curr);
     }
 }
 

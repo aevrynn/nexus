@@ -1,11 +1,10 @@
 package org.nexus.android.bridge.workspace
 
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
-import org.json.JSONObject
-import org.nexus.android.bridge.core.CoreProcessSupervisor
 import org.nexus.android.bridge.profile.SecretFileIO
 import java.io.File
-import java.util.UUID
 
 data class WorkspaceDiagnostic(
     val code: String = "",
@@ -47,135 +46,78 @@ data class CoreRefreshSubscriptionResult(
     val workspaceJson: String = "",
 )
 
-/**
- * Single-source Core Workspace v2 bridge:
- * - `workspace compose` (native Core Android inbounds — zero KDL brace-scanning!)
- * - `workspace compose --host-override --raw-kdl` (for Settings -> Advanced Raw Configs)
- * - `workspace refresh-subscription` (Core canonical URI/Base64/SIP008/Clash/Sing-Box parser & 5-tier matcher)
- * - 1ms `PUT /v1/groups/{tag}` hot-switch resolution using immutable `ob_...` / `grp_...` tags.
- */
-class WorkspaceComposer(
-    private val supervisor: CoreProcessSupervisor,
-) {
-    @Volatile
-    private var previousSecretFiles: List<String> = emptyList()
-
+class WorkspaceComposer {
     suspend fun composeWorkspace(
-        workspaceFile: File,
-        hostFile: File,
+        workspaceJson: String,
+        hostJson: String,
         secretsDir: File,
         activeTargetId: String = "",
         emitKdlFile: File,
-        gcSecrets: Boolean = true,
-    ): ComposeResult {
-        secretsDir.mkdirs()
-        emitKdlFile.parentFile?.mkdirs()
-        val prevSecrets = if (gcSecrets) previousSecretFiles else emptyList()
-        val raw = supervisor.composeWorkspace(
-            workspaceFile = workspaceFile,
-            hostFile = hostFile,
-            secretsDir = secretsDir,
-            activeTargetId = activeTargetId,
-            emitKdlFile = emitKdlFile,
-            previousSecretFiles = prevSecrets,
-            gcSecrets = gcSecrets,
+        previousSecretFiles: List<String>? = null,
+    ): ComposeResult = composeAndPublish(emitKdlFile) {
+        // JNI distinguishes "no reliable previous generation" from a verified
+        // empty list. Only the latter permits collecting orphaned credentials.
+        compose(
+            workspaceJson.encodeToByteArray(), hostJson.encodeToByteArray(), secretsDir.absolutePath.encodeToByteArray(),
+            activeTargetId.encodeToByteArray(), previousSecretFiles?.map { it.encodeToByteArray() }?.toTypedArray(),
         )
-        val parsed = parseComposeResultJson(raw.output, fallbackOk = raw.ok)
-        if (parsed.ok && gcSecrets) {
-            ProfileReplacement.gcOrphanSecretFiles(
-                secretsDir = secretsDir,
-                activeSecretFiles = parsed.secretFiles,
-                previousSecretFiles = prevSecrets,
-                composeOk = true,
-            )
-            previousSecretFiles = parsed.secretFiles
-        }
-        return parsed
     }
 
     suspend fun composeRawKdlOverride(
         rawKdlContent: String,
-        hostFile: File,
+        hostJson: String,
         secretsDir: File,
-        workspaceDnsFile: File? = null,
+        workspaceDnsJson: String? = null,
         untrusted: Boolean = false,
         overrideDns: Boolean = false,
         emitKdlFile: File,
-    ): ComposeResult {
-        secretsDir.mkdirs()
-        emitKdlFile.parentFile?.mkdirs()
-        val tmpRaw = File(emitKdlFile.parentFile ?: secretsDir, ".raw-input-${UUID.randomUUID()}.kdl")
-        return try {
-            SecretFileIO.atomicWriteSecret0600(tmpRaw, rawKdlContent)
-            val raw = supervisor.composeRawKdlOverride(
-                rawKdlFile = tmpRaw,
-                hostFile = hostFile,
-                secretsDir = secretsDir,
-                workspaceDnsFile = workspaceDnsFile,
-                untrusted = untrusted,
-                overrideDns = overrideDns,
-                emitKdlFile = emitKdlFile,
-            )
-            parseComposeResultJson(raw.output, fallbackOk = raw.ok)
-        } finally {
-            SecretFileIO.wipeAndDeleteFile(tmpRaw)
+    ): ComposeResult = composeAndPublish(emitKdlFile) {
+        composeRaw(
+            rawKdlContent.encodeToByteArray(), hostJson.encodeToByteArray(), secretsDir.absolutePath.encodeToByteArray(),
+            workspaceDnsJson?.encodeToByteArray(), untrusted, overrideDns,
+        )
+    }
+
+    private suspend fun composeAndPublish(target: File, operation: WorkspaceNative.() -> ByteArray): ComposeResult {
+        val context = currentCoroutineContext()
+        return workspaceCall({ ComposeResult(false, errors = listOf(it)) }) {
+            val result = parseComposeResultJson(operation().decodeToString())
+            context.ensureActive()
+            if (!result.ok) return@workspaceCall result
+            if (result.kdl.isBlank()) return@workspaceCall ComposeResult(false, errors = listOf("生成的配置为空"))
+            if (!target.isFile || target.readText() != result.kdl) {
+                SecretFileIO.atomicWriteSecret0600(target, result.kdl) { context.ensureActive() }
+            }
+            result
         }
     }
 
     suspend fun refreshSubscription(
-        workspaceFile: File,
+        workspaceJson: String,
         subscriptionId: String,
         payloadContent: String,
-        format: String = "auto",
         nowMs: Long = System.currentTimeMillis(),
-        outWorkspaceFile: File? = null,
-    ): CoreRefreshSubscriptionResult {
-        val workDir = workspaceFile.parentFile ?: File(".")
-        workDir.mkdirs()
-        val payloadFile = File(workDir, ".sub-payload-${UUID.randomUUID()}.tmp")
-        return try {
-            SecretFileIO.atomicWriteSecret0600(payloadFile, payloadContent)
-            val raw = supervisor.refreshSubscription(
-                workspaceFile = workspaceFile,
-                subscriptionId = subscriptionId,
-                payloadFile = payloadFile,
-                format = format,
-                nowMs = nowMs,
-                outWorkspaceFile = outWorkspaceFile,
-            )
-            parseRefreshSubscriptionJson(raw.output, fallbackOk = raw.ok)
-        } finally {
-            SecretFileIO.wipeAndDeleteFile(payloadFile)
-        }
+    ): CoreRefreshSubscriptionResult = workspaceCall({ CoreRefreshSubscriptionResult(false, errors = listOf(it)) }) {
+        val result = refresh(
+            workspaceJson.encodeToByteArray(), subscriptionId.encodeToByteArray(), payloadContent.encodeToByteArray(), nowMs,
+        )
+        parseRefreshSubscriptionJson(result.decodeToString())
     }
 
-    suspend fun convertOvpn(
-        ovpnContent: String,
-        secretsDir: File,
-    ): OvpnConvertResult {
-        secretsDir.mkdirs()
-        val tmpOvpn = File(secretsDir.parentFile ?: secretsDir, ".import-${UUID.randomUUID()}.ovpn")
-        return try {
-            SecretFileIO.atomicWriteSecret0600(tmpOvpn, ovpnContent)
-            val raw = supervisor.convertOvpnConfig(
-                ovpnFile = tmpOvpn,
-                secretsDir = secretsDir,
-                emitNodesJson = true,
-            )
-            OvpnImportBridge.parseConvertOvpnNodesJson(raw.output, fallbackOk = raw.ok)
-        } finally {
-            SecretFileIO.wipeAndDeleteFile(tmpOvpn)
+    suspend fun convertOvpn(ovpnContent: String, secretsDir: File): OvpnConvertResult =
+        workspaceCall({ OvpnConvertResult(false, errors = listOf(it)) }) {
+            val raw = importOvpn(ovpnContent.encodeToByteArray(), secretsDir.absolutePath.encodeToByteArray())
+            OvpnImportBridge.parseConvertOvpnNodesJson(raw.decodeToString())
         }
-    }
 
     companion object {
-        fun parseComposeResultJson(rawOutput: String, fallbackOk: Boolean = false): ComposeResult {
+        fun parseComposeResultJson(rawOutput: String): ComposeResult {
             val obj = WorkspaceSyncBridge.extractJsonObject(rawOutput)
                 ?: return ComposeResult(
                     ok = false,
-                    errors = listOf(rawOutput.trim().take(512).ifEmpty { "Empty response from nexus workspace compose" }),
+                    errors = listOf("配置组件返回了无效数据"),
                 )
-            val ok = obj.optBoolean("ok", fallbackOk)
+            val ok = obj.optBoolean("ok", false)
             val errors = WorkspaceJsonCodec.readStringList(obj.optJSONArray("errors"))
             return ComposeResult(
                 ok = ok && errors.isEmpty(),
@@ -194,13 +136,13 @@ class WorkspaceComposer(
             )
         }
 
-        fun parseRefreshSubscriptionJson(rawOutput: String, fallbackOk: Boolean = false): CoreRefreshSubscriptionResult {
+        fun parseRefreshSubscriptionJson(rawOutput: String): CoreRefreshSubscriptionResult {
             val obj = WorkspaceSyncBridge.extractJsonObject(rawOutput)
                 ?: return CoreRefreshSubscriptionResult(
                     ok = false,
-                    errors = listOf(rawOutput.trim().take(512).ifEmpty { "Empty response from nexus workspace refresh-subscription" }),
+                    errors = listOf("配置组件返回了无效数据"),
                 )
-            val ok = obj.optBoolean("ok", fallbackOk)
+            val ok = obj.optBoolean("ok", false)
             val errors = WorkspaceJsonCodec.readStringList(obj.optJSONArray("errors"))
             return CoreRefreshSubscriptionResult(
                 ok = ok && errors.isEmpty(),

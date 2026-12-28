@@ -48,7 +48,19 @@ namespace desktop_ui_helpers {
             std::optional<desktop::TunPrivilegeProbe> refreshed_probe;
             std::string summary, diag_err;
             try {
-            if (supervisor.running()) {
+            if (supervisor.external()) {
+                if (supervisor.running()) {
+                    supervisor.stop();
+                    http_ctrl.set_endpoint({}, 0);
+                    summary = tr(en, "已断开管理连接，系统服务继续运行", "Detached. The system service is still running.");
+                } else if (auto result = supervisor.attach(http_ctrl); result) {
+                    running = true;
+                    summary = tr(en, "已连接本机服务", "Attached to local service");
+                } else {
+                    diag_err = std::move(result.error());
+                    summary = tr(en, "无法连接本机服务", "Cannot attach to local service") + " · " + diag_err;
+                }
+            } else if (supervisor.running()) {
                 (void)sys_proxy.restore();
                 supervisor.stop();
                 diag_err = supervisor.last_error();
@@ -60,8 +72,7 @@ namespace desktop_ui_helpers {
                     diag_err = prep.error_message;
                     summary = tr(en, "配置无效: ", "Config invalid: ") + diag_err;
                 } else {
-                    http_ctrl.set_endpoint(prep.control.http_host, prep.control.http_port);
-                    http_ctrl.set_bearer_token(prep.control.bearer_token);
+                    http_ctrl.set_endpoint(std::move(prep.control.http_host), prep.control.http_port, std::move(prep.control.bearer_token));
                     desktop::CoreStartOptions start_opts{.data_dir = data_dir, .log_dir = log_dir};
                     bool elev_ok = true;
                     if (config_has_tun_inbound(prep.composed_text)) {
@@ -119,7 +130,7 @@ namespace desktop_ui_helpers {
                         rate_tracker.reset();
                         s.set_core_uptime(slint::SharedString("00:00:00"));
                         poll_telemetry_async(weak_ui, worker, http_ctrl, cached_groups, pinned_members, member_model, rate_tracker,
-                                             metrics_in_flight, true, on_tray_sync);
+                                             metrics_in_flight, true, on_tray_sync, {}, {}, supervisor.external() ? &supervisor : nullptr);
                     } else {
                         core_started_at.reset();
                         rate_tracker.reset();
@@ -140,13 +151,21 @@ namespace desktop_ui_helpers {
     }
 
     auto bind_tun_callbacks(WorkspaceUiContext& ws_ctx, std::function<void()> persist_prefs) -> void {
-        probe_tun_privilege_async(ws_ctx.weak_ui, ws_ctx.worker, ws_ctx.supervisor.binary_path());
+        if (!ws_ctx.supervisor.external())
+            probe_tun_privilege_async(ws_ctx.weak_ui, ws_ctx.worker, ws_ctx.supervisor.binary_path());
 
         ws_ctx.ui.on_tray_prefs_changed([&ws_ctx, persist_prefs = std::move(persist_prefs)] {
             if (persist_prefs) persist_prefs();
             if (ws_ctx.sync_tray) ws_ctx.sync_tray();
         });
 
+        if (ws_ctx.supervisor.external()) {
+            ws_ctx.ui.on_toggle_tun([&ws_ctx](bool on) {
+                ws_ctx.ui.set_tun_enabled(!on);
+                push_toast(ws_ctx.ui, tr(is_en_ui(ws_ctx.ui), "TUN 由系统服务管理", "TUN is managed by the service"), "info");
+            });
+            return;
+        }
         ws_ctx.ui.on_toggle_tun([&ws_ctx](bool on) {
             if (!require_writable_db(ws_ctx)) {
                 ws_ctx.ui.set_tun_enabled(!on);
@@ -232,9 +251,8 @@ namespace desktop_ui_helpers {
                         [&] { return ws_ctx.supervisor.start(ws_ctx.config_path, prev_core_opts); });
                     append_tun_recovery_notice(message, rec, en);
                     if (rec.core_recovered && !prev_cfg.empty()) {
-                        auto ctl = parse_control_config(prev_cfg, data_dir);
-                        ws_ctx.http_ctrl.set_endpoint(ctl.http_host, ctl.http_port);
-                        ws_ctx.http_ctrl.set_bearer_token(ctl.bearer_token);
+                        auto ctl = parse_control_config(prev_cfg);
+                        ws_ctx.http_ctrl.set_endpoint(std::move(ctl.http_host), ctl.http_port, std::move(ctl.bearer_token));
                     }
                     return rec;
                 };
@@ -245,7 +263,7 @@ namespace desktop_ui_helpers {
                 };
                 try {
                 auto composed_exp = compose_workspace_v2(
-                    data_dir, ws_ctx.supervisor.binary_path(), ws_ctx.secrets_dir, doc_snap, next_host, active_id, prev_secrets, en);
+                    ws_ctx.secrets_dir, doc_snap, next_host, active_id, prev_secrets, en);
                 if (!composed_exp) { finish_err(composed_exp.error(), "error"); return; }
                 auto composed = std::move(*composed_exp);
                 auto val = validate_draft_config(data_dir, ws_ctx.supervisor, composed.kdl, en);
@@ -288,9 +306,8 @@ namespace desktop_ui_helpers {
                             return;
                         }
                         phase.core_stopped = false;
-                        auto next_ctl = parse_control_config(composed.kdl, data_dir);
-                        ws_ctx.http_ctrl.set_endpoint(next_ctl.http_host, next_ctl.http_port);
-                        ws_ctx.http_ctrl.set_bearer_token(next_ctl.bearer_token);
+                        auto next_ctl = parse_control_config(composed.kdl);
+                        ws_ctx.http_ctrl.set_endpoint(std::move(next_ctl.http_host), next_ctl.http_port, std::move(next_ctl.bearer_token));
                     }
                     auto ok_msg = was_running ? tr(en, "TUN 已启用", "TUN enabled") : tr(en, "TUN 已保存", "TUN saved");
                     slint::invoke_from_event_loop([&ws_ctx, weak_ui = ws_ctx.weak_ui, busy_guard, composed = std::move(composed),
@@ -376,9 +393,8 @@ namespace desktop_ui_helpers {
                         return;
                     }
                     if (!reload_res || !reload_res->restart_required) {
-                        auto next_ctl = parse_control_config(composed.kdl, data_dir);
-                        ws_ctx.http_ctrl.set_endpoint(next_ctl.http_host, next_ctl.http_port);
-                        ws_ctx.http_ctrl.set_bearer_token(next_ctl.bearer_token);
+                        auto next_ctl = parse_control_config(composed.kdl);
+                        ws_ctx.http_ctrl.set_endpoint(std::move(next_ctl.http_host), next_ctl.http_port, std::move(next_ctl.bearer_token));
                     }
                 } else {
                     ok_msg = tr(en, "TUN 已关闭", "TUN disabled");

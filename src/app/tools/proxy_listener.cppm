@@ -130,7 +130,7 @@ export namespace cli::run_detail {
         return per_shard * native_udp_shard_count(shared_pool);
     }
 
-    inline auto configure_native_udp(auto& udp, config::Config const& config, RouteFiles const& files,
+    inline auto configure_native_udp(auto& udp, config::Config const& config, route_config::RouteFiles const& files,
         std::vector<Listener> const& listeners, std::span<DnsProtection const> protections, bool traffic_stats,
         relay::SharedWorkerPool* shared_pool = nullptr) -> std::expected<void, std::string> {
         auto parent = std::ranges::find_if(config.inbounds, [](auto const& entry) { return entry.shadowsocks.has_value(); });
@@ -266,7 +266,7 @@ export namespace cli::run_detail {
     }
 
     [[gnu::cold]] inline auto configure_listener(relay::Server& server, config::Config const& config, config::InboundConfig const& entry,
-        std::vector<DnsProtection> const& dns_transports, RouteFiles const& route_files,
+        std::vector<DnsProtection> const& dns_transports, route_config::RouteFiles const& route_files,
         std::shared_ptr<relay::SnellReplayRegistry>& snell_replay,
         functional::function_ref<void(std::span<std::uint8_t const>, std::span<relay::ShadowsocksUserKey const>)> remember_ss,
         relay::PrincipalRegistry& principals, std::shared_ptr<void> const& acme_credential = {},

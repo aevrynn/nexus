@@ -11,10 +11,12 @@ private let stubCAPIComposeWorkspaceFn: @convention(c) (
     UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?,
     UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?,
     UnsafeMutablePointer<CChar>?, Int
-) -> Int32 = { _, _, _, _, outBuf, outCap, outLen, _, _ in
-    let payload = Array("{\"ok\":true,\"kdl\":\"workers 1\\n\"}".utf8)
+) -> Int32 = { _, _, _, activeID, outBuf, outCap, outLen, _, _ in
+    guard let outBuf else { return -1 }
+    let padding = activeID.map { String(cString: $0) } == "large" ? String(repeating: " ", count: 70_000) : ""
+    let payload = Array("{\"ok\":true,\"kdl\":\"workers 1\\n\(padding)\"}".utf8)
     outLen?.pointee = payload.count
-    guard let outBuf, outCap > payload.count else { return -4 }
+    guard outCap > payload.count else { return -4 }
     for (idx, byte) in payload.enumerated() {
         outBuf[idx] = CChar(bitPattern: byte)
     }
@@ -96,7 +98,7 @@ final class AuditFixesPassR3RuntimeTests: XCTestCase {
         XCTAssertFalse(iosTarget.usesServiceHandoff)
         XCTAssertEqual(iosTarget.configURL, iosPaths.runtimeConfigURL)
 
-        // iOS embedded C-ABI hooks resolve symbols and execute the -4 buffer-sizing compose protocol.
+        // A partial library can compose a managed workspace without exposing every operation.
         let resolver: EmbeddedCAPISymbolResolver = { name in
             switch name {
             case "nexus_core_version":
@@ -109,8 +111,14 @@ final class AuditFixesPassR3RuntimeTests: XCTestCase {
                 return nil
             }
         }
-        XCTAssertTrue(EmbeddedCoreHooks.canComposeWorkspace(symbolResolver: resolver))
         let hooks = EmbeddedCoreHooks.embeddedCAPI(useRegisteredOverride: false, symbolResolver: resolver)
+        XCTAssertNotNil(hooks.composeWorkspace)
+        XCTAssertNil(hooks.refreshSubscription)
+        XCTAssertNil(hooks.composeRawKdlOverride)
+        XCTAssertNil(hooks.exportShare)
+        XCTAssertNil(hooks.importShare)
+        XCTAssertNil(hooks.sealSync)
+        XCTAssertNil(hooks.openSync)
         XCTAssertEqual(hooks.version(), "0.2.0-embedded")
         XCTAssertTrue(hooks.runtimeInfoJSON?()?.contains("\"os\":\"ios\"") == true)
 
@@ -122,6 +130,41 @@ final class AuditFixesPassR3RuntimeTests: XCTestCase {
         )
         XCTAssertTrue(composed.ok)
         XCTAssertTrue(composed.kdl.contains("workers 1"))
+        let large = try await bridge.compose(
+            workspace: WorkspaceDocument(), host: AppleHostConfig(platform: .iOS),
+            secretsDir: home.path, activeProfileID: "large"
+        )
+        XCTAssertEqual(large.kdl.utf8.count, 70_010)
+        let runtime = EmbeddedCoreHooks.embeddedCAPI(useRegisteredOverride: false, includeWorkspace: false, symbolResolver: resolver)
+        XCTAssertNil(runtime.composeWorkspace)
+        XCTAssertEqual(runtime.version(), "0.2.0-embedded")
+    }
+
+    func testMissingWorkspaceLibraryKeepsPublishedConfiguration() async throws {
+        let home = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let output = home.appendingPathComponent("active.kdl")
+        let saved = Data("workers 1\n".utf8)
+        try saved.write(to: output)
+        let hooks = EmbeddedCoreHooks.embeddedCAPI(useRegisteredOverride: false, symbolResolver: { _ in nil })
+        let bridge = WorkspaceComposerBridge(hooks: hooks, secretVault: WorkspaceSecretVault(backing: InMemorySecretBacking()))
+        let canRefresh = await bridge.canRefreshSubscriptions
+        XCTAssertFalse(canRefresh)
+        do {
+            try await bridge.composeAndPublish(
+                workspace: WorkspaceDocument(), host: AppleHostConfig(), secretsDir: home.path, outputConfigURL: output
+            )
+            XCTFail("Missing workspace composition unexpectedly succeeded")
+        } catch let error as WorkspaceBridgeError {
+            XCTAssertEqual(error, .hookUnavailable("composeWorkspace"))
+        }
+        XCTAssertEqual(try Data(contentsOf: output), saved)
+        do {
+            _ = try await bridge.refreshSubscription(workspace: WorkspaceDocument(), subscriptionID: "s", payload: "")
+            XCTFail("Missing subscription parser unexpectedly succeeded")
+        } catch let error as WorkspaceBridgeError {
+            XCTAssertEqual(error, .hookUnavailable("refreshSubscription"))
+        }
     }
 
     func testH6OvpnCertificatePinNormalizationAndFailClosedRejection() throws {

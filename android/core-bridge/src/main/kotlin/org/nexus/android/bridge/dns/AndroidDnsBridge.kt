@@ -13,20 +13,27 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.EOFException
 import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.ThreadPoolExecutor
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
-import org.nexus.android.bridge.uds.UdsServerSocket
+import kotlin.coroutines.resume
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import org.nexus.android.bridge.ignoreFailure
+import org.nexus.android.bridge.uds.UdsServerSocket
 
 data class DnsBridgeRequest(
     val requestId: Int,
@@ -80,6 +87,37 @@ object DnsBridgeCodec {
     }
 }
 
+// A resolver can complete synchronously or race a timeout or service shutdown.
+internal suspend fun awaitDnsReply(
+    request: DnsBridgeRequest,
+    cancel: () -> Unit,
+    query: (complete: (ByteArray?, Int) -> Unit) -> Unit,
+): DnsBridgeResponse = withTimeoutOrNull(request.timeoutMs.toLong()) {
+    suspendCancellableCoroutine<DnsBridgeResponse> { continuation ->
+        val finished = AtomicBoolean(false)
+        continuation.invokeOnCancellation {
+            if (finished.compareAndSet(false, true)) ignoreFailure(cancel)
+        }
+        if (!continuation.isActive) return@suspendCancellableCoroutine
+        fun complete(answer: ByteArray?, error: Int) {
+            if (!finished.compareAndSet(false, true)) return
+            val response = if (answer != null && answer.size <= DnsBridgeCodec.MAX_WIRE_BYTES) {
+                DnsBridgeResponse(request.requestId, DnsBridgeCodec.STATUS_OK, 0, answer)
+            } else {
+                DnsBridgeResponse(request.requestId, DnsBridgeCodec.STATUS_DNS_ERROR, error, ByteArray(0))
+            }
+            continuation.resume(response)
+        }
+        try {
+            query(::complete)
+        } catch (cancelled: CancellationException) {
+            continuation.cancel(cancelled)
+        } catch (_: Exception) {
+            complete(null, 0)
+        }
+    }
+} ?: DnsBridgeResponse(request.requestId, DnsBridgeCodec.STATUS_TIMEOUT, 0, ByteArray(0))
+
 /**
  * Bridges Nexus `local` DNS queries to Android's native DnsResolver.rawQuery(underlyingNetwork, ...).
  * Preserves Captive Portal resolution, enterprise search domains, DNS64/NAT64, and full RR types
@@ -90,8 +128,15 @@ class AndroidDnsBridge(
     private val context: Context? = null,
     private val physicalNetworkProvider: () -> Network?,
 ) : Closeable {
-    private val running = AtomicBoolean(false)
-    private val activeClients = ConcurrentHashMap.newKeySet<LocalSocket>()
+    private class Session(val server: UdsServerSocket) {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val active = ConcurrentHashMap.newKeySet<LocalSocket>()
+        val queue = Channel<LocalSocket>(MAX_QUEUED_CLIENTS, onUndeliveredElement = { sock ->
+            ignoreFailure { sock.close() }
+        })
+    }
+
+    private var session: Session? = null
     private val directExecutor = Executor { it.run() }
     private val dnsResolver: DnsResolver by lazy {
         if (Build.VERSION.SDK_INT >= 37 && context != null) {
@@ -101,126 +146,76 @@ class AndroidDnsBridge(
             DnsResolver.getInstance()
         }
     }
-    @Volatile private var server: UdsServerSocket? = null
-    @Volatile private var acceptThread: Thread? = null
-    @Volatile private var workers: ExecutorService? = null
 
+    @Synchronized
     fun start() {
-        if (!running.compareAndSet(false, true)) return
-        val bound = try {
-            UdsServerSocket.bind(socketFile)
-        } catch (t: Throwable) {
-            running.set(false)
-            throw t
-        }
-        server = bound
-        val pool = ThreadPoolExecutor(
-            2,
-            MAX_WORKERS,
-            30L,
-            TimeUnit.SECONDS,
-            LinkedBlockingQueue(MAX_QUEUED_CLIENTS),
-            { r -> Thread(r, "nexus-dns-bridge").apply { isDaemon = true } },
-            ThreadPoolExecutor.AbortPolicy(),
-        ).apply { allowCoreThreadTimeOut(true) }
-        workers = pool
+        if (session != null) return
         val expectedUid = Process.myUid()
-        acceptThread = Thread({
-            while (running.get()) {
-                val client = try {
-                    bound.accept()
-                } catch (_: Throwable) {
-                    if (!running.get()) break
-                    continue
-                }
-                try {
-                    pool.execute { handleClient(client, expectedUid) }
-                } catch (_: RejectedExecutionException) {
-                    ignoreFailure { client.close() }
-                }
-            }
-        }, "nexus-dns-bridge-accept").apply {
-            isDaemon = true
-            start()
-        }
-    }
-
-    private fun handleClient(client: LocalSocket, expectedUid: Int) {
-        activeClients.add(client)
-        try {
-            client.use { sock ->
-                ignoreFailure {
-                    sock.soTimeout = CLIENT_SO_TIMEOUT_MS
-                    if (sock.peerCredentials.uid != expectedUid) return
-                    val input = DataInputStream(sock.inputStream)
-                    val output = DataOutputStream(sock.outputStream)
-                    while (running.get()) {
-                        val req = DnsBridgeCodec.readRequest(input) ?: break
-                        val resp = resolveRaw(req)
-                        synchronized(output) {
-                            DnsBridgeCodec.writeResponse(output, resp)
-                        }
+        val current = Session(UdsServerSocket.bind(socketFile))
+        session = current
+        repeat(MAX_WORKERS) {
+            current.scope.launch {
+                for (client in current.queue) {
+                    current.active.add(client)
+                    try {
+                        ignoreFailure { client.use { handleClient(it, expectedUid) } }
+                    } finally {
+                        current.active.remove(client)
                     }
                 }
             }
-        } finally {
-            activeClients.remove(client)
+        }
+        current.scope.launch {
+            while (isActive) {
+                val client = try {
+                    current.server.accept()
+                } catch (_: IOException) {
+                    if (!isActive) break
+                    continue
+                }
+                if (current.queue.trySend(client).isFailure) ignoreFailure { client.close() }
+            }
         }
     }
 
-    private fun resolveRaw(req: DnsBridgeRequest): DnsBridgeResponse {
+    private suspend fun handleClient(sock: LocalSocket, expectedUid: Int) {
+        val jobContext = currentCoroutineContext()
+        jobContext.ensureActive()
+        sock.soTimeout = CLIENT_SO_TIMEOUT_MS
+        if (sock.peerCredentials.uid != expectedUid) return
+        val input = DataInputStream(sock.inputStream)
+        val output = DataOutputStream(sock.outputStream)
+        while (jobContext.isActive) {
+            val req = DnsBridgeCodec.readRequest(input) ?: break
+            val resp = resolveRaw(req)
+            jobContext.ensureActive()
+            DnsBridgeCodec.writeResponse(output, resp)
+        }
+    }
+
+    private suspend fun resolveRaw(req: DnsBridgeRequest): DnsBridgeResponse {
         val network = physicalNetworkProvider()
             ?: return DnsBridgeResponse(req.requestId, DnsBridgeCodec.STATUS_NO_NETWORK, 0, ByteArray(0))
-
-        val latch = CountDownLatch(1)
-        val answerRef = AtomicReference<ByteArray?>(null)
-        val errCodeRef = AtomicReference(0)
         val signal = CancellationSignal()
-
-        dnsResolver.rawQuery(
-            network,
-            req.wireQuery,
-            DnsResolver.FLAG_EMPTY,
-            directExecutor,
-            signal,
-            object : DnsResolver.Callback<ByteArray> {
-                override fun onAnswer(answer: ByteArray, rcode: Int) {
-                    answerRef.set(answer)
-                    latch.countDown()
-                }
-
-                override fun onError(error: DnsResolver.DnsException) {
-                    errCodeRef.set(error.code)
-                    latch.countDown()
-                }
-            },
-        )
-
-        val completed = latch.await(req.timeoutMs.toLong(), TimeUnit.MILLISECONDS)
-        if (!completed) {
-            signal.cancel()
-            return DnsBridgeResponse(req.requestId, DnsBridgeCodec.STATUS_TIMEOUT, 0, ByteArray(0))
-        }
-        val answer = answerRef.get()
-        return if (answer != null && answer.size <= DnsBridgeCodec.MAX_WIRE_BYTES) {
-            DnsBridgeResponse(req.requestId, DnsBridgeCodec.STATUS_OK, 0, answer)
-        } else {
-            DnsBridgeResponse(req.requestId, DnsBridgeCodec.STATUS_DNS_ERROR, errCodeRef.get(), ByteArray(0))
+        return awaitDnsReply(req, signal::cancel) { complete ->
+            dnsResolver.rawQuery(
+                network, req.wireQuery, DnsResolver.FLAG_EMPTY, directExecutor, signal,
+                object : DnsResolver.Callback<ByteArray> {
+                    override fun onAnswer(answer: ByteArray, rcode: Int) = complete(answer, 0)
+                    override fun onError(error: DnsResolver.DnsException) = complete(null, error.code)
+                },
+            )
         }
     }
 
+    @Synchronized
     override fun close() {
-        if (!running.compareAndSet(true, false)) return
-        ignoreFailure { server?.close() }
-        server = null
-        for (client in activeClients) {
-            ignoreFailure { client.close() }
-        }
-        activeClients.clear()
-        ignoreFailure { workers?.shutdownNow() }
-        workers = null
-        ignoreFailure { acceptThread?.interrupt() }
-        acceptThread = null
+        val current = session ?: return
+        session = null
+        current.scope.cancel()
+        current.queue.cancel()
+        ignoreFailure { current.server.close() }
+        for (client in current.active) ignoreFailure { client.close() }
     }
 
     companion object {

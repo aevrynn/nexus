@@ -169,29 +169,10 @@ namespace desktop_ui_helpers {
                                          doc_snap = std::move(doc_snap), host_snap = std::move(host_snap),
                                          active_id = std::move(active_id)] {
             if (diag_seq.load(std::memory_order_acquire) != seq) return;
-            auto const tmp_root = data_dir / "runtime" / (".palette-explain-" + std::to_string(seq));
-            auto const tmp_secrets = tmp_root / "secrets";
-            auto const draft = tmp_root / "explain.kdl";
-            struct TmpCleanup {
-                std::filesystem::path dir;
-                ~TmpCleanup() { std::error_code ec; std::filesystem::remove_all(dir, ec); }
-            } cleanup{tmp_root};
-            { std::error_code ec; std::filesystem::create_directories(tmp_secrets, ec); }
-            bool use_draft = false;
-            auto composed = compose_workspace_v2(
-                tmp_root, supervisor.binary_path(), tmp_secrets, doc_snap, host_snap, active_id, {}, en);
-            if (composed && desktop::os::write_file_atomic_0600(draft, composed->kdl)) use_draft = true;
+            auto explain = explain_workspace(data_dir, config_path, doc_snap, host_snap, active_id, {}, "tcp",
+                domain + ":443", {}, en);
             if (diag_seq.load(std::memory_order_acquire) != seq) return;
-            auto const eff_inb = select_active_inbound_tag(host_snap);
-            auto explain = supervisor.explain_rule(use_draft ? draft : config_path, eff_inb, "tcp", domain + ":443", "");
-
-            auto summary = explain.ok ? parse_explain_summary(explain.message) : ExplainSummary{};
-            if (!summary.outbound.empty()) {
-                summary.outbound = desktop::resolve_display_name(doc_snap, summary.outbound, en);
-                if (summary.outbound == "Proxy" || summary.outbound == "proxy") {
-                    summary.outbound = tr(en, "默认", "Default");
-                }
-            }
+            auto summary = explain ? std::move(*explain) : ExplainSummary{};
             std::string dns_ip, dns_rcode;
             bool dns_fakeip = false;
             int dns_ms = -1;
@@ -213,8 +194,8 @@ namespace desktop_ui_helpers {
                     }
                 }
             }
-            std::string err = (!explain.ok && dns_ip.empty() && dns_rcode.empty()) ? explain.message : std::string{};
-            on_ui_thread(weak_ui, [this, seq, explain_ok = explain.ok, summary = std::move(summary),
+            std::string err = (!explain && dns_ip.empty() && dns_rcode.empty()) ? std::move(explain.error()) : std::string{};
+            on_ui_thread(weak_ui, [this, seq, explain_ok = explain.has_value(), summary = std::move(summary),
                                    dns_ip = std::move(dns_ip), dns_rcode = std::move(dns_rcode),
                                    dns_fakeip, dns_ms, dns_ttl, err = std::move(err)](auto& s) {
                 if (diag_seq.load(std::memory_order_acquire) != seq) return;

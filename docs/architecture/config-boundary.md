@@ -2,7 +2,7 @@
 
 Nexus separates user-portable proxy configuration from platform-specific host runtime bindings so Desktop, Mobile, and headless CLI deployments can share one library format without mutating user profiles in place.
 
-This document describes the current workspace and CLI contracts. The [forwarding boundary](../decisions/0009-forwarding-core.md) defines which functions belong to clients and management tools as the binaries are separated.
+The GUI and the optional management CLI are separate callers of the [configuration library](../../src/app/provider/). The [forwarding boundary](../decisions/0009-forwarding-core.md) describes the intended split. The current service executable still includes management commands.
 
 ## 1. Portable settings and host bindings
 
@@ -18,14 +18,14 @@ Key architectural invariants:
 - A `node_list` refresh replaces the feed's outbounds and reconciles references. A `full_config` refresh also updates the feed's imported graph or raw KDL. Host settings remain local.
 - Custom profiles under `custom/<id>.kdl` are never mutated on disk to inject `device-fd`, control sockets, or runtime outbound modes.
 - Live `rule` / `global` / `direct` outbound-mode switching uses the Control API (`mode` command) rather than rewriting KDL files.
-- **Conversion-layer isolation (zero legacy Core config)**: All external format compatibility (share URIs, `.ovpn`, third-party subscription feeds) is strictly confined to the conversion/import boundary (`src/app/provider/` and `nexus convert-config`), which emits only clean, current Nexus KDL 2.0. Core's KDL schema and runtime (`src/app/config/`, `src/relay/`, `src/app/tools/`) remain cutting-edge with zero legacy compatibility shims or deprecated field aliases.
+- The [provider package](../../src/app/provider/) handles share URIs, `.ovpn` profiles and third-party subscription feeds. It produces native KDL for the [configuration parser](../../src/app/config/). `nexus convert-config` exposes this conversion for scripts.
 
 ## 2. Core CLI Primitives
 
 ### 2.1 Directory Composition (`--config-dir` / `-C`)
 `nexus run` and `nexus check` load all non-hidden `*.kdl` files from a directory in lexicographical order and validate that top-level singletons and named inbound/outbound tags are not duplicated across fragments.
 
-Standard Pillars composition layout inside the ephemeral `runtime/` directory:
+An optional `--config-dir` deployment can split its runtime inputs into these files. GUI clients can also stage a single composed KDL file.
 - `00-host.kdl` — `workers`, `state`, `control` (`socket` / `http-listen`), `log`, process singletons (`memory-watchdog`, `shutdown-grace-ms`, `sessions-per-listener`, `tcp-splice-pipes`, `ntp`)
 - `10-inbounds.kdl` — host-managed listeners (`mixed`/`socks5`/`http` and/or platform `tun`)
 - `20-dns.kdl` — selected DNS preset
@@ -99,7 +99,7 @@ Each node's `kdl` is dedented to a standalone top-level `outbound` (or `endpoint
 
 ## 3. Unified Client SQLite 3 (WAL) Storage Schema (`v2`, `nexus-client.db`)
 
-Desktop, Android, and Apple clients use one unified cross-platform SQLite 3 (WAL) database (`nexus-client.db`, `PRAGMA user_version = 2`) as primary persistence for portable Workspace v2 documents, ephemeral telemetry, traffic ledgers, and non-secret host preferences, while continuing to materialize canonical Layer 1 `workspace.json` (`0600`) and Layer 3 `host.json` (`0600`) when invoking the shared Core compiler (`nexus workspace compose` / `nexus_core_compose_workspace`) or E2EE sync (`seal-sync` / `open-sync`).
+Each client uses a local SQLite database (`nexus-client.db`, WAL, `PRAGMA user_version = 2`) for workspace entities, telemetry, traffic history and non-secret host preferences. GUI clients can pass JSON directly to native functions for composition and sync. Those calls do not require temporary `workspace.json` or `host.json` files.
 
 ### 3.1 Connection PRAGMAs
 Every client opens `nexus-client.db` (mode `0600` on POSIX) with:
@@ -125,25 +125,37 @@ When hiding to tray or backgrounding, clients execute `PRAGMA shrink_memory; PRA
 
 ### 3.3 Credential Isolation Invariant
 - WebDAV passwords, E2EE sync passphrases, and local proxy passwords **MUST NEVER** be stored in SQLite (`host_kv` or any table) or in portable `workspace.json`.
-- Desktop isolates sync/LAN credentials strictly in `<config-dir>/secrets/sync-creds.json` (`0600` atomic write) and validates executable DACLs against `World`/`Users` write ACEs & reparse points on Windows (`desktop/src/os_platform_windows.cpp`); Android isolates them via `SecretFileIO` (`0600` atomic files inside `filesDir/nexus-app/data/secrets/`) and serializes all workspace mutations & sync through `WorkspaceStorageGuard.withWorkspaceLock` (`workspaceMutex` on `Dispatchers.IO`); Apple stores credentials in Keychain, zero-wipes temporary secret files (`KeychainBackupRestore.swift`), and bounds composer helper hooks with non-deadlocking pipe drain & timeout (`WorkspaceComposerProcessHooks.swift`).
+- Desktop stores credentials separately from the database. Android protects saved passwords and sync passphrases with Android Keystore and serializes workspace changes with `withWorkspaceLock`. Apple uses Keychain and cleans up temporary secret files after export or restore.
 
-## 4. Unified Single-Source Core Workspace Compiler (`v2`)
+## 4. Shared workspace compiler (`v2`)
 
-Desktop and Mobile clients persist canonical **Layer 1** `workspace.json` (`schema_version: 2`, `0600`) and **Layer 3** `host.json` (`schema_version: 2`, `0600`) independently (keeping **Layer 4** telemetry out of both) and invoke one shared C++26 compiler inside Nexus Core so every platform gets identical DAG/detour resolution, `0600` content-hashed secrets, routing-to-DNS coupling, and full `config::parse_kdl` validation. Non-v2 workspace or host payloads are rejected fail-closed with explicit diagnostics.
+Clients keep portable workspace data and host settings separate. The `workspace.json` and `host.json` names below describe the two JSON inputs. A client can serialize its current state in memory and pass it directly to the compiler. A CLI caller can supply files. The compiler resolves detours and group references, prepares managed secrets, generates routing and DNS policy, and parses the resulting KDL.
 
-### 4.1 CLI & C API Entrypoints
-- **CLI**:
+### 4.1 Client entry points
+
+| Caller | In-process configuration path | Forwarding path |
+| --- | --- | --- |
+| Slint desktop | [C++ workspace calls](../../desktop/src/gui/workspace_recompose.cpp) to `app-provider` | [Service supervisor](../../desktop/src/core_supervisor.cpp) checks and launches the bundled runtime, or [attaches to a local service](../../desktop/src/control_config.cpp) without taking ownership of its process. |
+| Android | [WorkspaceNative](../../android/core-bridge/src/main/kotlin/org/nexus/android/bridge/workspace/WorkspaceNative.kt) passes UTF-8 bytes through [JNI](../../mcpp/android-client/jni.cpp) to `libnexus_workspace.so`. | `NexusVpnService` manages `libnexus.so` as a separate executable. |
+| macOS SwiftUI | [Swift bindings](../../apple/Sources/NexusCoreBridge/EmbeddedCoreCAPIHooks.swift) resolve the workspace C API. The release app bundles `Contents/Frameworks/libnexus_workspace.dylib`. | `Contents/Helpers/nexus` or the installed privileged service handles forwarding. |
+| iOS | The host calls workspace symbols in the embedded framework. | The packet tunnel extension runs the embedded forwarding runtime. |
+
+Slint and Android also call [app-policy](../../src/app/policy/) to explain a route from a draft or an isolated snapshot. The binding returns the action, selected outbound, DNS decision and zero-based rule index. CLI flags, formatting and assertions stay in [rule_explain.cpp](../../src/app/tools/rule_explain.cpp).
+
+Workspace operations do not start a management command when the native library is missing. In-process KDL validation checks the generated document. The runtime still needs to load referenced resources and prepare the active configuration.
+
+- **Optional CLI for scripts**
   ```sh
   nexus workspace compose \
     --workspace <workspace.json> --host <host.json> --secrets-dir <dir> \
     [--emit-kdl <out.kdl>] [--json-result]
   ```
-  Writes strict RFC 8259 UTF-8 JSON to `stdout` when `--json-result` is set:
+  With `--json-result`, the command writes UTF-8 JSON to `stdout`. A successful result can look like this.
   ```json
   {"ok":true,"active_tag":"proxy","selector_tag":"proxy","selector_members":["HK-Edge","JP-Edge"],"warnings":[],"errors":[],"secret_files":["/path/to/secrets/vless-uuid-....secret"],"kdl":"..."}
   ```
-  Raw KDL configs under `Settings → Advanced` compose via `nexus workspace compose --host-override --raw-kdl <file.kdl> --host <host.json> [--secrets-dir <dir>] [--workspace <workspace.json>] [--untrusted] [--override-dns]`.
-- **C API** (`include/nexus/core_c_api.h`):
+  For raw KDL, scripts can use `nexus workspace compose --host-override --raw-kdl <file.kdl> --host <host.json> [--secrets-dir <dir>] [--workspace <workspace.json>] [--untrusted] [--override-dns]`. Clients call the corresponding library function.
+- **[Workspace C API](../../include/nexus/core_c_api.h)** implemented in [workspace_c_api.cpp](../../src/app/client/workspace_c_api.cpp)
   ```c
   int nexus_core_compose_workspace(
       const char* workspace_json, const char* host_json,
@@ -151,7 +163,7 @@ Desktop and Mobile clients persist canonical **Layer 1** `workspace.json` (`sche
       char* out_buf, size_t out_cap, size_t* out_len,
       char* err_buf, size_t err_cap);
   ```
-  Alongside `nexus_core_compose_raw_kdl_override` and `nexus_core_workspace_refresh_subscription`, every entrypoint follows the `-4` buffer-size query convention (`*out_len` receives exact JSON byte length), returning `0` on `ok: true`, `-2` on validation/compilation errors (structured JSON still populated), and `-1` on invalid null pointers.
+  The compose, raw override and refresh functions return `-4` when the caller needs a larger buffer. `*out_len` excludes the terminating NUL. Allocate at least `*out_len + 1` bytes. A successful call returns `0`, invalid arguments return `-1`, and composition or validation failures return `-2`.
 
 ### 4.2 Layer 1 (`workspace.json`, `schema_version: 2`) & Layer 3 (`host.json`, `schema_version: 2`)
 - **`workspace.json`** (100% portable; zero host ports, OS proxy settings, per-app split-tunnel host flags, or telemetry):
@@ -173,14 +185,16 @@ Desktop and Mobile clients persist canonical **Layer 1** `workspace.json` (`sche
 2. **Zero-Compromise TLS**: never emits `verify #false`; supports system CA store, `host.ca_file`, per-node `0600` `ca_pem`, `cert_sha256` pins, Reality base64url/hex public keys, and QUIC ECH; skips/rejects unsupported obsolete ciphers and protocols with explicit diagnostics.
 3. **Canonical `proxy` Group & Live Switch**: emits the canonical `proxy` selector and user-defined groups so Desktop and Mobile clients can switch nodes live via `PUT /v1/groups/{tag}` without restarting TUN.
 4. **Platform Isolation**: `desktop_process` predicates are emitted only on `desktop-*` hosts; `android_packages` predicates are emitted only on `android` hosts.
-5. **In-Memory Verification**: every compiled KDL document passes full `config::parse_kdl` before returning `ok: true`; any failure triggers rollback of newly created secrets.
+5. **In-memory verification** uses `config::parse_kdl`. A rejected draft does not replace the active runtime configuration.
 
 ## 5. Platform Host Settings Isolation
 
-- **Desktop**: stores host preferences (`inbound_mixed/socks/http` enablement & ports, `allow_lan`, `tun_enabled`, `tun_mtu`, `tun_elevate_persistent`, `outbound_mode`) outside the portable library and composes `<config-dir>/runtime/`.
-- **Android**: stores host preferences (`runMode` VPN vs Proxy-Only, `splitTunnelMode` Exclude vs Include, `splitTunnelPackages`, `allowBypass`, `excludeSelfFromVpn`, `mtu`, `memoryBudgetMiB`, `localSocksPort`) outside the portable library and composes `<noBackupFilesDir>/runtime/`.
+- The Slint desktop stores listener ports, LAN access, TUN settings and runtime mode locally. The supervisor stages and checks the generated KDL under the desktop data directory.
+- Android keeps VPN mode, app exclusions, MTU and local ports in host settings. [AndroidStoragePaths](../../android/core-bridge/src/main/kotlin/org/nexus/android/bridge/model/AndroidStoragePaths.kt) places runtime KDL under `filesDir/nexus-app/data/runtime/` and short IPC socket paths under `noBackupFilesDir`.
 
 ## 6. Cross-Device E2EE Sync, Portable Share & UDP Probes
+
+Command names in this section identify the scripting interface. GUI clients use the native calls described above.
 
 ### 6.1 Portable `nexus://share/v1/` Bundle
 - **Format**: `nexus://share/v1/<base64url-unpadded-json>` carrying a strict `schema_version: 2` bundle: `{"schema_version":2,"kind":"bundle","outbounds":[...],"groups":[...],"root_ids":["ob_1"]}`.
@@ -192,9 +206,12 @@ Desktop and Mobile clients persist canonical **Layer 1** `workspace.json` (`sche
 All clients use a single encrypted payload. It contains `sync_bundle_version: 1`, a `workspace` with explicit `schema_version: 2`, and a `bundled_secrets` map that may be empty. The writer omits declared protocol defaults. Opening a snapshot restores a compact workspace and verifies that the revision and timestamp match the envelope. Export older unwrapped snapshots with the previous client before upgrading.
 - **Cryptography**: BoringSSL RFC 7914 `EVP_PBE_scrypt` (`N=32768, r=8, p=1`, maxmem `64 MiB`, 32-byte key) + `XChaCha20-Poly1305` (24-byte random nonce), persisted solely under canonical remote blob `nexus-workspace-v2.enc`.
 - **AAD**: `"nexus-sync-v1|" + kdf + "|" + N + "|" + r + "|" + p + "|" + aead + "|" + salt_b64 + "|" + nonce_b64 + "|" + revision + "|" + updated_at_ms`.
-- **Sanitization & Hygiene**: `seal-sync` and `open-sync` round-trip strictly through canonical Layer 1 Workspace v2 `workspace.json` (rejecting non-v2 payloads and dropping stray host/telemetry/credential keys), verify `plaintext_sha256` after AEAD open, wipe passphrase and derived key buffers with `crypto::cleanse()`, and reject raw `--passphrase` CLI argv (requiring `--passphrase-file` or `--passphrase-env`). WebDAV credentials and sync passphrases stay strictly in host-local `0600` storage / Keychain and never enter `workspace.json` or the envelope.
+- Sync encodes a Workspace v2 snapshot and managed secrets. Host settings, telemetry and WebDAV credentials remain local. The CLI accepts `--passphrase-file` or `--passphrase-env` and rejects a raw `--passphrase` argument. The Android bridge passes UTF-8 bytes directly to JNI and clears the temporary passphrase array in a `finally` block.
 
 ### 6.3 UDP Protocol Probe Suite (`nexus tools udp-probe`)
+
+Android calls the [UDP probe implementation](../../src/app/diagnostics/udp_probe.cpp) through JNI. The command-line entry uses the same protocol checks.
+
 ```sh
 nexus tools udp-probe --kind <ntp|dns|stun> [--target <host:port|ip:port>] [--socks5 <host:port>] [--timeout-ms 3000] [--attempts 2] [--json]
 ```

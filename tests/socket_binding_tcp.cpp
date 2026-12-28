@@ -359,8 +359,11 @@ namespace {
         auto snap1 = std::make_shared<Snapshot const>(base);
         auto snap2 = std::make_shared<Snapshot const>(sw2);
         if (delta_tracker.observe_change(snap1, def_scope)) return false;
+        if (delta_tracker.observe_change(snap1, def_scope)) return false;
+        auto same = std::make_shared<Snapshot const>(base);
+        if (delta_tracker.observe_change(same, def_scope)) return false;
         auto delta = delta_tracker.observe_change(snap2, def_scope);
-        if (!delta || delta->first != snap1 || delta->second != snap2) return false;
+        if (!delta || delta->first != same || delta->second != snap2) return false;
         // IPv6 link-local scope_id fallback
         io::ipv6_address::bytes_type ll_bytes{0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
         io::ipv6_address::bytes_type gl_bytes{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};

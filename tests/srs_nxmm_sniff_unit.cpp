@@ -11,8 +11,8 @@ import rules.srs_domain;
 import rules.srs_file;
 import rules.srs_payload;
 import cli.route_files;
-import cli.route_files_nxmm;
-import cli.tun_route_sets;
+import policy.route_files_nxmm;
+import policy.tun_route_sets;
 import sniff.tcp;
 import sniff.tcp_io;
 import sniff.route_tcp;
@@ -295,14 +295,14 @@ routing {{
         check(bool(cfg), cfg ? "ordered_tcp + TUN config ok" : "config: " + cfg.error());
         if (!cfg) return;
 
-        auto files = cli::load_route_files(*cfg, (tmp.path / "cfg.kdl").string());
+        auto files = route_config::load_route_files(*cfg, (tmp.path / "cfg.kdl").string());
         check(bool(files), files ? "load_route_files ok" : "load_route_files: " + files.error());
         if (files) {
-            auto sidecar = cli::nxmm_detail::sidecar_path(cache_dir, srs_bytes, false);
+            auto sidecar = route_config::nxmm_detail::sidecar_path(cache_dir, srs_bytes, false);
             check(std::filesystem::is_regular_file(sidecar), "sidecar .nxmm created in cache_dir/nxmm");
             check(files->ordered.size() == 1 && files->ordered[0].mmap != nullptr && files->ordered[0].predicates.rules.empty(),
                 "ordered_tcp uses zero-copy MmapMatcher");
-            auto snap = cli::project_routes(*cfg, *files).compile(*cfg, "socks");
+            auto snap = cli::compile_route_snapshot(*cfg, route_config::project_routes(*cfg, files->ordered), "socks");
             check(bool(snap) && snap->ordered.has_value(), snap ? "RouteProgram compiles with mmap" : snap.error());
             if (snap && snap->ordered) {
                 auto const& prog = snap->ordered->program;
@@ -316,19 +316,19 @@ routing {{
                 check(miss && !*miss, "ordered_tcp mmap misses unrelated flow");
             }
             auto tun_copy = *cfg->inbounds[1].tun;
-            check(bool(cli::apply_tun_route_sets(tun_copy, *files)), "apply_tun_route_sets ok");
+            check(bool(route_config::apply_tun_route_sets(tun_copy, *files)), "apply_tun_route_sets ok");
             check(tun_copy.route_includes.size() == 250 && tun_copy.route_excludes.size() == 250, "TUN CIDR cap lifted > 64 (250)");
         }
 
-        auto files2 = cli::load_route_files(*cfg, (tmp.path / "cfg.kdl").string());
+        auto files2 = route_config::load_route_files(*cfg, (tmp.path / "cfg.kdl").string());
         check(files2 && files2->ordered.size() == 1 && files2->ordered[0].mmap, "second load hits sidecar .nxmm");
         auto guarded = *cfg;
         auto& row = guarded.ordered_tcp->rules.front();
         row.set_index.reset();
         row.predicates.rules = {{"and", {}, {{"ip-version", "6"}, {"rule-set", "geo"}}}};
-        cli::RuleFileInput input((tmp.path / "cfg.kdl").string());
+        route_config::RuleFileInput input((tmp.path / "cfg.kdl").string());
         auto shared = input.map_srs(srs_bytes, false, *guarded.state);
-        auto loaded = cli::load_route_files(guarded, input);
+        auto loaded = route_config::load_route_files(guarded, input);
         check(loaded && shared && loaded->ordered[0].mmap == shared &&
               loaded->ordered[0].predicates.rules == std::vector<rules::Rule>{{"ip-version", "6"}}, "shared SRS with inline guard");
         if (loaded) {
@@ -342,7 +342,7 @@ routing {{
 
         rules::Rule geo{"rule-set", "geo"};
         row.predicates.rules = {{"or", {}, {geo, {"not", {}, {geo}}}}};
-        auto nested = cli::load_route_files(guarded, input);
+        auto nested = route_config::load_route_files(guarded, input);
         check(nested && nested->ordered.size() == 1, "load nested SRS expression");
         if (nested && nested->ordered.size() == 1) {
             auto const& bound = nested->ordered.front();
@@ -355,11 +355,11 @@ routing {{
         auto bad_cache = tmp.path / "not_a_dir";
         { std::ofstream f(bad_cache); f << "blocker"; }
         if (auto cfg_ro = config::parse_kdl(make_cfg(bad_cache))) {
-            auto fb = cli::load_route_files(*cfg_ro, (tmp.path / "cfg.kdl").string());
+            auto fb = route_config::load_route_files(*cfg_ro, (tmp.path / "cfg.kdl").string());
             check(bool(fb) && fb->ordered.size() == 1 && fb->ordered[0].mmap == nullptr && !fb->ordered[0].predicates.rules.empty(),
                 "unwritable cache_dir gracefully falls back to in-memory RuleSet");
             auto tun_fb = *cfg_ro->inbounds[1].tun;
-            check(bool(cli::apply_tun_route_sets(tun_fb, *fb)) && tun_fb.route_includes.size() == 250, "fallback TUN holds 250 CIDRs");
+            check(bool(route_config::apply_tun_route_sets(tun_fb, *fb)) && tun_fb.route_includes.size() == 250, "fallback TUN holds 250 CIDRs");
         }
     }
 

@@ -175,7 +175,7 @@ namespace {
             check(cfg.has_value(), cfg ? std::format("R6 P2-1 {} parse_kdl", label)
                 : std::format("R6 P2-1 {} parse_kdl: {}", label, cfg.error()));
             if (!cfg) return;
-            auto files = cli::load_route_files(*cfg, cfg_path.string());
+            auto files = route_config::load_route_files(*cfg, cfg_path.string());
             check(files.has_value(), std::format("R6 P2-1 {} load_route_files", label));
             if (!files) return;
             check(!files->ordered.empty() && files->ordered[0].mmap != nullptr &&
@@ -414,7 +414,7 @@ namespace {
         check(cfg.has_value() && cfg->dns && cfg->dns->rules.size() == 260,
               cfg ? "260 DNS rules + 127.0.0.2 SS inbound parsed" : "parse_kdl failed: " + cfg.error());
         if (!cfg) { stop_echo = true; return; }
-        cli::RouteFiles files{};
+        route_config::RouteFiles files{};
         auto parent_srv = relay::Server::create();
         check(parent_srv.has_value() && cli::configure_outbounds(**parent_srv, *cfg, {}).has_value(), "create/configure parent server");
         if (!parent_srv) { stop_echo = true; return; }

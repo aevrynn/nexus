@@ -149,6 +149,7 @@ namespace desktop_ui_helpers {
             bool const en = is_en_ui(ctx.ui);
             auto const& g = ctx.ui.global<nexus_ui::WorkspaceState>();
             desktop::DesktopPathOverrides ov = ctx.paths.overrides;
+            ov.service_config_path = std::string(trim_ascii_ws(std::string_view(g.get_override_service_config())));
             ov.core_binary_path = std::string(trim_ascii_ws(std::string_view(g.get_override_core_binary())));
             ov.config_dir = std::string(trim_ascii_ws(std::string_view(g.get_override_config_dir())));
             ov.data_dir = std::string(trim_ascii_ws(std::string_view(g.get_override_data_dir())));

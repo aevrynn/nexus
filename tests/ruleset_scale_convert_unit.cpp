@@ -192,7 +192,7 @@ namespace {
         logging::Runtime logs;
         cli::DnsMessageRuntime dns_messages(logs);
         std::shared_ptr<relay::RouteSnapshots> route_snapshots;
-        std::optional<cli::RouteFiles> group_route_files;
+        std::optional<route_config::RouteFiles> group_route_files;
         std::optional<cli::run_detail::OutboundGroupHealth> group_health;
         std::shared_ptr<relay::SnellReplayRegistry> replay;
         std::shared_ptr<platform::network::Monitor> network;
@@ -213,7 +213,7 @@ namespace {
         if (route_snapshots && group_route_files && running) {
             cli::run_detail::ControlOperations ops;
             cli::LocalControl ctrl;
-            auto names = cli::outbound_names(*running);
+            auto names = route_config::outbound_names(*running);
             auto pub = [&](config::Config const& cand, std::string_view, std::string_view, bool)
                 -> std::expected<bool, std::string> {
                 auto ok = cli::run_detail::publish_group_routes(listeners, *route_snapshots, cand, *group_route_files, false);
@@ -271,24 +271,24 @@ namespace {
 
         auto cfg_path = (tmp.path / "r5_rs.kdl").string();
         cli::run_detail::RemoteRulesetManager mgr;
-        cli::RuleFileInput in1(cfg_path);
+        route_config::RuleFileInput in1(cfg_path);
         auto f1 = mgr.fetch_initial(*c1, k1, in1);
-        check(bool(f1) && bool(cli::load_dns_rules(*c1->dns, in1)), "R5 P2-4 initial remote DNS rule-set fetches & loads");
+        check(bool(f1) && bool(route_config::load_dns_rules(*c1->dns, in1)), "R5 P2-4 initial remote DNS rule-set fetches & loads");
 
         // Changing URL to an unreachable one fails cleanly without wiping existing cached entry.
-        cli::RuleFileInput inf(cfg_path);
+        route_config::RuleFileInput inf(cfg_path);
         auto sf = mgr.prepare_reload(*cf, k_fail, inf);
         check(!sf.has_value() && mgr.has_remote(), "R5 P2-4 failed URL fetch rejects reload & keeps previous remote entry");
 
         // Changing URL to a new reachable URL fetches the new URL so load_dns_rules succeeds (not ENOENT!).
-        cli::RuleFileInput in2(cfg_path);
+        route_config::RuleFileInput in2(cfg_path);
         auto s2 = mgr.prepare_reload(*c2, k2, in2);
         check(bool(s2), s2 ? "R5 P2-4 prepare_reload fetches new URL" : ("R5 P2-4 prepare_reload error: " + s2.error()));
         if (s2) {
-            auto loaded2 = cli::load_dns_rules(*c2->dns, in2);
+            auto loaded2 = route_config::load_dns_rules(*c2->dns, in2);
             check(bool(loaded2), loaded2 ? "R5 P2-4 load_dns_rules succeeds on changed URL" : loaded2.error());
             mgr.commit_reload(std::move(*s2));
-            cli::RuleFileInput in_cached(cfg_path);
+            route_config::RuleFileInput in_cached(cfg_path);
             mgr.seed_cached(in_cached);
             auto body = in_cached.read("https://mock.test/second.txt");
             check(body && *body == "b.test\n", "R5 P2-4 commit_reload caches new URL body");

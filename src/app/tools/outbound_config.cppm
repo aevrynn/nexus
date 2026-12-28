@@ -23,7 +23,7 @@ export namespace cli {
     [[gnu::cold]] auto configure_outbounds(relay::Server&,config::Config const&,std::span<DnsProtection const>,
         relay::SharedOutboundsHandle,std::uint64_t config_generation = 0) -> std::expected<void,std::string>;
     [[nodiscard]] auto outbound_secrets_fingerprint(config::Config const&) -> std::expected<std::string,std::string>;
-    [[nodiscard]] auto system_endpoint_secrets_fingerprint(config::Config const&, RuleFileInput* = nullptr,
+    [[nodiscard]] auto system_endpoint_secrets_fingerprint(config::Config const&, route_config::RuleFileInput* = nullptr,
         std::optional<functional::function_ref<std::optional<std::string>(std::size_t)>> = std::nullopt) -> std::expected<std::string,std::string>;
 
     namespace masque_reload_detail {

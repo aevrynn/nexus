@@ -363,25 +363,13 @@ namespace {
         expect(desktop::resolve_live_switch_tag(doc, "grp_proxy") == "proxy", "resolve_live_switch_tag resolves canonical grp_proxy tag");
         expect(desktop::resolve_display_name(doc, hk.tag, true) == "HK Edge 01", "resolve_display_name hides raw ob_ tag");
 
-        auto sample = std::format(
-            R"({{"ok":true,"active_tag":"{}","selector_tag":"proxy","selector_members":["{}","{}"],"warnings":[],"errors":[],"secret_files":[],"kdl":"workers 1\n"}})",
-            hk.tag, hk.tag, sg.tag);
-        auto res = desktop::parse_workspace_compose_json(sample);
-
-        // CRITICAL Wave 2 Requirement: 1ms PUT /v1/groups/{tag} hot-switch MUST be enabled whenever Core is running!
+        desktop::WorkspaceComposeResult res{.active_tag = hk.tag, .selector_tag = "proxy", .selector_members = {hk.tag, sg.tag}};
         auto live_hk = desktop::decide_live_group_switch(true, res.selector_tag, res.selector_members, hk.tag);
         auto live_sg = desktop::decide_live_group_switch(true, res.selector_tag, res.selector_members, sg.tag);
         auto live_stopped = desktop::decide_live_group_switch(false, res.selector_tag, res.selector_members, hk.tag);
         expect(live_hk.can_live_switch && live_hk.target_tag == hk.tag, "1ms live switch enabled for HK member");
         expect(live_sg.can_live_switch && live_sg.target_tag == sg.tag, "1ms live switch enabled for SG member");
         expect(!live_stopped.can_live_switch, "live switch disabled when Core is stopped");
-
-        // Verify compose & refresh argvs
-        auto argv_cmp = desktop::build_workspace_compose_argv("/usr/bin/nexus", "/cfg/ws.json", "/cfg/host.json", "/cfg/sec", hk.id);
-        expect(argv_cmp.size() == 12 && argv_cmp.back() == "--json-result", "compose argv omits --emit-kdl when empty");
-        auto argv_ref = desktop::build_workspace_refresh_argv("/usr/bin/nexus", "/cfg/ws.json", "sub-1", "/tmp/feed.txt", "auto", 1000, "/tmp/out.json");
-        expect(argv_ref.size() == 16 && argv_ref[2] == "refresh-subscription" && argv_ref.back() == "--json-result",
-            "refresh-subscription argv well-formed");
 
         // Share URI parser + VLESS+Reality ?type=tcp normalization
         std::unordered_set<std::string> ids;
@@ -462,11 +450,20 @@ namespace {
         ovpn.proto = "openvpn-client"; ovpn.tag = "EU-OVPN"; ovpn.host = "vpn.example.net"; ovpn.port = "1194"; ovpn.ovpn_transport = "tcp"; ovpn.ovpn_cipher = "AES-256-GCM"; ovpn.ovpn_tls_auth_mode = "tls-crypt";
         auto b_ovpn = desktop_ui_helpers::build_outbound_from_form(ovpn, ids, 5);
         expect(b_ovpn && b_ovpn->node.protocol == "openvpn-client" && b_ovpn->node.extra.ovpn_transport == "tcp" && b_ovpn->node.extra.ovpn_tls_auth_mode == "tls-crypt", "OpenVPN builder");
-        auto ovpn_argv = desktop::build_convert_ovpn_argv("/usr/bin/nexus", "/tmp/a.ovpn", "/tmp/sec");
-        expect(ovpn_argv.size() == 8 && ovpn_argv[1] == "convert-config" && ovpn_argv[3] == "ovpn" && ovpn_argv[4] == "--emit-nodes-json", "convert-config ovpn argv");
-        auto parsed_ovpn = desktop::parse_convert_ovpn_nodes_json(
-            R"({"nodes":[{"tag":"corp-vpn","protocol":"openvpn-client","host":"vpn.example.net","port":1194,"secret_files":["/tmp/sec/ca.pem"],"kdl":"endpoint \"corp-vpn\" type=\"openvpn-client\" {}"}]})");
-        expect(parsed_ovpn.ok && parsed_ovpn.nodes.size() == 1 && parsed_ovpn.nodes[0].protocol == "openvpn-client" && parsed_ovpn.nodes[0].kdl.contains("endpoint "), "parse ovpn JSON");
+        auto parsed_ovpn = desktop::convert_ovpn(
+            "client\ndev tun\nproto udp\nremote vpn.example.net 1194\nremote backup.example.net 443 tcp\n"
+            "keepalive 10 86400\nverify-x509-name vpn.example.net name\n"
+            "<auth-user-pass>\ndemo\nexample-only\n</auth-user-pass>\n"
+            "<ca>\n-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n</ca>\n", {});
+        expect(parsed_ovpn && parsed_ovpn->outbounds.size() == 1, "OpenVPN import uses the configuration library");
+        auto const& vpn = parsed_ovpn->outbounds.front();
+        expect(vpn.kind == "protocol" && vpn.custom_kdl.empty() && vpn.subscription_id == "manual" &&
+               vpn.node.protocol == "openvpn-client" && vpn.node.server == "vpn.example.net" && vpn.node.port == 1194 &&
+               vpn.node.username == "demo" && vpn.node.password == "example-only" && vpn.node.tls.ca_pem.contains("MIIB") &&
+               vpn.node.tls.sni == "vpn.example.net" && vpn.node.extra.ovpn_keepalive_timeout_s == 86400 &&
+               vpn.node.extra.ovpn_remotes.size() == 2 && vpn.node.extra.ovpn_remotes.back() == "backup.example.net:443/tcp",
+               "structured OpenVPN imports preserve credentials, remotes, TLS and timeout");
+        expect(!desktop::convert_ovpn("invalid\n", {}), "invalid OpenVPN input rejected");
 
         auto sub_lines = desktop_ui_helpers::decode_subscription_lines("dmxlc3M6Ly9hQGIuY29tOjQ0MwpoeTI6Ly9jQGQubmV0OjQ0Mw==");
         expect(sub_lines.size() == 2 && sub_lines[0] == "vless://a@b.com:443", "base64 subscription decode works");

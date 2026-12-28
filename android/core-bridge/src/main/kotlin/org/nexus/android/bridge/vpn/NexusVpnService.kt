@@ -93,7 +93,7 @@ class NexusVpnService : VpnService() {
         storagePaths = AndroidStoragePaths.fromContext(this)
         db = NexusClientDatabase.open(this)
         paths = storagePaths.runtimeSockets()
-        workspaceStore = WorkspaceStore(storagePaths.dataDir, db)
+        workspaceStore = WorkspaceStore(db)
         hostStore = AndroidHostConfigStore(storagePaths.hostConfigFile, db, storagePaths.syncSecretsFile)
         telemetryStore = TelemetryStore(db)
         notifications = VpnNotificationController(this)

@@ -2,6 +2,7 @@ module desktop.window;
 
 import std;
 import desktop.bridge;
+import provider.workspace_compose;
 import desktop.slint;
 import :models;
 import :workspace;
@@ -25,50 +26,57 @@ namespace desktop_ui_helpers {
     }
 
     auto compose_workspace_v2(
-        std::filesystem::path const& data_dir,
-        std::filesystem::path const& binary_path,
         std::filesystem::path const& secrets_dir,
         desktop::WorkspaceDocument const& doc_snap,
         desktop::DesktopHostConfig const& host_snap,
         std::string_view active_id,
         std::span<std::string const> previous_secrets,
         bool en) -> std::expected<desktop::WorkspaceComposeResult, std::string> {
-        auto ws_tmp = make_temp_compose_workspace(data_dir, doc_snap);
-        auto host_tmp = make_temp_compose_host(data_dir, host_snap);
-        if (!ws_tmp.ok || !host_tmp.ok) {
-            ws_tmp.wipe_and_remove();
-            host_tmp.wipe_and_remove();
-            return std::unexpected(tr(en, "准备运行配置失败", "Failed to prepare inputs"));
-        }
-
-        desktop::WorkspaceComposeResult composed{};
+        auto workspace = desktop::workspace_to_json(doc_snap);
+        auto host = desktop::desktop_host_to_core_json(host_snap);
+        provider::WorkspaceComposeOptions opts{};
+        opts.secrets_dir = desktop::os::path_to_utf8(secrets_dir);
+        provider::WorkspaceComposeResult composed{};
         if (desktop::is_raw_config_mode(doc_snap)) {
             auto const* raw = desktop::active_raw_config(doc_snap);
             if (!raw || raw->kdl.empty()) {
-                ws_tmp.wipe_and_remove();
-                host_tmp.wipe_and_remove();
                 return std::unexpected(tr(en, "原始配置为空", "Raw config empty"));
             }
-            ScopedTempFile raw_tmp{};
-            if (raw_tmp.create_private_exclusive(next_temp_runtime_path(data_dir, "compose-raw", ".kdl"), raw->kdl)) {
-                composed = desktop::compose_raw_kdl_override_via_core(
-                    binary_path, raw_tmp.path, host_tmp.path, secrets_dir, ws_tmp.path,
-                    raw->untrusted, raw->override_dns, {});
-            }
-            raw_tmp.wipe_and_remove();
+            opts.untrusted_raw_kdl = raw->untrusted;
+            opts.override_dns = raw->override_dns;
+            composed = provider::compose_raw_kdl_override(raw->kdl, host, opts, workspace);
         } else {
-            composed = desktop::compose_workspace_via_core(
-                binary_path, ws_tmp.path, host_tmp.path, secrets_dir, active_id, {},
-                !previous_secrets.empty(), previous_secrets);
+            opts.active_profile_id = active_id;
+            opts.previous_secret_files.assign(previous_secrets.begin(), previous_secrets.end());
+            opts.gc_orphan_secrets = !previous_secrets.empty();
+            composed = provider::compose_workspace(workspace, host, opts);
         }
-        ws_tmp.wipe_and_remove();
-        host_tmp.wipe_and_remove();
         if (!composed.ok || composed.kdl.empty()) {
             return std::unexpected(composed.errors.empty()
                 ? tr(en, "生成运行配置失败", "Compose failed")
                 : composed.errors.front());
         }
         return composed;
+    }
+
+    auto explain_workspace(
+        std::filesystem::path const& data_dir, std::filesystem::path const& config_path,
+        desktop::WorkspaceDocument const& doc, desktop::DesktopHostConfig const& host,
+        std::string_view active, std::string_view inbound, std::string_view network, std::string_view target,
+        std::string_view metadata, bool en) -> std::expected<ExplainSummary, std::string> {
+        auto dir = desktop::create_unique_private_subdir(data_dir / "runtime", "explain");
+        if (!dir) return std::unexpected(std::move(dir.error()));
+        ScopedPrivateDir staged(std::move(*dir));
+        auto composed = compose_workspace_v2(staged.path, doc, host, active, {}, en);
+        if (!composed) return std::unexpected(std::move(composed.error()));
+        auto summary = explain_rule(config_path, select_active_inbound_tag(host, inbound), network, target, metadata,
+            composed->kdl, en);
+        if (summary && !summary->outbound.empty()) {
+            auto& outbound = summary->outbound;
+            outbound = desktop::resolve_display_name(doc, outbound, en);
+            if (outbound == "Proxy" || outbound == "proxy") outbound = tr(en, "默认", "Default");
+        }
+        return summary;
     }
 
     auto sync_system_proxy_with_inbounds(WorkspaceUiContext& ctx, bool en) -> void {
@@ -95,6 +103,13 @@ namespace desktop_ui_helpers {
         std::string target_id,
         bool reset_mode_rule) -> void {
         bool const en = is_en_ui(ctx.ui);
+        if (ctx.supervisor.external()) {
+            (void)persist_workspace_and_host(ctx, en);
+            ctx.ui.set_diagnostic_ok(true);
+            ctx.ui.set_diagnostic_message(slint::SharedString(
+                tr(en, "已保存到本地工作区，系统服务使用独立配置", "Saved locally. The system service has its own config.")));
+            return;
+        }
         if (ctx.host_transition_busy.load(std::memory_order_acquire)) {
             if (ctx.db) (void)persist_workspace_db(ctx);
             ctx.deferred_recompose.schedule(std::move(target_id), reset_mode_rule);
@@ -128,7 +143,7 @@ namespace desktop_ui_helpers {
             };
             try {
             auto composed_exp = compose_workspace_v2(
-                data_dir, ctx.supervisor.binary_path(), ctx.secrets_dir, doc_snap, host_snap, id, prev_secrets, en);
+                ctx.secrets_dir, doc_snap, host_snap, id, prev_secrets, en);
             if (!composed_exp) { fail_compose(composed_exp.error()); return; }
             auto composed = std::move(*composed_exp);
             auto val = validate_draft_config(data_dir, ctx.supervisor, composed.kdl, en);
@@ -199,9 +214,8 @@ namespace desktop_ui_helpers {
                     });
                     return;
                 }
-                auto next_ctl = parse_control_config(composed.kdl, data_dir);
-                ctx.http_ctrl.set_endpoint(next_ctl.http_host, next_ctl.http_port);
-                ctx.http_ctrl.set_bearer_token(next_ctl.bearer_token);
+                auto next_ctl = parse_control_config(composed.kdl);
+                ctx.http_ctrl.set_endpoint(std::move(next_ctl.http_host), next_ctl.http_port, std::move(next_ctl.bearer_token));
                 busy_guard.release();
                 auto ok_msg = next_tun ? tr(en, "TUN 已启用", "TUN enabled") : tr(en, "TUN 已关闭", "TUN disabled");
                 on_ui_thread(ctx.weak_ui, [&ctx, composed = std::move(composed), ok_msg = std::move(ok_msg), next_tun](auto& s) mutable {
@@ -239,9 +253,8 @@ namespace desktop_ui_helpers {
                     }
                 }
                 if (!was_running || reload_ok) {
-                    auto next_ctl = parse_control_config(composed.kdl, data_dir);
-                    ctx.http_ctrl.set_endpoint(next_ctl.http_host, next_ctl.http_port);
-                    ctx.http_ctrl.set_bearer_token(next_ctl.bearer_token);
+                    auto next_ctl = parse_control_config(composed.kdl);
+                    ctx.http_ctrl.set_endpoint(std::move(next_ctl.http_host), next_ctl.http_port, std::move(next_ctl.bearer_token));
                 }
             }
             bool const need_restart = saved && was_running && reload_res.restart_required;

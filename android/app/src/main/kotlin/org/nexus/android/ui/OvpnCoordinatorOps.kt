@@ -25,7 +25,7 @@ internal suspend fun fitsOvpnLimit(content: String): Boolean = when {
 
 /**
  * Core-powered OpenVPN `.ovpn` profile import extension for [WorkspaceCoordinator].
- * Delegates conversion to `nexus convert-config --from ovpn --emit-nodes-json --secrets-dir <unique-subdir>`
+ * Delegates conversion to the native bridge in an isolated secrets directory
  * inside a cancellation- and IO-safe cleanup scope, rolling back staged files on failure/cancel and
  * removing unused staging directories after structured-only commits.
  */

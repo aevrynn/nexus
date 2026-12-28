@@ -1,4 +1,4 @@
-module cli.route_files;
+module policy.route_files;
 import std;
 import config;
 import dns.policy;
@@ -6,7 +6,7 @@ import rules;
 import rules.rule_input;
 import state.core;
 
-namespace cli {
+namespace route_config {
     auto load_dns_rules(config::DnsRouting& routing, RuleFileInput& input,
         std::optional<config::StateOptions> const& state) -> std::expected<void, std::string> {
         routing.cache_rule_fingerprints.clear();

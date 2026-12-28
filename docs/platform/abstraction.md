@@ -51,7 +51,7 @@ Corosio 的运行时适配负责异步 I/O、执行器、取消和句柄登记�
 
 原生 Linux 模式由 Nexus 管理 TUN、路由、nftables 和 `systemd-resolved` 链路设置；宿主托管模式（Android `VpnService`、Apple `NEPacketTunnelProvider` 或外部 TUN FD 嵌入）由宿主提供包设备与网络事件，核心不再重复修改宿主网络。谁负责什么始终显式声明，绝不因传入某个 FD 就暗自推断剩余网络配置状态。
 
-面向 Apple Extension、桌面端与跨语言宿主的嵌入边界统一通过 Thin C ABI（`include/nexus/core_c_api.h`）与受控控制面（HTTP `/v1/*` / 本地 IPC）交互，绝不跨语言导出 `ngcpp/proxy` 对象、C++ 标准库容器或 C++ Modules 内部符号。
+Slint 桌面端直接调用 C++ 配置库。Apple 宿主和网络扩展通过 [C 接口](../../include/nexus/core_c_api.h) 调用所需能力，Android 宿主通过 [JNI](../../mcpp/android-client/jni.cpp) 处理工作区。跨语言接口传递字节、文本和显式长度，C++ 对象的所有权留在原生侧。运行状态、重载等操作使用对应平台的嵌入接口或 HTTP `/v1/*`、本地 IPC。
 
 Linux 的 nftables、策略路由与 `systemd` 集成隔离在对应平台与服务层，不为普通无特权代理模式申请宿主网络管理权限；各跨端原语映射见[跨平台 OS 边界矩阵](cross-platform-os-boundaries.md)。
 

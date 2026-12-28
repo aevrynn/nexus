@@ -231,7 +231,7 @@ class WorkspaceCodecParityR2Test {
         val dir = Files.createTempDirectory("nexus-db-r2-parity").toFile()
         try {
             val db = NexusClientDatabase.inMemory(File(dir, NexusClientSchema.DEFAULT_DB_NAME))
-            val store = WorkspaceStore(dir, db)
+            val store = WorkspaceStore(db)
             val doc = WorkspaceDocument(
                 revision = 5L,
                 outbounds = listOf(

@@ -212,17 +212,18 @@ namespace {
     }
 
     auto test_explain_rule_index_and_probe_domain() -> void {
-        auto e1 = desktop_ui_helpers::parse_explain_summary("route=rule:3 outbound=proxy\n");
-        expect(e1.rule_index == 2 && e1.outbound == "proxy",
-            "parse_explain_summary maps 1-based route=rule:3 to 0-based index 2");
-
-        auto e2 = desktop_ui_helpers::parse_explain_summary("matched-rule: rule=5\ntarget: HK-01\n");
-        expect(e2.rule_index == 4 && e2.outbound == "HK-01",
-            "parse_explain_summary maps 1-based rule=5 to 0-based index 4");
-
-        auto e3 = desktop_ui_helpers::parse_explain_summary("matched-rule: geosite-cn\noutbound: direct\n");
-        expect(e3.rule_index == -1 && e3.rule == "geosite-cn",
-            "non-numeric matched-rule leaves rule_index at -1");
+        constexpr std::string_view draft = R"(
+inbounds { mixed "local" { listen "127.0.0.1:1081"; authentication "none"; }; }
+outbounds { direct "香港 A = 1"; block; }
+routing { rules { - domain "example.com" action="route" to="香港 A = 1"; }; final "香港 A = 1"; }
+)";
+        auto hit = desktop_ui_helpers::explain_rule("config.kdl", "local", "tcp", "example.com:443", {}, draft, true);
+        expect(hit && hit->rule_index == 0 && hit->rule == "Rule #1" && hit->outbound == "香港 A = 1",
+            "typed diagnosis preserves outbound names and reports the matched rule without DNS");
+        auto miss = desktop_ui_helpers::explain_rule("config.kdl", "local", "tcp", "other.org:443", {}, draft, false);
+        expect(miss && miss->rule_index == -1 && miss->rule == "默认规则", "default route has no rule index");
+        expect(!desktop_ui_helpers::explain_rule("config.kdl", "local", "tcp", "example.com:443", "--oneline", draft, true),
+            "CLI flags are not accepted as route metadata");
 
         expect(desktop_ui_helpers::extract_rule_probe_domain("domain:API.GitHub.com") == "api.github.com",
             "extract_rule_probe_domain strips domain: prefix and lowercases");

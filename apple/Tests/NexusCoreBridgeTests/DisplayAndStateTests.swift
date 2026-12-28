@@ -67,7 +67,8 @@ final class DisplayAndStateTests: XCTestCase {
         XCTAssertEqual(sockIoErr, "服务通信失败")
 
         let hookErr = NexusDisplayCopy.friendlyErrorMessage(WorkspaceBridgeError.hookUnavailable("composeWorkspace"))
-        XCTAssertEqual(hookErr, "核心未就绪")
+        XCTAssertTrue(hookErr.contains("工作区组件"))
+        XCTAssertTrue(hookErr.contains("重新安装"))
         XCTAssertFalse(hookErr.contains("composeWorkspace"))
 
         let dbErr = NexusDisplayCopy.friendlyErrorMessage(NexusDatabaseError.sqlite(code: 1, message: "SQLite error"))

@@ -1,10 +1,10 @@
 // Expand TUN route-address-set and route-exclude-address-set CIDRs from rule sets.
-export module cli.tun_route_sets;
+export module policy.tun_route_sets;
 import std;
 import platform.ip_address;
 import rules;
 
-export namespace cli::detail {
+export namespace route_config::detail {
     inline constexpr std::size_t max_tun_route_cidrs = 65536;
 
     auto collect_ip_cidrs(rules::RuleSet const& set, std::vector<std::string>& out,
@@ -16,7 +16,7 @@ export namespace cli::detail {
 
 module :private;
 
-namespace cli::detail {
+namespace route_config::detail {
     namespace {
         // The same set can serve separate v4 and v6 devices. Keep one overflow
         // entry per family so the enabled routes can never be silently truncated.

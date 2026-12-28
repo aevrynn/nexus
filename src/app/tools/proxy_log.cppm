@@ -157,7 +157,7 @@ export namespace cli::run_detail {
         -> std::expected<void, std::string> {
         if (host_override_path.empty()) return {};
         std::filesystem::path resolved(host_override_path);
-        if (resolved.is_relative()) if (auto wd = cli::working_directory()) resolved = *wd / resolved;
+        if (resolved.is_relative()) if (auto wd = route_config::working_directory()) resolved = *wd / resolved;
         std::error_code ec;
         auto abs = std::filesystem::absolute(resolved, ec);
         if (ec) return std::unexpected("cannot resolve host-override path for log files");

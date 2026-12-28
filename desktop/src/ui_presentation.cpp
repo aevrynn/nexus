@@ -2,6 +2,8 @@ module desktop.ui_presentation;
 
 import std;
 import desktop.http_control;
+import desktop.os;
+import policy.explain;
 
 namespace desktop_ui_helpers {
     auto is_timeout_member_state(std::string_view st) noexcept -> bool {
@@ -135,82 +137,39 @@ namespace desktop_ui_helpers {
         return qi == ql.size() ? score : -1;
     }
 
-    static auto parse_one_based_rule_index(std::string_view token) noexcept -> int {
-        auto sv = trim_palette_ws(token);
-        if (sv.starts_with("rule:") || sv.starts_with("rule=")) sv.remove_prefix(5);
-        else if (sv.starts_with('#')) sv.remove_prefix(1);
-        if (sv.empty()) return -1;
-        int n = 0;
-        auto [p, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), n);
-        if (ec != std::errc{} || p != sv.data() + sv.size() || n < 1) return -1;
-        return n - 1;
-    }
-
-    static auto truncate_utf8_bytes(std::string_view s, std::size_t max_bytes) noexcept -> std::string_view {
-        if (s.size() <= max_bytes) return s;
-        std::size_t end = max_bytes;
-        while (end > 0 && (static_cast<unsigned char>(s[end]) & 0xC0u) == 0x80u) --end;
-        if (end > 0) {
-            std::size_t i = end - 1;
-            while (i > 0 && (static_cast<unsigned char>(s[i]) & 0xC0u) == 0x80u) --i;
-            unsigned char lead = static_cast<unsigned char>(s[i]);
-            std::size_t seq_len = (lead < 0x80u) ? 1 : (lead < 0xE0u) ? 2 : (lead < 0xF0u) ? 3 : 4;
-            if (i + seq_len > end) end = i;
+    auto explain_rule(std::filesystem::path const& config_path, std::string_view inbound,
+        std::string_view network, std::string_view target, std::string_view metadata,
+        std::optional<std::string_view> draft, bool en) -> std::expected<ExplainSummary, std::string> {
+        std::vector<std::string_view> fields;
+        constexpr std::string_view space = " \t\n\r\f\v";
+        while (!metadata.empty()) {
+            auto begin = metadata.find_first_not_of(space);
+            if (begin == metadata.npos) break;
+            metadata.remove_prefix(begin);
+            auto end = metadata.find_first_of(space);
+            fields.push_back(metadata.substr(0, end));
+            if (end == metadata.npos) break;
+            metadata.remove_prefix(end);
         }
-        return s.substr(0, end);
-    }
-
-    auto parse_explain_summary(std::string_view raw) -> ExplainSummary {
-        ExplainSummary out{};
-        std::size_t pos = 0;
-        auto grab_after = [](std::string_view line, std::string_view key) -> std::string_view {
-            auto idx = line.find(key);
-            if (idx == std::string_view::npos) return {};
-            auto rest = trim_palette_ws(line.substr(idx + key.size()));
-            if (!rest.empty() && (rest.front() == ':' || rest.front() == '=')) {
-                rest.remove_prefix(1);
-                rest = trim_palette_ws(rest);
-            }
-            if (auto sep = rest.find_first_of(" \t,;|"); sep != std::string_view::npos) {
-                rest = rest.substr(0, sep);
-            }
-            return rest;
+        auto path = desktop::os::path_to_utf8(config_path);
+        auto result = draft ? diagnostics::explain_text(*draft, path, inbound, network, target, fields)
+                            : diagnostics::explain_file(path, inbound, network, target, fields);
+        if (!result) return std::unexpected(std::move(result.error()));
+        ExplainSummary out{
+            .outbound = std::move(result->outbound), .action = std::move(result->action),
+            .dns = std::move(result->dns), .udp_timeout_ms = result->udp_timeout_ms,
         };
-        while (pos <= raw.size()) {
-            auto nl = raw.find('\n', pos);
-            auto line = trim_palette_ws(nl == std::string_view::npos ? raw.substr(pos) : raw.substr(pos, nl - pos));
-            if (!line.empty()) {
-                if (out.outbound.empty()) {
-                    for (std::string_view k : {"outbound", "target", "action"}) {
-                        if (auto v = grab_after(line, k); !v.empty()) { out.outbound = std::string(v); break; }
-                    }
-                }
-                if (out.rule.empty()) {
-                    for (std::string_view k : {"matched-rule", "matched_rule", "rule", "match"}) {
-                        if (auto v = grab_after(line, k); !v.empty()) { out.rule = std::string(v); break; }
-                    }
-                }
-                if (out.rule_index < 0) {
-                    if (auto v = grab_after(line, "rule"); !v.empty()) {
-                        out.rule_index = parse_one_based_rule_index(v);
-                    }
-                    if (out.rule_index < 0) {
-                        if (auto v = grab_after(line, "route"); !v.empty()) {
-                            out.rule_index = parse_one_based_rule_index(v);
-                        }
-                    }
-                }
-            }
-            if (nl == std::string_view::npos) break;
-            pos = nl + 1;
-        }
-        if (out.rule_index < 0 && !out.rule.empty()) {
-            out.rule_index = parse_one_based_rule_index(out.rule);
-        }
-        if (out.rule.empty() && !raw.empty()) {
-            auto first = trim_palette_ws(raw.substr(0, raw.find('\n')));
-            first = truncate_utf8_bytes(first, 48);
-            out.rule = std::string(first);
+        if (result->rule_index) {
+            auto index = *result->rule_index;
+            if (std::in_range<int>(index)) out.rule_index = static_cast<int>(index);
+            out.rule = (en ? "Rule #" : "规则 #") + std::to_string(index + 1);
+        } else if (out.action.starts_with("needs-")) {
+            out.outbound.clear();
+            if (out.action == "needs-resolve") out.rule = en ? "Resolved IP required" : "需要解析结果";
+            else if (out.action == "needs-sniff") out.rule = en ? "Protocol required" : "需要协议识别";
+            else out.rule = en ? "More metadata required" : "需要更多匹配条件";
+        } else {
+            out.rule = en ? "Default" : "默认规则";
         }
         return out;
     }

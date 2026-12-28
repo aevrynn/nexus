@@ -1,0 +1,24 @@
+[package]
+name = "app-policy"
+version = "0.1.0"
+
+[build-dependencies]
+nexus-pgo-plugin = { path = "../../../mcpp/pgo-plugin", host-module = true }
+
+[dependencies]
+app-config = { path = "../config" }
+policy = { path = "../../net/rules" }
+net-core = { path = "../../net/core", features = ["state-core"] }
+platform = { path = "../../base/platform" }
+crypto = { path = "../../base/crypto" }
+encoding = { path = "../../base/encoding" }
+
+[features]
+client = ["app-config/dns-response", "policy/srs"]
+
+[build]
+sources = [
+    "tun_route_sets.cppm", "route_files_nxmm.cppm", "route_files.cppm", "route_files.cpp", "dns_rule_files.cpp",
+    "explain_query.cppm", "explain.cppm", "explain.cpp",
+    "../diagnostics/udp_probe.cppm", "../diagnostics/udp_probe.cpp",
+]

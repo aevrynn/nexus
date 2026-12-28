@@ -4,9 +4,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import org.nexus.android.bridge.core.CoreValidationResult
+import org.nexus.android.bridge.workspace.RouteExplanation
 import org.nexus.android.bridge.profile.SecretFileIO
 import org.nexus.android.bridge.workspace.ComposeResult
+import org.nexus.android.bridge.workspace.explainRoute
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicReference
@@ -26,7 +27,7 @@ internal data class ExplainSnapshot(
 
 /**
  * Extracts the active inbound tag declared inside [kdl], preferring [preferred] when it exists
- * in the snapshot so `nexus explain-rule --inbound` always matches that exact snapshot file.
+ * so route diagnostics use the same inbound as the selected snapshot.
  */
 internal fun extractInboundTagFromKdl(kdl: String, preferred: String = ""): String {
     val tags = KDL_INBOUND_TAG_REGEX.findAll(kdl).map { it.groupValues[1] }.toList()
@@ -36,7 +37,7 @@ internal fun extractInboundTagFromKdl(kdl: String, preferred: String = ""): Stri
 }
 
 /**
- * Prepares an isolated per-run KDL snapshot, temp workspace/host files, and private `secretsDir`
+ * Prepares an isolated KDL snapshot and private `secretsDir`
  * inside [runDir] (NEVER passing the live shared `socketPaths.secretsDir` used by live/boot compose).
  */
 internal suspend fun WorkspaceCoordinator.prepareExplainSnapshotInDir(
@@ -59,7 +60,6 @@ internal suspend fun WorkspaceCoordinator.prepareExplainSnapshotInDir(
                     emitKdlFile = snapshot,
                     updateLastCompose = false,
                     secretsDirOverride = explainSecretsDir,
-                    workDirOverride = runDir,
                 )
             }
             if (!composed.ok || !snapshot.isFile) return null
@@ -123,7 +123,7 @@ suspend fun WorkspaceCoordinator.explainRule(
     target: String,
     routeMode: String,
     running: Boolean,
-): CoreValidationResult? = explainRuleInternal(
+): RouteExplanation? = explainRuleInternal(
     target = target,
     routeMode = routeMode,
     running = running,
@@ -134,8 +134,8 @@ internal suspend fun WorkspaceCoordinator.explainRuleInternal(
     routeMode: String,
     running: Boolean,
     composeOverride: (suspend (emitKdlFile: File, secretsDir: File, workDir: File) -> ComposeResult)? = null,
-    explainOverride: (suspend (configFile: File, inbound: String, target: String, routeMode: String) -> CoreValidationResult)? = null,
-): CoreValidationResult? {
+    explainOverride: (suspend (configFile: File, inbound: String, target: String, routeMode: String) -> RouteExplanation)? = null,
+): RouteExplanation? {
     if (isStorageBlocked) return null
     val runDirRef = AtomicReference<File?>(null)
     return try {
@@ -148,7 +148,7 @@ internal suspend fun WorkspaceCoordinator.explainRuleInternal(
         if (explainOverride != null) {
             explainOverride(snap.configFile, snap.inboundTag, target, routeMode)
         } else {
-            supervisor.explainRule(snap.configFile, snap.inboundTag, target, routeMode)
+            explainRoute(snap.configFile, snap.inboundTag, normalizeExplainTarget(target), routeMode).getOrNull()
         }
     } catch (_: IOException) {
         null

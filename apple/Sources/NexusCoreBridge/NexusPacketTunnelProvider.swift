@@ -295,7 +295,7 @@ open class NexusPacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendabl
         }
 
         let embedded = sessionState.getOrCreateEmbeddedCore {
-            EmbeddedCoreBridge(hooks: .embeddedCAPI())
+            EmbeddedCoreBridge(hooks: .embeddedCAPI(includeWorkspace: false))
         }
 
         let pumpState = packetPumpState

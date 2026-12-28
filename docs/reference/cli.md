@@ -1,6 +1,6 @@
 # Nexus 独立内核 CLI 参考
 
-本文档为 Nexus 独立内核（`nexus`）命令行接口的权威参考，覆盖全部全局参数、13 个顶层子命令、环境变量、OS 信号行为与退出码。所有命令与选项均与 `src/app/tools/` 当前源码一一对应。
+完整命令行版 `nexus` 包含 13 个顶层命令。使用 `runtime-only` 构建时仅保留 `run`、`check` 和 `version`。客户端发行包默认采用这个入口，另附 `client-only` 特性标记。两种构建都支持 `--help` 和 `--version --json`，可据此检查当前程序提供的能力。详见[构建特性](../build/mcpp-workspace.md)。
 
 > **相关参考**：[KDL 2.0 配置参考](../configuration/spec.md) · [顶层 `endpoints` 参考](../configuration/endpoints.md) · [HTTP 控制面与 `/metrics` 参考](control-api.md) · [本地 IPC (`NEXUS/1`) 参考](ipc.md) · [跨平台路径与隔离边界](../platform/cross-platform-os-boundaries.md) · [Linux Systemd 部署指南](../operations/linux-service.md)
 
@@ -164,7 +164,9 @@ nexus rule explain <config.kdl> <inbound> <tcp|udp|icmp> <host[:port]> [options.
 | `source-mac=<xx:xx:xx:xx:xx:xx>` / `gateway-mac=<...>` | 模拟源 MAC 或默认网关 MAC。 |
 | `protocol=<tls\|http\|quic\|bittorrent\|wireguard\|tailscale-disco\|...>` / `sniffed-domain=<host\|->` / `client=<name>` / `tls-ech=<bool>` | 模拟协议嗅探结果、嗅探域名、客户端类型与 TLS ECH 标记。 |
 | `fakeip-domain=<host>` / `reverse-domain=<host>` | 模拟 FakeIP 权威反查域名或被动 DNS 反查域名。 |
-| `route-mode=<rule\|global\|direct>` | 覆盖当前推演使用的路由模式。 |
+| `route-mode=<rule\|global\|direct>` | 默认为 `rule`。直连和全局模式覆盖一般路由，仍保留适用的 DNS 劫持规则。全局出站按配置选择。 |
+
+域名和默认路由已能确定出站时，无需额外提供 `resolved-ip`。遇到需要解析的动作会输出 `needs-resolve`。离线推演不会发出 DNS 请求。多次指定 `resolved-ip` 或 `default-interface-address` 可提供多个地址。
 
 示例：
 
@@ -215,7 +217,7 @@ nexus provider sync    (--config <file> | -c <file> | --config-dir <dir> | -C <d
 
 ## 5. 工作区与配置同步 (`workspace`)
 
-面向多端客户端与无数据库独立工作区（Workspace v2）的确定性组合、订阅刷新、分享编解码与端到端加密同步工具。详细配置边界与设计见 [配置边界与数据流](../architecture/config-boundary.md)。
+`workspace` 命令为脚本和无界面部署提供配置合成、订阅刷新、分享与加密同步。图形客户端直接调用相同的配置库，调用路径见[配置边界与数据流](../architecture/config-boundary.md)。
 
 ```sh
 nexus workspace <compose | refresh-subscription | export-share | import-share | seal-sync | open-sync> [args...]

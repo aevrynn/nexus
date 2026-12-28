@@ -3,9 +3,18 @@ module config;
 import std;
 import glaze;
 import config.kdl_common;
+import platform.os_fs;
 
 namespace config {
     using namespace config::kdl;
+
+    // Inputs have been lexically normalized. Check the separator so e.g. "dns2"
+    // is a sibling of "dns", never a child.
+    static auto contains_path(std::filesystem::path const& root, std::filesystem::path const& path) noexcept -> bool {
+        auto const& r = root.native();
+        auto const& p = path.native();
+        return p.starts_with(r) && (p.size() == r.size() || p[r.size()] == std::filesystem::path::preferred_separator);
+    }
 
     auto parse_state_options(Node const& node) -> std::expected<StateOptions, std::string> {
         if (node.tag || !node.arguments.empty() || !node.properties.empty())
@@ -20,9 +29,7 @@ namespace config {
                 auto path = scalar(child);
                 if (!path || !absolute_path(*path) || path->ends_with('/')) return error("state paths must be absolute");
                 std::filesystem::path parsed(*path);
-                if (std::ranges::any_of(parsed, [](auto const& part) {
-                    return part == "." || part == "..";
-                })) return error("state paths must use canonical components");
+                if (platform::has_dot_component(*path, true)) return error("state paths must use canonical components");
                 (child.name == "directory" ? options.directory : options.cache_directory) = parsed.lexically_normal().string();
             } else if (child.name == "fakeip-crash-mode") {
                 auto mode = scalar(child);
@@ -51,7 +58,7 @@ namespace config {
                 auto authority = std::filesystem::path(path).lexically_normal();
                 for (auto name : {"dns", "rulesets", "nxmm"}) {
                     auto managed = cache / name;
-                    if (std::ranges::mismatch(managed, authority).in1 == managed.end())
+                    if (contains_path(managed, authority))
                         return error("state cache overlaps an authority directory");
                 }
             }
@@ -61,7 +68,7 @@ namespace config {
             for (auto path : {std::string_view(options->cache_directory), std::string_view(config.selector_state_directory)}) {
                 if (path.empty()) continue;
                 auto configured = std::filesystem::path(path).lexically_normal();
-                if (std::ranges::mismatch(fakeip, configured).in1 == fakeip.end())
+                if (contains_path(fakeip, configured))
                     return error("state directory overlaps the unified FakeIP store");
             }
         }

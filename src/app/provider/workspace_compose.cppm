@@ -69,7 +69,6 @@ export namespace provider {
 
     struct StagedWorkspaceSyncOpen {
         WorkspaceSyncOpenResult result;
-        std::string result_json;
         std::shared_ptr<void> pending_secrets;
         [[nodiscard]] auto has_pending_secrets() const noexcept -> bool;
         [[nodiscard]] auto commit_secrets() -> std::expected<void, std::string>;

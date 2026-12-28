@@ -8,135 +8,111 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import org.nexus.android.bridge.core.CoreValidationResult
 import java.io.File
 import java.nio.file.Files
-import java.nio.file.attribute.PosixFilePermissions
-import java.util.concurrent.atomic.AtomicReference
 
 class AuditFixesRound3C2Test {
 
     @Test
-    fun `M-4 WorkspaceSyncBridge passes --secrets-dir on both seal-sync and open-sync`() = runBlocking {
-        val root = Files.createTempDirectory("nexus-r3-m4-sync").toFile()
+    fun firstComposeWithoutManifestAndFailedPublishRetainLiveCredentials() = runBlocking {
+        val root = Files.createTempDirectory("nexus-publish").toFile()
         try {
-            val tempDir = File(root, "runtime").apply { mkdirs() }
-            val secretsDir = File(root, "secrets")
-            val wsFile = File(root, "workspace.json").apply { writeText("""{"schema_version":2}""") }
-            val envFile = File(root, "envelope.enc").apply { writeText("""{"format":"nexus-sync-v1"}""") }
-            val outEnv = File(root, "out/envelope.enc")
-            val outWs = File(root, "out/workspace.json")
-            val passFile = File(tempDir, "pass.secret")
-
-            // Pure argv builder checks (with and without secretsDir)
-            val sealWithSecrets = WorkspaceSyncBridge.buildSealSyncArgs(
-                workspaceFile = wsFile,
-                passphraseFile = passFile,
-                deviceLabel = "Pixel",
-                outEnvelopeFile = outEnv,
-                secretsDir = secretsDir,
-            )
-            assertEquals(
-                listOf(
-                    "workspace", "seal-sync",
-                    "--workspace", wsFile.absolutePath,
-                    "--passphrase-file", passFile.absolutePath,
-                    "--secrets-dir", secretsDir.absolutePath,
-                    "--device-label", "Pixel",
-                    "--out", outEnv.absolutePath,
-                    "--json-result",
-                ),
-                sealWithSecrets,
-            )
-            assertFalse(
-                WorkspaceSyncBridge.buildSealSyncArgs(wsFile, passFile, secretsDir = null).contains("--secrets-dir"),
-            )
-
-            val openWithSecrets = WorkspaceSyncBridge.buildOpenSyncArgs(
-                envelopeFile = envFile,
-                passphraseFile = passFile,
-                outWorkspaceFile = outWs,
-                secretsDir = secretsDir,
-            )
-            assertEquals(
-                listOf(
-                    "workspace", "open-sync",
-                    "--envelope", envFile.absolutePath,
-                    "--passphrase-file", passFile.absolutePath,
-                    "--secrets-dir", secretsDir.absolutePath,
-                    "--out-workspace", outWs.absolutePath,
-                    "--json-result",
-                ),
-                openWithSecrets,
-            )
-            assertFalse(
-                WorkspaceSyncBridge.buildOpenSyncArgs(envFile, passFile, secretsDir = null).contains("--secrets-dir"),
-            )
-
-            // End-to-end WorkspaceSyncBridge invocation via fake command runner
-            val capturedCalls = mutableListOf<List<String>>()
-            val seenPassFileRef = AtomicReference<File?>(null)
-            val bridge = WorkspaceSyncBridge(
-                tempDir = tempDir,
-                secretsDir = secretsDir,
-            ) { args, _ ->
-                capturedCalls += args
-                val passIdx = args.indexOf("--passphrase-file")
-                assertTrue("--passphrase-file must be present", passIdx >= 0)
-                val pf = File(args[passIdx + 1])
-                assertTrue("Transient passphrase file must exist during command", pf.isFile)
-                assertEquals("s3cr3t-pass", pf.readText(Charsets.UTF_8))
-                assertEquals(PosixFilePermissions.fromString("rw-------"), Files.getPosixFilePermissions(pf.toPath()))
-                seenPassFileRef.set(pf)
-
-                if (args[1] == "seal-sync") {
-                    CoreValidationResult(
-                        ok = true,
-                        output = """{"ok":true,"revision":9,"updated_at_ms":1700000000000,"blob_name":"nexus-workspace-v2.enc","envelope_sha256":"abcd","warnings":[],"errors":[],"envelope_json":"{}"}""",
-                    )
-                } else {
-                    assertTrue("openSync must prepare 0700 secretsDir before Core invocation", secretsDir.isDirectory)
-                    assertEquals(PosixFilePermissions.fromString("rwx------"), Files.getPosixFilePermissions(secretsDir.toPath()))
-                    CoreValidationResult(
-                        ok = true,
-                        output = """{"ok":true,"revision":9,"updated_at_ms":1700000000000,"device_label":"Pixel","warnings":[],"errors":[],"restored_secret_files":["${File(secretsDir, "sec-1234.pem").absolutePath}"],"workspace_json":"{\"schema_version\":2}"}""",
-                    )
-                }
+            val secrets = File(root, "secrets")
+            val output = File(root, "composed.kdl")
+            val host = """{"schema_version":2,"platform":"android","inbounds":[{"tag":"local","type":"mixed","listen":"127.0.0.1:1080"}]}"""
+            suspend fun compose(password: String, target: File, previous: List<String>? = null): ComposeResult {
+                val workspace = """{"schema_version":2,"outbounds":[{"id":"edge","name":"edge","kind":"protocol","node":{"protocol":"trojan","server":"edge.example","port":443,"password":"$password"}}]}"""
+                return WorkspaceComposer().composeWorkspace(workspace, host, secrets, emitKdlFile = target, previousSecretFiles = previous)
             }
+            val first = compose("first", output)
+            assertTrue(first.errors.toString(), first.ok)
+            assertTrue(first.secretFiles.isNotEmpty())
+            val liveFiles = first.secretFiles.map { File(it) }
+            val old = output.readBytes()
+            val blocked = File(root, "invalid").apply { mkdir() }
+            val failed = compose("second", blocked)
+            assertFalse(failed.ok)
+            assertTrue(old.contentEquals(output.readBytes()))
+            assertTrue(liveFiles.all { it.isFile })
+            val second = compose("second", output, first.secretFiles)
+            assertTrue(second.errors.toString(), second.ok)
+            assertTrue(liveFiles.all { it.isFile })
+            val third = compose("third", output, second.secretFiles)
+            assertTrue(third.errors.toString(), third.ok)
+            assertTrue(liveFiles.filterNot { it.absolutePath in second.secretFiles }.none { it.exists() })
+            assertTrue(second.secretFiles.all { File(it).isFile })
+            assertTrue(root.listFiles().orEmpty().none { it.name.endsWith(".tmp") })
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 
-            val sealRes = bridge.sealSync(
-                workspaceFile = wsFile,
-                passphrase = "s3cr3t-pass",
-                deviceLabel = "Pixel",
-                outEnvelopeFile = outEnv,
+    @Test
+    fun nativeShareSyncAndComposeDoNotNeedExecutableOrTemporaryFiles() = runBlocking {
+        val root = Files.createTempDirectory("nexus-native-workspace").toFile()
+        try {
+            val secrets = File(root, "secrets")
+            val bridge = WorkspaceSyncBridge(secrets)
+            val composer = WorkspaceComposer()
+            val workspace = """{"schema_version":2,"outbounds":[{"id":"edge","name":"测试🚀","kind":"protocol","node":{"protocol":"trojan","server":"edge.example","port":443,"password":"demo-🚀"}}]}"""
+            val shared = bridge.exportShare(workspace, listOf("edge"))
+            assertTrue(shared.errors.toString(), shared.ok)
+            val restored = bridge.importShare("""{"schema_version":2}""", shared.uri)
+            assertTrue(restored.errors.toString(), restored.ok)
+            assertEquals("测试🚀", WorkspaceJsonCodec.decode(restored.workspaceJson).outbounds.single().name)
+            val key = "密钥🚀\u0000字节"
+            val sealed = bridge.sealSync(workspace, key, "设备🚀")
+            assertTrue(sealed.errors.toString(), sealed.ok)
+            assertFalse(sealed.envelopeJson.contains("demo-"))
+            assertFalse(bridge.openSync(sealed.envelopeJson, "密钥🚀").ok)
+            val opened = bridge.openSync(sealed.envelopeJson, key)
+            assertTrue(opened.errors.toString(), opened.ok)
+            assertEquals("设备🚀", opened.deviceLabel)
+            assertEquals("demo-🚀", WorkspaceJsonCodec.decode(opened.workspaceJson).outbounds.single().node.password)
+            assertFalse(bridge.exportShare(workspace, listOf("missing")).ok)
+            assertFalse(bridge.importShare(workspace, "nexus://share/v1/%").ok)
+            assertTrue(root.listFiles().orEmpty().isEmpty())
+            val output = File(root, "effective.kdl")
+            val host = """{"schema_version":2,"platform":"android","inbounds":[{"tag":"local","type":"mixed","listen":"127.0.0.1:1080"}]}"""
+            val raw = composer.composeRawKdlOverride(
+                "inbounds { inbound \"in\" type=\"mixed\" { listen \"127.0.0.1:1081\"; authentication \"none\"; }; }\n" +
+                    "outbounds { direct; block; }\nrouting { final \"direct\"; }\n",
+                host, secrets, emitKdlFile = output,
             )
-            assertTrue("sealSync must succeed: ${sealRes.errors}", sealRes.ok)
-            assertFalse("Passphrase file must be deleted after sealSync", seenPassFileRef.get()!!.exists())
-
-            val openRes = bridge.openSync(
-                envelopeFile = envFile,
-                passphrase = "s3cr3t-pass",
-                outWorkspaceFile = outWs,
+            assertTrue(raw.errors.toString(), raw.ok)
+            val route = explainRoute(output, "local", "192.0.2.4:443", "rule")
+            assertEquals("direct", route.getOrThrow().outbound)
+            assertEquals("unknown inbound", explainRoute(output, "missing", "192.0.2.4:443", "rule").exceptionOrNull()?.message)
+            val named = File(output.parentFile, "named-outbound.kdl").apply {
+                writeText(
+                    "inbounds { inbound \"local\" type=\"mixed\" { listen \"127.0.0.1:1081\"; authentication \"none\"; }; }\n" +
+                        "outbounds { direct \"香港 A = 1\"; block; }\nrouting { final \"香港 A = 1\"; }\n",
+                )
+            }
+            assertEquals("香港 A = 1", explainRoute(named, "local", "example.com:443", "rule").getOrThrow().outbound)
+            assertTrue(named.delete())
+            val old = output.readBytes()
+            assertFalse(composer.composeWorkspace("invalid", host, secrets, emitKdlFile = output).ok)
+            assertTrue(old.contentEquals(output.readBytes()))
+            val refreshed = composer.refreshSubscription(
+                """{"schema_version":2,"subscriptions":[{"id":"feed","name":"Feed","kind":"node_list"}]}""", "feed",
+                "trojan://secret@edge.example:443#Edge",
             )
-            assertTrue("openSync must succeed: ${openRes.errors}", openRes.ok)
-            assertFalse("Passphrase file must be deleted after openSync", seenPassFileRef.get()!!.exists())
-            assertEquals(listOf(File(secretsDir, "sec-1234.pem").absolutePath), openRes.restoredSecretFiles)
-
-            assertEquals(2, capturedCalls.size)
-            val sealArgs = capturedCalls[0]
-            assertEquals("seal-sync", sealArgs[1])
-            assertEquals(secretsDir.absolutePath, sealArgs[sealArgs.indexOf("--secrets-dir") + 1])
-
-            val openArgs = capturedCalls[1]
-            assertEquals("open-sync", openArgs[1])
-            assertEquals(secretsDir.absolutePath, openArgs[openArgs.indexOf("--secrets-dir") + 1])
-
-            // Explicit per-call secretsDir override takes precedence over constructor default
-            val overrideDir = File(root, "override-secrets")
-            bridge.sealSync(wsFile, "s3cr3t-pass", secretsDir = overrideDir)
-            bridge.openSync(envFile, "s3cr3t-pass", secretsDir = overrideDir)
-            assertEquals(overrideDir.absolutePath, capturedCalls[2][capturedCalls[2].indexOf("--secrets-dir") + 1])
-            assertEquals(overrideDir.absolutePath, capturedCalls[3][capturedCalls[3].indexOf("--secrets-dir") + 1])
+            assertTrue(refreshed.errors.toString(), refreshed.ok)
+            assertEquals(1, refreshed.addedNodes)
+            val composed = composer.composeWorkspace(refreshed.workspaceJson, host, secrets, emitKdlFile = output)
+            assertTrue(composed.errors.toString(), composed.ok)
+            assertEquals(composed.kdl, output.readText())
+            val ovpn = composer.convertOvpn(
+                "client\ndev tun\nproto udp\nremote vpn.example 1194\n<ca>\n-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n</ca>\n",
+                secrets,
+            )
+            assertTrue(ovpn.errors.toString(), ovpn.ok)
+            assertEquals("vpn.example", ovpn.nodes.single().host)
+            val probe = UdpProbeClient().probe(UdpProbeKind.DNS, target = "bad:port")
+            assertFalse(probe.ok)
+            assertTrue(probe.error.isNotBlank())
+            assertTrue(root.listFiles().orEmpty().all { it == secrets || it == output })
         } finally {
             root.deleteRecursively()
         }
@@ -158,7 +134,7 @@ class AuditFixesRound3C2Test {
             assertNotEquals(18_446_744_073_709_551_614uL, 18_446_744_073_709_551_615uL)
 
             val db = NexusClientDatabase.inMemory(File(dir, NexusClientSchema.DEFAULT_DB_NAME))
-            val store = WorkspaceStore(dir, db)
+            val store = WorkspaceStore(db)
 
             for ((idx, pair) in cases.withIndex()) {
                 val (bytesVal, pktsVal) = pair
@@ -256,7 +232,7 @@ class AuditFixesRound3C2Test {
                   ]
                 }
             """.trimIndent()
-            val parsedOvpn = OvpnImportBridge.parseConvertOvpnNodesJson(convertJson, fallbackOk = true)
+            val parsedOvpn = OvpnImportBridge.parseConvertOvpnNodesJson(convertJson)
             assertTrue(parsedOvpn.ok)
             assertEquals(18_446_744_073_709_551_615uL, parsedOvpn.nodes.single().node!!.extra.ovpnRenegBytes)
             assertEquals(18_446_744_073_709_551_614uL, parsedOvpn.nodes.single().node!!.extra.ovpnRenegPkts)

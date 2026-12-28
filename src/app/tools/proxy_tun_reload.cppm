@@ -30,7 +30,7 @@ export namespace cli::run_detail {
         std::optional<config::Config>& reload_config;
         DnsMessageRuntime& dns_messages;
         std::shared_ptr<relay::RouteSnapshots>& route_snapshots;
-        std::optional<RouteFiles>& group_route_files;
+        std::optional<route_config::RouteFiles>& group_route_files;
         std::optional<OutboundGroupHealth>& group_health;
         std::string& reload_identity;
         logging::Runtime const& logs;
@@ -124,7 +124,7 @@ export namespace cli::run_detail {
         bool identity_initialized = false;
         std::vector<AppliedRouteSets> applied_route_sets;
 
-        auto record_initial_route_sets(config::Config const& cfg, RouteFiles const& files)
+        auto record_initial_route_sets(config::Config const& cfg, route_config::RouteFiles const& files)
             -> std::expected<void, std::string> {
             applied_route_sets.clear();
             applied_route_sets.resize(cfg.inbounds.size());
@@ -133,14 +133,14 @@ export namespace cli::run_detail {
                 if (!in.tun) continue;
                 auto copy = *in.tun;
                 if (!copy.route_address_sets.empty() || !copy.route_exclude_address_sets.empty()) {
-                    if (auto ok = cli::apply_tun_route_sets(copy, files); !ok) return ok;
+                    if (auto ok = route_config::apply_tun_route_sets(copy, files); !ok) return ok;
                 }
                 applied_route_sets[i] = {std::move(copy.route_includes), std::move(copy.route_excludes), false};
             }
             return {};
         }
 
-        auto plan_route_set_updates(config::Config const& cfg, RouteFiles const& files) const
+        auto plan_route_set_updates(config::Config const& cfg, route_config::RouteFiles const& files) const
             -> std::expected<std::vector<PendingTunUpdate>, std::string> {
             std::vector<PendingTunUpdate> pending;
             for (std::size_t i = 0; i < cfg.inbounds.size(); ++i) {
@@ -153,7 +153,7 @@ export namespace cli::run_detail {
                 if (!has_sets && !had_applied) continue;
                 auto copy = *in.tun;
                 if (has_sets) {
-                    if (auto ok = cli::apply_tun_route_sets(copy, files); !ok) return std::unexpected(std::move(ok.error()));
+                    if (auto ok = route_config::apply_tun_route_sets(copy, files); !ok) return std::unexpected(std::move(ok.error()));
                 }
                 if (i >= applied_route_sets.size() || is_unknown ||
                     copy.route_includes != applied_route_sets[i].includes ||
@@ -244,7 +244,7 @@ export namespace cli::run_detail {
         }
 
         auto publish_same_config_routes_with(auto const& listeners, relay::RouteSnapshots& snapshots,
-            config::Config const& cfg, RouteFiles const& files, bool replace_dns_policy,
+            config::Config const& cfg, route_config::RouteFiles const& files, bool replace_dns_policy,
             OutboundGroupHealth const* health, auto&& apply_fn,
             std::shared_ptr<rules::RuntimeRouteMode const> runtime_mode = {},
             relay::SharedOutboundsHandle fallback_outbounds = {}, ConfigFetchStop stop = {}) -> std::expected<void, std::string> {
@@ -261,7 +261,7 @@ export namespace cli::run_detail {
         }
 
         auto publish_same_config_routes(auto const& listeners, relay::RouteSnapshots& snapshots,
-            config::Config const& cfg, RouteFiles const& files, bool replace_dns_policy,
+            config::Config const& cfg, route_config::RouteFiles const& files, bool replace_dns_policy,
             OutboundGroupHealth const* health,
             std::shared_ptr<rules::RuntimeRouteMode const> runtime_mode = {},
             relay::SharedOutboundsHandle fallback_outbounds = {}, ConfigFetchStop stop = {}) -> std::expected<void, std::string> {
@@ -275,7 +275,7 @@ export namespace cli::run_detail {
             std::span<SelectorChoice const> choices, std::string_view input,
             std::vector<SelectorChoice>* pruned_out = nullptr,
             RuntimeRouteModeController* route_mode = nullptr) -> std::expected<bool, std::string> {
-            cli::RuleFileInput rule_input(config_path);
+            route_config::RuleFileInput rule_input(config_path);
             auto staged_remote = rt.remote_rulesets.prepare_reload(requested, input, rule_input, rt.stop);
             if (!staged_remote) return std::unexpected(std::move(staged_remote.error()));
             if (!rt.system_secrets_id.empty()) {
@@ -289,7 +289,7 @@ export namespace cli::run_detail {
                 auto selected = config::reselect_outbounds(*rt.reload_config, reselected);
                 if (!selected) return std::unexpected(std::move(selected.error()));
                 if (requested.dns && !requested.dns->rule_files.empty()) {
-                    if (auto loaded = load_dns_rules(*requested.dns, rule_input, requested.state); !loaded)
+                    if (auto loaded = route_config::load_dns_rules(*requested.dns, rule_input, requested.state); !loaded)
                         return std::unexpected(std::move(loaded.error()));
                     selected->dns->rules = std::move(requested.dns->rules);
                     selected->dns->cache_rule_fingerprints = std::move(requested.dns->cache_rule_fingerprints);
@@ -297,7 +297,7 @@ export namespace cli::run_detail {
                 selection.emplace(std::move(*selected));
             }
             auto const& cfg = selection ? *selection : *rt.reload_config;
-            auto files = cli::load_route_files(cfg, rule_input);
+            auto files = route_config::load_route_files(cfg, rule_input);
             if (!files) return std::unexpected(std::move(files.error()));
             std::optional<RuntimeRouteModeController::PreparedSync> staged_mode;
             std::shared_ptr<rules::RuntimeRouteMode const> pub_mode;
@@ -376,7 +376,7 @@ export namespace cli::run_detail {
                     return std::unexpected(std::move(stable.error()));
             }
 
-            cli::RuleFileInput rule_input(config_path);
+            route_config::RuleFileInput rule_input(config_path);
             auto staged_remote = rt.remote_rulesets.prepare_reload(next_cfg, input, rule_input, rt.stop);
             if (!staged_remote) return std::unexpected(std::move(staged_remote.error()));
             if (!rt.system_secrets_id.empty()) {
@@ -385,7 +385,7 @@ export namespace cli::run_detail {
                 if (*next_msec != rt.system_secrets_id) return std::unexpected("system endpoint credential change requires restart");
             }
             if (next_cfg.dns) {
-                if (auto loaded = load_dns_rules(*next_cfg.dns, rule_input, next_cfg.state); !loaded)
+                if (auto loaded = route_config::load_dns_rules(*next_cfg.dns, rule_input, next_cfg.state); !loaded)
                     return std::unexpected(std::move(loaded.error()));
             }
 #ifdef NEXUS_DNS_RESPONSE
@@ -394,7 +394,7 @@ export namespace cli::run_detail {
             if (!had_response && want_response)
                 return std::unexpected("adding response-phase DNS rules requires restart");
 #endif
-            auto files = cli::load_route_files(next_cfg, rule_input);
+            auto files = route_config::load_route_files(next_cfg, rule_input);
             if (!files) return std::unexpected(std::move(files.error()));
             auto pending_tun = plan_route_set_updates(next_cfg, *files);
             if (!pending_tun) return std::unexpected(std::move(pending_tun.error()));
@@ -434,7 +434,7 @@ export namespace cli::run_detail {
                     return std::unexpected("changing DNS listen endpoint requires restart");
             }
 
-            auto routes = cli::project_routes(next_cfg, *files);
+            auto routes = route_config::project_routes(next_cfg, files->ordered);
             if (rt.group_health) routes.distribution = rt.group_health->filter_distribution(next_cfg, std::move(routes.distribution));
             auto group_tags = build_group_tag_map(next_cfg);
             std::optional<RuntimeRouteModeController::PreparedSync> staged_mode;
@@ -443,7 +443,7 @@ export namespace cli::run_detail {
             next->reserve(rt.listeners.size());
             for (std::size_t i = 0; i < rt.listeners.size(); ++i) {
                 auto candidate = rt.listeners[i].server->compile_route_snapshot({}, routes.default_outbound,
-                    next_cfg.inbounds[i].name, routes.program(next_cfg), routes.distribution);
+                    next_cfg.inbounds[i].name, cli::route_program(next_cfg,routes), routes.distribution);
                 if (!candidate) return std::unexpected(std::move(candidate.error()));
                 if (route_mode) candidate->matcher.set_runtime_mode(route_mode->shared);
                 candidate->dns = dns_rule_snap; candidate->dns_transports = *transports; candidate->dns_runtime = dns_runtime;

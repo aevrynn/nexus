@@ -398,6 +398,18 @@ routing {
                 "--expect-dns=dns-remote", "--expect-action=route", "--expect-outbound=proxy")
     assert r1.returncode == 0 and "dns=dns-remote" in r1.stdout and "outbound=proxy" in r1.stdout, f"{r1.stdout} {r1.stderr}"
     assert run_ex("tcp", "app.example.com:443", "resolved-ip=93.184.216.34", "--expect-outbound=direct").returncode == 1
+    # A terminal route does not need DNS just to identify its outbound. Mode overrides
+    # must follow the same priority as live TCP and UDP sessions.
+    for net in ("tcp", "udp"):
+        for name, mode, outbound in (("app.example.com", "rule", "proxy"),
+                                     ("other.test", "rule", "direct"),
+                                     ("app.example.com", "direct", "direct"),
+                                     ("other.test", "global", "proxy")):
+            result = run_ex(net, f"{name}:443", f"route-mode={mode}", f"--expect-outbound={outbound}")
+            assert result.returncode == 0, (net, mode, result.stdout, result.stderr)
+    many = [f"resolved-ip=192.0.2.{ip}" for ip in range(1, 90)]
+    many.extend(f"default-interface-address=198.51.100.{ip}" for ip in range(1, 90))
+    assert run_ex("tcp", "app.example.com:443", *many, "--expect-outbound=proxy").returncode == 0
     r3 = run_ex("udp", "1.1.1.1:53", "--expect-outbound=direct")
     assert r3.returncode == 0 and "udp-timeout-ms=10000" in r3.stdout, f"expected 10000ms: {r3.stdout}"
     r4 = run_ex("udp", "1.1.1.1:443", "--expect-outbound=direct")

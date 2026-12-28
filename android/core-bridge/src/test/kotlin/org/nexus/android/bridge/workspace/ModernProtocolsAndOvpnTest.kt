@@ -4,7 +4,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 
 class ModernProtocolsAndOvpnTest {
     @Test
@@ -156,7 +155,7 @@ class ModernProtocolsAndOvpnTest {
     }
 
     @Test
-    fun ovpnImportBridgeDetectsBuildsArgsAndConvertsNodes() {
+    fun ovpnImportBridgeDetectsAndConvertsNodes() {
         val sampleOvpn = """
             client
             dev tun
@@ -167,13 +166,10 @@ class ModernProtocolsAndOvpnTest {
         assertTrue(OvpnImportBridge.looksLikeOvpnConfig(sampleOvpn))
         assertFalse(OvpnImportBridge.looksLikeOvpnConfig("vless://uuid@edge.example.net:443#JP"))
 
-        val args = OvpnImportBridge.buildConvertOvpnArgs(File("/tmp/a.ovpn"), File("/tmp/sec"))
-        assertEquals(listOf("convert-config", "--from", "ovpn", "--emit-nodes-json", "--secrets-dir", "/tmp/sec", "/tmp/a.ovpn"), args)
-
         val json = """
             {"nodes":[{"tag":"corp-ovpn","protocol":"openvpn-client","host":"vpn.example.net","port":1194,"secret_files":["/tmp/sec/ca.pem"],"kdl":"endpoint \"corp-ovpn\" type=\"openvpn-client\" {}"}]}
         """.trimIndent()
-        val parsed = OvpnImportBridge.parseConvertOvpnNodesJson(json, fallbackOk = true)
+        val parsed = OvpnImportBridge.parseConvertOvpnNodesJson(json)
         assertTrue(parsed.ok)
         assertEquals(1, parsed.nodes.size)
         assertEquals("openvpn-client", parsed.nodes[0].protocol)

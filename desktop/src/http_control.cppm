@@ -284,17 +284,14 @@ export namespace desktop {
             std::scoped_lock lk(self.mu_);
             return self.endpoint_gen_;
         }
-        auto set_endpoint(this HttpControlClient& self, std::string host, std::uint16_t port) -> void {
+        // Endpoint and bearer form one session. Never send the previous endpoint's token to a new listener.
+        auto set_endpoint(this HttpControlClient& self, std::string host, std::uint16_t port, std::string token = {}) -> void {
             std::scoped_lock lk(self.mu_);
-            if (self.host_ != host || self.port_ != port) {
-                self.host_ = std::move(host);
-                self.port_ = port;
-                ++self.endpoint_gen_;
-            }
-        }
-        auto set_bearer_token(this HttpControlClient& self, std::string token) -> void {
-            std::scoped_lock lk(self.mu_);
+            if (self.host_ == host && self.port_ == port && self.bearer_token_ == token) return;
+            self.host_ = std::move(host);
+            self.port_ = port;
             self.bearer_token_ = std::move(token);
+            ++self.endpoint_gen_;
         }
 
         [[nodiscard]] auto request(this HttpControlClient const& self,

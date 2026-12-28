@@ -514,6 +514,9 @@ jobs:
           merge-multiple: true
           path: dist-macos
       - run: chmod +x dist-macos/{nexus,nexus-client}
+      - uses: ./.github/actions/setup-mcpp
+      - name: Build the macOS configuration library
+        run: bash scripts/build-macos-workspace.sh dist-macos
       - name: Build & test SwiftUI macOS GUI (NexusMenuBarApp)
         working-directory: apple
         run: |
@@ -528,6 +531,7 @@ jobs:
           bash scripts/package-macos-release.sh \
             --app-bin "$APP_BIN" \
             --client-bin dist-macos/nexus-client \
+            --workspace-lib dist-macos/libnexus_workspace.dylib \
             --dmg \
             dist-macos/nexus "$VER" arm64 release-macos
       - name: Upload macOS release assets

@@ -5,6 +5,7 @@ import cli.control;
 import cli.proxy_run_state;
 import config;
 import rules;
+import policy.route_files;
 
 export namespace cli::run_detail {
     struct RuntimeRouteModeController {
@@ -20,52 +21,11 @@ export namespace cli::run_detail {
                 if (auto parsed = rules::parse_route_mode(saved->mode)) {
                     shared->mode.store(*parsed, std::memory_order_release);
                     if (!saved->global_outbound.empty() &&
-                        (*parsed == rules::RouteMode::global || saved->global_outbound != resolve_global(cfg, {}).second))
+                        (*parsed == rules::RouteMode::global || saved->global_outbound != route_config::resolve_global(cfg, {}).second))
                         explicit_global_outbound_ = saved->global_outbound;
                 }
             }
             sync(cfg);
-        }
-
-        static auto configured_global_target(config::Config const& cfg) -> std::optional<std::string_view> {
-            if (!cfg.global_outbound_name.empty()) {
-                if (auto idx = config::distributed_outbound_index(cfg, cfg.global_outbound_name); idx && *idx != 1)
-                    return std::string_view(cfg.global_outbound_name);
-            }
-            if (cfg.ordered_tcp) {
-                for (auto const& rule : cfg.ordered_tcp->rules) {
-                    if (rule.action != config::OrderedTcpAction::route || !rule.outbound_name || rule.set_index) continue;
-                    if (rule.predicates.rules.size() == 1 &&
-                        rule.predicates.rules[0].children.empty() &&
-                        rule.predicates.rules[0].type == "route-mode" &&
-                        rule.predicates.rules[0].value == "global") {
-                        if (auto idx = config::distributed_outbound_index(cfg, *rule.outbound_name); idx && *idx != 1)
-                            return std::string_view(*rule.outbound_name);
-                    }
-                }
-            }
-            return std::nullopt;
-        }
-
-        static auto resolve_global(config::Config const& cfg, std::string_view preferred)
-            -> std::pair<std::size_t, std::string> {
-            if (!preferred.empty()) {
-                if (auto idx = config::distributed_outbound_index(cfg, preferred); idx && *idx != 1)
-                    return {*idx, std::string(preferred)};
-            }
-            if (auto configured = configured_global_target(cfg)) {
-                if (auto idx = config::distributed_outbound_index(cfg, *configured); idx && *idx != 1)
-                    return {*idx, std::string(*configured)};
-            }
-            if (auto idx = config::distributed_outbound_index(cfg, cfg.default_outbound_name); idx && *idx != 1) {
-                if (*idx != 0) return {*idx, cfg.default_outbound_name};
-                if (auto pidx = config::distributed_outbound_index(cfg, "proxy"); pidx && *pidx != 1)
-                    return {*pidx, std::string("proxy")};
-                return {0, cfg.default_outbound_name};
-            }
-            if (auto pidx = config::distributed_outbound_index(cfg, "proxy"); pidx && *pidx != 1)
-                return {*pidx, std::string("proxy")};
-            return {0, cfg.direct_outbound_name};
         }
 
         struct PreparedSync {
@@ -76,7 +36,7 @@ export namespace cli::run_detail {
         };
 
         [[nodiscard]] auto prepare(config::Config const& cfg, bool new_generation = true) const -> PreparedSync {
-            auto [idx, name] = resolve_global(cfg, explicit_global_outbound_);
+            auto [idx, name] = route_config::resolve_global(cfg, explicit_global_outbound_);
             bool const clear_exp = !explicit_global_outbound_.empty() && name != explicit_global_outbound_;
             std::shared_ptr<rules::RuntimeRouteMode> next_shared;
             if (new_generation) {
@@ -134,7 +94,7 @@ export namespace cli::run_detail {
                 next_name = std::string(args[2]);
                 next_explicit = next_name;
             } else if (running) {
-                std::tie(next_global, next_name) = resolve_global(*running, explicit_global_outbound_);
+                std::tie(next_global, next_name) = route_config::resolve_global(*running, explicit_global_outbound_);
             }
             // Persist snapshot BEFORE publishing to data-plane workers so a failed
             // save never opens a window where concurrent connections dial the new mode.

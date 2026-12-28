@@ -5,12 +5,88 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.nexus.android.bridge.model.RuntimeSocketPaths
 import org.nexus.android.bridge.model.ShareLinkParser
+import org.nexus.android.bridge.profile.SecretFileIO
 import java.io.File
 import java.nio.file.Files
-import java.nio.file.attribute.PosixFilePermissions
 
 class WorkspaceStoreTest {
+    @Test
+    fun delayedImportCannotReplacePinOrSelectionAtSameRevision() {
+        val db = NexusClientDatabase.inMemory()
+        val store = WorkspaceStore(db)
+        store.save(WorkspaceDocument(outbounds = listOf(WorkspaceOutbound("edge", name = "Initial"))))
+        val initial = store.loadOrInit()
+        val replacement = initial.copy(outbounds = emptyList())
+        db.setOutboundPinned("edge", true)
+        assertFalse(store.saveIfUnchanged(initial, replacement))
+        val pinned = store.loadOrInit()
+        assertTrue(pinned.outbounds.single().pinned)
+        assertEquals(initial.revision, pinned.revision)
+        store.updateGroupSelectedTarget(pinned.groups.single().id, "edge")
+        assertFalse(store.saveIfUnchanged(pinned, replacement))
+        val selected = store.loadOrInit()
+        assertEquals("edge", selected.groups.single().selectedTarget)
+        assertTrue(store.saveIfUnchanged(selected, selected.copy(revision = 99)))
+        assertEquals(selected.revision + 1, store.loadOrInit().revision)
+    }
+
+    @Test
+    fun syncCommitChecksWorkspaceAndAccountAndDoesNotRewriteKeys() {
+        val dir = Files.createTempDirectory("nexus-sync-commit").toFile()
+        try {
+            val paths = RuntimeSocketPaths(dir)
+            val db = NexusClientDatabase.inMemory()
+            val store = WorkspaceStore(db)
+            val hosts = AndroidHostConfigStore(File(dir, "host.json"), db, secretKey = testHostKey())
+            val base = store.loadOrInit()
+            val next = base.copy(revision = 9)
+            hosts.save(AndroidHostConfig(android = AndroidHostSection(
+                webdavUrl = "https://one.example", webdavPassword = "private", syncPassphrase = "sync-key",
+            )))
+            val before = hosts.load(paths)
+            hosts.save(before.copy(android = before.android.copy(webdavUrl = "https://two.example")))
+            assertFalse(hosts.commitSyncIfUnchanged(paths, before, base, next, "stale", 9))
+            assertEquals(base, store.loadOrInit())
+            val current = hosts.load(paths)
+            val keys = hosts.secretFile.readBytes()
+            store.updateGroupSelectedTarget(base.groups.single().id, "direct")
+            assertFalse(hosts.commitSyncIfUnchanged(paths, current, base, next, "stale", 9))
+            assertTrue(hosts.load(paths).android.lastSyncedEtag.isEmpty())
+            val selected = store.loadOrInit()
+            assertThrows(java.io.IOException::class.java) {
+                hosts.commitSyncIfUnchanged(paths, current, selected, next, "unused", 9) {
+                    throw java.io.IOException("backup failed")
+                }
+            }
+            assertEquals(selected, store.loadOrInit())
+            assertTrue(hosts.load(paths).android.lastSyncedEtag.isEmpty())
+            assertTrue(hosts.commitSyncIfUnchanged(paths, current, selected, next, "fresh", 9))
+            assertEquals(9L, store.loadOrInit().revision)
+            assertEquals("fresh", hosts.load(paths).android.lastSyncedEtag)
+            assertTrue(keys.contentEquals(hosts.secretFile.readBytes()))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun cancellationBeforeRenamePreservesPublishedFileAndCleansTemporaryFile() {
+        val dir = Files.createTempDirectory("nexus-publish-cancel").toFile()
+        try {
+            val file = File(dir, "composed.kdl")
+            SecretFileIO.atomicWriteSecret0600(file, "prior")
+            assertThrows(kotlinx.coroutines.CancellationException::class.java) {
+                SecretFileIO.atomicWriteSecret0600(file, "new") { throw kotlinx.coroutines.CancellationException("cancelled") }
+            }
+            assertEquals("prior", file.readText())
+            assertEquals(listOf(file), dir.listFiles().orEmpty().toList())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test
     fun fullWorkspaceV2JsonRoundTripAndPortableBoundary() {
         val doc = WorkspaceDocument(
@@ -190,7 +266,7 @@ class WorkspaceStoreTest {
         val dir = Files.createTempDirectory("nexus-ws-test").toFile()
         try {
             val db = NexusClientDatabase.inMemory(File(dir, NexusClientSchema.DEFAULT_DB_NAME))
-            val store = WorkspaceStore(dir, db)
+            val store = WorkspaceStore(db)
             val initial = store.loadOrInit()
             assertEquals(2, initial.schemaVersion)
             assertEquals(1L, initial.revision)
@@ -213,9 +289,8 @@ class WorkspaceStoreTest {
             assertEquals(3L, trimmed.revision)
             assertEquals(1, store.loadOrInit().outbounds.size)
 
-            val coreInput = store.writeCoreInputFile(File(dir, "compose-ws.json"))
-            val perms = Files.getPosixFilePermissions(coreInput.toPath())
-            assertEquals(PosixFilePermissions.fromString("rw-------"), perms)
+            assertEquals(trimmed, WorkspaceJsonCodec.decode(store.workspaceJson()))
+            assertFalse(File(dir, "compose-ws.json").exists())
         } finally {
             dir.deleteRecursively()
         }

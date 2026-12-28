@@ -26,7 +26,7 @@ defines = [
 sources = []
 
 [target.'cfg(os = "linux")'.build]
-ldflags = ["-lpthread"]
+ldflags = ["-pthread"]
 
 [target.'cfg(os = "windows")'.build]
 defines = ["_WIN32_WINNT=0x0A00", "WIN32_LEAN_AND_MEAN", "NOMINMAX"]

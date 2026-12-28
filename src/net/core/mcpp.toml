@@ -64,7 +64,13 @@ logging = { sources = [
     "../../base/logging/sink_group.cpp", "../../base/logging/journald_disabled.cpp",
 ] }
 log-journald = { implies = ["logging"], sources = ["../../base/logging/journald_enabled.cpp", "!../../base/logging/journald_disabled.cpp"] }
-state = { implies = ["blake3"], sources = ["../../base/state/*.cpp", "../../base/state/*.cppm"] }
+state-core = { implies = ["blake3"], sources = ["../../base/state/core.cpp", "../../base/state/core.cppm"] }
+state = { implies = ["state-core"], sources = [
+    "../../base/state/dns_cache.cpp*", "../../base/state/fakeip*.cpp*", "../../base/state/file_*.cpp*",
+    "../../base/state/lock_*.cpp*", "../../base/state/inventory.cpp", "../../base/state/maintenance.cppm",
+    "../../base/state/reset.cpp", "../../base/state/ruleset_*.cpp*", "../../base/state/serde.cppm",
+    "../../base/state/snapshot.cpp*", "../../base/state/state.cppm",
+] }
 memory-budget = { sources = ["../../base/memory/budget.cppm", "../../base/memory/watchdog.cppm", "../../base/memory/watchdog.cpp", "../../base/memory/watchdog_linux.cpp", "../../base/memory/watchdog_darwin.cpp", "../../base/memory/watchdog_other.cpp", "../../base/memory/watchdog_windows.cpp"] }
 
 unified-stream = { sources = ["../socket/unified_stream.cppm"] }
@@ -148,7 +154,7 @@ nghttp3 = { version = "=1.20.0", embed = true }
 [feature-deps.http2-client]
 nghttp2 = { version = "=1.72.0", embed = true }
 
-[feature-deps.state]
+[feature-deps.state-core]
 crypto = { path = "../../base/crypto" }
 
 [feature-deps.blake3]
@@ -207,7 +213,7 @@ sources = [
 ]
 
 [target.'cfg(os = "linux")'.build]
-ldflags = ["-lpthread"]
+ldflags = ["-pthread"]
 sources = [
     "../../../3rdparty/modules/corosio_linux.cpp",
     "../socket/udp_socket_flags_linux.cpp",

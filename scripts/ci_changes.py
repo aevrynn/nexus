@@ -67,12 +67,14 @@ def select(paths):
         elif re.fullmatch(r"src/(?:app/tools|base/platform)/\w+_linux\.cppm?", path):
             # Keep Android's Linux-based core and the full native Linux checks.
             jobs.update(("android", "linux", "core", "quality", "network"))
-        elif path.startswith(("mcpp/darwin-arm64/", "mcpp/ios-arm64/")):
+        elif path.startswith(("mcpp/darwin-arm64/", "mcpp/ios-arm64/", "mcpp/apple-client/")) or path in {
+            "scripts/build-macos-workspace.sh", "tests/workspace_library.py"
+        }:
             jobs.add("apple")
         elif path.startswith("mcpp/linux-musl-mimalloc/") or path in {
             "scripts/build-linux-musl-mimalloc.sh", "scripts/linux-musl-mimalloc-helpers.sh",
             "tests/control_lifecycle_e2e.py", "tests/control_sse_probe_e2e.py", "tests/control_h2_probe.py",
-            "tests/corpus_cli_replay.py", "tests/quic_active_migration.py",
+            "tests/corpus_cli_replay.py", "tests/quic_active_migration.py", "tests/runtime_entry.py",
             "tests/bench_xudp.py", "tests/xudp_handover.py", "tests/bench_protocols.py", "tests/bench_protocols_test.py", "tests/release_benchmarks.py",
             "tests/framed_udp.py", "tests/snell_hopping_dashboard_rule_explain_e2e.py",
             "tests/tun_hot_reload_e2e.py", "tests/tun_mobile_e2e.py", "tests/soak_handover_stability_e2e.py",
@@ -87,7 +89,7 @@ def select(paths):
         elif (path == "tests/mcpp_module_incremental.py"
               or re.fullmatch(r"tests/(?:support/)?[^/]+\.(?:cpp|hpp)", path)):
             jobs.add("core")
-        elif path.startswith(("android/", ".github/actions/setup-android/")):
+        elif path.startswith(("android/", "mcpp/android-client/", ".github/actions/setup-android/")) or path == "scripts/build-android-workspace.sh":
             jobs.add("android")
         elif path.startswith(("apple/", "packaging/launchd/")) or path == "scripts/package-macos-release.sh":
             jobs.add("apple")

@@ -73,31 +73,23 @@ object SecretFileIO {
         }
     }
 
-    fun atomicWriteSecret0600(target: File, content: String) {
+    fun atomicWriteSecret0600(target: File, content: String, beforeCommit: () -> Unit = {}) {
         val parent = target.parentFile ?: error("Missing parent directory for ${target.path}")
         parent.mkdirs()
-        val tmp = File(parent, ".${target.name}.${System.nanoTime()}.tmp")
+        val tmp = try {
+            Files.createTempFile(
+                parent.toPath(), ".${target.name}.", ".tmp",
+                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")),
+            ).toFile()
+        } catch (_: UnsupportedOperationException) {
+            File.createTempFile(".${target.name}.", ".tmp", parent).also(::restrictFile0600)
+        }
         try {
-            if (tmp.exists()) tmp.delete()
-            val createdPosix = runCatching {
-                Files.createFile(
-                    tmp.toPath(),
-                    PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")),
-                )
-                true
-            }.getOrDefault(false)
-            if (!createdPosix) {
-                tmp.createNewFile()
-                restrictFile0600(tmp)
-            }
             tmp.writeText(content, Charsets.UTF_8)
-            if (!tmp.renameTo(target)) {
-                throw java.io.IOException("Atomic rename failed for ${target.name}")
-            }
-            restrictFile0600(target)
-        } catch (t: Throwable) {
+            beforeCommit()
+            if (!tmp.renameTo(target)) throw java.io.IOException("Atomic rename failed for ${target.name}")
+        } finally {
             ignoreFailure { tmp.delete() }
-            throw t
         }
     }
 
@@ -164,13 +156,11 @@ object SecretFileIO {
     fun wipeAndDeleteDir(dir: File) {
         if (!dir.exists() || Files.isSymbolicLink(dir.toPath())) return
         ignoreFailure {
-            dir.walkBottomUp().forEach { f ->
-                if (f.isFile || Files.isSymbolicLink(f.toPath())) {
-                    wipeAndDeleteFile(f)
-                } else {
-                    f.delete()
-                }
+            dir.listFiles()?.forEach { child ->
+                if (!Files.isSymbolicLink(child.toPath()) && child.isDirectory) wipeAndDeleteDir(child)
+                else wipeAndDeleteFile(child)
             }
+            dir.delete()
         }
     }
 }

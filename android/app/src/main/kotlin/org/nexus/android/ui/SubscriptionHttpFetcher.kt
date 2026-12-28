@@ -1,14 +1,10 @@
 package org.nexus.android.ui
 
-import org.nexus.android.bridge.model.ShareLinkParser
 import org.nexus.android.bridge.profile.SecretFileIO
 import org.nexus.android.bridge.workspace.AndroidHostConfig
-import org.nexus.android.bridge.workspace.ProfileReplacement
 import org.nexus.android.bridge.workspace.SubscriptionInfoParser
 import org.nexus.android.bridge.workspace.SubscriptionItem
 import org.nexus.android.bridge.workspace.SubscriptionUsage
-import org.nexus.android.bridge.workspace.WorkspaceDefaults
-import org.nexus.android.bridge.workspace.WorkspaceDocument
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -90,29 +86,6 @@ internal object SubscriptionHttpFetcher {
                 updatedAtMs = nowMs,
             )
         } else s
-    }
-
-    fun applyFallbackRefresh(
-        doc: WorkspaceDocument,
-        sub: SubscriptionItem,
-        payload: String,
-        usage: SubscriptionUsage,
-        nowMs: Long,
-    ): Pair<WorkspaceDocument?, String> {
-        val lines = SecretFileIO.decodeSubscriptionLines(payload)
-        val parsedNodes = lines.mapNotNull { ShareLinkParser.parse(it).getOrNull() }
-            .mapIndexed { idx, p ->
-                WorkspaceDefaults.fromParsedOutbound(
-                    id = "${sub.id}_${idx + 1}_${SecretFileIO.sanitizeId(p.tag)}",
-                    parsed = p,
-                    subscriptionId = sub.id,
-                )
-            }
-        val filtered = ProfileReplacement.filterOutboundsByRegex(parsedNodes, sub.includeRegex, sub.excludeRegex)
-        val replaced = ProfileReplacement.replaceSubscriptionOutbounds(doc, sub.id, filtered)
-        if (replaced.abortedEmpty) return null to "订阅无有效出站"
-        val nextSubs = mergeSubscriptionHeaders(replaced.workspace.subscriptions, sub.id, usage, nowMs)
-        return replaced.workspace.copy(subscriptions = nextSubs) to "已更新 · 保留 ${replaced.matchedCount} 新增 ${replaced.addedCount}"
     }
 
     fun sanitizeRequestHeaders(headers: Map<String, String>): Map<String, String> =

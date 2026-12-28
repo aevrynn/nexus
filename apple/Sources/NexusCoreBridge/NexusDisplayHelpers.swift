@@ -285,16 +285,7 @@ public enum NexusDisplayCopy {
             }
         }
         if let bridgeError = error as? WorkspaceBridgeError {
-            switch bridgeError {
-            case .hookUnavailable: return "核心未就绪"
-            case .emptyPassphrase: return "同步口令为空"
-            case .emptySelection: return "未选择导出项"
-            case .rawConfigNotShareable: return "原始配置不支持分享"
-            case .invalidShareURI(let reason): return reason.isEmpty ? "分享链接无效" : "分享链接无效：\(reason)"
-            case .invalidEnvelopeFormat: return "格式不支持"
-            case .invalidJSON: return "配置解析失败"
-            case .coreRejected: return "配置应用失败"
-            }
+            return bridgeError.errorDescription ?? "配置应用失败"
         }
         if let secretError = error as? WorkspaceSecretError {
             switch secretError {

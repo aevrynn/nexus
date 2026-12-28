@@ -336,7 +336,6 @@ namespace provider {
         auto pending = std::make_shared<PendingSyncSecretBatch>();
         StagedWorkspaceSyncOpen staged{};
         staged.result = open_workspace_sync_core(envelope_json, passphrase, secrets_dir, false, pending.get());
-        staged.result_json = serialize_sync_open_result_json(staged.result);
         if (staged.result.ok && !pending->empty()) staged.pending_secrets = std::move(pending);
         return staged;
     }

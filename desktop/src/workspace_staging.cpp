@@ -29,26 +29,6 @@ namespace desktop_ui_helpers {
         }
     }
 
-    auto ScopedTempFile::create_private_exclusive(std::filesystem::path candidate, std::string_view content) -> bool {
-        wipe_and_remove();
-        if (candidate.empty()) return false;
-        if (!desktop::write_private_file_exclusive(candidate, content)) return false;
-        path = std::move(candidate);
-        ok = true;
-        return true;
-    }
-
-    auto ScopedTempFile::wipe_and_remove() noexcept -> void {
-        if (!ok || path.empty()) {
-            path.clear();
-            ok = false;
-            return;
-        }
-        wipe_and_remove_private_file(path);
-        path.clear();
-        ok = false;
-    }
-
     auto ScopedPrivateDir::cleanup() noexcept -> void {
         if (committed || path.empty()) return;
         desktop::wipe_and_remove_private_dir(path);

@@ -42,9 +42,9 @@ auto desktop::run_window(char** argv) -> int {
         db_open_error = opened.error();
     }
 
-    desktop::CoreSupervisor supervisor(paths.core_binary_path);
+    desktop::CoreSupervisor supervisor(paths.core_binary_path, paths.service_config_path);
     supervisor.set_runtime_dirs(paths.data_dir, paths.log_dir);
-    desktop::HttpControlClient http_ctrl("127.0.0.1", 19090);
+    desktop::HttpControlClient http_ctrl({}, 0);
     desktop::SystemProxyController sys_proxy;
     std::vector<desktop::OutboundGroupSnapshot> cached_groups;
     std::unordered_set<std::string> pinned_members;
@@ -80,7 +80,10 @@ auto desktop::run_window(char** argv) -> int {
         ui->set_diagnostic_message(slint::SharedString(msg));
         desktop_ui_helpers::push_toast(*ui, msg, "error");
     }
-    worker.post([weak_ui] {
+    if (supervisor.external()) {
+        ui->set_system_proxy_supported(false);
+        ui->set_system_proxy_enabled(false);
+    } else worker.post([weak_ui] {
         bool supported = desktop::SystemProxyController::supported();
         on_ui_thread(weak_ui, [supported](auto& s) { s->set_system_proxy_supported(supported); });
     });
@@ -138,7 +141,7 @@ auto desktop::run_window(char** argv) -> int {
     auto poll_telemetry = [&](bool refresh_groups_too) {
         desktop_ui_helpers::poll_telemetry_async(
             weak_ui, worker, http_ctrl, cached_groups, pinned_members, member_model, rate_tracker, metrics_in_flight,
-            refresh_groups_too, sync_tray, record_traffic_totals, on_groups_synced);
+            refresh_groups_too, sync_tray, record_traffic_totals, on_groups_synced, supervisor.external() ? &supervisor : nullptr);
     };
 
     desktop_ui_helpers::LiveInspectController inspect_ctrl{
@@ -191,7 +194,12 @@ auto desktop::run_window(char** argv) -> int {
         inspect_ctrl.reset_ws_fallback();
         bool const starting = !supervisor.running();
         if (starting) last_log_seq.store(0, std::memory_order_release);
-        ui->set_restore_outbound_mode(starting);
+        if (supervisor.external() && !starting) {
+            inspect_ctrl.cancel_probes();
+            inspect_ctrl.stop_log_stream();
+            last_sample.reset();
+        }
+        ui->set_restore_outbound_mode(starting && !supervisor.external());
         auto sys_proxy_rebind = (starting && ui->get_system_proxy_enabled())
             ? desktop::select_system_proxy_endpoint(desktop_ui_helpers::read_inbounds_from_ui(*ui))
             : std::nullopt;
@@ -206,6 +214,10 @@ auto desktop::run_window(char** argv) -> int {
 
     ui->global<nexus_ui::ControlInspectState>().on_restart_core([&] {
         bool en = is_en_ui(*ui);
+        if (supervisor.external()) {
+            desktop_ui_helpers::push_toast(*ui, tr(en, "请通过系统服务重启", "Restart using the system service manager"), "info");
+            return;
+        }
         if (!supervisor.running()) { desktop_ui_helpers::push_toast(*ui, tr(en, "未连接", "Disconnected"), "warn"); return; }
         if (lifecycle_busy.exchange(true, std::memory_order_acq_rel)) return;
         ui->set_core_error_message(slint::SharedString(""));
@@ -335,7 +347,8 @@ auto desktop::run_window(char** argv) -> int {
             ui->set_system_proxy_enabled(false);
             worker.post([&sys_proxy] { (void)sys_proxy.restore(); });
             auto err = supervisor.last_error();
-            auto msg = err.empty() ? tr(en, "服务已退出", "Service exited") : (tr(en, "服务异常退出: ", "Service exited: ") + err);
+            auto msg = supervisor.external() ? tr(en, "本机服务连接已断开", "Lost service connection")
+                : err.empty() ? tr(en, "服务已退出", "Service exited") : (tr(en, "服务异常退出: ", "Service exited: ") + err);
             ui->set_diagnostic_ok(false); ui->set_diagnostic_message(slint::SharedString(msg));
             ui->set_core_error_message(slint::SharedString(msg));
             desktop_ui_helpers::push_toast(*ui, msg, "error");
@@ -387,6 +400,7 @@ auto desktop::run_window(char** argv) -> int {
     }
     schedule_telemetry();
     sync_tray();
+    if (supervisor.external()) ui->invoke_toggle_core();
     slint::run_event_loop(slint::EventLoopMode::RunUntilQuit);
     quit_once.store(true, std::memory_order_release);
     persist_prefs();

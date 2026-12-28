@@ -111,6 +111,15 @@ namespace rules {
         return hit == Truth::yes ? guard : hit;
     }
 
+    auto RouteProgram::compile_ordered(std::span<ProgramRule const> rules, std::size_t fallback,
+        std::size_t outbound_count, std::uint32_t sniff_timeout_ms) -> std::expected<RouteProgram, std::string> {
+        if (fallback >= outbound_count || fallback == 1 || !sniff_timeout_ms || sniff_timeout_ms > 10000)
+            return std::unexpected("invalid ordered TCP fallback or sniff timeout");
+        auto program = compile(rules, outbound_count);
+        if (!program) return std::unexpected(std::move(program.error().message));
+        return std::move(*program);
+    }
+
     auto RouteProgram::compile(std::span<ProgramRule const> rules, std::size_t outbound_count)
         -> std::expected<RouteProgram, Error> {
         if (!outbound_count || rules.size() > max_program_nodes)

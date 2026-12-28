@@ -1,18 +1,10 @@
 package org.nexus.android.bridge.workspace
 
 import org.nexus.android.bridge.profile.SecretFileIO
-import java.io.File
 import java.util.UUID
 
-/**
- * Unified SQLite 3 (WAL)-backed store for Layer 1 portable Workspace v2 documents,
- * with race-free first-launch default initialization and on-demand `0600` JSON
- * materialization for Core CLI invocations and E2EE sync.
- */
-class WorkspaceStore(
-    val rootDir: File,
-    val db: NexusClientDatabase = NexusClientDatabase.inMemory(),
-) {
+/** Portable workspaces live in SQLite. Only explicit exports create a portable document. */
+class WorkspaceStore(private val db: NexusClientDatabase) {
     fun loadOrInit(): WorkspaceDocument {
         db.loadWorkspace()?.let { return it }
         val initial = WorkspaceDocument(
@@ -36,6 +28,18 @@ class WorkspaceStore(
         return persisted
     }
 
+    fun saveIfUnchanged(
+        expected: WorkspaceDocument,
+        replacement: WorkspaceDocument,
+        bumpRevision: Boolean = true,
+    ): Boolean {
+        val next = if (bumpRevision) replacement.copy(
+            revision = Math.addExact(expected.revision, 1L),
+            updatedAtMs = System.currentTimeMillis(),
+        ) else replacement
+        return db.commitWorkspaceIfUnchanged(expected, next)
+    }
+
     fun listOutboundSummaries(): List<OutboundSummary> {
         if (!db.hasWorkspaceData()) loadOrInit()
         return db.listOutboundSummaries()
@@ -45,19 +49,11 @@ class WorkspaceStore(
         db.updateGroupSelectedTarget(groupId, selectedTarget)
     }
 
-    fun writeCoreInputFile(targetFile: File, doc: WorkspaceDocument = loadOrInit()): File {
-        val encoded = WorkspaceJsonCodec.encode(doc, indentSpaces = 2)
-        SecretFileIO.atomicWriteSecret0600(targetFile, encoded)
-        return targetFile
-    }
+    fun workspaceJson(doc: WorkspaceDocument = loadOrInit()): String =
+        WorkspaceJsonCodec.encode(doc, indentSpaces = 0)
 
     fun exportPortableJson(doc: WorkspaceDocument = loadOrInit()): String =
         WorkspaceJsonCodec.encode(doc, indentSpaces = 2)
-
-    fun importPortableJson(rawJson: String, bumpRevision: Boolean = true): WorkspaceDocument {
-        val decoded = WorkspaceJsonCodec.decode(rawJson)
-        return save(decoded, bumpRevision = bumpRevision)
-    }
 
     companion object {
         fun newOutboundId(prefix: String = "ob"): String =

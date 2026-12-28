@@ -15,6 +15,7 @@ module provider.secret_file;
 import std;
 import crypto;
 import encoding.hex;
+import platform.os_fs;
 
 namespace provider {
     namespace {
@@ -111,6 +112,12 @@ namespace provider {
                    !name.contains('/') && !name.contains('\0');
         }
 
+        auto take_component(std::string_view& path) noexcept -> std::string_view {
+            auto part = platform::take_path_component(path);
+            while (part == ".") part = platform::take_path_component(path);
+            return part;
+        }
+
         auto stat_to_identity(struct stat const& st) noexcept -> SecretFileIdentity {
             return {static_cast<std::uint64_t>(st.st_dev), static_cast<std::uint64_t>(st.st_ino), true};
         }
@@ -127,18 +134,15 @@ namespace provider {
             if (root_fd < 0) return std::unexpected("cannot open filesystem root");
             FdGuard cur(root_fd);
 
-            std::vector<std::string> parts;
-            for (auto const& comp : abs.relative_path()) {
-                auto s = comp.string();
-                if (s.empty() || s == ".") continue;
-                if (s == ".." || s.contains('/') || s.contains('\0'))
-                    return std::unexpected("invalid component in secrets-dir: " + dir.string());
-                parts.push_back(std::move(s));
-            }
-            if (parts.empty()) return std::unexpected("refusing to use filesystem root as secrets-dir");
+            std::string_view remaining = abs.native();
+            if (remaining.contains('\0')) return std::unexpected("invalid component in secrets-dir");
+            auto part = take_component(remaining);
+            if (part.empty()) return std::unexpected("refusing to use filesystem root as secrets-dir");
 
-            for (std::size_t i = 0; i < parts.size(); ++i) {
-                auto const& name = parts[i];
+            std::string name;
+            for (; !part.empty(); part = take_component(remaining)) {
+                if (part == "..") return std::unexpected("invalid component in secrets-dir: " + dir.string());
+                name.assign(part);
                 int next = ::openat(cur.fd, name.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
                 if (next < 0 && errno == ENOENT && create_missing) {
                     if (::mkdirat(cur.fd, name.c_str(), 0700) != 0 && errno != EEXIST)
@@ -421,18 +425,17 @@ namespace provider {
         auto lock_r = lock_secrets_dir(cur.fd, false, false);
         if (!lock_r) return std::unexpected(lock_r.error());
 
-        std::vector<std::string> parts;
-        for (auto const& comp : rel_path) {
-            auto s = comp.string();
-            if (s.empty() || s == ".") continue;
-            if (!valid_secret_leaf_name(s))
+        std::string_view remaining = rel_path.native();
+        auto part = take_component(remaining);
+        if (part.empty()) return std::unexpected("empty relative secret path");
+        std::string name;
+        for (;;) {
+            if (!valid_secret_leaf_name(part))
                 return std::unexpected("invalid relative secret path component");
-            parts.push_back(std::move(s));
-        }
-        if (parts.empty()) return std::unexpected("empty relative secret path");
-
-        for (std::size_t i = 0; i + 1u < parts.size(); ++i) {
-            int next = ::openat(cur.fd, parts[i].c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+            name.assign(part);
+            part = take_component(remaining);
+            if (part.empty()) break;
+            int next = ::openat(cur.fd, name.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
             if (next < 0) return std::unexpected("cannot open secret subdirectory safely");
             FdGuard next_g(next);
             struct stat dst{};
@@ -442,7 +445,7 @@ namespace provider {
             cur = std::move(next_g);
         }
 
-        int raw_fd = ::openat(cur.fd, parts.back().c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+        int raw_fd = ::openat(cur.fd, name.c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
         if (raw_fd < 0) return std::unexpected("cannot open managed secret file safely");
         FdGuard fd(raw_fd);
         struct stat st{};

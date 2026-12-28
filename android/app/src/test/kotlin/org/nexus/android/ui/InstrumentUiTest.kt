@@ -1,5 +1,7 @@
 package org.nexus.android.ui
 
+import org.nexus.android.bridge.workspace.RouteExplanation
+
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import org.nexus.android.bridge.ipc.OutboundProbeResult
@@ -152,21 +154,21 @@ class InstrumentUiTest {
         assertEquals("api.github.com:8443", normalizeExplainTarget("api.github.com:8443"))
         assertEquals("[2606:4700:4700::1111]:443", normalizeExplainTarget("2606:4700:4700::1111"))
 
-        val parsed = parseExplainOneline("dns=remote-doh route=geosite-dev action=route outbound=proxy", running = true)
+        val parsed = summarizeRoute(RouteExplanation("remote-doh", "route", "proxy"), running = true)
         assertNotNull(parsed)
-        assertEquals("remote-doh", parsed!!.dnsPolicy)
-        assertEquals("geosite-dev", parsed.routeRule)
+        assertEquals("remote-doh", parsed.dnsPolicy)
+        assertEquals("默认规则", parsed.routeRule)
         assertEquals("代理分流", parsed.action)
         assertEquals("proxy", parsed.outbound)
         assertFalse(parsed.isOffline)
 
-        val offlineReject = parseExplainOneline("dns=reject:rcode=3 route=ads action=reject outbound=block", running = false)
+        val offlineReject = summarizeRoute(RouteExplanation("reject:rcode=3", "reject", "block"), running = false)
         assertNotNull(offlineReject)
-        assertEquals("DNS 拦截", offlineReject!!.dnsPolicy)
+        assertEquals("DNS 拦截", offlineReject.dnsPolicy)
         assertEquals("拦截", offlineReject.action)
         assertTrue(offlineReject.isOffline)
 
-        assertNull(parseExplainOneline("rule explain: invalid config"))
+        assertEquals("香港 A = 1", summarizeRoute(RouteExplanation("none", "route", "香港 A = 1")).outbound)
 
         assertTrue(isFakeIpAddress("198.18.0.42"))
         assertTrue(isFakeIpAddress("198.19.255.1"))
@@ -213,9 +215,9 @@ class InstrumentUiTest {
     @Test
     fun quickCommandActionFilteringRuleLocalizationAndProbeableGroup() {
         // rule:<N> localization
-        val indexedRule = parseExplainOneline("dns=remote route=rule:3 action=route outbound=proxy", running = true)
+        val indexedRule = summarizeRoute(RouteExplanation("remote", "route", "proxy", 2), running = true)
         assertNotNull(indexedRule)
-        assertEquals("规则 #3", indexedRule!!.routeRule)
+        assertEquals("规则 #3", indexedRule.routeRule)
 
         // > command filtering (running vs stopped)
         assertEquals(7, filterQuickCommandActions("", running = true, outboundMode = "rule").size)

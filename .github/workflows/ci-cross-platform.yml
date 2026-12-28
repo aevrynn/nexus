@@ -319,8 +319,10 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'pull_request'
         uses: actions/cache@v6
         with:
-          path: target/ci-apple/nexus
-          key: apple-core-v1-${{ runner.arch }}-${{ env.SIDECAR_PROFILE }}-${{ steps.swift-env.outputs.id }}-${{ steps.swift-env.outputs.core }}
+          path: |
+            target/ci-apple/nexus
+            target/ci-apple/libnexus_workspace.dylib
+          key: apple-core-v2-${{ runner.arch }}-${{ env.SIDECAR_PROFILE }}-${{ steps.swift-env.outputs.id }}-${{ steps.swift-env.outputs.core }}
       - name: Install pinned mcpp on macOS arm64
         if: steps.mac-core.outputs.cache-hit != 'true' || needs.audit.outputs.apple_desktop == 'true'
         uses: ./.github/actions/setup-mcpp
@@ -342,6 +344,7 @@ jobs:
           path: |
             ~/.mcpp/build-cache
             mcpp/darwin-arm64/target
+            mcpp/apple-client/target
             desktop/target
           key: apple-macos-build-v3-${{ env.SIDECAR_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ steps.swift-env.outputs.core }}-${{ hashFiles('desktop/mcpp.*', 'desktop/build.mcpp', 'desktop/slint-plugin/**', 'desktop/src/**', 'desktop/ui/**', 'desktop/tests/process_lifecycle_test.cpp') }}
           restore-keys: |
@@ -366,6 +369,7 @@ jobs:
           DARWIN_BIN="$(find mcpp/darwin-arm64/target -path "*/$LINEAGE/bin/nexus" -type f -perm +111 | head -n 1)"
           test -x "$DARWIN_BIN"
           install -m 755 "$DARWIN_BIN" target/ci-apple/nexus
+          bash scripts/build-macos-workspace.sh target/ci-apple
       - name: Verify macOS arm64 core and package the Swift app with its icon
         run: |
           bash scripts/build-apple-xcframework.sh --dry-run
@@ -375,9 +379,11 @@ jobs:
           # Exercise the bundle layout with the CI sidecar. Release builds use a separate PGO core.
           APP_BIN="$PWD/target/ci-apple/NexusMenuBarApp"
           out="$RUNNER_TEMP/macos"
-          bash scripts/package-macos-release.sh --app-bin "$APP_BIN" "$DARWIN_BIN" 0.1.0 arm64 "$out"
+          bash scripts/package-macos-release.sh --workspace-lib target/ci-apple/libnexus_workspace.dylib \
+            --app-bin "$APP_BIN" "$DARWIN_BIN" 0.1.0 arm64 "$out"
           ditto -x -k "$out"/*.app.zip "$out"
           cmp desktop/ui/icons/nexus-prism.svg "$out/Nexus.app/Contents/Resources/nexus-desktop.svg"
+          python3 tests/workspace_library.py "$out/Nexus.app/Contents/Frameworks/libnexus_workspace.dylib"
 
   linux-musl-build:
     needs: audit
@@ -472,6 +478,7 @@ jobs:
           NEXUS_IO_BACKEND=epoll dist-musl/nexus --version --json | tee /dev/stderr | grep -q '"backend":"epoll"'
           NEXUS_IO_BACKEND=epoll dist-musl/nexus-client --version --json | tee /dev/stderr | grep -q '"backend":"epoll"'
           NEXUS_IO_BACKEND=epoll dist-musl/nexus-client --version --json | grep -q '"client-only"'
+          python3 tests/runtime_entry.py dist-musl/nexus-client --client
           TMP_SMOKE="$(mktemp -d)"
           NEXUS_IO_BACKEND=epoll python3 scripts/pgo-train-loopback.py dist-musl/nexus-client \
             --profraw-dir "$TMP_SMOKE" --client-only --server-binary dist-musl/nexus --allow-empty-profraw

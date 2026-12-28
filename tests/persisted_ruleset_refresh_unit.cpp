@@ -270,7 +270,7 @@ namespace {
                 "  final \"direct\"\n}}\n",
                 cache_dir.string(), cert.string(), c1_tag, cert.string(), srv.port, path, fmt, hc, interval_ms, sha_prop);
         };
-        auto cold_start = [&](cli::run_detail::RemoteRulesetManager& mgr, std::string const& kdl, cli::RuleFileInput& in) {
+        auto cold_start = [&](cli::run_detail::RemoteRulesetManager& mgr, std::string const& kdl, route_config::RuleFileInput& in) {
             auto c = config::parse_kdl(kdl);
             check(bool(c), c ? "parse rs kdl" : c.error());
             return c && mgr.fetch_initial(*c, kdl, in).has_value();
@@ -278,7 +278,7 @@ namespace {
         auto hot_reload = [&](cli::run_detail::RemoteRulesetManager& mgr, std::string const& kdl, bool commit = false) {
             auto c = config::parse_kdl(kdl);
             check(bool(c), c ? "parse rs kdl" : c.error());
-            cli::RuleFileInput in(cfg_path);
+            route_config::RuleFileInput in(cfg_path);
             if (!c) return false;
             auto st = mgr.prepare_reload(*c, kdl, in);
             if (st && commit) mgr.commit_reload(std::move(*st));
@@ -290,11 +290,11 @@ namespace {
         auto c1 = config::parse_kdl(k1);
         if (!c1) { check(false, c1.error()); return; }
         cli::run_detail::RemoteRulesetManager m1, m2, m_part, m_exp, m_skew, m_bad, m_sha, m_c2, m_b, m_fmt, m_fmt_r;
-        cli::RuleFileInput in1(cfg_path), in2(cfg_path), in_part(cfg_path), in_tmp(cfg_path);
+        route_config::RuleFileInput in1(cfg_path), in2(cfg_path), in_part(cfg_path), in_tmp(cfg_path);
 
         // 1-2. Cold start fetches once; cold restart within interval makes 0 upstream HTTP requests!
         check(cold_start(m1, k1, in1) && srv.rs_a_hits.load() == 1, "RS initial cold start fetched once");
-        cli::RuleFileInput staged_input(cfg_path);
+        route_config::RuleFileInput staged_input(cfg_path);
         auto original = in1.read(url_a);
         auto staged = m1.prepare_reload(*c1, k1, staged_input);
         auto cached = staged_input.read(url_a);

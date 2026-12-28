@@ -3,6 +3,8 @@
 #endif
 
 import std;
+import provider.workspace_compose;
+import diagnostics.udp_probe;
 import desktop.desktop_host_config;
 import desktop.share_link;
 import desktop.telemetry_store;
@@ -89,6 +91,15 @@ namespace {
                reloaded->sync_passphrase == host.sync_passphrase && reloaded->webdav_last_etag == "\"etag-42\"" &&
                reloaded->webdav_last_revision == 12, "host.json round-trips WebDAV & sync passphrase");
 
+        desktop::set_webdav_target(host, host.webdav_url, host.webdav_username);
+        expect(host.webdav_last_revision == 12 && host.webdav_last_etag == "\"etag-42\"", "same target keeps sync state");
+        desktop::set_webdav_target(host, host.webdav_url, "bob");
+        expect(!host.webdav_last_revision && host.webdav_last_etag.empty(), "new WebDAV account resets sync state");
+        host.webdav_last_etag = "\"etag-4\"";
+        host.webdav_last_revision = 4;
+        desktop::set_webdav_target(host, "https://dav.example.net/other/", "bob");
+        expect(!host.webdav_last_revision && host.webdav_last_etag.empty(), "new WebDAV path resets sync state");
+
         auto ws = desktop::make_default_workspace();
         auto ws_json = desktop::workspace_to_json(ws);
         expect(!ws_json.contains("webdav_url") && !ws_json.contains("webdav_password") &&
@@ -100,167 +111,69 @@ namespace {
         std::filesystem::remove_all(dir, ec);
     }
 
-    auto test_share_sync_and_udp_probe_parsers_and_argvs() -> void {
-        auto ex = desktop::parse_share_export_json(
-            R"({"ok":true,"uri":"nexus://share/v1/eyJzY2hlbWFfdmVyc2lvbiI6MX0","exported_count":2,"warnings":[],"errors":[]})");
-        expect(ex.ok && ex.uri.starts_with("nexus://share/v1/") && ex.exported_count == 2, "export-share JSON parsed");
+    auto test_direct_workspace_operations() -> void {
+        auto doc = desktop::make_default_workspace();
+        desktop::OutboundItem outbound{
+            .id = "edge", .tag = desktop::make_outbound_tag("edge"),
+            .name = "Edge", .subscription_id = "manual", .kind = "protocol",
+        };
+        outbound.node = {.protocol = "trojan", .server = "edge.example", .port = 443, .password = "example-only"};
+        doc.outbounds.push_back(outbound);
+        doc.groups[0].selected_target = outbound.id;
+        auto json = desktop::workspace_to_json(doc);
+        auto shared = provider::export_workspace_share(json, {outbound.id});
+        expect(shared.ok && shared.uri.starts_with("nexus://share/v1/") && shared.exported_count == 1, "export a share");
+        auto imported = provider::import_workspace_share(
+            desktop::workspace_to_json(desktop::make_default_workspace()), shared.uri, "manual");
+        expect(imported.ok && imported.imported_ids.size() == 1, "import the share");
+        auto restored = desktop::workspace_from_json(imported.workspace_json);
+        expect(restored && restored->outbounds.size() == 1 && restored->outbounds.front().node.password == "example-only",
+               "import preserved the outbound and credentials");
+        expect(!provider::import_workspace_share(json, "nexus://share/v1/invalid").ok, "reject a malformed share");
+        expect(!provider::export_workspace_share(json, {"missing"}).ok, "reject a missing share root");
 
-        expect(desktop::parse_sync_envelope_meta(R"({"format":"nexus-sync-v1","ciphertext_b64":"AQID"})").valid,
-               "recognize the core sync envelope format");
+        auto dir = make_temp_dir("direct-sync");
+        auto sealed = provider::seal_workspace_sync(json, "synthetic-passphrase", "Desktop", dir.string());
+        expect(sealed.ok && !sealed.envelope_json.contains("example-only"), "seal without a passphrase file");
+        auto meta = desktop::parse_sync_envelope_meta(sealed.envelope_json);
+        expect(meta.valid && meta.device_label == "Desktop", "recognize the generated envelope");
         expect(!desktop::parse_sync_envelope_meta(R"({"format":"nexus-sync-v2","ciphertext_b64":"AQID"})").valid,
                "workspace version must not be treated as the envelope version");
-
-        auto im = desktop::parse_share_import_json(
-            R"({"ok":true,"imported_ids":["p1","p2"],"warnings":["remapped"],"errors":[],"workspace_json":"{}"})");
-        expect(im.ok && im.imported_ids.size() == 2 && im.workspace_json == "{}", "import-share JSON parsed");
-
-        auto seal = desktop::parse_sync_seal_json(
-            R"({"ok":true,"revision":9,"updated_at_ms":1764000001000,"envelope_sha256":"abcd","warnings":[],"errors":[],"envelope_json":"{\"format\":\"nexus-sync-v1\"}"})");
-        expect(seal.ok && seal.revision == 9 && !seal.envelope_json.empty(), "seal-sync JSON parsed");
-
-        auto open = desktop::parse_sync_open_json(
-            R"({"ok":true,"revision":9,"updated_at_ms":1764000001000,"device_label":"Phone","warnings":[],"errors":[],"restored_secret_files":["/cfg/secrets/sec-abc.secret"],"workspace_json":"{\"schema_version\":2}"})");
-        expect(open.ok && open.revision == 9 && open.device_label == "Phone" &&
-               open.restored_secret_files.size() == 1 && open.restored_secret_files[0] == "/cfg/secrets/sec-abc.secret",
-            "open-sync JSON parsed including restored_secret_files");
-
-        auto stun = desktop::parse_udp_probe_json(
-            R"({"ok":true,"kind":"stun","via_socks5":true,"rtt_ms":24,"attempts":1,"detail":"mapped 203.0.113.9:51820","error":""})");
-        expect(stun.ok && stun.kind == "stun" && stun.via_socks5 && stun.rtt_ms == 24 && stun.detail.contains("203.0.113.9"),
-            "udp-probe STUN JSON parsed");
-
-        std::array<std::string, 2> ids{"p-a", "p-b"};
-        auto ex_argv = desktop::build_export_share_argv("/usr/bin/nexus", "/cfg/ws.json", ids);
-        expect(ex_argv.size() == 10 && ex_argv[2] == "export-share" && ex_argv.back() == "--json-result", "export-share argv");
-
-        auto im_argv = desktop::build_import_share_argv("/usr/bin/nexus", "/cfg/ws.json", "/cfg/secrets/uri.tmp", "manual");
-        expect(im_argv.size() == 10 && im_argv[2] == "import-share" && im_argv[5] == "--uri-file" && im_argv.back() == "--json-result",
-            "P1 #1: import-share argv uses --uri-file (never raw secret URI on argv)");
-
-        auto udp_argv = desktop::build_udp_probe_argv("/usr/bin/nexus", "stun", "", "127.0.0.1:7890", 3000, 2);
-        expect(udp_argv.size() == 12 && udp_argv[1] == "tools" && udp_argv[2] == "udp-probe" && udp_argv.back() == "--json",
-            "udp-probe argv");
-
-        auto has_flag_pair = [](std::vector<std::string> const& argv, std::string_view flag, std::string_view val) -> bool {
-            for (std::size_t i = 0; i + 1 < argv.size(); ++i) {
-                if (argv[i] == flag && argv[i + 1] == val) return true;
-            }
-            return false;
-        };
-        auto has_flag = [](std::vector<std::string> const& argv, std::string_view flag) -> bool {
-            return std::ranges::find(argv, flag) != argv.end();
-        };
-
-        // M-4: seal-sync & open-sync argv builders emit --secrets-dir <dir> when non-empty and omit when empty.
-        auto seal_argv = desktop::build_seal_sync_argv(
-            "/usr/bin/nexus", "/cfg/ws.json", "/cfg/secrets/pass.tmp", "Linux-Box", "/cfg/secrets");
-        expect(seal_argv.size() == 12 && seal_argv[1] == "workspace" && seal_argv[2] == "seal-sync" &&
-               has_flag_pair(seal_argv, "--workspace", "/cfg/ws.json") &&
-               has_flag_pair(seal_argv, "--passphrase-file", "/cfg/secrets/pass.tmp") &&
-               has_flag_pair(seal_argv, "--device-label", "Linux-Box") &&
-               has_flag_pair(seal_argv, "--secrets-dir", "/cfg/secrets") &&
-               seal_argv.back() == "--json-result",
-            "M-4: build_seal_sync_argv emits --secrets-dir <dir>");
-
-        auto seal_argv_no_sec = desktop::build_seal_sync_argv(
-            "/usr/bin/nexus", "/cfg/ws.json", "/cfg/secrets/pass.tmp", "", {});
-        expect(seal_argv_no_sec.size() == 8 && !has_flag(seal_argv_no_sec, "--secrets-dir") &&
-               !has_flag(seal_argv_no_sec, "--device-label") && seal_argv_no_sec.back() == "--json-result",
-            "M-4: build_seal_sync_argv omits --secrets-dir when empty");
-        expect(desktop::build_seal_sync_argv({}, "/cfg/ws.json", "/cfg/secrets/pass.tmp").empty(),
-            "M-4: build_seal_sync_argv rejects missing required args");
-
-        auto open_argv = desktop::build_open_sync_argv(
-            "/usr/bin/nexus", "/cfg/secrets/env.tmp", "/cfg/secrets/pass.tmp", "/cfg/secrets");
-        expect(open_argv.size() == 10 && open_argv[1] == "workspace" && open_argv[2] == "open-sync" &&
-               has_flag_pair(open_argv, "--envelope", "/cfg/secrets/env.tmp") &&
-               has_flag_pair(open_argv, "--passphrase-file", "/cfg/secrets/pass.tmp") &&
-               has_flag_pair(open_argv, "--secrets-dir", "/cfg/secrets") &&
-               open_argv.back() == "--json-result",
-            "M-4: build_open_sync_argv emits --secrets-dir <dir>");
-
-        auto open_argv_no_sec = desktop::build_open_sync_argv(
-            "/usr/bin/nexus", "/cfg/secrets/env.tmp", "/cfg/secrets/pass.tmp", {});
-        expect(open_argv_no_sec.size() == 8 && !has_flag(open_argv_no_sec, "--secrets-dir") &&
-               open_argv_no_sec.back() == "--json-result",
-            "M-4: build_open_sync_argv omits --secrets-dir when empty");
-        expect(desktop::build_open_sync_argv("/usr/bin/nexus", {}, "/cfg/secrets/pass.tmp").empty(),
-            "M-4: build_open_sync_argv rejects missing required args");
-
-        // Verify transient passphrase & share-URI files are cleaned up on failure
-        auto dir = make_temp_dir("passwipe");
-        auto sec = dir / "secrets";
-        std::filesystem::create_directories(sec);
-        auto bad_seal = desktop::seal_sync_via_core(dir / "missing-nexus", dir / "ws.json", "my-passphrase", "dev", sec);
-        expect(!bad_seal.ok, "missing binary fails closed");
-        auto bad_imp = desktop::import_share_via_core(dir / "missing-nexus", dir / "ws.json", "nexus://share/v1/abc", "manual", {}, sec);
-        expect(!bad_imp.ok, "missing binary import-share fails closed");
-        std::size_t leftover = 0;
-        for (auto const& _ : std::filesystem::directory_iterator(sec)) ++leftover;
-        expect(leftover == 0, "zero leftover transient passphrase/URI files in secrets_dir");
-
-#ifndef _WIN32
-        // M-4 end-to-end subprocess check: seal_sync_via_core & open_sync_via_core pass --secrets-dir <sec> to core binary.
-        {
-            auto argv_dump = dir / "argv-dump.txt";
-            auto mock_core = dir / "mock-nexus.sh";
-            {
-                std::ofstream sh(mock_core, std::ios::binary);
-                sh << "#!/bin/sh\n"
-                   << ": > \"" << argv_dump.string() << "\"\n"
-                   << "for a in \"$@\"; do printf '%s\\n' \"$a\" >> \"" << argv_dump.string() << "\"; done\n"
-                   << "if [ \"$2\" = \"seal-sync\" ]; then\n"
-                   << "  printf '%s\\n' '{\"ok\":true,\"revision\":4,\"updated_at_ms\":1764000001000,\"envelope_sha256\":\"aa\",\"warnings\":[],\"errors\":[],\"envelope_json\":\"{\\\"format\\\":\\\"nexus-sync-v1\\\"}\"}'\n"
-                   << "else\n"
-                   << "  printf '%s\\n' '{\"ok\":true,\"revision\":4,\"updated_at_ms\":1764000001000,\"device_label\":\"Dev\",\"warnings\":[],\"errors\":[],\"restored_secret_files\":[\"/tmp/sec-1.secret\"],\"workspace_json\":\"{\\\"schema_version\\\":2}\"}'\n"
-                   << "fi\n";
-            }
-            expect(::chmod(mock_core.c_str(), 0700) == 0, "chmod mock-nexus.sh");
-            auto read_argv_lines = [&]() -> std::vector<std::string> {
-                std::ifstream in(argv_dump);
-                std::vector<std::string> lines;
-                std::string line;
-                while (std::getline(in, line)) lines.push_back(line);
-                return lines;
-            };
-
-            auto ws_file = dir / "ws.json";
-            { std::ofstream(ws_file) << R"({"schema_version":2,"revision":4})"; }
-            auto sres = desktop::seal_sync_via_core(mock_core, ws_file, "sync-pass", "Desk-Linux", sec);
-            auto sargs = read_argv_lines();
-            expect(sres.ok && sres.revision == 4 &&
-                   sargs.size() >= 2 && sargs[0] == "workspace" && sargs[1] == "seal-sync" &&
-                   has_flag_pair(sargs, "--secrets-dir", sec.string()) &&
-                   has_flag_pair(sargs, "--device-label", "Desk-Linux") &&
-                   has_flag(sargs, "--json-result"),
-                "M-4: seal_sync_via_core passes --secrets-dir <sec> to core binary");
-
-            auto ores = desktop::open_sync_via_core(mock_core, sres.envelope_json, "sync-pass", sec);
-            auto oargs = read_argv_lines();
-            expect(ores.ok && ores.revision == 4 && ores.restored_secret_files.size() == 1 &&
-                   oargs.size() >= 2 && oargs[0] == "workspace" && oargs[1] == "open-sync" &&
-                   has_flag_pair(oargs, "--secrets-dir", sec.string()) &&
-                   has_flag(oargs, "--json-result"),
-                "M-4: open_sync_via_core passes --secrets-dir <sec> to core binary");
-
-            auto sres_empty = desktop::seal_sync_via_core(mock_core, ws_file, "sync-pass", "Desk-Linux", {});
-            auto sargs_empty = read_argv_lines();
-            expect(sres_empty.ok && !has_flag(sargs_empty, "--secrets-dir"),
-                "M-4: seal_sync_via_core omits --secrets-dir when secrets_dir is empty");
-
-            auto ores_empty = desktop::open_sync_via_core(mock_core, sres_empty.envelope_json, "sync-pass", {});
-            auto oargs_empty = read_argv_lines();
-            expect(ores_empty.ok && !has_flag(oargs_empty, "--secrets-dir"),
-                "M-4: open_sync_via_core omits --secrets-dir when secrets_dir is empty");
-
-            std::size_t after_mock = 0;
-            for (auto const& _ : std::filesystem::directory_iterator(sec)) ++after_mock;
-            expect(after_mock == 0, "M-4: zero leftover transient files in secrets_dir after seal/open");
+        for (auto revision : {"1.5", "-1", "\"2\"", "null", "9223372036854775808"}) {
+            auto bad = std::format(R"({{"format":"nexus-sync-v1","revision":{},"updated_at_ms":1,"ciphertext_b64":"AQID"}})", revision);
+            expect(!desktop::parse_sync_envelope_meta(bad).valid, "invalid revision cannot become a usable conflict marker");
         }
-#endif
-
-        std::error_code ec;
-        std::filesystem::remove_all(dir, ec);
+        auto staged = provider::open_workspace_sync_staged(sealed.envelope_json, "synthetic-passphrase", dir.string());
+        expect(staged.result.ok && !staged.has_pending_secrets() && staged.commit_secrets().has_value(),
+               "structured snapshot requires no temporary secret files");
+        auto opened = provider::open_workspace_sync(sealed.envelope_json, "synthetic-passphrase", dir.string());
+        expect(opened.ok && opened.revision == sealed.revision && opened.workspace_json.contains("example-only"),
+               "open in-process and restore credentials");
+        expect(!provider::open_workspace_sync(sealed.envelope_json, "different-passphrase", dir.string()).ok,
+               "reject the wrong passphrase");
+        expect(std::filesystem::is_empty(dir), "no intermediate workspace, URI, envelope or passphrase files");
+        auto src = dir / "source";
+        auto dst = dir / "destination";
+        auto advanced = desktop::convert_ovpn(
+            "client\ndev tun\nremote vpn.example.net 1194 udp\nremote-random\n"
+            "<ca>\n-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n</ca>\n", src);
+        expect(advanced && advanced->outbounds.front().kind == "custom_kdl", "custom OpenVPN secret fixture");
+        auto& item = advanced->outbounds.front();
+        item.id = "ovpn";
+        item.tag = desktop::make_outbound_tag(item.id);
+        doc.outbounds.push_back(std::move(item));
+        auto bundled = provider::seal_workspace_sync(desktop::workspace_to_json(doc), "sync-pass", "Desktop", src.string());
+        expect(bundled.ok, "bundle an OpenVPN profile");
+        auto pending = provider::open_workspace_sync_staged(bundled.envelope_json, "sync-pass", dst.string());
+        expect(pending.result.ok && pending.has_pending_secrets() && pending.result.restored_secret_files.size() == 1,
+               "decode managed secrets without publishing files");
+        auto restored_path = std::filesystem::path(pending.result.restored_secret_files.front());
+        expect(!std::filesystem::exists(restored_path), "no managed secret is written before local validation");
+        expect(pending.commit_secrets().has_value() && !pending.has_pending_secrets() &&
+               std::filesystem::is_regular_file(restored_path), "publish managed secrets only on commit");
+        std::filesystem::remove_all(dir);
+        auto probe = diagnostics::run_udp_probe({.kind = "invalid"});
+        expect(!probe.ok && !probe.error.empty(), "validate probe input before network IO");
     }
 
     auto test_subscription_crud_and_latency_sync_v2() -> void {
@@ -311,7 +224,7 @@ auto main() -> int {
     try {
         test_webdav_url_validation();
         test_passphrase_and_webdav_isolation_from_workspace();
-        test_share_sync_and_udp_probe_parsers_and_argvs();
+        test_direct_workspace_operations();
         test_subscription_crud_and_latency_sync_v2();
         std::println("nexus-desktop-workspace-sync-tests: ALL PASSED");
         return 0;

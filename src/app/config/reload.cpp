@@ -167,6 +167,19 @@ namespace config {
         return {};
     }
 
+    auto parse_control_http(std::string_view input)
+        -> std::expected<std::optional<ControlHttpConfig>, std::string> {
+        auto document = kdl::read_document(input);
+        if (!document) return std::unexpected(std::move(document.error()));
+        Config config;
+        for (auto const& node : *document) {
+            if (node.name != "control") continue;
+            if (auto parsed = parse_process_option(node, config); !parsed)
+                return std::unexpected(std::move(parsed.error()));
+        }
+        return std::move(config.control_http);
+    }
+
     namespace {
         auto strip_reload_base(auto& doc) -> void {
             std::erase_if(doc, [](auto const& node) { return node.name == "log"; });

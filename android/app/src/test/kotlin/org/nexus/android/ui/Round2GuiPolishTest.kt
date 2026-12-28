@@ -1,5 +1,7 @@
 package org.nexus.android.ui
 
+import org.nexus.android.bridge.workspace.RouteExplanation
+
 import androidx.compose.ui.graphics.Color
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -178,19 +180,19 @@ class Round2GuiPolishTest {
         assertEquals("直连", resolveDisplayTargetTag("direct", doc))
         assertEquals("拦截", resolveDisplayTargetTag("block", doc))
 
-        val parsed = parseExplainOneline(
-            rawOutput = "dns=remote route=rule:2 action=route outbound=grp_stream_12345678/ob_sg_02_cafebabe",
+        val parsed = summarizeRoute(
+            route = RouteExplanation("remote", "route", "grp_stream_12345678/ob_sg_02_cafebabe", 1),
             running = true,
             resolveOutbound = { raw -> resolveDisplayTargetTag(raw, doc) },
         )
         assertNotNull(parsed)
-        assertEquals("流媒体/SG-02 狮城", parsed!!.outbound)
+        assertEquals("流媒体/SG-02 狮城", parsed.outbound)
 
-        val unmappedParsed = parseExplainOneline(
-            rawOutput = "dns=remote route=default action=route outbound=ob_raw_leaked",
+        val unmappedParsed = summarizeRoute(
+            route = RouteExplanation("remote", "route", "ob_raw_leaked"),
             running = false,
         )
-        assertEquals("未命名出站", unmappedParsed!!.outbound)
+        assertEquals("未命名出站", unmappedParsed.outbound)
 
         val maskedLiveRule = LiveRuleSnapshot(index = 1, type = "domain", action = "route", target = "ob_raw_id", summary = "a.com")
         assertEquals("未命名出站", maskedLiveRule.targetLabel)

@@ -29,7 +29,7 @@ export namespace cli::run_detail {
         -> std::string {
         std::filesystem::path target(path);
         if (!target.is_absolute()) {
-            if (auto wd = cli::working_directory()) {
+            if (auto wd = route_config::working_directory()) {
                 target = *wd / target;
             } else {
                 std::error_code ec;

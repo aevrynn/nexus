@@ -1,6 +1,6 @@
 export module state.ruleset_storage;
 import std;
-import state.core;
+export import state.core;
 export import state.file;
 import state.lock;
 import state.ruleset_cache;
@@ -27,8 +27,6 @@ export namespace state {
     auto inspect_rulesets(NativeHandle directory) -> std::expected<std::optional<std::size_t>,StateError>;
     auto load_rulesets(InstanceLock const& directory) -> std::expected<RulesetIndex, StateError>;
     auto save_rulesets(InstanceLock const& directory, RulesetIndex& index) -> std::expected<void, StateError>;
-    auto rule_blake3(std::string_view body) noexcept -> Fingerprint;
-    auto rule_sha256(std::string_view body) -> std::expected<Fingerprint, StateError>;
     auto read_rule_blob(NativeHandle directory, RulesetMetadata const& metadata) -> std::expected<std::string, StateError>;
     auto write_rule_blob(NativeHandle directory, Fingerprint const& hash, std::string_view body) -> std::expected<void, StateError>;
     auto remove_rule_blob(NativeHandle directory, Fingerprint const& hash) -> std::expected<void, StateError>;

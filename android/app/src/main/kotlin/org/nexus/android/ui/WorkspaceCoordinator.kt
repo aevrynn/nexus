@@ -27,11 +27,10 @@ import org.nexus.android.bridge.workspace.WorkspaceOutbound
 import org.nexus.android.bridge.workspace.WorkspaceStore
 import org.nexus.android.bridge.workspace.WorkspaceTags
 import java.io.File
-import java.util.UUID
 
 /**
  * Coordinates unified SQLite 3 (WAL) Workspace v2 storage (`NexusClientDatabase`), Core
- * `nexus workspace compose` & `refresh-subscription`, `PUT /v1/groups/{tag}` hot-switching
+ * JNI composition and subscription refresh, `PUT /v1/groups/{tag}` hot-switching
  * across both VPN/TUN and Proxy-Only modes, and standardized Android storage operations.
  */
 class WorkspaceCoordinator(
@@ -43,7 +42,7 @@ class WorkspaceCoordinator(
     val storagePaths: AndroidStoragePaths? = null,
     hostKey: HostSecretKey = AndroidHostKey,
 ) {
-    val workspaceStore = WorkspaceStore(dataDir, db)
+    val workspaceStore = WorkspaceStore(db)
     val hostStore = AndroidHostConfigStore(
         file = storagePaths?.hostConfigFile ?: File(dataDir, "host.json"),
         db = db,
@@ -51,8 +50,8 @@ class WorkspaceCoordinator(
         secretKey = hostKey,
     )
     val telemetryStore = TelemetryStore(db)
-    val composer = WorkspaceComposer(supervisor)
-    private val hostMutex = Mutex()
+    val composer = WorkspaceComposer()
+    internal val hostMutex = Mutex()
     private val selectionMutex = Mutex()
     internal val workspaceMutex = Mutex()
     internal val composeMutex = Mutex()
@@ -78,10 +77,11 @@ class WorkspaceCoordinator(
 
     internal val pendingReload = kotlinx.coroutines.flow.MutableStateFlow<ControlOperationResult?>(null)
 
-    internal suspend fun performReload(): ControlOperationResult {
-        pendingReload.value = null
-        return controlClient.reloadDetailed().also(::recordReload)
-    }
+    // Only a successfully applied, structured configuration has a complete
+    // native secret manifest. Raw and custom KDL can reference additional files.
+    internal var collectPreviousSecrets = false
+    internal var reloadRollback: ReloadRollback? = null
+    internal var reloadAfterPending = false
 
     internal fun recordReload(res: ControlOperationResult) {
         pendingReload.value = res.takeIf { it.state == "pending" && it.operationId > 0L }
@@ -116,53 +116,58 @@ class WorkspaceCoordinator(
 
     suspend fun composeForLaunch(): ComposeResult = withContext(Dispatchers.IO) {
         if (isStorageBlocked) return@withContext ComposeResult(ok = false, errors = listOf(storageBlockReason))
-        composeMutex.withLock { composeForLaunchLocked() }
+        composeMutex.withLock {
+            val result = composeForLaunchLocked()
+            if (result.ok) {
+                pendingReload.value = null
+                reloadAfterPending = false
+                reloadRollback = null
+            }
+            result
+        }
     }
 
     internal suspend fun composeForLaunchLocked(
         emitKdlFile: File = socketPaths.composedConfigFile,
         updateLastCompose: Boolean = true,
         secretsDirOverride: File? = null,
-        workDirOverride: File? = null,
-    ): ComposeResult {
-        val runId = UUID.randomUUID().toString()
-        val workDir = workDirOverride ?: socketPaths.runtimeDir
+        currentKdl: String? = null,
+    ): ComposeResult = runStorageGuarded(onBlocked = { ComposeResult(ok = false, errors = listOf(it)) }) {
+        val doc = workspaceStore.loadOrInit()
+        val host = hostMutex.withLock { hostStore.load(socketPaths) }
+        val inboundTag = AndroidHostConfig.selectActiveInboundTag(host)
+        val activeRaw = doc.activeRawConfig()
         val effectiveSecretsDir = secretsDirOverride ?: socketPaths.secretsDir
-        workDir.mkdirs()
-        val composeWsFile = File(workDir, ".compose-ws-$runId.json")
-        val composeHostFile = File(workDir, ".compose-host-$runId.json")
-        return try {
-            runStorageGuarded(onBlocked = { ComposeResult(ok = false, errors = listOf(it)) }) {
-                val doc = workspaceStore.loadOrInit()
-                val host = hostMutex.withLock { hostStore.writeCoreHostFileWithConfig(composeHostFile, socketPaths) }
-                val inboundTag = AndroidHostConfig.selectActiveInboundTag(host)
-                val activeRaw = doc.activeRawConfig()
-                val rawResult = if (activeRaw != null) {
-                    if (activeRaw.overrideDns) workspaceStore.writeCoreInputFile(composeWsFile, doc)
-                    composer.composeRawKdlOverride(
-                        rawKdlContent = activeRaw.kdl,
-                        hostFile = composeHostFile,
-                        secretsDir = effectiveSecretsDir,
-                        workspaceDnsFile = if (activeRaw.overrideDns) composeWsFile else null,
-                        untrusted = activeRaw.untrusted,
-                        overrideDns = activeRaw.overrideDns,
-                        emitKdlFile = emitKdlFile,
-                    )
-                } else {
-                    workspaceStore.writeCoreInputFile(composeWsFile, doc)
-                    composer.composeWorkspace(
-                        workspaceFile = composeWsFile,
-                        hostFile = composeHostFile,
-                        secretsDir = effectiveSecretsDir,
-                        emitKdlFile = emitKdlFile,
-                        gcSecrets = updateLastCompose && secretsDirOverride == null,
-                    )
-                }
-                rawResult.copy(activeInboundTag = inboundTag).also { if (updateLastCompose && it.ok) lastCompose = it }
+        val hostJson = host.toCoreJson(indentSpaces = 0)
+        val previous = lastCompose
+        val protectedFiles = previous.secretFiles.takeIf {
+            updateLastCompose && secretsDirOverride == null && collectPreviousSecrets &&
+                previous.ok && emitKdlFile == socketPaths.composedConfigFile && currentKdl == previous.kdl
+        }
+        val rawResult = if (activeRaw != null) {
+            composer.composeRawKdlOverride(
+                rawKdlContent = activeRaw.kdl,
+                hostJson = hostJson,
+                secretsDir = effectiveSecretsDir,
+                workspaceDnsJson = if (activeRaw.overrideDns) workspaceStore.workspaceJson(doc) else null,
+                untrusted = activeRaw.untrusted,
+                overrideDns = activeRaw.overrideDns,
+                emitKdlFile = emitKdlFile,
+            )
+        } else {
+            composer.composeWorkspace(
+                workspaceJson = workspaceStore.workspaceJson(doc),
+                hostJson = hostJson,
+                secretsDir = effectiveSecretsDir,
+                emitKdlFile = emitKdlFile,
+                previousSecretFiles = protectedFiles,
+            )
+        }
+        rawResult.copy(activeInboundTag = inboundTag).also {
+            if (updateLastCompose && it.ok) {
+                lastCompose = it
+                collectPreviousSecrets = activeRaw == null && doc.outbounds.none { ob -> ob.customKdl.isNotBlank() }
             }
-        } finally {
-            SecretFileIO.wipeAndDeleteFile(composeWsFile)
-            SecretFileIO.wipeAndDeleteFile(composeHostFile)
         }
     }
 

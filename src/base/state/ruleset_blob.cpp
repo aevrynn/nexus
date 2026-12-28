@@ -2,8 +2,7 @@ module state.ruleset_storage;
 import std;
 import containers.flat_hash_set;
 import state.file;
-import crypto;
-import blake3;
+import state.core;
 
 namespace state {
     namespace {
@@ -28,24 +27,6 @@ namespace state {
                     return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
                 });
         }
-    }
-
-    auto rule_blake3(std::string_view body) noexcept -> Fingerprint {
-        blake3::blake3_hasher state;
-        blake3::blake3_hasher_init(&state);
-        blake3::blake3_hasher_update(&state, body.data(), body.size());
-        Fingerprint hash;
-        blake3::blake3_hasher_finalize(&state, reinterpret_cast<std::uint8_t*>(hash.data()), hash.size());
-        return hash;
-    }
-
-    auto rule_sha256(std::string_view body) -> std::expected<Fingerprint, StateError> {
-        auto bytes = std::span(reinterpret_cast<std::uint8_t const*>(body.data()), body.size());
-        auto hash = ::crypto::digest(::crypto::Hash::sha256, bytes);
-        Fingerprint result{};
-        if (!hash || hash->size() != result.size()) return std::unexpected(StateError{Stage::digest});
-        std::ranges::copy(std::as_bytes(std::span(*hash)), result.begin());
-        return result;
     }
 
     auto read_rule_blob(NativeHandle directory, RulesetMetadata const& metadata)

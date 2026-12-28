@@ -57,28 +57,28 @@ namespace platform {
         int cur = ::open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         if (cur < 0) return std::unexpected("cannot open root directory");
         struct FdGuard { int fd; ~FdGuard() { if (fd >= 0) ::close(fd); } } guard{cur};
-        std::vector<std::string> parts;
-        for (auto const& comp : abs) {
-            auto s = comp.string();
-            if (s.empty() || s == "/" || s == ".") continue;
-            if (s == "..") return std::unexpected("unsafe parent traversal in path: " + dir.string());
-            parts.push_back(std::move(s));
-        }
-        if (parts.empty()) return std::unexpected("refusing root directory as private directory");
-        for (std::size_t i = 0; i < parts.size(); ++i) {
-            bool const last = (i + 1u == parts.size());
-            int next = ::openat(guard.fd, parts[i].c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+        std::string_view remaining = abs.native();
+        if (remaining.contains('\0')) return std::unexpected("invalid private directory path");
+        auto part = take_path_component(remaining);
+        if (part.empty()) return std::unexpected("refusing root directory as private directory");
+        std::string name;
+        while (!part.empty()) {
+            if (part == "." || part == "..") return std::unexpected("unsafe path: " + dir.string());
+            name.assign(part);
+            part = take_path_component(remaining);
+            bool const last = part.empty();
+            int next = ::openat(guard.fd, name.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
             if (next < 0 && !last && (errno == ELOOP || errno == ENOTDIR)) {
                 struct stat lst{};
-                if (::fstatat(guard.fd, parts[i].c_str(), &lst, AT_SYMLINK_NOFOLLOW) == 0 &&
+                if (::fstatat(guard.fd, name.c_str(), &lst, AT_SYMLINK_NOFOLLOW) == 0 &&
                     S_ISLNK(lst.st_mode) && (lst.st_uid == 0 || lst.st_uid == ::geteuid())) {
-                    next = ::openat(guard.fd, parts[i].c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+                    next = ::openat(guard.fd, name.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
                 }
             }
             if (next < 0 && errno == ENOENT) {
-                if (::mkdirat(guard.fd, parts[i].c_str(), 0700) != 0 && errno != EEXIST)
+                if (::mkdirat(guard.fd, name.c_str(), 0700) != 0 && errno != EEXIST)
                     return std::unexpected("cannot create directory: " + dir.string());
-                next = ::openat(guard.fd, parts[i].c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+                next = ::openat(guard.fd, name.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
             }
             if (next < 0) return std::unexpected("cannot open directory safely: " + dir.string());
             ::close(guard.fd);

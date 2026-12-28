@@ -94,7 +94,7 @@ namespace {
     }
     auto configure_kdl_listener(relay::Server& srv, config::Config const& cfg, std::shared_ptr<relay::SnellReplayRegistry>& replay, relay::PrincipalRegistry& principals) -> void {
         auto dns_tr = cli::prepare_dns_transports(cfg); require(dns_tr.has_value(), dns_tr ? "" : "prepare_dns_transports: " + dns_tr.error());
-        cli::RouteFiles files{}; auto noop = [](std::span<std::uint8_t const>, std::span<relay::ShadowsocksUserKey const>) {};
+        route_config::RouteFiles files{}; auto noop = [](std::span<std::uint8_t const>, std::span<relay::ShadowsocksUserKey const>) {};
         auto ok = cli::run_detail::configure_listener(srv, cfg, cfg.inbounds[0], *dns_tr, files, replay, noop, principals);
         require(ok.has_value(), ok ? "" : "configure_listener: " + ok.error());
     }

@@ -399,7 +399,7 @@ extension NexusAppModel {
             )
             workspaceSecretVault = nextVault
             clientDatabase = NexusClientDatabase(dbURL: nextPaths.databaseURL, secretVault: nextVault)
-            composerBridge = Self.makeComposerBridge(paths: nextPaths, secretVault: nextVault, embeddedHooks: embeddedCoreHooks)
+            composerBridge = WorkspaceComposerBridge(hooks: embeddedCoreHooks, secretVault: nextVault)
             session = ControlSocketSession(socketPath: nextPaths.controlSocketPath)
             var nextHost = hostConfig
             nextHost.applyResolvedPaths(nextPaths)

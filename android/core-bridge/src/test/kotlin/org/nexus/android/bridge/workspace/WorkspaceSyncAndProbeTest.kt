@@ -38,7 +38,7 @@ class WorkspaceSyncAndProbeTest {
     """.trimIndent()
 
     @Test
-    fun webDavV2ReadsAndWritesStrictlyV2BlobWithConflictAndBackup() = runBlocking {
+    fun webDavV2ReadsAndWritesStrictlyV2BlobWithConflictDetection() = runBlocking {
         val dir = Files.createTempDirectory("nexus-dav-v2-test").toFile()
         val server = MockWebDavServer()
         try {
@@ -84,15 +84,10 @@ class WorkspaceSyncAndProbeTest {
             val precond = client.pushEnvelope(cfg, sampleEnvelope(9L, "Android-v2"), localRevision = 9L, expectedEtag = "\"etag-2\"", forceOverwrite = false)
             assertTrue(precond is SyncOutcome.Conflict)
 
-            // Force pull creates 0600 timestamped local backup before returning envelope
-            val localWs = File(dir, "workspace.json").apply { writeText("{\"schema_version\":2}\n") }
-            val backups = File(dir, "backups")
-            val pulled = client.pullEnvelope(cfg, localRevision = 12L, localWorkspaceFile = localWs, backupDir = backups, forceOverwrite = true)
+            // Transport never backs up plaintext before the snapshot is authenticated.
+            val pulled = client.pullEnvelope(cfg, localRevision = 12L, forceOverwrite = true)
             assertTrue(pulled is SyncOutcome.Success)
-            val backupFile = (pulled as SyncOutcome.Success).backupFile
-            assertNotNull(backupFile)
-            assertTrue(backupFile!!.isFile)
-            assertEquals(PosixFilePermissions.fromString("rw-------"), Files.getPosixFilePermissions(backupFile.toPath()))
+            assertTrue(dir.listFiles().orEmpty().isEmpty())
         } finally {
             server.close()
             dir.deleteRecursively()
@@ -137,17 +132,15 @@ class WorkspaceSyncAndProbeTest {
     fun pullImportPreservesRevisionAndBackupPrunesOldest() {
         val dir = Files.createTempDirectory("nexus-pull-rev-test").toFile()
         try {
-            val store = WorkspaceStore(dir)
-            val remoteJson = WorkspaceJsonCodec.encode(WorkspaceDocument(revision = 7L))
-            val importedNoBump = store.importPortableJson(remoteJson, bumpRevision = false)
-            assertEquals(7L, importedNoBump.revision)
+            val store = WorkspaceStore(NexusClientDatabase.inMemory())
+            val remote = WorkspaceDocument(revision = 7L)
+            assertTrue(store.saveIfUnchanged(store.loadOrInit(), remote, bumpRevision = false))
             assertEquals(7L, store.loadOrInit().revision)
-
-            val importedBumped = store.importPortableJson(remoteJson, bumpRevision = true)
-            assertEquals(8L, importedBumped.revision)
+            assertTrue(store.saveIfUnchanged(store.loadOrInit(), remote))
+            assertEquals(8L, store.loadOrInit().revision)
 
             val backups = File(dir, "backups")
-            val created = (1..8).mapNotNull {
+            val created = (1..8).map {
                 WebDavSyncClient.createPrePullBackupJson(store.exportPortableJson(), backups, maxBackups = 5)
             }
             assertEquals(8, created.size)
@@ -193,8 +186,8 @@ class WorkspaceSyncAndProbeTest {
         assertTrue(stun.ok)
         assertEquals(38L, stun.rttMs)
 
-        assertFalse(WorkspaceSyncBridge.parseExportShareJson("""{"ok":true,"uri":"nexus://share/v1/x"}""", fallbackOk = false).ok)
-        assertFalse(WorkspaceSyncBridge.parseSealSyncJson("""{"ok":true,"revision":2}""", fallbackOk = false).ok)
+        assertFalse(WorkspaceSyncBridge.parseExportShareJson("""{"ok":false,"uri":"nexus://share/v1/x"}""").ok)
+        assertFalse(WorkspaceSyncBridge.parseSealSyncJson("""{"revision":2}""").ok)
     }
 
     private class MockWebDavServer {

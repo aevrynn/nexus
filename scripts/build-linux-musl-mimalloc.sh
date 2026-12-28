@@ -10,7 +10,7 @@ set -euo pipefail
 # Options:
 #   --arch <x86_64|aarch64>        Target architecture (must match host in --container mode)
 #   --profile <dev|release>        Build profile (default: release, PGO requires release)
-#   --features <list>              Optional extra features (e.g. io-uring)
+#   --features <list>              Optional features (e.g. io-uring,runtime-only)
 #   --client-only                  Build minimal client-only profile (profile-client-only)
 #   --pgo                          2-stage PGO build (generate -> loopback train -> merge -> use)
 #   --pgo-generate <profdir>       Stage 1 PGO build instrumented to write .profraw to <profdir>

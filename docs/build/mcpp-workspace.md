@@ -5,7 +5,7 @@ Nexus 使用 `mcpp`（`>= 2026.12.20.1`）多包工作区统一组织全部 C++2
 ## 1. 工具链、统一优化档位与两阶段 LLVM PGO
 
 - 核心使用 Clang 和 C++26 Modules（`import std;`）。默认工具链为 `llvm@23.1.6`，macOS 和 iOS 固定 `llvm@23.1.3`。根工作区及 Linux、Android 入口保留 `-fstack-protector-strong`。Windows 使用 MSVC 标准库，并在核心入口设置 `-fno-modules-reduced-bmi`。Linux 桌面端的 C++ 模块使用 libc++，预编译 Slint SDK 内部的 libstdc++ 依赖通过 C 接口隔离。
-- 使用 libc++ 的入口通过 `dialect_cxxflags` 统一设置 `-D_LIBCPP_ABI_ENABLE_UNIQUE_PTR_TRIVIAL_ABI`。Clang 可以用寄存器传递符合条件的 `std::unique_ptr`，按值传参时析构责任可能转移到被调方。这个选项改变 C++ 调用约定，保留原有所有权和堆分配行为。切换选项时需一起重建 `std` 模块、依赖和所有 C++ 调用方。独立的 mcpp 工程需在自己的根清单中设置同一选项。公开 C 接口不受影响。
+- 启用 libc++ 调用约定优化的入口通过 `dialect_cxxflags` 统一设置 `-D_LIBCPP_ABI_ENABLE_UNIQUE_PTR_TRIVIAL_ABI`。Clang 可以用寄存器传递符合条件的 `std::unique_ptr`，按值传参时析构责任可能转移到被调方。这个选项改变 C++ 调用约定，保留原有所有权和堆分配行为。切换选项时需一起重建 `std` 模块、依赖和所有 C++ 调用方。共享 C++ ABI 的库和调用方需要一致的选项。Android JNI 库在独立的 NDK 工具链中构建。公开 C 接口不受影响。
 
 ### 优化档位
 
@@ -79,17 +79,22 @@ Nexus 将 PGO 标志注入、GUI 源码生成、静态 musl 工具链装配与�
 | --- | --- |
 | `profile-embedded` | 精简现代客户端（面向移动端扩展 / 低内存路由器） |
 | `profile-sidecar` | 跨端非 root 客户端侧车（Android / Darwin / Windows 默认消费） |
-| `profile-desktop-client` | Windows 与 macOS 桌面端及 Linux 客户端共享。包含 JSON 控制 API 与 OpenMetrics，不含服务端入站、后台守护服务与嵌入式 Web 面板 |
+| `runtime-only` | 只注册启动、检查和版本命令。与协议选择独立，可与 `profile-linux` 组合，保留服务端入站 |
+| `profile-desktop-client` | Windows 与 macOS 桌面端及 Linux 客户端共享。包含 `runtime-only`、JSON 控制 API 与 OpenMetrics，省去管理命令、服务端入站、后台守护服务与嵌入式 Web 面板 |
 | `profile-client-only` | Linux 与 Android 的精简客户端，在共享配置上启用 kTLS |
 | `profile-linux` | Linux 旗舰全功能配置（唯一 Linux 聚合 Profile，编译启用 `io_uring`，运行期自动探测 `io_uring -> epoll` 回退，支持 `NEXUS_IO_BACKEND=auto\|io_uring\|epoll` 覆写） |
 
 各单项协议与子系统特性（`crypto`、`tls`、`ktls`、`vless`、`ss2022`、`trojan`、`anytls`、`http2`、`http2-client`、`hy2-cli`、`tuic`、`masque-*`、`wireguard-*`、`tailscale-*`、`tun-inbound`、`dns-fakeip`、`srs`、`control-http`、`metrics-openmetrics` 等；测试夹具开关 `test-bins` 独立定义于 `tests/fixtures/mcpp.toml`）均可独立按需组合，完整支持范围见[代理内核支持矩阵](../planning/proxy-kernel-support-matrix.md)与[QUIC 依赖边界](third-party-modules.md#quic-依赖边界)。
 
+仅部署转发服务时可运行 `mcpp --locked build --profile release --features profile-linux,runtime-only nexus`。静态 musl 构建使用 `bash scripts/build-linux-musl-mimalloc.sh --features runtime-only`。需要订阅转换、工作区、服务注册或其他管理命令时使用完整命令行版。两种入口均保留运行时的订阅和规则更新能力。
+
 ### `mcpp/` 独立跨平台构建入口
 
 - `mcpp/desktop-client` 共用 Windows 和 macOS 的精简客户端特性，macOS 构建显式选择 `--toolchain llvm@23.1.3`。
 - `mcpp/linux-musl-mimalloc` 为 `x86_64` 和 `aarch64` 构建全静态 Linux 发行产物，使用 musl 和 mimalloc 3.7.3，线程栈为 2 MiB。构建脚本默认使用 `full`，传入 `--client-only` 则使用 `client-only`。直接调用 mcpp 时请明确指定 `--features full,io-uring` 或 `--features client-only,io-uring`。前者启用 `profile-linux-base` 和 `tailscale-outbound`，后者启用 `profile-client-only`。仅用 epoll 时通过脚本生成不含 liburing 的临时锁文件。
-- `mcpp/android-arm64`：Android `aarch64-linux-musl` 侧车与核心库
+- [mcpp/android-client](../../mcpp/android-client/mcpp.toml) 构建 `libnexus_workspace.so`。Android 目标使用 NDK `30.0.16248370` 和 API 29，Linux x86_64 主机目标供 JVM 单测加载。Gradle 通过 [build-android-workspace.sh](../../scripts/build-android-workspace.sh) 分别构建两种产物。
+- Android 转发程序使用 `aarch64-linux-musl`。发布工作流从 `mcpp/linux-musl-mimalloc` 构建 `client-only` 与 `android-sidecar`，指定 `--no-io-uring`，由 `:app:syncNexusCore` 打包为 `libnexus.so`。
+- [mcpp/apple-client](../../mcpp/apple-client/mcpp.toml) 构建独立的 `libnexus_workspace.dylib`。发布时通过 [build-macos-workspace.sh](../../scripts/build-macos-workspace.sh) 生成，交给 [macOS 打包脚本](../../scripts/package-macos-release.sh) 的 `--workspace-lib` 参数。
 - `mcpp/ios-arm64`：iOS `arm64` Network Extension 动态核心库（`nexus-core-ios`，`kind = "shared"`，供打包为 `XCFramework`）
 - `mcpp/darwin-arm64`：macOS `aarch64-macos` 核心库与侧车
 - `mcpp/windows-x64`：Windows `x86_64-windows-msvc` 可执行文件（`nexus`，`kind = "bin"`）
@@ -119,7 +124,7 @@ Android CI 和发布任务通过 `.github/actions/setup-android` 使用 Azul Zul
 
 推送、拉取请求和定时 CI 使用 `macos-latest`。手动触发 CI 和发布构建时，`apple_runner` 默认选择 `xcode-27`，也可切换到 `macos-latest`。可在任务日志中核对 Xcode 与 Swift 版本。
 
-Linux 桌面联调和发布打包都用随包的 `nexus-client` 运行工作区、控制 API 和 `/metrics` 测试。`metrics-openmetrics` 只依赖 `control-http-json`，需要静态 Web 资源时再启用 `control-http`。
+Slint 桌面端直接链接 `app-provider`，工作区测试可以单独运行。Linux 桌面联调通过随包的 `nexus-client` 验证服务启动、控制 API 和 `/metrics`。`metrics-openmetrics` 只依赖 `control-http-json`，需要静态 Web 资源时再启用 `control-http`。
 
 Linux 核心单测已包含 `route_mode_control_unit`，直接覆盖网络恢复和策略组测速，无需单独构建夹具。
 
@@ -169,7 +174,7 @@ mcpp --offline --locked test -p tun-tests --target x86_64-linux-gnu --strict
 
 | 工作区成员 | 职责与测试范围 |
 | --- | --- |
-| 根包 `nexus`（`src/app/tools/`） | CLI（`nexus`）、Thin C ABI（`include/nexus/core_c_api.h`）与 HTTP/UDS 控制面 |
+| 根包 `nexus` | CLI、HTTP/UDS 控制面、[运行时 C 接口](../../src/app/tools/core_c_api.cpp)和[工作区 C 接口](../../src/app/client/workspace_c_api.cpp) |
 | 基础叶子包（`containers` / `functional` / `utility` / `encoding`） | 固定容量容器、SBO 函数包装、安全擦除与编解码 |
 | 核心子包（`capy-corosio` / `platform` / `crypto` / `policy` / `net-core` / `dns` / `dns-group-core` / `tun` / `protocols` / `relay-runtime` / `ss-udp-runtime` / `dns-group-udp` / `app-config` / `app-provider`） | 异步协程封装（`3rdparty/mcpp-corosio`）、平台抽象、密码原语、规则/NXMM 引擎、纯异步网络框架、多视图 DNS 与 FakeIP（`src/net/dns-shared`）、用户态 TUN、协议状态机、转发调度与 L3 端点、独立 UDP 运行时（`src/net/udp-runtime` / `src/net/udp-shared`）、KDL 配置与订阅/Workspace 转换 |
 | 常规测试包（`nexus-fixtures` / `protocol-tests` / `dns-tests` / `tls-tests` / `http2-tests` / `tun-tests` / `platform-tests` / `fuzz-tests` / `nexus-net-core-consumer`） | 独立单元测试集合（`tests/fixtures/mcpp.toml`）、协议编解码与全工作区 libFuzzer（`tests/fuzz/`）、DNS、TLS 1.3/1.2、HTTP/2、双栈 TUN、平台原语及 Layer 2 独立消费者回归 |

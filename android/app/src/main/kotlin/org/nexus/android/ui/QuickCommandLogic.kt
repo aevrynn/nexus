@@ -3,6 +3,7 @@ package org.nexus.android.ui
 import org.nexus.android.bridge.ipc.OutboundGroupSnapshot
 import org.nexus.android.bridge.ipc.OutboundMemberSnapshot
 import org.nexus.android.bridge.model.EndpointParser
+import org.nexus.android.bridge.workspace.RouteExplanation
 import org.nexus.android.bridge.workspace.RoutingRuleItem
 import org.nexus.android.bridge.workspace.WorkspaceComposer
 import org.nexus.android.bridge.workspace.WorkspaceDocument
@@ -23,7 +24,6 @@ data class QuickNodeMatch(
 
 private val IPV4_REGEX = Regex("^(\\d{1,3}\\.){3}\\d{1,3}$")
 private val HOST_CHAR_REGEX = Regex("^[a-zA-Z0-9._\\-\\[\\]:]+$")
-private val RULE_INDEX_REGEX = Regex("^rule:(\\d+)$", RegexOption.IGNORE_CASE)
 
 enum class QuickCommandActionId {
     MODE_RULE,
@@ -163,48 +163,31 @@ fun extractProbeDomainFromRule(rule: RoutingRuleItem): String? {
     return null
 }
 
-/**
- * Parses Core `rule explain --oneline` output (`dns=... route=... action=... outbound=...`)
- * into clean user-facing labels without exposing raw CLI syntax or internal IDs.
- */
-fun parseExplainOneline(
-    rawOutput: String,
+fun summarizeRoute(
+    route: RouteExplanation,
     running: Boolean = true,
     resolveOutbound: (String) -> String = ::maskInternalTargetId,
-): RuleExplainSummary? {
-    val line = rawOutput.lineSequence().map { it.trim() }.firstOrNull { it.contains("action=") && it.contains("outbound=") }
-        ?: return null
-    val tokens = mutableMapOf<String, String>()
-    line.split(Regex("\\s+")).forEach { part ->
-        val idx = part.indexOf('=')
-        if (idx > 0) {
-            tokens[part.substring(0, idx)] = part.substring(idx + 1)
-        }
-    }
-    val rawAction = tokens["action"].orEmpty()
-    val rawOutbound = tokens["outbound"].orEmpty()
-    val rawRoute = tokens["route"].orEmpty()
-    val rawDns = tokens["dns"].orEmpty()
-    if (rawAction.isEmpty() && rawOutbound.isEmpty()) return null
-
+): RuleExplainSummary {
+    val rawAction = route.action
+    val rawOutbound = route.outbound
+    val rawDns = route.dns
     val humanAction = when (rawAction.lowercase()) {
         "reject", "block" -> "拦截"
+        "needs-resolve" -> "需要解析结果"
+        "needs-sniff" -> "需要协议识别"
+        "needs-metadata" -> "需要更多匹配条件"
+        "hijack-dns" -> "接管 DNS"
         "route" -> if (rawOutbound.equals("direct", ignoreCase = true)) "直连" else "代理分流"
         else -> rawAction.ifEmpty { "分流" }
     }
-    val ruleIndexMatch = RULE_INDEX_REGEX.matchEntire(rawRoute)
-    val humanRoute = when {
-        rawRoute.isEmpty() || rawRoute.equals("default", ignoreCase = true) -> "默认规则"
-        ruleIndexMatch != null -> "规则 #${ruleIndexMatch.groupValues[1]}"
-        else -> rawRoute
-    }
+    val humanRoute = route.ruleIndex?.let { "规则 #${it + 1}" } ?: "默认规则"
     val humanDns = when {
         rawDns.isEmpty() || rawDns.equals("none", ignoreCase = true) -> "默认解析"
         rawDns.startsWith("reject", ignoreCase = true) -> "DNS 拦截"
         rawDns.startsWith("evaluate:", ignoreCase = true) -> rawDns.removePrefix("evaluate:")
         else -> rawDns
     }
-    val displayOutbound = if (rawOutbound.isEmpty()) {
+    val displayOutbound = if (rawOutbound.isEmpty() || rawAction.startsWith("needs-")) {
         "-"
     } else {
         maskInternalTargetId(resolveOutbound(rawOutbound))

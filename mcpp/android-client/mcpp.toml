@@ -1,0 +1,40 @@
+[package]
+name = "nexus-android-client"
+version = "0.1.0"
+standard = "c++26"
+mcpp = ">=2026.12.27.3"
+
+[toolchain]
+default = "llvm@23.1.6"
+
+[target.x86_64-linux-gnu]
+sysroot = "glibc@system"
+
+[target.aarch64-linux-android]
+toolchain = "android-ndk@30.0.16248370"
+min_api_level = 29
+
+[indices]
+default = { path = "../../3rdparty/mcpp-index" }
+
+[dependencies]
+app-provider = { path = "../../src/app/provider" }
+app-policy = { path = "../../src/app/policy", features = ["client"] }
+platform = { path = "../../src/base/platform" }
+crypto = { path = "../../src/base/crypto" }
+encoding = { path = "../../src/base/encoding" }
+
+[build]
+lock_wait = "5m"
+dialect_cxxflags = ["-fstack-protector-strong"]
+cxxflags = ["-fvisibility=hidden"]
+cxx_runtime = { shared = "self-contained" }
+sources = ["jni.cpp"]
+
+[profile.release]
+opt = "z"
+lto = true
+strip = true
+
+[targets.nexus_workspace]
+kind = "shared"

@@ -5,7 +5,7 @@ Nexus 核心（Core）已接入四层持久化存储（selector、FakeIP 段预�
 ## Core 与客户端存储边界
 
 - **Core（完全无数据库）**：Core 二进制不引入 SQLite 或任何嵌入式数据库依赖，仅消费声明式 KDL 2.0 配置、`0600` 独立凭据文件，并通过自研原子文件快照、BEVE 编码与 FakeIP WAL 落盘运行期状态，保持最小静态体积与零额外 C/SQL 攻击面。
-- **原生客户端（统一 SQLite 3 WAL Schema v2）**：Desktop、Android 与 Apple 三端原生客户端统一采用嵌入式 SQLite 3（WAL 模式、Schema v2，`nexus-client.db`）管理本地工作区档案、订阅元数据、宿主配置与遥测账本，凭据继续隔离在 `0600` 私有文件 / Keychain / Keystore 中；运行时由客户端按 [四支柱配置边界](config-boundary.md) 组合生成只读 KDL 片段交给 Core 执行。
+- Desktop、Android 和 Apple 客户端将工作区、订阅、宿主配置与遥测保存在本机 SQLite 数据库 `nexus-client.db`（WAL，版本 2）。凭据保存在权限受限的文件、Keychain 或由 Keystore 保护的存储中。客户端在进程内调用[共享配置库](config-boundary.md)生成运行时 KDL，转发程序读取配置和引用文件。
 
 SS-2022 防重放表仅作进程内共享内存安全状态（见[VLESS、Trojan 与 SS-2022 架构边界](protocols/vless-trojan-ss.md)），不作为通用缓存负载，也不以异步快照冒充跨重启防重放承诺。
 

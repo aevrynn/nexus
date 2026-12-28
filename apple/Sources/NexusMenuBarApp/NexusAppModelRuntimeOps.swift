@@ -2,7 +2,7 @@
 import Foundation
 import NexusCoreBridge
 
-/// Live subscription HTTP refresh (with Core 5-tier matcher + fallback share-link parser),
+/// Subscription fetch and workspace refresh,
 /// reload operation polling (`/v1/operations/{id}`), core restart, and selector-safe probing.
 extension NexusAppModel {
     private static let maxSubscriptionPayloadBytes = 8 * 1024 * 1024
@@ -26,10 +26,15 @@ extension NexusAppModel {
     func fetchAndRefreshSubscription(_ id: String) async {
         guard ensureStorageWritable() else { return }
         guard !refreshingSubscriptionIds.contains(id) else { return }
-        guard let existingSub = workspace.subscriptions.first(where: { $0.id == id }) else { return }
-
         refreshingSubscriptionIds.insert(id)
         defer { refreshingSubscriptionIds.remove(id) }
+        let bridge = composerBridge
+        guard await bridge.canRefreshSubscriptions else {
+            actionErrorMessage = NexusDisplayCopy.friendlyErrorMessage(WorkspaceBridgeError.hookUnavailable("refreshSubscription"))
+            return
+        }
+        guard !Task.isCancelled, bridge === composerBridge, ensureStorageWritable(),
+              let existingSub = workspace.subscriptions.first(where: { $0.id == id }) else { return }
 
         let resolvedSub: WorkspaceSubscriptionItem
         do {
@@ -106,106 +111,37 @@ extension NexusAppModel {
             userinfo: httpResponse.value(forHTTPHeaderField: "Subscription-Userinfo"),
             profileTitle: httpResponse.value(forHTTPHeaderField: "Profile-Title")
         )
+        guard bridge === composerBridge, workspace.subscriptions.first(where: { $0.id == id }) == existingSub else {
+            actionErrorMessage = "订阅已变更，请重新更新"
+            return
+        }
         let bodyText = String(decoding: data, as: UTF8.self)
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
 
-        var updatedDoc: WorkspaceDocument
+        let updatedDoc: WorkspaceDocument
+        let base = workspace
         do {
-            let refreshRes = try await composerBridge.refreshSubscription(
-                workspace: workspace,
+            updatedDoc = try await bridge.refreshedWorkspace(
+                workspace: base,
                 subscriptionID: id,
                 payload: bodyText,
-                format: "auto",
+                usage: incoming,
                 nowMs: nowMs
             )
-            updatedDoc = try WorkspaceDocument.decodeCanonicalJSON(refreshRes.workspaceJSON)
-        } catch WorkspaceBridgeError.hookUnavailable {
-            guard existingSub.kind == .nodeList else {
-                actionErrorMessage = "完整配置订阅更新需要可用的 Core 解析能力"
+            guard !Task.isCancelled else { return }
+            guard bridge === composerBridge, workspace == base else {
+                actionErrorMessage = "工作区已变更，请重新更新订阅"
                 return
             }
-            updatedDoc = fallbackRefreshSubscriptionNodes(
-                workspace: workspace,
-                subscription: existingSub,
-                payload: bodyText,
-                nowMs: nowMs
-            )
         } catch {
             actionErrorMessage = "解析订阅失败：\(NexusDisplayCopy.friendlyErrorMessage(error))"
             return
-        }
-
-        if let subIdx = updatedDoc.subscriptions.firstIndex(where: { $0.id == id }) {
-            var mergedUsage = updatedDoc.subscriptions[subIdx].usage
-            if incoming.uploadBytes >= 0 { mergedUsage.uploadBytes = incoming.uploadBytes }
-            if incoming.downloadBytes >= 0 { mergedUsage.downloadBytes = incoming.downloadBytes }
-            if incoming.totalBytes >= 0 { mergedUsage.totalBytes = incoming.totalBytes }
-            if incoming.expireUnixSec >= 0 { mergedUsage.expireUnixSec = incoming.expireUnixSec }
-            if !incoming.profileTitle.isEmpty { mergedUsage.profileTitle = incoming.profileTitle }
-            updatedDoc.subscriptions[subIdx].usage = mergedUsage
-            updatedDoc.subscriptions[subIdx].updatedAtMs = nowMs
         }
 
         let status = "订阅已更新"
         if await saveWorkspaceDocument(updatedDoc, successStatus: status) {
             await applyWorkspaceAfterMutation(successStatus: status)
         }
-    }
-
-    private func fallbackRefreshSubscriptionNodes(
-        workspace base: WorkspaceDocument,
-        subscription: WorkspaceSubscriptionItem,
-        payload: String,
-        nowMs: Int64
-    ) -> WorkspaceDocument {
-        var next = base
-        guard subscription.kind == .nodeList else {
-            if let idx = next.subscriptions.firstIndex(where: { $0.id == subscription.id }) {
-                next.subscriptions[idx].updatedAtMs = nowMs
-            }
-            return next
-        }
-        let decodedText = Self.decodeBase64PayloadIfApplicable(payload) ?? payload
-        var existingIDs = Set(next.outbounds.filter { $0.subscriptionId != subscription.id }.map(\.id))
-        var parsedItems: [WorkspaceOutbound] = []
-        for rawLine in decodedText.components(separatedBy: .newlines) {
-            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !line.isEmpty, line.contains("://") else { continue }
-            guard let parsed = try? ShareLinkParser.parse(line) else { continue }
-            let newID = WorkspaceStore.newOutboundID(existing: existingIDs)
-            existingIDs.insert(newID)
-            var item = parsed.toWorkspaceOutbound(id: newID, sortOrder: parsedItems.count)
-            item.subscriptionId = subscription.id
-            parsedItems.append(item)
-        }
-        let filtered = WorkspaceSubscriptionHelpers.filterOutboundsByRegex(
-            parsedItems,
-            includeRegex: subscription.includeRegex,
-            excludeRegex: subscription.excludeRegex
-        )
-        if !filtered.isEmpty {
-            next.outbounds.removeAll { $0.subscriptionId == subscription.id }
-            next.outbounds.append(contentsOf: filtered)
-        }
-        if let idx = next.subscriptions.firstIndex(where: { $0.id == subscription.id }) {
-            next.subscriptions[idx].updatedAtMs = nowMs
-        }
-        return next
-    }
-
-    private static func decodeBase64PayloadIfApplicable(_ raw: String) -> String? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.contains("://") else { return nil }
-        let compact = trimmed.filter { !$0.isWhitespace }
-            .replacingOccurrences(of: "-", with: "+")
-            .replacingOccurrences(of: "_", with: "/")
-        let padCount = (4 - (compact.count % 4)) % 4
-        let padded = compact + String(repeating: "=", count: padCount)
-        guard let decoded = Data(base64Encoded: padded),
-              let text = String(data: decoded, encoding: .utf8),
-              text.contains("://")
-        else { return nil }
-        return text
     }
 
     func updateSubscription(_ updated: WorkspaceSubscriptionItem) async {
@@ -235,11 +171,6 @@ extension NexusAppModel {
 
     func pollReloadUntilTerminal(_ initial: ReloadOperationResult) async -> ReloadOperationResult {
         (try? await httpControl.followOperation(initial, attempts: 15)) ?? initial
-    }
-
-    func restartService() async {
-        await setServiceRunning(false)
-        await setServiceRunning(true)
     }
 
     func cancelProbe() {

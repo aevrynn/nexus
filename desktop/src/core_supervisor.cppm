@@ -1,6 +1,7 @@
 export module desktop.core_supervisor;
 
 import std;
+import desktop.http_control;
 
 namespace desktop::sup_os {
     struct ChildHandle {
@@ -42,6 +43,8 @@ export namespace desktop {
     // and executes offline `nexus check --config` validation before hot reload.
     class CoreSupervisor {
         std::filesystem::path binary_;
+        std::filesystem::path const service_config_;
+        bool attached_ = false;
         std::mutex lifecycle_mu_;
         mutable std::mutex state_mu_;
         bool stopping_ = false;
@@ -56,7 +59,9 @@ export namespace desktop {
         mutable sup_os::ChildHandle child_{};
 
     public:
-        explicit CoreSupervisor(std::filesystem::path binary);
+        explicit CoreSupervisor(std::filesystem::path binary, std::filesystem::path service_config = {});
+        [[nodiscard]] auto external(this CoreSupervisor const& self) noexcept -> bool { return !self.service_config_.empty(); }
+        [[nodiscard]] auto attach(this CoreSupervisor& self, HttpControlClient& control) -> std::expected<void, std::string>;
         ~CoreSupervisor();
         CoreSupervisor(CoreSupervisor const&) = delete;
         auto operator=(CoreSupervisor const&) -> CoreSupervisor& = delete;
@@ -79,14 +84,6 @@ export namespace desktop {
         [[nodiscard]] auto validate_config(
             this CoreSupervisor const& self,
             std::filesystem::path const& config_path) -> ValidationResult;
-
-        [[nodiscard]] auto explain_rule(
-            this CoreSupervisor const& self,
-            std::filesystem::path const& config_path,
-            std::string_view inbound,
-            std::string_view network,
-            std::string_view target,
-            std::string_view extra_options = {}) -> ValidationResult;
     };
 }
 

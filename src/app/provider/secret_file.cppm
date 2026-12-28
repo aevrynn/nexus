@@ -2,6 +2,7 @@
 export module provider.secret_file;
 import std;
 import config.kdl_common;
+import platform.os_fs;
 
 export namespace provider {
     struct SecretFileWrite {
@@ -130,11 +131,9 @@ export namespace provider {
             abs = std::filesystem::current_path(ec) / raw;
             if (ec) return std::unexpected("cannot resolve secrets-dir: " + ec.message());
         }
-        for (auto const& comp : abs.relative_path()) {
-            if (comp == "..")
-                return std::unexpected("refusing parent traversal ('..') in secrets-dir: " + raw_str);
-        }
         auto str = to_utf8(abs);
+        if (platform::has_dot_component(str, false))
+            return std::unexpected("refusing parent traversal ('..') in secrets-dir: " + raw_str);
         if (!is_host_absolute_path(str))
             return std::unexpected("resolved secrets-dir is not host-absolute: " + str);
         return abs;

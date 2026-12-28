@@ -37,12 +37,15 @@ class JobSelection(unittest.TestCase):
     def test_packaging_inputs(self):
         self.assertEqual(select(["desktop/ui/icons/nexus-prism.svg"]), {"windows", "windows_gui", "linux", "apple"})
         self.assertEqual(select(["scripts/package-linux-deb.sh", "packaging/rpm/nexus.spec"]), {"linux"})
-        self.assertEqual(select(["scripts/package-macos-release.sh"]), {"apple"})
+        for path in ("scripts/package-macos-release.sh", "scripts/build-macos-workspace.sh",
+                     "mcpp/apple-client/mcpp.toml", "tests/workspace_library.py"):
+            self.assertEqual(select([path]), {"apple"})
         self.assertEqual(select(["packaging/launchd/org.nexus.apple.daemon.plist"]), {"apple"})
 
     def test_shared_client_toolchains(self):
         self.assertEqual(select([".github/actions/build-web/action.yml"]), {"web"})
-        self.assertEqual(select([".github/actions/setup-android/action.yml"]), {"android"})
+        for path in (".github/actions/setup-android/action.yml", "mcpp/android-client/jni.cpp", "scripts/build-android-workspace.sh"):
+            self.assertEqual(select([path]), {"android"})
         self.assertEqual(select([".github/actions/setup-mcpp/action.yml"]), JOBS)
 
     def test_isolated_builds_and_checks(self):

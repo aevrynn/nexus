@@ -7,6 +7,7 @@
 #endif
 
 import std;
+import provider.workspace_compose;
 import desktop.core_supervisor;
 import desktop.desktop_host_config;
 import desktop.http_control;
@@ -178,14 +179,15 @@ namespace {
 
             // paths.json save/load/reset round-trip
             auto pj = dir / "paths.json";
-            desktop::DesktopPathOverrides ov{.core_binary_path = "/bin/nexus", .data_dir = "/tmp/d", .log_dir = "/tmp/l"};
+            desktop::DesktopPathOverrides ov{.core_binary_path = "/bin/nexus", .service_config_path = "/etc/nexus/config.kdl", .data_dir = "/tmp/d", .log_dir = "/tmp/l"};
             expect(desktop::save_path_overrides(pj, ov).has_value(), "save_path_overrides succeeds");
             auto loaded_ov = desktop::load_path_overrides(pj);
-            expect(loaded_ov.core_binary_path == "/bin/nexus" && loaded_ov.data_dir == "/tmp/d" && loaded_ov.log_dir == "/tmp/l",
+            expect(loaded_ov.core_binary_path == "/bin/nexus" && loaded_ov.service_config_path == ov.service_config_path &&
+                   loaded_ov.data_dir == "/tmp/d" && loaded_ov.log_dir == "/tmp/l",
                 "load_path_overrides round-trips cleanly");
             expect(desktop::save_path_overrides(pj, {}).has_value(), "reset empty overrides removes override values");
             auto reset_ov = desktop::load_path_overrides(pj);
-            expect(reset_ov.core_binary_path.empty() && reset_ov.data_dir.empty() && reset_ov.log_dir.empty(),
+            expect(reset_ov.core_binary_path.empty() && reset_ov.service_config_path.empty() && reset_ov.data_dir.empty() && reset_ov.log_dir.empty(),
                 "reset path overrides returns empty");
 
             std::error_code ec;
@@ -193,20 +195,7 @@ namespace {
         }
     }
 
-    // 2. Live Core (NEXUS_CORE_BIN) Workspace v2 integration:
-    //    - Canonical HostConfig.inbounds[] compose (Mixed + HTTP + SOCKS5 + Allow LAN, ZERO overlay hack!)
-    //    - Core `workspace refresh-subscription --format auto` (URI + Clash YAML)
-    //    - Live Core process: GET /v1/groups display_name, 1ms PUT /v1/groups/proxy hot-switch (Non-TUN!),
-    //      and live Routing Scheme switch -> POST /v1/reload verifying restart_required == false!
     auto test_live_core_v2_compose_refresh_and_hot_reload() -> void {
-        char const* env_bin = std::getenv("NEXUS_CORE_BIN");
-        if (!env_bin || !*env_bin) {
-            std::println("Skipping live Core integration test (NEXUS_CORE_BIN not set).");
-            return;
-        }
-        std::filesystem::path core_bin(env_bin);
-        expect(std::filesystem::is_regular_file(core_bin), "NEXUS_CORE_BIN exists");
-
         auto dir = make_temp_dir("live-core");
         desktop::DesktopPaths lp{};
         lp.config_dir = dir / "cfg";
@@ -248,29 +237,22 @@ namespace {
             .id = "sub-test", .name = "Test Feed", .kind = "node_list", .url = "https://sub.example.net/feed",
         });
 
-        auto ws_path = dir / "workspace.json";
-        expect(desktop::save_workspace_atomic(ws_path, doc), "save v2 workspace.json");
-
-        // A. Test Core `workspace refresh-subscription --format auto` with Clash YAML payload
-        auto sub_payload = dir / "sub-clash.yaml";
-        {
-            std::ofstream(sub_payload)
-                << "proxies:\n"
-                << "  - name: SG-Yaml-1\n"
-                << "    type: trojan\n"
-                << "    server: sg.example.net\n"
-                << "    port: 443\n"
-                << "    password: secret-sg\n"
-                << "  - name: US-Yaml-2\n"
-                << "    type: vless\n"
-                << "    server: us.example.net\n"
-                << "    port: 443\n"
-                << "    uuid: 11111111-2222-3333-4444-555555555555\n";
-        }
-        auto ref_out = dir / "workspace-refreshed.json";
-        auto ref = desktop::refresh_subscription_via_core(core_bin, ws_path, "sub-test", sub_payload, "auto", 1764000000000LL, ref_out);
-        expect(ref.ok && ref.added_nodes == 2, "Core refresh-subscription parsed 2 Clash YAML proxies");
-        auto ref_ws = desktop::load_workspace(ref_out);
+        constexpr std::string_view yaml = R"(proxies:
+  - name: SG-Yaml-1
+    type: trojan
+    server: sg.example.net
+    port: 443
+    password: secret-sg
+  - name: US-Yaml-2
+    type: vless
+    server: us.example.net
+    port: 443
+    uuid: 11111111-2222-3333-4444-555555555555
+)";
+        auto ref = provider::refresh_workspace_subscription(
+            desktop::workspace_to_json(doc), yaml, {.subscription_id = "sub-test", .now_ms = 1764000000000LL});
+        expect(ref.ok && ref.added_nodes == 2, "refresh parsed 2 Clash YAML outbounds without a core process");
+        auto ref_ws = desktop::workspace_from_json(ref.workspace_json);
         expect(ref_ws.has_value() && ref_ws->outbounds.size() == 4, "refreshed workspace contains 2 manual + 2 YAML outbounds");
 
         // B. Test canonical HostConfig.inbounds[] compose (Mixed + HTTP + SOCKS5 + Allow LAN — ZERO overlay hack!)
@@ -292,18 +274,23 @@ namespace {
         host.enable_tun = false;
         host.workers = 1;
 
-        auto host_path = dir / "host.json";
-        { std::ofstream(host_path) << desktop::desktop_host_to_core_json(host); }
-
         auto cfg_path = data_dir / "runtime" / "config.kdl";
-        auto cmp1 = desktop::compose_workspace_via_core(core_bin, ws_path, host_path, secrets_dir, ob1.id, cfg_path);
-        expect(cmp1.ok && !cmp1.kdl.empty(), "Core compose_workspace_via_core v2 succeeded");
+        auto compose = [&](std::string const& id) {
+            return provider::compose_workspace(desktop::workspace_to_json(doc), desktop::desktop_host_to_core_json(host),
+                {.secrets_dir = desktop::os::path_to_utf8(secrets_dir), .active_profile_id = id});
+        };
+        auto cmp1 = compose(ob1.id);
+        expect(cmp1.ok && !cmp1.kdl.empty(), "in-process workspace composition succeeded");
         expect(cmp1.kdl.contains("mixed-in") && cmp1.kdl.contains("http-in") && cmp1.kdl.contains("socks-in") &&
                cmp1.kdl.contains("display-name \"Hong Kong 01\"") && cmp1.kdl.contains("display-name \"Tokyo 02\""),
             "composed v2 KDL natively emits Mixed+HTTP+SOCKS5 inbounds and display-name without any overlay hack");
 
-        // C. Start live Core process (when binary has control-http + dns-fakeip/tls), verify GET /v1/groups
-        //    display_name, 1ms PUT /v1/groups/proxy switch, and Routing Scheme switch -> POST /v1/reload!
+        std::filesystem::create_directories(cfg_path.parent_path());
+        expect(desktop::os::write_file_atomic_0600(cfg_path, cmp1.kdl), "publish a native configuration");
+        char const* env_bin = std::getenv("NEXUS_CORE_BIN");
+        if (env_bin && *env_bin) {
+        std::filesystem::path core_bin(env_bin);
+        expect(std::filesystem::is_regular_file(core_bin), "NEXUS_CORE_BIN exists");
         bool has_full_features = false;
         if (FILE* fp = ::popen((std::string("\"") + core_bin.string() + "\" version --json 2>/dev/null").c_str(), "r")) {
             std::string ver;
@@ -342,8 +329,8 @@ namespace {
         // Switch Routing Scheme -> recompose -> POST /v1/reload -> verify ok && !restart_required!
         doc.active_routing_scheme_id = "rs-work";
         doc.groups[0].selected_target = ob2.id;
-        expect(desktop::save_workspace_atomic(ws_path, doc), "save workspace with switched routing scheme");
-        auto cmp2 = desktop::compose_workspace_via_core(core_bin, ws_path, host_path, secrets_dir, ob2.id, cfg_path);
+        auto cmp2 = compose(ob2.id);
+        expect(desktop::os::write_file_atomic_0600(cfg_path, cmp2.kdl), "publish a replacement configuration");
         expect(cmp2.ok && cmp2.kdl.contains("corp.example.internal"), "recomposed KDL contains new routing scheme rule");
 
         auto rel_rep = cli.reload();
@@ -355,6 +342,7 @@ namespace {
             "Live /v1/rules immediately reflects switched Routing Scheme after 1ms hot-reload");
 
         sup.stop();
+        }
         }
 #endif
         std::error_code ec;

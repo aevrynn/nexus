@@ -54,9 +54,10 @@ def resolve_features(features: str) -> dict[str, dict]:
 
 def check_sidecar_features() -> None:
     for profile, required, expected_forbidden in (
+        ("runtime-only", {"runtime-only"}, {"client-only"}),
         ("profile-sidecar", REQUIRED_SIDECAR, FORBIDDEN_SIDECAR),
         ("profile-embedded", REQUIRED_EMBEDDED, FORBIDDEN_EMBEDDED),
-        ("profile-desktop-client", {"client-only", "control-http-json", "metrics-openmetrics", "trojan-client", "naive-client"},
+        ("profile-desktop-client", {"client-only", "runtime-only", "control-http-json", "metrics-openmetrics", "trojan-client", "naive-client"},
          {"ktls", "io-uring", "control-http", "trojan", "naive", "masque-ip-server"}),
     ):
         root_pkg = resolve_features(profile)["nexus"]

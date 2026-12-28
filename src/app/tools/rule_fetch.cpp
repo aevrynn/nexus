@@ -324,7 +324,7 @@ namespace {
         -> std::expected<cli::ManagedRulesetFetchResult,std::string> {
         if (external_stop.stop_requested()) return std::unexpected("remote rule-set fetch canceled");
         auto url=parse_url(spec.url);
-        auto format = cli::rule_input_format(spec.format);
+        auto format = route_config::rule_input_format(spec.format);
         if (!url) return std::unexpected("invalid remote rule-set HTTPS URL: "+spec.url);
         std::optional<std::array<std::uint8_t,32>> pin;
         if (!spec.sha256.empty()) {

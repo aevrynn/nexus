@@ -1,3 +1,6 @@
+[workspace]
+members = ["sqlite3", "slint-plugin"]
+
 [package]
 name = "nexus-desktop"
 version = "0.1.0"
@@ -25,6 +28,13 @@ sysroot = "msvc@system"
 default = { path = "../3rdparty/mcpp-index" }
 
 [dependencies]
+app-config = { path = "../src/app/config" }
+net-core = { path = "../src/net/core" }
+app-provider = { path = "../src/app/provider" }
+app-policy = { path = "../src/app/policy", features = ["client"] }
+platform = { path = "../src/base/platform" }
+crypto = { path = "../src/base/crypto" }
+encoding = { path = "../src/base/encoding" }
 nexus-sqlite3 = { path = "sqlite3" }
 
 [build-dependencies]
@@ -57,7 +67,6 @@ sources = [
     "src/client_db.cppm",
     "src/client_db_schema.cppm",
     "src/control_config.cppm",
-    "../src/base/platform/core_shutdown.cppm",
     "src/core_supervisor.cppm",
     "src/desktop_host_config.cppm",
     "src/desktop_host_inbounds.cppm",
@@ -154,7 +163,6 @@ ldflags = ["-Wl,-z,noexecstack", "-Wl,-z,relro,-z,now", "-Wl,--as-needed", "-Wl,
 
 [target.'cfg(os = "windows")'.build]
 sources = [
-    "../src/base/platform/windows_service_wait.cppm",
     "src/win_utf.cppm",
     "src/os_platform_windows.cpp",
     "src/os_process_windows.cpp",

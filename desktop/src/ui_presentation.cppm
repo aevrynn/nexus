@@ -37,7 +37,10 @@ export namespace desktop_ui_helpers {
     struct ExplainSummary {
         std::string rule;
         std::string outbound;
-        int rule_index = -1; // 0-based index when Core reports rule=<1-based> or rule:<1-based>
+        std::string action;
+        std::string dns;
+        std::uint32_t udp_timeout_ms = 0;
+        int rule_index = -1;
     };
 
     struct DualWavePaths {
@@ -107,7 +110,9 @@ export namespace desktop_ui_helpers {
     [[nodiscard]] auto normalize_domain_candidate(std::string_view raw) -> std::string;
     [[nodiscard]] auto looks_like_domain_query(std::string_view raw) -> bool;
     [[nodiscard]] auto palette_fuzzy_score(std::string_view query_raw, std::string_view target_raw) -> int;
-    [[nodiscard]] auto parse_explain_summary(std::string_view raw) -> ExplainSummary;
+    [[nodiscard]] auto explain_rule(std::filesystem::path const& path, std::string_view inbound,
+        std::string_view network, std::string_view target, std::string_view metadata,
+        std::optional<std::string_view> draft, bool en) -> std::expected<ExplainSummary, std::string>;
     [[nodiscard]] auto is_fakeip_address(std::string_view addr) noexcept -> bool;
     [[nodiscard]] auto format_restart_reasons(std::span<std::string const> reasons) -> std::string;
     [[nodiscard]] auto runtime_has_degraded_component(desktop::RuntimeComponentsSnapshot const& c) noexcept -> bool;

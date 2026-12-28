@@ -223,8 +223,14 @@ namespace relay {
     auto Server::request_network_change(std::shared_ptr<platform::network::Snapshot const> previous,
         std::shared_ptr<platform::network::Snapshot const> current) noexcept -> void {
         if (!current) return;
-        { std::lock_guard lock(network_change_mutex); if (!previous) pending_net_prev.reset(); else if (!pending_net_prev) pending_net_prev = previous; pending_net_curr = current; }
-        for (auto& w : workers) w->request_network_change(previous, current);
+        if (!workers.empty()) {
+            for (auto& w : workers) w->request_network_change(previous, current);
+            return;
+        }
+        std::lock_guard lock(network_change_mutex);
+        // A manual reset (no previous snapshot) dominates later selective updates until consumed.
+        if (!pending_net_curr || !previous) pending_net_prev = std::move(previous);
+        pending_net_curr = std::move(current);
     }
     auto Server::set_shadowsocks_dynamic_users(std::shared_ptr<ShadowsocksUserDirectory> users) noexcept -> void {
         ss_dynamic_users=std::move(users); for (auto& w : workers) w->set_shadowsocks_dynamic_users(ss_dynamic_users);

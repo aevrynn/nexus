@@ -80,7 +80,7 @@ routing { final "g"; })kdl";
     {
         cli::reset_proxy_signals();
         ProxyRunStop run;
-        cli::RuleFileInput input(path);
+        route_config::RuleFileInput input(path);
         auto initial = manager.fetch_initial(cfg, {}, input, run.fetch_stop(false));
         check(!initial && initial.error().contains("canceled") && !manager.has_remote() &&
             CanceledFetch::calls == 2 && CanceledFetch::canceled == 2,
@@ -92,7 +92,7 @@ routing { final "g"; })kdl";
 #ifndef _WIN32
         CanceledFetch::from_signal = true;
 #endif
-        cli::RuleFileInput input(path);
+        route_config::RuleFileInput input(path);
         auto candidate = manager.prepare_reload(cfg, {}, input, run.fetch_stop(CanceledFetch::from_signal));
         check(!candidate && candidate.error().contains("canceled") && !manager.has_remote() &&
             CanceledFetch::calls == 3 && CanceledFetch::canceled == 3,

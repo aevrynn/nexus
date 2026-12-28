@@ -27,30 +27,6 @@ namespace desktop_ui_helpers {
         return ctx.db && ctx.db->save_telemetry(ctx.telemetry).has_value();
     }
 
-    auto next_temp_runtime_path(std::filesystem::path const& data_dir, std::string_view prefix, std::string_view ext) -> std::filesystem::path {
-        static std::atomic<std::uint64_t> seq{0};
-        auto const dir = data_dir / "runtime";
-        std::error_code ec;
-        std::filesystem::create_directories(dir, ec);
-        desktop::os::chmod_private_dir(dir);
-        auto const pid = desktop::os::current_pid();
-        std::random_device rd;
-        std::uint64_t const rnd = (static_cast<std::uint64_t>(rd()) << 32) ^ static_cast<std::uint64_t>(rd());
-        return dir / std::format("{}-{}-{:016x}-{}{}", prefix, pid, rnd, seq.fetch_add(1, std::memory_order_relaxed), ext);
-    }
-
-    auto make_temp_compose_workspace(std::filesystem::path const& data_dir, desktop::WorkspaceDocument const& doc) -> ScopedTempFile {
-        ScopedTempFile f{};
-        (void)f.create_private_exclusive(next_temp_runtime_path(data_dir, "compose-ws", ".json"), desktop::workspace_to_json(doc));
-        return f;
-    }
-
-    auto make_temp_compose_host(std::filesystem::path const& data_dir, desktop::DesktopHostConfig const& host) -> ScopedTempFile {
-        ScopedTempFile f{};
-        (void)f.create_private_exclusive(next_temp_runtime_path(data_dir, "compose-host", ".json"), desktop::desktop_host_to_core_json(host));
-        return f;
-    }
-
     static auto format_quota_human(std::int64_t used, std::int64_t total) -> std::string {
         if (total <= 0) return used > 0 ? format_bytes_human(static_cast<std::uint64_t>(used)) : std::string{};
         return format_bytes_human(static_cast<std::uint64_t>(std::max<std::int64_t>(0, used))) + " / " +
@@ -112,6 +88,7 @@ namespace desktop_ui_helpers {
     auto mirror_live_groups_to_db(
         WorkspaceUiContext& ctx,
         std::vector<desktop::OutboundGroupSnapshot> const& groups) -> bool {
+        if (ctx.supervisor.external()) return false;
         bool doc_changed = false;
         for (auto const& lg : groups) {
             if (lg.active.empty()) continue;
@@ -144,6 +121,7 @@ namespace desktop_ui_helpers {
         ws.set_path_core_binary(slint::SharedString(desktop::os::path_to_utf8(ctx.paths.core_binary_path)));
         ws.set_path_core_source(slint::SharedString(desktop::core_binary_source_label(ctx.paths.core_source, en)));
         ws.set_path_portable(ctx.paths.portable);
+        ws.set_override_service_config(slint::SharedString(ctx.paths.overrides.service_config_path));
         ws.set_override_core_binary(slint::SharedString(ctx.paths.overrides.core_binary_path));
         ws.set_override_config_dir(slint::SharedString(ctx.paths.overrides.config_dir));
         ws.set_override_data_dir(slint::SharedString(ctx.paths.overrides.data_dir));

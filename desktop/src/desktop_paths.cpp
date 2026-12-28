@@ -116,6 +116,7 @@ namespace desktop {
         auto parsed = json_parse(ss.str());
         if (!parsed || !parsed->is_object()) return out;
         auto const& obj = std::get<JsonObject>(parsed->data);
+        out.service_config_path = trim_str(json_get_string(obj, "service_config_path"));
         out.core_binary_path = trim_str(json_get_string(obj, "core_binary_path"));
         out.data_dir = trim_str(json_get_string(obj, "data_dir"));
         out.config_dir = trim_str(json_get_string(obj, "config_dir"));
@@ -128,12 +129,12 @@ namespace desktop {
         std::filesystem::path const& paths_json,
         DesktopPathOverrides const& overrides) -> std::expected<void, std::string> {
         if (paths_json.empty()) return std::unexpected("path override target is empty");
-        for (auto const* s : {&overrides.core_binary_path, &overrides.data_dir, &overrides.config_dir,
+        for (auto const* s : {&overrides.core_binary_path, &overrides.service_config_path, &overrides.data_dir, &overrides.config_dir,
                               &overrides.cache_dir, &overrides.log_dir}) {
             if (has_nul_or_ctrl(*s)) return std::unexpected("invalid control character in path override");
         }
         JsonObject root{
-            {"schema_version", static_cast<std::int64_t>(1)},
+            {"service_config_path", trim_str(overrides.service_config_path)},
             {"core_binary_path", trim_str(overrides.core_binary_path)},
             {"data_dir", trim_str(overrides.data_dir)},
             {"config_dir", trim_str(overrides.config_dir)},
@@ -225,6 +226,7 @@ namespace desktop {
         if (auto v = trim_str(overrides.config_dir); !v.empty()) p.config_dir = utf8_to_path(v);
         if (auto v = trim_str(overrides.data_dir); !v.empty()) p.data_dir = utf8_to_path(v);
         if (auto v = trim_str(overrides.cache_dir); !v.empty()) p.cache_dir = utf8_to_path(v);
+        if (auto v = trim_str(overrides.service_config_path); !v.empty()) p.service_config_path = utf8_to_path(v);
         if (auto v = trim_str(overrides.log_dir); !v.empty()) p.log_dir = utf8_to_path(v);
 
         // Core binary lookup order (strictly isolated from standalone CLI defaults unless on PATH)
@@ -307,7 +309,17 @@ namespace desktop {
             path_is_same_or_inside(paths.cache_dir, paths.data_dir)) {
             return std::unexpected("Cache directory and Data directory must not overlap");
         }
-        if (check_core_exec) {
+        if (!paths.service_config_path.empty()) {
+            auto const& service = paths.service_config_path;
+            if (!service.is_absolute() || has_nul_or_ctrl(os::path_to_utf8(service)))
+                return std::unexpected("Service config must be an absolute path");
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(service, ec))
+                return std::unexpected("Service config is not a regular file");
+            if (service.lexically_normal() == paths.runtime_config_path().lexically_normal() ||
+                std::filesystem::equivalent(service, paths.runtime_config_path(), ec))
+                return std::unexpected("Use a service config separate from the desktop runtime file");
+        } else if (check_core_exec) {
             if (auto r = validate_core_binary_path(paths.core_binary_path); !r) return r;
         }
         return {};

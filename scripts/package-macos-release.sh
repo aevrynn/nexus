@@ -8,13 +8,14 @@ set -euo pipefail
 #
 # Usage:
 #   ./scripts/package-macos-release.sh [--dry-run] [--lib <lib-path>] [--app-bin <NexusMenuBarApp>] \
-#     [--client-bin <client-core-bin>] [--xcframework <NexusCore.xcframework>] [--dmg] <core-binary-path> [version] [arch] [output-dir]
+#     [--client-bin <client-core-bin>] [--workspace-lib <dylib> | --xcframework <NexusCore.xcframework>] [--dmg] <core-binary-path> [version] [arch] [output-dir]
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DRY_RUN=0
 LIB_PATH=""
 APP_BIN=""
 CLIENT_BIN=""
+WORKSPACE_LIB=""
 XCFW_PATH="$ROOT/apple/Frameworks/NexusCore.xcframework"
 MAKE_DMG=0
 POS=()
@@ -28,6 +29,7 @@ while [ "$#" -gt 0 ]; do
         --desktop=*|--app-bin=*) APP_BIN="${1#*=}"; shift ;;
         --client-bin) CLIENT_BIN="${2:?--client-bin requires path}"; shift 2 ;;
         --client-bin=*) CLIENT_BIN="${1#*=}"; shift ;;
+        --workspace-lib) WORKSPACE_LIB="${2:?--workspace-lib requires path}"; shift 2 ;;
         --xcframework) XCFW_PATH="${2:?--xcframework requires path}"; shift 2 ;;
         --xcframework=*) XCFW_PATH="${1#*=}"; shift ;;
         --dmg) MAKE_DMG=1; shift ;;
@@ -58,8 +60,8 @@ if [ "$DRY_RUN" -eq 1 ]; then
     echo "[dry-run] stage $PKG_NAME in $OUT_DIR/${PKG_NAME}.tar.gz"
     echo "[dry-run] include: bin/nexus, include/nexus/core_c_api.h, launchd/org.nexus.core.daemon.plist, completions/*"
     if [ -n "$APP_BIN" ]; then
-        fw_note=""
-        [ -d "$XCFW_PATH" ] && fw_note=", Contents/Frameworks/NexusCoreC.framework"
+        fw_note=", Contents/Frameworks/libnexus_workspace.dylib"
+        if [ -z "$WORKSPACE_LIB" ] && [ -d "$XCFW_PATH" ]; then fw_note=", Contents/Frameworks/NexusCoreC.framework"; fi
         echo "[dry-run] stage Nexus.app bundle -> $OUT_DIR/Nexus-${VERSION}-darwin-${ARCH}.app.zip (Contents/Helpers/nexus, Contents/Library/LaunchDaemons/org.nexus.apple.daemon.plist${fw_note})"
         [ "$MAKE_DMG" -eq 1 ] && echo "[dry-run] stage DMG -> $OUT_DIR/Nexus-${VERSION}-darwin-${ARCH}.dmg"
     fi
@@ -136,11 +138,22 @@ if [ -n "$APP_BIN" ]; then
             fi
         fi
     fi
-    if [ -d "$XCFW_PATH" ]; then
+    if [ -n "$WORKSPACE_LIB" ]; then
+        if [ "$(uname -s)" = Darwin ] && otool -L "$APP_BIN" | grep 'NexusCoreC.framework/' >/dev/null; then
+            echo "error: app linked to NexusCoreC.framework, use --xcframework or rebuild with the standalone configuration library" >&2
+            exit 1
+        fi
+        python3 "$ROOT/tests/workspace_library.py" "$WORKSPACE_LIB"
+        mkdir -p "$APP_ROOT/Contents/Frameworks"
+        install -m 0755 "$WORKSPACE_LIB" "$APP_ROOT/Contents/Frameworks/libnexus_workspace.dylib"
+    elif [ -d "$XCFW_PATH" ]; then
         MACOS_SLICE="$(find "$XCFW_PATH" -mindepth 2 -maxdepth 2 -type d -name 'NexusCoreC.framework' -path '*/macos-*' | head -n 1)"
         [ -n "$MACOS_SLICE" ] || { echo "error: macOS NexusCoreC.framework slice not found under $XCFW_PATH" >&2; exit 1; }
         mkdir -p "$APP_ROOT/Contents/Frameworks"
         cp -R "$MACOS_SLICE" "$APP_ROOT/Contents/Frameworks/NexusCoreC.framework"
+    else
+        echo "error: the app requires --workspace-lib or a linked NexusCore.xcframework" >&2
+        exit 1
     fi
 
     cat > "$APP_ROOT/Contents/Info.plist" <<EOF
@@ -185,6 +198,9 @@ EOF
         opts=(--force --sign "$identity")
         if [[ "$identity" != "-" ]]; then opts+=(--options runtime --timestamp); fi
         codesign "${opts[@]}" "$APP_ROOT/Contents/Helpers/nexus"
+        if [[ -f "$APP_ROOT/Contents/Frameworks/libnexus_workspace.dylib" ]]; then
+            codesign "${opts[@]}" "$APP_ROOT/Contents/Frameworks/libnexus_workspace.dylib"
+        fi
         if [[ -d "$APP_ROOT/Contents/Frameworks/NexusCoreC.framework" ]]; then
             codesign "${opts[@]}" "$APP_ROOT/Contents/Frameworks/NexusCoreC.framework"
         fi

@@ -113,16 +113,16 @@ routing {{
             listeners.push_back({std::move(*s), 0, relay::Inbound::socks5});
         }
         relay::RouteSnapshots snapshots;
-        cli::RuleFileInput ri1(cfg_p.string());
-        auto files1 = cli::load_route_files(*cfg, ri1);
+        route_config::RuleFileInput ri1(cfg_p.string());
+        auto files1 = route_config::load_route_files(*cfg, ri1);
         check(bool(files1), "F3-M5 load gen 1 files");
         cli::run_detail::TunLiveReload tun_reload;
         check(tun_reload.record_initial_route_sets(*cfg, *files1).has_value(), "F3-M5 record initial");
         check(cli::run_detail::publish_group_routes(listeners, snapshots, *cfg, *files1).has_value(), "F3-M5 publish gen 1");
 
         write_file(inc, "rule type=\"ip-cidr\" value=\"10.10.0.0/16\"\nrule type=\"ip-cidr\" value=\"172.24.0.0/16\"\n");
-        cli::RuleFileInput ri2(cfg_p.string());
-        auto files2 = cli::load_route_files(*cfg, ri2);
+        route_config::RuleFileInput ri2(cfg_p.string());
+        auto files2 = route_config::load_route_files(*cfg, ri2);
         check(bool(files2), "F3-M5 load gen 2 files");
 
         // 1. Throwing AFTER partially mutating tun1 must roll back BOTH tun1 and tun0 in reverse order, then rethrow.
@@ -248,7 +248,7 @@ routing {{ final "g"; }})kdl", port);
             std::vector<cli::run_detail::Listener> listeners;
             listeners.push_back(cli::run_detail::make_listener(std::move(*srv), cfg1->inbounds[0]));
             relay::RouteSnapshots snapshots;
-            cli::RouteFiles files{};
+            route_config::RouteFiles files{};
             check(cli::run_detail::publish_group_routes(listeners, snapshots, *cfg1, files, false, {}, nullptr, rm.shared).has_value(),
                 "F3-M6A publish gen1 snapshot");
             auto snap1 = snapshots.load();
@@ -310,7 +310,7 @@ routing {{ final "g"; }})kdl", port);
 
             std::vector<cli::run_detail::Listener> listeners;
             listeners.push_back(cli::run_detail::make_listener(std::move(*srv), cfg1->inbounds[0]));
-            cli::RouteFiles files{};
+            route_config::RouteFiles files{};
             check(cli::run_detail::publish_group_routes(listeners, *snapshots, *cfg1, files, false, {}, nullptr, gen1_mode).has_value(),
                 "F3-M6B publish gen1 routes");
 
@@ -319,7 +319,7 @@ routing {{ final "g"; }})kdl", port);
             lr.listener_grace = std::chrono::milliseconds(500);
             cli::run_detail::TunLiveReload tlr;
             cli::DnsMessageRuntime dns_msgs(logs);
-            std::optional<cli::RouteFiles> group_files = files;
+            std::optional<route_config::RouteFiles> group_files = files;
             std::optional<cli::run_detail::OutboundGroupHealth> group_health;
             std::shared_ptr<relay::SnellReplayRegistry> snell_replay;
             std::shared_ptr<platform::network::Monitor> network;

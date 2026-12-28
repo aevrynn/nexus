@@ -170,5 +170,5 @@ NEXUS/1 ERROR\n<error-code>\n
 | **独立内核（CLI / 服务）** | Windows | Named Pipe `\\.\pipe\nexus-control` | 通过 `nexus control \\.\pipe\nexus-control status` 操控，无 systemd 依赖。 |
 | **独立内核（CLI / launchd）** | macOS | UDS `/var/run/nexus/c.sock` | 注意 Darwin `sun_path` 104 字节硬上限，采用短文件名 `c.sock`。 |
 | **Desktop GUI（`nexus-desktop`）** | Linux / Windows | HTTP 回环控制面（随机/受管端口 + Bearer Token）+ 隔离 IPC（`$XDG_RUNTIME_DIR/nexus-desktop/control.sock` 或 `\\.\pipe\nexus-desktop-control`） | 桌面端以子进程托管独立核心（`-D` 指向 `nexus-desktop` / `NexusDesktop` 隔离目录），不安装 systemd 单元，主要通过 `/v1/*` 与 `/v1/ws` 通信。 |
-| **Android App** | Android | 私有目录短路径 UDS（`< 108 B`，含 `protect` `SCM_RIGHTS` FD 传递）+ 回环 HTTP 控制面（`/v1/*` + `/v1/ws`） | 零 JNI，纯子进程 + 回环 HTTP / UDS 隔离。 |
+| **Android App** | Android | 私有目录短路径 UDS（`< 108 B`，含 `protect` 的 `SCM_RIGHTS` 描述符传递）和回环 HTTP（`/v1/*`、`/v1/ws`） | 应用通过 JNI 调用工作区库。UDS 和 HTTP 用于与独立的转发进程通信，TUN 包无需经过 JNI。 |
 | **Apple App（macOS / iOS）** | macOS / iOS | App Group 短路径 UDS（`<AppGroup>/c.sock` 或 `/var/run/nexus-desktop/c.sock`）+ 回环 HTTP 控制面（`HttpControlClient`） | 网络扩展内嵌或守护进程隔离运行，遵循 App Group 沙箱路径边界。 |

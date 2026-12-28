@@ -165,7 +165,7 @@ namespace {
         check(bool(parsed), parsed ? "parse_kdl" : parsed.error());
         if (!parsed) return nullptr;
         auto h = std::make_unique<SocksHost>(); h->cfg = std::move(*parsed);
-        auto rf = cli::load_route_files(h->cfg, ""); auto dt = cli::prepare_dns_transports(h->cfg);
+        auto rf = route_config::load_route_files(h->cfg, ""); auto dt = cli::prepare_dns_transports(h->cfg);
         auto srv = relay::Server::create();
         check(bool(rf) && bool(dt) && bool(srv), "prepare socks host");
         if (!rf || !dt || !srv) return nullptr;

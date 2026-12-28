@@ -26,6 +26,8 @@ export namespace state {
     inline constexpr Magic snapshot_magic{'N', 'X', 'S', 'T', '0', '1'};
     inline constexpr std::uint16_t current_schema_version = 2;
     inline constexpr std::size_t header_bytes = 72;
+    auto rule_blake3(std::string_view body) noexcept -> Fingerprint;
+    auto rule_sha256(std::string_view body) -> std::expected<Fingerprint, StateError>;
     auto fingerprint(std::span<std::byte const> bytes) noexcept -> Fingerprint;
     using EncodedHeader = std::array<std::byte, header_bytes>;
 

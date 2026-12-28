@@ -10,7 +10,7 @@ stdlib servers and local Nexus processes. Pair client-only builds with a full
 core via --server-binary. Only the target processes contribute to the profile.
 """
 
-import argparse, contextlib, json, os, secrets, shutil, socket, struct, subprocess, sys, tempfile, threading
+import argparse, base64, contextlib, json, os, secrets, shutil, socket, struct, subprocess, sys, tempfile, threading, uuid
 from http.client import HTTPConnection
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -302,7 +302,6 @@ def main() -> int:
             encoding="utf-8",
         )
         subprocess.run([str(binary), "check", "--config", str(socks_cfg)], check=True, env=cli_env, stdout=subprocess.DEVNULL)
-        uid = subprocess.check_output([str(binary), "generate", "uuid"], text=True, encoding="utf-8", env=cli_env).strip()
         print("  [train] Phase 1/7: Mixed SOCKS5 TCP + CPS + UDP + DNS + ruleset...", flush=True)
         with run_nexus(binary, socks_cfg, samples):
             exercise_mixed(socks_port, dns_listen_port, echo, control_port, token)
@@ -311,8 +310,9 @@ def main() -> int:
             exercise_http_proxy(http_proxy_port, echo.http_port, echo.tcp_port)
 
         if server:
+            uid = str(uuid.uuid4())
             for tag, method, key_size, bulk_mb, udp_opt in (("ss-16", "2022-blake3-aes-128-gcm", 16, 4, 'udp-mode "native";'), ("ss-32-uot", "2022-blake3-chacha20-poly1305", 32, 2, 'udp-over-tcp "v2";'), ("ss-32-udp", "2022-blake3-chacha20-poly1305", 32, 1, 'udp-mode "native";')):
-                ss_key = subprocess.check_output([str(binary), "generate", "ss2022-key", str(key_size)], text=True, encoding="utf-8", env=cli_env).strip()
+                ss_key = base64.b64encode(secrets.token_bytes(key_size)).decode("ascii")
                 kf = root / f"{tag}.key"
                 kf.write_text(ss_key + "\n", encoding="utf-8")
                 chmod_0600(kf)

@@ -337,7 +337,7 @@ class AndroidHostConfigAndComposerTest {
             val db = NexusClientDatabase.inMemory(storage.dbFile)
             val store = AndroidHostConfigStore(storage.hostConfigFile, db, storage.syncSecretsFile, testHostKey())
 
-            // Explicit inbound credentials survive save() -> writeCoreHostFile() via 0600 secret store
+            // Explicit inbound credentials survive save() -> toCoreJson() via 0600 secret store
             val explicitLanCfg = AndroidHostConfig(
                 android = AndroidHostSection(
                     runMode = AndroidRunMode.PROXY_ONLY,
@@ -368,9 +368,7 @@ class AndroidHostConfigAndComposerTest {
             assertTrue("0600 secret store must hold inbound passwords", store.secretFile.isFile)
             assertEquals("inb-secret-password-1", store.load(socketPaths).inbounds[0].password)
 
-            val coreFile = File(dir, "core-host.json")
-            store.writeCoreHostFile(coreFile, socketPaths)
-            val coreRoot = JSONObject(coreFile.readText(Charsets.UTF_8))
+            val coreRoot = JSONObject(store.load(socketPaths).toCoreJson())
             val explicitInbs = coreRoot.getJSONArray("inbounds")
             assertEquals(2, explicitInbs.length())
             assertTrue(explicitInbs.getJSONObject(0).getBoolean("allow_lan"))
@@ -393,8 +391,7 @@ class AndroidHostConfigAndComposerTest {
                 ),
             )
             store.save(generatedLanCfg)
-            store.writeCoreHostFile(coreFile, socketPaths)
-            val generatedCoreText = coreFile.readText(Charsets.UTF_8)
+            val generatedCoreText = store.load(socketPaths).toCoreJson()
             val genInbs = JSONObject(generatedCoreText).getJSONArray("inbounds")
             assertEquals(3, genInbs.length())
             for (i in 0 until genInbs.length()) {

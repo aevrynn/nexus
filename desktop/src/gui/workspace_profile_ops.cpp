@@ -2,6 +2,7 @@ module desktop.window;
 
 import std;
 import desktop.bridge;
+import provider.workspace_compose;
 import desktop.slint;
 import :models;
 import :workspace;
@@ -218,10 +219,8 @@ namespace desktop_ui_helpers {
         ctx.ui.set_diagnostic_ok(true);
         ctx.ui.set_diagnostic_message(slint::SharedString(tr(en, "正在更新订阅…", "Updating subscriptions…")));
         auto doc_snap = ctx.doc;
-        auto const data_dir = ctx.paths.data_dir;
-        auto const bin_path = ctx.supervisor.binary_path();
 
-        bool posted = ctx.worker.post([&ctx, doc_snap = std::move(doc_snap), targets = std::move(targets), data_dir, bin_path, en]() mutable {
+        bool posted = ctx.worker.post([&ctx, doc_snap = std::move(doc_snap), targets = std::move(targets), en]() mutable {
             desktop::WorkspaceDocument working = std::move(doc_snap);
             std::size_t ok_subs = 0;
             std::int64_t total_nodes = 0;
@@ -238,20 +237,9 @@ namespace desktop_ui_helpers {
                         (resp.error.empty() ? std::format("HTTP {}", resp.status_code) : resp.error);
                     continue;
                 }
-                auto ws_tmp = make_temp_compose_workspace(data_dir, working);
-                ScopedTempFile payload_tmp{};
-                (void)payload_tmp.create_private_exclusive(next_temp_runtime_path(data_dir, "sub-payload", ".txt"), resp.body);
-
-                desktop::WorkspaceRefreshResult r{};
-                if (ws_tmp.ok && payload_tmp.ok) {
-                    r = desktop::refresh_subscription_via_core(
-                        bin_path, ws_tmp.path, sub.id, payload_tmp.path, "auto", now_ms, {});
-                } else {
-                    r.errors.push_back(tr(en, "临时文件失败", "Temp file error"));
-                }
-                ws_tmp.wipe_and_remove();
-                payload_tmp.wipe_and_remove();
-
+                auto r = provider::refresh_workspace_subscription(
+                    desktop::workspace_to_json(working), resp.body,
+                    {.subscription_id = sub.id, .now_ms = now_ms});
                 if (!r.ok || r.workspace_json.empty()) {
                     last_err = (sub.name.empty() ? sub.id : sub.name) + ": " +
                         (r.errors.empty() ? tr(en, "解析失败", "Parse failed") : r.errors.front());

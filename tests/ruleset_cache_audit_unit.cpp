@@ -15,7 +15,7 @@ import config;
 import cli.proxy_dns_reload;
 import cli.proxy_providers;
 import cli.route_files;
-import cli.route_files_nxmm;
+import policy.route_files_nxmm;
 import provider;
 import rules;
 import rules.rule_input;
@@ -345,26 +345,26 @@ routing {{
             prog.route_sets = {{"r1", unpinned}, {"r2", pinned}};
             prog.ordered_tcp->rules.push_back({.set_index = 0, .action = config::OrderedTcpAction::route, .domain = config::OrderedTcpDomain::explicit_target, .outbound = 0, .outbound_name = "direct"});
             prog.ordered_tcp->rules.push_back({.set_index = 1, .action = config::OrderedTcpAction::route, .domain = config::OrderedTcpDomain::explicit_target, .outbound = 0, .outbound_name = "direct"});
-            cli::RuleFileInput in("/tmp/r6.kdl");
+            route_config::RuleFileInput in("/tmp/r6.kdl");
             in.seed("https://rules.test/shared.kdl", body);
-            auto loaded = cli::load_route_files(prog, in);
+            auto loaded = route_config::load_route_files(prog, in);
             check(!loaded && loaded.error().contains("SHA-256"), "R6 P1-2 load_route_files verifies per-ref sha256");
             cli::run_detail::RemoteRulesetManager mgr;
             auto fi = mgr.fetch_initial(prog, "", in);
             check(!fi && fi.error().contains("conflicting sha256"), "R6 P1-2 RemoteRulesetManager rejects conflicting sha256");
             prog.route_sets[1].file.sha256 = good_sha;
-            check(cli::load_route_files(prog, in).has_value(), "R6 P1-2 matching sha256 passes load_route_files");
+            check(route_config::load_route_files(prog, in).has_value(), "R6 P1-2 matching sha256 passes load_route_files");
         }
         {
             auto prog = *base;
             prog.dns->rule_files[0].file.url = "https://rules.test/shared.kdl";
             prog.dns->rule_files[0].file.sha256 = bad_sha;
-            cli::RuleFileInput in("/tmp/r6.kdl");
+            route_config::RuleFileInput in("/tmp/r6.kdl");
             in.seed("https://rules.test/shared.kdl", body);
-            auto loaded = cli::load_dns_rules(*prog.dns, in);
+            auto loaded = route_config::load_dns_rules(*prog.dns, in);
             check(!loaded && loaded.error().contains("SHA-256"), "R6 P1-2 load_dns_rules rejects mismatched sha256");
             prog.dns->rule_files[0].file.sha256 = good_sha;
-            check(cli::load_dns_rules(*prog.dns, in).has_value(), "R6 P1-2 load_dns_rules accepts matching sha256");
+            check(route_config::load_dns_rules(*prog.dns, in).has_value(), "R6 P1-2 load_dns_rules accepts matching sha256");
         }
     }
 
@@ -382,9 +382,9 @@ routing {{
         auto srs3 = make_srs_with_domains("thr", 150), srs4 = make_srs_with_domains("fou", 150);
         auto p1 = tmp.path / "r1.srs", p2 = tmp.path / "r2.srs", p3 = tmp.path / "r3.srs", p4 = tmp.path / "r4.srs";
         write_file(p1, srs1); write_file(p2, srs2); write_file(p3, srs3); write_file(p4, srs4);
-        check(bool(cli::nxmm_detail::try_mmap_srs_sidecar(cache_dir, srs1, false)), "R6 P2-4 initial srs1 sidecar");
-        auto s1 = cli::nxmm_detail::sidecar_path(cache_dir, srs1, false), s2 = cli::nxmm_detail::sidecar_path(cache_dir, srs2, false);
-        auto s3 = cli::nxmm_detail::sidecar_path(cache_dir, srs3, false), s4 = cli::nxmm_detail::sidecar_path(cache_dir, srs4, false);
+        check(bool(route_config::nxmm_detail::try_mmap_srs_sidecar(cache_dir, srs1, false)), "R6 P2-4 initial srs1 sidecar");
+        auto s1 = route_config::nxmm_detail::sidecar_path(cache_dir, srs1, false), s2 = route_config::nxmm_detail::sidecar_path(cache_dir, srs2, false);
+        auto s3 = route_config::nxmm_detail::sidecar_path(cache_dir, srs3, false), s4 = route_config::nxmm_detail::sidecar_path(cache_dir, srs4, false);
         std::uint64_t budget = std::max<std::uint64_t>(4096, std::filesystem::file_size(s1) * 2 + 128);
         auto make_cfg = [&](std::filesystem::path const& srs_file) {
             return std::format("state {{ cache-directory \"{}\"; ruleset-cache-max-bytes {}; }}\n"
@@ -396,7 +396,7 @@ routing {{
             auto cfg = config::parse_kdl(make_cfg(srs_file));
             check(bool(cfg), cfg ? "cfg ok" : cfg.error());
             if (!cfg) return;
-            auto files = cli::load_route_files(*cfg, (tmp.path / "cfg.kdl").string());
+            auto files = route_config::load_route_files(*cfg, (tmp.path / "cfg.kdl").string());
             check(bool(files) && files->ordered.size() == 1 && files->ordered[0].mmap != nullptr, "R6 P2-4 mmap ok");
         };
         auto now = std::filesystem::file_time_type::clock::now();
@@ -457,9 +457,9 @@ routing {{
                 st, path.string(), fmt, rule);
             auto cfg = config::parse_kdl(kdl);
             check(bool(cfg), cfg ? "cfg ok" : "R3B1-L1 parse failed: " + cfg.error());
-            return cfg ? cli::load_route_files(*cfg, (dir / "cfg.kdl").string()) : std::expected<cli::RouteFiles, std::string>(std::unexpected(cfg.error()));
+            return cfg ? route_config::load_route_files(*cfg, (dir / "cfg.kdl").string()) : std::expected<route_config::RouteFiles, std::string>(std::unexpected(cfg.error()));
         };
-        auto expect_reject = [&](std::expected<cli::RouteFiles, std::string> const& r, std::string_view label) {
+        auto expect_reject = [&](std::expected<route_config::RouteFiles, std::string> const& r, std::string_view label) {
             check(!r && r.error().contains("fallback-delay"), std::string("R3B1-L1 reject ") + std::string(label) + (r ? " (unexpectedly loaded)" : " -> " + r.error()));
         };
         expect_reject(run_case(kdl_udp, "kdl", "- route-options fallback-delay=\"50ms\" rule-set=\"rs\"", false), "KDL udp");

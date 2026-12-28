@@ -23,7 +23,9 @@ class NexusClientDatabase internal constructor(
 
     fun hasWorkspaceData(): Boolean = executor.inReadTransaction { executor.hasWorkspaceData() }
 
-    fun loadWorkspace(): WorkspaceDocument? = executor.inReadTransaction {
+    fun loadWorkspace(): WorkspaceDocument? = executor.inReadTransaction { readWorkspaceLocked() }
+
+    private fun readWorkspaceLocked(): WorkspaceDocument? {
         val meta = executor.getWorkspaceMeta()
         val subs = executor.listSubscriptions()
         val outboundsWithPayloads = executor.listOutboundsWithPayloads()
@@ -33,7 +35,7 @@ class NexusClientDatabase internal constructor(
         if (meta.isEmpty() && subs.isEmpty() && outboundsWithPayloads.isEmpty() &&
             groups.isEmpty() && schemes.isEmpty() && rawConfigs.isEmpty()
         ) {
-            return@inReadTransaction null
+            return null
         }
 
         val version = meta[META_SCHEMA_VERSION]?.trim()?.toIntOrNull() ?: WorkspaceDocument.SCHEMA_VERSION
@@ -92,7 +94,7 @@ class NexusClientDatabase internal constructor(
             )
         }
 
-        WorkspaceDocument(
+        return WorkspaceDocument(
             schemaVersion = WorkspaceDocument.SCHEMA_VERSION,
             revision = revision,
             updatedAtMs = updatedAtMs,
@@ -112,6 +114,27 @@ class NexusClientDatabase internal constructor(
 
     fun saveWorkspace(doc: WorkspaceDocument) {
         executor.inTransaction { writeWorkspaceLocked(doc) }
+    }
+
+    // Selection and pin changes need not increment the portable revision. Compare
+    // the complete snapshot in the transaction that publishes its replacement.
+    internal fun commitWorkspaceIfUnchanged(
+        expected: WorkspaceDocument,
+        replacement: WorkspaceDocument?,
+        syncHost: AndroidHostConfig? = null,
+        previousHost: String? = null,
+        beforeCommit: () -> Unit = {},
+    ): Boolean {
+        val publicHost = syncHost?.toJson(indentSpaces = 0, includeSecrets = false)
+        require(publicHost == null || !containsForbiddenSyncSecret(publicHost))
+        return executor.inTransaction {
+            if (publicHost != null && executor.getHostKv(KV_ANDROID_HOST_CONFIG) != previousHost) return@inTransaction false
+            if (readWorkspaceLocked() != expected) return@inTransaction false
+            beforeCommit()
+            if (replacement != null) writeWorkspaceLocked(replacement)
+            if (publicHost != null) executor.setHostKv(KV_ANDROID_HOST_CONFIG, publicHost)
+            true
+        }
     }
 
     fun saveWorkspaceIfEmpty(doc: WorkspaceDocument): Boolean = executor.inTransaction {

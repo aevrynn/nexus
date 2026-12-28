@@ -3,7 +3,7 @@ export module cli.rule_fetch_cache;
 import std;
 import cli.rule_fetch_url;
 import cli.route_files;
-import cli.route_files_nxmm;
+import policy.route_files_nxmm;
 import config;
 import crypto;
 import http.connect;
@@ -196,7 +196,7 @@ export namespace cli::rule_fetch_detail {
     inline auto prewarm_srs_cache_sidecar(std::filesystem::path const& cache_root, ::rules::InputFormat format,
                                           std::string_view body, std::uint64_t max_bytes = 64ull * 1024 * 1024) noexcept -> void {
         if (format == ::rules::InputFormat::srs && !cache_root.empty())
-            cli::nxmm_detail::prewarm_srs_sidecar(cache_root, body, max_bytes);
+            route_config::nxmm_detail::prewarm_srs_sidecar(cache_root, body, max_bytes);
     }
 
     inline auto lower_ascii_hex(std::string_view s) -> std::string {
@@ -269,7 +269,7 @@ export namespace cli::rule_fetch_detail {
         if (!config.state || config.state->cache_directory.empty()) return std::nullopt;
         auto url = parse_url(spec.url);
         if (!url) return std::nullopt;
-        auto format = cli::rule_input_format(spec.format);
+        auto format = route_config::rule_input_format(spec.format);
         std::optional<std::array<std::uint8_t, 32>> pin;
         if (!spec.sha256.empty()) {
             pin = parse_sha256(spec.sha256);

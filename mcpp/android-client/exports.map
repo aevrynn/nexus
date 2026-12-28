@@ -1,0 +1,4 @@
+{
+    global: Java_org_nexus_android_bridge_workspace_WorkspaceNative_*;
+    local: *;
+};

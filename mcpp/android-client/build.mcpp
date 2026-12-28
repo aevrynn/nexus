@@ -1,0 +1,20 @@
+import std;
+import mcpp;
+
+int main() {
+    if (std::string_view(mcpp::target_env()) != "android") {
+        mcpp::rerun_if_env_changed("JAVA_HOME");
+        std::filesystem::path jdk(mcpp::env_or("JAVA_HOME"));
+        if (jdk.empty() || !std::filesystem::is_regular_file(jdk / "include/jni.h")) {
+            std::println(std::cerr, "Set JAVA_HOME to a JDK for native JVM tests");
+            return 1;
+        }
+        mcpp::include_dir((jdk / "include").string().c_str());
+        mcpp::include_dir((jdk / "include/linux").string().c_str());
+    }
+    mcpp::rerun_if_changed_glob("exports.map");
+    std::string flag = "-Wl,--version-script=" + (std::filesystem::path(mcpp::manifest_dir()) / "exports.map").string();
+    mcpp::link_flag(flag.c_str());
+    mcpp::link_flag("-Wl,--gc-sections,-z,defs");
+    return 0;
+}

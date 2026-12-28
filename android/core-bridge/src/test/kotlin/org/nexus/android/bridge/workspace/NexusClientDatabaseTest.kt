@@ -96,7 +96,7 @@ class NexusClientDatabaseTest {
             db.saveWorkspace(doc)
 
             // Fast index-only listing MUST NOT touch outbound_payloads
-            val store = WorkspaceStore(dir, db)
+            val store = WorkspaceStore(db)
             val beforeReads = exec.payloadReads.get()
             val summaries = store.listOutboundSummaries()
             assertEquals(beforeReads, exec.payloadReads.get())

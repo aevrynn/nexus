@@ -1,6 +1,9 @@
 package org.nexus.android.bridge.workspace
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.nexus.android.bridge.profile.SecretFileIO
 import java.io.BufferedReader
@@ -43,7 +46,6 @@ sealed interface SyncOutcome {
         val etag: String,
         val deviceLabel: String = "",
         val envelopeJson: String = "",
-        val backupFile: File? = null,
     ) : SyncOutcome
 
     data class Conflict(
@@ -61,7 +63,7 @@ sealed interface SyncOutcome {
 /**
  * E2EE WebDAV v2 Sync HTTP client (`MKCOL`/`HEAD`/`GET`/`PUT`, Basic Auth, strict HTTPS except
  * loopback HTTP for tests, ETag + revision conflict detection, `If-Match` conditional upload,
- * pre-pull `0600` backup) targeting `nexus-workspace-v2.enc`.
+ * targeting `nexus-workspace-v2.enc`). The coordinator backs up SQLite after validation.
  */
 class WebDavSyncClient {
     suspend fun pushEnvelope(
@@ -80,6 +82,7 @@ class WebDavSyncClient {
 
         resolveCollectionUrl(config.baseUrl)?.let { colUrl ->
             val mkErr = runCatching { sendMkcol(colUrl, auth, config.timeoutMs) }.exceptionOrNull()
+            currentCoroutineContext().ensureActive()
             if (mkErr is SSLException) {
                 return@withContext SyncOutcome.Error("TLS 校验失败: ${mkErr.message ?: mkErr.javaClass.simpleName}")
             }
@@ -107,21 +110,21 @@ class WebDavSyncClient {
             }
         }
 
+        currentCoroutineContext().ensureActive()
         val payloadBytes = envelopeJson.toByteArray(Charsets.UTF_8)
         runCatching {
-            val conn = openConn(target, "PUT", auth, config.timeoutMs).apply {
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                if (!forceOverwrite) {
-                    if (expectedEtag.isNotBlank()) {
-                        setRequestProperty("If-Match", expectedEtag)
-                    } else {
-                        setRequestProperty("If-None-Match", "*")
-                    }
-                }
-                outputStream.use { it.write(payloadBytes) }
-            }
+            val conn = openConn(target, "PUT", auth, config.timeoutMs)
             try {
+                currentCoroutineContext().ensureActive()
+                conn.apply {
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    if (!forceOverwrite) {
+                        if (expectedEtag.isNotBlank()) setRequestProperty("If-Match", expectedEtag)
+                        else setRequestProperty("If-None-Match", "*")
+                    }
+                    outputStream.use { it.write(payloadBytes) }
+                }
                 val code = conn.responseCode
                 val respEtag = conn.getHeaderField("ETag")?.trim().orEmpty()
                 when {
@@ -156,6 +159,8 @@ class WebDavSyncClient {
                 conn.disconnect()
             }
         }.getOrElse { err ->
+            if (err is CancellationException) throw err
+            currentCoroutineContext().ensureActive()
             SyncOutcome.Error("上传异常: ${err.message ?: err.javaClass.simpleName}")
         }
     }
@@ -165,8 +170,6 @@ class WebDavSyncClient {
         localRevision: Long,
         lastSyncedRevision: Long = 0L,
         lastSyncedEtag: String = "",
-        localWorkspaceFile: File? = null,
-        backupDir: File? = null,
         forceOverwrite: Boolean = false,
     ): SyncOutcome = withContext(Dispatchers.IO) {
         if (isLegacyV1Url(config.baseUrl)) {
@@ -203,14 +206,12 @@ class WebDavSyncClient {
                         message = conflictMsg,
                     )
                 }
-                val backup = createPrePullBackup(localWorkspaceFile, backupDir)
                 SyncOutcome.Success(
                     revision = m.revision,
                     updatedAtMs = m.updatedAtMs,
                     etag = m.etag,
                     deviceLabel = m.deviceLabel,
                     envelopeJson = m.body,
-                    backupFile = backup,
                 )
             }
         }
@@ -394,23 +395,14 @@ class WebDavSyncClient {
             )
         }
 
-        fun createPrePullBackup(
-            localWorkspaceFile: File?,
-            backupDir: File?,
-            maxBackups: Int = MAX_PRE_PULL_BACKUPS,
-        ): File? {
-            if (localWorkspaceFile == null || !localWorkspaceFile.isFile || backupDir == null) return null
-            val content = localWorkspaceFile.readText(Charsets.UTF_8)
-            return createPrePullBackupJson(content, backupDir, maxBackups)
-        }
-
         fun createPrePullBackupJson(
             workspaceJson: String,
-            backupDir: File?,
+            backupDir: File,
             maxBackups: Int = MAX_PRE_PULL_BACKUPS,
-        ): File? {
-            if (workspaceJson.isBlank() || backupDir == null) return null
+        ): File {
+            require(workspaceJson.isNotBlank())
             backupDir.mkdirs()
+            SecretFileIO.restrictDir0700(backupDir)
             val seq = backupSeq.incrementAndGet() % 1_000_000L
             val name = String.format(Locale.US, "workspace.backup-%013d-%06d.json", System.currentTimeMillis(), seq)
             val backup = File(backupDir, name)

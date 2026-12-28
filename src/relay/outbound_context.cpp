@@ -369,13 +369,22 @@ namespace relay {
             for (std::size_t hops=0;hops<factories.size() && factories[cur].detour && *factories[cur].detour<factories.size();++hops)
                 cur=*factories[cur].detour;
             auto const& leaf=factories[cur];
-            auto pin=leaf.pinned_egress;
-            if (!pin.pinned() && leaf.detour_direct) pin=PinnedEgress::from(direct_tcp_options.binding);
-            if (!pin.pinned()) return true;
-            if (pin.network_namespace() || pin.routing_mark_only()) return false;
+            auto const& pin=leaf.pinned_egress;
             platform::network::EgressResetScope scope{};
-            scope.bind_interface=std::string(pin.interface_name());
-            scope.interface_index=pin.interface_index();
+            if (pin.pinned()) {
+                if (pin.network_namespace() || pin.routing_mark_only()) return false;
+                scope.bind_interface=pin.interface_name();
+                scope.interface_index=pin.interface_index();
+            } else {
+                if (!leaf.detour_direct) return true;
+                auto const& binding = direct_tcp_options.binding;
+                scope.bind_interface = binding.interface_name();
+                scope.interface_index = binding.interface_index;
+                scope.routing_mark = binding.routing_mark.value_or(0);
+                scope.network_namespace = binding.network_namespace;
+                scope.auto_detect_interface = binding.auto_detect_interface;
+                if (!scope.bound_to_link()) return scope.watches_host();
+            }
             try { return platform::network::egress_scope_changed(*prev,*curr,scope); }
             catch (...) { return false; }
         };

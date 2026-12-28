@@ -169,15 +169,15 @@ inbounds { inbound "s" type="socks5" { listen host="127.0.0.1" port=1080; authen
 outbounds { outbound "direct" type="direct"; }
 routing { final "direct"; }
 )kdl");
-        auto prev_wd = cli::working_directory();
-        cli::set_working_directory(dir.path);
+        auto prev_wd = route_config::working_directory();
+        route_config::set_working_directory(dir.path);
         std::string a0 = "state", a1 = "inspect", a2 = "--config", a3 = "rel_state.kdl";
         char* argv[] = {a0.data(), a1.data(), a2.data(), a3.data(), nullptr};
         int rc_inspect = nexus_state(4, argv);
         std::string c1 = "clear-cache";
         char* cargv[] = {a0.data(), c1.data(), a2.data(), a3.data(), nullptr};
         int rc_clear = nexus_state(4, cargv);
-        cli::restore_working_directory(prev_wd);
+        route_config::restore_working_directory(prev_wd);
         require(rc_inspect == 0, "state inspect honors -D working directory");
         require(rc_clear == 0, "state clear-cache honors -D working directory");
         std::println("  [PASS] R4 P2-2 state subcommands honor global -D working directory");
@@ -191,18 +191,18 @@ routing { final "direct"; }
             "inbounds {{ inbound \"s\" type=\"socks5\" {{ listen host=\"127.0.0.1\" port={}; authentication \"none\"; }}; }}\n"
             "outbounds {{ outbound \"direct\" type=\"direct\"; }}\n"
             "routing {{ final \"direct\"; }}\n", port));
-        auto prev_wd = cli::working_directory();
-        cli::restore_working_directory(std::nullopt);
-        require(!cli::working_directory().has_value(), "baseline working_directory empty");
+        auto prev_wd = route_config::working_directory();
+        route_config::restore_working_directory(std::nullopt);
+        require(!route_config::working_directory().has_value(), "baseline working_directory empty");
         require(nexus_core_check_config("only_in_dir.kdl") != 0, "relative file absent from caller cwd");
 
         std::string a0 = "run", a1 = "--config", a2 = "only_in_dir.kdl", a3 = "-D", a4 = dir.path.string();
         char* const argv[] = {a0.data(), a1.data(), a2.data(), a3.data(), a4.data()};
         auto stop = +[](void*) { nexus_core_request_stop(); };
         require(nexus_core_run_args_with_ready(5, argv, stop, nullptr) == 0, "nexus_core_run_args with -D exits cleanly");
-        require(!cli::working_directory().has_value(), "working_directory restored after nexus_core_run_args");
+        require(!route_config::working_directory().has_value(), "working_directory restored after nexus_core_run_args");
         require(nexus_core_check_config("only_in_dir.kdl") != 0, "subsequent check_config does not leak previous -D");
-        cli::restore_working_directory(prev_wd);
+        route_config::restore_working_directory(prev_wd);
         std::println("  [PASS] R4 P2-3 nexus_core_run_args restores working directory via RAII on exit");
     }
 

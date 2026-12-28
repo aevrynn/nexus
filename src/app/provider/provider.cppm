@@ -19,6 +19,12 @@ export namespace provider {
                                          std::string_view fallback_ca) -> std::expected<std::string, std::string>;
     [[nodiscard, gnu::cold]] auto convert_config_to_kdl(std::string_view input, ConvertOptions const& opts)
         -> std::expected<std::pair<std::string, std::vector<std::string>>, std::string>;
+    // The proxy and secret paths are borrowed for this call only. A structured
+    // node uses placeholder KDL and has no on-disk secrets to adopt.
+    using ConvertedNodeSink = functional::function_ref<void(ParsedProxy const& proxy, bool structured,
+        std::string&& kdl, std::span<std::string const> secret_files)>;
+    [[nodiscard, gnu::cold]] auto visit_converted_nodes(std::string_view input, ConvertOptions const& opts,
+        ConvertedNodeSink emit) -> std::expected<std::vector<std::string>, std::string>;
     [[nodiscard, gnu::cold]] auto convert_config_to_nodes_json(std::string_view input, ConvertOptions const& opts)
         -> std::expected<std::pair<std::string, std::vector<std::string>>, std::string>;
     using ProviderKdlViews = std::map<std::string_view, std::span<std::pair<std::string, std::string> const>>;

@@ -2,13 +2,15 @@ package org.nexus.android.ui
 
 import android.content.ContextWrapper
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.nexus.android.bridge.core.CoreProcessSupervisor
-import org.nexus.android.bridge.core.CoreValidationResult
+import org.nexus.android.bridge.ipc.ControlOperationResult
 import org.nexus.android.bridge.ipc.NexusControlClient
 import org.nexus.android.bridge.model.AndroidStoragePaths
+import org.nexus.android.bridge.workspace.ComposeResult
 import org.nexus.android.bridge.workspace.AndroidHostConfig
 import org.nexus.android.bridge.workspace.AndroidHostSection
 import org.nexus.android.bridge.workspace.NexusClientDatabase
@@ -17,7 +19,6 @@ import org.nexus.android.bridge.workspace.NodeExtraConfig
 import org.nexus.android.bridge.workspace.OutboundKind
 import org.nexus.android.bridge.workspace.WorkspaceDocument
 import org.nexus.android.bridge.workspace.WorkspaceOutbound
-import org.nexus.android.bridge.workspace.WorkspaceSyncBridge
 import java.io.BufferedInputStream
 import java.io.File
 import java.net.InetAddress
@@ -28,6 +29,39 @@ import java.util.concurrent.atomic.AtomicInteger
 import org.nexus.android.bridge.ignoreFailure
 
 class AuditFixesRound3C2AppTest {
+
+    @Test
+    fun pendingReloadKeepsBothGenerationsAndDefiniteFailureRestoresTheOldFile() {
+        val root = Files.createTempDirectory("nexus-reload").toFile()
+        try {
+            val sockets = org.nexus.android.bridge.model.RuntimeSocketPaths(root)
+            val coordinator = WorkspaceCoordinator(
+                root, sockets, NexusClientDatabase.inMemory(),
+                CoreProcessSupervisor(ContextWrapper(null), nativeLibDirOverride = root),
+                NexusControlClient(sockets.controlSocket.absolutePath),
+            )
+            val prior = ComposeResult(true, kdl = "previous", selectorTag = "old")
+            val next = ComposeResult(true, kdl = "next", selectorTag = "next")
+            val file = sockets.composedConfigFile
+            file.writeText(next.kdl)
+            coordinator.lastCompose = next
+            coordinator.reloadRollback = ReloadRollback(prior, prior.kdl, previousGcSafe = true, nextGcSafe = true)
+            coordinator.completeReload(ControlOperationResult(false, "pending", operationId = 9))
+            assertEquals(next.kdl, file.readText())
+            assertFalse(coordinator.collectPreviousSecrets)
+            coordinator.completeReload(ControlOperationResult(false, "invalid"))
+            assertEquals(prior.kdl, file.readText())
+            assertEquals(prior, coordinator.lastCompose)
+            assertTrue(coordinator.collectPreviousSecrets)
+            coordinator.lastCompose = next
+            coordinator.reloadRollback = ReloadRollback(prior, prior.kdl, true, true)
+            file.writeText("another publisher")
+            coordinator.completeReload(ControlOperationResult(false, "invalid"))
+            assertEquals("another publisher", file.readText())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 
     @Test
     fun `M-4 and M-5 WorkspaceSyncCoordinator passes managed secretsDir on push and pull and preserves uint64 counters`() = runBlocking {
@@ -56,7 +90,7 @@ class AuditFixesRound3C2AppTest {
             )
 
             // Default constructor must point at the same managed secretsDir used by compose/import
-            val defaultSyncCoord = WorkspaceSyncCoordinator(coordinator, sockets, supervisor)
+            val defaultSyncCoord = WorkspaceSyncCoordinator(coordinator, sockets)
             assertEquals(storage.secretsDir.canonicalFile, defaultSyncCoord.managedSecretsDir.canonicalFile)
 
             // Seed workspace with UINT64_MAX & UINT64_MAX - 1 OpenVPN counters + WebDAV host config
@@ -92,66 +126,10 @@ class AuditFixesRound3C2AppTest {
                 ),
             )
 
-            val capturedInvocations = mutableListOf<List<String>>()
-            var lastSealedWorkspaceJson = ""
-            val fakeBridge = WorkspaceSyncBridge(
-                tempDir = sockets.runtimeDir,
-                secretsDir = storage.secretsDir,
-            ) { args, _ ->
-                capturedInvocations += args
-                when (args[1]) {
-                    "seal-sync" -> {
-                        val wsIn = File(args[args.indexOf("--workspace") + 1])
-                        lastSealedWorkspaceJson = wsIn.readText(Charsets.UTF_8)
-                        val outEnv = File(args[args.indexOf("--out") + 1])
-                        val envJson = """
-                            {
-                              "format": "nexus-sync-v1",
-                              "kdf": "scrypt",
-                              "kdf_n": 32768,
-                              "kdf_r": 8,
-                              "kdf_p": 1,
-                              "aead": "xchacha20-poly1305",
-                              "salt_b64": "AAAAAAAAAAAAAAAAAAAAAA==",
-                              "nonce_b64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-                              "revision": 3,
-                              "updated_at_ms": 1700000000000,
-                              "device_label": "Android-Test",
-                              "plaintext_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-                              "ciphertext_b64": "AAAA"
-                            }
-                        """.trimIndent()
-                        outEnv.writeText(envJson, Charsets.UTF_8)
-                        CoreValidationResult(
-                            ok = true,
-                            output = """{"ok":true,"revision":3,"updated_at_ms":1700000000000,"blob_name":"nexus-workspace-v2.enc","envelope_sha256":"abcd","warnings":[],"errors":[],"envelope_json":""}""",
-                        )
-                    }
-                    "open-sync" -> {
-                        val outWs = File(args[args.indexOf("--out-workspace") + 1])
-                        outWs.writeText(lastSealedWorkspaceJson, Charsets.UTF_8)
-                        CoreValidationResult(
-                            ok = true,
-                            output = """{"ok":true,"revision":3,"updated_at_ms":1700000000000,"device_label":"Android-Test","warnings":[],"errors":[],"restored_secret_files":[],"workspace_json":""}""",
-                        )
-                    }
-                    else -> CoreValidationResult(false, "unexpected command: $args")
-                }
-            }
-            val syncCoord = WorkspaceSyncCoordinator(coordinator, sockets, supervisor, syncBridgeOverride = fakeBridge)
-
+            val syncCoord = defaultSyncCoord
             val (_, pushConflict, pushMsg) = syncCoord.pushWebDav(forceOverwrite = false)
             assertEquals("Unexpected push conflict: $pushConflict", null, pushConflict)
             assertTrue("Expected push success, got: $pushMsg", pushMsg.contains("已上传"))
-            assertTrue(
-                "Core input workspace JSON must contain exact unquoted UINT64_MAX",
-                lastSealedWorkspaceJson.contains("\"ovpn_reneg_bytes\": 18446744073709551615"),
-            )
-            assertTrue(
-                "Core input workspace JSON must contain exact unquoted UINT64_MAX - 1",
-                lastSealedWorkspaceJson.contains("\"ovpn_reneg_pkts\": 18446744073709551614"),
-            )
-
             // Replace local DB with empty workspace, then pull back from WebDAV
             coordinator.workspaceStore.save(WorkspaceDocument(revision = 1L), bumpRevision = false)
             val (pulledState, pullConflict, pullMsg) = syncCoord.pullWebDav(forceOverwrite = true, running = false)
@@ -161,16 +139,14 @@ class AuditFixesRound3C2AppTest {
             assertEquals(18_446_744_073_709_551_615uL, restoredExtra.ovpnRenegBytes)
             assertEquals(18_446_744_073_709_551_614uL, restoredExtra.ovpnRenegPkts)
 
-            assertEquals(2, capturedInvocations.size)
-            val sealArgs = capturedInvocations[0]
-            assertEquals("seal-sync", sealArgs[1])
-            assertTrue("seal-sync must pass --secrets-dir", sealArgs.contains("--secrets-dir"))
-            assertEquals(storage.secretsDir.absolutePath, sealArgs[sealArgs.indexOf("--secrets-dir") + 1])
-
-            val openArgs = capturedInvocations[1]
-            assertEquals("open-sync", openArgs[1])
-            assertTrue("open-sync must pass --secrets-dir", openArgs.contains("--secrets-dir"))
-            assertEquals(storage.secretsDir.absolutePath, openArgs[openArgs.indexOf("--secrets-dir") + 1])
+            val beforePull = coordinator.workspaceStore.loadOrInit()
+            server.beforeNextGet = { db.setOutboundPinned("ob_ovpn_u64", true) }
+            val (conflicted, _, conflictMessage) = syncCoord.pullWebDav(forceOverwrite = true, running = false)
+            assertTrue(conflictMessage, conflictMessage.contains("已变更"))
+            assertEquals(beforePull.revision, conflicted.document.revision)
+            assertTrue(conflicted.document.outbounds.single().pinned)
+            assertTrue(storage.secretsDir.listFiles().orEmpty().none { it.name.startsWith("sync-") })
+            assertTrue(sockets.runtimeDir.listFiles().orEmpty().none { it.name.startsWith(".") })
         } finally {
             server.close()
             root.deleteRecursively()
@@ -183,6 +159,7 @@ class AuditFixesRound3C2AppTest {
         private val etagSeq = AtomicInteger(0)
         private val files = ConcurrentHashMap<String, Pair<String, String>>()
         @Volatile private var running = true
+        @Volatile var beforeNextGet: (() -> Unit)? = null
 
         fun start() {
             Thread({
@@ -219,6 +196,8 @@ class AuditFixesRound3C2AppTest {
                         else writeResp(out, "200 OK", mapOf("ETag" to entry.second), "")
                     }
                     "GET" -> {
+                        beforeNextGet?.invoke()
+                        beforeNextGet = null
                         val entry = files[path]
                         if (entry == null) writeResp(out, "404 Not Found", emptyMap(), "")
                         else writeResp(out, "200 OK", mapOf("ETag" to entry.second, "Content-Type" to "application/json"), entry.first)

@@ -1,6 +1,9 @@
 package org.nexus.android.ui
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.nexus.android.bridge.workspace.AndroidHostConfig
@@ -13,6 +16,7 @@ import org.nexus.android.bridge.workspace.SubscriptionItem
 import org.nexus.android.bridge.workspace.WorkspaceDefaults
 import org.nexus.android.bridge.workspace.WorkspaceDocument
 import org.nexus.android.bridge.workspace.WorkspaceGroup
+import org.nexus.android.bridge.workspace.WorkspaceJsonCodec
 import org.nexus.android.bridge.workspace.WorkspaceStore
 import org.nexus.android.bridge.workspace.WorkspaceTags
 import org.nexus.android.bridge.ignoreFailure
@@ -89,7 +93,7 @@ suspend fun WorkspaceCoordinator.saveSubscription(
 ): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
     val savedSub = withWorkspaceLock {
         val doc = workspaceStore.loadOrInit()
-        val existing = doc.subscriptions.firstOrNull { it.id == sub.id }
+        val existing = doc.subscriptions.firstOrNull { sub.id.isNotEmpty() && it.id == sub.id }
         val resolved = if (existing != null) {
             sub.copy(updatedAtMs = existing.updatedAtMs, usage = existing.usage, defaultDetourBroken = false)
         } else {
@@ -156,22 +160,6 @@ suspend fun WorkspaceCoordinator.deleteSubscription(
         )
     }
     finishChange(running, "已删除订阅")
-}
-
-suspend fun WorkspaceCoordinator.refreshAllSubscriptions(running: Boolean): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
-    val subs = withContext(Dispatchers.IO) {
-        workspaceStore.loadOrInit().subscriptions.filter { it.enabled && it.url.isNotBlank() }
-    }
-    if (subs.isEmpty()) return@guardWorkspaceMutation loadInitialState() to "无可用订阅"
-    var okCount = 0
-    var lastMsg = ""
-    for (sub in subs) {
-        val (_, msg) = refreshSubscription(sub.id, running = false)
-        lastMsg = msg
-        if (!msg.contains("失败") && !msg.contains("无有效") && !msg.contains("未找到")) okCount++
-    }
-    val summary = if (okCount > 0) "已更新 $okCount/${subs.size} 订阅" else lastMsg.ifBlank { "更新失败" }
-    finishChange(running && okCount > 0, summary)
 }
 
 suspend fun WorkspaceCoordinator.selectRoutingScheme(
@@ -445,10 +433,19 @@ internal suspend fun WorkspaceCoordinator.importPortableWorkspaceJson(
     running: Boolean,
 ): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
     val (ok, msg) = withContext(Dispatchers.IO) {
-        runCatching {
-            val imported = workspaceStore.importPortableJson(raw)
-            true to "已导入 · ${imported.outbounds.size} 出站"
-        }.getOrElse { err -> false to "导入失败: ${err.message}" }
+        val base = workspaceStore.loadOrInit()
+        val imported = try {
+            WorkspaceJsonCodec.decode(raw)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return@withContext false to "导入数据无效"
+        }
+        workspaceMutex.withLock {
+            currentCoroutineContext().ensureActive()
+            if (workspaceStore.saveIfUnchanged(base, imported)) true to "已导入 · ${imported.outbounds.size} 出站"
+            else false to "工作区已变更，请重试导入"
+        }
     }
     finishChange(running && ok, msg)
 }

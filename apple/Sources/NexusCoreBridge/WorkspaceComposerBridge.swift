@@ -6,15 +6,47 @@ public actor WorkspaceComposerBridge {
     public static let shareURIPrefix = "nexus://share/v1/"
     public static let maxShareURIBytes = 384 * 1024
 
-    private let hooks: EmbeddedCoreHooks
+    // Discover the bundled library on the workspace actor, after UI startup.
+    private let injectedHooks: EmbeddedCoreHooks?
+    private lazy var hooks = injectedHooks ?? EmbeddedCoreHooks.embeddedCAPI()
     private let secretVault: WorkspaceSecretVault
     private var activeSecretFilesByDir: [String: [String]] = [:]
     private var previousSecretFilesByDir: [String: [String]] = [:]
     private var preExistingSecretFilesByDir: [String: [String]] = [:]
 
-    public init(hooks: EmbeddedCoreHooks, secretVault: WorkspaceSecretVault = .live()) {
-        self.hooks = hooks
+    public init(hooks: EmbeddedCoreHooks? = nil, secretVault: WorkspaceSecretVault = .live()) {
+        self.injectedHooks = hooks
         self.secretVault = secretVault
+    }
+
+    public var canRefreshSubscriptions: Bool { hooks.refreshSubscription != nil }
+
+    public func refreshedWorkspace(
+        workspace: WorkspaceDocument,
+        subscriptionID: String,
+        payload: String,
+        usage incoming: WorkspaceSubscriptionUsage,
+        nowMs: Int64
+    ) throws -> WorkspaceDocument {
+        let result = try refreshSubscription(
+            workspace: workspace, subscriptionID: subscriptionID, payload: payload, nowMs: nowMs
+        )
+        guard result.ok else {
+            throw WorkspaceBridgeError.coreRejected(code: -2, message: result.errors.first ?? "")
+        }
+        var updated = try WorkspaceDocument.decodeCanonicalJSON(result.workspaceJSON)
+        guard let index = updated.subscriptions.firstIndex(where: { $0.id == subscriptionID }) else {
+            throw WorkspaceBridgeError.invalidJSON("Missing refreshed subscription")
+        }
+        var usage = updated.subscriptions[index].usage
+        if incoming.uploadBytes >= 0 { usage.uploadBytes = incoming.uploadBytes }
+        if incoming.downloadBytes >= 0 { usage.downloadBytes = incoming.downloadBytes }
+        if incoming.totalBytes >= 0 { usage.totalBytes = incoming.totalBytes }
+        if incoming.expireUnixSec >= 0 { usage.expireUnixSec = incoming.expireUnixSec }
+        if !incoming.profileTitle.isEmpty { usage.profileTitle = incoming.profileTitle }
+        updated.subscriptions[index].usage = usage
+        updated.subscriptions[index].updatedAtMs = nowMs
+        return updated
     }
 
     public func compose(
@@ -23,8 +55,10 @@ public actor WorkspaceComposerBridge {
         secretsDir: String,
         activeProfileID: String = ""
     ) throws -> WorkspaceComposeResult {
-        snapshotPreExistingSecretsIfNeeded(secretsDir: secretsDir)
         if let rawConfig = workspace.activeRawConfig {
+            guard hooks.composeRawKdlOverride != nil else {
+                throw WorkspaceBridgeError.hookUnavailable("composeRawKdlOverride")
+            }
             let resolvedRaw = try secretVault.resolveSecrets(in: rawConfig)
             let dnsOnlyWorkspace = resolvedRaw.overrideDns
                 ? WorkspaceSecretVault.redactSensitiveSecrets(in: workspace)
@@ -41,6 +75,7 @@ public actor WorkspaceComposerBridge {
         guard let hook = hooks.composeWorkspace else {
             throw WorkspaceBridgeError.hookUnavailable("composeWorkspace")
         }
+        snapshotPreExistingSecretsIfNeeded(secretsDir: secretsDir)
         // Resolve Keychain references strictly in memory and throw BEFORE invoking Core
         // if any reference is untrusted, unbound, or missing from Keychain.
         let resolvedWorkspace = try secretVault.resolveSecrets(in: workspace)
@@ -185,10 +220,10 @@ public actor WorkspaceComposerBridge {
         if WorkspaceSecretVault.hasAnyKeychainScheme(rawKdl) {
             throw WorkspaceSecretError.untrustedKeychainReference(field: "raw_kdl")
         }
-        snapshotPreExistingSecretsIfNeeded(secretsDir: secretsDir)
         guard let hook = hooks.composeRawKdlOverride else {
             throw WorkspaceBridgeError.hookUnavailable("composeRawKdlOverride")
         }
+        snapshotPreExistingSecretsIfNeeded(secretsDir: secretsDir)
         let hostJSON = try host.encodeCoreCanonicalJSON(pretty: false)
         let wsJSON = try workspace?.encodeCanonicalJSON(pretty: false) ?? ""
         let raw = hook(rawKdl, hostJSON, secretsDir, wsJSON, untrusted, overrideDns)

@@ -1,11 +1,7 @@
 package org.nexus.android.bridge.workspace
 
 import org.json.JSONObject
-import org.nexus.android.bridge.core.CoreProcessSupervisor
-import org.nexus.android.bridge.core.CoreValidationResult
-import org.nexus.android.bridge.profile.SecretFileIO
 import java.io.File
-import java.util.UUID
 
 data class ExportShareResult(
     val ok: Boolean,
@@ -45,189 +41,54 @@ data class OpenSyncResult(
     val restoredSecretFiles: List<String> = emptyList(),
 )
 
-fun interface CoreCommandRunner {
-    suspend fun run(args: List<String>, timeoutSeconds: Long): CoreValidationResult
-}
-
-/**
- * Core CLI bridge for `nexus://share/v1/...` portable Workspace v2 DAG share bundles and
- * `nexus-sync-v1` E2EE sync envelope sealing/opening (`nexus-workspace-v2.enc`).
- * Never passes passphrases on argv — uses transient `0600` files zeroed and deleted in `finally`.
- */
-class WorkspaceSyncBridge(
-    private val tempDir: File,
-    private val secretsDir: File? = null,
-    private val commandRunner: CoreCommandRunner,
-) {
-    constructor(
-        supervisor: CoreProcessSupervisor,
-        tempDir: File,
-        secretsDir: File? = null,
-    ) : this(
-        tempDir = tempDir,
-        secretsDir = secretsDir,
-        commandRunner = CoreCommandRunner { args, timeoutSeconds ->
-            supervisor.runCoreCommand(args, timeoutSeconds = timeoutSeconds)
-        },
-    )
-    suspend fun exportShare(
-        workspaceFile: File,
-        targetIds: List<String>,
-    ): ExportShareResult {
-        val cleanIds = targetIds.map { it.trim() }.filter { it.isNotEmpty() }
-        if (cleanIds.isEmpty()) {
-            return ExportShareResult(ok = false, errors = listOf("未选择分享项"))
+class WorkspaceSyncBridge(private val secretsDir: File) {
+    suspend fun exportShare(workspaceJson: String, targetIds: List<String>): ExportShareResult {
+        val ids = targetIds.map { it.trim() }.filter { it.isNotEmpty() }
+        if (ids.isEmpty()) return ExportShareResult(false, errors = listOf("未选择分享项"))
+        return workspaceCall({ ExportShareResult(false, errors = listOf(it)) }) {
+            val result = exportShare(workspaceJson.encodeToByteArray(), ids.map { it.encodeToByteArray() }.toTypedArray())
+            parseExportShareJson(result.decodeToString())
         }
-        val args = buildList {
-            add("workspace"); add("export-share")
-            add("--workspace"); add(workspaceFile.absolutePath)
-            cleanIds.forEach { id -> add("--id"); add(id) }
-            add("--json-result")
-        }
-        val raw = commandRunner.run(args, 10L)
-        return parseExportShareJson(raw.output, fallbackOk = raw.ok)
     }
 
-    suspend fun importShare(
-        workspaceFile: File,
-        uri: String,
-        subscriptionId: String = "",
-        outWorkspaceFile: File? = null,
-    ): ImportShareResult {
+    suspend fun importShare(workspaceJson: String, uri: String, subscriptionId: String = ""): ImportShareResult {
         val cleanUri = uri.trim()
-        if (!cleanUri.startsWith(SHARE_URI_PREFIX)) {
-            return ImportShareResult(ok = false, errors = listOf("分享链接无效"))
-        }
-        return withTransientPassphraseFile(tempDir, cleanUri) { uriFile ->
-            val args = buildList {
-                add("workspace"); add("import-share")
-                add("--workspace"); add(workspaceFile.absolutePath)
-                add("--uri-file"); add(uriFile.absolutePath)
-                if (subscriptionId.isNotBlank()) {
-                    add("--subscription-id"); add(subscriptionId.trim())
-                }
-                if (outWorkspaceFile != null) {
-                    add("--out-workspace"); add(outWorkspaceFile.absolutePath)
-                }
-                add("--json-result")
-            }
-            val raw = commandRunner.run(args, 10L)
-            parseImportShareJson(raw.output, fallbackOk = raw.ok)
+        if (!cleanUri.startsWith(SHARE_URI_PREFIX)) return ImportShareResult(false, errors = listOf("分享链接无效"))
+        return workspaceCall({ ImportShareResult(false, errors = listOf(it)) }) {
+            val result = importShare(
+                workspaceJson.encodeToByteArray(), cleanUri.encodeToByteArray(), subscriptionId.trim().encodeToByteArray(),
+            )
+            parseImportShareJson(result.decodeToString())
         }
     }
 
-    suspend fun sealSync(
-        workspaceFile: File,
-        passphrase: String,
-        deviceLabel: String = "Android",
-        outEnvelopeFile: File? = null,
-        secretsDir: File? = this.secretsDir,
-    ): SealSyncResult {
-        if (passphrase.isEmpty()) {
-            return SealSyncResult(ok = false, errors = listOf("未设置同步口令"))
-        }
-        return withTransientPassphraseFile(tempDir, passphrase) { passFile ->
-            outEnvelopeFile?.parentFile?.mkdirs()
-            val args = buildSealSyncArgs(
-                workspaceFile = workspaceFile,
-                passphraseFile = passFile,
-                deviceLabel = deviceLabel,
-                outEnvelopeFile = outEnvelopeFile,
-                secretsDir = secretsDir,
-            )
-            val raw = commandRunner.run(args, 15L)
-            parseSealSyncJson(raw.output, fallbackOk = raw.ok)
+    suspend fun sealSync(workspaceJson: String, passphrase: String, deviceLabel: String = "Android"): SealSyncResult {
+        if (passphrase.isEmpty()) return SealSyncResult(false, errors = listOf("未设置同步口令"))
+        return workspaceCall({ SealSyncResult(false, errors = listOf(it)) }) {
+            val result = passphrase.withPassphraseBytes { key ->
+                seal(workspaceJson.encodeToByteArray(), key, deviceLabel.encodeToByteArray(), secretsDir.absolutePath.encodeToByteArray())
+            }
+            parseSealSyncJson(result.decodeToString())
         }
     }
 
-    suspend fun openSync(
-        envelopeFile: File,
-        passphrase: String,
-        outWorkspaceFile: File? = null,
-        secretsDir: File? = this.secretsDir,
-    ): OpenSyncResult {
-        if (passphrase.isEmpty()) {
-            return OpenSyncResult(ok = false, errors = listOf("未设置同步口令"))
-        }
-        return withTransientPassphraseFile(tempDir, passphrase) { passFile ->
-            outWorkspaceFile?.parentFile?.mkdirs()
-            if (secretsDir != null && !secretsDir.exists()) {
-                secretsDir.mkdirs()
-                SecretFileIO.restrictDir0700(secretsDir)
+    suspend fun openSync(envelopeJson: String, passphrase: String): OpenSyncResult {
+        if (passphrase.isEmpty()) return OpenSyncResult(false, errors = listOf("未设置同步口令"))
+        return workspaceCall({ OpenSyncResult(false, errors = listOf(it)) }) {
+            val result = passphrase.withPassphraseBytes { key ->
+                open(envelopeJson.encodeToByteArray(), key, secretsDir.absolutePath.encodeToByteArray())
             }
-            val args = buildOpenSyncArgs(
-                envelopeFile = envelopeFile,
-                passphraseFile = passFile,
-                outWorkspaceFile = outWorkspaceFile,
-                secretsDir = secretsDir,
-            )
-            val raw = commandRunner.run(args, 15L)
-            parseOpenSyncJson(raw.output, fallbackOk = raw.ok)
+            parseOpenSyncJson(result.decodeToString())
         }
     }
 
     companion object {
         const val SHARE_URI_PREFIX = "nexus://share/v1/"
 
-        fun buildSealSyncArgs(
-            workspaceFile: File,
-            passphraseFile: File,
-            deviceLabel: String = "Android",
-            outEnvelopeFile: File? = null,
-            secretsDir: File? = null,
-        ): List<String> = buildList {
-            add("workspace"); add("seal-sync")
-            add("--workspace"); add(workspaceFile.absolutePath)
-            add("--passphrase-file"); add(passphraseFile.absolutePath)
-            if (secretsDir != null) {
-                add("--secrets-dir"); add(secretsDir.absolutePath)
-            }
-            if (deviceLabel.isNotBlank()) {
-                add("--device-label"); add(deviceLabel.trim().take(64))
-            }
-            if (outEnvelopeFile != null) {
-                add("--out"); add(outEnvelopeFile.absolutePath)
-            }
-            add("--json-result")
-        }
-
-        fun buildOpenSyncArgs(
-            envelopeFile: File,
-            passphraseFile: File,
-            outWorkspaceFile: File? = null,
-            secretsDir: File? = null,
-        ): List<String> = buildList {
-            add("workspace"); add("open-sync")
-            add("--envelope"); add(envelopeFile.absolutePath)
-            add("--passphrase-file"); add(passphraseFile.absolutePath)
-            if (secretsDir != null) {
-                add("--secrets-dir"); add(secretsDir.absolutePath)
-            }
-            if (outWorkspaceFile != null) {
-                add("--out-workspace"); add(outWorkspaceFile.absolutePath)
-            }
-            add("--json-result")
-        }
-
-        suspend fun <T> withTransientPassphraseFile(
-            dir: File,
-            passphrase: String,
-            block: suspend (File) -> T,
-        ): T {
-            dir.mkdirs()
-            val file = File(dir, ".nexus-pass-${UUID.randomUUID()}.secret")
-            SecretFileIO.atomicWriteSecret0600(file, passphrase)
-            return try {
-                block(file)
-            } finally {
-                SecretFileIO.wipeAndDeleteFile(file)
-            }
-        }
-
-        fun parseExportShareJson(rawOutput: String, fallbackOk: Boolean = true): ExportShareResult {
+        fun parseExportShareJson(rawOutput: String): ExportShareResult {
             val obj = extractJsonObject(rawOutput)
-                ?: return ExportShareResult(ok = false, errors = listOf(rawOutput.trim().ifEmpty { "Empty export-share response" }))
-            val ok = fallbackOk && obj.optBoolean("ok", false)
+                ?: return ExportShareResult(ok = false, errors = listOf("配置组件返回了无效数据"))
+            val ok = obj.optBoolean("ok", false)
             val errors = WorkspaceJsonCodec.readStringList(obj.optJSONArray("errors"))
             return ExportShareResult(
                 ok = ok && errors.isEmpty(),
@@ -238,10 +99,10 @@ class WorkspaceSyncBridge(
             )
         }
 
-        fun parseImportShareJson(rawOutput: String, fallbackOk: Boolean = true): ImportShareResult {
+        fun parseImportShareJson(rawOutput: String): ImportShareResult {
             val obj = extractJsonObject(rawOutput)
-                ?: return ImportShareResult(ok = false, errors = listOf(rawOutput.trim().ifEmpty { "Empty import-share response" }))
-            val ok = fallbackOk && obj.optBoolean("ok", false)
+                ?: return ImportShareResult(ok = false, errors = listOf("配置组件返回了无效数据"))
+            val ok = obj.optBoolean("ok", false)
             val errors = WorkspaceJsonCodec.readStringList(obj.optJSONArray("errors"))
             return ImportShareResult(
                 ok = ok && errors.isEmpty(),
@@ -252,10 +113,10 @@ class WorkspaceSyncBridge(
             )
         }
 
-        fun parseSealSyncJson(rawOutput: String, fallbackOk: Boolean = true): SealSyncResult {
+        fun parseSealSyncJson(rawOutput: String): SealSyncResult {
             val obj = extractJsonObject(rawOutput)
-                ?: return SealSyncResult(ok = false, errors = listOf(rawOutput.trim().ifEmpty { "Empty seal-sync response" }))
-            val ok = fallbackOk && obj.optBoolean("ok", false)
+                ?: return SealSyncResult(ok = false, errors = listOf("配置组件返回了无效数据"))
+            val ok = obj.optBoolean("ok", false)
             val errors = WorkspaceJsonCodec.readStringList(obj.optJSONArray("errors"))
             return SealSyncResult(
                 ok = ok && errors.isEmpty(),
@@ -270,10 +131,10 @@ class WorkspaceSyncBridge(
             )
         }
 
-        fun parseOpenSyncJson(rawOutput: String, fallbackOk: Boolean = true): OpenSyncResult {
+        fun parseOpenSyncJson(rawOutput: String): OpenSyncResult {
             val obj = extractJsonObject(rawOutput)
-                ?: return OpenSyncResult(ok = false, errors = listOf(rawOutput.trim().ifEmpty { "Empty open-sync response" }))
-            val ok = fallbackOk && obj.optBoolean("ok", false)
+                ?: return OpenSyncResult(ok = false, errors = listOf("配置组件返回了无效数据"))
+            val ok = obj.optBoolean("ok", false)
             val errors = WorkspaceJsonCodec.readStringList(obj.optJSONArray("errors"))
             return OpenSyncResult(
                 ok = ok && errors.isEmpty(),
@@ -287,12 +148,7 @@ class WorkspaceSyncBridge(
             )
         }
 
-        internal fun extractJsonObject(rawOutput: String): JSONObject? {
-            val trimmed = rawOutput.trim()
-            val start = trimmed.indexOf('{')
-            val end = trimmed.lastIndexOf('}')
-            if (start < 0 || end <= start) return null
-            return runCatching { ExactJsonParser.parseObject(trimmed.substring(start, end + 1)) }.getOrNull()
-        }
+        internal fun extractJsonObject(rawOutput: String): JSONObject? =
+            runCatching { ExactJsonParser.parseObject(rawOutput) }.getOrNull()
     }
 }

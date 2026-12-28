@@ -197,7 +197,7 @@ final class NexusAppModel {
         self.workspaceSecretVault = vault
         self.embeddedCoreHooks = embeddedCoreHooks
         self.clientDatabase = NexusClientDatabase(dbURL: paths.databaseURL, secretVault: vault)
-        self.composerBridge = Self.makeComposerBridge(paths: paths, secretVault: vault, embeddedHooks: embeddedCoreHooks)
+        self.composerBridge = WorkspaceComposerBridge(hooks: embeddedCoreHooks, secretVault: vault)
         self.session = ControlSocketSession(socketPath: paths.controlSocketPath)
         var initialHost = AppleHostConfig(platform: paths.platform)
         initialHost.applyResolvedPaths(paths)

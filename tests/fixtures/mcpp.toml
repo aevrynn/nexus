@@ -10,6 +10,7 @@ policy = { path = "../../src/net/rules" }
 net-core = { path = "../../src/net/core", features = ["logging", "state"] }
 app-config = { path = "../../src/app/config" }
 app-provider = { path = "../../src/app/provider" }
+app-policy = { path = "../../src/app/policy" }
 dns = { path = "../../src/net/dns" }
 protocols = { path = "../../src/protocols" }
 relay-runtime = { path = "../../src/relay" }

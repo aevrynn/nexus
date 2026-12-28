@@ -4,8 +4,10 @@ import std;
 import cli.control;
 import cli.proxy_control_operations;
 import cli.proxy_mode;
+import cli.proxy_selector_state;
+import platform.network_state;
 import cli.route_files;
-import cli.rule_explain_query;
+import policy.explain_query;
 import cli.ruleset_watcher;
 import cli.tun_host;
 import cli.tun_udp_proxy;
@@ -27,6 +29,33 @@ namespace {
             std::cerr << "FAIL: " << msg << '\n';
             std::exit(1);
         }
+    }
+
+    void test_network_notifications() {
+        using Snapshot = std::shared_ptr<platform::network::Snapshot const>;
+        struct Server {
+            Snapshot before, after;
+            int count = 0;
+            void request_network_change(Snapshot const& prev, Snapshot const& next) {
+                before = prev; after = next; ++count;
+            }
+        } active, retired, endpoint, tun;
+        struct Listener { Server* server; };
+        struct Generation { std::vector<Listener> listeners; } old{{{&retired}}};
+        struct Dns { int resets = 0; void reset_network() { ++resets; } } dns;
+        std::array<Listener, 2> listeners{{{&active}, {}}};
+        std::array<Generation*, 2> generations{&old, nullptr};
+        Server* current_endpoint = nullptr;
+        auto notify = cli::run_detail::make_network_notifier(listeners, generations, current_endpoint, tun, dns);
+        auto a = std::make_shared<platform::network::Snapshot>();
+        auto b = std::make_shared<platform::network::Snapshot>();
+        notify({}, a);
+        current_endpoint = &endpoint;
+        notify(a, b);
+        require(active.count == 2 && retired.count == 2 && endpoint.count == 1 && tun.count == 2 && dns.resets == 2,
+            "manual and observed changes reach all live generations and the current endpoint");
+        for (auto* server : {&active, &retired, &endpoint, &tun})
+            require(server->before == a && server->after == b, "network delta remains selective");
     }
 
     std::counting_semaphore<> watcher_wakes{0};
@@ -224,10 +253,10 @@ routing {
 )kdl";
         auto parsed = config::parse_kdl(kdl);
         require(parsed.has_value(), parsed ? "" : "icmp/bypass KDL: " + parsed.error());
-        auto files = cli::load_route_files(*parsed, "/tmp/test.kdl", true);
+        auto files = route_config::load_route_files(*parsed, "/tmp/test.kdl", true);
         require(files.has_value(), files ? "" : files.error());
-        auto projected = cli::project_routes(*parsed, *files);
-        auto snap = projected.compile(*parsed, "in");
+        auto projected = route_config::project_routes(*parsed, files->ordered);
+        auto snap = cli::compile_route_snapshot(*parsed, projected, "in");
         require(snap && snap->ordered, "compiled ordered snapshot");
         auto const& prog = snap->ordered->program;
 
@@ -256,8 +285,8 @@ inbounds { socks5 "in" { listen "127.0.0.1:1080"; authentication "none"; }; }
 outbounds { direct; block; socks5 "proxy" { server "127.0.0.1:1081"; }; }
 routing { rules { - domain "b.test" action="bypass" to="proxy"; - final "direct"; }; })kdl");
         require(ref_kdl.has_value(), "parse bypass tunnel_references config");
-        auto ref_files = cli::load_route_files(*ref_kdl, "/tmp/test.kdl", true);
-        auto ref_snap = cli::project_routes(*ref_kdl, *ref_files).compile(*ref_kdl, "in");
+        auto ref_files = route_config::load_route_files(*ref_kdl, "/tmp/test.kdl", true);
+        auto ref_snap = cli::compile_route_snapshot(*ref_kdl, route_config::project_routes(*ref_kdl, ref_files->ordered), "in");
         require(ref_snap && ref_snap->tunnel_references && ref_snap->tunnel_references->test(0),
             "explicit bypass outbound included in tunnel_references");
 
@@ -294,7 +323,7 @@ routing { rules { - domain "b.test" action="bypass" to="proxy"; - final "direct"
             "ICMPv6 bypassed by network=icmp rule");
 
         // 6. rule-explain CLI query parser accepts icmp without port.
-        auto explain_q = cli::explain::parse_query_args("icmp", "1.1.1.1", {});
+        auto explain_q = diagnostics::parse_query_args("icmp", "1.1.1.1", {});
         require(explain_q && explain_q->input.network == rules::Network::icmp &&
             explain_q->input.ip == std::optional<std::string_view>("1.1.1.1") && !explain_q->input.port,
             "rule-explain parses portless icmp IPv4 query");
@@ -318,8 +347,8 @@ inbounds { socks5 "in" { listen "127.0.0.1:1080"; authentication "none"; }; }
 outbounds { direct; block; }
 routing { rules udp=#true { - action="reject" { network "icmp"; source-ip-cidr "10.0.0.99/32"; }; - network "icmp" action="bypass"; - final "direct"; }; })kdl");
             require(tk.has_value(), "parse TUN ICMP config");
-            auto tf = cli::load_route_files(*tk, "/tmp/test.kdl", true);
-            auto ts = cli::project_routes(*tk, *tf).compile(*tk, "in");
+            auto tf = route_config::load_route_files(*tk, "/tmp/test.kdl", true);
+            auto ts = cli::compile_route_snapshot(*tk, route_config::project_routes(*tk, tf->ordered), "in");
             require(ts && ts->ordered, "compile TUN ICMP ordered snapshot");
             std::vector<relay::RouteSnapshot> vec; vec.push_back(std::move(*ts));
             auto snaps = std::make_shared<relay::RouteSnapshots>();
@@ -453,6 +482,7 @@ routing { final "proxy-a"; }
 
 int main() {
     std::println("Running Wave 33 Stage 2 routing/DNS/watcher/mode unit tests...");
+    test_network_notifications();
     test_local_ruleset_watcher();
     test_logical_dns_rules();
     test_icmp_and_bypass_routing();
