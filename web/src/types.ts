@@ -135,7 +135,7 @@ export interface GroupsResponse {
 export interface OutboundProbeRequest {
   url?: string;
   timeout_ms?: number;
-  mode?: 'http' | 'h2-ping';
+  mode?: 'http' | 'http-reuse' | 'h2-ping';
 }
 
 export interface OutboundProbeResult {

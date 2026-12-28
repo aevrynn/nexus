@@ -71,21 +71,27 @@ export namespace relay {
     };
     enum class ShadowsocksCipher { aes, chacha20 };
 
-    enum class OutboundProbeMode { http, h2_ping };
-    struct OutboundProbeStatusRange {
-        std::uint16_t low = 200;
-        std::uint16_t high = 299;
+    using OutboundProbeMode = config::OutboundProbeMode;
+    struct OutboundProbeTarget {
+        socks5::Request target;
+        std::string request;
+        bool use_tls = false;
+        std::string tls_server_name;
+        OutboundProbeMode mode = OutboundProbeMode::http;
+        std::string tls_ca_file;
+        std::vector<config::OutboundStatusRange> expected_status;
+
+        [[nodiscard]] auto accepts(std::uint16_t code) const noexcept -> bool {
+            if (expected_status.empty()) return code >= 200 && code < 300;
+            return std::ranges::any_of(expected_status, [code](auto const& range) {
+                return code >= range.low && code <= range.high;
+            });
+        }
     };
     struct OutboundProbe {
         std::stop_source stop;
         rules::RouteProgram route;
-        socks5::Request target;
-        std::string request;
-        OutboundProbeMode mode = OutboundProbeMode::http;
-        std::vector<OutboundProbeStatusRange> expected_status;
-        bool use_tls = false;
-        std::string tls_server_name;
-        std::string tls_ca_file;
+        std::shared_ptr<OutboundProbeTarget const> plan;
         std::chrono::steady_clock::time_point deadline;
         // Zero is pending, one is failure, and success stores latency + 2 ms.
         std::atomic<std::uint32_t> result{0};

@@ -225,7 +225,7 @@ nexus workspace <compose | refresh-subscription | export-share | import-share | 
 | --- | --- |
 | `compose` | 将规范 Workspace v2 工作区（`outbounds` / `groups` / `routing_schemes` / `dns` / `rule_sets` 等）与 `HostConfig` 组合编译为内核可直接运行的完整 KDL 2.0 配置文件；支持 `--raw-kdl` 沙盒模式对原生 KDL 叠加宿主覆写。 |
 | `refresh-subscription` | 从本地文件或标准输入读取已拉取的订阅负载（必填 `--workspace <ws.json> --subscription-id <id> --payload <file\|->`，可选 `--format auto\|uri\|base64\|clash\|sing-box\|sip008\|ovpn`、`--now-ms <ms>`、`--out-workspace <out.json>`、`--json-result`；该命令本身**不**发起网络抓取），规范化为工作区节点/端点集合并保留本地自定义元数据与 `display-name`（`--format ovpn` 可将 `.ovpn` 直接导入为结构化 `openvpn-client` 端点节点）。 |
-| `export-share` | 将工作区中选定的出站或策略组导出为 `nexus://share/v1/...` 结构化分享包（JSON 结果内含分享 URI）。 |
+| `export-share` | 将工作区中选定的出站或策略组导出为 `nexus://share/v1/...` 结构化分享包。仅省略与协议字段默认值相同的配置，保留显式覆盖值、根 ID、策略组成员和前置出站。分享链接可能包含凭据。 |
 | `import-share` | 解析并校验 `nexus://share/v1/...` 结构化分享包（支持 `--uri <nexus://...>` 或互斥的 `--uri-file <file>`），将其中的出站与策略组导入工作区（支持绑定 `--subscription-id` 并自动重映射冲突 ID；导入沙箱严格拒绝 `ts_state_dir`、`endpoint_system`、`endpoint_interface_name`）。 |
 | `seal-sync` | 使用强口令派生密钥对 Workspace v2 快照执行认证加密（AEAD）封装，生成 `nexus-workspace-v2.enc` 密文同步包。 |
 | `open-sync` | 校验并解密 `seal-sync` 生成的 Workspace v2 同步密文包，还原为本地工作区快照。 |
@@ -262,6 +262,13 @@ nexus convert-config [options...] <input-file | ->
 | `--include <regex>` / `--exclude <regex>` | 按有界正则筛选或排除导入的节点名称。 |
 | `--tag-prefix <prefix>` | 为所有导入节点的 `tag` 添加统一前缀。 |
 
+**sing-box JSON 迁移**
+
+- WireGuard 使用顶层 `endpoints`。字符串出站名选择第一个对端。使用 `{"tag":"wg","peer":"east"}` 选取带 `tag` 的额外对端。导入器只为实际引用的额外对端生成目标，拒绝重复标签、旧 `allowed_ips` 和无法拆分的共享监听端口或系统接口。需要保留来源前缀限制时直接使用[原生 WireGuard 配置](../configuration/endpoints.md)。
+- Naive 使用 `quic: true` 开启 HTTP/3。需要设置接收窗口时同时提供 `stream_receive_window` 和 `connection_receive_window`，范围为 64 KiB 到 64 MiB，流窗口不大于连接窗口。可使用整数字节数或带单位的字符串，如 `"128KB"`、`"2MB"`。移除 `network` 和 `quic_session_receive_window`。
+- 远程规则集使用 `http_client` 或 `route.default_http_client`。移除 `download_detour`。原始 `block` 出站的标签会指向拦截动作。
+- 导入 sing-box JSON 时，支持 TCP 分片的出站可将 `tls.fragment` 设为 `"segment"`（TCP 分段）或 `"record"`（TLS 记录分片）。路由规则的 `tls_fragment` 仅支持 `"record"`。两个字段都可省略或设为空字符串来关闭分片。导入器拒绝旧布尔值、`tls.record_fragment`、`tls_record_fragment`、`"disorder"` 和自定义分片回退延迟。Nexus 原生 KDL 的分片配置保持不变。
+
 **`.ovpn` 直接导入示例：**
 
 ```sh
@@ -295,7 +302,7 @@ nexus control <socket-path | pipe-name> [--server-uid <uid>] <subcommand> [args.
 | `close-all` | 关闭全部允许关闭的活动连接。 |
 | `select <group> <member \| --auto> [gen [instance]]` | 切换 `selector` 手动选择或对 `url-test` 组做临时手动覆盖，传 `--auto` 清除 `url-test` 组的手动覆盖（`fallback` / `load-balance` 返回 `group-is-automatic`）。 |
 | `probe <group>` | 异步触发指定自动策略组的成员健康探测。 |
-| `probe-outbound <tag> [url \| - [timeout-ms \| - [http \| h2-ping]]]` | 对单个具名出站发起实时探测并返回查询 ID。 |
+| `probe-outbound <tag> [url \| - [timeout-ms \| - [http \| http-reuse \| h2-ping]]]` | 对单个具名出站发起实时探测并返回查询 ID。 |
 | `probe-result <id>` | 查询 `probe-outbound` 的异步结果。 |
 | `group-health <group>` | 查看策略组类型、成员状态（`up`/`down`/`stale`/`unknown`/`not-probed`）与最近延迟样本。 |
 | `user-usage <listener-idx>` | 查看指定监听器各认证用户的连接/流与流量配额使用情况。 |

@@ -222,10 +222,12 @@ namespace {
         auto route = rules::RouteProgram::compile_policy({}, 0, 2); require(route.has_value(), "probe route");
         auto p = std::make_shared<relay::OutboundProbe>();
         p->route = std::move(*route);
-        p->target.status = socks5::Status::accepted; p->target.address_type = 1; p->target.address_length = 4;
-        p->target.address = {127, 0, 0, 1}; p->target.port = port;
-        p->request = "GET /generate_204 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
-        p->mode = relay::OutboundProbeMode::http; p->use_tls = false; p->deadline = Clock::now() + timeout;
+        auto plan = std::make_shared<relay::OutboundProbeTarget>();
+        plan->target.status = socks5::Status::accepted; plan->target.address_type = 1; plan->target.address_length = 4;
+        plan->target.address = {127, 0, 0, 1}; plan->target.port = port;
+        plan->request = "HEAD /generate_204 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+        p->plan = std::move(plan);
+        p->deadline = Clock::now() + timeout;
         return p;
     }
     auto make_tuic_v4(std::uint16_t port) -> tuic::TargetAddress { return {tuic::AddressType::ipv4, {}, {127, 0, 0, 1}, port}; }

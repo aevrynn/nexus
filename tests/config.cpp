@@ -367,7 +367,7 @@ routing { final "direct"; }
     if (!config::parse_kdl(R"(schema-version 1
 role "client"
 inbounds { inbound "local" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
-outbounds { outbound "direct" type="direct"; outbound "g" type="url-test" { member "direct"; probe-mode "http"; probe-url "https://127.0.0.1:443/h"; probe-ca-file "/tmp/ca.pem"; probe-server-name "h.example"; }; }
+outbounds { outbound "direct" type="direct"; outbound "g" type="url-test" { member "direct"; probe-mode "http-reuse"; probe-expected-status 204; probe-url "https://127.0.0.1:443/h"; probe-ca-file "/tmp/ca.pem"; probe-server-name "h.example"; }; }
 routing { final "g"; })")) return 1;
     if (!config::parse_kdl(R"(schema-version 1
 role "client"

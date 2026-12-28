@@ -202,7 +202,7 @@ class NexusControlClient(
         val body = JSONObject().apply {
             if (url.isNotBlank()) put("url", url)
             put("timeout_ms", clampedTimeout)
-            put("mode", if (mode == "h2-ping") "h2-ping" else "http")
+            put("mode", mode)
         }.toString()
         val reply = sendHttp(
             method = "POST",

@@ -158,6 +158,7 @@
 | --- | --- | --- | --- |
 | `nexus_control_generation` | `gauge` | 无 | 当前控制面配置/选择发布代次 |
 | `nexus_dns_detour_timeouts_total` | `counter` | `stage` | 经代理出站的普通 DNS 查询在 `connect`、`send`、`receive` 各阶段的超时次数 |
+| `nexus_dns_detour_connect_timeouts_total` | `counter` | `stage` | 隧道首次建连超时的阶段，取 `bootstrap`、`tcp`、`fast_open`、`tls`、`protocol`、`prepare` 或 `other`。同一隧道的并发查询只计一次 |
 | `nexus_quic_excessive_load_total` | `counter` | 无 | 当前进程因 ngtcp2 过载限制而终止的 QUIC 连接总数，与 `/v1/diagnostics` 的 `quic_excessive_load` 一致 |
 | `nexus_active_sessions` | `gauge` | `listener` | 各监听器（`"0"`、`"1"`、…、`"endpoint"`）当前活动会话数 |
 | `nexus_traffic_upload_bytes_total` | `counter` | `listener` | 各监听器累计上行有效载荷字节数 |

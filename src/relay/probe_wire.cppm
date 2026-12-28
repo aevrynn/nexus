@@ -1,14 +1,16 @@
-// Shared HTTP/2 PING probe wire exchange and ProxyLowerStream adapter.
-module relay:probe_h2_wire;
+// Shared HTTP HEAD and HTTP/2 PING exchanges for plain and TLS probes.
+module relay:probe_wire;
 import std;
 import capy;
 import corosio;
+import functional;
+import http.connect;
 import proxy.v4;
 import :types;
 import :tunnel_facade;
 import :session_interface;
 
-namespace relay::probe_h2_detail {
+namespace relay::probe_detail {
     struct ProxyLowerStream {
         pro::proxy<TunnelFacade>& tunnel;
         auto read(std::span<std::uint8_t> bytes) { return tunnel->read(bytes); }
@@ -32,12 +34,54 @@ namespace relay::probe_h2_detail {
         0x00, 0x00, 0x00, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00
     };
 
-    template<class WriteFn, class ReadFn>
-    auto exchange_h2_ping(
-        Session const& session,
-        Clock::time_point deadline,
-        WriteFn&& write_all,
-        ReadFn&& read_some) -> capy::task<std::optional<std::uint32_t>> {
+    // Borrow callbacks from the awaiting plain/TLS adapter. The parsing
+    // coroutines are emitted once, independently of the stream type.
+    using Write = functional::function_ref<capy::task<bool>(std::span<std::uint8_t const>)>;
+    using Read = functional::function_ref<capy::task<std::optional<std::size_t>>(std::span<std::uint8_t>)>;
+    using Measurement = std::optional<std::uint32_t>;
+
+    inline auto elapsed_ms(Clock::time_point since) noexcept -> std::uint32_t {
+        return static_cast<std::uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - since).count());
+    }
+
+    inline auto exchange_http(Session const& session, OutboundProbe& probe, Write write_all, Read read_some)
+        -> capy::task<Measurement> {
+        auto const& plan = *probe.plan;
+        auto const wire = std::span(reinterpret_cast<std::uint8_t const*>(plan.request.data()), plan.request.size());
+        bool const reuse = plan.mode == OutboundProbeMode::http_reuse;
+        std::array<std::uint8_t, 1024> buffer;
+        Measurement first;
+        while (!session.closed && Clock::now() < probe.deadline) {
+            auto const sent = reuse ? Clock::now() : session.started;
+            if (!co_await write_all(wire)) co_return first;
+            http::ResponseDecoder decoder(true, false);
+            bool again = false;
+            while (!session.closed && Clock::now() < probe.deadline) {
+                auto n = co_await read_some(buffer);
+                if (!n || !*n || Clock::now() >= probe.deadline) co_return first;
+                auto data = std::string_view(reinterpret_cast<char const*>(buffer.data()), *n);
+                while (!data.empty()) {
+                    auto step = decoder.feed(data);
+                    if (!step.consumed || step.event == http::ResponseEvent::malformed) co_return std::nullopt;
+                    data.remove_prefix(step.consumed);
+                    if (step.event != http::ResponseEvent::header || step.informational) continue;
+                    probe.status_code.store(step.status_code, std::memory_order_relaxed);
+                    if (!plan.accepts(step.status_code)) co_return std::nullopt;
+                    auto const latency = elapsed_ms(sent);
+                    // A HEAD response ends at its headers. Never reuse a
+                    // connection with unsolicited bytes after that boundary.
+                    if (!reuse || first || !decoder.reusable() || !data.empty()) co_return latency;
+                    first = latency;
+                    again = true;
+                }
+                if (again) break;
+            }
+        }
+        co_return first;
+    }
+
+    inline auto exchange_h2_ping(Session const& session, Clock::time_point deadline, Write write_all, Read read_some)
+        -> capy::task<Measurement> {
         auto ping_sent = Clock::now();
         if (!co_await write_all(std::span<std::uint8_t const>(kPrefaceSettingsPing))) {
             co_return std::nullopt;
@@ -101,8 +145,14 @@ namespace relay::probe_h2_detail {
         co_return std::nullopt;
     }
 
-    inline auto exchange_plain_h2_ping(Session& session, OutboundProbe& probe)
-        -> capy::task<std::optional<std::uint32_t>> {
+    inline auto exchange(Session const& session, OutboundProbe& probe, Write write_all, Read read_some)
+        -> capy::task<Measurement> {
+        if (probe.plan->mode == OutboundProbeMode::h2_ping)
+            return exchange_h2_ping(session, probe.deadline, write_all, read_some);
+        return exchange_http(session, probe, write_all, read_some);
+    }
+
+    inline auto exchange_plain(Session& session, OutboundProbe& probe) -> capy::task<Measurement> {
         auto write_all = [&](std::span<std::uint8_t const> bytes) -> capy::task<bool> {
             if (session.tunnel) co_return co_await session.tunnel->send(bytes);
             if (bytes.empty()) co_return true;
@@ -119,6 +169,6 @@ namespace relay::probe_h2_detail {
             if (error || n == 0) co_return std::nullopt;
             co_return n;
         };
-        co_return co_await exchange_h2_ping(session, probe.deadline, write_all, read_some);
+        co_return co_await exchange(session, probe, write_all, read_some);
     }
 }

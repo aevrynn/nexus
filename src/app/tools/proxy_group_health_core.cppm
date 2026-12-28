@@ -38,10 +38,7 @@ export namespace cli::run_detail {
         struct Job {
             std::size_t group;
             std::string group_name;
-            socks5::Request target;
-            std::string request;
-            bool use_tls = false;
-            std::string tls_server_name;
+            std::shared_ptr<relay::OutboundProbeTarget const> plan;
             std::vector<Member> members;
             std::optional<std::string> manual_override;
             std::vector<bool> last_healthy;
@@ -270,11 +267,13 @@ export namespace cli::run_detail {
                 auto const& group = config.selectors[i];
                 if (group.mode != config::OutboundGroupMode::fallback && group.mode != config::OutboundGroupMode::url_test &&
                     (group.mode != config::OutboundGroupMode::load_balance || group.probe.url.empty())) continue;
-                auto parsed = parse_probe_target(group.probe.url);
+                auto parsed = parse_probe_target(group.probe.url, group.probe.mode);
                 if (!parsed) return std::unexpected(group.name + ": " + parsed.error());
-                auto sni = group.probe.server_name.empty() ? std::move(parsed->host) : group.probe.server_name;
-                health.jobs_.push_back({i, group.name, parsed->target, std::move(parsed->request),
-                    parsed->use_tls, std::move(sni), std::vector<Member>(group.members.size()), {}, {},
+                if (!group.probe.server_name.empty()) parsed->tls_server_name = group.probe.server_name;
+                parsed->tls_ca_file = group.probe.ca_file;
+                parsed->expected_status = group.probe.expected_status;
+                health.jobs_.push_back({i, group.name, std::make_shared<relay::OutboundProbeTarget const>(std::move(*parsed)),
+                    std::vector<Member>(group.members.size()), {}, {},
                     Clock::time_point::min(), now, false});
             }
             return health;
@@ -331,13 +330,8 @@ export namespace cli::run_detail {
                 auto matcher = rules::RouteProgram::compile_policy({}, *outbound, outbound_count);
                 if (!matcher) { job.members[next_member_++] = {outbound, 1, 0, now, network_generation}; continue; }
                 auto probe = std::make_shared<relay::OutboundProbe>();
-                probe->route = std::move(*matcher); probe->target = job.target; probe->request = job.request;
-                probe->mode = group.probe.mode == config::OutboundProbeMode::h2_ping ?
-                    relay::OutboundProbeMode::h2_ping : relay::OutboundProbeMode::http;
-                probe->expected_status.reserve(group.probe.expected_status.size());
-                for (auto const& r : group.probe.expected_status) probe->expected_status.push_back({r.low, r.high});
-                probe->use_tls = job.use_tls; probe->tls_server_name = job.tls_server_name;
-                probe->tls_ca_file = group.probe.ca_file;
+                probe->route = std::move(*matcher);
+                probe->plan = job.plan;
                 probe->deadline = now + std::chrono::milliseconds(group.probe.timeout_ms);
                 if (!enqueue(probe)) {
                     if (!admission_deadline_) admission_deadline_ = probe->deadline;

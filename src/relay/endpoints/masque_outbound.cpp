@@ -394,17 +394,17 @@ namespace relay {
                 if (connected != TunnelConnectResult::connected || !connection || stopped || s.closed)
                     co_return std::nullopt;
                 std::string target_host;
-                if (probe.target.address_type == 3 && probe.target.address_length > 0) {
-                    target_host.assign(reinterpret_cast<char const*>(probe.target.address.data()), probe.target.address_length);
-                } else if (probe.target.address_type == 1 && probe.target.address_length == 4) {
-                    io::ipv4_address::bytes_type raw{}; std::copy_n(probe.target.address.begin(), 4, raw.begin());
+                if (probe.plan->target.address_type == 3 && probe.plan->target.address_length > 0) {
+                    target_host.assign(reinterpret_cast<char const*>(probe.plan->target.address.data()), probe.plan->target.address_length);
+                } else if (probe.plan->target.address_type == 1 && probe.plan->target.address_length == 4) {
+                    io::ipv4_address::bytes_type raw{}; std::copy_n(probe.plan->target.address.begin(), 4, raw.begin());
                     target_host = io::ipv4_address(raw).to_string();
-                } else if (probe.target.address_type == 4 && probe.target.address_length == 16) {
-                    io::ipv6_address::bytes_type raw{}; std::copy_n(probe.target.address.begin(), 16, raw.begin());
+                } else if (probe.plan->target.address_type == 4 && probe.plan->target.address_length == 16) {
+                    io::ipv6_address::bytes_type raw{}; std::copy_n(probe.plan->target.address.begin(), 16, raw.begin());
                     target_host = io::ipv6_address(raw).to_string();
-                } else target_host = probe.tls_server_name;
-                if (target_host.empty() || !probe.target.port) co_return std::nullopt;
-                auto ok = co_await connection->client.connect_udp(target_host, probe.target.port, probe.deadline);
+                } else target_host = probe.plan->tls_server_name;
+                if (target_host.empty() || !probe.plan->target.port) co_return std::nullopt;
+                auto ok = co_await connection->client.connect_udp(target_host, probe.plan->target.port, probe.deadline);
                 auto status = connection->client.connect_status();
                 if (ok && status == 0) status = 200;
                 co_return status ? std::optional<std::uint16_t>{status} : std::nullopt;

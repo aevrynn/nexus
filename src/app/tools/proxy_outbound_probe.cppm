@@ -86,19 +86,13 @@ export namespace cli::run_detail {
             auto leaf_sv = config::selected_outbound(cfg, tag);
             std::string resolved = leaf_sv.empty() ? std::string(tag) : std::string(leaf_sv);
 
-            auto probe_mode = relay::OutboundProbeMode::http;
-            if (mode_arg.empty() || mode_arg == "http") {
-                probe_mode = relay::OutboundProbeMode::http;
-            } else if (mode_arg == "h2-ping") {
-                probe_mode = relay::OutboundProbeMode::h2_ping;
-            } else {
-                return std::unexpected("invalid-mode");
-            }
+            auto mode = config::outbound_probe_mode(mode_arg.empty() ? "http" : mode_arg);
+            if (!mode) return std::unexpected("invalid-mode");
 
             std::string_view url = url_arg.empty() ? kDefaultUrl : url_arg;
-            auto parsed = parse_probe_target(url);
+            auto parsed = parse_probe_target(url, *mode);
             if (!parsed) return std::unexpected("invalid-probe-url");
-            if (probe_mode == relay::OutboundProbeMode::h2_ping && !parsed->use_tls)
+            if (*mode == relay::OutboundProbeMode::h2_ping && !parsed->use_tls)
                 return std::unexpected("invalid-mode");
 
             std::uint32_t clamped_timeout = std::clamp(timeout_ms.value_or(kDefaultTimeoutMs), kMinTimeoutMs, kMaxTimeoutMs);
@@ -110,13 +104,8 @@ export namespace cli::run_detail {
 
             auto probe = std::make_shared<relay::OutboundProbe>();
             probe->route = std::move(*matcher);
-            probe->target = parsed->target;
-            probe->request = std::move(parsed->request);
-            probe->mode = probe_mode;
-            probe->use_tls = parsed->use_tls;
-            probe->tls_server_name = std::move(parsed->host);
-            if (cfg.certificate && !cfg.certificate->ca_file.empty())
-                probe->tls_ca_file = cfg.certificate->ca_file;
+            if (cfg.certificate) parsed->tls_ca_file = cfg.certificate->ca_file;
+            probe->plan = std::make_shared<relay::OutboundProbeTarget const>(std::move(*parsed));
 
             Entry entry{};
             entry.id = next_id_++;

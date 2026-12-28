@@ -238,7 +238,7 @@ export namespace control_api::http_detail {
         }
         if (find_json_field_pos(body, "mode")) {
             auto m = extract_json_string(body, "mode");
-            if (!m || (*m != "http" && *m != "h2-ping")) return std::unexpected("invalid-mode");
+            if (!m || (*m != "http" && *m != "http-reuse" && *m != "h2-ping")) return std::unexpected("invalid-mode");
             params.mode = std::move(*m);
         }
         return params;

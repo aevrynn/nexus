@@ -306,9 +306,12 @@ curl -sS -X PUT http://127.0.0.1:9090/v1/mode \
 
 ### `POST /v1/outbounds/{tag}/probe`
 
-对单个具名出站发起实时连通性与延迟探活。请求体为空或可选 JSON 对象 `{"url": "https://www.gstatic.com/generate_204", "timeout_ms": 5000, "mode": "http"}`（`mode` 可选 `"http"` 默认或 `"h2-ping"`）。
+对单个具名出站发起实时连通性与延迟探活。请求体为空或可选 JSON 对象 `{"url": "https://www.gstatic.com/generate_204", "timeout_ms": 5000, "mode": "http"}`（`mode` 可选 `"http"`、`"http-reuse"` 或 `"h2-ping"`）。
 
-- `http` 计入建立连接和等到 HTTP 响应的时间。`h2-ping` 要求 HTTPS，完成连接和 TLS 握手后开始计时，收到匹配的 HTTP/2 PING 确认即结束。两种模式都从派发时计算超时预算，预算包含握手。
+- 默认的 `http` 计入建立连接和等待第一次 HEAD 响应的时间。
+- `http-reuse` 从发送 HEAD 开始计时。首个响应允许复用时，在同一连接上再发一次 HEAD，返回第二次请求耗时。服务端关闭连接时使用第一次请求耗时。两次响应都要通过状态码检查，第二次返回不符合要求的状态码也会报告失败。
+- `h2-ping` 要求 HTTPS，完成连接和 TLS 握手后开始计时，收到匹配的 HTTP/2 PING 确认即结束。
+- 各模式共用从派发时开始的超时预算，包含握手和全部请求。使用专用连通性检查的出站（如 MASQUE）按协议检查连通性。
 - HTTP 和本地控制套接字共享 16 个手动探测名额，包含排队和执行中的请求。按提交顺序派发，结果独立返回。等待派发最长 60 秒，排队时间不计入 `timeout_ms`。
 - 服务器异步执行探活并在同一连接上等待完成后返回 **`200 OK`**（含 `outbound`、`resolved_outbound`、`state` (`"up"`/`"down"`)、`latency_ms`（数值或 `null`）、可选 `status_code`、`url`）。
 - 参数非法返回 `400`，出站不存在返回 `404`，探测不可用返回 `409`，队列已满返回 `429`。切换网络会取消旧网络上排队和执行中的探测，旧请求返回 `409 network-changed`，客户端应丢弃该轮结果。
@@ -389,6 +392,7 @@ curl -sS -X PUT http://127.0.0.1:9090/v1/mode \
 
 - `GET /v1/diagnostics` 返回 `instance`、`control_generation`、`authorized_requests`、`unauthorized_requests`、`expired_requests`、`reply_failed`、`listeners`、`active_connections` 和 `quic_excessive_load`。
 - `dns_detour_timeouts` 返回经代理出站的普通 DNS 查询在各阶段的累计超时次数。`connect` 包括隧道准备，`send` 包括排队，`receive` 表示已发出查询但未及时收到有效回复。计数随进程重启清零。
+- `dns_detour_connect_timeouts` 按实际隧道统计建连超时。一个隧道有多条查询等待时，仅记录首次超时所在的阶段。字段包括 `bootstrap`（解析上游地址）、`tcp`、`fast_open`、`tls`、`protocol`（协议握手）、`prepare`（准备数据报传输）和 `other`（未细分的连接路径）。
 - `quic_excessive_load` 统计当前进程中因 ngtcp2 返回 `NGTCP2_ERR_EXCESSIVE_LOAD` 而终止的 QUIC 连接数。每条连接最多计一次，重载时保留，进程重启后清零。该错误可能由本地应用或对端行为触发。
 - `GET /v1/events?cursor=0` 返回最近 128 条操作与策略组选择事件（单次最多 32 条）：
 

@@ -358,45 +358,6 @@ namespace relay {
         }
     }
 
-    auto Server::probe_http(Session& session,OutboundProbe& probe) -> capy::task<bool> {
-        if (probe.use_tls) co_return co_await probe_https(session,probe);
-        if (co_await dial_destination(session,context,probe.route,probe.target,probe.deadline)) co_return false;
-        session.handshake_deadline=probe.deadline;
-        if (!co_await write_target(session,probe.request)) co_return false;
-        http::ResponseDecoder decoder(true,false);
-        std::array<std::uint8_t,1024> buffer{};
-        auto status_ok=[&](std::uint16_t code) noexcept -> bool {
-            if (probe.expected_status.empty()) return code>=200 && code<300;
-            return std::ranges::any_of(probe.expected_status,[code](auto const& range) {
-                return code>=range.low && code<=range.high;
-            });
-        };
-        while (!session.closed && Clock::now()<probe.deadline) {
-            std::size_t size=0;
-            if (session.tunnel) {
-                auto data=co_await session.tunnel->read(buffer);
-                if (!data) co_return false;
-                size=*data;
-            } else {
-                auto [error,n]=co_await session.target.read_some(capy::mutable_buffer(buffer.data(),buffer.size()));
-                if (error) co_return false;
-                size=n;
-            }
-            if (!size || Clock::now()>=probe.deadline) co_return false;
-            auto data=std::string_view(reinterpret_cast<char const*>(buffer.data()),size);
-            while (!data.empty()) {
-                auto step=decoder.feed(data);
-                if (step.event==http::ResponseEvent::header && !step.informational) {
-                    probe.status_code.store(step.status_code,std::memory_order_relaxed);
-                    co_return status_ok(step.status_code);
-                }
-                if (!step.consumed || step.event==http::ResponseEvent::malformed) co_return false;
-                data.remove_prefix(step.consumed);
-            }
-        }
-        co_return false;
-    }
-
     auto forward_http(Session& session, io::io_context& context,
                       rules::RouteProgram const& policy, std::string_view input) -> capy::task<> {
         http::RequestDecoder decoder;

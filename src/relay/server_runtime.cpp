@@ -1,6 +1,7 @@
 module relay;
 import std;
 import capy;
+import :probe_wire;
 import dns.corosio_query;
 import dns.tls_query;
 import dns.https_query;
@@ -110,37 +111,27 @@ namespace relay {
         auto started=Clock::now();
         auto lease=acquire_session();
         auto measurement=1u;
-        if (lease && started<probe->deadline) {
+        if (lease && probe->plan && started<probe->deadline) {
             Session session(context);
             attach_session(session,std::move(*lease));
             session.handshake_deadline=probe->deadline;
             auto run_probe_op=[&]() -> capy::task<capy::results<>> {
-                if (probe->mode==OutboundProbeMode::h2_ping) {
-                    if (auto rtt=co_await probe_h2_ping(session,*probe)) {
-                        measurement=*rtt+2;
+                auto const& plan = *probe->plan;
+                if (auto ob = probe->route.default_outbound_fast();
+                    plan.mode != OutboundProbeMode::h2_ping && ob && *ob >= 2 && session.tunnel_factories &&
+                    *ob - 2 < session.tunnel_factories->size() && (*session.tunnel_factories)[*ob - 2].probe_outbound) {
+                    auto const& factories = *session.tunnel_factories;
+                    auto const& factory = factories[*ob - 2];
+                    auto* lower = factory.detour && *factory.detour < factories.size() ? &factories[*factory.detour] : nullptr;
+                    if (auto status = co_await factory.probe_outbound(session, context, *probe, lower); status && *status) {
+                        probe->status_code.store(*status, std::memory_order_relaxed);
+                        if (plan.accepts(*status)) measurement = probe_detail::elapsed_ms(started) + 2;
                     }
-                } else if (auto ob=probe->route.default_outbound_fast();
-                           ob && *ob>=2 && session.tunnel_factories &&
-                           *ob-2<session.tunnel_factories->size() &&
-                           (*session.tunnel_factories)[*ob-2].probe_outbound) {
-                    auto const& factories=*session.tunnel_factories;
-                    auto const& factory=factories[*ob-2];
-                    TunnelFactory const* lower=factory.detour && *factory.detour<factories.size() ?
-                        &factories[*factory.detour] : nullptr;
-                    if (auto status=co_await factory.probe_outbound(session,context,*probe,lower); status && *status) {
-                        probe->status_code.store(*status,std::memory_order_relaxed);
-                        bool const ok = probe->expected_status.empty() ? (*status>=200 && *status<300) :
-                            std::ranges::any_of(probe->expected_status,[code=*status](auto const& r) {
-                                return code>=r.low && code<=r.high;
-                            });
-                        if (ok) {
-                            auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-started);
-                            measurement=static_cast<std::uint32_t>(elapsed.count())+2;
-                        }
-                    }
-                } else if (co_await probe_http(session,*probe)) {
-                    auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-started);
-                    measurement=static_cast<std::uint32_t>(elapsed.count())+2;
+                } else if (!(co_await dial_destination(session, context, probe->route, plan.target, probe->deadline))) {
+                    session.handshake_deadline = probe->deadline;
+                    auto latency = plan.use_tls ? co_await probe_tls(session, *probe)
+                                                : co_await probe_detail::exchange_plain(session, *probe);
+                    if (latency) measurement = *latency + 2;
                 }
                 co_return capy::results<>{};
             };

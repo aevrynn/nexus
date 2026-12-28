@@ -12,14 +12,8 @@ import socks5;
 import state.core;
 
 export namespace cli::run_detail {
-    struct ParsedProbeTarget {
-        socks5::Request target;
-        std::string request;
-        bool use_tls = false;
-        std::string host;
-    };
-
-    auto parse_probe_target(std::string_view url) -> std::expected<ParsedProbeTarget, std::string>;
+    auto parse_probe_target(std::string_view url, config::OutboundProbeMode mode)
+        -> std::expected<relay::OutboundProbeTarget, std::string>;
     auto apply_selector_choices_safely(config::Config const& base, std::span<SelectorChoice const> choices,
         logging::Runtime const* logs = nullptr, std::vector<SelectorChoice>* stale_out = nullptr,
         config::Config const* automatic_source = nullptr) -> config::Config;
@@ -94,8 +88,8 @@ export namespace cli::run_detail {
 module :private;
 
 namespace cli::run_detail {
-    auto parse_probe_target(std::string_view url)
-        -> std::expected<ParsedProbeTarget, std::string> {
+    auto parse_probe_target(std::string_view url, config::OutboundProbeMode mode)
+        -> std::expected<relay::OutboundProbeTarget, std::string> {
         bool use_tls = url.starts_with("https://");
         if (url.size() > 2048 || (!use_tls && !url.starts_with("http://")) ||
             std::ranges::any_of(url, [](unsigned char c) { return c <= 0x20 || c >= 0x7f || c == '#' || c == '\\'; }))
@@ -128,9 +122,16 @@ namespace cli::run_detail {
                 std::string(end != authority.npos ? authority.substr(0, end) : authority);
         }
         auto path = sep == url.npos ? std::string_view("/") : url.substr(sep);
-        auto wire = "HEAD " + std::string(path.starts_with('/') ? "" : "/") + std::string(path) +
-            " HTTP/1.1\r\nHost: " + std::string(authority) + "\r\nConnection: close\r\n\r\n";
-        return ParsedProbeTarget{request, std::move(wire), use_tls, std::move(host_name)};
+        std::string wire;
+        if (mode != config::OutboundProbeMode::h2_ping) {
+            wire.reserve(url.size() + 54);
+            wire = "HEAD ";
+            if (!path.starts_with('/')) wire += '/';
+            wire.append(path).append(" HTTP/1.1\r\nHost: ").append(authority);
+            wire += mode == config::OutboundProbeMode::http_reuse ?
+                "\r\nConnection: keep-alive\r\n\r\n" : "\r\nConnection: close\r\n\r\n";
+        }
+        return relay::OutboundProbeTarget{request, std::move(wire), use_tls, std::move(host_name), mode, {}, {}};
     }
 
     auto apply_selector_choices_safely(config::Config const& base, std::span<SelectorChoice const> choices,

@@ -239,9 +239,7 @@ export namespace relay {
         auto finish_retire_for_publish() noexcept -> void; auto adopt_staged_listener() noexcept -> bool;
         auto revert_adopted_listener() noexcept -> void; auto rearm_after_failed_publish(NativeSocketHandle) noexcept -> void;
         auto launch_accept_loop() -> void;
-        auto probe_http(Session&, OutboundProbe&) -> capy::task<bool>;
-        auto probe_https(Session&, OutboundProbe&) -> capy::task<bool>;
-        auto probe_h2_ping(Session&, OutboundProbe&) -> capy::task<std::optional<std::uint32_t>>;
+        auto probe_tls(Session&, OutboundProbe&) -> capy::task<std::optional<std::uint32_t>>;
         auto run_probe(std::shared_ptr<OutboundProbe>) -> capy::task<>;
         auto accept_loop() -> capy::task<>; auto accept_unix() -> capy::task<>;
         auto ensure_detour_handle() -> std::shared_ptr<DetourHandle>; auto publish_detour(bool active) noexcept -> void;

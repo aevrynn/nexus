@@ -206,9 +206,9 @@ namespace config {
             } else if (can_probe && child.name == "probe-mode" && !mode_seen) {
                 auto mode = scalar(child);
                 if (!mode) return error("invalid outbound probe-mode");
-                if (*mode == "http") result.probe.mode = OutboundProbeMode::http;
-                else if (*mode == "h2-ping") result.probe.mode = OutboundProbeMode::h2_ping;
-                else return error("outbound probe-mode must be http or h2-ping");
+                auto parsed = outbound_probe_mode(*mode);
+                if (!parsed) return error("outbound probe-mode must be http, http-reuse or h2-ping");
+                result.probe.mode = *parsed;
                 mode_seen = true;
             } else if (can_probe && child.name == "probe-expected-status" && !status_seen) {
                 if (child.tag || !child.properties.empty() || !child.children.empty() ||
@@ -259,7 +259,7 @@ namespace config {
         if (result.probe.url.empty() && (mode_seen || status_seen || !result.probe.ca_file.empty() || !result.probe.server_name.empty() || interval || timeout || idle_timeout || concurrency))
             return error("outbound probe options require probe-url");
         if (!result.probe.url.empty() && result.probe.mode == OutboundProbeMode::h2_ping && !result.probe.expected_status.empty())
-            return error("outbound probe-expected-status is only valid with http probe-mode");
+            return error("outbound probe-expected-status is only valid with http or http-reuse probe-mode");
         if (!result.probe.url.empty() && (!result.probe.ca_file.empty() || !result.probe.server_name.empty()) &&
             !result.probe.url.starts_with("https://"))
             return error("outbound probe TLS options require an https:// probe-url");

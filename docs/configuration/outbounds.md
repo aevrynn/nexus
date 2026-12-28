@@ -159,7 +159,7 @@ transport "websocket" {
 | `download-settings` | 仅出站 | 子块：必填 `server`；可选 `host`、`path`、`protocol`（`h1`\|`h2`\|`h3`, def `h2`）、`tls { server-name; ca-file; verify #true; }`（`h3` 必填 `tls`） | 未设置 | 上下行物理分离通道配置。 |
 
 ### 3.4 通用多路复用 `multiplex`
-Nexus 支持 `smux`（别名 `smux-v2`）与 `h2mux`。与 sing-box 1.14.11 互通时，请在出站选择 `h2mux`，并在对端入站启用多路复用。该版本的 sing-box 默认使用 SMUX v1 帧，Nexus 只接受 SMUX v2 帧。`anytls` 不支持额外的 `multiplex`。
+Nexus 支持 `smux`（别名 `smux-v2`）与 `h2mux`。与 sing-box `testing` 互通时，请在出站选择 `h2mux`，并在对端入站启用多路复用。当前 sing-box 默认使用 SMUX v1 帧，Nexus 只接受 SMUX v2 帧。`anytls` 不支持额外的 `multiplex`。
 
 - **出站**（`vless` / `shadowsocks` / `trojan` / `snell`）：`enabled`（默认 `#true`）、`protocol`（`"smux"`\|`"smux-v2"`\|`"h2mux"`，默认 `"smux-v2"`）、`max-connections`（`1..u32_max`，默认 `4`）、`min-streams`（`1..u32_max`，默认 `4`）、`max-streams`（`0..u32_max`，默认 `0` = 不限，非零时须 `>= min-streams`）、`padding`（默认 `#false`）、`only-tcp`（默认 `#false`）。
 - **入站**（`vless` / `shadowsocks` / `trojan`）：`enabled`（默认 `#true`）、`padding`（默认 `#false`）、`max-streams`（`0..u32_max`，默认 `0` = 不限）。
@@ -303,8 +303,8 @@ Naive 和支持复用连接的 HTTP CONNECT 可用 `connection-rotation-interval
 | `selected` | 仅 `selector` | 静态成员标签 | 首个静态 `member` | 可通过 `SIGHUP` / 控制面热切换。 |
 | `interrupt-exist-connections` | 全部 4 类 | `#bool` | `#false` | 切组时主动关闭旧活跃连接。 |
 | `probe-url` | `fallback`(必填)、`url-test`(必填)、`load-balance`(可选) | `"http(s)://..."`（`<= 1024` B） | `""` | 以下所有 `probe-*` 与 `idle-timeout-ms` 均要求已设 `probe-url`。 |
-| `probe-mode` | 同上 | `"http"` \| `"h2-ping"` | `"http"` | `h2-ping` 禁止 `probe-expected-status`。 |
-| `probe-expected-status` | 同上（`probe-mode="http"`） | `1..512` 参数：整数 `100..599` 或 `"*"`/`"200-299"`/`"204,302"` | 空（默认 `200..299`） | — |
+| `probe-mode` | 同上 | `"http"` \| `"http-reuse"` \| `"h2-ping"` | `"http"` | `http` 包含建连时间。`http-reuse` 优先测同连接第二次 HEAD 的耗时，服务器关闭连接时采用首次 HEAD 的耗时。两次请求共用一个超时预算。`h2-ping` 禁止 `probe-expected-status`。 |
+| `probe-expected-status` | 同上（`http` 或 `http-reuse`） | `1..512` 参数：整数 `100..599` 或 `"*"`/`"200-299"`/`"204,302"` | 空（默认 `200..299`） | — |
 | `probe-ca-file` | 同上（仅 `https://`） | 绝对路径（`<= 1024` B） | 全局 `certificate` 回退 | — |
 | `probe-server-name` | 同上（仅 `https://`） | 字符串（`1..253` B） | `""` | 探活 TLS SNI 覆盖。 |
 | `probe-interval-ms` | 同上 | `500..3600000` | `180000`（3m） | 探活周期。 |

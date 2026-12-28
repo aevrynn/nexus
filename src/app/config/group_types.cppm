@@ -4,7 +4,13 @@ import std;
 
 export namespace config {
     enum class OutboundGroupMode { select, fallback, url_test, load_balance };
-    enum class OutboundProbeMode { http, h2_ping };
+    enum class OutboundProbeMode { http, http_reuse, h2_ping };
+    [[nodiscard]] constexpr auto outbound_probe_mode(std::string_view value) noexcept -> std::optional<OutboundProbeMode> {
+        if (value == "http") return OutboundProbeMode::http;
+        if (value == "http-reuse") return OutboundProbeMode::http_reuse;
+        if (value == "h2-ping") return OutboundProbeMode::h2_ping;
+        return {};
+    }
     struct OutboundStatusRange {
         std::uint16_t low = 200;
         std::uint16_t high = 299;
