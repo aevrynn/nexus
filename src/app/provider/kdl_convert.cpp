@@ -33,7 +33,6 @@ namespace provider {
                                        std::unordered_map<std::string, std::string> const& name_to_tag,
                                        std::set<std::string> const& non_manual_groups,
                                        std::unordered_map<std::string, ProxyProtocol> const& ep_kinds,
-                                       std::set<std::string> const& known_dns_tags,
                                        std::string_view fallback_ca,
                                        bool need_dns, bool any_remote_rs, bool allow_external_files,
                                        std::set<std::string>& dns_tags_out,
@@ -48,7 +47,6 @@ namespace provider {
             };
             std::vector<std::string> dns_lines;
             std::string first_dns;
-            bool need_local_fallback = false;
             for (auto const& ds : doc.dns_servers) {
                 if (ds.tag.empty() || dns_tags_out.contains(ds.tag)) continue;
                 auto t = lower_ascii(ds.type);
@@ -78,14 +76,9 @@ namespace provider {
                     bool enc = (t == "tls" || t == "https" || t == "quic" || t == "https3");
                     std::string sni = !ds.server_name.empty() ? ds.server_name : (is_domain_hostname(ds.host) ? ds.host : std::string{});
                     if (enc && !is_domain_hostname(sni)) continue;
-                    std::string dr;
-                    if (!is_ip) {
-                        if (!is_domain_hostname(ds.host)) continue;
-                        if (!ds.domain_resolver.empty() && ds.domain_resolver != ds.tag &&
-                            known_dns_tags.contains(ds.domain_resolver))
-                            dr = ds.domain_resolver;
-                        else { dr = "local"; need_local_fallback = true; }
-                    }
+                    if (!is_ip && !is_domain_hostname(ds.host)) continue;
+                    if (!is_ip && ds.domain_resolver.empty())
+                        return provider_error("DNS server '", ds.tag, "' requires a domain_resolver for its hostname");
                     kdl_emit::Writer l;
                     l << "    server " << kdl_emit::Quoted(ds.tag) << " type=" << kdl_emit::Quoted(t) << " host=" << kdl_emit::Quoted(ds.host);
                     if (ds.port > 0) l << " port=" << ds.port;
@@ -94,7 +87,7 @@ namespace provider {
                         if (!fallback_ca.empty()) l << " ca-file=" << kdl_emit::Quoted(fallback_ca);
                     }
                     if ((t == "https" || t == "https3") && !ds.path.empty()) l << " path=" << kdl_emit::Quoted(ds.path);
-                    if (!dr.empty()) l << " domain-resolver=" << kdl_emit::Quoted(dr);
+                    if (!is_ip) l << " domain-resolver=" << kdl_emit::Quoted(ds.domain_resolver);
                     auto dt = ds.detour_is_direct ? std::string("direct")
                                                   : resolve_tag(!ds.detour_raw.empty() ? ds.detour_raw : ds.detour);
                     if (!dt.empty() && dt != "block")
@@ -105,19 +98,37 @@ namespace provider {
                     if (first_dns.empty()) first_dns = ds.tag;
                 }
             }
-            if ((need_dns || any_remote_rs || !doc.http_clients.empty() || need_local_fallback) &&
-                !dns_tags_out.contains("local") && (dns_lines.empty() || need_local_fallback)) {
-                dns_lines.insert(dns_lines.begin(), "    server \"local\" type=\"local\"\n");
-                dns_tags_out.insert("local");
-                if (first_dns.empty()) first_dns = "local";
+            if (dns_tags_out.size() != doc.dns_servers.size()) {
+                auto missing = [&](std::string const& tag) { return !tag.empty() && !dns_tags_out.contains(tag); };
+                for (auto const& ds : doc.dns_servers)
+                    if (dns_tags_out.contains(ds.tag) && missing(ds.domain_resolver))
+                        return provider_error("DNS server '", ds.tag, "' references a resolver that could not be converted");
+                for (auto const& proxy : doc.proxies)
+                    if (missing(proxy.domain_resolver))
+                        return provider_error("outbound '", proxy.tag, "' references a resolver that could not be converted");
+                for (auto const& rule : doc.rules)
+                    if (missing(rule.resolve_server))
+                        return provider_error("resolve action references a DNS server that could not be converted");
             }
+            if (dns_lines.empty() && (need_dns || any_remote_rs || !doc.http_clients.empty())) {
+                dns_lines.emplace_back("    server \"local\" type=\"local\"\n");
+                dns_tags_out.insert("local");
+                first_dns = "local";
+            }
+            if (!doc.default_domain_resolver.empty() && !dns_tags_out.contains(doc.default_domain_resolver))
+                return provider_error("route.default_domain_resolver refers to a DNS server that could not be converted");
+            if (!doc.dns_final.empty() && !dns_tags_out.contains(doc.dns_final))
+                return provider_error("dns.final refers to a DNS server that could not be converted");
             if (!dns_lines.empty()) {
                 out << "dns {\n  servers {\n";
                 for (auto const& l : dns_lines) out << l;
-                out << "  }\n  final " << kdl_emit::Quoted(first_dns) << "\n}\n";
+                out << "  }\n";
+                if (!doc.default_domain_resolver.empty())
+                    out << "  default " << kdl_emit::Quoted(doc.default_domain_resolver) << '\n';
+                out << "  final " << kdl_emit::Quoted(doc.dns_final.empty() ? first_dns : doc.dns_final) << "\n}\n";
             }
             if (dns_tags_out.empty()) return {};
-            std::string boot_dr = dns_tags_out.contains(doc.default_domain_resolver) ? doc.default_domain_resolver : first_dns;
+            auto const& boot_dr = doc.default_domain_resolver.empty() ? first_dns : doc.default_domain_resolver;
             std::vector<ParsedHttpClient> clients;
             std::set<std::string> declared_hc_tags;
             for (auto const& hc : doc.http_clients) {
@@ -128,7 +139,7 @@ namespace provider {
             }
             // Validate ALL explicit http_client references strictly against declared clients BEFORE
             // generating any implicit default client for omitted references.
-            if ((doc.has_default_http_client || !doc.default_http_client.empty()) &&
+            if (!doc.default_http_client.empty() &&
                 !declared_hc_tags.contains(doc.default_http_client))
                 return provider_error("route.default_http_client references undefined http_client '", doc.default_http_client, "'");
             bool any_omitted_hc = false;
@@ -247,15 +258,10 @@ namespace provider {
         if (!parsed) return std::unexpected(parsed.error());
         auto doc = std::move(*parsed);
         if (auto ok = apply_filter(doc.proxies, opts.filter); !ok) return std::unexpected(ok.error());
-        if (doc.proxies.empty() && doc.groups.empty())
+        if (doc.detected_format == ProviderFormat::singbox_json && doc.default_outbound.empty())
+            return provider_error("cannot convert the first outbound selected by the implicit sing-box default");
+        if (doc.proxies.empty() && doc.groups.empty() && !doc.builtin_outbounds_only)
             return provider_error("no matching proxies after filtering");
-
-        std::set<std::string> known_dns_tags;
-        for (auto const& ds : doc.dns_servers) {
-            auto t = lower_ascii(ds.type);
-            if (!ds.tag.empty() && t != "tailscale" && t != "openvpn" && t != "openconnect")
-                known_dns_tags.insert(ds.tag);
-        }
 
         std::set<std::string> used_secrets;
         std::string fallback_ca = !opts.ca_file.empty() ? opts.ca_file : opts.filter.ca_file;
@@ -264,16 +270,13 @@ namespace provider {
         std::unordered_map<std::string, std::string> name_to_tag;
         for (auto const& alias : doc.direct_aliases) name_to_tag.try_emplace(alias, "direct");
         std::unordered_map<std::string, ProxyProtocol> ep_kinds;
-        bool any_insecure = false, any_ech_dns = false, any_dr = false;
+        bool any_insecure = false, any_ech_dns = false;
         for (auto const& p : doc.proxies) {
             if (p.skip_cert_verify) any_insecure = true;
             if (p.ech_dns) any_ech_dns = true;
-            std::string dr;
-            if (!p.domain_resolver.empty() && known_dns_tags.contains(p.domain_resolver) &&
-                (p.protocol == ProxyProtocol::tailscale || is_domain_hostname(p.host))) {
+            std::string_view dr;
+            if (!p.domain_resolver.empty() && (p.protocol == ProxyProtocol::tailscale || is_domain_hostname(p.host)))
                 dr = p.domain_resolver;
-                any_dr = true;
-            }
             std::set<std::string> pending_secrets;
             std::vector<StagedSecret> staged_secrets;
             DetailSecretWriter writer = [&](std::string_view hint, std::string_view content) -> std::expected<std::string, std::string> {
@@ -404,7 +407,7 @@ namespace provider {
         bool has_provider_groups = std::ranges::any_of(group_candidates, [](auto const& rg) {
             return rg.alive && !rg.group->use_providers.empty();
         });
-        if (emitted.empty() && !has_provider_groups) {
+        if (emitted.empty() && !has_provider_groups && !doc.builtin_outbounds_only) {
             std::string reason = doc.warnings.empty() ? "no valid proxies could be emitted" : doc.warnings.back();
             return provider_error("failed to import any valid proxy: ", reason);
         }
@@ -436,7 +439,7 @@ namespace provider {
         std::set<std::string> dns_server_tags, http_client_tags;
         std::string default_http_client;
         if (auto ok = emit_dns_and_http_clients(out, doc, valid_tags, name_to_tag, non_manual_groups, ep_kinds,
-                                                known_dns_tags, fallback_ca, any_ech_dns || any_dr, any_remote_rs,
+                                                fallback_ca, any_ech_dns, any_remote_rs,
                                                 opts.allow_external_files, dns_server_tags, http_client_tags, default_http_client); !ok)
             return std::unexpected(ok.error());
 

@@ -343,7 +343,7 @@ routing {{ final "g"; }}
                     "R3 P2-3: plural members before use");
     }
 
-    auto test_singbox_115_json_import(TempDir const& tmp) -> void {
+    auto test_singbox_json_import(TempDir const& tmp) -> void {
         constexpr std::string_view kJson = R"({
           "endpoints": [
             { "type": "wireguard", "tag": "wg-ep", "private_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
@@ -366,13 +366,14 @@ routing {{ final "g"; }}
             { "type": "selector", "tag": "auto", "outbounds": ["vl-ech", "vl-ech", "wg-ep", "direct", "direct"] }
           ],
           "dns": { "servers": [
-            { "type": "https", "server": "dns.google", "server_port": 443, "path": "/dns-query" },
+            { "type": "https", "server": "dns.google", "server_port": 443, "path": "/dns-query", "domain_resolver": "1" },
             { "type": "udp", "server": "1.1.1.1", "server_port": 53 },
             { "type": "local" }
-          ] }
+          ] },
+          "route": {"default_domain_resolver": "1"}
         })";
         auto doc = provider::parse_subscription(kJson, provider::ProviderFormat::singbox_json);
-        check(doc.has_value(), doc ? "sing-box 1.15 JSON parsed" : "sing-box 1.15 JSON failed: " + doc.error());
+        check(doc.has_value(), doc ? "sing-box JSON parsed" : "sing-box JSON failed: " + doc.error());
         if (!doc) return;
         check(doc->proxies.size() == 4, "4 proxies imported (3 outbounds + 1 endpoint)");
         check(doc->proxies[0].tag == "vl-ech" &&
@@ -394,7 +395,7 @@ routing {{ final "g"; }}
               doc->groups[0].members == std::vector<std::string>{"vl-ech", "wg-ep", "direct"},
               "Selector duplicate members deduplicated");
         provider::ConvertOptions opts{};
-        opts.secrets_dir = (tmp.path / "sb115-sec").string();
+        opts.secrets_dir = (tmp.path / "sb-json-sec").string();
         opts.ca_file = "/etc/ssl/certs/ca-certificates.crt";
         auto kdl = provider::convert_config_to_kdl(kJson, opts);
         check(kdl.has_value() && kdl->first.contains("ech-dns #true") && kdl->first.contains("ech-query-server-name \"ech.example\"") &&
@@ -490,7 +491,7 @@ int main() {
     test_r3_p1_3_multi_provider_collision(tmp);
     test_r3_p1_4_forward_referenced_subgroups(tmp);
     test_r3_p2_3_use_and_member_order_independence(tmp);
-    test_singbox_115_json_import(tmp);
+    test_singbox_json_import(tmp);
     test_tls_pin_base64_rotation_and_fail_closed(tmp);
     test_unknown_provider_use_rejected();
     if (g_failures == 0) std::cout << "WAVE 34 PROVIDER AUDIT TESTS PASSED\n";

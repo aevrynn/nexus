@@ -200,6 +200,8 @@ namespace provider {
                 scheme.name = !sub.name.empty() ? sub.name : sub.id;
             }
             scheme.source_subscription_id = sub.id;
+            if (is_sb && doc.default_outbound.empty())
+                return std::unexpected("cannot import the first outbound selected by the implicit sing-box default");
             auto raw_def = !doc.default_outbound_raw.empty() ? doc.default_outbound_raw : doc.default_outbound;
             if (raw_def.empty() && !doc.default_outbound_is_direct && !doc.default_outbound_is_block) {
                 scheme.default_target = std::string(kCanonicalProxyGroupId);
@@ -207,6 +209,9 @@ namespace provider {
                 scheme.default_target = resolve_ws_ref(
                     raw_def, doc.default_outbound, doc.default_outbound_is_direct,
                     doc.default_outbound_is_block, is_sb, raw_to_ref);
+                if (is_sb && !doc.default_outbound_is_direct && !doc.default_outbound_is_block &&
+                    !raw_to_ref.contains(raw_def) && !raw_to_ref.contains(doc.default_outbound))
+                    return std::unexpected("missing selected sing-box default outbound after filtering");
             }
             for (std::size_t ri = 0; ri < doc.rules.size(); ++ri) {
                 auto mr = map_parsed_rule_to_v2(doc.rules[ri], ri, is_sb, raw_to_ref);

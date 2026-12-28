@@ -9,11 +9,12 @@ All notable changes to Nexus are documented in this file.
 - Let a more urgent DNS query open a separate tunnel during a slow handshake. Count timed-out tunnels by connection stage independently of the number of affected queries.
 - Match A and AAAA routing policy consistently across TCP and UDP, including nested mapped rules. Preserve DNS server and search domain lists beyond 64 entries.
 - Reuse gRPC, XHTTP and multiplexed connections without rescanning the pool on every release. Avoid copying unfragmented UDP payloads and scanning idle DNS tickets.
-- Omit default protocol settings in workspace shares. Preserve explicit false, zero and empty overrides, and validate the complete bundle in one parse.
+- Share JSON writers between complete workspace exports and compact shares. Keep explicit false, zero and empty overrides. Validate each workspace and share in one parse.
+- Match PTR query addresses against inline DNS predicates and rule sets with `ip-match-ptr`. Use BBR for DoH3 and HTTP/3 downloads.
 - Build the current sing-box testing branch in parallel with Nexus. Record the exact commit used for interoperability checks.
-- Import tagged WireGuard peer references, Naive receive windows and TLS fragmentation methods from sing-box. Reject obsolete fields and unresolved references. Preserve block aliases.
+- Import tagged WireGuard peer references, Naive receive windows and TLS fragmentation methods from sing-box. Reject obsolete fields and unresolved references. Keep the implicit first outbound, DNS final server and default dial resolver. Support direct-only and block-only configurations.
 - Remove per-rule DNS strategy overrides. Use the global strategy, a route resolve action, or query-type rules as appropriate.
-- Update ngtcp2 to 1.27.1, Glaze KDL to 0.1.6 and the CI build tool to mcpp 2026.12.27.3.
+- Update ngtcp2 to 1.27.1, Glaze KDL to 0.1.7 and the CI build tool to mcpp 2026.12.27.3.
 
 ### December 27 candidate update
 - Keep the Linux TUN running across brief systemd-resolved restarts. Recheck the interface before restoring missing DNS settings, preserve external edits and report DNS failures separately from strict routing changes.

@@ -1,6 +1,7 @@
 // Public sing-box import API, including endpoint selection and rejection paths.
 import std;
 import provider;
+import config;
 
 namespace {
     constexpr auto fmt = provider::ProviderFormat::singbox_json;
@@ -43,5 +44,53 @@ int main() {
     if (provider::parse_subscription(R"({"dns":{"rules":[{"ip_accept_any":true}]}})",fmt)) return 8;
     if (!provider::parse_subscription(R"({"dns":{"rules":[{"ip_accept_any":true,"match_response":"answer"}]}})",fmt)) return 9;
     if (provider::parse_subscription(R"({"route":{"rule_set":[{"tag":"s","type":"remote","url":"https://rules.test/a.srs"}]}})", fmt)) return 10;
+    provider::ConvertOptions opts{.format = fmt};
+    auto builtins = provider::convert_config_to_kdl(
+        R"({"outbounds":[{"type":"direct","tag":"d"},{"type":"block","tag":"deny"}],"route":{"final":"deny"}})", opts);
+    if (!builtins || !builtins->first.contains("- action=\"reject\"") || !config::parse_kdl(builtins->first)) return 11;
+    auto first = provider::convert_config_to_kdl(
+        R"({"outbounds":[{"type":"block","tag":"stop"},{"type":"direct","tag":"d"}]})", opts);
+    if (!first || !first->first.contains("- action=\"reject\"") || !config::parse_kdl(first->first)) return 12;
+    constexpr auto selection = R"({"outbounds":[{"type":"socks","tag":"a","server":"198.51.100.1","server_port":1080},
+        {"type":"socks","tag":"b","server":"198.51.100.2","server_port":1080}]})";
+    auto implicit = provider::convert_config_to_kdl(selection, opts);
+    if (!implicit || !implicit->first.contains("final \"a\"") || !config::parse_kdl(implicit->first)) return 13;
+    opts.filter.exclude_regexes = {"^a$"};
+    if (provider::convert_config_to_kdl(selection, opts)) return 14;
+    if (provider::convert_config_to_kdl(
+        R"({"outbounds":[{"type":"unsupported","tag":"bad"},{"type":"direct","tag":"d"},{"type":"socks","tag":"b","server":"198.51.100.2","server_port":1080}]})", opts)) return 15;
+    if (!provider::parse_subscription(R"({"dns":{"rules":[{"ip_match_ptr":true,"ip_cidr":"192.0.2.0/24"}]}})",fmt)) return 16;
+    if (provider::parse_subscription(R"({"dns":{"rules":[{"ip_match_ptr":true,"match_response":true}]}})",fmt) ||
+        provider::parse_subscription(R"({"dns":{"rules":[{"ip_match_ptr":true,"rule_set_ip_cidr_match_source":true}]}})",fmt)) return 17;
+    constexpr auto dns = R"({
+        "dns":{"servers":[{"type":"local","tag":"cloud dns"},{"type":"udp","server":"192.0.2.1","tag":"cloud-dns"}],
+               "final":"cloud-dns"},
+        "route":{"default_domain_resolver":{"server":"cloud dns"}},
+        "outbounds":[{"type":"socks","tag":"x","server":"proxy.test","server_port":1080},
+                     {"type":"socks","tag":"y","server":"another.test","server_port":1080,"domain_resolver":"cloud-dns"}]
+    })";
+    auto parsed = provider::parse_subscription(dns, fmt);
+    if (!parsed || parsed->dns_final != "cloud-dns" || parsed->default_domain_resolver != "cloud-dns-2" ||
+        parsed->proxies.size() != 2 || parsed->proxies.back().domain_resolver != "cloud-dns") return 18;
+    auto converted = provider::convert_config_to_kdl(dns, provider::ConvertOptions{.format = fmt});
+    if (!converted || !converted->first.contains("default \"cloud-dns-2\"") ||
+        !converted->first.contains("final \"cloud-dns\"") || !config::parse_kdl(converted->first)) return 19;
+    for (auto [before, after] : std::initializer_list<std::pair<std::string_view, std::string_view>>{
+        {R"("final":"cloud-dns")", R"("final":"cloud.dns")"},
+        {R"("server":"cloud dns")", R"("server":"cloud/dns")"},
+        {R"("tag":"cloud dns")", R"("tag":"cloud-dns")"},
+        {R"("default_domain_resolver":{"server":"cloud dns"})", ""},
+        {R"("domain_resolver":"cloud-dns")", R"("domain_resolver":"cloud.dns")"}}) {
+        std::string input(dns);
+        input.replace(input.find(before), before.size(), after);
+        if (provider::parse_subscription(input, fmt)) return 20;
+    }
+    constexpr auto numbered = R"({"dns":{"servers":[{"type":"local"},{"type":"udp","server":"192.0.2.1"}],"final":"1"},
+        "outbounds":[{"type":"socks","tag":"x","server":"proxy.test","server_port":1080,"domain_resolver":"0"}]})";
+    auto indexed = provider::parse_subscription(numbered, fmt);
+    if (!indexed || indexed->dns_final != "1" || indexed->proxies.empty() || indexed->proxies.front().domain_resolver != "0") return 21;
+    constexpr auto missing_bootstrap = R"({"dns":{"servers":[{"type":"https","tag":"a","server":"dns.test"}]},
+        "outbounds":[{"type":"direct"}]})";
+    if (provider::convert_config_to_kdl(missing_bootstrap, provider::ConvertOptions{.format = fmt})) return 22;
     return 0;
 }

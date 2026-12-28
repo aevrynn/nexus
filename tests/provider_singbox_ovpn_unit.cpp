@@ -112,7 +112,7 @@ namespace {
         }
     }
 
-    auto test_modern_singbox_115_full_conversion(TempDir const& tmp) -> void {
+    auto test_singbox_full_conversion(TempDir const& tmp) -> void {
         constexpr std::string_view kModern = R"json({
           "dns": {
             "servers": [
@@ -205,6 +205,7 @@ namespace {
             {"type": "selector", "tag": "main-sel", "outbounds": ["vl-ws", "snell-v4", "snell-v6", "wg-multi", "ts-ep", "ovpn-ep", "oc-ep", "masque-ep", "tor-out", "direct"]}
           ],
           "route": {
+            "default_domain_resolver": "cf-udp",
             "default_http_client": "ruleset-http",
             "rule_set": [
               {"tag": "ads-srs", "type": "remote", "format": "binary", "url": "https://rules.example.test/ads.srs", "http_client": "ruleset-http"}
@@ -226,7 +227,7 @@ namespace {
         opts.secrets_dir = (tmp.path / "sb-modern-sec").string();
         opts.ca_file = "/etc/ssl/certs/ca-certificates.crt";
         auto conv = provider::convert_config_to_kdl(kModern, opts);
-        check(conv.has_value(), conv ? "modern sing-box v1.15 converted" : "modern sing-box convert failed: " + conv.error());
+        check(conv.has_value(), conv ? "sing-box converted" : "sing-box convert failed: " + conv.error());
         if (!conv) return;
         assert_no_legacy_kdl(conv->first, "modern sing-box");
         check(conv->first.contains("endpoints {"), "modern sing-box emits top-level endpoints {}");
@@ -242,7 +243,7 @@ namespace {
         check(conv->first.contains("action=\"hijack-dns\"") && conv->first.contains("action=\"route-options\"") &&
               conv->first.contains("action=\"bypass\"") && conv->first.contains("action=\"reject\" method=\"drop\"") &&
               conv->first.contains("action=\"sniff\"") && conv->first.contains("action=\"resolve\""),
-              "emits all modern sing-box v1.15 route rule actions");
+              "emits all sing-box route rule actions");
         check(conv->first.contains("dns-server-address \"ts-dns=100.100.100.100\"") &&
               conv->first.contains("dns-search-domain \"corp.ts.net\""),
               "emits dns-server-address and dns-search-domain predicates");
@@ -474,7 +475,7 @@ corp-secret-pass
 int main() {
     TempDir tmp("nexus-provider-sb-ovpn");
     test_deprecated_singbox_fields_rejected();
-    test_modern_singbox_115_full_conversion(tmp);
+    test_singbox_full_conversion(tmp);
     test_ovpn_direct_import_and_validation(tmp);
     test_workspace_v2_endpoints_and_roundtrip(tmp);
     test_c1_secret_files_and_abs_paths(tmp);

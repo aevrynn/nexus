@@ -1,4 +1,4 @@
-// Modern sing-box v1.15 route.rule_set + action-based route.rules parser and KDL routing emitter.
+// Import sing-box rule sets and action-based routing rules.
 module provider;
 import std;
 import :detail;
@@ -219,8 +219,7 @@ namespace provider::detail {
             return {};
         }
 
-        auto parse_rule_action_options(JsonVal const& r, ParsedRule& pr,
-                                       std::unordered_map<std::string, std::string> const& dns_raw_to_tag) -> void {
+        auto parse_rule_action_options(JsonVal const& r, ParsedRule& pr) -> void {
             if (auto* m = r.get("method"); m && !m->as_str().empty()) pr.reject_method = lower_ascii(m->as_str());
             if (auto* nd = r.get("no_drop")) pr.reject_no_drop = nd->as_bool(false);
             if (auto* oa = r.get("override_address"); oa && !oa->as_str().empty()) pr.override_address = oa->as_str();
@@ -246,11 +245,6 @@ namespace provider::detail {
                 pr.sniff_timeout_ms = parse_interval_clamped(to->as_str(), 1, 10000, 0);
             if (auto* od = r.get("override_destination")) pr.sniff_override_destination = od->as_bool(false);
             if (auto* st = r.get("strategy"); st && !st->as_str().empty()) pr.resolve_strategy = lower_ascii(st->as_str());
-            if (auto* sv = r.get("server"); sv && !sv->as_str().empty()) {
-                auto raw_sv = sv->as_str();
-                auto it = dns_raw_to_tag.find(raw_sv);
-                pr.resolve_server = (it != dns_raw_to_tag.end()) ? it->second : sanitize_tag(raw_sv, {});
-            }
             if (auto* dc = r.get("disable_cache")) pr.resolve_disable_cache = dc->as_bool(false);
             if (auto* rt = r.get("rewrite_ttl"); rt && rt->as_int() && *rt->as_int() >= 0)
                 pr.resolve_rewrite_ttl = static_cast<std::uint32_t>(*rt->as_int());
@@ -275,20 +269,10 @@ namespace provider::detail {
         if (auto* dhc = route.get("default_http_client")) {
             if (dhc->kind != JsonVal::Kind::str_v || trim(dhc->sval).empty())
                 return provider_error("route.default_http_client must be a non-empty string");
-            auto it = doc.http_client_raw_to_tag.find(dhc->sval);
-            if (it == doc.http_client_raw_to_tag.end())
+            auto it = targets.http_clients.find(dhc->sval);
+            if (it == targets.http_clients.end())
                 return std::unexpected("route.default_http_client references undefined http_client '" + dhc->sval + "'");
             doc.default_http_client = it->second;
-            doc.has_default_http_client = true;
-        }
-        if (auto* ddr = route.get("default_domain_resolver")) {
-            std::string raw_dr;
-            if (ddr->kind == JsonVal::Kind::str_v) raw_dr = ddr->sval;
-            else if (ddr->kind == JsonVal::Kind::obj_v && ddr->get("server")) raw_dr = ddr->get("server")->as_str();
-            if (!raw_dr.empty()) {
-                auto it = doc.dns_server_raw_to_tag.find(raw_dr);
-                doc.default_domain_resolver = (it != doc.dns_server_raw_to_tag.end()) ? it->second : sanitize_tag(raw_dr, {});
-            }
         }
         if (auto* rsets = route.get("rule_set"); rsets && rsets->kind == JsonVal::Kind::arr_v) {
             for (auto const& item : rsets->arr) {
@@ -305,12 +289,12 @@ namespace provider::detail {
                 if (auto* hc = item.get("http_client")) {
                     if (hc->kind != JsonVal::Kind::str_v || trim(hc->sval).empty())
                         return provider_error("route.rule_set '", rs.tag, "' http_client must be a non-empty string");
-                    auto it = doc.http_client_raw_to_tag.find(hc->sval);
-                    if (it == doc.http_client_raw_to_tag.end())
+                    auto it = targets.http_clients.find(hc->sval);
+                    if (it == targets.http_clients.end())
                         return std::unexpected("route.rule_set '" + rs.tag + "' references undefined http_client '" + hc->sval + "'");
                     rs.http_client = it->second;
                     rs.has_http_client = true;
-                } else if (rs.source_type == "remote" && !doc.has_default_http_client) {
+                } else if (rs.source_type == "remote" && doc.default_http_client.empty()) {
                     return provider_error("remote rule_set '", rs.tag, "' requires http_client or route.default_http_client");
                 }
                 if (auto* ui = item.get("update_interval")) {
@@ -378,6 +362,8 @@ namespace provider::detail {
                     target_is_block = res.is_block;
                 }
 
+                auto resolver = targets.dns_reference(act == "resolve" ? r.get("server") : nullptr, "route.rules[].server");
+                if (!resolver) return std::unexpected(resolver.error());
                 auto make_rule = [&](std::vector<ParsedRulePredicate> preds,
                                      std::vector<ParsedRuleBranch> branches, bool rule_inv) -> ParsedRule {
                     ParsedRule pr{};
@@ -387,7 +373,8 @@ namespace provider::detail {
                     pr.target_is_direct = target_is_direct;
                     pr.target_is_block = target_is_block;
                     pr.invert = rule_inv;
-                    parse_rule_action_options(r, pr, doc.dns_server_raw_to_tag);
+                    pr.resolve_server = *resolver;
+                    parse_rule_action_options(r, pr);
                     if (!branches.empty()) {
                         pr.kind = "or";
                         pr.or_branches = std::move(branches);

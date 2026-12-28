@@ -75,9 +75,14 @@ namespace provider::detail {
             if (response && response->kind != JsonVal::Kind::bool_v &&
                 (response->kind != JsonVal::Kind::str_v || response->sval.empty()))
                 return provider_error("dns.rules[]: match_response must be a boolean or a non-empty evaluation tag");
+            bool matching_response = response && (response->kind == JsonVal::Kind::str_v || response->bval);
+            auto* ptr = r.get("ip_match_ptr");
+            if (ptr && ptr->kind != JsonVal::Kind::bool_v) return provider_error("dns.rules[]: ip_match_ptr must be a boolean");
+            if (ptr && ptr->bval && (matching_response || get_bool(r, "rule_set_ip_cidr_match_source")))
+                return provider_error("dns.rules[]: ip_match_ptr conflicts with response or source matching");
             if ((r.get("ip_cidr") || r.get("ip_is_private") || r.get("ip_accept_any")) &&
-                !(response && (response->kind == JsonVal::Kind::str_v || response->bval)))
-                return provider_error("dns.rules[]: address filters require match_response or an evaluation tag");
+                !matching_response && !(ptr && ptr->bval))
+                return provider_error("dns.rules[]: address filters require match_response or ip_match_ptr");
             if (auto ok = check_numeric_fallback_delay(r, "dns.rules[]"); !ok) return ok;
             if (auto* subs = r.get("rules"); subs && subs->kind == JsonVal::Kind::arr_v) {
                 for (auto const& sub : subs->arr)

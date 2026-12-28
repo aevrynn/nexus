@@ -4,11 +4,15 @@
 
 ## 2026-12-28 导入格式与互通
 
-CI 从 sing-box 的 `testing` 分支构建 Linux 对端，并在运行摘要和 `sing-box.commit` 中保存实际提交。本轮核对 [744473e9 的弃用清单](https://github.com/SagerNet/sing-box/blob/744473e946427f6558e5c8a8422d51bc171f06a8/experimental/deprecated/constants.go) 和对应的解析器。字段迁移见[导入说明](../reference/cli.md#6-配置导入转换-convert-config)和 [DNS 配置](../configuration/dns-and-routing.md)。
+CI 从 sing-box 的 `testing` 分支构建 Linux 对端，并在运行摘要和 `sing-box.commit` 中保存实际提交。本轮核对 [364ff31c 的弃用清单](https://github.com/SagerNet/sing-box/blob/364ff31cce3efa40cd19f273efda32d23be0bc76/experimental/deprecated/constants.go) 和对应的解析器。字段迁移见[导入说明](../reference/cli.md#6-配置导入转换-convert-config)和 [DNS 配置](../configuration/dns-and-routing.md)。
 
-- [TLS 分片](https://github.com/SagerNet/sing-box/blob/744473e946427f6558e5c8a8422d51bc171f06a8/option/tls.go#L168)按方法字符串解析。工作区保留路由的 TLS 记录分片设置。
-- [Naive](https://github.com/SagerNet/sing-box/blob/744473e946427f6558e5c8a8422d51bc171f06a8/option/naive.go#L18) 使用 `quic` 选择 HTTP/3，接收窗口按字节导入。远程规则集要求显式指定 HTTP 客户端。
-- [block 出站](https://github.com/SagerNet/sing-box/blob/744473e946427f6558e5c8a8422d51bc171f06a8/include/registry.go#L88)仍然注册。自定义标签导入后映射到 Nexus 的拦截动作。
+- [TLS 分片](https://github.com/SagerNet/sing-box/blob/364ff31cce3efa40cd19f273efda32d23be0bc76/option/tls.go#L170)按方法字符串解析。工作区保留路由的 TLS 记录分片设置。
+- [Naive](https://github.com/SagerNet/sing-box/blob/364ff31cce3efa40cd19f273efda32d23be0bc76/option/naive.go#L27) 使用 `quic` 选择 HTTP/3，接收窗口按字节导入。远程规则集要求显式指定 HTTP 客户端。
+- [block 出站](https://github.com/SagerNet/sing-box/blob/364ff31cce3efa40cd19f273efda32d23be0bc76/include/registry.go#L88)仍然注册。自定义标签导入后映射到 Nexus 的拦截动作。
+- [默认出站选择](https://github.com/SagerNet/sing-box/blob/364ff31cce3efa40cd19f273efda32d23be0bc76/adapter/outbound/manager.go#L198)遵循声明顺序。完整导入时若默认出站不可用，转换器会报错。
+- [多服务器拨号解析](https://github.com/SagerNet/sing-box/blob/364ff31cce3efa40cd19f273efda32d23be0bc76/common/dialer/dialer.go#L106)需要明确的解析器。转换时分别保留普通 DNS 查询和出站拨号的默认服务器，在原始标签空间内解析所有引用。
+- [PTR 规则](https://github.com/SagerNet/sing-box/blob/364ff31cce3efa40cd19f273efda32d23be0bc76/route/rule/rule_dns.go#L481)在查询阶段提取地址。Nexus 复用 FakeIP 反查解析器，支持内联条件和映射规则集。
+- [HTTP/3 拥塞控制](https://github.com/SagerNet/sing-box/blob/364ff31cce3efa40cd19f273efda32d23be0bc76/transport/http/client_h3.go#L130)采用 BBR。Nexus 的 DoH3、规则下载和抓取工具选择 ngtcp2 的 BBR 实现，其他协议仍使用各自的传输配置。
 
 ## 2026-12-27 Linux TUN 与系统 DNS
 
@@ -20,7 +24,7 @@ Nexus 让 TUN 在 resolved 短暂重启时保持运行，使用 D-Bus 的 `NameO
 
 | 上游 | 分支 | 当前提交 | 对照重点 |
 | --- | --- | --- | --- |
-| SagerNet/sing-box | `testing` | [`744473e9`](https://github.com/SagerNet/sing-box/commit/744473e946427f6558e5c8a8422d51bc171f06a8) | WireGuard 收包、DERP 显式地址、NetBird 接入 |
+| SagerNet/sing-box | `testing` | [`364ff31c`](https://github.com/SagerNet/sing-box/commit/364ff31cce3efa40cd19f273efda32d23be0bc76) | 默认出站、反向 DNS、HTTP/3、WireGuard 对端引用 |
 | SagerNet/sing-tun | `dev` | [`44768507`](https://github.com/SagerNet/sing-tun/commit/44768507daecf2aac117332bbf88bf095c3ea3a0) | Go 协议栈的回环目标转发选项 |
 | XTLS/Xray-core | `main` | [`cb0b20ee`](https://github.com/XTLS/Xray-core/commit/cb0b20ee851d7fd68a903756b0c6ae3cd6486349) | HTTP/2、Vision、MASQUE、TUN 与 UDP |
 | MetaCubeX/mihomo | `Alpha` | [`d3dadabf`](https://github.com/MetaCubeX/mihomo/commit/d3dadabf36a8bc9b957f3b023e2b41d47cc17cd0) | Trojan 分享链接中的 Host、Mekya 轮询 |

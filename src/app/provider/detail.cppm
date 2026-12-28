@@ -307,6 +307,13 @@ namespace provider::detail {
 
     struct SingboxTargetRegistry {
         std::unordered_map<std::string, std::string> raw_to_kdl_tag;
+        std::unordered_map<std::string, std::string> dns_tags;
+        std::unordered_map<std::string, std::string> http_clients;
+
+        [[nodiscard]] auto domain_resolver(JsonVal const* value, std::string_view field) const
+            -> std::expected<std::string, std::string>;
+        [[nodiscard]] auto dns_reference(JsonVal const* value, std::string_view field) const
+            -> std::expected<std::string, std::string>;
     };
 
     struct ResolvedSbTarget {
@@ -361,7 +368,7 @@ namespace provider::detail {
         bool allow_external_files, std::vector<std::string>* warnings, SingboxPeer const* selected = nullptr)
         -> std::expected<ParsedProxy, std::string>;
     [[nodiscard, gnu::cold]] auto parse_singbox_dns_and_http(JsonVal const& root, ParsedDocument& doc,
-        SingboxTargetRegistry const& targets, bool allow_external_files = false) -> std::expected<void, std::string>;
+        SingboxTargetRegistry& targets, bool allow_external_files = false) -> std::expected<void, std::string>;
     [[nodiscard, gnu::cold]] auto parse_singbox_route(JsonVal const& route, ParsedDocument& doc,
         SingboxTargetRegistry const& targets) -> std::expected<void, std::string>;
     auto emit_converted_routing_kdl(kdl_emit::Writer& out, ParsedDocument& doc,

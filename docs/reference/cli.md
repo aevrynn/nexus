@@ -266,7 +266,10 @@ nexus convert-config [options...] <input-file | ->
 
 - WireGuard 使用顶层 `endpoints`。字符串出站名选择第一个对端。使用 `{"tag":"wg","peer":"east"}` 选取带 `tag` 的额外对端。导入器只为实际引用的额外对端生成目标，拒绝重复标签、旧 `allowed_ips` 和无法拆分的共享监听端口或系统接口。需要保留来源前缀限制时直接使用[原生 WireGuard 配置](../configuration/endpoints.md)。
 - Naive 使用 `quic: true` 开启 HTTP/3。需要设置接收窗口时同时提供 `stream_receive_window` 和 `connection_receive_window`，范围为 64 KiB 到 64 MiB，流窗口不大于连接窗口。可使用整数字节数或带单位的字符串，如 `"128KB"`、`"2MB"`。移除 `network` 和 `quic_session_receive_window`。
-- 远程规则集使用 `http_client` 或 `route.default_http_client`。移除 `download_detour`。原始 `block` 出站的标签会指向拦截动作。
+- 省略 `route.final` 或留空时，完整导入和转换采用首个声明的出站。首个出站被过滤或无法转换时会报错。仅包含 `direct` 和 `block` 的配置也可转换。默认出站指向 `block` 时，转换器在路由末尾添加无条件拦截规则。
+- 远程规则集使用 `http_client` 或 `route.default_http_client`。移除 `download_detour`。
+- `dns.final` 对应 Nexus 的 `dns { final "…" }`，决定一般查询的默认服务器。`route.default_domain_resolver` 对应 `dns { default "…" }`，决定拨号时的默认解析器，单独设置的 `domain_resolver` 优先。声明多台 DNS 服务器且代理通过域名直接拨号时，需要指定其中一个拨号解析器。使用域名地址的 DNS 服务器自身也需要指定 `domain_resolver`，防止意外使用本机解析。未命名的 DNS 服务器按原始下标引用，从 `"0"` 开始。解析器名称按原始标签精确匹配，重复或未定义的引用会报错。
+- 导入器校验 `dns.rules` 的字段冲突并提示手动迁移。要按反向域名中的地址匹配，可在 [DNS 规则](../configuration/dns-and-routing.md)中使用 `ip-match-ptr=#true` 和对应的地址条件。
 - 导入 sing-box JSON 时，支持 TCP 分片的出站可将 `tls.fragment` 设为 `"segment"`（TCP 分段）或 `"record"`（TLS 记录分片）。路由规则的 `tls_fragment` 仅支持 `"record"`。两个字段都可省略或设为空字符串来关闭分片。导入器拒绝旧布尔值、`tls.record_fragment`、`tls_record_fragment`、`"disorder"` 和自定义分片回退延迟。Nexus 原生 KDL 的分片配置保持不变。
 
 **`.ovpn` 直接导入示例：**

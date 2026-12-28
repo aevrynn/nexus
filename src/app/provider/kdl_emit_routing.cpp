@@ -211,7 +211,7 @@ namespace provider::detail {
         }
         if (def_block) {
             any_rule = true;
-            rules_os << "    - action=\"reject\" {\n      or {\n        network \"tcp\"\n        network \"udp\"\n      }\n    }\n";
+            rules_os << "    - action=\"reject\"\n";
         }
         out << "routing {\n";
         if (!used_rsets.empty()) {

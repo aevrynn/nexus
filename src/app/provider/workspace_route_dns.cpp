@@ -325,7 +325,7 @@ namespace provider::ws_detail {
             }
             rules_os << "    }\n";
         }
-        if (def_block) rules_os << "    - action=\"reject\" {\n      or {\n        network \"tcp\"\n        network \"udp\"\n      }\n    }\n";
+        if (def_block) rules_os << "    - action=\"reject\"\n";
 
         routing_out << "routing {\n";
         if (ctx.eff_find_process) routing_out << "  find-process #true\n";

@@ -1,4 +1,4 @@
-// Modern sing-box v1.15 JSON (outbounds[], groups) & SIP008 parser.
+// Import sing-box outbounds, groups and SIP008 server lists.
 module provider;
 import std;
 import :detail;
@@ -171,22 +171,12 @@ namespace provider::detail {
             }
         };
 
-        auto parse_dial_common(JsonVal const& ob, ParsedProxy& p, SingboxTargetRegistry const& targets,
-                               std::unordered_map<std::string, std::string> const& dns_raw_to_tag) -> void {
+        auto parse_dial_common(JsonVal const& ob, ParsedProxy& p, SingboxTargetRegistry const& targets) -> void {
             if (auto* dt = ob.get("detour"); dt && dt->kind == JsonVal::Kind::str_v && !dt->sval.empty()) {
                 auto res = resolve_sb_target(dt->sval, targets);
                 p.detour_is_direct = res.is_direct;
                 p.detour_raw = std::move(res.raw_name);
                 p.detour = res.is_direct ? std::string{} : std::move(res.kdl_tag);
-            }
-            if (auto const* dr = ob.get("domain_resolver"); dr && dr->kind != JsonVal::Kind::null_v) {
-                std::string raw_dr;
-                if (dr->kind == JsonVal::Kind::str_v) raw_dr = dr->sval;
-                else if (dr->kind == JsonVal::Kind::obj_v) raw_dr = get_str(*dr, "server");
-                if (!raw_dr.empty()) {
-                    auto it = dns_raw_to_tag.find(raw_dr);
-                    p.domain_resolver = (it != dns_raw_to_tag.end()) ? it->second : sanitize_tag(raw_dr, {});
-                }
             }
         }
 
@@ -253,7 +243,6 @@ namespace provider::detail {
         }
 
         auto parse_singbox_proxy(JsonVal const& ob, SingboxTargetRegistry const& targets,
-                                 std::unordered_map<std::string, std::string> const& dns_raw_to_tag,
                                  std::vector<std::string>& warnings, bool allow_external_files)
             -> std::expected<ParsedProxy, std::string> {
             auto type = lower_ascii(get_str(ob, "type"));
@@ -265,7 +254,7 @@ namespace provider::detail {
                 return sanitize_tag(tag_raw, fb);
             };
             ParsedProxy p{};
-            parse_dial_common(ob, p, targets, dns_raw_to_tag);
+            parse_dial_common(ob, p, targets);
 
             if (type == "tor") {
                 p.protocol = ProxyProtocol::tor; p.tls_enabled = false; p.udp = false;
@@ -410,10 +399,27 @@ namespace provider::detail {
             if (res.is_block) return "block";
             return (res.raw_name == "direct" || res.raw_name == "block") ? res.kdl_tag : res.raw_name;
         };
+        auto* route = root->get("route");
+        auto* final = route ? route->get("final") : nullptr;
+        if (final && final->kind != JsonVal::Kind::str_v) return provider_error("route.final requires an outbound reference");
+        const auto before_proxies = doc.warnings.size();
+        auto implicit = !final || final->sval.empty();
+        doc.default_outbound_is_direct = implicit;
         if (auto* obs = root->get("outbounds"); obs && obs->kind == JsonVal::Kind::arr_v) {
+            doc.builtin_outbounds_only = !obs->arr.empty() && (!root->get("endpoints") || root->get("endpoints")->arr.empty());
             for (auto const& ob : obs->arr) {
                 auto type = lower_ascii(get_str(ob, "type"));
-                if (type == "direct" || type == "block") continue;
+                bool first = implicit && &ob == &obs->arr.front();
+                if (type == "direct" || type == "block") {
+                    if (first) {
+                        doc.default_outbound_is_direct = type == "direct";
+                        doc.default_outbound_is_block = type == "block";
+                        doc.default_outbound_raw = doc.default_outbound = type;
+                    }
+                    continue;
+                }
+                doc.builtin_outbounds_only = false;
+                if (first) doc.default_outbound_is_direct = false;
                 if (type == "selector" || type == "urltest") {
                     ParsedGroup g{};
                     auto raw_exact = (ob.get("tag") && ob.get("tag")->kind == JsonVal::Kind::str_v) ? ob.get("tag")->sval : std::string{};
@@ -445,13 +451,25 @@ namespace provider::detail {
                     }
                     if (auto* tol = ob.get("tolerance"); tol && tol->as_int())
                         g.tolerance_ms = static_cast<std::uint32_t>(std::clamp<std::int64_t>(*tol->as_int(), 0, 10000));
+                    if (first) { doc.default_outbound = g.name; doc.default_outbound_raw = g.display_name; }
                     doc.groups.push_back(std::move(g));
                     continue;
                 }
-                auto p = parse_singbox_proxy(ob, targets, doc.dns_server_raw_to_tag, doc.warnings, allow_external_files);
+                auto dr = targets.domain_resolver(ob.get("domain_resolver"), "outbounds[].domain_resolver");
+                if (!dr) return std::unexpected(dr.error());
+                auto p = parse_singbox_proxy(ob, targets, doc.warnings, allow_external_files);
                 if (!p && type == "naive") return std::unexpected(p.error());
-                if (!p) doc.warnings.push_back(p.error());
-                else doc.proxies.push_back(std::move(*p));
+                if (!p) {
+                    if (first) doc.default_outbound_raw = doc.default_outbound = {};
+                    doc.warnings.push_back(p.error());
+                    continue;
+                }
+                if (doc.dns_servers.size() > 1 && doc.default_domain_resolver.empty() && dr->empty() &&
+                    p->detour_raw.empty() && is_domain_hostname(p->host))
+                    return provider_error("outbound '", p->tag, "' requires domain_resolver or route.default_domain_resolver");
+                p->domain_resolver = std::move(*dr);
+                if (first) { doc.default_outbound = p->tag; doc.default_outbound_raw = p->display_name; }
+                doc.proxies.push_back(std::move(*p));
             }
         }
         if (auto* eps = root->get("endpoints"); eps && eps->kind == JsonVal::Kind::arr_v) {
@@ -467,15 +485,11 @@ namespace provider::detail {
             if (!p) return std::unexpected(p.error());
             doc.proxies.push_back(std::move(*p));
         }
-        if (auto* route = root->get("route")) {
-            if (!route->get("final") || route->get("final")->as_str().empty())
-                doc.default_outbound_is_direct = true;
+        if (doc.proxies.empty() && doc.groups.empty() && doc.warnings.size() != before_proxies)
+            return std::unexpected("no supported outbounds or endpoints in sing-box JSON (" + doc.warnings[before_proxies] + ")");
+        if (route) {
             if (auto ok = parse_singbox_route(*route, doc, targets); !ok) return std::unexpected(ok.error());
-        } else {
-            doc.default_outbound_is_direct = true;
         }
-        if (doc.proxies.empty() && doc.groups.empty() && !doc.warnings.empty())
-            return std::unexpected("no supported outbounds or endpoints in sing-box JSON (" + doc.warnings.front() + ")");
         return doc;
     }
 }

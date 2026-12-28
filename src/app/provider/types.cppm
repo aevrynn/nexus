@@ -386,15 +386,14 @@ export namespace provider {
         std::vector<ParsedDnsServer> dns_servers;
         std::vector<ParsedHttpClient> http_clients;
         std::set<std::string> direct_aliases;
-        std::unordered_map<std::string, std::string> http_client_raw_to_tag;
-        std::unordered_map<std::string, std::string> dns_server_raw_to_tag;
+        std::string dns_final;
         std::string default_http_client;
-        bool has_default_http_client = false;
         std::string default_domain_resolver;
         std::string default_outbound = "direct";
         std::string default_outbound_raw = "direct";
         bool default_outbound_is_direct = false;
         bool default_outbound_is_block = false;
+        bool builtin_outbounds_only = false;
         std::uint16_t inbound_port = 7890;
         std::string inbound_type = "mixed";
         std::string inbound_tag;
