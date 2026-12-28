@@ -244,7 +244,8 @@ namespace rulefile {
         return std::string(data.data(), size);
     }
 
-    static auto publish(std::string_view path, std::string_view data, bool replace) -> std::expected<void, std::string> {
+    static auto publish(std::string_view path, std::string_view data, bool replace,
+                        platform::OsFileStat const* expected = nullptr) -> std::expected<void, std::string> {
         if (path.find('\0') != std::string_view::npos) return std::unexpected("invalid output path");
         std::filesystem::path output{std::string(path)};
         auto filename = output.filename().string();
@@ -297,6 +298,10 @@ namespace rulefile {
             return win_error("synchronize temporary file");
         }
         if (!file.close_checked()) { ::DeleteFileW(tmp.c_str()); return win_error("close temporary file"); }
+        if (expected && *expected != platform::stat_file(path, false)) {
+            ::DeleteFileW(tmp.c_str());
+            return std::unexpected("output changed during publication");
+        }
         if (auto ec = platform::atomic_replace_path(tmp, output)) {
             ::DeleteFileW(tmp.c_str());
             return std::unexpected("replace output: " + ec.message());
@@ -307,8 +312,8 @@ namespace rulefile {
     auto publish_new_file(std::string_view path, std::string_view data) -> std::expected<void, std::string> {
         return publish(path, data, false);
     }
-    auto replace_file(std::string_view path, std::string_view data) -> std::expected<void, std::string> {
-        return publish(path, data, true);
+    auto replace_file(std::string_view path, std::string_view data, platform::OsFileStat const* expected) -> std::expected<void, std::string> {
+        return publish(path, data, true, expected);
     }
 
     ExclusiveFileLock::ExclusiveFileLock(std::uintptr_t handle) noexcept : handle_(handle), valid_(true) {}

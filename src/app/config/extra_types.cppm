@@ -4,7 +4,6 @@ import std;
 import platform.socket_options;
 import rules;
 export import config.service_types;
-export import config.provider_types;
 export import utility.tls_fingerprint;
 
 export namespace config {

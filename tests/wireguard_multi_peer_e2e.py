@@ -1,6 +1,6 @@
 """Linux WireGuard interoperability in a private network namespace.
 
-Run with python3 tests/wireguard_multi_peer_e2e.py /path/to/nexus.
+Run with python3 tests/wireguard_multi_peer_e2e.py /path/to/nxd.
 Requires iproute2, wireguard-tools, unshare and Linux WireGuard support.
 """
 import asyncio

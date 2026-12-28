@@ -17,18 +17,18 @@ encoding = { path = "../../base/encoding" }
 platform = { path = "../../base/platform" }
 
 [features]
+provider = { defines = ["NEXUS_CONFIG_PROVIDER"], sources = ["../provider/types.cppm", "provider_types.cppm", "providers.cpp"] }
 dns-response = { implies = ["policy/dns-response"], defines = ["NEXUS_DNS_RESPONSE"] }
 
 [build]
 sources = [
-    "../provider/types.cppm",
     "xhttp.cpp", "logging.cpp", "kdl_common.cppm", "kdl_common.cpp",
-    "service_types.cppm", "provider_types.cppm", "extra_types.cppm", "dns_extra_types.cppm",
+    "service_types.cppm", "extra_types.cppm", "dns_extra_types.cppm",
     "group_types.cppm", "tun_types.cppm", "endpoint_types.cppm",
     "listen_types.cppm", "listen_types.cpp", "routing_defaults_types.cppm",
     "config.cppm", "desugar.cppm", "desugar_blocks.cppm", "rule_set_parse.cppm",
     "dns_predefined.cppm", "routing.cppm", "config.cpp",
-    "workers.cpp", "providers.cpp", "outbounds.cpp", "shadowsocks.cpp", "inbound.cpp", "user_limits.cpp",
+    "workers.cpp", "outbounds.cpp", "shadowsocks.cpp", "inbound.cpp", "user_limits.cpp",
     "http_clients.cpp", "state_options.cpp", "extra_parse.cpp", "groups.cpp", "reload.cpp",
     "vless_outbound.cpp", "finalmask.cpp", "dns.cpp", "dns_fakeip.cpp", "dns_rule.cpp", "dial.cpp",
     "dependencies.cpp", "udp_capability.cpp", "trojan.cpp", "anytls.cpp", "hysteria2.cpp", "snell.cpp",

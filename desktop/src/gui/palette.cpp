@@ -60,17 +60,21 @@ namespace desktop_ui_helpers {
         consider_action("mode:rule", "action", cmd_tag, tr(en, "规则模式", "Rule Mode"), "", "", "accent", cur_mode == "rule", "mode rule 规则 分流", 40);
         consider_action("mode:global", "action", cmd_tag, tr(en, "全局模式", "Global Mode"), "", "", "accent", cur_mode == "global", "mode global 全局 代理", 38);
         consider_action("mode:direct", "action", cmd_tag, tr(en, "直连模式", "Direct Mode"), "", "", "emerald", cur_mode == "direct", "mode direct 直连", 36);
-        consider_action("toggle:tun", "action", cmd_tag, ui.get_tun_enabled() ? tr(en, "关闭 TUN", "Disable TUN") : tr(en, "开启 TUN", "Enable TUN"),
-                        "", ui.get_tun_enabled() ? "ON" : "OFF", ui.get_tun_enabled() ? "emerald" : "muted", ui.get_tun_enabled(), "tun 接管", 34);
-        consider_action("toggle:sysproxy", "action", cmd_tag, ui.get_system_proxy_enabled() ? tr(en, "关闭系统代理", "Disable Proxy") : tr(en, "开启系统代理", "Enable Proxy"),
-                        "", ui.get_system_proxy_enabled() ? "ON" : "OFF", ui.get_system_proxy_enabled() ? "emerald" : "muted", ui.get_system_proxy_enabled(), "system proxy 系统代理", 32);
+        if (!supervisor.external()) {
+            consider_action("toggle:tun", "action", cmd_tag, ui.get_tun_enabled() ? tr(en, "关闭 TUN", "Disable TUN") : tr(en, "开启 TUN", "Enable TUN"),
+                            "", ui.get_tun_enabled() ? "ON" : "OFF", ui.get_tun_enabled() ? "emerald" : "muted", ui.get_tun_enabled(), "tun 接管", 34);
+            consider_action("toggle:sysproxy", "action", cmd_tag, ui.get_system_proxy_enabled() ? tr(en, "关闭系统代理", "Disable Proxy") : tr(en, "开启系统代理", "Enable Proxy"),
+                            "", ui.get_system_proxy_enabled() ? "ON" : "OFF", ui.get_system_proxy_enabled() ? "emerald" : "muted", ui.get_system_proxy_enabled(), "system proxy 系统代理", 32);
+        }
         consider_action("probe:group", "action", cmd_tag, tr(en, "测速", "Probe"), cur_grp_lbl, "", "accent", false, "probe latency 测速", 30);
         consider_action("flush:fakeip", "action", cmd_tag, tr(en, "刷新 FakeIP", "Flush FakeIP"), "", "", "muted", false, "flush fakeip", 28);
         consider_action("flush:dns", "action", cmd_tag, tr(en, "清空 DNS 缓存", "Clear DNS Cache"), "", "", "muted", false, "clear dns cache", 26);
         consider_action("reload", "action", cmd_tag, tr(en, "重载配置", "Reload Config"), "", "Ctrl+R", "muted", false, "reload 重载", 24);
-        consider_action("restart", "action", cmd_tag, tr(en, "重启服务", "Restart"), "",
-                        ui.global<nexus_ui::ControlInspectState>().get_restart_required() ? tr(en, "需重启", "Pending") : "",
-                        ui.global<nexus_ui::ControlInspectState>().get_restart_required() ? "mid" : "muted", false, "restart 重启", 23);
+        if (!supervisor.external()) {
+            consider_action("restart", "action", cmd_tag, tr(en, "重启服务", "Restart"), "",
+                            ui.global<nexus_ui::ControlInspectState>().get_restart_required() ? tr(en, "需重启", "Pending") : "",
+                            ui.global<nexus_ui::ControlInspectState>().get_restart_required() ? "mid" : "muted", false, "restart 重启", 23);
+        }
         consider_action("open:rules", "action", cmd_tag, tr(en, "规则诊断", "Rule Test"), "", "Ctrl+Shift+R", "muted", false, "rules explain 诊断", 22);
         consider_action("open:outbound", "action", cmd_tag, tr(en, "新建出站", "New Outbound"), "", "", "accent", false, "add outbound node endpoint 新建 出站 端点", 20);
 

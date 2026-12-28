@@ -1,4 +1,6 @@
 import std;
+import config;
+import cli.proxy_selector_state;
 import net.tcp_connect;
 import net.tcp_fast_open_stream;
 import platform.network_state;
@@ -104,6 +106,15 @@ namespace {
         return binding(socket,endpoint,ipv6);
     }
     auto test_interface_plan() -> bool {
+        // The fallback snapshot reader must coalesce concurrent requests and wake
+        // its parked worker on process exit, even when no interface was selected.
+        {
+            std::array<std::jthread, 4> readers;
+            for (auto& reader : readers) reader = std::jthread([] {
+                for (int tick = 0; tick < 8; ++tick)
+                    (void)net::detail::cached_network_snapshot(1000 + 2000 * tick);
+            });
+        }
         auto mem = std::make_shared<platform::network::FallbackMemory>();
         platform::TcpSocketOptions opts;
         opts.binding.network = std::make_shared<platform::network::InterfaceSelection>(
@@ -361,9 +372,60 @@ namespace {
         if (delta_tracker.observe_change(snap1, def_scope)) return false;
         if (delta_tracker.observe_change(snap1, def_scope)) return false;
         auto same = std::make_shared<Snapshot const>(base);
-        if (delta_tracker.observe_change(same, def_scope)) return false;
+        if (delta_tracker.observe_change(same, def_scope) || delta_tracker.previous_generation(*same)) return false;
+        if (delta_tracker.previous_generation(*snap2) != same) return false;
         auto delta = delta_tracker.observe_change(snap2, def_scope);
         if (!delta || delta->first != same || delta->second != snap2) return false;
+        // The strict TUN mark mirrors MAIN. A chained UDP detour follows its
+        // IPv4 carrier even when the DNS peer and the global default are IPv6.
+        config::Config cfg{};
+        auto& tun = cfg.inbounds.emplace_back().tun.emplace();
+        tun.auto_route = tun.strict_route = true;
+        tun.socket_mark = cfg.direct_tcp_options.binding.routing_mark = 0x100;
+        tun.inet4_address = "10.0.0.1/24";
+        auto& dns = cfg.dns.emplace(); dns.listen.emplace();
+        cfg.vless_outbounds.resize(3);
+        auto& physical = cfg.vless_outbounds[0].config;
+        physical.host = "192.0.2.3";
+        auto& binding = physical.mutable_tcp_options().binding;
+        binding.routing_mark = 0x100;
+        cfg.vless_outbounds[1].config.detour_index = 2;
+        cfg.vless_outbounds[2].config.host = physical.host;
+        cfg.vless_outbounds[2].config.detour_index = 0;
+        for (auto index : {3, 3, 4}) {
+            auto& peer = dns.servers.emplace_back().upstream.emplace();
+            peer.detour_index = index; peer.ipv6 = true;
+        }
+        cfg.direct_tcp_options.binding.interface_index = 2;
+        base.routes = {{.table=254, .priority=10, .index=2, .family=constants::af_inet, .type=1},
+                       {.table=254, .priority=10, .index=3, .family=constants::af_inet, .type=1},
+                       {.table=254, .priority=1, .index=3, .family=constants::af_inet6, .type=1}};
+        base.default_interface_index = 3;
+        auto affected = [&](Snapshot const& next) { return cli::run_detail::changed_strict_dns_detours(cfg, base, next); };
+        auto same_path = base;
+        std::ranges::reverse(same_path.routes);
+        if (!affected(same_path).empty()) return false;
+        same_path.routes.back().priority = 5;
+        same_path.addresses[1].local[15] ^= 1;
+        if (!affected(same_path).empty()) return false;
+        same_path.addresses[0].local[3] = 99;
+        if (affected(same_path) != std::vector<std::size_t>{3}) return false;
+        auto lost = base; lost.routes.erase(lost.routes.begin(), lost.routes.begin() + 2);
+        if (affected(lost) != std::vector<std::size_t>{3}) return false;
+        auto moved = base; moved.routes.front().priority = 20;
+        if (affected(moved) != std::vector<std::size_t>{3}) return false;
+        cfg.direct_tcp_options.binding.interface_index = 0;
+        if (affected(moved) != std::vector<std::size_t>{3, 4}) return false;
+        cfg.direct_network.emplace();
+        binding.network_namespace = "isolated";
+        if (!affected(moved).empty()) return false;
+        binding.network_namespace.clear();
+        tun.socket_mark = 0x101;
+        if (!affected(moved).empty()) return false;
+        tun.socket_mark = 0x100; tun.strict_route = false;
+        if (!affected(moved).empty()) return false;
+        tun.strict_route = true; dns.servers[0].upstream->tcp = true; dns.servers[1].upstream->tls.emplace();
+        if (!affected(moved).empty()) return false;
         // IPv6 link-local scope_id fallback
         io::ipv6_address::bytes_type ll_bytes{0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
         io::ipv6_address::bytes_type gl_bytes{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};

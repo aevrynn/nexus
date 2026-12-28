@@ -13,15 +13,31 @@ import capy;
 import corosio;
 
 export namespace cli::rule_fetch_detail {
-    inline auto run_with_stop(corosio::io_context& context, std::stop_source& stop,
-        std::stop_token external_stop, bool const& done) -> void {
-        std::stop_callback cb(external_stop, [&]() noexcept { stop.request_stop(); context.stop(); });
-        if (external_stop.stop_requested()) stop.request_stop();
+    // Both the standalone watcher and background updates drive their
+    // client's executor until the operation releases its borrowed views.
+    inline auto fetch_response(http::NamedHttpClient& client, http::NamedHttpRequest request,
+        std::optional<http::HttpHeaderConsumer> observe, std::stop_token token) -> cli::rule_fetch::Result {
+        auto& context = client.executor();
+        std::string body;
+        auto consume = [&](std::string_view bytes, Clock::time_point) -> capy::task<bool> {
+            body.append(bytes);
+            co_return true;
+        };
+        std::optional<cli::rule_fetch::Result> result;
+        bool done = false;
+        context.restart();
+        capy::run_async(context.get_executor(), token, [&](auto value) noexcept {
+            if (value) result.emplace(cli::rule_fetch::Response{*value, std::move(body)});
+            else result.emplace(std::unexpected(std::move(value.error())));
+            done = true;
+            context.stop();
+        }, [&](std::exception_ptr) noexcept { done = true; context.stop(); })(client.get(request, consume, observe));
         while (!done) {
-            if (external_stop.stop_requested()) stop.request_stop();
             if (context.stopped()) context.restart();
             if (!context.run() && !context.stopped()) break;
         }
+        if (!result) return std::unexpected("HTTPS operation did not complete");
+        return std::move(*result);
     }
 
     struct ManagedRedirectResult {
@@ -51,7 +67,6 @@ export namespace cli::rule_fetch_detail {
                 return {std::unexpected(created.error()), {}, std::move(current), initial_conditional};
             }
             auto& client = *created->client;
-            auto& context = client.executor();
             auto const& selected = client.settings();
             if (hop == 0) {
                 deadline = started + std::chrono::milliseconds(selected.timeout_ms);
@@ -74,26 +89,9 @@ export namespace cli::rule_fetch_detail {
                 if (allow_redirect) location.add(lname, value);
                 extra_header(lname, value);
             };
-            std::optional<http::HttpHeaderConsumer> observe;
-            observe.emplace(on_header);
-            cli::rule_fetch::Result result = std::unexpected(std::string("HTTPS ") + std::string(label) + " fetch did not complete");
-            std::string body;
-            auto consume = [&](std::string_view bytes, Clock::time_point) -> capy::task<bool> {
-                body.append(bytes);
-                co_return true;
-            };
-            bool done = false;
-            std::stop_source stop;
-            context.restart();
-            capy::run_async(context.get_executor(), stop.get_token(), [&](auto value) noexcept {
-                if (value) result = cli::rule_fetch::Response{*value, std::move(body)};
-                else result = std::unexpected(std::move(value.error()));
-                done = true;
-                context.stop();
-            }, [&](std::exception_ptr) noexcept { done = true; context.stop(); })(
-                client.get({current.target, req_headers, deadline, {}, started, conditional, allow_redirect, cross_origin},
-                    consume, observe));
-            run_with_stop(context, stop, external_stop, done);
+            auto result = fetch_response(client,
+                {current.target, req_headers, deadline, {}, started, conditional, allow_redirect, cross_origin},
+                http::HttpHeaderConsumer(on_header), external_stop);
             if (external_stop.stop_requested()) {
                 return {std::unexpected(std::string("HTTPS ") + std::string(label) + " fetch canceled"), {}, std::move(current), initial_conditional};
             }

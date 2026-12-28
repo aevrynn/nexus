@@ -113,7 +113,7 @@ namespace {
         auto val = sup.validate_config(tmp);
         std::error_code ec;
         std::filesystem::remove(tmp, ec);
-        expect(val.ok, "real nexus validates coexisting mixed+socks5+http inbounds: " + val.message);
+        expect(val.ok, "nxp validates coexisting mixed+socks5+http inbounds: " + val.message);
     }
 
     auto test_system_proxy_controller() -> void {

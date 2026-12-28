@@ -289,7 +289,7 @@ outbounds {{
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--nexus")
+    ap.add_argument("--nexus", metavar="NXD")
     nexus = core_binary(ap.parse_args().nexus)
     with (tempfile.TemporaryDirectory(prefix="nexus-http-") as td, http_peer(HttpGetHandler) as http_port,
           echo_pair() as (echo_port, udp_port)):

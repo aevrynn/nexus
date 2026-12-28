@@ -31,19 +31,6 @@ namespace config {
         if (!parsed || parsed->size!=16) return {};
         return parsed->bytes;
     }
-    auto parse_dns_address(Node const& node, bool default_port) -> std::expected<DnsUpstream, std::string> {
-        auto host=text_property(node,"host");
-        auto address=host ? dns_ipv4(*host) : std::nullopt;
-        std::array<std::uint8_t,16> bytes{};
-        bool is_v6=false;
-        if (address) std::copy(address->begin(),address->end(),bytes.begin());
-        else if (auto ipv6=host ? dns_ipv6(*host) : std::nullopt) { bytes=*ipv6; is_v6=true; }
-        auto value=property(node,"port");
-        auto port=value ? integer(*value) : (default_port ? std::optional<std::uint64_t>{53} : std::nullopt);
-        if ((!address && !is_v6) || !port || !*port || *port>65535)
-            return error("DNS server requires numeric IP host without zone and port 1..65535");
-        return DnsUpstream{bytes,is_v6,static_cast<std::uint16_t>(*port)};
-    }
     auto dns_hostname(std::string_view name) -> bool {
         if (name.empty() || name.size()>253) return false;
         std::size_t start=0;
@@ -204,41 +191,47 @@ namespace config {
                     }
                     if (child.properties.size()!=exp) return error("invalid DNS endpoint server properties");
                 } else if (*type=="udp" || *type=="tcp" || *type=="tls" || *type=="https" || *type=="quic" || *type=="https3") {
+                    static constexpr std::string_view names[] = {
+                        "type", "host", "port", "early-data", "path", "server-name", "ca-file",
+                        "domain-resolver", "bind-interface", "detour"};
+                    static constexpr PropertyIndex index{names};
+                    Value const* fields[std::size(names)];
+                    bool valid=index.collect(child,fields);
                     auto https3=*type=="https3";
                     auto https=*type=="https" || https3;
                     auto quic=*type=="quic";
                     auto tls=*type=="tls" || https || quic;
-                    auto early_field=property(child,"early-data");
+                    auto early_field=fields[index["early-data"]];
                     auto early=early_field && !early_field->tag ? std::get_if<bool>(&early_field->data) : nullptr;
                     if (early_field && (!quic || !early)) return error("DNS early-data requires a boolean on a QUIC server");
-                    auto path=text_property(child,"path");
-                    if (property(child,"path") && (!https || !path || path->empty() || path->size()>2048))
+                    auto path=optional_text(fields[index["path"]],valid);
+                    if (fields[index["path"]] && (!https || !path || path->empty() || path->size()>2048))
                         return error("invalid DNS HTTPS path");
-                    auto server_name=text_property(child,"server-name");
-                    auto ca_file=text_property(child,"ca-file");
+                    auto server_name=optional_text(fields[index["server-name"]],valid);
+                    auto ca_file=optional_text(fields[index["ca-file"]],valid);
                     if (tls && (!server_name || !dns_hostname(*server_name)))
                         return error("DNS TLS requires server-name");
-                    if (property(child,"ca-file") && (!tls || !ca_file || !absolute_path(*ca_file)))
+                    if (fields[index["ca-file"]] && (!tls || !ca_file || !absolute_path(*ca_file)))
                         return error("DNS ca-file must be an absolute path on an encrypted server");
-                    auto host=text_property(child,"host");
-                    auto resolver=text_property(child,"domain-resolver");
-                    auto interface=text_property(child,"bind-interface");
-                    auto detour=text_property(child,"detour");
-                    if (property(child,"detour") && (!detour || !valid_name(*detour) || interface))
+                    auto host=optional_text(fields[index["host"]],valid);
+                    auto resolver_field=fields[index["domain-resolver"]];
+                    auto interface=optional_text(fields[index["bind-interface"]],valid);
+                    auto detour=optional_text(fields[index["detour"]],valid);
+                    if (fields[index["detour"]] && (!detour || !valid_name(*detour) || interface))
                         return error("DNS detour requires a valid outbound name without a separate bind-interface");
-                    auto parsed=parse_dns_address(child,true);
-                    auto expected=2u+bool(property(child,"port"))+bool(property(child,"domain-resolver"))+bool(interface)+bool(detour)+bool(early_field)+unsigned(tls)*(1u+unsigned(bool(property(child,"ca-file"))))+unsigned(bool(path));
-                    if (!host || child.properties.size()!=expected) return error("invalid DNS server fields");
-                    if (parsed) {
-                        if (resolver || property(child,"domain-resolver")) return error("numeric DNS server must not have domain-resolver");
-                        upstream=*parsed;
+                    if (!valid || !host || (!tls && server_name)) return error("invalid DNS server fields");
+                    auto port_field=fields[index["port"]];
+                    auto port=port_field ? integer(*port_field) : std::optional<std::uint64_t>{https ? 443u : tls ? 853u : 53u};
+                    if (!port || !*port || *port>65535) return error("DNS hostname requires domain-resolver and a valid port");
+                    if (auto ip=platform::parse_ip_address(*host)) {
+                        if (resolver_field) return error("numeric DNS server must not have domain-resolver");
+                        upstream=DnsUpstream{ip->bytes,ip->size==16,static_cast<std::uint16_t>(*port)};
                     } else {
-                        auto value=property(child,"port");
-                        auto port=value ? integer(*value) : std::optional<std::uint64_t>{53};
+                        auto resolver=resolver_field ? string(*resolver_field) : nullptr;
                         bool numeric_like=std::ranges::all_of(*host,[](char c) { return (c>='0' && c<='9') || c=='.'; });
                         auto hostname=std::string_view(*host);
                         if (hostname.ends_with('.')) hostname.remove_suffix(1);
-                        if (!dns_hostname(hostname) || numeric_like || !resolver || !valid_name(*resolver) || !port || !*port || *port>65535)
+                        if (!dns_hostname(hostname) || numeric_like || !resolver || !valid_name(*resolver))
                             return error("DNS hostname requires domain-resolver and a valid port");
                         upstream=DnsUpstream{};
                         upstream->host=*host;
@@ -255,7 +248,6 @@ namespace config {
                     upstream->tcp=*type!="udp" && !quic && !https3;
                     if (detour) upstream->detour=*detour;
                     if (tls) {
-                        if (!property(child,"port")) upstream->port=https ? 443 : 853;
                         upstream->tls=DnsTls{*server_name,ca_file ? *ca_file : std::string{},https3 ? DnsSecurity::https3 :
                             https ? DnsSecurity::https : quic ? DnsSecurity::quic : DnsSecurity::tls,
                             https ? (path ? *path : "/dns-query") : std::string{}, early && *early};

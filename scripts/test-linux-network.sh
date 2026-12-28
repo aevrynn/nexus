@@ -7,7 +7,7 @@ options=(--profile ci --target "$target" --strict)
 for package in platform-tests http2-tests tun-tests protocol-tests; do
     mcpp --locked test "${options[@]}" -p "$package"
 done
-bins=(core-c-api-unit control-state-audit-unit tun-udp-fragments containers-utility-process-owner-unit
+bins=(socket-binding-tcp core-c-api-unit control-state-audit-unit tun-udp-fragments containers-utility-process-owner-unit
       datagram-driver quic-cid-registry quic-native-memory hy2-stream-buffer tuic-v5-test tuic-loopback-test wireguard-udp-test xhttp-wire-client-unit quic-datagram-port quic-datagram-pending
       hy2-udp-owners hysteria2-udp-test hysteria2-fragment-allocation-test
       mux-unit shared-connection-pool grpc-retire grpc-multiplex grpc-multiplex-async

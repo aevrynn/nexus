@@ -8,6 +8,7 @@ module;
 
 module cli.local_control;
 import std;
+import cli.commands;
 import cli.control_types;
 import platform.os_fs;
 
@@ -313,7 +314,7 @@ namespace cli {
 
     auto run_control(int argc, char** argv) -> int {
         if (argc < 3 || (argc == 2 && std::string_view(argv[1]) == "--help")) {
-            std::cerr << "usage: nexus control <pipe> status|mode|connections|connection show <id>|close|close-any|close-all|select|probe|group-health|user-usage|reload|clear-cache|network-change|operation|events|diagnostics|log-level|logs [arguments]\n";
+            std::cerr << "usage: " << cli::management_binary << " control <pipe> status|mode|connections|connection show <id>|close|close-any|close-all|select|probe|group-health|user-usage|reload|clear-cache|network-change|operation|events|diagnostics|log-level|logs [arguments]\n";
             return argc == 2 && std::string_view(argv[1]) == "--help" ? 0 : 2;
         }
         auto pipe = platform::normalize_windows_pipe_name(argv[1]);

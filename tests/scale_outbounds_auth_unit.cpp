@@ -393,16 +393,25 @@ namespace {
         for (int i = 0; i < 72; ++i) kdl += std::format("    use \"pr{:02d}\"\n", i);
         kdl += "  }\n}\nrouting { final \"grp\"; }\n";
 
-        auto cfg = config::parse_kdl(kdl);
+        auto manifest = config::parse_provider_manifest(kdl);
+        require(manifest && manifest->providers.size() == 72, "72 proxy-providers");
+        std::map<std::string, std::vector<std::pair<std::string, std::string>>> feeds;
+        for (auto const& spec : manifest->providers) {
+            auto tag = "node-" + spec.name;
+            feeds[spec.name].emplace_back(tag, std::format("outbound \"{}\" type=\"socks5\" {{ server \"127.0.0.1:1089\"; }}\n", tag));
+        }
+        auto expanded = provider::expand_providers_in_kdl(kdl, feeds);
+        require(bool(expanded), expanded ? "" : expanded.error());
+        auto cfg = config::parse_kdl(*expanded);
         require(cfg.has_value(), cfg ? "" : "track1 config caps parse: " + cfg.error());
         require(cfg->tcp_splice_pipes == 512, "tcp-splice-pipes 512");
         require(cfg->control_http && cfg->control_http->cors_allow_origins.size() == 48, "48 cors-allow-origin entries");
         require(cfg->http_clients.size() == 24, "24 http-clients");
         require(cfg->http_clients[0].headers.size() == 24, "24 custom headers on http-client");
-        require(cfg->proxy_providers.size() == 72, "72 proxy-providers");
-        require(!cfg->proxy_providers[0].filter.include_regexes.empty() && cfg->proxy_providers[0].filter.include_regexes[0] == long_regex, "include regex > 256B");
-        require(cfg->proxy_providers[0].filter.include_regexes.size() == 2, "dynamic multi-include regex list");
-        require(cfg->proxy_providers[0].filter.tag_prefix == long_prefix, "tag-prefix > 32B");
+        auto const& filter = manifest->providers.front().filter;
+        require(filter.include_regexes.size() == 2, "dynamic multi-include regex list");
+        require(filter.include_regexes.front() == long_regex, "include regex > 256B");
+        require(filter.tag_prefix == long_prefix, "tag-prefix > 32B");
         {
             std::vector<provider::ParsedProxy> sample;
             sample.push_back({.tag = "region00"});
@@ -410,11 +419,11 @@ namespace {
             sample.push_back({.tag = "extra-7"});
             sample.push_back({.tag = "blocked-1"});
             sample.push_back({.tag = "region99"});
-            auto applied = provider::apply_filter(sample, cfg->proxy_providers[0].filter);
+            auto applied = provider::apply_filter(sample, filter);
             require(applied.has_value() && sample.size() == 3, "provider::apply_filter handles >256B regex & multi-include");
         }
         require(cfg->shadowsocks_outbounds[0].config.multiplex->max_connections == 256, "mux max-connections 256");
-        require(cfg->selectors[0].use_providers.size() == 72, "72 use-providers");
+        require(cfg->selectors.size() == 1 && cfg->selectors[0].members.size() == 74, "72 expanded provider members plus two static members");
         require(cfg->selectors[0].probe.probe_concurrency == 64, "probe-concurrency 64");
         require(cfg->selectors[0].probe.expected_status.size() == 24, "24 probe-expected-status ranges");
 

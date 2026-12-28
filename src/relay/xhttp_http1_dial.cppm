@@ -205,9 +205,7 @@ namespace relay::vless_xhttp {
             exchange == TlsKeyExchange::x25519_mlkem768_only, alpn);
         if (!certificate) return std::unexpected(certificate.error());
         certificate->certificate_pins.assign(pins.begin(), pins.end());
-        auto shape = tls::parse_fingerprint(config::tls_fingerprint_name(fingerprint));
-        if (!shape) return std::unexpected("invalid XHTTP TLS fingerprint");
-        auto shaped = tls::ShapedClientProfile::create(std::move(*certificate), *shape, record_size);
+        auto shaped = tls::ShapedClientProfile::create(std::move(*certificate), fingerprint, record_size);
         if (!shaped) return std::unexpected(shaped.error());
         peer.tls.emplace(std::move(*shaped));
         return peer;

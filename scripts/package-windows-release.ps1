@@ -1,8 +1,8 @@
 <#
 .SYNOPSIS
 Packages Windows release archives with strict Standalone Core vs Desktop GUI separation:
-  1. nexus-<ver>-windows-amd64.zip         (PGO full nexus.exe + install-service.ps1 + C ABI header)
-  2. nexus-desktop-<ver>-windows-amd64.zip (nexus-desktop.exe + private client-only nexus.exe + optional slint_cpp.dll / nexus-tun-helper.exe)
+  1. nexus-<ver>-windows-amd64.zip         (PGO full nxd.exe + install-service.ps1 + C ABI header)
+  2. nexus-desktop-<ver>-windows-amd64.zip (nxui.exe + private client-only nxp.exe + optional slint_cpp.dll / nexus-tun-helper.exe)
 #>
 param(
     [string]$CoreBinary = "",
@@ -34,13 +34,13 @@ function Write-ZipAndSha([string]$StageDir, [string]$ArchiveBaseName) {
 }
 
 if ($CoreBinary) {
-    if (-not (Test-Path $CoreBinary -PathType Leaf)) { throw "nexus.exe not found at $CoreBinary" }
+    if (-not (Test-Path $CoreBinary -PathType Leaf)) { throw "nxd.exe not found at $CoreBinary" }
     $PkgName = "nexus-$CleanVer-windows-amd64"
     $StageRoot = Join-Path $RepoRoot "target/pkg-win/$PkgName"
     if (Test-Path $StageRoot) { Remove-Item -Recurse -Force $StageRoot }
     New-Item -ItemType Directory -Force -Path $StageRoot | Out-Null
 
-    Copy-Item $CoreBinary (Join-Path $StageRoot "nexus.exe")
+    Copy-Item $CoreBinary (Join-Path $StageRoot "nxd.exe")
     $HeaderFile = Join-Path $RepoRoot "include/nexus/core_c_api.h"
     if (Test-Path $HeaderFile) {
         $IncDir = Join-Path $StageRoot "include/nexus"
@@ -59,7 +59,7 @@ if ($CoreBinary) {
 }
 
 if ($DesktopBinary) {
-    if (-not (Test-Path $DesktopBinary -PathType Leaf)) { throw "nexus-desktop.exe not found at $DesktopBinary" }
+    if (-not (Test-Path $DesktopBinary -PathType Leaf)) { throw "nxui.exe not found at $DesktopBinary" }
     $BundledCore = if ($ClientBinary) { $ClientBinary } else { $CoreBinary }
     if (-not $BundledCore -or -not (Test-Path $BundledCore -PathType Leaf)) {
         throw "Desktop bundle requires -ClientBinary (or -CoreBinary)"
@@ -70,8 +70,8 @@ if ($DesktopBinary) {
     if (Test-Path $DStageRoot) { Remove-Item -Recurse -Force $DStageRoot }
     New-Item -ItemType Directory -Force -Path $DStageRoot | Out-Null
 
-    Copy-Item $DesktopBinary (Join-Path $DStageRoot "nexus-desktop.exe")
-    Copy-Item $BundledCore (Join-Path $DStageRoot "nexus.exe")
+    Copy-Item $DesktopBinary (Join-Path $DStageRoot "nxui.exe")
+    Copy-Item $BundledCore (Join-Path $DStageRoot "nxp.exe")
 
     $DesktopDir = Split-Path -Parent (Resolve-Path $DesktopBinary).Path
     $ResolvedHelper = if ($TunHelperBinary) { $TunHelperBinary } else { Join-Path $DesktopDir "nexus-tun-helper.exe" }

@@ -206,20 +206,26 @@ namespace relay::vless_out_detail {
         for (auto const& endpoint : candidates) {
             if (self.stop_.stop_requested() || self.session_.closed) co_return TunnelConnectResult::failed;
             if (!valid_destination(endpoint)) continue;
-            self.session_.connect_stage = net::ConnectStage::tcp;
+            self.session_.connect_stage = net::ConnectStage::tcp_prepare;
             self.tcp_.emplace(self.context_);
             bool prep_failed = false;
             std::error_code error;
             if (self.tcp_options_.binding.network) {
+                self.session_.connect_stage = net::ConnectStage::tcp_network;
                 auto cand = net::connect_tcp_endpoint(*self.tcp_, endpoint, self.tcp_options_, prep_failed, deadline);
                 auto [res, sel] = co_await corosio::timeout(std::move(cand), deadline);
                 (void)sel;
                 error = res;
             } else {
-                if (self.tcp_options_.configured() && net::prepare_tcp_socket(*self.tcp_, endpoint, self.tcp_options_, deadline)) {
-                    self.tcp_.reset();
-                    co_return TunnelConnectResult::failed;
+                if (self.tcp_options_.configured()) {
+                    auto prep = net::prepare_tcp_socket(*self.tcp_, endpoint, self.tcp_options_, deadline);
+                    bool const expired = Clock::now() >= deadline || (prep && prep == std::errc::timed_out);
+                    if (prep || expired) {
+                        self.tcp_.reset();
+                        co_return expired ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
+                    }
                 }
+                self.session_.connect_stage = net::ConnectStage::tcp;
                 auto [res] = co_await corosio::timeout(self.tcp_->connect(endpoint), deadline);
                 error = res;
             }

@@ -1,18 +1,23 @@
 import std;
 import cli.control;
+import cli.dns_message_runtime;
 import cli.outbounds;
 import cli.proxy_control;
 import cli.proxy_control_operations;
+import cli.proxy_dns_reload;
 import cli.proxy_group_health;
 import cli.proxy_http_control;
 import cli.proxy_listener;
+import cli.proxy_log;
 import cli.proxy_mode;
 import cli.proxy_outbound_probe;
 import cli.proxy_tun_reload;
 import cli.route_files;
 import config;
 import control_api.types;
+import dns.reverse;
 import glaze;
+import logging.cli;
 import platform.network_state;
 import relay;
 import rules;
@@ -27,34 +32,7 @@ namespace {
     }
 
 #include "support/route_mode_files.hpp"
-    auto test_tun_dns_listener_order() -> void {
-        auto config_for = [](std::string_view host, unsigned port, bool resolved) {
-            return config::parse_kdl(std::format(R"(
-inbounds {{ tun "tun0" {{
-    inet4-address "198.18.0.1/24"
-    inet6-address "fd00::1/64"
-    {}
-}} }}
-outbounds {{ direct; }}
-dns {{
-    listen host="{}" port={}
-    servers {{ udp "local" host="192.0.2.1"; }}
-    final "local"
-}}
-routing {{ final "direct"; }}
-)", resolved ? "auto-route #true; strict-route #true; host-dns \"resolved\"" : "", host, port));
-        };
-        for (auto host:{"198.18.0.1","fd00::1","127.0.0.1"}) {
-            auto config=config_for(host,5353,false);
-            expect(config && config->inbounds.front().tun, "DNS listener without host DNS");
-            auto const& tun=*config->inbounds.front().tun;
-            expect(!tun.host_dns_resolved &&
-                   tun.dns_listener_address==(std::string_view(host)=="127.0.0.1" ? "" : host),
-                   "defer only listeners bound to TUN addresses");
-        }
-        expect(!config_for("198.18.0.1",5353,true) && !config_for("127.0.0.1",53,true),
-               "resolved integration still requires port 53 on the TUN address");
-    }
+#include "support/route_mode_reload.hpp"
 
     auto test_p1_1_tun_route_set_same_config_reload() -> void {
         TempDir dir("tun_rs");
@@ -481,8 +459,10 @@ int main() {
     expect(s_glob && !s_glob->has_value(), "program skips route_mode=rule when global");
 
     test_tun_dns_listener_order();
+    test_live_reload_compatibility();
     test_p1_1_tun_route_set_same_config_reload();
     test_p1_2_global_mode_selector_sync();
+    test_selector_restore_after_reload();
     test_r2_p2_3_route_mode_unconfirmed_persistence();
     test_r3_p1_2_outbound_secret_rotation_fingerprint();
     test_r3_p2_1_retired_tcp_inspect_and_close();

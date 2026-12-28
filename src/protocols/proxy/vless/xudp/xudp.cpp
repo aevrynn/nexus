@@ -7,15 +7,15 @@ namespace xudp {
             switch (a.family) { case Family::ipv4: return a.length==4; case Family::ipv6: return a.length==16; case Family::domain: return a.length!=0; }
             return false;
         }
-        auto read_address(std::span<std::uint8_t const> bytes,std::size_t& pos) noexcept -> std::optional<Address> {
-            if (bytes.size()-pos<3) return {};
-            Address out; out.port=(std::uint16_t(bytes[pos])<<8)|bytes[pos+1]; auto type=bytes[pos+2]; pos+=3;
+        auto read_address(std::span<std::uint8_t const> bytes,std::size_t& pos,Address& out) noexcept -> bool {
+            if (bytes.size()-pos<3) return false;
+            out.port=(std::uint16_t(bytes[pos])<<8)|bytes[pos+1]; auto type=bytes[pos+2]; pos+=3;
             if (type==1) { out.family=Family::ipv4; out.length=4; }
             else if (type==3) { out.family=Family::ipv6; out.length=16; }
-            else if (type==2) { if (pos==bytes.size()) return {}; out.family=Family::domain; out.length=bytes[pos++]; }
-            else return {};
-            if (!valid(out) || bytes.size()-pos<out.length) return {};
-            std::copy_n(bytes.begin()+pos,out.length,out.bytes.begin()); pos+=out.length; return out;
+            else if (type==2) { if (pos==bytes.size()) return false; out.family=Family::domain; out.length=bytes[pos++]; }
+            else return false;
+            if (!valid(out) || bytes.size()-pos<out.length) return false;
+            std::copy_n(bytes.begin()+pos,out.length,out.bytes.begin()); pos+=out.length; return true;
         }
     }
     auto parse(std::span<std::uint8_t const> input,std::size_t max_payload) noexcept -> Result {
@@ -31,8 +31,11 @@ namespace xudp {
         std::size_t pos=4;
         if (out.frame.kind==Kind::open || (out.frame.kind==Kind::data && pos<bytes.size() && bytes[pos]==2)) {
             if (pos==bytes.size() || bytes[pos++]!=2) { out.status=Status::invalid; return out; }
-            auto address=read_address(bytes,pos); if (!address) { out.status=Status::invalid; return out; }
-            out.frame.address=*address;
+            if (!read_address(bytes,pos,out.frame.address.emplace())) {
+                out.frame.address.reset();
+                out.status=Status::invalid;
+                return out;
+            }
             if (out.frame.kind==Kind::open && out.frame.has_data && bytes.size()-pos>=8) {
                 std::array<std::uint8_t,8> id{}; std::copy_n(bytes.begin()+pos,8,id.begin()); out.frame.global_id=id;
             }
@@ -100,9 +103,21 @@ namespace xudp {
     auto Decoder::feed(std::span<std::uint8_t const> input) -> Result {
         Result result; result.status=status_;
         if (status_!=Status::incomplete) return result;
+        // Cover an IPv6 header with a global ID in one allocation. Never
+        // allocate the declared payload size before those bytes arrive.
+        constexpr auto ip_header=2+4+1+3+16+8+2;
+        if (!bytes_.capacity() && !input.empty()) bytes_.reserve(ip_header);
         while (true) {
-            std::size_t target=2;
-            if (bytes_.size()>=2) {
+            // Once the length is known, fragmented payloads need no more
+            // metadata parsing until the complete frame can be borrowed.
+            if (frame_size_ && bytes_.size()==frame_size_) {
+                auto parsed=parse(bytes_,max_payload_);
+                status_=parsed.status;
+                parsed.consumed=result.consumed;
+                return parsed;
+            }
+            std::size_t target=frame_size_ ? frame_size_ : 2;
+            if (!frame_size_ && bytes_.size()>=2) {
                 auto meta=(std::size_t(bytes_[0])<<8)|bytes_[1];
                 if (meta<4 || meta>512) { status_=Status::invalid; break; }
                 target=2+meta;
@@ -111,12 +126,16 @@ namespace xudp {
                     if (parsed.status==Status::invalid || parsed.status==Status::too_large) { status_=parsed.status; break; }
                     if (parsed.status==Status::ready) { status_=Status::ready; result.frame=parsed.frame; frame_size_=parsed.consumed; break; }
                     if (bytes_.size()<target+2) target+=2;
-                    else { auto length=(std::size_t(bytes_[target])<<8)|bytes_[target+1]; if (length>max_payload_) { status_=Status::too_large; break; } target+=2+length; }
+                    else {
+                        auto length=(std::size_t(bytes_[target])<<8)|bytes_[target+1];
+                        target+=2+length;
+                        frame_size_=target;
+                    }
                 }
             }
             auto count=std::min(target-bytes_.size(),input.size()-result.consumed);
-            bytes_.insert(bytes_.end(),input.begin()+result.consumed,input.begin()+result.consumed+count); result.consumed+=count;
             if (!count) break;
+            bytes_.insert(bytes_.end(),input.begin()+result.consumed,input.begin()+result.consumed+count); result.consumed+=count;
         }
         result.status=status_;
         return result;

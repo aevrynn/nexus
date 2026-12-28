@@ -124,6 +124,10 @@ TLS 服务端证书链验签路径（`src/net/tls/certificate_trust.cpp`）基�
   - 对 `VlessOutbound`、`PasswordTlsOutbound`、`vless::detail::ClientProfile` 与 `TunnelFactory` 中的低频可选字段使用 `utility::IndirectOptional` 与 `IndirectMoveOnlyFunction` 装箱，控制大规模节点订阅场景下的单节点常驻内存占用；
   - 通过 `utility::SharedString` 驻留重复的 `uuid_file` / `ca_file` 路径并在出站构建批次内复用文件读取；
   - 配置名称表使用 `containers::FlatStringMap`。gRPC、AnyTLS 与 DoH H2 池使用 `containers::FlatHashMap` 索引流或连接。MASQUE HTTP/3 通过 `net::OperationToken` 传递取消信号。重载时比较 BLAKE3 摘要，启动装配完成后释放原始重载文本。
+- **会话和路由状态的生命周期**
+  - 工作线程持有转发缓冲池、splice 配额及监听器信息。父连接和子流借用同一份资源，工作线程在所有会话退出后释放它们。
+  - 每次决策独立保存地址和端口覆盖。策略匹配使用解析得到的候选 IP，拨号时才应用显式覆盖和允许的嗅探结果。DNS 问题名只用于分类。UDP 关联内的下一份报文不会继承上一份的覆盖。
+  - QUIC 端口按容量共享调度和令牌管理，保留具体会话类型的收发调用。XUDP 的普通异步流共用读写状态机，gRPC 保留原生等待器。
 - **多路复用与 UDP 回包的内存占用**
   - SMUX 和 H2Mux 在接收缓冲中直接去掉 sing-mux 的填充。启用填充时，解码器只保留未收完的头和剩余长度。前 16 块结束后直接交付普通数据，包括最后一块同一次读取带回的尾部字节。
   - SMUX 使用 `LruSlab` 分块保存流，表扩容时等待中的流地址保持稳定。只有显式释放才会移除流。SMUX 与 H2Mux 按流通知读写，环形队列排空就归还存储。每个工作线程共享一组空闲缓冲，64 B 到 32 KiB 的各个二次幂容量最多缓存一块，合计小于 64 KiB。更大的队列在排空时直接释放。
@@ -131,7 +135,7 @@ TLS 服务端证书链验签路径（`src/net/tls/certificate_trust.cpp`）基�
   - 流式 UDP 直连回包在首次直连时启动。Linux 通过一个 epoll 描述符监听两个地址族，空闲等待期间归还 64 KiB 接收缓冲。XUDP 使用自己的读取器，只有普通分帧隧道需要额外的 16 KiB 读取缓冲。
   - XUDP 连续读取帧、排空就绪回复。向 IP 地址发送时复用接纳帧时获取的锁，域名解析和等待重试前释放锁。SOCKS5 隧道回包槽被占用时等待空位通知，关闭关联或切换隧道也会唤醒等待方。
 - **每线程空闲池回收与 `mimalloc` 页面归还**（`src/base/platform/socket_protect.cpp`、`src/relay/server_runtime.cpp`、`src/app/tools/proxy_run.cppm`）：
-  - `platform::register_thread_reclaim_hook` 提供零堆分配的 `thread_local` 回收钩子注册表，涵盖流转发缓冲池（`src/net/socket/stream_relay.cppm`）、数据报收发 Slab（`src/net/socket/datagram_driver.cppm`）、TLS 应用 I/O 缓冲池（`src/net/tls/corosio_application_io.cppm`）、Shadowsocks 流缓冲池（`src/protocols/proxy/shadowsocks/corosio_client.cppm`）、SOCKS5 UDP 回复 scratch（`src/protocols/proxy/socks5/udp_alias_relay.cpp`）及回退 splice 管道池（`src/relay/session_splice_linux.cpp`）。
+  - `platform::register_thread_reclaim_hook` 提供零堆分配的 `thread_local` 回收钩子注册表，涵盖流转发缓冲池（`src/net/socket/stream_relay.cppm`）、数据报收发 Slab（`src/net/socket/datagram_driver.cppm`）、TLS 应用 I/O 缓冲池（`src/net/tls/corosio_application_io.cppm`）、Shadowsocks 流缓冲池（`src/protocols/proxy/shadowsocks/corosio_client.cppm`）、SOCKS5 UDP 回复 scratch（`src/protocols/proxy/socks5/udp_alias_relay.cpp`）。
   - Worker 常规轮询按 `500 ms` TTL 清理 `DirectBufferPool` 与 `SplicePipePool`；当活跃会话清零且本地空闲池排空持续 `250 ms`（空闲稳态），或处于启动阶段切换、网络切换及内存压力回收（`apply_memory_reclaim`）时，调用 `platform::reclaim_allocator_memory(true)` 依次触发全部线程局部回收钩子，并经弱 ELF 符号 `nexus_mimalloc_collect` 执行 `mi_collect(true)` 将空闲堆页归还操作系统。
 - **静态 Linux `musl + mimalloc` 内存基线**（`mcpp/linux-musl-mimalloc/`）：
   - `mcpp/linux-musl-mimalloc/mimalloc-dep/src/mimalloc_anchor.cpp` 通过优先于 mimalloc 自身初始化的 `constructor(100)`（`nexus_mimalloc_configure_defaults`）预设 `mi_option_allow_thp = 0`（禁用透明大页造成的 RSS 膨胀）与 `mi_option_arena_eager_commit = 0`（按需提交 arena 页面），同时保留 `MIMALLOC_*` 环境变量覆写能力；

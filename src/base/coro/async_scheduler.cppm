@@ -6,29 +6,34 @@ import corosio;
 export namespace coro {
     using SchedulerClock = std::chrono::steady_clock;
 
-    // Native Corosio interruptible single-shot wait (replaces std::this_thread::sleep_* and cv.wait_for).
-    // Returns true if interrupted by `token`, false if `deadline` elapsed.
+    // Drive an existing client executor while it is idle. A cached HTTP/2
+    // connection can keep the context alive, so finish on the timer's own
+    // completion and leave unrelated work intact for the next request.
+    inline auto wait_on_executor(corosio::io_context& io, SchedulerClock::time_point deadline,
+                                 std::stop_token token = {}) -> void {
+        if (token.stop_requested() || deadline <= SchedulerClock::now()) return;
+        auto delay = [](SchedulerClock::time_point until) -> capy::task<> {
+            (void)co_await corosio::delay(until);
+        };
+        bool done = false;
+        auto finish = [&]() noexcept { done = true; io.stop(); };
+        io.restart();
+        capy::run_async(io.get_executor(), token, finish,
+            [finish](std::exception_ptr) noexcept { finish(); })(delay(deadline));
+        while (!done) {
+            if (io.stopped()) io.restart();
+            if (!io.run() && !io.stopped()) break;
+        }
+    }
+
+    // True means the caller requested cancellation.
     inline auto async_wait_until(SchedulerClock::time_point deadline, std::stop_token token = {}) noexcept -> bool {
         if (token.stop_requested()) return true;
         if (deadline <= SchedulerClock::now()) return false;
         try {
             auto io = corosio::make_io_context(false);
-            auto wake = std::make_shared<capy::BoundWake<corosio::io_context>>();
-            wake->attach(io);
-            struct CloseGuard {
-                std::shared_ptr<capy::BoundWake<corosio::io_context>> const& w;
-                ~CloseGuard() { w->close(); }
-            } close_guard{wake};
-            std::stop_callback on_stop(token, [wake]() noexcept { (void)wake->notify(); });
-            auto waiter = [&]() -> capy::task<> {
-                if (token.stop_requested()) co_return;
-                (void)co_await corosio::timeout(wake->event().wait(), deadline);
-            };
-            capy::run_async(io.get_executor())(waiter());
-            io.run();
-        } catch (...) {
-            return token.stop_requested();
-        }
+            wait_on_executor(io, deadline, token);
+        } catch (...) {}
         return token.stop_requested();
     }
 

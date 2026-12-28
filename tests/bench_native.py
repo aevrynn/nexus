@@ -270,8 +270,8 @@ async def run(args, root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--nexus")
-    parser.add_argument("--server-nexus", help="override the QUIC server binary for interoperability comparisons")
+    parser.add_argument("--nexus", metavar="NXD")
+    parser.add_argument("--server-nexus", metavar="NXD", help="override the QUIC server binary for interoperability comparisons")
     parser.add_argument("--client-cpu", type=int, help="pin the client before startup")
     parser.add_argument("--server-cpu", type=int, help="pin the QUIC server before startup")
     parser.add_argument("--load", required=True, type=Path, help="compiled tests/bench/loopback.cpp")

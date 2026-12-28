@@ -6,7 +6,7 @@ Nexus DNS 子系统提供内部地址解析、DNS 代理消息交换、多视图
 
 - **多协议上游（13 类 `dns.servers`）**：支持 `local`、`hosts`、`udp`、`tcp`、`tls`（DoT，`dns-tls`）、`https`（DoH 1.1/2，`dns-https`，HTTP/2 `:authority` 自动为 IPv6 字面量加方括号，响应校验在匹配 `application/dns-message` 前自动剥离 `; charset=...` 等 `Content-Type` 参数）、`quic`（DoQ，`dns-quic`）、`https3`（DoH/3，`dns-https3`；DoQ/DoH3 复用连接遇陈旧传输错误时在共享 deadline 内自动重试一次）、`dhcp`（`dns-dhcp`）、`mdns`（`dns-mdns`）以及 3 类 VPN 专属上游 `tailscale`、`openvpn`、`openconnect`；引擎另内置 `FakeIP`（`dns.fake-ip`，`dns-fakeip`）与 `predefined` 规则动作（`dns.rules`），Linux 宿主链路 DNS 同步则由 TUN `host-dns`（`systemd-resolved` D-Bus）承担。加密传输统一复用自研 TLS 1.3/1.2 与证书信任边界，不引入额外 TLS 依赖。
 - **异步 `local` 快照解析**：进程级后台线程每秒采集 `/etc/hosts` 与 `/etc/resolv.conf` 的有界不可变快照；进行中的查询固定起始快照，新查询使用最新快照。数字地址与 hosts 优先（解析 `/etc/hosts` 时跳过合法带作用域的链路本地 IPv6 行如 `fe80::1%lo0`，同时保持对畸形条目的严格拒绝），其余名称向快照中的 nameserver 发起可取消的异步 UDP/TCP 查询（支持最多 6 个搜索域与 `ndots` 顺序），热路径不再调用阻塞式系统 `getaddrinfo`。
-- **报文校验与 EDNS(0)**：遵循 [RFC 1035](https://www.rfc-editor.org/rfc/rfc1035) 与 [RFC 6891](https://datatracker.ietf.org/doc/html/rfc6891)，支持单问题递归查询、有界响应解析（65535B / 128 RR，预定义合成响应 4096B）、压缩指针边界校验、16 跳 CNAME 链防环检测、随机事务 ID 与来源端点匹配；UDP 收到匹配 `TC` 截断标志时在同一绝对 deadline 内自动回退 TCP。EDNS(0)（1232B）按 RFC 6891 §7 兼容上游合法标准扩展选项与 `DO=1`，并严格校验 ECS 范围；本地合成传输（`hosts`、`mdns`、本地 `tailscale`）收到 EDNS 查询时回显最小 OPT 记录，显式上游遇到无 OPT 的 `FORMERR` 时更换事务 ID 回退普通 DNS 重试。
+- **报文校验与 EDNS(0)**：遵循 [RFC 1035](https://www.rfc-editor.org/rfc/rfc1035) 与 [RFC 6891](https://datatracker.ietf.org/doc/html/rfc6891)，支持单问题递归查询、有界响应解析（报文最多 65535 字节，记录数上限按剩余长度和每条最少 11 字节计算，预定义合成响应最多 4096 字节）、压缩指针边界校验、CNAME 链防环检测（含起始名最多 16 个名称）、随机事务 ID 与来源端点匹配；UDP 收到匹配 `TC` 截断标志时在同一绝对 deadline 内自动回退 TCP。EDNS(0)（1232B）按 RFC 6891 §7 兼容上游合法标准扩展选项与 `DO=1`，并严格校验 ECS 范围；本地合成传输（`hosts`、`mdns`、本地 `tailscale`）收到 EDNS 查询时回显最小 OPT 记录，显式上游遇到无 OPT 的 `FORMERR` 时更换事务 ID 回退普通 DNS 重试。
 - **双栈并发查询语义**：`CoalescedDualResolver`（`src/net/dns-shared/group_coalesced_resolve.cppm`）在统一绝对期限内通过 `capy::when_all` **并发**发起 `A` 与 `AAAA` 查询（带双槽取消语义），单族 `NODATA` 允许另一族成功，拒绝规范名冲突、前正后 `NXDOMAIN` 或超过 64 个候选地址的异常答复。
 
 ## 2. 职责与处理链路
@@ -39,6 +39,9 @@ flowchart LR
 - **多维缓存键**：缓存按规范化 `QNAME`、`QTYPE`、`QCLASS` 与解析视图身份分键（ECS 纳入前缀与作用域隔离）；不将事务 ID 或请求方特有传输字段混入可复用缓存。
 - **TTL 与负缓存（[RFC 2308](https://www.rfc-editor.org/rfc/rfc2308.html)）**：正缓存按 CNAME 链与目标 RRset 的最小 TTL 扣除解析耗时并随单调时钟递减，完整保留上游有效 TTL（对齐 `sing-box`，不施加人为 600 秒截断），零 TTL 不缓存。具备覆盖终点的 authority SOA 时按 `min(SOA.TTL, SOA.MINIMUM)`（受链 TTL 约束）缓存 `NXDOMAIN`/`NODATA`；超时、`SERVFAIL`、`REFUSED` 等临时错误独立短期退避，绝不冒充 `NXDOMAIN`。
 - **防旧值复活屏障**：每次外部查询登记代次令牌；较新的正答复、确定否定答复、运行期切换路由模式（`rule`/`global`/`direct`）或显式 `global-outbound` 触发的缓存清空都会立即令同键更早的在途查询令牌失效，防止慢查询在更新或清空后将过期记录重新写回缓存。
+- **经代理出站的 UDP 查询**。同一上游和出站已有两个并行批次时，先就绪的隧道可以接收另一条仍在等待普通 TCP 连接的隧道上尚未发送的查询。两批须使用相同的执行器、目标、路由、配置和网络视图。保留原查询的截止时间和取消信号，不重发已提交的请求，也不为接管另设定时器或改走直连。
+- **短期空闲复用**。独立 DNS 监听器最多保留一条空闲 UDP 代理隧道。TUN 劫持仅在会话数无限制时允许这样做，设置会话上限后仍可共享在途查询。复用窗口不超过 10 秒，并受会话和 UDP 空闲预算约束。实际第一次复用才分配 8 KiB 位图，记录已发事务 ID，耗尽时更换隧道。配置或出口变化后不再把新请求交给过期连接。独立监听器根据出站绑定和默认路由选择判断出口是否变化。TUN 劫持还跟踪路由快照和网络拓扑代次，因此可能提前结束空闲复用。
+- **首条请求**。闲置后首个查询先独占隧道，收到有效回复后才允许其他查询加入。上游静默丢包仍可能让首条查询等到原截止时间。其他查询可另建连接，同一缓存键的请求仍可在缓存层合并。重用现有维护周期和异步等待，无额外线程。
 - **同键合并**：同语义键的前台未命中共享单次上游查询，同时每个等待者保留各自独立的 deadline 与取消语义；首个等待者取消不会中断其余等待者，服务停机时统一取消并排空在途查询。
 
 ## 5. 乐观缓存（Serve-Stale）状态模型

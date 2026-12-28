@@ -7,8 +7,8 @@ set -euo pipefail
 #   ./scripts/build-desktop.sh [--ui] [--profile dev|release] [--out-dir <dir>] [--offline] [--skip-tests]
 #
 # Environment variables:
-#   NEXUS_DESKTOP_BUILD_UI=ON|OFF      Build Slint 1.19.1 nexus-desktop GUI (default: OFF)
-#   NEXUS_DESKTOP_BUILD_DIR=<dir>      Stage directory for built nexus-desktop + libslint_cpp (default: target/desktop-build)
+#   NEXUS_DESKTOP_BUILD_UI=ON|OFF      Build Slint 1.19.1 nxui GUI (default: OFF)
+#   NEXUS_DESKTOP_BUILD_DIR=<dir>      Stage directory for built nxui + libslint_cpp (default: target/desktop-build)
 #   NEXUS_DESKTOP_PROFILE=dev|release  mcpp build profile (default: release)
 #   NEXUS_SLINT_DIR / SLINT_DIR        Optional prebuilt Slint 1.19.1 SDK root (auto-fetches xpkg if unset)
 #   NEXUS_CORE_BIN=<path>              Optional nexus core binary for live Desktop integration tests
@@ -70,21 +70,21 @@ if [ "$BUILD_UI" = "ON" ] || [ "$BUILD_UI" = "1" ] || [ "$BUILD_UI" = "true" ]; 
         set -o pipefail
         cd "$ROOT/desktop"
         mcpp "${MCPP_COMMON[@]}" build --profile "$PROFILE" --strict --print-fingerprint \
-            --features "$GUI_FEATURE" nexus-desktop 2>&1 | tee "$BUILD_LOG"
+            --features "$GUI_FEATURE" nxui 2>&1 | tee "$BUILD_LOG"
     )
 
     LINEAGE="$(awk '/^Lineage:[[:space:]]+/ { print $2; exit }' "$BUILD_LOG")"
     [ -n "$LINEAGE" ] || { echo "error: failed to extract mcpp lineage from $BUILD_LOG" >&2; exit 1; }
     BIN_DIR="$(find "$ROOT/desktop/target" -path "*/$LINEAGE/bin" -type d | head -n 1)"
-    [ -x "$BIN_DIR/nexus-desktop" ] || { echo "error: built nexus-desktop not found under $BIN_DIR" >&2; exit 1; }
+    [ -x "$BIN_DIR/nxui" ] || { echo "error: built nxui not found under $BIN_DIR" >&2; exit 1; }
 
-    install -m 0755 "$BIN_DIR/nexus-desktop" "$OUT_DIR/nexus-desktop"
+    install -m 0755 "$BIN_DIR/nxui" "$OUT_DIR/nxui"
     for lib_name in libslint_cpp.so libslint_cpp.dylib; do
         if [ -f "$BIN_DIR/$lib_name" ]; then
             install -m 0755 "$BIN_DIR/$lib_name" "$OUT_DIR/$lib_name"
         fi
     done
-    echo "[nexus] Staged Desktop GUI: $OUT_DIR/nexus-desktop"
+    echo "[nexus] Staged Desktop GUI: $OUT_DIR/nxui"
 else
     (
         cd "$ROOT/desktop"

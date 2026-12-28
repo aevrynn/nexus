@@ -395,8 +395,6 @@ namespace relay {
         QuicEchOptions const& ech, bool dns_available, std::span<std::array<std::uint8_t,32> const> pins, bool zero_rtt_handshake, std::optional<net::finalmask::Config> finalmask) -> std::expected<TunnelFactory, std::string> {
         if (host.empty() || !port || !timeout_ms || timeout_ms > 3600000 || !options.valid())
             return std::unexpected("invalid TUIC dial options");
-        auto fp = tls::parse_fingerprint(config::tls_fingerprint_name(fingerprint));
-        if (!fp) return std::unexpected("invalid TUIC TLS fingerprint");
         tuic::ClientTransportOptions topts{std::chrono::milliseconds(handshake_ms), std::chrono::milliseconds(idle_ms),
             std::chrono::milliseconds(heartbeat_ms), native_bytes,
             cc == "bbr" ? tuic::CongestionControl::bbr : cc == "reno" ? tuic::CongestionControl::reno : tuic::CongestionControl::cubic,
@@ -414,7 +412,7 @@ namespace relay {
         auto ech_profile = quic_ech::Profile::load(ech, server_name, dns_available);
         if (!ech_profile) return std::unexpected(ech_profile.error());
         auto client = tuic::ClientProfile::load(server_name, ca_file, uuid_file, password_file,
-            exchange == TlsKeyExchange::x25519 ? 0x001d : 0x11ec, exchange == TlsKeyExchange::x25519_mlkem768_only, topts, *fp, pins);
+            exchange == TlsKeyExchange::x25519 ? 0x001d : 0x11ec, exchange == TlsKeyExchange::x25519_mlkem768_only, topts, fingerprint, pins);
         if (!client) return std::unexpected(client.error());
         auto profile = std::make_unique<TuicProfile>();
         profile->host = std::string(host); profile->port = port; profile->bootstrap = bootstrap;

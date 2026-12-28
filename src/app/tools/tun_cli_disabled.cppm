@@ -1,5 +1,6 @@
 export module cli.tun_enabled;
 import std;
+import logging.cli;
 import platform.network_state;
 import config;
 import relay;
@@ -7,6 +8,7 @@ import relay;
 export namespace cli::tun_enabled {
     class Runtime {
     public:
+        explicit Runtime(logging::Runtime const* = nullptr) noexcept {}
         auto resize(std::size_t) noexcept -> void {}
         auto configure(std::size_t, config::InboundConfig const& entry, config::Config const&, std::uint64_t = 1) -> std::expected<void, std::string> {
             if (entry.tun) return std::unexpected("TUN inbound is unavailable in this build");

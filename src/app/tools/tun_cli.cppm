@@ -1,5 +1,6 @@
 export module cli.tun_enabled;
 import std;
+import logging.cli;
 import platform.network_state;
 import config;
 import relay;
@@ -31,8 +32,9 @@ export namespace cli::tun_enabled {
         std::vector<std::optional<Entry>> entries_;
         std::vector<std::unique_ptr<MasqueTunHost>> endpoint_tuns_;
         std::optional<std::string> failure_;
+        logging::Runtime const* logs_;
     public:
-        Runtime() = default;
+        explicit Runtime(logging::Runtime const* logs = nullptr) noexcept : logs_(logs) {}
         Runtime(Runtime const&) = delete;
         auto operator=(Runtime const&) -> Runtime& = delete;
         ~Runtime();

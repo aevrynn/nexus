@@ -52,6 +52,8 @@
 
 > `id`、`upload_bytes`、`download_bytes` 均为字符串。`inbound`、`source`、`target`、`outbound`、`outbound_display_name`、`route_mode`、`route_rule`、`process_path`、`source_uid` 仅在对应连接上下文具备该信息时出现。
 
+TUN 与透明 TCP 连接已经选定出站、有上行但尚无下行字节时，快照和连接流还会返回 `upload_only: true`。结合 `duration_ms` 和 `route_rule` 可定位长时间等待首个下行数据的连接。字段缺省表示没有观察到这种状态。单向协议也可能一直只有上行。
+
 ### `POST /v1/connections/close`
 
 只断开用户确认时选中的连接。客户端应冻结当时的 ID 列表，超过 256 条时分批发送。列表为空时无需发请求。
@@ -158,7 +160,8 @@
 | --- | --- | --- | --- |
 | `nexus_control_generation` | `gauge` | 无 | 当前控制面配置/选择发布代次 |
 | `nexus_dns_detour_timeouts_total` | `counter` | `stage` | 经代理出站的普通 DNS 查询在 `connect`、`send`、`receive` 各阶段的超时次数 |
-| `nexus_dns_detour_connect_timeouts_total` | `counter` | `stage` | 隧道首次建连超时的阶段，取 `bootstrap`、`tcp`、`fast_open`、`tls`、`protocol`、`prepare` 或 `other`。同一隧道的并发查询只计一次 |
+| `nexus_dns_detour_connect_timeouts_total` | `counter` | `stage` | 隧道首次建连超时的阶段，取 `bootstrap`、`tcp_prepare`、`tcp_network`、`tcp`、`fast_open`、`tls`、`protocol`、`prepare` 或 `other`。同一隧道的并发查询只计一次 |
+| `nexus_tun_tcp_resets_total` | `counter` | `reason` | 本机 TUN 栈接受的 TCP 重置次数，与 [`/v1/diagnostics`](control-api.md) 的 `tun_tcp_resets` 同源，不含连接标识 |
 | `nexus_quic_excessive_load_total` | `counter` | 无 | 当前进程因 ngtcp2 过载限制而终止的 QUIC 连接总数，与 `/v1/diagnostics` 的 `quic_excessive_load` 一致 |
 | `nexus_active_sessions` | `gauge` | `listener` | 各监听器（`"0"`、`"1"`、…、`"endpoint"`）当前活动会话数 |
 | `nexus_traffic_upload_bytes_total` | `counter` | `listener` | 各监听器累计上行有效载荷字节数 |

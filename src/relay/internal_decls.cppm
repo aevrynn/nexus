@@ -17,6 +17,7 @@ import dns.reverse;
 import net.datagram_frame;
 import net.ordered_datagram;
 import net.udp_socket;
+import relay.tun_tcp_resets;
 import platform.ip_address;
 import sniff.tcp;
 import sniff.tcp_io;
@@ -115,6 +116,22 @@ namespace relay {
         std::optional<std::uint32_t> rewrite_ttl{};
         std::optional<dns::ClientSubnet> client_subnet{};
     };
+    inline auto route_endpoint(platform::IpAddress const& ip, std::uint16_t port) -> io::endpoint {
+        if (ip.size == 4) {
+            io::ipv4_address::bytes_type bytes{};
+            std::copy_n(ip.bytes.begin(), 4, bytes.begin());
+            return {io::ipv4_address(bytes), port};
+        }
+        return {io::ipv6_address(ip.bytes), port};
+    }
+    inline auto resolve_options(rules::ProgramAction const& action) noexcept -> ResolveOverride {
+        ResolveOverride options{action.resolve_strategy, action.resolve_server, action.resolve_disable_cache, action.resolve_rewrite_ttl};
+        if (action.resolve_client_subnet) {
+            auto const& s = *action.resolve_client_subnet;
+            options.client_subnet = dns::ClientSubnet{static_cast<std::uint16_t>(s.size == 4 ? 1 : 2), s.bits, s.address};
+        }
+        return options;
+    }
     auto resolve_destination(Session&, io::io_context&, std::string, std::uint16_t, Clock::time_point,
         policy::DnsContext = {.network = rules::Network::tcp}, ResolveOverride = {})
         -> capy::task<std::expected<std::vector<io::endpoint>, dns::detail::ResolveError>>;
@@ -122,8 +139,15 @@ namespace relay {
         sniff::RouteResolveError action;
         std::optional<dns::detail::ResolveError> dns;
     };
+    inline auto tcp_resolve_failure(dns::detail::ResolveError error) noexcept -> TcpResetReason {
+        using Error = dns::detail::ResolveError;
+        if (error == Error::timeout) return TcpResetReason::resolve_timeout;
+        if (error == Error::canceled) return TcpResetReason::canceled;
+        if (error == Error::policy_rejected || error == Error::policy_dropped) return TcpResetReason::reject;
+        return TcpResetReason::resolve;
+    }
     auto resolve_route_action(Session&, io::io_context&, rules::ProgramCursor&, rules::ProgramStep,
-        rules::ProgramInput&, sniff::RouteCandidates&, std::vector<io::endpoint>&, Clock::time_point)
+        rules::ProgramInput&, sniff::RouteCandidates&, std::vector<io::endpoint>&, sniff::TcpResolution&, Clock::time_point)
         -> capy::task<std::expected<void, RouteResolveFailure>>;
     // Request metadata and borrowed views remain stable for the entire route
     // and dial operation. An owner must not be moved while views are in use.
@@ -138,6 +162,36 @@ namespace relay {
         OrderedTcpRequest(OrderedTcpRequest const&) = delete;
         auto operator=(OrderedTcpRequest const&) -> OrderedTcpRequest& = delete;
         [[nodiscard]] auto prepare(Session&, socks5::Request const&) -> bool;
+        [[gnu::cold]] auto report_failure(TcpSetupObserver const* observer, Session const& session,
+            sniff::TcpSniffer const& sniffer, rules::ProgramCursor const& cursor, bool redirected) const noexcept -> void {
+            if (!observer) return;
+            TcpSetupFailure info{};
+            if (session.ordered_tcp && input.route_mode == rules::RouteMode::rule)
+                info.rule = cursor.active_rule(session.ordered_tcp->program);
+            if (input.ip) info.ip_version = input.ip->contains(':') ? 6 : 4;
+            // A later sniff rule can replace the original wire or scratch storage.
+            auto current = sniffer.current();
+            if (current.status == sniff::TcpStatus::matched && current.domain) {
+                info.name = *current.domain;
+                info.name_source = current.name_kind == sniff::TcpNameKind::tls_outer_ech ? "outer" : "sniffed";
+                if (input.reverse_domain) {
+                    auto trim = [](std::string_view v) { return v.ends_with('.') ? v.substr(0, v.size()-1) : v; };
+                    auto fold = [](char c) { return c >= 'A' && c <= 'Z' ? c + ('a'-'A') : int(c); };
+                    info.reverse_match = std::ranges::equal(trim(info.name), trim(*input.reverse_domain),
+                                                           std::ranges::equal_to{}, fold, fold) ? "yes" : "no";
+                }
+            } else if (input.fakeip_domain) {
+                info.name = *input.fakeip_domain;
+                info.name_source = "fakeip";
+            } else if (input.explicit_domain) {
+                info.name = *input.explicit_domain;
+                info.name_source = "explicit";
+            } else if (input.reverse_domain) {
+                info.name = *input.reverse_domain;
+                info.name_source = "reverse";
+            }
+            observer->report(session, redirected, info);
+        }
     };
     export auto hijack_dns_query(Session&, io::io_context&, std::span<std::uint8_t const>, net::UdpEndpoint, Clock::time_point,
         rules::Network network = rules::Network::udp)
@@ -155,6 +209,16 @@ namespace relay {
         Clock::time_point deadline{};
         bool dns_hijacked = false;
         bool reject_drop = false;
+        // Called only for a failed setup that has not been closed by the
+        // executor. Keep its cancellation and deadline attribution intact.
+        auto failure_reason(TcpResetReason stage) const noexcept -> TcpResetReason {
+            if (dns) return tcp_resolve_failure(*dns);
+            if (stop == sniff::RouteTcpStop::canceled) return TcpResetReason::canceled;
+            if (code == 2 && stage == TcpResetReason::route) return TcpResetReason::reject;
+            if (code == 6 && stage == TcpResetReason::connect) return TcpResetReason::connect_timeout;
+            if (code == 6 && stage == TcpResetReason::resolve) return TcpResetReason::resolve_timeout;
+            return stage;
+        }
     };
     auto shape_direct_first_payload(Session&, std::span<std::uint8_t const>, std::size_t* prefix_applied = nullptr) -> std::optional<std::vector<std::uint8_t>>;
     auto replay_shaped_direct(Session&, std::span<std::uint8_t const> head, std::span<std::uint8_t const> tail, Clock::time_point deadline) -> capy::task<bool>;
@@ -174,7 +238,7 @@ namespace relay {
     export enum class OrderedStreamResult { rejected, rejected_drop, connected, dns_handled };
     export using TcpDnsHandler = capy::task<bool> (*)(void*, std::span<std::uint8_t const>, Clock::time_point);
     export auto route_ordered_stream_tcp(Session&, io::io_context&, socks5::Request const&, void*,
-        capy::task<sniff::TcpReadResult> (*)(void*, sniff::TcpSniffer&, Clock::time_point), TcpDnsHandler)
+        capy::task<sniff::TcpReadResult> (*)(void*, sniff::TcpSniffer&, Clock::time_point), TcpDnsHandler, TcpSetupObserver const* = nullptr)
         -> capy::task<OrderedStreamResult>;
     // Replay is single-use even if a tunnel write fails after a partial send.
     auto write_principal_payload(Session&, bool upstream, std::span<std::uint8_t const>) -> capy::task<bool>;
@@ -220,8 +284,8 @@ namespace relay {
     auto serve_fixed_tcp(Session&, io::io_context&, rules::RouteProgram const&,
         socks5::Request const&) -> capy::task<>;
     auto serve_redirect_dns(Session&, io::io_context&, std::span<std::uint8_t const>, Clock::time_point) -> capy::task<>;
-    auto serve_transparent_tcp(Session&, io::io_context&, rules::RouteProgram const&, io::endpoint listener, bool tproxy, bool dns)
-        -> capy::task<>;
+    auto serve_transparent_tcp(Session&, io::io_context&, rules::RouteProgram const&, io::endpoint listener, bool tproxy,
+        bool dns, TcpSetupObserver const*) -> capy::task<>;
     enum class ProxyHandshake { socks5, mixed, http };
 
     auto handshake(Session& session, io::io_context& context,

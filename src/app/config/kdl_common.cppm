@@ -12,6 +12,48 @@ export namespace config::kdl {
     auto argument(Node const& node) -> std::string const*;
     auto property(Node const& node, std::string_view name) -> Value const*;
     auto text_property(Node const& node, std::string_view name) -> std::string const*;
+    auto optional_text(Value const* value, bool& valid) noexcept -> std::string const*;
+    struct ParsedSubnet {
+        std::array<std::uint8_t, 16> address;
+        std::uint8_t size, bits;
+    };
+    enum class SubnetError { address, prefix };
+    enum class SubnetMode { network, match };
+    auto parse_subnet(std::string_view text, SubnetMode mode) -> std::expected<ParsedSubnet, SubnetError>;
+
+    // Wide schemas share the same lookup loop. A zero slot denotes an empty bucket.
+    struct PropertyIndex {
+        static constexpr std::size_t capacity = 128;
+        std::span<std::string_view const> keys;
+        std::array<std::uint8_t, capacity> slots{};
+        std::size_t longest = 0;
+
+        static constexpr auto bucket(std::string_view key) noexcept -> std::size_t {
+            std::uint32_t hash = 0;
+            for (char c : key) hash = hash * 31u + static_cast<unsigned char>(c);
+            return hash % capacity;
+        }
+        consteval explicit PropertyIndex(std::span<std::string_view const> names) : keys(names) {
+            if (names.size() >= slots.size()) throw "too many KDL properties";
+            for (std::size_t i = 0; i < names.size(); ++i) {
+                longest = std::max(longest, names[i].size());
+                auto pos = bucket(names[i]);
+                while (slots[pos]) {
+                    if (names[slots[pos] - 1] == names[i]) throw "duplicate KDL property in schema";
+                    pos = (pos + 1) % slots.size();
+                }
+                slots[pos] = static_cast<std::uint8_t>(i + 1);
+            }
+        }
+        consteval auto operator[](std::string_view name) const -> std::size_t {
+            for (std::size_t i = 0; i < keys.size(); ++i)
+                if (keys[i] == name) return i;
+            throw "unknown KDL property in schema";
+        }
+        // Collect the first value even on failure, preserving field-specific diagnostics.
+        [[nodiscard]] auto collect(Node const& node, std::span<Value const*> values) const noexcept -> bool;
+    };
+
     auto scalar(Node const& node) -> std::string const*;
     auto integer(Value const& value) -> std::optional<std::uint64_t>;
     auto connect_timeout(Node const& node) -> std::optional<std::uint32_t>;

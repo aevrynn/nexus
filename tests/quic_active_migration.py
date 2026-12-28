@@ -114,7 +114,7 @@ async def verify_burst_loss(binary, root, cert, key, echo_port, proto):
 
 async def main() -> int:
     if len(sys.argv) != 2:
-        print(f"usage: {sys.argv[0]} <path-to-nexus-binary>", file=sys.stderr)
+        print(f"usage: {sys.argv[0]} <nxd>", file=sys.stderr)
         return 2
     binary = pathlib.Path(sys.argv[1]).resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="nexus-quic-mig-") as td:

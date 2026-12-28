@@ -40,7 +40,7 @@ export namespace desktop {
     [[nodiscard]] auto current_process_memory_bytes() noexcept -> std::uint64_t;
 
     // Supervises a local Nexus core child process (unprivileged or session-elevated)
-    // and executes offline `nexus check --config` validation before hot reload.
+    // and executes offline `nxp check --config` validation before hot reload.
     class CoreSupervisor {
         std::filesystem::path binary_;
         std::filesystem::path const service_config_;

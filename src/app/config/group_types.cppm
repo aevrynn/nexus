@@ -32,7 +32,6 @@ export namespace config {
         bool uses_probe = false, uses_balance = false, uses_split_udp = false, interrupt_exist_connections = false;
         std::string name;
         std::vector<std::string> members;
-        std::vector<std::string> use_providers;
         std::string selected;
         std::string selected_leaf;
         std::string selected_udp;

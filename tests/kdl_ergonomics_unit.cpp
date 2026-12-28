@@ -161,11 +161,11 @@ routing {
         require(c2->ordered_tcp->rules[4].reject_method == rules::RejectMethod::drop, "reject method");
         require(c2->ordered_tcp->rules[6].predicates == c1->ordered_tcp->rules[6].predicates, "dscp multi-arg");
 
-        auto id1 = config::reload_identity(canonical_kdl, config::ReloadIdentity::full);
-        auto id2 = config::reload_identity(ergonomic_kdl, config::ReloadIdentity::full);
-        require(id1.has_value() && id2.has_value() && *id1 == *id2,
-            "reload_identity canonical == ergonomic mismatch:\n1:\n" + (id1 ? *id1 : id1.error()) +
-            "\n2:\n" + (id2 ? *id2 : id2.error()));
+        auto id1 = config::reload_identities(canonical_kdl);
+        auto id2 = config::reload_identities(ergonomic_kdl);
+        require(id1.has_value() && id2.has_value() && id1->full == id2->full,
+            "reload_identity canonical == ergonomic mismatch:\n1:\n" + (id1 ? id1->full : id1.error()) +
+            "\n2:\n" + (id2 ? id2->full : id2.error()));
     }
 
     // 2. Expanded typed group names (naive, shadowtls, tuic, masque, wireguard, ssh, reality fallback host:port).
@@ -220,12 +220,80 @@ routing {
         require(cfg->default_outbound_name == "mix", "routing final outbound");
     }
 
-    // 3. Negative / malformed shorthand rejection.
+    // 3. Property order, defaults, and malformed input.
     {
         auto base = [](std::string_view extra) {
             return std::string("inbounds { socks5 \"s\" { listen \"127.0.0.1:1080\"; authentication \"none\"; }; }\noutbounds { direct; }\n") + std::string(extra);
         };
+        auto indexed = config::parse_kdl(base(R"kdl(
+dns {
+    servers {
+        udp "boot" host="127.0.0.1"
+        tls "secure" server-name="ns.test" host="2001:db8::1" ca-file="/tmp/ca.pem"
+        https "web" path="/query" domain-resolver="boot" host="ns.test" ca-file="/tmp/ca.pem" server-name="ns.test"
+    }
+    final "boot"
+}
+routing {
+    rules {
+        - client-subnet="198.51.100.191/26" disable-cache=#false server="boot" action="resolve"
+        - action="route" override-port=1234 to="direct" udp-timeout-ms=2000 override-port=443
+    }
+    final "direct"
+}
+services {
+    acme state-dir="/tmp/acme" dns01-poll-interval-ms=101 check-interval-ms=86400001 directory-url="https://acme.test" {
+        domain "edge.test"
+    }
+    reverse-tunnel target-port=1234 expose-port=4321 control-port=4000 token="test" heartbeat-timeout-ms=2000
+    tor control-port=9101 isolate-streams=#false socks-port=9100
+    derp-server stun-enabled=#true keepalive-timeout-ms=4000 listen-port=8443 stun-port=3479
+}
+)kdl"));
+        require(indexed.has_value(), indexed ? "" : indexed.error());
+        require(indexed->dns && indexed->dns->servers.size()==3, "DNS servers parsed");
+        auto const& servers=indexed->dns->servers;
+        require(servers[0].upstream && servers[0].upstream->port==53 &&
+                servers[1].upstream && servers[1].upstream->ipv6 && servers[1].upstream->port==853 &&
+                servers[2].upstream && servers[2].upstream->port==443 && servers[2].upstream->resolver==0 &&
+                servers[2].upstream->tls && servers[2].upstream->tls->path=="/query", "DNS defaults and resolver");
+        require(indexed->ordered_tcp && indexed->ordered_tcp->rules.size()==2, "routing fields parsed");
+        auto const& rules=indexed->ordered_tcp->rules;
+        auto const& resolve=rules[0].extra;
+        require(resolve.resolve_client_subnet && resolve.resolve_client_subnet->address[3]==128 &&
+                resolve.resolve_client_subnet->bits==26 && resolve.resolve_disable_cache==false &&
+                resolve.resolve_server==0 && rules[1].override_port==443 && rules[1].udp_timeout_ms==2000,
+                "routing values survive property reordering and last-value replacement");
+        auto const& services=indexed->services;
+        require(services.acme && services.acme->dns01_poll_interval_ms==101 && services.acme->check_interval_ms==86400000 &&
+                services.reverse_tunnel && services.reverse_tunnel->control_port==4000 &&
+                services.reverse_tunnel->target_port==1234 && services.reverse_tunnel->expose_port==4321 &&
+                services.tor && !services.tor->isolate_streams && services.tor->socks_port==9100 && services.tor->control_port==9101 &&
+                services.derp_server && services.derp_server->stun_enabled && services.derp_server->stun_port==3479 &&
+                services.derp_server->listen_port==8443, "service property types and ranges");
+        for (auto service : {R"(tor isolate-streams="false")", R"(tor extra=#false)", R"(tor socks-port=65536)",
+                             R"(derp-server stun-enabled=1)", R"(derp-server unknown=1)",
+                             R"(reverse-tunnel token="test" mode="client" target-port=65536)",
+                             R"(reverse-tunnel token="" mode="client")",
+                             R"(acme state-dir="/tmp/acme" directory-url="https://acme.test" dns01-poll-interval-ms=99 { domain "edge.test"; })"}) {
+            require(!config::parse_kdl(base(std::format("services {{ {}; }}\nrouting {{ final \"direct\"; }}\n",service))),
+                    "invalid service property accepted");
+        }
+        for (auto server : {R"(udp "u" host="127.0.0.1" server-name="ns.test")",
+                            R"(udp "u" host="127.0.0.1" bind-interface=#false)",
+                            R"(udp "u" host="127.0.0.1" domain-resolver="u")",
+                            R"(udp "u" host="127.0.0.1" extra="bad")",
+                            R"(udp "u" host="127.0.0.1" port=65536)"}) {
+            require(!config::parse_kdl(base(std::format("dns {{ servers {{ {}; }}; }}\nrouting {{ final \"direct\"; }}\n",server))),
+                    "invalid DNS upstream property accepted");
+        }
         std::string const invalid_cases[] = {
+            base(R"(routing { rules { - resolve client-subnet="192.0.2.1/33"; }; final "direct"; })"),
+            base(R"(routing { rules { - route "direct" to="direct"; }; final "direct"; })"),
+            base(R"(routing { rules { - action="route" to="direct" override-address=#false; }; final "direct"; })"),
+            base(R"(routing { rules { - action="reject" method=#false; }; final "direct"; })"),
+            base(R"kdl(routing { rules { - action="route" to="direct" tcp-prefix=(tag)"ff"; }; final "direct"; })kdl"),
+            base(R"(routing { rules { - action="route" to="direct" extra=1; }; final "direct"; })"),
             base("routing { rules { - sniff; }; tcp-program sniff-timeout-ms=100 unknown=\"skip\" {}; final \"direct\"; }\n"),
             base("routing { rules bad=1 { - sniff; }; final \"direct\"; }\n"),
             base("routing { rules { - domain \"a.test\" to=\"direct\" outbound=\"direct\"; }; final \"direct\"; }\n"),

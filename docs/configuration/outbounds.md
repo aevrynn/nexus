@@ -1,6 +1,6 @@
 # Nexus `outbounds`、传输层、策略组与 `proxy-providers` 配置详表
 
-本文档完整列出 `outbounds { ... }` 的顶层拨号默认值、共享 `DialOptions`、客户端 TLS / uTLS / ECH / REALITY / VLESS 加密、全部传输层（`websocket` / `httpupgrade` / `grpc` / `xhttp` / `multiplex` / `finalmask`）、15 类叶出站、4 类策略组及 `proxy-providers { ... }` 的精确 KDL 2.0 键名、类型、默认值与约束，与 `src/app/config/` 源码严格一致。
+本文列出原生 `outbounds` 的拨号默认值、共享 `DialOptions`、客户端 TLS / uTLS / ECH / REALITY / VLESS 加密、传输层、15 类叶出站和 4 类策略组。[第 5.2 节](#52-proxy-providers-节点提供源)单独介绍管理清单中的 `proxy-providers`。
 
 > **相关参考**：[主配置总纲](spec.md) · [`inbounds` 详表](inbounds.md) · [`dns` 与 `routing` 详表](dns-and-routing.md) · [顶层 `endpoints`](endpoints.md)
 
@@ -68,7 +68,7 @@ outbounds {
 | `certificate-sha256` | `1+` 参数（64 位 Hex 或 95 位冒号 Hex，可重复） | 空 | 叶证书或叶 SPKI SHA-256 固定（含 pin-only 有效期校验）。与 REALITY / `remote-public-key` 互斥。 |
 | `alpn` | `1+` 字符串参数（可重复，唯一） | 空 | `hysteria2`、`tuic`、`masque` 固定使用 `h3`，这三种协议及 `shadowtls` 不接受此字段。 |
 | `key-exchange` | `"x25519"` \| `"x25519-mlkem768"` \| `"x25519-mlkem768-only"` | `"x25519"`（但配置浏览器/随机 `fingerprint` **或 VLESS REALITY** 且省略时默认 **`"x25519-mlkem768"`**！） | `fingerprint "tls12"` 时必须为 `"x25519"`。 |
-| `fingerprint` | 规范指纹名或版本别名（见 §2.2） | `"native"` | `tls12` 仅允许 `vless`（非 REALITY/Vision/XHTTP/ECH、默认 `record-size-limit`）、`trojan`、`anytls`、`naive`(H2)、`http-connect`(非 H3)，且禁 ECH。 |
+| `fingerprint` | 规范指纹名（见 §2.2） | `"native"` | `tls12` 仅允许 `vless`（非 REALITY/Vision/XHTTP/ECH、默认 `record-size-limit`）、`trojan`、`anytls`、`naive`(H2)、`http-connect`(非 H3)，且禁 ECH。 |
 | `record-size-limit` | `uint16`（`64..16385`） | 未设置 | **仅 `vless`、`trojan`、`anytls`** 支持；禁 `tls12`。 |
 | `ech-dns` | `#true` | `#false` | 通过 DNS HTTPS 记录自动获取 ECHConfig（需 `dns`、`NEXUS_DNS_RESPONSE`、域名 `server-name`、TLS 1.3）；与 `ech-config-file`、`shadowtls`、REALITY、`remote-public-key` 互斥。 |
 | `ech-config-file` | 绝对路径 | `""` | 静态 ECHConfigList 文件；与 `ech-dns` 互斥。 |
@@ -78,9 +78,9 @@ outbounds {
 
 > 客户端 mTLS（`client-cert-file` + `client-key-file`）仅存在于 `endpoints` 的 `openvpn-client` 与 `openconnect`。
 
-### 2.2 uTLS `fingerprint` 全部枚举与版本别名
+### 2.2 uTLS `fingerprint` 规范名称
 - **11 个规范值**：`native`、`tls13-grease`、`tls13-randomized`、`chrome`（基线 `chrome-159`）、`firefox`（`firefox-162`）、`safari`（`safari-26.3`）、`ios`（`ios-26.3`）、`android`（`android-17`）、`edge`（`edge-159`）、`random`、`tls12`。
-- **25 个版本别名**：`chrome-{133,155,158,159}`、`firefox-{135,148,161,162}`、`safari-{18,26,26.3,27}`、`ios-{14,18,26,26.3,27}`、`android-{11,16,17}`、`edge-{133,155,158,159}`。
+- KDL 仅接受规范名称。版本号只标记当前实现的基线，不能用于选择历史版本。外部订阅导入时会将可识别的带版本名称转换为家族短名。
 
 ### 2.3 REALITY 出站块（`vless` 专属：`tls { server-name ...; reality { ... }; }`）
 - `public-key`（**必填**）：64 位 Hex 或解码为 32 字节的未填充 Base64URL。
@@ -294,12 +294,11 @@ Naive 和支持复用连接的 HTTP CONNECT 可用 `connection-rotation-interval
 
 ### 5.1 策略组（`selector` / `fallback` / `url-test` / `load-balance`）
 
-每组至少声明一个 `member`（或 `members`）或 `use`；成员可为叶出站、可路由端点或其他策略组（无环；`fallback`/`url-test` 禁止嵌套 `load-balance`）。策略组手动选择持久化由全局 `control selector-state-directory="..."` 或 `state { directory "..." }` 控制。
+原生配置中的每组至少有一个 `member`，多个成员也可用 `members` 声明。成员可为叶出站、可路由端点或其他策略组。组引用不能成环，`fallback` 和 `url-test` 禁止嵌套 `load-balance`。策略组手动选择持久化由全局 `control selector-state-directory="..."` 或 `state { directory "..." }` 控制。
 
 | KDL 键 | 适用组类型 | 类型 / 范围 | 默认值 | 说明与约束 |
 | --- | --- | --- | --- | --- |
 | `member` / `members` | 全部 4 类 | 唯一出站/端点/组标签 | — | `members "a" "b"` 自动展开。 |
-| `use` | 全部 4 类 | 唯一 `proxy-providers` 名 | — | `use "p1" "p2"` 自动展开，动态并入提供源节点。 |
 | `selected` | 仅 `selector` | 静态成员标签 | 首个静态 `member` | 可通过 `SIGHUP` / 控制面热切换。 |
 | `interrupt-exist-connections` | 全部 4 类 | `#bool` | `#false` | 切组时主动关闭旧活跃连接。 |
 | `probe-url` | `fallback`(必填)、`url-test`(必填)、`load-balance`(可选) | `"http(s)://..."`（`<= 1024` B） | `""` | 以下所有 `probe-*` 与 `idle-timeout-ms` 均要求已设 `probe-url`。 |
@@ -315,20 +314,20 @@ Naive 和支持复用连接的 HTTP CONNECT 可用 `connection-rotation-interval
 
 ### 5.2 `proxy-providers` 节点提供源
 
-顶层 `proxy-providers {}` 内支持 `file "<name>" { ... }`、`http "<name>" { ... }` 或 `provider "<name>" [type="file"|"http"] { ... }`：
+**仅用于管理清单。** 清单可在顶层 `proxy-providers {}` 中声明 `file "<name>" { ... }`、`http "<name>" { ... }` 或 `provider "<name>" [type="file"|"http"] { ... }`。四类策略组都可用 `use "p1" "p2"` 引用已声明的源，同一组内不能重复引用同一来源。工具将 `use` 展开成具体 `member`，并移除 `proxy-providers`。有重名节点时，可用 `tag-prefix` 区分来源。
 
 | KDL 键 | 类型 / 范围 | 默认值 | 说明与约束 |
 | --- | --- | --- | --- |
 | `type` | `"file"` \| `"http"` | `"file"`（设 `url` 时自动为 `"http"`） | — |
 | `path` | 绝对路径（`<= 1024` B） | `""` | `type="file"` 时**必填**。 |
 | `url` | `"https://..."`（`<= 2048` B） | `""` | `type="http"` 时**必填**（仅 HTTPS）。 |
-| `http-client` | 有效 `http-clients` 名 | `http-clients { default }` | `type="http"` 时必填（显式或默认）；其出站须为手动节点/组。 |
-| `cache-dir` | 绝对路径 | `""` | 可选本地订阅缓存目录。 |
+| `http-client` | 有效 `http-clients` 名 | `http-clients { default }` | HTTPS 源需要显式或默认客户端。出站必须能在订阅展开前确定，不能依赖待拉取的节点或自动选路组。 |
+| `cache-dir` | 绝对路径 | `""` | 指定时，HTTPS 订阅缓存写入其 `providers/`，生成的凭据写入 `secrets/`。保留生效配置和回退配置引用的凭据。 |
 | `format` | `"auto"` \| `"uri"`(`"uri-list"`) \| `"base64"` \| `"clash"`(`"clash-yaml"`) \| `"sing-box"`(`"singbox"`\|`"singbox-json"`) \| `"sip008"` | `"auto"` | 注：`.ovpn` 经 CLI `convert-config` / `workspace refresh-subscription` 转为 `endpoints { openvpn-client }`，不在此处解析。 |
-| `update-interval-ms` | `1000..604800000`（1s..7d） | `3600000`（1h） | 定时拉取间隔。 |
+| `update-interval-ms` | `1000..604800000`（1 秒至 7 天） | `3600000`（1 小时） | `provider watch` 检查本地文件或刷新 HTTPS 订阅的间隔。 |
 | `filter { ... }`（或直写子节点） | `include "<regex>"`（可重复）、`exclude "<regex>"`（可重复）、`tag-prefix "<str<=128B>"`、`detour "<tag>"`、`ca-file "<abs>"` | 空 | 正则限长 `1..4096` B（按 `\|` 自动拆分为 `<= 64` 段、每段 `<= 255` B）。 |
 
-自动刷新先检查订阅内容和展开后的配置，重载成功后再替换运行中的出站和订阅缓存。重载失败时原配置继续生效。下一次刷新即使收到 HTTP 304，也会重试尚未生效的变更。手动重载成功后，之前待重试的内容失效。
+以下片段在管理清单中引用已配置的 HTTP 客户端 `direct-h2`。若清单已有 `outbounds` 块，只需将 `selector` 加入该块。使用 [`nxc provider sync` 或 `watch`](../reference/cli.md#4-节点提供源-provider) 发布完整原生配置，再交给 `nxd check` 和 `nxd run`。服务自身不监视订阅，托管远程规则集仍由服务刷新。
 
 ```kdl
 proxy-providers {
@@ -342,6 +341,12 @@ proxy-providers {
             include "HK|SG|JP"
             exclude "Expired|Traffic"
         }
+    }
+}
+outbounds {
+    direct
+    selector "proxy" {
+        use "airport"
     }
 }
 ```

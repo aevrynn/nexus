@@ -1,4 +1,4 @@
-// Single source of truth for TLS uTLS fingerprint identities, version aliases, and external normalization.
+// Single source of truth for TLS uTLS fingerprint identities, baseline metadata, and external normalization.
 export module utility.tls_fingerprint;
 import std;
 
@@ -6,11 +6,6 @@ export namespace utility {
     enum class TlsFingerprintId : std::uint8_t {
         native, tls13_grease, tls13_randomized,
         chrome, firefox, safari, ios, android, edge, random, tls12
-    };
-
-    struct TlsFingerprintAlias {
-        std::string_view name;
-        TlsFingerprintId id;
     };
 
     struct TlsFingerprintBaseline {
@@ -33,48 +28,10 @@ export namespace utility {
         {TlsFingerprintId::tls12, "tls12", "tls12"},
     });
 
-    // Strict canonical names plus supported versioned aliases for KDL configs and tls::parse_fingerprint.
-    inline constexpr auto tls_fingerprint_aliases = std::to_array<TlsFingerprintAlias>({
-        {"native", TlsFingerprintId::native},
-        {"tls13-grease", TlsFingerprintId::tls13_grease},
-        {"tls13-randomized", TlsFingerprintId::tls13_randomized},
-        {"chrome", TlsFingerprintId::chrome},
-        {"chrome-133", TlsFingerprintId::chrome},
-        {"chrome-155", TlsFingerprintId::chrome},
-        {"chrome-158", TlsFingerprintId::chrome},
-        {"chrome-159", TlsFingerprintId::chrome},
-        {"firefox", TlsFingerprintId::firefox},
-        {"firefox-135", TlsFingerprintId::firefox},
-        {"firefox-148", TlsFingerprintId::firefox},
-        {"firefox-161", TlsFingerprintId::firefox},
-        {"firefox-162", TlsFingerprintId::firefox},
-        {"safari", TlsFingerprintId::safari},
-        {"safari-18", TlsFingerprintId::safari},
-        {"safari-26", TlsFingerprintId::safari},
-        {"safari-26.3", TlsFingerprintId::safari},
-        {"safari-27", TlsFingerprintId::safari},
-        {"ios", TlsFingerprintId::ios},
-        {"ios-14", TlsFingerprintId::ios},
-        {"ios-18", TlsFingerprintId::ios},
-        {"ios-26", TlsFingerprintId::ios},
-        {"ios-26.3", TlsFingerprintId::ios},
-        {"ios-27", TlsFingerprintId::ios},
-        {"android", TlsFingerprintId::android},
-        {"android-11", TlsFingerprintId::android},
-        {"android-16", TlsFingerprintId::android},
-        {"android-17", TlsFingerprintId::android},
-        {"edge", TlsFingerprintId::edge},
-        {"edge-133", TlsFingerprintId::edge},
-        {"edge-155", TlsFingerprintId::edge},
-        {"edge-158", TlsFingerprintId::edge},
-        {"edge-159", TlsFingerprintId::edge},
-        {"random", TlsFingerprintId::random},
-        {"tls12", TlsFingerprintId::tls12},
-    });
-
+    // Version labels describe the current implementation, never a selectable profile.
     [[nodiscard]] constexpr auto parse_tls_fingerprint_id(std::string_view name) noexcept -> std::optional<TlsFingerprintId> {
-        for (auto const& entry : tls_fingerprint_aliases)
-            if (entry.name == name) return entry.id;
+        for (auto const& entry : tls_fingerprint_baselines)
+            if (entry.canonical == name) return entry.id;
         return std::nullopt;
     }
 
@@ -125,7 +82,8 @@ export namespace utility {
         }
         std::string_view norm(buf.data(), raw.size());
 
-        if (auto exact = parse_tls_fingerprint_id(norm)) return tls_fingerprint_id_name(*exact);
+        for (auto const& entry : tls_fingerprint_baselines)
+            if (entry.canonical == norm) return entry.canonical;
         if (norm == "randomized" || norm == "randomized-alpn" || norm == "randomized-no-alpn") return "random";
         if (detail::matches_versioned_family(norm, "chrome")) return "chrome";
         if (detail::matches_versioned_family(norm, "firefox")) return "firefox";

@@ -59,7 +59,7 @@ export namespace tls {
 
     // Parse ECH server keys from in-memory text/PEM/binary representation.
     // Supports:
-    //  - `nexus generate ech-keypair` text ("PrivateKey: <b64>\nEchConfigList: <b64>")
+    //  - `nxc generate ech-keypair` text ("PrivateKey: <b64>\nEchConfigList: <b64>")
     //  - PEM "ECH KEYS" (RFC/draft binary container) or "ECH PRIVATE KEY" + "ECH CONFIG"
     //  - Raw binary [32-byte X25519 private key][ECHConfigList]
     [[nodiscard]] auto parse_ech_server_keys(std::span<std::uint8_t const> bytes)

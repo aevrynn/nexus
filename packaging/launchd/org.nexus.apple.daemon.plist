@@ -5,10 +5,10 @@
     <key>Label</key>
     <string>org.nexus.apple.daemon</string>
     <key>BundleProgram</key>
-    <string>Contents/Helpers/nexus</string>
+    <string>Contents/Helpers/nxp</string>
     <key>ProgramArguments</key>
     <array>
-        <string>Contents/Helpers/nexus</string>
+        <string>Contents/Helpers/nxp</string>
         <string>-D</string>
         <string>/Library/Application Support/NexusDesktop</string>
         <string>run</string>

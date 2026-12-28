@@ -1,6 +1,7 @@
 // Private HTTP/JSON formatting & parsing helpers for control_api HTTP server.
 export module control_api.http_format;
 import std;
+import relay.tun_tcp_resets;
 import control_api.types;
 import net.connect_stage;
 export import control_api.http_connection_json;
@@ -208,13 +209,6 @@ export namespace control_api::http_detail {
         return build_http_response(status, reason, "application/json", body);
     }
 
-    inline auto render_string_array_json(std::span<std::string const> items) -> std::string {
-        std::string out = "[";
-        for (std::size_t i = 0; i < items.size(); ++i) { if (i) out.push_back(','); out += json_escape(items[i]); }
-        out.push_back(']');
-        return out;
-    }
-
     inline auto render_component_health_json(control_api::ComponentHealth const& c, std::size_t count_override = 0) -> std::string {
         std::string out = std::format("{{\"state\":{},\"healthy\":{},\"count\":{}",
             json_escape(c.state), c.healthy ? "true" : "false", std::max(c.count, count_override));
@@ -360,25 +354,38 @@ export namespace control_api::http_detail {
         if (next > number(cursor)) cursor = std::to_string(next);
     }
 
-    inline auto build_log_command_args(std::string_view query) -> std::expected<std::vector<std::string>, std::string> {
-        std::vector<std::string> owned{"logs"};
+    inline constexpr std::array<std::string_view, 5> log_query_keys{"since", "level", "domain", "search", "limit"};
+    inline constexpr std::size_t kMaxLogFilters = log_query_keys.size() - 2; // Exclude cursor and batch size.
+    struct LogQuery {
+        std::string cursor;
+        std::vector<std::string> args;
+    };
+
+    inline auto parse_log_query(std::string_view query, bool stream) -> std::expected<LogQuery, std::string> {
+        LogQuery result;
         if (auto tail = find_query_param_raw(query, "tail")) {
             auto value = url_decode_once(*tail);
             if (!value || (*value != "0" && *value != "1")) return std::unexpected("invalid-tail");
             if (*value == "1") {
-                if (find_query_param_raw(query, "since") || find_query_param_raw(query, "stream"))
+                if (stream || find_query_param_raw(query, "since") || find_query_param_raw(query, "stream"))
                     return std::unexpected("invalid-tail");
-                owned.emplace_back("tail=1");
+                result.args.emplace_back("tail=1");
             }
         }
-        for (std::string_view key : {"since", "level", "domain", "search", "limit"}) {
+        for (auto key : log_query_keys) {
             auto raw = find_query_param_raw(query, key);
             if (!raw) continue;
             auto v = url_decode_once(*raw, true);
             if (!v) return std::unexpected("invalid-query");
-            if (!v->empty()) owned.push_back(std::string(key) + "=" + *v);
+            if (v->empty()) continue;
+            if (stream && key == "since") result.cursor = std::move(*v);
+            // Streams use a fixed batch size. Still validate the client's encoding.
+            else if (!stream || key != "limit") {
+                if (result.args.empty()) result.args.reserve(stream ? kMaxLogFilters : log_query_keys.size());
+                result.args.emplace_back(key).append("=").append(*v);
+            }
         }
-        return owned;
+        return result;
     }
 
     inline auto format_sse_logs(std::string_view wire, std::string& cursor, std::size_t max_out = 0) -> std::string {
@@ -402,10 +409,15 @@ export namespace control_api::http_detail {
             json_escape(snap.instance), snap.control_generation, snap.authorized_requests, snap.unauthorized_requests,
             snap.expired_requests, snap.reply_failed, snap.quic_excessive_load, snap.listeners.size(), active,
             snap.dns_detour_timeouts[0], snap.dns_detour_timeouts[1], snap.dns_detour_timeouts[2]);
-        for (std::size_t i = 0; i < snap.dns_detour_connect_timeouts.size(); ++i) {
-            if (i) out.push_back(',');
-            std::format_to(std::back_inserter(out), "\"{}\":{}", net::connect_stage_names[i], snap.dns_detour_connect_timeouts[i]);
-        }
+        auto counters = [&](std::span<std::string_view const> names, std::span<std::uint64_t const> counts) {
+            for (std::size_t i = 0; i < counts.size(); ++i) {
+                if (i) out.push_back(',');
+                std::format_to(std::back_inserter(out), "\"{}\":{}", names[i], counts[i]);
+            }
+        };
+        counters(net::connect_stage_names, snap.dns_detour_connect_timeouts);
+        out.append("},\"tun_tcp_resets\":{");
+        counters(relay::tcp_reset_reason_names, snap.tun_tcp_resets);
         out.append("}}\n");
         return out;
     }

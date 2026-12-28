@@ -70,16 +70,17 @@ namespace relay {
             bool upstream, std::uint64_t remaining, bool stop_on_drain = false) -> capy::task<bool> {
             auto stop = [&]() noexcept { return session.closed || (stop_on_drain && session.http_draining); };
             constexpr std::size_t kYieldBurstBytes = 512 * 1024;
-            if (!session.meters_principal_bytes() && remaining >= 64 * 1024 && session.splice_pipes && session.splice_pipe_pool) {
-                if (auto lease = session.splice_pipes->try_acquire()) {
-                    auto pipe = session.splice_pipe_pool->acquire();
+            if (!session.meters_principal_bytes() && remaining >= 64 * 1024 && session.resources && session.resources->splice_pipes) {
+                auto& resources = *session.resources;
+                if (auto lease = resources.splice_pipes->try_acquire()) {
+                    auto pipe = resources.splice_pipe_pool.acquire();
                     if (pipe.valid()) {
                         std::size_t in_pipe = 0, burst = 0, since_yield = 0;
-                        auto const max_cached = std::min(session.splice_pipes->limit(), session.splice_max_idle_pipes);
+                        auto const max_cached = std::min(resources.splice_pipes->limit(), resources.splice_max_idle_pipes);
                         struct Guard {
                             SplicePipePool* pool; SplicePipePool::Pipe pipe; std::size_t const& in_pipe; std::size_t max_cached;
                             ~Guard() { pool->release(pipe, in_pipe == 0, max_cached, Clock::now()); }
-                        } guard{session.splice_pipe_pool, pipe, in_pipe, max_cached};
+                        } guard{&resources.splice_pipe_pool, pipe, in_pipe, max_cached};
                         auto const chunk = std::min<std::size_t>(pipe.capacity, SplicePipePool::kTargetPipeSize);
                         auto flush = [&]() noexcept {
                             if (burst) { session.count_traffic(upstream, burst); session.touched = Clock::now(); burst = 0; }
@@ -128,8 +129,8 @@ namespace relay {
                     }
                 }
             }
-            DirectBufferPool::Lease pooled = (remaining >= 32 * 1024 && session.direct_buffers)
-                ? session.direct_buffers->try_acquire() : DirectBufferPool::Lease{};
+            DirectBufferPool::Lease pooled = (remaining >= 32 * 1024 && session.resources)
+                ? session.resources->direct_buffers.try_acquire() : DirectBufferPool::Lease{};
             std::array<std::uint8_t, http::max_connect_header_bytes> small;
             auto* ptr = pooled ? pooled.data() : small.data();
             auto const cap = pooled ? DirectBufferPool::kBufferSize : small.size();

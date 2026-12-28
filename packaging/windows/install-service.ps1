@@ -6,8 +6,8 @@ param(
     [Parameter(Position = 0)]
     [ValidateSet("install", "uninstall", "status")]
     [string]$Action = "install",
-    [string]$Name = "nexus",
-    [string]$BinaryPath = (Join-Path $PSScriptRoot "nexus.exe"),
+    [string]$Name = "nxd",
+    [string]$BinaryPath = (Join-Path $PSScriptRoot "nxd.exe"),
     [string]$ConfigPath = (Join-Path $PSScriptRoot "config.kdl")
 )
 
@@ -15,7 +15,7 @@ $ErrorActionPreference = "Stop"
 
 switch ($Action) {
     "install" {
-        if (-not (Test-Path $BinaryPath -PathType Leaf)) { throw "nexus.exe not found: $BinaryPath" }
+        if (-not (Test-Path $BinaryPath -PathType Leaf)) { throw "nxd.exe not found: $BinaryPath" }
         if (-not (Test-Path $ConfigPath -PathType Leaf)) { throw "config.kdl not found: $ConfigPath" }
         & $BinaryPath service install --name $Name --binary $BinaryPath --config $ConfigPath
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

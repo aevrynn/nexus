@@ -1,4 +1,5 @@
 import std;
+import cli.commands;
 import cli.route_files;
 import config;
 import state.dns_cache;
@@ -8,9 +9,9 @@ import state.file;
 
 namespace {
     auto help(std::ostream& out) -> void {
-        out << "usage: nexus state inspect --config <file>\n"
-               "       nexus state clear-cache --config <file> [--dns] [--rulesets]\n"
-               "       nexus state reset --config <file> --target fakeip|selectors --confirm\n";
+        out << cli::Usage{"usage: {} state inspect --config <file>\n"
+               "       {} state clear-cache --config <file> [--dns] [--rulesets]\n"
+               "       {} state reset --config <file> --target fakeip|selectors --confirm\n"};
     }
 
     auto report(::state::StateError const& error) -> int {

@@ -9,6 +9,7 @@
 %{!?pkg_version:%define pkg_version 0.1.0}
 %{!?pkg_release:%define pkg_release 1}
 %{!?with_core:%define with_core 1}
+%{!?with_tools:%define with_tools 0}
 %{!?with_desktop:%define with_desktop 1}
 %{!?with_slint_lib:%define with_slint_lib 0}
 
@@ -21,11 +22,24 @@ URL:            https://github.com/aevrynn/nexus
 AutoReqProv:    no
 Recommends:     ca-certificates
 Suggests:       systemd
+Suggests:       nexus-tools
 
 %description
 Standalone static musl + mimalloc + PGO network proxy core for Nexus with
 automatic Linux io_uring to epoll runtime fallback, hardened systemd service
 units, C ABI header, and shell completions.
+
+%if 0%{?with_tools}
+%package -n nexus-tools
+Summary:        Nexus command-line management tools
+AutoReqProv:    no
+Recommends:     ca-certificates
+Suggests:       nexus
+
+%description -n nexus-tools
+Convert rules and configuration, manage workspaces and subscriptions,
+run diagnostics and control an installed Nexus service.
+%endif
 
 %if 0%{?with_desktop}
 %package -n nexus-desktop
@@ -43,7 +57,7 @@ Recommends:     ca-certificates
 
 %description -n nexus-desktop
 Native Slint desktop controller for Nexus with a private static client-only
-core at /usr/lib/nexus-desktop/nexus. Ships no systemd service units and
+core at /usr/lib/nexus-desktop/nxp. Ships no systemd service units and
 installs cleanly independently or side-by-side with the standalone nexus package.
 %endif
 
@@ -54,28 +68,31 @@ installs cleanly independently or side-by-side with the standalone nexus package
 # Prebuilt binaries are supplied by scripts/package-linux-rpm.sh.
 
 %install
-rm -rf %{buildroot}
 
 %if 0%{?with_core}
-install -Dm0755 "%{core_bin}" "%{buildroot}/usr/bin/nexus"
+install -Dm0755 "%{core_bin}" "%{buildroot}/usr/bin/nxd"
 install -Dm0644 "%{repo_root}/include/nexus/core_c_api.h" "%{buildroot}/usr/include/nexus/core_c_api.h"
-install -Dm0644 "%{repo_root}/packaging/systemd/nexus.service" "%{buildroot}/usr/lib/systemd/system/nexus.service"
-install -Dm0644 "%{repo_root}/packaging/systemd/nexus@.service" "%{buildroot}/usr/lib/systemd/system/nexus@.service"
+install -Dm0644 "%{repo_root}/packaging/systemd/nxd.service" "%{buildroot}/usr/lib/systemd/system/nxd.service"
+install -Dm0644 "%{repo_root}/packaging/systemd/nxd@.service" "%{buildroot}/usr/lib/systemd/system/nxd@.service"
 install -Dm0644 "%{repo_root}/packaging/systemd/nexus-sysusers.conf" "%{buildroot}/usr/lib/sysusers.d/nexus.conf"
 install -Dm0644 "%{repo_root}/packaging/systemd/nexus.rules" "%{buildroot}/usr/share/polkit-1/rules.d/50-nexus.rules"
-install -Dm0644 "%{repo_root}/packaging/completions/nexus.bash" "%{buildroot}/usr/share/bash-completion/completions/nexus"
-install -Dm0644 "%{repo_root}/packaging/completions/_nexus" "%{buildroot}/usr/share/zsh/site-functions/_nexus"
-install -Dm0644 "%{repo_root}/packaging/completions/nexus.fish" "%{buildroot}/usr/share/fish/vendor_completions.d/nexus.fish"
+bash "%{repo_root}/packaging/completions/install-linux.sh" nxd "%{buildroot}/usr/share"
 install -Dm0644 "%{repo_root}/packaging/README.md" "%{buildroot}/usr/share/doc/nexus/README.md"
 %endif
 
+%if 0%{?with_tools}
+install -Dm0755 "%{tools_bin}" "%{buildroot}/usr/bin/nxc"
+bash "%{repo_root}/packaging/completions/install-linux.sh" nxc "%{buildroot}/usr/share"
+install -Dm0644 "%{repo_root}/packaging/README.md" "%{buildroot}/usr/share/doc/nexus-tools/README.md"
+%endif
+
 %if 0%{?with_desktop}
-install -Dm0755 "%{desktop_bin}" "%{buildroot}/usr/bin/nexus-desktop"
-install -Dm0755 "%{client_bin}" "%{buildroot}/usr/lib/nexus-desktop/nexus"
+install -Dm0755 "%{desktop_bin}" "%{buildroot}/usr/bin/nxui"
+install -Dm0755 "%{client_bin}" "%{buildroot}/usr/lib/nexus-desktop/nxp"
 %if 0%{?with_slint_lib}
 install -Dm0755 "%{slint_lib}" "%{buildroot}/usr/lib/nexus-desktop/libslint_cpp.so"
 if command -v patchelf >/dev/null 2>&1; then
-    patchelf --set-rpath '$ORIGIN/../lib/nexus-desktop' "%{buildroot}/usr/bin/nexus-desktop"
+    patchelf --set-rpath '$ORIGIN/../lib/nexus-desktop' "%{buildroot}/usr/bin/nxui"
 fi
 %endif
 install -Dm0644 "%{repo_root}/packaging/desktop/nexus-desktop.desktop" "%{buildroot}/usr/share/applications/nexus-desktop.desktop"
@@ -98,16 +115,25 @@ if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
 fi
 
 %files
-/usr/bin/nexus
+/usr/bin/nxd
 /usr/include/nexus/core_c_api.h
-/usr/lib/systemd/system/nexus.service
-/usr/lib/systemd/system/nexus@.service
+/usr/lib/systemd/system/nxd.service
+/usr/lib/systemd/system/nxd@.service
 /usr/lib/sysusers.d/nexus.conf
 /usr/share/polkit-1/rules.d/50-nexus.rules
-/usr/share/bash-completion/completions/nexus
-/usr/share/zsh/site-functions/_nexus
-/usr/share/fish/vendor_completions.d/nexus.fish
+/usr/share/bash-completion/completions/nxd
+/usr/share/zsh/site-functions/_nxd
+/usr/share/fish/vendor_completions.d/nxd.fish
 /usr/share/doc/nexus/README.md
+%endif
+
+%if 0%{?with_tools}
+%files -n nexus-tools
+/usr/bin/nxc
+/usr/share/bash-completion/completions/nxc
+/usr/share/zsh/site-functions/_nxc
+/usr/share/fish/vendor_completions.d/nxc.fish
+/usr/share/doc/nexus-tools/README.md
 %endif
 
 %if 0%{?with_desktop}
@@ -128,8 +154,8 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
 fi
 
 %files -n nexus-desktop
-/usr/bin/nexus-desktop
-/usr/lib/nexus-desktop/nexus
+/usr/bin/nxui
+/usr/lib/nexus-desktop/nxp
 %if 0%{?with_slint_lib}
 /usr/lib/nexus-desktop/libslint_cpp.so
 %endif

@@ -288,13 +288,24 @@ namespace socks5 {
         if(!packet)return {};
         return *packet;
     }
-    auto UdpIngress::send_selected(UdpPeer candidate,std::size_t outbound,std::optional<std::size_t> rule)
+    auto UdpIngress::send_selected(UdpPeer candidate,std::size_t outbound,std::optional<std::size_t> rule,
+        bool replaced_address,std::uint16_t dial_port)
         -> std::expected<void,UdpDirectError> {
         if(closed_ || association_.closed()) {close();return std::unexpected(UdpDirectError{Status::association_closed});}
         auto packet=pending_route();
         if(!packet)return std::unexpected(UdpDirectError{std::make_error_code(std::errc::operation_not_permitted)});
         if(std::chrono::steady_clock::now()>=input_metadata_.deadline)
             return std::unexpected(UdpDirectError{std::make_error_code(std::errc::timed_out)});
+        // Only the route decision may replace the target. Leave the original
+        // wire packet intact for replay, accounting and tunnel replies.
+        if (dial_port) packet->port=dial_port;
+        if (replaced_address) {
+            if (candidate.address_type!=1 && candidate.address_type!=4)
+                return std::unexpected(UdpDirectError{Status::invalid_address});
+            packet->address_type=candidate.address_type;
+            packet->address_length=candidate.address_type==1 ? 4 : 16;
+            std::copy_n(candidate.address.begin(),packet->address_length,packet->address.begin());
+        }
         auto checked=net::udp_validate_candidate(udp_target(*packet),udp_endpoint(candidate));
         if(!checked)return std::unexpected(UdpDirectError{checked.error()});
         auto target=udp_peer(*checked);

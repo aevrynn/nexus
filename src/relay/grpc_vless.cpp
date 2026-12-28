@@ -206,9 +206,7 @@ namespace relay {
             auto tls = tls::ClientProfile::load(server_name, ca, exchange == TlsKeyExchange::x25519 ? 0x001d : 0x11ec, exchange == TlsKeyExchange::x25519_mlkem768_only, alpn);
             if (!tls) return std::unexpected(tls.error());
             tls->certificate_pins.assign(pins.begin(), pins.end());
-            auto shape = tls::parse_fingerprint(config::tls_fingerprint_name(fingerprint));
-            if (!shape) return std::unexpected("invalid TLS fingerprint configuration");
-            auto created_shaped = tls::ShapedClientProfile::create(std::move(*tls), *shape, record_size_limit);
+            auto created_shaped = tls::ShapedClientProfile::create(std::move(*tls), fingerprint, record_size_limit);
             if (!created_shaped) return std::unexpected(created_shaped.error());
             shaped = std::move(*created_shaped);
         }

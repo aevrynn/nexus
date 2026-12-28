@@ -295,7 +295,7 @@ routing {
               directions->ordered_tcp->rules[1].set_index == 0 && !directions->ordered_tcp->rules[0].ip_cidr_match_source &&
               directions->ordered_tcp->rules[1].ip_cidr_match_source, "two directions share one rule-set definition");
         auto files = route_config::load_route_files(*parsed, "/tmp/c.kdl", true);
-        check(files.has_value(), "nexus check offline remote placeholder failed");
+        check(files.has_value(), "nxd check offline remote placeholder failed");
     }
 
     auto test_working_dir_and_config_dir() -> void {

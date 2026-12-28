@@ -13,7 +13,6 @@ export namespace tls {
     struct BrowserPresetSpec {
         bool valid = false;
         bool browser = false;
-        std::string_view baseline{};
         bool grease = false;
         bool grease_sigalgs = false;
         bool permute = false;
@@ -44,16 +43,16 @@ export namespace tls {
         switch (profile) {
         case Fingerprint::native:
             return BrowserPresetSpec{
-                .valid = true, .baseline = "native",
+                .valid = true,
             };
         case Fingerprint::tls13_grease:
             return BrowserPresetSpec{
-                .valid = true, .baseline = "tls13-grease",
+                .valid = true,
                 .grease = true, .grease_sigalgs = true, .compat_sid = true,
             };
         case Fingerprint::tls13_randomized:
             return BrowserPresetSpec{
-                .valid = true, .baseline = "tls13-randomized",
+                .valid = true,
                 .grease = true, .grease_sigalgs = true, .permute = true, .compat_sid = true,
                 .cert_comp = {CC::zlib, CC::brotli, CC::zstd}, .cert_comp_count = 3,
             };
@@ -62,7 +61,7 @@ export namespace tls {
             // chrome_root_store/root_store.textproto: GREASE sigalgs, ML-DSA-44/65/87, interleaved PKCS#1 sigs,
             // 28 TrustAnchors 0xca34, Brotli cert compression, ALPS 0x44cd, GREASE ECH, interior extension shuffle).
             return BrowserPresetSpec{
-                .valid = true, .browser = true, .baseline = "chrome-159",
+                .valid = true, .browser = true,
                 .grease = true, .grease_sigalgs = true, .permute = true,
                 .psk_kex_modes = true, .compat_sid = true, .grease_ech = true, .alps_h2 = true,
                 .trust_anchors = true, .interleave_pkcs1_sigs = true,
@@ -75,7 +74,7 @@ export namespace tls {
         case Fingerprint::edge:
             // Baseline: Chromium Edge 159 (aligned with Chromium 159 BoringSSL stack).
             return BrowserPresetSpec{
-                .valid = true, .browser = true, .baseline = "edge-159",
+                .valid = true, .browser = true,
                 .grease = true, .grease_sigalgs = true, .permute = true,
                 .psk_kex_modes = true, .compat_sid = true, .grease_ech = true, .alps_h2 = true,
                 .trust_anchors = true, .interleave_pkcs1_sigs = true,
@@ -90,7 +89,7 @@ export namespace tls {
             // 3 initial key shares X25519MLKEM768+X25519+P256, zlib/brotli/zstd cert comp,
             // P-521 group without FFDHE, ChaCha-before-AES256, SCT before KeyShare, delegated_credentials, GREASE ECH, RSL 16385).
             return BrowserPresetSpec{
-                .valid = true, .browser = true, .baseline = "firefox-162",
+                .valid = true, .browser = true,
                 .psk_kex_modes = true, .compat_sid = true, .grease_ech = true,
                 .delegated_credentials = true, .include_p521 = true, .third_key_share_p256 = true,
                 .default_rsl = std::uint16_t{16385},
@@ -105,7 +104,7 @@ export namespace tls {
             // Baseline: Safari 26.3 (AES-256-GCM first, P-521 group, zlib cert compression,
             // interleaved PKCS#1 sigs, Apple BoringSSL extension layout with GREASE bookends).
             return BrowserPresetSpec{
-                .valid = true, .browser = true, .baseline = "safari-26.3",
+                .valid = true, .browser = true,
                 .grease = true, .psk_kex_modes = true, .compat_sid = true, .include_p521 = true,
                 .interleave_pkcs1_sigs = true,
                 .tcp_min_pad = 517,
@@ -119,7 +118,7 @@ export namespace tls {
         case Fingerprint::ios:
             // Baseline: iOS 26.3 WebKit/Network.framework (aligned with Safari 26.3 PQ + zlib cert comp).
             return BrowserPresetSpec{
-                .valid = true, .browser = true, .baseline = "ios-26.3",
+                .valid = true, .browser = true,
                 .grease = true, .psk_kex_modes = true, .compat_sid = true, .include_p521 = true,
                 .interleave_pkcs1_sigs = true,
                 .tcp_min_pad = 517,
@@ -135,7 +134,7 @@ export namespace tls {
             // PQ hybrid curves X25519MLKEM768, ML-DSA-44/65/87 + interleaved PKCS#1 sigs,
             // ECDSA-first AEAD TLS 1.2 cipher order).
             return BrowserPresetSpec{
-                .valid = true, .browser = true, .baseline = "android-17",
+                .valid = true, .browser = true,
                 .psk_kex_modes = true, .compat_sid = true, .interleave_pkcs1_sigs = true,
                 .ciphers = {0x1301, 0x1302, 0x1303}, .cipher_count = 3,
                 .tls12_ciphers = {0xc02b, 0xc02c, 0xcca9, 0xc02f, 0xc030, 0xcca8},

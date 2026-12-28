@@ -36,7 +36,7 @@
 
 ## 静态内核分端复测
 
-2026-12-25，在同一台 Linux 主机上交替运行 [`b827df74`](https://github.com/aevrynn/nexus/actions/runs/51758243654) 与 [`e0addbb7`](https://github.com/aevrynn/nexus/actions/runs/51783326902) 的普通静态构建。每组 12 轮，8 路流共下载 1 GiB，两端轮换 CPU 12、16，驱动使用 CPU 6–11。只换 `nexus-client` 时固定使用基线服务端，整组替换时两端均运行对应版本的 `nexus`。表中每格依次为逐轮配对的吞吐变化与双端 CPU 时间每 GiB 变化的中位数。
+2026-12-25，在同一台 Linux 主机上交替运行 [`b827df74`](https://github.com/aevrynn/nexus/actions/runs/51758243654) 与 [`e0addbb7`](https://github.com/aevrynn/nexus/actions/runs/51783326902) 的普通静态构建。每组 12 轮，8 路流共下载 1 GiB，两端轮换 CPU 12、16，驱动使用 CPU 6–11。只换精简客户端时固定使用基线服务端，整组替换时两端均运行对应版本的完整内核。表中每格依次为逐轮配对的吞吐变化与双端 CPU 时间每 GiB 变化的中位数。
 
 | 后端 | 协议 | 只换客户端 | 同时换两端 |
 | --- | --- | ---: | ---: |
@@ -90,7 +90,7 @@ ccbc4f4c 的精简客户端在 io_uring 下出现较大波动。将 Hysteria 2 �
 
 相同源码下，双后端与单后端训练的吞吐变化在 −0.72% 至 +1.20% 之间，双端 CPU 时间变化在 −0.52% 至 +0.72% 之间。数据支持保留两种后端的训练覆盖，尚未观察到稳定的整体提速。
 
-程序 SHA-256 如下。
+下列 SHA-256 清单保留当时的归档文件名。两类程序分别对应当前的 `nxd` 和 `nxp`。
 
 ```text
 6bd33118  57c56917ef5f127c8e6c1a2d835b9c12c335da84a606468dcdfa9311e6c9743c  nexus
@@ -158,7 +158,7 @@ load      bd5720ecf2d5923fcbad4fb305b503d883ee5ea9f8bbdaecda9876a6d52637ca
 
 ### 发布 PGO 复测
 
-同机比较 [12 月 22 日草稿 a9e23203](https://github.com/aevrynn/nexus/actions/runs/50970701370) 和 [12 月 24 日 Linux 构建 4913e82d](https://github.com/aevrynn/nexus/actions/runs/51558724125)。从两份 Linux 发布压缩包中分别提取 `bin/nexus`，与各自的发布基准报告逐一核验 SHA-256。沿用上节 1 GiB、12 轮的四种配对方法。两端同时换版时的统计如下。
+同机比较 [12 月 22 日草稿 a9e23203](https://github.com/aevrynn/nexus/actions/runs/50970701370) 和 [12 月 24 日 Linux 构建 4913e82d](https://github.com/aevrynn/nexus/actions/runs/51558724125)。从两份历史 Linux 发布压缩包中分别提取完整内核，与各自的发布基准报告逐一核验 SHA-256。沿用上节 1 GiB、12 轮的四种配对方法。两端同时换版时的统计如下。
 
 | 场景 | 吞吐变化 | 两端 CPU 时间/GiB | 新版更快 |
 | --- | ---: | ---: | ---: |
@@ -201,7 +201,7 @@ TUIC 在两组 CPU 上分别只有 5 和 4 对更快。CPU 2 / 4 的 io_uring �
 
 ## 2026-12-24 QUIC 多流轮转与 TUIC 分片
 
-比较 [`3a24cfb6`](https://github.com/aevrynn/nexus/actions/runs/51538271917) 与 [`a9994f0c`](https://github.com/aevrynn/nexus/actions/runs/51543972039)。沿用下节的机器、静态内核构建类型、绑核、压测程序和版本顺序。新版 `nexus` 的 SHA-256 为 `b894e1e3de805ff6aebc3eb8e65dd241971e05b7d5557ed8ab1ec776b4266dfb`，两版都已通过随包校验。
+比较 [`3a24cfb6`](https://github.com/aevrynn/nexus/actions/runs/51538271917) 与 [`a9994f0c`](https://github.com/aevrynn/nexus/actions/runs/51543972039)。沿用下节的机器、静态内核构建类型、绑核、压测程序和版本顺序。新版完整内核的 SHA-256 为 `b894e1e3de805ff6aebc3eb8e65dd241971e05b7d5557ed8ab1ec776b4266dfb`，两版都已通过随包校验。
 
 每个单元格依次给出每段 **512 MiB / 1 GiB** 两批结果，各取 8 对的逐对变化中位数。总吞吐按单流、8 流各上传和下载一次的总字节数除以总耗时计算。8 流吞吐合计上传和下载。CPU 时间合计两端内核进程，按每 GiB 归一化。
 
@@ -231,8 +231,8 @@ TUIC 在两组 CPU 上分别只有 5 和 4 对更快。CPU 2 / 4 的 io_uring �
 
 | 文件 | SHA-256 |
 | --- | --- |
-| 基线 nexus | `7ed58a7e9a4fd94309c67c465d3554b9d3a61e9b1d81966023fd4342d404720c` |
-| 新版 nexus | `4dfe7ca435aa416c87172191caa753800ae9b00213e2ac5df383e48013a4c5e9` |
+| 基线完整内核 | `7ed58a7e9a4fd94309c67c465d3554b9d3a61e9b1d81966023fd4342d404720c` |
+| 新版完整内核 | `4dfe7ca435aa416c87172191caa753800ae9b00213e2ac5df383e48013a4c5e9` |
 | 共用压测端 | `1854cfc1a8251524b841e61ea421e2f3d547c8084bfedaef7d4c0a0e2644f4dd` |
 
 两个后端分别测试 Hysteria 2 和 TUIC。每组并发 4 个 SOCKS5 UDP 会话，每会话发送 1,024 包，窗口 8 包，载荷 16–1,152 字节。两版各通过 16,384 包的端点、序号与内容校验，也都通过[连续两次换路和连续丢三包后的恢复测试](../../tests/quic_active_migration.py)。
@@ -279,15 +279,15 @@ CPU 2 与 3 共用物理核，4 与 5 共用另一物理核。客户端固定在
 
 ### 复现长流测量
 
-按上文下载两个 CI 内核，使用本次更新后的压测程序。先用 `lscpu -e=CPU,CORE,SOCKET` 确认本机拓扑。示例需要 Linux 支持非特权用户命名空间。两个版本可独立指定，省略 `--server-nexus` 时两端使用同一版本。
+按[获取 CI 内核](benchmarks.md#获取可对照的-ci-内核)下载两份完整内核。以下命令沿用 `CANDIDATE_RUN` 和 `BASE_RUN`，以当前的 `nxd` 文件名为例。先用 `lscpu -e=CPU,CORE,SOCKET` 确认本机拓扑。示例需要 Linux 支持非特权用户命名空间。两个版本可独立指定，省略 `--server-nexus` 时两端使用同一版本。
 
 ```bash
 mkdir -p target/benchmarks
 g++ -std=c++20 -O3 -pthread tests/bench/loopback.cpp -o target/benchmarks/nexus-load
 NEXUS_IO_BACKEND=epoll unshare -Urn bash -c 'ip link set lo up && exec "$@"' run \
   taskset -c 0-1 python3 tests/bench_native.py --routes hysteria2 \
-  --nexus target/benchmarks/ci-51525184576/nexus \
-  --server-nexus target/benchmarks/ci-51503169150/nexus \
+  --nexus "target/benchmarks/ci-${CANDIDATE_RUN}/nxd" \
+  --server-nexus "target/benchmarks/ci-${BASE_RUN}/nxd" \
   --client-cpu 2 --server-cpu 4 --load-cpus 6-11 \
   --load target/benchmarks/nexus-load --mib 512 --connections 0
 ```
@@ -306,8 +306,8 @@ NEXUS_IO_BACKEND=epoll unshare -Urn bash -c 'ip link set lo up && exec "$@"' run
 
 | 文件 | SHA-256 |
 | --- | --- |
-| 基线 nexus | `ae4ddf717117c42f7a4a1257591e341eca0e13e15ac338a5f4f6238e2da512db` |
-| 新版 nexus | `7ed58a7e9a4fd94309c67c465d3554b9d3a61e9b1d81966023fd4342d404720c` |
+| 基线完整内核 | `ae4ddf717117c42f7a4a1257591e341eca0e13e15ac338a5f4f6238e2da512db` |
+| 新版完整内核 | `7ed58a7e9a4fd94309c67c465d3554b9d3a61e9b1d81966023fd4342d404720c` |
 | 两版共用的压测端 | `4b413b1770ded2a043439fe5ad17db6b9a287aa2762f25ca0aac13e1b70c8651` |
 
 ### 客户端发送结束，等待服务端回复

@@ -10,8 +10,10 @@ namespace cli::control_detail {
 
     auto dispatch_control_request(std::string_view wire, ControlRole role, ControlHandler handler)
         -> std::expected<std::string, std::string>;
+#ifndef NEXUS_CONTROL_SEQPACKET
     auto send_control_once(std::string_view path, std::uint32_t owner_uid, std::span<std::string const> tokens)
         -> std::expected<std::string, std::pair<int, std::string>>;
+#endif
     auto validate_control_socket_path(std::string_view path) noexcept -> bool;
     auto control_peer_uid(int fd) noexcept -> std::optional<std::uint32_t>;
     auto fill_control_random(std::span<std::uint8_t> out) noexcept -> bool;
@@ -64,4 +66,10 @@ export namespace cli {
     };
 
     auto run_control(int argc, char** argv) -> int;
+#if defined(NEXUS_CONTROL_SEQPACKET) && defined(MCPP_FEATURE_MANAGEMENT) && !defined(MCPP_FEATURE_RUNTIME_ONLY)
+    // One foreground management operation. Cancellation also interrupts pending socket waits.
+    [[nodiscard]] auto request_local_control(std::string_view path, std::optional<std::uint32_t> server_uid,
+        std::span<std::string const> tokens, std::stop_token stop = {},
+        std::chrono::steady_clock::time_point deadline = {}) -> std::expected<std::string, std::string>;
+#endif
 }

@@ -42,7 +42,7 @@ namespace socks5 {
         }
     }
     auto UdpIngress::send_alias(UdpDatagram const& domain,UdpPeer candidate,std::shared_ptr<void> lease,
-        std::optional<std::size_t> rule,std::optional<std::size_t> predicate,std::size_t outbound)
+        std::optional<std::size_t> rule,std::optional<std::size_t> predicate,std::size_t outbound,std::uint16_t dial_port)
         -> std::expected<void,UdpDirectError> {
         using Clock=std::chrono::steady_clock;
         if (closed_ || association_.closed()) { close(); return std::unexpected(UdpDirectError{Status::association_closed}); }
@@ -56,7 +56,9 @@ namespace socks5 {
         auto now=Clock::now();
         if (now>=input_metadata_.deadline)
             return std::unexpected(UdpDirectError{std::make_error_code(std::errc::timed_out)});
-        auto checked=net::udp_validate_candidate(udp_target(domain),udp_endpoint(candidate));
+        auto destination=udp_target(domain);
+        if (dial_port) destination.port=dial_port;
+        auto checked=net::udp_validate_candidate(destination,udp_endpoint(candidate));
         if (!checked) return std::unexpected(UdpDirectError{checked.error()});
         auto target=udp_peer(*checked);
         if (allow_target_ && !allow_target_(filter_context_,target))

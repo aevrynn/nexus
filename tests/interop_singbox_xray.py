@@ -23,6 +23,8 @@ import tempfile
 import threading
 import time
 
+from e2e_harness import tools_binary
+
 
 def free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -117,9 +119,9 @@ def find_nexus_bin() -> pathlib.Path:
     if env := os.environ.get("NEXUS_BIN"):
         return pathlib.Path(env)
     root = pathlib.Path(__file__).resolve().parent.parent
-    cands = sorted(root.glob("target/*/*/bin/nexus"), key=lambda p: p.stat().st_mtime, reverse=True)
+    cands = sorted(root.glob("target/*/*/bin/nxd"), key=lambda p: p.stat().st_mtime, reverse=True)
     if not cands:
-        raise RuntimeError("nexus binary not found; build with `mcpp build --features profile-linux nexus`")
+        raise RuntimeError("Build nxd with `mcpp build --features profile-linux nxd`")
     return cands[0]
 
 
@@ -324,7 +326,7 @@ routing {{ final "vl" }}
                      [str(nexus_bin), "run", "-c", str(nx_cfg)], nx_port, echo_port)
 
             # 6. Nexus <-> Nexus VLESS Encryption (PQ zero-TLS) + plaintext HTTPUpgrade
-            gen = subprocess.check_output([str(nexus_bin), "generate", "vless-enc"], text=True)
+            gen = subprocess.check_output([tools_binary(nexus_bin), "generate", "vless-enc"], text=True)
             dec_val = enc_val = ""
             for line in gen.splitlines():
                 s = line.strip()

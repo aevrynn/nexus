@@ -18,10 +18,7 @@ data class OvpnConvertResult(
     val errors: List<String> = emptyList(),
 )
 
-/**
- * Core-powered `.ovpn` detection, CLI argv builder, JSON response parser, and Workspace v2 converter
- * for `nexus convert-config --from ovpn --emit-nodes-json`.
- */
+/** Detects `.ovpn` profiles and converts the native importer's JSON response to Workspace v2 nodes. */
 object OvpnImportBridge {
     fun looksLikeOvpnConfig(raw: String): Boolean {
         val text = raw.trim()

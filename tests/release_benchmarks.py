@@ -64,7 +64,7 @@ def verify(report, backend, commit, digest):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("nexus", type=Path)
+    parser.add_argument("nexus", metavar="nxd", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--commit", default=os.environ.get("GITHUB_SHA"))
     args = parser.parse_args()

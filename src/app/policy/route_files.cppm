@@ -16,7 +16,13 @@ export namespace route_config {
         std::filesystem::path config_path_;
         // Local files stay owned inline. A remote body can outlive the
         // configuration generation that originally fetched it.
-        using File = std::variant<std::string, std::shared_ptr<std::string const>>;
+        struct RemoteFile {
+            std::shared_ptr<std::string const> body;
+            // Only structural validation is shared. Direction, predicate
+            // restrictions, pins and aggregate budgets belong to each use.
+            std::shared_ptr<rules::MmapMatcher const> nxmm;
+        };
+        using File = std::variant<std::string, RemoteFile>;
         std::map<std::string,File,std::less<>> files_;
         std::map<std::string,std::shared_ptr<rules::MmapMatcher const>,std::less<>> mmaps_;
         std::map<std::filesystem::path,std::shared_ptr<rules::MmapMatcher const>> sidecars_;
@@ -24,13 +30,17 @@ export namespace route_config {
     public:
         explicit RuleFileInput(std::string_view config_path,bool allow_unfetched_remote=false)
             : config_path_(config_path),allow_unfetched_remote_(allow_unfetched_remote) {}
-        auto seed(std::string key,std::string content) -> void { files_.insert_or_assign(std::move(key),std::move(content)); }
+        auto seed(std::string key,std::string content) -> void {
+            seed_shared(std::move(key),std::make_shared<std::string const>(std::move(content)));
+        }
         auto seed_shared(std::string key,std::shared_ptr<std::string const> content) -> void {
-            if (content) files_.insert_or_assign(std::move(key),std::move(content));
-            else seed(std::move(key), {});
+            if (!content) content=std::make_shared<std::string const>();
+            files_.insert_or_assign(std::move(key),RemoteFile{std::move(content),{}});
         }
         [[nodiscard]] auto allows_unfetched_remote() const noexcept -> bool { return allow_unfetched_remote_; }
         [[nodiscard]] auto read(std::string const& path) -> std::expected<std::string_view,std::string>;
+        [[nodiscard]] auto open_remote_nxmm(std::string const& url,
+            std::size_t max_bytes = rules::max_input_bytes) -> std::expected<std::shared_ptr<rules::MmapMatcher const>,std::string>;
         [[nodiscard]] auto map_srs(std::string_view data, bool match_source, config::StateOptions const& state)
             -> std::shared_ptr<rules::MmapMatcher const>;
         [[nodiscard]] auto open_mapped(std::string const& path,

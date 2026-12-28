@@ -236,7 +236,7 @@ discover = [
 [targets.nexus-desktop-bridge]
 kind = "lib"
 
-[targets.nexus-desktop]
+[targets.nxui]
 kind = "bin"
 main = "src/main.cpp"
 required_features = ["gui-local"]

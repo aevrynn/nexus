@@ -1,11 +1,15 @@
 export module cli.dns_transports;
 import std;
+import capy;
+import corosio;
 import config;
 import dns.corosio_query;
 import dns.input_budget;
 import dns.message;
 import dns.quic_query;
 import functional;
+import logging;
+import logging.cli;
 import net.connect_stage;
 import platform.ip_address;
 import platform.socket_options;
@@ -106,6 +110,13 @@ export namespace cli {
     inline auto detour_timeouts() noexcept { return read_detour_counts(detour_timeout_counts()); }
     inline auto detour_connect_timeouts() noexcept { return read_detour_counts(detour_connect_timeout_counts()); }
 
+    // A zero idle limit installs diagnostics without retaining a session lease.
+    auto configure_dns_detours(corosio::io_context&, std::chrono::milliseconds idle_limit,
+                               logging::Runtime const* logs, bool tun = false) -> void;
+    auto reap_idle_dns_detours(corosio::io_context&, std::chrono::steady_clock::time_point now) noexcept -> void;
+    auto retire_dns_detours(corosio::io_context&, bool stop = false,
+                            std::span<std::size_t const> outbounds = {}) noexcept -> void;
+
     [[nodiscard]] auto convert_mdns_response(dns::Question const& question, std::uint16_t id,
         std::span<std::uint8_t const> mdns_wire) -> std::expected<std::optional<dns::Response>, dns::detail::UdpError>;
     [[nodiscard]] auto resolve_dhcp_endpoint(platform::IpAddress const& ip, std::string_view scope,
@@ -140,6 +151,38 @@ export namespace cli {
                    entry.kind == config::DnsServerKind::openvpn ||
                    entry.kind == config::DnsServerKind::openconnect;
         });
+    }
+
+    // A direct named client resolves via its explicit server. Only a
+    // proxied client or DNS detour can need the physical dialer table.
+    [[nodiscard]] inline auto http_fetch_config(config::Config const& source,
+        std::vector<config::NamedHttpClient> clients) -> config::Config {
+        config::Config result;
+        result.state = source.state;
+        result.http_clients = std::move(clients);
+        result.default_http_client = source.default_http_client;
+        result.direct_connect_timeout_ms = source.direct_connect_timeout_ms;
+        result.direct_tcp_options = source.direct_tcp_options;
+        result.direct_network = source.direct_network;
+        if (uses_proxy_dns(source.dns) || std::ranges::any_of(result.http_clients,
+                [](auto const& client) { return client.outbound_index != 0; })) {
+            // Indices identify positions in the complete ordered table.
+            // Keep the DNS policy for outbound bootstrap and nested detours.
+            result.dns = source.dns;
+            config::Config::visit_outbound_members([&](auto field, std::string_view) {
+                result.*field = source.*field;
+                return true;
+            });
+            result.endpoints = source.endpoints;
+        } else if (source.dns) {
+            auto& dns = result.dns.emplace();
+            dns.servers = source.dns->servers;
+            dns.views = source.dns->views;
+            dns.final = source.dns->final;
+            dns.strategy = source.dns->strategy;
+            dns.edns = source.dns->edns;
+        }
+        return result;
     }
 
     struct EndpointDnsBindingKey {
@@ -410,4 +453,25 @@ export namespace cli {
         owned->snapshot.queries=std::move(*prepared);
         return snapshot;
     }
+}
+
+namespace cli::plain_dns_detail {
+    using Clock = std::chrono::steady_clock;
+    using Error = dns::detail::UdpError;
+    using Answer = std::expected<dns::Response, Error>;
+    using Snapshot = std::shared_ptr<dns::detail::TransportSnapshot const>;
+    using Endpoint = corosio::endpoint;
+    using Context = corosio::io_context;
+
+    auto detour_logs(Context&) noexcept -> logging::Runtime const*;
+    [[gnu::cold]] auto timed_out(Context&, dns::Question const&, DetourTimeout, net::ConnectStage) noexcept
+        -> std::unexpected<Error>;
+
+    inline auto record_connect_timeout(relay::Session const& session) noexcept -> void {
+        detour_connect_timeout_counts()[std::to_underlying(session.connect_stage)].fetch_add(1, std::memory_order_relaxed);
+    }
+    auto query_tcp(Context& io, relay::Server& server, std::size_t outbound, Snapshot snapshot,
+                   Endpoint peer, dns::Question const& question, std::uint16_t id, dns::Bytes encoded,
+                   Clock::time_point deadline, dns::InputBudget& budget,
+                   std::stop_token stop, std::stop_token network) -> capy::task<Answer>;
 }

@@ -1,6 +1,9 @@
 // TCP channel and flow handler for the routed TUN host.
 export module cli.tun_tcp;
 import std;
+import logging;
+import logging.cli;
+import net.connect_stage;
 import capy;
 import corosio;
 import cli.tun_owner_lookup;
@@ -8,6 +11,7 @@ import cli.tun_tcp_dns;
 import net.udp_dial;
 import relay;
 import relay.stream_relay;
+import relay.tun_tcp_resets;
 import rules;
 import sniff.route_tcp;
 import sniff.tcp;
@@ -64,7 +68,9 @@ export namespace cli::tun_enabled {
                 auto result = channel.engine().read(channel.id, std::span(bytes).first(amount), now_ms());
                 if (!result || result->connection_error) co_return {Stop::io_error, state, {}};
                 if (result->bytes) {
-                    (void)sniffer.feed(std::span(bytes).first(result->bytes));
+                    auto accepted = sniffer.feed(std::span(bytes).first(result->bytes));
+                    if (accepted.consumed != result->bytes)
+                        co_return {Stop::io_error, accepted, std::make_error_code(std::errc::protocol_error)};
                     continue;
                 }
                 if (result->eof) co_return {Stop::eof, sniffer.finish(), {}};
@@ -139,15 +145,59 @@ export namespace cli::tun_enabled {
 
     struct TunTcpOps {
         using Clock = std::chrono::steady_clock;
+        using Reason = relay::TcpResetReason;
+
+        // A setup failure can precede a reset or a local abort. Keep it
+        // distinct from reset accounting, which requires an accepted RST.
+        [[gnu::cold]] static auto report_setup(void const* context, relay::Session const& session, bool redirected,
+                                               relay::TcpSetupFailure const& info) noexcept -> void {
+            auto const* logs = static_cast<logging::Runtime const*>(context);
+            if (!logs || !logging::enabled_any(logging::Domain::tun, logging::Level::debug)) return;
+            auto why = session.tcp_failure;
+            if (why == Reason::canceled) return;
+            auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - session.started);
+            auto stage = why == Reason::connect || why == Reason::connect_timeout
+                ? net::connect_stage_names[std::to_underlying(session.connect_stage)] : std::string_view{"-"};
+            constexpr std::array<std::string_view, 4> sources{"explicit", "fakeip", "reverse", "sniffed"};
+            auto source = info.rule ? sources[std::to_underlying(info.rule->domain_source)] : std::string_view{"-"};
+            try {
+                logs->emit(logging::Level::debug, logging::Domain::tun, 124, {.session_id = session.traffic.id()},
+                    "TCP setup failed: reason={} stage={} elapsed-ms={} path={} ip-version={} route-rule={} "
+                    "domain-source={} name-source={} reverse-match={} name={}",
+                    relay::tcp_reset_reason_names[std::to_underlying(why)], stage, elapsed.count(),
+                    redirected ? "auto-redirect" : "tun", info.ip_version,
+                    info.rule ? info.rule->source_index + 1 : 0, source, info.name_source,
+                    info.reverse_match, logs->private_text(info.name));
+            } catch (...) {}
+        }
+
+        [[gnu::cold]] static auto report_unanswered(void const* context, relay::ActiveConnection const& row,
+                                                    bool redirected) noexcept -> void {
+            if (!logging::enabled_any(logging::Domain::tun, logging::Level::debug)) return;
+            auto* logs = static_cast<logging::Runtime const*>(context);
+            auto const& route = *row.route;
+            auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - row.started);
+            try {
+                logs->emit(logging::Level::debug, logging::Domain::tun, 126,
+                    {.session_id = row.id, .generation = row.route_generation},
+                    "TCP closed without download: elapsed-ms={} path={} destination-port={} outbound-index={} route-rule={}",
+                    elapsed.count(), redirected ? "auto-redirect" : "tun", row.destination_port,
+                    route.outbound, route.rule ? *route.rule + 1 : 0);
+            } catch (...) {}
+        }
 
         template<class Impl, class Table, class Engine>
-        static auto reset_or_abort(Impl& host, Table& tbl, Engine& eng, tcp::ConnectionId id) noexcept -> void {
+        static auto reset_or_abort(Impl& host, Table& tbl, Engine& eng, tcp::ConnectionId id, Reason reason) noexcept -> void {
+            // Backpressure can mean an unrelated packet was already pending.
+            // Count a retained RST only when this call changed the flow state.
+            auto* conn = tbl.get(id);
+            bool const already_reset = conn && conn->state() == tcp::ConnectionState::reset;
             auto res = eng.reset(id, now_ms());
-            if (res && res->notification.delivered) { host.notify_tx(); return; }
-            if (res && res->notification.backpressured) {
-                if (auto* conn = tbl.get(id); conn && conn->state() == tcp::ConnectionState::reset) {
-                    host.notify_tx(); return;
-                }
+            if (res && (res->notification.delivered ||
+                        (res->notification.backpressured && conn && conn->state() == tcp::ConnectionState::reset))) {
+                if (!already_reset) relay::record_tun_tcp_reset(reason);
+                host.notify_tx();
+                return;
             }
             (void)tbl.abort(id);
         }
@@ -177,7 +227,7 @@ export namespace cli::tun_enabled {
             auto* conn = tbl.get(id);
             if (!ep || !conn) { guard.finalized = true; co_return; }
             auto lease_opt = host.routing.acquire_session();
-            if (!lease_opt) { reset_or_abort(host, tbl, eng, id); guard.finalized = true; co_return; }
+            if (!lease_opt) { reset_or_abort(host, tbl, eng, id, Reason::quota); guard.finalized = true; co_return; }
 
             relay::Session session(host.routing.executor_context());
             host.routing.attach_session(session, std::move(*lease_opt));
@@ -206,8 +256,8 @@ export namespace cli::tun_enabled {
                 if (!owner->process_path.empty() || !owner->process_paths.empty() ||
                     !owner->user.empty() || !owner->package_name.empty()) {
                     auto& ex = session.ensure_mutable_extras();
-                    if (!owner->process_path.empty()) ex.process_path = std::move(owner->process_path);
-                    if (!owner->process_paths.empty()) ex.process_paths = std::move(owner->process_paths);
+                    if (!owner->process_paths.empty()) ex.set_process_paths(std::move(owner->process_paths));
+                    else if (!owner->process_path.empty()) ex.process_path = std::move(owner->process_path);
                     if (!owner->user.empty()) ex.source_user = std::move(owner->user);
                     if (!owner->package_name.empty()) ex.package_name = std::move(owner->package_name);
                 }
@@ -223,10 +273,15 @@ export namespace cli::tun_enabled {
             if (session.ordered_tcp) {
                 auto dns = host.cfg.dns_hijack_tcp ? &TunTcpDnsOps::template serve_tcp_dns<TcpChannel<Impl, IsV6>> : nullptr;
                 result = co_await relay::route_ordered_stream_tcp(session, host.routing.executor_context(), req, &ch,
-                    &TcpChannel<Impl, IsV6>::sniff_client, dns);
-            } else if ((co_await relay::dial_destination(session, host.routing.executor_context(),
-                           policy, req, src_ep, session.handshake_deadline)) == 0) {
-                result = Result::connected;
+                    &TcpChannel<Impl, IsV6>::sniff_client, dns, host.routing.tcp_setup_observer());
+            } else {
+                auto code = co_await relay::dial_destination(session, host.routing.executor_context(),
+                    policy, req, src_ep, session.handshake_deadline);
+                if (!code) result = Result::connected;
+                else {
+                    if (code == 6 && session.tcp_failure == Reason::connect) session.tcp_failure = Reason::connect_timeout;
+                    if (auto* observer = host.routing.tcp_setup_observer()) observer->report(session, false);
+                }
             }
             if (result == Result::rejected_drop) {
                 (void)tbl.abort(id);
@@ -235,22 +290,29 @@ export namespace cli::tun_enabled {
                 co_return;
             }
             if (result == Result::rejected || session.closed) {
-                reset_or_abort(host, tbl, eng, id);
+                reset_or_abort(host, tbl, eng, id, host.stop_flag.load(std::memory_order_relaxed)
+                    ? Reason::canceled : session.tcp_failure);
                 guard.finalized = true;
                 session.close();
                 co_return;
             }
             if (result == Result::connected) {
+                session.tcp_failure = Reason::transfer;
                 session.relaying = true;
                 session.touched = Clock::now();
                 (void)co_await capy::when_all(
                     relay::stream_relay::direction(session, relay::stream_relay::upload(session, ch)),
                     relay::stream_relay::direction(session, relay::stream_relay::download(session, ch)));
+                if (auto* observer = host.routing.tcp_setup_observer()) observer->finished(session, false);
             }
             bool graceful = false;
-            if (!session.closed) graceful = co_await ch.finish();
+            if (!session.closed) {
+                session.tcp_failure = Reason::finish;
+                graceful = co_await ch.finish();
+            }
             if (graceful && tbl.get(id)) (void)tbl.detach(id);
-            else if (!graceful && tbl.get(id)) reset_or_abort(host, tbl, eng, id);
+            else if (!graceful && tbl.get(id)) reset_or_abort(host, tbl, eng, id,
+                host.stop_flag.load(std::memory_order_relaxed) ? Reason::canceled : session.tcp_failure);
             guard.finalized = true;
             session.close();
         }

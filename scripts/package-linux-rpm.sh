@@ -1,20 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Builds dual Linux RPM packages via rpmbuild + packaging/rpm/nexus.spec with ZERO conflicts:
+# Builds Linux RPM packages via rpmbuild + packaging/rpm/nexus.spec:
 #   1. nexus-<ver>-<rel>.<arch>.rpm         (standalone static core + systemd units + completions)
-#   2. nexus-desktop-<ver>-<rel>.<arch>.rpm (Slint GUI + private /usr/lib/nexus-desktop/nexus, NO systemd)
+#   2. nexus-tools-<ver>-<rel>.<arch>.rpm (optional management commands + completions)
+#   3. nexus-desktop-<ver>-<rel>.<arch>.rpm (Slint GUI + private /usr/lib/nexus-desktop/nxp, NO systemd)
 #
 # Usage:
 #   ./scripts/package-linux-rpm.sh \
-#     --core-bin <static-nexus> \
-#     --client-bin <static-client-only-nexus> \
-#     --desktop-bin <nexus-desktop> \
+#     --core-bin <nxd> [--tools-bin <nxc>] \
+#     --client-bin <nxp> \
+#     --desktop-bin <nxui> \
 #     [--slint-lib <libslint_cpp.so>] \
 #     [--version 0.1.0] [--release 1] [--arch x86_64] [--out-dir dist/rpm] [--only both|core|desktop]
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CORE_BIN=""
+TOOLS_BIN=""
 CLIENT_BIN=""
 DESKTOP_BIN=""
 SLINT_LIB="${NEXUS_SLINT_LIB:-}"
@@ -35,6 +37,8 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         --core-bin) CORE_BIN="${2:?--core-bin requires a path}"; shift 2 ;;
         --core-bin=*) CORE_BIN="${1#*=}"; shift ;;
+        --tools-bin) TOOLS_BIN="${2:?--tools-bin requires a path}"; shift 2 ;;
+        --tools-bin=*) TOOLS_BIN="${1#*=}"; : "${TOOLS_BIN:?--tools-bin requires a path}"; shift ;;
         --client-bin) CLIENT_BIN="${2:?--client-bin requires a path}"; shift 2 ;;
         --client-bin=*) CLIENT_BIN="${1#*=}"; shift ;;
         --desktop-bin) DESKTOP_BIN="${2:?--desktop-bin requires a path}"; shift 2 ;;
@@ -52,7 +56,7 @@ while [ "$#" -gt 0 ]; do
         --only) ONLY="${2:?--only requires both|core|desktop}"; shift 2 ;;
         --only=*) ONLY="${1#*=}"; shift ;;
         -h|--help)
-            sed -n '4,14p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '4,15p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *) echo "error: unknown argument: $1" >&2; exit 2 ;;
@@ -75,14 +79,22 @@ command -v rpm >/dev/null 2>&1 || { echo "error: rpm command not found" >&2; exi
 # RPM Version cannot contain '-'
 VERSION="${VERSION#v}"
 VERSION="${VERSION//-/.}"
+source "$ROOT/scripts/package-linux-files.sh"
+check_linux_package_names "$VERSION" "$RELEASE"
 
 WITH_CORE=0
+WITH_TOOLS=0
 WITH_DESKTOP=0
 WITH_SLINT=0
 if [ "$ONLY" = "both" ] || [ "$ONLY" = "core" ]; then
     WITH_CORE=1
     [ -n "$CORE_BIN" ] && [ -x "$CORE_BIN" ] || { echo "error: executable --core-bin required" >&2; exit 1; }
     CORE_BIN="$(resolve_abs "$CORE_BIN")"
+fi
+if [ -n "$TOOLS_BIN" ]; then
+    [ -f "$TOOLS_BIN" ] && [ -x "$TOOLS_BIN" ] || { echo "error: executable --tools-bin required" >&2; exit 1; }
+    TOOLS_BIN="$(resolve_abs "$TOOLS_BIN")"
+    WITH_TOOLS=1
 fi
 if [ "$ONLY" = "both" ] || [ "$ONLY" = "desktop" ]; then
     WITH_DESKTOP=1
@@ -113,86 +125,25 @@ mkdir -p "$TOPDIR"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS} "$OUT_DIR"
 
 RPM_DEFS=(
     --define "_topdir $TOPDIR"
+    --define "_rpmdir $TOPDIR/RPMS"
+    --define "_rpmfilename %%{ARCH}/%%{NAME}-%%{VERSION}-%%{RELEASE}.%%{ARCH}.rpm"
     --define "repo_root $ROOT"
     --define "pkg_version $VERSION"
     --define "pkg_release $RELEASE"
     --define "with_core $WITH_CORE"
+    --define "with_tools $WITH_TOOLS"
     --define "with_desktop $WITH_DESKTOP"
     --define "with_slint_lib $WITH_SLINT"
 )
 [ "$WITH_CORE" -eq 1 ] && RPM_DEFS+=(--define "core_bin $CORE_BIN")
+[ "$WITH_TOOLS" -eq 1 ] && RPM_DEFS+=(--define "tools_bin $TOOLS_BIN")
 [ "$WITH_DESKTOP" -eq 1 ] && RPM_DEFS+=(--define "desktop_bin $DESKTOP_BIN" --define "client_bin $CLIENT_BIN")
 [ "$WITH_SLINT" -eq 1 ] && RPM_DEFS+=(--define "slint_lib $SLINT_LIB")
 
 rpmbuild -bb --target "${RPM_ARCH}-linux" "${RPM_DEFS[@]}" "$ROOT/packaging/rpm/nexus.spec"
 
-CORE_RPM=""
-DESKTOP_RPM=""
-while IFS= read -r rpm_path; do
-    bn="$(basename "$rpm_path")"
-    cp "$rpm_path" "$OUT_DIR/$bn"
-    case "$bn" in
-        nexus-desktop-*.rpm) DESKTOP_RPM="$OUT_DIR/$bn" ;;
-        nexus-*.rpm) CORE_RPM="$OUT_DIR/$bn" ;;
-    esac
-done < <(find "$TOPDIR/RPMS" -name '*.rpm' -type f | sort)
-
-verify_rpm_files() {
-    local core_rpm="$1" desktop_rpm="$2"
-    local core_list="" desktop_list=""
-    if [ -n "$core_rpm" ]; then
-        core_list="$(rpm -qlp "$core_rpm" | sort)"
-        echo "==> Verified $(basename "$core_rpm"):"
-        echo "$core_list" | sed 's/^/  /'
-        for req in \
-            /usr/bin/nexus \
-            /usr/include/nexus/core_c_api.h \
-            /usr/lib/sysusers.d/nexus.conf \
-            /usr/lib/systemd/system/nexus.service \
-            /usr/lib/systemd/system/nexus@.service \
-            /usr/share/polkit-1/rules.d/50-nexus.rules \
-            /usr/share/bash-completion/completions/nexus \
-            /usr/share/zsh/site-functions/_nexus \
-            /usr/share/fish/vendor_completions.d/nexus.fish; do
-            grep -qxF "$req" <<< "$core_list" || { echo "FAIL: $(basename "$core_rpm") missing $req" >&2; exit 1; }
-        done
-    fi
-    if [ -n "$desktop_rpm" ]; then
-        desktop_list="$(rpm -qlp "$desktop_rpm" | sort)"
-        echo "==> Verified $(basename "$desktop_rpm"):"
-        echo "$desktop_list" | sed 's/^/  /'
-        for req in \
-            /usr/bin/nexus-desktop \
-            /usr/lib/nexus-desktop/nexus \
-            /usr/share/applications/nexus-desktop.desktop \
-            /usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg; do
-            grep -qxF "$req" <<< "$desktop_list" || { echo "FAIL: $(basename "$desktop_rpm") missing $req" >&2; exit 1; }
-        done
-        if grep -Eq 'systemd|\.service$|^/usr/bin/nexus$' <<< "$desktop_list"; then
-            echo "FAIL: $(basename "$desktop_rpm") contains forbidden systemd or /usr/bin/nexus paths!" >&2
-            exit 1
-        fi
-    fi
-    if [ -n "$core_rpm" ] && [ -n "$desktop_rpm" ]; then
-        local overlap
-        overlap="$(comm -12 <(printf '%s\n' "$core_list") <(printf '%s\n' "$desktop_list"))"
-        if [ -n "$overlap" ]; then
-            echo "FAIL: file overlap between nexus and nexus-desktop RPMs:" >&2
-            echo "$overlap" >&2
-            exit 1
-        fi
-        echo "==> Dual .rpm isolation check PASS: ZERO file overlap, ZERO systemd units in nexus-desktop."
-    fi
-}
-
-[ "$WITH_CORE" -eq 0 ] || [ -n "$CORE_RPM" ] || { echo "FAIL: nexus RPM not produced" >&2; exit 1; }
-[ "$WITH_DESKTOP" -eq 0 ] || [ -n "$DESKTOP_RPM" ] || { echo "FAIL: nexus-desktop RPM not produced" >&2; exit 1; }
-verify_rpm_files "$CORE_RPM" "$DESKTOP_RPM"
-
-(
-    cd "$OUT_DIR"
-    shopt -s nullglob
-    rpms=(*.rpm)
-    [ "${#rpms[@]}" -gt 0 ] && sha256sum "${rpms[@]}" > SHA256SUMS
-)
-ls -lh "$OUT_DIR"/*.rpm "$OUT_DIR/SHA256SUMS"
+packages=()
+[ "$WITH_CORE" -eq 1 ] && packages+=(nexus)
+[ "$WITH_TOOLS" -eq 1 ] && packages+=(nexus-tools)
+[ "$WITH_DESKTOP" -eq 1 ] && packages+=(nexus-desktop)
+collect_linux_packages "$TOPDIR/RPMS/$RPM_ARCH" "$VERSION-$RELEASE.$RPM_ARCH.rpm" "$OUT_DIR" "${packages[@]}"

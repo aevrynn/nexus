@@ -186,11 +186,12 @@ export namespace socks5 {
         }
         [[nodiscard]] auto lookahead_route(std::size_t) const noexcept -> std::optional<UdpRouteLookahead>;
         [[nodiscard]] auto remember_lookahead_sniff(std::size_t,std::optional<std::string>,bool matched=false) -> bool;
-        [[nodiscard]] auto send_selected(UdpPeer candidate,std::size_t outbound,std::optional<std::size_t> rule={})
+        [[nodiscard]] auto send_selected(UdpPeer candidate,std::size_t outbound,std::optional<std::size_t> rule={},
+            bool replaced_address=false,std::uint16_t dial_port=0)
             -> std::expected<void,UdpDirectError>;
         [[nodiscard]] auto send_alias(UdpDatagram const& domain,UdpPeer target,
             std::shared_ptr<void> lease,std::optional<std::size_t> rule={},
-            std::optional<std::size_t> predicate={},std::size_t outbound=0)
+            std::optional<std::size_t> predicate={},std::size_t outbound=0,std::uint16_t dial_port=0)
             -> std::expected<void,UdpDirectError>;
         auto discard_route() noexcept -> void;
         [[nodiscard]] auto reply_route(std::span<std::uint8_t const>) -> std::expected<UdpReplyStatus,UdpDirectError>;

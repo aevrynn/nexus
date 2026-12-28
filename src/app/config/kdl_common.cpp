@@ -26,6 +26,45 @@ namespace config::kdl {
         auto value = property(node, name);
         return value ? string(*value) : nullptr;
     }
+    auto optional_text(Value const* value, bool& valid) noexcept -> std::string const* {
+        if (!value) return nullptr;
+        auto text = string(*value);
+        if (!text) valid = false;
+        return text;
+    }
+    auto parse_subnet(std::string_view text, SubnetMode mode) -> std::expected<ParsedSubnet, SubnetError> {
+        auto slash = text.find('/');
+        auto ip = platform::parse_ip_address(text.substr(0, slash));
+        if (!ip) return std::unexpected(SubnetError::address);
+        unsigned bits = ip->size * 8u;
+        if (slash != text.npos) {
+            auto suffix = text.substr(slash + 1);
+            auto [end, ec] = std::from_chars(suffix.data(), suffix.data() + suffix.size(), bits);
+            if (ec != std::errc{} || end != suffix.data() + suffix.size() || bits > ip->size * 8u)
+                return std::unexpected(SubnetError::prefix);
+        } else if (mode == SubnetMode::match) return std::unexpected(SubnetError::prefix);
+        // Match conditions preserve host bits. A client subnet sent upstream is canonicalized.
+        if (mode == SubnetMode::network) {
+            auto whole = bits / 8, remaining = bits % 8;
+            if (remaining) ip->bytes[whole++] &= static_cast<std::uint8_t>(0xffu << (8 - remaining));
+            std::fill(ip->bytes.begin() + whole, ip->bytes.end(), 0);
+        }
+        return ParsedSubnet{ip->bytes, ip->size, static_cast<std::uint8_t>(bits)};
+    }
+    auto PropertyIndex::collect(Node const& node, std::span<Value const*> values) const noexcept -> bool {
+        std::ranges::fill(values, nullptr);
+        if (values.size() != keys.size()) return false;
+        bool valid = true;
+        for (auto const& [key, value] : node.properties) {
+            if (key.size() > longest) { valid = false; continue; }
+            auto pos = bucket(key);
+            while (slots[pos] && keys[slots[pos] - 1] != key)
+                pos = (pos + 1) % slots.size();
+            if (!slots[pos] || values[slots[pos] - 1]) valid = false;
+            else values[slots[pos] - 1] = &value;
+        }
+        return valid;
+    }
     auto scalar(Node const& node) -> std::string const* {
         return node.properties.empty() && node.children.empty() ? argument(node) : nullptr;
     }

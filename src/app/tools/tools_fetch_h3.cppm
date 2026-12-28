@@ -1,4 +1,4 @@
-// HTTP/3 single-request driver for `nexus tools fetch` (direct or routed UDP outbound).
+// HTTP/3 single-request driver for `nxc tools fetch` (direct or routed UDP outbound).
 export module cli.tools_fetch_h3;
 import std;
 import capy;

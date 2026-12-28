@@ -108,7 +108,7 @@ async def run(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("nexus", type=Path)
+    parser.add_argument("nexus", metavar="nxd", type=Path)
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--cpu", type=int)
     parser.add_argument("--sessions", type=int, default=256)

@@ -133,7 +133,8 @@ export namespace platform::network {
         auto operator==(EgressFingerprint const&) const -> bool = default;
     };
 
-    [[nodiscard]] inline auto compute_egress_fingerprint(Snapshot const& snap, EgressResetScope const& scope) -> EgressFingerprint {
+    [[nodiscard]] inline auto compute_egress_fingerprint(Snapshot const& snap, EgressResetScope const& scope,
+        std::uint8_t family = 0) -> EgressFingerprint {
         EgressFingerprint fp{};
         Link const* target = nullptr;
         if (!scope.bind_interface.empty()) {
@@ -157,6 +158,7 @@ export namespace platform::network {
         if (!fp.interface_index) return fp;
         for (auto const& addr : snap.addresses) {
             if (addr.index != fp.interface_index || addr.scope != constants::rt_scope_universe) continue;
+            if (family && addr.family != family) continue;
             if ((addr.flags & (constants::ifa_f_tentative | constants::ifa_f_dadfailed)) != 0) continue;
             if (addr.family == constants::af_inet) {
                 EgressPrefix p{.family = constants::af_inet, .prefix = std::min<std::uint8_t>(addr.prefix, 32)};
@@ -195,6 +197,13 @@ export namespace platform::network {
         EgressFingerprint last_{};
         std::shared_ptr<Snapshot const> last_snapshot_{};
     public:
+        // A DNS detour may use a different physical path than the direct
+        // outbound. Retain the old snapshot only on a new monitor generation.
+        [[nodiscard]] auto previous_generation(Snapshot const& next) const noexcept -> std::shared_ptr<Snapshot const> {
+            if (!last_snapshot_ || last_snapshot_->generation == next.generation) return {};
+            return last_snapshot_;
+        }
+
         [[nodiscard]] auto observe(Snapshot const& snap, EgressResetScope const& scope) -> bool {
             bool const scope_changed = !initialized_ || last_bind_interface_ != scope.bind_interface ||
                 last_network_namespace_ != scope.network_namespace ||

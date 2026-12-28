@@ -229,8 +229,8 @@ namespace desktop {
         if (auto v = trim_str(overrides.service_config_path); !v.empty()) p.service_config_path = utf8_to_path(v);
         if (auto v = trim_str(overrides.log_dir); !v.empty()) p.log_dir = utf8_to_path(v);
 
-        // Core binary lookup order (strictly isolated from standalone CLI defaults unless on PATH)
-        std::string_view const exe_name = (env.platform == DesktopPlatform::windows) ? "nexus.exe" : "nexus";
+        // Search only for the client runtime. Attaching to nxd is explicit.
+        std::string_view const exe_name = (env.platform == DesktopPlatform::windows) ? "nxp.exe" : "nxp";
         if (auto ov = trim_str(overrides.core_binary_path); !ov.empty()) {
             p.core_binary_path = utf8_to_path(ov);
             p.core_source = CoreBinarySource::user_override;
@@ -241,14 +241,14 @@ namespace desktop {
             auto rel_lib = !env.exe_dir.empty()
                 ? (env.exe_dir / ".." / "lib" / "nexus-desktop" / exe_name).lexically_normal()
                 : std::filesystem::path{};
-            auto const sys_lib_path = std::filesystem::path("/usr/lib/nexus-desktop/nexus");
+            auto const sys_lib_path = std::filesystem::path("/usr/lib/nexus-desktop") / exe_name;
             if (!rel_lib.empty() && rel_lib != sys_lib_path && is_exec(rel_lib)) {
                 p.core_binary_path = std::move(rel_lib);
                 p.core_source = CoreBinarySource::bundled_adjacent;
             } else if (is_exec(sys_lib_path)) {
                 p.core_binary_path = sys_lib_path;
                 p.core_source = CoreBinarySource::system_lib;
-            } else if (auto sys_exec = std::filesystem::path("/usr/libexec/nexus-desktop/nexus"); is_exec(sys_exec)) {
+            } else if (auto sys_exec = std::filesystem::path("/usr/libexec/nexus-desktop") / exe_name; is_exec(sys_exec)) {
                 p.core_binary_path = std::move(sys_exec);
                 p.core_source = CoreBinarySource::system_libexec;
             } else if (!env.exe_dir.empty() && is_exec(env.exe_dir / exe_name)) {

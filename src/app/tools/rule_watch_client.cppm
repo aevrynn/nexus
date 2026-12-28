@@ -1,11 +1,10 @@
-// Signal handling & trust dependency tracking for rule watch clients.
+// Track trust dependencies and pool clients across validated HTTPS refreshes.
 export module cli.rule_watch_client;
 import std;
 import corosio;
 import cli.dns_transports;
 import cli.route_files;
 import cli.rule_fetch_alternative;
-export import cli.watch_signal_arm;
 import config;
 import http.named_client;
 import platform.os_fs;
@@ -15,18 +14,6 @@ import state.core;
 export namespace cli::rule_fetch_detail {
     using FileIdentity = std::tuple<std::uint64_t, std::uint64_t, std::uint64_t, std::int64_t, std::int64_t, std::int64_t, std::int64_t>;
     using WatchDependencies = std::vector<FileIdentity>;
-
-    struct WatchState {
-        std::string config;
-        std::optional<Alternative> alternative;
-        std::optional<PublishedValidator> validator;
-        std::optional<WatchDependencies> dependencies;
-        std::unique_ptr<http::NamedHttpClient> client;
-    };
-
-    inline auto wait_watch_interval(WatchState& watch, std::chrono::steady_clock::time_point next) -> void {
-        wait_watch_interval_on(watch.client ? &watch.client->executor() : nullptr, next);
-    }
 
     inline auto query_file_identity(char const* path, bool follow) -> std::optional<FileIdentity> {
         if (!path || !path[0]) return std::nullopt;

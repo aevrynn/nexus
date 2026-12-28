@@ -3,6 +3,8 @@ export module cli.proxy_dns_reload;
 import std;
 import cli.proxy_run_state;
 import cli.route_files;
+import cli.outbounds;
+import cli.dns_transports;
 import config;
 import coro.async_scheduler;
 import dns.message_program;
@@ -57,7 +59,6 @@ export namespace cli::run_detail {
         std::vector<Entry> entries_;
         std::uint64_t generation_ = 0;
         std::uint64_t active_generation_ = 0;
-        std::string active_source_;
         std::atomic<bool> updated_{false};
         std::shared_ptr<void> http_pool_;
         coro::AsyncLoop loop_;
@@ -73,8 +74,8 @@ export namespace cli::run_detail {
                 sha256_equal_ci(e.spec.sha256, spec.sha256) && e.client_sig == csig;
         }
 
-        static auto collect(config::Config const& config) -> std::expected<std::vector<config::BlockRules>, std::string> {
-            std::vector<config::BlockRules> out;
+        static auto collect(config::Config const& config) -> std::expected<std::vector<config::BlockRules const*>, std::string> {
+            std::vector<config::BlockRules const*> out;
             // Views point into config, not the growing output vector.
             std::map<std::string_view, std::string_view> hashes;
             auto add = [&](config::BlockRules const& spec) -> std::expected<void, std::string> {
@@ -85,7 +86,7 @@ export namespace cli::run_detail {
                         return std::unexpected("conflicting sha256 declarations for remote rule-set URL: " + spec.url);
                     return {};
                 }
-                out.push_back(spec);
+                out.push_back(&spec);
                 return {};
             };
             for (auto const& [tag, spec] : config.route_sets)
@@ -103,7 +104,6 @@ export namespace cli::run_detail {
         ~RemoteRulesetManager() { stop(); }
         auto stop() noexcept -> void {
             loop_.stop();
-            active_source_.clear();
             active_generation_ = 0;
             http_pool_.reset();
         }
@@ -118,53 +118,12 @@ export namespace cli::run_detail {
         }
         [[nodiscard]] auto consume_updated() noexcept -> bool { return updated_.exchange(false, std::memory_order_acq_rel); }
 
-        auto fetch_initial(config::Config const& config, std::string_view source, route_config::RuleFileInput& input,
+        auto fetch_initial(config::Config const& config, route_config::RuleFileInput& input,
             ConfigFetchStop stop = {}) -> std::expected<void, std::string> {
+            auto initial = prepare_reload(config, input, stop, true);
+            if (!initial) return std::unexpected(std::move(initial.error()));
             if (stop.stop_requested()) return std::unexpected("remote rule-set load canceled");
-            auto specs_exp = collect(config);
-            if (!specs_exp) return std::unexpected(std::move(specs_exp.error()));
-            auto const& specs = *specs_exp;
-            if (specs.empty()) {
-                std::lock_guard lock(mutex_);
-                if (stop.stop_requested()) return std::unexpected("remote rule-set load canceled");
-                entries_.clear();
-                ++generation_;
-                return {};
-            }
-            auto now = std::chrono::steady_clock::now();
-            auto now_unix = cli::current_unix_seconds();
-            std::vector<Entry> loaded;
-            loaded.reserve(specs.size());
-            for (auto const& spec : specs) {
-                if (stop.stop_requested()) return std::unexpected("remote rule-set load canceled");
-                auto csig = cli::http_client_signature(config, spec.http_client);
-                if (auto fresh = cli::probe_fresh_managed_ruleset_cache(config, source, spec, now_unix)) {
-                    auto body = std::make_shared<std::string const>(std::move(fresh->body));
-                    input.seed_shared(spec.url, body);
-                    auto elapsed_ms = static_cast<std::uint64_t>(spec.update_interval_ms) - fresh->remaining_ms;
-                    loaded.push_back({spec, std::move(body), std::move(fresh->validator), std::move(csig),
-                        fresh->fetched_at, now - std::chrono::milliseconds(elapsed_ms),
-                        now + std::chrono::milliseconds(fresh->remaining_ms)});
-                    continue;
-                }
-                if (!stop.arm()) return std::unexpected("cannot register remote rule-set cancellation");
-                if (stop.stop_requested()) return std::unexpected("remote rule-set load canceled");
-                auto fetched = cli::fetch_managed_ruleset(config, source, spec, {}, true, stop.token);
-                if (stop.stop_requested()) return std::unexpected("remote rule-set load canceled");
-                if (!fetched) return std::unexpected("remote rule-set " + spec.url + ": " + fetched.error());
-                if (auto ok = route_config::verify_remote_ruleset_sha256(spec, fetched->body); !ok)
-                    return std::unexpected(std::move(ok.error()));
-                auto done_steady = std::chrono::steady_clock::now();
-                auto fetched_at = fetched->fetched_at ? fetched->fetched_at : cli::current_unix_seconds();
-                auto body = std::make_shared<std::string const>(std::move(fetched->body));
-                input.seed_shared(spec.url, body);
-                loaded.push_back({spec, std::move(body), std::move(fetched->validator), std::move(csig),
-                    fetched_at, done_steady, done_steady + std::chrono::milliseconds(spec.update_interval_ms)});
-            }
-            std::lock_guard lock(mutex_);
-            if (stop.stop_requested()) return std::unexpected("remote rule-set load canceled");
-            entries_ = std::move(loaded);
-            ++generation_;
+            commit_reload(std::move(*initial));
             return {};
         }
 
@@ -173,8 +132,8 @@ export namespace cli::run_detail {
             for (auto const& entry : entries_) input.seed_shared(entry.spec.url, entry.body);
         }
 
-        auto prepare_reload(config::Config const& config, std::string_view source, route_config::RuleFileInput& input,
-            ConfigFetchStop stop = {}) -> std::expected<StagedReload, std::string> {
+        auto prepare_reload(config::Config const& config, route_config::RuleFileInput& input,
+            ConfigFetchStop stop = {}, bool cold_start = false) -> std::expected<StagedReload, std::string> {
             if (stop.stop_requested()) return std::unexpected("remote rule-set load canceled");
             auto specs_exp = collect(config);
             if (!specs_exp) return std::unexpected(std::move(specs_exp.error()));
@@ -182,7 +141,7 @@ export namespace cli::run_detail {
             StagedReload staged{};
             if (specs.empty()) return staged;
             std::vector<Entry> existing;
-            {
+            if (!cold_start) {
                 std::lock_guard lock(mutex_);
                 existing = entries_;
             }
@@ -191,13 +150,26 @@ export namespace cli::run_detail {
             staged.entries_.reserve(specs.size());
             auto now = std::chrono::steady_clock::now();
             auto now_unix = cli::current_unix_seconds();
-            for (auto const& spec : specs) {
+            for (auto const* ref : specs) {
+                auto const& spec = *ref;
                 if (stop.stop_requested()) return std::unexpected("remote rule-set load canceled");
                 auto csig = cli::http_client_signature(config, spec.http_client);
+                if (cold_start) {
+                    if (auto fresh = cli::probe_fresh_managed_ruleset_cache(config, spec, now_unix)) {
+                        auto body = std::make_shared<std::string const>(std::move(fresh->body));
+                        input.seed_shared(spec.url, body);
+                        auto elapsed_ms = static_cast<std::uint64_t>(spec.update_interval_ms) - fresh->remaining_ms;
+                        staged.entries_.push_back({spec, std::move(body), std::move(fresh->validator), std::move(csig),
+                            fresh->fetched_at, now - std::chrono::milliseconds(elapsed_ms),
+                            now + std::chrono::milliseconds(fresh->remaining_ms)});
+                        continue;
+                    }
+                }
                 auto found = by_url.find(spec.url);
                 auto const* it = found == by_url.end() ? nullptr : found->second;
-                if (it && same_identity(*it, spec, csig) && it->body && !it->body->empty() &&
-                    route_config::verify_remote_ruleset_sha256(spec, *it->body).has_value()) {
+                // Entry bodies are immutable. The disk, initial fetch and
+                // refresh paths all validate the pin before installing them.
+                if (it && same_identity(*it, spec, csig) && it->body && !it->body->empty()) {
                     auto rem_unix = cli::compute_remaining_refresh_ms(it->fetched_at, now_unix, spec.update_interval_ms);
                     auto steady_elapsed_ms = (it->fetched_steady != std::chrono::steady_clock::time_point{})
                         ? std::chrono::duration_cast<std::chrono::milliseconds>(now - it->fetched_steady).count() : 0;
@@ -217,7 +189,7 @@ export namespace cli::run_detail {
                 }
                 if (!stop.arm()) return std::unexpected("cannot register remote rule-set cancellation");
                 if (stop.stop_requested()) return std::unexpected("remote rule-set load canceled");
-                auto fetched = cli::fetch_managed_ruleset(config, source, spec, {}, true, stop.token);
+                auto fetched = cli::fetch_managed_ruleset(config, spec, {}, true, stop.token);
                 if (stop.stop_requested()) return std::unexpected("remote rule-set load canceled");
                 if (!fetched) return std::unexpected("remote rule-set " + spec.url + ": " + fetched.error());
                 if (auto ok = route_config::verify_remote_ruleset_sha256(spec, fetched->body); !ok)
@@ -239,111 +211,146 @@ export namespace cli::run_detail {
                 std::lock_guard lock(mutex_);
                 entries_.swap(staged.entries_);
                 ++generation_;
+                updated_.store(false, std::memory_order_release);
             }
             staged.entries_.clear(); // Release old bodies outside the manager lock.
             if (now_empty) stop();
-            else loop_.notify();
         }
 
-        auto start_background(config::Config config, std::string source, logging::Runtime& logs) -> void {
-            auto specs_exp = collect(config);
-            if (!specs_exp) return;
-            auto const& specs = *specs_exp;
-            std::uint64_t current_gen = 0;
+        // fetch_initial and commit_reload already prepared the unique entries,
+        // validators and deadlines. Never reconstruct them from the configuration
+        // under the lock or keep an extra copy of the original KDL.
+        auto start_background(config::Config const& config, logging::Runtime& logs) -> void {
+            std::uint64_t current;
+            std::vector<config::NamedHttpClient> clients;
+            bool running = loop_.running();
             {
-                auto now = std::chrono::steady_clock::now();
                 std::lock_guard lock(mutex_);
-                bool changed = specs.size() != entries_.size();
-                if (!changed) {
-                    for (std::size_t i = 0; i < specs.size(); ++i) {
-                        auto const& a = entries_[i].spec;
-                        auto const& b = specs[i];
-                        auto csig = cli::http_client_signature(config, b.http_client);
-                        if (!same_identity(entries_[i], b, csig) || a.update_interval_ms != b.update_interval_ms) {
-                            changed = true;
-                            break;
-                        }
-                    }
+                if (entries_.empty()) return;
+                current = generation_;
+                if (running && current == active_generation_) return;
+                // A client used only by another feature must not pull its
+                // entire outbound table into the ruleset worker.
+                for (auto const& client : config.http_clients) {
+                    if (std::ranges::any_of(entries_, [&](Entry const& e) {
+                            return (e.spec.http_client.empty() ? config.default_http_client : e.spec.http_client) == client.name;
+                        })) clients.push_back(client);
                 }
-                if (changed) {
-                    std::map<std::string_view, Entry const*> by_url;
-                    for (auto const& entry : entries_) by_url.emplace(entry.spec.url, &entry);
-                    std::vector<Entry> next;
-                    next.reserve(specs.size());
-                    for (auto const& spec : specs) {
-                        auto csig = cli::http_client_signature(config, spec.http_client);
-                        auto found = by_url.find(spec.url);
-                        if (found != by_url.end() && same_identity(*found->second, spec, csig)) {
-                            auto const& prior = *found->second;
-                            next.push_back({spec, prior.body, prior.validator, std::move(csig),
-                                prior.fetched_at, prior.fetched_steady, prior.next_refresh});
-                        } else next.push_back({spec, {}, {}, std::move(csig), 0, {}, now});
-                    }
-                    entries_ = std::move(next);
-                    ++generation_;
-                }
-                current_gen = generation_;
             }
-            if (specs.empty()) {
-                stop();
-                return;
-            }
-            if (loop_.running()) {
-                if (source == active_source_ && current_gen == active_generation_) return;
-                stop();
-            }
-            active_source_ = source;
-            active_generation_ = current_gen;
+            if (running) stop();
+            active_generation_ = current;
             if (!http_pool_) http_pool_ = cli::create_managed_http_pool();
-            loop_.start([this, cfg = std::move(config), src = std::move(source), &logs](std::stop_token token)
+            auto snapshot = cli::http_fetch_config(config, std::move(clients));
+            loop_.start([this, cfg = std::move(snapshot), current, &logs](std::stop_token token)
                 -> std::optional<coro::SchedulerClock::time_point> {
                 auto now = coro::SchedulerClock::now();
-                std::vector<std::tuple<std::size_t, config::BlockRules, cli::RulesetValidator>> due;
                 auto earliest = coro::SchedulerClock::time_point::max();
-                std::uint64_t gen_snap = 0;
-                {
-                    std::lock_guard lock(mutex_);
-                    gen_snap = generation_;
-                    for (std::size_t i = 0; i < entries_.size(); ++i) {
-                        if (now >= entries_[i].next_refresh)
-                            due.emplace_back(i, entries_[i].spec, entries_[i].validator);
-                        else if (entries_[i].next_refresh < earliest)
-                            earliest = entries_[i].next_refresh;
+                bool changed = false;
+                std::size_t index = 0;
+                for (;;) {
+                    // Pin a single immutable body. Downloads, comparisons, pin
+                    // checks and final release of the old bytes all run unlocked.
+                    config::BlockRules spec;
+                    cli::RulesetValidator validator;
+                    std::shared_ptr<std::string const> body;
+                    {
+                        std::lock_guard lock(mutex_);
+                        if (current != generation_ || token.stop_requested()) return std::nullopt;
+                        while (index < entries_.size() && now < entries_[index].next_refresh)
+                            earliest = std::min(earliest, entries_[index++].next_refresh);
+                        if (index == entries_.size()) {
+                            changed = changed && !updated_.exchange(true, std::memory_order_acq_rel);
+                            break;
+                        }
+                        auto const& entry = entries_[index];
+                        spec = entry.spec;
+                        validator = entry.validator;
+                        body = entry.body;
                     }
-                }
-                bool any_changed = false;
-                for (auto const& [idx, spec, validator] : due) {
+                    auto res = cli::fetch_managed_ruleset(cfg, spec, validator, false, token, http_pool_.get());
                     if (token.stop_requested()) return std::nullopt;
-                    auto res = cli::fetch_managed_ruleset(cfg, src, spec, validator, false, token, http_pool_.get());
-                    if (token.stop_requested()) return std::nullopt;
-                    auto done_steady = coro::SchedulerClock::now();
-                    auto next_at = done_steady + std::chrono::milliseconds(spec.update_interval_ms);
-                    std::lock_guard lock(mutex_);
-                    if (generation_ != gen_snap || idx >= entries_.size() || entries_[idx].spec.url != spec.url)
-                        continue;
-                    entries_[idx].next_refresh = next_at;
-                    if (next_at < earliest) earliest = next_at;
-                    if (!res) {
+                    auto done = coro::SchedulerClock::now();
+                    auto next_at = done + std::chrono::milliseconds(spec.update_interval_ms);
+                    earliest = std::min(earliest, next_at);
+                    std::shared_ptr<std::string const> replacement;
+                    if (res && !res->unchanged && !res->body.empty() && (!body || *body != res->body)) {
+                        if (auto ok = route_config::verify_remote_ruleset_sha256(spec, res->body); !ok)
+                            res = std::unexpected(std::move(ok.error()));
+                        else replacement = std::make_shared<std::string const>(std::move(res->body));
+                    }
+                    {
+                        std::lock_guard lock(mutex_);
+                        if (current != generation_ || token.stop_requested()) return std::nullopt;
+                        auto& entry = entries_[index++];
+                        entry.next_refresh = next_at;
+                        if (res) {
+                            if (replacement) {
+                                entry.body = std::move(replacement);
+                                changed = true;
+                            }
+                            entry.fetched_at = res->fetched_at ? res->fetched_at : cli::current_unix_seconds();
+                            entry.fetched_steady = done;
+                            entry.validator = std::move(res->validator);
+                        }
+                    }
+                    if (!res)
                         logs.emit(logging::Level::warn, logging::Domain::route, 103, {},
                             "remote rule-set refresh failed: {}", logs.private_text(res.error()));
-                        continue;
-                    }
-                    if (!res->unchanged && !res->body.empty() && (!entries_[idx].body || res->body != *entries_[idx].body)) {
-                        if (auto ok = route_config::verify_remote_ruleset_sha256(spec, res->body); !ok) {
-                            logs.emit(logging::Level::warn, logging::Domain::route, 103, {},
-                                "remote rule-set refresh failed: {}", logs.private_text(ok.error()));
-                            continue;
-                        }
-                        entries_[idx].body = std::make_shared<std::string const>(std::move(res->body));
-                        any_changed = true;
-                    }
-                    entries_[idx].fetched_at = res->fetched_at ? res->fetched_at : cli::current_unix_seconds();
-                    entries_[idx].fetched_steady = done_steady;
-                    entries_[idx].validator = std::move(res->validator);
                 }
-                if (any_changed) updated_.store(true, std::memory_order_release);
+                if (changed) notify_proxy_control_wakeup();
                 return earliest;
             });
         }
+    };
+
+    // One owner for the exact files of a single reload attempt, including
+    // speculative live publication and the listener rebuild it may fall back to.
+    class ReloadFiles {
+        RemoteRulesetManager& manager_;
+        std::string_view system_secrets_;
+        std::optional<RemoteRulesetManager::StagedReload> staged_;
+
+        auto seed(config::Config const& cfg) -> std::expected<void, std::string> {
+            if (stop.stop_requested()) return std::unexpected("configuration reload canceled");
+            if (staged_) return {};
+            auto remote = manager_.prepare_reload(cfg, input, stop);
+            if (!remote) return std::unexpected(std::move(remote.error()));
+            staged_.emplace(std::move(*remote));
+            return {};
+        }
+    public:
+        route_config::RuleFileInput input;
+        ConfigFetchStop stop;
+        ReloadFiles(RemoteRulesetManager& manager, std::string_view path,
+                    std::string_view system_secrets = {}, ConfigFetchStop cancel = {})
+            : manager_(manager), system_secrets_(system_secrets), input(path), stop(std::move(cancel)) {}
+        ReloadFiles(ReloadFiles const&) = delete;
+        auto operator=(ReloadFiles const&) -> ReloadFiles& = delete;
+
+        // The system endpoint fingerprint can include DNS rules. Do not fetch
+        // unrelated remote files just to preflight local DNS sources.
+        auto system_changed(config::Config const& cfg) -> std::expected<bool, std::string> {
+            if (system_secrets_.empty()) return false;
+            if (cfg.dns && std::ranges::any_of(cfg.dns->rule_files,
+                    [](auto const& ref) { return !ref.file.url.empty(); })) {
+                if (auto ok = seed(cfg); !ok) return std::unexpected(std::move(ok.error()));
+            }
+            auto current = cli::system_endpoint_secrets_fingerprint(cfg, &input);
+            if (!current) return std::unexpected(std::move(current.error()));
+            return *current != system_secrets_;
+        }
+        auto check_system(config::Config const& cfg) -> std::expected<void, std::string> {
+            auto changed = system_changed(cfg);
+            if (!changed) return std::unexpected(std::move(changed.error()));
+            if (*changed) return std::unexpected("system endpoint credential change requires restart");
+            return {};
+        }
+        auto prepare(config::Config const& cfg) -> std::expected<void, std::string> {
+            if (auto ok = seed(cfg); !ok) return ok;
+            // Credentials can change while an OpenVPN listener is staged.
+            // Re-read those files, but use the same rule bodies throughout.
+            return check_system(cfg);
+        }
+        auto commit() -> void { manager_.commit_reload(std::move(*staged_)); }
     };
 }

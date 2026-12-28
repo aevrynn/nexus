@@ -1,5 +1,6 @@
 export module cli.tun_host;
 import std;
+import logging.cli;
 import platform.network_state;
 import capy;
 import corosio;
@@ -188,7 +189,9 @@ export namespace cli::tun_enabled {
         TunEventWait events;
         std::shared_ptr<platform::ExternalTunBridge> bridge_handle;
         Clock::time_point next_udp_sweep{};
-        std::atomic_bool tx_notify{false}, reset_udp{false};
+        std::atomic_bool tx_notify{false};
+        static constexpr std::uint8_t reset_udp = 1, reclaim_dns = 2, drain_dns = 4;
+        std::atomic<std::uint8_t> pending_control{0};
         packet::DeviceLimits link_limits;
         packet::MemoryLink link, tcp4_link, udp_link, tcp6_link;
         packet::MemorySwitch mux;
@@ -233,13 +236,14 @@ export namespace cli::tun_enabled {
         std::uint64_t last_udp_expire_ms = 0;
         std::array<std::uint64_t, 2> iss_key_{};
         std::uint64_t iss_counter_ = 0;
-        bool iss_seeded_ = false, in_blocking_poll_ = false;
+        bool iss_seeded_ = false, in_blocking_poll_ = false, dns_detours_configured_ = false;
         std::thread::id pump_thread_id_{};
         std::atomic_bool stop_flag{false}, draining_flag{false}, failed_flag{false}, close_wake_{false};
         std::atomic<std::size_t> active_flows{0};
         std::optional<std::string> failure_msg;
         mutable std::mutex failure_mutex;
         void (*failure_wake_)() noexcept = nullptr;
+        logging::Runtime const* logs_ = nullptr;
         std::mutex policy_mutex;
         std::thread worker;
         bool start_attempted = false;
@@ -253,6 +257,7 @@ export namespace cli::tun_enabled {
         template<bool IsV6> auto step_tcp(std::uint64_t now, std::uint32_t iss) -> bool;
         auto valid_output(packet::QueuedPacket const& output) const noexcept -> bool;
         auto device_name() const noexcept -> std::string_view;
+        auto configure_dns_detours(bool hijacked = true) noexcept -> void;
         auto init_engines_and_spawn() -> std::expected<void, std::string>;
         auto start_bridge_impl(std::shared_ptr<platform::ExternalTunBridge> bridge) -> std::expected<std::string, std::string>;
         auto start_impl(std::optional<packet::PlatformTun> supplied = {}) -> std::expected<std::string, std::string>;
@@ -262,7 +267,7 @@ export namespace cli::tun_enabled {
     public:
         TunHost(relay::Server& routing_source, config::TunInbound options,
             TunRedirectConfig redirect = {}, std::optional<relay::DnsRouting> initial_dns = {},
-            void (*failure_wake)() noexcept = nullptr);
+            void (*failure_wake)() noexcept = nullptr, logging::Runtime const* logs = nullptr);
         ~TunHost();
         TunHost(TunHost const&) = delete;
         auto operator=(TunHost const&) -> TunHost& = delete;

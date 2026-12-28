@@ -25,7 +25,7 @@ Nexus 同时提供 **本地 IPC（`NEXUS/1`）** 与 **HTTP 控制面（`/v1/*` 
 | **承载通道** | Linux/macOS Unix Domain Socket；Windows 本地 Named Pipe | 回环或受控 TCP 端口（HTTP/1.1 + SSE + RFC 6455 WS） |
 | **认证方式** | 操作系统内核凭据（`SO_PEERCRED` / `getpeereid` / Named Pipe Owner DACL），**零明文令牌** | 常量时间 `Authorization: Bearer <token>` + `Host` / CSWSH `Origin` / `cors-allow-origin` |
 | **载荷格式** | 紧凑明文键值线规（单次请求/响应），低延迟、零解析依赖 | 结构化 JSON、SSE 实时流、多路复用 WebSocket、OpenMetrics 1.0.0 |
-| **典型调用方** | `nexus control` CLI、Linux `systemd` `ExecReload`/运维脚本、受限只读监控账户（`read-uid`）、本地特权辅助进程 | Desktop GUI（Slint）、Android App、Apple App（SwiftUI）、内置 Web Dashboard、Prometheus |
+| **典型调用方** | Linux 的 `nxc control`、其他平台组合入口的 `nxd control`、Linux `systemd` `ExecReload`/运维脚本、受限只读监控账户（`read-uid`）、本地特权辅助进程 | Desktop GUI（Slint）、Android App、Apple App（SwiftUI）、内置 Web Dashboard、Prometheus |
 | **默认启用** | 配置 `control socket="..."` 时启用 | 配置 `control http-listen="..."` 时启用 |
 
 ---
@@ -84,6 +84,8 @@ NEXUS/1 ERROR\n<error-code>\n
 | `permission-denied` | 当前对端 UID（如 `read-uid` 只读账户）无权执行该变更或敏感查询 |
 | `invalid-command-or-arguments` | 未知 IPC 命令或参数数量/格式不合法 |
 | `stale-generation` | 传入的 `control-generation` 或 `instance` 与当前运行实例/代次不匹配 |
+| `stale-instance` | 受保护的重载或结果查询指向另一服务实例 |
+| `invalid-source-id` | 配置内容指纹必须是 64 个小写十六进制字符 |
 | `reload-busy` | 已有配置重载任务在途 |
 | `reload-unavailable` | 当前运行模式不支持在线热重载 |
 | `unknown-group` / `unknown-outbound` / `unknown-connection` / `unknown-operation` / `unknown-server` | 目标对象不存在 |
@@ -100,7 +102,7 @@ NEXUS/1 ERROR\n<error-code>\n
 - 服务端对每个接入连接调用 `getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &ucred, ...)` 获取内核强制填充的 `uid` / `pid`。
 - **同 UID（`ucred.uid == geteuid()`）**：授予完整管理员权限（`administrator`）。
 - **配置 `read-uid=<uid>`**：允许额外指定一个独立 Linux UID 获得只读监控权限（`reader`）；服务端明确拒绝内核 `overflowuid`（`/proc/sys/kernel/overflowuid`），防止用户命名空间未映射 UID 绕过。
-- **双向校验**：客户端通过 `nexus control <socket> --server-uid <uid> ...` 同样使用 `SO_PEERCRED` 校验服务端进程 UID，防止连接到伪造 socket。
+- **双向校验**：客户端通过 `nxc control <socket> --server-uid <uid> ...` 同样使用 `SO_PEERCRED` 校验服务端进程 UID，防止连接到伪造 socket。
 
 ### macOS：内核 `getpeereid` 与 App Group 沙箱隔离
 
@@ -116,7 +118,11 @@ NEXUS/1 ERROR\n<error-code>\n
 
 ## 5. 完整 IPC 命令参考
 
-下表列出内核 `proxy_control.cppm` 与 `proxy_run.cppm` 实装的全部 24 条 `NEXUS/1` 命令。所有命令均可通过 `nexus control <socket|pipe> <cmd> [args...]` 直接调用（仅 `connection <id>` 在 CLI 层写作 `connection show <id>`）。
+Linux 发行包使用 `nxc control <socket> <cmd> [args...]`，组合入口使用 `nxd control <socket|pipe> <cmd> [args...]`。`connection <id>` 在 CLI 层写作 `connection show <id>`。线协议中每个参数是单独的令牌。
+
+Linux 客户端以非阻塞方式连接、发送和收取一帧回复，三步共享 3 秒截止时间。订阅工具发布文件前使用 `reload prepare`，只查询当前服务是否可重载，不持有服务锁。文件替换后，重载请求和操作查询共用 30 秒预算。只有操作查询可以重复，重载请求只发送一次。收到明确拒绝时，工具会再次核对实例、控制代次和输出文件，再尝试恢复旧文件。断连或状态未知时停止发布并返回失败。
+
+已选择出站的 TUN 或透明 TCP 连接有上行、尚无下行字节时，`connections` 和 `connection` 额外返回 `upload-only=1`。该字段只描述采样时的流量方向。
 
 `status` 的 `listeners=N` 只统计真实监听器。存在独立端点时，状态表另列 `listener=N port=0`，可用 `connections N` 查询它的连接。仅运行端点时该索引为 0。统计总流量时按实际返回的各行求和，每行只计一次。
 
@@ -125,7 +131,7 @@ NEXUS/1 ERROR\n<error-code>\n
 | `status` | 实例 ID（`instance`）、`control-generation`、可选 `listener-generation`、`network-generation`（Linux 链路/路由快照及双栈默认路由计数）、组件状态（`component=listeners\|dns\|tun`）、重启标记（`restart-required=1 restart-reasons=...`）、各监听器端口/活动数/累计字节（含 `direct-upload`/`direct-download`/`proxy-upload`/`proxy-download`）及策略组当前选择（含引号转义）。 |
 | `mode [<rule\|global\|direct> [<outbound>]]` | 无参数时返回当前 `mode=... outbound=...`；带参数时切换全局路由模式（`global` 可同时指定全局出站标签；跨切换/重启保留显式 `global-outbound`，变更活动模式或全局出站时自动清空活动 DNS 缓存）。 |
 | `connections <listener> [after_id]` | 分页列出指定监听器的活动连接（单页最多 96 条并受 64 KiB 回复上限约束），返回 `next` 游标、分路径流量（`direct-upload`/`direct-download`/`proxy-upload`/`proxy-download`）、路由字段（`route-mode`/`route-generation`/`route-rule`/`route-predicate`/`route-target`/`outbound`/`outbound-index`）、`process-path`、`source-uid` 及 TPROXY 元数据（`transport-source`/`original-destination`/`ingress-ifindex`）。 |
-| `connection <id>` | 返回单个活动连接的全链路详情键值行（CLI 子命令为 `nexus control <sock> connection show <id>`）。 |
+| `connection <id>` | 返回单个活动连接的全链路详情键值行（CLI 子命令为 `nxc control <sock> connection show <id>`）。 |
 | `close <listener> <id> [gen [instance]]` | 标记目标会话关闭并经 `TrafficRegistry::set_close_wake` 即时唤醒所属 executor（TCP worker / `TunHost` / `Hysteria2Host` / `TuicHost`）；传入 `gen` 与 `instance` 可防止跨代次或重启后误操作（不匹配返回 `stale-generation`）。 |
 | `close-any <id>` | 按连接 ID 在全部监听器中定位并关闭单个 `can-close=1` 会话。 |
 | `close-all` | 关闭全部可关闭活动会话，返回 `closed=<N>\n`。 |
@@ -136,9 +142,11 @@ NEXUS/1 ERROR\n<error-code>\n
 | `group-health <group>` | 返回组类型、当前选中项及每个成员的物理出站、状态（`up`/`down`/`stale`/`unknown`/`not-probed`）、`probing=0\|1`、`latency-ms`、`ewma-ms`、`sample-age-ms` 与熔断标记。读取不触发探测。 |
 | `user-usage <listener>` | 返回指定监听器各认证用户的活跃连接/流数与累计字节配额状态。 |
 | `reload` | 将既有主配置热重载排入宿主主循环，返回 `id=<op_id> state=pending\n`（完成状态与 `restart-required` / `restart-reasons` 通过 `operation <id>` 或 `status` 查询）。 |
-| `operation <id>` | 按 ID 查询重载或策略组测速的 `action`、`state`、`control-generation`。重载还可附带 `restart-required`、`restart-reasons` 与 `reason`。两类操作各保留最近 64 条。 |
+| `reload prepare` | 仅管理员可用。确认服务支持重载且无待处理的重载，返回 `instance` 和 `control-generation`。 |
+| `reload <source-id> <instance>` | 按实例入队，回复包含 `id`、`state=pending`、`instance`。服务读取自身配置并核对合并覆盖后的 KDL 字节，指纹由 `cli::content_id` 生成。协议不接受文件路径。 |
+| `operation <id> [instance]` | 检查可选的实例 ID，返回重载或策略组测速的 `action`、`state` 和 `control-generation`。失败时可附 `reason`、`restart-required` 和 `restart-reasons`。受保护的重载只有明确未应用才附 `rejected=1`。两类操作各保留最近 64 条。 |
 | `events [after_id [instance]]` | 从最近 128 条操作与选择审计事件中读取最多 32 条；首行含 `instance`、`next`、`latest`、`gap=0\|1`。 |
-| `diagnostics` | 返回控制面鉴权通过数、拒绝数、请求超时数与回包失败数。另有代理 DNS 的 `dns-detour-connect-timeouts`、`dns-detour-send-timeouts` 和 `dns-detour-receive-timeouts`，按查询分别统计建连、发送和等待响应阶段的超时。`dns-detour-connect-<stage>-timeouts` 按隧道统计建连阶段，多个查询在同一握手上超时只计一次。 |
+| `diagnostics` | 返回控制面鉴权通过数、拒绝数、请求超时数与回包失败数。另有代理 DNS 的 `dns-detour-connect-timeouts`、`dns-detour-send-timeouts` 和 `dns-detour-receive-timeouts`，按查询分别统计建连、发送和等待响应阶段的超时。`dns-detour-connect-<stage>-timeouts` 按隧道统计建连阶段，多个查询在同一握手上超时只计一次。VLESS 分别记录套接字准备 `tcp_prepare`、按网络选择并连接 `tcp_network` 和普通异步连接 `tcp`。另有按原因统计的本机 TUN 重置计数 `tun-tcp-<reason>-resets`。[阶段和原因定义](control-api.md)与 HTTP 接口一致。 |
 | `log-level [global \| <domain> <level>]` | 无参数时返回全部 10 个日志域当前级别及队列统计（`dropped`/`sink-errors`/`queued`/`queue-high-water`）；带两参数时在线调整全局或单域级别。 |
 | `logs [since=<n>] [level=<lvl>] [domain=<dom>] [search=<txt>] [limit=<1..2048>]` | 读取内存环形日志缓冲；首行 `latest=<n> evicted=<n> count=<n>`，后续每行为 `seq=... ts=... level=... domain=... event=... session=... msg="..."`（总输出上限约 60 KiB）。 |
 | `clear-cache [all \| dns \| rulesets \| fakeip]` | 清理指定范围的运行期与持久化缓存（省略参数默认 `all`）。 |
@@ -166,9 +174,9 @@ NEXUS/1 ERROR\n<error-code>\n
 
 | 部署形态 | 平台 | 默认控制通道 | 说明 |
 | --- | --- | --- | --- |
-| **独立内核（CLI / systemd / 服务端）** | Linux | UDS `/run/nexus/control.sock`（或用户态 `$XDG_RUNTIME_DIR/nexus/control.sock`） | `nexus.service` / `nexus@.service` 通过 `nexus control` 或 `SIGHUP` 管理，可选开启 `http-listen` + `/metrics`。 |
-| **独立内核（CLI / 服务）** | Windows | Named Pipe `\\.\pipe\nexus-control` | 通过 `nexus control \\.\pipe\nexus-control status` 操控，无 systemd 依赖。 |
+| **独立内核（CLI / systemd / 服务端）** | Linux | UDS `/run/nexus/control.sock`（或用户态 `$XDG_RUNTIME_DIR/nexus/control.sock`） | `nxd.service` / `nxd@.service` 通过 `nxc control` 或 `SIGHUP` 管理，可选开启 `http-listen` + `/metrics`。 |
+| **独立内核（CLI / 服务）** | Windows | Named Pipe `\\.\pipe\nexus-control` | 通过 `nxd control \\.\pipe\nexus-control status` 操控，无 systemd 依赖。 |
 | **独立内核（CLI / launchd）** | macOS | UDS `/var/run/nexus/c.sock` | 注意 Darwin `sun_path` 104 字节硬上限，采用短文件名 `c.sock`。 |
-| **Desktop GUI（`nexus-desktop`）** | Linux / Windows | HTTP 回环控制面（随机/受管端口 + Bearer Token）+ 隔离 IPC（`$XDG_RUNTIME_DIR/nexus-desktop/control.sock` 或 `\\.\pipe\nexus-desktop-control`） | 桌面端以子进程托管独立核心（`-D` 指向 `nexus-desktop` / `NexusDesktop` 隔离目录），不安装 systemd 单元，主要通过 `/v1/*` 与 `/v1/ws` 通信。 |
+| **Desktop GUI（`nxui`）** | Linux / Windows | HTTP 回环控制面（随机/受管端口 + Bearer Token）+ 隔离 IPC（`$XDG_RUNTIME_DIR/nexus-desktop/control.sock` 或 `\\.\pipe\nexus-desktop-control`） | 桌面端以子进程托管 `nxp`（`-D` 指向 `nexus-desktop` / `NexusDesktop` 隔离目录），不安装 systemd 单元，主要通过 `/v1/*` 与 `/v1/ws` 通信。 |
 | **Android App** | Android | 私有目录短路径 UDS（`< 108 B`，含 `protect` 的 `SCM_RIGHTS` 描述符传递）和回环 HTTP（`/v1/*`、`/v1/ws`） | 应用通过 JNI 调用工作区库。UDS 和 HTTP 用于与独立的转发进程通信，TUN 包无需经过 JNI。 |
 | **Apple App（macOS / iOS）** | macOS / iOS | App Group 短路径 UDS（`<AppGroup>/c.sock` 或 `/var/run/nexus-desktop/c.sock`）+ 回环 HTTP 控制面（`HttpControlClient`） | 网络扩展内嵌或守护进程隔离运行，遵循 App Group 沙箱路径边界。 |

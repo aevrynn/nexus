@@ -323,7 +323,12 @@ routing {{ final "g"; }})kdl", port);
             std::optional<cli::run_detail::OutboundGroupHealth> group_health;
             std::shared_ptr<relay::SnellReplayRegistry> snell_replay;
             std::shared_ptr<platform::network::Monitor> network;
-            std::string identity, reload_source(kdl1);
+            auto initial = config::reload_identities(kdl1);
+            auto ids = config::reload_identities(kdl2);
+            if (!initial || !ids) { check(false, "F3-M6 reload identities"); return; }
+            lr.dns_policy_identity = initial->dns_policy;
+            tlr.tun_live_identity = initial->tun_live;
+            std::string identity = initial->full;
             auto sec1 = cli::outbound_secrets_fingerprint(*cfg1);
             std::string secrets_id = sec1 ? *sec1 : std::string{};
             std::shared_ptr<dns::ReverseCache> reverse_cache;
@@ -334,11 +339,13 @@ routing {{ final "g"; }})kdl", port);
             udp->stage_admission(nullptr, 1);
 
             write_file(cfg_path, kdl2);
+            cli::run_detail::ReloadFiles sources(remote_rs, cfg_path);
             auto res = cli::run_detail::dispatch_reload_routes(lr, tlr,
                 {listeners, running_cfg, dns_gen, dns_msgs, snapshots, group_files, group_health,
-                 snell_replay, network, identity, logs, reverse_cache, remote_rs, rm.shared},
-                cfg_path, kdl2, *cfg2, reload_source, secrets_id, "reload-unavailable",
-                false, false, true, ob_names, rm, sel_state, udp);
+                 snell_replay, network, identity, logs, reverse_cache, sources, rm.shared},
+                kdl2, std::move(*cfg2), std::move(*ids), secrets_id,
+                *cli::outbound_secrets_fingerprint(*cfg2), "reload-unavailable",
+                false, true, ob_names, rm, sel_state, {}, udp);
             check(res.has_value(), res ? "F3-M6B dispatch_reload_routes succeeded" : ("F3-M6B reload err: " + res.error()));
             if (res) {
                 auto new_srv_mode = listeners[0].server->get_runtime_mode();

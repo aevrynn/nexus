@@ -5,8 +5,8 @@ Preserves -Oz + LTO + PGO for full (profile-sidecar) or -ClientOnly builds.
 PGO compiler/linker flags are injected natively by build.mcpp via NEXUS_PGO_GENERATE / NEXUS_PGO_USE.
 
 .EXAMPLE
-  .\scripts\build-core-pgo.ps1 -Out target\windows-x64\nexus.exe
-  .\scripts\build-core-pgo.ps1 -ClientOnly -Out target\windows-x64\nexus-client.exe
+  .\scripts\build-core-pgo.ps1 -Out target\windows-x64\nxd.exe
+  .\scripts\build-core-pgo.ps1 -ClientOnly -Out target\windows-x64\nxp.exe
 #>
 param(
     [switch]$ClientOnly,
@@ -25,7 +25,7 @@ $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $manifestDir = if ($ClientOnly) { "mcpp/desktop-client" } else { "mcpp/windows-x64" }
 $pkgDir = Join-Path $RepoRoot $manifestDir
 if (-not $Out) {
-    $Out = Join-Path $RepoRoot $(if ($ClientOnly) { "target\windows-x64\nexus-client.exe" } else { "target\windows-x64\nexus.exe" })
+    $Out = Join-Path $RepoRoot $(if ($ClientOnly) { "target\windows-x64\nxp.exe" } else { "target\windows-x64\nxd.exe" })
 }
 if (-not [System.IO.Path]::IsPathRooted($Out)) {
     $Out = Join-Path (Get-Location).Path $Out
@@ -61,10 +61,10 @@ function Invoke-McppWindowsBuild([string]$PkgDir, [string]$DestExe, [string]$Pgo
     $env:NEXUS_PGO_USE = if ($PgoMode -eq "use") { $PgoPath } else { "" }
     Push-Location $PkgDir
     try {
-        & mcpp @buildArgs nexus 2>&1 | Tee-Object -FilePath $LogPath
+        & mcpp @buildArgs nxd 2>&1 | Tee-Object -FilePath $LogPath
         if ($LASTEXITCODE -ne 0 -and (Select-String -Path $LogPath -Pattern 'PLEASE submit a bug report|Exception Code: 0xC0000005' -Quiet)) {
             Write-Warning "Clang crashed. Retrying unfinished steps once with one compiler process."
-            & mcpp @buildArgs --jobs 1 nexus 2>&1 | Tee-Object -FilePath $LogPath
+            & mcpp @buildArgs --jobs 1 nxd 2>&1 | Tee-Object -FilePath $LogPath
         }
         if ($LASTEXITCODE -ne 0) { throw "mcpp build failed with exit code $LASTEXITCODE" }
     } finally {
@@ -76,9 +76,9 @@ function Invoke-McppWindowsBuild([string]$PkgDir, [string]$DestExe, [string]$Pgo
     $lineageMatch = Select-String -Path $LogPath -Pattern '^Lineage:\s+(\S+)' | Select-Object -First 1
     if (-not $lineageMatch) { throw "Failed to extract mcpp Lineage from $LogPath" }
     $lineage = $lineageMatch.Matches[0].Groups[1].Value
-    $built = Get-ChildItem -Path (Join-Path $PkgDir "target") -Recurse -Filter "nexus.exe" |
+    $built = Get-ChildItem -Path (Join-Path $PkgDir "target") -Recurse -Filter "nxd.exe" |
         Where-Object { $_.FullName -match [regex]::Escape($lineage) } | Select-Object -First 1
-    if (-not $built) { throw "Built nexus.exe not found for lineage $lineage" }
+    if (-not $built) { throw "Built nxd.exe not found for lineage $lineage" }
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $DestExe) | Out-Null
     Copy-Item -Force $built.FullName $DestExe
 }
@@ -108,13 +108,13 @@ try {
 
         $server = $env:NEXUS_PGO_SERVER
         if ($env:NEXUS_PGO_STAGE1_DIR) {
-            $stage1Exe = Join-Path $env:NEXUS_PGO_STAGE1_DIR "nexus.exe"
+            $stage1Exe = Join-Path $env:NEXUS_PGO_STAGE1_DIR "nxd.exe"
             if ($ClientOnly) {
                 $server = $stage1Exe
-                $stage1Exe = Join-Path $env:NEXUS_PGO_STAGE1_DIR "nexus-client.exe"
+                $stage1Exe = Join-Path $env:NEXUS_PGO_STAGE1_DIR "nxp.exe"
             }
         } else {
-            Write-Host "==> [Windows PGO 1/3] Building Stage 1 instrumented nexus.exe via build.mcpp..."
+            Write-Host "==> [Windows PGO 1/3] Building Stage 1 instrumented nxd.exe via build.mcpp..."
             Invoke-McppWindowsBuild $pkgDir $stage1Exe "generate" $profrawDir (Join-Path $workRoot "mcpp-gen.log")
         }
 
@@ -130,15 +130,15 @@ try {
         & $py (Join-Path $RepoRoot "scripts\pgo_profiles.py") $profdataBin $profrawDir $mergedProf
         if ($LASTEXITCODE -ne 0) { throw "PGO profile verification failed with exit code $LASTEXITCODE" }
 
-        Write-Host "==> [Windows PGO 3/3] Building release nexus.exe (-Oz + LTO + PGO)..."
+        Write-Host "==> [Windows PGO 3/3] Building release nxd.exe (-Oz + LTO + PGO)..."
         Invoke-McppWindowsBuild $pkgDir $Out "use" $mergedProf (Join-Path $workRoot "mcpp-use.log")
     }
 
     if (-not $NoVerify) {
         & $Out --version --json
-        if ($LASTEXITCODE -ne 0) { throw "nexus.exe --version --json failed" }
+        if ($LASTEXITCODE -ne 0) { throw "nxd.exe --version --json failed" }
         $helpText = (& $Out --help) | Out-String
-        if ($helpText -notmatch 'usage: nexus') { throw "nexus.exe --help missing usage banner" }
+        if ($helpText -notmatch 'usage: nx[dp] ') { throw "nxd.exe --help missing usage banner" }
     }
     Write-Host "==> Built: $Out"
 } finally {

@@ -5,12 +5,9 @@ import encoding.hex;
 import tailscale.control;
 import tailscale.control_http;
 import glaze;
+import tailscale.json;
 
 namespace tailscale::control_early {
-    namespace detail {
-        struct Options : glaze::opts {bool validate_trailing_whitespace=true,validate_skipped=true;};
-        inline constexpr auto options=[] {Options value;value.null_terminated=false;value.error_on_unknown_keys=true;return value;}();
-    }
     // One narrow EarlyNoise schema. The public challenge is a hint for a
     // future node-key proof, never an authorization result. Unknown/duplicate
     // or escaped identity fields are a stricter local rejection than Go JSON.
@@ -21,7 +18,7 @@ namespace tailscale::control_early {
         while (!json.empty() && space(json.front())) json.remove_prefix(1);
         if (json.empty() || json.front()!='{') return std::unexpected(Error::json);
         containers::inplace_vector<std::pair<std::string_view,std::string_view>,1> fields;
-        if (glaze::read<detail::options>(fields,json)) return std::unexpected(Error::json);
+        if (glaze::read<tailscale::json::options>(fields,json)) return std::unexpected(Error::json);
         Info result;
         if (fields.empty()) return result;
         if (fields[0].first!="nodeKeyChallenge") return std::unexpected(Error::schema);

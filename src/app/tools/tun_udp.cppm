@@ -24,12 +24,14 @@ import udp.route;
 export namespace cli::tun_enabled {
     struct TunUdpOps {
         using Clock = std::chrono::steady_clock;
+        static constexpr auto request_timeout = std::chrono::seconds(10);
 
         template<class Impl>
         static auto answer_tun_dns(Impl& host, auto& bridge, auto remote, udp::FlowId flow, net::UdpEndpoint source,
             std::unique_ptr<relay::Session> session, dns::Bytes query, Clock::time_point deadline)
             -> capy::task<> {
             if (!session->closed) session->count_traffic(true, query.size(), false);
+            if (!host.dns_detours_configured_) host.configure_dns_detours();
             auto answer = co_await relay::hijack_dns_query(*session, host.routing.executor_context(), query, source, deadline);
             if (!answer || session->closed) co_return;
             auto packet = bridge.reply(flow, remote, *answer, now_ms());
@@ -54,7 +56,7 @@ export namespace cli::tun_enabled {
                 else { udp::Endpoint4 ep{{}, key.dst_port}; std::copy_n(key.dst_ip.begin(), 4, ep.address.begin()); return ep; }
             }();
             auto const& ingress = first.ingress;
-            auto received = first.received, deadline = received + std::chrono::seconds(10);
+            auto received = first.received, deadline = received + request_timeout;
             auto direct = direct_map.find(flow); auto tunnels = proxy_map.find(flow);
             auto snapshot = host.routing.current_route_snapshot();
             if (!snapshot) snapshot = direct != direct_map.end() ? direct->second->route :
@@ -107,8 +109,8 @@ export namespace cli::tun_enabled {
                 if (owner_info->gid) s.source_gid = owner_info->gid;
                 if (!owner_info->process_path.empty() || !owner_info->process_paths.empty() || !owner_info->user.empty() || !owner_info->package_name.empty()) {
                     auto& ex = s.ensure_mutable_extras();
-                    if (!owner_info->process_path.empty()) ex.process_path = owner_info->process_path;
-                    if (!owner_info->process_paths.empty()) ex.process_paths = owner_info->process_paths;
+                    if (!owner_info->process_paths.empty()) ex.set_process_paths(owner_info->process_paths);
+                    else if (!owner_info->process_path.empty()) ex.process_path = owner_info->process_path;
                     if (!owner_info->user.empty()) ex.source_user = owner_info->user;
                     if (!owner_info->package_name.empty()) ex.package_name = owner_info->package_name;
                 }
@@ -176,7 +178,7 @@ export namespace cli::tun_enabled {
                                 ordered->sniff_max_packets, ordered->sniff_max_bytes, ordered->sniff_max_flows))
                             return;
                         sniff::QuicProbeResult const fallback_quic{};
-                        deadline = received + std::chrono::seconds(10); flow_idle_ms = 0; ordered_cacheable = false;
+                        deadline = received + request_timeout; flow_idle_ms = 0; ordered_cacheable = false;
                         action = TunUdpProxyOps::route_ordered_udp(first.payload, prog_in,
                             *ordered, received, deadline, host.routing.reverse_cache_ptr(), rev_addr, rev_view,
                             default_idle, &flow_idle_ms, &fallback_quic, nullptr, nullptr, nullptr, &route_rule);
@@ -214,12 +216,8 @@ export namespace cli::tun_enabled {
                     if (ov) selected = ov;
                     else if (action) {
                         selected = action->outbound;
-                        if (action->override_port) dial_ep.port = action->override_port;
-                        if (action->override_address) {
-                            if (auto parsed_ov = platform::parse_ip_address(*action->override_address);
-                                parsed_ov && parsed_ov->size == (is_v6 ? 16 : 4))
-                                dial_ep.address = parsed_ov->bytes;
-                        }
+                        dial_ep.port = action->dial_port;
+                        if (action->dial_address) dial_ep.address = action->dial_address->bytes;
                     }
                     if (!selected || Clock::now() >= deadline) { complete_all(false); return; }
                 } else if (ov) {
@@ -291,7 +289,7 @@ export namespace cli::tun_enabled {
                 bool any_sent = false;
                 for (auto const& pkt : batch) {
                     if (pf->tx_queue.full()) break;
-                    auto until = std::min(deadline, pkt.received + std::chrono::seconds(10));
+                    auto until = std::min(deadline, pkt.received + request_timeout);
                     any_sent |= pf->enqueue(pa, pkt.payload, until, dial_ep);
                 }
                 if (any_sent) { observation.remember(pf->cached_route); pf->work.set(); }

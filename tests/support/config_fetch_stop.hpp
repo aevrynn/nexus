@@ -23,7 +23,7 @@ struct CanceledFetch {
         ++canceled;
     }
 
-    static auto rules(config::Config const&, std::string_view, config::BlockRules const&,
+    static auto rules(config::Config const&, config::BlockRules const&,
         cli::RulesetValidator const&, bool, std::stop_token stop, void*) -> std::expected<cli::ManagedRulesetFetchResult, std::string> {
         cancel(stop);
         return cli::ManagedRulesetFetchResult{"canceled.test\n", {"etag", {}}, false};
@@ -38,7 +38,6 @@ struct CanceledFetch {
 
 auto test_config_fetch_stop(TempDir const& tmp) -> void {
     using namespace cli::run_detail;
-    cli::ensure_http_fetchers_registered();
     cli::register_managed_ruleset_fetcher(&CanceledFetch::rules);
     cli::register_managed_provider_fetcher(&CanceledFetch::provider);
     struct Reset {
@@ -50,7 +49,6 @@ auto test_config_fetch_stop(TempDir const& tmp) -> void {
     } reset;
 
     auto path = (tmp.path / "stop.kdl").string();
-    cli::ProxyProviderManager providers;
     constexpr std::string_view manifest = R"kdl(
 dns { servers { udp "sys" host="127.0.0.1" port=53; }; final "sys"; }
 http-clients { hc { outbound "direct"; domain-resolver "sys"; ca-file "/tmp/ca.pem"; }; }
@@ -65,11 +63,11 @@ routing { final "g"; })kdl";
     {
         ProxyRunStop run;
         auto stop = run.fetch_stop(false);
-        auto staged = providers.prepare_candidate(manifest, path, true, true, stop);
-        check(!staged && staged.error().contains("canceled") && !providers.has_providers() &&
+        auto staged = cli::ProxyProviderManager::prepare_readonly(manifest, path, true, stop);
+        check(!staged && staged.error().contains("canceled") &&
             CanceledFetch::calls == 1 && CanceledFetch::canceled == 1,
             "stop cancels the first provider and skips later downloads");
-        check(!providers.prepare_initial(manifest, path, true, stop) && CanceledFetch::calls == 1,
+        check(!cli::ProxyProviderManager::prepare_readonly(manifest, path, true, stop) && CanceledFetch::calls == 1,
             "pre-canceled provider startup never issues a request");
     }
     config::Config cfg;
@@ -81,7 +79,7 @@ routing { final "g"; })kdl";
         cli::reset_proxy_signals();
         ProxyRunStop run;
         route_config::RuleFileInput input(path);
-        auto initial = manager.fetch_initial(cfg, {}, input, run.fetch_stop(false));
+        auto initial = manager.fetch_initial(cfg, input, run.fetch_stop(false));
         check(!initial && initial.error().contains("canceled") && !manager.has_remote() &&
             CanceledFetch::calls == 2 && CanceledFetch::canceled == 2,
             "a second embedded run has a fresh stop source and skips the second rule-set on stop");
@@ -93,7 +91,7 @@ routing { final "g"; })kdl";
         CanceledFetch::from_signal = true;
 #endif
         route_config::RuleFileInput input(path);
-        auto candidate = manager.prepare_reload(cfg, {}, input, run.fetch_stop(CanceledFetch::from_signal));
+        auto candidate = manager.prepare_reload(cfg, input, run.fetch_stop(CanceledFetch::from_signal));
         check(!candidate && candidate.error().contains("canceled") && !manager.has_remote() &&
             CanceledFetch::calls == 3 && CanceledFetch::canceled == 3,
             "stop also interrupts a foreground rule-set refresh");
@@ -117,7 +115,18 @@ routing { final "g"; })kdl";
     }
     {
         CanceledFetch::from_signal = false;
-        write_text(path, manifest);
+        // Embedded runs load native KDL only. Exercise cancellation during a
+        // remote rule-set fetch before readiness, including the following run.
+        write_text(path, R"kdl(
+dns { servers { udp "sys" host="127.0.0.1" port=53; }; final "sys"; }
+http-clients { hc { outbound "direct"; domain-resolver "sys"; ca-file "/tmp/ca.pem"; }; }
+inbounds { socks5 "in" { listen "127.0.0.1:1080"; authentication "none"; }; }
+outbounds { direct; }
+routing {
+    rulesets { rs url="https://mock.test/first" http-client="hc" format="domain-list" update-interval-ms=60000; }
+    rules { - rule-set="rs" to="direct"; }
+    final "direct"
+})kdl");
         std::string command = "run", flag = "--config";
         char* argv[] = {command.data(), flag.data(), path.data()};
         bool ready = false;
@@ -136,11 +145,11 @@ routing { final "g"; })kdl";
     current.certificate_providers = {{.name = "web", .endpoint_tag = "ts-a"}, {.name = "api", .endpoint_tag = "ts-b"}};
     auto candidate = current;
     std::ranges::reverse(candidate.certificate_providers);
-    check(provider_refresh_process_options_match(current, candidate) &&
+    check(reload_process_options_match(current, candidate) &&
         classify_reload_restart_reasons(current, candidate, true, false, false).empty(),
         "reordering named certificate providers keeps their bindings");
     candidate.certificate_providers.front().endpoint_tag = "ts-a";
-    check(!provider_refresh_process_options_match(current, candidate) &&
+    check(!reload_process_options_match(current, candidate) &&
         std::ranges::contains(classify_reload_restart_reasons(current, candidate, true, false, false), "services"),
         "changing a named certificate provider endpoint requires restarting its service");
 }

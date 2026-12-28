@@ -5,9 +5,58 @@ import rules.srs_domain;
 
 namespace rules {
     namespace {
+        enum class Conversion : std::uint8_t {
+            text, lower, suffix, adguard, port, range, query_type, bssid, regex, interface_address
+        };
+        struct Field {
+            std::string_view key;
+            std::uint8_t group;
+            Conversion conversion = Conversion::text;
+        };
+        // Values in the same group are ORed, groups are ANDed in slot order.
+        // Slots 14/15 hold booleans and 17..20 are keyed by interface type.
+        constexpr Field fields[]{
+            {"adguard_domain",1,Conversion::adguard},
+            {"default_interface_address",16},
+            {"domain",1,Conversion::lower},
+            {"domain_keyword",1,Conversion::lower},
+            {"domain_regex",1,Conversion::regex},
+            {"domain_suffix",1,Conversion::suffix},
+            {"ip_cidr",1},
+            {"network",0},
+            {"network_type",13,Conversion::lower},
+            {"package_name",9},
+            {"package_name_regex",10,Conversion::regex},
+            {"port",3,Conversion::port},
+            {"port_range",3,Conversion::range},
+            {"process_name",6},
+            {"process_path",7},
+            {"process_path_regex",8,Conversion::regex},
+            {"protocol",21},
+            {"query_type",5,Conversion::query_type},
+            {"source_interface",22},
+            {"source_ip_cidr",4},
+            {"source_port",2,Conversion::port},
+            {"source_port_range",2,Conversion::range},
+            {"wifi_bssid",12,Conversion::bssid},
+            {"wifi_ssid",11},
+        };
+        static_assert(std::ranges::is_sorted(fields, {}, &Field::key));
+        auto find_field(std::string_view key) noexcept -> Field const* {
+            auto it=std::ranges::lower_bound(fields,key,{},&Field::key);
+            return it!=std::end(fields) && it->key==key ? it : nullptr;
+        }
+
         struct JsonParser {
             std::string_view src;
             std::size_t pos = 0;
+            std::size_t nodes = 0;
+
+            auto take_node(std::size_t n = 1) -> std::expected<void, Error> {
+                if (nodes + n > max_rules) return std::unexpected(Error{ErrorCode::limit, "rule count exceeds limit"});
+                nodes += n;
+                return {};
+            }
 
             auto skip_ws() noexcept -> void {
                 while (pos < src.size() && (src[pos] == ' ' || src[pos] == '\t' || src[pos] == '\n' || src[pos] == '\r'))
@@ -119,29 +168,13 @@ namespace rules {
                 return fail("unexpected token in JSON value");
             }
 
-            auto read_string_or_list(bool also_int = false) -> std::expected<std::vector<std::string>, Error> {
-                std::vector<std::string> out;
-                auto one = [&]() -> std::expected<std::string, Error> {
-                    if (peek() == '"') return read_string();
-                    if (also_int) return read_uint().transform([](auto v) { return std::to_string(v); });
-                    return fail("expected string element");
-                };
-                if (peek() == '[') {
-                    ++pos;
-                    if (take(']')) return out;
-                    for (;;) {
-                        auto item = one();
-                        if (!item) return std::unexpected(std::move(item.error()));
-                        out.push_back(std::move(*item));
-                        if (take(']')) return out;
-                        if (!take(',')) return fail("expected ',' or ']' in JSON array");
-                    }
-                }
-                auto item = one();
-                if (!item) return std::unexpected(std::move(item.error()));
-                out.push_back(std::move(*item));
-                return out;
+            auto read_element(bool also_int) -> std::expected<std::string, Error> {
+                if (peek() == '"') return read_string();
+                if (also_int) return read_uint().transform([](auto v) { return std::to_string(v); });
+                return fail("expected string element");
             }
+            auto read_values(std::vector<Rule>* target, std::string const& type, Conversion conversion,
+                bool lenient, std::string_view interface_name = {}) -> std::expected<void, Error>;
         };
 
         auto lower_ascii(std::string& text) -> void {
@@ -161,16 +194,82 @@ namespace rules {
             return std::nullopt;
         }
 
+        auto negate_rule(Rule&& child) -> Rule {
+            Rule result{"not", {}, {}};
+            result.children.push_back(std::move(child));
+            return result;
+        }
+
         auto make_suffix_rule(std::string value) -> Rule {
             lower_ascii(value);
             if (value.starts_with('.')) {
-                auto bare = value.substr(1);
-                return Rule{"and", {}, {Rule{"domain-suffix", bare, {}}, Rule{"not", {}, {Rule{"domain", std::move(bare), {}}}}}};
+                value.erase(0, 1);
+                Rule result{"and", {}, {}};
+                result.children.reserve(2);
+                result.children.push_back({"domain-suffix", value, {}});
+                result.children.push_back(negate_rule({"domain", std::move(value), {}}));
+                return result;
             }
             return Rule{"domain-suffix", std::move(value), {}};
         }
 
-        auto parse_rule_object(JsonParser& p, unsigned depth, bool lenient, std::size_t& nodes)
+        auto JsonParser::read_values(std::vector<Rule>* target, std::string const& type, Conversion conversion,
+            bool lenient, std::string_view interface_name) -> std::expected<void, Error> {
+            bool const list=take('[');
+            if (list && take(']')) return {};
+            bool const integers=conversion==Conversion::port || conversion==Conversion::query_type;
+            for (;;) {
+                auto element=read_element(integers);
+                if (!element) return std::unexpected(std::move(element.error()));
+                // Unknown interface types still require syntactically valid string values.
+                if (target) {
+                    auto& val=*element;
+                    switch (conversion) {
+                    case Conversion::suffix:
+                        if (auto ok=take_node(val.starts_with('.') ? 4 : 1); !ok) return ok;
+                        target->push_back(make_suffix_rule(std::move(val)));
+                        break;
+                    case Conversion::adguard: {
+                        auto conv=srs_detail::convert_adguard_domain_line(val,lenient);
+                        if (!conv) return std::unexpected(std::move(conv.error()));
+                        if (!*conv) break;
+                        if (auto ok=take_node((*conv)->type=="and" ? 4 : 1); !ok) return ok;
+                        target->push_back(std::move(**conv));
+                        break;
+                    }
+                    default:
+                        if (conversion==Conversion::lower) lower_ascii(val);
+                        else if (conversion==Conversion::range) {
+                            auto colon=val.find(':');
+                            if (colon!=std::string::npos) {
+                                if (colon+1==val.size()) val.append("65535");
+                                if (!colon) val.insert(0,"1");
+                                std::ranges::replace(val,':','-');
+                            }
+                        } else if (conversion==Conversion::query_type || conversion==Conversion::bssid) {
+                            bool query=conversion==Conversion::query_type;
+                            auto converted=query ? qtype_value(val) : srs_detail::normalize_bssid(val);
+                            if (!converted) {
+                                if (lenient) break;
+                                return std::unexpected(Error{ErrorCode::schema,
+                                    (query ? "unsupported query_type: " : "invalid wifi_bssid: ") + val});
+                            }
+                            val=std::move(*converted);
+                        } else if (conversion==Conversion::regex && lenient && !BoundedRegex::compile(val)) break;
+                        else if (conversion==Conversion::interface_address) {
+                            val.insert(0,":");
+                            val.insert(0,interface_name);
+                        }
+                        if (auto ok=take_node(); !ok) return ok;
+                        target->push_back({type,std::move(val),{}});
+                    }
+                }
+                if (!list || take(']')) return {};
+                if (!take(',')) return fail("expected ',' or ']' in JSON array");
+            }
+        }
+
+        auto parse_rule_object(JsonParser& p, unsigned depth, bool lenient)
             -> std::expected<std::optional<Rule>, Error> {
             if (depth > max_rule_depth) return std::unexpected(Error{ErrorCode::limit, "rule nesting exceeds limit"});
             if (!p.take('{')) return JsonParser::fail("expected JSON rule object");
@@ -178,31 +277,6 @@ namespace rules {
             bool invert = false;
             std::vector<Rule> logical_children;
             std::array<std::vector<Rule>, 23> groups;
-            auto take_node = [&](std::size_t n = 1) -> std::expected<void, Error> {
-                if (nodes + n > max_rules) return std::unexpected(Error{ErrorCode::limit, "rule count exceeds limit"});
-                nodes += n;
-                return {};
-            };
-            auto group_for_key = [](std::string_view k) noexcept -> std::size_t {
-                if (k == "network") return 0;
-                if (k == "domain" || k == "domain_suffix" || k == "domain_keyword" || k == "domain_regex" ||
-                    k == "ip_cidr" || k == "adguard_domain") return 1;
-                if (k == "source_port" || k == "source_port_range") return 2;
-                if (k == "port" || k == "port_range") return 3;
-                if (k == "source_ip_cidr") return 4;
-                if (k == "query_type") return 5;
-                if (k == "process_name") return 6;
-                if (k == "process_path") return 7;
-                if (k == "process_path_regex") return 8;
-                if (k == "package_name") return 9;
-                if (k == "package_name_regex") return 10;
-                if (k == "wifi_ssid") return 11;
-                if (k == "wifi_bssid") return 12;
-                if (k == "network_type") return 13;
-                if (k == "default_interface_address") return 16;
-                if (k == "protocol") return 21;
-                return 22;
-            };
             if (!p.take('}')) {
                 for (;;) {
                     auto key = p.read_string();
@@ -217,7 +291,7 @@ namespace rules {
                     } else if (*key == "network_is_expensive" || *key == "network_is_constrained") {
                         auto v = p.read_bool(); if (!v) return std::unexpected(std::move(v.error()));
                         if (*v) {
-                            if (auto ok = take_node(); !ok) return std::unexpected(std::move(ok.error()));
+                            if (auto ok = p.take_node(); !ok) return std::unexpected(std::move(ok.error()));
                             bool exp = *key == "network_is_expensive";
                             groups[exp ? 14 : 15].push_back({exp ? "network-is-expensive" : "network-is-constrained", "true", {}});
                         }
@@ -229,17 +303,10 @@ namespace rules {
                                 if (!p.take(':')) return JsonParser::fail("expected ':' in network_interface_address");
                                 lower_ascii(*ifk);
                                 auto nt = parse_network_type(*ifk);
-                                auto vals = p.read_string_or_list(false);
-                                if (!vals) return std::unexpected(std::move(vals.error()));
-                                if (!nt) {
-                                    if (!lenient) return std::unexpected(Error{ErrorCode::schema, "invalid network_interface_address type: " + *ifk});
-                                } else {
-                                    auto slot = 17u + static_cast<unsigned>(*nt);
-                                    for (auto const& cidr : *vals) {
-                                        if (auto ok = take_node(); !ok) return std::unexpected(std::move(ok.error()));
-                                        groups[slot].push_back({"network-interface-address", *ifk + ":" + cidr, {}});
-                                    }
-                                }
+                                auto target = nt ? &groups[17u + static_cast<unsigned>(*nt)] : nullptr;
+                                if (auto ok = p.read_values(target, "network-interface-address", Conversion::interface_address,
+                                        lenient, *ifk); !ok) return std::unexpected(std::move(ok.error()));
+                                if (!nt && !lenient) return std::unexpected(Error{ErrorCode::schema, "invalid network_interface_address type: " + *ifk});
                                 if (p.take('}')) break;
                                 if (!p.take(',')) return JsonParser::fail("expected ',' or '}' in network_interface_address");
                             }
@@ -248,68 +315,17 @@ namespace rules {
                         if (!p.take('[')) return JsonParser::fail("expected JSON logical rules array");
                         if (!p.take(']')) {
                             for (;;) {
-                                auto child = parse_rule_object(p, depth + 1, lenient, nodes);
+                                auto child = parse_rule_object(p, depth + 1, lenient);
                                 if (!child) return std::unexpected(std::move(child.error()));
                                 if (*child) logical_children.push_back(std::move(**child));
                                 if (p.take(']')) break;
                                 if (!p.take(',')) return JsonParser::fail("expected ',' in JSON logical rules array");
                             }
                         }
-                    } else if (*key == "domain" || *key == "domain_suffix" || *key == "domain_keyword" ||
-                               *key == "domain_regex" || *key == "adguard_domain" || *key == "ip_cidr" ||
-                               *key == "source_ip_cidr" || *key == "port" || *key == "port_range" ||
-                               *key == "source_port" || *key == "source_port_range" || *key == "network" ||
-                               *key == "protocol" || *key == "query_type" || *key == "process_name" ||
-                               *key == "process_path" || *key == "process_path_regex" || *key == "package_name" ||
-                               *key == "package_name_regex" || *key == "wifi_ssid" || *key == "wifi_bssid" ||
-                               *key == "network_type" || *key == "default_interface_address" ||
-                               *key == "source_interface") {
-                        bool ints = (*key == "port" || *key == "source_port" || *key == "query_type");
-                        auto vals = p.read_string_or_list(ints);
-                        if (!vals) return std::unexpected(std::move(vals.error()));
-                        std::vector<Rule> items;
-                        for (auto& val : *vals) {
-                            std::string mapped = *key;
-                            for (auto& ch : mapped) if (ch == '_') ch = '-';
-                            if (mapped == "domain-suffix") {
-                                if (auto ok = take_node(val.starts_with('.') ? 4 : 1); !ok) return std::unexpected(std::move(ok.error()));
-                                items.push_back(make_suffix_rule(std::move(val)));
-                            } else if (mapped == "adguard-domain") {
-                                auto conv = srs_detail::convert_adguard_domain_line(val, lenient);
-                                if (!conv) return std::unexpected(std::move(conv.error()));
-                                if (!*conv) continue;
-                                if (auto ok = take_node((*conv)->type == "and" ? 4u : 1u); !ok) return std::unexpected(std::move(ok.error()));
-                                items.push_back(std::move(**conv));
-                            } else if (mapped == "port-range" || mapped == "source-port-range") {
-                                auto colon = val.find(':');
-                                if (colon != std::string::npos) {
-                                    if (colon + 1 == val.size()) val.append("65535");
-                                    if (colon == 0) val = "1" + val;
-                                    for (auto& ch : val) if (ch == ':') ch = '-';
-                                }
-                                if (auto ok = take_node(); !ok) return std::unexpected(std::move(ok.error()));
-                                items.push_back(Rule{std::move(mapped), std::move(val), {}});
-                            } else if (mapped == "query-type") {
-                                auto q = qtype_value(val);
-                                if (!q) { if (lenient) continue; return std::unexpected(Error{ErrorCode::schema, "unsupported query_type: " + val}); }
-                                if (auto ok = take_node(); !ok) return std::unexpected(std::move(ok.error()));
-                                items.push_back(Rule{"query-type", std::move(*q), {}});
-                            } else if (mapped == "wifi-bssid") {
-                                auto mac = srs_detail::normalize_bssid(val);
-                                if (!mac) { if (lenient) continue; return std::unexpected(Error{ErrorCode::schema, "invalid wifi_bssid: " + val}); }
-                                if (auto ok = take_node(); !ok) return std::unexpected(std::move(ok.error()));
-                                items.push_back(Rule{"wifi-bssid", std::move(*mac), {}});
-                            } else if ((mapped == "domain-regex" || mapped == "process-path-regex" || mapped == "package-name-regex") &&
-                                       lenient && !BoundedRegex::compile(val)) {
-                                continue;
-                            } else {
-                                if (mapped == "domain" || mapped == "domain-keyword" || mapped == "network-type") lower_ascii(val);
-                                if (auto ok = take_node(); !ok) return std::unexpected(std::move(ok.error()));
-                                items.push_back(Rule{std::move(mapped), std::move(val), {}});
-                            }
-                        }
-                        auto& target = groups[group_for_key(*key)];
-                        target.insert(target.end(), std::make_move_iterator(items.begin()), std::make_move_iterator(items.end()));
+                    } else if (auto field = find_field(*key)) {
+                        std::ranges::replace(*key, '_', '-');
+                        if (auto ok = p.read_values(&groups[field->group], *key, field->conversion, lenient); !ok)
+                            return std::unexpected(std::move(ok.error()));
                     } else if (lenient) {
                         if (auto ok = p.skip_value(depth + 1); !ok) return std::unexpected(std::move(ok.error()));
                     } else {
@@ -319,34 +335,32 @@ namespace rules {
                     if (!p.take(',')) return JsonParser::fail("expected ',' or '}' in JSON rule");
                 }
             }
+            Rule out;
             if (rtype == "logical") {
                 if (mode != "and" && mode != "or") return std::unexpected(Error{ErrorCode::schema, "logical rule requires mode and/or"});
                 if (logical_children.empty()) { if (lenient) return std::optional<Rule>{}; return JsonParser::fail("empty logical rule"); }
-                if (auto ok = take_node(); !ok) return std::unexpected(std::move(ok.error()));
-                Rule out = logical_children.size() == 1 ? std::move(logical_children.front()) : Rule{std::move(mode), {}, std::move(logical_children)};
-                if (invert) {
-                    if (auto ok = take_node(); !ok) return std::unexpected(std::move(ok.error()));
-                    return std::optional<Rule>{Rule{"not", {}, {std::move(out)}}};
+                if (auto ok = p.take_node(); !ok) return std::unexpected(std::move(ok.error()));
+                out = logical_children.size() == 1 ? std::move(logical_children.front()) : Rule{std::move(mode), {}, std::move(logical_children)};
+            } else {
+                if (rtype != "default") return std::unexpected(Error{ErrorCode::schema, "unsupported JSON rule type: " + rtype});
+                std::vector<Rule> parts;
+                for (auto& g : groups) {
+                    if (g.empty()) continue;
+                    if (g.size() == 1) { parts.push_back(std::move(g.front())); continue; }
+                    if (auto ok = p.take_node(); !ok) return std::unexpected(std::move(ok.error()));
+                    parts.push_back(Rule{"or", {}, std::move(g)});
                 }
-                return std::optional<Rule>{std::move(out)};
+                if (parts.empty()) {
+                    if (lenient) return std::optional<Rule>{};
+                    return JsonParser::fail("empty JSON rule");
+                }
+                // The parser charges explicit logical rules even when folded.
+                // normalize_set counts the final tree including implicit ANDs.
+                out = parts.size() == 1 ? std::move(parts.front()) : Rule{"and", {}, std::move(parts)};
             }
-            if (rtype != "default") return std::unexpected(Error{ErrorCode::schema, "unsupported JSON rule type: " + rtype});
-            std::vector<Rule> parts;
-            for (auto& g : groups) {
-                if (g.empty()) continue;
-                if (g.size() == 1) { parts.push_back(std::move(g.front())); continue; }
-                if (auto ok = take_node(); !ok) return std::unexpected(std::move(ok.error()));
-                parts.push_back(Rule{"or", {}, std::move(g)});
-            }
-            if (parts.empty()) {
-                if (lenient) return std::optional<Rule>{};
-                return JsonParser::fail("empty JSON rule");
-            }
-            Rule out = parts.size() == 1 ? std::move(parts.front()) : Rule{"and", {}, std::move(parts)};
-            if (parts.size() > 1) if (auto ok = take_node(); !ok) return std::unexpected(std::move(ok.error()));
             if (invert) {
-                if (auto ok = take_node(); !ok) return std::unexpected(std::move(ok.error()));
-                return std::optional<Rule>{Rule{"not", {}, {std::move(out)}}};
+                if (auto ok = p.take_node(); !ok) return std::unexpected(std::move(ok.error()));
+                return std::optional<Rule>{negate_rule(std::move(out))};
             }
             return std::optional<Rule>{std::move(out)};
         }
@@ -356,12 +370,11 @@ namespace rules {
         if (input.size() > max_input_bytes) return std::unexpected(Error{ErrorCode::limit, "JSON rule-set exceeds 256 MiB"});
         JsonParser p{input, 0};
         RuleSet set{};
-        std::size_t nodes = 0;
         if (p.peek() == '[') {
             p.take('[');
             if (!p.take(']')) {
                 for (;;) {
-                    auto r = parse_rule_object(p, 1, lenient, nodes);
+                    auto r = parse_rule_object(p, 1, lenient);
                     if (!r) return std::unexpected(std::move(r.error()));
                     if (*r) set.rules.push_back(std::move(**r));
                     if (p.take(']')) break;
@@ -384,7 +397,7 @@ namespace rules {
                         if (!p.take('[')) return JsonParser::fail("expected JSON rules array");
                         if (!p.take(']')) {
                             for (;;) {
-                                auto r = parse_rule_object(p, 1, lenient, nodes);
+                                auto r = parse_rule_object(p, 1, lenient);
                                 if (!r) return std::unexpected(std::move(r.error()));
                                 if (*r) set.rules.push_back(std::move(**r));
                                 if (p.take(']')) break;

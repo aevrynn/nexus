@@ -144,9 +144,9 @@ def find_nexus_bin() -> pathlib.Path:
     if env := os.environ.get("NEXUS_BIN"):
         return pathlib.Path(env)
     root = pathlib.Path(__file__).resolve().parent.parent
-    cands = sorted(root.glob("target/*/*/bin/nexus"), key=lambda p: p.stat().st_mtime, reverse=True)
+    cands = sorted(root.glob("target/*/*/bin/nxd"), key=lambda p: p.stat().st_mtime, reverse=True)
     if not cands:
-        raise RuntimeError("nexus binary not found; set NEXUS_BIN")
+        raise RuntimeError("Set NEXUS_BIN to the nxd executable")
     return cands[0]
 
 

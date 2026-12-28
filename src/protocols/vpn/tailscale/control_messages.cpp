@@ -5,6 +5,7 @@ import crypto;
 import glaze;
 import corosio;
 import tailscale.control_json;
+import tailscale.json;
 
 namespace tailscale::control_messages {
     namespace detail {
@@ -50,7 +51,7 @@ namespace tailscale::control_messages {
         }
         auto active(Raw const& raw,std::string_view empty) -> bool {
             auto f=field(raw);if (f.presence!=Presence::value) return false;
-            if (empty=="[]") {containers::inplace_vector<Raw,1> values;return !read(values,f.json) || !values.empty();}
+            if (empty=="[]") return !json::empty_array(f.json);
             if (empty=="{}") {EmptyObject value;return !read(value,f.json);}
             if (empty=="\"\"") {std::string_view value;return !read(value,f.json) || !value.empty();}
             return true;
@@ -121,7 +122,7 @@ namespace tailscale::control_messages {
         template<std::size_t N,class T,class Parse>
         auto list(Raw const& raw,containers::inplace_vector<T,N>& output,Parse parse) -> std::expected<void,Failure> {
             if (field(raw).presence!=Presence::value) return {};
-            containers::inplace_vector<Raw,N> input;if (!read(input,raw.str)) return failure(Error::schema);
+            json::Items input;if (!json::read_items(input,raw.str,N)) return failure(Error::schema);
             for (auto const& item:input) {
                 auto value=parse(item);if (!value) return std::unexpected(value.error());
                 if (std::ranges::find(output,*value)!=output.end()) return failure(Error::duplicate);
@@ -162,8 +163,8 @@ namespace tailscale::control_messages {
             if (field(wire.Machine).presence==Presence::value) {auto machine=public_key<control::MachinePublic>(wire.Machine,"mkey:");if (!machine) return std::unexpected(machine.error());}
             if (field(wire.HomeDERP).presence==Presence::value && (!read(result.home_derp,wire.HomeDERP.str) || result.home_derp<0 || result.home_derp>65535)) return failure(Error::schema);
             if (field(wire.CertDomains).presence==Presence::value) {
-                containers::inplace_vector<Raw,16> certs;
-                if (!read(certs,wire.CertDomains.str)) return failure(Error::schema);
+                json::Items certs;
+                if (!json::read_items(certs,wire.CertDomains.str,16)) return failure(Error::schema);
                 for (std::size_t i=0;i<certs.size();++i) {
                     auto d=string(certs[i],253);if (!d || d->empty()) return failure(Error::schema);
                     for (std::size_t j=0;j<i;++j) if (certs[i].str==certs[j].str) return failure(Error::duplicate);
@@ -179,7 +180,7 @@ namespace tailscale::control_messages {
         }
         auto nodes(Raw const& raw,containers::inplace_vector<PeerCandidate,max_peers>& output,control::NodePublic const& self) -> std::expected<void,Failure> {
             if (field(raw).presence!=Presence::value) return {};
-            containers::inplace_vector<Raw,max_peers> items;if (!read(items,raw.str)) return failure(Error::schema);
+            json::Items items;if (!json::read_items(items,raw.str,max_peers)) return failure(Error::schema);
             for (auto const& item:items) {
                 auto peer=node(item);if (!peer) return std::unexpected(peer.error());if (peer->key==self) return failure(Error::identity);
                 for (auto const& existing:output) if (existing.id==peer->id || existing.key==peer->key) return failure(Error::duplicate);

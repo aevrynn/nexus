@@ -43,6 +43,6 @@ opt = "z"
 lto = false
 strip = false
 
-[targets.nexus]
+[targets.nxd]
 kind = "bin"
 main = { from = "nexus/nexus-cli" }

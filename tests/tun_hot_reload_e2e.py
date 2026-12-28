@@ -5,16 +5,20 @@ import json
 import os
 import select
 import socket
+import ssl
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
+import uuid
 from pathlib import Path
 
 from control_sse_probe_e2e import http_req, wait_operation
 from e2e_harness import (
     DnsPeer, bind_same_port, echo_pair, enter_test_network, exact, ip, isolated_network, line, listener_ports,
-    nexus_process, peer_network, process, reload_signal, serve_local, socks5_connect, wire_name,
+    make_cert, nexus_process, peer_network, process, question, reload_signal, serve_local, socks5_connect,
+    tcp_responder, wire_name,
 )
 
 
@@ -216,6 +220,108 @@ routing {{
     print(f"PASS TUN DNS swap preserved the interface with listener on {listen_host}")
 
 
+def test_tun_dns_detour(binary: str, root: Path) -> None:
+    cert, key = make_cert(root)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(cert, key)
+    user, credential = uuid.uuid4(), root / "tun-detour.uuid"
+    credential.write_text(f"{user}\n")
+    credential.chmod(0o600)
+    config = root / "tun-detour.kdl"
+    expired, reset = threading.Event(), threading.Event()
+
+    def proxy(conn):
+        with tls.wrap_socket(conn, server_side=True) as stream:
+            assert exact(stream, 18) == b"\0" + user.bytes + b"\0"
+            assert exact(stream, 8) == struct.pack("!BHB4s", 2, direct.port, 1, socket.inet_aton("127.0.0.1"))
+            requests, ids = [], set()
+            connections.append(requests)
+            while True:
+                try:
+                    header = stream.recv(1)
+                except (ConnectionResetError, ssl.SSLEOFError):
+                    break
+                if not header:
+                    break
+                packet = exact(stream, int.from_bytes(header + exact(stream, 1), "big"))
+                name, kind, end = question(packet)
+                assert kind == 1 and packet[:2] not in ids
+                ids.add(packet[:2])
+                requests.append(name)
+                reply = packet[:2] + struct.pack("!5H", 0x8180, 1, 1, 0, 0) + packet[12:end]
+                reply += b"\xc0\x0c" + struct.pack("!HHIH", 1, 1, 60, 4) + socket.inet_aton("192.0.2.77")
+                prefix = b"\0\0" if len(requests) == 1 else b""
+                stream.sendall(prefix + struct.pack("!H", len(reply)) + reply)
+            if requests and requests[-1] == "idle.test":
+                expired.set()
+            if requests and requests[-1] == "fresh.test":
+                reset.set()
+
+    # No standalone DNS listener. All queries enter the TUN hijack rule.
+    for limit in (0, 3):
+        connections = []
+        with DnsPeer() as direct, tcp_responder(proxy) as port:
+            control, = listener_ports(1)
+            config.write_text(f'''
+workers 1
+sessions-per-listener {limit}
+control http-listen="127.0.0.1:{control}"
+inbounds {{
+  inbound "tun" type="tun" {{
+    interface-name "nx-detour"
+    inet4-address "10.93.0.1/30"
+    udp-idle-ms 3000
+    socket-mark 44
+  }}
+}}
+outbounds {{
+  outbound "direct" type="direct"
+  outbound "block" type="block"
+  outbound "via" type="vless" {{
+    server host="127.0.0.1" port={port}
+    authentication {{ uuid-file "{credential}"; }}
+    packet-encoding "fixed"
+    tls {{ server-name "localhost"; ca-file "{cert}"; verify #true; }}
+  }}
+}}
+dns {{
+  servers {{ server "stub" type="udp" host="127.0.0.1" port={direct.port} detour="via"; }}
+  final "stub"
+}}
+routing {{
+  rules udp=#true {{
+    - action="hijack-dns" {{ ip-cidr "10.93.0.2/32"; port 53; }}
+    - ip-cidr "203.0.113.1/32" to="block"
+    - final "direct"
+  }}
+}}
+''')
+            with nexus_process(binary, config, ready=b"TUN listening on nx-detour"):
+                # Let the supervisor consume the topology change from TUN creation.
+                assert http_req(control, "GET", "/v1/diagnostics")[0] == 200
+                for name in ("first.test", "next.test"):
+                    assert dns_query_a("10.93.0.2", 53, name) == "192.0.2.77"
+                if limit:
+                    assert connections == [["first.test"], ["next.test"]], connections
+                else:
+                    assert connections == [["first.test", "next.test"]], connections
+                    config.write_text(config.read_text().replace("203.0.113.1", "203.0.113.2"))
+                    result = asyncio.run(http_post_reload(control))
+                    assert result["state"] == "succeeded", result
+                    for name in ("after.test", "idle.test"):
+                        assert dns_query_a("10.93.0.2", 53, name) == "192.0.2.77"
+                    assert connections[-1] == ["after.test", "idle.test"], connections
+                    assert expired.wait(4.5), "idle TUN DNS session survived its UDP idle budget"
+                    assert dns_query_a("10.93.0.2", 53, "fresh.test") == "192.0.2.77"
+                    assert connections[-1] == ["fresh.test"], connections
+                    assert http_req(control, "POST", "/v1/network-change", body="{}")[0] == 200
+                    assert reset.wait(2), "network reset did not retire idle TUN DNS"
+                    assert dns_query_a("10.93.0.2", 53, "reset.test") == "192.0.2.77"
+                    assert connections[-1] == ["reset.test"], connections
+            assert not direct.queries, direct.queries
+    print("PASS TUN DNS detour reuse, quota isolation, reload and idle expiry")
+
+
 def test_strict_route_loopback_coexistence(binary: str, root: Path) -> None:
     def validate_kdl(name: str, text: str) -> subprocess.CompletedProcess:
         p = root / name
@@ -328,6 +434,8 @@ def run_subtest(binary: str, case: str) -> None:
         elif case in ("dns", "dns-tun"):
             with DnsPeer() as first, DnsPeer() as second:
                 test_live_dns_swap(binary, root, first, second, "10.92.0.1" if case == "dns-tun" else "127.0.0.1")
+        elif case == "dns-detour":
+            test_tun_dns_detour(binary, root)
         elif case == "strict":
             test_strict_route_loopback_coexistence(binary, root)
         else:
@@ -339,5 +447,5 @@ if __name__ == "__main__":
     if "NEXUS_TEST_PARENT_NETNS" in os.environ:
         run_subtest(binary, sys.argv[2])
     else:
-        for case in sys.argv[2:] or ("inline", "dns", "dns-tun", "strict"):
+        for case in sys.argv[2:] or ("inline", "dns", "dns-tun", "dns-detour", "strict"):
             isolated_network(__file__, binary, case, timeout=45)

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Pure-Python Debian (.deb) packager and dual-package contract verifier.
+"""Pure-Python Debian (.deb) packager and package contract verifier.
 
 Used as a fallback when dpkg-deb is unavailable (e.g., Arch/macOS build hosts)
-and as the canonical verifier for both `nexus` and `nexus-desktop` .deb files.
+and to verify the service, optional management tools and desktop packages.
 Produces standard Debian format 2.0 `ar` archives containing `debian-binary`,
 `control.tar.gz`, and `data.tar.xz` with root:root ownership.
 """
@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 
 
@@ -94,24 +95,18 @@ def build_deb(stage_dir: Path, out_deb: Path) -> None:
     control_tar = _make_tar_bytes(debian_dir, "w:gz")
     data_tar = _make_tar_bytes(stage_dir, "w:xz", exclude_debian=True)
     if shutil.which("ar"):
-        tmp_dir = out_deb.parent / f".deb-ar-{out_deb.stem}"
-        if tmp_dir.exists():
-            shutil.rmtree(tmp_dir)
-        tmp_dir.mkdir(parents=True)
-        try:
+        with tempfile.TemporaryDirectory(dir=out_deb.parent, prefix=".nexus-deb-") as temporary:
+            tmp_dir = Path(temporary)
             (tmp_dir / "debian-binary").write_bytes(b"2.0\n")
             (tmp_dir / "control.tar.gz").write_bytes(control_tar)
             (tmp_dir / "data.tar.xz").write_bytes(data_tar)
-            if out_deb.exists():
-                out_deb.unlink()
             subprocess.run(
-                ["ar", "rcD", str(out_deb.resolve()), "debian-binary", "control.tar.gz", "data.tar.xz"],
+                ["ar", "rcD", "package.deb", "debian-binary", "control.tar.gz", "data.tar.xz"],
                 cwd=tmp_dir,
                 check=True,
             )
+            (tmp_dir / "package.deb").replace(out_deb)
             return
-        finally:
-            shutil.rmtree(tmp_dir, ignore_errors=True)
 
     with out_deb.open("wb") as fh:
         fh.write(AR_MAGIC)
@@ -164,59 +159,56 @@ def list_deb_files(deb_path: Path) -> tuple[str, list[str]]:
     return control_txt, sorted(files)
 
 
-def verify_debs(core_deb: Path | None, desktop_deb: Path | None) -> None:
-    core_files: set[str] = set()
-    desktop_files: set[str] = set()
-
-    if core_deb is not None:
-        ctrl, files = list_deb_files(core_deb)
-        core_files = set(files)
-        print(f"==> Verified {core_deb.name} ({len(files)} files):")
-        for f in files:
-            print(f"  {f}")
-        required_core = {
-            "/usr/bin/nexus",
+def verify_debs(core_deb: Path | None, desktop_deb: Path | None, tools_deb: Path | None = None) -> None:
+    packages = {"nexus": core_deb, "nexus-tools": tools_deb, "nexus-desktop": desktop_deb}
+    programs = {"nexus": "nxd", "nexus-tools": "nxc", "nexus-desktop": "nxui"}
+    required = {
+        "nexus": {
             "/usr/include/nexus/core_c_api.h",
             "/usr/lib/sysusers.d/nexus.conf",
-            "/usr/lib/systemd/system/nexus.service",
-            "/usr/lib/systemd/system/nexus@.service",
+            "/usr/lib/systemd/system/nxd.service",
+            "/usr/lib/systemd/system/nxd@.service",
             "/usr/share/polkit-1/rules.d/50-nexus.rules",
-            "/usr/share/bash-completion/completions/nexus",
-            "/usr/share/zsh/site-functions/_nexus",
-            "/usr/share/fish/vendor_completions.d/nexus.fish",
-        }
-        missing = sorted(required_core - core_files)
-        if missing:
-            raise RuntimeError(f"{core_deb.name} missing required files: {missing}")
-        if "Package: nexus\n" not in ctrl:
-            raise RuntimeError(f"{core_deb.name} control missing 'Package: nexus'")
-
-    if desktop_deb is not None:
-        ctrl, files = list_deb_files(desktop_deb)
-        desktop_files = set(files)
-        print(f"==> Verified {desktop_deb.name} ({len(files)} files):")
-        for f in files:
-            print(f"  {f}")
-        required_desktop = {
-            "/usr/bin/nexus-desktop",
-            "/usr/lib/nexus-desktop/nexus",
+        },
+        "nexus-tools": set(),
+        "nexus-desktop": {
+            "/usr/lib/nexus-desktop/nxp",
             "/usr/share/applications/nexus-desktop.desktop",
             "/usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg",
-        }
-        missing = sorted(required_desktop - desktop_files)
+        },
+    }
+    installed: set[str] = set()
+    for name, deb in packages.items():
+        if deb is None:
+            continue
+        ctrl, files = list_deb_files(deb)
+        if f"Package: {name}" not in ctrl.splitlines():
+            raise RuntimeError(f"{deb.name} control missing 'Package: {name}'")
+        paths = set(files)
+        program = programs[name]
+        required[name].add(f"/usr/bin/{program}")
+        if name != "nexus-desktop":
+            required[name].update({
+                f"/usr/share/bash-completion/completions/{program}",
+                f"/usr/share/zsh/site-functions/_{program}",
+                f"/usr/share/fish/vendor_completions.d/{program}.fish",
+            })
+        missing = sorted(required[name] - paths)
         if missing:
-            raise RuntimeError(f"{desktop_deb.name} missing required files: {missing}")
-        if "Package: nexus-desktop\n" not in ctrl:
-            raise RuntimeError(f"{desktop_deb.name} control missing 'Package: nexus-desktop'")
-        forbidden = [f for f in files if "systemd" in f or f.endswith(".service") or f == "/usr/bin/nexus"]
+            raise RuntimeError(f"{deb.name} missing required files: {missing}")
+        excluded = set(programs.values()) | set(packages) | {"nxp"}
+        forbidden = {f"/usr/bin/{other}" for other in excluded if other != program} & paths
+        if name != "nexus-desktop":
+            forbidden.update(paths & {"/usr/lib/nexus-desktop/nxp"})
+        if name != "nexus":
+            forbidden.update(f for f in files if "systemd" in f or f.endswith(".service"))
         if forbidden:
-            raise RuntimeError(f"{desktop_deb.name} contains forbidden files (systemd or /usr/bin/nexus): {forbidden}")
-
-    if core_deb is not None and desktop_deb is not None:
-        overlap = sorted(core_files & desktop_files)
+            raise RuntimeError(f"{deb.name} contains forbidden files: {sorted(forbidden)}")
+        overlap = sorted(installed & paths)
         if overlap:
-            raise RuntimeError(f"FILE OVERLAP between nexus and nexus-desktop: {overlap}")
-        print("==> Dual .deb isolation check PASS: ZERO file overlap, ZERO systemd units in nexus-desktop.")
+            raise RuntimeError(f"{deb.name} overlaps another package: {overlap}")
+        installed.update(paths)
+        print(f"==> Verified {deb.name} ({len(files)} files)")
 
 
 def main() -> int:
@@ -227,12 +219,13 @@ def main() -> int:
     p_build.add_argument("out_deb", type=Path)
     p_verify = sub.add_parser("verify")
     p_verify.add_argument("--core", type=Path)
+    p_verify.add_argument("--tools", type=Path)
     p_verify.add_argument("--desktop", type=Path)
     args = parser.parse_args()
     if args.cmd == "build":
         build_deb(args.stage_dir, args.out_deb)
     else:
-        verify_debs(args.core, args.desktop)
+        verify_debs(args.core, args.desktop, args.tools)
     return 0
 
 

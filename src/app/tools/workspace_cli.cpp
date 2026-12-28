@@ -1,5 +1,6 @@
-// CLI subcommands: `nexus workspace {compose|refresh-subscription|export-share|import-share|seal-sync|open-sync}`.
+// CLI subcommands: `nxc workspace {compose|refresh-subscription|export-share|import-share|seal-sync|open-sync}`.
 import std;
+import cli.commands;
 import cli.route_files;
 import crypto;
 import platform.os_fs;
@@ -7,15 +8,15 @@ import provider.workspace_compose;
 import rulefile;
 
 namespace {
-    constexpr std::string_view workspace_usage =
+    constexpr cli::Usage workspace_usage{
         "usage:\n"
-        "  nexus workspace compose --workspace <ws.json> --host <host.json> --secrets-dir <dir> [--active <id>] [--emit-kdl <out.kdl>] [--gc-secrets] [--previous-secret <path>...] [--untrusted] [--override-dns] [--json-result]\n"
-        "  nexus workspace compose --host-override --raw-kdl <raw.kdl> --host <host.json> [--secrets-dir <dir>] [--workspace <dns-ws.json>] [--untrusted] [--override-dns] [--emit-kdl <out.kdl>] [--json-result]\n"
-        "  nexus workspace refresh-subscription --workspace <ws.json> --subscription-id <id> --payload <file|-> [--format auto|uri|base64|clash|sing-box|sip008|ovpn] [--now-ms <ms>] [--out-workspace <out.json>] [--json-result]\n"
-        "  nexus workspace export-share --workspace <ws.json> --id <target-id> [--id <id2>...] [--json-result]\n"
-        "  nexus workspace import-share --workspace <ws.json> (--uri <nexus://...> | --uri-file <file>) [--subscription-id <sub-id>] [--out-workspace <out.json>] [--json-result]\n"
-        "  nexus workspace seal-sync --workspace <ws.json> (--passphrase-file <file> | --passphrase-env <VAR>) [--device-label <lbl>] [--secrets-dir <dir>] [--out <env.enc>] [--json-result]\n"
-        "  nexus workspace open-sync --envelope <v2.enc> (--passphrase-file <file> | --passphrase-env <VAR>) [--secrets-dir <dir>] [--out-workspace <ws.json>] [--json-result]\n";
+        "  {} workspace compose --workspace <ws.json> --host <host.json> --secrets-dir <dir> [--active <id>] [--emit-kdl <out.kdl>] [--gc-secrets] [--previous-secret <path>...] [--untrusted] [--override-dns] [--json-result]\n"
+        "  {} workspace compose --host-override --raw-kdl <raw.kdl> --host <host.json> [--secrets-dir <dir>] [--workspace <dns-ws.json>] [--untrusted] [--override-dns] [--emit-kdl <out.kdl>] [--json-result]\n"
+        "  {} workspace refresh-subscription --workspace <ws.json> --subscription-id <id> --payload <file|-> [--format auto|uri|base64|clash|sing-box|sip008|ovpn] [--now-ms <ms>] [--out-workspace <out.json>] [--json-result]\n"
+        "  {} workspace export-share --workspace <ws.json> --id <target-id> [--id <id2>...] [--json-result]\n"
+        "  {} workspace import-share --workspace <ws.json> (--uri <nexus://...> | --uri-file <file>) [--subscription-id <sub-id>] [--out-workspace <out.json>] [--json-result]\n"
+        "  {} workspace seal-sync --workspace <ws.json> (--passphrase-file <file> | --passphrase-env <VAR>) [--device-label <lbl>] [--secrets-dir <dir>] [--out <env.enc>] [--json-result]\n"
+        "  {} workspace open-sync --envelope <v2.enc> (--passphrase-file <file> | --passphrase-env <VAR>) [--secrets-dir <dir>] [--out-workspace <ws.json>] [--json-result]\n"};
 
     struct StringCleaner {
         std::string& s;

@@ -1,13 +1,14 @@
 import std;
+import cli.commands;
 import encoding.json;
 import platform.system_proxy;
 
 namespace {
-    constexpr std::string_view usage =
+    constexpr cli::Usage usage{
         "usage:\n"
-        "  nexus system-proxy status [--json]\n"
-        "  nexus system-proxy on [--host <host>] [--port <http_port>] [--socks-port <port>] [--bypass <csv>] [--pac-url <url>] [--dry-run] [--shell-env]\n"
-        "  nexus system-proxy off [--dry-run] [--shell-env]\n";
+        "  {} system-proxy status [--json]\n"
+        "  {} system-proxy on [--host <host>] [--port <http_port>] [--socks-port <port>] [--bypass <csv>] [--pac-url <url>] [--dry-run] [--shell-env]\n"
+        "  {} system-proxy off [--dry-run] [--shell-env]\n"};
 
     using encoding::json_escape_raw;
 

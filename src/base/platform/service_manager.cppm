@@ -4,8 +4,10 @@ import platform.platform_defaults;
 import platform.core_shutdown;
 
 export namespace platform {
+    inline constexpr std::string_view default_service_name = "nxd";
+
     struct ServiceSpec {
-        std::string name = "nexus";
+        std::string name{default_service_name};
         std::string binary_path;
         std::string config_path;
         std::string working_dir;
@@ -28,7 +30,7 @@ export namespace platform {
     inline constexpr std::string_view default_launchd_label = "org.nexus.core.daemon";
 
     [[nodiscard]] inline auto launchd_service_label(std::string_view name) -> std::string {
-        if (name.empty() || name == "nexus") return std::string(default_launchd_label);
+        if (name.empty() || name == default_service_name) return std::string(default_launchd_label);
         return std::format("{}.{}", default_launchd_label, name);
     }
 

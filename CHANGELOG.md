@@ -2,9 +2,16 @@
 
 All notable changes to Nexus are documented in this file.
 
-## [0.1.0] - Unreleased (Release Candidate)
+## [0.1.0] - 2026-12-28
 
-### December 28 candidate update
+### Release and upgrade notes
+
+- Linux packages keep their names. Use `nxd` for forwarding, `nxc` for management and `nxui` for the desktop app. The bundled client is `nxp`. Move systemd overrides and enablement to `nxd.service` as described in [packaging](packaging/README.md).
+- Use browser family names in KDL. Version labels describe the current handshake baseline. Versioned subscription values are normalized on import.
+- Use PGO for the forwarding cores. Build the Linux management tool and the GUI separately with the Release profile.
+- Share QUIC scheduling and XUDP frame processing across transports. Scope destination overrides to each routing decision and share worker resources across sessions.
+
+### December 28 changes
 - Run workspace composition, import, share and sync in the GUI through C++, JNI or Swift bindings. Desktop clients can attach to a running local service and detach without stopping it.
 - Strip management commands from bundled client runtimes. The optional `runtime-only` feature keeps server protocol support independent of command selection. The full CLI still supports automation.
 - Share route evaluation across the CLI, desktop and Android. Preserve outbound names containing spaces, respect direct and global routing modes, and avoid requiring address resolution for a known route.

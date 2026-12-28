@@ -154,7 +154,7 @@ services {
 | `max-response-bytes` | 否 | `1..268435456`（256 MiB） | `1048576`（1 MiB） | 响应体上限。 |
 | `max-redirects` | 否 | `0..100` | `10` | 允许跨源 HTTPS 重定向（自动剥离 `Authorization`/`Cookie`/`Proxy-Authorization`），禁止降级 `http://` 与环路。 |
 | `header` | 否 | 可重复 `header "<name>" "<val>"` | 空 | 小写唯一，总预算 `<= 16384` B，拒绝 14 个逐跳/保留头。 |
-| `fingerprint` | 否 | uTLS 指纹（同 [outbounds.md §2.2](outbounds.md#22-utls-fingerprint-全部枚举与版本别名)） | `"native"` | `tls12` 仅限 `http/1.1`/`h2`、`x25519` 及默认记录长度。 |
+| `fingerprint` | 否 | uTLS 指纹（同 [outbounds.md §2.2](outbounds.md#22-utls-fingerprint-规范名称)） | `"native"` | `tls12` 仅限 `http/1.1`/`h2`、`x25519` 及默认记录长度。 |
 | `key-exchange` | 否 | `"x25519"` \| `"x25519-mlkem768"` \| `"x25519-mlkem768-only"` | `"x25519"` | — |
 | `record-size-limit` | 否 | `64..16385` | 未设置 | 仅 `http/1.1` / `h2`。 |
 | `ech-config-file` / `max-udp-payload-size` / `disable-path-mtu-discovery` | 否 | 绝对路径 / `1200..1500` / `#bool` | 未设置 / `#false` | **仅 `protocol "h3"`**。 |

@@ -1,10 +1,12 @@
-#compdef nexus
+#compdef nxd
 
-_nexus() {
-    local -a commands rule_cmds control_cmds state_cmds provider_cmds workspace_cmds generate_cmds tools_cmds sysproxy_cmds service_cmds
-    commands=(
+_nxd() {
+    local -a top_cmds
+    top_cmds=(
+        # @nexus runtime
         'run:Run proxy server from KDL configuration'
         'check:Validate KDL configuration without starting'
+        # @nexus tools
         'rule:Convert, merge, explain, fetch, or watch rule sets'
         'control:Send NEXUS/1 commands over local control socket'
         'state:Inspect, clear caches, or reset persistent state'
@@ -12,11 +14,14 @@ _nexus() {
         'tools:Run network diagnostics and utility probes'
         'workspace:Compose, share, and synchronize Nexus workspace configs'
         'convert-config:Convert external proxy/URI configs to Nexus KDL'
-        'provider:Inspect or sync proxy providers'
+        'provider:Inspect, publish or watch subscriptions'
         'system-proxy:Manage OS system proxy settings'
         'service:Manage systemd, launchd, or Windows service'
+        # @nexus both
         'version:Print Nexus version and build features'
     )
+    # @nexus tools
+    local -a rule_cmds control_cmds state_cmds provider_cmds workspace_cmds generate_cmds tools_cmds sysproxy_cmds service_cmds
     rule_cmds=(
         'convert:Convert rules between kdl, beve, nxmm, srs, json, and text formats'
         'merge:Merge multiple rule sets into one output'
@@ -58,6 +63,7 @@ _nexus() {
     provider_cmds=(
         'inspect:Inspect configured proxy providers'
         'sync:Synchronize and expand proxy providers'
+        'watch:Publish subscriptions as they change'
     )
     workspace_cmds=(
         'compose:Compose workspace JSON + host config into KDL'
@@ -97,6 +103,7 @@ _nexus() {
         'status:Show service status'
     )
 
+    # @nexus both
     _arguments -C \
         '(-D --directory)'{-D,--directory}'[Change working directory]:dir:_files -/' \
         '(-V --version)'{-V,--version}'[Show version]' \
@@ -105,10 +112,11 @@ _nexus() {
 
     case "$state" in
         cmd)
-            _describe -t commands 'nexus command' commands
+            _describe -t commands 'nxd command' top_cmds
             ;;
         args)
             case "$words[1]" in
+                # @nexus runtime
                 run)
                     _arguments \
                         '(-c --config)'{-c,--config}'[Configuration file]:config file:_files -g "*.kdl"' \
@@ -126,6 +134,7 @@ _nexus() {
                         '--help[Show help]' \
                         '*:config file:_files -g "*.kdl"'
                     ;;
+                # @nexus tools
                 rule)
                     if (( CURRENT == 2 )); then
                         _describe -t rule-commands 'rule subcommand' rule_cmds
@@ -169,11 +178,18 @@ _nexus() {
                     if (( CURRENT == 2 )); then
                         _describe -t provider-commands 'provider subcommand' provider_cmds
                     else
+                        local -a publication
+                        if [[ "$words[2]" == sync || "$words[2]" == watch ]]; then
+                            publication+=('(-o --output)'{-o,--output}'[Output KDL file]:file:_files')
+                            [[ "$OSTYPE" == linux* ]] && publication+=('--reload[Request a service reload]')
+                            [[ "$words[2]" == sync ]] && publication+=('--print-merged[Print expanded KDL]')
+                        fi
                         _arguments \
                             '(-c --config)'{-c,--config}'[Configuration file]:config file:_files -g "*.kdl"' \
                             '(-C --config-dir)'{-C,--config-dir}'[Configuration directory]:dir:_files -/' \
                             '--offline-cache[Allow offline cache]' \
-                            '(-o --output)'{-o,--output}'[Output KDL file]:file:_files' \
+                            '--host-override[Host overrides]:file:_files' \
+                            "${publication[@]}" \
                             '--help[Show help]'
                     fi
                     ;;
@@ -269,6 +285,7 @@ _nexus() {
                             '--help[Show help]'
                     fi
                     ;;
+                # @nexus both
                 version)
                     _arguments '--json[JSON output]' '--help[Show help]'
                     ;;
@@ -277,4 +294,4 @@ _nexus() {
     esac
 }
 
-_nexus "$@"
+_nxd "$@"

@@ -1,5 +1,7 @@
 module cli.dns_transports;
 import std;
+import logging.cli;
+import corosio;
 import config;
 import dns.corosio_query;
 import dns.input_budget;
@@ -54,6 +56,10 @@ namespace cli {
         -> std::expected<dns::detail::ProtectedQuery, std::string> {
         return std::unexpected("detoured DNS transport requires dns-tls");
     }
+
+    auto configure_dns_detours(corosio::io_context&, std::chrono::milliseconds, logging::Runtime const*, bool) -> void {}
+    auto reap_idle_dns_detours(corosio::io_context&, std::chrono::steady_clock::time_point) noexcept -> void {}
+    auto retire_dns_detours(corosio::io_context&, bool, std::span<std::size_t const>) noexcept -> void {}
 #endif
 
 #ifndef MCPP_FEATURE_DNS_HTTPS

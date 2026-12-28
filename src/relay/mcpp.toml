@@ -101,7 +101,7 @@ tun = { path = "../net/tun", features = ["network"] }
 [build]
 sources = [
     "dns_backend_group.cppm", "dns_routing.cppm", "dns_state.cppm",
-    "session_quota.cppm", "principal_limits.cppm", "stream_relay.cppm",
+    "session_quota.cppm", "principal_limits.cppm", "stream_relay.cppm", "tun_tcp_resets.cppm",
     "types.cppm", "l3_port_pool.cppm", "tunnel_facade.cppm", "route_interface.cppm", "traffic_interface.cppm", "relay_pool.cppm", "shadowsocks_users.cppm", "session_interface.cppm", "internal_decls.cppm", "shared_worker_pool.cppm", "server_interface.cppm", "relay.cppm",
     "host.cppm", "relay.cpp", "listener_options.cppm", "tcp_listener_helpers.cppm", "relay_platform.cppm", "tcp_listener.cpp", "tcp_handoff.cpp", "fixed_udp_inbound.cpp", "server_runtime.cpp", "shared_worker_pool.cpp",
     "routing_context.cpp",

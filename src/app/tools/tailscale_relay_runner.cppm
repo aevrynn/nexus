@@ -104,10 +104,10 @@ export namespace cli::tailscale_endpoint::runner_detail {
 
     struct MapSink {
         RelayState& relay; std::uint16_t port; UserspaceLink* userspace;
-        std::stop_token stop{}; bool (*stop_fn)(void const*) noexcept = nullptr; void const* stop_ctx = nullptr;
+        std::stop_token const& stop;
         bool ready = false;
         std::uint64_t installed_revision = 0;
-        auto is_stopping() const noexcept -> bool { return stop.stop_requested() || (stop_fn && stop_fn(stop_ctx)); }
+        auto is_stopping() const noexcept -> bool { return stop.stop_requested(); }
         auto is_authorized_static(tailscale::map_session::State const& state, PreparedRelay const& entry) const -> bool {
             if (relay.config.relay) return true;
             auto const& policy = *entry.config;
@@ -342,97 +342,94 @@ export namespace cli::tailscale_endpoint::runner_detail {
         while (!finished && !st.fatal && !stopping()) {
             st.sel_wake.clear();
             if (st.derp_map_generation != seen_map_gen) { seen_map_gen = st.derp_map_generation; consecutive_tls_failures = 0; tls_backoff = std::chrono::milliseconds(250); }
-            if (!st.relays.empty()) {
-                auto selected = st.selected_static;
-                if (!selected) {
-                    auto [error] = co_await io::timeout(st.sel_wake.wait(), Clock::now() + std::chrono::milliseconds(250));
-                    if (stopping() || (error && finished)) break;
-                    continue;
-                }
-                auto const& opt = *selected->config;
-                bool const detoured = st.detour_server && st.config.detour_index && *st.config.detour_index >= 2;
-                DynamicResolver rr{&st.context, opt.server ? std::optional(to_corosio_endpoint(*opt.server)) : std::nullopt,
-                                   opt.host, opt.port, st.config.bootstrap_server, st.config.bootstrap_dns,
-                                   detoured ? functional::copyable_function<bool(std::vector<io::endpoint>&)>{}
-                                            : functional::copyable_function<bool(std::vector<io::endpoint>&)>{
-                                                  [&st](std::vector<io::endpoint>& eps) -> bool { return protect_and_filter_endpoints(st, eps); }}};
-                {
-                    std::optional<Relay> conn;
-                    if (detoured)
-                        conn.emplace(opt.authority, st.node_identity, opt.pin, st.context, selected->tls, std::in_place, *st.detour_server, *st.config.detour_index, std::move(rr));
-                    else
-                        conn.emplace(opt.authority, st.node_identity, opt.pin, tls::detail::TransportMode::physical, st.context, std::move(rr), selected->tls, st.config.tcp_options);
-                    struct Clear { RelayState& s; ~Clear() { s.active_relay = nullptr; s.device.relay_ready(false); } } clear{st};
-                    st.active_relay = &*conn;
-                    if (co_await conn->start(Clock::now() + std::chrono::seconds(10)) && !finished && !stopping() && st.selected_static == selected) {
-                        st.stop_wake.clear(); st.device.relay_ready(true);
-                        (void)co_await capy::when_all(run_relay_read(st, *conn), run_relay_write(st, *conn, stopping));
-                    }
-                    st.device.relay_ready(false);
-                }
-                auto retry = Clock::now() + std::chrono::seconds(1);
-                while (!finished && !st.fatal && selected == st.selected_static && !stopping() && Clock::now() < retry) {
-                    st.sel_wake.clear(); (void)co_await io::timeout(st.sel_wake.wait(), retry);
-                }
-                continue;
-            }
-            auto target = st.selected_dynamic;
-            if (!target) {
+            auto const* selected = st.relays.empty() ? nullptr : st.selected_static;
+            auto target = st.relays.empty() ? st.selected_dynamic : std::optional<ds::DerpTarget>{};
+            if (!selected && !target) {
                 auto [error] = co_await io::timeout(st.sel_wake.wait(), Clock::now() + std::chrono::milliseconds(250));
                 if (stopping() || (error && finished)) break;
                 continue;
             }
-            auto derp_tls = bootstrap_detail::build_derp_tls_profile(*target, st.config.ca_file);
-            if (!derp_tls) {
-                st.selector.record_failure(target->region_id, target->node_name);
-                auto next = st.pick_dynamic_relay();
-                bool const changed = next && !same_dynamic_target(next, target);
-                st.selected_dynamic = std::move(next); ++consecutive_tls_failures;
-                auto const max_immediate = std::max<std::size_t>(1, st.selector.probe_target_count());
-                if (!changed || !st.selected_dynamic || consecutive_tls_failures >= max_immediate) {
-                    if (st.derp_map_generation != seen_map_gen) { seen_map_gen = st.derp_map_generation; consecutive_tls_failures = 0; tls_backoff = std::chrono::milliseconds(250); continue; }
-                    auto [error] = co_await io::timeout(st.sel_wake.wait(), Clock::now() + tls_backoff);
-                    if (stopping() || (error && finished)) break;
-                    if (!error || st.derp_map_generation != seen_map_gen) { seen_map_gen = st.derp_map_generation; consecutive_tls_failures = 0; tls_backoff = std::chrono::milliseconds(250); }
-                    else tls_backoff = std::min(tls_backoff * 2, std::chrono::milliseconds(5000));
+
+            // Keep a snapshot of the dynamic target across suspension. Static entries
+            // and their profiles are owned by the prepared endpoint.
+            std::optional<tls::ClientProfile> dynamic_tls;
+            if (target) {
+                auto profile = bootstrap_detail::build_derp_tls_profile(*target, st.config.ca_file);
+                if (!profile) {
+                    st.selector.record_failure(target->region_id, target->node_name);
+                    auto next = st.pick_dynamic_relay();
+                    bool const changed = next && !same_dynamic_target(next, target);
+                    st.selected_dynamic = std::move(next);
+                    ++consecutive_tls_failures;
+                    auto const max_immediate = std::max<std::size_t>(1, st.selector.probe_target_count());
+                    if (!changed || !st.selected_dynamic || consecutive_tls_failures >= max_immediate) {
+                        auto [error] = co_await io::timeout(st.sel_wake.wait(), Clock::now() + tls_backoff);
+                        if (stopping() || (error && finished)) break;
+                        if (!error || st.derp_map_generation != seen_map_gen) {
+                            consecutive_tls_failures = 0;
+                            tls_backoff = std::chrono::milliseconds(250);
+                        } else tls_backoff = std::min(tls_backoff * 2, std::chrono::milliseconds(5000));
+                    }
+                    continue;
                 }
-                continue;
+                dynamic_tls.emplace(std::move(*profile));
+                consecutive_tls_failures = 0;
+                tls_backoff = std::chrono::milliseconds(250);
             }
-            consecutive_tls_failures = 0; tls_backoff = std::chrono::milliseconds(250);
-            bool const detoured = st.detour_server && st.config.detour_index && *st.config.detour_index >= 2;
-            auto rr = bootstrap_detail::make_derp_resolver(st.context, *target, st.config.bootstrap_server, st.config.bootstrap_dns);
-            if (!detoured) rr.on_resolved = [&st](std::vector<io::endpoint>& eps) -> bool { return protect_and_filter_endpoints(st, eps); };
+            auto current = [&] {
+                return selected ? selected == st.selected_static : same_dynamic_target(st.selected_dynamic, target);
+            };
             bool relay_started = false;
             {
+                auto const* opt = selected ? selected->config : nullptr;
+                auto const& profile = selected ? selected->tls : *dynamic_tls;
+                auto const& authority = opt ? opt->authority : target->authority;
+                auto pin = opt ? opt->pin : std::nullopt;
                 std::optional<Relay> conn;
-                if (detoured)
-                    conn.emplace(target->authority, st.node_identity, std::nullopt, st.context, *derp_tls, std::in_place, *st.detour_server, *st.config.detour_index, std::move(rr));
-                else
-                    conn.emplace(target->authority, st.node_identity, std::nullopt, tls::detail::TransportMode::physical, st.context, std::move(rr), *derp_tls, st.config.tcp_options);
-                struct Clear { RelayState& s; ~Clear() { s.active_relay = nullptr; s.device.relay_ready(false); } } clear{st};
-                st.active_relay = &*conn; auto t0 = Clock::now();
-                if (co_await conn->start(t0 + std::chrono::seconds(10)) && !finished && !stopping() && same_dynamic_target(st.selected_dynamic, target)) {
+                {
+                    auto resolver = opt
+                        ? DynamicResolver{&st.context, opt->server ? std::optional(to_corosio_endpoint(*opt->server)) : std::nullopt,
+                                          opt->host, opt->port, st.config.bootstrap_server, st.config.bootstrap_dns, {}}
+                        : bootstrap_detail::make_derp_resolver(st.context, *target, st.config.bootstrap_server, st.config.bootstrap_dns);
+                    if (st.detour_server && st.config.detour_index && *st.config.detour_index >= 2) {
+                        conn.emplace(authority, st.node_identity, pin, st.context, profile, std::in_place,
+                                     *st.detour_server, *st.config.detour_index, std::move(resolver));
+                    } else {
+                        resolver.on_resolved = [&st](std::vector<io::endpoint>& eps) { return protect_and_filter_endpoints(st, eps); };
+                        conn.emplace(authority, st.node_identity, pin, tls::detail::TransportMode::physical,
+                                     st.context, std::move(resolver), profile, st.config.tcp_options);
+                    }
+                }
+                struct Clear {
+                    RelayState& state;
+                    ~Clear() { state.active_relay = nullptr; state.device.relay_ready(false); }
+                } clear{st};
+                st.active_relay = &*conn;
+                auto t0 = Clock::now();
+                if (co_await conn->start(t0 + std::chrono::seconds(10)) && !finished && !stopping() && current()) {
                     relay_started = true;
-                    auto rtt = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - t0);
-                    st.selector.record_probe_rtt(target->region_id, target->node_name, std::max(rtt, std::chrono::microseconds(1)));
-                    st.stop_wake.clear(); st.device.relay_ready(true);
+                    if (target) {
+                        auto rtt = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - t0);
+                        st.selector.record_probe_rtt(target->region_id, target->node_name, std::max(rtt, std::chrono::microseconds(1)));
+                    }
+                    st.stop_wake.clear();
+                    st.device.relay_ready(true);
                     (void)co_await capy::when_all(run_relay_read(st, *conn), run_relay_write(st, *conn, stopping));
                 }
             }
-            if (!relay_started && !finished && !stopping()) {
+            if (target && !relay_started && !finished && !stopping()) {
                 st.selector.record_failure(target->region_id, target->node_name);
                 if (auto next = st.pick_dynamic_relay(); next && !same_dynamic_target(st.selected_dynamic, next)) {
-                    st.selected_dynamic = std::move(next); st.device.select_relay(st.selected_dynamic->region_id);
+                    st.selected_dynamic = std::move(next);
+                    st.device.select_relay(st.selected_dynamic->region_id);
                     if (st.services) st.services->set_home_derp(st.selected_dynamic->region_id);
                     continue;
                 }
             }
-            st.device.relay_ready(false);
             auto retry = Clock::now() + std::chrono::seconds(1);
-            while (!finished && !st.fatal && same_dynamic_target(st.selected_dynamic, target) &&
-                   st.derp_map_generation == seen_map_gen && !stopping() && Clock::now() < retry) {
+            while (!finished && !st.fatal && current() && (selected || st.derp_map_generation == seen_map_gen) &&
+                   !stopping() && Clock::now() < retry) {
                 st.sel_wake.clear();
-                if (st.derp_map_generation != seen_map_gen) break;
                 (void)co_await io::timeout(st.sel_wake.wait(), retry);
             }
         }

@@ -1,4 +1,5 @@
 import std;
+import cli.commands;
 import rules;
 import rules.rule_input;
 import rules.convert_external;
@@ -69,9 +70,9 @@ namespace {
 }
 
 auto nexus_rule_convert(int argc, char** argv) -> int {
-    constexpr std::string_view usage =
-        "usage: nexus rule convert [--overwrite] [--lenient] "
-        "<kdl|beve|srs|nxmm|json|domain-list|ipcidr-list|classical|adguard> <beve|kdl|nxmm> <input|-> <output|->\n";
+    constexpr cli::Usage usage{
+        "usage: {} rule convert [--overwrite] [--lenient] "
+        "<kdl|beve|srs|nxmm|json|domain-list|ipcidr-list|classical|adguard> <beve|kdl|nxmm> <input|-> <output|->\n"};
     if (argc == 2 && std::string_view(argv[1]) == "--help") {
         std::cout << usage;
         return 0;
@@ -117,8 +118,8 @@ auto nexus_rule_convert(int argc, char** argv) -> int {
 }
 
 auto nexus_rule_merge(int argc, char** argv) -> int {
-    constexpr std::string_view usage =
-        "usage: nexus rule merge [--overwrite] [--lenient] <beve|kdl|nxmm> <output|-> <format:path>...\n";
+    constexpr cli::Usage usage{
+        "usage: {} rule merge [--overwrite] [--lenient] <beve|kdl|nxmm> <output|-> <format:path>...\n"};
     if (argc == 2 && std::string_view(argv[1]) == "--help") {
         std::cout << usage;
         return 0;

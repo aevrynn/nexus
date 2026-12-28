@@ -1,20 +1,26 @@
-# Bash completion for nexus CLI
+# Bash completion for nxd CLI
 
-_nexus_completions() {
+_nxd_completions() {
     local cur prev
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
-    local top_cmds="run check rule control state generate tools workspace convert-config provider system-proxy service version -D --directory -V --version --help"
+    local top_cmds=""
+    # @nexus runtime
+    top_cmds+="run check "
+    # @nexus tools
+    top_cmds+="rule control state generate tools workspace convert-config provider system-proxy service "
     local rule_cmds="convert merge explain fetch watch --help"
     local control_cmds="status mode connections connection close close-any close-all select probe probe-outbound probe-result group-health user-usage reload clear-cache flush-fakeip dns-query dns-query-result network-change operation events logs diagnostics log-level"
     local state_cmds="inspect clear-cache reset --help"
-    local provider_cmds="inspect sync --help"
+    local provider_cmds="inspect sync watch --help"
     local workspace_cmds="compose refresh-subscription export-share import-share seal-sync open-sync --help"
     local generate_cmds="uuid reality-keypair mldsa65 vless-enc wg-keypair ss2022-key tls-selfsigned ech-keypair --help"
     local tools_cmds="fetch connect stun udp-probe --help"
     local sysproxy_cmds="status on off --help"
     local service_cmds="install uninstall start stop restart status --help"
+    # @nexus both
+    top_cmds+="version -D --directory -V --version --help"
 
     local cmd_idx=1
     while [[ $cmd_idx -lt $COMP_CWORD ]]; do
@@ -39,6 +45,7 @@ _nexus_completions() {
 
     local sub_idx=$((cmd_idx + 1))
     case "${COMP_WORDS[$cmd_idx]}" in
+        # @nexus runtime
         run)
             if [[ "$prev" == "-c" || "$prev" == "--config" || "$prev" == "--host-override" ]]; then
                 COMPREPLY=( $(compgen -f -X '!*.kdl' -- "$cur") )
@@ -57,6 +64,7 @@ _nexus_completions() {
                 COMPREPLY=( $(compgen -W "-c --config -C --config-dir --host-override --print-merged --help" -- "$cur") $(compgen -f -X '!*.kdl' -- "$cur") )
             fi
             ;;
+        # @nexus tools
         rule)
             if [[ $COMP_CWORD -eq $sub_idx ]]; then
                 COMPREPLY=( $(compgen -W "$rule_cmds" -- "$cur") )
@@ -134,12 +142,20 @@ _nexus_completions() {
         provider)
             if [[ $COMP_CWORD -eq $sub_idx ]]; then
                 COMPREPLY=( $(compgen -W "$provider_cmds" -- "$cur") )
-            elif [[ "$prev" == "-c" || "$prev" == "--config" ]]; then
+            elif [[ "$prev" == "-c" || "$prev" == "--config" || "$prev" == "--host-override" || "$prev" == "-o" || "$prev" == "--output" ]]; then
                 COMPREPLY=( $(compgen -f -X '!*.kdl' -- "$cur") )
             elif [[ "$prev" == "-C" || "$prev" == "--config-dir" ]]; then
                 COMPREPLY=( $(compgen -d -- "$cur") )
             else
-                COMPREPLY=( $(compgen -W "-c --config -C --config-dir --offline-cache -o --output --help" -- "$cur") )
+                local options="-c --config -C --config-dir --host-override --offline-cache --help"
+                case "${COMP_WORDS[$sub_idx]}" in
+                    sync|watch)
+                        options+=" -o --output"
+                        [[ "$OSTYPE" == linux* ]] && options+=" --reload"
+                        [[ "${COMP_WORDS[$sub_idx]}" == sync ]] && options+=" --print-merged"
+                        ;;
+                esac
+                COMPREPLY=( $(compgen -W "$options" -- "$cur") )
             fi
             ;;
         system-proxy)
@@ -156,10 +172,11 @@ _nexus_completions() {
                 COMPREPLY=( $(compgen -W "-c --config --name --description --binary --workdir --log --user --output-dir --render-target --dry-run --json --help" -- "$cur") )
             fi
             ;;
+        # @nexus both
         version)
             COMPREPLY=( $(compgen -W "--json --help" -- "$cur") )
             ;;
     esac
 }
 
-complete -F _nexus_completions nexus
+complete -F _nxd_completions nxd

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Batch 149 live end-to-end integration tests against the real nexus binary."""
+"""Batch 149 live end-to-end integration tests against the real nxd binary."""
 import argparse, asyncio, concurrent.futures, http.client, os, pathlib, shutil, socket, struct, subprocess, sys, tempfile, threading
 
+from e2e_harness import tools_binary
 from framed_udp import check_udp
 from quic_loopback import socks5_connect, wait_tcp, wait_udp
 
@@ -9,8 +10,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 if binary := os.environ.get("NEXUS_BIN"):
     NEXUS_BIN = pathlib.Path(binary)
 else:
-    NEXUS_BIN = max((ROOT / "target").glob("**/bin/nexus"), key=lambda p: p.stat().st_mtime,
-                    default=ROOT / "target/bin/nexus")
+    NEXUS_BIN = max((ROOT / "target").glob("**/bin/nxd"), key=lambda p: p.stat().st_mtime,
+                    default=ROOT / "target/bin/nxd")
 
 
 def free_port(kind: int = socket.SOCK_STREAM) -> int:
@@ -50,7 +51,7 @@ def wait_listener(port: int, proc: subprocess.Popen, *, udp: bool = False) -> No
     except (TimeoutError, FileNotFoundError):
         if proc.poll() is not None:
             out, err = proc.communicate()
-            raise RuntimeError(f"nexus exited early rc={proc.returncode}\nout={out}\nerr={err}") from None
+            raise RuntimeError(f"nxd exited early rc={proc.returncode}\nout={out}\nerr={err}") from None
         raise
 
 
@@ -392,7 +393,8 @@ routing {
 }
 ''')
     def run_ex(*args: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run([str(NEXUS_BIN), "rule", "explain", str(cfg), "local", *args, "--oneline"], capture_output=True, text=True)
+        return subprocess.run([tools_binary(NEXUS_BIN), "rule", "explain", str(cfg), "local", *args, "--oneline"],
+                              capture_output=True, text=True)
 
     r1 = run_ex("tcp", "app.example.com:443", "dns-qtype=HTTPS", "resolved-ip=93.184.216.34",
                 "--expect-dns=dns-remote", "--expect-action=route", "--expect-outbound=proxy")
@@ -414,7 +416,7 @@ routing {
     assert r3.returncode == 0 and "udp-timeout-ms=10000" in r3.stdout, f"expected 10000ms: {r3.stdout}"
     r4 = run_ex("udp", "1.1.1.1:443", "--expect-outbound=direct")
     assert r4.returncode == 0 and "udp-timeout-ms=30000" in r4.stdout, f"expected 30000ms: {r4.stdout}"
-    print("  [PASS] 149.7 nexus rule explain --oneline DNS+route+adaptive UDP timeout assertions")
+    print("  [PASS] 149.7 nxc rule explain --oneline DNS+route+adaptive UDP timeout assertions")
 
 
 def main() -> None:
@@ -422,7 +424,7 @@ def main() -> None:
     parser.add_argument("--transports-only", action="store_true")
     args = parser.parse_args()
     if not NEXUS_BIN.is_file():
-        sys.exit(f"missing nexus binary: {NEXUS_BIN}")
+        sys.exit(f"missing nxd binary: {NEXUS_BIN}")
     tcp_echo, udp_echo = EchoServer(False), EchoServer(True)
     with tempfile.TemporaryDirectory(prefix="nexus-snell-hopping-e2e-") as td:
         tmp = pathlib.Path(td); cert, key = generate_cert(tmp)

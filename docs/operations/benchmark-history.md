@@ -1,6 +1,6 @@
 # 历史性能基线
 
-这里保留 2026 年 12 月 15 日至 22 日的原始测试口径、异常和复测结论。命令及工具版本对应各节记录的提交。复测当前内核请从[产物下载与验证](benchmarks.md)开始，发布构建另见 [QUIC 与 PGO 对照](quic-benchmarks.md)。
+这里保留 2026 年 12 月 15 日至 22 日的原始测试口径、异常和复测结论。工具版本对应各节记录的提交。下文复测命令使用当前的 `./nxd`，复测历史构建时请指向对应的原始内核文件。复测当前内核请从[产物下载与验证](benchmarks.md)开始，发布构建另见 [QUIC 与 PGO 对照](quic-benchmarks.md)。
 
 - 12 月 22 日的 [Linux 静态内核对照](#2026-12-22-linux-ci-静态内核批次对照)和[单流与并发基线](#2026-12-22-linux-原生单流与并发基线)记录了吞吐、CPU 和具体测试参数。
 - [双后端回环复测](#2026-12-22-双后端回环复测)解释了旧数据的计时和负载差异。
@@ -83,7 +83,7 @@ mkdir -p target/benchmarks
 g++ -std=c++20 -O3 -pthread tests/bench/loopback.cpp -o target/benchmarks/nexus-load
 for backend in epoll io_uring; do
   NEXUS_IO_BACKEND="$backend" taskset -c 0-5 python3 tests/bench_native.py \
-    --nexus ./nexus --load target/benchmarks/nexus-load --load-cpus 6-11 \
+    --nexus ./nxd --load target/benchmarks/nexus-load --load-cpus 6-11 \
     --mib 1024 --connections 2048 > "target/benchmarks/native-$backend.json"
 done
 ```
@@ -176,10 +176,10 @@ done
 ```bash
 for backend in epoll io_uring; do
   NEXUS_IO_BACKEND="$backend" taskset -c 0-11 python3 tests/bench_protocols.py \
-    --nexus ./nexus --commit "$COMMIT" --payload-mib 8 --iterations 20 \
+    --nexus ./nxd --commit "$COMMIT" --payload-mib 8 --iterations 20 \
     --json-out "local-$backend.json"
 done
-python3 tests/release_benchmarks.py ./nexus ./reports --commit "$COMMIT"
+python3 tests/release_benchmarks.py ./nxd ./reports --commit "$COMMIT"
 ```
 
 - 连接延迟从 TCP 建连开始，计至入口握手完成。传输前双向各发 1 字节确认路径就绪。QUIC 场景另外用 64 KiB 预建会话，测量已建会话上的新流。

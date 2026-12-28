@@ -176,6 +176,7 @@ export namespace rules {
     };
 
     class RouteProgram {
+        friend class ProgramCursor;
         static constexpr std::uint32_t no_index = std::numeric_limits<std::uint32_t>::max();
         static constexpr std::uint8_t flag_domain_idx = 1u << 0;
         static constexpr std::uint8_t flag_suffix_idx = 1u << 1;
@@ -202,6 +203,19 @@ export namespace rules {
             DomainSource domain_source = DomainSource::explicit_target;
             std::uint8_t flags = 0;
         };
+        // Uppercase domains borrow the storage here until the synchronous
+        // scan finishes. A subsequent cursor poll always prepares new input.
+        struct NormalizedDomains {
+            std::array<std::array<char, 253>, 4> storage;
+            std::array<std::optional<std::string_view>, 4> views{};
+        };
+        struct ScanResult { ProgramPreflightKind kind; std::size_t rule_index; };
+        [[nodiscard]] static auto prepare_scan(ProgramInput const&, NormalizedDomains&, bool wait_unknown)
+            -> std::expected<Matcher::Prepared, Error>;
+        [[nodiscard]] auto scan_next(ProgramInput const&, std::size_t, Matcher::Prepared&, NormalizedDomains const&) const
+            -> std::size_t;
+        [[nodiscard]] auto scan_preflight(ProgramInput const&, std::size_t, Matcher::Prepared&, NormalizedDomains const&) const
+            -> ScanResult;
         [[nodiscard]] auto evaluate_mapped(Instruction const&, Matcher::Prepared const&) const noexcept -> Matcher::Truth;
         Matcher matcher_;
         std::vector<Instruction> instructions_;
@@ -225,11 +239,11 @@ export namespace rules {
             -> std::expected<RouteProgram, Error>;
         // Returns one action, or no result after the last instruction. Even
         // unconditional and exhausted programs validate supplied input.
-        [[nodiscard]] auto next(ProgramInput, std::size_t start = 0) const
+        [[nodiscard]] auto next(ProgramInput const&, std::size_t start = 0) const
             -> std::expected<std::optional<ProgramStep>, Error>;
         // Unlike next(), stop on the first instruction whose predicates are
         // unknown, so the caller can supply missing context before proceeding.
-        [[nodiscard]] auto preflight(ProgramInput, std::size_t start = 0) const -> std::expected<ProgramPreflight, Error>;
+        [[nodiscard]] auto preflight(ProgramInput const&, std::size_t start = 0) const -> std::expected<ProgramPreflight, Error>;
         // Stateless outbound resolution on top of the unified ordered engine.
         [[nodiscard]] auto preflight(std::string_view domain) const
             -> std::expected<std::optional<std::size_t>, Error>;
@@ -286,13 +300,18 @@ export namespace rules {
         [[nodiscard]] auto size() const noexcept -> std::size_t { return instructions_.size(); }
         [[nodiscard]] auto has_dns_hijack() const noexcept -> bool { return has_dns_hijack_; }
     };
+    struct ProgramRuleLocation {
+        std::size_t source_index;
+        DomainSource domain_source;
+    };
     enum class ProgramCursorError { awaiting_action, terminal, stale_action, stale_uncertainty };
     // A single request owns this cursor. Continuing actions must be explicitly
     // acknowledged after their I/O completes; failed actions do not advance.
     class ProgramCursor {
         std::size_t index_ = 0;
         std::optional<ProgramStep> pending_;
-        std::optional<std::size_t> uncertain_;
+        // An unresolved predicate and a final decision are mutually exclusive.
+        std::optional<std::size_t> stopped_at_;
         RouteProgram const* program_ = nullptr;
         bool terminal_ = false;
     public:
@@ -301,8 +320,17 @@ export namespace rules {
         auto operator=(ProgramCursor const&) -> ProgramCursor& = delete;
         [[nodiscard]] auto index() const noexcept -> std::size_t { return index_; }
         [[nodiscard]] auto terminal() const noexcept -> bool { return terminal_; }
+        // The caller supplies the same live program. Never dereference a saved
+        // pointer after an asynchronous request has released its snapshot.
+        [[nodiscard]] auto active_rule(RouteProgram const& program) const noexcept -> std::optional<ProgramRuleLocation> {
+            if (&program != program_) return {};
+            auto index = pending_ ? std::optional(pending_->rule_index) : terminal_ ? stopped_at_ : std::nullopt;
+            if (!index || *index >= program.instructions_.size()) return {};
+            auto const& instruction = program.instructions_[*index];
+            return ProgramRuleLocation{instruction.source_index, instruction.domain_source};
+        }
         [[nodiscard]] auto pending() const noexcept -> std::optional<ProgramStep> const& { return pending_; }
-        [[nodiscard]] auto poll(RouteProgram const&, ProgramInput, bool wait_unknown = true)
+        [[nodiscard]] auto poll(RouteProgram const&, ProgramInput const&, bool wait_unknown = true)
             -> std::expected<ProgramPreflight, Error>;
         [[nodiscard]] auto complete(ProgramStep const&) noexcept -> std::expected<void, ProgramCursorError>;
         // Skip only the uncertainty returned by the most recent poll. A later

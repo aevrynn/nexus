@@ -10,12 +10,14 @@ set -euo pipefail
 # Options:
 #   --arch <x86_64|aarch64>        Target architecture (must match host in --container mode)
 #   --profile <dev|release>        Build profile (default: release, PGO requires release)
-#   --features <list>              Optional features (e.g. io-uring,runtime-only)
+#   --features <list>              Optional features (e.g. io-uring)
 #   --client-only                  Build minimal client-only profile (profile-client-only)
+#   --split-tools                  Build nxd and nxc together without PGO
+#   --tools-only                   Build nxc without training or linking a forwarding core
 #   --pgo                          2-stage PGO build (generate -> loopback train -> merge -> use)
 #   --pgo-generate <profdir>       Stage 1 PGO build instrumented to write .profraw to <profdir>
 #   --pgo-use <profdata>           Stage 2 PGO build optimized with merged LLVM <profdata>
-#   --out <path>                   Output binary path (default: target/linux-musl-mimalloc/nexus)
+#   --out <path>                   Output binary path (default: target/linux-musl-mimalloc/<program>)
 #   --engine <auto|podman|docker>  Container engine for non-musl hosts (default: auto)
 #   --image <ref>                  Alpine container image (default: docker.io/library/alpine:edge)
 #   --native                       Build natively inside an Alpine musl environment
@@ -45,9 +47,11 @@ ARCH="$HOST_ARCH"
 PROFILE="release"
 FEATURES=""
 CLIENT_ONLY=0
+SPLIT_TOOLS=0
+TOOLS_ONLY=0
 PGO_MODE="none"
 PGO_PATH=""
-OUT_BIN="$ROOT/target/linux-musl-mimalloc/nexus"
+OUT_BIN=""
 ENGINE="auto"
 IMAGE="${NEXUS_ALPINE_IMAGE:-docker.io/library/alpine:edge}"
 MODE="auto"
@@ -73,6 +77,8 @@ while [ "$#" -gt 0 ]; do
         --features) FEATURES="${2:?--features requires a list}"; shift 2 ;;
         --features=*) FEATURES="${1#*=}"; shift ;;
         --client-only) CLIENT_ONLY=1; shift ;;
+        --split-tools) SPLIT_TOOLS=1; shift ;;
+        --tools-only) TOOLS_ONLY=1; shift ;;
         --pgo) set_pgo_mode "auto" ""; shift ;;
         --pgo-generate) set_pgo_mode "generate" "${2:?--pgo-generate requires a directory path}"; shift 2 ;;
         --pgo-generate=*) set_pgo_mode "generate" "${1#*=}"; shift ;;
@@ -90,7 +96,7 @@ while [ "$#" -gt 0 ]; do
         --no-verify) VERIFY=0; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         -h|--help)
-            sed -n '4,25p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '4,27p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
@@ -113,7 +119,7 @@ case "$PROFILE:$PGO_MODE" in
     release:*|dev:none) ;;
     *) echo "error: use --profile release for PGO or --profile dev|release for a regular build" >&2; exit 2 ;;
 esac
-OUT_BIN="$(resolve_abs_path "$OUT_BIN")"
+
 if [ "$PGO_MODE" = "generate" ] || [ "$PGO_MODE" = "use" ]; then
     [ -n "$PGO_PATH" ] || { echo "error: --pgo-$PGO_MODE requires a non-empty path" >&2; exit 2; }
     PGO_PATH="$(resolve_abs_path "$PGO_PATH")"
@@ -137,13 +143,46 @@ if [[ ",$FEATURES," == *",client-only,"* || ",$FEATURES," == *",full,"* ]]; then
     echo "error: use --client-only to select a preset, not --features" >&2
     exit 2
 fi
+if [[ ",$FEATURES," == *,runtime-only,* ]]; then
+    echo "error: the full service already uses the runtime-only entry" >&2
+    exit 2
+fi
+if [[ ",$FEATURES," == *,split-tools,* ]]; then
+    echo "error: select --split-tools directly to include the companion executable" >&2
+    exit 2
+fi
+if (( CLIENT_ONLY + SPLIT_TOOLS + TOOLS_ONLY > 1 )); then
+    echo "error: select only one of --client-only, --split-tools or --tools-only" >&2
+    exit 2
+fi
+if (( SPLIT_TOOLS || TOOLS_ONLY )) && [[ "$PGO_MODE" != none ]]; then
+    echo "error: PGO is for forwarding cores only. Build nxc separately with --tools-only." >&2
+    exit 2
+fi
 PRESET=full
-if [ "$CLIENT_ONLY" -eq 1 ]; then PRESET=client-only; fi
+PROGRAM=nxd
+if (( CLIENT_ONLY )); then
+    PRESET=client-only
+    PROGRAM=nxp
+elif (( SPLIT_TOOLS || TOOLS_ONLY )); then
+    PRESET=split-tools
+    if (( TOOLS_ONLY )); then PROGRAM=nxc; fi
+fi
+OUT_BIN="$(resolve_abs_path "${OUT_BIN:-$ROOT/target/linux-musl-mimalloc/$PROGRAM}")"
+TOOLS_OUT=""
+if (( SPLIT_TOOLS )); then
+    TOOLS_OUT="$(dirname "$OUT_BIN")/nxc"
+    if [[ "$OUT_BIN" == "$TOOLS_OUT" || "$OUT_BIN" -ef "$TOOLS_OUT" ]]; then
+        echo "error: --out cannot replace the separate nxc executable" >&2
+        exit 2
+    fi
+fi
 BUILD_FEATURES="$PRESET${FEATURES:+,$FEATURES}"
 
 if [ "$DRY_RUN" -eq 1 ]; then
-    PRESET_DESC="full (Linux+srs+tailscale)"
+    PRESET_DESC="full service (Linux+srs+tailscale)"
     [ "$CLIENT_ONLY" -eq 1 ] && PRESET_DESC="client-only (profile-client-only)"
+    [ "$TOOLS_ONLY" -eq 1 ] && PRESET_DESC="nxc management tools"
     case "$PGO_MODE" in
         none) PGO_DESC="none" ;;
         auto) PGO_DESC="auto (Stage 1 generate -> loopback train -> llvm-profdata merge -> Stage 2 $PROFILE+LTO)" ;;
@@ -160,6 +199,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
     echo "  manifest: $ROOT/mcpp/linux-musl-mimalloc/mcpp.toml"
     echo "  image:    $IMAGE"
     echo "  out:      $OUT_BIN"
+    if [ -n "$TOOLS_OUT" ]; then echo "  tools:    $TOOLS_OUT"; fi
     echo "  verify:   $VERIFY"
     exit 0
 fi
@@ -197,7 +237,8 @@ if [ "$MODE" = "native" ]; then
         MCPP_CACHE_FLAG="--cache=global"
     fi
     BUILD_ARGS=(build --profile "$PROFILE" --print-fingerprint "$MCPP_CACHE_FLAG")
-    BUILD_ARGS+=(--features "$BUILD_FEATURES" nexus)
+    BUILD_ARGS+=(--features "$BUILD_FEATURES" "$PROGRAM")
+    if [ -n "$TOOLS_OUT" ]; then BUILD_ARGS+=(nxc); fi
 
     if [[ ",$FEATURES," != *",io-uring,"* ]]; then
         prepare_epoll_musl_pkg "$ROOT" "$WORK_TMP"
@@ -221,16 +262,17 @@ if [ "$MODE" = "native" ]; then
         echo "error: failed to extract mcpp build lineage from $BUILD_LOG" >&2
         exit 1
     fi
-    BUILT_BIN="$PKG_DIR/target/${ARCH}-linux-musl/$LINEAGE/bin/nexus"
+    BUILT_BIN="$PKG_DIR/target/${ARCH}-linux-musl/$LINEAGE/bin/$PROGRAM"
     if [ ! -x "$BUILT_BIN" ]; then
-        BUILT_BIN="$(find "$PKG_DIR/target" -path "*/$LINEAGE/bin/nexus" -type f -executable | awk 'NR==1{print}')"
+        BUILT_BIN="$(find "$PKG_DIR/target" -path "*/$LINEAGE/bin/$PROGRAM" -type f -executable | awk 'NR==1{print}')"
     fi
-    [ -x "$BUILT_BIN" ] || { echo "error: built nexus binary not found for lineage $LINEAGE" >&2; exit 1; }
+    [ -x "$BUILT_BIN" ] || { echo "error: built $PROGRAM binary not found for lineage $LINEAGE" >&2; exit 1; }
     mkdir -p "$(dirname "$OUT_BIN")"
     install -m 0755 "$BUILT_BIN" "$OUT_BIN"
-    if [ "$VERIFY" -eq 1 ]; then
-        verify_binary "$OUT_BIN"
+    if [ -n "$TOOLS_OUT" ]; then
+        install -m 0755 "$(dirname "$BUILT_BIN")/nxc" "$TOOLS_OUT"
     fi
+    verify_outputs
     exit 0
 fi
 
@@ -303,6 +345,8 @@ echo "==> Building static Linux $ARCH musl + mimalloc ($PROFILE, client-only=$CL
     -e NEXUS_BUILD_PROFILE="$PROFILE" \
     -e NEXUS_BUILD_FEATURES="$FEATURES" \
     -e NEXUS_CLIENT_ONLY="$CLIENT_ONLY" \
+    -e NEXUS_TOOLS_ONLY="$TOOLS_ONLY" \
+    -e NEXUS_SPLIT_TOOLS="$SPLIT_TOOLS" \
     -e NEXUS_PGO_MODE="$PGO_MODE" \
     -e NEXUS_PGO_PATH="$CONTAINER_PGO_PATH" \
     -e NEXUS_OUT_NAME="$OUT_NAME" \
@@ -351,6 +395,10 @@ if [ -n "$NEXUS_BUILD_FEATURES" ]; then
 fi
 if [ "$NEXUS_CLIENT_ONLY" = "1" ]; then
     set -- "$@" --client-only
+elif [ "$NEXUS_TOOLS_ONLY" = "1" ]; then
+    set -- "$@" --tools-only
+elif [ "$NEXUS_SPLIT_TOOLS" = "1" ]; then
+    set -- "$@" --split-tools
 fi
 if [ "$NEXUS_PGO_MODE" = "generate" ]; then
     set -- "$@" --pgo-generate "$NEXUS_PGO_PATH"
@@ -362,7 +410,5 @@ bash /tmp/nexus-src/scripts/build-linux-musl-mimalloc.sh "$@"
 chmod 0755 "/out/$NEXUS_OUT_NAME"
 '
 
-if [ "$VERIFY" -eq 1 ]; then
-    verify_binary "$OUT_DIR_ABS/$OUT_NAME"
-fi
+verify_outputs
 echo "==> Done: $OUT_DIR_ABS/$OUT_NAME"

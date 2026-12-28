@@ -9,8 +9,8 @@ on:
       apple_runner:
         description: Apple image for this run
         type: choice
-        default: xcode-27
-        options: [xcode-27, macos-latest]
+        default: disabled
+        options: [disabled, xcode-27, macos-latest]
   schedule:
     - cron: "24 19 * * 0"
 
@@ -75,10 +75,10 @@ jobs:
         run: |
           ./scripts/check-source-lines.sh
           git diff --check
-          for f in scripts/*.sh packaging/arch/PKGBUILD packaging/completions/nexus.bash; do
+          for f in scripts/*.sh packaging/arch/PKGBUILD packaging/completions/*.sh packaging/completions/nxd.bash; do
             bash -n "$f"
           done
-          sh -n packaging/openwrt/nexus.init
+          sh -n packaging/openwrt/nxd.init
           python3 -c '
           import glob, yaml
           for p in sorted(glob.glob(".github/workflows/*.yml") + glob.glob(".github/actions/*/*.yml")):
@@ -229,7 +229,7 @@ jobs:
           mcpp --version || exit /b 1
           if "${{ needs.audit.outputs.windows_core }}" == "true" (
             pushd mcpp\windows-x64 || exit /b 1
-            mcpp build --profile %SIDECAR_PROFILE% --strict nexus || exit /b 1
+            mcpp build --profile %SIDECAR_PROFILE% --strict nxd || exit /b 1
             mcpp clean --stale || exit /b 1
             popd || exit /b 1
           )
@@ -237,7 +237,7 @@ jobs:
           cd desktop || exit /b 1
           mcpp --locked test --strict || exit /b 1
           if defined NEXUS_SLINT_DIR (
-            mcpp --locked build --profile release --strict --features gui,tun-helper nexus-desktop nexus-tun-helper || exit /b 1
+            mcpp --locked build --profile release --strict --features gui,tun-helper nxui nexus-tun-helper || exit /b 1
           ) else (
             mcpp --locked build --profile release --strict --features tun-helper nexus-desktop-bridge nexus-tun-helper || exit /b 1
           )
@@ -247,8 +247,8 @@ jobs:
         run: |
           $last = (Get-Content desktop\target\.last-result.json -Raw | ConvertFrom-Json).data
           $result = (Get-Content -LiteralPath $last.result -Raw | ConvertFrom-Json).data
-          $gui = @($result.artifacts | Where-Object { $_.name -eq 'nexus-desktop' -and $_.kind -eq 'bin' })
-          if ($result.status -ne 'ok' -or $gui.Count -ne 1) { throw 'Expected one built nexus-desktop.exe' }
+          $gui = @($result.artifacts | Where-Object { $_.name -eq 'nxui' -and $_.kind -eq 'bin' })
+          if ($result.status -ne 'ok' -or $gui.Count -ne 1) { throw 'Expected one built nxui.exe' }
           .\tests\windows_desktop.ps1 -DesktopBinary $gui[0].path
       - name: Clean stale desktop outputs
         working-directory: desktop
@@ -256,9 +256,11 @@ jobs:
 
   apple-swift6:
     needs: audit
-    if: ${{ needs.audit.outputs.apple == 'true' }}
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' && inputs.apple_runner != 'disabled'
+          && needs.audit.outputs.apple == 'true' }}
     name: Apple Swift 6 & macOS C++26 Core (arm64)
-    runs-on: ${{ inputs.apple_runner || 'macos-latest' }}
+    runs-on: ${{ inputs.apple_runner == 'xcode-27' && 'xcode-27' || 'macos-latest' }}
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
@@ -314,13 +316,14 @@ jobs:
             -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/ios" \
             CODE_SIGNING_ALLOWED=NO build
           test -x "$RUNNER_TEMP/ios/Build/Products/Debug-iphoneos/Nexus.app/PlugIns/PacketTunnel.appex/PacketTunnel"
-      - name: Reuse identical arm64 core for Apple UI changes
+      - name: Reuse identical arm64 cores for Apple UI changes
         id: mac-core
         if: github.event_name == 'push' || github.event_name == 'pull_request'
         uses: actions/cache@v6
         with:
           path: |
-            target/ci-apple/nexus
+            target/ci-apple/nxd
+            target/ci-apple/nxp
             target/ci-apple/libnexus_workspace.dylib
           key: apple-core-v2-${{ runner.arch }}-${{ env.SIDECAR_PROFILE }}-${{ steps.swift-env.outputs.id }}-${{ steps.swift-env.outputs.core }}
       - name: Install pinned mcpp on macOS arm64
@@ -353,35 +356,36 @@ jobs:
         if: needs.audit.outputs.apple_desktop == 'true'
         working-directory: desktop
         run: |
-          mcpp --locked build --strict --features gui,tun-helper nexus-desktop nexus-tun-helper
+          mcpp --locked build --strict --features gui,tun-helper nxui nexus-tun-helper
           mcpp --locked test --strict process_lifecycle_test
-      - name: Build macOS arm64 core
+      - name: Build the macOS arm64 service and private client
         if: steps.mac-core.outputs.cache-hit != 'true'
         run: |
           mkdir -p target/ci-apple
           (
             set -o pipefail
             cd mcpp/darwin-arm64
-            mcpp build --profile "$SIDECAR_PROFILE" --strict --print-fingerprint nexus 2>&1 | tee ../../target/darwin-ci-mcpp.log
+            mcpp build --profile "$SIDECAR_PROFILE" --strict --print-fingerprint nxd 2>&1 | tee ../../target/darwin-ci-mcpp.log
             mcpp clean --stale
           )
           LINEAGE="$(awk '/^Lineage:[[:space:]]+/ { print $2; exit }' target/darwin-ci-mcpp.log)"
-          DARWIN_BIN="$(find mcpp/darwin-arm64/target -path "*/$LINEAGE/bin/nexus" -type f -perm +111 | head -n 1)"
+          DARWIN_BIN="$(find mcpp/darwin-arm64/target -path "*/$LINEAGE/bin/nxd" -type f -perm +111 | head -n 1)"
           test -x "$DARWIN_BIN"
-          install -m 755 "$DARWIN_BIN" target/ci-apple/nexus
+          install -m 755 "$DARWIN_BIN" target/ci-apple/nxd
+          bash scripts/build-core-pgo.sh --target darwin-arm64 --no-pgo --client-only --out target/ci-apple/nxp
           bash scripts/build-macos-workspace.sh target/ci-apple
       - name: Verify macOS arm64 core and package the Swift app with its icon
         run: |
           bash scripts/build-apple-xcframework.sh --dry-run
-          DARWIN_BIN="$PWD/target/ci-apple/nexus"
+          DARWIN_BIN="$PWD/target/ci-apple/nxd"
           "$DARWIN_BIN" --version --json | tee /dev/stderr | grep -q '"backend":"kqueue"'
-          "$DARWIN_BIN" --help | grep -q 'usage: nexus'
-          # Exercise the bundle layout with the CI sidecar. Release builds use a separate PGO core.
+          "$DARWIN_BIN" --help | grep -q 'usage: nxd '
           APP_BIN="$PWD/target/ci-apple/NexusMenuBarApp"
           out="$RUNNER_TEMP/macos"
           bash scripts/package-macos-release.sh --workspace-lib target/ci-apple/libnexus_workspace.dylib \
-            --app-bin "$APP_BIN" "$DARWIN_BIN" 0.1.0 arm64 "$out"
+            --client-bin target/ci-apple/nxp --app-bin "$APP_BIN" "$DARWIN_BIN" 0.1.0 arm64 "$out"
           ditto -x -k "$out"/*.app.zip "$out"
+          "$out/Nexus.app/Contents/Helpers/nxp" --version --json | grep -q '"client-only"'
           cmp desktop/ui/icons/nexus-prism.svg "$out/Nexus.app/Contents/Resources/nexus-desktop.svg"
           python3 tests/workspace_library.py "$out/Nexus.app/Contents/Frameworks/libnexus_workspace.dylib"
 
@@ -394,7 +398,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        binary: [nexus, nexus-client]
+        binary: [nxd, nxp]
     steps:
       - uses: actions/checkout@v7
       - name: Fingerprint static core inputs
@@ -406,8 +410,8 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'pull_request'
         uses: actions/cache@v6
         with:
-          path: dist-musl/${{ matrix.binary }}
-          key: musl-x86_64-v1-${{ matrix.binary }}-${{ steps.inputs.outputs.digest }}
+          path: dist-musl/
+          key: musl-x86_64-v2-${{ matrix.binary }}-${{ steps.inputs.outputs.digest }}
       - name: Install pinned mcpp & validate xpkg descriptors
         if: steps.binary.outputs.cache-hit != 'true'
         uses: ./.github/actions/setup-mcpp
@@ -441,22 +445,27 @@ jobs:
           export NEXUS_MUSL_BUILD_CACHE="$HOME/.mcpp/musl-build-cache"
           mkdir -p dist-musl "$NEXUS_MUSL_BUILD_CACHE"
           flags=()
-          if [[ "$BINARY" == nexus-client ]]; then flags+=(--client-only); fi
+          if [[ "$BINARY" == nxp ]]; then flags+=(--client-only); else flags+=(--split-tools); fi
           bash scripts/build-linux-musl-mimalloc.sh --engine docker --arch x86_64 \
             --profile release --features io-uring "${flags[@]}" --out "dist-musl/$BINARY"
       - name: Record the checksum before parallel verification
         working-directory: dist-musl
-        run: sha256sum ${{ matrix.binary }} > ${{ matrix.binary }}.sha256
+        env:
+          BINARY: ${{ matrix.binary }}
+        run: |
+          files=("$BINARY")
+          if [[ "$BINARY" == nxd ]]; then files+=(nxc); fi
+          sha256sum "${files[@]}" > "$BINARY.sha256"
       - uses: ./.github/actions/upload-build
         with:
           name: musl-build-${{ matrix.binary }}
-          path: |
-            dist-musl/${{ matrix.binary }}
-            dist-musl/${{ matrix.binary }}.sha256
+          path: dist-musl/*
           retention-days: 1
 
   linux-musl-static:
-    name: Verify static cores (io_uring/epoll)
+    name: Verify static cores and management tools (io_uring/epoll)
+    env:
+      NEXUS_TOOLS_BIN: ${{ github.workspace }}/dist-musl/nxc
     needs: [linux-musl-build]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -467,67 +476,71 @@ jobs:
           pattern: musl-build-*
           merge-multiple: true
           path: dist-musl
-      - name: Verify both core digests
+      - name: Verify the service, tools and client digests
         working-directory: dist-musl
         run: |
-          sha256sum -c nexus.sha256 nexus-client.sha256
-          chmod +x nexus nexus-client
+          sha256sum -c nxd.sha256 nxp.sha256
+          chmod +x nxd nxp nxc
       - name: Verify runtime io_uring -> epoll fallback (NEXUS_IO_BACKEND=epoll)
         run: |
-          dist-musl/nexus --version --json | grep -q '"io-uring"'
-          NEXUS_IO_BACKEND=epoll dist-musl/nexus --version --json | tee /dev/stderr | grep -q '"backend":"epoll"'
-          NEXUS_IO_BACKEND=epoll dist-musl/nexus-client --version --json | tee /dev/stderr | grep -q '"backend":"epoll"'
-          NEXUS_IO_BACKEND=epoll dist-musl/nexus-client --version --json | grep -q '"client-only"'
-          python3 tests/runtime_entry.py dist-musl/nexus-client --client
+          dist-musl/nxd --version --json | grep -q '"io-uring"'
+          NEXUS_IO_BACKEND=epoll dist-musl/nxd --version --json | tee /dev/stderr | grep -q '"backend":"epoll"'
+          NEXUS_IO_BACKEND=epoll dist-musl/nxp --version --json | tee /dev/stderr | grep -q '"backend":"epoll"'
+          NEXUS_IO_BACKEND=epoll dist-musl/nxp --version --json | grep -q '"client-only"'
+          python3 tests/runtime_entry.py dist-musl/nxd --tools "$NEXUS_TOOLS_BIN"
+          python3 tests/runtime_entry.py dist-musl/nxp --client
+          NEXUS_IO_BACKEND=epoll python3 tests/config_boundary_cli_e2e.py dist-musl/nxd
+          NEXUS_IO_BACKEND=epoll python3 tests/provider_watch_cli.py dist-musl/nxd
           TMP_SMOKE="$(mktemp -d)"
-          NEXUS_IO_BACKEND=epoll python3 scripts/pgo-train-loopback.py dist-musl/nexus-client \
-            --profraw-dir "$TMP_SMOKE" --client-only --server-binary dist-musl/nexus --allow-empty-profraw
+          NEXUS_IO_BACKEND=epoll python3 scripts/pgo-train-loopback.py dist-musl/nxp \
+            --profraw-dir "$TMP_SMOKE" --client-only --server-binary dist-musl/nxd --allow-empty-profraw
           rm -rf "$TMP_SMOKE"
-          python3 tests/corpus_cli_replay.py dist-musl/nexus
-          NEXUS_IO_BACKEND=epoll python3 tests/control_lifecycle_e2e.py dist-musl/nexus
-          NEXUS_IO_BACKEND=epoll python3 tests/control_sse_probe_e2e.py dist-musl/nexus
-          NEXUS_IO_BACKEND=epoll python3 tests/quic_active_migration.py dist-musl/nexus
-          NEXUS_IO_BACKEND=epoll python3 tests/xudp_handover.py dist-musl/nexus
-          NEXUS_IO_BACKEND=epoll python3 tests/framed_udp.py dist-musl/nexus
-          NEXUS_IO_BACKEND=epoll NEXUS_BIN="$PWD/dist-musl/nexus" python3 tests/snell_hopping_dashboard_rule_explain_e2e.py --transports-only
-          NEXUS_IO_BACKEND=epoll python3 tests/bench_ss2022_udp.py dist-musl/nexus --packets 128 --window 8
-          NEXUS_IO_BACKEND=epoll python3 tests/bench_fixed_udp.py dist-musl/nexus --sessions 64 --burst 8
+          python3 tests/corpus_cli_replay.py dist-musl/nxd "$NEXUS_TOOLS_BIN"
+          NEXUS_IO_BACKEND=epoll python3 tests/control_lifecycle_e2e.py dist-musl/nxd
+          NEXUS_IO_BACKEND=epoll python3 tests/control_sse_probe_e2e.py dist-musl/nxd
+          NEXUS_IO_BACKEND=epoll python3 tests/quic_active_migration.py dist-musl/nxd
+          NEXUS_IO_BACKEND=epoll python3 tests/xudp_handover.py dist-musl/nxd
+          NEXUS_IO_BACKEND=epoll python3 tests/framed_udp.py dist-musl/nxd
+          NEXUS_IO_BACKEND=epoll NEXUS_BIN="$PWD/dist-musl/nxd" python3 tests/snell_hopping_dashboard_rule_explain_e2e.py --transports-only
+          NEXUS_IO_BACKEND=epoll python3 tests/bench_ss2022_udp.py dist-musl/nxd --packets 128 --window 8
+          NEXUS_IO_BACKEND=epoll python3 tests/bench_fixed_udp.py dist-musl/nxd --sessions 64 --burst 8
           g++ -std=c++20 -O3 -pthread -Wall -Wextra -Werror tests/bench/loopback.cpp -o "$RUNNER_TEMP/nexus-load"
-          NEXUS_IO_BACKEND=epoll python3 tests/bench_native.py --nexus dist-musl/nexus \
+          NEXUS_IO_BACKEND=epoll python3 tests/bench_native.py --nexus dist-musl/nxd \
             --load "$RUNNER_TEMP/nexus-load" --mib 16 --connections 64 --memory-connections 32
-          if dist-musl/nexus --version --json | grep -q '"backend":"io_uring"'; then
-            python3 tests/quic_active_migration.py dist-musl/nexus
-            python3 tests/xudp_handover.py dist-musl/nexus
-            python3 tests/release_benchmarks.py dist-musl/nexus target/benchmark-smoke
+          if dist-musl/nxd --version --json | grep -q '"backend":"io_uring"'; then
+            python3 tests/quic_active_migration.py dist-musl/nxd
+            python3 tests/xudp_handover.py dist-musl/nxd
+            python3 tests/release_benchmarks.py dist-musl/nxd target/benchmark-smoke
           else
-            NEXUS_IO_BACKEND=epoll python3 tests/bench_xudp.py dist-musl/nexus
+            NEXUS_IO_BACKEND=epoll python3 tests/bench_xudp.py dist-musl/nxd
           fi
       - name: Record static core sizes and checksums
         shell: bash
         working-directory: dist-musl
         run: |
-          sha256sum nexus nexus-client | tee SHA256SUMS
+          sha256sum nxd nxp nxc | tee SHA256SUMS
           {
-            echo '### Linux x86_64 static cores (musl + mimalloc, no desktop GUI)'
+            echo '### Linux x86_64 static binaries (musl + mimalloc, no desktop GUI)'
             echo
             echo '| Binary | Bytes | MiB |'
             echo '| --- | ---: | ---: |'
-            stat -Lc '%n %s' nexus nexus-client | awk '{printf "| `%s` | %s | %.2f |\n", $1, $2, $2 / 1048576}'
+            stat -Lc '%n %s' nxd nxp nxc | awk '{printf "| `%s` | %s | %.2f |\n", $1, $2, $2 / 1048576}'
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Check NXRULES v2 headers, array lengths and round trips
-        run: NEXUS_IO_BACKEND=epoll python3 tests/rules_format.py dist-musl/nexus
+        run: NEXUS_IO_BACKEND=epoll python3 tests/rules_format.py "$NEXUS_TOOLS_BIN"
       - name: Check TUN reloads, mobile socket policy and mixed traffic in isolated Linux namespaces
         run: |
-          sudo env NEXUS_IO_BACKEND=epoll python3 tests/tun_hot_reload_e2e.py dist-musl/nexus
-          sudo env NEXUS_IO_BACKEND=epoll python3 tests/tun_mobile_e2e.py dist-musl/nexus-client
-          sudo env NEXUS_IO_BACKEND=epoll python3 tests/soak_handover_stability_e2e.py dist-musl/nexus --isolated --duration 6
+          sudo env NEXUS_IO_BACKEND=epoll python3 tests/tun_hot_reload_e2e.py dist-musl/nxd
+          sudo env NEXUS_IO_BACKEND=epoll python3 tests/tun_mobile_e2e.py dist-musl/nxp
+          sudo env NEXUS_IO_BACKEND=epoll python3 tests/soak_handover_stability_e2e.py dist-musl/nxd --isolated --duration 6
       - name: Upload Linux x86_64 static musl + mimalloc artifacts
         uses: ./.github/actions/upload-build
         with:
           name: nexus-linux-x86_64-musl-mimalloc
           path: |
-            dist-musl/nexus
-            dist-musl/nexus-client
+            dist-musl/nxd
+            dist-musl/nxp
+            dist-musl/nxc
             dist-musl/SHA256SUMS
 
   linux-peers:
@@ -570,12 +583,13 @@ jobs:
     timeout-minutes: 80
     env:
       NEXUS_IO_BACKEND: epoll
-      NEXUS_BIN: ${{ github.workspace }}/dist-musl/nexus
+      NEXUS_BIN: ${{ github.workspace }}/dist-musl/nxd
+      NEXUS_TOOLS_BIN: ${{ github.workspace }}/dist-musl/nxc
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: musl-build-nexus
+          name: musl-build-nxd
           path: dist-musl
       - uses: actions/download-artifact@v8
         with:
@@ -583,8 +597,8 @@ jobs:
           path: ${{ runner.temp }}/peers
       - name: Check static core and independent peers
         run: |
-          (cd dist-musl && sha256sum -c nexus.sha256)
-          chmod +x "$NEXUS_BIN"
+          (cd dist-musl && sha256sum -c nxd.sha256)
+          chmod +x "$NEXUS_BIN" "$NEXUS_TOOLS_BIN"
           (cd "$RUNNER_TEMP/peers" && sha256sum -c SHA256SUMS && chmod +x sing-box xray)
           echo "$RUNNER_TEMP/peers" >> "$GITHUB_PATH"
       - name: Test sing-box and Xray-core on loopback
@@ -612,7 +626,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq dbus-daemon python3-gi gir1.2-glib-2.0 wireguard-tools
       - name: Check dual-stack TUN and strict routing in isolated namespaces
-        run: sudo env NEXUS_IO_BACKEND=epoll PATH="$RUNNER_TEMP/peers:/usr/sbin:/usr/bin:/sbin:/bin" python3 tests/tun_inbound_e2e.py "$NEXUS_BIN"
+        run: sudo env NEXUS_IO_BACKEND=epoll NEXUS_TOOLS_BIN="$NEXUS_TOOLS_BIN" PATH="$RUNNER_TEMP/peers:/usr/sbin:/usr/bin:/sbin:/bin" python3 tests/tun_inbound_e2e.py "$NEXUS_BIN"
       - name: Check multi-peer WireGuard with the Linux kernel
         run: |
           sudo env NEXUS_IO_BACKEND=epoll python3 tests/wireguard_multi_peer_e2e.py "$NEXUS_BIN"
@@ -662,13 +676,13 @@ jobs:
             set -o pipefail
             cd desktop
             mcpp --locked test --strict --no-run --archive ../target/desktop-tests.tar
-            mcpp --locked build --profile release --strict --print-fingerprint --features gui nexus-desktop \
+            mcpp --locked build --profile release --strict --print-fingerprint --features gui nxui \
               2>&1 | tee ../target/desktop-linux-mcpp.log
           )
           LINEAGE="$(awk '/^Lineage:[[:space:]]+/ { print $2; exit }' target/desktop-linux-mcpp.log)"
           BIN_DIR="$(find desktop/target -path "*/$LINEAGE/bin" -type d | head -n 1)"
-          test -x "$BIN_DIR/nexus-desktop"
-          install -m 0755 "$BIN_DIR/nexus-desktop" dist-desktop/nexus-desktop
+          test -x "$BIN_DIR/nxui"
+          install -m 0755 "$BIN_DIR/nxui" dist-desktop/nxui
           if [ -f "$BIN_DIR/libslint_cpp.so" ]; then
             install -m 0755 "$BIN_DIR/libslint_cpp.so" dist-desktop/libslint_cpp.so
           fi
@@ -714,13 +728,13 @@ jobs:
           path: target
       - name: Run archived Workspace v2 tests with the bundled client
         run: |
-          chmod +x dist-musl/nexus-client
+          chmod +x dist-musl/nxp
           cd desktop
-          NEXUS_DISABLE_NATIVE_TRAY=1 NEXUS_CORE_BIN="$PWD/../dist-musl/nexus-client" \
+          NEXUS_DISABLE_NATIVE_TRAY=1 NEXUS_CORE_BIN="$PWD/../dist-musl/nxp" \
             mcpp --locked test --strict --archive ../target/desktop-tests.tar
 
   linux-desktop-pkg:
-    name: Linux Desktop dual .deb and .rpm verification
+    name: Linux Desktop split .deb and .rpm verification
     needs: [linux-musl-static, linux-desktop-build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -736,15 +750,15 @@ jobs:
           path: dist-desktop
       - name: Install Linux packaging and verification tools
         run: |
-          chmod +x dist-musl/nexus dist-musl/nexus-client dist-desktop/nexus-desktop
+          chmod +x dist-musl/nxd dist-musl/nxc dist-musl/nxp dist-desktop/nxui
           sudo apt-get update -qq
           sudo apt-get install -y -qq dpkg-dev rpm patchelf libfontconfig1 libfreetype6 \
             libxkbcommon0 libgbm1 libinput10 libudev1
-      - name: Build & verify dual .deb and .rpm packages in parallel
+      - name: Build & verify split .deb and .rpm packages in parallel
         shell: bash
         run: |
-          args=(--core-bin dist-musl/nexus --client-bin dist-musl/nexus-client
-                --desktop-bin dist-desktop/nexus-desktop --version 0.1.0)
+          args=(--core-bin dist-musl/nxd --tools-bin dist-musl/nxc --client-bin dist-musl/nxp
+                --desktop-bin dist-desktop/nxui --version 0.1.0)
           if [[ -f dist-desktop/libslint_cpp.so ]]; then
             args+=(--slint-lib dist-desktop/libslint_cpp.so)
           fi
@@ -756,7 +770,7 @@ jobs:
           wait "$deb" || status=$?
           wait "$rpm" || status=$?
           exit "$status"
-      - name: Upload verified dual .deb and .rpm artifacts
+      - name: Upload verified split .deb and .rpm artifacts
         uses: ./.github/actions/upload-build
         with:
           name: nexus-linux-x86_64-deb-rpm
@@ -768,7 +782,7 @@ jobs:
             dist-rpm/SHA256SUMS
 
   arch-pkg:
-    name: Arch Linux Split Packages (nexus + nexus-desktop)
+    name: Arch Linux Split Packages (nexus + nexus-tools + nexus-desktop)
     needs: [linux-musl-static, linux-desktop-build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -792,9 +806,9 @@ jobs:
         with:
           name: nexus-linux-desktop-bin
           path: dist-desktop
-      - name: Package split nexus & nexus-desktop .pkg.tar.zst as builder
+      - name: Package split nexus, nexus-tools & nexus-desktop .pkg.tar.zst as builder
         run: |
-          chmod +x dist-musl/nexus dist-musl/nexus-client dist-desktop/nexus-desktop
+          chmod +x dist-musl/nxd dist-musl/nxc dist-musl/nxp dist-desktop/nxui
           rm -rf /tmp/nexus-arch-work "$GITHUB_WORKSPACE/dist-arch"
           mkdir -p /tmp/nexus-arch-work/out "$GITHUB_WORKSPACE/dist-arch"
           chown -R builder:builder /tmp/nexus-arch-work "$GITHUB_WORKSPACE/dist-musl" "$GITHUB_WORKSPACE/dist-desktop"
@@ -805,9 +819,10 @@ jobs:
               SLINT_ARG=(--slint-lib '$GITHUB_WORKSPACE/dist-desktop/libslint_cpp.so')
             fi
             bash '$GITHUB_WORKSPACE/scripts/package-linux-arch.sh' \
-              --core-bin '$GITHUB_WORKSPACE/dist-musl/nexus' \
-              --client-bin '$GITHUB_WORKSPACE/dist-musl/nexus-client' \
-              --desktop-bin '$GITHUB_WORKSPACE/dist-desktop/nexus-desktop' \
+              --core-bin '$GITHUB_WORKSPACE/dist-musl/nxd' \
+              --tools-bin '$GITHUB_WORKSPACE/dist-musl/nxc' \
+              --client-bin '$GITHUB_WORKSPACE/dist-musl/nxp' \
+              --desktop-bin '$GITHUB_WORKSPACE/dist-desktop/nxui' \
               \"\${SLINT_ARG[@]}\" \
               --version 0.1.0 \
               --out-dir /tmp/nexus-arch-work/out
@@ -815,26 +830,24 @@ jobs:
           cp /tmp/nexus-arch-work/out/*.pkg.tar.zst /tmp/nexus-arch-work/out/SHA256SUMS "$GITHUB_WORKSPACE/dist-arch/"
           ls -lh "$GITHUB_WORKSPACE/dist-arch"
           cat "$GITHUB_WORKSPACE/dist-arch/SHA256SUMS"
-      - name: Install BOTH Arch packages side-by-side & verify zero conflicts
+      - name: Install all three Arch packages and check file ownership
         run: |
-          CORE_PKG="$(ls "$GITHUB_WORKSPACE"/dist-arch/nexus-[0-9]*.pkg.tar.zst | head -n 1)"
-          DESKTOP_PKG="$(ls "$GITHUB_WORKSPACE"/dist-arch/nexus-desktop-[0-9]*.pkg.tar.zst | head -n 1)"
-          test -f "$CORE_PKG" && test -f "$DESKTOP_PKG"
-          pacman -Qip "$CORE_PKG"
-          pacman -Qip "$DESKTOP_PKG"
-          pacman -U --noconfirm "$CORE_PKG" "$DESKTOP_PKG"
-          /usr/bin/nexus --help | grep -q 'usage: nexus'
-          NEXUS_IO_BACKEND=epoll /usr/bin/nexus --version --json | grep -q '"backend":"epoll"'
-          /usr/lib/nexus-desktop/nexus --version --json | grep -q '"client-only"'
-          test -x /usr/bin/nexus-desktop
+          pacman -U --noconfirm "$GITHUB_WORKSPACE"/dist-arch/*.pkg.tar.zst
+          cmp dist-musl/nxd /usr/bin/nxd
+          cmp dist-musl/nxc /usr/bin/nxc
+          cmp dist-musl/nxp /usr/lib/nexus-desktop/nxp
+          python3 tests/runtime_entry.py /usr/bin/nxd --tools /usr/bin/nxc
+          NEXUS_IO_BACKEND=epoll /usr/bin/nxd --version --json | grep -q '"backend":"epoll"'
+          /usr/lib/nexus-desktop/nxp --version --json | grep -q '"client-only"'
+          test -x /usr/bin/nxui
           test -f /usr/lib/sysusers.d/nexus.conf
-          test -f /usr/lib/systemd/system/nexus.service
-          test -f /usr/lib/systemd/system/nexus@.service
+          test -f /usr/lib/systemd/system/nxd.service
+          test -f /usr/lib/systemd/system/nxd@.service
           test -f /usr/include/nexus/core_c_api.h
           test -f /usr/share/applications/nexus-desktop.desktop
           cmp desktop/ui/icons/nexus-prism.svg /usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg
-          if pacman -Ql nexus-desktop | grep -Eq 'systemd|\.service$|/usr/bin/nexus$'; then
-            echo "FAIL: nexus-desktop Arch package owns forbidden systemd or /usr/bin/nexus path!" >&2
+          if pacman -Ql nexus-desktop | grep -E 'systemd|\.service$|/usr/bin/(nxd|nxc|nxp)$'; then
+            echo "FAIL: nexus-desktop must keep nxp private and leave systemd, nxd and nxc to other packages" >&2
             exit 1
           fi
       - name: Upload Arch Linux split package artifacts

@@ -10,24 +10,24 @@ Nexus 将指纹命名、浏览器线特征数据与握手编排彻底解耦为�
 
 | 层次 | 源码模块 | 职责 |
 | --- | --- | --- |
-| **身份与别名真源** | `utility.tls_fingerprint`（[tls_fingerprint.cppm](../../src/base/utility/tls_fingerprint.cppm)） | 定义唯一枚举 `TlsFingerprintId`（`config::TlsFingerprint` 与 `tls::Fingerprint` 均为其类型别名，编译期杜绝漂移）、版本基线元数据、KDL 严格别名表及外部订阅归一化器 `normalize_external_tls_fingerprint()`（兼容 `chrome_120`/`chrome_auto`/`firefox_148`/`safari_26_3`/`randomized` 等外部写法，被 [kdl_emit.cpp](../../src/app/provider/kdl_emit.cpp) 与 [workspace_emit.cpp](../../src/app/provider/workspace_emit.cpp) 共用）。 |
-| **声明式规格表** | `tls.browser_profiles`（[browser_profiles.cppm](../../src/net/tls/browser_profiles.cppm)） | 以 `constexpr BrowserPresetSpec` 声明各浏览器的基线版本、GREASE 位置（含 `signature_algorithms` 首部 GREASE）、扩展乱序/固定顺序表、TLS 1.3/1.2 套件顺序、签名列表、证书压缩算法、是否含 `P-521`、`record_size_limit`、ALPS、GREASE ECH 与 TCP 最小 padding。 |
+| **指纹标识与基线** | `utility.tls_fingerprint`（[tls_fingerprint.cppm](../../src/base/utility/tls_fingerprint.cppm)） | 定义唯一枚举 `TlsFingerprintId`（`config::TlsFingerprint` 与 `tls::Fingerprint` 均为其类型别名，编译期杜绝漂移）、版本基线元数据、KDL 规范名称及外部订阅归一化器 `normalize_external_tls_fingerprint()`（兼容 `chrome_120`/`chrome_auto`/`firefox_148`/`safari_26_3`/`randomized` 等外部写法，被 [kdl_emit.cpp](../../src/app/provider/kdl_emit.cpp) 与 [workspace_emit.cpp](../../src/app/provider/workspace_emit.cpp) 共用）。 |
+| **声明式规格表** | `tls.browser_profiles`（[browser_profiles.cppm](../../src/net/tls/browser_profiles.cppm)） | 以 `constexpr BrowserPresetSpec` 声明各浏览器的 GREASE 位置（含 `signature_algorithms` 首部 GREASE）、扩展乱序/固定顺序表、TLS 1.3/1.2 套件顺序、签名列表、证书压缩算法、是否含 `P-521`、`record_size_limit`、ALPS、GREASE ECH 与 TCP 最小 padding。 |
 | **编排与扩展构造** | `tls.fingerprint`（[fingerprint.cpp](../../src/net/tls/fingerprint.cpp)、[fingerprint_profiles.cpp](../../src/net/tls/fingerprint_profiles.cpp)）与 `tls.browser_extensions`（[browser_extensions.cppm](../../src/net/tls/browser_extensions.cppm)） | 纯数据驱动生成 TCP/QUIC ClientHello，结合 `tls.hello_config`、真实 `X25519` / `X25519MLKEM768` 密钥对、动态 `required_signature`（如 REALITY 所需 `0x0807`）与拒绝采样 Fisher-Yates 扩展乱序，不新增协程、虚派发或额外堆对象所有权。 |
 
 ---
 
 ## 2. 当前浏览器基线矩阵
 
-配置中推荐使用家族短名（自动跟踪最新已验证基线），同时向后兼容带版本号别名：
+KDL 仅接受家族短名。版本标签记录当前实现的基线，升级后随实现更新。
 
-| 家族短名 | 当前基线 | 兼容别名 | 核心线特征（全部由真实 TLS 状态机支撑） |
-| --- | --- | --- | --- |
-| `chrome` | `chrome-159` | `chrome-133`, `chrome-155`, `chrome-158`, `chrome-159` | 对照 Chromium `main`（159–161 `ssl_client_socket_impl.cc` 与 `root_store.textproto`）核验：套件/组/版本/KeyShare/扩展首尾/`signature_algorithms` GREASE、后量子签名 `ML-DSA-44/65/87`、BoringSSL 交错 PKCS#1 签名序（`0804→0401`, `0805→0501`, `0806→0601`）、28 项 `trust_anchors (0xca34)`、Brotli 证书压缩、ALPS `0x44cd`（TCP h2）、GREASE ECH、扩展内部随机乱序、HRR `cookie` 位于尾部 GREASE/padding 之前、TCP 最小 517B padding |
-| `edge` | `edge-159` | `edge-133`, `edge-155`, `edge-158`, `edge-159` | 对齐 Chromium 159 BoringSSL 栈（与 `chrome-159` 一致） |
-| `firefox` | `firefox-162` | `firefox-135`, `firefox-148`, `firefox-161`, `firefox-162` | 对照实机 Mozilla Firefox 162.0 抓包核验（0 数据漂移）：无 GREASE、3 槽初始 KeyShare（`X25519MLKEM768 + X25519 + P256`）、`X25519MLKEM768 / X25519 / P256 / P384 / P521`（已不含 FFDHE）、`zlib/brotli/zstd` 三算法证书压缩、ChaCha 优先套件序、尾部 PKCS#1 签名序、`record_size_limit=16385`、`delegated_credentials`、GREASE ECH 与 17 项固定扩展序 |
-| `safari` | `safari-26.3` | `safari-18`, `safari-26`, `safari-26.3`, `safari-27` | AES-256-GCM 优先 TLS 1.3/1.2 套件序、GREASE、`X25519MLKEM768 + P-521`、zlib 证书压缩、交错 PKCS#1 签名序与 Apple 15 项固定扩展序 |
-| `ios` | `ios-26.3` | `ios-14`, `ios-18`, `ios-26`, `ios-26.3`, `ios-27` | 对齐 iOS WebKit / `Network.framework`（与 Safari 26.3 TLS 栈一致） |
-| `android` | `android-17` | `android-11`, `android-16`, `android-17` | 对照上游 `google/conscrypt` `master` 核验：现代 Conscrypt TLS 1.3 + ECDSA 优先 AEAD TLS 1.2 套件序（`c02b, c02c, cca9, c02f, c030, cca8`）、PQ 混合曲线 `X25519MLKEM768`、`ML-DSA-44/65/87` + 交错 PKCS#1 签名序与固定扩展序 |
+| 家族短名 | 当前基线 | 核心线特征（全部由真实 TLS 状态机支撑） |
+| --- | --- | --- |
+| `chrome` | `chrome-159` | 对照 Chromium `main`（159–161 `ssl_client_socket_impl.cc` 与 `root_store.textproto`）核验：套件/组/版本/KeyShare/扩展首尾/`signature_algorithms` GREASE、后量子签名 `ML-DSA-44/65/87`、BoringSSL 交错 PKCS#1 签名序（`0804→0401`, `0805→0501`, `0806→0601`）、28 项 `trust_anchors (0xca34)`、Brotli 证书压缩、ALPS `0x44cd`（TCP h2）、GREASE ECH、扩展内部随机乱序、HRR `cookie` 位于尾部 GREASE/padding 之前、TCP 最小 517B padding |
+| `edge` | `edge-159` | 对齐 Chromium 159 BoringSSL 栈（与 `chrome-159` 一致） |
+| `firefox` | `firefox-162` | 对照实机 Mozilla Firefox 162.0 抓包核验（0 数据漂移）：无 GREASE、3 槽初始 KeyShare（`X25519MLKEM768 + X25519 + P256`）、`X25519MLKEM768 / X25519 / P256 / P384 / P521`（已不含 FFDHE）、`zlib/brotli/zstd` 三算法证书压缩、ChaCha 优先套件序、尾部 PKCS#1 签名序、`record_size_limit=16385`、`delegated_credentials`、GREASE ECH 与 17 项固定扩展序 |
+| `safari` | `safari-26.3` | AES-256-GCM 优先 TLS 1.3/1.2 套件序、GREASE、`X25519MLKEM768 + P-521`、zlib 证书压缩、交错 PKCS#1 签名序与 Apple 15 项固定扩展序 |
+| `ios` | `ios-26.3` | 对齐 iOS WebKit / `Network.framework`（与 Safari 26.3 TLS 栈一致） |
+| `android` | `android-17` | 对照上游 `google/conscrypt` `master` 核验：现代 Conscrypt TLS 1.3 + ECDSA 优先 AEAD TLS 1.2 套件序（`c02b, c02c, cca9, c02f, c030, cca8`）、PQ 混合曲线 `X25519MLKEM768`、`ML-DSA-44/65/87` + 交错 PKCS#1 签名序与固定扩展序 |
 
 另有非浏览器策略：`native`、`tls13-grease`、`tls13-randomized`、`random`（从各浏览器与随机形态池中按 CSPRNG 抽样）以及显式 `tls12`（仅限支持的 TCP 出站）。当出站或 L3 端点配置上述浏览器/随机指纹（`chrome`/`edge`/`firefox`/`safari`/`ios`/`android`/`random`）**或 VLESS REALITY**（即使用 `fingerprint "native"`）且未显式指定 `key-exchange` 时，配置层自动将 `key-exchange` 默认设为 `X25519MLKEM768`（显式 `key-exchange "x25519"` 可覆盖），且 HTTP 代理（`tcp_proxy_tls.cpp`）与 NaiveProxy（`naive.cpp`）TLS 均按该配置驱动密钥交换。
 
@@ -63,7 +63,7 @@ Nexus 将指纹命名、浏览器线特征数据与握手编排彻底解耦为�
    rm -rf "$TMPPROF"
    ```
 3. **收敛同步**：
-   - 若仅出现 `DATA DRIFT`：更新 [browser_profiles.cppm](../../src/net/tls/browser_profiles.cppm) 的对应规格项，并在 [tls_fingerprint.cppm](../../src/base/utility/tls_fingerprint.cppm) 推进基线标签同时保留旧版本别名；
+   - 若仅出现 `DATA DRIFT`：更新 [browser_profiles.cppm](../../src/net/tls/browser_profiles.cppm) 的对应规格项，并在 [tls_fingerprint.cppm](../../src/base/utility/tls_fingerprint.cppm) 更新基线标签；
    - 若评估需要补齐某项 `CAPABILITY GAP`：先在 `src/net/tls/` 实现完整状态机与握手校验，再在 `audit-utls.py` 能力集合与 `browser_profiles.cppm` 中开启。
 4. **回归验证**：运行 `utls-profiles-unit`、`tls-fingerprint`、`config-protocols-ext-test` 与 `audit-utls.py --fail-on-data-drift`，确认全部通过且 0 数据漂移。
 

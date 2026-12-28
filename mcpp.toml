@@ -30,7 +30,6 @@ default = { path = "3rdparty/mcpp-index" }
 policy = { path = "src/net/rules" }
 net-core = { path = "src/net/core", features = ["logging", "state"] }
 app-config = { path = "src/app/config" }
-app-provider = { path = "src/app/provider" }
 app-policy = { path = "src/app/policy" }
 dns = { path = "src/net/dns" }
 protocols = { path = "src/protocols" }
@@ -45,7 +44,19 @@ platform = { path = "src/base/platform" }
 nexus-pgo-plugin = { path = "mcpp/pgo-plugin", host-module = true }
 
 [features]
-default = ["io-uring"]
+# Keep the development CLI combined. Platform consumers opt into each entry.
+default = ["io-uring", "management"]
+# A dependency with default-features = false can use just the library. Keep
+# the management sources behind the same gate as provider and diagnostics.
+# The HTTP features below select the live fetch clients or their stubs.
+management = { implies = ["app-policy/diagnostics"], sources = [
+    "src/app/tools/{management,convert_config,control_cli_posix}.cpp",
+    "src/app/tools/{provider,workspace,service,system_proxy,state,generate,tools}_cli.cpp",
+    "src/app/tools/rule_{convert,explain,fetch,fetch_disabled}.cpp",
+    "src/app/tools/{cli_gen_tools,stun_rfc5780}.cppm", "src/app/tools/udp_probe.cpp",
+    "src/app/tools/tools_fetch*.cpp*", "src/app/tools/proxy_providers.cpp*",
+    "src/app/tools/provider_fetch.cpp", "src/app/client/workspace_c_api.cpp",
+] }
 # Named aggregate release profiles:
 # - profile-embedded: slim cross-platform client core (iOS NE / OpenWrt / minimal static lib).
 # - profile-sidecar: full cross-platform non-root client core (Android / macOS / Windows / desktop GUI).
@@ -90,14 +101,17 @@ profile-desktop-client = [
     "metrics-openmetrics",
 ]
 client-only = { implies = ["runtime-only"], defines = ["NEXUS_CLIENT_ONLY"] }
-# Command selection is independent of protocol support. A server can use this entry too.
+# Share the libraries, but keep the management table out of the forwarding entry.
+split-tools = { implies = ["management"], defines = ["NEXUS_RUNTIME_ONLY", "NEXUS_SPLIT_TOOLS"] }
+# The root always enables its defaults. Exclude the same sources when a
+# direct build explicitly selects the runtime or client profile.
 runtime-only = { defines = ["NEXUS_RUNTIME_ONLY"], sources = [
-    "!src/app/tools/management.cpp", "!src/app/tools/convert_config.cpp", "!src/app/tools/provider_cli.cpp",
-    "!src/app/tools/workspace_cli.cpp", "!src/app/tools/service_cli.cpp", "!src/app/tools/system_proxy_cli.cpp",
-    "!src/app/tools/state_cli.cpp", "!src/app/tools/generate_cli.cpp", "!src/app/tools/tools_cli.cpp",
-    "!src/app/tools/rule_convert.cpp", "!src/app/tools/rule_explain.cpp", "!src/app/tools/control_cli_posix.cpp",
-    "!src/app/tools/cli_gen_tools.cppm", "!src/app/tools/udp_probe.cpp", "!src/app/tools/tools_fetch*.cpp*",
-    "!src/app/client/workspace_c_api.cpp",
+    "!src/app/tools/{management,convert_config,control_cli_posix}.cpp",
+    "!src/app/tools/{provider,workspace,service,system_proxy,state,generate,tools}_cli.cpp",
+    "!src/app/tools/rule_{convert,explain,fetch,fetch_disabled}.cpp",
+    "!src/app/tools/{cli_gen_tools,stun_rfc5780}.cppm", "!src/app/tools/udp_probe.cpp",
+    "!src/app/tools/tools_fetch*.cpp*", "!src/app/tools/proxy_providers.cpp*",
+    "!src/app/tools/provider_fetch.cpp", "!src/app/client/workspace_c_api.cpp",
 ] }
 log-journald = ["net-core/log-journald"]
 ntp = { implies = ["protocols/ntp"], defines = ["NEXUS_ENABLE_NTP"], sources = ["src/app/tools/proxy_ntp.cppm", "src/app/tools/proxy_ntp_enabled.cpp", "!src/app/tools/proxy_ntp_disabled.cppm"] }
@@ -116,12 +130,12 @@ tls-resumption = ["tls-resumption-client", "net-core/tls-resumption"]
 tls-certificate-compression = ["tls", "net-core/tls-certificate-compression"]
 ktls = { implies = ["tls", "net-core/ktls"], defines = ["NEXUS_ENABLE_KTLS"] }
 dns-fakeip = { implies = ["dns/fakeip", "relay-runtime/fakeip"], defines = ["NEXUS_ENABLE_FAKEIP"], sources = ["src/app/tools/dns_fakeip_backend.cppm", "!src/app/tools/dns_fakeip_backend_disabled.cppm"] }
-dns-tls = { implies = ["tls", "dns/tls-query", "packet-stream-socket"], sources = ["src/app/tools/dns_transports.cpp", "src/app/tools/dns_extra_transports.cpp", "src/app/tools/dns_proxy_plain.cpp", "src/app/tools/dns_proxy_stream.cppm", "src/app/tools/dns_proxy_tls.cppm", "src/app/tools/dns_proxy_tls.cpp"] }
+dns-tls = { implies = ["tls", "dns/tls-query", "packet-stream-socket"], sources = ["src/app/tools/dns_transports.cpp", "src/app/tools/dns_extra_transports.cpp", "src/app/tools/dns_detour_state.cppm", "src/app/tools/dns_proxy_plain.cpp", "src/app/tools/dns_proxy_plain_tcp.cpp", "src/app/tools/dns_proxy_stream.cppm", "src/app/tools/dns_proxy_tls.cppm", "src/app/tools/dns_proxy_tls.cpp"] }
 dns-https = { implies = ["dns-tls", "http2-client", "dns/https-query"], sources = ["src/app/tools/dns_proxy_https.cpp"] }
 dns-quic = { implies = ["dns-tls", "quic-tls-client", "quic-shared-port", "packet-stream-socket", "dns/quic-query"], sources = ["src/app/tools/dns_proxy_quic.cpp"] }
 dns-quic-resumption = ["dns-quic", "quic-resumption-client", "dns/quic-query-resumption"]
 dns-https3 = { implies = ["dns-https", "dns-quic", "dns/https3-query"], sources = ["src/app/tools/dns_https3.cpp"] }
-http-client = { implies = ["tls", "net-core/http1-tls-client"], sources = ["src/app/tools/rule_fetch_url.cppm", "src/app/tools/rule_fetch_alternative.cppm", "src/app/tools/rule_fetch_response.cppm", "src/app/tools/rule_fetch_h2_disabled.cppm", "src/app/tools/rule_fetch_h3_disabled.cppm", "src/app/tools/rule_fetch_connection.cppm", "src/app/tools/named_http1_pool.cppm", "src/app/tools/named_http_client.cppm", "src/app/tools/named_http_client.cpp", "src/app/tools/watch_signal_arm.cppm", "src/app/tools/watch_signal_arm.cpp", "src/app/tools/rule_watch_client.cppm", "src/app/tools/rule_fetch_cache.cppm", "src/app/tools/rule_fetch_redirect.cppm", "src/app/tools/rule_fetch.cpp", "!src/app/tools/rule_fetch_disabled.cpp", "src/app/tools/tools_fetch_types.cppm", "src/app/tools/tools_fetch_h2_disabled.cppm", "src/app/tools/tools_fetch_h3_disabled.cppm", "src/app/tools/tools_fetch.cpp", "!src/app/tools/tools_fetch_disabled.cpp"] }
+http-client = { implies = ["tls", "net-core/http1-tls-client"], defines = ["NEXUS_HTTP_CLIENT"], sources = ["src/app/tools/rule_fetch_url.cppm", "src/app/tools/rule_fetch_alternative.cppm", "src/app/tools/rule_fetch_response.cppm", "src/app/tools/rule_fetch_h2_disabled.cppm", "src/app/tools/rule_fetch_h3_disabled.cppm", "src/app/tools/rule_fetch_connection.cppm", "src/app/tools/named_http1_pool.cppm", "src/app/tools/named_http_client.cppm", "src/app/tools/named_http_client.cpp", "src/app/tools/rule_watch_client.cppm", "src/app/tools/rule_fetch_cache.cppm", "src/app/tools/rule_fetch_redirect.cppm", "src/app/tools/rule_fetch.cpp", "!src/app/tools/rule_fetch_disabled.cpp", "src/app/tools/tools_fetch_types.cppm", "src/app/tools/tools_fetch_h2_disabled.cppm", "src/app/tools/tools_fetch_h3_disabled.cppm", "src/app/tools/tools_fetch.cpp", "!src/app/tools/tools_fetch_disabled.cpp"] }
 http-client-h2 = { implies = ["http-client", "http2-client"], sources = ["src/app/tools/rule_fetch_h2.cppm", "src/app/tools/rule_fetch_h2.cpp", "!src/app/tools/rule_fetch_h2_disabled.cppm", "src/app/tools/tools_fetch_h2.cppm", "!src/app/tools/tools_fetch_h2_disabled.cppm"] }
 http-client-h3 = { implies = ["http-client", "quic-tls-client", "quic-shared-port", "packet-stream-socket", "net-core/http3-client"], sources = ["src/app/tools/rule_fetch_h3.cppm", "src/app/tools/rule_fetch_h3.cpp", "!src/app/tools/rule_fetch_h3_disabled.cppm", "src/app/tools/tools_fetch_h3.cppm", "!src/app/tools/tools_fetch_h3_disabled.cppm"] }
 vless-client = { implies = ["tls", "relay-runtime/vless-outbound"], defines = ["NEXUS_ENABLE_VLESS"] }
@@ -205,6 +219,9 @@ bridge = { sources = ["src/app/tools/svc_bridge_posix_core.cppm", "src/app/tools
 tor = { implies = ["relay-runtime/tor"], defines = ["NEXUS_ENABLE_TOR"], sources = ["src/app/tools/svc_tor.cpp"] }
 android-sidecar = ["net-core/android-sidecar"]
 
+[feature-deps.management]
+app-provider = { path = "src/app/provider" }
+
 [feature-deps.crypto-primitives]
 crypto = { path = "src/base/crypto" }
 
@@ -254,15 +271,26 @@ sources = [
     "src/app/tools/host_platform.cppm", "src/app/tools/dir_watcher.cppm", "src/app/tools/control_types.cppm",
     "src/app/control_api/types.cppm", "src/app/control_api/openmetrics_disabled.cppm", "src/app/control_api/control_api_disabled.cppm", "src/app/control_api/ssmapi_bridge_disabled.cppm",
     "src/app/tools/dns_endpoint_transports.cppm", "src/app/tools/dns_endpoint_transports.cpp", "src/app/tools/vpn_dns_bridge.cppm", "src/app/tools/vpn_dns_bridge_disabled.cpp", "src/app/tools/openvpn_server_detail.cppm", "src/app/tools/openvpn_server_cli.cppm", "src/app/tools/openvpn_server_cli_disabled.cpp", "src/app/tools/dns_transports.cppm", "src/app/tools/dns_local_bridge_transport.cpp", "src/app/tools/dns_transports_disabled.cpp", "src/app/tools/dns_fakeip_backend_disabled.cppm",
-    "src/app/tools/control.cppm", "src/app/tools/selector_state.cpp", "src/app/tools/state_cli.cpp", "src/app/tools/dns_cache_unified.cppm", "src/app/tools/dns_live_query.cppm", "src/app/tools/dns_message_runtime.cppm", "src/app/tools/dns_message_runtime.cpp", "src/app/tools/fakeip_state.cpp", "src/app/tools/hy2_cli_disabled.cppm", "src/app/tools/masque_cli_disabled.cppm", "src/app/tools/tuic_cli_disabled.cppm", "src/app/tools/tun_cli_disabled.cppm", "src/app/tools/udp_cli.cppm", "src/app/tools/endpoint_system_tun_disabled.cppm", "src/app/tools/tailscale_endpoint.cppm", "src/app/tools/tailscale_endpoint_disabled.cpp", "src/app/tools/tailscale_outbound.cppm", "src/app/tools/tailscale_outbound_disabled.cpp", "src/app/tools/proxy_ntp_disabled.cppm", "src/app/tools/proxy_services.cppm", "src/app/tools/proxy_services.cpp", "src/app/tools/proxy_services_disabled.cpp", "src/app/tools/cert_reloader_disabled.cppm", "src/app/tools/cli_gen_tools.cppm", "src/app/tools/stun_rfc5780.cppm", "src/app/tools/generate_cli.cpp", "src/app/tools/tools_cli.cpp", "src/app/tools/tools_fetch_disabled.cpp", "src/app/tools/udp_probe.cpp", "src/app/tools/route_files.cppm", "src/app/tools/route_files.cpp", "src/app/tools/outbound_config.cppm", "src/app/tools/outbound_config.cpp", "src/app/tools/proxy_providers.cppm", "src/app/tools/proxy_providers.cpp", "src/app/tools/convert_config.cpp", "src/app/tools/workspace_cli.cpp", "src/app/tools/provider_cli.cpp", "src/app/tools/system_proxy_cli.cpp", "src/app/tools/service_cli.cpp", "src/app/tools/proxy_run_state.cppm", "src/app/tools/proxy_group_health_core.cppm", "src/app/tools/proxy_group_health.cppm", "src/app/tools/proxy_outbound_probe.cppm", "src/app/tools/proxy_listener.cppm", "src/app/tools/proxy_log.cppm", "src/app/tools/proxy_host.cppm", "src/app/tools/proxy_dns_reload.cppm", "src/app/tools/ruleset_watcher.cppm", "src/app/tools/proxy_selector_state.cppm", "src/app/tools/proxy_listener_reload_options.cppm", "src/app/tools/proxy_listener_reload.cppm", "src/app/tools/proxy_tun_reload.cppm", "src/app/tools/proxy_control_operations.cppm", "src/app/tools/proxy_mode.cppm", "src/app/tools/proxy_control_format.cppm", "src/app/tools/proxy_control.cppm", "src/app/tools/proxy_http_endpoints.cppm", "src/app/tools/proxy_http_control.cppm", "src/app/tools/proxy_run.cppm", "src/app/tools/proxy_server.cpp", "src/app/tools/core_c_api.cpp", "src/app/client/workspace_c_api.cpp", "src/app/tools/commands.cppm", "src/app/tools/check.cpp", "src/app/tools/management.cpp", "src/app/tools/rule_convert.cpp", "src/app/tools/rule_explain.cpp", "src/app/tools/rule_fetch_disabled.cpp",
+    "src/app/tools/control.cppm", "src/app/tools/selector_state.cpp",
+    "src/app/tools/dns_cache_unified.cppm", "src/app/tools/dns_live_query.cppm", "src/app/tools/dns_message_runtime.cppm", "src/app/tools/dns_message_runtime.cpp", "src/app/tools/fakeip_state.cpp",
+    "src/app/tools/hy2_cli_disabled.cppm", "src/app/tools/masque_cli_disabled.cppm", "src/app/tools/tuic_cli_disabled.cppm", "src/app/tools/tun_cli_disabled.cppm", "src/app/tools/udp_cli.cppm",
+    "src/app/tools/endpoint_system_tun_disabled.cppm", "src/app/tools/tailscale_endpoint.cppm", "src/app/tools/tailscale_endpoint_disabled.cpp", "src/app/tools/tailscale_outbound.cppm", "src/app/tools/tailscale_outbound_disabled.cpp",
+    "src/app/tools/proxy_ntp_disabled.cppm", "src/app/tools/proxy_services.cppm", "src/app/tools/proxy_services.cpp", "src/app/tools/proxy_services_disabled.cpp", "src/app/tools/cert_reloader_disabled.cppm",
+    "src/app/tools/route_files.cppm", "src/app/tools/route_files.cpp", "src/app/tools/remote_ruleset_fetch.cpp", "src/app/tools/outbound_config.cppm", "src/app/tools/outbound_config.cpp",
+    "src/app/tools/proxy_run_state.cppm", "src/app/tools/proxy_group_health_core.cppm", "src/app/tools/proxy_group_health.cppm", "src/app/tools/proxy_outbound_probe.cppm",
+    "src/app/tools/proxy_listener.cppm", "src/app/tools/proxy_log.cppm", "src/app/tools/proxy_host.cppm", "src/app/tools/proxy_dns_reload.cppm", "src/app/tools/ruleset_watcher.cppm",
+    "src/app/tools/proxy_selector_state.cppm", "src/app/tools/proxy_listener_reload_options.cppm", "src/app/tools/proxy_listener_reload.cppm", "src/app/tools/proxy_tun_reload.cppm",
+    "src/app/tools/proxy_control_operations.cppm", "src/app/tools/proxy_mode.cppm", "src/app/tools/proxy_control_format.cppm", "src/app/tools/proxy_control.cppm",
+    "src/app/tools/proxy_http_endpoints.cppm", "src/app/tools/proxy_http_control.cppm", "src/app/tools/proxy_run.cppm", "src/app/tools/proxy_server.cpp", "src/app/tools/core_c_api.cpp",
+    "src/app/tools/commands.cppm", "src/app/tools/commands.cpp", "src/app/tools/validate_config.cppm", "src/app/tools/check.cpp",
 ]
 
 [target.'cfg(not(os = "windows"))'.build]
-sources = ["src/app/tools/posix_pipe.cppm", "src/app/tools/local_control_posix.cppm", "src/app/tools/control_posix_common.cpp", "src/app/tools/control_cli_posix.cpp", "src/app/tools/proxy_control_wake_posix.cppm", "src/app/tools/proxy_control_wake_posix.cpp", "!src/app/control_api/http_socket_windows.cpp", "!src/app/tools/tailscale_identity_windows.cpp", "!src/app/tools/tailscale_pkt_wait_windows.cppm", "!src/app/tools/tailscale_pkt_wait_windows.cpp", "!src/app/tools/tun_event_wait_windows.cppm", "!src/app/tools/tun_event_wait_windows.cpp", "!src/app/tools/svc_bridge_windows.cpp"]
+sources = ["src/app/tools/posix_pipe.cppm", "src/app/tools/local_control_posix.cppm", "src/app/tools/control_posix_common.cpp", "src/app/tools/proxy_control_wake_posix.cppm", "src/app/tools/proxy_control_wake_posix.cpp", "!src/app/control_api/http_socket_windows.cpp", "!src/app/tools/tailscale_identity_windows.cpp", "!src/app/tools/tailscale_pkt_wait_windows.cppm", "!src/app/tools/tailscale_pkt_wait_windows.cpp", "!src/app/tools/tun_event_wait_windows.cppm", "!src/app/tools/tun_event_wait_windows.cpp", "!src/app/tools/svc_bridge_windows.cpp"]
 
 [target.'cfg(os = "linux")'.build]
 sources = ["src/app/tools/host_platform_linux.cpp", "src/app/tools/dir_watcher_linux.cpp", "src/app/tools/posix_pipe_linux.cpp", "src/app/tools/control_linux.cpp", "!src/app/tools/tun_device_runtime_darwin.cppm", "!src/app/tools/tun_device_runtime_windows.cppm", "!src/app/tools/tun_device_runtime_other.cppm", "!src/app/tools/tun_strict_network_stub.cppm", "!src/app/tools/tun_event_wait_other.cpp", "!src/app/tools/tun_env_fd_other.cpp", "!src/app/tools/tailscale_pkt_wait_posix.cppm", "!src/app/tools/tailscale_pkt_wait_posix.cpp", "!src/app/tools/svc_bridge_posix.cpp", "!src/app/tools/dns_mdns_if_darwin.cpp", "!src/app/tools/dns_mdns_if_other.cpp"]
-cxxflags = ["-fmerge-all-constants"]
+cxxflags = ["-fmerge-all-constants", "-DNEXUS_CONTROL_SEQPACKET"]
 # The static musl wrapper inherits these flags from nexus. LLVM can merge
 # equivalent coroutine bodies before code generation while preserving distinct
 # entry points where function pointer identity matters.
@@ -288,7 +316,7 @@ sources = ["src/app/tools/host_platform_other.cpp"]
 
 [target.'cfg(os = "windows")'.build]
 ldflags = ["-lws2_32", "-liphlpapi", "-ladvapi32", "-lcrypt32", "-lbcrypt", "-lpsapi"]
-sources = ["src/app/tools/local_control_windows.cppm", "src/app/tools/control_windows.cpp", "src/app/tools/proxy_control_wake_windows.cppm", "src/app/tools/proxy_control_wake_windows.cpp", "!src/app/control_api/http_socket_posix.cpp", "!src/app/tools/tun_device_runtime_darwin.cppm", "!src/app/tools/tun_device_runtime_other.cppm", "!src/app/tools/tailscale_identity_posix.cpp", "!src/app/tools/tailscale_pkt_wait_posix.cppm", "!src/app/tools/tailscale_pkt_wait_posix.cpp", "!src/app/tools/tun_event_wait_posix.cppm", "!src/app/tools/tun_event_wait_posix.cpp", "!src/app/tools/tun_event_wait_other.cpp", "!src/app/tools/svc_bridge_posix_core.cppm", "!src/app/tools/svc_bridge_posix.cpp", "!src/app/tools/dns_mdns_if_linux.cpp", "!src/app/tools/dns_mdns_if_darwin.cpp"]
+sources = ["!src/app/tools/control_cli_posix.cpp", "src/app/tools/local_control_windows.cppm", "src/app/tools/control_windows.cpp", "src/app/tools/proxy_control_wake_windows.cppm", "src/app/tools/proxy_control_wake_windows.cpp", "!src/app/control_api/http_socket_posix.cpp", "!src/app/tools/tun_device_runtime_darwin.cppm", "!src/app/tools/tun_device_runtime_other.cppm", "!src/app/tools/tailscale_identity_posix.cpp", "!src/app/tools/tailscale_pkt_wait_posix.cppm", "!src/app/tools/tailscale_pkt_wait_posix.cpp", "!src/app/tools/tun_event_wait_posix.cppm", "!src/app/tools/tun_event_wait_posix.cpp", "!src/app/tools/tun_event_wait_other.cpp", "!src/app/tools/svc_bridge_posix_core.cppm", "!src/app/tools/svc_bridge_posix.cpp", "!src/app/tools/dns_mdns_if_linux.cpp", "!src/app/tools/dns_mdns_if_darwin.cpp"]
 
 [target.'cfg(all(not(os = "linux"), not(os = "macos"), not(os = "ios"), not(os = "windows")))'.build]
 sources = ["!src/app/tools/tun_device_runtime_darwin.cppm", "!src/app/tools/tun_device_runtime_windows.cppm", "!src/app/tools/dns_mdns_if_linux.cpp", "!src/app/tools/dns_mdns_if_darwin.cpp"]
@@ -303,9 +331,19 @@ kind = "lib"
 kind = "entry"
 main = "src/app/tools/main.cpp"
 
-[targets.nexus]
+[targets.nexus-tools-cli]
+kind = "entry"
+main = "src/app/tools/tools_main.cpp"
+required_features = ["split-tools"]
+
+[targets.nxd]
 kind = "bin"
 main = "src/app/tools/main.cpp"
+
+[targets.nxc]
+kind = "bin"
+main = "src/app/tools/tools_main.cpp"
+required_features = ["split-tools"]
 
 [test]
 discover = [

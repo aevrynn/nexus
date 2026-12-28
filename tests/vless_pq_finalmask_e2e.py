@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Full two-process Nexus E2E loopback test for:
-1. `nexus generate mldsa65`, `vless-enc`, `reality-keypair`
+1. `nxc generate mldsa65`, `vless-enc`, `reality-keypair`
 2. Zero-TLS VLESS Encryption (ML-KEM-768 PQ) + FinalMask TCP (HTTP header + fragment)
 3. TLS-layered VLESS Encryption + FinalMask TCP (tlshello)
 4. Trojan + TLS + FinalMask TCP (tlshello)
@@ -26,11 +26,11 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 def find_nexus() -> pathlib.Path:
     if env := os.environ.get("NEXUS_BIN"):
         return pathlib.Path(env)
-    cands = sorted((ROOT / "target").glob("*/*/bin/nexus"), key=lambda p: p.stat().st_mtime, reverse=True)
+    cands = sorted((ROOT / "target").glob("*/*/bin/nxd"), key=lambda p: p.stat().st_mtime, reverse=True)
     for c in cands:
         if c.is_file():
             return c
-    raise FileNotFoundError("nexus binary not found; set NEXUS_BIN")
+    raise FileNotFoundError("Set NEXUS_BIN to the nxd executable")
 
 
 def free_tcp_port() -> int:
@@ -114,7 +114,7 @@ def wait_tcp(port: int, proc: subprocess.Popen[str]) -> None:
     while time.monotonic() < deadline:
         if proc.poll() is not None:
             o, e = proc.communicate()
-            raise RuntimeError(f"nexus exited early rc={proc.returncode}\nSTDOUT:\n{o}\nSTDERR:\n{e}")
+            raise RuntimeError(f"nxd exited early rc={proc.returncode}\nSTDOUT:\n{o}\nSTDERR:\n{e}")
         try:
             with socket.create_connection(("127.0.0.1", port), timeout=0.2):
                 return
@@ -190,7 +190,7 @@ def run_pair(nexus: pathlib.Path, tmp: pathlib.Path, name: str, srv_kdl: str, cl
 
 def main() -> int:
     nexus = find_nexus()
-    print(f"Using nexus binary: {nexus}")
+    print(f"Using nxd: {nexus}")
     with tempfile.TemporaryDirectory(prefix="nexus-pq-fm-e2e-") as td:
         tmp = pathlib.Path(td)
         # Generate self-signed cert for TLS/Trojan/TUIC/REALITY cover
@@ -204,7 +204,7 @@ def main() -> int:
         )
         os.chmod(key, 0o600)
 
-        # 1. Test `nexus generate` PQ commands
+        # 1. Test `nxc generate` PQ commands
         dsa_out = subprocess.check_output([str(nexus), "generate", "mldsa65"], text=True)
         dsa_seed = re.search(r"Seed:\s*(\S+)", dsa_out).group(1)
         dsa_verify = re.search(r"Verify:\s*(\S+)", dsa_out).group(1)

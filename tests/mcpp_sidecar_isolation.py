@@ -54,24 +54,26 @@ def resolve_features(features: str) -> dict[str, dict]:
 
 def check_sidecar_features() -> None:
     for profile, required, expected_forbidden in (
-        ("runtime-only", {"runtime-only"}, {"client-only"}),
+        ("runtime-only", {"runtime-only"}, {"client-only", "management", "split-tools"}),
+        ("split-tools", {"split-tools", "management"}, {"client-only", "runtime-only"}),
         ("profile-sidecar", REQUIRED_SIDECAR, FORBIDDEN_SIDECAR),
         ("profile-embedded", REQUIRED_EMBEDDED, FORBIDDEN_EMBEDDED),
         ("profile-desktop-client", {"client-only", "runtime-only", "control-http-json", "metrics-openmetrics", "trojan-client", "naive-client"},
-         {"ktls", "io-uring", "control-http", "trojan", "naive", "masque-ip-server"}),
+         {"ktls", "io-uring", "control-http", "trojan", "naive", "masque-ip-server", "management", "split-tools"}),
     ):
         root_pkg = resolve_features(profile)["nexus"]
         by_name = {item["name"]: item for item in root_pkg["features"]["list"]}
         default_features = {name for name, info in by_name.items() if info.get("default")}
-        if default_features != {"io-uring"}:
+        if default_features != {"io-uring", "management"}:
             raise SystemExit(f"unexpected root default features: {sorted(default_features)}")
 
         active_root = set(root_pkg["features"]["active"])
         closure = profile_closure(root_pkg, profile)
-        if active_root - default_features != closure:
+        expected_active = default_features | closure
+        if active_root != expected_active:
             raise SystemExit(
-                f"unexpected non-default active features under {profile}: "
-                f"extra={sorted(active_root - default_features - closure)}, missing={sorted(closure - active_root)}"
+                f"unexpected active features under {profile}: "
+                f"extra={sorted(active_root - expected_active)}, missing={sorted(expected_active - active_root)}"
             )
 
         missing = sorted(required - closure)
@@ -79,18 +81,51 @@ def check_sidecar_features() -> None:
         if missing or leaked:
             raise SystemExit(f"{profile} isolation failed: missing={missing}, leaked={leaked}")
 
-    for consumer, expected_feature in (
-        ("mcpp/android-arm64/mcpp.toml", "profile-sidecar"),
-        ("mcpp/darwin-arm64/mcpp.toml", "profile-sidecar"),
-        ("mcpp/windows-x64/mcpp.toml", "profile-sidecar"),
-        ("mcpp/ios-arm64/mcpp.toml", "profile-embedded"),
-        ("mcpp/desktop-client/mcpp.toml", "profile-desktop-client"),
+    for consumer, expected_features in (
+        ("mcpp/android-arm64/mcpp.toml", {"profile-sidecar", "android-sidecar", "runtime-only"}),
+        ("mcpp/darwin-arm64/mcpp.toml", {"profile-sidecar", "management"}),
+        ("mcpp/windows-x64/mcpp.toml", {"profile-sidecar", "management"}),
+        ("mcpp/ios-arm64/mcpp.toml", {"profile-embedded", "management"}),
+        ("mcpp/desktop-client/mcpp.toml", {"profile-desktop-client"}),
+        ("mcpp/linux-musl-mimalloc/mcpp.toml", set()),
     ):
         data = tomllib.loads((ROOT / consumer).read_text(encoding="utf-8"))
         nexus_dep = data.get("dependencies", {}).get("nexus", {})
-        if nexus_dep.get("default-features") is not False or expected_feature not in nexus_dep.get("features", []):
-            raise SystemExit(f"{consumer}: must select default-features = false and {expected_feature}")
-    print("sidecar, embedded and desktop client isolation ok")
+        if nexus_dep.get("default-features") is not False or set(nexus_dep.get("features", [])) != expected_features:
+            raise SystemExit(f"{consumer}: expected default-features = false and {sorted(expected_features)}")
+        if consumer != "mcpp/ios-arm64/mcpp.toml" and data["targets"]["nxd"]["main"] != {"from": "nexus/nexus-cli"}:
+            raise SystemExit(f"{consumer} must build nxd from the nexus-cli entry")
+
+    musl = tomllib.loads((ROOT / "mcpp/linux-musl-mimalloc/mcpp.toml").read_text(encoding="utf-8"))
+    server = {"nexus/profile-linux-base", "nexus/tailscale-outbound"}
+    for preset, expected in (
+        ("full", server | {"nexus/runtime-only"}),
+        ("split-tools", server | {"nexus/split-tools"}),
+        ("client-only", {"nexus/profile-client-only"}),
+    ):
+        if set(musl["features"][preset]) != expected:
+            raise SystemExit(f"unexpected musl {preset} feature set, expected {sorted(expected)}")
+    root = tomllib.loads((ROOT / "mcpp.toml").read_text(encoding="utf-8"))
+    for manifest, target, feature in (
+        (root, "nexus-tools-cli", "split-tools"), (root, "nxc", "split-tools"),
+        (musl, "nxc", "split-tools"), (musl, "nxp", "client-only"),
+    ):
+        if manifest["targets"][target].get("required_features") != [feature]:
+            raise SystemExit(f"{manifest['package']['name']} target {target} must require {feature}")
+    for target, entry in (("nxd", "nexus-cli"), ("nxc", "nexus-tools-cli")):
+        if root["targets"][target]["main"] != root["targets"][entry]["main"]:
+            raise SystemExit(f"root {target} must use the {entry} entry")
+    for target, entry in (("nxp", "nexus-cli"), ("nxc", "nexus-tools-cli")):
+        if musl["targets"][target]["main"] != {"from": f"nexus/{entry}"}:
+            raise SystemExit(f"musl {target} must use the {entry} entry")
+    desktop = tomllib.loads((ROOT / "desktop/mcpp.toml").read_text(encoding="utf-8"))
+    if desktop["targets"]["nxui"]["kind"] != "bin":
+        raise SystemExit("desktop must build nxui")
+    management = set(root["features"]["management"]["sources"])
+    runtime = set(root["features"]["runtime-only"]["sources"])
+    if not management or runtime != {"!" + source for source in management}:
+        raise SystemExit("runtime-only must exclude the management sources enabled by root defaults")
+    print("Linux service, management tools, sidecar and embedded isolation ok")
 
 
 def check_macos_toolchains() -> None:

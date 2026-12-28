@@ -12,9 +12,11 @@ import cli.proxy_control_wake;
 import cli.proxy_listener;
 import cli.proxy_run_state;
 import cli.proxy_services;
+import cli.cert_reloader;
 import config;
 import corosio;
 import dns.tls_query;
+import logging.cli;
 import platform.network_state;
 import relay;
 import relay.host;
@@ -24,11 +26,57 @@ export namespace cli::run_detail {
         return cli::default_tcp_splice_pipe_count();
     }
 
-    inline auto configure_splice(auto& listeners, std::size_t maximum) -> bool {
+    inline auto configure_splice(std::span<Listener const> listeners, std::size_t maximum) -> bool {
         if (!platform::ignore_sigpipe()) return false;
         return std::ranges::all_of(listeners, [maximum](auto& listener) {
             return listener.server->set_tcp_splice_pipes(maximum);
         });
+    }
+
+    // Startup and listener replacement must reserve the same reader slots for
+    // the native UDP coordinator and its optional routing server on each shard.
+    [[gnu::cold]] auto create_listener_dns(config::Config const& cfg, unsigned workers,
+        std::size_t udp_shards) -> std::expected<std::unique_ptr<relay::SharedDnsGeneration>, std::string> {
+        auto groups = cfg.inbounds.size() + std::size_t{udp_shards != 0};
+        if (!groups) return std::unique_ptr<relay::SharedDnsGeneration>{};
+        auto readers = cfg.inbounds.size() * workers;
+        if (udp_shards) {
+            bool routed = cfg.ordered_tcp || uses_proxy_dns(cfg.dns) ||
+                std::ranges::any_of(cfg.shadowsocks_outbounds, [](auto const& entry) { return entry.config.udp_native; });
+            readers += udp_shards * (routed ? 2u : 1u);
+        }
+        try {
+            return std::make_unique<relay::SharedDnsGeneration>(groups, readers,
+                cfg.dns ? cfg.dns->optimistic_cache_seconds : 0,
+                cfg.dns ? cfg.dns->cache_capacity.value_or(0) : 0,
+                cfg.dns ? cfg.dns->cache_max_bytes : std::nullopt);
+        } catch (std::bad_alloc const&) {
+            return std::unexpected("out of memory");
+        } catch (std::logic_error const& e) {
+            return std::unexpected(std::string(e.what()));
+        }
+    }
+
+    [[gnu::cold]] auto stage_tcp_listeners(std::span<Listener> next, std::span<Listener const> current,
+        std::shared_ptr<relay::TcpAdmission> const& admission, std::uint64_t generation, unsigned workers)
+        -> std::expected<void, std::string> {
+        for (std::size_t i = 0; i < next.size(); ++i) {
+            auto& listener = next[i];
+            // Most reloads preserve declaration order. Retain the binding
+            // search when listeners have moved, appeared or disappeared.
+            relay::Server* previous = nullptr;
+            if (i < current.size() && same_tcp_binding(listener, current[i]))
+                previous = current[i].server.get();
+            else if (auto found = std::ranges::find_if(current, [&](auto const& item) {
+                return same_tcp_binding(listener, item);
+            }); found != current.end()) previous = found->server.get();
+            auto staged = listener.server->stage_tcp(admission, generation, listener.port, listener.inbound,
+                workers, listener.ipv6, listener.address, previous);
+            if (!staged)
+                return std::unexpected(std::format("cannot stage TCP port {}: {}", listener.port, staged.error().message()));
+            listener.port = *staged;
+        }
+        return {};
     }
 
     inline auto init_endpoint_server(config::Config const& cfg, std::span<cli::DnsProtection const> dns_transports,
@@ -52,7 +100,7 @@ export namespace cli::run_detail {
     template<class Masque, class Tun>
     inline auto configure_proxy_endpoints(config::Config const& cfg, Masque& masque, Tun& tun,
         cli::OpenVpnServerRuntime& openvpn_servers, cli::EndpointSystemTunRuntime& system_endpoints,
-        std::shared_ptr<void> const& acme_credential, auto* cert_reloaders, auto* logs)
+        std::shared_ptr<void> const& acme_credential, cli::CertReloaderHub* cert_reloaders, logging::Runtime const* logs)
         -> std::expected<void, std::string> {
         for (auto const& ep : cfg.endpoints) {
             if (ep.kind == config::EndpointKind::masque_server) {
@@ -98,9 +146,9 @@ export namespace cli::run_detail {
         return retired.empty();
     }
 
-    template<class Listeners, class Udp, class Hy2, class Masque, class Tuic, class Tun>
+    template<class Udp, class Hy2, class Masque, class Tuic, class Tun>
     struct ProxyHost {
-        Listeners& listeners;
+        std::vector<Listener>& listeners;
         DnsMessageRuntime& dns;
         std::unique_ptr<Udp>& udp;
         Hy2& hy2;
@@ -215,12 +263,11 @@ export namespace cli::run_detail {
             if (!udp || !udp_undrained()) return;
             if (udp->stop()) { udp_drain_incomplete = false; return; }
             udp_drain_incomplete = true;
-            udp->retain_dns_owner(std::move(dns_gen));
-            for (auto& l : listeners) if (l.server) { l.server->set_detour_target(nullptr); udp->retain_server_owner(std::move(l.server)); }
+            retain_udp_owners(*udp,dns_gen,listeners);
         }
 
     private:
-        static auto ordinary(auto const& listener) noexcept -> bool {
+        static auto ordinary(Listener const& listener) noexcept -> bool {
             return !listener.hy2 && !listener.masque && !listener.tuic && !listener.tun;
         }
 

@@ -125,6 +125,10 @@ namespace desktop_ui_helpers {
                     s.set_diagnostic_ok(diag_err.empty() || cancelled);
                     s.set_diagnostic_message(slint::SharedString(cancelled ? "" : diag_err));
                     s.set_core_error_message(slint::SharedString((!running && !cancelled && !diag_err.empty()) ? diag_err : ""));
+                    if (supervisor.external()) {
+                        auto endpoint = running ? desktop::format_host_port(http_ctrl.host(), std::to_string(http_ctrl.port())) : "";
+                        s.global<nexus_ui::ControlInspectState>().set_service_address(slint::SharedString(endpoint));
+                    }
                     if (running) {
                         core_started_at = std::chrono::steady_clock::now();
                         rate_tracker.reset();

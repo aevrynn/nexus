@@ -11,7 +11,7 @@ import org.nexus.android.bridge.ignoreFailure
 data class CoreValidationResult(val ok: Boolean, val output: String)
 
 /**
- * Manages the native aarch64-linux-musl Nexus sidecar binary packaged in nativeLibraryDir/libnexus.so.
+ * Manages the native aarch64-linux-musl Nexus sidecar binary packaged in nativeLibraryDir/libnxp.so.
  * Android 10+ W^X requires execution directly from nativeLibraryDir with useLegacyPackaging = true.
  */
 class CoreProcessSupervisor(
@@ -24,7 +24,7 @@ class CoreProcessSupervisor(
 
     @Volatile private var child: Child? = null
 
-    fun binaryFile(): File = File(nativeLibDirOverride?.absolutePath ?: context.applicationInfo.nativeLibraryDir, "libnexus.so")
+    fun binaryFile(): File = File(nativeLibDirOverride?.absolutePath ?: context.applicationInfo.nativeLibraryDir, "libnxp.so")
 
     fun hasExecutableBinary(): Boolean = runCatching {
         val bin = binaryFile()
@@ -118,7 +118,7 @@ class CoreProcessSupervisor(
             if (unexpected) {
                 onExit?.invoke(exitCode)
             }
-        }, "nexus-core-log").apply {
+        }, "nxp-log").apply {
             isDaemon = true
             start()
         }
@@ -140,6 +140,6 @@ class CoreProcessSupervisor(
     }
 
     companion object {
-        private const val SHA256_ASSET_NAME = "nexus-core.sha256"
+        private const val SHA256_ASSET_NAME = "nxp.sha256"
     }
 }

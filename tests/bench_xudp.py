@@ -141,7 +141,7 @@ async def run(args, root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("nexus", type=Path)
+    parser.add_argument("nexus", metavar="nxd", type=Path)
     parser.add_argument("--sessions", nargs="+", type=int, default=SCALES)
     parser.add_argument("--packets", type=int, default=2048)
     parser.add_argument("--window", type=int, default=32)

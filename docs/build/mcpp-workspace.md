@@ -9,7 +9,7 @@ Nexus 使用 `mcpp`（`>= 2026.12.20.1`）多包工作区统一组织全部 C++2
 
 ### 优化档位
 
-[根清单](../../mcpp.toml)为核心子包和 `3rdparty/mcpp-corosio` 统一选择优化档位。各平台的独立入口在 [`mcpp/`](../../mcpp) 下声明可用档位。Clang 发布构建使用 `-Oz` 和 Full LTO（`-flto`）。发布脚本默认启用两阶段 PGO。直接执行 `mcpp build --profile release` 不会启动训练。
+[根清单](../../mcpp.toml)为核心子包和 `3rdparty/mcpp-corosio` 统一选择优化档位。各平台的独立入口在 [`mcpp/`](../../mcpp) 下声明可用档位。Clang 发布构建使用 `-Oz` 和 Full LTO（`-flto`）。发布时只对独立内核 `nxd` 和客户端内核 `nxp` 运行两阶段 PGO。`nxc` 管理工具和 `nxui` 桌面应用分别使用普通 Release 构建。直接执行 `mcpp build --profile release` 不会启动训练。
 
 | 档位 | 编译与链接 | 用途 |
 | --- | --- | --- |
@@ -33,7 +33,7 @@ Linux 的 LTO 链接还启用 LLVM `MergeFunctions`。LLVM 在生成机器码前
 
 ### PGO 训练与核验
 
-[发布工作流](../../.github/workflows/release.yml)在每个平台上并行构建完整版和精简客户端的插桩程序。两者来自同一轮工作流的同一架构，经 `NEXUS_PGO_STAGE1_DIR` 传给第二阶段。两种内核并行训练和优化，客户端使用插桩完整版作回环服务端，只合并自己的采样数据。每个平台单独打包。macOS 的插桩、优化和打包统一使用 `apple_runner` 选择的主机镜像，默认 `xcode-27`，手动触发时也可以选 `macos-latest`。
+[发布工作流](../../.github/workflows/release.yml)分别构建 `nxd` 和 `nxp` 的插桩程序。两者来自同一轮工作流的同一架构，经 `NEXUS_PGO_STAGE1_DIR` 传给第二阶段。两种内核并行训练和优化，客户端使用插桩完整版作回环服务端，只合并自己的采样数据。每个平台单独打包。macOS 默认暂停构建，只有手动指定 `apple_runner` 时才执行插桩、优化和打包。
 
 Windows 用 Clang 前端采集分支执行次数（`-fprofile-instr-generate` / `-fprofile-instr-use`），避免协程拆分后 IR 控制流和训练时不一致。Linux、Android、macOS 继续使用 IR 插桩。Windows 构建遇到 Clang 崩溃时保留本次编译已完成的目标文件，改用单个编译进程重试一次。单独在本地构建精简客户端时可用 `NEXUS_PGO_SERVER` 指定同版本完整版的绝对路径，省略时仅执行本地 SOCKS5 和 HTTP 阶段。
 
@@ -43,9 +43,9 @@ Windows 用 Clang 前端采集分支执行次数（`-fprofile-instr-generate` / 
 
 [构建产物上传](../../.github/actions/upload-build/action.yml)失败时，当前任务用原文件重试一次。重试仍失败或必需文件缺失，任务会报错。已压缩的安装包使用 ZIP 存储模式，避免重复压缩。等待该轮工作流结束后，`gh run rerun <运行编号> --failed` 可只重跑失败任务及其依赖方。
 
-仅验证 Linux x86-64 的发布优化时，可运行 `gh workflow run release.yml --ref main -f linux_pgo_only=true`。此模式生成两种内核和独立的 Arch 内核包，跳过其他平台、桌面打包及发布操作。需要双后端基准报告时追加 `-f linux_pgo_benchmarks=true`。完整发布仍生成基准报告。从 `release-assets-linux-arch` 下载 `.pkg.tar.zst` 即可。工作流会安装该包，并逐字节核对 `/usr/bin/nexus` 与 `linux-pgo-nexus`。
+仅验证 Linux x86-64 的发布优化时，可运行 `gh workflow run release.yml --ref main -f linux_pgo_only=true`。此模式生成 `nxd` 和 `nxp` 两种 PGO 内核、普通 Release 管理工具 `nxc` 以及 Arch 服务包和工具包，跳过其他平台、桌面打包及发布操作。需要双后端基准报告时追加 `-f linux_pgo_benchmarks=true`。完整发布仍生成基准报告。从 `release-assets-linux-arch` 下载 `.pkg.tar.zst` 即可。工作流会安装两个包，将 `/usr/bin/nxd` 与 PGO 内核逐字节比对，并将 `/usr/bin/nxc` 与独立构建的 Release 工具逐字节比对。
 
-Windows 发布任务在上传前解压两个 ZIP，核对独立内核和客户端内核的构建特性，并用两者检查 SOCKS5 和 mixed 示例配置。桌面测试通过 Windows UI Automation 确认 `Ctrl+2` 打开出站、`Ctrl+1` 返回首页。窗口最小化和关闭到托盘后，分别再次启动程序，确认原进程恢复窗口并重新测试快捷键，最后用 `Ctrl+Q` 退出。
+Windows 发布任务在上传前解压两个 ZIP，核对独立内核 `nxd.exe` 和客户端内核 `nxp.exe` 的构建特性，并用两者检查 SOCKS5 和 mixed 示例配置。桌面测试通过 Windows UI Automation 确认 `Ctrl+2` 打开出站、`Ctrl+1` 返回首页。窗口最小化和关闭到托盘后，分别再次启动程序，确认原进程恢复窗口并重新测试快捷键，最后用 `Ctrl+Q` 退出。
 
 要复测已成功构建的 Windows 包，把 `RUN_ID` 换成发布工作流的运行编号。该命令读取保留期内的 `release-assets-windows`，只运行 Windows 测试，不重新构建或更新发布草稿。
 
@@ -62,7 +62,7 @@ Nexus 将 PGO 标志注入、GUI 源码生成、静态 musl 工具链装配与�
 | PGO 构建插件 | `mcpp/pgo-plugin/` 中的 `nexus.mplugin.pgo`（`host-module = true`） | 根工程、核心子包与 `3rdparty/mcpp-corosio` 共用。插件跟踪 `NEXUS_PGO_GENERATE` 和 `NEXUS_PGO_USE`，禁止同时设置，按目标平台注入[插桩或优化参数](#1-工具链统一优化档位与两阶段-llvm-pgo)。 |
 | Slint UI 构建插件 | `desktop/slint-plugin/` -> `nexus.mplugin.slint`（`host-module = true`） | 由 `desktop/build.mcpp` 调用；解析自有索引 `slint-cpp-sdk`（`=1.19.1`）或本地 `NEXUS_SLINT_DIR`/`SLINT_DIR`，监听 `ui/**/*.slint` 与 `ui/icons/*.svg`，以 `--embed-resources=embed-files` 将界面编译为 16 个并行单元并自动配置动态库部署、rpath 与 Windows GUI subsystem |
 | Linux musl 工具链配置 | `mcpp/linux-musl-mimalloc/build.mcpp` | 通过 `[toolchain] default = { configure = "build.mcpp" }` 接入 `mcpp::phase() == "toolchain"` 阶段，探测 Alpine musl sysroot（或 `NEXUS_MUSL_TOOLCHAIN` / `NEXUS_MUSL_SYSROOT`）并合成指向 Alpine `libc++.a`、`libunwind.a` 与 `compiler-rt` 的 LLVM 23.1.6 overlay（含 `clang.cfg`/`clang++.cfg`）；普通配置阶段校验 PGO 运行时 `libclang_rt.profile.a`（`zlib` / `brotli` / `zstd` / `liburing` 均由 `3rdparty/mcpp-index` 全静态源码编译，无宿主机 C 库依赖） |
-| 原生 `mcpp pack` 与具名 runner | 根 `mcpp.toml`（`[pack]`）与根 `build.mcpp` | 声明 `[pack] include = ["docs/**", "packaging/**"]` 与 `descriptions = ["pkg-config", "cps"]`（库打包自动输出 `.pc` 与 CPS 0.15.0 描述文件）；Linux 目标上通过 `mcpp::provides_pack_format` 注册 `deb`、`rpm`、`arch` 三种原生打包格式（`mcpp::pack_program("nexus")`），将 `${mcpp.stage_dir}/bin/nexus` 交由 `scripts/package-linux-{deb,rpm,arch}.sh` 生成 `.deb`、`.rpm` 与 `.pkg.tar.zst`。同时注册 `smoke`、`ldd`、`check-lines` 具名 runner、`NEXUS_CHECK_LINES=1` 可选行限检查及 `web/dist/index.html` 嵌入式面板新鲜度校验 |
+| 原生 `mcpp pack` 与具名 runner | 根 `mcpp.toml`（`[pack]`）与根 `build.mcpp` | 声明 `[pack] include = ["docs/**", "packaging/**"]` 与 `descriptions = ["pkg-config", "cps"]`（库打包自动输出 `.pc` 与 CPS 0.15.0 描述文件）；Linux 目标上通过 `mcpp::provides_pack_format` 注册 `deb`、`rpm`、`arch` 三种原生打包格式（`mcpp::pack_program("nxd")`），将 `${mcpp.stage_dir}/bin/nxd` 交由 `scripts/package-linux-{deb,rpm,arch}.sh` 生成 `.deb`、`.rpm` 与 `.pkg.tar.zst`。同时注册 `smoke`、`ldd`、`check-lines` 具名 runner、`NEXUS_CHECK_LINES=1` 可选行限检查及 `web/dist/index.html` 嵌入式面板新鲜度校验 |
 
 - **库级可赋值编译期宏（`[defines.<MACRO>]`）**：`net-core`、`protocols`、`relay-runtime` 与 `nexus-sqlite3` 将关键缓冲池与 SBO 容量声明为带类型与上下界约束的 `scope = "private"` 编译期宏（直接烘焙入 C++26 模块 BMI，零下游宏污染、零运行时开销、零源码 OS `#if`），并通过 `[target.'cfg(os = "ios")'.defines.<MACRO>]` 为 iOS Network Extension（50 MiB 内存红线）自动收紧默认上限；下游消费者可在依赖边以 `defines = { MACRO = value }` 安全覆写，由 `mcpp why defines` 与 `tests/mcpp_sidecar_isolation.py` 持续校验：
   - `net-core`：`NEXUS_SNIFF_INLINE_BYTES`（默认 `2048u`，iOS `1024u`）、`NEXUS_STREAM_RELAY_LARGE_BYTES`（默认 `131072u`，iOS `32768u`）、`NEXUS_STREAM_RELAY_POOL_CAP`（默认 `4u`，iOS `2u`）
@@ -79,25 +79,47 @@ Nexus 将 PGO 标志注入、GUI 源码生成、静态 musl 工具链装配与�
 | --- | --- |
 | `profile-embedded` | 精简现代客户端（面向移动端扩展 / 低内存路由器） |
 | `profile-sidecar` | 跨端非 root 客户端侧车（Android / Darwin / Windows 默认消费） |
-| `runtime-only` | 只注册启动、检查和版本命令。与协议选择独立，可与 `profile-linux` 组合，保留服务端入站 |
+| `management` | 启用订阅清单、转换与诊断相关依赖。根工作区默认启用它和 `io-uring`，开发时可使用组合命令行 `nxd` |
+| `runtime-only` | 只注册启动、检查和版本命令，并从源文件列表排除管理命令。协议支持由所选 profile 决定 |
+| `split-tools` | 提供独立目标 `nxd`、`nxc`。可单独选择 `nxc`，也可在非 PGO 构建中同时选择两个目标 |
 | `profile-desktop-client` | Windows 与 macOS 桌面端及 Linux 客户端共享。包含 `runtime-only`、JSON 控制 API 与 OpenMetrics，省去管理命令、服务端入站、后台守护服务与嵌入式 Web 面板 |
 | `profile-client-only` | Linux 与 Android 的精简客户端，在共享配置上启用 kTLS |
 | `profile-linux` | Linux 旗舰全功能配置（唯一 Linux 聚合 Profile，编译启用 `io_uring`，运行期自动探测 `io_uring -> epoll` 回退，支持 `NEXUS_IO_BACKEND=auto\|io_uring\|epoll` 覆写） |
 
 各单项协议与子系统特性（`crypto`、`tls`、`ktls`、`vless`、`ss2022`、`trojan`、`anytls`、`http2`、`http2-client`、`hy2-cli`、`tuic`、`masque-*`、`wireguard-*`、`tailscale-*`、`tun-inbound`、`dns-fakeip`、`srs`、`control-http`、`metrics-openmetrics` 等；测试夹具开关 `test-bins` 独立定义于 `tests/fixtures/mcpp.toml`）均可独立按需组合，完整支持范围见[代理内核支持矩阵](../planning/proxy-kernel-support-matrix.md)与[QUIC 依赖边界](third-party-modules.md#quic-依赖边界)。
 
-仅部署转发服务时可运行 `mcpp --locked build --profile release --features profile-linux,runtime-only nexus`。静态 musl 构建使用 `bash scripts/build-linux-musl-mimalloc.sh --features runtime-only`。需要订阅转换、工作区、服务注册或其他管理命令时使用完整命令行版。两种入口均保留运行时的订阅和规则更新能力。
+### Linux 静态构建与发布
+
+在仓库根目录运行 [musl 构建脚本](../../scripts/build-linux-musl-mimalloc.sh)。默认输出目录为 `target/linux-musl-mimalloc/`，`--client-only`、`--tools-only`、`--split-tools` 三个选项互斥。
+
+| 普通 Release 构建命令 | 输出 | 用途 |
+| --- | --- | --- |
+| `bash scripts/build-linux-musl-mimalloc.sh` | `nxd` | 全协议服务 |
+| `bash scripts/build-linux-musl-mimalloc.sh --client-only` | `nxp` | 客户端私有内核 |
+| `bash scripts/build-linux-musl-mimalloc.sh --tools-only` | `nxc` | 单独链接管理程序 |
+| `bash scripts/build-linux-musl-mimalloc.sh --split-tools` | `nxd`、`nxc` | 同一次非 PGO 构建生成服务和工具 |
+
+发布时分别构建两个内核、工具和界面。`build-core-pgo.sh` 默认执行两阶段 PGO，只接受内核目标。`--split-tools` 仅用于上表的非 PGO 联合构建。
+
+```sh
+bash scripts/build-core-pgo.sh --target linux-musl
+bash scripts/build-core-pgo.sh --target linux-musl --client-only
+bash scripts/build-linux-musl-mimalloc.sh --tools-only --features io-uring
+(cd desktop && mcpp --locked build --profile release --strict --features gui nxui)
+```
+
+服务 `nxd` 负责加载原生 KDL、更新远程规则集和处理重载。订阅清单由 `nxc` 或 GUI 展开。桌面程序 `nxui` 直接调用配置库，默认启动随包的 `nxp`。测试分离构建时，设置 `NEXUS_TOOLS_BIN` 指向配套的 `nxc`。使用开发版组合入口 `nxd` 时可省略该变量。
 
 ### `mcpp/` 独立跨平台构建入口
 
-- `mcpp/desktop-client` 共用 Windows 和 macOS 的精简客户端特性，macOS 构建显式选择 `--toolchain llvm@23.1.3`。
-- `mcpp/linux-musl-mimalloc` 为 `x86_64` 和 `aarch64` 构建全静态 Linux 发行产物，使用 musl 和 mimalloc 3.7.3，线程栈为 2 MiB。构建脚本默认使用 `full`，传入 `--client-only` 则使用 `client-only`。直接调用 mcpp 时请明确指定 `--features full,io-uring` 或 `--features client-only,io-uring`。前者启用 `profile-linux-base` 和 `tailscale-outbound`，后者启用 `profile-client-only`。仅用 epoll 时通过脚本生成不含 liburing 的临时锁文件。
+- `mcpp/desktop-client` 共用 Windows 和 macOS 的精简客户端特性。构建脚本将此入口的 `nxd` 目标输出为 `nxp` 或 `nxp.exe`，macOS 构建显式选择 `--toolchain llvm@23.1.3`。
+- `mcpp/linux-musl-mimalloc` 为 `x86_64` 和 `aarch64` 构建全静态 Linux 发行产物，使用 musl 和 mimalloc 3.7.3，线程栈为 2 MiB。默认的 `full` 启用 `profile-linux-base`、`tailscale-outbound` 和 `runtime-only`。直接调用 mcpp 时，用 `--features full,io-uring nxd` 生成服务，`--features split-tools,io-uring nxc` 单独生成工具，`--features split-tools,io-uring nxd nxc` 联合构建两个普通 Release 入口，或 `--features client-only,io-uring nxp` 生成客户端。仅用 epoll 时，脚本生成不含 liburing 的临时锁文件。
 - [mcpp/android-client](../../mcpp/android-client/mcpp.toml) 构建 `libnexus_workspace.so`。Android 目标使用 NDK `30.0.16248370` 和 API 29，Linux x86_64 主机目标供 JVM 单测加载。Gradle 通过 [build-android-workspace.sh](../../scripts/build-android-workspace.sh) 分别构建两种产物。
-- Android 转发程序使用 `aarch64-linux-musl`。发布工作流从 `mcpp/linux-musl-mimalloc` 构建 `client-only` 与 `android-sidecar`，指定 `--no-io-uring`，由 `:app:syncNexusCore` 打包为 `libnexus.so`。
+- Android 转发程序使用 `aarch64-linux-musl`。发布工作流从 `mcpp/linux-musl-mimalloc` 构建 `client-only` 与 `android-sidecar`，指定 `--no-io-uring`，由 `:app:syncNexusCore` 将 `nxp` 打包为 `libnxp.so`，同时生成 `nxp.sha256`。
 - [mcpp/apple-client](../../mcpp/apple-client/mcpp.toml) 构建独立的 `libnexus_workspace.dylib`。发布时通过 [build-macos-workspace.sh](../../scripts/build-macos-workspace.sh) 生成，交给 [macOS 打包脚本](../../scripts/package-macos-release.sh) 的 `--workspace-lib` 参数。
 - `mcpp/ios-arm64`：iOS `arm64` Network Extension 动态核心库（`nexus-core-ios`，`kind = "shared"`，供打包为 `XCFramework`）
-- `mcpp/darwin-arm64`：macOS `aarch64-macos` 核心库与侧车
-- `mcpp/windows-x64`：Windows `x86_64-windows-msvc` 可执行文件（`nexus`，`kind = "bin"`）
+- `mcpp/darwin-arm64`：macOS `aarch64-macos` 核心库与独立命令行 `nxd`
+- `mcpp/windows-x64`：Windows `x86_64-windows-msvc` 可执行文件（`nxd.exe`，`kind = "bin"`）
 - `mcpp/host-consumer`：独立外部消费者嵌入校验入口（验证 `relay.host` 与 `TunHost`）
 
 ## 4. 常用构建、打包与测试命令
@@ -110,21 +132,19 @@ Android CI 和发布任务通过 `.github/actions/setup-android` 使用 Azul Zul
 
 | 任务 | 推送与拉取请求 | 每周计划与手动运行 |
 | --- | --- | --- |
-| macOS 和 Windows 侧车内核 | `ci`，不优化且不生成调试信息 | `pgo-gen`，按体积优化 |
+| Windows 侧车内核 | `ci`，不优化且不生成调试信息 | `pgo-gen`，按体积优化 |
 | Linux 插桩构建 | `fuzz-ci`，不优化，保留行号 | `fuzz`，一级优化，完整调试信息 |
 | Linux 静态内核、桌面 GUI 和安装包 | `release` | `release` |
 
 工作流按档位隔离增量缓存。两种插桩档位共用测试目标、运行时限和检查项，审计阶段验证编译与链接插桩选项一致。静态分析与模糊测试并行，使用同一组 `fuzz-tests` 目标。静态分析通过普通 `ci` 档位生成模块和编译数据库，完整扫描所有匹配的源码。两个任务按检查类型和档位隔离缓存，排除已链接的程序和本轮自测的插件。直接运行 `scripts/run-libfuzzer.sh` 默认走 `fuzz`。发布工作流独立于这些日常档位。
 
-推送和拉取请求由[任务选择脚本](../../scripts/ci_changes.py)按改动选择平台。纯文档改动只运行仓库审计。共享源码和未知路径触发全部常规任务。手动、每周任务和无法确定比较基线的构建覆盖全部平台及[Linux 扩展测试](../planning/validation.md#3-linux-系统集成验证)。
+推送和拉取请求由[任务选择脚本](../../scripts/ci_changes.py)按改动选择平台。纯文档改动只运行仓库审计。共享源码和未知路径触发全部常规任务。手动、每周任务和无法确定比较基线的构建覆盖默认启用的平台及[Linux 扩展测试](../planning/validation.md#3-linux-系统集成验证)。
 
 桌面界面、快捷键、单实例和 Windows 托盘相关改动会在 `windows-latest` 上构建 Slint 应用，并对本次构建的程序运行[原生窗口测试](../../tests/windows_desktop.ps1)。手动和每周任务也执行这项测试。只改内核时，Windows 任务沿用桥接层和 TUN 助手构建，跳过 Slint 安装。
 
-推送和拉取请求按源码、工具链和构建选项分别匹配 Swift 应用及 macOS 内核缓存。完全匹配时可复用已通过任务的对应产物。手动和每周任务都执行 Swift 测试与内核构建。各档位均验证内核运行、应用打包和解包后的图标。
+推送、拉取请求、定时 CI 和标签发布均跳过 macOS 任务。手动触发时 `apple_runner` 默认为 `disabled`。需要恢复 Apple 验证时可显式选择 `xcode-27` 或 `macos-latest`。启用后所有 Apple 任务必须成功才会合并发布产物。
 
-推送、拉取请求和定时 CI 使用 `macos-latest`。手动触发 CI 和发布构建时，`apple_runner` 默认选择 `xcode-27`，也可切换到 `macos-latest`。可在任务日志中核对 Xcode 与 Swift 版本。
-
-Slint 桌面端直接链接 `app-provider`，工作区测试可以单独运行。Linux 桌面联调通过随包的 `nexus-client` 验证服务启动、控制 API 和 `/metrics`。`metrics-openmetrics` 只依赖 `control-http-json`，需要静态 Web 资源时再启用 `control-http`。
+Slint 桌面端 `nxui` 直接链接 `app-provider`，工作区测试可以单独运行。Linux 桌面联调通过随包的 `nxp` 验证服务启动、控制 API 和 `/metrics`。`metrics-openmetrics` 只依赖 `control-http-json`，需要静态 Web 资源时再启用 `control-http`。
 
 Linux 核心单测已包含 `route_mode_control_unit`，直接覆盖网络恢复和策略组测速，无需单独构建夹具。
 
@@ -134,15 +154,15 @@ Linux 核心单测已包含 `route_mode_control_unit`，直接覆盖网络恢复
 # 最小基础图构建与模块图校验
 MCPP_VERIFY_MODGRAPH=1 mcpp --offline --locked build --target x86_64-linux-gnu --strict
 
-# Linux 旗舰全功能构建（生产产物与隔离测试夹具二进制）
-mcpp --offline --locked build --target x86_64-linux-gnu --features profile-linux nexus
+# Linux 全协议服务和独立工具，测试夹具使用开发配置
+mcpp --offline --locked build --target x86_64-linux-gnu --features profile-linux,split-tools nxd nxc
 mcpp --offline --locked build --target x86_64-linux-gnu -p nexus-fixtures --features profile-linux,test-bins
 
 # 按 CI 的特性和运行列表验证 Linux 网络回归
 bash scripts/test-linux-network.sh
 
 # 原生 Linux 发行包打包（deb / rpm / arch）
-mcpp --offline --locked pack --profile release --features profile-linux --pkg-format deb
+mcpp --offline --locked pack --profile release --features profile-linux,runtime-only --pkg-format deb
 
 # 校验全部私有 xpkg 配方（含跨平台 xpm ref = "linux"）与构建诊断
 for f in 3rdparty/mcpp-index/pkgs/*/*.lua; do mcpp xpkg parse "$f" --all-os; done
@@ -168,7 +188,7 @@ mcpp --offline --locked test -p tun-tests --target x86_64-linux-gnu --strict
 
 ## 6. 精简根清单与工作区成员隔离
 
-根 `mcpp.toml` 仅声明生产目标（`nexus-core`、`nexus-cli`、`nexus`）与核心基础单测列表；所有独立集成测试夹具二进制均组织在独立包 `tests/fixtures/mcpp.toml`（`nexus-fixtures`）中，避免膨胀主构建图。
+根 `mcpp.toml` 声明 `nexus-core`、`nexus-cli`、`nexus-tools-cli`、`nxd` 和 `nxc` 目标及核心基础单测。独立集成测试夹具二进制均组织在独立包 `tests/fixtures/mcpp.toml`（`nexus-fixtures`）中，避免膨胀主构建图。
 
 `mcpp build -p nexus-fixtures` 会构建满足特性条件的所有程序。网络 CI 通过 `network-bins` 选择需要的集成测试，`test-bins` 包含这组测试并启用其他夹具。新增网络回归时在[夹具清单](../../tests/fixtures/mcpp.toml)声明实际依赖，再将执行项加入[网络脚本](../../scripts/test-linux-network.sh)。
 

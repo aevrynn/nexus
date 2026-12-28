@@ -15,6 +15,59 @@ export namespace dns::detail {
         std::optional<ClientSubnet> subnet;
         std::shared_ptr<ProtectedQuery const> protection{};
     };
+    auto prepare_local_search(LocalSnapshot const& snapshot, std::string_view name, std::uint16_t type,
+        std::optional<std::string_view> fixed_candidate, std::vector<std::string>& candidates)
+        -> std::expected<std::optional<LocalResponseSelection>,ResolveError> {
+        std::optional<std::string> normalized;
+        if (type==1 || type==28) {
+            auto hosts=local_hosts_response(snapshot,name,type);
+            if (!hosts) return std::unexpected(hosts.error());
+            if (hosts->response)
+                return LocalResponseSelection{std::move(*hosts->response),{},false,std::move(hosts->question)};
+            normalized=std::move(hosts->question);
+        } else normalized=normalize_local_name(name);
+        if (!type || !normalized) return std::unexpected(ResolveError::protocol);
+        auto search=local_response_candidates(snapshot.config,name,*normalized);
+        if (!search) return std::unexpected(search.error());
+        if (fixed_candidate) {
+            auto canonical=normalize_local_name(*fixed_candidate);
+            if (!canonical || !std::ranges::contains(*search,*canonical)) return std::unexpected(ResolveError::protocol);
+            search->clear();
+            search->push_back(std::move(*canonical));
+        }
+        candidates=std::move(*search);
+        return std::nullopt;
+    }
+
+    // A negative response advances to the next search candidate. Transport
+    // errors and server failures instead advance to another server.
+    auto local_response_negative(Response& response, std::string const& candidate, std::uint16_t type,
+        std::optional<ClientSubnet> const& subnet) -> std::expected<bool,ResolveError> {
+        if (response.rcode==2) return std::unexpected(ResolveError::server_failure);
+        if (response.rcode==5) return std::unexpected(ResolveError::refused);
+        if (response.rcode!=0 && response.rcode!=3) return std::unexpected(ResolveError::protocol);
+        if (type!=1 && type!=28) return response.rcode==3;
+        // The adapter can return a rewritten cache entry. Validate its wire
+        // against the candidate before trusting its records or the SOA.
+        if (response.wire.size()<2) return std::unexpected(ResolveError::protocol);
+        auto id=static_cast<std::uint16_t>((std::uint16_t(response.wire[0])<<8)|response.wire[1]);
+        Question question{candidate,type};
+        auto parsed=parse_owned_response(std::move(response.wire),id,question);
+        if (!parsed || parsed->rcode!=response.rcode || !address_response_options(*parsed,subnet.has_value(),subnet))
+            return std::unexpected(ResolveError::protocol);
+        response=std::move(*parsed);
+        auto answer=address_chain(response,question);
+        if (!answer) return std::unexpected(ResolveError::protocol);
+        if (response.rcode==3) return true;
+        if (answer->addresses.empty()) {
+            std::optional<std::uint32_t> soa;
+            if (auto error=empty_address_result(response,*answer,soa)) {
+                if (*error==ResolveError::no_data) return true;
+                return std::unexpected(*error);
+            }
+        }
+        return false;
+    }
     // Adapter owns cancellation and returns a complete response from its
     // generation-scoped view. The same algorithm serves stream and datagram
     // callers without introducing an additional forwarding coroutine.
@@ -37,27 +90,17 @@ export namespace dns::detail {
             if (started_) co_return std::unexpected(ResolveError::state);started_=true;
             if (canceled_) co_return std::unexpected(ResolveError::canceled);
             if (!snapshot_) co_return std::unexpected(ResolveError::state);
-            bool address_query = type == 1 || type == 28;
-            std::optional<std::string> normalized;
-            if (!address_query) normalized = normalize_local_name(name);
-            if (address_query) {
-                auto hosts = local_hosts_response(*snapshot_, name, type);
+            std::vector<std::string> candidates;
+            {
+                auto hosts=prepare_local_search(*snapshot_,name,type,fixed_candidate,candidates);
                 if (!hosts) co_return std::unexpected(hosts.error());
-                if (hosts->response) co_return LocalResponseSelection{std::move(*hosts->response), {}, false, std::move(hosts->question)};
-                normalized = std::move(hosts->question);
+                if (*hosts) co_return std::move(**hosts);
             }
-            if (!type || !normalized) co_return std::unexpected(ResolveError::protocol);
-            auto const& config=snapshot_->config;auto candidates=local_response_candidates(config,name,*normalized);
-            if (fixed_candidate && candidates) {
-                auto canonical=normalize_local_name(*fixed_candidate);
-                if (!canonical || std::ranges::find(*candidates,*canonical)==candidates->end()) co_return std::unexpected(ResolveError::protocol);
-                candidates->assign(1,std::move(*canonical));
-            }
-            if (!candidates) co_return std::unexpected(candidates.error());
+            auto const& config=snapshot_->config;
             auto rotation=config.rotate ? rotation_%config.servers.size() : 0;
             if (config.rotate && next_rotation_) *next_rotation_=rotation_;
             std::optional<LocalResponseSelection> last_negative;auto last=ResolveError::transport;
-            for (auto const& candidate:*candidates) {
+            for (auto& candidate:candidates) {
                 bool negative=false;
                 for (std::uint32_t attempt=0;attempt<config.attempts;++attempt) {
                     for (std::size_t index=0;index<config.servers.size();++index) {
@@ -70,33 +113,17 @@ export namespace dns::detail {
                         auto response=co_await lookup_.resolve(snapshot_,upstream,candidate,type,std::min(deadline,now+std::chrono::seconds(config.timeout_seconds)),config.use_tcp,disabled);
                         if (canceled_) co_return std::unexpected(ResolveError::canceled);
                         if (!response) { last=response.error();if (last==ResolveError::transport || last==ResolveError::timeout) continue;co_return std::unexpected(last); }
-                        auto id=static_cast<std::uint16_t>((std::uint16_t(response->wire[0])<<8)|response->wire[1]);
-                        if (response->rcode==3) {
-                            if (address_query && !parse_nxdomain_alias(response->wire,id,{candidate,type},subnet_.has_value(),subnet_)) co_return std::unexpected(ResolveError::protocol);
-                            last_negative=LocalResponseSelection{std::move(*response),upstream,config.use_tcp,candidate};negative=true;break;
+                        auto result=local_response_negative(*response,candidate,type,subnet_);
+                        if (!result) {
+                            last=result.error();
+                            if (last==ResolveError::server_failure || last==ResolveError::refused) continue;
+                            co_return std::unexpected(last);
                         }
-                        if (response->rcode==2 || response->rcode==5) { last=response->rcode==2 ? ResolveError::server_failure : ResolveError::refused;continue; }
-                        if (response->rcode!=0) co_return std::unexpected(ResolveError::protocol);
-                        if (!address_query) co_return LocalResponseSelection{std::move(*response),upstream,config.use_tcp,candidate};
-                        auto answer=parse_addresses(response->wire,id,{candidate,type},subnet_.has_value(),subnet_);if (!answer) co_return std::unexpected(ResolveError::protocol);
-                        if (answer->addresses.empty() && negative_ttl(*response,answer->canonical_name)) {
-                            for (auto const& record:response->records) {
-                                if (record.section!=Section::answer) continue;
-                                if (record.klass!=1 || record.type!=5 ||
-                                    std::ranges::find(answer->chain,record.name)==answer->chain.end() || record.name==answer->canonical_name)
-                                    co_return std::unexpected(ResolveError::protocol);
-                            }
-                            last_negative=LocalResponseSelection{std::move(*response),upstream,config.use_tcp,candidate};negative=true;break;
-                        }
-                        if (answer->addresses.empty() && answer->chain.size()==1) {
-                            bool referral=false;
-                            for (auto const& record:response->records) if (record.section==Section::authority && record.klass==1 && record.type==2 &&
-                                (record.name=="." || record.name==answer->canonical_name ||
-                                (answer->canonical_name.size()>record.name.size() && answer->canonical_name.ends_with(record.name) &&
-                                 answer->canonical_name[answer->canonical_name.size()-record.name.size()-1]=='.'))) referral=true;
-                            co_return std::unexpected(referral ? ResolveError::referral : ResolveError::indeterminate);
-                        }
-                        co_return LocalResponseSelection{std::move(*response),upstream,config.use_tcp,candidate};
+                        LocalResponseSelection selected{std::move(*response),upstream,config.use_tcp,std::move(candidate)};
+                        if (!*result) co_return std::move(selected);
+                        last_negative=std::move(selected);
+                        negative=true;
+                        break;
                     }
                     if (negative) break;
                 }

@@ -297,7 +297,7 @@ namespace relay::session_udp_detail {
     auto udp_send_alias(Session& session, socks5::UdpIngress& ingress, UdpResolution& resolution,
         socks5::UdpDatagram const& domain, std::span<io::endpoint const> endpoints,
         std::shared_ptr<UdpFakeIpLease> const& lease,
-        std::optional<std::size_t> rule = {}, std::size_t outbound = 0) -> capy::task<void>;
+        std::optional<std::size_t> rule = {}, std::size_t outbound = 0, std::uint16_t dial_port = 0) -> capy::task<void>;
 #endif
 
     struct UotState {

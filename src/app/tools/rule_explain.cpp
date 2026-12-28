@@ -1,18 +1,19 @@
 import std;
+import cli.commands;
 import cli.proxy_providers;
 import policy.explain;
 import rulefile;
 
 auto nexus_rule_explain(int argc,char** argv) -> int {
-    constexpr std::string_view usage=
-        "usage: nexus rule explain <config> <inbound> <tcp|udp|icmp> <host[:port]> "
+    constexpr cli::Usage usage{
+        "usage: {} rule explain <config> <inbound> <tcp|udp|icmp> <host[:port]> "
         "[--oneline] [dns-qtype=TYPE] [--expect-outbound=NAME] [--expect-action=ACTION] [--expect-dns=RESULT] "
         "[source-ip=IP] [source-port=PORT] [source-uid=UID] [source-gid=GID] [source-user=NAME] "
         "[process-name=NAME] [process-path=PATH] [package-name=NAME] [source-interface=NAME] "
         "[network-type=wifi|cellular|ethernet|other] [network-is-expensive=true|false] [network-is-constrained=true|false] "
         "[wifi-ssid=NAME] [wifi-bssid=MAC] [default-interface-address=IP] [route-mode=rule|global|direct] "
         "[resolved-ip=IP] [auth-user=NAME] [protocol=http|tls|dns|ssh|stun|quic|bittorrent|dtls|rdp|ntp|wireguard|tailscale-disco] [client=NAME] "
-        "[tls-ech=true|false] [dscp=0..63] [source-mac=MAC] [gateway-mac=MAC] [sniffed-domain=NAME|-] [fakeip-domain=NAME|-] [reverse-domain=NAME|-]\n";
+        "[tls-ech=true|false] [dscp=0..63] [source-mac=MAC] [gateway-mac=MAC] [sniffed-domain=NAME|-] [fakeip-domain=NAME|-] [reverse-domain=NAME|-]\n"};
 
     if (argc==2 && std::string_view(argv[1])=="--help") { std::cout << usage; return 0; }
     if (argc<5) { std::cerr << usage; return 2; }
@@ -40,8 +41,7 @@ auto nexus_rule_explain(int argc,char** argv) -> int {
 
     auto data=::rulefile::read_regular_file(argv[1]);
     if (!data) return fail(data.error());
-    cli::ProxyProviderManager providers;
-    auto expanded=providers.prepare_readonly(*data,argv[1],true);
+    auto expanded=cli::ProxyProviderManager::prepare_readonly(*data,argv[1],true);
     if (!expanded) return fail(expanded.error());
     auto result = diagnostics::explain(expanded->expanded_kdl, argv[1], argv[2], std::move(*query),
         oneline ? nullptr : &std::cout);

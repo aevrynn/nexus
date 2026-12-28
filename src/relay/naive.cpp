@@ -204,8 +204,6 @@ namespace relay {
             ~Wipe() { if (!s.empty()) crypto::cleanse(std::span<std::uint8_t>(reinterpret_cast<std::uint8_t*>(s.data()), s.size())); }
         } wipe{*pw};
         auto auth = naive::make_basic_auth(cfg.username, *pw);
-        auto fp = tls::parse_fingerprint(config::tls_fingerprint_name(cfg.fingerprint));
-        if (!fp) return std::unexpected("invalid NaiveProxy TLS fingerprint");
         std::uint16_t kx = cfg.key_exchange == config::TlsKeyExchange::x25519 ? 0x001d : 0x11ec;
         bool hybrid_only = cfg.key_exchange == config::TlsKeyExchange::x25519_mlkem768_only;
         std::vector<std::string_view> alpn;
@@ -229,14 +227,14 @@ namespace relay {
             quic::TransportOptions opts{std::chrono::milliseconds(cfg.handshake_timeout_ms),
                                         std::chrono::milliseconds(cfg.idle_timeout_ms), cfg.native_bytes, false};
             opts.receive_windows = {cfg.stream_window, cfg.stream_window, cfg.connection_window, cfg.connection_window};
-            auto mp = make_h3_client_profile(*tls_id, cfg.server_name, cfg.port, opts, *fp);
+            auto mp = make_h3_client_profile(*tls_id, cfg.server_name, cfg.port, opts, cfg.fingerprint);
             auto owner = std::make_unique<H3Profile>(
                 cfg.host, cfg.port, std::move(auth), cfg.extra_headers, cfg.padding,
                 cfg.bootstrap_index, cfg.connect_timeout_ms, cfg.max_sessions, cfg.tcp_options, std::move(mp), std::move(*ech));
             owner->rotation_ms = cfg.connection_rotation_ms;
             return make_h3_factory(std::move(owner), cfg.connect_timeout_ms, cfg.tcp_options.configured(), false);
         }
-        auto shaped = tls::ShapedClientProfile::create(std::move(*tls_id), *fp);
+        auto shaped = tls::ShapedClientProfile::create(std::move(*tls_id), cfg.fingerprint);
         if (!shaped) return std::unexpected(shaped.error());
         bool fo = cfg.tcp_fast_open.value_or(cfg.tcp_options.tcp_fast_open.value_or(false));
         auto owner = std::make_unique<H2Profile>(
@@ -262,8 +260,6 @@ namespace relay {
             auth = naive::make_basic_auth(cfg.username, *pw);
             crypto::cleanse(std::span<std::uint8_t>(reinterpret_cast<std::uint8_t*>(pw->data()), pw->size()));
         }
-        auto fp = tls::parse_fingerprint(config::tls_fingerprint_name(cfg.tls->fingerprint));
-        if (!fp) return std::unexpected("invalid HTTP proxy TLS fingerprint");
         std::vector<std::string_view> alpn;
         if (!cfg.tls->alpn.empty()) {
             alpn.reserve(cfg.tls->alpn.size());
@@ -286,14 +282,14 @@ namespace relay {
         if (cfg.http_version == config::HttpProxyVersion::h3) {
             quic::TransportOptions opts{std::chrono::milliseconds(cfg.handshake_timeout_ms),
                                         std::chrono::milliseconds(cfg.idle_timeout_ms), cfg.native_bytes, cfg.udp};
-            auto mp = make_h3_client_profile(*tls_id, cfg.tls->server_name, cfg.port, opts, *fp);
+            auto mp = make_h3_client_profile(*tls_id, cfg.tls->server_name, cfg.port, opts, cfg.tls->fingerprint);
             auto owner = std::make_unique<H3Profile>(
                 cfg.host, cfg.port, std::move(auth), std::vector<std::pair<std::string, std::string>>{}, false,
                 cfg.bootstrap_index, cfg.connect_timeout_ms, cfg.max_sessions, cfg.tcp_options, std::move(mp), std::move(*ech));
             owner->rotation_ms = cfg.connection_rotation_ms;
             return make_h3_factory(std::move(owner), cfg.connect_timeout_ms, cfg.tcp_options.configured(), cfg.udp);
         }
-        auto shaped = tls::ShapedClientProfile::create(std::move(*tls_id), *fp);
+        auto shaped = tls::ShapedClientProfile::create(std::move(*tls_id), cfg.tls->fingerprint);
         if (!shaped) return std::unexpected(shaped.error());
         bool fo = cfg.tcp_options.tcp_fast_open.value_or(false);
         auto owner = std::make_unique<H2Profile>(

@@ -8,8 +8,7 @@ import rules.regex;
 
 namespace config {
     using namespace config::kdl;
-    auto parse_services_node(g::KdlNode const&, ServicesConfig&) -> std::expected<void, std::string>;
-    auto normalize_groups(g::KdlDocument&, bool) -> std::expected<void, std::string>;
+    auto normalize_groups(g::KdlDocument&, bool, FlatNameMap<std::string>*) -> std::expected<void, std::string>;
     auto parse_dns(g::KdlNode const&) -> std::expected<DnsRouting, std::string>;
     auto parse_http_clients(g::KdlNode const&) -> std::expected<std::vector<NamedHttpClient>, std::string>;
     auto parse_state_options(g::KdlNode const&) -> std::expected<StateOptions, std::string>;
@@ -21,20 +20,9 @@ namespace config {
                                  std::optional<std::string>&, std::optional<std::string>&)
         -> std::expected<bool, std::string>;
     auto append_endpoint(kdl::Node const&, std::vector<NamedEndpoint>&) -> std::expected<void, std::string>;
-    auto parse_certificate_providers_node(kdl::Node const&, std::vector<CertificateProviderConfig>&) -> std::expected<void, std::string>;
+    auto find_selector(Config const&, std::string_view) noexcept -> OutboundSelector const*;
 
     namespace {
-        auto parse_provider_format(std::string_view s) -> std::optional<provider::ProviderFormat> {
-            using F = provider::ProviderFormat;
-            if (s == "auto") return F::auto_detect;
-            if (s == "uri" || s == "uri-list") return F::uri_list;
-            if (s == "base64") return F::base64_uri;
-            if (s == "clash" || s == "clash-yaml") return F::clash_yaml;
-            if (s == "sing-box" || s == "singbox" || s == "singbox-json") return F::singbox_json;
-            if (s == "sip008") return F::sip008_json;
-            return std::nullopt;
-        }
-
         auto parse_filter_field(Node const& c, provider::ProviderFilter& f) -> std::expected<bool, std::string> {
             auto v = scalar(c);
             if (c.name == "include") {
@@ -83,14 +71,15 @@ namespace config {
                 else if (forced_type == "file") cfg.type = ProxyProviderType::file;
                 else return error("unsupported proxy-provider type: " + std::string(forced_type));
             }
-            if (auto t = text_property(node, "type")) {
+            auto t = text_property(node, "type");
+            if (t) {
                 if (type_seen) return error("duplicate proxy-provider type");
                 if (*t == "http") cfg.type = ProxyProviderType::http;
                 else if (*t == "file") cfg.type = ProxyProviderType::file;
                 else return error("proxy-provider type must be file or http");
                 type_seen = true;
             }
-            if (node.properties.size() > std::size_t{bool(text_property(node, "type"))})
+            if (node.properties.size() > std::size_t{bool(t)})
                 return error("unsupported property on proxy-provider");
 
             for (auto const& c : node.children) {
@@ -138,8 +127,9 @@ namespace config {
                     cfg.cache_dir = *v;
                 } else if (c.name == "format") {
                     auto v = scalar(c);
-                    auto f = v ? parse_provider_format(*v) : std::nullopt;
-                    if (fmt_seen || !f) return error("unsupported proxy-provider format");
+                    auto f = v ? provider::parse_format(*v) : std::nullopt;
+                    if (fmt_seen || !f || *f == provider::ProviderFormat::ovpn)
+                        return error("unsupported proxy-provider format");
                     cfg.format = *f;
                     fmt_seen = true;
                 } else if (c.name == "update-interval-ms") {
@@ -160,88 +150,59 @@ namespace config {
         }
     }
 
-    auto is_extra_top_level(std::string_view name) noexcept -> bool {
-        return name == "services" || name == "proxy-providers" || name == "certificate-providers";
-    }
-
-    auto parse_extra_top_level(Node const& node, Config& result) -> std::expected<void, std::string> {
-        if (node.name == "services") return parse_services_node(node, result.services);
-        if (node.name == "certificate-providers")
-            return parse_certificate_providers_node(node, result.certificate_providers);
+    static auto parse_proxy_providers(Node const& node, std::vector<ProxyProviderConfig>& providers)
+        -> std::expected<void, std::string> {
         if (node.tag || !node.arguments.empty() || !node.properties.empty())
             return error("proxy-providers accepts only child provider nodes");
+        if (providers.empty()) providers.reserve(node.children.size());
         for (auto const& c : node.children) {
             std::string_view forced = (c.name == "file" || c.name == "http") ? std::string_view(c.name) :
                 (c.name == "provider" ? std::string_view{} : std::string_view{"?"});
             if (forced == "?") return error("proxy-providers accepts provider, file or http nodes");
             auto p = parse_one_provider(c, forced);
             if (!p) return std::unexpected(p.error());
-            result.proxy_providers.push_back(std::move(*p));
+            providers.push_back(std::move(*p));
         }
         return {};
     }
 
-    auto validate_proxy_providers(Config& config) -> std::expected<void, std::string> {
-        std::unordered_set<std::string_view> seen_providers, http_names;
-        seen_providers.reserve(config.proxy_providers.size());
-        http_names.reserve(config.http_clients.size());
-        for (auto const& hc : config.http_clients) http_names.insert(hc.name);
-        for (auto& p : config.proxy_providers) {
-            if (!seen_providers.insert(p.name).second)
-                return error("duplicate proxy-provider name: " + p.name);
-            if (p.type == ProxyProviderType::http) {
-                if (p.http_client.empty()) p.http_client = config.default_http_client;
-                if (p.http_client.empty() || !http_names.contains(p.http_client))
-                    return error("http proxy-provider requires http-client or http-clients default");
-            }
-            for (auto const& pat : p.filter.include_regexes) {
-                if (!provider::compile_filter_regex(pat))
-                    return error("invalid proxy-provider include regex: " + p.name);
-            }
-            for (auto const& pat : p.filter.exclude_regexes) {
-                if (!provider::compile_filter_regex(pat))
-                    return error("invalid proxy-provider exclude regex: " + p.name);
-            }
-        }
-        for (auto const& sel : config.selectors) {
-            for (auto const& pname : sel.use_providers) {
-                if (!seen_providers.contains(pname))
-                    return error("selector '" + sel.name + "' references unknown proxy-provider: " + pname);
-            }
-        }
-        return {};
-    }
-
-    auto parse_provider_manifest(std::string_view input) -> std::expected<Config, std::string> {
+    auto parse_provider_manifest(std::string_view input) -> std::expected<ProviderManifest, std::string> {
         auto doc = kdl::read_document(input);
         if (!doc) return std::unexpected(std::move(doc.error()));
-        if (auto norm = normalize_groups(*doc, true); !norm) return std::unexpected(std::move(norm.error()));
-        Config out;
+        if (auto norm = normalize_groups(*doc, true, nullptr); !norm) return std::unexpected(std::move(norm.error()));
+        ProviderManifest manifest;
+        auto& out = manifest.config;
         std::optional<std::string> direct, block, default_resolver;
-        std::vector<std::pair<std::string, std::string>> group_provider_refs;
+        // Borrow names from the normalized document until all provider declarations
+        // are bound. No provider references are retained by runtime selectors.
+        std::vector<std::pair<std::string_view, std::string_view>> group_provider_refs;
         auto parse_manifest_outbound = [&](Node const& ob, bool parse_physical) -> std::expected<void, std::string> {
             auto t = text_property(ob, "type");
+            if (!t) return {};
             auto n = argument(ob);
-            if (!t || !n || !valid_name(*n)) return {};
+            bool const named = n && valid_name(*n);
             if (*t == "selector" || *t == "fallback" || *t == "url-test" || *t == "load-balance") {
-                bool has_use = false;
                 std::unordered_set<std::string_view> seen_group_uses;
                 for (auto const& c : ob.children) {
                     if (c.name != "use") continue;
-                    has_use = true;
-                    auto pv = scalar(c);
-                    if (!pv || !valid_name(*pv))
-                        return error("invalid outbound group provider");
-                    if (!seen_group_uses.insert(*pv).second)
-                        return error("duplicate outbound group provider");
-                    group_provider_refs.emplace_back(*n, *pv);
+                    if (!named) return error("outbound group with use requires a valid name");
+                    if (c.tag || !c.properties.empty() || !c.children.empty() || c.arguments.empty())
+                        return error("use requires one or more names");
+                    for (auto const& arg : c.arguments) {
+                        auto pv = string(arg);
+                        if (!pv) return error("use arguments must be strings");
+                        if (!valid_name(*pv)) return error("invalid outbound group provider");
+                        if (!seen_group_uses.insert(*pv).second)
+                            return error("duplicate outbound group provider");
+                        group_provider_refs.emplace_back(*n, *pv);
+                    }
                 }
-                if (parse_physical && !has_use) {
+                if (named && parse_physical && seen_group_uses.empty()) {
                     if (auto s = parse_outbound_selector(ob, *n, *t)) out.selectors.push_back(std::move(*s));
                 }
                 return {};
             }
-            if (!parse_physical) return {};
+            if (!named || !parse_physical) return {};
             auto parsed = parse_physical_outbound(ob, *n, *t, out, direct, block);
             if (!parsed) return std::unexpected(std::move(parsed.error()));
             return {};
@@ -249,7 +210,8 @@ namespace config {
         std::vector<Node const*> outbound_blocks, endpoint_blocks;
         for (auto const& node : *doc) {
             if (node.name == "proxy-providers") {
-                if (auto ok = parse_extra_top_level(node, out); !ok) return std::unexpected(ok.error());
+                manifest.has_provider_block = true;
+                if (auto ok = parse_proxy_providers(node, manifest.providers); !ok) return std::unexpected(std::move(ok.error()));
             } else if (node.name == "http-clients") {
                 if (!out.http_clients.empty()) return error("duplicate http-clients block");
                 auto clients = parse_http_clients(node);
@@ -290,7 +252,7 @@ namespace config {
                 }
             }
         }
-        bool const parse_physical = !out.proxy_providers.empty();
+        bool const parse_physical = !manifest.providers.empty();
         for (auto const* block_node : outbound_blocks)
             for (auto const& c : block_node->children)
                 if (auto ok = parse_manifest_outbound(c, parse_physical); !ok) return std::unexpected(ok.error());
@@ -316,15 +278,35 @@ namespace config {
             if (auto bound = bind_outbound_selectors(out, out.direct_outbound_name, block); !bound)
                 return std::unexpected(bound.error());
         }
-        if (auto ok = validate_proxy_providers(out); !ok) return std::unexpected(ok.error());
-        if (!group_provider_refs.empty()) {
-            std::unordered_set<std::string_view> known_providers;
-            known_providers.reserve(out.proxy_providers.size());
-            for (auto const& p : out.proxy_providers) known_providers.insert(p.name);
-            for (auto const& [group_name, pname] : group_provider_refs) {
-                if (!known_providers.contains(pname))
-                    return error("selector '" + group_name + "' references unknown proxy-provider: " + pname);
+        std::unordered_map<std::string_view, bool> http_names;
+        std::unordered_set<std::string_view> seen_providers;
+        seen_providers.reserve(manifest.providers.size());
+        for (auto& p : manifest.providers) {
+            if (!seen_providers.insert(p.name).second)
+                return error("duplicate proxy-provider name: " + p.name);
+            if (p.type == ProxyProviderType::http) {
+                if (http_names.empty()) {
+                    http_names.reserve(out.http_clients.size());
+                    for (auto const& hc : out.http_clients) http_names.emplace(hc.name, false);
+                }
+                if (p.http_client.empty()) p.http_client = out.default_http_client;
+                auto client = http_names.find(p.http_client);
+                if (p.http_client.empty() || client == http_names.end())
+                    return error("http proxy-provider requires http-client or http-clients default");
+                client->second = true;
             }
+            for (auto const& pat : p.filter.include_regexes) {
+                if (!provider::compile_filter_regex(pat))
+                    return error("invalid proxy-provider include regex: " + p.name);
+            }
+            for (auto const& pat : p.filter.exclude_regexes) {
+                if (!provider::compile_filter_regex(pat))
+                    return error("invalid proxy-provider exclude regex: " + p.name);
+            }
+        }
+        for (auto const& [group, name] : group_provider_refs) {
+            if (!seen_providers.contains(name))
+                return error("selector '" + std::string(group) + "' references unknown proxy-provider: " + std::string(name));
         }
         for (auto& client : out.http_clients) {
             if (!out.dns) return error("HTTP client requires a DNS block");
@@ -333,11 +315,10 @@ namespace config {
             auto r = std::ranges::find(out.dns->servers, client.resolver, &DnsServer::name);
             if (r == out.dns->servers.end()) return error("HTTP client domain-resolver not found");
             client.resolver_index = static_cast<std::size_t>(r - out.dns->servers.begin());
-            bool used_by_provider = std::ranges::any_of(out.proxy_providers, [&](auto const& p) {
-                return p.type == ProxyProviderType::http && p.http_client == client.name;
-            });
-            auto group = std::ranges::find(out.selectors, client.outbound, &OutboundSelector::name);
-            if (group != out.selectors.end() && (group->uses_probe || group->uses_balance)) {
+            auto usage = http_names.find(client.name);
+            bool used_by_provider = usage != http_names.end() && usage->second;
+            auto group = find_selector(out, client.outbound);
+            if (group && (group->uses_probe || group->uses_balance)) {
                 if (used_by_provider) return error("HTTP client requires a manual outbound group");
                 client.outbound_index = 1;
                 continue;
@@ -350,6 +331,6 @@ namespace config {
             }
             client.outbound_index = *ob;
         }
-        return out;
+        return manifest;
     }
 }

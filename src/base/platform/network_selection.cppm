@@ -16,21 +16,26 @@ export namespace platform::network {
         return Type::other;
     }
 
-    [[nodiscard]] inline auto select_default_egress_interface(Snapshot const& snapshot, bool ipv6) noexcept
-        -> std::uint32_t {
+    // Keep the family-specific route available to observers. A fallback
+    // index may belong to a different address family when this route vanishes.
+    [[nodiscard]] inline auto main_default_route(Snapshot const& snapshot, bool ipv6) noexcept -> Route const* {
         namespace abi = platform::network::constants;
         auto const family = ipv6 ? abi::af_inet6 : abi::af_inet;
-        std::optional<std::pair<std::uint32_t, std::uint32_t>> best;
+        Route const* best = nullptr;
         for (auto const& route : snapshot.routes) {
             if (route.family != family || !route.index || route.multiple_hops ||
                 route.table != abi::rt_table_main || route.type != abi::rtn_unicast ||
                 (route.flags & abi::rtnh_f_linkdown) || !route.default_route()) continue;
             auto const* link = snapshot.find_link(route.index);
             if (!link || !link->up() || !link->carrier() || link->name == "lo") continue;
-            auto candidate = std::pair{route.priority, route.index};
-            if (!best || candidate < *best) best = candidate;
+            if (!best || std::tie(route.priority, route.index) < std::tie(best->priority, best->index)) best = &route;
         }
-        if (best) return best->second;
+        return best;
+    }
+
+    [[nodiscard]] inline auto select_default_egress_interface(Snapshot const& snapshot, bool ipv6) noexcept
+        -> std::uint32_t {
+        if (auto* best = main_default_route(snapshot, ipv6)) return best->index;
         if (snapshot.default_interface_index) {
             auto const* link = snapshot.find_link(snapshot.default_interface_index);
             if (!link || (link->up() && link->name != "lo")) return snapshot.default_interface_index;

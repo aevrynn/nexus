@@ -38,7 +38,12 @@ export namespace control_api {
         auto check_auth(std::string_view headers, std::string_view query) -> bool;
         auto fetch_snapshot(ScopedSnapshotBuilder snapshot, SnapshotFields f,
             std::optional<std::uint64_t> cid = std::nullopt) const -> ControlSnapshot;
-        auto handle_request(std::string_view raw, ScopedSnapshotBuilder snapshot, CommandHandler command) -> std::string;
+        auto handle_request(http_detail::ParsedHttpRequest const& req, std::string_view origin,
+            ScopedSnapshotBuilder snapshot, CommandHandler command) -> std::string;
+        auto handle_api_request(http_detail::ParsedHttpRequest const& req, bool is_ssmapi,
+            ScopedSnapshotBuilder snapshot, CommandHandler command) -> std::string;
+        auto dispatch_peer(http_detail::Peer& peer, http_detail::StreamClock::time_point now,
+            ScopedSnapshotBuilder snapshot, CommandHandler command) -> bool;
     public:
         HttpControlServer();
         ~HttpControlServer();

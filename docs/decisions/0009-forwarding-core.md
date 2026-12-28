@@ -10,7 +10,7 @@ Nexus 内核专注于转发。配置库与图形客户端、命令行和服务�
 
 ## GUI 与管理 CLI
 
-GUI 和管理 CLI 是配置库的两个调用方。图形客户端在进程内处理工作区，脚本和无界面部署可以使用管理命令。GUI 无须另装管理 CLI。客户端内核和启用 `runtime-only` 的服务只注册启动、完整校验和版本查询。完整命令行版额外注册[管理命令](../../src/app/tools/management.cpp)。
+GUI 和管理 CLI 分别调用配置库，图形客户端在进程内处理工作区，无须另装管理 CLI。Linux 发行包的 `nxd` 和客户端私有内核 `nxp` 都提供 `run`、`check`、`version`。可选的 `nxc` 提供十组[管理命令](../../src/app/tools/management.cpp)和版本查询。默认开发构建和 macOS、Windows 的独立命令行版保留组合入口 `nxd`。
 
 | 操作 | GUI 调用路径 |
 | --- | --- |
@@ -40,14 +40,14 @@ GUI 和管理 CLI 是配置库的两个调用方。图形客户端在进程内�
 
 1. **工作区与导入**。GUI 与管理命令共用 [app-provider](../../src/app/provider/) 的工作区、分享、同步和导入能力。客户端构建已排除这些管理命令。WebDAV 登录信息与设备密钥由宿主管理。
 2. **命令与界面**。运行入口保留启动、完整校验、版本查询及必要的控制服务。控制命令、服务安装、系统代理、密钥生成、离线规则解释和通用探测已移到管理命令表。精简客户端不包含 Web 静态资源，完整版仍可提供嵌入式控制台。在线探测复用引擎的现有连接，避免把网络栈也复制到工具中。
-3. **更新与发布**。由客户端或无界面的部署工具负责订阅和规则源刷新。工具生成同一代配置、引用文件及规则索引，校验完整后再请求重载。运行时实际打开并验证新资源，成功后才替换当前代。失败时继续使用上一代。首次启动缺少必要资源时返回明确错误，不擅自转为直连。
+3. 客户端或管理工具负责订阅刷新。工具展开 `proxy-providers` 和策略组 `use`，校验原生配置、保存凭据并发布文件。Linux 的 [`provider sync` 和 `watch`](../reference/cli.md#4-节点提供源-provider) 可选择在发布后请求并确认重载。服务仍负责配置中声明的远程规则集刷新。
 4. **独立服务**。将 ACME 签发、DERP 服务端、SSM 用户管理和外部服务控制按需部署。更新器、工具和独立服务均无须参与每个连接的转发。默认运行不新增伴随进程、轮询或阻塞计时。
 
 ## 拆分时必须处理的调用关系
 
-- [构建目标](../../mcpp.toml)中的 `runtime-only` 在编译时排除管理命令入口。[proxy_providers.cpp](../../src/app/tools/proxy_providers.cpp) 仍会解析订阅、执行过滤并生成出站，运行时和管理端仍共享这部分解析器。
+- [构建目标](../../mcpp.toml)中，`runtime-only` 排除管理命令源文件，`split-tools` 提供独立的管理入口 `nxc`。发布时 `nxd` 和 `nxp` 各自训练 PGO，`nxc` 与桌面程序 `nxui` 使用普通 Release。[订阅解析和节点筛选](../../src/app/tools/proxy_providers.cpp)由管理端调用。`run`、`check` 和服务重载拒绝未展开的管理清单。
 - [桌面进程管理器](../../desktop/src/core_supervisor.cpp) 仍调用服务程序的 `check`。完整检查需要加载资源并编译规则，不能只校验内存里的 KDL 文本。
-- [proxy_run.cppm](../../src/app/tools/proxy_run.cppm) 在启动和重载时准备订阅、远程规则和证书。迁移更新任务时，客户端和无界面机器均须有发布途径，旧资源在最后一个使用者释放前保持可读。
+- [proxy_run.cppm](../../src/app/tools/proxy_run.cppm) 在启动和重载时读取原生配置，准备远程规则和证书。发布新配置后，旧资源在最后一个使用者释放前需保持可读。
 - [运行时 C 接口](../../src/app/tools/core_c_api.cpp) 与 [工作区 C 接口](../../src/app/client/workspace_c_api.cpp) 已拆分实现，仍共用[公共声明](../../include/nexus/core_c_api.h)。iOS 嵌入框架，macOS 发布包附带单独的配置库。加载配置库成功仅说明相应配置接口可用。
 - [Slint 桌面端](../../desktop/src/gui/workspace_recompose.cpp) 直接调用 C++ 接口。[Android](../../android/core-bridge/src/main/kotlin/org/nexus/android/bridge/workspace/WorkspaceNative.kt) 经 JNI 调用配置库。[Apple 宿主](../../apple/Sources/NexusCoreBridge/EmbeddedCoreCAPIHooks.swift) 使用进程内 C 接口。工作区调用与转发路径详见[配置边界](../architecture/config-boundary.md)。
 

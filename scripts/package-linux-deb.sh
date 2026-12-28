@@ -1,23 +1,25 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Builds dual Linux Debian packages with ZERO file conflicts:
+# Builds separate Linux Debian packages:
 #   1. nexus_<ver>-<rel>_<arch>.deb         (standalone static core + systemd units + completions)
-#   2. nexus-desktop_<ver>-<rel>_<arch>.deb (Slint GUI + private /usr/lib/nexus-desktop/nexus, NO systemd)
+#   2. nexus-tools_<ver>-<rel>_<arch>.deb (optional management commands + completions)
+#   3. nexus-desktop_<ver>-<rel>_<arch>.deb (Slint GUI + private /usr/lib/nexus-desktop/nxp, NO systemd)
 #
 # Uses dpkg-deb when available, falling back automatically to packaging/deb/build_deb.py
 # (standard Debian 2.0 ar archive with control.tar.gz + data.tar.xz).
 #
 # Usage:
 #   ./scripts/package-linux-deb.sh \
-#     --core-bin <static-nexus> \
-#     --client-bin <static-client-only-nexus> \
-#     --desktop-bin <nexus-desktop> \
+#     --core-bin <nxd> [--tools-bin <nxc>] \
+#     --client-bin <nxp> \
+#     --desktop-bin <nxui> \
 #     [--slint-lib <libslint_cpp.so>] \
 #     [--version 0.1.0] [--release 1] [--arch amd64] [--out-dir dist/deb] [--only both|core|desktop]
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CORE_BIN=""
+TOOLS_BIN=""
 CLIENT_BIN=""
 DESKTOP_BIN=""
 SLINT_LIB="${NEXUS_SLINT_LIB:-}"
@@ -31,6 +33,8 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         --core-bin) CORE_BIN="${2:?--core-bin requires a path}"; shift 2 ;;
         --core-bin=*) CORE_BIN="${1#*=}"; shift ;;
+        --tools-bin) TOOLS_BIN="${2:?--tools-bin requires a path}"; shift 2 ;;
+        --tools-bin=*) TOOLS_BIN="${1#*=}"; : "${TOOLS_BIN:?--tools-bin requires a path}"; shift ;;
         --client-bin) CLIENT_BIN="${2:?--client-bin requires a path}"; shift 2 ;;
         --client-bin=*) CLIENT_BIN="${1#*=}"; shift ;;
         --desktop-bin) DESKTOP_BIN="${2:?--desktop-bin requires a path}"; shift 2 ;;
@@ -48,7 +52,7 @@ while [ "$#" -gt 0 ]; do
         --only) ONLY="${2:?--only requires both|core|desktop}"; shift 2 ;;
         --only=*) ONLY="${1#*=}"; shift ;;
         -h|--help)
-            sed -n '4,17p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '4,18p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *) echo "error: unknown argument: $1" >&2; exit 2 ;;
@@ -67,6 +71,8 @@ esac
 
 # Strip leading v if tagged (e.g. v0.1.0 -> 0.1.0)
 VERSION="${VERSION#v}"
+source "$ROOT/scripts/package-linux-files.sh"
+check_linux_package_names "$VERSION" "$RELEASE"
 DEB_VER="${VERSION}-${RELEASE}"
 
 write_copyright() {
@@ -115,21 +121,20 @@ trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$OUT_DIR"
 
 CORE_DEB=""
+TOOLS_DEB=""
 DESKTOP_DEB=""
 
 if [ "$ONLY" = "both" ] || [ "$ONLY" = "core" ]; then
     [ -n "$CORE_BIN" ] && [ -x "$CORE_BIN" ] || { echo "error: executable --core-bin required" >&2; exit 1; }
     CSTAGE="$STAGE/nexus"
     mkdir -p "$CSTAGE/DEBIAN"
-    install -Dm0755 "$CORE_BIN" "$CSTAGE/usr/bin/nexus"
+    install -Dm0755 "$CORE_BIN" "$CSTAGE/usr/bin/nxd"
     install -Dm0644 "$ROOT/include/nexus/core_c_api.h" "$CSTAGE/usr/include/nexus/core_c_api.h"
-    install -Dm0644 "$ROOT/packaging/systemd/nexus.service" "$CSTAGE/usr/lib/systemd/system/nexus.service"
-    install -Dm0644 "$ROOT/packaging/systemd/nexus@.service" "$CSTAGE/usr/lib/systemd/system/nexus@.service"
+    install -Dm0644 "$ROOT/packaging/systemd/nxd.service" "$CSTAGE/usr/lib/systemd/system/nxd.service"
+    install -Dm0644 "$ROOT/packaging/systemd/nxd@.service" "$CSTAGE/usr/lib/systemd/system/nxd@.service"
     install -Dm0644 "$ROOT/packaging/systemd/nexus-sysusers.conf" "$CSTAGE/usr/lib/sysusers.d/nexus.conf"
     install -Dm0644 "$ROOT/packaging/systemd/nexus.rules" "$CSTAGE/usr/share/polkit-1/rules.d/50-nexus.rules"
-    install -Dm0644 "$ROOT/packaging/completions/nexus.bash" "$CSTAGE/usr/share/bash-completion/completions/nexus"
-    install -Dm0644 "$ROOT/packaging/completions/_nexus" "$CSTAGE/usr/share/zsh/site-functions/_nexus"
-    install -Dm0644 "$ROOT/packaging/completions/nexus.fish" "$CSTAGE/usr/share/fish/vendor_completions.d/nexus.fish"
+    bash "$ROOT/packaging/completions/install-linux.sh" nxd "$CSTAGE/usr/share"
     install -Dm0644 "$ROOT/packaging/README.md" "$CSTAGE/usr/share/doc/nexus/README.md"
     write_copyright "$CSTAGE/usr/share/doc/nexus/copyright"
 
@@ -144,7 +149,7 @@ Installed-Size: ${INSTALLED_KB}
 Maintainer: Nexus Contributors <noreply@github.com>
 Homepage: https://github.com/aevrynn/nexus
 Recommends: ca-certificates
-Suggests: systemd
+Suggests: systemd, nexus-tools
 Description: Nexus C++26 modular network proxy core
  Standalone static musl + mimalloc + PGO network proxy core with automatic
  Linux io_uring to epoll runtime fallback, hardened systemd service units,
@@ -169,8 +174,35 @@ fi
 EOF
     chmod 0755 "$CSTAGE/DEBIAN/postinst" "$CSTAGE/DEBIAN/postrm"
 
-    CORE_DEB="$OUT_DIR/nexus_${DEB_VER}_${DEB_ARCH}.deb"
+    CORE_DEB="$STAGE/nexus_${DEB_VER}_${DEB_ARCH}.deb"
     python3 "$ROOT/packaging/deb/build_deb.py" build "$CSTAGE" "$CORE_DEB"
+fi
+
+if [ -n "$TOOLS_BIN" ]; then
+    [ -f "$TOOLS_BIN" ] && [ -x "$TOOLS_BIN" ] || { echo "error: executable --tools-bin required" >&2; exit 1; }
+    TSTAGE="$STAGE/nexus-tools"
+    mkdir -p "$TSTAGE/DEBIAN"
+    install -Dm0755 "$TOOLS_BIN" "$TSTAGE/usr/bin/nxc"
+    bash "$ROOT/packaging/completions/install-linux.sh" nxc "$TSTAGE/usr/share"
+    install -Dm0644 "$ROOT/packaging/README.md" "$TSTAGE/usr/share/doc/nexus-tools/README.md"
+    write_copyright "$TSTAGE/usr/share/doc/nexus-tools/copyright"
+    cat > "$TSTAGE/DEBIAN/control" <<EOF
+Package: nexus-tools
+Version: ${DEB_VER}
+Section: net
+Priority: optional
+Architecture: ${DEB_ARCH}
+Installed-Size: $(du -sk "$TSTAGE/usr" | awk '{print $1}')
+Maintainer: Nexus Contributors <noreply@github.com>
+Homepage: https://github.com/aevrynn/nexus
+Recommends: ca-certificates
+Suggests: nexus
+Description: Nexus command-line management tools
+ Convert rules and configuration, manage workspaces and subscriptions,
+ run diagnostics and control an installed Nexus service.
+EOF
+    TOOLS_DEB="$STAGE/nexus-tools_${DEB_VER}_${DEB_ARCH}.deb"
+    python3 "$ROOT/packaging/deb/build_deb.py" build "$TSTAGE" "$TOOLS_DEB"
 fi
 
 if [ "$ONLY" = "both" ] || [ "$ONLY" = "desktop" ]; then
@@ -178,13 +210,13 @@ if [ "$ONLY" = "both" ] || [ "$ONLY" = "desktop" ]; then
     [ -n "$CLIENT_BIN" ] && [ -x "$CLIENT_BIN" ] || { echo "error: executable --client-bin required" >&2; exit 1; }
     DSTAGE="$STAGE/nexus-desktop"
     mkdir -p "$DSTAGE/DEBIAN"
-    install -Dm0755 "$DESKTOP_BIN" "$DSTAGE/usr/bin/nexus-desktop"
-    install -Dm0755 "$CLIENT_BIN" "$DSTAGE/usr/lib/nexus-desktop/nexus"
+    install -Dm0755 "$DESKTOP_BIN" "$DSTAGE/usr/bin/nxui"
+    install -Dm0755 "$CLIENT_BIN" "$DSTAGE/usr/lib/nexus-desktop/nxp"
     RESOLVED_SLINT="$(detect_slint_lib "$DESKTOP_BIN")"
     if [ -n "$RESOLVED_SLINT" ]; then
         install -Dm0755 "$RESOLVED_SLINT" "$DSTAGE/usr/lib/nexus-desktop/libslint_cpp.so"
         if command -v patchelf >/dev/null 2>&1; then
-            patchelf --set-rpath '$ORIGIN/../lib/nexus-desktop' "$DSTAGE/usr/bin/nexus-desktop"
+            patchelf --set-rpath '$ORIGIN/../lib/nexus-desktop' "$DSTAGE/usr/bin/nxui"
         fi
     fi
     install -Dm0644 "$ROOT/packaging/desktop/nexus-desktop.desktop" "$DSTAGE/usr/share/applications/nexus-desktop.desktop"
@@ -206,7 +238,7 @@ Depends: libc6 (>= 2.35), libstdc++6, libfontconfig1, libfreetype6, libxkbcommon
 Recommends: ca-certificates, libgl1 | libegl1
 Description: Nexus Desktop GUI client with bundled private core
  Native Slint desktop controller for Nexus with a private static client-only
- core at /usr/lib/nexus-desktop/nexus. Ships no systemd units and installs
+ core at /usr/lib/nexus-desktop/nxp. Ships no systemd units and installs
  cleanly side-by-side with the standalone nexus package.
 EOF
     cat > "$DSTAGE/DEBIAN/postinst" <<'EOF'
@@ -231,24 +263,28 @@ fi
 EOF
     chmod 0755 "$DSTAGE/DEBIAN/postinst" "$DSTAGE/DEBIAN/postrm"
 
-    DESKTOP_DEB="$OUT_DIR/nexus-desktop_${DEB_VER}_${DEB_ARCH}.deb"
+    DESKTOP_DEB="$STAGE/nexus-desktop_${DEB_VER}_${DEB_ARCH}.deb"
     python3 "$ROOT/packaging/deb/build_deb.py" build "$DSTAGE" "$DESKTOP_DEB"
 fi
 
 VERIFY_ARGS=()
 [ -n "$CORE_DEB" ] && VERIFY_ARGS+=(--core "$CORE_DEB")
+[ -n "$TOOLS_DEB" ] && VERIFY_ARGS+=(--tools "$TOOLS_DEB")
 [ -n "$DESKTOP_DEB" ] && VERIFY_ARGS+=(--desktop "$DESKTOP_DEB")
 python3 "$ROOT/packaging/deb/build_deb.py" verify "${VERIFY_ARGS[@]}"
 
-if command -v dpkg-deb >/dev/null 2>&1; then
-    [ -n "$CORE_DEB" ] && dpkg-deb -I "$CORE_DEB" && dpkg-deb -c "$CORE_DEB"
-    [ -n "$DESKTOP_DEB" ] && dpkg-deb -I "$DESKTOP_DEB" && dpkg-deb -c "$DESKTOP_DEB"
-fi
-
+debs=()
+for deb in "$CORE_DEB" "$TOOLS_DEB" "$DESKTOP_DEB"; do
+    [ -n "$deb" ] || continue
+    debs+=("${deb##*/}")
+    if command -v dpkg-deb >/dev/null 2>&1; then
+        dpkg-deb -I "$deb"
+        dpkg-deb -c "$deb"
+    fi
+    install -m0644 "$deb" "$OUT_DIR/${deb##*/}"
+done
 (
     cd "$OUT_DIR"
-    shopt -s nullglob
-    debs=(*.deb)
-    [ "${#debs[@]}" -gt 0 ] && sha256sum "${debs[@]}" > SHA256SUMS
+    sha256sum "${debs[@]}" > SHA256SUMS
+    ls -lh "${debs[@]}" SHA256SUMS
 )
-ls -lh "$OUT_DIR"/*.deb "$OUT_DIR/SHA256SUMS"

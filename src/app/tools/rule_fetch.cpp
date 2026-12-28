@@ -1,5 +1,5 @@
-
 import std;
+import cli.commands;
 import state.ruleset_cache;
 import state.file;
 import state.core;
@@ -17,24 +17,29 @@ import cli.rule_fetch_alternative;
 import cli.rule_watch_client;
 import cli.rule_fetch_cache;
 import cli.rule_fetch_redirect;
-import cli.proxy_providers;
-import provider;
-import capy;
-import corosio;
+import cli.proxy_run_state;
+import coro.async_scheduler;
 
 namespace {
-    namespace capy = ::capy;
     namespace http=http;
     namespace fetch=cli::rule_fetch;
     using namespace cli::rule_fetch_detail;
+
+    struct WatchState {
+        std::string config;
+        std::optional<Alternative> alternative;
+        std::optional<PublishedValidator> validator;
+        std::optional<WatchDependencies> dependencies;
+        std::unique_ptr<http::NamedHttpClient> client;
+    };
 }
 
-static auto fetch_once(int argc,char** argv,WatchState* watch=nullptr) -> int {
+static auto fetch_once(int argc, char** argv, WatchState* watch = nullptr, std::stop_token token = {}) -> int {
     if(argc==2 && std::string_view(argv[1])=="--help") {
-        std::cout << "usage: nexus rule fetch <config> <client> <https-url> <kdl|beve|srs|nxmm> <output> [--sha256 <hex>] [--cache-dir <dir>] [--ruleset-cache-max-bytes <bytes>] [--offline-cache]\n";
+        std::cout << "usage: " << cli::management_binary << " rule fetch <config> <client> <https-url> <kdl|beve|srs|nxmm> <output> [--sha256 <hex>] [--cache-dir <dir>] [--ruleset-cache-max-bytes <bytes>] [--offline-cache]\n";
         return 0;
     }
-    if(argc<6) {std::cerr << "use nexus rule fetch --help\n";return 2;}
+    if(argc<6) {std::cerr << "use " << cli::management_binary << " rule fetch --help\n";return 2;}
     auto options=fetch_options(argc,argv);
     if (!options) {std::cerr << options.error() << '\n';return 2;}
     auto const& pin=options->pin;
@@ -126,32 +131,9 @@ static auto fetch_once(int argc,char** argv,WatchState* watch=nullptr) -> int {
     std::optional<http::HttpHeaderConsumer> observe;
     if (manage_validator || automatic || policy.redirect) observe.emplace(headers);
     auto run=[&](Clock::time_point until,std::optional<std::uint16_t> alternative={}) {
-        auto& context = active_client->executor();
-        std::string data;
-        auto consume=[&](std::string_view bytes,Clock::time_point) -> capy::task<bool> {
-            data.append(bytes);
-            co_return true;
-        };
-        bool done=false;
-        std::stop_source stop;
-        context.restart();
-        result=std::unexpected("HTTPS operation did not complete");
-        WatchSignalArm sig_arm(context, stop, watch != nullptr);
-        capy::run_async(context.get_executor(),stop.get_token(),[&](auto value) noexcept {
-            if (value) result=fetch::Response{*value,std::move(data)};
-            else result=std::unexpected(std::move(value.error()));
-            done=true;
-            sig_arm.disarm();
-            context.stop();
-        },[&](std::exception_ptr) noexcept {done=true; sig_arm.disarm(); context.stop();})(
-            active_client->get({url->target,request_headers,until,alternative,started,policy.conditional,policy.redirect,cross_origin},
-                consume,observe));
-        if(watch && interrupted) stop.request_stop();
-        while(!done) {
-            if(watch && interrupted) stop.request_stop();
-            if(context.stopped()) context.restart();
-            if(!context.run() && !context.stopped()) break;
-        }
+        result = fetch_response(*active_client,
+            {url->target, request_headers, until, alternative, started, policy.conditional, policy.redirect, cross_origin},
+            observe, token);
     };
     bool used_alternative=false;
     auto request=[&](bool try_alternative) {
@@ -167,7 +149,7 @@ static auto fetch_once(int argc,char** argv,WatchState* watch=nullptr) -> int {
                 last_modified.clear();
             }
         }
-        if (!used_alternative && !(watch && interrupted)) run(deadline);
+        if (!used_alternative && !token.stop_requested()) run(deadline);
     };
     auto saved_tag=[&]() -> std::string_view {
         if (options->cache) {
@@ -188,7 +170,7 @@ static auto fetch_once(int argc,char** argv,WatchState* watch=nullptr) -> int {
         used_alternative=false;
         request(hop==0);
         if (policy.conditional) request_headers.pop_back();
-        if (!result || !http::redirect_status(result->status) || (watch && interrupted)) break;
+        if (!result || !http::redirect_status(result->status) || token.stop_requested()) break;
         if (hop>=selected->max_redirects || Clock::now()>=deadline) {
             result=std::unexpected("HTTPS rule redirect limit or deadline exceeded");
             break;
@@ -214,7 +196,7 @@ static auto fetch_once(int argc,char** argv,WatchState* watch=nullptr) -> int {
             active_client = redirect_client.get();
         }
     }
-    if(watch && interrupted)return 0;
+    if(token.stop_requested())return 0;
     if (!result) {
         auto now=epoch_seconds();
         if (options->offline && cached.hit && offline_error(result.error()) &&
@@ -272,7 +254,7 @@ static auto fetch_once(int argc,char** argv,WatchState* watch=nullptr) -> int {
     auto const& body=result->body;
     auto checked=validate_download(body,*format,pin);
     if (!checked) {std::cerr << checked.error() << '\n';return 1;}
-    if (watch && interrupted) return 0;
+    if (token.stop_requested()) return 0;
     auto tag=validator.seen && !validator.invalid ? std::move(validator.value) : std::string{};
     auto status=options->cache ? persist(body,{.etag=tag,.last_modified=last_modified}) : publish_rules(argv[5],body);
     if (status) return status;
@@ -297,7 +279,8 @@ auto nexus_rule_fetch(int argc,char** argv) -> int {
 
 auto nexus_rule_watch(int argc,char** argv) -> int {
     using namespace std::chrono_literals;
-    constexpr auto usage="usage: nexus rule watch <interval-ms> <config> <client> <https-url> <kdl|beve|srs|nxmm> <output> [--sha256 <hex>] [--cache-dir <dir>] [--ruleset-cache-max-bytes <bytes>] [--offline-cache]\n";
+    constexpr cli::Usage usage{
+        "usage: {} rule watch <interval-ms> <config> <client> <https-url> <kdl|beve|srs|nxmm> <output> [--sha256 <hex>] [--cache-dir <dir>] [--ruleset-cache-max-bytes <bytes>] [--offline-cache]\n"};
     if(argc==2 && std::string_view(argv[1])=="--help") {std::cout << usage;return 0;}
     if(argc<7) {std::cerr << usage;return 2;}
     auto input=std::string_view(argv[1]);
@@ -306,135 +289,22 @@ auto nexus_rule_watch(int argc,char** argv) -> int {
     if(error!=std::errc{} || end!=input.data()+input.size() || ms<100 || ms>86400000) {
         std::cerr << "watch interval must be 100..86400000 ms\n";return 2;
     }
-    interrupted=0;
-    Signals signals;
-    if(!signals.installed()) {std::cerr << "cannot install rule watch signal handlers\n";return 1;}
+    cli::reset_proxy_signals();
+    cli::run_detail::SignalGuard signals;
+    if (auto ok = signals.install(false, false); !ok) { std::cerr << ok.error() << '\n'; return 1; }
+    cli::run_detail::ProxyRunStop lifecycle;
+    auto stop = lifecycle.fetch_stop(true);
+    if (!stop.arm()) { std::cerr << "cannot register rule watch cancellation\n"; return 1; }
     WatchState watch;
-    while(!interrupted) {
-        if(fetch_once(argc-1,argv+1,&watch)==2)return 2;
-        wait_watch_interval(watch, Clock::now()+std::chrono::milliseconds(ms));
+    while (!stop.stop_requested()) {
+        if (fetch_once(argc - 1, argv + 1, &watch, stop.token) == 2) return 2;
+        auto next = Clock::now() + std::chrono::milliseconds(ms);
+        if (watch.client) coro::wait_on_executor(watch.client->executor(), next, stop.token);
+        else (void)coro::async_wait_until(next, stop.token);
+        if (!stop.stop_requested() && Clock::now() < next) {
+            std::cerr << "rule watch: timer interrupted\n";
+            return 1;
+        }
     }
     return 0;
-}
-
-namespace {
-    auto fetch_managed_ruleset_impl(config::Config const& config,std::string_view,
-        config::BlockRules const& spec,cli::RulesetValidator const& previous,bool offline_fallback,
-        std::stop_token external_stop, void* client_pool)
-        -> std::expected<cli::ManagedRulesetFetchResult,std::string> {
-        if (external_stop.stop_requested()) return std::unexpected("remote rule-set fetch canceled");
-        auto url=parse_url(spec.url);
-        auto format = route_config::rule_input_format(spec.format);
-        if (!url) return std::unexpected("invalid remote rule-set HTTPS URL: "+spec.url);
-        std::optional<std::array<std::uint8_t,32>> pin;
-        if (!spec.sha256.empty()) {
-            pin=parse_sha256(spec.sha256);
-            if (!pin) return std::unexpected("invalid remote rule-set SHA-256 pin");
-        }
-        // A live refresh must use the validator belonging to the installed
-        // body, even if a different process wrote a newer cache entry.
-        auto cache_st = lookup_managed_ruleset_cache(config, *url, format, spec, pin, offline_fallback);
-        auto& cached = cache_st.cached;
-        auto active = previous;
-        if (cached.hit && previous.etag.empty())
-            active = {cached.hit->metadata.etag, cached.hit->metadata.content_blake3};
-        auto clean_tag = entity_tag(active.etag);
-        std::string last_modified;
-        auto extra_hdr = [&](std::string_view name, std::string_view value) {
-            if (name == "last-modified" && value.size() <= 128 && http::valid_header_field_value(value))
-                last_modified = value;
-        };
-        auto fetched = fetch_managed_with_redirects(
-            client_pool, config, spec.http_client, *url, clean_tag, external_stop, "remote rule-set", extra_hdr);
-        if (external_stop.stop_requested()) return std::unexpected("remote rule-set fetch canceled");
-        auto& result = fetched.response;
-        auto& validator = fetched.validator;
-        if (!result) {
-            if (offline_fallback && cached.hit && offline_error(result.error()))
-                return cli::ManagedRulesetFetchResult{std::move(cached.hit->body),
-                    {std::move(cached.hit->metadata.etag),cached.hit->metadata.content_blake3},true,cached.hit->metadata.fetched_at};
-            return std::unexpected(result.error());
-        }
-        auto now = epoch_seconds();
-        auto interval_s = std::max<std::uint64_t>(1, (std::uint64_t{spec.update_interval_ms} + 999u) / 1000u);
-        if (result->status == 304) {
-            if (!fetched.conditional || validator.invalid || (validator.seen && entity_tag(validator.value) != clean_tag))
-                return std::unexpected("unexpected or mismatched HTTP 304 for remote rule-set");
-            if (cache_st.key && active.content)
-                (void)cache_st.disk_cache->revalidate(*cache_st.key,cached.clear_epoch,*active.content,active.etag,now,now+interval_s,last_modified);
-            std::string body;
-            if (cached.hit && cached.hit->metadata.content_blake3 == active.content) body=std::move(cached.hit->body);
-            return cli::ManagedRulesetFetchResult{std::move(body), std::move(active), true, now};
-        }
-        if (auto ok = validate_download(result->body, format, pin); !ok) return std::unexpected(ok.error());
-        if (external_stop.stop_requested()) return std::unexpected("remote rule-set fetch canceled");
-        cli::RulesetValidator next;
-        if (validator.seen && !validator.invalid) next.etag=std::move(validator.value);
-        if (cache_st.key) {
-            ::state::RulesetMetadata meta{.etag=next.etag,.last_modified=std::move(last_modified),
-                .response_target=url->target,.fetched_at=now,.expires_at=now+interval_s};
-            if (auto stored=cache_st.disk_cache->store(*cache_st.key,cached.clear_epoch,std::move(meta),result->body)) {
-                next.content=*stored;
-                prewarm_srs_cache_sidecar(config.state->cache_directory,format,result->body,config.state->ruleset_cache_max_bytes);
-            }
-        }
-        return cli::ManagedRulesetFetchResult{std::move(result->body),std::move(next),false,now};
-    }
-
-    auto fetch_managed_provider_impl(config::Config const& config,
-        config::ProxyProviderConfig const& spec, std::string_view previous_etag, bool offline_fallback,
-        std::stop_token external_stop, void* client_pool)
-        -> std::expected<cli::ManagedProviderFetchResult, std::string> {
-        if (external_stop.stop_requested()) return std::unexpected("proxy-provider fetch canceled");
-        auto url = parse_url(spec.url);
-        if (!url) return std::unexpected("invalid HTTPS provider URL: " + spec.url);
-        auto csig = cli::http_client_signature(config, spec.http_client);
-        std::filesystem::path cache_root = !spec.cache_dir.empty() ? std::filesystem::path(spec.cache_dir) :
-            (config.state && !config.state->cache_directory.empty() ? std::filesystem::path(config.state->cache_directory) : std::filesystem::path{});
-        std::optional<cli::ManagedProviderFetchResult> cached;
-        if (offline_fallback && !cache_root.empty()) {
-            cached = cli::read_provider_cache(cache_root, spec.name, spec.url);
-            if (cached && ((!cached->http_client_sig.empty() &&
-                (cached->http_client_sig != csig || cached->format != spec.format)) ||
-                !provider::parse_subscription(cached->body, spec.format).has_value()))
-                cached.reset();
-        }
-        std::string active_etag(!previous_etag.empty() ? std::string(previous_etag) :
-            (cached ? cached->etag : std::string{}));
-        auto clean_tag = entity_tag(active_etag);
-        std::optional<provider::SubscriptionUserinfo> userinfo;
-        auto extra_hdr = [&](std::string_view lname, std::string_view value) {
-            if (lname == "subscription-userinfo" && value.size() <= 512) {
-                if (auto ui = provider::parse_subscription_userinfo(value)) userinfo = *ui;
-            }
-        };
-        auto fetched = fetch_managed_with_redirects(
-            client_pool, config, spec.http_client, *url, clean_tag, external_stop, "proxy-provider", extra_hdr);
-        if (external_stop.stop_requested()) return std::unexpected("proxy-provider fetch canceled");
-        auto& result = fetched.response;
-        auto& validator = fetched.validator;
-        if (!result) {
-            if (offline_fallback && cached && offline_error(result.error())) { cached->from_cache = true; return std::move(*cached); }
-            return std::unexpected(result.error());
-        }
-        auto now = epoch_seconds();
-        if (result->status == 304) {
-            if (!fetched.conditional || validator.invalid || (validator.seen && entity_tag(validator.value) != clean_tag))
-                return std::unexpected("unexpected or mismatched HTTP 304 for proxy-provider");
-            std::string tag = (validator.seen && !validator.invalid) ? validator.value : active_etag;
-            return cli::ManagedProviderFetchResult{cached && previous_etag.empty() ? std::move(cached->body) : std::string{}, std::move(tag),
-                userinfo ? userinfo : (cached ? cached->userinfo : std::nullopt), true, now, csig, spec.format, false};
-        }
-        if (result->body.empty()) return std::unexpected("empty HTTP 200 response for proxy-provider");
-        if (auto parsed = provider::parse_subscription(result->body, spec.format); !parsed) return std::unexpected(parsed.error());
-        std::string tag = (validator.seen && !validator.invalid) ? validator.value : std::string{};
-        return cli::ManagedProviderFetchResult{std::move(result->body), std::move(tag), userinfo, false, now, csig, spec.format, false};
-    }
-}
-
-extern "C" void nexus_register_builtin_http_fetchers() noexcept {
-    cli::register_managed_ruleset_fetcher(&fetch_managed_ruleset_impl);
-    cli::register_managed_ruleset_cache_probe(&probe_fresh_managed_ruleset_cache_impl);
-    cli::register_managed_provider_fetcher(&fetch_managed_provider_impl);
-    cli::register_managed_http_pool_factory(+[]() -> std::shared_ptr<void> { return std::make_shared<ManagedClientPool>(); });
 }

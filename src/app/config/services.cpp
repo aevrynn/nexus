@@ -8,6 +8,38 @@ namespace config {
     using namespace config::kdl;
 
     namespace {
+        // Service schemas list strings, integers and flags in that order.
+        // Read into the existing defaults, narrowing only after range checks.
+        auto read_service_fields(std::span<Value const* const> fields,
+                                 std::initializer_list<std::string*> strings,
+                                 std::initializer_list<std::uint64_t*> numbers,
+                                 std::initializer_list<bool*> flags = {}) -> bool {
+            if (fields.size() != strings.size() + numbers.size() + flags.size()) return false;
+            std::size_t i = 0;
+            for (auto target : strings) {
+                auto field = fields[i++];
+                if (!field) continue;
+                auto text = string(*field);
+                if (!text || text->empty()) return false;
+                *target = *text;
+            }
+            for (auto target : numbers) {
+                auto field = fields[i++];
+                if (!field) continue;
+                auto number = integer(*field);
+                if (!number) return false;
+                *target = *number;
+            }
+            for (auto target : flags) {
+                auto field = fields[i++];
+                if (!field) continue;
+                auto flag = field->tag ? nullptr : std::get_if<bool>(&field->data);
+                if (!flag) return false;
+                *target = *flag;
+            }
+            return true;
+        }
+
         auto opt_u64_prop(g::KdlNode const& n, std::string_view key, std::uint64_t& out) -> std::expected<bool, std::string> {
             auto p = property(n, key);
             if (!p) return false;
@@ -120,39 +152,28 @@ namespace config {
             } else if (child.name == "acme") {
                 if (out.acme || child.tag || !child.arguments.empty()) return error("invalid or duplicate acme service");
                 AcmeServiceConfig cfg{};
-                std::size_t expected = 0;
-                auto dir = opt_str_prop(child, "directory-url", cfg.directory_url);
-                auto em = opt_str_prop(child, "email", cfg.email);
-                auto ch = opt_str_prop(child, "challenge", cfg.challenge);
-                auto sd = opt_str_prop(child, "state-dir", cfg.state_dir);
-                auto hlh = opt_str_prop(child, "http-listen-host", cfg.http_listen_host);
-                auto alh = opt_str_prop(child, "tls-alpn-listen-host", cfg.tls_alpn_listen_host);
-                auto caf = opt_str_prop(child, "ca-file", cfg.ca_file);
-                auto dp = opt_str_prop(child, "dns01-provider", cfg.dns01_provider);
-                auto dt = opt_str_prop(child, "dns01-api-token-file", cfg.dns01_api_token_file);
-                auto dak = opt_str_prop(child, "dns01-access-key-id-file", cfg.dns01_access_key_id_file);
-                auto das = opt_str_prop(child, "dns01-access-key-secret-file", cfg.dns01_access_key_secret_file);
-                auto ek = opt_str_prop(child, "eab-kid", cfg.eab_kid);
-                auto eh = opt_str_prop(child, "eab-hmac-file", cfg.eab_hmac_file);
-                auto kt = opt_str_prop(child, "key-type", cfg.key_type);
-                auto dres = opt_str_prop(child, "dns01-resolver", cfg.dns01_resolver);
+                static constexpr std::string_view names[] = {
+                    "directory-url", "email", "challenge", "state-dir", "http-listen-host", "tls-alpn-listen-host",
+                    "ca-file", "dns01-provider", "dns01-api-token-file", "dns01-access-key-id-file",
+                    "dns01-access-key-secret-file", "eab-kid", "eab-hmac-file", "key-type", "dns01-resolver",
+                    "http-listen-port", "tls-alpn-listen-port", "renew-before-seconds", "check-interval-ms",
+                    "dns01-propagation-timeout-ms", "dns01-poll-interval-ms"};
+                static constexpr PropertyIndex index{names};
+                Value const* fields[std::size(names)];
+                auto valid = index.collect(child, fields);
                 std::uint64_t hlp = cfg.http_listen_port, alp = cfg.tls_alpn_listen_port;
                 std::uint64_t rbs = static_cast<std::uint64_t>(cfg.renew_before_seconds), cim = cfg.check_interval_ms;
                 std::uint64_t dpt = cfg.dns01_propagation_timeout_ms, dpi = cfg.dns01_poll_interval_ms;
-                auto hlp_s = opt_u64_prop(child, "http-listen-port", hlp);
-                auto alp_s = opt_u64_prop(child, "tls-alpn-listen-port", alp);
-                auto rbs_s = opt_u64_prop(child, "renew-before-seconds", rbs);
-                auto cim_s = opt_u64_prop(child, "check-interval-ms", cim);
-                auto dpt_s = opt_u64_prop(child, "dns01-propagation-timeout-ms", dpt);
-                auto dpi_s = opt_u64_prop(child, "dns01-poll-interval-ms", dpi);
-                if (!dir || !em || !ch || !sd || !hlh || !alh || !caf || !dp || !dt || !dak || !das || !ek || !eh || !kt || !dres ||
-                    !hlp_s || !alp_s || !rbs_s || !cim_s || !dpt_s || !dpi_s)
+                if (!read_service_fields(fields,
+                    {&cfg.directory_url, &cfg.email, &cfg.challenge, &cfg.state_dir, &cfg.http_listen_host, &cfg.tls_alpn_listen_host,
+                     &cfg.ca_file, &cfg.dns01_provider, &cfg.dns01_api_token_file, &cfg.dns01_access_key_id_file,
+                     &cfg.dns01_access_key_secret_file, &cfg.eab_kid, &cfg.eab_hmac_file, &cfg.key_type, &cfg.dns01_resolver},
+                    {&hlp, &alp, &rbs, &cim, &dpt, &dpi}))
                     return error("invalid acme property");
-                expected += *dir + *em + *ch + *sd + *hlh + *alh + *caf + *dp + *dt + *dak + *das + *ek + *eh + *kt + *dres +
-                            *hlp_s + *alp_s + *rbs_s + *cim_s + *dpt_s + *dpi_s;
-                if (child.properties.size() != expected || cfg.directory_url.empty() || cfg.state_dir.empty() ||
+                if (!valid || cfg.directory_url.empty() || cfg.state_dir.empty() ||
                     !absolute_path(cfg.state_dir) || (!cfg.ca_file.empty() && !absolute_path(cfg.ca_file)) ||
-                    hlp > 65535 || alp > 65535 || !cim || dpt > 3600000 || (*dpi_s && (dpi < 100 || dpi > 60000)) ||
+                    hlp > 65535 || alp > 65535 || !cim || dpt > 3600000 ||
+                    (fields[index["dns01-poll-interval-ms"]] && (dpi < 100 || dpi > 60000)) ||
                     rbs > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
                     return error("acme requires directory-url and valid ports/timers/paths");
                 if (cfg.challenge != "http-01" && cfg.challenge != "tls-alpn-01" && cfg.challenge != "dns-01")
@@ -216,23 +237,19 @@ namespace config {
                 if (out.reverse_tunnel || child.tag || !child.arguments.empty() || !child.children.empty())
                     return error("invalid or duplicate reverse-tunnel service");
                 ReverseTunnelServiceConfig cfg{};
-                auto tok = opt_str_prop(child, "token", cfg.token);
-                if (!tok || !*tok) return error("reverse-tunnel requires token");
-                auto mode_s = opt_str_prop(child, "mode", cfg.mode);
-                auto ch_s = opt_str_prop(child, "control-host", cfg.control_host);
-                auto eh_s = opt_str_prop(child, "expose-host", cfg.expose_host);
-                auto th_s = opt_str_prop(child, "target-host", cfg.target_host);
+                static constexpr std::string_view names[] = {
+                    "token", "mode", "control-host", "expose-host", "target-host",
+                    "max-streams", "heartbeat-timeout-ms", "control-port", "expose-port", "target-port"};
+                static constexpr PropertyIndex index{names};
+                Value const* fields[std::size(names)];
+                auto valid = index.collect(child, fields);
                 std::uint64_t ms = cfg.max_streams, hb = cfg.heartbeat_timeout_ms;
                 std::uint64_t cp = cfg.control_port, ep = cfg.expose_port, tp = cfg.target_port;
-                auto ms_s = opt_u64_prop(child, "max-streams", ms);
-                auto hb_s = opt_u64_prop(child, "heartbeat-timeout-ms", hb);
-                auto cp_s = opt_u64_prop(child, "control-port", cp);
-                auto ep_s = opt_u64_prop(child, "expose-port", ep);
-                auto tp_s = opt_u64_prop(child, "target-port", tp);
-                if (!mode_s || !ch_s || !eh_s || !th_s || !ms_s || !hb_s || !cp_s || !ep_s || !tp_s)
-                    return error("invalid reverse-tunnel properties");
-                std::size_t expected = 1u + *mode_s + *ch_s + *eh_s + *th_s + *ms_s + *hb_s + *cp_s + *ep_s + *tp_s;
-                if (child.properties.size() != expected || !hb || hb > 86400000ULL ||
+                auto parsed = read_service_fields(fields,
+                    {&cfg.token, &cfg.mode, &cfg.control_host, &cfg.expose_host, &cfg.target_host},
+                    {&ms, &hb, &cp, &ep, &tp});
+                if (cfg.token.empty()) return error("reverse-tunnel requires token");
+                if (!parsed || !valid || !hb || hb > 86400000ULL ||
                     (cfg.mode != "server" && cfg.mode != "client") || cp > 65535 || ep > 65535 || tp > 65535)
                     return error("invalid reverse-tunnel properties");
                 cfg.max_streams = static_cast<std::size_t>(ms);
@@ -263,19 +280,17 @@ namespace config {
                 if (out.tor || child.tag || !child.arguments.empty() || !child.children.empty())
                     return error("invalid or duplicate tor service");
                 TorServiceConfig cfg{};
-                std::size_t expected = 0;
-                auto sh = opt_str_prop(child, "socks-host", cfg.socks_host);
-                auto ch = opt_str_prop(child, "control-host", cfg.control_host);
-                auto pw = opt_str_prop(child, "control-password", cfg.control_password);
-                auto ck = opt_str_prop(child, "cookie-hex", cfg.cookie_hex);
-                auto iso = opt_bool_prop(child, "isolate-streams", cfg.isolate_streams);
-                auto ars = opt_bool_prop(child, "allow-remote-socks", cfg.allow_remote_socks);
+                static constexpr std::string_view names[] = {
+                    "socks-host", "control-host", "control-password", "cookie-hex",
+                    "socks-port", "control-port", "isolate-streams", "allow-remote-socks"};
+                static constexpr PropertyIndex index{names};
+                Value const* fields[std::size(names)];
+                auto valid = index.collect(child, fields);
                 std::uint64_t sp = cfg.socks_port, cp = cfg.control_port;
-                auto sp_s = opt_u64_prop(child, "socks-port", sp);
-                auto cp_s = opt_u64_prop(child, "control-port", cp);
-                if (!sh || !ch || !pw || !ck || !iso || !ars || !sp_s || !cp_s) return error("invalid tor property");
-                expected += *sh + *ch + *pw + *ck + *iso + *ars + *sp_s + *cp_s;
-                if (!sp || sp > 65535 || !cp || cp > 65535 || child.properties.size() != expected)
+                if (!read_service_fields(fields,
+                    {&cfg.socks_host, &cfg.control_host, &cfg.control_password, &cfg.cookie_hex},
+                    {&sp, &cp}, {&cfg.isolate_streams, &cfg.allow_remote_socks})) return error("invalid tor property");
+                if (!sp || sp > 65535 || !cp || cp > 65535 || !valid)
                     return error("invalid tor service configuration");
                 cfg.socks_port = static_cast<std::uint16_t>(sp);
                 cfg.control_port = static_cast<std::uint16_t>(cp);
@@ -284,23 +299,18 @@ namespace config {
                 if (out.derp_server || child.tag || !child.arguments.empty())
                     return error("invalid or duplicate derp-server service");
                 DerpServerServiceConfig cfg{};
+                static constexpr std::string_view names[] = {
+                    "listen-host", "cert-file", "key-file", "config-path", "stun-host",
+                    "max-peers", "listen-port", "stun-port", "keepalive-interval-ms", "keepalive-timeout-ms", "stun-enabled"};
+                static constexpr PropertyIndex index{names};
+                Value const* fields[std::size(names)];
+                auto valid = index.collect(child, fields);
                 std::uint64_t mp = cfg.max_peers, lp = cfg.listen_port, sp = cfg.stun_port;
                 std::uint64_t ki = cfg.keepalive_interval_ms, kt = cfg.keepalive_timeout_ms;
-                auto s = opt_u64_prop(child, "max-peers", mp);
-                auto lh = opt_str_prop(child, "listen-host", cfg.listen_host);
-                auto lp_s = opt_u64_prop(child, "listen-port", lp);
-                auto cf = opt_str_prop(child, "cert-file", cfg.cert_file);
-                auto kf = opt_str_prop(child, "key-file", cfg.key_file);
-                auto cp = opt_str_prop(child, "config-path", cfg.config_path);
-                auto se = opt_bool_prop(child, "stun-enabled", cfg.stun_enabled);
-                auto sh = opt_str_prop(child, "stun-host", cfg.stun_host);
-                auto sp_s = opt_u64_prop(child, "stun-port", sp);
-                auto ki_s = opt_u64_prop(child, "keepalive-interval-ms", ki);
-                auto kt_s = opt_u64_prop(child, "keepalive-timeout-ms", kt);
-                if (!s || !lh || !lp_s || !cf || !kf || !cp || !se || !sh || !sp_s || !ki_s || !kt_s)
-                    return error("invalid derp-server configuration");
-                std::size_t expected = *s + *lh + *lp_s + *cf + *kf + *cp + *se + *sh + *sp_s + *ki_s + *kt_s;
-                if (child.properties.size() != expected || lp > 65535 || sp > 65535 || ki > 3600000 || kt > 7200000 ||
+                if (!valid || !read_service_fields(fields,
+                    {&cfg.listen_host, &cfg.cert_file, &cfg.key_file, &cfg.config_path, &cfg.stun_host},
+                    {&mp, &lp, &sp, &ki, &kt}, {&cfg.stun_enabled}) ||
+                    lp > 65535 || sp > 65535 || ki > 3600000 || kt > 7200000 ||
                     (cfg.cert_file.empty() != cfg.key_file.empty()) ||
                     (!cfg.cert_file.empty() && (!absolute_path(cfg.cert_file) || !absolute_path(cfg.key_file))) ||
                     (!cfg.config_path.empty() && !absolute_path(cfg.config_path)))

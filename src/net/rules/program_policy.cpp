@@ -105,28 +105,24 @@ namespace rules {
             return std::optional<std::size_t>(choose_outbound(default_outbound_, host, is_udp));
         }
         auto prog_in = to_program_input(input);
+        NormalizedDomains norm;
+        auto prepared = prepare_scan(prog_in, norm, true);
+        if (!prepared) return std::unexpected(std::move(prepared.error()));
         std::optional<std::size_t> uncertain;
         for (std::size_t pos = 0; pos < instructions_.size();) {
-            auto pf = preflight(prog_in, pos);
-            if (!pf) return std::unexpected(std::move(pf.error()));
-            if (pf->kind == ProgramPreflightKind::exhausted) break;
-            if (pf->kind == ProgramPreflightKind::uncertain) {
-                auto const& act = instructions_[pf->rule_index].action;
-                if (act.kind != ProgramActionKind::route && act.kind != ProgramActionKind::bypass &&
-                    act.kind != ProgramActionKind::reject)
-                    return std::optional<std::size_t>{};
-                auto out = action_outbound(act);
-                if (uncertain && *uncertain != out) return std::optional<std::size_t>{};
+            auto [kind, index] = scan_preflight(prog_in, pos, *prepared, norm);
+            if (kind == ProgramPreflightKind::exhausted) break;
+            auto const& act = instructions_[index].action;
+            if (act.kind != ProgramActionKind::route && act.kind != ProgramActionKind::bypass &&
+                act.kind != ProgramActionKind::reject)
+                return std::optional<std::size_t>{};
+            auto out = action_outbound(act);
+            if (uncertain && *uncertain != out) return std::optional<std::size_t>{};
+            if (kind == ProgramPreflightKind::uncertain) {
                 uncertain = out;
-                pos = pf->rule_index + 1;
+                pos = index + 1;
                 continue;
             }
-            auto const& step = *pf->step;
-            if (step.action.kind != ProgramActionKind::route && step.action.kind != ProgramActionKind::bypass &&
-                step.action.kind != ProgramActionKind::reject)
-                return std::optional<std::size_t>{};
-            auto out = action_outbound(step.action);
-            if (uncertain && *uncertain != out) return std::optional<std::size_t>{};
             if (distribution_ && !distribution_->deterministic(out, is_udp) && host.empty())
                 return std::optional<std::size_t>{};
             return std::optional<std::size_t>(choose_outbound(out, host, is_udp));
@@ -160,18 +156,20 @@ namespace rules {
             return MatchedRoute{choose_outbound(default_outbound_, host, is_udp), {}, {}};
         }
         auto prog_in = to_program_input(input);
+        NormalizedDomains norm;
+        auto prepared = prepare_scan(prog_in, norm, false);
+        if (!prepared) return std::unexpected(std::move(prepared.error()));
         for (std::size_t pos = 0; pos < instructions_.size();) {
-            auto step = next(prog_in, pos);
-            if (!step) return std::unexpected(std::move(step.error()));
-            if (!*step) break;
-            auto const& act = (*step)->action;
+            auto index = scan_next(prog_in, pos, *prepared, norm);
+            if (index == instructions_.size()) break;
+            auto const& act = instructions_[index].action;
             if (act.kind == ProgramActionKind::route || act.kind == ProgramActionKind::bypass ||
                 act.kind == ProgramActionKind::reject) {
                 auto out = action_outbound(act);
-                return MatchedRoute{choose_outbound(out, host, is_udp), instructions_[(*step)->rule_index].source_index, 0,
+                return MatchedRoute{choose_outbound(out, host, is_udp), instructions_[index].source_index, 0,
                     act.kind == ProgramActionKind::bypass};
             }
-            pos = (*step)->next_index;
+            pos = index + 1;
         }
         return MatchedRoute{choose_outbound(default_outbound_, host, is_udp), {}, {}};
     }

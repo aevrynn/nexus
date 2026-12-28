@@ -114,7 +114,7 @@ namespace cli::tun_enabled {
         }
         auto cfg_device_fd = tun_cfg.device_fd;
         e.host = std::make_unique<TunHost>(server, std::move(tun_cfg), tun_redirect, e.initial_dns,
-                                          &cli::run_detail::notify_proxy_control_wakeup);
+                                          &cli::run_detail::notify_proxy_control_wakeup, logs_);
         auto started = [&]() -> std::expected<std::string, std::string> {
             if (e.config.extra.bridge_mode || global_bridge) {
                 auto bridge = global_bridge ? std::move(global_bridge)

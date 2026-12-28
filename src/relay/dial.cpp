@@ -2,6 +2,7 @@ module relay;
 import proxy.v4;
 import std;
 import relay.request_backend;
+import relay.tun_tcp_resets;
 import rules;
 import http.connect;
 import dns.message;
@@ -28,13 +29,38 @@ namespace relay {
             if (error == std::errc::timed_out || error == capy::cond::timeout) return 6;
             return 1;
         }
-        struct SocketRoutingSource {
-            auto snapshot(Session& session,rules::RouteProgram const& policy) const -> std::optional<net::UdpEndpoint> {return source_endpoint(session,policy);}
-        };
-        struct DatagramRoutingSource {
-            net::UdpEndpoint const& peer;
-            auto snapshot(Session& session,rules::RouteProgram const& policy) const -> std::optional<net::UdpEndpoint> {
-                return policy.needs_source() || session.dns_requirements().source ? std::optional(peer) : std::nullopt;
+        // A fixed route already selected its outbound. Only indexed routes
+        // with a policy still need to classify individual resolved addresses.
+        struct DialRoute {
+            TrafficRouteMode mode;
+            std::uint16_t port = 0;
+            rules::RouteProgram const* policy = nullptr;
+            net::UdpEndpoint const* source = nullptr;
+            std::size_t outbound = 0;
+            std::optional<std::size_t> rule{};
+            std::optional<std::string_view> domain{};
+
+            auto classify(Session& session, io::endpoint const& destination) const -> std::optional<TrafficRoute> {
+                auto const target = traffic_endpoint(destination);
+                if (!policy) return TrafficRoute{mode, outbound, rule, {}, target};
+                if (auto fast = policy->default_outbound_fast()) return TrafficRoute{mode, *fast, {}, {}, target};
+                rules::MatchInput input{.domain=domain, .port=port, .network=rules::Network::tcp};
+                if (source) {
+                    input.source_port = source->port;
+                    input.source_ip_bytes = std::span(source->address).first(source->family == 4 ? 4 : 16);
+                }
+                auto minput = session.ingress.apply(input);
+                std::string ip_text;
+                if (!domain && policy->has_distribution()) {
+                    ip_text = destination.address().to_string();
+                    minput.ip = ip_text;
+                } else {
+                    minput.ip_bytes = std::span(target.address).first(target.family == 4 ? 4 : 16);
+                }
+                session.fill_match_input(minput);
+                auto matched = policy->match_with_rule(minput);
+                if (!matched) return {};
+                return TrafficRoute{mode, matched->outbound, matched->rule, matched->predicate, target};
             }
         };
     }
@@ -45,7 +71,7 @@ namespace relay {
             auto request=original;
             if (session.fakeip) {
                 auto translated=dns::translate_fakeip_request(*session.fakeip,original,session.fakeip_view);
-                if (!translated) return false;
+                if (!translated) { session.tcp_failure=TcpResetReason::fakeip; return false; }
                 request=translated->request;
                 session.fakeip_target=std::move(translated->target);
                 if (session.fakeip_target) {
@@ -103,15 +129,14 @@ namespace relay {
             return true;
         }
 
-        // The caller owns the endpoints and classifier until this operation completes.
-        // A fixed classifier lets an ordered program dial its selected outbound
-        // without performing DNS or evaluating the indexed route policy again.
-        template<class Classifier>
+    namespace {
+        // The frame owns the route selection. Its views and the endpoints
+        // borrow the calling request until this operation completes.
         auto dial_candidates(Session& session,io::io_context& context,
-            std::span<io::endpoint const> destinations,Clock::time_point limit,Classifier& classify,
-            std::span<std::uint8_t const> first={},bool* first_sent=nullptr,
-            std::optional<std::string_view> tunnel_domain={},std::optional<std::string_view> fallback_domain={}) -> capy::task<std::uint8_t> {
+            std::span<io::endpoint const> destinations,Clock::time_point limit,DialRoute selection,
+            std::span<std::uint8_t const> first,bool* first_sent) -> capy::task<std::uint8_t> {
             if (session.closed) co_return 1;
+            session.tcp_failure=TcpResetReason::connect;
             if (Clock::now()>=limit) co_return 6;
             std::vector<io::endpoint> interleaved;
             auto is_v6=[](io::endpoint const& ep) noexcept { return ep.is_v6(); };
@@ -120,7 +145,7 @@ namespace relay {
                 destinations=interleaved;
             }
             std::error_code error;
-            bool blocked = false;
+            std::optional<TcpResetReason> blocked;
             std::size_t next = 0;
             // Exhausted node cannot be repaired by another business address in this request.
             std::bitset<256> exhausted_tunnels;
@@ -136,6 +161,7 @@ namespace relay {
                 bool attempted = false, boundary = false, policy_error = false;
                 std::optional<TrafficRoute> route;
                 io::endpoint routed_destination, connected_target;
+                auto candidates=destinations.subspan(next);
                 std::vector<std::pair<io::endpoint, TrafficRoute>> admitted_routes;
                 auto condition = [&](std::error_code const&, io::endpoint const& destination) {
                     if (boundary) return false;
@@ -148,32 +174,31 @@ namespace relay {
                         auto allowed=address.is_v4() ? dns::validate_fakeip_resolution(*session.fakeip,address.to_v4().to_bytes()) :
                                                        dns::validate_fakeip_resolution(*session.fakeip,address.to_v6().to_bytes());
                         if (!allowed) {
-                            blocked=true;
+                            blocked=TcpResetReason::fakeip;
                             return false;
                         }
                     }
 #endif
-                    auto matched=classify(destination);
+                    auto matched=selection.classify(session,destination);
                     if (!matched) { boundary=true; policy_error=true; return false; }
-                    if (matched->outbound==static_cast<std::size_t>(RouteAction::block)) { blocked=true; return false; }
+                    if (matched->outbound==static_cast<std::size_t>(RouteAction::block)) { blocked=TcpResetReason::reject; return false; }
                     if (matched->outbound>=static_cast<std::size_t>(RouteAction::vless)) {
                         auto index=matched->outbound-static_cast<std::size_t>(RouteAction::vless);
                         if (index<exhausted_tunnels.size() ? exhausted_tunnels[index] : std::ranges::contains(exhausted_overflow,static_cast<std::uint32_t>(index))) return false;
                         boundary=true; route=*matched; routed_destination=destination; return false;
                     }
                     route=*matched;
-                    routed_destination=destination;
-                    admitted_routes.emplace_back(destination,*matched);
+                    // Only a multi-address race needs a winner-to-route lookup.
+                    if (candidates.size()>1) admitted_routes.emplace_back(destination,*matched);
                     attempted=true;
                     return true;
                 };
-                auto candidates=destinations.subspan(next);
                 std::error_code connect_error;
                 if (Clock::now() >= connect_deadline) {
                     // Classify without starting another direct connection: a later
                     // candidate may use a tunnel with a longer deadline.
                     (void)condition({},candidates.front());
-                    if (policy_error) co_return 1;
+                    if (policy_error) { session.tcp_failure=TcpResetReason::route; co_return 1; }
                     if (!route || route->outbound<static_cast<std::size_t>(RouteAction::vless)) {
                         error=std::make_error_code(std::errc::timed_out);
                         continue;
@@ -237,9 +262,9 @@ namespace relay {
                 }
                 if (session.closed) co_return 1;
                 if (!connect_error) {
-                    auto chosen=*route;
-                    for (auto const& [ep,r] : admitted_routes) if (ep==connected_target) { chosen=r; break; }
-                    session.record_traffic_route(chosen,ConnectPath::direct);
+                    auto const* chosen=&*route;
+                    for (auto const& [ep,r] : admitted_routes) if (ep==connected_target) { chosen=&r; break; }
+                    session.record_traffic_route(*chosen,ConnectPath::direct);
                     co_return 0;
                 }
                 if (connect_error == capy::cond::timeout) {
@@ -247,10 +272,13 @@ namespace relay {
                     continue;
                 }
                 if (attempted && error!=std::errc::timed_out) error=connect_error;
-                if (policy_error) co_return 1;
+                if (policy_error) { session.tcp_failure=TcpResetReason::route; co_return 1; }
                 if (route && route->outbound>=static_cast<std::size_t>(RouteAction::vless)) {
                     auto index=route->outbound-static_cast<std::size_t>(RouteAction::vless);
-                    if (!session.tunnel_factories || index>=session.tunnel_factories->size()) co_return 1;
+                    if (!session.tunnel_factories || index>=session.tunnel_factories->size()) {
+                        session.tcp_failure=TcpResetReason::route;
+                        co_return 1;
+                    }
                     auto const& factory=(*session.tunnel_factories)[index];
                     auto tunnel_deadline=std::min(limit,session.started+std::chrono::milliseconds(factory.timeout_ms));
                     if (Clock::now()>=tunnel_deadline) {
@@ -259,9 +287,8 @@ namespace relay {
                     }
                     session.tunnel=factory(session,context);
                     if (!session.tunnel) co_return 1;
-                    auto const dial_domain=tunnel_domain ? tunnel_domain : factory.remote_domain_dial ? fallback_domain : std::nullopt;
-                    auto connected_tunnel=dial_domain ?
-                        co_await session.tunnel->connect_domain(*dial_domain,routed_destination.port(),tunnel_deadline) :
+                    auto connected_tunnel=selection.domain && (!selection.policy || factory.remote_domain_dial) ?
+                        co_await session.tunnel->connect_domain(*selection.domain,routed_destination.port(),tunnel_deadline) :
                         co_await session.tunnel->connect_until(routed_destination,tunnel_deadline);
                     if (session.closed) co_return 1;
                     if (connected_tunnel==TunnelConnectResult::connected) {
@@ -281,21 +308,24 @@ namespace relay {
                     if (error!=std::errc::timed_out) error=std::make_error_code(std::errc::host_unreachable);
                 }
             }
-            co_return error ? failure_code(error) : blocked ? 2 : 4;
+            if (error) co_return failure_code(error);
+            session.tcp_failure=blocked.value_or(TcpResetReason::route);
+            co_return blocked ? 2 : 4;
         }
 
-        // One routing/dial algorithm. The source policy is static: socket
-        // callers retain their native path, datagram streams borrow the peer
-        // already authenticated by their physical QUIC connection.
-        template<class Source>
         auto dial_selected_destination(Session& session, io::io_context& context,
-                  rules::RouteProgram const& policy, socks5::Request const& original,Clock::time_point limit,Source source_policy,
+                  rules::RouteProgram const& policy, socks5::Request const& original,Clock::time_point limit,
+                  net::UdpEndpoint const* datagram_peer=nullptr,
                   std::span<std::uint8_t const> first={},bool* first_sent=nullptr) -> capy::task<std::uint8_t> {
             if (session.closed) co_return 1;
             if (Clock::now()>=limit) co_return 6;
             // Fetch once only for traffic/DNS source predicates; the
             // same snapshot is used before DNS and for every candidate.
-            auto source=source_policy.snapshot(session,policy);
+            std::optional<net::UdpEndpoint> source;
+            if (policy.needs_source() || session.dns_requirements().source) {
+                if (datagram_peer) source=*datagram_peer;
+                else source=source_endpoint(session,true);
+            }
             std::optional<std::span<std::uint8_t const>> source_ip;
             std::optional<std::uint16_t> source_port;
             if (source) {
@@ -306,7 +336,7 @@ namespace relay {
             auto request=original;
             if (session.fakeip) {
                 auto translated=dns::translate_fakeip_request(*session.fakeip,original,session.fakeip_view);
-                if (!translated) co_return 2;
+                if (!translated) { session.tcp_failure=TcpResetReason::fakeip; co_return 2; }
                 request=translated->request;
                 session.fakeip_target=std::move(translated->target);
             }
@@ -316,16 +346,20 @@ namespace relay {
             std::array<io::endpoint, 1> single_destination{};
             std::vector<io::endpoint> resolved_destinations;
             std::span<io::endpoint const> destinations;
-            std::optional<std::string_view> domain_name;
+            DialRoute selection{.mode=TrafficRouteMode::indexed, .port=request.port, .policy=&policy,
+                                .source=source ? &*source : nullptr};
             if (request.address_type == 3) {
                 auto domain = std::string_view(reinterpret_cast<char const*>(request.address.data()), request.address_length);
-                domain_name=domain;
+                selection.domain=domain;
                 auto minput=session.ingress.apply(rules::MatchInput{.domain=domain,.port=request.port,.network=rules::Network::tcp,
                     .source_port=source_port,.source_ip_bytes=source_ip});
                 session.fill_match_input(minput);
                 auto preflight=policy.preflight(minput);
                 if (!preflight) co_return 1;
-                if (*preflight && **preflight==static_cast<std::size_t>(RouteAction::block)) co_return 2;
+                if (*preflight && **preflight==static_cast<std::size_t>(RouteAction::block)) {
+                    session.tcp_failure=TcpResetReason::reject;
+                    co_return 2;
+                }
                 // If all possible policy outcomes agree, its outbound timeout
                 // bounds resolution too. Otherwise keep the largest possible
                 // budget until the resolved address selects an outbound.
@@ -347,18 +381,22 @@ namespace relay {
                     session.handshake_deadline=std::max(session.handshake_deadline,deadline+std::chrono::seconds(1));
                 if (Clock::now()>=deadline) co_return 6;
                 if (remote_domain) {
-                    std::array<io::endpoint, 1> placeholder{io::endpoint(io::ipv4_address::loopback(), request.port)};
-                    auto classify = [&](io::endpoint const& destination) -> std::optional<TrafficRoute> {
-                        return TrafficRoute{TrafficRouteMode::indexed, **preflight, {}, {}, traffic_endpoint(destination)};
-                    };
-                    co_return co_await dial_candidates(session, context, placeholder, limit, classify, first, first_sent, domain_name);
+                    single_destination[0]=io::endpoint(io::ipv4_address::loopback(), request.port);
+                    destinations=single_destination;
+                    selection.policy=nullptr;
+                    selection.outbound=**preflight;
+                } else {
+                    session.tcp_failure=TcpResetReason::resolve;
+                    auto resolved=co_await resolve_destination(session,context,std::string(domain),request.port,deadline,
+                        {.network=rules::Network::tcp,.source_port=source_port,.source_ip_bytes=source_ip});
+                    if (session.closed) co_return 1;
+                    if (!resolved) {
+                        session.tcp_failure=tcp_resolve_failure(resolved.error());
+                        co_return resolved.error()==dns::detail::ResolveError::timeout ? 6 :
+                            resolved.error()==dns::detail::ResolveError::policy_rejected ? 2 : 4;
+                    }
+                    resolved_destinations=std::move(*resolved); destinations=resolved_destinations;
                 }
-                auto resolved=co_await resolve_destination(session,context,std::string(domain),request.port,deadline,
-                    {.network=rules::Network::tcp,.source_port=source_port,.source_ip_bytes=source_ip});
-                if (session.closed) co_return 1;
-                if (!resolved) co_return resolved.error()==dns::detail::ResolveError::timeout ? 6 :
-                    resolved.error()==dns::detail::ResolveError::policy_rejected ? 2 : 4;
-                resolved_destinations=std::move(*resolved); destinations=resolved_destinations;
             } else if (request.address_type == 1) {
                 io::ipv4_address::bytes_type raw{}; std::copy_n(request.address.begin(), 4, raw.begin());
                 single_destination[0]=io::endpoint(io::ipv4_address(raw), request.port); destinations=single_destination;
@@ -366,45 +404,24 @@ namespace relay {
                 io::ipv6_address::bytes_type raw{}; std::copy_n(request.address.begin(), 16, raw.begin());
                 single_destination[0]=io::endpoint(io::ipv6_address(raw), request.port); destinations=single_destination;
             }
-            auto classify = [&](io::endpoint const& destination) -> std::optional<TrafficRoute> {
-                if (auto fast = policy.default_outbound_fast())
-                    return TrafficRoute{TrafficRouteMode::indexed, *fast, {}, {}, traffic_endpoint(destination)};
-                std::string ip_text; std::array<std::uint8_t, 16> raw_ip{};
-                auto minput = session.ingress.apply(rules::MatchInput{.domain=domain_name,.port=request.port,
-                    .network=rules::Network::tcp,.source_port=source_port,.source_ip_bytes=source_ip});
-                if (!domain_name && policy.has_distribution()) {
-                    ip_text = destination.address().to_string(); minput.ip = ip_text;
-                } else if (auto const addr = destination.address(); addr.is_v4()) {
-                    auto b = addr.to_v4().to_bytes(); std::copy_n(b.begin(), 4, raw_ip.begin());
-                    minput.ip_bytes = std::span<std::uint8_t const>(raw_ip.data(), 4);
-                } else {
-                    auto b = addr.to_v6().to_bytes(); std::copy_n(b.begin(), 16, raw_ip.begin());
-                    minput.ip_bytes = std::span<std::uint8_t const>(raw_ip.data(), 16);
-                }
-                session.fill_match_input(minput);
-                auto matched=policy.match_with_rule(minput);
-                if (!matched) return {};
-                return TrafficRoute{TrafficRouteMode::indexed,matched->outbound,matched->rule,matched->predicate,traffic_endpoint(destination)};
-            };
-            co_return co_await dial_candidates(session,context,destinations,limit,classify,first,first_sent,{},domain_name);
+            co_return co_await dial_candidates(session,context,destinations,limit,selection,first,first_sent);
         }
+    }
 
         auto dial_route_candidates(Session& session,io::io_context& context,
             std::span<io::endpoint const> destinations,std::size_t action,Clock::time_point limit,
             std::span<std::uint8_t const> first,bool* first_sent,std::optional<std::size_t> rule,
             std::optional<std::string_view> tunnel_domain) -> capy::task<std::uint8_t> {
-            auto classify=[action,rule](io::endpoint const& destination) -> std::optional<TrafficRoute> {
-                return TrafficRoute{TrafficRouteMode::ordered,action,rule,{},traffic_endpoint(destination)};
-            };
-            co_return co_await dial_candidates(session,context,destinations,limit,classify,first,first_sent,tunnel_domain);
+            return dial_candidates(session,context,destinations,limit,
+                {.mode=TrafficRouteMode::ordered, .outbound=action, .rule=rule, .domain=tunnel_domain}, first,first_sent);
         }
 
         // These ordinary functions return the selected operation directly;
         // no forwarding coroutine, extra heap owner, or Session field.
         auto dial_destination(Session& session,io::io_context& context,rules::RouteProgram const& policy,
-            socks5::Request const& request,Clock::time_point limit) -> capy::task<std::uint8_t> { return dial_selected_destination(session,context,policy,request,limit,SocketRoutingSource{}); }
+            socks5::Request const& request,Clock::time_point limit) -> capy::task<std::uint8_t> { return dial_selected_destination(session,context,policy,request,limit); }
         auto dial_destination(Session& session,io::io_context& context,rules::RouteProgram const& policy,
-            socks5::Request const& request,net::UdpEndpoint const& source,Clock::time_point limit) -> capy::task<std::uint8_t> { return dial_selected_destination(session,context,policy,request,limit,DatagramRoutingSource{source}); }
+            socks5::Request const& request,net::UdpEndpoint const& source,Clock::time_point limit) -> capy::task<std::uint8_t> { return dial_selected_destination(session,context,policy,request,limit,&source); }
 
         // Error readiness does not consume pipelined bytes or confuse a normal
         // write-side EOF with a reset. It is best effort: an error occurring
@@ -423,7 +440,7 @@ namespace relay {
         auto dial_branch(Session& session, io::io_context& context, rules::RouteProgram const& policy,
                          socks5::Request const& request, Clock::time_point limit, std::span<std::uint8_t const> first, bool* first_sent)
             -> capy::task<capy::results<std::uint8_t>> {
-            auto code=co_await dial_selected_destination(session,context,policy,request,limit,SocketRoutingSource{},first,first_sent);
+            auto code=co_await dial_selected_destination(session,context,policy,request,limit,nullptr,first,first_sent);
             co_return capy::results<std::uint8_t>{std::make_error_code(std::errc::operation_canceled),code};
         }
     }
@@ -453,7 +470,10 @@ namespace relay {
                 session.fill_match_input(minput);
                 auto matched = policy.match_with_rule(minput);
                 if (!matched) co_return 1;
-                if (matched->outbound == static_cast<std::size_t>(RouteAction::block)) co_return 2;
+                if (matched->outbound == static_cast<std::size_t>(RouteAction::block)) {
+                    session.tcp_failure = TcpResetReason::reject;
+                    co_return 2;
+                }
                 if (matched->outbound == static_cast<std::size_t>(RouteAction::direct)) { direct_fast = true; rule_id = matched->rule; pred_id = matched->predicate; }
             }
             if (direct_fast) {

@@ -26,7 +26,7 @@ namespace {
         };
         if (argc == 1 || (argc == 2 && std::string_view(argv[1]) == "--help")) {
             auto& out = argc == 1 ? std::cerr : std::cout;
-            out << "usage: nexus rule <command> [arguments]\ncommands:\n";
+            out << "usage: " << cli::management_binary << " rule <command> [arguments]\ncommands:\n";
             cli::list_commands(out, commands);
             return argc == 1 ? 2 : 0;
         }

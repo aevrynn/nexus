@@ -77,10 +77,8 @@ namespace relay::vless_mux {
             // one original name, even if the other ID subsequently retires.
             bool single_domain = false, opened = false;
 
-            // Share the decoder and admission loop across transports returning
-            // the same read operation. Keep custom awaiters (e.g. gRPC) intact.
-            template<class Read>
-            auto upload(DatagramAssociation& state, void* owner, Read (*read)(void*, std::span<std::uint8_t>))
+            template<class Stream>
+            auto upload(DatagramAssociation& state, Stream& stream)
                 -> capy::task<capy::results<>> {
                 using namespace std::chrono_literals;
                 struct Guard {
@@ -91,7 +89,7 @@ namespace relay::vless_mux {
                 xudp::Decoder decoder(65535);
                 std::array<std::uint8_t, 16384> buf;
                 while (!session.closed) {
-                    auto n = co_await read(owner, buf);
+                    auto n = co_await stream.read(buf);
                     if (!n || !*n || *n > buf.size()) break;
                     std::size_t offset = 0;
                     while (offset < *n && !session.closed) {
@@ -183,9 +181,7 @@ namespace relay::vless_mux {
             XudpPacketStream(Session& owner, MuxStream& stream) : XudpSessions{owner, {}, {}}, lower(stream) {}
 
             auto upload_task(DatagramAssociation& state) -> capy::task<capy::results<>> {
-                return upload(state, &lower, +[](void* owner, std::span<std::uint8_t> bytes) {
-                    return static_cast<MuxStream*>(owner)->read(bytes);
-                });
+                return upload(state, lower);
             }
 
             auto send_packet(net::ProxyAddress const& address, std::span<std::uint8_t const> payload) -> capy::task<bool> {

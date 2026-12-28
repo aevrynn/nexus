@@ -25,6 +25,23 @@ export namespace dns::detail {
             return std::unexpected(ResolveError::random);
         return static_cast<std::uint16_t>((std::uint16_t(bytes[0])<<8)|bytes[1]);
     }
+    // Called only for NOERROR without addresses. A CNAME without an SOA
+    // continues resolution. An empty answer without an alias cannot do so.
+    inline auto empty_address_result(Response const& response, AddressAnswer const& answer,
+        std::optional<std::uint32_t>& soa) -> std::optional<ResolveError> {
+        soa=negative_ttl(response,answer.canonical_name);
+        if (soa) return valid_negative_answer(response,answer) ? ResolveError::no_data : ResolveError::protocol;
+        if (answer.chain.size()!=1) return {};
+        auto const& name=answer.canonical_name;
+        for (auto const& record:response.records) {
+            if (record.section!=Section::authority || record.klass!=1 || record.type!=2) continue;
+            auto const& zone=record.name;
+            if (zone=="." || name==zone ||
+                (name.size()>zone.size() && name.ends_with(zone) && name[name.size()-zone.size()-1]=='.'))
+                return ResolveError::referral;
+        }
+        return ResolveError::indeterminate;
+    }
     class AddressResolver {
         dns_io::io_context& context_;
         std::unique_ptr<FallbackQuery> active_;
@@ -46,10 +63,10 @@ export namespace dns::detail {
         }
         // The generator is borrowed for the whole coroutine. Owner and generator
         // must outlive completion, including after cancellation.
-        template<class... Initial> requires (sizeof...(Initial)<=1 && (std::same_as<Initial,std::optional<Response>*> && ...))
         auto resolve(dns_io::endpoint upstream, Question question,
                      std::chrono::steady_clock::time_point deadline,
-                     functional::function_ref<std::expected<std::uint16_t,ResolveError>()> next_id,Initial... initial)
+                     functional::function_ref<std::expected<std::uint16_t,ResolveError>()> next_id,
+                     std::optional<Response>* first=nullptr)
             -> dns_capy::task<std::expected<AddressAnswer,ResolveError>> {
             using Clock=std::chrono::steady_clock;
             if (started_) co_return std::unexpected(ResolveError::state);
@@ -61,34 +78,39 @@ export namespace dns::detail {
             for (;;) {
                 if (canceled_) co_return std::unexpected(ResolveError::canceled);
                 if (Clock::now()>=deadline) co_return std::unexpected(ResolveError::timeout);
-                std::expected<std::uint16_t,ResolveError> id=std::unexpected(ResolveError::state);
                 std::expected<Response,UdpError> response=std::unexpected(UdpError::state);
-                if constexpr (sizeof...(Initial)==1) {
-                    auto* first=std::get<0>(std::tuple{initial...});
-                    if (first && *first) {
-                        auto& wire=(**first).wire;
-                        if (wire.size()<2) co_return std::unexpected(ResolveError::protocol);
-                        auto const wire_id=static_cast<std::uint16_t>((std::uint16_t(wire[0])<<8)|wire[1]);
-                        id=wire_id;
-                        // Preserve the prevalidated response owner only if it
-                        // still matches this exact question and transaction.
-                        auto verified=parse_owned_response(std::move(wire),wire_id,question);
-                        first->reset();
-                        if (!verified) co_return std::unexpected(ResolveError::protocol);
-                        // ResponseQuery may have legitimately retried an
-                        // EDNS FORMERR without EDNS before handing it off.
-                        if (edns_active && !verified->edns && !subnet_) edns_active=false;
-                        response=std::move(*verified);
-                    }
-                }
-                if (!id) {
-                    id=next_id();
+                if (first && *first) {
+                    auto& wire=(**first).wire;
+                    if (wire.size()<2) co_return std::unexpected(ResolveError::protocol);
+                    auto const wire_id=static_cast<std::uint16_t>((std::uint16_t(wire[0])<<8)|wire[1]);
+                    // A selected response can have been rewritten since parsing.
+                    auto verified=parse_owned_response(std::move(wire),wire_id,question);
+                    first->reset();
+                    first=nullptr;
+                    if (!verified) co_return std::unexpected(ResolveError::protocol);
+                    // ResponseQuery may have legitimately retried an
+                    // EDNS FORMERR without EDNS before handing it off.
+                    if (edns_active && !verified->edns && !subnet_) edns_active=false;
+                    response=std::move(*verified);
+                } else {
+                    auto id=next_id();
                     if (!id) co_return std::unexpected(id.error());
-                    active_=std::make_unique<FallbackQuery>(context_,tcp_only_,nullptr,protection_);
                     QueryMessage query{*id,0x0100,question,edns_active ? std::optional<QueryEdns>{QueryEdns{1232,0,false,{}}} : std::nullopt};
                     if(subnet_ && !set_query_client_subnet(query,subnet_))co_return std::unexpected(ResolveError::protocol);
-                    response=co_await active_->query(upstream,std::move(query),deadline);
+                    active_=std::make_unique<FallbackQuery>(context_,tcp_only_,nullptr,protection_);
+                    response=co_await active_->query_borrowed(upstream,query,deadline);
                     active_.reset();
+                    // UDP and TCP parsed this exact question and ID. A custom
+                    // transport may hand us mutable or inconsistent metadata.
+                    if (protection_ && response && !canceled_ && (response->rcode==0 || response->rcode==3)) {
+                        if (!address_response_options(*response,edns_active,subnet_))
+                            co_return std::unexpected(ResolveError::protocol);
+                        auto verified=parse_owned_response(std::move(response->wire),*id,question);
+                        if (!verified) co_return std::unexpected(verified.error()==MessageError::limit ?
+                            ResolveError::limit : ResolveError::protocol);
+                        if (verified->rcode!=response->rcode) co_return std::unexpected(ResolveError::protocol);
+                        response=std::move(*verified);
+                    }
                 }
                 if (canceled_) co_return std::unexpected(ResolveError::canceled);
                 if (!response) {
@@ -103,14 +125,8 @@ export namespace dns::detail {
                     edns_active=false;
                     continue;
                 }
-                if (response->edns && (!edns_active || response->edns->version ||
-                    (response->edns->flags & ~0x8000u) || !edns_options_allowed(*response, subnet_.has_value())))
+                if (!address_response_options(*response,edns_active,subnet_))
                     co_return std::unexpected(ResolveError::protocol);
-                if(subnet_) {
-                    QueryMessage query{*id,0x0100,question,{}};
-                    if(!set_query_client_subnet(query,subnet_) || !validate_response_ecs(query,*response))
-                        co_return std::unexpected(ResolveError::protocol);
-                }
                 auto save_negative_ttl = [&](std::optional<std::uint32_t> value) {
                     if (value) {
                         if (ttl) *value=std::min(*value,*ttl);
@@ -118,65 +134,39 @@ export namespace dns::detail {
                         negative_ttl_=elapsed>=*value ? 0 : *value-static_cast<std::uint32_t>(elapsed);
                     }
                 };
-                if (response->rcode!=0) {
-                    if (response->rcode==3) {
-                        auto negative=parse_nxdomain_alias(response->wire,*id,question,edns_active,subnet_);
-                        if (!negative) co_return std::unexpected(negative.error()==MessageError::alias_loop ? ResolveError::alias_loop :
-                            negative.error()==MessageError::limit ? ResolveError::limit : ResolveError::protocol);
-                        for (auto const& name:negative->chain) {
-                            if (std::ranges::find(visited,name)!=visited.end()) co_return std::unexpected(ResolveError::alias_loop);
-                            if (visited.size()==16) co_return std::unexpected(ResolveError::limit);
-                            visited.push_back(name);
-                        }
-                        if (negative->ttl) ttl=ttl ? std::min(*ttl,*negative->ttl) : negative->ttl;
-                        save_negative_ttl(negative_ttl(*response,negative->canonical_name));
-                    }
-                    co_return std::unexpected(response->rcode==3 ? ResolveError::name_not_found :
-                        response->rcode==2 ? ResolveError::server_failure :
+                if (response->rcode!=0 && response->rcode!=3)
+                    co_return std::unexpected(response->rcode==2 ? ResolveError::server_failure :
                         response->rcode==5 ? ResolveError::refused : ResolveError::protocol);
-                }
-                auto answer=parse_addresses(response->wire,*id,question,edns_active,subnet_);
+                auto answer=address_chain(*response,question);
                 if (!answer) co_return std::unexpected(answer.error()==MessageError::alias_loop ? ResolveError::alias_loop :
                                                        answer.error()==MessageError::limit ? ResolveError::limit : ResolveError::protocol);
-                for (auto const& name : answer->chain) {
-                    if (std::ranges::find(visited,name)!=visited.end()) co_return std::unexpected(ResolveError::alias_loop);
-                    if (visited.size()==16) co_return std::unexpected(ResolveError::limit);
-                    visited.push_back(name);
+                // address_chain already enforces both limits within one
+                // response. Check only for overlaps with earlier responses.
+                if (!visited.empty()) {
+                    auto count=visited.size();
+                    for (auto const& name:answer->chain) {
+                        if (std::ranges::contains(visited,name)) co_return std::unexpected(ResolveError::alias_loop);
+                        if (count++==16) co_return std::unexpected(ResolveError::limit);
+                    }
                 }
                 if (answer->ttl) ttl=ttl ? std::min(*ttl,*answer->ttl) : answer->ttl;
-                // A negative answer must not hide unrelated or contradictory
-                // answer records. DNSSEC and other answer types are not yet
-                // supported for this conservative negative interpretation.
-                auto valid_negative_answer = [&] {
-                    for (auto const& record : response->records) {
-                        if (record.section!=Section::answer) continue;
-                        if (record.klass!=1 || record.type!=5 ||
-                            std::ranges::find(answer->chain,record.name)==answer->chain.end() ||
-                            record.name==answer->canonical_name) return false;
-                    }
-                    return true;
-                };
+                if (response->rcode==3) {
+                    save_negative_ttl(negative_ttl(*response,answer->canonical_name));
+                    co_return std::unexpected(ResolveError::name_not_found);
+                }
                 if (answer->addresses.empty()) {
-                    if (auto soa=negative_ttl(*response,answer->canonical_name)) {
-                        if (!valid_negative_answer()) co_return std::unexpected(ResolveError::protocol);
-                        save_negative_ttl(soa);
-                        co_return std::unexpected(ResolveError::no_data);
+                    std::optional<std::uint32_t> soa;
+                    if (auto error=empty_address_result(*response,*answer,soa)) {
+                        if (*error==ResolveError::no_data) save_negative_ttl(soa);
+                        co_return std::unexpected(*error);
                     }
                 }
-                if (answer->addresses.empty() && answer->chain.size()==1) {
-                    auto in_zone = [&](std::string const& zone) {
-                        auto const& name=answer->canonical_name;
-                        return zone=="." || name==zone ||
-                            (name.size()>zone.size() && name.ends_with(zone) && name[name.size()-zone.size()-1]=='.');
-                    };
-                    for (auto const& record : response->records) {
-                        if (record.section==Section::authority && record.klass==1 && record.type==2 && in_zone(record.name))
-                            co_return std::unexpected(ResolveError::referral);
-                    }
-                    co_return std::unexpected(ResolveError::indeterminate);
+                if (!visited.empty()) {
+                    visited.insert(visited.end(),std::make_move_iterator(answer->chain.begin()),
+                        std::make_move_iterator(answer->chain.end()));
+                    answer->chain=std::move(visited);
                 }
                 if (!answer->addresses.empty()) {
-                    answer->chain=std::move(visited);
                     if (ttl) {
                         auto elapsed=std::chrono::ceil<std::chrono::seconds>(Clock::now()-start).count();
                         answer->ttl=elapsed>=*ttl ? 0 : *ttl-static_cast<std::uint32_t>(elapsed);
@@ -184,7 +174,8 @@ export namespace dns::detail {
                     co_return std::move(*answer);
                 }
                 // The next response begins with the previous terminal name.
-                question.name=answer->canonical_name;
+                question.name=std::move(answer->canonical_name);
+                visited=std::move(answer->chain);
                 visited.pop_back();
             }
         }

@@ -1,6 +1,14 @@
-# Nexus 独立内核 CLI 参考
+# Nexus 运行与管理命令
 
-完整命令行版 `nexus` 包含 13 个顶层命令。使用 `runtime-only` 构建时仅保留 `run`、`check` 和 `version`。客户端发行包默认采用这个入口，另附 `client-only` 特性标记。两种构建都支持 `--help` 和 `--version --json`，可据此检查当前程序提供的能力。详见[构建特性](../build/mcpp-workspace.md)。
+本文示例使用 Linux 发行包的命令名。macOS、Windows 的独立命令行版及默认开发构建将管理命令合并在 `nxd` 中，执行管理示例时将 `nxc` 换为 `nxd`。
+
+| Linux 程序 | 可用命令 |
+| --- | --- |
+| `nxd`（`nexus` 包） | `run`、`check`、`version`。独立服务保留全协议能力，systemd 单元为 `nxd.service`。 |
+| `nxp`（`nexus-desktop` 包） | `run`、`check`、`version`。桌面私有内核带有 `client-only` 标记。 |
+| `nxc`（可选） | `rule`、`provider`、`workspace`、`convert-config`、`control`、`state`、`generate`、`service`、`system-proxy`、`tools` 和 `version`。 |
+
+管理工具 `nxc` 由可选的 `nexus-tools` 包提供。桌面程序 `nxui` 直接调用配置库处理工作区和导入，默认启动随包的 `nxp`，无需安装管理工具。各命令行程序的 `--help` 会列出实际支持的命令。详见[构建特性](../build/mcpp-workspace.md)。
 
 > **相关参考**：[KDL 2.0 配置参考](../configuration/spec.md) · [顶层 `endpoints` 参考](../configuration/endpoints.md) · [HTTP 控制面与 `/metrics` 参考](control-api.md) · [本地 IPC (`NEXUS/1`) 参考](ipc.md) · [跨平台路径与隔离边界](../platform/cross-platform-os-boundaries.md) · [Linux Systemd 部署指南](../operations/linux-service.md)
 
@@ -26,30 +34,34 @@
 ## 1. 全局参数与调用规范
 
 ```sh
-nexus [-D <dir> | --directory <dir>]... <command> [args...]
-nexus --version | -V [--json]
-nexus --help
+nxd [-D <dir> | --directory <dir>]... <command> [args...]
+nxp [-D <dir> | --directory <dir>]... <command> [args...]
+nxc [-D <dir> | --directory <dir>]... <command> [args...]
+nxd --version [--json]
+nxd --help
+nxc --help
+nxp --help
 ```
 
 | 全局参数 | 说明 |
 | --- | --- |
-| `-D <dir>`, `--directory <dir>` | 指定工作根目录（可重复指定；按参数顺序依次 `chdir`）。路径必须为已存在的目录，内部会规范化为绝对路径。设置后，配置中的相对路径（证书、密钥、本地规则集、日志、状态目录等）均相对于该目录解析。 |
-| `-V`, `--version` | 输出版本、构建目标平台、当前生效的异步 I/O 后端与编译特性清单；可附加 `--json`。 |
+| `-D <dir>`, `--directory <dir>` | 指定配置加载的工作目录。目录必须存在，重复指定时使用最后一个目录。该参数不改变进程的当前目录。 |
+| `-V`, `--version` | 查询当前程序的版本，可附加 `--json`。 |
 | `--help` | 输出顶层子命令帮助摘要。 |
 
 ---
 
 ## 2. 运行、校验与版本 (`run` / `check` / `version`)
 
-### `nexus run`
+### `nxd run`
 
-加载 KDL 2.0 配置文件或配置目录，启动独立代理内核主循环。
+加载原生 KDL 2.0 配置文件或配置目录，启动独立代理内核。含 `proxy-providers` 或策略组 `use` 的管理清单需先经过 [`provider sync` 或 `provider watch`](#4-节点提供源-provider) 展开。直接交给 `run`、`check` 或重载会报错。
 
 ```sh
-nexus run [--traffic-stats] [--host-override <file>] (--config <file> | -c <file> | --config-dir <dir> | -C <dir>)
+nxd run [--traffic-stats] [--host-override <file>] (--config <file> | -c <file> | --config-dir <dir> | -C <dir>)
 ```
 
-> **注意**：`nexus run` 要求显式通过 `-c`/`--config` 或 `-C`/`--config-dir` 指定配置（二者互斥，不可同时传入）；早期原型的位置端口参数已移除。
+运行时须用 `-c` 或 `-C` 指定配置，两者互斥。
 
 | 选项 | 说明 |
 | --- | --- |
@@ -62,21 +74,21 @@ nexus run [--traffic-stats] [--host-override <file>] (--config <file> | -c <file
 
 ```sh
 # 运行单个配置
-nexus run -c /etc/nexus/config.kdl
+nxd run -c /etc/nexus/config.kdl
 
 # 配合工作目录与配置片段目录运行
-nexus -D /var/lib/nexus run -C /etc/nexus/conf.d
+nxd -D /var/lib/nexus run -C /etc/nexus/conf.d
 
 # 叠加宿主覆盖文件
-nexus run -c config.kdl --host-override host-local.kdl
+nxd run -c config.kdl --host-override host-local.kdl
 ```
 
-### `nexus check`
+### `nxd check`
 
 离线解析、脱糖、合并并校验配置文件或配置目录，不打开监听端口，也不发起网络 I/O。
 
 ```sh
-nexus check [--config <file> | -c <file> | --config-dir <dir> | -C <dir> | <config.kdl>] [--host-override <file>] [--print-merged]
+nxd check [--config <file> | -c <file> | --config-dir <dir> | -C <dir> | <config.kdl>] [--host-override <file>] [--print-merged]
 ```
 
 | 选项 | 说明 |
@@ -84,17 +96,19 @@ nexus check [--config <file> | -c <file> | --config-dir <dir> | -C <dir> | <conf
 | `-c <file>`, `--config <file>` | 待校验的单个配置文件（也可直接作为位置参数 `<config.kdl>` 传入）。 |
 | `-C <dir>`, `--config-dir <dir>` | 待校验的配置目录（加载全部 `*.kdl` 并合并）。 |
 | `--host-override <file>` | 叠加宿主覆盖配置片段后联合校验。 |
-| `--print-merged` | 校验通过后，将合并脱糖后的规范化 KDL 文档打印到 `stdout`。 |
+| `--print-merged` | 校验通过后，将合并目录片段和宿主覆盖后的原生 KDL 写到标准输出。需要展开订阅时用 `provider sync --print-merged`。 |
 
-### `nexus version`
+### `nxd version`
 
 显示二进制版本、目标架构、运行时 I/O 后端、C++ 标准与编译启用的特性开关。
 
 ```sh
-nexus version [--json]
+nxd version [--json]
+nxp version [--json]
+nxc version [--json]
 ```
 
-JSON 输出字段：
+`nxc version --json` 返回 `name`、`version` 和 `features: ["management"]`。用 `nxd version --json` 或 `nxp version --json` 查看内核的平台与 I/O 信息。Linux 桌面包中的私有内核可用完整路径 `/usr/lib/nexus-desktop/nxp version --json` 查询。
 
 - `version`：语义化版本号（如 `"0.1.0"`）
 - `os` / `arch`：目标操作系统与 CPU 架构（如 `"linux"` / `"x86_64"`）
@@ -107,15 +121,15 @@ JSON 输出字段：
 ## 3. 规则集工具 (`rule`)
 
 ```sh
-nexus rule <convert | merge | explain | fetch | watch> ...
+nxc rule <convert | merge | explain | fetch | watch> ...
 ```
 
-### `nexus rule convert`
+### `nxc rule convert`
 
 在 KDL、BEVE、SRS、NXMM 及常见文本规则列表格式之间执行离线转换与语义校验。
 
 ```sh
-nexus rule convert [--overwrite] [--lenient] <in-format> <out-format> <input | -> <output | ->
+nxc rule convert [--overwrite] [--lenient] <in-format> <out-format> <input | -> <output | ->
 ```
 
 - **支持的 `<in-format>`**：`kdl`、`beve`、`srs`（需启用 `srs` 编译特性）、`nxmm`、`json`、`domain-list`、`ipcidr-list`、`classical`、`adguard`
@@ -124,26 +138,26 @@ nexus rule convert [--overwrite] [--lenient] <in-format> <out-format> <input | -
 - **`--overwrite`**：允许原子覆盖已存在的目标文件（默认拒绝覆盖已有文件以防误伤）。
 - **`--lenient`**：在解析第三方文本格式时跳过无法识别的非致命行并输出告警，而不是立即失败。
 
-### `nexus rule merge`
+### `nxc rule merge`
 
 将多个不同来源、不同格式的规则集按顺序合并输出为单个规则集文件。
 
 ```sh
-nexus rule merge [--overwrite] [--lenient] <out-format: beve|kdl|nxmm> <output | -> <format:path>...
+nxc rule merge [--overwrite] [--lenient] <out-format: beve|kdl|nxmm> <output | -> <format:path>...
 ```
 
 示例：
 
 ```sh
-nexus rule merge --overwrite beve merged.beve domain-list:direct-domains.txt ipcidr-list:cn-ip.txt kdl:custom.kdl
+nxc rule merge --overwrite beve merged.beve domain-list:direct-domains.txt ipcidr-list:cn-ip.txt kdl:custom.kdl
 ```
 
-### `nexus rule explain`
+### `nxc rule explain`
 
-基于主配置对单个流量请求（及可选 DNS 问题）执行确定性离线路由/DNS 推演，并支持 CI 断言。详细谓词语义见 [KDL 与 BEVE 规则集说明](../configuration/rule-sets.md)。
+基于主配置对单个流量请求和可选的 DNS 问题推演路由，支持 CI 断言。需要完全离线时传入已展开的原生配置。若传入含 HTTPS 订阅的管理清单，工具在推演前可能联网读取订阅。详细谓词语义见 [KDL 与 BEVE 规则集说明](../configuration/rule-sets.md)。
 
 ```sh
-nexus rule explain <config.kdl> <inbound> <tcp|udp|icmp> <host[:port]> [options...] [key=value...]
+nxc rule explain <config.kdl> <inbound> <tcp|udp|icmp> <host[:port]> [options...] [key=value...]
 ```
 
 | 选项 / 上下文键值 | 说明 |
@@ -171,28 +185,28 @@ nexus rule explain <config.kdl> <inbound> <tcp|udp|icmp> <host[:port]> [options.
 示例：
 
 ```sh
-nexus rule explain config.kdl mixed-in tcp api.example.com:443 \
+nxc rule explain config.kdl mixed-in tcp api.example.com:443 \
   dns-qtype=AAAA source-ip=127.0.0.1 process-name=curl \
   --expect-outbound=proxy-auto
 ```
 
-### `nexus rule fetch`
+### `nxc rule fetch`
 
 使用主配置中声明的具名 `http-clients` 通过 HTTPS 拉取远程规则集，支持 SHA-256 校验、ETag 条件请求缓存与离线缓存回退。
 
 ```sh
-nexus rule fetch <config.kdl> <http-client-name> <https-url> <format: kdl|beve|srs|nxmm> <output> \
+nxc rule fetch <config.kdl> <http-client-name> <https-url> <format: kdl|beve|srs|nxmm> <output> \
   [--sha256 <64-hex>] [--cache-dir <dir>] [--ruleset-cache-max-bytes <bytes>] [--offline-cache]
 
-nexus rule fetch --clear-cache <abs-cache-dir>
+nxc rule fetch --clear-cache <abs-cache-dir>
 ```
 
-### `nexus rule watch`
+### `nxc rule watch`
 
 以固定间隔持续轮询拉取远程规则集，内容变更后通过校验并原子替换目标文件。
 
 ```sh
-nexus rule watch <interval-ms: 100..86400000> <config.kdl> <http-client-name> <https-url> <format: kdl|beve|srs|nxmm> <output> \
+nxc rule watch <interval-ms: 100..86400000> <config.kdl> <http-client-name> <https-url> <format: kdl|beve|srs|nxmm> <output> \
   [--sha256 <64-hex>] [--cache-dir <dir>] [--ruleset-cache-max-bytes <bytes>] [--offline-cache]
 ```
 
@@ -200,18 +214,44 @@ nexus rule watch <interval-ms: 100..86400000> <config.kdl> <http-client-name> <h
 
 ## 4. 节点提供源 (`provider`)
 
-用于离线检查或同步主配置 `proxy-providers` 中声明的本地文件/远程订阅提供源（需配置具名 `http-clients` 用于远程拉取）。
+管理清单在完整的原生配置基础上增加 [`proxy-providers` 和策略组 `use`](../configuration/outbounds.md#52-proxy-providers-节点提供源)。管理工具读取本地文件或通过具名 HTTP 客户端拉取 HTTPS 订阅，筛选节点并生成具体出站、端点和组成员。内核只加载生成的原生配置和它引用的资源。
 
 ```sh
-nexus provider inspect (--config <file> | -c <file> | --config-dir <dir> | -C <dir>) [--offline-cache]
-nexus provider sync    (--config <file> | -c <file> | --config-dir <dir> | -C <dir>) [--offline-cache] [-o <out.kdl> | --output <out.kdl>]
+nxc provider inspect (-c <file> | -C <dir>) [--host-override <file>] [--offline-cache]
+nxc provider sync    (-c <file> | -C <dir>) [--host-override <file>] [--offline-cache] [-o <out.kdl|-> | --print-merged] [--reload]
+nxc provider watch   (-c <file> | -C <dir>) [--host-override <file>] [--offline-cache] -o <out.kdl> [--reload]
 ```
 
 | 子命令 / 选项 | 说明 |
 | --- | --- |
-| `inspect` | 加载并校验全部 `proxy-providers`，打印每个提供源的解析状态、节点数量、标签与协议分布（不输出凭据）。 |
-| `sync` | 刷新远程/本地提供源缓存；指定 `-o`/`--output <out.kdl>` 时写出合并展开后的出站配置片段。 |
-| `--offline-cache` | 仅使用本地持久化缓存，不发起网络请求。 |
+| `inspect` | 读取并展开订阅，打印来源名称、类型、节点数量和可用的 ETag、流量及到期信息。警告写到标准错误。不会发布配置或写出凭据。 |
+| `sync` | 同步一次，校验展开后的完整配置并保存凭据。省略输出参数时只显示摘要，`-o -` 或 `--print-merged` 将原生 KDL 写到标准输出。 |
+| `watch` | 需要至少一个提供源和文件输出。启动时读取一次清单与宿主覆盖，先发布一份配置，再按各源的 `update-interval-ms` 轮询本地文件或 HTTPS 订阅。修改清单或覆盖文件后需重启此命令。 |
+| `-c` / `--config`、`-C` / `--config-dir` | 读取一个清单文件，或按文件名顺序合并目录内的 KDL 片段。 |
+| `-o` / `--output` | 按输出位置校验相对规则路径，再原子替换文件。请事先创建输出目录。输出不得覆盖清单、宿主覆盖、本地订阅或托管文件，也不要把输出 KDL 放入 `-C` 的输入目录。读取订阅前获取 `<输出文件>.lock` 独占锁，直到命令退出。 |
+| `--offline-cache` | 初次加载仍会尝试 HTTPS 请求。遇到允许回退的网络错误，可使用与来源匹配、能解析的本地缓存。后续定时刷新失败时保留该源上次可用的内容。 |
+| `--reload` | 仅 Linux 的 `sync` 和 `watch` 支持。工具须与本机运行中的服务使用同一有效 UID。源清单中应声明该服务的本地 `control socket`，`-o` 必须指向服务正在读取的已有普通文件。 |
+
+首次部署先输出配置并启动服务。示例假设清单已声明本地控制套接字，执行账号可写入当前目录并读取所需凭据。
+
+```sh
+nxc provider sync -c manifest.kdl -o active.kdl
+nxd check -c active.kdl
+nxd run -c active.kdl
+```
+
+在同一目录的另一终端执行 `nxc provider watch -c manifest.kdl -o active.kdl --reload` 即可持续刷新并请求应用。只需更新一次时使用 `sync`。省略 `--reload` 时，发布文件不会主动通知服务。
+
+本地订阅按文件身份、长度和时间戳检测变化。保留修改时间的原子替换也会触发刷新。读取期间文件变化时，本轮沿用旧内容，下一周期重读。
+
+同一输出的发布者使用同一把锁互斥。工具在替换前、写入后和收到重载结果时核对输出。若发现其他程序改写，`watch` 会停止，避免下一次刷新覆盖外部修改。未参与加锁的编辑器仍可能在最终检查与重命名之间写入，编辑前请先停止监视。
+
+**Linux 重载的结果处理**
+
+工具先用 `reload prepare` 确认服务可重载并取得实例 ID 和控制代次。发布后，工具携带内容指纹和实例 ID 请求重载。服务读取自身配置并核对有效 KDL 的字节指纹。重载及后续查询共用 30 秒，工具只向同一实例查询已入队的操作，收到 `succeeded` 才确认生效。请在生成阶段合并宿主覆盖，避免服务端再次叠加使内容不一致。
+
+- 服务确认没有应用候选配置且实例和控制代次均未变化时，工具会尝试恢复旧输出。若文件已被他人改写或无法核实，工具保留现场并报告原因。检查错误信息确认是否恢复成功。
+- 超时、连接中断或应答无法确认时，工具报告 `reload unconfirmed`，保留当前文件。`watch` 会停止并返回非零退出码。请先核对服务状态、日志和磁盘配置，再决定是否重试。
 
 ---
 
@@ -220,7 +260,7 @@ nexus provider sync    (--config <file> | -c <file> | --config-dir <dir> | -C <d
 `workspace` 命令为脚本和无界面部署提供配置合成、订阅刷新、分享与加密同步。图形客户端直接调用相同的配置库，调用路径见[配置边界与数据流](../architecture/config-boundary.md)。
 
 ```sh
-nexus workspace <compose | refresh-subscription | export-share | import-share | seal-sync | open-sync> [args...]
+nxc workspace <compose | refresh-subscription | export-share | import-share | seal-sync | open-sync> [args...]
 ```
 
 | 子命令 | 作用与核心用法 |
@@ -249,12 +289,12 @@ nexus workspace <compose | refresh-subscription | export-share | import-share | 
 将常见代理订阅链接或第三方导出配置离线转换为规范的 Nexus KDL 2.0 配置（或节点 JSON 列表）。
 
 ```sh
-nexus convert-config [options...] <input-file | ->
+nxc convert-config [options...] <input-file | ->
 ```
 
 | 选项 | 说明 |
 | --- | --- |
-| `--from <fmt>` | 输入格式：`auto`（默认自动探测，含 `.ovpn` 自动识别）、`uri`、`base64`、`sip008`、`ovpn` 及主流第三方 YAML / JSON 导入格式（完整格式标识可通过 `nexus convert-config --help` 查询）。 |
+| `--from <fmt>` | 输入格式：`auto`（默认自动探测，含 `.ovpn` 自动识别）、`uri`、`base64`、`sip008`、`ovpn` 及主流第三方 YAML / JSON 导入格式（完整格式标识可通过 `nxc convert-config --help` 查询）。 |
 | `-o <file>`, `--output <file>` | 输出路径（省略或 `-` 输出至 `stdout`）。 |
 | `--emit-nodes-json` | 输出 JSON 对象封包 `{"nodes":[...]}`（而非完整 KDL 配置；转换告警仍输出到 `stderr`），供上层客户端或 `workspace` 消费；每个节点对象含 `tag`、`display_name`、`kind`（`"protocol"` 或 `"custom_kdl"`）、`protocol`、`host`、`port`、`secret_file`、`secret_files`（字符串数组）、`kdl`（独立出站或 `endpoint "<tag>" type="openvpn-client"` KDL 片段），以及仅在 `kind == "protocol"` 时附带的结构化 `node` 对象（当节点可无损映射为结构化 `WorkspaceNode` 且未使用外部路径、显式回退 `--ca-file` 或仅限 KDL 的高级特性时输出，此时不向 `--secrets-dir` 写出重复凭据文件）。**安全提示**：结构化 `node` 对象可包含明文密码、UUID、私钥与内联 PEM 密钥，必须将 `--emit-nodes-json` 输出视为敏感凭据载体妥善保护，切勿记录到日志或写入全局可读文件。 |
 | `--secrets-dir <dir>` | 将提取出的密码、UUID、私钥及 `.ovpn` 内联块（`<ca>` / `<cert>` / `<key>` / `<tls-auth>` / `<tls-crypt>` / `<tls-crypt-v2>` / `<auth-user-pass>`）按独立受限 `0600` 文件原子写入指定目录，并在 KDL 中生成对应的 `*-file` 引用。 |
@@ -282,10 +322,10 @@ Shadowsocks URI 使用 `ss://<userinfo>@<host>:<port>`。可单独对用户信�
 
 ```sh
 # 转换 .ovpn 为含顶层 endpoints { openvpn-client ... } 的完整主配置，并原子写出 0600 凭据文件
-nexus convert-config --from ovpn --secrets-dir /etc/nexus/secrets -o corp-vpn.kdl corp.ovpn
+nxc convert-config --from ovpn --secrets-dir /etc/nexus/secrets -o corp-vpn.kdl corp.ovpn
 
 # 导出规范节点 JSON（--from auto 同样自动识别 .ovpn）
-nexus convert-config --from auto --emit-nodes-json --secrets-dir /etc/nexus/secrets corp.ovpn
+nxc convert-config --from auto --emit-nodes-json --secrets-dir /etc/nexus/secrets corp.ovpn
 ```
 
 ---
@@ -295,7 +335,7 @@ nexus convert-config --from auto --emit-nodes-json --secrets-dir /etc/nexus/secr
 通过 OS 原生本地 IPC（Linux/macOS Unix Domain Socket 或 Windows Named Pipe）直接操控运行中的 Nexus 进程，无需 Bearer Token。完整线规与安全模型见 [本地 IPC (`NEXUS/1`) 参考](ipc.md)。
 
 ```sh
-nexus control <socket-path | pipe-name> [--server-uid <uid>] <subcommand> [args...]
+nxc control <socket-path | pipe-name> [--server-uid <uid>] <subcommand> [args...]
 ```
 
 - `--server-uid <uid>`（仅 POSIX）：显式校验服务端进程的内核对端 UID（在配置了 `read-uid` 的多账户只读场景中必用）。
@@ -315,10 +355,10 @@ nexus control <socket-path | pipe-name> [--server-uid <uid>] <subcommand> [args.
 | `probe-result <id>` | 查询 `probe-outbound` 的异步结果。 |
 | `group-health <group>` | 查看策略组类型、成员状态（`up`/`down`/`stale`/`unknown`/`not-probed`）与最近延迟样本。 |
 | `user-usage <listener-idx>` | 查看指定监听器各认证用户的连接/流与流量配额使用情况。 |
-| `reload` | 将既有主配置热重载排入宿主主循环，返回 `id=<op_id> state=pending`（最终结果与 `restart-reasons` 通过 `operation <id>` 或 `status` 查询）。 |
-| `operation <id>` | 查询最近 64 个异步操作（如 `reload`）的最终状态与 `restart-reasons`。 |
+| `reload` | 请求重载原配置，入队成功后返回操作 ID 和 `state=pending`。订阅发布使用 `reload prepare` 和 `reload <source-id> <instance>`，详见[本地 IPC](ipc.md)。 |
+| `operation <id> [<instance>]` | 查询操作状态及需要重启的原因。提供实例 ID 可避免误查服务重启后复用的操作编号。 |
 | `events [after-id [instance]]` | 按游标读取最近 128 条控制面审计事件。 |
-| `diagnostics` | 返回鉴权放行/拒绝、请求超时与回包失败计数。 |
+| `diagnostics` | 返回鉴权、请求超时、回包失败、DNS 代理超时阶段与本机用户态 TUN 的 TCP 重置计数。 |
 | `log-level [global \| <domain> <level>]` | 查询当前各域日志级别与队列统计，或在线动态调整全局/单域日志级别。 |
 | `logs [-f \| --follow] [--level <lvl>] [--domain <dom>] [--search <text>] [--limit <1..2048>] [--since <seq>]` | 读取或实时跟踪常驻内存环形日志缓冲（`log-ring`；POSIX CLI 支持上述选项及 `-f` 轮询，Windows CLI 透传原生线规参数 `since=`/`level=`/`domain=`/`search=`/`limit=`）。 |
 | `clear-cache [all \| dns \| rulesets \| fakeip]` | 清理运行中内存与持久化缓存。 |
@@ -327,6 +367,12 @@ nexus control <socket-path | pipe-name> [--server-uid <uid>] <subcommand> [args.
 | `dns-query-result <id>` | 获取 `dns-query` 的查询结果 JSON。 |
 | `network-change [generation]` | 通知内核宿主网络已切换，触发网络状态刷新与探测重算。 |
 
+### 排查网页等待和连接重置
+
+连接仍在等待时，用 `connections <listener-idx>` 找到连接 ID，再用 `connection show <id>` 查看详情。TUN 和透明 TCP 的 `upload-only=1` 表示已选择出站，只有上行字节。结合持续时间判断是否值得跟踪。正常连接在收到首包前也会短暂处于这个状态。
+
+若日志环允许 `debug`，使用 `logs --domain tun` 查看路由或建连失败（事件 124）及关闭时仍无下行字节的连接（事件 126）。用 `logs --domain dns` 查看代理 DNS 超时阶段（事件 125）。[各字段的含义与统计范围](control-api.md)适用于本地控制和 HTTP 接口。累计计数只能作为时间线的补充。
+
 ---
 
 ## 8. 状态与缓存维护 (`state`)
@@ -334,9 +380,9 @@ nexus control <socket-path | pipe-name> [--server-uid <uid>] <subcommand> [args.
 对主配置 `state` 块声明的持久化状态目录与缓存目录进行离线检查与维护。
 
 ```sh
-nexus state inspect     --config <file.kdl>
-nexus state clear-cache --config <file.kdl> [--dns] [--rulesets]
-nexus state reset       --config <file.kdl> --target <fakeip | selectors> --confirm
+nxc state inspect     --config <file.kdl>
+nxc state clear-cache --config <file.kdl> [--dns] [--rulesets]
+nxc state reset       --config <file.kdl> --target <fakeip | selectors> --confirm
 ```
 
 | 子命令 | 说明 |
@@ -352,14 +398,14 @@ nexus state reset       --config <file.kdl> --target <fakeip | selectors> --conf
 使用内核内置加密原语（OS CSPRNG）离线生成各类协议所需的密钥、UUID 与自签证书。
 
 ```sh
-nexus generate uuid
-nexus generate reality-keypair
-nexus generate mldsa65
-nexus generate vless-enc
-nexus generate wg-keypair
-nexus generate ss2022-key [16 | 32]
-nexus generate tls-selfsigned [--cn <common-name>] [--days <days>]
-nexus generate ech-keypair [--public-name <hostname>]
+nxc generate uuid
+nxc generate reality-keypair
+nxc generate mldsa65
+nxc generate vless-enc
+nxc generate wg-keypair
+nxc generate ss2022-key [16 | 32]
+nxc generate tls-selfsigned [--cn <common-name>] [--days <days>]
+nxc generate ech-keypair [--public-name <hostname>]
 ```
 
 | 子命令 | 输出内容 |
@@ -377,30 +423,30 @@ nexus generate ech-keypair [--public-name <hostname>]
 
 ## 10. 系统服务与系统代理 (`service` / `system-proxy`)
 
-### `nexus service`
+### `nxc service`
 
-为独立内核生成、安装或管理操作系统守护服务（Linux `systemd`、macOS `launchd`、Windows Service）。
+为独立内核生成、安装或管理操作系统守护服务（Linux `systemd`、macOS `launchd`、Windows Service）。默认服务名为 `nxd`。macOS 的默认 `launchd` 标签为 `org.nexus.core.daemon`。
 
 ```sh
-nexus service install   (--config <path> | -c <path>) [--name <svc>] [--binary <path>] [--workdir <dir>] \
+nxc service install   (--config <path> | -c <path>) [--name <svc>] [--binary <path>] [--workdir <dir>] \
                         [--log <path>] [--description <text>] [--user] [--output-dir <dir>] \
                         [--render-target systemd|launchd|windows|native] [--dry-run]
-nexus service uninstall [--name <svc>] [--user] [--dry-run]
-nexus service <start | stop | restart> [--name <svc>] [--user]
-nexus service status [--name <svc>] [--user] [--json]
+nxc service uninstall [--name <svc>] [--user] [--dry-run]
+nxc service <start | stop | restart> [--name <svc>] [--user]
+nxc service status [--name <svc>] [--user] [--json]
 ```
 
-> **Linux 打包与隔离边界**：独立内核发行包（`nexus`）附带官方 `nexus.service`、`nexus@.service` 及 `/usr/lib/sysusers.d/nexus.conf`（`nexus service install` 系统级模式同样生成静态 `User=nexus`/`Group=nexus` 与 `Configuration/State/Cache/RuntimeDirectory=nexus`，详见 [Linux Systemd 部署指南](../operations/linux-service.md)）；桌面 GUI 包（`nexus-desktop`）**不包含**任何 systemd 单元，且使用完全隔离的 `nexus-desktop` / `NexusDesktop` 配置与运行目录（详见 [跨平台路径与隔离边界](../platform/cross-platform-os-boundaries.md)）。
+Linux 的 `nexus` 包附带 `nxd.service`、`nxd@.service` 和 `/usr/lib/sysusers.d/nexus.conf`。自行安装服务时，`nxc service install` 默认用同目录的 `nxd` 运行服务，也可用 `--binary` 指定内核绝对路径。管理工具包和桌面包都不安装 systemd 单元。详见 [Linux 系统服务](../operations/linux-service.md)和[跨平台路径](../platform/cross-platform-os-boundaries.md)。
 
-### `nexus system-proxy`
+### `nxc system-proxy`
 
 查询或切换当前操作系统的桌面/环境级 HTTP/SOCKS 系统代理设置。
 
 ```sh
-nexus system-proxy status [--json]
-nexus system-proxy on  [--host <ip>] [--port <p> | --http-port <p>] [--socks-port <p>] \
+nxc system-proxy status [--json]
+nxc system-proxy on  [--host <ip>] [--port <p> | --http-port <p>] [--socks-port <p>] \
                        [--bypass <csv>] [--pac-url <url>] [--dry-run] [--shell-env]
-nexus system-proxy off [--dry-run] [--shell-env]
+nxc system-proxy off [--dry-run] [--shell-env]
 ```
 
 - `--shell-env`：不修改 OS 图形设置，改为向 `stdout` 输出可直接 `eval` 的 `export http_proxy=...` / `unset ...` Shell 指令。
@@ -412,38 +458,38 @@ nexus system-proxy off [--dry-run] [--shell-env]
 
 无需启动完整代理服务器即可执行连通性探测、NAT 类型检测、经由指定出站的 HTTP/1.1/2/3 请求测试与 UDP 连通性诊断。
 
-### `nexus tools connect`
+### `nxc tools connect`
 
 测试到目标主机与端口的原始 TCP 建连耗时。
 
 ```sh
-nexus tools connect <host:port> [--timeout-ms <ms>]
+nxc tools connect <host:port> [--timeout-ms <ms>]
 ```
 
-### `nexus tools stun`
+### `nxc tools stun`
 
 向 STUN 服务器查询公网映射地址与端口（附加 `--full` 执行 RFC 5780 NAT 映射/过滤行为探测）。
 
 ```sh
-nexus tools stun [--server <host:port>] [--timeout-ms <ms>] [--full] [--json]
+nxc tools stun [--server <host:port>] [--timeout-ms <ms>] [--full] [--json]
 ```
 
-### `nexus tools fetch`
+### `nxc tools fetch`
 
 发起 HTTP/1.1、HTTP/2 或 HTTP/3 请求，并可选通过指定主配置中的某个具名出站（`-c` + `-o`）经代理链路执行实测。
 
 ```sh
-nexus tools fetch <url> [-c <config.kdl> | --config <config.kdl>] [-o <outbound> | --outbound <outbound>] \
+nxc tools fetch <url> [-c <config.kdl> | --config <config.kdl>] [-o <outbound> | --outbound <outbound>] \
   [-X <GET|HEAD|POST> | --method <...>] [-d <body> | --body <body>] [-H "Header: Value" | --header "..."] \
   [--http <auto|1.1|2|3>] [--timeout-ms <ms>] [--max-body-preview <bytes>] [--ca-file <path>] [--json]
 ```
 
-### `nexus tools udp-probe`
+### `nxc tools udp-probe`
 
 验证直连或经由本地 SOCKS5 UDP ASSOCIATE 转发的 UDP 双向连通性（支持 NTP、DNS、STUN 三类探针；使用 `--socks5` 时 `--target` 必须为数值 IP `<ip:port>`，拒绝域名目标）。
 
 ```sh
-nexus tools udp-probe --kind <ntp|dns|stun> [--target <host:port|ip:port>] [--socks5 <host:port>] \
+nxc tools udp-probe --kind <ntp|dns|stun> [--target <host:port|ip:port>] [--socks5 <host:port>] \
   [--timeout-ms <ms: 默认 3000>] [--attempts <n: 默认 2>] [--json]
 ```
 
@@ -453,11 +499,11 @@ nexus tools udp-probe --kind <ntp|dns|stun> [--target <host:port|ip:port>] [--so
 
 | 环境变量 | 适用范围 | 默认值与行为说明 |
 | --- | --- | --- |
-| `NEXUS_IO_BACKEND` | Linux（编译启用 `io-uring` 特性时） | 可选值：`auto`（默认）、`io_uring`（或 `uring`）、`epoll`。设为 `auto` 或未设置时，内核在启动阶段执行一次轻量内核探测（`io_uring_setup`）：内核支持且未被 seccomp 拦截时自动启用 `io_uring`；遇到 `ENOSYS`/`EPERM`/`EACCES`/`EINVAL`（如 Docker 默认 seccomp 配置或旧内核）时**无缝静默回退至 `epoll`**，无需切换二进制或重新编译。可通过 `nexus version --json` 中的 `backend` 字段确认实际生效值。 |
+| `NEXUS_IO_BACKEND` | Linux（编译启用 `io-uring` 特性时） | 可选值：`auto`（默认）、`io_uring`（或 `uring`）、`epoll`。设为 `auto` 或未设置时，内核在启动阶段执行一次轻量内核探测（`io_uring_setup`）：内核支持且未被 seccomp 拦截时自动启用 `io_uring`；遇到 `ENOSYS`/`EPERM`/`EACCES`/`EINVAL`（如 Docker 默认 seccomp 配置或旧内核）时**无缝静默回退至 `epoll`**，无需切换二进制或重新编译。可通过 `nxd version --json` 中的 `backend` 字段确认实际生效值。 |
 | `NEXUS_NO_WORKER_AFFINITY` | Linux（TCP 多 worker 模式，以及单/多 worker QUIC 宿主） | 默认未设置（混合架构 CPU 自动启用 P-Core 优先亲和性调度；注意 `TuicHost` / `Hysteria2Host` 即使在 `workers 1` 下也会启动独立 worker 线程并调用亲和性绑定）。设为 `1` 或 `true` 时禁用 Linux 混合架构（Intel P-Core / ARM big.LITTLE）自动 worker 亲和性约束，保留操作系统默认调度策略。详见[并发与多线程架构](../architecture/concurrency.md#3-linux-混合架构-cpu-p-core-优先亲和性调度)。 |
 | `NEXUS_WORKER_PIN_STRICT` | Linux（TCP 多 worker 模式，以及单/多 worker QUIC 宿主） | 默认未设置（默认将 worker 线程掩码限定至全部可用 P-Core 与继承亲和性的交集，避免多实例单核冲突；`TuicHost` / `Hysteria2Host` 在 `workers 1` 下同样生效）。设为 `1` 时启用严格 1 对 1 单核绑定：按物理核首线程优先顺序（先全部物理核首线程、再 SMT 兄弟线程）结合进程 PID 加盐轮转分配核心；当 `NEXUS_NO_WORKER_AFFINITY` 生效、非异构拓扑或 `workers` 超出可用 P-Core 数时自动跳过。 |
 | `SSL_CERT_FILE` / `SSL_CERT_DIR` | 全局 TLS 客户端 | 指定自定义系统根证书 PEM 文件或证书目录（`SSL_CERT_DIR` 仅 Unix）的**绝对路径**，供内置证书信任缓存加载。 |
-| `HOME` | POSIX `nexus service --user` | 用于解析用户态服务单元安装路径（如 `~/.config/systemd/user` 或 `~/Library/LaunchAgents`）。 |
+| `HOME` | POSIX 上的 `service install --user` | 用于解析用户态服务单元安装路径（如 `~/.config/systemd/user` 或 `~/Library/LaunchAgents`）。 |
 | `NEXUS_TUN_FD_SOCK` | 平台集成（内部） | 供上层宿主（如移动端/沙箱桥接）向内核传递预创建 TUN 文件描述符的内部控制 socket 路径。 |
 | `<自定义变量名>` | `workspace seal-sync` / `open-sync` | 配合 `--passphrase-env <VAR>` 从环境变量读取同步加密口令，避免口令出现在进程命令行参数中。 |
 
@@ -467,7 +513,8 @@ nexus tools udp-probe --kind <ntp|dns|stun> [--target <host:port|ip:port>] [--so
 
 | 信号 / 事件 | 适用命令 | 行为 |
 | --- | --- | --- |
-| `SIGINT` / `SIGTERM`（Windows：`Ctrl+C` 或命名事件 `Local\nexus-stop-<PID>`） | `run`、`rule watch` | 停止接入新连接，在 `shutdown-grace-ms`（默认 `0`，建议服务端设 `3000`–`5000`）内排空存量活跃会话，刷新日志与持久化状态并删除自建本地 socket 后以退出码 `0` 退出。 |
+| `SIGINT` / `SIGTERM`（Windows 使用 `Ctrl+C` 或命名事件 `Local\nexus-stop-<PID>`） | `run` | 停止接入新连接，在 `shutdown-grace-ms`（默认 `0`）内排空存量活跃会话，刷新日志与持久化状态并删除自建本地 socket 后退出。 |
+| `SIGINT` / `SIGTERM` | `rule watch`、`provider watch` | 取消等待和正在进行的刷新。停止监视不会停止转发服务。 |
 | `SIGHUP`（仅 POSIX） | `run` | 异步触发主配置热重载与日志文件重开（与控制面 `reload` 共用同一重载边界：可热切换变更零中断生效，涉及需重启边界的变更会记录 `restart_required` 与 `restart_reasons` 而保留旧运行时）。 |
 | `SIGUSR1`（仅 POSIX） | `run --traffic-stats` | 立即向 `stderr` 打印所有监听器与活动连接的实时流量统计快照。 |
 | `SIGPIPE`（仅 POSIX） | `run` | 进程运行期忽略，防止对端意外关闭连接或 splice 管道时终止进程。 |

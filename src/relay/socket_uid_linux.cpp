@@ -307,10 +307,7 @@ namespace relay {
             if ((!paths.empty() || !pkg.empty()) && !closed &&
                 (co_await local_socket_owner(context, stop.get_token(), peer, destination)) == owner) {
                 auto& ex = ensure_mutable_extras();
-                if (!paths.empty()) {
-                    ex.process_path = paths.front();
-                    ex.process_paths = std::move(paths);
-                }
+                if (!paths.empty()) ex.set_process_paths(std::move(paths));
                 if (gid) source_gid = gid;
                 if (!pkg.empty()) ex.package_name = std::move(pkg);
             }

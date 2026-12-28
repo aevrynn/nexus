@@ -1,14 +1,15 @@
 module cli.gen_tools;
 
 import std;
+import cli.commands;
 import diagnostics.udp_probe;
 
 namespace cli {
     auto nexus_tools_udp_probe(int argc, char** argv) -> int {
-        constexpr std::string_view usage =
-            "usage: nexus tools udp-probe --kind <ntp|dns|stun> [--target <host:port|ip:port>] "
+        constexpr cli::Usage usage{
+            "usage: {} tools udp-probe --kind <ntp|dns|stun> [--target <host:port|ip:port>] "
             "[--socks5 <host:port>] [--timeout-ms 3000] [--attempts 2] [--json]\n"
-            "  note: --socks5 requires a numeric IP --target (<ip:port>).\n";
+            "  note: --socks5 requires a numeric IP --target (<ip:port>).\n"};
         if (argc >= 2 && std::string_view(argv[1]) == "--help") { std::cout << usage; return 0; }
         diagnostics::UdpProbeOptions opts{}; bool json_out = false;
         for (int i = 1; i < argc; ++i) {

@@ -14,7 +14,7 @@ sysroot = "glibc@system"
 default = { path = "../../3rdparty/mcpp-index" }
 
 [dependencies]
-nexus = { path = "../..", default-features = false, features = ["tun-inbound"] }
+nexus = { path = "../..", default-features = false, features = ["tun-inbound", "runtime-only"] }
 
 [build]
 lock_wait = "5m"

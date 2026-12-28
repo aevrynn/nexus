@@ -3,8 +3,8 @@
 import base64, concurrent.futures, hashlib, os, pathlib, signal, socket, struct, subprocess, sys, tempfile, threading, time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-_C = sorted((ROOT / "target").glob("**/bin/nexus"), key=lambda p: p.stat().st_mtime, reverse=True)
-NEXUS_BIN = pathlib.Path(os.environ.get("NEXUS_BIN", str(_C[0]) if _C else str(ROOT / "target/bin/nexus")))
+_C = sorted((ROOT / "target").glob("**/bin/nxd"), key=lambda p: p.stat().st_mtime, reverse=True)
+NEXUS_BIN = pathlib.Path(os.environ.get("NEXUS_BIN", str(_C[0]) if _C else str(ROOT / "target/bin/nxd")))
 SSHD_BIN = pathlib.Path("/usr/bin/sshd")
 SSH_KEYGEN = pathlib.Path("/usr/bin/ssh-keygen")
 
@@ -137,7 +137,7 @@ def start_sshd(d: pathlib.Path, host_key: pathlib.Path, auth_keys: pathlib.Path,
 
 def start_nexus(cfg: pathlib.Path, socks_port: int, name: str) -> subprocess.Popen:
     proc = subprocess.Popen([str(NEXUS_BIN), "run", "--config", str(cfg)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    wait_tcp(socks_port, proc, f"nexus({name})")
+    wait_tcp(socks_port, proc, f"nxd({name})")
     return proc
 
 
@@ -219,7 +219,7 @@ def write_ssh_config(path: pathlib.Path, socks_port: int, ssh_port: int, key_fil
 
 def main() -> int:
     if not NEXUS_BIN.is_file() or not SSHD_BIN.is_file() or not SSH_KEYGEN.is_file():
-        print("missing nexus binary or openssh binaries", file=sys.stderr)
+        print("missing nxd or OpenSSH binaries", file=sys.stderr)
         return 1
 
     echo = TcpEchoServer()

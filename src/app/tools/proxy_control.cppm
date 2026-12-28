@@ -89,6 +89,7 @@ export namespace cli::run_detail {
                     row.id, idx, relay::traffic_protocol_name(row.protocol), control_path(row.path),
                     row.destination_port, dur, row.can_close ? 1 : 0, row.bytes.upload(), row.bytes.download(),
                     row.bytes.direct_upload, row.bytes.direct_download, row.bytes.proxy_upload, row.bytes.proxy_download);
+                if (row.upload_only()) out += " upload-only=1";
                 if (!row.inbound_name.empty()) append_control(out, " inbound={}", control_name(row.inbound_name));
                 if (row.source) append_control(out, " source={}", control_endpoint(*row.source));
                 if (!row.process_path.empty()) append_control(out, " process-path={:?}", row.process_path);
@@ -112,13 +113,22 @@ export namespace cli::run_detail {
         if (command == "diagnostics" && args.size() == 1) {
             return control_diagnostics(control.diagnostics());
         }
-        if (command == "reload" && args.size() == 1) {
+        if (command == "reload" && (args.size() == 1 || (!include_reload_restart &&
+                (args.size() == 3 || (args.size() == 2 && args[1] == "prepare"))))) {
             if (!running || !reload_supported) return std::unexpected("reload-unavailable");
+            if (args.size() == 2) {
+                if (operations.pending()) return std::unexpected("reload-busy");
+                return std::format("instance={} control-generation={}\n",
+                    operations.resolve_instance(control.instance()), operations.generation());
+            }
+            if (args.size() == 3 && args[2] != operations.resolve_instance(control.instance()))
+                return std::unexpected("stale-instance");
             if (include_reload_restart && reload_preflight) {
                 auto pre = (*reload_preflight)();
                 return operations.queue_reload(pre.restart_required, pre.restart_reasons, true);
             }
-            return operations.queue_reload(false, {}, include_reload_restart);
+            return operations.queue_reload(false, {}, include_reload_restart,
+                args.size() == 3 ? args[1] : std::string_view{}, control.instance());
         }
         if (command == "flush-fakeip" && args.size() == 1) {
             auto flushed = LiveDnsQueryHub::instance().flush_active_fakeip();
@@ -228,31 +238,31 @@ export namespace cli::run_detail {
         }
         if (command == "probe" && args.size() == 2) {
             if (!running) return std::unexpected("unknown-group");
-            auto group = std::ranges::find(running->selectors, args[1], [](auto const& x) noexcept -> auto const& { return x.name; });
-            if (group == running->selectors.end()) return std::unexpected("unknown-group");
-            if (group->mode != config::OutboundGroupMode::url_test && group->mode != config::OutboundGroupMode::fallback &&
-                (group->mode != config::OutboundGroupMode::load_balance || group->probe.url.empty()))
+            auto index = config::selector_index(*running, args[1]);
+            if (!index) return std::unexpected("unknown-group");
+            auto const& group = running->selectors[*index];
+            if (group.mode != config::OutboundGroupMode::url_test && group.mode != config::OutboundGroupMode::fallback &&
+                (group.mode != config::OutboundGroupMode::load_balance || group.probe.url.empty()))
                 return std::unexpected("not-probe-group");
-            auto index = static_cast<std::size_t>(group - running->selectors.begin());
-            auto round = health ? health->trigger_probe(index) : nullptr;
+            auto round = health ? health->trigger_probe(*index) : nullptr;
             if (!round) return std::unexpected("probe-unavailable");
             return std::format("group={} probe=triggered id={} state=pending\n",
-                control_name(group->name), operations.track_probe(std::move(round)));
+                control_name(group.name), operations.track_probe(std::move(round)));
         }
-        if (command == "operation" && args.size() == 2)
-            return operations.operation(args[1]);
+        if (command == "operation" && (args.size() == 2 || args.size() == 3))
+            return operations.operation(args[1], args.size() == 3 ? args[2] : std::string_view{}, control.instance());
         if (command == "group-health" && args.size() == 2) {
             if (!running) return std::unexpected("unknown-group");
-            auto group = std::ranges::find(running->selectors, args[1], [](auto const& x) noexcept -> auto const& { return x.name; });
-            if (group == running->selectors.end()) return std::unexpected("unknown-group");
-            auto index = static_cast<std::size_t>(group - running->selectors.begin());
+            auto index = config::selector_index(*running, args[1]);
+            if (!index) return std::unexpected("unknown-group");
+            auto const& group = running->selectors[*index];
             auto generation = network ? std::optional(network->generation) : std::nullopt;
-            auto overridden = health && health->override_member(index).has_value();
+            auto overridden = health && health->override_member(*index).has_value();
             auto result = std::format("group={} mode={} selected={}{}\n",
-                control_name(group->name), control_group_mode(group->mode), control_name(group->selected),
+                control_name(group.name), control_group_mode(group.mode), control_name(group.selected),
                 overridden ? " override=1" : "");
-            for (auto const& [member, name] : std::views::enumerate(group->members)) {
-                auto row = health ? health->observe(*running, index, member, generation) :
+            for (auto const& [member, name] : std::views::enumerate(group.members)) {
+                auto row = health ? health->observe(*running, *index, member, generation) :
                     OutboundGroupHealth::Observation{.outbound = config::configured_outbound_index(*running, name), .state = "not-probed"};
                 append_control(result, "member={} state={} probing={}", control_name(name), row.state, row.probing ? 1 : 0);
                 if (row.outbound && *row.outbound < outbound_names.size())
@@ -412,6 +422,7 @@ export namespace cli::run_detail {
                     row.source ? row.source->port : 0, row.destination_port, row.can_close ? 1 : 0,
                     row.bytes.upload(), row.bytes.download(),
                     row.bytes.direct_upload, row.bytes.direct_download, row.bytes.proxy_upload, row.bytes.proxy_download);
+                if (row.upload_only()) result += " upload-only=1";
                 if (!row.process_path.empty()) append_control(result, " process-path={:?}", row.process_path);
                 if (row.source_uid) append_control(result, " source-uid={}", *row.source_uid);
                 if (row.transparent_datagram) {
@@ -442,55 +453,37 @@ export namespace cli::run_detail {
         }
         if (command == "select" && args.size() >= 3 && args.size() <= 5) {
             if (!running) return std::unexpected("selection-unavailable");
-            auto requested = *running;
-            auto group = std::ranges::find(requested.selectors, args[1], [](auto const& x) noexcept -> auto const& { return x.name; });
-            if (group == requested.selectors.end()) return std::unexpected("unknown-group");
-            auto index = static_cast<std::size_t>(group - requested.selectors.begin());
-            if (group->mode == config::OutboundGroupMode::url_test) {
-                if (!health) return std::unexpected("selection-unavailable");
-                auto generation = network ? std::optional(network->generation) : std::nullopt;
-                bool const reset = args[2] == "--auto";
-                auto const now = std::chrono::steady_clock::now();
-                std::string target_member;
-                if (reset) {
-                    auto best = health->best_up_member(*running, index, generation, now);
-                    target_member = best ? std::string(*best) : group->selected;
-                } else {
-                    if (std::ranges::find(group->members, args[2]) == group->members.end())
-                        return std::unexpected("unknown-group-member");
-                    target_member = std::string(args[2]);
-                }
-                group->selected = target_member;
-                // Rebinding preserves an explicit UDP selection. Drop the old one
-                // so a manual choice or reset also moves UDP when supported.
-                group->selected_udp.clear();
-                if (!config::outbound_supports_udp(*running, target_member)) {
-                    if (auto udp = health->best_up_member(*running, index, generation, now, true))
-                        group->selected_udp = *udp;
-                }
-                auto candidate = config::reselect_outbounds(*running, requested);
-                if (!candidate) return std::unexpected(std::move(candidate.error()));
-                auto published = publish(*candidate, args[1], target_member, false);
-                if (!published) return std::unexpected(std::move(published.error()));
-                if (reset) health->clear_override(index);
-                else health->set_override(index, target_member);
-                *running = std::move(*candidate);
-                if (route_mode) route_mode->sync(*running);
-                operations.published(); operations.record(ControlOperations::EventKind::selector_changed);
-                return std::format("group={} selected={} override={}\n", control_name(args[1]), control_name(target_member), reset ? 0 : 1);
+            auto index = config::selector_index(*running, args[1]);
+            if (!index) return std::unexpected("unknown-group");
+            auto const& group = running->selectors[*index];
+            bool const manual = group.mode == config::OutboundGroupMode::select;
+            if (!manual && group.mode != config::OutboundGroupMode::url_test) return std::unexpected("group-is-automatic");
+            if (!manual && !health) return std::unexpected("selection-unavailable");
+            bool const reset = !manual && args[2] == "--auto";
+            auto target = args[2];
+            auto generation = network ? std::optional(network->generation) : std::nullopt;
+            auto const now = manual ? std::chrono::steady_clock::time_point{} : std::chrono::steady_clock::now();
+            if (reset) target = health->best_up_member(*running, *index, generation, now).value_or(group.selected);
+            auto member = config::selector_member_index(group, target);
+            if (!member) return std::unexpected("unknown-group-member");
+            // Clear the old UDP override so UDP follows the new TCP member when supported.
+            config::SelectorUpdate update{*index, member};
+            if (!manual && !config::outbound_supports_udp(*running, target)) {
+                if (auto udp = health->best_up_member(*running, *index, generation, now, true))
+                    update.udp_member = *udp;
             }
-            if (group->mode != config::OutboundGroupMode::select) return std::unexpected("group-is-automatic");
-            if (std::ranges::find(group->members, args[2]) == group->members.end()) return std::unexpected("unknown-group-member");
-            group->selected = args[2];
-            auto candidate = config::reselect_outbounds(*running, requested);
+            auto candidate = config::reselect_outbounds(*running, std::span(&update, 1));
             if (!candidate) return std::unexpected(std::move(candidate.error()));
-            auto response = std::format("group={} selected={}\n", control_name(args[1]), control_name(args[2]));
-            auto published = publish(*candidate, args[1], args[2], true);
+            auto response = manual ? std::format("group={} selected={}\n", control_name(args[1]), control_name(target)) :
+                std::format("group={} selected={} override={}\n", control_name(args[1]), control_name(target), reset ? 0 : 1);
+            auto published = publish(*candidate, args[1], target, manual);
             if (!published) return std::unexpected(std::move(published.error()));
+            if (reset) health->clear_override(*index);
+            else if (!manual) health->set_override(*index, target);
             *running = std::move(*candidate);
             if (route_mode) route_mode->sync(*running);
             operations.published(); operations.record(ControlOperations::EventKind::selector_changed);
-            if (!*published) return std::unexpected("selector-active-persistence-uncertain");
+            if (manual && !*published) return std::unexpected("selector-active-persistence-uncertain");
             return response;
         }
         return std::unexpected("invalid-command-or-arguments");

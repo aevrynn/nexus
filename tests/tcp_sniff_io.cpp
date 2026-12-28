@@ -101,12 +101,16 @@ auto route(io::local_stream_socket& reader,io::local_stream_socket& writer,bool&
 }
 
 auto candidates() -> bool {
+    namespace r = ::rules;
     s::RouteCandidates owner;
     ::rules::ProgramInput input;
     if(owner.view())return false;
     std::array<io::endpoint,2> endpoints{io::endpoint(io::ipv4_address::loopback(),80),io::endpoint(io::ipv6_address::loopback(),80)};
     if(!owner.assign(endpoints,input) || !input.candidates || !owner.view() || owner.view()->size()!=2 || (*owner.view())[0].size!=4 ||
         (*owner.view())[0].bytes[0]!=127 || (*owner.view())[1].size!=16 || (*owner.view())[1].bytes[15]!=1)return false;
+    std::ranges::reverse(endpoints);
+    if(!owner.assign(endpoints,input) || (*owner.view())[1].size!=4 ||
+       !std::ranges::all_of(std::span((*owner.view())[1].bytes).subspan(4), [](auto b){return !b;}))return false;
     std::array<io::endpoint,257> many{};
     for(auto& ep : many) ep = io::endpoint(io::ipv4_address::loopback(), 80);
     // Default RouteCandidates is unbounded (dynamic spill past 8-entry SBO).
@@ -116,7 +120,18 @@ auto candidates() -> bool {
     if(!bounded.assign(endpoints,input) || bounded.assign(many,input) || !bounded.view() || bounded.view()->size()!=2)return false;
     input.ip="127.0.0.1";
     if(owner.assign({},input) || owner.view()->size()!=257)return false;
-    input.ip.reset();
+    if (bounded.replace_literal(many,input) || input.ip!="127.0.0.1") return false;
+    if (!owner.replace_literal(endpoints,input) || input.ip || owner.view()->size()!=2) return false;
+    r::RouteDestination dest;
+    input.explicit_domain="original.example";
+    input.sniffed_domain="detected.example";
+    dest.apply({.kind=r::ProgramActionKind::sniff,.sniff_override_destination=true});
+    if (dest.domain(input)!="detected.example" || dest.lookup_domain(input)!="original.example") return false;
+    input.protocol=r::Protocol::dns;
+    if (dest.domain(input)!="original.example") return false;
+    input.protocol.reset();
+    dest.apply({.kind=r::ProgramActionKind::route_options,.override_address="final.example",.override_port=8443});
+    if (dest.sniffed(input) || dest.domain(input)!="original.example" || dest.dial_port(443)!=8443) return false;
     return owner.assign({},input) && owner.view() && owner.view()->empty() && input.candidates && input.candidates->empty();
 }
 
@@ -136,10 +151,70 @@ auto resolve(bool& passed) -> c::task<> {
     r::ProgramCursor cursor;r::ProgramInput input{.explicit_domain="site.example",.port=443};
     auto pending=cursor.poll(*program,input);if(!pending || !pending->step)co_return;
     s::RouteCandidates candidates;std::vector<io::endpoint> endpoints;FakeResolver resolver;
-    auto result=co_await s::resolve_tcp_action(cursor,*pending->step,input,candidates,endpoints,resolver,Clock::now()+1s);
+    s::TcpResolution resolution;
+    auto result=co_await s::resolve_tcp_action(cursor,*pending->step,input,candidates,endpoints,resolver,resolution,Clock::now()+1s);
     if(!result || endpoints.size()!=2 || !input.candidates || input.candidates->size()!=2)co_return;
     auto next=cursor.poll(*program,input);
-    passed=next && next->step && next->step->action.kind==r::ProgramActionKind::route && next->step->action.outbound==1;
+    if(!next || !next->step || next->step->action.kind!=r::ProgramActionKind::route || next->step->action.outbound!=1)co_return;
+    // Two resolutions exercise the retained literal after input.ip has been
+    // replaced by candidates. Only the latest action controls the dial target.
+    for (bool route_only : {false, true}) {
+        rules.front().action.route_only = !route_only;
+        auto again = rules.front();
+        again.action.route_only = route_only;
+        std::array ordered{rules.front(), again, rules.back()};
+        auto compiled = r::RouteProgram::compile(ordered, 2);
+        if (!compiled) co_return;
+        for (std::string_view ip : {"192.0.2.90", "2001:db8::90"}) {
+            r::ProgramCursor steps;
+            r::ProgramInput request{.reverse_domain="reverse.example", .sniffed_domain="site.example",
+                                    .ip=ip, .port=443, .network=r::Network::tcp, .protocol=r::Protocol::tls, .tls_ech=true};
+            s::TcpResolution target;
+            s::RouteCandidates addresses;
+            for (unsigned i=0; i<2; ++i) {
+                auto action=steps.poll(*compiled,request);
+                if (!action || !action->step) co_return;
+                auto ok=co_await s::resolve_tcp_action(steps,*action->step,request,addresses,endpoints,resolver,target,Clock::now()+1s);
+                if (!ok || request.ip || !request.candidates || request.candidates->size()!=2) co_return;
+            }
+            auto matched=steps.poll(*compiled,request);
+            if (!matched || !matched->step || matched->step->action.outbound!=1) co_return;
+            auto dial=target.dial_address({},false);
+            if (route_only ? dial!=ip : dial.has_value()) co_return;
+            if (!target.sniffed || target.dial_address({},true) ||
+                target.dial_address("override.example",false)!="override.example") co_return;
+        }
+    }
+    rules.front().action.route_only=true;
+    auto only=r::RouteProgram::compile(rules,2);
+    if (!only) co_return;
+    for (bool fakeip : {false, true}) {
+        r::ProgramInput request{.sniffed_domain="outer.example",.port=443,.network=r::Network::tcp};
+        if (fakeip) request.fakeip_domain="site.example";
+        else request.explicit_domain="site.example";
+        r::ProgramCursor steps;
+        auto action=steps.poll(*only,request);
+        if (!action || !action->step) co_return;
+        s::TcpResolution target;
+        s::RouteCandidates addresses;
+        auto ok=co_await s::resolve_tcp_action(steps,*action->step,request,addresses,endpoints,resolver,target,Clock::now()+1s);
+        if (!ok || target.sniffed || !target.route_only || target.dial_address({},false) || endpoints.size()!=2) co_return;
+    }
+    for (bool missing : {true, false}) {
+        r::ProgramInput request{.sniffed_domain=missing ? "missing.example" : "site.example",.ip="192.0.2.90",
+                                .port=443,.network=r::Network::tcp};
+        r::ProgramCursor steps;
+        auto action=steps.poll(*only,request);
+        if (!action || !action->step) co_return;
+        s::TcpResolution target;
+        s::RouteCandidates bounded(1);
+        std::vector<io::endpoint> original{io::endpoint(io::ipv4_address({192,0,2,90}),443)};
+        auto failed=co_await s::resolve_tcp_action(steps,*action->step,request,bounded,original,resolver,target,Clock::now()+1s);
+        if (failed || failed.error()!=(missing ? s::RouteResolveError::lookup : s::RouteResolveError::invalid_candidates) ||
+            request.ip!="192.0.2.90" || request.candidates || !steps.pending() || target.route_only ||
+            original.size()!=1 || original.front().address().to_string()!="192.0.2.90") co_return;
+    }
+    passed=true;
 }
 
 auto replay(io::local_stream_socket& sender,io::local_stream_socket& receiver,bool& passed) -> c::task<> {

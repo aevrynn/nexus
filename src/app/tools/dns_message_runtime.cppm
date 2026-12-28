@@ -136,23 +136,41 @@ export namespace cli {
         auto prepare(config::Config const&, std::span<DnsProtection const>, dns::MessageRuleSource = {},
             DnsMessageRuntime const* previous = nullptr, std::shared_ptr<dns::ReverseCache> reverse = {},
             relay::SharedOutboundsHandle shared_outbounds = {}, std::uint64_t config_generation = 0) -> std::expected<void, std::string>;
-        [[nodiscard]] auto shared_outbounds_handle() const noexcept -> relay::SharedOutboundsHandle;
+        [[nodiscard]] auto shared_outbounds_handle() const noexcept -> relay::SharedOutboundsHandle {
+            auto const* r = current_routes();
+            return r ? r->shared_outbounds_handle() : relay::SharedOutboundsHandle{};
+        }
 #ifdef NEXUS_ENABLE_FAKEIP
-        auto fakeip() const -> std::shared_ptr<dns::FakeIpShared>;
+        auto fakeip() const -> std::shared_ptr<dns::FakeIpShared> {
+            auto const& p = current_program();
+            return p ? p->fakeip : nullptr;
+        }
 #endif
         auto start(bool admit = true) -> std::expected<void, std::string>;
-        auto admit() noexcept -> void;
+        auto admit() noexcept -> void { if (active_) active_->admit(); }
         // Lifecycle operations are serialized by the host control thread.
         auto same_binding(DnsMessageRuntime const&) const noexcept -> bool;
-        auto replace_program(DnsMessageRuntime& prepared_candidate) noexcept -> void;
-        auto swap(DnsMessageRuntime&) noexcept -> void;
-        auto has_listeners() const noexcept -> bool;
-        auto healthy() const noexcept -> bool;
-        auto begin_drain() noexcept -> void;
-        auto drained() noexcept -> bool;
+        auto replace_program(DnsMessageRuntime& candidate) noexcept -> void {
+            if (active_) active_->replace_program(std::move(candidate.staged_program_));
+            else staged_program_ = std::move(candidate.staged_program_);
+        }
+        auto swap(DnsMessageRuntime& other) noexcept -> void {
+            std::swap(logs_, other.logs_);
+            std::swap(hook_owner_, other.hook_owner_);
+            staged_program_.swap(other.staged_program_);
+            staged_routes_.swap(other.staged_routes_);
+            active_.swap(other.active_);
+        }
+        auto has_listeners() const noexcept -> bool { return active_ && active_->tcp != nullptr; }
+        auto healthy() const noexcept -> bool { return !active_ || active_->healthy.load(std::memory_order_acquire); }
+        auto begin_drain() noexcept -> void { if (active_) active_->begin_drain(); }
+        auto drained() noexcept -> bool {
+            return !active_ || !active_->tcp || active_->drained.load(std::memory_order_acquire);
+        }
         auto checkpoint() noexcept -> void;
         auto clear_live_cache() noexcept -> void;
         auto reset_network() noexcept -> void;
+        auto retire_idle_detours(std::span<std::size_t const> outbounds) noexcept -> void;
         [[nodiscard]] auto active_dns_context() const -> ActiveDnsContextSnapshot;
         auto reclaim_memory(bool hard) noexcept -> void;
         auto stop() noexcept -> void;

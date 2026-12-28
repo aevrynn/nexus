@@ -1,4 +1,23 @@
 void test_control_snapshots() {
+    constexpr std::string_view head = "POST /v1/mode?tag=x HTTP/1.1\r\nHost: x\r\nContent-Length: 2048\r\n\r\n";
+    for (std::size_t split = 0; split <= head.size(); ++split) {
+        RequestFraming framing;
+        std::string input(head.substr(0, split));
+        require(framing.update(input, 0) == RequestStatus::incomplete, "partial request");
+        input.append(head.substr(split)).append(512, 'x');
+        require(framing.update(input, split) == RequestStatus::incomplete, "request body in progress");
+        auto previous = input.size();
+        input.append(1536, 'x').append("extra");
+        require(framing.update(input, previous) == RequestStatus::ready &&
+            framing.request_size == head.size() + 2048, "framing stops at the declared body length");
+        auto req = parse_http_request_head(std::string_view(input).substr(0, framing.request_size), framing.header_end);
+        require(req.valid && req.target == "/v1/mode?tag=x" && req.path == "/v1/mode" && req.query == "tag=x" &&
+            req.body.size() == 2048 && req.body.back() == 'x', "request views refer to the complete buffer");
+    }
+    require(RequestFraming{}.update("POST / HTTP/1.1\r\nContent-Length: 65537\r\n\r\n", 0) == RequestStatus::too_large &&
+        RequestFraming{}.update("POST / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n", 0) ==
+            RequestStatus::invalid_length, "rejected lengths do not await the body");
+
     auto const max_id = std::numeric_limits<std::uint64_t>::max();
     ControlSnapshot snap{};
     snap.connections = {{.id = max_id}, {.id = 3}, {.id = 7}, {.id = 1}};
@@ -21,12 +40,41 @@ void test_control_snapshots() {
     require(render_connections_json(snap, {}, {}, 0).starts_with(R"({"connections":[{"id":"18446744073709551615")"),
         "unbounded output keeps input order");
 
+    ControlSnapshot outbounds;
+    auto& group = outbounds.groups.emplace_back();
+    group.name = "g\"";
+    group.mode = "selector";
+    group.selected = "A";
+    group.selected_udp = "B";
+    group.selected_udp_display_name = "香港";
+    group.members.push_back({.name = "A", .state = "up", .latency_ms = 0, .ewma_ms = 1, .last_status = 204,
+        .breaker_open = true, .type = "snell", .protocol = "snell", .kind = "outbound", .version = 6});
+    group.members.push_back({.name = "B", .state = "unknown", .kind = "endpoint", .system = false});
+    auto groups = render_outbounds_response_json(outbounds);
+    require(is_valid_json_object(groups) && !groups.contains("endpoints") &&
+        groups.contains(R"("name":"g\"")") && groups.contains(R"("selected_udp":"B","selected_udp_display_name":"香港")") &&
+        groups.contains(R"("version":6,"latency_ms":0,"ewma_ms":1,"last_status":204,"breaker_open":true)") &&
+        groups.contains(R"("kind":"endpoint","system":false)"), "group JSON preserves zero and false optionals");
+    outbounds.endpoints.push_back({.name = "B", .type = "wireguard", .state = "running", .peers = 0,
+        .addresses = {"first\naddress", "second"}});
+    auto endpoints = render_endpoints_json(outbounds);
+    auto combined = render_outbounds_response_json(outbounds);
+    require(is_valid_json_object(endpoints) && is_valid_json_object(combined) &&
+        endpoints.contains(R"("peers":0,"addresses":["first\naddress","second"])") &&
+        combined.ends_with(endpoints.substr(1)), "standalone and group endpoint objects match");
+
     WsPeer peer{};
     std::vector<SnapshotFields> requested;
     auto fetch = [&](SnapshotFields fields, std::optional<std::uint64_t>) {
         requested.push_back(fields);
         return snap;
     };
+    Peer logs{};
+    require(!setup_sse_peer(logs, StreamKind::logs, "stream=1&tail=1", {}, fetch) && !logs.writing &&
+        !setup_sse_peer(logs, StreamKind::logs, "stream=1&limit=%XZ", {}, fetch), "reject malformed log streams");
+    require(setup_sse_peer(logs, StreamKind::logs, "stream=1&since=42&limit=5&level=info&search=%252F", {}, fetch) &&
+        logs.stream_cursor == "42" && logs.stream_filters == std::vector<std::string>{"level=info", "search=%2F"} &&
+        requested.empty(), "decode SSE filters once and keep the cursor separate");
     push_ws_snapshots(peer, kWsChanConnections | kWsChanMetrics, fetch);
     require(requested.size() == 1 && requested.front() ==
         (SnapshotFields::meta | SnapshotFields::listeners | SnapshotFields::connections), "one snapshot for both channels");

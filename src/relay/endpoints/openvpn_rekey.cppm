@@ -157,8 +157,6 @@ export namespace relay::ovpn_detail {
              cfg.tls_auth_mode == config::OpenVpnTlsAuthMode::tls_crypt) && !static_key)
             return std::unexpected("OpenVPN tls-auth-mode requires static-key-file");
 
-        auto fp = tls::parse_fingerprint(config::tls_fingerprint_name(cfg.fingerprint));
-        if (!fp) return std::unexpected("invalid OpenVPN TLS fingerprint");
         std::uint16_t kx = cfg.key_exchange == config::TlsKeyExchange::x25519 ? 0x001d : 0x11ec;
         std::vector<std::string_view> alpn_views;
         alpn_views.reserve(cfg.alpn.size());
@@ -181,7 +179,7 @@ export namespace relay::ovpn_detail {
             if (!cred) return std::unexpected("OpenVPN TLS client credential: " + cred.error());
             tls_id->client_credential = tls::make_shared_client_credential(std::move(*cred));
         }
-        auto shaped = tls::ShapedClientProfile::create(std::move(*tls_id), *fp);
+        auto shaped = tls::ShapedClientProfile::create(std::move(*tls_id), cfg.fingerprint);
         if (!shaped) return std::unexpected(shaped.error());
         return LoadedClientSecrets{std::move(*shaped), std::move(pw), std::move(static_key), std::move(v2_key)};
     }

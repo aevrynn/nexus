@@ -1,6 +1,6 @@
 # Nexus 独立内核 KDL 2.0 主配置权威规范
 
-Nexus 主配置使用 KDL 2.0。下面按用途列出允许的顶层组件和各组件的字段说明。
+Nexus 主配置使用 KDL 2.0。`nxd check`、`nxd run` 和重载只接受原生配置。包含 [`proxy-providers` 或策略组 `use`](outbounds.md#52-proxy-providers-节点提供源) 的文件属于管理清单，先用 [`nxc provider sync` 或 `watch`](../reference/cli.md#4-节点提供源-provider) 生成原生配置。
 
 | 配置手册 | 覆盖范围 |
 | --- | --- |
@@ -21,7 +21,7 @@ Nexus 主配置使用 KDL 2.0。下面按用途列出允许的顶层组件和各
 ### 1.1 语法与严格校验
 - **解析器**：固定采用 `glaze-kdl`（KDL 2.0）。布尔与空值必须使用 `#true` / `#false` / `#null`；支持 `//`、`/* ... */` 嵌套块注释及 `/-` 节点注释。
 - **零类型注解与严格拒绝**：所有节点、参数与属性均**禁止** KDL 类型注解 `(tag)`；同一节点上的重复属性在 KDL 2.0 层以后者为准，但语义层严格拒绝未知节点、未知属性、重复标签、悬空引用、重复出现的单值子节点及已移除的历史字段。
-- **加载管线**：读取文件或目录合并（`-C <dir>` 按文件名词典序拼接所有 `.kdl` + 可选 `--host-override <file>`）→ 语法脱糖（`normalize_groups`）→ 结构解析 → 跨块语义与 DAG 校验 → 原子装配。可通过 `nexus check -c config.kdl [--print-merged]` 离线校验并打印合并结果。
+- **加载管线**：读取文件或目录合并（`-C <dir>` 按文件名词典序拼接所有 `.kdl` + 可选 `--host-override <file>`）→ 语法脱糖（`normalize_groups`）→ 结构解析 → 跨块语义与 DAG 校验 → 原子装配。可通过 `nxd check -c config.kdl [--print-merged]` 离线校验并打印合并结果。
 - **敏感凭据与基准目录**：`*-file` 引用的凭据由操作系统控制访问。运行账号需有读取权限，内核不限定属主、模式位或 ACL。凭据需为普通文件，拒绝末级符号链接和 Windows 重解析点。CLI `-D <dir>` 决定配置加载与运行期工作目录基准，配置字段要求绝对路径时必须提供规范绝对路径。
 
 ### 1.2 原始类型校验规则（`src/app/config/kdl_common.cpp`）
@@ -58,7 +58,6 @@ Nexus 主配置使用 KDL 2.0。下面按用途列出允许的顶层组件和各
 | `state` | 否 | `0..1` | 持久状态目录 `directory`、可清理缓存目录 `cache-directory`、FakeIP 落盘模式与缓存字节预算。 | [services.md](services.md#4-state-持久化状态与缓存预算) |
 | `control` | 否 | `0..1` | 本地 IPC `socket` + `read-uid`、策略组状态目录、HTTP 控制面 `http-listen`、Bearer Token、`/metrics`、嵌入式 Web 控制台与流控上限。 | [services.md](services.md#5-control-本地-ipc-与-http-控制面) |
 | `http-clients` | 否 | `0..1` | 具名出站 HTTP/1.1/H2/H3 客户端池与 `default "<name>"`。 | [services.md](services.md#6-http-clients-具名-http-客户端) |
-| `proxy-providers` | 否 | `0..1` | 本地文件与远程 HTTPS 节点提供源（供策略组 `use` 引用）。 | [outbounds.md](outbounds.md#52-proxy-providers-节点提供源) |
 | `certificate-providers` | 否 | `0..1` | 托管 TLS 证书提供者（`tailscale`，保留名 `acme` 对应 `services.acme`）。 | [endpoints.md](endpoints.md#3-配套-certificate-providers-与-vpn-dns) |
 | `services` | 否 | `0..1` | 8 类常驻运维与基础设施服务。 | [services.md](services.md#1-services8-类常驻运维服务) |
 | `dns` | 否 | `0..1` | 13 类 DNS 服务器、策略视图、FakeIP、乐观缓存与 DNS 规则/响应匹配。 | [dns-and-routing.md](dns-and-routing.md#1-dns-域名解析与-fakeip) |
@@ -93,8 +92,8 @@ Nexus 主配置使用 KDL 2.0。下面按用途列出允许的顶层组件和各
 | 3 | `inbounds` / `outbounds` / `endpoints` 内任意深度 | `listen "127.0.0.1:7890"`、`server "[::1]:443"`、`fallback "1.1.1.1:443"`、`target "10.0.0.1:80"` | 仅当节点为 `listen`/`server`/`fallback`/`target` 且恰好 1 个字符串参数、无属性、无子节点时，展开为 `host="<host>" port=<u16>`。**注意**：不作用于顶层 `ntp`/`dns` 及 ShadowTLS 的 `handshake`（`handshake` 必须写 `host="..." port=...`）。 |
 | 4 | `outbounds {}` 顶层 | 直接书写 `auto-detect-interface`、`interface`、`mark`、`network-type`、`network-strategy` | 自动提升为全局出站默认拨号参数并下发给未显式覆盖的 `direct`、DNS、非 detour 出站与端点。**禁止**加上 `default-` 前缀或写进 `routing {}`。 |
 | 5 | `outbounds` 中 `vless` | 直接写子节点 `uuid-file "/abs/path"` | 展开为 `authentication { uuid-file "/abs/path"; }`（不可与 `authentication` 共存）。**仅 `vless` 出站支持**，`trojan`/`anytls`/`hysteria2`/`shadowtls`/`tuic`/`naive` 必须显式写 `authentication`。 |
-| 6 | 策略组（4 类） | `members "a" "b" "c"`、`use "p1" "p2"` | 分别展开为多条 `member "a"; member "b"; ...` 与 `use "p1"; use "p2"; ...`。 |
-| 7 | `http-clients {}` | `default "<client-name>"` | 提升为全局默认 HTTP 客户端（供 `rulesets` 远程规则集与 `proxy-providers` HTTP 源回退使用）。旧版 `client "<name>"` 子节点已被拒绝。 |
+| 6 | 策略组（4 类） | `members "a" "b" "c"` | 展开为多条 `member`，每条引用一个成员。 |
+| 7 | `http-clients {}` | `default "<client-name>"` | 提升为全局默认 HTTP 客户端。远程规则集可使用此默认值，管理工具拉取 HTTPS 订阅时也可使用。 |
 | 8 | `dns {}` | `servers { <type> "<name>" ... }`、`default "<srv>"`、`rulesets { <name> ... }`、`rules { - <pred> v1 v2 to="srv" }` | `servers` 展开为 `server "<name>" type="<type>"`。`default` 提升为全局默认域名解析器。`rulesets` 提升元数据子节点为属性。无参布尔谓词补 `#true`，多参谓词展开为 `or {}`。多值 `rule-set` 复制为多条规则，不可与 `invert=#true` 或 `tag=` 同用。 |
 | 9 | `routing {}` | `rulesets { <name> ... }`、`sub-rule "<name>" { - ... }`、`rules { - <action\|pred> ... to="ob" invert=#true; - final "ob" }` | `invert=#true` 自动包装 `not {}`。`- final "<ob>"` 提升至 `routing { final "<ob>" }`。`sub-rule` 静态内联展开（最大嵌套深度 `8`、防环、每次顶层调用最多展开 `4,000,000` 项）。省略 `rules` 属性时自动注入 `sniff-timeout-ms=300 unknown="skip" udp=#true`。 |
 
@@ -122,14 +121,14 @@ Nexus 主配置使用 KDL 2.0。下面按用途列出允许的顶层组件和各
 
 ## 5. 热重载与重启边界矩阵
 
-触发 `SIGHUP`、`nexus control <sock> reload` 或 HTTP `POST /v1/reload` 时，内核按 `src/app/config/reload.cpp` 计算 4 级规范身份指纹（`full` / `tun_live` / `dns_policy` / `process`），自动选择最小影响的热切换路径；若命中需重启边界，内核**保留旧运行时继续服务**，记录 `restart_required=true` 与 `restart_reasons[]`（可通过 `GET /v1/health`、`GET /v1/status`、`GET /v1/operations/{id}` 或 IPC `status`/`operation <id>` 观测）。
+通过 `SIGHUP`、`nxc control <sock> reload` 或 HTTP `POST /v1/reload` 触发重载时，内核按 `src/app/config/reload.cpp` 计算 4 级规范身份指纹（`full` / `tun_live` / `dns_policy` / `process`），自动选择影响最小的热切换路径。若变更需要重启，内核保留旧运行时继续服务，记录 `restart_required=true` 与 `restart_reasons[]`。可通过 `GET /v1/health`、`GET /v1/status`、`GET /v1/operations/{id}` 或 IPC `status`、`operation <id>` 查看。
 
-> **接口返回契约提示**：本地 IPC `reload` 始终异步入队并返回 `id=<op_id> state=pending`；HTTP `POST /v1/reload` 在入队热重载或检测到需重启边界时返回 **`202 Accepted`**（JSON 中携带 `"state": "pending"`、`"restart_required": true|false` 与 `"restart_reasons": [...]`），仅在重载不可用或并发忙碌时返回 `409 Conflict`（详见 [HTTP 控制面参考](../reference/control-api.md)）。
+本地 IPC `reload` 成功入队后返回 `id=<op_id> state=pending`。HTTP `POST /v1/reload` 在入队后返回 `202 Accepted`，重载不可用或并发忙碌时返回 `409 Conflict`。最终结果请查询操作状态，详见 [HTTP 控制面参考](../reference/control-api.md)。
 
 | 运行模式 / 变更级别 | 可热重载范围（`restart_required: false`） | 必须重启进程范围（`restart_required: true`） |
 | --- | --- | --- |
 | **全模式始终可热重载** | • `log` 级别、`ring-level`、`ring-capacity`、`format`、`timestamp`、`privacy`、`domain-levels`（在不触发非法 sink 变更前提下）与日志重开<br>• 任意出站/端点 `display-name`<br>• `selector { selected }` 变更（前提是不改变正在运行的 `detour` 目标，且不为 `final`/`global-outbound` 选中 `block`） | • 更改不兼容的日志 `sink` 组合<br>• 在非 TCP 可换代模式修改策略组 `members` / 组类型 / `probe-*` |
-| **TCP / DNS 可换代模式**（纯可换代 TCP/SS-UDP/DNS 监听器，无 TUN） | • 增删或修改可换代 `inbounds`（预建绑定新代监听器 → 原子切换接入 → 旧连接在 `shutdown-grace-ms` [重载默认 `5000` ms] 内排空）<br>• `outbounds`、叶节点凭据、`proxy-providers` 刷新、策略组变更<br>• `routing` 规则/规则集/默认出站与 `dns` 规则/服务器/策略变更 | • `workers`、`control`（`socket`/`read-uid`/`http-listen` 等）、`state`、`ntp`、`services`、`direct { network }`、`shutdown-grace-ms`、`sessions-per-listener`、`tcp-splice-pipes`<br>• `system #true` 端点及其凭据、Snell 重放密钥变更<br>• 增删不可热换代监听器（如 `tun`、QUIC 监听器）或非兼容 `dns { listen }` 变更 |
+| **TCP / DNS 可换代模式**（纯可换代 TCP/SS-UDP/DNS 监听器，无 TUN） | • 增删或修改可换代 `inbounds`（预建绑定新代监听器 → 原子切换接入 → 旧连接在 `shutdown-grace-ms` [重载默认 `5000` ms] 内排空）<br>• `outbounds`、叶节点凭据、展开后的订阅节点和策略组变更<br>• `routing` 规则/规则集/默认出站与 `dns` 规则/服务器/策略变更 | • `workers`、`control`（`socket`/`read-uid`/`http-listen` 等）、`state`、`ntp`、`services`、`direct { network }`、`shutdown-grace-ms`、`sessions-per-listener`、`tcp-splice-pipes`<br>• `system #true` 端点及其凭据、Snell 重放密钥变更<br>• 增删不可热换代监听器（如 `tun`、QUIC 监听器）或非兼容 `dns { listen }` 变更 |
 | **Routed TUN 模式**（含 `tun` 入站） | • `routing` 规则、内联/本地/远程规则集与 `global-outbound`（不含涉及内核路由的 `route-address-set` / `strict-route` DNS 劫持元组变更）<br>• 已有 `dns` 时的 `dns` 规则、服务器、策略、`edns`、`disable-cache`、`optimistic-cache-seconds` | • 从无到有新增 `dns`、`dns { listen }`、`dns { fake-ip }`、`dns { reverse-mapping }`、`dns { cache-capacity / cache-max-bytes }`<br>• `tun` 设备参数、`tun-strict-route-dns-hijack`、`tun-route-sets`、`outbounds` 顶层拨号默认值、出站凭据及任何 `inbounds`/`outbounds`/`endpoints` 结构变更 |
 | **其他模式**（如纯 UDP/QUIC 入站） | • 仅 `log`、`display-name`、`selector { selected }` | • 其他任意配置或出站凭据变更 |
 

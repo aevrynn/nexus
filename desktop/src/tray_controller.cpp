@@ -186,16 +186,18 @@ namespace desktop {
             snap.window_visible ? (en ? "Hide Window" : "隐藏主窗口") : (en ? "Show Window" : "显示主窗口"),
             true, false, {}});
         items.push_back({kMenuToggleCore, TrayMenuKind::action,
-            snap.core_running ? (en ? "Disconnect" : "断开") : (en ? "Connect" : "连接"),
+            snap.service_mode ? (snap.core_running ? (en ? "Detach" : "断开管理") : (en ? "Attach" : "连接服务"))
+                              : snap.core_running ? (en ? "Disconnect" : "断开") : (en ? "Connect" : "连接"),
             true, false, {}});
         items.push_back({kMenuSep1, TrayMenuKind::separator, {}, false, false, {}});
 
         bool const online = snap.core_running;
-        items.push_back({kMenuSystemProxy, TrayMenuKind::checkbox,
-            en ? "System Proxy" : "系统代理", online, snap.system_proxy_enabled, {}});
-        items.push_back({kMenuTun, TrayMenuKind::checkbox,
-            en ? "TUN Mode" : "TUN 模式", online, snap.tun_enabled, {}});
-
+        if (!snap.service_mode) {
+            items.push_back({kMenuSystemProxy, TrayMenuKind::checkbox,
+                en ? "System Proxy" : "系统代理", online, snap.system_proxy_enabled, {}});
+            items.push_back({kMenuTun, TrayMenuKind::checkbox,
+                en ? "TUN Mode" : "TUN 模式", online, snap.tun_enabled, {}});
+        }
         bool const is_global = snap.outbound_mode == "global";
         bool const is_direct = snap.outbound_mode == "direct";
         bool const is_rule = !is_global && !is_direct;
@@ -219,7 +221,7 @@ namespace desktop {
             items.push_back(std::move(sub));
         }
 
-        if (snap.profiles.size() > 1) {
+        if (!snap.service_mode && snap.profiles.size() > 1) {
             TrayMenuItem sub{kMenuProfilesSubmenu, TrayMenuKind::submenu, en ? "Outbounds" : "出站", true, false, {}};
             std::size_t const limit = std::min(snap.profiles.size(), kMaxProfiles);
             sub.children.reserve(limit);
@@ -237,8 +239,10 @@ namespace desktop {
             en ? "Flush FakeIP" : "刷新 FakeIP", online, false, {}});
         items.push_back({kMenuClearDnsCache, TrayMenuKind::action,
             en ? "Clear DNS Cache" : "清空 DNS 缓存", online, false, {}});
-        items.push_back({kMenuCopyProxy, TrayMenuKind::action,
-            en ? "Copy Proxy Env" : "复制终端代理", !snap.proxy_export_cmd.empty(), false, {}});
+        if (!snap.service_mode) {
+            items.push_back({kMenuCopyProxy, TrayMenuKind::action,
+                en ? "Copy Proxy Env" : "复制终端代理", !snap.proxy_export_cmd.empty(), false, {}});
+        }
         items.push_back({kMenuReload, TrayMenuKind::action, en ? "Reload Config" : "重载配置", online, false, {}});
         items.push_back({kMenuSep3, TrayMenuKind::separator, {}, false, false, {}});
         items.push_back({kMenuQuit, TrayMenuKind::action, en ? "Quit Nexus" : "退出 Nexus", true, false, {}});
@@ -264,11 +268,11 @@ namespace desktop {
             if (callbacks_.on_toggle_core) callbacks_.on_toggle_core();
             return true;
         case kMenuSystemProxy:
-            if (!cur.core_running) return false;
+            if (cur.service_mode || !cur.core_running) return false;
             if (callbacks_.on_toggle_system_proxy) callbacks_.on_toggle_system_proxy(!cur.system_proxy_enabled);
             return true;
         case kMenuTun:
-            if (!cur.core_running) return false;
+            if (cur.service_mode || !cur.core_running) return false;
             if (callbacks_.on_toggle_tun) callbacks_.on_toggle_tun(!cur.tun_enabled);
             return true;
         case kMenuModeRule:
@@ -293,7 +297,7 @@ namespace desktop {
             if (callbacks_.on_clear_dns_cache) callbacks_.on_clear_dns_cache();
             return true;
         case kMenuCopyProxy:
-            if (cur.proxy_export_cmd.empty()) return false;
+            if (cur.service_mode || cur.proxy_export_cmd.empty()) return false;
             if (callbacks_.on_copy_proxy_env) callbacks_.on_copy_proxy_env();
             return true;
         case kMenuReload:
@@ -327,19 +331,17 @@ namespace desktop {
 
     auto TrayController::primary_click_impl() -> void {
         if (stopped_.load(std::memory_order_acquire)) return;
-        std::string action;
-        bool proxy_enabled = false, core_running = false;
+        enum class Action { toggle, show, proxy } action = Action::toggle;
         {
             std::lock_guard lock(mutex_);
-            action = snap_.click_action;
-            proxy_enabled = snap_.system_proxy_enabled;
-            core_running = snap_.core_running;
+            if (snap_.click_action == "show") action = Action::show;
+            else if (snap_.click_action == "toggle_proxy") action = snap_.service_mode ? Action::show : Action::proxy;
         }
-        if (action == "show") {
+        if (action == Action::show) {
             if (callbacks_.on_show) callbacks_.on_show();
             else if (callbacks_.on_toggle_window) callbacks_.on_toggle_window();
-        } else if (action == "toggle_proxy") {
-            if (core_running && callbacks_.on_toggle_system_proxy) callbacks_.on_toggle_system_proxy(!proxy_enabled);
+        } else if (action == Action::proxy) {
+            secondary_click_impl();
         } else {
             if (callbacks_.on_toggle_window) callbacks_.on_toggle_window();
             else if (callbacks_.on_show) callbacks_.on_show();
@@ -347,14 +349,14 @@ namespace desktop {
     }
 
     auto TrayController::secondary_click_impl() -> void {
-        if (stopped_.load(std::memory_order_acquire)) return;
-        bool proxy_enabled = false, core_running = false;
+        if (stopped_.load(std::memory_order_acquire) || !callbacks_.on_toggle_system_proxy) return;
+        bool enable;
         {
             std::lock_guard lock(mutex_);
-            proxy_enabled = snap_.system_proxy_enabled;
-            core_running = snap_.core_running;
+            if (snap_.service_mode || !snap_.core_running) return;
+            enable = !snap_.system_proxy_enabled;
         }
-        if (core_running && callbacks_.on_toggle_system_proxy) callbacks_.on_toggle_system_proxy(!proxy_enabled);
+        callbacks_.on_toggle_system_proxy(enable);
     }
 
     auto TrayController::notify_impl(TrayNotification notif, bool only_if_hidden) -> bool {

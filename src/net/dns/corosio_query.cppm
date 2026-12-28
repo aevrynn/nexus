@@ -176,7 +176,10 @@ export namespace dns::detail {
             if (!message) co_return std::unexpected(UdpError::invalid_query);
             auto id=transaction_id.value_or(query.id);
             (*message)[0]=static_cast<std::uint8_t>(id>>8);(*message)[1]=static_cast<std::uint8_t>(id);
-            Bytes frame{static_cast<std::uint8_t>(message->size() >> 8), static_cast<std::uint8_t>(message->size())};
+            Bytes frame;
+            frame.reserve(message->size()+2);
+            frame.push_back(static_cast<std::uint8_t>(message->size() >> 8));
+            frame.push_back(static_cast<std::uint8_t>(message->size()));
             frame.insert(frame.end(),message->begin(),message->end());
             Bytes{}.swap(*message);
             auto finish = [this](UdpError error) -> std::expected<Response,UdpError> {
@@ -200,11 +203,10 @@ export namespace dns::detail {
             auto size = (std::size_t(length[0]) << 8) | length[1];
             if (size < 12) co_return finish(UdpError::protocol);
             auto lease=receive_budget_.acquire(size);if(!lease)co_return finish(UdpError::budget_exhausted);
-            auto storage=std::make_unique<std::uint8_t[]>(size);
-            auto response=std::span(storage.get(),size);
+            Bytes response(size);
             read_error = co_await transfer(response,false,deadline);
             if (read_error || canceled_ || Clock::now() >= deadline) co_return finish(classify(read_error));
-            auto parsed = parse_response(response,id,query.question);
+            auto parsed = parse_owned_response(std::move(response),id,query.question);
             if (!parsed) co_return finish(parsed.error()==MessageError::truncated ? UdpError::truncated : UdpError::protocol);
             socket_.close(); co_return std::move(*parsed);
         }

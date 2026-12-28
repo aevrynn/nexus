@@ -3,7 +3,7 @@ import std;
 import config;
 
 export namespace cli::run_detail {
-    inline auto provider_refresh_process_options_match(config::Config const& a, config::Config const& b) noexcept -> bool {
+    inline auto reload_process_options_match(config::Config const& a, config::Config const& b) noexcept -> bool {
         auto same_state = [](std::optional<config::StateOptions> const& x, std::optional<config::StateOptions> const& y) noexcept {
             if (x.has_value() != y.has_value()) return false;
             if (!x) return true;

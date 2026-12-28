@@ -239,6 +239,36 @@ export namespace rules {
         std::optional<std::span<std::string const>> process_paths;
     };
 
+    // One transaction per route evaluation. Candidate IPs belong to the
+    // matcher. Neither those nor reverse DNS replace the caller's destination.
+    struct RouteDestination {
+        std::optional<std::string> address;
+        std::uint16_t port = 0;
+        bool override_sniffed = false;
+
+        auto apply(ProgramAction const& action) -> void {
+            if (action.override_address) address = action.override_address;
+            if (action.override_port) port = action.override_port;
+            override_sniffed |= action.sniff_override_destination;
+        }
+        [[nodiscard]] auto dial_port(std::uint16_t original) const noexcept -> std::uint16_t {
+            return port ? port : original;
+        }
+        [[nodiscard]] auto sniffed(ProgramInput const& input) const noexcept -> bool {
+            return override_sniffed && !address && input.sniffed_domain && input.protocol != Protocol::dns;
+        }
+        [[nodiscard]] static auto original_domain(ProgramInput const& input) noexcept -> std::optional<std::string_view> {
+            return input.fakeip_domain ? input.fakeip_domain : input.explicit_domain;
+        }
+        [[nodiscard]] static auto lookup_domain(ProgramInput const& input) noexcept -> std::optional<std::string_view> {
+            if (auto original = original_domain(input)) return original;
+            return input.protocol == Protocol::dns ? std::nullopt : input.sniffed_domain;
+        }
+        [[nodiscard]] auto domain(ProgramInput const& input) const noexcept -> std::optional<std::string_view> {
+            return sniffed(input) ? input.sniffed_domain : original_domain(input);
+        }
+    };
+
     using MappedRuleSets = std::map<std::string, std::shared_ptr<MmapMatcher const>, std::less<>>;
 
     struct ProgramRule {

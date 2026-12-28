@@ -1,5 +1,6 @@
 export module rulefile;
 import std;
+import platform.os_fs;
 
 export namespace rulefile {
     inline constexpr std::size_t max_file_bytes = 33554432;
@@ -54,7 +55,10 @@ export namespace rulefile {
     // Reads an ASCII secret from an absolute path.
     [[nodiscard]] auto read_password_file(std::string_view path) -> std::expected<std::string, std::string>;
     [[nodiscard]] auto publish_new_file(std::string_view path, std::string_view data) -> std::expected<void, std::string>;
-    [[nodiscard]] auto replace_file(std::string_view path, std::string_view data) -> std::expected<void, std::string>;
+    // Recheck a publisher's snapshot after staging and before the final rename.
+    // Writers still need the same advisory lock for mutual exclusion.
+    [[nodiscard]] auto replace_file(std::string_view path, std::string_view data,
+        platform::OsFileStat const* expected = nullptr) -> std::expected<void, std::string>;
 
     // Advisory exclusive lock bound to a private regular lockfile path.
     class ExclusiveFileLock {

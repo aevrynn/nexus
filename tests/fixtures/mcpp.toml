@@ -405,7 +405,7 @@ required_features = ["wireguard", "test-bins"]
 [targets.socket-binding-tcp]
 kind = "bin"
 main = "../socket_binding_tcp.cpp"
-required_features = ["test-bins"]
+required_features = ["network-bins"]
 
 [targets.httpupgrade-vless-layout]
 kind = "bin"

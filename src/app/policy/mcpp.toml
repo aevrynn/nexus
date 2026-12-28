@@ -14,11 +14,13 @@ crypto = { path = "../../base/crypto" }
 encoding = { path = "../../base/encoding" }
 
 [features]
-client = ["app-config/dns-response", "policy/srs"]
+client = ["app-config/dns-response", "policy/srs", "diagnostics"]
+diagnostics = { sources = [
+    "explain_query.cppm", "explain.cppm", "explain.cpp",
+    "../diagnostics/udp_probe.cppm", "../diagnostics/udp_probe.cpp",
+] }
 
 [build]
 sources = [
     "tun_route_sets.cppm", "route_files_nxmm.cppm", "route_files.cppm", "route_files.cpp", "dns_rule_files.cpp",
-    "explain_query.cppm", "explain.cppm", "explain.cpp",
-    "../diagnostics/udp_probe.cppm", "../diagnostics/udp_probe.cpp",
 ]

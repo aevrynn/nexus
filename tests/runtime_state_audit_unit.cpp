@@ -1,5 +1,5 @@
 // Regression tests for route-mode persist-before-publish, HTTP pool Authorization rotation,
-// provider name isolation, candidate/readonly secret safety, offline cache preservation, and multi-TUN rollback.
+// provider name isolation, offline cache preservation, and multi-TUN rollback.
 #include <openssl/asn1.h>
 #include <openssl/ec.h>
 #include <openssl/evp.h>
@@ -14,7 +14,6 @@ import capy;
 import corosio;
 import cli.control;
 import cli.proxy_control;
-import cli.proxy_control_wake;
 import cli.proxy_control_operations;
 import cli.proxy_dns_reload;
 import cli.proxy_group_health;
@@ -40,6 +39,7 @@ import tls.profiles;
 import tls.server_handshake_io;
 
 namespace {
+#include "support/provider_publish.hpp"
     int g_failures = 0;
     auto check(bool ok, std::string_view msg) -> void { if (!ok) { ++g_failures; std::cerr << "FAIL: " << msg << '\n'; } }
 
@@ -218,11 +218,10 @@ routing { final "g"; })kdl";
                 "inbounds {{ inbound \"in\" type=\"socks5\" {{ listen \"127.0.0.1:1080\"; authentication \"none\"; }} }}\n"
                 "outbounds {{ direct; selector \"g1\" {{ use \"team.a\"; }}; selector \"g2\" {{ use \"team-a\"; }}; }}\n"
                 "routing {{ final \"g1\"; }}\n", cert.string(), extra_state, sub1.string(), extra_cache, sub2.string(), extra_cache);
-            cli::ProxyProviderManager mgr;
-            auto exp = mgr.prepare_initial(raw, cfg_p.string(), true);
+            auto exp = publish_provider(raw, cfg_p.string());
             check(bool(exp), exp ? "Bug3 expand" : exp.error());
             if (!exp) return;
-            auto parsed = config::parse_kdl(*exp);
+            auto parsed = config::parse_kdl(exp->expanded_kdl);
             check(bool(parsed) && parsed->trojan_outbounds.size() == 2, parsed ? "Bug3 2 trojans" : parsed.error());
             if (!parsed || parsed->trojan_outbounds.size() != 2) return;
             auto const &a = parsed->trojan_outbounds[0].config, &b = parsed->trojan_outbounds[1].config;
@@ -240,58 +239,6 @@ routing { final "g"; })kdl";
             "Bug3 team.a vs team-a have distinct HTTP cache paths");
     }
 
-    // Bug 5: Rejected candidate & prepare_readonly (nexus check) must NEVER overwrite live credential files.
-    auto test_bug5_rejected_candidate_and_readonly_preserve_live_secrets(TempDir const& tmp, std::filesystem::path const& cert) -> void {
-        auto sub = tmp.path / "sub5.txt", cache = tmp.path / "cache5", cfg_p = tmp.path / "cfg5.kdl";
-        write_file(sub, "trojan://live-secret-v1@198.51.100.1:443?sni=a.test#edge\n");
-        auto raw = std::format(
-            "certificate {{ ca-file \"{}\"; }}\nproxy-providers {{\n"
-            "  provider \"sub\" {{ type \"file\"; path \"{}\"; cache-dir \"{}\"; }}\n}}\n"
-            "inbounds {{ inbound \"in\" type=\"socks5\" {{ listen \"127.0.0.1:1080\"; authentication \"none\"; }} }}\n"
-            "outbounds {{ direct; selector \"g\" {{ use \"sub\"; }}; }}\nrouting {{ final \"g\"; }}\n",
-            cert.string(), sub.string(), cache.string());
-        cli::ProxyProviderManager mgr;
-        auto init = mgr.prepare_initial(raw, cfg_p.string(), true);
-        auto parsed1 = init ? config::parse_kdl(*init) : std::unexpected(std::string("none"));
-        check(bool(parsed1) && parsed1->trojan_outbounds.size() == 1, parsed1 ? "Bug5 parsed live trojan" : parsed1.error());
-        if (!parsed1 || parsed1->trojan_outbounds.empty()) return;
-        std::filesystem::path live_pw = parsed1->trojan_outbounds[0].config.password_file;
-        check(rulefile::read_regular_file(live_pw.string()) == "live-secret-v1", "Bug5 live password v1 on disk");
-
-        write_file(sub, "trojan://rotated-secret-v2@198.51.100.1:443?sni=a.test#edge\n");
-        cli::ProxyProviderManager ro_mgr;
-        auto ro = ro_mgr.prepare_readonly(raw, cfg_p.string(), true);
-        check(bool(ro), ro ? "Bug5 prepare_readonly ok" : ro.error());
-        if (ro) {
-            auto rp = config::parse_kdl(ro->expanded_kdl);
-            check(bool(rp) && rp->trojan_outbounds.size() == 1, "Bug5 readonly expanded KDL parses");
-            if (rp && !rp->trojan_outbounds.empty()) {
-                std::filesystem::path ro_pw = rp->trojan_outbounds[0].config.password_file;
-                check(ro_pw != live_pw && !std::filesystem::exists(ro_pw), "Bug5 prepare_readonly writes zero secret files");
-            }
-        }
-        check(rulefile::read_regular_file(live_pw.string()) == "live-secret-v1", "Bug5 prepare_readonly preserves live secret");
-
-        std::filesystem::path staged_pw;
-        {
-            auto cand = mgr.prepare_candidate(raw, cfg_p.string(), true);
-            check(bool(cand), cand ? "Bug5 prepare_candidate v2" : cand.error());
-            if (cand) if (auto cp = config::parse_kdl(cand->expanded_kdl); cp && !cp->trojan_outbounds.empty()) {
-                staged_pw = cp->trojan_outbounds[0].config.password_file;
-                check(staged_pw != live_pw && rulefile::read_regular_file(staged_pw.string()) == "rotated-secret-v2",
-                    "Bug5 staged candidate writes isolated path while live_pw untouched");
-            }
-            check(rulefile::read_regular_file(live_pw.string()) == "live-secret-v1", "Bug5 live secret untouched during staging");
-        }
-        check(!staged_pw.empty() && rulefile::read_regular_file(staged_pw.string()) == "rotated-secret-v2",
-            "Bug5 content-addressed staged secret remains intact for concurrent exporters");
-        check(rulefile::read_regular_file(live_pw.string()) == "live-secret-v1", "Bug5 live secret intact after rollback");
-
-        write_file(sub, "trojan://live-secret-v1@198.51.100.1:443?sni=a.test#edge\n");
-        { auto cand_same = mgr.prepare_candidate(raw, cfg_p.string(), true); check(bool(cand_same), "Bug5 unchanged candidate"); }
-        check(rulefile::read_regular_file(live_pw.string()) == "live-secret-v1", "Bug5 uncommitted candidate never deletes live secret");
-    }
-
     // Bug 6: Valid HTTP 200 whose nodes are all filtered out must NOT overwrite last-good offline cache.
     auto test_bug6_filtered_empty_http_200_preserves_cache(TempDir const& tmp, AuditHttpsServer& srv,
         std::filesystem::path const& cert) -> void {
@@ -307,32 +254,36 @@ routing { final "g"; })kdl";
             "inbounds {{ inbound \"s\" type=\"socks5\" {{ listen \"127.0.0.1:1080\"; authentication \"none\"; }} }}\n"
             "outbounds {{ direct; selector \"auto\" {{ use \"sub\"; }}; }}\nrouting {{ final \"auto\"; }}\n",
             cert.string(), cert.string(), url, cache_dir.string());
-        cli::ProxyProviderManager mgr;
-        auto init = mgr.prepare_initial(kdl, cfg_path, true);
-        check(bool(init) && init->contains("198.51.100.10"), "Bug6 initial SG node cached");
+        auto watch = cli::ProxyProviderManager::prepare_readonly(kdl, cfg_path, true);
+        check(watch && watch->expanded_kdl.contains("198.51.100.10"), "Bug6 initial SG node loaded");
+        if (!watch) return;
+        if (auto ok = watch->persist_secrets(); !ok) { check(false, ok.error()); return; }
+        watch->published();
 
         { std::lock_guard lk(srv.mu); srv.filter_body = "trojan://pw-us@198.51.100.20:443?sni=us.test#US-01\n"; }
-        check(!mgr.sync_once(false).has_value(), "Bug6 filtered-empty HTTP 200 rejected");
+        std::vector<std::string> errors;
+        check(!watch->refresh_due(watch->next_refresh(), {}, nullptr, errors) && errors.size() == 1 &&
+              watch->expand_kdl(kdl) == watch->expanded_kdl, "Bug6 filtered-empty HTTP 200 leaves previous nodes intact");
         auto cached = cli::read_provider_cache(cache_dir, "sub", url);
         check(cached && cached->body.contains("SG-01") && !cached->body.contains("US-01"),
             "Bug6 filtered-empty HTTP 200 preserves last-good offline cache");
+        if (!cached) return;
 
         { std::lock_guard lk(srv.mu); srv.filter_body = "trojan://pw-sg2@198.51.100.30:443?sni=sg2.test#SG-02\n"; }
-        {
-            auto r = *cached; r.fetched_at = 1;
-            check(cli::write_provider_cache(cache_dir, "sub", url, r).has_value(), "Bug6 expire meta");
-            cli::ProxyProviderManager cand_mgr;
-            auto st = cand_mgr.prepare_candidate(kdl, cfg_path, false);
-            check(bool(st) && st->expanded_kdl.contains("198.51.100.30"), "Bug6 uncommitted candidate fetches SG-02");
-        }
+        errors.clear();
+        check(watch->refresh_due(watch->next_refresh(), {}, nullptr, errors) && errors.empty(),
+              "Bug6 next scheduled refresh recovers after a filtered-empty subscription");
+        auto update = watch->expand_kdl(kdl);
+        check(update && update->contains("198.51.100.30"), "Bug6 unpublished candidate includes SG-02");
         auto still_sg1 = cli::read_provider_cache(cache_dir, "sub", url);
-        check(still_sg1 && still_sg1->body.contains("SG-01") && !still_sg1->body.contains("SG-02"),
-            "Bug6 uncommitted candidate does not overwrite disk cache");
+        check(still_sg1 && still_sg1->body == cached->body, "Bug6 unpublished candidate preserves the disk cache");
 
         srv.stop();
-        cli::ProxyProviderManager offline_mgr;
-        auto offline = offline_mgr.prepare_initial(kdl, cfg_path, true);
-        check(bool(offline) && offline->contains("198.51.100.10"), "Bug6 cold offline restart boots from preserved SG-01 cache");
+        if (!still_sg1) return;
+        still_sg1->fetched_at = 1;
+        check(cli::write_provider_cache(cache_dir, "sub", url, *still_sg1).has_value(), "Bug6 expire cached metadata");
+        auto offline = publish_provider(kdl, cfg_path);
+        check(offline && offline->expanded_kdl.contains("198.51.100.10"), "Bug6 offline restart uses the published SG-01 cache");
     }
 
     // Bug 4 & Bug 7: Multi-TUN update rolls back device #0 on device #1 failure; platform error leaves applied_route_sets intact.
@@ -444,7 +395,7 @@ routing {{
 auto main() -> int {
     TempDir tmp("nexus-w38-audit"); auto cert = tmp.path / "srv.pem", key = tmp.path / "srv.key";
     check(make_loopback_cert(cert, key), "generate loopback cert");
-    test_bug1_route_mode_persist_before_publish(); test_bug3_provider_name_credential_isolation(tmp, cert); test_bug5_rejected_candidate_and_readonly_preserve_live_secrets(tmp, cert); test_bug4_and_bug7_multi_tun_rollback_and_platform_error(tmp); test_r4_bucket_cap_close_and_zero_inbound(tmp);
+    test_bug1_route_mode_persist_before_publish(); test_bug3_provider_name_credential_isolation(tmp, cert); test_bug4_and_bug7_multi_tun_rollback_and_platform_error(tmp); test_r4_bucket_cap_close_and_zero_inbound(tmp);
     AuditHttpsServer srv; check(srv.start(cert, key), "start loopback HTTPS audit server");
     if (srv.port != 0) { test_bug2_http_pool_authorization_rotation(tmp, srv, cert); test_bug6_filtered_empty_http_200_preserves_cache(tmp, srv, cert); }
     srv.stop(); if (g_failures != 0) { std::cerr << g_failures << " failure(s)\n"; return 1; } std::println("PASS runtime_state_audit_unit"); return 0;

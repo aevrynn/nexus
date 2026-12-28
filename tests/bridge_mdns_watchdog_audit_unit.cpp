@@ -241,8 +241,8 @@ namespace {
         constexpr std::uint64_t GiB = 1024ull * MiB;
 
         // 1. /proc/self/cgroup parsing.
-        auto p1 = memory::parse_cgroup_v2_path("0::/system.slice/nexus.service\n");
-        check(p1 && *p1 == "/system.slice/nexus.service", "R8 P2-6 parse unified v2 path");
+        auto p1 = memory::parse_cgroup_v2_path("0::/system.slice/nxd.service\n");
+        check(p1 && *p1 == "/system.slice/nxd.service", "R8 P2-6 parse unified v2 path");
         auto p2 = memory::parse_cgroup_v2_path("12:memory:/legacy\n0::/user.slice/user-1000.slice\r\n");
         check(p2 && *p2 == "/user.slice/user-1000.slice", "R8 P2-6 parse hybrid v1+v2 path");
         auto p3 = memory::parse_cgroup_v2_path("0::/\n");

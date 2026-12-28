@@ -129,7 +129,7 @@ flowchart LR
 
 Linux 内核支持 IPv6 地址生成时，Nexus 在启用所管理的 TUN 接口前，单独将这个接口的 `addr_gen_mode` 设为 `none`。纯 IPv4 配置也执行这一步，避免系统自动添加 `fe80::/64` 地址和路由。启动和热更新仍逐项核对接口上的地址与主路由表，不修改系统或其他接口的默认设置。
 
-路由规则热重载后，已建立的 TCP 连接沿用原路径。UDP 以当前规则版本匹配缓存，旧映射上的下一份数据报也会重新选路。可用 `python3 tests/tun_hot_reload_e2e.py /path/to/nexus` 在独立的 Linux 网络命名空间中验证拦截、恢复、DNS 切换和严格路由下的失败回滚。
+路由规则热重载后，已建立的 TCP 连接沿用原路径。UDP 以当前规则版本匹配缓存，旧映射上的下一份数据报也会重新选路。可用 `python3 tests/tun_hot_reload_e2e.py /path/to/nxd` 在独立的 Linux 网络命名空间中验证拦截、恢复、DNS 切换和严格路由下的失败回滚。
 
 ## TCP 与 UDP 的范围
 
@@ -155,7 +155,7 @@ UDP 的映射行为与回包过滤行为分别建模：映射决定哪些流共�
 
 Linux 的 `TunHost` 直接持有设备和网络配置。数据泵从设备读取 IP 包，事件循环订阅 Netlink 通知。仅启用 `host-dns` 时才创建单独的线程，等待 resolved 总线事件和租约核对期限。路由集热更新在同一进程内完成，nftables 更新失败时回滚对应的策略路由。
 
-正常停机和启动失败共用清理路径，依次停止转发、回收 nftables、还原 DNS、撤销策略路由并关闭设备。systemd 服务将待修改的规则、物理出口路由、throw 路由和接口 `rp_filter` 原值写入本次启动的私有运行目录。异常退出后，`ExecStopPost` 调用 `nexus --cleanup-tun` 核对网络命名空间、接口和当前记录，只清理仍匹配的对象。设备关闭时内核会删除其关联路由。
+正常停机和启动失败共用清理路径，依次停止转发、回收 nftables、还原 DNS、撤销策略路由并关闭设备。systemd 服务将待修改的规则、物理出口路由、throw 路由和接口 `rp_filter` 原值写入本次启动的私有运行目录。异常退出后，`ExecStopPost` 调用 `nxd --cleanup-tun` 核对网络命名空间、接口和当前记录，只清理仍匹配的对象。设备关闭时内核会删除其关联路由。
 
 独立运行建议用 `SIGTERM` 正常停机。没有退出钩子的宿主在 `SIGKILL` 后需要自行核对残留的策略路由和 `rp_filter`，详见 [Linux 服务](../operations/linux-service.md)。
 

@@ -14,6 +14,7 @@ import config;
 import cli.proxy_control_operations;
 import control_api;
 import control_api.types;
+import metrics;
 import net.stream_datagram_reply;
 import packet;
 import platform.tun_bridge;
@@ -173,67 +174,7 @@ namespace {
         echo_stop = true; echo_ctx.stop(); echo_thr.join(); echo_acc.close();
     }
 
-    auto test_171b_control_http_lazy_and_sse() -> void {
-        control_api::HttpControlServer http;
-        require(http.start(config::ControlHttpConfig{.host = "127.0.0.1", .port = 0}).has_value(), "http start");
-        int lfd = http.listen_native_fd();
-        require(lfd >= 0, "listen_native_fd >= 0");
-        require(!http.next_poll_delay().has_value(), "idle next_poll_delay nullopt");
-
-        sockaddr_in addr{}; socklen_t len = sizeof(addr);
-        require(::getsockname(lfd, reinterpret_cast<sockaddr*>(&addr), &len) == 0, "getsockname http");
-        auto http_port = ntohs(addr.sin_port);
-
-        struct Tracker {
-            int calls = 0;
-            control_api::SnapshotFields last_fields{};
-            std::optional<std::uint64_t> last_cid{};
-        } tracker;
-
-        auto build = [&](control_api::SnapshotFields fields, std::optional<std::uint64_t> cid) {
-            ++tracker.calls;
-            tracker.last_fields = fields;
-            tracker.last_cid = cid;
-            control_api::ControlSnapshot snap;
-            snap.instance = "test";
-            snap.route_mode = "global";
-            snap.connections.push_back(control_api::ConnectionMetric{
-                .id = 200, .listener = 0, .protocol = "socks5", .destination_port = 443, .target = "1.1.1.1:443", .can_close = true
-            });
-            return snap;
-        };
-        auto cmd = [&](std::span<std::string_view const> args) -> std::expected<std::string, std::string> {
-            if (!args.empty() && args[0] == "logs") return R"({"entries":[]})";
-            return "ok";
-        };
-
-        auto direct = [&](std::string_view req) { return http.handle_direct_http_for_test(req, build, cmd); };
-        require(direct("GET /v1/logs HTTP/1.1\r\nHost: evil.example\r\n\r\n").starts_with("HTTP/1.1 403"), "disallowed Host rejected 403");
-        require(direct("GET /v1/logs HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").starts_with("HTTP/1.1 200") && tracker.calls == 0, "/v1/logs 0 snaps");
-        require(direct("POST /v1/reload HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n").starts_with("HTTP/1.1 202") && tracker.calls == 0, "/v1/reload 0 snaps");
-        require(direct("DELETE /v1/connections/123 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").starts_with("HTTP/1.1 200") && tracker.calls == 0, "DELETE conn 0 snaps");
-        require(direct("PUT /v1/groups/auto HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 14\r\n\r\n{\"member\":\"a\"}").starts_with("HTTP/1.1 200") && tracker.calls == 0, "PUT group 0 snaps");
-
-        auto mode_rep = direct("PUT /v1/mode HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 17\r\n\r\n{\"mode\":\"global\"}");
-        require(mode_rep.starts_with("HTTP/1.1 200") && tracker.calls == 1, "PUT /v1/mode 1 snap after cmd");
-
-        auto conn_rep = direct("GET /v1/connections/200 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
-        require(conn_rep.starts_with("HTTP/1.1 200") && tracker.last_cid == std::optional<std::uint64_t>{200} && conn_rep.contains("\"id\":\"200\""), "GET /v1/connections/200 exact id");
-
-        // Live SSE peer makes next_poll_delay bounded non-nullopt.
-        Fd sse(::socket(AF_INET, SOCK_STREAM, 0));
-        require(sse.fd >= 0 && ::connect(sse.fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0, "sse connect");
-        std::string_view sse_req = "GET /v1/logs?stream=1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
-        (void)::send(sse.fd, sse_req.data(), sse_req.size(), 0);
-        for (int i = 0; i < 10 && !http.next_poll_delay().has_value(); ++i) {
-            http.poll(build, cmd);
-            std::this_thread::sleep_for(2ms);
-        }
-        require(http.next_poll_delay().has_value(), "SSE peer gives bounded next_poll_delay");
-        http.stop();
-        require(!http.active() && http.listen_native_fd() < 0, "http stop clears fd");
-        (void)http_port;
-    }
+#include "support/control_http_poll.hpp"
 
     auto test_171c_tun_engine_bridge_and_wait() -> void {
         // 1. tcp::MemoryEngine & MemoryEngine6 flush() populate report.id on delivery and stale drop.
@@ -366,6 +307,70 @@ namespace {
         require(!mux.next_tick_ms(100).has_value(), "L3Mux reset clears timer deadline");
     }
 
+    auto test_guarded_reload() -> void {
+        using namespace cli::run_detail;
+        constexpr std::string_view instance = "0123456789abcdef0123456789abcdef";
+        constexpr std::string_view replacement = "fedcba9876543210fedcba9876543210";
+        ControlOperations ops;
+        auto invalid = [&](std::string_view source) {
+            auto result = ops.queue_reload(false, {}, false, source, instance);
+            require(!result && result.error() == "invalid-source-id", "reject malformed source id");
+            require(!ops.pending() && ops.required_source().empty(), "invalid source leaves no pending reload");
+        };
+        invalid(std::string(63, 'a'));
+        invalid(std::string(65, 'a'));
+        invalid(std::string(63, 'a') + "g");
+        invalid(std::string(64, 'A'));
+
+        std::string source(64, 'a');
+        auto queued = ops.queue_reload(false, {}, false, source, instance);
+        require(queued && *queued == std::format("id=1 state=pending instance={}\n", instance),
+            "guarded acknowledgement binds the first valid reload to this instance");
+        source[0] = '0';
+        auto busy = ops.queue_reload(false, {}, false, source, instance);
+        require(!busy && busy.error() == "reload-busy" && ops.required_source() == std::string(64, 'a'),
+            "queued reload owns its source id and a second request cannot replace it");
+        auto pending = ops.operation("1", instance, instance);
+        require(pending && *pending == "id=1 action=reload state=pending control-generation=1\n",
+            "matching instance can poll the pending reload");
+        ops.finish_reload(ReloadOutcome{.ok = true});
+        require(!ops.pending() && ops.required_source().empty(), "success releases source guard");
+        auto done = ops.operation("1", instance, instance);
+        require(done && *done == "id=1 action=reload state=succeeded control-generation=2\n",
+            "successful guarded reload advances the generation");
+
+        ControlOperations restarted;
+        require(restarted.queue_reload().has_value(), "new service reuses the first operation id");
+        restarted.finish_reload(true);
+        auto stale = restarted.operation("1", instance, replacement);
+        require(!stale && stale.error() == "stale-instance", "new instance cannot confirm a previous reload");
+        auto fallback = restarted.resolve_instance({});
+        auto guard = restarted.queue_reload(false, {}, false, source);
+        require(guard && !fallback.empty() && *guard == std::format("id=2 state=pending instance={}\n", fallback),
+            "guarded reload without a local instance uses the process instance");
+        restarted.finish_reload(ReloadOutcome{.ok = false, .rejected = true});
+        auto rejected = restarted.operation("2", fallback);
+        require(rejected && rejected->contains("state=failed control-generation=2\n") &&
+            rejected->contains("rejected=1\n") && !restarted.pending() &&
+            !rejected->contains("restart-required") && restarted.required_source().empty(),
+            "explicit rejection clears the guard without requesting a restart");
+
+        auto retry = ops.queue_reload(false, {}, false, source, instance);
+        require(retry && ops.required_source() == source, "next reload uses its own source id");
+        ops.finish_reload(ReloadOutcome{.ok = false, .restart_required = true, .restart_reasons = {"listeners"}});
+        require(!ops.pending() && ops.required_source().empty(), "failure releases source guard");
+        auto failed = ops.operation("2", instance, instance);
+        require(failed && *failed == "id=2 action=reload state=failed control-generation=2\n"
+            "reason=reload-failed\nrestart-required=1\nrestart-reasons=listeners\n",
+            "restart details alone cannot confirm rejection or advance the generation");
+        auto ordinary = ops.queue_reload();
+        require(ordinary && *ordinary == "id=3 state=pending\n" && ops.required_source().empty(),
+            "ordinary reload inherits no source guard or instance field");
+        ops.finish_reload(true);
+        require(!ops.reload_status().restart_required && ops.operation("2") == failed,
+            "later success clears restart status and preserves operation history");
+    }
+
     auto test_171e_reload_restart_contract_and_component_health() -> void {
         using namespace cli::run_detail;
         constexpr std::string_view kBase =
@@ -390,10 +395,10 @@ namespace {
         ControlOperations ops;
         auto unix_q = ops.queue_reload();
         require(unix_q && *unix_q == "id=1 state=pending\n", "unix reload format stays exact");
-        ops.finish_reload(ReloadOutcome{.ok = false, .restart_required = false, .error = "parse error"});
+        ops.finish_reload(ReloadOutcome{.ok = false, .error = "parse error", .rejected = true});
         auto unix_op = ops.operation("1");
         require(unix_op && *unix_op == "id=1 action=reload state=failed control-generation=1\nreason=reload-failed\n",
-            "non-restart failure keeps exact legacy operation format");
+            "ordinary reload rejection keeps the existing operation format");
         require(!ops.reload_status().restart_required, "parse error does not flag restart_required");
 
         auto http_q = ops.queue_reload(true, reasons, true);
@@ -487,6 +492,7 @@ int main() {
     test_171b_control_http_lazy_and_sse();
     test_171c_tun_engine_bridge_and_wait();
     test_171d_direct_wait_and_l3_mux();
+    test_guarded_reload();
     test_171e_reload_restart_contract_and_component_health();
     test_171f_async_socket_uid_lookup();
     std::cout << "control-event-loop-unit: ALL PASSED\n";

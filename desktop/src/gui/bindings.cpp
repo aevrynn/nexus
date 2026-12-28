@@ -150,6 +150,8 @@ namespace desktop_ui_helpers {
         if (m.components.has_components) {
             cs.set_runtime_health_available(true);
             cs.set_listeners_healthy(m.components.listeners.healthy);
+            cs.set_listener_count(static_cast<int>(std::min<std::uint64_t>(m.components.listeners.count, std::numeric_limits<int>::max())));
+            cs.set_service_tun_active(m.components.tun.count > 0);
             cs.set_dns_healthy(m.components.dns.healthy);
             cs.set_dns_detail(slint::SharedString(m.components.dns.detail));
             cs.set_tun_healthy(m.components.tun.healthy);
@@ -176,6 +178,9 @@ namespace desktop_ui_helpers {
         cs.set_restart_required(false);
         cs.set_restart_reasons_text(slint::SharedString(""));
         cs.set_listeners_healthy(true);
+        cs.set_listener_count(0);
+        cs.set_service_tun_active(false);
+        cs.set_service_address(slint::SharedString(""));
         cs.set_dns_healthy(true);
         cs.set_dns_detail(slint::SharedString(""));
         cs.set_tun_healthy(true);

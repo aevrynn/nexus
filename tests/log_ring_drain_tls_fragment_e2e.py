@@ -23,7 +23,7 @@ import urllib.error
 import urllib.request
 
 from e2e_harness import (core_binary, exact, free_port, line, make_cert, ntp_reply,
-                         tcp_echo, tcp_responder, udp_responders)
+                         tcp_echo, tcp_responder, tools_binary, udp_responders)
 
 
 def http_get(port: int, path: str, token: str, timeout: float = 3.0) -> tuple[int, str]:
@@ -141,6 +141,7 @@ class HttpsConnectProxyServer:
 
 def run_all() -> None:
     binary = core_binary()
+    tools = tools_binary(binary)
     with tempfile.TemporaryDirectory(prefix="nexus-log-ring-") as td, contextlib.ExitStack() as peers:
         tmp = pathlib.Path(td)
         token_file, token = tmp / "bearer.tok", os.urandom(16).hex()
@@ -239,7 +240,7 @@ routing {{
 
             # CLI control logs check
             cli_logs = subprocess.run(
-                [str(binary), "control", str(ctrl_sock), "logs", "--level", "info", "--search", "ntp", "--limit", "16"],
+                [tools, "control", str(ctrl_sock), "logs", "--level", "info", "--search", "ntp", "--limit", "16"],
                 capture_output=True, text=True, check=True, timeout=5,
             )
             assert "ntp synced" in cli_logs.stdout, f"CLI control logs missing ntp synced: {cli_logs.stdout}"
@@ -280,7 +281,7 @@ routing {{
             detail = json.loads(dbody)
             assert detail["id"] == cid and detail["inbound"] == "socks" and detail["outbound"] == "direct", f"bad detail: {detail}"
             cli_conn = subprocess.run(
-                [str(binary), "control", str(ctrl_sock), "connection", "show", str(cid)],
+                [tools, "control", str(ctrl_sock), "connection", "show", str(cid)],
                 capture_output=True, text=True, check=True, timeout=5,
             )
             assert f"id={cid}" in cli_conn.stdout and "inbound=socks" in cli_conn.stdout, f"bad CLI conn show: {cli_conn.stdout}"
@@ -352,7 +353,7 @@ routing {{
 
             proc.send_signal(signal.SIGTERM)
             stdout, stderr = proc.communicate(timeout=5)
-            assert proc.returncode == 0, f"nexus shutdown rc={proc.returncode}\nstderr={stderr}"
+            assert proc.returncode == 0, f"nxd shutdown rc={proc.returncode}\nstderr={stderr}"
             # Verify stderr respected level="warn" (no info/debug/trace lines leaked to stderr!)
             for entry in stderr.splitlines():
                 assert " info " not in entry and " debug " not in entry and " trace " not in entry, (

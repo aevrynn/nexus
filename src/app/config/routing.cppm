@@ -197,23 +197,34 @@ export namespace config::routing_detail {
                 if (!opts) return std::unexpected(std::move(opts.error()));
                 PendingOrderedTcp program{opts->timeout, opts->skip, opts->udp, {},
                     opts->max_packets, opts->max_bytes, opts->max_flows, std::move(opts->skip_ports)};
+                static constexpr std::string_view names[] = {
+                    "action", "rule-set", "to", "domain-source", "connect-timeout-ms", "ip-cidr-match-source",
+                    "route-only", "no-drop", "tls-record-fragment", "tls-fragment-min", "tls-fragment-max",
+                    "udp-timeout-ms", "udp-adaptive-timeout", "override-port", "tls-fragment-fallback-delay-ms",
+                    "fallback-delay", "strategy", "server", "disable-cache", "rewrite-ttl", "client-subnet",
+                    "sniffer", "override-destination", "sniff-timeout-ms", "udp-disable-domain-unmapping",
+                    "method", "tcp-prefix", "override-address"};
+                static constexpr PropertyIndex index{names};
                 for (auto const& item : child.children) {
                     std::size_t predicate_count = 0;
-                    auto action = text_property(item, "action"), set = text_property(item, "rule-set"),
-                         outbound = text_property(item, "to"), source = text_property(item, "domain-source");
-                    auto timeout_value = property(item, "connect-timeout-ms"), ip_source_value = property(item, "ip-cidr-match-source"),
-                         route_only_value = property(item, "route-only"), no_drop_val = property(item, "no-drop"),
-                         frag_val = property(item, "tls-record-fragment"), fmin_val = property(item, "tls-fragment-min"),
-                         fmax_val = property(item, "tls-fragment-max"), udp_to_val = property(item, "udp-timeout-ms"),
-                         udp_ad_val = property(item, "udp-adaptive-timeout"), ov_port_val = property(item, "override-port"),
-                         fdelay_val = property(item, "tls-fragment-fallback-delay-ms"), fb_delay_val = property(item, "fallback-delay"),
-                         strat_val = property(item, "strategy"), srv_val = property(item, "server"),
-                         dcache_val = property(item, "disable-cache"), rttl_val = property(item, "rewrite-ttl"),
-                         csub_val = property(item, "client-subnet"), sniffer_val = property(item, "sniffer"),
-                         ovdest_val = property(item, "override-destination"), sniffto_val = property(item, "sniff-timeout-ms"),
-                         udpunmap_val = property(item, "udp-disable-domain-unmapping");
-                    auto method_prop = text_property(item, "method"), prefix_prop = text_property(item, "tcp-prefix"),
-                         ov_addr = text_property(item, "override-address");
+                    Value const* fields[std::size(names)];
+                    bool valid = index.collect(item, fields);
+                    auto action = optional_text(fields[index["action"]], valid), set = optional_text(fields[index["rule-set"]], valid),
+                         outbound = optional_text(fields[index["to"]], valid), source = optional_text(fields[index["domain-source"]], valid);
+                    auto timeout_value = fields[index["connect-timeout-ms"]], ip_source_value = fields[index["ip-cidr-match-source"]],
+                         route_only_value = fields[index["route-only"]], no_drop_val = fields[index["no-drop"]],
+                         frag_val = fields[index["tls-record-fragment"]], fmin_val = fields[index["tls-fragment-min"]],
+                         fmax_val = fields[index["tls-fragment-max"]], udp_to_val = fields[index["udp-timeout-ms"]],
+                         udp_ad_val = fields[index["udp-adaptive-timeout"]], ov_port_val = fields[index["override-port"]],
+                         fdelay_val = fields[index["tls-fragment-fallback-delay-ms"]], fb_delay_val = fields[index["fallback-delay"]],
+                         strat_val = fields[index["strategy"]], srv_val = fields[index["server"]],
+                         dcache_val = fields[index["disable-cache"]], rttl_val = fields[index["rewrite-ttl"]],
+                         csub_val = fields[index["client-subnet"]], sniffer_val = fields[index["sniffer"]],
+                         ovdest_val = fields[index["override-destination"]], sniffto_val = fields[index["sniff-timeout-ms"]],
+                         udpunmap_val = fields[index["udp-disable-domain-unmapping"]];
+                    auto method_prop = optional_text(fields[index["method"]], valid),
+                         prefix_prop = optional_text(fields[index["tcp-prefix"]], valid),
+                         ov_addr = optional_text(fields[index["override-address"]], valid);
                     auto connect_timeout = timeout_value ? integer(*timeout_value) : std::nullopt;
                     auto fmin = fmin_val ? integer(*fmin_val) : std::nullopt, fmax = fmax_val ? integer(*fmax_val) : std::nullopt;
                     auto udp_to = udp_to_val ? integer(*udp_to_val) : std::nullopt, ov_port = ov_port_val ? integer(*ov_port_val) : std::nullopt;
@@ -221,15 +232,7 @@ export namespace config::routing_detail {
                     auto as_bool_ptr = [](Value const* v) noexcept { return v && !v->tag ? std::get_if<bool>(&v->data) : nullptr; };
                     auto ip_source = as_bool_ptr(ip_source_value), no_drop_flag = as_bool_ptr(no_drop_val),
                          frag_flag = as_bool_ptr(frag_val), udp_ad_flag = as_bool_ptr(udp_ad_val);
-                    auto property_action = bool(action);
-                    auto expected_props = property_action + bool(set) + bool(outbound) + bool(source) + bool(ip_source_value) +
-                        bool(timeout_value) + bool(route_only_value) + bool(method_prop) + bool(no_drop_val) + bool(frag_val) +
-                        bool(fmin_val) + bool(fmax_val) + bool(prefix_prop) + bool(udp_to_val) + bool(udp_ad_val) +
-                        bool(ov_addr) + bool(ov_port_val) + bool(fdelay_val) + bool(fb_delay_val) +
-                        bool(strat_val) + bool(srv_val) + bool(dcache_val) + bool(rttl_val) + bool(csub_val) +
-                        bool(sniffer_val) + bool(ovdest_val) + bool(sniffto_val) + bool(udpunmap_val);
-                    if (item.name != "-" || item.tag || !item.arguments.empty() ||
-                        item.properties.size() != expected_props ||
+                    if (item.name != "-" || item.tag || !item.arguments.empty() || !valid ||
                         (ip_source_value && (!ip_source || !set)) || (no_drop_val && !no_drop_flag) ||
                         (frag_val && !frag_flag) || (udp_ad_val && !udp_ad_flag))
                         return error("invalid routing rule");
@@ -304,20 +307,11 @@ export namespace config::routing_detail {
                         if (rttl_val) { auto v = integer(*rttl_val); if (!v || *v > 0xffffffffu) return error("invalid resolve rewrite-ttl"); extra.resolve_rewrite_ttl = static_cast<std::uint32_t>(*v); }
                         if (csub_val) {
                             auto s = string(*csub_val); if (!s) return error("invalid resolve client-subnet");
-                            auto slash = s->find('/');
-                            auto parsed_ip = platform::parse_ip_address(s->substr(0, slash));
-                            if (!parsed_ip) return error("invalid resolve client-subnet IP");
-                            unsigned bits = parsed_ip->size * 8u;
-                            if (slash != std::string::npos) {
-                                auto rem = std::string_view(*s).substr(slash + 1);
-                                auto [end, ec] = std::from_chars(rem.data(), rem.data() + rem.size(), bits);
-                                if (rem.empty() || ec != std::errc{} || end != rem.data() + rem.size() || bits > parsed_ip->size * 8u) return error("invalid resolve client-subnet prefix");
-                            }
-                            rules::SubnetPrefix sp{.address = parsed_ip->bytes, .size = parsed_ip->size, .bits = static_cast<std::uint8_t>(bits)};
-                            auto whole = bits / 8, rem_bits = bits % 8;
-                            if (rem_bits) sp.address[whole++] &= static_cast<std::uint8_t>(0xffu << (8 - rem_bits));
-                            std::fill(sp.address.begin() + whole, sp.address.end(), 0);
-                            extra.resolve_client_subnet = sp;
+                            auto prefix = parse_subnet(*s, SubnetMode::network);
+                            if (!prefix) return error(prefix.error() == SubnetError::address ?
+                                "invalid resolve client-subnet IP" : "invalid resolve client-subnet prefix");
+                            extra.resolve_client_subnet = rules::SubnetPrefix{
+                                .address = prefix->address, .size = prefix->size, .bits = prefix->bits};
                         }
                     }
                     if (sniffer_val || ovdest_val || sniffto_val) {

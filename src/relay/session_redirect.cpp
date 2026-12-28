@@ -7,6 +7,7 @@ import corosio;
 import platform.network_state;
 import platform.socket_fast_io;
 import rules;
+import relay.tun_tcp_resets;
 import socks5;
 
 namespace relay {
@@ -23,11 +24,11 @@ namespace relay {
 
         auto forward_tcp_destination(Session& session, io::io_context& context, rules::RouteProgram const& policy,
             socks5::Request const& destination, TrafficProtocol protocol, bool redirect_dns = false,
-            bool dns_hijack_only = false) -> capy::task<> {
+            bool dns_hijack_only = false, TcpSetupObserver const* observer = nullptr) -> capy::task<> {
             session.begin_traffic(protocol, destination.port);
             if (session.ordered_tcp) {
                 co_await session_detail::ordered_connect(session, context, destination, {},
-                    session_detail::ConnectReply::none, redirect_dns, dns_hijack_only);
+                    session_detail::ConnectReply::none, redirect_dns, dns_hijack_only, observer);
                 co_return;
             }
             if (dns_hijack_only) {
@@ -35,7 +36,13 @@ namespace relay {
                 session.done = true;
                 co_return;
             }
-            if (co_await dial(session, context, policy, destination)) {
+            if (auto code = co_await dial(session, context, policy, destination)) {
+                if (observer && (!session.closed || session.tcp_failure == TcpResetReason::connect_timeout ||
+                                 session.tcp_failure == TcpResetReason::resolve_timeout)) {
+                    if (code == 6 && session.tcp_failure == TcpResetReason::connect)
+                        session.tcp_failure = TcpResetReason::connect_timeout;
+                    observer->report(session, true);
+                }
                 session.close();
                 session.done = true;
                 co_return;
@@ -52,7 +59,7 @@ namespace relay {
     }
 
     auto serve_transparent_tcp(Session& session, io::io_context& context, rules::RouteProgram const& policy,
-        io::endpoint listener, bool tproxy, bool redirect_dns) -> capy::task<> {
+        io::endpoint listener, bool tproxy, bool redirect_dns, TcpSetupObserver const* observer) -> capy::task<> {
         auto fail = [&] { session.close(); session.done = true; };
         // Corosio 0.3.14+ reports the accepted socket's kernel local endpoint
         // (including TPROXY destinations); normalize IPv4-mapped IPv6 addresses.
@@ -85,6 +92,6 @@ namespace relay {
             session.ingress = ingress_metadata(session.network_monitor, *source);
         if (session.needs_source_owner(policy)) co_await session.inspect_source_owner(context, policy, *original);
         co_await forward_tcp_destination(session, context, policy, destination,
-            tproxy ? TrafficProtocol::tproxy : TrafficProtocol::redirect, redirect_dns, scoped_dest);
+            tproxy ? TrafficProtocol::tproxy : TrafficProtocol::redirect, redirect_dns, scoped_dest, observer);
     }
 }

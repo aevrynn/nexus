@@ -41,7 +41,7 @@ LIVE_IMPLEMENTATION = re.compile(
 NETWORK_TEST = re.compile(
     r"tests/(?:support/)?(?:quic_|hy2_|tuic_|tailscale_|derp_ssmapi_|wireguard_udp|datagram_driver|packet_stream_socket"
     r"|hysteria2_(?:udp|fragment_allocation)|mux_unit|shared_pool|xhttp_wire_client_unit|grpc_retire|multiplex|dns_(?:response_race_walk|address_race_local|race_admission)"
-    r"|core_c_api_unit|control_state_audit_unit|ss2022_udp_|shadowsocks_udp_dispatch|udp_fastpath_unit|tun_udp_fragments|containers_utility_process_owner_unit)"
+    r"|socket_binding_tcp|core_c_api_unit|control_state_audit_unit|ss2022_udp_|shadowsocks_udp_dispatch|udp_fastpath_unit|tun_udp_fragments|containers_utility_process_owner_unit)"
     r"[^/]*\.(?:cpp|cppm|hpp)$"
 )
 
@@ -75,6 +75,7 @@ def select(paths):
             "scripts/build-linux-musl-mimalloc.sh", "scripts/linux-musl-mimalloc-helpers.sh",
             "tests/control_lifecycle_e2e.py", "tests/control_sse_probe_e2e.py", "tests/control_h2_probe.py",
             "tests/corpus_cli_replay.py", "tests/quic_active_migration.py", "tests/runtime_entry.py",
+            "tests/config_boundary_cli_e2e.py", "tests/provider_watch_cli.py",
             "tests/bench_xudp.py", "tests/xudp_handover.py", "tests/bench_protocols.py", "tests/bench_protocols_test.py", "tests/release_benchmarks.py",
             "tests/framed_udp.py", "tests/snell_hopping_dashboard_rule_explain_e2e.py",
             "tests/tun_hot_reload_e2e.py", "tests/tun_mobile_e2e.py", "tests/soak_handover_stability_e2e.py",

@@ -1,16 +1,16 @@
 # 验证体系与验收准则
 
-按改动选择[协议回归](#1-网络协议栈tls-与-http-验证)、[DNS 和状态检查](#2-dns-与持久状态验证)、[Linux 集成测试](#3-linux-系统集成验证)或[性能对照](#4-性能验证准则与压测方法)。发布时完成[候选版本检查](#5-发布前检查)。生产支持范围见[支持矩阵](proxy-kernel-support-matrix.md)。命令在仓库根目录运行，`./nexus` 指待验证的独立内核。
+按改动选择[协议回归](#1-网络协议栈tls-与-http-验证)、[DNS 和状态检查](#2-dns-与持久状态验证)、[Linux 集成测试](#3-linux-系统集成验证)或[性能对照](#4-性能验证准则与压测方法)。发布时完成[候选版本检查](#5-发布前检查)。生产支持范围见[支持矩阵](proxy-kernel-support-matrix.md)。命令在仓库根目录运行，`./nxd` 指待验证的独立内核。
 
 ## 1. 网络协议栈、TLS 与 HTTP 验证
 
 在 Linux 上运行 `bash scripts/test-linux-network.sh` 可复现 CI 网络专项。脚本使用锁定依赖，先运行平台、HTTP/2、TUN 和协议单元测试，再从本次 mcpp 构建目录执行 UDP、QUIC 和 Tailscale 测试，覆盖嵌入式内核就绪通知和停止、GRO 跨批收包、TUN 分片组背压、Hysteria 2 与 TUIC 混合发送轮转及分片边界。每个独立程序有 90 秒超时。
 
-[证书信任测试样本](../../tests/fixtures/tls-trust/README.md)说明了证书来源和预期结果。用 `python3 tests/xudp_handover.py ./nexus` 检查同一 XUDP 会话在连续切换连接时保持源端口，显式结束后释放。
+[证书信任测试样本](../../tests/fixtures/tls-trust/README.md)说明了证书来源和预期结果。用 `python3 tests/xudp_handover.py ./nxd` 检查同一 XUDP 会话在连续切换连接时保持源端口，显式结束后释放。
 
-静态内核的 UDP 回归分两组。用 `python3 tests/framed_udp.py ./nexus` 复现 SS2022 原生 UDP、UoT v2、VLESS fixed、packetaddr 和 XUDP 的边界收发，覆盖 16 KiB 缓冲刚好装满与多一个字节的情况。用 `NEXUS_BIN=./nexus python3 tests/snell_hopping_dashboard_rule_explain_e2e.py --transports-only` 验证固定 UDP 入站、Trojan 和 AnyTLS 的三种传输、Snell v4 到 v5 与 v6 到 v6 的双向收发以及 Hysteria 2 端口切换。两组都只使用回环地址，CI 日常验证选择 `epoll`。同机切换 `NEXUS_IO_BACKEND=io_uring` 可以复查另一后端。
+静态内核的 UDP 回归分两组。用 `python3 tests/framed_udp.py ./nxd` 复现 SS2022 原生 UDP、UoT v2、VLESS fixed、packetaddr 和 XUDP 的边界收发，覆盖 16 KiB 缓冲刚好装满与多一个字节的情况。用 `NEXUS_BIN=./nxd python3 tests/snell_hopping_dashboard_rule_explain_e2e.py --transports-only` 验证固定 UDP 入站、Trojan 和 AnyTLS 的三种传输、Snell v4 到 v5 与 v6 到 v6 的双向收发以及 Hysteria 2 端口切换。两组都只使用回环地址，CI 日常验证选择 `epoll`。同机切换 `NEXUS_IO_BACKEND=io_uring` 可以复查另一后端。
 
-用 `python3 tests/quic_active_migration.py ./nexus` 验证静态内核。分别设置 `NEXUS_IO_BACKEND=epoll` 和 `NEXUS_IO_BACKEND=io_uring`。回环中继先验证活跃流在两次 UDP 端口变化后仍能双向收发，另起连接在首个回显后连续丢弃三个大数据报，校验恢复后的内容。该测试只改变本地中继转发行为，未模拟真实蜂窝网络的时延与带宽变化。
+用 `python3 tests/quic_active_migration.py ./nxd` 验证静态内核。分别设置 `NEXUS_IO_BACKEND=epoll` 和 `NEXUS_IO_BACKEND=io_uring`。回环中继先验证活跃流在两次 UDP 端口变化后仍能双向收发，另起连接在首个回显后连续丢弃三个大数据报，校验恢复后的内容。该测试只改变本地中继转发行为，未模拟真实蜂窝网络的时延与带宽变化。
 
 - **自研 TUN 栈**：从内存包设备（单/多流 IPv4/IPv6 TCP 与 UDP、乱序、重传、MTU 分片、RST/半关闭、背压与流表淘汰）起步，再到隔离 Linux netns 的真实 TUN 设备与撤回验证。
 - **自研 TLS 与 uTLS**：覆盖 BoringSSL `libcrypto` 密钥交换（X25519 / NIST / `X25519MLKEM768`）、浏览器指纹默认后量子 `X25519MLKEM768`（`tests/config_tunnels.cpp`）、TLS 1.3/1.2 认证握手、带有效期校验的 pin-only 叶证书 / SPKI SHA-256 验证及过期/错钉/中间证书负例（`tests/tls_certificate_trust.cpp`）、证书压缩（zlib/Brotli/Zstandard）、ALPS、ECH、1-RTT PSK 恢复与负例（错名、错 CA、非法记录、OOM 恢复）。浏览器指纹基线通过 `utls-dump` + [audit-utls.py](../../scripts/audit-utls.py) 离线对照上游 `refraction-networking/utls` 或真实浏览器抓包，严格区分数据漂移与能力缺口。
@@ -18,21 +18,28 @@
 
 ### 用静态内核复现专项测试
 
-下表的 7 个脚本使用同一份 Linux 完整内核和本机回环。用 OpenSSL 生成临时测试证书。ECH 用例需要支持服务端 ECH 的 Go 工具链，HTTP 测试需要 `/usr/bin/curl` 支持 `--proxy-http2`。
+分别核对 Linux 静态构建的 `./nxd --help`、`./nxp --help`、`./nxc --help`。两个内核只列出运行、检查和版本命令，`./nxp version --json` 的特性包含 `client-only`。管理工具应列出十组管理命令和版本查询。以下命令假设同一批产物均位于仓库根目录。
+
+```sh
+python3 tests/runtime_entry.py ./nxd --tools ./nxc
+python3 tests/runtime_entry.py ./nxp --client
+```
+
+下表的 7 个脚本使用同一份 Linux 全协议内核和本机回环。使用分开的发行程序时，先执行 `export NEXUS_TOOLS_BIN="$PWD/nxc"`，让工作区和控制命令调用配套管理工具。开发版组合入口可省略该变量。用 OpenSSL 生成临时测试证书。ECH 用例需要支持服务端 ECH 的 Go 工具链，HTTP 测试需要 `/usr/bin/curl` 支持 `--proxy-http2`。
 
 | 场景 | 命令 |
 | --- | --- |
-| 工作区合成、FakeIP 前缀与各平台配置 | `python3 tests/workspace_compose_cli_e2e.py ./nexus` |
-| 工作区分享、托管文件恢复和 UDP 探测 | `python3 tests/workspace_share_sync_cli_e2e.py ./nexus` |
-| TLS ECH 握手、DNS 发现、有无重试配置 | `python3 tests/tcp_tls_ech_e2e.py ./nexus` |
-| DNS 反向映射、规则集 ETag 更新和离线启动 | `python3 tests/reverse_dns_ruleset_cache_e2e.py ./nexus` |
-| ShadowTLS、TUIC 和 MASQUE | `python3 tests/protocols_e2e.py ./nexus` |
-| HTTP/2、HTTP/3、CONNECT-UDP 与 NaiveProxy | `python3 tests/naive_h2_h3_connect_udp_e2e.py --nexus ./nexus` |
-| 日志、连接排空和 TLS 分片 | `NEXUS_BIN=./nexus python3 tests/log_ring_drain_tls_fragment_e2e.py` |
+| 工作区合成、FakeIP 前缀与各平台配置 | `python3 tests/workspace_compose_cli_e2e.py ./nxd` |
+| 工作区分享、托管文件恢复和 UDP 探测 | `python3 tests/workspace_share_sync_cli_e2e.py ./nxd` |
+| TLS ECH 握手、DNS 发现、有无重试配置 | `python3 tests/tcp_tls_ech_e2e.py ./nxd` |
+| DNS 反向映射、规则集 ETag 更新和离线启动 | `python3 tests/reverse_dns_ruleset_cache_e2e.py ./nxd` |
+| ShadowTLS、TUIC 和 MASQUE | `python3 tests/protocols_e2e.py ./nxd` |
+| HTTP/2、HTTP/3、CONNECT-UDP 与 NaiveProxy | `python3 tests/naive_h2_h3_connect_udp_e2e.py --nexus ./nxd` |
+| 日志、连接排空和 TLS 分片 | `NEXUS_BIN=./nxd python3 tests/log_ring_drain_tls_fragment_e2e.py` |
 
 ## 2. DNS 与持久状态验证
 
-执行 `python3 tests/rules_format.py ./nexus`，核对 BEVE 容器版本、数组长度、嵌套规则、KDL 双向转换和损坏文件拒绝行为。
+执行 `python3 tests/rules_format.py ./nxc`，核对 BEVE 容器版本、数组长度、嵌套规则、KDL 双向转换和损坏文件拒绝行为。组合构建使用 `./nxd`。
 
 - **可控测试优先**：使用可编程假上游、虚拟时钟与可注入故障的存储适配器验证 TTL、负缓存、并发请求合并（singleflight）与双栈并发 `A`/`AAAA`、RFC 6891 EDNS0 响应兼容、FakeIP 无 IPv6 池时的合成 `AAAA` `NOERROR/NODATA`、带作用域链路本地 IPv6 hosts 跳过、乐观刷新、视图隔离与清空屏障；再在隔离 netns / 临时目录验证真实 `local` / DoT / DoH / DoQ / DoH3 / `resolved` / `dhcp` / `mdns`。
 - **原子落盘与崩溃恢复**：FakeIP WAL、DNS 缓存快照、规则集缓存与策略组状态均验证断电/写失败回滚、旧版兼容迁移与损坏文件降级恢复，确保故障时不破坏上次已提交状态。
@@ -43,10 +50,10 @@
 
 | 命令 | 检查内容 |
 | --- | --- |
-| `python3 tests/tun_hot_reload_e2e.py ./nexus` | IPv4 TUN 热重载、绑定回环或隧道地址时的 DNS 切换和严格路由 |
-| `python3 tests/tun_inbound_e2e.py ./nexus` | 双栈 TUN 入站、严格路由、崩溃恢复和转发，需将 `sing-box` 放入 `PATH` |
-| `python3 tests/wireguard_multi_peer_e2e.py ./nexus` | 与 Linux WireGuard 多个对端双向互通，覆盖双栈、IPv4 和 IPv6 单栈、512 KiB 连续写入及空闲后恢复 |
-| `python3 tests/soak_handover_stability_e2e.py ./nexus --isolated --duration 60` | 同时运行 DNS、UDP、TCP 和控制流，检查切网、重载和资源回收 |
+| `python3 tests/tun_hot_reload_e2e.py ./nxd` | IPv4 TUN 热重载、绑定回环或隧道地址时的 DNS 切换和严格路由 |
+| `NEXUS_TOOLS_BIN="$PWD/nxc" python3 tests/tun_inbound_e2e.py ./nxd` | 双栈 TUN 入站、严格路由、崩溃恢复和转发。需将 `sing-box` 放入 `PATH`。使用 `sudo env` 时显式传入工具路径 |
+| `python3 tests/wireguard_multi_peer_e2e.py ./nxd` | 与 Linux WireGuard 多个对端双向互通，覆盖双栈、IPv4 和 IPv6 单栈、512 KiB 连续写入及空闲后恢复 |
+| `python3 tests/soak_handover_stability_e2e.py ./nxd --isolated --duration 60` | 同时运行 DNS、UDP、TCP 和控制流，检查切网、重载和资源回收 |
 
 [跨平台 CI](../../.github/workflows/ci-cross-platform.yml) 的 Linux 常规检查和扩展测试并行下载同一份静态内核，分别核验构建任务记录的 SHA-256 后再执行。
 
@@ -81,8 +88,8 @@
 | 要验证的问题 | Linux x86-64 产物 | 证据范围 |
 | --- | --- | --- |
 | 开发时筛选改动 | 同工具链、同选项的本地构建 | 定位热点、检查正确性、筛选方案 |
-| 主线提交是否回退 | 两次跨平台 CI 的 `nexus-linux-x86_64-musl-mimalloc` 中的 `nexus` | 静态 musl + mimalloc，普通 Release 配置 |
-| 发布版本的实际表现 | 发布工作流 `release-linux-bins` 中的 `nexus` 或发行包内同哈希的内核 | 两阶段 LLVM PGO 产物，核对发布报告里的二进制哈希 |
+| 主线提交是否回退 | 两次跨平台 CI 的 `nexus-linux-x86_64-musl-mimalloc` 中的 `nxd` | 静态 musl + mimalloc，普通 Release 配置 |
+| 发布版本的实际表现 | 发布工作流 `release-linux-bins` 中的 `nxd` 或发行包内同哈希的内核 | 两阶段 LLVM PGO 产物，核对发布报告里的二进制哈希 |
 
 比较同类产物，记录提交、工作流运行编号、编译器、特性、二进制和压测端 SHA-256。固定 CPU 亲和性、MTU、负载与后端，在同一台机器上交错运行新旧版本。分别报告 `epoll` 与 `io_uring` 的吞吐、短连接速率、尾延迟、每 GiB CPU 开销及 FD、RSS。加速路径和回退路径分别验证。
 
@@ -93,8 +100,8 @@
 在支持网络命名空间和内核 WireGuard 的 Linux 上安装 `iproute2`、`wireguard-tools` 和 `ethtool`。以下示例将驱动和内核分别绑核，请按本机可用 CPU 调整。
 
 ```sh
-NEXUS_IO_BACKEND=epoll taskset -c 4,5,7 python3 tests/bench_wireguard.py ./new/nexus \
-  --baseline ./old/nexus --core-cpu 6 --trials 5 > wireguard-epoll.json
+NEXUS_IO_BACKEND=epoll taskset -c 4,5,7 python3 tests/bench_wireguard.py ./new/nxd \
+  --baseline ./old/nxd --core-cpu 6 --trials 5 > wireguard-epoll.json
 ```
 
 每个样本在新的网络命名空间内预热两个对端，再并发下载四路各 2 MiB 数据，逐块校验。从首个请求发送到最后一块接收完成计时。按轮交替新旧顺序，默认覆盖固定延迟、随机乱序、每四包提前一包和随机丢包。`--scenario clean` 只测固定延迟，`--scenario loopback` 跳过流量整形，适合 CI 检查数据完整性。
@@ -120,11 +127,12 @@ NEXUS_IO_BACKEND=epoll taskset -c 4,5,7 python3 tests/bench_wireguard.py ./new/n
 
 | 场景 | 预期行为 |
 | --- | --- |
+| Linux 服务与工具 | 仅安装 `nexus` 包即可用 `nxd` 校验和运行原生配置，检查 `nxd.service` 的启动和重载。管理清单须先由 `nxc provider sync` 或 `watch` 展开。检查 `--reload` 的成功确认、明确拒绝后的文件恢复和应答丢失时的结果提示。 |
 | 连接管理与重载 | 按 ID 批量断开时区分空集合、重复、过期和部分失败。重载超时后跟踪原操作，忙碌或失败时保留可恢复的状态。 |
 | 选路与流量 | 修改规则后检查既有 TCP 连接和后续 UDP 选路。用重名出站验证切换按标签生效，流量按实际出站累计。 |
 | 网络变化与测速 | 检查超时、取消、切网、断线重连和迟到结果。旧结果不能覆盖新一轮测速。检查 DNS 和策略组刷新、WireGuard 重新握手、Tailscale 直连恢复与 DERP 回退。 |
 | 安装与恢复 | 在目标设备验证[安装、升级和回退](../../packaging/README.md#安装升级和回退)、连接授权、系统休眠与唤醒，检查代理、路由和 DNS 恢复。 |
-| 桌面 | 托盘隐藏后休眠、唤醒或退出托盘宿主，检查可恢复窗口、测速取消和速率基线。分数缩放下拔掉副屏，确认标题栏可操作。 |
+| 桌面 | 确认 `nxui` 启动随包的 `nxp`，并能显式连接本机 `nxd`。托盘隐藏后休眠、唤醒或退出托盘宿主，检查可恢复窗口、测速取消和速率基线。分数缩放下拔掉副屏，确认标题栏可操作。 |
 | [桌面工作区](../../desktop/README.md#大型工作区实测) | 用另一条 SQLite 连接更改选中出站，重新打开出站页确认刷新。向测试副本写入损坏的记录，确认保留上次内容且无法覆盖原数据。修复后重新打开，确认可保存。 |
 | Android | 首次启动检查添加出站和粘贴。直连、原始配置和自定义路由仍可启动。重启后首次解锁前检查磁贴不读取工作区。通知和 VPN 授权期间分别旋转设备，确认仍只有一次待处理操作。拒绝 VPN 授权后重试。Wi-Fi 和蜂窝双向切换时验证 DNS、双栈和旧测速取消。息屏、省电、Doze 期间核对通知停止采样，唤醒后核对恢复。 |
 | Apple | 隧道启动中停止，再立即重连。验证就绪前失败和就绪后异常退出能区分。切换前后台或合上主窗口，核对系统状态和菜单栏订阅。 |

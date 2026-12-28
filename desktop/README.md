@@ -6,7 +6,7 @@ Linux 和 Windows 客户端使用 Slint 1.19.1。macOS 也可以编译这套界�
 
 - [desktop.bridge](src/bridge.cppm) 汇总核心进程管理、控制接口、工作区和系统集成。桥接库和测试可以独立编译，无需 Slint SDK。平台实现由 [mcpp.toml](mcpp.toml) 按目标系统选择。
 - [desktop.window](src/gui/window.cppm) 组织窗口逻辑。`:models`、`:workspace` 和 `:controls` 是模块内部的分区。只有 [desktop.slint](src/gui/slint.cppm) 直接包含 Slint 生成的 `app_window.h`，其余窗口代码通过模块使用界面类型。
-- [Slint 构建插件](slint-plugin/) 生成 16 个并行编译单元并部署 `libslint_cpp`。桌面发布版与内核统一使用 `-Oz` 和 Full LTO。Linux x86_64、Linux arm64 和 macOS arm64 可自动下载并校验 SDK，Windows 和离线环境可用 `NEXUS_SLINT_DIR` 或 `SLINT_DIR` 指定本地 SDK。
+- [Slint 构建插件](slint-plugin/) 生成 16 个并行编译单元并部署 `libslint_cpp`。桌面发布版使用 `-Oz` 和 Full LTO，GUI 不启用 PGO。Linux x86_64、Linux arm64 和 macOS arm64 可自动下载并校验 SDK，Windows 和离线环境可用 `NEXUS_SLINT_DIR` 或 `SLINT_DIR` 指定本地 SDK。
 - 构建使用 `mcpp` 和 C++26。Linux 与 Windows 使用 `llvm@23.1.6`，Apple Silicon 使用与内核一致的 `llvm@23.1.3`。全量 CI 编译三个桌面平台的界面与 Windows、macOS 的 TUN 助手。改动 macOS 平台文件、共享 POSIX 实现或桌面构建清单时，常规 CI 也会编译 macOS 桌面端并验证子进程和本地套接字生命周期。
 
 ## 运行与数据
@@ -15,7 +15,7 @@ Linux 和 Windows 客户端使用 Slint 1.19.1。macOS 也可以编译这套界�
 
 工作区、订阅、路由、规则集、出站遥测、小时流量账本和本机选项保存在私有 SQLite 数据库中。WebDAV 密码与同步口令保存在权限受限的独立凭据文件中，不写入数据库或便携备份。
 
-[配置合成](src/gui/workspace_recompose.cpp)、订阅导入、[分享与同步](src/gui/workspace_sync_flow.cpp)直接调用 [app-provider](../src/app/provider/) 的 C++ 接口。这些操作不需要启动转发进程或另装管理 CLI。[完整配置检查](src/core_supervisor.cpp)和运行仍使用服务程序，配置合成成功后还会检查外部资源。
+[配置合成](src/gui/workspace_recompose.cpp)、订阅导入、[分享与同步](src/gui/workspace_sync_flow.cpp)直接调用 [app-provider](../src/app/provider/) 的 C++ 接口，无需另装管理命令行工具 `nxc`。随包模式下，`nxp` 负责[完整配置检查](src/core_supervisor.cpp)和转发，配置合成成功后还会检查外部资源。
 
 切换页面时，桌面端检查 SQLite 的 `data_version`。其他连接提交修改后才重新读取工作区，本进程内的编辑直接更新当前数据。读取失败时保留上次成功的内容，暂停写入工作区。修复数据库后重新打开出站页即可重试。新保存的本地出站会省略全部为默认值的协议扩展。导出和同步使用共享工作区格式。
 
@@ -30,9 +30,9 @@ Linux 和 Windows 客户端使用 Slint 1.19.1。macOS 也可以编译这套界�
 
 ## 连接已有服务
 
-默认由桌面端启动随包的转发程序。关闭到托盘时连接继续，退出应用时回收桌面端启动的进程。
+默认由 `nxui` 启动随包的客户端内核 `nxp`。Linux 包将它们分别安装到 `/usr/bin/nxui` 和 `/usr/lib/nexus-desktop/nxp`。Windows 将 `nxui.exe` 与 `nxp.exe` 放在同一目录。关闭到托盘时连接继续，退出应用时回收桌面端启动的进程。
 
-若已使用系统服务，在设置的存储路径中填写“服务”，例如 `/etc/nexus/config.kdl`，应用后重启客户端。也可以在桌面端的 `paths.json` 中设置 `service_config_path`。清空该项并重启即可恢复随包模式。
+若已使用系统服务（Linux 上为 `nxd.service`），在设置的存储路径中填写“服务”，例如 `/etc/nexus/config.kdl`，应用后重启客户端。也可以在桌面端的 `paths.json` 中设置 `service_config_path`。清空该项并重启即可恢复随包模式。
 
 - 指定独立服务的单个 KDL 文件。桌面端只解析顶层 `control`，使用回环地址上的 HTTP 接口，并读取其中引用的 `bearer-token-file`。桌面账号需要对相应文件有读取权限。连接前通过 `GET /v1/status` 核对运行状态。
 - 连接后可查看流量、日志和连接，切换服务的出站与模式。显式重载由服务读取自己的配置。TUN、启动、停止与重启由系统服务管理器负责。断开管理或退出客户端时服务继续转发。
@@ -74,24 +74,24 @@ Linux 和 Windows 客户端使用 Slint 1.19.1。macOS 也可以编译这套界�
 ## 构建与自测（`mcpp`）
 
 ```bash
-# 1. 无 Slint SDK 即可离线编测 C++26 桥接库与 mcpp.toml 中登记的全部测试（可选接入实机 nexus 核心）
-NEXUS_CORE_BIN=/path/to/nexus ./scripts/build-desktop.sh
+# 1. 无 Slint SDK 即可离线编测 C++26 桥接库与 mcpp.toml 中登记的全部测试（可选接入实际的 nxp 客户端内核）
+NEXUS_CORE_BIN=/path/to/nxp ./scripts/build-desktop.sh
 # 或直接调用 mcpp：
 (cd desktop && NEXUS_DISABLE_NATIVE_TRAY=1 mcpp --locked test --strict)
 
 # 2. 自动 SHA-256 拉取官方 Slint 1.19.1 SDK 并构建完整桌面端（Linux x86_64/arm64, macOS arm64）
 NEXUS_DESKTOP_BUILD_UI=ON ./scripts/build-desktop.sh
 # 或直接调用 mcpp：
-(cd desktop && mcpp --locked build --profile release --strict --features gui nexus-desktop)
+(cd desktop && mcpp --locked build --profile release --strict --features gui nxui)
 
 # 3. 使用本地/Windows 预装 Slint 1.19.1 SDK（零网络下载）
 (cd desktop && NEXUS_SLINT_DIR=/path/to/slint-cpp-1.19.1 \
-  mcpp --offline --locked build --profile release --strict --features gui-local nexus-desktop)
+  mcpp --offline --locked build --profile release --strict --features gui-local nxui)
 # Windows / macOS 还可一并构建特权 TUN 助手（在 desktop 目录执行）：
 # cd desktop
 # set NEXUS_SLINT_DIR=C:\slint-cpp-1.19.1   (Windows)
-# mcpp --locked build --profile release --strict --features gui,tun-helper nexus-desktop nexus-tun-helper
+# mcpp --locked build --profile release --strict --features gui,tun-helper nxui nexus-tun-helper
 
 # 运行时推荐启用 Skia 后端以获得最佳 CJK 中文字体与抗锯齿体验
-SLINT_BACKEND=winit-skia target/desktop-build/nexus-desktop
+SLINT_BACKEND=winit-skia target/desktop-build/nxui
 ```

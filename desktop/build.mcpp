@@ -27,7 +27,8 @@ auto main() -> int {
     }
 
     nexus::mplugin::slint::Options opts;
-    opts.target_name = "nexus-desktop";
+    opts.target_name = "nxui";
+    opts.translation_domain = "nexus-desktop";
     opts.sources = {"ui/app_window.slint"};
     opts.edition = "1.19";
     opts.cpp_namespace = "nexus_ui";

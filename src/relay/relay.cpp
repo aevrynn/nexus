@@ -113,7 +113,9 @@ namespace relay {
             co_return;
         }
         if (inbound_type==Inbound::redirect || inbound_type==Inbound::tproxy) {
-            co_await serve_transparent_tcp(*session,context,policy,bound_listener,inbound_type==Inbound::tproxy,redirect_tcp_dns);
+            co_await serve_transparent_tcp(*session,context,policy,bound_listener,
+                inbound_type==Inbound::tproxy,redirect_tcp_dns,tcp_setup_observer());
+            if (auto* observer = tcp_setup_observer()) observer->finished(*session, true);
             co_return;
         }
         if (session->needs_source_owner(policy)) co_await session->inspect_source_owner(context, policy);

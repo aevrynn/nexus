@@ -53,21 +53,41 @@ export namespace relay::vless_mux {
         }
         auto close() noexcept -> void {flows_.clear();}
     };
-    template<class Stream,class Resolver>
-    using Server=xudp::ServerIo<Stream,Resolver,xudp::ServerDirect,FlowAccounting>;
+    // Borrow the transport for the lifetime of the joined reader, writer and
+    // timer. Forward the original task without a wrapping coroutine. gRPC has
+    // a native read awaiter and keeps its own specialization.
+    class TaskStream {
+        using Read = capy::task<std::expected<std::size_t, int>>;
+        using Write = capy::task<bool>;
+        Session& session_;
+        void* stream_;
+        Read (*read_)(void*, std::span<std::uint8_t>);
+        Write (*write_)(void*, std::span<std::uint8_t const>);
 
-    // ResolveFunction is a compile-time callable borrowing the existing DNS
-    // environment. Session and context references have the original layout.
-    template<class Session,class ResolveFunction>
+    public:
+        template<class Stream>
+        TaskStream(Session& session, Stream& stream) noexcept
+            : session_(session), stream_(&stream),
+              read_([](void* ctx, std::span<std::uint8_t> bytes) {
+                  return static_cast<Stream*>(ctx)->read(bytes);
+              }),
+              write_([](void* ctx, std::span<std::uint8_t const> bytes) {
+                  return static_cast<Stream*>(ctx)->write(bytes);
+              }) {}
+
+        auto read(std::span<std::uint8_t> bytes) -> Read { return read_(stream_, bytes); }
+        auto write(std::span<std::uint8_t const> bytes) -> Write { return write_(stream_, bytes); }
+        auto cancel() noexcept -> void { session_.close(); }
+    };
+
     struct Resolver {
         Session& session;corosio::io_context& context;
         bool resolving=false,timed_out=false;std::chrono::steady_clock::time_point deadline{};
         capy::async_event wake;
-        [[no_unique_address]] ResolveFunction lookup;
         auto resolve(xudp::Address const& address) -> capy::task<std::expected<std::vector<net::UdpEndpoint>,int>> {
             using namespace std::chrono_literals;using Clock=std::chrono::steady_clock;
             resolving=true;timed_out=false;deadline=Clock::now()+10s;wake.set();
-            auto endpoints=co_await lookup(session,context,
+            auto endpoints=co_await resolve_udp_domain(session,context,
                 std::string(reinterpret_cast<char const*>(address.bytes.data()),address.length),address.port,deadline);
             resolving=false;wake.set();
             if (!endpoints || timed_out || session.closed) co_return std::unexpected(1);
@@ -83,20 +103,25 @@ export namespace relay::vless_mux {
         }
         auto cancel() noexcept -> void {if (session.cancel_dns) session.cancel_dns(session.dns_operation);}
     };
-    template<class Session,class Server>
+    template<class Stream = TaskStream>
+    using Server = xudp::ServerIo<Stream, Resolver, xudp::ServerDirect, FlowAccounting>;
+
+    template<class Server>
     auto read(Session& session,Server& mux) -> capy::task<capy::results<>> {
         try {(void)co_await mux.read_until_closed(session.closed);}
         catch (...) {mux.cancel();throw;}
         mux.cancel();co_return capy::results<>{};
     }
-    template<class Session,class Server>
+    template<class Server>
     auto poll(Session& session,Server& mux) -> capy::task<capy::results<>> {
         using namespace std::chrono_literals;using Clock=std::chrono::steady_clock;
         try {
             while (!session.closed) {
                 // Bound each pass so a wave of expired sessions cannot starve replies.
-                for (unsigned i=0;i<16 && mux.next_expiry(300s)<=Clock::now();++i) {
-                    auto expired=co_await mux.expire_one(Clock::now(),300s);
+                for (unsigned i=0;i<16;++i) {
+                    auto const now=Clock::now();
+                    if (mux.next_expiry(300s)>now) break;
+                    auto expired=co_await mux.expire_one(now,300s);
                     if (!expired) {mux.cancel();co_return capy::results<>{};}
                     if (!*expired) break;
                 }
@@ -109,7 +134,7 @@ export namespace relay::vless_mux {
         } catch (...) {mux.cancel();throw;}
         mux.cancel();co_return capy::results<>{};
     }
-    template<class Session,class Server,class Resolver>
+    template<class Server>
     auto timeout(Session& session,Server& mux,Resolver& resolver) -> capy::task<capy::results<>> {
         using Clock=std::chrono::steady_clock;
         std::stop_callback stop_cb(session.stop.get_token(),[&]() noexcept {resolver.wake.set();mux.cancel();});

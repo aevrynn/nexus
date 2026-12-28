@@ -178,10 +178,8 @@ namespace relay {
             exchange == TlsKeyExchange::x25519_mlkem768_only);
         if (!tls) return std::unexpected(tls.error());
         tls->certificate_pins.assign(pins.begin(), pins.end());
-        auto fp = tls::parse_fingerprint(config::tls_fingerprint_name(fingerprint));
-        if (!fp) return std::unexpected("invalid ShadowTLS TLS fingerprint");
         auto profile = std::make_unique<StlsProfile>(
-            std::string(host), port, std::move(*pass), std::move(*tls), *fp, bootstrap, timeout_ms, options, strict_tls13);
+            std::string(host), port, std::move(*pass), std::move(*tls), fingerprint, bootstrap, timeout_ms, options, strict_tls13);
         auto* borrowed = profile.get();
         TunnelFactory factory{
             [profile = std::move(profile)](Session& s, io::io_context& ctx, bool relay_local, TcpSocketOptions const* inherited) -> pro::proxy<TunnelFacade> {

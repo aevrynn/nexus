@@ -70,8 +70,8 @@ def check_resolved_restart(binary):
     # Remapped root may not be able to traverse the checkout or original binary's parents.
     with tempfile.TemporaryDirectory(prefix="nx-resolved-", dir="/tmp") as tmp:
         root = Path(tmp)
-        shutil.copyfile(binary, root / "nexus")
-        (root / "nexus").chmod(0o700)
+        shutil.copyfile(binary, root / "nxd")
+        (root / "nxd").chmod(0o700)
         shutil.copyfile(__file__, root / "runner.py")
         env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": tmp, "TMPDIR": tmp,
                "NEXUS_IO_BACKEND": os.environ.get("NEXUS_IO_BACKEND", "epoll")}
@@ -279,7 +279,7 @@ def _exercise(address, scenario):
     log = Path("nexus.log")
     resolver = Resolver(address, EMPTY)
     try:
-        with log.open("wb") as output, _child(["./nexus", "run", "--config", "tun.kdl"],
+        with log.open("wb") as output, _child(["./nxd", "run", "--config", "tun.kdl"],
                                              stdout=output, stderr=subprocess.STDOUT) as proc:
             ready = f"TUN listening on {INTERFACE}".encode()
             _wait(proc, resolver, lambda: resolver.verified and ready in log.read_bytes(), "initial DNS lease")
@@ -368,4 +368,4 @@ if __name__ == "__main__":
                 _exercise(bus_address, scenario)
         print("TUN survived resolved owner changes and preserved conflicting DNS settings")
     else:
-        raise SystemExit("usage: tun_resolved_support.py NEXUS_BINARY")
+        raise SystemExit("usage: tun_resolved_support.py <nxd>")

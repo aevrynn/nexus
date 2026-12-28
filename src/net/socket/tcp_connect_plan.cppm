@@ -20,46 +20,13 @@ export namespace net {
             return ep.address().to_v4().to_bytes()[0] == 127;
         }
 
-        [[nodiscard]] inline auto cached_network_snapshot() noexcept
-            -> std::shared_ptr<platform::network::Snapshot const> {
-            struct SnapshotCache {
-                std::mutex mu; std::condition_variable_any cv;
-                std::shared_ptr<platform::network::Snapshot const> snap;
-                std::atomic<std::int64_t> last_req_ms{std::chrono::duration_cast<std::chrono::milliseconds>(
-                    platform::network::Clock::now().time_since_epoch()).count()};
-                bool dirty = true;
-                std::jthread worker; // Declared last: stops and joins before mu/cv/snap destruction.
-                SnapshotCache() : worker([this](std::stop_token st) {
-                    platform::network::Monitor mon(false);
-                    while (!st.stop_requested()) {
-                        { std::unique_lock lk(mu); cv.wait(lk, st, [this] { return dirty; }); if (st.stop_requested()) break; dirty = false; }
-                        try {
-                            auto const now = platform::network::Clock::now();
-                            if (!mon.started()) (void)mon.start(now + std::chrono::milliseconds(20));
-                            else (void)mon.poll(now + std::chrono::milliseconds(5));
-                            if (auto live = mon.get()) { std::lock_guard lk(mu); snap = std::move(live); }
-                        } catch (...) {}
-                    }
-                    mon.stop();
-                }) {}
-                auto get() noexcept -> std::shared_ptr<platform::network::Snapshot const> {
-                    auto const now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                        platform::network::Clock::now().time_since_epoch()).count();
-                    auto prev = last_req_ms.load(std::memory_order_relaxed);
-                    bool const trigger = (now_ms - prev >= 2000) &&
-                        last_req_ms.compare_exchange_strong(prev, now_ms, std::memory_order_relaxed);
-                    std::shared_ptr<platform::network::Snapshot const> out;
-                    { std::lock_guard lk(mu); out = snap; if (trigger) dirty = true; }
-                    if (trigger) cv.notify_one();
-                    return out;
-                }
-            };
-            try { static SnapshotCache cache; return cache.get(); } catch (...) { return {}; }
-        }
+        [[nodiscard]] auto cached_network_snapshot(std::int64_t now_ms) noexcept
+            -> std::shared_ptr<platform::network::Snapshot const>;
     }
 
     [[nodiscard]] inline auto auto_detect_default_interface(bool ipv6) noexcept -> std::uint32_t {
-        if (auto snap = detail::cached_network_snapshot())
+        auto const now = platform::network::Clock::now().time_since_epoch();
+        if (auto snap = detail::cached_network_snapshot(std::chrono::duration_cast<std::chrono::milliseconds>(now).count()))
             return platform::network::select_default_egress_interface(*snap, ipv6);
         return 0;
     }
@@ -179,8 +146,9 @@ export namespace net {
             }
             bool const implicit_iface = options.binding.interface_name().empty() && !options.binding.interface_index &&
                 options.binding.network_namespace.empty();
-            if (implicit_iface && options.binding.network_strategy) {
-                if (auto snap = cached_network_snapshot()) {
+            if (implicit_iface && (options.binding.network_strategy || options.binding.auto_detect_interface)) {
+                auto snap = cached_network_snapshot(now_ms);
+                if (snap && options.binding.network_strategy) {
                     platform::network::Policy pol{*options.binding.network_strategy,
                         options.binding.network_type.value_or(platform::network::Type::ethernet), std::nullopt, {},
                         *options.binding.network_strategy == platform::network::Strategy::hybrid
@@ -189,9 +157,7 @@ export namespace net {
                     if (has_v6) merge_candidates(plan, platform::network::select_interfaces(*snap, pol, true), true);
                     if (!plan.entries.empty()) { plan.allow_unbound_fallback = true; return finalize(); }
                 }
-            }
-            if (implicit_iface && options.binding.auto_detect_interface) {
-                if (auto snap = cached_network_snapshot()) {
+                if (snap && options.binding.auto_detect_interface) {
                     auto add_auto = [&](bool ipv6) {
                         if (auto idx = platform::network::select_default_egress_interface(*snap, ipv6)) {
                             platform::network::InterfaceCandidates c{};

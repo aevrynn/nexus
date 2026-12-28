@@ -121,25 +121,17 @@ export namespace cli::run_detail {
             : std::size_t{1};
     }
 
-    inline auto native_udp_dns_readers(config::Config const& config, relay::SharedWorkerPool const* shared_pool = nullptr) -> std::size_t {
-        if (!uses_native_udp(config)) return 0;
-        auto native_outbound = std::ranges::any_of(config.shadowsocks_outbounds, [](auto const& entry) {
-            return entry.config.udp_native;
-        });
-        auto const per_shard = (config.ordered_tcp || native_outbound || uses_proxy_dns(config.dns)) ? std::size_t{2} : std::size_t{1};
-        return per_shard * native_udp_shard_count(shared_pool);
-    }
-
     inline auto configure_native_udp(auto& udp, config::Config const& config, route_config::RouteFiles const& files,
         std::vector<Listener> const& listeners, std::span<DnsProtection const> protections, bool traffic_stats,
         relay::SharedWorkerPool* shared_pool = nullptr) -> std::expected<void, std::string> {
         auto parent = std::ranges::find_if(config.inbounds, [](auto const& entry) { return entry.shadowsocks.has_value(); });
-        auto* server = parent == config.inbounds.end() ? nullptr : listeners[parent - config.inbounds.begin()].server.get();
+        if (parent == config.inbounds.end()) return {};
+        auto* server = listeners[parent - config.inbounds.begin()].server.get();
         std::vector<relay::Server*> traffic;
-        auto named_users = std::ranges::any_of(config.inbounds, [](auto const& entry) {
-            return entry.shadowsocks && !entry.shadowsocks->users.empty();
-        });
-        if (uses_native_udp(config) && (traffic_stats || named_users)) {
+        if ((!config.ordered_tcp || config.ordered_tcp->udp) &&
+            (traffic_stats || std::any_of(parent, config.inbounds.end(), [](auto const& entry) {
+                return entry.shadowsocks && !entry.shadowsocks->users.empty();
+            }))) {
             traffic.reserve(listeners.size());
             for (std::size_t index = 0; index < listeners.size(); ++index)
                 traffic.push_back(config.inbounds[index].shadowsocks ? listeners[index].server.get() : nullptr);
@@ -265,7 +257,7 @@ export namespace cli::run_detail {
 #endif
     }
 
-    [[gnu::cold]] inline auto configure_listener(relay::Server& server, config::Config const& config, config::InboundConfig const& entry,
+    [[gnu::cold]] auto configure_listener(relay::Server& server, config::Config const& config, config::InboundConfig const& entry,
         std::vector<DnsProtection> const& dns_transports, route_config::RouteFiles const& route_files,
         std::shared_ptr<relay::SnellReplayRegistry>& snell_replay,
         functional::function_ref<void(std::span<std::uint8_t const>, std::span<relay::ShadowsocksUserKey const>)> remember_ss,
@@ -458,6 +450,13 @@ export namespace cli::run_detail {
 
     inline auto clear_listener_detours(std::vector<Listener>& listeners) noexcept -> void {
         for (auto& l : listeners) if (l.server) l.server->set_detour_target(nullptr);
+    }
+
+    inline auto retain_udp_owners(auto& udp, std::unique_ptr<relay::SharedDnsGeneration>& dns,
+        std::vector<Listener>& listeners) noexcept -> void {
+        udp.retain_dns_owner(std::move(dns));
+        clear_listener_detours(listeners);
+        for (auto& listener : listeners) if (listener.server) udp.retain_server_owner(std::move(listener.server));
     }
 
     template<class UdpRuntime>

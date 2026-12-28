@@ -1,6 +1,7 @@
 export module control_api.types;
 
 import std;
+import relay.tun_tcp_resets;
 import net.connect_stage;
 
 export namespace control_api {
@@ -13,7 +14,9 @@ export namespace control_api {
         rules = 1u << 4,
         endpoints = 1u << 5,
         outbound_traffic = 1u << 6,
-        all = (1u << 7) - 1,
+        metrics = 1u << 7,
+        diagnostics = 1u << 8,
+        all = (1u << 9) - 1,
     };
 
     [[nodiscard]] constexpr auto operator|(SnapshotFields a, SnapshotFields b) noexcept -> SnapshotFields {
@@ -78,6 +81,8 @@ export namespace control_api {
         std::string selected_display_name;
         std::string selected_udp;
         std::string selected_udp_display_name;
+        // A metrics-only snapshot counts healthy members without storing rows.
+        std::size_t members_up = 0;
     };
 
     struct ConnectionMetric {
@@ -101,7 +106,7 @@ export namespace control_api {
         std::string process_path;
         std::optional<std::uint32_t> source_uid;
         std::uint64_t duration_ms = 0;
-        bool can_close = false;
+        bool can_close = false, upload_only = false;
         std::string outbound_display_name;
     };
 
@@ -150,6 +155,7 @@ export namespace control_api {
         std::uint64_t expired_requests = 0;
         std::uint64_t reply_failed = 0;
         std::uint64_t quic_excessive_load = 0;
+        relay::TcpResetCounts tun_tcp_resets{};
         std::array<std::uint64_t, 3> dns_detour_timeouts{};
         std::array<std::uint64_t, net::connect_stage_names.size()> dns_detour_connect_timeouts{};
         std::vector<ListenerMetric> listeners;

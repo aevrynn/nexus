@@ -34,7 +34,6 @@ export namespace http {
     // The body is provisional until the result confirms a complete response.
     class NamedHttpClient {
         config::Config config_;
-        std::size_t index_;
         ConnectRequest destination_;
         std::string authority_;
         tls::ShapedClientProfile tls_;
@@ -46,14 +45,14 @@ export namespace http {
         cli::rule_fetch::Http3Pool h3_;
         detail::Http1Pool h1_;
 
-        NamedHttpClient(config::Config value,std::size_t selected,ConnectRequest target,std::string host,
+        NamedHttpClient(config::Config&& value,ConnectRequest target,std::string host,
             tls::ShapedClientProfile profile,std::vector<cli::DnsProtection> transports);
     public:
         ~NamedHttpClient();
         NamedHttpClient(NamedHttpClient const&)=delete;
         auto operator=(NamedHttpClient const&) -> NamedHttpClient& = delete;
 
-        [[nodiscard]] static auto create(config::Config config,std::string_view name,std::string_view authority)
+        [[nodiscard]] static auto create(config::Config const& source,std::string_view name,std::string_view authority)
             -> std::expected<std::unique_ptr<NamedHttpClient>,std::string>;
 
         [[nodiscard]] auto executor() noexcept -> corosio::io_context&;

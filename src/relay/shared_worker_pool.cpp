@@ -343,9 +343,7 @@ namespace relay {
                         }
                     } wg{worker};
                     worker = std::unique_ptr<Server>(new Server(state.shared_pool->context(i), WorkerContext{}));
-                    worker->splice_max_idle_pipes = state.splice_pipes
-                        ? std::clamp<std::size_t>(state.splice_pipes->limit() / count, 2, std::max<std::size_t>(16, state.splice_max_idle_pipes))
-                        : state.splice_max_idle_pipes;
+                    worker->session_resources.splice_max_idle_pipes = state.session_resources.worker_splice_limit(count);
                     worker->inherit_routing(state, i, count);
                     if (single_acceptor && i > 0) {
                         if (auto r = worker->start_handoff_worker(endpoint, inbound, admission, listener_generation); !r) {

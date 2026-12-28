@@ -1,6 +1,5 @@
-import java.io.File
+import java.nio.file.Files
 import java.security.MessageDigest
-import org.gradle.api.logging.Logging
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -45,6 +44,8 @@ android {
         jniLibs {
             // Mandatory for Android 10+ W^X sidecar execution from applicationInfo.nativeLibraryDir.
             useLegacyPackaging = true
+            // The installed executable must match the SHA-256 asset byte for byte.
+            keepDebugSymbols += "**/libnxp.so"
         }
     }
 
@@ -94,19 +95,29 @@ dependencies {
     testImplementation(libs.org.json)
 }
 
-tasks.register("syncNexusCore") {
-    group = "build"
-    description = "Validates AArch64 ELF header and syncs nexus sidecar binary into jniLibs + SHA-256 asset."
-    val coreBinProvider = providers.gradleProperty("nexusCoreBin")
-        .orElse(providers.environmentVariable("NEXUS_CORE_BIN"))
-    val baseDir = layout.projectDirectory.asFile
-    val outLib = layout.projectDirectory.file("src/main/jniLibs/arm64-v8a/libnexus.so").asFile
-    val shaFile = layout.projectDirectory.file("src/main/assets/nexus-core.sha256").asFile
-    doLast {
-        val rawPath = coreBinProvider.orNull ?: return@doLast
-        val candidate = File(rawPath)
-        val src = if (candidate.isAbsolute) candidate else File(baseDir, rawPath)
-        require(src.isFile) { "NEXUS_CORE_BIN not found: ${src.absolutePath}" }
+abstract class SyncNexusCore : DefaultTask() {
+    @get:InputFile
+    @get:Optional
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val binary: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val jniLibs: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val assets: DirectoryProperty
+
+    @TaskAction
+    fun sync() {
+        val outLib = jniLibs.get().file("arm64-v8a/libnxp.so").asFile
+        val shaFile = assets.get().file("nxp.sha256").asFile
+        val src = binary.orNull?.asFile
+        if (src == null) {
+            // A UI-only build must not inherit the previous build's client.
+            Files.deleteIfExists(outLib.toPath())
+            Files.deleteIfExists(shaFile.toPath())
+            return
+        }
         val bytes = src.readBytes()
         require(bytes.size >= 20) { "ELF binary too small: ${bytes.size}" }
         // Verify ELF magic \x7FELF, EI_CLASS=2 (64-bit), EI_DATA=1 (little-endian), e_machine=183 (EM_AARCH64)
@@ -122,16 +133,27 @@ tasks.register("syncNexusCore") {
         require(machine == 183) { "Expected e_machine=183 (AArch64), got $machine" }
 
         outLib.parentFile.mkdirs()
-        src.copyTo(outLib, overwrite = true)
+        outLib.writeBytes(bytes)
 
         val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
             .joinToString("") { "%02x".format(it) }
         shaFile.parentFile.mkdirs()
-        shaFile.writeText("$digest  libnexus.so\n")
-        Logging.getLogger("syncNexusCore").lifecycle("Synced nexus arm64-v8a core (${bytes.size} bytes, sha256=$digest)")
+        shaFile.writeText("$digest  ${outLib.name}\n")
+        logger.lifecycle("Synced nxp arm64-v8a core (${bytes.size} bytes, sha256=$digest)")
     }
 }
 
-tasks.named("preBuild") {
-    dependsOn("syncNexusCore")
+val coreBinPath = providers.gradleProperty("nexusCoreBin")
+    .orElse(providers.environmentVariable("NEXUS_CORE_BIN"))
+val syncNexusCore = tasks.register<SyncNexusCore>("syncNexusCore") {
+    group = "build"
+    description = "Validates the nxp AArch64 executable and generates the sidecar and SHA-256 asset."
+    binary.set(layout.projectDirectory.file(coreBinPath))
+    jniLibs.set(layout.buildDirectory.dir("generated/nxp/jniLibs"))
+    assets.set(layout.buildDirectory.dir("generated/nxp/assets"))
+}
+
+androidComponents.onVariants { variant ->
+    variant.sources.jniLibs?.addGeneratedSourceDirectory(syncNexusCore, SyncNexusCore::jniLibs)
+    variant.sources.assets?.addGeneratedSourceDirectory(syncNexusCore, SyncNexusCore::assets)
 }

@@ -91,7 +91,7 @@ extern "C" {
     int nexus_core_check_config(const char* config_path) {
         try {
             if (!config_path || config_path[0] == '\0') return 2;
-            std::string arg0 = "nexus-check";
+            std::string arg0 = "check";
             std::string path = config_path;
             char* argv[] = {arg0.data(), path.data(), nullptr};
             return nexus_check(2, argv);
@@ -135,7 +135,6 @@ extern "C" {
                     route_config::set_working_directory(std::move(*pending_dir));
                     changed_working_dir = true;
                 }
-                cli::ensure_http_fetchers_registered();
                 cli::reset_proxy_signals();
                 g_core_running.store(true, std::memory_order_release);
             }

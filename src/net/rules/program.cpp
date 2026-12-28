@@ -62,33 +62,6 @@ namespace rules {
             };
         }
 
-        struct NormalizedDomains {
-            std::array<std::array<char, 253>, 4> storage;
-            std::array<std::optional<std::string_view>, 4> views{};
-        };
-
-        auto normalize_domains(ProgramInput const& input, NormalizedDomains& out) -> bool {
-            std::array<std::optional<std::string_view>, 4> raw{
-                input.explicit_domain, input.fakeip_domain, input.reverse_domain, input.sniffed_domain};
-            for (std::size_t idx = 0; idx < 4; ++idx) {
-                if (!raw[idx]) continue;
-                auto d = *raw[idx];
-                if (d.ends_with('.')) d.remove_suffix(1);
-                bool uppercase;
-                if (!validate_domain_case(d, uppercase)) return false;
-                if (uppercase) {
-                    for (std::size_t j = 0; j < d.size(); ++j) {
-                        char c = d[j];
-                        out.storage[idx][j] = (c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : c;
-                    }
-                    out.views[idx] = std::string_view(out.storage[idx].data(), d.size());
-                } else {
-                    out.views[idx] = d;
-                }
-            }
-            return true;
-        }
-
         auto skip_action(ProgramInput const& input, ProgramAction const& action, bool constrained) noexcept -> bool {
             if (action.kind == ProgramActionKind::bypass)
                 return !constrained && action.outbound == 0 && !action.bypass_explicit;
@@ -261,96 +234,129 @@ namespace rules {
         return program;
     }
 
-    auto RouteProgram::next(ProgramInput input, std::size_t start) const
-        -> std::expected<std::optional<ProgramStep>, Error> {
-        if (start > instructions_.size() || !valid_candidates(input))
-            return std::unexpected(Error{ErrorCode::invalid_query, "invalid program cursor"});
+    auto RouteProgram::prepare_scan(ProgramInput const& input, NormalizedDomains& norm, bool wait_unknown)
+        -> std::expected<Matcher::Prepared, Error> {
+        if (!valid_candidates(input))
+            return std::unexpected(Error{ErrorCode::invalid_query, wait_unknown ?
+                "invalid program cursor or candidates" : "invalid program cursor"});
         auto prepared = Matcher::prepare(to_match_input(input));
-        if (!prepared) return std::unexpected(std::move(prepared.error()));
-        NormalizedDomains norm;
-        if (!normalize_domains(input, norm))
-            return std::unexpected(Error{ErrorCode::invalid_query, "invalid ASCII domain"});
+        if (!prepared) return prepared;
+        std::array<std::optional<std::string_view>, 4> raw{
+            input.explicit_domain, input.fakeip_domain, input.reverse_domain, input.sniffed_domain};
+        for (std::size_t idx = 0; idx < 4; ++idx) {
+            if (!raw[idx]) continue;
+            auto d = *raw[idx];
+            if (d.ends_with('.')) d.remove_suffix(1);
+            bool uppercase;
+            if (!validate_domain_case(d, uppercase))
+                return std::unexpected(Error{ErrorCode::invalid_query, "invalid ASCII domain"});
+            if (uppercase) {
+                for (std::size_t j = 0; j < d.size(); ++j) {
+                    char c = d[j];
+                    norm.storage[idx][j] = (c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : c;
+                }
+                norm.views[idx] = std::string_view(norm.storage[idx].data(), d.size());
+            } else {
+                norm.views[idx] = d;
+            }
+        }
         prepared->match_mapped_ipv4 = true;
         prepared->domain_normalized = true;
         prepared->candidates = input.candidates;
-        bool const has_ip_value = prepared->input.ip.has_value() ||
-            (prepared->candidates && !prepared->candidates->empty());
+        return prepared;
+    }
+
+    auto RouteProgram::next(ProgramInput const& input, std::size_t start) const
+        -> std::expected<std::optional<ProgramStep>, Error> {
+        if (start > instructions_.size())
+            return std::unexpected(Error{ErrorCode::invalid_query, "invalid program cursor"});
+        NormalizedDomains norm;
+        auto prepared = prepare_scan(input, norm, false);
+        if (!prepared) return std::unexpected(std::move(prepared.error()));
+        auto i = scan_next(input, start, *prepared, norm);
+        if (i == instructions_.size()) return std::optional<ProgramStep>{};
+        return std::optional<ProgramStep>(std::in_place, i, i + 1, instructions_[i].action);
+    }
+
+    auto RouteProgram::scan_next(ProgramInput const& input, std::size_t start,
+        Matcher::Prepared& prepared, NormalizedDomains const& norm) const -> std::size_t {
+        bool const has_ip_value = prepared.input.ip.has_value() ||
+            (prepared.candidates && !prepared.candidates->empty());
         for (auto i = start; i < instructions_.size(); ++i) {
             auto const& instruction = instructions_[i];
             if (instruction.run_index != no_index) {
                 auto const& run = runs_[instruction.run_index];
                 auto src = static_cast<std::size_t>(run.domain_source);
-                prepared->input.domain = norm.views[src];
-                prepared->domain_absent = input.domain_absent[src];
+                prepared.input.domain = norm.views[src];
+                prepared.domain_absent = input.domain_absent[src];
                 std::uint8_t mask = static_cast<std::uint8_t>(run.flags & 0x0fu);
-                if (!prepared->input.domain) mask = static_cast<std::uint8_t>(mask & ~0x03u);
+                if (!prepared.input.domain) mask = static_cast<std::uint8_t>(mask & ~0x03u);
                 if (!has_ip_value) mask = static_cast<std::uint8_t>(mask & ~0x0cu);
                 if (mask) {
-                    auto hit = matcher_.first_indexed_match(*prepared, instruction.first, run.root_last, mask);
-                    if (hit < run.root_last) {
-                        auto win = static_cast<std::size_t>(root_to_instr_[hit]);
-                        return std::optional<ProgramStep>(ProgramStep{win, win + 1, instructions_[win].action});
-                    }
+                    auto hit = matcher_.first_indexed_match(prepared, instruction.first, run.root_last, mask);
+                    if (hit < run.root_last) return root_to_instr_[hit];
                 }
                 i = run.end_instr - 1;
                 continue;
             }
             if (skip_action(input, instruction.action, instruction.first != instruction.last || instruction.mapped_set != no_index)) continue;
             auto src = static_cast<std::size_t>(instruction.domain_source);
-            prepared->input.domain = norm.views[src];
-            prepared->domain_absent = input.domain_absent[src];
+            prepared.input.domain = norm.views[src];
+            prepared.domain_absent = input.domain_absent[src];
             bool matches = false;
             if (instruction.mapped_set != no_index) {
-                matches = evaluate_mapped(instruction, *prepared) == Matcher::Truth::yes;
+                matches = evaluate_mapped(instruction, prepared) == Matcher::Truth::yes;
             } else if (instruction.first == instruction.last) {
                 matches = true;
             } else if (instruction.local_any_index != no_index) {
-                matches = matcher_.eval_any_index(local_any_indexes_[instruction.local_any_index], *prepared) == Matcher::Truth::yes;
+                matches = matcher_.eval_any_index(local_any_indexes_[instruction.local_any_index], prepared) == Matcher::Truth::yes;
             } else if (instruction.last - instruction.first <= 4) {
                 for (auto index = instruction.first; index < instruction.last && !matches; ++index)
-                    matches = matcher_.evaluate(matcher_.roots_[index], *prepared) == Matcher::Truth::yes;
+                    matches = matcher_.evaluate(matcher_.roots_[index], prepared) == Matcher::Truth::yes;
             } else {
                 std::uint8_t mask = static_cast<std::uint8_t>(instruction.flags & 0x0fu);
-                if (!prepared->input.domain) mask = static_cast<std::uint8_t>(mask & ~0x03u);
+                if (!prepared.input.domain) mask = static_cast<std::uint8_t>(mask & ~0x03u);
                 if (!has_ip_value) mask = static_cast<std::uint8_t>(mask & ~0x0cu);
-                auto best = mask ? matcher_.first_indexed_match(*prepared, instruction.first, instruction.last, mask) : instruction.last;
+                auto best = mask ? matcher_.first_indexed_match(prepared, instruction.first, instruction.last, mask) : instruction.last;
                 if (best < instruction.last) matches = true;
                 else if (instruction.flags & flag_unindexed) {
                     for (auto u = instruction.unindexed_begin; u < instruction.unindexed_end; ++u) {
-                        if (matcher_.evaluate(matcher_.roots_[matcher_.unindexed_[u]], *prepared) == Matcher::Truth::yes) {
+                        if (matcher_.evaluate(matcher_.roots_[matcher_.unindexed_[u]], prepared) == Matcher::Truth::yes) {
                             matches = true;
                             break;
                         }
                     }
                 }
             }
-            if (matches)
-                return std::optional<ProgramStep>(ProgramStep{i, i + 1, instruction.action});
+            if (matches) return i;
         }
-        return std::optional<ProgramStep>{};
+        return instructions_.size();
     }
 
-    auto RouteProgram::preflight(ProgramInput input, std::size_t start) const -> std::expected<ProgramPreflight, Error> {
-        if (start > instructions_.size() || !valid_candidates(input))
+    auto RouteProgram::preflight(ProgramInput const& input, std::size_t start) const -> std::expected<ProgramPreflight, Error> {
+        if (start > instructions_.size())
             return std::unexpected(Error{ErrorCode::invalid_query, "invalid program cursor or candidates"});
-        auto prepared = Matcher::prepare(to_match_input(input));
-        if (!prepared) return std::unexpected(std::move(prepared.error()));
         NormalizedDomains norm;
-        if (!normalize_domains(input, norm))
-            return std::unexpected(Error{ErrorCode::invalid_query, "invalid ASCII domain"});
-        prepared->match_mapped_ipv4 = true;
-        prepared->domain_normalized = true;
-        prepared->candidates = input.candidates;
-        bool const has_ip_value = prepared->input.ip.has_value() ||
-            (prepared->candidates && !prepared->candidates->empty());
-        bool const ip_unknown = !prepared->input.ip && !prepared->candidates;
+        auto prepared = prepare_scan(input, norm, true);
+        if (!prepared) return std::unexpected(std::move(prepared.error()));
+        auto [kind, i] = scan_preflight(input, start, *prepared, norm);
+        ProgramPreflight result{kind, i, {}};
+        if (kind == ProgramPreflightKind::step) result.step.emplace(i, i + 1, instructions_[i].action);
+        return result;
+    }
+
+    auto RouteProgram::scan_preflight(ProgramInput const& input, std::size_t start,
+        Matcher::Prepared& prepared, NormalizedDomains const& norm) const -> ScanResult {
+        bool const has_ip_value = prepared.input.ip.has_value() ||
+            (prepared.candidates && !prepared.candidates->empty());
+        bool const ip_unknown = !prepared.input.ip && !prepared.candidates;
         for (auto i = start; i < instructions_.size(); ++i) {
             auto const& instruction = instructions_[i];
             if (instruction.run_index != no_index) {
                 auto const& run = runs_[instruction.run_index];
                 auto src = static_cast<std::size_t>(run.domain_source);
-                prepared->input.domain = norm.views[src];
-                prepared->domain_absent = input.domain_absent[src];
+                prepared.input.domain = norm.views[src];
+                prepared.domain_absent = input.domain_absent[src];
                 std::size_t earliest_unk = run.end_instr;
                 if (ip_unknown && run.first_ip_instr < run.end_instr) {
                     if (i <= run.first_ip_instr) earliest_unk = std::min(earliest_unk, run.first_ip_instr);
@@ -360,7 +366,7 @@ namespace rules {
                             earliest_unk = std::min(earliest_unk, static_cast<std::size_t>(root_to_instr_[*it]));
                     }
                 }
-                if (!prepared->input.domain && !prepared->domain_absent && run.first_domain_instr < run.end_instr) {
+                if (!prepared.input.domain && !prepared.domain_absent && run.first_domain_instr < run.end_instr) {
                     if (i <= run.first_domain_instr) earliest_unk = std::min(earliest_unk, run.first_domain_instr);
                     else {
                         auto it = std::lower_bound(matcher_.domain_roots_.begin(), matcher_.domain_roots_.end(), instruction.first);
@@ -369,79 +375,87 @@ namespace rules {
                     }
                 }
                 std::uint8_t mask = static_cast<std::uint8_t>(run.flags & 0x0fu);
-                if (!prepared->input.domain) mask = static_cast<std::uint8_t>(mask & ~0x03u);
+                if (!prepared.input.domain) mask = static_cast<std::uint8_t>(mask & ~0x03u);
                 if (!has_ip_value) mask = static_cast<std::uint8_t>(mask & ~0x0cu);
                 auto search_last = earliest_unk < run.end_instr ? instructions_[earliest_unk].last : run.root_last;
                 if (mask) {
-                    auto hit = matcher_.first_indexed_match(*prepared, instruction.first, search_last, mask);
+                    auto hit = matcher_.first_indexed_match(prepared, instruction.first, search_last, mask);
                     if (hit < search_last) {
                         auto win = static_cast<std::size_t>(root_to_instr_[hit]);
-                        return ProgramPreflight{ProgramPreflightKind::step, win, ProgramStep{win, win + 1, instructions_[win].action}};
+                        return {ProgramPreflightKind::step, win};
                     }
                 }
                 if (earliest_unk < run.end_instr)
-                    return ProgramPreflight{ProgramPreflightKind::uncertain, earliest_unk, {}};
+                    return {ProgramPreflightKind::uncertain, earliest_unk};
                 i = run.end_instr - 1;
                 continue;
             }
             if (skip_action(input, instruction.action, instruction.first != instruction.last || instruction.mapped_set != no_index)) continue;
             auto src = static_cast<std::size_t>(instruction.domain_source);
-            prepared->input.domain = norm.views[src];
-            prepared->domain_absent = input.domain_absent[src];
+            prepared.input.domain = norm.views[src];
+            prepared.domain_absent = input.domain_absent[src];
             bool yes = false, unknown = false;
             if (instruction.mapped_set != no_index) {
-                auto value = evaluate_mapped(instruction, *prepared);
+                auto value = evaluate_mapped(instruction, prepared);
                 yes = value == Matcher::Truth::yes; unknown = value == Matcher::Truth::unknown;
             } else if (instruction.first == instruction.last) {
                 yes = true;
             } else if (instruction.local_any_index != no_index) {
-                auto value = matcher_.eval_any_index(local_any_indexes_[instruction.local_any_index], *prepared);
+                auto value = matcher_.eval_any_index(local_any_indexes_[instruction.local_any_index], prepared);
                 yes = value == Matcher::Truth::yes; unknown = value == Matcher::Truth::unknown;
             } else if (instruction.last - instruction.first <= 4) {
                 for (auto index = instruction.first; index < instruction.last && !yes; ++index) {
-                    auto value = matcher_.evaluate(matcher_.roots_[index], *prepared);
+                    auto value = matcher_.evaluate(matcher_.roots_[index], prepared);
                     yes = value == Matcher::Truth::yes; unknown |= value == Matcher::Truth::unknown;
                 }
             } else {
                 std::uint8_t mask = static_cast<std::uint8_t>(instruction.flags & 0x0fu);
-                if (!prepared->input.domain) mask = static_cast<std::uint8_t>(mask & ~0x03u);
+                if (!prepared.input.domain) mask = static_cast<std::uint8_t>(mask & ~0x03u);
                 if (!has_ip_value) mask = static_cast<std::uint8_t>(mask & ~0x0cu);
-                auto best_yes = mask ? matcher_.first_indexed_match(*prepared, instruction.first, instruction.last, mask) : instruction.last;
+                auto best_yes = mask ? matcher_.first_indexed_match(prepared, instruction.first, instruction.last, mask) : instruction.last;
                 if (best_yes < instruction.last) yes = true;
                 else {
                     for (auto u = instruction.unindexed_begin; u < instruction.unindexed_end; ++u) {
-                        auto value = matcher_.evaluate(matcher_.roots_[matcher_.unindexed_[u]], *prepared);
+                        auto value = matcher_.evaluate(matcher_.roots_[matcher_.unindexed_[u]], prepared);
                         if (value == Matcher::Truth::yes) { yes = true; break; }
                         unknown |= value == Matcher::Truth::unknown;
                     }
                     if (!yes && !unknown) {
                         unknown = (ip_unknown && (instruction.flags & flag_ip_root)) ||
-                                  (!prepared->input.domain && !prepared->domain_absent && (instruction.flags & flag_domain_root));
+                                  (!prepared.input.domain && !prepared.domain_absent && (instruction.flags & flag_domain_root));
                     }
                 }
             }
-            if (yes) return ProgramPreflight{ProgramPreflightKind::step, i, ProgramStep{i, i + 1, instruction.action}};
-            if (unknown) return ProgramPreflight{ProgramPreflightKind::uncertain, i, {}};
+            if (yes) return {ProgramPreflightKind::step, i};
+            if (unknown) return {ProgramPreflightKind::uncertain, i};
         }
-        return ProgramPreflight{ProgramPreflightKind::exhausted, instructions_.size(), {}};
+        return {ProgramPreflightKind::exhausted, instructions_.size()};
     }
 
-    auto ProgramCursor::poll(RouteProgram const& program, ProgramInput input, bool wait_unknown) -> std::expected<ProgramPreflight, Error> {
+    auto ProgramCursor::poll(RouteProgram const& program, ProgramInput const& input, bool wait_unknown)
+        -> std::expected<ProgramPreflight, Error> {
         if (terminal_ || pending_) return std::unexpected(Error{ErrorCode::invalid_query, "program cursor is not ready"});
         if (program_ && program_ != &program) return std::unexpected(Error{ErrorCode::invalid_query, "program cursor belongs to another program"});
         program_ = &program;
-        uncertain_.reset();
+        stopped_at_.reset();
         ProgramPreflight result{};
         if (wait_unknown) {
-            auto next = program.preflight(input, index_); if (!next) return std::unexpected(std::move(next.error())); result = *next;
+            auto next = program.preflight(input, index_);
+            if (!next) return std::unexpected(std::move(next.error()));
+            result = std::move(*next);
         } else {
-            auto next = program.next(input, index_); if (!next) return std::unexpected(std::move(next.error()));
-            result = *next ? ProgramPreflight{ProgramPreflightKind::step, (**next).rule_index, **next} :
-                ProgramPreflight{ProgramPreflightKind::exhausted, program.size(), {}};
+            auto next = program.next(input, index_);
+            if (!next) return std::unexpected(std::move(next.error()));
+            result.kind = *next ? ProgramPreflightKind::step : ProgramPreflightKind::exhausted;
+            result.rule_index = *next ? (**next).rule_index : program.size();
+            result.step = std::move(*next);
         }
-        if (result.kind == ProgramPreflightKind::uncertain) uncertain_ = result.rule_index;
+        if (result.kind == ProgramPreflightKind::uncertain) stopped_at_ = result.rule_index;
         if (result.kind == ProgramPreflightKind::step) {
-            if (result.step->terminal()) terminal_ = true;
+            if (result.step->terminal()) {
+                stopped_at_ = result.step->rule_index;
+                terminal_ = true;
+            }
             else pending_ = *result.step;
         } else if (result.kind == ProgramPreflightKind::exhausted) terminal_ = true;
         return result;
@@ -459,7 +473,7 @@ namespace rules {
     auto ProgramCursor::skip_unknown(std::size_t rule_index) noexcept -> std::expected<void, ProgramCursorError> {
         if (terminal_) return std::unexpected(ProgramCursorError::terminal);
         if (pending_) return std::unexpected(ProgramCursorError::awaiting_action);
-        if (!uncertain_ || *uncertain_ != rule_index) return std::unexpected(ProgramCursorError::stale_uncertainty);
-        index_ = rule_index + 1; uncertain_.reset(); return {};
+        if (!stopped_at_ || *stopped_at_ != rule_index) return std::unexpected(ProgramCursorError::stale_uncertainty);
+        index_ = rule_index + 1; stopped_at_.reset(); return {};
     }
 }

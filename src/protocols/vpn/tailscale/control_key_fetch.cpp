@@ -3,6 +3,7 @@ import std;
 import containers.inplace_vector;
 import encoding.hex;
 import glaze;
+import tailscale.json;
 import http.connect;
 import http.header;
 import platform.ip_address;
@@ -10,30 +11,10 @@ import tailscale.control;
 
 namespace tailscale::control_key_fetch {
     namespace {
-        using Raw = glaze::raw_json_view;
-
-        struct GlazeOptions : glaze::opts {
-            bool validate_trailing_whitespace = true;
-            bool validate_skipped = true;
-        };
-
-        inline constexpr auto strict_opts = [] {
-            GlazeOptions o{};
-            o.null_terminated = false;
-            o.error_on_unknown_keys = false;
-            return o;
-        }();
-
         auto fail_err(Error e, unsigned status = 0) noexcept -> std::unexpected<Failure> { return std::unexpected(Failure{e, status}); }
         auto ascii_lower(char c) noexcept -> char { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; }
         auto equal_ci(std::string_view a, std::string_view b) noexcept -> bool {
             return a.size() == b.size() && std::ranges::equal(a, b, [](char x, char y) { return ascii_lower(x) == ascii_lower(y); });
-        }
-        auto trim_ws(std::string_view s) noexcept -> std::string_view {
-            auto ws = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
-            while (!s.empty() && ws(s.front())) s.remove_prefix(1);
-            while (!s.empty() && ws(s.back())) s.remove_suffix(1);
-            return s;
         }
         auto decode_mkey_raw(std::string_view text, bool& all_zero) noexcept
             -> std::expected<control::KeyBytes, Failure> {
@@ -108,7 +89,7 @@ namespace tailscale::control_key_fetch {
             if (raw.size() < 2 || raw.front() != '"' || raw.back() != '"')
                 return fail_err(Error::schema);
             std::string_view out;
-            if (glaze::read<strict_opts>(out, raw) || out.contains('\\'))
+            if (!json::read(out, raw) || out.contains('\\'))
                 return fail_err(Error::schema);
             return out;
         }
@@ -248,11 +229,11 @@ namespace tailscale::control_key_fetch {
     auto parse_key_response_json(std::string_view body) noexcept
         -> std::expected<ControlPublicKeys, Failure> {
         if (body.empty() || body.size() > max_key_response_bytes) return fail_err(Error::size);
-        auto trimmed = trim_ws(body);
+        auto trimmed = tailscale::json::trim(body);
         if (!trimmed.starts_with('{')) return fail_err(Error::json);
         try {
-            containers::inplace_vector<std::pair<std::string_view, Raw>, 64> fields;
-            if (glaze::read<strict_opts>(fields, body)) return fail_err(Error::json);
+            json::Fields fields;
+            if (!json::read(fields, body)) return fail_err(Error::json);
             std::optional<std::string_view> pub_raw;
             std::optional<std::string_view> legacy_raw;
             for (std::size_t i = 0; i < fields.size(); ++i) {
@@ -260,8 +241,8 @@ namespace tailscale::control_key_fetch {
                 for (std::size_t j = 0; j < i; ++j) {
                     if (fields[i].first == fields[j].first) return fail_err(Error::duplicate);
                 }
-                if (fields[i].first == "publicKey") pub_raw = trim_ws(fields[i].second.str);
-                else if (fields[i].first == "legacyPublicKey") legacy_raw = trim_ws(fields[i].second.str);
+                if (fields[i].first == "publicKey") pub_raw = tailscale::json::trim(fields[i].second.str);
+                else if (fields[i].first == "legacyPublicKey") legacy_raw = tailscale::json::trim(fields[i].second.str);
             }
             if (!pub_raw || pub_raw->empty() || *pub_raw == "null") return fail_err(Error::invalid_key);
             auto pub_str = decode_json_string(*pub_raw);

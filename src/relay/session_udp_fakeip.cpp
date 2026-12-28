@@ -31,7 +31,7 @@ namespace relay::session_udp_detail {
     auto udp_send_alias(Session& session, socks5::UdpIngress& ingress, UdpResolution& resolution,
         socks5::UdpDatagram const& domain, std::span<io::endpoint const> endpoints,
         std::shared_ptr<UdpFakeIpLease> const& lease,
-        std::optional<std::size_t> rule, std::size_t outbound) -> capy::task<void> {
+        std::optional<std::size_t> rule, std::size_t outbound, std::uint16_t dial_port) -> capy::task<void> {
         for (auto const& endpoint : endpoints) {
             if (endpoint.address().is_v6() && endpoint.address().to_v6().scope_id()) continue;
             socks5::UdpPeer candidate{endpoint.address().is_v4() ? std::uint8_t{1} : std::uint8_t{4}, {}, endpoint.port()};
@@ -43,7 +43,7 @@ namespace relay::session_udp_detail {
                 std::ranges::copy(address, candidate.address.begin());
             }
             while (!session.closed && !resolution.canceled && Clock::now() < resolution.deadline) {
-                auto sent = ingress.send_alias(domain, candidate, lease, rule, {}, outbound);
+                auto sent = ingress.send_alias(domain, candidate, lease, rule, {}, outbound, dial_port);
                 if (sent) { session.touched = Clock::now(); co_return; }
                 auto error = std::get_if<std::error_code>(&sent.error());
                 if (!error || (*error != std::errc::resource_unavailable_try_again && *error != std::errc::interrupted)) break;

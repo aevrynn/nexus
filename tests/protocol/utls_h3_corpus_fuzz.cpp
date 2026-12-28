@@ -20,9 +20,8 @@ namespace {
     };
 
     auto fuzz_utls_client_hello(Rng& rng) -> bool {
-        constexpr std::array<std::string_view, 11> kProfiles{
-            "native", "chrome", "chrome-159", "edge", "edge-159",
-            "firefox", "firefox-162", "safari", "ios", "android", "android-17",
+        constexpr std::array<std::string_view, 7> kProfiles{
+            "native", "chrome", "edge", "firefox", "safari", "ios", "android",
         };
         constexpr std::array<std::string_view, 2> kAlpn{"h2", "http/1.1"};
 

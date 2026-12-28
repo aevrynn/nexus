@@ -64,5 +64,5 @@ async def run(binary):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("nexus", type=Path)
+    parser.add_argument("nexus", metavar="nxd", type=Path)
     asyncio.run(run(parser.parse_args().nexus.resolve(strict=True)))

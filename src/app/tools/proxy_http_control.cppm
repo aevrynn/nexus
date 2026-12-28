@@ -1,6 +1,7 @@
 // Private snapshot builder bridging ProxyRun state to control_api::HttpControlServer.
 export module cli.proxy_http_control;
 import std;
+import relay.tun_tcp_resets;
 import cli.control;
 import cli.dns_message_runtime;
 import cli.dns_transports;
@@ -102,40 +103,56 @@ export namespace cli::run_detail {
         std::string interface_name;
     };
 
-    inline auto resolve_outbound_member_meta(config::Config const& cfg, std::string_view name) -> ResolvedOutboundMeta {
+    inline auto resolve_outbound_member_meta(config::Config const& cfg, std::string_view name,
+        std::optional<std::size_t> physical = {}) -> ResolvedOutboundMeta {
         if (name == "direct" || (!cfg.direct_outbound_name.empty() && name == cfg.direct_outbound_name))
-            return {.type = "direct", .kind = "outbound"};
-        if (name == "block") return {.type = "block", .kind = "outbound"};
-        auto has_named = [&](auto const& vec) {
-            return std::ranges::any_of(vec, [&](auto const& n) { return n.name == name; });
-        };
-        if (has_named(cfg.vless_outbounds)) return {.type = "vless"};
-        if (has_named(cfg.shadowsocks_outbounds)) return {.type = "shadowsocks"};
-        if (has_named(cfg.trojan_outbounds)) return {.type = "trojan"};
-        if (has_named(cfg.anytls_outbounds)) return {.type = "anytls"};
-        if (has_named(cfg.hysteria2_outbounds)) return {.type = "hysteria2"};
-        for (auto const& n : cfg.snell_outbounds) {
-            if (n.name == name) return {.type = "snell", .kind = "outbound", .version = static_cast<int>(n.config.version)};
+            return {.type = "direct"};
+        if (name == "block") return {.type = "block"};
+
+        // The probe observes the selected leaf. A nested group's own mode still
+        // belongs in the member list, independently of the current selection.
+        if (auto it = cfg.selector_index.find(name); it != cfg.selector_index.end() && it->second < cfg.selectors.size())
+            return {.type = std::string(control_group_mode(cfg.selectors[it->second].mode))};
+        if (cfg.selector_index.size() != cfg.selectors.size()) {
+            auto group = std::ranges::find(cfg.selectors, name, &config::OutboundSelector::name);
+            if (group != cfg.selectors.end()) return {.type = std::string(control_group_mode(group->mode))};
         }
-        if (has_named(cfg.shadowtls_outbounds)) return {.type = "shadowtls"};
-        if (has_named(cfg.tuic_outbounds)) return {.type = "tuic"};
-        if (has_named(cfg.masque_outbounds)) return {.type = "masque"};
-        if (has_named(cfg.ssh_outbounds)) return {.type = "ssh"};
-        if (has_named(cfg.naive_outbounds)) return {.type = "naive"};
-        for (auto const& n : cfg.tcp_proxy_outbounds) {
-            if (n.name == name) {
-                auto proto = n.config.protocol == config::TcpProxyProtocol::http_connect ? "http" : "socks5";
-                return {.type = proto};
-            }
+        if (!physical) {
+            if (auto it = cfg.physical_index.find(name); it != cfg.physical_index.end()) physical = it->second;
+            else physical = config::configured_outbound_index(cfg, name);
+        }
+        if (physical && *physical >= 2) {
+            auto slot = *physical - 2;
+            ResolvedOutboundMeta meta;
+            if (!cfg.visit_outbound_lists([&](auto const& entries, std::string_view) {
+                if (slot >= entries.size()) {
+                    slot -= entries.size();
+                    return true;
+                }
+                auto const& value = entries[slot].config;
+                using T = std::remove_cvref_t<decltype(value)>;
+                if constexpr (std::same_as<T, config::VlessOutbound>) meta.type = "vless";
+                else if constexpr (std::same_as<T, config::ShadowsocksOutbound>) meta.type = "shadowsocks";
+                else if constexpr (std::same_as<T, config::TrojanOutbound>) meta.type = "trojan";
+                else if constexpr (std::same_as<T, config::AnyTlsOutbound>) meta.type = "anytls";
+                else if constexpr (std::same_as<T, config::Hysteria2Outbound>) meta.type = "hysteria2";
+                else if constexpr (std::same_as<T, config::SnellOutbound>) {
+                    meta.type = "snell";
+                    meta.version = static_cast<int>(value.version);
+                } else if constexpr (std::same_as<T, config::ShadowTlsOutbound>) meta.type = "shadowtls";
+                else if constexpr (std::same_as<T, config::TuicOutbound>) meta.type = "tuic";
+                else if constexpr (std::same_as<T, config::MasqueOutbound>) meta.type = "masque";
+                else if constexpr (std::same_as<T, config::SshOutbound>) meta.type = "ssh";
+                else if constexpr (std::same_as<T, config::NaiveOutbound>) meta.type = "naive";
+                else if constexpr (std::same_as<T, config::TcpProxyOutbound>)
+                    meta.type = value.protocol == config::TcpProxyProtocol::http_connect ? "http" : "socks5";
+                return false;
+            })) return meta;
         }
         for (auto const& ep : cfg.endpoints) {
-            if (ep.name == name) {
+            if (ep.name == name)
                 return {.type = std::string(config::endpoint_kind_name(ep.kind)), .kind = "endpoint",
                         .system = ep.is_system(), .interface_name = ep.l3().interface_name};
-            }
-        }
-        for (auto const& g : cfg.selectors) {
-            if (g.name == name) return {.type = std::string(control_group_mode(g.mode)), .kind = "outbound"};
         }
         if (cfg.services.tor && name == "tor") return {.type = "tor"};
         return {};
@@ -260,6 +277,8 @@ export namespace cli::run_detail {
         bool need_listeners = control_api::has_field(fields, control_api::SnapshotFields::listeners);
         bool need_connections = control_api::has_field(fields, control_api::SnapshotFields::connections);
         bool need_groups = control_api::has_field(fields, control_api::SnapshotFields::groups);
+        bool need_diagnostics = control_api::has_field(fields, control_api::SnapshotFields::diagnostics);
+        bool need_metrics = control_api::has_field(fields, control_api::SnapshotFields::metrics);
         bool need_rules = control_api::has_field(fields, control_api::SnapshotFields::rules);
         bool need_endpoints = control_api::has_field(fields, control_api::SnapshotFields::endpoints);
         if (traffic_by_tag && control_api::has_field(fields, control_api::SnapshotFields::outbound_traffic))
@@ -270,6 +289,19 @@ export namespace cli::run_detail {
             snap.instance = std::string(operations.resolve_instance(control.instance()));
             return snap;
         }
+        if (need_meta || need_metrics || need_diagnostics) snap.control_generation = operations.generation();
+        if (need_metrics || need_diagnostics) {
+            auto diag = control.diagnostics();
+            snap.authorized_requests = diag.authorized;
+            snap.unauthorized_requests = diag.unauthorized;
+            snap.expired_requests = diag.expired;
+            snap.reply_failed = diag.reply_failed;
+            snap.tun_tcp_resets = relay::tun_tcp_reset_counts();
+            snap.quic_excessive_load = quic::excessive_load_total();
+            snap.dns_detour_timeouts = detour_timeouts();
+            snap.dns_detour_connect_timeouts = detour_connect_timeouts();
+        }
+        if (need_meta || need_diagnostics) snap.instance = std::string(operations.resolve_instance(control.instance()));
         if (need_meta) {
             if (route_mode) {
                 snap.route_mode = std::string(route_mode->mode_name());
@@ -279,12 +311,7 @@ export namespace cli::run_detail {
             }
             if (running && !snap.global_outbound.empty())
                 snap.global_outbound_display_name = std::string(running->outbound_display_name(snap.global_outbound));
-            snap.instance = std::string(operations.resolve_instance(control.instance()));
             snap.workers = workers;
-            snap.control_generation = operations.generation();
-            snap.quic_excessive_load = quic::excessive_load_total();
-            snap.dns_detour_timeouts = detour_timeouts();
-            snap.dns_detour_connect_timeouts = detour_connect_timeouts();
             snap.groups_version = health ? health->version() : 0;
             auto rs = operations.reload_status();
             snap.reload = {rs.last_operation_id, std::move(rs.last_state), rs.restart_required, std::move(rs.restart_reasons)};
@@ -301,11 +328,6 @@ export namespace cli::run_detail {
                     snap.components.endpoints = {"running", true, running->endpoints.size(), {}};
             }
         }
-        auto diag = control.diagnostics();
-        snap.authorized_requests = diag.authorized;
-        snap.unauthorized_requests = diag.unauthorized;
-        snap.expired_requests = diag.expired;
-        snap.reply_failed = diag.reply_failed;
 
         if (need_listeners || need_connections) {
             auto now = std::chrono::steady_clock::now();
@@ -320,6 +342,7 @@ export namespace cli::run_detail {
                     cm.protocol = std::string(relay::traffic_protocol_name(row.protocol));
                     cm.path = std::string(control_path(row.path));
                     cm.destination_port = row.destination_port;
+                    cm.upload_only = row.upload_only();
                     cm.upload_bytes = row.bytes.upload();
                     cm.download_bytes = row.bytes.download();
                     cm.direct_upload_bytes = row.bytes.direct_upload;
@@ -419,27 +442,38 @@ export namespace cli::run_detail {
                 }
             }
         }
-        if (need_groups && running) {
+        if ((need_groups || need_metrics) && running) {
             auto generation = network ? std::optional(network->generation) : std::nullopt;
+            snap.groups.reserve(running->selectors.size());
             for (std::size_t idx = 0; idx < running->selectors.size(); ++idx) {
                 auto const& group = running->selectors[idx];
-                std::string const udp_sel = (!group.selected_udp.empty() && group.selected_udp != group.selected)
-                    ? group.selected_udp : std::string{};
-                control_api::GroupMetric gm{group.name, std::string(control_group_mode(group.mode)),
-                    group.selected, health && health->override_member(idx).has_value(), {},
-                    std::string(running->outbound_display_name(group.name)),
-                    std::string(running->outbound_display_name(group.selected)),
-                    udp_sel, udp_sel.empty() ? std::string{} : std::string(running->outbound_display_name(udp_sel))};
+                auto& gm = snap.groups.emplace_back();
+                gm.name = group.name;
+                gm.mode = control_group_mode(group.mode);
+                gm.manual_override = health && health->override_member(idx).has_value();
+                if (need_groups) {
+                    gm.selected = group.selected;
+                    gm.display_name = running->outbound_display_name(group.name);
+                    gm.selected_display_name = running->outbound_display_name(group.selected);
+                    if (!group.selected_udp.empty() && group.selected_udp != group.selected) {
+                        gm.selected_udp = group.selected_udp;
+                        gm.selected_udp_display_name = running->outbound_display_name(group.selected_udp);
+                    }
+                    gm.members.reserve(group.members.size());
+                } else if (!health) continue;
                 for (std::size_t m = 0; m < group.members.size(); ++m) {
                     auto obs = health ? health->observe(*running, idx, m, generation) :
                         OutboundGroupHealth::Observation{.state = "not-probed"};
-                    auto meta = resolve_outbound_member_meta(*running, group.members[m]);
+                    if (!need_groups) {
+                        if (obs.state == "up") ++gm.members_up;
+                        continue;
+                    }
+                    auto meta = resolve_outbound_member_meta(*running, group.members[m], obs.outbound);
                     gm.members.push_back({group.members[m], std::string(obs.state), obs.latency_ms,
                         obs.ewma_ms, obs.last_status, obs.breaker_open,
                         std::string(running->outbound_display_name(group.members[m])),
-                        meta.type, meta.type, std::move(meta.kind), meta.version, meta.system, std::move(meta.interface_name)});
+                        meta.type, std::move(meta.type), std::move(meta.kind), meta.version, meta.system, std::move(meta.interface_name)});
                 }
-                snap.groups.push_back(std::move(gm));
             }
         }
         if (need_endpoints && running) {

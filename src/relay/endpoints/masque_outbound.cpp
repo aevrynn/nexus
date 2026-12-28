@@ -337,8 +337,6 @@ namespace relay {
                 return std::unexpected("MASQUE CONNECT-IP requires a wildcard or numeric prefix target");
             scope = std::move(*parsed);
         }
-        auto fp = tls::parse_fingerprint(config::tls_fingerprint_name(fingerprint));
-        if (!fp) return std::unexpected("invalid MASQUE TLS fingerprint");
         quic::TransportOptions opts{
             std::chrono::milliseconds(handshake_ms), std::chrono::milliseconds(idle_ms), native_bytes, true};
         if (ip.enabled) opts.max_udp_payload_size = std::clamp<std::size_t>(static_cast<std::size_t>(ip.mtu) + 64, 1200, 1452);
@@ -351,7 +349,7 @@ namespace relay {
         auto client = masque::ClientProfile::load(
             server_name, ca_file, authority, bearer_file,
             exchange == TlsKeyExchange::x25519 ? 0x001d : 0x11ec,
-            exchange == TlsKeyExchange::x25519_mlkem768_only, opts, *fp, pins, remote_public_key_spki);
+            exchange == TlsKeyExchange::x25519_mlkem768_only, opts, fingerprint, pins, remote_public_key_spki);
         if (!client) return std::unexpected(client.error());
         auto profile = std::make_shared<MasqueOutProfile>(
             std::string(host), port, bootstrap, timeout_ms, std::move(*client), options, std::move(ip), std::move(scope), std::move(*ech_profile), std::move(*meta));

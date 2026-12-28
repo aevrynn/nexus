@@ -69,7 +69,7 @@ export namespace cli::tailscale_endpoint::bootstrap_detail {
     }
 
     struct BootstrapRoutingGuard {
-        std::shared_ptr<std::atomic_bool> alive = std::make_shared<std::atomic_bool>(true);
+        std::shared_ptr<std::atomic_bool> alive;
         std::shared_ptr<relay::Server> routing_server;
         Config* owner = nullptr;
         ~BootstrapRoutingGuard() { stop(); }
@@ -84,7 +84,6 @@ export namespace cli::tailscale_endpoint::bootstrap_detail {
         }
         auto init(Config& cfg, io::io_context& ctx, std::stop_token const& stop_tok = {}) -> bool {
             stop();
-            alive = std::make_shared<std::atomic_bool>(true);
             owner = &cfg;
             bool const need_bootstrap = !cfg.bootstrap_dns && cfg.bootstrap_relay_server && cfg.bootstrap_relay_index;
             bool const need_detour = cfg.detour_index && *cfg.detour_index >= 2 && (cfg.detour_relay_server || cfg.detour_relay_slot);
@@ -116,9 +115,9 @@ export namespace cli::tailscale_endpoint::bootstrap_detail {
             if (need_bootstrap) {
                 std::weak_ptr<relay::Server> weak_srv = routing_server;
                 auto idx = *cfg.bootstrap_relay_index;
-                auto flag = alive;
+                alive = std::make_shared<std::atomic_bool>(true);
                 cfg.bootstrap_dns = std::make_shared<BootstrapLookupFn>(
-                    [weak_srv, idx, flag](io::io_context&, std::string_view host, std::uint16_t port,
+                    [weak_srv, idx, flag = alive](io::io_context&, std::string_view host, std::uint16_t port,
                         Clock::time_point deadline) -> capy::task<std::expected<std::vector<io::endpoint>, int>> {
                         auto srv = weak_srv.lock();
                         if (!srv || !flag->load(std::memory_order_acquire)) co_return std::unexpected(1);

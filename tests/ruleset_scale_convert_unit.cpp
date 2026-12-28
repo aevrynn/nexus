@@ -56,53 +56,7 @@ namespace {
         out.write(text.data(), static_cast<std::streamsize>(text.size()));
     }
 
-    auto test_r5_p2_1_failed_reload_preserves_provider(TempDir const& tmp) -> void {
-        auto sub_file = tmp.path / "r5_sub.yaml";
-        auto cfg_path = tmp.path / "r5_cfg.kdl";
-        auto cache_dir = tmp.path / "r5_pcache";
-        write_text(sub_file, "proxies:\n  - {name: \"N1\", type: socks5, server: 198.51.100.71, port: 1080}\n");
-        auto kdl_with_prov = std::format(
-            "proxy-providers {{\n  provider \"p1\" {{ type \"file\"; path \"{}\"; cache-dir \"{}\"; update-interval-ms 1000; }}\n}}\n"
-            "inbounds {{ socks5 \"in\" {{ listen \"127.0.0.1:1080\"; authentication \"none\"; }}; }}\n"
-            "outbounds {{ direct; block; selector \"proxy\" {{ use \"p1\"; }}; }}\n"
-            "routing {{ final \"proxy\"; }}\n",
-            sub_file.string(), cache_dir.string());
-        constexpr std::string_view kdl_no_prov =
-            "inbounds { socks5 \"in\" { listen \"127.0.0.1:1080\"; authentication \"none\"; }; }\n"
-            "outbounds { direct; block; }\n"
-            "routing { final \"direct\"; }\n";
-
-        cli::ProxyProviderManager mgr;
-        auto init = mgr.prepare_initial(kdl_with_prov, cfg_path.string(), true);
-        check(bool(init) && mgr.has_providers() && mgr.summaries().size() == 1 && mgr.summaries()[0].proxy_count == 1,
-            init ? "R5 P2-1 initial file provider loaded (1 node)" : ("R5 P2-1 init error: " + init.error()));
-
-        // Stage a reload that removes providers, then simulate reload failure by NOT calling commit_candidate().
-        auto staged_empty = mgr.prepare_candidate(kdl_no_prov, cfg_path.string(), true);
-        check(bool(staged_empty) && !staged_empty->has_providers(),
-            staged_empty ? "R5 P2-1 stage provider-less candidate" : ("R5 P2-1 stage error: " + staged_empty.error()));
-        check(mgr.has_providers() && mgr.summaries().size() == 1,
-            "R5 P2-1 uncommitted candidate preserves active file provider table");
-
-        // Update file provider and advance mtime: active manager must still detect and reload the 2nd node!
-        write_text(sub_file,
-            "proxies:\n"
-            "  - {name: \"N1\", type: socks5, server: 198.51.100.71, port: 1080}\n"
-            "  - {name: \"N2\", type: socks5, server: 198.51.100.72, port: 1080}\n");
-        std::error_code ec;
-        auto old_t = std::filesystem::last_write_time(sub_file, ec);
-        std::filesystem::last_write_time(sub_file, old_t + std::chrono::seconds(2), ec);
-        auto synced = mgr.sync_once(false);
-        check(synced && *synced && mgr.summaries().size() == 1 && mgr.summaries()[0].proxy_count == 2,
-            "R5 P2-1 active file provider still refreshes after aborted reload");
-
-        // Explicit commit after reload succeeds clears providers as expected.
-        if (staged_empty) mgr.commit_candidate(std::move(*staged_empty));
-        check(!mgr.has_providers() && mgr.summaries().empty(), "R5 P2-1 commit_candidate clears providers");
-        std::cout << "  [PASS] R5 P2-1 failed reload preserves active file provider refresh\n";
-    }
-
-    auto test_r5_p2_2_provider_refresh_process_options() -> void {
+    auto test_r5_p2_2_reload_process_options() -> void {
         constexpr std::string_view kdl_base =
             "control socket=\"/tmp/nx-ctrl.sock\" selector-state-directory=\"/tmp/nx-sel-a\"\n"
             "state { directory \"/tmp/nx-state-a\"; }\n"
@@ -134,20 +88,20 @@ namespace {
         auto c_st = config::parse_kdl(kdl_state_dir);
         check(c_base && c_out && c_sel && c_st, "R5 P2-2 configs parse");
         if (c_base && c_out && c_sel && c_st) {
-            check(cli::run_detail::provider_refresh_process_options_match(*c_base, *c_out),
+            check(cli::run_detail::reload_process_options_match(*c_base, *c_out),
                 "R5 P2-2 outbound-only change matches process options");
-            check(!cli::run_detail::provider_refresh_process_options_match(*c_base, *c_sel),
+            check(!cli::run_detail::reload_process_options_match(*c_base, *c_sel),
                 "R5 P2-2 selector-state-directory change requires restart");
-            check(!cli::run_detail::provider_refresh_process_options_match(*c_base, *c_st),
+            check(!cli::run_detail::reload_process_options_match(*c_base, *c_st),
                 "R5 P2-2 state.directory change requires restart");
             auto c_ntp = *c_base; c_ntp.ntp = config::NtpConfig{.host = "127.0.0.1"};
             auto c_svc = *c_base; c_svc.services.memory_watchdog = config::MemoryWatchdogConfig{};
             auto c_net = *c_base; c_net.direct_network = platform::network::Policy{};
-            check(!cli::run_detail::provider_refresh_process_options_match(*c_base, c_ntp), "R5 P2-2 ntp change requires restart");
-            check(!cli::run_detail::provider_refresh_process_options_match(*c_base, c_svc), "R5 P2-2 services change requires restart");
-            check(!cli::run_detail::provider_refresh_process_options_match(*c_base, c_net), "R5 P2-2 direct_network change requires restart");
+            check(!cli::run_detail::reload_process_options_match(*c_base, c_ntp), "R5 P2-2 ntp change requires restart");
+            check(!cli::run_detail::reload_process_options_match(*c_base, c_svc), "R5 P2-2 services change requires restart");
+            check(!cli::run_detail::reload_process_options_match(*c_base, c_net), "R5 P2-2 direct_network change requires restart");
         }
-        std::cout << "  [PASS] R5 P2-2 provider-refresh rejects selector-state-directory / state changes\n";
+        std::cout << "  [PASS] R5 P2-2 reload rejects selector-state-directory / state changes\n";
     }
 
     auto test_r5_p2_3_hot_add_first_selector(TempDir const& tmp) -> void {
@@ -167,15 +121,14 @@ namespace {
 
         auto cfg1 = config::parse_kdl(kdl1);
         auto ids1 = config::reload_identities(kdl1);
-        auto ids2 = config::reload_identities(kdl2);
-        check(cfg1 && ids1 && ids2, "R5 P2-3 parse configs & reload identities");
-        if (!cfg1 || !ids1 || !ids2) return;
+        config::ReloadIdentities ids2;
+        auto cfg2 = config::parse_kdl(kdl2, &ids2);
+        check(cfg1 && ids1 && cfg2, "R5 P2-3 parse configs & reload identities");
+        if (!cfg1 || !ids1 || !cfg2) return;
 
         cli::run_detail::ListenerReload reloader;
         reloader.tcp_admission = std::make_shared<relay::TcpAdmission>();
-        reloader.process_identity = ids1->process;
         reloader.dns_policy_identity = ids1->dns_policy;
-        reloader.identities_initialized = true;
 
         auto srv0 = relay::Server::create();
         check(bool(srv0), "R5 P2-3 create initial server");
@@ -201,11 +154,11 @@ namespace {
         cli::run_detail::RemoteRulesetManager remote_rulesets;
         auto udp = std::make_unique<cli::UdpRuntime>();
 
+        cli::run_detail::ReloadFiles sources(remote_rulesets, (tmp.path / "r5_sel.kdl").string());
         cli::run_detail::ListenerReloadRuntime rt{
             listeners, running, dns_gen, dns_messages, route_snapshots, group_route_files, group_health,
-            replay, network, reload_identity, logs, reverse_cache, remote_rulesets};
-        auto cfg_path = (tmp.path / "r5_sel.kdl").string();
-        auto applied = reloader.apply(rt, cfg_path, kdl2, ids2->full, false, false, udp, {}, true);
+            replay, network, reload_identity, logs, reverse_cache, sources};
+        auto applied = reloader.apply(rt, std::move(*cfg2), ids2, false, udp);
         check(bool(applied), applied ? "R5 P2-3 listener reload succeeded" : ("R5 P2-3 reload error: " + applied.error()));
         check(route_snapshots != nullptr && group_route_files.has_value() && running && running->selectors.size() == 1,
             "R5 P2-3 hot-adding first selector initializes route_snapshots & group_route_files");
@@ -232,11 +185,11 @@ namespace {
         for (auto& g : reloader.retired_tcp) for (auto& l : g->listeners) if (l.server) l.server->stop();
         reloader.retired_tcp.clear();
         dns_gen.reset();
-        std::cout << "  [PASS] R5 P2-3 hot-added manual selector on provider-enabled reload is selectable\n";
+        std::cout << "  [PASS] R5 P2-3 hot-added manual selector on reload is selectable\n";
     }
 
     std::atomic<int> g_mock_ruleset_fetches{0};
-    auto mock_ruleset_fetcher(config::Config const&, std::string_view, config::BlockRules const& spec,
+    auto mock_ruleset_fetcher(config::Config const&, config::BlockRules const& spec,
         cli::RulesetValidator const&, bool, std::stop_token, void*) -> std::expected<cli::ManagedRulesetFetchResult, std::string> {
         g_mock_ruleset_fetches.fetch_add(1, std::memory_order_relaxed);
         if (spec.url == "https://mock.test/first.txt") return cli::ManagedRulesetFetchResult{"a.test\n", {"e1", {}}, false};
@@ -245,7 +198,6 @@ namespace {
     }
 
     auto test_r5_p2_4_remote_ruleset_url_change_reload(TempDir const& tmp) -> void {
-        cli::ensure_http_fetchers_registered();
         g_mock_ruleset_fetches.store(0, std::memory_order_relaxed);
         cli::register_managed_ruleset_fetcher(&mock_ruleset_fetcher);
         struct Guard { ~Guard() { cli::register_managed_ruleset_fetcher(nullptr); } } reset_guard;
@@ -272,17 +224,17 @@ namespace {
         auto cfg_path = (tmp.path / "r5_rs.kdl").string();
         cli::run_detail::RemoteRulesetManager mgr;
         route_config::RuleFileInput in1(cfg_path);
-        auto f1 = mgr.fetch_initial(*c1, k1, in1);
+        auto f1 = mgr.fetch_initial(*c1, in1);
         check(bool(f1) && bool(route_config::load_dns_rules(*c1->dns, in1)), "R5 P2-4 initial remote DNS rule-set fetches & loads");
 
         // Changing URL to an unreachable one fails cleanly without wiping existing cached entry.
         route_config::RuleFileInput inf(cfg_path);
-        auto sf = mgr.prepare_reload(*cf, k_fail, inf);
+        auto sf = mgr.prepare_reload(*cf, inf);
         check(!sf.has_value() && mgr.has_remote(), "R5 P2-4 failed URL fetch rejects reload & keeps previous remote entry");
 
         // Changing URL to a new reachable URL fetches the new URL so load_dns_rules succeeds (not ENOENT!).
         route_config::RuleFileInput in2(cfg_path);
-        auto s2 = mgr.prepare_reload(*c2, k2, in2);
+        auto s2 = mgr.prepare_reload(*c2, in2);
         check(bool(s2), s2 ? "R5 P2-4 prepare_reload fetches new URL" : ("R5 P2-4 prepare_reload error: " + s2.error()));
         if (s2) {
             auto loaded2 = route_config::load_dns_rules(*c2->dns, in2);
@@ -366,121 +318,19 @@ namespace {
         }
         std::cout << "  [PASS] R5 P2-5 retired generation traffic preserved across generation reclamation\n";
     }
+
+#include "support/ruleset_conversion.hpp"
 }
 
 int main() {
-    using namespace rules;
-    // 1. Scale above old 16,384 ceiling & uint16 child index (70,000 rules in a single compound OR + top-level list).
-    {
-        RuleSet big;
-        Rule compound{"or", {}, {}};
-        compound.children.reserve(70001);
-        for (unsigned i = 0; i < 50000; ++i) {
-            compound.children.push_back({"domain-suffix", std::format("zone{}.bench.test", i), {}});
-        }
-        for (unsigned i = 0; i < 20000; ++i) {
-            compound.children.push_back({"ip-cidr", std::format("10.{}.{}.0/24", (i >> 8) & 0xffu, i & 0xffu), {}});
-        }
-        compound.children.push_back({"port", "8443", {}});
-        big.rules.push_back(std::move(compound));
-
-        auto matcher = Matcher::compile(big);
-        check(bool(matcher), "70,001-child OR rule-set compiles past 16K/65K ceiling");
-        if (matcher) {
-            auto d = matcher->match_truth_mapped({.domain = "sub.zone49999.bench.test"});
-            auto ip = matcher->match_truth_mapped({.ip = "10.78.31.9"});
-            auto port = matcher->match_truth_mapped({.port = 8443});
-            auto miss = matcher->match_truth_mapped({.domain = "miss.test", .ip = "198.51.100.1", .port = 80});
-            check(d && *d == Matcher::Truth::yes, "70K OR matches 49,999th domain suffix");
-            check(ip && *ip == Matcher::Truth::yes, "70K OR matches 19,999th CIDR");
-            check(port && *port == Matcher::Truth::yes, "70K OR matches last remainder port");
-            check(miss && *miss == Matcher::Truth::no, "70K OR misses unrelated input");
-        }
-
-        // > 2 MiB BEVE roundtrip
-        auto beve = write_beve(big);
-        check(bool(beve) && beve->size() > 2u * 1024u * 1024u, "BEVE output > 2 MiB succeeds");
-        if (beve) {
-            auto parsed = parse_beve(*beve);
-            check(parsed && *parsed == big, "BEVE > 2 MiB roundtrip");
-        }
-    }
-
-    // 2. JSON rule-set conversion (strict & lenient)
-    {
-        constexpr std::string_view jsrc = R"({
-            "version": 3,
-            "rules": [
-                {"domain": ["Exact.Test"], "domain_suffix": [".only.example", "root.example"], "ip_cidr": "192.0.2.0/24"},
-                {"type": "logical", "mode": "and", "rules": [{"network": "tcp"}, {"port_range": "8000:9000"}], "invert": true}
-            ]
-        })";
-        auto js = parse_rule_input(jsrc, InputFormat::json);
-        check(bool(js) && js->rules.size() == 2, "JSON rule-set parses");
-        if (js) {
-            auto m = Matcher::compile(*js);
-            check(bool(m), "converted JSON compiles");
-            if (m) {
-                check(m->match({.domain = "exact.test"}).value() == std::optional<std::size_t>{0}, "JSON domain match");
-                check(m->match({.domain = "sub.only.example"}).value() == std::optional<std::size_t>{0}, "JSON subdomain match");
-                check(!m->match({.domain = "only.example"}).value().has_value(), "JSON leading-dot excludes apex");
-                check(m->match({.ip = "192.0.2.55"}).value() == std::optional<std::size_t>{0}, "JSON ip_cidr match");
-                check(!m->match({.port = 8080, .network = Network::tcp}).value().has_value(), "JSON inverted logical excludes tcp:8080");
-                check(m->match({.port = 80, .network = Network::tcp}).value() == std::optional<std::size_t>{1}, "JSON inverted logical matches tcp:80");
-            }
-        }
-        constexpr std::string_view jlenient = R"({
-            "version": 3,
-            "rules": [
-                {"future_unsupported_field": "x"},
-                {"domain_suffix": ["Example.NET"], "future_extra": 123}
-            ]
-        })";
-        check(!parse_rule_input(jlenient, InputFormat::json, false, false), "strict JSON rejects unknown fields");
-        auto jl = parse_rule_input(jlenient, InputFormat::json, false, true);
-        check(jl && jl->rules.size() == 1 && jl->rules[0].value == "example.net", "lenient JSON drops unsupported rules");
-    }
-
-    // 3. Domain list, IP CIDR list, Classical YAML list, AdGuard & Merge
-    {
-        auto doms = parse_rule_input("payload:\n  - '+.Alpha.Test'\n  - 'full:Beta.Test'\n  - '.sub.Test'\n", InputFormat::domain_list);
-        check(doms && doms->rules.size() == 3, "YAML domain-list parses");
-        auto cidrs = parse_rule_input("# v4 and v6\n192.0.2.10\n2001:db8::/32\n", InputFormat::ipcidr_list);
-        check(cidrs && cidrs->rules.size() == 2 && cidrs->rules[0].value == "192.0.2.10/32", "IP CIDR list normalizes bare IP");
-        auto cls = parse_rule_input("payload:\n  - 'DOMAIN-SUFFIX,Gamma.Test,no-resolve'\n  - 'IP-CIDR,198.51.100.0/24,no-resolve'\n  - 'GEOIP,CN,no-resolve'\n",
-            InputFormat::classical, false, true);
-        check(cls && cls->rules.size() == 2, "lenient classical YAML skips GEOIP");
-        auto adg = parse_rule_input("! title\n||ads.example^\n|tracker.example^\n@@||good.ads.example^\n", InputFormat::adguard);
-        check(bool(adg), "AdGuard filter converts with exceptions");
-        if (adg) {
-            auto m = Matcher::compile(*adg);
-            check(bool(m), "AdGuard filter compiles");
-            if (m) {
-                check(bool(*m->match({.domain = "x.ads.example"})), "AdGuard blocks subdomain");
-                check(!*m->match({.domain = "good.ads.example"}), "AdGuard exception allows");
-            }
-        }
-        std::array<RuleSet, 3> to_merge{*doms, *cidrs, *cls};
-        auto merged = merge_rule_sets(to_merge);
-        check(merged && merged->rules.size() == 7, "merge deduplicates cleanly");
-    }
-
-    // 4. SRS v3 item 19 (network_is_expensive) decoded in both modes + lenient uppercase normalization
-    {
-        std::vector<std::uint8_t> srs{
-            2, // 2 rules
-            0, 19, 255, 0, // rule 0: network_is_expensive
-            0, 3, 1, 3, 'D', 'N', 'S', 19, 255, 0 // rule 1: uppercase keyword "DNS" + network_is_expensive
-        };
-        check(!decode_srs_payload(srs, false, false), "strict SRS still rejects uppercase keyword");
-        auto ok = decode_srs_payload(srs, false, true);
-        check(ok && ok->rules.size() == 2 && ok->rules[0].type == "network-is-expensive", "lenient SRS lowercases & decodes item 19");
-    }
+    test_large_rule_set();
+    test_json_rule_set();
+    test_text_rule_sets();
+    test_srs_rule_set();
 
     {
         TempDir tmp("nexus-r5-audit");
-        test_r5_p2_1_failed_reload_preserves_provider(tmp);
-        test_r5_p2_2_provider_refresh_process_options();
+        test_r5_p2_2_reload_process_options();
         test_r5_p2_3_hot_add_first_selector(tmp);
         test_r5_p2_4_remote_ruleset_url_change_reload(tmp);
         test_config_fetch_stop(tmp);

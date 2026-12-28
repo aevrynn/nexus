@@ -3,11 +3,9 @@ import std;
 import cli.proxy_run_state;
 import config;
 import config.rule_set_parse;
-import coro.async_scheduler;
 import crypto;
-import logging;
-import logging.cli;
 import provider;
+import platform.os_fs;
 
 export namespace cli {
     struct ManagedProviderFetchResult {
@@ -19,6 +17,15 @@ export namespace cli {
         std::string http_client_sig;
         provider::ProviderFormat format = provider::ProviderFormat::auto_detect;
         bool from_cache = false;
+
+        // Transfer only what materialization consumes. Neither the disk cache nor
+        // the watcher retains the parsed subscription.
+        struct Nodes {
+            std::vector<provider::ParsedProxy> proxies;
+            std::vector<std::string> warnings;
+        };
+        std::optional<Nodes> nodes{}; // valid only for this body and input format
+        [[nodiscard]] auto ensure_nodes(provider::ProviderFormat input_format) -> std::expected<void, std::string>;
     };
 
     using ManagedProviderFetcher = std::expected<ManagedProviderFetchResult, std::string> (*)(
@@ -51,10 +58,6 @@ export namespace cli {
             std::string out;
             for (unsigned char c : raw) out.push_back((std::isalnum(c) || c == '-' || c == '_') ? static_cast<char>(c) : '-');
             return out.empty() ? std::string("provider") : out;
-        }
-        [[nodiscard]] inline auto effective_fallback_ca(config::ProxyProviderConfig const& spec, config::Config const& manifest) -> std::string {
-            return !spec.filter.ca_file.empty() ? spec.filter.ca_file :
-                (manifest.certificate ? manifest.certificate->ca_file : std::string{});
         }
         [[nodiscard]] inline auto reject_untrusted_local_paths(provider::ParsedProxy const& p) -> std::expected<void, std::string> {
             auto has_path = [](std::string_view v) noexcept { return !v.empty(); };
@@ -108,52 +111,31 @@ export namespace cli {
 
     class ProxyProviderManager {
         struct PendingSecret {
-            std::filesystem::path dir, path;
+            std::filesystem::path path;
             std::string content;
-        };
-        // The document and generated outbounds are immutable. A refresh
-        // shares both with the running generation until the body changes.
-        struct Content {
-            std::string body;
-            std::vector<std::pair<std::string, std::string>> outbounds;
-            std::vector<std::string> warnings;
+            PendingSecret(std::filesystem::path file, std::string_view bytes)
+                : path(std::move(file)), content(bytes) {}
+            PendingSecret(PendingSecret&&) noexcept = default;
+            ~PendingSecret() {
+                if (!content.empty()) crypto::cleanse({reinterpret_cast<std::uint8_t*>(content.data()),content.size()});
+            }
         };
         struct Entry {
             config::ProxyProviderConfig spec;
-            std::filesystem::file_time_type file_mtime{};
-            std::shared_ptr<Content const> content;
-            std::string etag, client_sig, materialized_ca;
+            platform::OsFileStat file_stat{};
+            std::string body;
+            std::vector<std::pair<std::string, std::string>> outbounds;
+            std::vector<std::string> warnings;
+            std::vector<PendingSecret> pending_secrets;
+            std::string etag, client_sig;
             std::filesystem::path materialized_sec_dir;
             std::optional<provider::SubscriptionUserinfo> userinfo;
             std::uint64_t fetched_at = 0;
-            std::chrono::steady_clock::time_point fetched_steady{}, next_refresh{};
+            std::chrono::steady_clock::time_point next_refresh{};
             bool needs_apply = false;
             bool cache_dirty = false;
         };
-        using Manifest = std::shared_ptr<config::Config const>;
-        mutable std::mutex mutex_;
-        Manifest manifest_;
-        std::filesystem::path base_dir_;
-        std::vector<Entry> entries_;
-        std::uint64_t generation_ = 0;
-        std::atomic<bool> updated_{false};
-        std::shared_ptr<void> http_pool_;
-        coro::AsyncLoop loop_;
 
-        static auto expand(std::string_view raw, std::span<Entry const> entries) -> std::expected<std::string,std::string> {
-            if (entries.empty()) return std::string(raw);
-            provider::ProviderKdlViews views;
-            for (auto const& e : entries) views.emplace(e.spec.name,e.content->outbounds);
-            return provider::expand_provider_views(raw, views);
-        }
-        static auto summarize(std::span<Entry const> entries) -> std::vector<ProviderSummary> {
-            std::vector<ProviderSummary> out;
-            out.reserve(entries.size());
-            for (auto const& e : entries)
-                out.push_back({e.spec.name, e.spec.type, e.content->outbounds.size(), e.etag, e.userinfo, e.content->warnings});
-            return out;
-        }
-        static auto flush_cache_writes(std::span<Entry> entries, Manifest const& manifest) -> void;
         static auto flush_secrets(std::vector<PendingSecret>& secrets) -> std::expected<void, std::string>;
         static auto resolve_cache_root(config::Config const& manifest, config::ProxyProviderConfig const& spec)
             -> std::filesystem::path {
@@ -163,157 +145,58 @@ export namespace cli {
         }
 
         static auto materialize_entry(Entry& entry, config::Config const& manifest,
-            std::filesystem::path const& base_dir, std::string next_body, std::string next_etag,
-            std::optional<provider::SubscriptionUserinfo> next_ui, bool persist = true,
-            std::vector<PendingSecret>* pending_secrets = nullptr) -> std::expected<void, std::string>;
+            std::filesystem::path const& base_dir, ManagedProviderFetchResult& next) -> std::expected<void, std::string>;
         static auto load_entry(Entry& entry, config::Config const& manifest,
             std::filesystem::path const& base_dir, bool offline_fallback,
-            run_detail::ConfigFetchStop stop = {}, void* http_pool = nullptr, bool persist = true,
-            std::vector<PendingSecret>* pending_secrets = nullptr) -> std::expected<bool, std::string>;
+            run_detail::ConfigFetchStop stop, void* http_pool) -> std::expected<bool, std::string>;
     public:
+        // A watch reads one manifest and owns all current subscription state.
         class StagedReload {
             friend class ProxyProviderManager;
-            Manifest manifest_;
+            std::unique_ptr<config::Config const> manifest_;
             std::filesystem::path base_dir_;
             std::vector<Entry> entries_;
-            std::vector<PendingSecret> pending_secrets_;
-            std::optional<std::uint64_t> base_generation_;
         public:
             std::string expanded_kdl;
             StagedReload() = default;
             StagedReload(StagedReload const&) = delete;
             auto operator=(StagedReload const&) -> StagedReload& = delete;
             StagedReload(StagedReload&&) noexcept = default;
-            auto operator=(StagedReload&& other) noexcept -> StagedReload& {
-                if (this == &other) return *this;
-                StagedReload old(std::move(*this));
-                manifest_ = std::move(other.manifest_);
-                base_dir_ = std::move(other.base_dir_);
-                entries_ = std::move(other.entries_);
-                pending_secrets_ = std::move(other.pending_secrets_);
-                base_generation_ = other.base_generation_;
-                expanded_kdl = std::move(other.expanded_kdl);
-                return *this;
+            auto operator=(StagedReload&&) noexcept -> StagedReload& = default;
+            [[nodiscard]] auto next_refresh() const noexcept -> std::chrono::steady_clock::time_point {
+                auto next = std::chrono::steady_clock::time_point::max();
+                for (auto const& e : entries_) next = std::min(next, e.next_refresh);
+                return next;
             }
-            ~StagedReload() {
-                for (auto& s : pending_secrets_)
-                    if (!s.content.empty())
-                        crypto::cleanse({reinterpret_cast<std::uint8_t*>(s.content.data()), s.content.size()});
+            [[nodiscard]] auto needs_http_pool() const noexcept -> bool {
+                return std::ranges::any_of(entries_, [](auto const& e) { return e.spec.type == config::ProxyProviderType::http; });
             }
-            auto expand_kdl(std::string_view raw) const -> std::expected<std::string,std::string> {
-                return ProxyProviderManager::expand(raw,entries_);
+            [[nodiscard]] auto references_file(std::filesystem::path const& path) const -> bool;
+            [[nodiscard]] auto refresh_due(std::chrono::steady_clock::time_point now, run_detail::ConfigFetchStop stop,
+                void* http_pool, std::vector<std::string>& errors) -> bool;
+            auto published() -> void;
+            [[nodiscard]] auto expand_kdl(std::string_view raw) const -> std::expected<std::string,std::string> {
+                if (entries_.empty()) return std::string(raw);
+                provider::ProviderKdlViews views;
+                for (auto const& e : entries_) views.emplace(e.spec.name, e.outbounds);
+                return provider::expand_provider_views(raw, views);
             }
             [[nodiscard]] auto persist_secrets() -> std::expected<void, std::string> {
-                return ProxyProviderManager::flush_secrets(pending_secrets_);
+                for (auto& e : entries_)
+                    if (auto ok = flush_secrets(e.pending_secrets); !ok) return ok;
+                return {};
             }
             [[nodiscard]] auto has_providers() const noexcept -> bool { return !entries_.empty(); }
             [[nodiscard]] auto summaries() const -> std::vector<ProviderSummary> {
-                return ProxyProviderManager::summarize(entries_);
+                std::vector<ProviderSummary> out;
+                out.reserve(entries_.size());
+                for (auto const& e : entries_)
+                    out.push_back({e.spec.name, e.spec.type, e.outbounds.size(), e.etag, e.userinfo, e.warnings});
+                return out;
             }
         };
 
-    private:
-        // The worker waits for the host's decision before touching the next
-        // candidate. Failed publication keeps the candidate for revalidation.
-        std::optional<StagedReload> pending_;
-        bool publishing_ = false;
-        std::mutex publish_mutex_;
-        auto snapshot() const -> StagedReload {
-            std::lock_guard lock(mutex_);
-            StagedReload result;
-            result.manifest_ = manifest_;
-            result.entries_ = entries_;
-            result.base_dir_ = base_dir_;
-            result.base_generation_ = generation_;
-            return result;
-        }
-        auto publish(StagedReload&& staged) -> bool {
-            std::lock_guard writer(publish_mutex_);
-            {
-                std::lock_guard lock(mutex_);
-                if (staged.base_generation_ && *staged.base_generation_ != generation_) return false;
-            }
-            flush_cache_writes(staged.entries_, staged.manifest_);
-            std::lock_guard lock(mutex_);
-            entries_.swap(staged.entries_);
-            manifest_.swap(staged.manifest_);
-            base_dir_.swap(staged.base_dir_);
-            ++generation_;
-            pending_.reset();
-            publishing_ = false;
-            updated_.store(false, std::memory_order_release);
-            return true;
-        }
-
-    public:
-        [[nodiscard]] auto take_refresh() -> std::optional<StagedReload> {
-            if (!updated_.load(std::memory_order_acquire)) return {};
-            std::lock_guard lock(mutex_);
-            if (!updated_.exchange(false, std::memory_order_acq_rel)) return {};
-            publishing_ = true;
-            return std::exchange(pending_, std::nullopt);
-        }
-        auto retry_refresh(StagedReload&& candidate) -> void {
-            {
-                std::lock_guard lock(mutex_);
-                if (candidate.base_generation_ != generation_) return;
-                pending_.emplace(std::move(candidate));
-                publishing_ = false;
-            }
-            loop_.notify();
-        }
-        ~ProxyProviderManager() { stop(); }
-        [[nodiscard]] auto prepare_candidate(std::string_view raw_kdl, std::string_view config_path,
-            bool offline_fallback = true, bool persist = true, run_detail::ConfigFetchStop stop = {}) const
-            -> std::expected<StagedReload, std::string>;
-        [[nodiscard]] auto prepare_readonly(std::string_view raw_kdl, std::string_view config_path,
-            bool offline_fallback = true) const -> std::expected<StagedReload, std::string> {
-            return prepare_candidate(raw_kdl, config_path, offline_fallback, false);
-        }
-        auto commit_candidate(StagedReload&& staged) -> void {
-            bool now_empty = staged.entries_.empty();
-            if (!publish(std::move(staged))) return;
-            if (now_empty) stop();
-            else loop_.notify();
-        }
-        [[nodiscard]] auto prepare_initial(std::string_view raw_kdl, std::string_view config_path,
-            bool offline_fallback = true, run_detail::ConfigFetchStop stop = {}) -> std::expected<std::string, std::string> {
-            auto staged = prepare_candidate(raw_kdl, config_path, offline_fallback, true, stop);
-            if (!staged) return std::unexpected(std::move(staged.error()));
-            if (stop.stop_requested()) return std::unexpected("proxy-provider load canceled");
-            auto out = std::move(staged->expanded_kdl);
-            commit_candidate(std::move(*staged));
-            return out;
-        }
-        [[nodiscard]] auto expand_kdl(std::string_view raw_kdl) const -> std::expected<std::string, std::string> {
-            return snapshot().expand_kdl(raw_kdl);
-        }
-        [[nodiscard]] auto sync_once(bool offline_fallback = false, run_detail::ConfigFetchStop stop = {})
-            -> std::expected<bool, std::string>;
-        [[nodiscard]] auto summaries() const -> std::vector<ProviderSummary> {
-            std::lock_guard lock(mutex_);
-            return summarize(entries_);
-        }
-        [[nodiscard]] auto next_refresh_for(std::string_view name) const
-            -> std::optional<std::chrono::steady_clock::time_point> {
-            std::lock_guard lock(mutex_);
-            auto it = std::ranges::find_if(entries_, [&](Entry const& e) { return e.spec.name == name; });
-            return it != entries_.end() ? std::optional(it->next_refresh) : std::nullopt;
-        }
-        [[nodiscard]] auto has_providers() const noexcept -> bool {
-            std::lock_guard lock(mutex_);
-            return !entries_.empty();
-        }
-        [[nodiscard]] auto has_http_providers() const noexcept -> bool {
-            std::lock_guard lock(mutex_);
-            return std::ranges::any_of(entries_, [](Entry const& e) {
-                return e.spec.type == config::ProxyProviderType::http;
-            });
-        }
-        auto start_background(logging::Runtime& logs) -> void;
-        auto stop() noexcept -> void {
-            loop_.stop();
-            http_pool_.reset();
-        }
+        [[nodiscard]] static auto prepare_readonly(std::string_view raw_kdl, std::string_view config_path,
+            bool offline_fallback = true, run_detail::ConfigFetchStop stop = {}) -> std::expected<StagedReload, std::string>;
     };
 }

@@ -122,10 +122,8 @@ export namespace vless::detail {
                 return {};
             }
             if (fingerprint!=config::TlsFingerprint::native || record_size_limit) {
-                auto resolved=tls::parse_fingerprint(config::tls_fingerprint_name(fingerprint));
-                if (!resolved) return std::unexpected("invalid TLS fingerprint configuration");
                 auto primary=use_hybrid ? std::uint16_t{0x11ec} : std::uint16_t{0x001d};
-                auto shape_config=tls::make_profile_fingerprint_config(*resolved,primary,
+                auto shape_config=tls::make_profile_fingerprint_config(fingerprint,primary,
                     key_exchange==config::TlsKeyExchange::x25519_mlkem768_only,tls::HandshakeTransport::tcp,record_size_limit);
                 if ((vision && !reality) || ech) shape_config.allow_tls12=false;
                 if (reality && key_exchange==config::TlsKeyExchange::x25519_mlkem768 && !shape_config.group_count) {
@@ -207,10 +205,8 @@ export namespace vless::detail {
                 return std::move(*io);
             }
             if (fingerprint!=config::TlsFingerprint::native || record_size_limit) {
-                auto resolved=tls::parse_fingerprint(config::tls_fingerprint_name(fingerprint));
-                if (!resolved) return std::unexpected("invalid TLS fingerprint configuration");
                 auto primary=use_hybrid ? std::uint16_t{0x11ec} : std::uint16_t{0x001d};
-                auto shape_config=tls::make_profile_fingerprint_config(*resolved,primary,
+                auto shape_config=tls::make_profile_fingerprint_config(fingerprint,primary,
                     key_exchange==config::TlsKeyExchange::x25519_mlkem768_only,tls::HandshakeTransport::tcp,record_size_limit);
                 if ((vision && !reality) || ech) shape_config.allow_tls12=false;
                 if (reality && key_exchange==config::TlsKeyExchange::x25519_mlkem768 && !shape_config.group_count) {

@@ -266,7 +266,7 @@ async def run(root, binary, interop):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("nexus", type=Path)
+    parser.add_argument("nexus", metavar="nxd", type=Path)
     parser.add_argument("--interop", action="store_true", help="also test both directions with sing-box")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as folder:

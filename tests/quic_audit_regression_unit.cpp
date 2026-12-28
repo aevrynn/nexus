@@ -2,7 +2,7 @@
 // - TUIC pre-auth DoS caps (window, byte/stream limits, unauth conn cap, auth_timeout)
 // - Linux 4-worker TUIC SO_ATTACH_REUSEPORT_CBPF CID steering across NAT source-port migration
 // - Multi-worker TUIC & Hysteria2 TrafficRegistry visibility and close-by-ID
-// - Non-throwing compact_reload_identity_equals & KDL Unicode-escaped proxy-providers guard
+// - Non-throwing compact_reload_identity_equals
 #if !defined(_WIN32)
 #include "support/quic_audit_fixtures.hpp"
 #endif
@@ -12,7 +12,6 @@ import capy;
 import corosio;
 import crypto;
 import cli.proxy_log;
-import cli.proxy_providers;
 import hysteria2.client;
 import hysteria2.client_profile;
 import hysteria2.credential;
@@ -447,7 +446,7 @@ namespace {
     }
 #endif
 
-    auto test_pass2_reload_and_kdl_escape() -> void {
+    auto test_compact_reload_identity() -> void {
         static_assert(noexcept(cli::run_detail::compact_reload_identity_equals(std::string_view{}, std::string_view{})));
         std::string small = "short-identity", large(8192, 'k');
         require(cli::run_detail::compact_reload_identity_equals(small, cli::run_detail::compact_reload_identity(small)), "short id eq");
@@ -456,19 +455,13 @@ namespace {
         require(comp.size() == 33 && cli::run_detail::compact_reload_identity_equals(large, comp), "large id eq");
         large[4000] = 'x';
         require(!cli::run_detail::compact_reload_identity_equals(large, comp), "large id neq");
-        cli::ProxyProviderManager mgr;
-        std::string escaped_kdl =
-            "\"\\u{70}roxy-providers\" { provider \"p1\" type=\"file\" path=\"/nonexistent/must-parse-not-skip.txt\"; }\n"
-            "outbounds { outbound \"direct\" type=\"direct\"; }\nrouting { final \"direct\"; }\n";
-        require(!mgr.prepare_candidate(escaped_kdl, "/tmp/test.kdl", false, false).has_value(),
-            "Unicode-escaped proxy-providers node must NOT be fast-skipped");
         platform::reclaim_allocator_memory(true);
-        std::println("  [pass2-audit] noexcept reload identity + KDL unicode-escape guard PASSED");
+        std::println("  [pass2-audit] noexcept reload identity PASSED");
     }
 }
 
 int main() {
-    test_pass2_reload_and_kdl_escape();
+    test_compact_reload_identity();
 #if !defined(_WIN32)
     Fixture fx; UdpEcho udp_echo; TcpServer tcp_echo(false), tcp_stall(true);
     test_tuic_preauth_hardening(fx, tcp_echo);

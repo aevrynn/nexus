@@ -22,15 +22,15 @@ for run in "${BASE_RUN:?}" "${CANDIDATE_RUN:?}"; do
   dir="target/benchmarks/ci-$run"
   gh run view "$run" --json headSha,conclusion,url
   gh run download "$run" -n nexus-linux-x86_64-musl-mimalloc -D "$dir"
-  (cd "$dir" && sha256sum -c SHA256SUMS && chmod +x nexus && ./nexus version --json)
+  (cd "$dir" && sha256sum -c SHA256SUMS && chmod +x nxd && ./nxd version --json)
 done
 ```
 
-只比较两份完整内核 `nexus`。记录各自的提交、SHA-256 和实际后端。发布包的验证使用[发布工作流](../../.github/workflows/release.yml)生成的 PGO 内核与配套报告。
+完整内核使用 `nxd`，精简客户端使用 `nxp`。下文命令按当前文件名编写。复测早期归档时，先按原始 `SHA256SUMS` 校验，再将示例中的文件名换成对应的归档名称。记录各自的提交、SHA-256 和实际后端。发布包的验证使用[发布工作流](../../.github/workflows/release.yml)生成的 PGO 内核与配套报告。
 
 ## 独立内核体积
 
-Linux x86_64 的 `release` 档使用 musl 和 mimalloc。以下数据取自跨平台 CI 的静态可执行文件，已去除调试符号，不含桌面 GUI。`nexus` 提供客户端和服务端功能，含 83,769 字节的[内嵌 Web 资源](../../src/app/control_api/embedded_assets)，仅在配置 `dashboard-root="embedded"` 后提供页面。`nexus-client` 保留控制 API，省略服务端与 Web 页面。在解压目录运行 `stat -Lc '%n %s' nexus nexus-client` 可核对字节数。
+Linux x86_64 的 `release` 档使用 musl 和 mimalloc。以下数据取自跨平台 CI 的静态可执行文件，已去除调试符号，不含桌面 GUI。完整内核 `nxd` 提供客户端和服务端功能，含 83,769 字节的[内嵌 Web 资源](../../src/app/control_api/embedded_assets)，仅在配置 `dashboard-root="embedded"` 后提供页面。客户端内核 `nxp` 保留控制 API，省略服务端与 Web 页面。在当前 CI 产物的解压目录运行 `stat -Lc '%n %s' nxd nxp nxc` 可分别核对两个内核与管理工具的字节数。
 
 | 构建 | 完整版字节 | MiB | SHA-256 前缀 | 精简版字节 | MiB | SHA-256 前缀 |
 | --- | ---: | ---: | --- | ---: | ---: | --- |
@@ -146,7 +146,7 @@ io_uring 的 HTTP CONNECT 在共享四核、2 MiB 下仍有 10 对变慢，逐�
 
 ## 固定 UDP 队列和会话回收
 
-对比 [`b827df74`](https://github.com/aevrynn/nexus/actions/runs/51758243654) 和 [`e0addbb7`](https://github.com/aevrynn/nexus/actions/runs/51783326902) 的完整静态内核。两份 `nexus` 的 SHA-256 分别以 `dd91980ac2c3` 和 `b0085c2532ef` 开头。`fixed-udp` 的首包使用队列内的一个槽，突发时按页分配。单会话容量仍为 64，已入队的包不会因扩容被移动。
+对比 [`b827df74`](https://github.com/aevrynn/nexus/actions/runs/51758243654) 和 [`e0addbb7`](https://github.com/aevrynn/nexus/actions/runs/51783326902) 的完整静态内核。两份完整内核的 SHA-256 分别以 `dd91980ac2c3` 和 `b0085c2532ef` 开头。`fixed-udp` 的首包使用队列内的一个槽，突发时按页分配。单会话容量仍为 64，已入队的包不会因扩容被移动。
 
 在 Linux 隔离网络命名空间内启用回环。驱动和内核分别固定到 CPU 6、12。两版交替运行 6 轮，每轮为 1,024 个独立来源各发送 1 或 8 个 128 字节的包，核对回包和上游端口。以下命令要求目标机器有相应 CPU，按需调整编号。
 
@@ -155,7 +155,7 @@ ulimit -Sn 8192
 for backend in epoll io_uring; do
   for burst in 1 8; do
     NEXUS_IO_BACKEND="$backend" taskset -c 6 python3 tests/bench_fixed_udp.py \
-      "target/benchmarks/ci-${CANDIDATE_RUN}/nexus" --baseline "target/benchmarks/ci-${BASE_RUN}/nexus" \
+      "target/benchmarks/ci-${CANDIDATE_RUN}/nxd" --baseline "target/benchmarks/ci-${BASE_RUN}/nxd" \
       --sessions 1024 --rounds 6 --cpu 12 --burst "$burst" --drain
   done
 done
@@ -193,7 +193,7 @@ done
 
 ```bash
 NEXUS_IO_BACKEND=epoll python3 tests/bench_ss2022_udp.py \
-  "target/benchmarks/ci-${CANDIDATE_RUN}/nexus" --baseline "target/benchmarks/ci-${BASE_RUN}/nexus" \
+  "target/benchmarks/ci-${CANDIDATE_RUN}/nxd" --baseline "target/benchmarks/ci-${BASE_RUN}/nxd" \
   --rounds 8 --packets 16384 --window 8 --size 1200 > target/benchmarks/ss2022-udp.jsonl
 ```
 
@@ -205,7 +205,7 @@ NEXUS_IO_BACKEND=epoll python3 tests/bench_ss2022_udp.py \
 (
   ulimit -Sn 4096
   NEXUS_IO_BACKEND=epoll python3 tests/bench_ss2022_udp.py \
-    "target/benchmarks/ci-${CANDIDATE_RUN}/nexus" --baseline "target/benchmarks/ci-${BASE_RUN}/nexus" \
+    "target/benchmarks/ci-${CANDIDATE_RUN}/nxd" --baseline "target/benchmarks/ci-${BASE_RUN}/nxd" \
     --method aes-128-gcm --associations 256 --rounds 6 > target/benchmarks/ss2022-memory.jsonl
 )
 ```
@@ -241,7 +241,7 @@ i9-13900H，Linux 7.4.0-3-cachyos，回环 MTU 65536，Python 3.14.10 负载进�
 空载 RSS 增加约 0.5～0.7 MiB。256 个关联时两端合计节约约 17.5 MiB，主要来自客户端。另跑一轮 `--drain`，关闭关联约 62.2 秒后，两种后端的客户端文件描述符都从 1,038 回到初始的 14 个，服务端在 epoll 下从 274 回到 18 个，在 io_uring 下从 273 回到 17 个。此时两端合计 RSS 仍约 26 MiB。
 
 <details>
-<summary>产物与压测脚本 SHA-256</summary>
+<summary>产物与压测脚本 SHA-256（保留历史归档文件名）</summary>
 
 ```text
 3c3a3c705d53624617f285ffe9cdba27d45da5a3fc4a25d0ce88a8fc637c34cd  9cae2c33/nexus
@@ -311,8 +311,8 @@ bd5ffce88b87b81a70ad62fef65c53bc43a7d6dc3f2ef1614a35abf7652f29a7  e5eb2673/tests
 [测试程序](../../tests/bench_xudp.py) 在一条 VLESS TLS 连接上并发发送 512 字节数据报，逐包校验双向内容和会话编号。CI 与发布报告的 `xudp` 字段覆盖 1、32、128、512 个活跃会话，每组预热两轮后测 2,048 包，每批最多 32 个在途请求。每个规模单独启动内核。
 
 ```bash
-NEXUS_IO_BACKEND=epoll python3 tests/bench_xudp.py target/benchmarks/ci-${CANDIDATE_RUN}/nexus
-NEXUS_IO_BACKEND=io_uring python3 tests/bench_xudp.py target/benchmarks/ci-${CANDIDATE_RUN}/nexus
+NEXUS_IO_BACKEND=epoll python3 tests/bench_xudp.py target/benchmarks/ci-${CANDIDATE_RUN}/nxd
+NEXUS_IO_BACKEND=io_uring python3 tests/bench_xudp.py target/benchmarks/ci-${CANDIDATE_RUN}/nxd
 ```
 
 P50、P95、P99 从写入请求到读完整个响应计时，包含 Python、TLS、批内排队和回环开销。用 `--window 1` 测串行往返。CPU 时间取内核进程的用户态与内核态时钟刻度，短样本可能为零。RSS 和描述符数在负载结束时采样。空闲期默认 1 秒，`idle_voluntary_switches` 统计所有线程主动上下文切换的增量，只能近似反映唤醒频率。用 `--idle 5` 延长观察。系统调用次数另用 `strace -f -c` 追踪，包含测试驱动，追踪期间的延迟不参与对照。

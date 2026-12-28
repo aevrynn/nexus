@@ -120,12 +120,17 @@ namespace cli {
                 (void)io.run_one_until(next_maintenance);
                 auto now = std::chrono::steady_clock::now();
                 if (auto rl = reclaim_requested.exchange(0, std::memory_order_acq_rel)) {
+                    if (routes) retire_dns_detours(io);
                     dns::reap_idle_tls_queries(io, std::chrono::steady_clock::time_point::max());
                     dns::reap_idle_https_queries(io, std::chrono::steady_clock::time_point::max());
                     if (rl >= 2 && program && program->cache) program->cache->clear_entries();
                 }
                 drain_live_queries(io);
-                if (now >= next_maintenance) { dns_tls_maintenance.poll(io, now); next_maintenance = now + std::chrono::seconds(1); }
+                if (now >= next_maintenance) {
+                    dns_tls_maintenance.poll(io, now);
+                    if (routes) reap_idle_dns_detours(io, now);
+                    next_maintenance = now + std::chrono::seconds(1);
+                }
                 if (now >= next_flush) {
                     save_checkpoint();
                     next_flush = now + std::chrono::milliseconds(program ? program->routing.cache_flush_interval_ms : 60000u);
@@ -153,6 +158,8 @@ namespace cli {
         auto prog = program;
         auto snap = prog->rules ? prog->rules() : dns::MessageRuleSnapshot{};
         if (!snap.rules) snap.rules = {prog, &prog->routing.rules};
+        if (routes && resolver_view && resolver_view->transports != snap.transports)
+            retire_dns_detours(routes->executor_context());
         if (snap.transports) {
             if (!resolver_view || resolver_view->program != prog || resolver_view->transports != snap.transports)
                 resolver_view = std::make_shared<ResolverView>(prog, snap.transports);
@@ -190,6 +197,7 @@ namespace cli {
         }
         auto& io = routes ? routes->executor_context() : *context;
         auto timeout = std::chrono::seconds(10);
+        if (routes) configure_dns_detours(io, timeout, &logs);
         std::span<config::DnsRule const> rules; std::span<dns::MessageUpstream const> upstreams;
         tcp = std::make_unique<dns::MessageTcpListener>(io, rules, upstreams, 0, 256, timeout, 128, nullptr, false, nullptr, nullptr, source);
         udp = std::make_unique<dns::MessageUdpListener>(io, rules, upstreams, 0, 256, timeout, nullptr, false, nullptr, nullptr, source);
@@ -208,6 +216,7 @@ namespace cli {
 
     auto DnsMessageRuntime::ActiveServer::replace_program(std::shared_ptr<Program> candidate) noexcept -> void {
         synchronize([&] {
+            if (routes) retire_dns_detours(executor());
             if (program && candidate && program->cache != candidate->cache) {
                 if (program->unified_cache) save_checkpoint();
                 program->cache->stop_refreshes();
@@ -241,7 +250,10 @@ namespace cli {
     }
 
     auto DnsMessageRuntime::ActiveServer::begin_drain() noexcept -> void {
-        if (tcp) synchronize([this] { draining = true; tcp->begin_drain(); if (udp) udp->begin_drain(); });
+        if (tcp) synchronize([this] {
+            if (routes) retire_dns_detours(executor(), true);
+            draining = true; tcp->begin_drain(); if (udp) udp->begin_drain();
+        });
     }
 
     auto DnsMessageRuntime::ActiveServer::reclaim_memory(bool hard) noexcept -> void {
@@ -274,6 +286,7 @@ namespace cli {
             try {
                 if (tcp || udp) {
                     auto& io = executor();
+                    if (routes) retire_dns_detours(io);
                     if (network_reset) {
                         dns::detail::RoutedQueries::reset(io);
                         dns::reset_tls_queries(io); dns::reset_https_queries(io); dns::reset_quic_queries(io);
@@ -317,7 +330,7 @@ namespace cli {
         if (program && (tcp || udp)) program->cache->stop_refreshes();
         if (tcp) tcp->stop(); if (udp) udp->stop();
         checkpointer.stop();
-        if (routes) routes->stop();
+        if (routes) { retire_dns_detours(executor(), true); routes->stop(); }
         else if (tcp || udp) {
             dns::stop_tls_queries(*context); dns::stop_https_queries(*context); dns::stop_quic_queries(*context);
             context->restart(); (void)context->run();
@@ -338,11 +351,6 @@ namespace cli {
     }
 
     DnsMessageRuntime::~DnsMessageRuntime() { stop(); }
-
-    auto DnsMessageRuntime::shared_outbounds_handle() const noexcept -> relay::SharedOutboundsHandle {
-        auto const* r = current_routes();
-        return r ? r->shared_outbounds_handle() : relay::SharedOutboundsHandle{};
-    }
 
     auto DnsMessageRuntime::prepare(config::Config const& config, std::span<DnsProtection const> protection,
         dns::MessageRuleSource source, DnsMessageRuntime const* previous, std::shared_ptr<dns::ReverseCache> reverse,
@@ -429,10 +437,6 @@ namespace cli {
         return {};
     }
 
-#ifdef NEXUS_ENABLE_FAKEIP
-    auto DnsMessageRuntime::fakeip() const -> std::shared_ptr<dns::FakeIpShared> { auto const& p = current_program(); return p ? p->fakeip : nullptr; }
-#endif
-
     auto DnsMessageRuntime::start(bool admit) -> std::expected<void, std::string> {
         if (active_) return std::unexpected("DNS listeners already started");
         if (!staged_program_) return {};
@@ -442,7 +446,6 @@ namespace cli {
         return {};
     }
 
-    auto DnsMessageRuntime::admit() noexcept -> void { if (active_) active_->admit(); }
     auto DnsMessageRuntime::same_binding(DnsMessageRuntime const& other) const noexcept -> bool {
         auto const& p = current_program();
         auto const& op = other.current_program();
@@ -451,21 +454,6 @@ namespace cli {
              p->config_generation == op->config_generation &&
              (!other.current_routes() || shared_outbounds_handle().get() == other.shared_outbounds_handle().get())));
     }
-    auto DnsMessageRuntime::replace_program(DnsMessageRuntime& candidate) noexcept -> void {
-        if (active_) active_->replace_program(std::move(candidate.staged_program_));
-        else staged_program_ = std::move(candidate.staged_program_);
-    }
-    auto DnsMessageRuntime::swap(DnsMessageRuntime& other) noexcept -> void {
-        std::swap(logs_, other.logs_);
-        std::swap(hook_owner_, other.hook_owner_);
-        staged_program_.swap(other.staged_program_);
-        staged_routes_.swap(other.staged_routes_);
-        active_.swap(other.active_);
-    }
-    auto DnsMessageRuntime::has_listeners() const noexcept -> bool { return active_ && active_->tcp != nullptr; }
-    auto DnsMessageRuntime::healthy() const noexcept -> bool { return !active_ || active_->healthy.load(std::memory_order_acquire); }
-    auto DnsMessageRuntime::begin_drain() noexcept -> void { if (active_) active_->begin_drain(); }
-    auto DnsMessageRuntime::drained() noexcept -> bool { return !active_ || !active_->tcp || active_->drained.load(std::memory_order_acquire); }
     auto DnsMessageRuntime::checkpoint() noexcept -> void {
         if (active_) active_->checkpoint();
 #ifdef NEXUS_ENABLE_FAKEIP
@@ -485,6 +473,10 @@ namespace cli {
         if (active_) { active_->reset_network(); return; }
         if (staged_program_ && staged_program_->cache) staged_program_->cache->cancel_and_clear();
         clear_live_cache(); reset_dhcp_dns_caches();
+    }
+    auto DnsMessageRuntime::retire_idle_detours(std::span<std::size_t const> outbounds) noexcept -> void {
+        if (!active_ || !active_->routes || outbounds.empty()) return;
+        active_->synchronize([&] { retire_dns_detours(active_->executor(), false, outbounds); });
     }
     auto DnsMessageRuntime::active_dns_context() const -> ActiveDnsContextSnapshot {
         auto p = current_program();

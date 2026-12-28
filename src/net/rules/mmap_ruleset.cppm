@@ -33,6 +33,10 @@ export namespace rules {
             std::uint32_t max_rule_count = 4000000u) -> std::expected<MmapMatcher, std::string>;
         [[nodiscard]] static auto open_bytes(std::string bytes, std::size_t max_bytes = 268435456u,
             std::uint32_t max_rule_count = 4000000u) -> std::expected<MmapMatcher, std::string>;
+        // The backing string must remain immutable for the lifetime of the table.
+        [[nodiscard]] static auto from_shared_bytes(std::shared_ptr<std::string const> bytes,
+            std::size_t max_bytes = 268435456u, std::uint32_t max_rule_count = 4000000u)
+            -> std::expected<MmapMatcher, std::string>;
         [[nodiscard]] static auto from_mapped(std::shared_ptr<rulefile::MappedFile const> mapped,
             std::size_t max_bytes = 268435456u, std::uint32_t max_rule_count = 4000000u)
             -> std::expected<MmapMatcher, std::string>;

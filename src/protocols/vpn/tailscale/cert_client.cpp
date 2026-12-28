@@ -3,6 +3,7 @@ import std;
 import containers.inplace_vector;
 import encoding.json;
 import glaze;
+import tailscale.json;
 import tailscale.control;
 import tailscale.map_session;
 
@@ -10,27 +11,8 @@ namespace tailscale::cert_client {
     namespace {
         using Raw = glaze::raw_json_view;
 
-        struct GlazeOptions : glaze::opts {
-            bool validate_trailing_whitespace = true;
-            bool validate_skipped = true;
-        };
-
-        inline constexpr auto strict_opts = [] {
-            GlazeOptions o{};
-            o.null_terminated = false;
-            o.error_on_unknown_keys = false;
-            return o;
-        }();
-
         auto fail(Error e, unsigned status = 0) noexcept -> std::unexpected<Failure> {
             return std::unexpected(Failure{e, status});
-        }
-
-        auto trim_ws(std::string_view s) noexcept -> std::string_view {
-            auto ws = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
-            while (!s.empty() && ws(s.front())) s.remove_prefix(1);
-            while (!s.empty() && ws(s.back())) s.remove_suffix(1);
-            return s;
         }
 
         auto nonzero_node_key(control::NodePublic const& key) noexcept -> bool {
@@ -85,7 +67,7 @@ namespace tailscale::cert_client {
         }
 
         auto lower_strip_dot(std::string_view s) -> std::string {
-            s = trim_ws(s);
+            s = tailscale::json::trim(s);
             while (!s.empty() && s.back() == '.') s.remove_suffix(1);
             std::string out(s.size(), '\0');
             for (std::size_t i = 0; i < s.size(); ++i) {
@@ -152,7 +134,7 @@ namespace tailscale::cert_client {
                 encoding::json_quote(request.value));
 
             Raw checked;
-            if (glaze::read<strict_opts>(checked, json)) return fail(Error::json);
+            if (glaze::read<tailscale::json::extensible_options>(checked, json)) return fail(Error::json);
             return json;
         } catch (...) {
             return fail(Error::size);
@@ -164,11 +146,11 @@ namespace tailscale::cert_client {
         if (status != 200) return fail(Error::http_status, status);
         if (body.size() > max_control_reply_bytes) return fail(Error::size);
         std::string_view sv(reinterpret_cast<char const*>(body.data()), body.size());
-        auto trimmed = trim_ws(sv);
+        auto trimmed = tailscale::json::trim(sv);
         if (trimmed.empty() || !trimmed.starts_with('{')) return fail(Error::json);
         try {
-            containers::inplace_vector<std::pair<std::string_view, Raw>, 32> fields;
-            if (glaze::read<strict_opts>(fields, sv)) return fail(Error::json);
+            json::Fields fields;
+            if (!json::read(fields, sv) || fields.size() > 32) return fail(Error::json);
             return {};
         } catch (...) {
             return fail(Error::size);
@@ -187,7 +169,7 @@ namespace tailscale::cert_client {
                 encoding::json_quote(format_node_key(request.node_key)),
                 encoding::json_quote(request.audience));
             Raw checked;
-            if (glaze::read<strict_opts>(checked, json)) return fail(Error::json);
+            if (glaze::read<tailscale::json::extensible_options>(checked, json)) return fail(Error::json);
             return json;
         } catch (...) {
             return fail(Error::size);
@@ -199,17 +181,17 @@ namespace tailscale::cert_client {
         if (status != 200) return fail(Error::http_status, status);
         if (body.empty() || body.size() > max_control_reply_bytes) return fail(Error::size);
         std::string_view sv(reinterpret_cast<char const*>(body.data()), body.size());
-        if (!trim_ws(sv).starts_with('{')) return fail(Error::json);
+        if (!tailscale::json::trim(sv).starts_with('{')) return fail(Error::json);
         try {
-            containers::inplace_vector<std::pair<std::string_view, Raw>, 32> fields;
-            if (glaze::read<strict_opts>(fields, sv)) return fail(Error::json);
+            json::Fields fields;
+            if (!json::read(fields, sv) || fields.size() > 32) return fail(Error::json);
             for (std::size_t i = 0; i < fields.size(); ++i) {
                 for (std::size_t j = 0; j < i; ++j) {
                     if (fields[i].first == fields[j].first) return fail(Error::schema);
                 }
                 if (fields[i].first == "IDToken") {
                     std::string token;
-                    if (glaze::read<strict_opts>(token, trim_ws(fields[i].second.str)) || token.empty())
+                    if (glaze::read<tailscale::json::extensible_options>(token, tailscale::json::trim(fields[i].second.str)) || token.empty())
                         return fail(Error::schema);
                     return IdTokenResponse{std::move(token)};
                 }

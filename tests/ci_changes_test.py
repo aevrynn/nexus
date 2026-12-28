@@ -57,6 +57,8 @@ class JobSelection(unittest.TestCase):
         self.assertEqual(select(["tests/tun_hot_reload_e2e.py", "tests/soak_handover_stability_e2e.py"]), {"linux"})
         self.assertEqual(select(["tests/bench_ss2022_udp.py"]), {"linux"})
         self.assertEqual(select(["tests/tun_mobile_e2e.py"]), {"linux"})
+        for path in ("tests/config_boundary_cli_e2e.py", "tests/provider_watch_cli.py"):
+            self.assertEqual(select([path]), {"linux"})
         self.assertEqual(select(["tests/bench_fixed_udp.py"]), {"linux"})
         self.assertEqual(select(["tests/bench_native.py", "tests/bench/loopback.cpp"]), {"linux"})
         self.assertEqual(select(["mcpp/darwin-arm64/mcpp.toml", "mcpp/windows-x64/mcpp.toml"]), {"apple", "windows", "windows_core"})

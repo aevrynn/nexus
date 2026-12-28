@@ -171,6 +171,15 @@ namespace {
         for (int i = 0; i < 12; ++i) {
             en_snap.quick_nodes.push_back({.group = "Auto", .name = std::format("node-{:02d}", i), .latency_label = "20ms", .active = (i == 0)});
         }
+        auto service = en_snap;
+        service.service_mode = true;
+        auto service_menu = desktop::build_tray_menu(service);
+        expect(find_exact_label(service_menu, "Attach") && !find_by_label(service_menu, "TUN Mode") &&
+               !find_by_label(service_menu, "System Proxy") && !find_by_label(service_menu, "Copy Proxy"),
+               "external service tray only shows applicable actions");
+        service.core_running = true;
+        expect(find_exact_label(desktop::build_tray_menu(service), "Detach"), "external service detach label");
+
         auto en_menu = desktop::build_tray_menu(en_snap);
         std::unordered_set<std::int32_t> en_ids;
         collect_ids_and_check_no_jargon(en_menu, en_ids);

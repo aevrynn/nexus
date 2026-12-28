@@ -15,6 +15,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from e2e_harness import tools_binary
+
 
 def compose(nexus: str, root: Path, name: str, ws: dict, host: dict,
             active: str | None = None, emit_kdl: bool = False) -> tuple[int, dict, Path, Path]:
@@ -24,7 +26,7 @@ def compose(nexus: str, root: Path, name: str, ws: dict, host: dict,
     out_kdl = root / f"{name}-out.kdl"
     ws_p.write_text(json.dumps(ws), encoding="utf-8")
     host_p.write_text(json.dumps(host), encoding="utf-8")
-    cmd = [nexus, "workspace", "compose", "--workspace", str(ws_p), "--host", str(host_p),
+    cmd = [tools_binary(nexus), "workspace", "compose", "--workspace", str(ws_p), "--host", str(host_p),
            "--secrets-dir", str(sec_d), "--json-result"]
     if active:
         cmd += ["--active", active]
@@ -36,7 +38,7 @@ def compose(nexus: str, root: Path, name: str, ws: dict, host: dict,
         assert out_kdl.is_file(), f"{out_kdl} not written"
         assert stat.S_IMODE(out_kdl.stat().st_mode) == 0o600
         chk = subprocess.run([nexus, "check", str(out_kdl)], capture_output=True, text=True, timeout=15)
-        assert chk.returncode == 0, f"nexus check failed for {name}: {chk.stderr}\n{res['kdl']}"
+        assert chk.returncode == 0, f"nxd check failed for {name}: {chk.stderr}\n{res['kdl']}"
     return p.returncode, res, sec_d, out_kdl
 
 
@@ -230,7 +232,7 @@ def test_workspace_v2_compose_and_platforms(nexus: str, root: Path) -> None:
     assert any("2606:4700:4700::1111" in w for w in res_io["warnings"]), res_io["warnings"]
 
     # 6. Duplicate CLI flag must exit 2
-    dup = subprocess.run([nexus, "workspace", "compose", "--workspace", "a", "--workspace", "b",
+    dup = subprocess.run([tools_binary(nexus), "workspace", "compose", "--workspace", "a", "--workspace", "b",
                           "--host", "h", "--secrets-dir", "s"], capture_output=True, text=True, timeout=10)
     assert dup.returncode == 2, (dup.returncode, dup.stderr)
 
@@ -345,7 +347,7 @@ def test_uri_parser_hy2_mport_and_wg_reserved(nexus: str, root: Path) -> None:
         "wg://cHJpdmF0ZWtleXNlY3JldA==@198.51.100.25:51820?publickey=cHVibGlja2V5c2VjcmV0&address=172.16.0.4/32&reserved=1,2,3,4#WG-BadCSV",
     ]) + "\n"
     p = subprocess.run(
-        [nexus, "convert-config", "--emit-nodes-json", "--from", "uri", "--secrets-dir", str(sec_d), "-"],
+        [tools_binary(nexus), "convert-config", "--emit-nodes-json", "--from", "uri", "--secrets-dir", str(sec_d), "-"],
         input=uris, text=True, capture_output=True, timeout=15,
     )
     assert p.returncode == 0, (p.returncode, p.stderr)
@@ -444,7 +446,7 @@ def test_review_kernel_regressions(nexus: str, root: Path) -> None:
 
 def main() -> int:
     if len(sys.argv) != 2:
-        print(f"usage: {sys.argv[0]} <path-to-nexus-bin>", file=sys.stderr)
+        print(f"usage: {sys.argv[0]} <nxd>", file=sys.stderr)
         return 2
     nexus = sys.argv[1]
     with tempfile.TemporaryDirectory(prefix="nexus-workspace-compose-cli-") as td:

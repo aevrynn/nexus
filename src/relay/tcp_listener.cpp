@@ -87,7 +87,7 @@ namespace relay {
         dispatched_sessions.fetch_add(1, std::memory_order_relaxed);
         auto session = std::make_unique<Session>(context); session->client = std::move(accepted);
         tune_accepted_tcp_low_latency(session->client.native_handle());
-        session->udp_advertise = udp_advertise; attach_session(*session, std::move(*lease));
+        attach_session(*session, std::move(*lease));
         auto launch = [&]() -> capy::task<> { return serve_session(std::move(session)); };
         bool custom_inbound = false;
 #ifdef NEXUS_ENABLE_SNELL
@@ -431,7 +431,7 @@ namespace relay {
             retained_listeners.reserve(single_acceptor ? 1u : count);
             for (unsigned i=0;i<count;++i) {
                 auto worker=std::unique_ptr<Server>(new Server(WorkerContext{}));
-                worker->splice_max_idle_pipes=state.splice_pipes ? std::clamp<std::size_t>(state.splice_pipes->limit()/count,2,std::max<std::size_t>(16,state.splice_max_idle_pipes)) : state.splice_max_idle_pipes;
+                worker->session_resources.splice_max_idle_pipes=state.session_resources.worker_splice_limit(count);
                 worker->inherit_routing(state,i,count);
                 if (single_acceptor && i>0) {
                     if (auto result=worker->start_handoff_worker(endpoint,inbound,admission,listener_generation); !result) {

@@ -35,78 +35,10 @@ export namespace cli::run_detail {
         std::string& reload_identity;
         logging::Runtime const& logs;
         std::shared_ptr<dns::ReverseCache>& reverse_cache;
-        RemoteRulesetManager& remote_rulesets;
+        ReloadFiles& reload_files;
         std::uint64_t config_generation = 0;
-        std::string_view system_secrets_id{};
         std::shared_ptr<::platform::network::Monitor const> network{};
-        ConfigFetchStop stop{};
     };
-
-    namespace tun_reload_detail {
-        inline auto strict_tun_dns_hijack_state(config::Config const& cfg) noexcept
-            -> std::tuple<bool, bool, bool> {
-            bool has_hijack = cfg.ordered_tcp && std::ranges::any_of(cfg.ordered_tcp->rules,
-                [](auto const& rule) { return rule.action == config::OrderedTcpAction::hijack_dns; });
-            bool tcp_dns = false;
-            for (auto const& in : cfg.inbounds) {
-                if (!in.tun || !in.tun->strict_route) continue;
-                tcp_dns = in.tun->dns_hijack_tcp || (has_hijack && cfg.dns.has_value());
-                break;
-            }
-            bool udp_dns = cfg.ordered_tcp && cfg.ordered_tcp->udp && has_hijack;
-            return {has_hijack, tcp_dns, udp_dns};
-        }
-
-        inline auto outbound_bootstraps_match(config::Config const& running, config::Config const& requested) noexcept -> bool {
-            auto same_vec = [](auto const& a, auto const& b) noexcept -> bool {
-                if (a.size() != b.size()) return false;
-                for (std::size_t i = 0; i < a.size(); ++i) {
-                    auto const& ca = [&]() -> auto const& {
-                        if constexpr (requires { a[i].config.connection; }) return a[i].config.connection;
-                        else return a[i].config;
-                    }();
-                    auto const& cb = [&]() -> auto const& {
-                        if constexpr (requires { b[i].config.connection; }) return b[i].config.connection;
-                        else return b[i].config;
-                    }();
-                    if constexpr (requires { ca.bootstrap_index; }) {
-                        if (ca.bootstrap_index != cb.bootstrap_index) return false;
-                    }
-                }
-                return true;
-            };
-            auto all_same = [&](auto const&... pairs) noexcept { return (same_vec(pairs.first.get(), pairs.second.get()) && ...); };
-            if (!all_same(
-                    std::pair{std::cref(running.vless_outbounds), std::cref(requested.vless_outbounds)},
-                    std::pair{std::cref(running.shadowsocks_outbounds), std::cref(requested.shadowsocks_outbounds)},
-                    std::pair{std::cref(running.trojan_outbounds), std::cref(requested.trojan_outbounds)},
-                    std::pair{std::cref(running.anytls_outbounds), std::cref(requested.anytls_outbounds)},
-                    std::pair{std::cref(running.hysteria2_outbounds), std::cref(requested.hysteria2_outbounds)},
-                    std::pair{std::cref(running.snell_outbounds), std::cref(requested.snell_outbounds)},
-                    std::pair{std::cref(running.shadowtls_outbounds), std::cref(requested.shadowtls_outbounds)},
-                    std::pair{std::cref(running.tuic_outbounds), std::cref(requested.tuic_outbounds)},
-                    std::pair{std::cref(running.masque_outbounds), std::cref(requested.masque_outbounds)},
-                    std::pair{std::cref(running.ssh_outbounds), std::cref(requested.ssh_outbounds)},
-                    std::pair{std::cref(running.naive_outbounds), std::cref(requested.naive_outbounds)},
-                    std::pair{std::cref(running.tcp_proxy_outbounds), std::cref(requested.tcp_proxy_outbounds)}))
-                return false;
-            if (running.endpoints.size() != requested.endpoints.size()) return false;
-            for (std::size_t i = 0; i < running.endpoints.size(); ++i) {
-                if (running.endpoints[i].kind != requested.endpoints[i].kind ||
-                    running.endpoints[i].bootstrap_index() != requested.endpoints[i].bootstrap_index())
-                    return false;
-            }
-            if (running.inbounds.size() != requested.inbounds.size()) return false;
-            for (std::size_t i = 0; i < running.inbounds.size(); ++i) {
-                auto const& ra = running.inbounds[i].vless;
-                auto const& rb = requested.inbounds[i].vless;
-                if (bool(ra && ra->reality) != bool(rb && rb->reality)) return false;
-                if (ra && ra->reality && ra->reality->fallback_resolver_index != rb->reality->fallback_resolver_index)
-                    return false;
-            }
-            return true;
-        }
-    }
 
     struct TunLiveReload {
         struct AppliedRouteSets {
@@ -121,7 +53,6 @@ export namespace cli::run_detail {
             AppliedRouteSets sets;
         };
         std::string tun_live_identity;
-        bool identity_initialized = false;
         std::vector<AppliedRouteSets> applied_route_sets;
 
         auto record_initial_route_sets(config::Config const& cfg, route_config::RouteFiles const& files)
@@ -271,22 +202,13 @@ export namespace cli::run_detail {
                 }, std::move(runtime_mode), std::move(fallback_outbounds), std::move(stop));
         }
 
-        auto apply_same_config(TunReloadRuntime rt, std::string_view config_path, config::Config requested,
-            std::span<SelectorChoice const> choices, std::string_view input,
-            std::vector<SelectorChoice>* pruned_out = nullptr,
+        auto apply_same_config(TunReloadRuntime rt, config::Config requested,
             RuntimeRouteModeController* route_mode = nullptr) -> std::expected<bool, std::string> {
-            route_config::RuleFileInput rule_input(config_path);
-            auto staged_remote = rt.remote_rulesets.prepare_reload(requested, input, rule_input, rt.stop);
-            if (!staged_remote) return std::unexpected(std::move(staged_remote.error()));
-            if (!rt.system_secrets_id.empty()) {
-                auto next_msec = cli::system_endpoint_secrets_fingerprint(requested, &rule_input);
-                if (!next_msec) return std::unexpected(std::move(next_msec.error()));
-                if (*next_msec != rt.system_secrets_id) return std::unexpected("system endpoint credential change requires restart");
-            }
+            if (auto ok = rt.reload_files.prepare(requested); !ok) return std::unexpected(std::move(ok.error()));
+            auto& rule_input = rt.reload_files.input;
             std::optional<config::Config> selection;
             if (!rt.reload_config->selectors.empty() || (rt.reload_config->dns && !rt.reload_config->dns->rule_files.empty())) {
-                auto reselected = apply_selector_choices_safely(requested, choices, &rt.logs, pruned_out, &*rt.reload_config);
-                auto selected = config::reselect_outbounds(*rt.reload_config, reselected);
+                auto selected = config::reselect_outbounds(*rt.reload_config, requested);
                 if (!selected) return std::unexpected(std::move(selected.error()));
                 if (requested.dns && !requested.dns->rule_files.empty()) {
                     if (auto loaded = route_config::load_dns_rules(*requested.dns, rule_input, requested.state); !loaded)
@@ -308,10 +230,10 @@ export namespace cli::run_detail {
             auto replacing_dns = selection && selection->dns && !selection->dns->rule_files.empty();
             auto published = publish_same_config_routes(rt.listeners, *rt.route_snapshots, cfg, *files,
                 replacing_dns, rt.group_health ? &*rt.group_health : nullptr, std::move(pub_mode),
-                rt.dns_messages.shared_outbounds_handle(), rt.stop);
+                rt.dns_messages.shared_outbounds_handle(), rt.reload_files.stop);
             if (!published) return std::unexpected(std::move(published.error()));
             if (route_mode && staged_mode) route_mode->commit(std::move(*staged_mode));
-            rt.remote_rulesets.commit_reload(std::move(*staged_remote));
+            rt.reload_files.commit();
             bool selection_changed = selection.has_value();
             if (selection) rt.reload_config = std::move(selection);
             else rt.reload_config->outbound_display_names = std::move(requested.outbound_display_names);
@@ -319,18 +241,8 @@ export namespace cli::run_detail {
             return selection_changed;
         }
 
-        auto ensure_identity(std::string_view source) -> std::expected<void, std::string> {
-            if (identity_initialized) return {};
-            auto id = config::reload_identity(source, config::ReloadIdentity::tun_live);
-            if (!id) return std::unexpected(std::move(id.error()));
-            tun_live_identity = compact_reload_identity(*id);
-            identity_initialized = true;
-            return {};
-        }
-
-        auto apply(TunReloadRuntime rt, std::string_view config_path, config::Config requested,
-            config::ReloadIdentities ids, std::span<SelectorChoice const> choices, std::string_view input = {},
-            std::vector<SelectorChoice>* pruned_out = nullptr,
+        auto apply(TunReloadRuntime rt, config::Config requested,
+            config::ReloadIdentities& ids,
             RuntimeRouteModeController* route_mode = nullptr)
             -> std::expected<void, std::string> {
             if (!rt.reload_config || !rt.route_snapshots)
@@ -338,62 +250,28 @@ export namespace cli::run_detail {
             if (!compact_reload_identity_equals(ids.tun_live, tun_live_identity))
                 return std::unexpected("configuration change requires restart");
             auto const& running = *rt.reload_config;
-            if (running.inbounds.size() != requested.inbounds.size() || rt.listeners.size() != requested.inbounds.size())
+            if (rt.listeners.size() != requested.inbounds.size())
                 return std::unexpected("configuration change requires restart");
-            if (!running.dns && requested.dns)
-                return std::unexpected("adding DNS configuration requires restart");
-            if (running.defaults != requested.defaults)
-                return std::unexpected("changing outbound dial defaults requires restart");
-
-            bool has_strict_tun = std::ranges::any_of(running.inbounds, [](auto const& in) {
-                return in.tun && in.tun->strict_route;
-            });
-            if (has_strict_tun &&
-                tun_reload_detail::strict_tun_dns_hijack_state(running) !=
-                    tun_reload_detail::strict_tun_dns_hijack_state(requested)) {
-                return std::unexpected("changing TUN strict-route DNS hijack requires restart");
-            }
-            bool had_reverse = running.dns && running.dns->reverse_mapping;
-            bool want_reverse = requested.dns && requested.dns->reverse_mapping;
-            if (had_reverse != want_reverse)
-                return std::unexpected("changing DNS reverse-mapping requires restart");
-            if ((running.dns ? running.dns->cache_capacity : std::nullopt) !=
-                (requested.dns ? requested.dns->cache_capacity : std::nullopt))
-                return std::unexpected("changing DNS cache-capacity requires restart");
-            if ((running.dns ? running.dns->cache_max_bytes : std::nullopt) !=
-                (requested.dns ? requested.dns->cache_max_bytes : std::nullopt))
-                return std::unexpected("changing DNS cache-max-bytes requires restart");
+            if (auto reason = live_reload_error(running, requested); !reason.empty())
+                return std::unexpected(std::string(reason));
             if (!system_endpoints_reload_compatible(running, requested))
                 return std::unexpected("system endpoint change requires restart");
-            if (!tun_reload_detail::outbound_bootstraps_match(running, requested))
-                return std::unexpected("changing outbound bootstrap resolver requires restart");
 
             requested.direct_tcp_options.binding.network = running.direct_tcp_options.binding.network;
             config::Config next_cfg = std::move(requested);
             if (!next_cfg.selectors.empty()) {
-                next_cfg = apply_selector_choices_safely(next_cfg, choices, &rt.logs, pruned_out, &running);
                 if (auto stable = config::reselect_outbounds(running, next_cfg); !stable)
                     return std::unexpected(std::move(stable.error()));
             }
 
-            route_config::RuleFileInput rule_input(config_path);
-            auto staged_remote = rt.remote_rulesets.prepare_reload(next_cfg, input, rule_input, rt.stop);
-            if (!staged_remote) return std::unexpected(std::move(staged_remote.error()));
-            if (!rt.system_secrets_id.empty()) {
-                auto next_msec = cli::system_endpoint_secrets_fingerprint(next_cfg, &rule_input);
-                if (!next_msec) return std::unexpected(std::move(next_msec.error()));
-                if (*next_msec != rt.system_secrets_id) return std::unexpected("system endpoint credential change requires restart");
-            }
+            if (auto ok = rt.reload_files.prepare(next_cfg); !ok) return std::unexpected(std::move(ok.error()));
+            auto& rule_input = rt.reload_files.input;
             if (next_cfg.dns) {
                 if (auto loaded = route_config::load_dns_rules(*next_cfg.dns, rule_input, next_cfg.state); !loaded)
                     return std::unexpected(std::move(loaded.error()));
             }
-#ifdef NEXUS_DNS_RESPONSE
-            bool had_response = running.dns && policy::dns_has_response_program(running.dns->rules);
-            bool want_response = next_cfg.dns && policy::dns_has_response_program(next_cfg.dns->rules);
-            if (!had_response && want_response)
-                return std::unexpected("adding response-phase DNS rules requires restart");
-#endif
+            if (auto reason = dns_response_restart_reason(running, next_cfg); !reason.empty())
+                return std::unexpected(std::string(reason));
             auto files = route_config::load_route_files(next_cfg, rule_input);
             if (!files) return std::unexpected(std::move(files.error()));
             auto pending_tun = plan_route_set_updates(next_cfg, *files);
@@ -451,8 +329,7 @@ export namespace cli::run_detail {
                 next->push_back(std::move(*candidate));
             }
             if (next->empty() && (dns_rule_snap || *transports)) { relay::RouteSnapshot c{}; c.dns = dns_rule_snap; c.dns_transports = *transports; c.dns_runtime = dns_runtime; c.dns_disabled = !next_cfg.dns.has_value(); c.group_tags = group_tags; c.generation = generation; next->push_back(std::move(c)); }
-            auto next_full_identity = compact_reload_identity(ids.full);
-            if (rt.stop.stop_requested()) return std::unexpected("route reload canceled");
+            if (rt.reload_files.stop.stop_requested()) return std::unexpected("route reload canceled");
             if (auto committed = commit_route_set_updates(*pending_tun, next_cfg.inbounds.size(),
                     [&](std::size_t idx, config::TunInbound const& tun) {
                         return cli::tun_enabled::update_active_tun_route_sets(rt.listeners[idx].server.get(), tun);
@@ -460,9 +337,9 @@ export namespace cli::run_detail {
             rt.route_snapshots->store(std::move(next), std::memory_order_release);
             if (route_mode && staged_mode) route_mode->commit(std::move(*staged_mode));
             if (candidate_messages) rt.dns_messages.replace_program(*candidate_messages);
-            rt.reload_identity = std::move(next_full_identity);
+            rt.reload_identity = std::move(ids.full);
             rt.reload_config = std::move(next_cfg);
-            rt.remote_rulesets.commit_reload(std::move(*staged_remote));
+            rt.reload_files.commit();
             if (rt.group_route_files || !rt.reload_config->selectors.empty()) rt.group_route_files = std::move(*files);
             return {};
         }
@@ -475,25 +352,16 @@ export namespace cli::run_detail {
         std::string_view tun_live_identity,
         bool dns_messages_has_listeners) noexcept -> bool {
         if (!compact_reload_identity_equals(ids.tun_live, tun_live_identity)) return false;
-        if (running.inbounds.size() != requested.inbounds.size()) return false;
-        if (running.defaults != requested.defaults) return false;
+        if (!live_reload_error(running, requested).empty()) return false;
         if (running.default_http_client != requested.default_http_client) return false;
         if (running.dns.has_value() != requested.dns.has_value()) return false;
         if (running.dns) {
             auto const& a = *running.dns;
             auto const& b = *requested.dns;
-            if (a.reverse_mapping != b.reverse_mapping || a.optimistic_cache_seconds != b.optimistic_cache_seconds ||
-                a.unified_cache_root != b.unified_cache_root || a.unified_cache_bytes != b.unified_cache_bytes ||
-                a.cache_flush_interval_ms != b.cache_flush_interval_ms ||
-                a.cache_capacity != b.cache_capacity || a.cache_max_bytes != b.cache_max_bytes) return false;
+            if (a.unified_cache_root != b.unified_cache_root || a.unified_cache_bytes != b.unified_cache_bytes ||
+                a.cache_flush_interval_ms != b.cache_flush_interval_ms) return false;
             if (dns_messages_has_listeners && a.servers != b.servers) return false;
         }
-        if (!tun_reload_detail::outbound_bootstraps_match(running, requested)) return false;
-#ifdef NEXUS_DNS_RESPONSE
-        bool had_response = running.dns && policy::dns_has_response_program(running.dns->rules);
-        bool want_response = requested.dns && policy::dns_has_response_program(requested.dns->rules);
-        if (!had_response && want_response) return false;
-#endif
-        return true;
+        return dns_response_restart_reason(running, requested).empty();
     }
 }

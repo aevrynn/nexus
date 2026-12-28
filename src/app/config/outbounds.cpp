@@ -66,7 +66,6 @@ namespace config {
     auto dns_ipv4(std::string_view) -> std::optional<std::array<std::uint8_t, 4>>;
     auto dns_hostname(std::string_view) -> bool;
     auto validate_quic_ech(QuicEchOptions const&, std::string_view, bool) -> std::expected<void, std::string>;
-    auto validate_proxy_providers(Config&) -> std::expected<void, std::string>;
 
     namespace {
         auto resolve_bootstrap(Config const& config, std::string_view kind, std::string_view host,
@@ -190,6 +189,6 @@ namespace config {
             if (auto ok = bootstrap(entry.config, "NaiveProxy"); !ok) return ok;
             if (auto ok = ech(entry.config); !ok) return ok;
         }
-        return validate_proxy_providers(config);
+        return {};
     }
 }

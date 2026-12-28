@@ -77,6 +77,9 @@ export namespace net::stream_datagrams {
         FixedDatagramSlots<Slot,UdpEndpoint,fixed_slots> fixed;
         LazyReaders readers;
         std::deque<Packet> pending; std::size_t pending_bytes=0;
+        // process_packets awaits each forward before dequeuing the next packet.
+        // Only this serialized writer borrows the frame, never a reply reader.
+        std::vector<std::uint8_t> tx_frame;
         bool resolving=false,sending=false,canceled=false; Clock::time_point deadline{}; Slot* forwarding=nullptr;
         capy::async_event pending_wake,space_wake,timeout_wake;
         Association(Session& owner,io::io_context& executor,rules::RouteProgram const& rules,
@@ -200,11 +203,10 @@ export namespace net::stream_datagrams {
                 }
                 co_return !state.session.closed;
             }
-            auto wire=encode_datagram(slot.framing,peer_address(target),payload);
-            if (!wire) co_return false;
+            if (!encode_datagram_into(state.tx_frame,slot.framing,peer_address(target),payload)) co_return false;
             auto token=slot.authorization.begin(target);
             if (!token) co_return false;
-            auto sent=co_await slot.stream.write(*wire);
+            auto sent=co_await slot.stream.write(state.tx_frame);
             sent=sent && !state.session.closed && !expired();
             (void)slot.authorization.finish(*token,sent);
             slot.auth_wake.set();
@@ -250,6 +252,7 @@ export namespace net::stream_datagrams {
                 packet.deadline=deadline;
                 co_return PacketAction::reply;
             }
+            if (choice->resolved_port) target.port=choice->resolved_port;
             candidates=choice->candidates;
         } else {
             if (!udp_select_preflight(state.policy,target,source,state.session.auth_user,state.session.source_interface,packet.ingress))
@@ -272,9 +275,14 @@ export namespace net::stream_datagrams {
                 candidates={&peer,1};
             }
         }
-        auto select=[&](UdpEndpoint candidate) -> std::expected<UdpSelection,UdpRouteError> {
+        auto select=[&](UdpEndpoint const& candidate) -> std::expected<UdpSelection,UdpRouteError> {
             if (!choice)
                 return udp_select(state.policy,target,candidate,source,state.session.auth_user,state.session.source_interface,packet.ingress);
+            if (choice->replaced_address) {
+                if (candidate.family!=4 && candidate.family!=6) return std::unexpected(UdpRouteError::invalid_target);
+                target.kind=candidate.family==4 ? UdpTargetKind::ipv4 : UdpTargetKind::ipv6;
+                target.address=std::span(candidate.address).first(candidate.family==4 ? 4 : 16);
+            }
             auto checked=udp_validate_candidate(target,candidate);
             if (!checked) return std::unexpected(checked.error());
             return UdpSelection{*checked,choice->outbound,choice->rule};

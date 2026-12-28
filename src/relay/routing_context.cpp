@@ -184,8 +184,8 @@ namespace relay {
 
     auto Session::admit_principal(std::string_view user,PrincipalResource resource) noexcept -> bool {
         if (!auth_user || std::string_view(*auth_user)!=user) auth_user=user;
-        if (!principal_policy) return true;
-        principal=principal_policy->find(user);
+        if (!resources || !resources->principals) return true;
+        principal=resources->principals->find(user);
         if (!principal) return true;
         principal_lease=principal->acquire(resource);
         return principal_lease.has_value();
@@ -209,7 +209,7 @@ namespace relay {
 
     auto Server::set_principal_policy(std::shared_ptr<PrincipalPolicy const> snapshot) noexcept -> bool {
         if (running || !sessions.empty() || !workers.empty()) return false;
-        principals=std::move(snapshot);
+        session_resources.principals=std::move(snapshot);
         return true;
     }
 
@@ -256,10 +256,7 @@ namespace relay {
 #ifdef NEXUS_ENABLE_FAKEIP
         session.fakeip=fakeip.get(); session.fakeip_view=fakeip_view;
 #endif
-        session.quota=std::move(lease); session.principal_policy=principals.get(); session.ss_dynamic_users=ss_dynamic_users;
-        session.splice_pipes=splice_pipes ? &*splice_pipes : nullptr; session.direct_buffers=&direct_buffers;
-        session.splice_pipe_pool=splice_pipes ? &splice_pipe_pool : nullptr;
-        session.splice_max_idle_pipes=splice_max_idle_pipes;
+        session.quota=std::move(lease); session.resources=&session_resources; session.ss_dynamic_users=ss_dynamic_users;
         session.traffic.registry_=traffic.get();
         session.route_snapshot=snapshot ? std::move(snapshot) : current_route_snapshot();
         session.runtime_mode=(session.route_snapshot && session.route_snapshot->matcher.runtime_mode())
@@ -394,8 +391,8 @@ namespace relay {
                 this->credentials=parent.credentials;
                 this->fixed_tcp_target=parent.fixed_tcp_target;
                 this->fixed_unix_target=parent.fixed_unix_target;
-                this->udp_advertise=parent.udp_advertise;
-                this->principals=parent.principals;
+                session_resources.udp_advertise=parent.session_resources.udp_advertise;
+                session_resources.principals=parent.session_resources.principals;
                 this->memory_shed=parent.memory_shed;
                 this->ss_dynamic_users=parent.ss_dynamic_users;
                 this->direct_connect_timeout_ms=parent.direct_connect_timeout_ms;
@@ -452,7 +449,7 @@ namespace relay {
                 this->http_modern_tcp_enabled=parent.http_modern_tcp_enabled;
 #endif
                 this->quota=parent.quota;
-                this->splice_pipes=parent.splice_pipes;
+                session_resources.splice_pipes=parent.session_resources.splice_pipes;
                 if (this->parent_traffic) {
                     if (this->traffic) this->parent_traffic->detach_child(this->traffic.get());
                     this->parent_traffic.reset();

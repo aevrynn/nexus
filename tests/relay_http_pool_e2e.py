@@ -112,7 +112,7 @@ routing {{ final "v"; }}
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("nexus", nargs="?")
+    parser.add_argument("nexus", metavar="nxd", nargs="?")
     binary = core_binary(parser.parse_args().nexus)
     with tempfile.TemporaryDirectory() as directory, tcp_echo() as origin:
         root = Path(directory)

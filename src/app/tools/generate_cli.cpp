@@ -10,6 +10,7 @@ module;
 
 module cli.gen_tools;
 import std;
+import cli.commands;
 import crypto;
 import crypto.mldsa;
 import crypto.mlkem;
@@ -166,7 +167,7 @@ namespace cli {
 
     auto nexus_generate(int argc, char** argv) -> int {
         auto usage = [] {
-            std::cerr << "usage: nexus generate <uuid|reality-keypair|mldsa65|vless-enc|wg-keypair|ss2022-key|tls-selfsigned|ech-keypair> [options]\n";
+            std::cerr << "usage: " << cli::management_binary << " generate <uuid|reality-keypair|mldsa65|vless-enc|wg-keypair|ss2022-key|tls-selfsigned|ech-keypair> [options]\n";
         };
         if (argc < 2 || std::string_view(argv[1]) == "--help") { usage(); return argc < 2 ? 2 : 0; }
         std::string_view sub = argv[1];

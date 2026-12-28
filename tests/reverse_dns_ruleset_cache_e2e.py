@@ -6,6 +6,7 @@
 4. -D working root + -C config dir (.bak ignored, duplicate tag reports both files)
 5. FakeIP exclusion for bootstrap DNS, resolver chains, policy views and cached answers
 6. Truncated UDP answers retry over TCP through the same VLESS detour
+7. Sniffed DNS candidates select a route without replacing a route-only IP target
 """
 import argparse
 import http.server
@@ -147,6 +148,62 @@ routing {{ rules {{ - port 445 to="via-view"; - port 444 to="via-dns"; - port 44
             assert bool(nested.queries) == (not protected), nested.queries
             assert len(contacts) == (0 if protected else 4), contacts
     print("FakeIP bootstrap isolation PASSED", flush=True)
+
+
+def test_sniffed_route_only(nexus_bin: Path, root: Path):
+    request = b"GET / HTTP/1.1\r\nHost: sniff.test\r\n\r\n"
+    contacts = []
+
+    def proxy(conn):
+        header = bytearray()
+        while not header.endswith(b"\r\n\r\n"):
+            header += exact(conn, 1)
+            assert len(header) < 4096
+        assert header.startswith(b"CONNECT "), header
+        contacts.append(header.split()[1])
+        conn.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+        # The sniffed bytes must precede the next client write exactly once.
+        assert exact(conn, len(request) + 1) == request + b"!"
+        conn.sendall(b"ok")
+
+    with tcp_responder(proxy) as port, DnsPeer(a_names={"sniff.test"}) as dns:
+        socks = free_port()
+        cfg = root / "sniff-route-only.kdl"
+        cfg.write_text(f'''
+workers 1
+inbounds {{ socks5 "socks" {{ listen "127.0.0.1:{socks}"; authentication "none"; }}; }}
+outbounds {{
+    direct
+    outbound "via" type="http-connect" {{ server host="127.0.0.1" port={port}; }}
+}}
+dns {{
+    reverse-mapping #true
+    servers {{ udp "spy" host="127.0.0.1" port={dns.port}; }}
+    final "spy"
+}}
+routing {{
+    rules sniff-timeout-ms=1000 unknown="skip" udp=#false {{
+        - action="sniff" sniffer="http" override-destination=#true {{ port 444; }}
+        - action="sniff" sniffer="http"
+        - action="resolve" strategy="ipv4-only" route-only=#true
+        - action="route" to="via" override-port=8443 {{ ip-cidr "127.0.0.1/32"; }}
+        - action="reject"
+    }}
+    final "direct"
+}}
+''')
+        with nexus_process(nexus_bin, cfg):
+            for dst_port, authority in ((443, b"192.0.2.42:8443"), (444, b"sniff.test:8443")):
+                with socket.create_connection(("127.0.0.1", socks), timeout=5) as conn:
+                    conn.sendall(b"\x05\x01\x00")
+                    assert exact(conn, 2) == b"\x05\x00"
+                    target = socket.inet_aton("192.0.2.42") + struct.pack("!H", dst_port)
+                    conn.sendall(b"\x05\x01\x00\x01" + target + request)
+                    assert exact(conn, 10)[:4] == b"\x05\x00\x00\x01"
+                    conn.sendall(b"!")
+                    assert exact(conn, 2) == b"ok"
+                    assert contacts[-1] == authority, contacts
+        assert len(contacts) == 2 and ("sniff.test", 1) in dns.queries, (contacts, dns.queries)
 
 
 def test_zero_implicit_dns_and_reverse_mapping(nexus_bin: Path, root: Path):
@@ -386,6 +443,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="nexus-reverse-ruleset-e2e-") as d:
         root = Path(d)
         test_zero_implicit_dns_and_reverse_mapping(binary, root)
+        test_sniffed_route_only(binary, root)
         test_detour_tcp_retry(binary, root, build_dns_query)
         test_bootstrap_fakeip(binary, root)
         test_remote_ruleset_etag_hotswap_and_offline_cache(binary, root)

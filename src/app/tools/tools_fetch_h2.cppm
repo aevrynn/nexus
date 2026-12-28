@@ -1,4 +1,4 @@
-// HTTP/2 single-request driver for `nexus tools fetch`.
+// HTTP/2 single-request driver for `nxc tools fetch`.
 export module cli.tools_fetch_h2;
 import std;
 import capy;

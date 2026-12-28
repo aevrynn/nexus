@@ -230,12 +230,21 @@ int main() {
         return run_toolchain_phase();
     }
 
+    if (mcpp::has_feature("full") + mcpp::has_feature("client-only") + mcpp::has_feature("split-tools") > 1) {
+        std::println("nexus-linux-musl-mimalloc build.mcpp: full, client-only and split-tools are mutually exclusive");
+        return 1;
+    }
+
     mcpp::rerun_if_env_changed("NEXUS_MUSL_SYSROOT");
     mcpp::rerun_if_env_changed("NEXUS_PGO_GENERATE");
     mcpp::rerun_if_env_changed("NEXUS_PGO_USE");
 
     std::string_view gen = mcpp::env_or("NEXUS_PGO_GENERATE");
     std::string_view use = mcpp::env_or("NEXUS_PGO_USE");
+    if (mcpp::has_feature("split-tools") && (!gen.empty() || !use.empty())) {
+        std::println("PGO is only supported for forwarding cores, build nxc separately");
+        return 1;
+    }
     if (!gen.empty() && !use.empty()) {
         std::println("nexus-linux-musl-mimalloc build.mcpp: NEXUS_PGO_GENERATE and NEXUS_PGO_USE are mutually exclusive");
         return 1;

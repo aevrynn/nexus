@@ -51,7 +51,7 @@ namespace relay::session_detail {
     auto relay_pair(Session& session) -> capy::task<>;
     auto ordered_connect(Session& session, io::io_context& context, socks5::Request const& request,
         std::span<std::uint8_t const> prefix, ConnectReply response, bool redirect_dns = false,
-        bool dns_hijack_only = false) -> capy::task<>;
+        bool dns_hijack_only = false, TcpSetupObserver const* observer = nullptr) -> capy::task<>;
     auto udp_associate(Session& session, io::io_context& context, rules::RouteProgram const& policy,
         socks5::Request const& request) -> capy::task<>;
     auto http_handshake(Session& session, io::io_context& context, rules::RouteProgram const& policy,

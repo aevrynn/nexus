@@ -1,5 +1,5 @@
 [Unit]
-Description=Nexus Network Proxy Service
+Description=Nexus Network Proxy Service (instance %i)
 Documentation=https://github.com/aevrynn/nexus
 After=network-online.target nss-lookup.target
 Wants=network-online.target
@@ -10,11 +10,11 @@ User=nexus
 Group=nexus
 ConfigurationDirectory=nexus
 ConfigurationDirectoryMode=0755
-StateDirectory=nexus
+StateDirectory=nexus-%i
 StateDirectoryMode=0700
-CacheDirectory=nexus
+CacheDirectory=nexus-%i
 CacheDirectoryMode=0700
-RuntimeDirectory=nexus
+RuntimeDirectory=nexus-%i
 RuntimeDirectoryMode=0700
 
 AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_ADMIN
@@ -34,10 +34,10 @@ LockPersonality=yes
 MemoryDenyWriteExecute=yes
 LimitNOFILE=1048576
 
-ExecStartPre=/usr/bin/nexus check --config /etc/nexus/config.kdl
-ExecStart=/usr/bin/nexus run --config /etc/nexus/config.kdl
-ExecStopPost=/usr/bin/nexus --cleanup-tun
-ExecReload=/usr/bin/nexus check --config /etc/nexus/config.kdl
+ExecStartPre=/usr/bin/nxd check --config /etc/nexus/%i.kdl
+ExecStart=/usr/bin/nxd run --config /etc/nexus/%i.kdl
+ExecStopPost=/usr/bin/nxd --cleanup-tun
+ExecReload=/usr/bin/nxd check --config /etc/nexus/%i.kdl
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=3s

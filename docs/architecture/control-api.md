@@ -5,7 +5,7 @@
 > **权威协议与端点参考已独立拆分，不再在此重复维护**：
 > - **HTTP 控制面（`/v1/*`、`/v1/ws`、`/metrics`、`/ssmapi/*`、`dashboard-root`）**：见 [HTTP 控制面与 `/metrics` 参考](../reference/control-api.md)
 > - **本地 IPC（`NEXUS/1` 线规、24 条命令、`SO_PEERCRED` / `getpeereid` / Named Pipe DACL 安全模型）**：见 [本地 IPC (`NEXUS/1`) 参考](../reference/ipc.md)
-> - **CLI 运维命令（`nexus control`）**：见 [CLI 参考 §7](../reference/cli.md#7-本地控制面客户端-control)
+> - Linux 使用 [`nxc control`](../reference/cli.md#7-本地控制面客户端-control)，macOS、Windows 和开发版使用 `nxd control`。
 
 ---
 
@@ -57,7 +57,7 @@ flowchart LR
 
 - 进程累计与会话字节使用无符号 64 位计数（JSON 接口序列化为十进制字符串防精度丢失）；重启后从零开始，不把持久化流量历史当作核心职责。
 - 快照按监听器无锁采样，允许并发写入下存在单个写入时点的极微时间偏差，不追求全局停顿强一致；OpenMetrics 汇总指标严格维持低基数，禁止使用域名、源 IP 或会话 ID 作为标签。
-- 使用 `nexus run --traffic-stats` 启动后，向进程发送 `SIGUSR1` 可直接向 `stderr` 打印各监听器、活动连接（含 `can-close` 标记）与全局汇总统计。
+- 使用 `nxd run --traffic-stats` 启动后，向进程发送 `SIGUSR1` 可直接向 `stderr` 打印各监听器、活动连接（含 `can-close` 标记）与全局汇总统计。
 
 ---
 

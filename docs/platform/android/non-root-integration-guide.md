@@ -20,7 +20,7 @@ flowchart LR
         CTRL["NexusControlClient<br/>(c.sock, NEXUS/1 & HTTP)"]
     end
 
-    subgraph NATIVE["独立原生子进程 (jniLibs/arm64-v8a/libnexus.so)"]
+    subgraph NATIVE["独立原生子进程 (jniLibs/arm64-v8a/libnxp.so)"]
         TUN["LinuxTun::attach(device-fd)<br/>+ 自研 TCP/IP/UDP 栈"]
         CORE["epoll + 协议/路由/FakeIP/state/logging"]
         SOCK["出站物理 Socket"]
@@ -44,7 +44,7 @@ flowchart LR
 
 1. **按套接字保护**。启动时通过 `t.sock` 交接 TUN 描述符。直连 UDP 和 FakeIP 解析后的直连 UDP 都继承出站绑定配置。内核创建物理套接字时通过 `p.sock` 请求保护，同一套接字后续收发的数据包直接经过原生进程和系统内核。
 2. **进程隔离**。Compose UI 和 `NexusVpnService` 在应用进程运行。`CoreProcessSupervisor` 监控独立的原生子进程，意外退出时由服务记录错误并释放 VPN。
-3. **配置与转发**。应用通过 [WorkspaceNative](../../../android/core-bridge/src/main/kotlin/org/nexus/android/bridge/workspace/WorkspaceNative.kt) 和 [JNI 入口](../../../mcpp/android-client/jni.cpp) 调用 `libnexus_workspace.so`。工作区和宿主数据通过 UTF-8 字节数组传入，配置结果在应用进程内返回。应用将运行用的 KDL 写入私有目录，再由 `NexusVpnService` 启动独立的 `libnexus.so`。工作区操作不借助管理 CLI，JNI 不参与逐包转发。
+3. **配置与转发**。应用通过 [WorkspaceNative](../../../android/core-bridge/src/main/kotlin/org/nexus/android/bridge/workspace/WorkspaceNative.kt) 和 [JNI 入口](../../../mcpp/android-client/jni.cpp) 调用 `libnexus_workspace.so`。工作区和宿主数据通过 UTF-8 字节数组传入，配置结果在应用进程内返回。应用将运行用的 KDL 写入私有目录，再由 `NexusVpnService` 启动独立的 `libnxp.so`。工作区操作不借助管理 CLI，JNI 不参与逐包转发。
 
 ---
 
@@ -145,7 +145,7 @@ APK 内有两个文件都以 `.so` 结尾，加载方式和用途不同。
 | 文件 | 构建入口 | 使用方式 |
 | --- | --- | --- |
 | `libnexus_workspace.so` | [mcpp/android-client](../../../mcpp/android-client/mcpp.toml)，`aarch64-linux-android`，NDK `30.0.16248370`，API 29 | `:core-bridge:buildAndroidWorkspace` 将生成目录接入 `jniLibs`。Kotlin 通过 `System.loadLibrary("nexus_workspace")` 加载共享库。 |
-| `libnexus.so` | [发布工作流](../../../.github/workflows/release.yml) 交叉编译 `aarch64-linux-musl` 静态客户端，使用 `android-sidecar` 和 `epoll` | `:app:syncNexusCore` 从 `-PnexusCoreBin` 或 `NEXUS_CORE_BIN` 复制可执行文件并生成 SHA-256 资源。服务通过 `ProcessBuilder` 从 `applicationInfo.nativeLibraryDir` 启动它。 |
+| `libnxp.so` | [发布工作流](../../../.github/workflows/release.yml) 交叉编译 `aarch64-linux-musl` 静态客户端，使用 `android-sidecar` 和 `epoll` | `:app:syncNexusCore` 从 `-PnexusCoreBin` 或 `NEXUS_CORE_BIN` 复制 `nxp` 并生成 `nxp.sha256`。服务通过 `ProcessBuilder` 从 `applicationInfo.nativeLibraryDir` 启动它。 |
 
 [主机单测](../../../android/build.gradle.kts)单独构建 `x86_64-linux-gnu` 版本的配置库，设置 `java.library.path` 供 JVM 加载。主机产物不进入 APK。`NEXUS_CORE_BIN` 只选择转发程序，不能替代 JNI 库。
 

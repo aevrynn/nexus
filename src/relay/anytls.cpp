@@ -307,9 +307,7 @@ namespace relay {
         profile_tls->certificate_pins.assign(pins.begin(),pins.end());
         profile_tls->tls_fragment={.enabled=tls_fragment.enabled,.record_fragment=tls_fragment.record_fragment,.min_bytes=tls_fragment.min_bytes,.max_bytes=tls_fragment.max_bytes,.fallback_delay_ms=tls_fragment.fallback_delay_ms};
         if (finalmask && finalmask->has_tcp()) profile_tls->finalmask_tcp=std::move(finalmask->tcp);
-        auto shape=tls::parse_fingerprint(config::tls_fingerprint_name(fingerprint));
-        if (!shape) return std::unexpected("invalid TLS fingerprint configuration");
-        auto shaped=tls::ShapedClientProfile::create(std::move(*profile_tls),*shape,record_size_limit);
+        auto shaped=tls::ShapedClientProfile::create(std::move(*profile_tls),fingerprint,record_size_limit);
         if (!shaped) return std::unexpected(shaped.error());
         if (grpc_prof) {
             auto gp=std::make_unique<anytls_grpc::Profile>(std::string(host),port,std::move(*key),std::move(*shaped),

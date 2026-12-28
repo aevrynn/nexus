@@ -94,8 +94,6 @@ export namespace relay::oc_detail {
             }
             otp_cfg.emplace(std::move(*parsed_otp));
         }
-        auto fp = tls::parse_fingerprint(config::tls_fingerprint_name(cfg.fingerprint));
-        if (!fp) return std::unexpected("invalid OpenConnect TLS fingerprint");
         std::uint16_t kx = cfg.key_exchange == config::TlsKeyExchange::x25519 ? 0x001d : 0x11ec;
         constexpr std::array<std::string_view, 1> default_alpn{"http/1.1"};
         std::vector<std::string_view> custom_alpn;
@@ -127,7 +125,7 @@ export namespace relay::oc_detail {
             tls_id->client_credential = tls::make_shared_client_credential(std::move(*cred));
             has_cert = true;
         }
-        auto shaped = tls::ShapedClientProfile::create(std::move(*tls_id), *fp);
+        auto shaped = tls::ShapedClientProfile::create(std::move(*tls_id), cfg.fingerprint);
         if (!shaped) return std::unexpected(shaped.error());
         return OpenConnectLoadedSecrets{
             std::move(*shaped), std::move(pw), std::move(cookie),

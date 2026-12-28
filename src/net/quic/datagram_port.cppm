@@ -15,31 +15,29 @@ export namespace quic {
     };
     template<class Failure,bool Enabled> struct GracefulFailureState {};
     template<class Failure> struct GracefulFailureState<Failure,true> {std::optional<Failure> failure;};
-    // A single generic UDP driver supplies all I/O. Factory retains concrete
-    // sessions and their application roots; this port stores routing/pin state,
-    // never erased owner bytes or a per-session forwarding coroutine.
-    template<class Factory,std::size_t Capacity=64,std::size_t IdsPerSession=8,std::size_t ShortCidBytes=8,bool Graceful=false>
-    class DatagramPort {
-        static_assert(ShortCidBytes>=8 && ShortCidBytes<=20);
-    public:
-        using Registry=CidRegistry<Capacity,IdsPerSession>;
-        using Session=typename Factory::Session;
-        using Failure=typename DatagramPortFailure<Factory>::type;
-    private:
+}
+
+namespace quic::datagram_port_detail {
+    // All queues, pins and timers are independent of the application protocol.
+    // The factory owns the pointed-to session. Only DatagramPort touches it.
+    inline constexpr auto kNoPos=std::numeric_limits<std::uint32_t>::max();
+    struct Slot {
+        void* session=nullptr;
+        SessionHandle owner{};
+        net::DatagramDeadline expiry{};
+        bool retiring=false,close_started=false,wr_queued=false;
+        std::uint32_t active_pos=kNoPos,heap_pos=kNoPos,wr_prev=kNoPos,wr_next=kNoPos;
+    };
+    struct Pending { SessionHandle owner;std::uint64_t session_token,token; };
+    struct DeadlineKey {
+        auto operator()(Slot const& slot) const noexcept {return *slot.expiry;}
+    };
+
+    template<std::size_t Capacity>
+    struct Schedule {
         static constexpr bool kDynamic = (Capacity == 0);
-        static constexpr std::uint32_t kNoPos = std::numeric_limits<std::uint32_t>::max();
-        struct Slot {
-            Session* session=nullptr;
-            SessionHandle owner;
-            net::DatagramDeadline expiry{};
-            bool retiring=false,close_started=false,wr_queued=false;
-            std::uint32_t active_pos=kNoPos,heap_pos=kNoPos,wr_prev=kNoPos,wr_next=kNoPos;
-        };
-        struct Pending { SessionHandle owner;std::uint64_t session_token,token; };
         using SlotStorage = std::conditional_t<kDynamic, std::vector<Slot>, std::array<Slot, Capacity ? Capacity : 1>>;
         using ActiveStorage = std::conditional_t<kDynamic, std::vector<std::uint32_t>, std::array<std::uint32_t, Capacity ? Capacity : 1>>;
-        Factory& factory_;
-        Registry registry_;
         SlotStorage slots_{};
         ActiveStorage active_slots_{};
         ActiveStorage retiring_slots_{};
@@ -48,16 +46,11 @@ export namespace quic {
         std::size_t active_count_=0,retiring_count_=0,expiry_count_=0,wr_count_=0;
         std::uint32_t wr_head_=kNoPos,wr_tail_=kNoPos;
         std::optional<Pending> pending_;
-        [[no_unique_address]] GracefulFailureState<typename Session::Failure,Graceful> shutdown_failure_;
         std::uint64_t token_=0;
         std::size_t cursor_=0;
-        std::uint8_t cid_worker_index_=0;
-        std::uint16_t cid_worker_count_=1;
-        bool busy_=false,stopped_=false,joined_=false,quiescing_=false,shutdown_unsent_=false,writable_tracking_=false;
-        struct Call {
-            DatagramPort& owner;
-            ~Call(){owner.busy_=false;owner.maintain();}
-        };
+        bool writable_tracking_=false;
+        bool busy_=false,stopped_=false,joined_=false,quiescing_=false,shutdown_unsent_=false;
+
         auto ensure_slot(std::size_t idx) noexcept -> bool {
             if constexpr (kDynamic) {
                 auto const needed = std::max(idx + 1, slots_.size());
@@ -80,7 +73,7 @@ export namespace quic {
         }
         auto deadlines() noexcept {
             return containers::IndexedHeap(std::span{expiry_heap_.data(),expiry_count_},slots_.data(),
-                                           [](Slot const& slot) noexcept {return *slot.expiry;});
+                                           DeadlineKey{});
         }
         auto heap_remove(std::uint32_t idx) noexcept -> void {
             auto const pos=slots_[idx].heap_pos;
@@ -90,10 +83,8 @@ export namespace quic {
             slots_[idx].expiry={};
             if(pos<expiry_count_)deadlines().replace(pos,last);
         }
-        auto sync_expiry(std::uint32_t idx) noexcept -> void {
+        auto update_expiry(std::uint32_t idx,net::DatagramDeadline next) noexcept -> void {
             auto& entry=slots_[idx];
-            if(!entry.session || entry.retiring || entry.active_pos>=active_count_){heap_remove(idx);return;}
-            auto const next=entry.session->next_expiry();
             if(!next){heap_remove(idx);return;}
             if(entry.heap_pos<expiry_count_){
                 auto const prev=*entry.expiry;
@@ -121,12 +112,6 @@ export namespace quic {
             if(s.wr_next!=kNoPos)slots_[s.wr_next].wr_prev=s.wr_prev;else wr_tail_=s.wr_prev;
             s.wr_prev=s.wr_next=kNoPos;s.wr_queued=false;--wr_count_;
         }
-        auto activate_slot(std::size_t idx) noexcept -> void {
-            auto const u=static_cast<std::uint32_t>(idx);
-            slots_[idx].active_pos=static_cast<std::uint32_t>(active_count_);
-            active_slots_[active_count_++]=u;
-            sync_expiry(u);wr_push(u);
-        }
         auto deactivate_slot(Slot& entry) noexcept -> void {
             auto const idx=static_cast<std::uint32_t>(&entry-slots_.data());
             heap_remove(idx);wr_remove(idx);
@@ -136,6 +121,67 @@ export namespace quic {
             if(pos<active_count_){active_slots_[pos]=last_idx;slots_[last_idx].active_pos=pos;}
             entry.active_pos=kNoPos;
         }
+        auto collect_due(net::DatagramClock::time_point now) noexcept -> std::size_t {
+            std::size_t due_count=0;
+            while(expiry_count_ && *slots_[expiry_heap_[0]].expiry<=now){
+                auto const idx=expiry_heap_[0];
+                heap_remove(idx);
+                due_scratch_[due_count++]=idx;
+            }
+            return due_count;
+        }
+        auto pin(SessionHandle owner,std::uint64_t& token,std::size_t size,std::size_t limit) noexcept
+            -> std::optional<DatagramPortError> {
+            if(size>limit)return DatagramPortError::invalid_output;
+            if(token_==std::numeric_limits<std::uint64_t>::max())return DatagramPortError::exhausted;
+            pending_=Pending{owner,token,++token_};
+            token=token_;
+            return {};
+        }
+    };
+}
+
+export namespace quic {
+    // A single generic UDP driver supplies all I/O. Factory retains concrete
+    // sessions and their application roots; this port stores routing/pin state,
+    // never erased owner bytes or a per-session forwarding coroutine.
+    template<class Factory,std::size_t Capacity=64,std::size_t IdsPerSession=8,std::size_t ShortCidBytes=8,bool Graceful=false>
+    class DatagramPort : private datagram_port_detail::Schedule<Capacity> {
+        static_assert(ShortCidBytes>=8 && ShortCidBytes<=20);
+    public:
+        using Registry=CidRegistry<Capacity,IdsPerSession>;
+        using Session=typename Factory::Session;
+        using Failure=typename DatagramPortFailure<Factory>::type;
+    private:
+        using Base=datagram_port_detail::Schedule<Capacity>;
+        using Slot=datagram_port_detail::Slot;
+        using Base::slots_;using Base::active_slots_;using Base::retiring_slots_;
+        using Base::active_count_;using Base::retiring_count_;using Base::expiry_count_;
+        using Base::expiry_heap_;using Base::due_scratch_;using Base::cursor_;using Base::pending_;
+        using Base::wr_count_;using Base::wr_head_;using Base::writable_tracking_;
+        using Base::ensure_slot;using Base::wr_push;using Base::wr_remove;using Base::deactivate_slot;
+        static auto session_of(Slot const& entry) noexcept -> Session* {return static_cast<Session*>(entry.session);}
+        Factory& factory_;
+        Registry registry_;
+        [[no_unique_address]] GracefulFailureState<typename Session::Failure,Graceful> shutdown_failure_;
+        std::uint8_t cid_worker_index_=0;
+        std::uint16_t cid_worker_count_=1;
+        using Base::busy_;using Base::stopped_;using Base::joined_;using Base::quiescing_;using Base::shutdown_unsent_;
+        struct Call {
+            DatagramPort& owner;
+            ~Call(){owner.busy_=false;owner.maintain();}
+        };
+        auto sync_expiry(std::uint32_t idx) noexcept -> void {
+            auto& entry=slots_[idx];
+            if(!entry.session || entry.retiring || entry.active_pos>=active_count_){this->heap_remove(idx);return;}
+            this->update_expiry(idx,session_of(entry)->next_expiry());
+        }
+        auto activate_slot(std::size_t idx) noexcept -> void {
+            auto const u=static_cast<std::uint32_t>(idx);
+            slots_[idx].active_pos=static_cast<std::uint32_t>(active_count_);
+            active_slots_[active_count_++]=u;
+            sync_expiry(u);wr_push(u);
+        }
         auto slot(SessionHandle owner) noexcept -> Slot* {
             if(!registry_.live(owner) || owner.slot>=slots_.size() || !slots_[owner.slot].session || slots_[owner.slot].owner!=owner)return nullptr;
             return &slots_[owner.slot];
@@ -144,7 +190,7 @@ export namespace quic {
             if(std::exchange(entry.retiring,true))return;
             deactivate_slot(entry);
             retiring_slots_[retiring_count_++]=static_cast<std::uint32_t>(&entry-slots_.data());
-            static_assert(noexcept(entry.session->request_stop()));entry.session->request_stop();
+            static_assert(noexcept(session_of(entry)->request_stop()));session_of(entry)->request_stop();
         }
         auto failed(Slot& entry,typename Session::Failure failure) noexcept -> void {
             static_assert(noexcept(factory_.failed(entry.owner,failure)));
@@ -168,7 +214,7 @@ export namespace quic {
         // use the same shared socket and native CID routing as admitted peers.
         auto attach(SessionHandle owner,Session& session) noexcept -> bool {
             if(stopped_ || (Graceful && quiescing_) || busy_ || !registry_.live(owner) || !ensure_slot(owner.slot) || slots_[owner.slot].session)return false;
-            slots_[owner.slot]={&session,owner,{},false,false,false,kNoPos,kNoPos,kNoPos,kNoPos};
+            slots_[owner.slot]={&session,owner};
             activate_slot(owner.slot);
             return true;
         }
@@ -186,12 +232,12 @@ export namespace quic {
                 auto& entry=slots_[retiring_slots_[i]];
                 if(!entry.session || !entry.retiring){retiring_slots_[i]=retiring_slots_[--retiring_count_];continue;}
                 if(pinned(entry.owner)){++i;continue;}
-                static_assert(noexcept(factory_.application_drained(entry.owner,*entry.session)));
-                if(!factory_.application_drained(entry.owner,*entry.session)){++i;continue;}
-                static_assert(noexcept(entry.session->stop()) && noexcept(entry.session->drain()) && noexcept(factory_.destroy(entry.owner,*entry.session)));
-                entry.session->stop();entry.session->drain();
+                static_assert(noexcept(factory_.application_drained(entry.owner,*session_of(entry))));
+                if(!factory_.application_drained(entry.owner,*session_of(entry))){++i;continue;}
+                static_assert(noexcept(session_of(entry)->stop()) && noexcept(session_of(entry)->drain()) && noexcept(factory_.destroy(entry.owner,*session_of(entry))));
+                session_of(entry)->stop();session_of(entry)->drain();
                 // Invalid routing/generation state precedes object reuse.
-                registry_.release(entry.owner);auto* session=std::exchange(entry.session,nullptr);factory_.destroy(entry.owner,*session);entry={};
+                registry_.release(entry.owner);auto* session=static_cast<Session*>(std::exchange(entry.session,nullptr));factory_.destroy(entry.owner,*session);entry={};
                 retiring_slots_[i]=retiring_slots_[--retiring_count_];
             }
         }
@@ -201,7 +247,7 @@ export namespace quic {
         auto begin_shutdown() noexcept -> void requires (Graceful && requires(Session& session,std::span<std::uint8_t> bytes,net::DatagramClock::time_point now) {session.close_output(bytes,now);}) {
             if(stopped_ || std::exchange(quiescing_,true))return;
             if constexpr(requires{factory_.control_request_stop();})factory_.control_request_stop();
-            for(std::size_t i=0;i<active_count_;++i)slots_[active_slots_[i]].session->request_stop();
+            for(std::size_t i=0;i<active_count_;++i)session_of(slots_[active_slots_[i]])->request_stop();
         }
         auto quiescent() const noexcept -> bool requires Graceful {return quiescing_ && !registry_.size() && !pending_;}
         auto shutdown_failure() const noexcept -> std::optional<typename Session::Failure> const& requires Graceful {return shutdown_failure_.failure;}
@@ -255,166 +301,109 @@ export namespace quic {
                 static_assert(noexcept(factory_.create(*owner,registry_,source,initial,peer,now)));
                 auto created=factory_.create(*owner,registry_,source,initial,peer,now);
                 if(!created || !*created){registry_.release(*owner);return {};}
-                entry=&slots_[owner->slot];*entry={*created,*owner,{},false,false,false,kNoPos,kNoPos,kNoPos,kNoPos};
+                entry=&slots_[owner->slot];*entry={static_cast<Session*>(*created),*owner};
                 activate_slot(owner->slot);
             }
             if(entry->retiring)return {};
             auto const idx=static_cast<std::uint32_t>(entry-slots_.data());
-            auto result=entry->session->receive(peer,bytes,now);
-            if(!result)failed(*entry,result.error());else if(entry->session->stopping())retire(*entry);else {sync_expiry(idx);wr_push(idx);}
+            auto result=session_of(*entry)->receive(peer,bytes,now);
+            if(!result)failed(*entry,result.error());else if(session_of(*entry)->stopping())retire(*entry);else {sync_expiry(idx);wr_push(idx);}
             return {};
         }
-        auto output(std::span<std::uint8_t> bytes,net::DatagramClock::time_point now) -> std::expected<std::optional<net::DatagramOutput>,Failure> {
-            if(stopped_)return std::optional<net::DatagramOutput>{};
-            if(pending_ || !enter())return std::unexpected(Failure{DatagramPortError::state});Call call{*this};
-            if constexpr(Graceful)if(quiescing_){
-                if(active_count_){
-                    std::size_t remaining=active_count_,pos=cursor_%active_count_;
-                    while(remaining && active_count_){
-                        if(pos>=active_count_)pos=0;
-                        auto const idx=active_slots_[pos];
-                        auto& entry=slots_[idx];
-                        --remaining;
-                        if(entry.close_started){++pos;continue;}
-                        auto const before=active_count_;
-                        entry.close_started=true;auto packet=entry.session->close_output(bytes,now);
-                        if(!packet){if(!shutdown_failure_.failure)shutdown_failure_.failure=packet.error();failed(entry,packet.error());continue;}
-                        if(!*packet){shutdown_unsent_=true;retire(entry);continue;}
-                        sync_expiry(idx);
-                        cursor_=pos+1;
-                        if(active_count_==before)++pos;
-                        if((**packet).size>bytes.size())return std::unexpected(Failure{DatagramPortError::invalid_output});
-                        if(token_==std::numeric_limits<std::uint64_t>::max())return std::unexpected(Failure{DatagramPortError::exhausted});
-                        pending_=Pending{entry.owner,(**packet).token,++token_};(**packet).token=token_;return *packet;
-                    }
+    private:
+        template<class Output>
+        using OutputResult=std::expected<std::optional<Output>,Failure>;
+
+        template<class Output,class Packet>
+        auto seal(SessionHandle owner,Packet& packet,std::size_t limit) -> OutputResult<Output> {
+            std::size_t size;
+            if constexpr(std::same_as<Packet,net::DatagramBatchOutput>)size=packet.total_size;
+            else size=packet.size;
+            if(auto error=this->pin(owner,packet.token,size,limit))return std::unexpected(Failure{*error});
+            if constexpr(std::same_as<Output,Packet>)return packet;
+            else return net::DatagramBatchOutput{packet.peer,size,static_cast<std::uint16_t>(size),packet.token,
+                                                  packet.mtu_probe,packet.mtu_recoverable};
+        }
+
+        auto close_packet(std::span<std::uint8_t> bytes,net::DatagramClock::time_point now)
+            -> OutputResult<net::DatagramOutput> requires Graceful {
+            if(!active_count_)return {};
+            std::size_t remaining=active_count_,pos=cursor_%active_count_;
+            while(remaining-- && active_count_){
+                if(pos>=active_count_)pos=0;
+                auto idx=active_slots_[pos];
+                auto& entry=slots_[idx];
+                if(std::exchange(entry.close_started,true)){++pos;continue;}
+                auto packet=session_of(entry)->close_output(bytes,now);
+                if(!packet){
+                    if(!shutdown_failure_.failure)shutdown_failure_.failure=packet.error();
+                    failed(entry,packet.error());continue;
                 }
-                return std::optional<net::DatagramOutput>{};
+                if(!*packet){shutdown_unsent_=true;retire(entry);continue;}
+                sync_expiry(idx);
+                cursor_=pos+1;
+                return seal<net::DatagramOutput>(entry.owner,**packet,bytes.size());
+            }
+            return {};
+        }
+
+        template<class Output>
+        auto produce(std::span<std::uint8_t> slab,net::DatagramClock::time_point now) -> OutputResult<Output> {
+            constexpr bool batch=std::same_as<Output,net::DatagramBatchOutput>;
+            if(stopped_)return {};
+            if(pending_ || !enter())return std::unexpected(Failure{DatagramPortError::state});
+            Call call{*this};
+            auto bytes=batch ? slab.first(std::min<std::size_t>(slab.size(),1500)) : slab;
+            if constexpr(Graceful)if(quiescing_){
+                auto packet=close_packet(bytes,now);
+                if constexpr(!batch)return packet;
+                else {
+                    if(!packet)return std::unexpected(std::move(packet.error()));
+                    if(!*packet)return {};
+                    auto const& p=**packet;
+                    return net::DatagramBatchOutput{p.peer,p.size,static_cast<std::uint16_t>(p.size),p.token,p.mtu_probe,p.mtu_recoverable};
+                }
             }
             if constexpr(requires{factory_.control_output(bytes,now);}){
                 auto packet=factory_.control_output(bytes,now);
                 if(!packet)return std::unexpected(Failure{packet.error()});
-                if(*packet){
-                    if((**packet).size>bytes.size())return std::unexpected(Failure{DatagramPortError::invalid_output});
-                    if(token_==std::numeric_limits<std::uint64_t>::max())return std::unexpected(Failure{DatagramPortError::exhausted});
-                    // Generation0 is never a valid native session. It marks
-                    // stateless control output without adding an owner field.
-                    pending_=Pending{SessionHandle{},(**packet).token,++token_};(**packet).token=token_;return *packet;
-                }
+                // Generation zero denotes stateless control output.
+                if(*packet)return seal<Output>({},**packet,slab.size());
             }
-            if(writable_tracking_){
-                auto remaining=wr_count_;
-                while(remaining-- && wr_count_){
-                    auto const idx=wr_head_;wr_remove(idx);auto& entry=slots_[idx];
-                    auto packet=entry.session->output(bytes,now);
-                    if(!packet){failed(entry,packet.error());continue;}
-                    if(entry.session->stopping()){retire(entry);continue;}
-                    sync_expiry(idx); if(!*packet)continue; wr_push(idx);
-                    if((**packet).size>bytes.size())return std::unexpected(Failure{DatagramPortError::invalid_output});
-                    if(token_==std::numeric_limits<std::uint64_t>::max())return std::unexpected(Failure{DatagramPortError::exhausted});
-                    pending_=Pending{entry.owner,(**packet).token,++token_};(**packet).token=token_;
-                    return *packet;
-                }
-            } else if(active_count_){
-                std::size_t remaining=active_count_,pos=cursor_%active_count_;
-                while(remaining && active_count_){
-                    if(pos>=active_count_)pos=0;
-                    auto const idx=active_slots_[pos];
-                    auto& entry=slots_[idx];
-                    auto const before=active_count_;
-                    --remaining;
-                    auto packet=entry.session->output(bytes,now);
-                    if(!packet){failed(entry,packet.error());continue;}
-                    if(entry.session->stopping()){retire(entry);continue;}
-                    sync_expiry(idx);
+            bool const tracked=writable_tracking_;
+            auto remaining=tracked ? wr_count_ : active_count_;
+            auto pos=tracked || !remaining ? 0 : cursor_%remaining;
+            while(remaining-- && (tracked ? wr_count_ : active_count_)){
+                if(pos>=active_count_)pos=0;
+                auto idx=tracked ? wr_head_ : active_slots_[pos];
+                if(tracked)wr_remove(idx);
+                auto& entry=slots_[idx];
+                auto const before=active_count_;
+                auto packet=[&] {
+                    if constexpr(batch && requires{session_of(entry)->output_batch(slab,now);})
+                        return session_of(entry)->output_batch(slab,now);
+                    else return session_of(entry)->output(bytes,now);
+                }();
+                if(!packet){failed(entry,packet.error());continue;}
+                if(session_of(entry)->stopping()){retire(entry);continue;}
+                sync_expiry(idx);
+                if(!tracked){
                     cursor_=pos+1;
+                    // Retirement swaps another active slot into this position.
                     if(active_count_==before)++pos;
-                    if(!*packet)continue;
-                    if((**packet).size>bytes.size())return std::unexpected(Failure{DatagramPortError::invalid_output});
-                    if(token_==std::numeric_limits<std::uint64_t>::max())return std::unexpected(Failure{DatagramPortError::exhausted});
-                    pending_=Pending{entry.owner,(**packet).token,++token_};(**packet).token=token_;
-                    return *packet;
                 }
+                if(!*packet)continue;
+                if(tracked)wr_push(idx);
+                return seal<Output>(entry.owner,**packet,slab.size());
             }
-            return std::optional<net::DatagramOutput>{};
+            return {};
         }
-        auto output_batch(std::span<std::uint8_t> slab,net::DatagramClock::time_point now) -> std::expected<std::optional<net::DatagramBatchOutput>,Failure> {
-            auto wrap=[](std::expected<std::optional<net::DatagramOutput>,Failure>&& single) -> std::expected<std::optional<net::DatagramBatchOutput>,Failure> {
-                if(!single)return std::unexpected(std::move(single.error()));
-                if(!*single)return std::optional<net::DatagramBatchOutput>{};
-                auto const& p=**single;
-                return net::DatagramBatchOutput{p.peer,p.size,static_cast<std::uint16_t>(p.size),p.token,p.mtu_probe,p.mtu_recoverable};
-            };
-            if(stopped_)return std::optional<net::DatagramBatchOutput>{};
-            if constexpr(Graceful)if(quiescing_)return wrap(output(slab.first(std::min<std::size_t>(slab.size(),1500)),now));
-            if(pending_ || !enter())return std::unexpected(Failure{DatagramPortError::state});Call call{*this};
-            if constexpr(requires{factory_.control_output(slab,now);}){
-                auto packet=factory_.control_output(slab.first(std::min<std::size_t>(slab.size(),1500)),now);
-                if(!packet)return std::unexpected(Failure{packet.error()});
-                if(*packet){
-                    if((**packet).size>slab.size())return std::unexpected(Failure{DatagramPortError::invalid_output});
-                    if(token_==std::numeric_limits<std::uint64_t>::max())return std::unexpected(Failure{DatagramPortError::exhausted});
-                    pending_=Pending{SessionHandle{},(**packet).token,++token_};
-                    return net::DatagramBatchOutput{(**packet).peer,(**packet).size,static_cast<std::uint16_t>((**packet).size),token_,(**packet).mtu_probe,(**packet).mtu_recoverable};
-                }
-            }
-            if(writable_tracking_){
-                auto remaining=wr_count_;
-                while(remaining-- && wr_count_){
-                    auto const idx=wr_head_;wr_remove(idx);auto& entry=slots_[idx];
-                    if constexpr(requires{entry.session->output_batch(slab,now);}){
-                        auto batch=entry.session->output_batch(slab,now);
-                        if(!batch){failed(entry,batch.error());continue;}
-                        if(entry.session->stopping()){retire(entry);continue;}
-                        sync_expiry(idx); if(!*batch)continue; wr_push(idx);
-                        if((**batch).total_size>slab.size())return std::unexpected(Failure{DatagramPortError::invalid_output});
-                        if(token_==std::numeric_limits<std::uint64_t>::max())return std::unexpected(Failure{DatagramPortError::exhausted});
-                        pending_=Pending{entry.owner,(**batch).token,++token_};(**batch).token=token_;
-                        return *batch;
-                    } else {
-                        auto packet=entry.session->output(slab.first(std::min<std::size_t>(slab.size(),1500)),now);
-                        if(!packet){failed(entry,packet.error());continue;}
-                        if(entry.session->stopping()){retire(entry);continue;}
-                        sync_expiry(idx); if(!*packet)continue; wr_push(idx);
-                        if((**packet).size>slab.size())return std::unexpected(Failure{DatagramPortError::invalid_output});
-                        if(token_==std::numeric_limits<std::uint64_t>::max())return std::unexpected(Failure{DatagramPortError::exhausted});
-                        pending_=Pending{entry.owner,(**packet).token,++token_};
-                        return net::DatagramBatchOutput{(**packet).peer,(**packet).size,static_cast<std::uint16_t>((**packet).size),token_,(**packet).mtu_probe,(**packet).mtu_recoverable};
-                    }
-                }
-            } else if(active_count_){
-                std::size_t remaining=active_count_,pos=cursor_%active_count_;
-                while(remaining && active_count_){
-                    if(pos>=active_count_)pos=0;
-                    auto const idx=active_slots_[pos];
-                    auto& entry=slots_[idx];
-                    auto const before=active_count_;
-                    --remaining;
-                    if constexpr(requires{entry.session->output_batch(slab,now);}){
-                        auto batch=entry.session->output_batch(slab,now);
-                        if(!batch){failed(entry,batch.error());continue;}
-                        if(entry.session->stopping()){retire(entry);continue;}
-                        sync_expiry(idx);
-                        cursor_=pos+1;if(active_count_==before)++pos;
-                        if(!*batch)continue;
-                        if((**batch).total_size>slab.size())return std::unexpected(Failure{DatagramPortError::invalid_output});
-                        if(token_==std::numeric_limits<std::uint64_t>::max())return std::unexpected(Failure{DatagramPortError::exhausted});
-                        pending_=Pending{entry.owner,(**batch).token,++token_};(**batch).token=token_;
-                        return *batch;
-                    } else {
-                        auto packet=entry.session->output(slab.first(std::min<std::size_t>(slab.size(),1500)),now);
-                        if(!packet){failed(entry,packet.error());continue;}
-                        if(entry.session->stopping()){retire(entry);continue;}
-                        sync_expiry(idx);
-                        cursor_=pos+1;if(active_count_==before)++pos;
-                        if(!*packet)continue;
-                        if((**packet).size>slab.size())return std::unexpected(Failure{DatagramPortError::invalid_output});
-                        if(token_==std::numeric_limits<std::uint64_t>::max())return std::unexpected(Failure{DatagramPortError::exhausted});
-                        pending_=Pending{entry.owner,(**packet).token,++token_};
-                        return net::DatagramBatchOutput{(**packet).peer,(**packet).size,static_cast<std::uint16_t>((**packet).size),token_,(**packet).mtu_probe,(**packet).mtu_recoverable};
-                    }
-                }
-            }
-            return std::optional<net::DatagramBatchOutput>{};
+    public:
+        auto output(std::span<std::uint8_t> bytes,net::DatagramClock::time_point now) -> OutputResult<net::DatagramOutput> {
+            return produce<net::DatagramOutput>(bytes,now);
+        }
+        auto output_batch(std::span<std::uint8_t> slab,net::DatagramClock::time_point now) -> OutputResult<net::DatagramBatchOutput> {
+            return produce<net::DatagramBatchOutput>(slab,now);
         }
         auto transmitted(std::uint64_t token,net::DatagramClock::time_point now) -> std::expected<void,Failure> {
             if(!pending_ || pending_->token!=token || !enter())return std::unexpected(Failure{DatagramPortError::invalid_token});Call call{*this};
@@ -427,18 +416,18 @@ export namespace quic {
             // Clear the pin only after entering this synchronous callback;
             // maintenance remains barred until the native commit returns.
             auto const idx=static_cast<std::uint32_t>(entry-slots_.data());
-            pending_.reset();auto result=entry->session->transmitted(pending.session_token,now);
-            if(!result)failed(*entry,result.error());else if(entry->session->stopping() && (!Graceful || !quiescing_ || entry->close_started))retire(*entry);else {sync_expiry(idx);wr_push(idx);}
+            pending_.reset();auto result=session_of(*entry)->transmitted(pending.session_token,now);
+            if(!result)failed(*entry,result.error());else if(session_of(*entry)->stopping() && (!Graceful || !quiescing_ || entry->close_started))retire(*entry);else {sync_expiry(idx);wr_push(idx);}
             return {};
         }
         auto mtu_rejected(std::uint64_t token,net::DatagramClock::time_point now) -> std::expected<void,Failure> {
             if(!pending_ || pending_->token!=token || !pending_->owner.generation || !enter())return std::unexpected(Failure{DatagramPortError::invalid_token});Call call{*this};
             auto pending=*pending_;auto* entry=slot(pending.owner);
             if(!entry)return std::unexpected(Failure{DatagramPortError::invalid_token});
-            if constexpr(requires {entry->session->mtu_rejected(pending.session_token,now);}) {
+            if constexpr(requires {session_of(*entry)->mtu_rejected(pending.session_token,now);}) {
                 auto const idx=static_cast<std::uint32_t>(entry-slots_.data());
-                pending_.reset();auto result=entry->session->mtu_rejected(pending.session_token,now);
-                if(!result)failed(*entry,result.error());else if(entry->session->stopping() && (!Graceful || !quiescing_ || entry->close_started))retire(*entry);else {sync_expiry(idx);wr_push(idx);}
+                pending_.reset();auto result=session_of(*entry)->mtu_rejected(pending.session_token,now);
+                if(!result)failed(*entry,result.error());else if(session_of(*entry)->stopping() && (!Graceful || !quiescing_ || entry->close_started))retire(*entry);else {sync_expiry(idx);wr_push(idx);}
                 return {};
             } else return std::unexpected(Failure{DatagramPortError::invalid_token});
         }
@@ -455,18 +444,13 @@ export namespace quic {
             if(stopped_)return {};
             if(!enter())return std::unexpected(Failure{DatagramPortError::state});Call call{*this};
             if constexpr(requires{factory_.control_expire(now);}){auto result=factory_.control_expire(now);if(!result)return std::unexpected(Failure{result.error()});}
-            std::size_t due_count=0;
-            while(expiry_count_ && *slots_[expiry_heap_[0]].expiry<=now){
-                auto const idx=expiry_heap_[0];
-                heap_remove(idx);
-                due_scratch_[due_count++]=idx;
-            }
+            auto const due_count=this->collect_due(now);
             for(std::size_t i=0;i<due_count;++i){
                 auto const idx=due_scratch_[i];
                 auto& entry=slots_[idx];
                 if(!entry.session || entry.retiring)continue;
-                auto result=entry.session->expire(now);
-                if(!result)failed(entry,result.error());else if(entry.session->stopping())retire(entry);else {sync_expiry(idx);wr_push(idx);}
+                auto result=session_of(entry)->expire(now);
+                if(!result)failed(entry,result.error());else if(session_of(entry)->stopping())retire(entry);else {sync_expiry(idx);wr_push(idx);}
             }
             return {};
         }

@@ -1,30 +1,42 @@
 # Nexus
 
-Nexus 是用 C++26 编写的代理内核和多端客户端。独立内核 `nexus` 使用 KDL 配置，可作为客户端或服务端运行。日常连接可以使用桌面、Android、Apple 客户端或内置 Web 控制台。
+Nexus 是用 C++26 编写的代理内核和多端客户端。独立内核 `nxd` 使用 KDL 配置，可作为客户端或服务端运行。日常连接可以使用桌面、Android、Apple 客户端或内置 Web 控制台。
 
-[文档导航](docs/README.md) · [配置示例](docs/configuration/examples/README.md) · [协议支持](docs/planning/proxy-kernel-support-matrix.md) · [构建与打包](docs/build/mcpp-workspace.md) · [变更记录](CHANGELOG.md)
+[下载发行版](https://github.com/aevrynn/nexus/releases/latest) · [文档导航](docs/README.md) · [配置示例](docs/configuration/examples/README.md) · [协议支持](docs/planning/proxy-kernel-support-matrix.md) · [构建与打包](docs/build/mcpp-workspace.md) · [变更记录](CHANGELOG.md)
 
 ## 在本机启动
 
-以下命令从仓库根目录运行，假设已将匹配当前平台的 `nexus` 可执行文件放在该目录。其他安装位置请替换 `./nexus`。
+以下命令从仓库根目录运行，假设已将匹配当前平台的 `nxd` 可执行文件放在该目录。其他安装位置请替换 `./nxd`。
 
 ```bash
-./nexus version --json
-./nexus check -c docs/configuration/examples/socks5.kdl
-./nexus run -c docs/configuration/examples/socks5.kdl
+./nxd version --json
+./nxd check -c docs/configuration/examples/socks5.kdl
+./nxd run -c docs/configuration/examples/socks5.kdl
 ```
 
 将应用的 SOCKS5 代理设为 `127.0.0.1:1080`。示例只监听本机，按[示例规则](docs/configuration/examples/paired/rules/blocked.kdl)拦截指定域名，其余流量直接出站。按 `Ctrl+C` 停止。需要同一端口接收 HTTP 和 SOCKS5 时，把上述两条命令中的 `socks5.kdl` 换成 [mixed.kdl](docs/configuration/examples/mixed.kdl)。
 
 要连接远端服务器，请从[成对配置](docs/configuration/examples/README.md#3-客户端与服务端配对)开始，替换示例地址和凭据。复制配置时一并保留引用的规则文件和目录结构。
 
+## 选择 Linux 安装包
+
+| 用途 | 软件包 | 安装的程序 |
+| --- | --- | --- |
+| 独立运行或部署[系统服务](docs/operations/linux-service.md) | `nexus` | 全协议内核 `nxd`，提供 `run`、`check` 和 `version`。系统服务为 `nxd.service`。 |
+| 导入配置、管理订阅或查询本地控制面 | `nexus-tools` | 可独立安装的[管理工具 `nxc`](docs/reference/cli.md)。 |
+| 使用桌面应用 | `nexus-desktop` | 图形界面 `nxui` 和随包的客户端内核 `nxp`。 |
+
+从旧版升级时，先查看[服务迁移说明](packaging/README.md)。配置目录仍为 `/etc/nexus`。请将脚本、服务覆盖和监控中引用的旧命令改成上表中的名称。TLS 浏览器指纹使用 `chrome`、`firefox` 等[规范名称](docs/configuration/outbounds.md#22-utls-fingerprint-规范名称)，不再接受带版本号的 KDL 名称。
+
+含 `proxy-providers` 或策略组 `use` 的清单先用 `nxc provider sync -c manifest.kdl -o config.kdl` 生成原生配置，再交给 `nxd check` 和 `nxd run`。macOS、Windows 独立命令行版和默认开发构建使用 `nxd` 执行管理命令。
+
 ## 选择客户端
 
-原生客户端直接调用配置库处理工作区、导入、分享和同步。图形界面无需另装管理 CLI。随客户端分发的转发程序只提供 `run`、`check` 和 `version`，脚本可使用[完整命令行版](docs/reference/cli.md)。
+原生客户端直接调用配置库处理工作区、导入、分享和同步。图形界面无需另装管理 CLI。随客户端分发的转发程序只提供 `run`、`check` 和 `version`。
 
 | 平台 | 使用方式 |
 | --- | --- |
-| [Linux 与 Windows 桌面](desktop/README.md) | 使用随包内核，或[连接本机服务](desktop/README.md#连接已有服务)。 |
+| [Linux 与 Windows 桌面](desktop/README.md) | 启动 `nxui`，使用随包内核 `nxp`，或[连接本机服务](desktop/README.md#连接已有服务)。 |
 | [Android](android/README.md) | 通过系统 `VpnService` 接管流量，支持快捷设置。 |
 | [macOS 与 iOS](apple/README.md) | 使用 SwiftUI 客户端和系统隧道扩展。安装要求见平台说明。 |
 | [Web 控制台](web/README.md) | 在已启用 HTTP 控制面的内核上使用内置仪表盘。 |

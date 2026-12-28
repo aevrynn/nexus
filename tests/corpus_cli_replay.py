@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Fast end-to-end adversarial corpus replay against the compiled `nexus` CLI binary.
+"""Fast end-to-end adversarial corpus replay against the `nxd` and `nxc` commands.
 
 Feeds malformed/hostile KDL 2.0 configs, external subscriptions (URI/Base64/Clash/sing-box/OVPN),
-and rule-set inputs into `nexus check`, `nexus convert-config`, and `nexus rule convert`, verifying
+and rule-set inputs into `nxd check`, `nxc convert-config`, and `nxc rule convert`, verifying
 zero crashes (no negative signal exit codes), zero hangs, and strict rejection of invalid inputs.
 """
 import subprocess
@@ -25,15 +25,16 @@ def run_cli(binary: Path, args: list[str], stdin_bytes: bytes | None = None) -> 
 
 
 def main() -> int:
-    if len(sys.argv) != 2:
-        print(f"usage: {sys.argv[0]} <path-to-nexus-binary>", file=sys.stderr)
+    if len(sys.argv) not in (2, 3):
+        print(f"usage: {sys.argv[0]} <nxd> [nxc]", file=sys.stderr)
         return 2
     binary = Path(sys.argv[1]).resolve(strict=True)
+    tools = Path(sys.argv[2]).resolve(strict=True) if len(sys.argv) == 3 else binary
 
     with tempfile.TemporaryDirectory(prefix="nexus-corpus-replay-") as tmp:
         root = Path(tmp)
 
-        # 1. Valid baseline KDL must pass `nexus check`.
+        # 1. Valid baseline KDL must pass `nxd check`.
         valid_kdl = root / "valid.kdl"
         valid_kdl.write_text(
             'inbounds {\n'
@@ -86,7 +87,7 @@ def main() -> int:
             src = root / f"sub_{idx}.txt"
             out = root / f"sub_{idx}.kdl"
             src.write_bytes(payload)
-            r = run_cli(binary, ["convert-config", "--from", fmt, str(src), "-o", str(out)])
+            r = run_cli(tools, ["convert-config", "--from", fmt, str(src), "-o", str(out)])
             if r.returncode == 0:
                 raise AssertionError(f"malformed {fmt} subscription #{idx} unexpectedly succeeded")
 
@@ -101,7 +102,7 @@ def main() -> int:
             src = root / f"rule_{idx}.{fmt}"
             dst = root / f"rule_{idx}.out.kdl"
             src.write_bytes(payload)
-            r = run_cli(binary, ["rule", "convert", fmt, str(src), "kdl", str(dst)])
+            r = run_cli(tools, ["rule", "convert", fmt, str(src), "kdl", str(dst)])
             if r.returncode == 0:
                 raise AssertionError(f"malformed {fmt} ruleset #{idx} unexpectedly converted")
 

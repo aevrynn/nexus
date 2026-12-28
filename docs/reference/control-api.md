@@ -392,7 +392,18 @@ curl -sS -X PUT http://127.0.0.1:9090/v1/mode \
 
 - `GET /v1/diagnostics` 返回 `instance`、`control_generation`、`authorized_requests`、`unauthorized_requests`、`expired_requests`、`reply_failed`、`listeners`、`active_connections` 和 `quic_excessive_load`。
 - `dns_detour_timeouts` 返回经代理出站的普通 DNS 查询在各阶段的累计超时次数。`connect` 包括隧道准备，`send` 包括排队，`receive` 表示已发出查询但未及时收到有效回复。计数随进程重启清零。
-- `dns_detour_connect_timeouts` 按实际隧道统计建连超时。一个隧道有多条查询等待时，仅记录首次超时所在的阶段。字段包括 `bootstrap`（解析上游地址）、`tcp`、`fast_open`、`tls`、`protocol`（协议握手）、`prepare`（准备数据报传输）和 `other`（未细分的连接路径）。
+- `dns_detour_connect_timeouts` 按实际隧道统计建连超时。一个隧道有多条查询等待时，仅记录首次超时所在的阶段。字段包括 `bootstrap`（解析上游地址）、`tcp_prepare`（套接字准备）、`tcp_network`（按网络选择并连接）、`tcp`（普通异步连接）、`fast_open`、`tls`、`protocol`（协议握手）、`prepare`（准备数据报传输）和 `other`（未细分的连接路径）。这些字段标记首条查询到期时正在执行的操作，无法据此判定对端发送了 TCP 重置。
+- `tun_tcp_resets` 按原因累计本机 TUN 栈已接收并发送或排队的 TCP 重置。正常 FIN、静默丢弃和未提交重置的中止不计入。计数不包含域名、IP 或会话标识。重载保留，重启清零。排查时对比故障前后的增量，无法从累计值直接定位某个网站。
+  - `quota`、`drain`、`canceled` 分别表示会话配额、停止接收新连接、已有会话取消。
+  - `fakeip`、`route`、`reject` 分别表示 Fake-IP 还原失败、路由处理失败和策略明确拒绝。
+  - `resolve`、`resolve_timeout` 表示目标域名解析失败或超时。`dns` 表示被接管的 TCP DNS 会话处理失败。
+  - `connect`、`connect_timeout` 表示直连或代理出站建立失败或预算耗尽，包含代理自身的引导解析和握手。`replay`、`transfer`、`finish` 分别对应嗅探数据重放、双向转发和连接收尾。
+- 若日志环允许 `debug`，`tun` 域的事件 `124` 记录 TCP 路由、拨号和首包回放失败，包含原因、阶段、已耗时长和名称来源。`path=tun` 对应用户态 TCP，`path=auto-redirect` 对应系统重定向的 TCP。建连失败可能发生在提交 RST 之前。只有用户态 TUN 栈接受了 RST 才会增加上面的重置计数。
+  - `route-rule` 是有序规则在配置中的序号，从 1 开始。0 表示没有可报告的规则，包括使用默认出站或未走有序规则的情况。`ip-version` 为当时的目标地址族，0 表示未保留 IP。
+  - `domain-source` 是命中规则配置的域名来源，即使规则只匹配 IP，也会显示该字段的默认值。`name-source` 表示记录中的名称来自哪里，`outer` 表示 ECH 外层名称。
+  - `reverse-match=yes/no` 表示嗅探名称与反向映射是否一致。`-` 表示缺少可比较的名称。同一视图发现一个 IP 同时对应多个域名时，内核停用该映射直至过期。只观察到一个名称时，它仍可能属于同 IP 的其他站点。
+- 启用连接统计且日志环允许 `debug` 时，TUN 的用户态 TCP 和系统重定向 TCP 若开始转发后直到结束仍只有上行字节，会产生事件 `126`。日志含连接 ID、耗时、接管路径、目标端口、出站下标和规则编号。客户端主动取消、单向发送、远端未回复及回复未交付都可能出现这种现象。该事件不代表服务端主动重置。连接仍在等待时，可从 [活动连接](control-api-streams.md#1-活动连接与连接流-v1connections) 查询 `upload_only`。
+- 独立 DNS 监听器及处理 DNS 劫持的 TUN 执行器在 `dns` 域记录 `debug` 事件 `125`，提供普通 DNS 代理超时的阶段、建连子阶段和查询类型。即使会话上限禁用了空闲复用，也保留这项记录。原有的 `122` 仍记录解析器看到的上游错误。同一请求可能同时留下两条记录。默认隐私设置隐藏域名，不影响阶段统计。
 - `quic_excessive_load` 统计当前进程中因 ngtcp2 返回 `NGTCP2_ERR_EXCESSIVE_LOAD` 而终止的 QUIC 连接数。每条连接最多计一次，重载时保留，进程重启后清零。该错误可能由本地应用或对端行为触发。
 - `GET /v1/events?cursor=0` 返回最近 128 条操作与策略组选择事件（单次最多 32 条）：
 

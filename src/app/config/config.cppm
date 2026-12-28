@@ -12,6 +12,9 @@ export import quic.receive_windows;
 export import xhttp.config;
 export import net.finalmask_config;
 export import config.extra_types;
+#ifdef NEXUS_CONFIG_PROVIDER
+export import config.provider_types;
+#endif
 export import config.dns_extra_types;
 export import config.group_types;
 export import config.tun_types;
@@ -400,19 +403,22 @@ export namespace config {
         }
         // Physical slots 0 and 1 are reserved for direct and block. These lists
         // start at 2, followed by routable endpoints. Return false to stop early.
+        static auto visit_outbound_members(auto&& visit) -> bool {
+            return visit(&Config::vless_outbounds, "vless") &&
+                   visit(&Config::shadowsocks_outbounds, "shadowsocks") &&
+                   visit(&Config::trojan_outbounds, "Trojan") &&
+                   visit(&Config::anytls_outbounds, "AnyTLS") &&
+                   visit(&Config::hysteria2_outbounds, "Hysteria2") &&
+                   visit(&Config::snell_outbounds, "Snell") &&
+                   visit(&Config::shadowtls_outbounds, "ShadowTLS") &&
+                   visit(&Config::tuic_outbounds, "TUIC") &&
+                   visit(&Config::masque_outbounds, "MASQUE") &&
+                   visit(&Config::ssh_outbounds, "SSH") &&
+                   visit(&Config::naive_outbounds, "NaiveProxy") &&
+                   visit(&Config::tcp_proxy_outbounds, "TCP proxy");
+        }
         auto visit_outbound_lists(this auto& self, auto&& visit) -> bool {
-            return visit(self.vless_outbounds, "vless") &&
-                   visit(self.shadowsocks_outbounds, "shadowsocks") &&
-                   visit(self.trojan_outbounds, "Trojan") &&
-                   visit(self.anytls_outbounds, "AnyTLS") &&
-                   visit(self.hysteria2_outbounds, "Hysteria2") &&
-                   visit(self.snell_outbounds, "Snell") &&
-                   visit(self.shadowtls_outbounds, "ShadowTLS") &&
-                   visit(self.tuic_outbounds, "TUIC") &&
-                   visit(self.masque_outbounds, "MASQUE") &&
-                   visit(self.ssh_outbounds, "SSH") &&
-                   visit(self.naive_outbounds, "NaiveProxy") &&
-                   visit(self.tcp_proxy_outbounds, "TCP proxy");
+            return visit_outbound_members([&](auto field, auto const& name) { return visit(self.*field, name); });
         }
         [[nodiscard]] auto proxy_count() const noexcept -> std::size_t {
             std::size_t count = 0;
@@ -426,9 +432,37 @@ export namespace config {
             return proxy_count() + routable_endpoint_count();
         }
         std::optional<DnsRouting> dns;
-        std::optional<CertificateConfig> certificate; std::optional<NtpConfig> ntp; ServicesConfig services; std::vector<ProxyProviderConfig> proxy_providers;
+        std::optional<CertificateConfig> certificate;
+        std::optional<NtpConfig> ntp;
+        ServicesConfig services;
         RoutingDefaults defaults{};
     };
+    [[nodiscard]] inline auto selector_index(Config const& config,std::string_view name) noexcept
+        -> std::optional<std::size_t> {
+        if (!config.selectors.empty() && config.selector_index.size()==config.selectors.size()) {
+            auto it=config.selector_index.find(name);
+            if (it==config.selector_index.end()) return {};
+            if (it->second<config.selectors.size() && config.selectors[it->second].name==name) return it->second;
+        }
+        auto group=std::ranges::find(config.selectors,name,&OutboundSelector::name);
+        if (group==config.selectors.end()) return {};
+        return static_cast<std::size_t>(group-config.selectors.begin());
+    }
+    [[nodiscard]] inline auto selector_member_index(OutboundSelector const& group,std::string_view name) noexcept
+        -> std::optional<std::size_t> {
+        auto it=std::ranges::find(group.members,name);
+        if (it==group.members.end()) return {};
+        return static_cast<std::size_t>(it-group.members.begin());
+    }
+    // Indices refer to the running configuration. A missing member keeps TCP
+    // unchanged. An empty UDP name lets the group choose a capable member.
+    struct SelectorUpdate {
+        std::size_t group;
+        std::optional<std::size_t> member;
+        std::string_view udp_member{};
+    };
+    [[nodiscard]] auto reselect_outbounds(Config const& running,std::span<SelectorUpdate const> updates)
+        -> std::expected<Config,std::string>;
     [[nodiscard]] auto reselect_outbounds(Config const& running,Config const& requested)
         -> std::expected<Config,std::string>;
     [[nodiscard]] auto configured_outbound_index(Config const&,std::string_view) -> std::optional<std::size_t>;
@@ -437,8 +471,7 @@ export namespace config {
     [[nodiscard]] auto selected_outbound(Config const&,std::string_view) noexcept -> std::string_view;
     [[nodiscard]] auto selected_udp_outbound(Config const&,std::string_view) noexcept -> std::string_view;
     [[nodiscard]] auto outbound_supports_udp(Config const&,std::string_view) noexcept -> bool;
-    enum class ReloadIdentity { full, dns_policy, process, tun_live }; struct ReloadIdentities { std::string full, dns_policy, process, tun_live; };
-    [[nodiscard, gnu::cold]] auto reload_identity(std::string_view input,ReloadIdentity scope=ReloadIdentity::full) -> std::expected<std::string,std::string>;
+    struct ReloadIdentities { std::string full, dns_policy, tun_live; };
     [[nodiscard, gnu::cold]] auto reload_identities(std::string_view input) -> std::expected<ReloadIdentities,std::string>;
     [[nodiscard]] auto detect_host_parallelism() noexcept -> unsigned;
     [[nodiscard]] auto detect_auto_parallelism() noexcept -> unsigned;
@@ -449,8 +482,18 @@ export namespace config {
     // Project the local control endpoint without resolving providers or loading routing resources.
     [[nodiscard]] auto parse_control_http(std::string_view input)
         -> std::expected<std::optional<ControlHttpConfig>, std::string>;
-    [[nodiscard, gnu::cold]] auto parse_kdl(std::string_view input) -> std::expected<Config, std::string>;
-    [[nodiscard, gnu::cold]] auto parse_provider_manifest(std::string_view input) -> std::expected<Config, std::string>;
+    [[nodiscard, gnu::cold]] auto parse_kdl(std::string_view input, ReloadIdentities* identities = nullptr) -> std::expected<Config, std::string>;
+#ifdef NEXUS_CONFIG_PROVIDER
+    // Management callers resolve subscriptions using the statically available
+    // configuration, then validate the expanded document with parse_kdl.
+    struct ProviderManifest {
+        Config config;
+        std::vector<ProxyProviderConfig> providers;
+        // An empty block still needs removal when publishing native KDL.
+        bool has_provider_block = false;
+    };
+    [[nodiscard, gnu::cold]] auto parse_provider_manifest(std::string_view input) -> std::expected<ProviderManifest, std::string>;
+#endif
     auto outbound_index(Config const&,std::string_view,std::optional<std::string> const&,std::string_view) -> std::optional<std::size_t>;
     auto bind_outbound_selectors(Config&,std::string_view,std::optional<std::string> const&) -> std::expected<void,std::string>;
     auto bind_outbound_dependencies(Config&,std::string_view,std::optional<std::string> const&) -> std::expected<void,std::string>;

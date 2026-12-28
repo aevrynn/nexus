@@ -5,6 +5,10 @@ case "${NEXUS_PKG_ONLY:-both}" in
     desktop) pkgname=('nexus-desktop') ;;
     *) pkgname=('nexus' 'nexus-desktop') ;;
 esac
+# A source build produces both entry points in the same mcpp invocation.
+if [[ -n "${NEXUS_TOOLS_BIN:-}" || ( -z "${NEXUS_PREBUILT_BIN:-}" && "${NEXUS_PKG_ONLY:-both}" != desktop ) ]]; then
+    pkgname+=('nexus-tools')
+fi
 pkgver="${NEXUS_PKGVER:-0.1.0}"
 pkgrel="${NEXUS_PKGREL:-1}"
 arch=('x86_64' 'aarch64')
@@ -48,19 +52,25 @@ _detect_slint_lib() {
 
 _mcpp_build_nexus() {
     local src_dir="$1" features="$2" out_path="$3"
-    local build_log="$srcdir/mcpp-$(echo "$features" | tr ',/' '--').log"
-    local lineage built_bin
+    shift 3
+    local build_log="$srcdir/mcpp-${out_path##*/}.log"
+    local lineage bin_dir
     (
         set -o pipefail
         cd "$src_dir"
-        mcpp --locked build --release --strict --print-fingerprint --features "$features" nexus 2>&1 \
+        mcpp --locked build --release --strict --print-fingerprint --features "$features" nxd "$@" 2>&1 \
             | tee "$build_log"
     )
     lineage="$(awk '/^Lineage:[[:space:]]+/ { print $2; exit }' "$build_log")"
     [[ -n "$lineage" ]] || { echo "ERROR: failed to extract mcpp lineage from $build_log" >&2; return 1; }
-    built_bin="$(find "$src_dir/target" -path "*/$lineage/bin/nexus" -type f -executable | head -n 1)"
-    [[ -x "$built_bin" ]] || { echo "ERROR: built nexus binary not found for lineage $lineage" >&2; return 1; }
-    install -Dm755 "$built_bin" "$out_path"
+    bin_dir="$(find "$src_dir/target" -type d -path "*/$lineage/bin" -print -quit)"
+    [[ -n "$bin_dir" && -x "$bin_dir/nxd" ]] || { echo "ERROR: built nxd binary not found for lineage $lineage" >&2; return 1; }
+    install -Dm755 "$bin_dir/nxd" "$out_path"
+    local target
+    for target in "$@"; do
+        [[ -x "$bin_dir/$target" ]] || { echo "ERROR: missing $target for lineage $lineage" >&2; return 1; }
+        install -Dm755 "$bin_dir/$target" "$srcdir/$target"
+    done
 }
 
 build() {
@@ -71,52 +81,59 @@ build() {
         # 1. Standalone full core binary
         if [[ -n "${NEXUS_PREBUILT_BIN:-}" ]]; then
             [[ -x "$NEXUS_PREBUILT_BIN" ]] || { echo "ERROR: NEXUS_PREBUILT_BIN is not executable: $NEXUS_PREBUILT_BIN" >&2; return 1; }
-            install -Dm755 "$NEXUS_PREBUILT_BIN" "$srcdir/nexus"
+            install -Dm755 "$NEXUS_PREBUILT_BIN" "$srcdir/nxd"
         else
             [[ -f "$src_dir/mcpp.toml" ]] || { echo "ERROR: Nexus checkout not found at $src_dir" >&2; return 1; }
             command -v mcpp >/dev/null 2>&1 || { echo "ERROR: mcpp required (or set NEXUS_PREBUILT_BIN)" >&2; return 1; }
-            _mcpp_build_nexus "$src_dir" "${NEXUS_FEATURES:-profile-linux}" "$srcdir/nexus"
+            local targets=()
+            [[ -n "${NEXUS_TOOLS_BIN:-}" ]] || targets+=(nxc)
+            _mcpp_build_nexus "$src_dir" "${NEXUS_FEATURES:-profile-linux,tailscale-outbound},split-tools" "$srcdir/nxd" "${targets[@]}"
         fi
+    fi
+
+    if [[ -n "${NEXUS_TOOLS_BIN:-}" ]]; then
+        [[ -x "$NEXUS_TOOLS_BIN" ]] || { echo "ERROR: NEXUS_TOOLS_BIN is not executable: $NEXUS_TOOLS_BIN" >&2; return 1; }
+        install -Dm755 "$NEXUS_TOOLS_BIN" "$srcdir/nxc"
     fi
 
     if [[ "$only" == "both" || "$only" == "desktop" ]]; then
         # 2. Private client-only core binary for nexus-desktop
         if [[ -n "${NEXUS_CLIENT_BIN:-}" ]]; then
             [[ -x "$NEXUS_CLIENT_BIN" ]] || { echo "ERROR: NEXUS_CLIENT_BIN is not executable: $NEXUS_CLIENT_BIN" >&2; return 1; }
-            install -Dm755 "$NEXUS_CLIENT_BIN" "$srcdir/nexus-client"
+            install -Dm755 "$NEXUS_CLIENT_BIN" "$srcdir/nxp"
         else
             [[ -f "$src_dir/mcpp.toml" ]] || { echo "ERROR: set NEXUS_CLIENT_BIN or provide full source checkout" >&2; return 1; }
             command -v mcpp >/dev/null 2>&1 || { echo "ERROR: mcpp required to build client-only core (or set NEXUS_CLIENT_BIN)" >&2; return 1; }
-            _mcpp_build_nexus "$src_dir" "${NEXUS_CLIENT_FEATURES:-profile-client-only,io-uring}" "$srcdir/nexus-client"
+            _mcpp_build_nexus "$src_dir" "${NEXUS_CLIENT_FEATURES:-profile-client-only,io-uring}" "$srcdir/nxp"
         fi
 
         # 3. Slint desktop GUI binary
         if [[ -n "${NEXUS_DESKTOP_BIN:-}" ]]; then
             [[ -x "$NEXUS_DESKTOP_BIN" ]] || { echo "ERROR: NEXUS_DESKTOP_BIN is not executable: $NEXUS_DESKTOP_BIN" >&2; return 1; }
-            install -Dm755 "$NEXUS_DESKTOP_BIN" "$srcdir/nexus-desktop"
+            install -Dm755 "$NEXUS_DESKTOP_BIN" "$srcdir/nxui"
         else
-            command -v mcpp >/dev/null 2>&1 || { echo "ERROR: mcpp required to build nexus-desktop (or set NEXUS_DESKTOP_BIN)" >&2; return 1; }
+            command -v mcpp >/dev/null 2>&1 || { echo "ERROR: mcpp required to build nxui (or set NEXUS_DESKTOP_BIN)" >&2; return 1; }
             local desktop_feat="gui"
             [[ -n "${NEXUS_SLINT_DIR:-}${SLINT_DIR:-}" ]] && desktop_feat="gui-local"
             local d_log="$srcdir/mcpp-desktop.log" d_lineage d_bin_dir
             (
                 set -o pipefail
                 cd "$src_dir/desktop"
-                mcpp --locked build --release --strict --print-fingerprint --features "$desktop_feat" nexus-desktop 2>&1 \
+                mcpp --locked build --release --strict --print-fingerprint --features "$desktop_feat" nxui 2>&1 \
                     | tee "$d_log"
             )
             d_lineage="$(awk '/^Lineage:[[:space:]]+/ { print $2; exit }' "$d_log")"
             [[ -n "$d_lineage" ]] || { echo "ERROR: failed to extract desktop mcpp lineage from $d_log" >&2; return 1; }
             d_bin_dir="$(find "$src_dir/desktop/target" -path "*/$d_lineage/bin" -type d | head -n 1)"
-            [[ -x "$d_bin_dir/nexus-desktop" ]] || { echo "ERROR: built nexus-desktop not found in $d_bin_dir" >&2; return 1; }
-            install -Dm755 "$d_bin_dir/nexus-desktop" "$srcdir/nexus-desktop"
+            [[ -n "$d_bin_dir" && -x "$d_bin_dir/nxui" ]] || { echo "ERROR: built nxui not found in $d_bin_dir" >&2; return 1; }
+            install -Dm755 "$d_bin_dir/nxui" "$srcdir/nxui"
             if [[ -f "$d_bin_dir/libslint_cpp.so" ]]; then
                 install -Dm755 "$d_bin_dir/libslint_cpp.so" "$srcdir/libslint_cpp.so"
             fi
         fi
 
         if [[ ! -f "$srcdir/libslint_cpp.so" ]]; then
-            slint_lib="$(_detect_slint_lib "${NEXUS_DESKTOP_BIN:-$srcdir/nexus-desktop}")"
+            slint_lib="$(_detect_slint_lib "${NEXUS_DESKTOP_BIN:-$srcdir/nxui}")"
             if [[ -n "$slint_lib" ]]; then
                 install -Dm755 "$slint_lib" "$srcdir/libslint_cpp.so"
             fi
@@ -197,7 +214,7 @@ _verify_core_elf() {
     target_arch="${CARCH:-$host_arch}"
     if [[ "$target_arch" == "$host_arch" ]]; then
         help_out="$(LLVM_PROFILE_FILE=/dev/null "$bin" --help)"
-        grep -q 'usage: nexus' <<< "$help_out"
+        grep -q "^usage: ${bin##*/} " <<< "$help_out"
         LLVM_PROFILE_FILE=/dev/null "$bin" --version --json >/dev/null
     fi
 
@@ -231,8 +248,8 @@ _verify_core_elf() {
 }
 
 _verify_desktop_elfs() {
-    _verify_elf_file "$srcdir/nexus-client" exec
-    _verify_elf_file "$srcdir/nexus-desktop" exec
+    _verify_elf_file "$srcdir/nxp" exec
+    _verify_elf_file "$srcdir/nxui" exec
     if [[ -f "$srcdir/libslint_cpp.so" ]]; then
         _verify_elf_file "$srcdir/libslint_cpp.so" dso
     fi
@@ -241,16 +258,19 @@ _verify_desktop_elfs() {
 check() {
     local only="${NEXUS_PKG_ONLY:-both}"
     if [[ "$only" == "both" || "$only" == "core" ]]; then
-        _verify_core_elf "$srcdir/nexus"
+        _verify_core_elf "$srcdir/nxd"
+    fi
+    if [[ " ${pkgname[*]} " == *" nexus-tools "* ]]; then
+        _verify_core_elf "$srcdir/nxc"
     fi
     if [[ "$only" == "both" || "$only" == "desktop" ]]; then
-        _verify_core_elf "$srcdir/nexus-client"
+        _verify_core_elf "$srcdir/nxp"
         _verify_desktop_elfs
 
         local d_phdr
-        d_phdr="$(LC_ALL=C readelf -lW "$srcdir/nexus-desktop")"
+        d_phdr="$(LC_ALL=C readelf -lW "$srcdir/nxui")"
         if grep -Eq 'GNU_STACK[[:space:]].*RWE' <<< "$d_phdr"; then
-            echo "ERROR: executable GNU_STACK detected in $srcdir/nexus-desktop" >&2
+            echo "ERROR: executable GNU_STACK detected in $srcdir/nxui" >&2
             return 1
         fi
     fi
@@ -261,23 +281,34 @@ package_nexus() {
     depends=()
     optdepends=(
         'systemd: systemd service integration'
+        'nexus-tools: command-line management and diagnostics'
         'ca-certificates: TLS root certificate store'
     )
 
     local src_dir
     src_dir="$(_nexus_src_dir)"
-    _verify_elf_file "$srcdir/nexus" exec
+    _verify_elf_file "$srcdir/nxd" exec
 
-    install -Dm755 "$srcdir/nexus" "$pkgdir/usr/bin/nexus"
+    install -Dm755 "$srcdir/nxd" "$pkgdir/usr/bin/nxd"
     install -Dm644 "$src_dir/include/nexus/core_c_api.h" "$pkgdir/usr/include/nexus/core_c_api.h"
-    install -Dm644 "$src_dir/packaging/systemd/nexus.service" "$pkgdir/usr/lib/systemd/system/nexus.service"
-    install -Dm644 "$src_dir/packaging/systemd/nexus@.service" "$pkgdir/usr/lib/systemd/system/nexus@.service"
+    install -Dm644 "$src_dir/packaging/systemd/nxd.service" "$pkgdir/usr/lib/systemd/system/nxd.service"
+    install -Dm644 "$src_dir/packaging/systemd/nxd@.service" "$pkgdir/usr/lib/systemd/system/nxd@.service"
     install -Dm644 "$src_dir/packaging/systemd/nexus-sysusers.conf" "$pkgdir/usr/lib/sysusers.d/nexus.conf"
     install -Dm644 "$src_dir/packaging/systemd/nexus.rules" "$pkgdir/usr/share/polkit-1/rules.d/50-nexus.rules"
-    install -Dm644 "$src_dir/packaging/completions/nexus.bash" "$pkgdir/usr/share/bash-completion/completions/nexus"
-    install -Dm644 "$src_dir/packaging/completions/_nexus" "$pkgdir/usr/share/zsh/site-functions/_nexus"
-    install -Dm644 "$src_dir/packaging/completions/nexus.fish" "$pkgdir/usr/share/fish/vendor_completions.d/nexus.fish"
+    bash "$src_dir/packaging/completions/install-linux.sh" nxd "$pkgdir/usr/share"
     install -Dm644 "$src_dir/packaging/README.md" "$pkgdir/usr/share/doc/nexus/README.md"
+}
+
+package_nexus-tools() {
+    pkgdesc='Nexus command-line management tools and diagnostics'
+    depends=()
+    optdepends=('ca-certificates: TLS root certificate store' 'nexus: local proxy service')
+    local src_dir
+    src_dir="$(_nexus_src_dir)"
+    _verify_elf_file "$srcdir/nxc" exec
+    install -Dm755 "$srcdir/nxc" "$pkgdir/usr/bin/nxc"
+    bash "$src_dir/packaging/completions/install-linux.sh" nxc "$pkgdir/usr/share"
+    install -Dm644 "$src_dir/packaging/README.md" "$pkgdir/usr/share/doc/nexus-tools/README.md"
 }
 
 package_nexus-desktop() {
@@ -291,12 +322,12 @@ package_nexus-desktop() {
     src_dir="$(_nexus_src_dir)"
     _verify_desktop_elfs
 
-    install -Dm755 "$srcdir/nexus-desktop" "$pkgdir/usr/bin/nexus-desktop"
-    install -Dm755 "$srcdir/nexus-client" "$pkgdir/usr/lib/nexus-desktop/nexus"
+    install -Dm755 "$srcdir/nxui" "$pkgdir/usr/bin/nxui"
+    install -Dm755 "$srcdir/nxp" "$pkgdir/usr/lib/nexus-desktop/nxp"
     if [[ -f "$srcdir/libslint_cpp.so" ]]; then
         install -Dm755 "$srcdir/libslint_cpp.so" "$pkgdir/usr/lib/nexus-desktop/libslint_cpp.so"
         if command -v patchelf >/dev/null 2>&1; then
-            patchelf --set-rpath '$ORIGIN/../lib/nexus-desktop' "$pkgdir/usr/bin/nexus-desktop"
+            patchelf --set-rpath '$ORIGIN/../lib/nexus-desktop' "$pkgdir/usr/bin/nxui"
         fi
     fi
     install -Dm644 "$src_dir/packaging/desktop/nexus-desktop.desktop" "$pkgdir/usr/share/applications/nexus-desktop.desktop"

@@ -250,13 +250,11 @@ namespace cli::tun_enabled {
         if (outer->size == 4) { io::ipv4_address::bytes_type b{}; std::ranges::copy(outer->view(), b.begin()); peer_ = {io::ipv4_address(b), outbound_.port}; }
         else peer_ = {io::ipv6_address(outer->bytes), outbound_.port};
         if (options_.socket_mark) outbound_.tcp_options.binding.routing_mark = options_.socket_mark;
-        auto fp = tls::parse_fingerprint(config::tls_fingerprint_name(outbound_.fingerprint));
-        if (!fp) return std::unexpected("CONNECT-IP TUN TLS fingerprint is invalid");
         quic::TransportOptions transport{std::chrono::milliseconds(outbound_.handshake_timeout_ms), std::chrono::milliseconds(outbound_.idle_timeout_ms), outbound_.native_bytes, true};
         transport.max_udp_payload_size = std::min<std::size_t>(1452, options_.mtu + 64);
         auto group = outbound_.key_exchange == config::TlsKeyExchange::x25519 ? 0x001d : 0x11ec;
         auto loaded = masque::ClientProfile::load(outbound_.server_name, outbound_.ca_file, outbound_.authority, outbound_.bearer_file,
-            group, outbound_.key_exchange == config::TlsKeyExchange::x25519_mlkem768_only, transport, *fp,
+            group, outbound_.key_exchange == config::TlsKeyExchange::x25519_mlkem768_only, transport, outbound_.fingerprint,
             outbound_.certificate_sha256, outbound_.remote_public_key_spki);
         if (!loaded) return std::unexpected(loaded.error());
         profile_ = std::move(*loaded);

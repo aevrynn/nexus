@@ -113,6 +113,7 @@ int main() {
         {RuleSet{{{"ip-cidr","10.0.0.0/8"},{"domain","yes.example"}}},{ProgramActionKind::route,1}},
         {RuleSet{},{ProgramActionKind::sniff}}
     };
+    deferred[0].source_index = 17;
     auto ordered=RouteProgram::compile(deferred,2);if(!ordered)return 24;
     auto uncertain=ordered->preflight({.explicit_domain="no.example"});
     auto definite=ordered->preflight({.explicit_domain="yes.example"});
@@ -125,15 +126,21 @@ int main() {
     ProgramCursor cursor;
     auto waiting=cursor.poll(*ordered,{.explicit_domain="no.example"});
     if(!waiting || waiting->kind!=ProgramPreflightKind::uncertain || cursor.index()!=0 || cursor.poll(*program,{}))return 26;
+    if(cursor.active_rule(*ordered))return 26;
     auto action=cursor.poll(*ordered,{.explicit_domain="no.example",.ip="192.0.2.1"});
     if(!action || !action->step || action->step->action.kind!=ProgramActionKind::sniff || cursor.poll(*ordered,{}))return 27;
+    auto pending_rule=cursor.active_rule(*ordered);
+    if(!pending_rule || pending_rule->source_index!=1 || cursor.active_rule(*program))return 27;
     auto stale=*action->step;stale.next_index++;
     if(cursor.complete(stale) || !cursor.complete(*action->step) || cursor.index()!=2)return 28;
     auto end=cursor.poll(*ordered,{});
     if(!end || end->kind!=ProgramPreflightKind::exhausted || !cursor.terminal() || cursor.poll(*ordered,{}))return 29;
+    if(cursor.active_rule(*ordered))return 29;
     ProgramCursor terminal;
     auto selected=terminal.poll(*ordered,{.explicit_domain="yes.example"});
     if(!selected || !selected->step || !terminal.terminal() || terminal.complete(*selected->step))return 30;
+    auto decision=terminal.active_rule(*ordered);
+    if(!decision || decision->source_index!=17 || decision->domain_source!=DomainSource::explicit_target)return 30;
     std::array<ProgramAddress,2> addresses{{{{10,1,2,3},4},{{192,0,2,7},4}}};
     std::vector<ProgramRule> multi{
         {RuleSet{{{"and","",{{"ip-cidr","10.0.0.0/8"},{"ip-cidr","192.0.2.0/24"}}}}},{ProgramActionKind::route,1}},

@@ -35,12 +35,8 @@ namespace config {
     }
 
     auto find_selector(Config const& config, std::string_view name) noexcept -> OutboundSelector const* {
-        if (!config.selectors.empty() && config.selector_index.size() == config.selectors.size()) {
-            auto it = config.selector_index.find(name);
-            return it == config.selector_index.end() ? nullptr : &config.selectors[it->second];
-        }
-        auto group = std::ranges::find(config.selectors, name, &OutboundSelector::name);
-        return group == config.selectors.end() ? nullptr : &*group;
+        auto index = selector_index(config, name);
+        return index ? &config.selectors[*index] : nullptr;
     }
 
     static auto physical_outbound_index(Config const& config,std::string_view direct,std::optional<std::string> const& block,std::string_view name)
@@ -85,22 +81,7 @@ namespace config {
 
     auto pick_initial_udp_member(Config const&, OutboundSelector const&) noexcept -> std::string_view;
 
-    auto bind_outbound_selectors(Config& config,std::string_view direct,std::optional<std::string> const& block)
-        -> std::expected<void,std::string> {
-        populate_physical_index(config,direct,block);
-        config.selector_index.clear();
-        config.selector_index.reserve(config.selectors.size());
-        for (std::uint32_t index=0;index<config.selectors.size();++index) {
-            auto const& selector=config.selectors[index];
-            if (config.physical_index.contains(selector.name) ||
-                !config.selector_index.emplace(selector.name,index).second)
-                return kdl::error("outbound names must be unique");
-        }
-        if (!config.selectors.empty()) {
-            for (auto const& ep : config.endpoints)
-                if (!ep.is_routable() && config.selector_index.contains(ep.name))
-                    return kdl::error("outbound names must be unique");
-        }
+    static auto resolve_selector_members(Config& config) -> std::expected<void,std::string> {
         std::vector<policy::DependencyEdge> edges;
         for (std::size_t index=0;index<config.selectors.size();++index) {
             for (auto const& member : config.selectors[index].members) {
@@ -115,9 +96,11 @@ namespace config {
         for (auto index : *order) {
             auto& selector=config.selectors[index];
             selector.selected_leaf=selector.selected.empty() ? std::string_view{} : selected_outbound(config,selector.selected);
+            // The chosen name can borrow selected_udp itself.
             auto udp_pick = pick_initial_udp_member(config, selector);
-            selector.selected_udp = std::string(udp_pick);
-            selector.selected_udp_leaf = udp_pick.empty() ? std::string_view{} : selected_udp_outbound(config, udp_pick);
+            if (udp_pick != selector.selected_udp) selector.selected_udp = udp_pick;
+            selector.selected_udp_leaf = selector.selected_udp.empty() ? std::string_view{} :
+                selected_udp_outbound(config, selector.selected_udp);
             auto probes=selector.mode==OutboundGroupMode::fallback || selector.mode==OutboundGroupMode::url_test;
             selector.uses_balance=selector.mode==OutboundGroupMode::load_balance;
             selector.uses_split_udp=selector.selected_udp_leaf!=selector.selected_leaf;
@@ -135,23 +118,41 @@ namespace config {
         return {};
     }
 
-    auto reselect_outbounds(Config const& running,Config const& requested) -> std::expected<Config,std::string> {
-        if (running.selectors.size()!=requested.selectors.size())
-            return kdl::error("selector definitions require restart");
-        auto next=running;
-        next.outbound_display_names=requested.outbound_display_names;
-        for (auto& selector : next.selectors) {
-            auto const* wanted=find_selector(requested,selector.name);
-            if (!wanted || wanted->members!=selector.members ||
-                wanted->mode!=selector.mode || wanted->probe!=selector.probe)
-                return kdl::error("selector definitions require restart");
-            selector.selected=wanted->selected;
-            selector.selected_udp=wanted->selected_udp;
+    auto bind_outbound_selectors(Config& config,std::string_view direct,std::optional<std::string> const& block)
+        -> std::expected<void,std::string> {
+        populate_physical_index(config,direct,block);
+        config.selector_index.clear();
+        config.selector_index.reserve(config.selectors.size());
+        for (std::uint32_t index=0;index<config.selectors.size();++index) {
+            auto const& selector=config.selectors[index];
+            if (config.physical_index.contains(selector.name) ||
+                !config.selector_index.emplace(selector.name,index).second)
+                return kdl::error("outbound names must be unique");
         }
+        if (!config.selectors.empty()) {
+            for (auto const& ep : config.endpoints)
+                if (!ep.is_routable() && config.selector_index.contains(ep.name))
+                    return kdl::error("outbound names must be unique");
+        }
+        return resolve_selector_members(config);
+    }
 
+    static auto finish_reselection(Config const& running,Config&& next) -> std::expected<Config,std::string> {
         auto const& direct=next.direct_outbound_name;
         auto const& block=next.block_outbound_name;
-        if (auto bound=bind_outbound_selectors(next,direct,block); !bound) return std::unexpected(bound.error());
+        // Reselection preserves the running definitions and their slot order.
+        bool indexed=next.selector_index.size()==next.selectors.size() && next.physical_index.contains(direct) &&
+            next.physical_index.size()==1+std::size_t{block.has_value()}+next.tunnel_count();
+        if (indexed) {
+            for (auto const& [name, slot] : next.selector_index) {
+                if (slot>=next.selectors.size() || next.selectors[slot].name!=name) {
+                    indexed=false;
+                    break;
+                }
+            }
+        }
+        auto resolved=indexed ? resolve_selector_members(next) : bind_outbound_selectors(next,direct,block);
+        if (!resolved) return std::unexpected(std::move(resolved.error()));
         auto same_detour=[&](auto const& entry) {
             auto const& outbound=[&]() -> auto const& {
                 if constexpr (requires { entry.config.connection; }) return entry.config.connection;
@@ -183,6 +184,37 @@ namespace config {
         if (auto bound=bind_indexed_dependencies(next,direct,block); !bound)
             return std::unexpected(std::move(bound.error()));
         return next;
+    }
+
+    auto reselect_outbounds(Config const& running,Config const& requested) -> std::expected<Config,std::string> {
+        if (running.selectors.size()!=requested.selectors.size())
+            return kdl::error("selector definitions require restart");
+        auto next=running;
+        next.outbound_display_names=requested.outbound_display_names;
+        for (auto& selector : next.selectors) {
+            auto const* wanted=find_selector(requested,selector.name);
+            if (!wanted || wanted->members!=selector.members ||
+                wanted->mode!=selector.mode || wanted->probe!=selector.probe)
+                return kdl::error("selector definitions require restart");
+            selector.selected=wanted->selected;
+            selector.selected_udp=wanted->selected_udp;
+        }
+        return finish_reselection(running,std::move(next));
+    }
+
+    auto reselect_outbounds(Config const& running,std::span<SelectorUpdate const> updates)
+        -> std::expected<Config,std::string> {
+        auto next=running;
+        for (auto const& update : updates) {
+            if (update.group>=next.selectors.size()) return kdl::error("unknown selector group");
+            auto& group=next.selectors[update.group];
+            if (update.member) {
+                if (*update.member>=group.members.size()) return kdl::error("unknown selector member");
+                group.selected=group.members[*update.member];
+            }
+            group.selected_udp=update.udp_member;
+        }
+        return finish_reselection(running,std::move(next));
     }
 
     auto bind_outbound_dependencies(Config& config,std::string_view direct,std::optional<std::string> const& block)

@@ -21,9 +21,9 @@ mimalloc-dep = { path = "mimalloc-dep" }
 nexus = { path = "../..", default-features = false }
 
 [features]
-full = ["nexus/profile-linux-base", "nexus/tailscale-outbound"]
+full = ["nexus/profile-linux-base", "nexus/tailscale-outbound", "nexus/runtime-only"]
 client-only = ["nexus/profile-client-only"]
-runtime-only = ["nexus/runtime-only"]
+split-tools = ["nexus/profile-linux-base", "nexus/tailscale-outbound", "nexus/split-tools"]
 # Optional static io_uring backend (built from pinned liburing source in 3rdparty/mcpp-index).
 io-uring = ["nexus/io-uring"]
 android-sidecar = ["nexus/android-sidecar"]
@@ -56,6 +56,16 @@ opt = "z"
 lto = false
 strip = false
 
-[targets.nexus]
+[targets.nxd]
 kind = "bin"
 main = { from = "nexus/nexus-cli" }
+
+[targets.nxp]
+kind = "bin"
+main = { from = "nexus/nexus-cli" }
+required_features = ["client-only"]
+
+[targets.nxc]
+kind = "bin"
+main = { from = "nexus/nexus-tools-cli" }
+required_features = ["split-tools"]

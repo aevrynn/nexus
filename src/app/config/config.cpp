@@ -13,8 +13,8 @@ import config.routing;
 namespace config {
     namespace g = ::glaze;
     auto parse_logging(g::KdlNode const&) -> std::expected<logging::Config,std::string>;
-    auto is_extra_top_level(std::string_view) noexcept -> bool;
-    auto parse_extra_top_level(kdl::Node const&,Config&) -> std::expected<void,std::string>;
+    auto parse_services_node(g::KdlNode const&, ServicesConfig&) -> std::expected<void, std::string>;
+    auto parse_certificate_providers_node(kdl::Node const&, std::vector<CertificateProviderConfig>&) -> std::expected<void, std::string>;
     auto logging_paths(g::KdlDocument const&) -> std::vector<std::string>;
     auto dns_ipv4(std::string_view) -> std::optional<std::array<std::uint8_t,4>>;
     auto dns_hostname(std::string_view) -> bool;
@@ -46,11 +46,17 @@ namespace config {
     auto is_process_option(std::string_view) noexcept -> bool;
     auto parse_process_option(kdl::Node const&, Config&) -> std::expected<void, std::string>;
     auto parse_workers_node(kdl::Node const&, Config&, bool&) -> std::expected<void, std::string>;
-    auto parse_kdl(std::string_view input) -> std::expected<Config, std::string> {
+    auto normalized_reload_identities(g::KdlDocument&) -> std::expected<ReloadIdentities, std::string>;
+    auto parse_kdl(std::string_view input, ReloadIdentities* identities) -> std::expected<Config, std::string> {
         auto document = kdl::read_document(input);
         if (!document) return std::unexpected(document.error());
         Config result; result.host_parallelism = detect_host_parallelism();
         if (auto norm=normalize_groups(*document,false,&result.outbound_display_names); !norm) return std::unexpected(norm.error());
+        if (identities) {
+            auto ids = normalized_reload_identities(*document);
+            if (!ids) return std::unexpected(std::move(ids.error()));
+            *identities = std::move(*ids);
+        }
         bool inbound_seen = false, workers_seen = false, dns_seen = false;
         std::optional<std::string> direct, block;
         std::optional<Route> route;
@@ -99,8 +105,11 @@ namespace config {
                 auto parsed=parse_ntp_block(node);
                 if (!parsed) return std::unexpected(parsed.error());
                 result.ntp=std::move(*parsed);
-            } else if (is_extra_top_level(node.name)) {
-                if (auto ok=parse_extra_top_level(node,result); !ok) return std::unexpected(ok.error());
+            } else if (node.name == "services") {
+                if (auto ok=parse_services_node(node,result.services); !ok) return std::unexpected(std::move(ok.error()));
+            } else if (node.name == "certificate-providers") {
+                if (auto ok=parse_certificate_providers_node(node,result.certificate_providers); !ok)
+                    return std::unexpected(std::move(ok.error()));
             } else if (node.name == "workers") {
                 if (auto ok = parse_workers_node(node, result, workers_seen); !ok) return std::unexpected(std::move(ok.error()));
             } else if (is_process_option(node.name)) {
@@ -229,12 +238,17 @@ namespace config {
             return error("outbound names must be unique");
         for(auto& client:result.http_clients) {
             if(!result.dns) return error("HTTP client requires a DNS block");
-            auto group=std::ranges::find(result.selectors,client.outbound,&OutboundSelector::name);
-            if (group!=result.selectors.end() && (group->uses_probe || group->uses_balance))
-                return error("HTTP client requires a manual outbound group");
-            auto outbound=outbound_index(result,*direct,block,client.outbound);
-            if(!outbound || *outbound==1) return error("HTTP client outbound is not available");
-            client.outbound_index=*outbound;
+            std::string_view name=client.outbound;
+            if (auto group=result.selector_index.find(name); group!=result.selector_index.end()) {
+                auto const& selector=result.selectors[group->second];
+                if (selector.uses_probe || selector.uses_balance)
+                    return error("HTTP client requires a manual outbound group");
+                name=selector.selected_leaf;
+            }
+            auto outbound=result.physical_index.find(name);
+            if (outbound==result.physical_index.end() || outbound->second==1)
+                return error("HTTP client outbound is not available");
+            client.outbound_index=outbound->second;
             if (client.resolver.empty() && route->defaults.default_domain_resolver)
                 client.resolver = *route->defaults.default_domain_resolver;
             if (client.resolver.empty()) return error("HTTP client requires domain-resolver");

@@ -138,14 +138,14 @@ routing {{
             try:
                 for _ in range(120):
                     if proc.poll() is not None:
-                        raise RuntimeError(f"nexus exited early ({proc.returncode}): {log.read_text(errors='replace')}")
+                        raise RuntimeError(f"nxd exited early ({proc.returncode}): {log.read_text(errors='replace')}")
                     try:
                         if http_req(ctrl, "GET", "/v1/health", token)[0] == 200:
                             break
                     except OSError:
                         await asyncio.sleep(0.03)
                 else:
-                    raise RuntimeError("nexus did not become healthy")
+                    raise RuntimeError("nxd did not become healthy")
 
                 # Warmup TCP, UDP, DNS, and ad-hoc probe before recording baseline FDs/RSS
                 for _ in range(4):
@@ -325,14 +325,14 @@ routing {{
                     try:
                         deadline = loop.time() + duration_s
                         while not stop_flag.is_set() and loop.time() < deadline:
-                            assert proc.poll() is None, f"nexus crashed mid-soak ({proc.returncode}): {log.read_text(errors='replace')}"
+                            assert proc.poll() is None, f"nxd crashed mid-soak ({proc.returncode}): {log.read_text(errors='replace')}"
                             cur_fds, cur_rss = proc_stats(proc.pid)
                             peak_fds, peak_rss = max(peak_fds, cur_fds), max(peak_rss, cur_rss)
                             await asyncio.sleep(min(0.5, max(0, deadline - loop.time())))
                     finally:
                         stop_flag.set()
                 assert not errors, f"soak worker errors: {errors[:5]}"
-                assert proc.poll() is None, f"nexus exited unexpectedly ({proc.returncode})"
+                assert proc.poll() is None, f"nxd exited unexpectedly ({proc.returncode})"
                 assert counts["tcp"] >= 20 and counts["udp"] >= 20 and counts["dns"] >= 20, counts
                 assert counts["sse_status"] >= 10 and counts["sse_conn"] >= 10, counts
                 assert counts["reloads"] >= 2 and counts["sighup"] >= 2 and counts["probes"] >= 4, counts

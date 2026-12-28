@@ -53,7 +53,7 @@
 | [app-policy](../../src/app/policy/) | 本地规则加载、DNS 策略、全局出站选择与离线路由解释。GUI 使用结构化结果，CLI 提供输出格式和断言 |
 | [diagnostics](../../src/app/diagnostics/) | 可由客户端与命令行复用的诊断逻辑 |
 | [control_api](../../src/app/control_api/) | 本地 IPC、HTTP API、事件流、指标与嵌入式 Web 控制台 |
-| [tools](../../src/app/tools/) | [运行入口](../../src/app/tools/main.cpp)、[管理命令](../../src/app/tools/management.cpp)、[运行时装配](../../src/app/tools/proxy_run.cppm)、[运行时 C 接口](../../src/app/tools/core_c_api.cpp)及平台集成。公共头文件见 [core_c_api.h](../../include/nexus/core_c_api.h)。 |
+| [tools](../../src/app/tools/) | [`nxd` 和 `nxp` 的运行入口](../../src/app/tools/main.cpp)、[`nxc` 管理入口](../../src/app/tools/tools_main.cpp)、[管理命令](../../src/app/tools/management.cpp)、[运行时装配](../../src/app/tools/proxy_run.cppm)、[运行时 C 接口](../../src/app/tools/core_c_api.cpp)及平台集成。公共头文件见 [core_c_api.h](../../include/nexus/core_c_api.h)。 |
 
 ## 其他目录
 
@@ -61,7 +61,7 @@
 | --- | --- |
 | [根清单](../../mcpp.toml)、[mcpp](../../mcpp/) | 工作区、独立内核和核心库目标、各平台构建入口、PGO 插件及嵌入式消费者 |
 | [3rdparty](../../3rdparty/) | [依赖配方、补丁和模块封装](../build/third-party-modules.md) |
-| [desktop](../../desktop/README.md)、[android](../../android/README.md)、[apple](../../apple/README.md)、[web](../../web/README.md) | Slint、Jetpack Compose、SwiftUI 客户端和 Web 控制台 |
+| [desktop](../../desktop/README.md)、[android](../../android/README.md)、[apple](../../apple/README.md)、[web](../../web/README.md) | Slint 桌面应用 `nxui`、Jetpack Compose 与 SwiftUI 客户端和 Web 控制台 |
 | [tests](../../tests/)、[tools/nexus-tidy](../../tools/nexus-tidy/) | 单元与集成测试、模糊测试、工作区隔离检查和静态分析插件 |
 | [scripts](../../scripts/)、[packaging](../../packaging/README.md) | 构建与验证脚本、安装包和系统服务资源 |
 

@@ -66,7 +66,7 @@ namespace {
             env.xdg_runtime_dir = "/run/user/1000";
             env.path_env = "/usr/local/bin:/usr/bin";
             env.is_executable = [](std::filesystem::path const& p) {
-                return p == "/usr/libexec/nexus-desktop/nexus" || p == "/opt/nexus/bin/nexus" || p == "/usr/bin/nexus";
+                return p == "/usr/libexec/nexus-desktop/nxp" || p == "/opt/nexus/bin/nxp" || p == "/usr/bin/nxp";
             };
 
             auto p = desktop::resolve_desktop_paths(env);
@@ -75,62 +75,68 @@ namespace {
             expect(p.cache_dir == "/xdg/cache/nexus-desktop", "Linux cache dir = $XDG_CACHE_HOME/nexus-desktop");
             expect(p.log_dir == "/xdg/state/nexus-desktop/logs", "Linux log dir = $XDG_STATE_HOME/nexus-desktop/logs");
             expect(p.runtime_dir == "/run/user/1000/nexus-desktop", "Linux runtime dir = $XDG_RUNTIME_DIR/nexus-desktop");
-            expect(p.core_binary_path == "/usr/libexec/nexus-desktop/nexus" &&
+            expect(p.core_binary_path == "/usr/libexec/nexus-desktop/nxp" &&
                    p.core_source == desktop::CoreBinarySource::system_libexec,
-                "Linux Core lookup prefers /usr/libexec/nexus-desktop/nexus over exe-adjacent and PATH");
+                "Linux Core lookup prefers /usr/libexec/nexus-desktop/nxp over exe-adjacent and PATH");
 
-            // /usr/lib/nexus-desktop/nexus beats /usr/libexec/nexus-desktop/nexus
+            // /usr/lib/nexus-desktop/nxp beats /usr/libexec/nexus-desktop/nxp
             env.is_executable = [](std::filesystem::path const& p2) {
-                return p2 == "/usr/lib/nexus-desktop/nexus" || p2 == "/usr/libexec/nexus-desktop/nexus";
+                return p2 == "/usr/lib/nexus-desktop/nxp" || p2 == "/usr/libexec/nexus-desktop/nxp";
             };
             auto p_lib = desktop::resolve_desktop_paths(env);
-            expect(p_lib.core_binary_path == "/usr/lib/nexus-desktop/nexus" &&
+            expect(p_lib.core_binary_path == "/usr/lib/nexus-desktop/nxp" &&
                    p_lib.core_source == desktop::CoreBinarySource::system_lib,
-                "Linux Core lookup prefers /usr/lib/nexus-desktop/nexus first among system locations");
+                "Linux Core lookup prefers /usr/lib/nexus-desktop/nxp first among system locations");
 
             // User override beats all system locations!
             desktop::DesktopPathOverrides ov{};
-            ov.core_binary_path = "/custom/bin/nexus";
+            ov.core_binary_path = "/custom/bin/nxp";
             ov.data_dir = "/srv/nexus-gui-data";
             ov.log_dir = "/srv/nexus-gui-logs";
             env.is_executable = [](std::filesystem::path const& p3) {
-                return p3 == "/custom/bin/nexus" || p3 == "/usr/lib/nexus-desktop/nexus";
+                return p3 == "/custom/bin/nxp" || p3 == "/usr/lib/nexus-desktop/nxp";
             };
             auto p_ov = desktop::resolve_desktop_paths(env, ov);
-            expect(p_ov.core_binary_path == "/custom/bin/nexus" &&
+            expect(p_ov.core_binary_path == "/custom/bin/nxp" &&
                    p_ov.core_source == desktop::CoreBinarySource::user_override &&
                    p_ov.data_dir == "/srv/nexus-gui-data" && p_ov.log_dir == "/srv/nexus-gui-logs",
                 "User path overrides take top precedence");
 
             // Exe-adjacent beats PATH when system lib/libexec absent
             env.is_executable = [](std::filesystem::path const& p4) {
-                return p4 == "/opt/nexus/bin/nexus" || p4 == "/usr/bin/nexus";
+                return p4 == "/opt/nexus/bin/nxp" || p4 == "/usr/bin/nxp";
             };
             auto p_adj = desktop::resolve_desktop_paths(env);
-            expect(p_adj.core_binary_path == "/opt/nexus/bin/nexus" &&
+            expect(p_adj.core_binary_path == "/opt/nexus/bin/nxp" &&
                    p_adj.core_source == desktop::CoreBinarySource::bundled_adjacent,
-                "Exe-adjacent ./nexus beats PATH");
+                "Exe-adjacent ./nxp beats PATH");
 
-            // R3-M5: Portable tarball layout <exe_dir>/../lib/nexus-desktop/nexus resolves as bundled_adjacent
+            // R3-M5: Portable tarball layout <exe_dir>/../lib/nexus-desktop/nxp resolves as bundled_adjacent
             env.is_executable = [](std::filesystem::path const& p5) {
-                return p5 == "/opt/nexus/lib/nexus-desktop/nexus" ||
-                       p5 == "/usr/lib/nexus-desktop/nexus" ||
-                       p5 == "/opt/nexus/bin/nexus";
+                return p5 == "/opt/nexus/lib/nexus-desktop/nxp" ||
+                       p5 == "/usr/lib/nexus-desktop/nxp" ||
+                       p5 == "/opt/nexus/bin/nxp";
             };
             auto p_rel_lib = desktop::resolve_desktop_paths(env);
-            expect(p_rel_lib.core_binary_path == "/opt/nexus/lib/nexus-desktop/nexus" &&
+            expect(p_rel_lib.core_binary_path == "/opt/nexus/lib/nexus-desktop/nxp" &&
                    p_rel_lib.core_source == desktop::CoreBinarySource::bundled_adjacent,
-                "Portable tarball ../lib/nexus-desktop/nexus resolves ahead of system lib and exe-adjacent");
+                "Portable tarball ../lib/nexus-desktop/nxp resolves ahead of system lib and exe-adjacent");
 
-            // System package install (/usr/bin/nexus-desktop + /usr/lib/nexus-desktop/nexus) stays system_lib
+            // System package install (/usr/bin/nxui + /usr/lib/nexus-desktop/nxp) stays system_lib
             env.exe_dir = "/usr/bin";
             env.is_executable = [](std::filesystem::path const& p6) {
-                return p6 == "/usr/lib/nexus-desktop/nexus";
+                return p6 == "/usr/lib/nexus-desktop/nxp";
             };
             auto p_sys_pkg = desktop::resolve_desktop_paths(env);
-            expect(p_sys_pkg.core_binary_path == "/usr/lib/nexus-desktop/nexus" &&
+            expect(p_sys_pkg.core_binary_path == "/usr/lib/nexus-desktop/nxp" &&
                    p_sys_pkg.core_source == desktop::CoreBinarySource::system_lib,
-                "System package /usr/bin + /usr/lib/nexus-desktop/nexus classifies as system_lib");
+                "System package /usr/bin + /usr/lib/nexus-desktop/nxp classifies as system_lib");
+            env.is_executable = [](std::filesystem::path const& path) {
+                return path == "/usr/bin/nxd" || path == "/usr/bin/nxc" || path == "/usr/bin/nxui";
+            };
+            auto missing = desktop::resolve_desktop_paths(env);
+            expect(missing.core_source == desktop::CoreBinarySource::missing && missing.core_binary_path.filename() == "nxp",
+                "Desktop never launches the daemon, management CLI or itself as a client runtime");
         }
 
         // Windows standard + portable mode + Core lookup priority
@@ -142,13 +148,14 @@ namespace {
             wenv.localappdata = "C:/Users/Alice/AppData/Local";
             wenv.path_env = "C:/Windows/System32";
             wenv.is_executable = [](std::filesystem::path const& p) {
-                return p.filename() == "nexus.exe";
+                return p.filename() == "nxp.exe";
             };
             auto wp = desktop::resolve_desktop_paths(wenv);
             expect(wp.data_dir.generic_string().ends_with("/NexusDesktop") &&
                    wp.cache_dir.generic_string().ends_with("/NexusDesktop/cache") &&
                    wp.log_dir.generic_string().ends_with("/NexusDesktop/logs") &&
                    wp.control_socket_path() == R"(\\.\pipe\nexus-desktop-control)" &&
+                   wp.core_binary_path == wenv.exe_dir / "nxp.exe" &&
                    wp.core_source == desktop::CoreBinarySource::bundled_adjacent,
                 "Windows paths follow %APPDATA%\\NexusDesktop & %LOCALAPPDATA%\\NexusDesktop\\{cache,logs}");
 
@@ -179,10 +186,10 @@ namespace {
 
             // paths.json save/load/reset round-trip
             auto pj = dir / "paths.json";
-            desktop::DesktopPathOverrides ov{.core_binary_path = "/bin/nexus", .service_config_path = "/etc/nexus/config.kdl", .data_dir = "/tmp/d", .log_dir = "/tmp/l"};
+            desktop::DesktopPathOverrides ov{.core_binary_path = "/bin/nxp", .service_config_path = "/etc/nexus/config.kdl", .data_dir = "/tmp/d", .log_dir = "/tmp/l"};
             expect(desktop::save_path_overrides(pj, ov).has_value(), "save_path_overrides succeeds");
             auto loaded_ov = desktop::load_path_overrides(pj);
-            expect(loaded_ov.core_binary_path == "/bin/nexus" && loaded_ov.service_config_path == ov.service_config_path &&
+            expect(loaded_ov.core_binary_path == "/bin/nxp" && loaded_ov.service_config_path == ov.service_config_path &&
                    loaded_ov.data_dir == "/tmp/d" && loaded_ov.log_dir == "/tmp/l",
                 "load_path_overrides round-trips cleanly");
             expect(desktop::save_path_overrides(pj, {}).has_value(), "reset empty overrides removes override values");

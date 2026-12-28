@@ -42,7 +42,15 @@ namespace route_config {
                 fingerprint(*data);
                 if (file.format == config::RuleFormat::srs && state)
                     mapped = input.map_srs(*data, file.ip_cidr_match_source, *state);
-                if (!mapped) {
+                if (file.format == config::RuleFormat::nxmm && !file.url.empty()) {
+                    auto table = input.open_remote_nxmm(key);
+                    if (!table) return std::unexpected("DNS rule-set: " + table.error());
+                    // DNS limits apply to expanded CIDRs and the complete
+                    // predicate tree, including the implicit OR at the root.
+                    auto decoded = ::rules::nxmm_to_ruleset(**table, file.ip_cidr_match_source);
+                    if (!decoded) return std::unexpected("DNS rule-set: " + decoded.error().message);
+                    parsed = std::move(*decoded);
+                } else if (!mapped) {
                     auto decoded = ::rules::parse_rule_input(*data, rule_input_format(file.format), file.ip_cidr_match_source);
                     if (!decoded) return std::unexpected("DNS rule-set: " + decoded.error().message);
                     parsed = std::move(*decoded);

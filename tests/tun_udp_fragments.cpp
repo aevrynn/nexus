@@ -9,6 +9,7 @@ import cli.tun_udp_quic;
 import dns.message;
 import net.datagram_frame;
 import net.udp_dial;
+import platform.ip_address;
 import rules;
 import sniff.route_tcp;
 import sniff.udp_quic;
@@ -36,6 +37,74 @@ static auto fragment(Bytes const& packet, std::size_t start, std::size_t length,
     return part;
 }
 
+struct UdpTestPolicy {
+    rules::RouteProgram program;
+    std::size_t fallback = 1;
+    std::chrono::milliseconds sniff_timeout{100};
+    sniff::UnknownRoutePolicy unknown_policy = sniff::UnknownRoutePolicy::skip;
+    std::uint32_t sniff_max_bytes = 65535;
+};
+
+static auto udp_destination() -> bool {
+    using namespace cli::tun_enabled;
+    using namespace rules;
+    std::vector<ProgramRule> steps{
+        {RuleSet{}, {.kind=ProgramActionKind::route_options, .udp_adaptive_timeout=true,
+            .override_address="192.0.2.8", .override_port=53, .udp_disable_domain_unmapping=true}},
+        {RuleSet{}, {.kind=ProgramActionKind::sniff, .sniff_override_destination=true}},
+        {RuleSet{{{"and","",{{"domain","site.example"},{"port","443"},{"ip-cidr","203.0.113.1/32"}}}}},
+            {.kind=ProgramActionKind::route, .outbound=2, .override_port=8443}, DomainSource::sniffed}
+    };
+    auto compiled = RouteProgram::compile(steps, 3);
+    if (!compiled) return false;
+    UdpTestPolicy policy{std::move(*compiled), 0};
+    auto update = [&] {
+        auto program = RouteProgram::compile(steps, 3);
+        if (!program) return false;
+        policy.program = std::move(*program);
+        return true;
+    };
+    std::array<std::uint8_t, 4> ip{203,0,113,1};
+    auto start = std::chrono::steady_clock::now();
+    auto deadline = start + std::chrono::seconds(10);
+    bool cacheable = true;
+    std::optional<std::size_t> rule;
+    std::uint32_t idle = 0;
+    auto select = [&](std::span<std::uint8_t const> payload, sniff::QuicProbeResult const* hello = nullptr) {
+        return TunUdpProxyOps::route_ordered_udp(payload,
+            ProgramInput{.port=443, .network=Network::udp, .ip_bytes=std::span(ip)}, policy, start, deadline,
+            nullptr, {}, 0, 60000, &idle, hello, nullptr, nullptr, &cacheable, &rule);
+    };
+    sniff::QuicProbeResult hello{sniff::QuicProbeStatus::matched, "site.example", "chrome"};
+    auto route = select({}, &hello);
+    auto expected = platform::parse_ip_address("192.0.2.8");
+    if (!route || route->outbound != 2 || route->dial_address != expected || route->dial_port != 8443 ||
+        !route->udp_disable_domain_unmapping || rule != 2 || cacheable || idle != 30000) return false;
+    steps.pop_back();
+    if (!update()) return false;
+    auto fallback = select({}, &hello);
+    if (!fallback || fallback->outbound || fallback->dial_address != expected || fallback->dial_port != 53 ||
+        !fallback->udp_disable_domain_unmapping || rule || cacheable) return false;
+    steps[0].action.override_address.reset();
+    if (!update() || select({}, &hello)) return false;
+    auto query = dns::make_query(0x4020, {"site.example", 1});
+    if (!query) return false;
+    auto dns_route = select(*query);
+    if (!dns_route || dns_route->dial_address || dns_route->dial_port != 53 || idle != 10000) return false;
+    steps.pop_back();
+    if (!update() || !select({}) || idle != 30000 || cacheable) return false;
+    steps[0].action.override_address = "other.example";
+    if (!update() || select({})) return false;
+    steps[0].action.override_address = "2001:db8::1";
+    if (!update() || select({})) return false;
+    steps[0] = {RuleSet{}, {ProgramActionKind::route, 2}};
+    if (!update() || !select({}) || rule != 0 || !cacheable) return false;
+    steps.insert(steps.begin(), ProgramRule{RuleSet{{{"port","443"}}}, {ProgramActionKind::hijack_dns}});
+    if (!update() || !select({}) || rule != 1 || cacheable) return false;
+    auto hijacked = select(*query);
+    return hijacked && hijacked->kind == ProgramActionKind::hijack_dns && !cacheable && !rule;
+}
+
 static auto quic_routing() -> bool {
     using namespace cli::tun_enabled;
     using namespace rules;
@@ -48,13 +117,7 @@ static auto quic_routing() -> bool {
     };
     auto compiled = RouteProgram::compile(steps, 3);
     if (!compiled) return false;
-    struct Policy {
-        RouteProgram program;
-        std::size_t fallback = 1;
-        std::chrono::milliseconds sniff_timeout{100};
-        sniff::UnknownRoutePolicy unknown_policy = sniff::UnknownRoutePolicy::skip;
-        std::uint32_t sniff_max_bytes = 65535;
-    } policy{std::move(*compiled)};
+    UdpTestPolicy policy{std::move(*compiled)};
     UdpQuicFlowKey key{false, {10,0,0,2}, 43210, {203,0,113,1}, 443};
     CachedUdpRoute cache;
     auto start = std::chrono::steady_clock::now();
@@ -282,6 +345,7 @@ namespace {
 }
 
 int main() {
+    if (!udp_destination()) return 34;
     if (!proxy_xudp(false) || !proxy_xudp(true)) return 33;
     if (!proxy_shutdown(false) || !proxy_shutdown(true)) return 32;
     if (!quic_routing()) return 31;

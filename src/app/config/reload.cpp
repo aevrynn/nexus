@@ -180,60 +180,67 @@ namespace config {
         return std::move(config.control_http);
     }
 
-    namespace {
-        auto strip_reload_base(auto& doc) -> void {
-            std::erase_if(doc, [](auto const& node) { return node.name == "log"; });
-            auto strip_outbound = [](Node& outbound) {
-                if (outbound.name != "outbound" && outbound.name != "endpoint") return;
-                std::erase_if(outbound.properties, [](auto const& kv) { return kv.first == "display-name"; });
-                auto type = text_property(outbound, "type");
-                bool is_sel = outbound.name == "outbound" && type && *type == "selector";
-                std::erase_if(outbound.children, [is_sel](auto const& field) {
-                    return field.name == "display-name" || (is_sel && field.name == "selected");
-                });
-            };
-            for (auto& node : doc) {
-                if (node.name == "outbounds" || node.name == "endpoints")
-                    for (auto& child : node.children) strip_outbound(child);
-                else if (node.name == "outbound" || node.name == "endpoint")
-                    strip_outbound(node);
+    // The KDL writer terminates every top-level node with a newline. Reuse
+    // that encoding across the three views without cloning the routing tree.
+    // Restore the normalized document for the parser, including selector choices.
+    auto normalized_reload_identities(g::KdlDocument& document) -> std::expected<ReloadIdentities, std::string> {
+        ReloadIdentities ids;
+        g::KdlDocument frame(1);
+        auto& node = frame.front();
+        struct HiddenField { Node* owner; std::size_t index; Node value; };
+        std::vector<HiddenField> hidden;
+        auto hide = [&](Node& owner, std::string_view key) {
+            auto& fields = owner.children;
+            for (std::size_t i = fields.size(); i-- > 0;) {
+                if (fields[i].name != key) continue;
+                hidden.push_back({&owner, i, std::move(fields[i])});
+                fields.erase(fields.begin() + static_cast<std::ptrdiff_t>(i));
             }
-        }
-        auto strip_dns_policy_scope(auto& doc) -> void {
-            std::erase_if(doc, [](auto const& node) { return node.name == "inbounds"; });
-            for (auto& node : doc)
-                if (node.name == "dns")
-                    std::erase_if(node.children, [](auto const& field) { return field.name == "listen"; });
-        }
-        auto strip_process_scope(auto& doc) -> void {
-            std::erase_if(doc, [](auto const& node) { return node.name == "dns"; });
-        }
-        auto strip_tun_live_scope(auto& doc) -> void {
-            std::erase_if(doc, [](auto const& node) { return node.name == "routing"; });
-            for (auto& node : doc)
-                if (node.name == "dns")
-                    std::erase_if(node.children, [](auto const& field) {
-                        return field.name != "listen" && field.name != "fake-ip";
-                    });
-            std::erase_if(doc, [](auto const& node) { return node.name == "dns" && node.children.empty(); });
-        }
-    }
+        };
+        auto hide_selection = [&](Node& child) {
+            if (child.name != "outbound") return;
+            if (auto type = text_property(child, "type"); type && *type == "selector") hide(child, "selected");
+        };
+        for (auto& top : document) {
+            if (top.name == "log") continue;
+            node = std::move(top);
+            if (node.name == "outbounds") {
+                for (auto& child : node.children) hide_selection(child);
+            } else hide_selection(node);
 
-    auto reload_identity(std::string_view input, ReloadIdentity scope) -> std::expected<std::string, std::string> {
-        auto document = kdl::read_document(input);
-        if (!document) return std::unexpected(std::move(document.error()));
-        if (auto normalized = normalize_groups(*document); !normalized)
-            return std::unexpected(std::move(normalized.error()));
-        strip_reload_base(*document);
-        if (scope == ReloadIdentity::tun_live) {
-            strip_tun_live_scope(*document);
-        } else {
-            if (scope != ReloadIdentity::full) strip_dns_policy_scope(*document);
-            if (scope == ReloadIdentity::process) strip_process_scope(*document);
+            auto encoded = g::write_kdl_document(frame);
+            if (!encoded) return error("cannot compare reload configuration");
+            ids.full.append(*encoded);
+            if (node.name == "dns") {
+                Node tun{.name = node.name, .tag = node.tag, .arguments = node.arguments, .properties = node.properties};
+                for (auto const& field : node.children)
+                    if (field.name == "listen" || field.name == "fake-ip") tun.children.push_back(field);
+                if (!tun.children.empty()) {
+                    std::swap(tun, node);
+                    auto live = g::write_kdl_document(frame);
+                    if (!live) return error("cannot compare reload configuration");
+                    ids.tun_live.append(*live);
+                    std::swap(tun, node);
+                }
+                hide(node, "listen");
+                if (!hidden.empty()) {
+                    auto policy = g::write_kdl_document(frame);
+                    if (!policy) return error("cannot compare reload configuration");
+                    ids.dns_policy.append(*policy);
+                } else ids.dns_policy.append(*encoded);
+            } else {
+                if (node.name != "inbounds") ids.dns_policy.append(*encoded);
+                if (node.name != "routing") ids.tun_live.append(*encoded);
+            }
+            while (!hidden.empty()) {
+                auto& item = hidden.back();
+                auto& fields = item.owner->children;
+                fields.insert(fields.begin() + static_cast<std::ptrdiff_t>(item.index), std::move(item.value));
+                hidden.pop_back();
+            }
+            top = std::move(node);
         }
-        auto encoded = g::write_kdl_document(*document);
-        if (!encoded) return error("cannot compare reload configuration");
-        return std::move(*encoded);
+        return ids;
     }
 
     auto reload_identities(std::string_view input) -> std::expected<ReloadIdentities, std::string> {
@@ -241,37 +248,6 @@ namespace config {
         if (!document) return std::unexpected(std::move(document.error()));
         if (auto normalized = normalize_groups(*document); !normalized)
             return std::unexpected(std::move(normalized.error()));
-        strip_reload_base(*document);
-        auto full = g::write_kdl_document(*document);
-        if (!full) return error("cannot compare reload configuration");
-        // Snapshot only the tiny dns nodes before in-place tun_live stripping so large
-        // outbound tables are never deep-copied just to compute tun_live.
-        std::vector<std::pair<std::size_t, Node>> saved_dns;
-        for (std::size_t i = 0; i < document->size(); ++i)
-            if ((*document)[i].name == "dns") saved_dns.emplace_back(i, (*document)[i]);
-        std::vector<std::pair<std::size_t, Node>> saved_routing;
-        for (std::size_t i = 0; i < document->size(); ++i)
-            if ((*document)[i].name == "routing") saved_routing.emplace_back(i, (*document)[i]);
-        strip_tun_live_scope(*document);
-        auto tun_live = g::write_kdl_document(*document);
-        if (!tun_live) return error("cannot compare reload configuration");
-        // Restore dns and routing nodes in reverse order for dns_policy/process scopes.
-        std::erase_if(*document, [](auto const& node) { return node.name == "dns"; });
-        std::vector<std::pair<std::size_t, Node>> restore;
-        restore.reserve(saved_dns.size() + saved_routing.size());
-        for (auto& item : saved_dns) restore.push_back(std::move(item));
-        for (auto& item : saved_routing) restore.push_back(std::move(item));
-        std::ranges::sort(restore, {}, &std::pair<std::size_t, Node>::first);
-        for (auto& [idx, node] : restore) {
-            auto pos = std::min(idx, document->size());
-            document->insert(document->begin() + static_cast<std::ptrdiff_t>(pos), std::move(node));
-        }
-        strip_dns_policy_scope(*document);
-        auto dns_policy = g::write_kdl_document(*document);
-        if (!dns_policy) return error("cannot compare reload configuration");
-        strip_process_scope(*document);
-        auto process = g::write_kdl_document(*document);
-        if (!process) return error("cannot compare reload configuration");
-        return ReloadIdentities{std::move(*full), std::move(*dns_policy), std::move(*process), std::move(*tun_live)};
+        return normalized_reload_identities(*document);
     }
 }

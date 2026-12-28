@@ -1,3 +1,5 @@
+import { WorkspaceState } from "../workspace_state.slint";
+import { ControlInspectState } from "../control_inspect_state.slint";
 import { I18n } from "../i18n.slint";
 import { Motion } from "../motion.slint";
 import { Theme } from "../theme.slint";
@@ -194,7 +196,16 @@ export component DashboardSessionCard inherits Rectangle {
             Rectangle { height: 1px; background: Theme.hairline-subtle; }
         }
 
-        ActionIngressRow {
+        if WorkspaceState.service-mode && root.core-running && ControlInspectState.runtime-health-available : SessionKvRow {
+            label: I18n.t("TUN 模式", "TUN Mode");
+            value: !ControlInspectState.tun-healthy ? I18n.t("异常", "Degraded")
+                : ControlInspectState.service-tun-active ? I18n.t("已开启", "On") : I18n.t("未开启", "Off");
+        }
+        if WorkspaceState.service-mode && root.core-running && ControlInspectState.runtime-health-available : SessionKvRow {
+            label: I18n.t("监听器", "Listeners");
+            value: "\{ControlInspectState.listener-count}";
+        }
+        if !WorkspaceState.service-mode : ActionIngressRow {
             label: I18n.t("TUN 模式", "TUN Mode");
             active: root.tun-enabled;
             dot-color: Theme.live-emerald;
@@ -204,7 +215,7 @@ export component DashboardSessionCard inherits Rectangle {
             clicked => { root.open-tun(); }
         }
 
-        ActionIngressRow {
+        if !WorkspaceState.service-mode : ActionIngressRow {
             label: I18n.t("本地入站", "Local inbound");
             active: root.inbound-proto-count > 0;
             dot-color: Theme.accent;

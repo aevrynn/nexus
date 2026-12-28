@@ -132,13 +132,13 @@ routing { final "direct"; }
 )kdl");
         std::string a0 = "check", a1 = cfg_path.string();
         char* argv[] = {a0.data(), a1.data(), nullptr};
-        require(nexus_check(2, argv) != 0, "nexus check must fail when local DNS rule-set is missing");
+        require(nexus_check(2, argv) != 0, "nxd check must fail when local DNS rule-set is missing");
 
         write_text(dir.path / "missing_dns_rules.kdl", "rule type=\"domain\" value=\"example.test\"\n");
-        require(nexus_check(2, argv) == 0, "nexus check must succeed once local DNS rule-set exists");
+        require(nexus_check(2, argv) == 0, "nxd check must succeed once local DNS rule-set exists");
 
         write_text(dir.path / "missing_dns_rules.kdl", "rule type=\"ip-cidr\" value=\"192.0.2.0/24\"\n");
-        require(nexus_check(2, argv) != 0, "nexus check must fail when local DNS rule-set has unsupported condition");
+        require(nexus_check(2, argv) != 0, "nxd check must fail when local DNS rule-set has unsupported condition");
 
         auto remote_cfg = dir.path / "dns_remote.kdl";
         auto fake_ca = dir.path / "ca.pem";
@@ -157,8 +157,8 @@ routing {{ final "direct"; }}
 )kdl", fake_ca.string()));
         std::string r1 = remote_cfg.string();
         char* rargv[] = {a0.data(), r1.data(), nullptr};
-        require(nexus_check(2, rargv) == 0, "nexus check keeps offline placeholder support for remote DNS rule-set");
-        std::println("  [PASS] R4 P2-1 nexus check validates local DNS rule-sets (and keeps offline remote check)");
+        require(nexus_check(2, rargv) == 0, "nxd check keeps offline placeholder support for remote DNS rule-set");
+        std::println("  [PASS] R4 P2-1 nxd check validates local DNS rule-sets (and keeps offline remote check)");
     }
 
     auto test_r4_p2_2_state_cli_respects_directory() -> void {
@@ -263,7 +263,7 @@ routing { final "direct"; }
 
         std::string a0 = "check", a1 = "-C", a2 = conf_d.string(), a3 = "--host-override", a4 = ov.string();
         char* argv[] = {a0.data(), a1.data(), a2.data(), a3.data(), a4.data(), nullptr};
-        require(nexus_check(5, argv) == 0, "nexus check -C dir --host-override dir/99-override.kdl succeeds");
+        require(nexus_check(5, argv) == 0, "nxd check -C dir --host-override dir/99-override.kdl succeeds");
         std::println("  [PASS] R4 P2-6 explicit --host-override inside config-dir is excluded from shard scan");
     }
 

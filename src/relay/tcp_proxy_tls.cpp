@@ -59,9 +59,7 @@ namespace relay {
                     .max_bytes = tls_cfg.tls_fragment.max_bytes,
                     .fallback_delay_ms = tls_cfg.tls_fragment.fallback_delay_ms,
                 };
-                auto fp = tls::parse_fingerprint(config::tls_fingerprint_name(tls_cfg.fingerprint));
-                if (!fp) return std::unexpected("invalid HTTP CONNECT TLS fingerprint");
-                auto shaped = tls::ShapedClientProfile::create(std::move(*identity), *fp);
+                auto shaped = tls::ShapedClientProfile::create(std::move(*identity), tls_cfg.fingerprint);
                 if (!shaped) return std::unexpected(shaped.error());
                 return Profile{std::move(*shaped), std::move(*ech)};
             }

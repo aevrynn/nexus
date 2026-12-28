@@ -111,6 +111,14 @@ export namespace dns {
         // An empty answer is not a negative-cache result.
         std::optional<std::uint32_t> ttl;
     };
+    namespace detail {
+        // Only use the parsed form immediately after validating the wire against
+        // this transaction and question. The wire entry points below do both.
+        [[nodiscard]] auto address_response_options(Response const&, bool accept_edns,
+            std::optional<ClientSubnet> const&) -> std::expected<void, MessageError>;
+        [[nodiscard]] auto address_chain(Response const&, Question const&) -> std::expected<AddressAnswer, MessageError>;
+        [[nodiscard]] auto valid_negative_answer(Response const&, AddressAnswer const&) noexcept -> bool;
+    }
     // Validate the same restricted ASCII names accepted by make_query, strip
     // a trailing root dot and lowercase ASCII in place. Root remains ".".
     // Invalid inputs are left unchanged.

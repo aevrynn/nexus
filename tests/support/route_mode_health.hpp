@@ -1,5 +1,108 @@
 #pragma once
 
+auto test_selector_restore_after_reload() -> void {
+    auto base = config::parse_kdl(R"(
+inbounds { socks5 "in" { listen "127.0.0.1:1080"; authentication "none"; } }
+outbounds {
+    direct
+    block
+    socks5 "tcp" { server "127.0.0.1:1081"; }
+    socks5 "long-datagram-member-surviving-the-reload" { server "127.0.0.1:1082"; udp #true; }
+    selector "manual" { members "direct" "tcp"; }
+    selector "final" { members "manual" "block"; }
+    url-test "auto" {
+        members "direct" "tcp" "long-datagram-member-surviving-the-reload"
+        probe-url "http://127.0.0.1:80/204"
+    }
+}
+routing { final "final"; }
+)");
+    expect(base.has_value(), base ? "" : base.error());
+    constexpr std::string_view datagram = "long-datagram-member-surviving-the-reload";
+    auto prior = *base;
+    auto& automatic = prior.selectors[2];
+    automatic.selected = "tcp";
+    automatic.selected_udp = datagram;
+    std::array choices{
+        cli::SelectorChoice{"final", "block"},
+        cli::SelectorChoice{"manual", "tcp"},
+        cli::SelectorChoice{"auto", "tcp"},
+        cli::SelectorChoice{"removed", "gone"},
+    };
+    std::vector<cli::SelectorChoice> stale;
+    auto restored = *base;
+    cli::run_detail::restore_selector_choices(restored, choices, nullptr, &stale, &prior);
+    expect(stale.size() == 3 && stale[0].group == "auto" && stale[1].group == "removed" &&
+           stale[2].group == "final" && stale[2].member == "block", "prune invalid choices before incompatible ones");
+    expect(config::selected_outbound(restored, "auto") == "tcp" &&
+           config::selected_udp_outbound(restored, "auto") == datagram &&
+           config::selected_outbound(restored, "final") == "tcp" &&
+           restored.default_outbound == config::configured_outbound_index(restored, "tcp"),
+           "automatic and compatible manual choices survive an invalid final selection");
+    expect(base->default_outbound == 0 && config::selected_outbound(*base, "manual") == "direct" &&
+           config::selected_outbound(*base, "auto") == "direct", "retries leave the source configuration intact");
+    auto tags = cli::run_detail::build_group_tag_map(restored);
+    expect(tags && tags->default_group == 1, "selector index resolves a nested default group");
+
+    // An older generation may have a different declaration order or no name index.
+    automatic.selected = "deleted";
+    std::swap(prior.selectors[0], prior.selectors[2]);
+    expect(config::selector_index(prior, "auto") == 0, "a reordered selector resolves by name");
+    auto udp_only = *base;
+    cli::run_detail::restore_selector_choices(udp_only, {}, nullptr, nullptr, &prior);
+    expect(config::selected_outbound(udp_only, "auto") == "direct" &&
+           config::selected_udp_outbound(udp_only, "auto") == datagram,
+           "a removed TCP member does not discard the surviving UDP selection");
+    prior.selectors[0].selected = "tcp";
+    prior.selectors[0].selected_udp = "deleted";
+    prior.selector_index.clear();
+    auto tcp_only = *base;
+    cli::run_detail::restore_selector_choices(tcp_only, {}, nullptr, nullptr, &prior);
+    expect(config::selected_outbound(tcp_only, "auto") == "tcp" &&
+           config::selected_udp_outbound(tcp_only, "auto") == "direct",
+           "an unavailable UDP member preserves the new default");
+    config::SelectorUpdate invalid{base->selectors.size(), 0};
+    expect(!config::reselect_outbounds(*base, std::span(&invalid, 1)), "reject stale selector indices");
+    invalid = {0, base->selectors[0].members.size()};
+    expect(!config::reselect_outbounds(*base, std::span(&invalid, 1)), "reject stale member indices");
+
+    base->physical_index.clear();
+    base->selector_index.clear();
+    config::SelectorUpdate manual{0, 1};
+    auto rebuilt = config::reselect_outbounds(*base, std::span(&manual, 1));
+    expect(rebuilt && rebuilt->selector_index.size() == base->selectors.size() &&
+           rebuilt->default_outbound == config::configured_outbound_index(*rebuilt, "tcp"),
+           "reselection rebuilds missing indices before binding nested groups");
+    std::optional<config::Config> running(std::move(*rebuilt));
+    auto health = cli::run_detail::OutboundGroupHealth::create(*running);
+    expect(health.has_value(), health ? "" : health.error());
+    auto names = route_config::outbound_names(*running);
+    std::vector<cli::run_detail::Listener> listeners;
+    cli::run_detail::ControlOperations operations;
+    cli::LocalControl control;
+    auto run = [&](std::string_view group, std::string_view member, auto& publish) {
+        std::array<std::string_view, 3> command{"select", group, member};
+        return cli::run_detail::control_request(listeners, running, 1, names, command, publish, std::nullopt,
+            nullptr, &*health, cli::ControlRole::administrator, operations, control);
+    };
+    auto reject = [](config::Config const& staged, std::string_view group, std::string_view member, bool persist)
+        -> std::expected<bool, std::string> {
+        expect(!persist && config::selected_outbound(staged, group) == member, "automatic override is staged first");
+        return std::unexpected("publish rejected");
+    };
+    auto failed = run("auto", "tcp", reject);
+    expect(!failed && failed.error() == "publish rejected" && !health->override_member(2) &&
+           config::selected_outbound(*running, "auto") == "direct", "failed publication preserves choice and override");
+    auto uncertain = [](config::Config const&, std::string_view, std::string_view, bool persist)
+        -> std::expected<bool, std::string> {
+        expect(persist, "manual choices request persistence");
+        return false;
+    };
+    auto active = run("manual", "direct", uncertain);
+    expect(!active && active.error() == "selector-active-persistence-uncertain" &&
+           config::selected_outbound(*running, "manual") == "direct", "uncertain persistence keeps published choice");
+}
+
 auto test_r3_p2_2_group_health_network_generation() -> void {
     constexpr std::string_view kdl = R"kdl(
 inbounds { socks5 "in" { listen "127.0.0.1:1080"; authentication "none"; }; }
@@ -46,6 +149,18 @@ routing { final "auto-grp"; })kdl";
     expect(http_snap.groups.size() == 1 && http_snap.groups[0].members.size() == 1 &&
            http_snap.groups[0].members[0].state == "up",
         "R3 P2-2 HTTP /v1/outbounds reports up (not stale) with net_gen=1 and no direct_network");
+    auto metrics = [&] {
+        return cli::run_detail::build_control_api_snapshot(listeners, running, 1, names, &net_snap, &*health,
+            ops, ctrl, nullptr, control_api::SnapshotFields::listeners | control_api::SnapshotFields::metrics);
+    };
+    auto counts = metrics();
+    expect(counts.control_generation == ops.generation() && counts.groups.size() == 1 &&
+           counts.groups[0].members_up == 1 && counts.groups[0].members.empty() &&
+           counts.groups[0].name == "auto-grp" && counts.groups[0].mode == "url-test",
+           "metrics use per-group counts without allocating member rows");
+    ++net_snap.generation;
+    expect(metrics().groups[0].members_up == 0, "stale network generation does not count as up");
+    --net_snap.generation;
 
     auto before = health->version();
     auto ticket = ops.track_probe(health->trigger_probe(0));
@@ -165,6 +280,10 @@ routing { final "bal"; })kdl";
     using Ids = std::vector<std::size_t>;
     expect(health && original && bal && original->groups[1] == Ids{2, 3, 3, 4} &&
            original->udp_groups[1] == Ids{3, 3, 4}, "mixed group has two aliases of one UDP-capable leaf");
+    auto leaf = cli::run_detail::resolve_outbound_member_meta(*cfg, "a", 3);
+    auto alias = cli::run_detail::resolve_outbound_member_meta(*cfg, "alias", 3);
+    expect(leaf.type == "socks5" && alias.type == "selector",
+           "group display distinguishes a selector from its observed leaf");
     std::vector<std::shared_ptr<relay::OutboundProbe>> probes;
     auto accept = [&](auto p) { probes.push_back(std::move(p)); return true; };
     auto complete = [&](std::array<std::uint32_t, 4> results) {

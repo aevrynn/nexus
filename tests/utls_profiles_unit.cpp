@@ -84,11 +84,7 @@ namespace {
     }
 
     auto profiles() -> void {
-        constexpr std::array names{
-            "chrome","chrome-133","chrome-155","chrome-158","chrome-159","edge","edge-133","edge-155","edge-158","edge-159",
-            "firefox","firefox-135","firefox-148","firefox-161","firefox-162",
-            "safari","safari-18","safari-26","safari-26.3","safari-27",
-            "ios","ios-18","ios-26.3","ios-27","android","android-11","android-16","android-17"};
+        constexpr std::array names{"chrome","edge","firefox","safari","ios","android"};
         constexpr std::array<std::uint16_t,6> legacy{0xc02b,0xc02f,0xc02c,0xc030,0xcca8,0xcca9};
         for (auto name:names) {
             auto preset=tls::parse_fingerprint(name);
@@ -131,24 +127,9 @@ namespace {
                 tcp.cipher_suites.size(),tcp.extensions.size(),quic.cipher_suites.size(),quic.extensions.size());
             std::println("  {} {}",ja4(tcp,false),ja4(quic,true));
         }
-        require(tls::parse_fingerprint("chrome")==tls::parse_fingerprint("chrome-133") &&
-            tls::parse_fingerprint("chrome")==tls::parse_fingerprint("chrome-155") &&
-            tls::parse_fingerprint("chrome")==tls::parse_fingerprint("chrome-158") &&
-            tls::parse_fingerprint("chrome")==tls::parse_fingerprint("chrome-159") &&
-            tls::parse_fingerprint("edge")==tls::parse_fingerprint("edge-155") &&
-            tls::parse_fingerprint("edge")==tls::parse_fingerprint("edge-158") &&
-            tls::parse_fingerprint("edge")==tls::parse_fingerprint("edge-159") &&
-            tls::parse_fingerprint("firefox")==tls::parse_fingerprint("firefox-135") &&
-            tls::parse_fingerprint("firefox")==tls::parse_fingerprint("firefox-148") &&
-            tls::parse_fingerprint("firefox")==tls::parse_fingerprint("firefox-161") &&
-            tls::parse_fingerprint("firefox")==tls::parse_fingerprint("firefox-162") &&
-            tls::parse_fingerprint("safari")==tls::parse_fingerprint("safari-18") &&
-            tls::parse_fingerprint("safari")==tls::parse_fingerprint("safari-26.3") &&
-            tls::parse_fingerprint("safari")==tls::parse_fingerprint("safari-27") &&
-            tls::parse_fingerprint("ios")==tls::parse_fingerprint("ios-26.3") &&
-            tls::parse_fingerprint("ios")==tls::parse_fingerprint("ios-27") &&
-            tls::parse_fingerprint("android")==tls::parse_fingerprint("android-16") &&
-            tls::parse_fingerprint("android")==tls::parse_fingerprint("android-17"),"versioned aliases");
+        for (auto name : {"chrome-133", "chrome-159", "edge-159", "firefox-162",
+                          "safari-26.3", "ios-26.3", "android-17", "chrome_auto"})
+            require(!tls::parse_fingerprint(name), "browser version labels are not selectable profiles");
         require(tls::fingerprint_baseline(tls::Fingerprint::chrome)=="chrome-159" &&
             tls::fingerprint_baseline(tls::Fingerprint::edge)=="edge-159" &&
             tls::fingerprint_baseline(tls::Fingerprint::firefox)=="firefox-162" &&

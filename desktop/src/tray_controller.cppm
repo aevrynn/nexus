@@ -48,6 +48,7 @@ export namespace desktop {
         bool operator==(TraySnapshot const&) const = default;
         TrayState state = TrayState::offline;
         bool core_running = false;
+        bool service_mode = false;
         bool window_visible = true;
         bool system_proxy_enabled = false;
         bool tun_enabled = false;

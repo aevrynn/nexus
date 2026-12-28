@@ -6,7 +6,7 @@
     <string>org.nexus.core.daemon</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/usr/local/bin/nexus</string>
+        <string>/usr/local/bin/nxd</string>
         <string>-D</string>
         <string>/usr/local/var/lib/nexus</string>
         <string>run</string>

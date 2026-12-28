@@ -177,7 +177,7 @@ namespace packet::endpoint_tun_detail {
         if (!tun) {
             if (auto const* werr = std::get_if<WintunError>(&tun.error())) {
                 if (*werr == WintunError::dll_missing)
-                    return std::unexpected("Windows system TUN requires wintun.dll next to nexus executable");
+                    return std::unexpected("Windows system TUN requires wintun.dll next to the running executable");
             }
             return std::unexpected("cannot create Windows Wintun adapter (requires Administrator privileges)");
         }

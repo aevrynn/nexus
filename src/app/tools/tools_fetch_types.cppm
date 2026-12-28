@@ -1,6 +1,7 @@
-// Pure URL/argument parser and result formatters for `nexus tools fetch`.
+// Pure URL/argument parser and result formatters for `nxc tools fetch`.
 export module cli.tools_fetch;
 import std;
+import cli.commands;
 import encoding.json;
 import http.connect;
 import http.header;
@@ -50,8 +51,8 @@ export namespace cli::fetch {
         bool body_truncated = false;
     };
 
-    inline constexpr std::string_view kFetchUsage =
-        "usage: nexus tools fetch <url> [options]\n"
+    inline constexpr cli::Usage kFetchUsage{
+        "usage: {} tools fetch <url> [options]\n"
         "options:\n"
         "  -c, --config <path>          Optional KDL config file (default: direct)\n"
         "  -o, --outbound <tag>         Route through configured outbound or group\n"
@@ -62,7 +63,7 @@ export namespace cli::fetch {
         "      --timeout-ms <N>         Request timeout in milliseconds (default: 10000)\n"
         "      --max-body-preview <N>   Max body preview bytes (default: 2048)\n"
         "      --ca-file <path>         Custom CA bundle for HTTPS verification\n"
-        "      --json                   Emit structured JSON output\n";
+        "      --json                   Emit structured JSON output\n"};
 
     inline auto parse_fetch_url(std::string_view text) -> std::expected<ParsedFetchUrl, std::string> {
         if (text.empty() || std::ranges::any_of(text, [](unsigned char c) {

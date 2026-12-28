@@ -131,7 +131,7 @@ async def measure(binary, root, mode, seed, cpu):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("nexus", type=Path)
+    parser.add_argument("nexus", metavar="nxd", type=Path)
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--trials", type=int, default=5)
     parser.add_argument("--core-cpu", type=int)

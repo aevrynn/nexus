@@ -65,7 +65,7 @@ private data class LaunchRequest(
 /**
  * Non-root Android VpnService coordinating the TUN descriptor (with Self-Inside-VPN Protect-FD
  * default & OFF/EXCLUDE/INCLUDE per-app split tunneling), Proxy-Only mode, Doze/Screen-Off power
- * saving, crash-sentinel tracking, and isolated native libnexus.so sidecar lifecycle.
+ * saving, crash-sentinel tracking, and isolated native libnxp.so sidecar lifecycle.
  */
 class NexusVpnService : VpnService() {
     private lateinit var supervisor: CoreProcessSupervisor

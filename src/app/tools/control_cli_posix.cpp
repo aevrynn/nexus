@@ -1,16 +1,157 @@
 module;
+#ifdef NEXUS_CONTROL_SEQPACKET
+#include <cerrno>
+#include <cstddef>
+#include <sys/socket.h>
+#include <sys/un.h>
+#endif
 #include <unistd.h>
 
 module cli.local_control;
 import std;
+import cli.commands;
 import capy;
 import corosio;
 import cli.control_types;
+#ifdef NEXUS_CONTROL_SEQPACKET
+import platform.unique_fd;
+#endif
 
 namespace cli {
+#ifdef NEXUS_CONTROL_SEQPACKET
+    namespace control_detail {
+        using ControlReply = std::expected<std::string, std::pair<int, std::string>>;
+        using ControlClock = std::chrono::steady_clock;
+
+        static auto request_error(std::string message) {
+            return std::unexpected(std::pair{1, std::move(message)});
+        }
+
+        // Keep the 64 KiB packet buffer out of the suspended coroutine frame.
+        // No value means the socket was not ready. Never retry a consumed packet.
+        static auto receive_control_packet(int fd) -> std::optional<ControlReply> {
+            std::array<char, kControlMaxReply> bytes;
+            auto received = ::recv(fd, bytes.data(), bytes.size(), MSG_TRUNC | MSG_DONTWAIT);
+            if (received < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK))
+                return std::nullopt;
+            if (received <= 0 || static_cast<std::size_t>(received) > bytes.size())
+                return ControlReply(request_error("missing or oversized control reply"));
+            return decode_control_reply(std::string_view(bytes.data(), static_cast<std::size_t>(received)));
+        }
+
+        // The descriptor owns the socket after assign. Its readiness waits and
+        // the asynchronous backlog retry inherit the caller's cancellation token.
+        static auto exchange_control_packet(corosio::io_context& io, std::string_view path,
+            std::uint32_t owner_uid, std::span<std::string const> tokens,
+            ControlClock::time_point deadline = {}) -> capy::task<ControlReply> {
+            using namespace std::chrono_literals;
+            if (deadline == ControlClock::time_point{}) deadline = ControlClock::now() + 3s;
+            auto stop = co_await capy::this_coro::stop_token;
+            if (stop.stop_requested()) co_return request_error("control request canceled");
+            if (!validate_control_socket_path(path))
+                co_return std::unexpected(std::pair{2, std::string("invalid control socket path")});
+            auto request = encode_control_request(tokens);
+            if (!request) co_return std::unexpected(std::move(request.error()));
+
+            sockaddr_un address{};
+            address.sun_family = AF_UNIX;
+            std::ranges::copy(path, address.sun_path);
+            auto length = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + path.size() + 1);
+            platform::UniqueFd socket(::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0));
+            if (!socket) co_return request_error(control_system_error("connect control socket", errno));
+            corosio::posix_stream_descriptor descriptor(io);
+            if (auto ec = descriptor.assign(socket.get()))
+                co_return request_error("register control socket: " + ec.message());
+            auto const fd = socket.release();
+
+            auto failure = [&](std::string_view action, std::error_code ec = {}) {
+                if (stop.stop_requested() || ec == capy::cond::canceled)
+                    return request_error("control request canceled");
+                if (!ec || capy::is_timeout(ec) || ControlClock::now() >= deadline)
+                    return request_error("control request timed out");
+                return request_error(std::string(action) + ": " + ec.message());
+            };
+            auto expired = [&] { return stop.stop_requested() || ControlClock::now() >= deadline; };
+
+            auto retry = 2ms;
+            for (;;) {
+                if (expired()) co_return failure("connect control socket");
+                if (::connect(fd, reinterpret_cast<sockaddr const*>(&address), length) == 0) break;
+                int err = errno;
+                if (err == EISCONN) break;
+                if (err == EINTR) continue;
+                if (err == EAGAIN) {
+                    // A full AF_UNIX listen queue leaves no connect in flight.
+                    // Waiting for writability here would spin on an unconnected fd.
+                    auto [ec] = co_await corosio::delay(std::min(deadline, ControlClock::now() + retry));
+                    if (ec) co_return failure("connect control socket", ec);
+                    retry = std::min(50ms, retry * 2);
+                    continue;
+                }
+                if (err != EINPROGRESS && err != EALREADY)
+                    co_return request_error(control_system_error("connect control socket", err));
+                auto [ec] = co_await corosio::timeout(descriptor.wait(corosio::wait_type::write), deadline);
+                if (ec || expired()) co_return failure("connect control socket", ec);
+                socklen_t size = sizeof(err);
+                if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &size) < 0) err = errno;
+                if (err) co_return request_error(control_system_error("connect control socket", err));
+                break;
+            }
+            if (control_peer_uid(fd) != owner_uid) co_return request_error("unexpected control server UID");
+            for (;;) {
+                if (expired()) co_return failure("send control request");
+                auto sent = ::send(fd, request->data(), request->size(), MSG_NOSIGNAL | MSG_DONTWAIT);
+                if (sent == static_cast<ssize_t>(request->size())) break;
+                // Never split or replay a partially accepted command.
+                if (sent >= 0) co_return request_error("send control request: short write");
+                int err = errno;
+                if (err == EINTR) continue;
+                if (err != EAGAIN && err != EWOULDBLOCK)
+                    co_return request_error(control_system_error("send control request", err));
+                auto [ec] = co_await corosio::timeout(descriptor.wait(corosio::wait_type::write), deadline);
+                if (ec) co_return failure("send control request", ec);
+            }
+            for (;;) {
+                if (expired()) co_return failure("receive control reply");
+                if (auto reply = receive_control_packet(fd)) co_return std::move(*reply);
+                auto [ec] = co_await corosio::timeout(descriptor.wait(corosio::wait_type::read), deadline);
+                if (ec) co_return failure("receive control reply", ec);
+            }
+        }
+
+        static auto send_control_once(std::string_view path, std::uint32_t owner_uid,
+            std::span<std::string const> tokens, std::stop_token stop = {}, ControlClock::time_point deadline = {}) -> ControlReply {
+            if (stop.stop_requested()) return request_error("control request canceled");
+            ControlReply result = request_error("control request failed");
+            try {
+                // Keep the default locking mode. The stop request may arrive
+                // from the signal bridge on a different thread.
+                corosio::io_context io;
+                capy::run_async(io.get_executor(), stop,
+                    [&](ControlReply reply) noexcept { result = std::move(reply); },
+                    [](std::exception_ptr) noexcept {})(exchange_control_packet(io, path, owner_uid, tokens, deadline));
+                io.run();
+            } catch (std::system_error const& e) {
+                return request_error(std::string("control socket: ") + e.what());
+            }
+            return result;
+        }
+    }
+
+    auto request_local_control(std::string_view path, std::optional<std::uint32_t> server_uid,
+        std::span<std::string const> tokens, std::stop_token stop,
+        std::chrono::steady_clock::time_point deadline) -> std::expected<std::string, std::string> {
+        auto owner = server_uid ? *server_uid : static_cast<std::uint32_t>(::geteuid());
+        if (owner == static_cast<std::uint32_t>(-1)) return std::unexpected("invalid control server UID");
+        auto result = control_detail::send_control_once(path, owner, tokens, stop, deadline);
+        if (!result) return std::unexpected(std::move(result.error().second));
+        return std::move(*result);
+    }
+#endif
+
     auto run_control(int argc, char** argv) -> int {
         if (argc < 3 || (argc == 2 && std::string_view(argv[1]) == "--help")) {
-            std::cerr << "usage: nexus control <socket> [--server-uid UID] status|mode|connections|connection show <id>|close|close-any|close-all|select|probe|group-health|user-usage|reload|clear-cache|network-change|operation|events|diagnostics|log-level|logs [arguments]\n";
+            std::cerr << "usage: " << cli::management_binary << " control <socket> [--server-uid UID] status|mode|connections|connection show <id>|close|close-any|close-all|select|probe|group-health|user-usage|reload|clear-cache|network-change|operation|events|diagnostics|log-level|logs [arguments]\n";
             return argc == 2 && std::string_view(argv[1]) == "--help" ? 0 : 2;
         }
         std::string_view const socket_path(argv[1]);
@@ -57,11 +198,16 @@ namespace cli {
                 else if (auto v = next_val("--since")) since = std::string(*v);
                 else filters.push_back(std::string(arg));
             }
+            corosio::io_context io;
             auto read_logs = [&]() -> capy::task<int> {
                 for (;;) {
                     std::vector<std::string> tokens{"logs", "since=" + since};
                     tokens.insert(tokens.end(), filters.begin(), filters.end());
+#ifdef NEXUS_CONTROL_SEQPACKET
+                    auto res = co_await control_detail::exchange_control_packet(io, socket_path, owner, tokens);
+#else
                     auto res = control_detail::send_control_once(socket_path, owner, tokens);
+#endif
                     if (!res) { std::cerr << res.error().second << (res.error().second.ends_with('\n') ? "" : "\n"); co_return res.error().first; }
                     auto const nl = res->find('\n');
                     auto const body = nl == std::string::npos ? std::string_view{} : std::string_view(*res).substr(nl + 1);
@@ -72,7 +218,6 @@ namespace cli {
                     if (error) co_return 1;
                 }
             };
-            corosio::io_context io;
             int result = 1;
             capy::run_async(io.get_executor(), [&](int code) noexcept { result = code; },
                 [](std::exception_ptr) noexcept {})(read_logs());

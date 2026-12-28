@@ -16,8 +16,15 @@ resolve_abs_path() {
     esac
 }
 
+verify_outputs() {
+    if [ "$VERIFY" -eq 0 ]; then return 0; fi
+    if (( TOOLS_ONLY )); then verify_binary "$OUT_BIN" tools; return; fi
+    verify_binary "$OUT_BIN"
+    if [ -n "$TOOLS_OUT" ]; then verify_binary "$TOOLS_OUT" tools; fi
+}
+
 verify_binary() {
-    local bin="$1"
+    local bin="$1" role="${2:-runtime}"
     echo "==> Verifying static Linux musl + mimalloc binary: $bin"
     ls -lh "$bin"
 
@@ -55,9 +62,10 @@ verify_binary() {
     fi
 
     if [ "$ARCH" = "$HOST_ARCH" ]; then
-        local help_out
+        local help_out name="$PROGRAM"
+        if [[ "$role" == tools ]]; then name=nxc; fi
         help_out="$(LLVM_PROFILE_FILE=/dev/null MIMALLOC_SHOW_STATS=1 "$bin" --help 2>&1)"
-        grep -q 'usage: nexus' <<< "$help_out" || {
+        grep -q "usage: $name " <<< "$help_out" || {
             echo "FAIL: --help output missing usage banner" >&2
             return 1
         }
@@ -71,29 +79,35 @@ verify_binary() {
         ver_out="$(LLVM_PROFILE_FILE=/dev/null "$bin" --version --json)"
         echo "  --version: $ver_out"
 
+        if [ "$role" = tools ]; then
+            if ! grep -q '"management"' <<< "$ver_out" || ! grep -q '^  workspace$' <<< "$help_out" ||
+                grep -Eq '^  (run|check)$' <<< "$help_out"; then
+                echo "FAIL: invalid nxc command table" >&2
+                return 1
+            fi
+            LLVM_PROFILE_FILE=/dev/null "$bin" generate uuid >/dev/null
+            echo "  standalone management commands: PASS"
+            return 0
+        fi
+
         local cfg="$ROOT/docs/configuration/examples/socks5.kdl"
         if [ -f "$cfg" ]; then
             local check_out
             check_out="$(LLVM_PROFILE_FILE=/dev/null "$bin" check --config "$cfg")"
             grep -q 'configuration valid' <<< "$check_out" || {
-                echo "FAIL: nexus check failed on $cfg" >&2
+                echo "FAIL: nxd check failed on $cfg" >&2
                 return 1
             }
-            echo "  nexus check socks5.kdl: PASS"
+            echo "  nxd check socks5.kdl: PASS"
         fi
-        if [[ "$CLIENT_ONLY" -eq 1 || ",$FEATURES," == *,runtime-only,* ]]; then
-            grep -q '"runtime-only"' <<< "$ver_out" || { echo "FAIL: runtime-only entry missing" >&2; return 1; }
-            local commands
-            commands="$(awk '/^commands:$/ {in_commands=1;next} /^Use nexus / {exit} in_commands && /^  [a-z]/ {print $1}' <<< "$help_out")"
-            if [[ "$commands" != $'run\ncheck\nversion' ]]; then
-                echo "FAIL: unexpected runtime commands: $commands" >&2
-                return 1
-            fi
-            echo "  runtime commands: PASS"
-        else
-            LLVM_PROFILE_FILE=/dev/null "$bin" generate uuid >/dev/null
-            echo "  nexus generate uuid: PASS"
+        grep -q '"runtime-only"' <<< "$ver_out" || { echo "FAIL: runtime-only entry missing" >&2; return 1; }
+        local commands
+        commands="$(awk '/^commands:$/ {in_commands=1;next} /^Use nx[dp] / {exit} in_commands && /^  [a-z]/ {print $1}' <<< "$help_out")"
+        if [[ "$commands" != $'run\ncheck\nversion' ]]; then
+            echo "FAIL: unexpected runtime commands: $commands" >&2
+            return 1
         fi
+        echo "  runtime commands: PASS"
     else
         echo "  (skipping live execution check for cross-arch $ARCH on $HOST_ARCH host)"
     fi
@@ -176,7 +190,7 @@ EOF
     if [ "${OFFLINE:-0}" -eq 1 ]; then fetch_flags+=(--offline); fi
     (
         cd "$ROOT/mcpp/linux-musl-mimalloc"
-        MCPP_HOME="$host_home" mcpp "${fetch_flags[@]}" fetch --profile "$PROFILE" --features full,io-uring
+        MCPP_HOME="$host_home" mcpp "${fetch_flags[@]}" fetch --profile "$PROFILE" --features split-tools,io-uring
     )
 }
 
@@ -236,10 +250,10 @@ run_pgo_pipeline() {
     local server="${NEXUS_PGO_SERVER:-}"
     if [ -n "${NEXUS_PGO_STAGE1_DIR:-}" ]; then
         # Both instrumented binaries come from the same workflow run and architecture.
-        stage1_bin="$NEXUS_PGO_STAGE1_DIR/nexus"
+        stage1_bin="$NEXUS_PGO_STAGE1_DIR/nxd"
         if [ "$CLIENT_ONLY" -eq 1 ]; then
             server="$stage1_bin"
-            stage1_bin="$NEXUS_PGO_STAGE1_DIR/nexus-client"
+            stage1_bin="$NEXUS_PGO_STAGE1_DIR/nxp"
         fi
     else
         echo "==> [PGO 1/3] Building instrumented binary (pgo-gen) via build.mcpp..."

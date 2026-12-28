@@ -1,6 +1,7 @@
 module tailscale.derp_server;
 import std;
 import glaze;
+import tailscale.json;
 import tailscale.box;
 import tailscale.derp_info;
 
@@ -12,21 +13,11 @@ namespace tailscale::derp {
     }
 
     namespace {
-        struct ReadOptions : glaze::opts {
-            bool validate_trailing_whitespace = true;
-            bool validate_skipped = true;
-        };
-        inline constexpr auto kClientInfoOpts = [] {
-            ReadOptions result;
-            result.null_terminated = false;
-            result.error_on_unknown_keys = false;
-            return result;
-        }();
         auto valid_client_info(std::span<std::uint8_t const> plain) -> bool {
             if (plain.empty() || plain.size() > max_info_plaintext) return false;
             auto text = std::string_view(reinterpret_cast<char const*>(plain.data()), plain.size());
             detail::JsonClientInfo info{};
-            if (glaze::read<kClientInfoOpts>(info, text)) return false;
+            if (glaze::read<json::extensible_options>(info, text)) return false;
             return info.version == static_cast<std::int64_t>(protocol_version);
         }
     }

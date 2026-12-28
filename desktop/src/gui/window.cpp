@@ -234,6 +234,7 @@ auto desktop::run_window(char** argv) -> int {
         worker.post([s = std::string(text)] { (void)desktop::os::copy_text_to_clipboard(s); });
     });
     ui->on_copy_proxy_env([&] {
+        if (supervisor.external()) return;
         bool en = is_en_ui(*ui);
         auto cmd = desktop_ui_helpers::build_proxy_env_from_inbounds(desktop_ui_helpers::read_inbounds_from_ui(*ui));
         if (cmd.empty()) { desktop_ui_helpers::push_toast(*ui, tr(en, "请先启用本地入站", "Enable inbound first"), "warn"); return; }

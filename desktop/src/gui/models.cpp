@@ -257,7 +257,8 @@ namespace desktop_ui_helpers {
         bool is_en) -> desktop::TraySnapshot {
         desktop::TraySnapshot snap{};
         bool running = supervisor.running();
-        bool tun = ui.get_tun_enabled();
+        snap.service_mode = supervisor.external();
+        bool tun = snap.service_mode ? ui.global<nexus_ui::ControlInspectState>().get_service_tun_active() : ui.get_tun_enabled();
         int active_lat = ui.get_active_node_latency_ms();
         std::string active_node(ui.get_active_node());
         auto const& cs = ui.global<nexus_ui::ControlInspectState>();
@@ -285,7 +286,7 @@ namespace desktop_ui_helpers {
         else if (active_lat == 0 && running) snap.active_latency = is_en ? "timeout" : "超时";
         snap.download_rate = std::string(ui.get_download_rate());
         snap.upload_rate = std::string(ui.get_upload_rate());
-        snap.proxy_export_cmd = build_proxy_env_from_inbounds(inbounds);
+        if (!snap.service_mode) snap.proxy_export_cmd = build_proxy_env_from_inbounds(inbounds);
 
         if (snap.show_nodes && !cached_groups.empty()) {
             std::string_view grp_tag = snap.active_group.empty()
@@ -305,6 +306,7 @@ namespace desktop_ui_helpers {
             }
         }
 
+        if (snap.service_mode) return snap;
         snap.profiles.reserve(workspace_doc.outbounds.size());
         for (auto const& ob : workspace_doc.outbounds) {
             snap.profiles.push_back({ob.id, std::string(labels.label(ob)), ob.id == active_outbound_id});

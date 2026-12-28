@@ -79,9 +79,11 @@ namespace {
     }
 
     auto test_service_manager() -> void {
+        require(platform::default_unit_path({}, platform::ServiceTarget::systemd) == "/etc/systemd/system/nxd.service",
+            "default systemd service is nxd.service");
         platform::ServiceSpec sys_spec{
-            .name = "nexus-test",
-            .binary_path = "/usr/bin/nexus",
+            .name = "nxd-test",
+            .binary_path = "/usr/bin/nxd",
             .config_path = "/etc/nexus/config.kdl",
             .working_dir = "/var/lib/nexus",
             .description = "Nexus & Core <Test>",
@@ -92,9 +94,9 @@ namespace {
         require(unit.has_value() && unit->contains("User=nexus") && unit->contains("Group=nexus") &&
             unit->contains("StateDirectory=nexus") && unit->contains("TimeoutStopSec=45s") &&
             unit->contains("ConfigurationDirectoryMode=0755") && unit->contains("RuntimeDirectoryMode=0700") &&
-            unit->contains("ExecStopPost=\"/usr/bin/nexus\" --cleanup-tun") &&
+            unit->contains("ExecStopPost=\"/usr/bin/nxd\" --cleanup-tun") &&
             unit->contains("AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_ADMIN") &&
-            unit->contains("ExecStartPre=\"/usr/bin/nexus\" check --config \"/etc/nexus/config.kdl\"") &&
+            unit->contains("ExecStartPre=\"/usr/bin/nxd\" check --config \"/etc/nexus/config.kdl\"") &&
             unit->contains("WantedBy=multi-user.target"), "systemd system unit rendered");
 
         auto user_spec = sys_spec;
@@ -105,15 +107,15 @@ namespace {
             user_unit->contains("WantedBy=default.target"), "systemd user unit rendered");
 
         auto plist = platform::render_launchd_plist(sys_spec);
-        require(plist.has_value() && plist->contains("<string>org.nexus.core.daemon.nexus-test</string>") &&
-            plist->contains("<string>/usr/bin/nexus</string>") &&
+        require(plist.has_value() && plist->contains("<string>org.nexus.core.daemon.nxd-test</string>") &&
+            plist->contains("<string>/usr/bin/nxd</string>") &&
             plist->contains("<key>KeepAlive</key>") && plist->contains("<key>ExitTimeOut</key>\n    <integer>45</integer>") &&
-            platform::launchd_service_label("nexus") == "org.nexus.core.daemon" &&
+            platform::launchd_service_label("nxd") == "org.nexus.core.daemon" &&
             platform::launchd_service_label("org.nexus.core.daemon") == "org.nexus.core.daemon.org.nexus.core.daemon",
             "launchd plist rendered with unified label");
 
         auto wincmd = platform::render_windows_service_command(sys_spec);
-        require(wincmd.has_value() && *wincmd == "\"/usr/bin/nexus\" run --config \"/etc/nexus/config.kdl\"",
+        require(wincmd.has_value() && *wincmd == "\"/usr/bin/nxd\" run --config \"/etc/nexus/config.kdl\"",
             "windows service command rendered");
 
         require(!platform::validate_service_spec({.name = "bad/name", .binary_path = "/bin/x", .config_path = "/c.kdl"}).has_value(),
@@ -131,7 +133,7 @@ namespace {
         require(written.has_value() && std::filesystem::exists(*written),
             "install_service writes overridden unit dir");
         require(platform::launchd_service_label("") == "org.nexus.core.daemon" &&
-            platform::launchd_service_label("nexus") == "org.nexus.core.daemon" &&
+            platform::launchd_service_label("nxd") == "org.nexus.core.daemon" &&
             platform::launchd_service_label("org.nexus.core.daemon") == "org.nexus.core.daemon.org.nexus.core.daemon" &&
             platform::launchd_service_label("org.nexus.apple.daemon") == "org.nexus.core.daemon.org.nexus.apple.daemon" &&
             platform::launchd_service_label("NexusDesktop") == "org.nexus.core.daemon.NexusDesktop" &&
@@ -145,7 +147,7 @@ namespace {
         {
             platform::ServiceSpec desktop_named{
                 .name = "NexusDesktop",
-                .binary_path = "/usr/local/bin/nexus",
+                .binary_path = "/usr/local/bin/nxd",
                 .config_path = "/Users/op/Backups/NexusDesktop/config.kdl",
                 .working_dir = "/Users/op/Backups/NexusDesktop",
             };
@@ -154,7 +156,7 @@ namespace {
                 plist_desktop->contains("<string>org.nexus.core.daemon.NexusDesktop</string>"),
                 "standalone service named NexusDesktop uses canonical core launchd label");
             std::ofstream(tmp / "org.nexus.apple.daemon.plist") << "<plist/>";
-            require(platform::uninstall_service("nexus", false, false, tmp.string()).has_value() &&
+            require(platform::uninstall_service("nxd", false, false, tmp.string()).has_value() &&
                 std::filesystem::exists(tmp / "org.nexus.apple.daemon.plist"),
                 "uninstall never touches GUI org.nexus.apple.daemon.plist");
             require(platform::launchd_plist_path(platform::launchd_service_label("example.edge"), false, tmp.string()) ==
@@ -165,7 +167,7 @@ namespace {
             std::error_code sym_ec;
             std::filesystem::create_symlink(tmp / "org.nexus.apple.daemon.plist", edge_plist, sym_ec);
             if (!sym_ec) {
-                platform::ServiceSpec sym_spec{.name = "symlink-edge", .binary_path = "/usr/bin/nexus", .config_path = "/etc/nexus/c.kdl"};
+                platform::ServiceSpec sym_spec{.name = "symlink-edge", .binary_path = "/usr/bin/nxd", .config_path = "/etc/nexus/c.kdl"};
                 require(!platform::install_service(sym_spec, tmp.string(), false).has_value() &&
                     !platform::uninstall_service("symlink-edge", false, false, tmp.string()).has_value(),
                     "reject symlink plist on macOS install/uninstall");
@@ -242,10 +244,14 @@ namespace {
             child.direct_connect_timeout_ms == 3456u && child.handshake_deadline == dl &&
             child.extras == parent.extras,
             "init_multiplexed_child shares parent SessionExtras in O(1)");
-        child.ensure_mutable_extras().route_override_port = 8443;
+        child.ensure_mutable_extras().direct_shaping.tls_record_fragment = true;
         require(child.extras != parent.extras && child.process_path_view() == "/usr/bin/curl" &&
-            child.route_override_port_val() == 8443 && parent.route_override_port_val() == 0,
+            child.direct_shaping_pending() && !parent.direct_shaping_pending(),
             "SessionExtras copy-on-write isolates child mutations from parent");
+        relay::Session grandchild(io);
+        relay::init_multiplexed_child(grandchild, child, dl);
+        require(grandchild.process_path_view() == "/usr/bin/curl" && !grandchild.direct_shaping_pending(),
+            "child streams inherit process identity without the parent stream's shaping state");
 
         logging::Config lcfg{};
         lcfg.level = logging::Level::info;

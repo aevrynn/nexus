@@ -152,13 +152,14 @@ public static class DesktopSmoke {
 function Test-WindowsCore([string]$Archive, [string]$Destination, [bool]$ClientOnly) {
     Write-Host "Testing $Archive SHA256 $((Get-FileHash -LiteralPath $Archive).Hash)"
     Expand-Archive -LiteralPath $Archive -DestinationPath $Destination
-    $core = Join-Path $Destination 'nexus.exe'
+    $coreName = if ($ClientOnly) { 'nxp.exe' } else { 'nxd.exe' }
+    $core = Join-Path $Destination $coreName
     $info = & $core version --json | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or !$info.version -or $info.os -ne 'windows' -or $info.arch -ne 'x86_64' -or
         $info.backend -ne 'iocp' -or ($info.features -contains 'client-only') -ne $ClientOnly) {
         throw "Unexpected Windows core in $Archive"
     }
-    Write-Host "PASS nexus $($info.version) $($info.arch) $($info.backend) client-only=$ClientOnly"
+    Write-Host "PASS $coreName $($info.version) $($info.arch) $($info.backend) client-only=$ClientOnly"
     foreach ($example in 'socks5.kdl','mixed.kdl') {
         & $core check -c "$PSScriptRoot\..\docs\configuration\examples\$example"
         if ($LASTEXITCODE -ne 0) { throw "Failed to check $example" }
@@ -176,7 +177,7 @@ try {
         Test-WindowsCore (Join-Path $PackageDir $standalone) "$temp\standalone" $false
         Test-WindowsCore $archives[0].FullName "$temp\app" $true
         if (!(Test-Path -LiteralPath "$temp\app\slint_cpp.dll" -PathType Leaf)) { throw 'Missing slint_cpp.dll' }
-        $DesktopBinary = "$temp\app\nexus-desktop.exe"
+        $DesktopBinary = "$temp\app\nxui.exe"
     }
     [void][DesktopSmoke]::Run((Resolve-Path -LiteralPath $DesktopBinary).Path, "$temp\data").GetAwaiter().GetResult()
 } finally {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Wave 33 Real-Core E2E verification against the live built `nexus` binary."""
+"""Wave 33 Real-Core E2E verification against the live built `nxd` binary."""
 from __future__ import annotations
 
 import asyncio
@@ -36,14 +36,14 @@ def find_nexus_bin() -> Path:
         (
             p for base in (root / "target", root / ".mcpp" / "build")
             if base.is_dir()
-            for p in base.rglob("nexus")
+            for p in base.rglob("nxd")
             if p.is_file() and os.access(p, os.X_OK)
         ),
         key=lambda p: p.stat().st_mtime,
         reverse=True,
     )
     if not bins:
-        raise RuntimeError("cannot locate built nexus binary; pass path as argv[1] or NEXUS_BIN")
+        raise RuntimeError("Pass the nxd path as argv[1] or set NEXUS_BIN")
     return bins[0]
 
 
@@ -276,7 +276,7 @@ async def start_nexus(nexus_bin: Path, cfg: Path, http_port: int, auth: dict[str
     while time.monotonic() < deadline:
         if proc.poll() is not None:
             out, err = proc.communicate(timeout=2)
-            raise RuntimeError(f"nexus exited ({proc.returncode}): stdout={out}\nstderr={err}")
+            raise RuntimeError(f"nxd exited ({proc.returncode}): stdout={out}\nstderr={err}")
         try:
             if http_req(http_port, "GET", "/v1/status", headers=auth, timeout=0.5)[0] == 200:
                 return proc
@@ -285,7 +285,7 @@ async def start_nexus(nexus_bin: Path, cfg: Path, http_port: int, auth: dict[str
         await asyncio.sleep(0.1)
     proc.terminate()
     out, err = proc.communicate(timeout=3)
-    raise RuntimeError(f"nexus not ready on :{http_port}: stdout={out}\nstderr={err}")
+    raise RuntimeError(f"nxd not ready on :{http_port}: stdout={out}\nstderr={err}")
 
 
 def stop_nexus(proc: subprocess.Popen[str]) -> None:
@@ -300,7 +300,7 @@ def stop_nexus(proc: subprocess.Popen[str]) -> None:
 
 async def main() -> None:
     nexus_bin = find_nexus_bin()
-    print(f"Using nexus binary: {nexus_bin}")
+    print(f"Using nxd: {nexus_bin}")
     auth = {"Authorization": f"Bearer {TOKEN}"}
 
     with tempfile.TemporaryDirectory(prefix="nexus_w33_e2e_") as tmp:

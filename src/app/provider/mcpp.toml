@@ -8,7 +8,7 @@ nexus-pgo-plugin = { path = "../../../mcpp/pgo-plugin", host-module = true }
 # Subscription converters (URI, Clash YAML, sing-box JSON, OVPN) and Workspace v2
 # composition, sharing, and E2EE sync.
 [dependencies]
-app-config = { path = "../config" }
+app-config = { path = "../config", features = ["provider"] }
 policy = { path = "../../net/rules" }
 protocols = { path = "../../protocols" }
 containers = { path = "../../base/containers" }

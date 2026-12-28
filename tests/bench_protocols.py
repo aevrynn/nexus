@@ -30,7 +30,7 @@ def find_nexus_bin(cli_arg: str | None) -> pathlib.Path:
     requested = cli_arg or os.environ.get("NEXUS_BIN")
     if requested:
         return pathlib.Path(requested).resolve(strict=True)
-    binaries = sorted((ROOT / "target").glob("*/*/bin/nexus"))
+    binaries = sorted((ROOT / "target").glob("*/*/bin/nxd"))
     if len(binaries) != 1:
         raise ValueError("pass --nexus to select exactly one binary")
     return binaries[0]
@@ -238,7 +238,7 @@ async def run(args) -> dict:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--nexus")
+    ap.add_argument("--nexus", metavar="NXD")
     ap.add_argument("--commit", default=os.environ.get("GITHUB_SHA"), help="commit used to build the supplied binary")
     ap.add_argument("--quick", action="store_true", help="2 MiB x 20 iterations per case")
     ap.add_argument("--payload-mib", type=int, default=8)

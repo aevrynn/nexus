@@ -6,7 +6,7 @@ import mcpp;
 export namespace nexus::mplugin::slint {
 
 struct Options {
-    std::string target_name = "nexus-desktop";
+    std::string target_name = "nxui";
     std::vector<std::string> sources{};
     std::string edition = "1.19";
     std::string cpp_namespace = "nexus_ui";

@@ -154,6 +154,16 @@ export namespace cli::tun_enabled {
                 udp_proxy_reader(host, is_v6, flow, st));
         }
 
+        struct UdpRoute {
+            rules::ProgramActionKind kind;
+            std::size_t outbound;
+            rules::RejectMethod reject_method = rules::RejectMethod::default_rst;
+            bool reject_no_drop = false;
+            bool udp_disable_domain_unmapping = false;
+            std::optional<platform::IpAddress> dial_address{};
+            std::uint16_t dial_port = 0;
+        };
+
         // Numeric TUN destinations already carry the resolved address.
         static auto route_ordered_udp(std::span<std::uint8_t const> payload, rules::ProgramInput input,
             auto const& policy, Clock::time_point received, Clock::time_point& deadline,
@@ -164,12 +174,10 @@ export namespace cli::tun_enabled {
             std::chrono::milliseconds* waiting_timeout = nullptr,
             bool* route_cacheable = nullptr,
             std::optional<std::size_t>* route_rule_out = nullptr, UdpQuicObservation* observation = nullptr)
-            -> std::optional<rules::ProgramAction> {
+            -> std::optional<UdpRoute> {
             if (route_cacheable) *route_cacheable = false;
             if (route_rule_out) route_rule_out->reset();
-            auto const base_input = input;
             bool cacheable = route_cacheable && !pre_sniffed_quic && !policy.program.uses_dns_context();
-            bool saw_non_terminal = false;
             input.domain_absent[static_cast<std::size_t>(rules::DomainSource::explicit_target)] = true;
             input.domain_absent[static_cast<std::size_t>(rules::DomainSource::fakeip)] = true;
             std::optional<dns::ReverseName> reverse_name;
@@ -189,38 +197,39 @@ export namespace cli::tun_enabled {
             std::uint32_t udp_timeout_ms = 0;
             bool udp_adaptive = false;
             bool udp_disable_unmapping = false;
-            std::optional<std::string> ov_addr;
-            std::uint16_t ov_port = 0;
-            auto apply_udp_opt = [&](rules::ProgramAction const& act) {
-                if (act.udp_timeout_ms) udp_timeout_ms = act.udp_timeout_ms;
-                if (act.udp_adaptive_timeout) udp_adaptive = true;
-                if (act.udp_disable_domain_unmapping) udp_disable_unmapping = true;
-                if (act.override_address) ov_addr = act.override_address;
-                if (act.override_port) ov_port = act.override_port;
+            rules::RouteDestination destination;
+            auto can_cache = [&](std::optional<std::size_t> rule_idx, UdpRoute const& route) {
+                if (!cacheable || destination.address || destination.port) return false;
+                if (!policy.program.has_dns_hijack() && !reverse_cache) return true;
+                // A reverse hit or a non-terminal step already disabled caching.
+                // Recheck only what could change on another datagram for this endpoint.
+                auto check_in = input;
+                check_in.domain_absent[static_cast<std::size_t>(rules::DomainSource::reverse_dns)] = !reverse_cache;
+                if (policy.program.has_dns_hijack()) check_in.dns_query = true;
+                auto pf = policy.program.preflight(check_in, 0);
+                if (!pf) return false;
+                if (!rule_idx) return pf->kind == rules::ProgramPreflightKind::exhausted;
+                return pf->kind == rules::ProgramPreflightKind::step && pf->step &&
+                    pf->step->rule_index == *rule_idx && pf->step->action.kind == route.kind &&
+                    pf->step->action.outbound == route.outbound;
             };
-            auto finish_idle = [&] {
-                if (!flow_idle_ms) return;
-                if (udp_timeout_ms) *flow_idle_ms = udp_timeout_ms;
-                else if (udp_adaptive) *flow_idle_ms = rules::adaptive_udp_timeout_ms(input.protocol, input.port.value_or(0), default_idle_ms);
-            };
-            auto finish_cacheable = [&](bool is_exhausted, std::size_t rule_idx, rules::ProgramAction const& act) {
-                if (!route_cacheable || !cacheable || saw_non_terminal || act.override_address || act.override_port) return;
-                if (policy.program.has_dns_hijack() || reverse_cache != nullptr) {
-                    auto check_in = base_input;
-                    check_in.domain_absent[static_cast<std::size_t>(rules::DomainSource::explicit_target)] = true;
-                    check_in.domain_absent[static_cast<std::size_t>(rules::DomainSource::fakeip)] = true;
-                    check_in.domain_absent[static_cast<std::size_t>(rules::DomainSource::reverse_dns)] = (reverse_cache == nullptr);
-                    if (policy.program.has_dns_hijack()) check_in.dns_query = true;
-                    auto pf = policy.program.preflight(check_in, 0);
-                    if (!pf) return;
-                    *route_cacheable = is_exhausted
-                        ? (pf->kind == rules::ProgramPreflightKind::exhausted)
-                        : (pf->kind == rules::ProgramPreflightKind::step && pf->step &&
-                           pf->step->rule_index == rule_idx && pf->step->action.kind == act.kind &&
-                           pf->step->action.outbound == act.outbound);
-                    return;
-                }
-                *route_cacheable = true;
+            auto finish = [&](UdpRoute route, std::optional<std::size_t> rule_idx) -> std::optional<UdpRoute> {
+                // Both the numeric tunnel queue and reply mapping need a same-family IP.
+                // A domain target must never silently fall back to the intercepted IP.
+                if (destination.address) {
+                    route.dial_address = platform::parse_ip_address(*destination.address);
+                    if (!route.dial_address || (input.ip_bytes && route.dial_address->size != input.ip_bytes->size()))
+                        return {};
+                } else if (destination.domain(input)) return {};
+                auto const original_port = input.port.value_or(0);
+                route.dial_port = destination.dial_port(original_port);
+                route.udp_disable_domain_unmapping = udp_disable_unmapping;
+                if (flow_idle_ms && udp_timeout_ms) *flow_idle_ms = udp_timeout_ms;
+                else if (flow_idle_ms && udp_adaptive)
+                    *flow_idle_ms = rules::adaptive_udp_timeout_ms(input.protocol, original_port, default_idle_ms);
+                if (route_rule_out && rule_idx) *route_rule_out = *rule_idx;
+                if (route_cacheable) *route_cacheable = can_cache(rule_idx, route);
+                return route;
             };
             if (policy.program.has_dns_hijack()) input.dns_query = dns::parse_query(payload).has_value();
             for (;;) {
@@ -232,37 +241,28 @@ export namespace cli::tun_enabled {
                     cacheable = false;
                     continue;
                 }
-                if (next->kind == rules::ProgramPreflightKind::exhausted) {
-                    finish_idle();
-                    auto act = rules::ProgramAction{rules::ProgramActionKind::route, policy.fallback};
-                    act.override_address = ov_addr;
-                    act.override_port = ov_port;
-                    act.udp_disable_domain_unmapping = udp_disable_unmapping;
-                    finish_cacheable(true, 0, act);
-                    return act;
-                }
-                auto step = *next->step;
-                if (auto timeout = step.action.connect_timeout_ms)
+                if (next->kind == rules::ProgramPreflightKind::exhausted)
+                    return finish({rules::ProgramActionKind::route, policy.fallback}, std::nullopt);
+                auto const& step = *next->step;
+                auto const& act = step.action;
+                if (auto timeout = act.connect_timeout_ms)
                     deadline = std::min(deadline, received + std::chrono::milliseconds(timeout));
                 if (Clock::now() >= deadline) return {};
-                switch (step.action.kind) {
+                destination.apply(act);
+                switch (act.kind) {
+                case rules::ProgramActionKind::route_options:
                 case rules::ProgramActionKind::bypass:
                 case rules::ProgramActionKind::route:
-                    apply_udp_opt(step.action);
-                    finish_idle();
-                    step.action.override_address = ov_addr;
-                    step.action.override_port = ov_port;
-                    step.action.udp_disable_domain_unmapping = udp_disable_unmapping;
-                    if (route_rule_out) *route_rule_out = step.rule_index;
-                    finish_cacheable(false, step.rule_index, step.action);
-                    return step.action;
+                    if (act.udp_timeout_ms) udp_timeout_ms = act.udp_timeout_ms;
+                    udp_adaptive |= act.udp_adaptive_timeout;
+                    udp_disable_unmapping |= act.udp_disable_domain_unmapping;
+                    if (act.kind == rules::ProgramActionKind::route_options) break;
+                    return finish({act.kind, act.outbound}, step.rule_index);
                 case rules::ProgramActionKind::hijack_dns:
                 case rules::ProgramActionKind::reject:
-                    return step.action;
+                    return UdpRoute{act.kind, act.outbound, act.reject_method, act.reject_no_drop};
                 case rules::ProgramActionKind::sniff: {
-                    cacheable = false;
-                    saw_non_terminal = true;
-                    sniff::UdpSniffer sniffer{step.action.sniff_protocols};
+                    sniff::UdpSniffer sniffer{act.sniff_protocols};
                     auto apply_quic = [&](sniff::QuicProbeResult const& quic) {
                         input.protocol = rules::Protocol::quic;
                         if (quic.domain) input.sniffed_domain = *quic.domain;
@@ -297,8 +297,8 @@ export namespace cli::tun_enabled {
                                 if (decoded->status == sniff::QuicProbeStatus::waiting) {
                                     *waiting_probe = std::move(probe);
                                     if (waiting_timeout)
-                                        *waiting_timeout = step.action.sniff_timeout_ms
-                                            ? std::chrono::milliseconds(step.action.sniff_timeout_ms)
+                                        *waiting_timeout = act.sniff_timeout_ms
+                                            ? std::chrono::milliseconds(act.sniff_timeout_ms)
                                             : policy.sniff_timeout;
                                     return std::nullopt;
                                 }
@@ -310,14 +310,10 @@ export namespace cli::tun_enabled {
                     }
                     break;
                 }
-                case rules::ProgramActionKind::route_options:
-                    saw_non_terminal = true;
-                    apply_udp_opt(step.action);
-                    break;
                 case rules::ProgramActionKind::resolve:
-                    saw_non_terminal = true;
                     break;
                 }
+                cacheable = false;
                 if (!cursor.complete(step)) return {};
             }
         }

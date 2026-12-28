@@ -1,5 +1,3 @@
-module;
-extern "C" void nexus_register_builtin_http_fetchers() noexcept;
 module cli.route_files;
 import std;
 import config;
@@ -12,52 +10,6 @@ import rules.rule_input;
 import state.core;
 
 namespace cli {
-    namespace {
-        std::atomic<ManagedRulesetFetcher> g_managed_ruleset_fetcher{nullptr};
-        std::atomic<ManagedRulesetCacheProbe> g_managed_ruleset_cache_probe{nullptr};
-        std::atomic<ManagedHttpPoolFactory> g_managed_http_pool_factory{nullptr};
-    }
-
-    auto register_managed_ruleset_fetcher(ManagedRulesetFetcher fetcher) noexcept -> void {
-        g_managed_ruleset_fetcher.store(fetcher, std::memory_order_release);
-    }
-
-    auto register_managed_ruleset_cache_probe(ManagedRulesetCacheProbe probe) noexcept -> void {
-        g_managed_ruleset_cache_probe.store(probe, std::memory_order_release);
-    }
-
-    auto register_managed_http_pool_factory(ManagedHttpPoolFactory factory) noexcept -> void {
-        g_managed_http_pool_factory.store(factory, std::memory_order_release);
-    }
-
-    auto ensure_http_fetchers_registered() noexcept -> void {
-        static std::once_flag once;
-        std::call_once(once, []() noexcept { ::nexus_register_builtin_http_fetchers(); });
-    }
-
-    auto create_managed_http_pool() noexcept -> std::shared_ptr<void> {
-        ensure_http_fetchers_registered();
-        auto fn = g_managed_http_pool_factory.load(std::memory_order_acquire);
-        return fn ? fn() : std::shared_ptr<void>{};
-    }
-
-    auto probe_fresh_managed_ruleset_cache(config::Config const& config, std::string_view config_source,
-        config::BlockRules const& spec, std::uint64_t now_unix) -> std::optional<FreshRulesetCacheHit> {
-        ensure_http_fetchers_registered();
-        auto fn = g_managed_ruleset_cache_probe.load(std::memory_order_acquire);
-        return fn ? fn(config, config_source, spec, now_unix) : std::nullopt;
-    }
-
-    auto fetch_managed_ruleset(config::Config const& config,std::string_view config_source,
-        config::BlockRules const& spec,RulesetValidator const& previous,bool offline_fallback,std::stop_token stop,void* client_pool)
-        -> std::expected<ManagedRulesetFetchResult,std::string> {
-        ensure_http_fetchers_registered();
-        auto fn = g_managed_ruleset_fetcher.load(std::memory_order_acquire);
-        if (!fn)
-            return std::unexpected("remote rule-set requires the http-client build feature");
-        return fn(config,config_source,spec,previous,offline_fallback,std::move(stop),client_pool);
-    }
-
     namespace {
         auto resolve_cli_path(std::string_view path) -> std::filesystem::path {
             std::filesystem::path resolved(path);

@@ -22,7 +22,7 @@ namespace {
 
     auto test_parse_linux_cap_eff() -> void {
         expect(!desktop::parse_linux_cap_eff_has_net_admin(""), "empty status has no CAP_NET_ADMIN");
-        expect(!desktop::parse_linux_cap_eff_has_net_admin("Name:\tnexus\nCapEff:\t0000000000000000\n"),
+        expect(!desktop::parse_linux_cap_eff_has_net_admin("Name:\tnxp\nCapEff:\t0000000000000000\n"),
             "zero CapEff has no CAP_NET_ADMIN");
         expect(desktop::parse_linux_cap_eff_has_net_admin("CapPrm:\t0000000000001000\nCapEff:\t0000000000001000\n"),
             "bit 12 (0x1000) sets CAP_NET_ADMIN");
@@ -37,59 +37,59 @@ namespace {
     }
 
     auto test_parse_getcap() -> void {
-        expect(desktop::parse_getcap_has_net_admin("/usr/bin/nexus cap_net_bind_service,cap_net_admin=ep\n"),
+        expect(desktop::parse_getcap_has_net_admin("/usr/lib/nexus-desktop/nxp cap_net_bind_service,cap_net_admin=ep\n"),
             "modern getcap =ep format detected");
-        expect(desktop::parse_getcap_has_net_admin("/usr/bin/nexus = cap_net_admin,cap_net_bind_service+ep\n"),
+        expect(desktop::parse_getcap_has_net_admin("/usr/lib/nexus-desktop/nxp = cap_net_admin,cap_net_bind_service+ep\n"),
             "legacy getcap +ep format detected");
-        expect(desktop::parse_getcap_has_net_admin("/usr/bin/nexus cap_net_admin=eip"),
+        expect(desktop::parse_getcap_has_net_admin("/usr/lib/nexus-desktop/nxp cap_net_admin=eip"),
             "eip flags include e and p");
-        expect(!desktop::parse_getcap_has_net_admin("/usr/bin/nexus cap_net_admin=p\n"),
+        expect(!desktop::parse_getcap_has_net_admin("/usr/lib/nexus-desktop/nxp cap_net_admin=p\n"),
             "permitted-only without effective bit rejected");
-        expect(!desktop::parse_getcap_has_net_admin("/usr/bin/nexus cap_net_bind_service=ep\n"),
+        expect(!desktop::parse_getcap_has_net_admin("/usr/lib/nexus-desktop/nxp cap_net_bind_service=ep\n"),
             "unrelated capability rejected");
-        expect(desktop::parse_getcap_has_net_admin("/usr/bin/nexus CAP_NET_ADMIN=EP\n"),
+        expect(desktop::parse_getcap_has_net_admin("/usr/lib/nexus-desktop/nxp CAP_NET_ADMIN=EP\n"),
             "uppercase getcap output matched zero-alloc");
         expect(!desktop::parse_getcap_has_net_admin(""), "empty getcap output rejected");
     }
 
     auto test_match_linux_cmdline() -> void {
         using namespace std::string_view_literals;
-        auto const exact = "/usr/bin/nexus\0-D\0/home/alice/.config/nexus\0run\0--config\0/home/alice/.config/nexus/config.kdl\0"sv;
-        expect(desktop::match_linux_cmdline_for_core(exact, "/usr/bin/nexus", "/home/alice/.config/nexus/config.kdl"),
+        auto const exact = "/usr/lib/nexus-desktop/nxp\0-D\0/home/alice/.config/nexus\0run\0--config\0/home/alice/.config/nexus/config.kdl\0"sv;
+        expect(desktop::match_linux_cmdline_for_core(exact, "/usr/lib/nexus-desktop/nxp", "/home/alice/.config/nexus/config.kdl"),
             "exact NUL-separated cmdline matches");
-        auto const no_trailing_nul = "/usr/bin/nexus\0run\0--config\0/etc/nexus/config.kdl"sv;
-        expect(desktop::match_linux_cmdline_for_core(no_trailing_nul, "/usr/bin/nexus", "/etc/nexus/config.kdl"),
+        auto const no_trailing_nul = "/usr/lib/nexus-desktop/nxp\0run\0--config\0/etc/nexus/config.kdl"sv;
+        expect(desktop::match_linux_cmdline_for_core(no_trailing_nul, "/usr/lib/nexus-desktop/nxp", "/etc/nexus/config.kdl"),
             "cmdline without trailing NUL matches");
         expect(!desktop::match_linux_cmdline_for_core(exact, "/usr/bin/other", "/home/alice/.config/nexus/config.kdl"),
             "wrong binary rejected");
-        expect(!desktop::match_linux_cmdline_for_core(exact, "/usr/bin/nexus", "/tmp/other.kdl"),
+        expect(!desktop::match_linux_cmdline_for_core(exact, "/usr/lib/nexus-desktop/nxp", "/tmp/other.kdl"),
             "wrong config path rejected");
-        auto const missing_val = "/usr/bin/nexus\0run\0--config\0"sv;
-        expect(!desktop::match_linux_cmdline_for_core(missing_val, "/usr/bin/nexus", "/tmp/a.kdl"),
+        auto const missing_val = "/usr/lib/nexus-desktop/nxp\0run\0--config\0"sv;
+        expect(!desktop::match_linux_cmdline_for_core(missing_val, "/usr/lib/nexus-desktop/nxp", "/tmp/a.kdl"),
             "trailing --config with empty value rejected");
-        auto const no_config_flag = "/usr/bin/nexus\0run\0/home/alice/.config/nexus/config.kdl\0"sv;
-        expect(!desktop::match_linux_cmdline_for_core(no_config_flag, "/usr/bin/nexus", "/home/alice/.config/nexus/config.kdl"),
+        auto const no_config_flag = "/usr/lib/nexus-desktop/nxp\0run\0/home/alice/.config/nexus/config.kdl\0"sv;
+        expect(!desktop::match_linux_cmdline_for_core(no_config_flag, "/usr/lib/nexus-desktop/nxp", "/home/alice/.config/nexus/config.kdl"),
             "missing --config flag rejected");
-        expect(!desktop::match_linux_cmdline_for_core("", "/usr/bin/nexus", "/etc/nexus/config.kdl"),
+        expect(!desktop::match_linux_cmdline_for_core("", "/usr/lib/nexus-desktop/nxp", "/etc/nexus/config.kdl"),
             "empty cmdline rejected");
     }
 
     auto test_argv_builders() -> void {
-        auto grant = desktop::build_linux_setcap_grant_argv("/usr/bin/nexus", "/usr/bin/pkexec", "/usr/sbin/setcap");
+        auto grant = desktop::build_linux_setcap_grant_argv("/usr/lib/nexus-desktop/nxp", "/usr/bin/pkexec", "/usr/sbin/setcap");
         expect(grant.size() == 4, "grant argv has 4 elements");
         expect(grant[0] == "/usr/bin/pkexec" && grant[1] == "/usr/sbin/setcap" &&
-               grant[2] == "cap_net_admin,cap_net_bind_service=+ep" && grant[3].ends_with("nexus"),
+               grant[2] == "cap_net_admin,cap_net_bind_service=+ep" && grant[3].ends_with("nxp"),
             "grant argv matches exact pkexec setcap command");
         for (auto const& a : grant) expect(!has_shell_metachar(a), "grant argv contains zero shell metacharacters");
 
-        auto revoke = desktop::build_linux_setcap_revoke_argv("/usr/bin/nexus", "/usr/bin/pkexec", "/usr/sbin/setcap");
+        auto revoke = desktop::build_linux_setcap_revoke_argv("/usr/lib/nexus-desktop/nxp", "/usr/bin/pkexec", "/usr/sbin/setcap");
         expect(revoke.size() == 4 && revoke[0] == "/usr/bin/pkexec" && revoke[1] == "/usr/sbin/setcap" &&
-               revoke[2] == "-r" && revoke[3].ends_with("nexus"),
+               revoke[2] == "-r" && revoke[3].ends_with("nxp"),
             "revoke argv matches exact pkexec setcap -r command");
         for (auto const& a : revoke) expect(!has_shell_metachar(a), "revoke argv contains zero shell metacharacters");
 
         auto sess = desktop::build_linux_session_elevated_argv(
-            "/usr/bin/nexus", "/home/alice/.config/nexus/config.kdl", "/home/alice/.config/nexus",
+            "/usr/lib/nexus-desktop/nxp", "/home/alice/.config/nexus/config.kdl", "/home/alice/.config/nexus",
             1000u, 1000u, "/usr/bin/pkexec", "/usr/bin/setpriv");
         expect(sess.size() == 14, "session elevated argv has 14 elements with workdir");
         expect(sess[0] == "/usr/bin/pkexec" && sess[1] == "/usr/bin/setpriv", "pkexec + setpriv prefix");
@@ -98,7 +98,7 @@ namespace {
         expect(sess[5] == "--inh-caps=+net_admin,+net_bind_service" &&
                sess[6] == "--ambient-caps=+net_admin,+net_bind_service" && sess[7] == "--",
             "minimal ambient/inheritable caps flags exact");
-        expect(sess[8].ends_with("nexus") && sess[9] == "-D" && sess[10] == "/home/alice/.config/nexus" &&
+        expect(sess[8].ends_with("nxp") && sess[9] == "-D" && sess[10] == "/home/alice/.config/nexus" &&
                sess[11] == "run" && sess[12] == "--config" && sess[13] == "/home/alice/.config/nexus/config.kdl",
             "core binary and config args exact");
         for (auto const& a : sess) expect(!has_shell_metachar(a), "session argv contains zero shell metacharacters");
@@ -208,12 +208,12 @@ namespace {
             "osascript admin command built cleanly");
 
         desktop::TunHelperPinnedConfig cfg{
-            "/usr/local/bin/nexus",
+            "/usr/local/bin/nxp",
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
             "/Users/alice/.config/nexus/config.kdl",
             "/Users/alice/.config/nexus",
             "501",
-            "/Library/Application Support/Nexus/bin/nexus",
+            "/Library/Application Support/Nexus/bin/nxp",
         };
         auto ser = desktop::serialize_tun_helper_config(cfg);
         expect(ser.has_value(), "pinned config serialized");

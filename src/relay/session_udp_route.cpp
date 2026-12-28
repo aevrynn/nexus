@@ -188,8 +188,9 @@ namespace relay {
                         }
 #endif
                         address.clear(); sniffed.clear(); sniffed_client.clear(); endpoints.clear();
-                        bool override_with_sniff = false;
+                        rules::RouteDestination destination;
                         sniff::RouteCandidates candidates;
+                        io::endpoint literal;
                         if (routed_packet.address_type == 3) {
                             if (!input.fakeip_domain && !input.explicit_domain) {
                                 address.assign(reinterpret_cast<char const*>(routed_packet.address.data()), routed_packet.address_length);
@@ -197,31 +198,29 @@ namespace relay {
                                 input.explicit_domain = address;
                             }
                         } else {
-                            io::endpoint endpoint;
                             if (packet->address_type == 1) {
                                 io::ipv4_address::bytes_type bytes{}; std::copy_n(packet->address.begin(), 4, bytes.begin());
-                                endpoint = {io::ipv4_address(bytes), packet->port};
+                                literal = {io::ipv4_address(bytes), packet->port};
                                 address = platform::format_ipv4(bytes);
                             } else {
                                 io::ipv6_address::bytes_type bytes{}; std::copy_n(packet->address.begin(), 16, bytes.begin());
-                                endpoint = {io::ipv6_address(bytes), packet->port};
+                                literal = {io::ipv6_address(bytes), packet->port};
                                 address = platform::format_ipv6(bytes);
                             }
-                            input.ip = address; endpoints.push_back(endpoint);
+                            input.ip = address; endpoints.push_back(literal);
                             input.domain_absent[static_cast<std::size_t>(rules::DomainSource::explicit_target)] = true;
                         }
-                        auto domain = input.fakeip_domain ? input.fakeip_domain : input.explicit_domain;
-                        auto resolve = [&](ResolveOverride ov = {}) -> capy::task<bool> {
-                            bool sniff_rewrote = override_with_sniff && input.sniffed_domain.has_value();
-                            auto target_domain = sniff_rewrote ? input.sniffed_domain : domain;
+                        auto const original_ip = input.ip;
+                        bool keep_literal = false, resolved_sniff = false;
+                        auto resolve = [&](std::optional<std::string_view> target_domain, ResolveOverride ov = {}) -> capy::task<bool> {
                             if (!target_domain) co_return true;
-                            bool bypass = sniff_rewrote || ov.disable_cache.value_or(false) ||
+                            bool bypass = destination.address || resolved_sniff || ov.disable_cache.value_or(false) ||
                                 ov.strategy.has_value() || ov.server.has_value() ||
                                 ov.client_subnet.has_value() || ov.rewrite_ttl.has_value();
                             if (!bypass) {
                                 if (auto cached = domain_cache.lookup(*target_domain, packet->port); !cached.empty()) {
                                     auto eps = net::to_corosio_endpoints(cached);
-                                    if (!eps.empty() && (input.ip || candidates.assign(eps, input))) {
+                                    if (!eps.empty() && candidates.replace_literal(eps, input)) {
                                         endpoints = std::move(eps);
                                         co_return true;
                                     }
@@ -230,7 +229,7 @@ namespace relay {
                             auto result = co_await resolve_destination(session, context, std::string(*target_domain), packet->port, resolution.deadline,
                                 {.network = rules::Network::udp, .source_port = source.port, .source_ip_bytes = std::span(source.address).first(source.family == 4 ? 4 : 16)}, ov);
                             if (!result || resolution.canceled || session.closed || Clock::now() >= resolution.deadline) co_return false;
-                            if (!input.ip && !candidates.assign(*result, input)) co_return false;
+                            if (!candidates.replace_literal(*result, input)) co_return false;
                             if (!bypass) {
                                 if (auto eps = net::to_udp_endpoints(*result); !eps.empty())
                                     domain_cache.store(*target_domain, packet->port, std::move(eps));
@@ -247,8 +246,8 @@ namespace relay {
                             auto step = cursor.poll(program, input);
                             if (!step) { valid = false; break; }
                             if (step->kind == rules::ProgramPreflightKind::uncertain) {
-                                if (!ordered && domain && !input.ip && !candidates.view()) {
-                                    if (!co_await resolve()) { valid = false; break; }
+                                if (!ordered && rules::RouteDestination::original_domain(input) && !input.ip && !candidates.view()) {
+                                    if (!co_await resolve(rules::RouteDestination::original_domain(input))) { valid = false; break; }
                                     continue;
                                 }
                                 if (unknown_policy != sniff::UnknownRoutePolicy::skip || !cursor.skip_unknown(step->rule_index)) { valid = false; break; }
@@ -282,6 +281,7 @@ namespace relay {
                                     resolution.deadline = ingress.limit_route(std::chrono::milliseconds(timeout));
                                     if (Clock::now() >= resolution.deadline) { valid = false; break; }
                                 }
+                                destination.apply(action.action);
                                 if (action.action.udp_disable_domain_unmapping) udp_disable_unmapping = true;
                                 selected = action.action.outbound;
                                 route_rule = action.rule_index;
@@ -294,22 +294,22 @@ namespace relay {
                                 }
                             }
                             if (action.action.kind == rules::ProgramActionKind::route_options) {
-                                if (input.route_mode == rules::RouteMode::rule && action.action.udp_disable_domain_unmapping)
-                                    udp_disable_unmapping = true;
+                                if (input.route_mode == rules::RouteMode::rule) {
+                                    destination.apply(action.action);
+                                    udp_disable_unmapping |= action.action.udp_disable_domain_unmapping;
+                                }
                                 if (!cursor.complete(action)) { valid = false; break; }
                             } else if (action.action.kind == rules::ProgramActionKind::resolve) {
-                                ResolveOverride ov{action.action.resolve_strategy, action.action.resolve_server, action.action.resolve_disable_cache, action.action.resolve_rewrite_ttl};
-                                if (action.action.resolve_client_subnet) {
-                                    auto const& s = *action.action.resolve_client_subnet;
-                                    ov.client_subnet = dns::ClientSubnet{static_cast<std::uint16_t>(s.size == 4 ? 1 : 2), s.bits, s.address};
-                                }
-                                if (!co_await resolve(ov) || !cursor.complete(action)) { valid = false; break; }
+                                auto lookup = rules::RouteDestination::lookup_domain(input);
+                                resolved_sniff = lookup && !rules::RouteDestination::original_domain(input);
+                                keep_literal = original_ip && action.action.route_only;
+                                if (!co_await resolve(lookup, resolve_options(action.action)) || !cursor.complete(action)) { valid = false; break; }
                             } else if (action.action.kind == rules::ProgramActionKind::sniff) {
                                 // Incomplete or unrecognized payloads retain unknown
                                 // metadata for the configured policy to handle.
                                 sniff::UdpSniffer sniffer{action.action.sniff_protocols};
                                 if (action.action.sniff_override_destination && input.route_mode == rules::RouteMode::rule)
-                                    override_with_sniff = true;
+                                    destination.override_sniffed = true;
                                 auto query = sniffer.allows(rules::Protocol::dns) ? dns::parse_query(packet->data)
                                     : std::expected<dns::QueryMessage, dns::MessageError>(std::unexpected(dns::MessageError::truncated));
                                 input.sniffed_domain.reset();
@@ -337,11 +337,9 @@ namespace relay {
                             } else { valid = false; break; }
                             if (session.closed || resolution.canceled || Clock::now() >= resolution.deadline) { valid = false; break; }
                         }
-                        auto const ov_addr = session.route_override_addr();
-                        if (override_with_sniff && input.sniffed_domain && !ov_addr && input.protocol != rules::Protocol::dns)
-                            domain = input.sniffed_domain;
+                        auto domain = destination.domain(input);
                         if (valid) {
-                            auto host = domain.value_or(input.ip.value_or(""));
+                            auto host = domain.value_or(original_ip.value_or(""));
                             if (auto ov = session.mode_override_outbound(host, true)) {
                                 selected = *ov; route_rule.reset();
                             } else if (session.route_snapshot)
@@ -349,12 +347,26 @@ namespace relay {
                             else
                                 selected = fallback_policy.choose_outbound(selected, host, true);
                         }
-                        if (valid && selected != 1 && domain && (override_with_sniff || !candidates.view())) valid = co_await resolve();
+                        if (valid && selected != 1) {
+                            auto const port = destination.dial_port(packet->port);
+                            if (destination.address) {
+                                domain = *destination.address;
+                                if (auto ip = platform::parse_ip_address(*domain)) {
+                                    endpoints.assign(1, route_endpoint(*ip, port));
+                                    domain.reset();
+                                } else valid = co_await resolve(domain);
+                            } else if (domain && (!candidates.view() || (destination.sniffed(input) && !resolved_sniff))) {
+                                valid = co_await resolve(domain);
+                            } else if (keep_literal && !domain && candidates.view()) {
+                                endpoints.assign(1, literal);
+                            }
+                            if (destination.port) for (auto& ep : endpoints) ep = io::endpoint(ep.address(), port);
+                        }
 #ifdef NEXUS_ENABLE_FAKEIP
                         if (lease && !udp_disable_unmapping) {
                             if (valid && selected != 1 && !resolution.canceled && !session.closed)
                                 co_await udp_send_alias(session, ingress, resolution, routed_packet, endpoints, lease,
-                                    route_rule, selected);
+                                    route_rule, selected, destination.port);
                             valid = false;
                         }
 #endif
@@ -366,7 +378,9 @@ namespace relay {
                                 if (candidate.address_type == 1) { auto bytes = endpoint.address().to_v4().to_bytes(); std::ranges::copy(bytes, candidate.address.begin()); }
                                 else { auto bytes = endpoint.address().to_v6().to_bytes(); std::ranges::copy(bytes, candidate.address.begin()); }
                                 while (!session.closed && !resolution.canceled && Clock::now() < resolution.deadline) {
-                                    auto sent = ingress.send_selected(candidate, selected, route_rule);
+                                    auto sent = ingress.send_selected(candidate, selected, route_rule,
+                                        destination.address || destination.sniffed(input) || (resolved_sniff && !keep_literal),
+                                        destination.port);
                                     if (sent) { delivered = true; session.touched = Clock::now(); break; }
                                     auto error = std::get_if<std::error_code>(&sent.error());
                                     if (!error || (*error != std::errc::resource_unavailable_try_again && *error != std::errc::interrupted)) {
@@ -376,7 +390,7 @@ namespace relay {
                                 }
                                 if (!ingress.pending_route() || session.closed || resolution.canceled) break;
                             }
-                            if (!delivered && send_failed && domain) domain_cache.invalidate(*domain, packet->port);
+                            if (!delivered && send_failed && domain && !destination.address && !destination.sniffed(input)) domain_cache.invalidate(*domain, packet->port);
                         }
                         ingress.discard_route(); resolution.active = false;
                     }
@@ -449,7 +463,8 @@ namespace relay {
                 io::ipv4_address::bytes_type bytes{}; std::copy_n(endpoint->address.begin(), 4, bytes.begin());
                 bound = {io::ipv4_address(bytes), endpoint->port};
             }
-            if (session.udp_advertise.port()) bound = {session.udp_advertise.address(), endpoint->port};
+            if (session.resources && session.resources->udp_advertise.port())
+                bound = {session.resources->udp_advertise.address(), endpoint->port};
             if (!co_await reply(session.client, 0, bound, session)) {
                 ingress.close(); session.close(); session.done = true; co_return;
             }

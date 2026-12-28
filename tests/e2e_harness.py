@@ -81,10 +81,33 @@ def core_binary(path=None):
     if chosen := path or os.environ.get("NEXUS_BIN"):
         return Path(chosen).resolve(strict=True)
     target = Path(__file__).resolve().parents[1] / "target"
-    binary = max(target.glob("**/bin/nexus"), key=lambda p: p.stat().st_mtime_ns, default=None)
+    binary = max(target.glob("**/bin/nxd"), key=lambda p: p.stat().st_mtime_ns, default=None)
     if binary is None:
         raise FileNotFoundError("No built core found. Set NEXUS_BIN to the binary to test.")
     return binary
+
+
+def tools_binary(core: str | Path) -> str:
+    """Use the requested management binary or the combined development CLI."""
+    return os.environ.get("NEXUS_TOOLS_BIN") or os.fspath(core)
+
+
+def wait_for_control_logs(core, control, domain, search, count=1, timeout=5):
+    """Let the writer publish events even when the observed packet arrived first."""
+    args = [tools_binary(core), "control", control, "logs", "--domain", domain,
+            "--search", search, "--follow"]
+    deadline = time.monotonic() + timeout
+    data = bytearray()
+    with process(args, bufsize=0) as child:
+        while data.count(b"\n") < count:
+            left = deadline - time.monotonic()
+            if left <= 0 or not select.select([child.stdout], [], [], left)[0]:
+                raise RuntimeError(f"timed out waiting for {domain} logs: {data!r}")
+            chunk = os.read(child.stdout.fileno(), 65536)
+            if not chunk:
+                raise RuntimeError(f"log follower exited: {data!r}")
+            data.extend(chunk)
+    return data.decode()
 
 
 def free_port(udp=False):

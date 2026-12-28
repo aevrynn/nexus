@@ -21,8 +21,6 @@ namespace control_api {
     using namespace http_detail;
     namespace {
         constexpr std::size_t kMaxPeers = 128;
-        constexpr std::size_t kMaxRequestBytes = 64 * 1024;
-        constexpr auto kPeerTimeout = std::chrono::seconds(2);
     }
 
     auto HttpControlServer::check_auth(std::string_view headers, std::string_view query) -> bool {
@@ -44,46 +42,35 @@ namespace control_api {
         return snap;
     }
 
-    auto HttpControlServer::handle_request(std::string_view raw, ScopedSnapshotBuilder snapshot, CommandHandler command) -> std::string {
-        auto header_end = raw.find("\r\n\r\n");
-        if (header_end == std::string_view::npos) return json_error(400, "Bad Request", "bad-request", "malformed HTTP");
-        auto req = parse_http_request_head(raw, header_end);
-        if (!req.valid) return json_error(400, "Bad Request", "invalid-request", "invalid request line");
-        auto [method, path, query, headers, body, _] = req;
-        auto target = query.empty() ? std::string(path) : (std::string(path) + "?" + std::string(query));
-        bool is_ssmapi = ssmapi_enabled_ && (ssmapi_prefix_ == "/" || path == ssmapi_prefix_ || path.starts_with(ssmapi_prefix_ + "/") || path == "/server/v1" || path.starts_with("/server/v1/"));
-        bool is_api = is_ssmapi || path == "/v1" || path.starts_with("/v1/") || path == "/metrics";
+    auto HttpControlServer::handle_request(ParsedHttpRequest const& req, std::string_view origin,
+        ScopedSnapshotBuilder snapshot, CommandHandler command) -> std::string {
+        auto path = req.path;
+        bool const is_ssmapi = ssmapi_enabled_ && (ssmapi_prefix_ == "/" || path == ssmapi_prefix_ ||
+            (path.starts_with(ssmapi_prefix_) && path.substr(ssmapi_prefix_.size()).starts_with('/')) ||
+            path == "/server/v1" || path.starts_with("/server/v1/"));
+        bool const is_api = is_ssmapi || path == "/v1" || path.starts_with("/v1/") || path == "/metrics";
         if (!is_api) {
-            if (!is_allowed_host_header(extract_header_value(headers, "host"), listen_host_))
-                return json_error(403, "Forbidden", "host-not-allowed", "Host header is not an allowed listen authority");
-            if (!dashboard_root_.empty()) return serve_dashboard_request(dashboard_root_, method, path);
-            if (dashboard_embedded_) return serve_embedded_dashboard_request(method, path, headers);
+            if (!dashboard_root_.empty()) return serve_dashboard_request(dashboard_root_, req.method, path);
+            if (dashboard_embedded_) return serve_embedded_dashboard_request(req.method, path, req.headers);
         }
-        auto req_origin = extract_header_value(headers, "origin");
-        auto matched_cors = match_cors_origin(cors_allow_origins_, req_origin);
-        auto with_cors = [&](std::string resp) -> std::string {
-            return matched_cors ? inject_cors_headers(std::move(resp), *matched_cors) : std::move(resp);
-        };
-        if (auto guard = check_api_browser_guards(req, listen_host_, cors_allow_origins_, matched_cors))
-            return *guard;
-        if (is_api && method == "OPTIONS" && !cors_allow_origins_.empty()) {
-            if (!matched_cors) return json_error(403, "Forbidden", "cors-origin-denied", "origin is not allowed");
-            return cors_preflight_response(*matched_cors);
+        if (is_api && req.method == "OPTIONS" && !cors_allow_origins_.empty()) {
+            if (origin.empty()) return json_error(403, "Forbidden", "cors-origin-denied", "origin is not allowed");
+            return cors_preflight_response(origin);
         }
-        if (path == "/v1/ws") {
-            auto up = evaluate_ws_upgrade(req, token_, cors_allow_origins_);
-            if (up.auth_failed) ++unauthorized_; else if (up.authenticated) ++authorized_;
-            return up.upgraded ? std::move(up.http_response) : with_cors(std::move(up.http_response));
-        }
-        if (!check_auth(headers, query))
-            return with_cors(json_error(401, "Unauthorized", "unauthorized", "missing or invalid bearer token"));
+        if (!check_auth(req.headers, req.query))
+            return inject_cors_headers(json_error(401, "Unauthorized", "unauthorized", "missing or invalid bearer token"), origin);
+        return inject_cors_headers(handle_api_request(req, is_ssmapi, snapshot, command), origin);
+    }
 
+    auto HttpControlServer::handle_api_request(ParsedHttpRequest const& req, bool is_ssmapi,
+        ScopedSnapshotBuilder snapshot, CommandHandler command) -> std::string {
+        auto const method = req.method, path = req.path, query = req.query, body = req.body;
         if (is_ssmapi) {
-            if (auto res = ssmapi_.dispatch(ssmapi_prefix_, method, target, body)) {
+            if (auto res = ssmapi_.dispatch(ssmapi_prefix_, method, req.target, body)) {
                 auto const* reason = res->first == 201 ? "Created" : res->first == 204 ? "No Content" :
                     res->first == 400 ? "Bad Request" : res->first == 404 ? "Not Found" : "OK";
-                return with_cors(build_http_response(res->first, reason, "application/json",
-                    res->second.empty() ? std::string{} : res->second + "\n"));
+                if (!res->second.empty()) res->second.push_back('\n');
+                return build_http_response(res->first, reason, "application/json", res->second);
             }
         }
 
@@ -93,35 +80,38 @@ namespace control_api {
 
         if (method == "GET" && path == "/v1/health") {
             auto [ok, hbody] = render_health_json(fetch(SnapshotFields::meta));
-            return with_cors(build_http_response(ok ? 200 : 503, ok ? "OK" : "Service Unavailable", "application/json", hbody));
+            return build_http_response(ok ? 200 : 503, ok ? "OK" : "Service Unavailable", "application/json", hbody);
         }
         if (method == "GET" && path == "/v1/status")
-            return with_cors(build_http_response(200, "OK", "application/json",
-                render_status_json(fetch(SnapshotFields::meta | SnapshotFields::listeners))));
+            return build_http_response(200, "OK", "application/json",
+                render_status_json(fetch(SnapshotFields::meta | SnapshotFields::listeners)));
         if (method == "GET" && path.starts_with("/v1/operations/"))
-            return with_cors(handle_get_operation(path.substr(15), command));
+            return handle_get_operation(path.substr(15), command);
         if (method == "GET" && path == "/v1/mode")
-            return with_cors(build_http_response(200, "OK", "application/json", render_mode_json(fetch(SnapshotFields::meta))));
+            return build_http_response(200, "OK", "application/json", render_mode_json(fetch(SnapshotFields::meta)));
         if (method == "GET" && path == "/v1/endpoints")
-            return with_cors(build_http_response(200, "OK", "application/json", render_endpoints_json(fetch(SnapshotFields::endpoints))));
+            return build_http_response(200, "OK", "application/json", render_endpoints_json(fetch(SnapshotFields::endpoints)));
         if (method == "GET" && path == "/v1/traffic/outbounds") {
             auto snap = fetch(SnapshotFields::outbound_traffic);
-            auto body = std::format("{{\"instance\":{},\"outbounds\":[", json_escape(snap.instance));
+            std::string out;
+            append_json_text(out, "{\"instance\":", snap.instance);
+            out += ",\"outbounds\":[";
             for (auto const& row : snap.outbound_traffic) {
-                if (body.back() != '[') body += ',';
-                body += std::format("{{\"tag\":{},\"upload_bytes\":\"{}\",\"download_bytes\":\"{}\"}}",
-                    row.tag.empty() ? "null" : json_escape(row.tag), row.upload, row.download);
+                if (out.back() != '[') out.push_back(',');
+                if (row.tag.empty()) out += "{\"tag\":null";
+                else append_json_text(out, "{\"tag\":", row.tag);
+                append_json_number(out, ",\"upload_bytes\":\"", row.upload);
+                append_json_number(out, "\",\"download_bytes\":\"", row.download);
+                out += "\"}";
             }
-            body += "]}\n";
-            return with_cors(build_http_response(200, "OK", "application/json", body));
+            out += "]}\n";
+            return build_http_response(200, "OK", "application/json", out);
         }
         if (method == "GET" && (path == "/v1/outbounds" || path == "/v1/groups"))
-            return with_cors(build_http_response(200, "OK", "application/json",
-                render_outbounds_response_json(fetch(SnapshotFields::meta | SnapshotFields::groups | SnapshotFields::endpoints))));
+            return build_http_response(200, "OK", "application/json",
+                render_outbounds_response_json(fetch(SnapshotFields::groups | SnapshotFields::endpoints)));
         if (method == "GET" && path == "/v1/rules")
-            return with_cors(build_http_response(200, "OK", "application/json", render_rules_json(fetch(SnapshotFields::rules))));
-        if (method == "GET" && path == "/v1/dns/query")
-            return with_cors(handle_direct_dns_query(query, command));
+            return build_http_response(200, "OK", "application/json", render_rules_json(fetch(SnapshotFields::rules)));
         if (method == "GET" && path == "/v1/connections") {
             auto parse_u = [&](std::string_view key, auto& out, bool nz = false) -> int {
                 auto raw_q = find_query_param_raw(query, key);
@@ -133,55 +123,54 @@ namespace control_api {
             };
             std::optional<std::uint64_t> cursor; std::optional<std::size_t> limit; std::uint64_t cv = 0; std::size_t lv = 0;
             int rc = parse_u("cursor", cv), rl = parse_u("limit", lv, true);
-            if (rc < 0 || rl < 0) return with_cors(json_error(400, "Bad Request", "invalid-query", rc < 0 ? "malformed cursor" : "malformed limit"));
+            if (rc < 0 || rl < 0) return json_error(400, "Bad Request", "invalid-query", rc < 0 ? "malformed cursor" : "malformed limit");
             if (rc > 0) cursor = cv;
             if (rl > 0) limit = lv;
-            return with_cors(build_http_response(200, "OK", "application/json", render_connections_json(fetch(SnapshotFields::connections), cursor, limit, max_page_)));
+            return build_http_response(200, "OK", "application/json", render_connections_json(fetch(SnapshotFields::connections), cursor, limit, max_page_));
         }
         if (method == "GET" && path.starts_with("/v1/connections/")) {
             auto id_str = path.substr(16);
             std::uint64_t cid = 0;
             auto [end, ec] = std::from_chars(id_str.data(), id_str.data() + id_str.size(), cid);
             if (id_str.empty() || id_str.contains('/') || ec != std::errc{} || end != id_str.data() + id_str.size() || !cid)
-                return with_cors(json_error(400, "Bad Request", "invalid-id", "expected numeric connection id"));
+                return json_error(400, "Bad Request", "invalid-id", "expected numeric connection id");
             auto snap = fetch(SnapshotFields::connections, cid);
             auto it = std::ranges::find(snap.connections, cid, &ConnectionMetric::id);
             if (it == snap.connections.end())
-                return with_cors(json_error(404, "Not Found", "unknown-connection", "connection not found"));
-            return with_cors(build_http_response(200, "OK", "application/json", render_connection_detail_json(*it)));
+                return json_error(404, "Not Found", "unknown-connection", "connection not found");
+            return build_http_response(200, "OK", "application/json", render_connection_detail_json(*it));
         }
         if (method == "GET" && path == "/v1/logs") {
-            auto owned = build_log_command_args(query);
-            if (!owned) return with_cors(json_error(400, "Bad Request", owned.error(), "malformed query parameter"));
-            std::vector<std::string_view> args;
-            args.reserve(owned->size());
-            for (auto const& s : *owned) args.emplace_back(s);
-            auto res = command(args);
-            if (!res) return with_cors(json_error(400, "Bad Request", res.error(), res.error()));
-            return with_cors(build_http_response(200, "OK", "application/json", *res));
+            auto params = parse_log_query(query, false);
+            if (!params) return json_error(400, "Bad Request", params.error(), "malformed query parameter");
+            std::array<std::string_view, 2 + log_query_keys.size()> args{"logs"};
+            std::ranges::copy(params->args, args.begin() + 1);
+            auto res = command(std::span(args).first(1 + params->args.size()));
+            if (!res) return json_error(400, "Bad Request", res.error(), res.error());
+            return build_http_response(200, "OK", "application/json", *res);
         }
         if (method == "GET" && path == "/v1/diagnostics")
-            return with_cors(build_http_response(200, "OK", "application/json",
-                render_diagnostics_json(fetch(SnapshotFields::meta | SnapshotFields::listeners))));
+            return build_http_response(200, "OK", "application/json",
+                render_diagnostics_json(fetch(SnapshotFields::diagnostics | SnapshotFields::listeners)));
         if (method == "GET" && path == "/v1/events") {
             std::string_view cursor = find_query_param_raw(query, "cursor").value_or("0");
             std::array<std::string_view, 2> args{"events", cursor};
             auto res = command(args);
-            if (!res) return with_cors(json_error(400, "Bad Request", res.error(), res.error()));
-            return with_cors(build_http_response(200, "OK", "application/json", render_events_json(*res)));
+            if (!res) return json_error(400, "Bad Request", res.error(), res.error());
+            return build_http_response(200, "OK", "application/json", render_events_json(*res));
         }
         if (method == "GET" && path == "/metrics") {
             if (!metrics_enabled_ || !metrics::available())
-                return with_cors(json_error(404, "Not Found", "metrics-disabled", "OpenMetrics endpoint is disabled"));
-            return with_cors(build_http_response(200, "OK",
+                return json_error(404, "Not Found", "metrics-disabled", "OpenMetrics endpoint is disabled");
+            return build_http_response(200, "OK",
                 "application/openmetrics-text; version=1.0.0; charset=utf-8",
-                metrics::render_openmetrics(fetch(SnapshotFields::meta | SnapshotFields::listeners | SnapshotFields::groups))));
+                metrics::render_openmetrics(fetch(SnapshotFields::metrics | SnapshotFields::listeners)));
         }
         if (method == "PUT" && path == "/v1/mode") {
             auto mode = extract_json_string(body, "mode");
             auto outbound = extract_json_string(body, "outbound");
             if (!mode || mode->empty())
-                return with_cors(json_error(400, "Bad Request", "invalid-body", "expected {\"mode\":\"...\"}"));
+                return json_error(400, "Bad Request", "invalid-body", "expected {\"mode\":\"...\"}");
             std::expected<std::string, std::string> res;
             if (outbound && !outbound->empty()) {
                 std::array<std::string_view, 3> args{"mode", *mode, *outbound};
@@ -192,30 +181,30 @@ namespace control_api {
             }
             if (!res) {
                 int code = res.error() == "invalid-mode" ? 400 : (res.error() == "unknown-outbound" ? 404 : 409);
-                return with_cors(json_error(code, code == 400 ? "Bad Request" : (code == 404 ? "Not Found" : "Conflict"),
-                    res.error(), res.error()));
+                return json_error(code, code == 400 ? "Bad Request" : (code == 404 ? "Not Found" : "Conflict"),
+                    res.error(), res.error());
             }
-            return with_cors(build_http_response(200, "OK", "application/json", render_mode_json(fetch(SnapshotFields::meta))));
+            return build_http_response(200, "OK", "application/json", render_mode_json(fetch(SnapshotFields::meta)));
         }
         if (auto raw_tag = parse_group_select_tag(method, path))
-            return with_cors(handle_group_select(*raw_tag, body, fetch, command));
+            return handle_group_select(*raw_tag, body, fetch, command);
         if (method == "POST" && path == "/v1/log-level") {
             auto level = extract_json_string(body, "level");
             auto domain = extract_json_string(body, "domain").value_or("global");
             if (!level || level->empty() || domain.empty())
-                return with_cors(json_error(400, "Bad Request", "invalid-body", "expected {\"level\":\"...\"}"));
+                return json_error(400, "Bad Request", "invalid-body", "expected {\"level\":\"...\"}");
             std::array<std::string_view, 3> args{"log-level", domain, *level};
             auto res = command(args);
-            if (!res) return with_cors(json_error(400, "Bad Request", "invalid-log-level", res.error()));
-            return with_cors(build_http_response(200, "OK", "application/json",
-                std::format("{{\"domain\":{},\"level\":{}}}\n", json_escape(domain), json_escape(*level))));
+            if (!res) return json_error(400, "Bad Request", "invalid-log-level", res.error());
+            return build_http_response(200, "OK", "application/json",
+                std::format("{{\"domain\":{},\"level\":{}}}\n", json_escape(domain), json_escape(*level)));
         }
         if (method == "POST" && path == "/v1/reload")
-            return with_cors(handle_http_reload(command));
+            return handle_http_reload(command);
         if (method == "POST" && path == "/v1/cache/fakeip/flush")
-            return with_cors(handle_fakeip_flush(command));
+            return handle_fakeip_flush(command);
         if (method == "POST" && path == "/v1/state/clear-cache")
-            return with_cors(handle_clear_cache(query, body, command));
+            return handle_clear_cache(query, body, command);
         if (method == "POST" && path == "/v1/network-change") {
             auto gen = extract_json_string(body, "generation");
             std::expected<std::string, std::string> res;
@@ -226,34 +215,32 @@ namespace control_api {
                 std::array<std::string_view, 1> args{"network-change"};
                 res = command(args);
             }
-            if (!res) return with_cors(json_error(409, "Conflict", res.error(), res.error()));
-            return with_cors(build_http_response(200, "OK", "application/json",
-                std::format("{{\"accepted\":true,\"detail\":{}}}\n", json_escape(*res))));
+            if (!res) return json_error(409, "Conflict", res.error(), res.error());
+            return build_http_response(200, "OK", "application/json",
+                std::format("{{\"accepted\":true,\"detail\":{}}}\n", json_escape(*res)));
         }
-        if (is_outbound_probe_route(method, path))
-            return with_cors(handle_direct_outbound_probe(path, body, command));
         if (method == "POST" && path.size() > 17 && path.starts_with("/v1/groups/") && path.ends_with("/probe")) {
             auto raw_tag = path.substr(11, path.size() - 17);
             auto tag = url_decode_once(raw_tag);
             if (!tag || tag->empty())
-                return with_cors(json_error(400, "Bad Request", "invalid-group", "expected group name"));
+                return json_error(400, "Bad Request", "invalid-group", "expected group name");
             std::array<std::string_view, 2> args{"probe", *tag};
             auto res = command(args);
             if (!res) {
                 int code = res.error() == "unknown-group" ? 404 : 409;
-                return with_cors(json_error(code, code == 404 ? "Not Found" : "Conflict", res.error(), res.error()));
+                return json_error(code, code == 404 ? "Not Found" : "Conflict", res.error(), res.error());
             }
-            return with_cors(build_http_response(202, "Accepted", "application/json",
+            return build_http_response(202, "Accepted", "application/json",
                 std::format("{{\"group\":{},\"probe\":\"triggered\",\"state\":\"pending\",\"operation_id\":{}}}\n",
-                    json_escape(*tag), wire_kv(*res, "id"))));
+                    json_escape(*tag), wire_kv(*res, "id")));
         }
         if (method == "POST" && path == "/v1/connections/close")
-            return with_cors(handle_close_batch(body, command));
+            return handle_close_batch(body, command);
         if (method == "DELETE" && (path == "/v1/connections" || path.starts_with("/v1/connections/"))) {
-            if (!query.empty()) return with_cors(json_error(400, "Bad Request", "unexpected-query", "use POST for ID lists"));
-            return with_cors(handle_delete_connection(path, command));
+            if (!query.empty()) return json_error(400, "Bad Request", "unexpected-query", "use POST for ID lists");
+            return handle_delete_connection(path, command);
         }
-        return with_cors(json_error(404, "Not Found", "not-found", "unknown control endpoint"));
+        return json_error(404, "Not Found", "not-found", "unknown control endpoint");
     }
 
     HttpControlServer::HttpControlServer() = default;
@@ -351,7 +338,65 @@ namespace control_api {
 
     auto HttpControlServer::handle_direct_http_for_test(this HttpControlServer& self, std::string_view raw,
         ScopedSnapshotBuilder snapshot, CommandHandler command) -> std::string {
-        return self.handle_request(raw, snapshot, command);
+        auto end = raw.find("\r\n\r\n");
+        if (end == raw.npos) return json_error(400, "Bad Request", "bad-request", "malformed HTTP");
+        auto req = parse_http_request_head(raw, end);
+        auto origin = check_api_browser_guards(req, self.listen_host_, self.cors_allow_origins_);
+        if (!origin) return std::move(origin.error());
+        // This entry has no socket or poll loop to own upgraded and pending requests.
+        if (req.path == "/v1/ws" && !(req.method == "OPTIONS" && !self.cors_allow_origins_.empty())) {
+            auto up = evaluate_ws_upgrade(req, self.token_, self.cors_allow_origins_);
+            if (up.auth_failed) ++self.unauthorized_; else if (up.authenticated) ++self.authorized_;
+            return up.upgraded ? std::move(up.http_response) : inject_cors_headers(std::move(up.http_response), *origin);
+        }
+        auto const probe = is_outbound_probe_route(req.method, req.path);
+        if (probe || (req.method == "GET" && req.path == "/v1/dns/query")) {
+            if (!self.check_auth(req.headers, req.query))
+                return inject_cors_headers(json_error(401, "Unauthorized", "unauthorized", "missing or invalid bearer token"), *origin);
+            return inject_cors_headers(probe ? handle_direct_outbound_probe(req.path, req.body, command)
+                                             : handle_direct_dns_query(req.query, command), *origin);
+        }
+        return self.handle_request(req, *origin, snapshot, command);
+    }
+
+    // Only a successful WebSocket upgrade transfers the socket out of this peer.
+    auto HttpControlServer::dispatch_peer(Peer& peer, StreamClock::time_point now,
+        ScopedSnapshotBuilder snapshot, CommandHandler command) -> bool {
+        auto raw = std::string_view(peer.in).substr(0, peer.framing.request_size);
+        auto req = parse_http_request_head(raw, peer.framing.header_end);
+        auto origin = check_api_browser_guards(req, listen_host_, cors_allow_origins_);
+        if (!origin) {
+            peer.out = std::move(origin.error());
+            peer.writing = true;
+            return false;
+        }
+        if (req.path == "/v1/ws") {
+            if (!origin->empty()) peer.cors_origin.assign(*origin);
+            return try_upgrade_ws_peer(peer, req, peer.framing.header_end, req.body.size(), ws_peers_,
+                token_, cors_allow_origins_, now, authorized_, unauthorized_, max_peer_out_, max_page_);
+        }
+        auto kind = detect_stream_kind(req.method, req.path, req.query);
+        bool const probe = is_outbound_probe_route(req.method, req.path);
+        if (kind != StreamKind::none || probe || (req.method == "GET" && req.path == "/v1/dns/query")) {
+            if (!origin->empty()) peer.cors_origin.assign(*origin);
+            if (!check_auth(req.headers, req.query)) {
+                peer.out = inject_cors_headers(json_error(401, "Unauthorized", "unauthorized", "missing or invalid bearer token"), *origin);
+                peer.writing = true;
+            } else if (kind != StreamKind::none) {
+                auto fetch = [&](SnapshotFields f, std::optional<std::uint64_t> cid) { return fetch_snapshot(snapshot, f, cid); };
+                if (!setup_sse_peer(peer, kind, req.query, now, fetch, max_peer_out_, max_page_)) {
+                    peer.out = inject_cors_headers(json_error(400, "Bad Request", "invalid-query", "malformed query parameter"), *origin);
+                    peer.writing = true;
+                }
+            } else if (probe) start_deferred_probe(peer, req.path, req.body, now, command);
+            else start_deferred_dns_query(peer, req.query, now, command);
+            return false;
+        }
+        peer.out = handle_request(req, *origin, snapshot, command);
+        if (max_peer_out_ > 0 && peer.out.size() > max_peer_out_)
+            peer.out = inject_cors_headers(json_error(500, "Internal Server Error", "reply-too-large", "reply cap"), *origin);
+        peer.writing = true;
+        return false;
     }
 
     auto HttpControlServer::poll(this HttpControlServer& self, ScopedSnapshotBuilder snapshot, CommandHandler command) -> void {
@@ -367,7 +412,7 @@ namespace control_api {
             if (!c.valid()) break;
             Peer peer{};
             peer.fd = std::move(c);
-            peer.deadline = now + kPeerTimeout;
+            peer.deadline = now + kPeerIoTimeout;
             self.peers_.push_back(std::move(peer));
         }
 
@@ -387,54 +432,16 @@ namespace control_api {
                     } else {
                         it->in.append(buf, n);
                         crypto::cleanse({reinterpret_cast<std::uint8_t*>(buf), n});
-                        if (auto hdr_end = it->in.find("\r\n\r\n"); hdr_end != std::string::npos) {
-                            auto content_len = parse_content_length(std::string_view(it->in).substr(0, hdr_end));
-                            if (!content_len) { cleanse_string(it->in); it->out = json_error(400, "Bad Request", "invalid-content-length", "malformed Content-Length"); it->writing = true; }
-                            else if (*content_len > 64 * 1024) { cleanse_string(it->in); it->out = json_error(413, "Payload Too Large", "body-too-large", "body exceeds 64 KiB"); it->writing = true; }
-                            else if (it->in.size() >= hdr_end + 4 + *content_len) {
-                                auto raw_req = std::string_view(it->in).substr(0, hdr_end + 4 + *content_len);
-                                auto req = parse_http_request_head(raw_req, hdr_end);
-                                std::optional<std::string_view> mc;
-                                if (req.valid) {
-                                    mc = match_cors_origin(self.cors_allow_origins_, extract_header_value(req.headers, "origin"));
-                                    if (mc) it->cors_origin = std::string(*mc);
-                                }
-                                auto guard_err = req.valid ? check_api_browser_guards(req, self.listen_host_, self.cors_allow_origins_, mc) : std::nullopt;
-                                if (guard_err) {
-                                    it->out = std::move(*guard_err);
-                                    it->writing = true;
-                                } else if (req.valid && req.path == "/v1/ws") {
-                                    done = try_upgrade_ws_peer(*it, req, hdr_end, *content_len, self.ws_peers_,
-                                        self.token_, self.cors_allow_origins_, now, self.authorized_, self.unauthorized_, self.max_peer_out_, self.max_page_);
-                                } else {
-                                    auto skind = req.valid ? detect_stream_kind(req.method, req.path, req.query) : StreamKind::none;
-                                    if (skind != StreamKind::none) {
-                                        if (!self.check_auth(req.headers, req.query)) {
-                                            it->out = inject_cors_headers(json_error(401, "Unauthorized", "unauthorized", "missing or invalid bearer token"), it->cors_origin);
-                                            it->writing = true;
-                                        } else if (skind == StreamKind::logs && !build_log_command_args(req.query)) {
-                                            it->out = inject_cors_headers(json_error(400, "Bad Request", "invalid-query", "malformed query parameter"), it->cors_origin);
-                                            it->writing = true;
-                                        } else setup_sse_peer(*it, skind, req.query, now, fetch, self.max_peer_out_, self.max_page_);
-                                    } else if (req.valid && is_outbound_probe_route(req.method, req.path)) {
-                                        if (!self.check_auth(req.headers, req.query)) {
-                                            it->out = inject_cors_headers(json_error(401, "Unauthorized", "unauthorized", "missing or invalid bearer token"), it->cors_origin);
-                                            it->writing = true;
-                                        } else start_deferred_probe(*it, req.path, req.body, now, command);
-                                    } else if (req.valid && req.method == "GET" && req.path == "/v1/dns/query") {
-                                        if (!self.check_auth(req.headers, req.query)) {
-                                            it->out = inject_cors_headers(json_error(401, "Unauthorized", "unauthorized", "missing or invalid bearer token"), it->cors_origin);
-                                            it->writing = true;
-                                        } else start_deferred_dns_query(*it, req.query, now, command);
-                                    } else {
-                                        it->out = self.handle_request(raw_req, snapshot, command);
-                                        if (self.max_peer_out_ > 0 && it->out.size() > self.max_peer_out_)
-                                            it->out = inject_cors_headers(json_error(500, "Internal Server Error", "reply-too-large", "reply cap"), it->cors_origin);
-                                        it->writing = true;
-                                    }
-                                }
-                                cleanse_string(it->in);
+                        auto request = it->framing.update(it->in, it->in.size() - n);
+                        if (request != RequestStatus::incomplete) {
+                            if (request == RequestStatus::ready) done = self.dispatch_peer(*it, now, snapshot, command);
+                            else {
+                                it->out = request == RequestStatus::invalid_length
+                                    ? json_error(400, "Bad Request", "invalid-content-length", "malformed Content-Length")
+                                    : json_error(413, "Payload Too Large", "body-too-large", "body exceeds 64 KiB");
+                                it->writing = true;
                             }
+                            cleanse_string(it->in);
                         }
                     }
                 } else if (status == SocketIoStatus::closed) {

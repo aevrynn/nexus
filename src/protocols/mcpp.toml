@@ -84,8 +84,9 @@ wireguard = { sources = [
     "vpn/wireguard/port_types.cppm", "vpn/wireguard/port.cppm", "vpn/wireguard/multi_peer_outbound.cppm", "vpn/wireguard/multi_peer_outbound.cpp", "vpn/wireguard/multi_peer_tx.cpp",
 ] }
 
-tailscale = { sources = ["vpn/tailscale/derp.cppm", "vpn/tailscale/derp_messages.cppm", "vpn/tailscale/stun.cppm", "vpn/tailscale/stun_queries.cppm", "vpn/tailscale/box.cppm", "vpn/tailscale/derp_info.cppm", "vpn/tailscale/derp_info.cpp", "vpn/tailscale/derp_handshake.cppm", "vpn/tailscale/control.cppm"] }
-tailscale-policy = { sources = ["vpn/tailscale/packet_filter.cppm", "vpn/tailscale/packet_filter.cpp"] }
+tailscale-json = { sources = ["vpn/tailscale/json.cppm"] }
+tailscale = { implies = ["tailscale-json"], sources = ["vpn/tailscale/derp.cppm", "vpn/tailscale/derp_messages.cppm", "vpn/tailscale/stun.cppm", "vpn/tailscale/stun_queries.cppm", "vpn/tailscale/box.cppm", "vpn/tailscale/derp_info.cppm", "vpn/tailscale/derp_info.cpp", "vpn/tailscale/derp_handshake.cppm", "vpn/tailscale/control.cppm"] }
+tailscale-policy = { implies = ["tailscale-json"], sources = ["vpn/tailscale/packet_filter.cppm", "vpn/tailscale/packet_filter.cpp"] }
 tailscale-control = { implies = ["tailscale", "net-core/tls", "net-core/http2", "net-core/stream-framing"], sources = [
     "vpn/tailscale/control_http.cppm", "vpn/tailscale/control_messages.cppm",
     "vpn/tailscale/control_json.cppm", "vpn/tailscale/control_messages.cpp",

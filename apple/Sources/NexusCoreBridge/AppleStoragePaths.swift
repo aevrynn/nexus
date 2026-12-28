@@ -142,11 +142,11 @@ public struct AppleResolvedPaths: Sendable, Equatable {
 }
 
 /// Standardized macOS (`NexusDesktop`) vs iOS (`group.org.nexus.apple`) storage & Core path resolver.
-/// Strictly isolated from standalone CLI `nexus` (`docs/platform/cross-platform-os-boundaries.md` §3.4, §3.5, §4).
+/// Strictly isolated from standalone `nxd` and `nxc` (`docs/platform/cross-platform-os-boundaries.md` §3.4, §3.5, §4).
 public enum AppleStoragePaths {
     public static let appGroupIdentifier = "group.org.nexus.apple"
     public static let macOSDesktopFolderName = "NexusDesktop"
-    public static let macOSPrivilegedBinaryPath = "/Library/Application Support/NexusDesktop/bin/nexus"
+    public static let macOSPrivilegedBinaryPath = "/Library/Application Support/NexusDesktop/bin/nxp"
     public static let macOSDaemonDataDirectory = "/Library/Application Support/NexusDesktop"
     public static let macOSDaemonRuntimeConfigPath = "/Library/Application Support/NexusDesktop/runtime/config.kdl"
     public static let macOSDaemonSecretsDirectory = "/Library/Application Support/NexusDesktop/secrets"
@@ -349,7 +349,7 @@ public enum AppleStoragePaths {
     ) -> String {
         let trimmed = overridePath.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { return trimmed }
-        let bundled = appBundleURL.appendingPathComponent("Contents/Helpers/nexus").path
+        let bundled = appBundleURL.appendingPathComponent("Contents/Helpers/nxp").path
         if fileManager.isExecutableFile(atPath: bundled) { return bundled }
         if fileManager.isExecutableFile(atPath: macOSPrivilegedBinaryPath) { return macOSPrivilegedBinaryPath }
         return bundled

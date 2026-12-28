@@ -264,7 +264,7 @@ export namespace cli::rule_fetch_detail {
         return st;
     }
 
-    inline auto probe_fresh_managed_ruleset_cache_impl(config::Config const& config, std::string_view,
+    inline auto probe_fresh_managed_ruleset_cache_impl(config::Config const& config,
         config::BlockRules const& spec, std::uint64_t now_unix) -> std::optional<cli::FreshRulesetCacheHit> {
         if (!config.state || config.state->cache_directory.empty()) return std::nullopt;
         auto url = parse_url(spec.url);

@@ -75,7 +75,7 @@ while [ "$#" -gt 0 ]; do
         --no-verify) VERIFY=0; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         -h|--help)
-            sed -n '4,24p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '4,25p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *) echo "error: unknown argument: $1" >&2; exit 2 ;;
@@ -124,7 +124,9 @@ fi
 
 PKG_DIR="$ROOT/mcpp/darwin-arm64"
 if [ "$CLIENT_ONLY" -eq 1 ]; then PKG_DIR="$ROOT/mcpp/desktop-client"; fi
-OUT_BIN="${OUT_BIN:-$ROOT/target/darwin-arm64/nexus}"
+PROGRAM=nxd
+if (( CLIENT_ONLY )); then PROGRAM=nxp; fi
+OUT_BIN="${OUT_BIN:-$ROOT/target/darwin-arm64/$PROGRAM}"
 OUT_BIN="$(resolve_abs_path "$OUT_BIN")"
 
 if [ "$DRY_RUN" -eq 1 ]; then
@@ -181,7 +183,7 @@ build_darwin_stage() {
     if [ -n "$FEATURES" ]; then
         mcpp_cmd+=(--features "$FEATURES")
     fi
-    mcpp_cmd+=(nexus)
+    mcpp_cmd+=(nxd)
     local pgo_env=(NEXUS_PGO_GENERATE= NEXUS_PGO_USE=)
     if [ "$pgo_mode" = "generate" ]; then
         pgo_env=(NEXUS_PGO_GENERATE="$pgo_path" NEXUS_PGO_USE=)
@@ -195,8 +197,8 @@ build_darwin_stage() {
     local lineage built_bin
     lineage="$(awk '/^Lineage:[[:space:]]+/ { print $2; exit }' "$build_log")"
     [ -n "$lineage" ] || { echo "error: failed to extract mcpp lineage" >&2; return 1; }
-    built_bin="$(find "$pkg_dir/target" -path "*/$lineage/bin/nexus" -type f | head -n 1)"
-    [ -x "$built_bin" ] || { echo "error: built nexus binary not found for lineage $lineage" >&2; return 1; }
+    built_bin="$(find "$pkg_dir/target" -path "*/$lineage/bin/nxd" -type f | head -n 1)"
+    [ -x "$built_bin" ] || { echo "error: built nxd binary not found for lineage $lineage" >&2; return 1; }
     mkdir -p "$(dirname "$dest_bin")"
     install -m 0755 "$built_bin" "$dest_bin"
 }
@@ -219,10 +221,10 @@ else
 
     SERVER="${NEXUS_PGO_SERVER:-}"
     if [ -n "${NEXUS_PGO_STAGE1_DIR:-}" ]; then
-        STAGE1_BIN="$NEXUS_PGO_STAGE1_DIR/nexus"
+        STAGE1_BIN="$NEXUS_PGO_STAGE1_DIR/nxd"
         if [ "$CLIENT_ONLY" -eq 1 ]; then
             SERVER="$STAGE1_BIN"
-            STAGE1_BIN="$NEXUS_PGO_STAGE1_DIR/nexus-client"
+            STAGE1_BIN="$NEXUS_PGO_STAGE1_DIR/nxp"
         fi
     else
         echo "==> [macOS PGO 1/3] Building Stage 1 instrumented binary via build.mcpp..."
@@ -252,6 +254,6 @@ fi
 
 if [ "$VERIFY" -eq 1 ]; then
     "$OUT_BIN" --version --json
-    "$OUT_BIN" --help | grep -q 'usage: nexus'
+    "$OUT_BIN" --help | grep -q "usage: $PROGRAM "
 fi
 echo "==> Built: $OUT_BIN"

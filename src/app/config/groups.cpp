@@ -9,7 +9,7 @@ import config.desugar_blocks;
 namespace config {
     using namespace config::kdl;
 
-    auto normalize_groups(g::KdlDocument& document, bool allow_synthetic_routing,
+    auto normalize_groups(g::KdlDocument& document, bool provider_manifest,
         FlatNameMap<std::string>* outbound_display_names) -> std::expected<void, std::string> {
         auto typed = [](Node& group, std::string_view canonical, std::initializer_list<std::string_view> allowed)
             -> std::expected<void, std::string> {
@@ -77,11 +77,13 @@ namespace config {
                     for (auto& child : node.children) {
                         if (auto ok = hoist_display_name(child); !ok) return ok;
                         if (node.name == "outbounds") {
-                            if (auto ok = desugar_detail::desugar_group_members(child); !ok) return ok;
+                            if (auto ok = desugar_detail::desugar_group_members(child, provider_manifest); !ok) return ok;
                             if (auto ok = desugar_detail::desugar_vless_outbound_auth(child); !ok) return ok;
                         }
                     }
                 }
+            } else if (!provider_manifest && node.name == "proxy-providers") {
+                return error("proxy-providers requires expansion before loading. Run nxc provider sync first");
             } else if (node.name == "outbound" || node.name == "endpoint") {
                 if (auto ok = hoist_display_name(node); !ok) return ok;
             } else if (node.name == "http-clients") {
@@ -98,15 +100,11 @@ namespace config {
         if (!hoisted.empty()) {
             if (routing_node) {
                 for (auto& item : hoisted) routing_node->children.push_back(std::move(item));
-            } else if (allow_synthetic_routing) {
+            } else if (provider_manifest) {
                 document.push_back(Node{.name = "routing", .children = std::move(hoisted)});
             }
         }
         return {};
-    }
-
-    auto normalize_groups(g::KdlDocument& document, bool allow_synthetic_routing) -> std::expected<void, std::string> {
-        return normalize_groups(document, allow_synthetic_routing, nullptr);
     }
 
     auto normalize_groups(g::KdlDocument& document) -> std::expected<void, std::string> {
@@ -178,7 +176,7 @@ namespace config {
         auto can_probe = automatic || result.mode == OutboundGroupMode::load_balance;
         std::optional<std::uint64_t> interval, timeout, tolerance, idle_timeout, concurrency;
         bool mode_seen = false, status_seen = false, interrupt_seen = false;
-        std::unordered_set<std::string_view> seen_members, seen_providers;
+        std::unordered_set<std::string_view> seen_members;
         for (auto const& child : node.children) {
             if (child.name == "member" || (result.mode == OutboundGroupMode::select && child.name == "selected")) {
                 auto value = scalar(child);
@@ -187,12 +185,6 @@ namespace config {
                     seen_members.insert(*value).second) result.members.push_back(*value);
                 else if (child.name == "selected" && result.selected.empty()) result.selected = *value;
                 else return error("invalid or duplicate selector field");
-            } else if (child.name == "use") {
-                auto value = scalar(child);
-                if (!value || !valid_name(*value)) return error("invalid outbound group provider");
-                if (seen_providers.insert(*value).second)
-                    result.use_providers.push_back(*value);
-                else return error("duplicate outbound group provider");
             } else if (child.name == "interrupt-exist-connections" && !interrupt_seen) {
                 auto enabled = boolean(child);
                 if (!enabled) return error("invalid outbound group interrupt-exist-connections");
@@ -250,10 +242,9 @@ namespace config {
                 if (!tolerance || *tolerance > 10000) return error("invalid url-test tolerance-ms");
             } else return error("invalid or duplicate outbound group field");
         }
-        if (result.members.empty() && result.use_providers.empty())
-            return error("selector requires at least one member or provider");
-        if (result.selected.empty() && !result.members.empty()) result.selected = result.members.front();
-        if (!result.selected.empty() && !result.members.empty() && !seen_members.contains(result.selected))
+        if (result.members.empty()) return error("selector requires at least one member");
+        if (result.selected.empty()) result.selected = result.members.front();
+        else if (!seen_members.contains(result.selected))
             return error("selector selected outbound must be a member");
         if (automatic && result.probe.url.empty()) return error("outbound group requires probe-url");
         if (result.probe.url.empty() && (mode_seen || status_seen || !result.probe.ca_file.empty() || !result.probe.server_name.empty() || interval || timeout || idle_timeout || concurrency))

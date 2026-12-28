@@ -11,8 +11,8 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from e2e_harness import (echo_pair, enter_test_network, free_port, ip, isolated_network,
-                         line, nexus_process, peer_network, process)
+from e2e_harness import (echo_pair, enter_test_network, exact, free_port, ip, isolated_network,
+                         line, nexus_process, peer_network, process, tools_binary, wait_for_control_logs)
 from tun_dns_support import check_crash_recovery, check_kernel_bypass, check_metric_replacement, check_strict_dns
 from tun_resolved_support import check_resolved_restart
 from tun_udp_policy_support import check_quic_xudp, check_udp_policy
@@ -93,7 +93,7 @@ routing {{ final "manual"; }}
             # Wait for the real health probe. Group state can lag the first HTTP response.
             for _ in range(3):
                 assert line(sample) == b"probe\n"
-                result = subprocess.run([binary, "control", control, "group-health", "backup"],
+                result = subprocess.run([tools_binary(binary), "control", control, "group-health", "backup"],
                                         capture_output=True, text=True, timeout=4)
                 if result.returncode == 0 and "member=direct state=up" in result.stdout:
                     break
@@ -290,7 +290,9 @@ def run_netns_inner(nexus_bin, ordered=False, native_ss=False):
         - action="bypass" rule-set="ingress" to="direct" connect-timeout-ms=3000
         - action="reject"
     }'''
+        diag_control = root / "tun-reset.sock"
         cfg_direct.write_text(f'''
+control socket="{diag_control}"
 inbounds {{
   inbound "tun-in" type="tun" {{
       interface-name "nx-e2e0"
@@ -356,6 +358,35 @@ routing {{
                         client.settimeout(2)
                         if client.recv(64) != stun[:-1]:
                             raise RuntimeError("ordered TUN did not recover on ordinary UDP")
+            # A local peer accepts the request and closes without sending a response.
+            with socket.socket() as silent, socket.socket() as client:
+                silent.bind(("10.88.0.2", 0))
+                silent.listen()
+                silent.settimeout(4)
+                client.settimeout(4)
+                port = silent.getsockname()[1]
+                client.connect(silent.getsockname())
+                request = b"GET / HTTP/1.1\r\nHost: silent.test\r\n\r\n"
+                client.sendall(request)
+                with silent.accept()[0] as peer:
+                    peer.settimeout(4)
+                    assert exact(peer, len(request)) == request
+                    rows = subprocess.check_output([tools_binary(nexus_bin), "control", diag_control,
+                                                    "connections", "0"], text=True, timeout=5)
+                    assert any(f"destination-port={port} " in row and "upload-only=1" in row
+                               for row in rows.splitlines()), rows
+                    client.shutdown(socket.SHUT_WR)
+                assert not client.recv(64)
+            lines = wait_for_control_logs(nexus_bin, diag_control, "tun", f"destination-port={port} outbound-index=")
+            assert "event=126" in lines and "path=tun " in lines, lines
+
+            def rejections():
+                report = subprocess.check_output(
+                    [tools_binary(nexus_bin), "control", diag_control, "diagnostics"], text=True, timeout=5)
+                fields = dict(field.split("=", 1) for field in report.split() if "=" in field)
+                return int(fields["tun-tcp-reject-resets"])
+
+            before = rejections()
             # Blocked IPv4 target: user-space TCP engine accepts 3-way handshake and resets on route block
             try:
                 with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as bs:
@@ -367,8 +398,15 @@ routing {{
                         raise RuntimeError(f"blocked target unexpectedly replied: {rx!r}")
             except OSError:
                 pass
+            if rejections() != before + 1:
+                raise RuntimeError("expected one local TUN reset due to routing policy")
+            search = "ip-version=4 route-rule=1 " if ordered else "TCP setup failed: reason=reject"
+            lines = wait_for_control_logs(nexus_bin, diag_control, "tun", search)
+            fields = ("event=124", "path=tun ", "reason=reject", "name=<redacted>")
+            if not any(all(field in row for field in fields) for row in lines.splitlines()):
+                raise RuntimeError(f"missing redacted TUN setup failure: {lines}")
         if subprocess.run(["ip", "link", "show", "nx-e2e0"], capture_output=True).returncode == 0:
-            raise RuntimeError("nx-e2e0 remained after nexus exit")
+            raise RuntimeError("nx-e2e0 remained after nxd exit")
         for family in ("-4", "-6"):
             routes = subprocess.check_output(["ip", family, "route", "show", "table", "main"], text=True)
             if "nx-e2e0" in routes:
@@ -438,7 +476,7 @@ routing {{ final "ss"; }}
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("nexus_bin")
+    parser.add_argument("nexus_bin", metavar="nxd")
     parser.add_argument("--ordered", action="store_true")
     parser.add_argument("--native-ss", action="store_true")
     parser.add_argument("--strict-inner", action="store_true", help=argparse.SUPPRESS)

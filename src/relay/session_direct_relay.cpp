@@ -33,6 +33,7 @@ namespace relay::session_detail {
             constexpr std::size_t kPromoteLargeBytes = 64 * 1024;
             constexpr std::size_t kPromoteSpliceBytes = 16 * 1024;
             constexpr std::size_t kYieldBurstBytes = 2 * 1024 * 1024;
+            bool const can_splice = allow_splice && session.resources && session.resources->splice_pipes;
 
             auto flush_accounting = [&]() noexcept {
                 if (burst_bytes) {
@@ -43,15 +44,14 @@ namespace relay::session_detail {
             };
 
             while (!session.closed) {
-                if (allow_splice && session.splice_pipes && !session.direct_shaping_pending() &&
-                    total_bytes >= kPromoteSpliceBytes) {
+                if (can_splice && total_bytes >= kPromoteSpliceBytes && !session.direct_shaping_pending()) {
                     flush_accounting();
                     large_buf.reset();
                     co_return DirectOutcome::promote_splice;
                 }
 
-                if (!large_buf && total_bytes >= kPromoteLargeBytes && session.direct_buffers) {
-                    large_buf = session.direct_buffers->try_acquire();
+                if (!large_buf && total_bytes >= kPromoteLargeBytes && session.resources) {
+                    large_buf = session.resources->direct_buffers.try_acquire();
                 }
 
                 auto* ptr = large_buf ? large_buf.data() : small_buf.data();

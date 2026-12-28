@@ -1,5 +1,5 @@
 # OpenWrt package Makefile template for Nexus (supports both .apk on OpenWrt 25+ and .ipk on OpenWrt 24-)
-# Place a prebuilt static musl binary (built via scripts/build-linux-musl-mimalloc.sh) at $(PKG_BUILD_DIR)/nexus.
+# Place a prebuilt static musl binary (built via scripts/build-linux-musl-mimalloc.sh) at $(PKG_BUILD_DIR)/nxd.
 
 include $(TOPDIR)/rules.mk
 
@@ -32,20 +32,20 @@ endef
 
 define Build/Prepare
 	mkdir -p $(PKG_BUILD_DIR)
-	if [ -f "$(CURDIR)/nexus" ]; then \
-		$(CP) "$(CURDIR)/nexus" $(PKG_BUILD_DIR)/nexus; \
+	if [ -f "$(CURDIR)/nxd" ]; then \
+		$(CP) "$(CURDIR)/nxd" $(PKG_BUILD_DIR)/nxd; \
 	fi
 endef
 
 define Build/Compile
-	test -x $(PKG_BUILD_DIR)/nexus || (echo "Place static musl binary at $(PKG_BUILD_DIR)/nexus" && exit 1)
+	test -x $(PKG_BUILD_DIR)/nxd || (echo "Place static musl binary at $(PKG_BUILD_DIR)/nxd" && exit 1)
 endef
 
 define Package/nexus/install
 	$(INSTALL_DIR) $(1)/usr/bin
-	$(INSTALL_BIN) $(PKG_BUILD_DIR)/nexus $(1)/usr/bin/nexus
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/nxd $(1)/usr/bin/nxd
 	$(INSTALL_DIR) $(1)/etc/init.d
-	$(INSTALL_BIN) ./nexus.init $(1)/etc/init.d/nexus
+	$(INSTALL_BIN) ./nxd.init $(1)/etc/init.d/nxd
 	$(INSTALL_DIR) $(1)/etc/nexus
 endef
 

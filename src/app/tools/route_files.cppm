@@ -5,6 +5,7 @@ import relay;
 import rules;
 export import policy.route_files;
 import state.core;
+import encoding.hex;
 
 export namespace cli {
     [[nodiscard]] inline auto current_unix_seconds() noexcept -> std::uint64_t {
@@ -24,6 +25,11 @@ export namespace cli {
         std::uint64_t const elapsed_ms = elapsed_s * 1000u;
         if (elapsed_ms >= static_cast<std::uint64_t>(interval_ms)) return std::nullopt;
         return static_cast<std::uint64_t>(interval_ms) - elapsed_ms;
+    }
+
+    [[nodiscard]] inline auto content_id(std::string_view text) -> std::string {
+        auto digest = ::state::fingerprint(std::as_bytes(std::span(text)));
+        return encoding::hex_encode({reinterpret_cast<std::uint8_t const*>(digest.data()), digest.size()});
     }
 
     [[nodiscard]] auto http_client_signature(config::Config const& cfg, std::string_view requested) -> std::string {
@@ -50,16 +56,7 @@ export namespace cli {
                 c.disable_path_mtu_discovery.has_value() ? (*c.disable_path_mtu_discovery ? 2 : 1) : 0);
             for (auto const& [hk, hv] : c.headers) { push(hk); push(hv); }
         }
-        auto fp = ::state::fingerprint(std::as_bytes(std::span(raw)));
-        constexpr std::string_view kHex = "0123456789abcdef";
-        std::string hex;
-        hex.reserve(fp.size() * 2);
-        for (auto b : fp) {
-            auto v = std::to_integer<std::uint8_t>(b);
-            hex.push_back(kHex[v >> 4]);
-            hex.push_back(kHex[v & 0x0fu]);
-        }
-        return hex;
+        return content_id(raw);
     }
 
     [[nodiscard]] auto read_config_source(std::string_view path,bool is_directory=false,
@@ -82,19 +79,13 @@ export namespace cli {
         std::uint64_t remaining_ms = 0;
     };
     using ManagedRulesetFetcher = std::expected<ManagedRulesetFetchResult,std::string> (*)(
-        config::Config const&,std::string_view,config::BlockRules const&,RulesetValidator const&,bool,std::stop_token,void*);
-    using ManagedRulesetCacheProbe = std::optional<FreshRulesetCacheHit> (*)(
-        config::Config const&,std::string_view,config::BlockRules const&,std::uint64_t);
-    using ManagedHttpPoolFactory = std::shared_ptr<void> (*)();
+        config::Config const&,config::BlockRules const&,RulesetValidator const&,bool,std::stop_token,void*);
     auto register_managed_ruleset_fetcher(ManagedRulesetFetcher fetcher) noexcept -> void;
-    auto register_managed_ruleset_cache_probe(ManagedRulesetCacheProbe probe) noexcept -> void;
-    auto register_managed_http_pool_factory(ManagedHttpPoolFactory factory) noexcept -> void;
-    auto ensure_http_fetchers_registered() noexcept -> void;
     [[nodiscard]] auto create_managed_http_pool() noexcept -> std::shared_ptr<void>;
-    [[nodiscard]] auto probe_fresh_managed_ruleset_cache(config::Config const& config, std::string_view config_source,
+    [[nodiscard]] auto probe_fresh_managed_ruleset_cache(config::Config const& config,
         config::BlockRules const& spec, std::uint64_t now_unix = current_unix_seconds())
         -> std::optional<FreshRulesetCacheHit>;
-    [[nodiscard]] auto fetch_managed_ruleset(config::Config const& config,std::string_view config_source,
+    [[nodiscard]] auto fetch_managed_ruleset(config::Config const& config,
         config::BlockRules const& spec,RulesetValidator const& previous={},bool offline_fallback=true,
         std::stop_token stop={},void* client_pool=nullptr) -> std::expected<ManagedRulesetFetchResult,std::string>;
 

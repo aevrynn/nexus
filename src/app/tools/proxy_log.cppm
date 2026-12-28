@@ -1,10 +1,12 @@
 // Logging, readiness reporting, and config reload diagnostic helpers for CLI host.
 export module cli.proxy_log;
 import std;
+import cli.commands;
 import cli.proxy_control_operations;
 import cli.proxy_listener;
 import cli.route_files;
 import config;
+import dns.policy;
 import logging;
 import logging.cli;
 import relay;
@@ -29,8 +31,13 @@ export namespace cli::run_detail {
     }
 
     inline auto compact_reload_identities(config::ReloadIdentities ids) -> config::ReloadIdentities {
-        return {compact_reload_identity(ids.full), compact_reload_identity(ids.dns_policy),
-                compact_reload_identity(ids.process), compact_reload_identity(ids.tun_live)};
+        auto compact = [](std::string& id) {
+            if (id.size() > 4096) id = compact_reload_identity(id);
+        };
+        compact(ids.full);
+        compact(ids.dns_policy);
+        compact(ids.tun_live);
+        return ids;
     }
     auto print_traffic(relay::TrafficSnapshot const& snapshot, std::size_t listener, std::uint16_t port) -> void {
         using relay::ConnectPath;
@@ -118,8 +125,9 @@ export namespace cli::run_detail {
     };
 
     inline auto parse_run_args(int argc, char** argv) -> std::expected<RunArgs, int> {
-        constexpr std::string_view run_usage =
-            "usage: nexus run [--traffic-stats] [--host-override <file>] (--config|-c <config.kdl> | --config-dir|-C <dir>)\n";
+        constexpr cli::Usage run_usage{
+            "usage: {} run [--traffic-stats] [--host-override <file>] (--config|-c <config.kdl> | --config-dir|-C <dir>)\n",
+            cli::runtime_binary};
         if (argc == 2 && std::string_view(argv[1]) == "--help") { std::cout << run_usage; return RunArgs{.help = true}; }
         RunArgs out{};
         bool has_cfg = false, has_host_override = false;
@@ -147,7 +155,8 @@ export namespace cli::run_detail {
             return std::unexpected(2);
         }
         if (!has_cfg) {
-            std::cerr << (has_host_override ? "--host-override requires --config or --config-dir\n" : run_usage);
+            if (has_host_override) std::cerr << "--host-override requires --config or --config-dir\n";
+            else std::cerr << run_usage;
             return std::unexpected(2);
         }
         return out;
@@ -177,6 +186,87 @@ export namespace cli::run_detail {
         return {has_hijack, tcp_dns, cfg.ordered_tcp && cfg.ordered_tcp->udp && has_hijack};
     }
 
+    inline auto active_outbound_groups(config::Config const& cfg, bool specialized_listener) noexcept
+        -> std::expected<bool, std::string_view> {
+        bool active = std::ranges::any_of(cfg.selectors, [](auto const& group) {
+            return group.mode == config::OutboundGroupMode::fallback ||
+                group.mode == config::OutboundGroupMode::url_test || !group.probe.url.empty();
+        });
+        if (active && specialized_listener)
+            return std::unexpected("automatic outbound groups require ordinary Server, routed TUN, Hysteria2 or TUIC listeners");
+        return active;
+    }
+
+    // Existing physical outbounds and Reality fallbacks retain their resolver
+    // slots across a snapshot swap, even if DNS declarations were reordered.
+    inline auto outbound_bootstraps_match(config::Config const& running, config::Config const& requested) noexcept -> bool {
+        auto bootstrap = [](auto const& node) {
+            if constexpr (requires { node.connection; }) return node.connection.bootstrap_index;
+            else return node.bootstrap_index;
+        };
+        auto same = [&](auto list, std::string_view) {
+            auto const& before = running.*list;
+            auto const& after = requested.*list;
+            if (before.size() != after.size()) return false;
+            for (std::size_t i = 0; i < before.size(); ++i)
+                if (bootstrap(before[i].config) != bootstrap(after[i].config)) return false;
+            return true;
+        };
+        if (!config::Config::visit_outbound_members(same)) return false;
+        if (running.endpoints.size() != requested.endpoints.size()) return false;
+        for (std::size_t i = 0; i < running.endpoints.size(); ++i)
+            if (running.endpoints[i].kind != requested.endpoints[i].kind ||
+                running.endpoints[i].bootstrap_index() != requested.endpoints[i].bootstrap_index()) return false;
+        if (running.inbounds.size() != requested.inbounds.size()) return false;
+        for (std::size_t i = 0; i < running.inbounds.size(); ++i) {
+            auto const& a = running.inbounds[i].vless;
+            auto const& b = requested.inbounds[i].vless;
+            if (bool(a && a->reality) != bool(b && b->reality)) return false;
+            if (a && a->reality && a->reality->fallback_resolver_index != b->reality->fallback_resolver_index)
+                return false;
+        }
+        return true;
+    }
+
+    inline auto dns_response_restart_reason([[maybe_unused]] config::Config const& running,
+        [[maybe_unused]] config::Config const& requested) noexcept -> std::string_view {
+#ifdef NEXUS_DNS_RESPONSE
+        if (requested.dns && policy::dns_has_response_program(requested.dns->rules) &&
+            (!running.dns || !policy::dns_has_response_program(running.dns->rules)))
+            return "adding response-phase DNS rules requires restart";
+#endif
+        return {};
+    }
+
+    inline auto live_reload_error(config::Config const& running, config::Config const& requested) noexcept
+        -> std::string_view {
+        if (running.inbounds.size() != requested.inbounds.size()) return "configuration change requires restart";
+        if (uses_native_udp(requested)) {
+            auto groups = active_outbound_groups(requested, true);
+            if (!groups) return groups.error();
+            return "listener change requires restart";
+        }
+        if (!running.dns && requested.dns) return "adding DNS configuration requires restart";
+        if (running.defaults != requested.defaults) return "changing outbound dial defaults requires restart";
+        if (std::ranges::any_of(running.inbounds, [](auto const& in) { return in.tun && in.tun->strict_route; }) &&
+            strict_tun_hijack_tuple(running) != strict_tun_hijack_tuple(requested))
+            return "changing TUN strict-route DNS hijack requires restart";
+        auto const& a = running.dns;
+        auto const& b = requested.dns;
+        if ((a && a->reverse_mapping) != (b && b->reverse_mapping))
+            return "changing DNS reverse-mapping requires restart";
+        if ((a ? a->cache_capacity : std::nullopt) != (b ? b->cache_capacity : std::nullopt))
+            return "changing DNS cache-capacity requires restart";
+        if ((a ? a->cache_max_bytes : std::nullopt) != (b ? b->cache_max_bytes : std::nullopt))
+            return "changing DNS cache-max-bytes requires restart";
+        // SharedDnsGeneration fixes the stale window when it allocates the shared cache.
+        if (a && b && a->optimistic_cache_seconds != b->optimistic_cache_seconds)
+            return "changing DNS optimistic-cache-seconds requires restart";
+        if (!outbound_bootstraps_match(running, requested))
+            return "changing outbound bootstrap resolver requires restart";
+        return {};
+    }
+
     template<class ApplySelectors = std::nullptr_t, class CheckSystemSecrets = std::nullptr_t>
     inline auto preflight_reload_outcome(
         logging::Runtime const& logs,
@@ -184,23 +274,21 @@ export namespace cli::run_detail {
         bool config_is_dir,
         std::string_view host_override_path,
         config::Config const& running,
-        std::string_view running_source,
         bool tcp_admission_reloadable,
         bool has_routed_tun,
-        bool has_providers,
         std::string_view outbound_secrets_id,
-        auto&& expand_source,
         auto&& fingerprint_secrets,
-        std::string_view running_full_id = {},
-        std::string_view running_tun_live_id = {},
+        std::string_view running_full_id,
+        std::string_view running_tun_live_id,
         ApplySelectors apply_selectors = nullptr,
         CheckSystemSecrets check_system_secrets = nullptr) -> ReloadOutcome {
         try {
-            auto raw = cli::read_config_source(path, config_is_dir, host_override_path);
-            if (!raw) return {.ok = false, .error = std::move(raw.error())};
-            auto input = expand_source(*raw);
+            auto input = cli::read_config_source(path, config_is_dir, host_override_path);
             if (!input) return {.ok = false, .error = std::move(input.error())};
-            auto candidate = config::parse_kdl(*input);
+            // TCP preflight can rebuild listeners, so it needs no serialized
+            // views. Other reloads compare against the active generation.
+            config::ReloadIdentities raw_ids;
+            auto candidate = config::parse_kdl(*input, tcp_admission_reloadable ? nullptr : &raw_ids);
             if (!candidate) return {.ok = false, .error = std::move(candidate.error())};
             if (auto ok = protect_host_override_path(candidate->log_protected_paths, host_override_path); !ok)
                 return {.ok = false, .error = std::move(ok.error())};
@@ -215,28 +303,21 @@ export namespace cli::run_detail {
                     tcp_admission_reloadable, has_routed_tun, secrets_changed, log_ok.error()) : std::vector<std::string>{};
                 return {.ok = false, .restart_required = rr, .restart_reasons = std::move(reasons), .error = log_ok.error()};
             }
-            auto nxt_ids_raw = config::reload_identities(*input);
-            if (!nxt_ids_raw) return {.ok = false};
-            auto nxt_ids = compact_reload_identities(std::move(*nxt_ids_raw));
-            std::string cur_full, cur_tun_live;
-            if (!running_full_id.empty()) {
-                cur_full = compact_reload_identity(running_full_id);
-                cur_tun_live = compact_reload_identity(running_tun_live_id);
-            } else {
-                auto cur_ids_raw = config::reload_identities(running_source);
-                if (!cur_ids_raw) return {.ok = false};
-                auto cur_ids = compact_reload_identities(std::move(*cur_ids_raw));
-                cur_full = std::move(cur_ids.full);
-                cur_tun_live = std::move(cur_ids.tun_live);
+            if (!next_sec) return {.ok = false, .error = std::move(next_sec.error())};
+            bool same_identity = true;
+            if (!tcp_admission_reloadable) {
+                auto current = has_routed_tun ? running_tun_live_id : running_full_id;
+                auto const& next = has_routed_tun ? raw_ids.tun_live : raw_ids.full;
+                same_identity = next.size() == current.size() ? next == current : compact_reload_identity_equals(next, current);
+                raw_ids = {};
             }
-            (void)has_providers;
             std::string_view hint;
             if (!system_endpoints_reload_compatible(running, *candidate)) {
                 hint = "system endpoint change requires restart";
             } else {
                 bool sys_sec_changed = false;
                 if constexpr (!std::is_same_v<CheckSystemSecrets, std::nullptr_t>) {
-                    auto ms = check_system_secrets(*candidate, *input);
+                    auto ms = check_system_secrets(*candidate);
                     if (!ms) return {.ok = false, .error = std::move(ms.error())};
                     sys_sec_changed = *ms;
                 }
@@ -247,36 +328,23 @@ export namespace cli::run_detail {
                     else {
                         auto proc_reasons = classify_reload_restart_reasons(running, *candidate, true, false, false);
                         if (!proc_reasons.empty()) hint = "configuration change requires restart";
+                        else if (auto groups = active_outbound_groups(*candidate, uses_native_udp(*candidate)); !groups)
+                            return {.ok = false, .error = std::string(groups.error())};
                     }
                 } else if (has_routed_tun) {
-                    bool has_strict = std::ranges::any_of(running.inbounds, [](auto const& in) { return in.tun && in.tun->strict_route; });
-                    bool had_rev = running.dns && running.dns->reverse_mapping;
-                    bool want_rev = candidate->dns && candidate->dns->reverse_mapping;
-                    bool had_dl = running.dns && running.dns->listen;
-                    bool want_dl = candidate->dns && candidate->dns->listen;
-                    bool dl_changed = (had_dl != want_dl) || (had_dl && (running.dns->listen->address != candidate->dns->listen->address ||
-                        running.dns->listen->ipv6 != candidate->dns->listen->ipv6 || running.dns->listen->port != candidate->dns->listen->port));
                     if (secrets_changed) hint = "changing outbound credentials requires restart";
-                    else if (nxt_ids.tun_live != cur_tun_live || running.inbounds.size() != candidate->inbounds.size())
-                        hint = "configuration change requires restart";
-                    else if (!running.dns && candidate->dns)
-                        hint = "adding DNS configuration requires restart";
-                    else if (running.defaults != candidate->defaults)
-                        hint = "changing outbound dial defaults requires restart";
-                    else if (has_strict && strict_tun_hijack_tuple(running) != strict_tun_hijack_tuple(*candidate))
-                        hint = "changing TUN strict-route DNS hijack requires restart";
-                    else if (had_rev != want_rev) hint = "changing DNS reverse-mapping requires restart";
-                    else if ((running.dns ? running.dns->cache_capacity : std::nullopt) != (candidate->dns ? candidate->dns->cache_capacity : std::nullopt))
-                        hint = "changing DNS cache-capacity requires restart";
-                    else if ((running.dns ? running.dns->cache_max_bytes : std::nullopt) != (candidate->dns ? candidate->dns->cache_max_bytes : std::nullopt))
-                        hint = "changing DNS cache-max-bytes requires restart";
-                    else if (dl_changed) hint = "changing DNS listen endpoint requires restart";
+                    else if (!same_identity) hint = "configuration change requires restart";
+                    else {
+                        hint = live_reload_error(running, *candidate);
+                        if (hint.empty()) hint = dns_response_restart_reason(running, *candidate);
+                    }
                 } else {
                     if (secrets_changed) hint = "changing outbound credentials requires restart";
-                    else if (nxt_ids.full != cur_full) hint = "configuration change requires restart";
+                    else if (!same_identity) hint = "configuration change requires restart";
                 }
             }
             if (!hint.empty()) {
+                if (!error_implies_restart(hint)) return {.ok = false, .error = std::string(hint)};
                 auto reasons = classify_reload_restart_reasons(running, *candidate,
                     tcp_admission_reloadable, has_routed_tun, secrets_changed, hint);
                 return {.ok = false, .restart_required = true, .restart_reasons = std::move(reasons), .error = std::string(hint)};
@@ -289,23 +357,25 @@ export namespace cli::run_detail {
 
     inline auto reload_logging_and_routes(logging::Runtime& logs, std::string_view path, bool config_is_dir,
                                           std::uint64_t previous, std::uint64_t const& generation,
-                                          auto&& routes, auto&& prepare_source,
+                                          auto&& routes,
                                           std::string_view host_override_path = {},
                                           config::Config const* running_cfg = nullptr,
                                           bool tcp_admission_reloadable = false,
-                                          bool has_routed_tun = false) -> ReloadOutcome {
+                                          bool has_routed_tun = false,
+                                          std::string_view required_source = {}) -> ReloadOutcome {
         using logging::Domain;
         using logging::Level;
-        std::optional<config::Config> parsed_candidate;
+        std::string source;
         auto reload = [&]() -> std::expected<void, std::string> {
-            auto raw = cli::read_config_source(path, config_is_dir, host_override_path);
-            if (!raw) return std::unexpected(std::move(raw.error()));
-            auto input = prepare_source(*raw);
+            auto input = cli::read_config_source(path, config_is_dir, host_override_path);
             if (!input) return std::unexpected(std::move(input.error()));
-            auto config = config::parse_kdl(*input);
+            if (!required_source.empty() && cli::content_id(*input) != required_source)
+                return std::unexpected("configuration changed before reload");
+            source = std::move(*input);
+            config::ReloadIdentities ids;
+            auto config = config::parse_kdl(source, &ids);
             if (!config) return std::unexpected(std::move(config.error()));
             if (auto ok = protect_host_override_path(config->log_protected_paths, host_override_path); !ok) return ok;
-            if (running_cfg) parsed_candidate = *config;
             auto options = config->log.value_or(logging::Config{});
             auto validated = logs.validate_reload(options, path, config->log_protected_paths);
             if (!validated) return validated;
@@ -315,7 +385,7 @@ export namespace cli::run_detail {
                     "log reopen failed: {}", opened.error().message());
                 return std::unexpected("cannot reopen log sink");
             }
-            auto result = routes(*input, std::move(*config));
+            auto result = routes(source, std::move(*config), compact_reload_identities(std::move(ids)));
             if (result) logs.apply_levels(options);
             return result;
         };
@@ -327,13 +397,18 @@ export namespace cli::run_detail {
                 bool rr = error_implies_restart(result.error());
                 std::vector<std::string> reasons;
                 if (rr) {
-                    if (running_cfg && parsed_candidate)
-                        reasons = classify_reload_restart_reasons(*running_cfg, *parsed_candidate,
-                            tcp_admission_reloadable, has_routed_tun,
-                            result.error().contains("outbound credentials"), result.error());
-                    else reasons.emplace_back("config");
+                    // Only a rejected reload needs the complete, unmodified candidate again.
+                    // Never re-read the file, another generation might have replaced it.
+                    if (running_cfg && !source.empty()) {
+                        if (auto rejected = config::parse_kdl(source))
+                            reasons = classify_reload_restart_reasons(*running_cfg, *rejected,
+                                tcp_admission_reloadable, has_routed_tun,
+                                result.error().contains("outbound credentials"), result.error());
+                    }
+                    if (reasons.empty()) reasons.emplace_back("config");
                 }
-                return {.ok = false, .restart_required = rr, .restart_reasons = std::move(reasons), .error = std::move(result.error())};
+                return {.ok = false, .restart_required = rr, .restart_reasons = std::move(reasons),
+                    .error = std::move(result.error()), .rejected = true};
             }
             if (previous != generation)
                 logs.emit(Level::info, Domain::route, 102, {.generation = generation}, "listeners reloaded generation={}", generation);

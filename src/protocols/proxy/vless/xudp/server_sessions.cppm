@@ -83,7 +83,8 @@ export namespace xudp {
                 if (!frame.has_data) { result.action=ServerAction::ignored; return result; }
                 if (frame.address && entry->second.initial.family==Family::domain &&
                     *frame.address!=entry->second.initial) entry->second.mixed=true;
-                result.action=ServerAction::datagram; result.destination=frame.address ? frame.address : std::optional<Address>{entry->second.initial};
+                result.action=ServerAction::datagram;
+                result.destination.emplace(frame.address ? *frame.address : entry->second.initial);
             }
             result.has_data=frame.has_data; result.payload=frame.payload; return result;
         }

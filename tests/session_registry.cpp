@@ -8,6 +8,7 @@ import net.udp_socket;
 import rules;
 import relay;
 import relay.session_quota;
+import containers.inplace_vector;
 
 namespace p = relay;
 using namespace std::chrono_literals;
@@ -385,7 +386,31 @@ auto test_concurrent_detach_child_snapshot_monotonic() -> bool {
     return uncapped.totals_snapshot().bytes.upload() == 100000ULL;
 }
 
+auto session_metadata() -> bool {
+    p::Server server;
+    Owners owners;
+    if (!attach(server, owners, 2)) return false;
+    auto& parent = *owners.front();
+    if (!parent.resources || parent.resources != owners.back()->resources) return false;
+    auto& extra = parent.ensure_mutable_extras();
+    extra.set_process_paths(p::SessionExtras::ProcessPaths{"/bin/a"});
+    rules::MatchInput one;
+    parent.fill_match_input(one);
+    if (extra.process_paths || one.process_path != "/bin/a" || !one.process_paths ||
+        one.process_paths->size() != 1 || one.process_paths->front() != "/bin/a") return false;
+    extra.set_process_paths(p::SessionExtras::ProcessPaths{"/bin/b", "/bin/c"});
+    p::Session child(server.executor_context());
+    p::init_multiplexed_child(child, parent, parent.handshake_deadline);
+    child.ensure_mutable_extras().direct_shaping.tcp_prefix_len = 1;
+    rules::ProgramInput all;
+    child.fill_program_input(all);
+    return child.resources == parent.resources && child.extras != parent.extras &&
+        child.extras->process_paths == extra.process_paths && child.process_path_view() == "/bin/b" &&
+        all.process_paths && all.process_paths->size() == 2 && all.process_paths->back() == "/bin/c";
+}
+
 auto main() -> int {
+    if (!session_metadata()) return 11;
     if (!udp_idle_expiry()) return 6;
     if (!ordered_udp_timeout()) return 7;
     if (!fixed_udp_activity({},0,15000)) return 8;

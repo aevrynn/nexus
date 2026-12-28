@@ -242,10 +242,11 @@ export namespace cli::run_detail {
             if (ok) (void)interrupt_balance_demoted(listeners, running, picked.group, picked.demoted_members);
             return ok;
         }
-        auto requested = running;
-        requested.selectors[picked.group].selected = picked.member;
-        requested.selectors[picked.group].selected_udp = picked.udp_member.empty() ? picked.member : picked.udp_member;
-        auto next = config::reselect_outbounds(running, requested);
+        if (picked.group >= running.selectors.size()) return std::unexpected("unknown selector group");
+        auto member = config::selector_member_index(running.selectors[picked.group], picked.member);
+        if (!member) return std::unexpected("unknown selector member");
+        config::SelectorUpdate update{picked.group, member, picked.udp_member.empty() ? picked.member : picked.udp_member};
+        auto next = config::reselect_outbounds(running, std::span(&update, 1));
         if (!next) return std::unexpected(std::move(next.error()));
         std::optional<RuntimeRouteModeController::PreparedSync> staged_mode;
         if (route_mode) staged_mode.emplace(route_mode->prepare(*next, false));

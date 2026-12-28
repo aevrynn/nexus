@@ -16,6 +16,7 @@ import dns.message_fakeip;
 import dns.message_program;
 import dns.local_config;
 import relay.dns_state;
+import relay.tun_tcp_resets;
 import capy;
 import corosio;
 import sniff.udp_quic;
@@ -36,7 +37,7 @@ namespace relay {
             return true;
         }
         auto apply_direct_shaping(Session& session,rules::ProgramAction const& action) -> void {
-            if (!action.tls_record_fragment && !action.tcp_prefix_len && !action.override_address && !action.override_port) return;
+            if (!action.tls_record_fragment && !action.tcp_prefix_len) return;
             auto& ex=session.ensure_mutable_extras();
             if (action.tls_record_fragment) {
                 ex.direct_shaping.tls_record_fragment=true;
@@ -45,13 +46,12 @@ namespace relay {
                 if (action.tls_fragment_fallback_delay_ms) ex.direct_shaping.tls_fragment_fallback_delay_ms=action.tls_fragment_fallback_delay_ms;
             }
             if (action.tcp_prefix_len) { ex.direct_shaping.tcp_prefix=action.tcp_prefix; ex.direct_shaping.tcp_prefix_len=action.tcp_prefix_len; }
-            if (action.override_address) ex.route_override_address=action.override_address;
-            if (action.override_port) ex.route_override_port=action.override_port;
         }
     }
 
     auto resolve_route_action(Session& session,corosio::io_context& context,rules::ProgramCursor& cursor,rules::ProgramStep step,
-        rules::ProgramInput& input,sniff::RouteCandidates& candidates,std::vector<corosio::endpoint>& endpoints,Clock::time_point deadline)
+        rules::ProgramInput& input,sniff::RouteCandidates& candidates,std::vector<corosio::endpoint>& endpoints,
+        sniff::TcpResolution& resolution,Clock::time_point deadline)
         -> capy::task<std::expected<void,RouteResolveFailure>> {
         std::optional<platform::IpAddress> source; std::optional<std::span<std::uint8_t const>> source_bytes;
         if (!extract_source_bytes(input, source, source_bytes)) co_return std::unexpected(RouteResolveFailure{sniff::RouteResolveError::state,{}});
@@ -66,13 +66,8 @@ namespace relay {
         };
         policy::DnsContext dns_ctx{.network=input.network,.source_port=input.source_port,.source_ip_bytes=source_bytes,.client=input.client};
         session.fill_dns_context(dns_ctx);
-        ResolveOverride ov{step.action.resolve_strategy,step.action.resolve_server,step.action.resolve_disable_cache,step.action.resolve_rewrite_ttl};
-        if (step.action.resolve_client_subnet) {
-            auto const& s=*step.action.resolve_client_subnet;
-            ov.client_subnet=dns::ClientSubnet{static_cast<std::uint16_t>(s.size==4 ? 1 : 2),s.bits,s.address};
-        }
-        Resolver resolver{session,context,dns_ctx,ov,{}};
-        auto result=co_await sniff::resolve_tcp_action(cursor,step,input,candidates,endpoints,resolver,deadline);
+        Resolver resolver{session,context,dns_ctx,resolve_options(step.action),{}};
+        auto result=co_await sniff::resolve_tcp_action(cursor,step,input,candidates,endpoints,resolver,resolution,deadline);
         if(!result)co_return std::unexpected(RouteResolveFailure{result.error(),resolver.failure});
         co_return std::expected<void,RouteResolveFailure>{};
     }
@@ -146,7 +141,8 @@ namespace relay {
         sniff_deadline=std::min(sniff_deadline,deadline);
         std::size_t selected=fallback;
         std::optional<std::size_t> route_rule;
-        bool route_only=false, sniff_override_destination=false, resolved_sniffed=false;
+        rules::RouteDestination destination;
+        sniff::TcpResolution resolution;
         std::uint32_t route_fallback_delay_ms=0;
         StackDnsContextScratch dns_ctx_scratch;
         std::shared_ptr<dns::LocalSnapshot const> local_dns_snap;
@@ -166,28 +162,30 @@ namespace relay {
             std::optional<std::span<std::uint16_t const>> skip_ports;
             if (session.ordered_tcp && session.ordered_tcp->sniff_skip_ports) skip_ports = *session.ordered_tcp->sniff_skip_ports;
             auto result=co_await sniff::run_tcp_route_with_reader(program,cursor,input,sniffer,read,sniff_deadline,true,unknown_policy,skip_ports);
-            if(result.override_destination_with_sniff && input.route_mode==rules::RouteMode::rule) sniff_override_destination=true;
+            if(result.override_destination_with_sniff && input.route_mode==rules::RouteMode::rule) destination.override_sniffed=true;
             if(session.closed)co_return OrderedTcpResult{Stop::canceled};
             if(result.stop==Stop::options) {
                 auto const& step=*result.step;
                 if (input.route_mode==rules::RouteMode::rule) {
                     if (auto t=step.action.connect_timeout_ms) { deadline=std::min(deadline,session.started+std::chrono::milliseconds(t)); sniff_deadline=std::min(sniff_deadline,deadline); }
                     if (step.action.fallback_delay_ms) route_fallback_delay_ms = step.action.fallback_delay_ms;
+                    destination.apply(step.action);
                     apply_direct_shaping(session,step.action);
                 }
                 if(!cursor.complete(step))co_return OrderedTcpResult{Stop::state_error};
                 continue;
             }
             if(result.stop==Stop::resolve) {
-                bool const was_sniffed=!input.fakeip_domain && !input.explicit_domain && input.sniffed_domain.has_value();
-                auto resolved=co_await resolve_route_action(session,context,cursor,*result.step,input,candidates,endpoints,deadline);
+                session.tcp_failure=TcpResetReason::resolve;
+                auto resolved=co_await resolve_route_action(session,context,cursor,*result.step,input,candidates,endpoints,resolution,deadline);
                 if(!resolved) {
                     auto error=resolved.error();
+                    if (!session.closed && error.action==sniff::RouteResolveError::state)
+                        session.tcp_failure=TcpResetReason::route;
                     auto code=error.action==sniff::RouteResolveError::deadline ? std::uint8_t{6} : error.dns ? dns_error_code(*error.dns) : std::uint8_t{1};
                     co_return OrderedTcpResult{Stop::io_error,code,error.dns};
                 }
-                if (was_sniffed) resolved_sniffed=true;
-                route_only=result.step->action.route_only;
+                if (!session.closed) session.tcp_failure=TcpResetReason::route;
                 continue;
             }
             if(result.stop==Stop::terminal) {
@@ -203,39 +201,40 @@ namespace relay {
                 if (auto t=act.connect_timeout_ms) deadline=std::min(deadline,session.started+std::chrono::milliseconds(t));
                 if (Clock::now()>=deadline) co_return OrderedTcpResult{Stop::io_error,6};
                 if (act.fallback_delay_ms) route_fallback_delay_ms = act.fallback_delay_ms;
+                destination.apply(act);
                 apply_direct_shaping(session,act);
                 selected=act.outbound; route_rule=result.step->rule_index; break;
             }
             if(result.stop==Stop::exhausted)break;
             co_return OrderedTcpResult{result.stop,1,{},std::move(result.rule_error),result.system};
         }
-        auto const ov_addr=session.route_override_addr();
-        auto const ov_port=session.route_override_port_val();
-        auto overrode_ip=sniff_override_destination && input.sniffed_domain && !ov_addr && input.protocol!=rules::Protocol::dns;
-        auto domain=overrode_ip ? input.sniffed_domain : (input.fakeip_domain ? input.fakeip_domain : input.explicit_domain);
+        auto const ov_port=destination.port;
+        auto const overrode_ip=destination.sniffed(input);
+        auto ov_addr=resolution.dial_address(destination.address,overrode_ip);
+        auto domain=destination.domain(input);
+        auto const port=destination.dial_port(input.port.value_or(0));
         if (auto ov=session.mode_override_outbound(domain.value_or(input.ip.value_or("")))) {
             selected=*ov; route_rule.reset();
         } else if (session.route_snapshot)
             selected=session.route_snapshot->matcher.choose_outbound(selected,domain.value_or(input.ip.value_or("")));
         if(selected==static_cast<std::size_t>(RouteAction::block))co_return OrderedTcpResult{Stop::terminal,2};
-        bool remote_domain = false;
-        if (!ov_addr && domain && selected >= static_cast<std::size_t>(RouteAction::vless) &&
-            session.tunnel_factories) {
-            auto idx = selected - static_cast<std::size_t>(RouteAction::vless);
-            if (idx < session.tunnel_factories->size() && (*session.tunnel_factories)[idx].remote_domain_dial) {
-                remote_domain = true;
-                endpoints = {corosio::endpoint(corosio::ipv4_address::loopback(),
-                    ov_port ? ov_port : *input.port)};
-            }
-        }
+        auto remote_capable = [&] {
+            auto const first=static_cast<std::size_t>(RouteAction::vless);
+            if (selected<first || !session.tunnel_factories) return false;
+            auto const index=selected-first;
+            return index<session.tunnel_factories->size() && (*session.tunnel_factories)[index].remote_domain_dial;
+        };
+        bool remote_domain = !ov_addr && domain && remote_capable();
+        if (remote_domain) endpoints={corosio::endpoint(corosio::ipv4_address::loopback(),port)};
         if(!remote_domain && !ov_addr && domain &&
-           ((!candidates.view() && !overrode_ip) || (overrode_ip && !resolved_sniffed && (endpoints.empty() || selected<static_cast<std::size_t>(RouteAction::vless) || session.dns)))) {
+           ((!candidates.view() && !overrode_ip) || (overrode_ip && !resolution.sniffed && (endpoints.empty() || selected<static_cast<std::size_t>(RouteAction::vless) || session.dns)))) {
             if(!overrode_ip && (input.ip || !endpoints.empty()))co_return OrderedTcpResult{Stop::state_error};
             std::optional<platform::IpAddress> source;
             std::optional<std::span<std::uint8_t const>> source_bytes;
             if (!extract_source_bytes(input, source, source_bytes)) co_return OrderedTcpResult{Stop::state_error};
             policy::DnsContext dns_ctx{.network=input.network,.source_port=input.source_port,.source_ip_bytes=source_bytes,.client=input.client};
             session.fill_dns_context(dns_ctx);
+            session.tcp_failure=TcpResetReason::resolve;
             auto resolved=co_await resolve_destination(session,context,std::string(*domain),*input.port,deadline,dns_ctx);
             if(!resolved) co_return OrderedTcpResult{Stop::io_error,dns_error_code(resolved.error()),resolved.error()};
             if(session.closed)co_return OrderedTcpResult{Stop::canceled};
@@ -243,25 +242,18 @@ namespace relay {
             endpoints=std::move(*resolved);
         }
         if (ov_addr) {
-            auto port=ov_port ? ov_port : *input.port;
             if (auto literal=platform::parse_ip_address(*ov_addr)) {
-                if (literal->size==4) {
-                    corosio::ipv4_address::bytes_type b{}; std::copy_n(literal->bytes.begin(),4,b.begin());
-                    endpoints={corosio::endpoint(corosio::ipv4_address(b),port)};
-                } else endpoints={corosio::endpoint(corosio::ipv6_address(literal->bytes),port)};
-                route_only=false;
+                endpoints.assign(1,route_endpoint(*literal,port));
+                resolution.route_only=false;
             } else {
                 domain=*ov_addr;
-                if (selected>=static_cast<std::size_t>(RouteAction::vless) && session.tunnel_factories) {
-                    auto idx=selected-static_cast<std::size_t>(RouteAction::vless);
-                    if (idx<session.tunnel_factories->size() && (*session.tunnel_factories)[idx].remote_domain_dial)
-                        remote_domain=true;
-                }
+                remote_domain=remote_capable();
                 if (remote_domain) endpoints={corosio::endpoint(corosio::ipv4_address::loopback(),port)};
                 else {
                     std::optional<platform::IpAddress> source;
                     std::optional<std::span<std::uint8_t const>> source_bytes;
                     if (!extract_source_bytes(input, source, source_bytes)) co_return OrderedTcpResult{Stop::state_error};
+                    session.tcp_failure=TcpResetReason::resolve;
                     auto resolved=co_await resolve_destination(session,context,std::string(*ov_addr),port,deadline,
                         {.network=input.network,.source_port=input.source_port,.source_ip_bytes=source_bytes});
                     if(!resolved) co_return OrderedTcpResult{Stop::io_error,dns_error_code(resolved.error()),resolved.error()};
@@ -277,7 +269,7 @@ namespace relay {
         // Recover pre-read bytes through the metered replay rather than the
         // direct Fast Open path, which cannot wait on the user budget.
         if (session.meters_principal_bytes() || session.direct_shaping_pending()) first={};
-        auto const dial_domain = (route_only || overrode_ip || remote_domain) ? domain : std::nullopt;
+        auto const dial_domain = (resolution.route_only || overrode_ip || remote_domain) ? domain : std::nullopt;
         std::optional<platform::TcpSocketOptions> fb_tcp_opts;
         auto const* saved_tcp_opts = session.direct_tcp_options;
         struct RestoreTcpOpts { Session& s; platform::TcpSocketOptions const* prev; ~RestoreTcpOpts() noexcept { s.direct_tcp_options = prev; } } restore_tcp{session, saved_tcp_opts};
@@ -322,11 +314,14 @@ namespace relay {
     }
 
     auto route_ordered_stream_tcp(Session& session,corosio::io_context& context,socks5::Request const& request,void* client,
-        capy::task<sniff::TcpReadResult> (*reader)(void*,sniff::TcpSniffer&,Clock::time_point),TcpDnsHandler dns)
+        capy::task<sniff::TcpReadResult> (*reader)(void*,sniff::TcpSniffer&,Clock::time_point),TcpDnsHandler dns,TcpSetupObserver const* observer)
         -> capy::task<OrderedStreamResult> {
         using Result=OrderedStreamResult;
         OrderedTcpRequest owner;
-        if (!owner.prepare(session,request)) co_return Result::rejected;
+        if (!owner.prepare(session,request)) {
+            if (observer) observer->report(session, false);
+            co_return Result::rejected;
+        }
         owner.input.dns_hijack_tcp=dns!=nullptr;
         auto const& policy=*session.ordered_tcp;
         sniff::TcpSniffer sniffer(policy.sniff_max_bytes);
@@ -334,18 +329,26 @@ namespace relay {
         auto result=co_await execute_ordered_tcp(session,context,policy.program,cursor,owner.input,sniffer,
             owner.candidates,owner.endpoints,policy.fallback,Clock::now()+policy.sniff_timeout,
             session.handshake_deadline,policy.unknown_policy,client,reader);
-        if (result.code || session.closed) co_return result.reject_drop ? Result::rejected_drop : Result::rejected;
+        if (result.code || session.closed) {
+            if (!session.closed) session.tcp_failure=result.failure_reason(session.tcp_failure);
+            if (!result.reject_drop) owner.report_failure(observer, session, sniffer, cursor, false);
+            co_return result.reject_drop ? Result::rejected_drop : Result::rejected;
+        }
         if (result.dns_hijacked) {
+            session.tcp_failure=TcpResetReason::dns;
             auto handled=co_await dns(client,sniffer.wire(),result.deadline);
             co_return handled ? Result::dns_handled : Result::rejected;
         }
         if (result.first_sent || sniffer.wire().empty()) co_return Result::connected;
+        session.tcp_failure=TcpResetReason::replay;
+        bool replayed;
         if (!session.tunnel && session.direct_shaping_pending()) {
-            auto replayed=co_await replay_shaped_direct(session,sniffer.wire(),{},result.deadline);
-            co_return replayed ? Result::connected : Result::rejected;
+            replayed=co_await replay_shaped_direct(session,sniffer.wire(),{},result.deadline);
+        } else {
+            sniff::TcpReplay replay(sniffer.wire());
+            replayed=co_await replay_ordered_tcp(session,replay,result.deadline);
         }
-        sniff::TcpReplay replay(sniffer.wire());
-        auto replayed=co_await replay_ordered_tcp(session,replay,result.deadline);
+        if (!replayed) owner.report_failure(observer, session, sniffer, cursor, false);
         co_return replayed ? Result::connected : Result::rejected;
     }
 

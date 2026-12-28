@@ -1,5 +1,6 @@
 export module cli.proxy_control:format;
 import std;
+import relay.tun_tcp_resets;
 import config;
 import cli.dns_transports;
 import cli.control_types;
@@ -16,6 +17,9 @@ export namespace cli::run_detail {
         auto stages = detour_connect_timeouts();
         for (std::size_t i = 0; i < stages.size(); ++i)
             std::format_to(std::back_inserter(out), " dns-detour-connect-{}-timeouts={}", net::connect_stage_names[i], stages[i]);
+        auto resets = relay::tun_tcp_reset_counts();
+        for (std::size_t i = 0; i < resets.size(); ++i)
+            std::format_to(std::back_inserter(out), " tun-tcp-{}-resets={}", relay::tcp_reset_reason_names[i], resets[i]);
         out.push_back('\n');
         return out;
     }

@@ -108,36 +108,36 @@ export namespace control_api::http_detail {
         return ascii_iequal(media, "application/json");
     }
 
+    // A successful check returns the CORS response origin, or an empty view
+    // for requests that do not need CORS response headers.
     [[nodiscard]] inline auto check_api_browser_guards(
         ParsedHttpRequest const& req, std::string_view listen_host,
-        std::span<std::string const> cors_allow_origins,
-        std::optional<std::string_view> matched_cors) -> std::optional<std::string> {
+        std::span<std::string const> cors_allow_origins) -> std::expected<std::string_view, std::string> {
+        if (!req.valid)
+            return std::unexpected(json_error(400, "Bad Request", "invalid-request", "invalid request line"));
         auto host_hdr = extract_header_value(req.headers, "host");
         if (!is_allowed_host_header(host_hdr, listen_host)) {
             if (host_hdr.empty())
-                return json_error(400, "Bad Request", "invalid-host", "missing Host header");
-            return json_error(403, "Forbidden", "host-not-allowed", "Host header is not an allowed listen authority");
+                return std::unexpected(json_error(400, "Bad Request", "invalid-host", "missing Host header"));
+            return std::unexpected(json_error(403, "Forbidden", "host-not-allowed", "Host header is not an allowed listen authority"));
         }
         auto req_origin = extract_header_value(req.headers, "origin");
+        auto matched_cors = match_cors_origin(cors_allow_origins, req_origin);
         bool const started = !listen_host.empty();
         bool const mut = is_mutation_method(req.method);
         if (!req_origin.empty() && req.method != "OPTIONS") {
             bool const allowed = matched_cors.has_value() || is_same_origin(req_origin, host_hdr);
             if (!allowed && (mut || started || !cors_allow_origins.empty()))
-                return json_error(403, "Forbidden", "cors-origin-denied", "origin is not allowed");
+                return std::unexpected(json_error(403, "Forbidden", "cors-origin-denied", "origin is not allowed"));
         }
         if (mut) {
             auto ct = extract_header_value(req.headers, "content-type");
-            if (!ct.empty()) {
-                if (!is_json_content_type(ct))
-                    return json_error(415, "Unsupported Media Type", "invalid-content-type",
-                        "JSON mutations require Content-Type: application/json");
-            } else if (started && !req.body.empty()) {
-                return json_error(415, "Unsupported Media Type", "invalid-content-type",
-                    "JSON mutations require Content-Type: application/json");
+            if (ct.empty() ? started && !req.body.empty() : !is_json_content_type(ct)) {
+                return std::unexpected(json_error(415, "Unsupported Media Type", "invalid-content-type",
+                    "JSON mutations require Content-Type: application/json"));
             }
         }
-        return std::nullopt;
+        return matched_cors.value_or(std::string_view{});
     }
 
     inline auto cleanse_string(std::string& s) noexcept -> void {

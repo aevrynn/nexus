@@ -1,5 +1,6 @@
 module cli.tun_host;
 import std;
+import logging.cli;
 import platform.network_state;
 import containers.cache_index;
 import containers.flat_hash_map;
@@ -7,8 +8,10 @@ import containers.inplace_vector;
 import containers.ring_queue;
 import config;
 import cli.dns_fakeip_backend;
+import cli.dns_transports;
 import relay;
 import relay.stream_relay;
+import relay.tun_tcp_resets;
 import socks5;
 import uot;
 import rules;
@@ -52,18 +55,18 @@ import capy;
 import corosio;
 
 namespace cli::tun_enabled {
-    namespace {
-        std::mutex g_active_tun_mutex;
-        containers::FlatHashMap<relay::Server const*, TunHost*> g_active_tun_hosts;
-    }
+    static std::mutex g_active_tun_mutex;
+    static containers::FlatHashMap<relay::Server const*, TunHost*> g_active_tun_hosts;
 
     TunHost::TunHost(relay::Server& src, config::TunInbound opts, TunRedirectConfig redir,
-        std::optional<relay::DnsRouting> initial_dns, void (*failure_wake)() noexcept)
+        std::optional<relay::DnsRouting> initial_dns, void (*failure_wake)() noexcept, logging::Runtime const* logs)
         : redirect(redir), parent(src), cfg(std::move(opts)),
           initial_dns_routing(std::move(initial_dns)),
           link_limits{std::max<std::size_t>(cfg.mtu, 1500), 256, 512 * 1024},
           link(link_limits), tcp4_link(link_limits), udp_link(link_limits), tcp6_link(link_limits),
-          mux(link, tcp4_link, udp_link, tcp6_link, true, true), failure_wake_(failure_wake) {}
+          mux(link, tcp4_link, udp_link, tcp6_link, true, true), failure_wake_(failure_wake), logs_(logs) {
+        if (logs_) routing.set_tun_observer({logs_, &TunTcpOps::report_setup, &TunTcpOps::report_unanswered});
+    }
 
     TunHost::~TunHost() { stop(); }
 
@@ -153,7 +156,8 @@ namespace cli::tun_enabled {
             auto cid = *res->id;
             if (auto* conn = tbl.get(cid); conn && !conn->send_closed() && !tbl.is_detached(cid) && !flows.contains(cid) &&
                 (conn->state() == tcp::ConnectionState::established || conn->state() == tcp::ConnectionState::peer_closed)) {
-                if (draining_flag.load(std::memory_order_acquire)) TunTcpOps::reset_or_abort(*this, tbl, eng, cid);
+                if (draining_flag.load(std::memory_order_acquire))
+                    TunTcpOps::reset_or_abort(*this, tbl, eng, cid, relay::TcpResetReason::drain);
                 else {
                     auto slot = std::make_shared<TcpFlowSlot>();
                     flows.emplace(cid, slot);
@@ -192,6 +196,17 @@ namespace cli::tun_enabled {
     }
 
     auto TunHost::device_name() const noexcept -> std::string_view { return device.device_name(); }
+
+    auto TunHost::configure_dns_detours(bool hijacked) noexcept -> void {
+        // A parked tunnel retains a session lease. Logging needs no idle capacity.
+        bool const eligible = !routing.has_session_limit() && cfg.udp_idle_ms;
+        dns_detours_configured_ = hijacked || !eligible;
+        std::chrono::milliseconds limit{};
+        if (hijacked && eligible && !stop_flag.load(std::memory_order_acquire) && !draining_flag.load(std::memory_order_acquire))
+            limit = std::min<std::chrono::milliseconds>(TunUdpOps::request_timeout, std::chrono::milliseconds(cfg.udp_idle_ms));
+        try { cli::configure_dns_detours(routing.executor_context(), limit, logs_, true); }
+        catch (std::bad_alloc const&) {} // The query can proceed without idle reuse.
+    }
 
     auto TunHost::init_engines_and_spawn() -> std::expected<void, std::string> {
         auto t4 = tcp::ConnectionTable::create(cfg.tcp_flows, cfg.tcp_buffer);
@@ -281,6 +296,8 @@ namespace cli::tun_enabled {
 
     auto TunHost::pump_loop() noexcept -> void {
         pump_thread_id_ = std::this_thread::get_id();
+        // A live DNS reload can introduce a detour before the first user-space hijack.
+        if (logs_ && initial_dns_routing) configure_dns_detours(false);
         auto validate = [](void* ctx, packet::QueuedPacket const& out) noexcept {
             return static_cast<TunHost*>(ctx)->valid_output(out);
         };
@@ -307,18 +324,23 @@ namespace cli::tun_enabled {
                 }
                 tx_notify.store(false, std::memory_order_relaxed);
                 auto now = now_ms();
-                if (reset_udp.load(std::memory_order_acquire) && reset_udp.exchange(false, std::memory_order_acq_rel)) {
+                if (pending_control.load(std::memory_order_acquire)) {
+                    auto pending = pending_control.exchange(0, std::memory_order_acq_rel);
+                    if (dns_detours_configured_ && !routing.has_session_limit())
+                        retire_dns_detours(routing.executor_context(), (pending & drain_dns) != 0);
                     // Retire on the pump thread. Reuse both tables so late completions
                     // cannot match a newly allocated flow with the same tuple.
-                    if (!udp4->clear(now) || !udp6->clear(now)) {
-                        record_failure("TUN UDP network reset failed");
-                        break;
+                    if (pending & reset_udp) {
+                        if (!udp4->clear(now) || !udp6->clear(now)) {
+                            record_failure("TUN UDP network reset failed");
+                            break;
+                        }
+                        udp_quic_pending.clear();
+                        udp_owner_cache.clear();
+                        udp_fragments.clear();
+                        udp_replies.clear();
+                        udp_reply_fragments.clear();
                     }
-                    udp_quic_pending.clear();
-                    udp_owner_cache.clear();
-                    udp_fragments.clear();
-                    udp_replies.clear();
-                    udp_reply_fragments.clear();
                 }
                 bool active = false;
                 for (int round = 0; round < 32; ++round) {
@@ -438,6 +460,7 @@ namespace cli::tun_enabled {
     // The TUN pump, not the listener template, owns the live routing executor.
     auto TunHost::request_memory_reclaim(std::uint8_t level) noexcept -> void {
         if (!level || stop_flag.load(std::memory_order_acquire)) return;
+        pending_control.fetch_or(reclaim_dns, std::memory_order_release);
         routing.request_memory_reclaim(level);
         events.notify_async();
     }
@@ -445,7 +468,7 @@ namespace cli::tun_enabled {
         std::shared_ptr<platform::network::Snapshot const> const& current) noexcept -> void {
         if (!current || stop_flag.load(std::memory_order_acquire)) return;
         // The supervisor has already filtered unrelated topology updates.
-        reset_udp.store(true, std::memory_order_release);
+        pending_control.fetch_or(reset_udp, std::memory_order_release);
         routing.request_network_change(previous, current);
         events.notify_async();
     }
@@ -456,7 +479,11 @@ namespace cli::tun_enabled {
         if (stop_flag.load(std::memory_order_acquire)) return std::unexpected("TUN host is stopping");
         return device.update_route_sets(next_tun);
     }
-    auto TunHost::begin_drain() noexcept -> void { draining_flag.store(true, std::memory_order_release); }
+    auto TunHost::begin_drain() noexcept -> void {
+        draining_flag.store(true, std::memory_order_release);
+        pending_control.fetch_or(drain_dns, std::memory_order_release);
+        events.notify_async();
+    }
     auto TunHost::drained() const noexcept -> bool { return !worker.joinable() || active_flows.load(std::memory_order_acquire) == 0; }
     auto TunHost::stop() noexcept -> void {
         { std::lock_guard lock(g_active_tun_mutex); if (auto it = g_active_tun_hosts.find(&parent); it != g_active_tun_hosts.end() && it->second == this) g_active_tun_hosts.erase(it); }

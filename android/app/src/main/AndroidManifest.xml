@@ -43,7 +43,7 @@
             </intent-filter>
         </activity>
 
-        <!-- Hosts VPN TUN & UDS bridges in-process so StateFlow/Tile/Prefs stay in sync; native libnexus.so runs in an isolated child process -->
+        <!-- Hosts VPN TUN & UDS bridges in-process so StateFlow/Tile/Prefs stay in sync; native libnxp.so runs in an isolated child process -->
         <service
             android:name="org.nexus.android.bridge.vpn.NexusVpnService"
             android:exported="false"

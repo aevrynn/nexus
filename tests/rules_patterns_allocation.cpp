@@ -26,6 +26,31 @@ int main() {
     auto matcher=Matcher::compile(rules);
     auto routes=RouteProgram::compile_policy(std::vector<ProgramRule>{{rules,{ProgramActionKind::route,1}}},0,2);
     auto program=RouteProgram::compile(std::vector<ProgramRule>{{rules,{ProgramActionKind::route,1}}},2);
+    ProgramAction options{ProgramActionKind::route_options};
+    options.override_address="long-address-to-exercise-owned-route-strings.example.test";
+    ProgramAction target{ProgramActionKind::route,1};
+    target.override_address=options.override_address;
+    auto continued=RouteProgram::compile_policy(std::vector<ProgramRule>{
+        {RuleSet{{{"domain","other.test"}}},target,DomainSource::sniffed},
+        {RuleSet{{{"domain","match.test"}}},options},
+        {RuleSet{{{"domain","match.test"}}},target}
+    },0,2);
+    auto uncertain=RouteProgram::compile_policy(std::vector<ProgramRule>{
+        {RuleSet{{{"ip-cidr","192.0.2.0/24"}}},target},
+        {RuleSet{{{"domain","match.test"}}},target}
+    },0,2);
+    if (!continued || !uncertain) return 4;
+    for (bool wait : {false,true}) {
+        ProgramCursor cursor;
+        auto step=cursor.poll(*continued,{.explicit_domain="MATCH.test.",.sniffed_domain="miss.test"},wait);
+        if (!step || !step->step || step->rule_index!=1 || !cursor.pending()) return 5;
+        step->step->action.override_address="changed.test";
+        if (cursor.complete(*step->step) || cursor.pending()->action!=options) return 6;
+        step->step->action=options;
+        if (!cursor.complete(*step->step)) return 7;
+        auto done=cursor.poll(*continued,{.explicit_domain="match.test"},wait);
+        if (!done || !done->step || done->step->action!=target || !cursor.terminal()) return 8;
+    }
     RuleSet source_rules{{{"source-ip-cidr","192.0.2.0/24",{}}}};
     auto source_matcher=Matcher::compile(source_rules);
     auto source_program=RouteProgram::compile(std::vector<ProgramRule>{{source_rules,{ProgramActionKind::reject}}},1);
@@ -92,6 +117,9 @@ int main() {
             auto preflight=routes->preflight({.domain="one.example.test",.port=443,.network=Network::tcp});
             auto route=routes->match({.ip="2001:db8::1",.port=443,.network=Network::udp});
             auto step=program->next({.explicit_domain="ABABABAC.test"});
+            auto after_options=continued->match_with_rule({.domain="MATCH.test."});
+            auto same_target=uncertain->preflight(MatchInput{.domain="MATCH.test."});
+            ok &= after_options && after_options->outbound==1 && same_target && *same_target==std::optional<std::size_t>{1};
             auto source_match=source_matcher->match({.source_ip_bytes=source});
             auto source_step=source_program->next({.source_ip_bytes=source});
             auto check_mixed=[&](std::optional<std::span<std::uint8_t const>> src,

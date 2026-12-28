@@ -8,6 +8,7 @@ import proxy.v4;
 import relay.request_backend;
 import relay.session_quota;
 import relay.principal_limits;
+import relay.tun_tcp_resets;
 import relay.dns_state;
 import net.connect_stage;
 import net.principal_bytes;
@@ -67,10 +68,40 @@ namespace relay {
         std::string process_path;
         std::string source_user;
         std::string package_name;
-        containers::inplace_vector<std::string, 8> process_paths;
+        using ProcessPaths = containers::inplace_vector<std::string, 8>;
+        // A single executable stays inline. Only a shared socket with several
+        // holders needs the complete list, immutable across child streams.
+        std::shared_ptr<ProcessPaths const> process_paths;
         DirectWireShaping direct_shaping;
-        std::optional<std::string> route_override_address;
-        std::uint16_t route_override_port = 0;
+        bool single_holder = false;
+        auto set_process_paths(ProcessPaths&& paths) -> void;
+        auto set_process_paths(ProcessPaths const& paths) -> void { set_process_paths(ProcessPaths(paths)); }
+        [[nodiscard]] auto primary_path() const noexcept -> std::string_view {
+            return process_paths ? process_paths->front() : process_path;
+        }
+        template<class Input>
+        auto fill_process(Input& input) const noexcept -> void {
+            if (!input.process_path && !primary_path().empty()) input.process_path = primary_path();
+            if (!input.process_paths && process_paths) input.process_paths = std::span<std::string const>(*process_paths);
+            if (!input.process_paths && single_holder) input.process_paths = std::span(&process_path, 1);
+            if (!input.source_user && !source_user.empty()) input.source_user = source_user;
+            if (!input.package_name && !package_name.empty()) input.package_name = package_name;
+        }
+    };
+
+    // The worker owns these resources until its executor and all sessions have
+    // drained. Standalone sessions can run without worker pools or policy.
+    struct SessionResources {
+        DirectBufferPool direct_buffers;
+        SplicePipePool splice_pipe_pool;
+        std::optional<SessionQuota> splice_pipes;
+        std::size_t splice_max_idle_pipes = SplicePipePool::kMaxIdlePipes;
+        std::shared_ptr<PrincipalPolicy const> principals;
+        io::endpoint udp_advertise;
+        [[nodiscard]] auto worker_splice_limit(std::size_t count) const noexcept -> std::size_t {
+            return splice_pipes ? std::clamp<std::size_t>(splice_pipes->limit() / count, 2,
+                std::max<std::size_t>(16, splice_max_idle_pipes)) : splice_max_idle_pipes;
+        }
     };
 
     export struct Session {
@@ -78,7 +109,7 @@ namespace relay {
         // Destroyed last, after sockets and all owners of this session.
         std::optional<SessionQuota::Lease> quota;
         std::optional<SessionQuota::Lease> principal_lease;
-        PrincipalPolicy const* principal_policy = nullptr;
+        SessionResources* resources = nullptr;
         PrincipalBudget const* principal = nullptr;
         [[nodiscard]] auto admit_principal(std::string_view user, PrincipalResource resource = PrincipalResource::connection) noexcept -> bool;
         [[nodiscard]] auto admit_principal_child(Session const& parent) noexcept -> bool;
@@ -102,20 +133,13 @@ namespace relay {
             return *extras;
         }
         [[nodiscard]] auto process_path_view() const noexcept -> std::string_view {
-            return extras ? std::string_view(extras->process_path) : std::string_view{};
+            return extras ? extras->primary_path() : std::string_view{};
         }
         [[nodiscard]] auto direct_shaping_pending() const noexcept -> bool {
             return extras && extras->direct_shaping.pending();
         }
         [[nodiscard]] auto direct_shaping_ptr() const noexcept -> DirectWireShaping const* {
             return extras ? &extras->direct_shaping : nullptr;
-        }
-        [[nodiscard]] auto route_override_addr() const noexcept -> std::optional<std::string_view> {
-            if (extras && extras->route_override_address) return *extras->route_override_address;
-            return {};
-        }
-        [[nodiscard]] auto route_override_port_val() const noexcept -> std::uint16_t {
-            return extras ? extras->route_override_port : std::uint16_t{0};
         }
         auto populate_network_metadata() noexcept -> void;
         auto fill_match_input(rules::MatchInput& m) const noexcept -> rules::MatchInput& {
@@ -125,13 +149,7 @@ namespace relay {
             if (!m.source_gid) m.source_gid = source_gid;
             if (!m.source_interface) m.source_interface = source_interface;
             if (!m.route_mode) m.route_mode = active_route_mode();
-            if (auto const* ex = extras.get()) {
-                if (!m.process_path && !ex->process_path.empty()) m.process_path = ex->process_path;
-                if (!m.process_paths && !ex->process_paths.empty())
-                    m.process_paths = std::span<std::string const>(ex->process_paths);
-                if (!m.source_user && !ex->source_user.empty()) m.source_user = ex->source_user;
-                if (!m.package_name && !ex->package_name.empty()) m.package_name = ex->package_name;
-            }
+            if (extras) extras->fill_process(m);
             if (auto const* net = network_metadata.get()) {
                 if (!m.network_type) m.network_type = net->network_type;
                 if (!m.network_is_expensive) m.network_is_expensive = net->network_is_expensive;
@@ -151,13 +169,7 @@ namespace relay {
             if (!p.source_gid) p.source_gid = source_gid;
             if (!p.source_interface) p.source_interface = source_interface;
             if (!p.route_mode) p.route_mode = active_route_mode();
-            if (auto const* ex = extras.get()) {
-                if (!p.process_path && !ex->process_path.empty()) p.process_path = ex->process_path;
-                if (!p.process_paths && !ex->process_paths.empty())
-                    p.process_paths = std::span<std::string const>(ex->process_paths);
-                if (!p.source_user && !ex->source_user.empty()) p.source_user = ex->source_user;
-                if (!p.package_name && !ex->package_name.empty()) p.package_name = ex->package_name;
-            }
+            if (extras) extras->fill_process(p);
             if (auto const* net = network_metadata.get()) {
                 if (!p.network_type) p.network_type = net->network_type;
                 if (!p.network_is_expensive) p.network_is_expensive = net->network_is_expensive;
@@ -176,13 +188,7 @@ namespace relay {
             if (!d.source_interface) d.source_interface = source_interface;
             if (!d.source_uid) d.source_uid = source_uid;
             if (!d.source_gid) d.source_gid = source_gid;
-            if (auto const* ex = extras.get()) {
-                if (!d.source_user && !ex->source_user.empty()) d.source_user = ex->source_user;
-                if (!d.process_path && !ex->process_path.empty()) d.process_path = ex->process_path;
-                if (!d.process_paths && !ex->process_paths.empty())
-                    d.process_paths = std::span<std::string const>(ex->process_paths);
-                if (!d.package_name && !ex->package_name.empty()) d.package_name = ex->package_name;
-            }
+            if (extras) extras->fill_process(d);
             if (auto const* net = network_metadata.get()) {
                 if (!d.network_type) d.network_type = net->network_type;
                 if (!d.network_is_expensive) d.network_is_expensive = net->network_is_expensive;
@@ -201,10 +207,6 @@ namespace relay {
         net::UdpEndpoint* physical_peer = nullptr;
         std::vector<net::UdpEndpoint>* physical_peers = nullptr;
         auto record_physical_peer(io::endpoint const& endpoint) noexcept -> void;
-        SessionQuota* splice_pipes = nullptr;
-        DirectBufferPool* direct_buffers = nullptr;
-        SplicePipePool* splice_pipe_pool = nullptr;
-        std::size_t splice_max_idle_pipes = SplicePipePool::kMaxIdlePipes;
         [[nodiscard]] auto needs_source_owner(rules::RouteProgram const& policy) const noexcept -> bool {
             auto const* program = ordered_tcp ? &ordered_tcp->program : nullptr;
             return find_process || policy.uses_process() || policy.uses_source_uid() ||
@@ -260,7 +262,6 @@ namespace relay {
         Session* transport_owner = nullptr;
         // Borrowed from immutable credentials or the VLESS inbound profile.
         std::optional<std::string_view> auth_user;
-        io::endpoint udp_advertise;
         // The policy referenced by inbound and ordered_tcp stays alive through the session.
         std::shared_ptr<RouteSnapshot const> route_snapshot;
         rules::RuntimeRouteMode const* runtime_mode = nullptr;
@@ -328,6 +329,8 @@ namespace relay {
         bool done = false;
         bool http_draining = false;
         net::ConnectStage connect_stage = net::ConnectStage::other;
+        // Read by TUN only on a failed setup, on the session's own executor.
+        TcpResetReason tcp_failure = TcpResetReason::route;
         Clock::time_point half_close_started{};
         std::chrono::milliseconds half_close_timeout{15000};
         Clock::time_point http_drain_started{};
@@ -344,6 +347,26 @@ namespace relay {
         auto operator=(Session&&) -> Session& = delete;
         ~Session();
         auto close() noexcept -> void;
+    };
+    // Views are borrowed only during a failed setup. No per-flow log state.
+    export struct TcpSetupFailure {
+        std::string_view name, name_source = "none";
+        std::optional<rules::ProgramRuleLocation> rule;
+        std::string_view reverse_match = "-";
+        unsigned ip_version = 0;
+    };
+    export struct TcpSetupObserver {
+        void const* context = nullptr;
+        void (*emit)(void const*, Session const&, bool redirected, TcpSetupFailure const&) noexcept = nullptr;
+        void (*unanswered)(void const*, ActiveConnection const&, bool redirected) noexcept = nullptr;
+        auto finished(Session const& session, bool redirected) const noexcept -> void {
+            if (unanswered && session.relaying)
+                if (auto* connection = session.traffic.upload_only_connection())
+                    unanswered(context, *connection, redirected);
+        }
+        auto report(Session const& session, bool redirected, TcpSetupFailure const& info = {}) const noexcept -> void {
+            emit(context, session, redirected, info);
+        }
     };
     struct OutboundContext {
         io::io_context& context;
@@ -428,15 +451,12 @@ namespace relay {
         child.runtime_mode = parent.runtime_mode;
         child.dns_transport_override = parent.dns_transport_override;
         child.ordered_tcp = parent.ordered_tcp;
-        child.principal_policy = parent.principal_policy;
+        child.resources = parent.resources;
         child.inbound = parent.inbound;
         child.dns = parent.dns;
         child.local_dns = parent.local_dns;
         child.reverse_cache = parent.reverse_cache;
         child.reverse_view = parent.reverse_view;
-        child.direct_buffers = parent.direct_buffers;
-        child.splice_pipes = parent.splice_pipes;
-        child.splice_pipe_pool = parent.splice_pipe_pool;
         child.network_monitor = parent.network_monitor;
         child.group_hooks = parent.group_hooks;
         child.group_tag = parent.group_tag;
@@ -446,15 +466,14 @@ namespace relay {
         child.source_interface = parent.source_interface;
         child.network_metadata = parent.network_metadata;
         if (parent.extras) {
-            if (!parent.extras->direct_shaping.configured() &&
-                !parent.extras->route_override_address &&
-                parent.extras->route_override_port == 0) {
+            if (!parent.extras->direct_shaping.configured()) {
                 child.extras = parent.extras;
-            } else if (!parent.extras->process_path.empty() || !parent.extras->process_paths.empty() ||
+            } else if (!parent.extras->process_path.empty() || parent.extras->process_paths ||
                        !parent.extras->source_user.empty() || !parent.extras->package_name.empty()) {
                 auto& ce = child.ensure_mutable_extras();
                 ce.process_path = parent.extras->process_path;
                 ce.process_paths = parent.extras->process_paths;
+                ce.single_holder = parent.extras->single_holder;
                 ce.source_user = parent.extras->source_user;
                 ce.package_name = parent.extras->package_name;
             }

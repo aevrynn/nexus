@@ -16,6 +16,21 @@ namespace rules {
         return tail;
     }
 
+    auto Matcher::compile_nxmm(std::shared_ptr<MmapMatcher const> mmap, TailValidator validate_tail) -> std::expected<Matcher, Error> {
+        if (!mmap) return std::unexpected(Error{ErrorCode::invalid_rule, "null mmap matcher"});
+        Matcher out;
+        if (mmap->tail_beve_bytes() > 0) {
+            auto tail = decode_nxmm_tail(*mmap, mmap->ip_cidr_match_source());
+            if (!tail) return std::unexpected(std::move(tail.error()));
+            if (!validate_tail(*tail)) return std::unexpected(Error{ErrorCode::invalid_rule, "unsupported mapped tail predicates"});
+            auto compiled = Matcher::compile(std::move(*tail));
+            if (!compiled) return std::unexpected(std::move(compiled.error()));
+            out = std::move(*compiled);
+        }
+        out.mmap_ = std::move(mmap);
+        return out;
+    }
+
     auto RouteProgram::compile_predicates(std::span<ProgramRule const> rules, std::size_t root_count)
         -> std::expected<void, Error> {
         // A table may be used in both directions. The tail is normalized for

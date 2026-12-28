@@ -26,15 +26,15 @@ class CoreArtifactVerifierTest {
     fun verifiesAarch64ElfAndSha256() {
         val dir = createTempDirectory("nexus-art-").toFile()
         try {
-            val bin = File(dir, "libnexus.so")
+            val bin = File(dir, "libnxp.so")
             bin.writeBytes(makeFakeElf(183))
             val sha = CoreArtifactVerifier.computeSha256Hex(bin)
             val ok = CoreArtifactVerifier.verifyCoreBinary(bin, sha, requireArm64Elf = true)
             assertTrue(ok.valid)
             assertTrue(ok.isAarch64Elf)
 
-            // Also accept GNU sha256sum format emitted by Gradle syncNexusCore ("<hex>  libnexus.so\n").
-            val okWithFilename = CoreArtifactVerifier.verifyCoreBinary(bin, "$sha  libnexus.so\n", requireArm64Elf = true)
+            // Also accept GNU sha256sum format emitted by Gradle syncNexusCore ("<hex>  libnxp.so\n").
+            val okWithFilename = CoreArtifactVerifier.verifyCoreBinary(bin, "$sha  libnxp.so\n", requireArm64Elf = true)
             assertTrue(okWithFilename.valid)
 
             val badSha = CoreArtifactVerifier.verifyCoreBinary(bin, "0".repeat(64), requireArm64Elf = true)

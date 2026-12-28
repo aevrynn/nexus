@@ -26,7 +26,7 @@ void configure_linux_pack_formats() {
     mcpp::provides_pack_format("deb");
     mcpp::provides_pack_format("rpm");
     mcpp::provides_pack_format("arch");
-    mcpp::pack_program("nexus");
+    mcpp::pack_program("nxd");
 
     std::string_view fmt = mcpp::pack_format();
     if (fmt != "deb" && fmt != "rpm" && fmt != "arch") return;
@@ -56,7 +56,7 @@ void configure_linux_pack_formats() {
         a.description = "Package standalone Nexus Debian archive (.deb)";
         a.arg("bash").arg(script.c_str())
             .arg("--only").arg("core")
-            .arg("--core-bin").arg("${mcpp.stage_dir}/bin/nexus")
+            .arg("--core-bin").arg("${mcpp.stage_dir}/bin/nxd")
             .arg("--version").arg(ver.c_str())
             .arg("--release").arg(rel.c_str())
             .arg("--arch").arg(deb_arch.c_str())
@@ -76,7 +76,7 @@ void configure_linux_pack_formats() {
         a.description = "Package standalone Nexus RPM archive (.rpm)";
         a.arg("bash").arg(script.c_str())
             .arg("--only").arg("core")
-            .arg("--core-bin").arg("${mcpp.stage_dir}/bin/nexus")
+            .arg("--core-bin").arg("${mcpp.stage_dir}/bin/nxd")
             .arg("--version").arg(clean_ver.c_str())
             .arg("--release").arg(rel.c_str())
             .arg("--arch").arg(linux_arch.c_str())
@@ -92,7 +92,7 @@ void configure_linux_pack_formats() {
     a.description = "Package standalone Nexus Arch Linux archive (.pkg.tar.zst)";
     a.arg("bash").arg(script.c_str())
         .arg("--only").arg("core")
-        .arg("--core-bin").arg("${mcpp.stage_dir}/bin/nexus")
+        .arg("--core-bin").arg("${mcpp.stage_dir}/bin/nxd")
         .arg("--version").arg(clean_ver.c_str())
         .arg("--release").arg(rel.c_str())
         .arg("--arch").arg(linux_arch.c_str())
@@ -179,6 +179,10 @@ void configure_named_runners() {
 }  // namespace
 
 int main() {
+    if (mcpp::has_feature("split-tools") && mcpp::has_feature("runtime-only")) {
+        std::println("nexus build.mcpp: split-tools and runtime-only are mutually exclusive");
+        return 1;
+    }
     if (int rc = nexus::mplugin::pgo::apply({.link = true, .warn_non_clang = true}); rc != 0) return rc;
     configure_linux_pack_formats();
     check_embedded_dashboard_freshness();

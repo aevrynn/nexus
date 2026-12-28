@@ -124,7 +124,7 @@ DNS 规则与路由规则统一使用 `to` 指定目标。迁移时，DNS `route
 | `route-options` | 禁 `to`。至少设置下列一项。<br>• `connect-timeout-ms`（`1..3600000`，默认 `0`）<br>• `tls-record-fragment`（`#bool`，默认 `#false`）<br>• `tls-fragment-min` / `tls-fragment-max`（`1..16384`，须成对且 `min <= max`；开启 `tls-record-fragment` 且省略时默认 `16..64`）<br>• `tls-fragment-fallback-delay-ms`（`1..10000`，需 `tls-record-fragment=#true`）<br>• `tcp-prefix`（十六进制字符串，最多 `64` 字节）<br>• `udp-timeout-ms`（`1000..3600000`）、`udp-adaptive-timeout`（`#bool`）、`udp-disable-domain-unmapping`（`#bool`）<br>• `override-address`（合法 IP 或域名）、`override-port`（`1..65535`）<br>• `fallback-delay`（**仅允许时长字符串 `<= 60s`**，拒绝纯数字；仅允许用于纯 TCP 规则） |
 | `reject` | `method="default"|"drop"`（默认 `"default"` 发送 TCP RST）、`no-drop=#bool`（默认 `#false`）。 |
 | `sniff` | `sniffer="<逗号列表>"`（可选值：`http`/`tls`/`tls-ech`/`dns`/`ssh`/`stun`/`quic`/`bittorrent`/`dtls`/`rdp`/`ntp`/`wireguard`/`tailscale-disco`）、`override-destination=#bool`（默认 `#false`）、`sniff-timeout-ms`（`1..10000`，`0` 沿用块默认）。 |
-| `resolve` | `route-only=#bool`（默认 `#false`）、`strategy`（连字符/下划线皆可）、`server="<dns-srv>"`、`disable-cache=#bool`、`rewrite-ttl=<0..u32_max>`、`client-subnet="<ip[/bits]>"`。支持与 `sniff` 组合按嗅探域名解析。 |
+| `resolve` | `route-only=#bool`（默认 `#false`）、`strategy`（连字符/下划线皆可）、`server="<dns-srv>"`、`disable-cache=#bool`、`rewrite-ttl=<0..u32_max>`、`client-subnet="<ip[/bits]>"`。支持与 `sniff` 组合按嗅探域名解析。TCP 原目标是真实 IP 且未明确改写目标时，`route-only=#true` 仅用解析结果匹配规则，仍连接原 IP。 |
 | `hijack-dns` | 无附加选项。需配置 `dns` 且存在 UDP 入站（`udp=#true`）或 TUN `dns-hijack-tcp=#true`。 |
 
 UDP 的 `wireguard` 识别握手和 Cookie 回复，仅在有效的 Tailscale 中继封装内识别传输数据包。`tailscale-disco` 同时设置 `client "tailscale"`，支持直连与中继报文。两种协议均不提供嗅探域名。

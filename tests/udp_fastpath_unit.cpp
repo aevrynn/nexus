@@ -273,18 +273,20 @@ namespace {
         require(adopt_hit && adopt_hit->has_value(), "GroupSnapshot peer adopt on miss");
 
         std::string const sample_cfg =
-            "log { level \"info\" }\n"
-            "dns {\n  listen \"127.0.0.1:5353\"\n  server \"plain\" { address \"1.1.1.1:53\" }\n}\n"
-            "inbound \"socks\" { type \"socks\"\n  listen \"127.0.0.1:1080\" }\n"
-            "outbound \"direct\" { type \"direct\" }\n"
-            "outbound \"grp\" { type \"selector\" selected \"direct\" { outbounds \"direct\" } }\n";
+            "log { level \"info\"; }\n"
+            "dns { listen host=\"127.0.0.1\" port=5353; servers { udp \"plain\" host=\"1.1.1.1\" port=53; }; final \"plain\"; }\n"
+            "inbounds { socks5 \"local\" { listen \"127.0.0.1:1080\"; authentication \"none\"; }; }\n"
+            "outbounds { direct; selector \"grp\" { member \"direct\"; selected \"direct\"; }; }\n"
+            "routing { final \"grp\"; }\n";
         auto ids = config::reload_identities(sample_cfg);
-        auto i_full = config::reload_identity(sample_cfg, config::ReloadIdentity::full);
-        auto i_dns = config::reload_identity(sample_cfg, config::ReloadIdentity::dns_policy);
-        auto i_proc = config::reload_identity(sample_cfg, config::ReloadIdentity::process);
-        require(ids && i_full && i_dns && i_proc, "reload_identities parse");
-        require(ids->full == *i_full && ids->dns_policy == *i_dns && ids->process == *i_proc,
-                "reload_identities parity with 3x reload_identity");
+        config::ReloadIdentities parsed;
+        require(ids && config::parse_kdl(sample_cfg, &parsed) && ids->full == parsed.full &&
+                ids->dns_policy == parsed.dns_policy && ids->tun_live == parsed.tun_live, "single-pass reload identities");
+        require(ids && !ids->full.contains("selected") && !ids->full.contains("log {"), "reload excludes mutable fields");
+        require(!ids->dns_policy.contains("listen") && !ids->dns_policy.contains("inbounds") &&
+                ids->dns_policy.contains("routing") && ids->dns_policy.contains("server"), "DNS policy identity");
+        require(ids->tun_live.contains("listen") && ids->tun_live.contains("inbounds") &&
+                !ids->tun_live.contains("routing") && !ids->tun_live.contains("server"), "TUN identity");
 
         FdGuard srv{::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)};
         FdGuard cli{::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)};

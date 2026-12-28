@@ -127,13 +127,33 @@ namespace route_config {
     auto RuleFileInput::read(std::string const& path) -> std::expected<std::string_view,std::string> {
         if (auto found=files_.find(path);found!=files_.end()) {
             if (auto* local=std::get_if<std::string>(&found->second)) return std::string_view(*local);
-            return std::string_view(*std::get<std::shared_ptr<std::string const>>(found->second));
+            return std::string_view(*std::get<RemoteFile>(found->second).body);
         }
         auto target = resolve_rule_path(config_path_, path);
         if (!target) return std::unexpected(std::move(target.error()));
         auto data=rulefile::read_regular_file(target->string(), rules::max_input_bytes);
         if (!data) return std::unexpected(std::move(data.error()));
         return std::string_view(std::get<std::string>(files_.emplace(path,std::move(*data)).first->second));
+    }
+
+    auto RuleFileInput::open_remote_nxmm(std::string const& url, std::size_t max_bytes)
+        -> std::expected<std::shared_ptr<rules::MmapMatcher const>,std::string> {
+        auto found = files_.find(url);
+        if (found == files_.end()) return std::unexpected("remote NXMM body unavailable");
+        auto* remote = std::get_if<RemoteFile>(&found->second);
+        if (remote && remote->nxmm) {
+            if (remote->nxmm->byte_size() > (max_bytes ? max_bytes : rules::max_input_bytes))
+                return std::unexpected("invalid NXMM file size");
+            return remote->nxmm;
+        }
+        // read() also permits an inline local file. Existing views into
+        // that string must remain valid even when this mapping escapes.
+        auto table = remote ? rules::MmapMatcher::from_shared_bytes(remote->body, max_bytes)
+                            : rules::MmapMatcher::open_bytes(std::get<std::string>(found->second), max_bytes);
+        if (!table) return std::unexpected(std::move(table.error()));
+        auto ptr = std::make_shared<rules::MmapMatcher const>(std::move(*table));
+        if (remote) remote->nxmm = ptr;
+        return ptr;
     }
 
     auto RuleFileInput::open_mapped(std::string const& path, std::size_t max_bytes)
@@ -191,15 +211,9 @@ namespace route_config {
             if (auto previous=keys.find(key);previous!=keys.end()) return previous->second;
             std::shared_ptr<rules::MmapMatcher const> mapped;
             if (file.format == config::RuleFormat::nxmm) {
-                if (remote) {
-                    auto mm=rules::MmapMatcher::open_bytes(std::string(content), mapped_budget);
-                    if (!mm) return std::unexpected(std::move(mm.error()));
-                    mapped=std::make_shared<rules::MmapMatcher const>(std::move(*mm));
-                } else {
-                    auto mm = input.open_mapped(path, mapped_budget);
-                    if (!mm) return std::unexpected(std::move(mm.error()));
-                    mapped = std::move(*mm);
-                }
+                auto mm = remote ? input.open_remote_nxmm(path, mapped_budget) : input.open_mapped(path, mapped_budget);
+                if (!mm) return std::unexpected(std::move(mm.error()));
+                mapped = std::move(*mm);
             } else {
                 if (!remote) {
                     auto bytes=input.read(path);

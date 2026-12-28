@@ -132,17 +132,13 @@ export namespace relay {
         auto start_modern_h3(io::endpoint) -> std::expected<std::uint16_t, std::error_code>;
         auto drain_modern_h3() noexcept -> void; auto stop_modern_h3() noexcept -> void; auto modern_h3_drained() const noexcept -> bool;
 #endif
-        DirectBufferPool direct_buffers;
-        SplicePipePool splice_pipe_pool;
-        std::size_t splice_max_idle_pipes = SplicePipePool::kMaxIdlePipes;
+        SessionResources session_resources;
         bool idle_reclaim_pending = false; std::size_t last_session_count = 0;
         Clock::time_point last_session_activity{};
         struct WorkerContext {};
         std::optional<io::io_context> owned_context;
         io::io_context& context;
-        bool shared_context = false;
-        bool accept_task_active = false;
-        bool context_registered = false;
+        bool shared_context = false, accept_task_active = false, context_registered = false;
         bool worker_context = false, worker_stopped = false, pooled_workers = false;
         SharedWorkerPool* shared_pool = nullptr;
         std::optional<io::tcp_acceptor> listener;
@@ -179,12 +175,10 @@ export namespace relay {
         auto start_fixed_udp(io::endpoint) -> std::expected<std::uint16_t, std::error_code>;
         auto poll_fixed_udp(Clock::time_point) -> void; auto drain_fixed_udp() noexcept -> void; auto stop_fixed_udp() noexcept -> void;
         SessionQuota quota{std::numeric_limits<std::size_t>::max()};
-        std::shared_ptr<PrincipalPolicy const> principals;
-        std::optional<SessionQuota> splice_pipes;
         std::optional<DnsRouting> dns_routing;
         std::optional<std::size_t> max_bootstrap_index;
-        bool running = false;
-        bool accepting = false;
+        TcpSetupObserver tun_observer;
+        bool running = false, accepting = false;
         io::endpoint bound_listener;
         bool tun_redirect_dual_stack = false, redirect_tcp_dns = false;
         std::optional<std::uint32_t> redirect_socket_mark;
@@ -193,7 +187,6 @@ export namespace relay {
         config::ListenOptions listen_options{};
         std::shared_ptr<DetourHandle> self_detour; std::weak_ptr<DetourHandle> detour_target; bool detour_enabled = false;
         std::optional<socks5::Request> fixed_tcp_target;
-        io::endpoint udp_advertise;
         std::string fixed_unix_target;
         functional::move_only_function<void() noexcept> unix_listener_cleanup;
         std::atomic_bool drain_requested{false}, drain_complete{false};
@@ -269,6 +262,8 @@ export namespace relay {
     public:
         Server(); explicit Server(RoutingOnly); Server(RoutingOnly, io::io_context& external_context); explicit Server(io::io_context& external_context);
         auto set_shared_worker_pool(SharedWorkerPool* pool) noexcept -> void { if (!running && workers.empty()) shared_pool = pool; }
+        auto set_tun_observer(TcpSetupObserver observer) noexcept -> void { if (!running) tun_observer = observer; }
+        auto tcp_setup_observer() const noexcept -> TcpSetupObserver const* { return tun_observer.emit ? &tun_observer : nullptr; }
         [[nodiscard]] auto start_tun_redirect(bool ipv4, bool ipv6, bool dns) -> std::expected<std::uint16_t, std::error_code>;
         auto set_network_monitor(std::shared_ptr<platform::network::Monitor const>) noexcept -> void;
         [[nodiscard]] auto transparent_metadata(net::UdpEndpoint const&, std::optional<std::uint8_t> dscp = {},
@@ -310,12 +305,13 @@ export namespace relay {
             std::shared_ptr<platform::network::Snapshot const> current) noexcept -> void;
         auto set_shadowsocks_dynamic_users(std::shared_ptr<ShadowsocksUserDirectory> users) noexcept -> void;
         [[nodiscard]] auto set_session_limit(std::size_t maximum) -> bool;
+        [[nodiscard]] auto has_session_limit() const noexcept -> bool { return quota.limit() != std::numeric_limits<std::size_t>::max(); }
         [[nodiscard]] auto set_principal_policy(std::shared_ptr<PrincipalPolicy const> snapshot) noexcept -> bool;
         [[nodiscard]] auto resolve_bootstrap_host(std::size_t selected, std::string host, std::uint16_t port,
             Clock::time_point deadline) -> capy::task<std::optional<std::vector<io::endpoint>>>;
-        [[nodiscard]] auto principal_policy() const noexcept -> PrincipalPolicy const* { return principals.get(); }
+        [[nodiscard]] auto principal_policy() const noexcept -> PrincipalPolicy const* { return session_resources.principals.get(); }
         auto publish_principal_bytes(std::chrono::steady_clock::time_point now) const noexcept -> void {
-            if (principals)
+            if (auto const* principals = principal_policy())
                 for (auto const& budget : principals->entries()) budget.publish_bytes(now);
         }
         // The host must ignore SIGPIPE before enabling splice on bare TCP sockets.
@@ -466,7 +462,7 @@ export namespace relay {
         [[nodiscard]] auto prepare_http_modern_inbound(config::HttpInbound const&) -> std::expected<void, std::string>;
         [[nodiscard]] auto add_mesh(MeshLink, std::uint16_t mtu) -> std::expected<std::size_t, std::string>;
         // Workers: 1..16.
-        auto set_udp_advertise(io::endpoint address) noexcept -> void { udp_advertise = address; }
+        auto set_udp_advertise(io::endpoint address) noexcept -> void { session_resources.udp_advertise = address; }
         auto set_fixed_unix_target(std::string_view path) -> bool;
         auto start_unix(std::string_view path, unsigned workers) -> std::expected<void, std::error_code>;
         [[nodiscard]] auto set_fixed_tcp_target(std::string_view host, std::uint16_t port) -> bool;

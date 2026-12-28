@@ -20,6 +20,7 @@ export namespace cli::run_detail {
         bool restart_required = false;
         std::vector<std::string> restart_reasons;
         std::string error;
+        bool rejected = false;
     };
 
     struct ReloadStatus {
@@ -111,7 +112,7 @@ export namespace cli::run_detail {
         if (error_hint.contains("TUN strict-route DNS hijack")) add("tun-strict-route-dns-hijack");
         if (error_hint.contains("TUN kernel route address sets")) add("tun-route-sets");
         if (error_hint.contains("DNS reverse-mapping")) add("dns-reverse-mapping");
-        if (error_hint.contains("DNS cache-")) add("dns-root");
+        if (error_hint.contains("DNS cache-") || error_hint.contains("DNS optimistic-cache-seconds")) add("dns-root");
         if (error_hint.contains("DNS listen endpoint")) add("dns-listen");
         if (error_hint.contains("response-phase DNS rules")) add("dns-response-rules");
         if (error_hint.contains("outbound bootstrap resolver")) add("outbound-bootstrap");
@@ -210,7 +211,8 @@ export namespace cli::run_detail {
                 if (!same_dns_listen(running.dns->listen, candidate.dns->listen)) add("dns-listen");
                 if (!same_fakeip(running.dns->fakeip, candidate.dns->fakeip)) add("dns-fakeip");
                 if (running.dns->reverse_mapping != candidate.dns->reverse_mapping) add("dns-reverse-mapping");
-                if (running.dns->cache_capacity != candidate.dns->cache_capacity ||
+                if (running.dns->optimistic_cache_seconds != candidate.dns->optimistic_cache_seconds ||
+                    running.dns->cache_capacity != candidate.dns->cache_capacity ||
                     running.dns->cache_max_bytes != candidate.dns->cache_max_bytes)
                     add("dns-root");
                 if (!has_routed_tun && (running.dns->servers != candidate.dns->servers ||
@@ -276,6 +278,7 @@ export namespace cli::run_detail {
             State state = State::pending;
             bool restart_required = false;
             std::vector<std::string> restart_reasons;
+            bool rejected = false;
         };
 
         std::array<Reload, 64> reloads_{};
@@ -289,6 +292,7 @@ export namespace cli::run_detail {
         std::uint64_t last_ = 0;
         std::uint64_t generation_ = 1;
         Reload* pending_ = nullptr;
+        std::string required_source_;
         std::string fallback_instance_;
         std::string last_reload_state_;
         bool last_restart_required_ = false;
@@ -332,6 +336,9 @@ export namespace cli::run_detail {
         }
         [[nodiscard]] auto generation() const noexcept -> std::uint64_t { return generation_; }
         [[nodiscard]] auto pending() const noexcept -> bool { return pending_ != nullptr; }
+        [[nodiscard]] auto required_source() const noexcept -> std::string_view {
+            return pending_ ? std::string_view(required_source_) : std::string_view{};
+        }
         auto published() noexcept -> void { ++generation_; }
 
         [[nodiscard]] auto reload_status() const -> ReloadStatus {
@@ -364,8 +371,12 @@ export namespace cli::run_detail {
 
         auto queue_reload(bool preflight_restart_required = false,
             std::span<std::string const> preflight_reasons = {},
-            bool include_restart_fields = false) -> std::expected<std::string, std::string> {
+            bool include_restart_fields = false, std::string_view required = {}, std::string_view instance = {})
+            -> std::expected<std::string, std::string> {
             if (pending_) return std::unexpected("reload-busy");
+            if (!required.empty() && (required.size() != 64 || required.find_first_not_of("0123456789abcdef") != required.npos))
+                return std::unexpected("invalid-source-id");
+            required_source_ = required;
             auto id = last_ + 1;
             auto& operation = reloads_[id % reloads_.size()];
             operation = {id, generation_, State::pending, preflight_restart_required,
@@ -378,6 +389,7 @@ export namespace cli::run_detail {
                 last_restart_reasons_ = operation.restart_reasons;
             }
             record(EventKind::reload_queued, id);
+            if (!required.empty()) return std::format("id={} state=pending instance={}\n", id, resolve_instance(instance));
             if (!include_restart_fields) return std::format("id={} state=pending\n", id);
             if (!preflight_restart_required) return std::format("id={} state=pending restart-required=0\n", id);
             return std::format("id={} state=pending restart-required=1 restart-reasons={}\n",
@@ -401,6 +413,7 @@ export namespace cli::run_detail {
             if (!pending_) return;
             pending_->state = outcome.ok ? State::succeeded : State::failed;
             pending_->generation = generation_;
+            pending_->rejected = !outcome.ok && !required_source_.empty() && outcome.rejected;
             pending_->restart_required = !outcome.ok && outcome.restart_required;
             pending_->restart_reasons = pending_->restart_required ? outcome.restart_reasons : std::vector<std::string>{};
             pending_ = nullptr;
@@ -428,7 +441,10 @@ export namespace cli::run_detail {
             return id;
         }
 
-        auto operation(std::string_view argument) const -> std::expected<std::string, std::string> {
+        auto operation(std::string_view argument, std::string_view expected_instance = {},
+                       std::string_view local_instance = {}) const -> std::expected<std::string, std::string> {
+            if (!expected_instance.empty() && expected_instance != resolve_instance(local_instance))
+                return std::unexpected("stale-instance");
             auto id = control_number(argument);
             if (!id || !*id) return std::unexpected("invalid-id");
             if (*id > probe_base) {
@@ -445,6 +461,7 @@ export namespace cli::run_detail {
             auto response = std::format("id={} action=reload state={} control-generation={}\n",
                 record.id, state, record.generation);
             if (record.state == State::failed) response += "reason=reload-failed\n";
+            if (record.rejected) response += "rejected=1\n";
             if (record.restart_required) {
                 response += "restart-required=1\n";
                 if (!record.restart_reasons.empty())

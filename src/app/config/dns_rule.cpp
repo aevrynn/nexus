@@ -1,6 +1,5 @@
 module config;
 import std;
-import platform.ip_address;
 import glaze;
 import config.kdl_common;
 import config.dns_predefined;
@@ -95,12 +94,34 @@ namespace config {
         }
     }
     auto parse_dns_rule(g::KdlNode const& child,DnsRule& rule) -> std::expected<DnsRuleNames,std::string> {
-        auto set=text_property(child,"rule-set");auto set_field=property(child,"rule-set");
-        auto ip_source_field=property(child,"ip-cidr-match-source");
+        static constexpr std::string_view names[] = {
+            "rule-set", "ip-cidr-match-source", "ip-match-ptr",
+            "domain", "domain-suffix", "domain-keyword", "domain-wildcard", "domain-regex",
+            "to", "query-type", "query-class", "action", "match-response", "race", "speculative", "tag",
+            "query-dnssec", "query-checking-disabled", "query-authenticated-data", "query-client-subnet",
+            "client-subnet", "remove-client-subnet", "timeout-ms", "rewrite-ttl", "reject-method", "rcode",
+            "strategy", "mode", "logic", "invert", "disable-cache",
+            "response-rcode", "response-authenticated-data", "response-record-type", "response-section",
+            "response-ip-cidr", "response-ip-is-private", "response-ip-accept-any", "response-record-name",
+            "response-record-class", "response-record-data-hex", "response-record-ttl-min", "response-record-ttl-max",
+            "response-cname-domain", "response-cname-domain-suffix", "response-cname-domain-keyword", "response-cname-domain-regex",
+            // Keep the context fields together, in canonical evaluation order.
+            "network", "source-ip-cidr", "source-ip-is-private", "source-ip-is-cgnat", "source-ip-accept-any",
+            "source-port", "source-port-range", "source-interface", "inbound", "auth-user",
+            "network-type", "network-is-expensive", "network-is-constrained", "wifi-ssid", "wifi-bssid", "gateway-mac",
+            "default-interface-address", "source-uid", "source-gid", "source-user",
+            "process-name", "process-path", "process-path-regex", "package-name", "route-mode", "client",
+            "dns-server-address", "dns-search-domain"};
+        static constexpr PropertyIndex index{names};
+        Value const* fields[std::size(names)];
+        bool valid = index.collect(child, fields);
+        auto set_field=fields[index["rule-set"]];
+        auto set=set_field ? string(*set_field) : nullptr;
+        auto ip_source_field=fields[index["ip-cidr-match-source"]];
         auto ip_source=ip_source_field && !ip_source_field->tag ? std::get_if<bool>(&ip_source_field->data) : nullptr;
         if((set_field && (!set || !valid_name(*set))) || (ip_source_field && (!ip_source || !set)))return error("invalid DNS rule-set reference");
         rule.has_rule_set=bool(set);
-        auto ptr_field=property(child,"ip-match-ptr");
+        auto ptr_field=fields[index["ip-match-ptr"]];
         if (ptr_field) {
             auto* enabled=ptr_field->tag ? nullptr : std::get_if<bool>(&ptr_field->data);
             if (!enabled) return error("DNS ip-match-ptr requires a boolean");
@@ -109,37 +130,37 @@ namespace config {
                 return error("DNS ip-match-ptr conflicts with ip-cidr-match-source");
         }
         unsigned domains=0;
-        for (auto field:{"domain","domain-suffix","domain-keyword","domain-wildcard","domain-regex"}) {
-            if (!property(child,field)) continue;
-            auto value=text_property(child,field);
+        for (auto i=index["domain"]; i<=index["domain-regex"]; ++i) {
+            if (!fields[i]) continue;
+            auto value=string(*fields[i]);
             if (!value || value->empty() || ++domains>1) return error("invalid DNS domain condition");
             rule.domain=*value;
-            rule.suffix=std::string_view(field)=="domain-suffix";
-            rule.pattern=std::string_view(field)=="domain-keyword" ? policy::DnsPattern::keyword :
-                std::string_view(field)=="domain-wildcard" ? policy::DnsPattern::wildcard :
-                std::string_view(field)=="domain-regex" ? policy::DnsPattern::regex : policy::DnsPattern::name;
+            rule.suffix=i==index["domain-suffix"];
+            rule.pattern=i==index["domain-keyword"] ? policy::DnsPattern::keyword :
+                i==index["domain-wildcard"] ? policy::DnsPattern::wildcard :
+                i==index["domain-regex"] ? policy::DnsPattern::regex : policy::DnsPattern::name;
         }
-        auto server_field=property(child,"to");
+        auto server_field=fields[index["to"]];
         auto server=server_field ? string(*server_field) : nullptr;
-        auto type=property(child,"query-type");
-        auto query_class=property(child,"query-class");
-        auto action=property(child,"action");
-        auto response_match=property(child,"match-response");
-        auto race=property(child,"race");auto speculative=property(child,"speculative");
-        auto evaluate_tag=property(child,"tag");
-        auto query_dnssec=property(child,"query-dnssec");
-        auto query_cd=property(child,"query-checking-disabled");
-        auto query_ad=property(child,"query-authenticated-data");
-        auto query_subnet=property(child,"query-client-subnet");
-        auto client_subnet=property(child,"client-subnet");
-        auto remove_client_subnet=property(child,"remove-client-subnet");
-        auto timeout=property(child,"timeout-ms");
-        auto rewrite_ttl=property(child,"rewrite-ttl");
-        auto reject_method=property(child,"reject-method");
-        auto reply_rcode=property(child,"rcode");
-        if(property(child,"strategy"))
+        auto type=fields[index["query-type"]];
+        auto query_class=fields[index["query-class"]];
+        auto action=fields[index["action"]];
+        auto response_match=fields[index["match-response"]];
+        auto race=fields[index["race"]], speculative=fields[index["speculative"]];
+        auto evaluate_tag=fields[index["tag"]];
+        auto query_dnssec=fields[index["query-dnssec"]];
+        auto query_cd=fields[index["query-checking-disabled"]];
+        auto query_ad=fields[index["query-authenticated-data"]];
+        auto query_subnet=fields[index["query-client-subnet"]];
+        auto client_subnet=fields[index["client-subnet"]];
+        auto remove_client_subnet=fields[index["remove-client-subnet"]];
+        auto timeout=fields[index["timeout-ms"]];
+        auto rewrite_ttl=fields[index["rewrite-ttl"]];
+        auto reject_method=fields[index["reject-method"]];
+        auto reply_rcode=fields[index["rcode"]];
+        if(fields[index["strategy"]])
             return error("DNS rule strategy was removed. Use dns.strategy, routing resolve strategy, or query-type");
-        if (property(child,"mode") || property(child,"logic"))
+        if (fields[index["mode"]] || fields[index["logic"]])
             return error("DNS rule mode and logic were removed. Use explicit and/or predicate groups");
         if(reject_method) {
             auto method=string(*reject_method);
@@ -157,21 +178,9 @@ namespace config {
         }
         if(client_subnet) {
             auto text=string(*client_subnet);if(!text)return error("invalid DNS client-subnet");
-            auto slash=text->find('/');auto host=text->substr(0,slash);
-            policy::ResponsePrefix prefix;
-            if (auto parsed=platform::parse_ip_address(host)) { prefix.address=parsed->bytes; prefix.size=parsed->size; }
-            if(!prefix.size)return error("invalid DNS client-subnet");
-            unsigned bits=prefix.size*8;
-            if(slash!=std::string::npos) {
-                auto value=std::string_view(*text).substr(slash+1);
-                auto [end,ec]=std::from_chars(value.data(),value.data()+value.size(),bits);
-                if(value.empty() || ec!=std::errc{} || end!=value.data()+value.size() || bits>prefix.size*8)return error("invalid DNS client-subnet");
-            }
-            prefix.bits=static_cast<std::uint8_t>(bits);
-            auto whole=bits/8,remaining=bits%8;
-            if(remaining)prefix.address[whole++] &= static_cast<std::uint8_t>(0xffu<<(8-remaining));
-            std::fill(prefix.address.begin()+whole,prefix.address.end(),0);
-            rule.client_subnet=prefix;
+            auto prefix=parse_subnet(*text,SubnetMode::network);
+            if(!prefix)return error("invalid DNS client-subnet");
+            rule.client_subnet=policy::ResponsePrefix{prefix->address,prefix->size,prefix->bits};
         }
         if(remove_client_subnet) {
             if(remove_client_subnet->tag || !std::holds_alternative<bool>(remove_client_subnet->data))return error("DNS remove-client-subnet requires a boolean");
@@ -185,13 +194,9 @@ namespace config {
         }
         if(query_subnet) {
             auto text=string(*query_subnet);if(!text)return error("invalid DNS query client subnet");
-            auto slash=text->find('/');if(slash==std::string::npos || !slash || slash+1==text->size())return error("invalid DNS query client subnet");
-            auto host=text->substr(0,slash);auto bits_text=std::string_view(*text).substr(slash+1);unsigned bits=0;
-            auto [end,ec]=std::from_chars(bits_text.data(),bits_text.data()+bits_text.size(),bits);
-            policy::ResponsePrefix prefix;
-            if (auto parsed=platform::parse_ip_address(host)) { prefix.address=parsed->bytes; prefix.size=parsed->size; }
-            if(!prefix.size || ec!=std::errc{} || end!=bits_text.data()+bits_text.size() || bits>prefix.size*8)return error("invalid DNS query client subnet");
-            prefix.bits=static_cast<std::uint8_t>(bits);rule.query_subnet=prefix;
+            auto prefix=parse_subnet(*text,SubnetMode::match);
+            if(!prefix)return error("invalid DNS query client subnet");
+            rule.query_subnet=policy::ResponsePrefix{prefix->address,prefix->size,prefix->bits};
         }
         for (auto [value,field] : {std::pair{query_dnssec,&rule.query_dnssec},
                  std::pair{query_cd,&rule.query_checking_disabled},
@@ -218,19 +223,19 @@ namespace config {
         }
         if(evaluate_tag) {auto value=string(*evaluate_tag);if(!value || !valid_name(*value))return error("invalid DNS evaluate tag");rule.evaluate_tag=*value;}
 #endif
-        auto rcode=property(child,"response-rcode");
-        auto response_ad=property(child,"response-authenticated-data");
-        auto rrtype=property(child,"response-record-type");
-        auto section=property(child,"response-section");
-        auto response_ip=property(child,"response-ip-cidr");
-        auto response_private=property(child,"response-ip-is-private");
-        auto response_any=property(child,"response-ip-accept-any");
-        auto rrname=property(child,"response-record-name");
-        auto rrclass=property(child,"response-record-class");
-        auto rrdata=property(child,"response-record-data-hex");
-        auto ttl_min=property(child,"response-record-ttl-min"),ttl_max=property(child,"response-record-ttl-max");
-        auto cname_d=property(child,"response-cname-domain"),cname_s=property(child,"response-cname-domain-suffix"),
-             cname_k=property(child,"response-cname-domain-keyword"),cname_r=property(child,"response-cname-domain-regex");
+        auto rcode=fields[index["response-rcode"]];
+        auto response_ad=fields[index["response-authenticated-data"]];
+        auto rrtype=fields[index["response-record-type"]];
+        auto section=fields[index["response-section"]];
+        auto response_ip=fields[index["response-ip-cidr"]];
+        auto response_private=fields[index["response-ip-is-private"]];
+        auto response_any=fields[index["response-ip-accept-any"]];
+        auto rrname=fields[index["response-record-name"]];
+        auto rrclass=fields[index["response-record-class"]];
+        auto rrdata=fields[index["response-record-data-hex"]];
+        auto ttl_min=fields[index["response-record-ttl-min"]], ttl_max=fields[index["response-record-ttl-max"]];
+        auto cname_d=fields[index["response-cname-domain"]], cname_s=fields[index["response-cname-domain-suffix"]],
+             cname_k=fields[index["response-cname-domain-keyword"]], cname_r=fields[index["response-cname-domain-regex"]];
 #ifdef NEXUS_DNS_RESPONSE
         if (rcode || response_ad || rrtype || section || response_ip || response_private || response_any || rrname || rrclass || rrdata || ttl_min || ttl_max || cname_d || cname_s || cname_k || cname_r) {
             if (!rule.match_response) return error("DNS response fields require match-response");
@@ -247,13 +252,9 @@ namespace config {
             }
             if (response_ip) {
                 auto text=string(*response_ip);if (!text) return error("invalid DNS response IP CIDR");
-                auto slash=text->find('/');if (slash==std::string::npos || slash==0 || slash+1==text->size()) return error("invalid DNS response IP CIDR");
-                auto host=text->substr(0,slash);auto bits_text=std::string_view(*text).substr(slash+1);unsigned bits=0;
-                auto [end,ec]=std::from_chars(bits_text.data(),bits_text.data()+bits_text.size(),bits);
-                policy::ResponsePrefix prefix;
-                if (auto parsed=platform::parse_ip_address(host)) { prefix.address=parsed->bytes; prefix.size=parsed->size; }
-                if (!prefix.size || ec!=std::errc{} || end!=bits_text.data()+bits_text.size() || bits>prefix.size*8) return error("invalid DNS response IP CIDR");
-                prefix.bits=static_cast<std::uint8_t>(bits);rule.response->address=prefix;
+                auto prefix=parse_subnet(*text,SubnetMode::match);
+                if (!prefix) return error("invalid DNS response IP CIDR");
+                rule.response->address=policy::ResponsePrefix{prefix->address,prefix->size,prefix->bits};
             }
             if (rcode) { auto value=integer(*rcode);if (!value || *value>4095) return error("invalid DNS response rcode");rule.response->rcode=static_cast<std::uint16_t>(*value); }
             if (rrname) { auto value=string(*rrname);if (!value || value->empty()) return error("invalid DNS response record name");rule.response->record_name=*value; }
@@ -296,34 +297,28 @@ namespace config {
 #ifndef NEXUS_DNS_RESPONSE
         if (response_match || evaluate_tag || rcode || response_ad || rrtype || section || response_ip || response_private || response_any || rrname || rrclass || rrdata || ttl_min || ttl_max || cname_d || cname_s || cname_k || cname_r) return error("DNS response rules are unavailable in this build");
 #endif
-        auto inverted=property(child,"invert");
+        auto inverted=fields[index["invert"]];
         if (inverted) {
             if (inverted->tag || !std::holds_alternative<bool>(inverted->data)) return error("DNS invert requires a boolean");
             rule.invert=std::get<bool>(inverted->data);
         }
-        for (auto field:{"network","source-ip-cidr","source-ip-is-private","source-ip-is-cgnat","source-ip-accept-any",
-            "source-port","source-port-range","source-interface","inbound","auth-user",
-            "network-type","network-is-expensive","network-is-constrained","wifi-ssid","wifi-bssid","gateway-mac",
-            "default-interface-address","source-uid","source-gid","source-user",
-            "process-name","process-path","process-path-regex","package-name","route-mode","client",
-            "dns-server-address","dns-search-domain"}) {
-            auto value=property(child,field);
+        for (auto i=index["network"]; i<=index["dns-search-domain"]; ++i) {
+            auto value=fields[i];
             if (!value) continue;
             std::string text;
-            std::string_view key=field;
-            if (key=="source-port") {
+            if (i==index["source-port"]) {
                 auto port=integer(*value);
                 if (!port || !*port || *port>65535) return error("invalid DNS source-port");
                 text=std::to_string(*port);
-            } else if (key=="source-uid" || key=="source-gid") {
+            } else if (i==index["source-uid"] || i==index["source-gid"]) {
                 auto id=integer(*value);
                 if (!id || *id>0xffffffffu) return error("invalid DNS source UID/GID");
                 text=std::to_string(*id);
-            } else if (key=="source-ip-is-private" || key=="source-ip-is-cgnat" || key=="source-ip-accept-any") {
+            } else if (i==index["source-ip-is-private"] || i==index["source-ip-is-cgnat"] || i==index["source-ip-accept-any"]) {
                 if (value->tag || !std::holds_alternative<bool>(value->data) || !std::get<bool>(value->data))
                     return error("DNS source IP flag requires true");
                 text="true";
-            } else if (key=="network-is-expensive" || key=="network-is-constrained") {
+            } else if (i==index["network-is-expensive"] || i==index["network-is-constrained"]) {
                 if (value->tag || !std::holds_alternative<bool>(value->data))
                     return error("DNS network flag requires a boolean");
                 text=std::get<bool>(value->data) ? "true" : "false";
@@ -332,7 +327,7 @@ namespace config {
                 if (!name) return error("invalid DNS context condition");
                 text=*name;
             }
-            rule.context.push_back({field,std::move(text)});
+            rule.context.push_back({std::string(names[i]),std::move(text)});
         }
         std::vector<rules::Rule> inline_children;
         std::size_t predicate_nodes = 0;
@@ -362,13 +357,12 @@ namespace config {
         }
         if (auto parsed=parse_dns_reply(child,reply_rcode,rule); !parsed)
             return std::unexpected(std::move(parsed.error()));
-        auto cache=property(child,"disable-cache");
+        auto cache=fields[index["disable-cache"]];
         if (cache) {
             if (cache->tag || !std::holds_alternative<bool>(cache->data)) return error("DNS disable-cache requires a boolean");
             rule.disable_cache=std::get<bool>(cache->data);
         }
-        auto fields=domains+bool(type)+bool(query_class)+bool(action)+bool(server_field)+bool(cache)+bool(inverted)+bool(response_match)+bool(evaluate_tag)+bool(race)+bool(speculative)+bool(timeout)+bool(rewrite_ttl)+bool(reject_method)+bool(reply_rcode)+bool(query_dnssec)+bool(query_cd)+bool(query_ad)+bool(query_subnet)+bool(client_subnet)+bool(remove_client_subnet)+bool(rcode)+bool(response_ad)+bool(rrtype)+bool(section)+bool(response_ip)+bool(response_private)+bool(response_any)+bool(rrname)+bool(rrclass)+bool(rrdata)+bool(ttl_min)+bool(ttl_max)+bool(cname_d)+bool(cname_s)+bool(cname_k)+bool(cname_r)+bool(set_field)+bool(ip_source_field)+bool(ptr_field)+rule.context.size();
-        if (child.tag || !child.arguments.empty() || child.properties.size()!=fields ||
+        if (child.tag || !child.arguments.empty() || !valid ||
             (!domains && !type && !query_class && !action && !query_dnssec && !query_cd && !query_ad && !query_subnet && rule.context.empty() && !set && !rule.inline_predicate) ||
             (reject_method && rule.action!=policy::DnsAction::reject) ||
             ((client_subnet || remove_client_subnet) && rule.action!=policy::DnsAction::route && rule.action!=policy::DnsAction::route_options && rule.action!=policy::DnsAction::evaluate) ||

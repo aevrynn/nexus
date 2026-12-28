@@ -1,13 +1,14 @@
 import std;
+import cli.commands;
 import encoding.json;
 import platform.service_manager;
 
 namespace {
-    constexpr std::string_view usage =
+    constexpr cli::Usage usage{
         "usage:\n"
-        "  nexus service install --config <path> [--name <name>] [--binary <path>] [--workdir <dir>] [--log <path>] [--user] [--output-dir <dir>] [--render-target systemd|launchd|windows] [--dry-run]\n"
-        "  nexus service uninstall [--name <name>] [--user] [--dry-run]\n"
-        "  nexus service start|stop|restart|status [--name <name>] [--user] [--json]\n";
+        "  {} service install --config <path> [--name <name>] [--binary <path>] [--workdir <dir>] [--log <path>] [--user] [--output-dir <dir>] [--render-target systemd|launchd|windows] [--dry-run]\n"
+        "  {} service uninstall [--name <name>] [--user] [--dry-run]\n"
+        "  {} service start|stop|restart|status [--name <name>] [--user] [--json]\n"};
 
     auto state_name(platform::ServiceState st) noexcept -> std::string_view {
         switch (st) {
@@ -22,8 +23,13 @@ namespace {
     auto default_binary_path() -> std::string {
         std::error_code ec;
         auto self = std::filesystem::read_symlink("/proc/self/exe", ec);
-        if (!ec && !self.empty()) return self.string();
-        return "/usr/bin/nexus";
+        if (!ec && !self.empty()) {
+#ifdef NEXUS_SPLIT_TOOLS
+            self.replace_filename(cli::runtime_binary);
+#endif
+            return self.string();
+        }
+        return "/usr/bin/nxd";
     }
 }
 
@@ -81,7 +87,7 @@ auto nexus_service(int argc, char** argv) -> int {
         return 0;
     }
     if (sub == "uninstall" || sub == "start" || sub == "stop" || sub == "restart" || sub == "status") {
-        std::string name = "nexus";
+        std::string name{platform::default_service_name};
         bool user_scope = false, dry_run = false, as_json = false;
         for (int i = 2; i < argc; ++i) {
             std::string_view a(argv[i]);

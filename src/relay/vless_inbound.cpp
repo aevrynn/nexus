@@ -82,15 +82,7 @@ namespace relay {
                 if (result && !session.closed) session.touched=Clock::now();
                 co_return result && !session.closed;
             }
-            auto cancel() noexcept -> void { session.close(); }
         };
-        struct MuxLookup {
-            auto operator()(Session& session,corosio::io_context& context,std::string name,std::uint16_t port,Clock::time_point deadline) const {
-                return resolve_udp_domain(session,context,std::move(name),port,deadline);
-            }
-        };
-        using MuxResolver=vless_mux::Resolver<Session,MuxLookup>;
-        using MuxServer=vless_mux::Server<MuxStream,MuxResolver>;
 
         template<class Stream>
         auto serve_udp(Session& session,corosio::io_context& context,rules::RouteProgram const& policy,
@@ -216,13 +208,14 @@ namespace relay {
                 if (!accepted || session.closed) { fail(); co_return; }
                 session.relaying=true; session.touched=Clock::now();
                 MuxStream stream{session,incoming.get(),vision_incoming.get()};
+                vless_mux::TaskStream transport{session, stream};
                 if (session.ordered_tcp) {
-                    co_await vless_mux::serve_xudp_routed(session,context,policy,stream);
+                    co_await vless_mux::serve_xudp_routed(session,context,policy,transport);
                     fail(); co_return;
                 }
-                MuxResolver resolver{session,context};
+                vless_mux::Resolver resolver{session,context};
                 auto source=source_endpoint(session,policy);
-                MuxServer mux(stream,resolver,policy,0,65535,source ? &*source : nullptr,session.auth_user,
+                vless_mux::Server<> mux(transport,resolver,policy,0,65535,source ? &*source : nullptr,session.auth_user,
                     session.direct_tcp_options ? &session.direct_tcp_options->binding : nullptr,vless_mux::FlowAccounting(session));
                 if (auto user=user_idx) mux.enable_handover(owned.handover,*user);
                 try { (void)co_await capy::when_all(vless_mux::read(session,mux),vless_mux::poll(session,mux),vless_mux::timeout(session,mux,resolver)); }

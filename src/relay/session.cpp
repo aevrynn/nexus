@@ -14,8 +14,21 @@ import capy;
 import corosio;
 import dns.message;
 import relay.request_backend;
+import relay.tun_tcp_resets;
+import containers.inplace_vector;
 
 namespace relay {
+    auto SessionExtras::set_process_paths(ProcessPaths&& paths) -> void {
+        if (paths.size() > 1) {
+            process_paths = std::make_shared<ProcessPaths const>(std::move(paths));
+            process_path.clear();
+        } else {
+            process_paths.reset();
+            process_path = paths.empty() ? std::string{} : std::move(paths.front());
+        }
+        single_holder = paths.size() == 1 && !process_paths;
+    }
+
     Session::Session(io::io_context& ctx) : client(ctx), target(ctx) {}
     Session::~Session() {
         end_traffic();
@@ -227,10 +240,14 @@ namespace relay {
         }
 
         auto ordered_connect(Session& session,io::io_context& context,socks5::Request const& request,
-            std::span<std::uint8_t const> prefix,ConnectReply response,bool redirect_dns,bool dns_hijack_only) -> capy::task<> {
+            std::span<std::uint8_t const> prefix,ConnectReply response,bool redirect_dns,bool dns_hijack_only,
+            TcpSetupObserver const* observer) -> capy::task<> {
             auto fail=[&] {session.close();session.done=true;};
             OrderedTcpRequest owner;
-            if(!owner.prepare(session,request)) {fail();co_return;}
+            if(!owner.prepare(session,request)) {
+                if (observer) observer->report(session, true);
+                fail();co_return;
+            }
             if (dns_hijack_only) owner.input.reverse_domain.reset();
             owner.input.dns_hijack_tcp=redirect_dns;
             auto const& policy=*session.ordered_tcp;
@@ -280,7 +297,14 @@ namespace relay {
             };
             auto [signal,result,watch]=co_await capy::when_all(branch(),watch_client_error(session));
             (void)signal;(void)watch;
-            if(session.closed){fail();co_return;}
+            if(session.closed) {
+                // A server deadline can close the socket while the read and
+                // dial branches are suspended. Preserve the executor's reason.
+                if (observer && (session.tcp_failure == TcpResetReason::connect_timeout ||
+                                 session.tcp_failure == TcpResetReason::resolve_timeout))
+                    owner.report_failure(observer, session, sniffer, cursor, true);
+                fail();co_return;
+            }
             if (result.dns_hijacked) {
                 co_await serve_redirect_dns(session,context,sniffer.wire(),result.deadline);
                 fail();
@@ -290,6 +314,10 @@ namespace relay {
             auto code=result.stop==sniff::RouteTcpStop::terminal ? result.code : std::uint8_t{1};
             if(code) {
                 if (!result.reject_drop) {
+                    if (observer) {
+                        session.tcp_failure = result.failure_reason(session.tcp_failure);
+                        owner.report_failure(observer, session, sniffer, cursor, true);
+                    }
                     if (response==ConnectReply::http) {
                         auto text=code==2 ? "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 10\r\n\r\nForbidden\n" :
                             "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 12\r\n\r\nBad Gateway\n";
@@ -312,11 +340,19 @@ namespace relay {
             }
             auto replay_head=result.first_sent ? std::span<std::uint8_t const>{} : sniffer.wire();
             auto replay_tail=prefetch.tail();
+            bool replayed;
             if (!session.tunnel && session.direct_shaping_pending() && (!replay_head.empty() || !replay_tail.empty())) {
-                if(!co_await replay_shaped_direct(session,replay_head,replay_tail,session.handshake_deadline)){fail();co_return;}
+                replayed = co_await replay_shaped_direct(session,replay_head,replay_tail,session.handshake_deadline);
             } else {
                 sniff::TcpReplay replay(replay_head,replay_tail);
-                if(!co_await replay_ordered_tcp(session,replay,session.handshake_deadline)){fail();co_return;}
+                replayed = co_await replay_ordered_tcp(session,replay,session.handshake_deadline);
+            }
+            if (!replayed) {
+                if (observer && !session.closed) {
+                    session.tcp_failure = TcpResetReason::replay;
+                    owner.report_failure(observer, session, sniffer, cursor, true);
+                }
+                fail();co_return;
             }
             session.relaying=true;
             co_await relay_pair(session);

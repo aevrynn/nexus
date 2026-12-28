@@ -105,8 +105,7 @@ namespace relay {
 
                 socket_.emplace(context_);
                 bool prep_fail = false;
-                auto op = net::connect_tcp_candidates(*socket_, std::span(*eps),
-                    [](auto const&, auto const&) { return true; }, profile_.options, prep_fail, deadline);
+                auto op = net::connect_tcp_endpoints(*socket_, *eps, profile_.options, prep_fail, deadline);
                 auto [ce, sel] = co_await corosio::timeout(std::move(op), deadline);
                 (void)sel;
                 if (ce) {

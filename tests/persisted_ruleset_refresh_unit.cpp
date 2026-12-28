@@ -28,6 +28,7 @@ import tls.profiles;
 import tls.server_handshake_io;
 
 namespace {
+#include "support/provider_publish.hpp"
     int g_failures = 0;
     auto check(bool ok, std::string_view msg) -> void { if (!ok) { ++g_failures; std::cerr << "FAIL: " << msg << '\n'; } }
     struct TempDir {
@@ -273,14 +274,14 @@ namespace {
         auto cold_start = [&](cli::run_detail::RemoteRulesetManager& mgr, std::string const& kdl, route_config::RuleFileInput& in) {
             auto c = config::parse_kdl(kdl);
             check(bool(c), c ? "parse rs kdl" : c.error());
-            return c && mgr.fetch_initial(*c, kdl, in).has_value();
+            return c && mgr.fetch_initial(*c, in).has_value();
         };
         auto hot_reload = [&](cli::run_detail::RemoteRulesetManager& mgr, std::string const& kdl, bool commit = false) {
             auto c = config::parse_kdl(kdl);
             check(bool(c), c ? "parse rs kdl" : c.error());
             route_config::RuleFileInput in(cfg_path);
             if (!c) return false;
-            auto st = mgr.prepare_reload(*c, kdl, in);
+            auto st = mgr.prepare_reload(*c, in);
             if (st && commit) mgr.commit_reload(std::move(*st));
             return st.has_value();
         };
@@ -294,12 +295,13 @@ namespace {
 
         // 1-2. Cold start fetches once; cold restart within interval makes 0 upstream HTTP requests!
         check(cold_start(m1, k1, in1) && srv.rs_a_hits.load() == 1, "RS initial cold start fetched once");
-        route_config::RuleFileInput staged_input(cfg_path);
+        cli::run_detail::ReloadFiles attempt(m1, cfg_path);
         auto original = in1.read(url_a);
-        auto staged = m1.prepare_reload(*c1, k1, staged_input);
-        auto cached = staged_input.read(url_a);
+        auto staged = attempt.prepare(*c1);
+        auto cached = attempt.input.read(url_a);
         check(staged && original && cached && original->data() == cached->data(), "RS unchanged reload shares immutable body");
-        if (staged) m1.commit_reload(std::move(*staged));
+        check(attempt.prepare(*c1) && srv.rs_a_hits.load() == 1, "RS fallback retains the same prepared files");
+        if (staged) attempt.commit();
         in1.seed(url_a, "replacement");
         check(cached && *cached == kRsBodyA, "RS replacing one input preserves other readers");
         auto r1 = remaining_ms(m1.next_refresh_for(url_a));
@@ -379,101 +381,93 @@ namespace {
         std::string const url_a = std::format("https://127.0.0.1:{}/sub-a", srv.port);
         auto k1 = make_kdl("/sub-a", "uri", 3'600'000, "c1", "v1");
 
-        // 1-2. Cold start fetches once & writes 0600 .meta; cold restart within interval makes 0 HTTP requests.
-        cli::ProxyProviderManager m1, m2, m_part, m_short_cold, m_skew, m_bad, m_fmt, m_c2, m_b;
-        auto e1 = m1.prepare_initial(k1, cfg_path, true);
-        check(bool(e1) && e1->contains("198.51.100.1") && srv.sub_a_hits.load() == 1, "Provider initial cold start fetched once");
+        auto start_watch = [&](std::string_view input) {
+            auto staged = publish_provider(input, cfg_path);
+            if (!staged) check(false, staged.error());
+            return staged;
+        };
+        auto initial = publish_provider(k1, cfg_path);
+        check(initial && initial->expanded_kdl.contains("198.51.100.1") && srv.sub_a_hits.load() == 1, "Provider initial fetch");
         auto meta_path = cli::provider_cache_meta_path(cache_dir, "p", url_a);
         struct stat mst{};
-        check(::stat(meta_path.c_str(), &mst) == 0 && (mst.st_mode & 0777) == 0600, "Provider .meta written with 0600 mode");
+        check(::stat(meta_path.c_str(), &mst) == 0 && (mst.st_mode & 0777) == 0600, "Provider .meta mode is 0600");
 
-        auto e2 = m2.prepare_initial(k1, cfg_path, true);
-        check(bool(e2) && e2->contains("198.51.100.1") && srv.sub_a_hits.load() == 1, "Provider fresh cold restart 0 requests");
-        auto r2 = remaining_ms(m2.next_refresh_for("p"));
-        check(r2 > 0 && r2 <= 3'600'000, "Provider fresh cold restart next_refresh within (0, interval]");
+        auto watch = start_watch(k1);
+        if (!watch) return;
+        check(watch->expanded_kdl.contains("198.51.100.1") && srv.sub_a_hits.load() == 1,
+            "Provider watch starts from a fresh disk cache");
+        auto due = watch->next_refresh();
+        auto remaining = remaining_ms(due);
+        check(remaining > 0 && remaining <= 3'600'000, "Provider watch observes the persisted cooldown");
+        std::vector<std::string> errors;
+        check(!watch->refresh_due(due - std::chrono::milliseconds(1), {}, nullptr, errors) &&
+            errors.empty() && srv.sub_a_hits.load() == 1, "Provider watch skips early requests");
+        check(!watch->refresh_due(due, {}, nullptr, errors) && errors.empty() &&
+            srv.sub_a_hits.load() == 2 && srv.sub_a_304.load() == 1, "A due 304 leaves the published KDL intact");
 
-        // 3. Explicit manual sync_once ALWAYS fetches ignoring cooldown.
-        auto synced = m2.sync_once(false);
-        check(bool(synced) && !*synced && srv.sub_a_hits.load() == 2 && srv.sub_a_304.load() == 1,
-            "Provider sync_once ignores cooldown and revalidates with 304");
-
-        // 4. Partial cooldown (fetched_at = now - 30): restart 120s skips network; hot reload 240s skips & adjusts next_refresh;
-        //    shortened interval 15s refetches immediately on BOTH hot reload and cold restart.
         auto cached = cli::read_provider_cache(cache_dir, "p", url_a);
-        check(bool(cached) && !cached->http_client_sig.empty(), "Provider cache meta populated");
+        check(cached && !cached->http_client_sig.empty(), "Provider cache meta populated");
+        if (!cached) return;
         auto now_u = cli::current_unix_seconds();
         auto rewrite_meta = [&](std::uint64_t ts) {
-            auto r = *cached;
-            r.fetched_at = ts;
-            check(cli::write_provider_cache(cache_dir, "p", url_a, r).has_value(), "rewrite provider cache meta");
+            cached->fetched_at = ts;
+            check(cli::write_provider_cache(cache_dir, "p", url_a, *cached).has_value(), "rewrite provider cache meta");
         };
         rewrite_meta(now_u - 30);
-        auto k_120 = make_kdl("/sub-a", "uri", 120'000, "c1", "v1");
-        check(m_part.prepare_initial(k_120, cfg_path, true).has_value() && srv.sub_a_hits.load() == 2,
-            "Provider partial cooldown restart 0 requests");
-        auto nr_part = m_part.next_refresh_for("p");
-        auto rp = remaining_ms(nr_part);
-        check(rp > 0 && rp <= 91'000, "Provider partial cooldown remaining <= 90s");
-        check(m_part.prepare_candidate(k_120, cfg_path, true).has_value() && srv.sub_a_hits.load() == 2,
-            "Provider hot reload unchanged 0 requests");
-        auto s_240 = m_part.prepare_candidate(make_kdl("/sub-a", "uri", 240'000, "c1", "v1"), cfg_path, true);
-        check(bool(s_240) && srv.sub_a_hits.load() == 2, "Provider hot reload lengthened 0 requests");
-        if (s_240) m_part.commit_candidate(std::move(*s_240));
-        auto nr_240 = m_part.next_refresh_for("p");
-        check(nr_240 && nr_part && *nr_240 > *nr_part + std::chrono::seconds(60), "Provider hot reload lengthened next_refresh");
-        auto k_short = make_kdl("/sub-a", "uri", 15'000, "c1", "v1");
-        check(m_part.prepare_candidate(k_short, cfg_path, true).has_value() && srv.sub_a_hits.load() == 3,
-            "Provider hot reload shortened interval triggers immediate refetch");
-        rewrite_meta(now_u - 30);
-        check(m_short_cold.prepare_initial(k_short, cfg_path, true).has_value() && srv.sub_a_hits.load() == 4,
-            "Provider cold restart shortened interval triggers immediate refetch");
+        auto partial = start_watch(make_kdl("/sub-a", "uri", 120'000, "c1", "v1"));
+        auto longer = start_watch(make_kdl("/sub-a", "uri", 240'000, "c1", "v1"));
+        if (!partial || !longer) return;
+        auto rp = remaining_ms(partial->next_refresh());
+        check(rp > 0 && rp <= 91'000 && srv.sub_a_hits.load() == 2, "Provider restart observes elapsed time");
+        check(longer->next_refresh() > partial->next_refresh() + std::chrono::seconds(60),
+            "Provider restart lengthens the interval without refetching");
+        auto shortened = make_kdl("/sub-a", "uri", 15'000, "c1", "v1");
+        check(publish_provider(shortened, cfg_path) && srv.sub_a_hits.load() == 3,
+            "Provider restart with a shortened interval revalidates an expired entry");
 
-        // 5. Clock skew & corrupt .sub each trigger immediate refetch (and self-heal corrupt .sub).
         rewrite_meta(now_u + 300);
-        check(m_skew.prepare_initial(k1, cfg_path, true).has_value() && srv.sub_a_hits.load() == 5,
+        check(publish_provider(k1, cfg_path) && srv.sub_a_hits.load() == 4,
             "Provider future clock skew triggers refetch");
-        auto [sub_p, etag_p, ui_p] = cli::provider_cache_paths(cache_dir, "p", url_a);
-        (void)etag_p; (void)ui_p;
-        write_file(sub_p, ":::not-a-valid-subscription:::");
-        auto e_bad = m_bad.prepare_initial(k1, cfg_path, true);
-        check(bool(e_bad) && e_bad->contains("198.51.100.1") && srv.sub_a_hits.load() == 6,
-            "Provider corrupt .sub triggers unconditional refetch and self-heals");
+        auto sub_path = std::get<0>(cli::provider_cache_paths(cache_dir, "p", url_a));
+        write_file(sub_path, ":::not-a-valid-subscription:::");
+        auto repaired = publish_provider(k1, cfg_path);
+        auto restored = cli::read_provider_cache(cache_dir, "p", url_a);
+        check(repaired && restored && restored->body == kSubBodyA && srv.sub_a_hits.load() == 5,
+            "Provider corrupt .sub triggers unconditional refetch and repairs the cache");
 
-        // 6. Config changes on cold restart & hot reload: format, http-client (name & def), url.
         auto k_auto = make_kdl("/sub-a", "auto", 3'600'000, "c1", "v1");
-        check(m_fmt.prepare_initial(k_auto, cfg_path, true).has_value() && srv.sub_a_hits.load() == 7,
-            "Provider format change on restart triggers refetch");
-        check(m_bad.prepare_candidate(k_auto, cfg_path, true).has_value() && srv.sub_a_hits.load() == 8,
-            "Provider format change on hot reload triggers refetch");
-        check(m_c2.prepare_initial(make_kdl("/sub-a", "auto", 3'600'000, "c2", "v1"), cfg_path, true).has_value() &&
-            srv.sub_a_hits.load() == 9, "Provider http-client change on restart triggers refetch");
-        check(m_bad.prepare_candidate(make_kdl("/sub-a", "uri", 3'600'000, "c1", "v2"), cfg_path, true).has_value() &&
-            srv.sub_a_hits.load() == 10, "Provider http-client header change on hot reload triggers refetch");
+        check(publish_provider(k_auto, cfg_path) && srv.sub_a_hits.load() == 6,
+            "Provider format change triggers refetch");
+        check(publish_provider(make_kdl("/sub-a", "auto", 3'600'000, "c1", "v2"), cfg_path) &&
+            srv.sub_a_hits.load() == 7, "Provider header change alone invalidates the cached subscription");
+        check(publish_provider(make_kdl("/sub-a", "auto", 3'600'000, "c2", "v1"), cfg_path) &&
+            srv.sub_a_hits.load() == 8, "Provider HTTP client change triggers refetch");
 
-        auto k_b = make_kdl("/sub-b", "uri", 3'600'000, "c1", "v1");
-        auto eb = m_b.prepare_initial(k_b, cfg_path, true);
-        check(bool(eb) && eb->contains("198.51.100.2") && srv.sub_b_hits.load() == 1, "Provider url change on restart refetches");
-        auto eb_hr = m_bad.prepare_candidate(k_b, cfg_path, true);
-        check(bool(eb_hr) && eb_hr->expanded_kdl.contains("198.51.100.2") && srv.sub_b_hits.load() == 2,
-            "Provider url change on hot reload refetches");
-
-        // 7. P1-1 & P1-2: sip008 cold-restart skip, truncated .meta fail-closed, malformed 200 cache preservation, ETag-less 200.
+        auto other = start_watch(make_kdl("/sub-b", "uri", 3'600'000, "c1", "v1"));
+        if (!other) return;
+        check(other->expanded_kdl.contains("198.51.100.2") && srv.sub_b_hits.load() == 1,
+            "Provider URL change with the same provider name fetches its own subscription");
         auto k_sip = make_kdl("/sub-sip", "sip008", 3'600'000, "c1", "v1");
-        cli::ProxyProviderManager m_sip1, m_sip2, m_trunc;
-        check(m_sip1.prepare_initial(k_sip, cfg_path, true).has_value() && srv.sip_hits.load() == 1, "Provider sip008 initial ok");
-        check(m_sip2.prepare_initial(k_sip, cfg_path, true).has_value() && srv.sip_hits.load() == 1 &&
-            remaining_ms(m_sip2.next_refresh_for("p")) > 0, "Provider sip008 cold restart skips network");
+        check(publish_provider(k_sip, cfg_path) && srv.sip_hits.load() == 1, "Provider sip008 initial ok");
+        auto sip = start_watch(k_sip);
+        check(sip && srv.sip_hits.load() == 1 && remaining_ms(sip->next_refresh()) > 0, "Provider sip008 restart skips network");
+
         write_file(meta_path, std::format("fetched_at={}\nclient={}\n", now_u, cached->http_client_sig));
-        check(!cli::read_provider_cache(cache_dir, "p", url_a)->fetched_at &&
-            m_trunc.prepare_initial(k_auto, cfg_path, true).has_value() && srv.sub_a_hits.load() == 11,
+        auto broken = cli::read_provider_cache(cache_dir, "p", url_a);
+        watch = start_watch(k_auto);
+        check(broken && !broken->fetched_at && watch && srv.sub_a_hits.load() == 9,
             "Provider truncated .meta fails closed for auto format");
+        if (!watch) return;
         srv.sub_a_corrupt.store(true, std::memory_order_relaxed);
-        check(!m_trunc.sync_once(false).has_value(), "Provider malformed 200 OK rejected");
+        check(!watch->refresh_due(watch->next_refresh(), {}, nullptr, errors) && errors.size() == 1,
+            "Provider watch rejects malformed 200 OK");
         srv.sub_a_corrupt.store(false, std::memory_order_relaxed);
         auto kept = cli::read_provider_cache(cache_dir, "p", url_a);
         check(kept && kept->body == kSubBodyA && kept->etag == "\"sub-a\"", "Provider malformed 200 preserves valid disk cache");
         srv.sub_b_no_etag.store(true, std::memory_order_relaxed);
-        check(m_b.sync_once(false).has_value(), "Provider ETag-less 200 OK succeeds");
+        errors.clear();
+        check(!other->refresh_due(other->next_refresh(), {}, nullptr, errors) && errors.empty() && srv.sub_b_hits.load() == 2,
+            "Provider watch accepts an identical body without a validator");
         auto b_cached = cli::read_provider_cache(cache_dir, "p", std::format("https://127.0.0.1:{}/sub-b", srv.port));
         check(b_cached && b_cached->etag.empty(), "Provider ETag-less 200 clears stale ETag");
     }

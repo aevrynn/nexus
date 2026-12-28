@@ -230,7 +230,12 @@ namespace rules {
 
     auto MmapMatcher::open_bytes(std::string bytes, std::size_t max_bytes,
         std::uint32_t max_rule_count) -> std::expected<MmapMatcher, std::string> {
-        auto owned = std::make_shared<std::string>(std::move(bytes));
+        return from_shared_bytes(std::make_shared<std::string const>(std::move(bytes)), max_bytes, max_rule_count);
+    }
+
+    auto MmapMatcher::from_shared_bytes(std::shared_ptr<std::string const> owned, std::size_t max_bytes,
+        std::uint32_t max_rule_count) -> std::expected<MmapMatcher, std::string> {
+        if (!owned) return std::unexpected("invalid NXMM file size");
         MmapMatcher out;
         out.buf_ = {reinterpret_cast<std::uint8_t const*>(owned->data()), owned->size()};
         out.owner_ = std::move(owned);
@@ -442,21 +447,6 @@ namespace rules {
         if (auto ok = mm.init_and_validate(max_input_bytes, max_rules); !ok)
             return std::unexpected(Error{ErrorCode::schema, std::move(ok.error())});
         return nxmm_to_ruleset(mm, match_source);
-    }
-
-    auto Matcher::compile_nxmm(std::shared_ptr<MmapMatcher const> mmap, TailValidator validate_tail) -> std::expected<Matcher, Error> {
-        if (!mmap) return std::unexpected(Error{ErrorCode::invalid_rule, "null mmap matcher"});
-        Matcher out;
-        if (mmap->tail_beve_bytes() > 0) {
-            auto tail = decode_nxmm_tail(*mmap, mmap->ip_cidr_match_source());
-            if (!tail) return std::unexpected(std::move(tail.error()));
-            if (!validate_tail(*tail)) return std::unexpected(Error{ErrorCode::invalid_rule, "unsupported mapped tail predicates"});
-            auto compiled = Matcher::compile(std::move(*tail));
-            if (!compiled) return std::unexpected(std::move(compiled.error()));
-            out = std::move(*compiled);
-        }
-        out.mmap_ = std::move(mmap);
-        return out;
     }
 
     auto Matcher::eval_mmap(MmapMatcher const& mmap, Matcher const* tail, Prepared const& input,

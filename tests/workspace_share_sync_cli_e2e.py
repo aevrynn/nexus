@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """Verify Core Workspace v2 share, E2EE sync & UDP probe CLI deliverables:
-1. `nexus workspace export-share` & `import-share` (nexus://share/v1/<base64url>):
+1. `workspace export-share` & `import-share` (nexus://share/v1/<base64url>):
    - Transitive detour & group export, filter subscription_id -> "self" -> --subscription-id
    - Rejects raw_configs on export and import, rejects v1 bundles, cycles, bad base64url, >256 KiB
    - Atomic 0600 --out-workspace write
-2. `nexus workspace seal-sync` & `open-sync` (nexus-sync-v1: scrypt + XChaCha20-Poly1305):
+2. `workspace seal-sync` & `open-sync` (nexus-sync-v1: scrypt + XChaCha20-Poly1305):
    - Exact envelope schema & AAD tamper detection (revision/ciphertext/plaintext_sha256)
    - Passphrase via --passphrase-file and --passphrase-env; forbids raw --passphrase argv (exit 2)
    - Strips stray host/telemetry/cred keys on seal & open; strictly requires v2 envelope
    - Atomic 0600 --out / --out-workspace writes
-3. `nexus tools udp-probe` (NTP / DNS / STUN):
+3. `tools udp-probe` (NTP / DNS / STUN):
    - Direct UDP against live local mock NTP, DNS, STUN servers
-   - RFC 1928 SOCKS5 UDP ASSOCIATE through a live `nexus run` SOCKS5 inbound
+   - RFC 1928 SOCKS5 UDP ASSOCIATE through a live `nxd run` SOCKS5 inbound
 """
 import base64
 import json
@@ -24,7 +24,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from e2e_harness import free_port, nexus_process, ntp_reply, udp_responders
+from e2e_harness import free_port, nexus_process, ntp_reply, tools_binary, udp_responders
 
 
 def make_ob(oid: str, name: str, server: str = "198.51.100.1", sub: str = "", detour: str = "") -> dict:
@@ -305,7 +305,7 @@ def _stun(data: bytes, addr) -> bytes | None:
     return struct.pack("!HHI", 0x0101, len(attr), 0x2112a442) + data[8:20] + attr
 
 
-def test_udp_probe_direct_and_socks5(nexus: str, root: Path) -> None:
+def test_udp_probe_direct_and_socks5(nexus: str, tools: str, root: Path) -> None:
     socks_port = free_port()
     cfg = root / "socks5-udp.kdl"
     cfg.write_text(
@@ -322,7 +322,7 @@ def test_udp_probe_direct_and_socks5(nexus: str, root: Path) -> None:
         for kind, expected_detail in [("ntp", "stratum=2"), ("dns", "answers=1"), ("stun", "mapped=127.0.0.1:")]:
             target = f"127.0.0.1:{ports[kind]}"
             # Direct UDP
-            pd = subprocess.run([nexus, "tools", "udp-probe", "--kind", kind, "--target", target,
+            pd = subprocess.run([tools, "tools", "udp-probe", "--kind", kind, "--target", target,
                                  "--timeout-ms", "1500", "--attempts", "2", "--json"],
                                 capture_output=True, text=True, timeout=10)
             assert pd.returncode == 0, (kind, "direct", pd.stdout, pd.stderr)
@@ -330,7 +330,7 @@ def test_udp_probe_direct_and_socks5(nexus: str, root: Path) -> None:
             assert jd["ok"] and jd["kind"] == kind and not jd["via_socks5"] and expected_detail in jd["detail"], jd
 
             # Via SOCKS5 UDP ASSOCIATE
-            ps = subprocess.run([nexus, "tools", "udp-probe", "--kind", kind, "--target", target,
+            ps = subprocess.run([tools, "tools", "udp-probe", "--kind", kind, "--target", target,
                                  "--socks5", f"127.0.0.1:{socks_port}",
                                  "--timeout-ms", "1500", "--attempts", "2", "--json"],
                                 capture_output=True, text=True, timeout=10)
@@ -339,7 +339,7 @@ def test_udp_probe_direct_and_socks5(nexus: str, root: Path) -> None:
             assert js["ok"] and js["kind"] == kind and js["via_socks5"] and expected_detail in js["detail"], js
 
         # --socks5 must reject hostname targets cleanly before connecting
-        p_host_s5 = subprocess.run([nexus, "tools", "udp-probe", "--kind", "dns", "--target", "example.com:53",
+        p_host_s5 = subprocess.run([tools, "tools", "udp-probe", "--kind", "dns", "--target", "example.com:53",
                                     "--socks5", f"127.0.0.1:{socks_port}", "--json"],
                                    capture_output=True, text=True, timeout=10)
         assert p_host_s5.returncode == 1, (p_host_s5.returncode, p_host_s5.stdout, p_host_s5.stderr)
@@ -347,7 +347,7 @@ def test_udp_probe_direct_and_socks5(nexus: str, root: Path) -> None:
         assert not j_host_s5["ok"] and j_host_s5["via_socks5"] and "numeric IP" in j_host_s5["error"], j_host_s5
 
         # Invalid non-UTF-8 --kind must still output valid UTF-8 JSON (replaced with U+FFFD)
-        p_bad_utf8 = subprocess.run([nexus.encode(), b"tools", b"udp-probe", b"--kind", b"bad\xff\xfe", b"--json"],
+        p_bad_utf8 = subprocess.run([os.fsencode(tools), b"tools", b"udp-probe", b"--kind", b"bad\xff\xfe", b"--json"],
                                     capture_output=True, timeout=10)
         assert p_bad_utf8.returncode == 1
         j_bad = json.loads(p_bad_utf8.stdout.decode("utf-8"))
@@ -356,14 +356,15 @@ def test_udp_probe_direct_and_socks5(nexus: str, root: Path) -> None:
 
 def main() -> int:
     if len(sys.argv) != 2:
-        print(f"usage: {sys.argv[0]} <path-to-nexus-bin>", file=sys.stderr)
+        print(f"usage: {sys.argv[0]} <nxd>", file=sys.stderr)
         return 2
     nexus = sys.argv[1]
+    tools = tools_binary(nexus)
     with tempfile.TemporaryDirectory(prefix="nexus-workspace-share-sync-") as td:
         root = Path(td)
-        test_share_bundle(nexus, root)
-        test_e2ee_sync(nexus, root)
-        test_udp_probe_direct_and_socks5(nexus, root)
+        test_share_bundle(tools, root)
+        test_e2ee_sync(tools, root)
+        test_udp_probe_direct_and_socks5(nexus, tools, root)
     print("WAVE 23 SYNC / SHARE / UDP-PROBE CLI TESTS PASSED")
     return 0
 

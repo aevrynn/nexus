@@ -23,6 +23,58 @@ export namespace xudp {
         auto delivered(ServerToken,bool,std::size_t) noexcept -> void {}
         auto close() noexcept -> void {}
     };
+    namespace detail {
+        struct Unmetered {
+            auto submit() noexcept -> void {}
+            auto complete(std::size_t) noexcept -> void {}
+        };
+        template<class Accounting>
+        auto reserve(Accounting& accounting,bool upstream,std::size_t size) {
+            if constexpr (requires { accounting.reserve(upstream,size); }) return accounting.reserve(upstream,size);
+            else return std::optional<Unmetered>(std::in_place);
+        }
+
+        // These operations share the same direct transport and accounting
+        // across stream types. Only the caller owns the lock and can suspend.
+        template<class Direct,class Accounting>
+        auto admit(Direct& direct,Accounting& accounting,ServerActivityWait& wake,Frame const& frame) -> ServerEvent {
+            auto event=direct.receive(frame);
+            if (event.action==ServerAction::opened) {
+                wake.notify();
+                if (!accounting.opened(event.token,*event.destination)) {
+                    (void)direct.receive(Frame{event.token.id,Kind::end});
+                    event.action=ServerAction::limit;
+                }
+            } else if (event.action==ServerAction::ended) {
+                wake.notify();
+                accounting.retired(event.token);
+            }
+            return event;
+        }
+
+        // Delivery, expiry and quota drops all finish this datagram without
+        // closing a potentially reused session ID.
+        enum class SendStep { done, retry, next };
+        template<class Direct,class Accounting>
+        auto try_send(Direct& direct,Accounting& accounting,ServerActivityWait& wake,
+                      ServerEvent const& event,net::UdpEndpoint const& peer) -> SendStep {
+            if (!direct.contains(event.token)) return SendStep::done;
+            auto credit=detail::reserve(accounting,true,event.payload.size());
+            if (!credit) return SendStep::done;
+            auto result=direct.send(event.token,*event.destination,peer,event.payload);
+            if (!wake.watching() || direct.watches_dirty()) wake.notify();
+            if (result) {
+                credit->complete(event.payload.size());
+                accounting.delivered(event.token,true,event.payload.size());
+                return SendStep::done;
+            }
+            auto code=std::get_if<std::error_code>(&result.error());
+            if (code && (*code==std::errc::resource_unavailable_try_again ||
+                         *code==std::errc::operation_would_block || *code==std::errc::interrupted))
+                return SendStep::retry;
+            return SendStep::next;
+        }
+    }
     template<class Stream,class Resolver,class Direct=ServerDirect,class Accounting=NoServerAccounting>
     class ServerIo {
         Stream& stream_; Resolver& resolver_;
@@ -46,21 +98,10 @@ export namespace xudp {
                 return token;
             } else return accounting_.close_requested();
         }
-        struct Unmetered {
-            auto submit() noexcept -> void {}
-            auto complete(std::size_t) noexcept -> void {}
-        };
-        auto reserve(bool upstream,std::size_t size) {
-            if constexpr (requires {accounting_.reserve(upstream,size);}) return accounting_.reserve(upstream,size);
-            else return std::optional<Unmetered>(std::in_place);
-        }
         capy::async_mutex mutex_;
         auto sync_watches() -> void {
             if (direct_.watches_dirty())
                 direct_.sync_watches([this](int fd,std::uint16_t id) { return activity_wait_.watch(fd,id); });
-        }
-        auto notify_activity() noexcept -> void {
-            activity_wait_.notify();
         }
         std::array<std::uint8_t,16384> input_;
         // The write mutex keeps both header and datagram alive across suspension.
@@ -133,13 +174,7 @@ export namespace xudp {
                 // pending reply, close or expiry can still make progress.
                 auto [error,guard]=co_await mutex_.scoped_lock();
                 if (error || closed_) co_return fail(ServerIoError::closed);
-                auto event=direct_.receive(frame);
-                if (event.action==ServerAction::opened || event.action==ServerAction::ended) notify_activity();
-                if (event.action==ServerAction::opened && !accounting_.opened(event.token,*event.destination)) {
-                    (void)direct_.receive(Frame{event.token.id,Kind::end});
-                    event.action=ServerAction::limit;
-                }
-                if (event.action==ServerAction::ended) accounting_.retired(event.token);
+                auto event=detail::admit(direct_,accounting_,activity_wait_,frame);
                 if (event.action==ServerAction::duplicate || event.action==ServerAction::invalid || event.action==ServerAction::closed)
                     co_return fail(ServerIoError::protocol);
                 bool reject=event.action==ServerAction::limit || event.action==ServerAction::unsupported;
@@ -167,27 +202,12 @@ export namespace xudp {
                             candidates={&peer,1};
                         }
                     }
-                    bool sent=false,expired=false,denied=false;
+                    auto step=detail::SendStep::next;
                     unsigned retries=0;
-                    for (auto candidate:candidates.first(std::min(candidates.size(),std::size_t{64}))) {
+                    for (auto const& candidate:candidates.first(std::min(candidates.size(),std::size_t{64}))) {
                         while (!closed_) {
-                            bool retry=false;
-                            if (!direct_.contains(event.token)) { expired=true; break; }
-                            {
-                                auto credit=reserve(true,event.payload.size());
-                                if (!credit) {denied=true;break;}
-                                auto result=direct_.send(event.token,*event.destination,candidate,event.payload);
-                                if (!activity_wait_.watching() || direct_.watches_dirty()) notify_activity();
-                                if (result) {
-                                    credit->complete(event.payload.size());
-                                    accounting_.delivered(event.token,true,event.payload.size());
-                                    sent=true;
-                                    break;
-                                }
-                                auto code=std::get_if<std::error_code>(&result.error());
-                                retry=code && (*code==std::errc::resource_unavailable_try_again || *code==std::errc::operation_would_block || *code==std::errc::interrupted);
-                            }
-                            if (!retry || retries++>=100) break;
+                            step=detail::try_send(direct_,accounting_,activity_wait_,event,candidate);
+                            if (step!=detail::SendStep::retry || retries++>=100) break;
                             guard={};
                             auto [delay_error]=co_await corosio::delay(std::chrono::milliseconds(5));
                             if (delay_error || closed_) co_return fail(ServerIoError::closed);
@@ -195,9 +215,9 @@ export namespace xudp {
                             if (ec || closed_) co_return fail(ServerIoError::closed);
                             guard=std::move(resumed);
                         }
-                        if (sent || expired || denied) break;
+                        if (step==detail::SendStep::done) break;
                     }
-                    if (!sent && !denied && direct_.contains(event.token)) {
+                    if (step!=detail::SendStep::done && direct_.contains(event.token)) {
                         (void)direct_.receive(Frame{event.token.id,Kind::end});
                         accounting_.retired(event.token);
                         if (!co_await write_end(event.token.id,true)) co_return fail(ServerIoError::transport);
@@ -271,7 +291,7 @@ export namespace xudp {
                     og.ok=true; co_return false;
                 }
                 auto const& packet=**reply;
-                auto credit=reserve(false,packet.size);
+                auto credit=detail::reserve(accounting_,false,packet.size);
                 if (!credit) continue;
                 auto wire=wire_frame(Frame{packet.token.id,Kind::data,true,false,packet.source,{},payload.first(packet.size)});
                 if (wire.empty()) co_return fail(ServerIoError::transport);

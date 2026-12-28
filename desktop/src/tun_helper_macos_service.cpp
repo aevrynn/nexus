@@ -158,7 +158,7 @@ namespace {
         std::filesystem::path const bin_dir(desktop::kMacTunHelperBinDir);
         if (!ensure_root_dir(bin_dir.parent_path()) || !ensure_root_dir(bin_dir)) return 10;
         auto const staged_helper = bin_dir / "nexus-tun-helper";
-        auto const staged_core = bin_dir / "nexus";
+        auto const staged_core = bin_dir / "nxp";
         if (!stage_root_binary(*self_bin, staged_helper) || !stage_root_binary(bin, staged_core)) return 11;
         auto staged_sha = desktop::sha256_file(staged_core);
         if (!staged_sha || *staged_sha != *digest) return 12;
@@ -189,7 +189,7 @@ namespace {
         (void)::unlink(std::string(desktop::kMacTunHelperConfigPath).c_str());
         (void)::unlink(std::string(desktop::kMacTunHelperSocketPath).c_str());
         std::filesystem::path const bin_dir(desktop::kMacTunHelperBinDir);
-        (void)::unlink((bin_dir / "nexus").c_str());
+        (void)::unlink((bin_dir / "nxp").c_str());
         (void)::unlink((bin_dir / "nexus-tun-helper").c_str());
         (void)::rmdir(bin_dir.c_str());
         wipe_macos_runtime_dir();

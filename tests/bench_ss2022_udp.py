@@ -237,7 +237,7 @@ async def run(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("nexus", type=Path)
+    parser.add_argument("nexus", metavar="nxd", type=Path)
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--method", action="append", choices=METHODS)
     parser.add_argument("--rounds", type=int, default=1)

@@ -16,7 +16,7 @@ sysroot = "msvc@system"
 default = { path = "../../3rdparty/mcpp-index" }
 
 [dependencies]
-nexus = { path = "../..", default-features = false, features = ["profile-sidecar"] }
+nexus = { path = "../..", default-features = false, features = ["profile-sidecar", "management"] }
 
 [build]
 lock_wait = "5m"
@@ -41,6 +41,6 @@ opt = "z"
 lto = false
 strip = false
 
-[targets.nexus]
+[targets.nxd]
 kind = "bin"
 main = { from = "nexus/nexus-cli" }

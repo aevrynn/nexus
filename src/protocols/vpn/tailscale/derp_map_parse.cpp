@@ -6,6 +6,7 @@ import glaze;
 import platform.ip_address;
 import tailscale.control_messages;
 import tailscale.control_json;
+import tailscale.json;
 
 namespace tailscale::derp_selector {
     auto valid_ip_literal(std::string_view text, std::uint8_t expected_size) noexcept -> bool {
@@ -243,8 +244,8 @@ namespace tailscale::derp_selector {
 
                     DerpRegionSpec region{*id, std::string(*rcode), std::string(*rname), avoid, no_measure, {}};
                     if (auto nf = field(rwire.Nodes); nf.presence == cm::Presence::value) {
-                        containers::inplace_vector<Raw, max_nodes_per_region> raw_nodes;
-                        if (!read(raw_nodes, nf.json)) return fail(cm::Error::schema);
+                        json::Items raw_nodes;
+                        if (!json::read_items(raw_nodes, nf.json, max_nodes_per_region)) return fail(cm::Error::schema);
                         region.nodes.reserve(raw_nodes.size());
                         for (auto const& rn : raw_nodes) {
                             if (field(rn).presence == cm::Presence::null_value) continue;

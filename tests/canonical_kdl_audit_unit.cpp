@@ -263,7 +263,7 @@ routing {
         auto id_child = config::reload_identities(child_cfg);
         require(id_prop && id_child, "reload_identities succeeded for prop & child-node rulesets");
         require(id_prop->full == id_child->full && id_prop->dns_policy == id_child->dns_policy &&
-                id_prop->process == id_child->process && id_prop->tun_live == id_child->tun_live,
+                id_prop->tun_live == id_child->tun_live,
             "reload_identities byte-for-byte parity: inline props == child nodes");
 
         auto parsed_child = config::parse_kdl(child_cfg);

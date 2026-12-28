@@ -193,8 +193,7 @@ namespace desktop_ui_helpers {
     auto reset_editor_for_new_group(WorkspaceUiContext& ctx) -> void;
     auto populate_editor_for_group(WorkspaceUiContext& ctx, std::string_view id_sv) -> void;
 
-    // Core-powered subscription refresh: fetches remote payload & delegates parsing/reconciliation to
-    // `nexus workspace refresh-subscription --format auto` (URI/Base64/SIP008/Clash YAML/Sing-Box JSON + full_config).
+    // Fetch the remote payload and use the linked provider library for parsing and reconciliation.
     auto refresh_subscription_async(WorkspaceUiContext& ctx, std::string target_sub_id) -> void;
     auto import_ovpn_content_async(
         WorkspaceUiContext& ctx,

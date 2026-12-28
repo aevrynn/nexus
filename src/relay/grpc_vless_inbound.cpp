@@ -72,13 +72,6 @@ namespace relay {
             auto write(std::span<std::uint8_t const> bytes) {session.touched=Clock::now();return incoming.send(bytes);}
             auto cancel() noexcept -> void {session.close();}
         };
-        struct MuxLookup {
-            auto operator()(Session& session,corosio::io_context& context,std::string name,std::uint16_t port,Clock::time_point deadline) const {
-                return resolve_udp_domain(session,context,std::move(name),port,deadline);
-            }
-        };
-        using MuxResolver=vless_mux::Resolver<Session,MuxLookup>;
-        using MuxServer=vless_mux::Server<MuxStream,MuxResolver>;
         auto failure() -> capy::results<> {return {std::make_error_code(std::errc::io_error)};}
         auto watch_rpc(Session& session,Channel& channel,RpcTransport& transport,Clock::time_point deadline)
             -> capy::task<capy::results<>> {
@@ -154,8 +147,8 @@ namespace relay {
                     co_await vless_mux::serve_xudp_routed(session,context,policy,stream);
                     co_return failure();
                 }
-                MuxResolver resolver{session,context};auto source=source_endpoint(session,policy);
-                MuxServer mux(stream,resolver,policy,0,65535,source ? &*source : nullptr,session.auth_user,
+                vless_mux::Resolver resolver{session,context};auto source=source_endpoint(session,policy);
+                vless_mux::Server<MuxStream> mux(stream,resolver,policy,0,65535,source ? &*source : nullptr,session.auth_user,
                     session.direct_tcp_options ? &session.direct_tcp_options->binding : nullptr,vless_mux::FlowAccounting(session));
                 if (auto user=profile.vless.user_index(std::get<vless::UserId>(*header))) mux.enable_handover(profile.handover,*user);
                 (void)co_await capy::when_all(vless_mux::read(session,mux),vless_mux::poll(session,mux),vless_mux::timeout(session,mux,resolver));

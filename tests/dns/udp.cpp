@@ -1,5 +1,6 @@
 import std;
 import dns.message;
+import dns.input_budget;
 import dns.corosio_query;
 import dns.corosio_resolver;
 import capy;
@@ -155,6 +156,47 @@ auto receive_hook_test(bool uring) -> bool {
     return passed;
 }
 #endif
+auto address_chains(io::io_context& context,bool& passed) -> capy::task<> {
+    using Error=dns::detail::ResolveError;
+    using TransportError=dns::detail::UdpError;
+    auto next_id=[]() -> std::expected<std::uint16_t,Error> { return 0x1234; };
+    enum class Mode { success, cycle, wrong_id, wrong_question, malformed };
+    for (auto mode : {Mode::success, Mode::cycle, Mode::wrong_id, Mode::wrong_question, Mode::malformed}) {
+        unsigned calls=0;
+        dns::detail::ProtectedQuery query([&calls,mode](io::io_context&,io::endpoint,
+                dns::QueryMessage const& request,std::uint16_t id,std::chrono::steady_clock::time_point,
+                dns::InputBudget&,std::stop_token) -> capy::task<std::expected<dns::Response,TransportError>> {
+            if (++calls>2) co_return std::unexpected(TransportError::state);
+            auto wire=dns::make_query(id,request.question);
+            if (!wire) co_return std::unexpected(TransportError::protocol);
+            (*wire)[2]=0x81; (*wire)[3]=0x80; (*wire)[7]=1;
+            if (calls==1 || mode==Mode::cycle) {
+                auto alias=static_cast<std::uint8_t>(calls==1 ? 'b' : 'a');
+                wire->insert(wire->end(),{0xc0,0x0c,0,5,0,1,0,0,0,30,0,4,1,alias,0xc0,0x0e});
+            } else {
+                wire->insert(wire->end(),{0xc0,0x0c,0,1,0,1,0,0,0,60,0,4,192,0,2,1});
+            }
+            auto response=dns::parse_owned_response(std::move(*wire),id,request.question);
+            if (!response) co_return std::unexpected(TransportError::protocol);
+            if (mode==Mode::wrong_id) response->wire[1]^=1;
+            if (mode==Mode::wrong_question) response->wire[13]='z';
+            if (mode==Mode::malformed) response->wire.pop_back();
+            co_return std::move(*response);
+        });
+        dns::detail::AddressResolver resolver(context,false,false,{},&query);
+        auto result=co_await resolver.resolve({io::ipv4_address::loopback(),53},{"a.test",1},
+            std::chrono::steady_clock::now()+2s,next_id);
+        if (mode==Mode::success) {
+            if (!result || calls!=2 || result->chain!=std::vector<std::string>{"a.test","b.test"} ||
+                result->canonical_name!="b.test" || result->addresses.size()!=1 || result->addresses[0].bytes[0]!=192 ||
+                !result->ttl || *result->ttl>30) co_return;
+        } else if (mode==Mode::cycle) {
+            if (result || calls!=2 || result.error()!=Error::alias_loop) co_return;
+        } else if (result || calls!=1 || result.error()!=Error::protocol) co_return;
+    }
+    passed=true;
+}
+
 // Use the same initial-response path as a selected DNS rule. No socket or
 // wall-clock wait is needed to cover both negative results and the old cap.
 auto negative_lifetimes(io::io_context& context,bool& passed) -> capy::task<> {
@@ -188,9 +230,11 @@ auto main() -> int {
         if (uring && !io::has_uring) continue;
         auto context=io::make_io_context(uring);
         bool passed=false;
+        bool chains=false;
+        capy::run_async(context.get_executor())(address_chains(context,chains));
         capy::run_async(context.get_executor())(negative_lifetimes(context,passed));
         (void)context.run();
-        if (!passed) return 4;
+        if (!passed || !chains) return 4;
         if (!success(uring) || !timeout_test(uring,false) || !timeout_test(uring,true) ||
             !failure_test(uring,1,dns::detail::UdpError::truncated) ||
             !failure_test(uring,2,dns::detail::UdpError::response_limit)) return 1;

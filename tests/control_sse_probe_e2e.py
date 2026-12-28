@@ -30,9 +30,9 @@ def find_default_binary() -> Path:
     if env_bin:
         return Path(env_bin).resolve(strict=True)
     root = Path(__file__).resolve().parent.parent
-    cands = sorted((root / "target").glob("**/bin/nexus"), key=lambda p: p.stat().st_mtime, reverse=True)
+    cands = sorted((root / "target").glob("**/bin/nxd"), key=lambda p: p.stat().st_mtime, reverse=True)
     if not cands:
-        raise FileNotFoundError("nexus binary not found under target/; pass binary path explicitly")
+        raise FileNotFoundError("Pass the nxd path explicitly when it is outside target/")
     return cands[0]
 
 
@@ -301,7 +301,7 @@ routing {{
             try:
                 for _ in range(120):
                     if proc.poll() is not None:
-                        raise RuntimeError(f"nexus exited early ({proc.returncode}): {proc.stderr.read()}")
+                        raise RuntimeError(f"nxd exited early ({proc.returncode}): {proc.stderr.read()}")
                     try:
                         st, _, _ = http_req(ctrl_port, "GET", "/v1/health", token)
                         if st == 200:
@@ -309,7 +309,7 @@ routing {{
                     except OSError:
                         await asyncio.sleep(0.03)
                 else:
-                    raise RuntimeError("nexus HTTP control did not become healthy")
+                    raise RuntimeError("nxd HTTP control did not become healthy")
 
                 # 1. Auth enforcement on SSE endpoints and probe endpoint
                 for path in (

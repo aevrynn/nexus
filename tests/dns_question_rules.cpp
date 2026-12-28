@@ -177,7 +177,15 @@ rule action="route" to="a" client-subnet="2001:db8::1234/64";)");
         if(!ecs || !ecs->dns || !ecs->dns->rules[0].client_subnet || !ecs->dns->rules[1].client_subnet) return 60;
         auto a=*ecs->dns->rules[0].client_subnet, b=*ecs->dns->rules[1].client_subnet;
         if(a.size!=4 || a.bits!=25 || a.address[3]!=128 || b.size!=16 || b.bits!=64 || b.address[15]!=0) return 61;
+        auto match=parse(R"(rule query-client-subnet="192.0.2.255/25" client-subnet="2001:db8::1" to="a";)");
+        if (!match || !match->dns || match->dns->rules.size()!=1) return 118;
+        auto const& subnet_rule=match->dns->rules.front();
+        if (!subnet_rule.query_subnet || subnet_rule.query_subnet->address[3]!=255 ||
+            subnet_rule.query_subnet->bits!=25 || !subnet_rule.client_subnet ||
+            subnet_rule.client_subnet->bits!=128 || subnet_rule.client_subnet->address[15]!=1) return 119;
         for(auto invalid:{R"(rule action="route" to="a" client-subnet="192.0.2.1/33";)",
+                          R"(rule action="route" to="a" query-client-subnet="192.0.2.1";)",
+                          R"(rule action="route" to="a" query-client-subnet="192.0.2.1/24/25";)",
                           R"(rule action="route" to="a" client-subnet="2001:db8::1/129";)",
                           R"(rule action="route" to="a" client-subnet="192.0.2.1/";)",
                           R"(rule action="route" to="a" client-subnet="bad/24";)",
@@ -299,6 +307,15 @@ rule action="route" to="a" disable-cache=#false;)");
 rule source-ip-is-private=#true network="tcp" action="route-options" disable-cache=#true;
 rule auth-user="bob" source-port=443 action="reject";)");
     if (!contexts || contexts->dns->rules[0].context.size()!=5 || contexts->dns->rules[0].match_all) return 28;
+    auto reordered=parse(R"(rule auth-user="alice" source-port=1000 network="udp" source-port=443 to="b";)");
+    if (!reordered || reordered->dns->rules.size()!=1) return 120;
+    auto const& terms=reordered->dns->rules.front().context;
+    if (terms.size()!=3 || terms[0].type!="network" || terms[1].type!="source-port" ||
+        terms[1].value!="443" || terms[2].type!="auth-user") return 121;
+    for (auto invalid:{R"(rule source-port=443 source-ports=443 to="b";)",
+                       R"(rule network="udp" source-port=443 source-port="bad" to="b";)",
+                       R"(rule domain "a.test" domain="b.test" to="b";)"})
+        if (parse(invalid)) return 122;
     auto copied=contexts->dns->rules;
     contexts->dns->rules.clear();
     std::array<std::uint8_t,4> source{192,0,2,9},private_source{127,0,0,1};

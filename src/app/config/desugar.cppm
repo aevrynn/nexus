@@ -40,28 +40,36 @@ export namespace config::desugar_detail {
         return {};
     }
 
-    inline auto desugar_group_members(Node& outbound) -> std::expected<void, std::string> {
+    inline auto desugar_group_members(Node& outbound, bool provider_manifest) -> std::expected<void, std::string> {
         auto type = text_property(outbound, "type");
         if (!type || (*type != "selector" && *type != "fallback" &&
                       *type != "url-test" && *type != "load-balance"))
             return {};
         std::vector<Node> expanded;
-        expanded.reserve(outbound.children.size());
-        for (auto& child : outbound.children) {
-            if (child.name == "members" || child.name == "use") {
+        for (auto it = outbound.children.begin(); it != outbound.children.end(); ++it) {
+            auto& child = *it;
+            if (child.name == "use" && !provider_manifest)
+                return error("outbound group use requires expansion before loading. Run nxc provider sync first");
+            if (child.name == "members") {
                 if (child.tag || !child.properties.empty() || !child.children.empty() ||
                     child.arguments.empty())
                     return error(child.name + " requires one or more names");
-                auto singular = child.name == "members" ? "member" : "use";
-                for (auto const& arg : child.arguments) {
-                    if (!string(arg)) return error(child.name + " arguments must be strings");
-                    expanded.push_back(Node{.name = singular, .arguments = {arg}});
+                if (expanded.empty()) {
+                    expanded.reserve(outbound.children.size() + child.arguments.size() - 1);
+                    expanded.insert(expanded.end(), std::make_move_iterator(outbound.children.begin()),
+                        std::make_move_iterator(it));
                 }
-            } else {
+                for (auto& arg : child.arguments) {
+                    if (!string(arg)) return error(child.name + " arguments must be strings");
+                    auto& member = expanded.emplace_back();
+                    member.name = "member";
+                    member.arguments.push_back(std::move(arg));
+                }
+            } else if (!expanded.empty()) {
                 expanded.push_back(std::move(child));
             }
         }
-        outbound.children = std::move(expanded);
+        if (!expanded.empty()) outbound.children = std::move(expanded);
         return {};
     }
 

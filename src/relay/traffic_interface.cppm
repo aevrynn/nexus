@@ -85,6 +85,11 @@ namespace relay {
         std::optional<TransparentDatagram> transparent_datagram;
         std::uint64_t route_generation = 0;
         std::optional<TrafficRoute> route;
+        // A byte-count observation, not an application protocol state.
+        [[nodiscard]] auto upload_only() const noexcept -> bool {
+            return (protocol == TrafficProtocol::redirect || protocol == TrafficProtocol::tun_tcp ||
+                    protocol == TrafficProtocol::tproxy) && route && bytes.upload() && !bytes.download();
+        }
     };
     export struct TrafficSnapshot {
         TrafficBytes bytes;
@@ -233,6 +238,17 @@ namespace relay {
         TrafficRegistration(TrafficRegistration const&) = delete;
         auto operator=(TrafficRegistration const&) -> TrafficRegistration& = delete;
         ~TrafficRegistration();
+        [[nodiscard]] auto id() const noexcept -> std::uint64_t { return slot_ ? slot_->connection.id : 0; }
+        // Only the owning executor may borrow this immutable metadata. Do not copy
+        // process paths, sample counters during forwarding, or retain the result.
+        [[nodiscard]] auto upload_only_connection() const noexcept -> ActiveConnection const* {
+            if (!slot_) return nullptr;
+            auto const& s = *slot_;
+            if (s.direct_download.load(std::memory_order_relaxed) || s.proxy_download.load(std::memory_order_relaxed) ||
+                !(s.direct_upload.load(std::memory_order_relaxed) || s.proxy_upload.load(std::memory_order_relaxed)))
+                return nullptr;
+            return s.connection.route ? &s.connection : nullptr;
+        }
         [[nodiscard]] auto close_requested() const noexcept -> bool {
             return slot_ && slot_->close_requested.load(std::memory_order_relaxed);
         }

@@ -51,6 +51,7 @@ export namespace cli::tun_enabled {
                 if (body != size) co_return false;
                 session.count_traffic(true, query.size() + prefix.size());
                 session.touched = Clock::now();
+                if (!channel.host.dns_detours_configured_) channel.host.configure_dns_detours();
                 auto response = co_await relay::hijack_dns_query(session, channel.host.routing.executor_context(),
                     query, source, deadline, rules::Network::tcp);
                 if (session.closed || Clock::now() >= deadline) co_return false;

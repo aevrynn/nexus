@@ -20,6 +20,10 @@
 
 Linux 边界通过 `setsockopt`/`getsockopt` 执行绑定选项。设置或 bind 失败会拒绝该次准备，返回真实系统错误并清理资源，不静默继续连接或发送。权限、接口存在与源地址是否配置由内核最终判定。各类承载的字段作用范围见下文矩阵。
 
+## 严格路由与 DNS 空闲连接
+
+Linux TUN 的严格路由会给物理出口自动添加绕行标记。独立 DNS 监听器沿代理链定位物理出口，按实际地址族比较默认网卡及地址变化。未显式绑定的连接和仅使用 TUN 自动绕行标记的连接都跟踪默认出口。单独调整路由 metric 不会强制重连。用户指定的标记、接口、源地址、网络命名空间和选路策略沿用各自的绑定语义。此处比较默认路由快照，无法识别每条目标专属路由变化。显式网络重置和严格路由的漂移保护独立生效。
+
 ## 共享实现与成本
 
 `platform::SocketBinding`（`src/base/platform/socket_options.cppm`）集中承载接口名/索引、`routing-mark`、双栈源地址、可选 `network_namespace`/`protect_path`、`udp_bind_port`、`auto_detect_interface`、`network_strategy`、`network_type` 与共享 `InterfaceSelection` 视图，并内嵌于 `TcpSocketOptions`。平台函数先设置接口、mark、reuse；TCP 准备再设置 no-port/keepalive、绑定源地址并执行原候选连接流程。空策略无新增 socket option 系统调用，不因只有 binding 而启用 keepalive。
@@ -33,7 +37,7 @@ Linux 边界通过 `setsockopt`/`getsockopt` 执行绑定选项。设置或 bind
 - **配置与组件单测**：覆盖全部 5 类出站（`direct`、SS-2022、VLESS、Trojan、AnyTLS）的默认/显式 `false`/`0`、非法类型/地址/范围/重复及 detour 参数归属；`tests/config_dial.cpp`、`tests/tcp_socket_options.cpp`、`tests/udp_socket.cpp` 及 `tests/tun_inbound_e2e.py` 覆盖双族 IPv4/IPv6 接口绑定、源地址、`SO_MARK`/`SO_REUSEADDR`/`IP_BIND_ADDRESS_NO_PORT` 与 `udp-fragment` PMTU discovery 开关。
 - **轻量运行开销**：`UdpDialSockets` 保持 96B 固定内联布局，无新增堆分配 owner、转发协程或逐包选项 syscall，空绑定策略零额外 socket option 调用。
 
-`socket-binding-tcp` 默认使用合成网络快照验证接口规划、出口重置、IPv6 链路本地作用域和源地址前缀，无需操作主机网络。
+Linux 网络 CI 运行 `socket-binding-tcp`。合成快照覆盖接口规划、出口重置、IPv6 链路本地作用域和源地址前缀。并发用例覆盖[回退快照缓存](../../src/net/socket/tcp_network_snapshot.cpp)的唤醒与退出，不更改主机网络。
 
 ```sh
 mcpp --offline --locked run --target x86_64-linux-gnu \

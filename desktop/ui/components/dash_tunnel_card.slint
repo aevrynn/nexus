@@ -140,7 +140,8 @@ export component DashboardTunnelCard inherits Rectangle {
     in property <int> active-node-latency-ms: -1;
     in property <bool> probing: false;
     in property <bool> has-probe-target: false;
-    property <bool> can-probe: root.core-running && root.outbound-mode != "direct" && root.has-probe-target;
+    property <bool> can-probe: root.core-running && root.outbound-mode != "direct" && root.has-probe-target
+        && (!WorkspaceState.service-mode || root.active-node-tag != "");
     in property <string> listen-summary: "";
     in property <string> selected-group-name: "";
     in property <bool> selected-group-canonical: true;
@@ -161,11 +162,13 @@ export component DashboardTunnelCard inherits Rectangle {
         && (!ControlInspectState.listeners-healthy || !ControlInspectState.dns-healthy
             || !ControlInspectState.tun-healthy || !ControlInspectState.endpoints-healthy);
     property <bool> needs-restart: root.core-running && ControlInspectState.restart-required;
-    property <bool> show-custom-group-meta: root.outbound-mode != "direct" && WorkspaceState.ws-groups.length > 1
+    property <bool> show-custom-group-meta: !WorkspaceState.service-mode && root.outbound-mode != "direct" && WorkspaceState.ws-groups.length > 1
         && root.selected-group-name != root.exit-title
         && !root.selected-group-canonical && root.selected-group-name != "" && root.selected-group-name != "Proxy";
     property <string> exit-title:
-        root.outbound-mode == "direct" ? I18n.t("直连", "Direct")
+        WorkspaceState.service-mode && !root.core-running ? I18n.t("本机服务", "Local service")
+        : root.outbound-mode == "direct" ? I18n.t("直连", "Direct")
+        : WorkspaceState.service-mode ? (root.active-node != "" ? root.active-node : I18n.t("服务配置", "Service configuration"))
         : root.empty-workspace ? I18n.t("添加出站", "Add outbound")
         : root.active-node != "" ? root.active-node
         : root.active-profile != ""
@@ -354,7 +357,7 @@ export component DashboardTunnelCard inherits Rectangle {
                         label: I18n.t("粘贴导入", "Paste to import");
                         clicked => { root.import-clipboard(); }
                     }
-                    IconActionButton {
+                    if !WorkspaceState.service-mode : IconActionButton {
                         on-dark: true;
                         size: 40px;
                         icon: @image-url("../icons/copy.svg");
@@ -404,7 +407,13 @@ export component DashboardTunnelCard inherits Rectangle {
                         clicked => { root.probe-active(); }
                     }
 
-                    if root.listen-summary != "" : HeroMetaRow {
+                    if WorkspaceState.service-mode && root.core-running && ControlInspectState.service-address != "" : HeroMetaRow {
+                        label: I18n.t("控制接口", "Control");
+                        value: ControlInspectState.service-address;
+                        value-color: Theme.text-primary-color;
+                    }
+
+                    if !WorkspaceState.service-mode && root.listen-summary != "" : HeroMetaRow {
                         label: I18n.t("监听", "Listen");
                         value: root.listen-summary;
                         value-color: Theme.text-primary-color;
@@ -414,7 +423,8 @@ export component DashboardTunnelCard inherits Rectangle {
                     }
 
                     if root.show-custom-group-meta || (root.core-running && root.core-uptime != "") : HeroMetaRow {
-                        label: root.show-custom-group-meta ? I18n.t("策略组", "Group") : I18n.t("时长", "Uptime");
+                        label: root.show-custom-group-meta ? I18n.t("策略组", "Group")
+                            : WorkspaceState.service-mode ? I18n.t("连接时长", "Attached for") : I18n.t("时长", "Uptime");
                         value: root.show-custom-group-meta ? root.selected-group-name : root.core-uptime;
                         value-color: root.show-custom-group-meta ? Theme.text-primary-color : Theme.text-secondary;
                         clickable: root.show-custom-group-meta;

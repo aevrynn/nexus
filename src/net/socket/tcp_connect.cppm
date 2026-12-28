@@ -8,6 +8,12 @@ import corosio;
 
 export namespace net {
     namespace detail {
+        struct AcceptAnyEndpoint {
+            constexpr auto operator()(std::error_code const&, corosio::endpoint const&) const noexcept -> bool {
+                return true;
+            }
+        };
+
         // Keep one racing batch inline, with full-size spill storage for
         // longer candidate lists. Both arrays are filled before each read.
         template<class T, std::size_t N>
@@ -253,9 +259,16 @@ export namespace net {
         return detail::connect_prepared(socket,std::move(endpoints),std::move(condition),options,preparation_failed,deadline,connected_interface);
     }
 
+    // Borrow a caller-owned list for the duration of the operation. The
+    // single-endpoint helper below owns its copy even for a temporary.
+    auto connect_tcp_endpoints(corosio::tcp_socket& socket,std::span<corosio::endpoint const> endpoints,
+        platform::TcpSocketOptions const& options,bool& preparation_failed,platform::SocketDeadline deadline) {
+        return connect_tcp_candidates(socket,endpoints,detail::AcceptAnyEndpoint{},options,preparation_failed,deadline);
+    }
+
     auto connect_tcp_endpoint(corosio::tcp_socket& socket,corosio::endpoint const& endpoint,
         platform::TcpSocketOptions const& options,bool& preparation_failed,platform::SocketDeadline deadline) {
-        return connect_tcp_candidates(socket,std::array{endpoint},[](auto const&,auto const&) { return true; },
+        return connect_tcp_candidates(socket,std::array{endpoint},detail::AcceptAnyEndpoint{},
             options,preparation_failed,deadline);
     }
 }

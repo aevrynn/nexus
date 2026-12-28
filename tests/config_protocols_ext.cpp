@@ -117,6 +117,9 @@ routing { final "mq"; }
             return 4;
     }
 
+    for (auto label : {"chrome-159", "firefox-162", "safari-26.3", "ios-26.3", "android-17", "edge-159"})
+        if (config::parse_tls_fingerprint(label)) return 4;
+
     auto tun_cfg = R"(
 inbounds {
     inbound "tun-in" type="tun" {

@@ -131,7 +131,7 @@ auto buffer_size(Sized auto const& value) -> std::size_t {
 
 - **工具链**：Clang（`llvm@23.1.6`，macOS/iOS 固定 `llvm@23.1.3`）+ 静态链接 `libc++` + C++26 Modules（`import std;`；Linux 桌面端对齐预编译 Slint SDK 使用 `libstdc++`）。
 - **发布优化**使用 `release` 档的 `-Oz`、Full LTO 和符号剥离。新增源码依赖时，核对实际编译命令，确保依赖和内核使用相同的优化级别、断言设置与[两阶段 PGO 参数](../build/mcpp-workspace.md#优化档位)。保留依赖要求的 ABI、宏和平台参数。
-- **Linux Profile**：Linux 旗舰全功能配置统一为单一 `profile-linux`（运行期支持 `io_uring -> epoll` 自动回退），跨端精简配置为 `profile-sidecar`、`profile-embedded` 与 `profile-client-only`。
+- Linux 的 `profile-linux` 支持 `io_uring` 自动回退到 `epoll`。发布时只对全协议服务 `nxd` 和客户端内核 `nxp` 训练 PGO。管理程序 `nxc` 和桌面应用 `nxui` 使用普通 Release。非 PGO 联合构建可选 `split-tools`。跨端配置有 `profile-sidecar`、`profile-embedded` 和 `profile-client-only`。
 
 ## 静态检查与自定义 Clang-Tidy 插件
 

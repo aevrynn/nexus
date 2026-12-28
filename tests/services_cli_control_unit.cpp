@@ -251,7 +251,11 @@ routing {{
         std::optional<route_config::RouteFiles> group_files = *files0;
         std::optional<cli::run_detail::OutboundGroupHealth> group_health;
         std::shared_ptr<platform::network::Monitor> network;
-        std::string reload_id, reload_src = k1;
+        auto initial = config::reload_identities(k1);
+        require(initial.has_value(), "initial identities");
+        reloader.dns_policy_identity = initial->dns_policy;
+        tun_reloader.tun_live_identity = initial->tun_live;
+        std::string reload_id = initial->full;
         auto secrets_id = *cli::outbound_secrets_fingerprint(*cfg1);
         std::shared_ptr<dns::ReverseCache> rev;
         cli::run_detail::RemoteRulesetManager remote_rs;
@@ -262,15 +266,17 @@ routing {{
         auto out_names = route_config::outbound_names(*running);
         auto run_dispatch = [&](std::string const& kdl_next) {
             std::ofstream(cfg_path, std::ios::binary | std::ios::trunc) << kdl_next;
-            auto parsed = config::parse_kdl(kdl_next);
+            config::ReloadIdentities ids;
+            auto parsed = config::parse_kdl(kdl_next, &ids);
             require(parsed.has_value(), parsed ? "" : parsed.error());
+            cli::run_detail::ReloadFiles sources(remote_rs, cfg_path.string());
             cli::run_detail::ListenerReloadRuntime rt{listeners, running, dns_gen, dns_messages, route_snapshots,
-                group_files, group_health, replay, network, reload_id, logs, rev, remote_rs, rm.shared};
-            return cli::run_detail::dispatch_reload_routes(reloader, tun_reloader, rt, cfg_path.string(), kdl_next,
-                std::move(*parsed), reload_src, secrets_id, "unavailable", false, false, true, out_names, rm, sel_state, udp);
+                group_files, group_health, replay, network, reload_id, logs, rev, sources, rm.shared};
+            return cli::run_detail::dispatch_reload_routes(reloader, tun_reloader, rt, kdl_next,
+                std::move(*parsed), std::move(ids), secrets_id, *cli::outbound_secrets_fingerprint(*parsed),
+                "unavailable", false, true, out_names, rm, sel_state, {}, udp);
         };
 
-        // 1. display-name-only reload: 0 listener rebuild, live map updated.
         auto k_dn = make_cfg("Node A 🚀", "a.test", "", "proxy");
         require(run_dispatch(k_dn).has_value(), "display-name reload ok");
         require(reloader.listener_generation == 1 && running->outbound_display_name("ob_a") == "Node A 🚀",
@@ -279,21 +285,21 @@ routing {{
         // 2. Non-TUN routing-only reload: 1ms atomic RouteSnapshot swap, ZERO listener rebuild (gen stays 1)!
         auto k_route = make_cfg("Node A 🚀", "b.test", "", "direct");
         std::ofstream(cfg_path, std::ios::binary | std::ios::trunc) << k_route;
-        auto pre_route = cli::run_detail::preflight_reload_outcome(logs, cfg_path.string(), false, {}, *running, reload_src,
-            true, false, false, secrets_id, [](std::string_view s) -> std::expected<std::string, std::string> { return std::string(s); },
-            [](config::Config const& c) { return cli::outbound_secrets_fingerprint(c); });
+        auto pre_route = cli::run_detail::preflight_reload_outcome(logs, cfg_path.string(), false, {}, *running,
+            true, false, secrets_id, [](config::Config const& c) { return cli::outbound_secrets_fingerprint(c); },
+            reload_id, tun_reloader.tun_live_identity);
         require(pre_route.ok && !pre_route.restart_required, "Non-TUN routing reload preflight has restart_required=false");
         auto snap_gen_before = route_snapshots->load()->front().generation;
         require(run_dispatch(k_route).has_value(), "Non-TUN routing fast-path reload ok");
         require(reloader.listener_generation == 1 && route_snapshots->load()->front().generation > snap_gen_before,
             "Non-TUN routing-only reload swaps RouteSnapshot directly without rebuilding listeners");
 
-        // 3. Non-TUN outbound edit WITHOUT proxy-providers (has_providers=false): staged TCP gen swap (gen 1 -> 2), restart_required=false!
+        // 3. A non-TUN outbound edit stages a TCP generation swap without restarting.
         auto k_ob = make_cfg("Node A 🚀", "b.test", "socks5 \"ob_b\" { server \"127.0.0.1:1082\"; }", "ob_b");
         std::ofstream(cfg_path, std::ios::binary | std::ios::trunc) << k_ob;
-        auto pre_ob = cli::run_detail::preflight_reload_outcome(logs, cfg_path.string(), false, {}, *running, reload_src,
-            true, false, false, secrets_id, [](std::string_view s) -> std::expected<std::string, std::string> { return std::string(s); },
-            [](config::Config const& c) { return cli::outbound_secrets_fingerprint(c); });
+        auto pre_ob = cli::run_detail::preflight_reload_outcome(logs, cfg_path.string(), false, {}, *running,
+            true, false, secrets_id, [](config::Config const& c) { return cli::outbound_secrets_fingerprint(c); },
+            reload_id, tun_reloader.tun_live_identity);
         require(pre_ob.ok && !pre_ob.restart_required, "Non-TUN outbound edit without providers has restart_required=false");
         auto r_ob = run_dispatch(k_ob);
         require(r_ob.has_value(), r_ob ? "" : r_ob.error());
@@ -311,9 +317,9 @@ routing {{
         // 5. Process option change (workers 1 -> 2) still reports restart_required=true with exact reason ["workers"].
         auto k_workers = make_cfg("Node A 🚀", "c.test", "socks5 \"ob_b\" { server \"127.0.0.1:1082\"; }", "ob_b", 2);
         std::ofstream(cfg_path, std::ios::binary | std::ios::trunc) << k_workers;
-        auto pre_w = cli::run_detail::preflight_reload_outcome(logs, cfg_path.string(), false, {}, *running, reload_src,
-            true, false, false, secrets_id, [](std::string_view s) -> std::expected<std::string, std::string> { return std::string(s); },
-            [](config::Config const& c) { return cli::outbound_secrets_fingerprint(c); });
+        auto pre_w = cli::run_detail::preflight_reload_outcome(logs, cfg_path.string(), false, {}, *running,
+            true, false, secrets_id, [](config::Config const& c) { return cli::outbound_secrets_fingerprint(c); },
+            reload_id, tun_reloader.tun_live_identity);
         require(!pre_w.ok && pre_w.restart_required && pre_w.restart_reasons == std::vector<std::string>{"workers"},
             "workers change reports exact restart_reasons=[workers]");
 
@@ -330,13 +336,13 @@ outbounds { direct; block; socks5 "ob_a" { display-name "Renamed A"; server "127
 http-clients { rs-http { outbound "direct"; domain-resolver "d1"; ca-file "/tmp/ca.pem"; }; }
 dns { servers { udp "d1" host="127.0.0.1" port=5353; }; rules { - domain "y.test" to="d1"; }; final "d1"; }
 routing { rules { - domain "b.test" to="proxy"; }; final "direct"; })kdl");
-        auto ctun_a = config::parse_kdl(tun_a);
+        config::ReloadIdentities tun_ids;
+        auto ctun_a = config::parse_kdl(tun_a, &tun_ids);
         require(ctun_a.has_value(), "parse tun_a");
         std::ofstream(cfg_path, std::ios::binary | std::ios::trunc) << tun_b;
-        auto pre_tun = cli::run_detail::preflight_reload_outcome(logs, cfg_path.string(), false, {}, *ctun_a, tun_a,
-            false, true, false, *cli::outbound_secrets_fingerprint(*ctun_a),
-            [](std::string_view s) -> std::expected<std::string, std::string> { return std::string(s); },
-            [](config::Config const& c) { return cli::outbound_secrets_fingerprint(c); });
+        auto pre_tun = cli::run_detail::preflight_reload_outcome(logs, cfg_path.string(), false, {}, *ctun_a,
+            false, true, *cli::outbound_secrets_fingerprint(*ctun_a),
+            [](config::Config const& c) { return cli::outbound_secrets_fingerprint(c); }, tun_ids.full, tun_ids.tun_live);
         require(pre_tun.ok && !pre_tun.restart_required, "Routed TUN scheme swap with stable outbounds & http-clients has restart_required=false");
 
         for (auto& l : listeners) if (l.server) l.server->stop();

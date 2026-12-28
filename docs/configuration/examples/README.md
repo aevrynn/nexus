@@ -1,6 +1,6 @@
 # 配置示例
 
-在仓库根目录运行 `./nexus check -c docs/configuration/examples/socks5.kdl`。下表中的前两个示例可直接用于[本机启动](../../../README.md#在本机启动)，二者默认使用同一端口，请任选一个运行。复制文件时保留相对路径引用的规则集。
+在仓库根目录运行 `./nxd check -c docs/configuration/examples/socks5.kdl`。下表中的前两个示例可直接用于[本机启动](../../../README.md#在本机启动)，二者默认使用同一端口，请任选一个运行。复制文件时保留相对路径引用的规则集。
 
 ## 1. 本机代理和静态转发
 

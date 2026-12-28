@@ -1,4 +1,4 @@
-name: Nexus Release (Cross-Platform PGO Core + All GUIs)
+name: Nexus Release (PGO Core and Clients)
 
 on:
   push:
@@ -13,14 +13,14 @@ on:
       apple_runner:
         description: Apple image for both PGO stages and packaging
         type: choice
-        default: xcode-27
-        options: [xcode-27, macos-latest]
+        default: disabled
+        options: [disabled, xcode-27, macos-latest]
       verify_windows_run:
         description: Only test Windows packages from this release run ID (no build or upload)
         type: string
         required: false
       linux_pgo_only:
-        description: "Linux x86_64 PGO cores and standalone Arch package only (no release)"
+        description: "Linux x86_64 PGO cores, tools and standalone Arch packages only (no release)"
         type: boolean
         required: false
         default: false
@@ -124,7 +124,7 @@ jobs:
       fail-fast: false
       matrix:
         arch: ${{ fromJSON(inputs.linux_pgo_only && '["x86_64"]' || '["x86_64","aarch64"]') }}
-        binary: [nexus, nexus-client]
+        binary: [nxd, nxp]
     steps:
       - uses: actions/checkout@v7
       - name: Install pinned mcpp
@@ -147,10 +147,12 @@ jobs:
         run: |
           mkdir -p stage1
           flags=()
-          if [[ "$BINARY" == nexus-client ]]; then flags+=(--client-only); fi
+          if [[ "$BINARY" == nxp ]]; then
+            flags+=(--client-only)
+          fi
           if [[ "$ARCH" == x86_64 ]]; then
             flags+=(--features io-uring)
-          elif [[ "$BINARY" == nexus-client ]]; then
+          elif [[ "$BINARY" == nxp ]]; then
             flags+=(--features android-sidecar)
           fi
           bash scripts/build-linux-musl-mimalloc.sh --arch "$ARCH" --engine docker \
@@ -161,15 +163,33 @@ jobs:
           path: stage1/${{ matrix.binary }}
           retention-days: 1
 
+  linux-tools:
+    name: Linux x86_64 nxc (Release)
+    needs: resolve-version
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-mcpp
+      - *musl-cache
+      - run: |
+          bash scripts/build-linux-musl-mimalloc.sh --engine docker --arch x86_64 --tools-only --features io-uring --out dist-tools/nxc
+          python3 tests/rules_format.py dist-tools/nxc
+      - uses: ./.github/actions/upload-build
+        with:
+          name: linux-tools
+          path: dist-tools/nxc
+          retention-days: 1
+
   linux-pgo:
     name: Linux x86_64 PGO ${{ matrix.binary }}
-    needs: [resolve-version, linux-instrumented]
+    needs: [resolve-version, linux-instrumented, linux-tools]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        binary: [nexus, nexus-client]
+        binary: [nxd, nxp]
     steps:
       - uses: actions/checkout@v7
       - name: Install pinned mcpp
@@ -180,6 +200,11 @@ jobs:
           pattern: stage1-x86_64-*
           merge-multiple: true
           path: ${{ runner.temp }}/stage1
+      - uses: actions/download-artifact@v8
+        if: matrix.binary == 'nxd'
+        with:
+          name: linux-tools
+          path: dist-linux-bins
       - name: Build and check the static PGO core
         env:
           BINARY: ${{ matrix.binary }}
@@ -187,21 +212,22 @@ jobs:
           NEXUS_IO_BACKEND: epoll
           NEXUS_PGO_DUAL_BACKEND: "1"
         run: |
-          chmod +x "$NEXUS_PGO_STAGE1_DIR"/{nexus,nexus-client}
+          chmod +x "$NEXUS_PGO_STAGE1_DIR"/{nxd,nxp}
           mkdir -p dist-linux-bins
           flags=()
-          if [[ "$BINARY" == nexus-client ]]; then flags+=(--client-only); fi
+          if [[ "$BINARY" == nxp ]]; then flags+=(--client-only); fi
           bash scripts/build-core-pgo.sh --target linux-musl --engine docker --arch x86_64 "${flags[@]}" --out "dist-linux-bins/$BINARY"
           "dist-linux-bins/$BINARY" --version --json | grep -q '"backend":"epoll"'
-          if [[ "$BINARY" == nexus-client ]]; then
-            dist-linux-bins/nexus-client --version --json | grep -q '"client-only"'
+          if [[ "$BINARY" == nxp ]]; then
+            python3 tests/runtime_entry.py dist-linux-bins/nxp --client
           else
-            python3 tests/rules_format.py dist-linux-bins/nexus
+            chmod +x dist-linux-bins/nxc
+            python3 tests/runtime_entry.py dist-linux-bins/nxd --tools dist-linux-bins/nxc
           fi
       - uses: ./.github/actions/upload-build
         with:
           name: linux-pgo-${{ matrix.binary }}
-          path: dist-linux-bins/${{ matrix.binary }}
+          path: dist-linux-bins/*
           retention-days: 1
 
   linux-x86_64-pgo-and-gui:
@@ -228,36 +254,40 @@ jobs:
           pattern: linux-pgo-*
           merge-multiple: true
           path: dist-linux-bins
-      - run: chmod +x dist-linux-bins/nexus dist-linux-bins/nexus-client
+      - run: chmod +x dist-linux-bins/nxd dist-linux-bins/nxc dist-linux-bins/nxp
       - name: Install Linux desktop & packaging dependencies
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq dpkg-dev rpm patchelf pkg-config libfontconfig1-dev libfreetype6-dev libxkbcommon-dev libgbm-dev libinput-dev libudev-dev
-      - name: Build Linux Slint nexus-desktop & run live tests (mcpp)
+      - name: Build Linux Slint nxui & run live tests (mcpp)
         run: |
           mkdir -p target
           (
             set -o pipefail
             cd desktop
-            NEXUS_DISABLE_NATIVE_TRAY=1 NEXUS_CORE_BIN="$PWD/../dist-linux-bins/nexus-client" \
+            NEXUS_DISABLE_NATIVE_TRAY=1 NEXUS_CORE_BIN="$PWD/../dist-linux-bins/nxp" \
               mcpp --locked test --strict
-            mcpp --locked build --profile release --strict --print-fingerprint --features gui nexus-desktop \
+            mcpp --locked build --profile release --strict --print-fingerprint --features gui nxui \
               2>&1 | tee ../target/desktop-release-mcpp.log
           )
           LINEAGE="$(awk '/^Lineage:[[:space:]]+/ { print $2; exit }' target/desktop-release-mcpp.log)"
           BIN_DIR="$(find desktop/target -path "*/$LINEAGE/bin" -type d | head -n 1)"
-          test -x "$BIN_DIR/nexus-desktop"
-          install -m 0755 "$BIN_DIR/nexus-desktop" dist-linux-bins/nexus-desktop
-          [ -f "$BIN_DIR/libslint_cpp.so" ] && install -m 0755 "$BIN_DIR/libslint_cpp.so" dist-linux-bins/libslint_cpp.so
-      - name: Package dual .deb, .rpm, and .tar.gz Linux release artifacts
+          test -x "$BIN_DIR/nxui"
+          install -m 0755 "$BIN_DIR/nxui" dist-linux-bins/nxui
+          if [[ -f "$BIN_DIR/libslint_cpp.so" ]]; then
+            install -m 0755 "$BIN_DIR/libslint_cpp.so" dist-linux-bins/libslint_cpp.so
+          fi
+      - name: Package Linux service, tools and desktop in .deb, .rpm and .tar.gz
         env:
           VER: ${{ needs.resolve-version.outputs.version }}
         run: |
-          SLINT_ARG=(); [ -f dist-linux-bins/libslint_cpp.so ] && SLINT_ARG=(--slint-lib dist-linux-bins/libslint_cpp.so)
-          mkdir -p release-linux
-          bash scripts/package-linux-deb.sh --core-bin dist-linux-bins/nexus --client-bin dist-linux-bins/nexus-client --desktop-bin dist-linux-bins/nexus-desktop "${SLINT_ARG[@]}" --version "$VER" --arch amd64 --out-dir release-linux/deb
-          bash scripts/package-linux-rpm.sh --core-bin dist-linux-bins/nexus --client-bin dist-linux-bins/nexus-client --desktop-bin dist-linux-bins/nexus-desktop "${SLINT_ARG[@]}" --version "$VER" --arch x86_64 --out-dir release-linux/rpm
-          bash scripts/package-linux-release.sh --core-bin dist-linux-bins/nexus --client-bin dist-linux-bins/nexus-client --desktop-bin dist-linux-bins/nexus-desktop "${SLINT_ARG[@]}" --version "$VER" --arch x86_64 --out-dir release-linux/tar
+          args=(--core-bin dist-linux-bins/nxd --tools-bin dist-linux-bins/nxc
+                --client-bin dist-linux-bins/nxp --desktop-bin dist-linux-bins/nxui
+                --version "$VER")
+          if [[ -f dist-linux-bins/libslint_cpp.so ]]; then args+=(--slint-lib dist-linux-bins/libslint_cpp.so); fi
+          bash scripts/package-linux-deb.sh "${args[@]}" --arch amd64 --out-dir release-linux/deb
+          bash scripts/package-linux-rpm.sh "${args[@]}" --arch x86_64 --out-dir release-linux/rpm
+          bash scripts/package-linux-release.sh "${args[@]}" --arch x86_64 --out-dir release-linux/tar
       - name: Upload intermediate Linux binaries for Arch packaging
         uses: ./.github/actions/upload-build
         with:
@@ -294,7 +324,7 @@ jobs:
       - name: Download PGO Linux binaries
         uses: actions/download-artifact@v8
         with:
-          name: ${{ inputs.linux_pgo_only && 'linux-pgo-nexus' || 'release-linux-bins' }}
+          name: ${{ inputs.linux_pgo_only && 'linux-pgo-nxd' || 'release-linux-bins' }}
           path: dist-linux-bins
       - name: Build and verify Arch packages
         shell: bash
@@ -303,21 +333,22 @@ jobs:
           ONLY: ${{ inputs.linux_pgo_only && 'core' || 'both' }}
         run: |
           bins="$GITHUB_WORKSPACE/dist-linux-bins"
-          chmod +x "$bins/nexus"
-          args=(--only "$ONLY" --core-bin "$bins/nexus" --version "$VER")
+          chmod +x "$bins/nxd" "$bins/nxc"
+          args=(--only "$ONLY" --core-bin "$bins/nxd" --tools-bin "$bins/nxc" --version "$VER")
           if [[ "$ONLY" == both ]]; then
-            chmod +x "$bins/nexus-client" "$bins/nexus-desktop"
-            args+=(--client-bin "$bins/nexus-client" --desktop-bin "$bins/nexus-desktop")
+            chmod +x "$bins/nxp" "$bins/nxui"
+            args+=(--client-bin "$bins/nxp" --desktop-bin "$bins/nxui")
             if [[ -f "$bins/libslint_cpp.so" ]]; then args+=(--slint-lib "$bins/libslint_cpp.so"); fi
           fi
           mkdir -p release-arch
           chown builder:builder release-arch
           runuser -u builder -- bash scripts/package-linux-arch.sh "${args[@]}" --out-dir "$GITHUB_WORKSPACE/release-arch"
           pacman -U --noconfirm release-arch/*.pkg.tar.zst
-          cmp "$bins/nexus" /usr/bin/nexus
-          NEXUS_IO_BACKEND=epoll /usr/bin/nexus --version --json | grep -q '"backend":"epoll"'
+          cmp "$bins/nxd" /usr/bin/nxd
+          cmp "$bins/nxc" /usr/bin/nxc
+          NEXUS_IO_BACKEND=epoll /usr/bin/nxd --version --json | grep -q '"backend":"epoll"'
           if [[ "$ONLY" == both ]]; then
-            /usr/lib/nexus-desktop/nexus --version --json | grep -q '"client-only"'
+            /usr/lib/nexus-desktop/nxp --version --json | grep -q '"client-only"'
           fi
       - name: Upload Arch .pkg.tar.zst release assets
         uses: ./.github/actions/upload-build
@@ -335,7 +366,7 @@ jobs:
     strategy: &native-cores
       fail-fast: false
       matrix:
-        binary: [nexus, nexus-client]
+        binary: [nxd, nxp]
     steps: &native-stage1
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-mcpp
@@ -360,7 +391,7 @@ jobs:
           $vcvars = & $vswhere -latest -prerelease -products * -find VC\Auxiliary\Build\vcvarsall.bat | Select-Object -First 1
           if (-not $vcvars) { throw "vcvarsall.bat not found" }
           $flags = @()
-          if ($env:BINARY -eq "nexus-client") { $flags += "-ClientOnly" }
+          if ($env:BINARY -eq "nxp") { $flags += "-ClientOnly" }
           if (-not $env:NEXUS_PGO_STAGE1_DIR) { $flags += @("-PgoGenerate", "profraw", "-NoVerify") }
           cmd /d /c "call `"$vcvars`" x64 && pwsh -NoProfile -File scripts\build-core-pgo.ps1 -Out dist-core\$env:BINARY.exe $flags"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -372,11 +403,11 @@ jobs:
           BINARY: ${{ matrix.binary }}
         run: |
           flags=()
-          if [[ "$BINARY" == nexus-client ]]; then flags+=(--client-only); fi
+          if [[ "$BINARY" == nxp ]]; then flags+=(--client-only); fi
           if [[ -z "${NEXUS_PGO_STAGE1_DIR:-}" ]]; then
             flags+=(--pgo-generate "$RUNNER_TEMP/profraw" --no-verify)
           else
-            chmod +x "$NEXUS_PGO_STAGE1_DIR"/{nexus,nexus-client}
+            chmod +x "$NEXUS_PGO_STAGE1_DIR"/{nxd,nxp}
           fi
           bash scripts/build-core-pgo.sh --target darwin-arm64 --out "dist-core/$BINARY" "${flags[@]}"
       - uses: ./.github/actions/upload-build
@@ -386,7 +417,7 @@ jobs:
           retention-days: 1
 
   macos-instrumented:
-    if: ${{ !inputs.linux_pgo_only }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.apple_runner != 'disabled' && !inputs.linux_pgo_only }}
     name: Sample binary macOS ${{ matrix.binary }}
     needs: resolve-version
     runs-on: ${{ inputs.apple_runner == 'macos-latest' && 'macos-latest' || 'xcode-27' }}
@@ -424,7 +455,7 @@ jobs:
           retention-days: 1
 
   macos-pgo:
-    if: ${{ !inputs.linux_pgo_only }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.apple_runner != 'disabled' && !inputs.linux_pgo_only }}
     name: PGO macOS ${{ matrix.binary }}
     needs: macos-instrumented
     runs-on: ${{ inputs.apple_runner == 'macos-latest' && 'macos-latest' || 'xcode-27' }}
@@ -450,7 +481,7 @@ jobs:
           merge-multiple: true
           path: dist-win
       - uses: ./.github/actions/setup-slint-windows
-      - name: Test and build nexus-desktop.exe (mcpp)
+      - name: Test and build nxui.exe (mcpp)
         shell: pwsh
         env:
           NEXUS_DISABLE_NATIVE_TRAY: "1"
@@ -459,7 +490,7 @@ jobs:
           $vcvars = & $vswhere -latest -prerelease -products * -find VC\Auxiliary\Build\vcvarsall.bat | Select-Object -First 1
           if (-not $vcvars) { throw "vcvarsall.bat not found" }
           New-Item -ItemType Directory -Force -Path "target" | Out-Null
-          $cmd = "call `"$vcvars`" x64 && cd /d desktop && mcpp --locked test --strict && mcpp --locked build --profile release --strict --print-fingerprint --features gui,tun-helper nexus-desktop nexus-tun-helper"
+          $cmd = "call `"$vcvars`" x64 && cd /d desktop && mcpp --locked test --strict && mcpp --locked build --profile release --strict --print-fingerprint --features gui,tun-helper nxui nexus-tun-helper"
           cmd /c $cmd 2>&1 | Tee-Object -FilePath "target\desktop-win-mcpp.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Package Windows Core & Desktop zip bundles
@@ -472,8 +503,8 @@ jobs:
           if (-not $lineageMatch) { throw "Failed to extract desktop mcpp lineage from target\desktop-win-mcpp.log" }
           $lineage = $lineageMatch.Matches[0].Groups[1].Value
           $binDir = (Get-ChildItem -Path "desktop\target" -Directory -Recurse | Where-Object { $_.FullName -like "*\$lineage\bin" } | Select-Object -First 1).FullName
-          if (-not $binDir -or -not (Test-Path "$binDir\nexus-desktop.exe")) {
-            throw "Built nexus-desktop.exe not found for lineage $lineage"
+          if (-not $binDir -or -not (Test-Path "$binDir\nxui.exe")) {
+            throw "Built nxui.exe not found for lineage $lineage"
           }
           $slintDll = "$binDir\slint_cpp.dll"
           if (-not (Test-Path $slintDll)) {
@@ -485,9 +516,9 @@ jobs:
           }
           $tunHelper = if (Test-Path "$binDir\nexus-tun-helper.exe") { "$binDir\nexus-tun-helper.exe" } else { "" }
           pwsh -NoProfile -File scripts/package-windows-release.ps1 `
-            -CoreBinary "dist-win\nexus.exe" `
-            -ClientBinary "dist-win\nexus-client.exe" `
-            -DesktopBinary "$binDir\nexus-desktop.exe" `
+            -CoreBinary "dist-win\nxd.exe" `
+            -ClientBinary "dist-win\nxp.exe" `
+            -DesktopBinary "$binDir\nxui.exe" `
             -TunHelperBinary $tunHelper `
             -SlintDll $slintDll `
             -Version $ver `
@@ -501,7 +532,7 @@ jobs:
           path: release-win/*.zip
 
   macos-arm64-pgo-and-gui:
-    if: ${{ !inputs.linux_pgo_only }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.apple_runner != 'disabled' && !inputs.linux_pgo_only }}
     name: macOS arm64 desktop & packages
     needs: [resolve-version, macos-pgo]
     runs-on: ${{ inputs.apple_runner == 'macos-latest' && 'macos-latest' || 'xcode-27' }}
@@ -513,7 +544,7 @@ jobs:
           pattern: native-pgo-macOS-*
           merge-multiple: true
           path: dist-macos
-      - run: chmod +x dist-macos/{nexus,nexus-client}
+      - run: chmod +x dist-macos/{nxd,nxp}
       - uses: ./.github/actions/setup-mcpp
       - name: Build the macOS configuration library
         run: bash scripts/build-macos-workspace.sh dist-macos
@@ -530,10 +561,10 @@ jobs:
           APP_BIN="$(cd apple && swift build -c release --show-bin-path)/NexusMenuBarApp"
           bash scripts/package-macos-release.sh \
             --app-bin "$APP_BIN" \
-            --client-bin dist-macos/nexus-client \
+            --client-bin dist-macos/nxp \
             --workspace-lib dist-macos/libnexus_workspace.dylib \
             --dmg \
-            dist-macos/nexus "$VER" arm64 release-macos
+            dist-macos/nxd "$VER" arm64 release-macos
       - name: Upload macOS release assets
         uses: ./.github/actions/upload-build
         with:
@@ -564,16 +595,16 @@ jobs:
         env:
           NEXUS_PGO_STAGE1_DIR: ${{ runner.temp }}/stage1
         run: |
-          chmod +x "$NEXUS_PGO_STAGE1_DIR"/{nexus,nexus-client}
+          chmod +x "$NEXUS_PGO_STAGE1_DIR"/{nxd,nxp}
           mkdir -p dist-android-core
           bash scripts/build-core-pgo.sh \
             --target linux-musl --engine docker --arch aarch64 \
-            --client-only --no-io-uring --features android-sidecar --out dist-android-core/nexus-arm64
+            --client-only --no-io-uring --features android-sidecar --out dist-android-core/nxp-arm64
       - name: Upload Android arm64 core binary
         uses: ./.github/actions/upload-build
         with:
           name: release-android-arm64-core
-          path: dist-android-core/nexus-arm64
+          path: dist-android-core/nxp-arm64
 
   android-arm64-apk:
     name: Android arm64-v8a Release APK
@@ -590,7 +621,7 @@ jobs:
       - name: Bundle arm64-v8a core, test, sign & verify release APK
         working-directory: android
         env:
-          NEXUS_CORE_BIN: ${{ github.workspace }}/dist-android-core/nexus-arm64
+          NEXUS_CORE_BIN: ${{ github.workspace }}/dist-android-core/nxp-arm64
           NEXUS_VERSION_NAME: ${{ needs.resolve-version.outputs.version }}
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -663,12 +694,12 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: linux-pgo-nexus
+          name: linux-pgo-nxd
           path: dist-linux-bins
       - name: Run the release binary benchmark on both I/O backends
         run: |
-          chmod +x dist-linux-bins/nexus
-          python3 tests/release_benchmarks.py dist-linux-bins/nexus reports
+          chmod +x dist-linux-bins/nxd
+          python3 tests/release_benchmarks.py dist-linux-bins/nxd reports
       - name: Upload benchmark reports
         uses: ./.github/actions/upload-build
         with:
@@ -678,7 +709,14 @@ jobs:
             reports/benchmark-io_uring.json
 
   publish-release:
-    if: ${{ !inputs.linux_pgo_only }}
+    if: >-
+      ${{ !cancelled() && !inputs.linux_pgo_only && inputs.verify_windows_run == ''
+          && needs.resolve-version.result == 'success' && needs.linux-x86_64-pgo-and-gui.result == 'success'
+          && needs.linux-arch-pkg.result == 'success' && needs.windows-x64-pgo-and-gui.result == 'success'
+          && needs.android-arm64-apk.result == 'success' && needs.web-dashboard.result == 'success'
+          && needs.linux-benchmark.result == 'success'
+          && ((github.event_name != 'workflow_dispatch' || inputs.apple_runner == 'disabled')
+              && needs.macos-arm64-pgo-and-gui.result == 'skipped' || needs.macos-arm64-pgo-and-gui.result == 'success') }}
     name: Generate SHA256SUMS & Publish Release
     permissions:
       contents: write
@@ -701,13 +739,23 @@ jobs:
           merge-multiple: true
           path: release-assets
       - name: Flatten release assets & compute unified SHA256SUMS
+        env:
+          VER: ${{ needs.resolve-version.outputs.version }}
         run: |
           mkdir -p release-final
           find release-assets -type f -exec mv -t release-final {} +
           printf '%s\n' "$GITHUB_SHA" > release-final/SOURCE_COMMIT
           test -s release-final/benchmark-epoll.json
           test -s release-final/benchmark-io_uring.json
-          (cd release-final && LC_ALL=C sha256sum * | sort -k2 > SHA256SUMS)
+          # An upload glob can succeed when only part of a split package set exists.
+          for name in nexus nexus-tools nexus-desktop; do
+            test -s "release-final/${name}_${VER}-1_amd64.deb"
+            test -s "release-final/$name-${VER//-/.}-1.x86_64.rpm"
+            test -s "release-final/$name-${VER//-/.}-1-x86_64.pkg.tar.zst"
+            test -s "release-final/$name-$VER-linux-x86_64.tar.gz"
+          done
+          # Expand the list before creating SHA256SUMS so it cannot hash itself.
+          (cd release-final && export LC_ALL=C && files=(*) && sha256sum "${files[@]}" > SHA256SUMS)
           ls -lh release-final
           cat release-final/SHA256SUMS
       - name: Upload consolidated release bundle artifact

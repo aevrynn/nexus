@@ -200,26 +200,27 @@ namespace provider {
                    name == "network-type" || name == "network-strategy";
         };
         std::set<std::string> static_outbounds;
-        glaze::KdlNode* outbounds_node = nullptr;
-        glaze::KdlNode* endpoints_node = nullptr;
+        // Appending either missing block may reallocate the document.
+        std::optional<std::size_t> outbounds_index, endpoints_index;
         auto scan_existing = [&](glaze::KdlNode const& n) {
             if (is_outbound_dial_default(n.name)) return;
             auto tag = outbound_name(n);
             if (!tag.empty()) static_outbounds.insert(tag);
             else if (n.name == "direct" || n.name == "block") static_outbounds.insert(n.name);
         };
-        for (auto& top : *doc) {
+        for (std::size_t i = 0; i < doc->size(); ++i) {
+            auto const& top = (*doc)[i];
             if (top.name == "outbounds") {
-                if (!outbounds_node) outbounds_node = &top;
+                if (!outbounds_index) outbounds_index = i;
                 for (auto const& ch : top.children) scan_existing(ch);
             } else if (top.name == "endpoints") {
-                if (!endpoints_node) endpoints_node = &top;
+                if (!endpoints_index) endpoints_index = i;
                 for (auto const& ch : top.children) scan_existing(ch);
             }
         }
-        if (!outbounds_node) {
+        if (!outbounds_index) {
+            outbounds_index = doc->size();
             doc->push_back(glaze::KdlNode{.name = "outbounds"});
-            outbounds_node = &doc->back();
         }
 
         std::map<std::string, std::size_t> provider_tag_counts;
@@ -275,15 +276,13 @@ namespace provider {
                         }
                     }
                     if (ob.name == "endpoint") {
-                        if (!endpoints_node) {
-                            std::size_t ob_idx = static_cast<std::size_t>(outbounds_node - doc->data());
+                        if (!endpoints_index) {
+                            endpoints_index = doc->size();
                             doc->push_back(glaze::KdlNode{.name = "endpoints"});
-                            outbounds_node = &(*doc)[ob_idx];
-                            endpoints_node = &doc->back();
                         }
-                        endpoints_node->children.push_back(std::move(ob));
+                        (*doc)[*endpoints_index].children.push_back(std::move(ob));
                     } else {
-                        outbounds_node->children.push_back(std::move(ob));
+                        (*doc)[*outbounds_index].children.push_back(std::move(ob));
                     }
                 }
             }

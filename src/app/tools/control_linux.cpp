@@ -3,7 +3,6 @@ module;
 #include <cstddef>
 #include <sys/random.h>
 #include <sys/socket.h>
-#include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -18,8 +17,7 @@ namespace cli {
 
         auto socket_address(std::string_view path) -> std::optional<sockaddr_un> {
             sockaddr_un address{};
-            if (!path.starts_with('/') || path.size() >= sizeof(address.sun_path) ||
-                path.ends_with('/') || path.contains('\0')) return {};
+            if (!control_detail::validate_control_socket_path(path)) return {};
             address.sun_family = AF_UNIX;
             std::ranges::copy(path, address.sun_path);
             return address;
@@ -120,30 +118,5 @@ namespace cli {
                 static_cast<ssize_t>(response.size())) ++diagnostics_.reply_failed;
             return true;
         });
-    }
-
-    namespace control_detail {
-        auto send_control_once(std::string_view path, std::uint32_t owner_uid, std::span<std::string const> tokens)
-            -> std::expected<std::string, std::pair<int, std::string>> {
-            auto address = socket_address(path);
-            if (!address) return std::unexpected(std::pair{2, std::string("invalid control socket path")});
-            auto request = encode_control_request(tokens);
-            if (!request) return std::unexpected(request.error());
-            ControlFd socket(::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0));
-            timeval timeout{3, 0};
-            if (!socket || ::setsockopt(socket.get(), SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) < 0 ||
-                ::setsockopt(socket.get(), SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) < 0 ||
-                ::connect(socket.get(), reinterpret_cast<sockaddr const*>(&*address), socket_size(*address)) < 0)
-                return std::unexpected(std::pair{1, control_system_error("connect control socket", errno)});
-            if (control_peer_uid(socket.get()) != owner_uid)
-                return std::unexpected(std::pair{1, std::string("unexpected control server UID")});
-            if (::send(socket.get(), request->data(), request->size(), MSG_NOSIGNAL) != static_cast<ssize_t>(request->size()))
-                return std::unexpected(std::pair{1, control_system_error("send control request", errno)});
-            std::array<char, kControlMaxReply> bytes;
-            auto const received = ::recv(socket.get(), bytes.data(), bytes.size(), MSG_TRUNC);
-            if (received <= 0 || static_cast<std::size_t>(received) > bytes.size())
-                return std::unexpected(std::pair{1, std::string("missing or oversized control reply")});
-            return decode_control_reply(std::string_view(bytes.data(), static_cast<std::size_t>(received)));
-        }
     }
 }

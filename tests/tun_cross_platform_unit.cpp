@@ -12,6 +12,7 @@
 import std;
 import config;
 import relay;
+import relay.tun_tcp_resets;
 import rules;
 import platform.socket_options;
 import platform.network_state;
@@ -24,7 +25,9 @@ import packet.tun_network_plan;
 import packet.tun_network_darwin;
 import packet.tun_network_windows;
 import cli.tun_host;
+import cli.tun_tcp;
 import cli.tun_enabled;
+import tcp.engine;
 import dns.fakeip;
 import dns.fakeip_shared;
 import state.fakeip;
@@ -35,42 +38,6 @@ namespace {
             std::cerr << "FAIL: " << msg << '\n';
             std::exit(1);
         }
-    }
-
-    auto make_ipv4_tcp_syn(std::array<std::uint8_t, 4> src, std::uint16_t sport,
-        std::array<std::uint8_t, 4> dst, std::uint16_t dport, std::uint32_t seq) -> std::vector<std::uint8_t> {
-        std::vector<std::uint8_t> pkt(40, 0);
-        pkt[0] = 0x45; pkt[1] = 0; pkt[2] = 0; pkt[3] = 40;
-        pkt[4] = 0x12; pkt[5] = 0x34; pkt[6] = 0x40; pkt[7] = 0;
-        pkt[8] = 64; pkt[9] = 6; // TCP
-        std::ranges::copy(src, pkt.begin() + 12);
-        std::ranges::copy(dst, pkt.begin() + 16);
-        auto csum = [](std::uint32_t sum, std::span<std::uint8_t const> bytes) -> std::uint16_t {
-            for (std::size_t i = 0; i + 1 < bytes.size(); i += 2)
-                sum += (std::uint32_t(bytes[i]) << 8) | bytes[i + 1];
-            if (bytes.size() & 1u) sum += std::uint32_t(bytes.back()) << 8;
-            while (sum >> 16) sum = (sum & 0xffffu) + (sum >> 16);
-            return static_cast<std::uint16_t>(~sum);
-        };
-        std::uint16_t ip_sum = csum(0, std::span(pkt).first(20));
-        pkt[10] = static_cast<std::uint8_t>(ip_sum >> 8);
-        pkt[11] = static_cast<std::uint8_t>(ip_sum & 0xff);
-
-        pkt[20] = static_cast<std::uint8_t>(sport >> 8); pkt[21] = static_cast<std::uint8_t>(sport & 0xff);
-        pkt[22] = static_cast<std::uint8_t>(dport >> 8); pkt[23] = static_cast<std::uint8_t>(dport & 0xff);
-        pkt[24] = static_cast<std::uint8_t>(seq >> 24); pkt[25] = static_cast<std::uint8_t>(seq >> 16);
-        pkt[26] = static_cast<std::uint8_t>(seq >> 8); pkt[27] = static_cast<std::uint8_t>(seq);
-        pkt[32] = 0x50; pkt[33] = 0x02; // data offset=5, SYN=0x02
-        pkt[34] = 0xff; pkt[35] = 0xff; // window=65535
-        std::uint32_t pseudo = 6u + 20u;
-        for (int i = 0; i < 4; i += 2) {
-            pseudo += (std::uint32_t(src[i]) << 8) | src[i + 1];
-            pseudo += (std::uint32_t(dst[i]) << 8) | dst[i + 1];
-        }
-        std::uint16_t tcp_sum = csum(pseudo, std::span(pkt).subspan(20));
-        pkt[36] = static_cast<std::uint8_t>(tcp_sum >> 8);
-        pkt[37] = static_cast<std::uint8_t>(tcp_sum & 0xff);
-        return pkt;
     }
 
     auto test_protect_fd() -> void {
@@ -174,6 +141,39 @@ namespace {
 
     std::binary_semaphore bridge_failed{0};
 
+    auto test_tun_reset_backpressure() -> void {
+        using Reason = relay::TcpResetReason;
+        using Ops = cli::tun_enabled::TunTcpOps;
+        struct Host { auto notify_tx() noexcept -> void {} } host;
+        packet::MemoryLink link({1500, 1, 1500});
+        auto table = tcp::ConnectionTable::create(2, 8);
+        require(table.has_value(), "create TCP reset table");
+        tcp::MemoryEngine engine(link, *table);
+        auto open = [&](std::uint16_t port) {
+            packet::Tcp4View frame{.source={10,0,0,1}, .destination={10,0,0,2}, .source_port=port,
+                                   .destination_port=80, .sequence=99, .flags=2};
+            auto id = table->open(frame, 50, 0);
+            require(id.has_value(), "open TCP reset flow");
+            frame.flags = 0x10;
+            frame.sequence = 100;
+            frame.acknowledgement = 51;
+            frame.window = 8;
+            require(table->get(*id)->input(frame, 0).has_value(), "establish TCP reset flow");
+            return *id;
+        };
+        auto id = open(1234);
+        auto other = open(1235);
+        require(link.send(packet::Side::second, packet::Bytes{42}).has_value(), "fill TCP reset link");
+        auto expected = relay::tun_tcp_reset_counts();
+        Ops::reset_or_abort(host, *table, engine, id, Reason::connect_timeout);
+        ++expected[std::to_underlying(Reason::connect_timeout)];
+        require(relay::tun_tcp_reset_counts() == expected, "count the retained local reset once");
+        Ops::reset_or_abort(host, *table, engine, id, Reason::finish);
+        Ops::reset_or_abort(host, *table, engine, other, Reason::transfer);
+        require(!table->get(other) && relay::tun_tcp_reset_counts() == expected,
+                "repeated reset and unrelated abort do not increment reset counters");
+    }
+
     auto test_ios_bridge_e2e() -> void {
         struct Capture {
             std::mutex mutex;
@@ -194,6 +194,7 @@ namespace {
 
         auto server = relay::Server::create();
         require(server.has_value(), "create relay::Server");
+        require((*server)->set_routes({}, relay::RouteAction::block).has_value(), "block bridged TCP locally");
         config::TunInbound tun_cfg;
         tun_cfg.mtu = 1500;
         tun_cfg.interface_name = "utun-ios";
@@ -201,9 +202,11 @@ namespace {
         auto started = host.start(bridge);
         require(started.has_value() && *started == "nexus-bridge", "TunHost started on ExternalTunBridge");
 
-        // Block target in policy or let TCP SYN hit userspace TCP listener -> TCP SYN-ACK emitted!
-        auto syn = make_ipv4_tcp_syn({10, 0, 0, 2}, 41234, {198, 51, 100, 42}, 80, 0x10203040u);
-        require(nexus_core_tun_bridge_inject(syn.data(), syn.size()) == 0, "inject raw IPv4 TCP SYN");
+        auto expected_resets = relay::tun_tcp_reset_counts();
+        packet::Tcp4View client{.source={10,0,0,2}, .destination={198,51,100,42}, .source_port=41234,
+            .destination_port=80, .sequence=0x10203040u, .flags=2, .window=65535};
+        auto syn = packet::make_tcp4(client);
+        require(syn && nexus_core_tun_bridge_inject(syn->data(), syn->size()) == 0, "inject raw IPv4 TCP SYN");
 
         std::vector<std::uint8_t> reply;
         {
@@ -217,6 +220,26 @@ namespace {
             reply[16] == 10 && reply[17] == 0 && reply[18] == 0 && reply[19] == 2 &&
             ((reply[33] & 0x12) == 0x12), "valid IPv4 SYN-ACK returned from nexus-bridge");
 
+        require(relay::tun_tcp_reset_counts() == expected_resets, "SYN-ACK does not count as a reset");
+        auto syn_ack = packet::parse_tcp4(reply);
+        require(syn_ack.has_value(), "parse bridged TCP handshake");
+        client.flags = 0x10;
+        ++client.sequence;
+        client.acknowledgement = syn_ack->sequence + 1;
+        auto bytes = packet::make_tcp4(client);
+        require(bytes && nexus_core_tun_bridge_inject(bytes->data(), bytes->size()) == 0, "complete bridged TCP handshake");
+        {
+            std::unique_lock lock(cap.mutex);
+            bool got = cap.cv.wait_for(lock, std::chrono::seconds(2), [&] {
+                return std::ranges::any_of(cap.pkts, [](auto const& pkt) {
+                    auto reset = packet::parse_tcp4(pkt);
+                    return reset && reset->flags == 0x14 && reset->destination_port == 41234;
+                });
+            });
+            require(got, "local policy rejection returns a TCP reset");
+        }
+        ++expected_resets[std::to_underlying(relay::TcpResetReason::reject)];
+        require(relay::tun_tcp_reset_counts() == expected_resets, "count only the locally rejected TCP flow");
         host.stop();
         require(nexus_core_tun_bridge_enable(0, 0, nullptr, nullptr) == 0, "disable C-API TUN bridge");
 
@@ -467,6 +490,7 @@ int main() {
     test_fakeip_ranges();
     test_protect_fd();
     test_route_plans_and_attach();
+    test_tun_reset_backpressure();
     test_ios_bridge_e2e();
     test_linux_redirect_and_config_polish();
     test_p0_fd_drop_direct_protect_and_fd_sock();

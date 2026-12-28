@@ -13,6 +13,7 @@ import capy;
 import corosio;
 import config;
 import cli.proxy_dns_reload;
+import cli.dns_transports;
 import cli.proxy_providers;
 import cli.route_files;
 import policy.route_files_nxmm;
@@ -32,6 +33,7 @@ auto nexus_state(int argc, char** argv) -> int;
 auto nexus_rule_fetch(int argc, char** argv) -> int;
 
 namespace {
+#include "support/provider_publish.hpp"
     int g_failures = 0;
     auto check(bool ok, std::string_view msg) -> void {
         if (!ok) { ++g_failures; std::cerr << "FAIL: " << msg << '\n'; }
@@ -270,103 +272,26 @@ routing {{ final "auto"; }}
 )kdl", cert.string(), live_cache.string(), cert.string(), port, url_path, live_cache.string());
         };
         auto cfg_path = (tmp.path / "prov.kdl").string();
-        cli::ProxyProviderManager mgr1;
-        auto exp_a = mgr1.prepare_initial(make_cfg("/sub-a", srv.port), cfg_path, true);
+        auto exp_a = publish_provider(make_cfg("/sub-a", srv.port), cfg_path);
         check(bool(exp_a), exp_a ? "R6 P1-1 initial /sub-a ok" : exp_a.error());
-        if (exp_a) check(exp_a->contains("198.51.100.1"), "R6 P1-1 /sub-a yields node-a");
+        if (exp_a) check(exp_a->expanded_kdl.contains("198.51.100.1"), "R6 P1-1 /sub-a yields node-a");
 
-        cli::ProxyProviderManager mgr2;
-        auto exp_b = mgr2.prepare_initial(make_cfg("/sub-b", srv.port), cfg_path, true);
+        auto exp_b = publish_provider(make_cfg("/sub-b", srv.port), cfg_path);
         check(bool(exp_b), exp_b ? "R6 P1-1 switched /sub-b ok" : exp_b.error());
         check(srv.req_b_count.load() == 1 && srv.req_b_had_inm.load() == 0,
             "R6 P1-1 /sub-b received zero If-None-Match from /sub-a");
-        if (exp_b) check(exp_b->contains("198.51.100.2") && !exp_b->contains("198.51.100.1"),
+        if (exp_b) check(exp_b->expanded_kdl.contains("198.51.100.2") && !exp_b->expanded_kdl.contains("198.51.100.1"),
             "R6 P1-1 /sub-b serves node-b and never leaks node-a");
 
-        cli::ProxyProviderManager mgr3;
-        auto exp_c = mgr3.prepare_initial(make_cfg("/sub-c", srv.port), cfg_path, true);
+        auto exp_c = publish_provider(make_cfg("/sub-c", srv.port), cfg_path);
         check(!exp_c && srv.req_c_count.load() == 1, "R6 P1-1 unprompted 304 rejected");
 
         srv.stop();
-        cli::ProxyProviderManager mgr4;
-        auto exp_offline = mgr4.prepare_initial(make_cfg("/sub-offline", srv.port), cfg_path, true);
+        auto exp_offline = publish_provider(make_cfg("/sub-offline", srv.port), cfg_path);
         check(!exp_offline, "R6 P1-1 unreachable new URL never reuses old URL offline cache");
     }
 
-    auto test_r6_p1_2_remote_ruleset_sha256() -> void {
-        std::string h1(64, 'a'), h2(64, 'b'), h1_upper(64, 'A');
-        auto build_kdl = [](std::string_view r1_extra, std::string_view r2_url, std::string_view r2_extra, bool in_dns) {
-            std::string dns_rs = in_dns
-                ? std::format("rulesets {{ d1 url=\"{}\" format=\"kdl\" http-client=\"c1\"{}; }}\n    rules {{ - rule-set=\"d1\" to=\"sys\"; }}", r2_url, r2_extra)
-                : std::string{};
-            std::string route_rs2 = !in_dns
-                ? std::format("        r2 url=\"{}\" format=\"kdl\" http-client=\"c1\"{}", r2_url, r2_extra)
-                : std::string{};
-            std::string route_rule2 = !in_dns ? "- rule-set=\"r2\" to=\"direct\";" : "";
-            return std::format(R"kdl(
-inbounds {{ inbound "s" type="socks5" {{ listen "127.0.0.1:1080"; authentication "none"; }} }}
-outbounds {{ direct; }}
-dns {{
-    servers {{ local "sys"; }}
-    {}
-    final "sys"
-}}
-http-clients {{ c1 {{ outbound "direct"; domain-resolver "sys"; ca-file "/tmp/ca.pem"; }} }}
-routing {{
-    rulesets {{
-        r1 url="https://rules.test/shared.kdl" format="kdl" http-client="c1"{}
-{}
-    }}
-    rules sniff-timeout-ms=300 unknown="skip" {{ - rule-set="r1" to="direct"; {} }}
-    final "direct"
-}}
-)kdl", dns_rs, r1_extra, route_rs2, route_rule2);
-        };
-        auto c1 = config::parse_kdl(build_kdl("", "https://rules.test/shared.kdl", " sha256=\"" + h1 + "\"", true));
-        check(!c1 && c1.error().contains("conflicting sha256"), "R6 P1-2 rejects unpinned route + pinned DNS same URL");
-        auto c2 = config::parse_kdl(build_kdl(" sha256=\"" + h1 + "\"", "https://rules.test/shared.kdl", " sha256=\"" + h2 + "\"", false));
-        check(!c2 && c2.error().contains("conflicting sha256"), "R6 P1-2 rejects differing sha256 on same URL");
-        auto c3 = config::parse_kdl(build_kdl(" sha256=\"" + h1 + "\"", "https://RULES.TEST:443/shared.kdl", "", true));
-        check(!c3 && c3.error().contains("conflicting sha256"), "R6 P1-2 normalizes URL host/port for sha256 conflict");
-        auto c4 = config::parse_kdl(build_kdl(" sha256=\"" + h1 + "\"", "https://rules.test/shared.kdl", " sha256=\"" + h1_upper + "\"", true));
-        check(bool(c4), c4 ? "R6 P1-2 identical sha256 case-insensitive ok" : c4.error());
-
-        std::string const body = "rule type=\"domain\" value=\"a.test\"\n";
-        std::string const good_sha = sha256_hex(body), bad_sha(64, 'f');
-        auto base = config::parse_kdl(build_kdl("", "https://rules.test/other.kdl", "", true));
-        check(bool(base), base ? "base remote config ok" : base.error());
-        if (!base) return;
-        {
-            auto prog = *base;
-            prog.ordered_tcp = config::OrderedTcpConfig{.sniff_timeout_ms = 100, .skip_unknown = true, .udp = true};
-            config::BlockRules unpinned{.format = config::RuleFormat::kdl, .url = "https://rules.test/shared.kdl", .http_client = "c1"};
-            config::BlockRules pinned = unpinned;
-            pinned.sha256 = bad_sha;
-            prog.route_sets = {{"r1", unpinned}, {"r2", pinned}};
-            prog.ordered_tcp->rules.push_back({.set_index = 0, .action = config::OrderedTcpAction::route, .domain = config::OrderedTcpDomain::explicit_target, .outbound = 0, .outbound_name = "direct"});
-            prog.ordered_tcp->rules.push_back({.set_index = 1, .action = config::OrderedTcpAction::route, .domain = config::OrderedTcpDomain::explicit_target, .outbound = 0, .outbound_name = "direct"});
-            route_config::RuleFileInput in("/tmp/r6.kdl");
-            in.seed("https://rules.test/shared.kdl", body);
-            auto loaded = route_config::load_route_files(prog, in);
-            check(!loaded && loaded.error().contains("SHA-256"), "R6 P1-2 load_route_files verifies per-ref sha256");
-            cli::run_detail::RemoteRulesetManager mgr;
-            auto fi = mgr.fetch_initial(prog, "", in);
-            check(!fi && fi.error().contains("conflicting sha256"), "R6 P1-2 RemoteRulesetManager rejects conflicting sha256");
-            prog.route_sets[1].file.sha256 = good_sha;
-            check(route_config::load_route_files(prog, in).has_value(), "R6 P1-2 matching sha256 passes load_route_files");
-        }
-        {
-            auto prog = *base;
-            prog.dns->rule_files[0].file.url = "https://rules.test/shared.kdl";
-            prog.dns->rule_files[0].file.sha256 = bad_sha;
-            route_config::RuleFileInput in("/tmp/r6.kdl");
-            in.seed("https://rules.test/shared.kdl", body);
-            auto loaded = route_config::load_dns_rules(*prog.dns, in);
-            check(!loaded && loaded.error().contains("SHA-256"), "R6 P1-2 load_dns_rules rejects mismatched sha256");
-            prog.dns->rule_files[0].file.sha256 = good_sha;
-            check(route_config::load_dns_rules(*prog.dns, in).has_value(), "R6 P1-2 load_dns_rules accepts matching sha256");
-        }
-    }
+#include "support/remote_ruleset_validation.hpp"
 
     auto count_nxmm_files(std::filesystem::path const& dir, std::uint64_t& total_bytes) -> std::size_t {
         total_bytes = 0; std::size_t count = 0; std::error_code ec;
@@ -417,11 +342,11 @@ routing {{
         auto cfg_file = tmp.path / "state_clear.kdl"; write_file(cfg_file, make_cfg(p1));
         std::string a0 = "state", a1 = "clear-cache", a2 = "--config", a3 = cfg_file.string(), a4 = "--rulesets";
         char* argv_state[] = {a0.data(), a1.data(), a2.data(), a3.data(), a4.data()};
-        check(nexus_state(5, argv_state) == 0 && count_nxmm_files(nxmm_dir, bytes) == 0, "R6 P2-4 nexus state clear-cache clears cache/nxmm");
+        check(nexus_state(5, argv_state) == 0 && count_nxmm_files(nxmm_dir, bytes) == 0, "R6 P2-4 nxc state clear-cache clears cache/nxmm");
         load_srs(p2); check(count_nxmm_files(nxmm_dir, bytes) == 1, "R6 P2-4 repopulated cache/nxmm for fetch clear");
         std::string f0 = "fetch", f1 = "--clear-cache", f2 = cache_dir.string();
         char* argv_fetch[] = {f0.data(), f1.data(), f2.data()};
-        check(nexus_rule_fetch(3, argv_fetch) == 0 && count_nxmm_files(nxmm_dir, bytes) == 0, "R6 P2-4 nexus rule fetch --clear-cache clears cache/nxmm");
+        check(nexus_rule_fetch(3, argv_fetch) == 0 && count_nxmm_files(nxmm_dir, bytes) == 0, "R6 P2-4 nxc rule fetch --clear-cache clears cache/nxmm");
     }
 
     auto test_r3_b1_l1_external_fallback_delay(TempDir const& tmp) -> void {
@@ -484,6 +409,7 @@ auto main() -> int {
     TempDir tmp("nexus-r6-cache");
     test_r6_p1_1_provider_cache_url_identity(tmp);
     test_r6_p1_2_remote_ruleset_sha256();
+    test_shared_remote_nxmm();
     test_r6_p2_4_nxmm_budget_and_clear(tmp);
     test_r3_b1_l1_external_fallback_delay(tmp);
     if (g_failures != 0) { std::cerr << g_failures << " failure(s)\n"; return 1; }

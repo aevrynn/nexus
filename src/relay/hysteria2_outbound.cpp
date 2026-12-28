@@ -413,8 +413,6 @@ namespace relay {
         if (host.empty() || !port || !timeout || timeout>3600000 || !options.valid() || options.keepalive_configured() || options.bind_address_no_port.has_value() || options.multipath_tcp.has_value() ||
             tuning.pool_idle_timeout_ms<1000 || tuning.pool_idle_timeout_ms>86400000)
             return std::unexpected("invalid or unsupported Hysteria2 dial options");
-        auto shape=tls::parse_fingerprint(config::tls_fingerprint_name(fingerprint));
-        if (!shape) return std::unexpected("invalid TLS fingerprint configuration");
         auto group=exchange==TlsKeyExchange::x25519 ? std::uint16_t{0x001d} : std::uint16_t{0x11ec};
         h::TransportOptions transport{std::chrono::milliseconds(handshake_ms),std::chrono::milliseconds(idle_ms),native_bytes,udp};
         transport.receive_windows=windows;transport.max_udp_payload_size=max_udp_payload_size;transport.disable_path_mtu_discovery=disable_path_mtu_discovery;
@@ -427,7 +425,7 @@ namespace relay {
         transport.hop_interval_max=std::chrono::milliseconds(hop_interval_max_ms);
         auto ech_profile = quic_ech::Profile::load(ech, server_name, dns_available);
         if (!ech_profile) return std::unexpected(ech_profile.error());
-        auto client=h::ClientProfile::load(server_name,ca_file,password_file,group,exchange==TlsKeyExchange::x25519_mlkem768_only,transport,salamander_file,*shape,pins);
+        auto client=h::ClientProfile::load(server_name,ca_file,password_file,group,exchange==TlsKeyExchange::x25519_mlkem768_only,transport,salamander_file,fingerprint,pins);
         if (!client) return std::unexpected(client.error());
         auto profile=std::make_unique<Profile>(std::string(host),port,bootstrap,timeout,std::move(*client),udp,lazy_tcp_response,tuning.connection_reuse,tuning.max_streams_per_connection,std::chrono::milliseconds(tuning.pool_idle_timeout_ms),options,std::move(*ech_profile));auto* borrowed=profile.get();
         TunnelFactory factory{[profile=std::move(profile)](Session& session,corosio::io_context& context,bool local,TcpSocketOptions const*) -> pro::proxy<TunnelFacade> {

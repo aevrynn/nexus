@@ -123,13 +123,6 @@ namespace relay::vless_xhttp {
             co_return *result;
         }
         auto write(std::span<std::uint8_t const> data) { session.touched = Clock::now(); return incoming.send(data); }
-        auto cancel() noexcept -> void { session.close(); }
-    };
-
-    struct MuxLookup {
-        auto operator()(Session& session, corosio::io_context& context, std::string name, std::uint16_t port, Clock::time_point until) const {
-            return resolve_udp_domain(session, context, std::move(name), port, until);
-        }
     };
 
     template<class Incoming>
@@ -190,13 +183,14 @@ namespace relay::vless_xhttp {
             if (!co_await incoming.complete_dial(true, deadline)) co_return capy::results<>{};
             session.relaying = true;
             MuxStream lower{session, incoming};
+            vless_mux::TaskStream transport{session, lower};
             if (session.ordered_tcp) {
-                co_await vless_mux::serve_xudp_routed(session, context, policy, lower);
+                co_await vless_mux::serve_xudp_routed(session, context, policy, transport);
                 co_return capy::results<>{};
             }
-            vless_mux::Resolver<Session, MuxLookup> resolver{session, context};
+            vless_mux::Resolver resolver{session, context};
             auto source = source_endpoint(session, policy);
-            vless_mux::Server mux(lower, resolver, policy, 0, 65535, source ? &*source : nullptr, session.auth_user,
+            vless_mux::Server<> mux(transport, resolver, policy, 0, 65535, source ? &*source : nullptr, session.auth_user,
                 session.direct_tcp_options ? &session.direct_tcp_options->binding : nullptr, vless_mux::FlowAccounting(session));
             (void)co_await capy::when_all(vless_mux::read(session, mux), vless_mux::poll(session, mux), vless_mux::timeout(session, mux, resolver));
             co_return capy::results<>{};

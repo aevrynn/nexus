@@ -46,8 +46,7 @@ namespace relay {
         if (needs_process && (!owner->executables.empty() || !owner->executable.empty() || !owner->package_name.empty())) {
             auto& ex = ensure_mutable_extras();
             if (!owner->executables.empty()) {
-                ex.process_path = owner->executables.front();
-                ex.process_paths = std::move(owner->executables);
+                ex.set_process_paths(std::move(owner->executables));
             } else if (!owner->executable.empty()) {
                 ex.process_path = std::move(owner->executable);
             }

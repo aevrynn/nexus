@@ -31,6 +31,7 @@ export namespace net::stream_datagrams {
         std::optional<std::vector<std::uint8_t>> dns_reply;
         std::optional<std::string> resolved_domain{};
         std::uint16_t resolved_port = 0;
+        bool replaced_address = false;
         std::uint32_t idle_timeout_ms = 0; // Zero selects the listener's fallback for this packet.
     };
     using OrderedSniffer=functional::move_only_function<capy::task<sniff::QuicProbeResult>(

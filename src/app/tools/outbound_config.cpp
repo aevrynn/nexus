@@ -344,25 +344,36 @@ namespace cli {
     }
 
     namespace {
-        auto hash_secret_paths(std::vector<std::string>& paths, std::vector<std::pair<std::string, std::string>> const& extra_hashes = {},
-                               std::vector<std::pair<std::string, std::string>> const& prehashed = {}) -> std::expected<std::string, std::string> {
-            std::vector<std::pair<std::string, std::string>> items = prehashed;
-            std::ranges::sort(items);
-            items.erase(std::unique(items.begin(), items.end(), [](auto const& a, auto const& b) { return a.first == b.first; }), items.end());
+        using SecretHashes = std::vector<std::pair<std::string, std::string>>;
+        auto hash_secret_paths(std::vector<std::string>& paths, SecretHashes const& extra_hashes = {},
+                               SecretHashes prehashed = {}) -> std::expected<std::string, std::string> {
+            std::ranges::sort(prehashed);
+            prehashed.erase(std::unique(prehashed.begin(), prehashed.end(),
+                [](auto const& a, auto const& b) { return a.first == b.first; }), prehashed.end());
             std::ranges::sort(paths);
             paths.erase(std::unique(paths.begin(), paths.end()), paths.end());
+            // Merge the two sorted runs directly into the canonical path/NUL/digest stream.
+            // A hosts file already read by the resolver must use that exact digest.
+            std::string summary;
+            summary.reserve((prehashed.size() + paths.size() + extra_hashes.size()) * 64);
+            auto append = [&](std::string_view key, std::string_view digest) {
+                summary.append(key); summary.push_back('\0'); summary.append(digest);
+            };
+            auto known = prehashed.begin();
             for (auto const& path : paths) {
-                if (std::ranges::any_of(items, [&](auto const& e) { return e.first == path; })) continue;
+                while (known != prehashed.end() && known->first < path) {
+                    append(known->first, known->second);
+                    ++known;
+                }
+                if (known != prehashed.end() && known->first == path) continue;
                 auto content = ::rulefile::read_regular_file(path);
                 if (!content) return std::unexpected("outbound credential file " + path + ": " + content.error());
                 auto digest = ::state::fingerprint(std::as_bytes(std::span(*content)));
                 if (!content->empty()) utility::secure_zero(content->data(), content->size());
-                items.emplace_back(path, std::string(reinterpret_cast<char const*>(digest.data()), digest.size()));
+                append(path, {reinterpret_cast<char const*>(digest.data()), digest.size()});
             }
-            std::ranges::sort(items);
-            std::string summary; summary.reserve((items.size() + extra_hashes.size()) * 64);
-            for (auto const& [k, d] : items) { summary.append(k); summary.push_back('\0'); summary.append(d); }
-            for (auto const& [k, d] : extra_hashes) { summary.append(k); summary.push_back('\0'); summary.append(d); }
+            for (; known != prehashed.end(); ++known) append(known->first, known->second);
+            for (auto const& [k, d] : extra_hashes) append(k, d);
             auto master = ::state::fingerprint(std::as_bytes(std::span(summary)));
             return std::string(reinterpret_cast<char const*>(master.data()), master.size());
         }
@@ -404,7 +415,10 @@ namespace cli {
 
     auto system_endpoint_secrets_fingerprint(config::Config const& cfg, route_config::RuleFileInput* rule_input,
         std::optional<functional::function_ref<std::optional<std::string>(std::size_t)>> hosts_lookup) -> std::expected<std::string, std::string> {
-        std::vector<std::string> paths; std::vector<std::pair<std::string, std::string>> hosts_hashes; bool uses_dns_view = false;
+        if (std::ranges::none_of(cfg.endpoints, [](auto const& ep) {
+                return ep.kind == config::EndpointKind::masque_server || ep.is_system();
+            })) return std::string{};
+        std::vector<std::string> paths; SecretHashes hosts_hashes; bool uses_dns_view = false;
         auto add = [&](std::string_view p) { if (!p.empty()) paths.emplace_back(p); }; auto add_opt = [&](std::optional<std::string> const& p) { if (p && !p->empty()) paths.push_back(*p); }; auto add_fm = [&](auto const& fm) { if (fm) for (auto const& u : fm->udp) add(u.salamander.password_file); };
         auto add_slot = [&](std::size_t idx, std::optional<std::size_t>& next_det, std::optional<std::size_t>& hop_boot) {
             std::size_t base = 2;
@@ -478,6 +492,6 @@ namespace cli {
             }
             std::ranges::sort(dns_hashes);
         }
-        return hash_secret_paths(paths, dns_hashes, hosts_hashes);
+        return hash_secret_paths(paths, dns_hashes, std::move(hosts_hashes));
     }
 }

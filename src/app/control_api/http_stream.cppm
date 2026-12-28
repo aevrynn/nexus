@@ -23,10 +23,33 @@ export namespace control_api::http_detail {
         "Cache-Control: no-store\r\nConnection: close\r\n\r\n";
 
     enum class StreamKind : std::uint8_t { none, logs, status, connections };
+    inline constexpr std::size_t kMaxRequestBytes = 64 * 1024;
+    enum class RequestStatus { incomplete, ready, invalid_length, too_large };
+
+    // Store offsets only. The request buffer can move between reads.
+    struct RequestFraming {
+        std::size_t header_end = std::string_view::npos;
+        std::size_t request_size = 0;
+
+        auto update(std::string_view input, std::size_t previous_size) noexcept -> RequestStatus {
+            if (header_end == input.npos) {
+                // The terminator can straddle the boundary between two reads.
+                auto end = input.find("\r\n\r\n", previous_size > 3 ? previous_size - 3 : 0);
+                if (end == input.npos) return RequestStatus::incomplete;
+                auto length = parse_content_length(input.substr(0, end));
+                if (!length) return RequestStatus::invalid_length;
+                if (*length > kMaxRequestBytes) return RequestStatus::too_large;
+                header_end = end;
+                request_size = header_end + 4 + *length;
+            }
+            return input.size() >= request_size ? RequestStatus::ready : RequestStatus::incomplete;
+        }
+    };
 
     struct Peer {
         Fd fd{Fd::kInvalidHandle};
         std::string in;
+        RequestFraming framing;
         std::string out;
         std::size_t out_offset = 0;
         bool writing = false;
@@ -48,7 +71,7 @@ export namespace control_api::http_detail {
     };
 
     struct ParsedHttpRequest {
-        std::string_view method, path, query, headers, body;
+        std::string_view method, path, query, headers, body, target;
         bool valid = false;
     };
 
@@ -68,17 +91,16 @@ export namespace control_api::http_detail {
             query = target.substr(q + 1);
         }
         auto headers = first_eol == std::string_view::npos ? std::string_view{} : head.substr(first_eol + 2);
-        return {method, path, query, headers, body, true};
+        return {method, path, query, headers, body, target, true};
     }
 
     inline auto detect_stream_kind(std::string_view method, std::string_view path, std::string_view query) -> StreamKind {
-        if (method != "GET") return StreamKind::none;
+        if (method != "GET" || query.empty()) return StreamKind::none;
+        auto kind = path == "/v1/logs" ? StreamKind::logs : path == "/v1/status" ? StreamKind::status :
+            path == "/v1/connections" ? StreamKind::connections : StreamKind::none;
+        if (kind == StreamKind::none) return kind;
         auto flag = parse_query_param(query, "stream");
-        if (!flag || (*flag != "1" && *flag != "true")) return StreamKind::none;
-        if (path == "/v1/logs") return StreamKind::logs;
-        if (path == "/v1/status") return StreamKind::status;
-        if (path == "/v1/connections") return StreamKind::connections;
-        return StreamKind::none;
+        return flag && (*flag == "1" || *flag == "true") ? kind : StreamKind::none;
     }
 
     inline auto parse_stream_interval_ms(std::string_view query) -> std::chrono::milliseconds {
@@ -122,8 +144,6 @@ export namespace control_api::http_detail {
         return {};
     }
 
-    inline constexpr std::array<std::string_view, 3> log_filter_keys{"level", "domain", "search"};
-
     inline auto poll_logs(StreamCommandFn command, std::string_view cursor,
         std::span<std::string const> filters = {}) -> std::expected<std::string, std::string> {
         // Normal cursors are decimal uint64 values. Preserve longer client inputs.
@@ -135,8 +155,8 @@ export namespace control_api::http_detail {
             std::ranges::copy(cursor, std::ranges::copy(prefix, storage.begin()).out);
             since = {storage.data(), prefix.size() + cursor.size()};
         } else since = overflow.assign(prefix).append(cursor);
-        std::array<std::string_view, 4 + log_filter_keys.size()> args{"logs", since, "limit=64"};
-        if (filters.size() > log_filter_keys.size()) return std::unexpected("too-many-log-filters");
+        std::array<std::string_view, 4 + kMaxLogFilters> args{"logs", since, "limit=64"};
+        if (filters.size() > kMaxLogFilters) return std::unexpected("too-many-log-filters");
         std::ranges::copy(filters, args.begin() + 3);
         args[3 + filters.size()] = "stream";
         return command(std::span(args).first(4 + filters.size()));
@@ -144,7 +164,13 @@ export namespace control_api::http_detail {
 
     inline auto setup_sse_peer(Peer& peer, StreamKind kind, std::string_view query,
         StreamClock::time_point now, StreamSnapshotFn fetch_snap,
-        std::size_t max_out = kMaxSseOutBytes, std::size_t max_page = kMaxConnectionsPerPage) -> void {
+        std::size_t max_out = kMaxSseOutBytes, std::size_t max_page = kMaxConnectionsPerPage) -> bool {
+        if (kind == StreamKind::logs) {
+            auto params = parse_log_query(query, true);
+            if (!params) return false;
+            if (!params->cursor.empty()) peer.stream_cursor = std::move(params->cursor);
+            peer.stream_filters = std::move(params->args);
+        }
         peer.stream = kind;
         if (!peer.cors_origin.empty()) {
             peer.out = std::format(
@@ -160,11 +186,6 @@ export namespace control_api::http_detail {
         peer.last_sse_write = now;
         peer.deadline = now + kSseStallDeadline;
         if (kind == StreamKind::logs) {
-            if (auto v = parse_query_param(query, "since"); v && !v->empty()) peer.stream_cursor = *v;
-            peer.stream_filters.clear();
-            for (auto k : log_filter_keys)
-                if (auto v = parse_query_param(query, k); v && !v->empty())
-                    peer.stream_filters.push_back(std::string(k) + "=" + *v);
             peer.stream_interval = std::chrono::milliseconds(100);
             peer.next_stream_poll = now;
         } else {
@@ -174,6 +195,7 @@ export namespace control_api::http_detail {
             peer.out += frame;
             peer.next_stream_poll = now + peer.stream_interval;
         }
+        return true;
     }
 
     inline auto tick_sse_peer(Peer& peer, StreamClock::time_point now,
@@ -423,77 +445,5 @@ export namespace control_api::http_detail {
             min_wait = std::min(min_wait, std::max(rem, std::chrono::milliseconds(1)));
         }
         return min_wait;
-    }
-
-    inline auto render_endpoints_array_json(std::span<control_api::EndpointStatusMetric const> items) -> std::string {
-        std::string out = "[";
-        for (std::size_t i = 0; i < items.size(); ++i) {
-            if (i) out.push_back(',');
-            auto const& e = items[i];
-            out += std::format("{{\"name\":{},\"type\":{},\"state\":{},\"system\":{}",
-                json_escape(e.name), json_escape(e.type), json_escape(e.state), e.system ? "true" : "false");
-            if (!e.display_name.empty()) out += std::format(",\"display_name\":{}", json_escape(e.display_name));
-            if (!e.role.empty()) out += std::format(",\"role\":{}", json_escape(e.role));
-            if (!e.interface_name.empty()) out += std::format(",\"interface_name\":{}", json_escape(e.interface_name));
-            if (e.latency_ms) out += std::format(",\"latency_ms\":{}", *e.latency_ms);
-            if (e.peers) out += std::format(",\"peers\":{}", *e.peers);
-            if (!e.addresses.empty()) out += std::format(",\"addresses\":{}", render_string_array_json(e.addresses));
-            if (!e.detail.empty()) out += std::format(",\"detail\":{}", json_escape(e.detail));
-            if (e.needs_login) out += ",\"needs_login\":true";
-            if (!e.auth_url.empty()) out += std::format(",\"auth_url\":{}", json_escape(e.auth_url));
-            out.push_back('}');
-        }
-        out.push_back(']');
-        return out;
-    }
-
-    inline auto render_endpoints_json(control_api::ControlSnapshot const& snap) -> std::string {
-        return std::format("{{\"endpoints\":{}}}\n", render_endpoints_array_json(snap.endpoints));
-    }
-
-    inline auto render_outbounds_json(control_api::ControlSnapshot const& snap) -> std::string {
-        std::string out = "{\"groups\":[";
-        for (std::size_t i = 0; i < snap.groups.size(); ++i) {
-            if (i) out.push_back(',');
-            auto const& g = snap.groups[i];
-            out += std::format("{{\"name\":{},\"mode\":{},\"selected\":{},\"override\":{}",
-                json_escape(g.name), json_escape(g.mode), json_escape(g.selected), g.manual_override ? "true" : "false");
-            if (!g.display_name.empty()) out += std::format(",\"display_name\":{}", json_escape(g.display_name));
-            if (!g.selected_display_name.empty()) out += std::format(",\"selected_display_name\":{}", json_escape(g.selected_display_name));
-            if (!g.selected_udp.empty() && g.selected_udp != g.selected) {
-                out += std::format(",\"selected_udp\":{}", json_escape(g.selected_udp));
-                if (!g.selected_udp_display_name.empty()) out += std::format(",\"selected_udp_display_name\":{}", json_escape(g.selected_udp_display_name));
-            }
-            out += ",\"members\":[";
-            for (std::size_t j = 0; j < g.members.size(); ++j) {
-                if (j) out.push_back(',');
-                auto const& m = g.members[j];
-                out += std::format("{{\"name\":{},\"state\":{}", json_escape(m.name), json_escape(m.state));
-                if (!m.display_name.empty()) out += std::format(",\"display_name\":{}", json_escape(m.display_name));
-                if (!m.type.empty()) out += std::format(",\"type\":{}", json_escape(m.type));
-                if (!m.protocol.empty()) out += std::format(",\"protocol\":{}", json_escape(m.protocol));
-                if (!m.kind.empty()) out += std::format(",\"kind\":{}", json_escape(m.kind));
-                if (m.version) out += std::format(",\"version\":{}", *m.version);
-                if (m.system) out += *m.system ? ",\"system\":true" : ",\"system\":false";
-                if (!m.interface_name.empty()) out += std::format(",\"interface_name\":{}", json_escape(m.interface_name));
-                if (m.latency_ms) out += std::format(",\"latency_ms\":{}", *m.latency_ms);
-                if (m.ewma_ms) out += std::format(",\"ewma_ms\":{}", *m.ewma_ms);
-                if (m.last_status) out += std::format(",\"last_status\":{}", *m.last_status);
-                if (m.breaker_open) out += ",\"breaker_open\":true";
-                out.push_back('}');
-            }
-            out += "]}";
-        }
-        out += "]}\n";
-        return out;
-    }
-
-    inline auto render_outbounds_response_json(control_api::ControlSnapshot const& snap) -> std::string {
-        auto out = render_outbounds_json(snap);
-        if (!snap.endpoints.empty() && out.ends_with("}\n")) {
-            out.resize(out.size() - 2);
-            out += std::format(",\"endpoints\":{}}}\n", render_endpoints_array_json(snap.endpoints));
-        }
-        return out;
     }
 }

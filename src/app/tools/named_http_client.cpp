@@ -109,9 +109,9 @@ namespace {
 
 }
 
-NamedHttpClient::NamedHttpClient(config::Config value,std::size_t selected,ConnectRequest target,std::string host,
+NamedHttpClient::NamedHttpClient(config::Config&& value,ConnectRequest target,std::string host,
     tls::ShapedClientProfile profile,std::vector<cli::DnsProtection> transports)
-    :config_(std::move(value)),index_(selected),destination_(std::move(target)),authority_(std::move(host)),
+    :config_(std::move(value)),destination_(std::move(target)),authority_(std::move(host)),
      tls_(std::move(profile)),dns_transports_(std::move(transports)) {}
 
 NamedHttpClient::~NamedHttpClient() {
@@ -128,10 +128,10 @@ NamedHttpClient::~NamedHttpClient() {
     }
 }
 
-auto NamedHttpClient::create(config::Config config,std::string_view name,std::string_view authority)
+auto NamedHttpClient::create(config::Config const& source,std::string_view name,std::string_view authority)
     -> std::expected<std::unique_ptr<NamedHttpClient>,std::string> {
-    auto selected=std::ranges::find(config.http_clients,name,&config::NamedHttpClient::name);
-    if (selected==config.http_clients.end() || !config.dns) return std::unexpected("invalid named HTTP client");
+    auto selected=std::ranges::find(source.http_clients,name,&config::NamedHttpClient::name);
+    if (selected==source.http_clients.end() || !source.dns) return std::unexpected("invalid named HTTP client");
     if (authority.empty() || std::ranges::any_of(authority,[](unsigned char c) {
         return c<=0x20 || c>=0x7f || c=='@' || c=='#' || c=='\\' || c=='/' || c=='?';
     })) return std::unexpected("invalid HTTPS authority");
@@ -145,6 +145,7 @@ auto NamedHttpClient::create(config::Config config,std::string_view name,std::st
     if (selected->protocol==Protocol::http2 && !fetch::http2_enabled)
         return std::unexpected("HTTP/2 rule fetch is unavailable in this build");
 
+    auto config = cli::http_fetch_config(source, std::vector(1, *selected));
     namespace network = ::platform::network;
     std::shared_ptr<network::Monitor> monitor;
     config::attach_source_monitor(config, monitor);
@@ -168,9 +169,7 @@ auto NamedHttpClient::create(config::Config config,std::string_view name,std::st
     auto profile=tls::ClientProfile::load(destination.host,selected->ca_file,
         exchange==KeyExchange::x25519 ? 0x001d : 0x11ec,exchange==KeyExchange::x25519_mlkem768_only,offer);
     if (!profile) return std::unexpected(std::move(profile.error()));
-    auto fingerprint=tls::parse_fingerprint(config::tls_fingerprint_name(selected->fingerprint));
-    if (!fingerprint) return std::unexpected("invalid HTTP client TLS fingerprint");
-    auto shaped=tls::ShapedClientProfile::create(std::move(*profile),*fingerprint,selected->record_size_limit);
+    auto shaped=tls::ShapedClientProfile::create(std::move(*profile),selected->fingerprint,selected->record_size_limit);
     if (!shaped) return std::unexpected(std::move(shaped.error()));
 
     // A named client resolves its authority through its explicit resolver. Its
@@ -184,8 +183,7 @@ auto NamedHttpClient::create(config::Config config,std::string_view name,std::st
     }
     auto transports=cli::prepare_dns_transports(config);
     if (!transports) return std::unexpected(std::move(transports.error()));
-    auto index=static_cast<std::size_t>(selected-config.http_clients.begin());
-    auto client=std::unique_ptr<NamedHttpClient>(new NamedHttpClient(std::move(config),index,std::move(destination),
+    auto client=std::unique_ptr<NamedHttpClient>(new NamedHttpClient(std::move(config),std::move(destination),
         std::string(authority),std::move(*shaped),std::move(*transports)));
     if (client->settings().outbound_index!=0 || cli::uses_proxy_dns(client->config_.dns)) {
         auto created=relay::Server::create();
@@ -202,7 +200,7 @@ auto NamedHttpClient::create(config::Config config,std::string_view name,std::st
 }
 
 auto NamedHttpClient::executor() noexcept -> io::io_context& {return server_ ? server_->executor_context() : *direct_;}
-auto NamedHttpClient::settings() const noexcept -> config::NamedHttpClient const& {return config_.http_clients[index_];}
+auto NamedHttpClient::settings() const noexcept -> config::NamedHttpClient const& {return config_.http_clients.front();}
 auto NamedHttpClient::allows_http3_alternative() const noexcept -> bool {
     return fetch::http3_enabled && settings().protocol==Protocol::automatic;
 }

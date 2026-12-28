@@ -1,38 +1,22 @@
 #!/usr/bin/env python3
-"""Verify Wave 22 core config-boundary CLI primitives:
-- nexus check [--config|--config-dir] [--host-override] [--print-merged]
-- nexus run [--host-override] --config (both flag orders) + SIGHUP hot-reload persistence
-- nexus convert-config --emit-nodes-json (URI, base64, JSON escaping, 0600 secrets)
-- AST round-trip across real docs/configuration/examples/*.kdl configs
-"""
+"""Check configuration composition, protected inputs and the Linux CLI boundary."""
 import base64
 import json
 import os
-import signal
 import socket
 import stat
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 
-
-def pick_free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+from e2e_harness import exact, free_port, line, listener_ports, nexus_process, process, reload_signal, tools_binary
 
 
-def wait_port(port: int, timeout: float = 5.0) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                return
-        except OSError:
-            time.sleep(0.05)
-    raise AssertionError(f"port {port} did not become reachable")
+def check_listener(port: int) -> None:
+    with socket.create_connection(("127.0.0.1", port), timeout=3) as sock:
+        sock.sendall(b"\x05\x01\x00")
+        assert exact(sock, 2) == b"\x05\x00"
 
 
 def run_cli(nexus: str, *args: str, stdin_text: str | None = None) -> subprocess.CompletedProcess:
@@ -134,7 +118,7 @@ def test_check_and_host_override(nexus: str, root: Path, repo: Path) -> None:
         '}\n'
         'state { directory "' + str(root / "state") + '"; }\n'
     )
-    rr_rich = run_cli(nexus, "check", "--config", str(rich), "--host-override", str(rich_ov), "--print-merged")
+    rr_rich = run_cli(tools_binary(nexus), "provider", "sync", "--config", str(rich), "--host-override", str(rich_ov), "--print-merged")
     assert rr_rich.returncode == 0, f"rich round-trip failed: {rr_rich.stderr}"
     assert "sys-tun" not in rr_rich.stdout and "host-tun" in rr_rich.stdout and "Prov-Node" in rr_rich.stdout, rr_rich.stdout
     rich_eff = root / "rich-eff.kdl"
@@ -164,14 +148,14 @@ def test_check_and_host_override(nexus: str, root: Path, repo: Path) -> None:
     assert r_ord.returncode == 0, r_ord.stderr
     assert "base-tun" not in r_ord.stdout and "new-tun" in r_ord.stdout, r_ord.stdout
 
-    # 6. check --print-merged with password-bearing proxy-provider materializes 0600 secrets so printed KDL is runnable
+    # 6. Only the provider tool reads subscriptions and materializes credentials.
     sub_dir = root / "prov-merged"
     sub_dir.mkdir()
     sub_file = sub_dir / "sub.txt"
     sub_cache = sub_dir / "cache"
     sub_file.write_text("trojan://merged-pass-v1@198.51.100.10:443?sni=edge.test#edge\n")
     prov_cfg = sub_dir / "prov.kdl"
-    p_merged = pick_free_port()
+    p_merged = free_port()
     prov_cfg.write_text(
         f'certificate {{ store "system"; }}\n'
         f'proxy-providers {{\n  provider "sub" {{ type "file"; path "{sub_file}"; cache-dir "{sub_cache}"; }}\n}}\n'
@@ -179,43 +163,44 @@ def test_check_and_host_override(nexus: str, root: Path, repo: Path) -> None:
         f'outbounds {{ direct "direct"; selector "g" {{ use "sub"; }} }}\n'
         f'routing {{ final "g"; }}\n'
     )
-    # check WITHOUT --print-merged must write ZERO secret files
-    r_ro = run_cli(nexus, "check", "-c", str(prov_cfg))
+    tools = tools_binary(nexus)
+    for command in ("check", "run"):
+        rejected = run_cli(nexus, command, "-c", str(prov_cfg))
+        assert rejected.returncode != 0 and "provider sync" in rejected.stderr, rejected
+    r_ro = run_cli(tools, "provider", "inspect", "-c", str(prov_cfg))
     assert r_ro.returncode == 0, r_ro.stderr
-    assert not list(sub_cache.rglob("*.secret")) if sub_cache.exists() else True
-    # check --print-merged on invalid config must also write ZERO secret files
+    assert not list(sub_cache.rglob("*.secret"))
+    # A rejected expansion must leave credentials and output untouched.
     bad_prov_cfg = sub_dir / "bad-prov.kdl"
     bad_prov_cfg.write_text(prov_cfg.read_text().replace('final "g"', 'final "missing-outbound"'))
-    r_bad_pm = run_cli(nexus, "check", "-c", str(bad_prov_cfg), "--print-merged")
-    assert r_bad_pm.returncode != 0
-    assert not list(sub_cache.rglob("*.secret")) if sub_cache.exists() else True
-    # check --print-merged on valid config writes 0600 secret and outputs standalone runnable KDL
-    r_pm1 = run_cli(nexus, "check", "-c", str(prov_cfg), "--print-merged")
+    bad_fetch = run_cli(tools, "tools", "fetch", "http://127.0.0.1:1/", "--config", str(bad_prov_cfg))
+    assert bad_fetch.returncode == 1 and "config parse:" in bad_fetch.stderr, bad_fetch
+    assert not list(sub_cache.rglob("*.secret")), "fetch wrote credentials for an invalid configuration"
+    r_bad_pm = run_cli(tools, "provider", "sync", "-c", str(bad_prov_cfg), "--print-merged")
+    assert r_bad_pm.returncode != 0 and not r_bad_pm.stdout
+    eff_kdl = sub_dir / "00-effective.kdl"
+    eff_kdl.write_text("last known good")
+    bad_out = run_cli(tools, "provider", "sync", "-c", str(bad_prov_cfg), "-o", str(eff_kdl))
+    assert bad_out.returncode != 0 and eff_kdl.read_text() == "last known good"
+    assert not list(sub_cache.rglob("*.secret"))
+    r_pm1 = run_cli(tools, "provider", "sync", "-c", str(prov_cfg), "--print-merged")
     assert r_pm1.returncode == 0, r_pm1.stderr
     assert "proxy-providers" not in r_pm1.stdout and "password-file" in r_pm1.stdout, r_pm1.stdout
     secs_v1 = list(sub_cache.rglob("*.secret"))
     assert len(secs_v1) == 1 and secs_v1[0].read_text() == "merged-pass-v1", secs_v1
     assert (secs_v1[0].stat().st_mode & 0o777) == 0o600
-    eff_kdl = sub_dir / "00-effective.kdl"
+    assert "provider=" not in r_pm1.stdout
     eff_kdl.write_text(r_pm1.stdout)
     assert run_cli(nexus, "check", "-c", str(eff_kdl)).returncode == 0
-    # Rotate password and re-run check --print-merged: new secret written, old preserved
+    # -o - must also emit only KDL and preserve older credentials.
     sub_file.write_text("trojan://merged-pass-v2@198.51.100.10:443?sni=edge.test#edge\n")
-    r_pm2 = run_cli(nexus, "check", "-c", str(prov_cfg), "--print-merged")
+    r_pm2 = run_cli(tools, "provider", "sync", "-c", str(prov_cfg), "-o", "-")
     assert r_pm2.returncode == 0, r_pm2.stderr
     secs_v2 = sorted(sub_cache.rglob("*.secret"))
     assert len(secs_v2) == 2 and {p.read_text() for p in secs_v2} == {"merged-pass-v1", "merged-pass-v2"}
     eff_kdl.write_text(r_pm2.stdout)
-    proc_eff = subprocess.Popen([nexus, "run", "-c", str(eff_kdl)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    try:
-        wait_port(p_merged)
-    finally:
-        proc_eff.terminate()
-        try:
-            proc_eff.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc_eff.kill()
-            proc_eff.wait()
+    with nexus_process(nexus, eff_kdl):
+        check_listener(p_merged)
 
 
 def test_convert_nodes_json(nexus: str, root: Path) -> None:
@@ -223,7 +208,7 @@ def test_convert_nodes_json(nexus: str, root: Path) -> None:
     pbk_hex = "0123456789abcdef" * 4
     credentials = b"2022-blake3-aes-128-gcm:AQIDBAUGBwgJCgsMDQ4PEA=="
     legacy = base64.b64encode(credentials + b"@198.51.100.8:443").decode()
-    rejected = run_cli(nexus, "convert-config", "--emit-nodes-json", "--from", "uri", "-",
+    rejected = run_cli(tools_binary(nexus), "convert-config", "--emit-nodes-json", "--from", "uri", "-",
                        stdin_text=f"ss://{legacy}#Legacy-SS\n")
     assert rejected.returncode != 0
     ss = base64.urlsafe_b64encode(credentials).decode().rstrip("=")
@@ -240,7 +225,7 @@ def test_convert_nodes_json(nexus: str, root: Path) -> None:
     b64 = base64.b64encode(uris.encode()).decode()
 
     r = run_cli(
-        nexus, "convert-config", "--emit-nodes-json", "--from", "base64",
+        tools_binary(nexus), "convert-config", "--emit-nodes-json", "--from", "base64",
         "--secrets-dir", str(sec_dir), "--tag-prefix", "sub1-", "-",
         stdin_text=b64,
     )
@@ -288,7 +273,7 @@ def test_convert_nodes_json(nexus: str, root: Path) -> None:
     # Malformed UTF-8 percent-encoded bytes must still produce strict RFC 8259 UTF-8 JSON
     bad_utf8_uri = "vless://11111111-2222-3333-4444-555555555555@198.51.100.70:443?security=tls&sni=u.test&type=ws&path=%2Fws%FF%FE#BadUTF8\n"
     r_utf8 = subprocess.run(
-        [nexus, "convert-config", "--emit-nodes-json", "--from", "uri", "--inline-placeholders", "-"],
+        [tools_binary(nexus), "convert-config", "--emit-nodes-json", "--from", "uri", "--inline-placeholders", "-"],
         input=bad_utf8_uri.encode("ascii"),
         capture_output=True,
         timeout=15,
@@ -303,13 +288,13 @@ def test_convert_nodes_json(nexus: str, root: Path) -> None:
         "trojan://okpass@198.51.100.80:443?sni=ok.test#GoodNode\n"
         "vless://11111111-2222-3333-4444-555555555555@198.51.100.81:443?security=reality&sni=bad.test&pbk=INVALID_KEY#BadKdlReality\n"
     )
-    r_kdl = run_cli(nexus, "convert-config", "--from", "uri", "--secrets-dir", str(kdl_sec), "-", stdin_text=mixed_uris)
+    r_kdl = run_cli(tools_binary(nexus), "convert-config", "--from", "uri", "--secrets-dir", str(kdl_sec), "-", stdin_text=mixed_uris)
     assert r_kdl.returncode == 0, (r_kdl.returncode, r_kdl.stderr)
     assert not list(kdl_sec.glob("*BadKdlReality*")), list(kdl_sec.iterdir())
 
     # Stdin exceeding rulefile::max_file_bytes (32 MiB) is rejected cleanly
     r_big = subprocess.run(
-        [nexus, "convert-config", "--emit-nodes-json", "--from", "uri", "-"],
+        [tools_binary(nexus), "convert-config", "--emit-nodes-json", "--from", "uri", "-"],
         input=b"#" + b"a" * (32 * 1024 * 1024 + 64),
         capture_output=True,
         timeout=15,
@@ -318,7 +303,7 @@ def test_convert_nodes_json(nexus: str, root: Path) -> None:
 
     # C-H2 + C-M18: convert-config --from ovpn rejects external files by default and emits structured node for inline .ovpn
     ovpn_ext = "client\ndev tun\nremote ext.vpn.test 1194\nca /etc/passwd\n"
-    r_ov_ext = run_cli(nexus, "convert-config", "--from", "ovpn", "--inline-placeholders", "-", stdin_text=ovpn_ext)
+    r_ov_ext = run_cli(tools_binary(nexus), "convert-config", "--from", "ovpn", "--inline-placeholders", "-", stdin_text=ovpn_ext)
     assert r_ov_ext.returncode != 0, (r_ov_ext.returncode, r_ov_ext.stdout, r_ov_ext.stderr)
 
     ovpn_inline = (
@@ -329,7 +314,7 @@ def test_convert_nodes_json(nexus: str, root: Path) -> None:
     )
     ovpn_sec = root / "ovpn-sec"
     r_ov_ok = run_cli(
-        nexus, "convert-config", "--emit-nodes-json", "--from", "ovpn",
+        tools_binary(nexus), "convert-config", "--emit-nodes-json", "--from", "ovpn",
         "--secrets-dir", str(ovpn_sec), "-", stdin_text=ovpn_inline,
     )
     assert r_ov_ok.returncode == 0, (r_ov_ok.returncode, r_ov_ok.stderr)
@@ -349,7 +334,7 @@ def test_convert_nodes_json(nexus: str, root: Path) -> None:
     )
     ovpn_adv_sec = root / "ovpn-adv-sec"
     r_ov_adv = run_cli(
-        nexus, "convert-config", "--emit-nodes-json", "--from", "ovpn",
+        tools_binary(nexus), "convert-config", "--emit-nodes-json", "--from", "ovpn",
         "--secrets-dir", str(ovpn_adv_sec), "-", stdin_text=ovpn_adv,
     )
     assert r_ov_adv.returncode == 0, (r_ov_adv.returncode, r_ov_adv.stderr)
@@ -362,7 +347,7 @@ def test_convert_nodes_json(nexus: str, root: Path) -> None:
 
     # C-M18: Explicit --ca-file on .ovpn without <ca> forces custom_kdl so trust anchor is preserved
     r_ov_ca = run_cli(
-        nexus, "convert-config", "--emit-nodes-json", "--from", "ovpn",
+        tools_binary(nexus), "convert-config", "--emit-nodes-json", "--from", "ovpn",
         "--ca-file", "/etc/ssl/certs/ca-certificates.crt", "--inline-placeholders", "-",
         stdin_text="client\ndev tun\nproto udp\nremote noca.vpn.test 1194\n",
     )
@@ -372,8 +357,7 @@ def test_convert_nodes_json(nexus: str, root: Path) -> None:
 
 
 def test_run_host_override_and_hot_reload(nexus: str, root: Path) -> None:
-    p1 = pick_free_port()
-    p2 = pick_free_port()
+    p1, p2 = listener_ports(2)
     base = root / "run-base.kdl"
     base.write_text(
         'inbounds { inbound "in" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }\n'
@@ -385,19 +369,15 @@ def test_run_host_override_and_hot_reload(nexus: str, root: Path) -> None:
         f'inbounds {{ inbound "in" type="socks5" {{ listen host="127.0.0.1" port={p1}; authentication "none"; }}; }}\n'
     )
 
-    # Start with --host-override BEFORE --config
-    proc = subprocess.Popen(
-        [nexus, "run", "--host-override", str(ov), "--config", str(base)],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-    )
-    try:
-        wait_port(p1)
+    with process([nexus, "run", "--host-override", str(ov), "--config", str(base)], bufsize=0) as proc:
+        assert b"listening" in line(proc)
+        check_listener(p1)
         # Update host-override to a new port and send SIGHUP: hot reload must keep applying host-override!
         ov.write_text(
             f'inbounds {{ inbound "in" type="socks5" {{ listen host="127.0.0.1" port={p2}; authentication "none"; }}; }}\n'
         )
-        proc.send_signal(signal.SIGHUP)
-        wait_port(p2)
+        reload_signal(proc)
+        check_listener(p2)
         # Reload attempting to direct a file log sink at host-override.kdl must fail without overwriting it
         bad_reload_ov = (
             f'log {{ sink "file" path="{ov}"; }}\n'
@@ -405,17 +385,9 @@ def test_run_host_override_and_hot_reload(nexus: str, root: Path) -> None:
         )
         ov.write_text(bad_reload_ov)
         os.chmod(ov, 0o600)
-        proc.send_signal(signal.SIGHUP)
-        time.sleep(0.3)
+        reload_signal(proc, failure=b"")
+        check_listener(p2)
         assert ov.read_text() == bad_reload_ov, "reload log sink corrupted host-override.kdl"
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-
     # Startup with a log file sink pointing at host-override.kdl (including relative path via -D) must be rejected
     prot_ov = root / "protected-ov.kdl"
     prot_text = (
@@ -439,7 +411,7 @@ def test_transport_host(nexus: str) -> None:
             "transport": {"type": kind, "headers": {"hOsT": ["edge.example"]}},
         }
         for fmt, source in (("uri", link), ("sing-box", json.dumps({"outbounds": [outbound]}))):
-            result = run_cli(nexus, "convert-config", "--emit-nodes-json", "--from", fmt,
+            result = run_cli(tools_binary(nexus), "convert-config", "--emit-nodes-json", "--from", fmt,
                              "--inline-placeholders", "-", stdin_text=source)
             assert result.returncode == 0, result.stderr
             node, = json.loads(result.stdout)["nodes"]
@@ -450,7 +422,7 @@ def test_transport_host(nexus: str) -> None:
 
 def main() -> int:
     if len(sys.argv) != 2:
-        print(f"usage: {sys.argv[0]} <path-to-nexus-bin>", file=sys.stderr)
+        print(f"usage: {sys.argv[0]} <nxd>", file=sys.stderr)
         return 2
     nexus = sys.argv[1]
     repo = Path(__file__).resolve().parent.parent
@@ -460,7 +432,7 @@ def main() -> int:
         test_convert_nodes_json(nexus, root)
         test_transport_host(nexus)
         test_run_host_override_and_hot_reload(nexus, root)
-    print("WAVE 22 CONFIG BOUNDARY CLI TESTS PASSED")
+    print("Configuration boundary CLI tests passed")
     return 0
 
 

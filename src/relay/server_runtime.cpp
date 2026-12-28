@@ -8,6 +8,7 @@ import dns.https_query;
 import dns.quic_query;
 import relay.dns_backend;
 import relay.dns_state;
+import relay.tun_tcp_resets;
 import platform.network_state;
 import platform.socket_options;
 import corosio;
@@ -239,8 +240,8 @@ namespace relay {
     auto Server::apply_memory_reclaim(std::uint8_t level, platform::network::Snapshot const* prev,
         platform::network::Snapshot const* curr) noexcept -> void {
         if (level>=1) {
-            direct_buffers.clear();
-            splice_pipe_pool.clear();
+            session_resources.direct_buffers.clear();
+            session_resources.splice_pipe_pool.clear();
             if (curr != nullptr) {
                 dns::detail::RoutedQueries::reset(context);
                 dns::reset_tls_queries(context); dns::reset_https_queries(context); dns::reset_quic_queries(context);
@@ -270,7 +271,7 @@ namespace relay {
         if (net_curr) apply_memory_reclaim(2, net_prev.get(), net_curr.get());
         start_pending_probe();
         auto cap = std::chrono::milliseconds::max();
-        if (splice_pipe_pool.has_idle() || direct_buffers.has_idle() || idle_reclaim_pending)
+        if (session_resources.splice_pipe_pool.has_idle() || session_resources.direct_buffers.has_idle() || idle_reclaim_pending)
             cap = std::min(cap, std::chrono::milliseconds(100));
 #ifdef NEXUS_TPROXY_UDP
         if (transparent_udp) {
@@ -287,12 +288,12 @@ namespace relay {
         if (drain_requested.load(std::memory_order_relaxed)) {
             dns::reap_idle_tls_queries(context, Clock::time_point::max());
             dns::reap_idle_https_queries(context, Clock::time_point::max());
-            direct_buffers.clear();
-            splice_pipe_pool.clear();
+            session_resources.direct_buffers.clear();
+            session_resources.splice_pipe_pool.clear();
         } else {
             if (maintain_dns) dns_tls_maintenance.poll(context, now);
-            direct_buffers.reap(now);
-            splice_pipe_pool.reap(now);
+            session_resources.direct_buffers.reap(now);
+            session_resources.splice_pipe_pool.reap(now);
         }
         bool any_recent = false;
         visit_sessions(sessions, [now, &any_recent](Session& session) {
@@ -304,11 +305,17 @@ namespace relay {
                                  session.relaying ? (half_close_idle || idle >= std::chrono::milliseconds(session.relay_idle_timeout_ms)) :
                                  now >= session.handshake_deadline;
             if (!session.done && !session.closed && ((!session.transport_owner && (expired || now >= session.lifetime_deadline)) ||
-                session.traffic.close_requested())) session.close();
+                session.traffic.close_requested())) {
+                if (expired && !session.relaying && !session.transport_owner) {
+                    if (session.tcp_failure == TcpResetReason::connect) session.tcp_failure = TcpResetReason::connect_timeout;
+                    else if (session.tcp_failure == TcpResetReason::resolve) session.tcp_failure = TcpResetReason::resolve_timeout;
+                } else session.tcp_failure = TcpResetReason::canceled;
+                session.close();
+            }
         });
         if (sessions.size() != last_session_count) { last_session_count = sessions.size(); any_recent = true; }
         if (any_recent) { last_session_activity = now; idle_reclaim_pending = true; }
-        else if (idle_reclaim_pending && !direct_buffers.has_idle() && !splice_pipe_pool.has_idle() && now - last_session_activity >= 250ms) {
+        else if (idle_reclaim_pending && !session_resources.direct_buffers.has_idle() && !session_resources.splice_pipe_pool.has_idle() && now - last_session_activity >= 250ms) {
             idle_reclaim_pending = false; platform::reclaim_allocator_memory(true);
         }
         if (drain_requested.load(std::memory_order_relaxed) && sessions.empty() && active_probes.load(std::memory_order_acquire)==0 &&
@@ -341,7 +348,12 @@ namespace relay {
 
     auto Server::process_traffic_closes() -> void {
         if (!traffic) return;
-        visit_sessions(sessions,[](Session& session) { if (!session.done && !session.closed && session.traffic.close_requested()) session.close(); });
+        visit_sessions(sessions,[](Session& session) {
+            if (!session.done && !session.closed && session.traffic.close_requested()) {
+                session.tcp_failure = TcpResetReason::canceled;
+                session.close();
+            }
+        });
     }
 
     auto Server::stop() noexcept -> void {
@@ -439,7 +451,7 @@ namespace relay {
             }
         } catch (...) { drain_failed = true; }
         if (drain_failed || !self_drained() || !context_quiesced) std::abort();
-        state.direct_buffers.clear(); state.splice_pipe_pool.clear();
+        state.session_resources.direct_buffers.clear(); state.session_resources.splice_pipe_pool.clear();
         state.fixed_udp_inbound.reset(); state.cached_route_snapshot.reset(); state.cached_route_version = 0;
         if (state.dns) state.dns->message_cache.reset();
         state.admission.reset(); state.finish_outbound_contexts();

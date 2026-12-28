@@ -7,6 +7,7 @@ import dns.message;
 import dns.reverse;
 import net.datagram_frame;
 import net.ordered_datagram;
+import net.udp_domain_cache;
 import platform.ip_address;
 import rules;
 import sniff.route_tcp;
@@ -35,9 +36,12 @@ namespace relay {
             }
             std::string address, sniffed, sniffed_client;
             std::optional<dns::ReverseName> reverse_name;
+            // Keep the original literal in the packet until a resolution
+            // replaces it, including a resolve action after sniffing.
+            bool use_literal = target.family != net::ProxyAddressFamily::domain;
             std::vector<corosio::endpoint> endpoints;
             sniff::RouteCandidates candidates;
-            if (target.family == net::ProxyAddressFamily::domain) {
+            if (!use_literal) {
                 address.assign(reinterpret_cast<char const*>(target.bytes.data()), target.length);
                 if (fakeip_alias == true) {
                     input.fakeip_domain = address;
@@ -48,22 +52,17 @@ namespace relay {
                 }
                 input.domain_absent[static_cast<std::size_t>(rules::DomainSource::reverse_dns)] = true;
             } else {
-                corosio::endpoint endpoint;
-                dns::Address rev_addr{};
                 if (target.family == net::ProxyAddressFamily::ipv4 && target.length == 4) {
-                    corosio::ipv4_address::bytes_type bytes{}; std::copy_n(target.bytes.begin(), 4, bytes.begin());
-                    endpoint = {corosio::ipv4_address(bytes), target.port};
-                    address = platform::format_ipv4(bytes);
-                    rev_addr.size = 4; std::copy_n(bytes.begin(), 4, rev_addr.bytes.begin());
+                    address = platform::format_ipv4(std::span(target.bytes).first<4>());
                 } else if (target.family == net::ProxyAddressFamily::ipv6 && target.length == 16) {
-                    corosio::ipv6_address::bytes_type bytes{}; std::copy_n(target.bytes.begin(), 16, bytes.begin());
-                    endpoint = {corosio::ipv6_address(bytes), target.port};
-                    address = platform::format_ipv6(bytes);
-                    rev_addr.size = 16; std::copy_n(bytes.begin(), 16, rev_addr.bytes.begin());
+                    address = platform::format_ipv6(std::span(target.bytes).first<16>());
                 } else co_return std::nullopt;
-                input.ip = address; endpoints.push_back(endpoint);
+                input.ip = address;
                 input.domain_absent[static_cast<std::size_t>(rules::DomainSource::explicit_target)] = true;
                 if (session.reverse_cache) {
+                    dns::Address rev_addr{};
+                    rev_addr.size = target.length;
+                    std::copy_n(target.bytes.begin(), target.length, rev_addr.bytes.begin());
                     auto now_ms = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                         received.time_since_epoch()).count());
                     if (auto found = session.reverse_cache->lookup(session.reverse_view, rev_addr, now_ms)) {
@@ -71,28 +70,25 @@ namespace relay {
                     } else input.domain_absent[static_cast<std::size_t>(rules::DomainSource::reverse_dns)] = true;
                 } else input.domain_absent[static_cast<std::size_t>(rules::DomainSource::reverse_dns)] = true;
             }
-            auto domain = input.fakeip_domain ? input.fakeip_domain : input.explicit_domain;
-            bool override_with_sniff = false;
-            auto resolve = [&](ResolveOverride ov = {}) -> capy::task<bool> {
-                auto target_domain = (override_with_sniff && input.sniffed_domain) ? input.sniffed_domain : domain;
+            auto const original_ip = input.ip;
+            bool keep_literal = false, resolved_sniff = false;
+            auto resolve = [&](std::optional<std::string_view> target_domain, ResolveOverride ov = {}) -> capy::task<bool> {
                 if (!target_domain) co_return true;
                 policy::DnsContext dns{.network = rules::Network::udp};
                 if (source) { dns.source_port = source->port; dns.source_ip_bytes = std::span(source->address).first(source->family == 4 ? 4 : 16); }
                 auto result = co_await resolve_destination(session, context, std::string(*target_domain), target.port, deadline, dns, ov);
                 if (!result || session.closed || Clock::now() >= deadline) co_return false;
-                if (!input.ip && !candidates.assign(*result, input)) co_return false;
+                if (!candidates.replace_literal(*result, input)) co_return false;
+                use_literal = false;
                 endpoints = std::move(*result); co_return true;
             };
             rules::ProgramCursor cursor;
             std::size_t selected = policy.fallback;
             std::optional<std::size_t> route_rule;
-            std::optional<std::string> ov_addr;
-            std::uint16_t ov_port = 0;
             net::stream_datagrams::RouteIdleTimeout idle;
             auto capture_override = [&](rules::ProgramAction const& act) {
                 idle.apply(act);
-                if (act.override_address) ov_addr = act.override_address;
-                if (act.override_port) ov_port = act.override_port;
+                destination.apply(act);
             };
             input.route_mode = session.active_route_mode();
             if (input.route_mode == rules::RouteMode::rule || policy.program.has_dns_hijack()) for (;;) {
@@ -143,16 +139,14 @@ namespace relay {
                     if (input.route_mode == rules::RouteMode::rule) capture_override(action.action);
                     if (!cursor.complete(action)) co_return std::nullopt;
                 } else if (action.action.kind == rules::ProgramActionKind::resolve) {
-                    ResolveOverride ov{action.action.resolve_strategy, action.action.resolve_server, action.action.resolve_disable_cache, action.action.resolve_rewrite_ttl};
-                    if (action.action.resolve_client_subnet) {
-                        auto const& s = *action.action.resolve_client_subnet;
-                        ov.client_subnet = dns::ClientSubnet{static_cast<std::uint16_t>(s.size == 4 ? 1 : 2), s.bits, s.address};
-                    }
-                    if (!co_await resolve(ov) || !cursor.complete(action)) co_return std::nullopt;
+                    auto lookup = rules::RouteDestination::lookup_domain(input);
+                    resolved_sniff = lookup && !rules::RouteDestination::original_domain(input);
+                    keep_literal = original_ip && action.action.route_only;
+                    if (!co_await resolve(lookup, resolve_options(action.action)) || !cursor.complete(action)) co_return std::nullopt;
                 } else if (action.action.kind == rules::ProgramActionKind::sniff) {
                     sniff::UdpSniffer sniffer{action.action.sniff_protocols};
                     if (action.action.sniff_override_destination && input.route_mode == rules::RouteMode::rule)
-                        override_with_sniff = true;
+                        destination.override_sniffed = true;
                     auto query = sniffer.allows(rules::Protocol::dns) ? dns::parse_query(payload)
                         : std::expected<dns::QueryMessage, dns::MessageError>(std::unexpected(dns::MessageError::truncated));
                     input.sniffed_domain.reset();
@@ -180,75 +174,55 @@ namespace relay {
                 } else co_return std::nullopt;
                 if (session.closed || Clock::now() >= deadline) co_return std::nullopt;
             }
-            if (override_with_sniff && input.sniffed_domain && !ov_addr && input.protocol != rules::Protocol::dns)
-                domain = input.sniffed_domain;
-            if (auto ov = session.mode_override_outbound(domain.value_or(input.ip.value_or("")), true)) {
+            auto domain = destination.domain(input);
+            auto host = domain.value_or(original_ip.value_or(""));
+            if (auto ov = session.mode_override_outbound(host, true)) {
                 selected = *ov; route_rule.reset();
             } else if (session.route_snapshot)
-                selected = session.route_snapshot->matcher.choose_outbound(selected, domain.value_or(input.ip.value_or("")), true);
+                selected = session.route_snapshot->matcher.choose_outbound(selected, host, true);
             if (selected == 1) co_return std::nullopt;
-            auto const idle_ms = idle.resolve(input.protocol, target.port);
-            if (skip_proxy_resolve && selected >= 2) {
-                auto const port = ov_port ? ov_port : target.port;
-                if (ov_addr) {
-                    if (auto literal = platform::parse_ip_address(*ov_addr)) {
-                        net::stream_datagrams::OrderedSelection result{selected, {}, route_rule, {}, std::nullopt, port, idle_ms};
-                        net::UdpEndpoint peer{literal->size == 4 ? std::uint8_t{4} : std::uint8_t{6}, {}, port};
-                        std::copy_n(literal->bytes.begin(), literal->size, peer.address.begin());
-                        result.candidates.push_back(peer);
-                        co_return result;
-                    }
-                    co_return net::stream_datagrams::OrderedSelection{selected, {}, route_rule, {}, *ov_addr, port, idle_ms};
-                }
-                if (domain) {
-                    net::stream_datagrams::OrderedSelection result{selected, {}, route_rule, {}, std::string(*domain), port, idle_ms};
-                    for (auto const& endpoint : endpoints) {
-                        if (endpoint.address().is_v6() && endpoint.address().to_v6().scope_id()) continue;
-                        net::UdpEndpoint peer{endpoint.address().is_v4() ? std::uint8_t{4} : std::uint8_t{6}, {}, port};
-                        if (peer.family == 4) { auto bytes = endpoint.address().to_v4().to_bytes(); std::ranges::copy(bytes, peer.address.begin()); }
-                        else { auto bytes = endpoint.address().to_v6().to_bytes(); std::ranges::copy(bytes, peer.address.begin()); }
-                        result.candidates.push_back(peer);
-                    }
+            auto const port = destination.dial_port(target.port);
+            auto& ov_addr = destination.address;
+            bool const remote = skip_proxy_resolve && selected >= 2;
+            net::stream_datagrams::OrderedSelection result{.outbound = selected, .rule = route_rule,
+                .resolved_port = destination.port,
+                .replaced_address = ov_addr || destination.sniffed(input) || (resolved_sniff && !keep_literal),
+                .idle_timeout_ms = idle.resolve(input.protocol, target.port)};
+            if (ov_addr) {
+                if (remote) result.resolved_port = port;
+                if (auto literal = platform::parse_ip_address(*ov_addr)) {
+                    net::UdpEndpoint peer{literal->size == 4 ? std::uint8_t{4} : std::uint8_t{6}, {}, port};
+                    std::copy_n(literal->bytes.begin(), literal->size, peer.address.begin());
+                    result.candidates.push_back(peer);
                     co_return result;
                 }
-            }
-            if (ov_addr) {
-                auto port = ov_port ? ov_port : target.port;
-                if (auto literal = platform::parse_ip_address(*ov_addr)) {
-                    if (literal->size == 4) {
-                        corosio::ipv4_address::bytes_type b{}; std::copy_n(literal->bytes.begin(), 4, b.begin());
-                        endpoints = {corosio::endpoint(corosio::ipv4_address(b), port)};
-                    } else {
-                        endpoints = {corosio::endpoint(corosio::ipv6_address(literal->bytes), port)};
-                    }
-                } else {
-                    policy::DnsContext dns{.network = rules::Network::udp};
-                    if (source) { dns.source_port = source->port; dns.source_ip_bytes = std::span(source->address).first(source->family == 4 ? 4 : 16); }
-                    auto result = co_await resolve_destination(session, context, *ov_addr, port, deadline, dns);
-                    if (!result || session.closed || Clock::now() >= deadline) co_return std::nullopt;
-                    endpoints = std::move(*result);
+                if (remote) {
+                    result.resolved_domain = std::move(*ov_addr);
+                    co_return result;
                 }
-            } else {
-                if (domain && (override_with_sniff || !candidates.view()) && !co_await resolve()) co_return std::nullopt;
-                if (ov_port) {
-                    if (endpoints.empty() && !domain &&
-                        (target.family == net::ProxyAddressFamily::ipv4 || target.family == net::ProxyAddressFamily::ipv6)) {
-                        net::stream_datagrams::OrderedSelection result{.outbound = selected, .rule = route_rule, .idle_timeout_ms = idle_ms};
-                        net::UdpEndpoint peer{target.family == net::ProxyAddressFamily::ipv4 ? std::uint8_t{4} : std::uint8_t{6}, {}, ov_port};
-                        std::copy_n(target.bytes.begin(), peer.family == 4 ? 4 : 16, peer.address.begin());
-                        result.candidates.push_back(peer);
-                        co_return result;
-                    }
-                    for (auto& ep : endpoints) ep = corosio::endpoint(ep.address(), ov_port);
-                }
+                policy::DnsContext dns{.network = rules::Network::udp};
+                if (source) { dns.source_port = source->port; dns.source_ip_bytes = std::span(source->address).first(source->family == 4 ? 4 : 16); }
+                auto resolved = co_await resolve_destination(session, context, *ov_addr, port, deadline, dns);
+                if (!resolved || session.closed || Clock::now() >= deadline) co_return std::nullopt;
+                result.candidates = net::to_udp_endpoints(*resolved);
+                co_return result;
             }
-            net::stream_datagrams::OrderedSelection result{.outbound = selected, .rule = route_rule, .idle_timeout_ms = idle_ms};
-            for (auto const& endpoint : endpoints) {
-                if (endpoint.address().is_v6() && endpoint.address().to_v6().scope_id()) continue;
-                net::UdpEndpoint peer{endpoint.address().is_v4() ? std::uint8_t{4} : std::uint8_t{6}, {}, endpoint.port()};
-                if (peer.family == 4) { auto bytes = endpoint.address().to_v4().to_bytes(); std::ranges::copy(bytes, peer.address.begin()); }
-                else { auto bytes = endpoint.address().to_v6().to_bytes(); std::ranges::copy(bytes, peer.address.begin()); }
+            if (remote && domain) {
+                result.resolved_domain.emplace(*domain);
+                result.resolved_port = port;
+            } else if (domain && (!candidates.view() || (destination.sniffed(input) && !resolved_sniff)) && !co_await resolve(domain)) {
+                co_return std::nullopt;
+            }
+            // A port-only override can also reuse an original IP when an
+            // earlier resolution produced no candidates and no name remains.
+            if (!domain && (use_literal || keep_literal || (destination.port && endpoints.empty() && original_ip))) {
+                net::UdpEndpoint peer{target.length == 4 ? std::uint8_t{4} : std::uint8_t{6}, {}, port};
+                std::copy_n(target.bytes.begin(), target.length, peer.address.begin());
                 result.candidates.push_back(peer);
+            } else {
+                result.candidates = net::to_udp_endpoints(endpoints);
+                if (destination.port || (remote && domain))
+                    for (auto& peer : result.candidates) peer.port = port;
             }
             co_return result;
         };

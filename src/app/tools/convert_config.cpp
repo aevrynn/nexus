@@ -1,14 +1,15 @@
 import std;
+import cli.commands;
 import provider;
 import rulefile;
 
 namespace {
-    constexpr std::string_view usage =
-        "usage: nexus convert-config [--emit-nodes-json] [--from auto|uri|base64|clash|sing-box|sip008|ovpn] "
+    constexpr cli::Usage usage{
+        "usage: {} convert-config [--emit-nodes-json] [--from auto|uri|base64|clash|sing-box|sip008|ovpn] "
         "[--secrets-dir <dir>] [--inline-placeholders] [--inbound-listen <host:port>] "
         "[--inbound-type mixed|socks5|http] [--default-group <name>] [--ca-file <path>] "
         "[--include <regex>] [--exclude <regex>] [--tag-prefix <prefix>] "
-        "[-o <output>] <input|->\n";
+        "[-o <output>] <input|->\n"};
 }
 
 auto nexus_convert_config(int argc, char** argv) -> int {

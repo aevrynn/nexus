@@ -23,6 +23,7 @@ namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
 
 namespace {
+#include "support/provider_publish.hpp"
     int g_failures = 0;
     auto check(bool ok, std::string_view msg) -> void {
         if (!ok) { std::cerr << "FAIL [proxy-dualstack-secrets-audit]: " << msg << '\n'; ++g_failures; }
@@ -190,8 +191,8 @@ namespace {
         return h;
     }
 
-    // R6-1 [P2]: prepare_readonly stays disk-clean; persist_secrets (used by check --print-merged) materializes 0600 secrets.
-    auto test_r6_1_print_merged_persists_secrets(TempDir const& tmp) -> void {
+    // provider inspect leaves the disk untouched. A successful sync writes private credentials.
+    auto test_provider_secret_publication(TempDir const& tmp) -> void {
         auto sub = tmp.path / "sub.txt", cache = tmp.path / "cache", ca = tmp.path / "ca.pem", cfg_p = tmp.path / "cfg.kdl";
         write_text(ca, "dummy\n");
         write_text(sub, "trojan://pw-init-v1@198.51.100.1:443?sni=a.test#edge\n");
@@ -201,8 +202,8 @@ namespace {
             "inbounds {{ inbound \"in\" type=\"socks5\" {{ listen \"127.0.0.1:1080\"; authentication \"none\"; }} }}\n"
             "outbounds {{ direct; selector \"g\" {{ use \"sub\"; }} }}\nrouting {{ final \"g\"; }}\n",
             ca.string(), sub.string(), cache.string());
-        cli::ProxyProviderManager mgr;
-        auto ro1 = mgr.prepare_readonly(raw, cfg_p.string(), true);
+        using Providers = cli::ProxyProviderManager;
+        auto ro1 = Providers::prepare_readonly(raw, cfg_p.string());
         check(bool(ro1), ro1 ? "R6-1: prepare_readonly v1" : ro1.error());
         if (!ro1) return;
         auto p1 = config::parse_kdl(ro1->expanded_kdl);
@@ -216,7 +217,7 @@ namespace {
         struct stat st{}; check(::stat(sec1.c_str(), &st) == 0 && (st.st_mode & 0777) == 0600, "R6-1: v1 secret mode 0600");
 
         write_text(sub, "trojan://pw-rotated-v2@198.51.100.1:443?sni=a.test#edge\n");
-        auto ro2 = mgr.prepare_readonly(raw, cfg_p.string(), true);
+        auto ro2 = Providers::prepare_readonly(raw, cfg_p.string());
         check(bool(ro2), "R6-1: prepare_readonly v2");
         if (!ro2) return;
         auto p2 = config::parse_kdl(ro2->expanded_kdl);
@@ -224,7 +225,11 @@ namespace {
         if (!p2 || p2->trojan_outbounds.empty()) return;
         fs::path sec2 = p2->trojan_outbounds[0].config.password_file;
         check(sec2 != sec1 && !fs::exists(sec2), "R6-1: rotated v2 path absent before persist_secrets");
-        check(bool(ro2->persist_secrets()), "R6-1: persist_secrets v2 ok");
+        {
+            auto exported = publish_provider(raw, cfg_p.string());
+            check(exported && exported->expanded_kdl == ro2->expanded_kdl, "independent export reuses the same credential path");
+        }
+        check(bool(ro2->persist_secrets()), "reusing exported credentials succeeds");
         check(rulefile::read_regular_file(sec2.string()) == "pw-rotated-v2", "R6-1: v2 secret materialized");
         check(rulefile::read_regular_file(sec1.string()) == "pw-init-v1", "R6-1: v1 secret preserved");
     }
@@ -393,11 +398,9 @@ routing {{ final "direct"; }}
             std::format("R6-3 ({}): follow-up conn 3 hit post-clear cache NEW-IP (got '{}', queries={})", label, r3, dns_srv.total_a.load()));
     }
 
-    // R6-4 & R6-5 [P2]: Cross-manager provider sync survives candidate rollback; failed multi-provider candidate writes zero secrets; 64-secret stress.
-    auto test_r6_4_and_r6_5_cross_manager_and_many_secrets(TempDir const& tmp) -> void {
+    auto test_provider_batch_secrets(TempDir const& tmp) -> void {
         auto sub1 = tmp.path / "sub1.txt", cache = tmp.path / "cache4", ca = tmp.path / "ca4.pem", cfg_p = tmp.path / "cfg4.kdl";
         write_text(ca, "dummy\n");
-        write_text(sub1, "trojan://live-v1@198.51.100.1:443?sni=a.test#edge\n");
         auto make_raw = [&](bool add_broken_second) {
             return std::format(
                 "certificate {{ ca-file \"{}\"; }}\nproxy-providers {{\n"
@@ -407,48 +410,17 @@ routing {{ final "direct"; }}
                 ca.string(), sub1.string(), cache.string(),
                 add_broken_second ? "  provider \"missing\" { type \"file\"; path \"/nonexistent-nexus-r6/bad.txt\"; }" : "");
         };
-        cli::ProxyProviderManager live_mgr;
-        auto init = live_mgr.prepare_initial(make_raw(false), cfg_p.string(), true);
-        auto p_v1 = init ? config::parse_kdl(*init) : std::unexpected(std::string("none"));
-        check(bool(p_v1) && p_v1->trojan_outbounds.size() == 1, "R6-4: initial live v1");
-        if (!p_v1 || p_v1->trojan_outbounds.empty()) return;
-        fs::path sec_v1 = p_v1->trojan_outbounds[0].config.password_file;
-
-        // Rotate to v2: live_mgr stages candidate -> independent sync_mgr (provider sync) exports v2 -> live_mgr rolls back!
-        write_text(sub1, "trojan://rotated-v2@198.51.100.1:443?sni=a.test#edge\n");
-        fs::path exported_sec;
-        {
-            auto cand = live_mgr.prepare_candidate(make_raw(false), cfg_p.string(), true);
-            check(bool(cand), "R6-4: live_mgr staged candidate v2");
-            cli::ProxyProviderManager sync_mgr;
-            auto synced = sync_mgr.prepare_initial(make_raw(false), cfg_p.string(), true);
-            check(bool(synced), "R6-4: independent sync_mgr exported v2");
-            if (synced) if (auto ps = config::parse_kdl(*synced); ps && !ps->trojan_outbounds.empty())
-                exported_sec = ps->trojan_outbounds[0].config.password_file;
-        }
-        check(!exported_sec.empty() && exported_sec != sec_v1 && rulefile::read_regular_file(exported_sec.string()) == "rotated-v2",
-            "R6-4: exported provider sync secret survives live_mgr rollback");
-        check(rulefile::read_regular_file(sec_v1.string()) == "live-v1", "R6-4: live v1 secret untouched");
-
-        // Broken 2nd provider in prepare_candidate must write ZERO secrets for provider 1 (v3).
-        write_text(sub1, "trojan://never-written-v3@198.51.100.1:443?sni=a.test#edge\n");
-        auto count_secrets = [&] {
-            std::size_t n = 0;
-            if (fs::exists(cache)) for (auto const& e : fs::recursive_directory_iterator(cache)) if (e.path().extension() == ".secret") ++n;
-            return n;
-        };
-        auto before_fail = count_secrets();
-        check(!live_mgr.prepare_candidate(make_raw(true), cfg_p.string(), true).has_value(), "R6-4b: broken 2nd provider rejected");
-        check(count_secrets() == before_fail, "R6-4b: failed multi-provider candidate writes zero secrets for provider 1");
+        write_text(sub1, "trojan://never-written@198.51.100.1:443?sni=a.test#edge\n");
+        check(!publish_provider(make_raw(true), cfg_p.string()), "reject broken second subscription");
+        check(!fs::exists(cache), "a failed batch cannot write secrets for earlier subscriptions");
 
         // R6-5: 64 distinct secrets materialize & parse cleanly without iterator invalidation or UB.
         std::string many;
         for (int i = 0; i < 64; ++i)
             many += std::format("trojan://secret-pass-{}@198.51.100.{}:443?sni=n{}.test#node{}\n", i, (i % 200) + 1, i, i);
         write_text(sub1, many);
-        cli::ProxyProviderManager bulk_mgr;
-        auto bulk = bulk_mgr.prepare_initial(make_raw(false), cfg_p.string(), true);
-        auto p_bulk = bulk ? config::parse_kdl(*bulk) : std::unexpected(std::string("none"));
+        auto bulk = publish_provider(make_raw(false), cfg_p.string());
+        auto p_bulk = bulk ? config::parse_kdl(bulk->expanded_kdl) : std::unexpected(std::string("none"));
         check(bool(p_bulk) && p_bulk->trojan_outbounds.size() == 64, "R6-5: 64-node subscription parsed");
         if (p_bulk && p_bulk->trojan_outbounds.size() == 64) {
             bool all_ok = true;
@@ -473,11 +445,11 @@ auto main() -> int {
     check(!rulefile::read_password_file(link) && !rulefile::read_private_file(link), "reject credential symlinks");
     check(!rulefile::read_password_file(tmp.path.string()) && !rulefile::read_private_file(tmp.path.string()),
           "reject credential directories");
-    test_r6_1_print_merged_persists_secrets(tmp);
+    test_provider_secret_publication(tmp);
     test_r6_2_proxy_dual_stack_resolve_override();
     run_r6_3_case("address", false);
     run_r6_3_case("response", true);
-    test_r6_4_and_r6_5_cross_manager_and_many_secrets(tmp);
+    test_provider_batch_secrets(tmp);
     if (g_failures) { std::cerr << "proxy_dualstack_secrets_audit_unit FAILED (" << g_failures << ")\n"; return 1; }
     std::println("proxy_dualstack_secrets_audit_unit: PASS");
     return 0;

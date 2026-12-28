@@ -1,5 +1,6 @@
 module cli.gen_tools;
 import std;
+import cli.commands;
 import cli.stun_rfc5780;
 import crypto;
 import encoding.json;
@@ -101,10 +102,10 @@ namespace cli {
 
     auto nexus_tools(int argc, char** argv) -> int {
         auto usage = [] {
-            std::cerr << "usage:\n  nexus tools connect <host:port> [--timeout-ms N]\n"
-                      << "  nexus tools stun [--server host:port] [--timeout-ms N] [--full] [--json]\n"
-                      << "  nexus tools fetch <url> [--config path] [--outbound tag] [--method GET|HEAD|POST] [--body text] [--header \"K: V\"] [--http auto|1.1|2|3] [--timeout-ms N] [--json]\n"
-                      << "  nexus tools udp-probe --kind <ntp|dns|stun> [--target <host:port|ip:port>] [--socks5 host:port] [--timeout-ms 3000] [--attempts 2] [--json]\n";
+            std::cerr << "usage:\n  " << cli::management_binary << " tools connect <host:port> [--timeout-ms N]\n"
+                      << "  " << cli::management_binary << " tools stun [--server host:port] [--timeout-ms N] [--full] [--json]\n"
+                      << "  " << cli::management_binary << " tools fetch <url> [--config path] [--outbound tag] [--method GET|HEAD|POST] [--body text] [--header \"K: V\"] [--http auto|1.1|2|3] [--timeout-ms N] [--json]\n"
+                      << "  " << cli::management_binary << " tools udp-probe --kind <ntp|dns|stun> [--target <host:port|ip:port>] [--socks5 host:port] [--timeout-ms 3000] [--attempts 2] [--json]\n";
         };
         if (argc < 2 || std::string_view(argv[1]) == "--help") { usage(); return argc < 2 ? 2 : 0; }
         std::string_view sub = argv[1];
@@ -119,7 +120,7 @@ namespace cli {
         std::uint32_t timeout_ms = 5000;
         if (sub == "connect") {
             if (argc < 3 || std::string_view(argv[2]) == "--help") {
-                std::cerr << "usage: nexus tools connect <host:port> [--timeout-ms N]\n";
+                std::cerr << "usage: " << cli::management_binary << " tools connect <host:port> [--timeout-ms N]\n";
                 return (argc >= 3 && std::string_view(argv[2]) == "--help") ? 0 : 2;
             }
             auto hp = parse_host_port(argv[2]);
@@ -142,7 +143,7 @@ namespace cli {
             for (int i = 2; i < argc; ++i) {
                 std::string_view opt = argv[i];
                 if (opt == "--help") {
-                    std::cout << "usage: nexus tools stun [--server host:port] [--timeout-ms N] [--full] [--json]\n";
+                    std::cout << "usage: " << cli::management_binary << " tools stun [--server host:port] [--timeout-ms N] [--full] [--json]\n";
                     return 0;
                 }
                 if (opt == "--full") { full = true; continue; }
