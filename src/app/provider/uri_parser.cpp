@@ -102,57 +102,43 @@ namespace provider {
         if (at != std::string_view::npos) {
             userinfo = percent_decode(rest.substr(0, at));
             rest = rest.substr(at + 1);
-        } else if (out.protocol == ProxyProtocol::shadowsocks) {
-            auto dec = base64_decode(rest);
-            if (!dec) return provider_error("invalid ss:// legacy URI");
-            auto dec_at = dec->rfind('@');
-            if (dec_at == std::string::npos) return provider_error("missing @ in ss:// URI");
-            rest = {};
-            auto hp = split_host_port(std::string_view(*dec).substr(dec_at + 1));
-            if (!hp) return std::unexpected(hp.error());
-            dec->resize(dec_at);
-            userinfo = std::move(*dec);
-            out.host = std::move(hp->first);
-            out.port = hp->second;
         }
         std::string authority_hy2_ports;
-        if (out.host.empty()) {
-            if (auto slash = rest.find('/'); slash != std::string_view::npos) rest = rest.substr(0, slash);
-            if (out.protocol == ProxyProtocol::hysteria2) {
-                auto const rbr = rest.rfind(']');
-                auto const colon = rest.rfind(':');
-                if (colon != std::string_view::npos && (rbr == std::string_view::npos || colon > rbr)) {
-                    auto host_part = rest.substr(0, colon);
-                    auto port_part = rest.substr(colon + 1);
-                    if (port_part.find_first_of(",-") != std::string_view::npos) {
-                        if (host_part.size() >= 2 && host_part.front() == '[' && host_part.back() == ']')
-                            host_part = host_part.substr(1, host_part.size() - 2);
-                        auto first_end = port_part.find_first_of(",-");
-                        auto first_tok = port_part.substr(0, first_end);
-                        unsigned pv = 0;
-                        auto [pe, pec] = std::from_chars(first_tok.data(), first_tok.data() + first_tok.size(), pv);
-                        if (host_part.empty() || pec != std::errc{} || pe != first_tok.data() + first_tok.size() || pv == 0 || pv > 65535)
-                            return provider_error("invalid Hysteria2 host:ports");
-                        out.host = percent_decode(host_part);
-                        out.port = static_cast<std::uint16_t>(pv);
-                        authority_hy2_ports = std::string(port_part);
-                    }
-                } else {
-                    auto host_part = rest;
+        if (auto slash = rest.find('/'); slash != std::string_view::npos) rest = rest.substr(0, slash);
+        if (out.protocol == ProxyProtocol::hysteria2) {
+            auto const rbr = rest.rfind(']');
+            auto const colon = rest.rfind(':');
+            if (colon != std::string_view::npos && (rbr == std::string_view::npos || colon > rbr)) {
+                auto host_part = rest.substr(0, colon);
+                auto port_part = rest.substr(colon + 1);
+                if (port_part.find_first_of(",-") != std::string_view::npos) {
                     if (host_part.size() >= 2 && host_part.front() == '[' && host_part.back() == ']')
                         host_part = host_part.substr(1, host_part.size() - 2);
-                    if (!host_part.empty()) {
-                        out.host = percent_decode(host_part);
-                        out.port = 443;
-                    }
+                    auto first_end = port_part.find_first_of(",-");
+                    auto first_tok = port_part.substr(0, first_end);
+                    unsigned pv = 0;
+                    auto [pe, pec] = std::from_chars(first_tok.data(), first_tok.data() + first_tok.size(), pv);
+                    if (host_part.empty() || pec != std::errc{} || pe != first_tok.data() + first_tok.size() || pv == 0 || pv > 65535)
+                        return provider_error("invalid Hysteria2 host:ports");
+                    out.host = percent_decode(host_part);
+                    out.port = static_cast<std::uint16_t>(pv);
+                    authority_hy2_ports = std::string(port_part);
+                }
+            } else {
+                auto host_part = rest;
+                if (host_part.size() >= 2 && host_part.front() == '[' && host_part.back() == ']')
+                    host_part = host_part.substr(1, host_part.size() - 2);
+                if (!host_part.empty()) {
+                    out.host = percent_decode(host_part);
+                    out.port = 443;
                 }
             }
-            if (out.host.empty()) {
-                auto hp = split_host_port(rest);
-                if (!hp) return std::unexpected(hp.error());
-                out.host = std::move(hp->first);
-                out.port = hp->second;
-            }
+        }
+        if (out.host.empty()) {
+            auto hp = split_host_port(rest);
+            if (!hp) return std::unexpected(hp.error());
+            out.host = std::move(hp->first);
+            out.port = hp->second;
         }
         out.display_name = clean_display_name(fragment);
         out.tag = sanitize_tag(fragment, scheme + "-" + out.host);

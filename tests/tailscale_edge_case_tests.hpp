@@ -19,8 +19,6 @@ namespace tailscale_r2_b2_detail {
         // 1) H-1: Exact SharedOutboundsHandle binding on shared io_context & DnsMessageRuntime::same_binding!
         {
             auto kdl_a = R"kdl(
-                schema-version 1
-                role "client"
                 dns {
                     listen host="127.0.0.1" port=15353
                     servers { tailscale "ts-dns" endpoint="ts-h1-a" }
@@ -32,8 +30,6 @@ namespace tailscale_r2_b2_detail {
                 routing { final "direct" }
             )kdl";
             auto kdl_b = R"kdl(
-                schema-version 1
-                role "client"
                 dns {
                     listen host="127.0.0.1" port=15353
                     servers { tailscale "ts-dns" endpoint="ts-h1-b" }

@@ -427,7 +427,7 @@ namespace {
     auto test_kdl_tailscale_and_wireguard_config() -> void {
         std::string pin = "mkey:" + std::string(64, 'a');
         auto cfg = config::parse_kdl(std::format(
-            "schema-version 1\nrole \"client\"\nworkers 4\n"
+            "workers 4\n"
             "inbounds {{ inbound \"in\" type=\"socks5\" {{ listen host=\"127.0.0.1\" port=1080; authentication \"none\"; }}; }}\n"
             "outbounds {{ outbound \"direct\" type=\"direct\"; outbound \"sel\" type=\"selector\" {{ members \"ts\" \"ts-zero\" \"wg-mp\"; }}; }}\n"
             "endpoints {{\n"
@@ -437,9 +437,9 @@ namespace {
             "    ephemeral #true; accept-routes #true; exit-node \"exit-us\"; exit-node-allow-lan-access #false\n"
             "    advertise-routes \"10.20.0.0/24\" \"fd00::/64\"; listen host=\"127.0.0.1\" port=41641\n  }}\n"
             "  tailscale \"ts-zero\" {{ auth-key-file \"/etc/nexus/ts2.key\"; hostname \"laptop\"; }}\n"
-            "  endpoint \"wg-mp\" type=\"wireguard\" {{ private-key-file \"/etc/nexus/wg.priv\"; local-address \"10.10.0.2/32\"; on-demand #true; idle-timeout 45\n"
+            "  endpoint \"wg-mp\" type=\"wireguard\" {{ private-key-file \"/etc/nexus/wg.priv\"; local-address \"10.10.0.2/32\"; on-demand #true; idle-timeout-s 45\n"
             "    peer {{ server host=\"198.51.100.11\" port=51820; peer-public-key-file \"/etc/nexus/p1.pub\"; allowed-ips \"10.10.0.0/16\"; }}\n"
-            "    peer {{ server host=\"198.51.100.22\" port=51821; peer-public-key-file \"/etc/nexus/p2.pub\"; allowed-ips \"10.10.5.0/24\" \"fd11::/64\"; reserved 1 2 3; persistent-keepalive 25; }}\n"
+            "    peer {{ server host=\"198.51.100.22\" port=51821; peer-public-key-file \"/etc/nexus/p2.pub\"; allowed-ips \"10.10.5.0/24\" \"fd11::/64\"; reserved 1 2 3; keepalive-s 25; }}\n"
             "  }}\n}}\nrouting {{ final \"sel\"; }}\n", pin));
         require(cfg && cfg->workers == 4 && cfg->endpoints.size() == 3, cfg ? "ok" : cfg.error());
         auto const& ts1 = std::get<config::TailscaleEndpoint>(cfg->endpoints[0].config);
@@ -448,7 +448,32 @@ namespace {
         require(ts1.exit_node == "exit-us" && !ts1.exit_node_allow_lan_access && ts1.advertise_routes.size() == 2, "Tailscale exit-node & routes");
         require(ts2.control_url == "https://controlplane.tailscale.com" && !ts2.control_key && !ts2.control_address && ts2.hostname == "laptop", "Tailscale zero-pin defaults");
         require(wg.l3.on_demand && wg.l3.idle_timeout_s == 45 && wg.peers.size() == 2 && wg.peers[1].allowed_ips.size() == 2 && wg.peers[1].warp, "WireGuard multi-peer & on-demand");
-        constexpr std::string_view kIn = "schema-version 1\nrole \"client\"\ninbounds { inbound \"in\" type=\"socks5\" { listen host=\"127.0.0.1\" port=1080; authentication \"none\"; }; }\n";
+        auto wireguard = [](std::string_view extra, std::string_view peer = {}) {
+            return config::parse_kdl(std::format(R"kdl(
+outbounds {{ direct; }}
+endpoints {{
+    wireguard "wg" {{
+        private-key-file "/etc/nexus/wg.priv"
+        {}
+        peer {{ server host="198.51.100.10" port=51820; peer-public-key-file "/etc/nexus/p1.pub"; {} }}
+    }}
+}}
+routing {{ final "wg"; }}
+)kdl", extra, peer));
+        };
+        require(wireguard("on-demand #true; idle-timeout-s 86400", "allowed-ips \"0.0.0.0/0\"").has_value(),
+                "WireGuard on-demand and canonical peer options");
+        for (auto field : {"udp-mapping \"address-dependent\"", "udp-filtering \"endpoint-independent\"",
+                           "udp-nat-max 16", "udp-timeout-ms 3000", "idle-timeout-s 60",
+                           "listen-port 51820", "route-exclude \"192.0.2.0/24\"",
+                           "on-demand #true; idle-timeout 60", "address \"10.0.0.2/32\"", "keepalive-s 15"})
+            require(!wireguard(field), std::string("unused or ambiguous endpoint field rejected: ") + field);
+        for (auto field : {"allowed-ip \"0.0.0.0/0\"", "persistent-keepalive 25", "persistent-keepalive-s 25"})
+            require(!wireguard("", field), std::string("obsolete peer spelling rejected: ") + field);
+        require(!config::parse_kdl(R"(outbounds { direct; }
+endpoints { tailscale "ts" { ephemeral #true; on-demand #true; }; }
+routing { final "ts"; })"), "Tailscale rejects unsupported on-demand");
+        constexpr std::string_view kIn = "inbounds { inbound \"in\" type=\"socks5\" { listen host=\"127.0.0.1\" port=1080; authentication \"none\"; }; }\n";
         require(!config::parse_kdl(std::format("{}workers 17\noutbounds {{ outbound \"direct\" type=\"direct\"; }}\nendpoints {{ endpoint \"ts\" type=\"tailscale\" {{ ephemeral #true; }}; }}\nrouting {{ final \"ts\"; }}\n", kIn)).has_value(), "P1-A reject Tailscale workers > 16");
         require(!config::parse_kdl(std::format("{}outbounds {{ outbound \"direct\" type=\"direct\"; }}\nendpoints {{ endpoint \"wg\" type=\"wireguard\" {{ private-key-file \"/etc/nexus/wg.priv\"; on-demand #true; detour \"direct\"; server host=\"198.51.100.11\" port=51820; peer-public-key-file \"/etc/nexus/p1.pub\"; }}; }}\nrouting {{ final \"wg\"; }}\n", kIn)).has_value(), "P1-C reject WireGuard detour + on-demand");
         require(!config::parse_kdl(std::format("{}outbounds {{ outbound \"direct\" type=\"direct\"; }}\nendpoints {{ endpoint \"wg\" type=\"wireguard\" {{ private-key-file \"/etc/nexus/wg.priv\"; peer {{ server host=\"198.51.100.11\" port=51820; peer-public-key-file \"/etc/nexus/p1.pub\"; allowed-ips \"10.0.0.1/24\"; }}; }}; }}\nrouting {{ final \"wg\"; }}\n", kIn)).has_value(), "P1-D reject non-canonical WireGuard allowed-ips CIDR");

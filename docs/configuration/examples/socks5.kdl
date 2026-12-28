@@ -1,5 +1,3 @@
-schema-version 1
-role "client"
 inbounds {
     socks5 "local" {
         listen host="127.0.0.1" port=1080

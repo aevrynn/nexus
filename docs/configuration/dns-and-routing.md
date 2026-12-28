@@ -19,7 +19,7 @@
 | `final "<srv>"` | 服务器名 | 首个声明的服务器 | 所有 DNS 规则均未命中时的兜底服务器。 |
 | `listen` | `host="<num-ip>" port=<1..65535>` | 未设置 | 恰好 2 个属性，数值 IP 无 zone；启用 `fake-ip` 时**必填**。 |
 | `fake-ip` | `ipv4-pool="<cidr>" server="<srv>" [ipv6-pool="<cidr>"] [ttl-seconds=<1..u32_max>]` | `ttl-seconds=60` | 详见 §1.2。 |
-| `view "<name>" final="<srv>"` | 策略视图（可重复） | 空 | 名称不可与服务器重名；可被 `bootstrap-resolver`/`domain-resolver` 引用。 |
+| `view "<name>" final="<srv>"` | 策略视图（可重复） | 空 | 名称不可与服务器重名；可被 `domain-resolver` 引用。 |
 | `strategy` | `"prefer_ipv4"` \| `"prefer_ipv6"` \| `"ipv4_only"` \| `"ipv6_only"` | 自动双栈 | 控制 Nexus 主动解析目标域名时查询的地址族与优先顺序。仅接受下划线写法。 |
 | `optimistic-cache-seconds` | `1..4294967295` | `0`（关闭） | 乐观缓存陈旧窗口秒数（无 30 天人为封顶）。 |
 | `disable-cache` | `#bool` | `#false` | 禁用 DNS 缓存。 |
@@ -45,7 +45,7 @@
 | `local` | 可选属性 `bridge-socket="<abs-path>"`（`< 104` B，用于 Android `AndroidDnsBridge` 异步桥接）；无子节点。 | 基础图 |
 | `hosts` | 可选属性 `file="<abs-path>"`；可选子节点 `entry host="<pattern>" [ip="<ip1,ip2,...>"] [cname="<host>"]`（`ip`/`cname` 至少设其一，`host` 支持 `*.` 与 `.` 前缀）。`file` 与 `entry` 至少设其一。 | 基础图 |
 | `dhcp` / `mdns` | 可选属性 `interface="<ifname>"`（`1..63` B）；无子节点。 | `dns-dhcp` / `dns-mdns` |
-| `tailscale` / `openvpn` / `openconnect` | 属性或单参子节点：`endpoint="<ep-tag>"`（**必填**，须匹配同名端点类型 `tailscale`/`openvpn-client`/`openconnect`）、`accept-default-resolvers`（`#bool`，默认 `#false`）、`accept-search-domain`（`#bool`，默认 `#false`）。 | `tailscale-*` / `openvpn` / `openconnect` |
+| `tailscale` / `openvpn` / `openconnect` | 仅使用属性。必填 `endpoint="<ep-tag>"`，分别匹配 `tailscale`、`openvpn-client`、`openconnect` 端点。可选 `accept-default-resolvers=#bool` 和 `accept-search-domain=#bool`，均默认 `#false`。 | `tailscale-*` / `openvpn` / `openconnect` |
 | `udp` / `tcp` | 必填 `host="<ip\|domain>"`；可选 `port`（默认 `53`）、`domain-resolver`（`host` 为域名时必填、为数值 IP 时禁止，须无环）、`bind-interface` 与 `detour`（二者互斥；`udp` 经 `detour` 须数据报能力目标）。 | 基础图 |
 | `tls` / `quic` | 同 `udp`/`tcp`（默认端口 `853`），另**必填 `server-name="<host>"`**，可选 `ca-file="<abs>"`；`quic` 专属 `early-data=#bool`（默认 `#false`），经 `detour` 须数据报能力目标。 | `dns-tls` / `dns-quic` |
 | `https` / `https3` | 同 `tls`（默认端口 `443`），另可选 `path="<1..2048B>"`（默认 `"/dns-query"`）；`https3` 经 `detour` 须数据报能力目标。 | `dns-https` / `dns-https3` |
@@ -57,15 +57,17 @@
 #### 匹配条件
 - **域名属性**（单条规则最多选 1 个）：`domain`、`domain-suffix`、`domain-keyword`、`domain-wildcard`、`domain-regex`。
 - **规则集引用**：`rule-set="<name>"`（或子节点 `rule-set "a" "b"`，多值自动拆分为多条规则），可选 `ip-cidr-match-source=#bool`（需 `srs` 或 `nxmm` 格式）。
-- **PTR 查询地址**。设置 `ip-match-ptr=#true` 后，内联 IP 谓词或规则集使用反向域名中的 IPv4 或 IPv6 地址。例如 `- ip-match-ptr=#true server="lan" { ip-cidr "192.168.0.0/16"; }` 将该网段的 PTR 查询交给 `lan`。这一步在发送查询前完成，不读取响应。非 PTR 查询和格式错误的反向域名没有可用目标地址，单独反转 IP 条件也不会命中。此选项与 `match-response`、`ip-cidr-match-source=#true` 互斥。
+- **PTR 查询地址**。设置 `ip-match-ptr=#true` 后，内联 IP 谓词或规则集使用反向域名中的 IPv4 或 IPv6 地址。例如 `- ip-match-ptr=#true to="lan" { ip-cidr "192.168.0.0/16"; }` 将该网段的 PTR 查询交给 `lan`。这一步在发送查询前完成，不读取响应。非 PTR 查询和格式错误的反向域名没有可用目标地址，单独反转 IP 条件也不会命中。此选项与 `match-response`、`ip-cidr-match-source=#true` 互斥。
 - **查询类型与类**：`query-type`（`1..65535` 或不区分大小写 RR 名：`A`/`NS`/`CNAME`/`SOA`/`PTR`/`MX`/`TXT`/`AAAA`/`SRV`/`NAPTR`/`DNAME`/`DS`/`RRSIG`/`NSEC`/`DNSKEY`/`SVCB`/`HTTPS`/`SPF`/`ANY`/`CAA`）；`query-class`（`1..65535` 或 `IN`/`CH`/`HS`/`ANY`）。
-- **逻辑组合**：`invert=#bool`（默认 `#false`）；`mode="logical" logic="and"|"or"` 配合子谓词（`and`/`all`、`or`/`any`、`not` 等；不写 `mode` 时多个子谓词默认按 AND 组合）。
+- 多个子谓词默认按 AND 组合。可用 `and { ... }`、`or { ... }`、`not { ... }` 嵌套条件，`invert=#true` 反转整条规则。旧配置中 `mode="logical" logic="and"` 可直接删除，`logic="or"` 需将子谓词放入 `or { ... }` 并删除 `mode` 和 `logic`。
 - **上下文属性**（单规则最多 `24` 个，全 AND）：`network`、`source-ip-cidr`、`source-ip-is-private`（仅 `#true`）、`source-ip-is-cgnat`（仅 `#true`）、`source-ip-accept-any`（仅 `#true`）、`source-port`、`source-port-range`、`source-interface`、`inbound`、`auth-user`、`network-type`、`network-is-expensive`、`network-is-constrained`、`wifi-ssid`、`wifi-bssid`、`gateway-mac`、`default-interface-address`、`source-uid`、`source-gid`、`source-user`、`process-name`、`process-path`、`process-path-regex`、`package-name`、`route-mode`、`client`、`dns-server-address`、`dns-search-domain`（子谓词/简写还额外支持 `network-interface-address` 与 `package-name-regex`）。
 - **查询标志与响应匹配属性（需 `dns-response` 特性）**：
   - 查询标志：`query-dnssec=#bool`、`query-checking-disabled=#bool`、`query-authenticated-data=#bool`、`query-client-subnet="<ip/bits>"`。
   - 响应匹配：先声明 `match-response=#true` 或 `match-response="<evaluate-tag>"`（引用前序 `action="evaluate" tag="..."` 的结果，最多 `16` 个具名 tag），随后可用：`response-rcode`（`0..4095`）、`response-authenticated-data=#bool`、`response-record-type`、`response-section`（`"answer"`\|`"authority"`\|`"additional"`）、`response-ip-cidr`、`response-ip-is-private=#bool`、`response-ip-accept-any=#bool`、`response-record-name`、`response-record-class`、`response-record-data-hex`（十六进制编码，解码后最多 65535 字节）、`response-record-ttl-min`/`response-record-ttl-max`、`response-cname-domain` / `-suffix` / `-keyword` / `-regex`。
 
 #### 6 种 DNS 动作
+
+DNS 规则与路由规则统一使用 `to` 指定目标。迁移时，DNS `route` 和 `evaluate` 的 `server`、路由 `route` 和 `bypass` 的 `outbound` 都改为 `to`。路由 `resolve` 和 `fake-ip` 仍使用 `server`。DNS `reject-rcode` 与 `predefined-rcode` 统一改为 `rcode`，匹配上游应答时仍用 `response-rcode`。
 
 `dns.rules` 中的 `strategy` 已移除，配置检查会报错。迁移时按用途选择配置位置。
 
@@ -75,12 +77,12 @@
 
 | `action`（默认 `"route"`） | 必填与允许选项（标 `*` 需 `dns-response` 特性） |
 | --- | --- |
-| `"route"`（默认） | 必填 `server`（别名 `to`）。还可设置 `disable-cache=#bool`、`timeout-ms=<1..u32_max>`*、`rewrite-ttl=<0..u32_max>`*、`client-subnet="<ip[/bits]>"`*（与 `remove-client-subnet=#bool`* 互斥）、`race=#bool`*（需 `match-response` 且禁 `speculative`）、`speculative=#bool`*。 |
-| `"route-options"` | 禁 `server`。至少设置以下一项。可选值包括 `disable-cache`、`timeout-ms`*、`rewrite-ttl`*、`client-subnet`*、`remove-client-subnet`*。 |
-| `"reject"` | 禁 `server`/`disable-cache`/`timeout-ms`。可选：`reject-method="reply"|"drop"`（默认 `"reply"`）、`reject-rcode`（别名 `rcode`，`0..15` 或 `NOERROR`/`FORMERR`/`SERVFAIL`/`NXDOMAIN`/`NOTIMP`/`REFUSED`；`drop` 下禁止）、`race=#bool`*。 |
-| `"evaluate"`* | 必填 `server`/`to`。可选 `tag="<name>"`（唯一，最多 `16` 个）及全部 `route` 选项与 `speculative=#bool`（运行期上限：并发 evaluate/speculative `<= 32`，race 规则 `<= 64`）。 |
-| `"respond"`* | 禁 `server`/`disable-cache`/`timeout-ms`。直接返回当前已评估响应，可选 `race=#bool`。 |
-| `"predefined"`* | 禁 `server`/`disable-cache`/`timeout-ms`。可选 `predefined-rcode`（别名 `rcode`，默认 `0`）、`race=#bool`，可添加多个 `record` 子节点。编码后的完整 DNS 回复最多 65535 字节，发送时还会检查客户端的 UDP 容量。记录格式为 `record section="answer"\|"authority"\|"additional" name="<owner\|@>" type=<rrtype!=41> [class=<1..65535, def 1>] [ttl=<u32, def 60>] (data-hex="<hex>" \| address="<ip>" \| target="<name>")`。 |
+| `"route"`（默认） | 必填 `to`。还可设置 `disable-cache=#bool`、`timeout-ms=<1..u32_max>`*、`rewrite-ttl=<0..u32_max>`*、`client-subnet="<ip[/bits]>"`*（与 `remove-client-subnet=#bool`* 互斥）、`race=#bool`*（需 `match-response` 且禁 `speculative`）、`speculative=#bool`*。 |
+| `"route-options"` | 禁 `to`。至少设置以下一项。可选值包括 `disable-cache`、`timeout-ms`*、`rewrite-ttl`*、`client-subnet`*、`remove-client-subnet`*。 |
+| `"reject"` | 禁 `to`/`disable-cache`/`timeout-ms`。可选 `reject-method="reply"\|"drop"`（默认 `"reply"`）、`rcode`（`0..15` 或 `NOERROR`/`FORMERR`/`SERVFAIL`/`NXDOMAIN`/`NOTIMP`/`REFUSED`，`drop` 下禁止）、`race=#bool`*。 |
+| `"evaluate"`* | 必填 `to`。可选 `tag="<name>"`（唯一，最多 `16` 个）及全部 `route` 选项与 `speculative=#bool`（运行期上限：并发 evaluate/speculative `<= 32`，race 规则 `<= 64`）。 |
+| `"respond"`* | 禁 `to`/`disable-cache`/`timeout-ms`。直接返回当前已评估响应，可选 `race=#bool`。 |
+| `"predefined"`* | 禁 `to`/`disable-cache`/`timeout-ms`。可选 `rcode`（默认 `0`）、`race=#bool`，可添加多个 `record` 子节点。编码后的完整 DNS 回复最多 65535 字节，发送时还会检查客户端的 UDP 容量。记录格式为 `record section="answer"\|"authority"\|"additional" name="<owner\|@>" type=<rrtype!=41> [class=<1..65535, def 1>] [ttl=<u32, def 60>] (data-hex="<hex>" \| address="<ip>" \| target="<name>")`。 |
 
 ---
 
@@ -117,9 +119,9 @@
 
 | 动作 `action` | 必填与允许选项 |
 | --- | --- |
-| `route` | 必填 `outbound`（别名 `to`）。支持下方 `route-options` 的全部附加属性。 |
-| `bypass` | 可选 `outbound`（别名 `to`，省略直连放行）。支持下方 `route-options` 的全部附加属性。 |
-| `route-options` | 禁 `outbound`。须至少设置以下 1 项：<br>• `connect-timeout-ms`（`1..3600000`，默认 `0`）<br>• `tls-record-fragment`（`#bool`，默认 `#false`）<br>• `tls-fragment-min` / `tls-fragment-max`（`1..16384`，须成对且 `min <= max`；开启 `tls-record-fragment` 且省略时默认 `16..64`）<br>• `tls-fragment-fallback-delay-ms`（`1..10000`，需 `tls-record-fragment=#true`）<br>• `tcp-prefix`（十六进制字符串，最多 `64` 字节）<br>• `udp-timeout-ms`（`1000..3600000`）、`udp-adaptive-timeout`（`#bool`）、`udp-disable-domain-unmapping`（`#bool`）<br>• `override-address`（合法 IP 或域名）、`override-port`（`1..65535`）<br>• `fallback-delay`（**仅允许时长字符串 `<= 60s`**，拒绝纯数字；仅允许用于纯 TCP 规则） |
+| `route` | 必填 `to`。支持下方 `route-options` 的全部附加属性。 |
+| `bypass` | 可选 `to`（省略时直连放行）。支持下方 `route-options` 的全部附加属性。 |
+| `route-options` | 禁 `to`。至少设置下列一项。<br>• `connect-timeout-ms`（`1..3600000`，默认 `0`）<br>• `tls-record-fragment`（`#bool`，默认 `#false`）<br>• `tls-fragment-min` / `tls-fragment-max`（`1..16384`，须成对且 `min <= max`；开启 `tls-record-fragment` 且省略时默认 `16..64`）<br>• `tls-fragment-fallback-delay-ms`（`1..10000`，需 `tls-record-fragment=#true`）<br>• `tcp-prefix`（十六进制字符串，最多 `64` 字节）<br>• `udp-timeout-ms`（`1000..3600000`）、`udp-adaptive-timeout`（`#bool`）、`udp-disable-domain-unmapping`（`#bool`）<br>• `override-address`（合法 IP 或域名）、`override-port`（`1..65535`）<br>• `fallback-delay`（**仅允许时长字符串 `<= 60s`**，拒绝纯数字；仅允许用于纯 TCP 规则） |
 | `reject` | `method="default"|"drop"`（默认 `"default"` 发送 TCP RST）、`no-drop=#bool`（默认 `#false`）。 |
 | `sniff` | `sniffer="<逗号列表>"`（可选值：`http`/`tls`/`tls-ech`/`dns`/`ssh`/`stun`/`quic`/`bittorrent`/`dtls`/`rdp`/`ntp`/`wireguard`/`tailscale-disco`）、`override-destination=#bool`（默认 `#false`）、`sniff-timeout-ms`（`1..10000`，`0` 沿用块默认）。 |
 | `resolve` | `route-only=#bool`（默认 `#false`）、`strategy`（连字符/下划线皆可）、`server="<dns-srv>"`、`disable-cache=#bool`、`rewrite-ttl=<0..u32_max>`、`client-subnet="<ip[/bits]>"`。支持与 `sniff` 组合按嗅探域名解析。 |
@@ -144,7 +146,7 @@ dns {
         }
     }
     rulesets {
-        cn-ip type="remote" url="https://example.com/geoip-cn.srs" format="srs" update-interval-ms=86400000
+        cn-ip url="https://example.com/geoip-cn.srs" format="srs" update-interval-ms=86400000
     }
     rules {
         - domain-suffix "lan" to="lan-hosts"

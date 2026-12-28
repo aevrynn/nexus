@@ -240,11 +240,9 @@ namespace desktop_ui_helpers {
         g_rows.reserve(ctx.doc.groups.size());
         for (auto const& g : ctx.doc.groups) {
             auto mems = desktop::resolve_group_members_offline(ctx.doc, g);
-            auto sel_name = targets.resolve(g.selected_target).label(en, labels);
             g_rows.push_back({
                 slint::SharedString(g.id), slint::SharedString(g.tag), slint::SharedString(g.name.empty() ? g.tag : g.name),
-                slint::SharedString(g.mode.empty() ? "selector" : g.mode), static_cast<int>(mems.size()),
-                slint::SharedString(g.selected_target), slint::SharedString(sel_name), g.id == "grp_proxy" || g.tag == "proxy",
+                static_cast<int>(mems.size()), g.id == "grp_proxy" || g.tag == "proxy",
             });
             if (active_group == &g) active_members = std::move(mems);
         }
@@ -252,6 +250,7 @@ namespace desktop_ui_helpers {
         if (active_group) sync_offline_group_members_to_ui(ctx, *active_group, targets, active_members, delays);
 
         std::vector<nexus_ui::WorkspaceSubRow> s_rows;
+        s_rows.reserve(ctx.doc.subscriptions.size());
         for (auto const& s : ctx.doc.subscriptions) {
             if (s.id == "manual") continue;
             std::int64_t used = s.usage.upload_bytes + s.usage.download_bytes;
@@ -279,31 +278,27 @@ namespace desktop_ui_helpers {
             s_rows.push_back({
                 slint::SharedString(s.id), slint::SharedString(s.name.empty() ? s.id : s.name),
                 slint::SharedString(s.kind.empty() ? "node_list" : s.kind),
-                slint::SharedString(s.full_config_mode.empty() ? "imported_graph" : s.full_config_mode),
                 slint::SharedString(s.url), sub_counts[s.id],
                 slint::SharedString(format_quota_human(used, s.usage.total_bytes)), ratio, slint::SharedString(exp),
                 slint::SharedString(upd),
-                slint::SharedString(s.default_detour_target), slint::SharedString(d_name), d_brk,
-                static_cast<int>(s.auto_update_minutes), slint::SharedString(s.include_regex),
-                slint::SharedString(s.exclude_regex), slint::SharedString(s.user_agent), s.enabled,
+                slint::SharedString(d_name), d_brk,
             });
         }
         sync_vector_model(*ctx.subscriptions_model, s_rows);
 
         std::vector<nexus_ui::WorkspaceRoutingRow> rs_rows;
+        rs_rows.reserve(ctx.doc.routing_schemes.size());
         std::vector<nexus_ui::WorkspaceRuleRow> rule_rows;
         auto* act_rs = desktop::active_routing_scheme(ctx.doc);
         for (auto const& rs : ctx.doc.routing_schemes) {
             bool const is_act = (act_rs && act_rs->id == rs.id);
-            auto dt_name = targets.resolve(rs.default_target).label(en, labels);
             rs_rows.push_back({
                 slint::SharedString(rs.id), slint::SharedString(rs.name),
-                slint::SharedString(rs.default_target), slint::SharedString(dt_name),
-                slint::SharedString(rs.domain_strategy), static_cast<int>(rs.rules.size()), is_act,
-                slint::SharedString(rs.source_subscription_id),
+                static_cast<int>(rs.rules.size()), is_act,
             });
         }
         if (act_rs) {
+            rule_rows.reserve(act_rs->rules.size());
             for (auto const& r : act_rs->rules) {
                 std::string match = !r.domains.empty() ? join_csv(r.domains)
                     : !r.ips.empty() ? join_csv(r.ips)
@@ -318,7 +313,7 @@ namespace desktop_ui_helpers {
                     slint::SharedString(target.label(en, labels)), miss,
                     slint::SharedString(match), slint::SharedString(probe_dom),
                     slint::SharedString(join_csv(r.desktop_process)),
-                    r.tls_fragment, r.locked, r.enabled,
+                    r.locked, r.enabled,
                 });
             }
             ws.set_active_scheme_id(slint::SharedString(act_rs->id));
@@ -330,16 +325,17 @@ namespace desktop_ui_helpers {
         sync_vector_model(*ctx.routing_rules_model, rule_rows);
 
         std::vector<nexus_ui::WorkspaceRuleSetRow> asset_rows;
+        asset_rows.reserve(ctx.doc.rule_sets.size());
         for (auto const& a : ctx.doc.rule_sets) {
             asset_rows.push_back({
-                slint::SharedString(a.tag), slint::SharedString(a.source_type), slint::SharedString(a.format),
+                slint::SharedString(a.tag), slint::SharedString(a.format),
                 slint::SharedString(a.source_type == "remote" ? a.url : a.path),
-                slint::SharedString(a.http_client), static_cast<int>(a.update_interval_ms / 60000),
             });
         }
         sync_vector_model(*ctx.rule_sets_model, asset_rows);
 
         std::vector<nexus_ui::WorkspaceRawConfigRow> raw_rows;
+        raw_rows.reserve(ctx.doc.raw_configs.size());
         auto const active_raw_id = desktop::active_raw_config_id(ctx.doc);
         std::string active_raw_name;
         for (auto const& rc : ctx.doc.raw_configs) {
@@ -348,7 +344,7 @@ namespace desktop_ui_helpers {
             int lines = static_cast<int>(std::ranges::count(rc.kdl, '\n')) + (rc.kdl.empty() ? 0 : 1);
             raw_rows.push_back({
                 slint::SharedString(rc.id), slint::SharedString(rc.name.empty() ? rc.id : rc.name),
-                slint::SharedString(rc.subscription_id), rc.untrusted, rc.override_dns, act, lines,
+                act, lines,
             });
         }
         sync_vector_model(*ctx.raw_configs_model, raw_rows);

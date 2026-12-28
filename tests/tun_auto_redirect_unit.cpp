@@ -190,8 +190,7 @@ namespace {
 
     auto configuration() -> void {
         auto parse=[](std::string_view fields) {
-            return config::parse_kdl(std::format(R"kdl(schema-version 1
-role "client"
+            return config::parse_kdl(std::format(R"kdl(
 inbounds {{
     inbound "tun" type="tun" {{
         inet4-address "198.51.100.1/32"
@@ -213,8 +212,7 @@ routing {{ final "direct"; }}
              "auto-route #true; auto-redirect #true; auto-redirect #false","auto-redirect \"true\""})
             check(!parse(spec),spec);
         // Wave 30D + Wave 4B-1: auto-redirect combined with route-address-set, route-address, TPROXY mark, MAC filters, udp-mapping
-        auto combined=config::parse_kdl(R"kdl(schema-version 1
-role "client"
+        auto combined=config::parse_kdl(R"kdl(
 inbounds {
     inbound "tun" type="tun" {
         inet4-address "198.51.100.1/32"
@@ -250,13 +248,7 @@ routing {
         check(!parse("auto-route #true; auto-redirect #true; auto-redirect-tproxy-mark 0"),"zero tproxy-mark rejected");
         check(!parse("auto-route #true; auto-redirect-tproxy-port 15444"),"tproxy-port requires auto-redirect");
         check(!parse("auto-route #true; auto-redirect #true; auto-redirect-tproxy-port 0"),"zero tproxy-port rejected");
-        // Wave 30D: include-package & mutual exclusion with exclude-package & >64 packages/CIDRs
-        std::string pkgs;
-        for (int i=0;i<80;++i) pkgs+=std::format("include-package \"com.example.app{}\"\n",i);
-        auto inc_pkg=parse(pkgs);
-        check(inc_pkg && inc_pkg->inbounds[0].tun->include_packages.size()==80,"include-package supports unbounded package lists (>64)");
-        check(!parse("include-package \"com.example.a\"; exclude-package \"com.example.b\""),"include/exclude-package mutually exclusive");
-        check(!parse("auto-route #true; strict-route #true; include-package \"com.example.a\""),"include-package rejected with strict-route");
+        check(!parse("include-package \"com.example.app\""),"native TUN rejects unsupported include-package");
         check(!parse("gso #true"),"deleted gso rejected");
         check(!parse("vnet-hdr #true"),"deleted vnet-hdr rejected");
         check(!parse("endpoint-independent-nat #false"),"deleted endpoint-independent-nat rejected");
@@ -361,8 +353,7 @@ routing {
             count_output_rules(*e_both)==base_out+2,"dual-family includes add both incl_v4 and incl_v6 rules");
         // FakeIP IPv4 CIDR validation rejects /31 and /32 while accepting /30
         auto parse_fakeip=[](std::string_view cidr) {
-            return config::parse_kdl(std::format(R"kdl(schema-version 1
-role "client"
+            return config::parse_kdl(std::format(R"kdl(
 inbounds {{ inbound "s" type="socks5" {{ listen host="127.0.0.1" port=1080; authentication "none"; }}; }}
 outbounds {{ outbound "direct" type="direct"; }}
 state {{ directory "/tmp/nexus-fakeip-test"; }}
@@ -381,8 +372,7 @@ routing {{ final "direct"; }}
         // OpenConnect strict DTLS (dtls #true, dtls-fallback #false) allowed with detour "direct", rejected with proxy detour
         auto parse_oc_detour=[](std::string_view target) {
             std::string extra_hop = target == "hop" ? "    outbound \"hop\" type=\"socks5\" { server host=\"127.0.0.1\" port=1081; }\n" : "";
-            return config::parse_kdl(std::format(R"kdl(schema-version 1
-role "client"
+            return config::parse_kdl(std::format(R"kdl(
 inbounds {{ inbound "s" type="socks5" {{ listen host="127.0.0.1" port=1080; authentication "none"; }}; }}
 outbounds {{
     outbound "direct" type="direct"
@@ -405,8 +395,7 @@ routing {{ final "oc"; }}
         check(!parse_oc_detour("hop").has_value(),"OpenConnect strict DTLS rejected over proxy detour");
         // TUN KDL route-address accepts /0 (IPv4 & IPv6), while route-exclude and interface addresses still reject /0.
         auto parse_tun_field=[](std::string_view field,std::string_view cidr) {
-            return config::parse_kdl(std::format(R"kdl(schema-version 1
-role "client"
+            return config::parse_kdl(std::format(R"kdl(
 inbounds {{
     inbound "t" type="tun" {{
         inet4-address "172.19.0.1/30"
@@ -424,8 +413,7 @@ routing {{ final "direct"; }}
         check(parse_tun_field("route-address","::/0").has_value(),"KDL TUN route-address ::/0 accepted");
         check(!parse_tun_field("route-exclude","0.0.0.0/0").has_value(),"KDL TUN route-exclude 0.0.0.0/0 rejected");
         check(!parse_tun_field("route-exclude","::/0").has_value(),"KDL TUN route-exclude ::/0 rejected");
-        check(!config::parse_kdl(R"kdl(schema-version 1
-role "client"
+        check(!config::parse_kdl(R"kdl(
 inbounds { inbound "t" type="tun" { inet4-address "0.0.0.0/0"; }; }
 outbounds { outbound "direct" type="direct"; }
 routing { final "direct"; }

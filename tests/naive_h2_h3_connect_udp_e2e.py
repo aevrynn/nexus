@@ -108,7 +108,7 @@ def h2_decoy_probe(port: int, cert: pathlib.Path, headers_kv: list[tuple[str, st
 def suite_1_h2_proxy(nexus: pathlib.Path, d: pathlib.Path, echo_port: int, http_port: int, cert: pathlib.Path, key: pathlib.Path) -> None:
     pw = write_pw(d / "h2.pw", "loopback-test")
     sp_port, cp_port = free_port(), free_port()
-    server = write_kdl(d / "s1s.kdl", f'''schema-version 1; role "server"
+    server = write_kdl(d / "s1s.kdl", f'''
 inbounds {{
   inbound "h2-in" type="http" {{
       listen host="127.0.0.1" port={sp_port}; authentication "password" username="u" password-file="{pw}"
@@ -120,7 +120,7 @@ outbounds {{
 }}
  routing {{ final "direct"; }}
 ''')
-    client = write_kdl(d / "s1c.kdl", f'''schema-version 1; role "client"
+    client = write_kdl(d / "s1c.kdl", f'''
 inbounds {{
   inbound "s5" type="socks5" {{ listen host="127.0.0.1" port={cp_port}; authentication "none"; }}
 }}
@@ -151,7 +151,7 @@ outbounds {{
 
 def suite_2_auto_h1_fallback(nexus: pathlib.Path, d: pathlib.Path, echo_port: int, http_port: int, cert: pathlib.Path, key: pathlib.Path) -> None:
     h1_port, cp_port = free_port(), free_port()
-    client = write_kdl(d / "s2c.kdl", f'''schema-version 1; role "client"
+    client = write_kdl(d / "s2c.kdl", f'''
 inbounds {{
   inbound "s5" type="socks5" {{ listen host="127.0.0.1" port={cp_port}; authentication "none"; }}
 }}
@@ -177,7 +177,7 @@ outbounds {{
 def suite_3_h3_proxy_and_connect_udp(nexus: pathlib.Path, d: pathlib.Path, echo_port: int, udp_port: int, cert: pathlib.Path, key: pathlib.Path) -> None:
     pw = write_pw(d / "h3.pw", "h3sec")
     sp_port, cp_port = free_port(udp=True), free_port()
-    server = write_kdl(d / "s3s.kdl", f'''schema-version 1; role "server"
+    server = write_kdl(d / "s3s.kdl", f'''
 inbounds {{
   inbound "h3-in" type="http" {{
       listen host="127.0.0.1" port={sp_port}; authentication "password" username="u3" password-file="{pw}"
@@ -189,7 +189,7 @@ outbounds {{
 }}
  routing {{ final "direct"; }}
 ''')
-    client = write_kdl(d / "s3c.kdl", f'''schema-version 1; role "client"
+    client = write_kdl(d / "s3c.kdl", f'''
 inbounds {{
   inbound "s5" type="socks5" {{ listen host="127.0.0.1" port={cp_port}; authentication "none"; }}
 }}
@@ -210,7 +210,7 @@ outbounds {{
         print("Suite 3 PASS: HTTP/3 CONNECT + RFC 9298 CONNECT-UDP")
 
 def naive_cli_kdl(port: int, srv_port: int, user: str, pw: pathlib.Path, cert: pathlib.Path, proto: str, pad: bool) -> str:
-    return f'''schema-version 1; role "client"
+    return f'''
 inbounds {{
   inbound "s5" type="socks5" {{ listen host="127.0.0.1" port={port}; authentication "none"; }}
 }}
@@ -227,7 +227,7 @@ outbounds {{
 def suite_4_naive_h2(nexus: pathlib.Path, d: pathlib.Path, echo_port: int, cert: pathlib.Path, key: pathlib.Path) -> None:
     pw = write_pw(d / "n2.pw", "naivepw")
     sp_port, c1_port, c2_port = free_port(), free_port(), free_port()
-    server = write_kdl(d / "s4s.kdl", f'''schema-version 1; role "server"
+    server = write_kdl(d / "s4s.kdl", f'''
 inbounds {{
   inbound "naive-in" type="naive" {{
       listen host="127.0.0.1" port={sp_port}; protocol "h2"
@@ -261,7 +261,7 @@ outbounds {{
 def suite_5_naive_h3_and_both(nexus: pathlib.Path, d: pathlib.Path, echo_port: int, cert: pathlib.Path, key: pathlib.Path) -> None:
     pw = write_pw(d / "n3.pw", "h3pass")
     c3_port, c2_port, sp_port = listener_ports(2, tcp_udp=True)
-    server = write_kdl(d / "s5s.kdl", f'''schema-version 1; role "server"
+    server = write_kdl(d / "s5s.kdl", f'''
 inbounds {{
   inbound "naive-both" type="naive" {{
       listen host="127.0.0.1" port={sp_port}; protocol "both"

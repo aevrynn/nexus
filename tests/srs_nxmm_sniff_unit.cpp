@@ -269,7 +269,7 @@ namespace {
 
         auto make_cfg = [&](std::filesystem::path const& cdir) {
             return std::format(R"kdl(
-schema-version 1; role "client"; state {{ cache-directory "{}"; }}
+state {{ cache-directory "{}"; }}
 inbounds {{
     inbound "socks" type="socks5" {{ listen host="127.0.0.1" port=1080; authentication "none"; }}
     inbound "tun0" type="tun" {{
@@ -399,9 +399,9 @@ routing {{
                 return std::move(*out);
             };
             std::array<rules::ProgramRule, 3> prules{{
-                {rules::RuleSet{.version = 2}, {rules::ProgramActionKind::sniff}},
-                {rules::RuleSet{{{"protocol", "dns"}}, 2}, {rules::ProgramActionKind::route, 1}, rules::DomainSource::sniffed},
-                {rules::RuleSet{.version = 2}, {rules::ProgramActionKind::route, 0}}
+                {rules::RuleSet{}, {rules::ProgramActionKind::sniff}},
+                {rules::RuleSet{{{"protocol", "dns"}}}, {rules::ProgramActionKind::route, 1}, rules::DomainSource::sniffed},
+                {rules::RuleSet{}, {rules::ProgramActionKind::route, 0}}
             }};
             auto prog = rules::RouteProgram::compile(prules, 2);
             check(bool(prog), "TCP route program compiles");
@@ -470,8 +470,8 @@ routing {{
                 rules::ProgramAction explicit_sniff{rules::ProgramActionKind::sniff};
                 explicit_sniff.sniff_protocols = rules::protocol_mask(rules::Protocol::tls);
                 std::array<rules::ProgramRule, 2> erules{{
-                    {rules::RuleSet{.version = 2}, explicit_sniff},
-                    {rules::RuleSet{.version = 2}, {rules::ProgramActionKind::route, 0}}
+                    {rules::RuleSet{}, explicit_sniff},
+                    {rules::RuleSet{}, {rules::ProgramActionKind::route, 0}}
                 }};
                 auto eprog = rules::RouteProgram::compile(erules, 2);
                 sniff::TcpSniffer sn;

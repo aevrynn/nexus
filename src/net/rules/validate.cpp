@@ -9,11 +9,7 @@ namespace rules {
     }
 
     auto RuleSet::operator==(RuleSet const& other) const -> bool {
-        if (version != other.version || rules.size() != other.rules.size()) return false;
-        for (std::size_t i = 0; i < rules.size(); ++i) {
-            if (!(rules[i] == other.rules[i])) return false;
-        }
-        return true;
+        return rules == other.rules;
     }
 
     auto validate_domain_case(std::string_view name, bool& uppercase) -> bool {
@@ -329,7 +325,6 @@ namespace rules {
 
     namespace {
         auto normalize_rules(RuleSet set,Normalization state) -> std::expected<RuleSet, Error> {
-            if (set.version!=2) return invalid("unsupported rule schema version");
             if (set.rules.size()>state.remaining)
                 return std::unexpected(Error{ErrorCode::limit,"rule nesting or count exceeds limit"});
             for (auto& entry:set.rules) {

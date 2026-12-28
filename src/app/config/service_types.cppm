@@ -22,7 +22,6 @@ export namespace config {
     struct SniDemuxRuleConfig {
         std::string host_pattern;
         std::string required_alpn;
-        std::string role = "proxy";
         std::string target_upstream;
         auto operator==(SniDemuxRuleConfig const&) const -> bool = default;
     };

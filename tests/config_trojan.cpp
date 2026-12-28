@@ -3,8 +3,7 @@ import config;
 
 namespace {
     auto document(std::string_view inbound,std::string_view outbound,std::string_view extra_outbounds={},std::string_view route="edge",std::string_view extra_top={}) {
-        return config::parse_kdl(std::format(R"(schema-version 1
-role "server"
+        return config::parse_kdl(std::format(R"(
 inbounds {{ {} }}
 outbounds {{
 outbound "direct" type="direct"
@@ -37,7 +36,7 @@ auto main() -> int {
     for (auto bad:{std::string{},std::string(R"(server host="remote.test" port=443; authentication { password-file "/tmp/secret"; })"),
         std::string(outbound)+"\nconnect-timeout-ms 1;",std::string(outbound)+"\npassword \"inline\";",
         std::string(outbound)+"\ntls { verify #false; }",std::string(outbound)+"\ndetour \"edge\";",
-        std::string(outbound)+"\ndetour \"missing\";",std::string(outbound)+"\nbootstrap-resolver \"missing\";"})
+        std::string(outbound)+"\ndetour \"missing\";",std::string(outbound)+"\ndomain-resolver \"missing\";"})
         if (document(inbound,bad)) return 3;
     for (auto bad:{R"(trojan "edge-in" { listen host="127.0.0.1" port=443; authentication "none"; })",
         R"(trojan "edge-in" { listen host="127.0.0.1" port=443; authentication { user "alice" password-file="relative"; } tls { certificate-file "/tmp/cert"; private-key-file "/tmp/key"; } })",
@@ -45,7 +44,7 @@ auto main() -> int {
         if (document(bad,outbound)) return 4;
     auto plain=std::string(outbound);
     auto keepalive=plain.find("tcp-keepalive"); plain.erase(keepalive);
-    auto detoured=document(inbound,plain+"detour \"ss\"; bootstrap-resolver \"dns\";",
+    auto detoured=document(inbound,plain+"detour \"ss\"; domain-resolver \"dns\";",
         R"(outbound "ss" type="shadowsocks" { server host="127.0.0.1" port=443; method "2022-blake3-aes-128-gcm"; key-file "/tmp/key"; })",
         "edge",
         R"(dns { servers { server "dns" type="udp" host="127.0.0.1"; }; })");
@@ -78,6 +77,11 @@ tls {
  tls-fragment { record-fragment #true; min 12; max 64; fallback-delay-ms 400; }
 }
 )";
+    for (std::string_view old_name : {"min-bytes", "max-bytes"}) {
+        auto text = std::string(fb_out);
+        text.replace(text.find(old_name.substr(0, 3)), 3, old_name);
+        if (document(fb_in, text)) return 8;
+    }
     auto fb = document(fb_in, fb_out);
     if (!fb || !fb->inbounds[0].trojan || !fb->inbounds[0].trojan->fallback ||
         fb->inbounds[0].trojan->fallback->host != "127.0.0.1" || fb->inbounds[0].trojan->fallback->port != 8080 ||

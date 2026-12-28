@@ -201,14 +201,17 @@ namespace config {
                     !v || *v > 0xffffffffULL)
                     return error("invalid TUN socket-mark");
                 cfg.socket_mark = static_cast<std::uint32_t>(*v); mark_seen = true;
-            } else if (child.name == "udp-mapping") {
+            } else if (child.name == "udp-mapping" || child.name == "udp-filtering") {
+                bool const mapping = child.name == "udp-mapping";
+                auto& seen = mapping ? map_seen : filter_seen;
+                auto& behavior = mapping ? cfg.udp_mapping : cfg.udp_filtering;
                 auto value = scalar(child);
-                if (map_seen || !value) return error("invalid TUN udp-mapping");
-                if (*value == "endpoint-independent") cfg.udp_mapping = UdpNatBehavior::endpoint_independent;
-                else if (*value == "address-dependent") cfg.udp_mapping = UdpNatBehavior::address_dependent;
-                else if (*value == "address-port-dependent") cfg.udp_mapping = UdpNatBehavior::address_port_dependent;
-                else return error("invalid TUN udp-mapping");
-                map_seen = true;
+                if (seen || !value) return error("invalid TUN " + child.name);
+                if (*value == "endpoint-independent") behavior = UdpNatBehavior::endpoint_independent;
+                else if (*value == "address-dependent") behavior = UdpNatBehavior::address_dependent;
+                else if (*value == "address-port-dependent") behavior = UdpNatBehavior::address_port_dependent;
+                else return error("invalid TUN " + child.name);
+                seen = true;
             } else if (child.name=="dns-hijack-tcp") {
                 auto value=boolean(child);
                 if (dns_tcp_seen || !value) return error("invalid TUN dns-hijack-tcp");
@@ -219,14 +222,6 @@ namespace config {
                 if (reply_fragment_seen || !value) return error("invalid TUN udp-reply-fragment");
                 cfg.udp_reply_fragment=*value;
                 reply_fragment_seen=true;
-            } else if (child.name=="udp-filtering") {
-                auto value=scalar(child);
-                if (filter_seen || !value) return error("invalid TUN udp-filtering");
-                if (*value=="address-port-dependent") cfg.udp_filtering=TunUdpFiltering::address_port_dependent;
-                else if (*value=="address-dependent") cfg.udp_filtering=TunUdpFiltering::address_dependent;
-                else if (*value=="endpoint-independent") cfg.udp_filtering=TunUdpFiltering::endpoint_independent;
-                else return error("invalid TUN udp-filtering");
-                filter_seen=true;
             } else if (child.name=="udp-reject") {
                 auto value=scalar(child);
                 if (reject_seen || !value || (*value!="drop" && *value!="icmp")) return error("invalid TUN udp-reject");
@@ -240,17 +235,6 @@ namespace config {
                 auto value=boolean(child);
                 if (mq_seen || !value) return error("invalid TUN multi-queue");
                 cfg.multi_queue=*value; mq_seen=true;
-            } else if (child.name=="exclude-package" || child.name=="include-package") {
-                auto& dst = child.name=="include-package" ? cfg.include_packages : cfg.exclude_packages;
-                auto value=scalar(child);
-                auto valid_pkg=[](std::string_view p) {
-                    return !p.empty() && p.size()<=128 && p.contains('.') && std::ranges::all_of(p,[](unsigned char c) {
-                        return (c>='a' && c<='z') || (c>='A' && c<='Z') || (c>='0' && c<='9') || c=='.' || c=='_';
-                    });
-                };
-                if (!value || !valid_pkg(*value) || std::ranges::contains(dst,*value))
-                    return error("invalid or duplicate TUN "+child.name);
-                dst.push_back(*value);
             } else if (child.name == "auto-redirect-input-mark" || child.name == "auto-redirect-output-mark" ||
                        child.name == "auto-redirect-reset-mark" || child.name == "auto-redirect-tproxy-mark") {
                 auto& dst = child.name == "auto-redirect-input-mark" ? cfg.extra.auto_redirect_input_mark
@@ -314,10 +298,6 @@ namespace config {
             return error("TUN include-uid + include-android-user exceeds 16 entries");
         if (cfg.exclude_mptcp && !cfg.auto_redirect)
             return error("TUN exclude-mptcp requires auto-redirect");
-        if (!cfg.include_packages.empty() && !cfg.exclude_packages.empty())
-            return error("TUN include-package and exclude-package are mutually exclusive");
-        if ((!cfg.exclude_packages.empty() || !cfg.include_packages.empty()) && cfg.strict_route)
-            return error("TUN strict-route is not supported on mobile package-filter configurations");
         if (cfg.auto_redirect) {
             if (!cfg.auto_route || cfg.device_fd || (strict_seen && !cfg.strict_route))
                 return error("TUN auto-redirect requires auto-route and managed routed TUN strict-route");

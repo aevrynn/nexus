@@ -69,17 +69,17 @@ namespace {
 
         doc.raw_configs.push_back({
             .id = "raw-1", .name = "Full Lab", .override_dns = true,
-            .kdl = "schema-version 2\noutbound \"direct\" type=\"direct\" {}\n",
+            .kdl = "outbound \"direct\" type=\"direct\" {}\n",
         });
 
         doc.subscriptions.push_back({
             .id = "sub-main", .name = "Main Sub", .kind = "full_config", .full_config_mode = "imported_graph",
             .default_detour_target = "co-1",
             .url = "https://sub.example.net/feed",
-            .more_urls = {"https://backup.example.net/feed", "javascript:alert(1)"},
-            .enabled = true, .auto_update_minutes = 60,
+            .more_urls = {"https://backup.example.net/feed", "javascript:alert(1)", "tg://resolve?domain=ok", "mailto:a@b.com"},
+            .enabled = true,
             .usage = {.upload_bytes = 1024, .download_bytes = 4096, .total_bytes = 1048576, .expire_unix_sec = 1893456000,
-                      .web_page_url = "https://portal.example.net", .support_url = "ftp://evil.example.net/support"},
+                      .profile_title = "Main Plan"},
         });
 
         doc.routing_schemes[0].rules.push_back({
@@ -112,8 +112,10 @@ namespace {
         expect(loaded->subscriptions.size() == 1 && loaded->subscriptions[0].default_detour_target == "co-1" &&
                loaded->subscriptions[0].kind == "full_config",
             "v2 subscription kind & default_detour_target preserved");
-        expect(loaded->subscriptions[0].more_urls.size() == 1 && loaded->subscriptions[0].usage.support_url.empty(),
+        expect(loaded->subscriptions[0].more_urls.size() == 1 && loaded->subscriptions[0].more_urls[0] == "https://backup.example.net/feed",
             "unsafe subscription URLs stripped on workspace_from_json");
+        expect(loaded->subscriptions[0].usage.profile_title == "Main Plan" && loaded->subscriptions[0].usage.total_bytes == 1048576,
+            "subscription title and quota preserved");
         expect(loaded->routing_schemes[0].rules.back().desktop_process.size() == 2 &&
                loaded->routing_schemes[0].rules.back().target == "grp-auto",
             "desktop_process & v2 TargetRef preserved");
@@ -122,6 +124,8 @@ namespace {
             "SimpleDNS invariants & remote_detour_target preserved");
 
         auto raw_ws = desktop::workspace_to_json(*loaded);
+        expect(!raw_ws.contains("auto_update_minutes") && !raw_ws.contains("web_page_url") && !raw_ws.contains("support_url"),
+            "workspace omits unused subscription metadata");
         expect(!raw_ws.contains("mixed_listen") && !raw_ws.contains("tun_strict_route") && !raw_ws.contains("delay_ms"),
             "workspace.json excludes host and telemetry fields");
         expect(!raw_ws.contains("parallel_query") && !raw_ws.contains("direct_expected_rule_sets") && !raw_ws.contains("fake_ip_global"),
@@ -360,7 +364,7 @@ namespace {
         expect(desktop::resolve_display_name(doc, hk.tag, true) == "HK Edge 01", "resolve_display_name hides raw ob_ tag");
 
         auto sample = std::format(
-            R"({{"ok":true,"active_tag":"{}","selector_tag":"proxy","selector_members":["{}","{}"],"warnings":[],"errors":[],"secret_files":[],"kdl":"schema-version 2\n"}})",
+            R"({{"ok":true,"active_tag":"{}","selector_tag":"proxy","selector_members":["{}","{}"],"warnings":[],"errors":[],"secret_files":[],"kdl":"workers 1\n"}})",
             hk.tag, hk.tag, sg.tag);
         auto res = desktop::parse_workspace_compose_json(sample);
 

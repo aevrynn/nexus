@@ -302,7 +302,6 @@ namespace desktop_ui_helpers {
         std::string_view kind_sv,
         std::string_view full_mode_sv,
         std::string_view url_sv,
-        std::int64_t auto_min,
         std::string_view inc_sv,
         std::string_view exc_sv,
         std::string_view ua_sv,
@@ -322,7 +321,6 @@ namespace desktop_ui_helpers {
         if (name.empty()) name = "Sub-" + std::to_string(doc.subscriptions.size() + 1);
         auto assign_fields = [&](desktop::SubscriptionItem& s) {
             s.name = name; s.kind = kind; s.full_config_mode = full_mode; s.url = url;
-            s.auto_update_minutes = std::max<std::int64_t>(0, auto_min);
             s.include_regex = std::string(trim_ascii_ws(inc_sv));
             s.exclude_regex = std::string(trim_ascii_ws(exc_sv));
             s.user_agent = std::string(trim_ascii_ws(ua_sv));
@@ -386,7 +384,6 @@ namespace desktop_ui_helpers {
             if (dst.extra.wg_reserved != src.extra.wg_reserved) p0.reserved = dst.extra.wg_reserved;
         }
         dst.extra.snell_obfs_uri = src.extra.snell_obfs_uri;
-        dst.extra.l3_udp_mapping = src.extra.l3_udp_mapping;
         dst.extra.l3_idle_timeout_s = src.extra.l3_idle_timeout_s;
         dst.extra.masque_disable_version_fallback = src.extra.masque_disable_version_fallback;
         if (dst.extra.ovpn_cipher == src.extra.ovpn_cipher) dst.extra.ovpn_data_ciphers = src.extra.ovpn_data_ciphers;

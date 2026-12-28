@@ -161,13 +161,23 @@ namespace {
         {
             auto no_ping = parse_push_reply("PUSH_REPLY,ifconfig 10.8.0.2 255.255.255.0");
             require(no_ping && !no_ping->ping_s.has_value() && !no_ping->ping_restart_s.has_value(), "R8 P2-3 omitted ping stays nullopt");
-            std::uint16_t local_ping = 0, local_restart = 60;
+            std::uint16_t local_ping = 0;
+            std::uint32_t local_restart = 60;
             apply_push_keepalive(local_ping, local_restart, *no_ping);
             require(local_ping == 0 && local_restart == 60, "R8 P2-3 local keepalive 0 preserved when server omits ping");
             auto pushed_15 = parse_push_reply("PUSH_REPLY,ping 15,ping-restart 45");
             require(pushed_15 && pushed_15->ping_s == 15 && pushed_15->ping_restart_s == 45, "R8 P2-3 explicit ping 15 parsed");
             apply_push_keepalive(local_ping, local_restart, *pushed_15);
             require(local_ping == 15 && local_restart == 45, "R8 P2-3 explicit server ping 15 applied");
+            for (std::uint32_t seconds : {0u, 65535u, 65536u, 86400u}) {
+                PushConfig config;
+                config.ping_restart_s = seconds;
+                auto decoded = parse_push_reply(encode_push_reply(config));
+                require(decoded && decoded->ping_restart_s == seconds, "ping-restart PUSH_REPLY round trip");
+                apply_push_keepalive(local_ping, local_restart, *decoded);
+                require(local_ping == 15 && local_restart == seconds, "ping-restart preserves the local interval");
+            }
+            require(!parse_push_reply("PUSH_REPLY,ping-restart 86401"), "reject PUSH_REPLY timeout over 24h");
             PushConfig dirty; dirty.dns_servers = {"1.1.1.1", "8.8.8.8,redirect-gateway"}; dirty.search_domains = {"ok.local", "bad\nline"};
             auto enc_dirty = encode_push_reply(dirty);
             require(enc_dirty.contains("1.1.1.1") && !enc_dirty.contains("redirect-gateway") && !enc_dirty.contains("bad\nline") &&
@@ -362,8 +372,24 @@ namespace {
     }
 
     auto test_kdl_openvpn_and_openconnect_config() -> void {
+        for (auto seconds : {0u, 65535u, 65536u, 86400u, 86401u}) {
+            auto parsed = config::parse_kdl(std::format(R"kdl(
+outbounds {{ direct; }}
+endpoints {{
+    openvpn-client "ov" {{
+        server host="vpn.example" port=1194
+        tls {{ server-name "vpn.example"; ca-file "/etc/nexus/ca.pem"; }}
+        keepalive 15 {}
+    }}
+}}
+routing {{ final "ov"; }}
+)kdl", seconds));
+            if (seconds > 86400) require(!parsed, "reject OpenVPN timeout over 24h");
+            else require(parsed && std::get<config::OpenVpnClientEndpoint>(parsed->endpoints[0].config).keepalive_timeout_s == seconds,
+                         "OpenVPN KDL keepalive timeout");
+        }
+
         auto cfg = config::parse_kdl(
-            "schema-version 1\nrole \"client\"\n"
             "inbounds { inbound \"in\" type=\"socks5\" { listen host=\"127.0.0.1\" port=1080; authentication \"none\"; }; }\n"
             "outbounds {\n  outbound \"direct\" type=\"direct\"\n"
             "  outbound \"sel\" type=\"selector\" { members \"ov-crypt\" \"ov-auth\" \"oc-dtls\"; }\n}\n"
@@ -387,7 +413,7 @@ namespace {
                 "OpenVPN KDL tls-crypt/tls-auth fields");
         require(std::get<config::OpenConnectEndpoint>(cfg->endpoints[2].config).dtls &&
                 !std::get<config::OpenConnectEndpoint>(cfg->endpoints[2].config).dtls_fallback, "OpenConnect KDL dtls/dtls-fallback fields");
-        constexpr std::string_view pfx = "schema-version 1\nrole \"client\"\ninbounds { inbound \"in\" type=\"socks5\" { listen host=\"127.0.0.1\" port=1080; authentication \"none\"; }; }\n";
+        constexpr std::string_view pfx = "inbounds { inbound \"in\" type=\"socks5\" { listen host=\"127.0.0.1\" port=1080; authentication \"none\"; }; }\n";
         // Legacy outbound type="openvpn" / "openconnect" must be rejected!
         require(!config::parse_kdl(std::string(pfx) +
             "outbounds { outbound \"direct\" type=\"direct\"; outbound \"oc\" type=\"openconnect\" { server host=\"gw.example\" port=443; authentication cookie-file=\"/etc/nexus/oc.ck\"; tls { server-name \"gw.example\"; ca-file \"/etc/nexus/ca.pem\"; }; }; }\nrouting { final \"oc\"; }\n").has_value(),

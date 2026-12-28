@@ -195,7 +195,7 @@ def write_ssh_config(path: pathlib.Path, socks_port: int, ssh_port: int, key_fil
         extra_ob = f'outbound "hop1" type="socks5" {{ server host="127.0.0.1" port={detour_socks_port}; }}\n'
         detour_line = '    detour "hop1"\n'
     path.write_text(
-        f'schema-version 1\nrole "client"\n'
+        f''
         f'inbounds {{\n'
         f'  inbound "in" type="socks5" {{ listen host="127.0.0.1" port={socks_port}; authentication "none"; }}\n'
         f'}}\n'
@@ -311,7 +311,7 @@ def main() -> int:
         hop_port = free_port()
         cfg_hop = tmp_dir / "hop.kdl"
         cfg_hop.write_text(
-            f'schema-version 1\nrole "client"\n'
+            f''
             f'inbounds {{\n'
             f'  inbound "in" type="socks5" {{ listen host="127.0.0.1" port={hop_port}; authentication "none"; }}\n'
             f'}}\n'

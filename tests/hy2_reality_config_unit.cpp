@@ -17,8 +17,7 @@ namespace {
     }
 
     auto config_windows(std::string_view fields) {
-        return config::parse_kdl(std::format(R"kdl(schema-version 1
-role "client"
+        return config::parse_kdl(std::format(R"kdl(
 inbounds {{ inbound "edge" type="socks5" {{ listen host="127.0.0.1" port=1080; authentication "none"; }} }}
 outbounds {{
     outbound "direct" type="direct"
@@ -87,8 +86,7 @@ routing {{ final "hy"; }}
             prod_params && prod_params->initial_max_data==4*1024*1024,"production auto-tuned windows within native_bytes");
         check(!config_windows("retry-burst 64"),"outbound rejects retry-burst");
         check(!config_windows("retry-rate-per-second 500"),"outbound rejects retry-rate-per-second");
-        auto inbound_retry=config::parse_kdl(R"kdl(schema-version 1
-role "server"
+        auto inbound_retry=config::parse_kdl(R"kdl(
 inbounds {
     inbound "hy" type="hysteria2" {
         listen host="127.0.0.1" port=8443
@@ -105,8 +103,7 @@ routing { final "direct"; }
             inbound_retry->inbounds.front().hysteria2->transport.stateless_retry=="always" &&
             inbound_retry->inbounds.front().hysteria2->transport.congestion_control=="bbr" &&
             inbound_retry->inbounds.front().hysteria2->transport.max_sessions==200,"inbound retry, CC & max-sessions config");
-        auto inbound_unlimited=config::parse_kdl(R"kdl(schema-version 1
-role "server"
+        auto inbound_unlimited=config::parse_kdl(R"kdl(
 inbounds {
     inbound "hy" type="hysteria2" {
         listen host="127.0.0.1" port=8443
@@ -121,8 +118,7 @@ routing { final "direct"; }
         check(inbound_unlimited && inbound_unlimited->inbounds.front().hysteria2->transport.retry_rate_per_second==0 &&
             inbound_unlimited->inbounds.front().hysteria2->transport.congestion_control=="bbr",
             "inbound retry unlimited config and default CC bbr");
-        check(!config::parse_kdl(R"kdl(schema-version 1
-role "server"
+        check(!config::parse_kdl(R"kdl(
 inbounds {
     inbound "hy" type="hysteria2" {
         listen host="127.0.0.1" port=8443
@@ -134,8 +130,7 @@ inbounds {
 outbounds { outbound "direct" type="direct"; }
 routing { final "direct"; }
 )kdl"),"reject retry-burst with unlimited retry-rate-per-second 0");
-        check(!config::parse_kdl(R"kdl(schema-version 1
-role "server"
+        check(!config::parse_kdl(R"kdl(
 inbounds {
     inbound "hy" type="hysteria2" {
         listen host="127.0.0.1" port=8443

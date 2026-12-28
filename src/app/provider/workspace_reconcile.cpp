@@ -73,6 +73,11 @@ namespace provider::ws_detail {
         if (auto err = glaze::read<glaze::opts{.error_on_unknown_keys = false}>(ws, workspace_json))
             return std::unexpected("invalid workspace.json: " + format_json_error(
                 static_cast<std::uint32_t>(err.ec), err.count, err.custom_error_message, workspace_json));
+        if (auto ok = normalize_workspace(ws); !ok) return std::unexpected(ok.error());
+        return ws;
+    }
+
+    auto normalize_workspace(Workspace& ws) -> std::expected<void, std::string> {
         if (ws.schema_version != 2)
             return std::unexpected(std::format(
                 "unsupported workspace schema_version {} (only schema_version 2 is supported)", ws.schema_version));
@@ -83,7 +88,7 @@ namespace provider::ws_detail {
         }
         if (ws.active_routing_scheme_id.empty() && !ws.routing_schemes.empty())
             ws.active_routing_scheme_id = ws.routing_schemes.front().id;
-        return ws;
+        return {};
     }
 
     auto map_parsed_rule_to_v2(

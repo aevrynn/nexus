@@ -232,8 +232,8 @@ def run_tunnel_pair(binary: Path, server: Path, profraw_dir: Path | None, root: 
     sp = reserve_port(kind, dual=dual_port)
     cp = reserve_port(socket.SOCK_STREAM, exclude=(sp,))
     sc, cc = root / f"{tag}-srv.kdl", root / f"{tag}-cli.kdl"
-    sc.write_text(f'schema-version 1\nrole "server"\nworkers {srv_workers}\ninbounds {{\n  {mk_in(sp)}\n}}\noutbounds {{ outbound "direct" type="direct"; }}\nrouting {{ final "direct"; }}\n', encoding="utf-8")
-    cc.write_text(f'schema-version 1\nrole "client"\nworkers 2\ninbounds {{\n  inbound "local" type="socks5" {{ listen host="127.0.0.1" port={cp}; authentication "none"; }}\n}}\noutbounds {{\n  outbound "direct" type="direct"\n  {mk_out(sp)}\n}}\nrouting {{ final "edge"; }}\n', encoding="utf-8")
+    sc.write_text(f'workers {srv_workers}\ninbounds {{\n  {mk_in(sp)}\n}}\noutbounds {{ outbound "direct" type="direct"; }}\nrouting {{ final "direct"; }}\n', encoding="utf-8")
+    cc.write_text(f'workers 2\ninbounds {{\n  inbound "local" type="socks5" {{ listen host="127.0.0.1" port={cp}; authentication "none"; }}\n}}\noutbounds {{\n  outbound "direct" type="direct"\n  {mk_out(sp)}\n}}\nrouting {{ final "edge"; }}\n', encoding="utf-8")
     print(f"  [train] Phase {label} TCP bulk + CPS + UDP...", flush=True)
     with run_nexus(server, sc, profraw_dir if server == binary else None), run_nexus(binary, cc, profraw_dir):
         with ThreadPoolExecutor(max_workers=1) as pool:
@@ -282,7 +282,7 @@ def main() -> int:
         dns_listen_port = reserve_port(socket.SOCK_STREAM, exclude=(socks_port,), dual=True)
         http_proxy_port = reserve_port(socket.SOCK_STREAM, exclude=(socks_port, dns_listen_port))
         rs_path = root / "pgo-rules.kdl"
-        rs_lines = ['schema-version 2', 'kind "predicate"'] + [f'rule type="domain-suffix" value="r{i}.pgo-block.invalid"' for i in range(64)] + [f'rule type="ip-cidr" value="198.18.{i}.0/24"' for i in range(64)]
+        rs_lines = [f'rule type="domain-suffix" value="r{i}.pgo-block.invalid"' for i in range(64)] + [f'rule type="ip-cidr" value="198.18.{i}.0/24"' for i in range(64)]
         rs_path.write_text("\n".join(rs_lines) + "\n", encoding="utf-8")
         socks_cfg, http_cfg = root / "socks5.kdl", root / "http.kdl"
         control_port, token, control_cfg = None, "", ""
@@ -294,11 +294,11 @@ def main() -> int:
             chmod_0600(token_file)
             control_cfg = f'control http-listen="127.0.0.1:{control_port}" bearer-token-file={kdl_str(token_file)}\n'
         socks_cfg.write_text(
-            f'schema-version 1\nrole "client"\nworkers 2\n{control_cfg}inbounds {{\n  socks5 "local" {{ listen host="127.0.0.1" port={socks_port}; authentication "none"; }}\n}}\noutbounds {{ direct "direct"; block "reject"; }}\ndns {{\n  listen host="127.0.0.1" port={dns_listen_port}\n  servers {{ udp "up" host="127.0.0.1" port={echo.dns_port}; }}\n  strategy "ipv4_only"\n  final "up"\n}}\nrouting {{\n  rulesets {{ blk path={kdl_str(rs_path)} format="kdl"; }}\n  rules {{ - rule-set "blk" to="reject"; }}\n  final "direct"\n}}\n',
+            f'workers 2\n{control_cfg}inbounds {{\n  socks5 "local" {{ listen host="127.0.0.1" port={socks_port}; authentication "none"; }}\n}}\noutbounds {{ direct "direct"; block "reject"; }}\ndns {{\n  listen host="127.0.0.1" port={dns_listen_port}\n  servers {{ udp "up" host="127.0.0.1" port={echo.dns_port}; }}\n  strategy "ipv4_only"\n  final "up"\n}}\nrouting {{\n  rulesets {{ blk path={kdl_str(rs_path)} format="kdl"; }}\n  rules {{ - rule-set "blk" to="reject"; }}\n  final "direct"\n}}\n',
             encoding="utf-8",
         )
         http_cfg.write_text(
-            f'schema-version 1\nrole "client"\nworkers 2\ninbounds {{\n  http "local" {{ listen host="127.0.0.1" port={http_proxy_port}; authentication "none"; }}\n}}\noutbounds {{ direct "direct"; block "reject"; }}\nrouting {{ final "direct"; }}\n',
+            f'workers 2\ninbounds {{\n  http "local" {{ listen host="127.0.0.1" port={http_proxy_port}; authentication "none"; }}\n}}\noutbounds {{ direct "direct"; block "reject"; }}\nrouting {{ final "direct"; }}\n',
             encoding="utf-8",
         )
         subprocess.run([str(binary), "check", "--config", str(socks_cfg)], check=True, env=cli_env, stdout=subprocess.DEVNULL)

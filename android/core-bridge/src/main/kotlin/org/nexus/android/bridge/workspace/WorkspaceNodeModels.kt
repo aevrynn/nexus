@@ -115,7 +115,6 @@ data class NodeExtraConfig(
     val endpointSystem: Boolean = false,
     val endpointInterfaceName: String = "",
     val endpointOnDemand: Boolean = false,
-    val l3UdpMapping: String = "",
     val l3IdleTimeoutS: Int = 0,
     val tsControlUrl: String = "",
     val tsAuthKey: String = "",

@@ -73,7 +73,7 @@ namespace config {
                                std::string const& resolver, std::optional<std::size_t>& index)
             -> std::expected<void, std::string> {
             if (!config.dns || !dns_hostname(host) || dns_ipv4(host))
-                return error(std::string(kind) + " bootstrap-resolver requires DNS and a domain host");
+                return error(std::string(kind) + " domain-resolver requires DNS and a domain host");
             index = config.dns->resolver_index(resolver);
             if (!index)
                 return error(std::string(kind) + " domain-resolver references unknown DNS server or view: " + resolver);
@@ -175,7 +175,7 @@ namespace config {
                     if (auto b = bootstrap(value, endpoint_kind_name(ep.kind)); !b) return b;
                 } else if constexpr (std::same_as<T, TailscaleEndpoint>) {
                     if (value.bootstrap_resolver) {
-                        if (!config.dns) return error("tailscale bootstrap-resolver requires DNS");
+                        if (!config.dns) return error("tailscale domain-resolver requires DNS");
                         value.bootstrap_index = config.dns->resolver_index(*value.bootstrap_resolver);
                         if (!value.bootstrap_index)
                             return error("tailscale domain-resolver references unknown DNS server or view: " + *value.bootstrap_resolver);

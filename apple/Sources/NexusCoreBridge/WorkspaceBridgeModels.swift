@@ -241,7 +241,6 @@ public struct WorkspaceSyncSealResult: Codable, Sendable, Equatable {
 
 public struct WorkspaceSyncOpenResult: Codable, Sendable, Equatable {
     public let ok: Bool
-    public let sourceSchemaVersion: Int
     public let revision: Int64
     public let updatedAtMs: Int64
     public let deviceLabel: String
@@ -252,7 +251,6 @@ public struct WorkspaceSyncOpenResult: Codable, Sendable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case ok, revision, warnings, errors
-        case sourceSchemaVersion = "source_schema_version"
         case updatedAtMs = "updated_at_ms"
         case deviceLabel = "device_label"
         case restoredSecretFiles = "restored_secret_files"
@@ -262,7 +260,6 @@ public struct WorkspaceSyncOpenResult: Codable, Sendable, Equatable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? false
-        self.sourceSchemaVersion = try c.decodeIfPresent(Int.self, forKey: .sourceSchemaVersion) ?? 2
         self.revision = try c.decodeIfPresent(Int64.self, forKey: .revision) ?? 0
         self.updatedAtMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtMs) ?? 0
         self.deviceLabel = try c.decodeIfPresent(String.self, forKey: .deviceLabel) ?? ""

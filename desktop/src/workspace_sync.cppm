@@ -35,7 +35,6 @@ export namespace desktop {
 
     struct SyncOpenResult {
         bool ok = false;
-        int source_schema_version = 2;
         std::int64_t revision = 0;
         std::int64_t updated_at_ms = 0;
         std::string device_label;

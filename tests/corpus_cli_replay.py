@@ -36,8 +36,6 @@ def main() -> int:
         # 1. Valid baseline KDL must pass `nexus check`.
         valid_kdl = root / "valid.kdl"
         valid_kdl.write_text(
-            'schema-version 1\n'
-            'role "client"\n'
             'inbounds {\n'
             '    inbound "local" type="socks5" {\n'
             '        listen host="127.0.0.1" port=1080\n'
@@ -59,13 +57,13 @@ def main() -> int:
         # 2. Malformed KDL 2.0 corpus must be rejected cleanly (exit > 0, never crash).
         bad_kdls = [
             b"",
-            b"schema-version 999999999999999999999999999999\n",
-            b'schema-version 1\ninbound "x" { type "socks5"; listen "[::1]:99999"; }\n',
-            b'schema-version 1\ninbound "unclosed { "quote',
-            b'schema-version 1\n\x00inbound "nul" {}\n',
+            b"workers 999999999999999999999999999999\n",
+            b'inbound "x" { type "socks5"; listen "[::1]:99999"; }\n',
+            b'inbound "unclosed { "quote',
+            b'\x00inbound "nul" {}\n',
             b"{" * 512 + b"}" * 512,
-            b'schema-version 1\noutbound "a" { type "direct"; }\noutbound "a" { type "direct"; }\n',
-            b'schema-version 1\nrouting { rules { rule { domain-regex "((((a"; outbound "direct"; } } }\n',
+            b'outbound "a" { type "direct"; }\noutbound "a" { type "direct"; }\n',
+            b'routing { rules { rule { domain-regex "((((a"; outbound "direct"; } } }\n',
         ]
         for idx, payload in enumerate(bad_kdls):
             p = root / f"bad_{idx}.kdl"

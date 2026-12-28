@@ -106,8 +106,6 @@ namespace {
         // 3. KDL parser accepts omitted dashboard-root, accepts "embedded", and rejects empty "".
         {
             constexpr std::string_view kOmitted = R"(
-schema-version 1
-role "client"
 control http-listen="127.0.0.1:19090"
 inbounds { inbound "in" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
 outbounds { outbound "direct" type="direct"; }
@@ -118,8 +116,6 @@ routing { final "direct"; }
             require(parsed->control_http->dashboard_root.empty());
 
             constexpr std::string_view kEmbedded = R"(
-schema-version 1
-role "client"
 control http-listen="127.0.0.1:19090" dashboard-root="embedded"
 inbounds { inbound "in" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
 outbounds { outbound "direct" type="direct"; }
@@ -130,8 +126,6 @@ routing { final "direct"; }
             require(parsed_emb->control_http->dashboard_root == "embedded");
 
             constexpr std::string_view kEmpty = R"(
-schema-version 1
-role "client"
 control http-listen="127.0.0.1:19090" dashboard-root=""
 inbounds { inbound "in" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
 outbounds { outbound "direct" type="direct"; }

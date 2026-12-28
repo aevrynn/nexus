@@ -258,8 +258,7 @@ async def run_tests(binary: Path) -> None:
             ctrl_sock = root / "control.sock"
             cfg = root / "config.kdl"
             # Intentionally NO url-test or fallback groups: proves ad-hoc probe works standalone!
-            cfg.write_text(f'''schema-version 1
-role "client"
+            cfg.write_text(f'''
 certificate {{ ca-file "{cert}"; }}
 workers 2
 shutdown-grace-ms 400

@@ -30,12 +30,6 @@ export namespace cli {
         constexpr auto same_opt = [](auto const& a, auto const& b, auto cmp) noexcept -> bool {
             return bool(a) == bool(b) && (!a || cmp(*a, *b));
         };
-        inline auto same_l3(config::EndpointL3Options const& a, config::EndpointL3Options const& b) noexcept -> bool {
-            return a.system == b.system && a.interface_name == b.interface_name && a.mtu == b.mtu &&
-                a.udp_mapping == b.udp_mapping && a.udp_filtering == b.udp_filtering &&
-                a.udp_nat_max == b.udp_nat_max && a.udp_timeout_ms == b.udp_timeout_ms &&
-                a.on_demand == b.on_demand && a.idle_timeout_s == b.idle_timeout_s && a.tag == b.tag;
-        }
         inline auto same_ech(config::QuicEchOptions const& a, config::QuicEchOptions const& b) noexcept -> bool {
             return a.config_file == b.config_file && a.dns == b.dns && a.query_server_name == b.query_server_name;
         }
@@ -169,7 +163,7 @@ export namespace cli {
                         a.connect_timeout_ms == b.connect_timeout_ms && a.native_bytes == b.native_bytes &&
                         a.bootstrap_resolver == b.bootstrap_resolver && a.detour == b.detour &&
                         a.bootstrap_index == b.bootstrap_index && a.detour_index == b.detour_index &&
-                        a.tcp_options == b.tcp_options && same_ech(a.ech, b.ech) && a.alpn == b.alpn &&
+                        a.tcp_options == b.tcp_options && same_ech(a.ech, b.ech) &&
                         a.zero_rtt_handshake == b.zero_rtt_handshake && a.finalmask == b.finalmask;
                 }, [](auto const& x) { return x.detour_index; }, [](auto const& x) { return x.bootstrap_index; })) != 0) return r > 0;
             if ((r = chk(running.masque_outbounds, candidate.masque_outbounds,
@@ -184,7 +178,7 @@ export namespace cli {
                         a.connect_headers == b.connect_headers && a.mtu == b.mtu && a.local_v4 == b.local_v4 &&
                         a.local_v6 == b.local_v6 && a.bootstrap_resolver == b.bootstrap_resolver && a.detour == b.detour &&
                         a.bootstrap_index == b.bootstrap_index && a.detour_index == b.detour_index &&
-                        a.tcp_options == b.tcp_options && same_ech(a.ech, b.ech) && a.alpn == b.alpn;
+                        a.tcp_options == b.tcp_options && same_ech(a.ech, b.ech);
                 }, [](auto const& x) { return x.detour_index; }, [](auto const& x) { return x.bootstrap_index; })) != 0) return r > 0;
             if ((r = chk(running.ssh_outbounds, candidate.ssh_outbounds,
                 [](auto const& a, auto const& b) noexcept {

@@ -54,12 +54,12 @@ namespace {
             R"("wg_peers":[)"
             R"({"server":"wg1.example.net","port":51820,"public_key":"pub-1","preshared_key":"psk-1","allowed_ips":["10.7.0.0/24","192.168.50.0/24"],"reserved":"1,2,3","keepalive_s":25},)"
             R"({"server":"wg2.example.net","port":51822,"public_key":"pub-2","preshared_key":"psk-2","allowed_ips":["0.0.0.0/0","::/0"],"reserved":"4,5,6","keepalive_s":30}],)"
-            R"("l3_udp_mapping":"endpoint-independent","l3_idle_timeout_s":180}}},)"
+            R"("l3_idle_timeout_s":180}}},)"
             R"({"id":"ob-ovpn-adv","tag":"ob_ovpn_adv","name":"Corp OpenVPN","subscription_id":"sub-corp","kind":"protocol",)"
             R"("node":{"protocol":"openvpn-client","server":"vpn1.example.net","port":1194,"username":"alice","password":"pw",)"
             R"("tls":{"enabled":true,"sni":"vpn1.example.net","ca_pem":"-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----"},)"
             R"("extra":{"ovpn_transport":"udp","ovpn_cipher":"AES-256-GCM","ovpn_remotes":["vpn1.example.net:1194","vpn2.example.net:443/tcp"],)"
-            R"("ovpn_remote_random":true,"ovpn_reneg_sec":3600,"ovpn_reneg_bytes":10000000000000000000,"ovpn_reneg_pkts":5000000000,)"
+            R"("ovpn_remote_random":true,"ovpn_keepalive_timeout_s":86400,"ovpn_reneg_sec":3600,"ovpn_reneg_bytes":10000000000000000000,"ovpn_reneg_pkts":5000000000,)"
             R"("ovpn_pull_filters":[{"action":"reject","prefix":"redirect-gateway"},{"action":"ignore","prefix":"dhcp-option DNS"},{"action":"accept","prefix":"route 10.20.0.0"}]}}},)"
             R"({"id":"ob-snell-masque","tag":"ob_snell_masque","name":"Snell Plus","subscription_id":"manual","kind":"protocol",)"
             R"("node":{"protocol":"snell","server":"sn.example.net","port":6160,"password":"psk",)"
@@ -87,10 +87,11 @@ namespace {
                    wg.wg_peers[1].allowed_ips.size() == 2 && wg.wg_peers[1].reserved == "4,5,6" &&
                    wg.wg_peers[1].keepalive_s == 30,
                 std::string(stage) + ": wg_peers[] all fields preserved");
-            expect(wg.l3_udp_mapping == "endpoint-independent" && wg.l3_idle_timeout_s == 180,
-                std::string(stage) + ": l3_udp_mapping & l3_idle_timeout_s preserved");
+            expect(wg.l3_idle_timeout_s == 180,
+                std::string(stage) + ": l3_idle_timeout_s preserved");
 
             auto const& ov = d.outbounds[1].node.extra;
+            expect(ov.ovpn_keepalive_timeout_s == 86400, std::string(stage) + " preserves the 24h OpenVPN timeout");
             expect(ov.ovpn_remote_random && ov.ovpn_reneg_bytes == kHugeBytes && ov.ovpn_reneg_pkts == kRenegPkts,
                 std::string(stage) + ": ovpn_remote_random, uint64 ovpn_reneg_bytes (>INT64_MAX), ovpn_reneg_pkts preserved");
             expect(ov.ovpn_pull_filters.size() == 3 &&
@@ -157,7 +158,7 @@ namespace {
         expect(wg_item.name == "WG Multi Peer Renamed" && wg_item.node.extra.wg_mtu == 1400 &&
                wg_item.node.extra.wg_listen_port == 51821 && wg_item.node.extra.wg_keepalive_s == 25 &&
                wg_item.node.extra.wg_peers.size() == 2 && wg_item.node.extra.wg_peers[1].port == 51822 &&
-               wg_item.node.extra.l3_udp_mapping == "endpoint-independent" && wg_item.node.extra.l3_idle_timeout_s == 180,
+               wg_item.node.extra.l3_idle_timeout_s == 180,
             "H-6: editing WireGuard node preserves wg_listen_port, wg_keepalive_s, wg_peers, and L3 options");
 
         auto ov_item = from_db->outbounds[1];
@@ -168,6 +169,7 @@ namespace {
         expect(desktop_ui_helpers::apply_outbound_form_edit(ov_item, ov_edit, ids, 3).has_value(),
             "apply_outbound_form_edit succeeds on structured OpenVPN node");
         expect(ov_item.name == "Corp OpenVPN Edited" && ov_item.node.extra.ovpn_remote_random &&
+               ov_item.node.extra.ovpn_keepalive_timeout_s == 86400 &&
                ov_item.node.extra.ovpn_reneg_bytes == kHugeBytes && ov_item.node.extra.ovpn_reneg_pkts == kRenegPkts &&
                ov_item.node.extra.ovpn_pull_filters.size() == 3 &&
                ov_item.node.extra.ovpn_pull_filters[0].action == "reject",
@@ -444,9 +446,9 @@ namespace {
             "host_kv permits cleared empty password field");
 
         auto doc = desktop::make_default_workspace();
-        expect(!desktop_ui_helpers::upsert_subscription_v2(doc, "", "B1", "node_list", "", "tg://resolve?domain=x", 0, "", "", "", "").has_value() &&
-               !desktop_ui_helpers::upsert_subscription_v2(doc, "", "B2", "node_list", "", "mailto:a@b.com", 0, "", "", "", "").has_value() &&
-               desktop_ui_helpers::upsert_subscription_v2(doc, "", "Ok", "node_list", "", "https://sub.example.net/list", 0, "", "", "", "").has_value(),
+        expect(!desktop_ui_helpers::upsert_subscription_v2(doc, "", "B1", "node_list", "", "tg://resolve?domain=x", "", "", "", "").has_value() &&
+               !desktop_ui_helpers::upsert_subscription_v2(doc, "", "B2", "node_list", "", "mailto:a@b.com", "", "", "", "").has_value() &&
+               desktop_ui_helpers::upsert_subscription_v2(doc, "", "Ok", "node_list", "", "https://sub.example.net/list", "", "", "", "").has_value(),
             "upsert_subscription_v2 restricts fetch URL to http(s)://");
 
         auto ssh_ob = desktop_ui_helpers::build_outbound_from_share_uri(

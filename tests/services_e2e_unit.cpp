@@ -140,8 +140,8 @@ namespace {
             .listen_port = 0,
             .fallback_upstream = std::format("127.0.0.1:{}", port_fb),
             .rules = {
-                {"proxy.edge.example", "h2", "proxy", std::format("127.0.0.1:{}", port_a)},
-                {"*.edge.example", "", "https", std::format("127.0.0.1:{}", port_b)},
+                {"proxy.edge.example", "h2", std::format("127.0.0.1:{}", port_a)},
+                {"*.edge.example", "", std::format("127.0.0.1:{}", port_b)},
             },
         };
         auto handle = cli::init_sni_demux_service(cfg, logs);

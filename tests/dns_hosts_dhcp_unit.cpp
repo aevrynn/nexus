@@ -38,8 +38,6 @@ int main() {
         out << "2001:db8::55 v6.localtest\n";
     }
     std::string kdl = std::format(R"kdl(
-schema-version 1
-role "client"
 inbounds {{
     inbound "socks" type="socks5" {{
         listen host="127.0.0.1" port=1080

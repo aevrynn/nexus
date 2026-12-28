@@ -134,12 +134,6 @@ public extension EmbeddedCoreHooks {
         case "nexus_core_workspace_import_share":
             let fn: @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?, UnsafeMutablePointer<CChar>?, Int) -> Int32 = nexus_core_workspace_import_share
             return cFuncPtr(fn)
-        case "nexus_core_workspace_seal_sync":
-            let fn: @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?, UnsafeMutablePointer<CChar>?, Int) -> Int32 = nexus_core_workspace_seal_sync
-            return cFuncPtr(fn)
-        case "nexus_core_workspace_open_sync":
-            let fn: @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?, UnsafeMutablePointer<CChar>?, Int) -> Int32 = nexus_core_workspace_open_sync
-            return cFuncPtr(fn)
         case "nexus_core_workspace_seal_sync_v2":
             let fn: @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?, UnsafeMutablePointer<CChar>?, Int) -> Int32 = nexus_core_workspace_seal_sync_v2
             return cFuncPtr(fn)
@@ -174,7 +168,7 @@ public extension EmbeddedCoreHooks {
 
     /// Returns `true` when embedded compose hooks are registered or `nexus_core_compose_workspace`
     /// is linked into the current process.
-    static func isEmbeddedCAPIAvailable(
+    static func canComposeWorkspace(
         symbolResolver: EmbeddedCAPISymbolResolver = EmbeddedCoreHooks.defaultCAPISymbolResolver
     ) -> Bool {
         if let registered = RegisteredEmbeddedHooksBox.shared.get(), registered.composeWorkspace != nil {

@@ -23,7 +23,7 @@ class AndroidHostPolishTest {
             storage.ensureDirectories()
             val sockets = storage.runtimeSockets()
             val db = NexusClientDatabase.inMemory(storage.dbFile)
-            val store = AndroidHostConfigStore(storage.hostConfigFile, db, storage.syncSecretsFile)
+            val store = AndroidHostConfigStore(storage.hostConfigFile, db, storage.syncSecretsFile, testHostKey())
 
             val lanCfg = AndroidHostConfig(
                 android = AndroidHostSection(
@@ -276,34 +276,15 @@ class AndroidHostPolishTest {
     }
 
     @Test
-    fun hostSecretsEnvelopeEncryptsAtRestAndMigratesLegacyPlaintext() {
+    fun hostSecretsRequireAnAuthenticatedEnvelope() {
         val dir = Files.createTempDirectory("nexus-secrets-enc-").toFile()
         try {
-            val keyGen = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }
-            val testKey = keyGen.generateKey()
-            val jvmAesGcmCipher = object : HostSecretCipher {
-                override fun encrypt(plaintext: ByteArray, aad: ByteArray): Pair<ByteArray, ByteArray> {
-                    val iv = ByteArray(12).also { java.security.SecureRandom().nextBytes(it) }
-                    val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
-                    c.init(javax.crypto.Cipher.ENCRYPT_MODE, testKey, javax.crypto.spec.GCMParameterSpec(128, iv))
-                    c.updateAAD(aad)
-                    return iv to c.doFinal(plaintext)
-                }
-
-                override fun decrypt(iv: ByteArray, ciphertext: ByteArray, aad: ByteArray): ByteArray? = runCatching {
-                    val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
-                    c.init(javax.crypto.Cipher.DECRYPT_MODE, testKey, javax.crypto.spec.GCMParameterSpec(128, iv))
-                    c.updateAAD(aad)
-                    c.doFinal(ciphertext)
-                }.getOrNull()
-            }
-
             val db = NexusClientDatabase.inMemory(File(dir, "client.db"))
             val store = AndroidHostConfigStore(
                 file = File(dir, "host.json"),
                 db = db,
                 secretFile = File(dir, ".sync-secrets.json"),
-                secretCipher = jvmAesGcmCipher,
+                secretKey = testHostKey(),
             )
             val cfg = AndroidHostConfig(
                 android = AndroidHostSection(webdavPassword = "dav-pw-secret", syncPassphrase = "e2ee-passphrase-secret"),
@@ -316,19 +297,22 @@ class AndroidHostPolishTest {
             assertFalse("Plaintext inbound password must not appear on disk", rawOnDisk.contains("inb-pw-secret"))
             val env = JSONObject(rawOnDisk)
             assertEquals(AndroidHostConfigStore.ENVELOPE_FORMAT, env.getString("format"))
-            assertEquals(AndroidHostConfigStore.ENVELOPE_VERSION, env.getInt("version"))
+            assertEquals(setOf("format", "iv", "ciphertext"), env.keys().asSequence().toSet())
 
+            val unavailable = AndroidHostConfigStore(store.file, db, store.secretFile, HostSecretKey { null })
+            val denied = runCatching { unavailable.save(cfg.copy(inbounds = emptyList())) }
+            assertTrue(denied.isFailure)
+            assertEquals(rawOnDisk, store.secretFile.readText())
             val loaded = store.load()
             assertEquals("dav-pw-secret", loaded.android.webdavPassword)
             assertEquals("e2ee-passphrase-secret", loaded.android.syncPassphrase)
             assertEquals("inb-pw-secret", loaded.inbounds[0].password)
 
-            // Legacy plaintext read compatibility
-            store.secretFile.writeText("""{"webdav_password":"legacy-dav","sync_passphrase":"legacy-pass","inbound_passwords":{"lan-in":"legacy-inb"}}""", Charsets.UTF_8)
-            val migrated = store.load()
-            assertEquals("legacy-dav", migrated.android.webdavPassword)
-            assertEquals("legacy-pass", migrated.android.syncPassphrase)
-            assertEquals("legacy-inb", migrated.inbounds[0].password)
+            store.secretFile.writeText("""{"webdav_password":"old","sync_passphrase":"old","inbound_passwords":{"lan-in":"old"}}""")
+            val unwrapped = store.load()
+            assertEquals("", unwrapped.android.webdavPassword)
+            assertEquals("", unwrapped.android.syncPassphrase)
+            assertEquals("", unwrapped.inbounds[0].password)
 
             // Tampered ciphertext fails closed cleanly
             val tampered = JSONObject(rawOnDisk).put("ciphertext", java.util.Base64.getEncoder().encodeToString(ByteArray(32) { 0x5A }))
@@ -341,4 +325,9 @@ class AndroidHostPolishTest {
             dir.deleteRecursively()
         }
     }
+}
+
+internal fun testHostKey(): HostSecretKey {
+    val key = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+    return HostSecretKey { key }
 }

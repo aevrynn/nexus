@@ -244,8 +244,7 @@ def main() -> int:
       }"""
             run_pair(
                 nexus, tmp, "vless_enc_notls_finalmask_http",
-                f"""schema-version 1
-role "server"
+                f"""
 workers 1
 inbounds {{
   inbound "vless-in" type="vless" {{
@@ -257,8 +256,7 @@ inbounds {{
 }}
 outbounds {{ outbound "direct" type="direct"; }}
 routing {{ final "direct"; }}""",
-                f"""schema-version 1
-role "client"
+                f"""
 workers 1
 inbounds {{ inbound "s5" type="socks5" {{ listen host="127.0.0.1" port={p_cli}; authentication "none"; }} }}
 outbounds {{
@@ -278,8 +276,7 @@ routing {{ final "vless-out"; }}""",
             p_srv, p_cli = free_tcp_port(), free_tcp_port()
             run_pair(
                 nexus, tmp, "vless_enc_tls_finalmask_tlshello",
-                f"""schema-version 1
-role "server"
+                f"""
 workers 1
 inbounds {{
   inbound "vless-in" type="vless" {{
@@ -291,8 +288,7 @@ inbounds {{
 }}
 outbounds {{ outbound "direct" type="direct"; }}
 routing {{ final "direct"; }}""",
-                f"""schema-version 1
-role "client"
+                f"""
 workers 1
 inbounds {{ inbound "s5" type="socks5" {{ listen host="127.0.0.1" port={p_cli}; authentication "none"; }} }}
 outbounds {{
@@ -313,8 +309,7 @@ routing {{ final "vless-out"; }}""",
             p_srv, p_cli = free_tcp_port(), free_tcp_port()
             run_pair(
                 nexus, tmp, "trojan_tls_finalmask_tlshello",
-                f"""schema-version 1
-role "server"
+                f"""
 workers 1
 inbounds {{
   inbound "tr-in" type="trojan" {{
@@ -325,8 +320,7 @@ inbounds {{
 }}
 outbounds {{ outbound "direct" type="direct"; }}
 routing {{ final "direct"; }}""",
-                f"""schema-version 1
-role "client"
+                f"""
 workers 1
 inbounds {{ inbound "s5" type="socks5" {{ listen host="127.0.0.1" port={p_cli}; authentication "none"; }} }}
 outbounds {{
@@ -353,8 +347,7 @@ routing {{ final "tr-out"; }}""",
       }}"""
             run_pair(
                 nexus, tmp, "tuic_quic_finalmask_udp",
-                f"""schema-version 1
-role "server"
+                f"""
 workers 1
 inbounds {{
   inbound "tuic-in" type="tuic" {{
@@ -366,8 +359,7 @@ inbounds {{
 }}
 outbounds {{ outbound "direct" type="direct"; }}
 routing {{ final "direct"; }}""",
-                f"""schema-version 1
-role "client"
+                f"""
 workers 1
 inbounds {{ inbound "s5" type="socks5" {{ listen host="127.0.0.1" port={p_cli}; authentication "none"; }} }}
 outbounds {{
@@ -385,8 +377,7 @@ routing {{ final "tuic-out"; }}""",
 
             # Scenario E: REALITY + ML-DSA-65 positive + tampered verify negative
             p_srv, p_cli = free_tcp_port(), free_tcp_port()
-            reality_srv_kdl = f"""schema-version 1
-role "server"
+            reality_srv_kdl = f"""
 workers 1
 inbounds {{
   inbound "vless-r" type="vless" {{
@@ -408,8 +399,7 @@ routing {{ final "direct"; }}"""
             run_pair(
                 nexus, tmp, "reality_mldsa65_positive",
                 reality_srv_kdl,
-                f"""schema-version 1
-role "client"
+                f"""
 workers 1
 inbounds {{ inbound "s5" type="socks5" {{ listen host="127.0.0.1" port={p_cli}; authentication "none"; }} }}
 outbounds {{
@@ -431,8 +421,7 @@ routing {{ final "r-out"; }}""",
             p_srv, p_cli = free_tcp_port(), free_tcp_port()
             run_pair(
                 nexus, tmp, "reality_mldsa65_tampered_reject",
-                f"""schema-version 1
-role "server"
+                f"""
 workers 1
 inbounds {{
   inbound "vless-r" type="vless" {{
@@ -451,8 +440,7 @@ inbounds {{
 }}
 outbounds {{ outbound "direct" type="direct"; }}
 routing {{ final "direct"; }}""",
-                f"""schema-version 1
-role "client"
+                f"""
 workers 1
 inbounds {{ inbound "s5" type="socks5" {{ listen host="127.0.0.1" port={p_cli}; authentication "none"; }} }}
 outbounds {{

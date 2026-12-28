@@ -105,7 +105,6 @@ export namespace desktop {
         bool endpoint_system = false;
         std::string endpoint_interface_name;
         bool endpoint_on_demand = false;
-        std::string l3_udp_mapping;
         std::uint32_t l3_idle_timeout_s = 0;
         // Tailscale L3 endpoint
         std::string ts_control_url;
@@ -213,7 +212,6 @@ export namespace desktop {
         GroupProbe probe;
         bool interrupt_exist_connections = false;
         std::string selected_target; // TargetRef
-        std::int64_t sort_order = 0;
     };
 
     // 3. Subscriptions ("node_list" | "full_config").
@@ -223,8 +221,6 @@ export namespace desktop {
         std::int64_t total_bytes = 0;
         std::int64_t expire_unix_sec = 0;
         std::string profile_title;
-        std::string web_page_url;
-        std::string support_url;
     };
 
     struct SubscriptionItem {
@@ -239,7 +235,6 @@ export namespace desktop {
         std::string url;
         std::vector<std::string> more_urls;
         bool enabled = true;
-        std::int64_t auto_update_minutes = 0;
         std::string user_agent;
         std::vector<std::pair<std::string, std::string>> request_headers;
         SubscriptionUsage usage;

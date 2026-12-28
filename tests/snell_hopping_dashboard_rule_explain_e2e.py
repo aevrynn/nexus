@@ -144,14 +144,13 @@ def generate_cert(tmp: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
 
 def test_149_2_fixed_udp(tmp: pathlib.Path, udp_port: int) -> None:
     p_fudp, cfg = free_port(socket.SOCK_DGRAM), tmp / "fixed_udp.kdl"
-    cfg.write_text(f'''schema-version 1
-role "client"
+    cfg.write_text(f'''
 inbounds {{ inbound "fudp" type="fixed-udp" {{ listen host="127.0.0.1" port={p_fudp}; target host="127.0.0.1" port={udp_port}; idle-timeout-ms 5000; }}; }}
 outbounds {{ outbound "direct" type="direct"; }}
 routing {{
   rules sniff-timeout-ms=500 unknown="skip" udp=#true {{
     - action="route-options" udp-adaptive-timeout=#true {{ network "udp"; }}
-    - action="route" outbound="direct" {{ network "udp"; }}
+    - action="route" to="direct" {{ network "udp"; }}
   }}
   final "direct"
 }}
@@ -181,14 +180,12 @@ def test_149_3_trojan_anytls_transports(tmp: pathlib.Path, cert: pathlib.Path, k
         for tname, tblock in transports:
             p_srv, p_cli = free_port(), free_port()
             srv_kdl, cli_kdl = tmp / f"{proto}_{tname}_srv.kdl", tmp / f"{proto}_{tname}_cli.kdl"
-            srv_kdl.write_text(f'''schema-version 1
-role "server"
+            srv_kdl.write_text(f'''
 inbounds {{ inbound "in" type="{proto}" {{ listen host="127.0.0.1" port={p_srv}; authentication {{ user "u1" password-file="{pw}"; }}; tls {{ certificate-file "{cert}"; private-key-file "{key}"; }}; {tblock}; }}; }}
 outbounds {{ outbound "direct" type="direct"; }}
 routing {{ final "direct"; }}
 ''')
-            cli_kdl.write_text(f'''schema-version 1
-role "client"
+            cli_kdl.write_text(f'''
 inbounds {{ inbound "local" type="socks5" {{ listen host="127.0.0.1" port={p_cli}; authentication "none"; }}; }}
 outbounds {{
   outbound "direct" type="direct"
@@ -222,14 +219,12 @@ def check_snell(tmp: pathlib.Path, echo_port: int, client_version: int, server_v
     p_srv, p_cli = free_port(), free_port()
     psk = write_secret(tmp / "snell.psk", "0123456789abcdef0123456789abcdef")
     srv_kdl, cli_kdl = tmp / "snell_srv.kdl", tmp / "snell_cli.kdl"
-    srv_kdl.write_text(f'''schema-version 1
-role "server"
+    srv_kdl.write_text(f'''
 inbounds {{ inbound "sn" type="snell" {{ listen host="127.0.0.1" port={p_srv}; version {server_version}; psk-file "{psk}"; replay-window-seconds 60; }}; }}
 outbounds {{ outbound "direct" type="direct"; }}
 routing {{ final "direct"; }}
 ''')
-    cli_kdl.write_text(f'''schema-version 1
-role "client"
+    cli_kdl.write_text(f'''
 inbounds {{ inbound "local" type="socks5" {{ listen host="127.0.0.1" port={p_cli}; authentication "none"; }}; }}
 outbounds {{
   outbound "direct" type="direct"
@@ -291,14 +286,12 @@ def test_149_5_hy2_port_hopping(tmp: pathlib.Path, cert: pathlib.Path, key: path
         threading.Thread(target=fwd_in, args=(hp, s), daemon=True).start()
     threading.Thread(target=fwd_out, daemon=True).start()
     srv_kdl, cli_kdl = tmp / "hy2_srv.kdl", tmp / "hy2_cli.kdl"
-    srv_kdl.write_text(f'''schema-version 1
-role "server"
+    srv_kdl.write_text(f'''
 inbounds {{ inbound "hy" type="hysteria2" {{ listen host="127.0.0.1" port={p_hy2_srv}; authentication {{ user "u1" password-file="{pw}"; }}; tls {{ certificate-file "{cert}"; private-key-file "{key}"; }}; }}; }}
 outbounds {{ outbound "direct" type="direct"; }}
 routing {{ final "direct"; }}
 ''')
-    cli_kdl.write_text(f'''schema-version 1
-role "client"
+    cli_kdl.write_text(f'''
 inbounds {{ inbound "local" type="socks5" {{ listen host="127.0.0.1" port={p_cli}; authentication "none"; }}; }}
 outbounds {{
   outbound "direct" type="direct"
@@ -351,11 +344,10 @@ def test_149_6_dashboard_root(tmp: pathlib.Path) -> None:
     web_dist = ROOT / "web/dist"; assert (web_dist / "index.html").is_file(), "web/dist/index.html missing"
     dash = tmp / "dash"; shutil.copytree(web_dist, dash)
     (dash / "escape.html").symlink_to("/etc/passwd")
-    (dash / ".env").write_text("SECRET=1\n"); (dash / "secret.kdl").write_text("schema-version 1\n")
+    (dash / ".env").write_text("SECRET=1\n"); (dash / "secret.kdl").write_text("")
     p_socks, p_http, tok = free_port(), free_port(), "dashboard-bearer-secret-token-149"
     tok_file, cfg = write_secret(tmp / "tok.txt", tok), tmp / "dash.kdl"
-    cfg.write_text(f'''schema-version 1
-role "client"
+    cfg.write_text(f'''
 control http-listen="127.0.0.1:{p_http}" bearer-token-file="{tok_file}" dashboard-root="{dash}" metrics=#true
 inbounds {{ inbound "local" type="socks5" {{ listen host="127.0.0.1" port={p_socks}; authentication "none"; }}; }}
 outbounds {{ outbound "direct" type="direct"; }}
@@ -383,11 +375,10 @@ routing {{ final "direct"; }}
 
 def test_149_7_rule_explain(tmp: pathlib.Path) -> None:
     cfg = tmp / "explain.kdl"
-    cfg.write_text('''schema-version 1
-role "client"
+    cfg.write_text('''
 dns {
   servers { server "dns-local" type="udp" host="127.0.0.1" port=5353; server "dns-remote" type="udp" host="127.0.0.1" port=5354; }
-  rules { - domain-suffix="example.com" server="dns-remote"; }
+  rules { - domain-suffix="example.com" to="dns-remote"; }
   final "dns-local"
 }
 inbounds { inbound "local" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
@@ -395,7 +386,7 @@ outbounds { outbound "direct" type="direct"; outbound "proxy" type="socks5" { se
 routing {
   rules sniff-timeout-ms=500 unknown="skip" udp=#true {
     - action="route-options" udp-adaptive-timeout=#true { network "udp"; }
-    - action="route" outbound="proxy" { domain-suffix "example.com"; }
+    - action="route" to="proxy" { domain-suffix "example.com"; }
   }
   final "direct"
 }

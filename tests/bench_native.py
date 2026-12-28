@@ -250,8 +250,7 @@ async def run(args, root):
     if "socks5-direct" in args.routes:
         port = free_port(socket.SOCK_STREAM)
         config = root / "direct.kdl"
-        config.write_text('schema-version 1\nrole "client"\n'
-                          f'inbounds {{ inbound "socks" type="socks5" {{ listen host="127.0.0.1" port={port}; '
+        config.write_text(f'inbounds {{ inbound "socks" type="socks5" {{ listen host="127.0.0.1" port={port}; '
                           'authentication "none"; }; }\noutbounds { outbound "direct" type="direct"; }\n'
                           'routing { final "direct"; }\n')
         async with run_core(nexus, config, cpu=args.client_cpu) as pid:

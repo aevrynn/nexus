@@ -169,8 +169,7 @@ def run_all() -> None:
         cfg_path = tmp / "config.kdl"
 
         def write_config(port_val: int) -> None:
-            cfg_path.write_text(f'''schema-version 1
-role "client"
+            cfg_path.write_text(f'''
 shutdown-grace-ms 400
 log {{ level "warn"; ring-level "trace"; ring-capacity 512; }}
 certificate {{ ca-file "{cert_file}"; }}
@@ -205,8 +204,8 @@ routing {{
         - rule-set="rs-drop" action="reject" method="drop"
         - rule-set="rs-frag" action="route-options" tls-record-fragment=#true tls-fragment-min=12 tls-fragment-max=32
         - rule-set="rs-pref" action="route-options" tcp-prefix="4e455855535052453a"
-        - rule-set="rs-good-pin" action="route" outbound="good-https"
-        - rule-set="rs-bad-pin" action="route" outbound="bad-https"
+        - rule-set="rs-good-pin" action="route" to="good-https"
+        - rule-set="rs-bad-pin" action="route" to="bad-https"
     }}
 }}
 ''', encoding="utf-8")

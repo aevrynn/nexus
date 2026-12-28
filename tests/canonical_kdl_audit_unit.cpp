@@ -23,8 +23,7 @@ namespace {
         return text;
     }
 
-    constexpr std::string_view kCanonicalBase = R"kdl(schema-version 1
-role "client"
+    constexpr std::string_view kCanonicalBase = R"kdl(
 inbounds {
     socks5 "local" {
         listen "127.0.0.1:1080"
@@ -59,13 +58,12 @@ routing {
     find-process #true
     rulesets {
         geosite-cn url="https://example.com/geosite-cn.srs" format="srs" update-interval-ms=3600000
-        "GeoLocation-!CN" type="remote" url="https://example.com/noncn.srs" format="srs"
+        "GeoLocation-!CN" url="https://example.com/noncn.srs" format="srs"
         high-purity path="rules/high-purity.kdl" format="kdl"
         my-direct {
             domain-suffix "example.local"
         }
         block-remote {
-            type "remote"
             url "https://example.com/block.srs"
             format "srs"
             update-interval-ms 7200000
@@ -77,7 +75,6 @@ routing {
             format "kdl"
         }
         block-inline {
-            type "inline"
             domain-suffix "child-inline.local"
             ip-cidr "10.0.0.0/8"
         }
@@ -148,8 +145,7 @@ routing {
     // 2. Canonical DNS (default dial resolver, final fallback, rulesets, aligned child-predicate rules) +
     //    outbounds dial defaults + vless uuid-file sugar + inbounds single-instance default tags.
     auto test_dns_outbounds_inbounds_canonical() -> void {
-        constexpr std::string_view cfg = R"kdl(schema-version 1
-role "client"
+        constexpr std::string_view cfg = R"kdl(
 certificate {
     ca-file "/tmp/global-ca.pem"
 }
@@ -282,7 +278,7 @@ routing {
         std::filesystem::create_directories(tmp / "rules", ec);
         {
             std::ofstream out(tmp / "rules" / "blocked.kdl", std::ios::binary);
-            out << "schema-version 2\nkind \"predicate\"\nrule type=\"domain-suffix\" value=\"blocked.example\"\n";
+            out << "rule type=\"domain-suffix\" value=\"blocked.example\"\n";
         }
         auto prev_wd = cli::working_directory();
         utility::scope_exit cleanup([&] {
@@ -311,6 +307,10 @@ routing {
             {wrap_routing(R"(rulesets { remote "a" url="https://example.com/a.srs" format="srs"; }; rules { - rule-set "a" to="direct"; }; final "direct")"), "routing rulesets typed remote"},
             {wrap_routing(R"(rulesets { local "a" path="a.kdl" format="kdl"; }; rules { - rule-set "a" to="direct"; }; final "direct")"), "routing rulesets typed local"},
             {wrap_routing(R"(rulesets { inline "a" { domain-suffix "a.local"; }; }; rules { - rule-set "a" to="direct"; }; final "direct")"), "routing rulesets typed inline"},
+            {wrap_routing(R"(rulesets { a type="local" path="a.kdl" format="kdl"; }; rules { - rule-set "a" to="direct"; }; final "direct")"), "removed local rule-set type"},
+            {wrap_routing(R"(rulesets { a type="remote" url="https://example.com/a.srs" format="srs"; }; rules { - rule-set "a" to="direct"; }; final "direct")"), "removed remote rule-set type"},
+            {wrap_routing(R"(rulesets { a { type "inline"; domain "a.test"; }; }; rules { - rule-set "a" to="direct"; }; final "direct")"), "removed child rule-set type"},
+            {wrap_routing(R"(rules { - action="route" outbound="direct"; }; final "direct")"), "removed routing rule outbound"},
             {wrap_routing(R"(rule-sets { a path="a.kdl" format="kdl"; }; rules { - rule-set "a" to="direct"; }; final "direct")"), "routing rule-sets alias"},
             {wrap_routing(R"(default-http-client "dl"; final "direct")"), "routing default-http-client"},
             {wrap_routing(R"(default-domain-resolver "sys"; final "direct")"), "routing default-domain-resolver"},
@@ -328,8 +328,7 @@ routing {
             {wrap_routing(R"(rulesets { (tag)a path="a.kdl" format="kdl"; }; rules { - rule-set "a" to="direct"; }; final "direct")"), "type-tagged ruleset node"},
             {wrap_routing(R"(rulesets { foo "bar" path="a.kdl" format="kdl"; }; rules { - rule-set "bar" to="direct"; }; final "direct")"), "extra positional arg in rulesets"},
             // Removed legacy http-clients { client "x" { ... } }
-            {R"kdl(schema-version 1
-role "client"
+            {R"kdl(
 inbounds { socks5 { listen "127.0.0.1:1080"; authentication "none"; }; }
 outbounds { direct; }
 dns { servers { udp "sys" host="127.0.0.1" port=5353; }; final "sys"; }
@@ -337,55 +336,47 @@ http-clients { client "dl" { outbound "direct"; domain-resolver "sys"; ca-file "
 routing { final "direct"; }
 )kdl", "http-clients client wrapper"},
             // Removed legacy dns { rule-set / rule-sets / domain-resolver }
-            {R"kdl(schema-version 1
-role "client"
+            {R"kdl(
 inbounds { socks5 { listen "127.0.0.1:1080"; authentication "none"; }; }
 outbounds { direct; }
 dns { servers { udp "sys" host="127.0.0.1" port=5353; }; rule-set "a" path="a.kdl" format="kdl"; rules { - rule-set "a" to="sys"; }; final "sys"; }
 routing { final "direct"; }
 )kdl", "dns bare rule-set"},
-            {R"kdl(schema-version 1
-role "client"
+            {R"kdl(
 inbounds { socks5 { listen "127.0.0.1:1080"; authentication "none"; }; }
 outbounds { direct; }
 dns { servers { udp "sys" host="127.0.0.1" port=5353; }; rule-sets { a path="a.kdl" format="kdl"; }; rules { - rule-set "a" to="sys"; }; final "sys"; }
 routing { final "direct"; }
 )kdl", "dns rule-sets alias"},
-            {R"kdl(schema-version 1
-role "client"
+            {R"kdl(
 inbounds { socks5 { listen "127.0.0.1:1080"; authentication "none"; }; }
 outbounds { direct; }
 dns { servers { udp "sys" host="127.0.0.1" port=5353; }; domain-resolver "sys"; final "sys"; }
 routing { final "direct"; }
 )kdl", "dns legacy domain-resolver"},
             // Removed default-* prefixes in outbounds
-            {R"kdl(schema-version 1
-role "client"
+            {R"kdl(
 inbounds { socks5 { listen "127.0.0.1:1080"; authentication "none"; }; }
 outbounds { default-interface "lo"; direct; }
 routing { final "direct"; }
 )kdl", "outbounds default-interface"},
-            {R"kdl(schema-version 1
-role "client"
+            {R"kdl(
 inbounds { socks5 { listen "127.0.0.1:1080"; authentication "none"; }; }
 outbounds { default-mark 1; direct; }
 routing { final "direct"; }
 )kdl", "outbounds default-mark"},
-            {R"kdl(schema-version 1
-role "client"
+            {R"kdl(
 inbounds { socks5 { listen "127.0.0.1:1080"; authentication "none"; }; }
 outbounds { default-network-strategy "hybrid"; direct; }
 routing { final "direct"; }
 )kdl", "outbounds default-network-strategy"},
-            {R"kdl(schema-version 1
-role "client"
+            {R"kdl(
 inbounds { socks5 { listen "127.0.0.1:1080"; authentication "none"; }; }
 outbounds { default-network-type "wifi"; direct; }
 routing { final "direct"; }
 )kdl", "outbounds default-network-type"},
             // Duplicate single-instance default inbound tag
-            {R"kdl(schema-version 1
-role "client"
+            {R"kdl(
 inbounds {
     tun { inet4-address "198.18.0.1/30"; mtu 1400; }
     tun { inet4-address "198.18.0.5/30"; mtu 1400; }
@@ -394,8 +385,7 @@ outbounds { direct; }
 routing { final "direct"; }
 )kdl", "duplicate 0-arg tun inbound"},
             // Duplicate vless uuid-file + authentication
-            {R"kdl(schema-version 1
-role "client"
+            {R"kdl(
 inbounds { socks5 { listen "127.0.0.1:1080"; authentication "none"; }; }
 outbounds {
     direct

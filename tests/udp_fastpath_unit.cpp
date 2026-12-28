@@ -194,7 +194,7 @@ namespace {
     auto test_172c() -> void {
         std::vector<rules::ProgramRule> route_rules;
         std::vector<rules::ProgramRule> prog_rules;
-        rules::RuleSet dom_set{.version = 2}, suf_set{.version = 2}, ip_set{.version = 2}, unidx_set{.version = 2};
+        rules::RuleSet dom_set{}, suf_set{}, ip_set{}, unidx_set{};
         for (int i = 0; i < 2000; ++i) {
             auto host = "host-" + std::to_string(i) + ".example.test";
             dom_set.rules.push_back({.type = "domain", .value = host});
@@ -304,7 +304,7 @@ namespace {
                            "NETLINK_SOCK_DIAG need_process=false returns uid without proc scan");
 
         cli::tun_enabled::TunUdpOwnerCache ucache;
-        auto r_uid = rules::RouteProgram::compile_policy(std::array{rules::ProgramRule{{.version = 2, .rules = {{.type = "source-uid", .value = std::to_string(::getuid())}}}, {rules::ProgramActionKind::route, 0}}},
+        auto r_uid = rules::RouteProgram::compile_policy(std::array{rules::ProgramRule{{.rules = {{.type = "source-uid", .value = std::to_string(::getuid())}}}, {rules::ProgramActionKind::route, 0}}},
             0, 1, rules::SourceMetadata::provided);
         require(r_uid.has_value(), "compile source-uid rule");
         struct DummyOrd { rules::RouteProgram const& program; };

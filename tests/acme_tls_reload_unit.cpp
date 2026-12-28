@@ -362,8 +362,6 @@ namespace {
 
     auto test_kdl_config_parsing() -> void {
         constexpr std::string_view valid_kdl = R"kdl(
-schema-version 1
-role "server"
 services {
     acme directory-url="https://acme.example/dir" email="ops@example.com" challenge="dns-01" state-dir="/tmp/acme-state" {
         domain "edge.example.com"
@@ -404,8 +402,6 @@ routing { final "direct" }
             "inbound shared TLS fields");
 
         constexpr std::string_view alidns_kdl = R"kdl(
-schema-version 1
-role "server"
 services {
     acme directory-url="https://acme.example/dir" email="ops@example.com" challenge="dns-01" state-dir="/tmp/acme-state" dns01-provider="alidns" dns01-access-key-id-file="/tmp/ak.id" dns01-access-key-secret-file="/tmp/ak.sec" {
         domain "*.example.com"
@@ -421,7 +417,6 @@ routing { final "direct" }
                 parsed_ali->services.acme->dns01_access_key_secret_file == "/tmp/ak.sec", "alidns kdl parsed");
 
         constexpr std::string_view missing_acme = R"kdl(
-schema-version 1; role "server"
 inbounds { inbound "v" type="vless" { listen host="127.0.0.1" port=18443; authentication { user "u1" uuid-file="/tmp/u1.uuid" }; tls { certificate-provider "acme" } } }
 outbounds { outbound "direct" type="direct" }
 routing { final "direct" }
@@ -429,7 +424,6 @@ routing { final "direct" }
         require(!config::parse_kdl(missing_acme).has_value(), "reject certificate-provider without services.acme");
 
         constexpr std::string_view conflict = R"kdl(
-schema-version 1; role "server"
 services { acme directory-url="https://acme.example/dir" email="a@b.c" state-dir="/tmp/acme" { domain "a.example" } }
 inbounds { inbound "v" type="vless" { listen host="127.0.0.1" port=18443; authentication { user "u1" uuid-file="/tmp/u1.uuid" }; tls { certificate-provider "acme"; cert-hot-reload #true } } }
 outbounds { outbound "direct" type="direct" }
@@ -438,7 +432,6 @@ routing { final "direct" }
         require(!config::parse_kdl(conflict).has_value(), "reject provider + cert-hot-reload conflict");
 
         constexpr std::string_view bad_cf = R"kdl(
-schema-version 1; role "server"
 services { acme directory-url="https://acme.example/dir" email="a@b.c" challenge="dns-01" state-dir="/tmp/acme" { domain "a.example"; dns01-provider "cloudflare" } }
 inbounds { inbound "s" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none" } }
 outbounds { outbound "direct" type="direct" }
@@ -447,7 +440,6 @@ routing { final "direct" }
         require(!config::parse_kdl(bad_cf).has_value(), "reject cloudflare without api-token-file");
 
         constexpr std::string_view bad_eab = R"kdl(
-schema-version 1; role "server"
 services { acme directory-url="https://acme.example/dir" email="a@b.c" state-dir="/tmp/acme" { domain "a.example"; eab-kid "kid-only" } }
 inbounds { inbound "s" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none" } }
 outbounds { outbound "direct" type="direct" }
@@ -458,10 +450,10 @@ routing { final "direct" }
         // Wave 33A: Hysteria2 / TUIC / MASQUE now accept certificate-provider, cert-hot-reload, and ech-key-file,
         // while custom ALPN on QUIC inbounds, unconfigured certificate-provider, and ech-key-file on H3 inbounds remain rejected.
         constexpr std::array<std::string_view, 2> supported_quic_kdl{{
-            R"kdl(schema-version 1; role "server"; services { acme directory-url="https://acme.example/dir" email="a@b.c" state-dir="/tmp/acme" { domain "a.example" } }
+            R"kdl(services { acme directory-url="https://acme.example/dir" email="a@b.c" state-dir="/tmp/acme" { domain "a.example" } }
 inbounds { inbound "h" type="hysteria2" { listen host="127.0.0.1" port=8443; authentication { user "u" password-file="/tmp/p" }; tls { certificate-provider "acme" } } }
 outbounds { outbound "direct" type="direct" }; routing { final "direct" })kdl",
-            R"kdl(schema-version 1; role "server"
+            R"kdl(
 inbounds { inbound "t" type="tuic" { listen host="127.0.0.1" port=8444; authentication { user "u" uuid-file="/tmp/u" password-file="/tmp/p" }; tls { certificate-file "/tmp/c"; private-key-file "/tmp/k"; cert-hot-reload #true } } }
 outbounds { outbound "direct" type="direct" }; routing { final "direct" })kdl",
         }};
@@ -469,16 +461,16 @@ outbounds { outbound "direct" type="direct" }; routing { final "direct" })kdl",
             require(config::parse_kdl(doc).has_value(), "accept QUIC inbound cert-provider / cert-hot-reload");
 
         constexpr std::array<std::string_view, 4> unsupported_quic_kdl{{
-            R"kdl(schema-version 1; role "server"
+            R"kdl(
 inbounds { inbound "h" type="hysteria2" { listen host="127.0.0.1" port=8443; authentication { user "u" password-file="/tmp/p" }; tls { certificate-provider "acme" } } }
 outbounds { outbound "direct" type="direct" }; routing { final "direct" })kdl",
-            R"kdl(schema-version 1; role "server"
+            R"kdl(
 inbounds { inbound "m" type="masque" { listen host="127.0.0.1" port=8445; authority "m.test"; bearer-file "/tmp/b"; tls { certificate-file "/tmp/c"; private-key-file "/tmp/k"; alpn "h3" } } }
 outbounds { outbound "direct" type="direct" }; routing { final "direct" })kdl",
-            R"kdl(schema-version 1; role "server"
+            R"kdl(
 inbounds { inbound "n" type="naive" { listen host="127.0.0.1" port=8446; protocol "h3"; authentication { user "u" password-file="/tmp/p" }; tls { certificate-file "/tmp/c"; private-key-file "/tmp/k"; ech-key-file "/tmp/e" } } }
 outbounds { outbound "direct" type="direct" }; routing { final "direct" })kdl",
-            R"kdl(schema-version 1; role "server"
+            R"kdl(
 inbounds { inbound "h3" type="http" { listen host="127.0.0.1" port=8447; authentication "none"; http3 #true; tls { certificate-file "/tmp/c"; private-key-file "/tmp/k"; ech-key-file "/tmp/e" } } }
 outbounds { outbound "direct" type="direct" }; routing { final "direct" })kdl",
         }};

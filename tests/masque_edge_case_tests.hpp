@@ -11,8 +11,6 @@ namespace masque_r2_b2_detail {
             out << "hop-secret-v1";
         }
         auto base_kdl = std::format(R"kdl(
-            schema-version 1
-            role "client"
             inbounds {{
                 inbound "socks" type="socks5" {{ listen host="127.0.0.1" port=1080; authentication "none" }}
             }}
@@ -56,7 +54,7 @@ namespace masque_r2_b2_detail {
             }}
             routing {{
                 rules {{
-                    - action="route" outbound="unrelated" {{ domain-suffix "unused.test" }}
+                    - action="route" to="unrelated" {{ domain-suffix "unused.test" }}
                 }}
                 final "direct"
             }}
@@ -124,8 +122,6 @@ namespace masque_r2_b2_detail {
                 out << "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
             }
             auto kdl = std::format(R"kdl(
-                schema-version 1
-                role "client"
                 inbounds {{ inbound "socks" type="socks5" {{ listen host="127.0.0.1" port=1080; authentication "none" }} }}
                 outbounds {{ outbound "direct" type="direct"; {3} }}
                 endpoints {{

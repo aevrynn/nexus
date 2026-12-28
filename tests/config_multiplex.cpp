@@ -9,8 +9,6 @@ namespace {
 
     auto test_config_kdl_multiplex() -> void {
         constexpr std::string_view valid_kdl = R"kdl(
-schema-version 1
-role "client"
 inbounds {
     vless "vless-in" { listen host="127.0.0.1" port=4443; authentication { user "u1" uuid-file="/tmp/edge.uuid"; }; tls { certificate-file "/tmp/cert.pem"; private-key-file "/tmp/key.pem"; }; multiplex { enabled #true; padding #true; max-streams 32; }; }
     trojan "trojan-in" { listen host="127.0.0.1" port=5443; authentication { user "u1" password-file="/tmp/pw"; }; tls { certificate-file "/tmp/cert.pem"; private-key-file "/tmp/key.pem"; }; multiplex { padding #false; max-streams 16; }; }
@@ -18,7 +16,7 @@ inbounds {
 }
 outbounds {
     direct
-    vless "vless-out" { server host="edge.example.test" port=443; authentication { uuid-file "/tmp/edge.uuid"; }; tls { server-name "edge.example.test"; ca-file "/tmp/ca.pem"; verify #true; }; multiplex { protocol "smux"; max-connections 4; min-streams 2; max-streams 16; padding #true; only-tcp #true; }; }
+    vless "vless-out" { server host="edge.example.test" port=443; authentication { uuid-file "/tmp/edge.uuid"; }; tls { server-name "edge.example.test"; ca-file "/tmp/ca.pem"; verify #true; }; multiplex { protocol "smux-v2"; max-connections 4; min-streams 2; max-streams 16; padding #true; only-tcp #true; }; }
     shadowsocks "ss-out" { server host="ss.example.test" port=8388; method "2022-blake3-aes-128-gcm"; key-file "/tmp/ss.key"; multiplex { protocol "smux-v2"; max-connections 2; min-streams 1; max-streams 8; }; }
     trojan "trojan-out" { server host="tj.example.test" port=443; authentication { password-file "/tmp/pw"; }; tls { server-name "tj.example.test"; ca-file "/tmp/ca.pem"; verify #true; }; multiplex { enabled #false; }; }
     snell "snell-out" { server host="snell.example.test" port=6160; version 4; psk-file "/tmp/snell.psk"; multiplex { protocol "smux-v2"; max-connections 1; }; }
@@ -48,8 +46,7 @@ routing { final "grp"; }
                 cfg->snell_outbounds[0].config.multiplex->protocol == config::MultiplexProtocol::smux_v2, "snell mux");
 
         auto wrap_out = [](std::string_view body) {
-            return std::string(R"kdl(schema-version 1
-role "client"
+            return std::string(R"kdl(
 inbounds { socks5 "s" { listen "127.0.0.1:1080"; authentication "none"; }; }
 outbounds { direct; vless "v" { server "edge.test:443"; authentication { uuid-file "/tmp/u"; }; tls { server-name "edge.test"; ca-file "/tmp/c"; verify #true; }; multiplex { )kdl")
                 + std::string(body) + R"kdl( }; }; }
@@ -71,12 +68,12 @@ routing { final "v"; })kdl";
                 h2_cfg->vless_outbounds[0].config.multiplex->padding &&
                 h2_cfg->vless_outbounds[0].config.multiplex->max_connections == 2 &&
                 h2_cfg->vless_outbounds[0].config.multiplex->max_streams == 32, "h2mux outbound mux KDL");
-        for (std::string_view bad : {R"(protocol "yamux";)", R"(protocol "smux-v3";)", R"(min-streams 8; max-streams 4;)", R"(min-streams 32; max-streams 16;)", R"(max-connections 0;)", R"(unknown-key #true;)"})
+        for (std::string_view bad : {R"(protocol "yamux";)", R"(protocol "smux";)", R"(protocol "smux-v3";)", R"(min-streams 8; max-streams 4;)", R"(min-streams 32; max-streams 16;)", R"(max-connections 0;)", R"(unknown-key #true;)"})
             require(!config::parse_kdl(wrap_out(bad)).has_value(), "invalid outbound mux rejected");
-        constexpr std::string_view default_in = "schema-version 1\nrole \"server\"\ninbounds { trojan \"t\" { listen \"127.0.0.1:443\"; authentication { user \"u\" password-file=\"/tmp/p\"; }; tls { certificate-file \"/tmp/c\"; private-key-file \"/tmp/k\"; }; multiplex { max-streams 0; }; }; }\noutbounds { direct; }\nrouting { final \"direct\"; }";
+        constexpr std::string_view default_in = "inbounds { trojan \"t\" { listen \"127.0.0.1:443\"; authentication { user \"u\" password-file=\"/tmp/p\"; }; tls { certificate-file \"/tmp/c\"; private-key-file \"/tmp/k\"; }; multiplex { max-streams 0; }; }; }\noutbounds { direct; }\nrouting { final \"direct\"; }";
         auto parsed_in = config::parse_kdl(default_in);
         require(parsed_in && parsed_in->inbounds[0].trojan->multiplex->max_streams == 0, "inbound mux 0 unbounded");
-        constexpr std::string_view bad_in = "schema-version 1\nrole \"server\"\ninbounds { trojan \"t\" { listen \"127.0.0.1:443\"; authentication { user \"u\" password-file=\"/tmp/p\"; }; tls { certificate-file \"/tmp/c\"; private-key-file \"/tmp/k\"; }; multiplex { protocol \"smux\"; }; }; }\noutbounds { direct; }\nrouting { final \"direct\"; }";
+        constexpr std::string_view bad_in = "inbounds { trojan \"t\" { listen \"127.0.0.1:443\"; authentication { user \"u\" password-file=\"/tmp/p\"; }; tls { certificate-file \"/tmp/c\"; private-key-file \"/tmp/k\"; }; multiplex { protocol \"smux\"; }; }; }\noutbounds { direct; }\nrouting { final \"direct\"; }";
         require(!config::parse_kdl(bad_in).has_value(), "invalid inbound mux protocol field rejected");
     }
 }

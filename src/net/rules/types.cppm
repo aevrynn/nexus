@@ -19,7 +19,6 @@ export namespace rules {
 
     struct RuleSet {
         std::vector<Rule> rules;
-        unsigned version = 2;
         auto operator==(RuleSet const&) const -> bool;
     };
 

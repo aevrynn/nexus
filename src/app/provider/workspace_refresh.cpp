@@ -89,8 +89,7 @@ namespace provider {
             std::vector<bool> grp_used(old_sub_groups.size(), false);
             std::vector<WorkspaceGroup> new_groups;
             std::unordered_map<std::string, std::string> raw_to_ref = raw_name_to_id;
-            for (std::size_t gi = 0; gi < doc.groups.size(); ++gi) {
-                auto const& pg = doc.groups[gi];
+            for (auto const& pg : doc.groups) {
                 std::string src_name = !pg.display_name.empty() ? pg.display_name : pg.name;
                 if (src_name.empty()) continue;
                 std::optional<std::size_t> match_i;
@@ -124,7 +123,6 @@ namespace provider {
                             .tolerance_ms = pg.tolerance_ms, .concurrency = 8, .idle_timeout_ms = 1800000,
                             .expected_status = pg.expected_status};
                 ng.interrupt_exist_connections = pg.interrupt_exist_connections;
-                ng.sort_order = static_cast<std::int32_t>(gi + 1);
                 if (src_name != "direct" && src_name != "block") raw_to_ref.try_emplace(src_name, ng.id);
                 if (pg.name != "direct" && pg.name != "block") raw_to_ref.try_emplace(pg.name, ng.id);
                 new_groups.push_back(std::move(ng));

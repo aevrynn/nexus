@@ -111,8 +111,7 @@ def test_detour_tcp_retry(nexus_bin: Path, root: Path, build_dns_query):
     with contextlib.ExitStack() as blocked, DnsPeer() as direct, tcp_responder(proxy) as proxy_port:
         socks, http, dns = listener_ports(2, tcp_udp=True)
         cfg = root / "detour-retry.kdl"
-        cfg.write_text(f'''schema-version 1
-role "client"
+        cfg.write_text(f'''
 workers 1
 control socket="{control}" http-listen="127.0.0.1:{http}" bearer-token-file="{token}" metrics=#true
 inbounds {{ socks5 "socks" {{ listen "127.0.0.1:{socks}"; authentication "none"; }}; }}
@@ -129,10 +128,10 @@ dns {{
     listen host="127.0.0.1" port={dns}
     servers {{ server "stub" type="udp" host="127.0.0.1" port={direct.port} detour="via"; }}
     rules {{
-        - domain="deadline.test" query-type="A" server="stub" timeout-ms=800 disable-cache=#true
-        - domain="deadline.test" query-type="AAAA" server="stub" timeout-ms=4000 disable-cache=#true
-        - domain="stall.test" server="stub" timeout-ms=1800 disable-cache=#true
-        - domain="urgent.test" server="stub" timeout-ms=800 disable-cache=#true
+        - domain="deadline.test" query-type="A" to="stub" timeout-ms=800 disable-cache=#true
+        - domain="deadline.test" query-type="AAAA" to="stub" timeout-ms=4000 disable-cache=#true
+        - domain="stall.test" to="stub" timeout-ms=1800 disable-cache=#true
+        - domain="urgent.test" to="stub" timeout-ms=800 disable-cache=#true
     }}
     final "stub"
 }}

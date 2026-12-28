@@ -18,8 +18,7 @@ async def check_quic_xudp(binary, root):
     user.write_text(str(uuid.uuid4()) + "\n")
     port = free_port()
     server, client = root / "vless.kdl", root / "tun-vless.kdl"
-    server.write_text(f'''schema-version 1
-role "server"
+    server.write_text(f'''
 inbounds {{
   inbound "vless" type="vless" {{
     listen host="127.0.0.1" port={port}
@@ -31,9 +30,8 @@ outbounds {{ outbound "direct" type="direct" {{ routing-mark 42; }}; }}
 routing {{ final "direct"; }}
 ''')
     (root / "sniffed.kdl").write_text(
-        'schema-version 2\nkind "predicate"\nrule type="domain" value="localhost"\n')
-    client.write_text(f'''schema-version 1
-role "client"
+        'rule type="domain" value="localhost"\n')
+    client.write_text(f'''
 inbounds {{
   inbound "tun" type="tun" {{
     interface-name "nx-e2e2"
@@ -54,7 +52,7 @@ routing {{
   rulesets {{ site format="kdl" path="sniffed.kdl"; }}
   rules unknown="skip" udp=#true {{
     - action="sniff"
-    - action="route" rule-set="site" domain-source="sniffed" outbound="tunnel"
+    - action="route" rule-set="site" domain-source="sniffed" to="tunnel"
     - action="reject"
   }}
   final "direct"
@@ -115,14 +113,14 @@ thread.start()
 serve(v6)
 """
     (root / "udp-reject.kdl").write_text(
-        'schema-version 2\nkind "predicate"\n'
+        ''
         'rule type="ip-cidr" value="198.51.100.85/32"\n'
         'rule type="ip-cidr" value="2001:db8:3::85/128"\n')
     routing = '''routing {
     rulesets { "reject" path="udp-reject.kdl" format="kdl"; }
     rules sniff-timeout-ms=60 unknown="skip" udp=#true {
         - action="reject" rule-set="reject"
-        - action="route" outbound="direct"
+        - action="route" to="direct"
     }
     final "direct"
 }

@@ -1,6 +1,4 @@
 // Ergonomic client configuration showcasing canonical KDL 2.0 syntax.
-schema-version 1
-role "client"
 workers 1
 
 inbounds {

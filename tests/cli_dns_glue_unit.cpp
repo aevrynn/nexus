@@ -107,7 +107,7 @@ namespace {
         auto& ctx = **shared; io::tcp_acceptor echo_acc(ctx); auto const echo_port = open_tcp_listener(echo_acc);
         std::shared_ptr<relay::SnellReplayRegistry> replay; relay::PrincipalRegistry principals;
         auto srv_cfg = config::parse_kdl(std::format(
-            "schema-version 1\nrole \"server\"\ninbounds {{ inbound \"snell-v6-in\" type=\"snell\" {{ listen host=\"127.0.0.1\" port=18443; version 6; mode \"default\"; psk-file \"{}\"; "
+            "inbounds {{ inbound \"snell-v6-in\" type=\"snell\" {{ listen host=\"127.0.0.1\" port=18443; version 6; mode \"default\"; psk-file \"{}\"; "
             "users {{ user \"alice\" user-file=\"{}\"; user \"bob\" user-file=\"{}\"; }} }} }}\noutbounds {{ outbound \"direct\" type=\"direct\"; }}\nrouting {{ final \"direct\"; }}\n",
             psk.string(), alice.string(), bob.string()));
         require(srv_cfg.has_value(), srv_cfg ? "" : "parse snell v6 server kdl: " + srv_cfg.error());
@@ -116,7 +116,7 @@ namespace {
         auto snell_port = (*snell_srv)->start(0, relay::Inbound::snell, 1, false); require(snell_port.has_value(), "start snell v6 srv");
         auto make_v6_cli = [&](fs::path const& ufile) {
             auto c = config::parse_kdl(std::format(
-                "schema-version 1\nrole \"client\"\ninbounds {{ inbound \"socks-in\" type=\"socks5\" {{ listen host=\"127.0.0.1\" port=1080; authentication \"none\"; }} }}\n"
+                "inbounds {{ inbound \"socks-in\" type=\"socks5\" {{ listen host=\"127.0.0.1\" port=1080; authentication \"none\"; }} }}\n"
                 "outbounds {{ outbound \"direct\" type=\"direct\"; outbound \"snell-v6\" type=\"snell\" {{ server host=\"127.0.0.1\" port={}; version 6; mode \"default\"; psk-file \"{}\"; user-file \"{}\"; reuse #true; }} }}\nrouting {{ final \"snell-v6\"; }}\n",
                 *snell_port, psk.string(), ufile.string()));
             require(c.has_value(), c ? "" : "parse snell v6 cli kdl: " + c.error());
@@ -138,14 +138,14 @@ namespace {
         drive_until(ctx, done); cli_a->stop(); cli_b->stop(); cli_bad->stop(); (*snell_srv)->stop();
 
         auto tls_srv_cfg = config::parse_kdl(std::format(
-            "schema-version 1\nrole \"server\"\ninbounds {{ inbound \"snell-tls-in\" type=\"snell\" {{ listen host=\"127.0.0.1\" port=18444; version 5; obfs-mode \"tls\"; psk-file \"{}\"; }} }}\n"
+            "inbounds {{ inbound \"snell-tls-in\" type=\"snell\" {{ listen host=\"127.0.0.1\" port=18444; version 5; obfs-mode \"tls\"; psk-file \"{}\"; }} }}\n"
             "outbounds {{ outbound \"direct\" type=\"direct\"; }}\nrouting {{ final \"direct\"; }}\n", psk.string()));
         require(tls_srv_cfg.has_value(), tls_srv_cfg ? "" : "parse snell tls srv: " + tls_srv_cfg.error());
         auto tls_srv = relay::Server::create_shared(ctx); require(tls_srv.has_value(), "create snell tls srv");
         configure_kdl_listener(**tls_srv, *tls_srv_cfg, replay, principals);
         auto tls_port = (*tls_srv)->start(0, relay::Inbound::snell, 1, false); require(tls_port.has_value(), "start snell tls srv");
         auto tls_cli_cfg = config::parse_kdl(std::format(
-            "schema-version 1\nrole \"client\"\ninbounds {{ inbound \"socks-in\" type=\"socks5\" {{ listen host=\"127.0.0.1\" port=1080; authentication \"none\"; }} }}\n"
+            "inbounds {{ inbound \"socks-in\" type=\"socks5\" {{ listen host=\"127.0.0.1\" port=1080; authentication \"none\"; }} }}\n"
             "outbounds {{ outbound \"direct\" type=\"direct\"; outbound \"snell-tls\" type=\"snell\" {{ server host=\"127.0.0.1\" port={}; version 4; obfs-mode \"tls\"; obfs-host \"cdn.example.com\"; psk-file \"{}\"; }} }}\nrouting {{ final \"snell-tls\"; }}\n", *tls_port, psk.string()));
         require(tls_cli_cfg.has_value(), tls_cli_cfg ? "" : "parse snell tls cli: " + tls_cli_cfg.error());
         auto tls_cli = relay::Server::create_shared(ctx); require(tls_cli.has_value(), "create snell tls cli");
@@ -240,7 +240,6 @@ namespace {
         write_private(pw_file, "w4c-secret-pass");
 
         auto ovpn_srv_cfg = config::parse_kdl(std::format(
-            "schema-version 1\nrole \"server\"\n"
             "inbounds {{ inbound \"socks-in\" type=\"socks5\" {{ listen host=\"127.0.0.1\" port=1080; authentication \"none\"; }} }}\n"
             "outbounds {{ outbound \"direct\" type=\"direct\"; }}\n"
             "endpoints {{ openvpn-server \"ovpn-srv\" {{ listen host=\"127.0.0.1\" port=11940; transport \"udp\"; max-clients 16; address \"10.44.0.1/24\"\n"
@@ -292,7 +291,6 @@ namespace {
 
         relay::endpoints::clear_vpn_dns(relay::endpoints::VpnDnsKind::openvpn, "ovpn-cli");
         auto cli_cfg = config::parse_kdl(std::format(
-            "schema-version 1\nrole \"client\"\n"
             "dns {{ servers {{ openvpn \"ovpn-dns\" endpoint=\"ovpn-cli\" accept-search-domain=#true; openconnect \"oc-dns\" endpoint=\"oc-cli\" accept-search-domain=#true; }}\nfinal \"ovpn-dns\"; }}\n"
             "inbounds {{ inbound \"socks-in\" type=\"socks5\" {{ listen host=\"127.0.0.1\" port=1080; authentication \"none\"; }} }}\n"
             "outbounds {{ outbound \"direct\" type=\"direct\"; }}\n"
@@ -432,11 +430,10 @@ namespace {
         auto dns_ep_idx = dns_ovpn_rt.configure_endpoint("ovpn-srv", srv_ep, &logs, hooks);
         require(dns_ep_idx && *dns_ep_idx == 0 && dns_ovpn_rt.start().has_value() && dns_ovpn_rt.bound_port(0) > 0, "start dns ovpn srv");
         auto dns_ctx_cfg = config::parse_kdl(std::format(
-            "schema-version 1\nrole \"client\"\n"
             "dns {{ strategy \"ipv4_only\"; servers {{ openvpn \"ovpn-dns\" endpoint=\"ovpn-cli\" accept-search-domain=#true; "
             "server \"dead-final\" type=\"udp\" host=\"127.0.0.1\" port=1; }}\n"
-            "rules {{ - domain=\"svc\" dns-search-domain=\"ovpn.internal\" action=\"route\" server=\"ovpn-dns\"; "
-            "- domain=\"echo-ip\" dns-server-address=\"10.44.0.53/32\" action=\"route\" server=\"ovpn-dns\"; }}\nfinal \"dead-final\"; }}\n"
+            "rules {{ - domain=\"svc\" dns-search-domain=\"ovpn.internal\" action=\"route\" to=\"ovpn-dns\"; "
+            "- domain=\"echo-ip\" dns-server-address=\"10.44.0.53/32\" action=\"route\" to=\"ovpn-dns\"; }}\nfinal \"dead-final\"; }}\n"
             "inbounds {{ inbound \"socks-in\" type=\"socks5\" {{ listen host=\"127.0.0.1\" port=1080; authentication \"none\"; }} }}\n"
             "outbounds {{ outbound \"direct\" type=\"direct\"; }}\n"
             "endpoints {{ openvpn-client \"ovpn-cli\" {{ interface-name \"ovpn-live-if\"; server host=\"127.0.0.1\" port={}; transport \"udp\"\n"

@@ -63,7 +63,7 @@ final class AuditFixesPassR3Tests: XCTestCase {
         let rawCfg = WorkspaceRawConfig(
             id: "raw_secret_1",
             name: "Raw Secret",
-            kdl: "schema-version 1\noutbound \"edge\" { password \"RAW_CONFIG_SECRET_9\" }\n"
+            kdl: "outbound \"edge\" { password \"RAW_CONFIG_SECRET_9\" }\n"
         )
         let doc = WorkspaceDocument(
             activeConfigMode: "raw_config:raw_secret_1",
@@ -128,7 +128,7 @@ final class AuditFixesPassR3Tests: XCTestCase {
             requestReload: {},
             composeRawKdlOverride: { rawKdl, _, _, _, _, _ in
                 captured.record(rawKdl)
-                return (0, #"{"ok":true,"kdl":"schema-version 1\n"}"#, "")
+                return (0, #"{"ok":true,"kdl":"workers 1\n"}"#, "")
             }
         )
         let bridge = WorkspaceComposerBridge(hooks: hooks, secretVault: vault)

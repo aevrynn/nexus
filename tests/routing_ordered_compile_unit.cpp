@@ -10,8 +10,7 @@ namespace {
 int main() {
     using namespace rules;
     using Truth=Matcher::Truth;
-    auto parsed=parse_kdl(R"kdl(schema-version 2
-kind "predicate"
+    auto parsed=parse_kdl(R"kdl(
 all {
     rule-set "corp"
     not { port 443; }
@@ -24,7 +23,7 @@ all {
     check(kdl && parse_kdl(*kdl) && *parse_kdl(*kdl)==*parsed,"canonical KDL reference round trip");
     check(!Matcher::compile(*parsed),"unbound reference rejected");
 
-    auto corp=RuleSet{{{"ip-cidr","192.0.2.0/24",{}},{"domain","inside.test",{}}},2};
+    auto corp=RuleSet{{{"ip-cidr","192.0.2.0/24",{}},{"domain","inside.test",{}}}};
     auto lookup=[&](std::string_view tag) -> RuleSet const* {return tag=="corp" ? &corp : nullptr;};
     std::size_t remaining=max_rules;
     auto expanded=expand_rule_sets(*parsed,lookup,remaining);
@@ -44,16 +43,16 @@ all {
     check(!cyclic && cyclic.error().message.contains("cyclic"),"cycle refused");
     std::vector<RuleSet> chain(max_rule_depth+1);
     for (std::size_t i=0;i<chain.size();++i)
-        chain[i]={{i+1==chain.size() ? Rule{"port","80",{}} : Rule{"rule-set",std::to_string(i+1),{}}},2};
+        chain[i]={{i+1==chain.size() ? Rule{"port","80",{}} : Rule{"rule-set",std::to_string(i+1),{}}}};
     auto deep=expand_rule_sets(chain.front(),[&](std::string_view tag) -> RuleSet const* {
         return &chain[std::stoul(std::string(tag))];
     },remaining);
     check(!deep && deep.error().code==ErrorCode::limit,"reference depth limit");
 
-    auto tls=Matcher::compile({{{"protocol","tls",{}}},2});
-    auto ech=Matcher::compile({{{"protocol","tls-ech",{}}},2});
-    auto plain=Matcher::compile({{{"tls-ech","false",{}}},2});
-    auto offered=parse_kdl("schema-version 2\nkind \"predicate\"\ntls-ech #true\n");
+    auto tls=Matcher::compile({{{"protocol","tls",{}}}});
+    auto ech=Matcher::compile({{{"protocol","tls-ech",{}}}});
+    auto plain=Matcher::compile({{{"tls-ech","false",{}}}});
+    auto offered=parse_kdl("tls-ech #true\n");
     check(tls && ech && plain && offered,"compile TLS predicates");
     auto wire=write_beve(*offered);
     check(wire && parse_beve(*wire) && *parse_beve(*wire)==*offered,"ECH BEVE round trip");

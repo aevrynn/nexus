@@ -52,7 +52,7 @@ namespace relay {
         if (rec_len == 0 || rec_len > 16384) return {.status = SniPeekStatus::malformed};
         if (bytes.size() < 5 + rec_len) {
             if (bytes.size() >= 6 && bytes[5] != 0x01) return {.status = SniPeekStatus::non_tls};
-            return {.status = SniPeekStatus::incomplete, .record_length = rec_len};
+            return {.status = SniPeekStatus::incomplete};
         }
         auto rec = bytes.subspan(5, rec_len);
         if (rec.size() < 4) return {.status = SniPeekStatus::malformed};
@@ -89,20 +89,17 @@ namespace relay {
         if (!u16(n) || n < 2 || (n % 2) != 0 || take(n).size() != n) return {.status = SniPeekStatus::malformed};
         if (!u8(n) || n == 0 || take(n).size() != n) return {.status = SniPeekStatus::malformed};
 
-        SniPeekResult out{.status = SniPeekStatus::matched, .record_length = rec_len};
+        SniPeekResult out{.status = SniPeekStatus::matched};
         if (pos == body.size()) return out;
         if (!u16(n) || n != body.size() - pos) return {.status = SniPeekStatus::malformed};
 
-        std::vector<std::uint16_t> seen;
-        seen.reserve(16);
+        std::bitset<65536> seen;
         while (pos < body.size()) {
             std::size_t type = 0, len = 0;
             if (!u16(type) || !u16(len) || len > body.size() - pos)
                 return {.status = SniPeekStatus::malformed};
-            auto const ext_type = static_cast<std::uint16_t>(type);
-            auto it = std::ranges::lower_bound(seen, ext_type);
-            if (it != seen.end() && *it == ext_type) return {.status = SniPeekStatus::malformed};
-            seen.insert(it, ext_type);
+            if (seen.test(type)) return {.status = SniPeekStatus::malformed};
+            seen.set(type);
             auto ext = take(len);
             if (type == 0x0000) {
                 if (ext.size() < 2) return {.status = SniPeekStatus::malformed};
@@ -119,7 +116,7 @@ namespace relay {
                         if (!out.server_name.empty()) return {.status = SniPeekStatus::malformed};
                         std::string_view sv(reinterpret_cast<char const*>(ext.data() + off), slen);
                         if (!valid_hostname(sv)) return {.status = SniPeekStatus::malformed};
-                        out.server_name = std::string(sv);
+                        out.server_name = sv;
                     }
                     off += slen;
                 }
@@ -131,38 +128,31 @@ namespace relay {
                 while (off < ext.size()) {
                     std::size_t plen = ext[off++];
                     if (plen == 0 || plen > ext.size() - off) return {.status = SniPeekStatus::malformed};
-                    std::string_view proto(reinterpret_cast<char const*>(ext.data() + off), plen);
-                    (void)out.alpn_protocols.try_emplace_back(std::string(proto));
                     off += plen;
                 }
+                out.alpn_protocols = ext.subspan(2);
             }
         }
         return out;
     }
 
-    auto SniDemuxRouter::add_rule(DemuxRule rule) -> void { rules_.push_back(std::move(rule)); }
-
-    auto SniDemuxRouter::set_fallback(DemuxRole role, std::string upstream) -> void {
-        fallback_role_ = role;
-        fallback_upstream_ = std::move(upstream);
-    }
-
-    auto SniDemuxRouter::route(std::span<std::uint8_t const> peek_bytes) const -> DemuxDecision {
-        auto peek = inspect_client_hello(peek_bytes);
-        if (peek.status == SniPeekStatus::matched) {
-            for (auto const& rule : rules_) {
-                if (!host_matches(rule.host_pattern, peek.server_name)) continue;
-                if (rule.required_alpn.empty()) {
-                    std::string first_alpn = peek.alpn_protocols.empty() ? std::string{} : peek.alpn_protocols[0];
-                    return {true, rule.role, rule.target_upstream, std::move(peek.server_name), std::move(first_alpn), peek_bytes};
-                }
-                for (auto const& alpn : peek.alpn_protocols) {
-                    if (alpn == rule.required_alpn) {
-                        return {true, rule.role, rule.target_upstream, std::move(peek.server_name), alpn, peek_bytes};
-                    }
-                }
+    auto match_sni_rule(std::span<DemuxRule const> rules, SniPeekResult const& hello) noexcept
+        -> std::optional<std::size_t> {
+        if (hello.status != SniPeekStatus::matched) return {};
+        for (std::size_t i = 0; i < rules.size(); ++i) {
+            auto const& rule = rules[i];
+            if (!host_matches(rule.host_pattern, hello.server_name)) continue;
+            if (rule.required_alpn.empty()) return i;
+            auto protocols = hello.alpn_protocols;
+            while (!protocols.empty()) {
+                auto len = protocols.front();
+                protocols = protocols.subspan(1);
+                if (!len || len > protocols.size()) return {};
+                if (std::string_view(reinterpret_cast<char const*>(protocols.data()), len) == rule.required_alpn)
+                    return i;
+                protocols = protocols.subspan(len);
             }
         }
-        return {false, fallback_role_, fallback_upstream_, std::move(peek.server_name), {}, peek_bytes};
+        return {};
     }
 }

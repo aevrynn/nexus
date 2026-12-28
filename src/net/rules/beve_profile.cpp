@@ -3,17 +3,15 @@ import std;
 
 namespace rules {
     namespace {
-        // The rule profiles only use these BEVE types. Glaze performs the decoding;
-        // this pass rejects duplicate keys, which its object reader otherwise overwrites.
+        // Check shape and duplicate keys before Glaze allocates the rule tree.
         constexpr std::uint8_t object_tag = 3;
         constexpr std::uint8_t array_tag = 5;
         constexpr std::uint8_t string_tag = 2;
-        constexpr std::uint8_t u32_tag = 0x51;
 
         class ProfileReader {
             std::string_view input_;
             std::size_t offset_ = 0;
-            std::size_t nodes_ = 0;
+            std::size_t remaining_ = max_rules;
 
             auto byte() -> std::uint8_t {
                 return static_cast<std::uint8_t>(input_[offset_++]);
@@ -33,7 +31,7 @@ namespace rules {
                 return true;
             }
 
-            auto raw_string(std::string_view& value, std::uint64_t max_len = 4095U) -> bool {
+            auto raw_string(std::string_view& value, std::uint64_t max_len) -> bool {
                 std::uint64_t length = 0;
                 if (!count(length) || length > max_len || length > input_.size() - offset_) return false;
                 value = input_.substr(offset_, static_cast<std::size_t>(length));
@@ -47,13 +45,12 @@ namespace rules {
             }
 
             auto rule(unsigned depth) -> bool {
-                if (depth>max_rule_depth || ++nodes_>max_rules) return false;
                 std::uint64_t fields = 0;
                 if (!tag(object_tag) || !count(fields) || fields != 3) return false;
                 unsigned seen = 0;
                 for (unsigned i = 0; i < fields; ++i) {
                     std::string_view key;
-                    if (!raw_string(key)) return false;
+                    if (!raw_string(key, sizeof("children") - 1)) return false;
                     unsigned bit = key == "type" ? 1U : key == "value" ? 2U : key == "children" ? 4U : 0U;
                     if (bit == 0 || (seen & bit)) return false;
                     if (bit==4 ? !rules(depth+1) : !string_value()) return false;
@@ -64,14 +61,11 @@ namespace rules {
 
             auto rules(unsigned depth) -> bool {
                 std::uint64_t entries = 0;
-                if (!tag(array_tag) || !count(entries) || entries > max_rules) return false;
+                if (!tag(array_tag) || !count(entries) || entries > remaining_) return false;
+                if (entries && depth > max_rule_depth) return false;
+                // Account for all siblings before descending into the first child.
+                remaining_ -= static_cast<std::size_t>(entries);
                 for (std::uint64_t i = 0; i < entries; ++i) if (!rule(depth)) return false;
-                return true;
-            }
-
-            auto version() -> bool {
-                if (!tag(u32_tag) || input_.size() - offset_ < 4) return false;
-                offset_ += 4;
                 return true;
             }
 
@@ -79,20 +73,7 @@ namespace rules {
             explicit ProfileReader(std::string_view input) : input_(input) {}
 
             auto valid() -> bool {
-                std::uint64_t fields = 0;
-                if (!tag(object_tag) || !count(fields) || fields != 3) return false;
-                unsigned seen = 0;
-                for (unsigned i = 0; i < fields; ++i) {
-                    std::string_view key;
-                    if (!raw_string(key)) return false;
-                    unsigned bit = key == "schema_version" ? 1U : key == "kind" ? 2U : key == "rules" ? 4U : 0U;
-                    if (bit == 0 || (seen & bit)) return false;
-                    seen |= bit;
-                    if (bit == 1 && !version()) return false;
-                    if (bit == 2 && !string_value()) return false;
-                    if (bit == 4 && !rules(1)) return false;
-                }
-                return seen == 7 && offset_ == input_.size();
+                return rules(1) && offset_ == input_.size();
             }
         };
     }

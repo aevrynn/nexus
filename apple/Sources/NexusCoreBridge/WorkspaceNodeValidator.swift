@@ -67,19 +67,14 @@ public enum WorkspaceNodeValidator {
         validateProtocolFields(proto: proto, node: n, issues: &issues)
 
         if proto.isL3Endpoint {
-            let mapping = n.extra.l3UdpMapping.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if !mapping.isEmpty && !AppleHostInboundConfig.validUdpMappings.contains(mapping) {
-                issues.append(.invalidField(field: "UDP 映射", detail: mapping))
-            }
-            if n.extra.endpointOnDemand && !outbound.detourTarget.isEmpty {
+            if proto == .wireguard && n.extra.endpointOnDemand && !outbound.detourTarget.isEmpty {
                 issues.append(.invalidField(field: "按需连接", detail: "不可与前置出站同时启用"))
             }
             if proto == .tailscale && !outbound.detourTarget.isEmpty {
                 issues.append(.invalidField(field: "前置出站", detail: "Tailscale 不支持前置出站"))
             }
-            if (proto == .openvpnClient || proto == .openconnect)
-                && n.extra.endpointSystem && n.extra.endpointOnDemand {
-                issues.append(.invalidField(field: "按需连接", detail: "不可与系统 TUN 同时启用"))
+            if n.extra.endpointOnDemand && !proto.supportsOnDemand(system: n.extra.endpointSystem) {
+                issues.append(.invalidField(field: "按需连接", detail: "此端点不支持按需连接"))
             }
         }
         if let workspace, !outbound.detourTarget.isEmpty,

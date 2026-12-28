@@ -285,8 +285,6 @@ namespace {
         });
         ::setenv("NEXUS_TUN_FD_SOCK", sock_path.c_str(), 1);
         auto cfg = config::parse_kdl(R"kdl(
-schema-version 1
-role "client"
 inbounds { inbound "android-tun" type="tun" { mtu 1400; }; }
 outbounds { outbound "direct" type="direct"; }
 routing { final "direct"; }
@@ -358,8 +356,6 @@ routing { final "direct"; }
         for (int i = 0; i < 36; ++i)
             excludes += std::format("    route-exclude \"198.18.{}.0/24\"\n", i);
         auto kdl = std::format(R"kdl(
-schema-version 1
-role "client"
 inbounds {{
     inbound "tun" type="tun" {{
         inet4-address "172.19.0.1/30"
@@ -392,8 +388,6 @@ routing {{ final "direct"; }}
             tun.route_excludes.size() == 36, "KDL auto-redirect marks, uid ranges, interfaces, 36 excludes");
 
         auto bridge_cfg = config::parse_kdl(R"kdl(
-schema-version 1
-role "client"
 inbounds {
     inbound "tun" type="tun" {
         device-mode "bridge"
@@ -406,8 +400,6 @@ routing { final "direct"; }
         require(bridge_cfg.has_value() && bridge_cfg->inbounds[0].tun->extra.bridge_mode, "device-mode bridge parsed");
 
         auto skip_cfg = config::parse_kdl(R"kdl(
-schema-version 1
-role "client"
 inbounds {
     inbound "tun" type="tun" {
         device-fd 5 ownership="borrow" skip-ioctl=#true

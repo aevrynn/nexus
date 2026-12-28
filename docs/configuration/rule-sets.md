@@ -1,6 +1,6 @@
 # Nexus 规则集格式、外部源与全量谓词参考
 
-本文档说明 Nexus 规则集（`routing { rulesets { ... } }` 与 `dns { rulesets { ... } }`）的 3 种加载类型、9 种外部格式、独立 KDL 2.0 规则集（`schema-version 2`）、全部 40+ 谓词词汇表，以及 BEVE / NXMM / SRS 离线编译与互转规范，与 `src/app/config/rule_set_parse.cppm` 及 `src/net/rules/` 当前源码 100% 一致。
+本文档说明 Nexus 规则集（`routing { rulesets { ... } }` 与 `dns { rulesets { ... } }`）的 3 种加载类型、9 种外部格式、独立 KDL 2.0 规则集、全部 40+ 谓词词汇表，以及 BEVE / NXMM / SRS 离线编译与互转规范，与 `src/app/config/rule_set_parse.cppm` 及 `src/net/rules/` 当前源码 100% 一致。
 
 > **相关参考**：[主配置总纲](spec.md) · [`dns` 与 `routing` 详表](dns-and-routing.md) · [规则集二进制格式架构](../architecture/rule-set-format.md) · [CLI `nexus rule`](../reference/cli.md)
 
@@ -8,17 +8,20 @@
 
 ## 1. 在主配置中声明规则集（`rulesets {}`）
 
-在 `routing { rulesets { ... } }` 或 `dns { rulesets { ... } }` 中以 `<tag> [属性...] [{ ... }]` 声明（`type`、`url`、`path`、`format`、`http-client`、`sha256`、`update-interval-ms` 既可写为行内属性，也可写为单参子节点）：
+在 `routing { rulesets { ... } }` 或 `dns { rulesets { ... } }` 中按名称声明规则集。`url`、`path`、`format`、`http-client`、`sha256` 和 `update-interval-ms` 可写为属性或单参子节点。
 
-### 1.1 三种来源类型（`type` 可省略自动推断）
-1. **本地文件（`type="local"`）**：必填 `path="<路径>"` 与 `format="<格式>"`。
-2. **远程 HTTPS（`type="remote"`）**：必填 `url="https://..."`（仅 HTTPS，`<= 2048` B）与 `format="<格式>"`；可选 `http-client="<名>"`（默认回退 `http-clients { default }`）、`sha256="<64位Hex>"`（同一归一化 URL 的重复引用必须一致）、`update-interval-ms=<1000..86400000>`（默认 `3600000` / 1h）。
-3. **内联谓词（`type="inline"`）**：无外部属性，子节点直接书写谓词（多条子节点自动包裹为 `or` / `any`）。
+### 1.1 三种来源
+
+加载器根据 `path`、`url` 或内联谓词识别来源。旧配置须删除规则集上的 `type` 属性或 `type` 子节点。谓词 `rule type="..."` 和 DNS 服务器的 `type` 仍有效。
+
+1. **本地文件**需指定 `path="<路径>"` 和 `format="<格式>"`。
+2. **远程 HTTPS** 需指定 `url="https://..."`（最多 2048 字节）和 `format="<格式>"`。可选 `http-client="<名>"`（默认使用 `http-clients { default }`）、`sha256="<64 位十六进制>"`（同一归一化 URL 的重复引用必须一致）、`update-interval-ms=<1000..86400000>`（默认 `3600000`，即 1 小时）。
+3. **内联谓词**直接写在子节点中，可用多个谓词匹配任一条件。不能同时指定外部来源或格式。
 
 ```kdl
 routing {
     rulesets {
-        lan-inline type="inline" {
+        lan-inline {
             domain-suffix "lan" "local"
             ip-cidr "10.0.0.0/8"
         }
@@ -37,7 +40,7 @@ routing {
 
 | `format` 值 | 说明 |
 | --- | --- |
-| `"kdl"` | Nexus 原生 KDL 2.0 谓词规则集（`schema-version 2; kind "predicate"`）。 |
+| `"kdl"` | Nexus 原生 KDL 2.0 谓词规则集。 |
 | `"beve"` | Nexus `NXRULES` BEVE 二进制逻辑规则集（支持与 KDL 语义无损互转）。 |
 | `"nxmm"` | Nexus 只读 mmap 索引二进制（O(1) 域名后缀树 + IP 基数树，支持 `ip-cidr-match-source`）。 |
 | `"srs"` | `sing-box` 二进制规则集（直接加载或离线导入转换，支持 `ip-cidr-match-source`）。 |
@@ -54,13 +57,11 @@ routing {
 
 ---
 
-## 2. 独立 KDL 2.0 规则集格式（`schema-version 2`）
+## 2. 独立 KDL 2.0 规则集格式
 
-独立 `.kdl` 规则集文件必须以 `schema-version 2` 与 `kind "predicate"` 开头，支持**规范写法**（`rule type="..." value="..."`）与**简写写法**（直接以谓词名作节点，如 `domain-suffix "example.com"`），逻辑节点支持 `and`（别名 `all`）、`or`（别名 `any`）与 `not`（恰好 1 个子节点）：
+独立 `.kdl` 规则集直接列出谓词。支持**规范写法**（`rule type="..." value="..."`）与**简写写法**（直接以谓词名作节点，如 `domain-suffix "example.com"`），逻辑节点支持 `and`（别名 `all`）、`or`（别名 `any`）与 `not`（恰好 1 个子节点）：
 
 ```kdl
-schema-version 2
-kind "predicate"
 
 or {
     domain-suffix "example.com"

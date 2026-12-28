@@ -14,6 +14,8 @@ import org.nexus.android.bridge.model.ShareLinkParser
 import org.nexus.android.bridge.profile.SecretFileIO
 import org.nexus.android.bridge.workspace.AndroidHostConfig
 import org.nexus.android.bridge.workspace.AndroidHostConfigStore
+import org.nexus.android.bridge.workspace.AndroidHostKey
+import org.nexus.android.bridge.workspace.HostSecretKey
 import org.nexus.android.bridge.workspace.ComposeResult
 import org.nexus.android.bridge.workspace.HostRuntimeAction
 import org.nexus.android.bridge.workspace.NexusClientDatabase
@@ -39,12 +41,14 @@ class WorkspaceCoordinator(
     internal val supervisor: CoreProcessSupervisor,
     internal val controlClient: NexusControlClient,
     val storagePaths: AndroidStoragePaths? = null,
+    hostKey: HostSecretKey = AndroidHostKey,
 ) {
     val workspaceStore = WorkspaceStore(dataDir, db)
     val hostStore = AndroidHostConfigStore(
         file = storagePaths?.hostConfigFile ?: File(dataDir, "host.json"),
         db = db,
         secretFile = storagePaths?.syncSecretsFile ?: File(dataDir, ".sync-secrets.json"),
+        secretKey = hostKey,
     )
     val telemetryStore = TelemetryStore(db)
     val composer = WorkspaceComposer(supervisor)

@@ -57,8 +57,7 @@ namespace {
 
     auto test_kdl_configs(TempDir const& tmp) -> int {
         auto make_hy2_in = [&](std::string_view masq_block) {
-            return std::format(R"(schema-version 1
-role "server"
+            return std::format(R"(
 inbounds {{
     inbound "hy2-in" type="hysteria2" {{
         listen host="127.0.0.1" port=8443
@@ -93,8 +92,7 @@ routing {{ final "direct" }}
         if (config::parse_kdl(make_hy2_in(R"(masquerade { type "proxy"; url "ftp://127.0.0.1"; })"))) return 17;
 
         auto make_hy2_out = [&](std::string_view quic_block) {
-            return std::format(R"(schema-version 1
-role "client"
+            return std::format(R"(
 inbounds {{ inbound "in" type="socks5" {{ listen host="127.0.0.1" port=1080; authentication "none" }} }}
 outbounds {{
     outbound "direct" type="direct"
@@ -115,8 +113,7 @@ routing {{ final "hy2-out" }}
         if (config::parse_kdl(make_hy2_out(R"(hop-interval-max-ms 5000)"))) return 19;
         if (config::parse_kdl(make_hy2_out(R"(ports "10000-10020"; hop-interval-ms 5000; hop-interval-max-ms 2000)"))) return 20;
 
-        auto tuic_cfg = config::parse_kdl(std::format(R"(schema-version 1
-role "client"
+        auto tuic_cfg = config::parse_kdl(std::format(R"(
 inbounds {{
     inbound "tuic-in" type="tuic" {{
         listen host="127.0.0.1" port=8444

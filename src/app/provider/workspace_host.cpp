@@ -154,7 +154,6 @@ namespace provider::ws_detail {
 
     auto emit_host_header(ComposeContext const& ctx, kdl_emit::Writer& out) -> void {
         auto const& h = ctx.host;
-        out << "schema-version 1\nrole \"client\"\n";
         if (!h.workers_spec.empty()) {
             out << "workers " << kdl_emit::Quoted(h.workers_spec);
             if (h.workers_max >= 1) out << " max=" << h.workers_max;

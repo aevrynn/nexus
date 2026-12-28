@@ -142,27 +142,9 @@ export namespace config::desugar_detail {
     inline auto desugar_dns_rule_expanded(Node& rule, std::vector<Node>& out)
         -> std::expected<void, std::string> {
         if (rule.tag) return error("tagged rule node in DNS rules");
-        auto it_to = std::ranges::find_if(rule.properties,
-            [](auto const& kv) { return kv.first == "to"; });
-        if (it_to != rule.properties.end()) {
-            if (property(rule, "server"))
-                return error("DNS rule cannot specify both to and server");
-            it_to->first = "server";
-        }
-        if (auto it_rc = std::ranges::find_if(rule.properties,
-                [](auto const& kv) { return kv.first == "rcode"; });
-            it_rc != rule.properties.end()) {
-            auto act = text_property(rule, "action");
-            if (act && *act == "predefined") {
-                if (property(rule, "predefined-rcode"))
-                    return error("DNS rule cannot specify both rcode and predefined-rcode");
-                it_rc->first = "predefined-rcode";
-            } else if (act && *act == "reject") {
-                if (property(rule, "reject-rcode"))
-                    return error("DNS rule cannot specify both rcode and reject-rcode");
-                it_rc->first = "reject-rcode";
-            }
-        }
+        if (property(rule, "server")) return error("DNS rule server was removed. Use to instead");
+        if (property(rule, "reject-rcode") || property(rule, "predefined-rcode"))
+            return error("DNS reject-rcode and predefined-rcode were removed. Use rcode instead");
         std::vector<Value> rule_set_values;
         if (!rule.arguments.empty()) {
             auto key = string(rule.arguments.front());
@@ -243,8 +225,6 @@ export namespace config::desugar_detail {
             return error("multi-value rule-set in DNS rule cannot be combined with invert=#true");
         if (property(rule, "tag"))
             return error("multi-value rule-set in DNS rule cannot be combined with evaluate tag");
-        if (auto logic = text_property(rule, "logic"); logic && *logic == "or")
-            return error("multi-value rule-set in DNS rule cannot be combined with logic=\"or\"");
         for (auto& rs : rule_set_values) {
             Node copy = rule;
             copy.name = "rule";

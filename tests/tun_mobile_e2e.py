@@ -122,8 +122,7 @@ def run(binary, version):
         dns = stack.enter_context(DnsPeer())
         dns_port, = listener_ports(0, tcp_udp=True)
         config = root / "mobile.kdl"
-        config.write_text(f'''schema-version 1
-role "client"
+        config.write_text(f'''
 log {{ privacy "verbose"; }}
 workers 1
 state {{ directory "{root / 'state'}"; }}

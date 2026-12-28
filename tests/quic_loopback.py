@@ -199,14 +199,14 @@ async def quic_pair(binary: pathlib.Path, root: pathlib.Path, cert: pathlib.Path
 
     srv_cfg = root / f"{proto}_server.kdl"
     srv_cfg.write_text(
-        f'schema-version 1\nrole "server"\ninbounds {{\n{srv_in}\n}}\n'
+        f'inbounds {{\n{srv_in}\n}}\n'
         f'outbounds {{\n    outbound "direct" type="direct"\n}}\n'
         f'routing {{\n    final "direct"\n}}\n',
         encoding="utf-8",
     )
     cli_cfg = root / f"{proto}_client.kdl"
     cli_cfg.write_text(
-        f'schema-version 1\nrole "client"\n'
+        f''
         f'control http-listen="127.0.0.1:{ctrl_port}" bearer-token-file="{token_file}"\n'
         f'inbounds {{\n    inbound "socks" type="socks5" {{\n        listen host="127.0.0.1" port={socks_port}\n        authentication "none"\n    }}\n}}\n'
         f'outbounds {{\n{cli_out}\n    outbound "direct" type="direct"\n}}\n'

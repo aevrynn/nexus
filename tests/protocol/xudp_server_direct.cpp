@@ -26,7 +26,7 @@ auto run(int family) -> bool {
     auto block=r::RouteProgram::compile_policy(std::span<r::ProgramRule const>{},1,3);
     if (!policy || !block) return false;
     x::ServerDirect direct(*policy,2),denied(*block,1);
-    r::RuleSet source_rule{{{"source-port","1234",{}}},2};
+    r::RuleSet source_rule{{{"source-port","1234",{}}}};
     auto source_policy=r::RouteProgram::compile_policy(std::array{r::ProgramRule{source_rule,{r::ProgramActionKind::route,1}}},0,2,r::SourceMetadata::provided);
     if (!source_policy) return false;
     n::UdpEndpoint source{4,{127,0,0,1},1234};

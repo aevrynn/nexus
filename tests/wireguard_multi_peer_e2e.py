@@ -47,13 +47,12 @@ def setup(root, family=0):
             command("ip", flag, "route", "add", dst, "dev", dev, "table", str(i))
         peers.append(f'''    peer {{
       server host="{host}" port={port}
-      public-key-file "{root}/{dev}.pub"
+      peer-public-key-file "{root}/{dev}.pub"
       allowed-ips {addresses(i)}
     }}
 ''')
     config = root / "wg.kdl"
-    config.write_text(f'''schema-version 1
-role "client"
+    config.write_text(f'''
 workers 1
 inbounds {{ socks5 "local" {{ listen host="127.0.0.1" port=1080; authentication "none"; }}; }}
 outbounds {{ direct; }}

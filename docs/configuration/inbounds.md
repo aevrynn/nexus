@@ -29,10 +29,10 @@
 | `udp-fragment` | `#bool` | 未设置 | `#true` 允许分片（`PMTUDISC_DONT`），`#false` 禁止分片（`PMTUDISC_DO`）。 |
 | `udp-timeout-ms` | `uint32`（`1000..3600000`） | 未设置 | UDP 会话空闲超时；在 `fixed-udp` 上若未显式设置 `idle-timeout-ms` 则作为其回退值。 |
 | `detour` | 字符串（有效入站标签） | 未设置 | 将接受的连接移交至另一入站处理（不可自指、不可指向 `tun`、禁止成环）。 |
-| `tcp-keepalive` | `#bool` 和/或属性/子节点 | 未设置 | 支持三种写法：<br>1. 标量：`tcp-keepalive #true` / `#false`<br>2. 行内属性：`tcp-keepalive #true idle-s=30 interval-s=10 count=3`<br>3. 子块：`tcp-keepalive { idle-s 30; interval-s 10; count 3; }`（属性/子节点也兼容完整名 `tcp-keepalive-idle-seconds` 等；`#false` 与任意探测参数互斥）。 |
-| `tcp-keepalive-idle-seconds` | `uint32`（`1..32767`） | 未设置 | 独立子节点别名（与 `tcp-keepalive` 内 `idle-s` 不可重复）。 |
-| `tcp-keepalive-interval-seconds` | `uint32`（`1..32767`） | 未设置 | 独立子节点别名（与 `interval-s` 不可重复）。 |
-| `tcp-keepalive-count` | `uint32`（`1..127`） | 未设置 | 独立子节点别名（与 `count` 不可重复）。 |
+| `tcp-keepalive` | `#bool` | 未设置 | 指定任一探测参数即启用保活，`#false` 与探测参数互斥。 |
+| `tcp-keepalive-idle-seconds` | `uint32`（`1..32767`） | 未设置 | 首次发送保活探测前的空闲时间（秒）。 |
+| `tcp-keepalive-interval-seconds` | `uint32`（`1..32767`） | 未设置 | 保活探测间隔（秒）。 |
+| `tcp-keepalive-count` | `uint32`（`1..127`） | 未设置 | 判定连接失效前允许连续无响应的探测次数。 |
 
 ### 1.3 共享多用户限额 `user-limits`（`src/app/config/user_limits.cpp`）
 
@@ -299,9 +299,9 @@ vless "vless-in" {
 | KDL 键 | 必填 | 类型 / 语法 | 默认值 | 约束 |
 | --- | --- | --- | --- | --- |
 | `listen` | **是** | `"ip:port"` | — | `protocol "both"` 时同时监听同端口 TCP 与 UDP。 |
-| `tls` | **是** | 服务端 TLS 块（§1.4） | — | `protocol` 为 `h3`/`quic`/`both` 时**禁止 `ech-key-file`**。 |
+| `tls` | **是** | 服务端 TLS 块（§1.4） | — | `protocol` 为 `h3`/`both` 时**禁止 `ech-key-file`**。 |
 | `authentication` | **是** | `authentication { user "<name>" [username="<login>"] password-file="<abs>"; ... }` | — | 省略 `username` 时以 `<name>` 作为 Basic 登录名（`1..255` 可见 ASCII，禁止 `:`，全局唯一）。 |
-| `protocol` | 否 | `"h2"`\|`"https"` \| `"h3"`\|`"quic"` \| `"both"` | `"h2"` | — |
+| `protocol` | 否 | `"h2"` \| `"h3"` \| `"both"` | `"h2"` | — |
 | `padding` | 否 | `#bool` | `#true` | 双向填充抗流量分析。 |
 | `fallback-status` | 否 | `200` \| `404` | `404` | 非代理普通请求返回的伪装 HTTP 状态码。 |
 | `handshake-timeout-ms` | 否 | `1..3600000` | `10000` | — |
@@ -322,7 +322,7 @@ vless "vless-in" {
 | | `inet6-address` | IPv6 CIDR（`/1../128`） | 未设置 | 启用时要求 `mtu >= 88`。 |
 | | `mtu` | `0`（自动）或 `68..65535` | 宿主安全默认值：Linux/Android `9000`、macOS/iOS `4064`、Windows `1500` | `0` 解析为宿主平台默认 MTU；有 IPv6 时须 `>= 88`。 |
 | **路由与 DNS** | `auto-route` | `#bool` | `#false` | 自动安装策略路由（需先配置地址）。 |
-| | `strict-route` | `#bool` | `#false` | **仅 Linux/Android**；需 `auto-route #true`；禁 `device-fd` 与 `include/exclude-package`；共存入站仅限回环 `mixed`/`socks5`/`http`；自动赋予非零 `socket-mark`（默认 `0x6e780001`）并下发至直连/DNS/非 detour 出站；要求非 detour 出站/端点使用数值 IP。 |
+| | `strict-route` | `#bool` | `#false` | **仅 Linux/Android**；需 `auto-route #true`；禁 `device-fd`；共存入站仅限回环 `mixed`/`socks5`/`http`；自动赋予非零 `socket-mark`（默认 `0x6e780001`）并下发至直连/DNS/非 detour 出站；要求非 detour 出站/端点使用数值 IP。 |
 | | `auto-redirect` | `#bool` | `#false` | Linux 原生 nftables 重定向；需 `auto-route #true`，隐式开启 `strict-route #true`，禁 `device-fd` 与显式 `strict-route #false`；网关部署需宿主机自行开启 `ip_forward=1`。 |
 | | `host-dns` | `"resolved"` | 未设置 | 联动 Linux `systemd-resolved`（需 `tun-host-dns`、`strict-route #true` 且 `dns { listen }` 监听 TUN 地址的 `53` 端口）。 |
 | | `route-exclude-private` | `#bool` | `#false` | 需 `strict-route`（Linux/Android）或 `auto-route`（其他平台）。 |
@@ -335,7 +335,6 @@ vless "vless-in" {
 | | `include-uid` / `exclude-uid` | 可重复 `<u32>` 或 `"lo:hi"` / `"lo-hi"`（各最多 `16`） | 空 | 需 `auto-redirect` 或 `strict-route`；`include-uid` 与 `include-android-user` 总数 `<= 16`。 |
 | | `include-android-user` | 可重复 `0..999`（最多 `8`） | 空 | 需 `auto-redirect` 或 `strict-route`。 |
 | | `include-interface` / `exclude-interface` | 可重复网卡名（各最多 `8`） | 空 | 需 `auto-redirect` 或 `strict-route`。 |
-| | `include-package` / `exclude-package` | 可重复 Android 包名（`1..128` 字节，含 `.`） | 空 | 二者互斥，且与 `strict-route #true` 互斥。 |
 | **nftables 细粒度** | `auto-redirect-input-mark`<br>`auto-redirect-output-mark`<br>`auto-redirect-reset-mark`<br>`auto-redirect-tproxy-mark` | `uint32`（`tproxy-mark >= 1`） | 未设置 | 均要求 `auto-redirect #true`。 |
 | | `auto-redirect-tproxy-port` | `1..65535` | 未设置 | 要求 `auto-redirect #true`。 |
 | | `include-mac-address` / `exclude-mac-address` | 可重复 MAC（`:` 或 `-` 分隔，各最多 `16`） | 空 | 要求 `auto-redirect #true`。 |

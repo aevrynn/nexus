@@ -3,49 +3,25 @@ package org.nexus.android.bridge.workspace
 import java.net.URLDecoder
 import java.util.Base64
 
-data class ParsedSubscriptionHeaders(
-    val usage: SubscriptionUsage,
-    val updateIntervalMinutes: Int = 0,
-)
-
-/**
- * Parses standard subscription HTTP response headers:
- * - `Subscription-Userinfo`: `upload=...; download=...; total=...; expire=...`
- * - `Profile-Title`: `base64:<encoded>`, percent-encoded UTF-8, or plain text
- * - `Profile-Web-Page-URL` & `Support-URL`: strict safe URL scheme filter (`http`, `https`, `tg` only)
- * - `Profile-Update-Interval`: hours -> minutes
- */
 object SubscriptionInfoParser {
-    private val ALLOWED_URL_SCHEMES = setOf("http", "https", "tg")
-
-    fun parseHeaders(headers: Map<String, List<String>>): ParsedSubscriptionHeaders {
-        val lookup = HashMap<String, String>(headers.size)
+    fun parseHeaders(headers: Map<out String?, List<String>>): SubscriptionUsage {
+        var userinfo = ""
+        var title = ""
         for ((k, values) in headers) {
-            val key = k.trim().lowercase()
-            val first = values.firstOrNull { it.isNotBlank() }?.trim()
-            if (key.isNotEmpty() && !first.isNullOrEmpty()) {
-                lookup[key] = first
+            val key = k?.trim() ?: continue
+            when {
+                key.equals("Subscription-Userinfo", ignoreCase = true) -> userinfo = values.firstOrNull { it.isNotBlank() } ?: continue
+                key.equals("Profile-Title", ignoreCase = true) -> title = values.firstOrNull { it.isNotBlank() } ?: continue
             }
         }
 
-        val (upload, download, total, expire) = parseUserinfo(lookup["subscription-userinfo"].orEmpty())
-        val title = decodeProfileTitle(lookup["profile-title"].orEmpty())
-        val webPage = sanitizeSafeUrl(lookup["profile-web-page-url"].orEmpty())
-        val support = sanitizeSafeUrl(lookup["support-url"].orEmpty())
-        val intervalHours = lookup["profile-update-interval"]?.trim()?.toIntOrNull() ?: 0
-        val intervalMinutes = if (intervalHours > 0) (intervalHours * 60).coerceIn(15, 7 * 24 * 60) else 0
-
-        return ParsedSubscriptionHeaders(
-            usage = SubscriptionUsage(
-                uploadBytes = upload,
-                downloadBytes = download,
-                totalBytes = total,
-                expireUnixSec = expire,
-                profileTitle = title,
-                webPageUrl = webPage,
-                supportUrl = support,
-            ),
-            updateIntervalMinutes = intervalMinutes,
+        val (upload, download, total, expire) = parseUserinfo(userinfo)
+        return SubscriptionUsage(
+            uploadBytes = upload,
+            downloadBytes = download,
+            totalBytes = total,
+            expireUnixSec = expire,
+            profileTitle = decodeProfileTitle(title),
         )
     }
 
@@ -84,21 +60,6 @@ object SubscriptionInfoParser {
             else -> trimmed
         }
         return sanitizeControlChars(decoded).take(128)
-    }
-
-    fun sanitizeSafeUrl(raw: String): String {
-        val trimmed = sanitizeControlChars(raw.trim())
-        if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() }) return ""
-        val colon = trimmed.indexOf(':')
-        if (colon <= 0) return ""
-        val scheme = trimmed.substring(0, colon).lowercase()
-        if (scheme !in ALLOWED_URL_SCHEMES) return ""
-        if (scheme == "http" || scheme == "https") {
-            if (!trimmed.startsWith("$scheme://", ignoreCase = true)) return ""
-        } else if (scheme == "tg") {
-            if (!trimmed.startsWith("tg://", ignoreCase = true)) return ""
-        }
-        return trimmed.take(512)
     }
 
     private fun parseNonNegativeLong(raw: String): Long? {

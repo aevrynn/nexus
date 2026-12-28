@@ -306,7 +306,7 @@ namespace {
         {
             std::ofstream cf(cfg_path);
             cf << std::format(
-                "schema-version 1\nrole \"client\"\n"
+                "workers 1\n"
                 "control socket=\"{}\" http-listen=\"127.0.0.1:{}\" bearer-token-file=\"{}\" metrics=#true\n"
                 "inbounds {{\n"
                 "  inbound \"local\" type=\"socks5\" {{ listen host=\"127.0.0.1\" port={}; authentication \"none\"; }}\n"

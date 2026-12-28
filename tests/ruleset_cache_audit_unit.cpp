@@ -257,8 +257,6 @@ namespace {
         auto live_cache = tmp.path / "live-prov-cache";
         auto make_cfg = [&](std::string_view url_path, std::uint16_t port) {
             return std::format(R"kdl(
-schema-version 1
-role "client"
 certificate {{ ca-file "{}" }}
 state {{ cache-directory "{}" }}
 dns {{ servers {{ local "sys" }}; final "sys"; }}
@@ -299,15 +297,13 @@ routing {{ final "auto"; }}
         std::string h1(64, 'a'), h2(64, 'b'), h1_upper(64, 'A');
         auto build_kdl = [](std::string_view r1_extra, std::string_view r2_url, std::string_view r2_extra, bool in_dns) {
             std::string dns_rs = in_dns
-                ? std::format("rulesets {{ d1 url=\"{}\" format=\"kdl\" http-client=\"c1\"{}; }}\n    rules {{ - rule-set=\"d1\" server=\"sys\"; }}", r2_url, r2_extra)
+                ? std::format("rulesets {{ d1 url=\"{}\" format=\"kdl\" http-client=\"c1\"{}; }}\n    rules {{ - rule-set=\"d1\" to=\"sys\"; }}", r2_url, r2_extra)
                 : std::string{};
             std::string route_rs2 = !in_dns
                 ? std::format("        r2 url=\"{}\" format=\"kdl\" http-client=\"c1\"{}", r2_url, r2_extra)
                 : std::string{};
             std::string route_rule2 = !in_dns ? "- rule-set=\"r2\" to=\"direct\";" : "";
             return std::format(R"kdl(
-schema-version 1
-role "client"
 inbounds {{ inbound "s" type="socks5" {{ listen "127.0.0.1:1080"; authentication "none"; }} }}
 outbounds {{ direct; }}
 dns {{
@@ -335,7 +331,7 @@ routing {{
         auto c4 = config::parse_kdl(build_kdl(" sha256=\"" + h1 + "\"", "https://rules.test/shared.kdl", " sha256=\"" + h1_upper + "\"", true));
         check(bool(c4), c4 ? "R6 P1-2 identical sha256 case-insensitive ok" : c4.error());
 
-        std::string const body = "schema-version 2\nkind \"predicate\"\nrule type=\"domain\" value=\"a.test\"\n";
+        std::string const body = "rule type=\"domain\" value=\"a.test\"\n";
         std::string const good_sha = sha256_hex(body), bad_sha(64, 'f');
         auto base = config::parse_kdl(build_kdl("", "https://rules.test/other.kdl", "", true));
         check(bool(base), base ? "base remote config ok" : base.error());
@@ -391,7 +387,7 @@ routing {{
         auto s3 = cli::nxmm_detail::sidecar_path(cache_dir, srs3, false), s4 = cli::nxmm_detail::sidecar_path(cache_dir, srs4, false);
         std::uint64_t budget = std::max<std::uint64_t>(4096, std::filesystem::file_size(s1) * 2 + 128);
         auto make_cfg = [&](std::filesystem::path const& srs_file) {
-            return std::format("schema-version 1; role \"client\"\nstate {{ cache-directory \"{}\"; ruleset-cache-max-bytes {}; }}\n"
+            return std::format("state {{ cache-directory \"{}\"; ruleset-cache-max-bytes {}; }}\n"
                 "inbounds {{ inbound \"s\" type=\"socks5\" {{ listen \"127.0.0.1:1080\"; authentication \"none\"; }} }}\noutbounds {{ direct; }}\n"
                 "routing {{ rulesets {{ geo path=\"{}\" format=\"srs\"; }}\n rules sniff-timeout-ms=300 unknown=\"skip\" {{ - rule-set=\"geo\" to=\"direct\"; }}\n final \"direct\"\n}}\n",
                 cache_dir.string(), budget, srs_file.string());
@@ -433,19 +429,19 @@ routing {{
         auto kdl_udp = dir / "udp.kdl", json_quic = dir / "quic.json", kdl_ok = dir / "ok.kdl";
         auto nx_udp = dir / "udp.nxmm", nx_and = dir / "and_udp.nxmm", nx_tcp = dir / "tcp.nxmm";
         auto nx_mixed = dir / "mixed.nxmm", nx_port = dir / "port.nxmm", srs_udp = dir / "udp.srs";
-        write_file(kdl_udp, "schema-version 2\nkind \"predicate\"\nrule type=\"network\" value=\"udp\"\n");
+        write_file(kdl_udp, "rule type=\"network\" value=\"udp\"\n");
         write_file(json_quic, R"({"version": 2, "rules": [{"protocol": ["quic"]}]})");
-        write_file(kdl_ok, "schema-version 2\nkind \"predicate\"\nrule type=\"domain\" value=\"ok.test\"\n");
+        write_file(kdl_ok, "rule type=\"domain\" value=\"ok.test\"\n");
         auto write_nx = [&](std::filesystem::path const& p, rules::RuleSet const& rs) {
             auto bin = rules::compile_nxmm(rs);
             check(bool(bin), "R3B1-L1 compile_nxmm");
             if (bin) write_file(p, *bin);
         };
-        write_nx(nx_udp, {.rules = {{"network", "udp", {}}}, .version = 2});
-        write_nx(nx_and, {.rules = {{"and", "", {{"network", "udp", {}}, {"domain", "x.test", {}}}}}, .version = 2});
-        write_nx(nx_tcp, {.rules = {{"network", "tcp", {}}}, .version = 2});
-        write_nx(nx_mixed, {.rules = {{"network", "udp", {}}, {"domain", "ok.test", {}}}, .version = 2});
-        write_nx(nx_port, {.rules = {{"port", "443", {}}}, .version = 2});
+        write_nx(nx_udp, {.rules = {{"network", "udp", {}}}});
+        write_nx(nx_and, {.rules = {{"and", "", {{"network", "udp", {}}, {"domain", "x.test", {}}}}}});
+        write_nx(nx_tcp, {.rules = {{"network", "tcp", {}}}});
+        write_nx(nx_mixed, {.rules = {{"network", "udp", {}}, {"domain", "ok.test", {}}}});
+        write_nx(nx_port, {.rules = {{"port", "443", {}}}});
         std::array<std::uint8_t, 10> const raw_srs{1, 0, 1, 1, 3, 'u', 'd', 'p', 255, 0};
         uLongf bound = compressBound(raw_srs.size());
         std::string srs_bin(4 + bound, '\0');
@@ -456,7 +452,7 @@ routing {{
 
         auto run_case = [&](std::filesystem::path const& path, std::string_view fmt, std::string_view rule, bool use_cache) {
             std::string st = use_cache ? std::format("state {{ cache-directory \"{}\"; }}\n", srs_cache.string()) : "";
-            auto kdl = std::format("schema-version 1; role \"client\"\n{}inbounds {{ inbound \"s\" type=\"socks5\" {{ listen \"127.0.0.1:1080\"; authentication \"none\"; }} }}\n"
+            auto kdl = std::format("{}inbounds {{ inbound \"s\" type=\"socks5\" {{ listen \"127.0.0.1:1080\"; authentication \"none\"; }} }}\n"
                 "outbounds {{ direct; }}\nrouting {{ rulesets {{ rs path=\"{}\" format=\"{}\"; }}\n rules {{ {} }}\n final \"direct\"\n}}\n",
                 st, path.string(), fmt, rule);
             auto cfg = config::parse_kdl(kdl);

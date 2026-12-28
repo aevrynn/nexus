@@ -148,8 +148,7 @@ async def main():
         cfg = root / "config.kdl"
         upstream = MockDnsServer({"switch.test": "198.51.100.77"})
         port, socks, dns_port = listener_ports(2, tcp_udp=True)
-        cfg.write_text(f'''schema-version 1
-role "client"
+        cfg.write_text(f'''
 workers 1
 state {{ directory "{root}/state"; cache-directory "{root}/cache"; }}
 control http-listen="127.0.0.1:{port}" bearer-token-file="{token}"

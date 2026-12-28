@@ -27,7 +27,7 @@ namespace desktop_ui_helpers {
                 return;
             case Kind::subscription: {
                 auto next_doc = ctx.doc;
-                auto res = upsert_subscription_v2(next_doc, "", "", "node_list", "imported_graph", content.text, 0, "", "", "", "");
+                auto res = upsert_subscription_v2(next_doc, "", "", "node_list", "imported_graph", content.text, "", "", "", "");
                 if (!res) { push_toast(ctx.ui, res.error(), "error"); return; }
                 ++next_doc.revision;
                 if (!commit_workspace_mutation(ctx, std::move(next_doc))) return;
@@ -260,7 +260,6 @@ namespace desktop_ui_helpers {
                     g.selected_target = existing.selected_target;
                     g.subscription_id = existing.subscription_id;
                     g.source_name = existing.source_name;
-                    g.sort_order = existing.sort_order;
                     g.probe.timeout_ms = existing.probe.timeout_ms;
                     g.probe.concurrency = existing.probe.concurrency;
                     g.probe.idle_timeout_ms = existing.probe.idle_timeout_ms;
@@ -334,7 +333,6 @@ namespace desktop_ui_helpers {
             g.set_sub_url(slint::SharedString(""));
             g.set_sub_detour_id(slint::SharedString(""));
             g.set_sub_detour_name(slint::SharedString(""));
-            g.set_sub_auto_min(slint::SharedString("0"));
             g.set_sub_include_regex(slint::SharedString(""));
             g.set_sub_exclude_regex(slint::SharedString(""));
             g.set_sub_user_agent(slint::SharedString(""));
@@ -354,7 +352,6 @@ namespace desktop_ui_helpers {
                 g.set_sub_detour_id(slint::SharedString(s.default_detour_target));
                 g.set_sub_detour_name(slint::SharedString(
                     s.default_detour_target.empty() ? "" : ctx.display_name(s.default_detour_target, en)));
-                g.set_sub_auto_min(slint::SharedString(std::to_string(s.auto_update_minutes)));
                 g.set_sub_include_regex(slint::SharedString(s.include_regex));
                 g.set_sub_exclude_regex(slint::SharedString(s.exclude_regex));
                 g.set_sub_user_agent(slint::SharedString(s.user_agent));
@@ -371,7 +368,7 @@ namespace desktop_ui_helpers {
             auto res = upsert_subscription_v2(
                 next_doc, std::string_view(g.get_edit_sub_id()), std::string_view(g.get_sub_name()),
                 std::string_view(g.get_sub_kind()), std::string_view(g.get_sub_full_mode()),
-                std::string_view(g.get_sub_url()), parse_positive_i64_prefix(std::string_view(g.get_sub_auto_min())),
+                std::string_view(g.get_sub_url()),
                 std::string_view(g.get_sub_include_regex()), std::string_view(g.get_sub_exclude_regex()),
                 std::string_view(g.get_sub_user_agent()), std::string_view(g.get_sub_detour_id()));
             if (!res) { push_toast(ctx.ui, res.error(), "error"); return; }

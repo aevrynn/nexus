@@ -257,8 +257,7 @@ def main() -> int:
                 }],
                 "outbounds": [xray_freedom],
             }))
-            (tmp / "nx_cli_reality.kdl").write_text(f'''schema-version 1
-role "client"
+            (tmp / "nx_cli_reality.kdl").write_text(f'''
 inbounds {{ inbound "in" type="socks5" {{ listen host="127.0.0.1" port={nx_p}; authentication "none"; }} }}
 outbounds {{
     outbound "direct" type="direct"
@@ -277,8 +276,7 @@ routing {{ final "r" }}
 
             # 2. Xray client -> Nexus server: VLESS + Vision + REALITY + ML-DSA-65
             nx_p, xr_p = free_port(), free_port()
-            (tmp / "nx_srv_reality.kdl").write_text(f'''schema-version 1
-role "server"
+            (tmp / "nx_srv_reality.kdl").write_text(f'''
 inbounds {{
     inbound "r" type="vless" {{
         listen host="127.0.0.1" port={nx_p}
@@ -324,8 +322,7 @@ routing {{ final "direct" }}
                     }],
                     "outbounds": [xray_freedom],
                 }))
-                (tmp / f"nx_cli_xhttp_{mode}.kdl").write_text(f'''schema-version 1
-role "client"
+                (tmp / f"nx_cli_xhttp_{mode}.kdl").write_text(f'''
 inbounds {{ inbound "in" type="socks5" {{ listen host="127.0.0.1" port={nx_p}; authentication "none"; }} }}
 outbounds {{
     outbound "direct" type="direct"
@@ -344,8 +341,7 @@ routing {{ final "xh" }}
 
             # 5. Xray client -> Nexus server: VLESS + XHTTP (stream-one) + TLS
             nx_p, xr_p = free_port(), free_port()
-            (tmp / "nx_srv_xhttp.kdl").write_text(f'''schema-version 1
-role "server"
+            (tmp / "nx_srv_xhttp.kdl").write_text(f'''
 inbounds {{
     inbound "xh" type="vless" {{
         listen host="127.0.0.1" port={nx_p}
@@ -385,8 +381,7 @@ routing {{ final "direct" }}
                 }],
                 "outbounds": [xray_freedom],
             }))
-            (tmp / "nx_cli_pqenc.kdl").write_text(f'''schema-version 1
-role "client"
+            (tmp / "nx_cli_pqenc.kdl").write_text(f'''
 inbounds {{ inbound "in" type="socks5" {{ listen host="127.0.0.1" port={nx_p}; authentication "none"; }} }}
 outbounds {{
     outbound "direct" type="direct"
@@ -404,8 +399,7 @@ routing {{ final "pq" }}
 
             # 7. Xray client -> Nexus server: VLESS Encryption (ML-KEM-768 PQ, zero-TLS + HTTPUpgrade)
             nx_p, xr_p = free_port(), free_port()
-            (tmp / "nx_srv_pqenc_hu.kdl").write_text(f'''schema-version 1
-role "server"
+            (tmp / "nx_srv_pqenc_hu.kdl").write_text(f'''
 inbounds {{
     inbound "pq" type="vless" {{
         listen host="127.0.0.1" port={nx_p}

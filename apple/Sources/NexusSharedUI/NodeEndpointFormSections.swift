@@ -405,18 +405,11 @@ internal struct NodeEndpointL3OptionsSection: View {
             if draft.proto != .tailscale {
                 TextField("MTU", text: $draft.mtuText)
             }
-            Picker("UDP NAT 映射", selection: $draft.extra.l3UdpMapping) {
-                Text("默认").tag("")
-                Text("独立映射").tag("endpoint-independent")
-                Text("地址相关").tag("address-dependent")
-                Text("地址和端口相关").tag("address-port-dependent")
-            }
-            let forbidsSystemOnDemand = draft.proto == .openvpnClient || draft.proto == .openconnect
             Toggle("系统 TUN", isOn: Binding(
                 get: { draft.extra.endpointSystem },
                 set: { next in
                     draft.extra.endpointSystem = next
-                    if next && forbidsSystemOnDemand {
+                    if !draft.proto.supportsOnDemand(system: next) {
                         draft.extra.endpointOnDemand = false
                     }
                 }
@@ -424,16 +417,9 @@ internal struct NodeEndpointL3OptionsSection: View {
             if draft.extra.endpointSystem {
                 TextField("接口", text: $draft.extra.endpointInterfaceName)
             }
-            Toggle("按需连接", isOn: Binding(
-                get: { draft.extra.endpointOnDemand },
-                set: { next in
-                    draft.extra.endpointOnDemand = next
-                    if next && forbidsSystemOnDemand {
-                        draft.extra.endpointSystem = false
-                    }
-                }
-            ))
-            .disabled(forbidsSystemOnDemand && draft.extra.endpointSystem)
+            if draft.proto.supportsOnDemand(system: draft.extra.endpointSystem) {
+                Toggle("按需连接", isOn: $draft.extra.endpointOnDemand)
+            }
         } header: {
             HStack(spacing: 6) {
                 Text("网络选项")

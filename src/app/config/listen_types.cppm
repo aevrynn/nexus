@@ -172,7 +172,6 @@ export namespace config {
         std::optional<MasqueIpInbound> ip;
         ListenOptions listen{};
         std::string certificate_provider, ech_key_file;
-        std::vector<std::string> alpn;
         bool cert_hot_reload = false;
     };
     struct ShadowTlsInbound {
@@ -198,7 +197,6 @@ export namespace config {
         bool udp = true;
         ListenOptions listen{};
         std::string certificate_provider, ech_key_file;
-        std::vector<std::string> alpn;
         bool cert_hot_reload = false;
         bool zero_rtt_handshake = false;
         std::optional<net::finalmask::Config> finalmask;

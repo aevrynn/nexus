@@ -121,7 +121,7 @@ namespace {
         constexpr unsigned n_suffix = 100000;
         constexpr unsigned n_v4 = 50000;
         constexpr unsigned n_v6 = 10000;
-        RuleSet big{.version = 2};
+        RuleSet big{};
         big.rules.reserve(n_exact + n_suffix + n_v4 + n_v6);
         for (unsigned i = 0; i < n_exact; ++i)
             big.rules.push_back({"domain", std::format("d{}.nxmm.test", i), {}});
@@ -190,8 +190,8 @@ namespace {
         // Zero-copy RouteProgram execution against 310k MmapMatcher
         auto mm_ptr = std::make_shared<MmapMatcher const>(std::move(*mm));
         std::vector<ProgramRule> prules{
-            {RuleSet{.version = 2}, {ProgramActionKind::route, 1}, DomainSource::explicit_target, mm_ptr, false},
-            {RuleSet{.version = 2}, {ProgramActionKind::route, 0}},
+            {RuleSet{}, {ProgramActionKind::route, 1}, DomainSource::explicit_target, mm_ptr, false},
+            {RuleSet{}, {ProgramActionKind::route, 0}},
         };
         auto prog = RouteProgram::compile(prules, 2);
         check(bool(prog), "RouteProgram compiles with 310k zero-copy MmapMatcher");
@@ -230,7 +230,7 @@ namespace {
             {"process-path", "/opt/nexus/bin/final-daemon", {}},
             {"process-path-regex", "^/opt/nexus/bin/final-[a-z]+$", {}},
             {"ip-cidr", "198.51.100.200/32", {}},
-        }, 2};
+        }};
         auto m = Matcher::compile(set);
         check(bool(m), "compile query-context matcher");
         if (!m) return;
@@ -261,8 +261,8 @@ namespace {
         // > 128 process_paths: target at final index 149 (zero hot-path heap allocs)
         std::vector<std::string> procs(150, "/usr/bin/filler");
         procs.back() = "/opt/nexus/bin/final-daemon";
-        auto m_path = Matcher::compile(RuleSet{{{"process-path", "/opt/nexus/bin/final-daemon", {}}}, 2});
-        auto m_rx = Matcher::compile(RuleSet{{{"process-path-regex", "^/opt/nexus/bin/final-[a-z]+$", {}}}, 2});
+        auto m_path = Matcher::compile(RuleSet{{{"process-path", "/opt/nexus/bin/final-daemon", {}}}});
+        auto m_rx = Matcher::compile(RuleSet{{{"process-path-regex", "^/opt/nexus/bin/final-[a-z]+$", {}}}});
         check(bool(m_path) && bool(m_rx), "compile process-path and process-path-regex matchers");
         if (m_path && m_rx) {
             ZeroAllocScope za(">128 process_paths zero-alloc hot path");
@@ -278,8 +278,8 @@ namespace {
         std::vector<ProgramAddress> cands(350, ProgramAddress{{203, 0, 113, 1}, 4});
         cands.back() = ProgramAddress{{198, 51, 100, 200}, 4};
         std::vector<ProgramRule> prules{
-            {RuleSet{{{"ip-cidr", "198.51.100.200/32", {}}}, 2}, {ProgramActionKind::route, 1}},
-            {RuleSet{.version = 2}, {ProgramActionKind::route, 0}},
+            {RuleSet{{{"ip-cidr", "198.51.100.200/32", {}}}}, {ProgramActionKind::route, 1}},
+            {RuleSet{}, {ProgramActionKind::route, 0}},
         };
         auto prog = RouteProgram::compile(prules, 2);
         check(bool(prog), "compile candidate RouteProgram");
@@ -289,7 +289,7 @@ namespace {
             check(step && *step && (*step)->action.outbound == 1, ">300 RouteProgram candidates matches last entry without truncation");
         }
 
-        auto single_ip = Matcher::compile(RuleSet{{{"ip-cidr", "198.51.100.200/32", {}}}, 2});
+        auto single_ip = Matcher::compile(RuleSet{{{"ip-cidr", "198.51.100.200/32", {}}}});
         check(bool(single_ip), "compile single-root CIDR matcher");
         if (single_ip) {
             std::vector<ProgramAddress> huge_cands(16500, ProgramAddress{{203, 0, 113, 2}, 4});
@@ -448,7 +448,7 @@ namespace {
         Rule deep{"port", "443", {}};
         for (unsigned i = 0; i < max_rule_depth; ++i)
             deep = Rule{"not", {}, {std::move(deep)}};
-        auto deep_res = normalize_set(RuleSet{{std::move(deep)}, 2});
+        auto deep_res = normalize_set(RuleSet{{std::move(deep)}});
         check(!deep_res && deep_res.error().code == ErrorCode::limit, "max_rule_depth=32 still enforced");
 
         // 4c. JSON nesting depth 64 preserved
@@ -461,7 +461,7 @@ namespace {
         check(!json_res, "JSON nesting depth 64 still enforced");
 
         // 4d. Independent expressions do not share a fixed state budget.
-        RuleSet many_rx{.version = 2};
+        RuleSet many_rx{};
         for (int i = 0; i < 200; ++i)
             many_rx.rules.push_back({"domain-regex", "(^|\\.)edge" + std::to_string(i) + R"(-\S+?-[0-9]{2}?\.example$)", {}});
         auto rx_res = Matcher::compile(many_rx);

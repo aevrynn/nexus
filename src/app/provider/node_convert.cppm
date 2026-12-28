@@ -274,7 +274,6 @@ namespace provider {
         n.extra.endpoint_system = p.ep_system;
         n.extra.endpoint_interface_name = p.ep_interface_name;
         n.extra.endpoint_on_demand = p.ep_on_demand;
-        n.extra.l3_udp_mapping = p.l3_udp_mapping;
         n.extra.l3_idle_timeout_s = p.l3_idle_timeout_s;
         return n;
     }

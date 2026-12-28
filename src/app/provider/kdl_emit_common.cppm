@@ -109,6 +109,13 @@ export namespace provider::kdl_emit {
         return p.front() == '/' ? std::string(p) : "/" + std::string(p);
     }
 
+    inline auto outbound_alpn(std::string_view protocol, std::span<std::string const> alpn) noexcept
+        -> std::span<std::string const> {
+        if (protocol == "tuic" || protocol == "hysteria2" || protocol == "hy2" ||
+            protocol == "masque" || protocol == "shadowtls") return {};
+        return alpn;
+    }
+
     inline auto emit_valid_alpn(Writer& os, std::span<std::string const> alpn) -> void {
         if (alpn.empty()) return;
         std::vector<std::string_view> valid;
@@ -244,7 +251,7 @@ export namespace provider::kdl_emit {
         if (p.fragment || p.record_fragment) {
             if (!p.allow_fragment) {
                 if (p.warn_ignored_fragment && warnings)
-                    warnings->push_back("tls.fragment ignored on non-TCP outbound " + std::string(p.tag));
+                    warnings->push_back("tls.fragment unsupported on outbound " + std::string(p.tag));
             } else {
                 emit_tls_fragment(os, p.fragment, p.record_fragment);
             }
@@ -374,6 +381,19 @@ export namespace provider::kdl_emit {
         return {};
     }
 
+    inline auto emit_openvpn_keepalive(Writer& os, std::uint16_t interval, std::uint32_t timeout,
+                                       std::string_view tag) -> std::expected<void, std::string> {
+        if (interval > 3600 || timeout > 86400)
+            return provider_error("invalid OpenVPN keepalive interval or timeout on ", tag);
+        // Workspace uses zero for omitted settings. A standalone ping-restart
+        // needs the default ping interval to express the timeout in KDL.
+        if (!interval && !timeout) return {};
+        os << "    keepalive " << (interval ? interval : 10u);
+        if (timeout) os << ' ' << timeout;
+        os << '\n';
+        return {};
+    }
+
     struct L3CommonParams {
         bool system = false;
         std::string_view interface_name{};
@@ -382,7 +402,6 @@ export namespace provider::kdl_emit {
         std::uint16_t max_mtu = 0;
         bool on_demand = false;
         bool allow_on_demand = false;
-        std::string_view udp_mapping{};
         std::uint32_t idle_timeout_s = 0;
     };
 
@@ -392,17 +411,11 @@ export namespace provider::kdl_emit {
         if (!p.interface_name.empty())
             os.quoted_line("    interface-name ", p.interface_name);
         if (p.mtu >= p.min_mtu && p.mtu <= p.max_mtu) os << "    mtu " << p.mtu << '\n';
-        if (p.on_demand && p.allow_on_demand) os << "    on-demand #true\n";
-        if (!p.udp_mapping.empty()) {
-            auto um = detail::lower_ascii(detail::trim(p.udp_mapping));
-            if (um != "endpoint-independent" && um != "address-dependent" && um != "address-port-dependent")
-                return std::unexpected("invalid l3_udp_mapping '" + std::string(p.udp_mapping) + "' on " + std::string(tag));
-            os.quoted_line("    udp-mapping ", um);
-        }
-        if (p.idle_timeout_s > 0) {
-            if (p.idle_timeout_s < 10 || p.idle_timeout_s > 86400)
-                return provider_error("l3_idle_timeout_s must be in 10..86400 on ", tag);
-            os << "    idle-timeout-s " << p.idle_timeout_s << '\n';
+        if (p.idle_timeout_s && (p.idle_timeout_s < 10 || p.idle_timeout_s > 86400))
+            return provider_error("l3_idle_timeout_s must be in 10..86400 on ", tag);
+        if (p.on_demand && p.allow_on_demand) {
+            os << "    on-demand #true\n";
+            if (p.idle_timeout_s) os << "    idle-timeout-s " << p.idle_timeout_s << '\n';
         }
         return {};
     }

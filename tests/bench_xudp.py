@@ -112,8 +112,7 @@ def server_config(root):
     key.chmod(0o600)
     port = free_port(socket.SOCK_STREAM)
     cfg = root / "srv.kdl"
-    cfg.write_text(f'''schema-version 1
-role "server"
+    cfg.write_text(f'''
 workers 1
 inbounds {{
   inbound "vless-in" type="vless" {{

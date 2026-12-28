@@ -19,7 +19,6 @@ namespace provider::detail {
                 .max_mtu = max_mtu,
                 .on_demand = p.ep_on_demand,
                 .allow_on_demand = allow_on_demand,
-                .udp_mapping = p.l3_udp_mapping,
                 .idle_timeout_s = p.l3_idle_timeout_s,
             }, p.tag);
         }
@@ -39,10 +38,10 @@ namespace provider::detail {
         }
 
         auto emit_ep_tls(kdl_emit::Writer& os, ParsedProxy const& p, DetailSecretWriter& write_secret,
-                         std::string_view fallback_ca, bool allow_mtls, bool allow_ech,
-                         bool allow_rpk, bool allow_frag, bool allow_tls12)
+                         std::string_view fallback_ca)
             -> std::expected<void, std::string> {
-            bool const has_rpk = allow_rpk && !p.masque_remote_public_key.empty();
+            bool const masque = p.protocol == ProxyProtocol::masque_client;
+            bool const has_rpk = masque && !p.masque_remote_public_key.empty();
             std::vector<std::string> pins;
             if (!has_rpk && !p.certificate_sha256.empty()) {
                 auto norm = normalize_sha256_pins(p.certificate_sha256, p.tag, "certificate-sha256");
@@ -71,18 +70,18 @@ namespace provider::detail {
                 .client_key_pem = p.client_key_pem,
                 .client_key_file = p.client_key_file,
                 .fingerprint = p.fingerprint,
-                .alpn = p.alpn,
+                .alpn = masque ? std::span<std::string const>{} : std::span<std::string const>{p.alpn},
                 .fragment = p.tls_fragment,
                 .record_fragment = p.tls_record_fragment,
                 .ech_dns = p.ech_dns,
                 .ech_config_pem = p.ech_config_pem,
                 .ech_config_file = p.ech_config_file,
                 .ech_query_server_name = p.ech_query_server_name,
-                .allow_rpk = allow_rpk,
-                .allow_mtls = allow_mtls,
-                .allow_tls12 = allow_tls12,
-                .allow_ech = allow_ech,
-                .allow_fragment = allow_frag,
+                .allow_rpk = masque,
+                .allow_mtls = !masque,
+                .allow_tls12 = !masque,
+                .allow_ech = masque,
+                .allow_fragment = !masque,
                 .ca_hint = ca_hint,
                 .cert_hint = cert_hint,
                 .key_hint = key_hint,
@@ -102,7 +101,7 @@ namespace provider::detail {
             bool multi_peer = p.wg_peers.size() > 1 || (!p.wg_peers.empty() && !p.wg_peers[0].allowed_ips.empty());
             if (multi_peer) {
                 os.quoted_line("    private-key-file ", *privf);
-                if (p.ep_listen_port > 0) os << "    listen-port " << p.ep_listen_port << '\n';
+                if (p.ep_listen_port > 0) os << "    udp-bind-port " << p.ep_listen_port << '\n';
                 if (!p.wg_local_ipv4.empty()) os.quoted_line("    local-address ", p.wg_local_ipv4);
                 if (!p.wg_local_ipv6.empty()) os.quoted_line("    local-address ", p.wg_local_ipv6);
                 if (auto ok = emit_l3_common(os, p, p.wg_mtu ? p.wg_mtu : 1420, 68, 1500, p.detour.empty() || p.detour == p.tag); !ok)
@@ -158,7 +157,7 @@ namespace provider::detail {
                 if (!pskf) return std::unexpected(pskf.error());
                 os.quoted_line("    preshared-key-file ", *pskf);
             }
-            if (p.ep_listen_port > 0) os << "    listen-port " << p.ep_listen_port << '\n';
+            if (p.ep_listen_port > 0) os << "    udp-bind-port " << p.ep_listen_port << '\n';
             if (!p.wg_local_ipv4.empty()) os.quoted_line("    local-address ", p.wg_local_ipv4);
             if (!p.wg_local_ipv6.empty()) os.quoted_line("    local-address ", p.wg_local_ipv6);
             if (auto ok = emit_l3_common(os, p, p.wg_mtu ? p.wg_mtu : 1420, 68, 1500, p.detour.empty() || p.detour == p.tag); !ok)
@@ -200,7 +199,7 @@ namespace provider::detail {
             if (!ca) return std::unexpected(ca.error());
             if (!ca->empty()) os.quoted_line("    ca-file ", *ca);
             else if (!fallback_ca.empty()) os.quoted_line("    ca-file ", fallback_ca);
-            return emit_l3_common(os, p, p.wg_mtu >= 1280 ? p.wg_mtu : 0, 1280, 1500, true);
+            return emit_l3_common(os, p, p.wg_mtu >= 1280 ? p.wg_mtu : 0, 1280, 1500, false);
         }
 
         auto emit_ovpn_endpoint(kdl_emit::Writer& os, ParsedProxy const& p,
@@ -239,7 +238,7 @@ namespace provider::detail {
             } else if (!p.ovpn_cipher.empty()) {
                 os.quoted_line("    cipher ", p.ovpn_cipher);
             }
-            if (auto ok = emit_ep_tls(os, p, write_secret, fallback_ca, true, false, false, true, true); !ok)
+            if (auto ok = emit_ep_tls(os, p, write_secret, fallback_ca); !ok)
                 return std::unexpected(ok.error());
             auto skey = resolve_secret_or_abs(write_secret, p.tag + "-ovpn-key",
                                               p.ovpn_static_key_pem, p.ovpn_static_key_file,
@@ -262,11 +261,8 @@ namespace provider::detail {
             }
             if (!p.wg_local_ipv4.empty()) os.quoted_line("    local-address ", p.wg_local_ipv4);
             if (!p.wg_local_ipv6.empty()) os.quoted_line("    local-address ", p.wg_local_ipv6);
-            if (p.ovpn_keepalive_s > 0 && p.ovpn_keepalive_s <= 3600) {
-                os << "    keepalive " << p.ovpn_keepalive_s;
-                if (p.ovpn_keepalive_timeout_s > 0) os << ' ' << p.ovpn_keepalive_timeout_s;
-                os << '\n';
-            }
+            if (auto ok = kdl_emit::emit_openvpn_keepalive(os, p.ovpn_keepalive_s, p.ovpn_keepalive_timeout_s, p.tag); !ok)
+                return std::unexpected(ok.error());
             if (p.ovpn_mss_fix >= 576 && p.ovpn_mss_fix <= 1500) os << "    mss-fix " << p.ovpn_mss_fix << '\n';
             if (p.ovpn_reneg_sec > 0 && p.ovpn_reneg_sec <= 86400) os << "    reneg-sec " << p.ovpn_reneg_sec << '\n';
             if (p.ovpn_reneg_bytes > 0) os << "    reneg-bytes " << p.ovpn_reneg_bytes << '\n';
@@ -281,7 +277,7 @@ namespace provider::detail {
             if (p.ovpn_route_no_pull) os << "    route-no-pull #true\n";
             if (p.ovpn_explicit_exit_notify >= 1 && p.ovpn_explicit_exit_notify <= 10)
                 os << "    explicit-exit-notify " << unsigned(p.ovpn_explicit_exit_notify) << '\n';
-            return emit_l3_common(os, p, p.ovpn_mtu, 576, 1500, true);
+            return emit_l3_common(os, p, p.ovpn_mtu, 576, 1500, false);
         }
 
         auto emit_oc_endpoint(kdl_emit::Writer& os, ParsedProxy const& p,
@@ -295,7 +291,7 @@ namespace provider::detail {
             if (p.oc_cookie.empty() && !has_userpass && !has_mtls)
                 return provider_error("OpenConnect requires cookie, username+password, or client certificate: ", p.tag);
             os << "    server host=" << kdl_emit::Quoted(p.host) << " port=" << p.port << '\n';
-            if (auto ok = emit_ep_tls(os, p, write_secret, fallback_ca, true, false, false, true, true); !ok)
+            if (auto ok = emit_ep_tls(os, p, write_secret, fallback_ca); !ok)
                 return std::unexpected(ok.error());
             bool has_tok = (p.oc_token_mode == "totp" || p.oc_token_mode == "hotp") && !p.oc_token_secret.empty();
             if (has_userpass || !p.oc_group.empty() || !p.oc_cookie.empty() || has_tok) {
@@ -322,7 +318,7 @@ namespace provider::detail {
             }
             if (!p.oc_dtls) os << "    dtls #false\n";
             if (!p.oc_user_agent.empty()) os.quoted_line("    user-agent ", p.oc_user_agent);
-            return emit_l3_common(os, p, p.oc_mtu, 576, 1500, true);
+            return emit_l3_common(os, p, p.oc_mtu, 576, 1500, false);
         }
 
         auto emit_masque_endpoint(kdl_emit::Writer& os, ParsedProxy const& p,
@@ -348,7 +344,7 @@ namespace provider::detail {
                 if (!bf) return std::unexpected(bf.error());
                 os << "    authentication {\n      bearer-file " << kdl_emit::Quoted(*bf) << "\n    }\n";
             }
-            if (auto ok = emit_ep_tls(os, p, write_secret, fallback_ca, false, true, true, false, false); !ok)
+            if (auto ok = emit_ep_tls(os, p, write_secret, fallback_ca); !ok)
                 return std::unexpected(ok.error());
             for (auto const& la : p.masque_local_addresses)
                 if (!la.empty()) os.quoted_line("    local-address ", la);
@@ -357,7 +353,7 @@ namespace provider::detail {
                 for (auto const& r : p.masque_advertise_routes) os << ' ' << kdl_emit::Quoted(r);
                 os << '\n';
             }
-            return emit_l3_common(os, p, p.masque_mtu, 1280, 1500, true);
+            return emit_l3_common(os, p, p.masque_mtu, 1280, 1500, !p.ep_system);
         }
     }
 

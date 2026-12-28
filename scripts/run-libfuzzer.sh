@@ -32,7 +32,7 @@ seeds = {
         "http_get": b"\x04GET /path HTTP/1.1\r\nHost: example.com\r\nUser-Agent: test\r\n\r\n",
     },
     "fuzz-config-provider": {
-        "kdl_min": b"\x00schema-version 1\nrole \"client\"\ninbounds { inbound \"in\" type=\"socks5\" { listen host=\"127.0.0.1\" port=1080\nauthentication \"none\" } }\noutbounds { outbound \"direct\" type=\"direct\" }\nrouting { final \"direct\" }\n",
+        "kdl_min": b"\x00inbounds { inbound \"in\" type=\"socks5\" { listen host=\"127.0.0.1\" port=1080\nauthentication \"none\" } }\noutbounds { outbound \"direct\" type=\"direct\" }\nrouting { final \"direct\" }\n",
         "uri_vless": b"\x01vless://11111111-1111-1111-1111-111111111111@example.com:443?security=reality&sni=example.com&pbk=AAAA#n",
         "clash_yaml": b"\x05proxies:\n  - name: p1\n    type: trojan\n    server: example.com\n    port: 443\n    password: secret\n",
         "singbox_json": b"\x06{\"outbounds\":[{\"type\":\"trojan\",\"tag\":\"t\",\"server\":\"example.com\",\"server_port\":443,\"password\":\"pw\"}]}",

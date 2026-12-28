@@ -206,7 +206,6 @@ export namespace config {
         std::optional<std::size_t> bootstrap_index,detour_index;
         TcpSocketOptions tcp_options;
         QuicEchOptions ech;
-        std::vector<std::string> alpn;
         bool zero_rtt_handshake=false;
         utility::IndirectOptional<net::finalmask::Config> finalmask;
     };
@@ -230,7 +229,6 @@ export namespace config {
         std::optional<std::size_t> bootstrap_index,detour_index;
         TcpSocketOptions tcp_options;
         QuicEchOptions ech;
-        std::vector<std::string> alpn;
     };
     struct NamedMasqueOutbound {std::string name;MasqueOutbound config;};
     enum class TcpProxyProtocol { socks5, http_connect };

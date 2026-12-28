@@ -8,7 +8,7 @@ namespace {
         if (!value) { ++failures; std::cerr << "FAIL: " << label << '\n'; }
     }
     auto parse(std::string_view body) -> std::expected<RuleSet,Error> {
-        return parse_kdl(std::string("schema-version 2\nkind \"predicate\"\n")+std::string(body));
+        return parse_kdl(body);
     }
 }
 
@@ -54,9 +54,7 @@ auto main() -> int {
         } else check(false,"compile authenticated user program");
     }
     check(!parse("rule type=\"auth-user\" value=\"\"") &&
-          !Matcher::compile(RuleSet{{{"auth-user",std::string(256,'x')}},2}),"invalid authenticated user names rejected");
-    check(!parse_kdl("schema-version 1\nkind \"predicate\"\nrule type=\"auth-user\" value=\"alice\""),
-          "authenticated user requires schema v2");
+          !Matcher::compile(RuleSet{{{"auth-user",std::string(256,'x')}}}),"invalid authenticated user names rejected");
     auto inbound_rules=parse("rule type=\"inbound\" value=\"Edge\"\nrule type=\"not\" { rule type=\"inbound\" value=\"Other\"; }");
     check(bool(inbound_rules),"parse inbound predicates");
     if (inbound_rules) {
@@ -91,10 +89,10 @@ auto main() -> int {
             check(unknown && !*unknown && known && known->has_value(),"program forwards inbound context");
         } else check(false,"compile inbound program");
     }
-    auto long_inbound=Matcher::compile(RuleSet{{{"inbound",std::string(255,'x')}},2});
-    auto long_encoded=write_beve(RuleSet{{{"inbound",std::string(255,'x')}},2});
+    auto long_inbound=Matcher::compile(RuleSet{{{"inbound",std::string(255,'x')}}});
+    auto long_encoded=write_beve(RuleSet{{{"inbound",std::string(255,'x')}}});
     check(long_inbound && long_encoded && parse_beve(*long_encoded),"255-byte inbound roundtrip");
-    check(!Matcher::compile(RuleSet{{{"inbound",std::string(256,'x')}},2}) &&
+    check(!Matcher::compile(RuleSet{{{"inbound",std::string(256,'x')}}}) &&
           !parse("rule type=\"inbound\" value=\"\""),"invalid inbound names rejected");
     auto set=parse(R"(rule type="and" {
  rule type="domain-suffix" value="Example.COM"
@@ -106,7 +104,7 @@ rule type="or" {
  rule type="not" { rule type="ip-cidr" value="10.0.0.0/8"; }
 }
 )");
-    check(set && set->version==2 && set->rules.size()==2,"parse nested v2 rules");
+    check(set && set->rules.size()==2,"parse nested v2 rules");
     if (!set) return 1;
     check(set->rules[0].children[0].value=="example.com","normalize nested domain");
     auto text=write_kdl(*set);
@@ -171,15 +169,13 @@ rule type="not" { rule type="domain-keyword" value="safe"; }
     for (auto invalid:{"rule type=\"domain-keyword\" value=\"\"", "rule type=\"domain-keyword\" value=\"ab_cd\"",
                        "rule type=\"domain-wildcard\" value=\"foo.*.example\"", "rule type=\"domain-wildcard\" value=\"*.bad..example\""})
         check(!parse(invalid),"invalid domain pattern rejected");
-    check(!parse_kdl("schema-version 1\nkind \"predicate\"\nrule type=\"domain-keyword\" value=\"test\""),
-          "new predicates rejected in schema v1");
     std::mt19937 keyword_random(0x27ab);
     for (unsigned trial=0;trial<1000;++trial) {
         std::string name,keyword;
         for (unsigned i=0,n=keyword_random()%63+1;i<n;++i) name+=static_cast<char>('a'+keyword_random()%3);
         for (unsigned i=0,n=keyword_random()%24+1;i<n;++i) keyword+=static_cast<char>('a'+keyword_random()%3);
         auto expected=name.find(keyword)!=std::string::npos;
-        auto candidate=Matcher::compile(RuleSet{{{"domain-keyword",keyword,{}}},2});
+        auto candidate=Matcher::compile(RuleSet{{{"domain-keyword",keyword,{}}}});
         if (!candidate) { check(false,"compile random keyword"); break; }
         for (auto& c:name) if (keyword_random()%2) c=static_cast<char>(c-('a'-'A'));
         auto actual=candidate->match({.domain=name});
@@ -319,7 +315,6 @@ rule type="not" { rule type="source-ip-is-private" value="true"; }
                          "rule type=\"and\"", "rule type=\"not\" { rule type=\"port\" value=\"1\"; rule type=\"port\" value=\"2\"; }",
                          "rule type=\"domain\" value=\"bad..name\""})
         check(!parse(invalid),"invalid v2 rule rejected");
-    check(!parse_kdl("schema-version 1\nkind \"predicate\"\nrule type=\"port\" value=\"443\""),"v1 rejects v2 predicate");
     std::string nested="rule type=\"port\" value=\"1\"";
     for (unsigned i=0;i<max_rule_depth;++i) nested="rule type=\"not\" { "+nested+"; }";
     check(!parse(nested),"nesting depth limit enforced");
@@ -331,9 +326,9 @@ rule type="not" { rule type="source-ip-is-private" value="true"; }
     if (sniff_condition && route_condition) {
         std::vector<ProgramRule> rules{
             {*sniff_condition,{ProgramActionKind::sniff}},
-            {RuleSet{{},2},{ProgramActionKind::resolve}},
+            {RuleSet{},{ProgramActionKind::resolve}},
             {*route_condition,{ProgramActionKind::route,2},DomainSource::sniffed},
-            {RuleSet{{},2},{ProgramActionKind::reject}},
+            {RuleSet{},{ProgramActionKind::reject}},
         };
         auto program=RouteProgram::compile(rules,3);
         check(bool(program),"compile ordered action program");
@@ -370,7 +365,7 @@ rule type="not" { rule type="source-ip-is-private" value="true"; }
     wide.children.reserve(wide_scale-1);
     for (unsigned i=0;i<wide_scale-2;++i) wide.children.push_back({"port","1",{}});
     wide.children.push_back({"port","65535",{}});
-    auto wide_matcher=Matcher::compile(RuleSet{{wide},2});
+    auto wide_matcher=Matcher::compile(RuleSet{{wide}});
     check(bool(wide_matcher),"compile high-scale node count");
     if (wide_matcher) {
         auto last=wide_matcher->match({.port=65535});
@@ -383,7 +378,6 @@ rule type="not" { rule type="source-ip-is-private" value="true"; }
         check(copied && *copied==std::optional<std::size_t>(0),"copied child storage survives original");
     }
     RuleSet maximum_domains;
-    maximum_domains.version=2;
     maximum_domains.rules.resize(wide_scale,{"domain","first.test",{}});
     maximum_domains.rules.back().value="last.test";
     auto domain_limit=Matcher::compile(maximum_domains);
@@ -395,7 +389,7 @@ rule type="not" { rule type="source-ip-is-private" value="true"; }
         check(last && *last==std::optional<std::size_t>(wide_scale-1),"copied high-scale domain pool retains last index");
     }
     RuleSet nested_text{{{"and","",{{"domain","nested.test",{}},{"port","443",{}}}},
-                         {"domain","other.test",{}}},2};
+                         {"domain","other.test",{}}}};
     auto nested_original=Matcher::compile(nested_text);
     check(bool(nested_original),"compile nested and indexed domains");
     if (nested_original) {
@@ -411,7 +405,7 @@ rule type="not" { rule type="source-ip-is-private" value="true"; }
     RuleSet copies{{{"domain", "duplicate.long-example-domain.example", {}},
                     {"domain", "duplicate.long-example-domain.example", {}},
                     {"domain-suffix", "long-example-domain.example", {}},
-                    {"domain", "short.test", {}}}, 2};
+                    {"domain", "short.test", {}}}};
     auto original=Matcher::compile(copies);
     check(bool(original),"compile duplicate domain indexes");
     if (original) {
@@ -433,7 +427,7 @@ rule type="not" { rule type="source-ip-is-private" value="true"; }
     std::vector<ProgramRule> ranged_rules;
     std::vector<Matcher> ranged_reference;
     for (unsigned i=0;i<24;++i) {
-        RuleSet predicates{{},2};
+        RuleSet predicates{};
         for (unsigned j=0;j<7;++j) {
             if (j%4==0) predicates.rules.push_back({"domain",std::format("host{}.example",(i+j)%9),{}});
             else if (j%4==1) predicates.rules.push_back({"domain-suffix",std::format("zone{}.example",(i+j)%7),{}});
@@ -468,7 +462,7 @@ rule type="not" { rule type="source-ip-is-private" value="true"; }
     }
     // Wrap each rule in AND to force expression evaluation as an independent
     // linear reference for the indexed top-level predicates.
-    RuleSet indexed{{},2}, linear{{},2};
+    RuleSet indexed{}, linear{};
     for (unsigned i=0;i<120;++i) {
         Rule rule;
         if (i%5==0) rule={"domain",std::format("host{}.example",i%23),{}};

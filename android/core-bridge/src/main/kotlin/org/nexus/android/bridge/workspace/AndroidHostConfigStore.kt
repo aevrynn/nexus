@@ -7,7 +7,6 @@ import org.nexus.android.bridge.model.RuntimeSocketPaths
 import org.nexus.android.bridge.profile.SecretFileIO
 import java.io.File
 import java.security.KeyStore
-import java.security.Security
 import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -20,36 +19,24 @@ private data class StoredHostSecrets(
     val inboundPasswords: Map<String, String> = emptyMap(),
 )
 
-/**
- * Pluggable AEAD cipher for `.sync-secrets.json` at-rest protection.
- * Returns `null` from [encrypt] when hardware/OS keystore is unavailable (e.g. JVM unit tests).
- */
-interface HostSecretCipher {
-    fun encrypt(plaintext: ByteArray, aad: ByteArray): Pair<ByteArray, ByteArray>?
-    fun decrypt(iv: ByteArray, ciphertext: ByteArray, aad: ByteArray): ByteArray?
+// Only key acquisition differs between Android and the JVM test process.
+fun interface HostSecretKey {
+    fun get(create: Boolean): SecretKey?
 }
 
-object AndroidKeystoreSecretCipher : HostSecretCipher {
-    private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
-    private const val KEY_ALIAS = "org.nexus.android.host_secrets.v1"
-    private const val TRANSFORMATION = "AES/GCM/NoPadding"
-    private const val GCM_TAG_BITS = 128
+object AndroidHostKey : HostSecretKey {
+    private const val PROVIDER = "AndroidKeyStore"
+    private const val ALIAS = "org.nexus.android.host_secrets.v1"
 
     @Synchronized
-    private fun getExistingKey(): SecretKey? = runCatching {
-        val ks = KeyStore.getInstance(KEYSTORE_PROVIDER)
+    override fun get(create: Boolean): SecretKey? {
+        val ks = KeyStore.getInstance(PROVIDER)
         ks.load(null)
-        ks.getKey(KEY_ALIAS, null) as? SecretKey
-    }.getOrNull()
-
-    @Synchronized
-    private fun getOrCreateKey(): SecretKey? = runCatching {
-        val ks = KeyStore.getInstance(KEYSTORE_PROVIDER)
-        ks.load(null)
-        (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return@runCatching it }
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+        (ks.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+        if (!create) return null
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, PROVIDER)
         val spec = KeyGenParameterSpec.Builder(
-            KEY_ALIAS,
+            ALIAS,
             KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
         )
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
@@ -58,33 +45,15 @@ object AndroidKeystoreSecretCipher : HostSecretCipher {
             .setRandomizedEncryptionRequired(true)
             .build()
         generator.init(spec)
-        generator.generateKey()
-    }.getOrNull()
-
-    override fun encrypt(plaintext: ByteArray, aad: ByteArray): Pair<ByteArray, ByteArray>? = runCatching {
-        val key = getOrCreateKey() ?: return@runCatching null
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, key)
-        if (aad.isNotEmpty()) cipher.updateAAD(aad)
-        val iv = cipher.iv ?: return@runCatching null
-        val ct = cipher.doFinal(plaintext)
-        iv to ct
-    }.getOrNull()
-
-    override fun decrypt(iv: ByteArray, ciphertext: ByteArray, aad: ByteArray): ByteArray? = runCatching {
-        val key = getExistingKey() ?: return@runCatching null
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
-        if (aad.isNotEmpty()) cipher.updateAAD(aad)
-        cipher.doFinal(ciphertext)
-    }.getOrNull()
+        return generator.generateKey()
+    }
 }
 
 class AndroidHostConfigStore(
     val file: File,
     val db: NexusClientDatabase = NexusClientDatabase.inMemory(),
     val secretFile: File = File(file.parentFile ?: File("."), ".sync-secrets.json"),
-    private val secretCipher: HostSecretCipher = AndroidKeystoreSecretCipher,
+    private val secretKey: HostSecretKey = AndroidHostKey,
 ) {
     fun load(paths: RuntimeSocketPaths? = null): AndroidHostConfig {
         val rawKv = db.getHostKv(NexusClientDatabase.KV_ANDROID_HOST_CONFIG)
@@ -110,7 +79,7 @@ class AndroidHostConfigStore(
     }
 
     fun save(config: AndroidHostConfig): AndroidHostConfig {
-        db.setHostKv(NexusClientDatabase.KV_ANDROID_HOST_CONFIG, config.toJson(indentSpaces = 0, includeSecrets = false))
+        val publicConfig = config.toJson(indentSpaces = 0, includeSecrets = false)
         val inboundPasswords = buildMap {
             config.inbounds.forEachIndexed { idx, inb ->
                 if (inb.password.isNotEmpty()) put(inb.tag.ifEmpty { "#$idx" }, inb.password)
@@ -123,6 +92,7 @@ class AndroidHostConfigStore(
                 inboundPasswords = inboundPasswords,
             ),
         )
+        db.setHostKv(NexusClientDatabase.KV_ANDROID_HOST_CONFIG, publicConfig)
         return config
     }
 
@@ -161,19 +131,20 @@ class AndroidHostConfigStore(
     }
 
     private fun unwrapSecretEnvelope(obj: JSONObject): JSONObject? {
-        val isEncryptedEnvelope = obj.optString("format", "") == ENVELOPE_FORMAT &&
-            obj.optInt("version", 0) == ENVELOPE_VERSION
-        if (!isEncryptedEnvelope) {
-            // Graceful legacy plaintext read
-            return obj
+        if (obj.optString("format") != ENVELOPE_FORMAT) return null
+        val key = secretKey.get(create = false) ?: return null
+        val decoder = Base64.getDecoder()
+        val iv = decoder.decode(obj.getString("iv"))
+        val ciphertext = decoder.decode(obj.getString("ciphertext"))
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+        cipher.updateAAD(ENVELOPE_AAD)
+        val plain = cipher.doFinal(ciphertext)
+        return try {
+            JSONObject(String(plain, Charsets.UTF_8))
+        } finally {
+            plain.fill(0)
         }
-        val ivB64 = obj.optString("iv", "")
-        val ctB64 = obj.optString("ciphertext", "")
-        if (ivB64.isEmpty() || ctB64.isEmpty()) return null
-        val iv = Base64.getDecoder().decode(ivB64)
-        val ct = Base64.getDecoder().decode(ctB64)
-        val plain = secretCipher.decrypt(iv, ct, ENVELOPE_AAD) ?: return null
-        return JSONObject(String(plain, Charsets.UTF_8))
     }
 
     private fun writeSyncSecrets(secrets: StoredHostSecrets) {
@@ -184,36 +155,32 @@ class AndroidHostConfigStore(
             SecretFileIO.wipeAndDeleteFile(secretFile)
             return
         }
-        val plainJson = JSONObject().apply {
+        val key = checkNotNull(secretKey.get(create = true)) { "AndroidKeyStore is unavailable" }
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        cipher.updateAAD(ENVELOPE_AAD)
+        val plain = JSONObject().apply {
             put("webdav_password", secrets.webdavPassword)
             put("sync_passphrase", secrets.syncPassphrase)
-            if (secrets.inboundPasswords.isNotEmpty()) {
-                put("inbound_passwords", JSONObject(secrets.inboundPasswords))
-            }
-        }.toString(2) + "\n"
-
-        val encrypted = secretCipher.encrypt(plainJson.toByteArray(Charsets.UTF_8), ENVELOPE_AAD)
-        val wirePayload = if (encrypted != null) {
-            val (iv, ct) = encrypted
-            JSONObject().apply {
-                put("format", ENVELOPE_FORMAT)
-                put("version", ENVELOPE_VERSION)
-                put("alg", "AES/GCM/NoPadding")
-                put("iv", Base64.getEncoder().encodeToString(iv))
-                put("ciphertext", Base64.getEncoder().encodeToString(ct))
-            }.toString(2) + "\n"
-        } else if (secretCipher === AndroidKeystoreSecretCipher && Security.getProvider("AndroidKeyStore") == null) {
-            // Non-Android host JVM unit tests without an injected HostSecretCipher.
-            plainJson
-        } else {
-            throw IllegalStateException("Failed to encrypt host secrets with AndroidKeyStore")
+            if (secrets.inboundPasswords.isNotEmpty()) put("inbound_passwords", JSONObject(secrets.inboundPasswords))
+        }.toString().toByteArray(Charsets.UTF_8)
+        val encrypted = try {
+            cipher.doFinal(plain)
+        } finally {
+            plain.fill(0)
         }
+        val encoder = Base64.getEncoder()
+        val wirePayload = JSONObject().apply {
+            put("format", ENVELOPE_FORMAT)
+            put("iv", encoder.encodeToString(cipher.iv))
+            put("ciphertext", encoder.encodeToString(encrypted))
+        }.toString()
         SecretFileIO.atomicWriteSecret0600(secretFile, wirePayload)
     }
 
     companion object {
         const val ENVELOPE_FORMAT = "nexus-host-secrets-enc-v1"
-        const val ENVELOPE_VERSION = 1
-        private val ENVELOPE_AAD = "$ENVELOPE_FORMAT:v$ENVELOPE_VERSION".toByteArray(Charsets.UTF_8)
+        private const val TRANSFORMATION = "AES/GCM/NoPadding"
+        private val ENVELOPE_AAD = "$ENVELOPE_FORMAT:v1".toByteArray(Charsets.UTF_8)
     }
 }

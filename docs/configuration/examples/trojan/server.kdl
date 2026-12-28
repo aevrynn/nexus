@@ -1,5 +1,3 @@
-schema-version 1
-role "server"
 workers 1
 
 inbounds {

@@ -103,7 +103,6 @@ namespace desktop {
             .name = "Proxy",
             .mode = "selector",
             .filters = {{.subscription_id = "*"}},
-            .sort_order = 0,
         });
         doc.routing_schemes.push_back({
             .id = "rs_default",

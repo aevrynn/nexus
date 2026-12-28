@@ -9,7 +9,7 @@ namespace config {
     auto dns_ipv4(std::string_view) -> std::optional<std::array<std::uint8_t, 4>>;
     auto dns_ipv6(std::string_view) -> std::optional<std::array<std::uint8_t, 16>>;
     auto valid_ep_cidr(std::string_view, bool = false, bool = true) -> bool;
-    auto parse_endpoint_l3_field(Node const&, EndpointL3Options&, std::uint16_t&, std::uint16_t = 68, std::uint16_t = 65535)
+    auto parse_endpoint_l3_field(Node const&, EndpointL3Options&, std::uint16_t&, std::uint16_t, std::uint16_t, bool = false)
         -> std::expected<bool, std::string>;
     auto parse_endpoint_dial_field(Node const&, std::optional<std::string>&, std::optional<std::string>&,
         TcpSocketOptions&, std::string_view) -> std::expected<void, std::string>;
@@ -40,7 +40,7 @@ namespace config {
             TailscaleDerp d;
             bool reg = false, srv = false, url_s = false, auth = false, sni = false, ca = false, pk = false;
             for (auto const& c : node.children) {
-                if (c.name == "region" || c.name == "region-id") {
+                if (c.name == "region") {
                     auto v = integer(c);
                     if (reg || !v || !*v || *v > 65535) return error("invalid Tailscale DERP region");
                     d.region = static_cast<std::uint16_t>(*v); reg = true;
@@ -76,7 +76,7 @@ namespace config {
                     auto v = scalar(c);
                     if (ca || !v || !absolute_path(*v)) return error("invalid Tailscale DERP ca-file");
                     d.ca_file = *v; ca = true;
-                } else if (c.name == "public-key" || c.name == "server-key") {
+                } else if (c.name == "public-key") {
                     auto v = scalar(c);
                     if (pk || !v || v->empty() || v->size() > 256) return error("invalid Tailscale DERP public-key");
                     d.public_key = *v; pk = true;
@@ -173,7 +173,7 @@ namespace config {
                 auto v = boolean(c);
                 if (acc || !v) return error("invalid Tailscale accept-routes");
                 out.accept_routes = *v; acc = true;
-            } else if (c.name == "advertise-routes" || c.name == "advertise-route") {
+            } else if (c.name == "advertise-routes") {
                 if (c.tag || !c.properties.empty() || !c.children.empty() || c.arguments.empty())
                     return error("invalid Tailscale advertise-routes");
                 for (auto const& a : c.arguments) {

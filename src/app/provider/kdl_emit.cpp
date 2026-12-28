@@ -42,7 +42,7 @@ namespace provider::detail {
                 .reality_short_id = p.reality_short_id,
                 .reality_mldsa65_verify = p.reality_mldsa65_verify,
                 .fingerprint = p.fingerprint,
-                .alpn = p.protocol == ProxyProtocol::tuic ? std::span<std::string const>{} : std::span<std::string const>(p.alpn),
+                .alpn = kdl_emit::outbound_alpn(protocol_kdl_name(p.protocol), p.alpn),
                 .fragment = p.tls_fragment,
                 .record_fragment = p.tls_record_fragment,
                 .ech_dns = p.ech_dns,
@@ -150,7 +150,7 @@ namespace provider::detail {
             auto pf = write_secret(p.tag + "-pass", p.secret);
             if (!pf) return std::unexpected(pf.error());
             os << "    authentication {\n      password-file " << kdl_emit::Quoted(*pf) << "\n    }\n";
-            if (auto ok = emit_tls_block(os, p, write_secret, fallback_ca, false, false, false, true); !ok)
+            if (auto ok = emit_tls_block(os, p, write_secret, fallback_ca, false, false, false, false); !ok)
                 return std::unexpected(ok.error());
             os << "    strict-tls13 " << (p.shadowtls_strict_tls13 ? "#true" : "#false") << '\n';
         } else if (p.protocol == ProxyProtocol::shadowsocks) {

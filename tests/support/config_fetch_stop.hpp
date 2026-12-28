@@ -51,8 +51,7 @@ auto test_config_fetch_stop(TempDir const& tmp) -> void {
 
     auto path = (tmp.path / "stop.kdl").string();
     cli::ProxyProviderManager providers;
-    constexpr std::string_view manifest = R"kdl(schema-version 1
-role "client"
+    constexpr std::string_view manifest = R"kdl(
 dns { servers { udp "sys" host="127.0.0.1" port=53; }; final "sys"; }
 http-clients { hc { outbound "direct"; domain-resolver "sys"; ca-file "/tmp/ca.pem"; }; }
 proxy-providers {

@@ -21,8 +21,7 @@ namespace {
             }
             rules_block="rules {\n"+rewritten+"}\n";
         }
-        return config::parse_kdl(std::format(R"(schema-version 1
-role "client"
+        return config::parse_kdl(std::format(R"(
 dns {{ servers {{ server "a" type="udp" host="127.0.0.1"; server "b" type="local"; }}; {} {} }}
 inbounds {{ inbound "in" type="socks5" {{ listen host="127.0.0.1" port=1080; authentication "none"; }} }}
 outbounds {{ outbound "direct" type="direct"; }}
@@ -93,7 +92,7 @@ routing {{ final "direct"; }}
             !external.uses_query_type()) return 102;
         auto mapped_result=select_address_route(std::span(&external,1),"a.test",F::prefer_ipv6,0,false,{});
         if (!mapped_result || mapped_result->servers!=Servers{1,0}) return 103;
-        if (!policy::bind_dns_rule_set(external,{{{"domain-suffix","test",{}}},2}) || external.uses_query_type()) return 104;
+        if (!policy::bind_dns_rule_set(external,{{{"domain-suffix","test",{}}}}) || external.uses_query_type()) return 104;
         auto shared=select_address_route(std::span(&external,1),"a.test",F::prefer_ipv6,0,false,{});
         if (!shared || shared->servers!=Servers{1,1}) return 105;
         // Bind a matcher directly without any of the loader's metadata.
@@ -114,8 +113,8 @@ routing {{ final "direct"; }}
     }
 
     auto ptr_routes() -> int {
-        auto ptr=parse(R"(rule ip-match-ptr=#true server="b" { ip-cidr "192.0.2.0/24"; };
-rule ip-match-ptr=#true server="b" { ip-cidr "2001:db8::/32"; };)");
+        auto ptr=parse(R"(rule ip-match-ptr=#true to="b" { ip-cidr "192.0.2.0/24"; };
+rule ip-match-ptr=#true to="b" { ip-cidr "2001:db8::/32"; };)");
         if (!ptr || !ptr->dns || ptr->dns->rules.size()!=2) return 109;
         auto reverse=[&](std::string_view name, std::uint16_t type=12) {
             return std::ranges::any_of(ptr->dns->rules,[&](auto const& rule) {
@@ -133,10 +132,10 @@ rule ip-match-ptr=#true server="b" { ip-cidr "2001:db8::/32"; };)");
         if (policy::dns_rule_matches(inverted,"other.test",1,{}) ||
             policy::dns_rule_matches(inverted,"bad.in-addr.arpa",12,{}) ||
             !policy::dns_rule_matches(inverted,"11.2.0.193.in-addr.arpa",12,{})) return 112;
-        for (auto invalid : {R"(rule ip-match-ptr="true" server="a" { ip-accept-any; };)",
-                             R"(rule ip-match-ptr=#true match-response=#true server="a" { ip-accept-any; };)",
-                             R"(rule ip-match-ptr=#true server="a";)",
-                             R"(rule ip-match-ptr=#true rule-set="q" ip-cidr-match-source=#true server="a";)"})
+        for (auto invalid : {R"(rule ip-match-ptr="true" to="a" { ip-accept-any; };)",
+                             R"(rule ip-match-ptr=#true match-response=#true to="a" { ip-accept-any; };)",
+                             R"(rule ip-match-ptr=#true to="a";)",
+                             R"(rule ip-match-ptr=#true rule-set="q" ip-cidr-match-source=#true to="a";)"})
             if (parse(invalid,R"(rulesets { q path="q.srs" format="srs"; };)")) return 113;
         return 0;
     }
@@ -145,39 +144,55 @@ rule ip-match-ptr=#true server="b" { ip-cidr "2001:db8::/32"; };)");
 auto main() -> int {
     if (auto error=ptr_routes()) return error;
     if (auto error=address_routes()) return error;
-    for (auto legacy : {R"(rule server="a" strategy="ipv4-only";)",
+    for (auto legacy : {R"(rule domain="a.test" server="a";)",
+                        R"(rule action="reject" reject-rcode="REFUSED";)",
+                        R"(rule action="predefined" predefined-rcode="NOERROR";)",
+                        R"(rule to="a" { - mode="logical" logic="and" { query-type "A"; }; };)"}) {
+        auto result=parse(legacy);
+        if (result || !result.error().contains("removed")) return 114;
+    }
+    auto refused=parse(R"(rule action="reject" rcode="refused";)");
+    if (!refused || !refused->dns || refused->dns->rules[0].reject_rcode!=5) return 115;
+    for (auto invalid : {R"(rule action="reject" rcode=16;)",
+                         R"(rule action="reject" rcode=0 reject-method="drop";)",
+                         R"(rule action="route" to="a" rcode="REFUSED";)",
+                         R"(rule action="route-options" disable-cache=#false rcode=0;)"})
+        if (parse(invalid)) return 116;
+    auto typed_set=parse(R"(rule rule-set="q" to="a";)",R"(rulesets { q type="local" path="q.srs" format="srs"; };)");
+    if (typed_set || !typed_set.error().contains("rule-set type was removed")) return 117;
+    for (auto legacy : {R"(rule to="a" strategy="ipv4-only";)",
                         R"(rule action="route-options" strategy="prefer_ipv6" disable-cache=#true;)",
-                        R"(rule action="evaluate" server="b" strategy="ipv6-only";)",
-                        R"(rule mode="logical" logic="and" server="a" strategy="prefer-ipv4" { query-type "A"; };)"}) {
+                        R"(rule action="evaluate" to="b" strategy="ipv6-only";)",
+                        R"(rule to="a" strategy="prefer-ipv4" { query-type "A"; };)"}) {
         auto result=parse(legacy);
         if (result || !result.error().contains("DNS rule strategy was removed")) return 93;
     }
-    auto global=parse(R"(rule query-type="AAAA" server="b";)",R"(strategy "ipv4_only";)");
+    auto global=parse(R"(rule query-type="AAAA" to="b";)",R"(strategy "ipv4_only";)");
     if (!global || !global->dns || global->dns->strategy!=config::DnsStrategy::ipv4_only ||
         global->dns->rules[0].query_type!=28) return 94;
 #ifdef NEXUS_DNS_RESPONSE
     {
         auto ecs=parse(R"(rule action="route-options" client-subnet="192.0.2.255/25";
-rule action="route" server="a" client-subnet="2001:db8::1234/64";)");
+rule action="route" to="a" client-subnet="2001:db8::1234/64";)");
         if(!ecs || !ecs->dns || !ecs->dns->rules[0].client_subnet || !ecs->dns->rules[1].client_subnet) return 60;
         auto a=*ecs->dns->rules[0].client_subnet, b=*ecs->dns->rules[1].client_subnet;
         if(a.size!=4 || a.bits!=25 || a.address[3]!=128 || b.size!=16 || b.bits!=64 || b.address[15]!=0) return 61;
-        for(auto invalid:{R"(rule action="route" server="a" client-subnet="192.0.2.1/33";)",
-                          R"(rule action="route" server="a" client-subnet="2001:db8::1/129";)",
-                          R"(rule action="route" server="a" client-subnet="192.0.2.1/";)",
-                          R"(rule action="route" server="a" client-subnet="bad/24";)",
-                          R"(rule action="route" server="a" client-subnet="192.0.2.1" remove-client-subnet=#true;)",
+        for(auto invalid:{R"(rule action="route" to="a" client-subnet="192.0.2.1/33";)",
+                          R"(rule action="route" to="a" client-subnet="2001:db8::1/129";)",
+                          R"(rule action="route" to="a" client-subnet="192.0.2.1/";)",
+                          R"(rule action="route" to="a" client-subnet="bad/24";)",
+                          R"(rule action="route" to="a" client-subnet="192.0.2.1" remove-client-subnet=#true;)",
                           R"(rule action="reject" client-subnet="192.0.2.1";)",
                           R"(rule action="respond" remove-client-subnet=#true;)",
                           R"(rule action="route-options" remove-client-subnet=#false;)"})
             if(parse(invalid)) {std::cerr << "accepted invalid ECS rule: " << invalid << '\n';return 62;}
     }
 #else
-    if(parse(R"(rule action="route" server="a" client-subnet="192.0.2.1/24";)")) return 63;
+    if(parse(R"(rule action="route" to="a" client-subnet="192.0.2.1/24";)")) return 63;
 #endif
-    auto config=parse(R"(rule domain-suffix="Example.TEST" query-type="AAAA" server="b";
-rule query-type=1 server="a";
-rule domain="example.test" server="b";)",R"(final "a";)");
+    auto config=parse(R"(rule domain-suffix="Example.TEST" query-type="AAAA" to="b";
+rule query-type=1 to="a";
+rule domain="example.test" to="b";)",R"(final "a";)");
     if (!config || !config->dns || config->dns->rules.size()!=3) return 1;
     auto const& rules=config->dns->rules;
     if (rules[0].query_type!=28 || rules[0].domain!="example.test" || !rules[0].suffix ||
@@ -190,22 +205,22 @@ rule domain="example.test" server="b";)",R"(final "a";)");
         select("notexample.test",28)!=9 || select("example.test.attacker",28)!=9 ||
         select("example.test",1)!=0) return 3;
     for (auto field:{"query-type=1", "query-type=28", "query-type=65535", "query-type=\"A\"", "query-type=\"AAAA\"", "query-type=\"HTTPS\""})
-        if (!parse(std::format("rule {} server=\"b\";",field))) return 4;
-    for (auto invalid:{R"(rule server="a";)", R"(rule query-type=0 server="a";)",
-        R"(rule query-type=-1 server="a";)", R"(rule query-type=65536 server="a";)",
-        R"(rule query-type=#true server="a";)", R"(rule query-type=#null server="a";)",
-        R"(rule query-type="BOGUS" server="a";)", R"(rule query-type="1" server="a";)",
-        R"(rule query-type=(tag)1 server="a";)", R"(rule query-type=1 server="missing";)",
-        R"(rule domain="" query-type=1 server="a";)", R"(rule domain-suffix="" query-type=1 server="a";)",
-        R"(rule domain=#true query-type=1 server="a";)", R"(rule domain-suffix=#null query-type=1 server="a";)",
-        R"(rule domain="a.test" domain-suffix="a.test" query-type=1 server="a";)",
-        R"(rule domain="a.test" query-type=1 server="a" extra=1;)",
-        R"(rule "arg" query-type=1 server="a";)", R"(rule query-type=1 server="a" { x; };)"})
+        if (!parse(std::format("rule {} to=\"b\";",field))) return 4;
+    for (auto invalid:{R"(rule to="a";)", R"(rule query-type=0 to="a";)",
+        R"(rule query-type=-1 to="a";)", R"(rule query-type=65536 to="a";)",
+        R"(rule query-type=#true to="a";)", R"(rule query-type=#null to="a";)",
+        R"(rule query-type="BOGUS" to="a";)", R"(rule query-type="1" to="a";)",
+        R"(rule query-type=(tag)1 to="a";)", R"(rule query-type=1 to="missing";)",
+        R"(rule domain="" query-type=1 to="a";)", R"(rule domain-suffix="" query-type=1 to="a";)",
+        R"(rule domain=#true query-type=1 to="a";)", R"(rule domain-suffix=#null query-type=1 to="a";)",
+        R"(rule domain="a.test" domain-suffix="a.test" query-type=1 to="a";)",
+        R"(rule domain="a.test" query-type=1 to="a" extra=1;)",
+        R"(rule "arg" query-type=1 to="a";)", R"(rule query-type=1 to="a" { x; };)"})
         if (parse(invalid)) { std::cerr << "accepted invalid DNS rule: " << invalid << '\n'; return 5; }
-    auto last_property=parse(R"(rule query-type=1 query-type=28 server="a";)");
+    auto last_property=parse(R"(rule query-type=1 query-type=28 to="a";)");
     if (!last_property || last_property->dns->rules[0].query_type!=28) return 11;
-    auto patterns=parse(R"(rule domain-keyword="KEYWORD-_Svc" query-type="AAAA" server="b";
-rule domain-wildcard="*.Single.TEST" server="a";)");
+    auto patterns=parse(R"(rule domain-keyword="KEYWORD-_Svc" query-type="AAAA" to="b";
+rule domain-wildcard="*.Single.TEST" to="a";)");
     if (!patterns || patterns->dns->rules[0].pattern!=::policy::DnsPattern::keyword ||
         patterns->dns->rules[0].domain!="keyword-_svc" ||
         patterns->dns->rules[1].pattern!=::policy::DnsPattern::wildcard ||
@@ -216,21 +231,21 @@ rule domain-wildcard="*.Single.TEST" server="a";)");
     if (pattern_select("pre-KEYWORD-_SVC.other",28)!=1 || pattern_select("pre-keyword-_svc.other",1)!=9 ||
         pattern_select("_svc.single.test",1)!=0 || pattern_select("single.test",1)!=9 ||
         pattern_select("deep.one.single.test",1)!=9 || pattern_select(".single.test",1)!=9) return 13;
-    for (auto invalid:{R"(rule domain-keyword="" server="a";)", R"(rule domain-keyword=#true server="a";)",
-        R"(rule domain-keyword="bad space" server="a";)", R"(rule domain-keyword="bad\\escape" server="a";)",
-        R"(rule domain="a.test" domain-keyword="a" server="a";)",
-        R"(rule domain-suffix="a.test" domain-wildcard="*.a.test" server="a";)",
-        R"(rule domain-keyword="a" domain-wildcard="*.a.test" server="a";)",
-        R"(rule domain-wildcard="" server="a";)", R"(rule domain-wildcard="a.test" server="a";)",
-        R"(rule domain-wildcard="*" server="a";)", R"(rule domain-wildcard="*.*.test" server="a";)",
-        R"(rule domain-wildcard=#false server="a";)"})
+    for (auto invalid:{R"(rule domain-keyword="" to="a";)", R"(rule domain-keyword=#true to="a";)",
+        R"(rule domain-keyword="bad space" to="a";)", R"(rule domain-keyword="bad\\escape" to="a";)",
+        R"(rule domain="a.test" domain-keyword="a" to="a";)",
+        R"(rule domain-suffix="a.test" domain-wildcard="*.a.test" to="a";)",
+        R"(rule domain-keyword="a" domain-wildcard="*.a.test" to="a";)",
+        R"(rule domain-wildcard="" to="a";)", R"(rule domain-wildcard="a.test" to="a";)",
+        R"(rule domain-wildcard="*" to="a";)", R"(rule domain-wildcard="*.*.test" to="a";)",
+        R"(rule domain-wildcard=#false to="a";)"})
         if (parse(invalid)) return 14;
-    if (parse("rule domain-keyword=\""+std::string(254,'a')+"\" server=\"a\";") ||
-        !parse("rule domain-keyword=\""+std::string(253,'a')+"\" server=\"a\";")) return 15;
-    auto actions=parse(R"(rule domain="allow.blocked.test" action="route" server="b";
+    if (parse("rule domain-keyword=\""+std::string(254,'a')+"\" to=\"a\";") ||
+        !parse("rule domain-keyword=\""+std::string(253,'a')+"\" to=\"a\";")) return 15;
+    auto actions=parse(R"(rule domain="allow.blocked.test" action="route" to="b";
 rule domain-suffix="blocked.test" action="reject";
 rule query-type=28 action="reject";
-rule action="route" server="a";)");
+rule action="route" to="a";)");
     if (!actions || actions->dns->rules.size()!=4 || !actions->dns->rules[3].match_all ||
         actions->dns->rules[1].action!=::policy::DnsAction::reject) return 16;
     auto action_select=[&](std::string_view name,std::uint16_t type) {
@@ -243,7 +258,7 @@ rule action="route" server="a";)");
     auto reject_all=parse(R"(rule action="reject";)");
     if (!reject_all || !reject_all->dns->rules[0].match_all ||
         ::policy::select_dns_action(reject_all->dns->rules,"other.test",1,9).action!=::policy::DnsAction::reject) return 18;
-    for (auto invalid:{R"(rule action="reject" server="a";)", R"(rule action="route";)", R"(rule action="unknown";)",
+    for (auto invalid:{R"(rule action="reject" to="a";)", R"(rule action="route";)", R"(rule action="unknown";)",
         R"(rule action=#true;)", R"kdl(rule action=(tag)"reject";)kdl", R"(rule action="reject" extra=#true;)",
         R"(rule domain="" action="reject";)", R"(rule query-type=0 action="reject";)"})
         if (parse(invalid)) return 19;
@@ -256,10 +271,10 @@ rule action="route" server="a";)");
     if (::policy::normalize_dns_rule(bad,2)) return 22;
     auto options=parse(R"(rule domain="a.test" action="route-options" disable-cache=#true;
 rule domain="a.test" query-type=1 action="route-options" disable-cache=#false;
-rule domain="a.test" action="route" server="b";
-rule domain="early.test" server="b";
+rule domain="a.test" action="route" to="b";
+rule domain="early.test" to="b";
 rule action="route-options" disable-cache=#true;
-rule action="route" server="a" disable-cache=#false;)");
+rule action="route" to="a" disable-cache=#false;)");
     if (!options || options->dns->rules[0].action!=::policy::DnsAction::route_options ||
         options->dns->rules[0].disable_cache!=true || options->dns->rules[1].disable_cache!=false) return 23;
     auto option_select=[&](std::string_view name,std::uint16_t type,bool disabled=false) {
@@ -272,15 +287,15 @@ rule action="route" server="a" disable-cache=#false;)");
     auto fallback_options=parse(R"(rule action="route-options" disable-cache=#true;)");
     if (!fallback_options || ::policy::select_dns_action(fallback_options->dns->rules,"other.test",1,1)!=
         ::policy::DnsDecision{::policy::DnsAction::route,1,true}) return 25;
-    for (auto invalid:{R"(rule action="route-options";)", R"(rule action="route-options" server="a" disable-cache=#true;)",
+    for (auto invalid:{R"(rule action="route-options";)", R"(rule action="route-options" to="a" disable-cache=#true;)",
         R"(rule action="route-options" disable-cache=1;)", R"(rule action="route-options" disable-cache="true";)",
         R"(rule action="reject" disable-cache=#false;)", R"(rule action="reject" disable-cache=#true;)",
-        R"(rule domain="a.test" disable-cache=#true;)", R"(rule action="route" server="a" disable-cache=#null;)"})
+        R"(rule domain="a.test" disable-cache=#true;)", R"(rule action="route" to="a" disable-cache=#null;)"})
         if (parse(invalid)) return 26;
     bad=fallback_options->dns->rules[0]; bad.disable_cache.reset();
     if (::policy::normalize_dns_rule(bad,2)) return 27;
 
-    auto contexts=parse(R"(rule domain-suffix="test" query-type=28 network="udp" source-ip-cidr="192.0.2.0/24" source-port-range="1000-2000" inbound="edge" auth-user="alice" server="b";
+    auto contexts=parse(R"(rule domain-suffix="test" query-type=28 network="udp" source-ip-cidr="192.0.2.0/24" source-port-range="1000-2000" inbound="edge" auth-user="alice" to="b";
 rule source-ip-is-private=#true network="tcp" action="route-options" disable-cache=#true;
 rule auth-user="bob" source-port=443 action="reject";)");
     if (!contexts || contexts->dns->rules[0].context.size()!=5 || contexts->dns->rules[0].match_all) return 28;
@@ -309,12 +324,12 @@ rule auth-user="bob" source-port=443 action="reject";)");
     mapped[10]=255; mapped[11]=255; std::ranges::copy(source,mapped.begin()+12);
     changed_context=input; changed_context.source_ip_bytes=mapped;
     if (selected(changed_context).server!=1) return 38;
-    for (auto invalid:{R"(rule network="sctp" server="a";)", R"(rule network=1 server="a";)",
-        R"(rule source-ip-cidr="bad" server="a";)", R"(rule source-ip-is-private=#false server="a";)",
-        R"(rule source-ip-is-private="true" server="a";)", R"(rule source-port=0 server="a";)",
-        R"(rule source-port="443" server="a";)", R"(rule source-port=65536 server="a";)",
-        R"(rule source-port-range="2000-1000" server="a";)", R"(rule inbound="" server="a";)",
-        R"(rule auth-user=#null server="a";)", R"kdl(rule auth-user=(tag)"alice" server="a";)kdl"})
+    for (auto invalid:{R"(rule network="sctp" to="a";)", R"(rule network=1 to="a";)",
+        R"(rule source-ip-cidr="bad" to="a";)", R"(rule source-ip-is-private=#false to="a";)",
+        R"(rule source-ip-is-private="true" to="a";)", R"(rule source-port=0 to="a";)",
+        R"(rule source-port="443" to="a";)", R"(rule source-port=65536 to="a";)",
+        R"(rule source-port-range="2000-1000" to="a";)", R"(rule inbound="" to="a";)",
+        R"(rule auth-user=#null to="a";)", R"kdl(rule auth-user=(tag)"alice" to="a";)kdl"})
         if (parse(invalid)) return 36;
     bad=copied[0]; bad.context[0].type="domain";
     if (::policy::normalize_dns_rule(bad,2)) return 37;
@@ -323,7 +338,7 @@ rule auth-user="bob" source-port=443 action="reject";)");
     // unknown, while a known false conjunct makes the conjunction false.
     auto inverted=parse(R"(rule domain-suffix="allowed.test" query-type=1 auth-user="alice" invert=#true action="reject";
 rule action="route-options" disable-cache=#true;
-rule action="route" server="b";)");
+rule action="route" to="b";)");
     if (!inverted || !inverted->dns->rules[0].invert) return 41;
     auto inv=[&](std::string_view name,std::uint16_t type,std::optional<std::string_view> user) {
         return ::policy::select_dns_action(inverted->dns->rules,name,type,0,false,{.auth_user=user});
@@ -338,7 +353,7 @@ rule action="route" server="b";)");
     for (auto invalid:{R"(rule action="reject" invert=1;)",R"(rule action="reject" invert="true";)",R"(rule action="reject" invert=#null;)"})
         if (parse(invalid)) return 44;
     auto all_inverted=parse(R"(rule action="reject" invert=#true;
-rule action="route" server="a";)");
+rule action="route" to="a";)");
     if (!all_inverted || ::policy::select_dns_action(all_inverted->dns->rules,"a.test",1,1).server!=0) return 45;
 
     auto sets=parse(R"(rule rule-set="q" invert=#true action="reject";)",
@@ -346,7 +361,7 @@ rule action="route" server="a";)");
     if (!sets || sets->dns->rule_files.size()!=1 || !sets->dns->rules[0].has_rule_set || sets->dns->rules[0].match_all) return 70;
     auto set_rule=sets->dns->rules[0];
     if (::policy::normalize_dns_rule(set_rule,2)) return 71;
-    ::rules::RuleSet set{{{"and","",{{"domain-suffix","test",{}},{"query-type","1",{}},{"source-ip-cidr","192.0.2.0/24",{}}}}},2};
+    ::rules::RuleSet set{{{"and","",{{"domain-suffix","test",{}},{"query-type","1",{}},{"source-ip-cidr","192.0.2.0/24",{}}}}}};
     if (!::policy::bind_dns_rule_set(set_rule,std::move(set)) || !::policy::normalize_dns_rule(set_rule,2)) return 72;
     auto set_requirements=::policy::dns_context_requirements(std::span(&set_rule,1));
     if (!set_requirements.source || set_requirements.auth_user || !set_rule.uses_query_type()) return 73;
@@ -357,15 +372,15 @@ rule action="route" server="a";)");
     if (!matched || *matched!=Truth::yes || !unknown || *unknown!=Truth::unknown || !other || *other!=Truth::no ||
         ::policy::dns_rule_matches(set_rule,"a.test",1,{}) || !::policy::dns_rule_matches(set_rule,"a.test",28,{})) return 74;
     auto invalid_set=set_rule;
-    if (::policy::bind_dns_rule_set(invalid_set,{{{"ip-cidr","192.0.2.0/24",{}}},2})) return 75;
-    if (::policy::bind_dns_rule_set(invalid_set,{{{"query-type","1",{}}},1}) ||
-        ::policy::bind_dns_rule_set(invalid_set,{{{"domain","a.test",{}}},99})) return 77;
-    if (parse(R"(rule rule-set="q" ip-cidr-match-source=#true server="a";)",R"(rulesets { q path="q.kdl" format="kdl"; };)") ||
-        parse(R"(rule rule-set="missing" server="a";)",R"(rulesets { q path="q.srs" format="srs"; };)") ||
+    if (::policy::bind_dns_rule_set(invalid_set,{{{"ip-cidr","192.0.2.0/24",{}}}})) return 75;
+    if (::policy::bind_dns_rule_set(invalid_set,{}) ||
+        ::policy::bind_dns_rule_set(invalid_set,{{{"unsupported","invalid",{}}}})) return 77;
+    if (parse(R"(rule rule-set="q" ip-cidr-match-source=#true to="a";)",R"(rulesets { q path="q.kdl" format="kdl"; };)") ||
+        parse(R"(rule rule-set="missing" to="a";)",R"(rulesets { q path="q.srs" format="srs"; };)") ||
         parse(R"(rule action="reject";)",R"(rulesets { q path="q.srs" format="srs"; };)") ) return 76;
-    auto directions=parse(R"(rule rule-set="q" ip-cidr-match-source=#true server="a";
-rule rule-set="q" server="b";
-rule rule-set="q" ip-cidr-match-source=#true server="b";)",R"(rulesets { q path="q.srs" format="srs"; };)");
+    auto directions=parse(R"(rule rule-set="q" ip-cidr-match-source=#true to="a";
+rule rule-set="q" to="b";
+rule rule-set="q" ip-cidr-match-source=#true to="b";)",R"(rulesets { q path="q.srs" format="srs"; };)");
     if (!directions || !directions->dns || directions->dns->rule_files.size()!=2) return 78;
     auto const& files=directions->dns->rule_files;
     if (!files[0].file.ip_cidr_match_source || files[1].file.ip_cidr_match_source ||

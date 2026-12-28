@@ -51,7 +51,7 @@ namespace config {
         if (!document) return std::unexpected(document.error());
         Config result; result.host_parallelism = detect_host_parallelism();
         if (auto norm=normalize_groups(*document,false,&result.outbound_display_names); !norm) return std::unexpected(norm.error());
-        bool version_seen = false, role_seen = false, inbound_seen = false, workers_seen = false, dns_seen = false;
+        bool inbound_seen = false, workers_seen = false, dns_seen = false;
         std::optional<std::string> direct, block;
         std::optional<Route> route;
         std::vector<Node*> nodes;
@@ -79,14 +79,7 @@ namespace config {
         if (has_log) result.log_protected_paths = logging_paths(*document);
         for (auto* item : nodes) {
             auto const& node=*item;
-            if (node.name == "schema-version") {
-                if (version_seen || !version(node)) return error("expected one schema-version 1");
-                version_seen = true;
-            } else if (node.name == "role") {
-                auto value = kdl::deployment_role(node);
-                if (role_seen || !value) return error("expected one client or server role");
-                role_seen = true;
-            } else if (node.name == "log") {
+            if (node.name == "log") {
                 if (result.log) return error("duplicate log block");
                 auto parsed = parse_logging(node);
                 if (!parsed) return std::unexpected(parsed.error());
@@ -158,8 +151,8 @@ namespace config {
             return error("Tailscale endpoint supports at most 16 workers");
         if (auto applied=apply_state_options(result); !applied) return std::unexpected(applied.error());
         if (auto certs=apply_certificate_defaults(result); !certs) return std::unexpected(certs.error());
-        if (!version_seen || !role_seen || (!inbound_seen && result.endpoints.empty()) || !direct || !route)
-            return error("schema-version, role, inbound or endpoint, direct outbound and routing are required");
+        if ((!inbound_seen && result.endpoints.empty()) || !direct || !route)
+            return error("inbound or endpoint, direct outbound and routing are required");
         {
             bool ss_native_udp = !route->ordered_tcp || route->ordered_tcp->udp;
             auto listen_address=[](InboundConfig const& entry) {

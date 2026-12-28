@@ -165,7 +165,6 @@ namespace provider {
                 o.sort_order = next_ob_order++;
                 ws.outbounds.push_back(std::move(o));
             }
-            std::int32_t next_grp_order = static_cast<std::int32_t>(ws.groups.size());
             for (auto& g : in_grps) {
                 remap_group(g, remap);
                 if (g.name.empty()) g.name = g.id;
@@ -181,7 +180,6 @@ namespace provider {
                         res.warnings.push_back("cleared non-self subscription_id on imported group filter");
                     }
                 }
-                g.sort_order = next_grp_order++;
                 ws.groups.push_back(std::move(g));
             }
 
@@ -245,7 +243,7 @@ namespace provider {
             if (seen_roots.insert(mapped).second) bundle.root_ids.push_back(mapped);
         }
 
-        auto encoded = write_workspace_json(bundle, WorkspaceJsonMode::share);
+        auto encoded = write_workspace_json(bundle, WorkspaceJsonMode::compact);
         if (!encoded) { res.errors.push_back("failed to serialize share bundle JSON"); return res; }
         sanitize_json_payload(*encoded);
         if (encoded->size() > kMaxBundleBytes) { res.errors.push_back("share bundle exceeds 256 KiB limit"); return res; }
@@ -337,7 +335,6 @@ namespace provider {
         if (!merge_v2_entities_into_workspace(ws, b2.outbounds, b2.groups, b2.root_ids, target_subscription_id, res))
             return res;
 
-        ws.schema_version = 2;
         if (ws.groups.empty() && !ws.outbounds.empty()) ensure_canonical_proxy_group(ws);
         auto out_json = encode_workspace(ws);
         if (!out_json) { res.errors.push_back("failed to serialize updated workspace.json"); return res; }

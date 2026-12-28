@@ -23,7 +23,7 @@ with DnsPeer(host="192.0.2.2") as ipv4, DnsPeer(ipv6=True, host="2001:db8:1::2")
         udp_port, tcp_port = map(int, line(upstream).split())
         listen = free_port()
         (root / "strict-dns-targets.kdl").write_text(
-            'schema-version 2\nkind "predicate"\n'
+            ''
             'rule type="ip-cidr" value="198.51.100.85/32"\n'
             'rule type="ip-cidr" value="2001:db8:3::85/128"\n')
         dns = root / "strict-dns.kdl"
@@ -34,7 +34,7 @@ with DnsPeer(host="192.0.2.2") as ipv4, DnsPeer(ipv6=True, host="2001:db8:1::2")
         server "v6" type="tcp" host="2001:db8:1::2" port={tcp_port}
     }}
     rules {{
-        - query-type="AAAA" server="v6"
+        - query-type="AAAA" to="v6"
     }}
     final "v4"
 }}
@@ -174,8 +174,7 @@ def check_crash_recovery(nexus_bin, config):
     exclusions = config.with_name("recover-excluded.kdl")
 
     def exclude(prefix):
-        exclusions.write_text('schema-version 2\nkind "predicate"\n'
-                              f'rule type="ip-cidr" value="{prefix}"\n')
+        exclusions.write_text(f'rule type="ip-cidr" value="{prefix}"\n')
 
     exclude("198.51.100.0/24")
     text = config.read_text().replace("strict-route #true", """strict-route #true

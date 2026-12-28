@@ -73,10 +73,10 @@ namespace config {
             } else if (child.name=="http-version" && protocol==TcpProxyProtocol::http_connect) {
                 auto v=scalar(child);
                 if (std::exchange(ver_seen,true) || !v) return error("invalid HTTP proxy http-version");
-                if (*v=="h1" || *v=="http/1.1" || *v=="1.1") result.http_version=HttpProxyVersion::h1;
+                if (*v=="h1") result.http_version=HttpProxyVersion::h1;
                 else if (*v=="auto") result.http_version=HttpProxyVersion::auto_h2;
-                else if (*v=="h2" || *v=="http/2") result.http_version=HttpProxyVersion::h2;
-                else if (*v=="h3" || *v=="http/3") result.http_version=HttpProxyVersion::h3;
+                else if (*v=="h2") result.http_version=HttpProxyVersion::h2;
+                else if (*v=="h3") result.http_version=HttpProxyVersion::h3;
                 else return error("HTTP proxy http-version must be h1, auto, h2 or h3");
             } else if (child.name=="connection-rotation-interval" && protocol==TcpProxyProtocol::http_connect) {
                 auto value=scalar(child);
@@ -116,7 +116,7 @@ namespace config {
                 if (timeout_seen || !timeout) return error("invalid TCP proxy outbound connect timeout");
                 result.connect_timeout_ms=*timeout;
                 timeout_seen=true;
-            } else if (child.name=="detour" || child.name=="bootstrap-resolver" || child.name=="domain-resolver") {
+            } else if (child.name=="detour" || child.name=="domain-resolver") {
                 auto& dependency=child.name=="detour" ? result.detour : result.bootstrap_resolver;
                 auto name=scalar(child);
                 if (dependency || !name || !valid_name(*name)) return error("invalid TCP proxy outbound dependency");

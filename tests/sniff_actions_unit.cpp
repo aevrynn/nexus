@@ -49,7 +49,7 @@ int main() {
 
     // 2. ip-is-cgnat / source-ip-is-cgnat & new protocols.
     {
-        rules::RuleSet set{.version = 2};
+        rules::RuleSet set{};
         set.rules.push_back({"ip-is-cgnat", "true", {}});
         set.rules.push_back({"source-ip-is-cgnat", "true", {}});
         set.rules.push_back({"protocol", "bittorrent", {}});
@@ -73,8 +73,6 @@ int main() {
     // 3. Config parsing and RouteProgram options: override-address, override-port, tls-fragment-fallback-delay-ms.
     {
         std::string kdl = R"kdl(
-schema-version 1
-role "client"
 inbounds {
     inbound "socks" type="socks5" {
         listen host="127.0.0.1" port=1080
@@ -88,7 +86,7 @@ routing {
         - action="route-options" tls-record-fragment=#true tls-fragment-min=8 tls-fragment-max=32 tls-fragment-fallback-delay-ms=45 override-port=8443 {
             protocol "rdp"
         }
-        - action="route" outbound="direct" override-address="198.51.100.2" {
+        - action="route" to="direct" override-address="198.51.100.2" {
             ip-is-cgnat #true
         }
     }
@@ -107,7 +105,7 @@ routing {
     // 4. Configurable sniff-max-packets and sniff-max-bytes (including 0 = unbounded).
     {
         auto parse_with = [](std::string_view props) {
-            std::string doc = "schema-version 1\nrole \"client\"\ninbounds { inbound \"socks\" type=\"socks5\" { listen host=\"127.0.0.1\" port=1080; authentication \"none\"; }; }\noutbounds { outbound \"direct\" type=\"direct\"; }\nrouting { rules ";
+            std::string doc = "inbounds { inbound \"socks\" type=\"socks5\" { listen host=\"127.0.0.1\" port=1080; authentication \"none\"; }; }\noutbounds { outbound \"direct\" type=\"direct\"; }\nrouting { rules ";
             doc += props;
             doc += " { - action=\"sniff\"; }; final \"direct\"; }\n";
             return config::parse_kdl(doc);

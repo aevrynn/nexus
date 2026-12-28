@@ -58,8 +58,7 @@ namespace {
             require(st.select("auto-grp", "node-a").has_value(), "seed auto-grp");
             require(st.select("final-grp", "block").has_value(), "seed incompatible final-grp");
         }
-        auto kdl = std::format(R"kdl(schema-version 1
-role "client"
+        auto kdl = std::format(R"kdl(
 control socket="{}" selector-state-directory="{}"
 inbounds {{ socks5 "in" {{ listen "127.0.0.1:1080"; authentication "none"; }}; }}
 outbounds {{
@@ -99,8 +98,7 @@ routing {{ final "final-grp"; }}
     }
 
     auto test_global_outbound_and_http_display_names() -> void {
-        constexpr std::string_view kdl_rule = R"kdl(schema-version 1
-role "client"
+        constexpr std::string_view kdl_rule = R"kdl(
 inbounds { socks5 "in" { listen "127.0.0.1:1080"; authentication "none"; }; }
 outbounds {
     direct { display-name "直连"; }
@@ -134,7 +132,7 @@ routing {
             "scheme switch updates global_outbound_name to new scheme target");
 
         // Explicit global-outbound overrides route-mode rule; fallback to "proxy" when final="direct" with no rule.
-        constexpr std::string_view kdl_fallback = R"kdl(schema-version 1; role "client"
+        constexpr std::string_view kdl_fallback = R"kdl(
 inbounds { socks5 "in" { listen "127.0.0.1:1080"; authentication "none"; }; }
 outbounds { direct; block; socks5 "ob_hk1" { server "127.0.0.1:1081"; }; selector "proxy" { member "ob_hk1"; }; }
 routing { final "direct"; })kdl";
@@ -194,8 +192,7 @@ routing { final "direct"; })kdl";
         auto port = static_cast<std::uint16_t>(45000 + (static_cast<std::uint64_t>(::getpid()) % 4000) * 2);
         auto make_cfg = [&](std::string_view label, std::string_view rule_domain, std::string_view extra_ob,
                             std::string_view final_ob, unsigned workers = 1) {
-            return std::format(R"kdl(schema-version 1
-role "client"
+            return std::format(R"kdl(
 workers {}
 inbounds {{ socks5 "in" {{ listen "127.0.0.1:{}"; authentication "none"; }}; http "in2" {{ listen "127.0.0.1:{}"; authentication "none"; }}; }}
 outbounds {{
@@ -321,13 +318,13 @@ routing {{
             "workers change reports exact restart_reasons=[workers]");
 
         // 6. Routed TUN scheme swap with stable outbounds & http-clients -> preflight restart_required=false.
-        auto tun_a = std::string(R"kdl(schema-version 1; role "client"
+        auto tun_a = std::string(R"kdl(
 inbounds { tun "t0" { interface-name "utun9"; inet4-address "198.18.0.1/24"; }; }
 outbounds { direct; block; socks5 "ob_a" { display-name "A"; server "127.0.0.1:1081"; }; selector "proxy" { member "ob_a"; member "direct"; }; }
 http-clients { rs-http { outbound "direct"; domain-resolver "d1"; ca-file "/tmp/ca.pem"; }; }
 dns { servers { udp "d1" host="127.0.0.1" port=5353; }; rules { - domain "x.test" to="d1"; }; final "d1"; }
 routing { rules { - domain "a.test" to="block"; }; final "proxy"; })kdl");
-        auto tun_b = std::string(R"kdl(schema-version 1; role "client"
+        auto tun_b = std::string(R"kdl(
 inbounds { tun "t0" { interface-name "utun9"; inet4-address "198.18.0.1/24"; }; }
 outbounds { direct; block; socks5 "ob_a" { display-name "Renamed A"; server "127.0.0.1:1081"; }; selector "proxy" { member "ob_a"; member "direct"; }; }
 http-clients { rs-http { outbound "direct"; domain-resolver "d1"; ca-file "/tmp/ca.pem"; }; }
@@ -357,8 +354,6 @@ int main() {
             std::chrono::steady_clock::now().time_since_epoch().count(), std::random_device{}());
         std::filesystem::create_directories(tmp_dir);
         std::string kdl = std::format(R"kdl(
-schema-version 1
-role "server"
 inbounds {{
     inbound "socks" type="socks5" {{
         listen host="127.0.0.1" port=1080
@@ -370,7 +365,7 @@ services {{
     memory-watchdog soft-mb=32 hard-mb=48 emergency-mb=64 cooldown-ms=1000
     ssmapi enabled=#true prefix="/ssmapi"
     sni-demux listen-host="127.0.0.1" listen-port=8443 fallback-upstream="127.0.0.1:9443" {{
-        rule "*.example.com" upstream="127.0.0.1:443" alpn="h2" role="https"
+        rule "*.example.com" upstream="127.0.0.1:443" alpn="h2"
     }}
     acme directory-url="https://acme.invalid/dir" email="ops@example.com" challenge="http-01" state-dir="{}" {{
         domain "edge.example.com"
@@ -390,7 +385,11 @@ routing {{
         require(cfg->services.any_configured(), "services configured");
         require(cfg->services.memory_watchdog && cfg->services.memory_watchdog->emergency_mb == 64, "watchdog");
         require(cfg->services.ssmapi && cfg->services.ssmapi->enabled, "ssmapi");
-        require(cfg->services.sni_demux && cfg->services.sni_demux->rules.size() == 1, "sni-demux");
+        require(cfg->services.sni_demux && cfg->services.sni_demux->rules.size() == 1 &&
+                cfg->services.sni_demux->rules.front().required_alpn == "h2", "sni-demux");
+        auto obsolete_rule = kdl;
+        obsolete_rule.insert(obsolete_rule.find("alpn=\"h2\""), "role=\"https\" ");
+        require(!config::parse_kdl(obsolete_rule), "sni-demux rejects unused role");
         require(cfg->services.acme && cfg->services.acme->domains.size() == 1, "acme");
         require(cfg->services.reverse_tunnel && cfg->services.reverse_tunnel->max_streams == 64, "reverse-tunnel");
         require(cfg->services.bridge && cfg->services.bridge->mtu == 1500, "bridge");
@@ -416,8 +415,6 @@ routing {{
         std::filesystem::remove_all(tmp_dir);
 
         auto bad_kdl = R"kdl(
-schema-version 1
-role "client"
 inbounds {
     inbound "socks" type="socks5" {
         listen host="127.0.0.1" port=1080

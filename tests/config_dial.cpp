@@ -9,8 +9,7 @@ namespace {
             protocol=="shadowsocks" ? R"(server host="127.0.0.1" port=443; method "2022-blake3-aes-128-gcm"; key-file "/key";)" :
             R"(server host="127.0.0.1" port=443; authentication { password-file "/password"; }; tls { server-name "cover.example"; ca-file "/ca"; verify #true; };)";
         auto direct=protocol=="direct" || extra.find("outbound \"direct\"")!=extra.npos ? "" : "outbound \"direct\" type=\"direct\"\n";
-        return config::parse_kdl(std::format(R"(schema-version 1
-role "client"
+        return config::parse_kdl(std::format(R"(
 inbounds {{ inbound "in" type="socks5" {{ listen host="127.0.0.1" port=1080; authentication "none"; }} }}
 outbounds {{
 outbound "{}" type="{}" {{ {} {} }}
@@ -113,8 +112,7 @@ auto main() -> int {
 
     // Global routing defaults: inheritance vs explicit outbound override, resolver binding, detour skip, validation.
     {
-        auto inherited = config::parse_kdl(R"(schema-version 1
-role "client"
+        auto inherited = config::parse_kdl(R"(
 dns {
     servers {
         server "boot" type="udp" host="127.0.0.1" port=5353
@@ -182,8 +180,7 @@ routing {
         if (layered_ob.effective_tcp_options().configured() || layered_ob.bootstrap_resolver != "boot" ||
             layered_ob.bootstrap_index != 0 || layered_ob.detour_index != 3) return 46;
 
-        auto auto_hybrid = config::parse_kdl(R"(schema-version 1
-role "client"
+        auto auto_hybrid = config::parse_kdl(R"(
 inbounds { inbound "in" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
 outbounds {
     auto-detect-interface #true
@@ -226,22 +223,19 @@ routing {
             R"(network-type "satellite";)",
             R"(network-strategy "prefer" fallback="wifi"; network-type "wifi";)",
             R"(auto-detect-interface 1;)"}) {
-            auto bad = config::parse_kdl(std::format(R"(schema-version 1
-role "client"
+            auto bad = config::parse_kdl(std::format(R"(
 inbounds {{ inbound "in" type="socks5" {{ listen host="127.0.0.1" port=1080; authentication "none"; }} }}
 outbounds {{ {} outbound "direct" type="direct"; }}
 routing {{ final "direct"; }}
 )", bad_outbounds));
             if (bad) { std::cerr << "expected failure for outbounds: " << bad_outbounds << '\n'; return 52; }
         }
-        if (config::parse_kdl(R"(schema-version 1
-role "client"
+        if (config::parse_kdl(R"(
 inbounds { inbound "in" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
 dns { servers { udp "boot" host="127.0.0.1" port=5353; }; default "missing"; final "boot"; }
 outbounds { outbound "direct" type="direct"; }
 routing { final "direct"; }
-)") || config::parse_kdl(R"(schema-version 1
-role "client"
+)") || config::parse_kdl(R"(
 inbounds { inbound "in" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
 outbounds { outbound "direct" type="direct"; }
 routing { find-process "yes"; final "direct"; }
@@ -250,8 +244,7 @@ routing { find-process "yes"; final "direct"; }
 
     // Shared Inbound ListenOptions across TCP/UDP inbound types & detour validation.
     {
-        auto multi = config::parse_kdl(R"(schema-version 1
-role "server"
+        auto multi = config::parse_kdl(R"(
 inbounds {
     inbound "socks-in" type="socks5" {
         listen host="127.0.0.1" port=1080
@@ -261,7 +254,10 @@ inbounds {
         netns "/var/run/netns/demo"
         tcp-fast-open #true
         multipath-tcp #true
-        tcp-keepalive idle-s=30 interval-s=10 count=4
+        tcp-keepalive #true
+        tcp-keepalive-idle-seconds 30
+        tcp-keepalive-interval-seconds 10
+        tcp-keepalive-count 4
         reuse-addr #true
         udp-fragment #false
         udp-timeout-ms 45000
@@ -270,7 +266,9 @@ inbounds {
     inbound "mixed-in" type="mixed" {
         listen host="127.0.0.1" port=1081
         authentication "none"
-        tcp-keepalive { idle-s 60; interval-s 15; count 5; }
+        tcp-keepalive-idle-seconds 60
+        tcp-keepalive-interval-seconds 15
+        tcp-keepalive-count 5
         reuse-addr #false
     }
     inbound "http-in" type="http" {
@@ -318,7 +316,7 @@ routing { final "direct"; }
             l0.reuse_addr != true || l0.udp_fragment != false || l0.udp_timeout_ms != 45000u ||
             l0.detour != "mixed-in" || multi->inbounds[0].detour_index != 1) return 61;
         auto const& l1 = multi->inbounds[1].listen;
-        if (l1.tcp_keepalive != true || l1.tcp_keepalive_idle_s != 60u || l1.tcp_keepalive_interval_s != 15u ||
+        if (l1.tcp_keepalive.has_value() || l1.tcp_keepalive_idle_s != 60u || l1.tcp_keepalive_interval_s != 15u ||
             l1.tcp_keepalive_count != 5u || l1.reuse_addr != false) return 62;
         if (multi->inbounds[2].listen.tcp_fast_open != false || multi->inbounds[2].listen.tcp_keepalive != false) return 63;
         if (!multi->inbounds[3].shadowsocks || multi->inbounds[3].shadowsocks->listen.bind_interface != "lo" ||
@@ -335,11 +333,14 @@ routing { final "direct"; }
             R"(inbounds { inbound "a" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; detour "b"; }; inbound "b" type="mixed" { listen host="127.0.0.1" port=1081; authentication "none"; detour "a"; }; })",
             R"(inbounds { inbound "a" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; bind-interface "a/b"; }; })",
             R"(inbounds { inbound "a" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; netns "relative/path"; }; })",
-            R"(inbounds { inbound "a" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; tcp-keepalive #false idle-s=10; }; })",
+            R"(inbounds { inbound "a" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; tcp-keepalive idle-s=10; }; })",
+            R"(inbounds { inbound "a" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; tcp-keepalive { idle-s 10; }; }; })",
+            R"(inbounds { inbound "a" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; tcp-keepalive #false; tcp-keepalive-idle-seconds 10; }; })",
+            R"(inbounds { inbound "a" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; tcp-keepalive-count 1; tcp-keepalive-count 2; }; })",
+            R"(inbounds { inbound "a" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; tcp-keepalive-count 128; }; })",
             R"(inbounds { inbound "a" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; udp-timeout-ms 500; }; })",
             R"(inbounds { inbound "a" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; reuse-addr #true; reuse-addr #false; }; })"}) {
-            auto bad = config::parse_kdl(std::format(R"(schema-version 1
-role "client"
+            auto bad = config::parse_kdl(std::format(R"(
 {}
 outbounds {{ outbound "direct" type="direct"; }}
 routing {{ final "direct"; }}

@@ -341,6 +341,7 @@ namespace provider::ws_detail {
 
     // Implemented in workspace_reconcile.cpp
     [[nodiscard]] auto encode_workspace(Workspace const& ws) -> glaze::WriteResult;
+    [[nodiscard]] auto normalize_workspace(Workspace& ws) -> std::expected<void, std::string>;
     auto load_workspace_v2(std::string_view workspace_json)
         -> std::expected<Workspace, std::string>;
     auto ensure_canonical_proxy_group(Workspace& ws) -> void;

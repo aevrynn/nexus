@@ -77,8 +77,7 @@ def test_bootstrap_fakeip(nexus_bin: Path, root: Path):
             state.mkdir(mode=0o700)
             socks, dns = listener_ports(1, tcp_udp=True)
             cfg = root / "bootstrap.kdl"
-            cfg.write_text(f'''schema-version 1
-role "client"
+            cfg.write_text(f'''
 workers 1
 state {{ directory "{state}"; }}
 inbounds {{ socks5 "socks" {{ listen "127.0.0.1:{socks}"; authentication "none"; }}; }}
@@ -101,11 +100,11 @@ dns {{
     view "dial" final="spy"
     rules {{
         - domain="four.test" query-type="AAAA" action="predefined" rcode="NOERROR"
-        - domain="four.test" server="synth" speculative=#true
+        - domain="four.test" to="synth" speculative=#true
         - domain="six.test" query-type="A" action="predefined" rcode="NOERROR"
-        - domain="six.test" server="synth"
-        - domain="padding.test" server="padded"
-        - domain="chained.test" server="partial"
+        - domain="six.test" to="synth"
+        - domain="padding.test" to="padded"
+        - domain="chained.test" to="partial"
         - domain "mixed.test" query-type="A" action="predefined" rcode="NOERROR" {{
             record section="answer" name="@" type="A" ttl=60 address="{reserved}"
             record section="answer" name="@" type="A" ttl=60 address="127.0.0.1"
@@ -154,8 +153,7 @@ def test_zero_implicit_dns_and_reverse_mapping(nexus_bin: Path, root: Path):
     spy = DnsPeer(a_names={"vip.reverse.test"})
     socks_port, dns_port = listener_ports(1, tcp_udp=True)
     cfg_path = root / "reverse.kdl"
-    cfg_path.write_text(f'''schema-version 1
-role "client"
+    cfg_path.write_text(f'''
 inbounds {{
   inbound "socks" type="socks5" {{
       listen host="127.0.0.1" port={socks_port}
@@ -173,12 +171,12 @@ dns {{
         server "spy" type="udp" host="127.0.0.1" port={spy.port}
     }}
     rules {{
-        - ip-match-ptr=#true action="reject" reject-rcode="NXDOMAIN" {{
+        - ip-match-ptr=#true action="reject" rcode="NXDOMAIN" {{
             ip-cidr "192.0.2.0/24"
         }}
-        - domain-suffix="in-addr.arpa" action="predefined" predefined-rcode="NOERROR"
-        - domain-suffix="reverse.test" query-type="HTTPS" action="predefined" predefined-rcode="NOERROR"
-        - domain-suffix="reverse.test" query-type="SVCB" action="predefined" predefined-rcode="NOERROR"
+        - domain-suffix="in-addr.arpa" action="predefined" rcode="NOERROR"
+        - domain-suffix="reverse.test" query-type="HTTPS" action="predefined" rcode="NOERROR"
+        - domain-suffix="reverse.test" query-type="SVCB" action="predefined" rcode="NOERROR"
     }}
     final "spy"
 }}
@@ -195,9 +193,9 @@ routing {{
         }}
     }}
     rules sniff-timeout-ms=500 unknown="skip" udp=#false {{
-        - action="route" rule-set="geoip-like" outbound="block"
-        - action="route" rule-set="blocked-explicit" outbound="block"
-        - action="route" rule-set="vip-domains" domain-source="reverse" outbound="block"
+        - action="route" rule-set="geoip-like" to="block"
+        - action="route" rule-set="blocked-explicit" to="block"
+        - action="route" rule-set="vip-domains" domain-source="reverse" to="block"
     }}
     final "direct"
 }}
@@ -247,7 +245,7 @@ routing {{
 
 def test_remote_ruleset_etag_hotswap_and_offline_cache(nexus_bin: Path, root: Path):
     cert, key = make_cert(root)
-    state = {"etag": '"v1"', "body": b'schema-version 2\nkind "predicate"\ndomain "blocked-v1.test"\n', "confirmed": None}
+    state = {"etag": '"v1"', "body": b'domain "blocked-v1.test"\n', "confirmed": None}
     changed = threading.Condition()
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -287,8 +285,7 @@ def test_remote_ruleset_etag_hotswap_and_offline_cache(nexus_bin: Path, root: Pa
                 assert exact(conn, len(payload)) == payload
 
         with http_peer(Handler, ctx) as http_port:
-            cfg_path.write_text(f'''schema-version 1
-role "client"
+            cfg_path.write_text(f'''
 log {{
     level "debug"
     privacy "verbose"
@@ -326,7 +323,7 @@ routing {{
         dyn url="https://127.0.0.1:{http_port}/rules.kdl" format="kdl" update-interval-ms=1000
     }}
     rules sniff-timeout-ms=500 unknown="skip" udp=#false {{
-        - action="route" rule-set="dyn" outbound="block"
+        - action="route" rule-set="dyn" to="block"
     }}
     final "direct"
 }}
@@ -337,7 +334,7 @@ routing {{
                 with changed:
                     assert changed.wait_for(lambda: state["confirmed"] == '"v1"', 5), state
                     state["etag"] = '"v2"'
-                    state["body"] = b'schema-version 2\nkind "predicate"\ndomain "blocked-v2.test"\n'
+                    state["body"] = b'domain "blocked-v2.test"\n'
                     assert changed.wait_for(lambda: state["confirmed"] == '"v2"', 6), state
                 check_rules("blocked-v2.test", "blocked-v1.test", b"ok-v2")
 
@@ -352,8 +349,8 @@ def test_working_dir_and_config_dir_cli(nexus_bin: Path, root: Path):
     cfgd = root / "conf.d"
     wd.mkdir()
     cfgd.mkdir()
-    (wd / "rel-rules.kdl").write_text('schema-version 2\nkind "predicate"\ndomain "rel.example"\n')
-    (cfgd / "00-base.kdl").write_text('schema-version 1\nrole "client"\n')
+    (wd / "rel-rules.kdl").write_text('domain "rel.example"\n')
+    (cfgd / "00-base.kdl").write_text('')
     (cfgd / "10-main.kdl").write_text('''inbounds {
   inbound "socks" type="socks5" {
       listen host="127.0.0.1" port=18080

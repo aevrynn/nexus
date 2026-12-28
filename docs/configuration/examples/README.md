@@ -12,7 +12,7 @@
 | [low-memory-client.kdl](low-memory-client.kdl) | 移动端扩展和嵌入式路由器的起点。单 worker，限制管道数与 DNS、规则集缓存，启用本地控制面。 |
 | [ergonomic-client.kdl](ergonomic-client.kdl) | 共享拨号默认项、自动命名、地址短写、VLESS 凭据文件、策略组与规则简写。使用前准备凭据。 |
 
-[主配置](../spec.md)使用 KDL 2.0、`schema-version 1`。独立[规则集](../rule-sets.md)使用自己的格式版本。按用途查阅[入站](../inbounds.md)、[出站与策略组](../outbounds.md)、[三层端点](../endpoints.md)、[DNS 和路由](../dns-and-routing.md)及[服务](../services.md)。未知字段、错误引用和未编译的功能会在启动前被拒绝。
+[主配置](../spec.md)和独立[规则集](../rule-sets.md)均使用 KDL 2.0。主配置直接声明组件，规则集直接列出谓词。按用途查阅[入站](../inbounds.md)、[出站与策略组](../outbounds.md)、[三层端点](../endpoints.md)、[DNS 和路由](../dns-and-routing.md)及[服务](../services.md)。未知字段、错误引用和未编译的功能会在启动前被拒绝。
 
 ## 2. DNS 上游与多级引导示例
 
@@ -24,8 +24,8 @@ dns {
         tcp "remote" host="dns.example" domain-resolver="bootstrap"
     }
     rules {
-        - domain="internal.example" server="system"
-        - domain-suffix="example.net" server="remote"
+        - domain="internal.example" to="system"
+        - domain-suffix="example.net" to="remote"
     }
     final "remote"
     strategy "prefer_ipv6"
@@ -43,9 +43,9 @@ dns {
 
 - [paired/client.kdl](paired/client.kdl)：本机 Mixed 与双栈 TUN、DNS/FakeIP、有序规则、`selector` 策略组、VLESS/TLS 出站与本地控制面。
 - [paired/server.kdl](paired/server.kdl)：对应的 VLESS/TLS 入站、受限 `direct` 出站与目标拒绝规则。
-- [paired/rules/blocked.kdl](paired/rules/blocked.kdl) 与 [paired/rules/private.kdl](paired/rules/private.kdl)：谓词规则集（`schema-version 2`）。
+- [paired/rules/blocked.kdl](paired/rules/blocked.kdl) 与 [paired/rules/private.kdl](paired/rules/private.kdl)：谓词规则集。
 
-部署前须替换文档占位域名/地址（`edge.example.net`、`192.0.2.*`）并自行生成、保护对应凭据文件（UUID、TLS 证书与私钥、控制面 token）；仓库不随附真实凭据。未设指纹或使用 `native` 时常规 TLS 出站默认采用 `x25519`，配置浏览器/随机 `fingerprint` 或 VLESS REALITY 且省略 `key-exchange` 时默认启用后量子 `"x25519-mlkem768"`（可显式设为 `"x25519"` 或 `"x25519-mlkem768-only"`）；在 `vless` / `shadowsocks` 等出站中可通过 `bootstrap-resolver` 指定节点域名解析器。
+部署前须替换文档占位域名/地址（`edge.example.net`、`192.0.2.*`）并自行生成、保护对应凭据文件（UUID、TLS 证书与私钥、控制面 token）；仓库不随附真实凭据。未设指纹或使用 `native` 时常规 TLS 出站默认采用 `x25519`，配置浏览器/随机 `fingerprint` 或 VLESS REALITY 且省略 `key-exchange` 时默认启用后量子 `"x25519-mlkem768"`（可显式设为 `"x25519"` 或 `"x25519-mlkem768-only"`）；在 `vless` / `shadowsocks` 等出站中可通过 `domain-resolver` 指定节点域名解析器。
 
 ### Trojan 成对示例（`trojan/`）
 
@@ -74,8 +74,6 @@ authentication "password" username="alice" password-file="/absolute/path/to/pass
 启用 `ss2022` 特性（或包含它的 `profile-embedded` / `profile-sidecar` / `profile-linux`）后，支持 `2022-blake3-aes-128-gcm`、`2022-blake3-aes-256-gcm` 与 `2022-blake3-chacha20-poly1305` 的 TCP、原生 UDP 与 UoT v2 入出站：
 
 ```kdl
-schema-version 1
-role "client"
 inbounds { socks5 "local" { listen host="127.0.0.1" port=1080; authentication "none"; } }
 outbounds {
     direct "direct"
@@ -91,8 +89,6 @@ routing { final "edge"; }
 服务端入站示例：
 
 ```kdl
-schema-version 1
-role "server"
 inbounds {
     shadowsocks "ss-in" {
         listen host="127.0.0.1" port=8388

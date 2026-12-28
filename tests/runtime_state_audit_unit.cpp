@@ -147,7 +147,7 @@ namespace {
 
     // Bug 1: Route mode switch must persist BEFORE publishing to data-plane shared atomics.
     auto test_bug1_route_mode_persist_before_publish() -> void {
-        constexpr std::string_view kdl = R"kdl(schema-version 1; role "client"
+        constexpr std::string_view kdl = R"kdl(
 inbounds { socks5 "in" { listen "127.0.0.1:1080"; authentication "none"; }; }
 outbounds {
     direct; block
@@ -163,7 +163,7 @@ routing { final "g"; })kdl";
         cli::run_detail::RuntimeRouteModeController ctrl;
         ctrl.sync(*running);
         cli::run_detail::ControlOperations ops;
-        rules::RuleSet rblock{.rules = {{"domain-suffix", "blocked.test", {}}}, .version = 2};
+        rules::RuleSet rblock{.rules = {{"domain-suffix", "blocked.test", {}}}};
         std::vector<rules::ProgramRule> pr{rules::ProgramRule{.predicates = rblock, .action = {rules::ProgramActionKind::route, 1}, .source_index = 0}};
         auto compiled = rules::RouteProgram::compile_policy(pr, 2, 4);
         check(bool(compiled), "Bug1 compile RouteProgram");
@@ -212,7 +212,7 @@ routing { final "g"; })kdl";
         auto verify_pair = [&](std::string_view label, std::string const& extra_state, std::string const& extra_cache) {
             auto cfg_p = tmp.path / (std::string(label) + ".kdl");
             auto raw = std::format(
-                "schema-version 1\nrole \"client\"\ncertificate {{ ca-file \"{}\"; }}\n{}\nproxy-providers {{\n"
+                "certificate {{ ca-file \"{}\"; }}\n{}\nproxy-providers {{\n"
                 "  provider \"team.a\" {{ type \"file\"; path \"{}\"; {} }}\n"
                 "  provider \"team-a\" {{ type \"file\"; path \"{}\"; {} }}\n}}\n"
                 "inbounds {{ inbound \"in\" type=\"socks5\" {{ listen \"127.0.0.1:1080\"; authentication \"none\"; }} }}\n"
@@ -245,7 +245,7 @@ routing { final "g"; })kdl";
         auto sub = tmp.path / "sub5.txt", cache = tmp.path / "cache5", cfg_p = tmp.path / "cfg5.kdl";
         write_file(sub, "trojan://live-secret-v1@198.51.100.1:443?sni=a.test#edge\n");
         auto raw = std::format(
-            "schema-version 1\nrole \"client\"\ncertificate {{ ca-file \"{}\"; }}\nproxy-providers {{\n"
+            "certificate {{ ca-file \"{}\"; }}\nproxy-providers {{\n"
             "  provider \"sub\" {{ type \"file\"; path \"{}\"; cache-dir \"{}\"; }}\n}}\n"
             "inbounds {{ inbound \"in\" type=\"socks5\" {{ listen \"127.0.0.1:1080\"; authentication \"none\"; }} }}\n"
             "outbounds {{ direct; selector \"g\" {{ use \"sub\"; }}; }}\nrouting {{ final \"g\"; }}\n",
@@ -299,7 +299,7 @@ routing { final "g"; })kdl";
         auto cfg_path = (tmp.path / "filt.kdl").string();
         std::string url = std::format("https://127.0.0.1:{}/filter-sub", srv.port);
         auto kdl = std::format(
-            "schema-version 1\nrole \"client\"\ncertificate {{ ca-file \"{}\" }}\n"
+            "certificate {{ ca-file \"{}\" }}\n"
             "dns {{ servers {{ local \"sys\" }}; final \"sys\"; }}\n"
             "http-clients {{ c {{ outbound \"direct\"; domain-resolver \"sys\"; ca-file \"{}\"; protocol \"http/1.1\"; timeout-ms 5000; }} }}\n"
             "proxy-providers {{ http \"sub\" {{ url \"{}\"; http-client \"c\"; format \"uri\"; "
@@ -338,9 +338,8 @@ routing { final "g"; })kdl";
     // Bug 4 & Bug 7: Multi-TUN update rolls back device #0 on device #1 failure; platform error leaves applied_route_sets intact.
     auto test_bug4_and_bug7_multi_tun_rollback_and_platform_error(TempDir const& tmp) -> void {
         auto inc = tmp.path / "inc.kdl", cfg_p = tmp.path / "tun.kdl";
-        write_file(inc, "schema-version 2\nkind \"predicate\"\nrule type=\"ip-cidr\" value=\"10.10.0.0/16\"\n");
-        auto kdl = std::format(R"kdl(schema-version 1
-role "client"
+        write_file(inc, "rule type=\"ip-cidr\" value=\"10.10.0.0/16\"\n");
+        auto kdl = std::format(R"kdl(
 inbounds {{
     tun "tun0" {{ interface-name "utun10"; inet4-address "198.18.0.1/24"; auto-route #true; route-address-set "inc"; }}
     tun "tun1" {{ interface-name "utun11"; inet4-address "198.18.1.1/24"; auto-route #true; route-address-set "inc"; }}
@@ -367,7 +366,7 @@ routing {{
         check(tun_reload.record_initial_route_sets(*cfg, *files1).has_value(), "Bug7 record initial");
         check(cli::run_detail::publish_group_routes(listeners, snapshots, *cfg, *files1).has_value(), "Bug7 publish gen 1");
 
-        write_file(inc, "schema-version 2\nkind \"predicate\"\nrule type=\"ip-cidr\" value=\"10.10.0.0/16\"\nrule type=\"ip-cidr\" value=\"172.20.0.0/16\"\n");
+        write_file(inc, "rule type=\"ip-cidr\" value=\"10.10.0.0/16\"\nrule type=\"ip-cidr\" value=\"172.20.0.0/16\"\n");
         cli::RuleFileInput ri2(cfg_p.string());
         auto files2 = cli::load_route_files(*cfg, ri2);
         check(bool(files2), "Bug7 load updated files");

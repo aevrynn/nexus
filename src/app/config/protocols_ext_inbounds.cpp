@@ -161,7 +161,7 @@ namespace config {
     }
 
     auto parse_shadowtls_outbound(Node const& node, ShadowTlsOutbound& out) -> std::expected<void, std::string> {
-        if (auto parsed = parse_password_tls_outbound(node, "Trojan", "strict-tls13", out.connection); !parsed) return parsed;
+        if (auto parsed = parse_password_tls_outbound(node, "ShadowTLS", "strict-tls13", out.connection); !parsed) return parsed;
         bool strict_seen = false;
         for (auto const& child : node.children) {
             if (child.name != "strict-tls13") continue;
@@ -202,35 +202,9 @@ namespace config {
                 if (cfg.users.empty()) return error("TUIC requires at least one user");
                 auth = true;
             } else if (child.name == "tls") {
-                if (tls || child.tag || !child.arguments.empty() || !child.properties.empty()) return error("invalid TUIC TLS");
-                bool reload_seen = false;
-                for (auto const& f : child.children) {
-                    if (f.name == "alpn") {
-                        if (auto ok = parse_alpn_list(f, cfg.alpn); !ok) return std::unexpected(ok.error());
-                    } else if (f.name == "cert-hot-reload") {
-                        auto v = boolean(f);
-                        if (reload_seen || !v) return error("invalid TUIC TLS cert-hot-reload");
-                        cfg.cert_hot_reload = *v; reload_seen = true;
-                    } else if (f.name == "certificate-provider") {
-                        auto v = scalar(f);
-                        if (!cfg.certificate_provider.empty() || !v || !valid_name(*v))
-                            return error("invalid or duplicate TUIC TLS certificate-provider");
-                        cfg.certificate_provider = *v;
-                    } else {
-                        auto v = scalar(f);
-                        if (!v || !absolute_path(*v)) return error("TUIC TLS requires absolute paths");
-                        if (f.name == "certificate-file" && cfg.certificate_file.empty()) cfg.certificate_file = *v;
-                        else if (f.name == "private-key-file" && cfg.private_key_file.empty()) cfg.private_key_file = *v;
-                        else if (f.name == "ech-key-file" && cfg.ech_key_file.empty()) cfg.ech_key_file = *v;
-                        else return error("unsupported or duplicate TUIC TLS field");
-                    }
-                }
-                bool const has_files = !cfg.certificate_file.empty() || !cfg.private_key_file.empty();
-                bool const has_prov = !cfg.certificate_provider.empty();
-                if ((has_files && has_prov) || (!has_prov && (cfg.certificate_file.empty() || cfg.private_key_file.empty())))
-                    return error("TUIC TLS requires cert and key or certificate-provider");
-                if (has_prov && cfg.cert_hot_reload)
-                    return error("TUIC TLS cert-hot-reload cannot be combined with certificate-provider");
+                if (tls) return error("duplicate TUIC TLS");
+                if (auto ok = kdl::parse_inbound_tls(child, cfg); !ok)
+                    return std::unexpected(std::move(ok.error()));
                 tls = true;
             } else if (child.name == "congestion-control") {
                 auto v = scalar(child);

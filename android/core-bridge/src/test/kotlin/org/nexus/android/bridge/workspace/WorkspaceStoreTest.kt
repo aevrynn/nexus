@@ -84,7 +84,6 @@ class WorkspaceStoreTest {
                     filters = listOf(GroupFilter(subscriptionId = "sub1", includeRegex = "^HK", excludeRegex = "Exp")),
                     probe = GroupProbeConfig(toleranceMs = 45),
                     interruptExistConnections = true,
-                    sortOrder = 1,
                 ),
             ),
             subscriptions = listOf(
@@ -96,15 +95,12 @@ class WorkspaceStoreTest {
                     defaultDetourTarget = "n1",
                     url = "https://sub.example.com/feed",
                     moreUrls = listOf("https://backup.example.com/feed"),
-                    autoUpdateMinutes = 60,
                     usage = SubscriptionUsage(
                         uploadBytes = 1024L,
                         downloadBytes = 4096L,
                         totalBytes = 100_000L,
                         expireUnixSec = 1_900_000_000L,
                         profileTitle = "Main Edge",
-                        webPageUrl = "https://sub.example.com",
-                        supportUrl = "tg://resolve?domain=nexus",
                     ),
                 ),
             ),
@@ -139,10 +135,15 @@ class WorkspaceStoreTest {
                 ),
             ),
             ruleSets = listOf(RuleSetAsset(tag = "cn", sourceType = "local", format = "nxmm", path = "cn.nxmm")),
-            rawConfigs = listOf(RawConfigItem(id = "raw_1", name = "Corp", untrusted = true, overrideDns = true, kdl = "schema-version 1\n")),
+            rawConfigs = listOf(RawConfigItem(id = "raw_1", name = "Corp", untrusted = true, overrideDns = true, kdl = "workers 1\n")),
         )
 
         val encoded = WorkspaceJsonCodec.encode(doc)
+        assertFalse(WorkspaceJsonCodec.encodeGroup(doc.groups.last()).has("sort_order"))
+        assertTrue(WorkspaceJsonCodec.encodeOutbound(doc.outbounds.last()).has("sort_order"))
+        assertFalse(encoded.contains("auto_update_minutes"))
+        assertFalse(encoded.contains("web_page_url"))
+        assertFalse(encoded.contains("support_url"))
         assertFalse(encoded.contains("per_app_mode"))
         assertFalse(encoded.contains("mixed_listen"))
         assertFalse(encoded.contains("allowInsecure"))

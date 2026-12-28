@@ -6,21 +6,15 @@ namespace rules {
     namespace g = ::glaze;
 
     auto valid_beve_profile(std::string_view payload) -> bool;
-    auto normalize_set(RuleSet set) -> std::expected<RuleSet, Error>;
-
-    // Glaze's reflection requires the mapped type to have linkage on Clang.
-    struct WireSetV2 {
-        std::uint32_t schema_version{};
-        std::string kind;
-        std::vector<Rule> rules;
-    };
 
     namespace {
         constexpr std::string_view magic{"NXRULES\0", 8};
+        constexpr char container_version = 2;
         constexpr std::size_t header_size = 16;
+        constexpr std::size_t max_string_bytes = 4095;
 
         struct LimitedContext : g::Context {
-            std::size_t max_string_length = 4095;
+            std::size_t max_string_length = max_string_bytes;
             std::size_t max_array_size = max_rules;
         };
 
@@ -39,27 +33,28 @@ namespace rules {
     auto parse_beve(std::string_view input) -> std::expected<RuleSet, Error> {
         if (input.size() > max_input_bytes) return std::unexpected(Error{ErrorCode::limit, "BEVE input exceeds 256 MiB"});
         if (input.size() < header_size || input.substr(0, magic.size()) != magic) return invalid("invalid rule-set header");
-        if (input[8] != '\0' || input[9] != '\1' || input[10] != '\0' || input[11] != '\0')
+        if (input[8] != '\0' || input[9] != container_version || input[10] != '\0' || input[11] != '\0')
             return invalid("unsupported container version or flags");
         auto size = payload_size(input);
         if (size == 0 || size != input.size() - header_size) return invalid("invalid payload length");
         auto payload = input.substr(header_size);
         constexpr g::opts options{.error_on_unknown_keys = true, .error_on_missing_keys = true};
         if (!valid_beve_profile(payload)) return invalid("invalid BEVE profile or duplicate field");
-        WireSetV2 wire;
+        RuleSet set;
         LimitedContext context;
-        auto consumed=g::read_beve_at<options>(wire,payload,0,context);
-        if (!consumed || *consumed!=payload.size() || wire.schema_version!=2 || wire.kind!="predicate")
-            return invalid("unsupported rule schema or kind");
-        return normalize_set(RuleSet{std::move(wire.rules),2});
+        auto consumed = g::read_beve_at<options>(set.rules, payload, 0, context);
+        if (!consumed || *consumed != payload.size()) return invalid("invalid BEVE rule array");
+        return normalize_set(std::move(set));
     }
 
     auto write_beve(RuleSet const& set) -> std::expected<std::string, Error> {
         if (set.rules.size() > max_rules)
             return std::unexpected(Error{ErrorCode::limit, "rule nesting or count exceeds limit"});
         std::size_t min_bytes = header_size;
+        std::size_t nodes = 0;
         auto estimate = [&](auto&& self, Rule const& r, unsigned depth) -> bool {
-            if (depth > max_rule_depth) return false;
+            if (depth > max_rule_depth || ++nodes > max_rules ||
+                r.type.size() > max_string_bytes || r.value.size() > max_string_bytes) return false;
             std::size_t add = 24u + r.type.size() + r.value.size();
             if (add > max_input_bytes - min_bytes) return false;
             min_bytes += add;
@@ -68,22 +63,21 @@ namespace rules {
         };
         for (auto const& r : set.rules)
             if (!estimate(estimate, r, 1))
-                return std::unexpected(Error{ErrorCode::limit, "BEVE rule depth or output size exceeds limit"});
+                return std::unexpected(Error{ErrorCode::limit, "BEVE rule depth, count, string or output size exceeds limit"});
         auto normalized = normalize_set(set);
         if (!normalized) return std::unexpected(std::move(normalized.error()));
-        WireSetV2 wire{2,"predicate",std::move(normalized->rules)};
         // Normalization can change string lengths. Bound the exact payload before
         // allocating it and give Glaze a checked view past the container header.
-        auto const size = g::beve_size(wire);
+        auto const size = g::beve_size(normalized->rules);
         if (!size || size > max_input_bytes - header_size)
             return std::unexpected(Error{ErrorCode::limit, "BEVE output exceeds 256 MiB"});
         std::string output(header_size + size + g::write_padding_bytes, '\0');
         auto payload = std::span(output).subspan(header_size);
-        auto const encoded = g::write_beve(wire, payload);
+        auto const encoded = g::write_beve(normalized->rules, payload);
         if (encoded || encoded.count != size) return invalid("cannot encode BEVE payload");
         output.resize(header_size + size);
         std::ranges::copy(magic, output.begin());
-        output[9] = '\1';
+        output[9] = container_version;
         for (unsigned i = 0; i < 4; ++i) output[12 + i] = static_cast<char>(size >> (24 - 8 * i));
         return output;
     }

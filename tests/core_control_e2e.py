@@ -312,7 +312,7 @@ async def main() -> None:
         token_file.write_text(TOKEN + "\n")
         token_file.chmod(0o600)
         local_rule = root / "local-rules.kdl"
-        local_rule.write_text('schema-version 2\nkind "predicate"\nrule type="ip-cidr" value="127.0.0.1/32"\n')
+        local_rule.write_text('rule type="ip-cidr" value="127.0.0.1/32"\n')
 
         dns_mock = MockDnsServer({"logical.test": "198.51.100.42"})
         dns_mock.start()
@@ -323,8 +323,7 @@ async def main() -> None:
         socks_port, http_port, dns_port = listener_ports(2, tcp_udp=True)
 
         cfg = root / "config.kdl"
-        cfg.write_text(f'''schema-version 1
-role "client"
+        cfg.write_text(f'''
 workers 1
 state {{ directory "{state_dir}"; cache-directory "{cache_dir}"; }}
 log {{ level "info"; format "jsonl"; }}
@@ -339,7 +338,7 @@ dns {{
     }}
     fake-ip server="fakeip-srv" ipv4-pool="198.18.0.0/22" ttl-seconds=60
     rules {{
-        - mode="logical" logic="and" to="upstream" {{ domain-suffix "logical.test"; query-type "A"; }}
+        - to="upstream" {{ domain-suffix "logical.test"; query-type "A"; }}
         - domain-suffix "fake.test" to="fakeip-srv"
     }}
     final "upstream"
@@ -449,7 +448,7 @@ routing {{
             assert socks5_http_get(socks_port, "127.0.0.1", probe_srv.port) is None
             gen_before = int(json.loads(http_req(http_port, "GET", "/v1/status", auth)[2])["control_generation"])
             tmp_rule = root / "local-rules.kdl.next"
-            tmp_rule.write_text('schema-version 2\nkind "predicate"\nrule type="ip-cidr" value="203.0.113.99/32"\n')
+            tmp_rule.write_text('rule type="ip-cidr" value="203.0.113.99/32"\n')
             os.replace(tmp_rule, local_rule)
             reloaded = False
             end = time.monotonic() + 5.0

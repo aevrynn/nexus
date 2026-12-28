@@ -243,21 +243,21 @@ namespace {
     auto test_dns1_resolve_override_preserves_response_policy() -> void {
         LoopbackTcpBanner predef_srv({127, 0, 0, 2}, 0, "predef"), up_srv({127, 0, 0, 3}, predef_srv.port, "upstream");
         MockDnsServer dns_srv({127, 0, 0, 3});
-        auto kdl = std::format(R"kdl(schema-version 1; role "client"
+        auto kdl = std::format(R"kdl(
 inbounds {{ socks5 "in" {{ listen "127.0.0.1:1080"; authentication "none"; }} }}
 outbounds {{ direct "direct"; }}
 dns {{ servers {{ udp "up" host="127.0.0.1" port={}; }}
   rules {{
     - domain="internal.test" action="predefined" {{ record section="answer" name="@" type=1 address="127.0.0.2" ttl=60; }}
     - domain="nocache.test" action="predefined" {{ record section="answer" name="@" type=1 address="127.0.0.2" ttl=60; }}
-    - domain="eval.test" action="evaluate" server="up" tag="e1"
+    - domain="eval.test" action="evaluate" to="up" tag="e1"
     - domain="eval.test" match-response="e1" action="respond"
   }}; final "up"; }}
 routing {{ rules sniff-timeout-ms=100 unknown="skip" udp=#true {{
     - action="resolve" strategy="prefer-ipv4" {{ domain "internal.test"; }}
     - action="resolve" disable-cache=#true {{ domain "nocache.test"; }}
     - action="resolve" strategy="ipv4-only" disable-cache=#true {{ domain "eval.test"; }}
-    - action="route" outbound="direct"
+    - action="route" to="direct"
   }}; final "direct"; }})kdl", dns_srv.port);
         auto host = start_socks_host(kdl); if (!host) return;
         check(socks5_connect_banner(host->port, "internal.test", predef_srv.port) == "predef" && dns_srv.total_hits.load() == 0, "DNS-1: resolve strategy honors predefined");
@@ -270,7 +270,7 @@ routing {{ rules sniff-timeout-ms=100 unknown="skip" udp=#true {{
     auto test_dns2_clear_cache_dns_purges_proxy_shared_cache() -> void {
         LoopbackTcpBanner b1({127, 0, 0, 1}, 0, "v1"), b2({127, 0, 0, 2}, b1.port, "v2");
         MockDnsServer dns_srv({127, 0, 0, 1});
-        auto kdl = std::format(R"kdl(schema-version 1; role "client"
+        auto kdl = std::format(R"kdl(
 inbounds {{ socks5 "in" {{ listen "127.0.0.1:1080"; authentication "none"; }} }}
 outbounds {{ direct "direct"; }}; routing {{ final "direct"; }}
 dns {{ servers {{ udp "up" host="127.0.0.1" port={}; }}; final "up"; }})kdl", dns_srv.port);
@@ -369,10 +369,10 @@ dns {{ servers {{ udp "up" host="127.0.0.1" port={}; }}; final "up"; }})kdl", dn
         { std::ofstream f(key_path, std::ios::binary); f << "AQEBAQEBAQEBAQEBAQEBAQ=="; }
         ::chmod(key_path.c_str(), 0600);
         std::array<std::uint8_t, 16> psk{}; psk.fill(0x01);
-        auto kdl = std::format(R"kdl(schema-version 1; role "server"
+        auto kdl = std::format(R"kdl(
 inbounds {{ shadowsocks "ss" {{ listen host="127.0.0.1" port={}; method "2022-blake3-aes-128-gcm"; key-file "{}"; }} }}
 outbounds {{ direct "direct"; }}; routing {{ final "direct"; }}
-dns {{ servers {{ udp "up" host="127.0.0.1" port={}; }}; rules {{ - source-port={} server="up"; - source-port={} server="up"; }}; final "up"; }})kdl",
+dns {{ servers {{ udp "up" host="127.0.0.1" port={}; }}; rules {{ - source-port={} to="up"; - source-port={} to="up"; }}; final "up"; }})kdl",
             ss_port, key_path.string(), udp_dns.port, c1_port, c2_port);
         auto cfg = config::parse_kdl(kdl);
         auto files = cfg ? cli::load_route_files(*cfg, "") : std::unexpected(std::string("cfg"));
@@ -421,10 +421,10 @@ dns {{ servers {{ udp "up" host="127.0.0.1" port={}; }}; rules {{ - source-port=
     auto test_dns6_view_limit_fallback_uncached() -> void {
         LoopbackTcpBanner b1({127, 0, 0, 1}, 0, "b1"), b2({127, 0, 0, 2}, b1.port, "b2");
         MockDnsServer dns_srv({127, 0, 0, 1});
-        auto kdl = std::format(R"kdl(schema-version 1; role "client"
+        auto kdl = std::format(R"kdl(
 inbounds {{ socks5 "in" {{ listen "127.0.0.1:1080"; authentication "none"; }} }}
 outbounds {{ direct "direct"; }}; routing {{ final "direct"; }}
-dns {{ servers {{ udp "up" host="127.0.0.1" port={}; }}; rules {{ - domain="cached.test" server="up"; - domain="overflow.test" server="up" client-subnet="198.51.100.0/24"; }}; final "up"; }})kdl", dns_srv.port);
+dns {{ servers {{ udp "up" host="127.0.0.1" port={}; }}; rules {{ - domain="cached.test" to="up"; - domain="overflow.test" to="up" client-subnet="198.51.100.0/24"; }}; final "up"; }})kdl", dns_srv.port);
         std::optional<dns_shared::ViewRegistry::Profile> filler;
         auto host = start_socks_host(kdl,
             [&](relay::SharedDnsGeneration& gen, config::Config const&) {

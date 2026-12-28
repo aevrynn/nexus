@@ -173,20 +173,18 @@ final class WorkspaceAndSyncTests: XCTestCase {
 
     func testSubscriptionInfoParserHeadersAndSafeUrls() {
         let b64Title = Data("我的订阅\u{0007}".utf8).base64EncodedString().replacingOccurrences(of: "=", with: "")
-        let parsed = SubscriptionInfoParser.parseHeaders([
-            "Subscription-Userinfo": "upload=1024; download=2.048e3; total=1073741824; expire=1900000000",
-            "Profile-Title": "base64:\(b64Title)",
-            "Profile-Web-Page-URL": "https://portal.example.com/home",
-            "Support-URL": "tg://resolve?domain=nexus_support",
-            "Profile-Update-Interval": "6",
-        ])
-        XCTAssertEqual(parsed.usage.uploadBytes, 1024)
-        XCTAssertEqual(parsed.usage.downloadBytes, 2048)
-        XCTAssertEqual(parsed.usage.totalBytes, 1_073_741_824)
-        XCTAssertEqual(parsed.usage.profileTitle, "我的订阅")
-        XCTAssertEqual(parsed.updateIntervalMinutes, 360)
+        let parsed = SubscriptionInfoParser.parseHeaders(
+            userinfo: "upload=1024; download=2.048e3; total=1073741824; expire=1900000000",
+            profileTitle: "base64:\(b64Title)"
+        )
+        XCTAssertEqual(parsed.uploadBytes, 1024)
+        XCTAssertEqual(parsed.downloadBytes, 2048)
+        XCTAssertEqual(parsed.totalBytes, 1_073_741_824)
+        XCTAssertEqual(parsed.expireUnixSec, 1_900_000_000)
+        XCTAssertEqual(parsed.profileTitle, "我的订阅")
 
         XCTAssertEqual(SubscriptionInfoParser.sanitizeSafeURL("javascript:alert(1)"), "")
+        XCTAssertEqual(SubscriptionInfoParser.sanitizeSafeURL("tg://resolve?domain=nexus_support"), "")
         XCTAssertEqual(SubscriptionInfoParser.sanitizeSafeURL("file" + ":///etc/passwd"), "")
     }
 
@@ -204,7 +202,7 @@ final class WorkspaceAndSyncTests: XCTestCase {
             requestStop: {},
             requestReload: {},
             composeWorkspace: { _, _, _, _ in
-                (0, #"{"ok":true,"active_tag":"ob_p1","selector_tag":"proxy","selector_members":["ob_p1"],"emitted_outbound_tags":["ob_p1"],"diagnostics":[{"code":"info","entity_id":"ob_p1","message":"ok"}],"warnings":[],"errors":[],"secret_files":["/tmp/a.secret"],"kdl":"schema-version 1\n"}"#, "")
+                (0, #"{"ok":true,"active_tag":"ob_p1","selector_tag":"proxy","selector_members":["ob_p1"],"emitted_outbound_tags":["ob_p1"],"diagnostics":[{"code":"info","entity_id":"ob_p1","message":"ok"}],"warnings":[],"errors":[],"secret_files":["/tmp/a.secret"],"kdl":"workers 1\n"}"#, "")
             },
             refreshSubscription: { wsJSON, _, _, _, _ in
                 let esc = wsJSON.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
@@ -226,7 +224,7 @@ final class WorkspaceAndSyncTests: XCTestCase {
             },
             openSync: { _, _, _ in
                 let esc = pulledJSON.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-                return (0, #"{"ok":true,"source_schema_version":2,"revision":5,"updated_at_ms":1700000005000,"device_label":"MacBook","warnings":[],"errors":[],"workspace_json":"\#(esc)"}"#, "")
+                return (0, #"{"ok":true,"revision":5,"updated_at_ms":1700000005000,"device_label":"MacBook","warnings":[],"errors":[],"workspace_json":"\#(esc)"}"#, "")
             }
         )
 
@@ -234,7 +232,7 @@ final class WorkspaceAndSyncTests: XCTestCase {
         let ws = WorkspaceDocument(
             revision: 4,
             outbounds: [makeOutbound(id: "ob_p1", name: "HK-01", server: "hk.example.com")],
-            rawConfigs: [WorkspaceRawConfig(id: "raw_1", name: "Raw", untrusted: true, overrideDns: true, kdl: "schema-version 1\n")]
+            rawConfigs: [WorkspaceRawConfig(id: "raw_1", name: "Raw", untrusted: true, overrideDns: true, kdl: "workers 1\n")]
         )
 
         // Normal compose + diagnostics.
@@ -250,7 +248,7 @@ final class WorkspaceAndSyncTests: XCTestCase {
         XCTAssertEqual(rawComposed.warnings.first, "secrets=/tmp/s,untrusted=true,dns=true")
 
         let directRaw = try await bridge.composeRawKdlOverride(
-            rawKdl: "schema-version 1\n",
+            rawKdl: "workers 1\n",
             host: AppleHostConfig(platform: .desktopMacOS),
             secretsDir: "/var/secrets/nexus",
             untrusted: false,

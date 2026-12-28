@@ -124,9 +124,9 @@ auto udp_idle_expiry() -> bool {
 auto ordered_udp_timeout() -> bool {
     p::Server server;
     std::array<rules::ProgramRule,2> ruleset{{
-        {.predicates={.rules={{"network","udp",{}}},.version=2},
+        {.predicates={.rules={{"network","udp",{}}}},
          .action={.kind=rules::ProgramActionKind::route_options,.udp_adaptive_timeout=true}},
-        {.predicates={.rules={{"port","53",{}}},.version=2},
+        {.predicates={.rules={{"port","53",{}}}},
          .action={.kind=rules::ProgramActionKind::route,.outbound=0,.udp_timeout_ms=45000}}
     }};
     if (!server.set_indexed_routes({},0) || !server.set_ordered_tcp(ruleset,0,200,true,true)) return false;
@@ -163,7 +163,7 @@ auto fixed_udp_activity(std::optional<std::uint32_t> fixed_ms, std::uint32_t rou
         !server.set_fixed_udp_target("127.0.0.1",origin.local_endpoint().port(),fixed_ms) ||
         !server.set_indexed_routes({},0)) return false;
     if (route_ms) {
-        rules::ProgramRule rule{.predicates={.rules={{"network","udp",{}}},.version=2},
+        rules::ProgramRule rule{.predicates={.rules={{"network","udp",{}}}},
             .action={.kind=rules::ProgramActionKind::route,.outbound=0,.udp_timeout_ms=route_ms}};
         if (!server.set_ordered_tcp(std::span{&rule,1},0,200,true,true)) return false;
     }

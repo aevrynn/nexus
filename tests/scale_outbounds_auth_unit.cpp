@@ -39,7 +39,6 @@ namespace {
         constexpr int kPhys = 520;
         constexpr int kGroups = 26;
         std::string kdl =
-            "schema-version 1\nrole \"client\"\n"
             "inbounds { inbound \"in0\" type=\"socks5\" { listen host=\"127.0.0.1\" port=1080; authentication \"none\"; }; }\n"
             "outbounds {\n  outbound \"direct\" type=\"direct\"\n";
         for (int i = 0; i < kPhys; ++i) {
@@ -132,7 +131,6 @@ namespace {
         // Shadowsocks (>32), VLESS (>64), Trojan (>64), AnyTLS (>64), Hysteria2 (>64), ShadowTLS (>64), TUIC (>64), Naive (>64)
         auto parse_server = [](std::string const& body, std::string_view label) {
             std::string kdl =
-                "schema-version 1\nrole \"server\"\n"
                 "inbounds {\n" + body + "}\n"
                 "outbounds { outbound \"direct\" type=\"direct\"; }\n"
                 "routing { final \"direct\"; }\n";
@@ -344,7 +342,6 @@ namespace {
         //    probe-concurrency (>16), include/exclude regex (>256B), tag-prefix (>32B),
         //    cors-allow-origin (>32), mux max-connections (>64), tcp-splice-pipes (>256)
         std::string kdl =
-            "schema-version 1\nrole \"client\"\n"
             "tcp-splice-pipes 512\n"
             "control http-listen=\"127.0.0.1:19090\" {\n";
         for (int i = 0; i < 48; ++i)
@@ -384,7 +381,7 @@ namespace {
                "  outbound \"direct\" type=\"direct\"\n"
                "  outbound \"ss-mux\" type=\"shadowsocks\" {\n"
                "    server host=\"127.0.0.1\" port=8388; method \"2022-blake3-aes-256-gcm\"; key-file \"/etc/nexus/k\";\n"
-               "    multiplex { protocol \"smux\"; max-connections 256; min-streams 4; max-streams 2048; }\n"
+               "    multiplex { protocol \"smux-v2\"; max-connections 256; min-streams 4; max-streams 2048; }\n"
                "  }\n"
                "  outbound \"grp\" type=\"url-test\" {\n"
                "    member \"direct\"\n    member \"ss-mux\"\n"
@@ -439,7 +436,7 @@ namespace {
 
         // 3. Tailscale advertise-routes (>64 CIDRs)
         std::string ts_ep =
-            "schema-version 1\nrole \"client\"\noutbounds { outbound \"direct\" type=\"direct\"; }\n"
+            "outbounds { outbound \"direct\" type=\"direct\"; }\n"
             "endpoints { endpoint \"ts0\" type=\"tailscale\" { control-url \"https://control.example.com\"; control-address \"198.51.100.10\"; "
             "control-key \"mkey:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"; ca-file \"/etc/ssl/ca.pem\"; "
             "auth-key-file \"/etc/nexus/ts.key\"; interface-name \"ts0\"; ephemeral #true; listen host=\"127.0.0.1\" port=41641; advertise-routes";

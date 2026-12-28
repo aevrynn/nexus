@@ -232,6 +232,8 @@ nexus workspace <compose | refresh-subscription | export-share | import-share | 
 
 `seal-sync` 与 `open-sync` 使用 `--passphrase-file` 或 `--passphrase-env` 取得口令。直接传入 `--passphrase` 会返回退出码 2，避免口令出现在进程参数中。
 
+同步包一律使用 `sync_bundle_version=1`，包含 Workspace v2 和随包文件表。没有随包文件时表为空。旧版直接加密的裸工作区快照无法打开，升级前请用原版 `open-sync` 导出工作区，再用新版 `seal-sync` 重新封装。已经存在的本地 `workspace.json` 仍可直接使用。
+
 ### 跨设备恢复托管文件
 
 - 封装时用 `--secrets-dir` 指定源目录。同步工具查找 `outbounds` 中 `kind="custom_kdl"` 的出站，处理 KDL 里以 `-file` 结尾的节点和属性。目录内以绝对路径引用的 `.secret`、`.pem` 和 `.ech` 文件随快照打包，相同内容和扩展名复用同一条目。
@@ -261,6 +263,8 @@ nexus convert-config [options...] <input-file | ->
 | `--ca-file <path>` | 为生成的 TLS 出站附带指定 CA 证书路径。 |
 | `--include <regex>` / `--exclude <regex>` | 按有界正则筛选或排除导入的节点名称。 |
 | `--tag-prefix <prefix>` | 为所有导入节点的 `tag` 添加统一前缀。 |
+
+Shadowsocks URI 使用 `ss://<userinfo>@<host>:<port>`。可单独对用户信息进行 URL-safe Base64 编码，服务器和端口保留在 `@` 后。整条订阅仍可使用 Base64 封装，不再解析单条 URI 将用户信息、主机和端口整体编码的旧格式。
 
 **sing-box JSON 迁移**
 

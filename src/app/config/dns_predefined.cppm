@@ -68,16 +68,21 @@ export namespace config::dns_detail {
         return {};
     }
 
-    inline auto parse_dns_predefined(Node const& child, Value const* predefined_rcode, DnsRule& rule)
+    inline auto parse_dns_reply(Node const& child, Value const* rcode, DnsRule& rule)
         -> std::expected<void, std::string> {
+        std::optional<std::uint8_t> code;
+        if (rcode) {
+            if (rule.action != policy::DnsAction::reject && rule.action != policy::DnsAction::predefined)
+                return error("DNS rcode requires reject or predefined action");
+            if (rule.reject_drop) return error("DNS rcode conflicts with reject-method drop");
+            code = parse_dns_rcode(*rcode);
+            if (!code) return error("invalid DNS rcode");
+            if (rule.action == policy::DnsAction::reject) rule.reject_rcode = *code;
+        }
 #ifdef NEXUS_DNS_RESPONSE
         if (rule.action == policy::DnsAction::predefined) {
             rule.predefined.emplace();
-            if (predefined_rcode) {
-                auto value = parse_dns_rcode(*predefined_rcode);
-                if (!value) return error("invalid predefined DNS rcode");
-                rule.predefined->rcode = *value;
-            }
+            rule.predefined->rcode = code.value_or(0);
             for (auto const& node : child.children) {
                 if (node.name != "record") continue;
                 auto section = text_property(node, "section"), name = text_property(node, "name"), data = text_property(node, "data-hex");
@@ -115,13 +120,11 @@ export namespace config::dns_detail {
                 }
                 rule.predefined->records.push_back(std::move(record));
             }
-        } else if (predefined_rcode || std::ranges::any_of(child.children, [](auto const& n) { return n.name == "record"; }))
-            return error("predefined DNS fields require predefined action");
-#else
-        (void)rule;
-        if (predefined_rcode || std::ranges::any_of(child.children, [](auto const& n) { return n.name == "record"; }))
-            return error("DNS response rules are unavailable in this build");
+            return {};
+        }
 #endif
+        if (std::ranges::any_of(child.children, [](auto const& n) { return n.name == "record"; }))
+            return error("DNS records require predefined action");
         return {};
     }
 }

@@ -1,6 +1,4 @@
 // WireGuard 用户态 L3 端点客户端示例（SOCKS5 入站分流至 office 隧道）
-schema-version 1
-role "client"
 
 inbounds {
     socks5 "local" {
@@ -12,13 +10,12 @@ inbounds {
 endpoints {
     wireguard "office" {
         private-key-file "/run/credentials/nexus/wireguard-private"
-        listen-port 51820
+        udp-bind-port 51820
         mtu 1420
         local-address "10.42.0.1/32" "fd42::1/128"
-        udp-mapping "address-port-dependent"
         peer {
             server host="192.0.2.2" port=51820
-            public-key-file "/etc/nexus/office-public"
+            peer-public-key-file "/etc/nexus/office-public"
             preshared-key-file "/run/credentials/nexus/office-psk"
             allowed-ips "10.42.0.2/32" "fd42::2/128"
             keepalive-s 25

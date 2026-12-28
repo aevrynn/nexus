@@ -178,8 +178,6 @@ namespace rules {
             if (rule.domain_source != DomainSource::explicit_target && rule.domain_source != DomainSource::fakeip &&
                 rule.domain_source != DomainSource::reverse_dns && rule.domain_source != DomainSource::sniffed)
                 return std::unexpected(Error{ErrorCode::invalid_rule, "invalid domain source"});
-            if (rule.predicates.version != 2)
-                return std::unexpected(Error{ErrorCode::invalid_rule, "unsupported rule schema version"});
             if (rule.mmap && rule.predicates.rules.size() > 1)
                 return std::unexpected(Error{ErrorCode::invalid_rule, "mapped rule requires at most one guard"});
             auto first = root_count;

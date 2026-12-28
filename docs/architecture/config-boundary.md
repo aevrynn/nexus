@@ -1,8 +1,10 @@
-# Nexus 4-Pillar Configuration Boundary
+# Workspace, host configuration and runtime inputs
 
 Nexus separates user-portable proxy configuration from platform-specific host runtime bindings so Desktop, Mobile, and headless CLI deployments can share one library format without mutating user profiles in place.
 
-## 1. The Four Portable Pillars + Host Layer
+This document describes the current workspace and CLI contracts. The [forwarding boundary](../decisions/0009-forwarding-core.md) defines which functions belong to clients and management tools as the binaries are separated.
+
+## 1. Portable settings and host bindings
 
 | Layer | Responsibility | Portability | Logical / Materialized Unit |
 |---|---|---|---|
@@ -13,7 +15,7 @@ Nexus separates user-portable proxy configuration from platform-specific host ru
 | **Host Layer** | Platform inbounds (`mixed`/`socks5`/`http`/`tun`), `state`, `control` (`socket` / `http-listen`), `log`, `workers`, `memory-watchdog`, `shutdown-grace-ms`, `sessions-per-listener`, `tcp-splice-pipes`, `ntp` | Host-specific | Ephemeral `runtime/` fragments or `runtime/host-override.kdl` |
 
 Key architectural invariants:
-- Refreshing a subscription updates only nodes belonging to that `subscription_id`; routing presets, DNS presets, and host settings are never altered.
+- A `node_list` refresh replaces the feed's outbounds and reconciles references. A `full_config` refresh also updates the feed's imported graph or raw KDL. Host settings remain local.
 - Custom profiles under `custom/<id>.kdl` are never mutated on disk to inject `device-fd`, control sockets, or runtime outbound modes.
 - Live `rule` / `global` / `direct` outbound-mode switching uses the Control API (`mode` command) rather than rewriting KDL files.
 - **Conversion-layer isolation (zero legacy Core config)**: All external format compatibility (share URIs, `.ovpn`, third-party subscription feeds) is strictly confined to the conversion/import boundary (`src/app/provider/` and `nexus convert-config`), which emits only clean, current Nexus KDL 2.0. Core's KDL schema and runtime (`src/app/config/`, `src/relay/`, `src/app/tools/`) remain cutting-edge with zero legacy compatibility shims or deprecated field aliases.
@@ -24,7 +26,7 @@ Key architectural invariants:
 `nexus run` and `nexus check` load all non-hidden `*.kdl` files from a directory in lexicographical order and validate that top-level singletons and named inbound/outbound tags are not duplicated across fragments.
 
 Standard Pillars composition layout inside the ephemeral `runtime/` directory:
-- `00-host.kdl` — `schema-version`, `role`, `workers`, `state`, `control` (`socket` / `http-listen`), `log`, process singletons (`memory-watchdog`, `shutdown-grace-ms`, `sessions-per-listener`, `tcp-splice-pipes`, `ntp`)
+- `00-host.kdl` — `workers`, `state`, `control` (`socket` / `http-listen`), `log`, process singletons (`memory-watchdog`, `shutdown-grace-ms`, `sessions-per-listener`, `tcp-splice-pipes`, `ntp`)
 - `10-inbounds.kdl` — host-managed listeners (`mixed`/`socks5`/`http` and/or platform `tun`)
 - `20-dns.kdl` — selected DNS preset
 - `30-outbounds.kdl` — `direct`, `block`, active subscription/group nodes, and `outbounds { selector "proxy" { ... } }` with `selected "<active_node_id>"`
@@ -53,7 +55,7 @@ Merge semantics (strictly AST-level, zero regex rewriting):
    - `strip-tun #true`: removes all TUN inbounds from the base document's `inbounds { ... }` block.
    - `strip-inbounds #true`: removes all base inbounds from `inbounds { ... }`.
    - Unknown directives or non-boolean arguments fail validation.
-2. **Top-level singletons**: `schema-version`, `role`, `workers`, `state`, `control`, `log`, `certificate`, `memory-watchdog`, `shutdown-grace-ms`, `sessions-per-listener`, `tcp-splice-pipes`, and `ntp` in `host-override.kdl` replace matching base singletons in place (or append if absent; `schema-version` inserts at document start if absent).
+2. **Top-level singletons**: `workers`, `state`, `control`, `log`, `certificate`, `memory-watchdog`, `shutdown-grace-ms`, `sessions-per-listener`, `tcp-splice-pipes`, and `ntp` in `host-override.kdl` replace matching base singletons in place or append when absent.
 3. **Inbound merging**:
    - Any TUN inbound in `host-override.kdl` automatically strips pre-existing base TUN inbounds before insertion (regardless of `host-override { strip-tun ... }` directive order).
    - An override inbound whose name matches a base inbound replaces it in place; otherwise it appends into the base `inbounds { ... }` container (creating `inbounds { ... }` if absent).
@@ -154,8 +156,8 @@ Desktop and Mobile clients persist canonical **Layer 1** `workspace.json` (`sche
 ### 4.2 Layer 1 (`workspace.json`, `schema_version: 2`) & Layer 3 (`host.json`, `schema_version: 2`)
 - **`workspace.json`** (100% portable; zero host ports, OS proxy settings, per-app split-tunnel host flags, or telemetry):
   - `outbounds[]`: physical leaf dialers (`protocol` or `custom_kdl`) with optional leaf-to-leaf `detour_target` chaining (cycle-checked).
-  - `groups[]`: policy groups (`selector`, `url-test`, `fallback`, `load-balance`) mapping 1:1 to Core `OutboundSelector`, combining `static_members[]` and subscription `filters[]`.
-  - `subscriptions[]`: `node_list` or `full_config` (`imported_graph` | `raw_kdl`) feeds with regex filters, optional `default_detour_target`, and `usage` quota fields.
+  - `groups[]` combines `static_members[]` and subscription `filters[]` for each policy group (`selector`, `url-test`, `fallback`, `load-balance`). Array position defines group order. SQLite stores that position in its `groups.sort_order` column. Only individual outbounds carry a `sort_order` field in workspace JSON.
+  - `subscriptions[]` stores `node_list` or `full_config` feeds, filters and the optional `default_detour_target`. The `usage` object holds upload, download, total bytes, expiry and profile title. Refresh runs on request. A feed's suggested update interval, portal URL and support URL are ignored. Remote rule sets keep their own `update_interval_ms`.
   - `routing_schemes[]`: named ordered rule tables with `scope` (`both`/`routing_only`/`dns_only`), `target` (`direct`/`block`/<outbound_id>/<group_id>), domain/IP/rule-set/port/network/protocol predicates, platform-scoped `desktop_process[]` and `android_packages[]`, and `tls_fragment`.
   - `dns`: `simple` (auto-derived bootstrap/direct/remote servers, FakeIP IPv4/IPv6 pools, `block_aaaa`, `block_svcb_https`, underscore `strategy`, `ProtectDomainList` loop prevention, routing-to-DNS split coupling) or `raw_kdl`.
   - `rule_sets[]`: local or remote rule-set registry (emitted only when referenced).
@@ -186,6 +188,8 @@ Desktop and Mobile clients persist canonical **Layer 1** `workspace.json` (`sche
 - **Import (`nexus workspace import-share`)**: enforces `schema_version == 2`, decoded size `<= 256 KiB`, valid UTF-8, zero `raw_configs`, zero DAG/detour cycles, rejects privileged endpoint fields (`ts_state_dir`, `endpoint_system`, `endpoint_interface_name`), allocates fresh collision-free IDs, binds `"self"` to optional `--subscription-id`, and writes `--out-workspace` atomically with mode `0600`.
 
 ### 6.2 E2EE Sync Envelope (`nexus-sync-v1` / `nexus-workspace-v2.enc`)
+
+All clients use a single encrypted payload. It contains `sync_bundle_version: 1`, a `workspace` with explicit `schema_version: 2`, and a `bundled_secrets` map that may be empty. The writer omits declared protocol defaults. Opening a snapshot restores a compact workspace and verifies that the revision and timestamp match the envelope. Export older unwrapped snapshots with the previous client before upgrading.
 - **Cryptography**: BoringSSL RFC 7914 `EVP_PBE_scrypt` (`N=32768, r=8, p=1`, maxmem `64 MiB`, 32-byte key) + `XChaCha20-Poly1305` (24-byte random nonce), persisted solely under canonical remote blob `nexus-workspace-v2.enc`.
 - **AAD**: `"nexus-sync-v1|" + kdf + "|" + N + "|" + r + "|" + p + "|" + aead + "|" + salt_b64 + "|" + nonce_b64 + "|" + revision + "|" + updated_at_ms`.
 - **Sanitization & Hygiene**: `seal-sync` and `open-sync` round-trip strictly through canonical Layer 1 Workspace v2 `workspace.json` (rejecting non-v2 payloads and dropping stray host/telemetry/credential keys), verify `plaintext_sha256` after AEAD open, wipe passphrase and derived key buffers with `crypto::cleanse()`, and reject raw `--passphrase` CLI argv (requiring `--passphrase-file` or `--passphrase-env`). WebDAV credentials and sync passphrases stay strictly in host-local `0600` storage / Keychain and never enter `workspace.json` or the envelope.
@@ -197,4 +201,4 @@ nexus tools udp-probe --kind <ntp|dns|stun> [--target <host:port|ip:port>] [--so
 Supports direct UDP (hostname or IP `--target`) and RFC 1928 SOCKS5 `UDP ASSOCIATE` (`0x03`, which requires a numeric IP `--target` `<ip:port>` and rejects hostname `--target`s) with strict protocol verifiers for NTP (48B mode-3 -> mode-4), DNS (random TXID A query -> matching TXID, `QR=1`, `RCODE=0`, `ANCOUNT>0`), and STUN (RFC 5389 Binding Request -> `0x0101` + matching magic/TXID + mapped `ip:port`).
 
 ### 6.4 Workspace C API (`include/nexus/core_c_api.h`)
-- `nexus_core_compose_workspace`, `nexus_core_compose_raw_kdl_override`, `nexus_core_workspace_refresh_subscription`, `nexus_core_workspace_export_share`, `nexus_core_workspace_import_share`, `nexus_core_workspace_seal_sync`, `nexus_core_workspace_open_sync`, `nexus_core_workspace_seal_sync_v2`, and `nexus_core_workspace_open_sync_v2` (bundling/restoring managed secret files referenced by `custom_kdl` when `secrets_dir` is provided) all follow the `-4` buffer-sizing convention (`0` success, `-2` structured error JSON, `-1` null args).
+- `nexus_core_compose_workspace`, `nexus_core_compose_raw_kdl_override`, `nexus_core_workspace_refresh_subscription`, `nexus_core_workspace_export_share`, `nexus_core_workspace_import_share`, `nexus_core_workspace_seal_sync_v2`, and `nexus_core_workspace_open_sync_v2` (bundling/restoring managed secret files referenced by `custom_kdl` when `secrets_dir` is provided) all follow the `-4` buffer-sizing convention (`0` success, `-2` structured error JSON, `-1` null args).

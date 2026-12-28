@@ -140,7 +140,7 @@ namespace cli {
                 return n;
             };
             auto is_singleton = [](std::string_view name) noexcept -> bool {
-                return name == "schema-version" || name == "role" || name == "workers" || name == "state" ||
+                return name == "workers" || name == "state" ||
                        name == "control" || name == "log" || name == "certificate" || name == "services" ||
                        name == "shutdown-grace-ms" || name == "sessions-per-listener" || name == "tcp-splice-pipes" || name == "ntp";
             };
@@ -173,8 +173,7 @@ namespace cli {
                 if (it != base_doc->end()) {
                     auto name = s.name; *it = std::move(s);
                     base_doc->erase(std::remove_if(std::next(it), base_doc->end(), [&](auto const& n) { return n.name == name; }), base_doc->end());
-                } else if (s.name == "schema-version") base_doc->insert(base_doc->begin(), std::move(s));
-                else base_doc->push_back(std::move(s));
+                } else base_doc->push_back(std::move(s));
             }
             for (auto& in : ov_inbounds) {
                 auto name = in_name(in); bool replaced = false;
@@ -258,7 +257,7 @@ namespace cli {
                     return {};
                 };
                 for (auto const& n : *doc) {
-                    if (n.name=="schema-version" || n.name=="role" || n.name=="dns" || n.name=="routing" ||
+                    if (n.name=="dns" || n.name=="routing" ||
                         n.name=="log" || n.name=="state" || n.name=="workers" || n.name=="http-clients") {
                         if (auto [it,ok]=singletons.emplace(n.name,fname); !ok)
                             return std::unexpected(std::format("duplicate {} block in {} (already defined in {})",n.name,fname,it->second));

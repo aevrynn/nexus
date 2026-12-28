@@ -67,8 +67,7 @@ final class NodeEndpointEditorTests: XCTestCase {
                     wgLocalAddresses: ["10.10.0.2/32", "fd00::2/128"],
                     wgMtu: 1420,
                     endpointSystem: true,
-                    endpointInterfaceName: "wg0",
-                    l3UdpMapping: "address-port-dependent"
+                    endpointInterfaceName: "wg0"
                 )
             ),
             detourTarget: "ob_snell_v6"
@@ -84,7 +83,6 @@ final class NodeEndpointEditorTests: XCTestCase {
         let loadedWg = try XCTUnwrap(reloaded.outbounds.first(where: { $0.id == "ob_wg_office" }))
         XCTAssertEqual(loadedWg.node.extra.wgPeerPublicKey, "wg-peer-public-key-base64")
         XCTAssertEqual(loadedWg.node.extra.endpointInterfaceName, "wg0")
-        XCTAssertEqual(loadedWg.node.extra.l3UdpMapping, "address-port-dependent")
 
         // Deleting detour target marks dependent outbound detourBroken = true.
         let afterDelete = try await store.deleteOutbound(id: "ob_snell_v6")
@@ -408,14 +406,14 @@ final class NodeEndpointEditorTests: XCTestCase {
             ovpnMtu: 1400,
             ovpnRenegSec: 3600,
             ovpnKeepaliveS: 10,
-            ovpnKeepaliveTimeoutS: 60,
+            ovpnKeepaliveTimeoutS: 86400,
             ocMtu: 1400
         )
         let extraData = try JSONEncoder().encode(ovpnCfg)
         let extraJSON = String(decoding: extraData, as: UTF8.self)
         for expected in ["\"masque_mtu\":1280", "\"ovpn_transport\":\"udp\"", "\"ovpn_cipher\":\"aes-256-gcm\"",
                          "\"ovpn_mtu\":1400", "\"ovpn_reneg_sec\":3600", "\"ovpn_keepalive_s\":10",
-                         "\"ovpn_keepalive_timeout_s\":60", "\"oc_mtu\":1400"] {
+                         "\"ovpn_keepalive_timeout_s\":86400", "\"oc_mtu\":1400"] {
             XCTAssertTrue(extraJSON.contains(expected), "Expected \(expected) in \(extraJSON)")
         }
 

@@ -54,9 +54,9 @@ auto canceled(io::local_stream_socket& reader,bool& passed) -> c::task<> {
 auto route(io::local_stream_socket& reader,io::local_stream_socket& writer,bool& passed) -> c::task<> {
     namespace r = ::rules;
     std::vector<r::ProgramRule> rules{
-        {r::RuleSet{{},2},{r::ProgramActionKind::sniff}},
-        {r::RuleSet{{{"domain","site.example"}},2},{r::ProgramActionKind::route,1},r::DomainSource::sniffed},
-        {r::RuleSet{{},2},{r::ProgramActionKind::reject}}
+        {r::RuleSet{},{r::ProgramActionKind::sniff}},
+        {r::RuleSet{{{"domain","site.example"}}},{r::ProgramActionKind::route,1},r::DomainSource::sniffed},
+        {r::RuleSet{},{r::ProgramActionKind::reject}}
     };
     auto program=r::RouteProgram::compile(rules,2);if(!program)co_return;
     r::ProgramCursor cursor;r::ProgramInput input{.network=r::Network::tcp};
@@ -129,8 +129,8 @@ struct FakeResolver {
 auto resolve(bool& passed) -> c::task<> {
     namespace r = ::rules;
     std::vector<r::ProgramRule> rules{
-        {r::RuleSet{{},2},{r::ProgramActionKind::resolve}},
-        {r::RuleSet{{{"ip-cidr","127.0.0.0/8"}},2},{r::ProgramActionKind::route,1}}
+        {r::RuleSet{},{r::ProgramActionKind::resolve}},
+        {r::RuleSet{{{"ip-cidr","127.0.0.0/8"}}},{r::ProgramActionKind::route,1}}
     };
     auto program=r::RouteProgram::compile(rules,2);if(!program)co_return;
     r::ProgramCursor cursor;r::ProgramInput input{.explicit_domain="site.example",.port=443};
@@ -191,9 +191,9 @@ auto ech_outer_name_route(bool& passed) -> c::task<> {
     };
     auto hello = build_ech_hello("outer.example");
     std::vector<r::ProgramRule> rules{
-        {r::RuleSet{{},2},{r::ProgramActionKind::sniff}},
-        {r::RuleSet{{{"domain","outer.example"}},2},{r::ProgramActionKind::route,1},r::DomainSource::sniffed},
-        {r::RuleSet{{},2},{r::ProgramActionKind::route,0}}
+        {r::RuleSet{},{r::ProgramActionKind::sniff}},
+        {r::RuleSet{{{"domain","outer.example"}}},{r::ProgramActionKind::route,1},r::DomainSource::sniffed},
+        {r::RuleSet{},{r::ProgramActionKind::route,0}}
     };
     auto program = r::RouteProgram::compile(rules, 2); if (!program) co_return;
     r::ProgramCursor cursor; r::ProgramInput input{.network=r::Network::tcp,.port=443};

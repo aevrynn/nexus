@@ -36,7 +36,6 @@ data class SealSyncResult(
 
 data class OpenSyncResult(
     val ok: Boolean,
-    val sourceSchemaVersion: Int = 2,
     val revision: Long = 0L,
     val updatedAtMs: Long = 0L,
     val deviceLabel: String = "",
@@ -278,7 +277,6 @@ class WorkspaceSyncBridge(
             val errors = WorkspaceJsonCodec.readStringList(obj.optJSONArray("errors"))
             return OpenSyncResult(
                 ok = ok && errors.isEmpty(),
-                sourceSchemaVersion = obj.optInt("source_schema_version", 2),
                 revision = obj.optLong("revision", 0L),
                 updatedAtMs = obj.optLong("updated_at_ms", 0L),
                 deviceLabel = obj.optString("device_label", ""),

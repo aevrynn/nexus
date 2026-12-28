@@ -56,20 +56,17 @@ int main() {
     auto web_hello = build_client_hello("panel.edge.example", {"http/1.1"});
     auto site_hello = build_client_hello("static.other.com", {"h2"});
 
-    relay::SniDemuxRouter router;
-    router.add_rule({"proxy.edge.example", "h2", relay::DemuxRole::proxy_inbound, "127.0.0.1:10443"});
-    router.add_rule({"*.edge.example", "", relay::DemuxRole::web_console, "127.0.0.1:9090"});
-    router.set_fallback(relay::DemuxRole::https_site, "127.0.0.1:8443");
-
-    auto d1 = router.route(proxy_hello);
-    require(d1.matched_rule && d1.role == relay::DemuxRole::proxy_inbound && d1.target_upstream == "127.0.0.1:10443");
-    require(d1.selected_alpn == "h2" && d1.passthrough_bytes.size() == proxy_hello.size());
-
-    auto d2 = router.route(web_hello);
-    require(d2.matched_rule && d2.role == relay::DemuxRole::web_console && d2.target_upstream == "127.0.0.1:9090");
-
-    auto d3 = router.route(site_hello);
-    require(!d3.matched_rule && d3.role == relay::DemuxRole::https_site && d3.target_upstream == "127.0.0.1:8443");
+    std::array rules{relay::DemuxRule{"proxy.edge.example", "h2"}, relay::DemuxRule{"*.edge.example", ""}};
+    auto match = [&](std::span<std::uint8_t const> bytes) {
+        return relay::match_sni_rule(rules, relay::inspect_client_hello(bytes));
+    };
+    require(match(proxy_hello) == 0);
+    require(match(web_hello) == 1);
+    require(!match(site_hello));
+    auto late_alpn = build_client_hello("proxy.edge.example", {"a", "b", "c", "d", "e", "f", "g", "h", "h2"});
+    require(match(late_alpn) == 0);
+    auto other_alpn = build_client_hello("proxy.edge.example", {"http/1.1"});
+    require(match(other_alpn) == 1);
 
     // Partial ClientHello -> incomplete
     auto partial = relay::inspect_client_hello(std::span(proxy_hello).first(proxy_hello.size() - 4));
@@ -77,8 +74,7 @@ int main() {
 
     // Non-TLS HTTP -> non_tls & fallback
     std::vector<std::uint8_t> http_get{'G', 'E', 'T', ' ', '/', ' ', 'H', 'T', 'T', 'P'};
-    auto d4 = router.route(http_get);
-    require(!d4.matched_rule && d4.role == relay::DemuxRole::https_site && d4.passthrough_bytes.size() == http_get.size());
+    require(!match(http_get));
     require(relay::inspect_client_hello(http_get).status == relay::SniPeekStatus::non_tls);
 
     // Malformed TLS record length -> malformed & safe

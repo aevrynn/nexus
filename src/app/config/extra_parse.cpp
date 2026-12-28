@@ -148,12 +148,12 @@ namespace config {
                 auto v = boolean(child);
                 if (std::exchange(record_seen, true) || !v) return error("invalid tls-fragment record-fragment flag");
                 parsed.record_fragment = *v;
-            } else if (child.name == "min" || child.name == "min-bytes") {
+            } else if (child.name == "min") {
                 auto v = integer(child);
                 if (std::exchange(min_seen, true) || !v || *v < 1 || *v > 16384)
                     return error("tls-fragment min must be 1..16384");
                 parsed.min_bytes = static_cast<std::uint16_t>(*v);
-            } else if (child.name == "max" || child.name == "max-bytes") {
+            } else if (child.name == "max") {
                 auto v = integer(child);
                 if (std::exchange(max_seen, true) || !v || *v < 1 || *v > 16384)
                     return error("tls-fragment max must be 1..16384");

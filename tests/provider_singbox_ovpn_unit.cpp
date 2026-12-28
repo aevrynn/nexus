@@ -273,7 +273,7 @@ remote-random
 data-ciphers AES-256-GCM:CHACHA20-POLY1305
 tun-mtu 1400
 mssfix 1360
-keepalive 10 60
+keepalive 10 86400
 reneg-sec 3600
 pull-filter ignore "redirect-gateway"
 explicit-exit-notify 2
@@ -343,6 +343,7 @@ corp-secret-pass
                 check(ov->servers.size() == 2 && ov->remote_random, "OpenVPN multi-remote + remote-random preserved");
                 check(ov->tls_auth_mode == config::OpenVpnTlsAuthMode::tls_crypt_v2, "tls-crypt-v2 parsed");
                 check(ov->username == "corp-user" && ov->password_file.has_value(), "auth-user-pass parsed");
+                check(ov->keepalive_s == 10 && ov->keepalive_timeout_s == 86400, ".ovpn 24h timeout preserved in KDL");
                 check(ov->mss_fix == 1360 && ov->reneg_sec == 3600 && ov->explicit_exit_notify == 2, "mssfix/reneg/exit-notify parsed");
                 check(ov->pull_filters.size() == 1 && ov->pull_filters[0].prefix == "redirect-gateway", "pull-filter parsed");
             }

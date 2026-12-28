@@ -63,7 +63,7 @@ namespace {
                 inst.mmap = r.mmap;
                 inst.unconditional = !r.mmap && r.predicates.rules.empty();
                 for (auto const& pred : r.predicates.rules) {
-                    auto cm = Matcher::compile(RuleSet{{pred}, 2});
+                    auto cm = Matcher::compile(RuleSet{{pred}});
                     check(bool(cm), "oracle compile root");
                     inst.single_roots.push_back(std::move(*cm));
                 }
@@ -135,23 +135,23 @@ namespace {
         // 1. 40 consecutive pure-indexed rules (IndexedRun #1, explicit_target):
         //    mix of domain, suffix, IPv4, IPv6, and dual domain+ip rules!
         for (int i = 0; i < 15; ++i)
-            rules.push_back({RuleSet{{{"domain", std::format("host{}.run.test", i), {}}}, 2},
+            rules.push_back({RuleSet{{{"domain", std::format("host{}.run.test", i), {}}}},
                 {ProgramActionKind::route, static_cast<std::size_t>(1 + (i % 3))}});
         for (int i = 0; i < 10; ++i)
-            rules.push_back({RuleSet{{{"domain-suffix", std::format("suf{}.test", i), {}}}, 2},
+            rules.push_back({RuleSet{{{"domain-suffix", std::format("suf{}.test", i), {}}}},
                 {i % 2 ? ProgramActionKind::reject : ProgramActionKind::route, i % 2 ? 0u : 2u}});
         // Mixed domain + ip in one instruction inside IndexedRun: tests OR(yes, unknown) == yes!
-        rules.push_back({RuleSet{{{"domain", "dual-hit.test", {}}, {"ip-cidr", "198.51.100.0/24", {}}}, 2},
+        rules.push_back({RuleSet{{{"domain", "dual-hit.test", {}}, {"ip-cidr", "198.51.100.0/24", {}}}},
             {ProgramActionKind::route, 3}});
         for (int i = 0; i < 10; ++i)
-            rules.push_back({RuleSet{{{"ip-cidr", std::format("10.{}.0.0/16", i + 10), {}}}, 2},
+            rules.push_back({RuleSet{{{"ip-cidr", std::format("10.{}.0.0/16", i + 10), {}}}},
                 {ProgramActionKind::route, 4}});
         for (int i = 0; i < 5; ++i)
-            rules.push_back({RuleSet{{{"ip-cidr", std::format("2001:db8:{:x}::/48", i + 1), {}}}, 2},
+            rules.push_back({RuleSet{{{"ip-cidr", std::format("2001:db8:{:x}::/48", i + 1), {}}}},
                 {ProgramActionKind::route, 5}});
 
         // 2. Large in-memory instruction (>= 8 predicates -> local_any_index) with IPv4, IPv6, domains, suffixes + port remainder.
-        RuleSet big_local{.version = 2};
+        RuleSet big_local{};
         for (int i = 0; i < 64; ++i)
             big_local.rules.push_back({"ip-cidr", std::format("172.{}.{}.0/24", 16 + (i / 8), (i % 8) * 2), {}});
         for (int i = 0; i < 16; ++i)
@@ -164,11 +164,11 @@ namespace {
 
         // 3. Sniffed-domain IndexedRun #2 (5 rules):
         for (int i = 0; i < 5; ++i)
-            rules.push_back({RuleSet{{{"domain-suffix", std::format("snf{}.org", i), {}}}, 2},
+            rules.push_back({RuleSet{{{"domain-suffix", std::format("snf{}.org", i), {}}}},
                 {ProgramActionKind::route, 7}, DomainSource::sniffed});
 
         // 4. NXMM mmap rule:
-        RuleSet mm_set{.version = 2};
+        RuleSet mm_set{};
         mm_set.rules.push_back({"domain-suffix", "mmap-hit.net", {}});
         mm_set.rules.push_back({"ip-cidr", "203.0.113.0/24", {}});
         auto nxmm_bytes = compile_nxmm(mm_set);
@@ -179,7 +179,7 @@ namespace {
             std::make_shared<MmapMatcher const>(std::move(*mm_matcher))});
 
         // 5. Unindexed NOT/AND rule + unconditional fallback:
-        rules.push_back({RuleSet{{{"and", "", {{"port", "443", {}}, {"domain-keyword", "kw-hit", {}}}}}, 2},
+        rules.push_back({RuleSet{{{"and", "", {{"port", "443", {}}, {"domain-keyword", "kw-hit", {}}}}}},
             {ProgramActionKind::reject, 0}});
 
         auto prog = RouteProgram::compile(rules, 8);
@@ -271,17 +271,17 @@ namespace {
         // Scenario A: 500 individual main rules (250 domain-suffix + 250 ip-cidr).
         std::vector<ProgramRule> prog_rules_500;
         for (int i = 0; i < 250; ++i) {
-            RuleSet rs{{{"domain-suffix", std::format("site{:04d}.example.com", i), {}}}, 2};
+            RuleSet rs{{{"domain-suffix", std::format("site{:04d}.example.com", i), {}}}};
             prog_rules_500.push_back({rs, {ProgramActionKind::route, 1}});
         }
         for (int i = 0; i < 250; ++i) {
-            RuleSet rs{{{"ip-cidr", std::format("10.{}.{}.0/{}", i / 16, (i % 16) * 16, 20 + (i % 12)), {}}}, 2};
+            RuleSet rs{{{"ip-cidr", std::format("10.{}.{}.0/{}", i / 16, (i % 16) * 16, 20 + (i % 12)), {}}}};
             prog_rules_500.push_back({rs, {ProgramActionKind::route, 2}});
         }
         auto prog500 = *RouteProgram::compile_policy(prog_rules_500, 0, 4);
 
         // Scenario B: 50,000 GeoSite + 50,000 GeoIP (100,000 total predicates in 2 rulesets).
-        RuleSet geosite{.version = 2}, geoip{.version = 2};
+        RuleSet geosite{}, geoip{};
         geosite.rules.reserve(50000);
         geoip.rules.reserve(50000);
         for (int i = 0; i < 50000; ++i) {

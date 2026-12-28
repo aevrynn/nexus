@@ -13,17 +13,15 @@ namespace config {
         -> std::expected<std::variant<HttpUpgradeTransport, GrpcTransport, xhttp::Profile>, std::string>;
     auto validate_vless_encryption_spec(std::string_view, bool) -> std::expected<bool, std::string>;
     auto parse_finalmask(g::KdlNode const&) -> std::expected<net::finalmask::Config, std::string>;
-    auto parse_masque_inbound(Node&, InboundConfig&) -> std::expected<std::uint16_t, std::string>;
+    auto parse_masque_inbound(Node const&, InboundConfig&) -> std::expected<std::uint16_t, std::string>;
     auto parse_snell_inbound(Node const&, InboundConfig&) -> std::expected<std::uint16_t, std::string>;
     auto parse_hysteria2_inbound(Node const&, InboundConfig&) -> std::expected<std::uint16_t, std::string>;
     auto parse_shadowtls_inbound(Node const&, InboundConfig&) -> std::expected<std::uint16_t, std::string>;
     auto parse_tuic_inbound(Node const&, InboundConfig&) -> std::expected<std::uint16_t, std::string>;
     auto parse_tun_inbound(Node const&, InboundConfig&) -> std::expected<std::uint16_t, std::string>;
-    auto parse_naive_inbound(Node&, InboundConfig&) -> std::expected<std::uint16_t, std::string>;
+    auto parse_naive_inbound(Node const&, InboundConfig&) -> std::expected<std::uint16_t, std::string>;
     auto parse_inbound_multiplex(g::KdlNode const&) -> std::expected<InboundMultiplexConfig, std::string>;
     auto extract_listen_options(Node&, ListenOptions&) -> std::expected<void, std::string>;
-    auto parse_shared_inbound_tls_field(g::KdlNode const&, std::string&, std::string&, std::vector<std::string>&, bool&, bool&)
-        -> std::expected<bool, std::string>;
 
     auto fixed_tcp_inbound(Node const& node, InboundConfig& result) -> std::expected<std::uint16_t, std::string> {
         auto name = argument(node);
@@ -186,23 +184,9 @@ namespace config {
                 result.listen_ipv6 = parsed_ip->size == 16; result.listen_host = *host; result.listen_address = parsed_ip->bytes;
                 port = static_cast<std::uint16_t>(*number); listen_seen = true;
             } else if (http_cfg && child.name == "tls") {
-                if (tls_seen || child.tag || !child.arguments.empty() || !child.properties.empty()) return error("invalid HTTP inbound TLS");
-                bool reload_seen = false;
-                for (auto const& f : child.children) {
-                    auto matched = parse_shared_inbound_tls_field(f, http_cfg->certificate_provider, http_cfg->ech_key_file, http_cfg->alpn, http_cfg->cert_hot_reload, reload_seen);
-                    if (!matched) return std::unexpected(std::move(matched.error()));
-                    if (*matched) continue;
-                    auto v = scalar(f);
-                    if (!v || !absolute_path(*v)) return error("HTTP TLS requires absolute file paths");
-                    if (f.name == "certificate-file" && http_cfg->certificate_file.empty()) http_cfg->certificate_file = *v;
-                    else if (f.name == "private-key-file" && http_cfg->private_key_file.empty()) http_cfg->private_key_file = *v;
-                    else return error("unsupported or duplicate HTTP TLS field");
-                }
-                if (!http_cfg->certificate_provider.empty()) {
-                    if (!http_cfg->certificate_file.empty() || !http_cfg->private_key_file.empty() || http_cfg->cert_hot_reload)
-                        return error("HTTP TLS certificate-provider cannot be combined with static cert/key or cert-hot-reload");
-                } else if (http_cfg->certificate_file.empty() || http_cfg->private_key_file.empty())
-                    return error("HTTP TLS requires certificate-file and private-key-file or certificate-provider");
+                if (tls_seen) return error("duplicate HTTP inbound TLS");
+                if (auto ok = kdl::parse_inbound_tls(child, *http_cfg, &http_cfg->alpn); !ok)
+                    return std::unexpected(std::move(ok.error()));
                 http_cfg->has_tls = true; tls_seen = true;
             } else if (http_cfg && (child.name == "http2" || child.name == "http3" || child.name == "connect-udp")) {
                 auto v = boolean(child);
@@ -355,7 +339,7 @@ namespace config {
                             return error("inbound Reality missing required fields");
                         continue;
                     }
-                    auto matched = parse_shared_inbound_tls_field(field, vless->certificate_provider, vless->ech_key_file, vless->alpn, vless->cert_hot_reload, reload_seen);
+                    auto matched = kdl::parse_shared_inbound_tls_field(field, vless->certificate_provider, vless->ech_key_file, &vless->alpn, vless->cert_hot_reload, reload_seen);
                     if (!matched) return std::unexpected(std::move(matched.error()));
                     if (*matched) continue;
                     auto path = scalar(field);

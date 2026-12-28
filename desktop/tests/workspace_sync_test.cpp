@@ -105,6 +105,11 @@ namespace {
             R"({"ok":true,"uri":"nexus://share/v1/eyJzY2hlbWFfdmVyc2lvbiI6MX0","exported_count":2,"warnings":[],"errors":[]})");
         expect(ex.ok && ex.uri.starts_with("nexus://share/v1/") && ex.exported_count == 2, "export-share JSON parsed");
 
+        expect(desktop::parse_sync_envelope_meta(R"({"format":"nexus-sync-v1","ciphertext_b64":"AQID"})").valid,
+               "recognize the core sync envelope format");
+        expect(!desktop::parse_sync_envelope_meta(R"({"format":"nexus-sync-v2","ciphertext_b64":"AQID"})").valid,
+               "workspace version must not be treated as the envelope version");
+
         auto im = desktop::parse_share_import_json(
             R"({"ok":true,"imported_ids":["p1","p2"],"warnings":["remapped"],"errors":[],"workspace_json":"{}"})");
         expect(im.ok && im.imported_ids.size() == 2 && im.workspace_json == "{}", "import-share JSON parsed");
@@ -261,13 +266,13 @@ namespace {
     auto test_subscription_crud_and_latency_sync_v2() -> void {
         desktop::WorkspaceDocument doc = desktop::make_default_workspace();
         auto const base_subs = doc.subscriptions.size();
-        auto bad = desktop_ui_helpers::upsert_subscription_v2(doc, "", "Bad", "node_list", "imported_graph", "file:///etc/passwd", 0, "", "", "", "");
+        auto bad = desktop_ui_helpers::upsert_subscription_v2(doc, "", "Bad", "node_list", "imported_graph", "file:///etc/passwd", "", "", "", "");
         expect(!bad.has_value(), "reject unsafe subscription scheme");
         auto rem = desktop_ui_helpers::upsert_subscription_v2(
-            doc, "", "Provider-A", "full_config", "imported_graph", "https://sub.example.net/feed", 60, "HK|JP", "Expire", "Nexus/2", "ob-relay");
+            doc, "", "Provider-A", "full_config", "imported_graph", "https://sub.example.net/feed", "HK|JP", "Expire", "Nexus/2", "ob-relay");
         expect(rem.has_value() && rem->is_remote && doc.subscriptions.size() == base_subs + 1, "create v2 subscription");
         auto ren = desktop_ui_helpers::upsert_subscription_v2(
-            doc, rem->id, "Provider-A-Renamed", "full_config", "raw_kdl", "https://sub.example.net/feed", 30, "", "", "", "");
+            doc, rem->id, "Provider-A-Renamed", "full_config", "raw_kdl", "https://sub.example.net/feed", "", "", "", "");
         bool renamed_ok = false;
         for (auto const& s : doc.subscriptions)
             if (s.id == rem->id && s.name == "Provider-A-Renamed" && s.full_config_mode == "raw_kdl") renamed_ok = true;

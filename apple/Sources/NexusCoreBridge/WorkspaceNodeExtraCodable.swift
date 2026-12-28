@@ -43,7 +43,6 @@ extension WorkspaceNodeExtraConfig: Codable {
         self.endpointSystem = try c.decodeIfPresent(Bool.self, forKey: .endpointSystem) ?? false
         self.endpointInterfaceName = try c.decodeIfPresent(String.self, forKey: .endpointInterfaceName) ?? ""
         self.endpointOnDemand = try c.decodeIfPresent(Bool.self, forKey: .endpointOnDemand) ?? false
-        self.l3UdpMapping = try c.decodeIfPresent(String.self, forKey: .l3UdpMapping) ?? ""
         self.l3IdleTimeoutS = try c.decodeIfPresent(Int.self, forKey: .l3IdleTimeoutS) ?? 0
         self.tsControlUrl = try c.decodeIfPresent(String.self, forKey: .tsControlUrl) ?? ""
         self.tsAuthKey = try c.decodeIfPresent(String.self, forKey: .tsAuthKey) ?? ""
@@ -124,7 +123,6 @@ extension WorkspaceNodeExtraConfig: Codable {
         if endpointSystem { try c.encode(endpointSystem, forKey: .endpointSystem) }
         if !endpointInterfaceName.isEmpty { try c.encode(endpointInterfaceName, forKey: .endpointInterfaceName) }
         if endpointOnDemand { try c.encode(endpointOnDemand, forKey: .endpointOnDemand) }
-        if !l3UdpMapping.isEmpty { try c.encode(l3UdpMapping, forKey: .l3UdpMapping) }
         // Core wire default is 0; always encode explicit non-zero values (including 120).
         if l3IdleTimeoutS != 0 { try c.encode(l3IdleTimeoutS, forKey: .l3IdleTimeoutS) }
         if !tsControlUrl.isEmpty { try c.encode(tsControlUrl, forKey: .tsControlUrl) }

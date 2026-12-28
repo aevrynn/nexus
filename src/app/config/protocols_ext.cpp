@@ -75,7 +75,7 @@ namespace config {
     auto parse_quic_tls_block(Node const& child, std::string& sni, std::string& ca,
                               TlsKeyExchange& exchange, TlsFingerprint& fp, QuicEchOptions& ech,
                               std::vector<std::array<std::uint8_t,32>>& pins,
-                              std::vector<std::string>& alpn, std::string_view label,
+                              std::string_view label,
                               std::vector<std::uint8_t>* remote_public_key_spki = nullptr,
                               bool require_explicit_verify_and_sni = true)
         -> std::expected<void, std::string> {
@@ -92,10 +92,8 @@ namespace config {
                 auto parsed = parse_masque_spki_der(*val);
                 if (!parsed) return error("invalid " + std::string(label) + " TLS remote-public-key: " + parsed.error());
                 *remote_public_key_spki = std::move(*parsed);
-            } else if (field.name == "certificate-sha256" || field.name == "peer-fingerprint") {
+            } else if (field.name == "certificate-sha256") {
                 if (auto ok = parse_certificate_sha256(field, pins); !ok) return std::unexpected(ok.error());
-            } else if (field.name == "alpn") {
-                if (auto ok = parse_alpn_list(field, alpn); !ok) return std::unexpected(ok.error());
             } else if (field.name == "key-exchange" && !kx_seen && val) {
                 if (*val == "x25519") exchange = TlsKeyExchange::x25519;
                 else if (*val == "x25519-mlkem768") exchange = TlsKeyExchange::x25519_mlkem768;
@@ -146,7 +144,7 @@ namespace config {
                 auth = true;
             } else if (child.name == "tls") {
                 if (tls) return error("duplicate TUIC TLS");
-                if (auto ok = parse_quic_tls_block(child, cfg.server_name, cfg.ca_file, cfg.key_exchange, cfg.fingerprint, cfg.ech, cfg.certificate_sha256, cfg.alpn, "TUIC"); !ok)
+                if (auto ok = parse_quic_tls_block(child, cfg.server_name, cfg.ca_file, cfg.key_exchange, cfg.fingerprint, cfg.ech, cfg.certificate_sha256, "TUIC"); !ok)
                     return std::unexpected(ok.error());
                 tls = true;
             } else if (child.name == "congestion-control") {
@@ -173,7 +171,7 @@ namespace config {
             } else if (child.name == "connect-timeout-ms") {
                 auto v = connect_timeout(child); if (to || !v) return error("invalid TUIC connect-timeout-ms");
                 cfg.connect_timeout_ms = *v; to = true;
-            } else if (child.name == "bootstrap-resolver" || child.name=="domain-resolver" || child.name == "detour") {
+            } else if (child.name == "domain-resolver" || child.name == "detour") {
                 auto v = scalar(child); auto& t = child.name == "detour" ? cfg.detour : cfg.bootstrap_resolver;
                 if (t || !v || !valid_name(*v)) return error("invalid TUIC outbound dependency");
                 t = *v;
@@ -217,7 +215,7 @@ namespace config {
                 cfg.bearer_file = *f; auth = true;
             } else if (child.name == "tls") {
                 if (tls) return error("duplicate MASQUE TLS");
-                if (auto ok = parse_quic_tls_block(child, cfg.server_name, cfg.ca_file, cfg.key_exchange, cfg.fingerprint, cfg.ech, cfg.certificate_sha256, cfg.alpn, "MASQUE", &cfg.remote_public_key_spki); !ok)
+                if (auto ok = parse_quic_tls_block(child, cfg.server_name, cfg.ca_file, cfg.key_exchange, cfg.fingerprint, cfg.ech, cfg.certificate_sha256, "MASQUE", &cfg.remote_public_key_spki); !ok)
                     return std::unexpected(ok.error());
                 tls = true;
             } else if (child.name == "handshake-timeout-ms") {
@@ -232,7 +230,7 @@ namespace config {
             } else if (child.name == "connect-timeout-ms") {
                 auto v = connect_timeout(child); if (to || !v) return error("invalid MASQUE connect-timeout-ms");
                 cfg.connect_timeout_ms = *v; to = true;
-            } else if (child.name == "bootstrap-resolver" || child.name=="domain-resolver" || child.name == "detour") {
+            } else if (child.name == "domain-resolver" || child.name == "detour") {
                 auto v = scalar(child);
                 auto& setting = child.name == "detour" ? cfg.detour : cfg.bootstrap_resolver;
                 if (setting || !v || !valid_name(*v)) return error("invalid MASQUE " + child.name);

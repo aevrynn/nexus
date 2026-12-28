@@ -113,7 +113,6 @@ class AuditFixesPassC2Test {
     @Test
     fun `C-M20 extractInboundTagFromKdl derives tag from snapshot even if lastCompose differs`() {
         val snapshotKdl = """
-            schema-version 1
             inbounds {
               inbound "tun-boot-in" type="tun" {
                 mtu 1400
@@ -125,6 +124,6 @@ class AuditFixesPassC2Test {
         """.trimIndent()
         assertEquals("tun-boot-in", extractInboundTagFromKdl(snapshotKdl, preferred = "stale-inbound"))
         assertEquals("mixed-in", extractInboundTagFromKdl(snapshotKdl, preferred = "mixed-in"))
-        assertEquals("fallback-tag", extractInboundTagFromKdl("schema-version 1\n", preferred = "fallback-tag"))
+        assertEquals("fallback-tag", extractInboundTagFromKdl("workers 1\n", preferred = "fallback-tag"))
     }
 }

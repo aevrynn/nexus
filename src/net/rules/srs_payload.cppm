@@ -292,7 +292,7 @@ namespace rules {
         if(bytes.size()>max_input_bytes)return std::unexpected(Error{ErrorCode::limit,"SRS payload exceeds 256 MiB"});
         Reader reader{bytes,0,0,ip_cidr_match_source,lenient};auto count=reader.varint();
         if(!count || !*count || *count>max_rules)return failure("invalid SRS rule count");
-        RuleSet result{{},2};
+        RuleSet result{};
         for(std::uint64_t i=0;i<*count;++i) {
             auto rule=read_rule(reader,1);if(!rule)return std::unexpected(std::move(rule.error()));
             if(*rule) result.rules.push_back(std::move(**rule));

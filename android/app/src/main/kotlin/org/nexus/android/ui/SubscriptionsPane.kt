@@ -61,7 +61,6 @@ internal fun SubscriptionsPane(
     var subName by retain { mutableStateOf("") }
     var subUrl by retain { mutableStateOf("") }
     var kindWire by retain { mutableStateOf(SubscriptionKind.NODE_LIST.wire) }
-    var autoMin by retain { mutableStateOf("0") }
     var incRegex by retain { mutableStateOf("") }
     var excRegex by retain { mutableStateOf("") }
     var userAgent by retain { mutableStateOf("") }
@@ -71,7 +70,7 @@ internal fun SubscriptionsPane(
     fun resetForm() {
         editingSubId = ""; subName = ""; subUrl = ""
         kindWire = SubscriptionKind.NODE_LIST.wire
-        autoMin = "0"; incRegex = ""; excRegex = ""; userAgent = ""; defaultDetourId = ""
+        incRegex = ""; excRegex = ""; userAgent = ""; defaultDetourId = ""
     }
 
     val detourDisplay = remember(defaultDetourId, state.document) {
@@ -107,9 +106,8 @@ internal fun SubscriptionsPane(
                     OutlinedTextField(subUrl, { subUrl = it }, label = { Text("订阅链接") }, shape = RoundedCornerShape(10.dp), singleLine = true, modifier = Modifier.weight(0.62f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(incRegex, { incRegex = it }, label = { Text("包含正则") }, shape = RoundedCornerShape(10.dp), singleLine = true, modifier = Modifier.weight(0.36f))
-                    OutlinedTextField(excRegex, { excRegex = it }, label = { Text("排除正则") }, shape = RoundedCornerShape(10.dp), singleLine = true, modifier = Modifier.weight(0.36f))
-                    OutlinedTextField(autoMin, { autoMin = it.filter(Char::isDigit) }, label = { Text("更新间隔 (分)") }, shape = RoundedCornerShape(10.dp), singleLine = true, modifier = Modifier.weight(0.32f))
+                    OutlinedTextField(incRegex, { incRegex = it }, label = { Text("包含正则") }, shape = RoundedCornerShape(10.dp), singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(excRegex, { excRegex = it }, label = { Text("排除正则") }, shape = RoundedCornerShape(10.dp), singleLine = true, modifier = Modifier.weight(1f))
                 }
 
                 PickerTriggerRow(
@@ -139,7 +137,6 @@ internal fun SubscriptionsPane(
                                 url = subUrl.trim(),
                                 moreUrls = existing?.moreUrls.orEmpty(),
                                 enabled = existing?.enabled ?: true,
-                                autoUpdateMinutes = autoMin.toIntOrNull() ?: 0,
                                 userAgent = userAgent.trim(),
                                 requestHeaders = existing?.requestHeaders.orEmpty(),
                                 usage = existing?.usage ?: org.nexus.android.bridge.workspace.SubscriptionUsage(),
@@ -176,7 +173,6 @@ internal fun SubscriptionsPane(
                             subName = sub.name
                             subUrl = sub.url
                             kindWire = sub.kind.wire
-                            autoMin = "${sub.autoUpdateMinutes}"
                             incRegex = sub.includeRegex
                             excRegex = sub.excludeRegex
                             userAgent = sub.userAgent
@@ -255,7 +251,6 @@ private fun SubscriptionRowCard(
                                     .format(SUB_UPDATED_FORMATTER),
                             )
                         }
-                        if (sub.autoUpdateMinutes > 0) add("每 ${sub.autoUpdateMinutes} 分")
                     }.joinToString(" · ")
                     Text(meta, style = NexusNumericStyles.monoBadge, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }

@@ -142,21 +142,6 @@ NEXUS_CORE_EXPORT int nexus_core_workspace_import_share(
     char* err_buf, size_t err_cap);
 
 /// Seals canonical Layer 1 `workspace_json` into an E2EE `nexus-sync-v1` envelope (scrypt + XChaCha20-Poly1305).
-NEXUS_CORE_EXPORT int nexus_core_workspace_seal_sync(
-    const char* workspace_json,
-    const char* passphrase,
-    const char* device_label,
-    char* out_buf, size_t out_cap, size_t* out_len,
-    char* err_buf, size_t err_cap);
-
-/// Opens and verifies an E2EE `nexus-sync-v1` envelope back into canonical Layer 1 `workspace_json`.
-NEXUS_CORE_EXPORT int nexus_core_workspace_open_sync(
-    const char* envelope_json,
-    const char* passphrase,
-    char* out_buf, size_t out_cap, size_t* out_len,
-    char* err_buf, size_t err_cap);
-
-/// Seals canonical Layer 1 `workspace_json` into an E2EE `nexus-sync-v1` envelope (scrypt + XChaCha20-Poly1305).
 /// When `secrets_dir` is non-null/non-empty, managed secret files referenced by custom_kdl are bundled.
 NEXUS_CORE_EXPORT int nexus_core_workspace_seal_sync_v2(
     const char* workspace_json,

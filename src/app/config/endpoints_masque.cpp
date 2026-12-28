@@ -10,12 +10,10 @@ namespace config {
     auto dns_ipv4(std::string_view) -> std::optional<std::array<std::uint8_t, 4>>;
     auto dns_ipv6(std::string_view) -> std::optional<std::array<std::uint8_t, 16>>;
     auto parse_quic_tls_block(Node const&, std::string&, std::string&, TlsKeyExchange&, TlsFingerprint&,
-        QuicEchOptions&, std::vector<std::array<std::uint8_t, 32>>&, std::vector<std::string>&,
+        QuicEchOptions&, std::vector<std::array<std::uint8_t, 32>>&,
         std::string_view, std::vector<std::uint8_t>* = nullptr, bool = true) -> std::expected<void, std::string>;
-    auto parse_shared_inbound_tls_field(g::KdlNode const&, std::string&, std::string&,
-        std::vector<std::string>&, bool&, bool&) -> std::expected<bool, std::string>;
     auto valid_ep_cidr(std::string_view, bool = false, bool = true) -> bool;
-    auto parse_endpoint_l3_field(Node const&, EndpointL3Options&, std::uint16_t&, std::uint16_t = 68, std::uint16_t = 65535)
+    auto parse_endpoint_l3_field(Node const&, EndpointL3Options&, std::uint16_t&, std::uint16_t, std::uint16_t, bool = false)
         -> std::expected<bool, std::string>;
     auto parse_endpoint_dial_field(Node const&, std::optional<std::string>&, std::optional<std::string>&,
         TcpSocketOptions&, std::string_view) -> std::expected<void, std::string>;
@@ -72,7 +70,7 @@ namespace config {
         bool srv = false, auth_h = false, cred = false, tls_s = false, ver = false, fb = false;
         bool path_s = false, proto_s = false, hs_to = false, idle_to = false, conn_to = false, nb = false;
         for (auto const& c : node.children) {
-            if (auto matched = parse_endpoint_l3_field(c, out.l3, l3_seen, 1280, 1500); !matched)
+            if (auto matched = parse_endpoint_l3_field(c, out.l3, l3_seen, 1280, 1500, true); !matched)
                 return std::unexpected(matched.error());
             else if (*matched) continue;
 
@@ -125,10 +123,10 @@ namespace config {
             } else if (c.name == "tls") {
                 if (tls_s) return error("duplicate MASQUE client tls");
                 if (auto ok = parse_quic_tls_block(c, out.server_name, out.ca_file, out.key_exchange, out.fingerprint,
-                        out.ech, out.certificate_sha256, out.alpn, "MASQUE", &out.remote_public_key_spki, false); !ok)
+                        out.ech, out.certificate_sha256, "MASQUE", &out.remote_public_key_spki, false); !ok)
                     return std::unexpected(ok.error());
                 tls_s = true;
-            } else if (c.name == "local-address" || c.name == "address") {
+            } else if (c.name == "local-address") {
                 if (c.tag || !c.properties.empty() || !c.children.empty() || c.arguments.empty())
                     return error("invalid MASQUE local-address");
                 for (auto const& a : c.arguments) {
@@ -146,7 +144,7 @@ namespace config {
                     } else return error("invalid MASQUE local-address IP");
                     out.local_addresses.push_back(*s);
                 }
-            } else if (c.name == "advertise-routes" || c.name == "advertise-route") {
+            } else if (c.name == "advertise-routes") {
                 if (c.tag || !c.properties.empty() || !c.children.empty() || c.arguments.empty())
                     return error("invalid MASQUE advertise-routes");
                 for (auto const& a : c.arguments) {
@@ -175,6 +173,10 @@ namespace config {
             }
         }
         if (!srv) return error("MASQUE client endpoint requires server");
+        if ((l3_seen & (1u << 4)) && !out.l3.on_demand)
+            return error("MASQUE idle-timeout-s requires on-demand");
+        if (out.l3.system && out.l3.on_demand)
+            return error("MASQUE system TUN does not support on-demand");
         if (out.server_name.empty()) out.server_name = out.host;
         if (out.authority.empty()) out.authority = out.server_name;
         if (out.l3.system && out.l3.interface_name.empty()) out.l3.interface_name = "masque0";
@@ -201,30 +203,10 @@ namespace config {
                 else return error("MASQUE server listen host must be numeric IP");
                 out.listen_host = *h; out.listen_port = static_cast<std::uint16_t>(*port); ls = true;
             } else if (c.name == "tls") {
-                if (tls_s || c.tag || !c.arguments.empty() || !c.properties.empty())
-                    return error("invalid MASQUE server tls");
-                bool reload_seen = false;
-                for (auto const& tc : c.children) {
-                    auto shared = parse_shared_inbound_tls_field(tc, out.certificate_provider, out.ech_key_file,
-                        out.alpn, out.cert_hot_reload, reload_seen);
-                    if (!shared) return std::unexpected(shared.error());
-                    if (*shared) continue;
-                    if (tc.name == "certificate-file") {
-                        auto v = scalar(tc);
-                        if (!out.certificate_file.empty() || !v || !absolute_path(*v)) return error("invalid MASQUE server certificate-file");
-                        out.certificate_file = *v;
-                    } else if (tc.name == "private-key-file") {
-                        auto v = scalar(tc);
-                        if (!out.private_key_file.empty() || !v || !absolute_path(*v)) return error("invalid MASQUE server private-key-file");
-                        out.private_key_file = *v;
-                    } else return error("unsupported MASQUE server tls field: " + tc.name);
-                }
-                bool has_prov = !out.certificate_provider.empty();
-                bool has_files = !out.certificate_file.empty() && !out.private_key_file.empty();
-                if (has_prov ? (!out.certificate_file.empty() || !out.private_key_file.empty() || out.cert_hot_reload) : !has_files)
-                    return error("MASQUE server tls requires certificate-file+private-key-file or certificate-provider");
+                if (tls_s) return error("duplicate MASQUE server tls");
+                if (auto ok = kdl::parse_inbound_tls(c, out); !ok) return ok;
                 tls_s = true;
-            } else if (c.name == "version" || c.name == "versions") {
+            } else if (c.name == "version") {
                 if (ver_s || c.tag || !c.properties.empty() || !c.children.empty() || c.arguments.empty())
                     return error("invalid MASQUE server version");
                 out.versions.clear();
@@ -250,10 +232,10 @@ namespace config {
                     return std::unexpected(ok.error());
                 cred = true;
             } else if (c.name == "address" || c.name == "client-address" || c.name == "advertise-routes" ||
-                       c.name == "advertise-route" || c.name == "allow-ip") {
+                       c.name == "allow-ip") {
                 if (c.tag || !c.properties.empty() || !c.children.empty() || c.arguments.empty())
                     return error("invalid MASQUE server " + c.name);
-                bool allow_zero = c.name == "advertise-routes" || c.name == "advertise-route" || c.name == "allow-ip";
+                bool allow_zero = c.name == "advertise-routes" || c.name == "allow-ip";
                 bool strict_net = c.name != "address" && c.name != "client-address";
                 auto& dst = c.name == "address" ? out.addresses :
                             c.name == "client-address" ? out.client_addresses :

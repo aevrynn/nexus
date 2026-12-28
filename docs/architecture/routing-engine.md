@@ -1,6 +1,6 @@
 # 路由匹配流水线与配置代次
 
-有序路由（`rules::RouteProgram`）与编译索引（`rules::Matcher` / `NXMM`）统一驱动 Nexus 生产数据面；`schema-version 2` 谓词支持 AND/OR/NOT 及目标/来源/进程/协议/网络等全量条件，并为单条大型规则集、连续纯索引指令段及 `NXMM` 零拷贝规则集提供 $O(\log N)$ 零堆分配求值，详见[规则集说明](../configuration/rule-sets.md)。
+有序路由（`rules::RouteProgram`）与编译索引（`rules::Matcher` / `NXMM`）统一驱动 Nexus 生产数据面；谓词支持 AND/OR/NOT 及目标/来源/进程/协议/网络等全量条件，并为单条大型规则集、连续纯索引指令段及 `NXMM` 零拷贝规则集提供 $O(\log N)$ 零堆分配求值，详见[规则集说明](../configuration/rule-sets.md)。
 
 ## 有序路由（`RouteProgram`）编译优化
 

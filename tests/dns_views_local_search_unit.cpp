@@ -186,8 +186,7 @@ namespace {
     }
 
     auto view_config() -> void {
-        std::string const skeleton=R"kdl(schema-version 1
-role "client"
+        std::string const skeleton=R"kdl(
 inbounds { inbound "app" type="socks5" { listen host="127.0.0.1" port=12345; authentication "none"; }; }
 outbounds {
 outbound "direct" type="direct"
@@ -212,7 +211,7 @@ routing { final "edge"; }
         server "wire" type="udp" host="127.0.0.1" port=20053
         server "fallback" type="udp" host="127.0.0.1" port=20054
     }
-    rules { - domain="edge.test" server="wire"; }
+    rules { - domain="edge.test" to="wire"; }
     view "dial" final="fallback"
     final "wire"
 })kdl";
@@ -226,7 +225,7 @@ routing { final "edge"; }
         server "wire" type="udp" host="127.0.0.1" port=20053
         server "loop" type="tls" host="127.0.0.1" port=853 server-name="resolver.test" ca-file="/tmp/ca.pem" detour="edge"
     }
-    rules { - domain="edge.test" server="loop"; }
+    rules { - domain="edge.test" to="loop"; }
     view "dial" final="wire"
 })kdl";
         auto direct=parse("dial",cycle);
@@ -242,9 +241,9 @@ routing { final "edge"; }
 
         std::string multi=R"kdl(dns {
     rules {
-        - domain="edge.test" server="wire"
-        - domain="other.test" server="fallback"
-        - domain="repeat.test" server="wire"
+        - domain="edge.test" to="wire"
+        - domain="other.test" to="fallback"
+        - domain="repeat.test" to="wire"
     }
     view "dial" final="wire"
     view "other" final="loop"
@@ -259,7 +258,8 @@ routing { final "edge"; }
               ok->dns->rules[2].server==0,"views share rule targets but not fallback edges");
         auto fallback=parse("other",multi);
         check(!fallback && fallback.error().contains("dependency cycle"),"cycle through second view fallback rejected");
-        multi.replace(multi.find("server=\"fallback\""),17,"server=\"loop\"");
+        constexpr std::string_view fallback_rule="to=\"fallback\"";
+        multi.replace(multi.find(fallback_rule),fallback_rule.size(),"to=\"loop\"");
         auto route=parse("dial",multi);
         check(!route && route.error().contains("dependency cycle"),"shared view rule cycle rejected");
     }
@@ -270,7 +270,7 @@ routing { final "edge"; }
             return ProgramInput{.ip=ip,.port=port,.network=Network::udp,.dns_query=query};
         };
         auto predicate=[](std::string type,std::string value) {
-            return RuleSet{{Rule{std::move(type),std::move(value),{}}},2};
+            return RuleSet{{Rule{std::move(type),std::move(value),{}}}};
         };
         std::array instructions{
             ProgramRule{predicate("port","5354"),{ProgramActionKind::hijack_dns}},
@@ -307,7 +307,7 @@ routing { final "edge"; }
             r.has_rule_set = true;
             rules::RuleSet rs{{rules::Rule{"and", "", {
                 rules::Rule{"domain", std::move(dom), {}},
-                rules::Rule{std::move(pred_type), std::move(pred_val), {}}}}}, 2};
+                rules::Rule{std::move(pred_type), std::move(pred_val), {}}}}}};
             check(policy::bind_dns_rule_set(r, std::move(rs)), "bind B-M7 dns rule set");
             return r;
         };

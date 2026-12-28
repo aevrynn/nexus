@@ -36,7 +36,7 @@ outbounds {
 | --- | --- | --- | --- |
 | `connect-timeout-ms` | `1..3600000`（默认 `10000`） | 所有非 `block` 出站 | 建连超时毫秒数。 |
 | `detour` | 有效出站/端点/`selector` 标签 | 除 `direct`/`block` 外所有叶出站 | 不可指向 `block` 或自动策略组；不可成环；UDP/QUIC 协议需数据报能力目标。 |
-| `domain-resolver` / `bootstrap-resolver` | DNS 服务器或 `view` 名 | 除 `direct`/`block` 外所有叶出站 | 两个完全等价的别名；需配置 `dns` 且服务器 `host` 为域名（非 IPv4 字面量）。 |
+| `domain-resolver` | DNS 服务器或 `view` 名 | 除 `direct`/`block` 外所有叶出站 | 需配置 `dns` 且服务器 `host` 为域名。 |
 | `netns` | POSIX 绝对路径（`< 4096` B） | 物理直连套接字 | 与 `auto-detect-interface` 及 `direct { network }` 互斥。 |
 | `protect-path` | POSIX 绝对路径（`< 108` B） | 物理直连套接字 | Android 免 Root `VpnService.protect()` UDS 保护套接字路径。 |
 | `bind-interface` | 合法网卡名（`1..15` B） | 物理直连套接字 | 与 `direct { network }` 互斥。 |
@@ -48,11 +48,11 @@ outbounds {
 | `udp-fragment` | `#bool` | 物理直连套接字 | — |
 | `bind-address-no-port` | `#bool` | 仅 TCP 物理套接字 | `IP_BIND_ADDRESS_NO_PORT`。 |
 | `multipath-tcp` | `#bool` | 仅 TCP 物理套接字 | 客户端 MPTCP。 |
-| `tcp-keepalive` | `#bool`（**仅标量布尔**） | 仅 TCP 物理套接字 | 注意：出站拨号 `tcp-keepalive` 不支持行内属性/子块；`#false` 与探测参数互斥。 |
+| `tcp-keepalive` | `#bool` | 仅 TCP 物理套接字 | 指定任一探测参数即启用保活，`#false` 与探测参数互斥。 |
 | `tcp-keepalive-idle-seconds` | `1..32767` | 仅 TCP 物理套接字 | — |
 | `tcp-keepalive-interval-seconds` | `1..32767` | 仅 TCP 物理套接字 | — |
 | `tcp-keepalive-count` | `1..127` | 仅 TCP 物理套接字 | — |
-| `tcp-fast-open` | `#bool` | `direct`、`vless`、`shadowsocks`、`trojan`、`anytls`、`snell`、`ssh`、`naive`(H2)、`socks5`、`http-connect`(非 H3) | 不可与 `detour` 或 `vless` XHTTP 同用；`hysteria2`/`tuic`/`masque`/`shadowtls` 不支持。 |
+| `tcp-fast-open` | `#bool` | `direct`、`vless`、`shadowsocks`、`trojan`、`anytls`、`snell`、`ssh`、`shadowtls`、`naive`(H2)、`socks5`、`http-connect`(非 H3) | 不可与 `detour` 或 `vless` XHTTP 同用；`hysteria2`/`tuic`/`masque` 不支持。 |
 
 ---
 
@@ -65,16 +65,16 @@ outbounds {
 | `server-name` | 主机名（`1..253` B） | **必填** | TLS SNI 与证书主机名校验目标。 |
 | `verify` | `#true`（仅接受 `#true`） | **必填** | 显式确认开启证书验证（VLESS REALITY 块内禁止）。 |
 | `ca-file` | 绝对路径 | 顶层 `certificate` 回退 | 与 VLESS REALITY、MASQUE `remote-public-key` 互斥。 |
-| `certificate-sha256` | `1+` 参数（64 位 Hex 或 95 位冒号 Hex，可重复） | 空 | 叶证书或叶 SPKI SHA-256 固定（含 pin-only 有效期校验）。别名 **`peer-fingerprint`** 仅在 `tuic`、`masque` 及 VPN/QUIC 端点生效。与 REALITY / `remote-public-key` 互斥。 |
-| `alpn` | `1+` 字符串参数（可重复，唯一） | 空 | 全部 TLS 出站支持。 |
+| `certificate-sha256` | `1+` 参数（64 位 Hex 或 95 位冒号 Hex，可重复） | 空 | 叶证书或叶 SPKI SHA-256 固定（含 pin-only 有效期校验）。与 REALITY / `remote-public-key` 互斥。 |
+| `alpn` | `1+` 字符串参数（可重复，唯一） | 空 | `hysteria2`、`tuic`、`masque` 固定使用 `h3`，这三种协议及 `shadowtls` 不接受此字段。 |
 | `key-exchange` | `"x25519"` \| `"x25519-mlkem768"` \| `"x25519-mlkem768-only"` | `"x25519"`（但配置浏览器/随机 `fingerprint` **或 VLESS REALITY** 且省略时默认 **`"x25519-mlkem768"`**！） | `fingerprint "tls12"` 时必须为 `"x25519"`。 |
 | `fingerprint` | 规范指纹名或版本别名（见 §2.2） | `"native"` | `tls12` 仅允许 `vless`（非 REALITY/Vision/XHTTP/ECH、默认 `record-size-limit`）、`trojan`、`anytls`、`naive`(H2)、`http-connect`(非 H3)，且禁 ECH。 |
-| `record-size-limit` | `uint16`（`64..16385`） | 未设置 | **仅 `vless`、`trojan`、`anytls`、`shadowtls`** 支持；禁 `tls12`。 |
+| `record-size-limit` | `uint16`（`64..16385`） | 未设置 | **仅 `vless`、`trojan`、`anytls`** 支持；禁 `tls12`。 |
 | `ech-dns` | `#true` | `#false` | 通过 DNS HTTPS 记录自动获取 ECHConfig（需 `dns`、`NEXUS_DNS_RESPONSE`、域名 `server-name`、TLS 1.3）；与 `ech-config-file`、`shadowtls`、REALITY、`remote-public-key` 互斥。 |
 | `ech-config-file` | 绝对路径 | `""` | 静态 ECHConfigList 文件；与 `ech-dns` 互斥。 |
 | `ech-query-server-name` | 合法非 IPv4 域名 | `""` | 覆盖 ECH DNS 查询域名；需 `ech-dns #true`。 |
-| `tls-fragment` | `#bool` 或子块（见下） | 关闭 | 支持于 `vless`（非 XHTTP H3）、`trojan`、`anytls`、`shadowtls`、`naive`（非 H3）、`http-connect`（非 H3）；在 `trojan`/`anytls`/`shadowtls` 亦可直接作为出站子节点（二选一）。子块字段：`enabled`（默认 `#true`）、`record-fragment`（默认 `#false`）、`min`/`min-bytes`（`1..16384`，默认 `10`）、`max`/`max-bytes`（`1..16384`，默认 `100`，`min <= max`）、`fallback-delay-ms`（`0..30000`，默认 `500`）。 |
-| `remote-public-key` | PEM 或严格 Base64 SPKI DER（`<= 16 KiB`） | 空 | **仅 `masque` 出站与 `masque-client` 端点**；恒定时间公钥固定，跳过 WebPKI CA 链；与 `ca-file`、`certificate-sha256`/`peer-fingerprint`、ECH 互斥。 |
+| `tls-fragment` | `#bool` 或子块（见下） | 关闭 | 仅在 `tls` 块内设置，支持 `vless`（非 XHTTP H3）、`trojan`、`anytls`、`naive`（非 H3）、`http-connect`（非 H3）。子块可设置 `enabled`（默认 `#true`）、`record-fragment`（默认 `#false`）、`min`（`1..16384`，默认 `10`）、`max`（`1..16384`，默认 `100`，`min <= max`）、`fallback-delay-ms`（`0..30000`，默认 `500`）。 |
+| `remote-public-key` | PEM 或严格 Base64 SPKI DER（`<= 16 KiB`） | 空 | **仅 `masque` 出站与 `masque-client` 端点**；恒定时间公钥固定，跳过 WebPKI CA 链；与 `ca-file`、`certificate-sha256`、ECH 互斥。 |
 
 > 客户端 mTLS（`client-cert-file` + `client-key-file`）仅存在于 `endpoints` 的 `openvpn-client` 与 `openconnect`。
 
@@ -159,9 +159,9 @@ transport "websocket" {
 | `download-settings` | 仅出站 | 子块：必填 `server`；可选 `host`、`path`、`protocol`（`h1`\|`h2`\|`h3`, def `h2`）、`tls { server-name; ca-file; verify #true; }`（`h3` 必填 `tls`） | 未设置 | 上下行物理分离通道配置。 |
 
 ### 3.4 通用多路复用 `multiplex`
-Nexus 支持 `smux`（别名 `smux-v2`）与 `h2mux`。与 sing-box `testing` 互通时，请在出站选择 `h2mux`，并在对端入站启用多路复用。当前 sing-box 默认使用 SMUX v1 帧，Nexus 只接受 SMUX v2 帧。`anytls` 不支持额外的 `multiplex`。
+Nexus 支持 `smux-v2` 与 `h2mux`。与 sing-box `testing` 互通时，请在出站选择 `h2mux`，并在对端入站启用多路复用。当前 sing-box 默认使用 SMUX v1 帧，Nexus 只接受 SMUX v2 帧。`anytls` 不支持额外的 `multiplex`。
 
-- **出站**（`vless` / `shadowsocks` / `trojan` / `snell`）：`enabled`（默认 `#true`）、`protocol`（`"smux"`\|`"smux-v2"`\|`"h2mux"`，默认 `"smux-v2"`）、`max-connections`（`1..u32_max`，默认 `4`）、`min-streams`（`1..u32_max`，默认 `4`）、`max-streams`（`0..u32_max`，默认 `0` = 不限，非零时须 `>= min-streams`）、`padding`（默认 `#false`）、`only-tcp`（默认 `#false`）。
+- **出站**（`vless` / `shadowsocks` / `trojan` / `snell`）：`enabled`（默认 `#true`）、`protocol`（`"smux-v2"`\|`"h2mux"`，默认 `"smux-v2"`）、`max-connections`（`1..u32_max`，默认 `4`）、`min-streams`（`1..u32_max`，默认 `4`）、`max-streams`（`0..u32_max`，默认 `0` = 不限，非零时须 `>= min-streams`）、`padding`（默认 `#false`）、`only-tcp`（默认 `#false`）。
 - **入站**（`vless` / `shadowsocks` / `trojan`）：`enabled`（默认 `#true`）、`padding`（默认 `#false`）、`max-streams`（`0..u32_max`，默认 `0` = 不限）。
 
 ### 3.5 正交 `finalmask` 流量遮罩
@@ -220,7 +220,7 @@ finalmask {
 
 ### 4.4 `trojan` 出站
 - **必填**：`server`、`authentication { password-file "<abs>"; }`（必须包裹在 `authentication` 块内）、`tls`（§2.1）。
-- **可选**：`tls-fragment`（块内或直写，二选一）、`transport`（`websocket`/`httpupgrade`/`grpc`）、`multiplex`、`finalmask`、`tcp-fast-open`。
+- **可选**：`tls` 块内的 `tls-fragment`、`transport`（`websocket`/`httpupgrade`/`grpc`）、`multiplex`、`finalmask`、`tcp-fast-open`。
 
 ### 4.5 `anytls` 出站
 与 `trojan` 相同（必填 `server`、`authentication { password-file ... }`、`tls`；支持 `transport`、`finalmask`、`tls-fragment`、`tcp-fast-open`），但**不支持 `multiplex`**，并新增专用 **`pool { ... }`** 连接池块：
@@ -258,14 +258,14 @@ anytls "sg-anytls" {
 
 ### 4.8 `shadowtls` 出站（ShadowTLS v3）
 - **必填**：`server`、`authentication { password-file "<abs>"; }`、`tls`（§2.1，**禁止 ECH 与 `fingerprint "tls12"`**）。
-- **可选**：`strict-tls13`（`#bool`，默认 `#true`）、`tls-fragment`（块内或直写）。常作为下层 `detour` 为 SS-2022 / VLESS 提供外层伪装。
+- **可选**：`strict-tls13`（`#bool`，默认 `#true`）、`tcp-fast-open`。常作为下层 `detour` 为 SS-2022 / VLESS 提供外层伪装。
 
 ### 4.9 `tuic` 出站（TUIC v5）
-- **必填**：`server`、`authentication { uuid-file "<abs>"; password-file "<abs>"; }`、`tls`（§2.1，支持 `peer-fingerprint` 别名与 ECH，禁 `tls12`）。
+- **必填**：`server`、`authentication { uuid-file "<abs>"; password-file "<abs>"; }`、`tls`（§2.1，支持 `certificate-sha256` 与 ECH，禁 `tls12`）。
 - **可选**：`congestion-control`（`"cubic"`\|`"reno"`\|`"bbr"`，默认 `"cubic"`）、`udp-over-stream`（`#bool`，默认 `#false`）、`zero-rtt-handshake`（`#bool`，默认 `#false`）、`heartbeat-ms`（`1..3600000`，默认 `10000`）、`handshake-timeout-ms`（`1..3600000`，默认 `10000`）、`idle-timeout-ms`（`1..86400000`，默认 `30000`）、`native-bytes`（`65536..1073741824`，默认 `8388608`）、`finalmask { udp { ... }; }`（仅 `udp`）。仅接受非 TCP 物理拨号选项。
 
 ### 4.10 `masque` 出站（HTTP/3 `CONNECT-UDP` / `CONNECT-IP`）
-- **必填**：`server`、`authority`、`authentication { bearer-file "<abs>"; }`、`tls`（支持 `peer-fingerprint`、ECH，或互斥的 `remote-public-key` 独立 SPKI 公钥固定）。
+- **必填**：`server`、`authority`、`authentication { bearer-file "<abs>"; }`、`tls`（支持 `certificate-sha256`、ECH，或互斥的 `remote-public-key` 独立 SPKI 公钥固定）。
 - **可选**：`mode "connect-udp"|"connect-ip"`（默认 `"connect-udp"`；L3 场景更推荐使用顶层 `endpoints { masque-client }`）、`handshake-timeout-ms`（默认 `10000`）、`idle-timeout-ms`（默认 `300000`）、`native-bytes`（`65536..1073741824`，默认 `8388608`）。
 - **仅 `mode "connect-ip"` 允许**：`protocol`（默认 `"connect-ip"`）、`path`（默认 `"/.well-known/masque/ip/*/*/"`）、可重复 `header "<name>" "<val>"`、`mtu`（`68..1500`，默认 `1280`）、可重复 `local-address`。
 
@@ -280,13 +280,13 @@ Naive 的 H2 和 H3 出站可同时设置 `stream-receive-window` 和 `connectio
 Naive 和支持复用连接的 HTTP CONNECT 可用 `connection-rotation-interval "30m"` 指定连接寿命。默认关闭。到期的连接停止接收新请求，已有请求完成后释放。HTTP/1.1 不支持该选项。
 
 - **必填**：`server`、`authentication username="<u>" password-file="<abs>"`（**行内属性写法**，`username` 禁 `:`）、`tls`（§2.1）。
-- **可选**：`protocol`（`"h2"`\|`"https"`\|`"h3"`\|`"quic"`，默认 `"h2"`；**不支持 `"both"`**）、`padding`（`#bool`，默认 `#true`）、可重复 `extra-header "<lower-name>" "<val>"`（总预算 `<= 16384` B，禁保留头）、`max-sessions`（默认 `0` 不限）、`handshake-timeout-ms`（默认 `10000`）、`idle-timeout-ms`（默认 `60000`）、`native-bytes`（默认 `8388608`）、`tcp-fast-open`（`h3` 下禁 `#true`）。`h3` 同样禁 `tls12`、`tls-fragment` 与 TCP 拨号选项。
+- **可选**：`protocol`（`"h2"`\|`"h3"`，默认 `"h2"`；**不支持 `"both"`**）、`padding`（`#bool`，默认 `#true`）、可重复 `extra-header "<lower-name>" "<val>"`（总预算 `<= 16384` B，禁保留头）、`max-sessions`（默认 `0` 不限）、`handshake-timeout-ms`（默认 `10000`）、`idle-timeout-ms`（默认 `60000`）、`native-bytes`（默认 `8388608`）、`tcp-fast-open`（`h3` 下禁 `#true`）。`h3` 同样禁 `tls12`、`tls-fragment` 与 TCP 拨号选项。
 
 导入 Mihomo YAML 时，Naive 的 `protocol: https`（默认）映射为 `h2`，`protocol: quic` 映射为 `h3`，均仅代理 TCP 目标。显式 `protocol` 优先于旧订阅的 `network: quic`。遇到不支持的协议值会跳过该节点并记录警告。`sni` 用作 TLS 服务器名称，拨号地址仍取 `server`。
 
 ### 4.13 `socks5` 与 `http-connect` 出站
 - **共有**：必填 `server`；可选行内 `authentication username="<u>" password-file="<abs>"`（`http-connect` 禁 `:`）、`udp`（默认 `#false`：`socks5` 启用时禁非 `direct` detour；`http-connect` 启用时要求 `http-version "h3"`）、`tcp-fast-open`（`h3` 下禁 `#true`）。
-- **`http-connect` 专有**：`http-version`（`"h1"`\|`"http/1.1"`\|`"1.1"`\|`"auto"`\|`"h2"`\|`"http/2"`\|`"h3"`\|`"http/3"`，默认 `"h1"`）、`tls`（非 `h1` 必填，支持 ECH 与浏览器指纹默认 PQ）、`max-sessions`（默认 `0`）、`handshake-timeout-ms`（默认 `10000`）、`idle-timeout-ms`（默认 `60000`）、`native-bytes`（默认 `8388608`）。
+- **`http-connect` 专有**：`http-version`（`"h1"`\|`"auto"`\|`"h2"`\|`"h3"`，默认 `"h1"`）、`tls`（非 `h1` 必填，支持 ECH 与浏览器指纹默认 PQ）、`max-sessions`（默认 `0`）、`handshake-timeout-ms`（默认 `10000`）、`idle-timeout-ms`（默认 `60000`）、`native-bytes`（默认 `8388608`）。
 
 ---
 

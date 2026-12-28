@@ -10,7 +10,7 @@ import rules.rule_input;
 import cli.tun_route_sets;
 
 export namespace cli::nxmm_detail {
-    inline constexpr std::uint32_t kNxmmSidecarVersion = 1u;
+    inline constexpr std::uint32_t kNxmmSidecarVersion = 2u;
 
     [[nodiscard]] auto blake3_hex(std::string_view data) -> std::string {
         blake3::blake3_hasher hasher{};
@@ -263,7 +263,7 @@ export namespace cli::nxmm_detail {
                 return *file.inline_rules;
             }
             if (!file.url.empty() && allows_unfetched_remote && !has_seed(file.url)) {
-                rules::RuleSet placeholder{.version = 2};
+                rules::RuleSet placeholder{};
                 placeholder.rules.push_back({"domain", "remote-placeholder.invalid", {}});
                 return placeholder;
             }

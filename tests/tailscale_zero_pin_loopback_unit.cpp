@@ -167,8 +167,6 @@ auto main() -> int {
     // Parse ONE KDL config with TWO inline zero-pin Tailscale endpoints (ts-a, ts-b),
     // tailscale/openvpn/openconnect DNS servers, and tailscale certificate-provider!
     auto kdl = std::format(R"kdl(
-        schema-version 1
-        role "client"
         certificate-providers {{
             tailscale "ts-cert" endpoint="ts-a"
         }}
@@ -197,7 +195,7 @@ auto main() -> int {
                 state-dir "{}"
                 hostname "ts-a"
                 ephemeral #true
-                bootstrap-resolver "local-dns"
+                domain-resolver "local-dns"
             }}
             tailscale "ts-b" {{
                 control-url "https://control.ts.test:{}"
@@ -206,7 +204,7 @@ auto main() -> int {
                 state-dir "{}"
                 hostname "ts-b"
                 ephemeral #true
-                bootstrap-resolver "local-dns"
+                domain-resolver "local-dns"
             }}
         }}
     )kdl", mock_dns.port, ts_srv.ctrl_port, env.cert_file, env.auth_file, env.state_a,
@@ -272,8 +270,6 @@ auto main() -> int {
 
     // Verify VPN (openvpn + openconnect) DNS runtime hook & search-domain expansion via parsed KDL!
     auto vpn_kdl = std::format(R"kdl(
-        schema-version 1
-        role "client"
         dns {{
             servers {{
                 tailscale "ts-dns-a" endpoint="ts-a" accept-default-resolvers=#true accept-search-domain=#true

@@ -2,8 +2,11 @@ import std;
 import config;
 
 auto main() -> int {
-    auto shadowtls_cfg = R"(schema-version 1
-role "server"
+    auto rejects_field = [](std::string doc, std::string_view before, std::string_view field) {
+        auto pos = doc.find(before);
+        return pos != doc.npos && !config::parse_kdl(doc.insert(pos, field));
+    };
+    auto shadowtls_cfg = R"(
 inbounds {
     inbound "stls-in" type="shadowtls" {
         listen host="127.0.0.1" port=8443
@@ -18,6 +21,7 @@ outbounds {
     outbound "stls-out" type="shadowtls" {
         server host="127.0.0.1" port=8443
         strict-tls13 #false
+        tcp-fast-open #true
         authentication { password-file "/tmp/p1"; }
         tls { server-name "cover.example"; ca-file "/tmp/ca.pem"; fingerprint "chrome"; verify #true; }
     }
@@ -28,11 +32,17 @@ routing { final "stls-out"; }
     if (!stls_parsed || !stls_parsed->inbounds.front().shadowtls ||
         stls_parsed->shadowtls_outbounds.size() != 1 ||
         stls_parsed->shadowtls_outbounds.front().config.strict_tls13 ||
+        stls_parsed->shadowtls_outbounds.front().config.connection.tcp_fast_open != true ||
         stls_parsed->shadowtls_outbounds.front().config.connection.fingerprint != config::TlsFingerprint::chrome)
         return 1;
 
-    auto tuic_cfg = R"(schema-version 1
-role "server"
+    for (auto field : {R"(alpn "h2"; )", "record-size-limit 4096; ", "tls-fragment #true; "})
+        if (!rejects_field(shadowtls_cfg, "verify #true", field)) return 1;
+    for (auto field : {"multiplex { enabled #true; }; ", R"(transport "grpc" { service-name "edge"; }; )",
+                       R"(finalmask { tcp { fragment packets="tlshello" length="12-24" interval-ms="0-1"; }; }; )"})
+        if (!rejects_field(shadowtls_cfg, "strict-tls13 #false", field)) return 1;
+
+    auto tuic_cfg = R"(
 inbounds {
     inbound "tuic-in" type="tuic" {
         listen host="127.0.0.1" port=8444
@@ -48,7 +58,9 @@ outbounds {
         congestion-control "bbr"
         udp-over-stream #true
         authentication { uuid-file "/tmp/u1"; password-file "/tmp/p1"; }
-        tls { server-name "tuic.example"; ca-file "/tmp/ca.pem"; fingerprint "firefox"; verify #true; }
+        tls { server-name "tuic.example"; ca-file "/tmp/ca.pem"; fingerprint "firefox"; verify #true
+            certificate-sha256 "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        }
     }
 }
 routing { final "tuic-out"; }
@@ -57,11 +69,15 @@ routing { final "tuic-out"; }
     if (!tuic_parsed || !tuic_parsed->inbounds.front().tuic ||
         tuic_parsed->inbounds.front().tuic->congestion_control != "bbr" ||
         tuic_parsed->tuic_outbounds.size() != 1 || !tuic_parsed->tuic_outbounds.front().config.udp_over_stream ||
-        tuic_parsed->tuic_outbounds.front().config.fingerprint != config::TlsFingerprint::firefox)
+        tuic_parsed->tuic_outbounds.front().config.fingerprint != config::TlsFingerprint::firefox ||
+        tuic_parsed->tuic_outbounds.front().config.certificate_sha256.size() != 1)
         return 2;
+    auto old_pin = std::string(tuic_cfg);
+    constexpr std::string_view pin_name = "certificate-sha256";
+    old_pin.replace(old_pin.find(pin_name), pin_name.size(), "peer-fingerprint");
+    if (config::parse_kdl(old_pin)) return 2;
 
-    auto masque_out_cfg = R"(schema-version 1
-role "client"
+    auto masque_out_cfg = R"(
 inbounds {
     inbound "socks" type="socks5" {
         listen host="127.0.0.1" port=1080
@@ -85,6 +101,9 @@ routing { final "mq"; }
         mq_parsed->masque_outbounds.front().config.fingerprint != config::TlsFingerprint::safari)
         return 3;
 
+    for (auto doc : {tuic_cfg, masque_out_cfg})
+        if (!rejects_field(doc, "verify #true", R"(alpn "h3"; )")) return 3;
+
     for (auto [name, fp] : std::array<std::pair<std::string_view, config::TlsFingerprint>, 7>{
              {{"chrome", config::TlsFingerprint::chrome},
               {"firefox", config::TlsFingerprint::firefox},
@@ -98,8 +117,7 @@ routing { final "mq"; }
             return 4;
     }
 
-    auto tun_cfg = R"(schema-version 1
-role "client"
+    auto tun_cfg = R"(
 inbounds {
     inbound "tun-in" type="tun" {
         interface-name "nx-tun0"
@@ -128,19 +146,18 @@ routing { final "direct"; }
         tun_parsed->direct_tcp_options.binding.routing_mark != 42u ||
         tun_parsed->inbounds.front().tun->udp_mapping != config::UdpNatBehavior::address_port_dependent)
         return 5;
-    if (config::parse_kdl("schema-version 1\nrole \"client\"\ninbounds { inbound \"t\" type=\"tun\" { inet4-address \"10.77.0.1/24\"; endpoint-independent-nat #false; }; }\noutbounds { outbound \"d\" type=\"direct\"; }\nrouting { final \"d\"; }\n"))
+    if (config::parse_kdl("inbounds { inbound \"t\" type=\"tun\" { inet4-address \"10.77.0.1/24\"; endpoint-independent-nat #false; }; }\noutbounds { outbound \"d\" type=\"direct\"; }\nrouting { final \"d\"; }\n"))
         return 5;
-    if (config::parse_kdl("schema-version 1\nrole \"client\"\ninbounds { inbound \"t\" type=\"tun\" {\n    stack \"system\"\n    inet4-address \"10.77.0.1/24\"\n}; }\noutbounds { outbound \"d\" type=\"direct\"; }\nrouting { final \"d\"; }\n"))
+    if (config::parse_kdl("inbounds { inbound \"t\" type=\"tun\" {\n    stack \"system\"\n    inet4-address \"10.77.0.1/24\"\n}; }\noutbounds { outbound \"d\" type=\"direct\"; }\nrouting { final \"d\"; }\n"))
         return 5;
-    if (config::parse_kdl("schema-version 1\nrole \"client\"\ninbounds { inbound \"t\" type=\"tun\" {\n    stack \"gvisor\"\n    inet4-address \"10.77.0.1/24\"\n}; }\noutbounds { outbound \"d\" type=\"direct\"; }\nrouting { final \"d\"; }\n"))
+    if (config::parse_kdl("inbounds { inbound \"t\" type=\"tun\" {\n    stack \"gvisor\"\n    inet4-address \"10.77.0.1/24\"\n}; }\noutbounds { outbound \"d\" type=\"direct\"; }\nrouting { final \"d\"; }\n"))
         return 5;
-    if (config::parse_kdl("schema-version 1\nrole \"client\"\ninbounds { inbound \"t\" type=\"tun\" {\n    auto-route #true\n}; }\noutbounds { outbound \"d\" type=\"direct\"; }\nrouting { final \"d\"; }\n"))
+    if (config::parse_kdl("inbounds { inbound \"t\" type=\"tun\" {\n    auto-route #true\n}; }\noutbounds { outbound \"d\" type=\"direct\"; }\nrouting { final \"d\"; }\n"))
         return 6;
-    if (config::parse_kdl("schema-version 1\nrole \"client\"\ninbounds { inbound \"t\" type=\"tun\" {\n    mtu 10\n}; }\noutbounds { outbound \"d\" type=\"direct\"; }\nrouting { final \"d\"; }\n"))
+    if (config::parse_kdl("inbounds { inbound \"t\" type=\"tun\" {\n    mtu 10\n}; }\noutbounds { outbound \"d\" type=\"direct\"; }\nrouting { final \"d\"; }\n"))
         return 7;
 
-    auto wg_cfg = R"(schema-version 1
-role "client"
+    auto wg_cfg = R"(
 inbounds { inbound "socks" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
 outbounds { outbound "direct" type="direct"; }
 endpoints {
@@ -153,7 +170,7 @@ endpoints {
         local-address "fd09::2/128"
         reserved 1 2 3
         mtu 1380
-        persistent-keepalive 25
+        keepalive-s 25
         routing-mark 42
     }
 }
@@ -168,8 +185,7 @@ routing { final "wg"; }
         wg_ep.l3.mtu != 1380 || wg_ep.keepalive_s != 25 || wg_ep.tcp_options.binding.routing_mark != 42u)
         return 8;
 
-    auto wg_b64 = config::parse_kdl(R"(schema-version 1
-role "client"
+    auto wg_b64 = config::parse_kdl(R"(
 inbounds { inbound "socks" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
 outbounds { outbound "d" type="direct"; }
 endpoints {
@@ -187,8 +203,7 @@ routing { final "wg"; }
     if (!wg_b64_ep.warp || wg_b64_ep.reserved != std::array<std::uint8_t, 3>{1, 2, 3})
         return 9;
 
-    auto mq_ip = config::parse_kdl(R"(schema-version 1
-role "client"
+    auto mq_ip = config::parse_kdl(R"(
 inbounds { inbound "socks" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
 outbounds {
     outbound "d" type="direct"
@@ -212,8 +227,7 @@ routing { final "mq-ip"; }
         return 10;
 
     // Wave 31E: ShadowTLS handshake-for-server-name (flat + block) & wildcard-sni.
-    auto stls_w31 = config::parse_kdl(R"(schema-version 1
-role "server"
+    auto stls_w31 = config::parse_kdl(R"(
 inbounds {
     inbound "stls-in" type="shadowtls" {
         listen host="127.0.0.1" port=8443
@@ -248,8 +262,7 @@ routing { final "direct"; }
         R"(handshake-for-server-name "a.example" "127.0.0.1:443"; handshake-for-server-name "A.EXAMPLE" "127.0.0.1:444")",
         R"(handshake-for-server-name "127.0.0.1" "127.0.0.1:443")",
     }) {
-        auto doc = std::format(R"(schema-version 1
-role "server"
+        auto doc = std::format(R"(
 inbounds {{
     inbound "s" type="shadowtls" {{
         listen host="127.0.0.1" port=8443; handshake host="127.0.0.1" port=9443; target host="127.0.0.1" port=10443;
@@ -263,9 +276,8 @@ routing {{ final "direct"; }}
         if (config::parse_kdl(doc)) return 13;
     }
 
-    // Wave 31E: TUIC zero-rtt-handshake (inbound + outbound), outbound alpn, and ech-query-server-name.
-    auto tuic_w31 = config::parse_kdl(R"(schema-version 1
-role "server"
+    // TUIC zero-rtt-handshake (inbound + outbound) and ech-query-server-name.
+    auto tuic_w31 = config::parse_kdl(R"(
 dns { servers { server "d1" type="udp" host="127.0.0.1"; }; }
 inbounds {
     inbound "tuic-in" type="tuic" {
@@ -281,7 +293,7 @@ outbounds {
         server host="127.0.0.1" port=8444
         zero-rtt-handshake #true
         authentication { uuid-file "/tmp/u1"; password-file "/tmp/p1"; }
-        tls { server-name "tuic.example"; ca-file "/tmp/ca.pem"; alpn "h3"; ech-dns #true; ech-query-server-name "cloudflare-ech.com"; verify #true; }
+        tls { server-name "tuic.example"; ca-file "/tmp/ca.pem"; ech-dns #true; ech-query-server-name "cloudflare-ech.com"; verify #true; }
     }
 }
 routing { final "tuic-out"; }
@@ -289,15 +301,13 @@ routing { final "tuic-out"; }
     if (tuic_w31) {
         if (!tuic_w31->inbounds.front().tuic->zero_rtt_handshake ||
             !tuic_w31->tuic_outbounds.front().config.zero_rtt_handshake ||
-            tuic_w31->tuic_outbounds.front().config.alpn != std::vector<std::string>{"h3"} ||
             tuic_w31->tuic_outbounds.front().config.ech.query_server_name != "cloudflare-ech.com")
             return 14;
     } else if (tuic_w31.error() != "ech-dns requires the dns-response feature") {
         return 14;
     }
     // Order-independent ech-query-server-name BEFORE ech-dns #true.
-    auto ech_order = config::parse_kdl(R"(schema-version 1
-role "client"
+    auto ech_order = config::parse_kdl(R"(
 dns { servers { server "d1" type="udp" host="127.0.0.1"; }; }
 inbounds { inbound "socks" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
 outbounds {
@@ -324,8 +334,7 @@ routing { final "tuic-out"; }
         R"(ech-dns #true; ech-query-server-name "127.0.0.1")",
         R"(ech-dns #true; ech-query-server-name "a.test"; ech-query-server-name "b.test")",
     }) {
-        auto doc = std::format(R"(schema-version 1
-role "client"
+        auto doc = std::format(R"(
 dns {{ servers {{ server "d1" type="udp" host="127.0.0.1"; }}; }}
 inbounds {{ inbound "socks" type="socks5" {{ listen host="127.0.0.1" port=1080; authentication "none"; }}; }}
 outbounds {{
@@ -360,8 +369,7 @@ routing {{ final "tuic-out"; }}
         constexpr std::string_view kX25519Spki =
             "MCowBQYDK2VuAyEA1Vvwar7Vs21fgBcH0fTJBdFxhoA5bZVVi/Z5Unn4eWE=";
 
-        auto mq_b64 = config::parse_kdl(std::format(R"(schema-version 1
-role "client"
+        auto mq_b64 = config::parse_kdl(std::format(R"(
 inbounds {{ inbound "socks" type="socks5" {{ listen host="127.0.0.1" port=1080; authentication "none"; }}; }}
 outbounds {{
     outbound "d" type="direct"
@@ -379,8 +387,7 @@ routing {{ final "mq-pin"; }}
             mq_b64->masque_outbounds.front().config.remote_public_key_spki.empty())
             return 17;
 
-        auto mq_pem_global_ca = config::parse_kdl(std::format(R"(schema-version 1
-role "client"
+        auto mq_pem_global_ca = config::parse_kdl(std::format(R"(
 certificate {{ ca-file "/tmp/global-ca.pem"; }}
 inbounds {{ inbound "socks" type="socks5" {{ listen host="127.0.0.1" port=1080; authentication "none"; }}; }}
 outbounds {{
@@ -417,8 +424,7 @@ routing {{ final "mq-pin"; }}
                  {std::format(R"(server-name "s"; remote-public-key "{}"; verify #true;)", kP256CompressedSpki), "non-canonical remote-public-key SPKI DER"},
                  {std::format(R"(server-name "s"; remote-public-key "{}"; verify #true;)", kX25519Spki), "invalid, unsupported, weak, or non-canonical remote-public-key SPKI DER"},
              }) {
-            auto doc = std::format(R"(schema-version 1
-role "client"
+            auto doc = std::format(R"(
 inbounds {{ inbound "socks" type="socks5" {{ listen host="127.0.0.1" port=1080; authentication "none"; }}; }}
 outbounds {{
     outbound "d" type="direct"
@@ -436,8 +442,7 @@ routing {{ final "mq-pin"; }}
         }
 
         // TUIC must reject MASQUE-only remote-public-key even when ca-file is present.
-        auto bad_tuic = config::parse_kdl(std::format(R"(schema-version 1
-role "client"
+        auto bad_tuic = config::parse_kdl(std::format(R"(
 inbounds {{ inbound "socks" type="socks5" {{ listen host="127.0.0.1" port=1080; authentication "none"; }}; }}
 outbounds {{
     outbound "d" type="direct"

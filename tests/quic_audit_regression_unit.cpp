@@ -458,7 +458,6 @@ namespace {
         require(!cli::run_detail::compact_reload_identity_equals(large, comp), "large id neq");
         cli::ProxyProviderManager mgr;
         std::string escaped_kdl =
-            "schema-version 1\nrole \"client\"\n"
             "\"\\u{70}roxy-providers\" { provider \"p1\" type=\"file\" path=\"/nonexistent/must-parse-not-skip.txt\"; }\n"
             "outbounds { outbound \"direct\" type=\"direct\"; }\nrouting { final \"direct\"; }\n";
         require(!mgr.prepare_candidate(escaped_kdl, "/tmp/test.kdl", false, false).has_value(),

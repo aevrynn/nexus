@@ -102,11 +102,10 @@ extension NexusAppModel {
             return
         }
 
-        var headerMap: [String: String] = [:]
-        for (key, value) in httpResponse.allHeaderFields {
-            headerMap[String(describing: key)] = String(describing: value)
-        }
-        let parsedHeaders = SubscriptionInfoParser.parseHeaders(headerMap)
+        let incoming = SubscriptionInfoParser.parseHeaders(
+            userinfo: httpResponse.value(forHTTPHeaderField: "Subscription-Userinfo"),
+            profileTitle: httpResponse.value(forHTTPHeaderField: "Profile-Title")
+        )
         let bodyText = String(decoding: data, as: UTF8.self)
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
 
@@ -138,18 +137,12 @@ extension NexusAppModel {
 
         if let subIdx = updatedDoc.subscriptions.firstIndex(where: { $0.id == id }) {
             var mergedUsage = updatedDoc.subscriptions[subIdx].usage
-            let incoming = parsedHeaders.usage
             if incoming.uploadBytes >= 0 { mergedUsage.uploadBytes = incoming.uploadBytes }
             if incoming.downloadBytes >= 0 { mergedUsage.downloadBytes = incoming.downloadBytes }
             if incoming.totalBytes >= 0 { mergedUsage.totalBytes = incoming.totalBytes }
             if incoming.expireUnixSec >= 0 { mergedUsage.expireUnixSec = incoming.expireUnixSec }
             if !incoming.profileTitle.isEmpty { mergedUsage.profileTitle = incoming.profileTitle }
-            if !incoming.webPageUrl.isEmpty { mergedUsage.webPageUrl = incoming.webPageUrl }
-            if !incoming.supportUrl.isEmpty { mergedUsage.supportUrl = incoming.supportUrl }
             updatedDoc.subscriptions[subIdx].usage = mergedUsage
-            if parsedHeaders.updateIntervalMinutes > 0 {
-                updatedDoc.subscriptions[subIdx].autoUpdateMinutes = parsedHeaders.updateIntervalMinutes
-            }
             updatedDoc.subscriptions[subIdx].updatedAtMs = nowMs
         }
 

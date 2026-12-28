@@ -68,8 +68,7 @@ final class NexusClientDatabaseTests: XCTestCase {
             staticMembers: ["ob_jp_1"],
             filters: [WorkspaceGroupFilter(subscriptionId: "sub_jp", includeRegex: "Tokyo")],
             probe: WorkspaceGroupProbe(toleranceMs: 40),
-            interruptExistConnections: true,
-            sortOrder: 1
+            interruptExistConnections: true
         )
         let doc = WorkspaceDocument(
             schemaVersion: 2,
@@ -87,16 +86,13 @@ final class NexusClientDatabaseTests: XCTestCase {
                     defaultDetourTarget: "ob_jp_1",
                     url: "https://sub.example.com/jp",
                     moreUrls: ["https://mirror.example.com/jp"],
-                    autoUpdateMinutes: 120,
                     requestHeaders: ["X-Client": "Nexus-Apple"],
                     usage: WorkspaceSubscriptionUsage(
                         uploadBytes: 1024,
                         downloadBytes: 4096,
                         totalBytes: 1_073_741_824,
                         expireUnixSec: 1_900_000_000,
-                        profileTitle: "JP Plan",
-                        webPageUrl: "https://portal.example.com",
-                        supportUrl: "tg://resolve?domain=nexus_help"
+                        profileTitle: "JP Plan"
                     ),
                     updatedAtMs: 1_700_000_001_000
                 ),
@@ -114,7 +110,7 @@ final class NexusClientDatabaseTests: XCTestCase {
                 WorkspaceRuleSetAsset(tag: "cn-ip", sourceType: "local", format: "nxmm", path: "/var/lib/nexus/cn.nxmm"),
             ],
             rawConfigs: [
-                WorkspaceRawConfig(id: "raw_1", name: "Raw-1", kdl: "schema-version 1\nrole \"client\"\n"),
+                WorkspaceRawConfig(id: "raw_1", name: "Raw-1", kdl: "workers 1\n"),
             ]
         )
 

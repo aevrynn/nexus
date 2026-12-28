@@ -26,13 +26,9 @@ namespace config {
             return options;
         }
     }
-    auto extract_delegated_inbound_tls(glaze::KdlNode&, std::string&, std::string&, std::vector<std::string>&, bool&)
-        -> std::expected<void, std::string>;
-    auto parse_masque_inbound(kdl::Node& node, InboundConfig& result) -> std::expected<std::uint16_t, std::string> {
+    auto parse_masque_inbound(kdl::Node const& node, InboundConfig& result) -> std::expected<std::uint16_t, std::string> {
         using namespace config::kdl;
         auto& config = result.masque.emplace();
-        if (auto ok = extract_delegated_inbound_tls(node, config.certificate_provider, config.ech_key_file,
-            config.alpn, config.cert_hot_reload); !ok) return std::unexpected(std::move(ok.error()));
         auto tag=argument(node),type=text_property(node,"type");
         if(!tag || !valid_name(*tag) || node.properties.size()!=1 || !type || *type!="masque")return error("invalid MASQUE inbound");
         result.type = Inbound::masque;
@@ -52,14 +48,9 @@ namespace config {
                 if(auth || child.tag || !child.arguments.empty() || !child.properties.empty() || child.children.size()!=1 || child.children[0].name!="bearer-file")return error("MASQUE requires one bearer-file");
                 auto file=scalar(child.children[0]);if(!file || !absolute_path(*file))return error("MASQUE bearer-file must be absolute");config.bearer_file=*file;auth=true;
             } else if(child.name=="tls") {
-                if(tls || child.tag || !child.arguments.empty() || !child.properties.empty())return error("invalid MASQUE TLS");
-                for(auto const& field:child.children) {
-                    auto file=scalar(field);if(!file || !absolute_path(*file))return error("MASQUE TLS file must be absolute");
-                    if(field.name=="certificate-file" && config.certificate_file.empty())config.certificate_file=*file;
-                    else if(field.name=="private-key-file" && config.private_key_file.empty())config.private_key_file=*file;
-                    else return error("unsupported or duplicate MASQUE TLS field");
-                }
-                if(config.certificate_provider.empty() && (config.certificate_file.empty() || config.private_key_file.empty()))return error("MASQUE TLS requires certificate and key");tls=true;
+                if (std::exchange(tls, true)) return error("duplicate MASQUE TLS");
+                if (auto ok = kdl::parse_inbound_tls(child, config); !ok)
+                    return std::unexpected(std::move(ok.error()));
             } else if(child.name=="connect-ip") {
                 if(config.ip)return error("duplicate MASQUE connect-ip block");
                 auto options=parse_ip_tun(child);if(!options)return std::unexpected(options.error());

@@ -162,8 +162,7 @@ def pair(root, binary, sing, port, proxy, protocol, padding, *, single_stream=Fa
     pad = "#true" if padding else "#false"
     limits = "min-streams 1; max-streams 1; only-tcp #true;" if single_stream else ""
     server, client = root / "server.kdl", root / "client.kdl"
-    server.write_text(f'''schema-version 1
-role "server"
+    server.write_text(f'''
 workers 1
 inbounds {{ inbound "vl" type="vless" {{
     listen host="127.0.0.1" port={port}
@@ -174,8 +173,7 @@ inbounds {{ inbound "vl" type="vless" {{
 outbounds {{ outbound "direct" type="direct"; }}
 routing {{ final "direct"; }}
 ''')
-    client.write_text(f'''schema-version 1
-role "client"
+    client.write_text(f'''
 workers 1
 inbounds {{ inbound "in" type="socks5" {{ listen host="127.0.0.1" port={proxy}; authentication "none"; }} }}
 outbounds {{

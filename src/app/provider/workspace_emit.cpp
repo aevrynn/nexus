@@ -56,7 +56,7 @@ namespace provider::ws_detail {
                 .remote_public_key = n.extra.masque_remote_public_key,
                 .key_exchange = t.key_exchange,
                 .fingerprint = t.fingerprint,
-                .alpn = lower_ascii(n.protocol) == "tuic" ? std::span<std::string const>{} : std::span<std::string const>(t.alpn),
+                .alpn = kdl_emit::outbound_alpn(lower_ascii(n.protocol), t.alpn),
                 .fragment = t.fragment,
                 .record_fragment = t.record_fragment,
                 .ech_dns = ech_dns,
@@ -376,7 +376,7 @@ namespace provider::ws_detail {
             auto pf = ctx.write_hashed_secret("stls-pass", n.password);
             if (!pf) return std::unexpected(pf.error());
             os << "    authentication {\n      password-file " << kdl_emit::Quoted(*pf) << "\n    }\n";
-            if (auto ok = emit_tls(ctx, os, n, tag, false, false, true, false, true); !ok) return std::unexpected(ok.error());
+            if (auto ok = emit_tls(ctx, os, n, tag, false, false, true, false, false); !ok) return std::unexpected(ok.error());
             os << "    strict-tls13 " << (n.extra.shadowtls_strict_tls13 ? "#true" : "#false") << '\n';
         } else {
             return std::unexpected("unsupported outbound protocol '" + proto + "' on " + std::string(tag));

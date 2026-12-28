@@ -83,7 +83,7 @@ class NexusClientDatabaseTest {
                 ),
                 groups = listOf(
                     WorkspaceDefaults.canonicalProxyGroup(selectedTarget = "n-hk"),
-                    WorkspaceGroup(id = "grp_auto", name = "Auto", mode = "url-test", staticMembers = listOf("n-hk", "n-jp"), sortOrder = 1),
+                    WorkspaceGroup(id = "grp_auto", name = "Auto", mode = "url-test", staticMembers = listOf("n-hk", "n-jp")),
                 ),
                 subscriptions = listOf(
                     SubscriptionItem(id = "sub-main", name = "Main", url = "https://sub.example.com/feed", enabled = true, updatedAtMs = 1234L),
@@ -91,7 +91,7 @@ class NexusClientDatabaseTest {
                 routingSchemes = WorkspaceDefaults.defaultRoutingSchemes(),
                 dns = DnsConfig(mode = "simple", simple = SimpleDnsConfig(fakeIpEnabled = true, hosts = mapOf("lan.home" to "192.168.1.2"))),
                 ruleSets = listOf(RuleSetAsset(tag = "cn", path = "cn.nxmm")),
-                rawConfigs = listOf(RawConfigItem(id = "raw_1", name = "Custom", kdl = "schema-version 1\n")),
+                rawConfigs = listOf(RawConfigItem(id = "raw_1", name = "Custom", kdl = "workers 1\n")),
             )
             db.saveWorkspace(doc)
 
@@ -247,7 +247,7 @@ class NexusClientDatabaseTest {
         val dir = Files.createTempDirectory("nexus-db-host2").toFile()
         try {
             val db = NexusClientDatabase.inMemory(File(dir, NexusClientSchema.DEFAULT_DB_NAME))
-            val hostStore = AndroidHostConfigStore(File(dir, "host.json"), db)
+            val hostStore = AndroidHostConfigStore(File(dir, "host.json"), db, secretKey = testHostKey())
             val cfg = AndroidHostConfig(
                 common = HostCommonConfig(
                     workers = 24,

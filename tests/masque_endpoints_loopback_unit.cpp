@@ -106,8 +106,6 @@ namespace {
     auto test_kdl_and_validation(TempEnv const& env) -> void {
         // 1. Version 2 with disable-version-fallback #true must be rejected cleanly.
         auto bad_ver_kdl = std::format(R"kdl(
-            schema-version 1
-            role "client"
             inbounds {{ inbound "in" type="socks5" {{ listen host="127.0.0.1" port=1080; authentication "none"; }} }}
             outbounds {{ outbound "direct" type="direct"; }}
             routing {{ final "direct"; }}
@@ -130,8 +128,6 @@ namespace {
 
         // 2. Version 2 with fallback enabled + on-demand + advertise-routes must succeed cleanly.
         auto ok_kdl = std::format(R"kdl(
-            schema-version 1
-            role "client"
             inbounds {{ inbound "in" type="socks5" {{ listen host="127.0.0.1" port=1080; authentication "none"; }} }}
             outbounds {{ outbound "direct" type="direct"; }}
             routing {{ final "direct"; }}
@@ -148,6 +144,9 @@ namespace {
                 }}
             }}
         )kdl", env.bearer_file, env.cert_file);
+        auto custom_alpn = ok_kdl;
+        custom_alpn.insert(custom_alpn.find("server-name "), "alpn \"h3\"; ");
+        require(!config::parse_kdl(custom_alpn), "MASQUE client uses protocol-defined ALPN");
         auto parsed_ok = config::parse_kdl(ok_kdl);
         require(parsed_ok.has_value(), parsed_ok ? "" : "parse KDL ok: " + parsed_ok.error());
         auto srv2 = relay::Server::create_routing_only();
@@ -211,8 +210,6 @@ namespace {
     auto test_masque_server_client_loopback(TempEnv const& env) -> void {
         // Parse a real KDL config containing certificate-provider + masque-server + masque-client endpoints.
         auto kdl = std::format(R"kdl(
-            schema-version 1
-            role "client"
             certificate-providers {{
                 tailscale "ts-cert" endpoint="ts-ep"
             }}
@@ -296,8 +293,6 @@ namespace {
 
         // Also validate masque-client KDL wiring pointing at our live masque-server port.
         auto client_kdl = std::format(R"kdl(
-            schema-version 1
-            role "client"
             inbounds {{ inbound "in" type="socks5" {{ listen host="127.0.0.1" port=1080; authentication "none"; }} }}
             outbounds {{ outbound "direct" type="direct"; }}
             routing {{ final "direct"; }}

@@ -82,8 +82,8 @@ namespace {
         return ok;
     }
 
-    constexpr std::string_view kRsBodyA = "schema-version 2\nkind \"predicate\"\nrule type=\"domain\" value=\"a.refresh.test\"\n";
-    constexpr std::string_view kRsBodyB = "schema-version 2\nkind \"predicate\"\nrule type=\"domain\" value=\"b.refresh.test\"\n";
+    constexpr std::string_view kRsBodyA = "rule type=\"domain\" value=\"a.refresh.test\"\n";
+    constexpr std::string_view kRsBodyB = "rule type=\"domain\" value=\"b.refresh.test\"\n";
     constexpr std::string_view kRsDomainList = "list.refresh.test\n";
     constexpr std::string_view kSubBodyA = "trojan://pw-a@198.51.100.1:443?sni=a.test#node-a\n";
     constexpr std::string_view kSubBodyB = "trojan://pw-b@198.51.100.2:443?sni=b.test#node-b\n";
@@ -233,7 +233,7 @@ namespace {
         for (std::size_t i = 0; i < kCount; ++i) {
             state::RulesetKey key{std::format("https://rules.test/set-{}.kdl", i), state::RuleFormat::kdl, 1};
             key.scope[0] = static_cast<std::byte>(i & 0xffu);
-            auto body = std::format("schema-version 2\nkind \"predicate\"\nrule type=\"domain\" value=\"s{}.test\"\n", i);
+            auto body = std::format("rule type=\"domain\" value=\"s{}.test\"\n", i);
             state::RulesetMetadata meta{.etag = std::format("\"e{}\"", i), .response_target = std::format("/set-{}.kdl", i),
                 .fetched_at = 1'750'000'000ull + i, .expires_at = 1'750'003'600ull + i};
             check(cache.store(key, init->clear_epoch, std::move(meta), body).has_value(), "store scale entry ok");
@@ -256,7 +256,7 @@ namespace {
             std::string_view sha, std::string_view hc, std::string_view c1_tag) {
             std::string sha_prop = sha.empty() ? std::string{} : std::format(" sha256=\"{}\"", sha);
             return std::format(
-                "schema-version 1\nrole \"client\"\nstate {{ cache-directory \"{}\" }}\n"
+                "state {{ cache-directory \"{}\" }}\n"
                 "dns {{ servers {{ local \"sys\" }}; final \"sys\"; }}\n"
                 "http-clients {{\n"
                 "  c1 {{ outbound \"direct\"; domain-resolver \"sys\"; ca-file \"{}\"; protocol \"http/1.1\"; timeout-ms 5000; header \"x-client-tag\" \"{}\"; }}\n"
@@ -365,7 +365,7 @@ namespace {
         auto make_kdl = [&](std::string_view path, std::string_view fmt, std::uint32_t interval_ms,
             std::string_view hc, std::string_view c1_tag) {
             return std::format(
-                "schema-version 1\nrole \"client\"\ncertificate {{ ca-file \"{}\" }}\nstate {{ cache-directory \"{}\" }}\n"
+                "certificate {{ ca-file \"{}\" }}\nstate {{ cache-directory \"{}\" }}\n"
                 "dns {{ servers {{ local \"sys\" }}; final \"sys\"; }}\n"
                 "http-clients {{\n"
                 "  c1 {{ outbound \"direct\"; domain-resolver \"sys\"; ca-file \"{}\"; protocol \"http/1.1\"; timeout-ms 5000; header \"x-client-tag\" \"{}\"; }}\n"

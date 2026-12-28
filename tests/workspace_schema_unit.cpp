@@ -221,14 +221,15 @@ namespace {
                     "node": {
                         "protocol": "hysteria2", "server": "hy2.example.test", "port": 443,
                         "password": "secret-password",
-                        "tls": { "enabled": true, "sni": "hy2.example.test", "fragment": true, "record_fragment": true }
+                        "tls": { "enabled": true, "sni": "hy2.example.test", "alpn": ["h3"], "fragment": true, "record_fragment": true }
                     }
                 }
             ]
         })";
         auto [res, cfg] = compose_ok(ws, "n-frag");
         require(res.kdl.contains("tls-fragment #true"), "vless fragment-only must emit tls-fragment #true");
-        require(has_warning(res, "tls.fragment ignored on non-TCP outbound"), "QUIC outbound must warn & skip tls-fragment");
+        require(!res.kdl.contains("alpn"), "fixed H3 ALPN must not be emitted");
+        require(has_warning(res, "tls.fragment unsupported on outbound"), "QUIC outbound must warn & skip tls-fragment");
         require(cfg.vless_outbounds.size() == 1 && cfg.vless_outbounds[0].config.effective_tls_fragment().enabled &&
                 !cfg.vless_outbounds[0].config.effective_tls_fragment().record_fragment, "vless tls_fragment parsed");
         require(cfg.trojan_outbounds.size() == 1 && cfg.trojan_outbounds[0].config.tls_fragment.enabled &&

@@ -110,11 +110,11 @@ namespace config {
                 expected += *fb;
                 if (child.properties.size() != expected) return error("invalid sni-demux properties");
                 for (auto const& r : child.children) {
-                    auto pat = argument(r), up = text_property(r, "upstream"), alpn = text_property(r, "alpn"), role = text_property(r, "role");
+                    auto pat = argument(r), up = text_property(r, "upstream"), alpn = text_property(r, "alpn");
                     if (r.name != "rule" || r.tag || !r.children.empty() || !pat || pat->empty() || !up || up->empty() ||
-                        r.properties.size() != 1u + unsigned(bool(alpn)) + unsigned(bool(role)))
+                        r.properties.size() != 1u + unsigned(bool(alpn)))
                         return error("invalid sni-demux rule");
-                    cfg.rules.push_back({*pat, alpn ? *alpn : "", role ? *role : "proxy", *up});
+                    cfg.rules.push_back({*pat, alpn ? *alpn : "", *up});
                 }
                 out.sni_demux = std::move(cfg);
             } else if (child.name == "acme") {
@@ -325,65 +325,6 @@ namespace config {
             } else {
                 return error("unsupported service node: " + child.name);
             }
-        }
-        return {};
-    }
-
-    auto parse_shared_inbound_tls_field(g::KdlNode const& field, std::string& provider, std::string& ech_key,
-        std::vector<std::string>& alpn, bool& cert_hot_reload, bool& reload_seen) -> std::expected<bool, std::string> {
-        if (field.name == "certificate-provider") {
-            auto v = scalar(field);
-            if (!provider.empty() || !v || !valid_name(*v))
-                return error("invalid or duplicate TLS certificate-provider");
-            provider = *v;
-            return true;
-        }
-        if (field.name == "ech-key-file") {
-            auto v = scalar(field);
-            if (!ech_key.empty() || !v || !absolute_path(*v))
-                return error("TLS ech-key-file requires one absolute path");
-            ech_key = *v;
-            return true;
-        }
-        if (field.name == "alpn") {
-            if (auto ok = parse_alpn_list(field, alpn); !ok) return std::unexpected(ok.error());
-            return true;
-        }
-        if (field.name == "cert-hot-reload") {
-            auto v = boolean(field);
-            if (reload_seen || !v) return error("invalid or duplicate TLS cert-hot-reload");
-            cert_hot_reload = *v;
-            reload_seen = true;
-            return true;
-        }
-        return false;
-    }
-
-    auto extract_delegated_inbound_tls(g::KdlNode& input, std::string& provider, std::string& ech_key,
-        std::vector<std::string>& alpn, bool& cert_hot_reload) -> std::expected<void, std::string> {
-        bool reload_seen = false;
-        for (auto& child : input.children) {
-            if (child.name != "tls" || child.tag || !child.arguments.empty() || !child.properties.empty()) continue;
-            auto keep = child.children.begin();
-            bool has_cert = false, has_key = false;
-            for (auto it = keep; it != child.children.end(); ++it) {
-                auto& field = *it;
-                auto matched = parse_shared_inbound_tls_field(field, provider, ech_key, alpn, cert_hot_reload, reload_seen);
-                if (!matched) return std::unexpected(std::move(matched.error()));
-                if (*matched) continue;
-                if (field.name == "certificate-file") has_cert = true;
-                if (field.name == "private-key-file") has_key = true;
-                if (keep != it) *keep = std::move(field);
-                ++keep;
-            }
-            if (!provider.empty()) {
-                if (has_cert || has_key)
-                    return error("TLS certificate-provider cannot be combined with certificate-file or private-key-file");
-                if (cert_hot_reload)
-                    return error("TLS cert-hot-reload cannot be combined with certificate-provider");
-            }
-            child.children.erase(keep, child.children.end());
-            break;
         }
         return {};
     }

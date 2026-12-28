@@ -84,12 +84,19 @@ inline void test_r3_c1_fixes(TempDir const& tmp) {
     check(!provider::split_windows_absolute_root("C:\\nexus\\..\\escape").has_value(),
           "R3 C-H6 reject parent traversal in Windows path");
 
-    // Core M-12: seal_workspace_sync fast-fails when canonical base64 envelope would exceed 16 MiB open limit.
+    // A compact snapshot should remain usable when the full defaults would
+    // have pushed the envelope past 16 MiB. Check the actual limit separately.
     std::string big_ws = "{\"schema_version\":2,\"revision\":1,\"updated_at_ms\":1000,\"outbounds\":[";
     for (int i = 0; i < 12000; ++i) {
         if (i) big_ws.push_back(',');
         big_ws += "{\"id\":\"o" + std::to_string(i) + "\"}";
     }
+    auto compact = provider::seal_workspace_sync(big_ws + "]}", "pass-phrase-1234", "box");
+    auto opened = provider::open_workspace_sync(compact.envelope_json, "pass-phrase-1234");
+    check(compact.ok && opened.ok && opened.workspace_json.contains("\"o11999\"") &&
+          opened.workspace_json.size() < 8u * 1024u * 1024u, "large compact snapshots remain readable");
+    for (int i = 12000; i < 70000; ++i)
+        big_ws += ",{\"id\":\"o" + std::to_string(i) + "\"}";
     big_ws += "]}";
     auto over_res = provider::seal_workspace_sync(big_ws, "pass-phrase-1234", "box");
     check(!over_res.ok && !over_res.errors.empty() && over_res.errors.front().contains("16 MiB"),

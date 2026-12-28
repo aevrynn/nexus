@@ -507,8 +507,8 @@ jobs:
             echo '| --- | ---: | ---: |'
             stat -Lc '%n %s' nexus nexus-client | awk '{printf "| `%s` | %s | %.2f |\n", $1, $2, $2 / 1048576}'
           } | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Check BEVE wire compatibility against the previous encoder
-        run: NEXUS_IO_BACKEND=epoll python3 tests/rules_compat.py dist-musl/nexus
+      - name: Check NXRULES v2 headers, array lengths and round trips
+        run: NEXUS_IO_BACKEND=epoll python3 tests/rules_format.py dist-musl/nexus
       - name: Check TUN reloads, mobile socket policy and mixed traffic in isolated Linux namespaces
         run: |
           sudo env NEXUS_IO_BACKEND=epoll python3 tests/tun_hot_reload_e2e.py dist-musl/nexus

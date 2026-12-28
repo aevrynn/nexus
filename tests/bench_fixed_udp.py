@@ -71,8 +71,7 @@ async def trial(args, binary):
     with tempfile.TemporaryDirectory() as folder, udp_socket() as peer:
         port = free_port(socket.SOCK_DGRAM)
         config = Path(folder) / "fixed-udp.kdl"
-        config.write_text(f'''schema-version 1
-role "client"
+        config.write_text(f'''
 workers 1
 inbounds {{
     inbound "relay" type="fixed-udp" {{

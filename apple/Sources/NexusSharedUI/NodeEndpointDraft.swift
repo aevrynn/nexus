@@ -90,7 +90,7 @@ internal struct NodeEndpointDraft: Sendable, Equatable {
             }
             if normExtra.ovpnTlsAuthMode == "none" { normExtra.ovpnTlsAuthMode = "" }
             if normExtra.ocTokenMode == "none" { normExtra.ocTokenMode = "" }
-            if (resolvedProto == .openvpnClient || resolvedProto == .openconnect) && normExtra.endpointSystem {
+            if !resolvedProto.supportsOnDemand(system: normExtra.endpointSystem) {
                 normExtra.endpointOnDemand = false
             }
             self.extra = normExtra
@@ -187,7 +187,7 @@ internal struct NodeEndpointDraft: Sendable, Equatable {
             detourTarget = ""
             if extra.tsControlUrl.isEmpty { extra.tsControlUrl = defaults.extra.tsControlUrl }
         }
-        if (nextProto == .openvpnClient || nextProto == .openconnect) && extra.endpointSystem {
+        if !nextProto.supportsOnDemand(system: extra.endpointSystem) {
             extra.endpointOnDemand = false
         }
         tls.enabled = defaults.tls.enabled
@@ -238,7 +238,7 @@ internal struct NodeEndpointDraft: Sendable, Equatable {
                 nextExtra.ovpnDataCiphers = [effCipher] + nextExtra.ovpnDataCiphers.filter { $0.lowercased() != effCipher }
             }
         }
-        if (proto == .openvpnClient || proto == .openconnect) && nextExtra.endpointSystem {
+        if !proto.supportsOnDemand(system: nextExtra.endpointSystem) {
             nextExtra.endpointOnDemand = false
         }
 

@@ -274,12 +274,12 @@ namespace {
         })json";
         // Reject untrusted raw_kdl with forbidden local paths
         constexpr std::array<std::pair<std::string_view, std::string_view>, 6> bad_raws{{
-            {"key-file", "schema-version 1\nrole \"client\"\noutbounds { outbound \"s\" type=\"shadowsocks\" { server host=\"1.1.1.1\" port=443; method \"aes-256-gcm\"; key-file \"/etc/shadow\"; }; direct; }\nrouting { final \"direct\"; }\n"},
-            {"ca-file", "schema-version 1\nrole \"client\"\noutbounds { outbound \"t\" type=\"trojan\" { server host=\"1.1.1.1\" port=443; tls { ca-file \"/etc/ca.pem\"; }; }; direct; }\nrouting { final \"direct\"; }\n"},
-            {"rule-set-path", "schema-version 1\nrole \"client\"\noutbounds { direct; }\nrouting { rule-sets { rule-set \"r\" path=\"/etc/passwd\"; }; final \"direct\"; }\n"},
-            {"log-file", "schema-version 1\nrole \"client\"\nlog { file \"/tmp/evil.log\"; }\noutbounds { direct; }\nrouting { final \"direct\"; }\n"},
-            {"control-socket", "schema-version 1\nrole \"client\"\ncontrol socket=\"/tmp/evil.sock\"\noutbounds { direct; }\nrouting { final \"direct\"; }\n"},
-            {"state-dir", "schema-version 1\nrole \"client\"\nstate { directory \"/tmp/evil-state\"; }\noutbounds { direct; }\nrouting { final \"direct\"; }\n"},
+            {"key-file", "outbounds { outbound \"s\" type=\"shadowsocks\" { server host=\"1.1.1.1\" port=443; method \"aes-256-gcm\"; key-file \"/etc/shadow\"; }; direct; }\nrouting { final \"direct\"; }\n"},
+            {"ca-file", "outbounds { outbound \"t\" type=\"trojan\" { server host=\"1.1.1.1\" port=443; tls { ca-file \"/etc/ca.pem\"; }; }; direct; }\nrouting { final \"direct\"; }\n"},
+            {"rule-set-path", "outbounds { direct; }\nrouting { rule-sets { rule-set \"r\" path=\"/etc/passwd\"; }; final \"direct\"; }\n"},
+            {"log-file", "log { file \"/tmp/evil.log\"; }\noutbounds { direct; }\nrouting { final \"direct\"; }\n"},
+            {"control-socket", "control socket=\"/tmp/evil.sock\"\noutbounds { direct; }\nrouting { final \"direct\"; }\n"},
+            {"state-dir", "state { directory \"/tmp/evil-state\"; }\noutbounds { direct; }\nrouting { final \"direct\"; }\n"},
         }};
         for (auto [label, kdl] : bad_raws) {
             auto r = provider::compose_raw_kdl_override(kdl, host, {.secrets_dir = (tmp.path / "rk").string(), .untrusted_raw_kdl = true});
@@ -287,7 +287,6 @@ namespace {
         }
         // Clean untrusted raw_kdl succeeds with host AST override + optional workspace DNS override
         constexpr std::string_view clean_raw =
-            "schema-version 1\nrole \"client\"\n"
             "inbounds { inbound \"old\" type=\"mixed\" { listen \"127.0.0.1:9999\"; authentication \"none\"; }; }\n"
             "outbounds { outbound \"direct\" type=\"direct\"; outbound \"block\" type=\"block\"; }\n"
             "routing { final \"direct\"; }\n";
@@ -328,31 +327,31 @@ namespace {
         check(!r_nosec.ok && !r_nosec.errors.empty() && r_nosec.errors[0].contains("secrets_dir"),
               "password-authenticated host inbound without secrets_dir fails closed");
 
-        // Sync v2 strictly rejects legacy v1 plaintext inside nexus-sync-v1 envelope (requires v2 payload!)
-        std::string v1_pt = R"({"schema_version":1,"revision":9,"updated_at_ms":1700000010,"profiles":[{"id":"p1","remarks":"LegacySync","kind":"node","node":{"protocol":"trojan","server":"198.51.100.9","port":443,"password":"pw","tls":{"enabled":true,"sni":"ls.test"}}}]})";
+        // A valid envelope must contain a versioned bundle, even without files.
+        std::string unwrapped = R"({"schema_version":2,"revision":9,"updated_at_ms":1700000010,"outbounds":[]})";
         std::array<std::uint8_t, 16> salt{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
         std::array<std::uint8_t, 24> nonce{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24};
         auto salt_b64 = encoding::encode_base64(salt, false, true);
         auto nonce_b64 = encoding::encode_base64(nonce, false, true);
         auto aad = std::format("nexus-sync-v1|scrypt|16384|8|1|xchacha20-poly1305|{}|{}|9|1700000010", salt_b64, nonce_b64);
         auto key = crypto::scrypt_derive_key("sync-pass", salt, 16384, 8, 1, 32, 64u * 1024u * 1024u);
-        auto pt_span = std::span<std::uint8_t const>(reinterpret_cast<std::uint8_t const*>(v1_pt.data()), v1_pt.size());
+        auto pt_span = std::span<std::uint8_t const>(reinterpret_cast<std::uint8_t const*>(unwrapped.data()), unwrapped.size());
         auto pt_sha = crypto::digest(crypto::Hash::sha256, pt_span);
         auto ct = crypto::seal(crypto::Aead::xchacha20_poly1305, *key, nonce, pt_span,
                                {reinterpret_cast<std::uint8_t const*>(aad.data()), aad.size()});
-        auto v1_env = std::format(
-            R"({{"format":"nexus-sync-v1","kdf":"scrypt","kdf_n":16384,"kdf_r":8,"kdf_p":1,"aead":"xchacha20-poly1305","salt_b64":"{}","nonce_b64":"{}","revision":9,"updated_at_ms":1700000010,"device_label":"old-v1","plaintext_sha256":"{}","ciphertext_b64":"{}"}})",
+        auto unwrapped_env = std::format(
+            R"({{"format":"nexus-sync-v1","kdf":"scrypt","kdf_n":16384,"kdf_r":8,"kdf_p":1,"aead":"xchacha20-poly1305","salt_b64":"{}","nonce_b64":"{}","revision":9,"updated_at_ms":1700000010,"device_label":"raw","plaintext_sha256":"{}","ciphertext_b64":"{}"}})",
             salt_b64, nonce_b64, encoding::hex_encode(*pt_sha), encoding::encode_base64(*ct, false, true));
-        auto opened_v1 = provider::open_workspace_sync(v1_env, "sync-pass");
-        check(!opened_v1.ok && !opened_v1.errors.empty() && opened_v1.errors[0].contains("schema_version"),
-              "open_workspace_sync rejects legacy v1 sync payload cleanly");
+        auto opened_raw = provider::open_workspace_sync(unwrapped_env, "sync-pass");
+        check(!opened_raw.ok && !opened_raw.errors.empty() && opened_raw.errors[0].contains("sync bundle version"),
+              "open_workspace_sync rejects unwrapped workspace JSON");
 
         // Sync v2 seals and opens canonical v2 payload cleanly
         std::string v2_pt = R"({"schema_version":2,"revision":10,"updated_at_ms":1700000020,"outbounds":[{"id":"ob_1","tag":"ob_1","name":"SyncV2","kind":"protocol","node":{"protocol":"trojan","server":"198.51.100.9","port":443,"password":"pw","tls":{"enabled":true,"sni":"ls.test"}}}]})";
         auto sealed = provider::seal_workspace_sync(v2_pt, "sync-pass", "box-v2");
         check(sealed.ok && sealed.blob_name == "nexus-workspace-v2.enc", "seal_workspace_sync produces v2 blob");
         auto opened = provider::open_workspace_sync(sealed.envelope_json, "sync-pass");
-        check(opened.ok && opened.source_schema_version == 2 && opened.revision == 10 && opened.device_label == "box-v2",
+        check(opened.ok && opened.revision == 10 && opened.device_label == "box-v2",
               "open_workspace_sync round-trips Workspace v2 cleanly");
         provider::Workspace ws_rt{};
         check(opened.ok && !glaze::read<glaze::opts{.error_on_unknown_keys = false}>(ws_rt, opened.workspace_json) &&

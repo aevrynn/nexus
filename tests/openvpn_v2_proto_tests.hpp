@@ -255,6 +255,13 @@ alice
 hunter2
 </auth-user-pass>
 )";
+        for (auto seconds : {0u, 65535u, 65536u, 86400u, 86401u}) {
+            for (auto directive : {"keepalive 10", "ping-restart"}) {
+                auto config = parse_ovpn(std::format("client\ndev tun\nremote vpn.example 1194\n{} {}\n", directive, seconds));
+                if (seconds > 86400) req(!config, "reject .ovpn timeout over 24h");
+                else req(config && config->ping_restart_s == seconds, ".ovpn timeout preserves 24h range");
+            }
+        }
         auto parsed = parse_ovpn(full_ovpn);
         req(parsed.has_value(), parsed ? "" : parsed.error().c_str());
         req(parsed->client_mode && parsed->dev == "tun" && parsed->proto == Transport::tcp, "ovpn basic fields");

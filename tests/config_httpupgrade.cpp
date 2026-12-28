@@ -3,8 +3,7 @@ import config;
 
 namespace {
     auto document(std::string_view incoming,std::string_view outgoing,std::string_view inbound_extra={},std::string_view outbound_extra={}) {
-        return config::parse_kdl(std::format(R"(schema-version 1
-role "server"
+        return config::parse_kdl(std::format(R"(
 inbounds {{ vless "edge-in" {{
  listen host="127.0.0.1" port=8443;
  authentication {{ user "alice" uuid-file="/tmp/uuid"; }}

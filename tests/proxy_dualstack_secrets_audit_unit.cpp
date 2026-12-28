@@ -196,7 +196,7 @@ namespace {
         write_text(ca, "dummy\n");
         write_text(sub, "trojan://pw-init-v1@198.51.100.1:443?sni=a.test#edge\n");
         auto raw = std::format(
-            "schema-version 1\nrole \"client\"\ncertificate {{ ca-file \"{}\"; }}\n"
+            "certificate {{ ca-file \"{}\"; }}\n"
             "proxy-providers {{ provider \"sub\" {{ type \"file\"; path \"{}\"; cache-dir \"{}\"; }} }}\n"
             "inbounds {{ inbound \"in\" type=\"socks5\" {{ listen \"127.0.0.1:1080\"; authentication \"none\"; }} }}\n"
             "outbounds {{ direct; selector \"g\" {{ use \"sub\"; }} }}\nrouting {{ final \"g\"; }}\n",
@@ -265,8 +265,6 @@ namespace {
         TcpBanner echo4(false, {127, 0, 0, 1}, echo6.port, "V4-OK");
         CountingDns upA(std::nullopt, std::nullopt), upA4(std::array<std::uint8_t, 4>{127, 0, 0, 1}, std::nullopt), upB(std::nullopt, lo6);
         auto kdl = std::format(R"kdl(
-schema-version 1
-role "client"
 inbounds {{ socks5 "in" {{ listen "127.0.0.1:1080"; authentication "none"; }} }}
 outbounds {{ direct; }}
 dns {{
@@ -277,11 +275,11 @@ dns {{
     udp "upB" host="127.0.0.1" port={}
   }}
   rules {{
-    - domain="dual.test" query-type="A" server="upA"
-    - domain="dual.test" query-type="AAAA" server="upB"
-    - domain="pref6.test" query-type="A" server="upA4"
-    - domain="pref6.test" query-type="AAAA" server="upB"
-    - domain="rej6.test" query-type="A" server="upA4"
+    - domain="dual.test" query-type="A" to="upA"
+    - domain="dual.test" query-type="AAAA" to="upB"
+    - domain="pref6.test" query-type="A" to="upA4"
+    - domain="pref6.test" query-type="AAAA" to="upB"
+    - domain="rej6.test" query-type="A" to="upA4"
     - domain="rej6.test" query-type="AAAA" action="reject"
   }}
   final "upA"
@@ -290,7 +288,7 @@ routing {{ rules {{
     - action="resolve" strategy="prefer-ipv4" {{ domain "dual.test"; }}
     - action="resolve" strategy="prefer-ipv6" {{ domain "pref6.test"; }}
     - action="resolve" strategy="prefer-ipv4" {{ domain "rej6.test"; }}
-    - action="route" outbound="direct"
+    - action="route" to="direct"
   }}; final "direct"; }}
 )kdl", upA.port, upA4.port, upB.port);
         auto host = start_socks_host(kdl);
@@ -361,11 +359,9 @@ routing {{ rules {{
         TcpBanner new_srv(false, {127, 0, 0, 2}, old_srv.port, "NEW-IP");
         GatedDns dns_srv;
         std::string dns_rules = response_mode
-            ? "  rules {\n    - domain=\"inflight.test\" action=\"evaluate\" tag=\"e1\" server=\"up\"\n    - match-response=\"e1\" action=\"respond\"\n  }\n"
+            ? "  rules {\n    - domain=\"inflight.test\" action=\"evaluate\" tag=\"e1\" to=\"up\"\n    - match-response=\"e1\" action=\"respond\"\n  }\n"
             : "";
         auto kdl = std::format(R"kdl(
-schema-version 1
-role "client"
 inbounds {{ socks5 "in" {{ listen "127.0.0.1:1080"; authentication "none"; }} }}
 outbounds {{ direct; }}
 dns {{
@@ -404,7 +400,7 @@ routing {{ final "direct"; }}
         write_text(sub1, "trojan://live-v1@198.51.100.1:443?sni=a.test#edge\n");
         auto make_raw = [&](bool add_broken_second) {
             return std::format(
-                "schema-version 1\nrole \"client\"\ncertificate {{ ca-file \"{}\"; }}\nproxy-providers {{\n"
+                "certificate {{ ca-file \"{}\"; }}\nproxy-providers {{\n"
                 "  provider \"sub\" {{ type \"file\"; path \"{}\"; cache-dir \"{}\"; }}\n{}\n}}\n"
                 "inbounds {{ inbound \"in\" type=\"socks5\" {{ listen \"127.0.0.1:1080\"; authentication \"none\"; }} }}\n"
                 "outbounds {{ direct; selector \"g\" {{ use \"sub\"; }} }}\nrouting {{ final \"g\"; }}\n",

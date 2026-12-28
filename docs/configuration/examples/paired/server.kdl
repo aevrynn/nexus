@@ -1,7 +1,5 @@
 /- kdl-version 2
 // 示例模板：部署前须按实际环境替换占位地址及操作者提供的证书、私钥与身份文件。
-schema-version 1
-role "server"
 
 log {
     level "info"

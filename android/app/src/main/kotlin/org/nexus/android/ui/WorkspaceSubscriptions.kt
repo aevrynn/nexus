@@ -7,7 +7,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.nexus.android.bridge.profile.SecretFileIO
-import org.nexus.android.bridge.workspace.SubscriptionInfoParser
 import org.nexus.android.bridge.workspace.SubscriptionItem
 import org.nexus.android.bridge.workspace.SubscriptionKind
 import org.nexus.android.bridge.workspace.WorkspaceJsonCodec
@@ -42,9 +41,8 @@ internal suspend fun WorkspaceCoordinator.refreshSubscription(subId: String, run
             workspaceStore.loadOrInit().subscriptions.firstOrNull { it.id == subId }
         } ?: return@withContext false to "未找到订阅"
         try {
-            val (payload, headers) = SubscriptionHttpFetcher.fetchPayload(initialSub)
+            val (payload, usage) = SubscriptionHttpFetcher.fetchPayload(initialSub)
             currentCoroutineContext().ensureActive()
-            val parsedHeaders = SubscriptionInfoParser.parseHeaders(headers)
             val now = System.currentTimeMillis()
             workspaceMutex.withLock {
                 val doc = workspaceStore.loadOrInit()
@@ -72,7 +70,7 @@ internal suspend fun WorkspaceCoordinator.refreshSubscription(subId: String, run
                         currentCoroutineContext().ensureActive()
                         val outJson = if (tmpOut.isFile) tmpOut.readText(Charsets.UTF_8) else coreRes.workspaceJson
                         val refreshedDoc = WorkspaceJsonCodec.decode(outJson)
-                        val mergedSubs = SubscriptionHttpFetcher.mergeSubscriptionHeaders(refreshedDoc.subscriptions, sub.id, parsedHeaders, now)
+                        val mergedSubs = SubscriptionHttpFetcher.mergeSubscriptionHeaders(refreshedDoc.subscriptions, sub.id, usage, now)
                         workspaceStore.save(refreshedDoc.copy(subscriptions = mergedSubs), bumpRevision = false)
                         val warn = if (coreRes.brokenDetourIds.isNotEmpty()) " · ${coreRes.brokenDetourIds.size} 前置失效" else ""
                         true to "已更新 · 保留 ${coreRes.matchedNodes} 新增 ${coreRes.addedNodes}$warn"
@@ -82,7 +80,7 @@ internal suspend fun WorkspaceCoordinator.refreshSubscription(subId: String, run
                     }
                 } else {
                     // Fallback strictly for environments where arm64 `libnexus.so` is absent/non-executable (e.g. JVM tests).
-                    val (nextDoc, msg) = SubscriptionHttpFetcher.applyFallbackRefresh(doc, sub, payload, parsedHeaders, now)
+                    val (nextDoc, msg) = SubscriptionHttpFetcher.applyFallbackRefresh(doc, sub, payload, usage, now)
                     if (nextDoc == null) return@withLock false to msg
                     workspaceStore.save(nextDoc)
                     true to msg

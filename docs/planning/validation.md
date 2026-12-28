@@ -32,7 +32,7 @@
 
 ## 2. DNS 与持久状态验证
 
-执行 `python3 tests/rules_compat.py ./nexus`，核对七组 BEVE 规则集与历史编码器的摘要。另有旧版内核时，执行 `python3 tests/rules_compat.py ./nexus ./nexus-old` 验证两个方向的读写兼容性。
+执行 `python3 tests/rules_format.py ./nexus`，核对 BEVE 容器版本、数组长度、嵌套规则、KDL 双向转换和损坏文件拒绝行为。
 
 - **可控测试优先**：使用可编程假上游、虚拟时钟与可注入故障的存储适配器验证 TTL、负缓存、并发请求合并（singleflight）与双栈并发 `A`/`AAAA`、RFC 6891 EDNS0 响应兼容、FakeIP 无 IPv6 池时的合成 `AAAA` `NOERROR/NODATA`、带作用域链路本地 IPv6 hosts 跳过、乐观刷新、视图隔离与清空屏障；再在隔离 netns / 临时目录验证真实 `local` / DoT / DoH / DoQ / DoH3 / `resolved` / `dhcp` / `mdns`。
 - **原子落盘与崩溃恢复**：FakeIP WAL、DNS 缓存快照、规则集缓存与策略组状态均验证断电/写失败回滚、旧版兼容迁移与损坏文件降级恢复，确保故障时不破坏上次已提交状态。

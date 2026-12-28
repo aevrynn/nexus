@@ -73,8 +73,7 @@ def test_inline_routing_hot_reload(binary: str, root: Path) -> None:
     config = root / "inline-reload.kdl"
 
     def write_cfg(rule_line: str) -> None:
-        config.write_text(f'''schema-version 1
-role "client"
+        config.write_text(f'''
 inbounds {{
   inbound "tun-in" type="tun" {{
     interface-name "nx-reload"
@@ -161,8 +160,7 @@ def test_live_dns_swap(binary: str, root: Path, dns_a: DnsPeer, dns_b: DnsPeer, 
     config = root / "tun-dns-live.kdl"
 
     def write_cfg(upstream_port: int) -> None:
-        config.write_text(f'''schema-version 1
-role "client"
+        config.write_text(f'''
 control http-listen="127.0.0.1:{ctl_port}"
 inbounds {{
   inbound "mixed-in" type="mixed" {{
@@ -224,8 +222,7 @@ def test_strict_route_loopback_coexistence(binary: str, root: Path) -> None:
         p.write_text(text)
         return subprocess.run([binary, "check", "--config", str(p)], capture_output=True, text=True)
 
-    good = validate_kdl("strict-good.kdl", '''schema-version 1
-role "client"
+    good = validate_kdl("strict-good.kdl", '''
 inbounds {
   inbound "mixed-in" type="mixed" { listen host="127.0.0.1" port=17890; authentication "none"; }
   inbound "socks-v6" type="socks5" { listen host="::1" port=17891; authentication "none"; }
@@ -238,8 +235,7 @@ routing { final "direct"; }
 ''')
     assert good.returncode == 0, good.stderr
 
-    bad_any = validate_kdl("strict-bad-any.kdl", '''schema-version 1
-role "client"
+    bad_any = validate_kdl("strict-bad-any.kdl", '''
 inbounds {
   inbound "mixed-in" type="mixed" { listen host="0.0.0.0" port=17890; authentication "none"; }
   inbound "tun-in" type="tun" { interface-name "nx-v"; inet4-address "198.51.100.1/32"; auto-route #true; strict-route #true; }
@@ -251,8 +247,7 @@ routing { final "direct"; }
 ''')
     assert bad_any.returncode != 0 and "loopback mixed, socks5 or http" in bad_any.stderr, bad_any.stderr
 
-    bad_two_tun = validate_kdl("strict-bad-two-tun.kdl", '''schema-version 1
-role "client"
+    bad_two_tun = validate_kdl("strict-bad-two-tun.kdl", '''
 inbounds {
   inbound "tun-a" type="tun" { interface-name "nx-a"; inet4-address "198.51.100.1/32"; auto-route #true; strict-route #true; }
   inbound "tun-b" type="tun" { interface-name "nx-b"; inet4-address "198.51.100.2/32"; }
@@ -274,8 +269,7 @@ routing { final "direct"; }
 
         mixed_port, ctl_port = listener_ports(2)
         cfg = root / "strict-coexist.kdl"
-        base_cfg = f'''schema-version 1
-role "client"
+        base_cfg = f'''
 control http-listen="127.0.0.1:{ctl_port}"
 inbounds {{
   inbound "mixed-in" type="mixed" {{

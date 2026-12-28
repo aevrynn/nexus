@@ -7,7 +7,7 @@
         auto cfg_path = (tmp.path / "auth.kdl").string();
         auto make_kdl = [&](std::string_view auth_val, std::uint32_t interval_ms) {
             return std::format(
-                "schema-version 1\nrole \"client\"\ncertificate {{ ca-file \"{}\" }}\n"
+                "certificate {{ ca-file \"{}\" }}\n"
                 "dns {{ servers {{ local \"sys\" }}; final \"sys\"; }}\n"
                 "http-clients {{ sub-hc {{ outbound \"direct\"; domain-resolver \"sys\"; ca-file \"{}\"; "
                 "protocol \"http/1.1\"; timeout-ms 5000; header \"Authorization\" \"{}\"; }} }}\n"

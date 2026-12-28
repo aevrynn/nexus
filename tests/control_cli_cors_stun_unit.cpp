@@ -27,11 +27,11 @@ import provider;
 namespace {
     auto test_rules_endpoint() -> void {
         constexpr std::string_view kKdl =
-            "schema-version 1\nrole \"client\"\nworkers 1\n"
+            "workers 1\n"
             "inbounds { inbound \"in-socks\" type=\"socks5\" { listen host=\"127.0.0.1\" port=1080; authentication \"none\" } }\n"
             "outbounds { outbound \"direct\" type=\"direct\"; outbound \"block\" type=\"block\" }\n"
             "routing { rules sniff-timeout-ms=500 unknown=\"skip\" udp=#true {\n"
-            "  - action=\"sniff\"\n  - action=\"route\" outbound=\"direct\" { domain-suffix \"example.com\" }\n"
+            "  - action=\"sniff\"\n  - action=\"route\" to=\"direct\" { domain-suffix \"example.com\" }\n"
             "  - action=\"reject\" { port 25 }\n}; final \"direct\" }\n";
         auto cfg = config::parse_kdl(kKdl);
         if (!cfg) { std::cerr << "rules kdl err: " << cfg.error() << '\n'; }
@@ -186,7 +186,7 @@ namespace {
 
     auto test_cors_config_and_preflight() -> void {
         constexpr std::string_view kBase =
-            "schema-version 1\nrole \"client\"\nworkers 1\n"
+            "workers 1\n"
             "inbounds { inbound \"s\" type=\"socks5\" { listen host=\"127.0.0.1\" port=1080; authentication \"none\" } }\n"
             "outbounds { outbound \"direct\" type=\"direct\" }\n"
             "routing { final \"direct\" }\n";

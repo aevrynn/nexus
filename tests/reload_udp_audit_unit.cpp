@@ -90,9 +90,8 @@ namespace {
         check(!idle_stop.uncertain && policy_check.drained(), "F3-M5: idle TunDefaultPolicy<Hooks> stops drained");
 
         auto inc = tmp.path / "inc.kdl", cfg_p = tmp.path / "tun.kdl";
-        write_file(inc, "schema-version 2\nkind \"predicate\"\nrule type=\"ip-cidr\" value=\"10.10.0.0/16\"\n");
-        auto kdl = std::format(R"kdl(schema-version 1
-role "client"
+        write_file(inc, "rule type=\"ip-cidr\" value=\"10.10.0.0/16\"\n");
+        auto kdl = std::format(R"kdl(
 inbounds {{
     tun "tun0" {{ interface-name "utun20"; inet4-address "198.18.20.1/24"; auto-route #true; route-address-set "inc"; }}
     tun "tun1" {{ interface-name "utun21"; inet4-address "198.18.21.1/24"; auto-route #true; route-address-set "inc"; }}
@@ -121,7 +120,7 @@ routing {{
         check(tun_reload.record_initial_route_sets(*cfg, *files1).has_value(), "F3-M5 record initial");
         check(cli::run_detail::publish_group_routes(listeners, snapshots, *cfg, *files1).has_value(), "F3-M5 publish gen 1");
 
-        write_file(inc, "schema-version 2\nkind \"predicate\"\nrule type=\"ip-cidr\" value=\"10.10.0.0/16\"\nrule type=\"ip-cidr\" value=\"172.24.0.0/16\"\n");
+        write_file(inc, "rule type=\"ip-cidr\" value=\"10.10.0.0/16\"\nrule type=\"ip-cidr\" value=\"172.24.0.0/16\"\n");
         cli::RuleFileInput ri2(cfg_p.string());
         auto files2 = cli::load_route_files(*cfg, ri2);
         check(bool(files2), "F3-M5 load gen 2 files");
@@ -200,8 +199,7 @@ routing {{
         check(port != 0, "F3-M6 alloc loopback TCP port");
         if (!port) return;
 
-        auto kdl1 = std::format(R"kdl(schema-version 1
-role "client"
+        auto kdl1 = std::format(R"kdl(
 inbounds {{ socks5 "in0" {{ listen "127.0.0.1:{}"; authentication "none"; }}; }}
 outbounds {{
     direct; block
@@ -212,8 +210,7 @@ outbounds {{
 routing {{ final "g"; }})kdl", port);
 
         // Insert "gamma" before "beta" so "beta" shifts from outbound index 3 -> 4!
-        auto kdl2 = std::format(R"kdl(schema-version 1
-role "client"
+        auto kdl2 = std::format(R"kdl(
 inbounds {{ socks5 "in0" {{ listen "127.0.0.1:{}"; authentication "none"; }}; }}
 outbounds {{
     direct; block

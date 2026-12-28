@@ -1,7 +1,5 @@
 /- kdl-version 2
 // 最小静态转发客户端配置示例。
-schema-version 1
-role "client"
 
 inbounds {
     fixed-tcp "local" {

@@ -236,8 +236,7 @@ static auto transfer_ipv6(std::uint16_t proxy_port) -> bool {
 }
 
 static auto policy_test(relay::RuleFormat format) -> bool {
-    constexpr std::string_view kdl = R"(schema-version 2
-kind "predicate"
+    constexpr std::string_view kdl = R"(
 rule type="ip-cidr" value="127.0.0.0/8"
 rule type="ip-cidr" value="::1/128"
 rule type="domain-suffix" value="blocked.test"

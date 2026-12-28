@@ -121,8 +121,7 @@ namespace {
             return out;
         };
         auto make_kdl = [&](std::uint16_t port, std::string_view sni, std::string_view pem, std::string_view host = "127.0.0.1") {
-            return std::format(R"(schema-version 1
-role "client"
+            return std::format(R"(
 inbounds {{ inbound "socks" type="socks5" {{ listen host="127.0.0.1" port=1080; authentication "none"; }}; }}
 outbounds {{
     outbound "d" type="direct"

@@ -1,7 +1,7 @@
 #pragma once
 
 auto test_r3_p2_2_group_health_network_generation() -> void {
-    constexpr std::string_view kdl = R"kdl(schema-version 1; role "client"
+    constexpr std::string_view kdl = R"kdl(
 inbounds { socks5 "in" { listen "127.0.0.1:1080"; authentication "none"; }; }
 outbounds {
     direct; block
@@ -142,7 +142,7 @@ auto test_manual_probe_deadlines(config::Config const& cfg) -> void {
 auto test_group_health_distribution() -> void {
     using namespace std::chrono_literals;
     using Health = cli::run_detail::OutboundGroupHealth;
-    constexpr std::string_view kdl = R"kdl(schema-version 1; role "client"
+    constexpr std::string_view kdl = R"kdl(
 inbounds { socks5 "in" { listen "127.0.0.1:1080"; authentication "none"; }; }
 outbounds {
     direct; block
@@ -265,7 +265,7 @@ auto test_group_probe_deadlines() -> void {
     test_group_health_distribution();
     using namespace std::chrono_literals;
     using Health = cli::run_detail::OutboundGroupHealth;
-    constexpr std::string_view kdl = R"kdl(schema-version 1; role "client"
+    constexpr std::string_view kdl = R"kdl(
 inbounds { socks5 "in" { listen "127.0.0.1:1080"; authentication "none"; }; }
 outbounds {
     direct; block

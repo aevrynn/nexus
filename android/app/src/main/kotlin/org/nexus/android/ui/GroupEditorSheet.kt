@@ -217,7 +217,6 @@ internal fun GroupEditorSheet(
                         ),
                         interruptExistConnections = interruptOld,
                         selectedTarget = editingGroup?.selectedTarget.orEmpty(),
-                        sortOrder = editingGroup?.sortOrder ?: workspaceState.document.groups.size,
                     )
                     scope.launch {
                         val msg = workspaceActions.onSaveGroup(built, isEdit)

@@ -106,7 +106,7 @@ class WorkspaceCoordinatorTest {
         val withRaw = WorkspaceUiState(
             document = WorkspaceDocument(
                 activeConfigMode = WorkspaceDocument.rawConfigMode("raw_1"),
-                rawConfigs = listOf(RawConfigItem(id = "raw_1", name = "Corp Raw", kdl = "schema-version 1\n")),
+                rawConfigs = listOf(RawConfigItem(id = "raw_1", name = "Corp Raw", kdl = "workers 1\n")),
             ),
         )
         assertTrue(withRaw.document.isRawConfigActive)
@@ -197,7 +197,7 @@ class WorkspaceCoordinatorTest {
                 running = false,
             )
             assertFalse(saved)
-            val raw = RawConfigItem(id = "draft", name = "Draft", kdl = "schema-version 1")
+            val raw = RawConfigItem(id = "draft", name = "Draft", kdl = "workers 1")
             assertFalse(coordinator.saveRawConfig(raw, isEdit = false, running = false).saved)
             assertTrue(afterSave.isStorageBlocked)
             assertTrue(saveMsg.contains("存储已锁定"))
@@ -267,7 +267,9 @@ class WorkspaceCoordinatorTest {
 
             // R2-H2: mutateHost clears pre-existing saved inbounds[] when UI edits port/mode/LAN
             val editDb = org.nexus.android.bridge.workspace.NexusClientDatabase.inMemory(dbFile = java.io.File(dir, "edit.db"))
+            val testKey = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
             val editCoord = WorkspaceCoordinator(
+                hostKey = { testKey },
                 dataDir = storage.dataDir,
                 socketPaths = sockets,
                 db = editDb,
@@ -334,14 +336,14 @@ class WorkspaceCoordinatorTest {
             val composedAttempt = editCoord.composeForLaunch()
             assertEquals("corp-mixed", composedAttempt.activeInboundTag)
             sockets.composedConfigFile.parentFile?.mkdirs()
-            sockets.composedConfigFile.writeText("schema-version 1\n// rev-1\n", Charsets.UTF_8)
+            sockets.composedConfigFile.writeText("workers 1\n// rev-1\n", Charsets.UTF_8)
             editCoord.lastCompose = org.nexus.android.bridge.workspace.ComposeResult(ok = true, activeInboundTag = "corp-mixed")
             val snap = editCoord.prepareExplainSnapshot(running = true)
             assertTrue("Explain snapshot must be created", snap != null)
             val (snapFile, snapInbound) = snap!!
             try {
                 assertEquals("corp-mixed", snapInbound)
-                sockets.composedConfigFile.writeText("schema-version 1\n// rev-2-overwritten\n", Charsets.UTF_8)
+                sockets.composedConfigFile.writeText("workers 1\n// rev-2-overwritten\n", Charsets.UTF_8)
                 assertTrue("Snapshot KDL must remain immutable after concurrent overwrite", snapFile.readText(Charsets.UTF_8).contains("rev-1"))
             } finally {
                 snap.cleanup()

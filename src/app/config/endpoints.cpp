@@ -18,13 +18,6 @@ namespace config {
     auto parse_masque_client_endpoint(Node const&, MasqueClientEndpoint&) -> std::expected<void, std::string>;
     auto parse_masque_server_endpoint(Node const&, MasqueServerEndpoint&) -> std::expected<void, std::string>;
 
-    auto parse_udp_nat_behavior(std::string_view text) noexcept -> std::optional<UdpNatBehavior> {
-        if (text == "endpoint-independent") return UdpNatBehavior::endpoint_independent;
-        if (text == "address-dependent") return UdpNatBehavior::address_dependent;
-        if (text == "address-port-dependent") return UdpNatBehavior::address_port_dependent;
-        return {};
-    }
-
     auto valid_ep_ifname(std::string_view name) noexcept -> bool {
         return !name.empty() && name.size() <= 15 && name != "." && name != ".." &&
                std::ranges::all_of(name, [](unsigned char c) noexcept {
@@ -97,7 +90,7 @@ namespace config {
     }
 
     auto parse_endpoint_l3_field(Node const& c, EndpointL3Options& l3, std::uint16_t& seen,
-                                 std::uint16_t min_mtu = 68, std::uint16_t max_mtu = 65535)
+                                 std::uint16_t min_mtu, std::uint16_t max_mtu, bool supports_on_demand)
         -> std::expected<bool, std::string> {
         auto bit = [&](unsigned b) noexcept -> bool { return (seen & (1u << b)) != 0; };
         auto mark = [&](unsigned b) noexcept { seen |= static_cast<std::uint16_t>(1u << b); };
@@ -117,37 +110,15 @@ namespace config {
                 return error(std::format("endpoint mtu must be {}..{}", min_mtu, max_mtu));
             l3.mtu = static_cast<std::uint16_t>(*v); mark(2); return true;
         }
-        if (c.name == "udp-mapping") {
-            auto v = scalar(c);
-            auto parsed = v ? parse_udp_nat_behavior(*v) : std::nullopt;
-            if (bit(3) || !parsed) return error("invalid endpoint udp-mapping");
-            l3.udp_mapping = *parsed; mark(3); return true;
-        }
-        if (c.name == "udp-filtering") {
-            auto v = scalar(c);
-            auto parsed = v ? parse_udp_nat_behavior(*v) : std::nullopt;
-            if (bit(4) || !parsed) return error("invalid endpoint udp-filtering");
-            l3.udp_filtering = *parsed; mark(4); return true;
-        }
-        if (c.name == "udp-nat-max") {
-            auto v = integer(c);
-            if (bit(5) || !v || *v < 1 || *v > 1048576) return error("endpoint udp-nat-max must be 1..1048576");
-            l3.udp_nat_max = static_cast<std::size_t>(*v); mark(5); return true;
-        }
-        if (c.name == "udp-timeout-ms") {
-            auto v = integer(c);
-            if (bit(6) || !v || *v < 1000 || *v > 3600000) return error("endpoint udp-timeout-ms must be 1000..3600000");
-            l3.udp_timeout_ms = static_cast<std::uint32_t>(*v); mark(6); return true;
-        }
-        if (c.name == "on-demand") {
+        if (supports_on_demand && c.name == "on-demand") {
             auto v = boolean(c);
-            if (bit(7) || !v) return error("endpoint on-demand requires one boolean");
-            l3.on_demand = *v; mark(7); return true;
+            if (bit(3) || !v) return error("endpoint on-demand requires one boolean");
+            l3.on_demand = *v; mark(3); return true;
         }
-        if (c.name == "idle-timeout-s" || c.name == "idle-timeout") {
+        if (supports_on_demand && c.name == "idle-timeout-s") {
             auto v = integer(c);
-            if (bit(8) || !v || *v < 10 || *v > 86400) return error("endpoint idle-timeout-s must be 10..86400");
-            l3.idle_timeout_s = static_cast<std::uint32_t>(*v); mark(8); return true;
+            if (bit(4) || !v || *v < 10 || *v > 86400) return error("endpoint idle-timeout-s must be 10..86400");
+            l3.idle_timeout_s = static_cast<std::uint32_t>(*v); mark(4); return true;
         }
         return false;
     }
@@ -162,10 +133,10 @@ namespace config {
             detour = *v;
             return {};
         }
-        if (c.name == "bootstrap-resolver" || c.name == "domain-resolver") {
+        if (c.name == "domain-resolver") {
             auto v = scalar(c);
             if (bootstrap_resolver || !v || !valid_name(*v))
-                return error("invalid " + std::string(label) + " bootstrap-resolver");
+                return error("invalid " + std::string(label) + " domain-resolver");
             bootstrap_resolver = *v;
             return {};
         }
@@ -210,7 +181,7 @@ namespace config {
                         c.properties.size() != 2 || !h || !endpoint_name(*h) || !port || !*port || *port > 65535)
                         return error("invalid WireGuard peer server");
                     p.host = *h; p.port = static_cast<std::uint16_t>(*port); srv = true;
-                } else if (c.name == "peer-public-key-file" || c.name == "public-key-file") {
+                } else if (c.name == "peer-public-key-file") {
                     auto v = scalar(c);
                     if (pub || !v || !absolute_path(*v)) return error("invalid WireGuard peer public key file");
                     p.peer_public_key_file = *v; pub = true;
@@ -218,12 +189,12 @@ namespace config {
                     auto v = scalar(c);
                     if (psk || !v || !absolute_path(*v)) return error("invalid WireGuard peer preshared-key-file");
                     p.preshared_key_file = *v; psk = true;
-                } else if (c.name == "allowed-ips" || c.name == "allowed-ip") {
+                } else if (c.name == "allowed-ips") {
                     if (c.tag || !c.properties.empty() || !c.children.empty() || c.arguments.empty())
                         return error("invalid WireGuard peer allowed-ips");
                     for (auto const& a : c.arguments) {
                         auto s = string(a);
-                        if (!s || !valid_ep_cidr(*s, true)) return error("invalid WireGuard peer allowed-ip CIDR");
+                        if (!s || !valid_ep_cidr(*s, true)) return error("invalid WireGuard peer allowed-ips CIDR");
                         p.allowed_ips.push_back(*s);
                     }
                 } else if (c.name == "mtu") {
@@ -239,7 +210,7 @@ namespace config {
                     auto v = boolean(c);
                     if (warp || !v) return error("invalid WireGuard peer warp");
                     p.warp = *v; warp = true;
-                } else if (c.name == "keepalive-s" || c.name == "persistent-keepalive-s" || c.name == "persistent-keepalive") {
+                } else if (c.name == "keepalive-s") {
                     auto v = integer(c);
                     if (ka || !v || *v > 65535) return error("invalid WireGuard peer keepalive-s");
                     p.keepalive_s = static_cast<std::uint16_t>(*v); ka = true;
@@ -247,16 +218,16 @@ namespace config {
                     return error("unsupported WireGuard peer field: " + c.name);
                 }
             }
-            if (!srv || !pub) return error("WireGuard peer requires server and public-key-file");
+            if (!srv || !pub) return error("WireGuard peer requires server and peer-public-key-file");
             return p;
         }
 
         auto parse_wireguard_endpoint(Node const& node, WireGuardEndpoint& out) -> std::expected<void, std::string> {
             std::uint16_t l3_seen = 0;
             bool srv = false, priv = false, pub = false, psk = false, res = false, warp = false;
-            bool ka = false, timeout = false, lp = false, v4_set = false, v6_set = false;
+            bool ka = false, timeout = false, v4_set = false, v6_set = false;
             for (auto const& c : node.children) {
-                if (auto matched = parse_endpoint_l3_field(c, out.l3, l3_seen, 68, 1500); !matched)
+                if (auto matched = parse_endpoint_l3_field(c, out.l3, l3_seen, 68, 1500, true); !matched)
                     return std::unexpected(matched.error());
                 else if (*matched) continue;
 
@@ -268,10 +239,6 @@ namespace config {
                         c.properties.size() != 2 || !h || !endpoint_name(*h) || !port || !*port || *port > 65535)
                         return error("invalid WireGuard server");
                     out.host = *h; out.port = static_cast<std::uint16_t>(*port); srv = true;
-                } else if (c.name == "listen-port") {
-                    auto v = integer(c);
-                    if (lp || !v || *v > 65535) return error("invalid WireGuard listen-port");
-                    out.listen_port = static_cast<std::uint16_t>(*v); lp = true;
                 } else if (c.name == "private-key-file") {
                     auto v = scalar(c);
                     if (priv || !v || !absolute_path(*v)) return error("invalid WireGuard private-key-file");
@@ -284,7 +251,7 @@ namespace config {
                     auto v = scalar(c);
                     if (psk || !v || !absolute_path(*v)) return error("invalid WireGuard preshared-key-file");
                     out.preshared_key_file = *v; psk = true;
-                } else if (c.name == "local-address" || c.name == "address") {
+                } else if (c.name == "local-address") {
                     if (c.tag || !c.properties.empty() || !c.children.empty() || c.arguments.empty())
                         return error("invalid WireGuard local-address");
                     for (auto const& a : c.arguments) {
@@ -303,7 +270,7 @@ namespace config {
                     auto v = boolean(c);
                     if (warp || !v) return error("invalid WireGuard warp");
                     out.warp = *v; warp = true;
-                } else if (c.name == "keepalive-s" || c.name == "persistent-keepalive-s" || c.name == "persistent-keepalive") {
+                } else if (c.name == "keepalive-s") {
                     auto v = integer(c);
                     if (ka || !v || *v > 65535) return error("invalid WireGuard keepalive-s");
                     out.keepalive_s = static_cast<std::uint16_t>(*v); ka = true;
@@ -337,10 +304,12 @@ namespace config {
                 }
             }
             if (!priv) return error("WireGuard endpoint requires private-key-file");
+            if (!out.l3.system && !out.route_excludes.empty())
+                return error("WireGuard route-exclude requires system #true");
             if (out.peers.empty() && (!srv || !pub))
                 return error("WireGuard endpoint requires server and peer-public-key-file (or peer blocks)");
-            if (!out.peers.empty() && (srv || pub))
-                return error("WireGuard endpoint cannot mix top-level server/peer-public-key-file with peer blocks");
+            if (!out.peers.empty() && (srv || pub || psk || res || warp || ka))
+                return error("WireGuard endpoint cannot mix top-level peer options with peer blocks");
             if (!v4_set && v6_set) out.has_v4 = false;
             if (!out.has_v4 && !out.has_v6) return error("WireGuard endpoint requires at least one local-address");
             if (!out.peers.empty()) {
@@ -355,10 +324,12 @@ namespace config {
                 out.port = out.peers.front().port;
                 out.peer_public_key_file = out.peers.front().peer_public_key_file;
                 out.preshared_key_file = out.peers.front().preshared_key_file;
-                if (!res) out.reserved = out.peers.front().reserved;
-                if (!warp && !res) out.warp = out.peers.front().warp;
-                if (!ka) out.keepalive_s = out.peers.front().keepalive_s;
+                out.reserved = out.peers.front().reserved;
+                out.warp = out.peers.front().warp;
+                out.keepalive_s = out.peers.front().keepalive_s;
             }
+            if ((l3_seen & (1u << 4)) && !out.l3.on_demand)
+                return error("WireGuard idle-timeout-s requires on-demand");
             if (out.l3.on_demand && out.detour)
                 return error("WireGuard on-demand cannot be combined with detour");
             if (out.l3.system && out.l3.interface_name.empty()) out.l3.interface_name = "wg0";

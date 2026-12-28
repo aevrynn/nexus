@@ -131,14 +131,14 @@ namespace {
         rules::RuleSet rs{.rules = {
             {"ip-cidr", "127.0.0.1/32", {}},
             {"domain", "nxmm-rule.test", {}}
-        }, .version = 2};
+        }};
         auto nxmm = rules::compile_nxmm(rs);
         check(nxmm.has_value() && !nxmm->empty(), "R6 P2-1 compile_nxmm succeeded");
         if (!nxmm) { stop_echo = true; return; }
         auto nxmm_path = tmp.path / "route.nxmm";
         write_file_bytes(nxmm_path, *nxmm);
 
-        rules::RuleSet rs_net{.rules = {{"ip-cidr", "127.0.0.0/8", {}}}, .version = 2};
+        rules::RuleSet rs_net{.rules = {{"ip-cidr", "127.0.0.0/8", {}}}};
         auto nxmm_net = rules::compile_nxmm(rs_net);
         check(nxmm_net.has_value() && !nxmm_net->empty(), "R6 P2-1 compile_nxmm subnet succeeded");
         if (!nxmm_net) { stop_echo = true; return; }
@@ -164,7 +164,6 @@ namespace {
                     "  rules { - rule-set=\"nx\" to=\"block\"; }\n"
                     "  final \"direct\"\n");
             auto kdl = std::format(
-                "schema-version 1\nrole \"server\"\n"
                 "inbounds {{ shadowsocks \"ss\" {{ listen host=\"127.0.0.1\" port={}; method \"2022-blake3-aes-128-gcm\"; key-file \"{}\"; }} }}\n"
                 "outbounds {{ direct \"direct\"; block \"block\"; }}\n"
                 "routing {{\n{}}}\n"
@@ -262,7 +261,6 @@ namespace {
         {
             std::uint16_t ss_port = alloc_udp_port();
             auto kdl = std::format(
-                "schema-version 1\nrole \"server\"\n"
                 "inbounds {{ shadowsocks \"ss\" {{ listen host=\"127.0.0.1\" port={}; method \"2022-blake3-aes-128-gcm\"; key-file \"{}\"; }} }}\n"
                 "outbounds {{ direct \"direct\"; block \"block\"; }}\n"
                 "routing {{ final \"direct\"; }}\n",
@@ -275,7 +273,7 @@ namespace {
                 if (mm) {
                     auto mm_ptr = std::make_shared<rules::MmapMatcher const>(std::move(*mm));
                     std::array<rules::ProgramRule, 1> raw_rules{{
-                        rules::ProgramRule{rules::RuleSet{.version = 2}, rules::ProgramAction{rules::ProgramActionKind::route, 1},
+                        rules::ProgramRule{rules::RuleSet{}, rules::ProgramAction{rules::ProgramActionKind::route, 1},
                             rules::DomainSource::explicit_target, mm_ptr, false}
                     }};
                     cli::ShadowsocksUdpRuntime udp;
@@ -319,7 +317,7 @@ namespace {
         check((*srv)->set_fixed_udp_target("127.0.0.1", echo_port, 5000), "R6 P2-2 set_fixed_udp_target");
         check((*srv)->set_indexed_routes({}, 0).has_value(), "R6 P2-2 set_indexed_routes");
         rules::ProgramRule block_port{
-            .predicates = {.rules = {{"port", std::to_string(echo_port), {}}}, .version = 2},
+            .predicates = {.rules = {{"port", std::to_string(echo_port), {}}}},
             .action = {.kind = rules::ProgramActionKind::reject}
         };
         std::array<rules::ProgramRule, 1> ordered{block_port};
@@ -406,9 +404,8 @@ namespace {
             ss_port = ntohs(sa.sin_port);
         }
         std::ostringstream dns_rules;
-        for (int i = 0; i < 260; ++i) dns_rules << "    - domain=\"r" << i << ".example\" server=\"sys\"\n";
+        for (int i = 0; i < 260; ++i) dns_rules << "    - domain=\"r" << i << ".example\" to=\"sys\"\n";
         auto kdl = std::format(
-            "schema-version 1\nrole \"server\"\n"
             "inbounds {{ shadowsocks \"ss\" {{ listen host=\"127.0.0.2\" port={}; method \"2022-blake3-aes-128-gcm\"; key-file \"{}\"; }} }}\n"
             "outbounds {{ direct \"direct\"; block \"block\"; }}\nrouting {{ final \"direct\"; }}\n"
             "dns {{\n  servers {{ udp \"sys\" host=\"127.0.0.1\" port=5353; }}\n  rules {{\n{}  }}\n  final \"sys\"\n}}\n",

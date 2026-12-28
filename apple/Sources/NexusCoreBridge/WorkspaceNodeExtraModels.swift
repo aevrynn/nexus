@@ -49,7 +49,6 @@ public struct WorkspaceNodeExtraConfig: Sendable, Equatable {
     public var endpointSystem: Bool
     public var endpointInterfaceName: String
     public var endpointOnDemand: Bool
-    public var l3UdpMapping: String
     public var l3IdleTimeoutS: Int
     // Tailscale L3 endpoint
     public var tsControlUrl: String
@@ -137,7 +136,6 @@ public struct WorkspaceNodeExtraConfig: Sendable, Equatable {
         case endpointSystem = "endpoint_system"
         case endpointInterfaceName = "endpoint_interface_name"
         case endpointOnDemand = "endpoint_on_demand"
-        case l3UdpMapping = "l3_udp_mapping"
         case l3IdleTimeoutS = "l3_idle_timeout_s"
         case tsControlUrl = "ts_control_url"
         case tsAuthKey = "ts_auth_key"
@@ -217,7 +215,6 @@ public struct WorkspaceNodeExtraConfig: Sendable, Equatable {
         endpointSystem: Bool = false,
         endpointInterfaceName: String = "",
         endpointOnDemand: Bool = false,
-        l3UdpMapping: String = "",
         l3IdleTimeoutS: Int = 0,
         tsControlUrl: String = "",
         tsAuthKey: String = "",
@@ -295,7 +292,6 @@ public struct WorkspaceNodeExtraConfig: Sendable, Equatable {
         self.endpointSystem = endpointSystem
         self.endpointInterfaceName = endpointInterfaceName
         self.endpointOnDemand = endpointOnDemand
-        self.l3UdpMapping = l3UdpMapping
         self.l3IdleTimeoutS = l3IdleTimeoutS
         self.tsControlUrl = tsControlUrl
         self.tsAuthKey = tsAuthKey

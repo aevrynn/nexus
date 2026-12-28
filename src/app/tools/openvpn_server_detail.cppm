@@ -8,8 +8,6 @@ import platform.ip_address;
 export namespace cli::openvpn_server_detail {
     inline auto same_l3(config::EndpointL3Options const& a, config::EndpointL3Options const& b) noexcept -> bool {
         return a.system == b.system && a.interface_name == b.interface_name && a.mtu == b.mtu &&
-               a.udp_mapping == b.udp_mapping && a.udp_filtering == b.udp_filtering &&
-               a.udp_nat_max == b.udp_nat_max && a.udp_timeout_ms == b.udp_timeout_ms &&
                a.on_demand == b.on_demand && a.idle_timeout_s == b.idle_timeout_s;
     }
 

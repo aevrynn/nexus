@@ -108,7 +108,6 @@ namespace desktop::ws_codec {
             {"endpoint_system", e.endpoint_system},
             {"endpoint_interface_name", e.endpoint_interface_name},
             {"endpoint_on_demand", e.endpoint_on_demand},
-            {"l3_udp_mapping", e.l3_udp_mapping},
             {"l3_idle_timeout_s", static_cast<std::int64_t>(e.l3_idle_timeout_s)},
             {"ts_control_url", e.ts_control_url}, {"ts_auth_key", e.ts_auth_key},
             {"ts_state_dir", e.ts_state_dir}, {"ts_hostname", e.ts_hostname},
@@ -189,7 +188,6 @@ namespace desktop::ws_codec {
         e.endpoint_system = json_as_bool(field("endpoint_system"));
         e.endpoint_interface_name = json_as_string(field("endpoint_interface_name"));
         e.endpoint_on_demand = json_as_bool(field("endpoint_on_demand"));
-        e.l3_udp_mapping = json_as_string(field("l3_udp_mapping"));
         e.l3_idle_timeout_s = json_as_u32(field("l3_idle_timeout_s"));
         e.ts_control_url = json_as_string(field("ts_control_url"));
         e.ts_auth_key = json_as_string(field("ts_auth_key"));

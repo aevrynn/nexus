@@ -117,7 +117,6 @@ export namespace provider {
         bool ep_system = false, ep_on_demand = false;
         std::string ep_interface_name;
         std::uint16_t ep_listen_port = 0;
-        std::string l3_udp_mapping;
         std::uint32_t l3_idle_timeout_s = 0;
         // WireGuard endpoint fields
         std::string wg_private_key, wg_peer_public_key, wg_preshared_key;
@@ -139,7 +138,8 @@ export namespace provider {
         std::optional<int> ovpn_key_direction;
         bool ovpn_tls_auth_sha1 = false, ovpn_remote_random = false, ovpn_route_no_pull = false;
         std::uint16_t ovpn_mtu = 0, ovpn_mss_fix = 0;
-        std::uint16_t ovpn_keepalive_s = 0, ovpn_keepalive_timeout_s = 0;
+        std::uint16_t ovpn_keepalive_s = 0;
+        std::uint32_t ovpn_keepalive_timeout_s = 0;
         std::uint32_t ovpn_reneg_sec = 0;
         std::uint64_t ovpn_reneg_bytes = 0, ovpn_reneg_pkts = 0;
         std::uint8_t ovpn_explicit_exit_notify = 0;

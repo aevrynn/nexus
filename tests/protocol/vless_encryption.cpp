@@ -116,8 +116,7 @@ auto main() -> int {
     {
         auto cli_enc = std::format("mlkem768x25519plus.native.0rtt.{}.{}", x_pub_b64, m_pub_b64);
         auto srv_dec = std::format("mlkem768x25519plus.native.600s.{}.{}", x_priv_b64, m_priv_b64);
-        auto kdl = std::format(R"(schema-version 1
-role "server"
+        auto kdl = std::format(R"(
 inbounds {{
     inbound "vless-in" type="vless" {{
         listen host="127.0.0.1" port=1443
@@ -142,8 +141,7 @@ routing {{ final "vless-out" }}
             parsed->vless_outbounds.size() != 1 || parsed->vless_outbounds[0].config.encryption != cli_enc)
             return 13;
         // Vision + encryption must be rejected in KDL.
-        auto bad_kdl = std::format(R"(schema-version 1
-role "client"
+        auto bad_kdl = std::format(R"(
 inbounds {{ inbound "in" type="socks5" {{ listen host="127.0.0.1" port=1080; authentication "none"; }} }}
 outbounds {{
     outbound "direct" type="direct"

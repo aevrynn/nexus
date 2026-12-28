@@ -353,7 +353,7 @@ namespace rules {
 
         std::string tail_beve;
         if (!tail_rules.empty()) {
-            auto encoded = write_beve(RuleSet{std::move(tail_rules), 2});
+            auto encoded = write_beve(RuleSet{std::move(tail_rules)});
             if (!encoded) return std::unexpected(std::move(encoded.error()));
             tail_beve = std::move(*encoded);
         }
@@ -408,7 +408,7 @@ namespace rules {
 
     auto nxmm_to_ruleset(MmapMatcher const& mm, bool match_source) -> std::expected<RuleSet, Error> {
         match_source |= mm.ip_cidr_match_source();
-        RuleSet set{{}, 2};
+        RuleSet set{};
         std::uint64_t reserve_count = std::uint64_t(mm.exact_count()) + mm.suffix_count() + mm.v4_count() + mm.v6_count();
         set.rules.reserve(static_cast<std::size_t>(reserve_count));
         for (std::uint32_t i = 0; i < mm.exact_count(); ++i)

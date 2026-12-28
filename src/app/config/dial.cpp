@@ -24,6 +24,27 @@ namespace config {
             if (auto number=std::get_if<std::int64_t>(&value->data); number && *number>=0) return static_cast<std::uint64_t>(*number);
             return {};
         }
+        auto parse_keepalive(Node const& node, std::optional<bool>& enabled,
+                             std::optional<std::uint32_t>& idle, std::optional<std::uint32_t>& interval,
+                             std::optional<std::uint32_t>& count) -> std::expected<bool, std::string> {
+            if (node.name == "tcp-keepalive") {
+                auto value = scalar(node);
+                auto flag = value ? std::get_if<bool>(&value->data) : nullptr;
+                if (!flag || enabled) return kdl::error("tcp-keepalive requires one boolean and cannot repeat");
+                enabled = *flag;
+                return true;
+            }
+            std::optional<std::uint32_t>* target = nullptr;
+            if (node.name == "tcp-keepalive-idle-seconds") target = &idle;
+            else if (node.name == "tcp-keepalive-interval-seconds") target = &interval;
+            else if (node.name == "tcp-keepalive-count") target = &count;
+            else return false;
+            auto value = integer(node);
+            if (*target || !value || !*value || *value > (target == &count ? 127u : 32767u))
+                return std::unexpected("invalid or repeated " + node.name);
+            *target = static_cast<std::uint32_t>(*value);
+            return true;
+        }
         auto parse_iface_name(std::string_view text) noexcept -> bool {
             platform::SocketBinding validator;
             if (text.empty() || text.size() >= validator.bind_interface.size() || text.contains('\0')) return false;
@@ -90,22 +111,10 @@ namespace config {
             auto value=scalar(node);auto flag=value ? std::get_if<bool>(&value->data) : nullptr;
             if(!flag || options.multipath_tcp)return kdl::error("multipath-tcp requires one boolean and cannot repeat");
             options.multipath_tcp=*flag;
-        } else if (node.name=="tcp-keepalive") {
-            auto value=scalar(node);
-            auto flag=value ? std::get_if<bool>(&value->data) : nullptr;
-            if (!flag || options.keepalive) return kdl::error("tcp-keepalive requires one boolean and cannot repeat");
-            options.keepalive=*flag;
         } else {
-            std::optional<std::uint32_t>* target=nullptr;
-            std::uint32_t maximum=32767;
-            if (node.name=="tcp-keepalive-idle-seconds") target=&options.keepalive_idle_seconds;
-            else if (node.name=="tcp-keepalive-interval-seconds") target=&options.keepalive_interval_seconds;
-            else if (node.name=="tcp-keepalive-count") { target=&options.keepalive_count; maximum=127; }
-            else return false;
-            auto value=integer(node);
-            if (*target || !value || !*value || *value>maximum)
-                return std::unexpected("invalid or repeated " + node.name);
-            *target=static_cast<std::uint32_t>(*value);
+            auto matched = parse_keepalive(node, options.keepalive, options.keepalive_idle_seconds,
+                                           options.keepalive_interval_seconds, options.keepalive_count);
+            if (!matched || !*matched) return matched;
         }
         if (!options.valid()) return kdl::error("invalid physical socket settings or disabled tcp-keepalive conflicts with probe settings");
         return true;
@@ -191,19 +200,6 @@ namespace config {
     }
 
     auto parse_listen_option(glaze::KdlNode const& node, ListenOptions& listen) -> std::expected<bool, std::string> {
-        auto set_keepalive_param = [&](std::string_view key, glaze::KdlValue const& val) -> std::expected<void, std::string> {
-            auto num = kdl::integer(val);
-            std::optional<std::uint32_t>* target = nullptr;
-            std::uint32_t max_v = 32767;
-            if (key == "idle-s" || key == "tcp-keepalive-idle-seconds") target = &listen.tcp_keepalive_idle_s;
-            else if (key == "interval-s" || key == "tcp-keepalive-interval-seconds") target = &listen.tcp_keepalive_interval_s;
-            else if (key == "count" || key == "tcp-keepalive-count") { target = &listen.tcp_keepalive_count; max_v = 127; }
-            else return std::unexpected("unsupported tcp-keepalive option: " + std::string(key));
-            if (*target || !num || !*num || *num > max_v)
-                return std::unexpected("invalid or repeated listen " + std::string(key));
-            *target = static_cast<std::uint32_t>(*num);
-            return {};
-        };
         if (node.name == "bind-interface") {
             auto v = scalar(node); auto text = v ? std::get_if<std::string>(&v->data) : nullptr;
             if (!text || !listen.bind_interface.empty() || !parse_iface_name(*text))
@@ -237,34 +233,10 @@ namespace config {
             if (!text || !kdl::valid_name(*text) || listen.detour)
                 return kdl::error("listen detour requires a valid inbound name and cannot repeat");
             listen.detour = *text;
-        } else if (node.name == "tcp-keepalive") {
-            if (node.tag || listen.tcp_keepalive)
-                return kdl::error("invalid or repeated listen tcp-keepalive");
-            if (node.arguments.size() > 1) return kdl::error("listen tcp-keepalive takes at most one boolean");
-            if (node.arguments.size() == 1) {
-                auto const& arg = node.arguments.front();
-                auto flag = arg.tag ? nullptr : std::get_if<bool>(&arg.data);
-                if (!flag) return kdl::error("listen tcp-keepalive argument must be a boolean");
-                listen.tcp_keepalive = *flag;
-            } else {
-                if (node.properties.empty() && node.children.empty())
-                    return kdl::error("listen tcp-keepalive requires a boolean or probe parameters");
-                listen.tcp_keepalive = true;
-            }
-            for (auto const& [k, val] : node.properties)
-                if (auto ok = set_keepalive_param(k, val); !ok) return std::unexpected(std::move(ok.error()));
-            for (auto const& c : node.children) {
-                auto v = scalar(c);
-                if (!v) return std::unexpected("invalid listen tcp-keepalive child: " + c.name);
-                if (auto ok = set_keepalive_param(c.name, *v); !ok) return std::unexpected(std::move(ok.error()));
-            }
-        } else if (node.name == "tcp-keepalive-idle-seconds" || node.name == "tcp-keepalive-interval-seconds" ||
-                   node.name == "tcp-keepalive-count") {
-            auto v = scalar(node);
-            if (!v) return std::unexpected("invalid listen " + node.name);
-            if (auto ok = set_keepalive_param(node.name, *v); !ok) return std::unexpected(std::move(ok.error()));
         } else {
-            return false;
+            auto matched = parse_keepalive(node, listen.tcp_keepalive, listen.tcp_keepalive_idle_s,
+                                           listen.tcp_keepalive_interval_s, listen.tcp_keepalive_count);
+            if (!matched || !*matched) return matched;
         }
         if (!listen.valid()) return kdl::error("invalid listen socket options or disabled tcp-keepalive conflict");
         return true;

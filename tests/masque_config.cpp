@@ -2,8 +2,7 @@ import std;
 import config;
 auto replace(std::string text,std::string_view from,std::string_view to) -> std::string {auto at=text.find(from);if(at==text.npos)throw std::runtime_error("fixture");text.replace(at,from.size(),to);return text;}
 auto main() -> int {
-    std::string config=R"(schema-version 1
-role "server"
+    std::string config=R"(
 inbounds {
   inbound "masque" type="masque" {
     listen host="127.0.0.1" port=9443

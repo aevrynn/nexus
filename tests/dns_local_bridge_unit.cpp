@@ -77,8 +77,6 @@ int main() {
     // 1. KDL config parsing checks
     {
         auto ok = config::parse_kdl(R"kdl(
-            schema-version 1
-            role "client"
             inbounds {
                 inbound "in" type="socks5" {
                     listen host="127.0.0.1" port=1080
@@ -97,8 +95,6 @@ int main() {
         if (s.kind != config::DnsServerKind::local_bridge || s.bridge_socket != "/tmp/nexus-d.sock") return 2;
 
         auto bad_rel = config::parse_kdl(R"kdl(
-            schema-version 1
-            role "client"
             inbounds {
                 inbound "in" type="socks5" {
                     listen host="127.0.0.1" port=1080

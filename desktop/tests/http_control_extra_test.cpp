@@ -397,7 +397,7 @@ auto main() -> int {
             .id = "r-frag", .target = "ext-grp", .domains = {"frag.example.com"}, .tls_fragment = true,
         });
         doc.dns.simple.remote_detour_target = "ext-grp";
-        doc.raw_configs.push_back({.id = "raw-1", .name = "Lab KDL", .override_dns = true, .kdl = "schema-version 2\n"});
+        doc.raw_configs.push_back({.id = "raw-1", .name = "Lab KDL", .override_dns = true, .kdl = "workers 1\n"});
 
         auto json = desktop::workspace_to_json(doc);
         auto parsed = desktop::workspace_from_json(json);

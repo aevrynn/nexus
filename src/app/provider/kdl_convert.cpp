@@ -301,7 +301,6 @@ namespace provider {
             doc.warnings.push_back("upstream skip-cert-verify/insecure was upgraded to verified TLS (specify --ca-file or trust system CAs)");
 
         kdl_emit::Writer out;
-        out << "schema-version 1\nrole \"client\"\n";
         if (!fallback_ca.empty()) out << "certificate {\n  ca-file " << kdl_emit::Quoted(fallback_ca) << "\n}\n";
         else if (system_ca_exists()) out << "certificate {\n  store \"system\"\n}\n";
 

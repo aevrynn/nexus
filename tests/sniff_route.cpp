@@ -18,13 +18,13 @@ namespace {
 }
 int main() {
     using namespace ::rules;
-    RuleSet explicit_block{{{"domain","blocked.example"}},2};
-    RuleSet sniffed_match{{{"and","",{{"domain","site.example"},{"port","443"},{"network","tcp"}}}},2};
+    RuleSet explicit_block{{{"domain","blocked.example"}}};
+    RuleSet sniffed_match{{{"and","",{{"domain","site.example"},{"port","443"},{"network","tcp"}}}}};
     std::vector<ProgramRule> rules{
         {explicit_block,{ProgramActionKind::reject}},
-        {RuleSet{{},2},{ProgramActionKind::sniff}},
+        {RuleSet{},{ProgramActionKind::sniff}},
         {sniffed_match,{ProgramActionKind::route,2},DomainSource::sniffed},
-        {RuleSet{{},2},{ProgramActionKind::reject}}
+        {RuleSet{},{ProgramActionKind::reject}}
     };
     auto program=RouteProgram::compile(rules,3);
     if (!program) return 1;
@@ -79,13 +79,13 @@ int main() {
     if(overflow.status!=sniff::TcpStatus::too_large || overflow.consumed!=4 ||
         !std::ranges::equal(limited.wire(),bytes.first(4)))return 14;
     std::vector<ProgramRule> policy_rules{
-        {RuleSet{{{"domain","special.example"},{"ip-cidr","10.0.0.0/8"}},2},{ProgramActionKind::route,1}},
-        {RuleSet{{{"domain-suffix","example.org"}},2},{ProgramActionKind::route,2}}
+        {RuleSet{{{"domain","special.example"},{"ip-cidr","10.0.0.0/8"}}},{ProgramActionKind::route,1}},
+        {RuleSet{{{"domain-suffix","example.org"}}},{ProgramActionKind::route,2}}
     };
     std::vector<ProgramRule> prog_rules{
-        {RuleSet{{{"domain","special.example"},{"ip-cidr","10.0.0.0/8"}},2},{ProgramActionKind::route,1}},
-        {RuleSet{{{"domain-suffix","example.org"}},2},{ProgramActionKind::route,2}},
-        {RuleSet{{},2},{ProgramActionKind::route,0}}
+        {RuleSet{{{"domain","special.example"},{"ip-cidr","10.0.0.0/8"}}},{ProgramActionKind::route,1}},
+        {RuleSet{{{"domain-suffix","example.org"}}},{ProgramActionKind::route,2}},
+        {RuleSet{},{ProgramActionKind::route,0}}
     };
     auto old=RouteProgram::compile_policy(policy_rules,0,3);
     auto unified=RouteProgram::compile(prog_rules,3);
@@ -99,8 +99,8 @@ int main() {
     }
     if(unified->next({},prog_rules.size()+1))return 20;
     std::vector<ProgramRule> metadata_rules{
-        {RuleSet{{{"source-ip-cidr","192.0.2.0/24"},{"auth-user","alice"},{"inbound","local"}},2},{ProgramActionKind::route,1}},
-        {RuleSet{{},2},{ProgramActionKind::route,0}}
+        {RuleSet{{{"source-ip-cidr","192.0.2.0/24"},{"auth-user","alice"},{"inbound","local"}}},{ProgramActionKind::route,1}},
+        {RuleSet{},{ProgramActionKind::route,0}}
     };
     auto metadata=RouteProgram::compile(metadata_rules,2);
     if(!metadata)return 21;
@@ -110,8 +110,8 @@ int main() {
     auto empty_step=empty ? empty->next({}) : std::expected<std::optional<ProgramStep>,Error>(std::unexpected(Error{}));
     if(!empty || !empty_step || empty_step->has_value())return 23;
     std::vector<ProgramRule> deferred{
-        {RuleSet{{{"ip-cidr","10.0.0.0/8"},{"domain","yes.example"}},2},{ProgramActionKind::route,1}},
-        {RuleSet{{},2},{ProgramActionKind::sniff}}
+        {RuleSet{{{"ip-cidr","10.0.0.0/8"},{"domain","yes.example"}}},{ProgramActionKind::route,1}},
+        {RuleSet{},{ProgramActionKind::sniff}}
     };
     auto ordered=RouteProgram::compile(deferred,2);if(!ordered)return 24;
     auto uncertain=ordered->preflight({.explicit_domain="no.example"});
@@ -136,8 +136,8 @@ int main() {
     if(!selected || !selected->step || !terminal.terminal() || terminal.complete(*selected->step))return 30;
     std::array<ProgramAddress,2> addresses{{{{10,1,2,3},4},{{192,0,2,7},4}}};
     std::vector<ProgramRule> multi{
-        {RuleSet{{{"and","",{{"ip-cidr","10.0.0.0/8"},{"ip-cidr","192.0.2.0/24"}}}},2},{ProgramActionKind::route,1}},
-        {RuleSet{{},2},{ProgramActionKind::reject}}
+        {RuleSet{{{"and","",{{"ip-cidr","10.0.0.0/8"},{"ip-cidr","192.0.2.0/24"}}}}},{ProgramActionKind::route,1}},
+        {RuleSet{},{ProgramActionKind::reject}}
     };
     auto multiple=RouteProgram::compile(multi,2);if(!multiple)return 31;
     auto matched=multiple->next({.candidates=std::span<ProgramAddress const>(addresses)});
@@ -149,8 +149,8 @@ int main() {
        !unresolved || unresolved->kind!=ProgramPreflightKind::uncertain ||
        multiple->next({.ip="10.1.2.3",.candidates=std::span<ProgramAddress const>(addresses)}))return 32;
     std::vector<ProgramRule> absent_rules{
-        {RuleSet{{{"not","",{{"domain","site.example"}}}},2},{ProgramActionKind::route,1},DomainSource::sniffed},
-        {RuleSet{{},2},{ProgramActionKind::reject}}
+        {RuleSet{{{"not","",{{"domain","site.example"}}}}},{ProgramActionKind::route,1},DomainSource::sniffed},
+        {RuleSet{},{ProgramActionKind::reject}}
     };
     auto absent_program=RouteProgram::compile(absent_rules,2);if(!absent_program)return 33;
     ProgramInput unknown_name,absent_name;
@@ -164,10 +164,10 @@ int main() {
     absent_name.sniffed_domain="site.example";
     if(absent_program->preflight(absent_name) || absent_program->next(absent_name))return 35;
     std::vector<ProgramRule> skip_rules{
-        {RuleSet{{{"domain","first.example"}},2},{ProgramActionKind::reject},DomainSource::sniffed},
-        {RuleSet{{},2},{ProgramActionKind::resolve}},
-        {RuleSet{{{"domain","second.example"}},2},{ProgramActionKind::route,1},DomainSource::sniffed},
-        {RuleSet{{},2},{ProgramActionKind::reject}}
+        {RuleSet{{{"domain","first.example"}}},{ProgramActionKind::reject},DomainSource::sniffed},
+        {RuleSet{},{ProgramActionKind::resolve}},
+        {RuleSet{{{"domain","second.example"}}},{ProgramActionKind::route,1},DomainSource::sniffed},
+        {RuleSet{},{ProgramActionKind::reject}}
     };
     auto skip_program=RouteProgram::compile(skip_rules,2);if(!skip_program)return 36;
     ProgramCursor selective;
@@ -182,15 +182,15 @@ int main() {
     auto now_known=selective.poll(*skip_program,{.sniffed_domain="second.example"});
     if(!now_known || !now_known->step || now_known->step->action.outbound!=1 || selective.skip_unknown(2))return 40;
     {
-        RuleSet nx_rs{{{"domain-suffix","nxmm.example"}},2};
+        RuleSet nx_rs{{{"domain-suffix","nxmm.example"}}};
         auto nx_bin=compile_nxmm(nx_rs);
         if(!nx_bin)return 41;
         auto nx_mm=MmapMatcher::open_bytes(std::move(*nx_bin));
         if(!nx_mm)return 42;
         auto nx_ptr=std::make_shared<MmapMatcher const>(std::move(*nx_mm));
         std::vector<ProgramRule> nx_rules{
-            {RuleSet{{},2},{ProgramActionKind::route,1},DomainSource::explicit_target,nx_ptr},
-            {RuleSet{{},2},{ProgramActionKind::route,0}}
+            {RuleSet{},{ProgramActionKind::route,1},DomainSource::explicit_target,nx_ptr},
+            {RuleSet{},{ProgramActionKind::route,0}}
         };
         auto nx_prog=RouteProgram::compile(nx_rules,2);
         if(!nx_prog)return 43;

@@ -171,17 +171,17 @@ namespace {
         packet::endpoint_tun_detail::ScopedTestPortFactory hook(factory);
 
         auto srv_cfg_res = config::parse_kdl(std::format(
-            "schema-version 1\nrole \"server\"\n"
             "outbounds {{ outbound \"direct\" type=\"direct\"; }}\n"
             "endpoints {{ openvpn-server \"ovpn-s\" {{ system #true; interface-name \"ovpns-lb\"; listen host=\"127.0.0.1\" port=11940; "
             "transport \"udp\"; max-clients 8; address \"10.55.0.1/24\"\n"
             "users {{ user \"alice\" password-file=\"{}\"; }}\n"
             "tls {{ certificate-file \"{}\"; private-key-file \"{}\"; client-ca-file \"{}\"; verify-client-certificate \"require\"; }}\n"
-            "push {{ route \"10.55.0.0/24\"; ping 10; ping-restart 60; }} }} }}\n"
+            "push {{ routes \"10.55.0.0/24\"; ping 10; ping-restart 86400; }} }} }}\n"
             "routing {{ final \"direct\"; }}\n",
             kdl_path(pw_file), kdl_path(srv_crt), kdl_path(srv_key), kdl_path(ca_crt)));
         require(srv_cfg_res.has_value(), srv_cfg_res ? "" : srv_cfg_res.error());
         auto srv_ep = std::get<config::OpenVpnServerEndpoint>(srv_cfg_res->endpoints[0].config);
+        require(srv_ep.push.ping_restart_s == 86400, "server preserves 24h ping-restart");
         srv_ep.listen_port = 0;
         auto tun_cfg_chk = cli::openvpn_server_detail::build_openvpn_server_tun_config(srv_ep);
         require(tun_cfg_chk && tun_cfg_chk->interface_name == "ovpns-lb", "build_openvpn_server_tun_config");
@@ -193,7 +193,6 @@ namespace {
                 "start system openvpn-server on loopback TUN");
 
         auto cli_cfg = config::parse_kdl(std::format(
-            "schema-version 1\nrole \"client\"\n"
             "outbounds {{ outbound \"direct\" type=\"direct\"; }}\n"
             "endpoints {{ openvpn-client \"ovpn-c\" {{ system #true; interface-name \"ovpnc-lb\"; server host=\"127.0.0.1\" port={}; transport \"udp\"\n"
             "tls {{ server-name \"localhost\"; ca-file \"{}\"; client-cert-file \"{}\"; client-key-file \"{}\"; }}\n"
@@ -254,11 +253,10 @@ namespace {
         write_private(pub, "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=");
         write_private(crt, "cert-v1");
         auto kdl = std::format(R"kdl(
-schema-version 1; role "client"
 dns {{ servers {{ local "dns0"; }}; final "dns0"; }}
 outbounds {{ outbound "direct" type="direct"; outbound "hop1" type="vless" {{ server host="198.51.100.50" port=443; authentication {{ uuid-file "{}"; }}; tls {{ server-name "hop.test"; ca-file "{}"; verify #true; }}; }}; }}
 endpoints {{
-    wireguard "wg0" {{ system #true; interface-name "wg-s0"; detour "hop1"; private-key-file "{}"; local-address "10.1.0.2/32"; peer {{ server host="198.51.100.2" port=51820; public-key-file "{}"; }}; }}
+    wireguard "wg0" {{ system #true; interface-name "wg-s0"; detour "hop1"; private-key-file "{}"; local-address "10.1.0.2/32"; peer {{ server host="198.51.100.2" port=51820; peer-public-key-file "{}"; }}; }}
     tailscale "ts0" {{ system #true; interface-name "ts-s0"; ephemeral #true; auth-key-file "{}"; }}
     openvpn-client "ovc0" {{ system #true; interface-name "ovc-s0"; server host="198.51.100.3" port=1194; tls {{ server-name "v"; ca-file "{}"; }}; }}
     openvpn-server "ovs0" {{ system #true; interface-name "ovs-s0"; listen host="127.0.0.1" port=11941; address "10.9.0.1/24"; tls {{ certificate-file "{}"; private-key-file "{}"; }}; }}

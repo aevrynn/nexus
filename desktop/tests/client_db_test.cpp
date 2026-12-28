@@ -95,7 +95,7 @@ namespace {
         doc.dns.simple.fake_ip_enabled = true;
         doc.dns.simple.remote_detour_target = "grp-auto";
         doc.rule_sets.push_back({.tag = "geo-cn", .source_type = "local", .format = "srs", .path = "cn.srs"});
-        doc.raw_configs.push_back({.id = "raw-lab", .name = "Lab KDL", .override_dns = true, .kdl = "schema-version 2\n"});
+        doc.raw_configs.push_back({.id = "raw-lab", .name = "Lab KDL", .override_dns = true, .kdl = "workers 1\n"});
 
         auto const version = db->external_data_version();
         expect(version.has_value(), "can observe external database changes");

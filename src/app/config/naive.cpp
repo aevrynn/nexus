@@ -86,9 +86,9 @@ namespace config {
             if (child.name == "protocol") {
                 auto v = scalar(child);
                 if (std::exchange(proto_seen, true) || !v) return error("duplicate or invalid NaiveProxy protocol");
-                if (*v == "https" || *v == "h2") cfg.protocol = NaiveProtocol::h2;
-                else if (*v == "quic" || *v == "h3") cfg.protocol = NaiveProtocol::h3;
-                else return error("NaiveProxy outbound protocol must be https/h2 or quic/h3");
+                if (*v == "h2") cfg.protocol = NaiveProtocol::h2;
+                else if (*v == "h3") cfg.protocol = NaiveProtocol::h3;
+                else return error("NaiveProxy outbound protocol must be h2 or h3");
             } else if (child.name == "server") {
                 auto h = text_property(child, "host");
                 auto pval = property(child, "port");
@@ -167,7 +167,7 @@ namespace config {
                 if (std::exchange(mem_seen, true) || !v || *v < 65536 || *v > 1024ull * 1024 * 1024)
                     return error("invalid NaiveProxy native-bytes");
                 cfg.native_bytes = static_cast<std::size_t>(*v);
-            } else if (child.name == "bootstrap-resolver" || child.name == "domain-resolver" || child.name == "detour") {
+            } else if (child.name == "domain-resolver" || child.name == "detour") {
                 auto v = scalar(child);
                 auto& dst = child.name == "detour" ? cfg.detour : cfg.bootstrap_resolver;
                 if (dst || !v || !valid_name(*v)) return error("invalid NaiveProxy dependency");
@@ -199,12 +199,8 @@ namespace config {
         return {};
     }
 
-    auto extract_delegated_inbound_tls(glaze::KdlNode&, std::string&, std::string&, std::vector<std::string>&, bool&)
-        -> std::expected<void, std::string>;
-    auto parse_naive_inbound(Node& node, InboundConfig& result) -> std::expected<std::uint16_t, std::string> {
+    auto parse_naive_inbound(Node const& node, InboundConfig& result) -> std::expected<std::uint16_t, std::string> {
         auto& cfg = result.naive.emplace();
-        if (auto ok = extract_delegated_inbound_tls(node, cfg.certificate_provider, cfg.ech_key_file,
-            cfg.alpn, cfg.cert_hot_reload); !ok) return std::unexpected(std::move(ok.error()));
         auto tag = argument(node);
         auto type = text_property(node, "type");
         if (!tag || !valid_name(*tag) || node.properties.size() != 1 || !type || *type != "naive")
@@ -228,22 +224,14 @@ namespace config {
             } else if (child.name == "protocol") {
                 auto v = scalar(child);
                 if (std::exchange(proto_seen, true) || !v) return error("invalid NaiveProxy inbound protocol");
-                if (*v == "h2" || *v == "https") cfg.protocol = NaiveProtocol::h2;
-                else if (*v == "h3" || *v == "quic") cfg.protocol = NaiveProtocol::h3;
+                if (*v == "h2") cfg.protocol = NaiveProtocol::h2;
+                else if (*v == "h3") cfg.protocol = NaiveProtocol::h3;
                 else if (*v == "both") cfg.protocol = NaiveProtocol::both;
-                else return error("NaiveProxy inbound protocol must be h2/https, h3/quic or both");
+                else return error("NaiveProxy inbound protocol must be h2, h3 or both");
             } else if (child.name == "tls") {
-                if (std::exchange(tls_seen, true) || child.tag || !child.arguments.empty() || !child.properties.empty())
-                    return error("invalid NaiveProxy TLS");
-                for (auto const& f : child.children) {
-                    auto v = scalar(f);
-                    if (!v || !absolute_path(*v)) return error("NaiveProxy TLS requires absolute file paths");
-                    if (f.name == "certificate-file" && cfg.certificate_file.empty()) cfg.certificate_file = *v;
-                    else if (f.name == "private-key-file" && cfg.private_key_file.empty()) cfg.private_key_file = *v;
-                    else return error("unsupported or duplicate NaiveProxy TLS field");
-                }
-                if (cfg.certificate_provider.empty() && (cfg.certificate_file.empty() || cfg.private_key_file.empty()))
-                    return error("NaiveProxy TLS requires certificate-file and private-key-file");
+                if (std::exchange(tls_seen, true)) return error("duplicate NaiveProxy TLS");
+                if (auto ok = kdl::parse_inbound_tls(child, cfg, &cfg.alpn); !ok)
+                    return std::unexpected(std::move(ok.error()));
             } else if (child.name == "authentication") {
                 if (std::exchange(auth_seen, true) || child.tag || !child.arguments.empty() || !child.properties.empty())
                     return error("invalid NaiveProxy authentication");

@@ -10,7 +10,7 @@ namespace config {
     auto parse_ep_ip_or_cidr(std::string_view, std::array<std::uint8_t, 4>&, bool&,
                              std::array<std::uint8_t, 16>&, bool&, bool&, bool&,
                              std::uint8_t* = nullptr, std::uint8_t* = nullptr) -> std::expected<void, std::string>;
-    auto parse_endpoint_l3_field(Node const&, EndpointL3Options&, std::uint16_t&, std::uint16_t = 68, std::uint16_t = 65535)
+    auto parse_endpoint_l3_field(Node const&, EndpointL3Options&, std::uint16_t&, std::uint16_t, std::uint16_t, bool = false)
         -> std::expected<bool, std::string>;
     auto parse_endpoint_dial_field(Node const&, std::optional<std::string>&, std::optional<std::string>&,
         TcpSocketOptions&, std::string_view) -> std::expected<void, std::string>;
@@ -73,7 +73,7 @@ namespace config {
                 auto v = boolean(c);
                 if (verify || !v || !*v) return error(std::string(label) + " TLS verify must be #true");
                 verify = true;
-            } else if (c.name == "certificate-sha256" || c.name == "peer-fingerprint") {
+            } else if (c.name == "certificate-sha256") {
                 if (auto ok = parse_certificate_sha256(c, pins); !ok) return std::unexpected(ok.error());
             } else if (c.name == "key-exchange") {
                 auto v = scalar(c);
@@ -228,14 +228,6 @@ namespace config {
                     }
                 }
                 auth_s = true;
-            } else if (c.name == "username") {
-                auto v = scalar(c);
-                if (!out.username.empty() || !v || v->empty() || v->size() > 255) return error("invalid OpenVPN username");
-                out.username = *v;
-            } else if (c.name == "password-file") {
-                auto v = scalar(c);
-                if (out.password_file || !v || !absolute_path(*v)) return error("invalid OpenVPN password-file");
-                out.password_file = *v;
             } else if (c.name == "reneg-sec") {
                 auto v = integer(c);
                 if (rsec || !v || *v > 86400) return error("invalid OpenVPN reneg-sec");
@@ -282,7 +274,7 @@ namespace config {
                 else if (auto v = integer(c); v && *v <= 10) out.explicit_exit_notify = static_cast<std::uint8_t>(*v);
                 else return error("invalid OpenVPN explicit-exit-notify value");
                 exit_n = true;
-            } else if (c.name == "local-address" || c.name == "address") {
+            } else if (c.name == "local-address") {
                 if (c.tag || !c.properties.empty() || !c.children.empty() || c.arguments.empty())
                     return error("invalid OpenVPN local-address");
                 for (auto const& a : c.arguments) {
@@ -292,7 +284,7 @@ namespace config {
                             v4_set, v6_set, &out.local_v4_prefix, &out.local_v6_prefix); !ok)
                         return std::unexpected(ok.error());
                 }
-            } else if (c.name == "keepalive" || c.name == "keepalive-s") {
+            } else if (c.name == "keepalive") {
                 if (ka || c.tag || !c.children.empty()) return error("invalid OpenVPN keepalive");
                 if (c.arguments.size() == 1 && c.properties.empty()) {
                     auto v = integer(c.arguments[0]);
@@ -302,13 +294,13 @@ namespace config {
                     auto v0 = integer(c.arguments[0]), v1 = integer(c.arguments[1]);
                     if (!v0 || *v0 > 3600 || !v1 || *v1 > 86400) return error("invalid OpenVPN keepalive");
                     out.keepalive_s = static_cast<std::uint16_t>(*v0);
-                    out.keepalive_timeout_s = static_cast<std::uint16_t>(*v1);
+                    out.keepalive_timeout_s = static_cast<std::uint32_t>(*v1);
                 } else if (c.arguments.empty() && c.properties.size() == 2) {
                     auto iv = property(c, "interval"), tv = property(c, "timeout");
                     auto v0 = iv ? integer(*iv) : std::nullopt, v1 = tv ? integer(*tv) : std::nullopt;
                     if (!v0 || *v0 > 3600 || !v1 || *v1 > 86400) return error("invalid OpenVPN keepalive properties");
                     out.keepalive_s = static_cast<std::uint16_t>(*v0);
-                    out.keepalive_timeout_s = static_cast<std::uint16_t>(*v1);
+                    out.keepalive_timeout_s = static_cast<std::uint32_t>(*v1);
                 } else return error("invalid OpenVPN keepalive");
                 ka = true;
             } else if (c.name == "connect-timeout-ms") {
@@ -330,8 +322,6 @@ namespace config {
         if (!v4_set && v6_set) out.has_v4 = false;
         if (out.transport == OpenVpnTransport::udp && out.tcp_options.tcp_configured())
             return error("OpenVPN UDP transport does not support TCP socket options");
-        if (out.l3.system && out.l3.on_demand)
-            return error("OpenVPN system #true TUN does not support on-demand");
         if (out.l3.system && out.l3.interface_name.empty()) out.l3.interface_name = "ovpn0";
         return {};
     }

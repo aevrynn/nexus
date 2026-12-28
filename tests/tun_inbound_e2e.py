@@ -64,8 +64,7 @@ with http.server.ThreadingHTTPServer(({address!r}, 0), Probe) as server:
     config, control = root / "tun-group.kdl", root / "tun-group.sock"
     with process([*prefix, sys.executable, "-c", relay], bufsize=0) as sample:
         port = int(line(sample))
-        config.write_text(f'''schema-version 1
-role "client"
+        config.write_text(f'''
 control socket="{control}"
 inbounds {{
   inbound "input" type="tun" {{
@@ -114,8 +113,7 @@ def run_strict_route(nexus_bin):
         ip("-6", "address", "add", "2001:db8:1::1/64", "dev", "nxphysical", "nodad")
         ip("-6", "address", "add", "2001:db8:1::2/64", "dev", "nxpeer", "nodad", prefix=prefix)
         config = Path(tmp) / "strict.kdl"
-        config.write_text('''schema-version 1
-role "client"
+        config.write_text('''
 log { privacy "verbose"; }
 inbounds {
   inbound "tun" type="tun" {
@@ -269,11 +267,10 @@ def run_netns_inner(nexus_bin, ordered=False, native_ss=False):
 
         # 1. TUN -> direct TCP/UDP (IPv4 + IPv6) + block CIDR rule
         block_rule = root / "block.kdl"
-        block_rule.write_text('schema-version 2\nkind "predicate"\nrule type="ip-cidr" value="10.88.0.99/32"\n')
+        block_rule.write_text('rule type="ip-cidr" value="10.88.0.99/32"\n')
         (root / "ingress.kdl").write_text(
-            'schema-version 2\nkind "predicate"\nrule type="source-interface" value="nx-e2e0"\n')
-        (root / "all.kdl").write_text('schema-version 2\nkind "predicate"\n'
-            'rule type="ip-cidr" value="0.0.0.0/0"\nrule type="ip-cidr" value="::/0"\n')
+            'rule type="source-interface" value="nx-e2e0"\n')
+        (root / "all.kdl").write_text('rule type="ip-cidr" value="0.0.0.0/0"\nrule type="ip-cidr" value="::/0"\n')
         cfg_direct = root / "tun_direct.kdl"
         ingress = '''rules {
         - rule-set="blk" to="block"
@@ -282,8 +279,7 @@ def run_netns_inner(nexus_bin, ordered=False, native_ss=False):
     }'''
         extra_sets = '        all format="kdl" path="all.kdl"'
         if ordered:
-            (root / "payload.kdl").write_text('schema-version 2\nkind "predicate"\n'
-                'rule type="protocol" value="ssh"\nrule type="protocol" value="stun"\n')
+            (root / "payload.kdl").write_text('rule type="protocol" value="ssh"\nrule type="protocol" value="stun"\n')
             extra_sets = '        payload format="kdl" path="payload.kdl"'
             ingress = '''rules sniff-timeout-ms=60 unknown="skip" udp=#true {
         - action="reject" rule-set="blk"
@@ -291,11 +287,10 @@ def run_netns_inner(nexus_bin, ordered=False, native_ss=False):
         - action="route-options" rule-set="ingress" connect-timeout-ms=2000
         - action="sniff"
         - action="reject" rule-set="payload"
-        - action="bypass" rule-set="ingress" outbound="direct" connect-timeout-ms=3000
+        - action="bypass" rule-set="ingress" to="direct" connect-timeout-ms=3000
         - action="reject"
     }'''
-        cfg_direct.write_text(f'''schema-version 1
-role "client"
+        cfg_direct.write_text(f'''
 inbounds {{
   inbound "tun-in" type="tun" {{
       interface-name "nx-e2e0"
@@ -383,8 +378,7 @@ routing {{
         # 2. TUN -> SS-2022 outbound -> SS-2022 Server (with socket-mark 42)
         ss_port = free_port()
         cfg_srv = root / "ss_srv.kdl"
-        cfg_srv.write_text(f'''schema-version 1
-role "server"
+        cfg_srv.write_text(f'''
 inbounds {{
   inbound "ss-in" type="shadowsocks" {{
       listen host="127.0.0.1" port={ss_port}
@@ -401,8 +395,7 @@ routing {{ final "direct"; }}
 ''')
         cfg_tun_ss = root / "tun_ss.kdl"
         udp_mode = 'udp-mode "native"' if native_ss else 'udp-over-tcp "v2"'
-        cfg_tun_ss.write_text(f'''schema-version 1
-role "client"
+        cfg_tun_ss.write_text(f'''
 inbounds {{
   inbound "tun-in" type="tun" {{
       interface-name "nx-e2e1"
@@ -428,7 +421,7 @@ routing {{ final "ss"; }}
             cfg_tun_ss.write_text(text.replace('routing { final "ss"; }', '''routing {
     rules sniff-timeout-ms=60 unknown="skip" udp=#true {
       - action="route-options" connect-timeout-ms=2000
-      - action="bypass" outbound="ss"
+      - action="bypass" to="ss"
     }
     final "ss"
 }'''))

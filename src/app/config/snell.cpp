@@ -144,7 +144,7 @@ namespace config {
                 auto v = scalar(c);
                 if (out.detour || !v || !valid_name(*v)) return error("invalid Snell detour");
                 out.detour = *v;
-            } else if (c.name == "bootstrap-resolver" || c.name == "domain-resolver") {
+            } else if (c.name == "domain-resolver") {
                 auto v = scalar(c);
                 if (out.bootstrap_resolver || !v || !valid_name(*v)) return error("invalid Snell resolver");
                 out.bootstrap_resolver = *v;

@@ -143,12 +143,6 @@ namespace provider::detail {
         p.ep_interface_name = allow_external_files ? first_str(ep, {"name", "interface_name"}) : std::string{};
         p.ep_on_demand = get_bool(ep, "on_demand");
         if (auto lp = valid_port(ep.get("listen_port"))) p.ep_listen_port = *lp;
-        if (auto raw_um = first_str(ep, {"udp_mapping", "l3_udp_mapping"}); !raw_um.empty()) {
-            auto um = lower_ascii(trim(raw_um));
-            if (um != "endpoint-independent" && um != "address-dependent" && um != "address-port-dependent")
-                return provider_error("invalid endpoint udp_mapping '", raw_um, "'");
-            p.l3_udp_mapping = std::move(um);
-        }
         if (auto const* ito = ep.get("idle_timeout_s") ? ep.get("idle_timeout_s") : (ep.get("l3_idle_timeout_s") ? ep.get("l3_idle_timeout_s") : ep.get("idle_timeout"));
             ito && ito->kind != JsonVal::Kind::null_v) {
             auto secs = parse_l3_idle_timeout_s(*ito);

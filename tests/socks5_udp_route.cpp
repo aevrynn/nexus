@@ -58,7 +58,7 @@ int main() {
     std::array<std::uint8_t,23> wire{0,0,0,4,0,0,0,0,0,0,0,0,0,0,255,255,192,0,2,1,0,53,'x'};
     auto admitted=association->admit({1,{127,0,0,1},5000},wire);
     if (!admitted) return 10;
-    r::RuleSet source{{{"and","",{{"source-ip-cidr","127.0.0.0/8",{}},{"source-port","5000",{}}}}},2};
+    r::RuleSet source{{{"and","",{{"source-ip-cidr","127.0.0.0/8",{}},{"source-port","5000",{}}}}}};
     auto source_policy=r::RouteProgram::compile_policy(std::array{r::ProgramRule{source,{r::ProgramActionKind::route,1}}},0,2,r::SourceMetadata::provided);
     if (!source_policy) return 22;
     auto source_blocked=s::udp_prepare_send(*association,*source_policy,*admitted,mapped);
@@ -72,7 +72,7 @@ int main() {
     packet.address_length=3;
     if (s::udp_route(*direct,packet,denied).error()!=s::UdpRouteError::invalid_target) return 8;
     // Negated-domain block rule must block numeric SOCKS5 IPv4/IPv6 targets while permitting ok.test.
-    r::RuleSet not_ok{{{"not","",{{"domain-suffix","ok.test",{}}}}},2};
+    r::RuleSet not_ok{{{"not","",{{"domain-suffix","ok.test",{}}}}}};
     auto neg_policy=r::RouteProgram::compile_policy(std::array{r::ProgramRule{not_ok,{r::ProgramActionKind::route,1}}},0,2);
     if (!neg_policy) return 24;
     s::UdpDatagram v4_pkt{}; v4_pkt.address_type=1; v4_pkt.address_length=4; v4_pkt.address={127,0,0,1}; v4_pkt.port=53;

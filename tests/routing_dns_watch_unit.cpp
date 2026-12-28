@@ -58,10 +58,10 @@ namespace {
         auto local_a = dir.path / "local-a.kdl";
         auto local_b = dir.path / "local-b.txt";
         auto cfg_path = dir.path / "config.kdl";
-        write_text(local_a, "schema-version 2\nkind \"predicate\"\nrule type=\"domain\" value=\"a.test\"\n");
+        write_text(local_a, "rule type=\"domain\" value=\"a.test\"\n");
         write_text(local_b, "b.test\n");
 
-        constexpr std::string_view kdl = R"kdl(schema-version 1; role "client"
+        constexpr std::string_view kdl = R"kdl(
 inbounds { socks5 "in" { listen "127.0.0.1:1080"; authentication "none"; }; }
 outbounds { direct; block; }
 dns {
@@ -92,7 +92,7 @@ routing {
 
         // Atomic rename replacement triggers debounced update + wake callback.
         auto tmp = dir.path / "local-a.kdl.tmp";
-        write_text(tmp, "schema-version 2\nkind \"predicate\"\nrule type=\"domain\" value=\"a2.test\"\n");
+        write_text(tmp, "rule type=\"domain\" value=\"a2.test\"\n");
         std::filesystem::rename(tmp, local_a);
         require(watcher_wakes.try_acquire_for(std::chrono::seconds(2)) && watcher.consume_updated(),
                 "atomic rename triggers local ruleset watcher");
@@ -106,19 +106,21 @@ routing {
     }
 
     void test_logical_dns_rules() {
-        constexpr std::string_view kdl = R"kdl(schema-version 1; role "client"
+        constexpr std::string_view kdl = R"kdl(
 inbounds { socks5 "in" { listen "127.0.0.1:1080"; authentication "none"; }; }
 outbounds { direct; block; }
 dns {
     servers { local "local"; udp "cn" host="114.114.114.114" port=53; udp "intl" host="1.1.1.1" port=53; }
     rules {
-        - mode="logical" logic="and" to="cn" { domain-suffix "example.cn"; query-type "A"; source-ip-cidr "10.0.0.0/8"; }
-        - mode="logical" logic="or" action="reject" reject-rcode="NXDOMAIN" {
-            domain "ad.blocked.test"
-            and { domain-suffix "tracker.test"; query-type "AAAA"; }
+        - to="cn" { domain-suffix "example.cn"; query-type "A"; source-ip-cidr "10.0.0.0/8"; }
+        - action="reject" rcode="NXDOMAIN" {
+            or {
+                domain "ad.blocked.test"
+                and { domain-suffix "tracker.test"; query-type "AAAA"; }
+            }
         }
         - to="intl" { and { domain-suffix "corp.example"; not { process-name "curl"; }; }; }
-        - mode="logical" logic="or" to="local" invert=#true { domain-suffix "external.test"; query-type 28; }
+        - to="local" invert=#true { or { domain-suffix "external.test"; query-type 28; }; }
     }
     final "intl"
 }
@@ -134,7 +136,7 @@ routing { final "direct"; })kdl";
         std::array<std::uint8_t, 4> lan_ip{10, 1, 2, 3};
         std::array<std::uint8_t, 4> pub_ip{8, 8, 8, 8};
 
-        // Rule 0: mode="logical" logic="and" (domain-suffix + A + 10.0.0.0/8 -> cn = server 1).
+        // Rule 0 requires the suffix, A and source subnet to match.
         policy::DnsContext lan_ctx{.source_ip_bytes = std::span(lan_ip)};
         auto d1 = policy::select_question_dns_action(rules, "www.example.cn", 1, parsed->dns->final, false, lan_ctx);
         require(d1.action == policy::DnsAction::route && d1.server == 1, "logical AND matches cn");
@@ -148,7 +150,7 @@ routing { final "direct"; })kdl";
         auto d3 = policy::select_question_dns_action(rules, "www.example.cn", 1, parsed->dns->final, false, pub_ctx);
         require(d3.server != 1, "logical AND rejects non-LAN source IP");
 
-        // Rule 1: mode="logical" logic="or" with nested AND -> reject NXDOMAIN.
+        // Rule 1 has an OR group with a nested AND.
         auto d4 = policy::select_question_dns_action(rules, "ad.blocked.test", 1, parsed->dns->final, false, {});
         require(d4.action == policy::DnsAction::reject && d4.reject_rcode == std::optional<std::uint8_t>(3),
             "logical OR branch 1 rejects NXDOMAIN");
@@ -177,7 +179,7 @@ routing { final "direct"; })kdl";
             "ResponseWalk evaluates logical DNS rule");
 
         // Recursion depth guard (> rules::max_rule_depth must be rejected cleanly!).
-        std::string deep = "schema-version 1\nrole \"client\"\ninbounds { socks5 \"in\" { listen \"127.0.0.1:1080\"; authentication \"none\"; }; }\n"
+        std::string deep = "inbounds { socks5 \"in\" { listen \"127.0.0.1:1080\"; authentication \"none\"; }; }\n"
             "outbounds { direct; }\ndns { servers { local \"s\"; }; rules { - to=\"s\" {\n";
         for (unsigned i = 0; i < rules::max_rule_depth + 4; ++i) deep += "and {\n";
         deep += "domain \"deep.test\"\n";
@@ -186,20 +188,19 @@ routing { final "direct"; })kdl";
         auto too_deep = config::parse_kdl(deep);
         require(!too_deep.has_value(), "excessive logical DNS nesting depth rejected");
 
-        // Invalid mode/logic rejected.
-        constexpr std::string_view bad_logic = R"kdl(schema-version 1; role "client"
+        // Removed mode/logic attributes must fail even for a valid operator.
+        constexpr std::string_view bad_logic = R"kdl(
 inbounds { socks5 "in" { listen "127.0.0.1:1080"; authentication "none"; }; }
 outbounds { direct; }
-dns { servers { local "s"; }; rules { - mode="logical" logic="xor" to="s" { domain "x.test"; }; }; final "s"; }
+dns { servers { local "s"; }; rules { - mode="logical" logic="or" to="s" { domain "x.test"; }; }; final "s"; }
 routing { final "direct"; })kdl";
-        require(!config::parse_kdl(bad_logic).has_value(), "invalid logic=\"xor\" rejected");
+        auto legacy=config::parse_kdl(bad_logic);
+        require(!legacy && legacy.error().contains("mode and logic were removed"), "legacy DNS logic rejected");
         std::println("  [PASS] top-level inline logical (and/or/not) DNS rules + depth guard");
     }
 
     void test_icmp_and_bypass_routing() {
         constexpr std::string_view kdl = R"kdl(
-schema-version 1
-role "client"
 inbounds {
     socks5 "in" { listen "127.0.0.1:1080"; authentication "none"; }
 }
@@ -250,7 +251,7 @@ routing {
         auto exp_byp = prog.next({.explicit_domain = "explicit-bypass.test", .port = 443, .network = rules::Network::tcp});
         require(exp_byp && *exp_byp && (**exp_byp).action.kind == rules::ProgramActionKind::bypass &&
             (**exp_byp).action.outbound == 2, "explicit outbound bypass targets proxy");
-        auto ref_kdl = config::parse_kdl(R"kdl(schema-version 1; role "client"
+        auto ref_kdl = config::parse_kdl(R"kdl(
 inbounds { socks5 "in" { listen "127.0.0.1:1080"; authentication "none"; }; }
 outbounds { direct; block; socks5 "proxy" { server "127.0.0.1:1081"; }; }
 routing { rules { - domain "b.test" action="bypass" to="proxy"; - final "direct"; }; })kdl");
@@ -312,7 +313,7 @@ routing { rules { - domain "b.test" action="bypass" to="proxy"; - final "direct"
         {
             auto srv = relay::Server::create();
             require(srv.has_value(), "create relay server for TUN ICMP");
-            auto tk = config::parse_kdl(R"kdl(schema-version 1; role "client"
+            auto tk = config::parse_kdl(R"kdl(
 inbounds { socks5 "in" { listen "127.0.0.1:1080"; authentication "none"; }; }
 outbounds { direct; block; }
 routing { rules udp=#true { - action="reject" { network "icmp"; source-ip-cidr "10.0.0.99/32"; }; - network "icmp" action="bypass"; - final "direct"; }; })kdl");
@@ -359,8 +360,6 @@ routing { rules udp=#true { - action="reject" { network "icmp"; source-ip-cidr "
         require(state::ensure_private_directory(state_dir).has_value(), "create private state dir");
 
         constexpr std::string_view kdl = R"kdl(
-schema-version 1
-role "client"
 inbounds { socks5 "in" { listen "127.0.0.1:1080"; authentication "none"; }; }
 outbounds {
     direct

@@ -43,7 +43,6 @@ suspend fun WorkspaceCoordinator.saveGroup(
             group.copy(
                 id = uid,
                 tag = WorkspaceTags.makeCollisionFreeTag("grp_", uid),
-                sortOrder = doc.groups.size,
             )
         }
         val nextGroups = if (exists) {

@@ -287,8 +287,8 @@ namespace {
             "save_sync_secrets failure rolls back SQLite desktop_host to prior TUN-enabled row");
 
         // F1-M2 (part 3): TUN disable failure rollback restores previous host config, credentials, and runtime KDL, and surfaces recovery failures.
-        std::string const prev_kdl = "schema-version 1\ninbound \"tun-in\" { type \"tun\" }\n";
-        std::string const disabled_kdl = "schema-version 1\ninbound \"mixed-in\" { type \"mixed\" }\n";
+        std::string const prev_kdl = "inbound \"tun-in\" { type \"tun\" }\n";
+        std::string const disabled_kdl = "inbound \"mixed-in\" { type \"mixed\" }\n";
         { std::ofstream(cfg_path) << disabled_kdl; }
         auto disabled_host = seeded;
         disabled_host.enable_tun = false;

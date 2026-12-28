@@ -111,7 +111,9 @@ verify_dylib() {
         _nexus_core_version \
         _nexus_core_run_args \
         _nexus_core_run_args_with_ready \
+        _nexus_core_request_network_change \
         _nexus_core_compose_workspace \
+        _nexus_core_workspace_seal_sync_v2 \
         _nexus_core_workspace_open_sync_v2 \
         _nexus_core_tun_bridge_enable; do
         if ! grep -Eq "(^| )$sym\$" <<<"$exports"; then

@@ -484,17 +484,4 @@ extern "C" {
                 out_buf, out_cap, out_len, err_buf, err_cap);
         } catch (...) { write_c_buf("internal error", err_buf, err_cap); return -2; }
     }
-
-    int nexus_core_workspace_seal_sync(const char* workspace_json, const char* passphrase,
-        const char* device_label, char* out_buf, size_t out_cap, size_t* out_len,
-        char* err_buf, size_t err_cap) {
-        return nexus_core_workspace_seal_sync_v2(
-            workspace_json, passphrase, device_label, nullptr, out_buf, out_cap, out_len, err_buf, err_cap);
-    }
-
-    int nexus_core_workspace_open_sync(const char* envelope_json, const char* passphrase,
-        char* out_buf, size_t out_cap, size_t* out_len, char* err_buf, size_t err_cap) {
-        return nexus_core_workspace_open_sync_v2(
-            envelope_json, passphrase, nullptr, out_buf, out_cap, out_len, err_buf, err_cap);
-    }
 }

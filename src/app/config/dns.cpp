@@ -121,10 +121,11 @@ namespace config {
             } else if (child.name=="server") {
                 auto name=argument(child);
                 auto type=text_property(child,"type");
-                bool allows_children = type && (*type=="hosts" || *type=="tailscale" || *type=="openvpn" || *type=="openconnect");
-                if (!name || !valid_name(*name) || !type || (!child.children.empty() && !allows_children) ||
+                if (!name || !valid_name(*name) || !type ||
                     !server_index.try_emplace(std::string_view(*name),result.servers.size()).second)
                     return error("invalid or duplicate DNS server name");
+                if (*type!="hosts" && !child.children.empty())
+                    return error("DNS server options must be properties. Only hosts accepts entry children");
                 std::optional<DnsUpstream> upstream;
                 DnsServer server_entry{*name, std::nullopt};
                 if (*type=="local") {
@@ -189,37 +190,19 @@ namespace config {
                 } else if (*type=="tailscale" || *type=="openvpn" || *type=="openconnect") {
                     server_entry.kind = *type=="tailscale" ? DnsServerKind::tailscale :
                                         *type=="openvpn" ? DnsServerKind::openvpn : DnsServerKind::openconnect;
-                    bool ep_s=false, def_s=false, sd_s=false;
-                    std::size_t exp=1u;
-                    if (auto ep=text_property(child,"endpoint")) {
-                        if (!valid_name(*ep)) return error("invalid DNS endpoint tag");
-                        server_entry.endpoint_tag=*ep; ep_s=true; ++exp;
-                    }
+                    auto ep=text_property(child,"endpoint");
+                    if (!ep || !valid_name(*ep)) return error("DNS "+*type+" server requires a valid endpoint");
+                    server_entry.endpoint_tag=*ep;
+                    std::size_t exp=2u;
                     if (auto p=property(child,"accept-default-resolvers")) {
                         if (p->tag || !std::holds_alternative<bool>(p->data)) return error("invalid accept-default-resolvers");
-                        server_entry.accept_default_resolvers=std::get<bool>(p->data); def_s=true; ++exp;
+                        server_entry.accept_default_resolvers=std::get<bool>(p->data); ++exp;
                     }
                     if (auto p=property(child,"accept-search-domain")) {
                         if (p->tag || !std::holds_alternative<bool>(p->data)) return error("invalid accept-search-domain");
-                        server_entry.accept_search_domain=std::get<bool>(p->data); sd_s=true; ++exp;
+                        server_entry.accept_search_domain=std::get<bool>(p->data); ++exp;
                     }
                     if (child.properties.size()!=exp) return error("invalid DNS endpoint server properties");
-                    for (auto const& sub : child.children) {
-                        if (sub.name=="endpoint") {
-                            auto v=scalar(sub);
-                            if (ep_s || !v || !valid_name(*v)) return error("invalid or duplicate DNS endpoint tag");
-                            server_entry.endpoint_tag=*v; ep_s=true;
-                        } else if (sub.name=="accept-default-resolvers") {
-                            auto v=boolean(sub);
-                            if (def_s || !v) return error("invalid or duplicate accept-default-resolvers");
-                            server_entry.accept_default_resolvers=*v; def_s=true;
-                        } else if (sub.name=="accept-search-domain") {
-                            auto v=boolean(sub);
-                            if (sd_s || !v) return error("invalid or duplicate accept-search-domain");
-                            server_entry.accept_search_domain=*v; sd_s=true;
-                        } else return error("unsupported DNS endpoint server field: "+sub.name);
-                    }
-                    if (!ep_s) return error("DNS "+*type+" server requires endpoint");
                 } else if (*type=="udp" || *type=="tcp" || *type=="tls" || *type=="https" || *type=="quic" || *type=="https3") {
                     auto https3=*type=="https3";
                     auto https=*type=="https" || https3;

@@ -1,18 +1,16 @@
 // WireGuard 系统 TUN 服务端端点示例
-schema-version 1
-role "server"
 
 endpoints {
     wireguard "office" {
         system #true
         interface-name "nexus-wg"
         mtu 1420
-        listen-port 51820
+        udp-bind-port 51820
         private-key-file "/run/credentials/nexus/wireguard-private"
         local-address "10.42.0.2/32" "fd42::2/128"
         peer {
             server host="192.0.2.10" port=51820
-            public-key-file "/etc/nexus/client-public"
+            peer-public-key-file "/etc/nexus/client-public"
             preshared-key-file "/run/credentials/nexus/client-psk"
             allowed-ips "10.42.0.1/32" "fd42::1/128"
         }

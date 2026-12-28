@@ -250,7 +250,7 @@ namespace provider::ws_detail {
         if (fmt.empty()) fmt = "nxmm";
         if (lower_ascii(a.source_type) == "remote") {
             has_remote = true;
-            os << "    " << kdl_emit::Quoted(a.tag) << " type=\"remote\" url=" << kdl_emit::Quoted(a.url) << " format=" << kdl_emit::Quoted(fmt);
+            os << "    " << kdl_emit::Quoted(a.tag) << " url=" << kdl_emit::Quoted(a.url) << " format=" << kdl_emit::Quoted(fmt);
             if (!a.http_client.empty()) {
                 auto it = ctx.http_client_kdl_tag_by_raw.find(a.http_client);
                 if (it != ctx.http_client_kdl_tag_by_raw.end())
@@ -261,7 +261,7 @@ namespace provider::ws_detail {
             if (a.update_interval_ms >= 1000 && a.update_interval_ms <= 86400000) os << " update-interval-ms=" << a.update_interval_ms;
             os << '\n';
         } else {
-            os << "    " << kdl_emit::Quoted(a.tag) << " type=\"local\" path=" << kdl_emit::Quoted(a.path) << " format=" << kdl_emit::Quoted(fmt) << '\n';
+            os << "    " << kdl_emit::Quoted(a.tag) << " path=" << kdl_emit::Quoted(a.path) << " format=" << kdl_emit::Quoted(fmt) << '\n';
         }
     }
 
@@ -424,10 +424,10 @@ namespace provider::ws_detail {
         std::size_t dns_rule_count = 0;
         for (auto const& hr : host_rules) { dns_rules_os << "    - " << hr << " to=\"static-hosts\"\n"; ++dns_rule_count; }
         for (auto const& dom : ctx.protect_domains) { dns_rules_os << "    - domain=" << kdl_emit::Quoted(dom) << " to=" << kdl_emit::Quoted(ctx.direct_dns_primary) << '\n'; ++dns_rule_count; }
-        if (sd.block_aaaa) { dns_rules_os << "    - query-type=\"AAAA\" action=\"reject\" reject-rcode=\"NOERROR\"\n"; ++dns_rule_count; }
+        if (sd.block_aaaa) { dns_rules_os << "    - query-type=\"AAAA\" action=\"reject\" rcode=\"NOERROR\"\n"; ++dns_rule_count; }
         if (sd.block_svcb_https) {
-            dns_rules_os << "    - query-type=\"SVCB\" action=\"reject\" reject-rcode=\"NOERROR\"\n"
-                         << "    - query-type=\"HTTPS\" action=\"reject\" reject-rcode=\"NOERROR\"\n";
+            dns_rules_os << "    - query-type=\"SVCB\" action=\"reject\" rcode=\"NOERROR\"\n"
+                         << "    - query-type=\"HTTPS\" action=\"reject\" rcode=\"NOERROR\"\n";
             dns_rule_count += 2;
         }
         auto emit_dns_domain_and_rs = [&](std::vector<std::string> const& doms, std::vector<std::string> const& rsets, std::string const& tail) {
@@ -455,7 +455,7 @@ namespace provider::ws_detail {
             if (sc != "both" && sc != "dns_only") continue;
             auto tgt = ctx.resolve_target_tag(r.target);
             if (tgt.empty()) continue;
-            auto tail = (tgt == "block") ? std::string(" action=\"reject\" reject-rcode=\"NXDOMAIN\"\n")
+            auto tail = (tgt == "block") ? std::string(" action=\"reject\" rcode=\"NXDOMAIN\"\n")
                                          : (" to=" + kdl_quote_v2(tgt == "direct" ? ctx.direct_dns_primary : ctx.remote_dns_primary) + "\n");
             emit_dns_domain_and_rs(r.domains, r.rule_sets, tail);
         }

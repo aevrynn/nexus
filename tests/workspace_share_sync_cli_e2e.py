@@ -51,7 +51,7 @@ def test_share_bundle(nexus: str, root: Path) -> None:
              "static_members": ["ob_n1"], "filters": [{"subscription_id": "sub-a"}]},
         ],
         "raw_configs": [
-            {"id": "raw_fc1", "name": "Full", "kdl": 'schema-version 1\nrole "client"\n'},
+            {"id": "raw_fc1", "name": "Full", "kdl": ''},
         ],
     }
     # Explicit zero/false/empty overrides of nonempty defaults must survive
@@ -217,6 +217,8 @@ def test_e2ee_sync(nexus: str, root: Path) -> None:
     opened_ws = json.loads(ws_text)
     assert opened_ws["schema_version"] == 2 and opened_ws["outbounds"][0]["name"] == "Tokyo", opened_ws
 
+    assert "source_schema_version" not in opened
+    assert "extra" not in opened_ws["outbounds"][0]["node"]
     # Wrong passphrase fails
     wrong_env = dict(os.environ, NEXUS_SYNC_PASS="wrong-passphrase")
     pw = subprocess.run([nexus, "workspace", "open-sync", "--envelope", str(env_p),
@@ -224,10 +226,14 @@ def test_e2ee_sync(nexus: str, root: Path) -> None:
                         env=wrong_env, capture_output=True, text=True, timeout=20)
     assert pw.returncode == 1 and not json.loads(pw.stdout)["ok"], pw.stdout
 
-    # Tampering with AAD-bound revision or plaintext_sha256 fails
-    for field, val in [("revision", 43), ("plaintext_sha256", "0" * 64)]:
+    # Never infer omitted format or algorithm fields from writer defaults.
+    for field, val in [("revision", 43), ("plaintext_sha256", "0" * 64),
+                       ("format", None), ("aead", None), ("kdf", None), ("kdf_n", None)]:
         tampered = dict(env)
-        tampered[field] = val
+        if val is None:
+            del tampered[field]
+        else:
+            tampered[field] = val
         tp = root / f"tamper-{field}.enc"
         tp.write_text(json.dumps(tampered), encoding="utf-8")
         pt = subprocess.run([nexus, "workspace", "open-sync", "--envelope", str(tp),
@@ -303,7 +309,6 @@ def test_udp_probe_direct_and_socks5(nexus: str, root: Path) -> None:
     socks_port = free_port()
     cfg = root / "socks5-udp.kdl"
     cfg.write_text(
-        'schema-version 1\nrole "client"\n'
         'inbounds {\n'
         f'  inbound "s5" type="socks5" {{ listen host="127.0.0.1" port={socks_port}; authentication "none"; }}\n'
         '}\n'

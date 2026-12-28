@@ -44,7 +44,9 @@ class AuditFixesRound3C2AppTest {
             val sockets = storage.runtimeSockets()
             val db = NexusClientDatabase.inMemory(storage.dbFile)
             val supervisor = CoreProcessSupervisor(ContextWrapper(null), nativeLibDirOverride = root)
+            val testKey = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
             val coordinator = WorkspaceCoordinator(
+                hostKey = { testKey },
                 dataDir = storage.dataDir,
                 socketPaths = sockets,
                 db = db,
@@ -130,7 +132,7 @@ class AuditFixesRound3C2AppTest {
                         outWs.writeText(lastSealedWorkspaceJson, Charsets.UTF_8)
                         CoreValidationResult(
                             ok = true,
-                            output = """{"ok":true,"source_schema_version":2,"revision":3,"updated_at_ms":1700000000000,"device_label":"Android-Test","warnings":[],"errors":[],"restored_secret_files":[],"workspace_json":""}""",
+                            output = """{"ok":true,"revision":3,"updated_at_ms":1700000000000,"device_label":"Android-Test","warnings":[],"errors":[],"restored_secret_files":[],"workspace_json":""}""",
                         )
                     }
                     else -> CoreValidationResult(false, "unexpected command: $args")

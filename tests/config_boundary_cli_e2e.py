@@ -48,8 +48,6 @@ def run_cli(nexus: str, *args: str, stdin_text: str | None = None) -> subprocess
 def test_check_and_host_override(nexus: str, root: Path, repo: Path) -> None:
     base = root / "custom.kdl"
     base.write_text(
-        'schema-version 1\n'
-        'role "client"\n'
         'workers 1\n'
         'inbounds {\n'
         '    socks5 "local-in" { listen "127.0.0.1:1080"; authentication "none"; }\n'
@@ -107,8 +105,6 @@ def test_check_and_host_override(nexus: str, root: Path, repo: Path) -> None:
     sub_file.write_text("trojan://pw123@198.51.100.55:443?sni=p.test#Prov-Node\n")
     rich = root / "rich.kdl"
     rich.write_text(
-        'schema-version 1\n'
-        'role "client"\n'
         'certificate { store "system"; }\n'
         'proxy-providers {\n'
         f'    provider "p1" {{ type "file"; path "{sub_file}"; cache-dir "{root / "pcache"}"; update-interval-ms 60000; }}\n'
@@ -177,7 +173,7 @@ def test_check_and_host_override(nexus: str, root: Path, repo: Path) -> None:
     prov_cfg = sub_dir / "prov.kdl"
     p_merged = pick_free_port()
     prov_cfg.write_text(
-        f'schema-version 1\nrole "client"\ncertificate {{ store "system"; }}\n'
+        f'certificate {{ store "system"; }}\n'
         f'proxy-providers {{\n  provider "sub" {{ type "file"; path "{sub_file}"; cache-dir "{sub_cache}"; }}\n}}\n'
         f'inbounds {{ inbound "in" type="socks5" {{ listen host="127.0.0.1" port={p_merged}; authentication "none"; }} }}\n'
         f'outbounds {{ direct "direct"; selector "g" {{ use "sub"; }} }}\n'
@@ -225,12 +221,14 @@ def test_check_and_host_override(nexus: str, root: Path, repo: Path) -> None:
 def test_convert_nodes_json(nexus: str, root: Path) -> None:
     sec_dir = root / "secrets"
     pbk_hex = "0123456789abcdef" * 4
-    legacy_ss = base64.b64encode(
-        b"2022-blake3-aes-128-gcm:AQIDBAUGBwgJCgsMDQ4PEA==@198.51.100.8:443"
-    ).decode()
-    assert legacy_ss.endswith("=")
+    credentials = b"2022-blake3-aes-128-gcm:AQIDBAUGBwgJCgsMDQ4PEA=="
+    legacy = base64.b64encode(credentials + b"@198.51.100.8:443").decode()
+    rejected = run_cli(nexus, "convert-config", "--emit-nodes-json", "--from", "uri", "-",
+                       stdin_text=f"ss://{legacy}#Legacy-SS\n")
+    assert rejected.returncode != 0
+    ss = base64.urlsafe_b64encode(credentials).decode().rstrip("=")
     uris = "\n".join([
-        f"ss://{legacy_ss}#Legacy-SS",
+        f"ss://{ss}@198.51.100.8:443#SS-2022",
         'vless://11111111-2222-3333-4444-555555555555@198.51.100.10:443?security=tls&sni=edge.test&type=ws&path=%2Fws#HK%20%22Quote%22%5CSlash',
         'trojan://s3cr3t-pass@198.51.100.20:8443?sni=tr.test#JP-Node',
         'hysteria2://hy2pass@198.51.100.30:443?sni=hy2.test&obfs=salamander&obfs-password=salpass#US-Hy2',
@@ -255,7 +253,7 @@ def test_convert_nodes_json(nexus: str, root: Path) -> None:
     protos = [n["protocol"] for n in payload["nodes"]]
     assert protos == ["shadowsocks", "vless", "trojan", "hysteria2", "tuic", "tuic", "vless"], protos
     by_tag = {n["tag"]: n for n in payload["nodes"]}
-    assert by_tag["sub1-Legacy-SS"]["host"] == "198.51.100.8"
+    assert by_tag["sub1-SS-2022"]["host"] == "198.51.100.8"
     # Structured kind=protocol nodes carry credentials in `node` and leave ZERO unused duplicate files in --secrets-dir
     assert by_tag["sub1-US-Hy2"]["kind"] == "protocol" and by_tag["sub1-US-Hy2"]["secret_files"] == [], by_tag["sub1-US-Hy2"]
     assert by_tag["sub1-TUIC-Quic"]["kind"] == "protocol" and by_tag["sub1-TUIC-Quic"]["secret_files"] == [], by_tag["sub1-TUIC-Quic"]
@@ -277,7 +275,7 @@ def test_convert_nodes_json(nexus: str, root: Path) -> None:
         # Verify each standalone node KDL embeds cleanly in a full config
         probe = root / f"probe-{node['tag']}.kdl"
         probe.write_text(
-            'schema-version 1\nrole "client"\ncertificate { store "system"; }\n'
+            'certificate { store "system"; }\n'
             'inbounds { inbound "in" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }\n'
             'outbounds {\noutbound "direct" type="direct"\n'
             + node["kdl"]
@@ -378,8 +376,6 @@ def test_run_host_override_and_hot_reload(nexus: str, root: Path) -> None:
     p2 = pick_free_port()
     base = root / "run-base.kdl"
     base.write_text(
-        'schema-version 1\n'
-        'role "client"\n'
         'inbounds { inbound "in" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }\n'
         'outbounds { outbound "direct" type="direct"; outbound "block" type="block"; }\n'
         'routing { final "direct"; }\n'

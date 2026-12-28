@@ -21,7 +21,7 @@ namespace cli {
             if (indices.empty() || indices.front() >= routing.rules.size())
                 return std::unexpected("invalid DNS rule-set reference");
             std::shared_ptr<rules::MmapMatcher const> mapped;
-            ::rules::RuleSet parsed{.version=2};
+            ::rules::RuleSet parsed{};
             if (file.inline_rules) {
                 parsed = *file.inline_rules;
                 fingerprint(file.inline_kdl);

@@ -146,7 +146,7 @@ def test_workspace_v2_compose_and_platforms(nexus: str, root: Path) -> None:
     kdl = res["kdl"]
     assert all(s in kdl for s in ('display-name "HK-1"', 'display-name "JP-2"', 'display-name "US-3"', 'selected "ob_n1"')), kdl
     assert 'ipv4-pool="198.18.0.0/15"' in kdl and 'strategy "prefer_ipv4"' in kdl, kdl
-    assert 'query-type="AAAA" action="reject" reject-rcode="NOERROR"' in kdl and 'query-type="SVCB" action="reject" reject-rcode="NOERROR"' in kdl, kdl
+    assert 'query-type="AAAA" action="reject" rcode="NOERROR"' in kdl and 'query-type="SVCB" action="reject" rcode="NOERROR"' in kdl, kdl
     assert 'domain="hk1.example.test" to="direct-dns-0"' in kdl, kdl
     assert 'process-name "curl"' in kdl and 'process-path "/usr/bin/git"' in kdl, kdl
     assert "package-name" not in kdl and "com.example.app" not in kdl, kdl
@@ -310,7 +310,6 @@ def test_linux_strict_route_and_raw_config_override(nexus: str, root: Path) -> N
         "raw_configs": [{
             "id": "raw_fc1", "name": "CustomFull",
             "kdl": (
-                'schema-version 1\nrole "client"\n'
                 'inbounds { mixed "m" { listen "127.0.0.1:1080"; authentication "none"; }\n'
                 '           tun "old-tun" { inet4-address "198.18.0.1/30"; mtu 1400; } }\n'
                 'outbounds { direct; block; }\nrouting { final "direct"; }\n'
@@ -365,7 +364,7 @@ def test_uri_parser_hy2_mport_and_wg_reserved(nexus: str, root: Path) -> None:
         ob_block = 'outbounds {\noutbound "direct" type="direct"\n' + ("" if is_ep else n["kdl"]) + '}\n'
         ep_block = ('endpoints {\n' + n["kdl"] + '}\n') if is_ep else ""
         probe.write_text(
-            'schema-version 1\nrole "client"\ncertificate { store "system"; }\n'
+            'certificate { store "system"; }\n'
             'inbounds { inbound "i" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }\n'
             + ob_block + ep_block +
             f'routing {{ final "{tag}"; }}\n'
@@ -434,7 +433,7 @@ def test_review_kernel_regressions(nexus: str, root: Path) -> None:
     assert rc == 0 and r_whi["ok"] and "workers 20\n" in r_whi["kdl"], r_whi
     ws_fcw = {
         "schema_version": 2, "active_config_mode": "raw_config:raw_fcw",
-        "raw_configs": [{"id": "raw_fcw", "name": "FCW", "kdl": 'schema-version 1\nrole "client"\nworkers 2\ninbounds { inbound "i" type="mixed" { listen "127.0.0.1:1080"; authentication "none"; }; }\noutbounds { outbound "direct" type="direct"; }\nrouting { final "direct"; }\n'}],
+        "raw_configs": [{"id": "raw_fcw", "name": "FCW", "kdl": 'workers 2\ninbounds { inbound "i" type="mixed" { listen "127.0.0.1:1080"; authentication "none"; }; }\noutbounds { outbound "direct" type="direct"; }\nrouting { final "direct"; }\n'}],
     }
     rc, r_fcw, _, _ = compose(nexus, root, "w-fc", ws_fcw, h_spec, emit_kdl=True)
     assert rc == 0 and r_fcw["ok"] and 'workers "max-2" max=12' in r_fcw["kdl"], r_fcw

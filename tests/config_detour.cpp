@@ -7,8 +7,7 @@ namespace {
 )",name,extra);
     }
     auto parse(std::string nodes,std::string_view extra_top={}) {
-        return config::parse_kdl(std::string(R"(schema-version 1
-role "client"
+        return config::parse_kdl(std::string(R"(
 inbounds { inbound "in" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
 outbounds {
 outbound "direct" type="direct"
@@ -153,7 +152,7 @@ tls { server-name "middle.test"; ca-file "/ca"; verify #true; }
     auto dns=R"(dns { servers { server "boot" type="udp" host="127.0.0.1"; }; }
 )";
     auto with_dns=parse(std::string(middle)+ss("front")+
-        R"(outbound "exit" type="shadowsocks" { server host="exit.test" port=443; bootstrap-resolver "boot"; detour "middle"; method "2022-blake3-aes-128-gcm"; key-file "/key"; }
+        R"(outbound "exit" type="shadowsocks" { server host="exit.test" port=443; domain-resolver "boot"; detour "middle"; method "2022-blake3-aes-128-gcm"; key-file "/key"; }
 )",dns);
     if (!with_dns || with_dns->shadowsocks_outbounds[1].config.bootstrap_index!=0) return 7;
 
@@ -168,14 +167,13 @@ tls { server-name "middle.test"; ca-file "/ca"; verify #true; }
         std::string dir_line = as_prop
             ? std::format("    direct display-name=\"{}\"\n", dn_dir)
             : std::format("    direct {{ display-name \"{}\"; }}\n", dn_dir);
-        return std::string("schema-version 1\nrole \"client\"\ninbounds { socks5 \"in\" { listen \"127.0.0.1:1080\"; authentication \"none\"; }; }\noutbounds {\n")
+        return std::string("inbounds { socks5 \"in\" { listen \"127.0.0.1:1080\"; authentication \"none\"; }; }\noutbounds {\n")
             + dir_line + "    block { display-name \"拦截\"; }\n" + vless_line + grp_line
             + "}\nrouting { global-outbound \"grp_proxy\"; final \"direct\"; }\n";
     };
     auto k_child = make_dn("🇭🇰 香港 IPLC-01", "节点选择", "直连", false);
     auto k_prop = make_dn("🇺🇸 US West 02", "Proxy Group", "Direct", true);
-    auto k_plain = std::string(R"kdl(schema-version 1
-role "client"
+    auto k_plain = std::string(R"kdl(
 inbounds { socks5 "in" { listen "127.0.0.1:1080"; authentication "none"; }; }
 outbounds {
     direct
@@ -213,20 +211,18 @@ routing { global-outbound "grp_proxy"; final "direct"; }
         "routing { global-outbound \"block\"; final \"direct\"; }\n").has_value()) return 13;
     if (config::parse_kdl(k_plain.substr(0, k_plain.find("routing")) +
         "routing { global-outbound \"missing\"; final \"direct\"; }\n").has_value()) return 14;
-    if (config::parse_kdl(R"kdl(schema-version 1; role "client"
+    if (config::parse_kdl(R"kdl(
 inbounds { socks5 "in" { listen "127.0.0.1:1080"; authentication "none"; }; }
 outbounds { direct display-name="A" { display-name "B"; }; }
 routing { final "direct"; })kdl").has_value()) return 15;
-    if (config::parse_kdl(R"kdl(schema-version 1; role "client"
+    if (config::parse_kdl(R"kdl(
 inbounds { socks5 "in" { listen "127.0.0.1:1080"; authentication "none"; }; }
 outbounds { direct { display-name 42; }; }
 routing { final "direct"; })kdl").has_value()) return 16;
-    if (config::parse_kdl("schema-version 1\nrole \"client\"\ninbounds { socks5 \"in\" { listen \"127.0.0.1:1080\"; authentication \"none\"; }; }\noutbounds { direct { display-name \"bad\\nname\"; }; }\nrouting { final \"direct\"; }\n").has_value()) return 17;
+    if (config::parse_kdl("inbounds { socks5 \"in\" { listen \"127.0.0.1:1080\"; authentication \"none\"; }; }\noutbounds { direct { display-name \"bad\\nname\"; }; }\nrouting { final \"direct\"; }\n").has_value()) return 17;
 
     // Tailscale endpoint detour (userspace & system mode)
     auto ts_user = config::parse_kdl(R"kdl(
-        schema-version 1
-        role "client"
         inbounds { socks5 "in" { listen "127.0.0.1:1080"; authentication "none"; }; }
         outbounds { direct; socks5 "hop" { server "127.0.0.1:1089"; }; }
         endpoints { tailscale "ts-u" { hostname "ts-u"; detour "hop"; }; }
@@ -237,8 +233,6 @@ routing { final "direct"; })kdl").has_value()) return 16;
     if (!ts_u_ep || !ts_u_ep->detour_index || *ts_u_ep->detour_index < 2) return 19;
 
     auto ts_sys = config::parse_kdl(R"kdl(
-        schema-version 1
-        role "client"
         inbounds { socks5 "in" { listen "127.0.0.1:1080"; authentication "none"; }; }
         outbounds { direct; socks5 "hop" { server "127.0.0.1:1089"; }; }
         endpoints { tailscale "ts-s" { system #true; interface-name "ts0"; hostname "ts-s"; detour "hop"; }; }
@@ -249,8 +243,6 @@ routing { final "direct"; })kdl").has_value()) return 16;
     if (!ts_s_ep || !ts_s_ep->detour_index || *ts_s_ep->detour_index < 2) return 21;
 
     if (config::parse_kdl(R"kdl(
-        schema-version 1
-        role "client"
         inbounds { socks5 "in" { listen "127.0.0.1:1080"; authentication "none"; }; }
         outbounds { direct; block; }
         endpoints { tailscale "ts-bad" { system #true; interface-name "ts0"; detour "block"; }; }

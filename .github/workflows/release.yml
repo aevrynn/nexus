@@ -196,7 +196,7 @@ jobs:
           if [[ "$BINARY" == nexus-client ]]; then
             dist-linux-bins/nexus-client --version --json | grep -q '"client-only"'
           else
-            python3 tests/rules_compat.py dist-linux-bins/nexus
+            python3 tests/rules_format.py dist-linux-bins/nexus
           fi
       - uses: ./.github/actions/upload-build
         with:

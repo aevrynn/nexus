@@ -179,7 +179,7 @@ namespace policy {
     }
 
     auto bind_dns_rule_set(DnsRule& rule,rules::RuleSet set) -> bool {
-        if (!rule.has_rule_set || set.version!=2 || set.rules.empty()) return false;
+        if (!rule.has_rule_set || set.rules.empty()) return false;
         DnsPredicateScan scan;
         if (!std::ranges::all_of(set.rules,[&](auto const& node){return scan_dns_predicate_tree(node,rule.accepts_ip_predicates(),1,scan);})) return false;
         if (set.rules.size()>1) {
@@ -303,7 +303,7 @@ namespace policy {
             if (!field.children.empty() || !is_dns_context_predicate(field.type)) return false;
         }
         if (!rule.context.empty()) {
-            rules::RuleSet expression{.version=2};
+            rules::RuleSet expression{};
             expression.rules.push_back({"and","",rule.context});
             auto matcher=rules::Matcher::compile(std::move(expression));
             if (!matcher) return false;
@@ -314,7 +314,7 @@ namespace policy {
             if (!norm) return false;
             DnsPredicateScan scan;
             if (!scan_dns_predicate_tree(*norm,rule.accepts_ip_predicates(),1,scan)) return false;
-            rules::RuleSet expression{.version=2};
+            rules::RuleSet expression{};
             expression.rules.push_back(*norm);
             auto matcher=rules::Matcher::compile(std::move(expression));
             if (!matcher) return false;

@@ -125,7 +125,7 @@ export namespace policy {
         bool ip_match_ptr=false;
         bool has_rule_set=false;
         DnsPredicateBinding rule_set;
-        // Optional inline logical predicate tree (mode="logical" logic="and"|"or" or nested and/or/not blocks).
+        // Optional inline predicate tree with nested and/or/not groups.
         std::optional<rules::Rule> inline_predicate;
         DnsPredicateBinding inline_binding;
         // Empty optionals denote the anonymous evaluate slot.

@@ -403,8 +403,6 @@ int main() {
     // 3. KDL config parsing (tls-fragment boolean/block + alpn) & ECH query-server-name validation.
     {
         std::string_view kdl_ok = R"kdl(
-schema-version 1
-role "client"
 inbounds { inbound "in" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none" } }
 outbounds {
     outbound "direct" type="direct"
@@ -433,8 +431,6 @@ routing { final "grp" }
               cfg->tcp_proxy_outbounds[0].config.tls->alpn == std::vector<std::string>{"http/1.1"},
               "parse KDL tls-fragment boolean/block and alpn");
         std::string_view kdl_bad = R"kdl(
-schema-version 1
-role "client"
 inbounds { inbound "in" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none" } }
 outbounds {
     outbound "direct" type="direct"

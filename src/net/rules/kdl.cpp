@@ -8,29 +8,6 @@ namespace rules {
     auto normalize_set(RuleSet set) -> std::expected<RuleSet, Error>;
 
     namespace {
-        auto schema_error(std::string message) -> std::unexpected<Error> {
-            return std::unexpected(Error{ErrorCode::schema, std::move(message)});
-        }
-
-        auto scalar_string(g::KdlValue const& value) -> std::string const* {
-            if (value.tag) return nullptr;
-            return std::get_if<std::string>(&value.data);
-        }
-
-        auto single_string(g::KdlNode const& node) -> std::string const* {
-            if (node.tag || !node.properties.empty() || !node.children.empty() || node.arguments.size() != 1) return nullptr;
-            return scalar_string(node.arguments.front());
-        }
-
-        auto version(g::KdlNode const& node) -> std::optional<unsigned> {
-            if (node.tag || !node.properties.empty() || !node.children.empty() || node.arguments.size() != 1) return {};
-            auto const& value = node.arguments.front();
-            if (value.tag) return {};
-            if (auto p = std::get_if<std::int64_t>(&value.data); p && *p==2) return static_cast<unsigned>(*p);
-            if (auto p = std::get_if<std::uint64_t>(&value.data); p && *p==2) return static_cast<unsigned>(*p);
-            return {};
-        }
-
         auto skip_hws(std::string_view& s) noexcept -> std::size_t {
             std::size_t n = 0;
             while (n < s.size() && (s[n] == ' ' || s[n] == '\t')) ++n;
@@ -91,7 +68,6 @@ namespace rules {
             RuleSet result;
             std::size_t const est_lines = static_cast<std::size_t>(std::ranges::count(input, '\n')) + 1u;
             result.rules.reserve(std::min<std::size_t>(est_lines, std::min<std::size_t>(max_rules, 262144u)));
-            bool version_seen = false, kind_seen = false;
             std::size_t count = 0;
             std::size_t pos = 0;
             while (pos < input.size()) {
@@ -107,19 +83,7 @@ namespace rules {
                 auto name = consume_ident(line);
                 if (name.empty()) return std::nullopt;
                 if (skip_hws(line) == 0) return std::nullopt;
-                if (name == "schema-version") {
-                    if (version_seen || !line.starts_with("2")) return std::nullopt;
-                    line.remove_prefix(1);
-                    if (!line.empty() && line[0] != ' ' && line[0] != '\t' && line[0] != ';' && line[0] != '/')
-                        return std::nullopt;
-                    if (!at_line_end(line)) return std::nullopt;
-                    result.version = 2;
-                    version_seen = true;
-                } else if (name == "kind") {
-                    auto val = consume_quoted(line);
-                    if (kind_seen || !val || *val != "predicate" || !at_line_end(line)) return std::nullopt;
-                    kind_seen = true;
-                } else if (name == "rule") {
+                if (name == "rule") {
                     std::optional<std::string_view> rtype, rval;
                     for (int p = 0; p < 2; ++p) {
                         if (p > 0 && skip_hws(line) == 0) return std::nullopt;
@@ -144,7 +108,6 @@ namespace rules {
                     result.rules.push_back(Rule{std::string(name), std::string(*val), {}});
                 }
             }
-            if (!version_seen || !kind_seen) return std::nullopt;
             return result;
         }
     }
@@ -156,26 +119,13 @@ namespace rules {
         {
             auto document = g::read_kdl_document(input);
             if (!document) return std::unexpected(Error{ErrorCode::syntax, g::format_error(document.error(), input)});
-            bool version_seen = false, kind_seen = false;
             std::size_t count = 0;
             result.rules.reserve(document->size());
             for (auto const& node : *document) {
-                if (node.name == "schema-version") {
-                    auto value = version(node);
-                    if (version_seen || !value) return schema_error("expected one supported schema-version");
-                    result.version = *value;
-                    version_seen = true;
-                } else if (node.name == "kind") {
-                    auto value = single_string(node);
-                    if (kind_seen || !value || *value != "predicate") return schema_error("expected one kind predicate");
-                    kind_seen = true;
-                } else {
-                    auto rule = decode_kdl_predicate(node, 1, count);
-                    if (!rule) return std::unexpected(std::move(rule.error()));
-                    result.rules.push_back(std::move(*rule));
-                }
+                auto rule = decode_kdl_predicate(node, 1, count);
+                if (!rule) return std::unexpected(std::move(rule.error()));
+                result.rules.push_back(std::move(*rule));
             }
-            if (!version_seen || !kind_seen) return schema_error("schema-version and kind are required");
         }
         return normalize_set(std::move(result));
     }
@@ -183,7 +133,7 @@ namespace rules {
     auto write_kdl(RuleSet const& set) -> std::expected<std::string, Error> {
         if (set.rules.size() > max_rules)
             return std::unexpected(Error{ErrorCode::limit, "rule nesting or count exceeds limit"});
-        std::size_t min_bytes = 32;
+        std::size_t min_bytes = 0;
         auto estimate = [&](auto&& self, Rule const& r, unsigned depth) -> bool {
             if (depth > max_rule_depth) return true;
             std::size_t add = 12u + r.type.size() + r.value.size();
@@ -198,12 +148,7 @@ namespace rules {
         auto normalized=normalize_set(set);
         if (!normalized) return std::unexpected(std::move(normalized.error()));
         g::KdlDocument document;
-        g::KdlNode version; version.name = "schema-version";
-        version.arguments.push_back({static_cast<std::uint64_t>(normalized->version), {}});
-        document.push_back(std::move(version));
-        g::KdlNode kind; kind.name = "kind";
-        kind.arguments.push_back({std::string("predicate"), {}});
-        document.push_back(std::move(kind));
+        document.reserve(normalized->rules.size());
         auto encode_rule=[&](auto&& self,Rule const& rule) -> g::KdlNode {
             g::KdlNode node; node.name = "rule";
             node.properties.push_back({"type", {rule.type, {}}});

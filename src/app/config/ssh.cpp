@@ -112,9 +112,9 @@ namespace config {
                 if (tfo || !v) return error("SSH tcp-fast-open requires a boolean");
                 cfg.tcp_fast_open = *v;
                 tfo = true;
-            } else if (child.name == "bootstrap-resolver" || child.name == "domain-resolver") {
+            } else if (child.name == "domain-resolver") {
                 auto v = scalar(child);
-                if (cfg.bootstrap_resolver || !v || !valid_name(*v)) return error("invalid SSH bootstrap-resolver");
+                if (cfg.bootstrap_resolver || !v || !valid_name(*v)) return error("invalid SSH domain-resolver");
                 cfg.bootstrap_resolver = *v;
             } else if (child.name == "detour") {
                 auto v = scalar(child);

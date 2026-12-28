@@ -28,8 +28,7 @@ def vless_pair(root, encoding):
     while proxy == port:
         proxy = free_port(socket.SOCK_STREAM)
     client = root / "client.kdl"
-    client.write_text(f'''schema-version 1
-role "client"
+    client.write_text(f'''
 workers 1
 inbounds {{ inbound "in" type="socks5" {{ listen host="127.0.0.1" port={proxy}; authentication "none"; }} }}
 outbounds {{

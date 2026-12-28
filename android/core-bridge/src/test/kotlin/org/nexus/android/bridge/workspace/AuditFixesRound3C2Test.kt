@@ -99,7 +99,7 @@ class AuditFixesRound3C2Test {
                     assertEquals(PosixFilePermissions.fromString("rwx------"), Files.getPosixFilePermissions(secretsDir.toPath()))
                     CoreValidationResult(
                         ok = true,
-                        output = """{"ok":true,"source_schema_version":2,"revision":9,"updated_at_ms":1700000000000,"device_label":"Pixel","warnings":[],"errors":[],"restored_secret_files":["${File(secretsDir, "sec-1234.pem").absolutePath}"],"workspace_json":"{\"schema_version\":2}"}""",
+                        output = """{"ok":true,"revision":9,"updated_at_ms":1700000000000,"device_label":"Pixel","warnings":[],"errors":[],"restored_secret_files":["${File(secretsDir, "sec-1234.pem").absolutePath}"],"workspace_json":"{\"schema_version\":2}"}""",
                     )
                 }
             }

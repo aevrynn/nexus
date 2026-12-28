@@ -11,6 +11,12 @@ All notable changes to Nexus are documented in this file.
 - Reuse gRPC, XHTTP and multiplexed connections without rescanning the pool on every release. Avoid copying unfragmented UDP payloads and scanning idle DNS tickets.
 - Share JSON writers between complete workspace exports and compact shares. Keep explicit false, zero and empty overrides. Validate each workspace and share in one parse.
 - Match PTR query addresses against inline DNS predicates and rule sets with `ip-match-ptr`. Use BBR for DoH3 and HTTP/3 downloads.
+- Remove `role` and `schema-version` from the KDL configuration. Start rule files with the predicates, omitting both `schema-version` and `kind` headers. Rebuild BEVE and NXMM files with BEVE tails from source.
+- Use `to` for DNS and routing targets and `rcode` for DNS response codes. Specify each rule source by its path, URL or inline predicates.
+- Reject inactive transport and endpoint options. Use a single inbound TLS parser, canonical resolver names and explicit TCP keepalive settings. Support OpenVPN timeouts through 86400 seconds.
+- Remove unused subscription settings, redundant group ordering and duplicate desktop list fields. Android requires the system keystore for stored host credentials.
+- Use one compact sync bundle with or without managed files. Export existing unwrapped snapshots with the previous binary before upgrading. Remove the redundant source schema field from sync results.
+- Require Shadowsocks URIs to keep the server and port outside the encoded user info.
 - Build the current sing-box testing branch in parallel with Nexus. Record the exact commit used for interoperability checks.
 - Import tagged WireGuard peer references, Naive receive windows and TLS fragmentation methods from sing-box. Reject obsolete fields and unresolved references. Keep the implicit first outbound, DNS final server and default dial resolver. Support direct-only and block-only configurations.
 - Remove per-rule DNS strategy overrides. Use the global strategy, a route resolve action, or query-type rules as appropriate.

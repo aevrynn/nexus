@@ -86,7 +86,6 @@ export namespace provider {
         bool endpoint_system = false;
         std::string endpoint_interface_name;
         bool endpoint_on_demand = false;
-        std::string l3_udp_mapping;
         std::uint32_t l3_idle_timeout_s = 0;
         std::string ts_control_url, ts_auth_key, ts_state_dir, ts_hostname, ts_exit_node;
         bool ts_ephemeral = false, ts_accept_routes = false, ts_exit_node_allow_lan = false;
@@ -95,7 +94,8 @@ export namespace provider {
         std::vector<std::string> ovpn_data_ciphers, ovpn_remotes;
         std::optional<int> ovpn_key_direction;
         bool ovpn_tls_auth_sha1 = false, ovpn_remote_random = false, ovpn_route_no_pull = false;
-        std::uint16_t ovpn_mtu = 0, ovpn_mss_fix = 0, ovpn_keepalive_s = 0, ovpn_keepalive_timeout_s = 0;
+        std::uint16_t ovpn_mtu = 0, ovpn_mss_fix = 0, ovpn_keepalive_s = 0;
+        std::uint32_t ovpn_keepalive_timeout_s = 0;
         std::uint32_t ovpn_reneg_sec = 0;
         std::uint64_t ovpn_reneg_bytes = 0, ovpn_reneg_pkts = 0;
         std::uint8_t ovpn_explicit_exit_notify = 0;
@@ -173,7 +173,6 @@ export namespace provider {
         WorkspaceGroupProbe probe{};
         bool interrupt_exist_connections = false;
         std::string selected_target; // TargetRef
-        std::int32_t sort_order = 0;
     };
 
     // 3. Subscriptions ("node_list" | "full_config").
@@ -183,8 +182,6 @@ export namespace provider {
         std::int64_t total_bytes = 0;
         std::int64_t expire_unix_sec = 0;
         std::string profile_title;
-        std::string web_page_url;
-        std::string support_url;
     };
 
     struct WorkspaceSubscription {
@@ -199,7 +196,6 @@ export namespace provider {
         std::string url;
         std::vector<std::string> more_urls;
         bool enabled = true;
-        std::uint32_t auto_update_minutes = 0;
         std::string user_agent;
         std::map<std::string, std::string> request_headers;
         WorkspaceSubUsage usage{};
@@ -487,7 +483,6 @@ export namespace provider {
 
     struct WorkspaceSyncOpenResult {
         bool ok = false;
-        int source_schema_version = 2;
         std::int64_t revision = 0;
         std::int64_t updated_at_ms = 0;
         std::string device_label;

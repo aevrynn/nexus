@@ -18,6 +18,10 @@
   - `NexusVpnService`：进程内 `VpnService` + 独立隔离原生子进程（`libnexus.so`）、`specialUse` 前台服务、`onRevoke()` 优雅退场与省电/低内存策略
 - `:app`：Material 3 Adaptive Jetpack Compose UI（`NexusTheme` 四套主题预设 `SYSTEM` / `PAPER` / `OBSIDIAN` / `STUDIO_AMBER`、WCAG AA 对比度、`>= 48dp` 触控热区、减弱动态效果、Edge-to-Edge 与 IME 避让、重绘自适应与 Android 13+ 单色桌面图标 `ic_launcher_{background,foreground,monochrome}.xml` 及 `NexusPrismMark`，涵盖 `OverviewScreen` / `ProxiesScreen` / `GroupsScreen` / `RoutingScreen` / `TrafficScreen` / `ConnectionsScreen` / `SplitTunnelScreen` / `ConfigScreen` / `LogsScreen` 与设置页 TUN/入站平滑跳转）、`TileService` 下拉快捷开关与 `BootReceiver`。
 
+## 本机凭据
+
+WebDAV 密码、同步口令和入站密码使用 AndroidKeyStore 中的密钥加密后保存。密钥不可用时保存会失败，文件和数据库中的上一次配置保持原样。旧的明文凭据文件不再读取。如果此前使用明文文件，请在客户端重新填写凭据。
+
 ## 构建与预览
 
 配置 JDK 27 和 Android SDK 后，在项目根目录运行以下命令。首次运行需要联网下载依赖，缓存齐全后可加 `--offline`。

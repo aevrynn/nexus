@@ -52,7 +52,7 @@ namespace {
         auto port = pick_free_port();
         {
             std::ofstream out(cfg_path, std::ios::binary | std::ios::trunc);
-            out << "schema-version 1\nrole \"client\"\n"
+            out << ""
                 << "inbounds { inbound \"s\" type=\"socks5\" { listen host=\"127.0.0.1\" port=" << port << "; authentication \"none\"; }; }\n"
                 << "outbounds { outbound \"direct\" type=\"direct\"; }\n"
                 << "routing { final \"direct\"; }\n";
@@ -194,7 +194,7 @@ int main() {
 
     require(nexus_core_build_features() != nullptr);
     char err_buf[256]{};
-    const char* ok_kdl = "schema-version 1\nrole \"client\"\ninbounds { inbound \"s\" type=\"socks5\" { listen host=\"127.0.0.1\" port=1080; authentication \"none\"; }; }\noutbounds { outbound \"direct\" type=\"direct\"; }\nrouting { final \"direct\"; }\n";
+    const char* ok_kdl = "inbounds { inbound \"s\" type=\"socks5\" { listen host=\"127.0.0.1\" port=1080; authentication \"none\"; }; }\noutbounds { outbound \"direct\" type=\"direct\"; }\nrouting { final \"direct\"; }\n";
     require(nexus_core_check_config_text(ok_kdl, err_buf, sizeof(err_buf)) == 0);
     require(nexus_core_check_config_text("bad {", err_buf, sizeof(err_buf)) != 0);
 
@@ -299,11 +299,11 @@ int main() {
         require(nexus_core_workspace_import_share(ws_json, big_uri.c_str(), nullptr, big_buf.data(), big_buf.size(), &big_len, err_buf, sizeof(err_buf)) == -2);
         require(big_buf.find("\"ok\":false") != std::string::npos);
 
-        require(nexus_core_workspace_seal_sync(ws_json, nullptr, "unit", nullptr, 0, nullptr, err_buf, sizeof(err_buf)) == -1);
+        require(nexus_core_workspace_seal_sync_v2(ws_json, nullptr, "unit", nullptr, nullptr, 0, nullptr, err_buf, sizeof(err_buf)) == -1);
         size_t seal_len = 0;
-        require(nexus_core_workspace_seal_sync(ws_json, "correct-horse-battery", "unit-box", nullptr, 0, &seal_len, err_buf, sizeof(err_buf)) == -4);
+        require(nexus_core_workspace_seal_sync_v2(ws_json, "correct-horse-battery", "unit-box", nullptr, nullptr, 0, &seal_len, err_buf, sizeof(err_buf)) == -4);
         std::string seal_buf(seal_len + 1, '\0');
-        require(nexus_core_workspace_seal_sync(ws_json, "correct-horse-battery", "unit-box", seal_buf.data(), seal_buf.size(), &seal_len, err_buf, sizeof(err_buf)) == 0);
+        require(nexus_core_workspace_seal_sync_v2(ws_json, "correct-horse-battery", "unit-box", nullptr, seal_buf.data(), seal_buf.size(), &seal_len, err_buf, sizeof(err_buf)) == 0);
         require(seal_buf.find("\"ok\":true") != std::string::npos && seal_buf.find("nexus-sync-v1") != std::string::npos);
         // Extract unescaped envelope_json from seal result via a simple raw-envelope round-trip check
         auto ek = seal_buf.find("\"envelope_json\":\"");
@@ -314,14 +314,14 @@ int main() {
             else env_json.push_back(seal_buf[i]);
         }
         size_t open_len = 0;
-        require(nexus_core_workspace_open_sync(env_json.c_str(), "correct-horse-battery", nullptr, 0, &open_len, err_buf, sizeof(err_buf)) == -4);
+        require(nexus_core_workspace_open_sync_v2(env_json.c_str(), "correct-horse-battery", nullptr, nullptr, 0, &open_len, err_buf, sizeof(err_buf)) == -4);
         std::string open_buf(open_len + 1, '\0');
-        require(nexus_core_workspace_open_sync(env_json.c_str(), "correct-horse-battery", open_buf.data(), open_buf.size(), &open_len, err_buf, sizeof(err_buf)) == 0);
+        require(nexus_core_workspace_open_sync_v2(env_json.c_str(), "correct-horse-battery", nullptr, open_buf.data(), open_buf.size(), &open_len, err_buf, sizeof(err_buf)) == 0);
         require(open_buf.find("\"ok\":true") != std::string::npos && open_buf.find("unit-box") != std::string::npos);
         size_t bad_open_len = 0;
-        require(nexus_core_workspace_open_sync(env_json.c_str(), "wrong-pass", nullptr, 0, &bad_open_len, err_buf, sizeof(err_buf)) == -4);
+        require(nexus_core_workspace_open_sync_v2(env_json.c_str(), "wrong-pass", nullptr, nullptr, 0, &bad_open_len, err_buf, sizeof(err_buf)) == -4);
         std::string bad_open_buf(bad_open_len + 1, '\0');
-        require(nexus_core_workspace_open_sync(env_json.c_str(), "wrong-pass", bad_open_buf.data(), bad_open_buf.size(), &bad_open_len, err_buf, sizeof(err_buf)) == -2);
+        require(nexus_core_workspace_open_sync_v2(env_json.c_str(), "wrong-pass", nullptr, bad_open_buf.data(), bad_open_buf.size(), &bad_open_len, err_buf, sizeof(err_buf)) == -2);
         require(bad_open_buf.find("\"ok\":false") != std::string::npos);
 
         // Managed custom_kdl secret bundling via non-null secrets_dir across seal_sync_v2 -> open_sync_v2
@@ -427,8 +427,8 @@ int main() {
         }, bad_ref_buf) == -2);
         require(bad_ref_buf.contains("\"ok\":false"));
 
-        const char* raw_ok_kdl = "schema-version 1\nrole \"client\"\ninbounds { inbound \"old\" type=\"socks5\" { listen host=\"127.0.0.1\" port=1080; authentication \"none\"; }; }\noutbounds { outbound \"direct\" type=\"direct\"; }\nrouting { final \"direct\"; }\n";
-        const char* raw_bad_kdl = "schema-version 1\nrole \"client\"\ninbounds { inbound \"old\" type=\"socks5\" { listen host=\"127.0.0.1\" port=1080; authentication \"none\"; }; }\noutbounds { outbound \"direct\" type=\"direct\"; outbound \"p\" type=\"trojan\" { server \"198.51.100.1\" port=443; password-file \"/etc/passwd\"; tls { sni \"a.test\"; }; }; }\nrouting { final \"direct\"; }\n";
+        const char* raw_ok_kdl = "inbounds { inbound \"old\" type=\"socks5\" { listen host=\"127.0.0.1\" port=1080; authentication \"none\"; }; }\noutbounds { outbound \"direct\" type=\"direct\"; }\nrouting { final \"direct\"; }\n";
+        const char* raw_bad_kdl = "inbounds { inbound \"old\" type=\"socks5\" { listen host=\"127.0.0.1\" port=1080; authentication \"none\"; }; }\noutbounds { outbound \"direct\" type=\"direct\"; outbound \"p\" type=\"trojan\" { server \"198.51.100.1\" port=443; password-file \"/etc/passwd\"; tls { sni \"a.test\"; }; }; }\nrouting { final \"direct\"; }\n";
         require(nexus_core_compose_raw_kdl_override(nullptr, host_json, nullptr, nullptr, 1, 0, nullptr, 0, nullptr, err_buf, sizeof(err_buf)) == -1);
         std::string raw_buf, raw_dns_buf, raw_sbx_buf, raw_auth_ok, raw_auth_fail;
         require(call_json([&](char* b, size_t c, size_t* l) {

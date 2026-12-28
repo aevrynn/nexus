@@ -10,8 +10,7 @@ static auto replace(std::string text, std::string_view before, std::string_view 
 }
 
 int main() {
-    std::string const complete = R"(schema-version 1
-role "client"
+    std::string const complete = R"(
 inbounds {
     inbound "local" type="socks5" {
         listen host="127.0.0.1" port=1080
@@ -37,8 +36,7 @@ routing {
         return replace(base, "}\nrouting {", std::string(extra) + "}\nrouting {");
     };
 
-    auto hy2 = R"(schema-version 1
-role "client"
+    auto hy2 = R"(
 inbounds { inbound "in" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
 outbounds {
     outbound "direct" type="direct"
@@ -58,7 +56,8 @@ routing { final "edge"; }
     direct_config = replace(direct_config, "    outbound \"lower\" type=\"shadowsocks\" { server host=\"127.0.0.1\" port=8388; method \"2022-blake3-aes-128-gcm\"; key-file \"/tmp/key\"; }\n", "");
     auto direct_detour = config::parse_kdl(direct_config);
     if (!direct_detour) { std::cerr << "Hysteria direct: " << direct_detour.error() << '\n'; return 1; }
-    if (direct_detour->hysteria2_outbounds[0].config.connection.detour_index != 0) return 1;
+    if (direct_detour->hysteria2_outbounds[0].config.connection.detour_index != 0 ||
+        config::parse_kdl(replace(direct_config, "verify #true", R"(alpn "h3"; verify #true)"))) return 1;
 
     for (auto [type, expected] : {std::pair{"trojan", config::TlsFingerprint::tls13_grease},
                                   std::pair{"anytls", config::TlsFingerprint::tls13_grease}}) {
@@ -67,7 +66,8 @@ routing { final "edge"; }
         auto parsed = config::parse_kdl(text);
         if (!parsed) { std::cerr << "fingerprint config: " << parsed.error() << '\n'; return 1; }
         auto actual = std::string_view(type) == "trojan" ? parsed->trojan_outbounds[0].config.fingerprint : parsed->anytls_outbounds[0].config.connection.fingerprint;
-        if (actual != expected) return 1;
+        if (actual != expected ||
+            config::parse_kdl(replace(text, "detour", "tls-fragment #true; detour"))) return 1;
         for (auto limit : {64, 1024, 16385}) {
             auto limited = config::parse_kdl(replace(text, "verify #true", std::string("record-size-limit ") + std::to_string(limit) + "; verify #true"));
             if (!limited) return 1;
@@ -318,15 +318,16 @@ services { acme directory-url="https://acme.example/dir" email="a@b.c" state-dir
         auto configured = config::parse_kdl(replace(reality_config, "reality {", std::string("key-exchange \"") + group + "\"; reality {"));
         if (!configured || configured->vless_outbounds.empty() || !configured->vless_outbounds[0].config.reality) return 1;
     }
-    auto bootstrap_config = replace(vless_config, "server host=\"127.0.0.1\"", "bootstrap-resolver \"boot\"; server host=\"edge.example\"");
+    auto bootstrap_config = replace(vless_config, "server host=\"127.0.0.1\"", "domain-resolver \"boot\"; server host=\"edge.example\"");
     bootstrap_config = "dns { servers { server \"boot\" type=\"udp\" host=\"127.0.0.1\"; }; }\n" + bootstrap_config;
     auto vless_bootstrap = config::parse_kdl(bootstrap_config);
     if (!vless_bootstrap || vless_bootstrap->vless_outbounds.empty() || vless_bootstrap->vless_outbounds[0].config.bootstrap_index != 0) {
         std::cerr << "bootstrap: " << (vless_bootstrap ? "missing index" : vless_bootstrap.error()) << '\n'; return 1;
     }
-    if (config::parse_kdl(replace(bootstrap_config, "bootstrap-resolver \"boot\"", "bootstrap-resolver \"missing\"")) ||
+    if (config::parse_kdl(replace(bootstrap_config, "domain-resolver \"boot\"", "domain-resolver \"missing\"")) ||
+        config::parse_kdl(replace(bootstrap_config, "domain-resolver", "bootstrap-resolver")) ||
         config::parse_kdl(replace(bootstrap_config, "edge.example", "127.0.0.1")) ||
-        config::parse_kdl(replace(bootstrap_config, "bootstrap-resolver \"boot\";", "bootstrap-resolver \"boot\"; bootstrap-resolver \"boot\";"))) return 1;
+        config::parse_kdl(replace(bootstrap_config, "domain-resolver \"boot\";", "domain-resolver \"boot\"; domain-resolver \"boot\";"))) return 1;
 
     auto route_direct = config::parse_kdl(replace(vless_config, "to=\"reject\"", "to=\"direct\""));
     if (!route_direct || !route_direct->ordered_tcp || route_direct->ordered_tcp->rules.empty() ||
@@ -376,8 +377,8 @@ services { acme directory-url="https://acme.example/dir" email="a@b.c" state-dir
         }
     }
     auto const base_tail = "outbounds { direct \"direct\"; }\nrouting { final \"direct\"; }\n";
-    auto const dns_ok0 = config::parse_kdl(std::string("schema-version 1\nrole \"client\"\ncontrol http-listen=\"127.0.0.1:9090\" max-connections-per-page=0 max-total-out-bytes=0 max-peer-out-bytes=0\ndns { cache-max-bytes 0; servers { server \"s\" type=\"udp\" host=\"127.0.0.1\" port=5354; }; final \"s\"; }\ninbounds { snell \"sn\" { listen host=\"127.0.0.1\" port=8388; psk-file \"/tmp/sn.psk\"; replay-cache-capacity 0; } }\n") + base_tail);
-    auto const dns_okn = config::parse_kdl(std::string("schema-version 1\nrole \"client\"\ncontrol http-listen=\"127.0.0.1:9090\" max-connections-per-page=100 max-total-out-bytes=131072 max-peer-out-bytes=65536\ndns { cache-max-bytes 8388608; servers { server \"s\" type=\"udp\" host=\"127.0.0.1\" port=5354; }; final \"s\"; }\ninbounds { snell \"sn\" { listen host=\"127.0.0.1\" port=8388; psk-file \"/tmp/sn.psk\"; replay-cache-capacity 100000; } }\n") + base_tail);
+    auto const dns_ok0 = config::parse_kdl(std::string("control http-listen=\"127.0.0.1:9090\" max-connections-per-page=0 max-total-out-bytes=0 max-peer-out-bytes=0\ndns { cache-max-bytes 0; servers { server \"s\" type=\"udp\" host=\"127.0.0.1\" port=5354; }; final \"s\"; }\ninbounds { snell \"sn\" { listen host=\"127.0.0.1\" port=8388; psk-file \"/tmp/sn.psk\"; replay-cache-capacity 0; } }\n") + base_tail);
+    auto const dns_okn = config::parse_kdl(std::string("control http-listen=\"127.0.0.1:9090\" max-connections-per-page=100 max-total-out-bytes=131072 max-peer-out-bytes=65536\ndns { cache-max-bytes 8388608; servers { server \"s\" type=\"udp\" host=\"127.0.0.1\" port=5354; }; final \"s\"; }\ninbounds { snell \"sn\" { listen host=\"127.0.0.1\" port=8388; psk-file \"/tmp/sn.psk\"; replay-cache-capacity 100000; } }\n") + base_tail);
     if (!dns_ok0 || !dns_ok0->dns || dns_ok0->dns->cache_max_bytes != std::size_t{0} ||
         !dns_ok0->control_http || dns_ok0->control_http->max_connections_per_page != 0 ||
         dns_ok0->control_http->max_total_out_bytes != 0 || dns_ok0->control_http->max_peer_out_bytes != 0 ||
@@ -391,8 +392,8 @@ services { acme directory-url="https://acme.example/dir" email="a@b.c" state-dir
         dns_okn->inbounds[0].snell->replay_cache_capacity != 100000u) {
         std::cerr << "bounded config options mismatch\n"; return 1;
     }
-    if (config::parse_kdl(std::string("schema-version 1\nrole \"client\"\ninbounds { snell \"sn\" { listen host=\"127.0.0.1\" port=8388; psk-file \"/tmp/sn.psk\"; replay-cache-capacity 8; } }\n") + base_tail) ||
-        config::parse_kdl(std::string("schema-version 1\nrole \"client\"\ncontrol http-listen=\"127.0.0.1:9090\" max-peer-out-bytes=1024\ninbounds { socks5 \"s\" { listen host=\"127.0.0.1\" port=1080; authentication \"none\"; } }\n") + base_tail)) {
+    if (config::parse_kdl(std::string("inbounds { snell \"sn\" { listen host=\"127.0.0.1\" port=8388; psk-file \"/tmp/sn.psk\"; replay-cache-capacity 8; } }\n") + base_tail) ||
+        config::parse_kdl(std::string("control http-listen=\"127.0.0.1:9090\" max-peer-out-bytes=1024\ninbounds { socks5 \"s\" { listen host=\"127.0.0.1\" port=1080; authentication \"none\"; } }\n") + base_tail)) {
         std::cerr << "out-of-range replay-cache-capacity or max-peer-out-bytes accepted\n"; return 1;
     }
     auto const pq_chrome = config::parse_kdl(replace(vless_config, "verify #true", "verify #true; fingerprint \"chrome\""));

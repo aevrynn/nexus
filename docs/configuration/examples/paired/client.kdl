@@ -1,7 +1,5 @@
 /- kdl-version 2
 // 示例模板：部署前须按实际环境替换占位地址、域名及 0600 凭据/证书文件路径。
-schema-version 1
-role "client"
 
 log {
     level "info"
@@ -44,7 +42,7 @@ outbounds {
     block "reject"
     vless "edge" {
         server host="edge.example.net" port=443
-        bootstrap-resolver "bootstrap"
+        domain-resolver "bootstrap"
         authentication {
             uuid-file "/etc/nexus/secrets/edge.uuid"
         }

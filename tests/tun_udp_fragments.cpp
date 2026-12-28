@@ -39,12 +39,12 @@ static auto fragment(Bytes const& packet, std::size_t start, std::size_t length,
 static auto quic_routing() -> bool {
     using namespace cli::tun_enabled;
     using namespace rules;
-    RuleSet match{{{"and","",{{"domain","site.example"},{"protocol","quic"},{"client","chrome"}}}},2};
+    RuleSet match{{{"and","",{{"domain","site.example"},{"protocol","quic"},{"client","chrome"}}}}};
     std::vector<ProgramRule> steps{
-        {RuleSet{{},2},{ProgramActionKind::sniff}},
+        {RuleSet{},{ProgramActionKind::sniff}},
         {match,{ProgramActionKind::route,2},DomainSource::sniffed},
-        {RuleSet{{{"protocol","dns"}},2},{ProgramActionKind::route,0}},
-        {RuleSet{{},2},{ProgramActionKind::reject}}
+        {RuleSet{{{"protocol","dns"}}},{ProgramActionKind::route,0}},
+        {RuleSet{},{ProgramActionKind::reject}}
     };
     auto compiled = RouteProgram::compile(steps, 3);
     if (!compiled) return false;

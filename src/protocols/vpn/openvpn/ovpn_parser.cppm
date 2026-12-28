@@ -38,7 +38,7 @@ export namespace openvpn {
         std::optional<std::uint16_t> mssfix;
         bool mssfix_fixed = false;
         std::optional<std::uint16_t> ping_s;
-        std::optional<std::uint16_t> ping_restart_s;
+        std::optional<std::uint32_t> ping_restart_s;
         std::optional<std::uint32_t> reneg_sec;
         std::optional<std::uint64_t> reneg_bytes;
         std::optional<std::uint64_t> reneg_pkts;

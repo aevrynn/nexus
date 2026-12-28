@@ -158,7 +158,7 @@ auto main() -> int {
 #ifdef NEXUS_DNS_RESPONSE
         ::policy::DnsRule evaluate; evaluate.match_all = true; evaluate.action = ::policy::DnsAction::evaluate;
         ::policy::DnsRule matched; matched.has_rule_set = true; matched.match_response = true; matched.action = ::policy::DnsAction::respond;
-        ::rules::RuleSet set{{{"or", "", {{"domain-suffix", "domain.test", {}}, {"ip-cidr", "127.0.0.0/8", {}}}}}, 2};
+        ::rules::RuleSet set{{{"or", "", {{"domain-suffix", "domain.test", {}}, {"ip-cidr", "127.0.0.0/8", {}}}}}};
         if (!::policy::bind_dns_rule_set(matched, std::move(set)) || !matched.rule_set.needs_destination_ip ||
             !d::normalize_response_rule(evaluate, 1) || !d::normalize_response_rule(matched, 1)) return 164;
         std::array rules{evaluate, matched}; d::ResponseWalk walk(rules, 0);

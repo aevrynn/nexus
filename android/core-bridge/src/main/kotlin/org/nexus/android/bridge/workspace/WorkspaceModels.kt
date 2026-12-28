@@ -83,7 +83,6 @@ data class WorkspaceGroup(
     val probe: GroupProbeConfig = GroupProbeConfig(),
     val interruptExistConnections: Boolean = false,
     val selectedTarget: String = "",
-    val sortOrder: Int = 0,
 ) {
     val displayName: String
         get() = when {
@@ -102,8 +101,6 @@ data class SubscriptionUsage(
     val totalBytes: Long = 0L,
     val expireUnixSec: Long = 0L,
     val profileTitle: String = "",
-    val webPageUrl: String = "",
-    val supportUrl: String = "",
 ) {
     val hasQuota: Boolean get() = totalBytes > 0L
     val usedBytes: Long get() = uploadBytes.coerceAtLeast(0L) + downloadBytes.coerceAtLeast(0L)
@@ -121,7 +118,6 @@ data class SubscriptionItem(
     val url: String = "",
     val moreUrls: List<String> = emptyList(),
     val enabled: Boolean = true,
-    val autoUpdateMinutes: Int = 0,
     val userAgent: String = "",
     val requestHeaders: Map<String, String> = emptyMap(),
     val usage: SubscriptionUsage = SubscriptionUsage(),
@@ -360,7 +356,6 @@ object WorkspaceDefaults {
         mode = "selector",
         filters = listOf(GroupFilter(subscriptionId = "*")),
         selectedTarget = selectedTarget,
-        sortOrder = 0,
     )
 
     fun defaultRoutingSchemes(): List<RoutingSchemeItem> = listOf(

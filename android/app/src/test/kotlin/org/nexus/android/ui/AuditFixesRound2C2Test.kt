@@ -415,7 +415,6 @@ class AuditFixesRound2C2Test {
                     SecretFileIO.atomicWriteSecret0600(
                         emitKdlFile,
                         """
-                            schema-version 1
                             inbounds {
                               inbound "tun-explain" type="tun" { mtu 1400 }
                             }

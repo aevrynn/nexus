@@ -12,8 +12,7 @@ authentication { password-file "/tmp/password"; }
 tls { server-name "remote.test"; ca-file "/tmp/ca"; verify #true; }
 )";
     auto document(std::string_view options={},std::string_view extra_outbounds={},std::string_view inbound=incoming,std::string_view extra_top={}) {
-        return config::parse_kdl(std::format(R"(schema-version 1
-role "server"
+        return config::parse_kdl(std::format(R"(
 inbounds {{ {} }}
 outbounds {{
     outbound "direct" type="direct"
@@ -40,7 +39,7 @@ auto main() -> int {
         if (document(bad)) return 9;
     auto configured=document(R"(pool { max-sessions 8; min-idle 2; idle-timeout-ms 60000; check-interval-ms 1000; }
 connect-timeout-ms 12000;
-bootstrap-resolver "dns";
+domain-resolver "dns";
 detour "lower";
 )",R"(outbound "lower" type="trojan" {
 server host="127.0.0.1" port=443;
@@ -64,7 +63,7 @@ tls { server-name "localhost"; ca-file "/tmp/ca"; verify #true; }
         "pool { idle-timeout-ms 0; }","pool { idle-timeout-ms 86400001; }","pool { check-interval-ms -1; }",
         "pool { max-sessions 1; min-idle 2; }","pool { min-idle 0; min-idle 1; }","pool { unknown 1; }",
         "pool value=1","pool {}\npool {}","pool { max-sessions #true; }","pool { min-idle 1 { unexpected 0; } }",
-        "detour \"edge\"","detour \"missing\"","bootstrap-resolver \"missing\"","password \"inline\"",
+        "detour \"edge\"","detour \"missing\"","domain-resolver \"missing\"","password \"inline\"",
         "fallback \"other\"","transport \"xhttp\"","tls { verify #false; }"})
         if (document(bad)) { std::cerr<<"accepted invalid AnyTLS field: "<<bad<<'\n'; return 5; }
     auto grpc_ok=document(R"(transport "grpc" { service-name "svc"; authority "remote.test"; };)");

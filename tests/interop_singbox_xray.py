@@ -195,8 +195,7 @@ def main() -> int:
                 "outbounds": [{"type": "direct", "tag": "direct"}],
             }))
             nx_cfg = tmp / "nx_trojan.kdl"
-            nx_cfg.write_text(f'''schema-version 1
-role "client"
+            nx_cfg.write_text(f'''
 inbounds {{ inbound "in" type="socks5" {{ listen host="127.0.0.1" port={nx_port}; authentication "none"; }} }}
 outbounds {{
     outbound "direct" type="direct"
@@ -225,8 +224,7 @@ routing {{ final "tj" }}
                 "outbounds": [{"type": "direct", "tag": "direct"}],
             }))
             nx_cfg = tmp / "nx_vless.kdl"
-            nx_cfg.write_text(f'''schema-version 1
-role "client"
+            nx_cfg.write_text(f'''
 inbounds {{ inbound "in" type="socks5" {{ listen host="127.0.0.1" port={nx_port}; authentication "none"; }} }}
 outbounds {{
     outbound "direct" type="direct"
@@ -253,8 +251,7 @@ routing {{ final "vl" }}
                 "outbounds": [{"type": "direct", "tag": "direct"}],
             }))
             nx_cfg = tmp / "nx_ss2022.kdl"
-            nx_cfg.write_text(f'''schema-version 1
-role "client"
+            nx_cfg.write_text(f'''
 inbounds {{ inbound "in" type="socks5" {{ listen host="127.0.0.1" port={nx_port}; authentication "none"; }} }}
 outbounds {{
     outbound "direct" type="direct"
@@ -272,8 +269,7 @@ routing {{ final "ss" }}
             # 4. sing-box client -> Nexus server (VLESS + TLS)
             nx_srv_port, sb_cli_port = free_port(), free_port()
             nx_srv_cfg = tmp / "nx_srv_vless.kdl"
-            nx_srv_cfg.write_text(f'''schema-version 1
-role "server"
+            nx_srv_cfg.write_text(f'''
 inbounds {{
     inbound "vl" type="vless" {{
         listen host="127.0.0.1" port={nx_srv_port}
@@ -311,8 +307,7 @@ routing {{ final "direct" }}
                 "outbounds": [{"type": "direct", "tag": "direct"}],
             }))
             nx_cfg = tmp / "nx_vision.kdl"
-            nx_cfg.write_text(f'''schema-version 1
-role "client"
+            nx_cfg.write_text(f'''
 inbounds {{ inbound "in" type="socks5" {{ listen host="127.0.0.1" port={nx_port}; authentication "none"; }} }}
 outbounds {{
     outbound "direct" type="direct"
@@ -340,8 +335,7 @@ routing {{ final "vl" }}
             if not dec_val or not enc_val:
                 raise RuntimeError(f"failed parsing generate vless-enc: {gen!r}")
             nx_srv_port, nx_cli_port = free_port(), free_port()
-            (tmp / "nx_srv_enc_hu.kdl").write_text(f'''schema-version 1
-role "server"
+            (tmp / "nx_srv_enc_hu.kdl").write_text(f'''
 inbounds {{
     inbound "vl" type="vless" {{
         listen host="127.0.0.1" port={nx_srv_port}
@@ -353,8 +347,7 @@ inbounds {{
 outbounds {{ outbound "direct" type="direct" }}
 routing {{ final "direct" }}
 ''')
-            (tmp / "nx_cli_enc_hu.kdl").write_text(f'''schema-version 1
-role "client"
+            (tmp / "nx_cli_enc_hu.kdl").write_text(f'''
 inbounds {{ inbound "in" type="socks5" {{ listen host="127.0.0.1" port={nx_cli_port}; authentication "none"; }} }}
 outbounds {{
     outbound "direct" type="direct"
@@ -376,8 +369,7 @@ routing {{ final "vl" }}
                 us.bind(("127.0.0.1", 0))
                 dns_port = int(us.getsockname()[1])
             s5_port = free_port()
-            (tmp / "nx_fakeip_dns.kdl").write_text(f'''schema-version 1
-role "client"
+            (tmp / "nx_fakeip_dns.kdl").write_text(f'''
 state {{ directory "{tmp / "state"}" }}
 dns {{
     listen host="127.0.0.1" port={dns_port}

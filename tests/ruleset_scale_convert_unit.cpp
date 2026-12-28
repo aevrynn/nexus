@@ -62,14 +62,12 @@ namespace {
         auto cache_dir = tmp.path / "r5_pcache";
         write_text(sub_file, "proxies:\n  - {name: \"N1\", type: socks5, server: 198.51.100.71, port: 1080}\n");
         auto kdl_with_prov = std::format(
-            "schema-version 1\nrole \"client\"\n"
             "proxy-providers {{\n  provider \"p1\" {{ type \"file\"; path \"{}\"; cache-dir \"{}\"; update-interval-ms 1000; }}\n}}\n"
             "inbounds {{ socks5 \"in\" {{ listen \"127.0.0.1:1080\"; authentication \"none\"; }}; }}\n"
             "outbounds {{ direct; block; selector \"proxy\" {{ use \"p1\"; }}; }}\n"
             "routing {{ final \"proxy\"; }}\n",
             sub_file.string(), cache_dir.string());
         constexpr std::string_view kdl_no_prov =
-            "schema-version 1\nrole \"client\"\n"
             "inbounds { socks5 \"in\" { listen \"127.0.0.1:1080\"; authentication \"none\"; }; }\n"
             "outbounds { direct; block; }\n"
             "routing { final \"direct\"; }\n";
@@ -106,28 +104,24 @@ namespace {
 
     auto test_r5_p2_2_provider_refresh_process_options() -> void {
         constexpr std::string_view kdl_base =
-            "schema-version 1\nrole \"client\"\n"
             "control socket=\"/tmp/nx-ctrl.sock\" selector-state-directory=\"/tmp/nx-sel-a\"\n"
             "state { directory \"/tmp/nx-state-a\"; }\n"
             "inbounds { socks5 \"in\" { listen \"127.0.0.1:1080\"; authentication \"none\"; }; }\n"
             "outbounds { direct; block; }\n"
             "routing { final \"direct\"; }\n";
         constexpr std::string_view kdl_outbounds =
-            "schema-version 1\nrole \"client\"\n"
             "control socket=\"/tmp/nx-ctrl.sock\" selector-state-directory=\"/tmp/nx-sel-a\"\n"
             "state { directory \"/tmp/nx-state-a\"; }\n"
             "inbounds { socks5 \"in\" { listen \"127.0.0.1:1080\"; authentication \"none\"; }; }\n"
             "outbounds { direct; block; socks5 \"extra\" { server \"127.0.0.1:1089\"; }; }\n"
             "routing { final \"extra\"; }\n";
         constexpr std::string_view kdl_sel_dir =
-            "schema-version 1\nrole \"client\"\n"
             "control socket=\"/tmp/nx-ctrl.sock\" selector-state-directory=\"/tmp/nx-sel-b\"\n"
             "state { directory \"/tmp/nx-state-a\"; }\n"
             "inbounds { socks5 \"in\" { listen \"127.0.0.1:1080\"; authentication \"none\"; }; }\n"
             "outbounds { direct; block; }\n"
             "routing { final \"direct\"; }\n";
         constexpr std::string_view kdl_state_dir =
-            "schema-version 1\nrole \"client\"\n"
             "control socket=\"/tmp/nx-ctrl.sock\" selector-state-directory=\"/tmp/nx-sel-a\"\n"
             "state { directory \"/tmp/nx-state-b\"; }\n"
             "inbounds { socks5 \"in\" { listen \"127.0.0.1:1080\"; authentication \"none\"; }; }\n"
@@ -160,12 +154,12 @@ namespace {
         auto port = static_cast<std::uint16_t>(42000 + (static_cast<std::uint64_t>(
             std::chrono::steady_clock::now().time_since_epoch().count()) % 10000));
         auto kdl1 = std::format(
-            "schema-version 1\nrole \"client\"\nworkers 1\n"
+            "workers 1\n"
             "inbounds {{ socks5 \"in\" {{ listen \"127.0.0.1:{}\"; authentication \"none\"; }}; }}\n"
             "outbounds {{ direct; block; }}\n"
             "routing {{ final \"direct\"; }}\n", port);
         auto kdl2 = std::format(
-            "schema-version 1\nrole \"client\"\nworkers 1\n"
+            "workers 1\n"
             "inbounds {{ socks5 \"in\" {{ listen \"127.0.0.1:{}\"; authentication \"none\"; }}; }}\n"
             "outbounds {{\n  direct; block;\n  socks5 \"node-b\" {{ server \"127.0.0.1:1089\"; }};\n"
             "  selector \"manual\" {{ member \"direct\"; member \"node-b\"; selected \"direct\"; }};\n}}\n"
@@ -258,7 +252,6 @@ namespace {
 
         auto make_kdl = [](std::string_view url) {
             return std::format(
-                "schema-version 1\nrole \"client\"\n"
                 "inbounds {{ socks5 \"in\" {{ listen \"127.0.0.1:1080\"; authentication \"none\"; }}; }}\n"
                 "outbounds {{ direct; block; }}\n"
                 "http-clients {{ hc {{ outbound \"direct\"; domain-resolver \"sys\"; ca-file \"/tmp/ca.pem\"; }}; }}\n"
@@ -380,7 +373,6 @@ int main() {
     // 1. Scale above old 16,384 ceiling & uint16 child index (70,000 rules in a single compound OR + top-level list).
     {
         RuleSet big;
-        big.version = 2;
         Rule compound{"or", {}, {}};
         compound.children.reserve(70001);
         for (unsigned i = 0; i < 50000; ++i) {

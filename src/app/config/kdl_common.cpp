@@ -85,24 +85,72 @@ namespace config::kdl {
         return !name.empty() && name.size() <= 253 && std::all_of(name.begin(), name.end(),
             [](unsigned char c) { return c >= 33 && c <= 126; });
     }
-    auto version(Node const& node) -> bool {
-        return !node.tag && node.properties.empty() && node.children.empty() && node.arguments.size() == 1 &&
-               integer(node.arguments.front()) == 1;
-    }
     auto value(Node const& node) -> Value const* {
         return !node.tag && node.properties.empty() && node.children.empty() && node.arguments.size()==1 && !node.arguments.front().tag ? &node.arguments.front() : nullptr;
     }
     auto integer(Node const& node) -> std::optional<std::uint64_t> { auto item=value(node); return item ? integer(*item) : std::nullopt; }
     auto boolean(Node const& node) -> std::optional<bool> { auto item=value(node); auto flag=item ? std::get_if<bool>(&item->data) : nullptr; return flag ? std::optional(*flag) : std::nullopt; }
-    auto deployment_role(Node const& node) -> std::optional<std::string_view> {
-        auto role=scalar(node); if (!role || (*role!="client" && *role!="server")) return {}; return *role;
-    }
     auto read_document(std::string_view input, std::size_t limit) -> std::expected<glaze::KdlDocument, std::string> {
         if (limit && input.size()>limit) return error(std::format("configuration exceeds {} bytes", limit));
         auto document=glaze::read_kdl_document(input);
         if (!document) return error(glaze::format_error(document.error(),input));
         return std::move(*document);
     }
+    auto parse_shared_inbound_tls_field(Node const& field, std::string& provider, std::string& ech_key,
+        std::vector<std::string>* alpn, bool& cert_hot_reload, bool& reload_seen) -> std::expected<bool, std::string> {
+        if (field.name == "certificate-provider") {
+            auto v = scalar(field);
+            if (!provider.empty() || !v || !valid_name(*v))
+                return error("invalid or duplicate TLS certificate-provider");
+            provider = *v;
+            return true;
+        }
+        if (field.name == "ech-key-file") {
+            auto v = scalar(field);
+            if (!ech_key.empty() || !v || !absolute_path(*v))
+                return error("TLS ech-key-file requires one absolute path");
+            ech_key = *v;
+            return true;
+        }
+        if (alpn && field.name == "alpn") {
+            if (auto ok = parse_alpn_list(field, *alpn); !ok) return std::unexpected(ok.error());
+            return true;
+        }
+        if (field.name == "cert-hot-reload") {
+            auto v = boolean(field);
+            if (reload_seen || !v) return error("invalid or duplicate TLS cert-hot-reload");
+            cert_hot_reload = *v;
+            reload_seen = true;
+            return true;
+        }
+        return false;
+    }
+
+    auto parse_inbound_tls(Node const& node, std::string& cert, std::string& key, std::string& provider,
+        std::string& ech_key, bool& cert_hot_reload, std::vector<std::string>* alpn) -> std::expected<void, std::string> {
+        if (node.tag || !node.arguments.empty() || !node.properties.empty())
+            return error("invalid inbound TLS block");
+        bool reload_seen = false;
+        for (auto const& field : node.children) {
+            auto matched = parse_shared_inbound_tls_field(field, provider, ech_key, alpn, cert_hot_reload, reload_seen);
+            if (!matched) return std::unexpected(std::move(matched.error()));
+            if (*matched) continue;
+            if (field.name == "alpn") return error("inbound does not support custom TLS alpn");
+            auto path = scalar(field);
+            if (!path || !absolute_path(*path)) return error("inbound TLS requires absolute file paths");
+            if (field.name == "certificate-file" && cert.empty()) cert = *path;
+            else if (field.name == "private-key-file" && key.empty()) key = *path;
+            else return error("unsupported or duplicate inbound TLS field: " + field.name);
+        }
+        if (!provider.empty()) {
+            if (!cert.empty() || !key.empty() || cert_hot_reload)
+                return error("TLS certificate-provider cannot be combined with static cert/key or cert-hot-reload");
+        } else if (cert.empty() || key.empty()) {
+            return error("inbound TLS requires certificate-file and private-key-file or certificate-provider");
+        }
+        return {};
+    }
+
     auto parse_certificate_sha256(Node const& field, std::vector<std::array<std::uint8_t, 32>>& out)
         -> std::expected<void, std::string> {
         if (field.tag || !field.properties.empty() || !field.children.empty() ||

@@ -101,12 +101,12 @@ export namespace config::desugar_detail {
     inline auto canonicalize_rule_props(Node& rule) -> void {
         std::vector<std::pair<std::string, Value>> ordered;
         ordered.reserve(rule.properties.size());
-        for (std::string_view key : {"action", "rule-set", "outbound"}) {
+        for (std::string_view key : {"action", "rule-set", "to"}) {
             for (auto& kv : rule.properties)
                 if (kv.first == key) ordered.push_back(std::move(kv));
         }
         for (auto& kv : rule.properties)
-            if (!kv.first.empty() && kv.first != "action" && kv.first != "rule-set" && kv.first != "outbound")
+            if (!kv.first.empty() && kv.first != "action" && kv.first != "rule-set" && kv.first != "to")
                 ordered.push_back(std::move(kv));
         rule.properties = std::move(ordered);
     }
@@ -151,11 +151,7 @@ export namespace config::desugar_detail {
             invert = std::get<bool>(it->second.data);
             r.properties.erase(it);
         }
-        auto it_to = std::ranges::find_if(r.properties, [](auto const& kv) { return kv.first == "to"; });
-        if (it_to != r.properties.end()) {
-            if (property(r, "outbound")) return error("routing rule cannot specify both to and outbound");
-            it_to->first = "outbound";
-        }
+        if (property(r, "outbound")) return error("routing rule outbound was removed. Use to instead");
         std::optional<std::string> sub_target;
         if (auto it = std::ranges::find_if(r.properties, [](auto const& kv) { return kv.first == "sub-rule"; });
             it != r.properties.end()) {
@@ -172,7 +168,7 @@ export namespace config::desugar_detail {
             }
         }
         if (sub_target) {
-            if (property(r, "action") || property(r, "outbound") || visiting.size() >= 8)
+            if (property(r, "action") || property(r, "to") || visiting.size() >= 8)
                 return error("invalid sub-rule invocation or nesting exceeds limit");
             auto found = sub_rules.find(*sub_target);
             if (found == sub_rules.end()) return error("unknown sub-rule: " + *sub_target);
@@ -239,9 +235,9 @@ export namespace config::desugar_detail {
                 if (property(r, "action") || r.arguments.size() > 2)
                     return error("invalid ergonomic " + *kw + " rule");
                 if (r.arguments.size() == 2) {
-                    if (!string(r.arguments[1]) || property(r, "outbound"))
+                    if (!string(r.arguments[1]) || property(r, "to"))
                         return error("invalid outbound argument in ergonomic " + *kw + " rule");
-                    r.properties.push_back({"outbound", r.arguments[1]});
+                    r.properties.push_back({"to", r.arguments[1]});
                 }
                 r.properties.push_back({"action", {*kw, {}}});
             } else if (*kw == "rule-set") {
@@ -254,43 +250,28 @@ export namespace config::desugar_detail {
                 } else {
                     push_multi_arg_predicate(r, "rule-set", 1);
                 }
-                if (!property(r, "action")) {
-                    if (!property(r, "outbound"))
-                        return error("ergonomic rule-set rule requires to/outbound or action");
-                    r.properties.push_back({"action", {std::string("route"), {}}});
-                }
             } else if (r.arguments.size() == 1 && is_implicit_true_predicate(*kw)) {
                 if (!r.children.empty())
                     return error("invalid ergonomic " + *kw + " rule");
                 r.children.push_back(Node{.name = *kw, .arguments = {Value{true, {}}}});
-                if (!property(r, "action")) {
-                    if (!property(r, "outbound"))
-                        return error("ergonomic routing rule requires action or to/outbound");
-                    r.properties.push_back({"action", {std::string("route"), {}}});
-                }
             } else {
                 if (r.arguments.size() < 2 || !r.children.empty() || *kw == "rule")
                     return error("unknown ergonomic routing rule or missing predicate value");
                 push_multi_arg_predicate(r, *kw, 1);
-                if (!property(r, "action")) {
-                    if (!property(r, "outbound"))
-                        return error("ergonomic routing rule requires action or to/outbound");
-                    r.properties.push_back({"action", {std::string("route"), {}}});
-                }
             }
             r.arguments.clear();
-        } else {
-            if (invert) {
-                if (auto rs = std::ranges::find_if(r.properties, [](auto const& kv) { return kv.first == "rule-set"; });
-                    rs != r.properties.end()) {
-                    if (property(r, "ip-cidr-match-source"))
-                        return error("invert=#true cannot be combined with rule-set ip-cidr-match-source property");
-                    r.children.push_back(Node{.name = "rule-set", .arguments = {rs->second}});
-                    r.properties.erase(rs);
-                }
+        } else if (invert) {
+            if (auto rs = std::ranges::find_if(r.properties, [](auto const& kv) { return kv.first == "rule-set"; });
+                rs != r.properties.end()) {
+                if (property(r, "ip-cidr-match-source"))
+                    return error("invert=#true cannot be combined with rule-set ip-cidr-match-source property");
+                r.children.push_back(Node{.name = "rule-set", .arguments = {rs->second}});
+                r.properties.erase(rs);
             }
-            if (!property(r, "action") && property(r, "outbound"))
-                r.properties.push_back({"action", {std::string("route"), {}}});
+        }
+        if (!property(r, "action")) {
+            if (!property(r, "to")) return error("routing rule requires action or to");
+            r.properties.push_back({"action", {std::string("route"), {}}});
         }
         if (auto ok = desugar_route_predicate_children(r); !ok) return ok;
         if (invert) {
@@ -312,7 +293,7 @@ export namespace config::desugar_detail {
     }
 
     inline auto is_rule_set_meta_field(std::string_view name) noexcept -> bool {
-        return name == "type" || name == "url" || name == "path" || name == "format" ||
+        return name == "url" || name == "path" || name == "format" ||
                name == "http-client" || name == "sha256" || name == "update-interval-ms";
     }
 
@@ -320,7 +301,7 @@ export namespace config::desugar_detail {
         if (rule_set.properties.size() <= 1) return;
         std::vector<std::pair<std::string, Value>> ordered;
         ordered.reserve(rule_set.properties.size());
-        for (std::string_view key : {"type", "url", "path", "format", "http-client", "sha256", "update-interval-ms"}) {
+        for (std::string_view key : {"url", "path", "format", "http-client", "sha256", "update-interval-ms"}) {
             for (auto& kv : rule_set.properties)
                 if (kv.first == key) ordered.push_back(std::move(kv));
         }
@@ -331,10 +312,13 @@ export namespace config::desugar_detail {
     }
 
     inline auto desugar_rule_set_fields(Node& rule_set) -> std::expected<void, std::string> {
+        constexpr auto type_error = "rule-set type was removed. Use path, url or inline predicates";
+        if (property(rule_set, "type")) return error(type_error);
         if (!rule_set.children.empty()) {
             std::vector<Node> kept;
             kept.reserve(rule_set.children.size());
             for (auto& child : rule_set.children) {
+                if (child.name == "type") return error(type_error);
                 if (!is_rule_set_meta_field(child.name)) {
                     kept.push_back(std::move(child));
                     continue;

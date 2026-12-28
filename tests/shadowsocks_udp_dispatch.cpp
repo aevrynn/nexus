@@ -125,7 +125,7 @@ namespace {
         verify(literal(v6), v6, "2001:db8::2");
         verify(literal(mapped), v4, "::ffff:192.0.2.1");
         verify(domain, v4, "ok.test");
-        rules::RuleSet not_ok{{{"not", "", {{"domain-suffix", "ok.test", {}}}}}, 2};
+        rules::RuleSet not_ok{{{"not", "", {{"domain-suffix", "ok.test", {}}}}}};
         auto block = rules::RouteProgram::compile_policy(
             std::array{rules::ProgramRule{not_ok, {rules::ProgramActionKind::route, 1}}}, 0, 2);
         require(block && server.select_outbound(packet, v4, &*block) == 0, "domain override");

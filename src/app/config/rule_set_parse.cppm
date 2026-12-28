@@ -77,7 +77,6 @@ export namespace config::kdl {
     inline auto parse_rule_set_entry(Node const& child, std::string_view name, bool encode_for_dns = false)
         -> std::expected<std::pair<std::string, BlockRules>, std::string> {
         if (!valid_name(name)) return error("invalid rule-set name");
-        auto type = text_property(child, "type");
         auto path = text_property(child, "path");
         auto url = text_property(child, "url");
         auto format = text_property(child, "format");
@@ -87,9 +86,9 @@ export namespace config::kdl {
         auto interval_value = property(child, "update-interval-ms");
         auto interval = interval_value ? integer(*interval_value) : std::nullopt;
         if (!child.children.empty()) {
-            if (child.properties.size() != bool(type) || (type && *type != "inline"))
-                return error("inline rule-set accepts only optional type=\"inline\" and predicate children");
-            rules::RuleSet predicates{.version = 2};
+            if (!child.properties.empty())
+                return error("inline rule-set accepts only predicate children");
+            rules::RuleSet predicates{};
             std::size_t predicate_count = 0;
             for (auto const& operand : child.children) {
                 auto pred = rules::decode_kdl_predicate(operand, 1, predicate_count);
@@ -106,23 +105,17 @@ export namespace config::kdl {
             spec.format = RuleFormat::kdl;
             spec.inline_rules = std::move(*normalized);
             if (!encode_for_dns) return std::pair{std::string(name), std::move(spec)};
-            g::KdlDocument doc;
-            g::KdlNode ver;
-            ver.name = "version";
-            ver.arguments.push_back(g::KdlValue{std::int64_t{2}});
-            doc.push_back(std::move(ver));
-            for (auto const& c : child.children) doc.push_back(c);
-            auto encoded = g::write_kdl_document(doc);
+            auto encoded = g::write_kdl_document(child.children);
             if (!encoded) return error("cannot encode inline rule-set");
             spec.inline_kdl = std::move(*encoded);
             return std::pair{std::string(name), std::move(spec)};
         }
         if (url) {
-            if (path || (type && *type != "remote") || !url->starts_with("https://") || url->size() > 2048 ||
+            if (path || !url->starts_with("https://") || url->size() > 2048 ||
                 url->contains('\0') || !parsed_fmt ||
                 (client && !valid_name(*client)) || (sha256 && !valid_sha256_hex(*sha256)) ||
                 (interval_value && (!interval || *interval < 1000 || *interval > 86400000)) ||
-                child.properties.size() != 2u + bool(type) + bool(client) + bool(sha256) + bool(interval_value))
+                child.properties.size() != 2u + bool(client) + bool(sha256) + bool(interval_value))
                 return error("invalid remote rule-set");
             BlockRules spec{};
             spec.format = *parsed_fmt;
@@ -132,8 +125,7 @@ export namespace config::kdl {
             spec.update_interval_ms = static_cast<std::uint32_t>(interval.value_or(3600000));
             return std::pair{std::string(name), std::move(spec)};
         }
-        if ((type && *type != "local") || !path || path->empty() || path->contains('\0') || !parsed_fmt ||
-            child.properties.size() != 2u + bool(type))
+        if (!path || path->empty() || path->contains('\0') || !parsed_fmt || child.properties.size() != 2u)
             return error("invalid rule-set");
         BlockRules spec{};
         spec.path = *path;

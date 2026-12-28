@@ -22,8 +22,7 @@ def anytls_users(binary, root, cert, key, echo_port):
 
     def configure(blocked, members=users):
         entries = " ".join(f'user "{name}" password-file="{root / name}";' for name in members)
-        server.write_text(f'''schema-version 1
-role "server"
+        server.write_text(f'''
 inbounds {{
   inbound "secure" type="anytls" {{
     listen host="127.0.0.1" port={server_port}
@@ -40,8 +39,7 @@ routing {{ rules {{
 
     def check(name, allowed):
         # Each client starts a new AnyTLS session against the same running listener.
-        client.write_text(f'''schema-version 1
-role "client"
+        client.write_text(f'''
 inbounds {{ socks5 "local" {{ listen host="127.0.0.1" port={client_port}; authentication "none"; }}; }}
 outbounds {{
   direct
@@ -115,8 +113,7 @@ def run_e2e(nexus_bin):
         with tls13_cover(cert, key) as cover_port:
             stls_listen_port = free_port()
             stls_srv_cfg = root / "stls_srv.kdl"
-            stls_srv_cfg.write_text(f'''schema-version 1
-role "server"
+            stls_srv_cfg.write_text(f'''
 inbounds {{
   inbound "stls-in" type="shadowtls" {{
       listen host="127.0.0.1" port={stls_listen_port}
@@ -135,8 +132,7 @@ routing {{ final "direct"; }}
                 for fp in ("chrome", "edge", "firefox", "safari", "ios", "android"):
                     socks_port = free_port()
                     stls_cli_cfg = root / f"stls_cli_{fp}.kdl"
-                    stls_cli_cfg.write_text(f'''schema-version 1
-role "client"
+                    stls_cli_cfg.write_text(f'''
 inbounds {{
   inbound "socks" type="socks5" {{ listen host="127.0.0.1" port={socks_port}; authentication "none"; }}
 }}
@@ -169,8 +165,7 @@ routing {{ final "stls"; }}
         # 2. TUIC v5 (server + client with uTLS firefox + TCP & UDP relay)
         tuic_listen_port = free_port(udp=True)
         tuic_srv_cfg = root / "tuic_srv.kdl"
-        tuic_srv_cfg.write_text(f'''schema-version 1
-role "server"
+        tuic_srv_cfg.write_text(f'''
 inbounds {{
   inbound "tuic-in" type="tuic" {{
       listen host="127.0.0.1" port={tuic_listen_port}
@@ -186,8 +181,7 @@ routing {{ final "direct"; }}
 ''')
         tuic_socks_port = free_port()
         tuic_cli_cfg = root / "tuic_cli.kdl"
-        tuic_cli_cfg.write_text(f'''schema-version 1
-role "client"
+        tuic_cli_cfg.write_text(f'''
 inbounds {{
   inbound "socks" type="socks5" {{ listen host="127.0.0.1" port={tuic_socks_port}; authentication "none"; }}
 }}
@@ -214,8 +208,7 @@ routing {{ final "tuic-out"; }}
         # 3. MASQUE Outbound (MASQUE server + client with uTLS safari + UDP relay)
         mq_listen_port = free_port(udp=True)
         mq_srv_cfg = root / "mq_srv.kdl"
-        mq_srv_cfg.write_text(f'''schema-version 1
-role "server"
+        mq_srv_cfg.write_text(f'''
 inbounds {{
   inbound "masque-in" type="masque" {{
       listen host="127.0.0.1" port={mq_listen_port}
@@ -232,8 +225,7 @@ routing {{ final "direct"; }}
 ''')
         mq_socks_port = free_port()
         mq_cli_cfg = root / "mq_cli.kdl"
-        mq_cli_cfg.write_text(f'''schema-version 1
-role "client"
+        mq_cli_cfg.write_text(f'''
 inbounds {{
   inbound "socks" type="socks5" {{ listen host="127.0.0.1" port={mq_socks_port}; authentication "none"; }}
 }}

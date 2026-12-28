@@ -84,7 +84,6 @@ internal object WorkspaceJsonEncoder {
         )
         put("interrupt_exist_connections", g.interruptExistConnections)
         put("selected_target", g.selectedTarget)
-        put("sort_order", g.sortOrder)
     }
 
     fun encodeNode(n: NodeConfig): JSONObject = JSONObject().apply {
@@ -182,7 +181,6 @@ internal object WorkspaceJsonEncoder {
         put("endpoint_system", e.endpointSystem)
         put("endpoint_interface_name", e.endpointInterfaceName)
         put("endpoint_on_demand", e.endpointOnDemand)
-        put("l3_udp_mapping", e.l3UdpMapping)
         put("l3_idle_timeout_s", e.l3IdleTimeoutS.coerceAtLeast(0))
         put("ts_control_url", e.tsControlUrl)
         put("ts_auth_key", e.tsAuthKey)
@@ -250,7 +248,6 @@ internal object WorkspaceJsonEncoder {
         put("url", s.url)
         put("more_urls", toJsonStringArray(s.moreUrls))
         put("enabled", s.enabled)
-        put("auto_update_minutes", s.autoUpdateMinutes)
         put("user_agent", s.userAgent)
         put("request_headers", toJsonStringMap(s.requestHeaders))
         put("usage", JSONObject().apply {
@@ -259,8 +256,6 @@ internal object WorkspaceJsonEncoder {
             put("total_bytes", s.usage.totalBytes)
             put("expire_unix_sec", s.usage.expireUnixSec)
             put("profile_title", s.usage.profileTitle)
-            put("web_page_url", s.usage.webPageUrl)
-            put("support_url", s.usage.supportUrl)
         })
         put("updated_at_ms", s.updatedAtMs)
     }

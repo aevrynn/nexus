@@ -63,7 +63,6 @@ class WorkspaceCodecParityR2Test {
                           "keepalive_s": 30
                         }
                       ],
-                      "l3_udp_mapping": "endpoint-independent",
                       "l3_idle_timeout_s": 180
                     }
                   },
@@ -91,6 +90,7 @@ class WorkspaceCodecParityR2Test {
                       "ovpn_data_ciphers": ["AES-256-GCM", "CHACHA20-POLY1305"],
                       "ovpn_remote_random": true,
                       "ovpn_reneg_sec": 3600,
+                      "ovpn_keepalive_timeout_s": 86400,
                       "ovpn_reneg_bytes": 10737418240,
                       "ovpn_reneg_pkts": 5000000000,
                       "ovpn_remotes": ["vpn1.example.net:1194/udp", "vpn2.example.net:443/tcp"],
@@ -171,11 +171,11 @@ class WorkspaceCodecParityR2Test {
         assertEquals("2001:db8::2", wg.wgPeers[1].server)
         assertEquals(51822, wg.wgPeers[1].port)
         assertEquals(30, wg.wgPeers[1].keepaliveS)
-        assertEquals("endpoint-independent", wg.l3UdpMapping)
         assertEquals(180, wg.l3IdleTimeoutS)
 
         val ovpn = decoded.outbounds[1].node.extra
         assertTrue(ovpn.ovpnRemoteRandom)
+        assertEquals(86400, ovpn.ovpnKeepaliveTimeoutS)
         assertEquals(10_737_418_240uL, ovpn.ovpnRenegBytes)
         assertEquals(5_000_000_000uL, ovpn.ovpnRenegPkts)
         assertEquals(

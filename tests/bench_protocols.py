@@ -198,7 +198,7 @@ async def benchmark(nexus: pathlib.Path, root: pathlib.Path, dst: socket.socket,
     entries = "".join(
         f'  inbound "{kind}" type="{kind}" {{ listen host="127.0.0.1" port={port}; authentication "none"; }}\n'
         for kind, port in zip(("socks5", "http", "mixed"), ports, strict=True))
-    cfg.write_text('schema-version 1\nrole "client"\ninbounds {\n' + entries +
+    cfg.write_text('inbounds {\n' + entries +
                    '}\noutbounds { outbound "direct" type="direct"; }\nrouting { final "direct"; }\n')
     control = await measure("loopback", 0, dst, payload, iterations)
     results = []

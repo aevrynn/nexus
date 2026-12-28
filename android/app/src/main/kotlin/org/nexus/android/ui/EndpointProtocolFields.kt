@@ -352,7 +352,7 @@ internal fun EndpointProtocolFields(
     }
 
     val isL3 = NodeConfig.isL3EndpointProtocol(proto) || (proto == "masque" && node.extra.masqueMode == "connect-ip")
-    val sysOdExclusive = proto == "openvpn-client" || proto == "openconnect"
+    val isMasqueIp = proto == "masque-client" || (proto == "masque" && node.extra.masqueMode == "connect-ip")
     if (isL3) {
         Surface(shape = RoundedCornerShape(8.dp), color = ext.wellSurface, modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -360,14 +360,13 @@ internal fun EndpointProtocolFields(
                 EditorSwitchRow(nxT("系统接口", "System interface"), node.extra.endpointSystem) { enabled ->
                     onChange(node.copy(extra = node.extra.copy(
                         endpointSystem = enabled,
-                        endpointOnDemand = if (enabled && sysOdExclusive) false else node.extra.endpointOnDemand,
+                        endpointOnDemand = node.extra.endpointOnDemand && (proto == "wireguard" || (isMasqueIp && !enabled)),
                     )))
                 }
-                EditorSwitchRow(nxT("按需启动", "Start on demand"), node.extra.endpointOnDemand) { enabled ->
-                    onChange(node.copy(extra = node.extra.copy(
-                        endpointOnDemand = enabled,
-                        endpointSystem = if (enabled && sysOdExclusive) false else node.extra.endpointSystem,
-                    )))
+                if (proto == "wireguard" || (isMasqueIp && !node.extra.endpointSystem)) {
+                    EditorSwitchRow(nxT("按需启动", "Start on demand"), node.extra.endpointOnDemand) { enabled ->
+                        onChange(node.copy(extra = node.extra.copy(endpointOnDemand = enabled)))
+                    }
                 }
                 if (node.extra.endpointSystem) {
                     OutlinedTextField(

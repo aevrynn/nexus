@@ -42,8 +42,7 @@ namespace {
     };
 
     auto fuzz_kdl_config(Rng& rng) -> bool {
-        constexpr std::string_view kValid = R"kdl(schema-version 1
-role "client"
+        constexpr std::string_view kValid = R"kdl(
 inbounds {
     inbound "local" type="socks5" {
         listen host="127.0.0.1" port=1080
@@ -66,13 +65,13 @@ routing {
         deep += std::string(400, '}');
         std::array<std::string_view, 9> const seeds{
             "",
-            "schema-version 99999999999999999999999999999999",
-            "schema-version 1\ninbound \"a\" { type \"socks5\"; listen \"[::1]:99999\"; }",
-            "schema-version 1\ninbound \"unclosed { \"quote",
-            "schema-version 1\n/* unterminated comment",
-            std::string_view("schema-version 1\0inbound \"x\" {}", 31),
-            "schema-version 1\noutbound \"a\" { type \"direct\"; }\noutbound \"a\" { type \"direct\"; }",
-            "schema-version 1\nrouting { rules { rule { domain-regex \"(((((a\"; outbound \"direct\"; } } }",
+            "workers 99999999999999999999999999999999",
+            "inbound \"a\" { type \"socks5\"; listen \"[::1]:99999\"; }",
+            "inbound \"unclosed { \"quote",
+            "/* unterminated comment",
+            std::string_view("workers 1\0inbound \"x\" {}", sizeof("workers 1\0inbound \"x\" {}") - 1),
+            "outbound \"a\" { type \"direct\"; }\noutbound \"a\" { type \"direct\"; }",
+            "routing { rules { rule { domain-regex \"(((((a\"; outbound \"direct\"; } } }",
             deep,
         };
         for (auto s : seeds) {

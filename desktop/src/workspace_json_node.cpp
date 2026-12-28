@@ -213,7 +213,7 @@ namespace desktop::ws_codec {
             {"filters", JsonValue(std::move(filters))},
             {"probe", JsonValue(std::move(probe))},
             {"interrupt_exist_connections", g.interrupt_exist_connections},
-            {"selected_target", g.selected_target}, {"sort_order", g.sort_order},
+            {"selected_target", g.selected_target},
         });
     }
 
@@ -250,7 +250,6 @@ namespace desktop::ws_codec {
         }
         g.interrupt_exist_connections = json_get_bool(o, "interrupt_exist_connections", false);
         g.selected_target = json_get_string(o, "selected_target");
-        g.sort_order = json_get_i64(o, "sort_order", 0);
         return g;
     }
 
@@ -258,8 +257,7 @@ namespace desktop::ws_codec {
         JsonObject usage{
             {"upload_bytes", s.usage.upload_bytes}, {"download_bytes", s.usage.download_bytes},
             {"total_bytes", s.usage.total_bytes}, {"expire_unix_sec", s.usage.expire_unix_sec},
-            {"profile_title", s.usage.profile_title}, {"web_page_url", s.usage.web_page_url},
-            {"support_url", s.usage.support_url},
+            {"profile_title", s.usage.profile_title},
         };
         return JsonValue(JsonObject{
             {"id", s.id}, {"name", s.name}, {"kind", s.kind},
@@ -268,7 +266,7 @@ namespace desktop::ws_codec {
             {"default_detour_broken", s.default_detour_broken},
             {"include_regex", s.include_regex}, {"exclude_regex", s.exclude_regex},
             {"url", s.url}, {"more_urls", json_from_string_vec(s.more_urls)},
-            {"enabled", s.enabled}, {"auto_update_minutes", s.auto_update_minutes},
+            {"enabled", s.enabled},
             {"user_agent", s.user_agent}, {"request_headers", pairs_to_obj(s.request_headers)},
             {"usage", JsonValue(std::move(usage))}, {"updated_at_ms", s.updated_at_ms},
         });
@@ -284,8 +282,7 @@ namespace desktop::ws_codec {
             }
             return true;
         };
-        return starts_ci(url, "https://") || starts_ci(url, "http://") ||
-               starts_ci(url, "tg://") || starts_ci(url, "mailto:");
+        return starts_ci(url, "https://") || starts_ci(url, "http://");
     }
 
     auto sub_from_json(JsonObject const& o) -> SubscriptionItem {
@@ -306,7 +303,6 @@ namespace desktop::ws_codec {
             if (is_safe_sub_url_json(u)) s.more_urls.push_back(std::move(u));
         }
         s.enabled = json_get_bool(o, "enabled", true);
-        s.auto_update_minutes = json_get_i64(o, "auto_update_minutes", 0);
         s.user_agent = json_get_string(o, "user_agent");
         s.request_headers = pairs_from_obj(o, "request_headers");
         s.updated_at_ms = json_get_i64(o, "updated_at_ms", 0);
@@ -317,10 +313,6 @@ namespace desktop::ws_codec {
             s.usage.total_bytes = json_get_i64(uo, "total_bytes", 0);
             s.usage.expire_unix_sec = json_get_i64(uo, "expire_unix_sec", 0);
             s.usage.profile_title = json_get_string(uo, "profile_title");
-            s.usage.web_page_url = json_get_string(uo, "web_page_url");
-            if (!s.usage.web_page_url.empty() && !is_safe_sub_url_json(s.usage.web_page_url)) s.usage.web_page_url.clear();
-            s.usage.support_url = json_get_string(uo, "support_url");
-            if (!s.usage.support_url.empty() && !is_safe_sub_url_json(s.usage.support_url)) s.usage.support_url.clear();
         }
         return s;
     }

@@ -265,7 +265,7 @@ final class AuditFixesPassC2Tests: XCTestCase {
         let captured = CapturedComposeJSONBox()
         let hooks = makeComposeHooks { wsJSON, _, _, _ in
             captured.record(wsJSON)
-            return (0, #"{"ok":true,"kdl":"schema-version 1\nrole \"client\"\n"}"#, "")
+            return (0, #"{"ok":true,"kdl":"workers 1\n"}"#, "")
         }
         let bridge = WorkspaceComposerBridge(hooks: hooks, secretVault: vault)
         let runtimeConfigURL = dir.appendingPathComponent("runtime/config.kdl")
@@ -361,7 +361,7 @@ final class AuditFixesPassC2Tests: XCTestCase {
         let captured = CapturedComposeJSONBox()
         let hooks = makeComposeHooks { wsJSON, _, _, _ in
             captured.record(wsJSON)
-            return (0, #"{"ok":true,"kdl":"schema-version 1\n"}"#, "")
+            return (0, #"{"ok":true,"kdl":"workers 1\n"}"#, "")
         }
         let bridge = WorkspaceComposerBridge(hooks: hooks, secretVault: vault)
 
@@ -412,7 +412,7 @@ final class AuditFixesPassC2Tests: XCTestCase {
 
         let backing = InMemorySecretBacking()
         let db = NexusClientDatabase(rootDirectory: dir, secretVault: WorkspaceSecretVault(backing: backing))
-        let rawCfg = WorkspaceRawConfig(id: "raw_1", name: "Raw", kdl: "schema-version 1\n")
+        let rawCfg = WorkspaceRawConfig(id: "raw_1", name: "Raw", kdl: "workers 1\n")
         let doc = WorkspaceDocument(
             activeConfigMode: "workspace",
             groups: [WorkspaceGroup.canonicalProxy(selectedTarget: "ob_initial")],

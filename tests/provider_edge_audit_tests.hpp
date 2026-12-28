@@ -193,9 +193,9 @@ namespace {
         check(ac_r.has_value(), ac_r ? "C-M13 alias collision converts" : ac_r.error());
         if (ac_r) {
             check(ac_r->first.contains("detour \"my-direct\""), "C-M13 exact my-direct detour NOT rewritten to direct");
-            check(ac_r->first.contains("domain \"via-proxy.test\"") && ac_r->first.contains("outbound=\"my-direct\""),
+            check(ac_r->first.contains("domain \"via-proxy.test\"") && ac_r->first.contains("to=\"my-direct\""),
                   "C-M13 route to my-direct preserved");
-            check(ac_r->first.contains("domain \"via-direct.test\"") && ac_r->first.contains("outbound=\"direct\""),
+            check(ac_r->first.contains("domain \"via-direct.test\"") && ac_r->first.contains("to=\"direct\""),
                   "C-M13 exact raw 'my direct' resolved to direct");
         }
 
@@ -295,12 +295,13 @@ namespace {
         check(!std::filesystem::exists(zero_sec) || std::filesystem::is_empty(zero_sec),
               "r2c2 L-2 structured-only nodes_json leaves ZERO unused files in secrets_dir");
 
-        // C-M14: l3_udp_mapping & l3_idle_timeout_s wired through sing-box -> ParsedProxy -> KDL & Workspace v2
+        // C-M14: l3_idle_timeout_s wired through sing-box -> ParsedProxy -> KDL & Workspace v2
         constexpr std::string_view kWgL3 = R"json({
           "endpoints": [{
             "type": "wireguard", "tag": "wg-l3",
             "private_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
             "address": ["10.9.0.2/32"],
+            "on_demand": true,
             "udp_mapping": "address-dependent",
             "idle_timeout_s": 240,
             "peers": [{"address": "198.51.100.9", "port": 51820,
@@ -309,19 +310,19 @@ namespace {
         })json";
         auto doc_l3 = provider::parse_subscription(kWgL3, provider::ProviderFormat::singbox_json);
         check(doc_l3.has_value() && doc_l3->proxies.size() == 1 &&
-              doc_l3->proxies[0].l3_udp_mapping == "address-dependent" &&
+              doc_l3->proxies[0].ep_on_demand &&
               doc_l3->proxies[0].l3_idle_timeout_s == 240u,
-              "C-M14 ParsedProxy captures l3_udp_mapping & l3_idle_timeout_s");
+              "C-M14 ParsedProxy captures l3_idle_timeout_s");
         auto kdl_l3 = provider::convert_config_to_kdl(kWgL3, {.secrets_dir = (tmp.path / "r2-l3").string()});
-        check(kdl_l3.has_value() && kdl_l3->first.contains("udp-mapping \"address-dependent\"") &&
+        check(kdl_l3.has_value() && !kdl_l3->first.contains("udp-mapping") &&
               kdl_l3->first.contains("idle-timeout-s 240"),
-              "C-M14 standalone KDL emits udp-mapping & idle-timeout-s");
+              "C-M14 endpoint KDL keeps the timer without unused NAT fields");
         if (kdl_l3) check(config::parse_kdl(kdl_l3->first).has_value(), "C-M14 standalone KDL parses cleanly");
         auto ref_l3 = provider::refresh_workspace_subscription(
             R"({"schema_version":2,"subscriptions":[{"id":"s_l3","name":"L3","kind":"node_list"}]})",
             kWgL3, {.subscription_id = "s_l3", .format = provider::ProviderFormat::singbox_json});
-        check(ref_l3.ok && ref_l3.workspace_json.contains("\"l3_udp_mapping\":\"address-dependent\"") &&
+        check(ref_l3.ok && !ref_l3.workspace_json.contains("\"l3_udp_mapping\"") &&
               ref_l3.workspace_json.contains("\"l3_idle_timeout_s\":240"),
-              "C-M14 node_convert propagates l3_udp_mapping & l3_idle_timeout_s into Workspace v2");
+              "C-M14 node_convert propagates l3_idle_timeout_s into Workspace v2");
     }
 }

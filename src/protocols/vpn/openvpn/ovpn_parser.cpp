@@ -353,14 +353,15 @@ namespace openvpn {
             } else if (dir == "keepalive") {
                 if (t.size() < 3) return std::unexpected(".ovpn keepalive requires interval and timeout");
                 auto iv = parse_u64(t[1]), to = parse_u64(t[2]);
-                if (!iv || !to || *iv > 65535 || *to > 65535) return std::unexpected("invalid .ovpn keepalive");
+                if (!iv || !to || *iv > 65535 || *to > 86400) return std::unexpected("invalid .ovpn keepalive");
                 cfg.ping_s = static_cast<std::uint16_t>(*iv);
-                cfg.ping_restart_s = static_cast<std::uint16_t>(*to);
+                cfg.ping_restart_s = static_cast<std::uint32_t>(*to);
             } else if (dir == "ping" || dir == "ping-restart") {
                 if (t.size() < 2) return std::unexpected(".ovpn " + dir + " requires value");
                 auto v = parse_u64(t[1]);
-                if (!v || *v > 65535) return std::unexpected("invalid .ovpn " + dir);
-                (dir == "ping" ? cfg.ping_s : cfg.ping_restart_s) = static_cast<std::uint16_t>(*v);
+                if (!v || *v > (dir == "ping" ? 65535u : 86400u)) return std::unexpected("invalid .ovpn " + dir);
+                if (dir == "ping") cfg.ping_s = static_cast<std::uint16_t>(*v);
+                else cfg.ping_restart_s = static_cast<std::uint32_t>(*v);
             } else if (dir == "reneg-sec") {
                 if (t.size() < 2) return std::unexpected(".ovpn reneg-sec requires value");
                 auto v = parse_u64(t[1]);

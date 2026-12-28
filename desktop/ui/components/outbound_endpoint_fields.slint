@@ -26,7 +26,6 @@ export component OutboundEndpointFields inherits VerticalLayout {
     property <bool> is-l3:
         root.proto == "wireguard" || root.proto == "tailscale" ||
         root.proto == "openvpn-client" || root.proto == "openconnect" || root.is-masque-ip;
-    property <bool> sys-od-exclusive: root.proto == "openvpn-client" || root.proto == "openconnect";
 
     alignment: start;
     spacing: 6px;
@@ -221,16 +220,15 @@ export component OutboundEndpointFields inherits VerticalLayout {
             checked: root.ep.endpoint-system;
             toggled => {
                 root.ep.endpoint-system = !root.ep.endpoint-system;
-                if root.ep.endpoint-system && root.sys-od-exclusive { root.ep.endpoint-on-demand = false; }
+                if root.ep.endpoint-system && root.is-masque-ip { root.ep.endpoint-on-demand = false; }
             }
         }
-        NexusSwitch {
+        if root.proto == "wireguard" || (root.is-masque-ip && !root.ep.endpoint-system) : NexusSwitch {
             auto-toggle: false;
             text: I18n.t("按需启动", "On-Demand");
             checked: root.ep.endpoint-on-demand;
             toggled => {
                 root.ep.endpoint-on-demand = !root.ep.endpoint-on-demand;
-                if root.ep.endpoint-on-demand && root.sys-od-exclusive { root.ep.endpoint-system = false; }
             }
         }
         if root.ep.endpoint-system : NexusInput { horizontal-stretch: 1; mono: true; text: root.ep.endpoint-interface-name; placeholder-text: "wg0 / utun"; edited(v) => { root.ep.endpoint-interface-name = v; } }

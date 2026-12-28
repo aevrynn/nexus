@@ -80,7 +80,7 @@ async def exercise(server_port, proxy, origin, transport):
 def check(binary, root, origin, name, common, limits, counts):
     port, transport, proxy = listener_ports(2, tcp_udp=True)
     server, client = root / "server.kdl", root / "client.kdl"
-    server.write_text(f'''schema-version 1; role "server"; workers 1
+    server.write_text(f'''workers 1
 inbounds {{ inbound "v" type="vless" {{
     listen host="127.0.0.1" port={port}
     authentication {{ user "test" uuid-file="{root / 'uuid'}"; }}
@@ -90,7 +90,7 @@ inbounds {{ inbound "v" type="vless" {{
 outbounds {{ outbound "direct" type="direct"; }}
 routing {{ final "direct"; }}
 ''')
-    client.write_text(f'''schema-version 1; role "client"; workers 1
+    client.write_text(f'''workers 1
 inbounds {{ inbound "s" type="socks5" {{ listen host="127.0.0.1" port={proxy}; authentication "none"; }} }}
 outbounds {{
     outbound "direct" type="direct"

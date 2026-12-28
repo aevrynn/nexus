@@ -459,7 +459,8 @@ namespace relay::endpoints::ovpn_srv_detail {
                 auto sr_out = initiate_soft_reset(ms);
                 out.tx_wire.insert(out.tx_wire.end(), std::make_move_iterator(sr_out.tx_wire.begin()), std::make_move_iterator(sr_out.tx_wire.end()));
             }
-            auto const ping_s = shared_.cfg.push.ping_s, restart_s = shared_.cfg.push.ping_restart_s;
+            auto const ping_s = shared_.cfg.push.ping_s;
+            auto const restart_s = shared_.cfg.push.ping_restart_s;
             if (ping_s > 0 && ms >= last_tx_ms_ && ms - last_tx_ms_ >= static_cast<std::uint64_t>(ping_s) * 1000u) {
                 if (auto ping = data_.seal_data_v2(openvpn::ping_magic)) { last_tx_ms_ = ms; out.tx_wire.push_back(std::move(*ping)); }
             }

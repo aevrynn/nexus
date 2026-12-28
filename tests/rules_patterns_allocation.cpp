@@ -22,11 +22,11 @@ int main() {
     using namespace ::rules;
     RuleSet rules{{{"domain-keyword","ababac",{}},{"domain-wildcard","*.example.test",{}},
                    {"ip-version","6",{}},{"domain","exact.index.test",{}},
-                   {"domain-suffix","index.test",{}}},2};
+                   {"domain-suffix","index.test",{}}}};
     auto matcher=Matcher::compile(rules);
     auto routes=RouteProgram::compile_policy(std::vector<ProgramRule>{{rules,{ProgramActionKind::route,1}}},0,2);
     auto program=RouteProgram::compile(std::vector<ProgramRule>{{rules,{ProgramActionKind::route,1}}},2);
-    RuleSet source_rules{{{"source-ip-cidr","192.0.2.0/24",{}}},2};
+    RuleSet source_rules{{{"source-ip-cidr","192.0.2.0/24",{}}}};
     auto source_matcher=Matcher::compile(source_rules);
     auto source_program=RouteProgram::compile(std::vector<ProgramRule>{{source_rules,{ProgramActionKind::reject}}},1);
     // One mixed OR exercises both nested and per-instruction CIDR indexes.
@@ -36,7 +36,7 @@ int main() {
     mixed.rules.push_back({"source-ip-cidr","2001:db8:1::/48",{}});
     mixed.rules.push_back({"ip-cidr","198.51.100.0/24",{}});
     auto mixed_program=RouteProgram::compile(std::vector<ProgramRule>{{mixed,{ProgramActionKind::reject}}},1);
-    auto mixed_matcher=Matcher::compile(RuleSet{{{"or","",std::move(mixed.rules)}},2});
+    auto mixed_matcher=Matcher::compile(RuleSet{{{"or","",std::move(mixed.rules)}}});
     if (!mixed_program || !mixed_matcher) return 3;
     std::array<ProgramAddress,1> source_only{{{{192,0,2,1},4}}};
     std::array<ProgramAddress,1> destination_only{{{{198,51,100,1},4}}};
@@ -46,11 +46,11 @@ int main() {
     RuleSet dns_ctx_rules{{
         {"and","",std::vector<Rule>{{"dns-server-address","corp=100.100.100.0/24",{}},{"dns-search-domain","corp=corp.ts.net",{}}}},
         {"dns-search-domain","internal.lan",{}}
-    },2};
+    }};
     auto dns_ctx_matcher=Matcher::compile(dns_ctx_rules);
     auto dns_ctx_program=RouteProgram::compile_policy(std::vector<ProgramRule>{
-        {RuleSet{{{"dns-server-address","100.100.100.100/32",{}}},2}, {ProgramActionKind::bypass,0}},
-        {RuleSet{{{"dns-search-domain","corp.ts.net",{}}},2}, {ProgramActionKind::bypass,2}},
+        {RuleSet{{{"dns-server-address","100.100.100.100/32",{}}}}, {ProgramActionKind::bypass,0}},
+        {RuleSet{{{"dns-search-domain","corp.ts.net",{}}}}, {ProgramActionKind::bypass,2}},
     },1,3);
     std::array<std::uint8_t,4> source{192,0,2,1};
     std::array<DnsServerAddress,2> dns_addrs{{

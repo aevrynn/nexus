@@ -1,7 +1,5 @@
 /- kdl-version 2
 // 独立的谓词规则集示例。按本机真实网络调整。
-schema-version 2
-kind "predicate"
 rule type="domain-suffix" value="internal.example"
 rule type="ip-cidr" value="10.0.0.0/8"
 rule type="ip-cidr" value="172.16.0.0/12"

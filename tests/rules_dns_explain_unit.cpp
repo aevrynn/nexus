@@ -124,7 +124,7 @@ namespace {
     }
 
     auto test_predicates_and_config() -> void {
-        rules::RuleSet set{.version = 2};
+        rules::RuleSet set{};
         set.rules = {
             {"network-type", "wifi"}, {"network-is-expensive", "true"}, {"network-is-constrained", "false"},
             {"wifi-ssid", "CorpNet"}, {"wifi-bssid", "00:11:22:33:44:55"}, {"default-interface-address", "10.0.0.0/24"},
@@ -160,20 +160,18 @@ namespace {
         require(*matcher->match({.route_mode = rules::RouteMode::global}) == 12, "route-mode global matches");
         require(*matcher->match({.dns_server_addresses = dns_addrs}) == 13, "dns-server-address matches");
         require(*matcher->match({.dns_search_domains = dns_search}) == 14, "dns-search-domain tagged matches");
-        require(!rules::Matcher::compile(rules::RuleSet{{{"clash-mode", "global"}}, 2}), "legacy clash-mode alias rejected");
+        require(!rules::Matcher::compile(rules::RuleSet{{{"clash-mode", "global"}}}), "legacy clash-mode alias rejected");
 
         auto cfg = config::parse_kdl(R"kdl(
-schema-version 1
-role "client"
 inbounds { inbound "socks" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
 outbounds { outbound "direct" type="direct"; outbound "proxy" type="socks5" { server host="127.0.0.1" port=1081; }; }
 dns {
     servers { server "main" type="local"; server "doh" type="udp" host="127.0.0.1" port=5353; }
     rules {
-        - domain-regex="^api-[0-9]+\\.test$" action="route" server="doh" query-type="A" client="chromium" package-name="com.example.app"
-        - domain="blocked.test" action="reject" reject-rcode="NXDOMAIN"
+        - domain-regex="^api-[0-9]+\\.test$" action="route" to="doh" query-type="A" client="chromium" package-name="com.example.app"
+        - domain="blocked.test" action="reject" rcode="NXDOMAIN"
         - "domain-regex" "^v6only\\.test$" action="route" to="main" query-type="AAAA"
-        - dns-server-address="100.100.100.100/32" dns-search-domain="corp.ts.net" action="route" server="doh"
+        - dns-server-address="100.100.100.100/32" dns-search-domain="corp.ts.net" action="route" to="doh"
     }
     final "main"
 }
@@ -191,12 +189,12 @@ routing {
 }
 )kdl");
         require(cfg.has_value(), cfg ? "" : cfg.error());
-        require(!config::parse_kdl("schema-version 1\nrole \"client\"\ninbounds { socks5 \"s\" { listen \"127.0.0.1:1080\"; authentication \"none\"; }; }\noutbounds { direct \"direct\"; }\ndns { independent-cache #true; servers { local \"l\"; }; final \"l\"; }\nrouting { final \"direct\"; }\n").has_value(), "deleted independent-cache rejected");
-        require(!config::parse_kdl("schema-version 1\nrole \"client\"\ninbounds { socks5 \"s\" { listen \"127.0.0.1:1080\"; authentication \"none\"; }; }\noutbounds { direct \"direct\"; }\nrouting { rules { - route-options fallback-delay=300; }; final \"direct\"; }\n").has_value(), "numeric fallback-delay rejected");
+        require(!config::parse_kdl("inbounds { socks5 \"s\" { listen \"127.0.0.1:1080\"; authentication \"none\"; }; }\noutbounds { direct \"direct\"; }\ndns { independent-cache #true; servers { local \"l\"; }; final \"l\"; }\nrouting { final \"direct\"; }\n").has_value(), "deleted independent-cache rejected");
+        require(!config::parse_kdl("inbounds { socks5 \"s\" { listen \"127.0.0.1:1080\"; authentication \"none\"; }; }\noutbounds { direct \"direct\"; }\nrouting { rules { - route-options fallback-delay=300; }; final \"direct\"; }\n").has_value(), "numeric fallback-delay rejected");
         require(cfg->dns && cfg->dns->rules.size() == 4, "dns rules incl. dns-server-address & dns-search-domain parsed");
         require(cfg->dns->rules[0].pattern == policy::DnsPattern::regex, "dns domain-regex parsed");
         require(cfg->dns->rules[0].query_type == 1 && cfg->dns->rules[2].query_type == 28, "dns query types parsed");
-        require(cfg->dns->rules[1].reject_rcode == std::optional<std::uint8_t>{3}, "dns reject-rcode NXDOMAIN parsed");
+        require(cfg->dns->rules[1].reject_rcode == std::optional<std::uint8_t>{3}, "dns rcode NXDOMAIN parsed");
         require(cfg->ordered_tcp && cfg->ordered_tcp->rules.size() == 7 &&
             cfg->ordered_tcp->rules[2].fallback_delay_ms == 350 &&
             cfg->ordered_tcp->rules[6].action == config::OrderedTcpAction::bypass, "ergonomic routing rules + fallback-delay + bypass parsed");
@@ -240,8 +238,6 @@ routing {
     auto test_dns_engine_and_hosts() -> void {
         corosio::io_context io;
         auto cfg = config::parse_kdl(R"kdl(
-schema-version 1
-role "client"
 inbounds { inbound "socks" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
 outbounds { outbound "direct" type="direct"; }
 dns {
@@ -305,7 +301,7 @@ routing { final "direct" }
         auto cache = std::make_shared<dns::MessageCache>(std::chrono::seconds(0), 64);
 
         auto w_nx = sync_run(io, run_msg_program(io, drules, upstreams, 0, cache.get(), "nx.test", 1, {}));
-        require(w_nx.has_value() && (w_nx->at(3) & 0x0f) == 3 && hits.load() == 0, "reject-rcode NXDOMAIN synthetic reply");
+        require(w_nx.has_value() && (w_nx->at(3) & 0x0f) == 3 && hits.load() == 0, "rcode NXDOMAIN synthetic reply");
         auto w_nodata = sync_run(io, run_msg_program(io, drules, upstreams, 0, cache.get(), "shared.test", 28, {.client = "chromium"}));
         require(w_nodata.has_value() && (w_nodata->at(3) & 0x0f) == 0 && w_nodata->at(7) == 0 && hits.load() == 0, "typed predefined NODATA on AAAA");
         auto w1 = sync_run(io, run_msg_program(io, drules, upstreams, 0, cache.get(), "shared.test", 1, {.client = "chromium"}));
@@ -374,7 +370,7 @@ routing { final "direct" }
 
     auto test_bypass_and_dns_context_runtime() -> void {
         // 1. dns-search-domain case-insensitive suffix/boundary matching + leading-dot normalization + dns-server-address CIDR/tag/validation.
-        rules::RuleSet ctx_set{.version = 2};
+        rules::RuleSet ctx_set{};
         ctx_set.rules = {
             {"dns-search-domain", "corp=.corp.ts.net."},
             {"dns-server-address", "corp=100.100.100.0/24"},
@@ -397,8 +393,8 @@ routing { final "direct" }
 
         // 2. RouteProgram::compile_policy forwards dns_server_addresses/dns_search_domains and marks MatchedRoute::bypassed.
         auto rprog = rules::RouteProgram::compile_policy(std::vector<rules::ProgramRule>{
-            {rules::RuleSet{{{"dns-server-address", "corp=100.100.100.0/24"}}, 2}, {rules::ProgramActionKind::bypass, 0, 2500}},
-            {rules::RuleSet{{{"dns-search-domain", "corp.ts.net"}}, 2}, {rules::ProgramActionKind::bypass, 2}},
+            {rules::RuleSet{{{"dns-server-address", "corp=100.100.100.0/24"}}}, {rules::ProgramActionKind::bypass, 0, 2500}},
+            {rules::RuleSet{{{"dns-search-domain", "corp.ts.net"}}}, {rules::ProgramActionKind::bypass, 2}},
         }, 1, 3);
         require(rprog.has_value() && rprog->uses_dns_context(), "RouteProgram tracks uses_dns_context");
         auto mr0 = rprog->match_with_rule({.dns_server_addresses = v4_srv});
@@ -454,8 +450,6 @@ routing { final "direct" }
         {
             std::ofstream out(tmp_cfg, std::ios::binary | std::ios::trunc);
             out << R"kdl(
-schema-version 1
-role "client"
 inbounds { inbound "socks" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
 outbounds {
     outbound "direct" type="direct"

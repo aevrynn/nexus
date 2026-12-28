@@ -292,8 +292,8 @@ namespace desktop_ui_helpers {
         if (is_l3_ep) {
             n.extra.endpoint_system = d.endpoint_system;
             n.extra.endpoint_interface_name = std::string(trim_ascii_ws(d.endpoint_interface_name));
-            n.extra.endpoint_on_demand = d.endpoint_system && (proto == "openvpn-client" || proto == "openconnect")
-                ? false : d.endpoint_on_demand;
+            n.extra.endpoint_on_demand = d.endpoint_on_demand && (proto == "wireguard" ||
+                (!d.endpoint_system && (proto == "masque-client" || proto == "masque")));
         }
         return item;
     }

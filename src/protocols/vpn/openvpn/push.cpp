@@ -274,8 +274,10 @@ namespace openvpn {
                 cfg.mtu = static_cast<std::uint16_t>(*mtu);
             } else if (toks[0] == "ping" && toks.size() >= 2) {
                 if (auto v = parse_u32(toks[1]); v && *v <= 65535) cfg.ping_s = static_cast<std::uint16_t>(*v);
-            } else if (toks[0] == "ping-restart" && toks.size() >= 2) {
-                if (auto v = parse_u32(toks[1]); v && *v <= 65535) cfg.ping_restart_s = static_cast<std::uint16_t>(*v);
+            } else if (toks[0] == "ping-restart") {
+                auto timeout = toks.size() == 2 ? parse_u32(toks[1]) : std::nullopt;
+                if (!timeout || *timeout > 86400) return std::unexpected("invalid PUSH_REPLY ping-restart");
+                cfg.ping_restart_s = *timeout;
             } else if (toks[0] == "auth-token" && toks.size() >= 2) {
                 if (auto val = trim_ctrl(trimmed_item.substr(10)); !val.empty()) cfg.auth_token = std::string(val);
             } else if (toks[0] == "auth-token-user" && toks.size() >= 2) {

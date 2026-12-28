@@ -14,7 +14,7 @@ Nexus 自研完整的 TLS 1.3 / TLS 1.2 协议状态机与现代浏览器指纹�
 | 层次 | 职责 |
 | --- | --- |
 | 密码学原语（`crypto`） | 封装静态 BoringSSL `libcrypto` 的随机数、SHA-256/384、HKDF、HMAC、AES-128/256-GCM、ChaCha20-Poly1305、X25519、ECDHE、RSA-PSS、ECDSA、Ed25519、ML-KEM-768 与 ML-DSA-44/65/87（热路径优先使用栈分配 `EVP_AEAD_CTX_init` / `EVP_MD_CTX_init` / `HMAC_CTX_init` / `CBB_init_fixed`） |
-| 证书与身份验证（`tls.certificate_trust` / `tls.certificate_verify`） | 解析 PEM 信任包（支持系统信任根与显式 `ca-file`）及 DER 证书链，按显式时间与 SAN（DNS/IP，不回退 CN）执行严格链验证与签名核验；支持 `certificate-sha256`（端点别名 `peer-fingerprint`）叶证书 / SPKI 指纹钉扎与 pin-only 叶证书验证（无锚/自签叶证书命中叶指纹且在 `notBefore`/`notAfter` 有效期内方可通过，明确拒绝过期、错钉或仅中间证书命中）以及证书热重载 |
+| 证书与身份验证（`tls.certificate_trust` / `tls.certificate_verify`） | 解析 PEM 信任包（支持系统信任根与显式 `ca-file`）及 DER 证书链，按显式时间与 SAN（DNS/IP，不回退 CN）执行严格链验证与签名核验；支持 `certificate-sha256`叶证书 / SPKI 指纹钉扎与 pin-only 叶证书验证（无锚/自签叶证书命中叶指纹且在 `notBefore`/`notAfter` 有效期内方可通过，明确拒绝过期、错钉或仅中间证书命中）以及证书热重载 |
 | TLS 协议核心（`tls.*`） | 无 I/O 记录分帧（`record_stream`）、加密记录层（`record`）、有界握手分帧（`handshake`）、增量摘要（`transcript`）、密钥调度（`schedule`）、握手状态机（`client_session_handshake` / `server_handshake`）、`KeyUpdate`、`close_notify` 与告警处理 |
 | 浏览器指纹编排（`tls.browser_profiles` / `tls.fingerprint`） | 数据驱动构造真实 ClientHello（套件、扩展顺序、GREASE、padding、证书压缩、ALPS、GREASE ECH、TrustAnchors 与多槽 KeyShare） |
 | 扩展协议适配 | REALITY 编译期握手认证适配（`reality.client` / `reality.server`）、QUIC 加密级别密钥导出与传输参数接口、ECH 加密 ClientHello |

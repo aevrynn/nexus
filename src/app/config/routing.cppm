@@ -200,7 +200,7 @@ export namespace config::routing_detail {
                 for (auto const& item : child.children) {
                     std::size_t predicate_count = 0;
                     auto action = text_property(item, "action"), set = text_property(item, "rule-set"),
-                         outbound = text_property(item, "outbound"), source = text_property(item, "domain-source");
+                         outbound = text_property(item, "to"), source = text_property(item, "domain-source");
                     auto timeout_value = property(item, "connect-timeout-ms"), ip_source_value = property(item, "ip-cidr-match-source"),
                          route_only_value = property(item, "route-only"), no_drop_val = property(item, "no-drop"),
                          frag_val = property(item, "tls-record-fragment"), fmin_val = property(item, "tls-fragment-min"),
@@ -233,7 +233,7 @@ export namespace config::routing_detail {
                         (ip_source_value && (!ip_source || !set)) || (no_drop_val && !no_drop_flag) ||
                         (frag_val && !frag_flag) || (udp_ad_val && !udp_ad_flag))
                         return error("invalid routing rule");
-                    rules::RuleSet predicates{.version = 2};
+                    rules::RuleSet predicates{};
                     for (auto const& operand : item.children) {
                         auto predicate = rules::decode_kdl_predicate(operand, 1, predicate_count);
                         if (!predicate) return error(std::move(predicate.error().message));

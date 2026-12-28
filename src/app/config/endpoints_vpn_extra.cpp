@@ -12,7 +12,7 @@ namespace config {
     auto parse_ep_ip_or_cidr(std::string_view, std::array<std::uint8_t, 4>&, bool&,
                              std::array<std::uint8_t, 16>&, bool&, bool&, bool&,
                              std::uint8_t* = nullptr, std::uint8_t* = nullptr) -> std::expected<void, std::string>;
-    auto parse_endpoint_l3_field(Node const&, EndpointL3Options&, std::uint16_t&, std::uint16_t = 68, std::uint16_t = 65535)
+    auto parse_endpoint_l3_field(Node const&, EndpointL3Options&, std::uint16_t&, std::uint16_t, std::uint16_t, bool = false)
         -> std::expected<bool, std::string>;
     auto parse_endpoint_dial_field(Node const&, std::optional<std::string>&, std::optional<std::string>&,
         TcpSocketOptions&, std::string_view) -> std::expected<void, std::string>;
@@ -62,7 +62,7 @@ namespace config {
                     if (!s || !valid_ep_cidr(*s, false, false)) return error("OpenVPN server address requires CIDR");
                     out.addresses.push_back(*s);
                 }
-            } else if (c.name == "users" || c.name == "authentication") {
+            } else if (c.name == "users") {
                 if (c.tag || !c.arguments.empty() || !c.properties.empty())
                     return error("invalid OpenVPN server users block");
                 for (auto const& uc : c.children) {
@@ -133,7 +133,7 @@ namespace config {
                 auto v = boolean(c);
                 if (sha1 || !v) return error("invalid OpenVPN server tls-auth-sha1");
                 out.tls_auth_sha1 = *v; sha1 = true;
-            } else if (c.name == "data-ciphers" || c.name == "cipher") {
+            } else if (c.name == "data-ciphers") {
                 if (dcip || c.tag || !c.properties.empty() || !c.children.empty() || c.arguments.empty())
                     return error("invalid OpenVPN server data-ciphers");
                 for (auto const& a : c.arguments) {
@@ -147,7 +147,7 @@ namespace config {
                 if (push_s || c.tag || !c.arguments.empty() || !c.properties.empty())
                     return error("invalid OpenVPN server push block");
                 for (auto const& pc : c.children) {
-                    if (pc.name == "routes" || pc.name == "route") {
+                    if (pc.name == "routes") {
                         if (pc.tag || !pc.properties.empty() || !pc.children.empty() || pc.arguments.empty())
                             return error("invalid OpenVPN push routes");
                         for (auto const& a : pc.arguments) {
@@ -163,7 +163,7 @@ namespace config {
                             if (!s || (!dns_ipv4(*s) && !dns_ipv6(*s))) return error("invalid OpenVPN push dns IP");
                             out.push.dns.push_back(*s);
                         }
-                    } else if (pc.name == "search-domains" || pc.name == "search-domain") {
+                    } else if (pc.name == "search-domains") {
                         if (pc.tag || !pc.properties.empty() || !pc.children.empty() || pc.arguments.empty())
                             return error("invalid OpenVPN push search-domains");
                         for (auto const& a : pc.arguments) {
@@ -182,7 +182,7 @@ namespace config {
                     } else if (pc.name == "ping-restart") {
                         auto v = integer(pc);
                         if (!v || *v > 86400) return error("invalid OpenVPN push ping-restart");
-                        out.push.ping_restart_s = static_cast<std::uint16_t>(*v);
+                        out.push.ping_restart_s = static_cast<std::uint32_t>(*v);
                     } else return error("unsupported OpenVPN push field: " + pc.name);
                 }
                 push_s = true;
@@ -261,30 +261,6 @@ namespace config {
                     }
                 }
                 auth_s = true;
-            } else if (c.name == "username") {
-                auto v = scalar(c);
-                if (!out.username.empty() || !v || v->empty() || v->size() > 255) return error("invalid OpenConnect username");
-                out.username = *v;
-            } else if (c.name == "password-file") {
-                auto v = scalar(c);
-                if (out.password_file || !v || !absolute_path(*v)) return error("invalid OpenConnect password-file");
-                out.password_file = *v;
-            } else if (c.name == "group") {
-                auto v = scalar(c);
-                if (!out.group.empty() || !v || v->empty() || v->size() > 255) return error("invalid OpenConnect group");
-                out.group = *v;
-            } else if (c.name == "cookie-file") {
-                auto v = scalar(c);
-                if (out.cookie_file || !v || !absolute_path(*v)) return error("invalid OpenConnect cookie-file");
-                out.cookie_file = *v;
-            } else if (c.name == "token-mode") {
-                auto v = scalar(c);
-                if (!v) return error("invalid OpenConnect token-mode");
-                if (auto ok = set_token_mode(*v); !ok) return std::unexpected(ok.error());
-            } else if (c.name == "token-secret-file") {
-                auto v = scalar(c);
-                if (out.token_secret_file || !v || !absolute_path(*v)) return error("invalid OpenConnect token-secret-file");
-                out.token_secret_file = *v;
             } else if (c.name == "dtls") {
                 auto v = boolean(c);
                 if (dtls_s || !v) return error("invalid OpenConnect dtls");
@@ -293,11 +269,11 @@ namespace config {
                 auto v = boolean(c);
                 if (fb_s || !v) return error("invalid OpenConnect dtls-fallback");
                 out.dtls_fallback = *v; fb_s = true;
-            } else if (c.name == "dpd" || c.name == "dpd-s") {
+            } else if (c.name == "dpd") {
                 auto v = integer(c);
                 if (dpd_s || !v || *v > 3600) return error("invalid OpenConnect dpd");
                 out.dpd_s = static_cast<std::uint16_t>(*v); dpd_s = true;
-            } else if (c.name == "keepalive" || c.name == "keepalive-s") {
+            } else if (c.name == "keepalive") {
                 auto v = integer(c);
                 if (ka_s || !v || *v > 3600) return error("invalid OpenConnect keepalive");
                 out.keepalive_s = static_cast<std::uint16_t>(*v); ka_s = true;
@@ -305,7 +281,7 @@ namespace config {
                 auto v = scalar(c);
                 if (ua_s || !v || v->empty() || v->size() > 256) return error("invalid OpenConnect user-agent");
                 out.user_agent = *v; ua_s = true;
-            } else if (c.name == "local-address" || c.name == "address") {
+            } else if (c.name == "local-address") {
                 if (c.tag || !c.properties.empty() || !c.children.empty() || c.arguments.empty())
                     return error("invalid OpenConnect local-address");
                 for (auto const& a : c.arguments) {
@@ -330,8 +306,6 @@ namespace config {
             return error("OpenConnect token-mode and token-secret-file must be configured together");
         if (out.server_name.empty()) out.server_name = out.host;
         if (!v4_set && v6_set) out.has_v4 = false;
-        if (out.l3.system && out.l3.on_demand)
-            return error("OpenConnect system #true TUN does not support on-demand");
         if (out.l3.system && out.l3.interface_name.empty()) out.l3.interface_name = "oc0";
         return {};
     }

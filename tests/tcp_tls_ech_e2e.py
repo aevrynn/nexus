@@ -228,8 +228,7 @@ def write_config(root: Path, mode: str, upstream_port: int, tls_extra: str, dns_
         "http-connect": "",
     }[mode]
     dns_block = f'dns {{ servers {{ server "echdns" type="udp" host="127.0.0.1" port={dns_port}; }}; final "echdns"; }}' if dns_port else ""
-    cfg.write_text(f'''schema-version 1
-role "client"
+    cfg.write_text(f'''
 inbounds {{
   inbound "local" type="socks5" {{ listen host="127.0.0.1" port={front}; authentication "none"; }}
 }}

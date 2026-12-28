@@ -325,6 +325,21 @@ proxies:
               "Ambiguous DupName must NOT match ob_dupA or ob_dupB on Tier 4/5");
         check(ws2.subscriptions[0].updated_at_ms == 123456, "subscription updated_at_ms recorded");
 
+        constexpr std::string_view old_sub = R"({"schema_version":2,"subscriptions":[{
+          "id":"sub1","name":"Plan","auto_update_minutes":60,
+          "usage":{"total_bytes":4096,"profile_title":"Plan","web_page_url":"https://a.test","support_url":"tg://help"}
+        }]})";
+        auto refreshed = provider::refresh_workspace_subscription(old_sub, payload,
+            {.subscription_id = "sub1", .format = provider::ProviderFormat::clash_yaml});
+        check(refreshed.ok && !refreshed.workspace_json.contains("auto_update_minutes") &&
+              !refreshed.workspace_json.contains("web_page_url") && !refreshed.workspace_json.contains("support_url"),
+              "subscription refresh drops obsolete metadata");
+        if (refreshed.ok) {
+            auto saved = parse_ws(refreshed.workspace_json);
+            check(saved.subscriptions.size() == 1 && saved.subscriptions[0].usage.total_bytes == 4096 &&
+                  saved.subscriptions[0].usage.profile_title == "Plan", "subscription refresh retains quota and title");
+        }
+
         // Duplicate credential keys consume the old IDs in order. A unique old
         // endpoint with two new candidates must not be assigned to either one.
         ws.outbounds.clear();

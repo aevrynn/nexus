@@ -1,56 +1,14 @@
 import Foundation
 
-public struct ParsedSubscriptionHeaders: Sendable, Equatable {
-    public let usage: WorkspaceSubscriptionUsage
-    public let updateIntervalMinutes: Int
-
-    public init(usage: WorkspaceSubscriptionUsage, updateIntervalMinutes: Int = 0) {
-        self.usage = usage
-        self.updateIntervalMinutes = updateIntervalMinutes
-    }
-}
-
-/// Parses standard subscription HTTP headers (`Subscription-Userinfo`, `Profile-Title`,
-/// `Profile-Web-Page-URL`, `Support-URL`, `Profile-Update-Interval`) with strict scheme filtering.
 public enum SubscriptionInfoParser {
-    private static let allowedSchemes: Set<String> = ["http", "https", "tg"]
-
-    public static func parseHeaders(_ headers: [String: String]) -> ParsedSubscriptionHeaders {
-        var lists: [String: [String]] = [:]
-        lists.reserveCapacity(headers.count)
-        for (k, v) in headers { lists[k] = [v] }
-        return parseHeaderLists(lists)
-    }
-
-    public static func parseHeaderLists(_ headers: [String: [String]]) -> ParsedSubscriptionHeaders {
-        var lookup: [String: String] = [:]
-        for (k, values) in headers {
-            let key = k.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let first = values.first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !key.isEmpty, let first, !first.isEmpty {
-                lookup[key] = first
-            }
-        }
-
-        let quad = parseUserinfo(lookup["subscription-userinfo"] ?? "")
-        let title = decodeProfileTitle(lookup["profile-title"] ?? "")
-        let webPage = sanitizeSafeURL(lookup["profile-web-page-url"] ?? "")
-        let support = sanitizeSafeURL(lookup["support-url"] ?? "")
-        let hours = Int((lookup["profile-update-interval"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
-        let minutes = hours > 0 ? min(max(hours * 60, 15), 7 * 24 * 60) : 0
-
-        return ParsedSubscriptionHeaders(
-            usage: WorkspaceSubscriptionUsage(
-                uploadBytes: quad.upload,
-                downloadBytes: quad.download,
-                totalBytes: quad.total,
-                expireUnixSec: quad.expire,
-                profileTitle: title,
-                webPageUrl: webPage,
-                supportUrl: support
-            ),
-            updateIntervalMinutes: minutes
+    public static func parseHeaders(userinfo: String?, profileTitle: String?) -> WorkspaceSubscriptionUsage {
+        let quad = parseUserinfo(userinfo ?? "")
+        return WorkspaceSubscriptionUsage(
+            uploadBytes: quad.upload,
+            downloadBytes: quad.download,
+            totalBytes: quad.total,
+            expireUnixSec: quad.expire,
+            profileTitle: decodeProfileTitle(profileTitle ?? "")
         )
     }
 
@@ -96,7 +54,7 @@ public enum SubscriptionInfoParser {
         guard !trimmed.isEmpty, !trimmed.contains(where: { $0.isWhitespace }) else { return "" }
         guard let colon = trimmed.firstIndex(of: ":"), colon > trimmed.startIndex else { return "" }
         let scheme = String(trimmed[..<colon]).lowercased()
-        guard allowedSchemes.contains(scheme) else { return "" }
+        guard scheme == "http" || scheme == "https" else { return "" }
         guard trimmed.lowercased().hasPrefix("\(scheme)://") else { return "" }
         return String(trimmed.prefix(512))
     }

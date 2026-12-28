@@ -92,35 +92,10 @@ namespace config {
                 if (config.users.empty()) return error(label+" requires at least one user");
                 auth=true;
             } else if (child.name=="tls") {
-                if (tls || child.tag || !child.arguments.empty() || !child.properties.empty()) return error("invalid "+label+" TLS");
-                bool reload_seen=false;
-                for (auto const& field:child.children) {
-                    if (field.name=="alpn") {
-                        if (auto ok=kdl::parse_alpn_list(field,config.alpn); !ok) return std::unexpected(ok.error());
-                    } else if (field.name=="cert-hot-reload") {
-                        auto flag=boolean(field);
-                        if (reload_seen || !flag) return error("invalid "+label+" TLS cert-hot-reload");
-                        config.cert_hot_reload=*flag; reload_seen=true;
-                    } else if (field.name=="certificate-provider") {
-                        auto prov=scalar(field);
-                        if (!config.certificate_provider.empty() || !prov || !kdl::valid_name(*prov))
-                            return error("invalid or duplicate "+label+" TLS certificate-provider");
-                        config.certificate_provider=*prov;
-                    } else {
-                        auto file=scalar(field);
-                        if (!file || !kdl::absolute_path(*file)) return error(label+" TLS requires absolute file paths");
-                        if (field.name=="certificate-file" && config.certificate_file.empty()) config.certificate_file=*file;
-                        else if (field.name=="private-key-file" && config.private_key_file.empty()) config.private_key_file=*file;
-                        else if (field.name=="ech-key-file" && config.ech_key_file.empty()) config.ech_key_file=*file;
-                        else return error("unsupported or duplicate "+label+" TLS field");
-                    }
-                }
-                bool const has_files=!config.certificate_file.empty() || !config.private_key_file.empty();
-                bool const has_prov=!config.certificate_provider.empty();
-                if ((has_files && has_prov) || (!has_prov && (config.certificate_file.empty() || config.private_key_file.empty())))
-                    return error(label+" TLS requires certificate and key or certificate-provider");
-                if (has_prov && config.cert_hot_reload)
-                    return error(label+" TLS cert-hot-reload cannot be combined with certificate-provider");
+                if (tls) return error("duplicate "+label+" TLS");
+                auto* alpn = mode==Inbound::hysteria2 ? nullptr : &config.alpn;
+                if (auto ok=kdl::parse_inbound_tls(child,config,alpn); !ok)
+                    return std::unexpected(std::move(ok.error()));
                 tls=true;
             } else if (child.name=="fallback" && mode==Inbound::trojan) {
                 if (config.fallback) return error("duplicate Trojan fallback");
@@ -159,6 +134,7 @@ namespace config {
     auto parse_password_tls_outbound(Node const& node, std::string_view kind, std::string_view extra,
                                      PasswordTlsOutbound& result) -> std::expected<void, std::string> {
         std::string label(kind);
+        bool const stream_tls = kind=="Trojan" || kind=="AnyTLS";
         bool server=false,auth=false,tls=false,timeout=false,frag=false;
         for (auto const& child:node.children) {
             if (!extra.empty() && child.name==extra) continue;
@@ -181,51 +157,32 @@ namespace config {
                     auto value=scalar(field);
                     if (field.name=="server-name" && result.server_name.empty() && value && kdl::endpoint_name(*value)) result.server_name=*value;
                     else if (field.name=="ca-file" && result.ca_file.empty() && value && kdl::absolute_path(*value)) result.ca_file=*value;
-                    else if (field.name=="alpn") {
+                    else if (stream_tls && field.name=="alpn") {
                         if (auto ok=kdl::parse_alpn_list(field,result.alpn); !ok) return std::unexpected(ok.error());
-                    } else if (field.name=="tls-fragment") {
-                        if (kind=="Hysteria2") return error("tls-fragment is not valid for Hysteria2 QUIC");
+                    } else if (stream_tls && field.name=="tls-fragment") {
                         if (std::exchange(frag,true)) return error("duplicate "+label+" tls-fragment");
                         if (auto ok=parse_outbound_tls_fragment(field,result.tls_fragment); !ok) return std::unexpected(ok.error());
                     } else if (field.name=="certificate-sha256") {
-                        if (field.tag || !field.properties.empty() || !field.children.empty() ||
-                            field.arguments.empty())
-                            return error("certificate-sha256 requires at least one hexadecimal fingerprint");
-                        for (auto const& argument:field.arguments) {
-                            auto text=argument.tag ? nullptr : std::get_if<std::string>(&argument.data);
-                            if (!text || (text->size()!=64 && text->size()!=95))
-                                return error("invalid certificate-sha256 fingerprint length");
-                            std::array<std::uint8_t,32> bytes{};
-                            auto stride=text->size()==64 ? 2u : 3u;
-                            for (std::size_t i=0;i<bytes.size();++i) {
-                                auto begin=text->data()+i*stride;
-                                auto [end,ec]=std::from_chars(begin,begin+2,bytes[i],16);
-                                if (ec!=std::errc{} || end!=begin+2 ||
-                                    (stride==3 && i+1<bytes.size() && begin[2]!=':'))
-                                    return error("invalid certificate-sha256 fingerprint");
-                            }
-                            result.certificate_sha256.push_back(bytes);
-                        }
-                    }
-                    else if (field.name=="key-exchange" && !exchange && value) {
+                        if (auto ok=kdl::parse_certificate_sha256(field,result.certificate_sha256); !ok)
+                            return std::unexpected(ok.error());
+                    } else if (field.name=="key-exchange" && !exchange && value) {
                         if (*value!="x25519" && *value!="x25519-mlkem768" && *value!="x25519-mlkem768-only") return error("invalid "+label+" TLS key exchange");
                         result.key_exchange=*value=="x25519" ? TlsKeyExchange::x25519 :
                             *value=="x25519-mlkem768" ? TlsKeyExchange::x25519_mlkem768 : TlsKeyExchange::x25519_mlkem768_only;
                         exchange=true;
-                    } else if (field.name=="fingerprint" && !fingerprint && value && (kind=="Trojan" || kind=="AnyTLS" || kind=="Hysteria2")) {
+                    } else if (field.name=="fingerprint" && !fingerprint && value) {
                         auto parsed=parse_tls_fingerprint(*value);
                         if (!parsed) return error("invalid "+label+" TLS fingerprint");
                         result.fingerprint=*parsed;
                         fingerprint=true;
-                    } else if (field.name=="record-size-limit" && (kind=="Trojan" || kind=="AnyTLS")) {
+                    } else if (stream_tls && field.name=="record-size-limit") {
                         auto limit=field.arguments.size()==1 ? integer(field.arguments.front()) : std::nullopt;
                         if (record_size || field.tag || !field.properties.empty() || !field.children.empty() || !limit || *limit<64 || *limit>16385)
                             return error("invalid "+label+" TLS record-size-limit");
                         result.record_size_limit=static_cast<std::uint16_t>(*limit);record_size=true;
                     } else if (field.name=="verify" && !verify && !field.tag && field.properties.empty() && field.children.empty() &&
                         field.arguments.size()==1 && !field.arguments[0].tag && std::holds_alternative<bool>(field.arguments[0].data) && std::get<bool>(field.arguments[0].data)) verify=true;
-                    else if ((kind != "Hysteria2" && kind != "AnyTLS" && (kind != "Trojan" || extra == "strict-tls13")) ||
-                             !parse_quic_ech_field(field, result.ech))
+                    else if (kind=="ShadowTLS" || !parse_quic_ech_field(field, result.ech))
                         return error("unsupported or duplicate "+label+" TLS field");
                 }
                 if (!exchange && fingerprint_defaults_pq(result.fingerprint))
@@ -233,29 +190,25 @@ namespace config {
                 if ((result.ech.dns || !result.ech.config_file.empty()) && result.fingerprint==TlsFingerprint::tls12)
                     return error(label+" ECH requires TLS 1.3");
                 if (result.fingerprint==TlsFingerprint::tls12 &&
-                    (kind=="Hysteria2" || extra=="strict-tls13" || result.key_exchange!=TlsKeyExchange::x25519 || record_size))
+                    (!stream_tls || result.key_exchange!=TlsKeyExchange::x25519 || record_size))
                     return error("TLS 1.2 fingerprint requires a Trojan or AnyTLS TCP outbound with X25519");
                 if (!verify || result.server_name.empty()) return error(label+" requires authenticated TLS");
                 tls=true;
-            } else if (child.name=="tls-fragment") {
-                if (kind=="Hysteria2") return error("tls-fragment is not valid for Hysteria2 QUIC");
-                if (std::exchange(frag,true)) return error("duplicate "+label+" tls-fragment");
-                if (auto ok=parse_outbound_tls_fragment(child,result.tls_fragment); !ok) return std::unexpected(ok.error());
             } else if (child.name=="connect-timeout-ms") {
                 auto value=child.arguments.size()==1 ? integer(child.arguments[0]) : std::nullopt;
                 if (timeout || child.tag || !child.properties.empty() || !child.children.empty() || !value || !*value || *value>3600000) return error("invalid "+label+" connect-timeout-ms");
                 result.connect_timeout_ms=static_cast<std::uint32_t>(*value); timeout=true;
-            } else if (child.name=="bootstrap-resolver" || child.name=="domain-resolver" || child.name=="detour") {
+            } else if (child.name=="domain-resolver" || child.name=="detour") {
                 auto value=scalar(child); auto& target=child.name=="detour" ? result.detour : result.bootstrap_resolver;
                 if (target || !value || !kdl::valid_name(*value)) return error("invalid "+label+" outbound dependency"); target=*value;
-            } else if (child.name=="transport" && (kind=="Trojan" || kind=="AnyTLS")) {
+            } else if (stream_tls && child.name=="transport") {
                 if (result.transport || result.grpc) return error("duplicate "+label+" transport");
                 auto parsed=parse_vless_transport(child,true);
                 if (!parsed) return std::unexpected(parsed.error());
                 if (auto* gr=std::get_if<GrpcTransport>(&*parsed)) result.grpc=std::move(*gr);
                 else if (auto* hu=std::get_if<HttpUpgradeTransport>(&*parsed)) result.transport=std::move(*hu);
                 else return error(label+" transport supports websocket, httpupgrade or grpc");
-            } else if (child.name=="tcp-fast-open" && (kind=="Trojan" || kind=="AnyTLS")) {
+            } else if (child.name=="tcp-fast-open" && kind!="Hysteria2") {
                 if (result.tcp_fast_open || child.tag || !child.properties.empty() || !child.children.empty() ||
                     child.arguments.size()!=1 || child.arguments[0].tag || !std::holds_alternative<bool>(child.arguments[0].data))
                     return error("tcp-fast-open requires one boolean and cannot repeat");
@@ -265,7 +218,7 @@ namespace config {
                 auto parsed=parse_outbound_multiplex(child);
                 if (!parsed) return std::unexpected(parsed.error());
                 result.multiplex=std::move(*parsed);
-            } else if (child.name=="finalmask" && (kind=="Trojan" || kind=="AnyTLS")) {
+            } else if (stream_tls && child.name=="finalmask") {
                 if (result.finalmask) return error("duplicate "+label+" finalmask");
                 auto parsed=parse_finalmask(child);
                 if (!parsed) return std::unexpected(parsed.error());

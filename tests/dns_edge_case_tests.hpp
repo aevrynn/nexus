@@ -254,7 +254,6 @@ namespace dns_r2_b2_detail {
             relay::endpoints::clear_vpn_dns(relay::endpoints::VpnDnsKind::openvpn, "ovpn-r2");
 
             auto cfg = config::parse_kdl(std::format(
-                "schema-version 1\nrole \"client\"\n"
                 "dns {{ servers {{ openvpn \"ovpn-dns\" endpoint=\"ovpn-r2\" accept-search-domain=#true; }}\nfinal \"ovpn-dns\"; }}\n"
                 "inbounds {{ inbound \"socks-in\" type=\"socks5\" {{ listen host=\"127.0.0.1\" port=1080; authentication \"none\"; }} }}\n"
                 "outbounds {{ outbound \"direct\" type=\"direct\"; }}\n"

@@ -73,7 +73,7 @@ final class WorkspaceEdgeCaseTests: XCTestCase {
                 return (0, #"{"ok":true,"revision":7,"updated_at_ms":1700000000000,"envelope_sha256":"aa","warnings":[],"errors":[],"envelope_json":"\#(esc)"}"#, "")
             },
             openSync: { _, _, _ in
-                (0, #"{"ok":true,"source_schema_version":2,"revision":7,"updated_at_ms":1700000000000,"device_label":"iPad","warnings":[],"errors":[],"workspace_json":"{\"schema_version\":2,\"revision\":7}"}"#, "")
+                (0, #"{"ok":true,"revision":7,"updated_at_ms":1700000000000,"device_label":"iPad","warnings":[],"errors":[],"workspace_json":"{\"schema_version\":2,\"revision\":7}"}"#, "")
             }
         )
         let bridge = WorkspaceComposerBridge(hooks: hooks)
@@ -216,13 +216,16 @@ final class WorkspaceEdgeCaseTests: XCTestCase {
         // "none" transport normalization + unsafe subscription URL filtering on v2 decode.
         XCTAssertEqual(WorkspaceTransportConfig(type: "NONE").type, "")
         let subJSON = """
-        {"schema_version":2,"subscriptions":[{"id":"s1","url":"javascript:alert(1)","more_urls":["https://ok.example.com/sub","data:text/plain,evil"],"usage":{"web_page_url":"javascript:x","support_url":"tg://resolve?domain=ok"}}]}
+        {"schema_version":2,"subscriptions":[{"id":"s1","url":"javascript:alert(1)","more_urls":["https://ok.example.com/sub","data:text/plain,evil"],"auto_update_minutes":30,"usage":{"profile_title":"Plan","web_page_url":"javascript:x","support_url":"tg://resolve?domain=ok"}}]}
         """
         let subDoc = try WorkspaceDocument.decodeCanonicalJSON(subJSON)
         XCTAssertEqual(subDoc.subscriptions.first?.url, "")
         XCTAssertEqual(subDoc.subscriptions.first?.moreUrls, ["https://ok.example.com/sub"])
-        XCTAssertEqual(subDoc.subscriptions.first?.usage.webPageUrl, "")
-        XCTAssertEqual(subDoc.subscriptions.first?.usage.supportUrl, "tg://resolve?domain=ok")
+        XCTAssertEqual(subDoc.subscriptions.first?.usage.profileTitle, "Plan")
+        let rewritten = try subDoc.encodeCanonicalJSON()
+        for key in ["web_page_url", "support_url", "auto_update_minutes"] {
+            XCTAssertFalse(rewritten.contains(key))
+        }
     }
 
     func testHostInboundsLoopbackAuthGuardAndExplicitRoundTrip() throws {

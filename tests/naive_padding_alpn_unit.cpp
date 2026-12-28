@@ -168,9 +168,7 @@ namespace {
     }
 
     auto test_kdl_configs() -> void {
-        auto ok_naive = config::parse_kdl(R"(
-            schema-version 1
-            role "client"
+        constexpr std::string_view naive_kdl = R"(
             dns { servers { server "boot" type="udp" host="1.1.1.1" port=53; }; final "boot"; }
             inbounds {
                 inbound "n-in" type="naive" {
@@ -201,7 +199,7 @@ namespace {
                     padding #true
                     extra-header "X-Probe" "1"
                     max-sessions 4
-                    bootstrap-resolver "boot"
+                    domain-resolver "boot"
                 }
                 outbound "n-out-h2" type="naive" {
                     protocol "h2"
@@ -218,8 +216,17 @@ namespace {
                 outbound "grp" type="selector" { member "n-out-h3"; member "n-out-h2"; selected "n-out-h3"; }
             }
             routing { final "grp"; }
-        )");
+        )";
+        auto ok_naive = config::parse_kdl(naive_kdl);
         expect(ok_naive.has_value(), ok_naive ? "151B: naive KDL ok" : ("151B: naive KDL failed: " + ok_naive.error()));
+        auto reject_alias = [](std::string_view doc, std::string_view canonical, std::string_view alias) {
+            auto text = std::string(doc);
+            text.replace(text.find(canonical), canonical.size(), alias);
+            expect(!config::parse_kdl(text), "obsolete HTTP protocol alias");
+        };
+        reject_alias(naive_kdl, R"(protocol "both")", R"(protocol "quic")");
+        reject_alias(naive_kdl, R"(protocol "h2")", R"(protocol "https")");
+        reject_alias(naive_kdl, R"(protocol "h3")", R"(protocol "quic")");
         if (ok_naive) {
             expect(!ok_naive->inbounds.empty() && ok_naive->inbounds[0].type == config::Inbound::naive &&
                    ok_naive->inbounds[0].naive &&
@@ -233,9 +240,7 @@ namespace {
                 "151B: parsed naive inbound/outbound fields");
         }
 
-        auto ok_http = config::parse_kdl(R"(
-            schema-version 1
-            role "client"
+        constexpr std::string_view http_kdl = R"(
             dns { servers { server "boot" type="udp" host="1.1.1.1" port=53; }; final "boot"; }
             inbounds {
                 inbound "h-in" type="http" {
@@ -262,7 +267,7 @@ namespace {
                         fingerprint "chrome"
                         verify #true
                     }
-                    bootstrap-resolver "boot"
+                    domain-resolver "boot"
                 }
                 outbound "hc-auto" type="http-connect" {
                     http-version "auto"
@@ -278,8 +283,11 @@ namespace {
                 outbound "pool" type="selector" { member "hc-h3"; member "hc-auto"; selected "hc-h3"; }
             }
             routing { final "pool"; }
-        )");
+        )";
+        auto ok_http = config::parse_kdl(http_kdl);
         expect(ok_http.has_value(), ok_http ? "151A: modern HTTP KDL ok" : ("151A: modern HTTP KDL failed: " + ok_http.error()));
+        for (auto alias : {"1.1", "http/1.1", "http/2", "http/3"})
+            reject_alias(http_kdl, R"(http-version "auto")", std::format("http-version \"{}\"", alias));
         if (ok_http) {
             expect(!ok_http->inbounds.empty() && ok_http->inbounds[0].http &&
                    ok_http->inbounds[0].http->has_tls && ok_http->inbounds[0].http->http2 &&
@@ -293,13 +301,11 @@ namespace {
 
         // Validation negative tests
         expect(!config::parse_kdl(R"(
-            schema-version 1; role "client"
             inbounds { inbound "h" type="http" { listen host="127.0.0.1" port=8080; authentication "none"; http2 #true; }; }
             outbounds { outbound "d" type="direct"; }; routing { final "d"; }
         )").has_value(), "151A: reject http2 without tls on http inbound");
 
         expect(!config::parse_kdl(R"(
-            schema-version 1; role "client"
             inbounds {
                 inbound "h" type="http" {
                     listen host="127.0.0.1" port=8443; authentication "none"
@@ -311,7 +317,6 @@ namespace {
         )").has_value(), "151A: reject connect-udp without http3 #true");
 
         expect(!config::parse_kdl(R"(
-            schema-version 1; role "client"
             inbounds { inbound "s" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
             outbounds {
                 outbound "hc" type="http-connect" {
@@ -324,7 +329,6 @@ namespace {
         )").has_value(), "151A: reject http-connect udp without h3");
 
         expect(!config::parse_kdl(R"(
-            schema-version 1; role "client"
             inbounds {
                 inbound "n" type="naive" {
                     listen host="127.0.0.1" port=8443
@@ -337,7 +341,6 @@ namespace {
         )").has_value(), "151B: reject naive fallback-status 407");
 
         expect(!config::parse_kdl(R"(
-            schema-version 1; role "client"
             inbounds { inbound "s" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
             outbounds {
                 outbound "n" type="naive" {
@@ -351,7 +354,6 @@ namespace {
         )").has_value(), "151B: reject naive h3 with tls12 fingerprint");
 
         expect(!config::parse_kdl(R"(
-            schema-version 1; role "client"
             inbounds { inbound "s" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
             outbounds {
                 outbound "n" type="naive" {

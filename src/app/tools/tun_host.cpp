@@ -208,8 +208,8 @@ namespace cli::tun_enabled {
         engine6.emplace(tcp6_link, *table6, cfg.mtu);
         auto map = cfg.udp_mapping == config::UdpNatBehavior::endpoint_independent ? udp::Mapping::endpoint_independent : (cfg.udp_mapping == config::UdpNatBehavior::address_dependent ? udp::Mapping::address_dependent : udp::Mapping::address_port_dependent);
         auto filtering = udp::Filtering::address_port_dependent;
-        if (cfg.udp_filtering == config::TunUdpFiltering::address_dependent) filtering = udp::Filtering::address_dependent;
-        if (cfg.udp_filtering == config::TunUdpFiltering::endpoint_independent) filtering = udp::Filtering::endpoint_independent;
+        if (cfg.udp_filtering == config::UdpNatBehavior::address_dependent) filtering = udp::Filtering::address_dependent;
+        if (cfg.udp_filtering == config::UdpNatBehavior::endpoint_independent) filtering = udp::Filtering::endpoint_independent;
         auto make_retire = [this]<bool V6>() noexcept -> udp::RetirementHandler {
             return {this, [](void* ctx, udp::FlowId id) noexcept {
                 auto* h = static_cast<TunHost*>(ctx);

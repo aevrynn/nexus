@@ -24,8 +24,6 @@ namespace {
         expect(socks5::parse_request(legacy_ver).status == socks5::Status::invalid_version, "149A: request rejects ver 4");
 
         auto bad_field = config::parse_kdl(R"(
-            schema-version 1
-            role "client"
             inbounds { inbound "local" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
             outbounds {
                 outbound "direct" type="direct"
@@ -38,8 +36,6 @@ namespace {
 
     auto test_fixed_udp_kdl() -> void {
         auto ok = config::parse_kdl(R"(
-            schema-version 1
-            role "client"
             inbounds {
                 inbound "fudp" type="fixed-udp" {
                     listen host="127.0.0.1" port=15353
@@ -57,8 +53,6 @@ namespace {
                "149B: parse fixed-udp inbound");
 
         auto bad = config::parse_kdl(R"(
-            schema-version 1
-            role "client"
             inbounds { inbound "fudp" type="fixed-udp" { listen host="127.0.0.1" port=15353; idle-timeout-ms 500; }; }
             outbounds { outbound "direct" type="direct"; }
             routing { final "direct"; }
@@ -93,8 +87,6 @@ namespace {
 
     auto test_protocol_gaps_kdl_and_hopping() -> void {
         auto ok = config::parse_kdl(R"(
-            schema-version 1
-            role "client"
             inbounds {
                 inbound "tr-ws" type="trojan" {
                     listen host="127.0.0.1" port=14443
@@ -222,15 +214,13 @@ namespace {
 
         // route-options udp-timeout-ms / udp-adaptive-timeout + control dashboard-root KDL
         auto ok = config::parse_kdl(R"(
-            schema-version 1
-            role "client"
             control http-listen="127.0.0.1:19090" dashboard-root="/tmp" metrics=#true
             inbounds { inbound "local" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
             outbounds { outbound "direct" type="direct"; }
             routing {
                 rules sniff-timeout-ms=500 unknown="skip" udp=#true {
                     - action="route-options" udp-adaptive-timeout=#true { network "udp"; }
-                    - action="route" outbound="direct" udp-timeout-ms=12000 { network "udp"; port 5353; }
+                    - action="route" to="direct" udp-timeout-ms=12000 { network "udp"; port 5353; }
                 }
                 final "direct"
             }

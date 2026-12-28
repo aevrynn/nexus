@@ -53,7 +53,7 @@ class NexusClientDatabase internal constructor(
         }
         val decodedGroups = groups.map { row ->
             val g = WorkspaceJsonCodec.decodeGroup(JSONObject(row.payloadJson))
-            g.copy(selectedTarget = row.selectedTarget, sortOrder = row.sortOrder)
+            if (row.selectedTarget == g.selectedTarget) g else g.copy(selectedTarget = row.selectedTarget)
         }.ifEmpty { listOf(WorkspaceDefaults.canonicalProxyGroup()) }
         val decodedSchemes = schemes.map { WorkspaceJsonCodec.decodeRoutingScheme(JSONObject(it.payloadJson)) }
             .ifEmpty { WorkspaceDefaults.defaultRoutingSchemes() }

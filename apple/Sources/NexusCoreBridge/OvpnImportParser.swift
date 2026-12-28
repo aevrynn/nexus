@@ -198,19 +198,21 @@ public enum OvpnImportParser {
                     mssFix = m
                 }
             case "keepalive":
-                if tokens.count >= 3, let iv = Int(tokens[1]), let to = Int(tokens[2]),
-                   (0...65535).contains(iv), (0...65535).contains(to) {
-                    keepaliveS = min(iv, 3600)
-                    keepaliveTimeoutS = to
+                guard tokens.count >= 3, let iv = Int(tokens[1]), let to = Int(tokens[2]),
+                      (0...65535).contains(iv), (0...86400).contains(to) else {
+                    throw OvpnImportError.invalidDirective(directive: "keepalive", detail: "需要有效的间隔和 0 到 86400 秒的超时")
                 }
+                keepaliveS = min(iv, 3600)
+                keepaliveTimeoutS = to
             case "ping":
                 if tokens.count >= 2, let iv = Int(tokens[1]), (0...65535).contains(iv) {
                     keepaliveS = min(iv, 3600)
                 }
             case "ping-restart":
-                if tokens.count >= 2, let to = Int(tokens[1]), (0...65535).contains(to) {
-                    keepaliveTimeoutS = to
+                guard tokens.count >= 2, let to = Int(tokens[1]), (0...86400).contains(to) else {
+                    throw OvpnImportError.invalidDirective(directive: "ping-restart", detail: "超时范围为 0 到 86400 秒")
                 }
+                keepaliveTimeoutS = to
             case "reneg-sec":
                 if tokens.count >= 2, let r = Int(tokens[1]), (0...86400).contains(r) {
                     renegSec = r

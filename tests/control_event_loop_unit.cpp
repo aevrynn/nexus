@@ -369,11 +369,11 @@ namespace {
     auto test_171e_reload_restart_contract_and_component_health() -> void {
         using namespace cli::run_detail;
         constexpr std::string_view kBase =
-            "schema-version 1\nrole \"client\"\nworkers 1\n"
+            "workers 1\n"
             "inbounds { inbound \"s\" type=\"socks5\" { listen host=\"127.0.0.1\" port=1080; authentication \"none\"; }; }\n"
             "outbounds { outbound \"direct\" type=\"direct\"; }\nrouting { final \"direct\"; }\n";
         constexpr std::string_view kRestart =
-            "schema-version 1\nrole \"client\"\nworkers 2\n"
+            "workers 2\n"
             "inbounds { inbound \"s\" type=\"socks5\" { listen host=\"127.0.0.1\" port=1081; authentication \"none\"; }; }\n"
             "outbounds { outbound \"direct\" type=\"direct\"; }\n"
             "dns { servers { server \"u\" type=\"udp\" host=\"127.0.0.1\" port=5353; }; final \"u\"; }\n"
@@ -463,8 +463,8 @@ namespace {
             auto srv = relay::Server::create();
             require(srv.has_value(), "uid srv create");
             std::array<rules::ProgramRule, 2> r{{
-                {{.rules = {{"source-uid", std::to_string(match_uid), {}}}, .version = 2}, {rules::ProgramActionKind::route, 0}},
-                {{.rules = {}, .version = 2}, {rules::ProgramActionKind::reject}},
+                {{.rules = {{"source-uid", std::to_string(match_uid), {}}}}, {rules::ProgramActionKind::route, 0}},
+                {{}, {rules::ProgramActionKind::reject}},
             }};
             require((*srv)->set_ordered_tcp(r, 0, 50, true, false).has_value(), "uid ordered rules");
             auto lp = (*srv)->start(0, relay::Inbound::socks5, 1);

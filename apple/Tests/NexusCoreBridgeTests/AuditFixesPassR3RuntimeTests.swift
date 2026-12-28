@@ -12,7 +12,7 @@ private let stubCAPIComposeWorkspaceFn: @convention(c) (
     UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?,
     UnsafeMutablePointer<CChar>?, Int
 ) -> Int32 = { _, _, _, _, outBuf, outCap, outLen, _, _ in
-    let payload = Array("{\"ok\":true,\"kdl\":\"schema-version 1\\nrole \\\"client\\\"\\n\"}".utf8)
+    let payload = Array("{\"ok\":true,\"kdl\":\"workers 1\\n\"}".utf8)
     outLen?.pointee = payload.count
     guard let outBuf, outCap > payload.count else { return -4 }
     for (idx, byte) in payload.enumerated() {
@@ -109,7 +109,7 @@ final class AuditFixesPassR3RuntimeTests: XCTestCase {
                 return nil
             }
         }
-        XCTAssertTrue(EmbeddedCoreHooks.isEmbeddedCAPIAvailable(symbolResolver: resolver))
+        XCTAssertTrue(EmbeddedCoreHooks.canComposeWorkspace(symbolResolver: resolver))
         let hooks = EmbeddedCoreHooks.embeddedCAPI(useRegisteredOverride: false, symbolResolver: resolver)
         XCTAssertEqual(hooks.version(), "0.2.0-embedded")
         XCTAssertTrue(hooks.runtimeInfoJSON?()?.contains("\"os\":\"ios\"") == true)
@@ -121,7 +121,7 @@ final class AuditFixesPassR3RuntimeTests: XCTestCase {
             secretsDir: home.path
         )
         XCTAssertTrue(composed.ok)
-        XCTAssertTrue(composed.kdl.contains("schema-version 1"))
+        XCTAssertTrue(composed.kdl.contains("workers 1"))
     }
 
     func testH6OvpnCertificatePinNormalizationAndFailClosedRejection() throws {
@@ -245,7 +245,7 @@ final class AuditFixesPassR3RuntimeTests: XCTestCase {
                 let fileURL = URL(fileURLWithPath: secDir, isDirectory: true).appendingPathComponent(targetName)
                 try? Data(targetName.utf8).write(to: fileURL)
                 let escaped = fileURL.path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-                return (0, #"{"ok":true,"secret_files":["\#(escaped)"],"kdl":"schema-version 1\n"}"#, "")
+                return (0, #"{"ok":true,"secret_files":["\#(escaped)"],"kdl":"workers 1\n"}"#, "")
             }
         )
         let bridge = WorkspaceComposerBridge(hooks: hooks, secretVault: WorkspaceSecretVault(backing: InMemorySecretBacking()))

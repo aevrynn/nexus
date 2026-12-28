@@ -42,20 +42,8 @@ namespace config {
                 return rules::Rule{"query-type", std::to_string(*rr), {}};
             }
             if (node.name == "-" || node.name == "rule") {
-                if (auto mode = text_property(node, "mode")) {
-                    auto logic = text_property(node, "logic");
-                    if (*mode != "logical" || !logic || (*logic != "and" && *logic != "or") ||
-                        !node.arguments.empty() || node.properties.size() != 2 || node.children.empty())
-                        return error("invalid nested DNS logical rule");
-                    rules::Rule out{*logic, {}, {}};
-                    out.children.reserve(node.children.size());
-                    for (auto const& sub : node.children) {
-                        auto decoded = decode_dns_predicate_node(sub, depth + 1, count);
-                        if (!decoded) return std::unexpected(std::move(decoded.error()));
-                        out.children.push_back(std::move(*decoded));
-                    }
-                    return out;
-                }
+                if (property(node,"mode") || property(node,"logic"))
+                    return error("DNS rule mode and logic were removed. Use explicit and/or predicate groups");
                 if (node.name == "-" && node.arguments.size() == 2 && node.properties.empty() && node.children.empty()) {
                     auto k = string(node.arguments[0]);
                     if (!k) return error("invalid DNS logical shorthand predicate");
@@ -131,7 +119,8 @@ namespace config {
                 std::string_view(field)=="domain-wildcard" ? policy::DnsPattern::wildcard :
                 std::string_view(field)=="domain-regex" ? policy::DnsPattern::regex : policy::DnsPattern::name;
         }
-        auto server=text_property(child,"server");
+        auto server_field=property(child,"to");
+        auto server=server_field ? string(*server_field) : nullptr;
         auto type=property(child,"query-type");
         auto query_class=property(child,"query-class");
         auto action=property(child,"action");
@@ -147,34 +136,15 @@ namespace config {
         auto timeout=property(child,"timeout-ms");
         auto rewrite_ttl=property(child,"rewrite-ttl");
         auto reject_method=property(child,"reject-method");
-        auto reject_rcode=property(child,"reject-rcode");
+        auto reply_rcode=property(child,"rcode");
         if(property(child,"strategy"))
             return error("DNS rule strategy was removed. Use dns.strategy, routing resolve strategy, or query-type");
-        auto mode_prop=property(child,"mode");
-        auto logic_prop=property(child,"logic");
-        std::optional<std::string_view> logical_op;
-        if (mode_prop || logic_prop) {
-            auto mode_val = mode_prop ? string(*mode_prop) : nullptr;
-            auto logic_val = logic_prop ? string(*logic_prop) : nullptr;
-            if (!mode_val || *mode_val != "logical" || !logic_val || (*logic_val != "and" && *logic_val != "or"))
-                return error("DNS logical rule requires mode=\"logical\" and logic=\"and\" or \"or\"");
-            logical_op = *logic_val;
-        }
+        if (property(child,"mode") || property(child,"logic"))
+            return error("DNS rule mode and logic were removed. Use explicit and/or predicate groups");
         if(reject_method) {
             auto method=string(*reject_method);
             if(!method || (*method!="reply" && *method!="drop"))return error("invalid DNS reject-method");
             rule.reject_drop=*method=="drop";
-        }
-        if(reject_rcode) {
-            std::optional<std::uint64_t> rc=integer(*reject_rcode);
-            if(!rc) if(auto text=string(*reject_rcode)) {
-                std::string up(*text);
-                for(auto& c:up)c=static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-                if(up=="NOERROR")rc=0;else if(up=="FORMERR")rc=1;else if(up=="SERVFAIL")rc=2;
-                else if(up=="NXDOMAIN")rc=3;else if(up=="NOTIMP")rc=4;else if(up=="REFUSED")rc=5;
-            }
-            if(!rc || *rc>15)return error("invalid DNS reject-rcode");
-            rule.reject_rcode=static_cast<std::uint8_t>(*rc);
         }
 #ifdef NEXUS_DNS_RESPONSE
         if(race) {
@@ -368,15 +338,11 @@ namespace config {
         std::size_t predicate_nodes = 0;
         for (auto const& sub : child.children) {
             if (sub.name == "record") continue;
-            auto decoded = decode_dns_predicate_node(sub, logical_op ? 2u : 1u, predicate_nodes);
+            auto decoded = decode_dns_predicate_node(sub, 1u, predicate_nodes);
             if (!decoded) return std::unexpected(std::move(decoded.error()));
             inline_children.push_back(std::move(*decoded));
         }
-        if (logical_op) {
-            if (inline_children.empty())
-                return error("DNS logical rule requires at least one child condition");
-            rule.inline_predicate = rules::Rule{std::string(*logical_op), {}, std::move(inline_children)};
-        } else if (!inline_children.empty()) {
+        if (!inline_children.empty()) {
             if (inline_children.size() == 1) rule.inline_predicate = std::move(inline_children.front());
             else rule.inline_predicate = rules::Rule{"and", {}, std::move(inline_children)};
         }
@@ -394,16 +360,14 @@ namespace config {
                 *name=="predefined" ? policy::DnsAction::predefined : policy::DnsAction::route;
             rule.match_all=!domains && !type && !query_class && !query_dnssec && !query_cd && !query_ad && !query_subnet && rule.context.empty() && !rule.has_rule_set && !rule.inline_predicate;
         }
-        auto predefined_rcode=property(child,"predefined-rcode");
-        if (auto parsed=parse_dns_predefined(child,predefined_rcode,rule); !parsed)
+        if (auto parsed=parse_dns_reply(child,reply_rcode,rule); !parsed)
             return std::unexpected(std::move(parsed.error()));
-        auto server_field=property(child,"server");
         auto cache=property(child,"disable-cache");
         if (cache) {
             if (cache->tag || !std::holds_alternative<bool>(cache->data)) return error("DNS disable-cache requires a boolean");
             rule.disable_cache=std::get<bool>(cache->data);
         }
-        auto fields=domains+bool(type)+bool(query_class)+bool(action)+bool(server_field)+bool(cache)+bool(inverted)+bool(response_match)+bool(evaluate_tag)+bool(race)+bool(speculative)+bool(timeout)+bool(rewrite_ttl)+bool(reject_method)+bool(reject_rcode)+bool(mode_prop)+bool(logic_prop)+bool(query_dnssec)+bool(query_cd)+bool(query_ad)+bool(query_subnet)+bool(client_subnet)+bool(remove_client_subnet)+bool(rcode)+bool(response_ad)+bool(rrtype)+bool(section)+bool(response_ip)+bool(response_private)+bool(response_any)+bool(rrname)+bool(rrclass)+bool(rrdata)+bool(ttl_min)+bool(ttl_max)+bool(cname_d)+bool(cname_s)+bool(cname_k)+bool(cname_r)+bool(predefined_rcode)+bool(set_field)+bool(ip_source_field)+bool(ptr_field)+rule.context.size();
+        auto fields=domains+bool(type)+bool(query_class)+bool(action)+bool(server_field)+bool(cache)+bool(inverted)+bool(response_match)+bool(evaluate_tag)+bool(race)+bool(speculative)+bool(timeout)+bool(rewrite_ttl)+bool(reject_method)+bool(reply_rcode)+bool(query_dnssec)+bool(query_cd)+bool(query_ad)+bool(query_subnet)+bool(client_subnet)+bool(remove_client_subnet)+bool(rcode)+bool(response_ad)+bool(rrtype)+bool(section)+bool(response_ip)+bool(response_private)+bool(response_any)+bool(rrname)+bool(rrclass)+bool(rrdata)+bool(ttl_min)+bool(ttl_max)+bool(cname_d)+bool(cname_s)+bool(cname_k)+bool(cname_r)+bool(set_field)+bool(ip_source_field)+bool(ptr_field)+rule.context.size();
         if (child.tag || !child.arguments.empty() || child.properties.size()!=fields ||
             (!domains && !type && !query_class && !action && !query_dnssec && !query_cd && !query_ad && !query_subnet && rule.context.empty() && !set && !rule.inline_predicate) ||
             (reject_method && rule.action!=policy::DnsAction::reject) ||

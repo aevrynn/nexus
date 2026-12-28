@@ -21,8 +21,7 @@ EMPTY = ([], [], "")
 DESIRED = ([(socket.AF_INET, socket.inet_aton(STUB), 0, "")], [(".", True)], "no")
 FOREIGN = ([(socket.AF_INET, socket.inet_aton("192.0.2.53"), 0, "")], [("other.test", True)], "opportunistic")
 
-CONFIG = f'''schema-version 1
-role "client"
+CONFIG = f'''
 inbounds {{
     inbound "tun" type="tun" {{
         interface-name "{INTERFACE}"

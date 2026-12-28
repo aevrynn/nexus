@@ -108,8 +108,8 @@ namespace {
         local.search.push_back("local.test");
 
         auto program = rules::RouteProgram::compile_policy(std::vector<rules::ProgramRule>{
-            {rules::RuleSet{{{"dns-server-address", "late=203.0.113.65/32"}}, 2}, {rules::ProgramActionKind::route, 1}},
-            {rules::RuleSet{{{"dns-search-domain", "late=late.test"}}, 2}, {rules::ProgramActionKind::route, 2}},
+            {rules::RuleSet{{{"dns-server-address", "late=203.0.113.65/32"}}}, {rules::ProgramActionKind::route, 1}},
+            {rules::RuleSet{{{"dns-search-domain", "late=late.test"}}}, {rules::ProgramActionKind::route, 2}},
         }, 0, 3);
         require(program.has_value(), "compile overflow policy");
         {

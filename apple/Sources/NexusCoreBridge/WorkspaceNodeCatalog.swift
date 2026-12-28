@@ -64,6 +64,10 @@ public enum WorkspaceNodeProtocol: String, Codable, Sendable, Equatable, Hashabl
         isL3Endpoint ? .l3Endpoint : .proxy
     }
 
+    public func supportsOnDemand(system: Bool) -> Bool {
+        self == .wireguard || (self == .masqueClient && !system)
+    }
+
     public var isL3Endpoint: Bool {
         switch self {
         case .wireguard, .tailscale, .openvpnClient, .openconnect, .masqueClient:
@@ -253,7 +257,7 @@ public extension WorkspaceDocument {
             if proto == .tailscale {
                 item.detourTarget = ""
             }
-            if (proto == .openvpnClient || proto == .openconnect) && item.node.extra.endpointSystem {
+            if !proto.supportsOnDemand(system: item.node.extra.endpointSystem) {
                 item.node.extra.endpointOnDemand = false
             }
         }

@@ -106,8 +106,6 @@ namespace {
         auto cfg_path = tmp.path / "p1.kdl";
         write_text(sub, valid_uri);
         auto raw_cfg = std::format(R"kdl(
-schema-version 1
-role "client"
 proxy-providers {{
   provider "sub" {{ type "file"; path "{}"; cache-dir "{}"; ca-file "{}"; }}
 }}
@@ -144,8 +142,6 @@ routing {{ final "proxy"; }}
         write_text(sub_b, "proxies:\n  - {name: \"edge\", type: socks5, server: 127.0.0.1, port: 18802}\n");
 
         auto raw_cfg = std::format(R"kdl(
-schema-version 1
-role "client"
 proxy-providers {{
   provider "a" {{ type "file"; path "{}"; cache-dir "{}"; }}
   provider "b" {{ type "file"; path "{}"; cache-dir "{}"; }}
@@ -188,8 +184,6 @@ routing {{ final "only-b"; }}
             {"b", {{"edge", "  outbound \"edge\" type=\"socks5\" {\n    server host=\"127.0.0.1\" port=18802\n  }\n"}}},
         };
         constexpr std::string_view ambig_kdl = R"kdl(
-schema-version 1
-role "client"
 inbounds { inbound "in" type="socks5" { listen "127.0.0.1:1080"; authentication "none"; } }
 outbounds { direct; selector "g" { member "edge"; }; }
 routing { final "g"; }
@@ -200,8 +194,6 @@ routing { final "g"; }
 
         // Static outbound "edge" coexisting with provider "b" node "edge": static keeps bare name, `use "b"` gets 18802.
         constexpr std::string_view static_collision_kdl = R"kdl(
-schema-version 1
-role "client"
 inbounds { inbound "in" type="socks5" { listen "127.0.0.1:1080"; authentication "none"; } }
 outbounds {
   direct
@@ -309,8 +301,6 @@ proxies:
 
         auto check_order = [&](std::string_view group_body, std::vector<std::string> const& expected, std::string_view label) {
             auto raw_cfg = std::format(R"kdl(
-schema-version 1
-role "client"
 proxy-providers {{
   provider "a" {{ type "file"; path "{}"; cache-dir "{}"; }}
 }}
@@ -464,7 +454,7 @@ routing {{ final "g"; }}
 
     auto test_unknown_provider_use_rejected() -> void {
         constexpr std::string_view kTypoKdl =
-            "schema-version 1\nrole \"client\"\nproxy-providers { file \"work\" { path \"/tmp/work.txt\"; } }\n"
+            "proxy-providers { file \"work\" { path \"/tmp/work.txt\"; } }\n"
             "inbounds { inbound \"in\" type=\"socks5\" { listen host=\"127.0.0.1\" port=1080; authentication \"none\"; } }\n"
             "outbounds { direct \"direct\"; block \"block\"; selector \"auto\" { use \"work\"; use \"bakcup\"; } }\nrouting { final \"auto\"; }\n";
         auto manifest = config::parse_provider_manifest(kTypoKdl);
@@ -476,7 +466,7 @@ routing {{ final "g"; }}
         check(!expanded.has_value() && expanded.error().contains("bakcup"),
               "expand_providers_in_kdl fails closed on unknown provider use");
         constexpr std::string_view kPluralTypoKdl =
-            "schema-version 1\nrole \"client\"\nproxy-providers { file \"work\" { path \"/tmp/work.txt\"; } }\n"
+            "proxy-providers { file \"work\" { path \"/tmp/work.txt\"; } }\n"
             "inbounds { inbound \"in\" type=\"socks5\" { listen host=\"127.0.0.1\" port=1080; authentication \"none\"; } }\n"
             "outbounds { direct \"direct\"; block \"block\"; selector \"auto\" { use \"work\" \"bakcup\"; } }\nrouting { final \"auto\"; }\n";
         check(!config::parse_provider_manifest(kPluralTypoKdl).has_value() &&

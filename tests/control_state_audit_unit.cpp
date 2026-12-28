@@ -120,14 +120,12 @@ namespace {
         TempDir dir("p2-1");
         auto cfg_path = dir.path / "dns_missing.kdl";
         write_text(cfg_path, R"kdl(
-schema-version 1
-role "client"
 inbounds { inbound "s" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
 outbounds { outbound "direct" type="direct"; }
 dns {
     servers { server "local" type="udp" host="127.0.0.1" port=5353; }
     rulesets { "dns-local" path="missing_dns_rules.kdl" format="kdl"; }
-    rules { - rule-set="dns-local" server="local"; }
+    rules { - rule-set="dns-local" to="local"; }
     final "local"
 }
 routing { final "direct"; }
@@ -136,24 +134,22 @@ routing { final "direct"; }
         char* argv[] = {a0.data(), a1.data(), nullptr};
         require(nexus_check(2, argv) != 0, "nexus check must fail when local DNS rule-set is missing");
 
-        write_text(dir.path / "missing_dns_rules.kdl", "schema-version 2\nkind \"predicate\"\nrule type=\"domain\" value=\"example.test\"\n");
+        write_text(dir.path / "missing_dns_rules.kdl", "rule type=\"domain\" value=\"example.test\"\n");
         require(nexus_check(2, argv) == 0, "nexus check must succeed once local DNS rule-set exists");
 
-        write_text(dir.path / "missing_dns_rules.kdl", "schema-version 2\nkind \"predicate\"\nrule type=\"ip-cidr\" value=\"192.0.2.0/24\"\n");
+        write_text(dir.path / "missing_dns_rules.kdl", "rule type=\"ip-cidr\" value=\"192.0.2.0/24\"\n");
         require(nexus_check(2, argv) != 0, "nexus check must fail when local DNS rule-set has unsupported condition");
 
         auto remote_cfg = dir.path / "dns_remote.kdl";
         auto fake_ca = dir.path / "ca.pem";
         write_text(fake_ca, "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n");
         write_text(remote_cfg, std::format(R"kdl(
-schema-version 1
-role "client"
 inbounds {{ inbound "s" type="socks5" {{ listen host="127.0.0.1" port=1080; authentication "none"; }}; }}
 outbounds {{ outbound "direct" type="direct"; }}
 dns {{
     servers {{ server "local" type="udp" host="127.0.0.1" port=5353; }}
     rulesets {{ "dns-remote" url="https://example.test/dns.kdl" format="kdl" http-client="updates"; }}
-    rules {{ - rule-set="dns-remote" server="local"; }}
+    rules {{ - rule-set="dns-remote" to="local"; }}
     final "local"
 }}
 http-clients {{ updates {{ outbound "direct"; domain-resolver "local"; ca-file "{}"; }} }}
@@ -169,8 +165,6 @@ routing {{ final "direct"; }}
         TempDir dir("p2-2");
         auto cfg_path = dir.path / "rel_state.kdl";
         write_text(cfg_path, R"kdl(
-schema-version 1
-role "client"
 inbounds { inbound "s" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
 outbounds { outbound "direct" type="direct"; }
 routing { final "direct"; }
@@ -194,7 +188,6 @@ routing { final "direct"; }
         auto port = pick_free_port();
         auto cfg_path = dir.path / "only_in_dir.kdl";
         write_text(cfg_path, std::format(
-            "schema-version 1\nrole \"client\"\n"
             "inbounds {{ inbound \"s\" type=\"socks5\" {{ listen host=\"127.0.0.1\" port={}; authentication \"none\"; }}; }}\n"
             "outbounds {{ outbound \"direct\" type=\"direct\"; }}\n"
             "routing {{ final \"direct\"; }}\n", port));
@@ -255,8 +248,6 @@ routing { final "direct"; }
         auto base = conf_d / "00-base.kdl";
         auto ov = conf_d / "99-override.kdl";
         write_text(base, R"kdl(
-schema-version 1
-role "client"
 workers 1
 inbounds { inbound "s" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
 outbounds { outbound "direct" type="direct"; }

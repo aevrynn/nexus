@@ -21,7 +21,6 @@ export namespace config {
     };
 
     enum class UdpNatBehavior : std::uint8_t { endpoint_independent, address_dependent, address_port_dependent };
-    using TunUdpFiltering = UdpNatBehavior;
 
     struct TunInbound {
         struct DeviceFd {
@@ -44,7 +43,7 @@ export namespace config {
         UdpNatBehavior udp_mapping = UdpNatBehavior::endpoint_independent;
         UdpNatBehavior udp_filtering = UdpNatBehavior::address_port_dependent;
         bool udp_reject_icmp = false, dns_hijack_tcp = false, udp_reply_fragment = false, exclude_mptcp = false, multi_queue = false;
-        std::vector<std::string> include_packages, exclude_packages, route_address_sets, route_exclude_address_sets, route_includes;
+        std::vector<std::string> route_address_sets, route_exclude_address_sets, route_includes;
         TunInboundExtra extra{};
     };
 }

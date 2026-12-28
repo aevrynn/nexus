@@ -182,10 +182,9 @@ class WorkspaceSyncAndProbeTest {
         assertEquals(12L, sealed.revision)
 
         val opened = WorkspaceSyncBridge.parseOpenSyncJson(
-            """{"ok":true,"source_schema_version":2,"revision":12,"updated_at_ms":1700000000123,"device_label":"Desktop","warnings":[],"errors":[],"workspace_json":"{\"schema_version\":2}"}""",
+            """{"ok":true,"revision":12,"updated_at_ms":1700000000123,"device_label":"Desktop","warnings":[],"errors":[],"workspace_json":"{\"schema_version\":2}"}""",
         )
         assertTrue(opened.ok)
-        assertEquals(2, opened.sourceSchemaVersion)
         assertEquals("Desktop", opened.deviceLabel)
 
         val stun = UdpProbeClient.parseProbeResultJson(

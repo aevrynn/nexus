@@ -29,8 +29,7 @@ namespace {
 #include "support/route_mode_files.hpp"
     auto test_tun_dns_listener_order() -> void {
         auto config_for = [](std::string_view host, unsigned port, bool resolved) {
-            return config::parse_kdl(std::format(R"(schema-version 1
-role "client"
+            return config::parse_kdl(std::format(R"(
 inbounds {{ tun "tun0" {{
     inet4-address "198.18.0.1/24"
     inet6-address "fd00::1/64"
@@ -62,10 +61,9 @@ routing {{ final "direct"; }}
         auto inc_file = dir.path / "inc.kdl";
         auto exc_file = dir.path / "exc.kdl";
         auto cfg_file = dir.path / "config.kdl";
-        write_text(inc_file, "schema-version 2\nkind \"predicate\"\nrule type=\"ip-cidr\" value=\"10.10.0.0/16\"\n");
-        write_text(exc_file, "schema-version 2\nkind \"predicate\"\nrule type=\"ip-cidr\" value=\"10.10.1.0/24\"\n");
-        std::string kdl = std::format(R"kdl(schema-version 1
-role "client"
+        write_text(inc_file, "rule type=\"ip-cidr\" value=\"10.10.0.0/16\"\n");
+        write_text(exc_file, "rule type=\"ip-cidr\" value=\"10.10.1.0/24\"\n");
+        std::string kdl = std::format(R"kdl(
 inbounds {{
     tun "tun0" {{
         inet4-address "198.18.0.1/24"
@@ -120,8 +118,8 @@ routing {{
             [&](std::size_t, config::TunInbound const&) -> std::expected<bool, std::string> { ++calls; return true; });
         expect(noop_ok.has_value() && calls == 0 && snapshots.load()->front().generation == 2, "unchanged route-sets skip TUN update");
         // Modify ONLY inc.kdl & exc.kdl (main config text / identity 100% unchanged!).
-        write_text(inc_file, "schema-version 2\nkind \"predicate\"\nrule type=\"ip-cidr\" value=\"10.10.0.0/16\"\nrule type=\"ip-cidr\" value=\"172.20.0.0/16\"\n");
-        write_text(exc_file, "schema-version 2\nkind \"predicate\"\nrule type=\"ip-cidr\" value=\"172.20.1.0/24\"\n");
+        write_text(inc_file, "rule type=\"ip-cidr\" value=\"10.10.0.0/16\"\nrule type=\"ip-cidr\" value=\"172.20.0.0/16\"\n");
+        write_text(exc_file, "rule type=\"ip-cidr\" value=\"172.20.1.0/24\"\n");
         cli::RuleFileInput r2(cfg_file.string());
         auto files2 = cli::load_route_files(*cfg, r2);
         expect(files2.has_value(), files2 ? "" : files2.error());
@@ -154,8 +152,7 @@ routing {{
         std::cout << "  [PASS] P1-1 TUN route-set same-config hot-reload syncs expanded CIDRs before publish\n";
     }
     auto test_p1_2_global_mode_selector_sync() -> void {
-        constexpr std::string_view kdl = R"kdl(schema-version 1
-role "client"
+        constexpr std::string_view kdl = R"kdl(
 inbounds { socks5 "in" { listen "127.0.0.1:1080"; authentication "none"; }; }
 outbounds {
     direct
@@ -239,7 +236,7 @@ routing { final "manual-grp"; }
         std::cout << "  [PASS] P1-2 global mode immediately syncs outbound on manual select, url-test override & --auto reset\n";
     }
     auto test_r2_p2_3_route_mode_unconfirmed_persistence() -> void {
-        constexpr std::string_view kdl = R"kdl(schema-version 1; role "client"
+        constexpr std::string_view kdl = R"kdl(
 inbounds { socks5 "in" { listen "127.0.0.1:1080"; authentication "none"; }; }
 outbounds { direct; block; }
 routing { final "direct"; })kdl";
@@ -275,7 +272,7 @@ routing { final "direct"; })kdl";
         TempDir dir("sec_rot");
         auto pw_file = dir.path / "socks.pw";
         write_text(pw_file, "old-password-001\n");
-        std::string kdl = std::format(R"kdl(schema-version 1; role "client"
+        std::string kdl = std::format(R"kdl(
 inbounds {{ socks5 "in" {{ listen "127.0.0.1:1080"; authentication "none"; }}; }}
 outbounds {{ direct; socks5 "up" {{ server "127.0.0.1:1081"; authentication username="u" password-file="{}"; }}; }}
 routing {{ final "up"; }})kdl", pw_file.string());
@@ -393,7 +390,7 @@ routing {{ final "up"; }})kdl", pw_file.string());
 #include "support/route_mode_health.hpp"
 
     auto test_shared_outbounds_cli_hook() -> void {
-        constexpr std::string_view kdl = R"kdl(schema-version 1; role "client"
+        constexpr std::string_view kdl = R"kdl(
 inbounds { socks5 "in1" { listen "127.0.0.1:1080"; authentication "none"; }; http "in2" { listen "127.0.0.1:1082"; authentication "none"; }; }
 outbounds { direct; socks5 "up" { server "127.0.0.1:1081"; }; }
 routing { final "up"; })kdl";
@@ -421,10 +418,8 @@ int main() {
     expect(route_mode_name(RouteMode::global) == "global", "mode name");
 
     RuleSet r1;
-    r1.version = 2;
     r1.rules.push_back(Rule{"domain-suffix", "blocked.test", {}});
     RuleSet r2;
-    r2.version = 2;
     r2.rules.push_back(Rule{"route-mode", "rule", {}});
     r2.rules.push_back(Rule{"domain", "example.com", {}});
 
@@ -476,7 +471,7 @@ int main() {
     expect(kpred && kpred->type == "route-mode" && kpred->value == "rule", "decode KDL route-mode");
 
     std::vector<ProgramRule> prog_rules{
-        ProgramRule{RuleSet{{*kpred}, 2}, ProgramAction{ProgramActionKind::route, 2}, DomainSource::explicit_target},
+        ProgramRule{RuleSet{{*kpred}}, ProgramAction{ProgramActionKind::route, 2}, DomainSource::explicit_target},
     };
     auto prog = RouteProgram::compile(prog_rules, 4);
     expect(prog.has_value(), "compile RouteProgram with route-mode");

@@ -19,13 +19,6 @@ namespace cli {
             return svc_detail::parse_ip_ep(parsed->host, parsed->port, "sni-demux: invalid IP address: ");
         }
 
-        auto to_role(std::string_view name) noexcept -> relay::DemuxRole {
-            if (name == "https") return relay::DemuxRole::https_site;
-            if (name == "console" || name == "web") return relay::DemuxRole::web_console;
-            if (name == "custom") return relay::DemuxRole::custom;
-            return relay::DemuxRole::proxy_inbound;
-        }
-
         auto write_all(corosio::tcp_socket& s, std::span<std::uint8_t const> data, Clock::time_point dl) -> capy::task<bool> {
             auto [ec, n] = co_await corosio::timeout(capy::write(s, capy::const_buffer(data.data(), data.size())), dl);
             co_return !ec && n == data.size();
@@ -45,15 +38,15 @@ namespace cli {
         }
 
         struct SniDemuxState {
-            relay::SniDemuxRouter router;
-            std::vector<std::pair<std::string, corosio::endpoint>> upstreams;
+            std::vector<relay::DemuxRule> rules;
+            std::vector<corosio::endpoint> upstreams; // same order as rules, then the fallback
             std::uint16_t bound_port = 0;
             std::atomic_bool stopping{false};
             std::atomic<std::size_t> active{0};
             std::mutex socks_mu;
             std::vector<corosio::tcp_socket*> active_socks;
             // Declared after all coroutine-referenced state so ~io_context() destroys
-            // any suspended frames while router/upstreams/socks_mu remain alive.
+            // any suspended frames while rules/upstreams/socks_mu remain alive.
             std::mutex shutdown_mu;
             std::condition_variable shutdown_cv;
             bool shutdown_done = false;
@@ -63,11 +56,6 @@ namespace cli {
             std::jthread worker;
 
             ~SniDemuxState() { stop(); }
-
-            [[nodiscard]] auto find_upstream(std::string_view target) const noexcept -> corosio::endpoint const* {
-                auto it = std::ranges::lower_bound(upstreams, target, {}, &std::pair<std::string, corosio::endpoint>::first);
-                return it != upstreams.end() && it->first == target ? &it->second : nullptr;
-            }
 
             auto track(corosio::tcp_socket* s) -> void {
                 std::lock_guard lk(socks_mu);
@@ -119,18 +107,18 @@ namespace cli {
                 peek.reserve(1024);
                 std::array<std::uint8_t, 4096> tmp{};
                 auto dl = Clock::now() + 5s;
+                std::size_t target = rules.size();
                 while (peek.size() < 16389 && !stopping.load(std::memory_order_acquire)) {
                     auto [ec, n] = co_await corosio::timeout(client.read_some(capy::mutable_buffer(tmp.data(), tmp.size())), dl);
                     if (ec || n == 0) co_return;
                     peek.insert(peek.end(), tmp.begin(), tmp.begin() + static_cast<std::ptrdiff_t>(n));
                     auto res = relay::inspect_client_hello(peek);
-                    if (res.status != relay::SniPeekStatus::incomplete) break;
+                    if (res.status != relay::SniPeekStatus::incomplete) {
+                        target = relay::match_sni_rule(rules, res).value_or(rules.size());
+                        break;
+                    }
                 }
                 if (peek.empty() || stopping.load(std::memory_order_acquire)) co_return;
-
-                auto decision = router.route(peek);
-                auto const* upstream_ep = find_upstream(decision.target_upstream);
-                if (!upstream_ep) co_return;
 
                 corosio::tcp_socket upstream(io);
                 if (upstream.open()) co_return;
@@ -140,9 +128,9 @@ namespace cli {
                     ~UpstreamGuard() { st.untrack(u); }
                 } upstream_guard{*this, &upstream};
                 track(&upstream);
-                auto [ce] = co_await corosio::timeout(upstream.connect(*upstream_ep), Clock::now() + 5s);
+                auto [ce] = co_await corosio::timeout(upstream.connect(upstreams[target]), Clock::now() + 5s);
                 if (ce || stopping.load(std::memory_order_acquire)) co_return;
-                if (!co_await write_all(upstream, decision.passthrough_bytes, Clock::now() + 5s)) co_return;
+                if (!co_await write_all(upstream, peek, Clock::now() + 5s)) co_return;
 
                 (void)co_await capy::when_all(
                     pump_dir(client, upstream, stopping),
@@ -173,18 +161,15 @@ namespace cli {
         if (!fb_ep) return std::unexpected(fb_ep.error());
 
         auto st = std::make_unique<SniDemuxState>();
-        st->router.set_fallback(relay::DemuxRole::https_site, cfg.fallback_upstream);
+        st->rules.reserve(cfg.rules.size());
         st->upstreams.reserve(cfg.rules.size() + 1);
-        st->upstreams.emplace_back(cfg.fallback_upstream, *fb_ep);
         for (auto const& r : cfg.rules) {
             auto uep = parse_host_port(r.target_upstream);
             if (!uep) return std::unexpected(uep.error());
-            st->upstreams.emplace_back(r.target_upstream, *uep);
-            st->router.add_rule({r.host_pattern, r.required_alpn, to_role(r.role), r.target_upstream});
+            st->rules.push_back({r.host_pattern, r.required_alpn});
+            st->upstreams.push_back(*uep);
         }
-        std::ranges::stable_sort(st->upstreams, {}, &std::pair<std::string, corosio::endpoint>::first);
-        auto dup = std::ranges::unique(st->upstreams, {}, &std::pair<std::string, corosio::endpoint>::first);
-        st->upstreams.erase(dup.begin(), dup.end());
+        st->upstreams.push_back(*fb_ep);
         if (auto ec = st->acceptor.open(listen_ep->address().family()); ec)
             return std::unexpected("sni-demux: acceptor open failed: " + ec.message());
         if (auto ec = corosio::set_listener_address_reuse(st->acceptor); ec)

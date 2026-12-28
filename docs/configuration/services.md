@@ -1,6 +1,6 @@
 # Nexus `services`、`http-clients`、`log`、`state`、`control`、`certificate` 与 `ntp` 配置详表
 
-本文档完整列出主配置（`schema-version 1`）中除入站/出站/DNS/路由/端点外的全部 7 个顶层基础设施块及其精确 KDL 2.0 键名、默认值与校验约束，与 `src/app/config/{services,service_types,http_clients,logging,state_options,extra_parse,config}.*` 源码严格一致。
+本文档完整列出主配置中除入站/出站/DNS/路由/端点外的全部 7 个顶层基础设施块及其精确 KDL 2.0 键名、默认值与校验约束，与 `src/app/config/{services,service_types,http_clients,logging,state_options,extra_parse,config}.*` 源码严格一致。
 
 > **相关参考**：[主配置总纲](spec.md) · [HTTP 控制面参考](../reference/control-api.md) · [本地 IPC (`NEXUS/1`) 参考](../reference/ipc.md)
 
@@ -29,7 +29,7 @@
 
 ### 1.3 `sni-demux`（TLS SNI/ALPN 前端分流）
 - **属性**：`listen-host`（默认 `"127.0.0.1"`）、`listen-port`（`1..65535`，默认 `443`）、`fallback-upstream`（默认 `"127.0.0.1:8443"`）。
-- **子节点**（可重复）：`rule "<host-pattern>" upstream="<host:port>" [alpn="<alpn>"] [role="<role, def proxy>"]`。
+- **子节点**（可重复）：`rule "<host-pattern>" upstream="<host:port>" [alpn="<alpn>"]`。按声明顺序匹配主机名和可选的 ALPN，未命中时转发至 `fallback-upstream`。
 
 ### 1.4 `acme`（自动化证书签发与续期，保留 `certificate-provider "acme"`）
 - **必填属性**：`directory-url`（ACME 目录 URL）、`state-dir`（绝对目录路径）；**必填子节点**：至少 1 条 `domain "<fqdn>"`。

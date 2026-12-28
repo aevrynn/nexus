@@ -9,8 +9,7 @@ static auto replace(std::string text, std::string_view before, std::string_view 
 }
 
 int main() {
-    std::string const complete = R"(schema-version 1
-role "client"
+    std::string const complete = R"(
 inbounds {
     inbound "local" type="socks5" {
         listen host="127.0.0.1" port=1080
@@ -55,8 +54,7 @@ routing {
     if (!config::parse_kdl(add_inbound(with_snell("127.0.0.2"),
             replace(snell_inbound("127.0.0.3"), "inbound \"snell\"", "inbound \"snell2\"")))) return 1;
 
-    auto grouped_snell = R"(schema-version 1
-role "client"
+    auto grouped_snell = R"(
 inbounds { snell "in" { listen host="127.0.0.1" port=10080; version 5; psk-file "/tmp/psk"; replay-window-seconds 60; } }
 outbounds { direct "direct"; snell "edge" { server host="127.0.0.1" port=1234; version 4; psk-file "/tmp/psk"; } }
 routing { final "edge"; }
@@ -143,15 +141,16 @@ routing { final "edge"; }
     if (!parsed_uot || !parsed_uot->shadowsocks_outbounds[0].config.udp_over_tcp || parsed_ss->shadowsocks_outbounds[0].config.udp_over_tcp ||
         config::parse_kdl(replace(ss_uot, "udp-over-tcp \"v2\"", "udp-over-tcp \"v1\"")) ||
         config::parse_kdl(replace(ss_uot, "udp-over-tcp \"v2\"", "udp-over-tcp \"v2\"; udp-over-tcp \"v2\""))) return 1;
-    auto ss_boot = replace(ss, "server host=\"127.0.0.1\"", "bootstrap-resolver \"boot\"; server host=\"edge.test\"");
+    auto ss_boot = replace(ss, "server host=\"127.0.0.1\"", "domain-resolver \"boot\"; server host=\"edge.test\"");
     ss_boot = "dns { servers { server \"boot\" type=\"udp\" host=\"127.0.0.1\"; }; }\n" + ss_boot;
     auto ss_boot_uot = config::parse_kdl(replace(ss_boot, "key-file \"/secret\"", "key-file \"/secret\"; udp-over-tcp \"v2\""));
     if (!ss_boot_uot || !ss_boot_uot->shadowsocks_outbounds[0].config.udp_over_tcp || ss_boot_uot->shadowsocks_outbounds[0].config.bootstrap_index != 0) return 1;
     auto parsed_ss_boot = config::parse_kdl(ss_boot);
     if (!parsed_ss_boot || parsed_ss_boot->shadowsocks_outbounds[0].config.bootstrap_index != 0 ||
-        config::parse_kdl(replace(ss_boot, "bootstrap-resolver \"boot\"", "bootstrap-resolver \"missing\"")) ||
+        config::parse_kdl(replace(ss_boot, "domain-resolver \"boot\"", "domain-resolver \"missing\"")) ||
+        config::parse_kdl(replace(ss_boot, "domain-resolver", "bootstrap-resolver")) ||
         config::parse_kdl(replace(ss_boot, "edge.test", "127.0.0.1")) ||
-        config::parse_kdl(replace(ss_boot, "bootstrap-resolver \"boot\";", "bootstrap-resolver \"boot\"; bootstrap-resolver \"boot\";"))) return 1;
+        config::parse_kdl(replace(ss_boot, "domain-resolver \"boot\";", "domain-resolver \"boot\"; domain-resolver \"boot\";"))) return 1;
 
     if (!config || config->inbounds.empty() || config->inbounds[0].port != 1080 || !config->ordered_tcp || config->ordered_tcp->rules.empty() ||
         config->ordered_tcp->rules[0].set_index != 0 || config->route_sets.empty() || config->route_sets[0].file.path != "rules/blocked.kdl" ||
@@ -203,13 +202,13 @@ routing { final "edge"; }
                      replace(ss_in, "key-file \"/secret\"", "key-file \"/secret\"; key-file \"/secret\""),
                      replace(ss_in, "key-file \"/secret\"", "authentication \"none\"; key-file \"/secret\"")})
         if (config::parse_kdl(bad)) return 1;
-    auto new_style = config::parse_kdl("dns { servers { local \"system\"; udp \"up\" host=\"127.0.0.1\"; }; rules { - domain=\"example.test\" server=\"up\"; }; }\n" + typed);
+    auto new_style = config::parse_kdl("dns { servers { local \"system\"; udp \"up\" host=\"127.0.0.1\"; }; rules { - domain=\"example.test\" to=\"up\"; }; }\n" + typed);
     if (!new_style || new_style->inbounds.size() != 1 || !new_style->dns || new_style->dns->rules.size() != 1 ||
         new_style->dns->rules[0].server != 1) return 1;
     for (auto bad : {"dns { servers { udp \"a\" type=\"udp\" host=\"127.0.0.1\"; }; }\n",
-                     "dns { servers { local \"a\"; }; rules { rule domain=\"x.test\" server=\"a\"; }; }\n",
-                     "dns { servers { local \"a\"; }; rule domain=\"y.test\" server=\"a\"; }\n",
-                     "dns { servers { local \"a\"; }; rules { - domain=\"x.test\" server=\"a\"; }; rule domain=\"y.test\" server=\"a\"; }\n"})
+                     "dns { servers { local \"a\"; }; rules { rule domain=\"x.test\" to=\"a\"; }; }\n",
+                     "dns { servers { local \"a\"; }; rule domain=\"y.test\" to=\"a\"; }\n",
+                     "dns { servers { local \"a\"; }; rules { - domain=\"x.test\" to=\"a\"; }; rule domain=\"y.test\" to=\"a\"; }\n"})
         if (config::parse_kdl(std::string(bad) + typed)) return 1;
     std::string many_inbounds = "inbounds {\n";
     for (int i = 0; i < 256; ++i)
@@ -250,7 +249,7 @@ routing { final "edge"; }
         auto parsed = config::parse_kdl("dns { servers { server \"a\" type=\"local\"; }; strategy \"" + std::string(value) + "\"; }\n" + complete);
         if (!parsed || !parsed->dns || parsed->dns->strategy != expected) return 1;
     }
-    auto dns_rules = config::parse_kdl("dns { servers { server \"system\" type=\"local\"; server \"remote\" type=\"udp\" host=\"127.0.0.1\"; }; rules { - domain-suffix=\"Example.COM\" server=\"remote\"; - domain=\"host.example.com\" server=\"system\"; }; }\n" + complete);
+    auto dns_rules = config::parse_kdl("dns { servers { server \"system\" type=\"local\"; server \"remote\" type=\"udp\" host=\"127.0.0.1\"; }; rules { - domain-suffix=\"Example.COM\" to=\"remote\"; - domain=\"host.example.com\" to=\"system\"; }; }\n" + complete);
     if (!dns_rules || !dns_rules->dns || dns_rules->dns->rules.size() != 2 || dns_rules->dns->rules[0].domain != "example.com" ||
         !dns_rules->dns->rules[0].suffix || dns_rules->dns->rules[0].server != 1 || dns_rules->dns->rules[1].server != 0) return 1;
     auto bootstrap = config::parse_kdl("dns { servers { server \"leaf\" type=\"tcp\" host=\"dns.example\" domain-resolver=\"middle\"; server \"middle\" type=\"udp\" host=\"next.example\" domain-resolver=\"root\"; server \"root\" type=\"local\"; }; }\n" + complete);
@@ -268,9 +267,9 @@ routing { final "edge"; }
                      "dns { servers { server \"a\" type=\"udp\" host=\"127.0.0.1\" extra=1; }; }\n",
                      "dns { servers { server \"a\" type=\"tls\" host=\"127.0.0.1\"; }; }\n",
                      "dns { servers { server \"a\" type=\"local\"; }; final \"a\"; final \"a\"; }\n",
-                     "dns { servers { server \"a\" type=\"local\"; }; rules { - domain=\"example.com\" server=\"missing\"; }; }\n",
-                     "dns { servers { server \"a\" type=\"local\"; }; rules { - domain=\"-bad.test\" server=\"a\"; }; }\n",
-                     "dns { servers { server \"a\" type=\"local\"; }; rules { - domain=\"a.test\" domain-suffix=\"a.test\" server=\"a\"; }; }\n",
+                     "dns { servers { server \"a\" type=\"local\"; }; rules { - domain=\"example.com\" to=\"missing\"; }; }\n",
+                     "dns { servers { server \"a\" type=\"local\"; }; rules { - domain=\"-bad.test\" to=\"a\"; }; }\n",
+                     "dns { servers { server \"a\" type=\"local\"; }; rules { - domain=\"a.test\" domain-suffix=\"a.test\" to=\"a\"; }; }\n",
                      "dns { servers { server \"a\" type=\"local\"; }; strategy \"other\"; }\n",
                      "dns { servers { server \"a\" type=\"local\"; }; strategy \"ipv4_only\"; strategy \"ipv6_only\"; }\n",
                      "dns { servers { server \"a\" type=\"local\"; }; disable-cache \"true\"; }\n",
@@ -349,8 +348,7 @@ routing { final "edge"; }
     auto binary = config::parse_kdl(replace(complete, "format=\"kdl\"", "format=\"beve\""));
     if (!binary || !binary->ordered_tcp || binary->ordered_tcp->rules.empty() ||
         binary->ordered_tcp->rules[0].set_index != 0 || binary->route_sets.empty() || binary->route_sets[0].file.format != config::RuleFormat::beve) return 1;
-    auto minimal = config::parse_kdl(R"(schema-version 1
-role "server"
+    auto minimal = config::parse_kdl(R"(
 inbounds { inbound "local" type="socks5" { listen host="127.0.0.1" port=65535; authentication "none"; }; }
 outbounds { outbound "direct" type="direct"; }
 routing { final "direct"; }
@@ -364,13 +362,11 @@ routing { final "direct"; }
             if (!p || p->inbounds.empty() || p->inbounds[0].listen_host != lan || !p->inbounds[0].listen_address) return 1;
         }
     }
-    if (!config::parse_kdl(R"(schema-version 1
-role "client"
+    if (!config::parse_kdl(R"(
 inbounds { inbound "local" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
 outbounds { outbound "direct" type="direct"; outbound "g" type="url-test" { member "direct"; probe-mode "http-reuse"; probe-expected-status 204; probe-url "https://127.0.0.1:443/h"; probe-ca-file "/tmp/ca.pem"; probe-server-name "h.example"; }; }
 routing { final "g"; })")) return 1;
-    if (!config::parse_kdl(R"(schema-version 1
-role "client"
+    if (!config::parse_kdl(R"(
 inbounds { inbound "local" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
 outbounds { outbound "direct" type="direct"; outbound "lb" type="load-balance" { member "direct"; }; }
 routing { final "lb"; })")) return 1;
@@ -388,9 +384,8 @@ routing { final "lb"; })")) return 1;
     std::vector<std::pair<std::string, std::string>> cases{
         {replace(direct_net, "network strategy=", "inet4-bind-address \"127.0.0.1\"; network strategy="), "direct network with inet4-bind-address"},
         {replace(direct_net, "network strategy=", "inet6-bind-address \"::1\"; network strategy="), "direct network with inet6-bind-address"},
-        {replace(complete, "schema-version 1", "schema-version 2"), "wrong version"},
-        {complete + "schema-version 1\n", "duplicate version"},
-        {replace(complete, "role \"client\"", "role \"router\""), "wrong role"},
+        {"role \"client\"\n" + complete, "removed top-level role"},
+        {"schema-version 1\n" + complete, "removed top-level version"},
         {replace(complete, "type=\"socks5\"", "type=\"unknown\""), "unsupported inbound"},
         {replace(complete, "host=\"127.0.0.1\"", "host=\"not-an-ip\""), "untrusted listener"},
         {replace(complete, "port=1080", "port=0"), "zero port"},
@@ -419,9 +414,7 @@ routing { final "lb"; })")) return 1;
         {replace(complete, "routing {", "routing {\n    sniff #true"), "unknown routing node"},
         {replace(complete, "rules {\n        - rule-set=\"blocked\" to=\"reject\"\n    }", "rule kind=\"rule-set\" value=\"blocked\" outbound=\"reject\""), "legacy bare routing rule"},
         {complete + "dns {}\n", "unsupported top-level node"},
-        {replace(complete, "role \"client\"", "role (x)\"client\""), "tagged role"},
-        {R"(schema-version 1
-role "server"
+        {R"(
 inbounds {
     shadowsocks "ss" { listen host="127.0.0.1" port=8388; method "2022-blake3-aes-128-gcm"; key-file "/tmp/ss.key"; }
     fixed-udp "u" { listen host="127.0.0.1" port=8388; target host="127.0.0.1" port=9000; }
@@ -429,8 +422,7 @@ inbounds {
 outbounds { direct "direct"; }
 routing { final "direct"; }
 )", "shadowsocks native UDP overlaps fixed-udp on same IPv4 port"},
-        {R"(schema-version 1
-role "server"
+        {R"(
 inbounds {
     shadowsocks "ss" { listen host="0.0.0.0" port=8388; method "2022-blake3-aes-128-gcm"; key-file "/tmp/ss.key"; }
     fixed-udp "u" { listen host="127.0.0.2" port=8388; target host="127.0.0.1" port=9000; }
@@ -438,8 +430,7 @@ inbounds {
 outbounds { direct "direct"; }
 routing { final "direct"; }
 )", "shadowsocks wildcard native UDP overlaps fixed-udp on same IPv4 port"},
-        {R"(schema-version 1
-role "server"
+        {R"(
 inbounds {
     shadowsocks "ss" { listen host="::1" port=8388; method "2022-blake3-aes-128-gcm"; key-file "/tmp/ss.key"; }
     fixed-udp "u" { listen host="::1" port=8388; target host="127.0.0.1" port=9000; }
@@ -453,8 +444,7 @@ routing { final "direct"; }
             std::cerr << "invalid configuration accepted: " << description << '\n'; return 1;
         }
     }
-    if (!config::parse_kdl(R"(schema-version 1
-role "server"
+    if (!config::parse_kdl(R"(
 inbounds {
     shadowsocks "ss" { listen host="127.0.0.2" port=8388; method "2022-blake3-aes-128-gcm"; key-file "/tmp/ss.key"; }
     fixed-udp "u" { listen host="127.0.0.1" port=8388; target host="127.0.0.1" port=9000; }
@@ -462,17 +452,16 @@ inbounds {
 outbounds { direct "direct"; }
 routing { final "direct"; }
 )")) { std::cerr << "distinct IPv4 SS + fixed-udp should be accepted\n"; return 1; }
-    if (!config::parse_kdl(R"(schema-version 1
-role "server"
+    if (!config::parse_kdl(R"(
 inbounds {
     shadowsocks "ss" { listen host="127.0.0.1" port=8388; method "2022-blake3-aes-128-gcm"; key-file "/tmp/ss.key"; }
     fixed-udp "u" { listen host="127.0.0.1" port=8388; target host="127.0.0.1" port=9000; }
 }
 outbounds { direct "direct"; }
-routing { rules udp=#false { - action="route" outbound="direct"; }; final "direct"; }
+routing { rules udp=#false { - action="route" to="direct"; }; final "direct"; }
 )")) { std::cerr << "SS without native UDP + fixed-udp on same port should be accepted\n"; return 1; }
     auto fakeip_cfg = [](std::string_view v6) {
-        return std::string("schema-version 1\nrole \"client\"\nstate { directory \"/tmp/nexus-fakeip-test\"; }\ninbounds { socks5 \"in\" { listen host=\"127.0.0.1\" port=1080; authentication \"none\"; } }\noutbounds { direct \"direct\"; }\ndns { listen host=\"127.0.0.1\" port=5353; servers { server \"fake\" type=\"udp\" host=\"127.0.0.1\" port=5354; }; final \"fake\"; fake-ip server=\"fake\" ipv4-pool=\"198.18.0.0/16\" ipv6-pool=\"") + std::string(v6) + "\"; }\nrouting { final \"direct\"; }\n";
+        return std::string("state { directory \"/tmp/nexus-fakeip-test\"; }\ninbounds { socks5 \"in\" { listen host=\"127.0.0.1\" port=1080; authentication \"none\"; } }\noutbounds { direct \"direct\"; }\ndns { listen host=\"127.0.0.1\" port=5353; servers { server \"fake\" type=\"udp\" host=\"127.0.0.1\" port=5354; }; final \"fake\"; fake-ip server=\"fake\" ipv4-pool=\"198.18.0.0/16\" ipv6-pool=\"") + std::string(v6) + "\"; }\nrouting { final \"direct\"; }\n";
     };
     for (std::string_view ok_v6 : {"100::/64", "100::/96", "100::1:0:0/96", "fc00::/18", "fd15:4231::/96", "2001:2::/48", "2001:2::/64"}) {
         auto parsed = config::parse_kdl(fakeip_cfg(ok_v6));
@@ -487,7 +476,7 @@ routing { rules udp=#false { - action="route" outbound="direct"; }; final "direc
         }
     }
     auto make_v4_fakeip = [](std::string_view cidr) {
-        return std::string("schema-version 1\nrole \"client\"\nstate { directory \"/tmp/nexus-fakeip-test\"; }\ninbounds { socks5 \"in\" { listen host=\"127.0.0.1\" port=1080; authentication \"none\"; } }\noutbounds { direct \"direct\"; }\ndns { listen host=\"127.0.0.1\" port=5353; servers { server \"fake\" type=\"udp\" host=\"127.0.0.1\" port=5354; }; final \"fake\"; fake-ip server=\"fake\" ipv4-pool=\"") + std::string(cidr) + "\"; }\nrouting { final \"direct\"; }\n";
+        return std::string("state { directory \"/tmp/nexus-fakeip-test\"; }\ninbounds { socks5 \"in\" { listen host=\"127.0.0.1\" port=1080; authentication \"none\"; } }\noutbounds { direct \"direct\"; }\ndns { listen host=\"127.0.0.1\" port=5353; servers { server \"fake\" type=\"udp\" host=\"127.0.0.1\" port=5354; }; final \"fake\"; fake-ip server=\"fake\" ipv4-pool=\"") + std::string(cidr) + "\"; }\nrouting { final \"direct\"; }\n";
     };
     if (auto p8 = config::parse_kdl(make_v4_fakeip("10.0.0.0/8")); !p8) { std::cerr << "fake-ip /8 rejected: " << p8.error() << '\n'; return 1; }
     if (auto p7 = config::parse_kdl(make_v4_fakeip("10.0.0.0/7")); p7 || p7.error().find("from 8 to 30") == std::string::npos) { std::cerr << "fake-ip /7 should be rejected\n"; return 1; }

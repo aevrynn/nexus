@@ -95,8 +95,7 @@ namespace {
         if (!bin || !*bin) return;
 
         std::string cfg =
-            "schema-version 1\n"
-            "role \"client\"\n"
+            "workers 1\n"
             "inbounds {\n"
             "  inbound \"local-mixed\" type=\"mixed\" { listen host=\"127.0.0.1\" port=17890; authentication \"none\"; }\n"
             "  inbound \"local-socks5\" type=\"socks5\" { listen host=\"127.0.0.1\" port=11080; authentication \"none\"; }\n"
@@ -197,7 +196,7 @@ namespace {
         {
             std::ofstream out(ok_cfg, std::ios::binary | std::ios::trunc);
             out << std::format(
-                "schema-version 1\nrole \"client\"\n"
+                "workers 1\n"
                 "inbounds {{ inbound \"local\" type=\"socks5\" {{ listen host=\"127.0.0.1\" port={}; authentication \"none\"; }} }}\n"
                 "outbounds {{ outbound \"direct\" type=\"direct\"; }}\n"
                 "routing {{ final \"direct\"; }}\n",

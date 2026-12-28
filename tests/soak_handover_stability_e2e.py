@@ -97,10 +97,9 @@ async def run_soak(binary: Path, duration_s: float) -> None:
             token_file.write_text(token + "\n", encoding="utf-8")
             os.chmod(token_file, 0o600)
             rules = root / "rules.kdl"
-            rules.write_text('schema-version 2\nkind "predicate"\nrule type="domain" value="blocked0.soak.test"\n', encoding="utf-8")
+            rules.write_text('rule type="domain" value="blocked0.soak.test"\n', encoding="utf-8")
             cfg = root / "soak.kdl"
-            cfg.write_text(f'''schema-version 1
-role "client"
+            cfg.write_text(f'''
 workers 2
 tcp-splice-pipes 16
 shutdown-grace-ms 400
@@ -283,7 +282,7 @@ routing {{
                     while not stop_flag.is_set():
                         try:
                             step += 1
-                            rules.write_text(f'schema-version 2\nkind "predicate"\nrule type="domain" value="blocked{step}.soak.test"\n', encoding="utf-8")
+                            rules.write_text(f'rule type="domain" value="blocked{step}.soak.test"\n', encoding="utf-8")
                             if step % 2 == 1:
                                 st, _, raw = await asyncio.to_thread(http_req, ctrl, "POST", "/v1/reload", token, "{}")
                                 if st == 202:

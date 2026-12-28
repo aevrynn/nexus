@@ -1,7 +1,5 @@
 // Low-memory client configuration profile for 50 MiB mobile extensions
 // and 128 MiB embedded OpenWrt routers.
-schema-version 1
-role "client"
 workers 1
 tcp-splice-pipes 4
 

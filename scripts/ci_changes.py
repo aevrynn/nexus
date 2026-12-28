@@ -77,7 +77,7 @@ def select(paths):
             "tests/framed_udp.py", "tests/snell_hopping_dashboard_rule_explain_e2e.py",
             "tests/tun_hot_reload_e2e.py", "tests/tun_mobile_e2e.py", "tests/soak_handover_stability_e2e.py",
             "tests/bench_native.py", "tests/bench_ss2022_udp.py", "tests/bench_fixed_udp.py",
-            "tests/bench/loopback.cpp", "tests/rules_compat.py",
+            "tests/bench/loopback.cpp", "tests/rules_format.py",
         }:
             jobs.add("linux")
         elif path == "scripts/test-linux-network.sh":

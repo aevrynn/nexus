@@ -86,7 +86,6 @@ public struct WorkspaceGroup: Codable, Sendable, Equatable, Identifiable {
     public var probe: WorkspaceGroupProbe
     public var interruptExistConnections: Bool
     public var selectedTarget: String
-    public var sortOrder: Int
 
     enum CodingKeys: String, CodingKey {
         case id, tag, name, mode, filters, probe
@@ -95,7 +94,6 @@ public struct WorkspaceGroup: Codable, Sendable, Equatable, Identifiable {
         case staticMembers = "static_members"
         case interruptExistConnections = "interrupt_exist_connections"
         case selectedTarget = "selected_target"
-        case sortOrder = "sort_order"
     }
 
     public var displayName: String {
@@ -110,8 +108,7 @@ public struct WorkspaceGroup: Codable, Sendable, Equatable, Identifiable {
             name: "代理",
             mode: "selector",
             filters: [WorkspaceGroupFilter(subscriptionId: "*")],
-            selectedTarget: selectedTarget,
-            sortOrder: 0
+            selectedTarget: selectedTarget
         )
     }
 
@@ -126,8 +123,7 @@ public struct WorkspaceGroup: Codable, Sendable, Equatable, Identifiable {
         filters: [WorkspaceGroupFilter] = [],
         probe: WorkspaceGroupProbe = WorkspaceGroupProbe(),
         interruptExistConnections: Bool = false,
-        selectedTarget: String = "",
-        sortOrder: Int = 0
+        selectedTarget: String = ""
     ) {
         self.id = id
         if id == WorkspaceDocument.canonicalProxyGroupId {
@@ -144,7 +140,6 @@ public struct WorkspaceGroup: Codable, Sendable, Equatable, Identifiable {
         self.probe = probe
         self.interruptExistConnections = interruptExistConnections
         self.selectedTarget = selectedTarget
-        self.sortOrder = sortOrder
     }
 
     public init(from decoder: Decoder) throws {
@@ -166,7 +161,6 @@ public struct WorkspaceGroup: Codable, Sendable, Equatable, Identifiable {
         self.probe = try c.decodeIfPresent(WorkspaceGroupProbe.self, forKey: .probe) ?? WorkspaceGroupProbe()
         self.interruptExistConnections = try c.decodeIfPresent(Bool.self, forKey: .interruptExistConnections) ?? false
         self.selectedTarget = try c.decodeIfPresent(String.self, forKey: .selectedTarget) ?? ""
-        self.sortOrder = try c.decodeIfPresent(Int.self, forKey: .sortOrder) ?? 0
     }
 }
 
@@ -192,8 +186,6 @@ public struct WorkspaceSubscriptionUsage: Codable, Sendable, Equatable {
     public var totalBytes: Int64
     public var expireUnixSec: Int64
     public var profileTitle: String
-    public var webPageUrl: String
-    public var supportUrl: String
 
     enum CodingKeys: String, CodingKey {
         case uploadBytes = "upload_bytes"
@@ -201,8 +193,6 @@ public struct WorkspaceSubscriptionUsage: Codable, Sendable, Equatable {
         case totalBytes = "total_bytes"
         case expireUnixSec = "expire_unix_sec"
         case profileTitle = "profile_title"
-        case webPageUrl = "web_page_url"
-        case supportUrl = "support_url"
     }
 
     public init(
@@ -210,17 +200,13 @@ public struct WorkspaceSubscriptionUsage: Codable, Sendable, Equatable {
         downloadBytes: Int64 = 0,
         totalBytes: Int64 = 0,
         expireUnixSec: Int64 = 0,
-        profileTitle: String = "",
-        webPageUrl: String = "",
-        supportUrl: String = ""
+        profileTitle: String = ""
     ) {
         self.uploadBytes = uploadBytes
         self.downloadBytes = downloadBytes
         self.totalBytes = totalBytes
         self.expireUnixSec = expireUnixSec
         self.profileTitle = profileTitle
-        self.webPageUrl = webPageUrl
-        self.supportUrl = supportUrl
     }
 
     public init(from decoder: Decoder) throws {
@@ -230,8 +216,6 @@ public struct WorkspaceSubscriptionUsage: Codable, Sendable, Equatable {
         self.totalBytes = try c.decodeIfPresent(Int64.self, forKey: .totalBytes) ?? 0
         self.expireUnixSec = try c.decodeIfPresent(Int64.self, forKey: .expireUnixSec) ?? 0
         self.profileTitle = try c.decodeIfPresent(String.self, forKey: .profileTitle) ?? ""
-        self.webPageUrl = SubscriptionInfoParser.sanitizeSafeURL(try c.decodeIfPresent(String.self, forKey: .webPageUrl) ?? "")
-        self.supportUrl = SubscriptionInfoParser.sanitizeSafeURL(try c.decodeIfPresent(String.self, forKey: .supportUrl) ?? "")
     }
 
     public var hasQuota: Bool { totalBytes > 0 }
@@ -251,7 +235,6 @@ public struct WorkspaceSubscriptionItem: Codable, Sendable, Equatable, Identifia
     public var url: String
     public var moreUrls: [String]
     public var enabled: Bool
-    public var autoUpdateMinutes: Int
     public var userAgent: String
     public var requestHeaders: [String: String]
     public var usage: WorkspaceSubscriptionUsage
@@ -265,7 +248,6 @@ public struct WorkspaceSubscriptionItem: Codable, Sendable, Equatable, Identifia
         case includeRegex = "include_regex"
         case excludeRegex = "exclude_regex"
         case moreUrls = "more_urls"
-        case autoUpdateMinutes = "auto_update_minutes"
         case userAgent = "user_agent"
         case requestHeaders = "request_headers"
         case updatedAtMs = "updated_at_ms"
@@ -288,7 +270,6 @@ public struct WorkspaceSubscriptionItem: Codable, Sendable, Equatable, Identifia
         url: String = "",
         moreUrls: [String] = [],
         enabled: Bool = true,
-        autoUpdateMinutes: Int = 0,
         userAgent: String = "",
         requestHeaders: [String: String] = [:],
         usage: WorkspaceSubscriptionUsage = WorkspaceSubscriptionUsage(),
@@ -305,7 +286,6 @@ public struct WorkspaceSubscriptionItem: Codable, Sendable, Equatable, Identifia
         self.url = url
         self.moreUrls = moreUrls
         self.enabled = enabled
-        self.autoUpdateMinutes = autoUpdateMinutes
         self.userAgent = userAgent
         self.requestHeaders = requestHeaders
         self.usage = usage
@@ -337,7 +317,6 @@ public struct WorkspaceSubscriptionItem: Codable, Sendable, Equatable, Identifia
             return clean.isEmpty ? nil : clean
         }
         self.enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
-        self.autoUpdateMinutes = try c.decodeIfPresent(Int.self, forKey: .autoUpdateMinutes) ?? 0
         self.userAgent = try c.decodeIfPresent(String.self, forKey: .userAgent) ?? ""
         self.requestHeaders = try c.decodeIfPresent([String: String].self, forKey: .requestHeaders) ?? [:]
         self.usage = try c.decodeIfPresent(WorkspaceSubscriptionUsage.self, forKey: .usage) ?? WorkspaceSubscriptionUsage()

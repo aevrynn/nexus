@@ -141,7 +141,7 @@ namespace provider::detail {
             any_rule = true;
             rules_os << "    - action=" << kdl_emit::Quoted(act);
             if ((act == "route" || act == "bypass") && !target.empty() && target != "block")
-                rules_os << " outbound=" << kdl_emit::Quoted(target);
+                rules_os << " to=" << kdl_emit::Quoted(target);
             if (act == "reject") {
                 if (r.reject_method == "drop" || r.reject_method == "default")
                     rules_os << " method=" << kdl_emit::Quoted(r.reject_method);
@@ -219,10 +219,10 @@ namespace provider::detail {
             for (auto const& tag : used_rsets) {
                 auto const& rs = *rset_by_tag.at(tag);
                 if (rs.source_type == "local") {
-                    out << "    " << kdl_emit::Quoted(rs.tag) << " type=\"local\" path=" << kdl_emit::Quoted(rs.path)
+                    out << "    " << kdl_emit::Quoted(rs.tag) << " path=" << kdl_emit::Quoted(rs.path)
                         << " format=" << kdl_emit::Quoted(rs.format) << '\n';
                 } else {
-                    out << "    " << kdl_emit::Quoted(rs.tag) << " type=\"remote\" url=" << kdl_emit::Quoted(rs.url)
+                    out << "    " << kdl_emit::Quoted(rs.tag) << " url=" << kdl_emit::Quoted(rs.url)
                         << " format=" << kdl_emit::Quoted(rs.format);
                     std::string hc = (!rs.http_client.empty() && http_client_tags.contains(rs.http_client))
                         ? rs.http_client : default_http_client;

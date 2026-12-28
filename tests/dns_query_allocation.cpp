@@ -99,7 +99,7 @@ auto main() -> int {
     if(!count || *count!=15000 || large_allocations)return 13;
     ::policy::DnsRule evaluate;evaluate.match_all=true;evaluate.action=::policy::DnsAction::evaluate;
     ::policy::DnsRule match;match.has_rule_set=true;match.match_response=true;match.action=::policy::DnsAction::respond;
-    ::rules::RuleSet set{{{"ip-cidr","127.0.0.0/8",{}}},2};
+    ::rules::RuleSet set{{{"ip-cidr","127.0.0.0/8",{}}}};
     if(!::policy::bind_dns_rule_set(match,std::move(set)))return 14;
     std::array rules{evaluate,match};std::size_t held;
     {

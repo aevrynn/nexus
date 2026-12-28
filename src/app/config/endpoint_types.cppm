@@ -3,7 +3,6 @@ export module config.endpoint_types;
 import std;
 import platform.socket_options;
 import config.extra_types;
-import config.tun_types;
 
 export namespace config {
     enum class EndpointKind : std::uint8_t {
@@ -50,10 +49,6 @@ export namespace config {
         bool system = false;
         std::string interface_name;
         std::uint16_t mtu = 1420;
-        UdpNatBehavior udp_mapping = UdpNatBehavior::endpoint_independent;
-        UdpNatBehavior udp_filtering = UdpNatBehavior::address_port_dependent;
-        std::size_t udp_nat_max = 16384;
-        std::uint32_t udp_timeout_ms = 300000;
         bool on_demand = false;
         std::uint32_t idle_timeout_s = 120;
         std::string tag;
@@ -77,7 +72,6 @@ export namespace config {
         EndpointL3Options l3{.mtu = 1420};
         std::string host;
         std::uint16_t port = 51820;
-        std::uint16_t listen_port = 0;
         std::string private_key_file, peer_public_key_file;
         std::optional<std::string> preshared_key_file;
         std::array<std::uint8_t, 4> local_v4{10, 0, 0, 2};
@@ -180,7 +174,8 @@ export namespace config {
         bool has_v6 = false;
         std::array<std::uint8_t, 16> local_v6{};
         std::uint8_t local_v6_prefix = 64;
-        std::uint16_t keepalive_s = 10, keepalive_timeout_s = 60;
+        std::uint16_t keepalive_s = 10;
+        std::uint32_t keepalive_timeout_s = 60;
         std::uint32_t connect_timeout_ms = 10000;
         std::optional<std::string> bootstrap_resolver, detour;
         std::optional<std::size_t> bootstrap_index, detour_index;
@@ -193,7 +188,8 @@ export namespace config {
     struct OpenVpnServerPush {
         std::vector<std::string> routes, dns, search_domains;
         bool redirect_gateway = false;
-        std::uint16_t ping_s = 10, ping_restart_s = 60;
+        std::uint16_t ping_s = 10;
+        std::uint32_t ping_restart_s = 60;
         auto operator==(OpenVpnServerPush const&) const -> bool = default;
     };
 
@@ -275,7 +271,6 @@ export namespace config {
         std::optional<std::size_t> bootstrap_index, detour_index;
         platform::TcpSocketOptions tcp_options;
         QuicEchOptions ech;
-        std::vector<std::string> alpn;
         auto operator==(MasqueClientEndpoint const&) const -> bool = default;
     };
 
@@ -286,7 +281,6 @@ export namespace config {
         bool listen_ipv6 = false;
         std::uint16_t listen_port = 443;
         std::string certificate_file, private_key_file, certificate_provider, ech_key_file;
-        std::vector<std::string> alpn;
         bool cert_hot_reload = false;
         std::vector<std::uint8_t> versions{3};
         std::string path = "/.well-known/masque/ip/*/*/", authority;

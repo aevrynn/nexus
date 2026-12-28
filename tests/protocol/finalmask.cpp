@@ -259,8 +259,7 @@ auto main() -> int {
 
     // 3. Verify KDL parsing of `finalmask { tcp { ... }; udp { ... }; }`.
     {
-        std::string_view kdl = R"(schema-version 1
-role "client"
+        std::string_view kdl = R"(
 inbounds { inbound "in" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; } }
 outbounds {
     outbound "direct" type="direct"

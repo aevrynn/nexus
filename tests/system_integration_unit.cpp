@@ -185,7 +185,6 @@ namespace {
 
         char err[256]{};
         char const* valid_kdl =
-            "schema-version 1\nrole \"client\"\n"
             "inbounds { inbound \"s\" type=\"socks5\" { listen host=\"127.0.0.1\" port=1080; authentication \"none\"; }; }\n"
             "outbounds { outbound \"direct\" type=\"direct\"; }\n"
             "routing { final \"direct\"; }\n";
@@ -298,8 +297,6 @@ namespace {
     auto test_groups_and_network() -> void {
         using Clock = std::chrono::steady_clock;
         char const* valid_kdl = R"(
-schema-version 1
-role "client"
 inbounds { inbound "s" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
 outbounds {
     outbound "direct" type="direct"
@@ -351,8 +348,6 @@ routing {
             "30B parsed group options match");
 
         auto bad1 = config::parse_kdl(R"(
-schema-version 1
-role "client"
 inbounds { inbound "s" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
 outbounds {
     outbound "direct" type="direct"
@@ -362,8 +357,6 @@ routing { final "g"; }
 )");
         require(!bad1.has_value(), "30B reject probe-concurrency 0");
         auto bad2 = config::parse_kdl(R"(
-schema-version 1
-role "client"
 inbounds { inbound "s" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
 outbounds {
     outbound "direct" type="direct"
@@ -373,8 +366,6 @@ routing { final "g"; }
 )");
         require(!bad2.has_value(), "30B reject probe-concurrency 1025");
         auto bad3 = config::parse_kdl(R"(
-schema-version 1
-role "client"
 inbounds { inbound "s" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
 outbounds {
     outbound "direct" type="direct"

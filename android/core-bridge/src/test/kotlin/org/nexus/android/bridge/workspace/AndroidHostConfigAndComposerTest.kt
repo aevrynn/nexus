@@ -19,7 +19,7 @@ class AndroidHostConfigAndComposerTest {
         val dir = Files.createTempDirectory("nexus-host-test").toFile()
         try {
             val db = NexusClientDatabase.inMemory(File(dir, NexusClientSchema.DEFAULT_DB_NAME))
-            val store = AndroidHostConfigStore(File(dir, "host.json"), db)
+            val store = AndroidHostConfigStore(File(dir, "host.json"), db, secretKey = testHostKey())
             val cfg = AndroidHostConfig(
                 common = HostCommonConfig(
                     workers = 20,
@@ -227,7 +227,7 @@ class AndroidHostConfigAndComposerTest {
               "warnings": ["fake-ip coerced"],
               "errors": [],
               "secret_files": ["/data/secrets/hk-01.secret"],
-              "kdl": "schema-version 1\n"
+              "kdl": "workers 1\n"
             }
         """.trimIndent()
         val parsed = WorkspaceComposer.parseComposeResultJson(sampleJson)
@@ -335,7 +335,7 @@ class AndroidHostConfigAndComposerTest {
             storage.ensureDirectories()
             val socketPaths = storage.runtimeSockets()
             val db = NexusClientDatabase.inMemory(storage.dbFile)
-            val store = AndroidHostConfigStore(storage.hostConfigFile, db, storage.syncSecretsFile)
+            val store = AndroidHostConfigStore(storage.hostConfigFile, db, storage.syncSecretsFile, testHostKey())
 
             // Explicit inbound credentials survive save() -> writeCoreHostFile() via 0600 secret store
             val explicitLanCfg = AndroidHostConfig(

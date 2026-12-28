@@ -38,13 +38,9 @@ namespace provider {
             std::string ciphertext_b64;
         };
 
-        struct SyncBundleProbe {
-            int sync_bundle_version = 0;
-        };
-
         struct SyncPlaintextBundle {
-            int sync_bundle_version = 1;
-            Workspace workspace{};
+            int sync_bundle_version = 0;
+            Workspace workspace{.schema_version = 0};
             std::map<std::string, std::string> bundled_secrets;
         };
 
@@ -109,8 +105,6 @@ namespace provider {
             res.errors.push_back(loaded.error());
             return res;
         }
-        // Serialize a const view in both cases. A single owner keeps the
-        // bundled credentials covered by the same cleanup guard on all exits.
         SyncPlaintextBundle bundle{1, std::move(*loaded), {}};
         auto const& ws = bundle.workspace;
         BundleCleaner clean_bundle{bundle};
@@ -119,9 +113,7 @@ namespace provider {
             return res;
         }
 
-        auto canonical_pt = bundle.bundled_secrets.empty()
-            ? encode_workspace(ws)
-            : write_workspace_json(bundle);
+        auto canonical_pt = write_workspace_json(bundle, WorkspaceJsonMode::compact);
         if (!canonical_pt) {
             res.errors.push_back("failed to canonicalize workspace.json");
             return res;
@@ -133,6 +125,17 @@ namespace provider {
             ((canonical_pt->size() + 18u) / 3u) * 4u >= kMaxEnvelopeBytes) {
             res.errors.push_back("sealed sync envelope exceeds 16 MiB limit");
             return res;
+        }
+        // An expanded subscription can outgrow a small input. Only measure
+        // the embedded workspace separately when the bundle crosses its limit.
+        if (canonical_pt->size() > kMaxWorkspaceJsonBytes) {
+            auto compact = write_workspace_json(ws, WorkspaceJsonMode::compact);
+            if (!compact) { res.errors.push_back("failed to encode sync workspace"); return res; }
+            StringCleaner clear_workspace{*compact};
+            if (compact->size() > kMaxWorkspaceJsonBytes) {
+                res.errors.push_back("sync workspace.json exceeds 8 MiB limit");
+                return res;
+            }
         }
         auto pt_hash = sha256_bytes(*canonical_pt);
         if (!pt_hash) { res.errors.push_back(pt_hash.error()); return res; }
@@ -202,7 +205,7 @@ namespace provider {
                 return res;
             }
             SyncEnvelope env{};
-            if (auto err = glaze::read<glaze::opts{.error_on_unknown_keys = false}>(env, envelope_json)) {
+            if (auto err = glaze::read<glaze::opts{.error_on_missing_keys = true}>(env, envelope_json)) {
                 res.errors.push_back("invalid sync envelope JSON: " + format_json_error(
                     static_cast<std::uint32_t>(err.ec), err.count, err.custom_error_message, envelope_json));
                 return res;
@@ -255,51 +258,39 @@ namespace provider {
                 return res;
             }
 
-            SyncBundleProbe probe{};
-            (void)glaze::read<glaze::opts{.error_on_unknown_keys = false}>(probe, pt_view);
-            Workspace ws{};
-            if (probe.sync_bundle_version == 0) {
-                auto loaded = load_workspace_v2(pt_view);
-                if (!loaded) {
-                    res.errors.push_back("decrypted payload is not valid Workspace v2 JSON: " + loaded.error());
-                    return res;
-                }
-                ws = std::move(*loaded);
-                if (auto ok = restore_custom_kdl_secrets(ws, {}, secrets_dir, res.restored_secret_files, dry_run, pending); !ok) {
-                    res.errors.push_back(ok.error());
-                    return res;
-                }
-            } else if (probe.sync_bundle_version == 1) {
-                SyncPlaintextBundle bundle{};
-                BundleCleaner clean_bundle{bundle};
-                if (auto err = glaze::read<glaze::opts{.error_on_unknown_keys = false}>(bundle, pt_view)) {
-                    res.errors.push_back("decrypted sync bundle JSON is invalid: " + format_json_error(
-                        static_cast<std::uint32_t>(err.ec), err.count, err.custom_error_message, pt_view));
-                    return res;
-                }
-                auto ws_tmp = encode_workspace(bundle.workspace);
-                if (!ws_tmp) { res.errors.push_back("failed to validate bundled workspace.json"); return res; }
-                StringCleaner clean_ws_tmp{*ws_tmp};
-                auto loaded = load_workspace_v2(*ws_tmp);
-                if (!loaded) {
-                    res.errors.push_back("decrypted bundle workspace is not valid Workspace v2 JSON: " + loaded.error());
-                    return res;
-                }
-                ws = std::move(*loaded);
-                if (auto ok = restore_custom_kdl_secrets(ws, bundle.bundled_secrets, secrets_dir, res.restored_secret_files, dry_run, pending); !ok) {
-                    res.errors.push_back(ok.error());
-                    return res;
-                }
-            } else {
+            SyncPlaintextBundle bundle{};
+            BundleCleaner clean_bundle{bundle};
+            if (auto err = glaze::read<glaze::opts{.error_on_unknown_keys = false}>(bundle, pt_view)) {
+                res.errors.push_back("decrypted sync bundle JSON is invalid: " + format_json_error(
+                    static_cast<std::uint32_t>(err.ec), err.count, err.custom_error_message, pt_view));
+                return res;
+            }
+            if (bundle.sync_bundle_version != 1) {
                 res.errors.push_back("unsupported sync bundle version");
                 return res;
             }
-
-            res.source_schema_version = 2;
-            ws.schema_version = 2;
-            auto sanitized = encode_workspace(ws);
+            auto& ws = bundle.workspace;
+            if (auto ok = normalize_workspace(ws); !ok) {
+                res.errors.push_back("invalid sync workspace: " + ok.error());
+                return res;
+            }
+            if (ws.revision != env.revision || ws.updated_at_ms != env.updated_at_ms) {
+                res.errors.push_back("sync bundle and envelope revisions do not match");
+                return res;
+            }
+            if (auto ok = restore_custom_kdl_secrets(ws, bundle.bundled_secrets, secrets_dir,
+                                                     res.restored_secret_files, dry_run, pending); !ok) {
+                res.errors.push_back(ok.error());
+                return res;
+            }
+            auto sanitized = write_workspace_json(ws, WorkspaceJsonMode::compact);
             if (!sanitized) { res.errors.push_back("failed to sanitize decrypted workspace.json"); return res; }
+            StringCleaner clean_output{*sanitized};
             sanitize_json_payload(*sanitized);
+            if (sanitized->size() > kMaxWorkspaceJsonBytes) {
+                res.errors.push_back("restored workspace.json exceeds 8 MiB limit");
+                return res;
+            }
 
             res.ok = true;
             res.revision = env.revision;
@@ -367,7 +358,6 @@ namespace provider {
     auto serialize_sync_open_result_json(WorkspaceSyncOpenResult const& r) -> std::string {
         std::string out = "{\"ok\":";
         out += r.ok ? "true" : "false";
-        out += ",\"source_schema_version\":"; out += std::to_string(r.source_schema_version);
         out += ",\"revision\":"; out += std::to_string(r.revision);
         out += ",\"updated_at_ms\":"; out += std::to_string(r.updated_at_ms);
         out += ",\"device_label\":"; out += json_quote(r.device_label);

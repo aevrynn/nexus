@@ -115,6 +115,17 @@ final class AuditFixesPassC2ExtendedTests: XCTestCase {
         XCTAssertEqual(parsed.outbound.node.tls.sni, "vpn.corp.example")
     }
 
+    func testOpenVpnRestartTimeoutRange() throws {
+        for directive in ["keepalive 10", "ping-restart"] {
+            let input = "client\ndev tun\nremote vpn.example 1194\n\(directive) "
+            for seconds in [0, 65_535, 65_536, 86_400] {
+                let profile = try OvpnImportParser.parse(input + String(seconds))
+                XCTAssertEqual(profile.outbound.node.extra.ovpnKeepaliveTimeoutS, seconds)
+            }
+            XCTAssertThrowsError(try OvpnImportParser.parse(input + "86401"))
+        }
+    }
+
     func testReadBoundedFileEnforcesCapAndCancellation() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }

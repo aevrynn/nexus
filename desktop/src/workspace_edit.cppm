@@ -50,7 +50,6 @@ export namespace desktop_ui_helpers {
         std::string_view kind_sv,
         std::string_view full_mode_sv,
         std::string_view url_sv,
-        std::int64_t auto_min,
         std::string_view inc_sv,
         std::string_view exc_sv,
         std::string_view ua_sv,

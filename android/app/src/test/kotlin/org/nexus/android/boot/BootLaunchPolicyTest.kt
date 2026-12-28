@@ -121,7 +121,7 @@ class BootLaunchPolicyTest {
                 composedConfigFile = composed,
                 composeOnDemand = {
                     composeCalls++
-                    composed.writeText("schema-version 1\n")
+                    composed.writeText("workers 1\n")
                     true
                 },
             )

@@ -281,14 +281,14 @@ namespace {
     auto test_r5_1_resolve_server_inherits_global_disable_cache() -> void {
         LoopbackTcpBanner b1({127, 0, 0, 1}, 0, "v1"), b2({127, 0, 0, 2}, b1.port, "v2");
         MockDnsServer up0({127, 0, 0, 3}), up1({127, 0, 0, 1});
-        auto kdl = std::format(R"kdl(schema-version 1; role "client"
+        auto kdl = std::format(R"kdl(
 inbounds {{ socks5 "in" {{ listen "127.0.0.1:1080"; authentication "none"; }} }}
 outbounds {{ direct "direct"; }}
 dns {{ disable-cache #true; servers {{ udp "up0" host="127.0.0.1" port={}; udp "up1" host="127.0.0.1" port={}; }}; final "up0"; }}
 routing {{ rules sniff-timeout-ms=100 unknown="skip" udp=#true {{
     - action="resolve" server="up1" {{ domain "inherit.test"; }}
     - action="resolve" server="up1" disable-cache=#false {{ domain "explicit-cache.test"; }}
-    - action="route" outbound="direct"
+    - action="route" to="direct"
   }}; final "direct"; }})kdl", up0.port, up1.port);
         auto host = start_socks_host(kdl); if (!host) return;
         check(socks5_connect_banner(host->port, "inherit.test", b1.port) == "v1" && up1.a_hits.load() == 1, "R5-1: first inherit query");
@@ -311,12 +311,12 @@ routing {{ rules sniff-timeout-ms=100 unknown="skip" udp=#true {{
         { std::ofstream f(key_path, std::ios::binary); f << "AQEBAQEBAQEBAQEBAQEBAQ=="; }
         ::chmod(key_path.c_str(), 0600);
         std::array<std::uint8_t, 16> psk{}; psk.fill(0x01);
-        auto kdl = std::format(R"kdl(schema-version 1; role "server"
+        auto kdl = std::format(R"kdl(
 inbounds {{ shadowsocks "ss" {{ listen host="127.0.0.1" port={}; method "2022-blake3-aes-128-gcm"; key-file "{}"; }} }}
 outbounds {{ direct "direct"; }}; routing {{ final "direct"; }}
 dns {{ servers {{ udp "up" host="127.0.0.1" port={}; }}
   strategy "{}"
-  rules {{ - domain="typed.test" query-type="A" server="up"; }}; final "up"; }})kdl",
+  rules {{ - domain="typed.test" query-type="A" to="up"; }}; final "up"; }})kdl",
             ss_port, key_path.string(), udp_dns.port, dual ? "prefer_ipv4" : "ipv4_only");
         auto cfg = config::parse_kdl(kdl); auto files = cfg ? cli::load_route_files(*cfg, "") : std::unexpected(std::string("cfg"));
         auto parent = relay::Server::create();
@@ -356,19 +356,19 @@ dns {{ servers {{ udp "up" host="127.0.0.1" port={}; }}
     auto test_r5_3_concurrent_evaluate_rewrite_ttl() -> void {
         LoopbackTcpBanner b_e1({127, 0, 0, 2}, 0, "e1-ttl60"), b_e2({127, 0, 0, 3}, b_e1.port, "e2-other");
         MockDnsServer up1({127, 0, 0, 2}, 300), up2({127, 0, 0, 3}, 300);
-        auto kdl = std::format(R"kdl(schema-version 1; role "client"
+        auto kdl = std::format(R"kdl(
 inbounds {{ socks5 "in" {{ listen "127.0.0.1:1080"; authentication "none"; }} }}
 outbounds {{ direct "direct"; }}
 dns {{ servers {{ udp "up1" host="127.0.0.1" port={}; udp "up2" host="127.0.0.1" port={}; }}
   rules {{
-    - domain="ttl-race.test" action="evaluate" server="up1" tag="e1"
+    - domain="ttl-race.test" action="evaluate" to="up1" tag="e1"
     - domain="ttl-race.test" match-response="e1" race=#true response-record-ttl-max=60 action="respond"
-    - domain="ttl-race.test" action="evaluate" server="up2" tag="e2" speculative=#true
+    - domain="ttl-race.test" action="evaluate" to="up2" tag="e2" speculative=#true
     - domain="ttl-race.test" match-response="e2" action="respond"
   }}; final "up2"; }}
 routing {{ rules sniff-timeout-ms=100 unknown="skip" udp=#true {{
     - action="resolve" rewrite-ttl=60 strategy="ipv4-only" {{ domain "ttl-race.test"; }}
-    - action="route" outbound="direct"
+    - action="route" to="direct"
   }}; final "direct"; }})kdl", up1.port, up2.port);
         auto host = start_socks_host(kdl); if (!host) return;
         auto got = socks5_connect_banner(host->port, "ttl-race.test", b_e1.port);
@@ -413,7 +413,7 @@ routing {{ rules sniff-timeout-ms=100 unknown="skip" udp=#true {{
         auto cache_dir = tmp.path / "prov-cache";
         auto cfg_path = (tmp.path / "prov.kdl").string();
         auto make_kdl = [&](std::string_view global_ca, std::uint32_t interval_ms) {
-            return std::format(R"kdl(schema-version 1; role "client"
+            return std::format(R"kdl(
 certificate {{ ca-file "{}" }}
 dns {{ servers {{ local "sys" }}; final "sys"; }}
 http-clients {{ hc {{ outbound "direct"; domain-resolver "sys"; ca-file "{}"; }} }}

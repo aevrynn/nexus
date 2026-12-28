@@ -16,8 +16,6 @@ namespace {
 
     auto test_symbolic_dns_types_and_predefined() -> void {
         constexpr std::string_view cfg = R"kdl(
-schema-version 1
-role "client"
 inbounds {
     inbound "socks" type="socks5" {
         listen host="127.0.0.1" port=1080
@@ -40,9 +38,9 @@ dns {
         }
     }
     rules {
-        - rule-set="inline-block" query-type="HTTPS" action="predefined" predefined-rcode="NOERROR"
-        - domain-suffix="no6.example" query-type="SVCB" action="predefined" predefined-rcode="NOERROR"
-        - domain-suffix="nx.example" query-type="caa" action="predefined" predefined-rcode="nxdomain"
+        - rule-set="inline-block" query-type="HTTPS" action="predefined" rcode="NOERROR"
+        - domain-suffix="no6.example" query-type="SVCB" action="predefined" rcode="NOERROR"
+        - domain-suffix="nx.example" query-type="caa" action="predefined" rcode="nxdomain"
         - rule-set="inline-block" query-type="AAAA" to="up"
     }
     final "up"
@@ -124,8 +122,6 @@ routing {
     auto test_reverse_mapping_and_zero_implicit_dns() -> void {
         // 1. reverse domain-source rejected without dns.reverse-mapping
         constexpr std::string_view missing_rev = R"kdl(
-schema-version 1
-role "client"
 inbounds {
     inbound "socks" type="socks5" {
         listen host="127.0.0.1" port=1080
@@ -145,7 +141,7 @@ routing {
         vip { domain "vip.example"; }
     }
     rules sniff-timeout-ms=500 unknown="skip" udp=#false {
-        - action="route" rule-set="vip" domain-source="reverse" outbound="block"
+        - action="route" rule-set="vip" domain-source="reverse" to="block"
     }
     final "direct"
 }
@@ -154,8 +150,6 @@ routing {
 
         // 2. Accepted with reverse-mapping #true, and passive ReverseCache + RouteProgram never requests resolve
         constexpr std::string_view with_rev = R"kdl(
-schema-version 1
-role "client"
 inbounds {
     inbound "socks" type="socks5" {
         listen host="127.0.0.1" port=1080
@@ -177,8 +171,8 @@ routing {
         geoip-like { ip-cidr "10.0.0.0/8"; }
     }
     rules sniff-timeout-ms=500 unknown="skip" udp=#false {
-        - action="route" rule-set="geoip-like" outbound="block"
-        - action="route" rule-set="vip" domain-source="reverse" outbound="block"
+        - action="route" rule-set="geoip-like" to="block"
+        - action="route" rule-set="vip" domain-source="reverse" to="block"
     }
     final "direct"
 }
@@ -236,8 +230,6 @@ routing {
 
     auto test_three_tier_http_clients_and_remote_rulesets() -> void {
         constexpr std::string_view cfg = R"kdl(
-schema-version 1
-role "client"
 inbounds {
     inbound "socks" type="socks5" {
         listen host="127.0.0.1" port=1080
@@ -315,8 +307,8 @@ routing {
         std::filesystem::create_directories(wd);
         std::filesystem::create_directories(cfgd);
         {
-            std::ofstream(wd / "rel.kdl") << "schema-version 2\nkind \"predicate\"\nrule type=\"domain\" value=\"from-wd.example\"\n";
-            std::ofstream(cfgd / "00-base.kdl") << "schema-version 1\nrole \"client\"\n";
+            std::ofstream(wd / "rel.kdl") << "rule type=\"domain\" value=\"from-wd.example\"\n";
+            std::ofstream(cfgd / "00-base.kdl") << "";
             std::ofstream(cfgd / "10-net.kdl") << R"kdl(
 inbounds { inbound "socks" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
 outbounds {
@@ -366,8 +358,7 @@ routing {
         };
 
         // 1. Singleton replacement + ergonomic inbounds { tun ... } replacement without mixing inbounds/inbound
-        auto base1 = write("base1.kdl", R"kdl(schema-version 1
-role "client"
+        auto base1 = write("base1.kdl", R"kdl(
 workers 2
 log { level "info"; }
 inbounds {
@@ -434,7 +425,7 @@ inbounds { inbound "proxy-only" type="socks5" { listen host="127.0.0.1" port=108
         // 5. Config-dir + host-override composition
         auto dir = root / "cfgdir";
         std::filesystem::create_directories(dir);
-        write("cfgdir/00-host.kdl", "schema-version 1\nrole \"client\"\nworkers 1\n");
+        write("cfgdir/00-host.kdl", "workers 1\n");
         write("cfgdir/10-in.kdl", "inbounds { inbound \"s\" type=\"socks5\" { listen host=\"127.0.0.1\" port=1080; authentication \"none\"; }; }\n");
         write("cfgdir/20-out.kdl", "outbounds { outbound \"direct\" type=\"direct\"; }\nrouting { final \"direct\"; }\n");
         auto m5 = cli::read_config_source(dir.string(), true, ov3.string());
@@ -461,8 +452,7 @@ host-override {
         check(!saw_old6 && saw_new6, "strip-tun #false after override TUN did not retain base TUN");
 
         // 7. Process singletons (sessions-per-listener, shutdown-grace-ms, tcp-splice-pipes) replace cleanly
-        auto base7 = write("base7.kdl", R"kdl(schema-version 1
-role "client"
+        auto base7 = write("base7.kdl", R"kdl(
 sessions-per-listener 128
 shutdown-grace-ms 1000
 tcp-splice-pipes 4

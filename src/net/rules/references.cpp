@@ -132,7 +132,7 @@ namespace rules {
             }
             return result;
         };
-        RuleSet result{.version=source.version};
+        RuleSet result{};
         for (auto const& rule:source.rules) {
             auto item=expand(expand,rule,1);
             if (!item) return std::unexpected(std::move(item.error()));

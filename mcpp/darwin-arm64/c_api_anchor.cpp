@@ -7,6 +7,7 @@ extern "C" __attribute__((used, visibility("default"))) void const* const nexus_
     reinterpret_cast<void const*>(&nexus_core_check_config),
     reinterpret_cast<void const*>(&nexus_core_request_stop),
     reinterpret_cast<void const*>(&nexus_core_request_reload),
+    reinterpret_cast<void const*>(&nexus_core_request_network_change),
     reinterpret_cast<void const*>(&nexus_core_is_running),
     reinterpret_cast<void const*>(&nexus_core_set_protect_fd_callback),
     reinterpret_cast<void const*>(&nexus_core_set_tun_fd),
@@ -23,8 +24,6 @@ extern "C" __attribute__((used, visibility("default"))) void const* const nexus_
     reinterpret_cast<void const*>(&nexus_core_compose_raw_kdl_override),
     reinterpret_cast<void const*>(&nexus_core_workspace_export_share),
     reinterpret_cast<void const*>(&nexus_core_workspace_import_share),
-    reinterpret_cast<void const*>(&nexus_core_workspace_seal_sync),
-    reinterpret_cast<void const*>(&nexus_core_workspace_open_sync),
     reinterpret_cast<void const*>(&nexus_core_workspace_seal_sync_v2),
     reinterpret_cast<void const*>(&nexus_core_workspace_open_sync_v2),
 };

@@ -110,7 +110,6 @@ internal object WorkspaceJsonDecoder {
             },
             interruptExistConnections = obj.optBoolean("interrupt_exist_connections", false),
             selectedTarget = obj.optString("selected_target", ""),
-            sortOrder = obj.optInt("sort_order", 0),
         )
     }
 
@@ -221,7 +220,6 @@ internal object WorkspaceJsonDecoder {
         endpointSystem = obj.optBoolean("endpoint_system", false),
         endpointInterfaceName = obj.optString("endpoint_interface_name", ""),
         endpointOnDemand = obj.optBoolean("endpoint_on_demand", false),
-        l3UdpMapping = obj.optString("l3_udp_mapping", ""),
         l3IdleTimeoutS = obj.optInt("l3_idle_timeout_s", 0).coerceAtLeast(0),
         tsControlUrl = obj.optString("ts_control_url", ""),
         tsAuthKey = obj.optString("ts_auth_key", ""),
@@ -285,8 +283,6 @@ internal object WorkspaceJsonDecoder {
         totalBytes = uObj.optLong("total_bytes", 0L),
         expireUnixSec = uObj.optLong("expire_unix_sec", 0L),
         profileTitle = uObj.optString("profile_title", ""),
-        webPageUrl = uObj.optString("web_page_url", ""),
-        supportUrl = uObj.optString("support_url", ""),
     )
 
     fun decodeSubscription(obj: JSONObject): SubscriptionItem {
@@ -304,7 +300,6 @@ internal object WorkspaceJsonDecoder {
             url = obj.optString("url", ""),
             moreUrls = readStringList(obj.optJSONArray("more_urls")),
             enabled = obj.optBoolean("enabled", true),
-            autoUpdateMinutes = obj.optInt("auto_update_minutes", 0),
             userAgent = obj.optString("user_agent", ""),
             requestHeaders = readStringMap(obj.optJSONObject("request_headers")),
             usage = if (uObj != null) decodeSubUsage(uObj) else SubscriptionUsage(),

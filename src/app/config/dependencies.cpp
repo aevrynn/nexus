@@ -440,21 +440,15 @@ namespace config {
                 return {};
             return std::unexpected("TLS certificate-provider references unconfigured provider: " + std::string(provider));
         };
-        auto check_quic_tls = [&](std::string_view kind, std::string_view provider,
-            std::vector<std::string> const& alpn) -> std::expected<void, std::string> {
-            if (auto ok = check_cert_provider(provider); !ok) return ok;
-            if (!alpn.empty()) return std::unexpected(std::string(kind) + " inbound does not support custom TLS alpn");
-            return {};
-        };
         for (auto const& in : config.inbounds) {
             if (in.vless) { if (auto ok = check_cert_provider(in.vless->certificate_provider); !ok) return ok;
                 if (in.vless->xhttp && in.vless->xhttp->endpoint.version == xhttp::HttpVersion::http3 && !in.vless->ech_key_file.empty())
                     return kdl::error("VLESS XHTTP HTTP/3 inbound does not support TLS ech-key-file"); }
             if (in.trojan) { if (auto ok = check_cert_provider(in.trojan->certificate_provider); !ok) return ok; }
             if (in.anytls) { if (auto ok = check_cert_provider(in.anytls->certificate_provider); !ok) return ok; }
-            if (in.hysteria2) { if (auto ok = check_quic_tls("Hysteria2", in.hysteria2->connection.certificate_provider, in.hysteria2->connection.alpn); !ok) return ok; }
-            if (in.tuic) { if (auto ok = check_quic_tls("TUIC", in.tuic->certificate_provider, in.tuic->alpn); !ok) return ok; }
-            if (in.masque) { if (auto ok = check_quic_tls("MASQUE", in.masque->certificate_provider, in.masque->alpn); !ok) return ok; }
+            if (in.hysteria2) { if (auto ok = check_cert_provider(in.hysteria2->connection.certificate_provider); !ok) return ok; }
+            if (in.tuic) { if (auto ok = check_cert_provider(in.tuic->certificate_provider); !ok) return ok; }
+            if (in.masque) { if (auto ok = check_cert_provider(in.masque->certificate_provider); !ok) return ok; }
             if (in.http) { if (auto ok = check_cert_provider(in.http->certificate_provider); !ok) return ok;
                 if (in.http->has_tls && in.http->http3 && !in.http->ech_key_file.empty())
                     return kdl::error("HTTP/3 inbound does not support TLS ech-key-file"); }

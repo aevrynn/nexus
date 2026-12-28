@@ -20,15 +20,22 @@ export namespace config::kdl {
     auto is_posix_absolute_path(std::string_view path) noexcept -> bool;
     auto absolute_path(std::string_view path) noexcept -> bool;
     auto endpoint_name(std::string_view name) -> bool;
-    auto version(Node const& node) -> bool;
     auto value(Node const& node) -> Value const*;
     auto integer(Node const& node) -> std::optional<std::uint64_t>;
     auto boolean(Node const& node) -> std::optional<bool>;
-    auto deployment_role(Node const& node) -> std::optional<std::string_view>;
     auto read_document(std::string_view input, std::size_t limit = 0) -> std::expected<glaze::KdlDocument, std::string>;
     auto parse_certificate_sha256(Node const& field, std::vector<std::array<std::uint8_t, 32>>& out)
         -> std::expected<void, std::string>;
     auto parse_alpn_list(Node const& node, std::vector<std::string>& out) -> std::expected<void, std::string>;
+    auto parse_shared_inbound_tls_field(Node const& field, std::string& provider, std::string& ech_key,
+        std::vector<std::string>* alpn, bool& cert_hot_reload, bool& reload_seen) -> std::expected<bool, std::string>;
+    auto parse_inbound_tls(Node const& node, std::string& cert, std::string& key, std::string& provider,
+        std::string& ech_key, bool& cert_hot_reload, std::vector<std::string>* alpn) -> std::expected<void, std::string>;
+    inline auto parse_inbound_tls(Node const& node, auto& cfg, std::vector<std::string>* alpn = nullptr)
+        -> std::expected<void, std::string> {
+        return parse_inbound_tls(node, cfg.certificate_file, cfg.private_key_file, cfg.certificate_provider,
+                                 cfg.ech_key_file, cfg.cert_hot_reload, alpn);
+    }
     auto parse_host_port_endpoint(std::string_view spec) -> std::optional<std::pair<std::string, std::uint16_t>>;
     auto parse_hex_bytes(std::string_view text, std::span<std::uint8_t> out) -> std::optional<std::size_t>;
     auto parse_duration_ms(std::string_view text) -> std::optional<std::uint32_t>;

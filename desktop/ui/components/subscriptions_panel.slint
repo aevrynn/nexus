@@ -334,11 +334,6 @@ export component SubscriptionsPanel inherits VerticalLayout {
                     clicked => { WorkspaceState.open-picker("sub-detour"); }
                 }
                 NexusInput {
-                    width: 118px; mono: true; input-height: 34px;
-                    text <=> WorkspaceState.sub-auto-min;
-                    placeholder-text: I18n.t("间隔 (分)", "Interval (m)");
-                }
-                NexusInput {
                     horizontal-stretch: 1; mono: true; input-height: 34px;
                     text <=> WorkspaceState.sub-include-regex;
                     placeholder-text: I18n.t("包含正则", "Include regex");

@@ -242,8 +242,7 @@ internal struct GroupEditorSheet: View {
                             filters: filters,
                             probe: WorkspaceGroupProbe(
                                 expectedStatus: probeExpectedStatus.trimmingCharacters(in: .whitespacesAndNewlines)
-                            ),
-                            sortOrder: workspace.groups.count
+                            )
                         )
                         onSave(grp)
                     }

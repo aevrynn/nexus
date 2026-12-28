@@ -195,13 +195,10 @@ namespace {
             "148B: compile_routes exposes distribution() and expands group members");
 
         auto ok_tun = config::parse_kdl(R"(
-schema-version 1
-role "client"
 inbounds {
     inbound "t" type="tun" {
         interface-name "utun0"
         inet4-address "172.19.0.1/30"
-        exclude-package "com.android.captiveportallogin"
         multi-queue #true
     }
 }
@@ -218,12 +215,9 @@ routing { final "direct" }
         expect(ok_tun.has_value(), ok_tun ? std::string_view("ok") : std::string_view(ok_tun.error()));
         if (ok_tun) {
             expect(ok_tun->direct_network && ok_tun->direct_network->strategy == Strategy::fallback, "148B: parsed fallback strategy");
-            expect(ok_tun->inbounds[0].tun->exclude_packages.size() == 1, "148B: parsed exclude-package");
             expect(ok_tun->inbounds[0].tun->multi_queue, "148C: parsed multi-queue");
         }
         auto ok_mptcp = config::parse_kdl(R"(
-schema-version 1
-role "client"
 inbounds {
     inbound "t" type="tun" {
         interface-name "utun0"
@@ -243,21 +237,18 @@ routing { final "direct" }
         if (ok_mptcp) {
             expect(ok_mptcp->inbounds[0].tun->exclude_mptcp && ok_mptcp->inbounds[0].tun->multi_queue, "148C: parsed exclude-mptcp & multi-queue");
         }
-        auto bad_strict = config::parse_kdl(R"(
-schema-version 1
-role "client"
+        auto bad_package = config::parse_kdl(R"(
 inbounds {
     inbound "t" type="tun" {
         interface-name "utun0"
         inet4-address "172.19.0.1/30"
-        strict-route #true
         exclude-package "com.example.app"
     }
 }
 outbounds { outbound "direct" type="direct"; }
 routing { final "direct" }
 )");
-        expect(!bad_strict.has_value(), "148B: strict-route + exclude-package must be rejected");
+        expect(!bad_package.has_value(), "native TUN rejects unsupported exclude-package");
     }
 
     auto test_nftables_mptcp_and_reject_guard() -> void {
@@ -291,8 +282,6 @@ routing { final "direct" }
             "148C: window expires after 30s");
 
         auto cfg = config::parse_kdl(R"(
-schema-version 1
-role "client"
 inbounds {
     inbound "socks" type="socks5" {
         listen host="127.0.0.1" port=1080
@@ -306,7 +295,7 @@ routing {
         - action="route-options" tls-record-fragment=#true tls-fragment-min=8 tls-fragment-max=24 tcp-prefix="47455420"
         - action="reject" method="drop"
         - action="reject" no-drop=#true
-        - action="route" outbound="direct"
+        - action="route" to="direct"
     }
 }
 )");
@@ -378,8 +367,6 @@ routing {
         expect(tls::fragment_tls_client_hello(plain, 2, 4) == plain, "148D: non-TLS left untouched");
 
         auto cert_cfg = config::parse_kdl(R"(
-schema-version 1
-role "client"
 certificate { ca-file "/etc/ssl/certs/test-ca.pem"; }
 ntp {
     server host="127.0.0.1" port=1123

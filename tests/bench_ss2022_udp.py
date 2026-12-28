@@ -44,8 +44,7 @@ def configs(root, method, *, uot=False):
         proxy = free_port(socket.SOCK_STREAM)
     transport = 'udp-over-tcp "v2"' if uot else 'udp-mode "native"'
     settings = f'method "2022-blake3-{method}"; key-file "{key}";'
-    server.write_text(f'''schema-version 1
-role "server"
+    server.write_text(f'''
 workers 1
 inbounds {{
   shadowsocks "ss" {{ listen host="{LOCAL}" port={port}; {settings} }}
@@ -53,8 +52,7 @@ inbounds {{
 outbounds {{ outbound "direct" type="direct"; }}
 routing {{ final "direct"; }}
 ''')
-    client.write_text(f'''schema-version 1
-role "client"
+    client.write_text(f'''
 workers 1
 inbounds {{
   inbound "local" type="socks5" {{ listen host="{LOCAL}" port={proxy}; authentication "none"; }}

@@ -1,6 +1,6 @@
 # Nexus 独立内核 KDL 2.0 主配置权威规范
 
-本文档为 Nexus 独立内核（`nexus`）主配置（`schema-version 1`）的权威总纲规范，与 `src/app/config/` 当前解析器源码 100% 一一对应。为便于逐字段查阅，完整配置手册按配置域拆分为 7 份互链规范：
+Nexus 主配置使用 KDL 2.0。下面按用途列出允许的顶层组件和各组件的字段说明。
 
 | 配置手册 | 覆盖范围 |
 | --- | --- |
@@ -10,7 +10,7 @@
 | **[`dns`、`fake-ip` 与 `routing` 参考](dns-and-routing.md)** | 13 类 DNS 服务器、FakeIP、乐观缓存、DNS 规则/响应匹配/预定义记录、路由嗅探默认项、`sub-rule`、7 种路由动作与全部谓词 |
 | **[顶层 `endpoints` 与 `certificate-providers` 参考](endpoints.md)** | 7 类 L3 端点（`wireguard`/`tailscale`/`openvpn-client`/`openvpn-server`/`openconnect`/`masque-client`/`masque-server`）、系统态 TUN 与 VPN DNS |
 | **[`services`、`http-clients`、`log`、`state` 与 `control` 参考](services.md)** | 8 类常驻服务（`memory-watchdog`/`ssmapi`/`sni-demux`/`acme`/`reverse-tunnel`/`bridge`/`tor`/`derp-server`）及日志/状态/控制面/HTTP 客户端/证书/NTP 全字段详表 |
-| **[规则集规范](rule-sets.md)** · **[配置示例目录](examples/README.md)** | `schema-version 2` 谓词规则集（9 种外部格式 + `inline`）、全部 40+ 谓词、BEVE/NXMM/SRS 离线互转与可校验 `.kdl` 示例 |
+| **[规则集规范](rule-sets.md)** · **[配置示例目录](examples/README.md)** | 谓词规则集（9 种外部格式 + `inline`）、全部 40+ 谓词、BEVE/NXMM/SRS 离线互转与可校验 `.kdl` 示例 |
 
 > **相关参考**：[CLI 参考](../reference/cli.md) · [HTTP 控制面参考](../reference/control-api.md) · [流式观测与 `/metrics`](../reference/control-api-streams.md) · [本地 IPC (`NEXUS/1`) 参考](../reference/ipc.md)
 
@@ -44,12 +44,10 @@
 
 ## 2. 顶层结构与进程级选项
 
-主配置**必须**包含：`schema-version 1`、`role`、（`inbounds` 或 `endpoints` 至少声明其一）、`outbounds`（必须含且仅含一个 `direct`）与 `routing`（必须含 `final`）。顶层直接书写单数 `inbound` / `outbound` / `endpoint` 会被明确拒绝。
+主配置需要 `outbounds` 和 `routing`，并至少声明一个入站或端点。`outbounds` 必须包含且仅包含一个 `direct`，`routing` 必须指定 `final`。顶层直接书写单数 `inbound` / `outbound` / `endpoint` 会被明确拒绝。
 
 | 顶层节点 | 必填 | 次数 | 语法、默认值与约束 | 详细文档 |
 | --- | --- | --- | --- | --- |
-| `schema-version` | **是** | 恰好 1 | 固定整数 `1`（无属性、无子节点；独立于规则集 `schema-version 2`）。 | 本文 §2 |
-| `role` | **是** | 恰好 1 | 字符串 `"client"` 或 `"server"`（仅校验存在性与枚举值，不限制启用组件组合）。 | 本文 §2 |
 | `workers` | 否 | `0..1` | 默认 `1`。详见 [§2.1 `workers` 解析规则](#21-workers-解析规则srcappconfigworkerscpp)；含 `tailscale` 端点时上限为 `16`。 | 本文 §2.1 |
 | `shutdown-grace-ms` | 否 | `0..1` | 整数 `0..30000`（未设置时常规停机默认 `0`，热换代监听器内部默认 `5000` ms）。 | 本文 §2 |
 | `sessions-per-listener` | 否 | `0..1` | 无符号整数 `0..4294967295`（默认 `0` = 不限；低内存环境可按需设置每监听器活跃会话预算）。 | 本文 §2 |
@@ -97,8 +95,8 @@
 | 5 | `outbounds` 中 `vless` | 直接写子节点 `uuid-file "/abs/path"` | 展开为 `authentication { uuid-file "/abs/path"; }`（不可与 `authentication` 共存）。**仅 `vless` 出站支持**，`trojan`/`anytls`/`hysteria2`/`shadowtls`/`tuic`/`naive` 必须显式写 `authentication`。 |
 | 6 | 策略组（4 类） | `members "a" "b" "c"`、`use "p1" "p2"` | 分别展开为多条 `member "a"; member "b"; ...` 与 `use "p1"; use "p2"; ...`。 |
 | 7 | `http-clients {}` | `default "<client-name>"` | 提升为全局默认 HTTP 客户端（供 `rulesets` 远程规则集与 `proxy-providers` HTTP 源回退使用）。旧版 `client "<name>"` 子节点已被拒绝。 |
-| 8 | `dns {}` | `servers { <type> "<name>" ... }`、`default "<srv>"`、`rulesets { <name> ... }`、`rules { - <pred> v1 v2 to="srv" rcode="..." }` | `servers` 展开为 `server "<name>" type="<type>"`；`default` 提升为全局默认域名解析器；`rulesets` 提升元数据子节点为属性；`rules` 中 `to=` → `server=`、`rcode=` → `predefined-rcode=` / `reject-rcode=`、无参布尔谓词补 `#true`、多参谓词展开为 `or {}`（多值 `rule-set` 复制为多条规则，不可与 `invert=#true`/`tag=`/`logic="or"` 同用）。 |
-| 9 | `routing {}` | `rulesets { <name> ... }`、`sub-rule "<name>" { - ... }`、`rules { - <action\|pred> ... to="ob" invert=#true; - final "ob" }` | `to=` → `outbound=`；`invert=#true` 自动包装 `not {}`；`- final "<ob>"` 提升至 `routing { final "<ob>" }`；`sub-rule` 静态内联展开（最大嵌套深度 `8`、防环、每次顶层调用最多展开 `4,000,000` 项）；省略 `rules` 属性时自动注入 `sniff-timeout-ms=300 unknown="skip" udp=#true`。 |
+| 8 | `dns {}` | `servers { <type> "<name>" ... }`、`default "<srv>"`、`rulesets { <name> ... }`、`rules { - <pred> v1 v2 to="srv" }` | `servers` 展开为 `server "<name>" type="<type>"`。`default` 提升为全局默认域名解析器。`rulesets` 提升元数据子节点为属性。无参布尔谓词补 `#true`，多参谓词展开为 `or {}`。多值 `rule-set` 复制为多条规则，不可与 `invert=#true` 或 `tag=` 同用。 |
+| 9 | `routing {}` | `rulesets { <name> ... }`、`sub-rule "<name>" { - ... }`、`rules { - <action\|pred> ... to="ob" invert=#true; - final "ob" }` | `invert=#true` 自动包装 `not {}`。`- final "<ob>"` 提升至 `routing { final "<ob>" }`。`sub-rule` 静态内联展开（最大嵌套深度 `8`、防环、每次顶层调用最多展开 `4,000,000` 项）。省略 `rules` 属性时自动注入 `sniff-timeout-ms=300 unknown="skip" udp=#true`。 |
 
 ---
 
@@ -108,7 +106,7 @@
 
 1. **全局唯一命名空间**：`direct`、`block`、全部 13 类代理出站、4 类策略组及全部 7 类 `endpoints` 共享唯一 `<tag>` 命名空间，禁止重名。
 2. **未引用叶出站拒绝**：除 `direct`、`block` 与 `endpoints` 外，每个物理代理叶出站**必须**被至少一处引用（`routing.final`、`routing.global-outbound`、某条路由规则、某个策略组、某个 `detour`、某个 `http-client` 或某个 DNS `detour`），否则加载报错。
-3. **统一无环 DAG 校验**：跨策略组成员、出站/端点 `detour` 与 `bootstrap-resolver`、DNS `domain-resolver` 与 `detour`、DNS `view` 构建统一依赖图（最大 `131,072` 节点、`2,097,152` 边），存在任何环路即拒绝加载。入站 `detour` 另做独立无环校验（禁止自指、禁止指向 `tun`）。
+3. **统一无环 DAG 校验**：跨策略组成员、出站/端点 `detour` 与 `domain-resolver`、DNS `domain-resolver` 与 `detour`、DNS `view` 构建统一依赖图（最大 `131,072` 节点、`2,097,152` 边），存在任何环路即拒绝加载。入站 `detour` 另做独立无环校验（禁止自指、禁止指向 `tun`）。
 4. **`detour` 约束**：
    - 出站/端点的 `detour` 目标不能为 `block`，也不能为自动策略组（`fallback` / `url-test` / `load-balance`），仅允许叶出站、可路由端点或手动 `selector`。
    - **凡配置了 `detour` 的出站或端点，严禁再设置任何底层物理套接字选项或 `tcp-fast-open`**（这些物理选项应配置在最外层落地出站上）。
@@ -142,8 +140,6 @@
 ### 6.1 现代桌面/路由客户端（TUN + FakeIP + REALITY + Hysteria 2 + 策略组 + 控制面）
 
 ```kdl
-schema-version 1
-role "client"
 workers "auto"
 shutdown-grace-ms 5000
 

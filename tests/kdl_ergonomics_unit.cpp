@@ -15,8 +15,6 @@ int main() {
     // 1. Canonical vs ergonomic full equivalence (inbounds/outbounds/host:port/members/dns/routing).
     {
         constexpr std::string_view canonical_kdl = R"kdl(
-schema-version 1
-role "client"
 workers 2
 inbounds {
     inbound "socks-in" type="socks5" {
@@ -48,8 +46,8 @@ dns {
         udp "cf" host="1.1.1.1" port=53
     }
     rules {
-        - domain-suffix="internal.example" server="sys"
-        - domain="one.one.one.one" server="sys"
+        - domain-suffix="internal.example" to="sys"
+        - domain="one.one.one.one" to="sys"
     }
     final "cf"
 }
@@ -60,23 +58,23 @@ routing {
     rules sniff-timeout-ms=300 unknown="skip" udp=#true {
         - action="sniff"
         - action="resolve" route-only=#true
-        - action="route" outbound="direct" {
+        - action="route" to="direct" {
             or {
                 domain-suffix "lan"
                 domain-suffix "local"
             }
         }
-        - action="route" rule-set="geo-ads" outbound="block"
+        - action="route" rule-set="geo-ads" to="block"
         - action="reject" method="drop" {
             domain "blocked.test"
         }
         - action="hijack-dns" {
             port 53
         }
-        - action="bypass" outbound="direct" {
+        - action="bypass" to="direct" {
             dscp 46 48
         }
-        - action="route" outbound="direct" {
+        - action="route" to="direct" {
             source-port 5000
         }
     }
@@ -85,8 +83,6 @@ routing {
 )kdl";
 
         constexpr std::string_view ergonomic_kdl = R"kdl(
-schema-version 1
-role "client"
 workers 2
 inbounds {
     socks5 "socks-in" {
@@ -175,8 +171,6 @@ routing {
     // 2. Expanded typed group names (naive, shadowtls, tuic, masque, wireguard, ssh, reality fallback host:port).
     {
         constexpr std::string_view expanded_kdl = R"kdl(
-schema-version 1
-role "client"
 inbounds {
     fixed-tcp "redir" {
         listen "127.0.0.1:1082"
@@ -229,7 +223,7 @@ routing {
     // 3. Negative / malformed shorthand rejection.
     {
         auto base = [](std::string_view extra) {
-            return std::string("schema-version 1\nrole \"client\"\ninbounds { socks5 \"s\" { listen \"127.0.0.1:1080\"; authentication \"none\"; }; }\noutbounds { direct; }\n") + std::string(extra);
+            return std::string("inbounds { socks5 \"s\" { listen \"127.0.0.1:1080\"; authentication \"none\"; }; }\noutbounds { direct; }\n") + std::string(extra);
         };
         std::string const invalid_cases[] = {
             base("routing { rules { - sniff; }; tcp-program sniff-timeout-ms=100 unknown=\"skip\" {}; final \"direct\"; }\n"),
@@ -239,10 +233,10 @@ routing {
             base("routing { rules { - domain \"a.test\"; }; final \"direct\"; }\n"),
             base("routing { final \"direct\"; final \"direct\"; }\n"),
             base("routing { rulesets { s path=\"/tmp/s.kdl\" format=\"kdl\"; }; rule kind=\"rule-set\" value=\"s\" outbound=\"direct\"; final \"direct\"; }\n"),
-            "schema-version 1\nrole \"client\"\ninbounds { socks5 \"s\" { listen \"::1:1080\"; authentication \"none\"; }; }\noutbounds { direct; }\nrouting { final \"direct\"; }\n",
-            "schema-version 1\nrole \"client\"\ninbounds { socks5 \"s\" { listen \"127.0.0.1:0\"; authentication \"none\"; }; }\noutbounds { direct; }\nrouting { final \"direct\"; }\n",
-            "schema-version 1\nrole \"client\"\ninbounds { socks5 \"s\" { listen \"[127.0.0.1]:1080\"; authentication \"none\"; }; }\noutbounds { direct; }\nrouting { final \"direct\"; }\n",
-            "schema-version 1\nrole \"client\"\ndns { servers { local \"a\"; }; rules { - domain \"x.test\" to=\"a\" server=\"a\"; }; }\ninbounds { socks5 \"s\" { listen \"127.0.0.1:1080\"; authentication \"none\"; }; }\noutbounds { direct; }\nrouting { final \"direct\"; }\n",
+            "inbounds { socks5 \"s\" { listen \"::1:1080\"; authentication \"none\"; }; }\noutbounds { direct; }\nrouting { final \"direct\"; }\n",
+            "inbounds { socks5 \"s\" { listen \"127.0.0.1:0\"; authentication \"none\"; }; }\noutbounds { direct; }\nrouting { final \"direct\"; }\n",
+            "inbounds { socks5 \"s\" { listen \"[127.0.0.1]:1080\"; authentication \"none\"; }; }\noutbounds { direct; }\nrouting { final \"direct\"; }\n",
+            "dns { servers { local \"a\"; }; rules { - domain \"x.test\" to=\"a\" server=\"a\"; }; }\ninbounds { socks5 \"s\" { listen \"127.0.0.1:1080\"; authentication \"none\"; }; }\noutbounds { direct; }\nrouting { final \"direct\"; }\n",
         };
         for (std::size_t i = 0; i < std::size(invalid_cases); ++i) {
             require(!config::parse_kdl(invalid_cases[i]).has_value(),
@@ -251,8 +245,7 @@ routing {
     }
 
     {
-        std::string input=R"kdl(schema-version 1
-role "client"
+        std::string input=R"kdl(
 inbounds { socks5 "s" { listen "127.0.0.1:1080"; authentication "none"; }; }
 outbounds { direct; }
 routing {

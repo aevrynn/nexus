@@ -208,7 +208,7 @@ export namespace openvpn {
         std::optional<Cipher> cipher;
         std::optional<std::uint16_t> mtu;
         std::optional<std::uint16_t> ping_s;
-        std::optional<std::uint16_t> ping_restart_s;
+        std::optional<std::uint32_t> ping_restart_s;
         std::optional<std::array<std::uint8_t, 4>> netmask_v4;
         std::uint8_t prefix_v6 = 64;
         std::optional<std::array<std::uint8_t, 4>> gateway_v4;
@@ -259,7 +259,7 @@ export namespace openvpn {
         }
     };
 
-    inline auto apply_push_keepalive(std::uint16_t& ping_s, std::uint16_t& ping_restart_s,
+    inline auto apply_push_keepalive(std::uint16_t& ping_s, std::uint32_t& ping_restart_s,
                                      PushConfig const& pushed) noexcept -> void {
         if (pushed.ping_s) ping_s = *pushed.ping_s;
         if (pushed.ping_restart_s) ping_restart_s = *pushed.ping_restart_s;

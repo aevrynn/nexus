@@ -39,7 +39,7 @@ int main() {
     auto different_literal=allowed;different_literal.address[3]=2;
     n::UdpTarget fixed{n::UdpTargetKind::ipv4,std::span(allowed.address).first(4),allowed.port};
     if(n::udp_validate_candidate(fixed,different_literal) || !n::udp_validate_candidate(fixed,allowed))return 15;
-    r::RuleSet source{{{"and","",{{"source-ip-cidr","192.0.2.0/24",{}},{"source-port","5000",{}}}}},2};
+    r::RuleSet source{{{"and","",{{"source-ip-cidr","192.0.2.0/24",{}},{"source-port","5000",{}}}}}};
     auto source_policy=r::RouteProgram::compile_policy(std::array{r::ProgramRule{source,{r::ProgramActionKind::route,1}}},0,2,r::SourceMetadata::provided);
     n::UdpEndpoint sender{4,{192,0,2,4},5000};
     if (!source_policy || n::udp_select_preflight(*source_policy,domain,&sender).error()!=n::UdpRouteError::blocked ||
@@ -61,7 +61,7 @@ int main() {
     if (auth.accepts(allowed) || auth.begin(allowed).error()!=n::UdpAuthorizationError::closed) return 8;
     // Regression (HIGH #2): negated-domain block rule MUST block numeric IPv4/IPv6 UDP targets
     // while still allowing matching domains.
-    r::RuleSet not_ok{{{"not","",{{"domain-suffix","ok.test",{}}}}},2};
+    r::RuleSet not_ok{{{"not","",{{"domain-suffix","ok.test",{}}}}}};
     auto neg_policy=r::RouteProgram::compile_policy(std::array{r::ProgramRule{not_ok,{r::ProgramActionKind::route,1}}},0,2);
     if (!neg_policy) return 16;
     n::UdpTarget num_v4{n::UdpTargetKind::ipv4,std::span(allowed.address).first(4),53};

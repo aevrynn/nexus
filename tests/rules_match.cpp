@@ -49,8 +49,7 @@ namespace {
 
 int main() {
     test_domain_regexes();
-    constexpr auto source = R"(schema-version 2
-kind "predicate"
+    constexpr auto source = R"(
 rule type="ip-cidr" value="10.123.45.67/8"
 rule type="domain-suffix" value="Example.COM"
 rule type="domain-suffix" value="sub.example.com"

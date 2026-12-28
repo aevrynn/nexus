@@ -90,8 +90,6 @@ namespace f3_reload_r2_b2_detail {
         // 4) M-12b: build_relay_dns_routing marks endpoint DNS servers as synthetic_placeholder so 127.0.0.1 never leaks!
         {
             auto cfg = config::parse_kdl(R"kdl(
-                schema-version 1
-                role "client"
                 dns {
                     servers {
                         tailscale "ts-dns" endpoint="ts0"
@@ -159,8 +157,6 @@ namespace f3_reload_r2_b2_detail {
         // 6) R3 H-2: prepare_dns_transport_snapshot rebuilds whenever SharedOutboundsHandle or config_generation changes!
         {
             auto cfg = config::parse_kdl(R"kdl(
-                schema-version 1
-                role "client"
                 dns { servers { udp "d" host="127.0.0.1" port=53 detour="g"; }; final "d"; }
                 inbounds { socks5 "s" { listen "127.0.0.1:1080"; authentication "none"; } }
                 outbounds { direct "direct"; selector "g" { member "direct"; selected "direct"; } }

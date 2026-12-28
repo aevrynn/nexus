@@ -98,9 +98,9 @@ namespace config {
                 auto value=scalar(child);
                 if (result.detour || !value || !valid_name(*value)) return error("invalid vless detour");
                 result.detour=*value;
-            } else if (child.name == "bootstrap-resolver" || child.name=="domain-resolver") {
+            } else if (child.name=="domain-resolver") {
                 auto value=scalar(child);
-                if (result.bootstrap_resolver || !value || !valid_name(*value)) return error("invalid vless bootstrap-resolver");
+                if (result.bootstrap_resolver || !value || !valid_name(*value)) return error("invalid vless domain-resolver");
                 result.bootstrap_resolver=*value;
             } else if (child.name == "tcp-fast-open") {
                 if (fast_open || child.tag || !child.properties.empty() || !child.children.empty() || child.arguments.size()!=1 ||

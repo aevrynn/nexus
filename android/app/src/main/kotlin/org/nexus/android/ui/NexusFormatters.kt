@@ -71,6 +71,9 @@ internal fun formatCanonicalGroupLabel(tag: String, displayName: String = ""): S
     return cleanName.ifBlank { cleanTag }
 }
 
+private val rawKdlRouting = Regex("""(?:^|[;\n}])\s*routing\s*\{""")
+private val rawKdlOutbounds = Regex("""(?:^|[;\n}])\s*outbounds\s*\{""")
+
 // URI-backed clipboard entries may require a ContentResolver read.
 internal suspend fun Context.readClipboardText(): String = withContext(Dispatchers.IO) {
     try {
@@ -95,7 +98,7 @@ internal suspend fun importClipboardPayload(
     return when {
         trimmed.startsWith(WorkspaceSyncBridge.SHARE_URI_PREFIX) -> onImportWorkspaceShare(trimmed)
         trimmed.startsWith("{") && trimmed.contains("\"schema_version\"") -> onImportWorkspaceBackup(trimmed)
-        trimmed.contains("schema-version") || (trimmed.contains("routing {") && trimmed.contains("outbound ")) ->
+        rawKdlRouting.containsMatchIn(trimmed) && rawKdlOutbounds.containsMatchIn(trimmed) ->
             onImportRawConfig(trimmed)
         (lower.startsWith("https://") || lower.startsWith("http://127.0.0.1")) && !lower.contains("@") ->
             onImportSubscription("订阅", trimmed)

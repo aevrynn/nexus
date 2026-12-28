@@ -35,7 +35,7 @@ extern "C" int LLVMFuzzerTestOneInput(std::uint8_t const* data, std::size_t size
 
 #ifndef NEXUS_LIBFUZZER
 auto main(int argc, char** argv) -> int {
-    std::string_view const smoke = "\x00schema-version 1\nrole \"client\"\n";
+    std::string_view const smoke = "\x00";
     for (std::uint8_t s = 0; s < 9; ++s) {
         std::vector<std::uint8_t> copy(smoke.begin(), smoke.end());
         copy[0] = s;

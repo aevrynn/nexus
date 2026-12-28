@@ -16,10 +16,7 @@ export struct WorkspaceGroupRow {
     id: string,
     tag: string,
     name: string,
-    mode: string,
     member-count: int,
-    selected-id: string,
-    selected-name: string,
     canonical: bool,
 }
 
@@ -27,32 +24,21 @@ export struct WorkspaceSubRow {
     id: string,
     name: string,
     kind: string,             // "node_list" | "full_config"
-    full-config-mode: string, // "imported_graph" | "raw_kdl"
     url: string,
     node-count: int,
     quota-text: string,
     quota-ratio: float,
     expire-text: string,
     updated-at-text: string,
-    default-detour-id: string,
     default-detour-name: string,
     default-detour-broken: bool,
-    auto-update-min: int,
-    include-regex: string,
-    exclude-regex: string,
-    user-agent: string,
-    enabled: bool,
 }
 
 export struct WorkspaceRoutingRow {
     id: string,
     name: string,
-    default-target: string,
-    default-target-name: string,
-    domain-strategy: string,
     rule-count: int,
     active: bool,
-    source-sub-id: string,
 }
 
 export struct WorkspaceRuleRow {
@@ -63,26 +49,19 @@ export struct WorkspaceRuleRow {
     match-summary: string,
     probe-domain: string,
     process-summary: string,
-    tls-fragment: bool,
     locked: bool,
     enabled: bool,
 }
 
 export struct WorkspaceRuleSetRow {
     tag: string,
-    source-type: string,
     format: string,
     locator: string,
-    http-client: string,
-    update-min: int,
 }
 
 export struct WorkspaceRawConfigRow {
     id: string,
     name: string,
-    subscription-id: string,
-    untrusted: bool,
-    override-dns: bool,
     active: bool,
     line-count: int,
 }
@@ -178,7 +157,6 @@ export global WorkspaceState {
     in-out property <string> sub-url: "";
     in-out property <string> sub-detour-id: "";
     in-out property <string> sub-detour-name: "";
-    in-out property <string> sub-auto-min: "0";
     in-out property <string> sub-include-regex: "";
     in-out property <string> sub-exclude-regex: "";
     in-out property <string> sub-user-agent: "";

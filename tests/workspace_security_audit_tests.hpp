@@ -106,7 +106,7 @@ namespace {
         constexpr std::string_view kOvpnWs = R"({"schema_version":2,"subscriptions":[{"id":"sub_ov","name":"OV","kind":"node_list"}]})";
         constexpr std::string_view kOvpnBody =
             "client\ndev tun\nproto udp\nremote a.ovpn.test 443 tcp\nremote b.ovpn.test 1194\n"
-            "remote-random\nreneg-bytes 4194304\nreneg-pkts 12000\n"
+            "remote-random\nreneg-bytes 4194304\nreneg-pkts 12000\nping-restart 65536\n"
             "pull-filter accept \"route 10.0.\"\npull-filter reject \"redirect-gateway\"\n"
             "<ca>\n-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n</ca>\n";
         auto ref = provider::refresh_workspace_subscription(
@@ -118,6 +118,7 @@ namespace {
         require(ov && ov->transport == config::OpenVpnTransport::udp &&
                 ov->servers.size() == 2 && ov->servers[0].transport == config::OpenVpnTransport::tcp &&
                 !ov->servers[1].transport.has_value() && ov->remote_random &&
+                ov->keepalive_s == 10 && ov->keepalive_timeout_s == 65536 &&
                 ov->reneg_bytes == 4194304ull && ov->reneg_pkts == 12000ull &&
                 ov->pull_filters.size() == 2,
                 "C-M2/C-M4 OpenVPN multi-remote + remote-random + reneg + pull-filter preserved");
@@ -160,7 +161,7 @@ namespace {
                "allowed_ips":["10.8.0.0/24"],"keepalive_s":30}]}
           }}]})json");
         auto const* wg = native_cfg.endpoints.empty() ? nullptr : std::get_if<config::WireGuardEndpoint>(&native_cfg.endpoints[0].config);
-        require(wg && wg->peers.size() == 2 && wg->listen_port == 51822 &&
+        require(wg && wg->peers.size() == 2 && wg->tcp_options.binding.udp_bind_port == 51822 &&
                 wg->peers[0].keepalive_s == 25 && wg->peers[0].reserved == std::array<std::uint8_t, 3>{1, 2, 3} &&
                 wg->peers[1].port == 51821 && wg->peers[1].allowed_ips == std::vector<std::string>{"10.8.0.0/24"},
                 "WireGuard native peer ACLs preserved in Workspace v2");
@@ -201,7 +202,7 @@ namespace {
         require(!rb.secret_files.empty() && std::filesystem::is_regular_file(rb.secret_files.front()),
                 "C-M7 shared secret file exists on disk after earlier node rollback");
 
-        // C-M14 + C-M8: All 5 Apple extra settings + KDL 2.0 control/bidi display name escaping
+        // C-M14 + C-M8: Apple extra settings + KDL 2.0 control/bidi display name escaping
         constexpr std::string_view kAppleWs = R"json({
           "schema_version": 2,
           "outbounds": [
@@ -210,13 +211,13 @@ namespace {
                       "password": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                       "extra": {"wg_peer_public_key": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
                                 "wg_local_addresses": ["10.9.0.2/32"], "wg_keepalive_s": 25,
-                                "l3_udp_mapping": "address-dependent", "l3_idle_timeout_s": 300}}},
+                                "endpoint_on_demand": true, "l3_idle_timeout_s": 300}}},
             {"id": "ob_mq1", "tag": "ob_mq1", "name": "MQ", "kind": "protocol",
              "node": {"protocol": "masque-client", "server": "mq.example.test", "port": 443, "password": "tok",
                       "tls": {"enabled": true, "sni": "mq.example.test", "alpn": ["h3"]},
                       "extra": {"masque_authority": "mq.example.test", "masque_version": 3,
                                 "masque_disable_version_fallback": true, "masque_local_addresses": ["10.90.0.2/32"],
-                                "l3_udp_mapping": "address-port-dependent", "l3_idle_timeout_s": 180}}},
+                                "endpoint_on_demand": true, "l3_idle_timeout_s": 180}}},
             {"id": "ob_sn4", "tag": "ob_sn4", "name": "Snell4\u2028\u202eBidi", "kind": "protocol",
              "node": {"protocol": "snell", "server": "sn.example.test", "port": 8388, "password": "psk",
                       "extra": {"snell_version": 4, "snell_obfs": "http", "snell_obfs_host": "cdn.test",
@@ -234,23 +235,23 @@ namespace {
         auto const* wg1 = std::get_if<config::WireGuardEndpoint>(&ap_cfg.endpoints[0].config);
         auto const* mq1 = std::get_if<config::MasqueClientEndpoint>(&ap_cfg.endpoints[1].config);
         require(wg1 && wg1->keepalive_s == 25 &&
-                wg1->l3.udp_mapping == config::UdpNatBehavior::address_dependent && wg1->l3.idle_timeout_s == 300,
-                "C-M14 wg_keepalive_s + l3_udp_mapping + l3_idle_timeout_s parsed");
+                wg1->l3.on_demand && wg1->l3.idle_timeout_s == 300,
+                "C-M14 WireGuard keepalive and idle timeout parsed");
         require(mq1 && mq1->disable_version_fallback &&
-                mq1->l3.udp_mapping == config::UdpNatBehavior::address_port_dependent && mq1->l3.idle_timeout_s == 180,
+                mq1->l3.on_demand && mq1->l3.idle_timeout_s == 180,
                 "C-M14 masque_disable_version_fallback + l3 options parsed");
         require(ap_cfg.snell_outbounds[0].config.obfs_uri == "/v4-custom", "C-M14 snell_obfs_uri parsed");
 
-        // Share round-trip preserves all 5 Apple settings
+        // Share round-trip preserves Apple settings
         auto exp = provider::export_workspace_share(kAppleWs, {"ob_wg1", "ob_mq1", "ob_sn4"});
         require(exp.ok && exp.exported_count == 3, "C-M14 share export ok");
         auto imp = provider::import_workspace_share(R"({"schema_version":2,"outbounds":[]})", exp.uri);
         require(imp.ok && imp.imported_ids.size() == 3, "C-M14 share import ok");
         auto [rt_res, rt_cfg] = compose_ok(imp.workspace_json);
         require(rt_res.kdl.contains("keepalive-s 25") && rt_res.kdl.contains("disable-version-fallback #true") &&
-                rt_res.kdl.contains("obfs-uri \"/v4-custom\"") && rt_res.kdl.contains("udp-mapping \"address-dependent\"") &&
+                rt_res.kdl.contains("obfs-uri \"/v4-custom\"") && rt_res.kdl.contains("on-demand #true") &&
                 rt_res.kdl.contains("idle-timeout-s 300"),
-                "C-M14 share round-trip preserves all 5 Apple fields");
+                "C-M14 share round-trip preserves Apple fields");
 
         // Out-of-range l3_idle_timeout_s fails closed
         constexpr std::string_view kBadL3 = R"json({

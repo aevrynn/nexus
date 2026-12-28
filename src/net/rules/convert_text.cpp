@@ -65,7 +65,7 @@ namespace rules {
 
     auto parse_domain_list(std::string_view input, bool lenient) -> std::expected<RuleSet, Error> {
         if (input.size() > max_input_bytes) return std::unexpected(Error{ErrorCode::limit, "domain list exceeds 256 MiB"});
-        RuleSet set{{}, 2};
+        RuleSet set{};
         bool seen_payload = false;
         while (!input.empty()) {
             auto nl = input.find('\n');
@@ -102,7 +102,7 @@ namespace rules {
 
     auto parse_ipcidr_list(std::string_view input, bool lenient) -> std::expected<RuleSet, Error> {
         if (input.size() > max_input_bytes) return std::unexpected(Error{ErrorCode::limit, "IP CIDR list exceeds 256 MiB"});
-        RuleSet set{{}, 2};
+        RuleSet set{};
         bool seen_payload = false;
         while (!input.empty()) {
             auto nl = input.find('\n');
@@ -128,7 +128,7 @@ namespace rules {
 
     auto parse_classical_list(std::string_view input, bool lenient) -> std::expected<RuleSet, Error> {
         if (input.size() > max_input_bytes) return std::unexpected(Error{ErrorCode::limit, "classical list exceeds 256 MiB"});
-        RuleSet set{{}, 2};
+        RuleSet set{};
         bool seen_payload = false;
         while (!input.empty()) {
             auto nl = input.find('\n');
@@ -244,7 +244,7 @@ namespace rules {
             if (!push_unique(is_allow ? allow : block, std::move(rule)))
                 return std::unexpected(Error{ErrorCode::limit, "rule count exceeds limit"});
         }
-        RuleSet set{{}, 2};
+        RuleSet set{};
         if (allow.empty()) {
             set.rules = std::move(block);
         } else if (!block.empty()) {
@@ -256,7 +256,7 @@ namespace rules {
     }
 
     auto merge_rule_sets(std::span<RuleSet const> sets) -> std::expected<RuleSet, Error> {
-        RuleSet out{{}, 2};
+        RuleSet out{};
         containers::FlatHashMap<std::string, std::uint8_t, containers::FlatStringHash, std::equal_to<>> seen;
         std::string key;
         for (auto const& set : sets) {
