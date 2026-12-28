@@ -284,6 +284,7 @@ export namespace cli::run_detail {
             snap.control_generation = operations.generation();
             snap.quic_excessive_load = quic::excessive_load_total();
             snap.dns_detour_timeouts = detour_timeouts();
+            snap.dns_detour_connect_timeouts = detour_connect_timeouts();
             snap.groups_version = health ? health->version() : 0;
             auto rs = operations.reload_status();
             snap.reload = {rs.last_operation_id, std::move(rs.last_state), rs.restart_required, std::move(rs.restart_reasons)};

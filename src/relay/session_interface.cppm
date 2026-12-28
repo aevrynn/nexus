@@ -9,6 +9,7 @@ import relay.request_backend;
 import relay.session_quota;
 import relay.principal_limits;
 import relay.dns_state;
+import net.connect_stage;
 import net.principal_bytes;
 import net.stream_relay;
 import net.udp_route;
@@ -326,6 +327,7 @@ namespace relay {
         bool closed = false;
         bool done = false;
         bool http_draining = false;
+        net::ConnectStage connect_stage = net::ConnectStage::other;
         Clock::time_point half_close_started{};
         std::chrono::milliseconds half_close_timeout{15000};
         Clock::time_point http_drain_started{};

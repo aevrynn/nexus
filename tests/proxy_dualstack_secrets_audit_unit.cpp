@@ -229,8 +229,8 @@ namespace {
         check(rulefile::read_regular_file(sec1.string()) == "pw-init-v1", "R6-1: v1 secret preserved");
     }
 
-    // R6-2 [P2]: Normal proxy DNS switching single-stack -> dual-stack re-matches newly added address family rules.
-    auto test_r6_2_proxy_single_to_dual_rematches_family() -> void {
+    // R6-2 [P2]: A resolve override selects both address families before DNS routing.
+    auto test_r6_2_proxy_dual_stack_resolve_override() -> void {
         struct CountingDns {
             Fd sock; std::uint16_t port = 0; std::atomic<bool> stop{false}; std::jthread thr;
             std::atomic<int> a_hits{0}, aaaa_hits{0};
@@ -277,16 +277,21 @@ dns {{
     udp "upB" host="127.0.0.1" port={}
   }}
   rules {{
-    - domain="dual.test" query-type="A" server="upA" strategy="prefer-ipv4"
+    - domain="dual.test" query-type="A" server="upA"
     - domain="dual.test" query-type="AAAA" server="upB"
-    - domain="pref6.test" query-type="A" server="upA4" strategy="prefer-ipv6"
+    - domain="pref6.test" query-type="A" server="upA4"
     - domain="pref6.test" query-type="AAAA" server="upB"
-    - domain="rej6.test" query-type="A" server="upA4" strategy="prefer-ipv4"
+    - domain="rej6.test" query-type="A" server="upA4"
     - domain="rej6.test" query-type="AAAA" action="reject"
   }}
   final "upA"
 }}
-routing {{ final "direct"; }}
+routing {{ rules {{
+    - action="resolve" strategy="prefer-ipv4" {{ domain "dual.test"; }}
+    - action="resolve" strategy="prefer-ipv6" {{ domain "pref6.test"; }}
+    - action="resolve" strategy="prefer-ipv4" {{ domain "rej6.test"; }}
+    - action="route" outbound="direct"
+  }}; final "direct"; }}
 )kdl", upA.port, upA4.port, upB.port);
         auto host = start_socks_host(kdl);
         if (!host) return;
@@ -473,7 +478,7 @@ auto main() -> int {
     check(!rulefile::read_password_file(tmp.path.string()) && !rulefile::read_private_file(tmp.path.string()),
           "reject credential directories");
     test_r6_1_print_merged_persists_secrets(tmp);
-    test_r6_2_proxy_single_to_dual_rematches_family();
+    test_r6_2_proxy_dual_stack_resolve_override();
     run_r6_3_case("address", false);
     run_r6_3_case("response", true);
     test_r6_4_and_r6_5_cross_manager_and_many_secrets(tmp);

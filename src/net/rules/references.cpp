@@ -88,6 +88,7 @@ namespace rules {
             compiled->uses_process_ |= set.tail->uses_process_;
             compiled->uses_source_uid_ |= set.tail->uses_source_uid_;
             compiled->uses_dns_context_ |= set.tail->uses_dns_context_;
+            compiled->uses_query_type_ |= set.tail->uses_query_type_;
         }
         compiled->mapped_sets_ = std::move(tables);
         matcher_ = std::move(*compiled);

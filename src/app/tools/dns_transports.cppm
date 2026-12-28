@@ -6,6 +6,7 @@ import dns.input_budget;
 import dns.message;
 import dns.quic_query;
 import functional;
+import net.connect_stage;
 import platform.ip_address;
 import platform.socket_options;
 import relay;
@@ -91,12 +92,19 @@ export namespace cli {
         static std::array<std::atomic<std::uint64_t>, 3> counters{};
         return counters;
     }
-    inline auto detour_timeouts() noexcept -> std::array<std::uint64_t, 3> {
-        std::array<std::uint64_t, 3> totals{};
+    inline auto detour_connect_timeout_counts() noexcept -> auto& {
+        static std::array<std::atomic<std::uint64_t>, net::connect_stage_names.size()> counters{};
+        return counters;
+    }
+    template<std::size_t N>
+    inline auto read_detour_counts(std::array<std::atomic<std::uint64_t>, N> const& counts) noexcept {
+        std::array<std::uint64_t, N> totals{};
         for (std::size_t i = 0; i < totals.size(); ++i)
-            totals[i] = detour_timeout_counts()[i].load(std::memory_order_relaxed);
+            totals[i] = counts[i].load(std::memory_order_relaxed);
         return totals;
     }
+    inline auto detour_timeouts() noexcept { return read_detour_counts(detour_timeout_counts()); }
+    inline auto detour_connect_timeouts() noexcept { return read_detour_counts(detour_connect_timeout_counts()); }
 
     [[nodiscard]] auto convert_mdns_response(dns::Question const& question, std::uint16_t id,
         std::span<std::uint8_t const> mdns_wire) -> std::expected<std::optional<dns::Response>, dns::detail::UdpError>;

@@ -2,6 +2,7 @@ export module metrics;
 
 import std;
 import control_api.types;
+import net.connect_stage;
 
 export namespace metrics {
     namespace detail {
@@ -39,6 +40,11 @@ export namespace metrics {
         constexpr std::array<std::string_view, 3> stages{"connect", "send", "receive"};
         for (std::size_t i = 0; i < stages.size(); ++i)
             out += std::format("nexus_dns_detour_timeouts_total{{stage=\"{}\"}} {}\n", stages[i], snap.dns_detour_timeouts[i]);
+        out += "# HELP nexus_dns_detour_connect_timeouts Proxy DNS tunnels with a waiter timeout during connection setup.\n";
+        out += "# TYPE nexus_dns_detour_connect_timeouts counter\n";
+        for (std::size_t i = 0; i < snap.dns_detour_connect_timeouts.size(); ++i)
+            std::format_to(std::back_inserter(out), "nexus_dns_detour_connect_timeouts_total{{stage=\"{}\"}} {}\n",
+                           net::connect_stage_names[i], snap.dns_detour_connect_timeouts[i]);
 
         auto emit_listener = [&](auto fn) {
             for (auto const& l : snap.listeners) out += fn(std::to_string(l.index), l);

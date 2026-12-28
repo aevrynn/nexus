@@ -3,15 +3,21 @@ import std;
 import config;
 import cli.dns_transports;
 import cli.control_types;
+import net.connect_stage;
 import platform.ip_address;
 import relay;
 
 export namespace cli::run_detail {
     inline auto control_diagnostics(ControlDiagnostics const& info) -> std::string {
         auto [connect, send, receive] = detour_timeouts();
-        return std::format("authorized={} unauthorized={} expired={} reply-failed={} "
-                           "dns-detour-connect-timeouts={} dns-detour-send-timeouts={} dns-detour-receive-timeouts={}\n",
-                           info.authorized, info.unauthorized, info.expired, info.reply_failed, connect, send, receive);
+        auto out = std::format("authorized={} unauthorized={} expired={} reply-failed={} "
+                               "dns-detour-connect-timeouts={} dns-detour-send-timeouts={} dns-detour-receive-timeouts={}",
+                               info.authorized, info.unauthorized, info.expired, info.reply_failed, connect, send, receive);
+        auto stages = detour_connect_timeouts();
+        for (std::size_t i = 0; i < stages.size(); ++i)
+            std::format_to(std::back_inserter(out), " dns-detour-connect-{}-timeouts={}", net::connect_stage_names[i], stages[i]);
+        out.push_back('\n');
+        return out;
     }
 
     template<class... Args>

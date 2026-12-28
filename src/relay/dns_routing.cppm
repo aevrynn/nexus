@@ -1,6 +1,7 @@
 export module relay.dns_routing;
 import std;
 import functional;
+import containers.inplace_vector;
 import dns.corosio_query;
 import dns.corosio_resolver;
 import dns.local_config;
@@ -68,117 +69,129 @@ export namespace relay {
         ActiveDnsContextProvider active_dns_context{};
         [[nodiscard]] auto resolver_count() const noexcept -> std::size_t { return servers.size()+view_finals.size(); }
         auto populate_program_input(rules::RouteProgram const& program, rules::ProgramInput& input,
-                                    StackDnsContextScratch& scratch, dns::LocalConfig const* local = nullptr) const noexcept -> void;
+                                    StackDnsContextScratch& scratch, dns::LocalConfig const* local = nullptr) const -> void;
         auto populate_match_input(rules::RouteProgram const& program, rules::MatchInput& input,
-                                  StackDnsContextScratch& scratch, dns::LocalConfig const* local = nullptr) const noexcept -> void;
+                                  StackDnsContextScratch& scratch, dns::LocalConfig const* local = nullptr) const -> void;
     };
 
-    // Stack-resident zero-allocation scratch for populating active DNS server addresses
-    // and search domains into DnsContext / MatchInput / ProgramInput on the hot path.
+    // The input borrows the views until the next fill of that field or destruction.
+    // The caller retains the routing and local snapshots. Keep the dynamic snapshot
+    // here so its strings live across suspension and partial fills use one version.
     struct StackDnsContextScratch {
-        static constexpr std::size_t capacity = 64;
-        std::array<rules::DnsServerAddress, capacity> server_addrs{};
-        std::array<rules::DnsSearchDomain, capacity> search_doms{};
-        std::size_t server_count = 0;
-        std::size_t search_count = 0;
-        std::shared_ptr<ActiveDnsContextSnapshot const> dynamic_snapshot{};
+    private:
+        static constexpr std::size_t inline_capacity = 64;
+        template<class T>
+        class Views {
+            containers::inplace_vector<T, inline_capacity> local_;
+            std::vector<T> spill_;
+        public:
+            auto clear() noexcept -> void {
+                local_.clear();
+                spill_.clear();
+            }
+            auto push(T value) -> void {
+                if (local_.size() < inline_capacity) {
+                    local_.push_back(value);
+                    return;
+                }
+                // Consumers borrow one contiguous span, even on overflow.
+                if (spill_.empty()) {
+                    spill_.reserve(inline_capacity * 2);
+                    spill_.insert(spill_.end(), local_.begin(), local_.end());
+                }
+                spill_.push_back(value);
+            }
+            [[nodiscard]] auto view() const noexcept -> std::span<T const> {
+                if (!spill_.empty()) return spill_;
+                return {local_.data(), local_.size()};
+            }
+        };
+        Views<rules::DnsServerAddress> addresses_;
+        Views<rules::DnsSearchDomain> domains_;
+        std::shared_ptr<ActiveDnsContextSnapshot const> dynamic_snapshot_;
 
-        auto push_server(std::string_view server, rules::ProgramAddress const& addr) noexcept -> void {
-            if (server_count >= capacity || (addr.size != 4 && addr.size != 16)) return;
-            server_addrs[server_count++] = rules::DnsServerAddress{server, addr};
+        auto collect(std::optional<std::span<rules::DnsServerAddress const>>& addresses,
+                     std::optional<std::span<rules::DnsSearchDomain const>>& domains,
+                     DnsRouting const* routing, dns::LocalConfig const* local) -> void {
+            if (addresses && domains) return;
+            if (routing && routing->active_dns_context && !dynamic_snapshot_) {
+                try { dynamic_snapshot_ = routing->active_dns_context(); } catch (...) {}
+            }
+            if (!addresses) {
+                addresses_.clear();
+                auto server = [&](std::string_view name, auto const& srv) {
+                    rules::ProgramAddress address;
+                    address.size = srv.ipv6 ? 16 : 4;
+                    std::copy_n(srv.address.begin(), address.size, address.bytes.begin());
+                    addresses_.push({name, address});
+                };
+                auto active = [&](auto const& items) {
+                    for (auto const& item : items)
+                        if (item.address.size == 4 || item.address.size == 16)
+                            addresses_.push({item.server, item.address});
+                };
+                if (routing) {
+                    for (auto const& srv : routing->servers)
+                        if (!srv.synthetic_placeholder && srv.port && srv.host.empty()) server(srv.name, srv);
+                    active(routing->active_server_addresses);
+                    if (dynamic_snapshot_) active(dynamic_snapshot_->server_addresses);
+                }
+                if (local) for (auto const& srv : local->servers) server({}, srv);
+                addresses = addresses_.view();
+            }
+            if (!domains) {
+                domains_.clear();
+                auto search = [&](std::string_view server, std::string_view domain) {
+                    if (!domain.empty()) domains_.push({server, domain});
+                };
+                if (routing) {
+                    for (auto const& srv : routing->servers)
+                        for (auto const& dom : srv.search_domains) search(srv.name, dom);
+                    for (auto const& item : routing->active_search_domains) search(item.server, item.domain);
+                    if (dynamic_snapshot_)
+                        for (auto const& item : dynamic_snapshot_->search_domains) search(item.server, item.domain);
+                }
+                if (local) for (auto const& dom : local->search) search({}, dom);
+                domains = domains_.view();
+            }
         }
-        auto push_search(std::string_view server, std::string_view domain) noexcept -> void {
-            if (search_count >= capacity || domain.empty()) return;
-            search_doms[search_count++] = rules::DnsSearchDomain{server, domain};
-        }
+    public:
+        // User-provided so optional::emplace() leaves the inline storage untouched.
+        StackDnsContextScratch() noexcept {}
+        StackDnsContextScratch(StackDnsContextScratch const&) = delete;
+        auto operator=(StackDnsContextScratch const&) -> StackDnsContextScratch& = delete;
+
         auto populate(policy::DnsContext& input, DnsRouting const& routing,
-                      dns::LocalConfig const* local = nullptr) noexcept -> void {
-            bool const need_addrs = !input.dns_server_addresses;
-            bool const need_search = !input.dns_search_domains;
-            if (!need_addrs && !need_search) return;
-            if (routing.active_dns_context && !dynamic_snapshot) {
-                try { dynamic_snapshot = routing.active_dns_context(); } catch (...) {}
-            }
-            if (need_addrs) {
-                server_count = 0;
-                for (auto const& srv : routing.servers) {
-                    if (srv.synthetic_placeholder || !srv.port || !srv.host.empty()) continue;
-                    rules::ProgramAddress pa{};
-                    pa.size = srv.ipv6 ? std::uint8_t{16} : std::uint8_t{4};
-                    std::copy_n(srv.address.begin(), pa.size, pa.bytes.begin());
-                    push_server(srv.name, pa);
-                }
-                for (auto const& item : routing.active_server_addresses)
-                    push_server(item.server, item.address);
-                if (dynamic_snapshot) {
-                    for (auto const& item : dynamic_snapshot->server_addresses)
-                        push_server(item.server, item.address);
-                }
-                if (local) {
-                    for (auto const& ls : local->servers) {
-                        rules::ProgramAddress pa{};
-                        pa.size = ls.ipv6 ? std::uint8_t{16} : std::uint8_t{4};
-                        std::copy_n(ls.address.begin(), pa.size, pa.bytes.begin());
-                        push_server({}, pa);
-                    }
-                }
-                input.dns_server_addresses = std::span(server_addrs).first(server_count);
-            }
-            if (need_search) {
-                search_count = 0;
-                for (auto const& srv : routing.servers)
-                    for (auto const& dom : srv.search_domains) push_search(srv.name, dom);
-                for (auto const& item : routing.active_search_domains)
-                    push_search(item.server, item.domain);
-                if (dynamic_snapshot) {
-                    for (auto const& item : dynamic_snapshot->search_domains)
-                        push_search(item.server, item.domain);
-                }
-                if (local) {
-                    for (auto const& dom : local->search) push_search({}, dom);
-                }
-                input.dns_search_domains = std::span(search_doms).first(search_count);
-            }
+                      dns::LocalConfig const* local = nullptr) -> void {
+            collect(input.dns_server_addresses, input.dns_search_domains, &routing, local);
         }
         auto populate_route(rules::MatchInput& input, DnsRouting const& routing,
-                            dns::LocalConfig const* local = nullptr) noexcept -> void {
-            policy::DnsContext tmp{};
-            tmp.dns_server_addresses = input.dns_server_addresses;
-            tmp.dns_search_domains = input.dns_search_domains;
-            populate(tmp, routing, local);
-            input.dns_server_addresses = tmp.dns_server_addresses;
-            input.dns_search_domains = tmp.dns_search_domains;
+                            dns::LocalConfig const* local = nullptr) -> void {
+            collect(input.dns_server_addresses, input.dns_search_domains, &routing, local);
         }
         auto populate_program(rules::ProgramInput& input, DnsRouting const& routing,
-                              dns::LocalConfig const* local = nullptr) noexcept -> void {
-            policy::DnsContext tmp{};
-            tmp.dns_server_addresses = input.dns_server_addresses;
-            tmp.dns_search_domains = input.dns_search_domains;
-            populate(tmp, routing, local);
-            input.dns_server_addresses = tmp.dns_server_addresses;
-            input.dns_search_domains = tmp.dns_search_domains;
+                              dns::LocalConfig const* local = nullptr) -> void {
+            collect(input.dns_server_addresses, input.dns_search_domains, &routing, local);
         }
         auto populate_program_if_needed(rules::RouteProgram const& program, rules::ProgramInput& input,
-                                        DnsRouting const* routing, dns::LocalConfig const* local = nullptr) noexcept -> void {
-            if (!program.uses_dns_context()) return;
-            if (routing) { populate_program(input, *routing, local); return; }
-            if (local) { DnsRouting empty{}; populate_program(input, empty, local); }
+                                        DnsRouting const* routing, dns::LocalConfig const* local = nullptr) -> void {
+            if (program.uses_dns_context() && (routing || local))
+                collect(input.dns_server_addresses, input.dns_search_domains, routing, local);
         }
         auto populate_route_if_needed(rules::RouteProgram const& program, rules::MatchInput& input,
-                                      DnsRouting const* routing, dns::LocalConfig const* local = nullptr) noexcept -> void {
-            if (!program.uses_dns_context()) return;
-            if (routing) { populate_route(input, *routing, local); return; }
-            if (local) { DnsRouting empty{}; populate_route(input, empty, local); }
+                                      DnsRouting const* routing, dns::LocalConfig const* local = nullptr) -> void {
+            if (program.uses_dns_context() && (routing || local))
+                collect(input.dns_server_addresses, input.dns_search_domains, routing, local);
         }
     };
 
     inline auto DnsRouting::populate_program_input(rules::RouteProgram const& program, rules::ProgramInput& input,
-        StackDnsContextScratch& scratch, dns::LocalConfig const* local) const noexcept -> void {
+        StackDnsContextScratch& scratch, dns::LocalConfig const* local) const -> void {
         scratch.populate_program_if_needed(program, input, this, local);
     }
 
     inline auto DnsRouting::populate_match_input(rules::RouteProgram const& program, rules::MatchInput& input,
-        StackDnsContextScratch& scratch, dns::LocalConfig const* local) const noexcept -> void {
+        StackDnsContextScratch& scratch, dns::LocalConfig const* local) const -> void {
         scratch.populate_route_if_needed(program, input, this, local);
     }
 

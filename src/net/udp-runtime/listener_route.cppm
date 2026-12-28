@@ -5,6 +5,7 @@ import functional;
 import capy;
 import corosio;
 import dns.corosio_local;
+import dns.address_route;
 import dns.policy;
 import rules;
 import ss_udp.ordered_route;
@@ -148,22 +149,21 @@ export namespace shadowsocks::detail {
             UdpResolvePlan plan{owner.upstream_, 1, owner.dns_options_.tcp_only, {}};
             std::optional<UdpResolvePlan> alternate;
             std::optional<dns::detail::FamilyCachePolicy> cache_policy;
-            auto family = owner.dns_options_.strategy;
+            auto const family = owner.dns_options_.strategy;
 #ifdef NEXUS_DNS_RESPONSE
             UdpResponseRouting const* response_routing = nullptr;
             UdpResponseContext response_context{};
 #endif
             if (owner.dns_routing_) {
                 auto const& source = pending.packet.source;
-                auto types = dns::detail::address_types(family);
-                auto count = dns::detail::address_type_count(family);
                 auto auth_user = pending.packet.auth_user;
                 policy::DnsContext input{.network = rules::Network::udp, .source_port = source.port,
                     .source_ip_bytes = std::span(source.address).first(source.family == 4 ? 4 : 16),
                     .inbound = inbound, .auth_user = auth_user};
 #ifdef NEXUS_DNS_RESPONSE
                 if (owner.has_response_program_) {
-                    for (unsigned i = 0; i < count; ++i)
+                    auto types = dns::detail::address_types(family);
+                    for (unsigned i = 0; i < dns::detail::address_type_count(family); ++i)
                         if (policy::dns_preflight_reject(owner.dns_routing_->rules, name, types[i], input)) return false;
                     response_routing = &*owner.dns_routing_;
                     response_context.source = source.address;
@@ -173,68 +173,13 @@ export namespace shadowsocks::detail {
                     response_context.auth_user = auth_user;
                 } else {
 #endif
-                    auto select = [&](std::uint16_t qt) {
-                        return policy::select_question_dns_action(owner.dns_routing_->rules, name, qt,
-                            owner.dns_routing_->fallback, owner.dns_options_.disable_cache, input);
-                    };
-                    auto selected = select(types[0]);
-                    auto second = count == 2 ? select(types[1]) : selected;
-                    if (selected.action != policy::DnsAction::route || second.action != policy::DnsAction::route)
-                        return false;
-                    if (selected.strategy && (count == 1 || selected.strategy == second.strategy)) {
-                        using S = rules::DnsRuleStrategy;
-                        using F = dns::detail::AddressStrategy;
-                        auto reordered = *selected.strategy == S::prefer_ipv4 ? F::prefer_ipv4 :
-                            *selected.strategy == S::prefer_ipv6 ? F::prefer_ipv6 :
-                            *selected.strategy == S::ipv4_only ? F::ipv4_only : F::ipv6_only;
-                        if (reordered != family) {
-                            auto old_first = types[0];
-                            auto old_count = count;
-                            family = reordered;
-                            types = dns::detail::address_types(family);
-                            count = dns::detail::address_type_count(family);
-                            if (old_count == 2 && types[0] != old_first) std::swap(selected, second);
-                            else if (old_count == 1) {
-                                if (count == 2) {
-                                    if (types[0] == old_first) second = select(types[1]);
-                                    else { second = selected; selected = select(types[0]); }
-                                } else {
-                                    selected = select(types[0]);
-                                    second = selected;
-                                }
-                                if (selected.action != policy::DnsAction::route || second.action != policy::DnsAction::route)
-                                    return false;
-                            }
-                            if (count == 1) second = selected;
-                        }
-                    }
-                    auto want = [](std::uint16_t qt, policy::DnsDecision const& dec) noexcept {
-                        return !dec.strategy ||
-                            !((*dec.strategy == rules::DnsRuleStrategy::ipv4_only && qt == 28) ||
-                              (*dec.strategy == rules::DnsRuleStrategy::ipv6_only && qt == 1));
-                    };
-                    if (count == 2) {
-                        bool w0 = want(types[0], selected), w1 = want(types[1], second);
-                        if (!w0 && !w1) return false;
-                        if (!w0) {
-                            types[0] = types[1]; selected = second; count = 1;
-                            family = types[0] == 1 ? dns::detail::AddressStrategy::ipv4_only : dns::detail::AddressStrategy::ipv6_only;
-                        } else if (!w1) {
-                            count = 1; second = selected;
-                            family = types[0] == 1 ? dns::detail::AddressStrategy::ipv4_only : dns::detail::AddressStrategy::ipv6_only;
-                        }
-                    } else if (!want(types[0], selected)) {
-                        return false;
-                    }
-                    cache_policy.emplace();
-                    (*cache_policy)[types[0] == 1 ? 0 : 1] = selected.disable_cache;
-                    if (count == 2) (*cache_policy)[types[1] == 1 ? 0 : 1] = second.disable_cache;
-                    plan = owner.dns_plan(selected.server);
-                    plan.rule_scope = 0u;
-                    if (count == 2 && second.server != selected.server) {
-                        alternate = owner.dns_plan(second.server);
-                        alternate->rule_scope = 0u;
-                    }
+                    auto route = dns::detail::select_address_route(owner.dns_routing_->rules, name, family,
+                        owner.dns_routing_->fallback, owner.dns_options_.disable_cache, input);
+                    if (!route) return false;
+                    cache_policy = route->disable_cache;
+                    auto const [first, second] = route->servers;
+                    plan = owner.dns_plan(first);
+                    if (first != second) alternate = owner.dns_plan(second);
 #ifdef NEXUS_DNS_RESPONSE
                 }
 #endif

@@ -82,20 +82,6 @@ namespace relay::dns_detail {
         return result;
     }
 
-    [[nodiscard]] inline auto to_address_strategy(std::optional<rules::DnsRuleStrategy> value,
-        dns::detail::AddressStrategy fallback) noexcept -> dns::detail::AddressStrategy {
-        if (!value) return fallback;
-        using S = rules::DnsRuleStrategy;
-        using A = dns::detail::AddressStrategy;
-        switch (*value) {
-        case S::prefer_ipv4: return A::prefer_ipv4;
-        case S::prefer_ipv6: return A::prefer_ipv6;
-        case S::ipv4_only: return A::ipv4_only;
-        case S::ipv6_only: return A::ipv6_only;
-        }
-        return fallback;
-    }
-
     // Only called for a named upstream with a validated, acyclic resolver chain.
     auto resolve_server_chain(Session& session, corosio::io_context& context, DnsRouting const& routing,
         std::size_t selected, Clock::time_point deadline, void*& operation, void (*&cancel)(void*) noexcept,

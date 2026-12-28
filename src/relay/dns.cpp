@@ -3,6 +3,7 @@ import :dns_internal;
 import std;
 import relay.dns_state;
 import dns.corosio_local;
+import dns.address_route;
 import dns.response_program;
 import dns.address_race_program;
 import dns.response_race_walk;
@@ -138,17 +139,21 @@ namespace relay {
             else return endpoints(*finished, port);
         }
 
+        enum class CacheProbe { needed, done };
         template<bool Full>
         auto query_server(Session& session, corosio::io_context& context, std::size_t server_index,
                           std::span<corosio::endpoint const> servers, std::string const& name, std::uint16_t port,
                           dns::detail::AddressStrategy family, Clock::time_point deadline,
                           void*& dns_operation, void (*&cancel_dns)(void*) noexcept,LocalSnapshotRef retained=nullptr,CachePolicy cache_policy={},
-                          std::optional<dns::ClientSubnet> subnet={}, std::uint32_t rule_scope=0) -> capy::task<DnsValueResult<Full>> {
+                          std::optional<dns::ClientSubnet> subnet={}, std::uint32_t rule_scope=0,
+                          CacheProbe probe=CacheProbe::needed) -> capy::task<DnsValueResult<Full>> {
             if (Clock::now()>=deadline) co_return std::unexpected(dns::detail::ResolveError::timeout);
             if (session.closed) co_return std::unexpected(dns::detail::ResolveError::canceled);
             if (cancel_dns) co_return std::unexpected(dns::detail::ResolveError::state);
-            if (auto cached = try_resolve_cached<Full>(session, server_index, servers, name, port, family, cache_policy, subnet, rule_scope))
-                co_return std::move(*cached);
+            if (probe==CacheProbe::needed) {
+                if (auto cached = try_resolve_cached<Full>(session, server_index, servers, name, port, family, cache_policy, subnet, rule_scope))
+                    co_return std::move(*cached);
+            }
             auto const* rp = dns_detail::active_dns_routing(session);
             if (!session.dns || !rp || server_index >= rp->servers.size()) co_return std::unexpected(dns::detail::ResolveError::state);
             auto const& routing = *rp;
@@ -206,7 +211,8 @@ namespace relay {
                     if (!cancel_dns && Clock::now() < deadline)
                         if (auto cached = try_resolve_cached<Full>(session, selected, one, name, port, family, cache_policy, subnet, rule_scope))
                             co_return std::move(*cached);
-                    co_return co_await query_server<Full>(session,context,selected,one,name,port,family,deadline,dns_operation,cancel_dns,retained,cache_policy,subnet,rule_scope);
+                    co_return co_await query_server<Full>(session,context,selected,one,name,port,family,deadline,
+                        dns_operation,cancel_dns,retained,cache_policy,subnet,rule_scope,CacheProbe::done);
                 }
                 co_return co_await query_server<Full>(session,context,selected,{},name,port,family,deadline,dns_operation,cancel_dns,retained,cache_policy,subnet,rule_scope);
             }
@@ -271,9 +277,8 @@ namespace relay {
         ResolveOverride ov={}) -> capy::task<DnsResult> {
         if (session.closed || (canceled && *canceled)) co_return std::unexpected(dns::detail::ResolveError::canceled);
         if (Clock::now()>=deadline) co_return std::unexpected(dns::detail::ResolveError::timeout);
-        auto family=dns_detail::to_address_strategy(ov.strategy,strategy(session));
-        auto types=dns::detail::address_types(family);
-        auto count=dns::detail::address_type_count(family);
+        auto const family=dns::detail::to_address_strategy(ov.strategy,strategy(session));
+        auto const types=dns::detail::address_types(family);
         auto const* routing_ptr=dns_detail::active_dns_routing(session);
         if (!session.dns || !routing_ptr) {
             auto r=co_await resolve_local_value<false>(session,context,name,port,family,deadline,operation,cancel);
@@ -281,111 +286,58 @@ namespace relay {
                 notify_dns_exchange_failure(routing_ptr,name,types[0],0,r.error());
             co_return r;
         }
-        session.fill_dns_context(input);
         auto const& routing=*routing_ptr;
-        StackDnsContextScratch dns_ctx_scratch;
-        std::shared_ptr<dns::LocalSnapshot const> ctx_local_snapshot;
-        if (session.dns_requirements().dns_context && (!input.dns_server_addresses || !input.dns_search_domains)) {
-            if (session.local_dns) ctx_local_snapshot=session.local_dns->source.acquire();
-            dns_ctx_scratch.populate(input,routing,ctx_local_snapshot ? &ctx_local_snapshot->config : nullptr);
-        }
+        std::array<std::size_t,2> servers;
+        CachePolicy cache_policy;
         if (ov.server) {
             if (*ov.server>=routing.servers.size()) co_return std::unexpected(dns::detail::ResolveError::state);
-            CachePolicy cache_policy;
+            servers.fill(*ov.server);
             if (ov.disable_cache) cache_policy=dns::detail::FamilyCachePolicy{*ov.disable_cache,*ov.disable_cache};
-            if (!cancel && !routing.servers[*ov.server].resolver && routing.servers[*ov.server].port) {
-                auto ep = dns_detail::active_dns_endpoint(session, *ov.server);
-                if (auto cached = try_resolve_cached<false>(session, *ov.server, std::span(&ep, 1), name, port, family, cache_policy, ov.client_subnet, 0))
-                    co_return std::move(*cached);
+        } else {
+            session.fill_dns_context(input);
+            std::optional<StackDnsContextScratch> dns_ctx_scratch;
+            std::shared_ptr<dns::LocalSnapshot const> ctx_local_snapshot;
+            if (session.dns_requirements().dns_context && (!input.dns_server_addresses || !input.dns_search_domains)) {
+                if (session.local_dns) ctx_local_snapshot=session.local_dns->source.acquire();
+                dns_ctx_scratch.emplace().populate(input,routing,ctx_local_snapshot ? &ctx_local_snapshot->config : nullptr);
             }
-            auto r=co_await resolve_dns_value<false>(session,context,*ov.server,name,port,family,deadline,
-                operation,cancel,canceled,nullptr,cache_policy,ov.client_subnet);
-            if (!r && !session.closed && (!canceled || !*canceled))
-                notify_dns_exchange_failure(&routing,name,types[0],*ov.server,r.error());
-            co_return r;
-        }
 #ifdef NEXUS_DNS_RESPONSE
-        auto has_response=session.route_snapshot && session.route_snapshot->dns ?
-            session.route_snapshot->dns->has_response_program : session.dns->has_response_program;
-        if (has_response) {
-            for (unsigned i=0;i<count;++i) if (policy::dns_preflight_reject(session.dns_rules(),name,types[i],input))
-                co_return std::unexpected(dns::detail::ResolveError::policy_rejected);
-            co_return co_await dns_detail::resolve_response_program(session,context,name,port,family,deadline,input,operation,cancel,canceled,view_final,{},ov);
-        }
+            auto has_response=session.route_snapshot && session.route_snapshot->dns ?
+                session.route_snapshot->dns->has_response_program : session.dns->has_response_program;
+            if (has_response) {
+                for (unsigned i=0;i<dns::detail::address_type_count(family);++i)
+                    if (policy::dns_preflight_reject(session.dns_rules(),name,types[i],input))
+                        co_return std::unexpected(dns::detail::ResolveError::policy_rejected);
+                co_return co_await dns_detail::resolve_response_program(session,context,name,port,family,deadline,input,operation,cancel,canceled,view_final,{},ov);
+            }
 #endif
-        auto select=[&](std::uint16_t type) {
-            return policy::select_question_dns_action(session.dns_rules(),name,type,view_final.value_or(routing.final),routing.disable_cache,input);
-        };
-        auto first=select(types[0]);
-        auto second=count==2 ? select(types[1]) : first;
-        if (first.action==policy::DnsAction::reject || second.action==policy::DnsAction::reject)
-            co_return std::unexpected(dns::detail::ResolveError::policy_rejected);
-        if (first.action!=policy::DnsAction::route || second.action!=policy::DnsAction::route)
-            co_return std::unexpected(dns::detail::ResolveError::state);
-        if (!ov.strategy && first.strategy) {
-            if (count==1 || first.strategy==second.strategy) {
-                auto reordered=dns_detail::to_address_strategy(first.strategy,family);
-                if (reordered!=family) {
-                    auto old_first=types[0];
-                    auto old_count=count;
-                    family=reordered;
-                    types=dns::detail::address_types(family);
-                    count=dns::detail::address_type_count(family);
-                    if (old_count==2 && types[0]!=old_first) std::swap(first,second);
-                    else if (old_count==1) {
-                        if (count==2) {
-                            if (types[0]==old_first) second=select(types[1]);
-                            else { second=first; first=select(types[0]); }
-                        } else {
-                            first=select(types[0]);
-                            second=first;
-                        }
-                        if (first.action==policy::DnsAction::reject || second.action==policy::DnsAction::reject)
-                            co_return std::unexpected(dns::detail::ResolveError::policy_rejected);
-                        if (first.action!=policy::DnsAction::route || second.action!=policy::DnsAction::route)
-                            co_return std::unexpected(dns::detail::ResolveError::state);
-                    }
-                    if (count==1) second=first;
+            auto route=dns::detail::select_address_route(session.dns_rules(),name,family,view_final.value_or(routing.final),
+                routing.disable_cache,input,ov.disable_cache);
+            if (!route) co_return std::unexpected(route.error());
+            servers=route->servers;
+            cache_policy=route->disable_cache;
+        }
+        // Split routes must agree on a canonical name before merging addresses.
+        auto const first=servers[0];
+        if (first==servers[1]) {
+            DnsResult result;
+            if (!routing.servers[first].resolver && routing.servers[first].port) {
+                auto ep=dns_detail::active_dns_endpoint(session,first);
+                std::span<corosio::endpoint const> one(&ep,1);
+                if (!cancel) {
+                    if (auto cached=try_resolve_cached<false>(session,first,one,name,port,family,cache_policy,ov.client_subnet,0))
+                        co_return std::move(*cached);
                 }
+                if (canceled && *canceled) co_return std::unexpected(dns::detail::ResolveError::canceled);
+                result=co_await query_server<false>(session,context,first,one,name,port,family,deadline,
+                    operation,cancel,nullptr,cache_policy,ov.client_subnet,0,CacheProbe::done);
+            } else {
+                result=co_await resolve_dns_value<false>(session,context,first,name,port,family,deadline,
+                    operation,cancel,canceled,nullptr,cache_policy,ov.client_subnet);
             }
-        }
-        auto want=[&](std::uint16_t qt,policy::DnsDecision const& dec) {
-            auto st=ov.strategy ? ov.strategy : dec.strategy;
-            if (!st) return true;
-            return !((*st==rules::DnsRuleStrategy::ipv4_only && qt==28) ||
-                     (*st==rules::DnsRuleStrategy::ipv6_only && qt==1));
-        };
-        if (count==2) {
-            bool w0=want(types[0],first), w1=want(types[1],second);
-            if (!w0 && !w1) co_return std::unexpected(dns::detail::ResolveError::no_data);
-            if (!w0) {
-                types[0]=types[1]; first=second; count=1;
-                family=types[0]==1 ? dns::detail::AddressStrategy::ipv4_only : dns::detail::AddressStrategy::ipv6_only;
-            } else if (!w1) {
-                count=1; second=first;
-                family=types[0]==1 ? dns::detail::AddressStrategy::ipv4_only : dns::detail::AddressStrategy::ipv6_only;
-            }
-        } else if (!want(types[0],first)) {
-            co_return std::unexpected(dns::detail::ResolveError::no_data);
-        }
-        // Keep local search, hosts and ordinary same-server dual lookups as
-        // one operation. Different routes must expose their canonical names
-        // before their independently resolved families may be combined.
-        dns::detail::FamilyCachePolicy cache_policy{};
-        cache_policy[types[0]==1 ? 0 : 1]=ov.disable_cache.value_or(first.disable_cache);
-        if (count==2) cache_policy[types[1]==1 ? 0 : 1]=ov.disable_cache.value_or(second.disable_cache);
-        constexpr std::uint32_t scope0 = 0u, scope1 = 0u;
-        if (count==1 || first.server==second.server) {
-            if (!cancel && !routing.servers[first.server].resolver && routing.servers[first.server].port) {
-                auto ep = dns_detail::active_dns_endpoint(session, first.server);
-                if (auto cached = try_resolve_cached<false>(session, first.server, std::span(&ep, 1), name, port, family, cache_policy, ov.client_subnet, scope0))
-                    co_return std::move(*cached);
-            }
-            auto r=co_await resolve_dns_value<false>(session,context,first.server,name,port,family,deadline,
-                operation,cancel,canceled,nullptr,cache_policy,ov.client_subnet,scope0);
-            if (!r && !session.closed && (!canceled || !*canceled))
-                notify_dns_exchange_failure(&routing,name,types[0],first.server,r.error());
-            co_return r;
+            if (!result && !session.closed && (!canceled || !*canceled))
+                notify_dns_exchange_failure(&routing,name,types[0],first,result.error());
+            co_return result;
         }
         auto uses_local=[&](std::size_t server) {
             while (routing.servers[server].resolver) server=*routing.servers[server].resolver;
@@ -394,18 +346,17 @@ namespace relay {
         // Capture before either question suspends, including a local
         // dependency needed only by the second question's bootstrap chain.
         std::shared_ptr<dns::LocalSnapshot const> snapshot;
-        if (uses_local(first.server) || uses_local(second.server)) {
+        if (uses_local(first) || uses_local(servers[1])) {
             if (!session.local_dns) co_return std::unexpected(dns::detail::ResolveError::state);
             snapshot=session.local_dns->source.acquire();
             if (!snapshot) co_return std::unexpected(dns::detail::ResolveError::state);
         }
         dns::detail::AddressAnswers<false> answers;
-        for (unsigned i=0;i<count;++i) {
-            auto selected=i ? second.server : first.server;
-            auto sc=i ? scope1 : scope0;
+        for (unsigned i=0;i<types.size();++i) {
+            auto selected=servers[i];
             auto one=types[i]==1 ? dns::detail::AddressStrategy::ipv4_only : dns::detail::AddressStrategy::ipv6_only;
             auto result=co_await resolve_dns_value<true>(session,context,selected,name,port,one,deadline,
-                operation,cancel,canceled,snapshot ? &snapshot : nullptr,cache_policy,ov.client_subnet,sc);
+                operation,cancel,canceled,snapshot ? &snapshot : nullptr,cache_policy,ov.client_subnet);
             if (!result && !session.closed && (!canceled || !*canceled))
                 notify_dns_exchange_failure(&routing,name,types[i],selected,result.error());
             auto added=answers.add(std::move(result));

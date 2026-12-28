@@ -17,6 +17,7 @@ import vless.corosio_client;
 import vless.vision_client;
 import vless.client_profile;
 import platform.wall_clock;
+import net.connect_stage;
 import net.tcp_connect;
 import net.tcp_fast_open_stream;
 import net.unified_stream;
@@ -74,6 +75,7 @@ namespace relay {
                 client_.reset(); owner_.reset(); socket_.reset(); tcp_mask_.reset(); inner_socket_.reset(); tcp_.reset(); fast_.reset();
             }
             auto negotiate_tls(Clock::time_point deadline, quic::EchConfig const* ech_ptr) -> capy::task<TunnelConnectResult> {
+                if (mode_ != Mode::fast_open) session_.connect_stage = net::ConnectStage::tls;
                 std::shared_ptr<reality::ClientVerifyStatus> reality_status;
                 auto hs = vless_out_detail::make_vless_handshake(profile_, mode_, deadline, ech_ptr, &reality_status);
                 if (!hs) co_return hs.error();
@@ -90,6 +92,7 @@ namespace relay {
                     co_return TunnelConnectResult::failed;
                 }
                 if (!profile_.accepts_alpn(owner_->negotiated())) co_return TunnelConnectResult::retryable;
+                session_.connect_stage = net::ConnectStage::protocol;
                 if (profile_.transport && mode_ != Mode::fast_open) {
                     client_ = std::make_unique<Client>(*owner_->application());
                     auto upgraded = co_await client_->upgrade(*profile_.transport, deadline);

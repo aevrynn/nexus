@@ -9,6 +9,7 @@ import vless.client_profile;
 import reality.client;
 import tls.client_handshake_io;
 import tls.connector;
+import net.connect_stage;
 import net.datagram_frame;
 import net.finalmask_tcp;
 import net.tcp_connect;
@@ -144,6 +145,7 @@ namespace relay::vless_out_detail {
         -> capy::task<TunnelConnectResult> {
         std::optional<quic::EchConfig> ech;
         if (resolve_ech && self.ech_) {
+            self.session_.connect_stage = net::ConnectStage::bootstrap;
             auto resolved_ech = co_await self.ech_->resolve(
                 self.session_, self.context_, self.ech_dns_, self.bootstrap_,
                 self.profile_.port, deadline, quic_ech::Transport::tcp);
@@ -157,6 +159,7 @@ namespace relay::vless_out_detail {
             LowerConnector::Candidates candidates;
             for (;;) {
                 if (self.lower_.factory) {
+                    self.session_.connect_stage = net::ConnectStage::other;
                     auto connected = co_await self.lower_.connect(self.session_, deadline, candidates);
                     if (connected != TunnelConnectResult::connected) co_return connected;
                 }
@@ -183,6 +186,7 @@ namespace relay::vless_out_detail {
                 candidates = static_arr;
             }
         } else {
+            self.session_.connect_stage = net::ConnectStage::bootstrap;
             resolved = self.bootstrap_
                 ? co_await resolve_bootstrap_owned(self.session_, self.context_, self.local_dns_, *self.bootstrap_, self.profile_.host, self.profile_.port, deadline)
                 : co_await resolve_local_owned(self.session_, self.context_, self.local_dns_, self.profile_.host, self.profile_.port, deadline);
@@ -192,6 +196,7 @@ namespace relay::vless_out_detail {
             candidates = *resolved;
         }
         if (self.mode_ == Mode::fast_open) {
+            self.session_.connect_stage = net::ConnectStage::fast_open;
             self.fast_ = std::make_unique<net::FastOpenStream>(self.context_, std::move(*resolved), deadline, self.tcp_options_);
             bind_finalmask_transport(self.profile_, *self.fast_, self.inner_socket_, self.tcp_mask_, self.socket_);
             auto res = co_await negotiate(deadline, ech_ptr);
@@ -201,6 +206,7 @@ namespace relay::vless_out_detail {
         for (auto const& endpoint : candidates) {
             if (self.stop_.stop_requested() || self.session_.closed) co_return TunnelConnectResult::failed;
             if (!valid_destination(endpoint)) continue;
+            self.session_.connect_stage = net::ConnectStage::tcp;
             self.tcp_.emplace(self.context_);
             bool prep_failed = false;
             std::error_code error;

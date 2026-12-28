@@ -95,7 +95,7 @@ export namespace rules {
             bool match_source;
         };
         std::vector<MappedSet> mapped_sets_;
-        bool uses_source_uid_ = false, uses_process_ = false, uses_dns_context_ = false;
+        bool uses_source_uid_ = false, uses_process_ = false, uses_dns_context_ = false, uses_query_type_ = false;
         bool needs_source_ = false, needs_auth_user_ = false, needs_inbound_ = false;
         std::vector<Entry> entries_;
         // Immutable after compilation. Both entries and sorted indexes borrow these bytes.
@@ -146,6 +146,7 @@ export namespace rules {
         [[nodiscard]] static auto compile_nxmm(std::shared_ptr<MmapMatcher const> mmap,
             TailValidator validate_tail = [](RuleSet const&) { return true; }) -> std::expected<Matcher, Error>;
         [[nodiscard]] auto empty() const noexcept -> bool { return roots_.empty() && !mmap_; }
+        [[nodiscard]] auto uses_query_type() const noexcept -> bool { return uses_query_type_; }
         [[nodiscard]] auto match(MatchInput input) const -> std::expected<std::optional<std::size_t>, Error>;
         // Evaluate a mapped IPv6 address against both IPv6 and IPv4 predicates.
         [[nodiscard]] auto match_mapped(MatchInput input) const -> std::expected<std::optional<std::size_t>, Error>;

@@ -191,6 +191,7 @@ namespace rules {
                 result.uses_source_uid_ = true;
             } else if (rule.type == "query-type") {
                 entry.kind = Kind::query_type;
+                result.uses_query_type_ = true;
                 unsigned value = 0;
                 (void)std::from_chars(rule.value.data(), rule.value.data() + rule.value.size(), value);
                 entry.query_type = static_cast<std::uint16_t>(value);

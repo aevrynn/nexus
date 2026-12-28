@@ -170,9 +170,9 @@ outbounds { outbound "direct" type="direct"; outbound "proxy" type="socks5" { se
 dns {
     servers { server "main" type="local"; server "doh" type="udp" host="127.0.0.1" port=5353; }
     rules {
-        - domain-regex="^api-[0-9]+\\.test$" action="route" server="doh" strategy="ipv4-only" client="chromium" package-name="com.example.app"
+        - domain-regex="^api-[0-9]+\\.test$" action="route" server="doh" query-type="A" client="chromium" package-name="com.example.app"
         - domain="blocked.test" action="reject" reject-rcode="NXDOMAIN"
-        - "domain-regex" "^v6only\\.test$" action="route" to="main" strategy="ipv6-only"
+        - "domain-regex" "^v6only\\.test$" action="route" to="main" query-type="AAAA"
         - dns-server-address="100.100.100.100/32" dns-search-domain="corp.ts.net" action="route" server="doh"
     }
     final "main"
@@ -195,7 +195,7 @@ routing {
         require(!config::parse_kdl("schema-version 1\nrole \"client\"\ninbounds { socks5 \"s\" { listen \"127.0.0.1:1080\"; authentication \"none\"; }; }\noutbounds { direct \"direct\"; }\nrouting { rules { - route-options fallback-delay=300; }; final \"direct\"; }\n").has_value(), "numeric fallback-delay rejected");
         require(cfg->dns && cfg->dns->rules.size() == 4, "dns rules incl. dns-server-address & dns-search-domain parsed");
         require(cfg->dns->rules[0].pattern == policy::DnsPattern::regex, "dns domain-regex parsed");
-        require(cfg->dns->rules[0].strategy == rules::DnsRuleStrategy::ipv4_only, "dns rule strategy parsed");
+        require(cfg->dns->rules[0].query_type == 1 && cfg->dns->rules[2].query_type == 28, "dns query types parsed");
         require(cfg->dns->rules[1].reject_rcode == std::optional<std::uint8_t>{3}, "dns reject-rcode NXDOMAIN parsed");
         require(cfg->ordered_tcp && cfg->ordered_tcp->rules.size() == 7 &&
             cfg->ordered_tcp->rules[2].fallback_delay_ms == 350 &&
@@ -286,8 +286,11 @@ routing { final "direct" }
         hits.store(0);
         std::vector<policy::DnsRule> drules;
         {
-            policy::DnsRule r0{.domain = "^shared\\.test$", .server = 0, .pattern = policy::DnsPattern::regex,
-                .action = policy::DnsAction::route, .strategy = rules::DnsRuleStrategy::ipv4_only};
+            policy::DnsRule nodata{.domain = "^shared\\.test$", .query_type = 28, .pattern = policy::DnsPattern::regex,
+                .action = policy::DnsAction::predefined, .predefined = policy::PredefinedResponse{.rcode = 0}};
+            nodata.context.push_back({"client", "chromium"}); require(policy::normalize_dns_rule(nodata, 1), "norm nodata");
+            drules.push_back(std::move(nodata));
+            policy::DnsRule r0{.domain = "^shared\\.test$", .server = 0, .pattern = policy::DnsPattern::regex};
             r0.context.push_back({"client", "chromium"}); require(policy::normalize_dns_rule(r0, 1), "norm r0");
             drules.push_back(std::move(r0));
             policy::DnsRule r1{.domain = "^shared\\.test$", .server = 0, .pattern = policy::DnsPattern::regex, .action = policy::DnsAction::route};
@@ -304,7 +307,7 @@ routing { final "direct" }
         auto w_nx = sync_run(io, run_msg_program(io, drules, upstreams, 0, cache.get(), "nx.test", 1, {}));
         require(w_nx.has_value() && (w_nx->at(3) & 0x0f) == 3 && hits.load() == 0, "reject-rcode NXDOMAIN synthetic reply");
         auto w_nodata = sync_run(io, run_msg_program(io, drules, upstreams, 0, cache.get(), "shared.test", 28, {.client = "chromium"}));
-        require(w_nodata.has_value() && (w_nodata->at(3) & 0x0f) == 0 && w_nodata->at(7) == 0 && hits.load() == 0, "strategy=ipv4-only NODATA on AAAA");
+        require(w_nodata.has_value() && (w_nodata->at(3) & 0x0f) == 0 && w_nodata->at(7) == 0 && hits.load() == 0, "typed predefined NODATA on AAAA");
         auto w1 = sync_run(io, run_msg_program(io, drules, upstreams, 0, cache.get(), "shared.test", 1, {.client = "chromium"}));
         require(w1.has_value() && hits.load() == 1, "r0 miss -> upstream");
         auto w2 = sync_run(io, run_msg_program(io, drules, upstreams, 0, cache.get(), "shared.test", 1, {.client = "chromium"}));

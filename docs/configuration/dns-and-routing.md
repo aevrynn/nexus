@@ -20,7 +20,7 @@
 | `listen` | `host="<num-ip>" port=<1..65535>` | 未设置 | 恰好 2 个属性，数值 IP 无 zone；启用 `fake-ip` 时**必填**。 |
 | `fake-ip` | `ipv4-pool="<cidr>" server="<srv>" [ipv6-pool="<cidr>"] [ttl-seconds=<1..u32_max>]` | `ttl-seconds=60` | 详见 §1.2。 |
 | `view "<name>" final="<srv>"` | 策略视图（可重复） | 空 | 名称不可与服务器重名；可被 `bootstrap-resolver`/`domain-resolver` 引用。 |
-| `strategy` | `"prefer_ipv4"` \| `"prefer_ipv6"` \| `"ipv4_only"` \| `"ipv6_only"` | 自动双栈 | **全局级仅接受下划线写法**（规则级同时兼容连字符与下划线）。 |
+| `strategy` | `"prefer_ipv4"` \| `"prefer_ipv6"` \| `"ipv4_only"` \| `"ipv6_only"` | 自动双栈 | 控制 Nexus 主动解析目标域名时查询的地址族与优先顺序。仅接受下划线写法。 |
 | `optimistic-cache-seconds` | `1..4294967295` | `0`（关闭） | 乐观缓存陈旧窗口秒数（无 30 天人为封顶）。 |
 | `disable-cache` | `#bool` | `#false` | 禁用 DNS 缓存。 |
 | `edns` | `#bool` | `#false` | 启用 EDNS(0)（RFC 6891，支持 `DO=1`、ECS 与标准选项）。 |
@@ -66,10 +66,16 @@
 
 #### 6 种 DNS 动作
 
+`dns.rules` 中的 `strategy` 已移除，配置检查会报错。迁移时按用途选择配置位置。
+
+- 全局只查询 IPv4 时，在 `dns` 中写 `strategy "ipv4_only"`。仅为特定域名调整解析顺序时，在 `routing.rules` 中写 `- action="resolve" strategy="prefer-ipv6" { domain "example.org"; }`。
+- 按查询类型选择上游时，在 DNS 规则中使用 `query-type="A"` 或 `query-type="AAAA"`。原有 `route-options` 若只设置了 `strategy`，迁移后删除整条空规则。
+- DNS 监听端收到客户端指定的查询类型时，全局策略不会自动过滤它。要给特定域名的 AAAA 查询返回空应答，在对应转发规则前添加 `- domain="example.org" query-type="AAAA" action="predefined" rcode="NOERROR"`，需启用 `dns-response`。
+
 | `action`（默认 `"route"`） | 必填与允许选项（标 `*` 需 `dns-response` 特性） |
 | --- | --- |
-| `"route"`（默认） | 必填 `server`（别名 `to`）。可选：`disable-cache=#bool`、`strategy`（支持连字符或下划线）、`timeout-ms=<1..u32_max>`*、`rewrite-ttl=<0..u32_max>`*、`client-subnet="<ip[/bits]>"`*（与 `remove-client-subnet=#bool`* 互斥）、`race=#bool`*（需 `match-response` 且禁 `speculative`）、`speculative=#bool`*。 |
-| `"route-options"` | 禁 `server`。须至少设置 1 项：`disable-cache`、`strategy`、`timeout-ms`*、`rewrite-ttl`*、`client-subnet`*、`remove-client-subnet`*。 |
+| `"route"`（默认） | 必填 `server`（别名 `to`）。还可设置 `disable-cache=#bool`、`timeout-ms=<1..u32_max>`*、`rewrite-ttl=<0..u32_max>`*、`client-subnet="<ip[/bits]>"`*（与 `remove-client-subnet=#bool`* 互斥）、`race=#bool`*（需 `match-response` 且禁 `speculative`）、`speculative=#bool`*。 |
+| `"route-options"` | 禁 `server`。至少设置以下一项。可选值包括 `disable-cache`、`timeout-ms`*、`rewrite-ttl`*、`client-subnet`*、`remove-client-subnet`*。 |
 | `"reject"` | 禁 `server`/`disable-cache`/`timeout-ms`。可选：`reject-method="reply"|"drop"`（默认 `"reply"`）、`reject-rcode`（别名 `rcode`，`0..15` 或 `NOERROR`/`FORMERR`/`SERVFAIL`/`NXDOMAIN`/`NOTIMP`/`REFUSED`；`drop` 下禁止）、`race=#bool`*。 |
 | `"evaluate"`* | 必填 `server`/`to`。可选 `tag="<name>"`（唯一，最多 `16` 个）及全部 `route` 选项与 `speculative=#bool`（运行期上限：并发 evaluate/speculative `<= 32`，race 规则 `<= 64`）。 |
 | `"respond"`* | 禁 `server`/`disable-cache`/`timeout-ms`。直接返回当前已评估响应，可选 `race=#bool`。 |

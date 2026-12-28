@@ -92,6 +92,72 @@ namespace {
                 "B-M6 populate_match_input fills servers & search domains");
     }
 
+    auto test_dns_context_overflow() -> void {
+        relay::DnsRouting routing;
+        routing.servers.push_back({.address = {192, 0, 2, 1}, .port = 53, .name = "static", .search_domains = {"one.test"}});
+        routing.active_server_addresses.resize(63, {"other", {{192, 0, 2, 2}, 4}});
+        routing.active_search_domains.resize(63, {"other", "two.test"});
+        auto dynamic = std::make_shared<relay::ActiveDnsContextSnapshot>();
+        dynamic->server_addresses.push_back({"late", {{203, 0, 113, 65}, 4}});
+        dynamic->search_domains.push_back({"late", "sub.late.test"});
+        std::weak_ptr<relay::ActiveDnsContextSnapshot const> retained = dynamic;
+        unsigned reads = 0;
+        routing.active_dns_context = [&] { ++reads; return dynamic; };
+        dns::LocalConfig local;
+        local.servers.push_back({.address = {127, 0, 0, 1}});
+        local.search.push_back("local.test");
+
+        auto program = rules::RouteProgram::compile_policy(std::vector<rules::ProgramRule>{
+            {rules::RuleSet{{{"dns-server-address", "late=203.0.113.65/32"}}, 2}, {rules::ProgramActionKind::route, 1}},
+            {rules::RuleSet{{{"dns-search-domain", "late=late.test"}}, 2}, {rules::ProgramActionKind::route, 2}},
+        }, 0, 3);
+        require(program.has_value(), "compile overflow policy");
+        {
+            relay::StackDnsContextScratch scratch;
+            rules::MatchInput input;
+            routing.populate_match_input(*program, input, scratch, &local);
+            dynamic.reset();
+            require(!retained.expired() && reads == 1, "scratch pins one dynamic snapshot");
+            require(input.dns_server_addresses && input.dns_server_addresses->size() == 66 &&
+                    input.dns_server_addresses->front().server == "static" &&
+                    input.dns_server_addresses->back().address.bytes[0] == 127, "retain configured and local DNS addresses");
+            require(input.dns_search_domains && input.dns_search_domains->size() == 66 &&
+                    input.dns_search_domains->back().domain == "local.test", "retain local search domains after overflow");
+            auto match = program->match_with_rule(input);
+            require(match && match->outbound == 1, "65th active DNS address matches");
+            input.dns_server_addresses = std::span<rules::DnsServerAddress const>{};
+            input.dns_search_domains.reset();
+            routing.populate_match_input(*program, input, scratch, &local);
+            require(reads == 1 && input.dns_server_addresses && input.dns_server_addresses->empty(),
+                    "partial fill keeps known-empty metadata");
+            match = program->match_with_rule(input);
+            require(match && match->outbound == 2, "65th active DNS search domain matches");
+        }
+        require(retained.expired(), "dynamic snapshot released with scratch");
+        routing.active_dns_context = nullptr;
+        routing.active_server_addresses.resize(130, {"other", {{192, 0, 2, 2}, 4}});
+        routing.active_search_domains.resize(130, {"other", "two.test"});
+        routing.servers[0].search_domains.resize(65, "one.test");
+        relay::StackDnsContextScratch scratch;
+        rules::ProgramInput input;
+        routing.populate_program_input(*program, input, scratch);
+        require(input.dns_server_addresses && input.dns_server_addresses->size() == 131 &&
+                input.dns_search_domains && input.dns_search_domains->size() == 195, "multiple growth steps preserve all entries");
+        relay::DnsRouting small;
+        small.servers.push_back({.address = {203, 0, 113, 65}, .port = 53, .name = "late"});
+        policy::DnsContext context{};
+        scratch.populate(context, small);
+        require(context.dns_server_addresses && context.dns_server_addresses->size() == 1 &&
+                context.dns_search_domains && context.dns_search_domains->empty(), "small refill drops prior overflow");
+        relay::Server server;
+        require(server.set_dns_routing(routing).has_value(), "inline capacity does not limit accepted routing metadata");
+        routing.active_server_addresses.back().address.size = 3;
+        require(!server.set_dns_routing(routing), "invalid DNS address past the inline prefix is rejected");
+        routing.active_server_addresses.back().address.size = 4;
+        routing.servers[0].search_domains.back().clear();
+        require(!server.set_dns_routing(routing), "invalid search domain past the inline prefix is rejected");
+    }
+
     auto test_ordered_tcp_dns_context_and_fallback_delay() -> void {
         // End-to-end B-M6 + B-M10: ordered TCP rules matching active DNS server address & search domain
         // with route-options fallback-delay=25ms, and fallback=block (proving DNS context matched!).
@@ -322,6 +388,7 @@ namespace {
 
 auto main() -> int {
     test_dns_routing_context_helper();
+    test_dns_context_overflow();
     test_ordered_tcp_dns_context_and_fallback_delay();
     test_handoff_aborted_stage_keeps_gen1_alive();
     test_handoff_rollback_rearm_and_admission(1, 30, "R2B1-H1 pending-cancel timeout rollback");

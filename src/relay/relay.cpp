@@ -267,9 +267,6 @@ namespace relay {
             if (dom.starts_with('.')) dom.remove_prefix(1);
             return !dom.empty() && dom.size() <= 253 && rules::normalize_rule({"domain-suffix", std::string(dom)}).has_value();
         };
-        if (routing.active_server_addresses.size() > StackDnsContextScratch::capacity ||
-            routing.active_search_domains.size() > StackDnsContextScratch::capacity)
-            return std::unexpected(std::make_error_code(std::errc::invalid_argument));
         for (auto const& item : routing.active_server_addresses)
             if (!valid_dns_tag(item.server) || (item.address.size != 4 && item.address.size != 16))
                 return std::unexpected(std::make_error_code(std::errc::invalid_argument));
@@ -280,7 +277,7 @@ namespace relay {
         dependencies.reserve(routing.servers.size());
         for (std::size_t i=0;i<routing.servers.size();++i) {
             auto const& server=routing.servers[i];
-            if (!valid_dns_tag(server.name) || server.search_domains.size() > StackDnsContextScratch::capacity ||
+            if (!valid_dns_tag(server.name) ||
                 std::ranges::any_of(server.search_domains, [&](auto const& d) { return !valid_search_dom(d); }))
                 return std::unexpected(std::make_error_code(std::errc::invalid_argument));
             if (server.host.empty()) {

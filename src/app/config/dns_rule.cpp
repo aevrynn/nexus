@@ -140,7 +140,8 @@ namespace config {
         auto rewrite_ttl=property(child,"rewrite-ttl");
         auto reject_method=property(child,"reject-method");
         auto reject_rcode=property(child,"reject-rcode");
-        auto strategy_prop=property(child,"strategy");
+        if(property(child,"strategy"))
+            return error("DNS rule strategy was removed. Use dns.strategy, routing resolve strategy, or query-type");
         auto mode_prop=property(child,"mode");
         auto logic_prop=property(child,"logic");
         std::optional<std::string_view> logical_op;
@@ -166,12 +167,6 @@ namespace config {
             }
             if(!rc || *rc>15)return error("invalid DNS reject-rcode");
             rule.reject_rcode=static_cast<std::uint8_t>(*rc);
-        }
-        if(strategy_prop) {
-            auto s=string(*strategy_prop);
-            auto parsed=s ? rules::parse_dns_rule_strategy(*s) : std::nullopt;
-            if(!parsed)return error("invalid DNS rule strategy");
-            rule.strategy=*parsed;
         }
 #ifdef NEXUS_DNS_RESPONSE
         if(race) {
@@ -398,7 +393,7 @@ namespace config {
             if (cache->tag || !std::holds_alternative<bool>(cache->data)) return error("DNS disable-cache requires a boolean");
             rule.disable_cache=std::get<bool>(cache->data);
         }
-        auto fields=domains+bool(type)+bool(query_class)+bool(action)+bool(server_field)+bool(cache)+bool(inverted)+bool(response_match)+bool(evaluate_tag)+bool(race)+bool(speculative)+bool(timeout)+bool(rewrite_ttl)+bool(reject_method)+bool(reject_rcode)+bool(strategy_prop)+bool(mode_prop)+bool(logic_prop)+bool(query_dnssec)+bool(query_cd)+bool(query_ad)+bool(query_subnet)+bool(client_subnet)+bool(remove_client_subnet)+bool(rcode)+bool(response_ad)+bool(rrtype)+bool(section)+bool(response_ip)+bool(response_private)+bool(response_any)+bool(rrname)+bool(rrclass)+bool(rrdata)+bool(ttl_min)+bool(ttl_max)+bool(cname_d)+bool(cname_s)+bool(cname_k)+bool(cname_r)+bool(predefined_rcode)+bool(set_field)+bool(ip_source_field)+rule.context.size();
+        auto fields=domains+bool(type)+bool(query_class)+bool(action)+bool(server_field)+bool(cache)+bool(inverted)+bool(response_match)+bool(evaluate_tag)+bool(race)+bool(speculative)+bool(timeout)+bool(rewrite_ttl)+bool(reject_method)+bool(reject_rcode)+bool(mode_prop)+bool(logic_prop)+bool(query_dnssec)+bool(query_cd)+bool(query_ad)+bool(query_subnet)+bool(client_subnet)+bool(remove_client_subnet)+bool(rcode)+bool(response_ad)+bool(rrtype)+bool(section)+bool(response_ip)+bool(response_private)+bool(response_any)+bool(rrname)+bool(rrclass)+bool(rrdata)+bool(ttl_min)+bool(ttl_max)+bool(cname_d)+bool(cname_s)+bool(cname_k)+bool(cname_r)+bool(predefined_rcode)+bool(set_field)+bool(ip_source_field)+rule.context.size();
         if (child.tag || !child.arguments.empty() || child.properties.size()!=fields ||
             (!domains && !type && !query_class && !action && !query_dnssec && !query_cd && !query_ad && !query_subnet && rule.context.empty() && !set && !rule.inline_predicate) ||
             (reject_method && rule.action!=policy::DnsAction::reject) ||

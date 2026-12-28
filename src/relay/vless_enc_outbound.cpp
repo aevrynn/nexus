@@ -18,6 +18,7 @@ import websocket.stream;
 import httpupgrade;
 import httpupgrade.stream;
 import platform.wall_clock;
+import net.connect_stage;
 import net.socket_stream;
 import net.tcp_connect;
 import net.tcp_fast_open_stream;
@@ -117,6 +118,7 @@ namespace relay {
 
             auto negotiate_layers(Clock::time_point deadline, quic::EchConfig const* ech_ptr) -> capy::task<TunnelConnectResult> {
                 if (profile_.has_tls) {
+                    if (mode_ != Mode::fast_open) session_.connect_stage = net::ConnectStage::tls;
                     std::shared_ptr<reality::ClientVerifyStatus> reality_status;
                     auto hs = vless_out_detail::make_vless_handshake(profile_, mode_, deadline, ech_ptr, &reality_status);
                     if (!hs) co_return hs.error();
@@ -132,6 +134,7 @@ namespace relay {
                         co_return TunnelConnectResult::failed;
                     }
                     if (!profile_.accepts_alpn(owner_->negotiated()) || !owner_->application()) co_return TunnelConnectResult::retryable;
+                    session_.connect_stage = net::ConnectStage::protocol;
                     tls_stream_ = std::make_unique<websocket::VlessByteStream<Socket>>(*owner_->application());
                     if (profile_.transport) {
                         if (profile_.transport->websocket()) {
@@ -147,6 +150,7 @@ namespace relay {
                     }
                     enc_lower_ = {nullptr, tls_stream_.get()};
                 } else {
+                    if (mode_ != Mode::fast_open) session_.connect_stage = net::ConnectStage::protocol;
                     raw_stream_.emplace(socket_);
                     enc_lower_ = {&*raw_stream_, nullptr, {}, 0};
                     if (profile_.transport) {
@@ -181,6 +185,7 @@ namespace relay {
                 auto ready = co_await connect_transport(deadline);
                 if (stop_.stop_requested() || session_.closed) co_return TunnelConnectResult::failed;
                 if (ready != TunnelConnectResult::connected || !enc_stream_) co_return ready;
+                session_.connect_stage = net::ConnectStage::protocol;
                 auto request = (!mux && !fixed) ? endpoint_request(profile_, destination)
                                                 : vless::TcpRequest{.user = profile_.user};
                 client_ = std::make_unique<Client>(*enc_stream_);

@@ -301,8 +301,8 @@ routing {{ rules sniff-timeout-ms=100 unknown="skip" udp=#true {{
             "R5-1: explicit disable-cache=#false still caches");
     }
 
-    // R5-2 [P2]: Shadowsocks native UDP honors DNS rule strategy="ipv4-only" without querying AAAA.
-    auto test_r5_2_ss_udp_honors_dns_rule_strategy(TempDir const& tmp) -> void {
+    // R5-2 [P2]: Native UDP uses the configured address families on explicit and fallback routes.
+    auto test_r5_2_ss_udp_honors_dns_strategy(TempDir const& tmp, bool dual) -> void {
         LoopbackUdpBanner echo1({127, 0, 0, 1}, 0, "ok-udp");
         MockDnsServer udp_dns({127, 0, 0, 1});
         auto [cli_sock, _cp] = bind_udp({127, 0, 0, 1}, 0);
@@ -315,8 +315,9 @@ routing {{ rules sniff-timeout-ms=100 unknown="skip" udp=#true {{
 inbounds {{ shadowsocks "ss" {{ listen host="127.0.0.1" port={}; method "2022-blake3-aes-128-gcm"; key-file "{}"; }} }}
 outbounds {{ direct "direct"; }}; routing {{ final "direct"; }}
 dns {{ servers {{ udp "up" host="127.0.0.1" port={}; }}
-  rules {{ - domain="v4only.test" server="up" strategy="ipv4-only"; - domain="dual.test" server="up"; }}; final "up"; }})kdl",
-            ss_port, key_path.string(), udp_dns.port);
+  strategy "{}"
+  rules {{ - domain="typed.test" query-type="A" server="up"; }}; final "up"; }})kdl",
+            ss_port, key_path.string(), udp_dns.port, dual ? "prefer_ipv4" : "ipv4_only");
         auto cfg = config::parse_kdl(kdl); auto files = cfg ? cli::load_route_files(*cfg, "") : std::unexpected(std::string("cfg"));
         auto parent = relay::Server::create();
         check(bool(cfg) && bool(files) && bool(parent), "R5-2: setup SS UDP"); if (!cfg || !files || !parent) return;
@@ -344,10 +345,10 @@ dns {{ servers {{ udp "up" host="127.0.0.1" port={}; }}
             auto pkt = cli.receive(std::span(resp).first(static_cast<std::size_t>(n)), Clock::now(), wall);
             return pkt ? std::string(reinterpret_cast<char const*>(pkt->payload.data()), pkt->payload.size()) : std::string{};
         };
-        check(send_dom({1,1,1,1,1,1,1,1}, "v4only.test") == "ok-udp" && udp_dns.a_hits.load() == 1 && udp_dns.aaaa_hits.load() == 0,
-            std::format("R5-2: SS UDP ipv4-only rule skips AAAA (a={} aaaa={})", udp_dns.a_hits.load(), udp_dns.aaaa_hits.load()));
-        check(send_dom({2,2,2,2,2,2,2,2}, "dual.test") == "ok-udp" && udp_dns.a_hits.load() == 2 && udp_dns.aaaa_hits.load() == 1,
-            "R5-2: SS UDP dual-stack rule still queries both A and AAAA");
+        check(send_dom({1,1,1,1,1,1,1,1}, "typed.test") == "ok-udp" && udp_dns.a_hits.load() == 1 &&
+            udp_dns.aaaa_hits.load() == (dual ? 1 : 0), "R5-2: SS UDP strategy with a typed rule");
+        check(send_dom({2,2,2,2,2,2,2,2}, "fallback.test") == "ok-udp" && udp_dns.a_hits.load() == 2 &&
+            udp_dns.aaaa_hits.load() == (dual ? 2 : 0), "R5-2: SS UDP strategy on the fallback route");
         stop_udp.store(true); udp_thr.join(); udp.stop();
     }
 
@@ -485,7 +486,8 @@ routing {{ final "g"; }})kdl", global_ca, ca_cli.string(), interval_ms, cache_di
 auto main() -> int {
     TempDir tmp("nexus-w38-r5");
     test_r5_0_clear_cache_inflight_hijack_dns(); test_r5_1_resolve_server_inherits_global_disable_cache();
-    test_r5_2_ss_udp_honors_dns_rule_strategy(tmp); test_r5_3_concurrent_evaluate_rewrite_ttl();
+    for (bool dual : {false, true}) test_r5_2_ss_udp_honors_dns_strategy(tmp, dual);
+    test_r5_3_concurrent_evaluate_rewrite_ttl();
     test_r5_4_and_r5_5_provider_secret_rollback_and_global_ca(tmp);
     if (g_failures) { std::cerr << "dns_cache_provider_audit_unit FAILED (" << g_failures << ")\n"; return 1; }
     std::println("dns_cache_provider_audit_unit: PASS"); return 0;

@@ -212,8 +212,7 @@ namespace policy {
              rule.action!=DnsAction::evaluate && rule.action!=DnsAction::respond && rule.action!=DnsAction::predefined) ||
             ((rule.action==DnsAction::route || rule.action==DnsAction::evaluate) ? rule.server>=servers : rule.server!=0) ||
             (rule.action==DnsAction::route_options && !rule.disable_cache && !rule.timeout_ms && !rule.rewrite_ttl &&
-             !rule.client_subnet && !rule.remove_client_subnet && !rule.strategy) ||
-            (rule.strategy && rule.action!=DnsAction::route && rule.action!=DnsAction::route_options && rule.action!=DnsAction::evaluate) ||
+             !rule.client_subnet && !rule.remove_client_subnet) ||
             (rule.reject_rcode && (rule.action!=DnsAction::reject || rule.reject_drop || *rule.reject_rcode>15)) ||
             (rule.rewrite_ttl && rule.action!=DnsAction::route && rule.action!=DnsAction::route_options && rule.action!=DnsAction::evaluate) ||
             ((rule.client_subnet || rule.remove_client_subnet) && rule.action!=DnsAction::route && rule.action!=DnsAction::route_options && rule.action!=DnsAction::evaluate) ||
@@ -457,16 +456,14 @@ namespace policy {
 
     auto select_question_dns_action(std::span<DnsRule const> rules,std::string_view name,
         std::uint16_t type,std::size_t fallback,bool disable_cache,DnsContext const& context) noexcept -> DnsDecision {
-        std::optional<rules::DnsRuleStrategy> strategy;
+        DnsDecision result{DnsAction::route,fallback,disable_cache};
         for (std::size_t i=0;i<rules.size();++i) {
             auto const& rule=rules[i];
             if (!dns_rule_matches(rule,name,type,context)) continue;
-            if (rule.disable_cache) disable_cache=*rule.disable_cache;
-            if (rule.strategy) strategy=rule.strategy;
-            if (rule.action!=DnsAction::route_options)
-                return {rule.action,rule.server,disable_cache,rule.strategy ? rule.strategy : strategy,rule.reject_rcode,i};
+            result.apply(rule,i);
+            if (result.rule) break;
         }
-        return {DnsAction::route,fallback,disable_cache,strategy,{},{}};
+        return result;
     }
 
     auto select_dns_action(std::span<DnsRule const> rules,std::string_view name,

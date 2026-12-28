@@ -267,12 +267,6 @@ export namespace dns {
                 }
                 if(step->action!=policy::DnsAction::route && step->action!=policy::DnsAction::evaluate) co_return std::unexpected(Error::state);
                 if(step->server>=upstreams_.size()) co_return std::unexpected(Error::state);
-                if(step->suppresses_family(query.question)) {
-                    policy::PredefinedResponse empty{.rcode=0};
-                    auto wire=synthetic_message(query,empty);
-                    if(!wire)co_return std::unexpected(Error::protocol);
-                    co_return RunOutcome{std::move(*wire),false};
-                }
 #ifdef NEXUS_DNS_FAKEIP
                 if (auto* publisher=upstreams_[step->server].fakeip; publisher && step->action==policy::DnsAction::route) {
                     if (publisher->suppresses_nodata(query)) {

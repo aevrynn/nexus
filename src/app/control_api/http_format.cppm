@@ -2,6 +2,7 @@
 export module control_api.http_format;
 import std;
 import control_api.types;
+import net.connect_stage;
 export import control_api.http_connection_json;
 import encoding.hex;
 import encoding.json;
@@ -394,13 +395,19 @@ export namespace control_api::http_detail {
     inline auto render_diagnostics_json(control_api::ControlSnapshot const& snap) -> std::string {
         std::size_t active = snap.endpoint_traffic ? snap.endpoint_traffic->active_sessions : 0;
         for (auto const& l : snap.listeners) active += l.active_sessions;
-        return std::format(
+        auto out = std::format(
             "{{\"instance\":{},\"control_generation\":\"{}\",\"authorized_requests\":{},\"unauthorized_requests\":{},"
             "\"expired_requests\":{},\"reply_failed\":{},\"quic_excessive_load\":{},\"listeners\":{},\"active_connections\":{},"
-            "\"dns_detour_timeouts\":{{\"connect\":{},\"send\":{},\"receive\":{}}}}}\n",
+            "\"dns_detour_timeouts\":{{\"connect\":{},\"send\":{},\"receive\":{}}},\"dns_detour_connect_timeouts\":{{",
             json_escape(snap.instance), snap.control_generation, snap.authorized_requests, snap.unauthorized_requests,
             snap.expired_requests, snap.reply_failed, snap.quic_excessive_load, snap.listeners.size(), active,
             snap.dns_detour_timeouts[0], snap.dns_detour_timeouts[1], snap.dns_detour_timeouts[2]);
+        for (std::size_t i = 0; i < snap.dns_detour_connect_timeouts.size(); ++i) {
+            if (i) out.push_back(',');
+            std::format_to(std::back_inserter(out), "\"{}\":{}", net::connect_stage_names[i], snap.dns_detour_connect_timeouts[i]);
+        }
+        out.append("}}\n");
+        return out;
     }
 
     inline auto render_events_json(std::string_view wire) -> std::string {

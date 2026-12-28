@@ -2,6 +2,7 @@ import std;
 import config;
 import dns.policy;
 import dns.address_sequence;
+import dns.address_route;
 import rules;
 
 namespace {
@@ -34,9 +35,97 @@ routing {{ final "direct"; }}
         dns::Address address{}; address.size=4; address.bytes[0]=127; address.bytes[3]=1;
         return {name,{name},std::vector<dns::Address>(count,address),ttl};
     }
+
+    auto address_routes() -> int {
+        using F=dns::detail::AddressStrategy;
+        using S=rules::DnsRuleStrategy;
+        using Action=policy::DnsAction;
+        using Rule=policy::DnsRule;
+        using dns::detail::select_address_route;
+        using Servers=std::array<std::size_t,2>;
+        using Cache=dns::detail::FamilyCachePolicy;
+        std::array entries{
+            Rule{.domain="test",.suffix=true,.action=Action::route_options,.disable_cache=true},
+            Rule{.query_type=1,.action=Action::route_options,.disable_cache=false},
+            Rule{.server=1,.query_type=28},
+            Rule{.server=0,.match_all=true},
+        };
+        auto select=[&](F initial,std::optional<S> resolve={},std::optional<bool> cache={}) {
+            auto family=dns::detail::to_address_strategy(resolve,initial);
+            return select_address_route(entries,"a.test",family,2,false,{},cache);
+        };
+        struct Case { F family; S resolve; Servers servers; Cache cache; };
+        for (auto const& item : {
+                Case{F::prefer_ipv4,S::prefer_ipv4,{0,1},{false,true}},
+                Case{F::prefer_ipv6,S::prefer_ipv6,{1,0},{false,true}},
+                Case{F::ipv4_only,S::ipv4_only,{0,0},{false,false}},
+                Case{F::ipv6_only,S::ipv6_only,{1,1},{false,true}}}) {
+            auto result=select(item.family);
+            if (!result || result->servers!=item.servers || result->disable_cache!=item.cache) return 90;
+            for (auto initial : {F::prefer_ipv4,F::prefer_ipv6,F::ipv4_only,F::ipv6_only}) {
+                auto forced=select(initial,item.resolve);
+                if (!forced || forced->servers!=item.servers || forced->disable_cache!=item.cache) return 91;
+                auto cached=select(initial,item.resolve,false);
+                if (!cached || cached->servers!=item.servers || cached->disable_cache!=Cache{false,false}) return 92;
+            }
+        }
+        entries[2]=Rule{.query_type=28,.action=Action::reject};
+        auto only_v4=select(F::prefer_ipv6,S::ipv4_only,true);
+        if (!only_v4 || only_v4->servers!=Servers{0,0} || only_v4->disable_cache!=Cache{true,false} ||
+            !select(F::ipv4_only) || select(F::prefer_ipv4)!=std::unexpected(Error::policy_rejected) ||
+            select(F::prefer_ipv6)!=std::unexpected(Error::policy_rejected) ||
+            select(F::ipv6_only)!=std::unexpected(Error::policy_rejected)) return 96;
+        entries[2].action=Action::evaluate;
+        if (select(F::prefer_ipv4)!=std::unexpected(Error::state)) return 97;
+        entries[3].action=Action::reject;
+        if (select(F::prefer_ipv6)!=std::unexpected(Error::policy_rejected)) return 98;
+
+        Rule logical{.server=1,.invert=true};
+        logical.inline_predicate=rules::Rule{"not","",{{"query-type","28",{}}}};
+        if (!policy::normalize_dns_rule(logical,2) || !logical.uses_query_type()) return 99;
+        auto inline_result=select_address_route(std::span(&logical,1),"a.test",F::prefer_ipv4,0,false,{});
+        if (!inline_result || inline_result->servers!=Servers{0,1}) return 100;
+        Rule external{.server=1,.has_rule_set=true};
+        auto bytes=rules::compile_nxmm(rules::RuleSet{{{"domain","other.test",{}},{"query-type","28",{}}}});
+        if (!bytes) return 101;
+        auto mapped=rules::MmapMatcher::open_bytes(std::move(*bytes));
+        if (!mapped || !policy::bind_mapped_dns_rule_set(external,std::make_shared<rules::MmapMatcher const>(std::move(*mapped))) ||
+            !external.uses_query_type()) return 102;
+        auto mapped_result=select_address_route(std::span(&external,1),"a.test",F::prefer_ipv6,0,false,{});
+        if (!mapped_result || mapped_result->servers!=Servers{1,0}) return 103;
+        if (!policy::bind_dns_rule_set(external,{{{"domain-suffix","test",{}}},2}) || external.uses_query_type()) return 104;
+        auto shared=select_address_route(std::span(&external,1),"a.test",F::prefer_ipv6,0,false,{});
+        if (!shared || shared->servers!=Servers{1,1}) return 105;
+        // Bind a matcher directly without any of the loader's metadata.
+        external.rule_set={.matcher=logical.inline_binding.matcher};
+        auto custom=select_address_route(std::span(&external,1),"a.test",F::prefer_ipv4,0,false,{});
+        if (!custom || custom->servers!=Servers{1,0}) return 106;
+        Rule common{.domain="^a[.]test$",.server=1,.pattern=policy::DnsPattern::regex,.invert=true};
+        common.context.push_back({"auth-user","alice",{}});
+        if (!policy::normalize_dns_rule(common,2) || common.uses_query_type()) return 107;
+        std::array options{Rule{.query_type=1,.action=Action::route_options,.disable_cache=true},common};
+        for (auto initial : {F::prefer_ipv4,F::prefer_ipv6}) {
+            auto unknown=select_address_route(options,"a.test",initial,0,false,{});
+            auto matched=select_address_route(options,"a.test",initial,0,false,{.auth_user="bob"});
+            if (!unknown || unknown->servers!=Servers{0,0} || unknown->disable_cache!=Cache{true,false} ||
+                !matched || matched->servers!=Servers{1,1} || matched->disable_cache!=Cache{true,false}) return 108;
+        }
+        return 0;
+    }
 }
 
 auto main() -> int {
+    if (auto error=address_routes()) return error;
+    for (auto legacy : {R"(rule server="a" strategy="ipv4-only";)",
+                        R"(rule action="route-options" strategy="prefer_ipv6" disable-cache=#true;)",
+                        R"(rule action="evaluate" server="b" strategy="ipv6-only";)",
+                        R"(rule mode="logical" logic="and" server="a" strategy="prefer-ipv4" { query-type "A"; };)"}) {
+        auto result=parse(legacy);
+        if (result || !result.error().contains("DNS rule strategy was removed")) return 93;
+    }
+    auto global=parse(R"(rule query-type="AAAA" server="b";)",R"(strategy "ipv4_only";)");
+    if (!global || !global->dns || global->dns->strategy!=config::DnsStrategy::ipv4_only ||
+        global->dns->rules[0].query_type!=28) return 94;
 #ifdef NEXUS_DNS_RESPONSE
     {
         auto ecs=parse(R"(rule action="route-options" client-subnet="192.0.2.255/25";
@@ -231,7 +320,7 @@ rule action="route" server="a";)");
     ::rules::RuleSet set{{{"and","",{{"domain-suffix","test",{}},{"query-type","1",{}},{"source-ip-cidr","192.0.2.0/24",{}}}}},2};
     if (!::policy::bind_dns_rule_set(set_rule,std::move(set)) || !::policy::normalize_dns_rule(set_rule,2)) return 72;
     auto set_requirements=::policy::dns_context_requirements(std::span(&set_rule,1));
-    if (!set_requirements.source || set_requirements.auth_user) return 73;
+    if (!set_requirements.source || set_requirements.auth_user || !set_rule.uses_query_type()) return 73;
     using Truth=::rules::Matcher::Truth;
     auto matched=::policy::dns_question_truth(set_rule,"a.test",1,{.source_ip_bytes=source});
     auto unknown=::policy::dns_question_truth(set_rule,"a.test",1,{});

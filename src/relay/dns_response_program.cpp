@@ -100,10 +100,6 @@ namespace relay {
                     }
                     if (step_.action != policy::DnsAction::route || !routing || step_.server >= routing->servers.size())
                         co_return std::unexpected(Error::state);
-                    auto eff_st = ov_.strategy ? ov_.strategy : step_.strategy;
-                    if ((eff_st == rules::DnsRuleStrategy::ipv4_only && type_ == 28) ||
-                        (eff_st == rules::DnsRuleStrategy::ipv6_only && type_ == 1))
-                        co_return std::unexpected(Error::no_data);
                     auto local = !routing->servers[step_.server].port;
                     auto name = local && candidate_ ? *candidate_ + "." : name_;
                     auto family = type_ == 1 ? dns::detail::AddressStrategy::ipv4_only : dns::detail::AddressStrategy::ipv6_only;
@@ -212,10 +208,6 @@ namespace relay {
                             co_return RouteOutcome{std::move(*selected), local};
                         co_return RouteOutcome{std::unexpected(Error::state), local};
                     }
-                    auto eff_st = ov.strategy ? ov.strategy : step.strategy;
-                    if ((eff_st == rules::DnsRuleStrategy::ipv4_only && qtype == 28) ||
-                        (eff_st == rules::DnsRuleStrategy::ipv6_only && qtype == 1))
-                        co_return RouteOutcome{std::unexpected(Error::no_data), local};
                     auto one = qtype == 1 ? dns::detail::AddressStrategy::ipv4_only : dns::detail::AddressStrategy::ipv6_only;
                     dns::detail::FamilyCachePolicy cache{};
                     cache[qtype == 1 ? 0 : 1] = ov.disable_cache.value_or(step.disable_cache) || rewrite_possible;

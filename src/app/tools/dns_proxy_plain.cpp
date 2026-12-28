@@ -6,6 +6,7 @@ import containers.flat_hash_map;
 import dns.corosio_query;
 import dns.input_budget;
 import dns.message;
+import net.connect_stage;
 import cli.routed_packet_socket;
 import relay;
 import relay.session_quota;
@@ -22,6 +23,10 @@ namespace cli {
         auto timed_out(DetourTimeout stage) noexcept -> std::unexpected<Error> {
             detour_timeout_counts()[std::to_underlying(stage)].fetch_add(1, std::memory_order_relaxed);
             return std::unexpected(Error::timeout);
+        }
+
+        auto record_connect_timeout(relay::Session const& session) noexcept -> void {
+            detour_connect_timeout_counts()[std::to_underlying(session.connect_stage)].fetch_add(1, std::memory_order_relaxed);
         }
 
         struct Route {
@@ -59,8 +64,10 @@ namespace cli {
             std::stop_callback canceled(stop, cancel);
             auto connected = co_await server.open_stream(session, outbound, peer, deadline);
             if (stop.stop_requested() || network.stop_requested()) co_return std::unexpected(Error::canceled);
-            if (connected == relay::PacketConnectResult::timeout || Clock::now() >= deadline)
+            if (connected == relay::PacketConnectResult::timeout || Clock::now() >= deadline) {
+                record_connect_timeout(session);
                 co_return timed_out(DetourTimeout::connect);
+            }
             if (connected != relay::PacketConnectResult::connected || !session.tunnel)
                 co_return std::unexpected(Error::transport);
 
@@ -120,6 +127,7 @@ namespace cli {
             relay::Server& server_;
             Endpoint peer_;
             relay::Session session_;
+            Clock::time_point first_deadline_;
             std::unique_ptr<relay::PacketTunnel> tunnel_;
             RoutedPacketSocket socket_;
             // Null entries retire transaction IDs for this tunnel. A late
@@ -129,6 +137,7 @@ namespace cli {
             std::size_t active_ = 0;
             capy::async_event changed_, drained_;
             bool started_ = false, connected_ = false, draining_ = false, closed_ = false;
+            bool connect_timeout_counted_ = false;
             struct Cancel {
                 Batch& batch;
                 auto operator()() const noexcept -> void { batch.close(Error::canceled); }
@@ -203,6 +212,7 @@ namespace cli {
                 auto until = tunnel_->connection_deadline(Clock::time_point::max());
                 auto connected = co_await tunnel_->connect_until(net::packet_peer_address(peer_), until);
                 if (closed_) co_return;
+                if (connected == relay::PacketConnectResult::connected) session_.connect_stage = net::ConnectStage::prepare;
                 if (connected != relay::PacketConnectResult::connected ||
                     !socket_.attach(*tunnel_, tunnel_->transport(), peer_) || !co_await socket_.prepare(until)) {
                     close(connected == relay::PacketConnectResult::timeout || Clock::now() >= until
@@ -215,8 +225,8 @@ namespace cli {
 
         public:
             Batch(Context& io, relay::Server& server, relay::SessionQuota::Lease lease, Endpoint peer,
-                  std::shared_ptr<Route const> route, Snapshot snapshot, std::stop_token network)
-                : route_(std::move(route)), server_(server), peer_(peer), session_(io), socket_(io),
+                  std::shared_ptr<Route const> route, Snapshot snapshot, std::stop_token network, Clock::time_point deadline)
+                : route_(std::move(route)), server_(server), peer_(peer), session_(io), first_deadline_(deadline), socket_(io),
                   stopped_(session_.stop.get_token(), Cancel{*this}), changed_network_(network, Cancel{*this}) {
                 server.attach_session(session_, std::move(lease));
                 session_.dns_transport_override = std::move(snapshot);
@@ -227,12 +237,23 @@ namespace cli {
                 // A stream with a stalled write or a lost response must not
                 // pull future queries into the same timeout. Let peers finish.
                 draining_ = true;
-                if (!connected_) return DetourTimeout::connect;
+                if (!connected_) {
+                    // A single stalled tunnel may affect many requests, each
+                    // with a different deadline. Sample its first timeout once.
+                    if (!std::exchange(connect_timeout_counted_, true)) record_connect_timeout(session_);
+                    return DetourTimeout::connect;
+                }
                 return request.sent ? DetourTimeout::receive : DetourTimeout::send;
             }
             auto accepts(Route const& route, relay::Server const& server, Endpoint peer) const noexcept -> bool {
                 return !closed_ && !draining_ && &route == route_.get() && &server == &server_ && peer == peer_ &&
                     requests_.size() <= std::numeric_limits<std::uint16_t>::max();
+            }
+            auto ready() const noexcept -> bool { return connected_; }
+            auto can_wait(Clock::time_point now, Clock::time_point deadline) const noexcept -> bool {
+                // Reuse a fresh dial for concurrent queries. Give an earlier
+                // deadline or a dial past half its original budget a fresh path.
+                return deadline >= first_deadline_ && now - session_.started < first_deadline_ - now;
             }
             auto close(Error error) noexcept -> void {
                 if (std::exchange(closed_, true)) return;
@@ -299,14 +320,25 @@ namespace cli {
         public:
             explicit Batches(capy::execution_context&) {}
             auto acquire(Context& io, relay::Server& server, Endpoint peer, std::shared_ptr<Route const> const& route,
-                         Snapshot const& snapshot, std::stop_token network) -> std::shared_ptr<Batch> {
-                std::erase_if(active_, [](auto const& entry) { return entry.expired(); });
-                for (auto const& entry : active_) {
-                    if (auto batch = entry.lock(); batch && batch->accepts(*route, server, peer)) return batch;
-                }
+                         Snapshot const& snapshot, std::stop_token network, Clock::time_point now,
+                         Clock::time_point deadline) -> std::shared_ptr<Batch> {
+                std::shared_ptr<Batch> candidate;
+                bool alternative = false;
+                std::erase_if(active_, [&](auto const& entry) {
+                    auto batch = entry.lock();
+                    if (!batch) return true;
+                    if ((!candidate || !candidate->ready()) && batch->accepts(*route, server, peer)) {
+                        alternative = bool(candidate);
+                        candidate = std::move(batch);
+                    }
+                    return false;
+                });
+                // At most one alternative dial per route/peer. No extra timer,
+                // duplicate query, or loss of service when quota is exhausted.
+                if (candidate && (candidate->ready() || alternative || candidate->can_wait(now, deadline))) return candidate;
                 auto lease = server.acquire_session();
-                if (!lease) return {};
-                auto batch = std::make_shared<Batch>(io, server, std::move(*lease), peer, route, snapshot, network);
+                if (!lease) return candidate;
+                auto batch = std::make_shared<Batch>(io, server, std::move(*lease), peer, route, snapshot, network, deadline);
                 active_.push_back(batch);
                 return batch;
             }
@@ -320,7 +352,8 @@ namespace cli {
                             Clock::time_point deadline, dns::InputBudget& budget, std::stop_token stop) const
                 -> capy::task<Answer> {
                 if (stop.stop_requested()) co_return std::unexpected(Error::canceled);
-                if (Clock::now() >= deadline) co_return std::unexpected(Error::timeout);
+                auto const now = Clock::now();
+                if (now >= deadline) co_return std::unexpected(Error::timeout);
                 auto snapshot = route->snapshot ? route->snapshot->lock() : nullptr;
                 if (route->snapshot && !snapshot) co_return std::unexpected(Error::transport);
                 auto* server = route->server(io);
@@ -329,7 +362,7 @@ namespace cli {
                 if (!tcp) {
                     auto encoded = dns::encode_query(query);
                     if (!encoded) co_return std::unexpected(Error::invalid_query);
-                    auto batch = io.use_service<Batches>().acquire(io, *server, peer, route, snapshot, network);
+                    auto batch = io.use_service<Batches>().acquire(io, *server, peer, route, snapshot, network, now, deadline);
                     if (!batch) co_return std::unexpected(Error::budget_exhausted);
                     auto maximum = query.edns ? std::max<std::size_t>(512, query.edns->udp_payload_size) : 512u;
                     Request request{query.question, maximum, deadline, std::move(*encoded), {}, {}, {}};

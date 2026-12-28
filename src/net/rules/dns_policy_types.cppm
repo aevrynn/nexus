@@ -90,7 +90,6 @@ export namespace policy {
         bool reject_drop=false;
         std::optional<bool> disable_cache;
         std::optional<rules::BoundedRegex> domain_regex{};
-        std::optional<rules::DnsRuleStrategy> strategy{};
         std::optional<std::uint8_t> reject_rcode{};
 #ifdef NEXUS_DNS_RESPONSE
         std::optional<bool> query_dnssec;
@@ -130,19 +129,33 @@ export namespace policy {
         DnsPredicateBinding inline_binding;
         // Empty optionals denote the anonymous evaluate slot.
         std::optional<std::string> evaluate_tag,match_response_tag;
+
+        // Inspect the bound matchers themselves, including compiled NXMM tails.
+        // A custom or not-yet-bound predicate must not promise independence.
+        [[nodiscard]] auto uses_query_type() const noexcept -> bool {
+            return query_type || (has_rule_set && (!rule_set.matcher || rule_set.matcher->uses_query_type())) ||
+                (inline_predicate && (!inline_binding.matcher || inline_binding.matcher->uses_query_type())) ||
+                (!context.empty() && (!context_matcher || context_matcher->uses_query_type()));
+        }
     };
     struct DnsDecision {
         DnsAction action=DnsAction::route;
         std::size_t server=0;
         bool disable_cache=false;
-        std::optional<rules::DnsRuleStrategy> strategy{};
         std::optional<std::uint8_t> reject_rcode{};
         // Matched rule index metadata for CLI diagnostics (excluded from ==).
         std::optional<std::size_t> rule{};
+        auto apply(DnsRule const& match,std::size_t index) noexcept -> void {
+            if (match.disable_cache) disable_cache=*match.disable_cache;
+            if (match.action==DnsAction::route_options) return;
+            action=match.action;
+            server=match.server;
+            reject_rcode=match.reject_rcode;
+            rule=index;
+        }
         auto operator==(DnsDecision const& other) const -> bool {
             return action==other.action && server==other.server &&
-                disable_cache==other.disable_cache && strategy==other.strategy &&
-                reject_rcode==other.reject_rcode;
+                disable_cache==other.disable_cache && reject_rcode==other.reject_rcode;
         }
     };
 }

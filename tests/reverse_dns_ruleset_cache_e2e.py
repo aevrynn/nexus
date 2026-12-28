@@ -100,9 +100,10 @@ dns {{
     fake-ip server="synth" ipv4-pool="{pool}" ipv6-pool="fd15:4231::/96"
     view "dial" final="spy"
     rules {{
-        - domain="four.test" action="route-options" strategy="ipv4-only"
+        - domain="four.test" query-type="AAAA" action="predefined" rcode="NOERROR"
         - domain="four.test" server="synth" speculative=#true
-        - domain="six.test" server="synth" strategy="ipv6-only"
+        - domain="six.test" query-type="A" action="predefined" rcode="NOERROR"
+        - domain="six.test" server="synth"
         - domain="padding.test" server="padded"
         - domain="chained.test" server="partial"
         - domain "mixed.test" query-type="A" action="predefined" rcode="NOERROR" {{

@@ -5,10 +5,7 @@ import dns.message_fakeip;
 import dns.input_budget;
 import dns.response_program;
 import dns.message_cache;
-import dns.message_synthetic;
-import dns.policy;
 import dns.response_query;
-import rules;
 import dns.local_config;
 import dns.corosio_resolver;
 import dns.address_sequence;
@@ -176,13 +173,6 @@ namespace dns {
         using Error=detail::ResolveError;
         if(std::exchange(started_,true) || step_.server>=upstreams_.size())co_return std::unexpected(Error::state);
         if(canceled_)co_return std::unexpected(Error::canceled);
-        if(step_.suppresses_family(query_.question)) {
-            policy::PredefinedResponse empty{.rcode=0};
-            auto reply=synthetic_message(query_,empty);
-            if(!reply)co_return std::unexpected(Error::protocol);
-            local_synthetic_=true;
-            co_return std::move(*reply);
-        }
         if(step_.subnet) {
             // Conservatively reserve the original capacity plus room for
             // both old and expanded option vectors during reallocation,
