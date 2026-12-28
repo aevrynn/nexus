@@ -2,11 +2,13 @@
 
 本文阐述 Nexus 核心引擎的分层职责、数据路径与生命周期契约。核心工程原则见[核心架构原则](../design-principles/core-architecture.md)与[性能与数据面原则](../design-principles/performance-and-datapath.md)。
 
+Nexus 内核负责接入、选路、拨号、转发和释放流量。配置的来源、分发与展示由客户端或工具负责。下面描述当前实现，目标分工和拆分顺序见[转发内核与管理工具](../decisions/0009-forwarding-core.md)。
+
 ## 分层与职责
 
 | 层 | 职责 |
 | --- | --- |
-| 应用装配与控制面 | 解析并校验 KDL 2.0 主配置，装配 client/server 运行时组件，管理启动、热重载、停止与本地 IPC / HTTP 控制面 |
+| 应用装配与控制面 | 解析并校验 KDL 2.0 主配置，按配置装配入站、出站、端点与服务，管理启动、热重载、停止与本地 IPC / HTTP 控制面 |
 | 配置与规则集 | 经 `glaze-kdl` 解码 KDL 2.0 主配置与 KDL/BEVE/SRS/`NXMM` 规则集，输出强类型不可变配置与编译路由程序 |
 | 会话与公共转发 | 统一管理会话配额、双向流/数据报转发、半关闭、背压、超时、取消、条件化 `splice(2)` 与流量计数 |
 | 协议家族 | 共享无 I/O 编解码，分别实现入站接入与出站拨号适配（SOCKS5、HTTP、VLESS/REALITY+`ML-DSA-65`/VLESS Encryption/Vision、SS-2022、Trojan、AnyTLS、Hysteria 2、TUIC、FinalMask、MASQUE、WireGuard、Tailscale、OpenVPN、OpenConnect、Naive、Snell、ShadowTLS、SSH 等） |

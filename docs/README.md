@@ -26,7 +26,7 @@
 
 | 主题 | 参考 |
 | --- | --- |
-| 组件和生命周期 | [总体架构](architecture/overview.md) · [组件模型](architecture/component-model.md) · [并发](architecture/concurrency.md) · [性能与资源](architecture/performance.md) |
+| 组件和生命周期 | [转发内核与工具边界](decisions/0009-forwarding-core.md) · [总体架构](architecture/overview.md) · [组件模型](architecture/component-model.md) · [并发](architecture/concurrency.md) · [性能与资源](architecture/performance.md) |
 | 配置与控制 | [配置边界](architecture/config-boundary.md) · [控制面](architecture/control-api.md) · [日志](architecture/logging.md) · [缓存与持久状态](architecture/state-and-cache.md) |
 | 路由与解析 | [路由匹配](architecture/routing-engine.md) · [路由元数据](architecture/routing-metadata.md) · [规则集编码](architecture/rule-set-format.md) · [DNS](architecture/dns.md) · [FakeIP](architecture/dns-fakeip-engine.md) |
 | 数据路径 | [TUN 与 TCP/IP](architecture/tun.md) · [端点系统态 TUN](architecture/endpoint-system-tun.md) · [Socket 绑定](development/socket-binding.md) · [TCP Fast Open](development/tcp-fast-open.md) |
@@ -45,3 +45,4 @@
 - [0003 错误处理](decisions/0003-cpp-error-handling.md) · [0004 现代 C++](decisions/0004-modern-cpp.md)
 - [0005 HTTP 栈](decisions/0005-http-stack.md) · [0006 规则集格式](decisions/0006-rule-set-formats.md)
 - [0007 BoringSSL 与 kTLS](decisions/0007-boringssl-libcrypto-and-ktls.md) · [0008 协议选择](decisions/0008-protocol-priorities-and-vmess-deprecation.md)
+- [0009 转发内核与管理工具的职责边界](decisions/0009-forwarding-core.md)
