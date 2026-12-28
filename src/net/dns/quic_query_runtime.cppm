@@ -223,6 +223,8 @@ export namespace dns::doq_detail {
             n::ngtcp2_settings settings{};
             n::ngtcp2_transport_params params{};
             n::ngtcp2_settings_default_versioned(n::settings_version, &settings);
+            // Keep the DoQ pool on the same congestion controller as DoH3.
+            settings.cc_algo = n::NGTCP2_CC_ALGO_BBR;
             settings.handshake_timeout = std::chrono::duration_cast<std::chrono::nanoseconds>(connect_by - now).count();
             n::ngtcp2_transport_params_default_versioned(n::transport_params_version, &params);
             params.initial_max_stream_data_bidi_local = 65537;

@@ -2,9 +2,17 @@
 
 按当前跟踪分支的最新源码核对 Nexus。这里记录上游版本、适用范围和待验证事项。现有能力以[内核支持矩阵](proxy-kernel-support-matrix.md)为准，性能数据见[基准记录](../operations/benchmarks.md)。
 
+## 2026-12-28 DNS 与 QUIC
+
+对照 [sing-box testing 1914b704](https://github.com/SagerNet/sing-box/tree/1914b7044e237153661c19205a4f9f9fc525354d)，与上一轮 20061654 按源码树比较。分支重写过历史，提交数不能直接反映功能增量。
+
+- [上游 QUIC 修复](https://github.com/SagerNet/sing-box/commit/2b19530ce)覆盖 DoQ、DoH3 和 HTTP/3 客户端。Nexus 在 [DoQ 建连](../../src/net/dns/quic_query_runtime.cppm)时显式选择 ngtcp2 BBR，与已有 DoH3 连接池、规则下载和抓取工具一致。两端的 BBR 实现及参数不保证相同。TUIC 和 Hysteria 2 仍按配置选择。
+- [mDNS](https://github.com/SagerNet/sing-box/blob/1914b7044e237153661c19205a4f9f9fc525354d/dns/transport/mdns/mdns.go)调整了网卡选择和缺少接口监视器时的回退。Nexus 仍使用显式接口或系统默认路由，没有引入跨接口广播。
+- 上游移除了 Tailscale 认证通知，Nexus 没有相应的通知入口。PTR 地址匹配已具备，Realm 自动端口映射和 NetBird 不在本次接入范围内。
+
 ## 2026-12-28 连接与切网
 
-最新复核使用 [sing-box testing 20061654](https://github.com/SagerNet/sing-box/tree/20061654e0aa2892c59952fe3eaa64dac67214a6)。该分支重写了历史，按源码树与上一轮记录比较。
+该轮复核使用 [sing-box testing 20061654](https://github.com/SagerNet/sing-box/tree/20061654e0aa2892c59952fe3eaa64dac67214a6)。该分支重写了历史，按源码树与上一轮记录比较。
 
 - [WireGuard](https://github.com/SagerNet/sing-box/blob/20061654e0aa2892c59952fe3eaa64dac67214a6/protocol/wireguard/endpoint.go) 跟踪指定接口及网络命名空间，接口变动时重新绑定。Nexus 已统一[手动与自动切网通知](../../src/app/tools/proxy_selector_state.cppm)，包含当前监听器、重载后仍有会话的旧监听器、端点和 TUN。绑定接口的出站按[前后两份网络快照](../../src/relay/outbound_context.cpp)判断是否需要清理上下文。独立网络命名空间内的接口变化需要单独观测。
 - [Hysteria 2](https://github.com/SagerNet/sing-box/blob/20061654e0aa2892c59952fe3eaa64dac67214a6/protocol/hysteria2/portmap.go) 调整 Realm 的端口映射和拨号选项。该能力与 Nexus 的端口跳跃不同，暂未引入自动端口映射。

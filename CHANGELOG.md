@@ -9,6 +9,7 @@ All notable changes to Nexus are documented in this file.
 - Linux packages keep their names. Use `nxd` for forwarding, `nxc` for management and `nxui` for the desktop app. The bundled client is `nxp`. Move systemd overrides and enablement to `nxd.service` as described in [packaging](packaging/README.md).
 - Use browser family names in KDL. Version labels describe the current handshake baseline. Versioned subscription values are normalized on import.
 - Use PGO for the forwarding cores. Build the Linux management tool and the GUI separately with the Release profile.
+- Use BBR for DNS over QUIC connections, matching the existing DNS over HTTP/3 pool.
 - Share QUIC scheduling and XUDP frame processing across transports. Scope destination overrides to each routing decision and share worker resources across sessions.
 
 ### December 28 changes
