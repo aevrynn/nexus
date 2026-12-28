@@ -437,23 +437,10 @@ export namespace config {
         ServicesConfig services;
         RoutingDefaults defaults{};
     };
-    [[nodiscard]] inline auto selector_index(Config const& config,std::string_view name) noexcept
-        -> std::optional<std::size_t> {
-        if (!config.selectors.empty() && config.selector_index.size()==config.selectors.size()) {
-            auto it=config.selector_index.find(name);
-            if (it==config.selector_index.end()) return {};
-            if (it->second<config.selectors.size() && config.selectors[it->second].name==name) return it->second;
-        }
-        auto group=std::ranges::find(config.selectors,name,&OutboundSelector::name);
-        if (group==config.selectors.end()) return {};
-        return static_cast<std::size_t>(group-config.selectors.begin());
-    }
-    [[nodiscard]] inline auto selector_member_index(OutboundSelector const& group,std::string_view name) noexcept
-        -> std::optional<std::size_t> {
-        auto it=std::ranges::find(group.members,name);
-        if (it==group.members.end()) return {};
-        return static_cast<std::size_t>(it-group.members.begin());
-    }
+    [[nodiscard]] auto selector_index(Config const& config,std::string_view name) noexcept
+        -> std::optional<std::size_t>;
+    [[nodiscard]] auto selector_member_index(OutboundSelector const& group,std::string_view name) noexcept
+        -> std::optional<std::size_t>;
     // Indices refer to the running configuration. A missing member keeps TCP
     // unchanged. An empty UDP name lets the group choose a capable member.
     struct SelectorUpdate {
