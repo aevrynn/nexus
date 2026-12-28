@@ -240,6 +240,8 @@ namespace provider::detail {
             if (!pf) return std::unexpected(pf.error());
             bool h3 = (p.naive_protocol == "h3");
             os.quoted_line("    protocol ", h3 ? "h3" : "h2");
+            if (p.naive_stream_window) os << "    stream-receive-window " << p.naive_stream_window << '\n';
+            if (p.naive_connection_window) os << "    connection-receive-window " << p.naive_connection_window << '\n';
             os << "    authentication username=" << kdl_emit::Quoted(p.username) << " password-file=" << kdl_emit::Quoted(*pf) << '\n';
             if (auto ok = emit_tls_block(os, p, write_secret, fallback_ca, false, !h3, true, !h3); !ok)
                 return std::unexpected(ok.error());

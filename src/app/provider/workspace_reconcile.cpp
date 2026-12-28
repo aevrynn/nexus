@@ -102,6 +102,7 @@ namespace provider::ws_detail {
         out.enabled = true;
         out.scope = "both";
         out.invert = r.invert;
+        out.tls_fragment = r.tls_record_fragment;
         if (r.action == "reject" || r.target_is_block) {
             out.target = "block";
         } else if (r.target_is_direct || (r.action == "bypass" && r.target.empty() && r.target_raw.empty())) {

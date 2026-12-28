@@ -343,7 +343,7 @@ namespace provider::detail {
                 p.protocol = ProxyProtocol::anytls; p.secret = get_str(ob, "password");
             } else if (type == "naive") {
                 p.protocol = ProxyProtocol::naive; p.username = get_str(ob, "username"); p.secret = get_str(ob, "password");
-                if (lower_ascii(get_str(ob, "network")) == "udp") p.naive_protocol = "h3";
+                if (auto ok = parse_naive_options(ob, p); !ok) return std::unexpected(ok.error());
             } else if (type == "ssh") {
                 p.protocol = ProxyProtocol::ssh; p.tls_enabled = false;
                 p.username = get_str(ob, "user"); p.secret = get_str(ob, "password");
@@ -389,6 +389,9 @@ namespace provider::detail {
             return doc;
         }
         if (root->kind != JsonVal::Kind::obj_v) return provider_error("sing-box JSON root must be an object");
+        SingboxTargetRegistry targets;
+        auto peers = bind_singbox_targets(*root, doc, targets);
+        if (!peers) return std::unexpected(peers.error());
         if (auto ok = validate_singbox_deprecated(*root); !ok) return std::unexpected(ok.error());
         doc.detected_format = ProviderFormat::singbox_json;
         if (auto* ins = root->get("inbounds"); ins && ins->kind == JsonVal::Kind::arr_v && !ins->arr.empty()) {
@@ -400,7 +403,6 @@ namespace provider::detail {
             if (auto itag = clean_display_name(get_str(in0, "tag")); !itag.empty())
                 doc.inbound_tag = sanitize_tag(itag, "local-in");
         }
-        auto targets = build_singbox_target_registry(*root, doc);
         if (auto ok = parse_singbox_dns_and_http(*root, doc, targets, allow_external_files); !ok) return std::unexpected(ok.error());
         auto format_group_ref = [&](std::string_view raw_ref) -> std::string {
             auto res = resolve_sb_target(raw_ref, targets);
@@ -411,7 +413,7 @@ namespace provider::detail {
         if (auto* obs = root->get("outbounds"); obs && obs->kind == JsonVal::Kind::arr_v) {
             for (auto const& ob : obs->arr) {
                 auto type = lower_ascii(get_str(ob, "type"));
-                if (type == "direct") continue;
+                if (type == "direct" || type == "block") continue;
                 if (type == "selector" || type == "urltest") {
                     ParsedGroup g{};
                     auto raw_exact = (ob.get("tag") && ob.get("tag")->kind == JsonVal::Kind::str_v) ? ob.get("tag")->sval : std::string{};
@@ -447,6 +449,7 @@ namespace provider::detail {
                     continue;
                 }
                 auto p = parse_singbox_proxy(ob, targets, doc.dns_server_raw_to_tag, doc.warnings, allow_external_files);
+                if (!p && type == "naive") return std::unexpected(p.error());
                 if (!p) doc.warnings.push_back(p.error());
                 else doc.proxies.push_back(std::move(*p));
             }
@@ -454,9 +457,15 @@ namespace provider::detail {
         if (auto* eps = root->get("endpoints"); eps && eps->kind == JsonVal::Kind::arr_v) {
             for (auto const& ep : eps->arr) {
                 auto p = parse_singbox_endpoint(ep, targets, allow_external_files, &doc.warnings);
+                if (!p && lower_ascii(get_str(ep, "type")) == "wireguard") return std::unexpected(p.error());
                 if (!p) doc.warnings.push_back(p.error());
                 else doc.proxies.push_back(std::move(*p));
             }
+        }
+        for (auto const& peer : *peers) {
+            auto p = parse_singbox_endpoint(*peer.endpoint, targets, allow_external_files, &doc.warnings, &peer);
+            if (!p) return std::unexpected(p.error());
+            doc.proxies.push_back(std::move(*p));
         }
         if (auto* route = root->get("route")) {
             if (!route->get("final") || route->get("final")->as_str().empty())

@@ -122,30 +122,48 @@ namespace {
                 ov->pull_filters.size() == 2,
                 "C-M2/C-M4 OpenVPN multi-remote + remote-random + reneg + pull-filter preserved");
 
-        // C-M5: WireGuard multi-peer list preserved across refresh, compose & share round-trip
+        // Tagged sing-box peers become individually routable endpoints. Only
+        // native Workspace peers use CIDRs for per-peer forwarding and ACLs.
         constexpr std::string_view kWgSubWs = R"({"schema_version":2,"subscriptions":[{"id":"sub_wg","name":"WG","kind":"node_list"}]})";
         constexpr std::string_view kWgMultiJson = R"json({
           "endpoints": [{
-            "type": "wireguard", "tag": "wg-mp", "listen_port": 51822, "mtu": 1380,
+            "type": "wireguard", "tag": "wg-mp", "mtu": 1380,
             "private_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
             "address": ["10.7.0.2/32"],
             "peers": [
-              {"address": "198.51.100.1", "port": 51820, "public_key": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
-               "allowed_ips": ["10.7.0.0/24"], "persistent_keepalive_interval": 25, "reserved": [1, 2, 3]},
-              {"address": "198.51.100.2", "port": 51821, "public_key": "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=",
-               "allowed_ips": ["10.8.0.0/24"], "persistent_keepalive_interval": 30}
+              {"tag":"first","address":"198.51.100.1","port":51820,"public_key":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+               "persistent_keepalive_interval":25,"reserved":[1,2,3]},
+              {"tag":"second","address":"198.51.100.2","port":51821,"public_key":"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=",
+               "persistent_keepalive_interval":30}
             ]
-          }]
+          }],"outbounds":[{"type":"selector","tag":"wg-choice","outbounds":["wg-mp",{"tag":"wg-mp","peer":"second"}]}]
         })json";
         auto wg_ref = provider::refresh_workspace_subscription(
             kWgSubWs, kWgMultiJson, {.subscription_id = "sub_wg", .format = provider::ProviderFormat::singbox_json});
-        require(wg_ref.ok && wg_ref.added_nodes == 1, "C-M5 multi-peer WG refresh ok");
+        require(wg_ref.ok && wg_ref.added_nodes == 2, "WireGuard tagged peer refresh");
         auto [wg_res, wg_cfg] = compose_ok(wg_ref.workspace_json);
-        auto const* wg = wg_cfg.endpoints.empty() ? nullptr : std::get_if<config::WireGuardEndpoint>(&wg_cfg.endpoints[0].config);
+        bool main_peer = false, other_peer = false;
+        for (auto const& ep : wg_cfg.endpoints) {
+            if (auto* wg = std::get_if<config::WireGuardEndpoint>(&ep.config)) {
+                main_peer |= wg->port==51820 && wg->keepalive_s==25 && wg->reserved==std::array<std::uint8_t,3>{1,2,3};
+                other_peer |= wg->port==51821 && wg->keepalive_s==30;
+            }
+        }
+        require(main_peer && other_peer, "WireGuard tagged peer settings remain distinct");
+        auto [native_result, native_cfg] = compose_ok(R"json({
+          "schema_version":2,"outbounds":[{"id":"wg","tag":"wg","name":"wg","kind":"protocol","node":{
+            "protocol":"wireguard","server":"198.51.100.1","port":51820,"password":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            "extra":{"wg_local_addresses":["10.7.0.2/32"],"wg_listen_port":51822,"wg_peers":[
+              {"server":"198.51.100.1","port":51820,"public_key":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+               "allowed_ips":["10.7.0.0/24"],"keepalive_s":25,"reserved":"1,2,3"},
+              {"server":"198.51.100.2","port":51821,"public_key":"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=",
+               "allowed_ips":["10.8.0.0/24"],"keepalive_s":30}]}
+          }}]})json");
+        auto const* wg = native_cfg.endpoints.empty() ? nullptr : std::get_if<config::WireGuardEndpoint>(&native_cfg.endpoints[0].config);
         require(wg && wg->peers.size() == 2 && wg->listen_port == 51822 &&
                 wg->peers[0].keepalive_s == 25 && wg->peers[0].reserved == std::array<std::uint8_t, 3>{1, 2, 3} &&
                 wg->peers[1].port == 51821 && wg->peers[1].allowed_ips == std::vector<std::string>{"10.8.0.0/24"},
-                "C-M5 WireGuard multi-peer list preserved in Workspace v2");
+                "WireGuard native peer ACLs preserved in Workspace v2");
 
         // C-M6: Tailscale explicit exit-node-allow-lan-access #false
         constexpr std::string_view kTsWs = R"json({

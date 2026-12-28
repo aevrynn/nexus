@@ -315,6 +315,8 @@ namespace provider::ws_detail {
             auto np = lower_ascii(n.extra.naive_protocol);
             bool h3 = (np == "h3" || np == "quic");
             os.quoted_line("    protocol ", h3 ? "h3" : "h2");
+            if (n.extra.naive_stream_window) os << "    stream-receive-window " << n.extra.naive_stream_window << '\n';
+            if (n.extra.naive_connection_window) os << "    connection-receive-window " << n.extra.naive_connection_window << '\n';
             os << "    authentication username=" << kdl_emit::Quoted(n.username) << " password-file=" << kdl_emit::Quoted(*pf) << '\n';
             if (auto ok = emit_tls(ctx, os, n, tag, false, !h3, true, true, !h3); !ok) return std::unexpected(ok.error());
             os << "    padding #true\n";

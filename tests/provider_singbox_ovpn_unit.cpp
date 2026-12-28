@@ -58,7 +58,8 @@ namespace {
         constexpr std::string_view kMinValid = R"({"type":"direct","tag":"direct"})";
         std::vector<Case> cases = {
             {"outbound.wireguard", R"({"outbounds":[{"type":"wireguard","tag":"wg","server":"1.1.1.1","server_port":51820}]})"},
-            {"outbound.block", R"({"outbounds":[{"type":"block","tag":"blk"}]})"},
+            {"wireguard.allowed_ips", R"({"endpoints":[{"type":"wireguard","tag":"wg","peers":[{"allowed_ips":[]}]}]})"},
+            {"naive.legacy_window", R"({"outbounds":[{"type":"naive","server":"example.test","server_port":443,"quic_session_receive_window":"1MB"}]})"},
             {"outbound.dns", R"({"outbounds":[{"type":"dns","tag":"dns-out"}]})"},
             {"outbound.shadowsocksr", R"({"outbounds":[{"type":"shadowsocksr","tag":"ssr"}]})"},
             {"outbound.vmess", R"({"outbounds":[{"type":"vmess","tag":"vm"}]})"},
@@ -69,6 +70,10 @@ namespace {
             {"outbound.numeric_fallback_delay", R"({"outbounds":[{"type":"direct","tag":"d","fallback_delay":300}]})"},
             {"outbound.proxy_protocol", R"({"outbounds":[{"type":"direct","tag":"d","proxy_protocol":1}]})"},
             {"tls.acme", R"({"outbounds":[{"type":"vless","tag":"v","server":"a.test","server_port":443,"uuid":"u","tls":{"enabled":true,"acme":{"domain":["a.test"]}}}]})"},
+            {"tls.boolean_fragment", R"({"outbounds":[{"type":"trojan","tag":"t","server":"a.test","server_port":443,"password":"pw","tls":{"enabled":true,"fragment":true}}]})"},
+            {"tls.record_fragment", R"({"outbounds":[{"type":"trojan","tag":"t","server":"a.test","server_port":443,"password":"pw","tls":{"enabled":true,"record_fragment":false}}]})"},
+            {"tls.fragment.disorder", R"({"outbounds":[{"type":"trojan","tag":"t","server":"a.test","server_port":443,"password":"pw","tls":{"enabled":true,"fragment":"disorder"}}]})"},
+            {"tls.fragment_fallback_delay", R"({"outbounds":[{"type":"trojan","tag":"t","server":"a.test","server_port":443,"password":"pw","tls":{"enabled":true,"fragment":"segment","fragment_fallback_delay":"50ms"}}]})"},
             {"ech.pq_signature_schemes_enabled", R"({"outbounds":[{"type":"vless","tag":"v","server":"a.test","server_port":443,"uuid":"u","tls":{"enabled":true,"ech":{"enabled":true,"pq_signature_schemes_enabled":true}}}]})"},
             {"ech.dynamic_record_sizing_disabled", R"({"outbounds":[{"type":"vless","tag":"v","server":"a.test","server_port":443,"uuid":"u","tls":{"enabled":true,"ech":{"enabled":true,"dynamic_record_sizing_disabled":true}}}]})"},
             {"inbound.sniff", R"({"inbounds":[{"type":"mixed","listen_port":7890,"sniff":true}],"outbounds":[{"type":"direct","tag":"d"}]})"},
@@ -83,6 +88,12 @@ namespace {
             {"route.geosite", R"({"outbounds":[{"type":"direct","tag":"d"}],"route":{"geosite":{"path":"geosite.db"}}})"},
             {"route.rule_set.download_detour", R"({"outbounds":[{"type":"direct","tag":"d"}],"route":{"rule_set":[{"tag":"r","type":"remote","format":"binary","url":"https://a.test/r.srs","download_detour":"d"}]}})"},
             {"route.rules.geoip", R"({"outbounds":[{"type":"direct","tag":"d"}],"route":{"rules":[{"geoip":["cn"],"outbound":"d"}]}})"},
+            {"route.rules.boolean_tls_fragment", R"({"outbounds":[{"type":"direct","tag":"d"}],"route":{"rules":[{"domain":"a.test","outbound":"d","tls_fragment":false}]}})"},
+            {"route.rules.tls_record_fragment", R"({"outbounds":[{"type":"direct","tag":"d"}],"route":{"rules":[{"domain":"a.test","outbound":"d","tls_record_fragment":true}]}})"},
+            {"route.rules.tls_fragment.segment", R"({"outbounds":[{"type":"direct","tag":"d"}],"route":{"rules":[{"domain":"a.test","outbound":"d","tls_fragment":"segment"}]}})"},
+            {"route.rules.tls_fragment.disorder", R"({"outbounds":[{"type":"direct","tag":"d"}],"route":{"rules":[{"domain":"a.test","outbound":"d","tls_fragment":"disorder"}]}})"},
+            {"route.rules.tls_fragment.reject", R"({"outbounds":[{"type":"direct","tag":"d"}],"route":{"rules":[{"domain":"a.test","action":"reject","tls_fragment":"record"}]}})"},
+            {"route.rules.tls_fragment_fallback_delay", R"({"outbounds":[{"type":"direct","tag":"d"}],"route":{"rules":[{"domain":"a.test","outbound":"d","tls_fragment":"record","tls_fragment_fallback_delay":"50ms"}]}})"},
             {"route.rules.geosite", R"({"outbounds":[{"type":"direct","tag":"d"}],"route":{"rules":[{"geosite":["cn"],"outbound":"d"}]}})"},
             {"route.rules.source_geoip", R"({"outbounds":[{"type":"direct","tag":"d"}],"route":{"rules":[{"source_geoip":["cn"],"outbound":"d"}]}})"},
             {"route.rules.rule_set_ipcidr_match_source", R"({"outbounds":[{"type":"direct","tag":"d"}],"route":{"rules":[{"rule_set":["r"],"rule_set_ipcidr_match_source":true,"outbound":"d"}]}})"},
@@ -120,10 +131,8 @@ namespace {
               "private_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
               "address": ["10.9.0.2/32", "fd09::2/128"],
               "peers": [
-                {"address": "198.51.100.10", "port": 51820, "public_key": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
-                 "allowed_ips": ["10.9.0.0/24"], "persistent_keepalive_interval": 25, "reserved": [1, 2, 3]},
-                {"address": "198.51.100.11", "port": 51820, "public_key": "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=",
-                 "allowed_ips": ["10.10.0.0/24"]}
+                {"tag": "primary", "address": "198.51.100.10", "port": 51820, "public_key": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+                 "persistent_keepalive_interval": 25, "reserved": [1, 2, 3]}
               ]
             },
             {
@@ -183,14 +192,14 @@ namespace {
             {
               "type": "vless", "tag": "vl-ws", "server": "ws.example.test", "server_port": 443,
               "uuid": "11111111-2222-3333-4444-555555555555", "domain_resolver": "cf-udp",
-              "tls": {"enabled": true, "server_name": "ws.example.test", "record_fragment": true, "alpn": ["http/1.1"]},
+              "tls": {"enabled": true, "server_name": "ws.example.test", "fragment": "record", "alpn": ["http/1.1"]},
               "transport": {"type": "ws", "path": "/ws", "headers": {"Host": "ws.example.test"},
                             "max_early_data": 2048, "early_data_header_name": "Sec-WebSocket-Protocol"}
             },
             {
               "type": "trojan", "tag": "tr-grpc", "server": "grpc.example.test", "server_port": 443,
               "password": "tr-pw",
-              "tls": {"enabled": true, "server_name": "grpc.example.test"},
+              "tls": {"enabled": true, "server_name": "grpc.example.test", "fragment": "segment"},
               "transport": {"type": "grpc", "service_name": "tun", "idle_timeout": "15s", "ping_timeout": "5s", "permit_without_stream": true}
             },
             {"type": "selector", "tag": "main-sel", "outbounds": ["vl-ws", "snell-v4", "snell-v6", "wg-multi", "ts-ep", "ovpn-ep", "oc-ep", "masque-ep", "tor-out", "direct"]}
@@ -204,7 +213,7 @@ namespace {
               {"action": "sniff", "sniffer": "tls", "timeout": "300ms", "override_destination": true},
               {"protocol": "dns", "action": "hijack-dns"},
               {"domain_suffix": ["resolve.example.test"], "action": "resolve", "server": "cf-udp", "strategy": "prefer_ipv4"},
-              {"domain_suffix": ["frag.example.test"], "action": "route-options", "tls_record_fragment": true, "udp_timeout": "30s", "fallback_delay": "200ms"},
+              {"domain_suffix": ["frag.example.test"], "action": "route-options", "tls_fragment": "record", "udp_timeout": "30s", "fallback_delay": "200ms"},
               {"domain_suffix": ["lan.example.test"], "action": "bypass", "outbound": "direct"},
               {"rule_set": ["ads-srs"], "action": "reject", "method": "drop"},
               {"dns_server_address": {"ts-dns": "100.100.100.100"}, "dns_search_domain": ["corp.ts.net"], "outbound": "ts-ep"}
@@ -243,6 +252,11 @@ namespace {
         if (!parsed) return;
         check(parsed->endpoints.size() == 5, "parsed 5 L3 endpoints");
         check(parsed->shadowtls_outbounds.size() == 1, "parsed 1 shadowtls outbound");
+        check(parsed->vless_outbounds.size() == 1 && !parsed->vless_outbounds[0].config.effective_tls_fragment().enabled &&
+              parsed->vless_outbounds[0].config.effective_tls_fragment().record_fragment, "VLESS record fragmentation only");
+        check(parsed->trojan_outbounds.size() == 1 && parsed->trojan_outbounds[0].config.tls_fragment.enabled &&
+              !parsed->trojan_outbounds[0].config.tls_fragment.record_fragment, "Trojan TCP segmentation only");
+        check(conv->first.contains("tls-record-fragment=#true"), "route-options preserves TLS record fragmentation");
         check(parsed->snell_outbounds.size() == 2, "parsed 2 snell outbounds (v4 + v6)");
         check(parsed->tcp_proxy_outbounds.size() == 1 && !parsed->tcp_proxy_outbounds[0].config.udp, "tor outbound is TCP-only socks5");
     }
@@ -425,6 +439,13 @@ corp-secret-pass
                       "share round-tripped endpoints + Snell v6 re-compose cleanly");
             }
         }
+
+        auto frag = provider::refresh_workspace_subscription(
+            R"({"schema_version":2,"subscriptions":[{"id":"sb","name":"SB","kind":"full_config"}]})",
+            R"({"outbounds":[{"type":"trojan","tag":"t","server":"a.test","server_port":443,"password":"pw","tls":{"enabled":true,"fragment":""}},
+                {"type":"direct","tag":"d"}],"route":{"rules":[{"domain":"a.test","outbound":"d","tls_fragment":"record"}],"final":"t"}})",
+            {.subscription_id = "sb", .format = provider::ProviderFormat::singbox_json});
+        check(frag.ok && frag.workspace_json.contains("\"tls_fragment\":true"), "workspace refresh preserves TLS record fragmentation");
 
         // Verify workspace refresh-subscription --format ovpn imports structured openvpn-client node
         constexpr std::string_view kSubWs = R"json({

@@ -105,6 +105,7 @@ export namespace provider {
         std::optional<bool> snell_reuse;
         bool shadowtls_strict_tls13 = true;
         std::string naive_protocol = "h2";
+        std::uint32_t naive_stream_window = 0, naive_connection_window = 0;
         bool padding = true;
         bool mux_enabled = false;
         std::string mux_protocol = "h2mux";

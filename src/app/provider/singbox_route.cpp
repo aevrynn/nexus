@@ -124,10 +124,10 @@ namespace provider::detail {
             if (k == "invert" || k == "type") return true;
             if (is_sub) return false;
             if (is_logical && (k == "mode" || k == "rules")) return true;
-            constexpr std::array<std::string_view, 21> kMeta{
+            constexpr std::array<std::string_view, 20> kMeta{
                 "action", "outbound", "method", "no_drop",
                 "override_address", "override_port", "udp_timeout", "udp_disable_domain_unmapping",
-                "tls_fragment", "tls_record_fragment", "fallback_delay", "connect_timeout",
+                "tls_fragment", "fallback_delay", "connect_timeout",
                 "sniffer", "timeout", "override_destination", "strategy", "server",
                 "disable_cache", "rewrite_ttl", "client_subnet", "rule_set_ip_cidr_match_source"
             };
@@ -229,8 +229,7 @@ namespace provider::detail {
             if (auto* ut = r.get("udp_timeout"); ut && !ut->as_str().empty())
                 pr.udp_timeout_ms = parse_interval_clamped(ut->as_str(), 1000, 3600000, 0);
             if (auto* ud = r.get("udp_disable_domain_unmapping")) pr.udp_disable_domain_unmapping = ud->as_bool(false);
-            if (get_bool(r, "tls_fragment") || get_bool(r, "tls_record_fragment"))
-                pr.tls_record_fragment = true;
+            if (auto* method = r.get("tls_fragment")) pr.tls_record_fragment = method->sval == "record";
             if (auto* fd = r.get("fallback_delay"); fd && fd->kind == JsonVal::Kind::str_v && !fd->sval.empty())
                 pr.fallback_delay = fd->sval;
             if (auto* ct = r.get("connect_timeout"); ct && !ct->as_str().empty())
@@ -311,6 +310,8 @@ namespace provider::detail {
                         return std::unexpected("route.rule_set '" + rs.tag + "' references undefined http_client '" + hc->sval + "'");
                     rs.http_client = it->second;
                     rs.has_http_client = true;
+                } else if (rs.source_type == "remote" && !doc.has_default_http_client) {
+                    return provider_error("remote rule_set '", rs.tag, "' requires http_client or route.default_http_client");
                 }
                 if (auto* ui = item.get("update_interval")) {
                     if (ui->kind == JsonVal::Kind::int_v) {
@@ -357,6 +358,8 @@ namespace provider::detail {
                     act = lower_ascii(av->sval);
                 }
                 if (act.empty()) act = out.empty() ? std::string{} : std::string("route");
+                if (act != "route" && act != "route-options" && act != "bypass" && r.get("tls_fragment"))
+                    return provider_error("route.rules[]: 'tls_fragment' requires route, route-options or bypass");
                 if (act != "route" && act != "route-options" && act != "bypass" && act != "reject" &&
                     act != "hijack-dns" && act != "sniff" && act != "resolve") {
                     if (!act.empty()) doc.warnings.push_back("skipped unsupported sing-box route action '" + act + "'");

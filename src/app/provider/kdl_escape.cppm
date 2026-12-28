@@ -123,39 +123,41 @@ export namespace provider {
         return out;
     }
 
-    // Ensures compact JSON emitted by glaze::write_json escapes all C0 control bytes (< 0x20)
-    // inside string literals as \u00XX and replaces invalid UTF-8 sequences with U+FFFD.
-    [[nodiscard]] inline auto sanitize_json_payload(std::string_view json) -> std::string {
-        std::string out;
-        out.reserve(json.size());
-        bool in_str = false;
-        bool esc = false;
+    // Glaze normally produces clean JSON. Keep its allocation and copy only
+    // the spans around malformed UTF-8 or raw control bytes in strings.
+    inline auto sanitize_json_payload(std::string& json) -> void {
+        std::string fixed;
+        std::size_t clean = 0;
+        bool in_string = false, escaped = false;
         for (std::size_t i = 0; i < json.size();) {
-            std::size_t const start = i;
-            auto decoded = kdl_escape_detail::decode_utf8_scalar(json, i);
-            if (!decoded) {
-                out.append("\xef\xbf\xbd", 3u);
-                esc = false;
-                continue;
+            auto const start = i;
+            auto c = static_cast<unsigned char>(json[i]);
+            if (c >= 0x80) {
+                escaped = false;
+                if (kdl_escape_detail::decode_utf8_scalar(json, i)) continue;
+            } else {
+                ++i;
+                if (escaped) { escaped = false; continue; }
+                if (c == '"') in_string = !in_string;
+                if (!in_string) continue;
+                if (c == '\\') escaped = true;
+                if (c >= 0x20) continue;
             }
-            char32_t const cp = *decoded;
-            if (in_str) {
-                if (esc) {
-                    esc = false;
-                } else if (cp == U'\\') {
-                    esc = true;
-                } else if (cp == U'"') {
-                    in_str = false;
-                } else if (cp < 0x20u) {
-                    out.append(std::format("\\u{:04x}", static_cast<unsigned>(cp)));
-                    continue;
-                }
-            } else if (cp == U'"') {
-                in_str = true;
+            if (!clean) fixed.reserve(json.size());
+            fixed.append(json, clean, start - clean);
+            if (c >= 0x80) fixed.append("\xef\xbf\xbd", 3);
+            else {
+                constexpr char hex[] = "0123456789abcdef";
+                fixed.append("\\u00");
+                fixed.push_back(hex[c >> 4]);
+                fixed.push_back(hex[c & 15]);
             }
-            out.append(json.data() + start, i - start);
+            clean = i;
         }
-        return out;
+        if (clean) {
+            fixed.append(json, clean);
+            json.swap(fixed);
+        }
     }
 }
 

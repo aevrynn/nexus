@@ -120,8 +120,10 @@ namespace provider::detail {
         if (auto* cc = tls->get("client_certificate")) p.client_cert_pem = sb_join_str_or_array(cc);
         if (auto ok = ext_path(*tls, "client_key_path", p.client_key_file, "tls.client_key_path"); !ok) return ok;
         if (auto* ck = tls->get("client_key")) p.client_key_pem = sb_join_str_or_array(ck);
-        if (auto* fr = tls->get("fragment")) p.tls_fragment = fr->as_bool(false);
-        if (auto* rfr = tls->get("record_fragment")) p.tls_record_fragment = rfr->as_bool(false);
+        if (auto* method = tls->get("fragment")) {
+            p.tls_fragment = method->sval == "segment";
+            p.tls_record_fragment = method->sval == "record";
+        }
         if (auto ok = sb_append_pin_list(tls->get("certificate_sha256"), p.certificate_sha256, "certificate_sha256"); !ok) return ok;
         if (auto ok = sb_append_pin_list(tls->get("certificate_public_key_sha256"), p.certificate_sha256, "certificate_public_key_sha256"); !ok) return ok;
         if (auto* rpk = tls->get("remote_public_key"); rpk && !rpk->as_str().empty()) p.masque_remote_public_key = rpk->as_str();
@@ -150,7 +152,7 @@ namespace provider::detail {
     }
 
     auto parse_singbox_endpoint(JsonVal const& ep, SingboxTargetRegistry const& targets,
-                                bool allow_external_files, std::vector<std::string>* warnings)
+                                bool allow_external_files, std::vector<std::string>* warnings, SingboxPeer const* selected)
         -> std::expected<ParsedProxy, std::string> {
         auto type = lower_ascii(get_str(ep, "type"));
         auto tag_raw = clean_display_name(get_str(ep, "tag"));
@@ -190,42 +192,35 @@ namespace provider::detail {
             } else if (addr && addr->kind == JsonVal::Kind::str_v && !addr->sval.empty()) {
                 if (addr->sval.contains(':')) p.wg_local_ipv6 = addr->sval; else p.wg_local_ipv4 = addr->sval;
             }
-            if (auto* peers = ep.get("peers"); peers && peers->kind == JsonVal::Kind::arr_v) {
-                for (auto const& pe : peers->arr) {
-                    if (pe.kind != JsonVal::Kind::obj_v)
-                        return provider_error("WireGuard peer entry must be a JSON object");
-                    ParsedWireGuardPeer peer{};
-                    peer.host = first_str(pe, {"address", "server"});
-                    auto pt = valid_port(pe.get("port") ? pe.get("port") : pe.get("server_port"));
-                    if (!pt) return provider_error("invalid WireGuard peer port");
-                    peer.port = *pt;
-                    peer.public_key = get_str(pe, "public_key");
-                    peer.preshared_key = get_str(pe, "pre_shared_key");
-                    if (auto* aips = pe.get("allowed_ips"); aips && aips->kind == JsonVal::Kind::arr_v)
-                        for (auto const& a : aips->arr) if (auto s = a.as_str(); !s.empty()) peer.allowed_ips.push_back(std::move(s));
-                    if (auto* ka = pe.get("persistent_keepalive_interval"); ka && ka->as_int() && *ka->as_int() > 0)
-                        peer.keepalive_s = static_cast<std::uint16_t>(std::min<std::int64_t>(*ka->as_int(), 65535));
-                    if (auto* res = pe.get("reserved")) {
-                        if (res->kind != JsonVal::Kind::arr_v || res->arr.size() != 3)
-                            return provider_error("WireGuard peer 'reserved' must be an array of 3 integers in [0, 255]");
-                        for (std::size_t i = 0; i < 3; ++i) {
-                            auto const& item = res->arr[i];
-                            if (item.kind != JsonVal::Kind::int_v || item.ival < 0 || item.ival > 255)
-                                return provider_error("WireGuard peer 'reserved' entry must be an integer in [0, 255]");
-                            peer.reserved[i] = static_cast<std::uint8_t>(item.ival);
-                        }
-                    }
-                    p.wg_peers.push_back(std::move(peer));
-                }
+            // Selection is resolved once before parsing references. Each
+            // converted endpoint has one dial target, including the default.
+            auto const* peers = ep.get("peers");
+            if (!peers || peers->arr.empty()) return provider_error("WireGuard endpoint requires peers");
+            auto const& peer = selected ? *selected->peer : peers->arr.front();
+            p.host = get_str(peer, "address");
+            p.port = valid_port(peer.get("port")).value_or(0);
+            p.wg_peer_public_key = get_str(peer, "public_key");
+            p.wg_preshared_key = get_str(peer, "pre_shared_key");
+            if (auto* ka = peer.get("persistent_keepalive_interval")) {
+                auto seconds = ka->as_int();
+                if (!seconds || *seconds < 0 || *seconds > 65535)
+                    return provider_error("invalid WireGuard persistent_keepalive_interval");
+                p.wg_keepalive_s = static_cast<std::uint16_t>(*seconds);
             }
-            if (!p.wg_peers.empty()) {
-                auto const& f = p.wg_peers.front();
-                p.host = f.host; p.port = f.port; p.wg_peer_public_key = f.public_key;
-                p.wg_preshared_key = f.preshared_key; p.wg_reserved = f.reserved; p.wg_keepalive_s = f.keepalive_s;
+            if (auto* res = peer.get("reserved")) {
+                if (res->arr.size() != p.wg_reserved.size())
+                    return provider_error("WireGuard peer 'reserved' must contain three bytes");
+                for (std::size_t i = 0; i < p.wg_reserved.size(); ++i) {
+                    auto const& item = res->arr[i];
+                    if (item.kind != JsonVal::Kind::int_v || item.ival < 0 || item.ival > 255)
+                        return provider_error("WireGuard peer 'reserved' entry must be an integer in [0, 255]");
+                    p.wg_reserved[i] = static_cast<std::uint8_t>(item.ival);
+                }
             }
             if (auto* mtu = ep.get("mtu"); mtu && mtu->as_int() && *mtu->as_int() >= 68 && *mtu->as_int() <= 1500)
                 p.wg_mtu = static_cast<std::uint16_t>(*mtu->as_int());
-            p.tag = sb_assigned_tag(ep, "wg-" + p.host, targets);
+            if (selected) tag_raw = selected->name;
+            p.tag = selected ? targets.raw_to_kdl_tag.at(tag_raw) : sb_assigned_tag(ep, "wg-" + p.host, targets);
             p.display_name = tag_raw.empty() ? p.tag : tag_raw;
             if (p.host.empty() || !p.port || p.wg_private_key.empty() || p.wg_peer_public_key.empty())
                 return provider_error("incomplete WireGuard endpoint '", p.tag, "'");

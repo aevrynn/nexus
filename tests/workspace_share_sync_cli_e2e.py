@@ -54,12 +54,18 @@ def test_share_bundle(nexus: str, root: Path) -> None:
             {"id": "raw_fc1", "name": "Full", "kdl": 'schema-version 1\nrole "client"\n'},
         ],
     }
+    # Explicit zero/false/empty overrides of nonempty defaults must survive
+    # both the compact writer and an independent import into a new workspace.
+    entry = ws["outbounds"][0]["node"]
+    entry["tls"]["enabled"] = False
+    entry["multiplex"] = {"protocol": ""}
+    entry["extra"] = {"wg_mtu": 0, "shadowtls_strict_tls13": False}
     ws_p = root / "share-ws.json"
     ws_p.write_text(json.dumps(ws), encoding="utf-8")
 
     # Export detour outbound + group transitively (v2 DAG bundle)
     p = subprocess.run([nexus, "workspace", "export-share", "--workspace", str(ws_p),
-                        "--id", "ob_ch1", "--id", "grp_pg1", "--json-result"],
+                        "--id", "ob_ch1", "--id", "grp_pg1", "--id", "ob_ch1", "--json-result"],
                        capture_output=True, text=True, timeout=15)
     assert p.returncode == 0, (p.returncode, p.stdout, p.stderr)
     exp = json.loads(p.stdout)
@@ -70,6 +76,15 @@ def test_share_bundle(nexus: str, root: Path) -> None:
     bundle = json.loads(base64.urlsafe_b64decode(padded))
     assert bundle["schema_version"] == 2 and bundle["kind"] == "bundle", bundle
     assert len(bundle["outbounds"]) == 2 and len(bundle["groups"]) == 1, bundle
+    assert len(exp["uri"].encode()) <= 2953, len(exp["uri"])
+    by_name = {x["name"]: x for x in bundle["outbounds"]}
+    assert bundle["root_ids"] == [by_name["Chain"]["id"], bundle["groups"][0]["id"]]
+    assert by_name["Entry"]["node"]["extra"] == entry["extra"]
+    assert by_name["Entry"]["node"]["multiplex"] == entry["multiplex"]
+    assert by_name["Entry"]["node"]["tls"] == entry["tls"]
+    default_node = by_name["Chain"]["node"]
+    assert default_node.keys().isdisjoint({"extra", "multiplex", "transport"})
+    assert "enabled" not in default_node["tls"] and "username" not in default_node
     for ob in bundle["outbounds"]:
         assert ob["id"].startswith("o") and ob["subscription_id"] == "", ob
     assert bundle["groups"][0]["filters"][0]["subscription_id"] == "self", bundle
@@ -96,11 +111,17 @@ def test_share_bundle(nexus: str, root: Path) -> None:
     pgs = [x for x in merged["groups"] if x["name"] == "Auto"]
     assert len(pgs) == 1 and pgs[0]["filters"][0]["subscription_id"] == "sub-target", pgs
     chains = [x for x in merged["outbounds"] if x["name"] == "Chain"]
+    restored = next(x["node"] for x in merged["outbounds"] if x["name"] == "Entry")
+    assert not restored["tls"]["enabled"] and restored["multiplex"]["protocol"] == ""
+    assert restored["extra"]["wg_mtu"] == 0 and not restored["extra"]["shadowtls_strict_tls13"]
+    assert chains[0]["node"]["tls"]["enabled"] and chains[0]["node"]["extra"]["wg_mtu"] == 1420
     merged_ids = {x["id"] for x in merged["outbounds"]}
     assert len(chains) == 1 and chains[0]["detour_target"] in merged_ids and chains[0]["detour_target"] != "ob_p1", chains
 
     # Reject legacy v1 bundles and hostile v2 bundles on import (raw_configs, cycles, broken detour, >256 KiB, invalid UTF-8)
     for label, bad_obj in [
+        ("no-schema", {k: v for k, v in bundle.items() if k != "schema_version"}),
+        ("no-kind", {k: v for k, v in bundle.items() if k != "kind"}),
         ("v1-bundle", {"schema_version": 1, "kind": "bundle", "profiles": [{"id": "p1", "kind": "node"}]}),
         ("v2-raw-cfg", {"schema_version": 2, "kind": "bundle", "outbounds": [], "groups": [], "raw_configs": [{"id": "r1", "kdl": "x"}]}),
         ("cycle", {"schema_version": 2, "kind": "bundle", "outbounds": [make_ob("o1", "C1", detour="o1")], "groups": []}),

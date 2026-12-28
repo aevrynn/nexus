@@ -152,7 +152,8 @@ namespace provider {
                 auto const ws_node = convert_parsed_proxy_to_workspace_node(p);
                 if (auto node_json = glaze::write_json(ws_node); node_json) {
                     json += ",\"node\":";
-                    json += sanitize_json_payload(*node_json);
+                    sanitize_json_payload(*node_json);
+                    json += *node_json;
                 }
             }
             json.push_back('}');

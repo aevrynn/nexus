@@ -261,7 +261,8 @@ namespace provider {
             auto encoded = encode_workspace(ws);
             if (!encoded) { res.errors.push_back("failed to serialize workspace JSON"); return res; }
             res.ok = true;
-            res.workspace_json = sanitize_json_payload(*encoded);
+            sanitize_json_payload(*encoded);
+            res.workspace_json = std::move(*encoded);
             return res;
         }
 
@@ -435,7 +436,8 @@ namespace provider {
         auto encoded = encode_workspace(ws);
         if (!encoded) { res.errors.push_back("failed to serialize refreshed workspace JSON"); return res; }
         res.ok = true;
-        res.workspace_json = sanitize_json_payload(*encoded);
+        sanitize_json_payload(*encoded);
+        res.workspace_json = std::move(*encoded);
         return res;
     }
 

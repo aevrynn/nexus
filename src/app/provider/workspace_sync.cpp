@@ -125,7 +125,7 @@ namespace provider {
             res.errors.push_back("failed to canonicalize workspace.json");
             return res;
         }
-        *canonical_pt = sanitize_json_payload(*canonical_pt);
+        sanitize_json_payload(*canonical_pt);
         StringCleaner clean_pt{*canonical_pt};
         // Fast-fail before scrypt if base64(ciphertext + 16B tag) alone already exceeds open_workspace_sync's 16 MiB cap.
         if (canonical_pt->size() > kMaxEnvelopeBytes ||
@@ -168,7 +168,7 @@ namespace provider {
 
         auto env_json = glaze::write_json(env);
         if (!env_json) { res.errors.push_back("failed to serialize sync envelope JSON"); return res; }
-        *env_json = sanitize_json_payload(*env_json);
+        sanitize_json_payload(*env_json);
         if (env_json->size() > kMaxEnvelopeBytes) {
             res.errors.push_back("sealed sync envelope exceeds 16 MiB limit");
             return res;
@@ -298,7 +298,7 @@ namespace provider {
             ws.schema_version = 2;
             auto sanitized = encode_workspace(ws);
             if (!sanitized) { res.errors.push_back("failed to sanitize decrypted workspace.json"); return res; }
-            *sanitized = sanitize_json_payload(*sanitized);
+            sanitize_json_payload(*sanitized);
 
             res.ok = true;
             res.revision = env.revision;

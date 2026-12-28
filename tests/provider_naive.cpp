@@ -18,5 +18,21 @@ proxies:
     if (nodes[2].sni != "edge.test" || nodes[2].username != "alice" || nodes[2].secret != "example") return 4;
     for (auto const& node : nodes)
         if (node.protocol != provider::ProxyProtocol::naive || node.udp || !node.tls_enabled) return 5;
+    constexpr auto format = provider::ProviderFormat::singbox_json;
+    auto parsed = provider::parse_subscription(R"({"outbounds":[{"type":"naive","tag":"n","server":"edge.test",
+        "server_port":443,"username":"u","password":"example","quic":true,"stream_receive_window":"128 KB",
+        "connection_receive_window":"2MB","tls":{"enabled":true}}]})", format);
+    if (!parsed || parsed->proxies.size() != 1) return 6;
+    auto const& proxy = parsed->proxies.front();
+    if (proxy.naive_protocol != "h3" || proxy.naive_stream_window != 131072 ||
+        proxy.naive_connection_window != 2097152) return 7;
+    for (auto bad : {
+        R"("network":"udp")", R"("quic":1)", R"("quic_session_receive_window":"1MB")",
+        R"("stream_receive_window":"128KB")", R"("stream_receive_window":"32KB","connection_receive_window":"2MB")",
+        R"("stream_receive_window":"4MB","connection_receive_window":"2MB")",
+        R"("stream_receive_window":65536,"connection_receive_window":"4097MB")"}) {
+        std::string text = R"({"outbounds":[{"type":"direct","tag":"d"},{"type":"naive","tag":"n","server":"edge.test","server_port":443,)";
+        if (provider::parse_subscription(text + bad + "}]}", format)) return 8;
+    }
     return 0;
 }

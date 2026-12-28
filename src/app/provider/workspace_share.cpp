@@ -13,9 +13,12 @@ namespace provider {
 
     namespace {
         constexpr std::string_view kSharePrefix = "nexus://share/v1/";
+        // Only protocol records have schema-defined defaults. The envelope,
+        // identities, group membership and roots stay explicit on the wire.
+        constexpr auto share_options = glaze::opts_omit_defaults<WorkspaceNode, WorkspaceTls, WorkspaceTransport,
+            WorkspaceMultiplex, WorkspaceNodeExtra, WorkspaceWireGuardPeer, WorkspaceOvpnPullFilter>{};
         constexpr std::size_t kMaxBundleBytes = 256u * 1024u;
 
-        struct ShareBundleProbe { int schema_version = 0; std::string kind; };
         struct ShareBundleV2 {
             int schema_version = 2;
             std::string kind = "bundle";
@@ -24,8 +27,8 @@ namespace provider {
             std::vector<std::string> root_ids;
         };
         struct ShareBundleV2Read {
-            int schema_version = 2;
-            std::string kind = "bundle";
+            int schema_version = 0;
+            std::string kind;
             std::vector<WorkspaceOutbound> outbounds;
             std::vector<WorkspaceGroup> groups;
             std::vector<WorkspaceRawConfig> raw_configs;
@@ -40,8 +43,8 @@ namespace provider {
         }
 
         auto check_v2_dag(
-            std::unordered_map<std::string, WorkspaceOutbound const*> const& ob_by_id,
-            std::unordered_map<std::string, WorkspaceGroup const*> const& grp_by_id,
+            std::unordered_map<std::string, WorkspaceOutbound*> const& ob_by_id,
+            std::unordered_map<std::string, WorkspaceGroup*> const& grp_by_id,
             std::unordered_set<std::string> const& raw_ids,
             std::string const& id,
             std::unordered_set<std::string>& visiting,
@@ -89,70 +92,86 @@ namespace provider {
             return provider_error("referenced target not found: ", id);
         }
 
+        using IdMap = std::unordered_map<std::string, std::string>;
+
+        // The graph walk has validated all mandatory edges before we move
+        // anything. The optional selection may point outside the exported set.
+        auto remap_outbound(WorkspaceOutbound& o, IdMap const& ids) -> void {
+            o.id = ids.at(o.id);
+            o.tag = o.id;
+            o.subscription_id.clear();
+            o.detour_broken = false;
+            if (!o.detour_target.empty()) {
+                auto norm = normalize_target_ref(o.detour_target);
+                o.detour_target = norm.empty() || norm == "direct" ? std::move(norm) : ids.at(norm);
+            }
+        }
+
+        auto remap_group(WorkspaceGroup& group, IdMap const& ids) -> void {
+            group.id = ids.at(group.id);
+            group.tag = group.id;
+            group.subscription_id.clear();
+            group.source_name.clear();
+            for (auto& member : group.static_members) {
+                auto norm = normalize_target_ref(member);
+                member = (norm == "direct" || norm == "block") ? std::move(norm) : ids.at(norm);
+            }
+            if (!group.selected_target.empty()) {
+                auto norm = normalize_target_ref(group.selected_target);
+                if (norm == "direct" || norm == "block") group.selected_target = std::move(norm);
+                else if (auto it = ids.find(norm); it != ids.end()) group.selected_target = it->second;
+                else group.selected_target.clear();
+            }
+        }
+
         auto merge_v2_entities_into_workspace(
             Workspace& ws,
-            std::vector<WorkspaceOutbound> const& in_obs,
-            std::vector<WorkspaceGroup> const& in_grps,
+            std::vector<WorkspaceOutbound>& in_obs,
+            std::vector<WorkspaceGroup>& in_grps,
             std::vector<std::string> const& root_ids,
             std::string_view target_sub_id,
             WorkspaceShareImportResult& res) -> bool {
-            std::unordered_set<std::string> used_ids{"direct", "block", std::string(kCanonicalProxyGroupId)};
-            std::unordered_set<std::string> used_tags{"direct", "block", "proxy"};
-            for (auto const& o : ws.outbounds) { used_ids.insert(o.id); used_tags.insert(o.tag); }
-            for (auto const& g : ws.groups) { used_ids.insert(g.id); used_tags.insert(g.tag); }
+            // Newly assigned IDs are also tags. Reject collisions with either
+            // namespace and avoid building a separate write-only tag set.
+            std::unordered_set<std::string> used{"direct", "block", "proxy", std::string(kCanonicalProxyGroupId)};
+            for (auto const& o : ws.outbounds) { used.insert(o.id); used.insert(o.tag); }
+            for (auto const& g : ws.groups) { used.insert(g.id); used.insert(g.tag); }
 
-            std::unordered_map<std::string, std::string> remap;
-            for (auto const& o : in_obs) {
-                auto nid = make_fresh_v2_id("ob_", used_ids);
-                if (!nid) { res.errors.push_back(nid.error()); return false; }
-                used_tags.insert(*nid);
-                remap.emplace(o.id, std::move(*nid));
-            }
-            for (auto const& g : in_grps) {
-                auto nid = make_fresh_v2_id("grp_", used_ids);
-                if (!nid) { res.errors.push_back(nid.error()); return false; }
-                used_tags.insert(*nid);
-                remap.emplace(g.id, std::move(*nid));
-            }
-
-            std::int32_t next_ob_order = static_cast<std::int32_t>(ws.outbounds.size());
-            for (auto o : in_obs) {
-                auto nid = remap.at(o.id);
-                o.id = nid;
-                o.tag = nid;
-                if (o.name.empty()) o.name = nid;
-                o.subscription_id.clear();
-                o.detour_broken = false;
-                if (!o.detour_target.empty()) {
-                    auto norm = normalize_target_ref(o.detour_target);
-                    if (norm == "direct") o.detour_target = "direct";
-                    else if (auto it = remap.find(norm); it != remap.end()) o.detour_target = it->second;
-                    else o.detour_target.clear();
+            IdMap remap;
+            remap.reserve(in_obs.size() + in_grps.size());
+            auto assign = [&](auto const& items, std::string_view prefix) {
+                for (auto const& item : items) {
+                    auto id = make_fresh_v2_id(prefix, used);
+                    if (!id) { res.errors.push_back(id.error()); return false; }
+                    remap.emplace(item.id, std::move(*id));
                 }
+                return true;
+            };
+            if (!assign(in_obs, "ob_") || !assign(in_grps, "grp_")) return false;
+
+            // Resolve result order before changing any source IDs. Roots come first.
+            std::unordered_set<std::string_view> seen;
+            res.imported_ids.reserve(remap.size());
+            auto remember = [&](std::string const& id) {
+                if (auto it = remap.find(id); it != remap.end() && seen.insert(it->second).second)
+                    res.imported_ids.push_back(it->second);
+            };
+            for (auto const& root : root_ids) remember(root);
+            for (auto const& o : in_obs) remember(o.id);
+            for (auto const& g : in_grps) remember(g.id);
+            ws.outbounds.reserve(ws.outbounds.size() + in_obs.size());
+            ws.groups.reserve(ws.groups.size() + in_grps.size());
+            std::int32_t next_ob_order = static_cast<std::int32_t>(ws.outbounds.size());
+            for (auto& o : in_obs) {
+                remap_outbound(o, remap);
+                if (o.name.empty()) o.name = o.id;
                 o.sort_order = next_ob_order++;
                 ws.outbounds.push_back(std::move(o));
             }
             std::int32_t next_grp_order = static_cast<std::int32_t>(ws.groups.size());
-            for (auto g : in_grps) {
-                auto nid = remap.at(g.id);
-                g.id = nid;
-                g.tag = nid;
-                if (g.name.empty()) g.name = nid;
-                g.subscription_id.clear();
-                g.source_name.clear();
-                std::vector<std::string> remapped_m;
-                for (auto const& m : g.static_members) {
-                    auto norm = normalize_target_ref(m);
-                    if (norm == "direct" || norm == "block") remapped_m.push_back(norm);
-                    else if (auto it = remap.find(norm); it != remap.end()) remapped_m.push_back(it->second);
-                }
-                g.static_members = std::move(remapped_m);
-                if (!g.selected_target.empty()) {
-                    auto norm = normalize_target_ref(g.selected_target);
-                    if (norm == "direct" || norm == "block") g.selected_target = norm;
-                    else if (auto it = remap.find(norm); it != remap.end()) g.selected_target = it->second;
-                    else g.selected_target.clear();
-                }
+            for (auto& g : in_grps) {
+                remap_group(g, remap);
+                if (g.name.empty()) g.name = g.id;
                 for (auto& f : g.filters) {
                     if (f.subscription_id == "self") {
                         if (!target_sub_id.empty()) f.subscription_id = std::string(target_sub_id);
@@ -169,15 +188,6 @@ namespace provider {
                 ws.groups.push_back(std::move(g));
             }
 
-            std::unordered_set<std::string> seen_out;
-            for (auto const& rid : root_ids) {
-                if (auto it = remap.find(rid); it != remap.end() && seen_out.insert(it->second).second)
-                    res.imported_ids.push_back(it->second);
-            }
-            for (auto const& o : in_obs)
-                if (seen_out.insert(remap.at(o.id)).second) res.imported_ids.push_back(remap.at(o.id));
-            for (auto const& g : in_grps)
-                if (seen_out.insert(remap.at(g.id)).second) res.imported_ids.push_back(remap.at(g.id));
             return true;
         }
     }
@@ -189,13 +199,15 @@ namespace provider {
         if (target_ids.empty()) { res.errors.push_back("at least one --id is required for export-share"); return res; }
         auto loaded = load_workspace_v2(workspace_json);
         if (!loaded) { res.errors.push_back(loaded.error()); return res; }
-        auto const& ws = *loaded;
+        auto& ws = *loaded;
 
-        std::unordered_map<std::string, WorkspaceOutbound const*> ob_by_id;
-        std::unordered_map<std::string, WorkspaceGroup const*> grp_by_id;
+        std::unordered_map<std::string, WorkspaceOutbound*> ob_by_id;
+        std::unordered_map<std::string, WorkspaceGroup*> grp_by_id;
         std::unordered_set<std::string> raw_ids;
-        for (auto const& o : ws.outbounds) if (!o.id.empty()) ob_by_id.emplace(o.id, &o);
-        for (auto const& g : ws.groups) if (!g.id.empty()) grp_by_id.emplace(g.id, &g);
+        ob_by_id.reserve(ws.outbounds.size());
+        grp_by_id.reserve(ws.groups.size());
+        for (auto& o : ws.outbounds) if (!o.id.empty()) ob_by_id.emplace(o.id, &o);
+        for (auto& g : ws.groups) if (!g.id.empty()) grp_by_id.emplace(g.id, &g);
         for (auto const& r : ws.raw_configs) if (!r.id.empty()) raw_ids.insert(r.id);
 
         std::unordered_set<std::string> visiting, visited;
@@ -208,41 +220,22 @@ namespace provider {
             }
         }
 
-        std::unordered_map<std::string, std::string> remap;
+        IdMap remap;
+        remap.reserve(ob_order.size() + grp_order.size());
         for (std::size_t i = 0; i < ob_order.size(); ++i) remap.emplace(ob_order[i], "o" + std::to_string(i + 1));
         for (std::size_t i = 0; i < grp_order.size(); ++i) remap.emplace(grp_order[i], "g" + std::to_string(i + 1));
 
         ShareBundleV2 bundle{};
         bundle.outbounds.reserve(ob_order.size());
         for (auto const& orig : ob_order) {
-            WorkspaceOutbound o = *ob_by_id.at(orig);
-            o.id = remap.at(orig);
-            o.tag = o.id;
-            o.subscription_id.clear();
-            o.detour_broken = false;
-            if (!o.detour_target.empty()) {
-                auto norm = normalize_target_ref(o.detour_target);
-                o.detour_target = (norm == "direct") ? "direct" : remap.at(norm);
-            }
+            auto& o = *ob_by_id.at(orig);
+            remap_outbound(o, remap);
             bundle.outbounds.push_back(std::move(o));
         }
         bundle.groups.reserve(grp_order.size());
         for (auto const& orig : grp_order) {
-            WorkspaceGroup g = *grp_by_id.at(orig);
-            g.id = remap.at(orig);
-            g.tag = g.id;
-            g.subscription_id.clear();
-            g.source_name.clear();
-            for (auto& m : g.static_members) {
-                auto norm = normalize_target_ref(m);
-                m = (norm == "direct" || norm == "block") ? norm : remap.at(norm);
-            }
-            if (!g.selected_target.empty()) {
-                auto norm = normalize_target_ref(g.selected_target);
-                if (norm == "direct" || norm == "block") g.selected_target = norm;
-                else if (auto it = remap.find(norm); it != remap.end()) g.selected_target = it->second;
-                else g.selected_target.clear();
-            }
+            auto& g = *grp_by_id.at(orig);
+            remap_group(g, remap);
             for (auto& f : g.filters) {
                 if (!f.subscription_id.empty() && f.subscription_id != "*" && f.subscription_id != "manual")
                     f.subscription_id = "self";
@@ -255,9 +248,9 @@ namespace provider {
             if (seen_roots.insert(mapped).second) bundle.root_ids.push_back(mapped);
         }
 
-        auto encoded = glaze::write_json(std::as_const(bundle));
+        auto encoded = glaze::write<share_options>(std::as_const(bundle));
         if (!encoded) { res.errors.push_back("failed to serialize share bundle JSON"); return res; }
-        *encoded = sanitize_json_payload(*encoded);
+        sanitize_json_payload(*encoded);
         if (encoded->size() > kMaxBundleBytes) { res.errors.push_back("share bundle exceeds 256 KiB limit"); return res; }
         auto bytes = std::span<std::uint8_t const>(reinterpret_cast<std::uint8_t const*>(encoded->data()), encoded->size());
         res.uri = std::string(kSharePrefix) + encoding::encode_base64url(bytes, false);
@@ -287,21 +280,14 @@ namespace provider {
         if (decoded->size() > kMaxBundleBytes) { res.errors.push_back("decoded share bundle exceeds 256 KiB limit"); return res; }
         if (!is_valid_utf8(*decoded)) { res.errors.push_back("share bundle is not valid UTF-8"); return res; }
 
-        ShareBundleProbe probe{};
-        if (auto err = glaze::read<glaze::opts{.error_on_unknown_keys = false}>(probe, *decoded)) {
-            res.errors.push_back("invalid share bundle JSON: " + format_json_error(
-                static_cast<std::uint32_t>(err.ec), err.count, err.custom_error_message, *decoded));
-            return res;
-        }
-        if (probe.kind != "bundle" || probe.schema_version != 2) {
-            res.errors.push_back("invalid share bundle schema_version or kind (only schema_version 2 is supported)");
-            return res;
-        }
-
         ShareBundleV2Read b2{};
         if (auto err = glaze::read<glaze::opts{.error_on_unknown_keys = false}>(b2, *decoded)) {
             res.errors.push_back("invalid v2 share bundle JSON: " + format_json_error(
                 static_cast<std::uint32_t>(err.ec), err.count, err.custom_error_message, *decoded));
+            return res;
+        }
+        if (b2.kind != "bundle" || b2.schema_version != 2) {
+            res.errors.push_back("invalid share bundle schema_version or kind (only schema_version 2 is supported)");
             return res;
         }
         if (!b2.raw_configs.empty()) {
@@ -310,10 +296,13 @@ namespace provider {
         if (b2.outbounds.empty() && b2.groups.empty()) {
             res.errors.push_back("v2 share bundle contains no outbounds or groups"); return res;
         }
-        std::unordered_map<std::string, WorkspaceOutbound const*> ob_by_id;
-        std::unordered_map<std::string, WorkspaceGroup const*> grp_by_id;
+        std::unordered_map<std::string, WorkspaceOutbound*> ob_by_id;
+        std::unordered_map<std::string, WorkspaceGroup*> grp_by_id;
         std::unordered_set<std::string> all_ids;
-        for (auto const& o : b2.outbounds) {
+        ob_by_id.reserve(b2.outbounds.size());
+        grp_by_id.reserve(b2.groups.size());
+        all_ids.reserve(b2.outbounds.size() + b2.groups.size());
+        for (auto& o : b2.outbounds) {
             if (o.id.empty() || o.id == "direct" || o.id == "block" || !all_ids.insert(o.id).second) {
                 res.errors.push_back("v2 share bundle has missing or duplicate outbound id"); return res;
             }
@@ -333,7 +322,7 @@ namespace provider {
             }
             ob_by_id.emplace(o.id, &o);
         }
-        for (auto const& g : b2.groups) {
+        for (auto& g : b2.groups) {
             if (g.id.empty() || g.id == "direct" || g.id == "block" || !all_ids.insert(g.id).second) {
                 res.errors.push_back("v2 share bundle has missing or duplicate group id"); return res;
             }
@@ -355,7 +344,8 @@ namespace provider {
         if (ws.groups.empty() && !ws.outbounds.empty()) ensure_canonical_proxy_group(ws);
         auto out_json = encode_workspace(ws);
         if (!out_json) { res.errors.push_back("failed to serialize updated workspace.json"); return res; }
-        res.workspace_json = sanitize_json_payload(*out_json);
+        sanitize_json_payload(*out_json);
+        res.workspace_json = std::move(*out_json);
         res.ok = true;
         return res;
     }

@@ -73,6 +73,7 @@ export namespace provider {
         std::string masque_path;
         std::vector<std::string> masque_local_addresses;
         std::string naive_protocol;
+        std::uint32_t naive_stream_window = 0, naive_connection_window = 0;
         int snell_version = 4;
         std::string snell_obfs;
         std::string snell_obfs_host;

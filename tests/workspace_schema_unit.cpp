@@ -11,6 +11,7 @@
 import std;
 import config;
 import provider;
+import provider.kdl_escape;
 import provider.secret_file;
 import provider.workspace_compose;
 
@@ -403,6 +404,14 @@ namespace {
 #include "workspace_edge_audit_tests.hpp"
 
 auto main() -> int {
+    std::string json = R"({"text":"汉字, quoted \" and escaped \n"})";
+    auto const* storage = json.data();
+    auto original = json;
+    provider::sanitize_json_payload(json);
+    require(json.data() == storage && json == original, "valid UTF-8 stays in place");
+    json = "{\n\"text\":\"A\x01\xff" "B\t\"}";
+    provider::sanitize_json_payload(json);
+    require(json == "{\n\"text\":\"A\\u0001\xef\xbf\xbd" "B\\u0009\"}", "replace invalid bytes and escape string controls");
     test_h2mux_preservation();
     test_group_and_host_flags();
     test_tls_fragment_and_ech_query_sni();
