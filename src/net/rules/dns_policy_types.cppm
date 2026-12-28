@@ -74,7 +74,7 @@ export namespace policy {
     };
     struct DnsPredicateBinding {
         std::shared_ptr<rules::Matcher const> matcher;
-        bool needs_source=false, needs_auth_user=false, needs_response=false;
+        bool needs_source=false, needs_auth_user=false, needs_destination_ip=false;
         bool needs_source_uid=false, needs_process=false, needs_network=false, needs_dns_context=false;
     };
     struct DnsRule {
@@ -122,6 +122,7 @@ export namespace policy {
         // with the same unknown and source-address semantics as traffic rules.
         std::vector<rules::Rule> context;
         std::shared_ptr<rules::Matcher const> context_matcher;
+        bool ip_match_ptr=false;
         bool has_rule_set=false;
         DnsPredicateBinding rule_set;
         // Optional inline logical predicate tree (mode="logical" logic="and"|"or" or nested and/or/not blocks).
@@ -130,8 +131,9 @@ export namespace policy {
         // Empty optionals denote the anonymous evaluate slot.
         std::optional<std::string> evaluate_tag,match_response_tag;
 
-        // Inspect the bound matchers themselves, including compiled NXMM tails.
-        // A custom or not-yet-bound predicate must not promise independence.
+        [[nodiscard]] auto accepts_ip_predicates() const noexcept -> bool { return match_response || ip_match_ptr; }
+        // A and AAAA never supply a PTR address. Only their query type
+        // predicates distinguish the two paths during address selection.
         [[nodiscard]] auto uses_query_type() const noexcept -> bool {
             return query_type || (has_rule_set && (!rule_set.matcher || rule_set.matcher->uses_query_type())) ||
                 (inline_predicate && (!inline_binding.matcher || inline_binding.matcher->uses_query_type())) ||

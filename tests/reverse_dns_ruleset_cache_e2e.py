@@ -173,6 +173,10 @@ dns {{
         server "spy" type="udp" host="127.0.0.1" port={spy.port}
     }}
     rules {{
+        - ip-match-ptr=#true action="reject" reject-rcode="NXDOMAIN" {{
+            ip-cidr "192.0.2.0/24"
+        }}
+        - domain-suffix="in-addr.arpa" action="predefined" predefined-rcode="NOERROR"
         - domain-suffix="reverse.test" query-type="HTTPS" action="predefined" predefined-rcode="NOERROR"
         - domain-suffix="reverse.test" query-type="SVCB" action="predefined" predefined-rcode="NOERROR"
     }}
@@ -212,6 +216,16 @@ routing {{
                 flags, qd, an = struct.unpack("!HHH", reply[2:8])
                 assert (flags & 0x000F) == 0 and an == 0, f"expected empty NOERROR for qtype={qtype}"
             assert len(spy.queries) == before, f"predefined HTTPS/SVCB leaked to upstream: {spy.queries}"
+
+            # Only PTR for the selected prefix uses the address rule. Neither
+            # its positive nor its negative cases should need a DNS response.
+            for host, kind, rcode in (("8.2.0.192.in-addr.arpa", 12, 3),
+                                      ("8.2.0.192.in-addr.arpa", 1, 0),
+                                      ("8.3.0.192.in-addr.arpa", 12, 0)):
+                reply = dns_udp_exchange(dns_port, build_dns_query(0x4300 + kind, host, kind))
+                flags, _, answers = struct.unpack("!HHH", reply[2:8])
+                assert (flags & 15, answers) == (rcode, 0), (host, kind, flags, answers)
+            assert len(spy.queries) == before, spy.queries
 
             # 3. Before DNS A query, numeric 127.0.0.1:<echo> is NOT in reverse cache -> direct succeeds!
             with socks5_connect(socks_port, "127.0.0.1", echo_port) as conn:

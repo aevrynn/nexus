@@ -112,9 +112,38 @@ routing {{ final "direct"; }}
         }
         return 0;
     }
+
+    auto ptr_routes() -> int {
+        auto ptr=parse(R"(rule ip-match-ptr=#true server="b" { ip-cidr "192.0.2.0/24"; };
+rule ip-match-ptr=#true server="b" { ip-cidr "2001:db8::/32"; };)");
+        if (!ptr || !ptr->dns || ptr->dns->rules.size()!=2) return 109;
+        auto reverse=[&](std::string_view name, std::uint16_t type=12) {
+            return std::ranges::any_of(ptr->dns->rules,[&](auto const& rule) {
+                return policy::dns_rule_matches(rule,name,type,{});
+            });
+        };
+        if (!reverse("11.2.0.192.in-addr.arpa") || !reverse("11.2.0.192.IN-ADDR.ARPA.") ||
+            reverse("11.2.0.192.in-addr.arpa",1) || reverse("11.2.0.192.in-addr.arpa",28) ||
+            reverse("11.2.0.193.in-addr.arpa") || reverse("256.2.0.192.in-addr.arpa") ||
+            reverse("01.2.0.192.in-addr.arpa") || reverse("11.2.0.192.in-addr.arpa.test")) return 110;
+        if (!reverse("1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.B.D.0.1.0.0.2.ip6.arpa") ||
+            reverse("8.b.d.0.1.0.0.2.ip6.arpa")) return 111;
+        auto inverted=ptr->dns->rules[0];
+        inverted.invert=true;
+        if (policy::dns_rule_matches(inverted,"other.test",1,{}) ||
+            policy::dns_rule_matches(inverted,"bad.in-addr.arpa",12,{}) ||
+            !policy::dns_rule_matches(inverted,"11.2.0.193.in-addr.arpa",12,{})) return 112;
+        for (auto invalid : {R"(rule ip-match-ptr="true" server="a" { ip-accept-any; };)",
+                             R"(rule ip-match-ptr=#true match-response=#true server="a" { ip-accept-any; };)",
+                             R"(rule ip-match-ptr=#true server="a";)",
+                             R"(rule ip-match-ptr=#true rule-set="q" ip-cidr-match-source=#true server="a";)"})
+            if (parse(invalid,R"(rulesets { q path="q.srs" format="srs"; };)")) return 113;
+        return 0;
+    }
 }
 
 auto main() -> int {
+    if (auto error=ptr_routes()) return error;
     if (auto error=address_routes()) return error;
     for (auto legacy : {R"(rule server="a" strategy="ipv4-only";)",
                         R"(rule action="route-options" strategy="prefer_ipv6" disable-cache=#true;)",

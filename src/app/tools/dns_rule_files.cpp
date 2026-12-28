@@ -56,7 +56,7 @@ namespace cli {
             for (auto index : std::span(indices).subspan(1)) {
                 if (index >= routing.rules.size()) return std::unexpected("invalid DNS rule-set reference");
                 auto& rule = routing.rules[index];
-                if (!rule.has_rule_set || (first.rule_set.needs_response && !rule.match_response))
+                if (!rule.has_rule_set || (first.rule_set.needs_destination_ip && !rule.accepts_ip_predicates()))
                     return std::unexpected("DNS rule-set contains unsupported conditions for this rule");
                 rule.rule_set = first.rule_set;
             }

@@ -100,12 +100,19 @@ routing {
         check(!policy::bind_mapped_dns_rule_set(rule, map({{{"port", "443"}}})), "disallow port in mapped DNS tail");
         auto addresses = map({{{"ip-cidr", "192.0.2.0/24"}}});
         check(!policy::bind_mapped_dns_rule_set(rule, addresses), "question cannot evaluate response IP");
+        auto ptr = rule;
+        ptr.ip_match_ptr = true;
+        check(policy::bind_mapped_dns_rule_set(ptr, addresses) &&
+              policy::dns_rule_matches(ptr, "42.2.0.192.in-addr.arpa", 12, {}) &&
+              !policy::dns_rule_matches(ptr, "42.2.0.192.in-addr.arpa", 1, {}) &&
+              !policy::dns_rule_matches(ptr, "42.2.0.193.in-addr.arpa", 12, {}),
+              "mapped PTR binds its question address without a response");
         check(policy::bind_mapped_dns_rule_set(rule, map({{{"source-ip-cidr", "192.0.2.0/24"}}}, true)) &&
-              rule.rule_set.needs_source && !rule.rule_set.needs_response &&
+              rule.rule_set.needs_source && !rule.rule_set.needs_destination_ip &&
               rule.rule_set.matcher->match_truth_mapped({.source_ip = "192.0.2.5"}) == Truth::yes,
               "source IP is distinct from response IP");
         rule.match_response = true;
-        check(policy::bind_mapped_dns_rule_set(rule, addresses) && rule.rule_set.needs_response,
+        check(policy::bind_mapped_dns_rule_set(rule, addresses) && rule.rule_set.needs_destination_ip,
               "response rule accepts a mapped IP set");
         std::array<rules::ProgramAddress, 1> hits{{{{192, 0, 2, 4}, 4}}};
         check(rule.rule_set.matcher->match_truth_mapped({}) == Truth::unknown &&

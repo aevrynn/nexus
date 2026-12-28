@@ -112,6 +112,14 @@ namespace config {
         auto ip_source=ip_source_field && !ip_source_field->tag ? std::get_if<bool>(&ip_source_field->data) : nullptr;
         if((set_field && (!set || !valid_name(*set))) || (ip_source_field && (!ip_source || !set)))return error("invalid DNS rule-set reference");
         rule.has_rule_set=bool(set);
+        auto ptr_field=property(child,"ip-match-ptr");
+        if (ptr_field) {
+            auto* enabled=ptr_field->tag ? nullptr : std::get_if<bool>(&ptr_field->data);
+            if (!enabled) return error("DNS ip-match-ptr requires a boolean");
+            rule.ip_match_ptr=*enabled;
+            if (*enabled && ip_source && *ip_source)
+                return error("DNS ip-match-ptr conflicts with ip-cidr-match-source");
+        }
         unsigned domains=0;
         for (auto field:{"domain","domain-suffix","domain-keyword","domain-wildcard","domain-regex"}) {
             if (!property(child,field)) continue;
@@ -372,6 +380,8 @@ namespace config {
             if (inline_children.size() == 1) rule.inline_predicate = std::move(inline_children.front());
             else rule.inline_predicate = rules::Rule{"and", {}, std::move(inline_children)};
         }
+        if (rule.ip_match_ptr && (rule.match_response || (!rule.has_rule_set && !rule.inline_predicate)))
+            return error("DNS ip-match-ptr needs a rule-set or an inline predicate and excludes match-response");
         if (action) {
             auto name=string(*action);
             if (!name || (*name!="route" && *name!="reject" && *name!="route-options" && *name!="evaluate" && *name!="respond" && *name!="predefined")) return error("unsupported DNS action");
@@ -393,7 +403,7 @@ namespace config {
             if (cache->tag || !std::holds_alternative<bool>(cache->data)) return error("DNS disable-cache requires a boolean");
             rule.disable_cache=std::get<bool>(cache->data);
         }
-        auto fields=domains+bool(type)+bool(query_class)+bool(action)+bool(server_field)+bool(cache)+bool(inverted)+bool(response_match)+bool(evaluate_tag)+bool(race)+bool(speculative)+bool(timeout)+bool(rewrite_ttl)+bool(reject_method)+bool(reject_rcode)+bool(mode_prop)+bool(logic_prop)+bool(query_dnssec)+bool(query_cd)+bool(query_ad)+bool(query_subnet)+bool(client_subnet)+bool(remove_client_subnet)+bool(rcode)+bool(response_ad)+bool(rrtype)+bool(section)+bool(response_ip)+bool(response_private)+bool(response_any)+bool(rrname)+bool(rrclass)+bool(rrdata)+bool(ttl_min)+bool(ttl_max)+bool(cname_d)+bool(cname_s)+bool(cname_k)+bool(cname_r)+bool(predefined_rcode)+bool(set_field)+bool(ip_source_field)+rule.context.size();
+        auto fields=domains+bool(type)+bool(query_class)+bool(action)+bool(server_field)+bool(cache)+bool(inverted)+bool(response_match)+bool(evaluate_tag)+bool(race)+bool(speculative)+bool(timeout)+bool(rewrite_ttl)+bool(reject_method)+bool(reject_rcode)+bool(mode_prop)+bool(logic_prop)+bool(query_dnssec)+bool(query_cd)+bool(query_ad)+bool(query_subnet)+bool(client_subnet)+bool(remove_client_subnet)+bool(rcode)+bool(response_ad)+bool(rrtype)+bool(section)+bool(response_ip)+bool(response_private)+bool(response_any)+bool(rrname)+bool(rrclass)+bool(rrdata)+bool(ttl_min)+bool(ttl_max)+bool(cname_d)+bool(cname_s)+bool(cname_k)+bool(cname_r)+bool(predefined_rcode)+bool(set_field)+bool(ip_source_field)+bool(ptr_field)+rule.context.size();
         if (child.tag || !child.arguments.empty() || child.properties.size()!=fields ||
             (!domains && !type && !query_class && !action && !query_dnssec && !query_cd && !query_ad && !query_subnet && rule.context.empty() && !set && !rule.inline_predicate) ||
             (reject_method && rule.action!=policy::DnsAction::reject) ||

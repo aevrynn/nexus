@@ -57,6 +57,7 @@
 #### 匹配条件
 - **域名属性**（单条规则最多选 1 个）：`domain`、`domain-suffix`、`domain-keyword`、`domain-wildcard`、`domain-regex`。
 - **规则集引用**：`rule-set="<name>"`（或子节点 `rule-set "a" "b"`，多值自动拆分为多条规则），可选 `ip-cidr-match-source=#bool`（需 `srs` 或 `nxmm` 格式）。
+- **PTR 查询地址**。设置 `ip-match-ptr=#true` 后，内联 IP 谓词或规则集使用反向域名中的 IPv4 或 IPv6 地址。例如 `- ip-match-ptr=#true server="lan" { ip-cidr "192.168.0.0/16"; }` 将该网段的 PTR 查询交给 `lan`。这一步在发送查询前完成，不读取响应。非 PTR 查询和格式错误的反向域名没有可用目标地址，单独反转 IP 条件也不会命中。此选项与 `match-response`、`ip-cidr-match-source=#true` 互斥。
 - **查询类型与类**：`query-type`（`1..65535` 或不区分大小写 RR 名：`A`/`NS`/`CNAME`/`SOA`/`PTR`/`MX`/`TXT`/`AAAA`/`SRV`/`NAPTR`/`DNAME`/`DS`/`RRSIG`/`NSEC`/`DNSKEY`/`SVCB`/`HTTPS`/`SPF`/`ANY`/`CAA`）；`query-class`（`1..65535` 或 `IN`/`CH`/`HS`/`ANY`）。
 - **逻辑组合**：`invert=#bool`（默认 `#false`）；`mode="logical" logic="and"|"or"` 配合子谓词（`and`/`all`、`or`/`any`、`not` 等；不写 `mode` 时多个子谓词默认按 AND 组合）。
 - **上下文属性**（单规则最多 `24` 个，全 AND）：`network`、`source-ip-cidr`、`source-ip-is-private`（仅 `#true`）、`source-ip-is-cgnat`（仅 `#true`）、`source-ip-accept-any`（仅 `#true`）、`source-port`、`source-port-range`、`source-interface`、`inbound`、`auth-user`、`network-type`、`network-is-expensive`、`network-is-constrained`、`wifi-ssid`、`wifi-bssid`、`gateway-mac`、`default-interface-address`、`source-uid`、`source-gid`、`source-user`、`process-name`、`process-path`、`process-path-regex`、`package-name`、`route-mode`、`client`、`dns-server-address`、`dns-search-domain`（子谓词/简写还额外支持 `network-interface-address` 与 `package-name-regex`）。

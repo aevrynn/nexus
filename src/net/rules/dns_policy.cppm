@@ -3,6 +3,7 @@ import std;
 import rules;
 import rules.domain_pattern;
 import rules.regex;
+import dns.ptr_address;
 export import :types;
 
 export namespace policy {
@@ -11,7 +12,7 @@ export namespace policy {
     };
     inline constexpr std::size_t max_named_dns_responses=16;
     struct DnsPredicateScan {
-        bool source=false, auth=false, response=false, uid=false, proc=false, net=false, dns_ctx=false;
+        bool source=false, auth=false, destination_ip=false, uid=false, proc=false, net=false, dns_ctx=false;
         std::size_t nodes=0;
     };
 
@@ -23,7 +24,7 @@ export namespace policy {
     [[nodiscard]] auto validate_dns_concurrency(std::span<DnsRule const> entries) noexcept -> bool;
     [[nodiscard]] auto is_dns_context_predicate(std::string_view type) noexcept -> bool;
     [[nodiscard]] auto dns_context_requirements(std::span<DnsRule const> entries) noexcept -> DnsContextRequirements;
-    [[nodiscard]] auto scan_dns_predicate_tree(rules::Rule const& node,bool allow_response_ip,
+    [[nodiscard]] auto scan_dns_predicate_tree(rules::Rule const& node,bool allow_destination_ip,
         unsigned depth,DnsPredicateScan& scan) noexcept -> bool;
     [[nodiscard]] auto bind_mapped_dns_rule_set(DnsRule& rule, std::shared_ptr<rules::MmapMatcher const> mapped) -> bool;
     [[nodiscard]] auto bind_dns_rule_set(DnsRule& rule,rules::RuleSet set) -> bool;
@@ -122,13 +123,13 @@ namespace policy {
         return result;
     }
 
-    auto scan_dns_predicate_tree(rules::Rule const& node,bool allow_response_ip,
+    auto scan_dns_predicate_tree(rules::Rule const& node,bool allow_destination_ip,
         unsigned depth,DnsPredicateScan& scan) noexcept -> bool {
         if (depth>rules::max_rule_depth || ++scan.nodes>rules::max_rules) return false;
         if (node.type=="and" || node.type=="or" || node.type=="any" || node.type=="all" || node.type=="not") {
             if (node.children.empty() || (node.type=="not" && node.children.size()!=1)) return false;
             return std::ranges::all_of(node.children,[&](auto const& child){
-                return scan_dns_predicate_tree(child,allow_response_ip,depth+1,scan);
+                return scan_dns_predicate_tree(child,allow_destination_ip,depth+1,scan);
             });
         }
         scan.source |= node.type!="source-interface" && node.type.starts_with("source-");
@@ -142,15 +143,15 @@ namespace policy {
         scan.dns_ctx |= node.type=="dns-server-address" || node.type=="dns-search-domain";
         bool is_ip = node.type=="ip-cidr" || node.type=="ip-is-private" || node.type=="ip-is-cgnat" ||
             node.type=="ip-accept-any" || node.type=="ip-version";
-        scan.response |= is_ip;
+        scan.destination_ip |= is_ip;
         return is_dns_context_predicate(node.type) || node.type=="domain" || node.type=="domain-suffix" ||
             node.type=="domain-keyword" || node.type=="domain-wildcard" || node.type=="domain-regex" ||
-            node.type=="query-type" || (allow_response_ip && is_ip);
+            node.type=="query-type" || (allow_destination_ip && is_ip);
     }
 
     auto predicate_binding(rules::Matcher matcher, DnsPredicateScan const& scan) -> DnsPredicateBinding {
         return {.matcher=std::make_shared<rules::Matcher const>(std::move(matcher)),
-            .needs_source=scan.source, .needs_auth_user=scan.auth, .needs_response=scan.response,
+            .needs_source=scan.source, .needs_auth_user=scan.auth, .needs_destination_ip=scan.destination_ip,
             .needs_source_uid=scan.uid, .needs_process=scan.proc, .needs_network=scan.net,
             .needs_dns_context=scan.dns_ctx};
     }
@@ -161,13 +162,15 @@ namespace policy {
         scan.nodes = std::size_t(mapped->exact_count()) + mapped->suffix_count() + mapped->v4_count() + mapped->v6_count();
         if (scan.nodes > rules::max_rules || (!scan.nodes && !mapped->tail_beve_bytes())) return false;
         if (mapped->has_ip()) {
-            if (mapped->ip_cidr_match_source()) scan.source = true;
-            else if (rule.match_response) scan.response = true;
+            if (mapped->ip_cidr_match_source()) {
+                if (rule.ip_match_ptr) return false;
+                scan.source = true;
+            } else if (rule.accepts_ip_predicates()) scan.destination_ip = true;
             else return false;
         }
         auto compiled = rules::Matcher::compile_nxmm(std::move(mapped), [&](rules::RuleSet const& tail) {
             return std::ranges::all_of(tail.rules, [&](auto const& node) {
-                return scan_dns_predicate_tree(node, rule.match_response, 1, scan);
+                return scan_dns_predicate_tree(node, rule.accepts_ip_predicates(), 1, scan);
             });
         });
         if (!compiled || !scan.nodes) return false;
@@ -178,7 +181,7 @@ namespace policy {
     auto bind_dns_rule_set(DnsRule& rule,rules::RuleSet set) -> bool {
         if (!rule.has_rule_set || set.version!=2 || set.rules.empty()) return false;
         DnsPredicateScan scan;
-        if (!std::ranges::all_of(set.rules,[&](auto const& node){return scan_dns_predicate_tree(node,rule.match_response,1,scan);})) return false;
+        if (!std::ranges::all_of(set.rules,[&](auto const& node){return scan_dns_predicate_tree(node,rule.accepts_ip_predicates(),1,scan);})) return false;
         if (set.rules.size()>1) {
             auto children=std::move(set.rules);
             set.rules.clear();
@@ -224,7 +227,8 @@ namespace policy {
             ((rule.action==DnsAction::predefined)!=rule.predefined.has_value()) ||
             (rule.query_type && !*rule.query_type) || (rule.query_class && !*rule.query_class) || rule.context.size()>24 ||
             (rule.has_rule_set && !rule.rule_set.matcher && !allow_unloaded_rule_set) || (!rule.has_rule_set && rule.rule_set.matcher) ||
-            (rule.rule_set.needs_response && !rule.match_response) ||
+            (rule.rule_set.needs_destination_ip && !rule.accepts_ip_predicates()) ||
+            (rule.ip_match_ptr && (rule.match_response || (!rule.has_rule_set && !rule.inline_predicate))) ||
             (rule.race && (!rule.match_response || rule.speculative || (rule.action!=DnsAction::route && rule.action!=DnsAction::respond && rule.action!=DnsAction::reject && rule.action!=DnsAction::predefined))) ||
             (rule.speculative && rule.action!=DnsAction::route && rule.action!=DnsAction::evaluate) ||
             (rule.evaluate_tag && (rule.action!=DnsAction::evaluate || rule.evaluate_tag->empty() || rule.evaluate_tag->size()>255 || rule.evaluate_tag->find('\0')!=std::string::npos)) ||
@@ -309,7 +313,7 @@ namespace policy {
             auto norm=rules::normalize_rule(*rule.inline_predicate);
             if (!norm) return false;
             DnsPredicateScan scan;
-            if (!scan_dns_predicate_tree(*norm,rule.match_response,1,scan)) return false;
+            if (!scan_dns_predicate_tree(*norm,rule.accepts_ip_predicates(),1,scan)) return false;
             rules::RuleSet expression{.version=2};
             expression.rules.push_back(*norm);
             auto matcher=rules::Matcher::compile(std::move(expression));
@@ -412,6 +416,9 @@ namespace policy {
             auto qtype=type ? std::optional(type) : std::nullopt;
             auto input=dns_context_to_match_input(domain,qtype,context);
             auto addresses=rule.match_response ? context.response_addresses : std::nullopt;
+            // Keep the address alive while both bound matchers borrow it.
+            auto reverse=rule.ip_match_ptr && type==12 ? dns::parse_ptr_address(name) : std::nullopt;
+            if (reverse) input.ip_bytes=std::span(reverse->bytes).first(reverse->size);
             for (auto binding:{rule.has_rule_set ? &rule.rule_set : nullptr,
                               rule.inline_predicate ? &rule.inline_binding : nullptr}) {
                 if (!binding) continue;

@@ -29,7 +29,7 @@ zlib = { version = "=1.4.0", embed = true }
 c_standard = "gnu11"
 sources = [
     "../../../3rdparty/modules/glaze.cppm",
-    "types.cppm", "rules.cppm", "mmap_ruleset.cppm", "mmap_ruleset.cpp", "rule_input.cppm", "rule_input.cpp", "convert_external.cppm", "convert_json.cpp", "convert_text.cpp", "srs_input_disabled.cpp", "srs_domain.cppm", "srs_payload.cppm", "domain_pattern.cppm", "regex.cppm", "any_index.cppm", "dns_policy_types.cppm", "dns_policy.cppm", "validate.cpp", "kdl.cpp", "kdl_predicate.cppm", "references.cpp", "beve.cpp", "beve_profile.cpp", "matcher.cpp", "matcher_eval.cpp", "program.cpp", "program_policy.cpp",
+    "types.cppm", "rules.cppm", "mmap_ruleset.cppm", "mmap_ruleset.cpp", "rule_input.cppm", "rule_input.cpp", "convert_external.cppm", "convert_json.cpp", "convert_text.cpp", "srs_input_disabled.cpp", "srs_domain.cppm", "srs_payload.cppm", "domain_pattern.cppm", "regex.cppm", "any_index.cppm", "dns_policy_types.cppm", "ptr_address.cppm", "dns_policy.cppm", "validate.cpp", "kdl.cpp", "kdl_predicate.cppm", "references.cpp", "beve.cpp", "beve_profile.cpp", "matcher.cpp", "matcher_eval.cpp", "program.cpp", "program_policy.cpp",
     "../rulefile/rulefile.cppm",
 ]
 
