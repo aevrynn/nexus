@@ -539,17 +539,17 @@ required_features = ["test-bins"]
 [targets.dns-response-race-walk]
 kind = "bin"
 main = "../dns_response_race_walk.cpp"
-required_features = ["dns-response", "test-bins"]
+required_features = ["dns-response", "network-bins"]
 
 [targets.dns-address-race-local]
 kind = "bin"
 main = "../dns_address_race_local.cpp"
-required_features = ["dns-response", "test-bins"]
+required_features = ["dns-response", "network-bins"]
 
 [targets.dns-race-admission]
 kind = "bin"
 main = "../dns_race_admission.cpp"
-required_features = ["dns-response", "test-bins"]
+required_features = ["dns-response", "network-bins"]
 
 [targets.hysteria2-wire-test]
 kind = "bin"
@@ -564,12 +564,12 @@ required_features = ["hysteria2-core", "test-bins"]
 [targets.hysteria2-udp-test]
 kind = "bin"
 main = "../hysteria2_udp.cpp"
-required_features = ["hysteria2-core", "test-bins"]
+required_features = ["hysteria2-core", "network-bins"]
 
 [targets.hysteria2-fragment-allocation-test]
 kind = "bin"
 main = "../hysteria2_fragment_allocation.cpp"
-required_features = ["hysteria2-core", "test-bins"]
+required_features = ["hysteria2-core", "network-bins"]
 
 [targets.hysteria2-vectors]
 kind = "bin"
@@ -624,7 +624,7 @@ required_features = ["grpc-vless", "test-bins"]
 [targets.grpc-retire]
 kind = "bin"
 main = "../grpc_retire.cpp"
-required_features = ["grpc", "test-bins"]
+required_features = ["grpc", "network-bins"]
 
 [targets.hy2-stream-buffer]
 kind = "bin"
@@ -669,12 +669,12 @@ required_features = ["test-hy2-retry-fixture"]
 [targets.grpc-multiplex]
 kind = "bin"
 main = "../multiplex.cpp"
-required_features = ["grpc", "test-bins"]
+required_features = ["grpc", "network-bins"]
 
 [targets.grpc-multiplex-async]
 kind = "bin"
 main = "../multiplex_async.cpp"
-required_features = ["grpc", "test-bins"]
+required_features = ["grpc", "network-bins"]
 
 [targets.grpc-operation-token]
 kind = "bin"
@@ -684,7 +684,7 @@ required_features = ["grpc-vless", "test-bins"]
 [targets.shared-connection-pool]
 kind = "bin"
 main = "../shared_pool.cpp"
-required_features = ["test-bins"]
+required_features = ["network-bins"]
 
 [targets.http-destination-authority]
 kind = "bin"
@@ -949,7 +949,7 @@ required_features = ["acme", "derp-server", "test-bins"]
 [targets.mux-unit]
 kind = "bin"
 main = "../mux_unit.cpp"
-required_features = ["test-bins"]
+required_features = ["network-bins"]
 
 [targets.rules-dns-explain-unit]
 kind = "bin"

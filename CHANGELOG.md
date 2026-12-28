@@ -4,6 +4,17 @@ All notable changes to Nexus are documented in this file.
 
 ## [0.1.0] - Unreleased (Release Candidate)
 
+### December 28 candidate update
+- Add `http-reuse` to group and manual delay probes. Measure a second HEAD on the same connection when possible, with one deadline for both requests. Share immutable probe settings across group members.
+- Let a more urgent DNS query open a separate tunnel during a slow handshake. Count timed-out tunnels by connection stage independently of the number of affected queries.
+- Match A and AAAA routing policy consistently across TCP and UDP, including nested mapped rules. Preserve DNS server and search domain lists beyond 64 entries.
+- Reuse gRPC, XHTTP and multiplexed connections without rescanning the pool on every release. Avoid copying unfragmented UDP payloads and scanning idle DNS tickets.
+- Omit default protocol settings in workspace shares. Preserve explicit false, zero and empty overrides, and validate the complete bundle in one parse.
+- Build the current sing-box testing branch in parallel with Nexus. Record the exact commit used for interoperability checks.
+- Import tagged WireGuard peer references, Naive receive windows and TLS fragmentation methods from sing-box. Reject obsolete fields and unresolved references. Preserve block aliases.
+- Remove per-rule DNS strategy overrides. Use the global strategy, a route resolve action, or query-type rules as appropriate.
+- Update ngtcp2 to 1.27.1, Glaze KDL to 0.1.6 and the CI build tool to mcpp 2026.12.27.3.
+
 ### December 27 candidate update
 - Keep the Linux TUN running across brief systemd-resolved restarts. Recheck the interface before restoring missing DNS settings, preserve external edits and report DNS failures separately from strict routing changes.
 - Process bursts of route notifications between packet batches. Ignore unrelated routes in a blocked address family while checking for loss of a mirrored route's preferred source.

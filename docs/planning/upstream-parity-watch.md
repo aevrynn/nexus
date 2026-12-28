@@ -2,6 +2,14 @@
 
 按当前跟踪分支的最新源码核对 Nexus。这里记录上游版本、适用范围和待验证事项。现有能力以[内核支持矩阵](proxy-kernel-support-matrix.md)为准，性能数据见[基准记录](../operations/benchmarks.md)。
 
+## 2026-12-28 导入格式与互通
+
+CI 从 sing-box 的 `testing` 分支构建 Linux 对端，并在运行摘要和 `sing-box.commit` 中保存实际提交。本轮核对 [744473e9 的弃用清单](https://github.com/SagerNet/sing-box/blob/744473e946427f6558e5c8a8422d51bc171f06a8/experimental/deprecated/constants.go) 和对应的解析器。字段迁移见[导入说明](../reference/cli.md#6-配置导入转换-convert-config)和 [DNS 配置](../configuration/dns-and-routing.md)。
+
+- [TLS 分片](https://github.com/SagerNet/sing-box/blob/744473e946427f6558e5c8a8422d51bc171f06a8/option/tls.go#L168)按方法字符串解析。工作区保留路由的 TLS 记录分片设置。
+- [Naive](https://github.com/SagerNet/sing-box/blob/744473e946427f6558e5c8a8422d51bc171f06a8/option/naive.go#L18) 使用 `quic` 选择 HTTP/3，接收窗口按字节导入。远程规则集要求显式指定 HTTP 客户端。
+- [block 出站](https://github.com/SagerNet/sing-box/blob/744473e946427f6558e5c8a8422d51bc171f06a8/include/registry.go#L88)仍然注册。自定义标签导入后映射到 Nexus 的拦截动作。
+
 ## 2026-12-27 Linux TUN 与系统 DNS
 
 [sing-box `744473e9`](https://github.com/SagerNet/sing-box/blob/744473e946427f6558e5c8a8422d51bc171f06a8/go.mod) 锁定的 [sing-tun `302c4921`](https://github.com/SagerNet/sing-tun/blob/302c4921e72c/tun_linux.go#L1538-L1576) 和 [开发分支 `d50bfc2e`](https://github.com/SagerNet/sing-tun/blob/d50bfc2ed814a05b46bc8ab1083a89e778cd7a97/tun_linux.go) 通过 `resolvectl` 异步配置系统 DNS，关闭接口时执行 `revert`。这条路径没有持续监听 resolved 的进程更换，也无法据此保证重启后会重新写入设置。
@@ -74,8 +82,8 @@ sing-box 的 `testing` 分支已改写历史。本轮按 `e4bce070` 和 `744473e
 | sing-box 当前行为 | Nexus 当前行为 | 处理建议 |
 | --- | --- | --- |
 | [UDP 出口与批量读](https://github.com/SagerNet/sing-box/commit/cc9605359138bf9ee3e35419292d3f47f40f065e) 把 UDP 监听器传给 WireGuard 和 Tailscale。自动绑定且未指定网络命名空间时，拨号器可监听出口成员变化。系统 TUN 按设备能力选择批量读取。 | [多对端路径](../../src/relay/endpoints/wireguard_udp.cppm) 按地址族收发。启用 GRO 时按段长拆包，其余套接字在首包到达后批量读取已就绪数据报。[Tailscale TUN](../../src/protocols/vpn/tailscale/wireguard_tun.cpp#L225) 通过单包接口读取。 | 保留显式绑定、单对端和经其他出站转发的路径。出口成员监听和 TUN 批读需按平台验证。 |
-| [按引用选择对端](https://github.com/SagerNet/sing-box/blob/e4bce070463a079d02a44967ab5bdf53a01b222b/protocol/wireguard/peer.go#L22) 支持按标签选 WireGuard 对端，Tailscale 也可按引用选出口。 | Nexus 根据目的前缀选择 WireGuard 对端，回包校验来源。Tailscale 可在端点配置中指定出口。 | 如果增加按引用选择，选择结果只作用于本次路由。验证同目的地址的独立选路、反向来源校验和重载后的存量流。 |
-| [对端配置](https://github.com/SagerNet/sing-box/blob/e4bce070463a079d02a44967ab5bdf53a01b222b/protocol/wireguard/endpoint.go#L133) 仍支持已弃用的 `allowed_ips`。任一对端使用该字段时，全部对端必须提供非空前缀且不能设置标签。新模式默认使用首个对端。 | [配置解析](../../src/app/config/endpoints.cpp#L221) 接受 `allowed-ips` 和 `allowed-ip`，[出站构造](../../src/relay/endpoints/wireguard_outbound.cpp) 对省略前缀的对端补充双栈默认前缀。 | 保留现有 KDL 和最长前缀匹配。新增显式选择时单独定义冲突检查，避免把已有配置静默切换到首个对端。 |
+| [按引用选择对端](https://github.com/SagerNet/sing-box/blob/744473e946427f6558e5c8a8422d51bc171f06a8/protocol/wireguard/peer.go#L22) 允许选择指定 WireGuard 对端。 | [导入器](../../src/app/provider/singbox_references.cpp)把额外引用的对端转换为独立拨号目标，同一引用复用同一目标。 | 共用固定监听端口或系统接口时拒绝拆分，避免端口冲突。 |
+| [对端配置](https://github.com/SagerNet/sing-box/blob/744473e946427f6558e5c8a8422d51bc171f06a8/protocol/wireguard/endpoint.go#L133) 弃用 `allowed_ips`，未指定对端时使用首个对端。 | 导入 sing-box JSON 要求使用新格式。Nexus 原生 KDL 中的 `allowed-ips` 仍负责按目的前缀选路和接收来源校验。 | 不把前缀限制转换成无条件放行。 |
 
 **发送完成和唤醒**。[多对端队列](../../src/protocols/vpn/wireguard/multi_peer_tx.cpp) 每轮默认输出最多 64 个数据报，每个对端最多一个待确认报文。套接字接受后才累计 `tx_datagrams`。批量发送部分成功时只推进已发送的部分，无法继续时对首个未发送的报文使用异步单包接口。最终失败计入 `tx_failed`，不会重放内层报文。地址变更、对端重建或关闭会使旧回执失效。空闲时按握手、保活、退避、休眠及 L3 定时器中最早的期限唤醒，无期限时只等事件。见[实际 UDP 套接字用例](../../tests/wireguard_udp.cpp)和[按需唤醒用例](../../tests/tailscale_wg_unit.cpp)。
 

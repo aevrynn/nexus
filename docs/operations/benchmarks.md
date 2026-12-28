@@ -210,7 +210,7 @@ NEXUS_IO_BACKEND=epoll python3 tests/bench_ss2022_udp.py \
 )
 ```
 
-手动和定时 CI 还会运行[独立对端测试](../../tests/interop_ss2022_udp.py)。sing-box 与 Xray 分别作为客户端和服务端，三种算法均使用本机回环。安装版本见[对端安装脚本](../../scripts/install-interop-peers.sh)。
+手动和定时 CI 还会运行[独立对端测试](../../tests/interop_ss2022_udp.py)。sing-box 与 Xray 分别作为客户端和服务端，三种算法均使用本机回环。sing-box 使用运行时最新的 `testing` 提交，复核时记录 `sing-box.commit` 和二进制摘要。构建方式见[对端安装脚本](../../scripts/install-interop-peers.sh)。
 
 ### 2026-12-25 原生 UDP 对照
 

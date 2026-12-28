@@ -56,7 +56,7 @@
 | 修改 WireGuard、TUN、数据包、UDP 或 Shadowsocks 相关实现、扩展测试及其辅助脚本，或手动运行 CI | 额外运行 [7 项回环测试](#用静态内核复现专项测试)、双栈 TUN、Linux WireGuard、sing-box 和 Xray 互通及 60 秒混合负载 |
 | 每周运行 | 执行扩展测试，混合负载延长至一小时 |
 
-[任务选择脚本](../../scripts/ci_changes.py) 中的 `LIVE_IMPLEMENTATION` 和 `LIVE_TESTS` 分别匹配实现和测试文件。本地执行互通测试前，运行 `bash scripts/install-interop-peers.sh "$PWD/target/peers"` 下载并校验固定版本的 Linux x86_64 对端，再执行 `export PATH="$PWD/target/peers:$PATH"`。
+[任务选择脚本](../../scripts/ci_changes.py) 中的 `LIVE_IMPLEMENTATION` 和 `LIVE_TESTS` 分别匹配实现和测试文件。本地执行互通测试前，运行 `bash scripts/install-interop-peers.sh "$PWD/target/peers"` 使用 Git 和 Go 拉取并构建最新的 sing-box `testing` 分支，下载并校验固定版本的 Xray。脚本在对端目录写入 `sing-box.commit` 和 `SHA256SUMS`，再执行 `export PATH="$PWD/target/peers:$PATH"`。
 
 - **隔离环境要求**：在独立网络命名空间或专用测试机验证，保留操作前后属于本实例的 nftables 表、策略路由、DNS 与服务状态，绝不清空宿主规则。
 - **核心场景**：

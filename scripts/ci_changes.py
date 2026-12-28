@@ -19,7 +19,7 @@ WINDOWS_GUI_INPUTS = (
 # The live job uses the same static binary as the ordinary Linux checks.
 LIVE_TESTS = {
     "tests/tun_inbound_e2e.py", "tests/tun_dns_support.py", "tests/tun_resolved_support.py", "tests/tun_udp_policy_support.py",
-    "tests/e2e_harness.py", "tests/quic_loopback.py", "tests/dns_detour_support.py",
+    "tests/e2e_harness.py", "tests/quic_loopback.py", "tests/dns_detour_support.py", "tests/relay_http_pool_e2e.py",
     "tests/workspace_compose_cli_e2e.py", "tests/workspace_share_sync_cli_e2e.py",
     "tests/reverse_dns_ruleset_cache_e2e.py", "tests/protocols_e2e.py", "tests/tcp_tls_ech_e2e.py",
     "tests/naive_h2_h3_connect_udp_e2e.py", "tests/log_ring_drain_tls_fragment_e2e.py",
@@ -32,12 +32,15 @@ LIVE_TESTS = {
 LIVE_IMPLEMENTATION = re.compile(
     r"src/(?:protocols/(?:vpn/wireguard|proxy/shadowsocks)/|net/(?:tun|tcp|packet|udp|udp-runtime)/"
     r"|relay/l3_(?:mux|tunnel)\.cppm?$"
+    r"|relay/(?:grpc_pool|xhttp_http2_pool|mux_outbound_pool|vless|vless_outbound_common|vless_enc_outbound)\.cppm?$"
+    r"|(?:app/tools/dns_proxy_plain|net/socket/connect_stage|net/dns/address_route|net/transport/mux/\w+_session)\.cppm?$"
     r"|(?:base/platform/(?:dbus_wire|resolved_\w+|netlink_watch)|relay/endpoints/resolved_dns)\.cppm?$"
     r"|(?:[^/]+/)*(?:[^/]+_)?(?:wireguard|tun|ss2022|shadowsocks)(?:[_.]|$))"
 )
 
 NETWORK_TEST = re.compile(
     r"tests/(?:support/)?(?:quic_|hy2_|tuic_|tailscale_|derp_ssmapi_|wireguard_udp|datagram_driver|packet_stream_socket"
+    r"|hysteria2_(?:udp|fragment_allocation)|mux_unit|shared_pool|xhttp_wire_client_unit|grpc_retire|multiplex|dns_(?:response_race_walk|address_race_local|race_admission)"
     r"|core_c_api_unit|control_state_audit_unit|ss2022_udp_|shadowsocks_udp_dispatch|udp_fastpath_unit|tun_udp_fragments|containers_utility_process_owner_unit)"
     r"[^/]*\.(?:cpp|cppm|hpp)$"
 )

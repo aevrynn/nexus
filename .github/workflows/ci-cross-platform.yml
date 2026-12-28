@@ -523,8 +523,40 @@ jobs:
             dist-musl/nexus-client
             dist-musl/SHA256SUMS
 
+  linux-peers:
+    needs: audit
+    if: needs.audit.outputs.peers == 'true'
+    name: Build sing-box testing and verify Xray-core
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: SagerNet/sing-box
+          ref: testing
+          path: .sing-box
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache-dependency-path: .sing-box/go.sum
+      - name: Build independent loopback peers
+        env:
+          SING_BOX_SOURCE: ${{ github.workspace }}/.sing-box
+        run: |
+          bash scripts/install-interop-peers.sh "$RUNNER_TEMP/peers"
+          echo "sing-box testing $(cat "$RUNNER_TEMP/peers/sing-box.commit")" >> "$GITHUB_STEP_SUMMARY"
+      - uses: ./.github/actions/upload-build
+        with:
+          name: linux-interop-peers
+          path: ${{ runner.temp }}/peers
+          retention-days: 3
+
   linux-live:
-    needs: [audit, linux-musl-build]
+    needs: [audit, linux-musl-build, linux-peers]
     if: needs.audit.outputs.peers == 'true'
     name: Workspace, independent peers & network handover
     runs-on: ubuntu-latest
@@ -538,11 +570,15 @@ jobs:
         with:
           name: musl-build-nexus
           path: dist-musl
-      - name: Check static build and pinned reference implementations
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-interop-peers
+          path: ${{ runner.temp }}/peers
+      - name: Check static core and independent peers
         run: |
           (cd dist-musl && sha256sum -c nexus.sha256)
           chmod +x "$NEXUS_BIN"
-          bash scripts/install-interop-peers.sh "$RUNNER_TEMP/peers"
+          (cd "$RUNNER_TEMP/peers" && sha256sum -c SHA256SUMS && chmod +x sing-box xray)
           echo "$RUNNER_TEMP/peers" >> "$GITHUB_PATH"
       - name: Test sing-box and Xray-core on loopback
         run: |
@@ -550,6 +586,7 @@ jobs:
           xray version
           python3 tests/interop_singbox_xray.py
           python3 tests/mux_e2e.py "$NEXUS_BIN" --interop
+          python3 tests/relay_http_pool_e2e.py "$NEXUS_BIN"
           python3 tests/interop_xray.py
           python3 tests/interop_ss2022_udp.py "$NEXUS_BIN"
       - name: Check workspace composition, recovery and DNS updates

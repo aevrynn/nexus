@@ -63,8 +63,8 @@ class JobSelection(unittest.TestCase):
     def test_live_linux_inputs(self):
         root = Path(__file__).resolve().parents[1]
         workflow = (root / ".github/workflows/ci-cross-platform.yml").read_text()
-        live = workflow.split("\n  linux-live:\n", 1)[1]
-        live = re.split(r"^  [\w-]+:", live, maxsplit=1, flags=re.MULTILINE)[0]
+        live = workflow.split("\n  linux-peers:\n", 1)[1]
+        live = re.split(r"^  (?!linux-live:)[\w-]+:", live, maxsplit=1, flags=re.MULTILINE)[0]
         inputs = set(re.findall(r"(?:tests|scripts)/[\w-]+\.(?:py|sh)\b", live))
         # The short soak already runs on ordinary Linux changes.
         inputs.remove("tests/soak_handover_stability_e2e.py")
@@ -87,6 +87,9 @@ class JobSelection(unittest.TestCase):
                      "src/base/platform/resolved_codec.cppm", "src/base/platform/dbus_wire.cppm",
                      "src/base/platform/netlink_watch.cpp", "src/base/platform/netlink_watch.cppm",
                      "src/net/udp/bridge.cpp", "src/net/udp-runtime/resolve.cppm",
+                     "src/relay/grpc_pool.cppm", "src/relay/xhttp_http2_pool.cppm", "src/relay/mux_outbound_pool.cppm",
+                     "src/net/transport/mux/smux_session.cppm", "src/app/tools/dns_proxy_plain.cpp",
+                     "src/net/dns/address_route.cppm", "src/net/socket/connect_stage.cppm", "src/relay/vless.cpp",
                      "src/relay/l3_mux.cppm", "src/relay/l3_mux.cpp", "src/relay/l3_tunnel.cppm",
                      "src/net/tcp/receive.cpp"):
             self.assertEqual(select([path]), JOBS | {"peers"}, path)
@@ -124,8 +127,21 @@ class JobSelection(unittest.TestCase):
         self.assertIn("network-bins", features)
         self.assertNotIn("test-bins", features)
         self.assertIn("network-bins", manifest["features"]["test-bins"])
+        # A shared mcpp lineage can still contain a binary from an older
+        # feature selection. Verify each target is enabled in this build.
+        enabled = set()
+        pending = list(features)
+        while pending:
+            name = pending.pop()
+            if name not in enabled:
+                enabled.add(name)
+                items = manifest["features"].get(name, [])
+                pending.extend(items.get("implies", []) if isinstance(items, dict) else items)
         for name in bins:
-            self.assertNotIn("test-bins", manifest["targets"][name]["required_features"], name)
+            target = manifest["targets"][name]
+            self.assertFalse(set(target["required_features"]) - enabled, name)
+            source = (root / "tests/fixtures" / target["main"]).resolve().relative_to(root)
+            self.assertIn("network", select([source.as_posix()]), name)
         for name, target in manifest["targets"].items():
             if "network-bins" in target.get("required_features", []):
                 self.assertIn(name, bins)

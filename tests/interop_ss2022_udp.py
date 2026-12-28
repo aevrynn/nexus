@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check native SS2022 UDP against pinned sing-box and Xray on loopback, in both directions."""
+"""Check native SS2022 UDP against sing-box testing and Xray on loopback, in both directions."""
 import argparse
 import asyncio
 import json
