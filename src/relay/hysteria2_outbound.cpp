@@ -4,6 +4,7 @@ import proxy.v4;
 import hysteria2.client;
 import quic.ech_config;
 import hysteria2.sessions;
+import hysteria2.udp_transmitter;
 import hysteria2.client_profile;
 import hysteria2.stream_state;
 import hysteria2.tcp_channel;
@@ -315,10 +316,15 @@ namespace relay {
                     } else {
                         host_view=format_v4_or_domain_authority(address,host_buf);
                     }
-                    auto reopened=node_->client.open_udp(1);
-                    if (!reopened) co_return false;
-                    udp_=*reopened;
                     auto ticket=node_->client.submit_udp(*udp_,++packet_id_,host_view,frame.payload);
+                    if (!ticket && ticket.error()==h::UdpSendError::state) {
+                        // This dedicated UDP carrier reopens the same wire ID
+                        // only after its old local generation has expired.
+                        auto reopened=node_->client.open_udp(1);
+                        if (!reopened) co_return false;
+                        udp_=*reopened;
+                        ticket=node_->client.submit_udp(*udp_,packet_id_,host_view,frame.payload);
+                    }
                     if (!ticket) co_return false;
                     struct Pending {Node::Client& client;bool done=false;~Pending(){if (!done) client.cancel_udp_send();}} pending{node_->client};
                     auto deadline=Clock::now()+std::chrono::seconds(10);

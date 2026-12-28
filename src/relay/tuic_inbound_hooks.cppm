@@ -155,18 +155,25 @@ export namespace relay::tuic_detail {
                 pending_streams.push_back({h, s, t}); ++active_tasks[h.slot]; ++total_active_tasks; if (wake_ev) wake_ev->set();
             } catch (...) { if (auto* app = listener ? listener->app(h) : nullptr) app->release_stream(s); }
         }
+        auto udp_packet_view(quic::SessionHandle h, tuic::PacketView const& packet, bool over_stream) noexcept -> void {
+            forward_udp(h, packet.header.assoc_id, packet.header.destination, packet.payload, over_stream, nullptr);
+        }
         auto udp_packet(quic::SessionHandle h, tuic::IncomingUdpPacket pkt) noexcept -> void {
+            forward_udp(h, pkt.assoc_id, pkt.destination, pkt.payload, pkt.over_stream, &pkt.payload);
+        }
+        auto forward_udp(quic::SessionHandle h, std::uint16_t assoc_id, tuic::TargetAddress const& destination,
+                         std::span<std::uint8_t const> payload, bool over_stream, std::vector<std::uint8_t>* owned) noexcept -> void {
             if (stopping || !listener || !ensure_slot(h.slot)) return;
-            if (pkt.destination.type != tuic::AddressType::ipv4 && pkt.destination.type != tuic::AddressType::ipv6) return;
+            if (destination.type != tuic::AddressType::ipv4 && destination.type != tuic::AddressType::ipv6) return;
             auto peer = listener->initial_peer(h); auto* app = listener->app(h);
             if (!peer || !app || app->stopping()) return;
             try {
                 auto user = app->auth_user(); std::optional<std::string_view> name;
                 if (user && *user < users.size() && !users[*user].name.empty()) name = users[*user].name;
                 auto source = udp_peer(*peer);
-                net::UdpEndpoint dst{pkt.destination.type == tuic::AddressType::ipv4 ? std::uint8_t{4} : std::uint8_t{6},
-                                     pkt.destination.address, pkt.destination.port};
-                std::uint64_t const key = (std::uint64_t{h.slot} << 16) | pkt.assoc_id;
+                net::UdpEndpoint dst{destination.type == tuic::AddressType::ipv4 ? std::uint8_t{4} : std::uint8_t{6},
+                                     destination.address, destination.port};
+                std::uint64_t const key = (std::uint64_t{h.slot} << 16) | assoc_id;
                 auto it = udp_sockets.find(key);
                 std::shared_ptr<RouteSnapshot const> owned_snapshot;
                 RouteSnapshot const* snap_ptr = nullptr;
@@ -194,7 +201,7 @@ export namespace relay::tuic_detail {
                     auto principal = budget ? budget->acquire(PrincipalResource::stream) : std::nullopt;
                     if (budget && !principal) return;
                     auto traffic = routing.track_traffic(TrafficProtocol::tuic_udp, ConnectPath::datagrams, source, dst.port, true);
-                    created_entry = std::make_shared<UdpEntry>(h, pkt.assoc_id, std::move(*lease),
+                    created_entry = std::make_shared<UdpEntry>(h, assoc_id, std::move(*lease),
                         std::move(traffic), std::move(owned_snapshot), std::move(principal), budget);
                     entry_raw = created_entry.get();
                     created = true;
@@ -207,17 +214,17 @@ export namespace relay::tuic_detail {
                 auto const* binding = direct_opts.configured() ? &direct_opts.binding : nullptr;
                 auto* sock = entry.ensure_socket(routing.executor_context(), fam, dst, binding); if (!sock) return;
                 if (platform::has_nonblock_udp_sendto()) {
-                    auto credit = entry.reserve(true, pkt.payload.size(), now); if (!credit) return;
+                    auto credit = entry.reserve(true, payload.size(), now); if (!credit) return;
                     auto authorization = entry.sources.begin(dst); if (!authorization) return;
                     auto const res = platform::try_sendto_nonblock(
                         platform::to_socket_handle(sock->native_handle()),
-                        to_socket_peer(dst), std::as_bytes(std::span(pkt.payload)));
-                    bool const ok = res.status == platform::FastIoStatus::ok && res.bytes == pkt.payload.size();
+                        to_socket_peer(dst), std::as_bytes(payload));
+                    bool const ok = res.status == platform::FastIoStatus::ok && res.bytes == payload.size();
                     (void)entry.sources.finish(*authorization, ok);
                     if (created) { if (!ok) { entry.close(); return; } udp_sockets.emplace(key, created_entry); }
                     if (ok) {
-                        credit->complete(pkt.payload.size()); entry.touched = now;
-                        entry.over_stream = pkt.over_stream; entry.traffic.count(true, pkt.payload.size(), false);
+                        credit->complete(payload.size()); entry.touched = now;
+                        entry.over_stream = over_stream; entry.traffic.count(true, payload.size(), false);
                         if (!entry.reader_started[fam]) {
                             try {
                                 pending_udp_readers.push_back({created ? created_entry : it->second, fam});
@@ -234,7 +241,10 @@ export namespace relay::tuic_detail {
                     auto entry_ptr = created ? created_entry : it->second;
                     bool inserted = false;
                     try {
-                        entry.tx_queue.push_back({fam, dst, std::move(pkt.payload), pkt.over_stream});
+                        // A queued send outlives the QUIC callback. Reuse a
+                        // reassembled vector or copy a borrowed packet once.
+                        auto bytes = owned ? std::move(*owned) : std::vector<std::uint8_t>(payload.begin(), payload.end());
+                        entry.tx_queue.push_back({fam, dst, std::move(bytes), over_stream});
                         if (created) { udp_sockets.emplace(key, entry_ptr); inserted = true; }
                         entry.tx_wake.set();
                         if (!entry.writer_started) {

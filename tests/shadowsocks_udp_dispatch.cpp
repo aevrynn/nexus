@@ -4,6 +4,7 @@
 import std;
 import corosio;
 import capy;
+import dns.message;
 import rules;
 import shadowsocks.udp_dispatch;
 import shadowsocks.udp_packet;
@@ -12,6 +13,7 @@ import ss_udp.ordered_route;
 import ss_udp.listener_route;
 import ss_udp.listener_ingress;
 import ss_udp.receive_drain;
+import ss_udp.response_resolve;
 namespace s=shadowsocks;
 using namespace std::chrono_literals;
 namespace {
@@ -299,6 +301,18 @@ namespace {
 }
 
 int main() {
+    auto primary = corosio::endpoint(corosio::ipv4_address::loopback(), 53);
+    s::detail::UdpUpstreams upstreams(primary);
+    require(upstreams.endpoints.data() == &primary && upstreams.resolved.empty(), "borrow static DNS upstream");
+    std::array<dns::Address, 67> addresses{};
+    for (auto& address : addresses) address.size = 4;
+    addresses.back().size = 16;
+    addresses.back().bytes[15] = 1;
+    require(upstreams.replace(addresses, 5353) && upstreams.endpoints.size() == addresses.size() &&
+        upstreams.endpoints.back() == corosio::endpoint(corosio::ipv6_address::loopback(), 5353),
+        "keep the entire dynamic IPv4 and IPv6 list");
+    addresses.back().size = 8;
+    require(!upstreams.replace(addresses, 53) && upstreams.endpoints.empty(), "reject a partial upstream list");
     check_reply_retirement();
     check_routes();
     check_ingress();
@@ -386,6 +400,11 @@ int main() {
     if (!dispatcher.complete(op->token,late_target,t+66s) || dispatcher.pending() ||
         recv(fd,buf.data(),buf.size(),MSG_DONTWAIT)!=3) return 20;
     if (begin(t+65s,1065,t+70s).error()!=s::UdpDispatchError::time_reversed) return 21;
+    auto later=begin(t+66s,1066,t+80s);
+    auto earlier=begin(t+66s,1066,t+68s);
+    if (!later || !earlier || !dispatcher.expire(t+67s,1067) || dispatcher.pending()!=2) return 29;
+    if (!dispatcher.expire(t+68s,1068) || dispatcher.pending()!=1 || dispatcher.cancel(earlier->token)) return 30;
+    if (!dispatcher.cancel(later->token) || dispatcher.cancel(later->token) || dispatcher.pending()) return 31;
     auto empty=::rules::Matcher::compile({}); if (!empty) return 22;
     s::UdpDispatcher tiny(std::move(*empty),1,1,2,13);
     packet.timestamp=2000; auto oversized=*s::encode_udp_packet(key,s::UdpDirection::client,packet,{});

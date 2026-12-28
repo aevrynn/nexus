@@ -1,5 +1,6 @@
 export module ss_udp.resolve;
 import std;
+import containers.flat_id_map;
 export import dns.corosio_local;
 export import shadowsocks.udp_dispatch;
 import dns.policy;
@@ -147,16 +148,17 @@ export namespace shadowsocks::detail {
         // Serialized on the same executor as run(); cancellation removes the
         // token immediately but the object remains alive until completion.
         auto cancel() noexcept -> void {
-            canceled_=true; lookup_.cancel();
+            if (finished_ || std::exchange(canceled_,true)) return;
+            lookup_.cancel();
 #ifdef NEXUS_DNS_RESPONSE
             if (response_address_resolver_) response_address_resolver_->cancel();
             if (cancel_response_operation_)cancel_response_operation_(response_operation_);
 #endif
-             (void)dispatcher_.cancel(pending_.token);
+            (void)dispatcher_.cancel(pending_.token);
         }
         template<bool Full>
         auto query_owned(Lookup& lookup,
-                   bool const& canceled,std::size_t& response_rotation,std::vector<udp_io::endpoint> const& upstreams,std::uint64_t view,bool tcp,
+                   bool const& canceled,std::size_t& response_rotation,std::span<udp_io::endpoint const> upstreams,std::uint64_t view,bool tcp,
                    std::string const& name,dns::detail::AddressStrategy family,std::chrono::steady_clock::time_point deadline,
                    std::optional<dns::detail::FamilyCachePolicy> cache_policy={},std::optional<dns::ClientSubnet> subnet={},
                    std::shared_ptr<dns::LocalSnapshot const> const* retained=nullptr,std::uint32_t rule_scope=0)
@@ -200,7 +202,7 @@ export namespace shadowsocks::detail {
             co_return std::unexpected(dns::detail::ResolveError::transport);
         }
         template<bool Full>
-        auto query(std::vector<udp_io::endpoint> const& upstreams,std::uint64_t view,bool tcp,
+        auto query(std::span<udp_io::endpoint const> upstreams,std::uint64_t view,bool tcp,
                    std::string const& name,dns::detail::AddressStrategy family,std::chrono::steady_clock::time_point deadline,
                    std::optional<dns::detail::FamilyCachePolicy> cache_policy={},std::optional<dns::ClientSubnet> subnet={},
                    std::uint32_t rule_scope=0)
@@ -215,6 +217,26 @@ export namespace shadowsocks::detail {
             return ResponseResolveOps::response_address(*this, name, type, deadline, candidate, local);
         }
 #endif
+        // This call is synchronous. The usual small list lives on the stack,
+        // outside the coroutine frame. Larger answers keep every candidate.
+        auto dispatch(std::span<dns::Address const> addresses, std::chrono::steady_clock::time_point& deadline)
+            -> std::expected<UdpResolvedAction,UdpResolveError> {
+            auto now=std::chrono::steady_clock::now();
+            if (now>=deadline) return std::unexpected(UdpResolveError::dns);
+            std::array<UdpPeer,8> local;
+            std::unique_ptr<UdpPeer[]> overflow;
+            if (addresses.size()>local.size()) overflow=std::make_unique_for_overwrite<UdpPeer[]>(addresses.size());
+            std::span<UdpPeer> peers(overflow ? overflow.get() : local.data(),addresses.size());
+            for (std::size_t i=0;i<addresses.size();++i) {
+                auto const& addr=addresses[i];
+                if (addr.size!=4 && addr.size!=16) return std::unexpected(UdpResolveError::dns);
+                peers[i]={addr.size==4 ? std::uint8_t{4} : std::uint8_t{6},addr.bytes,pending_.port};
+            }
+            if (resolved_handler_) return resolved_handler_(pending_.token,peers,deadline);
+            if (!dispatcher_.complete(pending_.token,peers,std::chrono::steady_clock::now()))
+                return std::unexpected(UdpResolveError::dispatch);
+            return UdpResolvedAction::complete;
+        }
         auto run(udp_io::endpoint upstream,std::uint64_t view,std::chrono::steady_clock::time_point deadline)
             -> udp_capy::task<std::expected<void,UdpResolveError>> {
             if (started_) co_return std::unexpected(UdpResolveError::state);
@@ -269,34 +291,27 @@ export namespace shadowsocks::detail {
 #endif
             auto legs=alternate_ ? 2u : 1u;
             for (unsigned leg=0;leg<legs;++leg) {
-                std::vector<udp_io::endpoint> upstreams{leg ? alternate_->upstream : upstream};
+                UdpUpstreams upstreams(leg ? alternate_->upstream : upstream);
                 auto selected_view=leg ? alternate_->view : view;
                 auto tcp=leg ? alternate_->tcp : tcp_only_;
                 auto const& hops=leg ? alternate_->hops : hops_;
                 for (auto const& hop:hops) {
-                    auto resolved=co_await query<false>(upstreams,selected_view,tcp,hop.host,strategy_,deadline);
+                    auto resolved=co_await query<false>(upstreams.endpoints,selected_view,tcp,hop.host,strategy_,deadline);
                     if (canceled_) { finished_=true; co_return std::unexpected(UdpResolveError::canceled); }
-                    if (!resolved) { (void)dispatcher_.cancel(pending_.token); finished_=true; co_return std::unexpected(UdpResolveError::dns); }
-                    upstreams.clear();
-                    for (auto const& address:*resolved) {
-                        if (address.size==4) {
-                            udp_io::ipv4_address::bytes_type bytes{}; std::copy_n(address.bytes.begin(),4,bytes.begin());
-                            upstreams.emplace_back(udp_io::ipv4_address(bytes),hop.port);
-                        } else if (address.size==16) {
-                            udp_io::ipv6_address::bytes_type bytes{}; std::ranges::copy(address.bytes,bytes.begin());
-                            upstreams.emplace_back(udp_io::ipv6_address(bytes),hop.port);
-                        } else { (void)dispatcher_.cancel(pending_.token); finished_=true; co_return std::unexpected(UdpResolveError::dns); }
+                    if (!resolved || !upstreams.replace(*resolved,hop.port)) {
+                        (void)dispatcher_.cancel(pending_.token); finished_=true;
+                        co_return std::unexpected(UdpResolveError::dns);
                     }
                     selected_view=hop.view; tcp=hop.tcp_only;
                 }
                 if (alternate_) {
                     auto family=types[leg]==1 ? dns::detail::AddressStrategy::ipv4_only : dns::detail::AddressStrategy::ipv6_only;
                     auto sc=leg ? alternate_->rule_scope : rule_scope_;
-                    auto answer=co_await query<true>(upstreams,selected_view,tcp,name,family,deadline,cache_policy_,{},sc);
+                    auto answer=co_await query<true>(upstreams.endpoints,selected_view,tcp,name,family,deadline,cache_policy_,{},sc);
                     auto added=answers.add(std::move(answer));
                     if (!added) { result=std::unexpected(added.error()); break; }
                     if (leg+1==legs) result=answers.finish();
-                } else result=co_await query<false>(upstreams,selected_view,tcp,name,strategy_,deadline,cache_policy_,{},rule_scope_);
+                } else result=co_await query<false>(upstreams.endpoints,selected_view,tcp,name,strategy_,deadline,cache_policy_,{},rule_scope_);
             }
 #ifdef NEXUS_DNS_RESPONSE
             }
@@ -306,29 +321,11 @@ export namespace shadowsocks::detail {
                 (void)dispatcher_.cancel(pending_.token); finished_=true;
                 co_return std::unexpected(UdpResolveError::dns);
             }
-            std::vector<UdpPeer> candidates; candidates.reserve(result->size());
-            for (auto const& address:*result) {
-                if (address.size!=4 && address.size!=16) {
-                    (void)dispatcher_.cancel(pending_.token); finished_=true;
-                    co_return std::unexpected(UdpResolveError::dns);
-                }
-                candidates.push_back({address.size==4 ? std::uint8_t{4} : std::uint8_t{6},address.bytes,port});
-            }
-            if (std::chrono::steady_clock::now()>=deadline) {
-                (void)dispatcher_.cancel(pending_.token); finished_=true;
-                co_return std::unexpected(UdpResolveError::dns);
-            }
-            if (resolved_handler_) {
-                auto handled=resolved_handler_(pending_.token,candidates,deadline);
-                if (handled && *handled==UdpResolvedAction::resolve_again) continue;
-                if (!handled) (void)dispatcher_.cancel(pending_.token);
-                finished_=true;
-                if (!handled) co_return std::unexpected(handled.error());
-                co_return std::expected<void,UdpResolveError>{};
-            }
-            auto sent=dispatcher_.complete(pending_.token,candidates,std::chrono::steady_clock::now());
+            auto handled=dispatch(*result,deadline);
+            if (handled && *handled==UdpResolvedAction::resolve_again) continue;
+            if (!handled) (void)dispatcher_.cancel(pending_.token);
             finished_=true;
-            if (!sent) co_return std::unexpected(UdpResolveError::dispatch);
+            if (!handled) co_return std::unexpected(handled.error());
             co_return std::expected<void,UdpResolveError>{};
             }
         }
@@ -351,18 +348,13 @@ export namespace shadowsocks::detail {
         [[no_unique_address]] typename Lookup::Extra extra_;
         dns::LocalSnapshotSource* local_source_;
         std::size_t* local_rotation_;
-        std::vector<std::pair<std::uint64_t,Entry>> active_;
+        // Out-of-order completions move one owning pointer, never an operation
+        // referenced by a suspended coroutine.
+        containers::FlatIdMap<std::uint64_t,Entry> active_;
+        Clock::time_point next_expiry_=Clock::time_point::max();
         std::size_t limit_;
         bool stopped_=false;
         std::size_t succeeded_=0,failed_=0;
-        auto find_active(std::uint64_t token) noexcept {
-            auto it=std::ranges::lower_bound(active_,token,{},[](auto const& item){return item.first;});
-            return (it!=active_.end() && it->first==token) ? it : active_.end();
-        }
-        auto find_active(std::uint64_t token) const noexcept {
-            auto it=std::ranges::lower_bound(active_,token,{},[](auto const& item){return item.first;});
-            return (it!=active_.end() && it->first==token) ? it : active_.end();
-        }
         // The active entry owns the operation until run finishes. Completion
         // erases it only after the awaited operation has returned or unwound.
         auto run(BasicUdpResolveOperation<Lookup>& operation,udp_io::endpoint upstream,
@@ -371,10 +363,9 @@ export namespace shadowsocks::detail {
             if (result) ++succeeded_; else ++failed_;
         }
         auto done(std::uint64_t token,bool exception) noexcept -> void {
-            auto it=find_active(token);
-            if (it==active_.end()) return;
-            if (exception) { ++failed_; it->second.operation->cancel(); }
-            active_.erase(it);
+            if (exception) ++failed_;
+            // An unfinished operation cancels its token in its destructor.
+            active_.erase(token);
         }
     public:
         BasicUdpResolveOwner(UdpDispatcher& dispatcher,udp_io::io_context& context,typename Lookup::Cache& cache,std::size_t limit,
@@ -401,7 +392,7 @@ export namespace shadowsocks::detail {
             auto reject=[&](UdpResolveStartError error) -> std::expected<void,UdpResolveStartError> {
                 (void)dispatcher_.cancel(token); return std::unexpected(error);
             };
-            if (find_active(token)!=active_.end()) return std::unexpected(UdpResolveStartError::duplicate);
+            if (active_.contains(token)) return std::unexpected(UdpResolveStartError::duplicate);
             if (stopped_) return reject(UdpResolveStartError::stopped);
             if (limit_>0 && active_.size()>=limit_) return reject(UdpResolveStartError::full);
             if (deadline<=now) return reject(UdpResolveStartError::expired);
@@ -414,33 +405,31 @@ export namespace shadowsocks::detail {
                 ); }
             catch (...) { (void)dispatcher_.cancel(token); throw; }
             auto* raw=operation.get();
-            if (active_.empty() || active_.back().first<token) active_.emplace_back(token,Entry{std::move(operation),deadline});
-            else {
-                auto pos=std::ranges::lower_bound(active_,token,{},[](auto const& item){return item.first;});
-                if (pos!=active_.end() && pos->first==token) return reject(UdpResolveStartError::full);
-                active_.emplace(pos,token,Entry{std::move(operation),deadline});
-            }
+            active_.emplace(token,Entry{std::move(operation),deadline});
+            if (active_.size()==1 || deadline<next_expiry_) next_expiry_=deadline;
             try {
                 udp_capy::run_async(context_.get_executor(),[this,token] { done(token,false); },
                     [this,token](std::exception_ptr) noexcept { done(token,true); })(run(*raw,upstream,view,deadline));
             } catch (...) {
-                if (auto it=find_active(token); it!=active_.end()) {
-                    it->second.operation->cancel();
-                    active_.erase(it);
-                }
+                active_.erase(token);
                 throw;
             }
             return {};
         }
         auto cancel_expired(Clock::time_point now) noexcept -> void {
-            for (auto& [token,entry]:active_) if (entry.deadline<=now) entry.operation->cancel();
+            if (now<next_expiry_ || stopped_) return;
+            next_expiry_=Clock::time_point::max();
+            for (auto& [token,entry]:active_) {
+                if (entry.deadline<=now) entry.operation->cancel();
+                else next_expiry_=std::min(next_expiry_,entry.deadline);
+            }
         }
         auto stop() noexcept -> void {
             stopped_=true;
             for (auto& [token,entry]:active_) entry.operation->cancel();
         }
         [[nodiscard]] auto drained() const noexcept -> bool { return active_.empty(); }
-        [[nodiscard]] auto busy(std::uint64_t token) const noexcept -> bool { return find_active(token)!=active_.end(); }
+        [[nodiscard]] auto busy(std::uint64_t token) const noexcept -> bool { return active_.contains(token); }
         [[nodiscard]] auto active() const noexcept -> std::size_t { return active_.size(); }
         [[nodiscard]] auto succeeded() const noexcept -> std::size_t { return succeeded_; }
         [[nodiscard]] auto failed() const noexcept -> std::size_t { return failed_; }

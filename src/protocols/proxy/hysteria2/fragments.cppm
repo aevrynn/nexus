@@ -61,10 +61,13 @@ export namespace hysteria2 {
             std::uint16_t id=0;
             std::uint8_t count=0;
             std::size_t address_size=0,received=0,bytes=0;
-            bool active=false,discarded=false;
+            bool discarded=false;
         };
         Sessions& sessions_;
         std::array<Packet,PacketCapacity> packets_;
+        // The prefix indexes live packets, the remainder is the free list.
+        // Moving a byte on removal keeps the fragment buffers in their slots.
+        std::array<std::uint8_t,PacketCapacity> order_;
         struct Ready {
             std::array<char,max_address_bytes> address{};
             UdpSessionHandle owner;
@@ -81,6 +84,14 @@ export namespace hysteria2 {
         UdpMemoryBudget* budget_;
         std::chrono::milliseconds lifetime_;
         std::optional<UdpClock::time_point> observed_;
+        // Completing a packet or discarding its bytes can only move the
+        // next cleanup later, so no scan is needed to update this bound.
+        UdpClock::time_point check_after_{};
+        auto deadline(Packet const& packet) const noexcept -> UdpClock::time_point {
+            auto duration=packet.discarded ? lifetime_*2 : lifetime_;
+            auto limit=UdpClock::time_point::max();
+            return packet.started>limit-duration ? limit : packet.started+duration;
+        }
         bool closed_=false;
         // The ring starts at the inline slot after every drain. Track the
         // allocated prefix across wraparound, including empty datagram holes.
@@ -120,11 +131,11 @@ export namespace hysteria2 {
             if (budget_ && packet.bytes) budget_->release(packet.bytes);
             packet.bytes=packet.received=packet.count=0;
         }
-        auto clear(Packet& packet) noexcept -> void {
-            if (!packet.active) return;
+        auto clear(std::size_t index) noexcept -> void {
+            auto& packet=packets_[order_[index]];
             release_fragments(packet);
-            --active_;
-            packet.active=packet.discarded=false;
+            packet.discarded=false;
+            std::swap(order_[index],order_[--active_]);
         }
         auto discard(Packet& packet) noexcept -> void {
             release_fragments(packet);
@@ -139,17 +150,28 @@ export namespace hysteria2 {
             : sessions_(sessions),max_bytes_(bytes),max_packet_(packet_bytes),budget_(budget),lifetime_(lifetime) {
             if (!bytes || bytes>16*1024*1024 || !packet_bytes || packet_bytes>max_udp_payload ||
                 lifetime.count()<1 || lifetime>std::chrono::minutes(1)) throw std::invalid_argument("invalid Hy2 reassembly limits");
+            std::iota(order_.begin(),order_.end(),std::size_t{0});
         }
         UdpReassembler(UdpReassembler const&)=delete;
         auto operator=(UdpReassembler const&) -> UdpReassembler& = delete;
         ~UdpReassembler() {close();}
-        auto prune(UdpClock::time_point now) noexcept -> bool {
-            if (observed_ && now<*observed_) return false;
+        auto prune(UdpClock::time_point now,bool verify_owners=true) noexcept -> bool {
+            if (observed_ && now<*observed_) {
+                check_after_=UdpClock::time_point::min();
+                return false;
+            }
             observed_=now;
-            if (active_) {
-                for (auto& packet:packets_) if (packet.active) {
-                    if (!sessions_.live(packet.owner,now) || (now>=packet.started && now-packet.started>=lifetime_*2)) clear(packet);
-                    else if (!packet.discarded && now>=packet.started && now-packet.started>=lifetime_) discard(packet);
+            if (active_ && (verify_owners || now>=check_after_)) {
+                check_after_=UdpClock::time_point::max();
+                for (std::size_t i=0;i<active_;) {
+                    auto& packet=packets_[order_[i]];
+                    if (!sessions_.live(packet.owner,now) || now-packet.started>=lifetime_*2) {
+                        clear(i);
+                        continue;
+                    }
+                    if (!packet.discarded && now-packet.started>=lifetime_) discard(packet);
+                    check_after_=std::min(check_after_,deadline(packet));
+                    ++i;
                 }
             }
             while(!ready_slots_.empty() && !sessions_.live(ready_[ready_slots_.front()].owner,now))discard_ready();
@@ -158,6 +180,14 @@ export namespace hysteria2 {
         auto feed(UdpSessionHandle owner,UdpPacket const& input,UdpClock::time_point now) noexcept -> ReassemblyStatus {
             if (closed_) return ReassemblyStatus::closed;
             if (!prune(now)) return ReassemblyStatus::clock;
+            return feed_after_prune(owner,input);
+        }
+        // Use the timestamp of the immediately preceding prune. UdpReceiver
+        // already prunes before admitting or refreshing the wire session.
+        auto feed_after_prune(UdpSessionHandle owner,UdpPacket const& input) noexcept -> ReassemblyStatus {
+            if (closed_) return ReassemblyStatus::closed;
+            if (!observed_) return ReassemblyStatus::clock;
+            auto const now=*observed_;
             if (ready_slots_.full()) return ReassemblyStatus::backpressure;
             if (!sessions_.live(owner,now) || sessions_.id(owner)!=input.session) return ReassemblyStatus::session;
             if (input.address.empty() || input.address.size()>max_address_bytes || !valid_fragment(input.fragment,input.count)) return ReassemblyStatus::malformed;
@@ -169,16 +199,13 @@ export namespace hysteria2 {
                 ready.owner=owner;ready.session=input.session;ready.size=input.payload.size();ready.address_size=input.address.size();ready_slots_.commit();
                 return ReassemblyStatus::accepted;
             }
-            Packet* selected=nullptr;
-            Packet* available=nullptr;
-            for (auto& packet:packets_) {
-                if (!packet.active) {
-                    if (!available) available=&packet;
-                } else if (packet.owner==owner && packet.id==input.packet) {
-                    selected=&packet;
-                    break;
-                }
+            std::size_t index=0;
+            for (;index<active_;++index) {
+                auto const& packet=packets_[order_[index]];
+                if (packet.owner==owner && packet.id==input.packet) break;
             }
+            if (index==PacketCapacity) return ReassemblyStatus::full;
+            auto* selected=index<active_ ? &packets_[order_[index]] : nullptr;
             if (selected && selected->discarded) return ReassemblyStatus::expired;
             if (selected && (selected->session!=input.session || selected->count!=input.count || !same_address(*selected,input.address))) {
                 discard(*selected); return ReassemblyStatus::malformed;
@@ -193,11 +220,9 @@ export namespace hysteria2 {
             }
             if (selected && input.payload.size()>max_packet_-selected->bytes) { discard(*selected); return ReassemblyStatus::too_large; }
             if (input.payload.size()>max_bytes_-buffered_) return ReassemblyStatus::full;
-            if (!selected) selected=available;
-            if (!selected) return ReassemblyStatus::full;
             // The completing fragment is borrowed until feed returns. Prepare
             // the output first so a failed growth leaves all prior parts intact.
-            if (selected->active && selected->received+1==selected->count) {
+            if (selected && selected->received+1==selected->count) {
                 auto size=selected->bytes+input.payload.size();
                 auto capacity=ensure_ready(size);
                 if (capacity!=ReassemblyStatus::accepted) return capacity;
@@ -214,7 +239,7 @@ export namespace hysteria2 {
                 ready.session=selected->session;
                 ready.size=size;
                 ready_slots_.commit();
-                clear(*selected);
+                clear(index);
                 return ReassemblyStatus::accepted;
             }
             std::unique_ptr<std::uint8_t[]> bytes;
@@ -224,10 +249,14 @@ export namespace hysteria2 {
                 catch (std::bad_alloc const&) {if (budget_) budget_->release(input.payload.size());return ReassemblyStatus::allocation_failed; }
                 std::ranges::copy(input.payload,bytes.get());
             }
-            if (!selected->active) {
-                selected->active=true; selected->owner=owner; selected->session=input.session; selected->id=input.packet;
+            if (!selected) {
+                selected=&packets_[order_[active_]];
+                selected->owner=owner; selected->session=input.session; selected->id=input.packet;
                 selected->count=input.count; selected->started=now; selected->address_size=input.address.size();
-                std::ranges::copy(input.address,selected->address.begin()); ++active_;
+                std::ranges::copy(input.address,selected->address.begin());
+                auto due=deadline(*selected);
+                check_after_=active_ ? std::min(check_after_,due) : due;
+                ++active_;
             }
             selected->fragments[input.fragment]=std::move(bytes);
             selected->lengths[input.fragment]=static_cast<std::uint16_t>(input.payload.size());
@@ -235,6 +264,7 @@ export namespace hysteria2 {
             ++selected->received; selected->bytes+=input.payload.size(); buffered_+=input.payload.size();
             return ReassemblyStatus::incomplete;
         }
+        auto full() const noexcept -> bool {return ready_slots_.full();}
         auto packet(UdpClock::time_point now) const noexcept -> std::optional<ReassembledPacket> {
             if (ready_slots_.empty() || (observed_ && now<*observed_)) return {};
             auto const& ready=ready_[ready_slots_.front()];if(!sessions_.live(ready.owner,now))return {};
@@ -245,7 +275,7 @@ export namespace hysteria2 {
             discard_ready();return true;
         }
         auto close() noexcept -> void {
-            for (auto& packet:packets_) clear(packet);
+            while (active_) clear(active_-1);
             ready_slots_.reset();release_extra();closed_=true;
         }
         auto buffered_bytes() const noexcept -> std::size_t { return buffered_; }
@@ -253,9 +283,8 @@ export namespace hysteria2 {
         auto expiry() const noexcept -> std::optional<UdpClock::time_point> {
             if (!active_) return {};
             std::optional<UdpClock::time_point> result;
-            for(auto const& packet:packets_)if(packet.active){
-                auto duration=packet.discarded ? lifetime_*2 : lifetime_;
-                auto value=packet.started>UdpClock::time_point::max()-duration ? UdpClock::time_point::max() : packet.started+duration;
+            for(std::size_t i=0;i<active_;++i) {
+                auto value=deadline(packets_[order_[i]]);
                 if(!result || value<*result)result=value;
             }return result;
         }

@@ -121,12 +121,23 @@ namespace relay {
         h::UdpTransmitter outgoing;capy::async_mutex writer;capy::async_event outgoing_changed;std::uint16_t packet_id=0;bool stopping=false;
         net::ProxyAddress last_v6_addr{};std::string last_v6_host;bool has_last_v6=false;
         static constexpr auto idle=std::chrono::minutes(5);
-        std::exception_ptr failure;std::error_code error;
+        bool reap_pending=false;
         UdpOwner(Hysteria2Business& parent,quic::SessionHandle physical,ConnectionState& connection,net::UdpEndpoint peer,std::size_t user)
             :parent(parent),physical(physical),connection(connection),source(peer),user(user) {}
         ~UdpOwner(){stop();if(!drained())std::terminate();}
         auto get(h::UdpSessionHandle handle) noexcept -> Slot* {if(handle.slot>=slots.size())return nullptr;auto* slot=slots[handle.slot].get();return slot && slot->handle==handle ? slot : nullptr;}
-        auto reap() noexcept -> void {for(auto& slot:slots)if(slot && !slot->active){(void)receiver.release(slot->handle,Clock::now());slot.reset();}}
+        auto completed(Slot& slot) noexcept -> void {
+            slot.active=false;
+            reap_pending=true;
+            if (parent.listener) parent.listener->wake();
+        }
+        auto reap(Clock::time_point now) noexcept -> void {
+            if (!std::exchange(reap_pending,false)) return;
+            for (auto& slot:slots) if (slot && !slot->active) {
+                (void)receiver.release(slot->handle,now);
+                slot.reset();
+            }
+        }
         auto create(h::UdpSessionHandle handle,std::uint32_t id) noexcept -> bool {
             if(stopping || (handle.slot<slots.size() && slots[handle.slot]))return false;
             try {
@@ -136,8 +147,9 @@ namespace relay {
                 if (user<parent.names.size() && !slot->session.admit_principal(parent.names[user],PrincipalResource::stream)) return false;
                 auto* ptr=slot.get();slots[handle.slot]=std::move(slot);
                 capy::run_async(parent.server.executor_context().get_executor(),
-                    [ptr]() noexcept {ptr->active=false;if(ptr->owner.parent.listener)ptr->owner.parent.listener->wake();},
-                    [ptr](std::exception_ptr) noexcept {ptr->stop();ptr->active=false;if(ptr->owner.parent.listener)ptr->owner.parent.listener->wake();})(run(*ptr));return true;
+                    [ptr]() noexcept {ptr->owner.completed(*ptr);},
+                    [ptr](std::exception_ptr) noexcept {ptr->stop();ptr->owner.completed(*ptr);})(run(*ptr));
+                return true;
             }catch(...){if(handle.slot<slots.size())slots[handle.slot].reset();return false;}
         }
         static auto run(Slot& slot)->capy::task<> {
@@ -146,16 +158,12 @@ namespace relay {
                 if (error && !slot.session.closed) slot.stop();
             } catch (...) { slot.stop(); }
         }
-        auto input(std::span<std::uint8_t const> bytes) noexcept -> int {
-            if(stopping)return 0;auto now=Clock::now();auto status=receiver.receive(bytes,now);
-            if(failure)return ngtcp2::err_callback_failure;
-            if(status==h::ReassemblyStatus::allocation_failed)return ngtcp2::err_nomem;
-            if(status!=h::ReassemblyStatus::accepted)return 0;auto packet=receiver.packet(now);
-            if(packet)try{
-                auto* slot=get(packet->owner);auto parsed=http::parse_destination_authority(packet->address);
+        auto forward(h::ReassembledPacket const& packet,Clock::time_point now) noexcept -> int {
+            try {
+                auto* slot=get(packet.owner);auto parsed=http::parse_destination_authority(packet.address);
                 if(slot && !slot->session.closed && parsed.status==http::ConnectStatus::accepted){
                     net::ProxyAddress target;target.port=parsed.port;
-                    if(parsed.kind==http::HostKind::domain){if(parsed.host.size()>target.bytes.size()){(void)receiver.consume();return 0;}target.family=net::ProxyAddressFamily::domain;target.length=parsed.host.size();std::ranges::copy(parsed.host,target.bytes.begin());}
+                    if(parsed.kind==http::HostKind::domain){if(parsed.host.size()>target.bytes.size()){return 0;}target.family=net::ProxyAddressFamily::domain;target.length=parsed.host.size();std::ranges::copy(parsed.host,target.bytes.begin());}
                     else{target.family=parsed.kind==http::HostKind::ipv4?net::ProxyAddressFamily::ipv4:net::ProxyAddressFamily::ipv6;target.length=target.family==net::ProxyAddressFamily::ipv4?4:16;std::copy_n(parsed.address.begin(),target.length,target.bytes.begin());}
                     auto& state=*slot->state;
                     if(state.pending.empty() && !state.sending && !state.resolving && !state.forwarding && !state.ordered && target.family!=net::ProxyAddressFamily::domain){
@@ -165,27 +173,37 @@ namespace relay {
                         std::memcpy(peer.address.data(),target.bytes.data(),target.length);
                         auto const* src=state.source ? &*state.source : nullptr;
                         auto selected=net::udp_select(state.policy,udp_target,peer,src,state.session.auth_user,state.session.source_interface,{});
-                        if(!selected){(void)receiver.consume();return 0;}
+                        if(!selected){return 0;}
                         if(selected->outbound==0){
-                            auto credit=slot->session.reserve_principal_datagram(true,packet->payload.size());
-                            if(!credit){(void)receiver.consume();return 0;}
-                            auto sent=state.direct.send_selected(udp_target,selected->target,packet->payload,now+std::chrono::seconds(10));
+                            auto credit=slot->session.reserve_principal_datagram(true,packet.payload.size());
+                            if(!credit){return 0;}
+                            auto sent=state.direct.send_selected(udp_target,selected->target,packet.payload,now+std::chrono::seconds(10));
                             state.direct_wake.watch(state.direct.native_handles());
                             if(sent){
-                                credit->complete(packet->payload.size());
+                                credit->complete(packet.payload.size());
                                 slot->session.record_datagram_route(false,*selected);
-                                slot->session.count_traffic(true,packet->payload.size(),false);
+                                slot->session.count_traffic(true,packet.payload.size(),false);
                                 slot->session.touched=now;
-                                (void)receiver.consume();return 0;
+                                return 0;
                             }
                             auto const* err=std::get_if<std::error_code>(&sent.error());
-                            if(!err || (*err!=std::errc::resource_unavailable_try_again && *err!=std::errc::interrupted)){(void)receiver.consume();return 0;}
+                            if(!err || (*err!=std::errc::resource_unavailable_try_again && *err!=std::errc::interrupted)){return 0;}
                         }
                     }
-                    if(state.pending.size()<64 && state.pending_bytes+packet->payload.size()<=256*1024){state.pending.push_back({target,{packet->payload.begin(),packet->payload.end()},now});state.pending_bytes+=packet->payload.size();state.notify_pending();}
+                    if(state.pending.size()<64 && state.pending_bytes+packet.payload.size()<=256*1024){state.pending.push_back({target,{packet.payload.begin(),packet.payload.end()},now});state.pending_bytes+=packet.payload.size();state.notify_pending();}
                 }
-            }catch(std::bad_alloc const&){(void)receiver.consume();return ngtcp2::err_nomem;}catch(...){(void)receiver.consume();return ngtcp2::err_callback_failure;}
-            (void)receiver.consume();return 0;
+            } catch (std::bad_alloc const&) {return ngtcp2::err_nomem;}
+            catch (...) {return ngtcp2::err_callback_failure;}
+            return 0;
+        }
+        auto input(std::span<std::uint8_t const> bytes) noexcept -> int {
+            if (stopping) return 0;
+            auto const now=Clock::now();
+            int result=0;
+            auto status=receiver.receive_inline(bytes,now,[&](h::ReassembledPacket const& packet) noexcept {
+                result=forward(packet,now);
+            });
+            return status==h::ReassemblyStatus::allocation_failed ? ngtcp2::err_nomem : result;
         }
         auto stop() noexcept -> void {if(std::exchange(stopping,true))return;receiver.close();outgoing.cancel();outgoing_changed.set();for(auto& slot:slots)if(slot)slot->stop();}
         auto drained()const noexcept -> bool {return std::ranges::all_of(slots,[](auto const& slot){return !slot || !slot->active;});}
@@ -231,7 +249,9 @@ namespace relay {
     auto Hysteria2Business::maintain_udp() noexcept ->void {
         for(std::size_t i=0;i<udp.size();++i)if(auto& owner=udp[i]){
             if(!listener->physical_live(owner->physical)){owner->stop();continue;}
-            (void)owner->receiver.expire(Clock::now());owner->reap();
+            auto const now=Clock::now();
+            (void)owner->receiver.expire(now);
+            owner->reap(now);
         }
     }
     auto Hysteria2Business::datagram_rejected(quic::SessionHandle owner) noexcept ->void {if(owner.slot<udp.size() && udp[owner.slot]){udp[owner.slot]->outgoing.cancel();udp[owner.slot]->outgoing_changed.set();}}

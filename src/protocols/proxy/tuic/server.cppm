@@ -55,6 +55,10 @@ export namespace tuic {
             auto udp_packet(IncomingUdpPacket pkt) -> void {
                 app_hooks.udp_packet(owner, std::move(pkt));
             }
+            auto udp_packet_view(PacketView const& packet, bool over_stream) -> void
+                requires requires { app_hooks.udp_packet_view(owner, packet, over_stream); } {
+                app_hooks.udp_packet_view(owner, packet, over_stream);
+            }
             auto udp_dissociate(std::uint16_t assoc_id) -> void {
                 app_hooks.udp_dissociate(owner, assoc_id);
             }

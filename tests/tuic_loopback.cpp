@@ -68,6 +68,7 @@ namespace {
         std::deque<std::pair<quic::SessionHandle, tuic::StreamHandle>> tcp_accepts;
         std::deque<std::pair<quic::SessionHandle, tuic::IncomingUdpPacket>> udp_rx;
         std::vector<std::uint16_t> dissociations;
+        unsigned datagram_views = 0, stream_views = 0, reassembled = 0;
         bool auth_seen = false;
         void authenticated(quic::SessionHandle, std::size_t) { auth_seen = true; ev.set(); }
         void connect_stream(quic::SessionHandle owner, tuic::StreamHandle stream, tuic::TargetAddress const&) {
@@ -75,7 +76,17 @@ namespace {
             ev.set();
         }
         void udp_packet(quic::SessionHandle owner, tuic::IncomingUdpPacket pkt) {
+            ++reassembled;
             udp_rx.emplace_back(owner, std::move(pkt));
+            ev.set();
+        }
+        void udp_packet_view(quic::SessionHandle owner, tuic::PacketView const& packet, bool over_stream) {
+            if (packet.header.frag_total != 1) return;
+            if (over_stream) ++stream_views;
+            else ++datagram_views;
+            // The echo queue outlives this callback.
+            udp_rx.emplace_back(owner, tuic::IncomingUdpPacket{packet.header.assoc_id, packet.header.destination,
+                {packet.payload.begin(),packet.payload.end()}, over_stream});
             ev.set();
         }
         void udp_dissociate(quic::SessionHandle, std::uint16_t assoc) {
@@ -350,5 +361,6 @@ auto main() -> int {
     ctx.run_for(std::chrono::milliseconds(200));
     if (result != 0) return result;
     if (!hooks.auth_seen) return 30;
+    if (!hooks.datagram_views || !hooks.stream_views || !hooks.reassembled) return 64;
     std::println("TUIC v5 loopback (uTLS Chrome/Safari, BBR TCP echo, QUIC Datagram UDP, UDP-over-stream, dissociate) passed");
 }

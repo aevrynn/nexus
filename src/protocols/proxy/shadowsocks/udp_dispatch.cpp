@@ -44,29 +44,42 @@ namespace shadowsocks {
         // counters unchanged. Synchronous listeners use the inserted value.
         if (address) *address=packet->packet.address;
         auto it=pending_.emplace(token,Entry{std::move(*packet),deadline,size,policy,!preflight}).first;
+        if (pending_.size()==1 || deadline<next_expiry_) next_expiry_=deadline;
         bytes_+=size;
         if (next_==std::numeric_limits<std::uint64_t>::max()) exhausted_=true; else ++next_;
         return UdpPendingView{token,it->second.packet};
     }
+    auto UdpDispatcher::consume(std::uint64_t token) noexcept -> std::optional<Entry> {
+        auto entry=pending_.take(token);
+        if (entry) bytes_-=entry->bytes;
+        return entry;
+    }
     auto UdpDispatcher::complete(std::uint64_t token,std::span<UdpPeer const> candidates,Clock::time_point now)
         -> std::expected<void,UdpDispatchError> {
+        return forward(token,candidates,now,false);
+    }
+    auto UdpDispatcher::complete_selected(std::uint64_t token,std::span<UdpPeer const> candidates,Clock::time_point now)
+        -> std::expected<void,UdpDispatchError> {
+        return forward(token,candidates,now,true);
+    }
+    auto UdpDispatcher::forward(std::uint64_t token,std::span<UdpPeer const> candidates,Clock::time_point now,bool selected)
+        -> std::expected<void,UdpDispatchError> {
         if (!advance(now)) return std::unexpected(UdpDispatchError::time_reversed);
-        auto it=pending_.find(token);
-        if (it==pending_.end()) return std::unexpected(UdpDispatchError::stale);
-        auto entry=std::move(it->second); pending_.erase(it); bytes_-=entry.bytes;
-        if (now>=entry.deadline) return std::unexpected(UdpDispatchError::timeout);
-        if (entry.selected) return std::unexpected(UdpDispatchError::route);
+        auto entry=consume(token);
+        if (!entry) return std::unexpected(UdpDispatchError::stale);
+        if (now>=entry->deadline) return std::unexpected(UdpDispatchError::timeout);
+        if (entry->selected!=selected) return std::unexpected(UdpDispatchError::route);
+        auto& accepted=entry->packet;
         for (auto const& candidate:candidates) {
-            auto result=server_.forward(entry.packet,candidate,entry.policy);
+            auto result=selected ? server_.forward_selected(accepted,candidate) : server_.forward(accepted,candidate,entry->policy);
             if (result) {
-                auto const& accepted=entry.packet;
                 delivered({accepted.packet.session_id,accepted.generation,accepted.owner},true,accepted.packet.payload.size());
-                storage_.reclaim(entry.packet.packet);
+                storage_.reclaim(accepted.packet);
                 return {};
             }
             if (auto e=std::get_if<UdpRouteError>(&result.error())) {
-                if (*e==UdpRouteError::blocked || *e==UdpRouteError::invalid_target) continue;
-                return std::unexpected(UdpDispatchError::route);
+                if (*e==UdpRouteError::invalid_target || (!selected && *e==UdpRouteError::blocked)) continue;
+                if (!selected) return std::unexpected(UdpDispatchError::route);
             }
             return std::unexpected(UdpDispatchError::session);
         }
@@ -75,32 +88,8 @@ namespace shadowsocks {
     auto UdpDispatcher::pending_packet(std::uint64_t token) const noexcept -> UdpAccepted const* {
         auto it=pending_.find(token);return it==pending_.end() ? nullptr : &it->second.packet;
     }
-    auto UdpDispatcher::complete_selected(std::uint64_t token,std::span<UdpPeer const> candidates,Clock::time_point now)
-        -> std::expected<void,UdpDispatchError> {
-        if(!advance(now))return std::unexpected(UdpDispatchError::time_reversed);
-        auto it=pending_.find(token);if(it==pending_.end())return std::unexpected(UdpDispatchError::stale);
-        auto entry=std::move(it->second);pending_.erase(it);bytes_-=entry.bytes;
-        if(now>=entry.deadline)return std::unexpected(UdpDispatchError::timeout);
-        if(!entry.selected)return std::unexpected(UdpDispatchError::route);
-        for(auto const& candidate:candidates) {
-            auto result=server_.forward_selected(entry.packet,candidate);
-            if (result) {
-                auto const& accepted=entry.packet;
-                delivered({accepted.packet.session_id,accepted.generation,accepted.owner},true,accepted.packet.payload.size());
-                storage_.reclaim(entry.packet.packet);
-                return {};
-            }
-            if(auto error=std::get_if<UdpRouteError>(&result.error());error && *error==UdpRouteError::invalid_target)continue;
-            return std::unexpected(UdpDispatchError::session);
-        }
-        return std::unexpected(UdpDispatchError::no_candidate);
-    }
-    auto UdpDispatcher::inspect_selected(std::uint64_t token,UdpPeer candidate,Clock::time_point now)
+    auto UdpDispatcher::selected_ticket(Entry const& entry,UdpPeer candidate,Clock::time_point now) const
         -> std::expected<UdpTunnelTicket,UdpDispatchError> {
-        if (!advance(now)) return std::unexpected(UdpDispatchError::time_reversed);
-        auto it=pending_.find(token);
-        if (it==pending_.end()) return std::unexpected(UdpDispatchError::stale);
-        auto const& entry=it->second;
         if (now>=entry.deadline) return std::unexpected(UdpDispatchError::timeout);
         if (!entry.selected) return std::unexpected(UdpDispatchError::route);
         if (!server_.current(entry.packet)) return std::unexpected(UdpDispatchError::session);
@@ -109,19 +98,21 @@ namespace shadowsocks {
         auto const& accepted=entry.packet;
         return UdpTunnelTicket{{accepted.packet.session_id,accepted.generation,accepted.owner},*target,accepted.source};
     }
-    auto UdpDispatcher::take_selected(std::uint64_t token,UdpPeer candidate,Clock::time_point now)
-        -> std::expected<UdpTunnelPacket,UdpDispatchError> {
+    auto UdpDispatcher::inspect_selected(std::uint64_t token,UdpPeer candidate,Clock::time_point now)
+        -> std::expected<UdpTunnelTicket,UdpDispatchError> {
         if (!advance(now)) return std::unexpected(UdpDispatchError::time_reversed);
         auto it=pending_.find(token);
         if (it==pending_.end()) return std::unexpected(UdpDispatchError::stale);
-        auto entry=std::move(it->second); pending_.erase(it); bytes_-=entry.bytes;
-        if (now>=entry.deadline) return std::unexpected(UdpDispatchError::timeout);
-        if (!entry.selected) return std::unexpected(UdpDispatchError::route);
-        if (!server_.current(entry.packet)) return std::unexpected(UdpDispatchError::session);
-        auto target=server_.validate_selected(entry.packet,candidate);
-        if (!target) return std::unexpected(UdpDispatchError::route);
-        auto& accepted=entry.packet;
-        return UdpTunnelPacket{{accepted.packet.session_id,accepted.generation,accepted.owner},*target,std::move(accepted.packet.payload)};
+        return selected_ticket(it->second,candidate,now);
+    }
+    auto UdpDispatcher::take_selected(std::uint64_t token,UdpPeer candidate,Clock::time_point now)
+        -> std::expected<UdpTunnelPacket,UdpDispatchError> {
+        if (!advance(now)) return std::unexpected(UdpDispatchError::time_reversed);
+        auto entry=consume(token);
+        if (!entry) return std::unexpected(UdpDispatchError::stale);
+        auto ticket=selected_ticket(*entry,candidate,now);
+        if (!ticket) return std::unexpected(ticket.error());
+        return UdpTunnelPacket{ticket->session,ticket->target,std::move(entry->packet.packet.payload)};
     }
     auto UdpDispatcher::retire(UdpSessionHandle const& session,Clock::time_point now) noexcept -> bool {
         if (!server_.retire(session,now)) return false;
@@ -136,16 +127,26 @@ namespace shadowsocks {
     }
 
     auto UdpDispatcher::cancel(std::uint64_t token) noexcept -> bool {
-        auto it=pending_.find(token);
-        if (it==pending_.end()) return false;
-        bytes_-=it->second.bytes; pending_.erase(it); return true;
+        return consume(token).has_value();
     }
     auto UdpDispatcher::expire(Clock::time_point now,std::uint64_t wall) -> std::expected<std::size_t,UdpDispatchError> {
         if (!advance(now)) return std::unexpected(UdpDispatchError::time_reversed);
         std::size_t count=0;
-        for (auto it=pending_.begin();it!=pending_.end();) {
-            if (now>=it->second.deadline) { bytes_-=it->second.bytes; it=pending_.erase(it); ++count; }
-            else ++it;
+        // Removals can leave this bound early, never late. Recompute it
+        // on the first due tick, independently from server session expiry.
+        if (now>=next_expiry_) {
+            next_expiry_=Clock::time_point::max();
+            for (auto it=pending_.begin();it!=pending_.end();) {
+                if (now>=it->second.deadline) {
+                    bytes_-=it->second.bytes;
+                    storage_.reclaim(it->second.packet.packet);
+                    it=pending_.erase(it);
+                    ++count;
+                } else {
+                    next_expiry_=std::min(next_expiry_,it->second.deadline);
+                    ++it;
+                }
+            }
         }
         auto sessions=server_.expire(now,wall);
         if (!sessions) return std::unexpected(UdpDispatchError::session);

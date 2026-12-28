@@ -274,15 +274,16 @@ export namespace hysteria2 {
             auto& receiver=factory_.bundle->hooks.receiver;
             auto now=Clock::now();(void)receiver.expire(now);return receiver.open(id,now);
         }
-        // Address and payload are borrowed until udp_sent() reports completion
+        // The payload is borrowed until udp_sent() reports completion
         // or the ticket is canceled; only one submission may be active.
         auto submit_udp(UdpSessionHandle owner,std::uint16_t packet,std::string_view address,
             std::span<std::uint8_t const> payload) noexcept -> std::expected<UdpSendTicket,UdpSendError> {
             if (!factory_.bundle) return std::unexpected(UdpSendError::state);
             auto& bundle=*factory_.bundle;auto now=Clock::now();
-            auto id=bundle.hooks.receiver.id(owner);
-            if (!id || !bundle.hooks.receiver.live(owner,now) || !bundle.hooks.receiver.open(*id,now))
-                return std::unexpected(UdpSendError::state);
+            auto& receiver=bundle.hooks.receiver;
+            if (!receiver.expire(now)) return std::unexpected(UdpSendError::state);
+            auto id=receiver.touch(owner,now);
+            if (!id) return std::unexpected(UdpSendError::state);
             auto budget=bundle.application.datagram_budget();
             if (!budget) return std::unexpected(UdpSendError::state);
             auto ticket=bundle.hooks.transmitter.submit(*id,packet,address,payload,budget);

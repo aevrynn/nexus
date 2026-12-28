@@ -233,6 +233,16 @@ export namespace containers {
             return emplace(id).first->second;
         }
 
+        // Remove by ID without a second probe through erase(iterator).
+        [[nodiscard]] auto take(Id id) noexcept -> std::optional<Value>
+            requires std::is_nothrow_move_constructible_v<Value> {
+            auto const pos = find_bucket(id);
+            if (pos == capacity_) return std::nullopt;
+            std::optional<Value> result(std::in_place, std::move(items_[slots_[pos]].second));
+            (void)erase_bucket_at(pos);
+            return result;
+        }
+
         auto erase(Id id) noexcept -> std::size_t {
             auto const pos = find_bucket(id);
             if (pos >= capacity_) return 0;

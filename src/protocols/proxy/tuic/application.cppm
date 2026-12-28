@@ -150,6 +150,12 @@ export namespace tuic {
             if constexpr (requires { hooks_.receive_udp(packet, over_stream, defrag_, time_); }) {
                 return hooks_.receive_udp(packet, over_stream, defrag_, time_);
             } else {
+                if constexpr (requires { hooks_.udp_packet_view(packet, over_stream); }) {
+                    if (packet.header.frag_total == 1) {
+                        hooks_.udp_packet_view(packet, over_stream);
+                        return true;
+                    }
+                }
                 // The first complete packet may create a server association.
                 auto ready = defrag_.feed(packet, time_);
                 if (!ready) return std::unexpected(ready.error());

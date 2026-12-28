@@ -12,7 +12,69 @@ struct Observer {
     auto session_created(h::UdpSessionHandle,std::uint32_t) noexcept -> bool { ++created;return allow; }
     auto session_closed(h::UdpSessionHandle,std::uint32_t) noexcept -> void { ++closed; }
 };
+auto inline_delivery() -> bool {
+    Observer observer;
+    h::UdpMemoryBudget budget(16);
+    h::UdpReceiver<Observer,0,4> receiver(observer,true,20ms,65535,50ms,&budget);
+    auto now=h::UdpClock::time_point{}+1s;
+    std::array<std::uint8_t,3> value{10,20,30};
+    auto wire=h::encode_udp_packet({7,2,42,1,"x:1",value});
+    auto a=h::encode_udp_packet({7,4,0,2,"x:1",std::span(value).first(1)});
+    auto b=h::encode_udp_packet({7,4,1,2,"x:1",std::span(value).last(2)});
+    if (!wire || !a || !b) return false;
+    auto decoded=h::parse_udp_packet(*wire);
+    if (!decoded) return false;
+    unsigned seen=0;
+    bool valid=true;
+    h::UdpSessionHandle handle{};
+    auto consume=[&](h::ReassembledPacket const& packet) noexcept {
+        if (!seen) {
+            handle=packet.owner;
+            valid=packet.payload.data()==decoded->payload.data() && packet.address.data()==decoded->address.data();
+        }
+        valid&=handle==packet.owner && packet.session==7 && packet.address=="x:1" && std::ranges::equal(packet.payload,value);
+        ++seen;
+    };
+    using S=h::ReassemblyStatus;
+    observer.allow=false;
+    if (receiver.receive_inline(*wire,now,consume)!=S::full || seen || receiver.size()) return false;
+    observer.allow=true;
+    if (receiver.receive_inline(*wire,now,consume)!=S::accepted || !valid || seen!=1 || receiver.packet(now)) return false;
+    if (receiver.receive(*wire,now)!=S::accepted ||
+        receiver.receive_inline(*wire,now,consume)!=S::backpressure || seen!=1 || !receiver.consume()) return false;
+    if (receiver.receive_inline(*b,now+1ms,consume)!=S::incomplete || budget.used()!=2 ||
+        receiver.receive_inline(*a,now+2ms,consume)!=S::accepted || !valid || seen!=2 ||
+        receiver.packet(now+2ms) || receiver.pending_packets() || budget.used()) return false;
+    if (receiver.receive_inline(*a,now+3ms,consume)!=S::incomplete || receiver.touch(handle,now+4ms)!=7) return false;
+    // An owner's earlier session deadline invalidates all its fragments.
+    if (receiver.expiry()!=now+24ms || !receiver.expire(now+23ms) || budget.used()!=1 ||
+        !receiver.expire(now+24ms) || budget.used() || receiver.pending_packets() || observer.closed!=1) return false;
+    auto replacement=receiver.open(7,now+25ms);
+    return replacement && *replacement!=handle && !receiver.touch(handle,now+25ms) &&
+        receiver.touch(*replacement,now+25ms)==7 && receiver.receive_inline(*wire,now+24ms,consume)==S::clock;
+}
+
+auto cached_header() -> bool {
+    h::UdpTransmitter sender;
+    std::string address(80,'a');
+    std::array<std::uint8_t,255> bytes{};
+    std::iota(bytes.begin(),bytes.end(),std::uint8_t{0});
+    auto ticket=sender.submit(123,456,address,bytes,91);
+    if (!ticket) return false;
+    auto const original=address;
+    address[0]='b';
+    for (std::size_t i=0;i<bytes.size();++i) {
+        auto part=sender.pending();
+        if (!part || part->payload.data()!=bytes.data()+i || part->payload.size()!=1) return false;
+        auto expected=h::encode_udp_packet({123,456,static_cast<std::uint8_t>(i),255,original,{}});
+        if (!expected || !std::ranges::equal(part->header,*expected) ||
+            !std::ranges::equal(sender.pending()->header,*expected) || !sender.accepted()) return false;
+    }
+    return sender.done(*ticket).value_or(false) && !sender.pending();
+}
 auto main() -> int {
+    if (!inline_delivery()) return 39;
+    if (!cached_header()) return 40;
     Observer observer;h::UdpReceiver<Observer,2,2> receiver(observer,true,100ms,65535,10ms);h::UdpTransmitter sender;
     auto now=h::UdpClock::now();std::array<std::uint8_t,65000> payload{};
     for(std::size_t i=0;i<payload.size();++i)payload[i]=static_cast<std::uint8_t>(i*73);

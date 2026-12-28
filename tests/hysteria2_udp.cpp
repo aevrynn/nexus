@@ -223,13 +223,60 @@ auto session_deadlines() -> bool {
     if (!sessions.touch(a->handle,now+4ms) || sessions.expiry()!=now+21ms) return false;
     unsigned removed=0;
     auto callback=[&](auto handle,auto id) {removed+=handle==b->handle && id==2 ? 1 : 100;};
-    if (sessions.expire(now+20ms,callback) || sessions.expire(now+21ms,callback)!=1 ||
+    if (sessions.expire(now+20ms,callback)!=0 || sessions.expire(now+21ms,callback)!=1 ||
         removed!=1 || sessions.expiry()!=now+24ms) return false;
     if (!sessions.release(a->handle) || sessions.expiry()) return false;
     auto last=h::UdpClock::time_point::max();
-    return sessions.acquire(3,last-1ms) && sessions.expiry()==last && !sessions.expire(last,callback);
+    return sessions.acquire(3,last-1ms) && sessions.expiry()==last && sessions.expire(last,callback)==0;
 }
+template<std::size_t Limit>
+auto session_refresh_bound() -> bool {
+    h::UdpSessions<Limit> sessions(20ms);
+    auto now=h::UdpClock::time_point{}+1s;
+    auto a=sessions.acquire(1,now),b=sessions.acquire(2,now+2ms),c=sessions.acquire(3,now+3ms);
+    if (!a || !b || !c || sessions.acquire(4,now+3ms,false) || sessions.size()!=3) return false;
+    auto refreshed=sessions.acquire(1,now+5ms,false);
+    if (!refreshed || refreshed->created || refreshed->handle!=a->handle) return false;
+    unsigned removed=0;
+    auto callback=[&](auto,auto id){removed+=id;};
+    if (sessions.expire(now+19ms,callback)!=0 || sessions.expire(now+20ms,callback)!=0 || removed ||
+        sessions.expiry()!=now+22ms) return false;
+    if (!sessions.release(b->handle) || sessions.expire(now+22ms,callback)!=0 ||
+        sessions.expire(now+23ms,callback)!=1 || removed!=3) return false;
+    return sessions.touch(a->handle,now+24ms) && sessions.expiry()==now+44ms &&
+        sessions.expire(now+43ms,callback)==0 && sessions.expire(now+44ms,callback)==1 && removed==4;
+}
+
+auto fragment_index() -> bool {
+    using S=h::ReassemblyStatus;
+    h::UdpSessions<1> sessions(1s);
+    auto now=h::UdpClock::time_point{}+1s;
+    auto owner=sessions.acquire(1,now);
+    if (!owner) return false;
+    h::UdpMemoryBudget budget(256);
+    // The maximum supported slot count exercises index 255 as a real slot.
+    auto assembly=std::make_unique<h::UdpReassembler<h::UdpSessions<1>,256>>(sessions,1024,64,10ms,&budget);
+    auto feed=[&](std::uint16_t id,std::uint8_t index,auto t) {
+        std::array<std::uint8_t,1> part{static_cast<std::uint8_t>(id)};
+        return assembly->feed(owner->handle,{1,id,index,2,"x:1",part},t);
+    };
+    for (std::uint16_t i=0;i<256;++i) if (feed(i,0,now)!=S::incomplete) return false;
+    if (feed(256,0,now)!=S::full || budget.used()!=256) return false;
+    for (std::uint16_t id : {1,255,128,0}) {
+        if (feed(id,1,now)!=S::accepted) return false;
+        auto packet=assembly->packet(now);
+        if (!packet || packet->payload.size()!=2 || packet->payload[0]!=id || packet->payload[1]!=id ||
+            !assembly->consume() || feed(id+256,0,now)!=S::incomplete) return false;
+    }
+    if (!assembly->prune(now+10ms) || budget.used() || assembly->pending_packets()!=256 ||
+        assembly->expiry()!=now+20ms) return false;
+    if (!assembly->prune(now+20ms) || assembly->pending_packets() || assembly->expiry()) return false;
+    return feed(255,1,now+21ms)==S::incomplete && feed(255,0,now+22ms)==S::accepted && !budget.used();
+}
+
 auto main() -> int {
+    if (!session_refresh_bound<0>() || !session_refresh_bound<4>()) return 10;
+    if (!fragment_index()) return 11;
     if (!session_deadlines<0>() || !session_deadlines<2>()) return 9;
     if (!session_churn<64>() || !session_churn<0>()) return 7;
     if (!fragment_limits()) return 8;

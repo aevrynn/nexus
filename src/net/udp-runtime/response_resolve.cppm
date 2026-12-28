@@ -7,6 +7,7 @@ import capy;
 import dns.address_race_program;
 import dns.corosio_local;
 import dns.local_response;
+import dns.message;
 import dns.policy;
 import dns.predefined;
 import dns.response_program;
@@ -18,6 +19,36 @@ import shadowsocks.udp_dispatch;
 export namespace shadowsocks::detail {
     namespace udp_io = ::corosio;
     namespace udp_capy = ::capy;
+
+    // Borrow the configured endpoint until the first bootstrap hop. A
+    // resolved address list owns its storage across the next suspension.
+    struct UdpUpstreams {
+        std::span<udp_io::endpoint const> endpoints;
+        std::vector<udp_io::endpoint> resolved;
+
+        explicit UdpUpstreams(udp_io::endpoint const& first) noexcept : endpoints(&first, 1) {}
+        UdpUpstreams(udp_io::endpoint&&) = delete;
+        UdpUpstreams(UdpUpstreams const&) = delete;
+        auto operator=(UdpUpstreams const&) -> UdpUpstreams& = delete;
+        auto replace(std::span<dns::Address const> addresses, std::uint16_t port) -> bool {
+            resolved.clear();
+            resolved.reserve(addresses.size());
+            for (auto const& address : addresses) {
+                if (address.size == 4) {
+                    udp_io::ipv4_address::bytes_type bytes{};
+                    std::copy_n(address.bytes.begin(), 4, bytes.begin());
+                    resolved.emplace_back(udp_io::ipv4_address(bytes), port);
+                } else if (address.size == 16) {
+                    resolved.emplace_back(udp_io::ipv6_address(address.bytes), port);
+                } else {
+                    endpoints = {};
+                    return false;
+                }
+            }
+            endpoints = resolved;
+            return true;
+        }
+    };
 
     struct UdpResolveHop { std::string host; std::uint16_t port; std::uint64_t view; bool tcp_only; };
     struct UdpResolvePlan {
@@ -99,6 +130,35 @@ export namespace shadowsocks::detail {
             }
         }
 
+        // Static servers need neither a heap-allocated endpoint list nor a
+        // bootstrap coroutine. The two response paths share the dynamic walk.
+        template<class Operation, class Lookup>
+        static auto bootstrap(Operation& owner, Lookup& lookup, bool const& canceled, std::size_t& rotation,
+            std::shared_ptr<dns::LocalSnapshot const> const& snapshot, std::size_t selected,
+            std::chrono::steady_clock::time_point deadline, UdpUpstreams& upstreams)
+            -> udp_capy::task<std::expected<void, dns::detail::ResolveError>> {
+            using Error = dns::detail::ResolveError;
+            auto const& servers = owner.response_routing_->servers;
+            std::vector<std::size_t> chain;
+            auto current = selected;
+            while (servers[current].resolver) {
+                chain.push_back(current);
+                current = *servers[current].resolver;
+            }
+            upstreams.endpoints = {&servers[current].endpoint, 1};
+            for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+                auto const& next = servers[*it];
+                auto answer = co_await owner.template query_owned<false>(lookup, canceled, rotation,
+                    upstreams.endpoints, current + 1, servers[current].tcp_only, next.host, owner.strategy_,
+                    deadline, {}, {}, &snapshot);
+                if (canceled) co_return std::unexpected(Error::canceled);
+                if (!answer) co_return std::unexpected(answer.error());
+                if (!upstreams.replace(*answer, next.endpoint.port())) co_return std::unexpected(Error::state);
+                current = *it;
+            }
+            co_return std::expected<void, Error>{};
+        }
+
         template<class Operation, class Lookup>
         static auto select_response_server(Operation& owner, Lookup& lookup,
             bool const& canceled, std::size_t& response_rotation,
@@ -113,44 +173,24 @@ export namespace shadowsocks::detail {
                 co_return std::unexpected(Error::state);
             } else {
                 if (canceled) co_return std::unexpected(Error::canceled);
-                auto const& routing = *owner.response_routing_;
-                std::vector<std::size_t> chain;
-                auto current = selected;
-                while (routing.servers[current].resolver) {
-                    chain.push_back(current);
-                    current = *routing.servers[current].resolver;
+                auto const& server = owner.response_routing_->servers[selected];
+                UdpUpstreams upstreams(server.endpoint);
+                if (server.resolver) {
+                    auto ready = co_await bootstrap(owner, lookup, canceled, response_rotation, snapshot, selected, deadline, upstreams);
+                    if (!ready) co_return std::unexpected(ready.error());
                 }
-                std::vector<udp_io::endpoint> upstreams{routing.servers[current].endpoint};
-                for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
-                    auto const& next = routing.servers[*it];
-                    auto resolved = co_await owner.template query_owned<false>(lookup, canceled, response_rotation,
-                        upstreams, current + 1, routing.servers[current].tcp_only, next.host, owner.strategy_, deadline, {}, {}, &snapshot);
-                    if (canceled) co_return std::unexpected(Error::canceled);
-                    if (!resolved) co_return std::unexpected(resolved.error());
-                    upstreams.clear();
-                    for (auto const& address : *resolved) {
-                        if (address.size == 4) {
-                            udp_io::ipv4_address::bytes_type bytes{};
-                            std::copy_n(address.bytes.begin(), 4, bytes.begin());
-                            upstreams.emplace_back(udp_io::ipv4_address(bytes), next.endpoint.port());
-                        } else if (address.size == 16) {
-                            upstreams.emplace_back(udp_io::ipv6_address(address.bytes), next.endpoint.port());
-                        }
-                    }
-                    current = *it;
-                }
-                for (auto const& upstream : upstreams) {
+                for (auto const& upstream : upstreams.endpoints) {
                     if (!upstream.port())
                         co_return co_await select_local_response(lookup, canceled, response_rotation, snapshot,
                             name, type, deadline, disabled, fixed_candidate, subnet, rule_scope);
-                    auto bound = lookup.raw_prepare(upstream, current + 1, subnet, rule_scope);
+                    auto bound = lookup.raw_prepare(upstream, selected + 1, subnet, rule_scope);
                     if (!bound) co_return std::unexpected(bound.error());
                     auto response = co_await lookup.raw_run(upstream, *bound, name, type, deadline,
-                        routing.servers[current].tcp_only, owner.edns_, disabled, subnet);
+                        server.tcp_only, owner.edns_, disabled, subnet);
                     lookup.raw_finish();
                     if (canceled) co_return std::unexpected(Error::canceled);
                     if (response) co_return ResponseSelection{
-                        std::move(*response), upstream, routing.servers[current].tcp_only, name, false, routing.servers[current].protection};
+                        std::move(*response), upstream, server.tcp_only, name, false, server.protection};
                     if (response.error() != Error::transport) co_return std::unexpected(response.error());
                 }
                 co_return std::unexpected(Error::transport);
@@ -198,36 +238,17 @@ export namespace shadowsocks::detail {
             std::size_t selected, std::string const& name, std::uint16_t type, std::chrono::steady_clock::time_point deadline,
             bool disabled, std::optional<dns::ClientSubnet> subnet = {}, std::uint32_t rule_scope = 0)
             -> udp_capy::task<std::expected<dns::AddressAnswer, dns::detail::ResolveError>> {
-            auto const& routing = *owner.response_routing_;
-            std::vector<std::size_t> chain;
-            auto current = selected;
-            while (routing.servers[current].resolver) {
-                chain.push_back(current);
-                current = *routing.servers[current].resolver;
-            }
-            std::vector<udp_io::endpoint> upstreams{routing.servers[current].endpoint};
-            for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
-                auto const& next = routing.servers[*it];
-                auto resolved = co_await owner.template query_owned<false>(lookup, canceled, rotation, upstreams,
-                    current + 1, routing.servers[current].tcp_only, next.host, owner.strategy_, deadline, {}, {}, &snapshot);
-                if (!resolved) co_return std::unexpected(resolved.error());
-                upstreams.clear();
-                for (auto const& address : *resolved) {
-                    if (address.size == 4) {
-                        udp_io::ipv4_address::bytes_type bytes{};
-                        std::copy_n(address.bytes.begin(), 4, bytes.begin());
-                        upstreams.emplace_back(udp_io::ipv4_address(bytes), next.endpoint.port());
-                    } else if (address.size == 16) {
-                        upstreams.emplace_back(udp_io::ipv6_address(address.bytes), next.endpoint.port());
-                    }
-                }
-                current = *it;
+            auto const& server = owner.response_routing_->servers[selected];
+            UdpUpstreams upstreams(server.endpoint);
+            if (server.resolver) {
+                auto ready = co_await bootstrap(owner, lookup, canceled, rotation, snapshot, selected, deadline, upstreams);
+                if (!ready) co_return std::unexpected(ready.error());
             }
             dns::detail::FamilyCachePolicy cache{};
             cache[type == 1 ? 0 : 1] = disabled;
             auto family = type == 1 ? dns::detail::AddressStrategy::ipv4_only : dns::detail::AddressStrategy::ipv6_only;
-            co_return co_await owner.template query_owned<true>(lookup, canceled, rotation, upstreams,
-                current + 1, routing.servers[current].tcp_only, name, family, deadline, cache, subnet, &snapshot, rule_scope);
+            co_return co_await owner.template query_owned<true>(lookup, canceled, rotation, upstreams.endpoints,
+                selected + 1, server.tcp_only, name, family, deadline, cache, subnet, &snapshot, rule_scope);
         }
 
         template<class Operation, class Lookup>
@@ -263,9 +284,6 @@ export namespace shadowsocks::detail {
                 }
                 if (step_.action != policy::DnsAction::route || step_.server >= owner_.response_routing_->servers.size())
                     co_return std::unexpected(Error::state);
-                if ((step_.strategy == rules::DnsRuleStrategy::ipv4_only && type_ == 28) ||
-                    (step_.strategy == rules::DnsRuleStrategy::ipv6_only && type_ == 1))
-                    co_return std::unexpected(Error::no_data);
                 auto local = !owner_.response_routing_->servers[step_.server].endpoint.port();
                 auto name = local && candidate_ ? *candidate_ + "." : name_;
                 auto answer = co_await route_response_server_owned(owner_, lookup_, canceled_, rotation_,
@@ -337,9 +355,6 @@ export namespace shadowsocks::detail {
                     }
                     if (step.action == policy::DnsAction::route) {
                         if (step.server >= owner.response_routing_->servers.size()) co_return std::unexpected(Error::state);
-                        if ((step.strategy == rules::DnsRuleStrategy::ipv4_only && type == 28) ||
-                            (step.strategy == rules::DnsRuleStrategy::ipv6_only && type == 1))
-                            co_return std::unexpected(Error::no_data);
                         local = !owner.response_routing_->servers[step.server].endpoint.port();
                         if (decision->route) {
                             if (!*decision->route) co_return std::unexpected(decision->route->error());
@@ -384,9 +399,6 @@ export namespace shadowsocks::detail {
                     co_return answer;
                 }
                 if (step->action == policy::DnsAction::route) {
-                    if ((step->strategy == rules::DnsRuleStrategy::ipv4_only && type == 28) ||
-                        (step->strategy == rules::DnsRuleStrategy::ipv6_only && type == 1))
-                        co_return std::unexpected(Error::no_data);
                     local = !owner.response_routing_->servers[step->server].endpoint.port();
                     auto route_name = local && candidate ? std::string(*candidate) + "." : name;
                     auto answer = co_await route_server(step->server, route_name, action_deadline,

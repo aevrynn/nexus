@@ -157,6 +157,20 @@ int main() {
     if (defrag.active_entries() != t::max_defrag_entries - 1 || defrag.next_expiry_ns() != 102 + ttl) return 31;
     defrag.expire(200 + ttl);
     if (defrag.active_entries() || defrag.next_expiry_ns()) return 32;
+    // Mixed expiry and dissociation must keep the minimum deadline even
+    // when erasing a slot swaps another unvisited packet into its place.
+    for (std::uint16_t i=0;i<8;++i) {
+        if (!defrag.feed({{static_cast<std::uint16_t>(i%3),i,2,1,2,{}},tail},500+i)) return 33;
+    }
+    defrag.clear_association(0);
+    if (defrag.active_entries()!=5 || defrag.next_expiry_ns()!=501+ttl) return 34;
+    defrag.expire(504+ttl);
+    if (defrag.active_entries()!=2 || defrag.next_expiry_ns()!=505+ttl) return 35;
+    done=defrag.feed({{2,5,2,0,2,dom},middle},504+ttl);
+    if (!done || !*done || (*done)->payload!=std::vector<std::uint8_t>{1,2,3,4} ||
+        defrag.active_entries()!=1 || defrag.next_expiry_ns()!=507+ttl) return 36;
+    defrag.clear();
+    if (defrag.next_expiry_ns() || defrag.active_entries()) return 37;
 
     std::println("TUIC v5 TLS exporter token, commands, address encoding and UDP defragmentation passed");
 }

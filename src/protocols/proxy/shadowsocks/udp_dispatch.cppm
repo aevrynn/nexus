@@ -35,10 +35,16 @@ export namespace shadowsocks {
             std::vector<std::uint8_t>* address) -> std::expected<UdpPendingView,UdpDispatchError>;
         containers::FlatIdMap<std::uint64_t,Entry> pending_;
         std::size_t count_limit_,byte_limit_,bytes_=0;
+        Clock::time_point next_expiry_=Clock::time_point::max();
         std::uint64_t next_=1;
         bool exhausted_=false;
         std::optional<Clock::time_point> last_;
         auto advance(Clock::time_point now) noexcept -> bool;
+        auto consume(std::uint64_t token) noexcept -> std::optional<Entry>;
+        auto forward(std::uint64_t token, std::span<UdpPeer const>, Clock::time_point, bool selected)
+            -> std::expected<void, UdpDispatchError>;
+        auto selected_ticket(Entry const&, UdpPeer, Clock::time_point) const
+            -> std::expected<UdpTunnelTicket, UdpDispatchError>;
     public:
         UdpDispatcher(rules::Matcher policy,std::size_t sessions,std::size_t targets,std::size_t pending,std::size_t bytes,platform::SocketBinding const* binding=nullptr,
             UdpListenerReplay replay={})
@@ -69,8 +75,7 @@ export namespace shadowsocks {
             UdpListenerAdmission admission,bool ordered) -> std::expected<UdpPendingView,UdpDispatchError> {
             return begin_impl(psk,wire,peer,now,wall,deadline,ordered ? nullptr : policy,!ordered,admission,false,nullptr);
         }
-        // At most 64 resolved candidates. Blocked candidates are skipped; one
-        // successful send ends the operation. A socket failure ends it too.
+        // Try candidates in order until a send succeeds or the socket fails.
         [[nodiscard]] auto complete(std::uint64_t token,std::span<UdpPeer const> candidates,Clock::time_point now)
             -> std::expected<void,UdpDispatchError>;
         // The borrowed packet remains valid only until the next pending map mutation.

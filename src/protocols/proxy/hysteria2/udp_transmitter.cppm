@@ -8,13 +8,13 @@ export namespace hysteria2 {
     struct UdpSendTicket { std::uint64_t generation=0; auto operator==(UdpSendTicket const&) const noexcept -> bool=default; };
     struct UdpWriteView { std::span<std::uint8_t const> header,payload; };
     // Single borrowed datagram, fragmented without payload copies. The caller
-    // retains address/payload through done(ticket). QUIC copies each accepted
+    // retains payload through done(ticket). QUIC copies each accepted
     // DATAGRAM into the driver's sealed output packet, so successful native
     // acceptance alone releases a fragment. Socket completion is separate.
     class UdpTransmitter {
-        std::optional<FragmentPlan> plan_;
         std::array<std::uint8_t,8+8+max_address_bytes> header_{};
-        std::size_t next_=0;
+        std::span<std::uint8_t const> remaining_;
+        std::size_t fragment_size_=0,header_size_=0;
         std::uint64_t generation_=0;
         bool canceled_=false;
     public:
@@ -23,28 +23,42 @@ export namespace hysteria2 {
         auto operator=(UdpTransmitter const&) -> UdpTransmitter& = delete;
         auto submit(std::uint32_t session,std::uint16_t packet,std::string_view address,std::span<std::uint8_t const> bytes,std::size_t budget) noexcept
             -> std::expected<UdpSendTicket,UdpSendError> {
-            if (plan_) return std::unexpected(UdpSendError::busy);
+            if (busy()) return std::unexpected(UdpSendError::busy);
             if (generation_==std::numeric_limits<std::uint64_t>::max()) return std::unexpected(UdpSendError::exhausted);
             auto plan=FragmentPlan::create(session,packet,address,bytes,budget);
             if (!plan) return std::unexpected(plan.error()==UdpError::invalid_address ? UdpSendError::invalid : UdpSendError::too_large);
-            plan_=*plan;next_=0;canceled_=false;++generation_;return UdpSendTicket{generation_};
+            // Only the fragment index changes. Encode the address once,
+            // including when congestion delays acceptance of a fragment.
+            auto const first=*plan->fragment(0);
+            auto const size=write_udp_header(header_,first);
+            if (!size) return std::unexpected(UdpSendError::invalid);
+            header_size_=*size;
+            remaining_=bytes;
+            fragment_size_=first.payload.size();
+            canceled_=false;
+            return UdpSendTicket{++generation_};
         }
         auto pending() noexcept -> std::optional<UdpWriteView> {
-            if (!plan_) return {};
-            auto fragment=*plan_->fragment(next_);auto size=write_udp_header(header_,fragment);
-            if (!size) std::terminate();
-            return UdpWriteView{std::span(header_).first(*size),fragment.payload};
+            if (!busy()) return {};
+            return UdpWriteView{std::span(header_).first(header_size_),remaining_.first(std::min(fragment_size_,remaining_.size()))};
         }
         auto accepted() noexcept -> bool {
-            if (!plan_) return false;
-            if (++next_==plan_->count()) plan_.reset();return true;
+            if (!busy()) return false;
+            if (remaining_.size()<=fragment_size_) {
+                remaining_={};
+                header_size_=0;
+            } else {
+                remaining_=remaining_.subspan(fragment_size_);
+                ++header_[6];
+            }
+            return true;
         }
         auto done(UdpSendTicket ticket) const noexcept -> std::expected<bool,UdpSendError> {
             if (!ticket.generation || ticket.generation!=generation_) return std::unexpected(UdpSendError::state);
             if (canceled_) return std::unexpected(UdpSendError::canceled);
-            return !plan_;
+            return !busy();
         }
-        auto cancel() noexcept -> void { plan_.reset();canceled_=true; }
-        auto busy() const noexcept -> bool { return plan_.has_value(); }
+        auto cancel() noexcept -> void { remaining_={};header_size_=0;canceled_=true; }
+        auto busy() const noexcept -> bool { return header_size_!=0; }
     };
 }
