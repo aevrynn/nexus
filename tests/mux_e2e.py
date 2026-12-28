@@ -11,7 +11,7 @@ import struct
 import tempfile
 import uuid
 
-from e2e_harness import listener_ports
+from e2e_harness import listener_ports, socks5_udp_echo, udp_responders
 from quic_loopback import echo, generate_self_signed, run_core, run_process, socks5_connect, wait_tcp
 
 
@@ -24,15 +24,14 @@ def h2_frame(kind, stream=0, payload=b"", flags=0):
     return len(payload).to_bytes(3, "big") + struct.pack("!BBI", kind, flags, stream) + payload
 
 
-async def read_h2_frame(reader, writer, wanted=DATA):
-    """Each fixture opens one CONNECT stream on each carrier."""
+async def read_h2_frame(reader, writer, wanted=DATA, sid=1):
     while True:
         header = await reader.readexactly(9)
         kind, flags, stream = struct.unpack("!BBI", header[3:])
         payload = await reader.readexactly(int.from_bytes(header[:3], "big"))
         if kind == SETTINGS and not flags & ACK:
             writer.write(h2_frame(SETTINGS, flags=ACK))
-        if kind == wanted and stream == 1:
+        if kind == wanted and stream == sid:
             return flags, payload
         if kind == RST_STREAM or kind == GOAWAY:
             raise AssertionError(f"unexpected HTTP/2 frame {kind} on {stream}: {payload!r}")
@@ -68,6 +67,18 @@ async def h2mux_error_reply(root, port):
             raise AssertionError("h2mux canceled a completed response")
 
 
+async def expect_full_pool(proxy, origin):
+    reader, writer = await asyncio.open_connection("127.0.0.1", proxy)
+    try:
+        writer.write(b"\x05\x01\x00\x05\x01\x00\x01\x7f\0\0\x01" + struct.pack("!H", origin))
+        reply = await reader.readexactly(12)
+        if reply[:4] != b"\x05\x00\x05\x01":
+            raise AssertionError(f"full carrier bypassed the pool cap: {reply!r}")
+    finally:
+        writer.close()
+        await writer.wait_closed()
+
+
 async def h2mux_goaway(root, binary):
     port, proxy = listener_ports(1, tcp_udp=True)
     _, client = pair(root, binary, None, port, proxy, "h2mux", False)
@@ -84,7 +95,7 @@ async def h2mux_goaway(root, binary):
                 _, peer = await asyncio.gather(socks5_connect(*local, 9000), peers.get())
                 streams.callback(peer[1].close)
                 await peer[0].readuntil(H2_PREFACE)
-                peer[1].write(b"\0\0" + h2_frame(SETTINGS))
+                peer[1].write(b"\0\0" + h2_frame(SETTINGS, payload=struct.pack("!HI", 3, 1)))
                 await read_h2_frame(*peer)  # sing-mux request
                 peer[1].write(h2_frame(HEADERS, 1, b"\x88", END_HEADERS))  # :status 200
                 if retire:
@@ -97,6 +108,24 @@ async def h2mux_goaway(root, binary):
 
             old, retiring = await connect(True)
             new, replacement = await connect(False)  # max-connections is one
+            # A full replacement still counts toward max-connections.
+            await expect_full_pool(proxy, 9001)
+            if not peers.empty():
+                raise AssertionError("h2mux opened a second replacement for a full carrier")
+            # Increase SETTINGS_MAX_CONCURRENT_STREAMS. Seeing 'up' on the
+            # established stream confirms the setting has been processed.
+            replacement[1].write(h2_frame(SETTINGS, payload=struct.pack("!HI", 3, 2)))
+            replacement[1].write(h2_frame(DATA, 1, b"up"))
+            if await new[0].readexactly(2) != b"up":
+                raise AssertionError("lost existing stream while updating capacity")
+            extra = await asyncio.open_connection("127.0.0.1", proxy)
+            streams.callback(extra[1].close)
+            await socks5_connect(*extra, 9002)
+            await read_h2_frame(*replacement, sid=3)
+            replacement[1].write(h2_frame(HEADERS, 3, b"\x88", END_HEADERS))
+            replacement[1].write(h2_frame(DATA, 3, b"\0reuse", END_STREAM))
+            if await extra[0].read() != b"reuse" or not peers.empty():
+                raise AssertionError("failed to reuse connection after SETTINGS increase")
             old[1].write(b"x")
             if (await read_h2_frame(*retiring))[1] != b"x":
                 raise AssertionError("retiring carrier lost the active upload")
@@ -127,10 +156,11 @@ async def exchange(proxy, origin, seed, barrier=None):
         await writer.wait_closed()
 
 
-def pair(root, binary, sing, port, proxy, protocol, padding):
+def pair(root, binary, sing, port, proxy, protocol, padding, *, single_stream=False):
     cert, key = root / "server.crt", root / "server.key"
     user = root / "uuid"
     pad = "#true" if padding else "#false"
+    limits = "min-streams 1; max-streams 1; only-tcp #true;" if single_stream else ""
     server, client = root / "server.kdl", root / "client.kdl"
     server.write_text(f'''schema-version 1
 role "server"
@@ -153,7 +183,7 @@ outbounds {{
     outbound "vl" type="vless" {{
         server host="127.0.0.1" port={port}
         authentication {{ uuid-file "{user}"; }}
-        multiplex {{ enabled #true; protocol "{protocol}"; padding {pad}; max-connections 1; }}
+        multiplex {{ enabled #true; protocol "{protocol}"; padding {pad}; max-connections 1; {limits} }}
         tls {{ server-name "localhost"; ca-file "{cert}"; verify #true; }}
     }}
 }}
@@ -182,6 +212,31 @@ routing {{ final "vl"; }}
     return peer, run_core(binary, client)
 
 
+async def mux_capacity_and_udp(root, binary, protocol, origin):
+    port, proxy = listener_ports(1, tcp_udp=True)
+    server, client = pair(root, binary, None, port, proxy, protocol, False, single_stream=True)
+    async with server, client, asyncio.timeout(20):
+        await asyncio.gather(wait_tcp(port), wait_tcp(proxy))
+        reader, writer = await asyncio.open_connection("127.0.0.1", proxy)
+        try:
+            await socks5_connect(reader, writer, origin)
+            await expect_full_pool(proxy, origin)
+            # only-tcp sends UDP through the underlying factory even when
+            # every multiplexed TCP slot is in use.
+            with udp_responders(echo=lambda data, addr: data) as udp:
+                payload = b"mux-udp-fallback"
+                echoed = await asyncio.to_thread(socks5_udp_echo, proxy, udp["echo"], payload, bind_client=True)
+                if echoed != payload:
+                    raise AssertionError(f"{protocol} lost UDP fallback traffic")
+            writer.write(b"live")
+            writer.write_eof()
+            if await reader.read() != b"live":
+                raise AssertionError(f"{protocol} canceled the active stream at capacity")
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+
 async def run(root, binary, interop):
     generate_self_signed(root)
     user = root / "uuid"
@@ -206,6 +261,8 @@ async def run(root, binary, interop):
                     await exchange(proxy, origin, 7)
                     if protocol == "h2mux" and not padding and not sing:
                         await h2mux_error_reply(root, port)
+            if not sing:
+                await mux_capacity_and_udp(root, binary, protocol, origin)
     await h2mux_goaway(root, binary)
 
 

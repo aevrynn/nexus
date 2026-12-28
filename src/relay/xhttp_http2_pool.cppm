@@ -36,35 +36,52 @@ namespace relay::vless_xhttp {
         std::size_t live_ = 0;
         bool stopped_ = false;
 
-        auto sweep(Clock::time_point now, bool maintenance = false) noexcept -> void {
+        auto remove_idle(std::optional<Slot>& slot) noexcept -> void {
+            if (!mux_.remove(slot->ticket)) return;
+            auto carrier = std::move(slot->carrier);
+            slot.reset();
+            --live_;
+            if (stopped_) {
+                carrier->cancel();
+            } else {
+                carrier->retire();
+                // Native tasks may own only the underlying transport. Tracking
+                // an unshared wrapper would leave an immediately expired entry.
+                if (carrier.use_count() > 1) {
+                    try { retiring_.push_back(carrier); } catch (...) { carrier->cancel(); }
+                }
+            }
+        }
+        auto sweep(Clock::time_point now, bool maintenance = false) noexcept -> bool {
             std::erase_if(retiring_, [](auto const& w) noexcept { return w.expired(); });
+            auto const before = live_;
+            bool has_idle = false;
             for (auto& slot : slots_) {
                 if (!slot) continue;
                 auto ticket = slot->ticket;
-                if (slot->carrier->failed() ||
-                    (mux_.idle(ticket) && now - slot->idle_since >= std::chrono::seconds(2)))
-                    mux_.retire(ticket);
-                if (!mux_.reclaimable(ticket, now)) {
-                    if (maintenance) slot->carrier->reap_streams();
-                    continue;
+                if (slot->carrier->failed()) mux_.retire(ticket);
+                if (mux_.idle(ticket)) {
+                    if (now - slot->idle_since >= std::chrono::seconds(2) || mux_.reclaimable(ticket, now)) {
+                        remove_idle(slot);
+                        continue;
+                    }
+                    has_idle = true;
                 }
-                mux_.remove(ticket);
-                if (stopped_) {
-                    slot->carrier->cancel();
-                } else {
-                    try { retiring_.push_back(slot->carrier); } catch (...) {}
-                    slot->carrier->retire();
-                }
-                slot.reset();
-                --live_;
-                changed_.set();
+                if (maintenance) slot->carrier->reap_streams();
             }
+            if (before != live_) changed_.set();
+            return has_idle;
         }
         auto release(xhttp::Mux::Ticket ticket) noexcept -> void {
             if (!mux_.release(ticket)) return;
-            auto now = Clock::now();
-            if (mux_.idle(ticket)) slots_[ticket.slot]->idle_since = now;
-            sweep(now);
+            // Only this carrier can become idle here. Acquire and tick sweep
+            // the other slots before reuse and while the pool is quiet.
+            if (mux_.idle(ticket)) {
+                auto& slot = slots_[ticket.slot];
+                slot->idle_since = Clock::now();
+                if (slot->carrier->failed() || mux_.reclaimable(ticket, slot->idle_since))
+                    remove_idle(slot);
+            }
             changed_.set();
         }
     public:
@@ -72,29 +89,32 @@ namespace relay::vless_xhttp {
             friend class HttpPool;
             HttpPool* pool_ = nullptr;
             xhttp::Mux::Ticket ticket_{};
-            std::shared_ptr<Carrier> carrier_;
+            // The ticket pins its slot until release. Vector growth moves the
+            // owning shared_ptr, but the carrier itself stays at its address.
+            Carrier* carrier_ = nullptr;
             Lease(HttpPool& pool, Slot const& slot)
-                : pool_(&pool), ticket_(slot.ticket), carrier_(slot.carrier) {}
+                : pool_(&pool), ticket_(slot.ticket), carrier_(slot.carrier.get()) {}
         public:
             Lease() = default;
             Lease(Lease const&) = delete;
             auto operator=(Lease const&) -> Lease& = delete;
             Lease(Lease&& other) noexcept
-                : pool_(std::exchange(other.pool_, nullptr)), ticket_(other.ticket_), carrier_(std::move(other.carrier_)) {}
+                : pool_(std::exchange(other.pool_, nullptr)), ticket_(other.ticket_),
+                  carrier_(std::exchange(other.carrier_, nullptr)) {}
             auto operator=(Lease&& other) noexcept -> Lease& {
                 reset();
                 pool_ = std::exchange(other.pool_, nullptr);
                 ticket_ = other.ticket_;
-                carrier_ = std::move(other.carrier_);
+                carrier_ = std::exchange(other.carrier_, nullptr);
                 return *this;
             }
             ~Lease() { reset(); }
             auto reset() noexcept -> void {
+                carrier_ = nullptr;
                 if (auto* pool = std::exchange(pool_, nullptr)) pool->release(ticket_);
-                carrier_.reset();
             }
             explicit operator bool() const noexcept { return carrier_ != nullptr; }
-            auto operator->() const noexcept -> Carrier* { return carrier_.get(); }
+            auto operator->() const noexcept -> Carrier* { return carrier_; }
             auto request() noexcept -> bool {
                 return !carrier_->failed() && pool_->mux_.request(ticket_, Clock::now());
             }
@@ -135,16 +155,18 @@ namespace relay::vless_xhttp {
                     session.dns_transport_override == key.dns_transports && session.inbound == key.inbound && session.auth_user == key.user &&
                     session.source_interface == key.source_interface));
             };
-            while (!stopped_ && !session.closed && Clock::now() < until) {
+            while (!stopped_ && !session.closed) {
                 auto now = Clock::now();
-                sweep(now);
+                if (now >= until) break;
+                auto const has_idle = sweep(now);
                 auto selection = mux_.acquire(now, matches);
-                if (!selection) {
+                if (!selection && has_idle) {
+                    // A live idle carrier that survived sweep has capacity.
+                    // If selection failed, every such carrier has a different key.
                     for (auto& slot : slots_) {
-                        if (slot && mux_.idle(slot->ticket) && !matches(slot->ticket.slot))
-                            mux_.retire(slot->ticket);
+                        if (slot && mux_.idle(slot->ticket)) remove_idle(slot);
                     }
-                    sweep(now);
+                    changed_.set();
                     selection = mux_.acquire(now, matches);
                 }
                 if (!selection) {
@@ -156,13 +178,14 @@ namespace relay::vless_xhttp {
                 auto ticket = selection->ticket;
                 if (selection->create) {
                     try {
-                        auto copy = [](std::optional<std::string_view> value) -> std::optional<std::string> {
-                            if (value) return std::string(*value);
-                            return {};
-                        };
                         Key key{options};
-                        if (bootstrap) key = {options, session.route_snapshot, session.dns_transport_override, copy(session.inbound), copy(session.auth_user),
-                            copy(session.source_interface)};
+                        if (bootstrap) {
+                            key.route = session.route_snapshot;
+                            key.dns_transports = session.dns_transport_override;
+                            if (session.inbound) key.inbound.emplace(*session.inbound);
+                            if (session.auth_user) key.user.emplace(*session.auth_user);
+                            if (session.source_interface) key.source_interface.emplace(*session.source_interface);
+                        }
                         auto carrier = std::make_shared<Carrier>(session, context_, peer, bootstrap, options);
                         if constexpr (requires { carrier->set_task_counter(active_tasks_); })
                             carrier->set_task_counter(active_tasks_);
@@ -178,8 +201,7 @@ namespace relay::vless_xhttp {
                 }
                 Lease lease(*this, *slots_[ticket.slot]);
                 if (selection->create) {
-                    auto carrier = slots_[ticket.slot]->carrier;
-                    if (!co_await carrier->connect(carrier, context_, until)) co_return Lease{};
+                    if (!co_await lease->connect(slots_[ticket.slot]->carrier, context_, until)) co_return Lease{};
                 } else if (!co_await lease->wait_ready(until)) co_return Lease{};
                 if (session.closed || stopped_) co_return Lease{};
                 lease->record_peer(session);

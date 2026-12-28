@@ -12,16 +12,11 @@ namespace relay {
     namespace {
         struct SmuxTraits {
             using Proto = mux::smux::Session<mux_pool_detail::PaddedLower>;
-            using Stream = Proto::StreamHandle;
-            using StreamId = std::uint32_t;
             static constexpr std::uint8_t proto_id = mux::sing::proto_smux;
             static constexpr std::string_view label = "mux";
 
             static auto make_proto(mux_pool_detail::PaddedLower& lower, config::MultiplexConfig const& cfg) -> Proto {
                 return Proto(lower, true, mux::smux::version_2, mux::smux::Limits{.max_streams = cfg.max_streams});
-            }
-            static auto can_open_more(mux_pool_detail::Carrier<SmuxTraits> const& c) noexcept -> bool {
-                return c.usable();
             }
         };
     }

@@ -159,27 +159,20 @@ export namespace mux::h2mux {
         }
         [[nodiscard]] auto drained() const noexcept -> bool { return !running_; }
         [[nodiscard]] auto active_streams() const noexcept -> std::size_t { return core_.policy().active_user_streams(); }
-        [[nodiscard]] auto has_stream_capacity() const noexcept -> bool {
-            if (!usable()) return false;
-            auto const& pol = core_.policy();
-            std::size_t cap = limits_.max_streams > 0 ? limits_.max_streams : std::numeric_limits<std::size_t>::max();
-            if (client_) {
-                auto remote_cap = static_cast<std::size_t>(
-                    h2::nghttp2_session_get_remote_settings(core_.native(), h2::NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS));
-                cap = std::min(cap, remote_cap);
-            }
-            return pol.streams.size() < cap || pol.open_count() < cap;
+        // Separate a temporarily full connection from a retiring one. The
+        // peer may change its limit between pool selection and opening.
+        [[nodiscard]] auto at_stream_limit() const noexcept -> bool {
+            auto const open = core_.policy().open_count();
+            if (limits_.max_streams && open >= limits_.max_streams) return true;
+            return client_ && (!core_.native() || open >= h2::nghttp2_session_get_remote_settings(
+                core_.native(), h2::NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS));
         }
+        [[nodiscard]] auto has_stream_capacity() const noexcept -> bool { return usable() && !at_stream_limit(); }
 
         auto open_stream() -> capy::task<std::expected<std::uint32_t, StreamError>> {
             if (!usable() || !client_) co_return std::unexpected(StreamError::closed);
+            if (at_stream_limit()) co_return std::unexpected(StreamError::limit);
             auto& pol = core_.policy();
-            std::size_t cap = limits_.max_streams > 0 ? limits_.max_streams : std::numeric_limits<std::size_t>::max();
-            auto remote_cap = static_cast<std::size_t>(
-                h2::nghttp2_session_get_remote_settings(core_.native(), h2::NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS));
-            cap = std::min(cap, remote_cap);
-            if (pol.streams.size() >= cap && pol.open_count() >= cap)
-                co_return std::unexpected(StreamError::limit);
             auto st = std::make_unique<detail::StreamState>();
             auto* raw = st.get();
             std::array<h2::nghttp2_nv, 2> hdrs{{Core::nv(":method", "CONNECT"), Core::nv(":authority", "localhost")}};

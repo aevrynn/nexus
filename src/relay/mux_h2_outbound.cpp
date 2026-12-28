@@ -10,16 +10,11 @@ namespace relay {
     namespace {
         struct H2MuxTraits {
             using Proto = mux::h2mux::Session<mux_pool_detail::PaddedLower>;
-            using Stream = Proto::StreamHandle;
-            using StreamId = std::int32_t;
             static constexpr std::uint8_t proto_id = mux::sing::proto_h2mux;
             static constexpr std::string_view label = "h2mux";
 
             static auto make_proto(mux_pool_detail::PaddedLower& lower, config::MultiplexConfig const& cfg) -> Proto {
                 return Proto(lower, true, mux::h2mux::Limits{.max_streams = cfg.max_streams});
-            }
-            static auto can_open_more(mux_pool_detail::Carrier<H2MuxTraits> const& c) noexcept -> bool {
-                return !c.canceled && c.proto.has_stream_capacity();
             }
         };
     }

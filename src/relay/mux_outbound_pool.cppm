@@ -37,8 +37,8 @@ namespace relay::mux_pool_detail {
             ? std::make_error_code(std::errc::operation_canceled) : std::error_code{}, ok};
     }
 
-    template<class Proto, class StreamId>
-    auto timed_open(Proto& proto, std::optional<StreamId>& sid) -> capy::task<capy::results<>> {
+    template<class Proto>
+    auto timed_open(Proto& proto, std::optional<std::uint32_t>& sid) -> capy::task<capy::results<>> {
         if (auto r = co_await proto.open_stream()) sid = *r;
         auto const stop = co_await capy::this_coro::stop_token;
         co_return capy::results<>{!sid && stop.stop_requested()
@@ -129,16 +129,21 @@ namespace relay::mux_pool_detail {
             : env(std::move(e)), inner(in), cfg(c), detour(d), direct(dir) {}
         ~Worker() { stop(); }
 
+        auto make_lower(Session& session, bool local) const -> pro::proxy<TunnelFacade> {
+            return detour ? inner.through(session, env.context, *detour, local)
+                          : inner.create(session, env.context, local, direct ? env.direct_options : nullptr);
+        }
+
         auto reap(Clock::time_point now) noexcept -> void {
             bool const force = (now == Clock::time_point::max()) || network_change_reap_active();
-            for (auto& c : carriers) {
-                if (!c || c->starting || !c->running || c->canceled) continue;
+            std::erase_if(carriers, [&](auto const& c) noexcept {
+                if (!c->running || c->canceled) return c->drained();
                 if (c->proto.active_streams() > 0) c->idle_since = {};
                 else if (force || !c->usable()) c->cancel();
                 else if (c->idle_since == Clock::time_point{}) c->idle_since = now;
                 else if (now - c->idle_since >= std::chrono::seconds(120)) c->cancel();
-            }
-            std::erase_if(carriers, [](auto const& c) { return !c || (!c->usable() && c->drained()); });
+                return c->drained();
+            });
         }
         auto size() const noexcept -> std::size_t { return carriers.size(); }
         auto start_reaper() -> void { reaper_.start(env.context,*this); }
@@ -150,52 +155,73 @@ namespace relay::mux_pool_detail {
         auto quiesced() const noexcept -> bool { return std::ranges::all_of(carriers, [](auto const& c) { return c->drained(); }); }
         auto drained() const noexcept -> bool { return !reaper_.active() && quiesced(); }
 
-        auto pick_existing(CarrierT const* exclude) const noexcept -> std::pair<std::shared_ptr<CarrierT>, bool> {
+        enum class Action { reuse, create, full };
+        struct Selection { Action action; std::size_t slot; };
+
+        auto select_carrier(CarrierT const* exclude) const noexcept -> Selection {
             std::size_t active = 0;
-            std::shared_ptr<CarrierT> best;
+            auto vacant = carriers.size();
+            auto best = carriers.size();
             std::size_t best_streams = std::numeric_limits<std::size_t>::max();
-            for (auto const& c : carriers) {
+            for (std::size_t i = 0; i < carriers.size(); ++i) {
+                auto const& c = carriers[i];
                 // Starting carriers hold starting_. A cold burst must wait for
                 // the handshake and recheck, even with max_connections == 1.
-                if (!c || c->canceled || !c->running) continue;
-                if (c.get() == exclude || !Traits::can_open_more(*c)) {
-                    // A full carrier still counts. A retiring one can only
-                    // finish its old streams, so allow its replacement now.
-                    if (c->usable()) ++active;
+                if (!c->running) {
+                    if (c->drained()) vacant = i;
                     continue;
                 }
+                // A full carrier counts. A retiring one can only finish old streams.
+                if (!c->usable()) continue;
                 ++active;
-                auto n = c->proto.active_streams();
-                if (cfg.max_streams > 0 && n >= cfg.max_streams) continue;
-                if (n < best_streams) { best_streams = n; best = c; }
+                if (c.get() == exclude) continue;
+                auto const n = c->proto.active_streams();
+                if (n >= best_streams || (cfg.max_streams && n >= cfg.max_streams)) continue;
+                if constexpr (requires { c->proto.at_stream_limit(); }) {
+                    if (c->proto.at_stream_limit()) continue;
+                }
+                if (!n && cfg.min_streams) return {Action::reuse, i};
+                best_streams = n;
+                best = i;
             }
             bool const full = active >= cfg.max_connections;
-            if (!full && best_streams >= cfg.min_streams) best.reset();
-            if (best) best->idle_since = {};
-            return {std::move(best), full};
+            if (best < carriers.size() && (full || best_streams < cfg.min_streams)) return {Action::reuse, best};
+            return {full ? Action::full : Action::create, vacant};
         }
-        auto acquire(std::stop_source& stop, Clock::time_point deadline, bool* was_reused = nullptr, CarrierT const* exclude = nullptr)
+        auto acquire(std::stop_source& stop, Clock::time_point deadline, bool& was_reused, CarrierT const* exclude)
             -> capy::task<std::expected<std::shared_ptr<CarrierT>, TunnelConnectResult>> {
-            if (was_reused) *was_reused = false;
+            was_reused = false;
             if (stopped || stop.stop_requested()) co_return std::unexpected(TunnelConnectResult::failed);
-            auto [existing, full] = pick_existing(exclude);
-            if (existing) { if (was_reused) *was_reused = true; co_return existing; }
-            if (full) co_return std::unexpected(TunnelConnectResult::failed);
-            auto [lock_err, lock] = co_await net::OperationToken(corosio::timeout(starting_.scoped_lock(), deadline), stop);
-            if (lock_err || stopped || stop.stop_requested() || Clock::now() >= deadline)
-                co_return std::unexpected(Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed);
-            std::tie(existing, full) = pick_existing(exclude);
-            if (existing) { if (was_reused) *was_reused = true; co_return existing; }
-            if (full) co_return std::unexpected(TunnelConnectResult::failed);
-            // Clean up only when growing the pool. Reuse needs a single scan.
-            std::erase_if(carriers, [](auto const& c) { return !c || (!c->usable() && c->drained()); });
+            auto choice = select_carrier(exclude);
+            capy::async_mutex::lock_guard lock;
+            if (choice.action == Action::create) {
+                // On this worker an uncontended scoped_lock completes inline.
+                // Only a wait can invalidate the selection and its vacant slot.
+                auto const waiting = starting_.is_locked();
+                auto [ec, guard] = waiting
+                    ? co_await net::OperationToken(corosio::timeout(starting_.scoped_lock(), deadline), stop)
+                    : co_await starting_.scoped_lock();
+                if (ec || stopped || stop.stop_requested() || Clock::now() >= deadline)
+                    co_return std::unexpected(Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed);
+                lock = std::move(guard);
+                if (waiting) choice = select_carrier(exclude);
+            }
+            if (choice.action == Action::reuse) {
+                auto const& existing = carriers[choice.slot];
+                existing->idle_since = {};
+                was_reused = true;
+                co_return existing;
+            }
+            if (choice.action == Action::full) co_return std::unexpected(TunnelConnectResult::failed);
             auto carrier = std::make_shared<CarrierT>(env, cfg, direct);
             carrier->starting = true;
             struct StartGuard { CarrierT& c; bool committed = false; ~StartGuard() noexcept { c.starting = false; if (!committed) c.cancel(); } } start_guard{*carrier};
-            carriers.push_back(carrier);
-            reaper_.added(carriers.size());
-            carrier->raw.lower = detour ? inner.through(carrier->state, env.context, *detour, false)
-                : inner.create(carrier->state, env.context, false, direct ? env.direct_options : nullptr);
+            if (choice.slot < carriers.size()) carriers[choice.slot] = carrier;
+            else {
+                carriers.push_back(carrier);
+                reaper_.added(carriers.size());
+            }
+            carrier->raw.lower = make_lower(carrier->state, false);
             if (!carrier->raw.lower) co_return std::unexpected(TunnelConnectResult::failed);
             std::stop_callback cb(stop.get_token(), [carrier]() noexcept { carrier->cancel(); });
             auto connected = co_await carrier->raw.lower->connect_domain(mux::sing::magic_domain, mux::sing::magic_port, deadline);
@@ -213,12 +239,12 @@ namespace relay::mux_pool_detail {
     template<class Traits>
     struct Profile {
         using WorkerT = Worker<Traits>;
-        std::shared_ptr<TunnelFactory> inner;
+        TunnelFactory inner;
         config::MultiplexConfig cfg;
         WorkerEpoch workers_epoch{};
         std::mutex mutex;
         std::vector<std::unique_ptr<WorkerT>> workers;
-        Profile(std::shared_ptr<TunnelFactory> in, config::MultiplexConfig c) : inner(std::move(in)), cfg(c) {}
+        Profile(TunnelFactory&& in, config::MultiplexConfig c) : inner(std::move(in)), cfg(c) {}
         auto find_locked(corosio::io_context& ctx) noexcept -> WorkerT* {
             for (auto const& w : workers) if (w && &w->env.context == &ctx) return w.get();
             return nullptr;
@@ -232,14 +258,10 @@ namespace relay::mux_pool_detail {
     class Tunnel {
         using CarrierT = Carrier<Traits>;
         using WorkerT = Worker<Traits>;
-        using ProfileT = Profile<Traits>;
-        using StreamT = typename Traits::Stream;
-        using StreamId = typename Traits::StreamId;
+        using StreamT = typename Traits::Proto::StreamHandle;
 
         Session& session_;
-        io::io_context& context_;
-        ProfileT& profile_;
-        WorkerT* worker_;
+        WorkerT& worker_;
         bool relay_local_;
         std::stop_source stop_;
         std::shared_ptr<CarrierT> carrier_;
@@ -269,18 +291,19 @@ namespace relay::mux_pool_detail {
 
         auto open_stream(bool udp, bool paddr, net::ProxyAddress dest, Clock::time_point deadline)
             -> capy::task<TunnelConnectResult> {
-            if (ready_ || stop_.stop_requested() || session_.closed || !worker_ || worker_->stopped)
+            if (ready_ || stop_.stop_requested() || session_.closed || worker_.stopped)
                 co_return TunnelConnectResult::failed;
             auto sreq = mux::sing::encode_stream_request({udp, paddr, dest});
             if (!sreq) { cancel(); co_return TunnelConnectResult::failed; }
-            CarrierT const* exclude = nullptr;
             for (int attempt = 0; attempt < 2; ++attempt) {
                 bool reused = false;
-                auto acquired = co_await worker_->acquire(stop_, deadline, &reused, exclude);
+                // Retain the previous owner while waiting so a replacement
+                // cannot inherit an excluded address during the retry.
+                auto acquired = co_await worker_.acquire(stop_, deadline, reused, attempt ? carrier_.get() : nullptr);
                 if (!acquired || session_.closed || stop_.stop_requested())
                     co_return !acquired ? acquired.error() : TunnelConnectResult::failed;
                 carrier_ = std::move(*acquired);
-                std::optional<StreamId> sid;
+                std::optional<std::uint32_t> sid;
                 auto [ec] = co_await corosio::timeout(timed_open(carrier_->proto, sid), deadline);
                 if (!ec && sid && !session_.closed && !stop_.stop_requested()) {
                     stream_ = StreamT(carrier_->proto, *sid);
@@ -293,7 +316,7 @@ namespace relay::mux_pool_detail {
                 } else if (sid) carrier_->proto.release_stream(*sid);
                 if (attempt == 0 && reused && !session_.closed && !stop_.stop_requested() && Clock::now() < deadline) {
                     if (!carrier_->usable() && !carrier_->proto.active_streams()) carrier_->cancel();
-                    exclude = carrier_.get(); carrier_.reset(); continue;
+                    continue;
                 }
                 cancel();
                 co_return capy::is_timeout(ec) || Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
@@ -301,8 +324,8 @@ namespace relay::mux_pool_detail {
             co_return TunnelConnectResult::failed;
         }
     public:
-        Tunnel(Session& s, io::io_context& ctx, ProfileT& p, WorkerT* w, bool rl)
-            : session_(s), context_(ctx), profile_(p), worker_(w), relay_local_(rl) {}
+        Tunnel(Session& session, WorkerT& worker, bool local)
+            : session_(session), worker_(worker), relay_local_(local) {}
         ~Tunnel() { cancel(); }
 
         auto cancel() noexcept -> void {
@@ -319,24 +342,20 @@ namespace relay::mux_pool_detail {
         }
         auto ensure_fallback() const noexcept -> bool {
             if (fallback_) return true;
-            if (!worker_ || worker_->stopped) return false;
-            try {
-                fallback_ = worker_->detour
-                    ? profile_.inner->through(session_, context_, *worker_->detour, relay_local_)
-                    : profile_.inner->create(session_, context_, relay_local_,
-                        worker_->direct ? worker_->env.direct_options : nullptr);
-            } catch (...) { return false; }
+            if (worker_.stopped) return false;
+            try { fallback_ = worker_.make_lower(session_, relay_local_); }
+            catch (...) { return false; }
             return static_cast<bool>(fallback_);
         }
         auto packet_transport() const noexcept -> net::PacketTransport {
-            if (profile_.cfg.only_tcp) {
+            if (worker_.cfg.only_tcp) {
                 if (ensure_fallback()) return fallback_->packet_transport();
                 return {};
             }
             return {net::PacketTransportKind::framed, {net::AddressWire::socks, false, false}, false};
         }
         auto connect_packets(net::ProxyAddress const& peer, Clock::time_point dl) -> capy::task<TunnelConnectResult> {
-            if (profile_.cfg.only_tcp) {
+            if (worker_.cfg.only_tcp) {
                 if (!ensure_fallback()) co_return TunnelConnectResult::failed;
                 co_return co_await fallback_->connect_packets(peer, dl);
             }
@@ -407,38 +426,33 @@ namespace relay::mux_pool_detail {
         using WorkerT = Worker<Traits>;
         using TunnelT = Tunnel<Traits>;
 
-        auto profile = std::make_shared<ProfileT>(std::make_shared<TunnelFactory>(std::move(inner)), cfg);
-        auto detour = profile->inner->detour;
-        bool detour_direct = profile->inner->detour_direct;
-        auto timeout_ms = profile->inner->timeout_ms;
-        bool requires_direct = profile->inner->requires_direct_socket;
-        bool dual_family = profile->inner->packet_dual_family;
-        bool fixed_peer = profile->inner->packet_fixed_peer;
-
+        // The factory hooks share one owner. Its embedded inner factory
+        // outlives the worker entries, including their detour and UDP setup.
+        auto profile = std::make_shared<ProfileT>(std::move(inner), cfg);
+        auto make_tunnel = [profile](Session& session, io::io_context& context, bool local) {
+            auto* w = profile->find(context);
+            return w ? pro::make_proxy<TunnelFacade, TunnelT>(session, *w, local) : pro::proxy<TunnelFacade>{};
+        };
         TunnelFactory out{
-            [profile](Session& session, io::io_context& context, bool local, TcpSocketOptions const*) -> pro::proxy<TunnelFacade> {
-                auto* w = profile->find(context);
-                return w ? pro::make_proxy<TunnelFacade, TunnelT>(session, context, *profile, w, local) : pro::proxy<TunnelFacade>{};
+            [make_tunnel](Session& session, io::io_context& context, bool local, TcpSocketOptions const*) {
+                return make_tunnel(session, context, local);
             },
-            timeout_ms,
-            [profile](Session& session, io::io_context& context, TunnelFactory const&, bool local) -> pro::proxy<TunnelFacade> {
-                auto* w = profile->find(context);
-                return w ? pro::make_proxy<TunnelFacade, TunnelT>(session, context, *profile, w, local) : pro::proxy<TunnelFacade>{};
+            profile->inner.timeout_ms,
+            [make_tunnel](Session& session, io::io_context& context, TunnelFactory const&, bool local) {
+                return make_tunnel(session, context, local);
             },
-            detour, requires_direct, detour_direct};
-        out.packet_dual_family = cfg.only_tcp ? dual_family : true;
-        out.packet_fixed_peer = cfg.only_tcp ? fixed_peer : false;
-        out.pinned_egress = profile->inner->pinned_egress;
+            profile->inner.detour, profile->inner.requires_direct_socket};
+        out.self_detour = profile->inner.self_detour;
+        out.detour_direct = profile->inner.detour_direct;
+        out.packet_dual_family = !cfg.only_tcp || profile->inner.packet_dual_family;
+        out.packet_fixed_peer = cfg.only_tcp && profile->inner.packet_fixed_peer;
+        out.pinned_egress = profile->inner.pinned_egress;
         out.start_context = [profile](OutboundContext const& env, TunnelFactory const* d, bool dir) -> bool {
-            if (profile->inner->start_context && !profile->inner->start_context(env, d, dir)) return false;
+            if (profile->inner.start_context && !profile->inner.start_context(env, d, dir)) return false;
             std::lock_guard lock(profile->mutex);
-            for (auto const& w : profile->workers) if (w && &w->env.context == &env.context) return false;
-            auto slot = std::ranges::find_if(profile->workers, [](auto const& w) { return !w; });
-            // Obtain a reusable slot before starting the reaper, so publishing cannot throw.
-            auto& target = slot == profile->workers.end() ? profile->workers.emplace_back() : *slot;
-            auto w = std::make_unique<WorkerT>(env, *profile->inner, profile->cfg, d, dir);
-            w->start_reaper();
-            target = std::move(w);
+            if (profile->find_locked(env.context)) return false;
+            auto w = std::make_unique<WorkerT>(env, profile->inner, profile->cfg, d, dir);
+            start_profile_worker(profile->workers, std::move(w), [](auto& worker) { worker.start_reaper(); });
             profile->workers_epoch.bump();
             return true;
         };
@@ -446,22 +460,22 @@ namespace relay::mux_pool_detail {
             WorkerT* w = nullptr;
             { std::lock_guard lock(profile->mutex); w = profile->find_locked(ctx); if (w) profile->workers_epoch.bump(); }
             if (w) w->stop();
-            if (profile->inner->stop_context) profile->inner->stop_context(ctx);
+            if (profile->inner.stop_context) profile->inner.stop_context(ctx);
         };
         out.reap_context = [profile](io::io_context& ctx) noexcept {
             if (auto* w = profile->find(ctx)) w->reap(Clock::time_point::max());
-            if (profile->inner->reap_context) profile->inner->reap_context(ctx);
+            if (profile->inner.reap_context) profile->inner.reap_context(ctx);
         };
         out.quiesced_context = [profile](io::io_context& ctx) noexcept -> bool {
             auto* w = profile->find(ctx);
             bool ok = !w || w->drained();
-            if (profile->inner->quiesced_context) ok = ok && profile->inner->quiesced_context(ctx);
+            if (profile->inner.quiesced_context) ok = ok && profile->inner.quiesced_context(ctx);
             return ok;
         };
         out.finish_context = [profile](io::io_context& ctx) noexcept {
             { std::lock_guard lock(profile->mutex);
               for (auto& w : profile->workers) if (w && &w->env.context == &ctx) { w.reset(); profile->workers_epoch.bump(); break; } }
-            if (profile->inner->finish_context) profile->inner->finish_context(ctx);
+            if (profile->inner.finish_context) profile->inner.finish_context(ctx);
         };
         return std::expected<TunnelFactory, std::string>(std::move(out));
     }

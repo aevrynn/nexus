@@ -144,20 +144,14 @@ namespace relay::grpc_pool {
         };
         auto accept_loop = [&]() -> capy::task<capy::results<>> {
             while (!parent.closed) {
-                bool dispatched = false;
-                while (!parent.closed) {
-                    auto ticket = channel.accept();
-                    if (!ticket) break;
-                    dispatched = true;
+                if (auto ticket = channel.accept()) {
                     try {
                         tasks.start(context,spawn(*ticket));
                     } catch (...) {
                         typename Channel::Stream dropped(channel, *ticket);
                         dropped.cancel({grpc::Error::allocation});
                     }
-                }
-                if (dispatched) continue;
-                if (!co_await channel.wait_change()) break;
+                } else if (!co_await channel.wait_change()) break;
             }
             co_return capy::results<>{};
         };
@@ -206,15 +200,23 @@ namespace relay::grpc_pool {
             -> capy::task<std::expected<typename Pool::Lease, TunnelConnectResult>> {
             if (was_reused) *was_reused = false;
             if (stopped || caller_stop.stop_requested()) co_return std::unexpected(TunnelConnectResult::failed);
-            if (Clock::now() >= deadline) co_return std::unexpected(TunnelConnectResult::timeout);
-            pool.reap(Clock::now());
-            if (auto reused = pool.acquire(exclude_seq)) { if (was_reused) *was_reused = true; co_return std::move(*reused); }
-            auto wait = corosio::timeout(starting.scoped_lock(), deadline);
-            auto [lock_error, lock] = co_await net::OperationToken(std::move(wait), caller_stop);
-            if (lock_error || caller_stop.stop_requested() || stopped || Clock::now() >= deadline)
-                co_return std::unexpected(Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed);
-            if (auto reused = pool.acquire(exclude_seq)) { if (was_reused) *was_reused = true; co_return std::move(*reused); }
-            auto creation = pool.reserve();
+            auto now = Clock::now();
+            if (now >= deadline) co_return std::unexpected(TunnelConnectResult::timeout);
+            pool.reap(now);
+            if (auto reused = pool.acquire(exclude_seq, now)) { if (was_reused) *was_reused = true; co_return std::move(*reused); }
+            // The worker is serialized. An uncontended scoped_lock completes
+            // inline, so only queued callers need a timeout and a second lookup.
+            bool const queued = starting.is_locked();
+            auto [lock_error, lock] = queued
+                ? co_await net::OperationToken(corosio::timeout(starting.scoped_lock(), deadline), caller_stop)
+                : co_await starting.scoped_lock();
+            now = Clock::now();
+            if (lock_error || caller_stop.stop_requested() || stopped || now >= deadline)
+                co_return std::unexpected(now >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed);
+            if (queued) {
+                if (auto reused = pool.acquire(exclude_seq, now)) { if (was_reused) *was_reused = true; co_return std::move(*reused); }
+            }
+            auto creation = pool.reserve(now);
             if (!creation) co_return std::unexpected(TunnelConnectResult::failed);
             auto connection = std::make_unique<Conn>(environment_, spec, detour, options, mode);
             struct Starting {
@@ -253,10 +255,12 @@ namespace relay::grpc_pool {
     }
 
     template<class Profile>
-    auto find_cached(Profile& profile, Mode mode, corosio::io_context& context) noexcept {
-        using Worker = typename std::remove_reference_t<decltype(slots(profile, mode))>::value_type::element_type;
-        return cached_worker_ptr<Worker, Mode>(profile.workers_epoch, profile.mutex, &context, mode, [&]() noexcept {
-            return find(profile, mode, context);
+    auto find_cached(Profile& profile, bool layered, corosio::io_context& context) noexcept {
+        using Worker = typename decltype(profile.physical)::value_type::element_type;
+        return cached_worker_ptr<Worker>(profile.workers_epoch, profile.mutex, &context, layered, [&]() noexcept {
+            if (layered) return find(profile, Mode::layered, context);
+            if (auto* fast = find(profile, Mode::fast_open, context)) return fast;
+            return find(profile, Mode::physical, context);
         });
     }
 
@@ -308,13 +312,19 @@ namespace relay::grpc_pool {
     auto install_worker(Profile& profile, Mode mode, OutboundContext const& environment,
                         bool direct, MakeWorker&& make_worker) -> bool {
         std::lock_guard lock(profile.mutex);
-        if (find(profile, mode, environment.context) || (direct && !environment.direct_options)) return false;
+        if (direct && !environment.direct_options) return false;
         auto& entries = slots(profile, mode);
-        auto slot = std::ranges::find_if(entries, [](auto const& value) { return !value; });
+        auto slot = entries.end();
+        for (auto it = entries.begin(); it != entries.end(); ++it) {
+            if (*it) {
+                if (&(*it)->environment().context == &environment.context) return false;
+            } else if (slot == entries.end()) slot = it;
+        }
+        // Allocate the destination before make_worker starts its I/O tasks.
+        if (slot == entries.end()) slot = entries.emplace(entries.end());
         auto worker = make_worker(direct ? *environment.direct_options : profile.options);
         if (!worker) return false;
-        if (slot == entries.end()) entries.push_back(std::move(worker));
-        else *slot = std::move(worker);
+        *slot = std::move(worker);
         profile.workers_epoch.bump();
         return true;
     }
@@ -327,15 +337,13 @@ namespace relay::grpc_pool {
         TunnelFactory factory{
             [profile = std::move(profile), make_tunnel](Session& session, corosio::io_context& context,
                                                         bool local, TcpSocketOptions const*) -> pro::proxy<TunnelFacade> {
-                if (auto* fast = find_cached(*profile, Mode::fast_open, context))
-                    return make_tunnel(session, *fast, *profile, local);
-                auto* worker = find_cached(*profile, Mode::physical, context);
+                auto* worker = find_cached(*profile, false, context);
                 return worker ? make_tunnel(session, *worker, *profile, local) : pro::proxy<TunnelFacade>{};
             },
             timeout,
             [borrowed, make_tunnel](Session& session, corosio::io_context& context,
                                     TunnelFactory const&, bool local) -> pro::proxy<TunnelFacade> {
-                auto* worker = find_cached(*borrowed, Mode::layered, context);
+                auto* worker = find_cached(*borrowed, true, context);
                 return worker ? make_tunnel(session, *worker, *borrowed, local) : pro::proxy<TunnelFacade>{};
             },
             std::nullopt, need_direct};

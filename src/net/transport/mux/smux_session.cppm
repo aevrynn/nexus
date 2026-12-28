@@ -24,6 +24,7 @@ export namespace mux::smux {
         void (*const cancel_lower_)(void*) noexcept;
         StreamTable streams_;
         capy::async_mutex write_mutex_;
+        std::size_t waiting_opens_ = 0;
         std::array<std::uint8_t,header_size> write_header_;
         std::unique_ptr<std::uint8_t[]> write_buf_;
         std::size_t write_capacity_=0;
@@ -172,7 +173,9 @@ export namespace mux::smux {
 
         [[nodiscard]] auto usable() const noexcept -> bool { return !closed_ && !streams_.exhausted(); }
         [[nodiscard]] auto drained() const noexcept -> bool { return !running_; }
-        [[nodiscard]] auto active_streams() const noexcept -> std::size_t { return streams_.size(); }
+        // Count opens queued behind another writer while the pool chooses a
+        // carrier. Once assigned an ID, each open is counted by the table.
+        [[nodiscard]] auto active_streams() const noexcept -> std::size_t { return streams_.size() + waiting_opens_; }
         [[nodiscard]] auto protocol_version() const noexcept -> std::uint8_t { return streams_.version(); }
 
         auto accept_stream() -> capy::task<std::optional<std::uint32_t>> {
@@ -278,8 +281,14 @@ export namespace mux::smux {
 
         auto open_stream() -> capy::task<std::expected<std::uint32_t, StreamError>> {
             if (closed_) co_return std::unexpected(StreamError::closed);
-            auto [err, guard] = co_await write_mutex_.scoped_lock();
-            if (err || closed_) co_return std::unexpected(StreamError::closed);
+            capy::async_mutex::lock_guard guard;
+            {
+                ++waiting_opens_;
+                struct Waiting { std::size_t& count; ~Waiting() { --count; } } waiting{waiting_opens_};
+                auto [err, lock] = co_await write_mutex_.scoped_lock();
+                if (err || closed_) co_return std::unexpected(StreamError::closed);
+                guard = std::move(lock);
+            }
             auto sid = streams_.open();
             if (!sid) co_return std::unexpected(sid.error());
             if (!co_await send_locked(Command::syn, *sid)) {
