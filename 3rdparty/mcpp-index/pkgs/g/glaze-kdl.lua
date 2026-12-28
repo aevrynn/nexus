@@ -9,9 +9,9 @@ package = {
     type = "package",
     xpm = {
         linux = {
-            ["0.1.6"] = {
-                url = "https://github.com/aevrynn/glaze-kdl/archive/9627ef10ad445e466f70e9047ff96aed8152f7fa.tar.gz",
-                sha256 = "a13238dc3bbdb84f71393e02f149964436e8b1bbbea44f0fbf0b68d5780599ab",
+            ["0.1.7"] = {
+                url = "https://github.com/aevrynn/glaze-kdl/archive/e146da05bc3230c2152c685c17c8ff108c7802cd.tar.gz",
+                sha256 = "cb8e85bb8dcdafc4e30101f684b65562a96925ca59ddbd0025e0b8840e471cbf",
             },
         },
         macosx = { ref = "linux" },

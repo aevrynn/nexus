@@ -5,6 +5,7 @@ import crypto;
 import encoding.base64;
 import encoding.hex;
 import glaze;
+import provider.workspace_json;
 import provider.kdl_escape;
 import :detail;
 
@@ -13,10 +14,6 @@ namespace provider {
 
     namespace {
         constexpr std::string_view kSharePrefix = "nexus://share/v1/";
-        // Only protocol records have schema-defined defaults. The envelope,
-        // identities, group membership and roots stay explicit on the wire.
-        constexpr auto share_options = glaze::opts_omit_defaults<WorkspaceNode, WorkspaceTls, WorkspaceTransport,
-            WorkspaceMultiplex, WorkspaceNodeExtra, WorkspaceWireGuardPeer, WorkspaceOvpnPullFilter>{};
         constexpr std::size_t kMaxBundleBytes = 256u * 1024u;
 
         struct ShareBundleV2 {
@@ -248,7 +245,7 @@ namespace provider {
             if (seen_roots.insert(mapped).second) bundle.root_ids.push_back(mapped);
         }
 
-        auto encoded = glaze::write<share_options>(std::as_const(bundle));
+        auto encoded = write_workspace_json(bundle, WorkspaceJsonMode::share);
         if (!encoded) { res.errors.push_back("failed to serialize share bundle JSON"); return res; }
         sanitize_json_payload(*encoded);
         if (encoded->size() > kMaxBundleBytes) { res.errors.push_back("share bundle exceeds 256 KiB limit"); return res; }

@@ -3,6 +3,7 @@ import std;
 import crypto;
 import encoding.hex;
 import glaze;
+import provider.workspace_json;
 import provider.kdl_escape;
 import provider.secret_file;
 import provider.node_convert;
@@ -150,7 +151,7 @@ namespace provider {
             json += detail::json_escape(standalone);
             if (structured) {
                 auto const ws_node = convert_parsed_proxy_to_workspace_node(p);
-                if (auto node_json = glaze::write_json(ws_node); node_json) {
+                if (auto node_json = write_workspace_json(ws_node); node_json) {
                     json += ",\"node\":";
                     sanitize_json_payload(*node_json);
                     json += *node_json;

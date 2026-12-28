@@ -2,6 +2,7 @@
 module provider.workspace_compose;
 import std;
 import glaze;
+import provider.workspace_json;
 import provider.node_convert;
 import provider.types;
 import rules.regex;
@@ -9,8 +10,6 @@ import :detail;
 
 namespace provider::ws_detail {
     namespace {
-        struct SchemaProbe { int schema_version = 0; };
-
         auto ensure_v2_tags(Workspace& ws) -> void {
             std::unordered_set<std::string> used{"direct", "block"};
             for (auto const& g : ws.groups) {
@@ -62,24 +61,21 @@ namespace provider::ws_detail {
     }
 
     auto encode_workspace(Workspace const& ws) -> glaze::WriteResult {
-        return glaze::write_json(ws);
+        return write_workspace_json(ws);
     }
 
     auto load_workspace_v2(std::string_view workspace_json) -> std::expected<Workspace, std::string> {
         if (workspace_json.size() > kMaxWorkspaceJsonBytes)
             return provider_error("workspace.json exceeds 8 MiB limit");
-        SchemaProbe probe{};
-        if (auto err = glaze::read<glaze::opts{.error_on_unknown_keys = false}>(probe, workspace_json))
-            return std::unexpected("invalid workspace.json: " + format_json_error(
-                static_cast<std::uint32_t>(err.ec), err.count, err.custom_error_message, workspace_json));
-        if (probe.schema_version != 2)
-            return std::unexpected(std::format(
-                "unsupported workspace schema_version {} (only schema_version 2 is supported)", probe.schema_version));
         Workspace ws{};
+        // Missing versions must not inherit the in-memory default.
+        ws.schema_version = 0;
         if (auto err = glaze::read<glaze::opts{.error_on_unknown_keys = false}>(ws, workspace_json))
             return std::unexpected("invalid workspace.json: " + format_json_error(
                 static_cast<std::uint32_t>(err.ec), err.count, err.custom_error_message, workspace_json));
-        ws.schema_version = 2;
+        if (ws.schema_version != 2)
+            return std::unexpected(std::format(
+                "unsupported workspace schema_version {} (only schema_version 2 is supported)", ws.schema_version));
         ensure_v2_tags(ws);
         if (ws.groups.empty() && !ws.outbounds.empty()) ensure_canonical_proxy_group(ws);
         if (ws.routing_schemes.empty()) {

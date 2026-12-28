@@ -23,6 +23,8 @@ export namespace glaze {
     }
     using ::glz::opts;
     using ::glz::opts_omit_defaults;
+    using ::glz::json_defaults_context;
+    using ::glz::unexpected;
     using ::glz::write;
     using ::glz::read_beve_at;
     using ::glz::beve_size;

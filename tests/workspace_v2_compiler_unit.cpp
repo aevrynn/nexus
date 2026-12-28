@@ -84,6 +84,9 @@ namespace {
         constexpr std::string_view v1_host = R"json({"schema_version":1,"platform":"desktop-linux","desktop":{"enable_mixed":true,"mixed_listen":"127.0.0.1:7890"}})json";
         constexpr std::string_view no_inbounds_host = R"json({"schema_version":2,"platform":"desktop-linux"})json";
 
+        auto no_version = provider::compose_workspace(R"({"outbounds":[]})", v2_host);
+        check(!no_version.ok && !no_version.errors.empty() && no_version.errors[0].contains("schema_version"),
+              "missing workspace schema_version must not inherit the in-memory default");
         auto r_v1_ws = provider::compose_workspace(v1_ws, v2_host);
         check(!r_v1_ws.ok && !r_v1_ws.errors.empty() && r_v1_ws.errors[0].contains("schema_version"),
               "compose_workspace rejects schema_version 1 workspace cleanly");

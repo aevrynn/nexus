@@ -6,6 +6,7 @@ import crypto;
 import encoding.base64;
 import encoding.hex;
 import glaze;
+import provider.workspace_json;
 import provider.kdl_escape;
 import provider.secret_file;
 import :detail;
@@ -120,7 +121,7 @@ namespace provider {
 
         auto canonical_pt = bundle.bundled_secrets.empty()
             ? encode_workspace(ws)
-            : glaze::write_json(std::as_const(bundle));
+            : write_workspace_json(bundle);
         if (!canonical_pt) {
             res.errors.push_back("failed to canonicalize workspace.json");
             return res;

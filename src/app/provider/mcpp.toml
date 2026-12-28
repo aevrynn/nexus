@@ -25,7 +25,7 @@ sources = [
     "singbox_references.cpp", "kdl_emit_routing.cpp",
     "singbox_validate.cpp", "singbox_endpoints.cpp", "singbox_json.cpp", "singbox_route.cpp",
     "ovpn_import.cpp", "kdl_emit_endpoints.cpp", "kdl_emit.cpp", "kdl_convert.cpp", "kdl_expand.cpp",
-    "workspace_types.cppm", "node_convert.cppm", "workspace_detail.cppm", "workspace_compose.cppm",
+    "workspace_types.cppm", "workspace_json.cppm", "node_convert.cppm", "workspace_detail.cppm", "workspace_compose.cppm",
     "workspace_reconcile.cpp", "workspace_refresh.cpp", "workspace_emit_endpoints.cpp",
     "workspace_emit.cpp", "workspace_host.cpp", "workspace_raw_kdl.cpp", "workspace_dns.cpp",
     "workspace_route_dns.cpp", "workspace_compose.cpp", "workspace_share.cpp", "workspace_sync.cpp",

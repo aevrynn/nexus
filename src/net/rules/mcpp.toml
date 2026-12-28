@@ -8,7 +8,7 @@ nexus-pgo-plugin = { path = "../../../mcpp/pgo-plugin", host-module = true }
 # Standalone rule compilation, NXMM mmap ruleset, SRS decoder, DNS policy,
 # and atomic rulefile I/O engine. Independent of proxy, config, and app layers.
 [dependencies]
-glaze-kdl = { version = "=0.1.6", embed = true, exclude = ["mcpp_generated/*.c"] }
+glaze-kdl = { version = "=0.1.7", embed = true, exclude = ["mcpp_generated/*.c"] }
 containers = { path = "../../base/containers" }
 crypto = { path = "../../base/crypto" }
 functional = { path = "../../base/functional" }
