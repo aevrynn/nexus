@@ -61,7 +61,8 @@ namespace dns {
                      quic::TransportOptions{
                          .handshake_timeout=profile.connect_timeout,
                          .max_udp_payload_size=profile.route ? std::optional<std::size_t>{1200} : std::nullopt,
-                         .disable_path_mtu_discovery=bool(profile.route)})),
+                         .disable_path_mtu_discovery=bool(profile.route),
+                         .cc=quic::CongestionControl::bbr})),
                  client(io,tls) {}
         };
 

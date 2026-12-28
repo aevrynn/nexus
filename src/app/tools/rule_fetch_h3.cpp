@@ -260,7 +260,8 @@ namespace cli::rule_fetch {
             quic::TransportOptions options{
                 .handshake_timeout=std::chrono::ceil<std::chrono::milliseconds>(connect_by-now),
                 .idle_timeout=std::max(30000ms,std::chrono::ceil<std::chrono::milliseconds>(transfer.deadline-now)),
-                .max_udp_payload_size=dial.max_udp_payload,.disable_path_mtu_discovery=dial.disable_pmtu
+                .max_udp_payload_size=dial.max_udp_payload,.disable_path_mtu_discovery=dial.disable_pmtu,
+                .cc=quic::CongestionControl::bbr
             };
             auto* ech_config=ech ? &*ech : nullptr;
             auto const& endpoint=(*endpoints)[index];

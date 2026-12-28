@@ -127,6 +127,7 @@ export namespace cli::fetch {
         quic::TransportOptions topts{
             .handshake_timeout = std::chrono::milliseconds(rem_ms),
             .idle_timeout = std::chrono::milliseconds(std::max<std::int64_t>(10000, rem_ms)),
+            .cc = quic::CongestionControl::bbr,
         };
         auto profile = quic::Http3ClientProfile::create(tls_profile.profile(), url.authority, std::move(topts), tls_profile.fingerprint(), nullptr);
 
