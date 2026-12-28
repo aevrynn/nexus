@@ -22,6 +22,8 @@ export namespace glaze {
         return ::glz::format_error(err, std::string_view{buffer});
     }
     using ::glz::opts;
+    using ::glz::opts_omit_defaults;
+    using ::glz::write;
     using ::glz::read_beve_at;
     using ::glz::beve_size;
     using ::glz::write_padding_bytes;

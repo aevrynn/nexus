@@ -140,7 +140,7 @@ zstd = { version = "=1.6.0", embed = true }
 crypto = { path = "../../base/crypto" }
 
 [feature-deps.quic-native]
-ngtcp2 = { version = "=1.27.0", patches = ["../../../3rdparty/patches/ngtcp2/mcpp-exact.patch"], embed = true }
+ngtcp2 = { version = "=1.27.1", patches = ["../../../3rdparty/patches/ngtcp2/mcpp-exact.patch"], embed = true }
 
 [feature-deps.http3-core]
 nghttp3 = { version = "=1.20.0", embed = true }
@@ -165,7 +165,7 @@ sources = [
     "../../base/coro/quitter.cppm", "../../base/coro/async_scheduler.cppm", "../../base/logging/options.cppm",
     "../../../3rdparty/modules/capy.cppm", "../../../3rdparty/modules/corosio.cppm",
     "../http/header.cppm", "../http/connect.cppm", "../http/connect.cpp", "../http/forward.cpp", "../http/request.cpp", "../http/chunk.cpp", "../http/response.cpp", "../http/sniff.cppm",
-    "../quic/receive_windows.cppm", "../quic/diagnostics.cppm",
+    "../quic/receive_windows.cppm", "../quic/diagnostics.cppm", "../socket/connect_stage.cppm",
     "../transport/xhttp/config.cppm", "../transport/xhttp/wire.cppm",
     "../transport/finalmask/config.cppm",
     "../transport/httpupgrade/httpupgrade.cppm", "../transport/httpupgrade/stream.cppm",

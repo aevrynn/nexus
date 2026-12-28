@@ -1,5 +1,5 @@
 --- /dev/null
-+++ b/ngtcp2-1.27.0/lib/nexus_brutal.h
++++ b/ngtcp2-1.27.1/lib/nexus_brutal.h
 @@ -0,0 +1,141 @@
 +#ifndef NEXUS_NGTCP2_BRUTAL_H
 +#define NEXUS_NGTCP2_BRUTAL_H
@@ -142,8 +142,8 @@
 +  return due>now ? due : now;
 +}
 +#endif
---- a/ngtcp2-1.27.0/lib/ngtcp2_conn.c
-+++ b/ngtcp2-1.27.0/lib/ngtcp2_conn.c
+--- a/ngtcp2-1.27.1/lib/ngtcp2_conn.c
++++ b/ngtcp2-1.27.1/lib/ngtcp2_conn.c
 @@ -43,6 +43,9 @@
  #include "ngtcp2_tstamp.h"
  #include "ngtcp2_frame_chain.h"
@@ -342,8 +342,8 @@
      return;
    }
  
---- a/ngtcp2-1.27.0/lib/ngtcp2_conn.h
-+++ b/ngtcp2-1.27.0/lib/ngtcp2_conn.h
+--- a/ngtcp2-1.27.1/lib/ngtcp2_conn.h
++++ b/ngtcp2-1.27.1/lib/ngtcp2_conn.h
 @@ -42,6 +42,7 @@
  #include "ngtcp2_log.h"
  #include "ngtcp2_pq.h"
@@ -360,8 +360,8 @@
      ngtcp2_cc_reno reno;
      ngtcp2_cc_cubic cubic;
      ngtcp2_cc_bbr bbr;
---- a/ngtcp2-1.27.0/lib/ngtcp2_rtb.c
-+++ b/ngtcp2-1.27.0/lib/ngtcp2_rtb.c
+--- a/ngtcp2-1.27.1/lib/ngtcp2_rtb.c
++++ b/ngtcp2-1.27.1/lib/ngtcp2_rtb.c
 @@ -487,6 +487,11 @@
    return 0;
  }

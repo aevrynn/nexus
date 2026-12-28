@@ -55,9 +55,9 @@ hash    = "fnv1a:2a64d6c53195b05e"
 
 [package."glaze-kdl"]
 namespace = "mcpplibs"
-version = "0.1.3"
-source  = "index+mcpplibs@0.1.3"
-hash    = "fnv1a:4c83f41df266eefa"
+version = "0.1.6"
+source  = "index+mcpplibs@0.1.6"
+hash    = "fnv1a:4c83f11df266e9e1"
 
 [package."liburing"]
 namespace = "mcpplibs"
@@ -77,13 +77,13 @@ version = "1.20.0"
 source  = "index+mcpplibs@1.20.0"
 hash    = "fnv1a:bc0f77513d8944ba"
 
-[package."ngtcp2+p4d6c2e145655"]
+[package."ngtcp2+pc03e6ef44c3d"]
 namespace = "mcpplibs"
-version = "1.27.0"
-source  = "index+mcpplibs@1.27.0"
-hash    = "fnv1a:4de7209d2b0f5eca"
-variant = "4d6c2e1456551f3f0133ef964135611c8703750f6cdb4eb3a1c8b9e10c4a3130"
-patches = ["3rdparty/patches/ngtcp2/mcpp-exact.patch#sha256:f84ab2546adc1bc1dd92fdc25984086c7e1b372a9177fb7e81862a4e1c260d10"]
+version = "1.27.1"
+source  = "index+mcpplibs@1.27.1"
+hash    = "fnv1a:af05a5c12eabe5d1"
+variant = "c03e6ef44c3d354b9838eaee6d8df432c44461afbdb425da790ef91a976f5eea"
+patches = ["3rdparty/patches/ngtcp2/mcpp-exact.patch#sha256:6068f44788130773102caa094fadad82e3f6fdbcb698600e25805f3e3f27e918"]
 
 [package."proxy+p3fafc5528f2a"]
 namespace = "mcpplibs"

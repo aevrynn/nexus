@@ -14,12 +14,12 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
 PINS = {
-    "ngtcp2": ("1.27.0", "47a45831928b84f6829834326820b25ecc5728a4971dd1b0cbd7dd4aed99c4d7"),
+    "ngtcp2": ("1.27.1", "efca0b48921a3228f09d902680779654e3b0f96d8bd171f3d38107936d6067b4"),
     "nghttp3": ("1.20.0", "f1a1e398cf4351e9f9949165cb8e5051888762e1c69dc0b0d47deb348d1d7864"),
 }
 # Recipe revisions are immutable install identities. Upstream release numbers
 # remain in URLs, source roots and PINS; earlier development installs survive.
-PACKAGE_VERSIONS = {"ngtcp2": "1.27.0", "nghttp3": "1.20.0"}
+PACKAGE_VERSIONS = {"ngtcp2": "1.27.1", "nghttp3": "1.20.0"}
 CONFIG = {
     "ngtcp2": {
         "HAVE_ARPA_INET_H": "1", "HAVE_NETINET_IN_H": "1", "HAVE_NETINET_IP_H": "1",
