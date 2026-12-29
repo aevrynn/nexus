@@ -282,8 +282,68 @@ routing {
                !config::parse_kdl(change("hostname", R"(detour "ts" exit-node="paris"; hostname)")) &&
                !config::parse_kdl(change("reference", R"(reference "dup" endpoint="ts" exit-node="paris"; reference)"));
     }
+    auto plugin_configuration() -> bool {
+        std::string input = R"kdl(
+inbounds {
+    plugin "accept" {
+        listen host="127.0.0.1" port=1080
+        library "/opt/nexus/in.so"
+        options "in-v1"
+    }
+}
+outbounds {
+    direct
+    outbound "exit" type="plugin" {
+        server host="192.0.2.1" port=443
+        library "/opt/nexus/out.so"
+        options "out-v1"
+        udp #true
+    }
+}
+routing { final "exit"; }
+)kdl";
+        std::string root = "/opt/nexus/";
+        if constexpr (std::filesystem::path::preferred_separator == '\\') {
+            input.insert(input.find("/opt/nexus/in.so"), "C:");
+            input.insert(input.find("/opt/nexus/out.so"), "C:");
+            root.insert(0, "C:");
+        }
+        auto cfg = config::parse_kdl(input);
+        if constexpr (!config::plugins_supported)
+            return !cfg && cfg.error().contains("Linux with glibc") &&
+                !parse(R"(plugin "exit" { server "192.0.2.1:443"; library "/opt/nexus/out.so"; }
+)");
+        if (!cfg) { std::cerr << cfg.error() << '\n'; return false; }
+        if (cfg->inbounds.size() != 1 || cfg->tcp_proxy_outbounds.size() != 1) return false;
+        auto const& in = cfg->inbounds.front();
+        auto const& out = cfg->tcp_proxy_outbounds.front().config;
+        if (in.type != config::Inbound::plugin || in.port != 1080 || !in.plugin ||
+            in.plugin->library != root + "in.so" || in.plugin->options != "in-v1" ||
+            out.protocol != config::TcpProxyProtocol::plugin || !out.plugin || out.port != 443 ||
+            out.plugin->library != root + "out.so" || out.plugin->options != "out-v1" ||
+            !config::outbound_supports_udp(*cfg, "exit")) return false;
+        auto change = [&](std::string_view match, std::string_view replacement) {
+            return std::string(input).replace(input.find(match), match.size(), replacement);
+        };
+        auto tcp = config::parse_kdl(change("udp #true", ""));
+        auto shorthand = config::parse_kdl(change(R"(outbound "exit" type="plugin")", R"(plugin "exit")"));
+        if (!tcp || config::outbound_supports_udp(*tcp, "exit") || !shorthand) return false;
+        auto before = config::reload_identities(input);
+        auto changed_in = config::reload_identities(change("in-v1", "in-v2"));
+        auto changed_out = config::reload_identities(change("/opt/nexus/out.so", "/opt/nexus/other.so"));
+        if (!before || !changed_in || !changed_out || before->full == changed_in->full ||
+            before->full == changed_out->full) return false;
+        return !config::parse_kdl(change(root + "in.so", "in.so")) &&
+               !config::parse_kdl(change(root + "out.so", "out.so")) &&
+               !config::parse_kdl(change("library \"" + root + "out.so\"", "")) &&
+               !config::parse_kdl(change("in-v1", R"(in\u{0}v1)")) &&
+               !config::parse_kdl(change("out-v1", R"(out\u{0}v1)")) &&
+               !config::parse_kdl(change("udp #true", R"(options "")")) &&
+               !config::parse_kdl(change("listen host", R"(authentication "none"; listen host)"));
+    }
 }
 int main() {
+    if (!plugin_configuration()) { std::cerr << "plugin configuration mismatch\n"; return 29; }
     if (!parameterized()) { std::cerr << "endpoint reference mismatch\n"; return 28; }
     if (!index_order_and_udp()) { std::cerr << "physical index or UDP role mismatch\n"; return 23; }
     if (!namespace_collisions()) { std::cerr << "incorrect outbound name validation\n"; return 24; }

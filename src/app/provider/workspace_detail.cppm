@@ -2,6 +2,7 @@
 module provider.workspace_compose:detail;
 import std;
 import glaze;
+import provider.import_policy;
 import crypto;
 import encoding.base64;
 import encoding.hex;
@@ -341,6 +342,30 @@ namespace provider::ws_detail {
 
     // Implemented in workspace_reconcile.cpp
     [[nodiscard]] auto encode_workspace(Workspace const& ws) -> glaze::WriteResult;
+    // Reject native code in imported workspaces, including inactive profiles which
+    // could be selected later. Parse KDL to cover quoted and escaped identifiers.
+    inline auto validate_workspace_plugins(Workspace const& ws) -> std::expected<void, std::string> {
+        auto check = [](std::string_view text) -> std::expected<void, std::string> {
+            if (!text.contains("plugin") && !text.contains("library") && !text.contains('\\')) return {};
+            auto doc = glaze::read_kdl_document(text);
+            if (!doc) return provider_error("invalid workspace KDL");
+            auto blocked = [](this auto const& self, glaze::KdlNode const& node) -> bool {
+                if (plugin_directive(node)) return true;
+                for (auto const& child : node.children) if (self(child)) return true;
+                return false;
+            };
+            if (std::ranges::any_of(*doc, blocked)) return provider_error("workspace cannot import plugins");
+            return {};
+        };
+        for (auto const& ob : ws.outbounds) {
+            if (lower_ascii(ob.node.protocol) == "plugin") return provider_error("workspace cannot import plugins");
+            if (auto ok = check(ob.custom_kdl); !ok) return ok;
+        }
+        for (auto const& raw : ws.raw_configs)
+            if (auto ok = check(raw.kdl); !ok) return ok;
+        return check(ws.dns.raw_kdl);
+    }
+
     [[nodiscard]] auto normalize_workspace(Workspace& ws) -> std::expected<void, std::string>;
     auto load_workspace_v2(std::string_view workspace_json)
         -> std::expected<Workspace, std::string>;

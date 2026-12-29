@@ -4,6 +4,7 @@ module;
 #error "This netlink boundary is verified for Linux x86-64 / aarch64 LP64 only"
 #endif
 #include <cstddef>
+#include <cerrno>
 #include <signal.h>
 
 namespace platform::netlink_abi_detail {
@@ -25,7 +26,6 @@ namespace platform::netlink_abi_detail {
     extern "C" int close (int __fd);
     extern "C" int poll (struct pollfd *__fds, unsigned long __nfds, int __timeout) ;
     extern "C" std::ptrdiff_t readlink (const char * __path, char * __buf, std::size_t __len) noexcept (true) ;
-    extern "C" int *__errno_location (void) noexcept (true) ;
     extern "C" int ioctl (int __fd, unsigned long int __request, ...) noexcept (true);
     extern "C" int fcntl (int __fd, int __cmd, ...);
     extern "C" int unshare (int __flags) noexcept (true);
@@ -59,7 +59,7 @@ export namespace platform::netlink_abi {
     using platform::netlink_abi_detail::close;
     using platform::netlink_abi_detail::poll;
     using platform::netlink_abi_detail::readlink;
-    using platform::netlink_abi_detail::__errno_location;
+    inline auto last_error() noexcept -> std::error_code { return {errno, std::generic_category()}; }
     using platform::netlink_abi_detail::ioctl;
     using platform::netlink_abi_detail::fcntl;
     using platform::netlink_abi_detail::unshare;

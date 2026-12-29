@@ -37,12 +37,11 @@ export namespace platform::routing {
             std::array<char,80> path{};constexpr std::string_view prefix="/proc/sys/net/ipv4/conf/",suffix="/rp_filter";
             auto position=std::ranges::copy(prefix,path.begin()).out;position=std::ranges::copy(name,position).out;std::ranges::copy(suffix,position);
             auto fd=a::open(path.data(),(write?a::O_WRONLY:a::O_RDONLY)|a::O_CLOEXEC|a::O_NOFOLLOW);
-            auto error=[](){return std::error_code(*a::__errno_location(),std::generic_category());};
-            if(fd<0)return n::fail(n::Error::system,error());
+            if(fd<0)return n::fail(n::Error::system,a::last_error());
             std::array<char,8> buffer{};std::ptrdiff_t size;
             if(write){buffer[0]=char('0'+*write);buffer[1]='\n';size=a::write(fd,buffer.data(),2);}
             else size=a::read(fd,buffer.data(),buffer.size());
-            auto code=error();a::close(fd);
+            auto code=a::last_error();a::close(fd);
             if(size<0)return n::fail(n::Error::system,code);
             if(size!=2 || buffer[1]!='\n' || buffer[0]<'0' || buffer[0]>'2')return n::fail(n::Error::protocol);
             return buffer[0]-'0';

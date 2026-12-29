@@ -1,3 +1,5 @@
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.file.Files
 import java.security.MessageDigest
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
@@ -119,7 +121,7 @@ abstract class SyncNexusCore : DefaultTask() {
             return
         }
         val bytes = src.readBytes()
-        require(bytes.size >= 20) { "ELF binary too small: ${bytes.size}" }
+        require(bytes.size >= 64) { "ELF binary too small: ${bytes.size}" }
         // Verify ELF magic \x7FELF, EI_CLASS=2 (64-bit), EI_DATA=1 (little-endian), e_machine=183 (EM_AARCH64)
         require(
             bytes[0] == 0x7F.toByte() &&
@@ -129,8 +131,25 @@ abstract class SyncNexusCore : DefaultTask() {
                 bytes[4] == 2.toByte() &&
                 bytes[5] == 1.toByte()
         ) { "Invalid 64-bit little-endian ELF header in ${src.name}" }
-        val machine = (bytes[18].toInt() and 0xFF) or ((bytes[19].toInt() and 0xFF) shl 8)
-        require(machine == 183) { "Expected e_machine=183 (AArch64), got $machine" }
+        val elf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        require(elf.getShort(16).toInt() == 3 && elf.getShort(18).toInt() == 183) {
+            "Expected an ARM64 PIE executable"
+        }
+        val offset = elf.getLong(32)
+        val stride = elf.getShort(54).toInt()
+        val count = elf.getShort(56).toInt()
+        require(stride == 56 && count > 0 && offset in 64L..(bytes.size - count * stride).toLong()) {
+            "Invalid ELF program header table"
+        }
+        val loader = "/system/bin/linker64\u0000".toByteArray()
+        require((0 until count).any { i ->
+            val header = offset.toInt() + i * stride
+            if (elf.getInt(header) != 3) return@any false // PT_INTERP
+            val path = elf.getLong(header + 8)
+            elf.getLong(header + 32) == loader.size.toLong() &&
+                path in 0L..(bytes.size - loader.size).toLong() &&
+                loader.indices.all { bytes[path.toInt() + it] == loader[it] }
+        }) { "Expected Android Bionic loader /system/bin/linker64" }
 
         outLib.parentFile.mkdirs()
         outLib.writeBytes(bytes)

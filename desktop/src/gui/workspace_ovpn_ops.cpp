@@ -34,10 +34,6 @@ namespace desktop_ui_helpers {
                     content = std::move(*text);
                 }
                 if (!ctx.ovpn_import_token.is_current(token)) return std::unexpected("cancelled");
-                std::error_code ec;
-                std::filesystem::create_directories(secrets_dir, ec);
-                if (ec || !desktop::os::secure_verify_private_dir(secrets_dir, "OpenVPN secrets"))
-                    return std::unexpected(tr(en, "密钥目录不可用", "Secret directory unavailable"));
                 auto dir = desktop::create_unique_private_subdir(secrets_dir, "ovpn");
                 if (!dir) return std::unexpected(tr(en, "创建密钥目录失败", "Cannot create secret directory"));
                 staged->path = std::move(*dir);

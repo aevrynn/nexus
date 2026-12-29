@@ -1,6 +1,7 @@
 module relay;
 import proxy.v4;
 import std;
+import net.stream_relay;
 import corosio;
 import coro.quitter;
 import containers.inplace_vector;

@@ -1,5 +1,7 @@
 module relay;
 import std;
+import config.listen_types;
+import relay.session_quota;
 import capy;
 import functional;
 import relay.dns_backend;
@@ -237,6 +239,7 @@ namespace relay {
 #else
         if (inbound==Inbound::naive) return std::unexpected(std::make_error_code(std::errc::operation_not_supported));
 #endif
+        if (inbound==Inbound::plugin && !inbound_plugin) return std::unexpected(std::make_error_code(std::errc::invalid_argument));
         if (inbound==Inbound::fixed_tcp) {
             if (!fixed_tcp_target && fixed_unix_target.empty()) return std::unexpected(std::make_error_code(std::errc::invalid_argument));
             if (fixed_tcp_target && fixed_tcp_target->port==endpoint.port()) {
@@ -387,7 +390,7 @@ namespace relay {
         if ((want_h3_only || want_dual_h3) && count!=1) return std::unexpected(std::make_error_code(std::errc::invalid_argument));
 #endif
         if (!count || (shared_context && count!=1) ||
-            (endpoint.address().is_v6() && !xhttp_listener && inbound!=Inbound::socks5 && inbound!=Inbound::mixed && inbound!=Inbound::http && inbound!=Inbound::naive && inbound!=Inbound::fixed_tcp && inbound!=Inbound::fixed_udp && inbound!=Inbound::shadowsocks && inbound!=Inbound::trojan && inbound!=Inbound::anytls && inbound!=Inbound::snell && inbound!=Inbound::shadowtls && inbound!=Inbound::redirect && inbound!=Inbound::tproxy))
+            (endpoint.address().is_v6() && !xhttp_listener && inbound!=Inbound::socks5 && inbound!=Inbound::mixed && inbound!=Inbound::http && inbound!=Inbound::naive && inbound!=Inbound::plugin && inbound!=Inbound::fixed_tcp && inbound!=Inbound::fixed_udp && inbound!=Inbound::shadowsocks && inbound!=Inbound::trojan && inbound!=Inbound::anytls && inbound!=Inbound::snell && inbound!=Inbound::shadowtls && inbound!=Inbound::redirect && inbound!=Inbound::tproxy))
             return std::unexpected(std::make_error_code(std::errc::invalid_argument));
         drain_requested.store(false,std::memory_order_relaxed); drain_complete.store(false,std::memory_order_relaxed);
         if(auto prepared=prepare_routing(count);!prepared)return std::unexpected(prepared.error());

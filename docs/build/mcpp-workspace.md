@@ -5,7 +5,7 @@ Nexus 使用 `mcpp`（`>= 2026.12.20.1`）多包工作区统一组织全部 C++2
 ## 1. 工具链、统一优化档位与两阶段 LLVM PGO
 
 - 核心使用 Clang 和 C++26 Modules（`import std;`）。默认工具链为 `llvm@23.1.6`，macOS 和 iOS 固定 `llvm@23.1.3`。根工作区及 Linux、Android 入口保留 `-fstack-protector-strong`。Windows 使用 MSVC 标准库，并在核心入口设置 `-fno-modules-reduced-bmi`。Linux 桌面端的 C++ 模块使用 libc++，预编译 Slint SDK 内部的 libstdc++ 依赖通过 C 接口隔离。
-- 启用 libc++ 调用约定优化的入口通过 `dialect_cxxflags` 统一设置 `-D_LIBCPP_ABI_ENABLE_UNIQUE_PTR_TRIVIAL_ABI`。Clang 可以用寄存器传递符合条件的 `std::unique_ptr`，按值传参时析构责任可能转移到被调方。这个选项改变 C++ 调用约定，保留原有所有权和堆分配行为。切换选项时需一起重建 `std` 模块、依赖和所有 C++ 调用方。共享 C++ ABI 的库和调用方需要一致的选项。Android JNI 库在独立的 NDK 工具链中构建。公开 C 接口不受影响。
+- 启用 libc++ 调用约定优化的入口通过 `dialect_cxxflags` 统一设置 `-D_LIBCPP_ABI_ENABLE_UNIQUE_PTR_TRIVIAL_ABI`。Clang 可以用寄存器传递符合条件的 `std::unique_ptr`，按值传参时析构责任可能转移到被调方。这个选项改变 C++ 调用约定，保留原有所有权和堆分配行为。切换选项时需一起重建 `std` 模块、依赖和所有 C++ 调用方。共享 C++ ABI 的库和调用方需要一致的选项。Android JNI 库和转发程序通过 NDK 工具链分别构建。公开 C 接口不受影响。
 
 ### 优化档位
 
@@ -24,7 +24,7 @@ Nexus 使用 `mcpp`（`>= 2026.12.20.1`）多包工作区统一组织全部 C++2
 
 PGO 插件按包传入编译参数。通过 `embed = true` 将第三方源码交给使用该插件的包编译，保留依赖的专用宏和编译参数。多个模块使用的依赖只编译一次。`policy` 为 SRS 和 TLS 证书压缩提供 zlib，`platform` 为缓冲环和 Corosio 提供 liburing。纯头文件库跳过索引中的占位源。汇编、标准库模块预编译和工具链提供的预编译库不参与源码插桩。
 
-Linux 的 LTO 链接还启用 LLVM `MergeFunctions`。LLVM 在生成机器码前合并等价函数，保留需要独立地址的入口，链接器随后执行 `--icf=safe`。静态 musl 包从根清单继承这些选项。对比体积时，保持目标架构、功能集、优化档位、剥离方式和 PGO 状态一致，核对实际链接命令和最终 ELF。
+Linux 的 LTO 链接还启用 LLVM `MergeFunctions`。LLVM 在生成机器码前合并等价函数，保留需要独立地址的入口，链接器随后执行 `--icf=safe`。Linux 包从根清单继承这些选项。对比体积时，保持目标架构、功能集、优化档位、剥离方式和 PGO 状态一致，核对实际链接命令和最终 ELF。
 
 [Unix 构建脚本](../../scripts/build-core-pgo.sh)和 [Windows 构建脚本](../../scripts/build-core-pgo.ps1)将 PGO 分成两步。
 
@@ -55,13 +55,13 @@ gh workflow run release.yml --ref main -f verify_windows_run=RUN_ID
 
 ## 2. 原生 `build.mcpp` 插件、工具链阶段与 `mcpp pack`
 
-Nexus 将 PGO 标志注入、GUI 源码生成、静态 musl 工具链装配与发行打包均收口至原生 `build.mcpp` 体系（`mcpp/pgo-plugin` 使用 `c++23`，其余主机插件与核心包使用 `c++26`）：
+Nexus 通过原生 `build.mcpp` 插件注入 PGO 标志、生成 GUI 源码和打包发行文件。`mcpp/pgo-plugin` 使用 C++23，其余主机插件和核心包使用 C++26。
 
 | 组件 | 路径与模块名 | 职责 |
 | --- | --- | --- |
 | PGO 构建插件 | `mcpp/pgo-plugin/` 中的 `nexus.mplugin.pgo`（`host-module = true`） | 根工程、核心子包与 `3rdparty/mcpp-corosio` 共用。插件跟踪 `NEXUS_PGO_GENERATE` 和 `NEXUS_PGO_USE`，禁止同时设置，按目标平台注入[插桩或优化参数](#1-工具链统一优化档位与两阶段-llvm-pgo)。 |
 | Slint UI 构建插件 | `desktop/slint-plugin/` -> `nexus.mplugin.slint`（`host-module = true`） | 由 `desktop/build.mcpp` 调用；解析自有索引 `slint-cpp-sdk`（`=1.19.1`）或本地 `NEXUS_SLINT_DIR`/`SLINT_DIR`，监听 `ui/**/*.slint` 与 `ui/icons/*.svg`，以 `--embed-resources=embed-files` 将界面编译为 16 个并行单元并自动配置动态库部署、rpath 与 Windows GUI subsystem |
-| Linux musl 工具链配置 | `mcpp/linux-musl-mimalloc/build.mcpp` | 通过 `[toolchain] default = { configure = "build.mcpp" }` 接入 `mcpp::phase() == "toolchain"` 阶段，探测 Alpine musl sysroot（或 `NEXUS_MUSL_TOOLCHAIN` / `NEXUS_MUSL_SYSROOT`）并合成指向 Alpine `libc++.a`、`libunwind.a` 与 `compiler-rt` 的 LLVM 23.1.6 overlay（含 `clang.cfg`/`clang++.cfg`）；普通配置阶段校验 PGO 运行时 `libclang_rt.profile.a`（`zlib` / `brotli` / `zstd` / `liburing` 均由 `3rdparty/mcpp-index` 全静态源码编译，无宿主机 C 库依赖） |
+| Linux 发行入口 | [mcpp/linux-glibc/](../../mcpp/linux-glibc/) | 清单针对 x86_64 和 AArch64 选择 `glibc@system`。`build.mcpp` 将 PGO 参数传给链接器。 |
 | 原生 `mcpp pack` 与具名 runner | 根 `mcpp.toml`（`[pack]`）与根 `build.mcpp` | 声明 `[pack] include = ["docs/**", "packaging/**"]` 与 `descriptions = ["pkg-config", "cps"]`（库打包自动输出 `.pc` 与 CPS 0.15.0 描述文件）；Linux 目标上通过 `mcpp::provides_pack_format` 注册 `deb`、`rpm`、`arch` 三种原生打包格式（`mcpp::pack_program("nxd")`），将 `${mcpp.stage_dir}/bin/nxd` 交由 `scripts/package-linux-{deb,rpm,arch}.sh` 生成 `.deb`、`.rpm` 与 `.pkg.tar.zst`。同时注册 `smoke`、`ldd`、`check-lines` 具名 runner、`NEXUS_CHECK_LINES=1` 可选行限检查 |
 
 - **库级可赋值编译期宏（`[defines.<MACRO>]`）**：`net-core`、`protocols`、`relay-runtime` 与 `nexus-sqlite3` 将关键缓冲池与 SBO 容量声明为带类型与上下界约束的 `scope = "private"` 编译期宏（直接烘焙入 C++26 模块 BMI，零下游宏污染、零运行时开销、零源码 OS `#if`），并通过 `[target.'cfg(os = "ios")'.defines.<MACRO>]` 为 iOS Network Extension（50 MiB 内存红线）自动收紧默认上限；下游消费者可在依赖边以 `defines = { MACRO = value }` 安全覆写，由 `mcpp why defines` 与 `tests/mcpp_sidecar_isolation.py` 持续校验：
@@ -78,33 +78,33 @@ Nexus 将 PGO 标志注入、GUI 源码生成、静态 musl 工具链装配与�
 | Profile | 定位与覆盖 |
 | --- | --- |
 | `profile-embedded` | 精简现代客户端（面向移动端扩展 / 低内存路由器） |
-| `profile-sidecar` | 跨端非 root 客户端侧车（Android / Darwin / Windows 默认消费） |
+| `profile-sidecar` | macOS 与 Windows 的通用代理配置，也是 Linux 服务配置的基础 |
 | `management` | 启用订阅清单、转换与诊断相关依赖。根工作区默认启用它和 `io-uring`，开发时可使用组合命令行 `nxd` |
 | `runtime-only` | 只注册启动、检查和版本命令，并从源文件列表排除管理命令。协议支持由所选 profile 决定 |
 | `split-tools` | 提供独立目标 `nxd`、`nxc`。可单独选择 `nxc`，也可在非 PGO 构建中同时选择两个目标 |
-| `profile-desktop-client` | Windows 与 macOS 桌面端及 Linux 客户端共享。包含 `runtime-only`、JSON 控制 API 与 OpenMetrics，省去管理命令、服务端入站、后台守护服务与 Web 静态托管 |
-| `profile-client-only` | Linux 与 Android 的精简客户端，在共享配置上启用 kTLS |
+| `profile-desktop-client` | Windows、macOS、Linux 和 Android 客户端共享。包含 `runtime-only`、JSON 控制 API 与 OpenMetrics，省去管理命令、服务端入站、后台守护服务与 Web 静态托管 |
+| `profile-client-only` | Linux 精简客户端，在共享配置上启用 kTLS |
 | `profile-linux` | Linux 旗舰全功能配置（唯一 Linux 聚合 Profile，编译启用 `io_uring`，运行期自动探测 `io_uring -> epoll` 回退，支持 `NEXUS_IO_BACKEND=auto\|io_uring\|epoll` 覆写） |
 
 各单项协议与子系统特性（`crypto`、`tls`、`ktls`、`vless`、`ss2022`、`trojan`、`anytls`、`http2`、`http2-client`、`hy2-cli`、`tuic`、`masque-*`、`wireguard-*`、`tailscale-*`、`tun-inbound`、`dns-fakeip`、`srs`、`control-http`、`metrics-openmetrics` 等；测试夹具开关 `test-bins` 独立定义于 `tests/fixtures/mcpp.toml`）均可独立按需组合，完整支持范围见[代理内核支持矩阵](../planning/proxy-kernel-support-matrix.md)与[QUIC 依赖边界](third-party-modules.md#quic-依赖边界)。
 
-### Linux 静态构建与发布
+### Linux glibc 构建与发布
 
-在仓库根目录运行 [musl 构建脚本](../../scripts/build-linux-musl-mimalloc.sh)。默认输出目录为 `target/linux-musl-mimalloc/`，`--client-only`、`--tools-only`、`--split-tools` 三个选项互斥。
+在架构与目标一致的 Linux 主机上，从仓库根目录运行 [glibc 构建脚本](../../scripts/build-linux-glibc.sh)。默认输出目录为 `target/linux-glibc/`，`--client-only`、`--tools-only`、`--split-tools` 三个选项互斥。
 
 | 普通 Release 构建命令 | 输出 | 用途 |
 | --- | --- | --- |
-| `bash scripts/build-linux-musl-mimalloc.sh` | `nxd` | 全协议服务 |
-| `bash scripts/build-linux-musl-mimalloc.sh --client-only` | `nxp` | 客户端私有内核 |
-| `bash scripts/build-linux-musl-mimalloc.sh --tools-only` | `nxc` | 单独链接管理程序 |
-| `bash scripts/build-linux-musl-mimalloc.sh --split-tools` | `nxd`、`nxc` | 同一次非 PGO 构建生成服务和工具 |
+| `bash scripts/build-linux-glibc.sh` | `nxd` | 全协议服务 |
+| `bash scripts/build-linux-glibc.sh --client-only` | `nxp` | 客户端私有内核 |
+| `bash scripts/build-linux-glibc.sh --tools-only` | `nxc` | 单独链接管理程序 |
+| `bash scripts/build-linux-glibc.sh --split-tools` | `nxd`、`nxc` | 同一次非 PGO 构建生成服务和工具 |
 
 发布时分别构建两个内核、工具和界面。`build-core-pgo.sh` 默认执行两阶段 PGO，只接受内核目标。`--split-tools` 仅用于上表的非 PGO 联合构建。
 
 ```sh
-bash scripts/build-core-pgo.sh --target linux-musl
-bash scripts/build-core-pgo.sh --target linux-musl --client-only
-bash scripts/build-linux-musl-mimalloc.sh --tools-only --features io-uring
+bash scripts/build-core-pgo.sh --target linux-glibc
+bash scripts/build-core-pgo.sh --target linux-glibc --client-only
+bash scripts/build-linux-glibc.sh --tools-only --features io-uring
 (cd desktop && mcpp --locked build --profile release --strict --features gui nxui)
 ```
 
@@ -113,9 +113,9 @@ bash scripts/build-linux-musl-mimalloc.sh --tools-only --features io-uring
 ### `mcpp/` 独立跨平台构建入口
 
 - `mcpp/desktop-client` 共用 Windows 和 macOS 的精简客户端特性。构建脚本将此入口的 `nxd` 目标输出为 `nxp` 或 `nxp.exe`，macOS 构建显式选择 `--toolchain llvm@23.1.3`。
-- `mcpp/linux-musl-mimalloc` 为 `x86_64` 和 `aarch64` 构建全静态 Linux 发行产物，使用 musl 和 mimalloc 3.7.3，线程栈为 2 MiB。默认的 `full` 启用 `profile-linux-base`、`tailscale-outbound` 和 `runtime-only`。直接调用 mcpp 时，用 `--features full,io-uring nxd` 生成服务，`--features split-tools,io-uring nxc` 单独生成工具，`--features split-tools,io-uring nxd nxc` 联合构建两个普通 Release 入口，或 `--features client-only,io-uring nxp` 生成客户端。仅用 epoll 时，脚本生成不含 liburing 的临时锁文件。
+- `mcpp/linux-glibc/` 在 Ubuntu 24.04 上构建发行包，动态链接 glibc，使用系统分配器。发行包要求 glibc 2.39 或更高版本。在更新的主机上自行构建时，所需的 glibc 版本可能更高。Linux 运行时通过系统动态加载器加载[可信协议插件](../reference/protocol-plugins.md)。默认的 `full` 启用 `profile-linux-base`、`tailscale-outbound` 和 `runtime-only`。直接调用 mcpp 时，用 `--features full,io-uring nxd` 生成服务，`--features split-tools,io-uring nxc` 单独生成工具，`--features split-tools,io-uring nxd nxc` 联合构建两个普通 Release 入口，或 `--features client-only,io-uring nxp` 生成客户端。普通构建脚本 `build-linux-glibc.sh` 默认只启用 epoll，追加 `--features io-uring` 可同时启用 io_uring。发布脚本 `build-core-pgo.sh` 默认启用二者，可用 `--no-io-uring` 关闭 io_uring。
 - [mcpp/android-client](../../mcpp/android-client/mcpp.toml) 构建 `libnexus_workspace.so`。Android 目标使用 NDK `30.0.16248370` 和 API 29，Linux x86_64 主机目标供 JVM 单测加载。Gradle 通过 [build-android-workspace.sh](../../scripts/build-android-workspace.sh) 分别构建两种产物。
-- Android 转发程序使用 `aarch64-linux-musl`。发布工作流从 `mcpp/linux-musl-mimalloc` 构建 `client-only` 与 `android-sidecar`，指定 `--no-io-uring`，由 `:app:syncNexusCore` 将 `nxp` 打包为 `libnxp.so`，同时生成 `nxp.sha256`。
+- [mcpp/android-arm64](../../mcpp/android-arm64/mcpp.toml) 以 `aarch64-linux-android` 为目标，通过 NDK 构建独立的 PIE 转发程序 `nxp`。它动态链接 Bionic，使用系统分配器和 epoll。Gradle 将该程序打包为 `libnxp.so`，同时生成 `nxp.sha256`。
 - [mcpp/apple-client](../../mcpp/apple-client/mcpp.toml) 构建独立的 `libnexus_workspace.dylib`。发布时通过 [build-macos-workspace.sh](../../scripts/build-macos-workspace.sh) 生成，交给 [macOS 打包脚本](../../scripts/package-macos-release.sh) 的 `--workspace-lib` 参数。
 - `mcpp/ios-arm64`：iOS `arm64` Network Extension 动态核心库（`nexus-core-ios`，`kind = "shared"`，供打包为 `XCFramework`）
 - `mcpp/darwin-arm64`：macOS `aarch64-macos` 核心库与独立命令行 `nxd`
@@ -124,7 +124,7 @@ bash scripts/build-linux-musl-mimalloc.sh --tools-only --features io-uring
 
 ## 4. 常用构建、打包与测试命令
 
-CI 和发布任务通过 `.github/actions/setup-mcpp` 安装并校验统一的 OpenKal 归档，由启动器选择本机架构。Linux CI 运行 `mcpp --locked test --profile ci --target x86_64-linux-gnu --strict` 和 `python3 tests/mcpp_module_incremental.py`。musl 容器使用宿主执行 `mcpp --locked fetch --features io-uring` 得到的依赖，容器内离线构建。
+CI 和发布任务通过 `.github/actions/setup-mcpp` 安装并校验统一的 OpenKal 归档，由启动器选择本机架构。Linux CI 运行 `mcpp --locked test --profile ci --target x86_64-linux-gnu --strict` 和 `python3 tests/mcpp_module_incremental.py`。Android 的转发程序和 JNI 库均使用 NDK 30.0.16248370，最低 API 级别为 29。
 
 Android CI 和发布任务通过 `.github/actions/setup-android` 使用 Azul Zulu OpenJDK 27。Zulu 是标准 OpenJDK 发行版，Gradle、Kotlin 与 Android SDK 保持相同兼容性。工具链固定在 JDK 27 主版本并优先使用 Actions 缓存，避免每个任务访问发行版查询接口造成额外延迟或受临时服务故障影响。更换 JDK 发行版时需同时验证 `core-bridge`、截图测试和 Release APK 签名步骤。
 
@@ -134,7 +134,7 @@ Android CI 和发布任务通过 `.github/actions/setup-android` 使用 Azul Zul
 | --- | --- | --- |
 | Windows 侧车内核 | `ci`，不优化且不生成调试信息 | `pgo-gen`，按体积优化 |
 | Linux 插桩构建 | `fuzz-ci`，不优化，保留行号 | `fuzz`，一级优化，完整调试信息 |
-| Linux 静态内核、桌面 GUI 和安装包 | `release` | `release` |
+| Linux glibc 内核、桌面 GUI 和安装包 | `release` | `release` |
 
 工作流按档位隔离增量缓存。两种插桩档位共用测试目标、运行时限和检查项，审计阶段验证编译与链接插桩选项一致。静态分析与模糊测试并行，使用同一组 `fuzz-tests` 目标。静态分析通过普通 `ci` 档位生成模块和编译数据库，完整扫描所有匹配的源码。两个任务按检查类型和档位隔离缓存，排除已链接的程序和本轮自测的插件。直接运行 `scripts/run-libfuzzer.sh` 默认走 `fuzz`。发布工作流独立于这些日常档位。
 
@@ -183,7 +183,7 @@ mcpp --offline --locked test -p tun-tests --target x86_64-linux-gnu --strict
 
 第三方源码描述符、归档 SHA-256 与补丁均集中维护于 `3rdparty/mcpp-index/`、`3rdparty/patches/` 与 `mcpp.lock`，跨平台源码配方通过 `xpm` 继承（`macosx = { ref = "linux" }`、`windows = { ref = "linux" }`）消除重复 URL/SHA-256 声明，并由 `mcpp --locked`、`mcpp xpkg parse --all-os` 与 `tests/mcpp_sidecar_isolation.py` 强制校验：
 
-- **BoringSSL `libcrypto`**、**`nghttp2`**、**`ngtcp2`**、**`nghttp3`**、**`BLAKE3`**、**`argon2`**、**`beman-inplace-vector`**、**`zlib`**、**`brotli`**、**`zstd`**、**`liburing`**、**`mimalloc`**、**`glaze-kdl`**、**`ngcpp/proxy`**、**`capy`**、**`corosio`** 以及桌面端 **`slint-cpp-sdk`**（`1.19.1` 预构建 SDK）全部经自有 `3rdparty/mcpp-index` 无前缀配方离线构建。仅 BoringSSL、ngtcp2 与 proxy 各保留一份精确补丁，复验要求见[上游问题与补丁边界](../development/upstream-issues.md)。
+- **BoringSSL `libcrypto`**、**`nghttp2`**、**`ngtcp2`**、**`nghttp3`**、**`BLAKE3`**、**`argon2`**、**`beman-inplace-vector`**、**`zlib`**、**`brotli`**、**`zstd`**、**`liburing`**、**`glaze-kdl`**、**`ngcpp/proxy`**、**`capy`**、**`corosio`** 以及桌面端 **`slint-cpp-sdk`**（`1.19.1` 预构建 SDK）全部经自有 `3rdparty/mcpp-index` 无前缀配方离线构建。仅 BoringSSL、ngtcp2 与 proxy 各保留一份精确补丁，复验要求见[上游问题与补丁边界](../development/upstream-issues.md)。
 - 第三方接口统一经 `3rdparty/modules/` 封装为无前缀命名模块导出，见[第三方模块封装](third-party-modules.md)。
 
 ## 6. 精简根清单与工作区成员隔离

@@ -22,7 +22,7 @@ namespace relay::session_detail {
             if (upstream && allow_splice && (!session.direct_tcp_options || !session.direct_tcp_options->configured()))
                 platform::tune_tcp_low_latency(initial_out);
 
-            // Keep the coroutine frame <= 16 KiB so it fits mimalloc's 16 KiB bin.
+            // Keep the coroutine frame <= 16 KiB.
             std::array<std::uint8_t, 14336> small_buf;
             DirectBufferPool::Lease large_buf;
             std::size_t total_bytes = 0;

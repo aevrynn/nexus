@@ -1,6 +1,8 @@
 module relay;
 import :dns_internal;
 import std;
+import net.udp_socket;
+import rules;
 import relay.dns_state;
 import dns.corosio_local;
 import dns.address_route;

@@ -210,7 +210,9 @@ namespace {
         lp.cache_dir = dir / "cache";
         lp.log_dir = dir / "logs";
         lp.runtime_dir = dir / "run";
-        expect(desktop::ensure_desktop_directories(lp).has_value(), "ensure_desktop_directories created 0700 state/cache/secrets/run");
+        auto initialized = desktop::ensure_desktop_directories(lp);
+        if (!initialized) expect(false, initialized.error());
+        expect(desktop::ensure_desktop_directories(lp).has_value(), "reuse existing private desktop directories");
         auto const& data_dir = lp.data_dir;
         auto const& cache_dir = lp.cache_dir;
         auto const& log_dir = lp.log_dir;

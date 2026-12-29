@@ -16,6 +16,7 @@ import relay.session_quota;
 namespace cli {
     namespace {
         using namespace plain_dns_detail;
+        using namespace plain_dns_state;
 
         class Batch;
         struct Request {

@@ -1,9 +1,6 @@
 module platform.socket_options;
 import std;
 
-#if defined(__ELF__) && (defined(__clang__) || defined(__GNUC__))
-extern "C" __attribute__((weak)) void nexus_mimalloc_collect(bool force) noexcept;
-#endif
 
 namespace platform {
     namespace {
@@ -105,13 +102,8 @@ namespace platform {
         thread_reclaim_registry().remove(fn, ctx);
     }
 
-    auto reclaim_allocator_memory(bool force) noexcept -> void {
+    auto reclaim_thread_buffers() noexcept -> void {
         thread_reclaim_registry().run_all();
-#if defined(__ELF__) && (defined(__clang__) || defined(__GNUC__))
-        if (nexus_mimalloc_collect) nexus_mimalloc_collect(force);
-#else
-        (void)force;
-#endif
     }
 
     namespace network {

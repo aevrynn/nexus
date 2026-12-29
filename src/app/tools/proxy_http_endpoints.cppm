@@ -78,6 +78,7 @@ namespace cli::run_detail {
                 ? "server" : "client";
             item.system = ep.is_system(); item.interface_name = ep.l3().interface_name; item.state = "running";
             switch (ep.kind) {
+            case config::EndpointKind::plugin: break;
             case config::EndpointKind::wireguard: {
                 auto const& w = std::get<config::WireGuardEndpoint>(ep.config);
                 item.addresses = w.addresses;

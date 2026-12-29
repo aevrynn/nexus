@@ -1,32 +1,34 @@
-# Fully static Linux musl + mimalloc build profile (x86_64-linux-musl / aarch64-linux-musl).
-# Builds with LLVM 23.1.6 against an Alpine musl sysroot (libc++, libunwind, compiler-rt)
-# with all third-party libraries (zlib, brotli, zstd, liburing, BoringSSL, etc.) built statically
-# from 3rdparty/mcpp-index, and links mimalloc 3.7.3 globally via MI_MALLOC_OVERRIDE=1 + MI_LIBC_MUSL=1
-# with a 2 MiB default musl thread stack (-Wl,-z,stack-size=2097152).
 [package]
-name = "nexus-linux-musl-mimalloc"
+name = "nexus-linux-glibc"
 version = "0.1.0"
 standard = "c++26"
 mcpp = ">=2026.12.20.1"
 
 [toolchain]
-bootstrap = "llvm@23.1.6"
-default = { configure = "build.mcpp" }
+default = "llvm@23.1.6"
+
+[target.x86_64-linux-gnu]
+sysroot = "glibc@system"
+
+[target.aarch64-linux-gnu]
+sysroot = "glibc@system"
+
+[build-dependencies]
+nexus-pgo-plugin = { path = "../pgo-plugin", host-module = true }
 
 [indices]
 default = { path = "../../3rdparty/mcpp-index" }
 
 [dependencies]
-mimalloc-dep = { path = "mimalloc-dep" }
 nexus = { path = "../..", default-features = false }
 
 [features]
+protocol-modules = ["nexus/protocol-modules"]
 full = ["nexus/profile-linux-base", "nexus/tailscale-outbound", "nexus/runtime-only"]
-client-only = ["nexus/profile-client-only"]
+client-only = ["nexus/profile-client-only", "nexus/distribution-client"]
 split-tools = ["nexus/profile-linux-base", "nexus/tailscale-outbound", "nexus/split-tools"]
 # Optional static io_uring backend (built from pinned liburing source in 3rdparty/mcpp-index).
 io-uring = ["nexus/io-uring"]
-android-sidecar = ["nexus/android-sidecar"]
 
 [build]
 lock_wait = "5m"
@@ -36,12 +38,7 @@ sources = []
 [target.'cfg(os = "linux")'.build]
 cxxflags = ["-fmerge-all-constants"]
 ldflags = [
-    "-static",
-    "-Wl,--no-dynamic-linker",
-    "-Wl,-u,mi_malloc",
-    "-Wl,-u,nexus_mimalloc_version_anchor",
-    "-Wl,-u,nexus_mimalloc_collect",
-    "-Wl,-z,stack-size=2097152",
+    "-pie", "-Wl,-z,relro,-z,now", "-ldl",
 ]
 
 [profile.release]

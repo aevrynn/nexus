@@ -7,7 +7,6 @@ module;
 #include <windows.h>
 #include <winternl.h>
 #include <aclapi.h>
-#include <sddl.h>
 #ifdef _MSC_VER
 #pragma comment(lib, "advapi32.lib")
 #endif
@@ -17,6 +16,7 @@ import std;
 import crypto;
 import encoding.hex;
 import platform.os_fs;
+import platform.windows_owner_security;
 
 namespace provider {
     namespace {
@@ -64,18 +64,8 @@ namespace provider {
             ~LocalMemGuard() { if (ptr) ::LocalFree(ptr); }
         };
 
-        struct OwnerSecurity {
-            std::vector<std::byte> user_token_buf;
-            PSID user_sid = nullptr;
-            PSECURITY_DESCRIPTOR sd = nullptr;
-            OwnerSecurity() = default;
-            OwnerSecurity(OwnerSecurity const&) = delete;
-            auto operator=(OwnerSecurity const&) -> OwnerSecurity& = delete;
-            OwnerSecurity(OwnerSecurity&& o) noexcept
-                : user_token_buf(std::move(o.user_token_buf)), user_sid(std::exchange(o.user_sid, nullptr)),
-                  sd(std::exchange(o.sd, nullptr)) {}
-            ~OwnerSecurity() { if (sd) ::LocalFree(sd); }
-        };
+        using platform::OwnerSecurity;
+        using platform::build_owner_security;
 
         auto valid_leaf(std::string_view n) noexcept -> bool {
             return !n.empty() && n != "." && n != ".." && n != ".secrets.lock" &&
@@ -97,30 +87,6 @@ namespace provider {
             return ::GetFileInformationByHandle(h, &info) != 0 &&
                    (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
                    (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
-        }
-
-        auto build_owner_security() -> std::expected<OwnerSecurity, std::string> {
-            OwnerSecurity out{};
-            HANDLE raw_tok = nullptr;
-            if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &raw_tok))
-                return std::unexpected("cannot query process token for secret DACL");
-            WinHandle tok(raw_tok);
-            DWORD need = 0;
-            (void)::GetTokenInformation(tok.value, TokenUser, nullptr, 0, &need);
-            if (!need || need > 65536) return std::unexpected("invalid process token user size");
-            out.user_token_buf.resize(need);
-            if (!::GetTokenInformation(tok.value, TokenUser, out.user_token_buf.data(), need, &need))
-                return std::unexpected("cannot read process token user SID");
-            out.user_sid = reinterpret_cast<TOKEN_USER const*>(out.user_token_buf.data())->User.Sid;
-            if (!out.user_sid || !::IsValidSid(out.user_sid)) return std::unexpected("invalid process owner SID");
-            LPWSTR sid_str = nullptr;
-            if (!::ConvertSidToStringSidW(out.user_sid, &sid_str) || !sid_str)
-                return std::unexpected("cannot format owner SID for secret DACL");
-            LocalMemGuard sg(sid_str);
-            std::wstring sddl = L"D:P(A;;GA;;;" + std::wstring(sid_str) + L")";
-            if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &out.sd, nullptr) || !out.sd)
-                return std::unexpected("cannot construct owner-only secret security descriptor");
-            return out;
         }
 
         auto nt_open_rel(HANDLE dir_h, std::wstring& name, ACCESS_MASK access, ULONG attrs,
@@ -238,7 +204,7 @@ namespace provider {
                 return std::unexpected("unsafe secrets-dir ownership: " + dir.string());
             if (create_missing) {
                 BOOL present = FALSE, defaulted = FALSE; PACL dacl = nullptr;
-                if (::GetSecurityDescriptorDacl(sec.sd, &present, &dacl, &defaulted) && present && dacl &&
+                if (!::GetSecurityDescriptorDacl(sec.sd, &present, &dacl, &defaulted) || !present || !dacl ||
                     ::SetSecurityInfo(cur.value, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
                                       nullptr, nullptr, dacl, nullptr) != ERROR_SUCCESS)
                     return std::unexpected("cannot apply owner-only DACL to secrets-dir: " + dir.string());

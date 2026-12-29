@@ -56,11 +56,37 @@ namespace config {
         }
     }
 
+    auto parse_plugin_spec(kdl::Node const& node, std::optional<PluginSpec>& result) -> std::expected<void, std::string> {
+        if constexpr (!plugins_supported) return kdl::error("plugin requires Linux with glibc, macOS or Windows");
+        auto& spec = result.emplace();
+        bool options_seen = false;
+        for (auto const& child : node.children) {
+            if (child.name == "library") {
+                auto path = kdl::scalar(child);
+                if (!spec.library.empty() || !path || !kdl::absolute_path(*path))
+                    return kdl::error("plugin requires one absolute library path");
+                spec.library = *path;
+            } else if (child.name == "options") {
+                auto text = kdl::scalar(child);
+                if (options_seen || !text || text->contains('\0'))
+                    return kdl::error("plugin options must be a single string without NUL");
+                spec.options = *text;
+                options_seen = true;
+            }
+        }
+        if (spec.library.empty()) return kdl::error("plugin requires library");
+        return {};
+    }
+
     auto parse_tcp_proxy_outbound(kdl::Node const& node,TcpProxyProtocol protocol, TcpProxyOutbound& result) -> std::expected<void, std::string> {
         using namespace kdl;
         result.protocol=protocol;
+        if (protocol == TcpProxyProtocol::plugin) {
+            if (auto ok = parse_plugin_spec(node, result.plugin); !ok) return ok;
+        }
         bool timeout_seen=false,authentication_seen=false,udp_seen=false,ver_seen=false,max_seen=false,hs_seen=false,idle_seen=false,mem_seen=false;
         for (auto const& child:node.children) {
+            if (result.plugin && (child.name == "library" || child.name == "options")) continue;
             if (child.name=="server") {
                 auto host=text_property(child,"host");
                 auto port=property(child,"port");
@@ -99,7 +125,7 @@ namespace config {
                 auto v=integer(child);
                 if (std::exchange(mem_seen,true) || !v || *v<65536 || *v>1024ull*1024*1024) return error("invalid HTTP proxy native-bytes");
                 result.native_bytes=static_cast<std::size_t>(*v);
-            } else if (child.name=="authentication") {
+            } else if (!result.plugin && child.name=="authentication") {
                 auto username=text_property(child,"username");
                 auto password=text_property(child,"password-file");
                 if (authentication_seen || child.tag || !child.arguments.empty() || !child.children.empty() ||
@@ -128,8 +154,7 @@ namespace config {
                 if (!result.tls) return error("HTTP CONNECT requires authenticated TLS");
             } else if (child.name=="udp") {
                 auto enabled=boolean(child);
-                if ((protocol!=TcpProxyProtocol::socks5 && protocol!=TcpProxyProtocol::http_connect) || udp_seen || !enabled)
-                    return error("SOCKS5/HTTP3 outbound udp requires one boolean");
+                if (udp_seen || !enabled) return error("TCP proxy outbound udp requires one boolean");
                 result.udp=*enabled;
                 udp_seen=true;
             } else if (child.name=="tcp-fast-open") {

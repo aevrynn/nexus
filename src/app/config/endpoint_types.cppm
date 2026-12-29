@@ -13,10 +13,12 @@ export namespace config {
         openconnect,
         masque_client,
         masque_server,
+        plugin,
     };
 
     [[nodiscard]] constexpr auto endpoint_kind_name(EndpointKind k) noexcept -> std::string_view {
         switch (k) {
+        case EndpointKind::plugin: return "plugin";
         case EndpointKind::wireguard: return "wireguard";
         case EndpointKind::tailscale: return "tailscale";
         case EndpointKind::openvpn_client: return "openvpn-client";
@@ -29,6 +31,7 @@ export namespace config {
     }
 
     [[nodiscard]] constexpr auto parse_endpoint_kind(std::string_view s) noexcept -> std::optional<EndpointKind> {
+        if (s == "plugin") return EndpointKind::plugin;
         if (s == "wireguard") return EndpointKind::wireguard;
         if (s == "tailscale") return EndpointKind::tailscale;
         if (s == "openvpn-client") return EndpointKind::openvpn_client;
@@ -40,7 +43,7 @@ export namespace config {
     }
 
     [[nodiscard]] constexpr auto is_routable_endpoint(EndpointKind k) noexcept -> bool {
-        return k == EndpointKind::wireguard || k == EndpointKind::tailscale ||
+        return k == EndpointKind::plugin || k == EndpointKind::wireguard || k == EndpointKind::tailscale ||
                k == EndpointKind::openvpn_client || k == EndpointKind::openconnect ||
                k == EndpointKind::masque_client;
     }
@@ -309,6 +312,12 @@ export namespace config {
         auto operator==(MasqueServerEndpoint const&) const -> bool = default;
     };
 
+    struct PluginEndpoint {
+        EndpointL3Options l3;
+        PluginSpec spec;
+        auto operator==(PluginEndpoint const&) const -> bool = default;
+    };
+
     using EndpointVariant = std::variant<
         WireGuardEndpoint,
         TailscaleEndpoint,
@@ -316,7 +325,8 @@ export namespace config {
         OpenVpnServerEndpoint,
         OpenConnectEndpoint,
         MasqueClientEndpoint,
-        MasqueServerEndpoint>;
+        MasqueServerEndpoint,
+        PluginEndpoint>;
 
     struct NamedEndpoint {
         std::string name;

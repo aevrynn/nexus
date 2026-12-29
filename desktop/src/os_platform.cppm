@@ -58,7 +58,6 @@ export namespace desktop::os {
         -> std::expected<void, std::string>;
 
     auto chmod_private_dir(std::filesystem::path const& dir) noexcept -> void;
-    auto chmod_private_dir_if_needed(std::filesystem::path const& dir, bool created) noexcept -> void;
     [[nodiscard]] auto secure_verify_private_dir(std::filesystem::path const& dir, std::string_view label)
         -> std::expected<void, std::string>;
     auto ensure_private_db_perms(std::filesystem::path const& db_path) noexcept -> void;
@@ -72,6 +71,16 @@ export namespace desktop::os {
     // Returns true if created, false if already existed, or error message.
     [[nodiscard]] auto create_private_dir_exclusive(std::filesystem::path const& dir)
         -> std::expected<bool, std::string>;
+    [[nodiscard]] inline auto ensure_private_dir(std::filesystem::path const& dir, std::string_view label)
+        -> std::expected<void, std::string> {
+        if (dir.empty()) return std::unexpected(std::string(label) + " is empty");
+        std::error_code ec;
+        if (auto parent = dir.parent_path(); !parent.empty()) std::filesystem::create_directories(parent, ec);
+        if (ec) return std::unexpected(std::string(label) + ": " + ec.message());
+        if (auto created = create_private_dir_exclusive(dir); !created)
+            return std::unexpected(std::string(label) + ": " + created.error());
+        return secure_verify_private_dir(dir, label);
+    }
     auto overwrite_file_zeros(std::filesystem::path const& path, std::size_t len) noexcept -> void;
     [[nodiscard]] auto fill_random_bytes(std::span<unsigned char> out) noexcept -> bool;
 

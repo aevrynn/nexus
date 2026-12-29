@@ -44,14 +44,14 @@ class JobSelection(unittest.TestCase):
 
     def test_shared_client_toolchains(self):
         self.assertEqual(select([".github/actions/build-web/action.yml"]), {"web"})
-        for path in (".github/actions/setup-android/action.yml", "mcpp/android-client/jni.cpp", "scripts/build-android-workspace.sh"):
+        for path in (".github/actions/setup-android/action.yml", "mcpp/android-client/jni.cpp", "scripts/build-android-workspace.sh", "mcpp/android-arm64/mcpp.toml", "scripts/build-android-core.sh"):
             self.assertEqual(select([path]), {"android"})
         self.assertEqual(select([".github/actions/setup-mcpp/action.yml"]), JOBS)
 
     def test_isolated_builds_and_checks(self):
         self.assertEqual(select(["tests/route_mode_control_unit.cpp", "tests/support/route_mode_health.hpp"]), {"core"})
         self.assertEqual(select(["tests/fuzz/fuzz_wire.cpp", "scripts/run-clang-tidy.sh"]), {"quality"})
-        self.assertEqual(select(["tests/control_lifecycle_e2e.py", "tests/control_sse_probe_e2e.py", "mcpp/linux-musl-mimalloc/mcpp.toml"]), {"linux"})
+        self.assertEqual(select(["tests/control_lifecycle_e2e.py", "tests/control_sse_probe_e2e.py", "mcpp/linux-glibc/mcpp.toml"]), {"linux"})
         self.assertEqual(select(["tests/bench_protocols.py", "tests/release_benchmarks.py", "tests/quic_active_migration.py"]), {"linux"})
         self.assertEqual(select(["tests/framed_udp.py", "tests/snell_hopping_dashboard_rule_explain_e2e.py"]), {"linux"})
         self.assertEqual(select(["tests/tun_hot_reload_e2e.py", "tests/soak_handover_stability_e2e.py"]), {"linux"})

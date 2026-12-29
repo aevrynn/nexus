@@ -1,5 +1,4 @@
 // Snell v5 inbound relay (none/http/tls obfs, single-user & multi-user table, TCP reuse, UDP)
-// plus shared replay registry and version dispatch to Snell v6 inbound.
 module relay;
 import std;
 import config;
@@ -21,63 +20,10 @@ import :snell_common;
 import :snell_inbound_core;
 
 namespace relay {
-    struct SnellReplayRegistry {
-        using CachePair = std::pair<std::shared_ptr<snell::ReplayCache<0>>, std::shared_ptr<snell::ReplayCache<0>>>;
-        struct Entry {
-            std::shared_ptr<snell::ReplayCache<0>> replay;
-            std::shared_ptr<snell::ReplayCache<0>> ping_replay;
-            std::uint32_t window;
-            std::size_t cap;
-            snell::Bytes psk;
-            Entry(snell::View key, std::uint32_t seconds, std::size_t main_cap, std::size_t ping_cap)
-                : replay(std::make_shared<snell::ReplayCache<0>>(main_cap)),
-                  ping_replay(std::make_shared<snell::ReplayCache<0>>(ping_cap)),
-                  window(seconds), cap(main_cap), psk(key.begin(), key.end()) {}
-            ~Entry() { crypto::cleanse(psk); }
-        };
-        std::mutex mutex;
-        std::vector<std::unique_ptr<Entry>> entries;
-        auto acquire_caches(snell::View key, std::uint32_t window,
-                            std::optional<std::size_t> replay_cap = std::nullopt) -> std::expected<CachePair, std::string> {
-            std::size_t main_cap = snell::ReplayCache<0>::kDefaultDynamicCap;
-            std::size_t ping_cap = 65536;
-            if (replay_cap) {
-                main_cap = *replay_cap == 0 ? 0
-                    : std::clamp<std::size_t>(*replay_cap, 16, snell::ReplayCache<0>::kUnlimitedDynamicCap);
-                ping_cap = main_cap == 0 ? 0 : std::clamp<std::size_t>(main_cap / 4, 16, main_cap);
-            }
-            std::lock_guard lock(mutex);
-            auto const now = std::chrono::steady_clock::now();
-            std::erase_if(entries, [now](std::unique_ptr<Entry> const& e) {
-                return e->replay.use_count() == 1 && e->ping_replay.use_count() == 1 &&
-                    e->replay->prune_and_empty(now) && e->ping_replay->prune_and_empty(now);
-            });
-            for (auto const& entry : entries) {
-                if (crypto::constant_time_equal(entry->psk, key)) {
-                    if (entry->window != window || entry->cap != main_cap)
-                        return std::unexpected("Snell listeners sharing a PSK require the same replay window and capacity");
-                    return CachePair{entry->replay, entry->ping_replay};
-                }
-            }
-            auto entry = std::make_unique<Entry>(key, window, main_cap, ping_cap);
-            CachePair pair{entry->replay, entry->ping_replay};
-            entries.push_back(std::move(entry));
-            return pair;
-        }
-    };
-
-    auto create_snell_replay_registry() -> std::shared_ptr<SnellReplayRegistry> {
-        return std::make_shared<SnellReplayRegistry>();
-    }
-
     namespace snell_detail {
-        auto acquire_snell_replay_pair(SnellReplayRegistry& registry, snell::View key, std::uint32_t window,
-                                       std::optional<std::size_t> replay_cap)
-            -> std::expected<std::pair<std::shared_ptr<snell::ReplayCache<0>>, std::shared_ptr<snell::ReplayCache<0>>>, std::string> {
-            return registry.acquire_caches(key, window, replay_cap);
-        }
+        auto acquire_snell_replay_pair(SnellReplayRegistry&, snell::View, std::uint32_t, std::optional<std::size_t>)
+            -> std::expected<std::pair<std::shared_ptr<snell::ReplayCache<0>>, std::shared_ptr<snell::ReplayCache<0>>>, std::string>;
     }
-
     namespace {
         using namespace snell_detail;
 
@@ -182,21 +128,15 @@ namespace relay {
             }
         };
     }
-
-    auto make_snell_inbound_factory(config::SnellInbound const& cfg, std::shared_ptr<SnellReplayRegistry> registry)
+#ifdef NEXUS_PROTOCOL_MODULES
+#define make_snell_v5_factory nx_snell_v5
+#endif
+    auto make_snell_v5_factory(config::SnellInbound const& cfg, std::shared_ptr<SnellReplayRegistry> registry)
         -> std::expected<InboundFactory, std::string> {
-        if (!cfg.replay_window_seconds || cfg.replay_window_seconds > 86400)
-            return std::unexpected("invalid Snell replay window");
-        if (cfg.replay_cache_capacity && ((*cfg.replay_cache_capacity > 0 && *cfg.replay_cache_capacity < 16) ||
-            *cfg.replay_cache_capacity > snell::ReplayCache<0>::kUnlimitedDynamicCap))
-            return std::unexpected("invalid Snell replay cache capacity");
-        if (!registry) return std::unexpected("Snell replay registry is required");
-        if (cfg.version == 6) return snell_detail::make_snell_v6_inbound_factory(cfg, std::move(registry));
-        if (cfg.version != 5) return std::unexpected("unsupported Snell inbound version (expected 5 or 6)");
         auto obfs = snell_detail::effective_obfs(cfg.obfs_mode);
         auto credential = snell_detail::load_v5_server_credential(cfg);
         if (!credential) return std::unexpected(credential.error());
-        auto caches = registry->acquire_caches(credential->psk(), cfg.replay_window_seconds, cfg.replay_cache_capacity);
+        auto caches = snell_detail::acquire_snell_replay_pair(*registry, credential->psk(), cfg.replay_window_seconds, cfg.replay_cache_capacity);
         if (!caches) return std::unexpected(caches.error());
         std::vector<std::string> names;
         names.reserve(cfg.users.size());

@@ -8,6 +8,7 @@ import encoding.base64;
 import encoding.hex;
 import functional;
 import glaze;
+import provider.import_policy;
 import platform.ip_address;
 import platform.os_fs;
 import provider.secret_file;
@@ -32,6 +33,7 @@ namespace provider::ws_detail {
 
         auto check_untrusted_node(glaze::KdlNode const& node, UntrustedCtx ctx)
             -> std::expected<void, std::string> {
+            if (plugin_directive(node)) return provider_error("sandbox rejected untrusted plugin");
             auto const& nm = node.name;
             if (nm == "services" || nm == "certificate-providers" || nm == "proxy-providers")
                 return provider_error("sandbox rejected untrusted privileged block: ", nm);

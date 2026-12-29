@@ -141,7 +141,7 @@ export namespace cli::run_detail {
                 else if constexpr (std::same_as<T, config::SshOutbound>) meta.type = "ssh";
                 else if constexpr (std::same_as<T, config::NaiveOutbound>) meta.type = "naive";
                 else if constexpr (std::same_as<T, config::TcpProxyOutbound>)
-                    meta.type = value.protocol == config::TcpProxyProtocol::http_connect ? "http" : "socks5";
+                    meta.type = value.protocol == config::TcpProxyProtocol::plugin ? "plugin" : value.protocol == config::TcpProxyProtocol::http_connect ? "http" : "socks5";
                 return false;
             })) return meta;
         }

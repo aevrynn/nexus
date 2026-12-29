@@ -1,5 +1,10 @@
 module relay;
 import std;
+import net.udp_socket;
+import relay.principal_limits;
+import relay.session_quota;
+import rules;
+import sniff.route_tcp;
 import dns.tls_query;
 import dns.https_query;
 import dns.quic_query;
@@ -389,6 +394,7 @@ namespace relay {
                 this->runtime_mode=parent.runtime_mode;
                 this->policy.set_runtime_mode(this->runtime_mode);
                 this->credentials=parent.credentials;
+                this->inbound_plugin=parent.inbound_plugin;
                 this->fixed_tcp_target=parent.fixed_tcp_target;
                 this->fixed_unix_target=parent.fixed_unix_target;
                 session_resources.udp_advertise=parent.session_resources.udp_advertise;

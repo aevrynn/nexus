@@ -119,7 +119,7 @@ namespace packet {
             if (remaining <= 0) return false;
             abi::pollfd fd{policy.native_handle(), abi::POLLIN, 0};
             int ready = abi::poll(&fd, 1, static_cast<int>(remaining));
-            if (ready < 0 && std::error_code(*abi::__errno_location(), std::generic_category()) == std::errc::interrupted)
+            if (ready < 0 && abi::last_error() == std::errc::interrupted)
                 continue;
             if (ready <= 0 || !(fd.revents & abi::POLLIN) || !policy.observe()) return false;
         }

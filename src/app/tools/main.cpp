@@ -112,6 +112,9 @@ namespace {
 #ifdef NEXUS_ENABLE_OPENVPN
         features.push_back("openvpn");
 #endif
+#ifdef MCPP_FEATURE_SNELL
+        features.push_back("snell");
+#endif
 #ifdef NEXUS_ENABLE_OPENCONNECT
         features.push_back("openconnect");
 #endif

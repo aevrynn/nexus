@@ -11,14 +11,15 @@ import state.core;
 import encoding.base64_key;
 import cli.tailscale_outbound;
 import cli.vpn_dns_bridge;
-
+#ifdef NEXUS_ENABLE_WIREGUARD
+import cli.plugin_endpoint;
+#endif
 namespace cli {
     namespace {
         struct SecretKey {
             std::array<std::uint8_t,32> bytes{};
             ~SecretKey() { utility::secure_zero(bytes.data(),bytes.size()); }
         };
-
         [[gnu::cold,gnu::noinline]] auto configuration_error(std::string_view prefix,std::string_view detail)
             -> std::unexpected<std::string> {
             std::string message;
@@ -26,13 +27,11 @@ namespace cli {
             message.append(prefix).append(detail);
             return std::unexpected(std::move(message));
         }
-
         // Record the actual factory slot at registration. Apply detours only
         // after the last endpoint so forward references remain valid.
         struct OutboundRegistration {
             relay::Server& server;
             std::vector<relay::OutboundDetour> detours{};
-
             auto finish(std::expected<std::size_t,std::string> const& added,
                         std::optional<std::size_t> detour, std::string_view prefix,
                         config::MultiplexConfig const* multiplex=nullptr) -> std::expected<void,std::string> {
@@ -45,7 +44,6 @@ namespace cli {
                 return {};
             }
         };
-
         auto configure_server_base(relay::Server& server, config::Config const& config,
             std::span<DnsProtection const> protection, std::uint64_t config_generation) -> std::expected<void, std::string> {
             cli::ensure_vpn_dns_bridge_registered();
@@ -63,7 +61,6 @@ namespace cli {
             return {};
         }
     }
-
     auto build_relay_dns_routing(config::DnsRouting const& cfg,
         std::span<DnsProtection const> protection, std::uint64_t config_generation) -> relay::DnsRouting {
         relay::DnsRouting routing;
@@ -140,7 +137,6 @@ namespace cli {
         for (auto const& rule : cfg.rules) routing.rules.push_back(rule);
         return routing;
     }
-
     auto configure_outbounds(relay::Server& server,config::Config const& config,std::span<DnsProtection const> protection,
         std::uint64_t config_generation) -> std::expected<void,std::string> {
         using ::encoding::decode_key;
@@ -262,6 +258,15 @@ namespace cli {
             if (auto target=ep.detour_index()) registration.detours.push_back({endpoint_index,*target});
             ++endpoint_index;
             switch (ep.kind) {
+            case config::EndpointKind::plugin: {
+#ifdef NEXUS_ENABLE_WIREGUARD
+                auto const& p = std::get<config::PluginEndpoint>(ep.config);
+                if (auto r = plugin_endpoint::prepare(server, p.spec, p.l3.mtu); !r) return configuration_error("plugin endpoint: ", r.error());
+                break;
+#else
+                return std::unexpected("plugin endpoint requires mesh support");
+#endif
+            }
             case config::EndpointKind::wireguard:
                 if (auto r = server.add_wireguard(std::get<config::WireGuardEndpoint>(ep.config)); !r)
                     return configuration_error("WireGuard endpoint configuration: ",r.error());
@@ -316,7 +321,6 @@ namespace cli {
         }
         return {};
     }
-
     auto build_shared_outbounds(config::Config const& config, std::span<DnsProtection const> protection,
         config::TorServiceConfig const* tor_service, std::uint64_t config_generation) -> std::expected<relay::SharedOutboundsHandle, std::string> {
         auto builder = relay::Server::create_routing_only();
@@ -329,11 +333,9 @@ namespace cli {
         ts_slot.publish(*shared);
         return *shared;
     }
-
     auto outbounds_config_generation(relay::SharedOutboundsHandle const& handle) noexcept -> std::uint64_t {
         return handle ? handle->config_generation() : 0;
     }
-
     auto configure_outbounds(relay::Server& server, config::Config const& config,
         std::span<DnsProtection const> protection, relay::SharedOutboundsHandle shared,
         std::uint64_t config_generation) -> std::expected<void, std::string> {
@@ -343,7 +345,6 @@ namespace cli {
             return configuration_error("configuration: ",attached.error());
         return {};
     }
-
     namespace {
         using SecretHashes = std::vector<std::pair<std::string, std::string>>;
         auto hash_secret_paths(std::vector<std::string>& paths, SecretHashes const& extra_hashes = {},
@@ -353,7 +354,6 @@ namespace cli {
                 [](auto const& a, auto const& b) { return a.first == b.first; }), prehashed.end());
             std::ranges::sort(paths);
             paths.erase(std::unique(paths.begin(), paths.end()), paths.end());
-            // Merge the two sorted runs directly into the canonical path/NUL/digest stream.
             // A hosts file already read by the resolver must use that exact digest.
             std::string summary;
             summary.reserve((prehashed.size() + paths.size() + extra_hashes.size()) * 64);

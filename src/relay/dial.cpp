@@ -1,6 +1,8 @@
 module relay;
 import proxy.v4;
 import std;
+import dns.corosio_resolver;
+import net.udp_socket;
 import relay.request_backend;
 import relay.tun_tcp_resets;
 import rules;

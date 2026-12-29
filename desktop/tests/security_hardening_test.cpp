@@ -178,6 +178,7 @@ namespace {
         auto text = desktop::read_ovpn_file(profile);
         expect(text && *text == advanced, "bounded profile read preserves content");
         auto converted = desktop::convert_ovpn(*text, dir / "secrets");
+        if (!converted) expect(false, converted.error());
         expect(converted && converted->outbounds.size() == 1, "advanced OpenVPN import");
         auto const& ovpn = converted->outbounds.front();
         expect(ovpn.kind == "custom_kdl" && ovpn.custom_kdl.contains("route 0.0.0.0") &&

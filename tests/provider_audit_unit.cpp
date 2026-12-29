@@ -339,6 +339,22 @@ rules:
               "parse_provider_manifest rejects typo provider alongside valid use");
         std::map<std::string, std::vector<std::pair<std::string, std::string>>> pmap;
         pmap["work"] = {{"edge", "  outbound \"edge\" type=\"socks5\" {\n    server host=\"198.51.100.1\" port=1080\n  }\n"}};
+        constexpr std::string_view local = "outbounds { direct; }";
+        decltype(pmap) injected;
+        for (auto entry : {R"(plugin "edge" { library "/tmp/edge.so"; })",
+                           R"(outbound "edge" type="plugin" { library "/tmp/edge.so"; })"}) {
+            injected["work"] = {{"edge", entry}};
+            auto blocked = provider::expand_providers_in_kdl(local, injected);
+            check(!blocked && blocked.error().contains("plugin"), "provider cannot install native code");
+        }
+        auto local_plugin = provider::expand_providers_in_kdl(R"(outbounds { direct; plugin "native"; })", pmap);
+        check(local_plugin && local_plugin->contains("native"), "local plugin retained during provider expansion");
+        auto remote = provider::parse_subscription(R"({"outbounds":[{"type":"direct"},{"type":"plugin"}]})",
+                                                   provider::ProviderFormat::singbox_json);
+        check(!remote && remote.error().contains("plugin"), "mixed subscription rejects native plugin");
+        auto lines = provider::parse_subscription("trojan://pw@proxy.example:443\nplugin://native",
+                                                  provider::ProviderFormat::uri_list);
+        check(!lines && lines.error().contains("plugin"), "mixed URI list rejects native plugin");
         auto expanded = provider::expand_providers_in_kdl(kTypoKdl, pmap);
         check(!expanded.has_value() && expanded.error().contains("bakcup"),
               "expand_providers_in_kdl fails closed on unknown provider use");

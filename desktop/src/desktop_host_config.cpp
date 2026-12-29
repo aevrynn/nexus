@@ -284,9 +284,7 @@ namespace desktop {
             (void)std::filesystem::remove(path, ec);
             return !ec || ec == std::errc::no_such_file_or_directory;
         }
-        bool const created = std::filesystem::create_directories(secrets_dir, ec);
-        if (ec) return false;
-        os::chmod_private_dir_if_needed(secrets_dir, created);
+        if (!os::ensure_private_dir(secrets_dir, "sync secrets")) return false;
         return os::write_file_atomic_0600(path, *payload_json);
     }
 

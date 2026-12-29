@@ -152,15 +152,22 @@ jobs:
     if: ${{ needs.audit.outputs.android == 'true' }}
     name: Android APK, unit and screenshot tests (arm64-v8a)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-android
+      - name: Build the Bionic VPN client for arm64-v8a
+        run: bash scripts/build-android-core.sh dist-android-core/nxp-arm64
       - name: Run Android unit and screenshot tests and assemble debug APK
         working-directory: android
+        env:
+          NEXUS_CORE_BIN: ${{ github.workspace }}/dist-android-core/nxp-arm64
         run: >-
           ./gradlew :core-bridge:testDebugUnitTest :app:testDebugUnitTest
           :app:testDebugScreenshotTestDefaultTestSuite :app:assembleDebug --no-daemon
+      - name: Verify the packaged forwarding executable
+        run: |
+          unzip -p android/app/build/outputs/apk/debug/app-debug.apk lib/arm64-v8a/libnxp.so | cmp dist-android-core/nxp-arm64 -
       - uses: actions/upload-artifact@v7
         if: success()
         with:
@@ -389,11 +396,11 @@ jobs:
           cmp desktop/ui/icons/nexus-prism.svg "$out/Nexus.app/Contents/Resources/nexus-desktop.svg"
           python3 tests/workspace_library.py "$out/Nexus.app/Contents/Frameworks/libnexus_workspace.dylib"
 
-  linux-musl-build:
+  linux-glibc-build:
     needs: audit
     if: ${{ needs.audit.outputs.linux == 'true' }}
-    name: Linux static ${{ matrix.binary }} (x86_64 musl + mimalloc)
-    runs-on: ubuntu-latest
+    name: Linux ${{ matrix.binary }} (x86_64 glibc)
+    runs-on: ubuntu-24.04
     timeout-minutes: 50
     strategy:
       fail-fast: false
@@ -401,17 +408,17 @@ jobs:
         binary: [nxd, nxp]
     steps:
       - uses: actions/checkout@v7
-      - name: Fingerprint static core inputs
+      - name: Fingerprint core inputs
         id: inputs
         run: |
           echo "digest=$(bash scripts/ci-core-fingerprint.sh)" >> "$GITHUB_OUTPUT"
-      - name: Reuse identical static core on pushes and pull requests
+      - name: Reuse identical core on pushes and pull requests
         id: binary
         if: github.event_name == 'push' || github.event_name == 'pull_request'
         uses: actions/cache@v6
         with:
-          path: dist-musl/
-          key: musl-x86_64-v2-${{ matrix.binary }}-${{ steps.inputs.outputs.digest }}
+          path: dist-glibc/
+          key: glibc-x86_64-v2-${{ matrix.binary }}-${{ steps.inputs.outputs.digest }}
       - name: Install pinned mcpp & validate xpkg descriptors
         if: steps.binary.outputs.cache-hit != 'true'
         uses: ./.github/actions/setup-mcpp
@@ -425,102 +432,102 @@ jobs:
             ~/.mcpp/registry
             ~/.mcpp/cache
             ~/.mcpp/indices
-            mcpp/linux-musl-mimalloc/.mcpp
-          key: musl-mcpp-v${{ env.MCPP_VER }}-${{ hashFiles('mcpp.lock', 'mcpp/linux-musl-mimalloc/mcpp.*', 'mcpp/linux-musl-mimalloc/build.mcpp', 'mcpp/linux-musl-mimalloc/mimalloc-dep/mcpp.toml', 'mcpp/linux-musl-mimalloc/mimalloc-dep/src/**', 'scripts/*linux-musl-mimalloc*.sh', '3rdparty/mcpp-index/**/*.lua', '3rdparty/patches/**') }}
+            mcpp/linux-glibc/.mcpp
+          key: glibc-mcpp-v${{ env.MCPP_VER }}-${{ hashFiles('mcpp.lock', 'mcpp/linux-glibc/mcpp.*', 'mcpp/linux-glibc/build.mcpp', 'scripts/*linux-glibc*.sh', '3rdparty/mcpp-index/**/*.lua', '3rdparty/patches/**') }}
           restore-keys: |
-            musl-mcpp-v${{ env.MCPP_VER }}-
-      - name: Cache Linux musl incremental mcpp build
+            glibc-mcpp-v${{ env.MCPP_VER }}-
+      - name: Cache Linux glibc incremental mcpp build
         if: steps.binary.outputs.cache-hit != 'true'
         uses: actions/cache@v6
         with:
-          path: ~/.mcpp/musl-build-cache
-          key: musl-build-v3-${{ matrix.binary }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ hashFiles('mcpp.toml', 'mcpp.lock', 'mcpp/linux-musl-mimalloc/mcpp.*', 'mcpp/linux-musl-mimalloc/build.mcpp', 'mcpp/linux-musl-mimalloc/mimalloc-dep/mcpp.toml', 'mcpp/linux-musl-mimalloc/mimalloc-dep/src/**', 'scripts/*linux-musl-mimalloc*.sh', '3rdparty/**', 'src/**') }}
+          path: ~/.mcpp/build-cache
+          key: glibc-build-v3-${{ matrix.binary }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ hashFiles('mcpp.toml', 'mcpp.lock', 'mcpp/linux-glibc/mcpp.*', 'mcpp/linux-glibc/build.mcpp', 'scripts/*linux-glibc*.sh', '3rdparty/**', 'src/**') }}
           restore-keys: |
-            musl-build-v3-${{ matrix.binary }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-
-      - name: Build static musl binary
+            glibc-build-v3-${{ matrix.binary }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-
+      - name: Build glibc binary
         if: steps.binary.outputs.cache-hit != 'true'
         env:
           BINARY: ${{ matrix.binary }}
         run: |
-          export NEXUS_MUSL_BUILD_CACHE="$HOME/.mcpp/musl-build-cache"
-          mkdir -p dist-musl "$NEXUS_MUSL_BUILD_CACHE"
+          mkdir -p dist-glibc
           flags=()
           if [[ "$BINARY" == nxp ]]; then flags+=(--client-only); else flags+=(--split-tools); fi
-          bash scripts/build-linux-musl-mimalloc.sh --engine docker --arch x86_64 \
-            --profile release --features io-uring "${flags[@]}" --out "dist-musl/$BINARY"
+          bash scripts/build-linux-glibc.sh --arch x86_64 \
+            --profile release --features io-uring "${flags[@]}" --out "dist-glibc/$BINARY"
       - name: Record the checksum before parallel verification
-        working-directory: dist-musl
+        working-directory: dist-glibc
         env:
           BINARY: ${{ matrix.binary }}
         run: |
-          files=("$BINARY")
+          files=("$BINARY" "$BINARY-snell.so" "$BINARY-openconnect.so")
           if [[ "$BINARY" == nxd ]]; then files+=(nxc); fi
           sha256sum "${files[@]}" > "$BINARY.sha256"
       - uses: ./.github/actions/upload-build
         with:
-          name: musl-build-${{ matrix.binary }}
-          path: dist-musl/*
+          name: glibc-build-${{ matrix.binary }}
+          path: dist-glibc/*
           retention-days: 1
 
-  linux-musl-static:
-    name: Verify static cores and management tools (io_uring/epoll)
+  linux-glibc-verify:
+    name: Verify cores and management tools (io_uring/epoll)
     env:
-      NEXUS_TOOLS_BIN: ${{ github.workspace }}/dist-musl/nxc
-    needs: [linux-musl-build]
-    runs-on: ubuntu-latest
+      NEXUS_TOOLS_BIN: ${{ github.workspace }}/dist-glibc/nxc
+    needs: [linux-glibc-build]
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          pattern: musl-build-*
+          pattern: glibc-build-*
           merge-multiple: true
-          path: dist-musl
+          path: dist-glibc
       - name: Verify the service, tools and client digests
-        working-directory: dist-musl
+        working-directory: dist-glibc
         run: |
           sha256sum -c nxd.sha256 nxp.sha256
           chmod +x nxd nxp nxc
       - name: Verify runtime io_uring -> epoll fallback (NEXUS_IO_BACKEND=epoll)
         run: |
-          dist-musl/nxd --version --json | grep -q '"io-uring"'
-          NEXUS_IO_BACKEND=epoll dist-musl/nxd --version --json | tee /dev/stderr | grep -q '"backend":"epoll"'
-          NEXUS_IO_BACKEND=epoll dist-musl/nxp --version --json | tee /dev/stderr | grep -q '"backend":"epoll"'
-          NEXUS_IO_BACKEND=epoll dist-musl/nxp --version --json | grep -q '"client-only"'
-          python3 tests/runtime_entry.py dist-musl/nxd --tools "$NEXUS_TOOLS_BIN"
-          python3 tests/runtime_entry.py dist-musl/nxp --client
-          NEXUS_IO_BACKEND=epoll python3 tests/config_boundary_cli_e2e.py dist-musl/nxd
-          NEXUS_IO_BACKEND=epoll python3 tests/provider_watch_cli.py dist-musl/nxd
+          dist-glibc/nxd --version --json | grep -q '"io-uring"'
+          NEXUS_IO_BACKEND=epoll dist-glibc/nxd --version --json | tee /dev/stderr | grep -q '"backend":"epoll"'
+          NEXUS_IO_BACKEND=epoll dist-glibc/nxp --version --json | tee /dev/stderr | grep -q '"backend":"epoll"'
+          NEXUS_IO_BACKEND=epoll dist-glibc/nxp --version --json | grep -q '"client-only"'
+          python3 tests/runtime_entry.py dist-glibc/nxd --tools "$NEXUS_TOOLS_BIN"
+          python3 tests/runtime_entry.py dist-glibc/nxp --client
+          NEXUS_IO_BACKEND=epoll python3 tests/protocol_plugin_e2e.py dist-glibc/nxd
+          NEXUS_IO_BACKEND=epoll python3 tests/config_boundary_cli_e2e.py dist-glibc/nxd
+          NEXUS_IO_BACKEND=epoll python3 tests/provider_watch_cli.py dist-glibc/nxd
           TMP_SMOKE="$(mktemp -d)"
-          NEXUS_IO_BACKEND=epoll python3 scripts/pgo-train-loopback.py dist-musl/nxp \
-            --profraw-dir "$TMP_SMOKE" --client-only --server-binary dist-musl/nxd --allow-empty-profraw
+          NEXUS_IO_BACKEND=epoll python3 scripts/pgo-train-loopback.py dist-glibc/nxp \
+            --profraw-dir "$TMP_SMOKE" --client-only --server-binary dist-glibc/nxd --allow-empty-profraw
           rm -rf "$TMP_SMOKE"
-          python3 tests/corpus_cli_replay.py dist-musl/nxd "$NEXUS_TOOLS_BIN"
-          NEXUS_IO_BACKEND=epoll python3 tests/control_lifecycle_e2e.py dist-musl/nxd
-          NEXUS_IO_BACKEND=epoll python3 tests/control_sse_probe_e2e.py dist-musl/nxd
-          NEXUS_IO_BACKEND=epoll python3 tests/quic_active_migration.py dist-musl/nxd
-          NEXUS_IO_BACKEND=epoll python3 tests/xudp_handover.py dist-musl/nxd
-          NEXUS_IO_BACKEND=epoll python3 tests/framed_udp.py dist-musl/nxd
-          NEXUS_IO_BACKEND=epoll NEXUS_BIN="$PWD/dist-musl/nxd" python3 tests/snell_hopping_dashboard_rule_explain_e2e.py --transports-only
-          NEXUS_IO_BACKEND=epoll python3 tests/bench_ss2022_udp.py dist-musl/nxd --packets 128 --window 8
-          NEXUS_IO_BACKEND=epoll python3 tests/bench_fixed_udp.py dist-musl/nxd --sessions 64 --burst 8
+          python3 tests/corpus_cli_replay.py dist-glibc/nxd "$NEXUS_TOOLS_BIN"
+          NEXUS_IO_BACKEND=epoll python3 tests/control_lifecycle_e2e.py dist-glibc/nxd
+          NEXUS_IO_BACKEND=epoll python3 tests/control_sse_probe_e2e.py dist-glibc/nxd
+          NEXUS_IO_BACKEND=epoll python3 tests/quic_active_migration.py dist-glibc/nxd
+          NEXUS_IO_BACKEND=epoll python3 tests/xudp_handover.py dist-glibc/nxd
+          NEXUS_IO_BACKEND=epoll python3 tests/framed_udp.py dist-glibc/nxd
+          NEXUS_IO_BACKEND=epoll NEXUS_BIN="$PWD/dist-glibc/nxd" python3 tests/snell_hopping_dashboard_rule_explain_e2e.py --transports-only
+          NEXUS_IO_BACKEND=epoll python3 tests/bench_ss2022_udp.py dist-glibc/nxd --packets 128 --window 8
+          NEXUS_IO_BACKEND=epoll python3 tests/bench_fixed_udp.py dist-glibc/nxd --sessions 64 --burst 8
           g++ -std=c++20 -O3 -pthread -Wall -Wextra -Werror tests/bench/loopback.cpp -o "$RUNNER_TEMP/nexus-load"
-          NEXUS_IO_BACKEND=epoll python3 tests/bench_native.py --nexus dist-musl/nxd \
+          NEXUS_IO_BACKEND=epoll python3 tests/bench_native.py --nexus dist-glibc/nxd \
             --load "$RUNNER_TEMP/nexus-load" --mib 16 --connections 64 --memory-connections 32
-          if dist-musl/nxd --version --json | grep -q '"backend":"io_uring"'; then
-            python3 tests/quic_active_migration.py dist-musl/nxd
-            python3 tests/xudp_handover.py dist-musl/nxd
-            python3 tests/release_benchmarks.py dist-musl/nxd target/benchmark-smoke
+          if dist-glibc/nxd --version --json | grep -q '"backend":"io_uring"'; then
+            python3 tests/quic_active_migration.py dist-glibc/nxd
+            python3 tests/xudp_handover.py dist-glibc/nxd
+            python3 tests/release_benchmarks.py dist-glibc/nxd target/benchmark-smoke
           else
-            NEXUS_IO_BACKEND=epoll python3 tests/bench_xudp.py dist-musl/nxd
+            NEXUS_IO_BACKEND=epoll python3 tests/bench_xudp.py dist-glibc/nxd
           fi
-      - name: Record static core sizes and checksums
+      - name: Record core sizes and checksums
         shell: bash
-        working-directory: dist-musl
+        working-directory: dist-glibc
         run: |
-          sha256sum nxd nxp nxc | tee SHA256SUMS
+          sha256sum nxd nxp nxc *.so | tee SHA256SUMS
           {
-            echo '### Linux x86_64 static binaries (musl + mimalloc, no desktop GUI)'
+            echo '### Linux x86_64 binaries (glibc, no desktop GUI)'
             echo
             echo '| Binary | Bytes | MiB |'
             echo '| --- | ---: | ---: |'
@@ -530,24 +537,25 @@ jobs:
         run: NEXUS_IO_BACKEND=epoll python3 tests/rules_format.py "$NEXUS_TOOLS_BIN"
       - name: Check TUN reloads, mobile socket policy and mixed traffic in isolated Linux namespaces
         run: |
-          sudo env NEXUS_IO_BACKEND=epoll python3 tests/tun_hot_reload_e2e.py dist-musl/nxd
-          sudo env NEXUS_IO_BACKEND=epoll python3 tests/tun_mobile_e2e.py dist-musl/nxp
-          sudo env NEXUS_IO_BACKEND=epoll python3 tests/soak_handover_stability_e2e.py dist-musl/nxd --isolated --duration 6
-      - name: Upload Linux x86_64 static musl + mimalloc artifacts
+          sudo env NEXUS_IO_BACKEND=epoll python3 tests/tun_hot_reload_e2e.py dist-glibc/nxd
+          sudo env NEXUS_IO_BACKEND=epoll python3 tests/tun_mobile_e2e.py dist-glibc/nxp
+          sudo env NEXUS_IO_BACKEND=epoll python3 tests/soak_handover_stability_e2e.py dist-glibc/nxd --isolated --duration 6
+      - name: Upload Linux x86_64 glibc artifacts
         uses: ./.github/actions/upload-build
         with:
-          name: nexus-linux-x86_64-musl-mimalloc
+          name: nexus-linux-x86_64-glibc
           path: |
-            dist-musl/nxd
-            dist-musl/nxp
-            dist-musl/nxc
-            dist-musl/SHA256SUMS
+            dist-glibc/nxd
+            dist-glibc/nxp
+            dist-glibc/nxc
+            dist-glibc/*.so
+            dist-glibc/SHA256SUMS
 
   linux-peers:
     needs: audit
     if: needs.audit.outputs.peers == 'true'
     name: Build sing-box testing and verify Xray-core
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -576,28 +584,28 @@ jobs:
           retention-days: 3
 
   linux-live:
-    needs: [audit, linux-musl-build, linux-peers]
+    needs: [audit, linux-glibc-build, linux-peers]
     if: needs.audit.outputs.peers == 'true'
     name: Workspace, independent peers & network handover
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 80
     env:
       NEXUS_IO_BACKEND: epoll
-      NEXUS_BIN: ${{ github.workspace }}/dist-musl/nxd
-      NEXUS_TOOLS_BIN: ${{ github.workspace }}/dist-musl/nxc
+      NEXUS_BIN: ${{ github.workspace }}/dist-glibc/nxd
+      NEXUS_TOOLS_BIN: ${{ github.workspace }}/dist-glibc/nxc
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: musl-build-nxd
-          path: dist-musl
+          name: glibc-build-nxd
+          path: dist-glibc
       - uses: actions/download-artifact@v8
         with:
           name: linux-interop-peers
           path: ${{ runner.temp }}/peers
-      - name: Check static core and independent peers
+      - name: Check core and independent peers
         run: |
-          (cd dist-musl && sha256sum -c nxd.sha256)
+          (cd dist-glibc && sha256sum -c nxd.sha256)
           chmod +x "$NEXUS_BIN" "$NEXUS_TOOLS_BIN"
           (cd "$RUNNER_TEMP/peers" && sha256sum -c SHA256SUMS && chmod +x sing-box xray)
           echo "$RUNNER_TEMP/peers" >> "$GITHUB_PATH"
@@ -638,7 +646,7 @@ jobs:
     name: Linux Desktop GUI and test binaries
     needs: audit
     if: ${{ needs.audit.outputs.linux == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
@@ -659,7 +667,7 @@ jobs:
           key: desktop-linux-mcpp-v${{ env.MCPP_VER }}-${{ hashFiles('desktop/mcpp.toml', 'desktop/mcpp.lock', 'desktop/build.mcpp', '3rdparty/mcpp-index/pkgs/s/slint-cpp-sdk.lua') }}
           restore-keys: |
             desktop-linux-mcpp-v${{ env.MCPP_VER }}-
-            musl-mcpp-v${{ env.MCPP_VER }}-
+            glibc-mcpp-v${{ env.MCPP_VER }}-
       - name: Cache Desktop Linux incremental mcpp build
         uses: actions/cache@v6
         with:
@@ -701,8 +709,8 @@ jobs:
 
   linux-desktop-tests:
     name: Desktop tests against the bundled Linux client
-    needs: [linux-musl-static, linux-desktop-build]
-    runs-on: ubuntu-latest
+    needs: [linux-glibc-verify, linux-desktop-build]
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
@@ -717,47 +725,47 @@ jobs:
           key: desktop-linux-mcpp-v${{ env.MCPP_VER }}-${{ hashFiles('desktop/mcpp.toml', 'desktop/mcpp.lock', 'desktop/build.mcpp', '3rdparty/mcpp-index/pkgs/s/slint-cpp-sdk.lua') }}
           restore-keys: |
             desktop-linux-mcpp-v${{ env.MCPP_VER }}-
-            musl-mcpp-v${{ env.MCPP_VER }}-
+            glibc-mcpp-v${{ env.MCPP_VER }}-
       - uses: actions/download-artifact@v8
         with:
-          name: nexus-linux-x86_64-musl-mimalloc
-          path: dist-musl
+          name: nexus-linux-x86_64-glibc
+          path: dist-glibc
       - uses: actions/download-artifact@v8
         with:
           name: nexus-desktop-tests
           path: target
       - name: Run archived Workspace v2 tests with the bundled client
         run: |
-          chmod +x dist-musl/nxp
+          chmod +x dist-glibc/nxp
           cd desktop
-          NEXUS_DISABLE_NATIVE_TRAY=1 NEXUS_CORE_BIN="$PWD/../dist-musl/nxp" \
+          NEXUS_DISABLE_NATIVE_TRAY=1 NEXUS_CORE_BIN="$PWD/../dist-glibc/nxp" \
             mcpp --locked test --strict --archive ../target/desktop-tests.tar
 
   linux-desktop-pkg:
     name: Linux Desktop split .deb and .rpm verification
-    needs: [linux-musl-static, linux-desktop-build]
-    runs-on: ubuntu-latest
+    needs: [linux-glibc-verify, linux-desktop-build]
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: nexus-linux-x86_64-musl-mimalloc
-          path: dist-musl
+          name: nexus-linux-x86_64-glibc
+          path: dist-glibc
       - uses: actions/download-artifact@v8
         with:
           name: nexus-linux-desktop-bin
           path: dist-desktop
       - name: Install Linux packaging and verification tools
         run: |
-          chmod +x dist-musl/nxd dist-musl/nxc dist-musl/nxp dist-desktop/nxui
+          chmod +x dist-glibc/nxd dist-glibc/nxc dist-glibc/nxp dist-desktop/nxui
           sudo apt-get update -qq
           sudo apt-get install -y -qq dpkg-dev rpm patchelf libfontconfig1 libfreetype6 \
             libxkbcommon0 libgbm1 libinput10 libudev1
       - name: Build & verify split .deb and .rpm packages in parallel
         shell: bash
         run: |
-          args=(--core-bin dist-musl/nxd --tools-bin dist-musl/nxc --client-bin dist-musl/nxp
+          args=(--core-bin dist-glibc/nxd --tools-bin dist-glibc/nxc --client-bin dist-glibc/nxp
                 --desktop-bin dist-desktop/nxui --version 0.1.0)
           if [[ -f dist-desktop/libslint_cpp.so ]]; then
             args+=(--slint-lib dist-desktop/libslint_cpp.so)
@@ -783,8 +791,8 @@ jobs:
 
   arch-pkg:
     name: Arch Linux Split Packages (nexus + nexus-tools + nexus-desktop)
-    needs: [linux-musl-static, linux-desktop-build]
-    runs-on: ubuntu-latest
+    needs: [linux-glibc-verify, linux-desktop-build]
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     container:
       image: archlinux:base-devel
@@ -797,21 +805,21 @@ jobs:
           id -u builder >/dev/null 2>&1 || useradd -m builder
           git config --system --add safe.directory '*'
       - uses: actions/checkout@v7
-      - name: Download static musl cores & Linux desktop binary
+      - name: Download glibc cores & Linux desktop binary
         uses: actions/download-artifact@v8
         with:
-          name: nexus-linux-x86_64-musl-mimalloc
-          path: dist-musl
+          name: nexus-linux-x86_64-glibc
+          path: dist-glibc
       - uses: actions/download-artifact@v8
         with:
           name: nexus-linux-desktop-bin
           path: dist-desktop
       - name: Package split nexus, nexus-tools & nexus-desktop .pkg.tar.zst as builder
         run: |
-          chmod +x dist-musl/nxd dist-musl/nxc dist-musl/nxp dist-desktop/nxui
+          chmod +x dist-glibc/nxd dist-glibc/nxc dist-glibc/nxp dist-desktop/nxui
           rm -rf /tmp/nexus-arch-work "$GITHUB_WORKSPACE/dist-arch"
           mkdir -p /tmp/nexus-arch-work/out "$GITHUB_WORKSPACE/dist-arch"
-          chown -R builder:builder /tmp/nexus-arch-work "$GITHUB_WORKSPACE/dist-musl" "$GITHUB_WORKSPACE/dist-desktop"
+          chown -R builder:builder /tmp/nexus-arch-work "$GITHUB_WORKSPACE/dist-glibc" "$GITHUB_WORKSPACE/dist-desktop"
           su - builder -c "
             set -euo pipefail
             SLINT_ARG=()
@@ -819,9 +827,9 @@ jobs:
               SLINT_ARG=(--slint-lib '$GITHUB_WORKSPACE/dist-desktop/libslint_cpp.so')
             fi
             bash '$GITHUB_WORKSPACE/scripts/package-linux-arch.sh' \
-              --core-bin '$GITHUB_WORKSPACE/dist-musl/nxd' \
-              --tools-bin '$GITHUB_WORKSPACE/dist-musl/nxc' \
-              --client-bin '$GITHUB_WORKSPACE/dist-musl/nxp' \
+              --core-bin '$GITHUB_WORKSPACE/dist-glibc/nxd' \
+              --tools-bin '$GITHUB_WORKSPACE/dist-glibc/nxc' \
+              --client-bin '$GITHUB_WORKSPACE/dist-glibc/nxp' \
               --desktop-bin '$GITHUB_WORKSPACE/dist-desktop/nxui' \
               \"\${SLINT_ARG[@]}\" \
               --version 0.1.0 \
@@ -833,9 +841,9 @@ jobs:
       - name: Install all three Arch packages and check file ownership
         run: |
           pacman -U --noconfirm "$GITHUB_WORKSPACE"/dist-arch/*.pkg.tar.zst
-          cmp dist-musl/nxd /usr/bin/nxd
-          cmp dist-musl/nxc /usr/bin/nxc
-          cmp dist-musl/nxp /usr/lib/nexus-desktop/nxp
+          cmp dist-glibc/nxd /usr/bin/nxd
+          cmp dist-glibc/nxc /usr/bin/nxc
+          cmp dist-glibc/nxp /usr/lib/nexus-desktop/nxp
           python3 tests/runtime_entry.py /usr/bin/nxd --tools /usr/bin/nxc
           NEXUS_IO_BACKEND=epoll /usr/bin/nxd --version --json | grep -q '"backend":"epoll"'
           /usr/lib/nexus-desktop/nxp --version --json | grep -q '"client-only"'
@@ -845,6 +853,7 @@ jobs:
           test -f /usr/lib/systemd/system/nxd@.service
           test -f /usr/lib/systemd/system/nxc-acme.service
           test -f /usr/include/nexus/core_c_api.h
+          test -f /usr/include/nexus/protocol_plugin.h
           test -f /usr/share/applications/nexus-desktop.desktop
           cmp desktop/ui/icons/nexus-prism.svg /usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg
           if pacman -Ql nexus-desktop | grep -E 'systemd|\.service$|/usr/bin/(nxd|nxc|nxp)$'; then
@@ -864,7 +873,7 @@ jobs:
     needs: audit
     if: ${{ needs.audit.outputs.core == 'true' }}
     name: Linux core unit tests and incremental module builds
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
@@ -887,7 +896,7 @@ jobs:
     needs: audit
     if: ${{ needs.audit.outputs.network == 'true' }}
     name: Linux QUIC, UDP, HTTP/2, TUN and Tailscale regressions
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
@@ -909,7 +918,7 @@ jobs:
     needs: audit
     if: ${{ needs.audit.outputs.quality == 'true' }}
     name: Linux Quality Gates (${{ matrix.check }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 100
     strategy:
       fail-fast: false

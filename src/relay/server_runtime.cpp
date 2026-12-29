@@ -255,7 +255,7 @@ namespace relay {
             else if (dns && dns->message_cache) dns->message_cache->clear_entries();
             if (reverse_cache) (void)reverse_cache->clear();
         }
-        if (level>=1) platform::reclaim_allocator_memory(true);
+        if (level>=1) platform::reclaim_thread_buffers();
     }
 
     auto Server::prepare_poll() -> std::chrono::milliseconds {
@@ -316,7 +316,7 @@ namespace relay {
         if (sessions.size() != last_session_count) { last_session_count = sessions.size(); any_recent = true; }
         if (any_recent) { last_session_activity = now; idle_reclaim_pending = true; }
         else if (idle_reclaim_pending && !session_resources.direct_buffers.has_idle() && !session_resources.splice_pipe_pool.has_idle() && now - last_session_activity >= 250ms) {
-            idle_reclaim_pending = false; platform::reclaim_allocator_memory(true);
+            idle_reclaim_pending = false; platform::reclaim_thread_buffers();
         }
         if (drain_requested.load(std::memory_order_relaxed) && sessions.empty() && active_probes.load(std::memory_order_acquire)==0 &&
             pending_handoffs.load(std::memory_order_acquire)==0 && !(inbound_type == Inbound::fixed_udp && accept_task_active)

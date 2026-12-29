@@ -157,7 +157,8 @@ namespace {
         auto advanced = desktop::convert_ovpn(
             "client\ndev tun\nremote vpn.example.net 1194 udp\nremote-random\n"
             "<ca>\n-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n</ca>\n", src);
-        expect(advanced && advanced->outbounds.front().kind == "custom_kdl", "custom OpenVPN secret fixture");
+        if (!advanced) expect(false, advanced.error());
+        expect(advanced && advanced->outbounds.size() == 1 && advanced->outbounds.front().kind == "custom_kdl", "custom OpenVPN secret fixture");
         auto& item = advanced->outbounds.front();
         item.id = "ovpn";
         item.tag = desktop::make_outbound_tag(item.id);

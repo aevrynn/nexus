@@ -66,6 +66,7 @@ namespace relay {
         switch (protocol) {
         case TrafficProtocol::socks5: return "socks5"; case TrafficProtocol::http_connect: return "http-connect";
         case TrafficProtocol::http_forward: return "http-forward"; case TrafficProtocol::socks_udp: return "socks5-udp";
+        case TrafficProtocol::plugin: return "plugin"; case TrafficProtocol::plugin_udp: return "plugin-udp";
         case TrafficProtocol::trojan: return "trojan"; case TrafficProtocol::shadowsocks: return "ss2022";
         case TrafficProtocol::vless: return "vless"; case TrafficProtocol::grpc_vless: return "grpc-vless";
         case TrafficProtocol::anytls: return "anytls"; case TrafficProtocol::snell: return "snell";

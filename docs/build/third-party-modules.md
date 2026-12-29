@@ -22,7 +22,7 @@
 | [boringssl-crypto](../../3rdparty/mcpp-index/pkgs/b/boringssl-crypto.lua) | `boringssl` 仅封装 `libcrypto` 原语。由 `crypto` 和底层适配负责资源生命周期，业务 API 不暴露 C 句柄。 |
 | [blake3](../../3rdparty/mcpp-index/pkgs/b/blake3.lua)、[argon2](../../3rdparty/mcpp-index/pkgs/a/argon2.lua) | BLAKE3 使用上游 C 实现，在 x86-64 编入 SSE2 后端，在 ARM64 编入 NEON 后端，用于 Shadowsocks 2022 和状态完整性校验。Argon2 用于口令派生。 |
 | [zlib](../../3rdparty/mcpp-index/pkgs/z/zlib.lua)、[brotli](../../3rdparty/mcpp-index/pkgs/b/brotli.lua)、[zstd](../../3rdparty/mcpp-index/pkgs/z/zstd.lua) | 静态压缩库，供证书压缩等功能使用。 |
-| [beman-inplace-vector](../../3rdparty/mcpp-index/pkgs/b/beman-inplace-vector.lua)、[mimalloc](../../3rdparty/mcpp-index/pkgs/m/mimalloc.lua) | 前者支持 `containers::inplace_vector`，后者用于 Linux musl 静态发行包的内存分配。 |
+| [beman-inplace-vector](../../3rdparty/mcpp-index/pkgs/b/beman-inplace-vector.lua) | 提供 `containers::inplace_vector` 所用的固定容量容器。 |
 | [nghttp2](../../3rdparty/mcpp-index/pkgs/n/nghttp2.lua) | `http2` 适配层管理会话、帧事件、流控和内存预算。只编译静态协议核心，不引入工具、示例及附带的事件循环。 |
 | [ngtcp2](../../3rdparty/mcpp-index/pkgs/n/ngtcp2.lua)、[nghttp3](../../3rdparty/mcpp-index/pkgs/n/nghttp3.lua) | 分别提供 QUIC 和 HTTP/3 的协议核心，特性开关和生成步骤见下节。 |
 

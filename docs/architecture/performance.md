@@ -134,12 +134,10 @@ TLS 服务端证书链验签路径（`src/net/tls/certificate_trust.cpp`）基�
   - H2Mux 的单个写协程借用 nghttp2 的序列化结果，底层写入完成后才能请求下一段输出。收到 `END_STREAM` 发送回调时只记录流 ID，实际写入完成才通知半关闭的调用方。
   - 流式 UDP 直连回包在首次直连时启动。Linux 通过一个 epoll 描述符监听两个地址族，空闲等待期间归还 64 KiB 接收缓冲。XUDP 使用自己的读取器，只有普通分帧隧道需要额外的 16 KiB 读取缓冲。
   - XUDP 连续读取帧、排空就绪回复。向 IP 地址发送时复用接纳帧时获取的锁，域名解析和等待重试前释放锁。SOCKS5 隧道回包槽被占用时等待空位通知，关闭关联或切换隧道也会唤醒等待方。
-- **每线程空闲池回收与 `mimalloc` 页面归还**（`src/base/platform/socket_protect.cpp`、`src/relay/server_runtime.cpp`、`src/app/tools/proxy_run.cppm`）：
+- **工作线程的空闲缓冲回收**（`src/base/platform/socket_protect.cpp`、`src/relay/server_runtime.cpp`、`src/app/tools/proxy_run.cppm`）
   - `platform::register_thread_reclaim_hook` 提供零堆分配的 `thread_local` 回收钩子注册表，涵盖流转发缓冲池（`src/net/socket/stream_relay.cppm`）、数据报收发 Slab（`src/net/socket/datagram_driver.cppm`）、TLS 应用 I/O 缓冲池（`src/net/tls/corosio_application_io.cppm`）、Shadowsocks 流缓冲池（`src/protocols/proxy/shadowsocks/corosio_client.cppm`）、SOCKS5 UDP 回复 scratch（`src/protocols/proxy/socks5/udp_alias_relay.cpp`）。
-  - Worker 常规轮询按 `500 ms` TTL 清理 `DirectBufferPool` 与 `SplicePipePool`；当活跃会话清零且本地空闲池排空持续 `250 ms`（空闲稳态），或处于启动阶段切换、网络切换及内存压力回收（`apply_memory_reclaim`）时，调用 `platform::reclaim_allocator_memory(true)` 依次触发全部线程局部回收钩子，并经弱 ELF 符号 `nexus_mimalloc_collect` 执行 `mi_collect(true)` 将空闲堆页归还操作系统。
-- **静态 Linux `musl + mimalloc` 内存基线**（`mcpp/linux-musl-mimalloc/`）：
-  - `mcpp/linux-musl-mimalloc/mimalloc-dep/src/mimalloc_anchor.cpp` 通过优先于 mimalloc 自身初始化的 `constructor(100)`（`nexus_mimalloc_configure_defaults`）预设 `mi_option_allow_thp = 0`（禁用透明大页造成的 RSS 膨胀）与 `mi_option_arena_eager_commit = 0`（按需提交 arena 页面），同时保留 `MIMALLOC_*` 环境变量覆写能力；
-  - 链接阶段显式设置 `-Wl,-z,stack-size=2097152`（2 MiB musl 默认线程栈），兼顾深层异步调用链安全与多 worker 内存可控性。
+  - 工作线程定期回收 `DirectBufferPool` 和 `SplicePipePool` 的空闲项。当两个池都没有闲置项、最近一次会话活动或数量变化已过去至少 250 ms 时，工作线程调用一次 `platform::reclaim_thread_buffers()`。新的活动会重新启用这次回收。内存压力处理也可直接触发线程回收钩子。
+  - Linux 发行包使用 glibc 的系统分配器，Android 转发程序使用 Bionic 的系统分配器。释放线程缓冲后，分配器决定哪些页面归还系统。排查 RSS 时应同时记录活跃会话数和各池的空闲项。
 
 ### 会话统计与对端查找
 

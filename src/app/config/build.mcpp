@@ -1,4 +1,11 @@
 import mcpp;
+import std;
 import nexus.mplugin.pgo;
 
-int main() { return nexus::mplugin::pgo::apply(); }
+int main() {
+    auto const os = std::string_view(mcpp::target_os());
+    auto const env = std::string_view(mcpp::target_env());
+    if (os == "windows" || os == "macos" || (os == "linux" && env == "gnu"))
+        mcpp::cxxflag("-DNEXUS_PROTOCOL_PLUGINS");
+    return nexus::mplugin::pgo::apply();
+}

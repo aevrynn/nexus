@@ -6,7 +6,7 @@ import platform.network_state;
 import relay;
 import rules;
 
-export namespace cli::plain_dns_detail {
+export namespace cli::plain_dns_state {
     struct Route {
         std::size_t outbound;
         dns::detail::TransportSnapshotRef snapshot;

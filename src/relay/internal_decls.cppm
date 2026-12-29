@@ -17,6 +17,7 @@ import dns.reverse;
 import net.datagram_frame;
 import net.ordered_datagram;
 import net.udp_socket;
+import relay.plugin;
 import relay.tun_tcp_resets;
 import platform.ip_address;
 import sniff.tcp;
@@ -280,6 +281,7 @@ namespace relay {
     export auto dial_destination(Session&, io::io_context&, rules::RouteProgram const&, socks5::Request const&, net::UdpEndpoint const&, Clock::time_point limit = Clock::time_point::max()) -> capy::task<std::uint8_t>;
     auto forward_http(Session& session, io::io_context& context,
         rules::RouteProgram const& policy, std::string_view input) -> capy::task<>;
+    auto serve_plugin(Session&, io::io_context&, rules::RouteProgram const&, plugin::Profile const&) -> capy::task<>;
     auto serve_fixed_unix(Session&, io::io_context&, std::string_view) -> capy::task<>;
     auto serve_fixed_tcp(Session&, io::io_context&, rules::RouteProgram const&,
         socks5::Request const&) -> capy::task<>;

@@ -7,6 +7,11 @@ export import config.service_types;
 export import utility.tls_fingerprint;
 
 export namespace config {
+    struct PluginSpec {
+        std::string library, options;
+        auto operator==(PluginSpec const&) const -> bool = default;
+    };
+
     struct CertificateConfig {
         std::string ca_file;
         bool system_store = false;

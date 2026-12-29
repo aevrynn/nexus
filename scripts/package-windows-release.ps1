@@ -49,6 +49,7 @@ if ($CoreBinary) {
         $IncDir = Join-Path $StageRoot "include/nexus"
         New-Item -ItemType Directory -Force -Path $IncDir | Out-Null
         Copy-Item $HeaderFile (Join-Path $IncDir "core_c_api.h")
+        Copy-Item (Join-Path $RepoRoot "include/nexus/protocol_plugin.h") $IncDir
     }
     $SvcHelper = Join-Path $RepoRoot "packaging/windows/install-service.ps1"
     if (Test-Path $SvcHelper) { Copy-Item $SvcHelper (Join-Path $StageRoot "install-service.ps1") }

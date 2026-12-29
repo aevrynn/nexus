@@ -234,7 +234,7 @@ export namespace config {
         QuicEchOptions ech;
     };
     struct NamedMasqueOutbound {std::string name;MasqueOutbound config;};
-    enum class TcpProxyProtocol { socks5, http_connect };
+    enum class TcpProxyProtocol { socks5, http_connect, plugin };
     struct TcpProxyTls { std::string server_name,ca_file; std::vector<std::array<std::uint8_t,32>> certificate_sha256; TlsKeyExchange key_exchange = TlsKeyExchange::x25519; TlsFingerprint fingerprint = TlsFingerprint::native; QuicEchOptions ech{}; OutboundTlsFragment tls_fragment{}; std::vector<std::string> alpn; };
     struct TcpProxyOutbound {
         TcpProxyProtocol protocol=TcpProxyProtocol::socks5;
@@ -245,6 +245,7 @@ export namespace config {
         std::uint32_t handshake_timeout_ms=10000,idle_timeout_ms=60000;
         std::size_t native_bytes=8*1024*1024;
         std::optional<TcpProxyTls> tls;
+        std::optional<PluginSpec> plugin;
         std::string host,username,password_file;
         std::uint16_t port=0;
         std::uint32_t connect_timeout_ms=10000;

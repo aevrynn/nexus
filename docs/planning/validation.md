@@ -8,17 +8,17 @@
 
 [证书信任测试样本](../../tests/fixtures/tls-trust/README.md)说明了证书来源和预期结果。用 `python3 tests/xudp_handover.py ./nxd` 检查同一 XUDP 会话在连续切换连接时保持源端口，显式结束后释放。
 
-静态内核的 UDP 回归分两组。用 `python3 tests/framed_udp.py ./nxd` 复现 SS2022 原生 UDP、UoT v2、VLESS fixed、packetaddr 和 XUDP 的边界收发，覆盖 16 KiB 缓冲刚好装满与多一个字节的情况。用 `NEXUS_BIN=./nxd python3 tests/snell_hopping_dashboard_rule_explain_e2e.py --transports-only` 验证固定 UDP 入站、Trojan 和 AnyTLS 的三种传输、Snell v4 到 v5 与 v6 到 v6 的双向收发以及 Hysteria 2 端口切换。两组都只使用回环地址，CI 日常验证选择 `epoll`。同机切换 `NEXUS_IO_BACKEND=io_uring` 可以复查另一后端。
+发行内核的 UDP 回归分两组。用 `python3 tests/framed_udp.py ./nxd` 复现 SS2022 原生 UDP、UoT v2、VLESS fixed、packetaddr 和 XUDP 的边界收发，覆盖 16 KiB 缓冲刚好装满与多一个字节的情况。用 `NEXUS_BIN=./nxd python3 tests/snell_hopping_dashboard_rule_explain_e2e.py --transports-only` 验证固定 UDP 入站、Trojan 和 AnyTLS 的三种传输、Snell v4 到 v5 与 v6 到 v6 的双向收发以及 Hysteria 2 端口切换。两组都只使用回环地址，CI 日常验证选择 `epoll`。同机切换 `NEXUS_IO_BACKEND=io_uring` 可以复查另一后端。
 
-用 `python3 tests/quic_active_migration.py ./nxd` 验证静态内核。分别设置 `NEXUS_IO_BACKEND=epoll` 和 `NEXUS_IO_BACKEND=io_uring`。回环中继先验证活跃流在两次 UDP 端口变化后仍能双向收发，另起连接在首个回显后连续丢弃三个大数据报，校验恢复后的内容。该测试只改变本地中继转发行为，未模拟真实蜂窝网络的时延与带宽变化。
+用 `python3 tests/quic_active_migration.py ./nxd` 验证发行内核。分别设置 `NEXUS_IO_BACKEND=epoll` 和 `NEXUS_IO_BACKEND=io_uring`。回环中继先验证活跃流在两次 UDP 端口变化后仍能双向收发，另起连接在首个回显后连续丢弃三个大数据报，校验恢复后的内容。该测试只改变本地中继转发行为，未模拟真实蜂窝网络的时延与带宽变化。
 
 - **自研 TUN 栈**：从内存包设备（单/多流 IPv4/IPv6 TCP 与 UDP、乱序、重传、MTU 分片、RST/半关闭、背压与流表淘汰）起步，再到隔离 Linux netns 的真实 TUN 设备与撤回验证。
 - **自研 TLS 与 uTLS**：覆盖 BoringSSL `libcrypto` 密钥交换（X25519 / NIST / `X25519MLKEM768`）、浏览器指纹默认后量子 `X25519MLKEM768`（`tests/config_tunnels.cpp`）、TLS 1.3/1.2 认证握手、带有效期校验的 pin-only 叶证书 / SPKI SHA-256 验证及过期/错钉/中间证书负例（`tests/tls_certificate_trust.cpp`）、证书压缩（zlib/Brotli/Zstandard）、ALPS、ECH、1-RTT PSK 恢复与负例（错名、错 CA、非法记录、OOM 恢复）。浏览器指纹基线通过 `utls-dump` + [audit-utls.py](../../scripts/audit-utls.py) 离线对照上游 `refraction-networking/utls` 或真实浏览器抓包，严格区分数据漂移与能力缺口。
 - **HTTP 与代理互通**：覆盖恶意 framing、请求走私边界、431 头超限、CONNECT 半关闭、HTTP/2 流控与 HTTP/3/QUIC 恢复；所有协议均需与独立第三方实现（OpenSSL、主流开源代理对端、OpenVPN/OpenConnect 对端等）实网互通验证，不以自连自测代替互操作。
 
-### 用静态内核复现专项测试
+### 用发行内核复现专项测试
 
-分别核对 Linux 静态构建的 `./nxd --help`、`./nxp --help`、`./nxc --help`。两个内核只列出运行、检查和版本命令，`./nxp version --json` 的特性包含 `client-only`。管理工具应列出十组管理命令和版本查询。以下命令假设同一批产物均位于仓库根目录。
+分别核对 Linux glibc 构建的 `./nxd --help`、`./nxp --help`、`./nxc --help`。两个内核只列出运行、检查和版本命令，`./nxp version --json` 的特性包含 `client-only`。管理工具应列出管理命令和版本查询。以下命令假设同一批产物均位于仓库根目录。
 
 ```sh
 python3 tests/runtime_entry.py ./nxd --tools ./nxc
@@ -55,12 +55,12 @@ python3 tests/runtime_entry.py ./nxp --client
 | `python3 tests/wireguard_multi_peer_e2e.py ./nxd` | 与 Linux WireGuard 多个对端双向互通，覆盖双栈、IPv4 和 IPv6 单栈、512 KiB 连续写入及空闲后恢复 |
 | `python3 tests/soak_handover_stability_e2e.py ./nxd --isolated --duration 60` | 同时运行 DNS、UDP、TCP 和控制流，检查切网、重载和资源回收 |
 
-[跨平台 CI](../../.github/workflows/ci-cross-platform.yml) 的 Linux 常规检查和扩展测试并行下载同一份静态内核，分别核验构建任务记录的 SHA-256 后再执行。
+[跨平台 CI](../../.github/workflows/ci-cross-platform.yml) 的 Linux 常规检查和扩展测试并行下载同一份发行内核，分别核验构建任务记录的 SHA-256 后再执行。
 
 | 触发条件 | 测试范围 |
 | --- | --- |
-| 常规 Linux 构建 | 静态内核回归、规则集摘要、TUN 热重载和 6 秒混合负载 |
-| 修改 WireGuard、TUN、数据包、UDP 或 Shadowsocks 相关实现、扩展测试及其辅助脚本，或手动运行 CI | 额外运行 [7 项回环测试](#用静态内核复现专项测试)、双栈 TUN、Linux WireGuard、sing-box 和 Xray 互通及 60 秒混合负载 |
+| 常规 Linux 构建 | 发行内核回归、规则集摘要、TUN 热重载和 6 秒混合负载 |
+| 修改 WireGuard、TUN、数据包、UDP 或 Shadowsocks 相关实现、扩展测试及其辅助脚本，或手动运行 CI | 额外运行 [7 项回环测试](#用发行内核复现专项测试)、双栈 TUN、Linux WireGuard、sing-box 和 Xray 互通及 60 秒混合负载 |
 | 每周运行 | 执行扩展测试，混合负载延长至一小时 |
 
 [任务选择脚本](../../scripts/ci_changes.py) 中的 `LIVE_IMPLEMENTATION` 和 `LIVE_TESTS` 分别匹配实现和测试文件。本地执行互通测试前，运行 `bash scripts/install-interop-peers.sh "$PWD/target/peers"` 使用 Git 和 Go 拉取并构建最新的 sing-box `testing` 分支，下载并校验固定版本的 Xray。脚本在对端目录写入 `sing-box.commit` 和 `SHA256SUMS`，再执行 `export PATH="$PWD/target/peers:$PATH"`。
@@ -88,7 +88,7 @@ python3 tests/runtime_entry.py ./nxp --client
 | 要验证的问题 | Linux x86-64 产物 | 证据范围 |
 | --- | --- | --- |
 | 开发时筛选改动 | 同工具链、同选项的本地构建 | 定位热点、检查正确性、筛选方案 |
-| 主线提交是否回退 | 两次跨平台 CI 的 `nexus-linux-x86_64-musl-mimalloc` 中的 `nxd` | 静态 musl + mimalloc，普通 Release 配置 |
+| 主线提交是否回退 | 两次跨平台 CI 的 `nexus-linux-x86_64-glibc` 中的 `nxd` | glibc 2.39 或更高版本，系统分配器，普通 Release 配置 |
 | 发布版本的实际表现 | 发布工作流 `release-linux-bins` 中的 `nxd` 或发行包内同哈希的内核 | 两阶段 LLVM PGO 产物，核对发布报告里的二进制哈希 |
 
 比较同类产物，记录提交、工作流运行编号、编译器、特性、二进制和压测端 SHA-256。固定 CPU 亲和性、MTU、负载与后端，在同一台机器上交错运行新旧版本。分别报告 `epoll` 与 `io_uring` 的吞吐、短连接速率、尾延迟、每 GiB CPU 开销及 FD、RSS。加速路径和回退路径分别验证。

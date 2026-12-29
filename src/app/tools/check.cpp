@@ -32,7 +32,7 @@ auto nexus_check(int argc,char** argv) -> int {
     auto fail=[](std::string_view err) { std::cerr << "check: " << err << '\n'; return 1; };
     auto data=cli::read_config_source(path,is_dir,host_override);
     if (!data) return fail(data.error());
-    if (auto ok = cli::validate_native_config(*data, path); !ok) return fail(ok.error());
+    if (auto ok = cli::validate_native_config(*data, path, nullptr, true); !ok) return fail(ok.error());
     if (print_merged) {
         std::cout << *data;
         if (!data->empty() && data->back() != '\n') std::cout << '\n';

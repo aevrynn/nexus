@@ -352,7 +352,7 @@ namespace config {
             if (auto ok=validate_tun_rule_set_refs(result,avail,check_unused,used_r); !ok) return std::unexpected(ok.error());
         }
         if(route->ordered_tcp) {
-            auto dns_udp_in=[](auto const& e){return e.type==Inbound::socks5||e.type==Inbound::mixed||e.type==Inbound::fixed_udp||e.type==Inbound::trojan||e.type==Inbound::vless||e.type==Inbound::anytls||e.type==Inbound::snell||(e.type==Inbound::tproxy&&e.transparent_udp)||e.tun.has_value();};
+            auto dns_udp_in=[](auto const& e){return e.type==Inbound::socks5||e.type==Inbound::mixed||e.type==Inbound::plugin||e.type==Inbound::fixed_udp||e.type==Inbound::trojan||e.type==Inbound::vless||e.type==Inbound::anytls||e.type==Inbound::snell||(e.type==Inbound::tproxy&&e.transparent_udp)||e.tun.has_value();};
             auto dns_udp_inbounds=std::ranges::any_of(result.inbounds,dns_udp_in);
             if (dns_hijack && (!result.dns || (!route->ordered_tcp->udp && !tun_dns_tcp) ||
                 (route->ordered_tcp->udp && !dns_udp_inbounds)))

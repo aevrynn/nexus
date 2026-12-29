@@ -131,10 +131,7 @@ namespace desktop {
     auto backup_workspace_0600(
         std::string_view workspace_json, std::filesystem::path const& backups_dir, std::size_t max_keep) -> std::string {
         if (workspace_json.empty() || backups_dir.empty() || !max_keep) return {};
-        std::error_code ec;
-        if (auto parent = backups_dir.parent_path(); !parent.empty()) std::filesystem::create_directories(parent, ec);
-        if (ec || !os::create_private_dir_exclusive(backups_dir) ||
-            !os::secure_verify_private_dir(backups_dir, "workspace backups")) return {};
+        if (!os::ensure_private_dir(backups_dir, "workspace backups")) return {};
         static std::atomic<std::uint64_t> seq{0};
         auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();

@@ -46,7 +46,7 @@ export namespace control_api::http_detail {
     }
 
     inline auto cors_preflight_response(std::string_view matched_origin) -> std::string {
-        return std::format(
+        return format_response(
             "HTTP/1.1 204 No Content\r\n"
             "Access-Control-Allow-Origin: {}\r\n"
             "Vary: Origin\r\n"
@@ -63,7 +63,7 @@ export namespace control_api::http_detail {
         if (matched_origin.empty()) return response;
         auto pos = response.find("\r\n\r\n");
         if (pos == std::string::npos) return response;
-        auto extra = std::format("\r\nAccess-Control-Allow-Origin: {}\r\nVary: Origin", matched_origin);
+        auto extra = format_response("\r\nAccess-Control-Allow-Origin: {}\r\nVary: Origin", matched_origin);
         response.insert(pos, extra);
         return response;
     }
@@ -73,10 +73,10 @@ export namespace control_api::http_detail {
         for (std::size_t i = 0; i < snap.rules.size(); ++i) {
             if (i) out.push_back(',');
             auto const& r = snap.rules[i];
-            out += std::format("{{\"index\":{},\"type\":{},\"action\":{},\"target\":{},\"summary\":{}",
+            out += format_response("{{\"index\":{},\"type\":{},\"action\":{},\"target\":{},\"summary\":{}",
                 r.index, json_escape(r.type), json_escape(r.action),
                 json_escape(r.target), json_escape(r.summary));
-            if (!r.target_display_name.empty()) out += std::format(",\"target_display_name\":{}", json_escape(r.target_display_name));
+            if (!r.target_display_name.empty()) out += format_response(",\"target_display_name\":{}", json_escape(r.target_display_name));
             out.push_back('}');
         }
         out += "]}\n";
@@ -97,7 +97,7 @@ export namespace control_api::http_detail {
             while (!flushed.empty() && (flushed.back() == '\n' || flushed.back() == '\r')) flushed.remove_suffix(1);
         }
         return build_http_response(200, "OK", "application/json",
-            std::format("{{\"flushed\":{},\"fakeip\":true}}\n", flushed.empty() ? "0" : flushed));
+            format_response("{{\"flushed\":{},\"fakeip\":true}}\n", flushed.empty() ? "0" : flushed));
     }
 
     inline auto parse_json_bool(std::string_view body, std::string_view key) -> std::optional<bool> {
@@ -191,7 +191,7 @@ export namespace control_api::http_detail {
             resolved = arg_member;
         }
         return build_http_response(200, "OK", "application/json",
-            std::format("{{\"group\":{},\"selected\":{},\"result\":{}}}\n",
+            format_response("{{\"group\":{},\"selected\":{},\"result\":{}}}\n",
                 json_escape(*tag), json_escape(resolved), json_escape(*res)));
     }
 
@@ -234,7 +234,7 @@ export namespace control_api::http_detail {
         auto res = command(args);
         if (!res) return json_error(409, "Conflict", res.error(), res.error());
         return build_http_response(200, "OK", "application/json",
-            std::format("{{\"target\":{},\"cleared\":true,\"detail\":{}}}\n",
+            format_response("{{\"target\":{},\"cleared\":true,\"detail\":{}}}\n",
                 json_escape(target), json_escape(*res)));
     }
 
@@ -415,7 +415,7 @@ export namespace control_api::http_detail {
                 return build_http_response(200, "OK", "application/json", body);
             }
             return build_http_response(202, "Accepted", "application/json",
-                std::format("{{\"id\":{},\"name\":{},\"type\":{},\"state\":\"pending\"}}\n",
+                format_response("{{\"id\":{},\"name\":{},\"type\":{},\"state\":\"pending\"}}\n",
                     *qid, json_escape(params->name), json_escape(params->type_name)));
         }
         return dns_query_error_response("dns-unavailable");
@@ -454,9 +454,9 @@ export namespace control_api::http_detail {
             auto [end, ec] = std::from_chars(id_sv.data(), id_sv.data() + id_sv.size(), op_id);
             if (ec != std::errc{} || end != id_sv.data() + id_sv.size()) op_id = 0;
         }
-        std::string body = std::format("{{\"state\":{}", json_escape(state));
-        if (op_id) body += std::format(",\"operation_id\":{}", op_id);
-        body += std::format(",\"restart_required\":{},\"restart_reasons\":{},\"detail\":{}}}\n",
+        std::string body = format_response("{{\"state\":{}", json_escape(state));
+        if (op_id) body += format_response(",\"operation_id\":{}", op_id);
+        body += format_response(",\"restart_required\":{},\"restart_reasons\":{},\"detail\":{}}}\n",
             restart_required ? "true" : "false", render_string_array_json(reasons), json_escape(*res));
         if (state == "restart_required") return build_http_response(409, "Conflict", "application/json", body);
         return build_http_response(state == "succeeded" ? 200 : 202, state == "succeeded" ? "OK" : "Accepted", "application/json", body);
@@ -488,11 +488,11 @@ export namespace control_api::http_detail {
             if (wire_kv(line, "restart-required") == "1") restart_required = true;
             if (auto v = wire_kv(line, "restart-reasons"); !v.empty()) reasons = parse_csv_reasons(v);
         }
-        std::string body = std::format(
+        std::string body = format_response(
             "{{\"id\":{},\"action\":{},\"state\":{},\"control_generation\":{},\"restart_required\":{},\"restart_reasons\":{}",
             oid, json_escape(action), json_escape(state), json_escape(gen),
             restart_required ? "true" : "false", render_string_array_json(reasons));
-        if (!reason.empty()) body += std::format(",\"reason\":{}", json_escape(reason));
+        if (!reason.empty()) body += format_response(",\"reason\":{}", json_escape(reason));
         return build_http_response(200, "OK", "application/json", body + "}\n");
     }
 }

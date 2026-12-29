@@ -28,15 +28,19 @@ namespace config {
         if (inbound.naive)
             for (auto const& user : inbound.naive->users) limits.push_back({user.name});
         if (!block) return {};
-        if (limits.empty() || block->tag || !block->arguments.empty() || !block->properties.empty() || block->children.empty())
+        if ((limits.empty() && !inbound.plugin) || block->tag || !block->arguments.empty() || !block->properties.empty() || block->children.empty())
             return error("user-limits requires an inbound with named users and one or more user entries");
-        auto metered = inbound.anytls || inbound.trojan || inbound.hysteria2 || inbound.tuic ||
+        auto metered = inbound.plugin || inbound.anytls || inbound.trojan || inbound.hysteria2 || inbound.tuic ||
             inbound.vless || inbound.shadowtls || inbound.shadowsocks || inbound.naive || inbound.password_auth;
         for (auto const& row : block->children) {
             auto name = argument(row);
             if (row.name != "user" || !name || row.properties.empty() || !row.children.empty())
                 return error("user-limits requires named users with connection or stream limits");
             auto target = std::ranges::find(limits, *name, &UserLimits::name);
+            if (target == limits.end() && inbound.plugin && valid_name(*name)) {
+                limits.push_back({*name});
+                target = std::prev(limits.end());
+            }
             if (target == limits.end() || target->connections || target->streams ||
                 target->byte_quota || target->bytes_per_second || target->burst_bytes)
                 return error("unknown or duplicate user-limits user");

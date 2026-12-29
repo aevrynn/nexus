@@ -81,6 +81,7 @@ namespace provider::ws_detail {
         if (ws.schema_version != 2)
             return std::unexpected(std::format(
                 "unsupported workspace schema_version {} (only schema_version 2 is supported)", ws.schema_version));
+        if (auto ok = validate_workspace_plugins(ws); !ok) return ok;
         ensure_v2_tags(ws);
         if (ws.groups.empty() && !ws.outbounds.empty()) ensure_canonical_proxy_group(ws);
         if (ws.routing_schemes.empty()) {

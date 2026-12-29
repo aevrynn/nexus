@@ -236,5 +236,5 @@ export namespace platform {
     // Best-effort heap page reclamation after startup, reload, or idle settling.
     auto register_thread_reclaim_hook(void (*fn)(void*) noexcept, void* ctx) noexcept -> void;
     auto unregister_thread_reclaim_hook(void (*fn)(void*) noexcept, void* ctx) noexcept -> void;
-    auto reclaim_allocator_memory(bool force = false) noexcept -> void;
+    auto reclaim_thread_buffers() noexcept -> void;
 }

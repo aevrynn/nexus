@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Packages separate Linux service, tools and desktop archives:
-#   - Standalone Core: nexus-<ver>-linux-<arch>.tar.gz (static core + systemd + OpenWrt + completions)
+#   - Standalone Core: nexus-<ver>-linux-<arch>.tar.gz (glibc core + systemd + OpenWrt + completions)
 #   - Tools:           nexus-tools-<ver>-linux-<arch>.tar.gz (optional management commands + completions)
 #   - Desktop GUI:     nexus-desktop-<ver>-linux-<arch>.tar.gz (Slint GUI + private lib/nexus-desktop/nxp, NO systemd)
 #
@@ -95,6 +95,7 @@ write_archive() {
 stage_cli() {
     local name="$1" bin="$2" dir="$3"
     [ -f "$bin" ] && [ -x "$bin" ] || { echo "error: executable $name not found: $bin" >&2; exit 1; }
+    check_linux_runtime_elf "$bin" "$ARCH" "$name"
     install -Dm0755 "$bin" "$dir/bin/$name"
     bash "$ROOT/packaging/completions/install-linux.sh" "$name" "$dir/completions" --archive
     install -m 0644 "$ROOT/packaging/README.md" "$dir/README.md"
@@ -104,8 +105,10 @@ if [ -n "$CORE_BIN" ]; then
     PKG_NAME="nexus-${VERSION}-linux-${ARCH}"
     P="$STAGE/$PKG_NAME"
     stage_cli nxd "$CORE_BIN" "$P"
+    install_linux_modules "$CORE_BIN" nxd "$P/bin"
     mkdir -p "$P/include/nexus" "$P/systemd" "$P/openwrt"
     install -m 0644 "$ROOT/include/nexus/core_c_api.h" "$P/include/nexus/core_c_api.h"
+    install -m 0644 "$ROOT/include/nexus/protocol_plugin.h" "$P/include/nexus/protocol_plugin.h"
     install -m 0644 "$ROOT/packaging/systemd/nxd.service" "$P/systemd/nxd.service"
     install -m 0644 "$ROOT/packaging/systemd/nxd@.service" "$P/systemd/nxd@.service"
     install -m 0644 "$ROOT/packaging/systemd/nexus-sysusers.conf" "$P/systemd/nexus-sysusers.conf"
@@ -127,6 +130,8 @@ if [ -n "$DESKTOP_BIN" ]; then
     D="$STAGE/$DPKG_NAME"
     mkdir -p "$D/bin" "$D/lib/nexus-desktop" "$D/share/applications" "$D/share/icons/hicolor/scalable/apps"
     install -m 0755 "$DESKTOP_BIN" "$D/bin/nxui"
+    check_linux_runtime_elf "$CLIENT_BIN" "$ARCH" nxp
+    install_linux_modules "$CLIENT_BIN" nxp "$D/lib/nexus-desktop"
     install -m 0755 "$CLIENT_BIN" "$D/lib/nexus-desktop/nxp"
 
     RESOLVED_SLINT="$SLINT_LIB"

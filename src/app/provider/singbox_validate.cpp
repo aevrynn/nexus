@@ -95,6 +95,7 @@ namespace provider::detail {
             for (auto const& in : ins.arr) {
                 if (in.kind != JsonVal::Kind::obj_v) continue;
                 auto type = lower_ascii(get_str(in, "type"));
+                if (type == "plugin") return provider_error("subscriptions cannot install plugins");
                 std::string ctx = "inbounds[" + (type.empty() ? std::string("unknown") : type) + "]";
                 for (std::string_view k : {"sniff", "sniff_override_destination", "sniff_timeout",
                                            "domain_strategy", "udp_disable_domain_unmapping"}) {
@@ -146,6 +147,7 @@ namespace provider::detail {
             for (auto const& ob : obs.arr) {
                 if (ob.kind != JsonVal::Kind::obj_v) continue;
                 auto type = lower_ascii(get_str(ob, "type"));
+                if (type == "plugin") return provider_error("subscriptions cannot install plugins");
                 std::string ctx = "outbounds[" + (type.empty() ? std::string("unknown") : type) + "]";
                 if (type == "wireguard")
                     return provider_error("outbounds[wireguard]: deprecated WireGuard outbound was removed in sing-box v1.13; move to top-level endpoints[]");
@@ -270,6 +272,7 @@ namespace provider::detail {
         if (auto* eps = root.get("endpoints"); eps && eps->kind == JsonVal::Kind::arr_v) {
             for (auto const& ep : eps->arr) {
                 if (ep.kind != JsonVal::Kind::obj_v) continue;
+                if (lower_ascii(get_str(ep, "type")) == "plugin") return provider_error("subscriptions cannot install plugins");
                 if (ep.get("domain_strategy"))
                     return provider_error("endpoints[]: deprecated 'domain_strategy' was removed in sing-box v1.14; use 'domain_resolver'");
                 if (ep.get("proxy_protocol") || ep.get("proxy_protocol_accept_no_header"))

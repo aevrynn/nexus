@@ -1,5 +1,7 @@
 module relay;
 import std;
+import config.listen_types;
+import rules;
 import rulefile;
 import crypto;
 import shadowtls.v3;

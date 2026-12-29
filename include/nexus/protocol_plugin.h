@@ -1,0 +1,109 @@
+#ifndef NEXUS_PROTOCOL_PLUGIN_H
+#define NEXUS_PROTOCOL_PLUGIN_H
+#include <stddef.h>
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define NX_PROTOCOL_ABI 1u
+#define NX_INBOUND 1u
+#define NX_OUTBOUND 2u
+#define NX_DATAGRAMS 4u
+#define NX_SOCKS_ADDRESS 8u
+#define NX_TRAILING_CRLF 16u
+#define NX_ENDPOINT 32u
+#define NX_READY 0
+#define NX_READ 1
+#define NX_WRITE 2
+#define NX_MORE 3
+#define NX_TCP 1u
+#define NX_UDP 2u
+
+/* TCP host is a domain or binary IP. Family is 0, 4 or 6. Port is host order.
+   UDP is a stream association, carrying Nexus UoT frames in both directions. */
+typedef struct nx_destination {
+    uint8_t network, family, length, host[255];
+    uint16_t port;
+} nx_destination;
+
+typedef struct nx_io {
+    const uint8_t *input;
+    size_t available, consumed;
+    uint8_t *output;
+    size_t capacity, produced;
+} nx_io;
+
+/* Userspace IP endpoint. Both address arrays are in network order. A ready
+   snapshot has at least one family and a nonzero, strictly increasing revision.
+   Keep the same revision while the network is unchanged. Before publishing a
+   replacement (including after a withdrawal), discard stale packets. */
+typedef struct nx_endpoint_network {
+    uint64_t revision;
+    uint8_t has_ipv4, has_ipv6, ipv4[4], ipv6[16];
+} nx_endpoint_network;
+
+typedef void (*nx_endpoint_wake)(void *context);
+typedef struct nx_endpoint_v1 {
+    uint32_t size;
+    /* 1 ready, 0 temporarily unavailable, negative on permanent failure. */
+    int (*network)(void *configuration, nx_endpoint_network *out);
+    int (*failed)(void *configuration); /* 0 healthy, nonzero on permanent failure */
+    /* Host-assigned worker IDs are unique within this configuration. Return 0
+       on success. A failed bind retains neither wake nor context. On success
+       notify the worker asynchronously when packets arrive or status changes.
+       Notify every registered worker on address/revision changes or failure.
+       Unbind revokes the callback and context before returning. No callback
+       may remain in flight afterwards. All workers unbind before release. */
+    int (*bind_worker)(void *configuration, uint32_t worker_id, uint16_t mtu,
+                       nx_endpoint_wake wake, void *context);
+    void (*unbind_worker)(void *configuration, uint32_t worker_id);
+    /* One complete raw IPv4/IPv6 packet, no link header. Route replies to the
+       sending worker. Return 1 on success, 0 on backpressure, empty queue or
+       stale revision, negative on permanent failure. Only successful receive
+       sets *written to a nonzero length. Never exceed the worker MTU. */
+    int (*send)(void *configuration, uint32_t worker_id, uint64_t revision,
+                const uint8_t *packet, size_t length);
+    int (*receive)(void *configuration, uint32_t worker_id, uint64_t revision,
+                   uint8_t *packet, size_t capacity, size_t *written);
+} nx_endpoint_v1;
+
+/* Callbacks must never block, throw, retain borrowed buffers or call the host
+   recursively. Configurations can be shared across workers. Each session runs
+   on one worker. All allocation and destruction stay in the same library. */
+typedef struct nx_protocol_v1 {
+    uint32_t version, size, capabilities;
+    void *(*configure)(uint32_t role, const char *options, size_t length);
+    void (*release)(void *configuration);
+    void *(*open)(const void *configuration);
+    void (*close)(void *session);
+    /* Start with empty input. NX_READ requests exactly *count bytes, NX_WRITE
+       sends *count bytes. NX_READY completes the handshake. A negative return
+       rejects it. The inbound fills destination, the outbound receives it. */
+    int (*handshake)(void *session, nx_destination *destination, uint8_t *buffer,
+                     size_t capacity, size_t received, size_t *count);
+    /* Optional codecs. NX_READY consumes all input, NX_MORE requests another
+       call with the remainder. final marks EOF and may flush pending output.
+       A null callback passes bytes through without an intermediate copy. */
+    int (*encode)(void *session, nx_io *io, int final);
+    int (*decode)(void *session, nx_io *io, int final);
+    /* Optional inbound identity, borrowed until the next callback. */
+    const char *(*principal)(void *session, size_t *length);
+    /* Optional raw response sent after the host resolves an inbound request. */
+    int (*result)(void *session, int connected, uint8_t *out, size_t capacity, size_t *written);
+    /* Required with NX_ENDPOINT. configure receives NX_ENDPOINT as its role.
+       Endpoint-only plugins may omit the stream callbacks. */
+    const nx_endpoint_v1 *endpoint;
+} nx_protocol_v1;
+
+typedef const nx_protocol_v1 *(*nx_protocol_entry)(void);
+#ifdef _WIN32
+#define NX_PROTOCOL_EXPORT __declspec(dllexport)
+#else
+#define NX_PROTOCOL_EXPORT __attribute__((visibility("default")))
+#endif
+const nx_protocol_v1 *nexus_protocol(void);
+#ifdef __cplusplus
+}
+#endif
+#endif

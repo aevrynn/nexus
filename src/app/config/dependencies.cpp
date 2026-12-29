@@ -278,7 +278,7 @@ namespace config {
                     return false;
                 }
                 if constexpr (std::same_as<std::remove_cvref_t<decltype(outbound)>, TcpProxyOutbound>) {
-                    if (outbound.udp && outbound.protocol != TcpProxyProtocol::http_connect && outbound.detour_index.value_or(0))
+                    if (outbound.udp && outbound.protocol == TcpProxyProtocol::socks5 && outbound.detour_index.value_or(0))
                         return false;
                 }
             }

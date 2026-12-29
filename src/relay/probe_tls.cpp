@@ -2,6 +2,7 @@
 module relay;
 import :probe_wire;
 import std;
+import net.stream_relay;
 import capy;
 import net.socket_stream;
 import tls.byte_stream;

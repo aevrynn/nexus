@@ -1,13 +1,7 @@
 module;
-#if (!defined(__x86_64__) && !defined(__aarch64__)) || !defined(__LP64__)
-#error "The Linux entropy boundary is verified for Linux x86-64 / aarch64 LP64 only"
-#endif
+#include <cerrno>
 #include <cstddef>
-
-namespace platform::linux_abi {
-    extern "C" std::ptrdiff_t getrandom(void*, std::size_t, unsigned int);
-    extern "C" int* __errno_location() noexcept;
-}
+#include <sys/random.h>
 #ifdef NEXUS_TEST_LINUX_RANDOM
 extern "C" bool nexus_test_linux_random(void*, std::size_t, unsigned int, std::ptrdiff_t*) noexcept;
 #endif
@@ -25,10 +19,10 @@ namespace platform {
             if (!nexus_test_linux_random(bytes.data() + offset, bytes.size() - offset,
                     linux_random_abi::nonblocking_flag, &count))
 #endif
-                count = linux_abi::getrandom(bytes.data() + offset, bytes.size() - offset,
+                count = ::getrandom(bytes.data() + offset, bytes.size() - offset,
                     linux_random_abi::nonblocking_flag);
             if (count < 0) {
-                auto error = *linux_abi::__errno_location();
+                auto error = errno;
                 if (error == std::to_underlying(std::errc::interrupted)) continue;
                 return std::unexpected(std::error_code(error, std::generic_category()));
             }

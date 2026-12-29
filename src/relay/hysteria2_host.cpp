@@ -61,7 +61,7 @@ auto Hysteria2Host::loop(Worker& worker) noexcept -> void {
                 worker.hooks.maintain_udp();
                 if(!has_business && reclaim_pending && now-last_business>=std::chrono::milliseconds(500)) {
                     reclaim_pending=false;
-                    platform::reclaim_allocator_memory(true);
+                    platform::reclaim_thread_buffers();
                 }
                 next_housekeeping=now+((active || reclaim_pending) ? std::chrono::milliseconds(50) : std::chrono::milliseconds(2000));
             }

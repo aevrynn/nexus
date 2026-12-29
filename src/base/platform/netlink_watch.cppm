@@ -41,7 +41,7 @@ export namespace platform::netlink {
     class Watch {
         int fd_=-1;
         std::uint32_t port_=0,groups_=0;
-        static auto error() noexcept -> std::error_code {return {*abi::__errno_location(),std::generic_category()};}
+        static auto error() noexcept -> std::error_code {return abi::last_error();}
         auto receive(std::span<std::uint8_t> input) -> std::expected<std::span<std::uint8_t const>,Failure>;
       public:
         // A processing slice, never a wait. A datagram is always consumed whole.

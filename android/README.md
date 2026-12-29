@@ -12,7 +12,7 @@ Android 10 及以上的 ARM64 客户端使用 Kotlin 与 Compose。工作区在�
   - `AndroidDnsBridge` 将本地 DNS 查询交给当前物理网络的 `DnsResolver.rawQuery`。
   - `ConnectionOwnerResolver`：API 29+ `ConnectivityManager.getConnectionOwnerUid` + UID→包名 LRU 缓存
   - `NexusControlClient` / `NexusWsClient`：AF_UNIX `NEXUS/1` 控制与本地 HTTP `/v1/` + `/metrics`、多路复用 `/v1/ws` WebSocket 客户端
-  - `CoreProcessSupervisor` 校验并启动 `nativeLibraryDir/libnxp.so`，读取日志、监控退出并回收转发进程。该文件是客户端内核 `nxp` 的 `aarch64-linux-musl` 静态可执行程序。
+  - `CoreProcessSupervisor` 校验并启动 `nativeLibraryDir/libnxp.so`，读取日志、监控退出并回收转发进程。该文件是客户端内核 `nxp` 的 `aarch64-linux-android` PIE 可执行程序，动态链接 Bionic。
   - `NexusClientDatabase` 使用 SQLite WAL（版本 2）保存工作区、订阅、出站、策略组、路由、遥测和流量账本。
   - `WorkspaceSyncBridge` 调用原生分享和同步接口，`WebDavSyncClient` 传输加密快照。
   - `CoreArtifactVerifier` 检查转发程序的 ELF 架构和 SHA-256 摘要。
@@ -36,9 +36,23 @@ cd android
 
 JVM 单测通过 `:buildHostWorkspace` 加载 Linux x86_64 主机库。APK 通过 `:core-bridge:buildAndroidWorkspace` 打包 ARM64 JNI 库。仅运行上述测试和调试构建无需指定转发程序。
 
-要验证 VPN 或打包完整客户端，在 `android/` 下将 `NEXUS_CORE_BIN` 指向单独构建的 ARM64 静态程序。下面沿用发布工作流的文件名。打包时 `:app:syncNexusCore` 会检查 ELF 架构，在构建目录中复制为 `libnxp.so` 并生成 `nxp.sha256`。也可用 `-PnexusCoreBin` 指定绝对路径。
+要验证 VPN 或打包完整客户端，在 `android/` 下将 `NEXUS_CORE_BIN` 指向单独构建的 Android ARM64 程序。下面沿用发布工作流的文件名。打包时 `:app:syncNexusCore` 会检查 ELF 架构和 Android 动态加载器，在构建目录中复制为 `libnxp.so` 并生成 `nxp.sha256`。也可用 `-PnexusCoreBin` 指定绝对路径。
 
 ```bash
+bash ../scripts/build-android-core.sh ../dist-android-core/nxp-arm64
 export NEXUS_CORE_BIN="$PWD/../dist-android-core/nxp-arm64"
 ./gradlew :app:assembleRelease
+```
+
+
+### 转发内核与 PGO
+
+[内核清单](../mcpp/android-arm64/mcpp.toml)和 JNI 使用相同的 NDK 与 API 29 基线。转发进程使用系统分配器和 `epoll`，内置 Snell、OpenConnect，禁止加载外部协议插件。构建脚本会检查 `/system/bin/linker64`、动态库依赖和 16 KiB 段对齐。CI 调试包也包含转发程序。
+
+发布时，[训练脚本](../scripts/build-android-pgo.sh)在 Linux x86_64 上使用 QEMU 用户模式执行插桩后的 Android ARM64 程序。脚本校验官方 API 29 ARM64 镜像的 SHA-256，再从中读取 Bionic 和加载器，训练结束后删除临时文件。Linux 原生 `nxd` 仅充当回环协议对端。合并的配置数据仅来自 Android 客户端，第二阶段使用相同 NDK 和 Full LTO。该过程可验证转发和动态链接，设备上的 VPN 授权与 TUN 交接需单独验证。
+
+本机复现需要 `qemu-user`、`e2fsprogs`、`binutils`、`curl`、`openssl`、Python 3 和同一源码构建的 Linux `nxd`。在仓库根目录运行以下命令。
+
+```bash
+bash scripts/build-android-pgo.sh target/linux-glibc/nxd dist-android-core/nxp-arm64
 ```

@@ -8,7 +8,7 @@
 
 全部 7 类端点在支持对应构建特性的前提下（默认 `profile-sidecar` 继承 `profile-embedded` 的主流协议双端能力并启用 `wireguard-outbound` 与 `masque-ip-endpoint`；开启全部 7 类还需启用 `tailscale-outbound`、`openvpn`、`openconnect`、`masque-ip-server` 等特性）均支持用户态 L3 栈（`system #false`，默认）与系统态 OS TUN（`system #true`）：
 
-| Endpoint 类型 | Linux (`LinuxTun` + Netlink) | macOS (`DarwinTun` `utun`) | Windows (`WindowsTun` Wintun + IP Helper) | Android (`aarch64-linux-musl`) / iOS |
+| Endpoint 类型 | Linux (`LinuxTun` + Netlink) | macOS (`DarwinTun` `utun`) | Windows (`WindowsTun` Wintun + IP Helper) | Android (`aarch64-linux-android`) / iOS |
 | --- | --- | --- | --- | --- |
 | `wireguard` | 支持 | 支持 | 支持 | 显式失败（Android 侧车及 iOS 均由系统 VPN 宿主托管） |
 | `tailscale` | 支持 | 支持 | 支持 | 显式失败（由系统 VPN 宿主托管） |

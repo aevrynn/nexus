@@ -273,7 +273,12 @@ namespace {
           "inbounds": [{"tag": "m-host", "type": "mixed", "listen": "127.0.0.1:7890"}]
         })json";
         // Reject untrusted raw_kdl with forbidden local paths
-        constexpr std::array<std::pair<std::string_view, std::string_view>, 6> bad_raws{{
+        constexpr std::array<std::pair<std::string_view, std::string_view>, 8> bad_raws{{
+            {"plugin-in", R"(inbounds { plugin "inject" { library "/tmp/test.so"; }; }
+outbounds { direct; }
+routing { final "direct"; })"},
+            {"plugin-out", R"(outbounds { direct; outbound "edge" type="plugin" { library "/tmp/test.so"; server "192.0.2.1:443"; }; }
+routing { final "edge"; })"},
             {"key-file", "outbounds { outbound \"s\" type=\"shadowsocks\" { server host=\"1.1.1.1\" port=443; method \"aes-256-gcm\"; key-file \"/etc/shadow\"; }; direct; }\nrouting { final \"direct\"; }\n"},
             {"ca-file", "outbounds { outbound \"t\" type=\"trojan\" { server host=\"1.1.1.1\" port=443; tls { ca-file \"/etc/ca.pem\"; }; }; direct; }\nrouting { final \"direct\"; }\n"},
             {"rule-set-path", "outbounds { direct; }\nrouting { rule-sets { rule-set \"r\" path=\"/etc/passwd\"; }; final \"direct\"; }\n"},
@@ -285,6 +290,11 @@ namespace {
             auto r = provider::compose_raw_kdl_override(kdl, host, {.secrets_dir = (tmp.path / "rk").string(), .untrusted_raw_kdl = true});
             check(!r.ok && !r.errors.empty(), std::format("untrusted raw_kdl rejected forbidden {}", label));
         }
+        constexpr std::string_view inactive = R"json({"schema_version":2,
+            "raw_configs":[{"id":"unused","kdl":"outbounds { \"pl\\u{75}gin\" \"edge\"; }"}]})json";
+        auto imported = provider::compose_workspace(inactive, host, {});
+        check(!imported.ok && !imported.errors.empty() && imported.errors.front().contains("plugin"),
+              "workspace rejects escaped plugin identifiers even in inactive raw profiles");
         // Clean untrusted raw_kdl succeeds with host AST override + optional workspace DNS override
         constexpr std::string_view clean_raw =
             "inbounds { inbound \"old\" type=\"mixed\" { listen \"127.0.0.1:9999\"; authentication \"none\"; }; }\n"

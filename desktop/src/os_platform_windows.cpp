@@ -19,6 +19,7 @@ module desktop.os;
 
 import std;
 import desktop.win_utf;
+import platform.windows_owner_security;
 
 namespace desktop::os {
     auto suspended_time() noexcept -> std::optional<std::chrono::milliseconds> {
@@ -110,26 +111,6 @@ namespace desktop::os {
             return ok;
         }
 
-        auto verify_current_user_owns_handle(HANDLE h) noexcept -> bool {
-            HANDLE tok = nullptr;
-            if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &tok)) return false;
-            DWORD needed = 0;
-            (void)::GetTokenInformation(tok, TokenUser, nullptr, 0, &needed);
-            if (needed == 0 || needed > 4096) { ::CloseHandle(tok); return false; }
-            std::vector<std::byte> buf(needed);
-            bool ok = ::GetTokenInformation(tok, TokenUser, buf.data(), needed, &needed) != FALSE;
-            ::CloseHandle(tok);
-            if (!ok) return false;
-            PSID cur_sid = reinterpret_cast<TOKEN_USER const*>(buf.data())->User.Sid;
-            PSID owner_sid = nullptr;
-            PSECURITY_DESCRIPTOR sd = nullptr;
-            ok = false;
-            if (::GetSecurityInfo(h, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &owner_sid, nullptr, nullptr, nullptr, &sd) == ERROR_SUCCESS) {
-                ok = owner_sid && ::IsValidSid(owner_sid) && ::EqualSid(owner_sid, cur_sid) != FALSE;
-            }
-            if (sd) ::LocalFree(sd);
-            return ok;
-        }
     }
 
     auto validate_executable_file_perms(std::filesystem::path const& path) -> std::expected<void, std::string> {
@@ -167,22 +148,32 @@ namespace desktop::os {
         return {};
     }
     auto chmod_private_dir(std::filesystem::path const& dir) noexcept -> void { (void)apply_owner_only_dacl_win(dir); }
-    auto chmod_private_dir_if_needed(std::filesystem::path const& dir, bool created) noexcept -> void {
-        if (created) (void)apply_owner_only_dacl_win(dir);
-    }
     auto secure_verify_private_dir(std::filesystem::path const& dir, std::string_view label) -> std::expected<void, std::string> {
-        DWORD attr = ::GetFileAttributesW(dir.c_str());
-        if (attr == INVALID_FILE_ATTRIBUTES) return std::unexpected(std::format("{} does not exist", label));
-        if ((attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0 || (attr & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        auto sec = platform::build_owner_security();
+        if (!sec) return std::unexpected(std::move(sec.error()));
+        HANDLE h = ::CreateFileW(dir.c_str(), READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return std::unexpected(std::format("failed to inspect {} ({})", label, ::GetLastError()));
+        struct Close { HANDLE h; ~Close() { ::CloseHandle(h); } } close{h};
+        BY_HANDLE_FILE_INFORMATION info{};
+        if (!::GetFileInformationByHandle(h, &info) || !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+            (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
             return std::unexpected(std::format("{} must be a non-reparse directory", label));
-        }
-        HANDLE h = ::CreateFileW(dir.c_str(), READ_CONTROL, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-        if (h == INVALID_HANDLE_VALUE) return std::unexpected(std::format("failed to inspect {}", label));
-        bool const owned = verify_current_user_owns_handle(h);
-        ::CloseHandle(h);
+        PSID owner = nullptr;
+        PSECURITY_DESCRIPTOR current = nullptr;
+        if (::GetSecurityInfo(h, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &owner, nullptr, nullptr, nullptr,
+                              &current) != ERROR_SUCCESS)
+            return std::unexpected(std::format("cannot inspect {} owner", label));
+        bool owned = owner && ::IsValidSid(owner) && ::EqualSid(owner, sec->user_sid);
+        ::LocalFree(current);
         if (!owned) return std::unexpected(std::format("{} is not owned by the current user", label));
-        (void)apply_owner_only_dacl_win(dir);
+        BOOL present = FALSE, defaulted = FALSE;
+        PACL acl = nullptr;
+        if (!::GetSecurityDescriptorDacl(sec->sd, &present, &acl, &defaulted) || !present || !acl ||
+            ::SetSecurityInfo(h, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                              nullptr, nullptr, acl, nullptr) != ERROR_SUCCESS)
+            return std::unexpected(std::format("cannot secure {}", label));
         return {};
     }
     auto ensure_private_db_perms(std::filesystem::path const& path) noexcept -> void {
@@ -211,20 +202,16 @@ namespace desktop::os {
         std::filesystem::path const& path,
         std::string_view content,
         bool owner_only_dacl) -> bool {
-        PSECURITY_DESCRIPTOR sd = nullptr;
+        std::optional<platform::OwnerSecurity> security;
         SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES), nullptr, FALSE};
-        SECURITY_ATTRIBUTES* sa_ptr = nullptr;
         DWORD flags = FILE_ATTRIBUTE_NORMAL;
         if (owner_only_dacl) {
-            if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;GA;;;OW)", SDDL_REVISION_1, &sd, nullptr) || !sd) {
-                return false;
-            }
-            sa.lpSecurityDescriptor = sd;
-            sa_ptr = &sa;
+            auto sec = platform::build_owner_security();
+            if (!sec) return false;
+            sa.lpSecurityDescriptor = security.emplace(std::move(*sec)).sd;
             flags |= FILE_FLAG_OPEN_REPARSE_POINT;
         }
-        HANDLE h = ::CreateFileW(path.c_str(), GENERIC_WRITE, 0, sa_ptr, CREATE_NEW, flags, nullptr);
-        if (sd) ::LocalFree(sd);
+        HANDLE h = ::CreateFileW(path.c_str(), GENERIC_WRITE, 0, owner_only_dacl ? &sa : nullptr, CREATE_NEW, flags, nullptr);
         if (h == INVALID_HANDLE_VALUE) return false;
         std::size_t off = 0;
         while (off < content.size()) {
@@ -245,17 +232,13 @@ namespace desktop::os {
     }
 
     auto create_private_dir_exclusive(std::filesystem::path const& dir) -> std::expected<bool, std::string> {
-        PSECURITY_DESCRIPTOR sd = nullptr;
-        if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;GA;;;OW)", SDDL_REVISION_1, &sd, nullptr) || !sd) {
-            return std::unexpected("failed to build owner-only DACL");
-        }
-        SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES), sd, FALSE};
-        BOOL ok = ::CreateDirectoryW(dir.c_str(), &sa);
-        DWORD err = ok ? ERROR_SUCCESS : ::GetLastError();
-        ::LocalFree(sd);
-        if (ok) return true;
+        auto sec = platform::build_owner_security();
+        if (!sec) return std::unexpected(std::move(sec.error()));
+        SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES), sec->sd, FALSE};
+        if (::CreateDirectoryW(dir.c_str(), &sa)) return true;
+        DWORD err = ::GetLastError();
         if (err == ERROR_ALREADY_EXISTS) return false;
-        return std::unexpected("CreateDirectoryW failed");
+        return std::unexpected(std::format("CreateDirectoryW failed ({})", err));
     }
 
     auto overwrite_file_zeros(std::filesystem::path const& path, std::size_t len) noexcept -> void {

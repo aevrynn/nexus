@@ -8,6 +8,7 @@ import platform.ip_address;
 
 namespace config {
     using namespace config::kdl;
+    auto parse_plugin_spec(Node const&, std::optional<PluginSpec>&) -> std::expected<void, std::string>;
     auto parse_password_tls_inbound(Node const&, Inbound, InboundConfig&) -> std::expected<std::uint16_t, std::string>;
     auto parse_vless_transport(g::KdlNode const&, bool)
         -> std::expected<std::variant<HttpUpgradeTransport, GrpcTransport, xhttp::Profile>, std::string>;
@@ -151,7 +152,7 @@ namespace config {
         if (type && *type == "trojan") return parse_password_tls_inbound(node, Inbound::trojan, result);
         if (type && *type == "naive") return parse_naive_inbound(node, result);
         if (!name || !valid_name(*name) || node.properties.size() != 1 || !type ||
-            (*type != "socks5" && *type != "mixed" && *type != "http" && *type != "vless" && *type != "shadowsocks"))
+            (*type != "socks5" && *type != "mixed" && *type != "http" && *type != "plugin" && *type != "vless" && *type != "shadowsocks"))
             return error("inbound requires a name and a supported type");
         auto& http_cfg = result.http;
         auto& vless = result.vless;
@@ -159,7 +160,10 @@ namespace config {
         if (*type == "http") { result.type = Inbound::http; http_cfg.emplace(); }
         else if (*type == "vless") { result.type = Inbound::vless; vless.emplace(); }
         else if (*type == "shadowsocks") { result.type = Inbound::shadowsocks; ss.emplace(); }
-        else result.type = *type == "mixed" ? Inbound::mixed : Inbound::socks5;
+        else if (*type == "plugin") {
+            if (auto ok = parse_plugin_spec(node, result.plugin); !ok) return std::unexpected(std::move(ok.error()));
+            result.type = Inbound::plugin;
+        } else result.type = *type == "mixed" ? Inbound::mixed : Inbound::socks5;
         bool const tcp_proxy = !vless && !ss;
         bool listen_seen = false, auth_seen = false, tls_seen = false, flow_seen = false, dec_seen = false;
         bool http2_seen = false, http3_seen = false, connect_udp_seen = false, hs_seen = false, idle_seen = false, mem_seen = false;
@@ -183,6 +187,8 @@ namespace config {
                     return error("listen requires a supported numeric host and port 1..65535");
                 result.listen_ipv6 = parsed_ip->size == 16; result.listen_host = *host; result.listen_address = parsed_ip->bytes;
                 port = static_cast<std::uint16_t>(*number); listen_seen = true;
+            } else if (result.plugin) {
+                if (child.name != "library" && child.name != "options") return error("unsupported plugin inbound field: " + child.name);
             } else if (http_cfg && child.name == "tls") {
                 if (tls_seen) return error("duplicate HTTP inbound TLS");
                 if (auto ok = kdl::parse_inbound_tls(child, *http_cfg, &http_cfg->alpn); !ok)
@@ -374,7 +380,7 @@ namespace config {
                 auth_seen = true;
             } else return error("unsupported inbound node: " + child.name);
         }
-        if (!listen_seen || (ss ? ss->method.empty() || ss->key_file.empty() || auth_seen : !auth_seen) ||
+        if (!listen_seen || (ss ? ss->method.empty() || ss->key_file.empty() || auth_seen : !result.plugin && !auth_seen) ||
             (vless && !tls_seen && !vless->xhttp && vless->decryption.empty()))
             return error("inbound is missing required fields");
         if (http_cfg) {

@@ -434,6 +434,8 @@ namespace provider::detail {
             auto line = trim(nl == std::string_view::npos ? body : body.substr(0, nl));
             body = nl == std::string_view::npos ? std::string_view{} : body.substr(nl + 1);
             if (line.empty() || line.starts_with('#')) continue;
+            if (line.size() >= 9 && lower_ascii(line.substr(0, 9)) == "plugin://")
+                return provider_error("subscriptions cannot install plugins");
             auto p = parse_share_uri(line);
             if (!p) doc.warnings.push_back(std::string(line.substr(0, 32)) + ": " + p.error());
             else doc.proxies.push_back(std::move(*p));

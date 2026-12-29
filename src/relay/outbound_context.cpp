@@ -1,5 +1,6 @@
 module relay;
 import std;
+import net.datagram_frame;
 import capy;
 import corosio;
 import rules;

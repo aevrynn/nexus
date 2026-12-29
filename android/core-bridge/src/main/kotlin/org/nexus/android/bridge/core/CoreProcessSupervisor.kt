@@ -11,7 +11,7 @@ import org.nexus.android.bridge.ignoreFailure
 data class CoreValidationResult(val ok: Boolean, val output: String)
 
 /**
- * Manages the native aarch64-linux-musl Nexus sidecar binary packaged in nativeLibraryDir/libnxp.so.
+ * Manages the native aarch64-linux-android Nexus sidecar binary packaged in nativeLibraryDir/libnxp.so.
  * Android 10+ W^X requires execution directly from nativeLibraryDir with useLegacyPackaging = true.
  */
 class CoreProcessSupervisor(

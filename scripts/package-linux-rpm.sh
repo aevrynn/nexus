@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Builds Linux RPM packages via rpmbuild + packaging/rpm/nexus.spec:
-#   1. nexus-<ver>-<rel>.<arch>.rpm         (standalone static core + systemd units + completions)
+#   1. nexus-<ver>-<rel>.<arch>.rpm         (standalone glibc core + systemd units + completions)
 #   2. nexus-tools-<ver>-<rel>.<arch>.rpm (optional management commands + completions)
 #   3. nexus-desktop-<ver>-<rel>.<arch>.rpm (Slint GUI + private /usr/lib/nexus-desktop/nxp, NO systemd)
 #
@@ -125,6 +125,7 @@ mkdir -p "$TOPDIR"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS} "$OUT_DIR"
 
 RPM_DEFS=(
     --define "_topdir $TOPDIR"
+    --define "_sourcedir $TOPDIR/SOURCES"
     --define "_rpmdir $TOPDIR/RPMS"
     --define "_rpmfilename %%{ARCH}/%%{NAME}-%%{VERSION}-%%{RELEASE}.%%{ARCH}.rpm"
     --define "repo_root $ROOT"
@@ -135,9 +136,21 @@ RPM_DEFS=(
     --define "with_desktop $WITH_DESKTOP"
     --define "with_slint_lib $WITH_SLINT"
 )
-[ "$WITH_CORE" -eq 1 ] && RPM_DEFS+=(--define "core_bin $CORE_BIN")
-[ "$WITH_TOOLS" -eq 1 ] && RPM_DEFS+=(--define "tools_bin $TOOLS_BIN")
-[ "$WITH_DESKTOP" -eq 1 ] && RPM_DEFS+=(--define "desktop_bin $DESKTOP_BIN" --define "client_bin $CLIENT_BIN")
+add_rpm_runtime() {
+    local role="$1" bin="$2" program="$3"
+    check_linux_runtime_elf "$bin" "$RPM_ARCH" "$program"
+    if [[ "$program" != nxc ]]; then
+        install_linux_modules "$bin" "$program" "$TOPDIR/SOURCES"
+    fi
+    RPM_DEFS+=(--define "${role}_bin $bin" --define "${role}_glibc $LINUX_GLIBC_MIN" --define "${role}_libgcc $LINUX_NEEDS_LIBGCC")
+}
+
+if (( WITH_CORE )); then add_rpm_runtime core "$CORE_BIN" nxd; fi
+if (( WITH_TOOLS )); then add_rpm_runtime tools "$TOOLS_BIN" nxc; fi
+if (( WITH_DESKTOP )); then
+    add_rpm_runtime client "$CLIENT_BIN" nxp
+    RPM_DEFS+=(--define "desktop_bin $DESKTOP_BIN")
+fi
 [ "$WITH_SLINT" -eq 1 ] && RPM_DEFS+=(--define "slint_lib $SLINT_LIB")
 
 rpmbuild -bb --target "${RPM_ARCH}-linux" "${RPM_DEFS[@]}" "$ROOT/packaging/rpm/nexus.spec"

@@ -6,6 +6,7 @@ import corosio;
 import functional;
 import utility;
 import config;
+import relay.plugin;
 import xhttp.config;
 import rules;
 import socks5;
@@ -186,6 +187,7 @@ export namespace relay {
         struct DetourHandle { std::mutex mu; Server* server = nullptr; io::io_context* io = nullptr; io::endpoint ep{}; bool active = false; };
         config::ListenOptions listen_options{};
         std::shared_ptr<DetourHandle> self_detour; std::weak_ptr<DetourHandle> detour_target; bool detour_enabled = false;
+        plugin::Handle inbound_plugin;
         std::optional<socks5::Request> fixed_tcp_target;
         std::string fixed_unix_target;
         functional::move_only_function<void() noexcept> unix_listener_cleanup;
@@ -465,6 +467,7 @@ export namespace relay {
         auto set_udp_advertise(io::endpoint address) noexcept -> void { session_resources.udp_advertise = address; }
         auto set_fixed_unix_target(std::string_view path) -> bool;
         auto start_unix(std::string_view path, unsigned workers) -> std::expected<void, std::error_code>;
+        [[nodiscard]] auto set_plugin(config::PluginSpec const&) -> std::expected<void, std::string>;
         [[nodiscard]] auto set_fixed_tcp_target(std::string_view host, std::uint16_t port) -> bool;
         [[nodiscard]] auto set_fixed_udp_target(std::string_view host, std::uint16_t port, std::optional<std::uint32_t> idle_ms = {}) -> bool;
         [[nodiscard]] auto start(std::uint16_t port, Inbound inbound = Inbound::socks5, unsigned workers = 1, bool ipv6 = false, std::optional<std::array<std::uint8_t, 16>> address = {}) -> std::expected<std::uint16_t, std::error_code>;

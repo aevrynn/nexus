@@ -4,6 +4,7 @@ import std;
 import capy;
 import corosio;
 import config;
+import relay.plugin;
 import http.connect;
 import http.header;
 import socks5;
@@ -21,6 +22,7 @@ namespace relay::tcp_proxy_detail {
         std::uint32_t timeout_ms;
         TcpSocketOptions options;
         std::optional<TlsProfile> tls_profile{};
+        plugin::Handle plugin_profile{};
 
         ~BasicTcpProxyProfile() { utility::secure_zero(password.data(), password.size()); }
     };

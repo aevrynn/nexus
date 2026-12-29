@@ -206,7 +206,7 @@ export namespace cli {
                 }, [](auto const& x) { return x.detour_index; }, [](auto const& x) { return x.bootstrap_index; })) != 0) return r > 0;
             if ((r = chk(running.tcp_proxy_outbounds, candidate.tcp_proxy_outbounds,
                 [](auto const& a, auto const& b) noexcept {
-                    return a.protocol == b.protocol && a.udp == b.udp && a.http_version == b.http_version &&
+                    return a.plugin == b.plugin && a.protocol == b.protocol && a.udp == b.udp && a.http_version == b.http_version &&
                         a.connection_rotation_ms == b.connection_rotation_ms &&
                         a.max_sessions == b.max_sessions && a.handshake_timeout_ms == b.handshake_timeout_ms &&
                         a.idle_timeout_ms == b.idle_timeout_ms && a.native_bytes == b.native_bytes &&
@@ -229,6 +229,8 @@ export namespace cli {
             if (!re || !ce || re->name != ce->name || re->kind != ce->kind) return false;
             next_det = re->detour_index(); boot_idx = re->bootstrap_index();
             switch (re->kind) {
+            case config::EndpointKind::plugin:
+                return std::get<config::PluginEndpoint>(re->config) == std::get<config::PluginEndpoint>(ce->config);
             case config::EndpointKind::openvpn_client:
                 return same_openvpn_client(std::get<config::OpenVpnClientEndpoint>(re->config), std::get<config::OpenVpnClientEndpoint>(ce->config));
             case config::EndpointKind::openconnect:
@@ -343,6 +345,7 @@ export namespace cli {
             auto const &re = running.endpoints[ri++], &ce = candidate.endpoints[ci++];
             if (re.name != ce.name || re.kind != ce.kind) return false;
             switch (re.kind) {
+            case config::EndpointKind::plugin: return false;
             case config::EndpointKind::masque_server: {
                 auto const &a = std::get<config::MasqueServerEndpoint>(re.config), &b = std::get<config::MasqueServerEndpoint>(ce.config);
                 if (!same_masque_server(a, b)) return false;

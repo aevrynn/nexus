@@ -1,6 +1,7 @@
 // Private UDP ordered routing implementation for proxy runtime.
 module relay;
 import std;
+import net.udp_socket;
 import capy;
 import corosio;
 import dns.message;

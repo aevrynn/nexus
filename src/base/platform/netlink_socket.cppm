@@ -23,7 +23,7 @@ export namespace platform::netlink {
         struct NoCancellation {};
         [[no_unique_address]] std::conditional_t<cancellable,Cancellation,NoCancellation> cancellation_;
         std::conditional_t<HeapBuffer, std::vector<std::uint8_t>, std::array<std::uint8_t, 65536>> input_{};
-        auto error() const noexcept -> std::error_code { return {*abi::__errno_location(), std::generic_category()}; }
+        auto error() const noexcept -> std::error_code { return abi::last_error(); }
         auto wait(short events, Clock::time_point deadline) noexcept -> std::expected<void, Failure> {
             for (;;) {
                 if constexpr(cancellable) { static_assert(noexcept(Hooks::cancelled())); if (!cancellation_.disabled && Hooks::cancelled()) return fail(Error::canceled); }

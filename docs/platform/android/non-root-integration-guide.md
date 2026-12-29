@@ -145,7 +145,7 @@ APK 内有两个文件都以 `.so` 结尾，加载方式和用途不同。
 | 文件 | 构建入口 | 使用方式 |
 | --- | --- | --- |
 | `libnexus_workspace.so` | [mcpp/android-client](../../../mcpp/android-client/mcpp.toml)，`aarch64-linux-android`，NDK `30.0.16248370`，API 29 | `:core-bridge:buildAndroidWorkspace` 将生成目录接入 `jniLibs`。Kotlin 通过 `System.loadLibrary("nexus_workspace")` 加载共享库。 |
-| `libnxp.so` | [发布工作流](../../../.github/workflows/release.yml) 交叉编译 `aarch64-linux-musl` 静态客户端，使用 `android-sidecar` 和 `epoll` | `:app:syncNexusCore` 从 `-PnexusCoreBin` 或 `NEXUS_CORE_BIN` 复制 `nxp` 并生成 `nxp.sha256`。服务通过 `ProcessBuilder` 从 `applicationInfo.nativeLibraryDir` 启动它。 |
+| `libnxp.so` | [mcpp/android-arm64](../../../mcpp/android-arm64/mcpp.toml) 使用 NDK 30、API 29 构建 `aarch64-linux-android` PIE，动态链接 Bionic，使用 `android-sidecar` 与 `epoll`，仅内置协议 | `:app:syncNexusCore` 从 `-PnexusCoreBin` 或 `NEXUS_CORE_BIN` 复制 `nxp` 并生成 `nxp.sha256`。服务通过 `ProcessBuilder` 从 `applicationInfo.nativeLibraryDir` 启动它。 |
 
 [主机单测](../../../android/build.gradle.kts)单独构建 `x86_64-linux-gnu` 版本的配置库，设置 `java.library.path` 供 JVM 加载。主机产物不进入 APK。`NEXUS_CORE_BIN` 只选择转发程序，不能替代 JNI 库。
 

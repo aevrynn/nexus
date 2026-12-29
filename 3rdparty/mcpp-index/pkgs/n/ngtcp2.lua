@@ -38,7 +38,9 @@ package = {
 #define HAVE_LINUX_RTNETLINK_H 1
 #define HAVE_DECL_BE64TOH 1
 #define HAVE_DECL_BSWAP_64 1
+#if !defined(__ANDROID__)
 #define HAVE_EXPLICIT_BZERO 1
+#endif
 #elif defined(__APPLE__)
 #define HAVE_MEMSET_S 1
 #endif

@@ -82,33 +82,34 @@ def check_sidecar_features() -> None:
             raise SystemExit(f"{profile} isolation failed: missing={missing}, leaked={leaked}")
 
     for consumer, expected_features in (
-        ("mcpp/android-arm64/mcpp.toml", {"profile-sidecar", "android-sidecar", "runtime-only"}),
+        ("mcpp/android-arm64/mcpp.toml", {"profile-desktop-client", "android-sidecar"}),
         ("mcpp/darwin-arm64/mcpp.toml", {"profile-sidecar", "management"}),
         ("mcpp/windows-x64/mcpp.toml", {"profile-sidecar", "management"}),
         ("mcpp/ios-arm64/mcpp.toml", {"profile-embedded", "management"}),
         ("mcpp/desktop-client/mcpp.toml", {"profile-desktop-client"}),
-        ("mcpp/linux-musl-mimalloc/mcpp.toml", set()),
+        ("mcpp/linux-glibc/mcpp.toml", set()),
     ):
         data = tomllib.loads((ROOT / consumer).read_text(encoding="utf-8"))
         nexus_dep = data.get("dependencies", {}).get("nexus", {})
         if nexus_dep.get("default-features") is not False or set(nexus_dep.get("features", [])) != expected_features:
             raise SystemExit(f"{consumer}: expected default-features = false and {sorted(expected_features)}")
-        if consumer != "mcpp/ios-arm64/mcpp.toml" and data["targets"]["nxd"]["main"] != {"from": "nexus/nexus-cli"}:
+        entry = "nxp" if consumer == "mcpp/android-arm64/mcpp.toml" else "nxd"
+        if consumer != "mcpp/ios-arm64/mcpp.toml" and data["targets"][entry]["main"] != {"from": "nexus/nexus-cli"}:
             raise SystemExit(f"{consumer} must build nxd from the nexus-cli entry")
 
-    musl = tomllib.loads((ROOT / "mcpp/linux-musl-mimalloc/mcpp.toml").read_text(encoding="utf-8"))
+    glibc = tomllib.loads((ROOT / "mcpp/linux-glibc/mcpp.toml").read_text(encoding="utf-8"))
     server = {"nexus/profile-linux-base", "nexus/tailscale-outbound"}
     for preset, expected in (
         ("full", server | {"nexus/runtime-only"}),
         ("split-tools", server | {"nexus/split-tools"}),
-        ("client-only", {"nexus/profile-client-only"}),
+        ("client-only", {"nexus/profile-client-only", "nexus/distribution-client"}),
     ):
-        if set(musl["features"][preset]) != expected:
-            raise SystemExit(f"unexpected musl {preset} feature set, expected {sorted(expected)}")
+        if set(glibc["features"][preset]) != expected:
+            raise SystemExit(f"unexpected glibc {preset} feature set, expected {sorted(expected)}")
     root = tomllib.loads((ROOT / "mcpp.toml").read_text(encoding="utf-8"))
     for manifest, target, feature in (
         (root, "nexus-tools-cli", "split-tools"), (root, "nxc", "split-tools"),
-        (musl, "nxc", "split-tools"), (musl, "nxp", "client-only"),
+        (glibc, "nxc", "split-tools"), (glibc, "nxp", "client-only"),
     ):
         if manifest["targets"][target].get("required_features") != [feature]:
             raise SystemExit(f"{manifest['package']['name']} target {target} must require {feature}")
@@ -116,8 +117,8 @@ def check_sidecar_features() -> None:
         if root["targets"][target]["main"] != root["targets"][entry]["main"]:
             raise SystemExit(f"root {target} must use the {entry} entry")
     for target, entry in (("nxp", "nexus-cli"), ("nxc", "nexus-tools-cli")):
-        if musl["targets"][target]["main"] != {"from": f"nexus/{entry}"}:
-            raise SystemExit(f"musl {target} must use the {entry} entry")
+        if glibc["targets"][target]["main"] != {"from": f"nexus/{entry}"}:
+            raise SystemExit(f"glibc {target} must use the {entry} entry")
     desktop = tomllib.loads((ROOT / "desktop/mcpp.toml").read_text(encoding="utf-8"))
     if desktop["targets"]["nxui"]["kind"] != "bin":
         raise SystemExit("desktop must build nxui")
@@ -152,7 +153,7 @@ def check_index_descriptors() -> None:
         info = json.loads(proc.stdout)
         versions = info.get("data", {}).get("versions", {})
         available[path.stem] = {v for platform in versions.values() for v in platform}
-        if path.name in {"liburing.lua", "mimalloc.lua"}:
+        if path.name == "liburing.lua":
             required_platforms = ("linux",)
         elif path.name == "slint-cpp-sdk.lua":
             # slint-cpp-sdk ships tarballs for Linux/macOS; Windows uses the official NSIS installer via NEXUS_SLINT_DIR.
@@ -230,7 +231,7 @@ def check_subproject_opt_profiles() -> None:
         if "nexus" in data.get("dependencies", {}):
             profiles[path.relative_to(ROOT)] = data.get("profile", {})
 
-    pgo_targets = {"linux-musl-mimalloc", "darwin-arm64", "windows-x64", "desktop-client"}
+    pgo_targets = {"linux-glibc", "darwin-arm64", "windows-x64", "desktop-client"}
     for manifest, profile in profiles.items():
         if profile.get("release") != release:
             raise SystemExit(f"{manifest}: unexpected [profile.release]: {profile.get('release')!r}")

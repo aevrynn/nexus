@@ -90,7 +90,7 @@ jobs:
   resolve-version:
     if: inputs.verify_windows_run == ''
     name: Resolve Release Version
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.ver.outputs.version }}
       tag: ${{ steps.ver.outputs.tag }}
@@ -116,20 +116,19 @@ jobs:
           echo "Resolved release version=${VER} tag=${TAG}"
 
   linux-instrumented:
-    name: Sample binary ${{ matrix.arch }} ${{ matrix.binary }}
+    name: Sample binary x86_64 ${{ matrix.binary }}
     needs: resolve-version
-    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        arch: ${{ fromJSON(inputs.linux_pgo_only && '["x86_64"]' || '["x86_64","aarch64"]') }}
         binary: [nxd, nxp]
     steps:
       - uses: actions/checkout@v7
       - name: Install pinned mcpp
         uses: ./.github/actions/setup-mcpp
-      - &musl-cache
+      - &linux-cache
         name: Cache mcpp toolchain & upstream archives
         uses: actions/cache@v6
         with:
@@ -137,12 +136,11 @@ jobs:
             ~/.mcpp/registry
             ~/.mcpp/cache
             ~/.mcpp/indices
-            mcpp/linux-musl-mimalloc/.mcpp
-          key: release-musl-${{ runner.arch == 'ARM64' && 'arm64-' || '' }}mcpp-${{ env.MCPP_VER }}-${{ hashFiles('mcpp.lock', 'mcpp/linux-musl-mimalloc/mcpp.lock', 'desktop/mcpp.lock', '3rdparty/mcpp-index/**/*.lua', '3rdparty/patches/**', 'mcpp/linux-musl-mimalloc/mcpp.toml', 'desktop/mcpp.toml') }}
-          restore-keys: release-musl-${{ runner.arch == 'ARM64' && 'arm64-' || '' }}mcpp-${{ env.MCPP_VER }}-
+            mcpp/linux-glibc/.mcpp
+          key: release-linux-mcpp-${{ env.MCPP_VER }}-${{ hashFiles('mcpp.lock', 'mcpp/linux-glibc/mcpp.lock', 'desktop/mcpp.lock', '3rdparty/mcpp-index/**/*.lua', '3rdparty/patches/**', 'desktop/mcpp.toml') }}
+          restore-keys: release-linux-mcpp-${{ env.MCPP_VER }}-
       - name: Build instrumented core
         env:
-          ARCH: ${{ matrix.arch }}
           BINARY: ${{ matrix.binary }}
         run: |
           mkdir -p stage1
@@ -150,30 +148,25 @@ jobs:
           if [[ "$BINARY" == nxp ]]; then
             flags+=(--client-only)
           fi
-          if [[ "$ARCH" == x86_64 ]]; then
-            flags+=(--features io-uring)
-          elif [[ "$BINARY" == nxp ]]; then
-            flags+=(--features android-sidecar)
-          fi
-          bash scripts/build-linux-musl-mimalloc.sh --arch "$ARCH" --engine docker \
+          bash scripts/build-linux-glibc.sh --arch x86_64 --features io-uring \
             --pgo-generate "$RUNNER_TEMP/profraw" --no-verify "${flags[@]}" --out "stage1/$BINARY"
       - uses: ./.github/actions/upload-build
         with:
-          name: stage1-${{ matrix.arch }}-${{ matrix.binary }}
+          name: stage1-x86_64-${{ matrix.binary }}
           path: stage1/${{ matrix.binary }}
           retention-days: 1
 
   linux-tools:
     name: Linux x86_64 nxc (Release)
     needs: resolve-version
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-mcpp
-      - *musl-cache
+      - *linux-cache
       - run: |
-          bash scripts/build-linux-musl-mimalloc.sh --engine docker --arch x86_64 --tools-only --features io-uring --out dist-tools/nxc
+          bash scripts/build-linux-glibc.sh --arch x86_64 --tools-only --features io-uring --out dist-tools/nxc
           python3 tests/rules_format.py dist-tools/nxc
       - uses: ./.github/actions/upload-build
         with:
@@ -184,7 +177,7 @@ jobs:
   linux-pgo:
     name: Linux x86_64 PGO ${{ matrix.binary }}
     needs: [resolve-version, linux-instrumented, linux-tools]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -194,7 +187,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install pinned mcpp
         uses: ./.github/actions/setup-mcpp
-      - *musl-cache
+      - *linux-cache
       - uses: actions/download-artifact@v8
         with:
           pattern: stage1-x86_64-*
@@ -205,7 +198,7 @@ jobs:
         with:
           name: linux-tools
           path: dist-linux-bins
-      - name: Build and check the static PGO core
+      - name: Build and check the glibc PGO core
         env:
           BINARY: ${{ matrix.binary }}
           NEXUS_PGO_STAGE1_DIR: ${{ runner.temp }}/stage1
@@ -216,13 +209,14 @@ jobs:
           mkdir -p dist-linux-bins
           flags=()
           if [[ "$BINARY" == nxp ]]; then flags+=(--client-only); fi
-          bash scripts/build-core-pgo.sh --target linux-musl --engine docker --arch x86_64 "${flags[@]}" --out "dist-linux-bins/$BINARY"
+          bash scripts/build-core-pgo.sh --target linux-glibc --arch x86_64 "${flags[@]}" --out "dist-linux-bins/$BINARY"
           "dist-linux-bins/$BINARY" --version --json | grep -q '"backend":"epoll"'
           if [[ "$BINARY" == nxp ]]; then
             python3 tests/runtime_entry.py dist-linux-bins/nxp --client
           else
             chmod +x dist-linux-bins/nxc
             python3 tests/runtime_entry.py dist-linux-bins/nxd --tools dist-linux-bins/nxc
+            python3 tests/protocol_plugin_e2e.py dist-linux-bins/nxd
           fi
       - uses: ./.github/actions/upload-build
         with:
@@ -234,7 +228,7 @@ jobs:
     if: ${{ !inputs.linux_pgo_only }}
     name: Linux desktop, live tests & packages
     needs: [resolve-version, linux-pgo]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
@@ -247,8 +241,8 @@ jobs:
             ~/.mcpp/registry
             ~/.mcpp/cache
             ~/.mcpp/indices
-          key: release-musl-mcpp-${{ env.MCPP_VER }}-${{ hashFiles('mcpp.lock', 'mcpp/linux-musl-mimalloc/mcpp.lock', 'desktop/mcpp.lock', '3rdparty/mcpp-index/**/*.lua', '3rdparty/patches/**', 'mcpp/linux-musl-mimalloc/mcpp.toml', 'desktop/mcpp.toml') }}
-          restore-keys: release-musl-mcpp-${{ env.MCPP_VER }}-
+          key: release-linux-mcpp-${{ env.MCPP_VER }}-${{ hashFiles('mcpp.lock', 'mcpp/linux-glibc/mcpp.lock', 'desktop/mcpp.lock', '3rdparty/mcpp-index/**/*.lua', '3rdparty/patches/**', 'desktop/mcpp.toml') }}
+          restore-keys: release-linux-mcpp-${{ env.MCPP_VER }}-
       - uses: actions/download-artifact@v8
         with:
           pattern: linux-pgo-*
@@ -310,7 +304,7 @@ jobs:
           (inputs.linux_pgo_only || needs.linux-x86_64-pgo-and-gui.result == 'success') }}
     name: Linux Arch Packages (.pkg.tar.zst)
     needs: [resolve-version, linux-pgo, linux-x86_64-pgo-and-gui]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     container:
       image: archlinux:base-devel
@@ -577,29 +571,34 @@ jobs:
 
   android-arm64-core:
     if: ${{ !inputs.linux_pgo_only }}
-    name: Android arm64-v8a Static Client-Only Core (aarch64-linux-musl)
+    name: Android arm64-v8a Bionic PGO
     needs: [resolve-version, linux-instrumented]
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7
-      - name: Install mcpp on Linux arm64
-        uses: ./.github/actions/setup-mcpp
-      - *musl-cache
+      - uses: ./.github/actions/setup-mcpp
+      - name: Cache Android NDK and toolchain
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.mcpp/registry
+            ~/.mcpp/cache
+            ~/.mcpp/indices
+          key: android-core-v${{ env.MCPP_VER }}-${{ hashFiles('mcpp/android-arm64/mcpp.*', '3rdparty/mcpp-index/**/*.lua', '3rdparty/patches/**') }}
+          restore-keys: |
+            android-core-v${{ env.MCPP_VER }}-
+            android-provider-v${{ env.MCPP_VER }}-
       - uses: actions/download-artifact@v8
         with:
-          pattern: stage1-aarch64-*
-          merge-multiple: true
+          name: stage1-x86_64-nxd
           path: ${{ runner.temp }}/stage1
-      - name: Build static aarch64-linux-musl client-only PGO core (epoll locked for Android seccomp)
-        env:
-          NEXUS_PGO_STAGE1_DIR: ${{ runner.temp }}/stage1
+      - name: Train native Android client with ARM64 Bionic and qemu-user
         run: |
-          chmod +x "$NEXUS_PGO_STAGE1_DIR"/{nxd,nxp}
-          mkdir -p dist-android-core
-          bash scripts/build-core-pgo.sh \
-            --target linux-musl --engine docker --arch aarch64 \
-            --client-only --no-io-uring --features android-sidecar --out dist-android-core/nxp-arm64
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-user e2fsprogs
+          chmod +x "$RUNNER_TEMP/stage1/nxd"
+          bash scripts/build-android-pgo.sh "$RUNNER_TEMP/stage1/nxd" dist-android-core/nxp-arm64
       - name: Upload Android arm64 core binary
         uses: ./.github/actions/upload-build
         with:
@@ -609,7 +608,7 @@ jobs:
   android-arm64-apk:
     name: Android arm64-v8a Release APK
     needs: [resolve-version, android-arm64-core]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
@@ -633,6 +632,7 @@ jobs:
           mkdir -p ../release-android
           RAW_APK="$(ls app/build/outputs/apk/release/*.apk | head -n 1)"
           test -f "$RAW_APK"
+          unzip -p "$RAW_APK" lib/arm64-v8a/libnxp.so | cmp "$NEXUS_CORE_BIN" -
           OUT_APK="../release-android/nexus-android-arm64-v8a.apk"
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -maxdepth 2 -name apksigner -type f | sort -V | tail -n 1)"
           test -n "$APKSIGNER" && test -x "$APKSIGNER"
@@ -667,7 +667,7 @@ jobs:
     if: ${{ !inputs.linux_pgo_only }}
     name: Web Dashboard Release Archive
     needs: [resolve-version]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
@@ -688,7 +688,7 @@ jobs:
     if: ${{ !inputs.linux_pgo_only || inputs.linux_pgo_benchmarks }}
     name: Linux benchmark reports (epoll + io_uring)
     needs: linux-pgo
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -729,7 +729,7 @@ jobs:
       - android-arm64-apk
       - web-dashboard
       - linux-benchmark
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - name: Download all platform release artifacts

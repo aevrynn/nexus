@@ -314,6 +314,8 @@ namespace provider::detail {
         }
         if (auto* px = root->get("proxies"); px && px->kind == YamlVal::Kind::arr_v) {
             for (auto const& item : px->arr) {
+                if (auto type = item.get("type"); type && lower_ascii(type->as_str()) == "plugin")
+                    return provider_error("subscriptions cannot install plugins");
                 auto p = convert_clash_proxy(item, allow_external_files);
                 if (!p) doc.warnings.push_back(p.error());
                 else doc.proxies.push_back(std::move(*p));

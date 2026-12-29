@@ -27,11 +27,9 @@ import :l3_tunnel;
 import :raw_l3_runner;
 import :openconnect_dtls;
 import :openconnect_helpers;
-
 namespace relay {
     namespace {
         using oc_detail::AuthStepOutput; using oc_detail::DtlsChannel; using oc_detail::OcConnector; using oc_detail::OcTlsStream; using oc_detail::StrWipe; using oc_detail::oc_now_ms; using encoding::hex_encode;
-
         struct OpenConnectProfile {
             config::OpenConnectEndpoint cfg; tls::ShapedClientProfile tls;
             std::string password, initial_cookie, client_cert_fp_hex;
@@ -468,6 +466,9 @@ namespace relay {
             profile->dns_config_gen = dns_gen; return profile;
         }
     }
+#ifdef NEXUS_PROTOCOL_MODULES
+#define make_openconnect_factory nx_openconnect
+#endif
     auto make_openconnect_factory(config::OpenConnectEndpoint const& cfg) -> std::expected<TunnelFactory, std::string> {
         auto built = build_oc_profile(cfg, endpoints::current_vpn_dns_config_generation());
         if (!built) return std::unexpected(built.error());
@@ -484,6 +485,9 @@ namespace relay {
         l3_detail::attach_l3_factory_lifecycle(factory, profile); return factory;
     }
     namespace endpoints {
+#ifdef NEXUS_PROTOCOL_MODULES
+#define make_openconnect_raw_l3 nx_openconnect_raw
+#endif
         auto make_openconnect_raw_l3(config::OpenConnectEndpoint const& cfg, std::uint64_t config_generation, RawL3Callbacks callbacks) -> std::expected<RawL3Session, std::string> {
             if (cfg.l3.on_demand) return std::unexpected("OpenConnect system #true TUN does not support on-demand");
             auto built = build_oc_profile(cfg, config_generation); if (!built) return std::unexpected(built.error());

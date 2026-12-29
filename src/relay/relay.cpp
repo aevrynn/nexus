@@ -1,6 +1,9 @@
 module relay;
 import proxy.v4;
 import std;
+import dns.fakeip_shared;
+import config;
+import relay.plugin;
 import capy;
 import socks5;
 import rules;
@@ -60,6 +63,14 @@ namespace relay {
         return true;
     }
 
+    auto Server::set_plugin(config::PluginSpec const& spec) -> std::expected<void, std::string> {
+        if (running || !sessions.empty() || !workers.empty()) return std::unexpected("drain the listener before changing plugins");
+        auto profile = plugin::load(spec, true, false);
+        if (!profile) return std::unexpected(profile.error());
+        inbound_plugin = std::move(*profile);
+        return {};
+    }
+
     auto Server::serve_session(std::unique_ptr<Session> session) -> capy::task<> {
         auto const& policy=session->route_snapshot ? session->route_snapshot->matcher : this->policy;
 #ifdef NEXUS_ENABLE_SNELL
@@ -107,6 +118,10 @@ namespace relay {
             co_return;
         }
 #endif
+        if (inbound_type==Inbound::plugin) {
+            co_await serve_plugin(*session, context, policy, *inbound_plugin);
+            co_return;
+        }
         if (inbound_type==Inbound::fixed_tcp) {
             if (!fixed_unix_target.empty()) co_await serve_fixed_unix(*session,context,fixed_unix_target);
             else co_await serve_fixed_tcp(*session,context,policy,*fixed_tcp_target);

@@ -455,7 +455,7 @@ namespace {
         require(comp.size() == 33 && cli::run_detail::compact_reload_identity_equals(large, comp), "large id eq");
         large[4000] = 'x';
         require(!cli::run_detail::compact_reload_identity_equals(large, comp), "large id neq");
-        platform::reclaim_allocator_memory(true);
+        platform::reclaim_thread_buffers();
         std::println("  [pass2-audit] noexcept reload identity PASSED");
     }
 }

@@ -86,13 +86,10 @@ namespace relay {
             }
         };
     }
-
-    auto make_snell_factory(config::SnellOutbound const& cfg) -> std::expected<TunnelFactory, std::string> {
-        if (cfg.host.empty() || cfg.host.size() > 253 || !cfg.port ||
-            !cfg.connect_timeout_ms || cfg.connect_timeout_ms > 3600000 || !cfg.tcp_options.valid())
-            return std::unexpected("invalid Snell dial options");
-        if (cfg.version == 6) return make_snell_v6_factory(cfg);
-        if (cfg.version != 4) return std::unexpected("Snell outbound requires version 4 or 6");
+#ifdef NEXUS_PROTOCOL_MODULES
+#define make_snell_v4_factory nx_snell_v4
+#endif
+    auto make_snell_v4_factory(config::SnellOutbound const& cfg) -> std::expected<TunnelFactory, std::string> {
         auto obfs = effective_obfs(cfg.obfs_mode);
         auto visible = [](std::string_view value) {
             return std::ranges::all_of(value, [](unsigned char ch) { return ch > 32 && ch < 127; });

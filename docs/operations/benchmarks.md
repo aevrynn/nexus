@@ -14,23 +14,23 @@
 
 ## 获取可对照的 CI 内核
 
-从两次静态内核任务成功的[跨平台 CI](../../.github/workflows/ci-cross-platform.yml)下载同名产物。将 `BASE_RUN` 和 `CANDIDATE_RUN` 设置为对应的工作流运行编号。以下命令在仓库根目录执行，校验后用同一份压测程序在同一台机器上交错运行。
+从两次 Linux glibc 内核验证成功的[跨平台 CI](../../.github/workflows/ci-cross-platform.yml)下载同名产物。将 `BASE_RUN` 和 `CANDIDATE_RUN` 设置为对应的工作流运行编号。以下命令在仓库根目录执行，校验后用同一份压测程序在同一台机器上交错运行。
 
 ```bash
 set -eu
 for run in "${BASE_RUN:?}" "${CANDIDATE_RUN:?}"; do
   dir="target/benchmarks/ci-$run"
   gh run view "$run" --json headSha,conclusion,url
-  gh run download "$run" -n nexus-linux-x86_64-musl-mimalloc -D "$dir"
+  gh run download "$run" -n nexus-linux-x86_64-glibc -D "$dir"
   (cd "$dir" && sha256sum -c SHA256SUMS && chmod +x nxd && ./nxd version --json)
 done
 ```
 
-完整内核使用 `nxd`，精简客户端使用 `nxp`。下文命令按当前文件名编写。复测早期归档时，先按原始 `SHA256SUMS` 校验，再将示例中的文件名换成对应的归档名称。记录各自的提交、SHA-256 和实际后端。发布包的验证使用[发布工作流](../../.github/workflows/release.yml)生成的 PGO 内核与配套报告。
+完整内核使用 `nxd`，精简客户端使用 `nxp`。下文命令按当前文件名编写。复测早期归档时，先按原始 `SHA256SUMS` 校验，再将示例中的文件名换成对应的归档名称。记录各自的提交、SHA-256、实际后端、libc 版本和分配器。跨构建类型的结果不能单独归因于内核代码变化。发布包的验证使用[发布工作流](../../.github/workflows/release.yml)生成的 PGO 内核与配套报告。
 
 ## 独立内核体积
 
-Linux x86_64 的 `release` 档使用 musl 和 mimalloc。以下数据取自跨平台 CI 的静态可执行文件，已去除调试符号，不含桌面 GUI。表中历史版本的完整内核 `nxd` 含 83,769 字节的 Web 资源。当前版本将[页面资源](../../src/app/tools/embedded_assets)打包进管理工具 `nxc`，完整内核按需托管静态目录。客户端内核 `nxp` 保留控制 API，省略服务端与 Web 页面。在当前 CI 产物的解压目录运行 `stat -Lc '%n %s' nxd nxp nxc` 可分别核对两个内核与管理工具的字节数。
+Linux x86_64 发行包当前动态链接 glibc 2.39 或更高版本，使用系统分配器。以下旧版 musl 与 mimalloc 的数据取自跨平台 CI 的静态可执行文件，已去除调试符号，不含桌面 GUI。表中历史版本的完整内核 `nxd` 含 83,769 字节的 Web 资源。当前版本将[页面资源](../../src/app/tools/embedded_assets)打包进管理工具 `nxc`，完整内核按需托管静态目录。客户端内核 `nxp` 保留控制 API，省略服务端与 Web 页面。在当前 CI 产物的解压目录运行 `stat -Lc '%n %s' nxd nxp nxc` 可分别核对两个内核与管理工具的字节数。
 
 | 构建 | 完整版字节 | MiB | SHA-256 前缀 | 精简版字节 | MiB | SHA-256 前缀 |
 | --- | ---: | ---: | --- | ---: | ---: | --- |

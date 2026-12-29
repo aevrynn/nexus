@@ -339,6 +339,21 @@ namespace config {
         }
     }
 
+    auto parse_plugin_spec(Node const&, std::optional<PluginSpec>&) -> std::expected<void, std::string>;
+    auto parse_plugin_endpoint(Node const& node, PluginEndpoint& result) -> std::expected<void, std::string> {
+        std::optional<PluginSpec> spec;
+        if (auto ok = parse_plugin_spec(node, spec); !ok) return ok;
+        result.spec = std::move(*spec);
+        std::uint16_t seen = 0;
+        for (auto const& c : node.children) {
+            if (c.name == "library" || c.name == "options") continue;
+            if (c.name != "mtu") return error("unsupported plugin endpoint field: " + c.name);
+            auto parsed = parse_endpoint_l3_field(c, result.l3, seen, 1280, 1500, false);
+            if (!parsed) return std::unexpected(parsed.error());
+        }
+        return {};
+    }
+
     [[gnu::cold]] auto append_endpoint(Node const& node, std::vector<NamedEndpoint>& entries) -> std::expected<void, std::string> {
         auto name = argument(node);
         auto type = text_property(node, "type");
@@ -361,6 +376,7 @@ namespace config {
             return {};
         };
         switch (*kind) {
+        case EndpointKind::plugin: return append(parse_plugin_endpoint);
         case EndpointKind::wireguard: return append(parse_wireguard_endpoint);
         case EndpointKind::tailscale: return append(parse_tailscale_endpoint);
         case EndpointKind::openvpn_client: return append(parse_openvpn_client_endpoint);

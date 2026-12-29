@@ -4,6 +4,7 @@ import std;
 import capy;
 import corosio;
 import config;
+import relay.plugin;
 import http.connect;
 import http.header;
 import net.datagram_frame;
@@ -55,6 +56,7 @@ namespace relay::tcp_proxy_detail {
         };
         std::shared_ptr<Transport> transport_ = std::make_shared<Transport>();
         std::shared_ptr<SocksUdpRelay> udp_;
+        std::unique_ptr<plugin::Stream<Stream>> codec_;
         corosio::endpoint peer_;
         std::uint32_t interface_index_ = 0;
         std::string buffered_;
@@ -110,8 +112,8 @@ namespace relay::tcp_proxy_detail {
             co_return co_await connect_until(corosio::endpoint(corosio::ipv4_address{}, port), deadline, domain);
         }
 
-        auto connect_until(corosio::endpoint target, Clock::time_point deadline, std::string_view domain = {}) -> capy::task<TunnelConnectResult> {
-            if ((domain.empty() && !valid_destination(target)) || starting_ || ready_ || canceled_ || session_.closed)
+        auto connect_until(corosio::endpoint target, Clock::time_point deadline, std::string_view domain = {}, bool packets = false) -> capy::task<TunnelConnectResult> {
+            if ((!packets && domain.empty() && !valid_destination(target)) || starting_ || ready_ || canceled_ || session_.closed)
                 co_return TunnelConnectResult::failed;
             if (Clock::now() >= deadline) co_return TunnelConnectResult::timeout;
             starting_ = true;
@@ -130,7 +132,10 @@ namespace relay::tcp_proxy_detail {
                 auto prepared = co_await prepare(deadline);
                 if (prepared != TunnelConnectResult::connected) co_return prepared;
                 if (canceled_ || session_.closed) co_return TunnelConnectResult::failed;
-                if (profile_.protocol == config::TcpProxyProtocol::socks5) {
+                if (profile_.plugin_profile) {
+                    codec_ = std::make_unique<plugin::Stream<Stream>>(*profile_.plugin_profile, *transport_->stream);
+                    accepted = co_await codec_->connect(target, domain, packets, deadline);
+                } else if (profile_.protocol == config::TcpProxyProtocol::socks5) {
                     auto result = co_await socks5_command(*transport_->stream, profile_, target, false, deadline, domain);
                     accepted = result.has_value();
                 } else if (profile_.tls_profile) {
@@ -176,7 +181,8 @@ namespace relay::tcp_proxy_detail {
         auto send(std::span<std::uint8_t const> bytes) -> capy::task<bool> {
             if (!ready_ || canceled_) co_return false;
             bool sent = false;
-            if (udp_) sent = co_await udp_->send(bytes);
+            if (codec_) sent = co_await codec_->send(bytes);
+            else if (udp_) sent = co_await udp_->send(bytes);
             else if (TlsOps::active(transport_->tls)) sent = co_await TlsOps::send(transport_->tls, bytes);
             else sent = co_await transport_->stream->send(bytes);
             if (sent) session_.touched = Clock::now();
@@ -185,8 +191,8 @@ namespace relay::tcp_proxy_detail {
 
         auto read(std::span<std::uint8_t> bytes) -> capy::task<std::expected<std::size_t, std::string>> {
             if (!ready_ || canceled_) co_return std::unexpected("TCP proxy stream closed");
-            if (udp_) {
-                auto count = co_await udp_->read(bytes);
+            if (codec_ || udp_) {
+                auto count = codec_ ? co_await codec_->read(bytes) : co_await udp_->read(bytes);
                 if (count && *count) session_.touched = Clock::now();
                 co_return count;
             }
@@ -215,6 +221,7 @@ namespace relay::tcp_proxy_detail {
 
         auto close_output() -> capy::task<bool> {
             if (!ready_ || canceled_ || udp_) co_return false;
+            if (codec_) co_return co_await codec_->close_output();
             if (TlsOps::active(transport_->tls)) co_return co_await TlsOps::close_output(transport_->tls);
             co_return co_await transport_->stream->close_output();
         }
@@ -228,12 +235,15 @@ namespace relay::tcp_proxy_detail {
         }
 
         auto packet_transport() const noexcept -> net::PacketTransport {
-            if constexpr (Carrier != UpstreamCarrier::detour)
-                if (profile_.udp) return {net::PacketTransportKind::framed, {}, false};
+            if (profile_.udp && profile_.plugin_profile)
+                return {net::PacketTransportKind::framed, profile_.plugin_profile->framing(), false};
+            if (profile_.udp && Carrier != UpstreamCarrier::detour) return {net::PacketTransportKind::framed, {}, false};
             return {};
         }
 
         auto connect_packets(Clock::time_point deadline) -> capy::task<TunnelConnectResult> {
+            if (profile_.plugin_profile && profile_.udp)
+                co_return co_await connect_until(corosio::endpoint{}, deadline, {}, true);
             if constexpr (Carrier == UpstreamCarrier::detour) co_return TunnelConnectResult::failed;
             else {
                 if (!profile_.udp || starting_ || ready_ || canceled_ || session_.closed)
@@ -301,7 +311,9 @@ namespace relay::tcp_proxy_detail {
             return std::unexpected("invalid TCP proxy outbound options");
         if (config.bootstrap_index && (!dns_routing || *config.bootstrap_index >= dns_routing->resolver_count()))
             return std::unexpected("invalid TCP proxy bootstrap resolver");
-        if (config.protocol != config::TcpProxyProtocol::socks5 && (config.udp || config.protocol != config::TcpProxyProtocol::http_connect))
+        if ((config.protocol == config::TcpProxyProtocol::plugin) != config.plugin.has_value())
+            return std::unexpected("invalid plugin specification");
+        if (!config.plugin && config.protocol != config::TcpProxyProtocol::socks5 && (config.udp || config.protocol != config::TcpProxyProtocol::http_connect))
             return std::unexpected("invalid TCP proxy outbound protocol");
         if (config.tls && config.protocol != config::TcpProxyProtocol::http_connect)
             return std::unexpected("TLS is supported on HTTP CONNECT outbounds");
@@ -312,6 +324,11 @@ namespace relay::tcp_proxy_detail {
         auto profile = std::unique_ptr<TcpProxyProfile>(new TcpProxyProfile{
             config.host, config.username, {}, config.port, config.protocol, config.udp, config.bootstrap_index,
             config.connect_timeout_ms, config.tcp_options});
+        if (config.plugin) {
+            auto loaded = plugin::load(*config.plugin, false, config.udp);
+            if (!loaded) return std::unexpected(loaded.error());
+            profile->plugin_profile = std::move(*loaded);
+        }
         if (config.tls) {
             auto loaded = TlsOps::load(*config.tls, dns_routing.has_value());
             if (!loaded) return std::unexpected(loaded.error());

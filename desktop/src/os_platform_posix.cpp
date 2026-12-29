@@ -80,14 +80,6 @@ namespace desktop::os {
         if (!dir.empty()) (void)::chmod(dir.c_str(), 0700);
     }
 
-    auto chmod_private_dir_if_needed(std::filesystem::path const& dir, bool created) noexcept -> void {
-        if (dir.empty()) return;
-        struct stat st{};
-        if (created || (::stat(dir.c_str(), &st) == 0 && (st.st_mode & 0077) != 0)) {
-            (void)::chmod(dir.c_str(), 0700);
-        }
-    }
-
     auto secure_verify_private_dir(std::filesystem::path const& dir, std::string_view label)
         -> std::expected<void, std::string> {
         int fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);

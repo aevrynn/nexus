@@ -26,7 +26,6 @@ void configure_linux_pack_formats() {
     mcpp::provides_pack_format("deb");
     mcpp::provides_pack_format("rpm");
     mcpp::provides_pack_format("arch");
-    mcpp::pack_program("nxd");
 
     std::string_view fmt = mcpp::pack_format();
     if (fmt != "deb" && fmt != "rpm" && fmt != "arch") return;
@@ -45,8 +44,13 @@ void configure_linux_pack_formats() {
     std::string manifest = mcpp::manifest_dir();
     std::string out_base = std::string(mcpp::out_dir()) + "/" + std::string(fmt);
 
+    // Use the same distribution build as CI so the host and modules match.
+    std::string core = std::string(mcpp::out_dir()) + "/linux-glibc/nxd";
+    std::string builder = manifest + "/scripts/build-linux-glibc.sh";
     mcpp::action a;
     a.role = mcpp::roles::artifact;
+    a.arg("bash").arg("-ec").arg(R"sh(bash "$1" --features io-uring --out "$2" && shift 2 && exec bash "$@")sh")
+        .arg("_").arg(builder.c_str()).arg(core.c_str());
 
     if (fmt == "deb") {
         std::string deb_arch = is_arm64 ? "arm64" : "amd64";
@@ -54,9 +58,9 @@ void configure_linux_pack_formats() {
         std::string artifact = out_base + "/nexus_" + ver + "-" + rel + "_" + deb_arch + ".deb";
         a.id = "pack-deb";
         a.description = "Package standalone Nexus Debian archive (.deb)";
-        a.arg("bash").arg(script.c_str())
+        a.arg(script.c_str())
             .arg("--only").arg("core")
-            .arg("--core-bin").arg("${mcpp.stage_dir}/bin/nxd")
+            .arg("--core-bin").arg(core.c_str())
             .arg("--version").arg(ver.c_str())
             .arg("--release").arg(rel.c_str())
             .arg("--arch").arg(deb_arch.c_str())
@@ -74,9 +78,9 @@ void configure_linux_pack_formats() {
         std::string artifact = out_base + "/nexus-" + clean_ver + "-" + rel + "." + linux_arch + ".rpm";
         a.id = "pack-rpm";
         a.description = "Package standalone Nexus RPM archive (.rpm)";
-        a.arg("bash").arg(script.c_str())
+        a.arg(script.c_str())
             .arg("--only").arg("core")
-            .arg("--core-bin").arg("${mcpp.stage_dir}/bin/nxd")
+            .arg("--core-bin").arg(core.c_str())
             .arg("--version").arg(clean_ver.c_str())
             .arg("--release").arg(rel.c_str())
             .arg("--arch").arg(linux_arch.c_str())
@@ -90,9 +94,9 @@ void configure_linux_pack_formats() {
     std::string artifact = out_base + "/nexus-" + clean_ver + "-" + rel + "-" + linux_arch + ".pkg.tar.zst";
     a.id = "pack-arch";
     a.description = "Package standalone Nexus Arch Linux archive (.pkg.tar.zst)";
-    a.arg("bash").arg(script.c_str())
+    a.arg(script.c_str())
         .arg("--only").arg("core")
-        .arg("--core-bin").arg("${mcpp.stage_dir}/bin/nxd")
+        .arg("--core-bin").arg(core.c_str())
         .arg("--version").arg(clean_ver.c_str())
         .arg("--release").arg(rel.c_str())
         .arg("--arch").arg(linux_arch.c_str())

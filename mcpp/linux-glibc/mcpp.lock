@@ -5,6 +5,10 @@
 # file must not change depending on which command ran last.
 version = 2
 
+[target."x86_64-linux-gnu"]
+identity = "x86_64-linux-gnu"
+provider = "glibc"
+
 [package."argon2"]
 namespace = "mcpplibs"
 version = "20190702"
@@ -60,12 +64,6 @@ namespace = "mcpplibs"
 version = "2.15.0"
 source  = "index+mcpplibs@2.15.0"
 hash    = "fnv1a:864dc00069cb9893"
-
-[package."mimalloc"]
-namespace = "mcpplibs"
-version = "3.7.3"
-source  = "index+mcpplibs@3.7.3"
-hash    = "fnv1a:bd3c8b07a9bdd792"
 
 [package."nghttp2"]
 namespace = "mcpplibs"

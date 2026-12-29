@@ -164,7 +164,10 @@ def verify_debs(core_deb: Path | None, desktop_deb: Path | None, tools_deb: Path
     programs = {"nexus": "nxd", "nexus-tools": "nxc", "nexus-desktop": "nxui"}
     required = {
         "nexus": {
+            "/usr/lib/nexus/nxd-snell.so",
+            "/usr/lib/nexus/nxd-openconnect.so",
             "/usr/include/nexus/core_c_api.h",
+            "/usr/include/nexus/protocol_plugin.h",
             "/usr/lib/sysusers.d/nexus.conf",
             "/usr/lib/systemd/system/nxd.service",
             "/usr/lib/systemd/system/nxd@.service",
@@ -173,6 +176,8 @@ def verify_debs(core_deb: Path | None, desktop_deb: Path | None, tools_deb: Path
         "nexus-tools": {"/usr/lib/systemd/system/nxc-acme.service"},
         "nexus-desktop": {
             "/usr/lib/nexus-desktop/nxp",
+            "/usr/lib/nexus-desktop/nxp-snell.so",
+            "/usr/lib/nexus-desktop/nxp-openconnect.so",
             "/usr/share/applications/nexus-desktop.desktop",
             "/usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg",
         },
@@ -201,7 +206,8 @@ def verify_debs(core_deb: Path | None, desktop_deb: Path | None, tools_deb: Path
         if name != "nexus-desktop":
             forbidden.update(paths & {"/usr/lib/nexus-desktop/nxp"})
         forbidden.update(f for f in paths - required[name]
-                         if "/systemd/" in f or "/sysusers.d/" in f or f.endswith(".service"))
+                         if "/systemd/" in f or "/sysusers.d/" in f or f.endswith(".service")
+                         or (Path(f).name.startswith(("nxd-", "nxp-")) and f.endswith(".so")))
         if forbidden:
             raise RuntimeError(f"{deb.name} contains forbidden files: {sorted(forbidden)}")
         overlap = sorted(installed & paths)

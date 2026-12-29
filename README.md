@@ -28,6 +28,10 @@ Nexus 是用 C++26 编写的代理内核和多端客户端。独立内核 `nxd` 
 
 从旧版升级时，先查看[服务迁移说明](packaging/README.md)。配置目录仍为 `/etc/nexus`。请将脚本、服务覆盖和监控中引用的旧命令改成上表中的名称。TLS 浏览器指纹使用 `chrome`、`firefox` 等[规范名称](docs/configuration/outbounds.md#22-utls-fingerprint-规范名称)，不再接受带版本号的 KDL 名称。
 
+Linux 发布包动态链接 glibc 2.39 或更高版本，使用系统分配器。安装前可以用 `getconf GNU_LIBC_VERSION` 核对版本。自行构建见 [Linux 构建与发布](docs/build/mcpp-workspace.md#linux-glibc-构建与发布)。
+
+Linux、Windows 和 macOS 的本地原生配置可使用[协议插件](docs/reference/protocol-plugins.md)。Android 和 iOS 只使用内置协议。
+
 含 `proxy-providers` 或策略组 `use` 的清单先用 `nxc provider sync -c manifest.kdl -o config.kdl` 生成原生配置，再交给 `nxd check` 和 `nxd run`。macOS、Windows 独立命令行版和默认开发构建使用 `nxd` 执行管理命令。
 
 ## 选择客户端

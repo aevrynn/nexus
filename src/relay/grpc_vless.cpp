@@ -1,5 +1,6 @@
 module relay;
 import std;
+import net.datagram_frame;
 import crypto;
 import proxy.v4;
 import config;

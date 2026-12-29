@@ -1,0 +1,76 @@
+# 原生协议插件
+
+`nxd` 和 `nxp` 可以从本地 KDL 配置加载可信的入站和出站协议。Linux 使用动态链接 glibc 的发行包，Windows 使用 x64 DLL，macOS 使用动态库。Android、iOS 和静态 musl 构建不接受插件。
+
+**插件拥有宿主进程的全部权限。** 只加载自己审核过的库，确保配置、库及其父目录不可由非授权用户修改。`nxd check` 也会加载库，执行入口、配置与释放回调。远程订阅、托管 provider 和工作区导入不能指定本地插件。管理工具不会为了转换配置执行插件代码。
+
+## 使用
+
+下面是两台主机的配置片段。库路径和选项由插件作者定义。入站从握手中取得目标，再由正常路由规则转发。
+
+```kdl
+inbounds {
+    plugin "entry" {
+        listen host="127.0.0.1" port=8300
+        library "/opt/nexus/example-v1.so"
+        options "server"
+    }
+}
+outbounds { direct "direct"; }
+routing { final "direct"; }
+```
+
+客户端在出站指定对端和同一协议的客户端实现。
+
+```kdl
+inbounds {
+    socks5 "local" {
+        listen host="127.0.0.1" port=1080
+        authentication "none"
+    }
+}
+outbounds {
+    direct "direct"
+    plugin "upstream" {
+        server host="127.0.0.1" port=8300
+        library "/opt/nexus/example-v1.so"
+        options "client"
+        udp #true
+    }
+}
+routing { final "upstream"; }
+```
+
+`library` 必须是绝对路径。`options` 是可选的 UTF-8 字符串，避免在其中内联秘密。出站默认只提供 TCP，设置 `udp #true` 时要求插件声明 `NX_DATAGRAMS`。两端都以 TCP 流为载体。UDP 使用流内数据报，地址和长度格式见 [DatagramFraming](../../src/net/socket/datagram_frame.cppm) 的 UoT 默认值。插件可将此格式转换成自身的线缆格式。原生 UDP 监听、系统 TUN 和连接复用尚未开放给第三方插件。
+
+## 实现
+
+[公共 C 头文件](../../include/nexus/protocol_plugin.h) 定义函数表。每个平台需分别编译。导出 `nexus_protocol`，返回在库加载期内有效的只读表，宿主校验版本、大小、方向和回调。Windows 使用 `NX_PROTOCOL_EXPORT` 导出函数。每次配置调用 `configure`，同一配置可跨工作线程共享。每条连接独立调用 `open` 和 `close`。宿主在配置释放后才释放动态库引用。升级时使用新的带版本文件名，切勿原地覆盖活动映射。
+
+- 握手返回 `NX_READ` 或 `NX_WRITE` 时在 `count` 中给出所需长度。宿主按连接期限异步完成指定字节数的操作，成功后继续回调。单步最多 65,536 字节。成功返回 `NX_READY`，失败返回负值。
+- 编解码回调报告实际消费和写入长度。输出空间不足时返回 `NX_MORE`，每次必须有进展。只在已消费全部输入时返回 `NX_READY`。输入结束时 `final` 为 1，可输出最后一批数据或拒绝残缺帧。
+- 未设置编解码回调的方向直接传递字节。回调只能同步处理内存，不得阻塞等待、保留缓冲区指针或跨 ABI 抛异常。库负责销毁自身分配的对象。网络 I/O、取消、路由、统计和背压由宿主管理。
+
+[测试插件](../../tests/fixtures/protocol_plugin.c) 仅用于本机回环，不提供安全保护。用 `NEXUS_IO_BACKEND=epoll python3 tests/protocol_plugin_e2e.py /path/to/nxd` 验证 Linux 动态库、两端握手、TCP、流内 UDP 和错误处理。
+
+## 多角色与用户态端点
+
+同一个库可同时声明 `NX_INBOUND | NX_OUTBOUND | NX_ENDPOINT`。宿主按配置实例传入角色，每个实例有独立的配置句柄。库可在内部共享不可变资源。入站的 `principal` 回调返回认证后的用户名，内核将其交给现有 `user-limits` 和流量统计。入站的 `result` 回调可以在目标拨号后生成原始应答。启用嗅探的路由可能先等待首包。流内 UDP 可通过 `NX_SOCKS_ADDRESS` 与 `NX_TRAILING_CRLF` 选择地址格式与帧尾。
+
+```kdl
+endpoints {
+    plugin "mesh" {
+        library "/opt/nexus/example-v1.so"
+        options "mesh"
+        mtu 1420
+    }
+}
+```
+
+可在路由或选择器中直接引用 `mesh`。端点通过 `nx_endpoint_v1` 报告 IPv4、IPv6 和网络代次，收发完整 IP 数据报。MTU 取值 1280 到 1500。网络变动后必须递增代次并通知所有工作线程。注销线程前必须撤销唤醒回调并等待在途回调结束。此接口只支持用户态网络，插件无法通过该接口修改系统路由。
+
+## Linux 发行包中的协议模块
+
+同一构建的 `nxd-snell.so` 提供 Snell v4 出站与 v5 入站，`nxd-openconnect.so` 提供 OpenConnect 用户态出站和系统 TUN。Snell v6 内置。配置继续使用各自的协议名。桌面客户端使用独立匹配的 `nxp-*.so`。包管理器把服务模块安装到 `/usr/lib/nexus`，私有客户端和压缩包从可执行文件所在目录加载模块。只有选择相应协议时才会加载。更新后需重启服务。
+
+这些随包模块直接使用同一构建的内部工厂和协程类型，与公共插件 ABI 分开。构建标记和动态符号在打包时校验，不可在不同主程序或版本之间交换。其他平台保留内置实现。

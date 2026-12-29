@@ -82,7 +82,7 @@ namespace {
             mux::ByteQueue second;
             second.append(body);
             queue.clear();
-            platform::reclaim_allocator_memory(false);
+            platform::reclaim_thread_buffers();
             if (second.read(copy)!=n || second.capacity()!=0 ||
                 !std::ranges::equal(body,std::span(copy).first(n))) return false;
         }
@@ -229,10 +229,10 @@ namespace {
         first.reset(); second.reset();
         if (!second.acquire() || second.get()!=keep) return false;
         second.get()[0]=42;
-        platform::reclaim_allocator_memory(false);
+        platform::reclaim_thread_buffers();
         if (second.get()[0]!=42) return false;
         second.reset();
-        platform::reclaim_allocator_memory(false);
+        platform::reclaim_thread_buffers();
         return first.acquire() && second.acquire() && first.get()!=second.get();
     }
 }

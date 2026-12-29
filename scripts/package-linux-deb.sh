@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Builds separate Linux Debian packages:
-#   1. nexus_<ver>-<rel>_<arch>.deb         (standalone static core + systemd units + completions)
+#   1. nexus_<ver>-<rel>_<arch>.deb         (standalone glibc core + systemd units + completions)
 #   2. nexus-tools_<ver>-<rel>_<arch>.deb (optional management commands + completions)
 #   3. nexus-desktop_<ver>-<rel>_<arch>.deb (Slint GUI + private /usr/lib/nexus-desktop/nxp, NO systemd)
 #
@@ -116,6 +116,14 @@ detect_slint_lib() {
     return 0
 }
 
+check_deb_runtime() {
+    check_linux_runtime_elf "$1" "$DEB_ARCH" "$2"
+    RUNTIME_DEPS="libc6 (>= $LINUX_GLIBC_MIN)"
+    if (( LINUX_NEEDS_LIBGCC )); then
+        RUNTIME_DEPS+=", libgcc-s1"
+    fi
+}
+
 write_unit_hooks() {
     local dir="$1/DEBIAN"
     cat > "$dir/postinst" <<'EOF'
@@ -151,10 +159,13 @@ DESKTOP_DEB=""
 
 if [ "$ONLY" = "both" ] || [ "$ONLY" = "core" ]; then
     [ -n "$CORE_BIN" ] && [ -x "$CORE_BIN" ] || { echo "error: executable --core-bin required" >&2; exit 1; }
+    check_deb_runtime "$CORE_BIN" nxd
     CSTAGE="$STAGE/nexus"
     mkdir -p "$CSTAGE/DEBIAN"
     install -Dm0755 "$CORE_BIN" "$CSTAGE/usr/bin/nxd"
+    install_linux_modules "$CORE_BIN" nxd "$CSTAGE/usr/lib/nexus"
     install -Dm0644 "$ROOT/include/nexus/core_c_api.h" "$CSTAGE/usr/include/nexus/core_c_api.h"
+    install -Dm0644 "$ROOT/include/nexus/protocol_plugin.h" "$CSTAGE/usr/include/nexus/protocol_plugin.h"
     install -Dm0644 "$ROOT/packaging/systemd/nxd.service" "$CSTAGE/usr/lib/systemd/system/nxd.service"
     install -Dm0644 "$ROOT/packaging/systemd/nxd@.service" "$CSTAGE/usr/lib/systemd/system/nxd@.service"
     install -Dm0644 "$ROOT/packaging/systemd/nexus-sysusers.conf" "$CSTAGE/usr/lib/sysusers.d/nexus.conf"
@@ -173,12 +184,13 @@ Architecture: ${DEB_ARCH}
 Installed-Size: ${INSTALLED_KB}
 Maintainer: Nexus Contributors <noreply@github.com>
 Homepage: https://github.com/aevrynn/nexus
+Depends: ${RUNTIME_DEPS}
 Recommends: ca-certificates
 Suggests: systemd, nexus-tools
 Description: Nexus C++26 modular network proxy core
- Standalone static musl + mimalloc + PGO network proxy core with automatic
+ Standalone glibc + PGO network proxy core with automatic
  Linux io_uring to epoll runtime fallback, hardened systemd service units,
- C ABI header, and shell completions.
+ C ABI and protocol plugin headers, and shell completions.
 EOF
     write_unit_hooks "$CSTAGE" nexus
 
@@ -188,6 +200,7 @@ fi
 
 if [ -n "$TOOLS_BIN" ]; then
     [ -f "$TOOLS_BIN" ] && [ -x "$TOOLS_BIN" ] || { echo "error: executable --tools-bin required" >&2; exit 1; }
+    check_deb_runtime "$TOOLS_BIN" nxc
     TSTAGE="$STAGE/nexus-tools"
     mkdir -p "$TSTAGE/DEBIAN"
     install -Dm0755 "$TOOLS_BIN" "$TSTAGE/usr/bin/nxc"
@@ -204,6 +217,7 @@ Architecture: ${DEB_ARCH}
 Installed-Size: $(du -sk "$TSTAGE/usr" | awk '{print $1}')
 Maintainer: Nexus Contributors <noreply@github.com>
 Homepage: https://github.com/aevrynn/nexus
+Depends: ${RUNTIME_DEPS}
 Recommends: ca-certificates
 Suggests: nexus
 Description: Nexus command-line management tools
@@ -218,10 +232,12 @@ fi
 if [ "$ONLY" = "both" ] || [ "$ONLY" = "desktop" ]; then
     [ -n "$DESKTOP_BIN" ] && [ -x "$DESKTOP_BIN" ] || { echo "error: executable --desktop-bin required" >&2; exit 1; }
     [ -n "$CLIENT_BIN" ] && [ -x "$CLIENT_BIN" ] || { echo "error: executable --client-bin required" >&2; exit 1; }
+    check_deb_runtime "$CLIENT_BIN" nxp
     DSTAGE="$STAGE/nexus-desktop"
     mkdir -p "$DSTAGE/DEBIAN"
     install -Dm0755 "$DESKTOP_BIN" "$DSTAGE/usr/bin/nxui"
     install -Dm0755 "$CLIENT_BIN" "$DSTAGE/usr/lib/nexus-desktop/nxp"
+    install_linux_modules "$CLIENT_BIN" nxp "$DSTAGE/usr/lib/nexus-desktop"
     RESOLVED_SLINT="$(detect_slint_lib "$DESKTOP_BIN")"
     if [ -n "$RESOLVED_SLINT" ]; then
         install -Dm0755 "$RESOLVED_SLINT" "$DSTAGE/usr/lib/nexus-desktop/libslint_cpp.so"
@@ -244,10 +260,10 @@ Architecture: ${DEB_ARCH}
 Installed-Size: ${INSTALLED_KB}
 Maintainer: Nexus Contributors <noreply@github.com>
 Homepage: https://github.com/aevrynn/nexus
-Depends: libc6 (>= 2.35), libstdc++6, libfontconfig1, libfreetype6, libxkbcommon0, libinput10, libudev1, libgbm1
+Depends: ${RUNTIME_DEPS}, libstdc++6, libfontconfig1, libfreetype6, libxkbcommon0, libinput10, libudev1, libgbm1
 Recommends: ca-certificates, libgl1 | libegl1
 Description: Nexus Desktop GUI client with bundled private core
- Native Slint desktop controller for Nexus with a private static client-only
+ Native Slint desktop controller for Nexus with a private client-only
  core at /usr/lib/nexus-desktop/nxp. Ships no systemd units and installs
  cleanly side-by-side with the standalone nexus package.
 EOF

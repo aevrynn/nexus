@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Reusable 2-stage LLVM PGO builder for Nexus Core on Linux (static musl+mimalloc+io_uring)
+# Reusable 2-stage LLVM PGO builder for Nexus Core on Linux (glibc)
 # and macOS (darwin-arm64, kqueue), preserving -Oz + LTO + PGO for full or --client-only builds.
 # PGO compiler/linker flags are injected natively by build.mcpp via NEXUS_PGO_GENERATE / NEXUS_PGO_USE.
 #
@@ -9,16 +9,14 @@ set -euo pipefail
 #   ./scripts/build-core-pgo.sh [options]
 #
 # Options:
-#   --target <auto|linux-musl|darwin-arm64> Target profile (default: auto from host OS)
-#   --arch <x86_64|aarch64|arm64>           Target architecture (Linux musl only)
+#   --target <auto|linux-glibc|darwin-arm64> Target profile (default: auto from host OS)
+#   --arch <x86_64|aarch64|arm64>           Target architecture (Linux only)
 #   --features <list>                       Extra comma-separated mcpp features
 #   --client-only                           Build minimal client-only GUI sidecar core
-#   --no-io-uring                           Disable default io-uring feature on Linux musl
+#   --no-io-uring                           Disable default io-uring feature on Linux
 #   --no-pgo                                Build single-stage profile without PGO training
 #   --pgo-generate <profdir>                Only build the instrumented Stage 1 binary
 #   --out <path>                            Output binary path
-#   --engine <auto|podman|docker>           Container engine for Linux musl builds
-#   --native | --container                  Linux musl execution mode
 #   --offline                               Pass --offline to mcpp
 #   --no-verify                             Skip post-build verification
 #   --dry-run                               Print build plan without compiling
@@ -32,8 +30,6 @@ IO_URING=1
 USE_PGO=1
 PGO_GENERATE=""
 OUT_BIN=""
-ENGINE="auto"
-LINUX_MODE=""
 OFFLINE=0
 VERIFY=1
 DRY_RUN=0
@@ -55,7 +51,7 @@ resolve_abs_path() {
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --target) TARGET="${2:?--target requires linux-musl or darwin-arm64}"; shift 2 ;;
+        --target) TARGET="${2:?--target requires linux-glibc or darwin-arm64}"; shift 2 ;;
         --target=*) TARGET="${1#*=}"; shift ;;
         --arch) ARCH="${2:?--arch requires a value}"; shift 2 ;;
         --arch=*) ARCH="${1#*=}"; shift ;;
@@ -67,10 +63,6 @@ while [ "$#" -gt 0 ]; do
         --pgo-generate) PGO_GENERATE="${2:?--pgo-generate requires a directory path}"; shift 2 ;;
         --out) OUT_BIN="${2:?--out requires a path}"; shift 2 ;;
         --out=*) OUT_BIN="${1#*=}"; shift ;;
-        --engine) ENGINE="${2:?--engine requires auto|podman|docker}"; shift 2 ;;
-        --engine=*) ENGINE="${1#*=}"; shift ;;
-        --native) LINUX_MODE="--native"; shift ;;
-        --container) LINUX_MODE="--container"; shift ;;
         --offline) OFFLINE=1; shift ;;
         --no-verify) VERIFY=0; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
@@ -89,18 +81,18 @@ fi
 
 if [ "$TARGET" = "auto" ]; then
     case "$(uname -s)" in
-        Linux) TARGET="linux-musl" ;;
+        Linux) TARGET="linux-glibc" ;;
         Darwin) TARGET="darwin-arm64" ;;
         *) echo "error: unsupported host OS '$(uname -s)'; use scripts/build-core-pgo.ps1 on Windows" >&2; exit 2 ;;
     esac
 fi
 
-if [ "$TARGET" = "linux-musl" ]; then
+if [[ "$TARGET" == linux-glibc ]]; then
     LINUX_FEATURES="$FEATURES"
     if [ "$IO_URING" -eq 1 ] && [[ ",$LINUX_FEATURES," != *",io-uring,"* ]]; then
         LINUX_FEATURES="${LINUX_FEATURES:+$LINUX_FEATURES,}io-uring"
     fi
-    ARGS=(--engine "$ENGINE")
+    ARGS=()
     [ -n "$ARCH" ] && ARGS+=(--arch "$ARCH")
     [ -n "$LINUX_FEATURES" ] && ARGS+=(--features "$LINUX_FEATURES")
     [ "$CLIENT_ONLY" -eq 1 ] && ARGS+=(--client-only)
@@ -110,15 +102,14 @@ if [ "$TARGET" = "linux-musl" ]; then
         ARGS+=(--pgo)
     fi
     [ -n "$OUT_BIN" ] && ARGS+=(--out "$OUT_BIN")
-    [ -n "$LINUX_MODE" ] && ARGS+=("$LINUX_MODE")
     [ "$OFFLINE" -eq 1 ] && ARGS+=(--offline)
     [ "$VERIFY" -eq 0 ] && ARGS+=(--no-verify)
     [ "$DRY_RUN" -eq 1 ] && ARGS+=(--dry-run)
-    exec bash "$ROOT/scripts/build-linux-musl-mimalloc.sh" "${ARGS[@]}"
+    exec bash "$ROOT/scripts/build-linux-glibc.sh" "${ARGS[@]}"
 fi
 
 if [ "$TARGET" != "darwin-arm64" ]; then
-    echo "error: unsupported --target '$TARGET' (expected linux-musl or darwin-arm64)" >&2
+    echo "error: unsupported --target '$TARGET' (expected linux-glibc or darwin-arm64)" >&2
     exit 2
 fi
 

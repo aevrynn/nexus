@@ -14,7 +14,8 @@ pkgrel="${NEXUS_PKGREL:-1}"
 arch=('x86_64' 'aarch64')
 url='https://github.com/aevrynn/nexus'
 license=('Apache-2.0')
-makedepends=('git' 'patch' 'pkgconf' 'binutils')
+depends=('glibc>=2.39')
+makedepends=('git' 'patch' 'pkgconf' 'binutils' 'python')
 options=('!debug' '!strip' '!lto')
 source=()
 
@@ -50,44 +51,24 @@ _detect_slint_lib() {
     return 0
 }
 
-_mcpp_build_nexus() {
-    local src_dir="$1" features="$2" out_path="$3"
-    shift 3
-    local build_log="$srcdir/mcpp-${out_path##*/}.log"
-    local lineage bin_dir
-    (
-        set -o pipefail
-        cd "$src_dir"
-        mcpp --locked build --release --strict --print-fingerprint --features "$features" nxd "$@" 2>&1 \
-            | tee "$build_log"
-    )
-    lineage="$(awk '/^Lineage:[[:space:]]+/ { print $2; exit }' "$build_log")"
-    [[ -n "$lineage" ]] || { echo "ERROR: failed to extract mcpp lineage from $build_log" >&2; return 1; }
-    bin_dir="$(find "$src_dir/target" -type d -path "*/$lineage/bin" -print -quit)"
-    [[ -n "$bin_dir" && -x "$bin_dir/nxd" ]] || { echo "ERROR: built nxd binary not found for lineage $lineage" >&2; return 1; }
-    install -Dm755 "$bin_dir/nxd" "$out_path"
-    local target
-    for target in "$@"; do
-        [[ -x "$bin_dir/$target" ]] || { echo "ERROR: missing $target for lineage $lineage" >&2; return 1; }
-        install -Dm755 "$bin_dir/$target" "$srcdir/$target"
-    done
-}
-
 build() {
     local src_dir slint_lib="" only="${NEXUS_PKG_ONLY:-both}"
     src_dir="$(_nexus_src_dir)"
+    source "$src_dir/scripts/package-linux-files.sh"
 
     if [[ "$only" == "both" || "$only" == "core" ]]; then
         # 1. Standalone full core binary
         if [[ -n "${NEXUS_PREBUILT_BIN:-}" ]]; then
             [[ -x "$NEXUS_PREBUILT_BIN" ]] || { echo "ERROR: NEXUS_PREBUILT_BIN is not executable: $NEXUS_PREBUILT_BIN" >&2; return 1; }
             install -Dm755 "$NEXUS_PREBUILT_BIN" "$srcdir/nxd"
+            install_linux_modules "$NEXUS_PREBUILT_BIN" nxd "$srcdir" || return 1
         else
             [[ -f "$src_dir/mcpp.toml" ]] || { echo "ERROR: Nexus checkout not found at $src_dir" >&2; return 1; }
             command -v mcpp >/dev/null 2>&1 || { echo "ERROR: mcpp required (or set NEXUS_PREBUILT_BIN)" >&2; return 1; }
-            local targets=()
-            [[ -n "${NEXUS_TOOLS_BIN:-}" ]] || targets+=(nxc)
-            _mcpp_build_nexus "$src_dir" "${NEXUS_FEATURES:-profile-linux,tailscale-outbound},split-tools" "$srcdir/nxd" "${targets[@]}"
+            local args=()
+            [[ -n "${NEXUS_TOOLS_BIN:-}" ]] || args+=(--split-tools)
+            bash "$src_dir/scripts/build-linux-glibc.sh" "${args[@]}" \
+                --features "${NEXUS_FEATURES:-io-uring}" --out "$srcdir/nxd"
         fi
     fi
 
@@ -101,10 +82,12 @@ build() {
         if [[ -n "${NEXUS_CLIENT_BIN:-}" ]]; then
             [[ -x "$NEXUS_CLIENT_BIN" ]] || { echo "ERROR: NEXUS_CLIENT_BIN is not executable: $NEXUS_CLIENT_BIN" >&2; return 1; }
             install -Dm755 "$NEXUS_CLIENT_BIN" "$srcdir/nxp"
+            install_linux_modules "$NEXUS_CLIENT_BIN" nxp "$srcdir" || return 1
         else
             [[ -f "$src_dir/mcpp.toml" ]] || { echo "ERROR: set NEXUS_CLIENT_BIN or provide full source checkout" >&2; return 1; }
             command -v mcpp >/dev/null 2>&1 || { echo "ERROR: mcpp required to build client-only core (or set NEXUS_CLIENT_BIN)" >&2; return 1; }
-            _mcpp_build_nexus "$src_dir" "${NEXUS_CLIENT_FEATURES:-profile-client-only,io-uring}" "$srcdir/nxp"
+            bash "$src_dir/scripts/build-linux-glibc.sh" --client-only \
+                --features "${NEXUS_CLIENT_FEATURES:-io-uring}" --out "$srcdir/nxp"
         fi
 
         # 3. Slint desktop GUI binary
@@ -141,130 +124,42 @@ build() {
     fi
 }
 
-_verify_elf_file() {
-    local bin="$1" kind="${2:-exec}"
-    local target_arch="${CARCH:-$(uname -m)}"
-    local elf_hdr expected_mach_hex expected_mach_pat expected_type_pat actual_machine
-    local -a hdr=()
-
-    [[ -f "$bin" && -r "$bin" ]] || { echo "ERROR: ELF input not readable: $bin" >&2; return 1; }
-    case "$target_arch" in
-        x86_64)
-            expected_mach_hex="3e00"
-            expected_mach_pat='^[[:space:]]*Machine:[[:space:]]+Advanced Micro Devices X86-64([[:space:]]|$)'
-            ;;
-        aarch64)
-            expected_mach_hex="b700"
-            expected_mach_pat='^[[:space:]]*Machine:[[:space:]]+AArch64([[:space:]]|$)'
-            ;;
-        *)
-            echo "ERROR: unsupported target architecture '$target_arch' for ELF check on $bin" >&2
-            return 1
-            ;;
-    esac
-    case "$kind" in
-        dso) expected_type_pat='^[[:space:]]*Type:[[:space:]]+DYN([[:space:]]|$)' ;;
-        *) expected_type_pat='^[[:space:]]*Type:[[:space:]]+(EXEC|DYN)([[:space:]]|$)' ;;
-    esac
-
-    read -r -a hdr <<< "$(od -An -tx1 -N 20 "$bin" | tr '\n' ' ')"
-    if (( ${#hdr[@]} < 20 )) || [[ "${hdr[0]}${hdr[1]}${hdr[2]}${hdr[3]}" != "7f454c46" ]]; then
-        echo "ERROR: $bin is not a standalone ELF binary (rejecting static archives and non-ELF files)" >&2
-        return 1
-    fi
-    if [[ "${hdr[4]}" != "02" || "${hdr[5]}" != "01" ]]; then
-        echo "ERROR: $bin is not little-endian ELF64 (class=${hdr[4]}, data=${hdr[5]})" >&2
-        return 1
-    fi
-    local etype_hex="${hdr[16]}${hdr[17]}"
-    if [[ "$kind" == "dso" ]]; then
-        if [[ "$etype_hex" != "0300" ]]; then
-            echo "ERROR: $bin must be an ELF shared object (ET_DYN), got e_type=0x${hdr[17]}${hdr[16]}" >&2
-            return 1
-        fi
-    elif [[ "$etype_hex" != "0200" && "$etype_hex" != "0300" ]]; then
-        echo "ERROR: $bin must be an ELF executable (ET_EXEC/ET_DYN), got e_type=0x${hdr[17]}${hdr[16]}" >&2
-        return 1
-    fi
-    if [[ "${hdr[18]}${hdr[19]}" != "$expected_mach_hex" ]]; then
-        echo "ERROR: ELF e_machine mismatch in $bin for CARCH=$target_arch (got 0x${hdr[19]}${hdr[18]})" >&2
-        return 1
-    fi
-
-    elf_hdr="$(LC_ALL=C readelf -h "$bin")" || { echo "ERROR: readelf -h failed on $bin" >&2; return 1; }
-    if grep -Eq '^File:' <<< "$elf_hdr" ||
-        ! grep -Eq '^[[:space:]]*Class:[[:space:]]+ELF64([[:space:]]|$)' <<< "$elf_hdr" ||
-        ! grep -Eq "^[[:space:]]*Data:[[:space:]]+2's complement, little endian([[:space:]]|\$)" <<< "$elf_hdr" ||
-        ! grep -Eq "$expected_type_pat" <<< "$elf_hdr" ||
-        ! grep -Eq "$expected_mach_pat" <<< "$elf_hdr"; then
-        actual_machine="$(awk -F: '/^[[:space:]]*Machine:/ { gsub(/^[[:space:]]+/, "", $2); print $2; exit }' <<< "$elf_hdr")"
-        echo "ERROR: ELF header validation failed in $bin for CARCH=$target_arch (machine='${actual_machine:-unknown}')" >&2
-        return 1
-    fi
-}
-
-_verify_core_elf() {
-    local bin="$1"
-    local help_out elf_hdr elf_phdr elf_dyn elf_syms stack_line stack_memsiz stack_flg
-    local host_arch target_arch
-
-    _verify_elf_file "$bin" exec
-
-    host_arch="$(uname -m)"
-    target_arch="${CARCH:-$host_arch}"
-    if [[ "$target_arch" == "$host_arch" ]]; then
+_check_core() {
+    local bin="$1" help_out
+    check_linux_runtime_elf "$bin" "$CARCH" "${bin##*/}" || return 1
+    if [[ "$CARCH" == "$(uname -m)" ]]; then
         help_out="$(LLVM_PROFILE_FILE=/dev/null "$bin" --help)"
         grep -q "^usage: ${bin##*/} " <<< "$help_out"
         LLVM_PROFILE_FILE=/dev/null "$bin" --version --json >/dev/null
     fi
+}
 
-    elf_hdr="$(LC_ALL=C readelf -h "$bin")"
-    elf_phdr="$(LC_ALL=C readelf -lW "$bin")"
-    grep -q 'GNU_RELRO' <<< "$elf_phdr"
-    stack_line="$(awk '$1 == "GNU_STACK" { print; exit }' <<< "$elf_phdr")"
-    [[ -n "$stack_line" ]] || { echo "ERROR: missing GNU_STACK in $bin" >&2; return 1; }
-    stack_flg="$(awk '{ print $7 }' <<< "$stack_line")"
-    if [[ "$stack_flg" != "RW" ]]; then
-        echo "ERROR: GNU_STACK must be RW (non-executable) in $bin, got '$stack_flg'" >&2
-        return 1
-    fi
-
-    if ! grep -q 'INTERP' <<< "$elf_phdr"; then
-        # Static musl + mimalloc binary: verify >= 2 MiB thread stack (no false DYN/liburing.so.2 check!)
-        stack_memsiz="$(awk '{ print $6 }' <<< "$stack_line")"
-        if (( stack_memsiz < 2097152 )); then
-            echo "ERROR: static musl GNU_STACK MemSiz ($stack_memsiz) < 2 MiB in $bin" >&2
-            return 1
-        fi
-    else
-        # Dynamic ELF fallback: verify PIE + Full RELRO + stack protector
-        elf_dyn="$(LC_ALL=C readelf -dW "$bin")"
-        elf_syms="$(LC_ALL=C readelf -W --dyn-syms "$bin")"
-        grep -Eq 'Type:[[:space:]]+DYN ' <<< "$elf_hdr"
-        grep -Eq 'FLAGS_1.*PIE' <<< "$elf_dyn"
-        grep -Eq '\(FLAGS\).*BIND_NOW|FLAGS_1.*NOW' <<< "$elf_dyn"
-        grep -q '__stack_chk_fail' <<< "$elf_syms"
-    fi
+# Also validate during package() so --nocheck cannot skip ABI requirements.
+_runtime_depends() {
+    source "$(_nexus_src_dir)/scripts/package-linux-files.sh"
+    check_linux_runtime_elf "$1" "$CARCH" "${1##*/}" || return 1
+    depends=("glibc>=$LINUX_GLIBC_MIN")
+    if (( LINUX_NEEDS_LIBGCC )); then depends+=('libgcc'); fi
 }
 
 _verify_desktop_elfs() {
-    _verify_elf_file "$srcdir/nxp" exec
-    _verify_elf_file "$srcdir/nxui" exec
+    check_linux_elf_header "$srcdir/nxui" "$CARCH" exec
     if [[ -f "$srcdir/libslint_cpp.so" ]]; then
-        _verify_elf_file "$srcdir/libslint_cpp.so" dso
+        check_linux_elf_header "$srcdir/libslint_cpp.so" "$CARCH" dso
     fi
 }
 
 check() {
+    source "$(_nexus_src_dir)/scripts/package-linux-files.sh"
     local only="${NEXUS_PKG_ONLY:-both}"
     if [[ "$only" == "both" || "$only" == "core" ]]; then
-        _verify_core_elf "$srcdir/nxd"
+        _check_core "$srcdir/nxd"
     fi
     if [[ " ${pkgname[*]} " == *" nexus-tools "* ]]; then
-        _verify_core_elf "$srcdir/nxc"
+        _check_core "$srcdir/nxc"
     fi
     if [[ "$only" == "both" || "$only" == "desktop" ]]; then
-        _verify_core_elf "$srcdir/nxp"
+        _check_core "$srcdir/nxp"
         _verify_desktop_elfs
 
         local d_phdr
@@ -277,8 +172,7 @@ check() {
 }
 
 package_nexus() {
-    pkgdesc='Nexus C++26 modular network proxy core (static musl + mimalloc + io_uring/epoll)'
-    depends=()
+    pkgdesc='Nexus C++26 modular network proxy core (glibc + io_uring/epoll)'
     optdepends=(
         'systemd: systemd service integration'
         'nexus-tools: command-line management and diagnostics'
@@ -287,10 +181,12 @@ package_nexus() {
 
     local src_dir
     src_dir="$(_nexus_src_dir)"
-    _verify_elf_file "$srcdir/nxd" exec
+    _runtime_depends "$srcdir/nxd"
 
     install -Dm755 "$srcdir/nxd" "$pkgdir/usr/bin/nxd"
+    install_linux_modules "$srcdir/nxd" nxd "$pkgdir/usr/lib/nexus" || return 1
     install -Dm644 "$src_dir/include/nexus/core_c_api.h" "$pkgdir/usr/include/nexus/core_c_api.h"
+    install -Dm644 "$src_dir/include/nexus/protocol_plugin.h" "$pkgdir/usr/include/nexus/protocol_plugin.h"
     install -Dm644 "$src_dir/packaging/systemd/nxd.service" "$pkgdir/usr/lib/systemd/system/nxd.service"
     install -Dm644 "$src_dir/packaging/systemd/nxd@.service" "$pkgdir/usr/lib/systemd/system/nxd@.service"
     install -Dm644 "$src_dir/packaging/systemd/nexus-sysusers.conf" "$pkgdir/usr/lib/sysusers.d/nexus.conf"
@@ -301,11 +197,10 @@ package_nexus() {
 
 package_nexus-tools() {
     pkgdesc='Nexus command-line management tools and diagnostics'
-    depends=()
     optdepends=('ca-certificates: TLS root certificate store' 'nexus: local proxy and service account for certificate renewal')
     local src_dir
     src_dir="$(_nexus_src_dir)"
-    _verify_elf_file "$srcdir/nxc" exec
+    _runtime_depends "$srcdir/nxc"
     install -Dm755 "$srcdir/nxc" "$pkgdir/usr/bin/nxc"
     install -Dm644 "$src_dir/packaging/systemd/nxc-acme.service" "$pkgdir/usr/lib/systemd/system/nxc-acme.service"
     bash "$src_dir/packaging/completions/install-linux.sh" nxc "$pkgdir/usr/share"
@@ -314,7 +209,8 @@ package_nexus-tools() {
 
 package_nexus-desktop() {
     pkgdesc='Nexus Desktop GUI client with bundled private client-only core (no systemd units)'
-    depends=('glibc' 'gcc-libs' 'fontconfig' 'freetype2' 'libxkbcommon' 'libinput' 'systemd-libs' 'mesa')
+    _runtime_depends "$srcdir/nxp"
+    depends+=('libstdc++' 'fontconfig' 'freetype2' 'libxkbcommon' 'libinput' 'systemd-libs' 'mesa')
     optdepends=(
         'ca-certificates: TLS root certificate store'
     )
@@ -325,6 +221,7 @@ package_nexus-desktop() {
 
     install -Dm755 "$srcdir/nxui" "$pkgdir/usr/bin/nxui"
     install -Dm755 "$srcdir/nxp" "$pkgdir/usr/lib/nexus-desktop/nxp"
+    install_linux_modules "$srcdir/nxp" nxp "$pkgdir/usr/lib/nexus-desktop" || return 1
     if [[ -f "$srcdir/libslint_cpp.so" ]]; then
         install -Dm755 "$srcdir/libslint_cpp.so" "$pkgdir/usr/lib/nexus-desktop/libslint_cpp.so"
         if command -v patchelf >/dev/null 2>&1; then

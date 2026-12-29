@@ -16,7 +16,7 @@ WINDOWS_GUI_INPUTS = (
     "desktop/src/main.cpp", "desktop/mcpp.", "desktop/build.mcpp",
 )
 
-# The live job uses the same static binary as the ordinary Linux checks.
+# The live job uses the same glibc binary as the ordinary Linux checks.
 LIVE_TESTS = {
     "tests/tun_inbound_e2e.py", "tests/tun_dns_support.py", "tests/tun_resolved_support.py", "tests/tun_udp_policy_support.py",
     "tests/e2e_harness.py", "tests/quic_loopback.py", "tests/dns_detour_support.py", "tests/relay_http_pool_e2e.py",
@@ -71,8 +71,8 @@ def select(paths):
             "scripts/build-macos-workspace.sh", "tests/workspace_library.py"
         }:
             jobs.add("apple")
-        elif path.startswith("mcpp/linux-musl-mimalloc/") or path in {
-            "scripts/build-linux-musl-mimalloc.sh", "scripts/linux-musl-mimalloc-helpers.sh",
+        elif path.startswith("mcpp/linux-glibc/") or path in {
+            "scripts/build-linux-glibc.sh", "scripts/linux-pgo.sh", "scripts/link-protocol-modules.py",
             "tests/control_lifecycle_e2e.py", "tests/control_sse_probe_e2e.py", "tests/control_h2_probe.py",
             "tests/corpus_cli_replay.py", "tests/quic_active_migration.py", "tests/runtime_entry.py",
             "tests/config_boundary_cli_e2e.py", "tests/provider_watch_cli.py",
@@ -90,7 +90,7 @@ def select(paths):
         elif (path == "tests/mcpp_module_incremental.py"
               or re.fullmatch(r"tests/(?:support/)?[^/]+\.(?:cpp|hpp)", path)):
             jobs.add("core")
-        elif path.startswith(("android/", "mcpp/android-client/", ".github/actions/setup-android/")) or path == "scripts/build-android-workspace.sh":
+        elif path.startswith(("android/", "mcpp/android-client/", "mcpp/android-arm64/", ".github/actions/setup-android/")) or path.startswith("scripts/build-android"):
             jobs.add("android")
         elif path.startswith(("apple/", "packaging/launchd/")) or path == "scripts/package-macos-release.sh":
             jobs.add("apple")

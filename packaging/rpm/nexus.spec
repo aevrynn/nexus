@@ -16,23 +16,33 @@
 Name:           nexus
 Version:        %{pkg_version}
 Release:        %{pkg_release}
-Summary:        Nexus C++26 modular network proxy core (static musl + mimalloc + PGO)
+Summary:        Nexus C++26 modular network proxy core (glibc + PGO)
 License:        Apache-2.0
 URL:            https://github.com/aevrynn/nexus
 AutoReqProv:    no
+%{!?core_glibc:%define core_glibc 2.39}
+Requires:       glibc >= %{core_glibc}
+%if 0%{?core_libgcc}
+Requires:       libgcc
+%endif
 Recommends:     ca-certificates
 Suggests:       systemd
 Suggests:       nexus-tools
 
 %description
-Standalone static musl + mimalloc + PGO network proxy core for Nexus with
+Standalone glibc + PGO network proxy core for Nexus with
 automatic Linux io_uring to epoll runtime fallback, hardened systemd service
-units, C ABI header, and shell completions.
+units, C ABI and protocol plugin headers, and shell completions.
 
 %if 0%{?with_tools}
 %package -n nexus-tools
 Summary:        Nexus command-line management tools
 AutoReqProv:    no
+%{!?tools_glibc:%define tools_glibc 2.39}
+Requires:       glibc >= %{tools_glibc}
+%if 0%{?tools_libgcc}
+Requires:       libgcc
+%endif
 Recommends:     ca-certificates
 Suggests:       nexus
 
@@ -45,7 +55,11 @@ run diagnostics and control an installed Nexus service.
 %package -n nexus-desktop
 Summary:        Nexus Desktop GUI client with bundled private core
 AutoReqProv:    no
-Requires:       glibc
+%{!?client_glibc:%define client_glibc 2.39}
+Requires:       glibc >= %{client_glibc}
+%if 0%{?client_libgcc}
+Requires:       libgcc
+%endif
 Requires:       libstdc++
 Requires:       fontconfig
 Requires:       freetype
@@ -56,7 +70,7 @@ Requires:       mesa-libgbm
 Recommends:     ca-certificates
 
 %description -n nexus-desktop
-Native Slint desktop controller for Nexus with a private static client-only
+Native Slint desktop controller for Nexus with a private client-only
 core at /usr/lib/nexus-desktop/nxp. Ships no systemd service units and
 installs cleanly independently or side-by-side with the standalone nexus package.
 %endif
@@ -71,7 +85,10 @@ installs cleanly independently or side-by-side with the standalone nexus package
 
 %if 0%{?with_core}
 install -Dm0755 "%{core_bin}" "%{buildroot}/usr/bin/nxd"
+install -Dm0644 "%{_sourcedir}/nxd-snell.so" "%{buildroot}/usr/lib/nexus/nxd-snell.so"
+install -Dm0644 "%{_sourcedir}/nxd-openconnect.so" "%{buildroot}/usr/lib/nexus/nxd-openconnect.so"
 install -Dm0644 "%{repo_root}/include/nexus/core_c_api.h" "%{buildroot}/usr/include/nexus/core_c_api.h"
+install -Dm0644 "%{repo_root}/include/nexus/protocol_plugin.h" "%{buildroot}/usr/include/nexus/protocol_plugin.h"
 install -Dm0644 "%{repo_root}/packaging/systemd/nxd.service" "%{buildroot}/usr/lib/systemd/system/nxd.service"
 install -Dm0644 "%{repo_root}/packaging/systemd/nxd@.service" "%{buildroot}/usr/lib/systemd/system/nxd@.service"
 install -Dm0644 "%{repo_root}/packaging/systemd/nexus-sysusers.conf" "%{buildroot}/usr/lib/sysusers.d/nexus.conf"
@@ -90,6 +107,8 @@ install -Dm0644 "%{repo_root}/packaging/README.md" "%{buildroot}/usr/share/doc/n
 %if 0%{?with_desktop}
 install -Dm0755 "%{desktop_bin}" "%{buildroot}/usr/bin/nxui"
 install -Dm0755 "%{client_bin}" "%{buildroot}/usr/lib/nexus-desktop/nxp"
+install -Dm0644 "%{_sourcedir}/nxp-snell.so" "%{buildroot}/usr/lib/nexus-desktop/nxp-snell.so"
+install -Dm0644 "%{_sourcedir}/nxp-openconnect.so" "%{buildroot}/usr/lib/nexus-desktop/nxp-openconnect.so"
 %if 0%{?with_slint_lib}
 install -Dm0755 "%{slint_lib}" "%{buildroot}/usr/lib/nexus-desktop/libslint_cpp.so"
 if command -v patchelf >/dev/null 2>&1; then
@@ -117,7 +136,10 @@ fi
 
 %files
 /usr/bin/nxd
+/usr/lib/nexus/nxd-snell.so
+/usr/lib/nexus/nxd-openconnect.so
 /usr/include/nexus/core_c_api.h
+/usr/include/nexus/protocol_plugin.h
 /usr/lib/systemd/system/nxd.service
 /usr/lib/systemd/system/nxd@.service
 /usr/lib/sysusers.d/nexus.conf
@@ -168,6 +190,8 @@ fi
 %files -n nexus-desktop
 /usr/bin/nxui
 /usr/lib/nexus-desktop/nxp
+/usr/lib/nexus-desktop/nxp-snell.so
+/usr/lib/nexus-desktop/nxp-openconnect.so
 %if 0%{?with_slint_lib}
 /usr/lib/nexus-desktop/libslint_cpp.so
 %endif

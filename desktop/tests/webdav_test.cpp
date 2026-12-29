@@ -7,6 +7,11 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <windows.h>
+#include <aclapi.h>
+#ifdef _MSC_VER
+#pragma comment(lib, "advapi32.lib")
+#endif
 #else
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -20,6 +25,31 @@ import desktop.workspace_sync;
 
 namespace {
 #ifdef _WIN32
+    auto user_private(std::filesystem::path const& path) -> bool {
+        HANDLE token = nullptr;
+        if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+        alignas(TOKEN_USER) std::byte storage[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]{};
+        DWORD length = 0;
+        auto read = ::GetTokenInformation(token, TokenUser, storage, sizeof(storage), &length);
+        ::CloseHandle(token);
+        if (!read) return false;
+        auto user = reinterpret_cast<TOKEN_USER const*>(storage)->User.Sid;
+        PSECURITY_DESCRIPTOR sd = nullptr;
+        PACL acl = nullptr;
+        PSID owner = nullptr;
+        auto name = path.wstring();
+        if (::GetNamedSecurityInfoW(name.data(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                                    &owner, nullptr, &acl, nullptr, &sd) != ERROR_SUCCESS) return false;
+        struct Guard { PSECURITY_DESCRIPTOR p; ~Guard() { ::LocalFree(p); } } guard{sd};
+        SECURITY_DESCRIPTOR_CONTROL control{};
+        DWORD revision = 0;
+        void* raw = nullptr;
+        if (!owner || !::EqualSid(user, owner) || !acl || acl->AceCount != 1 ||
+            !::GetSecurityDescriptorControl(sd, &control, &revision) || !(control & SE_DACL_PROTECTED) ||
+            !::GetAce(acl, 0, &raw)) return false;
+        auto* ace = static_cast<ACCESS_ALLOWED_ACE*>(raw);
+        return ace->Header.AceType == ACCESS_ALLOWED_ACE_TYPE && ::EqualSid(user, &ace->SidStart);
+    }
     using SockFd = SOCKET;
     constexpr SockFd kInvalidSock = INVALID_SOCKET;
     auto close_sock(SockFd s) -> void { if (s != INVALID_SOCKET) ::closesocket(s); }
@@ -311,13 +341,16 @@ namespace {
                pull_ok.remote_device_label == "MacBook" && pull_ok.remote_revision == 9,
             "forced pull returns remote envelope");
         auto backup = desktop::backup_workspace_0600(workspace, backups);
+        expect(!backup.empty(), "create private backup");
         std::filesystem::path bp(std::u8string_view(reinterpret_cast<char8_t const*>(backup.data()), backup.size()));
         std::string contents;
         std::ifstream(bp, std::ios::binary) >> contents;
         expect(contents == workspace, "pre-pull backup preserves the workspace");
         expect(desktop::backup_workspace_0600({}, backups).empty(), "reject empty workspace backup");
         expect(std::filesystem::is_regular_file(bp), "pre-pull backup file exists on disk");
-#ifndef _WIN32
+#ifdef _WIN32
+        expect(user_private(backups) && user_private(bp), "backup directory and file use the user SID and protected DACL");
+#else
         struct stat st{};
         expect(::stat(bp.c_str(), &st) == 0 && (st.st_mode & 0777) == 0600, "pre-pull backup written with 0600 mode");
 #endif

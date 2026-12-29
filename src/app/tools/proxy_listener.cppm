@@ -39,6 +39,7 @@ export namespace cli::run_detail {
         case config::Inbound::redirect: return relay::Inbound::redirect;
         case config::Inbound::mixed: return relay::Inbound::mixed;
         case config::Inbound::http: return relay::Inbound::http;
+        case config::Inbound::plugin: return relay::Inbound::plugin;
         case config::Inbound::fixed_tcp: return relay::Inbound::fixed_tcp;
         case config::Inbound::fixed_udp: return relay::Inbound::fixed_udp;
         case config::Inbound::vless: return relay::Inbound::vless;
@@ -277,13 +278,13 @@ export namespace cli::run_detail {
             if (!server.set_principal_policy(principals.prepare(entry.name, limits)))
                 return std::unexpected("cannot set principal policy");
         }
-        if (entry.listen.configured()) {
+        if (entry.listen.configured())
             if (auto ok = server.set_listen_options(entry.listen); !ok)
                 return std::unexpected("listen options: " + ok.error());
-        }
-        if (config.sessions_per_listener && !server.set_session_limit(*config.sessions_per_listener)) {
+        if (config.sessions_per_listener && !server.set_session_limit(*config.sessions_per_listener))
             return std::unexpected("cannot set session limit");
-        }
+        if (entry.plugin)
+            if (auto ok = server.set_plugin(*entry.plugin); !ok) return std::unexpected(ok.error());
         if (entry.fixed_tcp && !(entry.fixed_tcp->unix_path.empty() ?
             server.set_fixed_tcp_target(entry.fixed_tcp->host, entry.fixed_tcp->port) :
             server.set_fixed_unix_target(entry.fixed_tcp->unix_path))) {

@@ -27,7 +27,7 @@ namespace relay {
         socks5, http_connect, http_forward, socks_udp, trojan, shadowsocks, vless,
         grpc_vless, anytls, snell, shadowtls, hysteria2, tuic,
         trojan_udp, shadowsocks_uot, anytls_uot, snell_udp, hysteria2_udp, tun_tcp, tun_udp, tuic_udp, shadowsocks_udp, xudp, masque_udp, masque_ip, redirect, tproxy, tproxy_udp, fixed_tcp,
-        naive, http3_connect, http3_udp
+        naive, http3_connect, http3_udp, plugin, plugin_udp
     };
     export [[nodiscard]] auto traffic_protocol_name(TrafficProtocol) noexcept -> std::string_view;
     export enum class ConnectPath { dialing, direct, tunnel, datagrams };

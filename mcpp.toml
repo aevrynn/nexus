@@ -44,6 +44,8 @@ platform = { path = "src/base/platform" }
 nexus-pgo-plugin = { path = "mcpp/pgo-plugin", host-module = true }
 
 [features]
+distribution-client = ["relay-runtime/distribution-client"]
+protocol-modules = ["relay-runtime/protocol-modules"]
 # Keep the development CLI combined. Platform consumers opt into each entry.
 default = ["io-uring", "management"]
 # A dependency with default-features = false can use just the library. Keep
@@ -79,7 +81,7 @@ profile-sidecar = [
     "control-http", "metrics-openmetrics", "ntp",
 ]
 profile-linux = ["profile-linux-base", "io-uring"]
-# musl selects the backend separately so the same profile also builds on epoll.
+# Linux selects the backend separately so the same profile also builds on epoll.
 profile-linux-base = [
     "profile-sidecar", "masque-ip-server", "log-journald", "tun-host-dns",
     "tproxy-udp", "ktls", "memory-budget", "acme", "derp-server", "sni-demux",
@@ -205,7 +207,7 @@ tuic = { implies = ["tuic-core", "quic-tls", "quic-retry", "protocols/tuic", "re
 tun-inbound = { implies = ["platform/nftables"], defines = ["NEXUS_ENABLE_TUN"], sources = ["src/app/tools/tun_redirect_config.cppm", "src/app/tools/tun_udp_fragments.cppm", "src/app/tools/tun_udp_quic.cppm", "src/app/tools/tun_udp_reply_fragments.cppm", "src/app/tools/tun_owner_lookup.cppm", "src/app/tools/tun_tcp_dns.cppm", "src/app/tools/tun_tcp.cppm", "src/app/tools/tun_fakeip.cppm", "src/app/tools/tun_udp_proxy.cppm", "src/app/tools/tun_udp.cppm", "src/app/tools/tun_device_runtime_common.cppm", "src/app/tools/tun_device_runtime.cppm", "src/app/tools/tun_device_runtime_darwin.cppm", "src/app/tools/tun_device_runtime_windows.cppm", "src/app/tools/tun_device_runtime_other.cppm", "src/app/tools/tun_event_wait_posix.cppm", "src/app/tools/tun_event_wait_posix.cpp", "src/app/tools/tun_event_wait_linux.cpp", "src/app/tools/tun_event_wait_other.cpp", "src/app/tools/tun_event_wait_windows.cppm", "src/app/tools/tun_event_wait_windows.cpp", "src/app/tools/tun_host.cppm", "src/app/tools/tun_host.cpp", "src/app/tools/tun_strict_network.cppm", "src/app/tools/tun_strict_network_linux.cpp", "src/app/tools/tun_recovery_linux.cpp", "src/app/tools/tun_strict_network_stub.cppm", "src/app/tools/tun_cli.cppm", "src/app/tools/tun_cli.cpp", "src/app/tools/tun_env_fd_linux.cpp", "src/app/tools/tun_env_fd_other.cpp", "src/app/tools/masque_tun_disabled.cppm", "!src/app/tools/tun_cli_disabled.cppm"] }
 masque-ip-endpoint = { implies = ["tun-inbound", "masque-outbound", "packet-stream-socket"], sources = ["src/app/tools/masque_tun.cppm", "src/app/tools/masque_tun.cpp", "src/app/tools/masque_tun_policy.cppm", "!src/app/tools/masque_tun_disabled.cppm"] }
 masque-outbound = { implies = ["quic-tls-client", "quic-shared-port", "protocols/masque-client", "relay-runtime/masque-outbound"], defines = ["NEXUS_ENABLE_MASQUE_OUTBOUND"] }
-wireguard-outbound = { implies = ["wireguard", "endpoint-system-tun", "relay-runtime/wireguard"], defines = ["NEXUS_ENABLE_WIREGUARD"] }
+wireguard-outbound = { implies = ["wireguard", "endpoint-system-tun", "relay-runtime/wireguard", "relay-runtime/mesh-outbound"], sources = ["src/app/tools/plugin_endpoint.cppm"], defines = ["NEXUS_ENABLE_WIREGUARD"] }
 ssh = { implies = ["crypto", "protocols/ssh", "relay-runtime/ssh"], defines = ["NEXUS_ENABLE_SSH"] }
 naive-client = { implies = ["tls", "http2-client", "quic-tls-client", "quic-shared-port", "packet-stream-socket", "protocols/naive-client", "relay-runtime/naive-outbound"], defines = ["NEXUS_ENABLE_NAIVE"] }
 naive = { implies = ["tls", "http2", "quic-tls", "quic-retry", "quic-shared-port", "packet-stream-socket", "protocols/naive", "relay-runtime/naive"], defines = ["NEXUS_ENABLE_NAIVE"] }
@@ -296,7 +298,7 @@ sources = ["src/app/tools/posix_pipe.cppm", "src/app/tools/local_control_posix.c
 [target.'cfg(os = "linux")'.build]
 sources = ["src/app/tools/host_platform_linux.cpp", "src/app/tools/dir_watcher_linux.cpp", "src/app/tools/posix_pipe_linux.cpp", "src/app/tools/control_linux.cpp", "!src/app/tools/tun_device_runtime_darwin.cppm", "!src/app/tools/tun_device_runtime_windows.cppm", "!src/app/tools/tun_device_runtime_other.cppm", "!src/app/tools/tun_strict_network_stub.cppm", "!src/app/tools/tun_event_wait_other.cpp", "!src/app/tools/tun_env_fd_other.cpp", "!src/app/tools/tailscale_pkt_wait_posix.cppm", "!src/app/tools/tailscale_pkt_wait_posix.cpp", "!src/app/tools/svc_bridge_posix.cpp", "!src/app/tools/dns_mdns_if_darwin.cpp", "!src/app/tools/dns_mdns_if_other.cpp"]
 cxxflags = ["-fmerge-all-constants", "-DNEXUS_CONTROL_SEQPACKET"]
-# The static musl wrapper inherits these flags from nexus. LLVM can merge
+# The Linux distribution wrappers inherit these flags from nexus. LLVM can merge
 # equivalent coroutine bodies before code generation while preserving distinct
 # entry points where function pointer identity matters.
 ldflags = [

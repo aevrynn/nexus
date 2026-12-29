@@ -9,6 +9,11 @@ import config.extra_types;
 import config.tun_types;
 
 export namespace config {
+#ifdef NEXUS_PROTOCOL_PLUGINS
+    inline constexpr bool plugins_supported = true;
+#else
+    inline constexpr bool plugins_supported = false;
+#endif
     struct ListenOptions {
         std::string bind_interface;
         std::optional<std::uint32_t> routing_mark;
@@ -28,7 +33,7 @@ export namespace config {
         auto operator==(ListenOptions const&) const -> bool = default;
     };
 
-    enum class Inbound { socks5, mixed, vless, shadowsocks, trojan, anytls, hysteria2, snell, masque, shadowtls, tuic, tun, redirect, tproxy, http, naive, fixed_tcp, fixed_udp };
+    enum class Inbound { socks5, mixed, vless, shadowsocks, trojan, anytls, hysteria2, snell, masque, shadowtls, tuic, tun, redirect, tproxy, http, naive, fixed_tcp, fixed_udp, plugin };
 
     struct FallbackTarget {
         std::string host;
@@ -266,6 +271,7 @@ export namespace config {
         std::optional<platform::IpAddress> udp_advertise_ip;
         std::optional<NaiveInbound> naive;
         std::optional<HttpInbound> http;
+        std::optional<PluginSpec> plugin;
         ListenOptions listen{};
         std::optional<std::size_t> detour_index;
     };

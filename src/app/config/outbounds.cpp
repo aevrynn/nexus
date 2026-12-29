@@ -56,8 +56,9 @@ namespace config {
         if (type == "masque") return append(out.masque_outbounds, parse_masque_outbound);
         if (type == "ssh") return append(out.ssh_outbounds, parse_ssh_outbound);
         if (type == "naive") return append(out.naive_outbounds, parse_naive_outbound);
-        if (type == "socks5" || type == "http-connect") {
-            auto protocol = type == "socks5" ? TcpProxyProtocol::socks5 : TcpProxyProtocol::http_connect;
+        if (type == "socks5" || type == "http-connect" || type == "plugin") {
+            auto protocol = type == "socks5" ? TcpProxyProtocol::socks5 :
+                type == "plugin" ? TcpProxyProtocol::plugin : TcpProxyProtocol::http_connect;
             return append(out.tcp_proxy_outbounds, parse_tcp_proxy_outbound, protocol);
         }
         return false;

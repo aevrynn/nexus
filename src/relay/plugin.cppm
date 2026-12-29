@@ -1,0 +1,179 @@
+module;
+#include "../../include/nexus/protocol_plugin.h"
+export module relay.plugin;
+import std;
+import capy;
+import config;
+import net.datagram_frame;
+import net.socket_stream;
+
+export namespace relay::plugin {
+    using EndpointNetwork = nx_endpoint_network;
+    using EndpointApi = nx_endpoint_v1;
+    struct Profile {
+        nx_protocol_v1 const* api;
+        void* configuration;
+        std::shared_ptr<void> library;
+        auto framing() const noexcept -> net::DatagramFraming {
+            return {(api->capabilities & NX_SOCKS_ADDRESS) ? net::AddressWire::socks : net::AddressWire::uot,
+                    false, (api->capabilities & NX_TRAILING_CRLF) != 0};
+        }
+        Profile(nx_protocol_v1 const* table, void* cfg, std::shared_ptr<void> owner)
+            : api(table), configuration(cfg), library(std::move(owner)) {}
+        Profile(Profile const&) = delete;
+        ~Profile() { api->release(configuration); }
+    };
+    using Handle = std::shared_ptr<Profile const>;
+    auto load(config::PluginSpec const&, bool inbound, bool udp) -> std::expected<Handle, std::string>;
+
+    auto load_endpoint(config::PluginSpec const&) -> std::expected<Handle, std::string>;
+
+    using Deadline = net::StreamDeadline;
+    using Bytes = std::span<std::uint8_t>;
+    using Input = std::span<std::uint8_t const>;
+    using Destination = std::optional<net::ProxyAddress>;
+
+    template<class Raw>
+    class Stream {
+        Profile const& profile_;
+        Raw& raw_;
+        void* state_;
+        static constexpr std::size_t chunk = 16384;
+        static constexpr std::size_t max_handshake = 65536;
+        std::unique_ptr<std::uint8_t[]> tx_, rx_;
+        Input pending_;
+        bool eof_ = false, drain_ = false, finished_ = false;
+
+        auto handshake(nx_destination& target, Deadline until) -> capy::task<bool> {
+            if (!state_) co_return false;
+            std::size_t received = 0;
+            auto buffer = std::make_unique_for_overwrite<std::uint8_t[]>(max_handshake);
+            for (;;) {
+                if (until && std::chrono::steady_clock::now() >= *until) co_return false;
+                std::size_t count = 0;
+                auto op = profile_.api->handshake(state_, &target, buffer.get(), max_handshake, received, &count);
+                received = 0;
+                if (op == NX_READY) co_return true;
+                if (!count || count > max_handshake) co_return false;
+                if (op == NX_READ) {
+                    while (received < count) {
+                        auto n = co_await raw_.read(Bytes{buffer.get() + received, count - received}, until);
+                        if (!n || !*n || *n > count - received) co_return false;
+                        received += *n;
+                    }
+                } else if (op == NX_WRITE) {
+                    if (!co_await raw_.send(Input{buffer.get(), count}, until)) co_return false;
+                } else co_return false;
+            }
+        }
+        static auto valid(int status, nx_io const& io, Input in, std::size_t cap) noexcept -> bool {
+            if (io.produced > cap || io.consumed > in.size()) return false;
+            if (status == NX_READY) return io.consumed == in.size();
+            return status == NX_MORE && (io.consumed || io.produced);
+        }
+        auto encode(Input in, Deadline until, bool final) -> capy::task<bool> {
+            if (!tx_) tx_ = std::make_unique_for_overwrite<std::uint8_t[]>(chunk);
+            for (;;) {
+                nx_io io{in.data(), in.size(), 0, tx_.get(), chunk, 0};
+                auto rc = profile_.api->encode(state_, &io, final);
+                if (!valid(rc, io, in, chunk)) co_return false;
+                if (io.produced && !co_await raw_.send(Input{tx_.get(), io.produced}, until)) co_return false;
+                if (rc == NX_READY) co_return true;
+                in = in.subspan(io.consumed);
+            }
+        }
+    public:
+        Stream(Profile const& p, Raw& raw) : profile_(p), raw_(raw), state_(p.api->open(p.configuration)) {}
+        Stream(Stream const&) = delete;
+        ~Stream() { if (state_) profile_.api->close(state_); }
+
+        auto framing() const noexcept -> net::DatagramFraming { return profile_.framing(); }
+        auto principal() const -> std::optional<std::string_view> {
+            if (!profile_.api->principal) return std::string_view{};
+            std::size_t size = 0;
+            auto name = profile_.api->principal(state_, &size);
+            if (!size) return std::string_view{};
+            if (!name || size > 255) return {};
+            std::string_view user(name, size);
+            if (std::ranges::any_of(user, [](unsigned char c) { return c < 32 || c == 127; })) return {};
+            return user;
+        }
+        auto reply(bool connected, Deadline until) -> capy::task<bool> {
+            if (!profile_.api->result) co_return true;
+            auto buffer = std::make_unique_for_overwrite<std::uint8_t[]>(max_handshake);
+            std::size_t size = 0;
+            if (profile_.api->result(state_, connected, buffer.get(), max_handshake, &size) != NX_READY ||
+                size > max_handshake) co_return false;
+            if (!size) co_return true;
+            co_return co_await raw_.send(Input{buffer.get(), size}, until);
+        }
+        auto accept(Deadline until) -> capy::task<std::expected<Destination, std::string>> {
+            nx_destination d{};
+            if (!co_await handshake(d, until)) co_return std::unexpected("plugin handshake failed");
+            if (d.network == NX_UDP && (profile_.api->capabilities & NX_DATAGRAMS)) co_return Destination{};
+            if (d.network != NX_TCP || (d.family != 4 && d.family != 6 && d.family != 0))
+                co_return std::unexpected("invalid plugin destination");
+            net::ProxyAddress a;
+            a.family = d.family == 4 ? net::ProxyAddressFamily::ipv4 : d.family == 6 ?
+                net::ProxyAddressFamily::ipv6 : net::ProxyAddressFamily::domain;
+            a.port = d.port;
+            a.length = d.length;
+            std::copy_n(d.host, d.length, a.bytes.begin());
+            if (!a.port || !net::valid_proxy_address(a)) co_return std::unexpected("invalid plugin address");
+            co_return Destination{a};
+        }
+
+        template<class Endpoint>
+        auto connect(Endpoint target, std::string_view domain, bool packets, Deadline until) -> capy::task<bool> {
+            nx_destination d{};
+            d.network = packets ? NX_UDP : NX_TCP;
+            if (!packets) {
+                d.port = target.port();
+                if (!domain.empty()) {
+                    if (domain.size() > sizeof(d.host)) co_return false;
+                    d.length = static_cast<std::uint8_t>(domain.size());
+                    std::ranges::copy(domain, d.host);
+                } else if (target.address().is_v6()) {
+                    d.family = 6; d.length = 16;
+                    std::ranges::copy(target.address().to_v6().to_bytes(), d.host);
+                } else {
+                    d.family = 4; d.length = 4;
+                    std::ranges::copy(target.address().to_v4().to_bytes(), d.host);
+                }
+            }
+            co_return co_await handshake(d, until);
+        }
+        auto cancel() noexcept -> void { raw_.cancel(); }
+        auto send(Input in, Deadline until = {}) -> capy::task<bool> {
+            return profile_.api->encode ? encode(in, until, false) : raw_.send(in, until);
+        }
+        auto close_output() -> capy::task<bool> {
+            if (profile_.api->encode && !co_await encode({}, {}, true)) co_return false;
+            co_return co_await raw_.close_output();
+        }
+        auto read(Bytes out, Deadline until = {}) -> capy::task<std::expected<std::size_t, std::string>> {
+            if (out.empty() || finished_) co_return 0;
+            if (!profile_.api->decode) {
+                auto n = co_await raw_.read(out, until);
+                if (!n) co_return std::unexpected("plugin read failed");
+                co_return *n;
+            }
+            if (!rx_) rx_ = std::make_unique_for_overwrite<std::uint8_t[]>(chunk);
+            for (;;) {
+                if (!drain_ && !eof_) {
+                    auto n = co_await raw_.read(Bytes{rx_.get(), chunk}, until);
+                    if (!n) co_return std::unexpected("plugin read failed");
+                    pending_ = Input{rx_.get(), *n};
+                    eof_ = !*n;
+                }
+                nx_io io{pending_.data(), pending_.size(), 0, out.data(), out.size(), 0};
+                auto rc = profile_.api->decode(state_, &io, eof_);
+                if (!valid(rc, io, pending_, out.size())) co_return std::unexpected("plugin decode failed");
+                pending_ = pending_.subspan(io.consumed);
+                drain_ = rc == NX_MORE;
+                finished_ = eof_ && !drain_;
+                if (io.produced || finished_) co_return io.produced;
+            }
+        }
+    };
+}

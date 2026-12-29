@@ -1,5 +1,6 @@
 module relay;
 import std;
+import net.datagram_frame;
 import crypto;
 import containers.flat_hash_map;
 import proxy.v4;

@@ -7,20 +7,17 @@ namespace desktop {
     auto ensure_desktop_directories(DesktopPaths const& paths) -> std::expected<void, std::string> {
         if (auto v = validate_desktop_paths(paths, false); !v) return v;
         std::error_code ec;
-        for (auto const* d : {&paths.bootstrap_config_dir, &paths.config_dir, &paths.data_dir,
-                              &paths.cache_dir, &paths.log_dir, &paths.runtime_dir}) {
+        for (auto const* d : {&paths.bootstrap_config_dir, &paths.config_dir, &paths.data_dir, &paths.log_dir}) {
             if (d->empty()) continue;
             std::filesystem::create_directories(*d, ec);
             if (ec) return std::unexpected("cannot create directory " + os::path_to_utf8(*d) + ": " + ec.message());
         }
-        for (auto sub : {paths.secrets_dir(), paths.state_dir(), paths.data_dir / "runtime"}) {
-            std::filesystem::create_directories(sub, ec);
-            if (ec) return std::unexpected("cannot create directory " + os::path_to_utf8(sub) + ": " + ec.message());
-        }
-        if (auto r = os::secure_verify_private_dir(paths.secrets_dir(), "secrets_dir"); !r) return r;
-        if (auto r = os::secure_verify_private_dir(paths.state_dir(), "state_dir"); !r) return r;
-        if (auto r = os::secure_verify_private_dir(paths.cache_dir, "cache_dir"); !r) return r;
-        if (auto r = os::secure_verify_private_dir(paths.runtime_dir, "runtime_dir"); !r) return r;
+        if (auto r = os::ensure_private_dir(paths.secrets_dir(), "secrets_dir"); !r) return r;
+        if (auto r = os::ensure_private_dir(paths.state_dir(), "state_dir"); !r) return r;
+        if (auto r = os::ensure_private_dir(paths.cache_dir, "cache_dir"); !r) return r;
+        if (auto r = os::ensure_private_dir(paths.runtime_dir, "runtime_dir"); !r) return r;
+        auto runtime = paths.runtime_config_path().parent_path();
+        if (paths.runtime_dir != runtime) return os::ensure_private_dir(runtime, "runtime config");
         return {};
     }
 
@@ -58,10 +55,8 @@ namespace desktop {
         std::filesystem::path const& parent_dir,
         std::string_view prefix) -> std::expected<std::filesystem::path, std::string> {
         if (parent_dir.empty()) return std::unexpected("parent directory is empty");
-        std::error_code ec;
-        std::filesystem::create_directories(parent_dir, ec);
-        if (ec) return std::unexpected("cannot create secrets directory: " + ec.message());
-        os::chmod_private_dir(parent_dir);
+        if (auto ready = os::ensure_private_dir(parent_dir, "secrets directory"); !ready)
+            return std::unexpected(std::move(ready.error()));
         std::string clean_prefix;
         for (unsigned char c : prefix) {
             if (std::isalnum(c) || c == '-' || c == '_') clean_prefix.push_back(static_cast<char>(c));

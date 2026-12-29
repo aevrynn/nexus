@@ -9,6 +9,11 @@ import encoding.hex;
 import encoding.json;
 
 export namespace control_api::http_detail {
+    template<class... Args>
+    inline auto format_response(std::format_string<Args...> fmt, Args&&... args) -> std::string {
+        return std::vformat(fmt.get(), std::make_format_args(args...));
+    }
+
     inline auto json_escape(std::string_view in) -> std::string { return encoding::json_quote(in); }
 
     inline auto skip_json_ws(std::string_view body, std::size_t& pos) noexcept -> void {

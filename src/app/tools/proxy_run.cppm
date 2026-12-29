@@ -105,7 +105,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
         reload_identity = std::move(ids.full);
         tun_live_reload.tun_live_identity = std::move(ids.tun_live);
         listener_reload.dns_policy_identity = std::move(ids.dns_policy);
-        ::platform::reclaim_allocator_memory(true);
+        ::platform::reclaim_thread_buffers();
         if (auto ok = validate_client_only_config(*config); !ok) { std::cerr << "configuration: " << ok.error() << '\n'; return 1; }
         if (auto ok = protect_host_override_path(config->log_protected_paths, run_args.host_override_path); !ok) { std::cerr << "configuration: " << ok.error() << '\n'; return 1; }
         if (auto log_start=logs.start(config->log.value_or(logging::Config{}),run_args.config_path,config->log_protected_paths); !log_start) { std::cerr << "configuration: " << log_start.error() << '\n'; return 1; }
@@ -317,7 +317,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
     }
     if (stop.stop_requested() || win_stop.signaled()) return 0;
     report_ready(logs,listeners,workers,traffic_stats,workers_clamped_from,host_parallelism);
-    ::platform::reclaim_allocator_memory(true);
+    ::platform::reclaim_thread_buffers();
     utility::scope_exit clear_health([]() noexcept { clear_runtime_health(); });
     auto sync_health = [&] { return sync_runtime_health(listeners, reload_config, dns_messages, *udp, hy2, masque, tuic, tun, control_operations, &openvpn_servers, &system_endpoints); };
     (void)sync_health();
@@ -454,7 +454,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
                 remote_rulesets.start_background(*reload_config, logs);
                 if (route_snapshots) local_rulesets.start(*reload_config, run_args.config_path, &logs);
             }
-            ::platform::reclaim_allocator_memory(true);
+            ::platform::reclaim_thread_buffers();
         }
         if(group_health) {
             try {

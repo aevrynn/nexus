@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""Exercise the native protocol plugin ABI with two loopback nxd processes."""
+import argparse
+import asyncio
+from contextlib import asynccontextmanager
+import json
+import os
+from pathlib import Path
+import socket
+import struct
+import subprocess
+import tempfile
+
+from framed_udp import check_udp
+from quic_loopback import echo, free_port, socks5_connect
+
+ROOT = Path(__file__).resolve().parents[1]
+HOST = "127.0.0.1"
+
+
+def build_fixture(path, *flags):
+    subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-Wall", "-Wextra", "-Werror",
+                    "-fPIC", "-shared", *flags, "-I", ROOT / "include",
+                    ROOT / "tests/fixtures/protocol_plugin.c", "-o", path], check=True)
+
+
+def server_config(port, library, options="server"):
+    return f'''
+workers 2
+shutdown-grace-ms 200
+log {{ privacy "verbose"; }}
+inbounds {{
+    plugin "entry" {{
+        listen host="{HOST}" port={port}
+        library {json.dumps(str(library))}
+        options "{options}"
+        user-limits {{ user "tester" connections=8; }}
+    }}
+}}
+outbounds {{ direct "direct"; }}
+routing {{ final "direct"; }}
+'''
+
+
+def client_config(proxy, server, library):
+    return f'''
+workers 1
+shutdown-grace-ms 200
+log {{ privacy "verbose"; }}
+inbounds {{ socks5 "local" {{ listen host="{HOST}" port={proxy}; authentication "none"; }} }}
+outbounds {{
+    direct "direct"
+    plugin "upstream" {{
+        server host="{HOST}" port={server}
+        library {json.dumps(str(library))}
+        options "client"
+        udp #true
+    }}
+}}
+routing {{ final "upstream"; }}
+'''
+
+
+async def reject(binary, cfg, text, reason, command="run"):
+    cfg.write_text(text)
+    proc = await asyncio.create_subprocess_exec(binary, command, "--config", cfg,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+    try:
+        log, _ = await asyncio.wait_for(proc.communicate(), 5)
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+    assert proc.returncode == 1 and reason in log.decode(), (reason, proc.returncode, log)
+
+
+@asynccontextmanager
+async def running(binary, cfg, port):
+    proc = await asyncio.create_subprocess_exec(binary, "run", "--config", cfg,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+    log = bytearray()
+    try:
+        async with asyncio.timeout(8):
+            while line := await proc.stdout.readline():
+                log.extend(line)
+                if f" listening on {HOST}:{port}".encode() in line:
+                    break
+            else:
+                raise AssertionError((cfg, log))
+        yield
+    finally:
+        if proc.returncode is None:
+            proc.terminate()
+        try:
+            rest, _ = await asyncio.wait_for(proc.communicate(), 5)
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
+            raise
+        assert proc.returncode == 0, (cfg, proc.returncode, log + rest)
+
+
+async def verify_tcp(proxy, port):
+    reader, writer = await asyncio.open_connection(HOST, proxy)
+    try:
+        await socks5_connect(reader, writer, port)
+        data = bytes(range(256)) * 320 + b"tail"
+        writer.write(data)
+        await writer.drain()
+        writer.write_eof()
+        assert await reader.readexactly(len(data)) == data
+        assert await reader.read(1) == b""
+    finally:
+        writer.close()
+        await writer.wait_closed()
+
+
+async def verify_wire(port, *, delayed=False):
+    # The independent peer verifies plaintext upstream and encoded downstream.
+    # An echo alone could not detect both codecs being bypassed.
+    payload = b"GET / HTTP/1.1\r\nHost: local.test\r\n\r\n" + b"x" * 800
+    response = b"reply" * 213
+    received = asyncio.get_running_loop().create_future()
+
+    async def destination(reader, writer):
+        try:
+            if delayed:
+                writer.write(b"ready")
+                await writer.drain()
+            received.set_result(await reader.readexactly(len(payload)))
+            writer.write(response)
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    def transform(data):
+        return bytes(c ^ 0xa5 for c in data)
+
+    async with await asyncio.start_server(destination, HOST, 0) as listener:
+        target = listener.sockets[0].getsockname()[1]
+        reader, writer = await asyncio.open_connection(HOST, port)
+        try:
+            header = b"\x01" + socket.inet_aton(HOST) + struct.pack("!H", target)
+            writer.write(header if delayed else header + transform(payload))
+            assert await reader.readexactly(1) == b"~"
+            if delayed:
+                # The ordered sniffer must time out without closing the data stream.
+                assert await reader.readexactly(5) == transform(b"ready")
+                writer.write(transform(payload))
+            assert await received == payload
+            assert await reader.readexactly(len(response)) == transform(response)
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+
+async def run(binary):
+    with tempfile.TemporaryDirectory(prefix="nx-plugin-") as tmp:
+        root = Path(tmp)
+        library, invalid = root / "plugin.so", root / "invalid.so"
+        build_fixture(library)
+        build_fixture(invalid, "-DBAD_ABI")
+        port = free_port(socket.SOCK_STREAM)
+        server, client = root / "server.kdl", root / "client.kdl"
+        await reject(binary, server, server_config(port, "relative.so"), "absolute library path", "check")
+        await reject(binary, server, server_config(port, invalid), "invalid protocol plugin ABI", "check")
+        await reject(binary, server, server_config(port, invalid), "invalid protocol plugin ABI")
+        await reject(binary, server, server_config(port, library, "wrong"), "plugin rejected configuration")
+        mesh = f'endpoints {{ plugin "mesh" {{ library {json.dumps(str(library))}; options "mesh"; mtu 1420; }}; }}'
+        await reject(binary, server, server_config(port, library) + mesh.replace("mtu 1420", "mtu 900"),
+                     "endpoint mtu", "check")
+        server.write_text(server_config(port, library) + mesh)
+        async with running(binary, server, port):
+            proxy = free_port(socket.SOCK_STREAM)
+            client.write_text(client_config(proxy, port, library))
+            async with running(binary, client, proxy), asyncio.timeout(20):
+                async with await asyncio.start_server(echo, HOST, 0) as listener:
+                    dest = listener.sockets[0].getsockname()[1]
+                    await verify_wire(port)
+                    await verify_tcp(proxy, dest)
+                await check_udp(proxy, large=True)
+        port = free_port(socket.SOCK_STREAM)
+        ordered = server_config(port, library).replace('final "direct";', '''rules sniff-timeout-ms=60 unknown="skip" udp=#true {
+    - action="sniff"
+    - final "direct"
+};''')
+        server.write_text(ordered)
+        async with running(binary, server, port), asyncio.timeout(10):
+            await verify_wire(port)
+            await verify_wire(port, delayed=True)
+            proxy = free_port(socket.SOCK_STREAM)
+            client.write_text(client_config(proxy, port, library))
+            async with running(binary, client, proxy):
+                await check_udp(proxy)
+    print("Protocol plugin ABI, configuration rejection, TCP, ordered sniff replay and UDP over stream passed")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("nxd", type=Path)
+    asyncio.run(run(parser.parse_args().nxd.resolve(strict=True)))

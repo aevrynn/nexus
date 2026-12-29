@@ -17,23 +17,23 @@ Linux 软件包名、`nexus` 系统用户、`/etc/nexus`、`/var/lib/nexus`、`/
 
 OpenWrt 将启动脚本切换到 `/etc/init.d/nxd`，按原设置恢复开机启动。Windows 的安装脚本默认注册并启动 `nxd` 服务，卸载时会先停服。旧版默认服务可在升级前用旧目录中的 `.\install-service.ps1 uninstall -Name nexus` 移除。自定义服务名可继续通过 `-Name` 指定。
 
-## 1. Linux 静态内核与管理工具
+## 1. Linux 内核与管理工具
 
-Linux 发布版使用静态 `musl + mimalloc` 内核。服务端支持全部协议和入站。启动时默认自动选择 `io_uring`，在旧内核或受限容器中回退到 `epoll`。也可以用 `NEXUS_IO_BACKEND=epoll` 显式选择后端。
+Linux 发布版的 `nxd`、`nxp` 和 `nxc` 动态链接 glibc，运行环境要求 **glibc 2.39 或更新版本**（Ubuntu 24.04 基线）。可用 `getconf GNU_LIBC_VERSION` 核对。三个程序使用 glibc 的分配器和内置 C++ 运行库。服务端支持全部协议和入站。启动时默认自动选择 `io_uring`，在旧内核或受限容器中回退到 `epoll`。也可以用 `NEXUS_IO_BACKEND=epoll` 显式选择后端。
 
-- 默认构建全协议 `nxd`。服务入口提供 `run`、`check`、`version`，并保留 systemd 停机清理所需的 `--cleanup-tun`。PGO 只用于转发内核，`nxc` 由 `build-linux-musl-mimalloc.sh --tools-only` 单独生成。无需 PGO 时可向同一脚本传入 `--split-tools` 一次构建 `nxd` 和 `nxc`。
+- 默认构建全协议 `nxd`。服务入口提供 `run`、`check`、`version`，并保留 systemd 停机清理所需的 `--cleanup-tun`。PGO 只用于转发内核，`nxc` 由 `build-linux-glibc.sh --tools-only` 单独生成。无需 PGO 时可向同一脚本传入 `--split-tools` 一次构建 `nxd` 和 `nxc`。
 - `nxc` 提供 `acme`、`dashboard`、`rule`、`control`、`state`、`generate`、`tools`、`convert-config`、`workspace`、`provider`、`system-proxy`、`service` 和 `version`。例如，用 `nxc generate uuid` 生成 UUID，用 `nxc control /run/nexus/control.sock status` 查询已配置的本地控制端点。
 - `--client-only` 单独构建桌面私有内核，安装到 `/usr/lib/nexus-desktop/nxp`，由桌面程序 `nxui` 托管。体积记录见[独立内核体积](../docs/operations/benchmarks.md#独立内核体积)。
 - `build-core-pgo.sh` 默认启用 `io-uring` 和两阶段 LLVM PGO，可分别通过 `--no-io-uring`、`--no-pgo` 关闭。
-- 全局链接固定校验的 `mimalloc 3.7.3`（`MI_MALLOC_OVERRIDE=1` + `MI_LIBC_MUSL=1`）并将 `musl` 默认线程栈提升至 `2 MiB`（`GNU_STACK` `RW` 不可执行 + Full RELRO）。
+- 发行包通过 `readelf`（binutils）检查架构、glibc 加载器、动态依赖、PIE、Full RELRO、栈保护与不可执行栈。CI 拒绝引用高于 `GLIBC_2.39` 的符号。本机打包时，若系统较新且程序引用了新符号，软件包会相应提高 glibc 依赖版本。需要 `libgcc_s.so.1` 时，打包脚本会加入对应的运行库依赖。
 
 ```bash
-# Linux 全协议静态服务与可选管理工具
-bash scripts/build-core-pgo.sh --target linux-musl --out target/linux-musl-mimalloc/nxd
-bash scripts/build-linux-musl-mimalloc.sh --tools-only --out target/linux-musl-mimalloc/nxc
+# Linux 全协议服务与可选管理工具
+bash scripts/build-core-pgo.sh --target linux-glibc --out target/linux-glibc/nxd
+bash scripts/build-linux-glibc.sh --tools-only --out target/linux-glibc/nxc
 
-# Linux x86_64 2-stage LLVM PGO 精简 client-only 静态内核（供 nexus-desktop 内置）
-bash scripts/build-core-pgo.sh --target linux-musl --client-only --out target/linux-musl-mimalloc/nxp
+# Linux x86_64 2-stage LLVM PGO 精简 client-only 内核（供 nexus-desktop 内置）
+bash scripts/build-core-pgo.sh --target linux-glibc --client-only --out target/linux-glibc/nxp
 
 # 跨平台 macOS arm64 / Windows x64 2-stage LLVM PGO 构建（均保持 -Oz + LTO + PGO）
 bash scripts/build-core-pgo.sh --target darwin-arm64 --out target/darwin-arm64/nxd
@@ -42,15 +42,28 @@ pwsh -File scripts/build-core-pgo.ps1 -Out target/windows-x64/nxd.exe
 
 ---
 
+### Linux 协议模块
+
+[Linux 构建脚本](../scripts/build-linux-glibc.sh)把 Snell 和 OpenConnect 模块输出到对应内核旁。打包时必须提供同一次构建的完整文件组。传入 `--core-bin` 或 `--client-bin` 时，脚本从指定文件所在目录读取下表中的两个模块。`nxc` 无需这些模块。
+
+| 程序 | 随包文件 | Arch、Debian、RPM 安装目录 | tar.gz 解压后的目录 |
+| --- | --- | --- | --- |
+| `nxd` | `nxd-snell.so`、`nxd-openconnect.so` | `/usr/lib/nexus/` | `bin/` |
+| `nxp` | `nxp-snell.so`、`nxp-openconnect.so` | `/usr/lib/nexus-desktop/` | `lib/nexus-desktop/` |
+
+内核首次需要相应协议时加载模块。未使用某个协议时可以移除对应文件，后续升级可能重新安装。启用前应从相同构建恢复文件并重启内核。升级和回退也要一起替换内核及模块。不要混用两个内核的模块，或将它们作为第三方协议插件配置。手工部署时，保持内核文件名和上表布局，并确保其他用户无法改写模块目录和文件。
+
+打包脚本通过 `readelf` 检查模块架构、动态依赖、导出入口、构建标记和宿主程序提供的符号。软件包的 glibc 最低版本取内核及两个模块所需版本的最大值，最低为 2.39。符号检查不能证明构建来源，发布前还应核对同批产物的校验和。
+
 ## 2. Linux 软件包（`.deb` / `.rpm` / `.pkg.tar.zst`）
 
 三种格式采用相同的安装布局。系统服务只需安装 `nexus`。管理工具可单独安装，使用离线转换、生成等命令时无须启动服务。
 
 | 软件包 | 安装路径与内容 | Systemd 服务单元 | 是否拥有 `/usr/bin/nxd` |
 | --- | --- | --- | --- |
-| **`nexus`**（独立内核） | `/usr/bin/nxd`（全量静态 PGO 内核）、`/usr/include/nexus/core_c_api.h`、`/usr/lib/sysusers.d/nexus.conf`（静态 `User=nexus`）、`/usr/share/polkit-1/rules.d/50-nexus.rules`（`systemd-resolved` 授权）、Bash/Zsh/Fish 补全、文档 | **包含** `/usr/lib/systemd/system/nxd.service` 与 `nxd@.service` | **是** |
+| **`nexus`**（独立内核） | `/usr/bin/nxd`（全量 PGO 内核）、`/usr/lib/nexus/` 内的协议模块、`/usr/include/nexus/core_c_api.h`、`/usr/include/nexus/protocol_plugin.h`、`/usr/lib/sysusers.d/nexus.conf`（静态 `User=nexus`）、`/usr/share/polkit-1/rules.d/50-nexus.rules`（`systemd-resolved` 授权）、Bash/Zsh/Fish 补全、文档 | **包含** `/usr/lib/systemd/system/nxd.service` 与 `nxd@.service` | **是** |
 | **`nexus-tools`**（可选管理工具） | `/usr/bin/nxc`、对应的 Bash/Zsh/Fish 补全、`/usr/share/doc/nexus-tools/` | 可选的 `/usr/lib/systemd/system/nxc-acme.service` | 否 |
-| **`nexus-desktop`**（桌面 GUI） | `/usr/bin/nxui`、`/usr/lib/nexus-desktop/nxp`（私有 `--client-only` 静态 PGO 内核）、可选 `/usr/lib/nexus-desktop/libslint_cpp.so`、`/usr/share/applications/nexus-desktop.desktop`、`/usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg`、文档 | **严格不包含** | **否** |
+| **`nexus-desktop`**（桌面 GUI） | `/usr/bin/nxui`、`/usr/lib/nexus-desktop/nxp`（私有 `--client-only` PGO 内核）与同目录协议模块、可选 `/usr/lib/nexus-desktop/libslint_cpp.so`、`/usr/share/applications/nexus-desktop.desktop`、`/usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg`、文档 | **严格不包含** | **否** |
 
 Linux 的[桌面入口](desktop/nexus-desktop.desktop)使用 `nexus-desktop` 图标。Linux 和 macOS 打包共用[桌面源图](../desktop/ui/icons/nexus-prism.svg)，安装时命名为 `nexus-desktop.svg`。
 
@@ -58,8 +71,8 @@ Linux 的[桌面入口](desktop/nexus-desktop.desktop)使用 `nexus-desktop` 图
 
 ```bash
 bash scripts/package-linux-deb.sh --only core \
-  --core-bin target/linux-musl-mimalloc/nxd \
-  --tools-bin target/linux-musl-mimalloc/nxc \
+  --core-bin target/linux-glibc/nxd \
+  --tools-bin target/linux-glibc/nxc \
   --version 0.1.0 --arch amd64 --out-dir dist/deb
 ```
 
@@ -71,9 +84,9 @@ bash scripts/package-linux-deb.sh --only core \
 
 ```bash
 bash scripts/package-linux-deb.sh \
-  --core-bin target/linux-musl-mimalloc/nxd \
-  --tools-bin target/linux-musl-mimalloc/nxc \
-  --client-bin target/linux-musl-mimalloc/nxp \
+  --core-bin target/linux-glibc/nxd \
+  --tools-bin target/linux-glibc/nxc \
+  --client-bin target/linux-glibc/nxp \
   --desktop-bin target/desktop-build/nxui \
   --version 0.1.0 --arch amd64 --out-dir dist/deb
 ```
@@ -84,9 +97,9 @@ bash scripts/package-linux-deb.sh \
 
 ```bash
 bash scripts/package-linux-rpm.sh \
-  --core-bin target/linux-musl-mimalloc/nxd \
-  --tools-bin target/linux-musl-mimalloc/nxc \
-  --client-bin target/linux-musl-mimalloc/nxp \
+  --core-bin target/linux-glibc/nxd \
+  --tools-bin target/linux-glibc/nxc \
+  --client-bin target/linux-glibc/nxp \
   --desktop-bin target/desktop-build/nxui \
   --version 0.1.0 --arch x86_64 --out-dir dist/rpm
 ```
@@ -95,13 +108,13 @@ bash scripts/package-linux-rpm.sh \
 
 运行系统服务时只需安装独立内核包。校验后执行 `run0 pacman -U ./nexus-0.1.0-1-x86_64.pkg.tar.zst`，按实际版本替换文件名。配置权限、TUN 预检、服务切换及回退见 [Arch Linux 本机迁移与回退](../docs/operations/linux-service.md#4-arch-linux-本机迁移与回退)。
 
-[Arch 打包脚本](../scripts/package-linux-arch.sh)将预编译产物传给 [PKGBUILD](arch/PKGBUILD)，对应 `NEXUS_PREBUILT_BIN`、`NEXUS_TOOLS_BIN`、`NEXUS_CLIENT_BIN` 和 `NEXUS_DESKTOP_BIN`。直接使用 `makepkg` 从源码构建服务时，默认通过 `--features profile-linux,tailscale-outbound,split-tools nxd nxc` 在同一次构建中生成两个入口。`check()` 支持纯静态 `musl` 和动态 ELF。
+[Arch 打包脚本](../scripts/package-linux-arch.sh)将预编译产物传给 [PKGBUILD](arch/PKGBUILD)，对应 `NEXUS_PREBUILT_BIN`、`NEXUS_TOOLS_BIN`、`NEXUS_CLIENT_BIN` 和 `NEXUS_DESKTOP_BIN`。直接使用 `makepkg` 从源码构建服务时，默认调用 `build-linux-glibc.sh --split-tools` 同时生成两个入口，桌面包使用 `--client-only` 单独构建 `nxp`。源码与预编译打包都包含对应的协议模块，`makepkg --nocheck` 也会在安装阶段检查模块。
 
 ```bash
 bash scripts/package-linux-arch.sh \
-  --core-bin target/linux-musl-mimalloc/nxd \
-  --tools-bin target/linux-musl-mimalloc/nxc \
-  --client-bin target/linux-musl-mimalloc/nxp \
+  --core-bin target/linux-glibc/nxd \
+  --tools-bin target/linux-glibc/nxc \
+  --client-bin target/linux-glibc/nxp \
   --desktop-bin target/desktop-build/nxui \
   --version 0.1.0 --out-dir dist/arch
 ```
@@ -111,8 +124,8 @@ bash scripts/package-linux-arch.sh \
 ## 3. Linux `systemd` 单元与 OpenWrt `procd`
 
 - **systemd**：[systemd/nxd.service](systemd/nxd.service)（读取 `/etc/nexus/config.kdl`）、[systemd/nxd@.service](systemd/nxd@.service)（多实例隔离 `/etc/nexus/%i.kdl` 与 `StateDirectory`/`CacheDirectory`/`RuntimeDirectory`）、[systemd/nexus-sysusers.conf](systemd/nexus-sysusers.conf)（安装至 `/usr/lib/sysusers.d/nexus.conf` 自动创建静态 `nexus` 系统用户）及 [systemd/nexus.rules](systemd/nexus.rules)（安装至 `/usr/share/polkit-1/rules.d/50-nexus.rules` 授予 `nexus` 用户调用 `systemd-resolved` D-Bus 的权限）。启用 `User=nexus`、`Group=nexus`、`CAP_NET_BIND_SERVICE`、`CAP_NET_ADMIN`、`ProtectSystem=strict`、`ProtectKernelTunables=no`（保障 `strict-route`/`auto-redirect` 调整 `rp_filter`）、`ProtectKernelLogs=yes` 与原生 `ExecStartPre`/`ExecReload` 配置预检。仅由 `nexus` 独立内核包与 Linux Core 压缩包分发。
-- **OpenWrt**：[openwrt/nxd.init](openwrt/nxd.init)（安装至 `/etc/init.d/nxd`，`USE_PROCD=1`、`respawn 3600 5 5`、易失状态隔离至 `/tmp/nexus`）与 [openwrt/Makefile](openwrt/Makefile)（兼容 `.apk`/`.ipk`，推荐搭配静态 `musl` 内核）。
-- [压缩包脚本](../scripts/package-linux-release.sh) 按传入的二进制分别产出 `nexus-<ver>-linux-<arch>.tar.gz`、`nexus-tools-<ver>-linux-<arch>.tar.gz` 和 `nexus-desktop-<ver>-linux-<arch>.tar.gz`，每个压缩包都有单独的 `.sha256` 文件。只传 `--tools-bin` 可单独打包工具。
+- **OpenWrt**：[openwrt/nxd.init](openwrt/nxd.init)（安装至 `/etc/init.d/nxd`，`USE_PROCD=1`、`respawn 3600 5 5`、易失状态隔离至 `/tmp/nexus`）与 [openwrt/Makefile](openwrt/Makefile)（兼容 `.apk`/`.ipk`）。压缩包中的 OpenWrt 文件为打包模板。需在模板目录提供适配目标系统和架构的 `nxd`、`nxd-snell.so`、`nxd-openconnect.so`。使用 musl 的设备无法直接运行压缩包内的 glibc 二进制。
+- [压缩包脚本](../scripts/package-linux-release.sh) 按传入的二进制分别产出 `nexus-<ver>-linux-<arch>.tar.gz`、`nexus-tools-<ver>-linux-<arch>.tar.gz` 和 `nexus-desktop-<ver>-linux-<arch>.tar.gz`，每个压缩包都有单独的 `.sha256` 文件。内核压缩包在 `include/nexus/` 下提供 `core_c_api.h` 与 `protocol_plugin.h`。只传 `--tools-bin` 可单独打包工具。
 
 ---
 

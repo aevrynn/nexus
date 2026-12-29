@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Builds Arch Linux split packages (.pkg.tar.zst) via packaging/arch/PKGBUILD:
-#   1. nexus-<ver>-<rel>-<arch>.pkg.tar.zst         (standalone static core + systemd + completions)
+#   1. nexus-<ver>-<rel>-<arch>.pkg.tar.zst         (standalone glibc core + systemd + completions)
 #   2. nexus-tools-<ver>-<rel>-<arch>.pkg.tar.zst (optional management commands + completions)
 #   3. nexus-desktop-<ver>-<rel>-<arch>.pkg.tar.zst (Slint GUI + private /usr/lib/nexus-desktop/nxp, NO systemd)
 #
@@ -105,71 +105,6 @@ case "$TARGET_ARCH" in
     aarch64|arm64) TARGET_ARCH="aarch64" ;;
     *) echo "error: unsupported Arch Linux arch '$TARGET_ARCH'" >&2; exit 2 ;;
 esac
-
-verify_elf_file() {
-    local bin="$1" kind="${2:-exec}"
-    local expected_mach_hex expected_mach_pat expected_type_pat elf_hdr actual_machine
-    local -a hdr=()
-    [ -f "$bin" ] && [ -r "$bin" ] || { echo "error: ELF input not readable: $bin" >&2; exit 1; }
-    case "$TARGET_ARCH" in
-        x86_64)
-            expected_mach_hex="3e00"
-            expected_mach_pat='^[[:space:]]*Machine:[[:space:]]+Advanced Micro Devices X86-64([[:space:]]|$)'
-            ;;
-        aarch64)
-            expected_mach_hex="b700"
-            expected_mach_pat='^[[:space:]]*Machine:[[:space:]]+AArch64([[:space:]]|$)'
-            ;;
-    esac
-    case "$kind" in
-        dso) expected_type_pat='^[[:space:]]*Type:[[:space:]]+DYN([[:space:]]|$)' ;;
-        *) expected_type_pat='^[[:space:]]*Type:[[:space:]]+(EXEC|DYN)([[:space:]]|$)' ;;
-    esac
-
-    # Validate raw 20-byte ELF64 little-endian header directly so ar static archives (.a) and .o files are rejected immediately.
-    read -r -a hdr <<< "$(od -An -tx1 -N 20 "$bin" | tr '\n' ' ')"
-    if [ "${#hdr[@]}" -lt 20 ] || [ "${hdr[0]}${hdr[1]}${hdr[2]}${hdr[3]}" != "7f454c46" ]; then
-        echo "error: $bin is not a standalone ELF binary (e.g. static archive or non-ELF file)" >&2
-        exit 1
-    fi
-    if [ "${hdr[4]}" != "02" ] || [ "${hdr[5]}" != "01" ]; then
-        echo "error: $bin is not little-endian ELF64 (class=${hdr[4]}, data=${hdr[5]})" >&2
-        exit 1
-    fi
-    local etype_hex="${hdr[16]}${hdr[17]}"
-    if [ "$kind" = "dso" ]; then
-        [ "$etype_hex" = "0300" ] || { echo "error: $bin must be an ELF shared object (ET_DYN), got e_type=0x${hdr[17]}${hdr[16]}" >&2; exit 1; }
-    else
-        [ "$etype_hex" = "0200" ] || [ "$etype_hex" = "0300" ] || {
-            echo "error: $bin must be an ELF executable (ET_EXEC/ET_DYN), got e_type=0x${hdr[17]}${hdr[16]}" >&2
-            exit 1
-        }
-    fi
-    if [ "${hdr[18]}${hdr[19]}" != "$expected_mach_hex" ]; then
-        echo "error: ELF e_machine mismatch in $bin for target arch '$TARGET_ARCH' (got 0x${hdr[19]}${hdr[18]})" >&2
-        exit 1
-    fi
-
-    command -v readelf >/dev/null 2>&1 || { echo "error: readelf (binutils) required to verify ELF header for $bin" >&2; exit 1; }
-    elf_hdr="$(LC_ALL=C readelf -h "$bin")" || { echo "error: readelf -h failed on $bin" >&2; exit 1; }
-    if grep -Eq '^File:' <<< "$elf_hdr" ||
-        ! grep -Eq '^[[:space:]]*Class:[[:space:]]+ELF64([[:space:]]|$)' <<< "$elf_hdr" ||
-        ! grep -Eq "^[[:space:]]*Data:[[:space:]]+2's complement, little endian([[:space:]]|\$)" <<< "$elf_hdr" ||
-        ! grep -Eq "$expected_type_pat" <<< "$elf_hdr" ||
-        ! grep -Eq "$expected_mach_pat" <<< "$elf_hdr"; then
-        actual_machine="$(awk -F: '/^[[:space:]]*Machine:/ { gsub(/^[[:space:]]+/, "", $2); print $2; exit }' <<< "$elf_hdr")"
-        echo "error: ELF header validation failed in $bin for target arch '$TARGET_ARCH' (machine='${actual_machine:-unknown}')" >&2
-        exit 1
-    fi
-}
-
-[ -n "$CORE_BIN" ] && verify_elf_file "$CORE_BIN" exec
-[ -n "$TOOLS_BIN" ] && verify_elf_file "$TOOLS_BIN" exec
-[ -n "$CLIENT_BIN" ] && verify_elf_file "$CLIENT_BIN" exec
-[ -n "$DESKTOP_BIN" ] && verify_elf_file "$DESKTOP_BIN" exec
-if [ -n "$SLINT_LIB" ]; then
-    verify_elf_file "$SLINT_LIB" dso
-fi
 
 # Arch pkgver cannot contain '-'
 VERSION="${VERSION#v}"

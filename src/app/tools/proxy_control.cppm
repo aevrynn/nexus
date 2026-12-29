@@ -261,7 +261,8 @@ export namespace cli::run_detail {
             auto result = std::format("group={} mode={} selected={}{}\n",
                 control_name(group.name), control_group_mode(group.mode), control_name(group.selected),
                 overridden ? " override=1" : "");
-            for (auto const& [member, name] : std::views::enumerate(group.members)) {
+            for (std::size_t member = 0; member < group.members.size(); ++member) {
+                auto const& name = group.members[member];
                 auto row = health ? health->observe(*running, *index, member, generation) :
                     OutboundGroupHealth::Observation{.outbound = config::configured_outbound_index(*running, name), .state = "not-probed"};
                 append_control(result, "member={} state={} probing={}", control_name(name), row.state, row.probing ? 1 : 0);

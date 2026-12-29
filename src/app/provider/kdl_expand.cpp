@@ -3,6 +3,7 @@ import std;
 import crypto;
 import encoding.hex;
 import glaze;
+import provider.import_policy;
 import provider.workspace_json;
 import provider.kdl_escape;
 import provider.secret_file;
@@ -265,6 +266,7 @@ namespace provider {
                 auto sub = glaze::read_kdl_document(kdl);
                 if (!sub || sub->empty()) return provider_error("internal error parsing provider outbound ", orig_tag);
                 for (auto& ob : *sub) {
+                    if (plugin_directive(ob)) return provider_error("provider cannot install a plugin: ", orig_tag);
                     if (eff_tag != orig_tag && (ob.name == "outbound" || ob.name == "endpoint") && !ob.arguments.empty())
                         ob.arguments.front().data = eff_tag;
                     if (!local_rename.empty()) {
