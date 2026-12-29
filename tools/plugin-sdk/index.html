@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Nexus · 插件配置</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#edf2ef;color:#183834;font:16px/1.55 system-ui,sans-serif}
+main{width:min(1100px,94%);margin:6vh auto}
+header,.bar{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+header{margin-bottom:24px}
+header strong{font-size:20px;letter-spacing:-.7px}
+h1{font-size:clamp(26px,4vw,38px);letter-spacing:-1px;margin:4px 0}
+button,input,select{font:inherit;color:inherit;border-radius:7px;border:1px solid #aabbb4;padding:9px 12px;background:white;min-width:0}
+button{cursor:pointer;font-weight:600;min-height:44px}
+button:hover:not(:disabled){border-color:currentColor}
+button:disabled{opacity:.52;cursor:default}
+:focus-visible{outline:3px solid #218ad0;outline-offset:3px}
+#choose{background:#183834;color:white;padding-inline:20px}
+article{display:grid;grid-template-columns:1fr 1.1fr;border-radius:18px;overflow:hidden;background:white}
+section,aside{min-width:0;padding:clamp(20px,3.4vw,42px)}
+h2{font-size:18px;margin:0;overflow-wrap:anywhere}
+form,fieldset{display:grid;gap:17px;min-width:0;padding:0;border:0;margin:0}
+fieldset{border-top:1px solid #dae3df;padding-top:20px}
+fieldset:empty{display:none}
+label{display:grid;gap:6px;font-size:14px;color:#405e53;overflow-wrap:anywhere}
+input,select{color:#183834;width:100%;font-size:16px}
+aside{display:flex;flex-direction:column;min-height:420px;background:#152927;color:#f0f6f2}
+aside button{background:#bcef66;color:#152927;border-color:transparent}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font:15px/1.8 ui-monospace,monospace;tab-size:2;flex:1;margin:32px 0}
+#note{color:#47645d;overflow-wrap:anywhere}
+#issue{color:#ffce9b;margin:0}
+#copy{background:transparent;color:white;border:1px solid #78918a}
+#status{font-size:14px;color:#bcef66}
+footer{margin-top:16px;font-size:14px;color:#47645d}
+@media(max-width:720px){article{grid-template-columns:1fr}main{margin:20px auto}aside{min-height:310px}}
+</style>
+<main>
+<header>
+<div><strong>Nexus</strong><h1>插件配置</h1></div>
+<input hidden type="file" id="file" accept=".json,application/json">
+<button id="choose" type="button">打开插件描述文件</button>
+</header>
+<article>
+<section>
+<h2 id="title">选择 plugin.json</h2>
+<p id="note">打开安装工具生成的描述文件，按协议填写参数。文件仅在当前页面读取。</p>
+<form id="form" autocomplete="off"></form>
+</section>
+<aside>
+<div class="bar"><h2>配置片段 · KDL</h2><button id="copy" disabled>复制</button></div>
+<pre id="preview">等待选择插件…</pre>
+<p id="issue" role="alert"></p>
+<div class="bar"><span id="status" role="status"></span><button id="save" disabled>保存片段</button></div>
+</aside>
+</article>
+<footer>将片段合并到已有的同名配置块。只加载可信的本地库，检查配置也会执行插件代码。</footer>
+</main>
+<script src="editor.js"></script>
+</html>

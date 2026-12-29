@@ -492,6 +492,7 @@ jobs:
           python3 tests/runtime_entry.py dist-glibc/nxd --tools "$NEXUS_TOOLS_BIN"
           python3 tests/runtime_entry.py dist-glibc/nxp --client
           NEXUS_IO_BACKEND=epoll python3 tests/protocol_plugin_e2e.py dist-glibc/nxd
+          NEXUS_IO_BACKEND=epoll python3 tests/plugin_sdk.py dist-glibc/nxd
           NEXUS_IO_BACKEND=epoll python3 tests/config_boundary_cli_e2e.py dist-glibc/nxd
           NEXUS_IO_BACKEND=epoll python3 tests/provider_watch_cli.py dist-glibc/nxd
           TMP_SMOKE="$(mktemp -d)"

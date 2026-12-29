@@ -55,6 +55,7 @@ class JobSelection(unittest.TestCase):
         self.assertEqual(select(["tests/bench_protocols.py", "tests/release_benchmarks.py", "tests/quic_active_migration.py"]), {"linux"})
         self.assertEqual(select(["tests/framed_udp.py", "tests/snell_hopping_dashboard_rule_explain_e2e.py"]), {"linux"})
         self.assertEqual(select(["tests/tun_hot_reload_e2e.py", "tests/soak_handover_stability_e2e.py"]), {"linux"})
+        self.assertEqual(select(["tools/plugin-sdk/editor.js", "include/nexus/protocol_plugin.hpp", "tests/plugin_sdk.py", "scripts/package-plugin-sdk.py"]), {"linux"})
         self.assertEqual(select(["tests/bench_ss2022_udp.py"]), {"linux"})
         self.assertEqual(select(["tests/tun_mobile_e2e.py"]), {"linux"})
         for path in ("tests/config_boundary_cli_e2e.py", "tests/provider_watch_cli.py"):

@@ -226,6 +226,7 @@ jobs:
           bash scripts/package-linux-deb.sh "${args[@]}" --arch amd64 --out-dir release-linux/deb
           bash scripts/package-linux-rpm.sh "${args[@]}" --arch x86_64 --out-dir release-linux/rpm
           bash scripts/package-linux-release.sh "${args[@]}" --arch x86_64 --out-dir release-linux/tar
+          python3 scripts/package-plugin-sdk.py --version "$VER" --out-dir release-linux/sdk
       - name: Upload intermediate Linux binaries for Arch packaging
         uses: ./.github/actions/upload-build
         with:
@@ -240,6 +241,7 @@ jobs:
             release-linux/deb/*.deb
             release-linux/rpm/*.rpm
             release-linux/tar/*.tar.gz
+            release-linux/sdk/*.zip
 
   linux-arch-pkg:
     # Linux-only runs skip the GUI dependency and use the tested Linux binary directly.
@@ -687,6 +689,7 @@ jobs:
           mkdir -p release-final
           find release-assets -type f -exec mv -t release-final {} +
           printf '%s\n' "$GITHUB_SHA" > release-final/SOURCE_COMMIT
+          test -s "release-final/nexus-plugin-sdk-$VER.zip"
           test -s release-final/benchmark-epoll.json
           test -s release-final/benchmark-io_uring.json
           # An upload glob can succeed when only part of a split package set exists.

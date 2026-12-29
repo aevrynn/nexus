@@ -1,0 +1,104 @@
+"""Use the release archive as an external C and C++ consumer would."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile
+import hashlib
+import json
+import os
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def run(*args, ok=True, **kwargs):
+    result = subprocess.run(args, capture_output=True, text=True, timeout=40, **kwargs)
+    assert (result.returncode == 0) == ok, (args, result.stdout, result.stderr)
+    return result.stdout
+
+
+def verify(host, tmp):
+    run(sys.executable, ROOT / "scripts/package-plugin-sdk.py", "--version", "test", "--out-dir", tmp)
+    sdk = tmp / "nexus-plugin-sdk-test"
+    with ZipFile(sdk.with_suffix(".zip")) as archive:
+        archive.extractall(tmp)
+    assert (sdk / "index.html").is_file()
+    flags = ["-Wall", "-Wextra", "-Werror", "-I", sdk / "include"]
+    exe = tmp / "views"
+    run(os.environ.get("CXX", "c++"), "-std=c++20", *flags, "-x", "c++", "-", "-o", exe, input=r'''
+#include <nexus/protocol_plugin.hpp>
+#include <cassert>
+using namespace nexus::plugin;
+static int destroyed;
+static void destroy(nx_aead*) { ++destroyed; }
+int main() {
+    constexpr auto desc = descriptor(NX_INBOUND);
+    static_assert(desc.version == NX_PROTOCOL_ABI && desc.size == sizeof(desc));
+    uint8_t storage[9]{};
+    nx_buffer raw{storage, sizeof(storage), 2, 4};
+    buffer b(raw);
+    assert(b.valid() && b.data().size() == 4 && b.prepend(3).empty());
+    assert(b.prepend(2).size() == 2 && b.append(3).size() == 3);
+    assert(b.data().data() == storage && b.consume(1) && b.trim(8));
+    assert(!b.consume(1) && !b.trim(1));
+    nx_crypto_v1 crypto{};
+    crypto.version = NX_CRYPTO_ABI;
+    crypto.size = sizeof(crypto);
+    crypto.create = [](uint32_t, const uint8_t* ptr, size_t) {
+        return reinterpret_cast<nx_aead*>(const_cast<uint8_t*>(ptr));
+    };
+    crypto.destroy = destroy;
+    nx_host_v1 host{};
+    host.version = NX_HOST_ABI;
+    host.crypto = &crypto;
+    assert(!make_key(&host, NX_AES_128_GCM, storage));
+    host.size = sizeof(host);
+    { auto k = make_key(&host, NX_AES_128_GCM, storage); assert(k); }
+    assert(destroyed == 1);
+}
+''')
+    run(exe)
+    library = tmp / "native.so"
+    run(os.environ.get("CC", "cc"), "-std=c11", *flags, "-shared", "-fPIC",
+        ROOT / "tests/fixtures/protocol_plugin.c", "-o", library)
+    destination = tmp / 'installed "native"'
+    manifest = tmp / "source.json"
+    manifest.write_text(json.dumps({"library": "probe", "protocols": [
+        {"role": "outbounds", "name": "block", "fields": [{"name": "mode", "type": "string"}]}]}))
+    digest = hashlib.sha256(library.read_bytes()).hexdigest()
+    install = [sys.executable, sdk / "install.py", library, manifest, destination, "--sha256"]
+    run(*install, "0" * 64, ok=False)
+    assert not destination.exists()
+    installed = Path(run(*install, digest).strip())
+    run(*install, digest, ok=False)
+    assert (destination / library.name).read_bytes() == library.read_bytes()
+    result = run("node", "-e", r'''
+const {renderKdl,validate} = require("./editor.js");
+const assert = require("node:assert/strict");
+const info = validate(JSON.parse(require("node:fs").readFileSync(process.argv[1])));
+const p = info.protocols[0];
+const values = {tag:"edge",host:"127.0.0.1",port:"443",fields:{mode:"client"}};
+assert.throws(() => renderKdl(info,p,{...values, port:"65536"}));
+assert.throws(() => validate({...info,library:'x" {}'}));
+assert.throws(() => validate({...info,protocols:[p,p]}));
+assert.throws(() => validate({...info,path:"relative.so"}));
+assert.throws(() => renderKdl(info,p,{...values,fields:{mode:"x\n"}}));
+for (const role of ["inbounds","services","endpoints","outbounds"]) {
+    const q = {role,fields:[{name:"a",type:"integer"},{name:"b",type:"boolean"}]};
+    const data = validate({library:"probe",builtin:"local",protocols:[q]});
+    const text = renderKdl(data,q,{...values,fields:{a:"42",b:"true"}});
+    assert(text.includes(role + " {") && text.includes("a 42") && text.includes("b #true"));
+}
+console.log(renderKdl(info,p,values));
+''', installed, cwd=sdk)
+    cfg = tmp / "check.kdl"
+    cfg.write_text(result.replace('outbounds {', 'outbounds {\n    direct') + '''inbounds { socks5 "local" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
+routing { final "edge"; }
+''')
+    run(host, "check", "--config", cfg)
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory() as tmp:
+        verify(Path(sys.argv[1]).resolve(strict=True), Path(tmp))
+    print("SDK archive, C/C++ consumers, installation and rendered KDL passed")
