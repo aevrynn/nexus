@@ -143,6 +143,65 @@ namespace {
         auto accepted=receive(pair,*wire,3,now+4ms,policy);
         return accepted && accepted->key_confirmed && accepted->packet==bytes && pair.local->status().peer==outer(2,3);
     }
+    auto authorized_exit_replies(bool ipv6) -> bool {
+        struct Replies {
+            PeerHandle selected{},bound{};
+            std::uint8_t family{};
+            std::span<std::uint8_t const> expected;
+            Clock::time_point deadline;
+            mutable unsigned attempts=0;
+            auto allows_exit(PeerHandle peer,std::uint8_t af) const noexcept -> bool {
+                return peer==selected && af==family;
+            }
+            auto allows_exit_reply(PeerHandle peer,std::span<std::uint8_t const> wire,Clock::time_point now) const noexcept -> bool {
+                ++attempts;
+                return peer==bound && now<deadline && std::ranges::equal(wire,expected);
+            }
+        };
+        PeerRegistry<2> registry; auto a=registry.add(),b=registry.add();
+        routing::RouteTable<2,4> table;
+        auto now=Clock::time_point(10s);
+        if (!a || !b || !table.activate(*a) || !table.activate(*b)) return false;
+        auto source=prefix(99,ipv6);
+        auto bytes=packet(99,ipv6);
+        Replies replies{*b,*a,source.family,bytes,now+10ms};
+        {
+            Pair restricted(2,true);
+            Replies permissive{*b,*b,source.family,bytes,now+10ms};
+            auto view=table.view(*b,permissive);
+            if (!establish(restricted,view,now)) return false;
+            auto wire=restricted.session->seal(bytes,now+3ms);
+            if (!wire || receive(restricted,*wire,3,now+3ms,view) || permissive.attempts) return false;
+        }
+        Pair pair;
+        if (!establish(pair,table.view(*b,replies),now)) return false;
+        auto deliver=[&](auto const& data,unsigned suffix) {
+            auto at=now+std::chrono::milliseconds(suffix);
+            auto wire=pair.session->seal(data,at);
+            return wire && receive(pair,*wire,suffix,at,table.view(*b,replies)).has_value();
+        };
+        // No route, correct exit but wrong peer binding. A refused reply
+        // must not confirm the pending key or move the remote endpoint.
+        if (deliver(bytes,3) || replies.attempts!=1) return false;
+        replies.bound=*b; replies.selected=*a;
+        if (deliver(bytes,4) || replies.attempts!=1) return false;
+        replies.selected=*b;
+        if (!table.assign(*a,{source.family,{},0})) return false;
+        auto other=bytes; other.back()^=1;
+        if (deliver(other,5) || replies.attempts!=2) return false;
+        if (!table.assign(*a,source) || deliver(bytes,6) || replies.attempts!=2) return false;
+        if (pair.local->status().current || pair.local->status().peer!=outer(2)) return false;
+        if (!table.unassign(*a,source) || !deliver(bytes,7) || replies.attempts!=3) return false;
+        if (!table.unassign(*a,{source.family,{},0}) || !deliver(bytes,8) || replies.attempts!=4) return false;
+        if (deliver(bytes,10) || replies.attempts!=5 || pair.local->status().peer!=outer(2,8)) return false;
+        // A host route for this peer still permits its own traffic without
+        // supplying a reply entry, even when the old flow has expired.
+        if (!table.assign(*b,source) || !deliver(bytes,11) || replies.attempts!=5) return false;
+        auto old=table.view(*b,replies);
+        if (!table.erase(*b)) return false;
+        auto address=std::span(source.address).first(ipv6 ? 16 : 4);
+        return !old.permits(source.family,address,bytes,now+8ms) && replies.attempts==5;
+    }
     auto deleted_generation_and_reused_receiver() -> bool {
         PeerRegistry<1> registry; auto peer=registry.add(); routing::RouteTable<1,4> table;
         auto now=Clock::time_point(10s);
@@ -180,6 +239,7 @@ namespace {
 }
 
 auto main() -> int {
+    if (!authorized_exit_replies(false) || !authorized_exit_replies(true)) { std::println("WireGuard exit reply admission failed"); return 5; }
     if (!empty_enabled_and_default_compatibility()) { std::println("WireGuard enabled empty routing/default compatibility failed"); return 1; }
     if (!global_winner_before_promotion_and_roam()) { std::println("WireGuard global source winner before promotion/roam failed"); return 2; }
     if (!local_policy_and_inner_validation_still_precede_global()) { std::println("WireGuard local policy/inner validation ordering failed"); return 3; }

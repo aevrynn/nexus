@@ -3,7 +3,6 @@ import std;
 import config.kdl_common;
 import platform.ip_address;
 import rules;
-
 namespace config {
     auto make_outbound_distribution(Config const& config, std::string_view direct,
                                     std::optional<std::string> const& block)
@@ -12,7 +11,6 @@ namespace config {
     auto bind_indexed_dependencies(Config&, std::string_view, std::optional<std::string> const&)
         -> std::expected<void, std::string>;
     auto detour_supports_udp(Config const&, std::size_t) noexcept -> bool;
-
     static auto populate_physical_index(Config& config,std::string_view direct,std::optional<std::string> const& block) -> void {
         config.physical_index.clear();
         config.physical_index.reserve(1 + std::size_t{block.has_value()} + config.tunnel_count());
@@ -259,11 +257,10 @@ namespace config {
         };
         auto bind = [&](auto& outbound, std::size_t index) {
             if (outbound.detour) {
-                auto const& options = [&]() -> TcpSocketOptions const& {
-                    if constexpr (requires { outbound.effective_tcp_options(); }) return outbound.effective_tcp_options();
-                    else return outbound.tcp_options;
-                }();
-                if (options.configured() || !bind_detour(*outbound.detour, outbound.detour_index, index)) return false;
+                if constexpr (requires { outbound.effective_tcp_options(); }) {
+                    if (outbound.effective_tcp_options().configured()) return false;
+                } else if (outbound.tcp_options.configured()) return false;
+                if (!bind_detour(*outbound.detour, outbound.detour_index, index)) return false;
             }
             if (outbound.bootstrap_index) dependencies.push_back({index, count + *outbound.bootstrap_index});
             return true;
@@ -306,6 +303,11 @@ namespace config {
                 }
                 continue;
             }
+            if (auto ts = std::get_if<TailscaleEndpoint>(&ep.config); ts && !ts->exit_parent.empty()) {
+                auto parent = physical(ts->exit_parent);
+                if (!parent || *parent < 2 || *parent >= next) return kdl::error("invalid Tailscale exit parent");
+                dependencies.push_back({next, *parent});
+            }
             auto ok = std::visit([&](auto& c) {
                 if constexpr (requires { c.detour; c.detour_index; c.bootstrap_index; c.tcp_options; })
                     return bind(c, next);
@@ -345,7 +347,7 @@ namespace config {
                 auto expected = srv.kind == DnsServerKind::tailscale ? EndpointKind::tailscale :
                                 srv.kind == DnsServerKind::openvpn ? EndpointKind::openvpn_client : EndpointKind::openconnect;
                 auto ep = std::ranges::find(config.endpoints, srv.endpoint_tag, &NamedEndpoint::name);
-                if (ep == config.endpoints.end() || ep->kind != expected)
+                if (ep == config.endpoints.end() || ep->kind != expected || ep->is_exit_view())
                     return std::unexpected("DNS server '" + srv.name + "' references missing or mismatched endpoint '" + srv.endpoint_tag + "'");
             }
             std::shared_ptr<rules::OutboundDistribution const> distribution;
@@ -461,7 +463,7 @@ namespace config {
         for (auto const& cp : config.certificate_providers) {
             if (cp.kind == CertificateProviderKind::tailscale) {
                 auto ep = std::ranges::find(config.endpoints, cp.endpoint_tag, &NamedEndpoint::name);
-                if (ep == config.endpoints.end() || ep->kind != EndpointKind::tailscale)
+                if (ep == config.endpoints.end() || ep->kind != EndpointKind::tailscale || ep->is_exit_view())
                     return std::unexpected("certificate-provider '" + cp.name + "' requires a tailscale endpoint: " + cp.endpoint_tag);
             }
         }

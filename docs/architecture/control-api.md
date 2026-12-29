@@ -1,6 +1,6 @@
 # Nexus 控制面架构与安全边界
 
-本文档阐述 Nexus 控制面（本地 IPC、HTTP/JSON、多路复用 WebSocket、嵌入式 Web 控制台与 OpenMetrics）的架构设计、信任边界与流量计数语义。
+本文档阐述 Nexus 控制面（本地 IPC、HTTP/JSON、多路复用 WebSocket、Web 控制台与 OpenMetrics）的架构设计、信任边界与流量计数语义。
 
 > **权威协议与端点参考已独立拆分，不再在此重复维护**：
 > - **HTTP 控制面（`/v1/*`、`/v1/ws`、`/metrics`、`/ssmapi/*`、`dashboard-root`）**：见 [HTTP 控制面与 `/metrics` 参考](../reference/control-api.md)
@@ -24,7 +24,7 @@ flowchart LR
 ```
 
 - **本地 IPC（`NEXUS/1`）**：面向本机 CLI、Linux `systemd` 与低权限只读监控账户（`read-uid`），依赖操作系统内核身份认证（Linux `SO_PEERCRED`、macOS `getpeereid`、Windows Owner-Only SDDL DACL + 客户端管道属主 SID 校验与 `3s` `CancelIoEx` 重叠 `TransactNamedPipe`），零令牌传递。
-- **HTTP 控制面**：面向原生四端 GUI（Desktop / Android / Apple）、内置嵌入式 Web 控制台及 OpenMetrics 采集器，提供结构化 JSON、SSE、RFC 6455 单连接多路复用 WebSocket 与低基数 `/metrics`。
+- **HTTP 控制面**：面向原生四端 GUI（Desktop / Android / Apple）、Web 控制台及 OpenMetrics 采集器，提供结构化 JSON、SSE、RFC 6455 单连接多路复用 WebSocket 与低基数 `/metrics`。
 
 ---
 
@@ -33,7 +33,7 @@ flowchart LR
 - **默认关闭**：控制服务默认不启动；仅在配置中显式声明 `control socket="..."` 或 `control http-listen="..."` 时启用。
 - **零 URL 令牌原则**：HTTP 路由严禁通过 `?token=` / `?secret=` 传递凭据（直接返回 `401`）；`/v1/ws` 握手禁止 `?token=` / `?secret=`（直接返回 `400`），浏览器客户端在 `101` 升级后通过首条 WebSocket 文本帧在 5 秒窗口内完成常量时间 Bearer 鉴权（失败/超时回复 Close `4401`，未鉴权阶段忽略 Ping 帧且退出时清零分片缓冲）。
 - **防跨站 WebSocket 劫持（CSWSH）与 CORS 白名单**：HTTP 跨源访问与 `/v1/ws` 升级均执行严格的 `Origin` 校验，仅放行空 `Origin`（原生客户端）、与 `Host` 同源或显式配置的 `cors-allow-origin` 精确白名单（不无条件放行跨端口回环 Origin）；非回环 `http-listen` 绑定强制要求配置 `bearer-token-file`（`16..512` 字节）。
-- **只读嵌入式 Web 控制台沙箱**：内置 `#embed` gzip 资源或自定义 `dashboard-root` 严格限定仅允许 `GET`/`HEAD`，附带零内联脚本 CSP 与 `X-Frame-Options: DENY`，且绝不绕过 `/v1/*`、`/metrics`、`/ssmapi/*` 的鉴权分发。
+- **只读Web 控制台沙箱**：`nxc dashboard export` 将资源解压至新目录。`nxd` 对 `dashboard-root` 仅允许 `GET`/`HEAD`，附带零内联脚本 CSP 与 `X-Frame-Options: DENY`，且绝不绕过 `/v1/*`、`/metrics`、`/ssmapi/*` 的鉴权分发。
 - **持久化与跨代防误操作**：
   - `control-generation` 随每次成功重载或策略组发布递增，进程重启生成全新 `instance` ID。本地 IPC 的 `select` / `close` 可携带 `control-generation` 与 `instance`，不匹配即返回 `stale-generation`。
   - 配置 `selector-state-directory` 时，策略组手动选择经目录独占锁 → 编译候选路由 → 临时文件同步 → 原子替换 `selectors.state` → 发布内存选择，确保异常中断不会留下半写状态。
@@ -64,5 +64,5 @@ flowchart LR
 ## 4. 验收基线
 
 - 验证本地 IPC（Linux `SOCK_SEQPACKET` / `SO_PEERCRED`、macOS `SOCK_STREAM` / `getpeereid`、Windows Named Pipe Owner SDDL DACL + 客户端属主 SID 校验）的同 UID 管理权限、`read-uid` 脱敏只读权限、`stale-generation` 保护与异常退出清理。
-- 验证 HTTP `/v1/*` 常量时间 Bearer 鉴权、`Host` / `Content-Type` / CORS 白名单预检、组件级 `/v1/health`、`POST /v1/reload` 的 `202 Accepted` + `restart_required` / `restart_reasons` 契约、`/v1/groups` 的 `display_name` 透传、`/v1/ws` 握手与 5s 首帧鉴权（`4401` / `1009` / `403` / `400`），以及内置控制台 CSP 与 gzip `406` 协商。
+- 验证 HTTP `/v1/*` 常量时间 Bearer 鉴权、`Host` / `Content-Type` / CORS 白名单预检、组件级 `/v1/health`、`POST /v1/reload` 的 `202 Accepted` + `restart_required` / `restart_reasons` 契约、`/v1/groups` 的 `display_name` 透传、`/v1/ws` 握手与 5s 首帧鉴权（`4401` / `1009` / `403` / `400`），以及静态控制台的导出、CSP 与 `HEAD` 响应。
 - 在直连、代理链、UDP、`splice` 与 TUN 路径注入已知字节流，核验双向计数精度、会话并发关闭与换代排空无计数重复或悬空泄漏。

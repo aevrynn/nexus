@@ -108,7 +108,7 @@ final class HttpControlClientExtrasTests: XCTestCase {
         let connDisplay = try HttpControlClient.decodeConnectionDetail(Data(#"{"id":"9","protocol":"tcp","path":"proxy","outbound":"ob_hk_1","outbound_display_name":"香港 01","destination_port":443}"#.utf8))
         XCTAssertEqual(connDisplay.outboundDisplayTitle, "香港 01")
 
-        let dnsJSON = Data(#"{"name":"example.com","type":"A","rcode":0,"rcode_name":"NOERROR","ttl":300,"elapsed_ms":14,"answers":[{"name":"example.com","type":"A","ttl":300,"data":"93.184.216.34"}]}"#.utf8)
+        let dnsJSON = Data(#"{"name":"example.com","type":"A","rcode":0,"elapsed_ms":14,"answers":[{"name":"example.com","type":"A","ttl":300,"data":"93.184.216.34"}]}"#.utf8)
         let dns = try HttpControlClient.decodeDnsQuery(dnsJSON)
         XCTAssertEqual(dns.rcode, 0)
         XCTAssertEqual(dns.rcodeName, "NOERROR")
@@ -168,7 +168,7 @@ final class HttpControlClientExtrasTests: XCTestCase {
                 XCTAssertTrue(query.contains("name=example.com"))
                 XCTAssertTrue(query.contains("type=AAAA"))
                 XCTAssertTrue(query.contains("server=remote"))
-                return (200, [:], Data(#"{"name":"example.com","type":"AAAA","rcode":0,"rcode_name":"NOERROR","ttl":120,"elapsed_ms":9,"answers":[{"name":"example.com","type":"AAAA","ttl":120,"data":"2606:2800:220:1::1"}]}"#.utf8))
+                return (200, [:], Data(#"{"name":"example.com","type":"AAAA","rcode":0,"elapsed_ms":9,"answers":[{"name":"example.com","type":"AAAA","ttl":120,"data":"2606:2800:220:1::1"}]}"#.utf8))
             case ("POST", "/v1/cache/fakeip/flush"):
                 return (200, [:], Data(#"{"flushed":17,"fakeip":true}"#.utf8))
             case ("POST", "/v1/state/clear-cache"):

@@ -158,7 +158,7 @@ class JobSelection(unittest.TestCase):
             self.assertEqual(profiles["fuzz-ci"][key], profiles["fuzz"][key])
 
     def test_dashboard_in_core(self):
-        self.assertTrue({"core", "web", "linux"} <= select(["src/app/control_api/embedded_assets/index.html"]))
+        self.assertTrue({"core", "web", "linux"} <= select(["src/app/tools/embedded_assets/index.html"]))
 
     def test_full_build_on_shared_or_unknown_inputs(self):
         for name in ("src/app/main.cpp", "mcpp.lock", "scripts/build.sh", ".github/workflows/ci.yml", "new/file"):

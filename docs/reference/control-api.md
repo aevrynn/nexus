@@ -1,6 +1,6 @@
 # Nexus HTTP 控制面与 `/metrics` 参考
 
-本文档为 Nexus 独立内核 HTTP/1.1 控制面核心 REST 接口（`/v1/*`）的权威协议参考，涵盖编译特性、鉴权与 CORS、资源限额、组件级健康检查（含 `endpoints`）、L3 端点与策略组管理、路由与 DNS 诊断、热重载及缓存控制。流式连接/日志、多路复用 WebSocket（`/v1/ws`）、OpenMetrics（`/metrics`）、`/ssmapi/*` 与嵌入式 Web 控制台（`dashboard-root`）见姊妹篇 [控制面流式观测、指标与扩展参考](control-api-streams.md)。
+本文档为 Nexus 独立内核 HTTP/1.1 控制面核心 REST 接口（`/v1/*`）的权威协议参考，涵盖编译特性、鉴权与 CORS、资源限额、组件级健康检查（含 `endpoints`）、L3 端点与策略组管理、路由与 DNS 诊断、热重载及缓存控制。流式连接/日志、多路复用 WebSocket（`/v1/ws`）、OpenMetrics（`/metrics`）、`/ssmapi/*` 与Web 控制台（`dashboard-root`）见姊妹篇 [控制面流式观测、指标与扩展参考](control-api-streams.md)。
 
 > **相关参考**：[控制面流式观测、指标与扩展参考](control-api-streams.md) · [KDL 2.0 配置参考](../configuration/spec.md) · [顶层 `endpoints` 参考](../configuration/endpoints.md) · [CLI 参考](cli.md) · [本地 IPC (`NEXUS/1`) 参考](ipc.md) · [控制面架构与安全边界](../architecture/control-api.md)
 
@@ -23,7 +23,7 @@ HTTP 控制面默认关闭，需在主配置顶层 `control` 节点显式启用�
 | 功能 | 所需编译特性 | 配置字段 |
 | --- | --- | --- |
 | `/v1/*` JSON / SSE / `/v1/ws` | `control-http-json`（被 `control-http` 隐含） | `control http-listen="127.0.0.1:9090"` |
-| 内置 / 自定义 Web 控制台 | `control-http` | 显式设置 `dashboard-root="embedded"` 或绝对目录路径（省略时不托管 Web UI） |
+| Web 控制台 | `control-http` | 将 `dashboard-root` 指向静态目录（省略时不托管 Web UI） |
 | `/metrics` OpenMetrics 1.0.0 | `metrics-openmetrics` | `metrics=#true` |
 | `/ssmapi/*` SS-2022 用户管理 | `ssmapi` | `services { ssmapi enabled=#true prefix="/ssmapi" }` |
 
@@ -34,7 +34,7 @@ control socket="/run/nexus/control.sock" \
         http-listen="127.0.0.1:9090" \
         bearer-token-file="/etc/nexus/control.token" \
         metrics=#true \
-        dashboard-root="embedded" {
+        dashboard-root="/srv/nexus-ui" {
     cors-allow-origin "http://127.0.0.1:5173"
 }
 ```
@@ -354,14 +354,14 @@ curl -sS -X PUT http://127.0.0.1:9090/v1/mode \
   "name": "example.com",
   "type": "A",
   "rcode": 0,
-  "rcode_name": "NOERROR",
-  "ttl": 300,
   "elapsed_ms": 14,
   "answers": [
     {"name": "example.com", "type": "A", "ttl": 300, "data": "93.184.216.34"}
   ]
 }
 ```
+
+客户端根据 `rcode` 显示状态名称，并取回答记录的最小 TTL。没有回答时显示 0。
 
 - 错误码：`400 invalid-name` / `invalid-qtype` / `invalid-server`、`404 unknown-server`、`429 dns-query-busy`、`504 dns-timeout`、`409 dns-unavailable`（最长等待上限 12 秒）。
 

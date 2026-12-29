@@ -11,7 +11,10 @@ namespace {
             auto userspace_network() const -> std::optional<Device::UserspaceNetwork> {
                 return Device::UserspaceNetwork{std::array<std::uint8_t, 4>{100, 64, 0, 1}, {}, revision};
             }
-            auto submit_ip(Packet const& packet) -> Result {
+            std::vector<std::string> exits;
+            auto submit_ip(Packet const& packet, std::string_view name, std::uint64_t rev) -> Result {
+                require(revision == rev, "device revision");
+                if (result == Result::accepted) exits.emplace_back(name);
                 if (result == Result::accepted) submitted.push_back(packet.back());
                 return result;
             }
@@ -79,6 +82,23 @@ namespace {
         port.result = Result::accepted;
         require(!pump() && port.submitted.size() == 68, "withdrawal releases pending ownership");
         link.unbind_worker(worker->worker_id);
+        link.synchronize(port);
+        revision = link.network()->revision;
+        auto east = link.bind_worker(nullptr, nullptr, "east");
+        auto west = link.bind_worker(nullptr, nullptr, "west");
+        require(east && west && east->worker_id != worker->worker_id, "worker reuse has fresh identity");
+        port.result = Result::blocked;
+        require(link.send(east->worker_id, revision, packet) && !pump(), "retain east packet");
+        link.unbind_worker(east->worker_id);
+        auto north = link.bind_worker(nullptr, nullptr, "north");
+        require(north && !link.send(east->worker_id, revision, packet), "stale exit cannot submit");
+        auto start = port.exits.size();
+        require(link.send(west->worker_id, revision, packet) && link.send(north->worker_id, revision, packet), "enqueue new exits");
+        port.result = Result::accepted;
+        require(pump() && port.exits.size() == start + 2 && port.exits[start] == "west" &&
+                port.exits.back() == "north", "retired blocked head discarded without changing exit");
+        link.unbind_worker(west->worker_id);
+        link.unbind_worker(north->worker_id);
         link.set_wake(nullptr, nullptr);
     }
 
@@ -95,7 +115,7 @@ namespace {
             ranges[w] = tailscale::MultiWorkerMeshHub::port_range_for(w, 4);
             require(ranges[w].begin < ranges[w].end, "valid worker port range");
             if (w > 0) require(ranges[w].begin > ranges[w - 1].end, "disjoint worker port ranges");
-            require(hub.register_worker(w), "register worker");
+            require(hub.bind_worker() == w, "register worker");
         }
 
         // Concurrently submit packets from 4 workers, then inject replies in reverse order
@@ -115,7 +135,8 @@ namespace {
         for (auto& th : senders) th.join();
 
         std::size_t popped = 0;
-        while (auto out = hub.pop_outbound()) ++popped;
+        tailscale::MultiWorkerMeshHub::OutboundPacket out;
+        while (hub.pop_outbound(out)) ++popped;
         require(popped == 32, "all 32 outbound packets drained from hub");
 
         // Dispatch replies for all 4 workers (reversed order) and check each worker receives ONLY its own!

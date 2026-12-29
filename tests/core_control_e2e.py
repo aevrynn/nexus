@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
-"""Wave 33 Real-Core E2E verification against the live built `nxd` binary."""
 from __future__ import annotations
 
 import asyncio
 import base64
-import gzip
 import hashlib
 import http.client
 import json
@@ -305,6 +303,16 @@ async def main() -> None:
 
     with tempfile.TemporaryDirectory(prefix="nexus_w33_e2e_") as tmp:
         root = Path(tmp)
+        tools = Path(os.environ.get("NEXUS_TOOLS_BIN", nexus_bin.with_name("nxc")))
+        dashboard = root / "ui"
+        export = [tools, "-D", root, "dashboard", "export", "ui"]
+        subprocess.run(export, check=True, timeout=10)
+        index = (dashboard / "index.html").read_bytes()
+        assert subprocess.run(export, capture_output=True, timeout=10).returncode == 1
+        assert (dashboard / "index.html").read_bytes() == index
+        alias = root / "alias"
+        alias.symlink_to(dashboard, target_is_directory=True)
+        assert subprocess.run([*export[:-1], "alias"], capture_output=True, timeout=10).returncode == 1
         state_dir, cache_dir = root / "state", root / "cache"
         state_dir.mkdir(mode=0o700)
         cache_dir.mkdir(mode=0o700)
@@ -327,7 +335,7 @@ async def main() -> None:
 workers 1
 state {{ directory "{state_dir}"; cache-directory "{cache_dir}"; }}
 log {{ level "info"; format "jsonl"; }}
-control http-listen="127.0.0.1:{http_port}" bearer-token-file="{token_file}" dashboard-root="embedded"
+control http-listen="127.0.0.1:{http_port}" bearer-token-file="{token_file}" dashboard-root="{dashboard}"
 inbounds {{ socks5 "socks-in" {{ listen "127.0.0.1:{socks_port}"; authentication "none"; }}; }}
 outbounds {{ direct; block; }}
 dns {{
@@ -357,19 +365,20 @@ routing {{
 
         proc = await start_nexus(nexus_bin, cfg, http_port, auth)
         try:
-            # 1. Embedded Web Dashboard
             st, hdrs, html = http_req(http_port, "GET", "/")
             assert st == 200 and "text/html" in hdrs.get("content-type", ""), (st, hdrs)
             m = re.search(rb'src="(/assets/[^"]+\.js)"', html)
             assert m, html[:200]
             js_path = m.group(1).decode("ascii")
-            st, hdrs, gz_js = http_req(http_port, "GET", js_path, {"Accept-Encoding": "gzip"})
-            assert st == 200 and hdrs.get("content-encoding") == "gzip" and len(gzip.decompress(gz_js)) > 1000
-            st, hdrs, _ = http_req(http_port, "GET", js_path, {"Accept-Encoding": "identity"})
-            assert st == 406 and "accept-encoding" in hdrs.get("vary", "").lower(), (st, hdrs)
-            print("  [PASS] embedded Web Dashboard (GET /, gzipped JS, 406 identity)")
+            assert html == index
+            js = (dashboard / js_path.lstrip("/")).read_bytes()
+            assert len(js) > 1000 and not js.startswith(b"\x1f\x8b")
+            st, hdrs, body = http_req(http_port, "GET", js_path, {"Accept-Encoding": "identity"})
+            assert st == 200 and "content-encoding" not in hdrs and body == js
+            st, hdrs, body = http_req(http_port, "HEAD", js_path)
+            assert st == 200 and int(hdrs["content-length"]) == len(js) and not body
+            print("  [PASS] Web Dashboard export, GET and HEAD")
 
-            # 2. Control REST API
             assert http_req(http_port, "GET", "/v1/status")[0] == 401
             st, _, body = http_req(http_port, "GET", "/v1/status", auth)
             status1 = json.loads(body)
@@ -391,7 +400,6 @@ routing {{
             assert st == 200 and ("latency_ms" in json.loads(body) or json.loads(body).get("ok") is True), (st, body)
             print("  [PASS] Control REST API (/v1/status, /v1/rules, /v1/dns/query, fakeip/flush, log-level, probe)")
 
-            # 3. SSE live stream
             with socket.create_connection(("127.0.0.1", http_port), timeout=5.0) as sse:
                 sse.settimeout(3.0)
                 sse.sendall(f"GET /v1/logs?stream=1&since=0 HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nAuthorization: Bearer {TOKEN}\r\n\r\n".encode())
@@ -405,7 +413,6 @@ routing {{
                 assert b"200 OK" in buf and b"text/event-stream" in buf.lower() and b"data:" in buf, buf[:300]
             print("  [PASS] SSE live streaming (/v1/logs?stream=1)")
 
-            # 4. RFC 6455 Multiplexed WebSocket (/v1/ws)
             st, s_bad, _ = ws_connect(http_port, f"/v1/ws?token={TOKEN}")
             s_bad.close()
             assert st == 400, st
@@ -443,7 +450,6 @@ routing {{
             ws_ok.close()
             print("  [PASS] RFC 6455 WebSocket (/v1/ws: ?token= 400, Origin 403, Bearer + first-frame auth + pub/sub)")
 
-            # 5. SOCKS5 UDP action="bypass" + Local rule-set auto hot-reload (NO restart / NO SIGHUP)
             assert socks5_udp_echo(socks_port, "127.0.0.1", udp_echo.port, b"w33-udp-bypass") == b"w33-udp-bypass"
             assert socks5_http_get(socks_port, "127.0.0.1", probe_srv.port) is None
             gen_before = int(json.loads(http_req(http_port, "GET", "/v1/status", auth)[2])["control_generation"])
@@ -463,7 +469,6 @@ routing {{
             assert resp and b"ctrl-e2e-ok" in resp, resp
             print("  [PASS] local rule-set auto hot-reload (atomic replace -> automatic route swap)")
 
-            # 6. route-mode persistence across Core stop + restart
             st, _, body = http_req(http_port, "PUT", "/v1/mode", {**auth, "Content-Type": "application/json"}, b'{"mode":"direct"}')
             assert st == 200 and json.loads(body).get("mode") == "direct" and (state_dir / "route-mode.state").is_file(), (st, body)
             stop_nexus(proc)

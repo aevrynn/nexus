@@ -56,7 +56,7 @@ Nexus 主配置使用 KDL 2.0。`nxd check`、`nxd run` 和重载只接受原生
 | `ntp` | 否 | `0..1` | 内置 SNTPv4 时钟偏移校准：`server` / `interval-ms` / `timeout-ms`。 | [services.md](services.md#2-certificate-与-ntp) |
 | `log` | 否 | `0..1` | 结构化日志级别、格式、隐私脱敏、环形缓冲、分域级别与 `sink`（最多 4 路）。 | [services.md](services.md#3-log-结构化日志与环形缓冲) |
 | `state` | 否 | `0..1` | 持久状态目录 `directory`、可清理缓存目录 `cache-directory`、FakeIP 落盘模式与缓存字节预算。 | [services.md](services.md#4-state-持久化状态与缓存预算) |
-| `control` | 否 | `0..1` | 本地 IPC `socket` + `read-uid`、策略组状态目录、HTTP 控制面 `http-listen`、Bearer Token、`/metrics`、嵌入式 Web 控制台与流控上限。 | [services.md](services.md#5-control-本地-ipc-与-http-控制面) |
+| `control` | 否 | `0..1` | 本地 IPC `socket` + `read-uid`、策略组状态目录、HTTP 控制面 `http-listen`、Bearer Token、`/metrics`、Web 控制台与流控上限。 | [services.md](services.md#5-control-本地-ipc-与-http-控制面) |
 | `http-clients` | 否 | `0..1` | 具名出站 HTTP/1.1/H2/H3 客户端池与 `default "<name>"`。 | [services.md](services.md#6-http-clients-具名-http-客户端) |
 | `certificate-providers` | 否 | `0..1` | 托管 TLS 证书提供者（`tailscale`，保留名 `acme` 对应 `services.acme`）。 | [endpoints.md](endpoints.md#3-配套-certificate-providers-与-vpn-dns) |
 | `services` | 否 | `0..1` | 8 类常驻运维与基础设施服务。 | [services.md](services.md#1-services8-类常驻运维服务) |
@@ -166,7 +166,7 @@ log {
 
 control socket="/run/nexus/control.sock" \
         http-listen="127.0.0.1:9090" \
-        dashboard-root="embedded" \
+        dashboard-root="/srv/nexus-ui" \
         metrics=#true
 
 http-clients {

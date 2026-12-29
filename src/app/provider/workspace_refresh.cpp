@@ -81,6 +81,10 @@ namespace provider {
             std::unordered_map<std::string, std::string> const& raw_name_to_id,
             std::unordered_set<std::string>& used_ids, std::unordered_set<std::string>& used_tags,
             bool allow_external_files, WorkspaceRefreshResult& res) -> std::expected<void, std::string> {
+            std::unordered_set<std::string_view> exit_tags;
+            for (auto const& view : doc.tailscale_exits) exit_tags.insert(view.tag);
+            for (auto const& ds : doc.dns_servers) if (exit_tags.contains(ds.detour))
+                return provider_error("workspace DNS is managed separately; import this Tailscale DNS detour as full KDL");
             std::vector<WorkspaceGroup> kept_groups, old_sub_groups;
             for (auto& g : ws.groups) {
                 if (g.subscription_id == sub.id) old_sub_groups.push_back(std::move(g));
@@ -287,31 +291,40 @@ namespace provider {
         }
         std::vector<ParsedProxy const*> filtered;
         filtered.reserve(doc.proxies.size());
-        for (auto const& p : doc.proxies) {
+        auto include = [&](auto const& p) {
             auto matches = [&](auto const& re) { return (!p.display_name.empty() && re.search(p.display_name)) || re.search(p.tag); };
-            if (!inc_re.empty() && !std::ranges::any_of(inc_re, matches)) continue;
-            if (!exc_re.empty() && std::ranges::any_of(exc_re, matches)) continue;
-            filtered.push_back(&p);
-        }
+            return (inc_re.empty() || std::ranges::any_of(inc_re, matches)) && !std::ranges::any_of(exc_re, matches);
+        };
+        for (auto const& p : doc.proxies) if (include(p)) filtered.push_back(&p);
         if (filtered.empty()) {
             res.errors.push_back("fail-closed: subscription yielded 0 valid nodes; existing state preserved");
             return res;
         }
 
+        constexpr std::string_view exit_prefix = R"(reference "{{tag}}" endpoint="{{detour}}" exit-node=)";
+        auto is_old_exit = [&](WorkspaceOutbound const& ob) {
+            return ob.subscription_id == sub.id && ob.kind == "custom_kdl" && ob.custom_kdl.starts_with(exit_prefix);
+        };
+        std::map<std::pair<std::string_view, std::string_view>, WorkspaceOutbound const*> old_exits;
         std::vector<WorkspaceOutbound const*> old_sub_obs;
         std::unordered_set<std::string> used_ids, used_tags{"direct", "block", "proxy"};
         for (auto const& g : ws.groups) { used_ids.insert(g.id); used_tags.insert(g.tag); }
         for (auto const& ob : ws.outbounds) {
             if (ob.subscription_id == sub.id && ob.kind == "protocol") old_sub_obs.push_back(&ob);
-            else { used_ids.insert(ob.id); used_tags.insert(ob.tag); }
+            else if (is_old_exit(ob)) {
+                if (!old_exits.emplace(std::pair{std::string_view(ob.detour_target), std::string_view(ob.custom_kdl)}, &ob).second) {
+                    res.errors.push_back("duplicate Tailscale exit in workspace");
+                    return res;
+                }
+            } else { used_ids.insert(ob.id); used_tags.insert(ob.tag); }
         }
 
         // Build the final storage once. Old subscription nodes stay in ws until
         // matching finishes; only the retained nodes are moved into the result.
         std::vector<WorkspaceOutbound> kept_obs;
-        kept_obs.reserve(ws.outbounds.size() - old_sub_obs.size() + filtered.size());
+        kept_obs.reserve(ws.outbounds.size() - old_sub_obs.size() - old_exits.size() + filtered.size() + doc.tailscale_exits.size());
         for (auto& ob : ws.outbounds)
-            if (ob.subscription_id != sub.id || ob.kind != "protocol") kept_obs.push_back(std::move(ob));
+            if ((ob.subscription_id != sub.id || ob.kind != "protocol") && !is_old_exit(ob)) kept_obs.push_back(std::move(ob));
         for (std::size_t i = 0; i < filtered.size(); ++i) {
             auto const& fp = *filtered[i];
             auto& ob = kept_obs.emplace_back();
@@ -371,6 +384,7 @@ namespace provider {
 
         bool const is_sb_doc = (doc.detected_format == ProviderFormat::singbox_json);
         std::unordered_map<std::string, std::string> raw_name_to_id;
+        std::unordered_map<std::string_view, std::string_view> exit_parents;
         for (auto const& alias : doc.direct_aliases) raw_name_to_id.try_emplace(alias, "direct");
         for (std::size_t ii = 0; ii < incoming.size(); ++ii) {
             auto const& fp = *filtered[ii];
@@ -393,11 +407,51 @@ namespace provider {
             }
             if (!sub.default_detour_target.empty() && !has_explicit_detour && incoming[ii].detour_target.empty())
                 incoming[ii].detour_target = sub.default_detour_target;
+            if (!doc.tailscale_exits.empty() && fp.protocol == ProxyProtocol::tailscale)
+                exit_parents.emplace(fp.tag, incoming[ii].id);
             if (!is_sb_doc || (incoming[ii].name != "direct" && incoming[ii].name != "block"))
                 raw_name_to_id.try_emplace(incoming[ii].name, incoming[ii].id);
             if (!is_sb_doc || (fp.tag != "direct" && fp.tag != "block"))
                 raw_name_to_id.try_emplace(fp.tag, incoming[ii].id);
         }
+        // A reference is owned by its endpoint ID, never by its display label or group order.
+        for (auto const& view : doc.tailscale_exits) {
+            if (!include(view)) {
+                res.errors.push_back("filtered out a referenced Tailscale exit: " + view.display_name);
+                return res;
+            }
+            auto parent = exit_parents.find(view.endpoint_tag);
+            if (parent == exit_parents.end()) {
+                res.errors.push_back("missing Tailscale endpoint for " + view.display_name);
+                return res;
+            }
+            auto& ob = kept_obs.emplace_back();
+            ob.kind = "custom_kdl";
+            ob.subscription_id = sub.id;
+            ob.name = view.display_name;
+            ob.sort_order = static_cast<std::int32_t>(kept_obs.size() - 1);
+            ob.detour_target = parent->second;
+            ob.custom_kdl = std::string(exit_prefix) + kdl_quote_v2(view.exit_node);
+            if (auto old = old_exits.find({ob.detour_target, ob.custom_kdl}); old != old_exits.end()) {
+                ob.id = old->second->id;
+                ob.tag = old->second->tag;
+                ob.pinned = old->second->pinned;
+                old_exits.erase(old);
+                used_ids.insert(ob.id);
+                ++res.matched_nodes;
+            } else {
+                auto fresh = make_fresh_v2_id("ob_", used_ids);
+                if (!fresh) { res.errors.push_back(fresh.error()); return res; }
+                ob.id = ob.tag = *fresh;
+                ++res.added_nodes;
+            }
+            used_tags.insert(ob.tag);
+            if (!raw_name_to_id.emplace(view.display_name, ob.id).second || !raw_name_to_id.emplace(view.tag, ob.id).second) {
+                res.errors.push_back("ambiguous Tailscale exit tag: " + view.tag);
+                return res;
+            }
+        }
+        for (auto const& [_, ob] : old_exits) { ++res.removed_nodes; res.removed_outbound_ids.push_back(ob->id); }
         for (std::size_t oi = 0; oi < old_sub_obs.size(); ++oi)
             if (!old_used[oi]) { ++res.removed_nodes; res.removed_outbound_ids.push_back(old_sub_obs[oi]->id); }
         for (std::size_t ii = 0; ii < incoming.size(); ++ii) {
@@ -442,26 +496,5 @@ namespace provider {
         sanitize_json_payload(*encoded);
         res.workspace_json = std::move(*encoded);
         return res;
-    }
-
-    auto serialize_refresh_result_json(WorkspaceRefreshResult const& r) -> std::string {
-        std::string out = "{\"ok\":";
-        out += r.ok ? "true" : "false";
-        out += ",\"matched_nodes\":"; out += std::to_string(r.matched_nodes);
-        out += ",\"added_nodes\":"; out += std::to_string(r.added_nodes);
-        out += ",\"removed_nodes\":"; out += std::to_string(r.removed_nodes);
-        out += ",\"matched_groups\":"; out += std::to_string(r.matched_groups);
-        out += ",\"added_groups\":"; out += std::to_string(r.added_groups);
-        out += ",\"removed_groups\":"; out += std::to_string(r.removed_groups);
-        out += ",\"removed_outbound_ids\":"; append_json_string_array(out, r.removed_outbound_ids);
-        out += ",\"empty_group_ids\":"; append_json_string_array(out, r.empty_group_ids);
-        out += ",\"broken_detour_ids\":"; append_json_string_array(out, r.broken_detour_ids);
-        out += ",\"quarantined_rule_ids\":"; append_json_string_array(out, r.quarantined_rule_ids);
-        out += ",\"diagnostics\":"; append_json_diagnostics(out, r.diagnostics);
-        out += ",\"warnings\":"; append_json_string_array(out, r.warnings);
-        out += ",\"errors\":"; append_json_string_array(out, r.errors);
-        out += ",\"workspace_json\":"; out += json_quote(r.workspace_json);
-        out += "}\n";
-        return out;
     }
 }

@@ -1,6 +1,6 @@
 # Nexus 控制面流式观测、指标与扩展参考
 
-本文档承接 [HTTP 控制面（核心 REST API）参考](control-api.md)，完整规范活动连接管理与 SSE 连接流（`/v1/connections`）、环形日志流与动态日志级别（`/v1/logs`、`/v1/log-level`）、多路复用 RFC 6455 WebSocket（`/v1/ws`）、OpenMetrics 1.0.0 指标端点（`/metrics`）、可选 Shadowsocks 多用户管理接口（`/ssmapi/*`）以及内置/自定义 Web 控制台（`dashboard-root`）。所有路由、鉴权、CORS 与资源限额均遵循 [HTTP 控制面参考 §1–§2](control-api.md#2-鉴权cors限额与错误格式)。
+本文档承接 [HTTP 控制面（核心 REST API）参考](control-api.md)，完整规范活动连接管理与 SSE 连接流（`/v1/connections`）、环形日志流与动态日志级别（`/v1/logs`、`/v1/log-level`）、多路复用 RFC 6455 WebSocket（`/v1/ws`）、OpenMetrics 1.0.0 指标端点（`/metrics`）、可选 Shadowsocks 多用户管理接口（`/ssmapi/*`）以及Web 控制台（`dashboard-root`）。所有路由、鉴权、CORS 与资源限额均遵循 [HTTP 控制面参考 §1–§2](control-api.md#2-鉴权cors限额与错误格式)。
 
 > **相关参考**：[HTTP 控制面（核心 REST API）参考](control-api.md) · [KDL 2.0 配置参考](../configuration/spec.md) · [CLI 参考](cli.md) · [本地 IPC (`NEXUS/1`) 参考](ipc.md) · [控制面架构与安全边界](../architecture/control-api.md)
 
@@ -11,7 +11,7 @@
 - [3. 多路复用 WebSocket (`GET /v1/ws`)](#3-多路复用-websocket-get-v1ws)
 - [4. OpenMetrics 指标 (`GET /metrics`)](#4-openmetrics-指标-get-metrics)
 - [5. Shadowsocks 多用户管理 (`ssmapi`)](#5-shadowsocks-多用户管理-ssmapi)
-- [6. 内置与自定义 Web 控制台 (`dashboard-root`)](#6-内置与自定义-web-控制台-dashboard-root)
+- [6. Web 控制台 (`dashboard-root`)](#6-web-控制台-dashboard-root)
 
 ---
 
@@ -197,12 +197,16 @@ curl -sS http://127.0.0.1:9090/metrics \
 
 ---
 
-## 6. 内置与自定义 Web 控制台 (`dashboard-root`)
+## 6. Web 控制台 (`dashboard-root`)
 
-Web 控制台为**显式启用**机制。仅当配置了 `dashboard-root` 时，不属于 `/v1/*`、`/metrics` 或已启用 `ssmapi` 前缀的请求才会交由只读静态控制台处理器分发：
+省略 `dashboard-root` 时，控制面仅提供 API 和已启用的指标、计量接口。要托管 Web 控制台，先运行 `nxc dashboard export /srv/nexus-ui`，再为启用 `control-http` 的 `nxd` 配置静态目录。
 
-- **默认关闭（省略 `dashboard-root`）**：仅配置 `http-listen` 而省略 `dashboard-root` 时，HTTP 控制面仅暴露 `/v1/*`（以及已启用的 `/metrics`、`/ssmapi/*`），**不会**隐式托管内置 Web 控制台；对 `/` 等非 API 路径返回常规 `404 Not Found` JSON（若启用了 `bearer-token-file` 且未携带有效令牌，先返回 `401 Unauthorized`）。
-- **内置嵌入式模式（`dashboard-root="embedded"`）**：显式设置 `dashboard-root="embedded"` 时，直接托管通过 C++26 `#embed` 编译进核心二进制的预压缩 gzip 静态资源（零运行时外部依赖）。若当前二进制未启用 `control-http` 特性（例如仅含 `control-http-json` 的精简客户端构建），启动阶段将 fail-closed 报错拒绝。
-- **自定义目录模式（`dashboard-root="/abs/path"`）**：将 `dashboard-root` 设为绝对目录路径时，从该目录托管静态资源；启动时校验可读性并禁止路径穿越、符号链接逃逸与点文件访问（未启用 `control-http` 特性时同样 fail-closed 拒绝）。
-- **只读与安全头**：仅允许 `GET` / `HEAD`（其余方法返回 `405 Method Not Allowed` + `Allow: GET, HEAD`）；无扩展名 SPA 路由回退至 `/index.html`。统一附带严格 `Content-Security-Policy`（`default-src 'self'; connect-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'`）、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY` 与 `Referrer-Policy: no-referrer`。
-- **压缩协商**：内置资源以 `Content-Encoding: gzip` 与 `Vary: Accept-Encoding` 返回；若客户端显式拒绝 gzip（例如 `Accept-Encoding: identity` 或 `gzip;q=0`），服务端返回 `406 Not Acceptable`。
+```kdl
+control http-listen="127.0.0.1:9090" bearer-token-file="/etc/nexus/control.token" dashboard-root="/srv/nexus-ui"
+```
+
+- `nxc` 仅在导出时解压页面。父目录须已存在且可信，目标路径须尚未创建。升级时可导出到新目录，再修改配置并重启服务。也可以直接使用自行构建的 `web/dist`。
+- `nxd` 需要能够进入目录并读取文件。仅启用 `control-http-json` 的构建无法托管页面。旧值 `dashboard-root="embedded"` 会在配置校验时直接报错。
+- 静态文件无需 Bearer 令牌即可访问。请将密钥和配置放在目录之外。`/v1/*`、`/metrics` 和已启用的计量接口仍按各自的鉴权规则处理。
+- 静态目录仅接受 `GET` 与 `HEAD`，其他方法返回 `405`。无扩展名的前端路由回退至 `/index.html`。单个文件最大 4 MiB，禁止路径穿越、符号链接逃逸和点文件访问。
+- 页面响应设置同源内容安全策略、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY` 和 `Referrer-Policy: no-referrer`。入口页使用 `no-cache`，`assets/` 下的文件按不可变资源缓存一年，更新时请使用含内容哈希的文件名。

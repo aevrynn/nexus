@@ -82,6 +82,7 @@ install -Dm0644 "%{repo_root}/packaging/README.md" "%{buildroot}/usr/share/doc/n
 
 %if 0%{?with_tools}
 install -Dm0755 "%{tools_bin}" "%{buildroot}/usr/bin/nxc"
+install -Dm0644 "%{repo_root}/packaging/systemd/nxc-acme.service" "%{buildroot}/usr/lib/systemd/system/nxc-acme.service"
 bash "%{repo_root}/packaging/completions/install-linux.sh" nxc "%{buildroot}/usr/share"
 install -Dm0644 "%{repo_root}/packaging/README.md" "%{buildroot}/usr/share/doc/nexus-tools/README.md"
 %endif
@@ -128,8 +129,19 @@ fi
 %endif
 
 %if 0%{?with_tools}
+%post -n nexus-tools
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload >/dev/null 2>&1 || :
+fi
+
+%postun -n nexus-tools
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload >/dev/null 2>&1 || :
+fi
+
 %files -n nexus-tools
 /usr/bin/nxc
+/usr/lib/systemd/system/nxc-acme.service
 /usr/share/bash-completion/completions/nxc
 /usr/share/zsh/site-functions/_nxc
 /usr/share/fish/vendor_completions.d/nxc.fish

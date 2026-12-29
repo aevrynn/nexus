@@ -341,8 +341,10 @@ namespace {
         check(hub.outbound_cap() == 2048 && hub.worker_rx_cap() == 1024 && hub.max_tracked_flows() == 65536,
             "MultiWorkerMeshHub raised default queue & flow caps (2048 / 1024 / 65536)");
         hub.update_network(tailscale::MultiWorkerMeshHub::Network{std::array<std::uint8_t, 4>{100, 64, 0, 1}, std::nullopt, 1});
+        check(hub.bind_worker() == 0, "bind source worker");
         auto rev = hub.network()->revision;
 
+        tailscale::MultiWorkerMeshHub::OutboundPacket out;
         // > 256 outbound packets (1000) accepted and drained in FIFO order.
         for (std::uint16_t i = 0; i < 1000; ++i) {
             auto pkt = make_udp_ipv4_packet({100, 64, 0, 1}, static_cast<std::uint16_t>(10000 + (i % 500)),
@@ -350,11 +352,12 @@ namespace {
             check(hub.send_from_worker(0, rev, pkt), "MultiWorkerMeshHub outbound accepts > 256 packets");
         }
         for (std::uint16_t i = 0; i < 1000; ++i) {
-            auto pkt = hub.pop_outbound();
-            check(pkt && pkt->size() == 32 && ((std::uint16_t((*pkt)[28]) << 8) | (*pkt)[29]) == i,
+            auto popped = hub.pop_outbound(out);
+            auto const* pkt = &out.bytes;
+            check(popped && pkt->size() == 32 && ((std::uint16_t((*pkt)[28]) << 8) | (*pkt)[29]) == i,
                 "MultiWorkerMeshHub outbound FIFO order preserved across 1000 packets");
         }
-        check(!hub.pop_outbound().has_value(), "outbound ring empty after drain");
+        check(!hub.pop_outbound(out), "outbound ring empty after drain");
 
         // > 128 worker RX packets (500) accepted and drained in FIFO order.
         for (std::uint16_t i = 0; i < 500; ++i) {
@@ -373,11 +376,12 @@ namespace {
         check(custom.outbound_cap() == 300 && custom.worker_rx_cap() == 200 && custom.max_tracked_flows() == 1024,
             "MultiWorkerMeshHub custom Options applied");
         custom.update_network(tailscale::MultiWorkerMeshHub::Network{std::array<std::uint8_t, 4>{100, 64, 0, 1}, std::nullopt, 1});
+        check(custom.bind_worker() == 0, "bind custom worker");
         auto crev = custom.network()->revision;
         auto sample_tx = make_udp_ipv4_packet({100, 64, 0, 1}, 10001, {100, 64, 0, 2}, 443, 1);
         for (int i = 0; i < 300; ++i) check(custom.send_from_worker(0, crev, sample_tx), "custom outbound fill to 300");
         check(!custom.send_from_worker(0, crev, sample_tx), "custom outbound backpressure at 301");
-        check(custom.pop_outbound().has_value() && custom.send_from_worker(0, crev, sample_tx), "outbound ring wrap-around after pop");
+        check(custom.pop_outbound(out) && custom.send_from_worker(0, crev, sample_tx), "outbound ring wrap-around after pop");
 
         auto sample_rx = make_udp_ipv4_packet({100, 64, 0, 2}, 443, {100, 64, 0, 1}, 10001, 2);
         for (int i = 0; i < 200; ++i) check(custom.dispatch_inbound(sample_rx), "custom RX fill to 200");

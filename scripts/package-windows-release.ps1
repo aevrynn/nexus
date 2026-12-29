@@ -23,6 +23,9 @@ New-Item -ItemType Directory -Force -Path $OutFull | Out-Null
 if (-not $CoreBinary -and -not $DesktopBinary) {
     throw "Provide -CoreBinary and/or -DesktopBinary"
 }
+if ($DesktopBinary -and (-not $ClientBinary -or -not (Test-Path $ClientBinary -PathType Leaf))) {
+    throw "Desktop bundle requires -ClientBinary pointing to the private nxp.exe"
+}
 
 function Write-ZipAndSha([string]$StageDir, [string]$ArchiveBaseName) {
     $ZipPath = Join-Path $OutFull "$ArchiveBaseName.zip"
@@ -60,10 +63,6 @@ if ($CoreBinary) {
 
 if ($DesktopBinary) {
     if (-not (Test-Path $DesktopBinary -PathType Leaf)) { throw "nxui.exe not found at $DesktopBinary" }
-    $BundledCore = if ($ClientBinary) { $ClientBinary } else { $CoreBinary }
-    if (-not $BundledCore -or -not (Test-Path $BundledCore -PathType Leaf)) {
-        throw "Desktop bundle requires -ClientBinary (or -CoreBinary)"
-    }
 
     $DPkgName = "nexus-desktop-$CleanVer-windows-amd64"
     $DStageRoot = Join-Path $RepoRoot "target/pkg-win/$DPkgName"
@@ -71,7 +70,7 @@ if ($DesktopBinary) {
     New-Item -ItemType Directory -Force -Path $DStageRoot | Out-Null
 
     Copy-Item $DesktopBinary (Join-Path $DStageRoot "nxui.exe")
-    Copy-Item $BundledCore (Join-Path $DStageRoot "nxp.exe")
+    Copy-Item $ClientBinary (Join-Path $DStageRoot "nxp.exe")
 
     $DesktopDir = Split-Path -Parent (Resolve-Path $DesktopBinary).Path
     $ResolvedHelper = if ($TunHelperBinary) { $TunHelperBinary } else { Join-Path $DesktopDir "nexus-tun-helper.exe" }

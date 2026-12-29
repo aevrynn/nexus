@@ -116,6 +116,31 @@ detect_slint_lib() {
     return 0
 }
 
+write_unit_hooks() {
+    local dir="$1/DEBIAN"
+    cat > "$dir/postinst" <<'EOF'
+#!/bin/sh
+set -e
+EOF
+    if [[ "$2" == nexus ]]; then
+        cat >> "$dir/postinst" <<'EOF'
+if command -v systemd-sysusers >/dev/null 2>&1; then
+    systemd-sysusers /usr/lib/sysusers.d/nexus.conf >/dev/null 2>&1 || true
+fi
+EOF
+    fi
+    cat > "$dir/postrm" <<'EOF'
+#!/bin/sh
+set -e
+EOF
+    cat <<'EOF' | tee -a "$dir/postinst" >> "$dir/postrm"
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+fi
+EOF
+    chmod 0755 "$dir/postinst" "$dir/postrm"
+}
+
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/nexus-deb.XXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$OUT_DIR"
@@ -155,24 +180,7 @@ Description: Nexus C++26 modular network proxy core
  Linux io_uring to epoll runtime fallback, hardened systemd service units,
  C ABI header, and shell completions.
 EOF
-    cat > "$CSTAGE/DEBIAN/postinst" <<'EOF'
-#!/bin/sh
-set -e
-if command -v systemd-sysusers >/dev/null 2>&1; then
-    systemd-sysusers /usr/lib/sysusers.d/nexus.conf >/dev/null 2>&1 || true
-fi
-if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
-    systemctl daemon-reload >/dev/null 2>&1 || true
-fi
-EOF
-    cat > "$CSTAGE/DEBIAN/postrm" <<'EOF'
-#!/bin/sh
-set -e
-if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
-    systemctl daemon-reload >/dev/null 2>&1 || true
-fi
-EOF
-    chmod 0755 "$CSTAGE/DEBIAN/postinst" "$CSTAGE/DEBIAN/postrm"
+    write_unit_hooks "$CSTAGE" nexus
 
     CORE_DEB="$STAGE/nexus_${DEB_VER}_${DEB_ARCH}.deb"
     python3 "$ROOT/packaging/deb/build_deb.py" build "$CSTAGE" "$CORE_DEB"
@@ -183,6 +191,7 @@ if [ -n "$TOOLS_BIN" ]; then
     TSTAGE="$STAGE/nexus-tools"
     mkdir -p "$TSTAGE/DEBIAN"
     install -Dm0755 "$TOOLS_BIN" "$TSTAGE/usr/bin/nxc"
+    install -Dm0644 "$ROOT/packaging/systemd/nxc-acme.service" "$TSTAGE/usr/lib/systemd/system/nxc-acme.service"
     bash "$ROOT/packaging/completions/install-linux.sh" nxc "$TSTAGE/usr/share"
     install -Dm0644 "$ROOT/packaging/README.md" "$TSTAGE/usr/share/doc/nexus-tools/README.md"
     write_copyright "$TSTAGE/usr/share/doc/nexus-tools/copyright"
@@ -201,6 +210,7 @@ Description: Nexus command-line management tools
  Convert rules and configuration, manage workspaces and subscriptions,
  run diagnostics and control an installed Nexus service.
 EOF
+    write_unit_hooks "$TSTAGE" nexus-tools
     TOOLS_DEB="$STAGE/nexus-tools_${DEB_VER}_${DEB_ARCH}.deb"
     python3 "$ROOT/packaging/deb/build_deb.py" build "$TSTAGE" "$TOOLS_DEB"
 fi

@@ -185,7 +185,7 @@ namespace tailscale_r2_b2_detail {
             require(reg.find("ts-m67") == s3, "M-7 destroying bypassed registration does not unregister live endpoint");
         }
 
-        // 4) M-10 & M-11: Tailscale cert auth-before-publish & ACME async failure safety!
+        // 4) M-10 & M-11: Tailscale cert auth-before-publish & ACME local control authorization.
         {
             auto& reg = cli::tailscale_endpoint::EndpointRegistry::instance();
             auto svc = std::make_shared<cli::tailscale_endpoint::EndpointServices>("ts-m10");
@@ -231,17 +231,21 @@ namespace tailscale_r2_b2_detail {
             auto stale_store = cli::tailscale_outbound::cert_store_for_generation("ts-m10", live_gen + 999, "ok.ts.net", dummy_cp);
             require(!stale_store.has_value(), "M-10 stale endpoint generation rejected by cert_store_for_generation");
 
-            // M-11: Async ACME issuance failure on unreachable directory does not terminate and cleans up!
-            config::CertificateProviderConfig prov_m11 = prov_cfg;
-            prov_m11.name = "ts-cert-m11";
-            auto h11 = cli::init_tailscale_certificate_provider(prov_m11, logs);
-            require(h11.has_value(), "M-11 init provider");
-            cli::tailscale_cert_provider_configure_acme(*h11, "https://127.0.0.1:1/dir");
-            cli::OptionalServicesRuntime rt_m11;
-            rt_m11.push_handle(std::move(*h11));
-            rt_m11.poll(1000, logs);
-            rt_m11.poll(2000, logs);
-            rt_m11.stop();
+            cli::OptionalServicesRuntime services;
+            services.push_handle(std::move(*handle));
+            auto request = [&](std::initializer_list<std::string_view> args) {
+                return services.acme_control(std::span(args.begin(), args.size()), "/run/nexus/test.sock");
+            };
+            auto gen = std::to_string(live_gen);
+            auto names = request({"domains", "ts-m10"});
+            require(names && *names == gen + "\nok.ts.net", "ACME exposes only active certificate domains");
+            require(!request({"domains", "unknown"}), "ACME refuses unconfigured endpoints");
+            require(!request({"install", "ts-m10", "0"}), "ACME refuses stale endpoint");
+            require(!request({"install", "ts-m10", gen, "/tmp/path"}), "ACME refuses externally chosen files");
+            require(!request({"txt", "ts-m10", gen, "other.ts.net", std::string(43, 'a')}), "ACME refuses foreign domain");
+            require(!request({"txt", "ts-m10", gen, "ok.ts.net", "invalid"}), "ACME refuses malformed challenge");
+            require(!request({"result", "ts-m10", gen, "10"}), "ACME refuses unknown ticket");
+            services.stop();
             logs.shutdown();
         }
 

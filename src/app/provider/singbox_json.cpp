@@ -475,9 +475,13 @@ namespace provider::detail {
         if (auto* eps = root->get("endpoints"); eps && eps->kind == JsonVal::Kind::arr_v) {
             for (auto const& ep : eps->arr) {
                 auto p = parse_singbox_endpoint(ep, targets, allow_external_files, &doc.warnings);
-                if (!p && lower_ascii(get_str(ep, "type")) == "wireguard") return std::unexpected(p.error());
-                if (!p) doc.warnings.push_back(p.error());
-                else doc.proxies.push_back(std::move(*p));
+                if (p) doc.proxies.push_back(std::move(*p));
+                else {
+                    auto type = lower_ascii(get_str(ep, "type"));
+                    if (type == "wireguard" || (type == "tailscale" && !doc.tailscale_exits.empty()))
+                        return std::unexpected(p.error());
+                    doc.warnings.push_back(p.error());
+                }
             }
         }
         for (auto const& peer : *peers) {

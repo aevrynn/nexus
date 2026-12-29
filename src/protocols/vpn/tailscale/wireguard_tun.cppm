@@ -2,6 +2,7 @@ export module tailscale.wireguard_tun;
 import std;
 import containers.inplace_vector;
 import containers.swiss_group;
+import containers.lru_slab;
 import net.udp_socket;
 import tailscale.control;
 import tailscale.control_messages;
@@ -33,6 +34,7 @@ export namespace tailscale::wireguard_tun {
         bool force_relay_only = false;
         std::span<const control_messages::Prefix> advertise_routes;
         std::shared_ptr<magic_dns::Resolver> magic_dns;
+        std::vector<std::string> exit_nodes;
     };
 
     namespace detail {
@@ -44,58 +46,68 @@ export namespace tailscale::wireguard_tun {
             auto reverse() const noexcept -> Flow { return {destination, source, protocol, destination_port, source_port}; }
         };
 
-        // Preserve FIFO replacement across all flows, including hash collisions.
+        // Each expiry queue has a single TTL, so its least recent entry expires first.
         class ReplyTable {
             using Time = std::chrono::steady_clock::time_point;
-            static constexpr std::uint16_t capacity = 512;
-            struct Reply { Flow flow; Time expires; };
-            std::array<Reply, capacity> entries_{};
-            // Links are one-based so clearing the heads invalidates the whole table.
-            std::array<std::uint16_t, capacity> heads_{}, next_{};
-            std::uint16_t cursor_ = 0;
-            bool full_ = false;
+            using Peer = wireguard::routing::PeerHandle;
+            struct Reply { Time expires; Peer peer; };
+            struct Hash {
+                auto operator()(Flow const& flow) const noexcept -> std::size_t {
+                    auto addresses = containers::mul_mix64(
+                        containers::fast_hash_bytes(std::span<const std::uint8_t>(flow.source.bytes)),
+                        containers::fast_hash_bytes(std::span<const std::uint8_t>(flow.destination.bytes)));
+                    auto ports = (std::uint64_t{flow.protocol} << 32) |
+                        (std::uint64_t{flow.source_port} << 16) | flow.destination_port;
+                    return containers::mul_mix64(addresses, containers::fast_hash_u64(ports));
+                }
+            };
+            using Table = containers::LruSlab<Flow, Reply, Hash>;
+            static constexpr auto limit = std::numeric_limits<std::uint32_t>::max();
+            Table tcp_{limit}, other_{limit};
 
-            static auto bucket(Flow const& flow) noexcept -> std::size_t {
-                auto addresses = containers::mul_mix64(
-                    containers::fast_hash_bytes(std::span<const std::uint8_t>(flow.source.bytes)),
-                    containers::fast_hash_bytes(std::span<const std::uint8_t>(flow.destination.bytes)));
-                auto ports = (std::uint64_t{flow.protocol} << 32) |
-                    (std::uint64_t{flow.source_port} << 16) | flow.destination_port;
-                return containers::mul_mix64(addresses, containers::fast_hash_u64(ports)) % capacity;
-            }
-            auto lookup(Flow const& flow, std::size_t hash) noexcept -> Reply* {
-                for (auto link = heads_[hash]; link; link = next_[link - 1])
-                    if (entries_[link - 1].flow == flow) return &entries_[link - 1];
-                return nullptr;
-            }
+            auto table(Flow const& flow) noexcept -> Table& { return flow.protocol == 6 ? tcp_ : other_; }
             static auto expiry(Flow const& flow, Time now) noexcept -> Time {
                 return now + std::chrono::seconds(flow.protocol == 6 ? 300 : 30);
             }
-        public:
-            auto clear() noexcept -> void { heads_.fill(0); cursor_ = 0; full_ = false; }
-            auto accepts(Flow const& flow, Time now) noexcept -> bool {
-                auto* entry = lookup(flow, bucket(flow));
-                if (!entry || entry->expires <= now) return false;
-                entry->expires = expiry(flow, now);
-                return true;
+            static auto expire(Table& entries, Time now) noexcept -> void {
+                while (auto id = entries.lru_index()) {
+                    if (entries.slot_value(*id).expires > now) break;
+                    entries.erase(*id);
+                }
             }
-            auto remember(Flow const& outgoing, Time now) noexcept -> void {
-                auto flow = outgoing.reverse();
-                auto hash = bucket(flow);
-                if (auto* entry = lookup(flow, hash)) {
-                    entry->expires = expiry(flow, now);
-                    return;
+        public:
+            auto clear() noexcept -> void { tcp_ = Table{limit}; other_ = Table{limit}; }
+            auto forget(Peer peer) noexcept -> void {
+                for (auto* entries : {&tcp_, &other_}) {
+                    entries->for_each([&](std::uint32_t id, Flow const&, Reply const& reply) noexcept {
+                        if (reply.peer == peer) entries->erase(id);
+                    });
+                    if (entries->empty()) *entries = Table{limit};
                 }
-                auto slot = cursor_;
-                if (full_) {
-                    auto* link = &heads_[bucket(entries_[slot].flow)];
-                    while (*link != slot + 1) link = &next_[*link - 1];
-                    *link = next_[slot];
+            }
+            enum class Match { missing, wrong_peer, accepted };
+            auto match(Flow const& flow, Peer peer, Time now, bool refresh) noexcept -> Match {
+                auto& entries = table(flow);
+                auto id = entries.find_index(flow);
+                if (!id) return Match::missing;
+                auto& reply = entries.slot_value(*id);
+                if (reply.expires <= now) {
+                    entries.erase(*id);
+                    return Match::missing;
                 }
-                entries_[slot] = {flow, expiry(flow, now)};
-                next_[slot] = heads_[hash];
-                heads_[hash] = slot + 1;
-                if (++cursor_ == capacity) { full_ = true; cursor_ = 0; }
+                if (reply.peer != peer) return Match::wrong_peer;
+                if (refresh) {
+                    reply.expires = expiry(flow, now);
+                    entries.touch(*id);
+                }
+                return Match::accepted;
+            }
+            auto remember(Flow const& outgoing, Peer peer, Time now) -> void {
+                auto& entries = table(outgoing);
+                expire(tcp_, now);
+                expire(other_, now);
+                if (auto id = entries.emplace(outgoing.reverse()))
+                    entries.slot_value(*id) = Reply{expiry(outgoing, now), peer};
             }
         };
     }
@@ -123,10 +135,13 @@ export namespace tailscale::wireguard_tun {
     private:
         using Clock = std::chrono::steady_clock;
         using Bytes = std::span<const std::uint8_t>;
+        using Peer = wireguard::routing::PeerHandle;
         struct Outer {
             Device* owner = nullptr;
             auto allows(net::UdpEndpoint const& ep) const noexcept -> bool;
             auto allows_peer(wireguard::routing::PeerHandle p, net::UdpEndpoint const& ep) const noexcept -> bool;
+            auto allows_exit(Peer peer, std::uint8_t family) const noexcept -> bool;
+            auto allows_exit_reply(Peer peer, Bytes wire, Clock::time_point now) const noexcept -> bool;
             auto receive_auxiliary(net::UdpEndpoint const& src, Bytes b, Clock::time_point now) const -> bool;
             auto send_relay(wireguard::routing::PeerHandle p, Bytes b) const -> std::expected<void, std::error_code>;
         };
@@ -138,6 +153,8 @@ export namespace tailscale::wireguard_tun {
         std::string interface_owned_;
         std::vector<net::UdpEndpoint> protected_endpoints_owned_, optional_protected_endpoints_owned_;
         std::string exit_node_name_owned_;
+        // Names borrow the immutable option strings for this device's lifetime.
+        std::map<std::string_view, Peer, std::less<>> exits_;
         std::vector<control_messages::Prefix> advertise_routes_owned_, lan_bypass_routes_;
         std::shared_ptr<magic_dns::Resolver> magic_dns_;
         discovery::Paths paths_;
@@ -179,8 +196,8 @@ export namespace tailscale::wireguard_tun {
         auto longest_cidr_match(std::vector<control_messages::Prefix> const& cidrs, packet_filter::Address const& address) const noexcept -> std::optional<std::uint8_t>;
         auto in_advertised_route(packet_filter::Address const& address) const noexcept -> bool;
         auto has_more_specific_peer_route(packet_filter::Address const& address, std::uint8_t min_bits) const noexcept -> bool;
-        auto permits(Flow const& flow, bool inbound, Clock::time_point now) const noexcept -> bool;
-        auto tun_send(Bytes wire) -> SendResult;
+        auto permits(Flow const& flow, bool explicit_exit) const noexcept -> bool;
+        auto tun_send(Bytes wire, std::optional<Peer> exit = {}) -> SendResult;
         auto tun_receive_packet() noexcept -> std::expected<std::optional<Port::Packet>, wireguard::PortFailure>;
         auto tun_valid_output(Port::Packet const& packet) const noexcept -> bool;
         auto fail_locked() noexcept -> bool;
@@ -209,6 +226,7 @@ export namespace tailscale::wireguard_tun {
         auto poll() -> bool { PacketProgress progress; return poll(progress); }
         auto userspace_network() const noexcept -> std::optional<UserspaceNetwork>;
         auto submit_ip(std::span<const std::uint8_t>) -> SendResult;
+        auto submit_ip(std::span<const std::uint8_t>, std::string_view exit, std::optional<std::uint64_t> revision = {}) -> SendResult;
         auto send_ip(std::span<const std::uint8_t> b) -> bool { return submit_ip(b) == SendResult::accepted; }
         auto receive_ip() -> std::optional<std::vector<std::uint8_t>>;
         auto select_relay(std::uint16_t region) noexcept -> void;

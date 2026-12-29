@@ -207,8 +207,84 @@ outbound "block" type="block"
 )");
         return expanded && expanded->selectors.size()==1 && expanded->selectors[0].members.size()==2;
     }
+    auto parameterized() -> bool {
+        std::string input = R"kdl(
+outbounds {
+    direct
+    selector "pick" {
+        member "wg" peer="east"
+        member "ts" exit-node="paris"
+        member "ts" exit-node="100.64.1.2"
+        selected "ts" exit-node="paris"
+    }
+    reference "city" endpoint="ts" exit-node="paris"
+}
+endpoints {
+    tailscale "ts" {
+        hostname "workstation"
+        auth-key-file "/auth.key"
+        mtu 1320
+        exit-node "stockholm"
+        exit-node-allow-lan-access #false
+    }
+    wireguard "wg" {
+        private-key-file "/wg.key"
+        local-address "10.40.0.2/32"
+        peer "west" {
+            server host="198.51.100.1" port=51820
+            peer-public-key-file "/west.key"
+            allowed-ips "10.0.0.0/8"
+        }
+        peer "east" {
+            server host="198.51.100.2" port=51820
+            peer-public-key-file "/east.key"
+            allowed-ips "192.0.2.0/24"
+            mtu 1300
+            keepalive-s 17
+        }
+    }
+}
+routing {
+    rules { - "domain" "example.net" to="wg" peer="east"; }
+    final "ts" exit-node="paris"
+}
+)kdl";
+        if constexpr (std::filesystem::path::preferred_separator == '\\') {
+            for (auto name : {"/auth.key", "/wg.key", "/west.key", "/east.key"}) input.insert(input.find(name), "C:");
+        }
+        auto cfg = config::parse_kdl(input);
+        if (!cfg) { std::cerr << cfg.error() << '\n'; return false; }
+        if (cfg->endpoints.size() != 5 || cfg->default_outbound_name != "city" ||
+            cfg->selectors.size() != 1 || cfg->selectors.front().selected != "city") return false;
+        auto const& ts = std::get<config::TailscaleEndpoint>(cfg->endpoints[0].config);
+        if (ts.exit_nodes != std::vector<std::string>{"100.64.1.2", "paris"} || ts.exit_node != "stockholm") return false;
+        auto const& city = std::get<config::TailscaleEndpoint>(cfg->endpoints[3].config);
+        if (city.exit_parent != "ts" || city.exit_node != "paris" || city.l3.mtu != 1320 ||
+            !city.auth_key_file.empty() || city.exit_node_allow_lan_access) return false;
+        auto const& wg = std::get<config::WireGuardEndpoint>(cfg->endpoints[4].config);
+        if (cfg->endpoints[4].name != "wg[peer=east]" || wg.peers.size() != 1 ||
+            wg.peers.front().allowed_ips != std::vector<std::string>{"192.0.2.0/24"} ||
+            wg.peers.front().mtu != 1300 || wg.host != "198.51.100.2" || wg.keepalive_s != 17) return false;
+        auto change = [&](std::string_view match, std::string_view replacement) {
+            return std::string(input).replace(input.find(match), match.size(), replacement);
+        };
+        auto identity = config::reload_identities(input);
+        auto switched = config::reload_identities(change(R"(selected "ts" exit-node="paris")", R"(selected "wg" peer="east")"));
+        if (!identity || !switched || identity->full != switched->full) return false;
+        auto layered = config::parse_kdl(change("private-key-file", R"(detour "ts" exit-node="paris"; private-key-file)"));
+        if (!layered || !layered->endpoints.back().detour_index() ||
+            layered->endpoints.back().detour_index() != config::configured_outbound_index(*layered, "city")) return false;
+        return !config::parse_kdl(change(R"(peer "west")", R"(peer "east")")) &&
+               !config::parse_kdl(change(R"(peer="east")", R"(peer="missing")")) &&
+               !config::parse_kdl(change(R"(peer="east")", R"(exit-node="east")")) &&
+               !config::parse_kdl(change("private-key-file", "udp-bind-port 51820; private-key-file")) &&
+               !config::parse_kdl(change("private-key-file", "system #true; private-key-file")) &&
+               !config::parse_kdl(change("hostname", R"(detour "ts" exit-node="paris"; hostname)")) &&
+               !config::parse_kdl(change("reference", R"(reference "dup" endpoint="ts" exit-node="paris"; reference)"));
+    }
 }
 int main() {
+    if (!parameterized()) { std::cerr << "endpoint reference mismatch\n"; return 28; }
     if (!index_order_and_udp()) { std::cerr << "physical index or UDP role mismatch\n"; return 23; }
     if (!namespace_collisions()) { std::cerr << "incorrect outbound name validation\n"; return 24; }
     if (!provider_leaf_parsing()) { std::cerr << "provider leaf parsing mismatch\n"; return 25; }

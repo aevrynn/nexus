@@ -22,6 +22,12 @@ export namespace tailscale::wireguard_routes {
         std::optional<std::chrono::sys_seconds> not_after;
         bool managed_path = false;
         bool is_exit_node = false;
+        // Explicit userspace exits can authorize /0 without owning that
+        // prefix in the global routing table.
+        bool exit_ipv4 = false, exit_ipv6 = false;
+        [[nodiscard]] auto permits_exit(std::uint8_t family) const noexcept -> bool {
+            return family == 4 ? exit_ipv4 : family == 6 && exit_ipv6;
+        }
     };
     struct RouteNetwork {
         std::uint16_t mtu = 1280;
@@ -37,12 +43,15 @@ export namespace tailscale::wireguard_routes {
         bool exit_node_allow_lan_access = true;
         bool force_relay_only = false;
         std::span<cm::Prefix const> advertise_routes{};
+        std::span<std::string const> exit_nodes{};
     };
     struct Plan {
         RouteNetwork network;
         std::vector<Peer> peers;
         std::optional<std::chrono::sys_seconds> expires;
         std::optional<std::int64_t> exit_node_peer_id;
+        // Indexed by Policy::exit_nodes. Zero denotes an unavailable selector.
+        std::vector<std::int64_t> exit_peers;
         std::vector<cm::Prefix> advertised_routes;
         std::vector<net::UdpEndpoint> bypass_endpoints;
         std::vector<net::UdpEndpoint> optional_bypass_endpoints;
@@ -89,14 +98,8 @@ export namespace tailscale::wireguard_routes {
         inline auto expires_with(Plan& plan, std::optional<std::chrono::sys_seconds> expiry) noexcept -> void {
             if (expiry && (!plan.expires || *expiry < *plan.expires)) plan.expires = expiry;
         }
-        inline auto matches_exit_node(snapshot::Peer const& remote, Policy const& policy) noexcept -> bool {
-            if (policy.exit_node) return remote.key == *policy.exit_node;
-            if (policy.exit_node_ip) {
-                for (auto const& addr : remote.addresses)
-                    if (addr.family == policy.exit_node_ip->family && addr.address == policy.exit_node_ip->address) return true;
-            }
-            if (!policy.exit_node_name.empty() && !remote.dns_name.empty()) {
-                auto want = policy.exit_node_name;
+        inline auto matches_exit_name(snapshot::Peer const& remote, std::string_view want) noexcept -> bool {
+            if (!want.empty() && !remote.dns_name.empty()) {
                 while (!want.empty() && want.back() == '.') want.remove_suffix(1);
                 auto eq_icase = [](std::string_view a, std::string_view b) noexcept {
                     if (a.size() != b.size()) return false;
@@ -113,6 +116,35 @@ export namespace tailscale::wireguard_routes {
                 if (dot != std::string::npos && eq_icase(std::string_view(remote.dns_name).substr(0, dot), want)) return true;
             }
             return false;
+        }
+        inline auto matches_exit_ip(snapshot::Peer const& remote, std::uint8_t family,
+                                    std::array<std::uint8_t,16> const& address) noexcept -> bool {
+            return std::ranges::any_of(remote.addresses, [&](auto const& addr) {
+                return addr.family == family && addr.address == address && host(prefix(addr));
+            });
+        }
+        inline auto matches_exit_node(snapshot::Peer const& remote, Policy const& policy) noexcept -> bool {
+            if (policy.exit_node) return remote.key == *policy.exit_node;
+            if (policy.exit_node_ip && matches_exit_ip(remote, policy.exit_node_ip->family, policy.exit_node_ip->address))
+                return true;
+            if (auto ip = platform::parse_ip_address(policy.exit_node_name))
+                return matches_exit_ip(remote, ip->size == 4 ? 4 : 6, ip->bytes);
+            return matches_exit_name(remote, policy.exit_node_name);
+        }
+        inline auto resolve_exit(std::span<snapshot::Peer const> peers, std::string_view name, Wall::time_point now)
+            noexcept -> std::int64_t {
+            if (name.empty()) return 0;
+            auto ip = platform::parse_ip_address(name);
+            std::int64_t id = 0;
+            for (auto const& remote : peers) {
+                if (!usable(remote, now) || !remote.offers_exit_node()) continue;
+                bool match = ip ? matches_exit_ip(remote, ip->size == 4 ? 4 : 6, ip->bytes) : matches_exit_name(remote, name);
+                if (!match) continue;
+                // Ambiguous short names must not change identity as paths come and go.
+                if (id) return 0;
+                id = remote.id;
+            }
+            return id;
         }
         inline auto push_tun_route(Plan& plan, packet::TunCidr const& route) -> std::expected<void, Error> {
             if (std::ranges::contains(plan.network.routes, route)) return std::unexpected(Error::conflict);
@@ -227,6 +259,9 @@ export namespace tailscale::wireguard_routes {
             }
         }
         bool wants_exit = policy.exit_node.has_value() || !policy.exit_node_name.empty() || policy.exit_node_ip.has_value();
+        result.exit_peers.reserve(policy.exit_nodes.size());
+        for (auto const& name : policy.exit_nodes)
+            result.exit_peers.push_back(detail::resolve_exit(state.peers(), name, now));
         for (auto const& remote : state.peers()) {
             if (!usable(remote, now)) continue;
             std::optional<net::UdpEndpoint> direct;
@@ -245,16 +280,27 @@ export namespace tailscale::wireguard_routes {
             bool relay = !direct && relay_region && remote.home_derp == relay_region;
             if (!relay && !direct) continue;
             bool selected_exit = wants_exit && detail::matches_exit_node(remote, policy) && remote.offers_exit_node();
+            bool named_exit = std::ranges::contains(result.exit_peers, remote.id);
             Peer peer{.id = remote.id, .settings = {.peer = direct, .mtu = mtu, .relay_only = relay},
                       .not_after = remote.not_after, .managed_path = bool(discovery)};
             std::ranges::copy(remote.key.view(), peer.settings.peer_public.begin());
             bool exit_routes_added = false;
             for (auto const& address : remote.allowed_ips) {
                 if (detail::is_default_route(address)) {
-                    if (!selected_exit) continue;
-                    auto added = detail::add_exit_default_route(result, peer, address.family);
-                    if (!added) return std::unexpected(added.error());
-                    if (*added) exit_routes_added = true;
+                    if (selected_exit) {
+                        auto added = detail::add_exit_default_route(result, peer, address.family);
+                        if (!added) return std::unexpected(added.error());
+                        if (!*added) continue;
+                        exit_routes_added = true;
+                    } else if (named_exit) {
+                        if (std::ranges::none_of(result.network.addresses,
+                            [&](auto const& local) { return local.family == address.family; })) continue;
+                        peer.settings.allowed_ips.push_back({address.family, {}, 0});
+                    }
+                    if (named_exit) {
+                        if (address.family == 4) peer.exit_ipv4 = true;
+                        else peer.exit_ipv6 = true;
+                    }
                     continue;
                 }
                 auto route = detail::prefix(address);
@@ -267,14 +313,20 @@ export namespace tailscale::wireguard_routes {
             if (selected_exit && exit_routes_added) {
                 peer.is_exit_node = true;
                 result.exit_node_peer_id = remote.id;
-                if (policy.exit_node_allow_lan_access) detail::append_lan_bypass_routes(result);
             }
+            if (policy.exit_node_allow_lan_access && result.lan_bypass_routes.empty() &&
+                (peer.is_exit_node || peer.exit_ipv4 || peer.exit_ipv6)) detail::append_lan_bypass_routes(result);
             if (!peer.settings.allowed_ips.empty()) {
                 detail::expires_with(result, peer.not_after);
                 result.peers.push_back(std::move(peer));
             }
         }
         if (wants_exit && !result.exit_node_peer_id) return std::unexpected(Error::exit_node_not_found);
+        for (auto& id : result.exit_peers) {
+            if (id && std::ranges::none_of(result.peers, [&](auto const& peer) {
+                    return peer.id == id && (peer.exit_ipv4 || peer.exit_ipv6);
+                })) id = 0;
+        }
         return result;
     }
 

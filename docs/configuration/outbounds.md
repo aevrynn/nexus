@@ -6,6 +6,31 @@
 
 ---
 
+## 引用端点的指定出口
+
+已有 WireGuard 端点 `wg` 和 Tailscale 端点 `ts` 时，可直接在引用处选择对端或出口。需要稳定名称时用 `reference` 命名，后续用这个名称作为普通出站。
+
+```kdl
+outbounds {
+    reference "paris-vpn" endpoint="ts" exit-node="paris"
+    selector "pick" {
+        member "wg" peer="east"
+        member "ts" exit-node="paris"
+        member "ts" exit-node="100.64.1.2"
+        selected "ts" exit-node="paris"
+    }
+}
+routing {
+    rules { - "domain" "example.net" to="wg" peer="east"; }
+    final "paris-vpn"
+}
+```
+
+- WireGuard 在端点中用 `peer "east" { … }` 命名。对端必须存在且名称唯一。选择单个对端仍遵循其 `allowed-ips` 和 MTU。引用对端时不能固定 UDP 绑定端口。
+- Tailscale 用户态端点的多个出口共享同一身份和控制连接，可并发使用。直接引用 `ts` 时仍使用端点自身的出口设置。系统接口模式不支持这种多出口引用。
+- 相同端点与相同参数只创建一个出口。参数也可用于 `detour` 与 `final`。引用未知端点、混用两种参数或产生循环依赖会导致配置检查失败。
+- 导入 sing-box 时，完整 KDL 保留端点引用。独立节点和托管订阅无法表达共享身份。工作区自行管理 DNS，含参数化 DNS 拨号链的配置应导入为完整 KDL。
+
 ## 1. 顶层拨号默认值与共享 `DialOptions`
 
 ### 1.1 `outbounds {}` 顶层拨号默认值提升

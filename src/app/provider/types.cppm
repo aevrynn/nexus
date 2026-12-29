@@ -377,9 +377,14 @@ export namespace provider {
         auto operator==(ParsedHttpClient const&) const -> bool = default;
     };
 
+    struct ParsedTailscaleExit {
+        std::string tag, display_name, endpoint_tag, exit_node;
+    };
+
     struct ParsedDocument {
         ProviderFormat detected_format = ProviderFormat::auto_detect;
         std::vector<ParsedProxy> proxies;
+        std::vector<ParsedTailscaleExit> tailscale_exits;
         std::vector<ParsedGroup> groups;
         std::vector<ParsedRule> rules;
         std::vector<ParsedRuleSet> rule_sets;

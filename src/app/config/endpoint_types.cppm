@@ -65,6 +65,7 @@ export namespace config {
         bool warp = false;
         std::uint16_t keepalive_s = 0;
         std::optional<std::uint16_t> mtu;
+        std::string tag;
         auto operator==(WireGuardPeer const&) const -> bool = default;
     };
 
@@ -88,6 +89,16 @@ export namespace config {
         platform::TcpSocketOptions tcp_options;
         std::vector<WireGuardPeer> peers;
         std::vector<std::string> route_excludes;
+        auto select_primary() -> void {
+            auto const& peer = peers.front();
+            host = peer.host;
+            port = peer.port;
+            peer_public_key_file = peer.peer_public_key_file;
+            preshared_key_file = peer.preshared_key_file;
+            reserved = peer.reserved;
+            warp = peer.warp;
+            keepalive_s = peer.keepalive_s;
+        }
         auto operator==(WireGuardEndpoint const&) const -> bool = default;
     };
 
@@ -98,6 +109,11 @@ export namespace config {
         std::string authority, server_name, ca_file, public_key;
         auto operator==(TailscaleDerp const&) const -> bool = default;
     };
+
+    [[nodiscard]] constexpr auto valid_exit_node(std::string_view name) noexcept -> bool {
+        return name.size() <= 253 && name.find_first_not_of('.') != name.npos &&
+            std::ranges::none_of(name, [](unsigned char c) { return c <= 0x20 || c == 0x7f; });
+    }
 
     struct TailscaleEndpoint {
         EndpointL3Options l3{.mtu = 1280};
@@ -120,6 +136,9 @@ export namespace config {
         std::optional<std::string> bootstrap_resolver, detour;
         std::optional<std::size_t> bootstrap_index, detour_index;
         platform::TcpSocketOptions tcp_options;
+        // Only the parent owns an identity. Views carry the selected exit and parent tag.
+        std::vector<std::string> exit_nodes;
+        std::string exit_parent;
         auto operator==(TailscaleEndpoint const&) const -> bool = default;
     };
 
@@ -304,6 +323,10 @@ export namespace config {
         EndpointKind kind = EndpointKind::wireguard;
         EndpointVariant config;
 
+        [[nodiscard]] auto is_exit_view() const noexcept -> bool {
+            auto const* ts = std::get_if<TailscaleEndpoint>(&config);
+            return ts && !ts->exit_parent.empty();
+        }
         [[nodiscard]] auto is_routable() const noexcept -> bool {
             return is_routable_endpoint(kind) && !(kind == EndpointKind::tailscale && is_system());
         }

@@ -20,7 +20,15 @@ namespace cli {
 #endif
 
 #ifndef MCPP_FEATURE_ACME
-    auto init_acme_service(config::AcmeServiceConfig const&, logging::Runtime&, AcmeHooks)
+    auto init_acme_service(config::AcmeServiceConfig const&, logging::Runtime&)
+        -> std::expected<ServiceHandle, std::string> {
+        return std::unexpected("acme service requires the acme build feature");
+    }
+    auto renew_acme_service(ServiceHandle&, std::stop_token, std::optional<DnsChallengePublisher>)
+        -> std::expected<void, std::string> {
+        return std::unexpected("acme service requires the acme build feature");
+    }
+    auto init_acme_consumer(config::AcmeServiceConfig const&, logging::Runtime&, AcmeHooks)
         -> std::expected<ServiceHandle, std::string> {
         return std::unexpected("acme service requires the acme build feature");
     }
@@ -32,16 +40,6 @@ namespace cli {
 
     namespace cert_provider_detail {
         auto load_persisted_cert_bundle(std::string_view) -> std::optional<IssuedCertBundle> { return std::nullopt; }
-        auto save_persisted_cert_bundle(std::string_view, IssuedCertBundle const&) -> std::expected<void, std::string> {
-            return {};
-        }
-        auto issue_dns01_cert_bundle(
-            std::string_view, std::string_view, std::string_view,
-            std::vector<std::string> const&, std::int64_t,
-            functional::function_ref<bool(std::string_view, std::string_view)>,
-            std::stop_token) -> std::expected<IssuedCertBundle, std::string> {
-            return std::unexpected("Tailscale ACME certificate issuance requires the acme build feature");
-        }
     }
 #endif
 

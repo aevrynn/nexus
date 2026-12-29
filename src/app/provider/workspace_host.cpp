@@ -81,6 +81,15 @@ namespace provider::ws_detail {
         if (!doc || doc->size() != 1)
             return provider_error("custom_kdl must contain exactly one outbound node on ", tag);
         auto& node = doc->front();
+        if (node.name == "reference") {
+            if (detour.empty()) return provider_error("reference requires endpoint target on ", tag);
+            node.arguments = {glaze::KdlValue{std::string(tag), {}}};
+            std::erase_if(node.properties, [](auto const& kv) { return kv.first == "endpoint"; });
+            node.properties.push_back({"endpoint", glaze::KdlValue{std::string(detour), {}}});
+            auto rendered = glaze::write_kdl_document(*doc);
+            if (!rendered) return provider_error("failed to serialize reference on ", tag);
+            return *rendered;
+        }
         auto is_ep_kind = [](std::string_view s) noexcept {
             return s == "wireguard" || s == "tailscale" || s == "openvpn-client" ||
                    s == "openconnect" || s == "masque-client";

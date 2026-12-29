@@ -64,8 +64,15 @@ namespace acme {
     auto CertificateStore::needs_renewal(std::int64_t now_epoch, std::int64_t renew_before_seconds,
                                          std::span<std::string const> required_domains) const noexcept -> bool {
         auto snap = current();
-        if (!snap || snap->cert_pem.empty() || snap->key_pem.empty()) return true;
-        if (now_epoch + renew_before_seconds >= snap->not_after_epoch) return true;
+        return !snap || !valid_for(*snap, now_epoch, renew_before_seconds, required_domains);
+    }
+
+    auto CertificateStore::valid_for(CertificateBundle const& bundle, std::int64_t now_epoch,
+                                     std::int64_t renew_before_seconds, std::span<std::string const> required_domains)
+        noexcept -> bool {
+        if (bundle.cert_pem.empty() || bundle.key_pem.empty() || bundle.not_before_epoch > now_epoch ||
+            bundle.not_after_epoch <= now_epoch || bundle.not_after_epoch - now_epoch <= renew_before_seconds)
+            return false;
         if (!required_domains.empty()) {
             auto ieq = [](std::string_view a, std::string_view b) noexcept {
                 if (a.size() != b.size()) return false;
@@ -77,13 +84,13 @@ namespace acme {
                 return true;
             };
             for (auto const& req : required_domains) {
-                bool covered = std::ranges::any_of(snap->domains, [&](std::string const& san) noexcept {
+                bool covered = std::ranges::any_of(bundle.domains, [&](std::string const& san) noexcept {
                     return ieq(req, san);
                 });
-                if (!covered) return true;
+                if (!covered) return false;
             }
         }
-        return false;
+        return true;
     }
 
     auto CertificateStore::save_to_dir(std::filesystem::path const& dir, CertificateBundle const& bundle)

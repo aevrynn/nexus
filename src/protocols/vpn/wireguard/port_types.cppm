@@ -59,6 +59,12 @@ export namespace wireguard {
     struct PortStandardWire {};
     struct PortNoSocketPreparation {};
     namespace port_detail {
+        template<class Hooks>
+        constexpr auto initial_policy_epoch() noexcept -> std::uint64_t {
+            if constexpr (requires { Hooks::initial_policy_epoch(); }) {
+                static_assert(noexcept(Hooks::initial_policy_epoch())); return Hooks::initial_policy_epoch();
+            } else return 1;
+        }
         // Counts only handshake-shaped UDP packets, not ordinary transport
         // traffic. This is a conservative pressure signal, not authentication
         // or an estimate of actual CPU load. Owned by a single port executor.

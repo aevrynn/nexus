@@ -9,9 +9,9 @@ _nxd_completions() {
     # @nexus runtime
     top_cmds+="run check "
     # @nexus tools
-    top_cmds+="rule control state generate tools workspace convert-config provider system-proxy service "
+    top_cmds+="rule control state generate tools workspace convert-config provider system-proxy service dashboard acme "
     local rule_cmds="convert merge explain fetch watch --help"
-    local control_cmds="status mode connections connection close close-any close-all select probe probe-outbound probe-result group-health user-usage reload clear-cache flush-fakeip dns-query dns-query-result network-change operation events logs diagnostics log-level"
+    local control_cmds="status mode connections connection close close-any close-all select probe probe-outbound probe-batch probe-result group-health user-usage reload clear-cache flush-fakeip dns-query dns-query-result network-change operation events logs diagnostics log-level"
     local state_cmds="inspect clear-cache reset --help"
     local provider_cmds="inspect sync watch --help"
     local workspace_cmds="compose refresh-subscription export-share import-share seal-sync open-sync --help"
@@ -65,6 +65,24 @@ _nxd_completions() {
             fi
             ;;
         # @nexus tools
+        dashboard)
+            if [[ $COMP_CWORD -eq $sub_idx ]]; then
+                COMPREPLY=( $(compgen -W "export --help" -- "$cur") )
+            elif [[ "$prev" == export ]]; then
+                COMPREPLY=( $(compgen -d -- "$cur") )
+            fi
+            ;;
+        acme)
+            if [[ $COMP_CWORD -eq $sub_idx ]]; then
+                COMPREPLY=( $(compgen -W "renew watch --help" -- "$cur") )
+            elif [[ "$prev" == -c || "$prev" == --config ]]; then
+                COMPREPLY=( $(compgen -f -X '!*.kdl' -- "$cur") )
+            elif [[ "$prev" == -C || "$prev" == --config-dir ]]; then
+                COMPREPLY=( $(compgen -d -- "$cur") )
+            elif [[ $COMP_CWORD -eq $((sub_idx + 1)) ]]; then
+                COMPREPLY=( $(compgen -W "-c --config -C --config-dir --help" -- "$cur") )
+            fi
+            ;;
         rule)
             if [[ $COMP_CWORD -eq $sub_idx ]]; then
                 COMPREPLY=( $(compgen -W "$rule_cmds" -- "$cur") )

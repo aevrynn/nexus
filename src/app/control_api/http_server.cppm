@@ -23,7 +23,6 @@ export namespace control_api {
         Fd listen_fd_;
         bool metrics_enabled_ = false;
         bool ssmapi_enabled_ = false;
-        bool dashboard_embedded_ = false;
         std::string ssmapi_prefix_{"/ssmapi"};
         std::string listen_host_;
         SsmApiBridge ssmapi_;

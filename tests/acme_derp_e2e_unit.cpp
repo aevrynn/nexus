@@ -8,6 +8,7 @@
 #include <openssl/bio.h>
 #include <openssl/pem.h>
 #include <openssl/x509.h>
+#include <openssl/x509v3.h>
 
 import std;
 import boringssl;
@@ -137,6 +138,11 @@ namespace {
         require(X509_set_pubkey(cert.get(), pub.get()) == 1, "x509 pubkey");
         require(X509_set_subject_name(cert.get(), X509_REQ_get_subject_name(req.get())) == 1, "x509 subj");
         require(X509_set_issuer_name(cert.get(), X509_REQ_get_subject_name(req.get())) == 1, "x509 iss");
+        auto* extensions = X509_REQ_get_extensions(req.get());
+        require(extensions && sk_X509_EXTENSION_num(extensions), "CSR SAN");
+        for (std::size_t i = 0; i < sk_X509_EXTENSION_num(extensions); ++i)
+            require(X509_add_ext(cert.get(), sk_X509_EXTENSION_value(extensions, i), -1) == 1, "copy CSR extension");
+        sk_X509_EXTENSION_pop_free(extensions, X509_EXTENSION_free);
         require(X509_sign(cert.get(), ca_key.get(), nullptr) > 0, "x509 sign");
         std::unique_ptr<BIO, decltype(&BIO_free)> bio(BIO_new(BIO_s_mem()), BIO_free);
         require(bio && PEM_write_bio_X509(bio.get(), cert.get()) == 1, "pem write");
@@ -306,26 +312,29 @@ namespace {
             .email = "ops@example.com", .challenge = challenge_type,
             .state_dir = tmp.string(), .renew_before_seconds = 3600, .check_interval_ms = 50,
         };
-        auto handle = cli::init_acme_service(cfg, logs, {.on_credential_updated = [&](std::string_view cp, std::string_view kp) noexcept {
+        auto consumer = cli::init_acme_consumer(cfg, logs, {.on_credential_updated = [&](std::string_view cp, std::string_view kp) noexcept {
             if (cp.contains("BEGIN CERTIFICATE") && kp.contains("PRIVATE KEY")) hook_fired.store(true, std::memory_order_release);
         }});
+        require(consumer && !cli::acme_has_valid_credential(*consumer) && !std::filesystem::exists(tmp / "account.key"),
+                "cold consumer does not issue");
+        auto handle = cli::init_acme_service(cfg, logs);
         require(handle.has_value(), handle ? "" : handle.error());
+        require(!cli::init_acme_service(cfg, logs), "second issuer rejected while account is in use");
         live_http_port.store(cli::acme_http01_port(*handle));
         live_alpn_port.store(cli::acme_alpn01_port(*handle));
         if (challenge_type == "http-01") require(live_http_port.load() != 0, "http-01 bound");
         if (challenge_type == "tls-alpn-01") require(live_alpn_port.load() != 0, "alpn-01 bound");
 
+        auto result = cli::renew_acme_service(*handle, {});
+        consumer->tick(consumer->state.get(), 1000, logs);
         if (return_mismatched_cert) {
-            std::this_thread::sleep_for(250ms);
-            require(cli::acme_credential_generation(*handle) == 0 && !cli::acme_has_valid_credential(*handle) &&
+            require(!result && !cli::acme_has_valid_credential(*consumer) &&
                     !hook_fired.load() && !acme::CertificateStore::load_from_dir(tmp).has_value(),
                     "R6 P1-3 mismatched CA cert rejected (not published or persisted)");
         } else {
-            auto dl = std::chrono::steady_clock::now() + 5s;
-            while (std::chrono::steady_clock::now() < dl && cli::acme_credential_generation(*handle) == 0)
-                std::this_thread::sleep_for(20ms);
+            require(result.has_value(), result ? "" : result.error());
             require(challenge_verified.load(), "acme challenge verified: " + challenge_type);
-            require(cli::acme_credential_generation(*handle) >= 1 && cli::acme_has_valid_credential(*handle), "acme atomic ServerCredential updated");
+            require(cli::acme_credential_generation(*consumer) == 1 && cli::acme_has_valid_credential(*consumer), "acme atomic ServerCredential updated");
             require(hook_fired.load(), "acme hot-update hook fired");
             require(acme::CertificateStore::load_from_dir(tmp).has_value(), "acme atomic paired credential persisted");
             if (challenge_type == "dns-01") {
@@ -334,6 +343,18 @@ namespace {
             }
         }
         handle->state.reset();
+        if (result) {
+            auto fresh = cli::init_acme_service(cfg, logs);
+            require(fresh && !cli::acme_http01_port(*fresh) && !cli::acme_alpn01_port(*fresh) &&
+                    cli::renew_acme_service(*fresh, {}), "valid credential skips challenge listeners");
+            auto other = cfg;
+            other.domains = {"different.example.com"};
+            auto rejected = cli::init_acme_consumer(other, logs);
+            require(rejected && !cli::acme_has_valid_credential(*rejected), "wrong SAN refused");
+            std::ofstream(tmp / "credential.pem", std::ios::trunc) << "invalid";
+            consumer->tick(consumer->state.get(), 2000, logs);
+            require(cli::acme_credential_generation(*consumer) == 1, "invalid replacement keeps live credential");
+        }
         stop = true;
         std::filesystem::remove_all(tmp);
     }

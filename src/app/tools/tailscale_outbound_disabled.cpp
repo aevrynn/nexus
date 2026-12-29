@@ -22,7 +22,7 @@ namespace cli::tailscale_outbound {
     ScopedRegistryBypass::~ScopedRegistryBypass() = default;
 
     auto prepare_one(relay::Server&, config::TailscaleEndpoint const&, std::string_view,
-                     config::DnsRouting const*, std::uint64_t) -> std::expected<void, std::string> {
+                     config::DnsRouting const*, std::uint64_t, ExitLinks*) -> std::expected<void, std::string> {
         return std::unexpected("Tailscale endpoint is unavailable in this build");
     }
 

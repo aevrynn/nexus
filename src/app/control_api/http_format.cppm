@@ -209,7 +209,7 @@ export namespace control_api::http_detail {
         return build_http_response(status, reason, "application/json", body);
     }
 
-    inline auto render_component_health_json(control_api::ComponentHealth const& c, std::size_t count_override = 0) -> std::string {
+    auto render_component_health_json(control_api::ComponentHealth const& c, std::size_t count_override = 0) -> std::string {
         std::string out = std::format("{{\"state\":{},\"healthy\":{},\"count\":{}",
             json_escape(c.state), c.healthy ? "true" : "false", std::max(c.count, count_override));
         if (!c.detail.empty()) out += std::format(",\"detail\":{}", json_escape(c.detail));
@@ -217,14 +217,14 @@ export namespace control_api::http_detail {
         return out;
     }
 
-    inline auto render_components_json(control_api::ControlSnapshot const& snap) -> std::string {
+    auto render_components_json(control_api::ControlSnapshot const& snap) -> std::string {
         return std::format("{{\"listeners\":{},\"dns\":{},\"tun\":{},\"endpoints\":{}}}",
             render_component_health_json(snap.components.listeners, snap.listeners.size()),
             render_component_health_json(snap.components.dns), render_component_health_json(snap.components.tun),
             render_component_health_json(snap.components.endpoints, snap.endpoints.size()));
     }
 
-    inline auto render_health_json(control_api::ControlSnapshot const& snap) -> std::pair<bool, std::string> {
+    auto render_health_json(control_api::ControlSnapshot const& snap) -> std::pair<bool, std::string> {
         bool ok = snap.components.listeners.healthy && snap.components.dns.healthy &&
             snap.components.tun.healthy && snap.components.endpoints.healthy;
         return {ok, std::format("{{\"status\":{},\"instance\":{},\"restart_required\":{},\"restart_reasons\":{},\"components\":{}}}\n",
@@ -232,7 +232,7 @@ export namespace control_api::http_detail {
             render_string_array_json(snap.reload.restart_reasons), render_components_json(snap))};
     }
 
-    inline auto render_status_json(control_api::ControlSnapshot const& snap) -> std::string {
+    auto render_status_json(control_api::ControlSnapshot const& snap) -> std::string {
         std::uint64_t up = 0, down = 0, dup = 0, ddown = 0, pup = 0, pdown = 0;
         std::size_t active = 0;
         auto add = [&](control_api::ListenerMetric const& l) {
@@ -254,7 +254,7 @@ export namespace control_api::http_detail {
             dup, ddown, pup, pdown, snap.reload.restart_required ? "true" : "false",
             render_string_array_json(snap.reload.restart_reasons), render_components_json(snap));
     }
-    inline auto render_mode_json(control_api::ControlSnapshot const& snap) -> std::string {
+    auto render_mode_json(control_api::ControlSnapshot const& snap) -> std::string {
         std::string out = std::format("{{\"mode\":{},\"outbound\":{}", json_escape(snap.route_mode), json_escape(snap.global_outbound));
         if (!snap.global_outbound_display_name.empty()) out += std::format(",\"outbound_display_name\":{}", json_escape(snap.global_outbound_display_name));
         return out + "}\n";
@@ -399,7 +399,7 @@ export namespace control_api::http_detail {
         return out;
     }
 
-    inline auto render_diagnostics_json(control_api::ControlSnapshot const& snap) -> std::string {
+    auto render_diagnostics_json(control_api::ControlSnapshot const& snap) -> std::string {
         std::size_t active = snap.endpoint_traffic ? snap.endpoint_traffic->active_sessions : 0;
         for (auto const& l : snap.listeners) active += l.active_sessions;
         auto out = std::format(
@@ -422,7 +422,7 @@ export namespace control_api::http_detail {
         return out;
     }
 
-    inline auto render_events_json(std::string_view wire) -> std::string {
+    auto render_events_json(std::string_view wire) -> std::string {
         auto nl = wire.find('\n');
         auto head = nl == std::string_view::npos ? wire : wire.substr(0, nl);
         auto rest = nl == std::string_view::npos ? std::string_view{} : wire.substr(nl + 1);

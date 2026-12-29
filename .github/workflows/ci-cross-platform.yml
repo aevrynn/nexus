@@ -843,6 +843,7 @@ jobs:
           test -f /usr/lib/sysusers.d/nexus.conf
           test -f /usr/lib/systemd/system/nxd.service
           test -f /usr/lib/systemd/system/nxd@.service
+          test -f /usr/lib/systemd/system/nxc-acme.service
           test -f /usr/include/nexus/core_c_api.h
           test -f /usr/share/applications/nexus-desktop.desktop
           cmp desktop/ui/icons/nexus-prism.svg /usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg

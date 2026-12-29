@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 
 from control_h2_probe import check_h2_probe, check_parallel_probes, check_reused_probes
+from control_probe_batch import check_probe_batch
 from quic_loopback import generate_self_signed
 
 
@@ -247,6 +248,7 @@ async def run_tests(binary: Path) -> None:
     try:
         with tempfile.TemporaryDirectory(prefix="nexus-w25-ctrl-") as tmpdir:
             root = Path(tmpdir)
+            await check_probe_batch(binary, root)
             cert, key = await asyncio.to_thread(generate_self_signed, root)
             front_port, ctrl_port = reserve_port(), reserve_port()
             while ctrl_port == front_port:

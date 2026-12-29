@@ -1,6 +1,7 @@
 // Resolve tagged sing-box targets before converting groups, routes and dialers.
 module provider;
 import std;
+import config.endpoint_types;
 import :detail;
 
 namespace provider::detail {
@@ -42,6 +43,8 @@ namespace provider::detail {
     auto bind_singbox_targets(JsonVal& root, ParsedDocument& doc, SingboxTargetRegistry& targets)
         -> std::expected<std::vector<SingboxPeer>, std::string> {
         Peers peers;
+        std::unordered_map<std::string, JsonVal const*> tailscale;
+        std::unordered_map<std::string, std::size_t> exits;
         std::set<std::string> used{"direct", "block"};
         std::vector<std::pair<std::string, std::string>> deferred;
         auto& tags = targets.raw_to_kdl_tag;
@@ -54,6 +57,17 @@ namespace provider::detail {
                 auto raw = get_str(item, "tag");
                 if (type == "wireguard" && std::string_view(key) == "endpoints") {
                     if (auto ok = index_peers(item, raw, peers); !ok) return std::unexpected(ok.error());
+                }
+                if (type == "tailscale" && std::string_view(key) == "endpoints") {
+                    if (auto* tag = item.get("tag"); tag && tag->kind != JsonVal::Kind::str_v)
+                        return provider_error("Tailscale endpoint tag must be a string");
+                    if (item.get("system")) return provider_error("Tailscale requires system_interface instead of system");
+                    if (auto* system = item.get("system_interface"); system && system->kind != JsonVal::Kind::bool_v)
+                        return provider_error("Tailscale system_interface must be a boolean");
+                    if (auto* exit = item.get("exit_node"); exit &&
+                        (exit->kind != JsonVal::Kind::str_v || (!exit->sval.empty() && !config::valid_exit_node(exit->sval))))
+                        return provider_error("invalid Tailscale exit_node on ", raw);
+                    if (!raw.empty()) tailscale.emplace(raw, &item);
                 }
                 if (raw.empty()) continue;
                 auto [it, inserted] = tags.try_emplace(raw);
@@ -81,13 +95,34 @@ namespace provider::detail {
             if (ref.kind != JsonVal::Kind::obj_v) return {};
             auto* tag = ref.get("tag");
             auto* peer = ref.get("peer");
+            auto* exit = ref.get("exit_node");
             if (!tag || tag->kind != JsonVal::Kind::str_v || tag->sval.empty() ||
-                ref.obj.size() != (peer ? 2u : 1u))
+                ref.obj.size() != (peer || exit ? 2u : 1u))
                 return provider_error("invalid or unsupported parameterized outbound reference");
             auto name = tag->sval;
             if (!tags.contains(name) && name != "direct" && name != "block")
                 return provider_error("unknown outbound reference: ", name);
-            if (peer) {
+            if (exit) {
+                auto endpoint = tailscale.find(name);
+                if (endpoint == tailscale.end() || get_bool(*endpoint->second, "system_interface"))
+                    return provider_error("exit_node requires a userspace Tailscale endpoint: ", name);
+                if (exit->kind != JsonVal::Kind::str_v || !config::valid_exit_node(exit->sval) ||
+                    exit->sval.contains("{{") || exit->sval.contains("}}"))
+                    return provider_error("invalid Tailscale exit_node on ", name);
+                auto display = name + "[exit_node=" + exit->sval + "]";
+                auto [it, added] = exits.try_emplace(display, doc.tailscale_exits.size());
+                if (added) {
+                    auto alias = assign_unique_tag(sanitize_tag(display, "tailscale-exit"), used);
+                    if (!tags.emplace(display, alias).second)
+                        return provider_error("Tailscale exit reference collides with an existing tag");
+                    doc.tailscale_exits.push_back({std::move(alias), display, tags.at(name), exit->sval});
+                } else {
+                    auto const& view = doc.tailscale_exits[it->second];
+                    if (view.endpoint_tag != tags.at(name) || view.exit_node != exit->sval)
+                        return provider_error("ambiguous Tailscale exit reference");
+                }
+                name = std::move(display);
+            } else if (peer) {
                 if (peer->kind != JsonVal::Kind::str_v || peer->sval.empty())
                     return provider_error("invalid outbound peer tag");
                 auto found = peers.find({name, peer->sval});
@@ -130,7 +165,15 @@ namespace provider::detail {
                 for (auto& item : value.arr) if (auto ok = visit(item); !ok) return std::unexpected(ok.error());
             } else if (key == "dns") {
                 for (auto& [field, entries] : value.obj) if (field == "servers")
-                    for (auto& item : entries.arr) if (auto ok = visit(item); !ok) return std::unexpected(ok.error());
+                    for (auto& item : entries.arr) {
+                        if (auto* dt = item.get("detour"); dt && dt->get("exit_node")) {
+                            auto type = lower_ascii(get_str(item, "type"));
+                            if (type != "udp" && type != "tcp" && type != "tls" && type != "https" &&
+                                type != "quic" && type != "https3")
+                                return provider_error("cannot convert Tailscale DNS detour on ", type);
+                        }
+                        if (auto ok = visit(item); !ok) return std::unexpected(ok.error());
+                    }
             }
         }
         return derived;

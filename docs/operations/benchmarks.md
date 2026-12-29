@@ -30,7 +30,7 @@ done
 
 ## 独立内核体积
 
-Linux x86_64 的 `release` 档使用 musl 和 mimalloc。以下数据取自跨平台 CI 的静态可执行文件，已去除调试符号，不含桌面 GUI。完整内核 `nxd` 提供客户端和服务端功能，含 83,769 字节的[内嵌 Web 资源](../../src/app/control_api/embedded_assets)，仅在配置 `dashboard-root="embedded"` 后提供页面。客户端内核 `nxp` 保留控制 API，省略服务端与 Web 页面。在当前 CI 产物的解压目录运行 `stat -Lc '%n %s' nxd nxp nxc` 可分别核对两个内核与管理工具的字节数。
+Linux x86_64 的 `release` 档使用 musl 和 mimalloc。以下数据取自跨平台 CI 的静态可执行文件，已去除调试符号，不含桌面 GUI。表中历史版本的完整内核 `nxd` 含 83,769 字节的 Web 资源。当前版本将[页面资源](../../src/app/tools/embedded_assets)打包进管理工具 `nxc`，完整内核按需托管静态目录。客户端内核 `nxp` 保留控制 API，省略服务端与 Web 页面。在当前 CI 产物的解压目录运行 `stat -Lc '%n %s' nxd nxp nxc` 可分别核对两个内核与管理工具的字节数。
 
 | 构建 | 完整版字节 | MiB | SHA-256 前缀 | 精简版字节 | MiB | SHA-256 前缀 |
 | --- | ---: | ---: | --- | ---: | ---: | --- |

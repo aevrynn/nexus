@@ -49,9 +49,11 @@ default = ["io-uring", "management"]
 # A dependency with default-features = false can use just the library. Keep
 # the management sources behind the same gate as provider and diagnostics.
 # The HTTP features below select the live fetch clients or their stubs.
-management = { implies = ["app-policy/diagnostics"], sources = [
+management = { implies = ["app-policy/diagnostics", "policy/zlib"], sources = [
     "src/app/tools/{management,convert_config,control_cli_posix}.cpp",
-    "src/app/tools/{provider,workspace,service,system_proxy,state,generate,tools}_cli.cpp",
+    "src/app/tools/{provider,workspace,service,system_proxy,state,generate,tools,acme,dashboard}_cli.cpp",
+    "src/app/tools/acme_issuer.cpp",
+    "src/app/tools/control_probe_batch.cppm",
     "src/app/tools/rule_{convert,explain,fetch,fetch_disabled}.cpp",
     "src/app/tools/{cli_gen_tools,stun_rfc5780}.cppm", "src/app/tools/udp_probe.cpp",
     "src/app/tools/tools_fetch*.cpp*", "src/app/tools/proxy_providers.cpp*",
@@ -107,7 +109,9 @@ split-tools = { implies = ["management"], defines = ["NEXUS_RUNTIME_ONLY", "NEXU
 # direct build explicitly selects the runtime or client profile.
 runtime-only = { defines = ["NEXUS_RUNTIME_ONLY"], sources = [
     "!src/app/tools/{management,convert_config,control_cli_posix}.cpp",
-    "!src/app/tools/{provider,workspace,service,system_proxy,state,generate,tools}_cli.cpp",
+    "!src/app/tools/{provider,workspace,service,system_proxy,state,generate,tools,acme,dashboard}_cli.cpp",
+    "!src/app/tools/acme_issuer.cpp",
+    "!src/app/tools/control_probe_batch.cppm",
     "!src/app/tools/rule_{convert,explain,fetch,fetch_disabled}.cpp",
     "!src/app/tools/{cli_gen_tools,stun_rfc5780}.cppm", "!src/app/tools/udp_probe.cpp",
     "!src/app/tools/tools_fetch*.cpp*", "!src/app/tools/proxy_providers.cpp*",
@@ -220,6 +224,7 @@ tor = { implies = ["relay-runtime/tor"], defines = ["NEXUS_ENABLE_TOR"], sources
 android-sidecar = ["net-core/android-sidecar"]
 
 [feature-deps.management]
+zlib = "=1.4.0"
 app-provider = { path = "src/app/provider" }
 
 [feature-deps.crypto-primitives]

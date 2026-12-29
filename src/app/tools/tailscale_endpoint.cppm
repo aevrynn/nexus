@@ -63,6 +63,7 @@ export namespace cli::tailscale_endpoint {
         bool ephemeral = false, accept_routes = false, discover_paths = false;
         bool allow_insecure_derp_for_tests = false;
         std::string exit_node_name;
+        std::vector<std::string> exit_nodes;
         bool exit_node_allow_lan_access = true;
         std::vector<std::string> advertise_routes;
         std::optional<net::UdpEndpoint> stun_server;
@@ -95,6 +96,8 @@ export namespace cli::tailscale_endpoint {
         ::build {};
     using SystemService = pro::proxy<SystemServiceFacade>;
 
-    auto make_userspace(Config) -> relay::MeshLink;
+    // Owned by one outbound build, never shared across reload generations.
+    using ExitLinks = std::map<std::pair<std::string, std::string>, relay::MeshLink>;
+    auto make_userspace(Config, ExitLinks*) -> relay::MeshLink;
     auto make_system_service(Config) -> std::expected<SystemService, std::string>;
 }

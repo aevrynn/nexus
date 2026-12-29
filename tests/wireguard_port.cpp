@@ -43,6 +43,51 @@ namespace {
         result.allowed_ips={prefix(node)}; result.mtu=128; return result;
     }
     auto packet(unsigned node) -> std::array<std::uint8_t,24> { return {0x45,0,0,24,0,0,0,0,64,253,0,0,10,42,0,9,10,42,0,static_cast<std::uint8_t>(node),1,2,3,4}; }
+    struct ExitPolicy : PortOuterAllowAll {
+        PeerHandle const* selected;
+        auto allows_exit(PeerHandle peer,std::uint8_t family) const noexcept -> bool {
+            return *selected==peer && family==4;
+        }
+        auto allows_exit_reply(PeerHandle,std::span<std::uint8_t const>,Clock::time_point) const noexcept -> bool {
+            return false;
+        }
+    };
+    template<class P>
+    concept ExplicitExit = requires(P& port,PeerHandle peer) { port.enqueue_ip_to(peer,packet(3),Clock::time_point{}); };
+    static_assert(!ExplicitExit<Port>);
+    auto explicit_exit_selection() -> bool {
+        using ExitPort=UdpPort<2,2,256,4,BlockWrites,ExitPolicy>;
+        static_assert(ExplicitExit<ExitPort>);
+        auto now=Clock::time_point(10s);
+        PeerHandle selected{};
+        PortOptions options; options.business_packets=2; options.business_bytes=256;
+        auto port=ExitPort::create(bytes(0),options,ExitPolicy{{},&selected});
+        if (!port || !port->open(loopback(false),now)) return false;
+        auto primary=config(1),alternate=config(2);
+        primary.allowed_ips.push_back({4,{},0}); alternate.allowed_ips.push_back({4,{},0});
+        auto a=port->add_peer(std::move(primary)),b=port->add_peer(std::move(alternate));
+        if (!a || !b || !port->assign_route(*a,prefix(1)) || !port->assign_route(*b,prefix(2))) return false;
+        auto wire=packet(3); wire[16]=203; wire[17]=0; wire[18]=113;
+        auto destination=std::span(wire).subspan(16,4);
+        if (port->enqueue_ip_to(*b,wire,now) || port->enqueue_ip(wire,now)) return false;
+        selected=*b;
+        if (!port->enqueue_ip_to(*b,wire,now) || port->route_peer(4,destination) || port->business_packets()!=1) return false;
+        if (!port->assign_route(*a,{4,{},0}) || port->business_packets() || port->route_peer(4,destination)!=*a) return false;
+        if (port->enqueue_ip_to(*a,wire,now) || port->enqueue_ip_to(*b,packet(1),now) ||
+            port->enqueue_ip_to(*b,packet(2),now) || port->enqueue_ip_to(*b,{},now)) return false;
+        auto first=port->enqueue_ip(wire,now),second=port->enqueue_ip_to(*b,wire,now);
+        if (!first || *first!=*a || !second || *second!=*b || port->business_bytes()!=2*wire.size()) return false;
+        auto full=port->enqueue_ip_to(*b,wire,now);
+        if (full || full.error().code!=PortError::queue_full || !port->erase_peer(*b) || port->business_packets()) return false;
+        auto replacement=port->add_peer(config(2));
+        if (!replacement || replacement->slot!=b->slot || replacement->generation==b->generation) return false;
+        auto stale=port->enqueue_ip_to(*b,wire,now);
+        if (stale || stale.error().code!=PortError::stale_peer || port->enqueue_ip_to(*replacement,wire,now)) return false;
+        selected=*replacement;
+        auto denied=port->enqueue_ip_to(*replacement,wire,now);
+        return !denied && denied.error().endpoint && denied.error().endpoint->code==EndpointError::disallowed_destination &&
+            !port->business_packets() && port->route_peer(4,destination)==*a;
+    }
     auto socket_bind_and_actual_dual_receive() -> bool {
         net::UdpSocket receiver;
         EndpointAddress bad{3,{},0};
@@ -391,6 +436,7 @@ namespace {
 }
 
 auto main() -> int {
+    if (!explicit_exit_selection()) { std::println("WireGuard explicit exit selection failed"); return 12; }
     if (!socket_bind_and_actual_dual_receive()) { std::println("WireGuard real UDP bind/fixed port/dual receive boundary failed"); return 1; }
     if (!staged_two_peers_and_stop()) { std::println("WireGuard port fixed queues/two peers/EAGAIN/delete/stop failed"); return 2; }
     if (!deadline_closes_pending_outputs()) { std::println("WireGuard port deadline pending output drain failed"); return 3; }

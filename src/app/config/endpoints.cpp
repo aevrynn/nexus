@@ -168,9 +168,14 @@ namespace config {
         }
 
         auto parse_wg_peer(Node const& pnode) -> std::expected<WireGuardPeer, std::string> {
-            if (pnode.tag || !pnode.arguments.empty() || !pnode.properties.empty())
-                return error("WireGuard peer block takes no arguments or properties");
+            if (pnode.tag || !pnode.properties.empty())
+                return error("WireGuard peer accepts an optional positional tag");
             WireGuardPeer p;
+            if (!pnode.arguments.empty()) {
+                auto tag = argument(pnode);
+                if (!tag || !valid_name(*tag)) return error("invalid WireGuard peer tag");
+                p.tag = *tag;
+            }
             bool srv = false, pub = false, psk = false, res = false, warp = false, ka = false;
             for (auto const& c : pnode.children) {
                 if (c.name == "server") {
@@ -313,20 +318,17 @@ namespace config {
             if (!v4_set && v6_set) out.has_v4 = false;
             if (!out.has_v4 && !out.has_v6) return error("WireGuard endpoint requires at least one local-address");
             if (!out.peers.empty()) {
+                std::unordered_set<std::string_view> names;
                 for (auto const& peer : out.peers) {
+                    if (!peer.tag.empty() && !names.insert(peer.tag).second)
+                        return error("duplicate WireGuard peer tag: " + peer.tag);
                     if (!peer.mtu) continue;
                     bool ipv6 = peer.allowed_ips.empty() ? out.has_v6 :
                         std::ranges::any_of(peer.allowed_ips, [](auto const& ip) { return ip.contains(':'); });
                     if (*peer.mtu > out.l3.mtu || (ipv6 && *peer.mtu < 1280))
                         return error("WireGuard peer mtu exceeds interface mtu or is below IPv6 minimum");
                 }
-                out.host = out.peers.front().host;
-                out.port = out.peers.front().port;
-                out.peer_public_key_file = out.peers.front().peer_public_key_file;
-                out.preshared_key_file = out.peers.front().preshared_key_file;
-                out.reserved = out.peers.front().reserved;
-                out.warp = out.peers.front().warp;
-                out.keepalive_s = out.peers.front().keepalive_s;
+                out.select_primary();
             }
             if ((l3_seen & (1u << 4)) && !out.l3.on_demand)
                 return error("WireGuard idle-timeout-s requires on-demand");

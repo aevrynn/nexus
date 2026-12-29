@@ -220,8 +220,9 @@ namespace desktop {
         out.name = json_get_string(obj, "name");
         out.type = json_get_string(obj, "type");
         out.rcode = static_cast<int>(json_get_i64(obj, "rcode", -1));
-        out.rcode_name = json_get_string(obj, "rcode_name");
-        out.ttl = static_cast<std::uint32_t>(std::max<std::int64_t>(0, json_get_i64(obj, "ttl", 0)));
+        static constexpr std::string_view codes[]{"NOERROR", "FORMERR", "SERVFAIL", "NXDOMAIN", "NOTIMP", "REFUSED", "YXDOMAIN", "YXRRSET", "NXRRSET", "NOTAUTH", "NOTZONE", "DSOTYPENI"};
+        if (out.rcode >= 0 && std::cmp_less(out.rcode, std::size(codes)))
+            out.rcode_name = codes[static_cast<std::size_t>(out.rcode)];
         out.elapsed_ms = parse_u64_field(obj, "elapsed_ms");
         if (auto const* arr = json_find(obj, "answers"); arr && arr->is_array()) {
             for (auto const& elem : std::get<JsonArray>(arr->data)) {
@@ -235,6 +236,8 @@ namespace desktop {
                 });
             }
         }
+        if (!out.answers.empty())
+            out.ttl = std::ranges::min_element(out.answers, {}, [](auto const& a) { return a.ttl; })->ttl;
         out.ok = out.error.empty() && out.rcode >= 0;
         return out;
     }

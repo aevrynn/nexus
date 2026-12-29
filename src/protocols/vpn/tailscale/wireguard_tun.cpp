@@ -28,6 +28,19 @@ namespace tailscale::wireguard_tun {
 
     auto Device::Outer::allows(net::UdpEndpoint const& ep) const noexcept -> bool { return owner->outer_allowed(ep); }
     auto Device::Outer::allows_peer(wireguard::routing::PeerHandle p, net::UdpEndpoint const& ep) const noexcept -> bool { return owner->outer_peer_allowed(p, ep); }
+    auto Device::Outer::allows_exit(Peer peer, std::uint8_t family) const noexcept -> bool {
+        auto const* active = owner->active_peer(peer);
+        if (!active || !active->config.permits_exit(family) || !owner->state_ || !owner->userspace_network_) return false;
+        auto const& config = active->config;
+        if (config.settings.relay_only) return owner->relay_ready_ && !owner->relay_dirty_;
+        return config.settings.peer && (!config.managed_path ||
+            owner->paths_.verified(config.settings.peer_public) == config.settings.peer);
+    }
+    auto Device::Outer::allows_exit_reply(Peer peer, Bytes wire, Clock::time_point now) const noexcept -> bool {
+        auto flow = tuple(wire);
+        return flow && (!owner->expires_ || Wall::now() < *owner->expires_) &&
+            owner->replies_.match(*flow, peer, now, false) == detail::ReplyTable::Match::accepted;
+    }
     auto Device::Outer::receive_auxiliary(net::UdpEndpoint const& src, Bytes b, Clock::time_point now) const -> bool { return owner->receive_auxiliary(src, b, now); }
     auto Device::Outer::send_relay(wireguard::routing::PeerHandle p, Bytes b) const -> std::expected<void, std::error_code> { return owner->send_relay(p, b); }
 
@@ -123,25 +136,20 @@ namespace tailscale::wireguard_tun {
         return false;
     }
 
-    auto Device::permits(Flow const& flow, bool inbound, Clock::time_point now) const noexcept -> bool {
+    auto Device::permits(Flow const& flow, bool explicit_exit) const noexcept -> bool {
         if (!state_ || (!applied_network_ && !userspace_network_) || (expires_ && Wall::now() >= *expires_)) return false;
-        if (!inbound) {
-            if (!local(flow.source) && !in_advertised_route(flow.source)) return false;
-            if (uses_exit_node_ && !lan_bypass_routes_.empty()) {
-                if (auto bypass_bits = longest_cidr_match(lan_bypass_routes_, flow.destination);
-                    bypass_bits && !in_advertised_route(flow.destination) && !has_more_specific_peer_route(flow.destination, *bypass_bits)) return false;
-            }
-            return true;
+        if (!local(flow.source) && !in_advertised_route(flow.source)) return false;
+        if ((explicit_exit || uses_exit_node_) && !lan_bypass_routes_.empty()) {
+            if (auto bypass_bits = longest_cidr_match(lan_bypass_routes_, flow.destination);
+                bypass_bits && !in_advertised_route(flow.destination) && !has_more_specific_peer_route(flow.destination, *bypass_bits)) return false;
         }
-        if (!local(flow.destination) && !in_advertised_route(flow.destination)) return false;
-        return replies_.accepts(flow, now) ||
-            state_->matches(flow.source, flow.destination, flow.protocol, flow.destination_port);
+        return true;
     }
 
-    auto Device::tun_send(Bytes wire) -> SendResult {
+    auto Device::tun_send(Bytes wire, std::optional<Peer> exit) -> SendResult {
         auto flow = tuple(wire); auto now = Clock::now();
-        if (!flow || !permits(*flow, false, now)) return SendResult::dropped;
-        auto result = port_->enqueue_ip(wire, now);
+        if (!flow || !permits(*flow, exit.has_value())) return SendResult::dropped;
+        auto result = exit ? port_->enqueue_ip_to(*exit, wire, now) : port_->enqueue_ip(wire, now);
         if (!result) {
             auto const& failure = result.error();
             if (failure.code == wireguard::PortError::queue_full ||
@@ -149,7 +157,7 @@ namespace tailscale::wireguard_tun {
                 return SendResult::blocked;
             return SendResult::dropped;
         }
-        replies_.remember(*flow, now);
+        replies_.remember(*flow, *result, now);
         return SendResult::accepted;
     }
 
@@ -162,9 +170,21 @@ namespace tailscale::wireguard_tun {
     }
 
     auto Device::tun_valid_output(Port::Packet const& packet) const noexcept -> bool {
-        if (!port_->valid_output(packet)) return false;
-        auto flow = tuple(Bytes(packet.bytes).first(packet.size));
-        return flow && permits(*flow, true, Clock::now());
+        if (!port_->valid_output(packet) || !state_ || (!applied_network_ && !userspace_network_) ||
+            (expires_ && Wall::now() >= *expires_)) return false;
+        auto flow = tuple(packet.packet());
+        if (!flow || (!local(flow->destination) && !in_advertised_route(flow->destination))) return false;
+        using Match = detail::ReplyTable::Match;
+        auto reply = replies_.match(*flow, packet.peer, Clock::now(), true);
+        if (reply != Match::missing) return reply == Match::accepted;
+        // Queued packets can outlive their reply entries. Only the normal
+        // source route may initiate a new ACL-authorized inbound flow.
+        if (!exits_.empty()) {
+            auto const& src = flow->source;
+            if (port_->route_peer(src.family, std::span(src.bytes).first(src.family == 4 ? 4 : 16)) != packet.peer)
+                return false;
+        }
+        return state_->matches(flow->source, flow->destination, flow->protocol, flow->destination_port);
     }
 
     auto Device::fail_locked() noexcept -> bool { revoke_locked(); failed_ = true; return false; }
@@ -224,11 +244,11 @@ namespace tailscale::wireguard_tun {
     }
 
     Device::Device(std::span<const std::uint8_t> node_private, Options options)
-        : options_(options), interface_owned_(options.interface),
-          protected_endpoints_owned_(options.protected_endpoints.begin(), options.protected_endpoints.end()),
-          exit_node_name_owned_(options.exit_node_name), advertise_routes_owned_(options.advertise_routes.begin(), options.advertise_routes.end()),
-          magic_dns_(options.magic_dns ? options.magic_dns : std::make_shared<magic_dns::Resolver>()),
-          paths_(node_private, options.discover_paths, options.stun_server),
+        : options_(std::move(options)), interface_owned_(options_.interface),
+          protected_endpoints_owned_(options_.protected_endpoints.begin(), options_.protected_endpoints.end()),
+          exit_node_name_owned_(options_.exit_node_name), advertise_routes_owned_(options_.advertise_routes.begin(), options_.advertise_routes.end()),
+          magic_dns_(options_.magic_dns ? options_.magic_dns : std::make_shared<magic_dns::Resolver>()),
+          paths_(node_private, options_.discover_paths, options_.stun_server),
           port_(Port::create(node_private, wireguard::PortOptions{.auto_cookie = true}, Outer{this})),
           netlink_(interface_owned_) {
         options_.interface = interface_owned_;
@@ -308,8 +328,15 @@ namespace tailscale::wireguard_tun {
     }
 
     auto Device::submit_ip(Bytes b) -> SendResult {
+        return submit_ip(b, {});
+    }
+    auto Device::submit_ip(Bytes b, std::string_view exit, std::optional<std::uint64_t> revision) -> SendResult {
         std::lock_guard lock(mutex_);
-        return userspace_network_ ? tun_send(b) : SendResult::dropped;
+        if (!userspace_network_ || (revision && *revision != userspace_revision_)) return SendResult::dropped;
+        if (exit.empty()) return tun_send(b);
+        auto found = exits_.find(exit);
+        if (found == exits_.end()) return SendResult::dropped;
+        return tun_send(b, found->second);
     }
     auto Device::receive_ip() -> std::optional<std::vector<std::uint8_t>> { std::lock_guard lock(mutex_); if (!userspace_network_) return {}; auto p = tun_receive_packet(); if (!p || !*p) return {}; auto v = Bytes((*p)->bytes).first((*p)->size); return std::vector<std::uint8_t>(v.begin(), v.end()); }
     auto Device::deliver_relay(wireguard::Key const& peer, Bytes bytes) -> bool {

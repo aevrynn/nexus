@@ -86,7 +86,6 @@ namespace {
         auto peer_pub = tailscale::control::NodePublic::from_bytes(*peer_pub_raw);
         require(self_pub && exit_pub && peer_pub, "NodePublic wrap");
 
-        // 1. Verify advertise-routes encoding in RegisterRequest & MapRequest.
         std::array<cm::Prefix, 2> adv_routes{{
             {{10, 20, 0, 0}, 4, 24},
             {{0xfd, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 6, 64},
@@ -101,7 +100,6 @@ namespace {
         auto map_req = cm::encode_map_request(*self_pub, cm::MapRequestMode::stream, {}, std::nullopt, adv_routes);
         require(map_req && map_req->contains(R"("RoutableIPs":["10.20.0.0/24","fd00::/64"])"), "MapRequest RoutableIPs JSON");
 
-        // 2. Build a MapResponse with DNSConfig + Exit Node + Regular Peer + PacketFilter.
         auto map_json = std::format(
             R"({{"Node":{{"ID":1,"Name":"nexus-gw.tailnet.ts.net.","Key":"nodekey:{}","Addresses":["100.64.0.1/32","fd7a:115c:a1e0::1/128"],"AllowedIPs":["100.64.0.1/32","fd7a:115c:a1e0::1/128"],"MachineAuthorized":true,"Expired":false}},"Peers":[{{"ID":2,"Name":"exit-us.tailnet.ts.net.","Key":"nodekey:{}","Addresses":["100.64.0.2/32","fd7a:115c:a1e0::2/128"],"AllowedIPs":["100.64.0.2/32","fd7a:115c:a1e0::2/128","0.0.0.0/0","::/0"],"Endpoints":["203.0.113.10:41641"],"MachineAuthorized":true,"Expired":false}},{{"ID":3,"Name":"db-srv.tailnet.ts.net.","Key":"nodekey:{}","Addresses":["100.64.0.3/32"],"AllowedIPs":["100.64.0.3/32","10.99.0.0/16","0.0.0.0/0"],"Endpoints":["203.0.113.20:41641"],"MachineAuthorized":true,"Expired":false}}],"Domain":"tailnet.ts.net","DNSConfig":{{"Proxied":true,"Domains":["tailnet.ts.net"],"Resolvers":[{{"Addr":"1.1.1.1:53","UseWithExitNode":true}}],"FallbackResolvers":[{{"Addr":"9.9.9.9"}}],"Routes":{{"corp.internal":[{{"Addr":"10.99.0.53:53"}}],"eng.corp.internal":[{{"Addr":"10.99.1.53:5353"}}]}}}},"PacketFilter":[{{"SrcIPs":["*"],"DstPorts":[{{"IP":"*","Ports":{{"First":0,"Last":65535}}}}]}}]}})",
             hex_key(*self_pub_raw), hex_key(*exit_pub_raw), hex_key(*peer_pub_raw));
@@ -115,7 +113,6 @@ namespace {
         auto fed = session.feed(frame);
         require(!fed.error && state->ready(), "map_session feed with DNSConfig + exit node");
 
-        // 3. Verify exit-node planning (select exit-us by name, ignore unselected exit on db-srv!).
         net::UdpEndpoint ctrl_ep{4, {198, 51, 100, 1}, 443};
         std::array<net::UdpEndpoint, 1> protected_eps{ctrl_ep};
         wr::Policy pol{
@@ -140,6 +137,11 @@ namespace {
         }
         require(saw_exit_v4_zero && saw_exit_v6_zero && !saw_other_zero, "default AllowedIPs only on chosen exit node");
 
+        std::array<std::string, 3> exits{"exit-us", "100.64.0.3", "missing"};
+        auto concurrent = wr::plan(*state, wr::Policy{.exit_nodes = exits}, 1280, protected_eps, wr::Wall::now());
+        require(concurrent && !concurrent->exit_node_peer_id &&
+                concurrent->exit_peers == std::vector<std::int64_t>{2, 3, 0},
+                "explicit exits resolve independently without selecting a global default");
         wr::Policy missing_exit{.exit_node_name = "nonexistent-exit"};
         auto bad_plan = wr::plan(*state, missing_exit, 1280, protected_eps, wr::Wall::now());
         require(!bad_plan && bad_plan.error() == wr::Error::exit_node_not_found, "missing exit node fails closed");
@@ -162,7 +164,6 @@ namespace {
                     (*parsed_u)->resolvers[2].port == 853, "P2-6 MagicDNS URL ports");
         }
 
-        // 4. Verify MagicDNS resolution + split-DNS + concurrent thread safety.
         auto resolver = std::make_shared<md::Resolver>();
         state->sync_magic_dns(*resolver);
         require(resolver->ready() && resolver->proxied(), "MagicDNS ready & proxied");

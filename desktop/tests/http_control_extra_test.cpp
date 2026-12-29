@@ -210,7 +210,7 @@ auto main() -> int {
     // 3. Live DNS query JSON parser (NOERROR + error payload)
     {
         auto q = desktop::parse_dns_query_json(
-            R"({"name":"example.com","type":"A","rcode":0,"rcode_name":"NOERROR","ttl":300,"elapsed_ms":14,)"
+            R"({"name":"example.com","type":"A","rcode":0,"elapsed_ms":14,)"
             R"("answers":[{"name":"example.com","type":"A","ttl":300,"data":"93.184.216.34"}]})");
         check(q.ok, "parse_dns_query_json ok");
         check(q.rcode == 0 && q.rcode_name == "NOERROR", "parse_dns_query_json rcode");
@@ -301,7 +301,7 @@ auto main() -> int {
                 return std::format("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", b.size(), b);
             }
             if (req.starts_with("GET /v1/dns/query?")) {
-                std::string b = R"({"name":"nexus.test","type":"AAAA","rcode":0,"rcode_name":"NOERROR","ttl":60,"elapsed_ms":9,"answers":[{"name":"nexus.test","type":"AAAA","ttl":60,"data":"2001:db8::1"}]})";
+                std::string b = R"({"name":"nexus.test","type":"AAAA","rcode":0,"elapsed_ms":9,"answers":[{"name":"nexus.test","type":"AAAA","ttl":60,"data":"2001:db8::1"}]})";
                 return std::format("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", b.size(), b);
             }
             if (req.starts_with("POST /v1/cache/fakeip/flush ")) {

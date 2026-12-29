@@ -6,22 +6,22 @@ import control_api.types;
 import encoding.json;
 
 export namespace control_api::http_detail {
-    inline auto append_json_number(std::string& out, std::string_view prefix, std::uint64_t n) -> void {
+    auto append_json_number(std::string& out, std::string_view prefix, std::uint64_t n) -> void {
         char digits[std::numeric_limits<std::uint64_t>::digits10 + 1];
         auto end = std::to_chars(std::begin(digits), std::end(digits), n).ptr;
         out.append(prefix).append(digits, end);
     }
 
-    inline auto append_json_text(std::string& out, std::string_view prefix, std::string_view text) -> void {
+    auto append_json_text(std::string& out, std::string_view prefix, std::string_view text) -> void {
         out.append(prefix);
         encoding::append_json_quote(out, text);
     }
 
-    inline auto append_optional_text(std::string& out, std::string_view prefix, std::string_view text) -> void {
+    auto append_optional_text(std::string& out, std::string_view prefix, std::string_view text) -> void {
         if (!text.empty()) append_json_text(out, prefix, text);
     }
 
-    inline auto append_string_array_json(std::string& out, std::span<std::string const> items) -> void {
+    auto append_string_array_json(std::string& out, std::span<std::string const> items) -> void {
         out.push_back('[');
         for (std::size_t i = 0; i < items.size(); ++i) {
             if (i) out.push_back(',');
@@ -30,13 +30,13 @@ export namespace control_api::http_detail {
         out.push_back(']');
     }
 
-    inline auto render_string_array_json(std::span<std::string const> items) -> std::string {
+    auto render_string_array_json(std::span<std::string const> items) -> std::string {
         std::string out;
         append_string_array_json(out, items);
         return out;
     }
 
-    inline auto append_connection_object(std::string& out, control_api::ConnectionMetric const& c) -> void {
+    auto append_connection_object(std::string& out, control_api::ConnectionMetric const& c) -> void {
         append_json_number(out, "{\"id\":\"", c.id);
         append_json_number(out, "\",\"listener\":", c.listener);
         append_json_text(out, ",\"protocol\":", c.protocol);
@@ -65,7 +65,7 @@ export namespace control_api::http_detail {
 
     inline constexpr std::size_t kMaxConnectionsPerPage = 4096;
 
-    inline auto render_connections_json(control_api::ControlSnapshot const& snap, std::optional<std::uint64_t> cursor = std::nullopt,
+    auto render_connections_json(control_api::ControlSnapshot const& snap, std::optional<std::uint64_t> cursor = std::nullopt,
         std::optional<std::size_t> limit = std::nullopt, std::size_t max_page = kMaxConnectionsPerPage) -> std::string {
         auto const max_count = max_page == 0 ? limit.value_or(std::numeric_limits<std::size_t>::max())
             : std::clamp<std::size_t>(limit.value_or(max_page), 1, max_page);
@@ -106,7 +106,7 @@ export namespace control_api::http_detail {
         return out;
     }
 
-    inline auto render_connection_detail_json(control_api::ConnectionMetric const& c) -> std::string {
+    auto render_connection_detail_json(control_api::ConnectionMetric const& c) -> std::string {
         std::string out;
         out.reserve(512);
         append_connection_object(out, c);
@@ -114,7 +114,7 @@ export namespace control_api::http_detail {
         return out;
     }
 
-    inline auto append_endpoints_array_json(std::string& out, std::span<EndpointStatusMetric const> items) -> void {
+    auto append_endpoints_array_json(std::string& out, std::span<EndpointStatusMetric const> items) -> void {
         out.push_back('[');
         for (std::size_t i = 0; i < items.size(); ++i) {
             if (i) out.push_back(',');
@@ -140,14 +140,14 @@ export namespace control_api::http_detail {
         out.push_back(']');
     }
 
-    inline auto render_endpoints_json(ControlSnapshot const& snap) -> std::string {
+    auto render_endpoints_json(ControlSnapshot const& snap) -> std::string {
         std::string out = "{\"endpoints\":";
         append_endpoints_array_json(out, snap.endpoints);
         out += "}\n";
         return out;
     }
 
-    inline auto render_outbounds_response_json(ControlSnapshot const& snap) -> std::string {
+    auto render_outbounds_response_json(ControlSnapshot const& snap) -> std::string {
         std::string out = "{\"groups\":[";
         for (std::size_t i = 0; i < snap.groups.size(); ++i) {
             if (i) out.push_back(',');

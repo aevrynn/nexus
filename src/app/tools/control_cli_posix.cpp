@@ -10,6 +10,7 @@ module;
 module cli.local_control;
 import std;
 import cli.commands;
+import cli.control_probe_batch;
 import capy;
 import corosio;
 import cli.control_types;
@@ -147,11 +148,41 @@ namespace cli {
         if (!result) return std::unexpected(std::move(result.error().second));
         return std::move(*result);
     }
+#else
+    namespace control_detail {
+        static auto exchange_control_packet(corosio::io_context& io, std::string_view path,
+            std::uint32_t owner_uid, std::span<std::string const> tokens) -> capy::task<ProbeReply> {
+            auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+            auto request = encode_control_request(tokens);
+            if (!request) co_return std::unexpected(std::move(request.error()));
+            auto [invalid, ep] = corosio::make_local_endpoint(path);
+            if (invalid) co_return std::unexpected(std::pair{2, std::string("invalid control socket path")});
+            corosio::local_stream_socket socket(io);
+            auto [ec] = co_await corosio::timeout(socket.connect(ep), deadline);
+            if (ec) co_return std::unexpected(std::pair{1, "connect control socket: " + ec.message()});
+            if (control_peer_uid(socket.native_handle()) != owner_uid)
+                co_return std::unexpected(std::pair{1, std::string("unexpected control server UID")});
+            auto [err, n] = co_await corosio::timeout(
+                capy::write(socket, capy::const_buffer(request->data(), request->size())), deadline);
+            if (err || n != request->size() || socket.shutdown(corosio::shutdown_send))
+                co_return std::unexpected(std::pair{1, std::string("send control request failed")});
+            std::string wire;
+            std::array<char, 4096> chunk;
+            for (;;) {
+                auto [read_error, got] = co_await corosio::timeout(
+                    socket.read_some(capy::mutable_buffer(chunk.data(), chunk.size())), deadline);
+                if ((read_error && !capy::is_eof(read_error)) || got > kControlMaxReply - wire.size())
+                    co_return std::unexpected(std::pair{1, std::string("missing or oversized control reply")});
+                wire.append(chunk.data(), got);
+                if (!got || read_error) co_return decode_control_reply(wire);
+            }
+        }
+    }
 #endif
 
     auto run_control(int argc, char** argv) -> int {
         if (argc < 3 || (argc == 2 && std::string_view(argv[1]) == "--help")) {
-            std::cerr << "usage: " << cli::management_binary << " control <socket> [--server-uid UID] status|mode|connections|connection show <id>|close|close-any|close-all|select|probe|group-health|user-usage|reload|clear-cache|network-change|operation|events|diagnostics|log-level|logs [arguments]\n";
+            std::cerr << "usage: " << cli::management_binary << " control <socket> [--server-uid UID] status|mode|connections|connection show <id>|close|close-any|close-all|select|probe|probe-outbound|probe-result|probe-batch <tag>...|group-health|user-usage|reload|clear-cache|network-change|operation|events|diagnostics|log-level|logs [arguments]\n";
             return argc == 2 && std::string_view(argv[1]) == "--help" ? 0 : 2;
         }
         std::string_view const socket_path(argv[1]);
@@ -172,6 +203,13 @@ namespace cli {
             first = 4;
         }
         auto const cmd = std::string_view(argv[first]);
+        if (cmd == "probe-batch") {
+            corosio::io_context io;
+            auto request = [&](std::span<std::string const> tokens) -> capy::task<control_detail::ProbeReply> {
+                return control_detail::exchange_control_packet(io, socket_path, owner, tokens);
+            };
+            return control_detail::run_probe_batch(io, std::span(argv, argc).subspan(first + 1), request);
+        }
         if (cmd == "connection" && first + 2 < argc && std::string_view(argv[first + 1]) == "show" && first + 3 == argc) {
             std::array<std::string, 2> tokens{"connection", argv[first + 2]};
             auto res = control_detail::send_control_once(socket_path, owner, tokens);
@@ -203,11 +241,7 @@ namespace cli {
                 for (;;) {
                     std::vector<std::string> tokens{"logs", "since=" + since};
                     tokens.insert(tokens.end(), filters.begin(), filters.end());
-#ifdef NEXUS_CONTROL_SEQPACKET
                     auto res = co_await control_detail::exchange_control_packet(io, socket_path, owner, tokens);
-#else
-                    auto res = control_detail::send_control_once(socket_path, owner, tokens);
-#endif
                     if (!res) { std::cerr << res.error().second << (res.error().second.ends_with('\n') ? "" : "\n"); co_return res.error().first; }
                     auto const nl = res->find('\n');
                     auto const body = nl == std::string::npos ? std::string_view{} : std::string_view(*res).substr(nl + 1);
@@ -218,11 +252,7 @@ namespace cli {
                     if (error) co_return 1;
                 }
             };
-            int result = 1;
-            capy::run_async(io.get_executor(), [&](int code) noexcept { result = code; },
-                [](std::exception_ptr) noexcept {})(read_logs());
-            io.run();
-            return result;
+            return control_detail::run_control_job(io, read_logs());
         }
         std::vector<std::string> tokens;
         for (int i = first; i < argc; ++i) tokens.emplace_back(argv[i]);

@@ -156,7 +156,8 @@ namespace wireguard {
         if (!keepalive) {
             auto packet=parse_inner_packet(*plaintext); if (!packet) return std::unexpected(packet.error());
             if (!allowed(*packet,true)) return failure(EndpointError::disallowed_source);
-            if (!source_policy.permits(packet->family,std::span(packet->source).first(packet->family==4 ? 4 : 16))) return failure(EndpointError::disallowed_source);
+            if (!source_policy.permits(packet->family,std::span(packet->source).first(packet->family==4 ? 4 : 16),
+                                       packet->packet,now)) return failure(EndpointError::disallowed_source);
             crypto::cleanse(std::span(*plaintext).subspan(packet->packet.size())); plaintext->resize(packet->packet.size());
         }
         auto rekey=current_ && generation==&*current_ && generation->session.receive_rekey_due(now);

@@ -1,7 +1,7 @@
 # Nexus Web Console
 
 Lightweight control-plane dashboard built with **pnpm + TypeScript 7 + Vite 8 + Lit + `@elelcode/lit-router`** (Navigation API + URLPattern + View Transitions API).
-Static build artifacts (`web/dist/`) can be embedded directly into the Nexus Core binary (enabled explicitly via `dashboard-root="embedded"`) or served from a custom directory via `control dashboard-root="/abs/path"` with zero runtime Node dependency.
+The management CLI bundles the console. Run `nxc dashboard export <new-directory>` to unpack it. The control plane serves static files without a Node.js runtime.
 
 ## Features
 
@@ -23,9 +23,9 @@ pnpm run build   # Outputs static assets to web/dist/
 pnpm dev         # Local dev server proxying /v1, /metrics, /ssmapi -> http://127.0.0.1:9090
 ```
 
-## Syncing Embedded Core Assets
+## Packaging the console in `nxc`
 
-After rebuilding `web/dist/`, refresh the built-in Core dashboard bundle with:
+Refresh the assets in `src/app/tools/` before building the management CLI.
 
 ```bash
 # From web/:
@@ -36,17 +36,16 @@ python3 scripts/embed-web-dashboard.py
 
 ## Serving from Nexus Control Plane
 
-Web UI hosting is **explicitly opted in** via `dashboard-root`:
+Create a new directory under a trusted, existing parent. The command refuses to overwrite an existing path. For updates, export to a new location and switch `dashboard-root` to that directory.
 
-- Omitting `dashboard-root` exposes `/v1/*` (and `/metrics`/`/ssmapi` when enabled) only — requests to `/` return normal `404 Not Found` JSON (or `401 Unauthorized` when bearer auth is required).
-- Setting `dashboard-root="embedded"` serves the built-in `#embed` Web Console (requires the `control-http` build feature; builds without it, such as `control-http-json`, fail closed at startup). Pre-compressed embedded assets (such as the JavaScript bundle) are served with `Content-Encoding: gzip` and `Vary: Accept-Encoding` (compatible with all modern browsers and `curl --compressed`, with zero runtime `zlib` dependency in Core); requests whose `Accept-Encoding` header explicitly excludes `gzip` (e.g. `identity` or `gzip;q=0`) receive `406 Not Acceptable`.
-- Setting `dashboard-root="/path/to/web/dist"` serves an external static directory instead.
+```bash
+nxc dashboard export /srv/nexus-ui
+```
 
 ```kdl
-# Serve built-in embedded Web Console explicitly:
-control http-listen="127.0.0.1:9090" bearer-token-file="/path/to/token" dashboard-root="embedded" metrics=#true
-# Or serve an external static build directory:
-# control http-listen="127.0.0.1:9090" bearer-token-file="/path/to/token" dashboard-root="/path/to/web/dist" metrics=#true
+control http-listen="127.0.0.1:9090" bearer-token-file="/path/to/token" dashboard-root="/srv/nexus-ui" metrics=#true
 ```
+
+Use an `nxd` build with `control-http`. Give the service read access to the files and search access to the directories. You can also point `dashboard-root` directly at `web/dist/`. Static files are publicly readable over the control listener. Keep tokens and configuration outside that directory. Omitting `dashboard-root` disables static hosting and leaves the API available.
 
 Bearer tokens are sent strictly via the `Authorization: Bearer` HTTP header and stored only in the current tab's `sessionStorage` (never passed in URL query strings).

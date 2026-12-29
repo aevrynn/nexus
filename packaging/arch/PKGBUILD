@@ -302,11 +302,12 @@ package_nexus() {
 package_nexus-tools() {
     pkgdesc='Nexus command-line management tools and diagnostics'
     depends=()
-    optdepends=('ca-certificates: TLS root certificate store' 'nexus: local proxy service')
+    optdepends=('ca-certificates: TLS root certificate store' 'nexus: local proxy and service account for certificate renewal')
     local src_dir
     src_dir="$(_nexus_src_dir)"
     _verify_elf_file "$srcdir/nxc" exec
     install -Dm755 "$srcdir/nxc" "$pkgdir/usr/bin/nxc"
+    install -Dm644 "$src_dir/packaging/systemd/nxc-acme.service" "$pkgdir/usr/lib/systemd/system/nxc-acme.service"
     bash "$src_dir/packaging/completions/install-linux.sh" nxc "$pkgdir/usr/share"
     install -Dm644 "$src_dir/packaging/README.md" "$pkgdir/usr/share/doc/nexus-tools/README.md"
 }

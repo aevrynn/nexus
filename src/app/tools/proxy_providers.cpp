@@ -186,6 +186,8 @@ namespace cli {
         nodes.reset();
         auto parsed = provider::parse_subscription(body, input_format);
         if (!parsed) return std::unexpected(std::move(parsed.error()));
+        if (!parsed->tailscale_exits.empty())
+            return std::unexpected("Tailscale exit references require a full configuration or workspace import");
         nodes.emplace(std::move(parsed->proxies), std::move(parsed->warnings));
         format = input_format;
         return {};

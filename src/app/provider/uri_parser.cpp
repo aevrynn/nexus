@@ -350,7 +350,7 @@ namespace provider {
         return out;
     }
 
-    auto apply_filter(std::vector<ParsedProxy>& proxies, ProviderFilter const& filter)
+    static auto apply_filter_impl(std::vector<ParsedProxy>& proxies, ProviderFilter const& filter, ParsedDocument* doc)
         -> std::expected<void, std::string> {
         std::vector<rules::BoundedRegex> inc_list, exc_list;
         auto add_patterns = [](std::span<std::string const> many,
@@ -370,23 +370,58 @@ namespace provider {
         std::unordered_set<std::string> used_tags;
         kept.reserve(proxies.size());
         used_tags.reserve(proxies.size());
-        for (auto& p : proxies) {
-            auto matches_re = [&](auto const& re) {
+        auto include = [&](auto const& p) {
+            auto matches = [&](auto const& re) {
                 return (!p.display_name.empty() && re.search(p.display_name)) || re.search(p.tag);
             };
-            if (!inc_list.empty() && !std::ranges::any_of(inc_list, matches_re)) continue;
-            if (!exc_list.empty() && std::ranges::any_of(exc_list, matches_re)) continue;
-            std::string raw_tag = filter.tag_prefix + p.tag;
-            std::string base = sanitize_tag(raw_tag, "proxy-node");
+            return (inc_list.empty() || std::ranges::any_of(inc_list, matches)) && !std::ranges::any_of(exc_list, matches);
+        };
+        std::unordered_map<std::string, std::string> renamed;
+        auto assign = [&](std::string& tag) {
+            auto base = sanitize_tag(filter.tag_prefix + tag, "proxy-node");
             std::string unique = base;
             for (unsigned n = 2; !used_tags.insert(unique).second; ++n)
                 unique = std::format("{}-{}", base, n);
-            p.tag = std::move(unique);
+            if (doc && tag != unique) renamed.emplace(tag, unique);
+            tag = std::move(unique);
+        };
+        std::unordered_set<std::string> exit_parents;
+        for (auto& p : proxies) {
+            if (!include(p)) continue;
+            if (doc && !doc->tailscale_exits.empty() && p.protocol == ProxyProtocol::tailscale)
+                exit_parents.emplace(p.tag);
+            assign(p.tag);
             if (!filter.detour.empty() && p.detour.empty()) p.detour = filter.detour;
             kept.push_back(std::move(p));
         }
+        if (doc) {
+            for (auto& view : doc->tailscale_exits) {
+                if (!exit_parents.contains(view.endpoint_tag))
+                    return provider_error("filtered out the Tailscale endpoint for ", view.display_name);
+                if (!include(view)) return provider_error("filtered out a referenced Tailscale exit: ", view.display_name);
+                assign(view.tag);
+            }
+            auto remap = [&](std::string& tag) {
+                if (auto it = renamed.find(tag); it != renamed.end()) tag = it->second;
+            };
+            if (!renamed.empty()) {
+                for (auto& p : kept) remap(p.detour);
+                for (auto& ds : doc->dns_servers) remap(ds.endpoint_tag);
+                for (auto& view : doc->tailscale_exits) remap(view.endpoint_tag);
+            }
+        }
         proxies = std::move(kept);
         return {};
+    }
+
+    auto apply_filter(std::vector<ParsedProxy>& proxies, ProviderFilter const& filter)
+        -> std::expected<void, std::string> {
+        return apply_filter_impl(proxies, filter, nullptr);
+    }
+
+    auto detail::apply_document_filter(ParsedDocument& doc, ProviderFilter const& filter)
+        -> std::expected<void, std::string> {
+        return apply_filter_impl(doc.proxies, filter, &doc);
     }
 }
 

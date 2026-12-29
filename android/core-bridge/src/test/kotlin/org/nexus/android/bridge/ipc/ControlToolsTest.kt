@@ -31,7 +31,7 @@ class ControlToolsTest {
             ControlReply(
                 ok = true,
                 statusCode = 200,
-                body = """{"name":"example.com","type":"A","rcode":0,"rcode_name":"NOERROR","ttl":120,"elapsed_ms":14,"answers":[{"name":"example.com","type":"A","ttl":120,"data":"93.184.216.34"}]}""",
+                body = """{"name":"example.com","type":"A","rcode":0,"elapsed_ms":14,"answers":[{"name":"example.com","type":"A","ttl":120,"data":"93.184.216.34"}]}""",
             ),
         )
         assertTrue(dnsOk.ok)

@@ -19,6 +19,7 @@ namespace config {
     auto parse_physical_outbound(kdl::Node const&, std::string const&, std::string_view, Config&,
                                  std::optional<std::string>&, std::optional<std::string>&)
         -> std::expected<bool, std::string>;
+    auto bind_endpoint_references(g::KdlDocument const&, Config&) -> std::expected<void, std::string>;
     auto append_endpoint(kdl::Node const&, std::vector<NamedEndpoint>&) -> std::expected<void, std::string>;
     auto find_selector(Config const&, std::string_view) noexcept -> OutboundSelector const*;
 
@@ -178,7 +179,7 @@ namespace config {
         std::vector<std::pair<std::string_view, std::string_view>> group_provider_refs;
         auto parse_manifest_outbound = [&](Node const& ob, bool parse_physical) -> std::expected<void, std::string> {
             auto t = text_property(ob, "type");
-            if (!t) return {};
+            if (!t || *t == "reference") return {};
             auto n = argument(ob);
             bool const named = n && valid_name(*n);
             if (*t == "selector" || *t == "fallback" || *t == "url-test" || *t == "load-balance") {
@@ -261,6 +262,7 @@ namespace config {
                 for (auto const& c : block_node->children) {
                     if (auto parsed = append_endpoint(c, out.endpoints); !parsed) return std::unexpected(std::move(parsed.error()));
                 }
+            if (auto bound = bind_endpoint_references(*doc, out); !bound) return std::unexpected(std::move(bound.error()));
         }
         out.direct_outbound_name = direct.value_or("direct");
         out.block_outbound_name = block;

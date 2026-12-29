@@ -183,7 +183,7 @@ namespace config {
                 }
             } else if (c.name == "exit-node") {
                 auto v = scalar(c);
-                if (exit_n || !v || v->empty() || v->size() > 253) return error("invalid Tailscale exit-node");
+                if (exit_n || !v || !valid_exit_node(*v)) return error("invalid Tailscale exit-node");
                 out.exit_node = *v; exit_n = true;
             } else if (c.name == "exit-node-allow-lan-access") {
                 auto v = boolean(c);

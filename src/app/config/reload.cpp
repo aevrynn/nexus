@@ -128,8 +128,8 @@ namespace config {
             }
             if (token_prop && (!token_file || !absolute_path(*token_file) || token_file->ends_with('/')))
                 return error("control bearer-token-file must be an absolute file path");
-            if (dash_prop && (!dash_root || dash_root->empty() || dash_root->contains('\0') || dash_root->contains("..")))
-                return error("control dashboard-root must be \"embedded\" or a valid directory path");
+            if (dash_prop && (!dash_root || dash_root->empty() || *dash_root == "embedded" || dash_root->contains('\0') || dash_root->contains("..")))
+                return error("control dashboard-root requires a directory (run nxc dashboard export <directory>)");
             if (!loopback && !token_file)
                 return error("non-loopback control http-listen requires bearer-token-file");
             bool metrics_on = false;

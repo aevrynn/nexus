@@ -183,6 +183,11 @@ auto main() -> int {
         }}
         outbounds {{
             outbound "direct" type="direct"
+            selector "exits" {{
+                member "ts-a" exit-node="exit-a"
+                member "ts-a" exit-node="exit-b"
+                selected "ts-a" exit-node="exit-b"
+            }}
         }}
         routing {{
             final "direct"
@@ -212,7 +217,7 @@ auto main() -> int {
 
     auto cfg = config::parse_kdl(kdl);
     require(cfg.has_value(), cfg ? "" : cfg.error());
-    require(cfg->endpoints.size() == 2 && cfg->certificate_providers.size() == 1, "parsed 2 tailscale endpoints + 1 cert provider");
+    require(cfg->endpoints.size() == 4 && cfg->certificate_providers.size() == 1, "two identities plus two exit views");
 
     auto dns_transports = cli::prepare_dns_transports(*cfg);
     require(dns_transports.has_value() && dns_transports->size() == 3,
@@ -237,6 +242,9 @@ auto main() -> int {
                    b->dns_engine() && b->dns_engine()->ready();
         });
         require(ready, "both zero-pin Tailscale endpoints bootstrapped control + DERP + DNS");
+        require(ts_srv.key_fetches.load() == 2 &&
+                !cli::tailscale_endpoint::EndpointRegistry::instance().find(cfg->endpoints.back().name),
+                "exit views share the parent control session and never register a second identity");
     }
 
     // Verify independent multi-endpoint MagicDNS, search-domain, split-DNS, and default-resolver forwarding!
@@ -361,13 +369,13 @@ auto main() -> int {
     require(installed.has_value() && cli::tailscale_cert_provider_generation(*cert_handle) == 1,
             installed ? "cert generation bumped" : installed.error());
 
-    // B-M5: fresh Tailscale certificate-provider hydrates persisted cert bundle from state-dir disk cache!
+    // Fresh providers reuse the authorized certificate held by the endpoint.
     {
         auto fresh_cred = std::make_shared<tls::AtomicServerCredential>();
         auto fresh_h = cli::init_tailscale_certificate_provider(cfg->certificate_providers[0], logs, fresh_cred);
         require(fresh_h.has_value() && fresh_cred->generation() >= 1 &&
                 cli::tailscale_cert_provider_generation(*fresh_h) >= 1,
-                "B-M5 fresh cert provider hydrated persisted PEM from state-dir cache");
+                "fresh provider reuses endpoint credential");
     }
 
     // B-H3: WakeCallback safe across concurrent submit_set_dns + detach!

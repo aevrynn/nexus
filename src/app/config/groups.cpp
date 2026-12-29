@@ -9,8 +9,11 @@ import config.desugar_blocks;
 namespace config {
     using namespace config::kdl;
 
+    auto normalize_outbound_references(g::KdlDocument&) -> std::expected<void, std::string>;
+
     auto normalize_groups(g::KdlDocument& document, bool provider_manifest,
         FlatNameMap<std::string>* outbound_display_names) -> std::expected<void, std::string> {
+        if (auto ok = normalize_outbound_references(document); !ok) return ok;
         auto typed = [](Node& group, std::string_view canonical, std::initializer_list<std::string_view> allowed)
             -> std::expected<void, std::string> {
             for (auto& child : group.children) {

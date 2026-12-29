@@ -22,7 +22,7 @@ export namespace metrics {
     // Renders strict OpenMetrics 1.0.0 text using strictly low-cardinality labels
     // (listener index, configured group/mode, fixed outcome enum). Never emits domains,
     // client IPs, ports, URLs, or free-form user strings as labels.
-    [[nodiscard]] inline auto render_openmetrics(control_api::ControlSnapshot const& snap) -> std::string {
+    [[nodiscard]] auto render_openmetrics(control_api::ControlSnapshot const& snap) -> std::string {
         std::string out;
         out.reserve(4096);
         auto append_number = [&](std::uint64_t value) {
@@ -65,32 +65,39 @@ export namespace metrics {
         }
 
         using Listener = control_api::ListenerMetric;
-        auto emit_listener = [&](std::string_view prefix, std::uint64_t Listener::* bytes = nullptr) {
+        auto emit_listener = [&](std::string_view prefix, std::uint64_t (*value)(Listener const&)) {
             for (auto const& l : snap.listeners) {
                 out += prefix;
                 append_number(l.index);
-                sample("\"} ", bytes ? l.*bytes : l.active_sessions);
+                sample("\"} ", value(l));
             }
             if (snap.endpoint_traffic) {
                 auto const& l = *snap.endpoint_traffic;
                 out.append(prefix);
-                sample("endpoint\"} ", bytes ? l.*bytes : l.active_sessions);
+                sample("endpoint\"} ", value(l));
             }
         };
         out += "# HELP nexus_active_sessions Currently active proxy sessions per listener.\n# TYPE nexus_active_sessions gauge\n";
-        emit_listener("nexus_active_sessions{listener=\"");
+        emit_listener("nexus_active_sessions{listener=\"",
+            [](Listener const& listener) -> std::uint64_t { return listener.active_sessions; });
         out += "# HELP nexus_traffic_upload_bytes Cumulative uploaded payload bytes per listener.\n# TYPE nexus_traffic_upload_bytes counter\n";
-        emit_listener("nexus_traffic_upload_bytes_total{listener=\"", &Listener::upload_bytes);
+        emit_listener("nexus_traffic_upload_bytes_total{listener=\"",
+            [](Listener const& listener) -> std::uint64_t { return listener.upload_bytes; });
         out += "# HELP nexus_traffic_download_bytes Cumulative downloaded payload bytes per listener.\n# TYPE nexus_traffic_download_bytes counter\n";
-        emit_listener("nexus_traffic_download_bytes_total{listener=\"", &Listener::download_bytes);
+        emit_listener("nexus_traffic_download_bytes_total{listener=\"",
+            [](Listener const& listener) -> std::uint64_t { return listener.download_bytes; });
         out += "# HELP nexus_traffic_direct_upload_bytes Cumulative direct-routed uploaded payload bytes per listener.\n# TYPE nexus_traffic_direct_upload_bytes counter\n";
-        emit_listener("nexus_traffic_direct_upload_bytes_total{listener=\"", &Listener::direct_upload_bytes);
+        emit_listener("nexus_traffic_direct_upload_bytes_total{listener=\"",
+            [](Listener const& listener) -> std::uint64_t { return listener.direct_upload_bytes; });
         out += "# HELP nexus_traffic_direct_download_bytes Cumulative direct-routed downloaded payload bytes per listener.\n# TYPE nexus_traffic_direct_download_bytes counter\n";
-        emit_listener("nexus_traffic_direct_download_bytes_total{listener=\"", &Listener::direct_download_bytes);
+        emit_listener("nexus_traffic_direct_download_bytes_total{listener=\"",
+            [](Listener const& listener) -> std::uint64_t { return listener.direct_download_bytes; });
         out += "# HELP nexus_traffic_proxy_upload_bytes Cumulative proxy-routed uploaded payload bytes per listener.\n# TYPE nexus_traffic_proxy_upload_bytes counter\n";
-        emit_listener("nexus_traffic_proxy_upload_bytes_total{listener=\"", &Listener::proxy_upload_bytes);
+        emit_listener("nexus_traffic_proxy_upload_bytes_total{listener=\"",
+            [](Listener const& listener) -> std::uint64_t { return listener.proxy_upload_bytes; });
         out += "# HELP nexus_traffic_proxy_download_bytes Cumulative proxy-routed downloaded payload bytes per listener.\n# TYPE nexus_traffic_proxy_download_bytes counter\n";
-        emit_listener("nexus_traffic_proxy_download_bytes_total{listener=\"", &Listener::proxy_download_bytes);
+        emit_listener("nexus_traffic_proxy_download_bytes_total{listener=\"",
+            [](Listener const& listener) -> std::uint64_t { return listener.proxy_download_bytes; });
 
         out += "# HELP nexus_outbound_group_members_up Number of healthy members in each outbound group.\n";
         out += "# TYPE nexus_outbound_group_members_up gauge\n";

@@ -51,7 +51,6 @@ namespace control_api {
         bool const is_api = is_ssmapi || path == "/v1" || path.starts_with("/v1/") || path == "/metrics";
         if (!is_api) {
             if (!dashboard_root_.empty()) return serve_dashboard_request(dashboard_root_, req.method, path);
-            if (dashboard_embedded_) return serve_embedded_dashboard_request(req.method, path, req.headers);
         }
         if (is_api && req.method == "OPTIONS" && !cors_allow_origins_.empty()) {
             if (origin.empty()) return json_error(403, "Forbidden", "cors-origin-denied", "origin is not allowed");
@@ -247,7 +246,7 @@ namespace control_api {
     HttpControlServer::~HttpControlServer() { stop(); }
     HttpControlServer::HttpControlServer(HttpControlServer&& other) noexcept
         : listen_fd_(std::move(other.listen_fd_)), metrics_enabled_(std::exchange(other.metrics_enabled_, false)),
-          ssmapi_enabled_(std::exchange(other.ssmapi_enabled_, false)), dashboard_embedded_(std::exchange(other.dashboard_embedded_, false)),
+          ssmapi_enabled_(std::exchange(other.ssmapi_enabled_, false)),
           ssmapi_prefix_(std::move(other.ssmapi_prefix_)), listen_host_(std::move(other.listen_host_)), ssmapi_(std::move(other.ssmapi_)),
           dashboard_root_(std::move(other.dashboard_root_)), token_(std::move(other.token_)),
           cors_allow_origins_(std::move(other.cors_allow_origins_)), peers_(std::move(other.peers_)),
@@ -261,7 +260,6 @@ namespace control_api {
             listen_fd_ = std::move(other.listen_fd_);
             metrics_enabled_ = std::exchange(other.metrics_enabled_, false);
             ssmapi_enabled_ = std::exchange(other.ssmapi_enabled_, false);
-            dashboard_embedded_ = std::exchange(other.dashboard_embedded_, false);
             ssmapi_prefix_ = std::move(other.ssmapi_prefix_); listen_host_ = std::move(other.listen_host_);
             ssmapi_ = std::move(other.ssmapi_); dashboard_root_ = std::move(other.dashboard_root_);
             token_ = std::move(other.token_); cors_allow_origins_ = std::move(other.cors_allow_origins_);
@@ -283,17 +281,9 @@ namespace control_api {
         next.metrics_enabled_ = cfg.metrics;
         next.max_page_ = cfg.max_connections_per_page; next.max_total_out_ = cfg.max_total_out_bytes; next.max_peer_out_ = cfg.max_peer_out_bytes;
         next.cors_allow_origins_ = cfg.cors_allow_origins;
-        if (!cfg.dashboard_root.empty()) {
-            if (cfg.dashboard_root == "embedded") {
-                if (!has_embedded_dashboard())
-                    return std::unexpected("control dashboard-root=\"embedded\" is unavailable in this build");
-                next.dashboard_embedded_ = true;
-            } else {
-                auto root = init_dashboard_root(cfg.dashboard_root);
-                if (!root) return std::unexpected(std::move(root.error()));
-                next.dashboard_root_ = std::move(*root);
-            }
-        }
+        auto root = init_dashboard_root(cfg.dashboard_root);
+        if (!root) return std::unexpected(std::move(root.error()));
+        next.dashboard_root_ = std::move(*root);
         if (!cfg.bearer_token_file.empty()) {
             auto secret = rulefile::read_private_file(cfg.bearer_token_file);
             if (!secret) return std::unexpected("control bearer-token-file: " + secret.error());
@@ -490,7 +480,7 @@ namespace control_api {
         self.peers_.clear(); self.ws_peers_.clear(); self.listen_host_.clear();
         if (!self.token_.empty()) { crypto::cleanse(self.token_); self.token_.clear(); }
         self.cors_allow_origins_.clear(); self.dashboard_root_.clear();
-        self.dashboard_embedded_ = false; self.metrics_enabled_ = false; self.ssmapi_enabled_ = false;
+        self.metrics_enabled_ = false; self.ssmapi_enabled_ = false;
         self.ssmapi_prefix_.clear(); self.ssmapi_ = SsmApiBridge{};
         self.authorized_ = 0; self.unauthorized_ = 0; self.expired_ = 0;
         self.max_page_ = 4096; self.max_total_out_ = kDefaultMaxTotalOutBytes; self.max_peer_out_ = 16ull * 1024u * 1024u;

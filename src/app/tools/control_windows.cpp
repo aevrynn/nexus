@@ -8,7 +8,12 @@ module;
 
 module cli.local_control;
 import std;
+#if defined(MCPP_FEATURE_MANAGEMENT) && !defined(MCPP_FEATURE_RUNTIME_ONLY)
 import cli.commands;
+import cli.control_probe_batch;
+import capy;
+import corosio;
+#endif
 import cli.control_types;
 import platform.os_fs;
 
@@ -152,6 +157,7 @@ namespace cli {
             }
         };
 
+#if defined(MCPP_FEATURE_MANAGEMENT) && !defined(MCPP_FEATURE_RUNTIME_ONLY)
         auto verify_pipe_server_owner(HANDLE pipe) -> bool {
             HANDLE tok = nullptr;
             if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &tok)) return false;
@@ -186,57 +192,81 @@ namespace cli {
             return ok;
         }
 
-        auto send_pipe_once(std::string_view pipe_utf8, std::span<std::string const> tokens)
-            -> std::expected<std::string, std::pair<int, std::string>> {
+        auto send_pipe_once(corosio::io_context& io, std::string_view pipe_utf8, std::span<std::string const> tokens)
+            -> capy::task<control_detail::ProbeReply> {
+            using namespace std::chrono_literals;
+            using Clock = std::chrono::steady_clock;
+            auto deadline = Clock::now() + 3s;
             std::string req("NEXUS/1");
             for (std::size_t i = 0; i < tokens.size(); ++i) {
                 if (tokens[i].empty() || req.size() + tokens[i].size() + 1 > kAsyncPipeMaxRequest)
-                    return std::unexpected(std::pair{2, std::string("invalid control argument")});
+                    co_return std::unexpected(std::pair{2, std::string("invalid control argument")});
                 req += (i == 0 ? ' ' : '\0');
                 req += tokens[i];
             }
             auto const wname = to_wide(pipe_utf8);
             HANDLE pipe = INVALID_HANDLE_VALUE;
-            for (int attempt = 0; attempt < 2; ++attempt) {
+            auto retry = 2ms;
+            for (;;) {
                 pipe = ::CreateFileW(wname.c_str(), GENERIC_READ | GENERIC_WRITE | READ_CONTROL, 0, nullptr, OPEN_EXISTING,
                     FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
                 if (pipe != INVALID_HANDLE_VALUE) break;
-                if (::GetLastError() != ERROR_PIPE_BUSY || !::WaitNamedPipeW(wname.c_str(), 3000)) break;
+                if (::GetLastError() != ERROR_PIPE_BUSY || Clock::now() >= deadline) break;
+                auto [ec] = co_await corosio::delay(std::min(deadline, Clock::now() + retry));
+                if (ec) break;
+                retry = std::min(50ms, retry * 2);
             }
             if (pipe == INVALID_HANDLE_VALUE) {
-                return std::unexpected(std::pair{1, std::string("open control named pipe failed")});
+                co_return std::unexpected(std::pair{1, std::string("open control named pipe failed")});
             }
             struct PipeGuard { HANDLE h; ~PipeGuard() { if (h != INVALID_HANDLE_VALUE) ::CloseHandle(h); } } guard{pipe};
             if (!verify_pipe_server_owner(pipe)) {
-                return std::unexpected(std::pair{1, std::string("control named pipe owner verification failed")});
+                co_return std::unexpected(std::pair{1, std::string("control named pipe owner verification failed")});
             }
             DWORD mode = PIPE_READMODE_MESSAGE;
             (void)::SetNamedPipeHandleState(pipe, &mode, nullptr, nullptr);
+            corosio::win_object_handle event(io);
             HANDLE ev = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
-            if (!ev) return std::unexpected(std::pair{1, std::string("create control pipe event failed")});
-            struct EventGuard { HANDLE h; ~EventGuard() { if (h) ::CloseHandle(h); } } ev_guard{ev};
+            if (!ev) co_return std::unexpected(std::pair{1, std::string("create control pipe event failed")});
+            if (auto ec = event.assign(from_handle(ev))) {
+                ::CloseHandle(ev);
+                co_return std::unexpected(std::pair{1, "register control pipe event: " + ec.message()});
+            }
             OVERLAPPED ov{};
             ov.hEvent = ev;
-            std::array<char, kAsyncPipeMaxReply> reply{};
+            auto reply = std::make_unique_for_overwrite<char[]>(kAsyncPipeMaxReply);
             DWORD got = 0;
             BOOL ok = ::TransactNamedPipe(pipe, req.data(), static_cast<DWORD>(req.size()),
-                reply.data(), static_cast<DWORD>(reply.size()), &got, &ov);
+                reply.get(), static_cast<DWORD>(kAsyncPipeMaxReply), &got, &ov);
             if (!ok) {
                 if (::GetLastError() != ERROR_IO_PENDING)
-                    return std::unexpected(std::pair{1, std::string("call control named pipe failed")});
-                if (::WaitForSingleObject(ev, 3000) != WAIT_OBJECT_0) {
+                    co_return std::unexpected(std::pair{1, std::string("call control named pipe failed")});
+                // The operation owns addresses in this frame until completion, even after CancelIoEx.
+                struct Pending {
+                    HANDLE pipe;
+                    OVERLAPPED& op;
+                    ~Pending() {
+                        if (HasOverlappedIoCompleted(&op)) return;
+                        (void)::CancelIoEx(pipe, &op);
+                        DWORD discarded;
+                        (void)::GetOverlappedResult(pipe, &op, &discarded, TRUE);
+                    }
+                } pending{pipe, ov};
+                auto [ec] = co_await corosio::timeout(event.wait(), deadline);
+                if (ec) {
                     (void)::CancelIoEx(pipe, &ov);
-                    (void)::GetOverlappedResult(pipe, &ov, &got, TRUE);
-                    return std::unexpected(std::pair{1, std::string("control named pipe timed out")});
+                    if (!HasOverlappedIoCompleted(&ov)) (void)co_await event.wait();
+                    co_return std::unexpected(std::pair{1, "wait for control named pipe: " + ec.message()});
                 }
             }
             if (!::GetOverlappedResult(pipe, &ov, &got, FALSE))
-                return std::unexpected(std::pair{1, std::string("call control named pipe failed")});
-            std::string_view const wire(reply.data(), got);
-            if (wire.starts_with("NEXUS/1 OK\n")) return std::string(wire.substr(11));
-            if (wire.starts_with("NEXUS/1 ERROR\n")) return std::unexpected(std::pair{1, std::string(wire.substr(14))});
-            return std::unexpected(std::pair{1, std::string("unsupported control reply")});
+                co_return std::unexpected(std::pair{1, std::string("call control named pipe failed")});
+            std::string_view const wire(reply.get(), got);
+            if (wire.starts_with("NEXUS/1 OK\n")) co_return std::string(wire.substr(11));
+            if (wire.starts_with("NEXUS/1 ERROR\n")) co_return std::unexpected(std::pair{1, std::string(wire.substr(14))});
+            co_return std::unexpected(std::pair{1, std::string("unsupported control reply")});
         }
+#endif
     }
 
     LocalControl::LocalControl() noexcept = default;
@@ -312,9 +342,10 @@ namespace cli {
         return active_ ? engine_.diagnostics() : ControlDiagnostics{};
     }
 
+#if defined(MCPP_FEATURE_MANAGEMENT) && !defined(MCPP_FEATURE_RUNTIME_ONLY)
     auto run_control(int argc, char** argv) -> int {
         if (argc < 3 || (argc == 2 && std::string_view(argv[1]) == "--help")) {
-            std::cerr << "usage: " << cli::management_binary << " control <pipe> status|mode|connections|connection show <id>|close|close-any|close-all|select|probe|group-health|user-usage|reload|clear-cache|network-change|operation|events|diagnostics|log-level|logs [arguments]\n";
+            std::cerr << "usage: " << cli::management_binary << " control <pipe> status|mode|connections|connection show <id>|close|close-any|close-all|select|probe|probe-outbound|probe-result|probe-batch <tag>...|group-health|user-usage|reload|clear-cache|network-change|operation|events|diagnostics|log-level|logs [arguments]\n";
             return argc == 2 && std::string_view(argv[1]) == "--help" ? 0 : 2;
         }
         auto pipe = platform::normalize_windows_pipe_name(argv[1]);
@@ -329,17 +360,26 @@ namespace cli {
         }
         std::vector<std::string> tokens;
         auto const cmd = std::string_view(argv[first]);
+        corosio::io_context io;
+        if (cmd == "probe-batch") {
+            auto request = [&](std::span<std::string const> args) { return send_pipe_once(io, *pipe, args); };
+            return control_detail::run_probe_batch(io, std::span(argv, argc).subspan(first + 1), request);
+        }
         if (cmd == "connection" && first + 2 < argc && std::string_view(argv[first + 1]) == "show" && first + 3 == argc) {
             tokens = {"connection", argv[first + 2]};
         } else {
             for (int i = first; i < argc; ++i) tokens.emplace_back(argv[i]);
         }
-        auto res = send_pipe_once(*pipe, tokens);
-        if (!res) {
-            std::cerr << res.error().second << (res.error().second.ends_with('\n') ? "" : "\n");
-            return res.error().first;
-        }
-        std::cout << *res;
-        return 0;
+        auto once = [&]() -> capy::task<int> {
+            auto res = co_await send_pipe_once(io, *pipe, tokens);
+            if (!res) {
+                std::cerr << res.error().second << (res.error().second.ends_with('\n') ? "" : "\n");
+                co_return res.error().first;
+            }
+            std::cout << *res;
+            co_return 0;
+        };
+        return control_detail::run_control_job(io, once());
     }
+#endif
 }

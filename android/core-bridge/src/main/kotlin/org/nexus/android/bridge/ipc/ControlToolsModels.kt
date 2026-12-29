@@ -30,6 +30,10 @@ data class DnsAnswerRecord(
     val data: String,
 )
 
+private val dnsStatusNames = listOf(
+    "NOERROR", "FORMERR", "SERVFAIL", "NXDOMAIN", "NOTIMP", "REFUSED", "YXDOMAIN", "YXRRSET", "NXRRSET", "NOTAUTH", "NOTZONE", "DSOTYPENI",
+)
+
 data class DnsQueryResult(
     val ok: Boolean,
     val name: String = "",
@@ -168,6 +172,7 @@ object ControlToolsJsonParser {
         }
         return runCatching {
             val root = JSONObject(reply.body)
+            val rcode = root.getInt("rcode")
             val arr = root.optJSONArray("answers")
             val answers = buildList {
                 if (arr != null) {
@@ -188,9 +193,9 @@ object ControlToolsJsonParser {
                 ok = true,
                 name = root.optString("name", ""),
                 type = root.optString("type", "A"),
-                rcode = root.optInt("rcode", 0),
-                rcodeName = root.optString("rcode_name", ""),
-                ttl = root.optLong("ttl", 0L),
+                rcode = rcode,
+                rcodeName = dnsStatusNames.getOrNull(rcode) ?: "RCODE $rcode",
+                ttl = answers.minOfOrNull { it.ttl } ?: 0L,
                 elapsedMs = root.optLong("elapsed_ms", 0L),
                 answers = answers,
             )

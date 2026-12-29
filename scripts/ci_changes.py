@@ -94,7 +94,7 @@ def select(paths):
             jobs.add("android")
         elif path.startswith(("apple/", "packaging/launchd/")) or path == "scripts/package-macos-release.sh":
             jobs.add("apple")
-        elif path == "tests/windows_desktop.ps1" or path.startswith(".github/actions/setup-slint-windows/"):
+        elif path in {"tests/windows_desktop.ps1", "scripts/package-windows-release.ps1"} or path.startswith(("packaging/windows/", ".github/actions/setup-slint-windows/")):
             jobs.update(("windows", "windows_gui"))
         elif path.startswith("desktop/"):
             jobs.update(("windows", "linux"))
@@ -111,7 +111,7 @@ def select(paths):
             jobs.add("linux")
         elif path.startswith(("web/", ".github/actions/build-web/")):
             jobs.add("web")
-        elif path.startswith("src/app/control_api/embedded_assets/") or path == "src/app/control_api/embedded_dashboard_assets.inc":
+        elif path.startswith("src/app/tools/embedded_assets/") or path == "src/app/tools/embedded_dashboard_assets.inc":
             jobs.update(("web", "linux", "windows", "windows_core", "apple", "core"))
         else:
             # Keep checking for peer tests even if another path needs every regular job.

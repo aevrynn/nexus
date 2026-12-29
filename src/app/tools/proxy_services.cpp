@@ -30,8 +30,7 @@ namespace cli {
 
         auto cert_cache_dir_for(std::string_view endpoint_tag, std::string_view domain) -> std::string {
             auto root = tailscale_outbound::cert_state_dir(endpoint_tag);
-            if (root.empty() || domain.empty()) return {};
-            return (std::filesystem::path(root) / "certs" / sanitize_domain_dir(domain)).string();
+            return acme_cache_dir(root, {}, domain);
         }
 
         struct TailscaleCertProviderState {
@@ -39,26 +38,15 @@ namespace cli {
             std::string endpoint_tag;
             std::shared_ptr<void> credential;
             mutable std::mutex mu;
-            std::string acme_directory_url = "https://acme-v02.api.letsencrypt.org/directory";
-            std::string acme_ca_file;
-            std::int64_t renew_before_seconds = 30 * 24 * 3600;
             std::uint64_t last_poll_ms = 0;
-            std::uint64_t next_issue_after_ms = 0;
-            std::uint64_t issue_backoff_ms = 5000;
             std::size_t last_cert_hash = 0;
             std::int64_t last_not_after = 0;
-            std::atomic<bool> issuance_in_flight{false};
-            std::jthread issuer_thread;
-
-            ~TailscaleCertProviderState() {
-                if (issuer_thread.joinable()) {
-                    issuer_thread.request_stop();
-                    issuer_thread.join();
-                }
-            }
+            std::shared_ptr<std::atomic<int>> dns_result;
+            std::chrono::steady_clock::time_point dns_deadline{};
+            std::uint64_t ticket = 0;
 
             auto publish_validated_bundle(std::string_view domain, cert_provider_detail::IssuedCertBundle const& bundle,
-                                          bool persist_disk, logging::Runtime* logs, std::uint64_t expected_generation = 0)
+                                          logging::Runtime* logs, std::uint64_t expected_generation = 0)
                 -> std::expected<std::uint64_t, std::string> {
                 // M-10: Validate PEM pair on a temporary slot AND authorize/store against Tailscale CertDomains
                 // and endpoint generation BEFORE mutating the live TLS AtomicServerCredential!
@@ -71,21 +59,15 @@ namespace cli {
                 cert.not_after_epoch = bundle.not_after_epoch;
                 cert.domains = bundle.domains.empty() ? std::vector<std::string>{std::string(domain)} : bundle.domains;
                 std::uint64_t published_gen = 0;
-                std::string authorized_state_dir;
-                auto commit_tls = [&](std::string_view state_dir) -> std::expected<void, std::string> {
+                auto commit_tls = [&](std::string_view) -> std::expected<void, std::string> {
                     auto gen = cert_provider_detail::update_credential_pem(credential, bundle.cert_pem, bundle.key_pem);
                     if (!gen) return std::unexpected(gen.error());
                     published_gen = *gen;
-                    authorized_state_dir.assign(state_dir);
                     return {};
                 };
                 if (auto stored = tailscale_outbound::cert_store_for_generation(
                         endpoint_tag, expected_generation, domain, std::move(cert), commit_tls); !stored)
                     return std::unexpected(stored.error());
-                if (persist_disk && !authorized_state_dir.empty() && !domain.empty()) {
-                    auto dir = (std::filesystem::path(authorized_state_dir) / "certs" / sanitize_domain_dir(domain)).string();
-                    (void)cert_provider_detail::save_persisted_cert_bundle(dir, bundle);
-                }
                 {
                     std::lock_guard lk(mu);
                     last_cert_hash = std::hash<std::string_view>{}(bundle.cert_pem);
@@ -116,15 +98,14 @@ namespace cli {
                     }
                 }
                 if (!found) {
-                    std::vector<std::string> disk_candidates;
-                    if (!sni.empty()) disk_candidates.emplace_back(sni);
-                    else disk_candidates = domains;
-                    for (auto const& dom : disk_candidates) {
+                    if (!sni.empty()) domains = {std::string(sni)};
+                    for (auto const& dom : domains) {
                         auto dir = cert_cache_dir_for(endpoint_tag, dom);
                         auto persisted = cert_provider_detail::load_persisted_cert_bundle(dir);
                         if (!persisted) continue;
-                        if (persisted->not_after_epoch <= now_epoch) continue;
-                        auto pub = publish_validated_bundle(dom, *persisted, false, logs, expected_gen);
+                        if (persisted->not_before_epoch > now_epoch || persisted->not_after_epoch <= now_epoch ||
+                            !std::ranges::contains(persisted->domains, dom)) continue;
+                        auto pub = publish_validated_bundle(dom, *persisted, logs, expected_gen);
                         if (pub) return true;
                     }
                     return false;
@@ -159,128 +140,6 @@ namespace cli {
                 }
                 return true;
             }
-
-            auto needs_issuance_now(std::vector<std::string> const& domains) const -> bool {
-                if (domains.empty()) return false;
-                auto now_epoch = std::chrono::duration_cast<std::chrono::seconds>(
-                    std::chrono::system_clock::now().time_since_epoch()).count();
-                std::int64_t renew_before = 30 * 24 * 3600;
-                {
-                    std::lock_guard lk(mu);
-                    renew_before = renew_before_seconds;
-                }
-                for (auto const& dom : domains) {
-                    if (!tailscale_outbound::cert_get(endpoint_tag, dom, now_epoch, renew_before))
-                        return true;
-                }
-                return cert_provider_detail::credential_generation(credential) == 0;
-            }
-
-            auto run_issuance_once(std::vector<std::string> const& domains, logging::Runtime* logs,
-                                   std::stop_token stop) -> std::expected<std::uint64_t, std::string> {
-                if (domains.empty()) return std::unexpected("no Tailscale CertDomains discovered");
-                auto const expected_gen = tailscale_outbound::endpoint_generation(endpoint_tag);
-                if (expected_gen == 0)
-                    return std::unexpected("Tailscale endpoint '" + endpoint_tag + "' is not active");
-                std::string dir_url, ca_file;
-                std::int64_t renew_before = 30 * 24 * 3600;
-                {
-                    std::lock_guard lk(mu);
-                    dir_url = acme_directory_url;
-                    ca_file = acme_ca_file;
-                    renew_before = renew_before_seconds;
-                }
-                auto cache_dir = cert_cache_dir_for(endpoint_tag, domains.front());
-                auto publish_dns01 = [tag = endpoint_tag, stop](std::string_view dom, std::string_view txt) -> bool {
-                    if (stop.stop_requested()) return false;
-                    // Completion may outlive issuance after cancellation or timeout.
-                    struct Reply {
-                        std::mutex mutex;
-                        std::condition_variable_any ready;
-                        std::optional<bool> ok;
-                    };
-                    auto reply = std::make_shared<Reply>();
-                    auto dl = std::chrono::steady_clock::now() + std::chrono::seconds(15);
-                    tailscale_outbound::cert_set_dns_txt(tag, dom, txt, dl,
-                        [reply](std::expected<void, std::string> res) {
-                            {
-                                std::lock_guard lock(reply->mutex);
-                                reply->ok = res.has_value();
-                            }
-                            reply->ready.notify_one();
-                        });
-                    std::unique_lock lock(reply->mutex);
-                    return reply->ready.wait_until(lock, stop, dl, [&] { return reply->ok.has_value(); }) &&
-                           !stop.stop_requested() && *reply->ok;
-                };
-                auto issued = cert_provider_detail::issue_dns01_cert_bundle(
-                    dir_url, cache_dir, ca_file, domains, renew_before, publish_dns01, stop);
-                if (!issued) return std::unexpected(issued.error());
-                std::uint64_t gen = 0;
-                for (auto const& dom : domains) {
-                    auto pub = publish_validated_bundle(dom, *issued, true, logs, expected_gen);
-                    if (!pub) return std::unexpected(pub.error());
-                    gen = *pub;
-                }
-                return gen;
-            }
-
-            auto record_issuance_failure(std::uint64_t now_ms, logging::Runtime& logs, std::string_view reason) noexcept -> void {
-                try {
-                    std::lock_guard lk(mu);
-                    next_issue_after_ms = now_ms + issue_backoff_ms;
-                    issue_backoff_ms = std::min<std::uint64_t>(issue_backoff_ms * 2, 300000);
-                } catch (...) {}
-                try {
-                    logs.emit(logging::Level::warn, logging::Domain::core, 108, {},
-                        "Tailscale certificate-provider '{}' issuance attempt failed: {}", name, reason);
-                } catch (...) {}
-            }
-
-            auto maybe_start_async_issuance(std::uint64_t now_ms, logging::Runtime& logs) -> void {
-                if (issuance_in_flight.load(std::memory_order_acquire)) return;
-                auto domains = tailscale_outbound::cert_domains(endpoint_tag);
-                if (!needs_issuance_now(domains)) return;
-                {
-                    std::lock_guard lk(mu);
-                    if (now_ms < next_issue_after_ms) return;
-                }
-                if (issuer_thread.joinable()) issuer_thread.join();
-                if (issuance_in_flight.exchange(true, std::memory_order_acq_rel)) return;
-                try {
-                    issuer_thread = std::jthread([this, domains = std::move(domains), &logs](std::stop_token stop) noexcept {
-                        struct ClearInFlight {
-                            std::atomic<bool>& flag;
-                            ~ClearInFlight() { flag.store(false, std::memory_order_release); }
-                        } clear_guard{issuance_in_flight};
-                        auto now_epoch_ms = []() noexcept -> std::uint64_t {
-                            return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                std::chrono::steady_clock::now().time_since_epoch()).count());
-                        };
-                        try {
-                            auto res = run_issuance_once(domains, &logs, stop);
-                            auto const finished_ms = now_epoch_ms();
-                            if (res) {
-                                std::lock_guard lk(mu);
-                                issue_backoff_ms = 5000;
-                                next_issue_after_ms = finished_ms + 60000;
-                            } else {
-                                record_issuance_failure(finished_ms, logs, res.error());
-                            }
-                        } catch (std::exception const& e) {
-                            record_issuance_failure(now_epoch_ms(), logs, e.what());
-                        } catch (...) {
-                            record_issuance_failure(now_epoch_ms(), logs, "unexpected issuance exception");
-                        }
-                    });
-                } catch (std::exception const& e) {
-                    issuance_in_flight.store(false, std::memory_order_release);
-                    record_issuance_failure(now_ms, logs, e.what());
-                } catch (...) {
-                    issuance_in_flight.store(false, std::memory_order_release);
-                    record_issuance_failure(now_ms, logs, "failed to start issuance thread");
-                }
-            }
         };
 
         auto tick_tailscale_cert_provider(void* raw, std::uint64_t now_ms, logging::Runtime& logs) noexcept -> void {
@@ -290,7 +149,6 @@ namespace cli {
             st->last_poll_ms = now_ms;
             try {
                 (void)st->sync_now({}, &logs);
-                st->maybe_start_async_issuance(now_ms, logs);
             } catch (...) {}
         }
     }
@@ -379,7 +237,7 @@ namespace cli {
         bundle.not_before_epoch = not_before_epoch;
         bundle.not_after_epoch = not_after_epoch;
         bundle.domains.emplace_back(domain);
-        return st->publish_validated_bundle(domain, bundle, true, nullptr);
+        return st->publish_validated_bundle(domain, bundle, nullptr);
     }
 
     auto tailscale_cert_provider_set_dns01(
@@ -394,14 +252,76 @@ namespace cli {
         tailscale_outbound::cert_set_dns_txt(st->endpoint_tag, domain, txt_value, deadline, std::move(done));
     }
 
-    auto tailscale_cert_provider_configure_acme(
-        ServiceHandle& handle, std::string directory_url, std::string ca_file, std::int64_t renew_before_seconds) -> void {
-        auto* st = static_cast<TailscaleCertProviderState*>(handle.state.get());
-        if (!st) return;
-        std::lock_guard lk(st->mu);
-        if (!directory_url.empty()) st->acme_directory_url = std::move(directory_url);
-        st->acme_ca_file = std::move(ca_file);
-        st->renew_before_seconds = renew_before_seconds;
+    auto acme_cache_dir(std::string_view root, std::string_view socket, std::string_view domain) -> std::string {
+        auto parent = root.empty() ? std::filesystem::path(socket).parent_path() : std::filesystem::path(root);
+        if (parent.empty() || domain.empty()) return {};
+        return (parent / "certs" / sanitize_domain_dir(domain)).string();
+    }
+
+    // Local administrator only. The caller cannot submit a path, PEM or an arbitrary DNS name.
+    auto OptionalServicesRuntime::acme_control(std::span<std::string_view const> args, std::string_view socket)
+        -> std::expected<std::string, std::string> {
+        if (args.size() < 2) return std::unexpected("missing ACME action or endpoint");
+        auto [action, tag] = std::pair{args[0], args[1]};
+        TailscaleCertProviderState* state = nullptr;
+        for (auto& handle : services_) {
+            if (handle.tick != &tick_tailscale_cert_provider || !handle.state) continue;
+            auto* st = static_cast<TailscaleCertProviderState*>(handle.state.get());
+            if (st->endpoint_tag == tag) { state = st; break; }
+        }
+        if (!state) return std::unexpected("unknown Tailscale certificate provider");
+        auto generation = tailscale_outbound::endpoint_generation(tag);
+        auto domains = tailscale_outbound::cert_domains(tag);
+        if (!generation || domains.empty()) return std::unexpected("Tailscale certificate domains are not ready");
+        auto id = std::to_string(generation);
+        if (action == "domains" && args.size() == 2) {
+            for (auto const& name : domains) {
+                if (name.empty() || name.find_first_of("\r\n") != std::string::npos)
+                    return std::unexpected("invalid Tailscale certificate domain");
+                id += "\n" + name;
+            }
+            return id;
+        }
+        if (args.size() < 3 || args[2] != id) return std::unexpected("stale Tailscale endpoint generation");
+        using Clock = std::chrono::steady_clock;
+        if (action == "txt" && args.size() == 5) {
+            if (!std::ranges::contains(domains, args[3]) || args[4].size() != 43 ||
+                !std::ranges::all_of(args[4], [](unsigned char c) {
+                    return std::isalnum(c) || c == '-' || c == '_';
+                })) return std::unexpected("invalid Tailscale ACME challenge");
+            if (state->dns_result && !state->dns_result->load() && Clock::now() < state->dns_deadline)
+                return std::unexpected("Tailscale DNS update in progress");
+            state->dns_deadline = Clock::now() + std::chrono::seconds(15);
+            state->dns_result = std::make_shared<std::atomic<int>>(0);
+            tailscale_outbound::cert_set_dns_txt(tag, args[3], args[4], state->dns_deadline,
+                [result = state->dns_result](std::expected<void, std::string> ok) { result->store(ok ? 1 : -1); });
+            return std::to_string(++state->ticket);
+        }
+        if (action == "result" && args.size() == 4 && state->dns_result && args[3] == std::to_string(state->ticket)) {
+            int status = state->dns_result->load();
+            if (status > 0) return std::string("done");
+            if (!status && Clock::now() < state->dns_deadline) return std::string("pending");
+            return std::unexpected("Tailscale DNS update failed or timed out");
+        }
+        if (action == "install" && args.size() == 3) {
+            auto dir = acme_cache_dir(tailscale_outbound::cert_state_dir(tag), socket, domains.front());
+            auto bundle = cert_provider_detail::load_persisted_cert_bundle(dir);
+            auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+            if (!bundle || bundle->not_before_epoch > now || bundle->not_after_epoch <= now)
+                return std::unexpected("Tailscale credential unavailable or expired");
+            for (auto const& name : domains)
+                if (!std::ranges::contains(bundle->domains, name))
+                    return std::unexpected("Tailscale credential missing authorized domain");
+            for (auto const& name : domains) {
+                auto live = tailscale_outbound::cert_get(tag, name, now);
+                if (live && live->cert_pem == bundle->cert_pem &&
+                    cert_provider_detail::credential_generation(state->credential)) continue;
+                auto result = state->publish_validated_bundle(name, *bundle, nullptr, generation);
+                if (!result) return std::unexpected(result.error());
+            }
+            return std::string("installed");
+        }
+        return std::unexpected("invalid ACME action or ticket");
     }
 
     auto OptionalServicesRuntime::start(config::ServicesConfig const& cfg, logging::Runtime& logs, ServiceHooks hooks)
@@ -421,7 +341,7 @@ namespace cli {
         }
         if (auto ok = add(cfg.sni_demux, init_sni_demux_service); !ok) return ok;
         if (cfg.acme) {
-            auto h = init_acme_service(*cfg.acme, logs, std::move(hooks.acme));
+            auto h = init_acme_consumer(*cfg.acme, logs, std::move(hooks.acme));
             if (!h) { stop(); return std::unexpected(std::move(h.error())); }
             services_.push_back(std::move(*h));
         }

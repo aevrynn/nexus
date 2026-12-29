@@ -379,6 +379,8 @@ namespace provider::detail {
         std::string const& default_http_client,
         std::string const& def_out, bool def_block, bool allow_external_files = false) -> void;
 
+    [[nodiscard]] auto apply_document_filter(ParsedDocument& doc, ProviderFilter const& filter)
+        -> std::expected<void, std::string>;
     [[nodiscard]] auto parse_yaml_dom(std::string_view body) -> std::expected<YamlVal, std::string>;
     [[nodiscard]] auto parse_uri_list(std::string_view body, bool was_base64)
         -> std::expected<ParsedDocument, std::string>;

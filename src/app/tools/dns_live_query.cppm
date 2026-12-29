@@ -22,13 +22,6 @@ export namespace cli {
     namespace live_dns_detail {
         using Clock = std::chrono::steady_clock;
 
-        inline auto rcode_name(std::uint16_t rc) noexcept -> std::string_view {
-            switch (rc) {
-            case 0: return "NOERROR"; case 1: return "FORMERR"; case 2: return "SERVFAIL";
-            case 3: return "NXDOMAIN"; case 4: return "NOTIMP"; case 5: return "REFUSED";
-            default: return "OTHER";
-            }
-        }
         inline auto qtype_name(std::uint16_t t) -> std::string {
             switch (t) {
             case 1: return "A"; case 2: return "NS"; case 5: return "CNAME"; case 6: return "SOA";
@@ -114,12 +107,10 @@ export namespace cli {
         }
         auto format_dns_response_json(std::string_view name, std::uint16_t qtype,
             dns::Response const& resp, std::uint64_t elapsed_ms) -> std::string {
-            std::optional<std::uint32_t> min_ttl;
             std::string answers = "[";
             bool first = true;
             for (auto const& rr : resp.records) {
                 if (rr.section != dns::Section::answer) continue;
-                if (!min_ttl || rr.ttl < *min_ttl) min_ttl = rr.ttl;
                 if (!first) answers.push_back(',');
                 first = false;
                 answers += std::format("{{\"name\":{},\"type\":{},\"ttl\":{},\"data\":{}}}",
@@ -128,10 +119,9 @@ export namespace cli {
             }
             answers.push_back(']');
             return std::format(
-                "{{\"name\":{},\"type\":{},\"rcode\":{},\"rcode_name\":{},\"ttl\":{},\"elapsed_ms\":{},\"answers\":{}}}\n",
+                "{{\"name\":{},\"type\":{},\"rcode\":{},\"elapsed_ms\":{},\"answers\":{}}}\n",
                 encoding::json_quote(name), encoding::json_quote(qtype_name(qtype)),
-                resp.rcode, encoding::json_quote(rcode_name(resp.rcode)),
-                min_ttl.value_or(0), elapsed_ms, answers);
+                resp.rcode, elapsed_ms, answers);
         }
         inline auto make_endpoint(std::array<std::uint8_t, 16> const& address, bool ipv6, std::uint16_t port) -> corosio::endpoint {
             if (ipv6) return {corosio::ipv6_address(address), port};

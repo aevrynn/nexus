@@ -6,7 +6,7 @@
 | --- | --- |
 | `nxd`（`nexus` 包） | `run`、`check`、`version`。独立服务保留全协议能力，systemd 单元为 `nxd.service`。 |
 | `nxp`（`nexus-desktop` 包） | `run`、`check`、`version`。桌面私有内核带有 `client-only` 标记。 |
-| `nxc`（可选） | `rule`、`provider`、`workspace`、`convert-config`、`control`、`state`、`generate`、`service`、`system-proxy`、`tools` 和 `version`。 |
+| `nxc`（可选） | `rule`、`provider`、`workspace`、`convert-config`、`control`、`state`、`generate`、`service`、`system-proxy`、`tools`、`dashboard`、`acme` 和 `version`。 |
 
 管理工具 `nxc` 由可选的 `nexus-tools` 包提供。桌面程序 `nxui` 直接调用配置库处理工作区和导入，默认启动随包的 `nxp`，无需安装管理工具。各命令行程序的 `--help` 会列出实际支持的命令。详见[构建特性](../build/mcpp-workspace.md)。
 
@@ -352,6 +352,9 @@ nxc control <socket-path | pipe-name> [--server-uid <uid>] <subcommand> [args...
 | `select <group> <member \| --auto> [gen [instance]]` | 切换 `selector` 手动选择或对 `url-test` 组做临时手动覆盖，传 `--auto` 清除 `url-test` 组的手动覆盖（`fallback` / `load-balance` 返回 `group-is-automatic`）。 |
 | `probe <group>` | 异步触发指定自动策略组的成员健康探测。 |
 | `probe-outbound <tag> [url \| - [timeout-ms \| - [http \| http-reuse \| h2-ping]]]` | 对单个具名出站发起实时探测并返回查询 ID。 |
+| `probe-batch <tag>...` | 由 `nxc` 调度，最多同时探测四个出站，按完成顺序输出结果。有出站不可用或请求失败时返回 1。 |
+| `dns-query <name> <qtype> [server]` | 从当前转发实例查询 DNS，类型使用数字，例如 A 为 1。 |
+| `dns-query-result <id>` | 读取 DNS 查询结果，记录中保留各自的 TTL。 |
 | `probe-result <id>` | 查询 `probe-outbound` 的异步结果。 |
 | `group-health <group>` | 查看策略组类型、成员状态（`up`/`down`/`stale`/`unknown`/`not-probed`）与最近延迟样本。 |
 | `user-usage <listener-idx>` | 查看指定监听器各认证用户的连接/流与流量配额使用情况。 |
@@ -528,3 +531,21 @@ nxc tools udp-probe --kind <ntp|dns|stun> [--target <host:port|ip:port>] [--sock
 | `0` | 成功或优雅退出 | `check` 校验通过、子命令执行成功、`run` 收到 `SIGINT`/`SIGTERM` 正常关闭。 |
 | `1` | 运行时、配置、I/O 或断言失败 | 配置文件语法/语义错误、端口被占用、证书加载失败、控制面请求报错、`rule explain --expect-*` 断言失败。 |
 | `2` | CLI 参数与用法错误 | 未知子命令或未知选项、互斥参数冲突（如同时指定 `-c` 与 `-C`）、缺少必填参数、在 `workspace seal-sync`/`open-sync` 中传入被禁止的 `--passphrase`。 |
+
+
+### `nxc dashboard export`
+
+```sh
+nxc dashboard export /srv/nexus-dashboard
+```
+
+把 Web 控制台导出到新目录。让服务账号能读取文件，设置 `control` 的 `dashboard-root="/srv/nexus-dashboard"`。更新页面时先导出新目录，核对内容后再切换配置。转发内核继续提供控制接口与指标。
+
+### `nxc acme`
+
+```sh
+nxc acme renew -c /etc/nexus/config.kdl
+nxc acme watch -c /etc/nexus/config.kdl
+```
+
+在启用 ACME 的构建中，`renew` 检查证书是否到期并按需续签，`watch` 按配置持续运行。两者也可用 `-C` 指定配置目录。请让管理任务和内核使用同一份证书状态目录。首次签发成功前，使用该证书的监听器无法完成 TLS 握手。无人值守部署参见[打包与服务说明](../../packaging/README.md)。

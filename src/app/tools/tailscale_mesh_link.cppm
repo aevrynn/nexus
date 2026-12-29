@@ -16,11 +16,9 @@ export namespace cli::tailscale_endpoint {
         Hub hub_{port_buckets};
         // Only the device executor accesses this packet. A full port retains
         // ownership here until it can accept the head of this generation.
-        std::optional<std::vector<std::uint8_t>> pending_tx_;
+        Hub::OutboundPacket pending_tx_;
         std::optional<std::uint64_t> device_revision_;
         std::shared_ptr<relay::L3PortPool> port_pool_ = std::make_shared<relay::L3PortPool>();
-        std::mutex slot_mutex_;
-        std::vector<bool> slot_used_;
     public:
         UserspaceLink() noexcept {
             hub_.set_port_owner_lookup([](void* ctx, std::uint8_t proto, std::uint16_t port) noexcept {
@@ -39,47 +37,28 @@ export namespace cli::tailscale_endpoint {
         auto failed() const noexcept -> bool { return hub_.failed(); }
         auto failure() noexcept -> void { hub_.mark_failed(); }
         auto withdraw() noexcept -> void {
-            pending_tx_.reset();
+            pending_tx_.clear();
             device_revision_.reset();
             hub_.withdraw();
         }
 
-        auto bind_worker(void (*wake_fn)(void*) noexcept = nullptr, void* wake_ctx = nullptr)
-            -> std::optional<relay::MeshWorkerBinding> {
-            std::size_t chosen = 0;
-            {
-                std::lock_guard lock(slot_mutex_);
-                auto it = std::ranges::find(slot_used_, false);
-                if (it != slot_used_.end()) {
-                    *it = true;
-                    chosen = static_cast<std::size_t>(it - slot_used_.begin());
-                } else {
-                    chosen = slot_used_.size();
-                    slot_used_.push_back(true);
-                }
-            }
-            if (!hub_.register_worker(chosen, wake_fn, wake_ctx)) {
-                std::lock_guard lock(slot_mutex_);
-                slot_used_[chosen] = false;
-                return std::nullopt;
-            }
-            return relay::MeshWorkerBinding{chosen, relay::L3PortPool::kBegin, relay::L3PortPool::kEnd, port_pool_};
+        auto bind_worker(void (*wake_fn)(void*) noexcept = nullptr, void* wake_ctx = nullptr,
+                         std::string_view exit = {}) -> std::optional<relay::MeshWorkerBinding> {
+            auto id = hub_.bind_worker(wake_fn, wake_ctx, exit);
+            if (!id) return {};
+            return relay::MeshWorkerBinding{*id, relay::L3PortPool::kBegin, relay::L3PortPool::kEnd, port_pool_};
         }
 
-        auto unbind_worker(std::size_t worker_id) noexcept -> void {
-            hub_.unregister_worker(worker_id);
-            std::lock_guard lock(slot_mutex_);
-            if (worker_id < slot_used_.size()) slot_used_[worker_id] = false;
-        }
+        auto unbind_worker(std::size_t worker_id) noexcept -> void { hub_.unregister_worker(worker_id); }
 
         auto synchronize(auto& device) -> void {
             if (auto next = device.userspace_network()) {
                 if (device_revision_ == next->revision) return;
-                pending_tx_.reset();
+                pending_tx_.clear();
                 device_revision_ = next->revision;
                 hub_.update_network(Hub::Network{next->ipv4, next->ipv6, next->revision});
             } else if (device_revision_) {
-                pending_tx_.reset();
+                pending_tx_.clear();
                 device_revision_.reset();
                 hub_.update_network(std::nullopt);
             }
@@ -88,11 +67,13 @@ export namespace cli::tailscale_endpoint {
             synchronize(device);
             if (!device_revision_) return;
             for (unsigned count = 0; !progress.blocked && count < 32; ++count) {
-                if (!pending_tx_) pending_tx_ = hub_.pop_outbound();
-                if (!pending_tx_) break;
-                auto result = device.submit_ip(*pending_tx_);
+                if (!pending_tx_.owner && !hub_.pop_outbound(pending_tx_)) break;
+                auto const& binding = *pending_tx_.owner;
+                auto result = binding.active()
+                    ? device.submit_ip(pending_tx_.bytes, binding.exit_node, *device_revision_)
+                    : Device::SendResult::dropped;
                 if (result == Device::SendResult::blocked) break;
-                pending_tx_.reset();
+                pending_tx_.clear();
                 // A complete batch of rejected packets may have a valid tail.
                 if (result == Device::SendResult::accepted || count + 1 == 32) progress.repoll = true;
             }
@@ -122,8 +103,8 @@ export namespace cli::tailscale_endpoint {
         }) {}
         auto network() const -> std::optional<Network> { return link_.network(); }
         auto failed() const noexcept -> bool { return link_.failed(); }
-        auto bind_worker(void (*wake_fn)(void*) noexcept = nullptr, void* wake_ctx = nullptr)
-            -> std::optional<relay::MeshWorkerBinding> { return link_.bind_worker(wake_fn, wake_ctx); }
+        auto bind_worker(void (*wake_fn)(void*) noexcept = nullptr, void* wake_ctx = nullptr, std::string_view exit = {})
+            -> std::optional<relay::MeshWorkerBinding> { return link_.bind_worker(wake_fn, wake_ctx, exit); }
         auto unbind_worker(std::size_t worker_id) noexcept -> void { link_.unbind_worker(worker_id); }
         auto send(std::size_t worker_id, std::uint64_t generation, std::span<std::uint8_t const> packet) -> bool {
             return link_.send(worker_id, generation, packet);
@@ -137,13 +118,14 @@ export namespace cli::tailscale_endpoint {
         using Network = relay::MeshNetwork;
         std::shared_ptr<OutboundLink> target_;
         EndpointRegistry::Registration alias_reg_;
+        std::string exit_node_;
     public:
-        AliasedOutboundLink(std::shared_ptr<OutboundLink> target, EndpointRegistry::Registration alias_reg = {}) noexcept
-            : target_(std::move(target)), alias_reg_(std::move(alias_reg)) {}
+        AliasedOutboundLink(std::shared_ptr<OutboundLink> target, EndpointRegistry::Registration alias_reg = {}, std::string exit_node = {}) noexcept
+            : target_(std::move(target)), alias_reg_(std::move(alias_reg)), exit_node_(std::move(exit_node)) {}
         auto network() const -> std::optional<Network> { return target_->network(); }
         auto failed() const noexcept -> bool { return target_->failed(); }
         auto bind_worker(void (*wake_fn)(void*) noexcept = nullptr, void* wake_ctx = nullptr)
-            -> std::optional<relay::MeshWorkerBinding> { return target_->bind_worker(wake_fn, wake_ctx); }
+            -> std::optional<relay::MeshWorkerBinding> { return target_->bind_worker(wake_fn, wake_ctx, exit_node_); }
         auto unbind_worker(std::size_t worker_id) noexcept -> void { target_->unbind_worker(worker_id); }
         auto send(std::size_t worker_id, std::uint64_t generation, std::span<std::uint8_t const> packet) -> bool {
             return target_->send(worker_id, generation, packet);

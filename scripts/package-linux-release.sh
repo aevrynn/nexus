@@ -118,6 +118,7 @@ fi
 if [ -n "$TOOLS_BIN" ]; then
     PKG_NAME="nexus-tools-${VERSION}-linux-${ARCH}"
     stage_cli nxc "$TOOLS_BIN" "$STAGE/$PKG_NAME"
+    install -Dm0644 "$ROOT/packaging/systemd/nxc-acme.service" "$STAGE/$PKG_NAME/systemd/nxc-acme.service"
     write_archive "$PKG_NAME"
 fi
 

@@ -4,26 +4,23 @@
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wc23-extensions"
 #endif
-namespace control_api::embedded_dashboard_raw {
+namespace dashboard_assets {
     struct Entry {
         char const* route;
-        char const* mime;
         unsigned char const* data;
         std::size_t size;
         bool gzipped;
-        bool immutable;
     };
     inline constexpr unsigned char kAsset_0[] = {
-#embed "embedded_assets/assets__index-BCwoqPs9.js.gz"
+#embed "embedded_assets/assets__index-t_EyUXHW.js.gz"
     };
     inline constexpr unsigned char kAsset_1[] = {
 #embed "embedded_assets/index.html"
     };
     inline constexpr Entry kEntries[] = {
-        {"/assets/index-BCwoqPs9.js", "text/javascript; charset=utf-8", kAsset_0, sizeof(kAsset_0), true, true},
-        {"/index.html", "text/html; charset=utf-8", kAsset_1, sizeof(kAsset_1), false, false},
+        {"assets/index-t_EyUXHW.js", kAsset_0, sizeof(kAsset_0), true},
+        {"index.html", kAsset_1, sizeof(kAsset_1), false},
     };
-    inline constexpr std::size_t kEntryCount = sizeof(kEntries) / sizeof(kEntries[0]);
 }
 #if defined(__clang__)
 #pragma clang diagnostic pop

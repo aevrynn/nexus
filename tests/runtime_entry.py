@@ -42,7 +42,7 @@ def main():
                     if line.startswith("  ") and not line.startswith("   ")]
 
         management = {"generate", "workspace", "convert-config", "provider", "rule", "control",
-                      "service", "state", "system-proxy", "tools"}
+                      "service", "state", "system-proxy", "tools", "acme", "dashboard"}
         assert commands(binary, "nxp" if args.client else "nxd") == ["run", "check", "version"]
         for command in sorted(management):
             call(command, "--help", code=2)

@@ -49,9 +49,8 @@ collect_linux_packages() {
             required+=(/usr/include/nexus/core_c_api.h /usr/lib/sysusers.d/nexus.conf
                 /usr/lib/systemd/system/nxd.service /usr/lib/systemd/system/nxd@.service
                 /usr/share/polkit-1/rules.d/50-nexus.rules)
-        elif grep -Eq 'systemd|\.service$' <<< "$paths"; then
-            echo "FAIL: $file contains service files" >&2
-            return 1
+        elif [[ "$name" == nexus-tools ]]; then
+            required+=(/usr/lib/systemd/system/nxc-acme.service)
         fi
         for path in "${required[@]}"; do
             grep -qxF "$path" <<< "$paths" || { echo "FAIL: $file missing $path" >&2; return 1; }
@@ -72,6 +71,14 @@ collect_linux_packages() {
                 return 1
             fi
             owners[$path]="$name"
+            case "$path" in
+                */systemd/*|*.service|*/sysusers.d/*)
+                    for other in "${required[@]}"; do
+                        [[ "$path" == "$other" ]] && continue 2
+                    done
+                    echo "FAIL: $file contains unexpected service file $path" >&2
+                    return 1 ;;
+            esac
         done <<< "$paths"
         files+=("$file")
     done

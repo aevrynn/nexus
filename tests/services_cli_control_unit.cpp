@@ -404,13 +404,13 @@ routing {{
 
         logging::Runtime logs;
         cli::OptionalServicesRuntime rt;
-        // Batch 173: real runtime I/O for watchdog, sni-demux, acme, reverse-tunnel, tor, derp-server.
         config::ServicesConfig live_cfg = cfg->services;
         live_cfg.sni_demux->listen_port = 0;
         live_cfg.bridge.reset();
         auto started = rt.start(live_cfg, logs);
         require(started.has_value() && rt.active_count() == 6, started ? "6 services active" : started.error());
         rt.poll(1000, logs);
+        require(std::filesystem::is_empty(tmp_dir), "nxd never creates an ACME account or issuer lock");
         rt.stop();
 
         // Non-existent bridge physical interface fails closed and rolls back all prior services cleanly.

@@ -131,7 +131,7 @@ export namespace control_api::http_detail {
         if (max_out > 0 && out.size() > max_out) out = ": frame-truncated\n\n";
     }
 
-    inline auto render_stream_snapshot_frame(StreamKind kind, StreamSnapshotFn fetch_snap,
+    auto render_stream_snapshot_frame(StreamKind kind, StreamSnapshotFn fetch_snap,
         std::size_t max_page = kMaxConnectionsPerPage) -> std::string {
         if (kind == StreamKind::status) {
             return format_sse_frame("status",
@@ -315,7 +315,7 @@ export namespace control_api::http_detail {
         return out;
     }
 
-    inline auto render_probe_result_json(ParsedProbeWire const& r) -> std::string {
+    auto render_probe_result_json(ParsedProbeWire const& r) -> std::string {
         std::string out = std::format("{{\"outbound\":{},\"resolved_outbound\":{},\"state\":{},\"latency_ms\":",
             json_escape(r.outbound), json_escape(r.resolved), json_escape(r.state));
         if (r.latency_ms) out += std::to_string(*r.latency_ms);

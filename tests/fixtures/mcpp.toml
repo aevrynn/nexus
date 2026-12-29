@@ -1027,9 +1027,9 @@ kind = "bin"
 main = "../quic_mw_scale_unit.cpp"
 required_features = ["hy2-cli", "tuic", "quic-resumption", "test-bins"]
 
-[targets.embedded-dashboard-unit]
+[targets.dashboard-static-unit]
 kind = "bin"
-main = "../embedded_dashboard_unit.cpp"
+main = "../dashboard_static_unit.cpp"
 required_features = ["control-http", "test-bins"]
 
 [targets.control-ws-unit]

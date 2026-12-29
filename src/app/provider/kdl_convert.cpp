@@ -257,7 +257,7 @@ namespace provider {
         auto parsed = parse_subscription(input, opts.format, opts.allow_external_files);
         if (!parsed) return std::unexpected(parsed.error());
         auto doc = std::move(*parsed);
-        if (auto ok = apply_filter(doc.proxies, opts.filter); !ok) return std::unexpected(ok.error());
+        if (auto ok = apply_document_filter(doc, opts.filter); !ok) return std::unexpected(ok.error());
         if (doc.detected_format == ProviderFormat::singbox_json && doc.default_outbound.empty())
             return provider_error("cannot convert the first outbound selected by the implicit sing-box default");
         if (doc.proxies.empty() && doc.groups.empty() && !doc.builtin_outbounds_only)
@@ -292,6 +292,16 @@ namespace provider {
             if (!p.display_name.empty()) name_to_tag.try_emplace(p.display_name, p.tag);
             name_to_tag.try_emplace(p.tag, p.tag);
             emitted.emplace_back(p.tag, std::move(*kdl));
+        }
+        for (auto const& view : doc.tailscale_exits) {
+            auto parent = ep_kinds.find(view.endpoint_tag);
+            if (parent == ep_kinds.end() || parent->second != ProxyProtocol::tailscale)
+                return provider_error("missing Tailscale endpoint for ", view.display_name);
+            if (!valid_tags.insert(view.tag).second || !name_to_tag.emplace(view.display_name, view.tag).second ||
+                !name_to_tag.emplace(view.tag, view.tag).second)
+                return provider_error("ambiguous Tailscale exit tag: ", view.tag);
+            emitted.emplace_back(view.tag, "  reference " + kdl_quote_v2(view.tag) +
+                " endpoint=" + kdl_quote_v2(view.endpoint_tag) + " exit-node=" + kdl_quote_v2(view.exit_node) + "\n");
         }
         if (!doc.proxies.empty() && emitted.empty()) {
             std::string reason = doc.warnings.empty() ? "no valid proxies could be emitted" : doc.warnings.back();
@@ -371,6 +381,12 @@ namespace provider {
                 go << "    members";
                 for (auto const& m : rg.members) go << ' ' << kdl_emit::Quoted(m);
                 go << '\n';
+            }
+            if (g.type == "selector" && !g.selected.empty()) {
+                auto selected = resolve_member(g.selected);
+                if (!std::ranges::contains(rg.members, selected))
+                    return provider_error("missing selected member on ", g.name);
+                go.quoted_line("    selected ", selected);
             }
             for (auto const& u : g.use_providers) go.quoted_line("    use ", u);
             if (g.type == "url-test" || g.type == "fallback" || g.type == "load-balance") {

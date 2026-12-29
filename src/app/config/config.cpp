@@ -46,6 +46,7 @@ namespace config {
     auto parse_physical_outbound(kdl::Node const&, std::string const&, std::string_view, Config&,
                                  std::optional<std::string>&, std::optional<std::string>&)
         -> std::expected<bool, std::string>;
+    auto bind_endpoint_references(g::KdlDocument const&, Config&) -> std::expected<void, std::string>;
     auto append_endpoint(g::KdlNode const&, std::vector<NamedEndpoint>&) -> std::expected<void, std::string>;
     auto validate_outbounds(Config&, std::span<std::uint8_t const>) -> std::expected<void, std::string>;
     auto bind_indexed_dependencies(Config&, std::string_view, std::optional<std::string> const&)
@@ -156,8 +157,9 @@ namespace config {
             } else if (node.name == "outbound") {
                 auto name = argument(node);
                 auto type = text_property(node, "type");
-                if (!name || !valid_name(*name) || !type || node.properties.size() != 1)
+                if (!name || !valid_name(*name) || !type || (*type != "reference" && node.properties.size() != 1))
                     return error("outbound requires a name and type");
+                if (*type == "reference") continue;
                 if (*type == "selector" || *type == "fallback" || *type == "url-test" || *type == "load-balance") {
                     auto selector = parse_outbound_selector(node, *name, *type);
                     if (!selector) return std::unexpected(std::move(selector.error()));
@@ -176,6 +178,7 @@ namespace config {
                 route = std::move(*parsed);
             } else return error("unsupported configuration node: " + node.name);
         }
+        if (auto bound = bind_endpoint_references(*document, result); !bound) return std::unexpected(std::move(bound.error()));
         if (result.workers > 16 && std::ranges::any_of(result.endpoints, [](auto const& ep) { return ep.kind == EndpointKind::tailscale; }))
             return error("Tailscale endpoint supports at most 16 workers");
         if (auto applied=apply_state_options(result); !applied) return std::unexpected(applied.error());

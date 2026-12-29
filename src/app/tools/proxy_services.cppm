@@ -36,13 +36,6 @@ namespace cli::cert_provider_detail {
         -> std::expected<std::uint64_t, std::string>;
     auto credential_generation(std::shared_ptr<void> const&) noexcept -> std::uint64_t;
     auto load_persisted_cert_bundle(std::string_view dir) -> std::optional<IssuedCertBundle>;
-    auto save_persisted_cert_bundle(std::string_view dir, IssuedCertBundle const& bundle)
-        -> std::expected<void, std::string>;
-    auto issue_dns01_cert_bundle(
-        std::string_view directory_url, std::string_view state_dir, std::string_view ca_file,
-        std::vector<std::string> const& domains, std::int64_t renew_before_seconds,
-        functional::function_ref<bool(std::string_view domain, std::string_view txt)> publish_dns01,
-        std::stop_token stop) -> std::expected<IssuedCertBundle, std::string>;
 }
 
 export namespace cli {
@@ -136,6 +129,8 @@ export namespace cli {
             std::span<config::CertificateProviderConfig const> providers,
             CertificateProviderScope const& scope,
             logging::Runtime&) -> std::expected<void, std::string>;
+        [[nodiscard]] auto acme_control(std::span<std::string_view const> args, std::string_view control_socket)
+            -> std::expected<std::string, std::string>;
         auto push_handle(ServiceHandle handle) -> void { services_.push_back(std::move(handle)); }
         auto poll(std::uint64_t now_ms, logging::Runtime&) noexcept -> void;
         auto stop() noexcept -> void;
@@ -146,7 +141,13 @@ export namespace cli {
         -> std::expected<ServiceHandle, std::string>;
     auto init_sni_demux_service(config::SniDemuxConfig const&, logging::Runtime&)
         -> std::expected<ServiceHandle, std::string>;
-    auto init_acme_service(config::AcmeServiceConfig const&, logging::Runtime&, AcmeHooks hooks = {})
+    [[nodiscard]] auto acme_cache_dir(std::string_view root, std::string_view socket, std::string_view domain) -> std::string;
+    auto init_acme_consumer(config::AcmeServiceConfig const&, logging::Runtime&, AcmeHooks hooks = {})
+        -> std::expected<ServiceHandle, std::string>;
+    using DnsChallengePublisher = functional::function_ref<bool(std::string_view, std::string_view)>;
+    auto renew_acme_service(ServiceHandle&, std::stop_token, std::optional<DnsChallengePublisher> = {})
+        -> std::expected<void, std::string>;
+    auto init_acme_service(config::AcmeServiceConfig const&, logging::Runtime&)
         -> std::expected<ServiceHandle, std::string>;
     auto init_tailscale_certificate_provider(config::CertificateProviderConfig const&, logging::Runtime&,
         std::shared_ptr<void> shared_credential = {}) -> std::expected<ServiceHandle, std::string>;
@@ -177,9 +178,6 @@ export namespace cli {
         ServiceHandle&, std::string_view domain, std::string_view txt_value,
         std::chrono::steady_clock::time_point deadline,
         functional::move_only_function<void(std::expected<void, std::string>)> done) -> void;
-    auto tailscale_cert_provider_configure_acme(
-        ServiceHandle&, std::string directory_url, std::string ca_file = {},
-        std::int64_t renew_before_seconds = 30 * 24 * 3600) -> void;
     [[nodiscard]] auto tor_signal_newnym(ServiceHandle&) -> std::expected<void, std::string>;
     [[nodiscard]] auto tor_query_bootstrap(ServiceHandle&) -> std::expected<int, std::string>;
     [[nodiscard]] auto derp_bound_port(ServiceHandle const&) noexcept -> std::uint16_t;

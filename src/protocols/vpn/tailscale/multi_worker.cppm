@@ -55,8 +55,29 @@ export namespace tailscale {
         static constexpr std::size_t default_max_tracked_flows = Options::default_max_tracked_flows;
         static constexpr std::size_t max_queue_cap = 1u << 16;
 
+        // Preserve the binding across queued and backpressured packets. A new
+        // registration in the same slot always gets a distinct owner.
+        class Binding {
+            std::atomic_bool active_{true};
+            friend class MultiWorkerMeshHub;
+        public:
+            std::string const exit_node;
+            explicit Binding(std::string_view exit) : exit_node(exit) {}
+            [[nodiscard]] auto active() const noexcept -> bool { return active_.load(std::memory_order_acquire); }
+        };
+        struct OutboundPacket {
+            std::vector<std::uint8_t> bytes;
+            std::shared_ptr<Binding const> owner;
+
+            auto clear() noexcept -> void {
+                bytes.clear();
+                owner.reset();
+            }
+        };
+
+        template<class Slot>
         class PacketRing {
-            std::vector<std::vector<std::uint8_t>> slots_;
+            std::vector<Slot> slots_;
             std::size_t limit_ = 0, mask_ = 0, head_ = 0, count_ = 0;
         public:
             explicit PacketRing(std::size_t cap = 0) noexcept : limit_(cap) {}
@@ -69,38 +90,48 @@ export namespace tailscale {
                 for (std::size_t i = 0; i < count_; ++i) slots_[(head_ + i) & mask_].clear();
                 head_ = count_ = 0;
             }
-            auto push(auto&& pkt) -> bool {
+            auto push(auto&& fill) -> bool {
                 if (count_ >= limit_) return false;
                 if (slots_.empty()) {
                     auto sz = std::bit_ceil(std::max<std::size_t>(limit_, 2));
                     slots_.resize(sz);
                     mask_ = sz - 1;
                 }
-                auto& dst = slots_[(head_ + count_) & mask_];
-                if constexpr (std::same_as<decltype(pkt), std::vector<std::uint8_t>&&>)
-                    dst = std::move(pkt);
-                else
-                    dst.assign(pkt.begin(), pkt.end());
+                fill(slots_[(head_ + count_) & mask_]);
                 ++count_;
                 return true;
             }
-            auto pop() -> std::optional<std::vector<std::uint8_t>> {
-                if (!count_) return std::nullopt;
-                auto pkt = std::move(slots_[head_]);
+            // Swap the drained TX buffer back into the ring on the next
+            // pop. Steady-state bursts can reuse capacity across rotations.
+            auto pop(Slot& out) -> bool {
+                if (!count_) return false;
+                std::swap(out, slots_[head_]);
                 head_ = (head_ + 1) & mask_;
                 --count_;
-                return pkt;
+                return true;
             }
         };
 
         struct WorkerQueue {
-            PacketRing inbound;
+            PacketRing<std::vector<std::uint8_t>> inbound;
             void (*wake_fn)(void*) noexcept = nullptr;
             void* wake_ctx = nullptr;
-            bool registered = false;
+            std::shared_ptr<Binding> binding;
+            std::uint32_t id = 0;
         };
 
     private:
+        // Shared source-port ownership stores a uint32_t worker identifier.
+        // Keep its low bits for O(1) slot lookup and retire slots before wrap.
+        static constexpr std::uint32_t id_stride = 1u << 16;
+        static constexpr auto invalid_id = std::numeric_limits<std::uint32_t>::max();
+        auto lookup(std::size_t worker_id) noexcept -> WorkerQueue* {
+            auto index = worker_id % id_stride;
+            if (index >= workers_.size()) return nullptr;
+            auto& w = workers_[index];
+            return w.binding && w.id == worker_id ? &w : nullptr;
+        }
+
         mutable std::mutex mutex_;
         std::size_t worker_count_ = 1;
         std::size_t outbound_cap_ = default_outbound_cap;
@@ -110,7 +141,7 @@ export namespace tailscale {
         std::optional<Network> network_;
         std::optional<std::uint64_t> device_generation_;
         std::uint64_t revision_ = 0;
-        PacketRing outbound_;
+        PacketRing<OutboundPacket> outbound_;
         containers::FlatHashMap<FlowKey, std::size_t, FlowKeyHash> flow_owner_;
         std::deque<FlowKey> flow_order_;
         std::shared_ptr<magic_dns::Resolver> magic_dns_;
@@ -172,11 +203,8 @@ export namespace tailscale {
               outbound_cap_(std::clamp<std::size_t>(options.outbound_cap, 1, max_queue_cap)),
               worker_rx_cap_(std::clamp<std::size_t>(options.worker_rx_cap, 1, max_queue_cap)),
               max_tracked_flows_(std::clamp<std::size_t>(options.max_flows, 1, 1u << 20)),
-              workers_(worker_count_),
               outbound_(outbound_cap_),
-              magic_dns_(resolver ? std::move(resolver) : std::make_shared<magic_dns::Resolver>()) {
-            for (auto& w : workers_) w.inbound.set_limit(worker_rx_cap_);
-        }
+              magic_dns_(resolver ? std::move(resolver) : std::make_shared<magic_dns::Resolver>()) {}
 
         [[nodiscard]] auto worker_count() const noexcept -> std::size_t { return worker_count_; }
         [[nodiscard]] auto outbound_cap() const noexcept -> std::size_t { return outbound_cap_; }
@@ -211,27 +239,37 @@ export namespace tailscale {
             return std::min(idx, worker_count_ - 1);
         }
 
-        auto register_worker(std::size_t worker_id, void (*wake_fn)(void*) noexcept = nullptr,
-                             void* wake_ctx = nullptr) -> bool {
-            if (worker_id >= 65536u) return false;
+        [[nodiscard]] auto bind_worker(void (*wake_fn)(void*) noexcept = nullptr,
+                                       void* wake_ctx = nullptr, std::string_view exit_node = {})
+            -> std::optional<std::size_t> {
+            auto binding = std::make_shared<Binding>(exit_node);
             std::lock_guard lock(mutex_);
-            while (workers_.size() <= worker_id) {
+            auto it = std::ranges::find_if(workers_, [](auto const& w) { return !w.binding && w.id != invalid_id; });
+            if (it == workers_.end()) {
+                if (workers_.size() >= id_stride) return {};
+                auto id = static_cast<std::uint32_t>(workers_.size());
                 workers_.emplace_back();
-                workers_.back().inbound.set_limit(worker_rx_cap_);
+                it = std::prev(workers_.end());
+                it->id = id;
+                it->inbound.set_limit(worker_rx_cap_);
             }
-            workers_[worker_id].registered = true;
-            workers_[worker_id].wake_fn = wake_fn;
-            workers_[worker_id].wake_ctx = wake_ctx;
-            return true;
+            it->wake_fn = wake_fn;
+            it->wake_ctx = wake_ctx;
+            it->binding = std::move(binding);
+            return it->id;
         }
 
         auto unregister_worker(std::size_t worker_id) noexcept -> void {
             std::lock_guard lock(mutex_);
-            if (worker_id >= workers_.size()) return;
-            workers_[worker_id].registered = false;
-            workers_[worker_id].wake_fn = nullptr;
-            workers_[worker_id].wake_ctx = nullptr;
-            workers_[worker_id].inbound.clear();
+            auto* w = lookup(worker_id);
+            if (!w) return;
+            w->binding->active_.store(false, std::memory_order_release);
+            w->binding.reset();
+            w->id = w->id >= invalid_id - id_stride ? invalid_id : w->id + id_stride;
+            w->wake_fn = nullptr;
+            w->wake_ctx = nullptr;
+            w->inbound.clear();
+            if (tx_wake_fn_) tx_wake_fn_(tx_wake_ctx_);
         }
 
         auto set_tx_wake(void (*fn)(void*) noexcept, void* ctx) noexcept -> void {
@@ -248,7 +286,7 @@ export namespace tailscale {
         }
 
         auto wake_all_workers_locked() noexcept -> void {
-            for (auto& w : workers_) if (w.registered && w.wake_fn) w.wake_fn(w.wake_ctx);
+            for (auto& w : workers_) if (w.binding && w.wake_fn) w.wake_fn(w.wake_ctx);
         }
 
         auto mark_failed() noexcept -> void {
@@ -296,19 +334,22 @@ export namespace tailscale {
         [[nodiscard]] auto send_from_worker(std::size_t worker_id, std::uint64_t revision,
                                             std::span<std::uint8_t const> packet) -> bool {
             std::lock_guard lock(mutex_);
-            if (worker_id >= workers_.size() || !network_ || network_->revision != revision)
-                return false;
+            auto* w = lookup(worker_id);
+            if (!w || !network_ || network_->revision != revision) return false;
             bool const notify = outbound_.empty();
-            if (!outbound_.push(packet)) return false;
+            if (!outbound_.push([&](OutboundPacket& slot) {
+                slot.bytes.assign(packet.begin(), packet.end());
+                slot.owner = w->binding;
+            })) return false;
             if (auto flow = parse_flow(packet, true)) record_flow_locked(*flow, worker_id);
             if (notify && tx_wake_fn_) tx_wake_fn_(tx_wake_ctx_);
             return true;
         }
 
         // Called by the Tailscale device I/O thread to drain outbound packets.
-        [[nodiscard]] auto pop_outbound() -> std::optional<std::vector<std::uint8_t>> {
+        [[nodiscard]] auto pop_outbound(OutboundPacket& out) -> bool {
             std::lock_guard lock(mutex_);
-            return outbound_.pop();
+            return outbound_.pop(out);
         }
 
         // Called by the Tailscale device I/O thread to route an inbound decrypted IP packet
@@ -330,15 +371,19 @@ export namespace tailscale {
                     target = it->second;
                 } else {
                     if (port_owner_fn_) target = port_owner_fn_(port_owner_ctx_, flow->protocol, flow->local_port);
-                    if (!target) target = owner_of_local_port(flow->local_port);
+                    else target = owner_of_local_port(flow->local_port);
                 }
             }
-            if (!target && worker_count_ == 1) target = 0;
-            if (!target || *target >= workers_.size()) return false;
-            auto& q = workers_[*target];
-            bool const notify = q.inbound.empty();
-            if (!q.inbound.push(std::forward<decltype(packet)>(packet))) return false;
-            if (notify && q.wake_fn) q.wake_fn(q.wake_ctx);
+            if (!target && !port_owner_fn_ && worker_count_ == 1) target = 0;
+            auto* q = target ? lookup(*target) : nullptr;
+            if (!q) return false;
+            bool const notify = q->inbound.empty();
+            if (!q->inbound.push([&](auto& slot) {
+                if constexpr (std::same_as<decltype(packet), std::vector<std::uint8_t>&&>)
+                    slot = std::move(packet);
+                else slot.assign(packet.begin(), packet.end());
+            })) return false;
+            if (notify && q->wake_fn) q->wake_fn(q->wake_ctx);
             return true;
         }
 
@@ -347,9 +392,11 @@ export namespace tailscale {
         [[nodiscard]] auto receive_for_worker(std::size_t worker_id, std::uint64_t revision)
             -> std::optional<std::vector<std::uint8_t>> {
             std::lock_guard lock(mutex_);
-            if (worker_id >= workers_.size() || !network_ || network_->revision != revision)
+            auto* w = lookup(worker_id);
+            std::vector<std::uint8_t> result;
+            if (!w || !network_ || network_->revision != revision || !w->inbound.pop(result))
                 return std::nullopt;
-            return workers_[worker_id].inbound.pop();
+            return result;
         }
     };
 }

@@ -22,7 +22,7 @@ OpenWrt 将启动脚本切换到 `/etc/init.d/nxd`，按原设置恢复开机启
 Linux 发布版使用静态 `musl + mimalloc` 内核。服务端支持全部协议和入站。启动时默认自动选择 `io_uring`，在旧内核或受限容器中回退到 `epoll`。也可以用 `NEXUS_IO_BACKEND=epoll` 显式选择后端。
 
 - 默认构建全协议 `nxd`。服务入口提供 `run`、`check`、`version`，并保留 systemd 停机清理所需的 `--cleanup-tun`。PGO 只用于转发内核，`nxc` 由 `build-linux-musl-mimalloc.sh --tools-only` 单独生成。无需 PGO 时可向同一脚本传入 `--split-tools` 一次构建 `nxd` 和 `nxc`。
-- `nxc` 提供 `rule`、`control`、`state`、`generate`、`tools`、`convert-config`、`workspace`、`provider`、`system-proxy`、`service` 和 `version`。例如，用 `nxc generate uuid` 生成 UUID，用 `nxc control /run/nexus/control.sock status` 查询已配置的本地控制端点。
+- `nxc` 提供 `acme`、`dashboard`、`rule`、`control`、`state`、`generate`、`tools`、`convert-config`、`workspace`、`provider`、`system-proxy`、`service` 和 `version`。例如，用 `nxc generate uuid` 生成 UUID，用 `nxc control /run/nexus/control.sock status` 查询已配置的本地控制端点。
 - `--client-only` 单独构建桌面私有内核，安装到 `/usr/lib/nexus-desktop/nxp`，由桌面程序 `nxui` 托管。体积记录见[独立内核体积](../docs/operations/benchmarks.md#独立内核体积)。
 - `build-core-pgo.sh` 默认启用 `io-uring` 和两阶段 LLVM PGO，可分别通过 `--no-io-uring`、`--no-pgo` 关闭。
 - 全局链接固定校验的 `mimalloc 3.7.3`（`MI_MALLOC_OVERRIDE=1` + `MI_LIBC_MUSL=1`）并将 `musl` 默认线程栈提升至 `2 MiB`（`GNU_STACK` `RW` 不可执行 + Full RELRO）。
@@ -49,7 +49,7 @@ pwsh -File scripts/build-core-pgo.ps1 -Out target/windows-x64/nxd.exe
 | 软件包 | 安装路径与内容 | Systemd 服务单元 | 是否拥有 `/usr/bin/nxd` |
 | --- | --- | --- | --- |
 | **`nexus`**（独立内核） | `/usr/bin/nxd`（全量静态 PGO 内核）、`/usr/include/nexus/core_c_api.h`、`/usr/lib/sysusers.d/nexus.conf`（静态 `User=nexus`）、`/usr/share/polkit-1/rules.d/50-nexus.rules`（`systemd-resolved` 授权）、Bash/Zsh/Fish 补全、文档 | **包含** `/usr/lib/systemd/system/nxd.service` 与 `nxd@.service` | **是** |
-| **`nexus-tools`**（可选管理工具） | `/usr/bin/nxc`、对应的 Bash/Zsh/Fish 补全、`/usr/share/doc/nexus-tools/` | 否 | 否 |
+| **`nexus-tools`**（可选管理工具） | `/usr/bin/nxc`、对应的 Bash/Zsh/Fish 补全、`/usr/share/doc/nexus-tools/` | 可选的 `/usr/lib/systemd/system/nxc-acme.service` | 否 |
 | **`nexus-desktop`**（桌面 GUI） | `/usr/bin/nxui`、`/usr/lib/nexus-desktop/nxp`（私有 `--client-only` 静态 PGO 内核）、可选 `/usr/lib/nexus-desktop/libslint_cpp.so`、`/usr/share/applications/nexus-desktop.desktop`、`/usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg`、文档 | **严格不包含** | **否** |
 
 Linux 的[桌面入口](desktop/nexus-desktop.desktop)使用 `nexus-desktop` 图标。Linux 和 macOS 打包共用[桌面源图](../desktop/ui/icons/nexus-prism.svg)，安装时命名为 `nexus-desktop.svg`。
@@ -110,16 +110,28 @@ bash scripts/package-linux-arch.sh \
 
 ## 3. Linux `systemd` 单元与 OpenWrt `procd`
 
-- **systemd**：[systemd/nxd.service](systemd/nxd.service)（读取 `/etc/nexus/config.kdl`）、[systemd/nxd@.service](systemd/nxd@.service)（多实例隔离 `/etc/nexus/%i.kdl` 与 `StateDirectory`/`CacheDirectory`/`RuntimeDirectory`）、[systemd/nexus-sysusers.conf](systemd/nexus-sysusers.conf)（安装至 `/usr/lib/sysusers.d/nexus.conf` 自动创建静态 `nexus` 系统用户，确保 `/etc/nexus/` 下 `0600` 凭据文件满足属主校验）及 [systemd/nexus.rules](systemd/nexus.rules)（安装至 `/usr/share/polkit-1/rules.d/50-nexus.rules` 授予 `nexus` 用户调用 `systemd-resolved` D-Bus 的权限）。启用 `User=nexus`、`Group=nexus`、`CAP_NET_BIND_SERVICE`、`CAP_NET_ADMIN`、`ProtectSystem=strict`、`ProtectKernelTunables=no`（保障 `strict-route`/`auto-redirect` 调整 `rp_filter`）、`ProtectKernelLogs=yes` 与原生 `ExecStartPre`/`ExecReload` 配置预检。仅由 `nexus` 独立内核包与 Linux Core 压缩包分发。
+- **systemd**：[systemd/nxd.service](systemd/nxd.service)（读取 `/etc/nexus/config.kdl`）、[systemd/nxd@.service](systemd/nxd@.service)（多实例隔离 `/etc/nexus/%i.kdl` 与 `StateDirectory`/`CacheDirectory`/`RuntimeDirectory`）、[systemd/nexus-sysusers.conf](systemd/nexus-sysusers.conf)（安装至 `/usr/lib/sysusers.d/nexus.conf` 自动创建静态 `nexus` 系统用户）及 [systemd/nexus.rules](systemd/nexus.rules)（安装至 `/usr/share/polkit-1/rules.d/50-nexus.rules` 授予 `nexus` 用户调用 `systemd-resolved` D-Bus 的权限）。启用 `User=nexus`、`Group=nexus`、`CAP_NET_BIND_SERVICE`、`CAP_NET_ADMIN`、`ProtectSystem=strict`、`ProtectKernelTunables=no`（保障 `strict-route`/`auto-redirect` 调整 `rp_filter`）、`ProtectKernelLogs=yes` 与原生 `ExecStartPre`/`ExecReload` 配置预检。仅由 `nexus` 独立内核包与 Linux Core 压缩包分发。
 - **OpenWrt**：[openwrt/nxd.init](openwrt/nxd.init)（安装至 `/etc/init.d/nxd`，`USE_PROCD=1`、`respawn 3600 5 5`、易失状态隔离至 `/tmp/nexus`）与 [openwrt/Makefile](openwrt/Makefile)（兼容 `.apk`/`.ipk`，推荐搭配静态 `musl` 内核）。
 - [压缩包脚本](../scripts/package-linux-release.sh) 按传入的二进制分别产出 `nexus-<ver>-linux-<arch>.tar.gz`、`nexus-tools-<ver>-linux-<arch>.tar.gz` 和 `nexus-desktop-<ver>-linux-<arch>.tar.gz`，每个压缩包都有单独的 `.sha256` 文件。只传 `--tools-bin` 可单独打包工具。
 
 ---
 
+### 可选的证书自动续期
+
+`nexus-tools` 软件包和工具压缩包提供 [nxc-acme.service](systemd/nxc-acme.service)。单元默认关闭，使用 `nexus` 包创建的系统账号和 `/var/lib/nexus` 状态目录，执行 `nxc acme watch -c /etc/nexus/config.kdl`。手动部署压缩包时需先创建对应账号并安装单元。
+
+配置 ACME 或 Tailscale 证书后，用 `systemctl enable --now nxc-acme.service` 启用自动续期。单元不会启动 `nxd`。Tailscale 证书需要运行中的端点和本地控制套接字。建议将 `state-dir` 放在 `/var/lib/nexus` 下。未指定状态目录的 Tailscale 端点会在控制套接字旁缓存证书，默认的 `/run/nexus` 随服务停止而清空。自定义状态目录需让 `nexus` 账号可写，并通过 `systemctl edit nxc-acme.service` 在 `[Service]` 下为已有目录追加 `ReadWritePaths=`。HTTP-01 和 TLS-ALPN-01 独立验证需预留监听端口。
+
+签发失败由 `nxc` 重试，异常退出后 systemd 等待 60 秒重启。用 `journalctl -u nxc-acme.service` 查看日志。修改续期配置后执行 `systemctl restart nxc-acme.service`。如已启用，移除工具包前执行 `systemctl disable --now nxc-acme.service`。仅需单次续期时可在同一账号下独立运行 `nxc acme renew -c /etc/nexus/config.kdl`，避免与常驻任务同时写入。
+
+### Web 控制台
+
+用 `nxc dashboard export /var/lib/nexus/dashboard` 将页面导出到尚不存在的目录。确保 `nexus` 账号可读取该目录和文件，在 HTTP 控制端点设置 `dashboard-root="/var/lib/nexus/dashboard"`。更新页面时导出到新目录，再切换配置。
+
 ## 4. macOS、Windows、Android 与 Web 发行打包
 
 - **macOS（`arm64`）**：[scripts/package-macos-release.sh](../scripts/package-macos-release.sh) 产出独立 CLI 压缩包 `nexus-<ver>-darwin-arm64.tar.gz`（含 `bin/nxd`、[launchd/org.nexus.core.daemon.plist](launchd/org.nexus.core.daemon.plist)，CLI 服务独占 `org.nexus.core.daemon` / `org.nexus.core.daemon.<name>` 与 Shell 补全）及 `Nexus.app` 应用包（`Contents/MacOS/Nexus` + `Contents/Helpers/nxp` + `Contents/Library/LaunchDaemons/org.nexus.apple.daemon.plist`（含 `BundleProgram` 指向 `Contents/Helpers/nxp`），并在存在 `apple/Frameworks/NexusCore.xcframework` 时自动嵌入 `Contents/Frameworks/NexusCoreC.framework` + ad-hoc 签名，产出 `.app.zip` 与 `.dmg`）。
 - **Windows 运行库**。独立内核和桌面端需要 [Microsoft Visual C++ v14 x64 运行库](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)。提示缺少 `VCRUNTIME140` 或 `MSVCP140` 时，请安装或更新微软提供的 x64 版本。桌面端还需保留压缩包内的 `slint_cpp.dll`。
-- **Windows（`amd64`）**：[scripts/package-windows-release.ps1](../scripts/package-windows-release.ps1) 产出独立内核包 `nexus-<ver>-windows-amd64.zip`（含 `nxd.exe` 和 [windows/install-service.ps1](windows/install-service.ps1)）与桌面端包 `nexus-desktop-<ver>-windows-amd64.zip`（含 `nxui.exe`、同目录私有 `nxp.exe`、可选 `nexus-tun-helper.exe` 与 `slint_cpp.dll`）。
+- **Windows（`amd64`）**：[scripts/package-windows-release.ps1](../scripts/package-windows-release.ps1) 产出独立内核包 `nexus-<ver>-windows-amd64.zip`（含 `nxd.exe` 和 [windows/install-service.ps1](windows/install-service.ps1)）与桌面端包 `nexus-desktop-<ver>-windows-amd64.zip`（含 `nxui.exe`、同目录私有 `nxp.exe`、可选 `nexus-tun-helper.exe` 与 `slint_cpp.dll`）。手动打包桌面端时必须通过 `-ClientBinary` 提供私有客户端内核。
 - **Shell 自动补全**：[completions/nxd.bash](completions/nxd.bash)、[completions/_nxd](completions/_nxd)、[completions/nxd.fish](completions/nxd.fish)。
 - [跨平台 CI](../.github/workflows/ci-cross-platform.yml) 和[发布工作流](../.github/workflows/release.yml) 仅在手动触发并选择 Apple 运行器后构建 macOS 产物。`v*` 标签发布包含 Linux、Windows、Android 和 Web 产物。发布目录中的 `SOURCE_COMMIT` 标识源码提交，`SHA256SUMS` 覆盖本次归档的各个文件。

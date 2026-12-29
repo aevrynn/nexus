@@ -32,6 +32,11 @@
 - **子节点**（可重复）：`rule "<host-pattern>" upstream="<host:port>" [alpn="<alpn>"]`。按声明顺序匹配主机名和可选的 ALPN，未命中时转发至 `fallback-upstream`。
 
 ### 1.4 `acme`（自动化证书签发与续期，保留 `certificate-provider "acme"`）
+
+签发和续期由 `nxc acme watch -c /etc/nexus/config.kdl` 负责，也可启用 `nxc-acme.service`。改动配置后重启签发任务。普通 ACME 证书写入 `state-dir/credential.pem`，`nxd` 会热加载。首次签发前对应 TLS 握手不可用，续期失败时保留原有证书。HTTP-01 和 TLS-ALPN-01 验证期间要让出配置的挑战端口。
+
+Tailscale 证书签发依赖 Linux 本地 `control-socket`。两个程序需以同一用户运行。证书存放在端点状态目录的 `certs` 下，未指定状态目录时使用套接字所在目录的 `certs`。
+
 - **必填属性**：`directory-url`（ACME 目录 URL）、`state-dir`（绝对目录路径）；**必填子节点**：至少 1 条 `domain "<fqdn>"`。
 - **可选属性**：
   - `email`（联系邮箱）、`challenge`（`"http-01"` \| `"tls-alpn-01"` \| `"dns-01"`，默认 `"http-01"`）
@@ -131,7 +136,7 @@ services {
 | `http-listen` | `"ipv4:port"` 或 `"[ipv6]:port"`（必须为数值 IP） | 未设置 | 启用 HTTP/1.1 + SSE + WebSocket 控制面；**非回环监听强制要求 `bearer-token-file`**。 |
 | `bearer-token-file` | 绝对文件路径（内容 `16..512` 字节） | 未设置 | 需 `http-listen`。 |
 | `metrics` | `#bool` | `#false` | 需 `http-listen`；启用 OpenMetrics `/metrics`（需 `metrics-openmetrics` 特性）。 |
-| `dashboard-root` | `"embedded"` 或不含 `..` 的目录路径 | `""`（关闭） | 需 `http-listen`；`"embedded"` 托管内置单包 Web 控制台。 |
+| `dashboard-root` | 不含 `..` 的非空目录路径 | 省略时关闭 | 需 `http-listen` 和 `control-http`。可用 `nxc dashboard export /srv/nexus-ui` 创建静态目录，详见 [Web 控制台](../reference/control-api-streams.md#6-web-控制台-dashboard-root)。 |
 | `cors-allow-origin` | 逗号分隔属性和/或子节点 `cors-allow-origin "<o1>" "<o2>"` | 空 | 需 `http-listen`；仅允许 `"*"` 或精确 `http(s)://host[:port]`（无路径/查询/片段）。 |
 | `max-connections-per-page` | `0`（不限）或 `>= 1` | `4096` | 需 `http-listen`；`/v1/connections` 单页上限。 |
 | `max-total-out-bytes` | `0`（不限）或 `>= 65536` | `268435456`（256 MiB） | 需 `http-listen`；控制面全局总出队缓冲上限。 |

@@ -1,6 +1,6 @@
 # Nexus
 
-Nexus 是用 C++26 编写的代理内核和多端客户端。独立内核 `nxd` 使用 KDL 配置，可作为客户端或服务端运行。日常连接可以使用桌面、Android、Apple 客户端或内置 Web 控制台。
+Nexus 是用 C++26 编写的代理内核和多端客户端。独立内核 `nxd` 使用 KDL 配置，可作为客户端或服务端运行。日常连接可以使用桌面、Android、Apple 客户端或 Web 控制台。
 
 [下载发行版](https://github.com/aevrynn/nexus/releases/latest) · [文档导航](docs/README.md) · [配置示例](docs/configuration/examples/README.md) · [协议支持](docs/planning/proxy-kernel-support-matrix.md) · [构建与打包](docs/build/mcpp-workspace.md) · [变更记录](CHANGELOG.md)
 
@@ -39,7 +39,7 @@ Nexus 是用 C++26 编写的代理内核和多端客户端。独立内核 `nxd` 
 | [Linux 与 Windows 桌面](desktop/README.md) | 启动 `nxui`，使用随包内核 `nxp`，或[连接本机服务](desktop/README.md#连接已有服务)。 |
 | [Android](android/README.md) | 通过系统 `VpnService` 接管流量，支持快捷设置。 |
 | [macOS 与 iOS](apple/README.md) | 使用 SwiftUI 客户端和系统隧道扩展。安装要求见平台说明。 |
-| [Web 控制台](web/README.md) | 在已启用 HTTP 控制面的内核上使用内置仪表盘。 |
+| [Web 控制台](web/README.md) | 用 `nxc dashboard export <新目录>` 导出页面，将 `dashboard-root` 指向该目录。 |
 
 ## 配置和运维
 

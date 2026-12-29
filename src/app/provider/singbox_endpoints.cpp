@@ -137,10 +137,11 @@ namespace provider::detail {
         auto type = lower_ascii(get_str(ep, "type"));
         auto tag_raw = clean_display_name(get_str(ep, "tag"));
         ParsedProxy p{};
-        p.ep_system = get_bool(ep, "system");
+        p.ep_system = get_bool(ep, type == "tailscale" ? "system_interface" : "system");
         if (p.ep_system && !allow_external_files)
             return provider_error("kernel TUN endpoint (system=true) is not allowed in untrusted subscription");
-        p.ep_interface_name = allow_external_files ? first_str(ep, {"name", "interface_name"}) : std::string{};
+        if (allow_external_files)
+            p.ep_interface_name = type == "tailscale" ? get_str(ep, "system_interface_name") : first_str(ep, {"name", "interface_name"});
         p.ep_on_demand = get_bool(ep, "on_demand");
         if (auto lp = valid_port(ep.get("listen_port"))) p.ep_listen_port = *lp;
         if (auto const* ito = ep.get("idle_timeout_s") ? ep.get("idle_timeout_s") : (ep.get("l3_idle_timeout_s") ? ep.get("l3_idle_timeout_s") : ep.get("idle_timeout"));

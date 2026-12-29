@@ -255,6 +255,7 @@ namespace cli {
             auto prepared=server.add_tcp_proxy(named.config);
             if (auto result=registration.finish(prepared,named.config.detour_index,"TCP proxy configuration: "); !result) return result;
         }
+        cli::tailscale_outbound::ExitLinks exits;
         auto endpoint_index=proxies+2;
         for (auto const& ep : config.endpoints) {
             if (!ep.is_routable()) continue;
@@ -267,7 +268,7 @@ namespace cli {
                 break;
             case config::EndpointKind::tailscale:
                 if (auto r = cli::tailscale_outbound::prepare_one(server, std::get<config::TailscaleEndpoint>(ep.config), ep.name,
-                        config.dns ? &*config.dns : nullptr, config_generation); !r)
+                        config.dns ? &*config.dns : nullptr, config_generation, &exits); !r)
                     return configuration_error("Tailscale endpoint configuration: ",r.error());
                 break;
             case config::EndpointKind::openvpn_client:

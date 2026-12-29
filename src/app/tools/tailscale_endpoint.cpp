@@ -400,6 +400,7 @@ namespace cli::tailscale_endpoint {
             tailscale::wireguard_tun::Options dev_opts{userspace_mode ? std::string_view{} : std::string_view(out.config->interface),
                 out.config->listen, protected_endpoints, out.config->mtu, out.config->accept_routes, 0,
                 detoured ? false : out.config->discover_paths, detoured ? std::nullopt : out.config->stun_server};
+            dev_opts.exit_nodes = out.config->exit_nodes;
             dev_opts.exit_node_name = out.config->exit_node_name; dev_opts.exit_node_allow_lan_access = out.config->exit_node_allow_lan_access;
             dev_opts.force_relay_only = detoured; dev_opts.advertise_routes = out.advertised_routes;
             out.device = std::make_unique<Device>(keys->node.view(), dev_opts); keys->node.clear();
@@ -454,14 +455,23 @@ namespace cli::tailscale_endpoint {
         };
     }
 
-    auto make_userspace(Config config) -> relay::MeshLink {
+    auto make_userspace(Config config, ExitLinks* exits) -> relay::MeshLink {
         auto tag = config.tag.empty() ? config.name : config.tag;
+        auto views = config.exit_nodes;
+        auto bind = [&](std::shared_ptr<OutboundLink> owner, EndpointRegistry::Registration registration) {
+            for (auto& name : views) {
+                auto view = pro::make_proxy_shared<relay::MeshLinkFacade, AliasedOutboundLink>(
+                    owner, EndpointRegistry::Registration{}, name);
+                exits->emplace(std::pair{tag, std::move(name)}, std::move(view));
+            }
+            return pro::make_proxy_shared<relay::MeshLinkFacade, AliasedOutboundLink>(std::move(owner), std::move(registration));
+        };
         auto fp = config.config_generation != 0 ? bootstrap_detail::userspace_config_fingerprint(config) : std::string{};
         if (config.config_generation != 0 && !fp.empty()) {
             if (auto [reused, reused_svc] = LiveUserspaceTable::instance().find_reusable(tag, fp); reused && reused_svc) {
                 auto alias_reg = EndpointRegistry::instance().alias_generation(tag, config.config_generation);
                 if (alias_reg.generation() != 0 && alias_reg.services() == reused_svc)
-                    return pro::make_proxy_shared<relay::MeshLinkFacade, AliasedOutboundLink>(std::move(reused), std::move(alias_reg));
+                    return bind(std::move(reused), std::move(alias_reg));
             }
         }
         auto services = std::make_shared<EndpointServices>(tag, config.state_dir); services->expect_startup();
@@ -471,7 +481,7 @@ namespace cli::tailscale_endpoint {
             catch (...) { services->mark_startup_failed("Tailscale endpoint worker threw during startup"); throw; }
         });
         if (!fp.empty()) LiveUserspaceTable::instance().record(tag, std::move(fp), owned, services);
-        return pro::make_proxy_shared<relay::MeshLinkFacade, AliasedOutboundLink>(std::move(owned));
+        return bind(std::move(owned), {});
     }
     auto make_system_service(Config config) -> std::expected<SystemService, std::string> {
         if (!config.system) return std::unexpected("Tailscale system service requires system = true");

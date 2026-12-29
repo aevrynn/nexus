@@ -76,6 +76,8 @@ namespace provider {
         -> std::expected<std::vector<std::string>, std::string> {
         auto parsed = parse_subscription(input, opts.format, opts.allow_external_files);
         if (!parsed) return std::unexpected(parsed.error());
+        if (!parsed->tailscale_exits.empty())
+            return std::unexpected("Tailscale exit references require a full configuration or workspace import");
         auto doc = std::move(*parsed);
         if (auto ok = apply_filter(doc.proxies, opts.filter); !ok) return std::unexpected(ok.error());
         if (doc.proxies.empty()) return provider_error("no matching proxies after filtering");

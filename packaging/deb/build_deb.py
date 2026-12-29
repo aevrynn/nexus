@@ -170,7 +170,7 @@ def verify_debs(core_deb: Path | None, desktop_deb: Path | None, tools_deb: Path
             "/usr/lib/systemd/system/nxd@.service",
             "/usr/share/polkit-1/rules.d/50-nexus.rules",
         },
-        "nexus-tools": set(),
+        "nexus-tools": {"/usr/lib/systemd/system/nxc-acme.service"},
         "nexus-desktop": {
             "/usr/lib/nexus-desktop/nxp",
             "/usr/share/applications/nexus-desktop.desktop",
@@ -200,8 +200,8 @@ def verify_debs(core_deb: Path | None, desktop_deb: Path | None, tools_deb: Path
         forbidden = {f"/usr/bin/{other}" for other in excluded if other != program} & paths
         if name != "nexus-desktop":
             forbidden.update(paths & {"/usr/lib/nexus-desktop/nxp"})
-        if name != "nexus":
-            forbidden.update(f for f in files if "systemd" in f or f.endswith(".service"))
+        forbidden.update(f for f in paths - required[name]
+                         if "/systemd/" in f or "/sysusers.d/" in f or f.endswith(".service"))
         if forbidden:
             raise RuntimeError(f"{deb.name} contains forbidden files: {sorted(forbidden)}")
         overlap = sorted(installed & paths)

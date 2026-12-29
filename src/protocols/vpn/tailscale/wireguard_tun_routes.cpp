@@ -23,7 +23,7 @@ namespace tailscale::wireguard_tun {
     auto Device::same(wireguard_routes::Peer const& a, wireguard_routes::Peer const& b) noexcept -> bool {
         return a.id == b.id && a.settings.peer_public == b.settings.peer_public &&
             a.managed_path == b.managed_path && a.settings.allowed_ips == b.settings.allowed_ips &&
-            a.is_exit_node == b.is_exit_node &&
+            a.is_exit_node == b.is_exit_node && a.exit_ipv4 == b.exit_ipv4 && a.exit_ipv6 == b.exit_ipv6 &&
             (a.managed_path || (a.settings.peer == b.settings.peer && a.settings.relay_only == b.settings.relay_only));
     }
 
@@ -66,10 +66,12 @@ namespace tailscale::wireguard_tun {
             .exit_node_name = exit_node_name_owned_, .exit_node_allow_lan_access = options_.exit_node_allow_lan_access,
             .force_relay_only = options_.force_relay_only, .advertise_routes = advertise_routes_owned_,
         };
+        if (interface_owned_.empty()) policy.exit_nodes = options_.exit_nodes;
         auto next = wireguard_routes::plan(state, policy, options_.mtu, protected_endpoints_owned_,
                                            Wall::now(), options_.relay_region, verified, optional_protected_endpoints_owned_, reach_cb);
         if (!next) return fail_locked();
         state_ = nullptr;
+        exits_.clear();
         ++relay_revision_;
         pending_tun_tx_.clear(); pending_tun_rx_.clear();
         if (!paths_only) replies_.clear();
@@ -78,6 +80,7 @@ namespace tailscale::wireguard_tun {
         for (auto current = peers_.begin(); current != peers_.end();) {
             auto updated = std::ranges::find_if(next->peers, [&](auto const& peer) { return same(current->config, peer); });
             if (updated != next->peers.end()) {
+                current->config.not_after = updated->not_after;
                 auto& settings = current->config.settings; auto const& next_settings = updated->settings;
                 if (settings.peer != next_settings.peer || settings.relay_only != next_settings.relay_only) {
                     if (!port_->change_peer_path(current->handle, next_settings.peer, next_settings.relay_only)) return fail_locked();
@@ -86,6 +89,7 @@ namespace tailscale::wireguard_tun {
                 ++current; continue;
             }
             if (!port_->erase_peer(current->handle)) return fail_locked();
+            if (paths_only) replies_.forget(current->handle);
             current = peers_.erase(current);
         }
         for (auto& peer : next->peers) {
@@ -93,11 +97,19 @@ namespace tailscale::wireguard_tun {
             auto added = port_->add_peer(peer.settings);
             if (!added) return fail_locked();
             peers_.push_back({*added, std::move(peer)});
-            for (auto const& route : peers_.back().config.settings.allowed_ips)
+            for (auto const& route : peers_.back().config.settings.allowed_ips) {
+                if (!route.bits && !peers_.back().config.is_exit_node) continue;
                 if (!port_->assign_route(*added, route)) return fail_locked();
+            }
         }
         for (std::size_t i = 0; i < peers_.size(); ++i)
             peer_positions_[peers_[i].handle.slot] = static_cast<std::uint8_t>(i);
+        for (std::size_t i = 0; i < next->exit_peers.size(); ++i) {
+            auto id = next->exit_peers[i];
+            if (!id) continue;
+            auto active = std::ranges::find_if(peers_, [&](auto const& peer) { return peer.config.id == id; });
+            if (active != peers_.end()) exits_.emplace(options_.exit_nodes[i], active->handle);
+        }
         uses_exit_node_ = next->exit_node_peer_id.has_value();
         lan_bypass_routes_ = next->lan_bypass_routes;
         if (!attach_locked(*next, paths_only)) return fail_locked();
@@ -114,7 +126,7 @@ namespace tailscale::wireguard_tun {
         desired_tun_cfg_.reset(); applied_tun_cfg_.reset(); desired_network_.reset(); applied_network_.reset();
         netlink_sync_ver_ = 0; last_underlay_ver_ = 0; ++applied_tun_version_;
         if (port_) for (auto const& peer : peers_) if (!port_->erase_peer(peer.handle)) failed_ = true;
-        peers_.clear(); relay_packets_.clear(); userspace_network_.reset();
+        peers_.clear(); exits_.clear(); relay_packets_.clear(); userspace_network_.reset();
         if (magic_dns_) magic_dns_->clear();
         netlink_.request_revoke();
     }

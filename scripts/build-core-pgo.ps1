@@ -138,7 +138,8 @@ try {
         & $Out --version --json
         if ($LASTEXITCODE -ne 0) { throw "nxd.exe --version --json failed" }
         $helpText = (& $Out --help) | Out-String
-        if ($helpText -notmatch 'usage: nx[dp] ') { throw "nxd.exe --help missing usage banner" }
+        $program = if ($ClientOnly) { "nxp" } else { "nxd" }
+        if ($helpText -notmatch "usage: $program ") { throw "$program.exe --help missing usage banner" }
     }
     Write-Host "==> Built: $Out"
 } finally {

@@ -79,6 +79,7 @@ namespace cli::tailscale_outbound {
             out.accept_routes = cfg.accept_routes;
             out.discover_paths = cfg.discover_paths;
             out.exit_node_name = cfg.exit_node;
+            out.exit_nodes = cfg.exit_nodes;
             out.exit_node_allow_lan_access = cfg.exit_node_allow_lan_access;
             out.advertise_routes = cfg.advertise_routes;
             if (cfg.ca_file) out.ca_file = *cfg.ca_file;
@@ -249,9 +250,18 @@ namespace cli::tailscale_outbound {
     }
 
     auto prepare_one(relay::Server& server, config::TailscaleEndpoint const& cfg, std::string_view tag,
-                     config::DnsRouting const* dns, std::uint64_t config_generation) -> std::expected<void, std::string> {
+                     config::DnsRouting const* dns, std::uint64_t config_generation, ExitLinks* exits) -> std::expected<void, std::string> {
         if (cfg.l3.system)
             return std::unexpected("system-mode Tailscale endpoint cannot be registered as a userspace mesh outbound");
+        if (!exits && (!cfg.exit_parent.empty() || !cfg.exit_nodes.empty()))
+            return std::unexpected("Tailscale exit references require a shared outbound table");
+        if (!cfg.exit_parent.empty()) {
+            auto entry = exits->extract({cfg.exit_parent, cfg.exit_node});
+            if (entry.empty()) return std::unexpected("unknown or duplicate Tailscale exit reference");
+            auto added = server.add_mesh(std::move(entry.mapped()), cfg.l3.mtu);
+            if (!added) return std::unexpected(added.error());
+            return {};
+        }
         auto opts = to_endpoint_config(cfg, tag, dns);
         if (!opts) return std::unexpected(opts.error());
         if (cfg.bootstrap_index && !opts->bootstrap_server)
@@ -263,7 +273,7 @@ namespace cli::tailscale_outbound {
         }
         opts->config_generation = config_generation;
         auto mtu = opts->mtu;
-        relay::MeshLink link = tailscale_endpoint::make_userspace(std::move(*opts));
+        relay::MeshLink link = tailscale_endpoint::make_userspace(std::move(*opts), exits);
         if (auto added = server.add_mesh(std::move(link), mtu); !added)
             return std::unexpected(added.error());
         return {};

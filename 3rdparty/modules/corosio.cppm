@@ -9,6 +9,9 @@ module;
 #include <boost/corosio/socket_option.hpp>
 #include <boost/corosio/udp_socket.hpp>
 #include <boost/corosio/posix_stream_descriptor.hpp>
+#if BOOST_COROSIO_HAS_IOCP
+#include <boost/corosio/win_object_handle.hpp>
+#endif
 #include <boost/corosio/resolver.hpp>
 #include <boost/corosio/endpoint.hpp>
 #include <boost/corosio/local_endpoint.hpp>
@@ -62,6 +65,7 @@ export namespace corosio {
 #endif
 #if BOOST_COROSIO_HAS_IOCP
     using ::boost::corosio::iocp;
+    using ::boost::corosio::win_object_handle;
 #endif
     namespace socket_option {
         using ::boost::corosio::socket_option::keep_alive;

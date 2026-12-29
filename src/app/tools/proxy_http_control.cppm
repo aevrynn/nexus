@@ -111,12 +111,8 @@ export namespace cli::run_detail {
 
         // The probe observes the selected leaf. A nested group's own mode still
         // belongs in the member list, independently of the current selection.
-        if (auto it = cfg.selector_index.find(name); it != cfg.selector_index.end() && it->second < cfg.selectors.size())
-            return {.type = std::string(control_group_mode(cfg.selectors[it->second].mode))};
-        if (cfg.selector_index.size() != cfg.selectors.size()) {
-            auto group = std::ranges::find(cfg.selectors, name, &config::OutboundSelector::name);
-            if (group != cfg.selectors.end()) return {.type = std::string(control_group_mode(group->mode))};
-        }
+        if (auto group = config::selector_index(cfg, name))
+            return {.type = std::string(control_group_mode(cfg.selectors[*group].mode))};
         if (!physical) {
             if (auto it = cfg.physical_index.find(name); it != cfg.physical_index.end()) physical = it->second;
             else physical = config::configured_outbound_index(cfg, name);

@@ -439,6 +439,8 @@ export namespace cli::tailscale_endpoint::bootstrap_detail {
                   feed_str(cfg.exit_node_name) && feed_u64(cfg.exit_node_allow_lan_access ? 1u : 0u) &&
                   feed_u64(cfg.advertise_routes.size());
         for (auto const& r : cfg.advertise_routes) ok = ok && feed_str(r);
+        ok = ok && feed_u64(cfg.exit_nodes.size());
+        for (auto const& exit : cfg.exit_nodes) ok = ok && feed_str(exit);
         ok = ok && feed_opt_ep(cfg.stun_server) && feed_str(cfg.stun_host) && feed_u64(cfg.stun_port) &&
              feed_u64(cfg.relay.has_value() ? 1u : 0u) && (!cfg.relay || feed_relay(*cfg.relay)) &&
              feed_u64(cfg.relay_candidates.size());

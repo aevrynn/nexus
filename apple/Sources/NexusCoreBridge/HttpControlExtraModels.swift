@@ -78,15 +78,17 @@ public struct DnsQueryResponse: Sendable, Equatable, Codable {
     public let name: String
     public let type: String
     public let rcode: Int
-    public let rcodeName: String
-    public let ttl: UInt32
+    private static let codes = ["NOERROR", "FORMERR", "SERVFAIL", "NXDOMAIN", "NOTIMP", "REFUSED", "YXDOMAIN", "YXRRSET", "NXRRSET", "NOTAUTH", "NOTZONE", "DSOTYPENI"]
+    public var rcodeName: String {
+        Self.codes.indices.contains(rcode) ? Self.codes[rcode] : "RCODE \(rcode)"
+    }
+    public var ttl: UInt32 { answers.map(\.ttl).min() ?? 0 }
     public let elapsedMs: UInt64
     public let answers: [DnsQueryAnswer]
     public let state: String
 
     enum CodingKeys: String, CodingKey {
-        case name, type, rcode, ttl, answers, state
-        case rcodeName = "rcode_name"
+        case name, type, rcode, answers, state
         case elapsedMs = "elapsed_ms"
     }
 
@@ -94,8 +96,6 @@ public struct DnsQueryResponse: Sendable, Equatable, Codable {
         name: String,
         type: String,
         rcode: Int = 0,
-        rcodeName: String = "NOERROR",
-        ttl: UInt32 = 0,
         elapsedMs: UInt64 = 0,
         answers: [DnsQueryAnswer] = [],
         state: String = "ok"
@@ -103,8 +103,6 @@ public struct DnsQueryResponse: Sendable, Equatable, Codable {
         self.name = name
         self.type = type
         self.rcode = rcode
-        self.rcodeName = rcodeName
-        self.ttl = ttl
         self.elapsedMs = elapsedMs
         self.answers = answers
         self.state = state
@@ -114,9 +112,7 @@ public struct DnsQueryResponse: Sendable, Equatable, Codable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
         self.type = try c.decodeIfPresent(String.self, forKey: .type) ?? "A"
-        self.rcode = try c.decodeIfPresent(Int.self, forKey: .rcode) ?? 0
-        self.rcodeName = try c.decodeIfPresent(String.self, forKey: .rcodeName) ?? ""
-        self.ttl = try c.decodeIfPresent(UInt32.self, forKey: .ttl) ?? 0
+        self.rcode = try c.decode(Int.self, forKey: .rcode)
         self.elapsedMs = HttpControlClient.decodeFlexibleUInt64(c, key: .elapsedMs)
         self.answers = try c.decodeIfPresent([DnsQueryAnswer].self, forKey: .answers) ?? []
         self.state = try c.decodeIfPresent(String.self, forKey: .state) ?? "ok"

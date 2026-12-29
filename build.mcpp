@@ -101,30 +101,6 @@ void configure_linux_pack_formats() {
     a.submit();
 }
 
-void check_embedded_dashboard_freshness() {
-    if (!mcpp::has_feature("control-http")) return;
-
-    mcpp::rerun_if_changed_glob("web/dist/index.html");
-    std::error_code ec;
-    fs::path root = mcpp::manifest_dir();
-    fs::path dist_index = root / "web/dist/index.html";
-    fs::path inc_file = root / "src/app/control_api/embedded_dashboard_assets.inc";
-    if (!fs::is_regular_file(dist_index, ec) || !fs::is_regular_file(inc_file, ec)) return;
-
-    auto dist_mtime = fs::last_write_time(dist_index, ec);
-    if (ec) return;
-    auto inc_mtime = fs::last_write_time(inc_file, ec);
-    if (ec) return;
-    if (dist_mtime > inc_mtime) {
-        mcpp::diagnostic d;
-        d.severity = "warning";
-        d.message = "web/dist/index.html is newer than src/app/control_api/embedded_dashboard_assets.inc";
-        d.impact = "compiled binary will embed stale web dashboard assets";
-        d.hint = "run: python3 scripts/embed-web-dashboard.py";
-        mcpp::report(d);
-    }
-}
-
 void configure_opt_in_checks() {
     mcpp::rerun_if_env_changed("NEXUS_CHECK_LINES");
     if (std::string_view(mcpp::env_or("NEXUS_CHECK_LINES")) != "1") return;
@@ -185,7 +161,6 @@ int main() {
     }
     if (int rc = nexus::mplugin::pgo::apply({.link = true, .warn_non_clang = true}); rc != 0) return rc;
     configure_linux_pack_formats();
-    check_embedded_dashboard_freshness();
     configure_opt_in_checks();
     configure_named_runners();
     return 0;

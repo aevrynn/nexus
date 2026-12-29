@@ -130,6 +130,8 @@ function encodeQuery(pairs: Array<[string, string]>): string {
   return pairs.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&');
 }
 
+const dnsStatusNames = ['NOERROR', 'FORMERR', 'SERVFAIL', 'NXDOMAIN', 'NOTIMP', 'REFUSED', 'YXDOMAIN', 'YXRRSET', 'NXRRSET', 'NOTAUTH', 'NOTZONE', 'DSOTYPENI'];
+
 export function buildDnsQueryUrl(params: { name: string; type?: string; server?: string }): string {
   const pairs: Array<[string, string]> = [['name', params.name.trim()]];
   if (params.type) pairs.push(['type', params.type.trim().toUpperCase()]);
@@ -291,7 +293,12 @@ export const nexusApi = {
     }),
   rules: (signal?: AbortSignal) => requestJson<RulesResponse>('/v1/rules', { signal }),
   dnsQuery: (params: { name: string; type?: string; server?: string }, signal?: AbortSignal) =>
-    requestJson<DnsQueryResponse>(buildDnsQueryUrl(params), signal ? { signal } : {}),
+    requestJson<Omit<DnsQueryResponse, 'rcode_name' | 'ttl'>>(buildDnsQueryUrl(params), signal ? { signal } : {})
+      .then(result => ({
+        ...result,
+        rcode_name: dnsStatusNames[result.rcode] ?? `RCODE ${result.rcode}`,
+        ttl: result.answers.reduce((min, answer) => Math.min(min, answer.ttl), result.answers[0]?.ttl ?? 0),
+      })),
   flushFakeIp: () =>
     requestJson<FakeIpFlushResponse>('/v1/cache/fakeip/flush', { method: 'POST', body: '{}' }),
   clearCache: (target: CacheClearTarget = 'all') =>

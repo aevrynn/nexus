@@ -21,8 +21,10 @@ export namespace cli::tailscale_outbound {
         auto publish(relay::SharedOutboundsHandle h) noexcept -> void;
     };
 
+    using ExitLinks = tailscale_endpoint::ExitLinks;
     auto prepare_one(relay::Server&, config::TailscaleEndpoint const&, std::string_view tag,
-                     config::DnsRouting const* dns = nullptr, std::uint64_t config_generation = 0)
+                     config::DnsRouting const* dns = nullptr, std::uint64_t config_generation = 0,
+                     ExitLinks* exits = nullptr)
         -> std::expected<void, std::string>;
     [[nodiscard]] auto make_system_service(config::TailscaleEndpoint const&, std::string_view tag,
                                            config::DnsRouting const* dns = nullptr,

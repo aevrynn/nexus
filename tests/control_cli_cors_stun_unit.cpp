@@ -98,7 +98,7 @@ namespace {
         resp.records = {r_a, r_txt, r_aaaa};
         auto json = cli::live_dns_detail::format_dns_response_json("example.com", 1, resp, 12);
         require(json.contains("\"rcode\":0"));
-        require(json.contains("\"rcode_name\":\"NOERROR\""));
+        require(!json.contains("\"rcode_name\""));
         require(json.contains("\"ttl\":60"));
         require(json.contains("\"elapsed_ms\":12"));
         require(json.contains("93.184.216.34"));

@@ -66,13 +66,24 @@ export namespace wireguard::routing {
         inline auto valid(std::span<PeerGeneration const> peers,PeerHandle peer) noexcept -> bool {
             return peer.slot<peers.size() && peer.generation && peers[peer.slot].live && peers[peer.slot].generation==peer.generation;
         }
+        // Generation zero is never live. Keep the winning length with the
+        // handle so explicit exits never require a second prefix walk.
+        struct Match {
+            std::uint64_t generation=0;
+            std::uint16_t slot=0;
+            std::uint8_t bits=0;
+            [[nodiscard]] auto owner() const noexcept -> std::optional<PeerHandle> {
+                if (!generation) return {};
+                return PeerHandle{slot,generation};
+            }
+        };
         inline auto lookup(std::span<V4Entry const> v4,std::span<V6Entry const> v6,std::span<PeerGeneration const> peers,
-            std::uint8_t family,std::span<std::uint8_t const> address) noexcept -> std::optional<PeerHandle> {
+            std::uint8_t family,std::span<std::uint8_t const> address) noexcept -> Match {
             if (family==4) {
                 if (address.size()!=4) return {};
                 auto const ip=load_be32(address);
                 for (auto const& e:v4)
-                    if ((ip&e.mask)==e.network && valid(peers,e.peer())) return e.peer();
+                    if ((ip&e.mask)==e.network && valid(peers,e.peer())) return {e.generation,e.slot,e.bits};
                 return {};
             }
             if (family==6) {
@@ -80,12 +91,18 @@ export namespace wireguard::routing {
                 auto const hi=load_be64(address.first<8>()),lo=load_be64(address.subspan<8,8>());
                 for (auto const& e:v6)
                     if (((hi&v6_mask_hi(e.bits))==e.hi) && ((lo&v6_mask_lo(e.bits))==e.lo) && valid(peers,e.peer()))
-                        return e.peer();
+                        return {e.generation,e.slot,e.bits};
                 return {};
             }
             return {};
         }
     }
+    template<class Policy>
+    concept ExitPolicy = requires(Policy const& policy,PeerHandle peer,std::uint8_t family,
+                                  std::span<std::uint8_t const> packet,std::chrono::steady_clock::time_point now) {
+        { policy.allows_exit(peer,family) } noexcept -> std::same_as<bool>;
+        { policy.allows_exit_reply(peer,packet,now) } noexcept -> std::same_as<bool>;
+    };
     template<std::size_t PeerCapacity=32,std::size_t PrefixCapacity=1024> class RouteTable;
     // This view borrows one table for a synchronous admission operation. It
     // must not be retained by Endpoint/tasks or across an executor suspension.
@@ -97,6 +114,10 @@ export namespace wireguard::routing {
         std::size_t const* v6_count_=nullptr;
         std::span<PeerGeneration const> peers_;
         std::optional<PeerHandle> peer_;
+        using Bytes=std::span<std::uint8_t const>;
+        using Time=std::chrono::steady_clock::time_point;
+        void const* exit_policy_=nullptr;
+        bool (*exit_reply_)(void const*,PeerHandle,std::uint8_t,Bytes,Time) noexcept=nullptr;
         SourcePolicyView(detail::V4Entry const* v4,std::size_t const* v4_count,
             detail::V6Entry const* v6,std::size_t const* v6_count,
             std::span<PeerGeneration const> peers,PeerHandle peer) noexcept
@@ -106,11 +127,19 @@ export namespace wireguard::routing {
         [[nodiscard]] auto enabled() const noexcept -> bool { return peer_.has_value(); }
         [[nodiscard]] auto current() const noexcept -> bool { return !peer_ || detail::valid(peers_,*peer_); }
         [[nodiscard]] auto matches_peer(PeerHandle peer) const noexcept -> bool { return peer_ && *peer_==peer && current(); }
-        [[nodiscard]] auto permits(std::uint8_t family,std::span<std::uint8_t const> source) const noexcept -> bool {
+        [[nodiscard]] auto permits(std::uint8_t family,Bytes source) const noexcept -> bool {
+            return permits(family,source,{},{});
+        }
+        [[nodiscard]] auto permits(std::uint8_t family,Bytes source,Bytes packet,Time now) const noexcept -> bool {
             if (!peer_) return true;
             if (!current()) return false;
             auto winner=detail::lookup({v4_,*v4_count_},{v6_,*v6_count_},peers_,family,source);
-            return winner && *winner==*peer_;
+            if (winner.generation==peer_->generation && winner.slot==peer_->slot) return true;
+            // Only an explicitly selected alternate default may return a
+            // previously authorized flow. A more specific owner always wins.
+            return !winner.bits && exit_reply_ && !packet.empty() &&
+                source.size()==(family==4 ? 4u : family==6 ? 16u : 0u) && !source.empty() &&
+                exit_reply_(exit_policy_,*peer_,family,packet,now);
         }
     };
     // One local identity/UDP port owns one table on its executor. Tombstones
@@ -253,10 +282,26 @@ export namespace wireguard::routing {
             return {};
         }
         [[nodiscard]] auto lookup(std::uint8_t family,std::span<std::uint8_t const> address) const noexcept -> std::optional<PeerHandle> {
-            return detail::lookup({v4_.data(),v4_count_},{v6_.data(),v6_count_},peers_,family,address);
+            return detail::lookup({v4_.data(),v4_count_},{v6_.data(),v6_count_},peers_,family,address).owner();
+        }
+        [[nodiscard]] auto has_specific_route(std::uint8_t family,std::span<std::uint8_t const> address) const noexcept -> bool {
+            return detail::lookup({v4_.data(),v4_count_},{v6_.data(),v6_count_},peers_,family,address).bits!=0;
         }
         [[nodiscard]] auto view(PeerHandle peer) const noexcept -> SourcePolicyView {
             return SourcePolicyView(v4_.data(),&v4_count_,v6_.data(),&v6_count_,peers_,peer);
+        }
+        template<class Policy>
+        [[nodiscard]] auto view(PeerHandle peer,Policy& policy) const noexcept -> SourcePolicyView {
+            auto result=view(peer);
+            if constexpr (ExitPolicy<Policy>) {
+                result.exit_policy_=std::addressof(policy);
+                result.exit_reply_=[](void const* context,PeerHandle from,std::uint8_t family,
+                                     std::span<std::uint8_t const> packet,std::chrono::steady_clock::time_point now) noexcept {
+                    auto const& exit=*static_cast<Policy const*>(context);
+                    return exit.allows_exit(from,family) && exit.allows_exit_reply(from,packet,now);
+                };
+            }
+            return result;
         }
         [[nodiscard]] auto status() const noexcept -> RouteStatus {
             RouteStatus result{0,v4_count_+v6_count_}; for (auto const& peer:peers_) result.peers+=peer.live; return result;

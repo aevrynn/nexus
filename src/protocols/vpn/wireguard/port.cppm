@@ -108,10 +108,12 @@ export namespace wireguard {
             }
             slot.endpoint.reset(); slot.handle.reset();
         }
-        static auto initial_policy_epoch() noexcept -> std::uint64_t {
-            if constexpr (requires { Hooks::initial_policy_epoch(); }) {
-                static_assert(noexcept(Hooks::initial_policy_epoch())); return Hooks::initial_policy_epoch();
-            } else return 1;
+        auto queue_ip(PeerHandle peer,std::span<std::uint8_t const> packet,Clock::time_point now) -> std::expected<PeerHandle,PortFailure> {
+            if (business_packets_>=options_.business_packets || packet.size()>options_.business_bytes-business_bytes_) return port_detail::failure(PortError::queue_full);
+            try {
+                auto queued=peers_[peer.slot].endpoint->enqueue(packet,now); if (!queued) return port_detail::endpoint_failure(queued.error());
+                ++business_packets_; business_bytes_+=static_cast<std::uint32_t>(packet.size()); return peer;
+            } catch (std::bad_alloc const&) { return port_detail::failure(PortError::allocation); }
         }
         auto received(PeerHandle peer,std::expected<EndpointReceived,EndpointFailure> result) -> std::expected<void,PortFailure> {
             auto synced=sync(peer); if (!synced) return synced;
@@ -232,7 +234,7 @@ export namespace wireguard {
         }
     public:
         UdpPort(ConstructionKey,SecretKey private_bytes,crypto::X25519Private identity,PortOptions options,OuterPolicy policy={},WireProfile profile={})
-            : options_(options),outer_(std::move(policy)),wire_profile_(std::move(profile)),private_bytes_(std::move(private_bytes)),identity_(std::move(identity)),ingress_(IdentityIngress::create(*identity_)),policy_epoch_(initial_policy_epoch()) {
+            : options_(options),outer_(std::move(policy)),wire_profile_(std::move(profile)),private_bytes_(std::move(private_bytes)),identity_(std::move(identity)),ingress_(IdentityIngress::create(*identity_)),policy_epoch_(port_detail::initial_policy_epoch<Hooks>()) {
             static_assert(std::is_nothrow_move_constructible_v<OuterPolicy> && std::is_nothrow_move_constructible_v<WireProfile>);
         }
         ~UdpPort() { stop(); }
@@ -327,16 +329,27 @@ export namespace wireguard {
             if (!host_.registry().valid(peer)) return port_detail::failure(PortError::stale_peer);
             auto requested=peers_[peer.slot].endpoint->request_handshake(now); if (!requested) return port_detail::endpoint_failure(requested.error()); return {};
         }
+        [[nodiscard]] auto route_peer(std::uint8_t family,std::span<std::uint8_t const> address) const noexcept -> std::optional<PeerHandle> {
+            return routes_.lookup(family,address);
+        }
         [[nodiscard]] auto enqueue_ip(std::span<std::uint8_t const> packet,Clock::time_point now) -> std::expected<PeerHandle,PortFailure> {
             auto checked=observe(now); if (!checked) return std::unexpected(checked.error());
             auto parsed=parse_inner_packet(packet); if (!parsed || parsed->packet.size()!=packet.size()) return port_detail::failure(PortError::configuration);
-            auto peer=routes_.lookup(parsed->family,std::span(parsed->destination).first(parsed->family==4 ? 4 : 16));
+            auto peer=route_peer(parsed->family,std::span(parsed->destination).first(parsed->family==4 ? 4 : 16));
             if (!peer || !host_.registry().valid(*peer)) return port_detail::failure(PortError::no_route);
-            if (business_packets_>=options_.business_packets || packet.size()>options_.business_bytes-business_bytes_) return port_detail::failure(PortError::queue_full);
-            try {
-                auto queued=peers_[peer->slot].endpoint->enqueue(packet,now); if (!queued) return port_detail::endpoint_failure(queued.error());
-                ++business_packets_; business_bytes_+=static_cast<std::uint32_t>(packet.size()); return *peer;
-            } catch (std::bad_alloc const&) { return port_detail::failure(PortError::allocation); }
+            return queue_ip(*peer,packet,now);
+        }
+        // The endpoint still checks its configured AllowedIPs. An explicit
+        // exit can replace only a default, never a host or subnet route.
+        [[nodiscard]] auto enqueue_ip_to(PeerHandle peer,std::span<std::uint8_t const> packet,Clock::time_point now)
+            -> std::expected<PeerHandle,PortFailure> requires routing::ExitPolicy<OuterPolicy> {
+            auto checked=observe(now); if (!checked) return std::unexpected(checked.error());
+            if (!valid(peer)) return port_detail::failure(PortError::stale_peer);
+            auto parsed=parse_inner_packet(packet); if (!parsed || parsed->packet.size()!=packet.size()) return port_detail::failure(PortError::configuration);
+            auto address=std::span(parsed->destination).first(parsed->family==4 ? 4 : 16);
+            if (!std::as_const(outer_).allows_exit(peer,parsed->family) || routes_.has_specific_route(parsed->family,address))
+                return port_detail::failure(PortError::no_route);
+            return queue_ip(peer,packet,now);
         }
         [[nodiscard]] auto take_packet() noexcept -> std::optional<PortPacket<PacketBytes>> {
             prune_deliveries(); if (!delivery_count_) return {}; Delivery* oldest=nullptr;
@@ -354,7 +367,7 @@ export namespace wireguard {
             auto peer=keys_.view().find(sender);
             if (!peer || !host_.registry().valid(*peer)) return {};
             try {
-                auto accepted=peers_[peer->slot].endpoint->receive_relay(wire,now,routes_.view(*peer));
+                auto accepted=peers_[peer->slot].endpoint->receive_relay(wire,now,routes_.view(*peer,outer_));
                 return received(*peer,std::move(accepted));
             } catch (std::bad_alloc const&) { return port_detail::failure(PortError::allocation); }
         }
@@ -421,7 +434,7 @@ export namespace wireguard {
                 auto peer=candidate->peer;
                 if constexpr (requires { outer_.allows_peer(peer,candidate->source); })
                     if (!outer_.allows_peer(peer,candidate->source)) { ++metrics_.source_rejects; continue; }
-                auto accepted=peers_[peer.slot].endpoint->receive(candidate->wire(),candidate->source,true,now,false,routes_.view(peer));
+                auto accepted=peers_[peer.slot].endpoint->receive(candidate->wire(),candidate->source,true,now,false,routes_.view(peer,outer_));
                 if (accepted && candidate->wire()[0]==2 && !cookie_) ingress_->cancel_cookie();
                 auto handled=received(peer,std::move(accepted)); if (!handled) return std::unexpected(handled.error());
             }

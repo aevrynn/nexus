@@ -4,7 +4,7 @@ set -l nxd_top version
 # @nexus runtime
 set -a nxd_top run check
 # @nexus tools
-set -a nxd_top rule control state generate tools workspace convert-config provider system-proxy service
+set -a nxd_top rule control state generate tools workspace convert-config provider system-proxy service dashboard acme
 # @nexus both
 
 complete -c nxd -f
@@ -14,6 +14,8 @@ complete -c nxd -s V -l version -d "Print Nexus version"
 complete -c nxd -n "not __fish_seen_subcommand_from $nxd_top" -a run -d "Run proxy server from KDL configuration"
 complete -c nxd -n "not __fish_seen_subcommand_from $nxd_top" -a check -d "Validate KDL configuration"
 # @nexus tools
+complete -c nxd -n "not __fish_seen_subcommand_from $nxd_top" -a dashboard -d "Export dashboard assets"
+complete -c nxd -n "not __fish_seen_subcommand_from $nxd_top" -a acme -d "Issue and renew certificates"
 complete -c nxd -n "not __fish_seen_subcommand_from $nxd_top" -a rule -d "Convert, merge, explain, fetch, or watch rule sets"
 complete -c nxd -n "not __fish_seen_subcommand_from $nxd_top" -a control -d "Send NEXUS/1 commands over control socket"
 complete -c nxd -n "not __fish_seen_subcommand_from $nxd_top" -a state -d "Inspect, clear caches, or reset state"
@@ -37,6 +39,14 @@ complete -c nxd -n "__fish_seen_subcommand_from check" -l print-merged -d "Print
 complete -c nxd -n "__fish_seen_subcommand_from run check" -l help -d "Show help"
 
 # @nexus tools
+complete -c nxd -n "__fish_seen_subcommand_from dashboard; and not __fish_seen_subcommand_from export" -a export -d "Write dashboard assets to a new directory"
+complete -c nxd -n "__fish_seen_subcommand_from dashboard; and __fish_seen_subcommand_from export" -a "(__fish_complete_directories)"
+complete -c nxd -n "__fish_seen_subcommand_from acme; and not __fish_seen_subcommand_from renew watch" -a renew -d "Check and renew certificates once"
+complete -c nxd -n "__fish_seen_subcommand_from acme; and not __fish_seen_subcommand_from renew watch" -a watch -d "Renew certificates continuously"
+complete -c nxd -n "__fish_seen_subcommand_from acme; and __fish_seen_subcommand_from renew watch" -s c -l config -r -F -d "KDL configuration file"
+complete -c nxd -n "__fish_seen_subcommand_from acme; and __fish_seen_subcommand_from renew watch" -s C -l config-dir -r -a "(__fish_complete_directories)" -d "KDL configuration directory"
+complete -c nxd -n "__fish_seen_subcommand_from dashboard acme" -l help -d "Show help"
+
 # rule
 complete -c nxd -n "__fish_seen_subcommand_from rule; and not __fish_seen_subcommand_from convert merge explain fetch watch" -a convert -d "Convert rule format (kdl/beve/nxmm/srs/json/text)"
 complete -c nxd -n "__fish_seen_subcommand_from rule; and not __fish_seen_subcommand_from convert merge explain fetch watch" -a merge -d "Merge multiple rule sets"
@@ -53,7 +63,7 @@ complete -c nxd -n "__fish_seen_subcommand_from rule" -l lenient -d "Allow lenie
 
 # control
 complete -c nxd -n "__fish_seen_subcommand_from control" -l server-uid -r -d "Expected server UID"
-for cmd in status mode connections connection close close-any close-all select probe probe-outbound probe-result group-health user-usage reload clear-cache flush-fakeip dns-query dns-query-result network-change operation events logs diagnostics log-level
+for cmd in status mode connections connection close close-any close-all select probe probe-outbound probe-batch probe-result group-health user-usage reload clear-cache flush-fakeip dns-query dns-query-result network-change operation events logs diagnostics log-level
     complete -c nxd -n "__fish_seen_subcommand_from control" -a $cmd
 end
 

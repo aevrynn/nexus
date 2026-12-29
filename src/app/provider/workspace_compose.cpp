@@ -473,22 +473,4 @@ namespace provider {
         res.kdl = std::move(final_kdl);
         return res;
     }
-
-    auto serialize_compose_result_json(WorkspaceComposeResult const& r) -> std::string {
-        std::string out = "{\"ok\":";
-        out += r.ok ? "true" : "false";
-        out += ",\"active_tag\":"; out += json_quote(r.active_tag);
-        out += ",\"selector_tag\":"; out += json_quote(r.selector_tag);
-        out += ",\"selector_members\":"; append_json_string_array(out, r.selector_members);
-        out += ",\"emitted_outbound_tags\":"; append_json_string_array(out, r.emitted_outbound_tags);
-        out += ",\"omitted_group_ids\":"; append_json_string_array(out, r.omitted_group_ids);
-        out += ",\"quarantined_rule_ids\":"; append_json_string_array(out, r.quarantined_rule_ids);
-        out += ",\"diagnostics\":"; append_json_diagnostics(out, r.diagnostics);
-        out += ",\"warnings\":"; append_json_string_array(out, r.warnings);
-        out += ",\"errors\":"; append_json_string_array(out, r.errors);
-        out += ",\"secret_files\":"; append_json_string_array(out, r.secret_files);
-        out += ",\"kdl\":"; out += json_quote(r.kdl);
-        out += "}\n";
-        return out;
-    }
 }

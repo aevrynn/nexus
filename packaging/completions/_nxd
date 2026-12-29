@@ -7,6 +7,8 @@ _nxd() {
         'run:Run proxy server from KDL configuration'
         'check:Validate KDL configuration without starting'
         # @nexus tools
+        'dashboard:Export dashboard assets'
+        'acme:Issue and renew certificates'
         'rule:Convert, merge, explain, fetch, or watch rule sets'
         'control:Send NEXUS/1 commands over local control socket'
         'state:Inspect, clear caches, or reset persistent state'
@@ -40,6 +42,7 @@ _nxd() {
         'select:Select outbound group member or --auto'
         'probe:Trigger immediate health probe for an outbound group'
         'probe-outbound:Run ad-hoc probe against a specific outbound'
+        'probe-batch:Probe several outbounds concurrently'
         'probe-result:Fetch ad-hoc outbound probe result'
         'group-health:Show outbound group probe status'
         'user-usage:Show per-user traffic counters'
@@ -135,6 +138,16 @@ _nxd() {
                         '*:config file:_files -g "*.kdl"'
                     ;;
                 # @nexus tools
+                dashboard)
+                    _arguments '1:subcommand:(export)' '2:new directory:_files -/' '--help[Show help]'
+                    ;;
+                acme)
+                    _arguments \
+                        '1:subcommand:(renew watch)' \
+                        '(-c --config -C --config-dir)'{-c,--config}'[Configuration file]:config file:_files -g "*.kdl"' \
+                        '(-c --config -C --config-dir)'{-C,--config-dir}'[Configuration directory]:dir:_files -/' \
+                        '--help[Show help]'
+                    ;;
                 rule)
                     if (( CURRENT == 2 )); then
                         _describe -t rule-commands 'rule subcommand' rule_cmds

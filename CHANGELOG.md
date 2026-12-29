@@ -12,6 +12,12 @@ All notable changes to Nexus are documented in this file.
 - Use BBR for DNS over QUIC connections, matching the existing DNS over HTTP/3 pool.
 - Share QUIC scheduling and XUDP frame processing across transports. Scope destination overrides to each routing decision and share worker resources across sessions.
 
+### December 29 changes
+- Select a named WireGuard peer or a Tailscale exit node directly in outbound references. Concurrent userspace exits share one Tailscale identity.
+- Run certificate issuance with `nxc acme watch`. The service reads renewed credentials without restarting.
+- Export the dashboard with `nxc dashboard export` and serve its directory through `dashboard-root`. Use `nxc control <socket> probe-batch` to test multiple outbounds.
+- DNS query responses now include numeric response codes and per-answer TTLs. Clients derive labels and the minimum TTL.
+
 ### December 28 changes
 - Run workspace composition, import, share and sync in the GUI through C++, JNI or Swift bindings. Desktop clients can attach to a running local service and detach without stopping it.
 - Strip management commands from bundled client runtimes. The optional `runtime-only` feature keeps server protocol support independent of command selection. The full CLI still supports automation.

@@ -62,7 +62,7 @@ Nexus 将 PGO 标志注入、GUI 源码生成、静态 musl 工具链装配与�
 | PGO 构建插件 | `mcpp/pgo-plugin/` 中的 `nexus.mplugin.pgo`（`host-module = true`） | 根工程、核心子包与 `3rdparty/mcpp-corosio` 共用。插件跟踪 `NEXUS_PGO_GENERATE` 和 `NEXUS_PGO_USE`，禁止同时设置，按目标平台注入[插桩或优化参数](#1-工具链统一优化档位与两阶段-llvm-pgo)。 |
 | Slint UI 构建插件 | `desktop/slint-plugin/` -> `nexus.mplugin.slint`（`host-module = true`） | 由 `desktop/build.mcpp` 调用；解析自有索引 `slint-cpp-sdk`（`=1.19.1`）或本地 `NEXUS_SLINT_DIR`/`SLINT_DIR`，监听 `ui/**/*.slint` 与 `ui/icons/*.svg`，以 `--embed-resources=embed-files` 将界面编译为 16 个并行单元并自动配置动态库部署、rpath 与 Windows GUI subsystem |
 | Linux musl 工具链配置 | `mcpp/linux-musl-mimalloc/build.mcpp` | 通过 `[toolchain] default = { configure = "build.mcpp" }` 接入 `mcpp::phase() == "toolchain"` 阶段，探测 Alpine musl sysroot（或 `NEXUS_MUSL_TOOLCHAIN` / `NEXUS_MUSL_SYSROOT`）并合成指向 Alpine `libc++.a`、`libunwind.a` 与 `compiler-rt` 的 LLVM 23.1.6 overlay（含 `clang.cfg`/`clang++.cfg`）；普通配置阶段校验 PGO 运行时 `libclang_rt.profile.a`（`zlib` / `brotli` / `zstd` / `liburing` 均由 `3rdparty/mcpp-index` 全静态源码编译，无宿主机 C 库依赖） |
-| 原生 `mcpp pack` 与具名 runner | 根 `mcpp.toml`（`[pack]`）与根 `build.mcpp` | 声明 `[pack] include = ["docs/**", "packaging/**"]` 与 `descriptions = ["pkg-config", "cps"]`（库打包自动输出 `.pc` 与 CPS 0.15.0 描述文件）；Linux 目标上通过 `mcpp::provides_pack_format` 注册 `deb`、`rpm`、`arch` 三种原生打包格式（`mcpp::pack_program("nxd")`），将 `${mcpp.stage_dir}/bin/nxd` 交由 `scripts/package-linux-{deb,rpm,arch}.sh` 生成 `.deb`、`.rpm` 与 `.pkg.tar.zst`。同时注册 `smoke`、`ldd`、`check-lines` 具名 runner、`NEXUS_CHECK_LINES=1` 可选行限检查及 `web/dist/index.html` 嵌入式面板新鲜度校验 |
+| 原生 `mcpp pack` 与具名 runner | 根 `mcpp.toml`（`[pack]`）与根 `build.mcpp` | 声明 `[pack] include = ["docs/**", "packaging/**"]` 与 `descriptions = ["pkg-config", "cps"]`（库打包自动输出 `.pc` 与 CPS 0.15.0 描述文件）；Linux 目标上通过 `mcpp::provides_pack_format` 注册 `deb`、`rpm`、`arch` 三种原生打包格式（`mcpp::pack_program("nxd")`），将 `${mcpp.stage_dir}/bin/nxd` 交由 `scripts/package-linux-{deb,rpm,arch}.sh` 生成 `.deb`、`.rpm` 与 `.pkg.tar.zst`。同时注册 `smoke`、`ldd`、`check-lines` 具名 runner、`NEXUS_CHECK_LINES=1` 可选行限检查 |
 
 - **库级可赋值编译期宏（`[defines.<MACRO>]`）**：`net-core`、`protocols`、`relay-runtime` 与 `nexus-sqlite3` 将关键缓冲池与 SBO 容量声明为带类型与上下界约束的 `scope = "private"` 编译期宏（直接烘焙入 C++26 模块 BMI，零下游宏污染、零运行时开销、零源码 OS `#if`），并通过 `[target.'cfg(os = "ios")'.defines.<MACRO>]` 为 iOS Network Extension（50 MiB 内存红线）自动收紧默认上限；下游消费者可在依赖边以 `defines = { MACRO = value }` 安全覆写，由 `mcpp why defines` 与 `tests/mcpp_sidecar_isolation.py` 持续校验：
   - `net-core`：`NEXUS_SNIFF_INLINE_BYTES`（默认 `2048u`，iOS `1024u`）、`NEXUS_STREAM_RELAY_LARGE_BYTES`（默认 `131072u`，iOS `32768u`）、`NEXUS_STREAM_RELAY_POOL_CAP`（默认 `4u`，iOS `2u`）
@@ -82,7 +82,7 @@ Nexus 将 PGO 标志注入、GUI 源码生成、静态 musl 工具链装配与�
 | `management` | 启用订阅清单、转换与诊断相关依赖。根工作区默认启用它和 `io-uring`，开发时可使用组合命令行 `nxd` |
 | `runtime-only` | 只注册启动、检查和版本命令，并从源文件列表排除管理命令。协议支持由所选 profile 决定 |
 | `split-tools` | 提供独立目标 `nxd`、`nxc`。可单独选择 `nxc`，也可在非 PGO 构建中同时选择两个目标 |
-| `profile-desktop-client` | Windows 与 macOS 桌面端及 Linux 客户端共享。包含 `runtime-only`、JSON 控制 API 与 OpenMetrics，省去管理命令、服务端入站、后台守护服务与嵌入式 Web 面板 |
+| `profile-desktop-client` | Windows 与 macOS 桌面端及 Linux 客户端共享。包含 `runtime-only`、JSON 控制 API 与 OpenMetrics，省去管理命令、服务端入站、后台守护服务与 Web 静态托管 |
 | `profile-client-only` | Linux 与 Android 的精简客户端，在共享配置上启用 kTLS |
 | `profile-linux` | Linux 旗舰全功能配置（唯一 Linux 聚合 Profile，编译启用 `io_uring`，运行期自动探测 `io_uring -> epoll` 回退，支持 `NEXUS_IO_BACKEND=auto\|io_uring\|epoll` 覆写） |
 
