@@ -6,6 +6,7 @@ import platform.network_state;
 import platform.network_selection;
 import capy;
 import corosio;
+import net.socket_protection;
 
 export namespace net {
     [[nodiscard]] inline auto select_default_egress_interface(platform::network::Snapshot const& snapshot, bool ipv6) noexcept -> std::uint32_t {
@@ -88,6 +89,25 @@ export namespace net {
             return source ? socket.bind(Endpoint(corosio::ipv6_address(*source),0)) : source.error();
         }
         return {};
+    }
+
+    // Only protected dials create a coroutine or copy socket settings.
+    template<class Socket, class Endpoint>
+    auto prepare_protected_tcp(Socket& socket, Endpoint const& peer, platform::TcpSocketOptions const& options,
+                               platform::SocketDeadline deadline) -> capy::task<std::error_code> {
+        if constexpr (std::same_as<Socket, corosio::tcp_socket>) {
+            if (!options.valid()) co_return std::make_error_code(std::errc::invalid_argument);
+            auto local = options;
+            local.binding.protect_path.clear();
+            if (auto ec = prepare_tcp_socket(socket, peer, local, deadline)) co_return ec;
+            if (!socket.is_open()) {
+                if (auto ec = socket.open(peer.address().family())) co_return ec;
+                platform::tune_tcp_low_latency(socket.native_handle());
+            }
+            auto ec = co_await protect_async(socket, options.binding.protect_path, deadline);
+            if (ec) socket.close();
+            co_return ec;
+        } else co_return std::make_error_code(std::errc::operation_not_supported);
     }
 
     namespace detail {

@@ -35,11 +35,14 @@ export namespace relay::plugin {
     using Lifecycle = nx_lifecycle_v1;
     using UdpPacket = nx_udp_packet;
     using UdpDone = nx_udp_done;
+    using UdpOpenDone = nx_udp_open_done;
     inline constexpr auto udp_gro = NX_UDP_GRO, udp_batch_max = NX_UDP_BATCH_MAX;
     inline constexpr int task_ok = NX_TASK_OK, task_cancelled = NX_TASK_CANCELLED, task_stale = NX_TASK_STALE,
                          task_timeout = NX_TASK_TIMEOUT, task_failed = NX_TASK_FAILED;
 
     using BlockLease = nx_block_lease;
+    using RouteTarget = nx_destination;
+    inline constexpr auto network_tcp = NX_TCP;
     using SocketAddress = nx_socket_address;
     using TcpDone = nx_tcp_done;
     inline constexpr int task_eof = NX_TASK_EOF;

@@ -243,7 +243,8 @@ namespace relay::snell_detail {
             if (state.closed) co_return TunnelConnectResult::failed;
             if (!valid_destination(endpoint)) continue;
             if (Clock::now() >= deadline) co_return TunnelConnectResult::timeout;
-            if (net::prepare_tcp_socket(*tcp, endpoint, options, deadline)) co_return TunnelConnectResult::failed;
+            if ((options.binding.protect_path.empty() ? net::prepare_tcp_socket(*tcp, endpoint, options, deadline) :
+                co_await net::prepare_protected_tcp(*tcp, endpoint, options, deadline))) co_return TunnelConnectResult::failed;
             auto [error] = co_await corosio::timeout(tcp->connect(endpoint), deadline);
             if (state.closed) co_return TunnelConnectResult::failed;
             if (error) {

@@ -6,6 +6,8 @@ export import functional;
 export import dns.message;
 import dns.input_budget;
 import platform.socket_options;
+import net.tcp_connect;
+import net.udp_connect;
 export import capy;
 export import corosio;
 
@@ -93,8 +95,10 @@ export namespace dns::detail {
             if (!request) co_return std::unexpected(UdpError::invalid_query);
             auto id=transaction_id.value_or(query.id);
             (*request)[0]=static_cast<std::uint8_t>(id>>8);(*request)[1]=static_cast<std::uint8_t>(id);
-            auto open_error=binding_ ? prepare_dns_udp(socket_,upstream,*binding_) :
-                socket_.open(upstream.address().family());
+            auto open_error = !binding_ ? socket_.open(upstream.address().family()) :
+                binding_->protect_path.empty() ? prepare_dns_udp(socket_, upstream, *binding_) :
+                co_await net::prepare_protected_udp(socket_, upstream, *binding_, deadline);
+            if (canceled_) { socket_.close(); co_return std::unexpected(UdpError::canceled); }
             if (open_error) co_return std::unexpected(UdpError::transport);
             auto finish = [this](UdpError error) -> std::expected<Response, UdpError> {
                 socket_.close(); return std::unexpected(error);
@@ -190,8 +194,12 @@ export namespace dns::detail {
                 return error == dns_capy::cond::timeout || error == std::errc::timed_out || Clock::now() >= deadline ?
                     UdpError::timeout : UdpError::transport;
             };
-            if (binding_ && prepare_dns_tcp(socket_,upstream,*binding_))
-                co_return finish(UdpError::transport);
+            if (binding_) {
+                auto ec = binding_->protect_path.empty() ? prepare_dns_tcp(socket_, upstream, *binding_) :
+                    co_await net::prepare_protected_tcp(socket_, upstream, platform::TcpSocketOptions{.binding=*binding_}, deadline);
+                if (canceled_) co_return finish(UdpError::canceled);
+                if (ec) co_return finish(classify(ec));
+            }
             auto [connect_error] = co_await dns_io::timeout(socket_.connect(upstream),deadline);
             if (connect_error || canceled_ || Clock::now() >= deadline) co_return finish(classify(connect_error));
             auto write_error = co_await transfer(frame,true,deadline);

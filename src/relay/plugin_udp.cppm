@@ -27,14 +27,33 @@ export namespace relay::plugin::udp {
         Channel(corosio::io_context& io, SessionQuota::Lease lease, std::uint8_t family)
             : quota(std::move(lease)), socket(io), family(family) {}
 
-        auto open(platform::SocketBinding const& binding, bool coalesce) -> bool {
-            // protect_path uses a synchronous control exchange. Never block
-            // a plugin worker or bypass a required protection policy.
-            if (!binding.protect_path.empty()) return false;
-            auto peer = family == 4 ? corosio::endpoint(corosio::ipv4_address{}, 0)
-                                    : corosio::endpoint(corosio::ipv6_address{}, 0);
-            if (net::prepare_udp_socket(socket, peer, &binding)) return false;
+        auto wildcard() const noexcept -> corosio::endpoint {
+            return family == 4 ? corosio::endpoint(corosio::ipv4_address{}, 0)
+                               : corosio::endpoint(corosio::ipv6_address{}, 0);
+        }
+        auto select(platform::SocketBinding& binding, SocketAddress const& addr) const -> bool {
+            if (addr.scope_id || binding.uses_prefix() ||
+                (binding.udp_bind_port.value_or(0) && binding.udp_bind_port != addr.port)) return false;
+            auto bind = [&](auto& option) {
+                typename std::decay_t<decltype(option)>::value_type bytes;
+                std::copy_n(addr.ip.bytes, bytes.size(), bytes.begin());
+                if (option && *option != bytes) return false;
+                option = bytes;
+                return true;
+            };
+            binding.udp_bind_port = addr.port;
+            return family == 4 ? bind(binding.inet4_bind_address) : bind(binding.inet6_bind_address);
+        }
+        auto enable_gro(bool coalesce) -> void {
             gro = coalesce && wire::supports_udp_gro() && platform::enable_udp_gro(fd());
+        }
+        auto open_bound(platform::SocketBinding const& binding, bool coalesce, SocketAddress const* addr) -> bool {
+            if (!binding.protect_path.empty()) return false;
+            if (addr) {
+                auto local = binding;
+                if (!select(local, *addr) || net::prepare_udp_socket(socket, wildcard(), &local)) return false;
+            } else if (net::prepare_udp_socket(socket, wildcard(), &binding)) return false;
+            enable_gro(coalesce);
             return true;
         }
 
@@ -46,6 +65,26 @@ export namespace relay::plugin::udp {
 
         auto cache(bool sending) noexcept -> std::vector<UdpPacket>& { return sending ? write_cache : read_cache; }
         auto pending(bool sending) noexcept -> std::uint64_t& { return sending ? writer : reader; }
+    };
+
+    struct Opening {
+        std::shared_ptr<Channel> channel;
+        std::optional<SocketAddress> local;
+        UdpOpenDone done = nullptr;
+        bool coalesce = false;
+
+        auto run(platform::SocketBinding const& binding, Deadline deadline) -> capy::task<int> {
+            if (std::chrono::steady_clock::now() >= deadline) co_return task_timeout;
+            if (binding.protect_path.empty())
+                co_return channel->open_bound(binding, coalesce, local ? &*local : nullptr) ? task_ok : task_failed;
+            auto options = binding;
+            if (local && !channel->select(options, *local)) co_return task_failed;
+            auto peer = channel->wildcard();
+            if (auto ec = co_await net::prepare_protected_udp(channel->socket, peer, std::move(options), deadline))
+                co_return capy::is_timeout(ec) || ec == std::errc::timed_out ? task_timeout : task_failed;
+            channel->enable_gro(coalesce);
+            co_return task_ok;
+        }
     };
 
     class Pool {

@@ -55,6 +55,8 @@ typedef struct nx_udp_packet {
 typedef void (*nx_udp_done)(void *user, uint64_t task, uint64_t generation,
                            int status, const nx_udp_packet *packets, size_t count);
 
+typedef void (*nx_udp_open_done)(void *user, uint64_t task, uint64_t generation,
+                                 int status, uint64_t socket_id, uint16_t local_port);
 typedef struct nx_udp_v1 {
     uint32_t version, size;
     /* Scope-local direct socket, family 4 or 6. Uses host binding and port
@@ -88,6 +90,11 @@ typedef struct nx_udp_v1 {
        Only unscoped addresses are supported. Zero port selects a free port. */
     uint64_t (*listen)(nx_task_scope *, uint64_t generation, const nx_socket_address *,
                        uint32_t flags, uint16_t *port);
+    /* Bind and complete host socket protection before publishing a socket.
+       local may be NULL to use the host default for the supplied family. */
+    uint64_t (*open_async)(nx_task_scope *, uint64_t generation, uint8_t family,
+                           const nx_socket_address *local, uint32_t flags, uint32_t timeout_ms,
+                           nx_udp_open_done done, void *user);
 } nx_udp_v1;
 
 /* Generic worker-local storage. A lease can back a UDP packet by copying
@@ -117,6 +124,7 @@ typedef struct nx_pool_v1 {
    actually transferred, even on error. Do not replay that prefix. */
 typedef void (*nx_tcp_done)(void *user, uint64_t task, uint64_t generation,
                             int status, uint64_t stream, size_t bytes);
+struct nx_destination;
 typedef struct nx_tcp_v1 {
     uint32_t version, size;
     uint64_t (*listen)(nx_task_scope *, uint64_t generation, const nx_socket_address *, uint16_t *port);
@@ -136,6 +144,13 @@ typedef struct nx_tcp_v1 {
     /* Reject half-close while a write is pending. Reads remain available. */
     int (*shutdown_write)(nx_task_scope *, uint64_t stream);
     int (*close)(nx_task_scope *, uint64_t stream_or_listener);
+    /* Route through the active host policy. Copies the destination. For
+       encrypted tunnels use finish_write, since a protocol FIN may need I/O.
+       A failed tunnel write is terminal: never replay it on a new stream. */
+    uint64_t (*route)(nx_task_scope *, uint64_t generation, const struct nx_destination *,
+                      uint32_t timeout_ms, nx_tcp_done, void *user);
+    uint64_t (*finish_write)(nx_task_scope *, uint64_t generation, uint64_t stream,
+                             uint32_t timeout_ms, nx_tcp_done, void *user);
 } nx_tcp_v1;
 
 typedef struct nx_runtime_v1 {

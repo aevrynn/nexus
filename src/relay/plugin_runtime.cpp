@@ -8,7 +8,7 @@ import corosio;
 import dns.local_config;
 import relay.plugin;
 import relay.plugin_udp;
-import relay.plugin_tcp;
+import :plugin_tcp;
 import platform.socket_options;
 import relay.session_quota;
 import :types;
@@ -35,7 +35,7 @@ namespace relay {
             void* user;
             std::stop_source stop;
             int status = plugin::task_failed;
-            std::variant<Lookup, Udp, Tcp> operation;
+            std::variant<Lookup, Udp, Tcp, plugin::udp::Opening> operation;
         };
 
         struct Scope;
@@ -54,8 +54,7 @@ namespace relay {
 
             Scope(Server& server, plugin::Handle handle) : owner(server), profile(std::move(handle)) {}
 
-            // Completion and lifecycle callbacks are the only places from
-            // which a plugin may operate on this scope.
+            // Only lifecycle and completion callbacks may use this scope.
             template<class Fn, class... Args>
             auto invoke(Fn fn, Args... args) noexcept -> void {
                 auto* previous = std::exchange(active_scope, this);
@@ -77,9 +76,26 @@ namespace relay {
                 auto& task = entry.mapped();
                 int status = task.generation != generation ? plugin::task_stale :
                     task.stop.stop_requested() ? plugin::task_cancelled : task.status;
-                if (auto tcp = std::get_if<Tcp>(&task.operation)) {
+                if (auto open = std::get_if<plugin::udp::Opening>(&task.operation)) {
+                    auto port = status == plugin::task_ok ? open->channel->socket.local_endpoint().port() : 0;
+                    std::uint64_t socket = 0;
+                    if (status == plugin::task_ok && next_socket && port) {
+                        try {
+                            sockets.emplace(next_socket, std::move(open->channel));
+                            socket = next_socket++;
+                        } catch (...) {}
+                    }
+                    if (!socket && status == plugin::task_ok) status = plugin::task_failed;
+                    invoke(open->done, task.user, id, task.generation, status, socket, socket ? port : 0);
+                } else if (auto tcp = std::get_if<Tcp>(&task.operation)) {
                     auto& op = *tcp;
-                    op.pins.clear();
+                    op.release_views();
+                    if (op.channel && op.channel->routed && op.bytes) {
+                        auto& session = *op.channel->routed;
+                        session.touched = Clock::now();
+                        if (!op.shaped) session.count_traffic(op.kind == Kind::write, op.bytes);
+                    }
+                    if (op.kind == Kind::finish && status == plugin::task_ok) op.channel->half_closed = true;
                     if (op.channel) op.channel->pending(op.kind) = 0;
                     if (op.result && status == plugin::task_ok) {
                         try { op.handle = streams.insert(std::move(op.result)); }
@@ -105,8 +121,12 @@ namespace relay {
                 // Never complete inside submit(), including cache hits and immediate cancellation.
                 co_await capy::yield_to_executor();
                 if (task.stop.stop_requested()) co_return;
+                if (auto open = std::get_if<plugin::udp::Opening>(&task.operation)) {
+                    task.status = co_await open->run(owner.direct_socket_options().binding, task.deadline);
+                    co_return;
+                }
                 if (auto op = std::get_if<Tcp>(&task.operation)) {
-                    task.status = co_await op->run(task.deadline, owner.direct_socket_options());
+                    task.status = co_await op->run(task.deadline, owner, *profile);
                     co_return;
                 }
                 if (auto op = std::get_if<Udp>(&task.operation)) {
@@ -161,27 +181,29 @@ namespace relay {
                     if (!lease) return 0;
                     auto ch = std::make_shared<plugin::udp::Channel>(owner.executor_context(), std::move(*lease), family);
                     auto const& binding = owner.direct_socket_options().binding;
-                    if (local_addr) {
-                        auto selected = binding;
-                        if (local_addr->scope_id || binding.uses_prefix() ||
-                            (binding.udp_bind_port.value_or(0) && binding.udp_bind_port != local_addr->port)) return 0;
-                        auto bind = [&](auto& option) {
-                            typename std::decay_t<decltype(option)>::value_type bytes;
-                            std::copy_n(local_addr->ip.bytes, bytes.size(), bytes.begin());
-                            if (option && *option != bytes) return false;
-                            option = bytes;
-                            return true;
-                        };
-                        if (!(family == 4 ? bind(selected.inet4_bind_address) : bind(selected.inet6_bind_address))) return 0;
-                        selected.udp_bind_port = local_addr->port;
-                        if (!ch->open(selected, flags & plugin::udp_gro)) return 0;
-                    } else if (!ch->open(binding, flags & plugin::udp_gro)) return 0;
+                    if (!ch->open_bound(binding, flags & plugin::udp_gro, local_addr)) return 0;
                     auto local = ch->socket.local_endpoint().port();
                     if (!local) return 0;
                     sockets.emplace(next_socket, std::move(ch));
                     if (port) *port = local;
                     return next_socket++;
                 } catch (...) { return 0; }
+            }
+
+            auto open_async(std::uint64_t gen, std::uint8_t family, nx_socket_address const* local,
+                            std::uint32_t flags, std::uint32_t ms, nx_udp_open_done done, void* user) noexcept -> std::uint64_t {
+                if (!ms || !done || !next_socket || (family != 4 && family != 6) ||
+                    (flags & ~plugin::udp_gro) || (local && local->ip.family != family)) return 0;
+                return launch(gen, ms, user, [&](Task& task, std::uint64_t) {
+                    auto lease = owner.acquire_session();
+                    if (!lease) return false;
+                    auto& op = task.operation.emplace<plugin::udp::Opening>();
+                    op.channel = std::make_shared<plugin::udp::Channel>(owner.executor_context(), std::move(*lease), family);
+                    if (local) op.local = *local;
+                    op.coalesce = flags & plugin::udp_gro;
+                    op.done = done;
+                    return true;
+                });
             }
 
             auto udp_close(std::uint64_t id) noexcept -> bool {
@@ -253,31 +275,36 @@ namespace relay {
                 auto& ch = *entry.mapped();
                 if (ch.reader) cancel(ch.reader);
                 if (ch.writer) cancel(ch.writer);
-                if (auto socket = ch.socket()) socket->close();
+                if (ch.routed) ch.routed->close();
+                else if (auto socket = ch.socket()) socket->close();
                 else ch.listener()->close();
                 return true;
             }
 
             auto tcp(Kind kind, std::uint64_t epoch, std::uint64_t handle, nx_socket_address const* address,
-                     std::span<nx_block_lease const> blocks, std::uint32_t ms, nx_tcp_done done, void* user) noexcept -> std::uint64_t {
+                     std::span<nx_block_lease const> blocks, std::uint32_t ms, nx_tcp_done done, void* user, plugin::RouteTarget const* target = nullptr) noexcept -> std::uint64_t {
                 if (!ms || !done) return 0;
                 auto ch = streams.find(handle);
                 if (kind == Kind::dial) {
-                    if (!address || !address->port || !owner.direct_socket_options().binding.protect_path.empty()) return 0;
+                    if (!address || !address->port) return 0;
+                } else if (kind == Kind::route) {
+                    if (!target) return 0;
                 } else if (!ch || (*ch)->pending(kind) || (kind == Kind::accept) != bool((*ch)->listener()) ||
-                           (kind == Kind::write && (*ch)->half_closed)) return 0;
+                           ((kind == Kind::write || kind == Kind::finish) && (*ch)->half_closed)) return 0;
                 return launch(epoch, ms, user, [&](Task& task, std::uint64_t id) {
-                    bool opening = kind == Kind::dial || kind == Kind::accept;
+                    bool opening = kind == Kind::dial || kind == Kind::route || kind == Kind::accept;
                     auto& op = task.operation.emplace<Tcp>(kind, done, opening ? 0 : handle);
                     if (opening) {
+                        if (target && !op.set_target(*target)) return false;
                         if (address && !(op.peer = plugin::tcp::endpoint(*address))) return false;
                         auto lease = owner.acquire_session();
                         if (!lease) return false;
                         op.result = std::make_shared<plugin::tcp::Channel>(std::move(*lease),
                             corosio::tcp_socket(owner.executor_context()));
-                    } else if (!op.prepare(buffers, blocks)) return false;
+                    }
                     if (ch) {
                         op.channel = *ch;
+                        if (!opening && kind != Kind::finish && !op.prepare(buffers, blocks)) return false;
                         op.channel->pending(kind) = id;
                     }
                     return true;
@@ -343,10 +370,6 @@ namespace relay {
                 notify_drained();
             }
         };
-    }
-
-    namespace {
-        static constexpr auto udp_batch_max = plugin::udp_batch_max;
         static auto owns(nx_task_scope* scope) noexcept -> bool {
             return active_scope && active_scope->opaque() == scope;
         }
@@ -355,7 +378,7 @@ namespace relay {
         static auto transfer(nx_task_scope* scope, std::uint64_t generation, std::uint64_t socket,
                              nx_udp_packet const* packets, std::size_t count, std::uint32_t timeout,
                              nx_udp_done done, void* user) noexcept -> std::uint64_t {
-            if (!owns(scope) || !packets || !count || count > udp_batch_max || !timeout || !done) return 0;
+            if (!owns(scope) || !packets || !count || count > plugin::udp_batch_max || !timeout || !done) return 0;
             return active_scope->transfer(send, generation, socket, {packets, count}, timeout, done, user);
         }
 
@@ -374,6 +397,10 @@ namespace relay {
             [](nx_task_scope* s, std::uint64_t gen, nx_socket_address const* address,
                std::uint32_t flags, std::uint16_t* port) noexcept -> std::uint64_t {
                 return owns(s) && address ? active_scope->udp_open(gen, address->ip.family, flags, port, address) : 0;
+            },
+            [](nx_task_scope* s, std::uint64_t gen, std::uint8_t family, nx_socket_address const* local,
+               std::uint32_t flags, std::uint32_t ms, nx_udp_open_done done, void* user) noexcept -> std::uint64_t {
+                return owns(s) ? active_scope->open_async(gen, family, local, flags, ms, done, user) : 0;
             }
         };
 
@@ -410,7 +437,13 @@ namespace relay {
             },
             stream_io<Kind::read>, stream_io<Kind::write>,
             [](nx_task_scope* s, std::uint64_t id) noexcept -> int { return owns(s) && active_scope->streams.shutdown(id); },
-            [](nx_task_scope* s, std::uint64_t id) noexcept -> int { return owns(s) && active_scope->close_stream(id); }
+            [](nx_task_scope* s, std::uint64_t id) noexcept -> int { return owns(s) && active_scope->close_stream(id); },
+            [](nx_task_scope* s, std::uint64_t gen, nx_destination const* target, std::uint32_t ms, nx_tcp_done done, void* user) noexcept -> std::uint64_t {
+                return owns(s) ? active_scope->tcp(Kind::route, gen, 0, nullptr, {}, ms, done, user, target) : 0;
+            },
+            [](nx_task_scope* s, std::uint64_t gen, std::uint64_t id, std::uint32_t ms, nx_tcp_done done, void* user) noexcept -> std::uint64_t {
+                return owns(s) ? active_scope->tcp(Kind::finish, gen, id, nullptr, {}, ms, done, user) : 0;
+            }
         };
     }
 

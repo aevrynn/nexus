@@ -78,25 +78,12 @@ namespace platform {
                 if (status) return {status, std::generic_category()};
             }
             char byte = 1;
-            iovec payload{&byte, sizeof(byte)};
-            alignas(cmsghdr) std::array<char, CMSG_SPACE(sizeof(fd))> rights{};
-            msghdr message{};
-            message.msg_iov = &payload;
-            message.msg_iovlen = 1;
-            message.msg_control = rights.data();
-            message.msg_controllen = rights.size();
-            auto* header = CMSG_FIRSTHDR(&message);
-            header->cmsg_level = SOL_SOCKET;
-            header->cmsg_type = SCM_RIGHTS;
-            header->cmsg_len = CMSG_LEN(sizeof(fd));
-            std::memcpy(CMSG_DATA(header), &fd, sizeof(fd));
             for (;;) {
                 if (Clock::now() >= deadline) return std::make_error_code(std::errc::timed_out);
-                auto sent = ::sendmsg(control.get(), &message, MSG_NOSIGNAL);
-                if (sent == 1) break;
-                if (sent >= 0) return std::make_error_code(std::errc::io_error);
-                if (errno == EINTR) continue;
-                if (errno != EAGAIN && errno != EWOULDBLOCK) return socket_error();
+                auto ec = send_protect_request(control.get(), fd);
+                if (!ec) break;
+                if (ec == std::errc::interrupted) continue;
+                if (ec != std::errc::resource_unavailable_try_again) return ec;
                 if (auto error = wait_for_socket(control.get(), POLLOUT, deadline)) return error;
             }
             for (;;) {
@@ -109,6 +96,25 @@ namespace platform {
                 if (auto error = wait_for_socket(control.get(), POLLIN, deadline)) return error;
             }
         }
+    }
+
+    auto send_protect_request(int control, int fd) noexcept -> std::error_code {
+        char byte = 1;
+        iovec payload{&byte, sizeof(byte)};
+        alignas(cmsghdr) std::array<char, CMSG_SPACE(sizeof(fd))> rights{};
+        msghdr message{};
+        message.msg_iov = &payload;
+        message.msg_iovlen = 1;
+        message.msg_control = rights.data();
+        message.msg_controllen = rights.size();
+        auto* header = CMSG_FIRSTHDR(&message);
+        header->cmsg_level = SOL_SOCKET;
+        header->cmsg_type = SCM_RIGHTS;
+        header->cmsg_len = CMSG_LEN(sizeof(fd));
+        std::memcpy(CMSG_DATA(header), &fd, sizeof(fd));
+        auto sent = ::sendmsg(control, &message, MSG_NOSIGNAL | MSG_DONTWAIT);
+        if (sent == 1) return {};
+        return sent < 0 ? socket_error() : std::make_error_code(std::errc::io_error);
     }
 
     namespace socket_detail {

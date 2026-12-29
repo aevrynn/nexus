@@ -65,6 +65,8 @@ namespace relay {
     // Cold per-session metadata allocated on demand and copy-on-write shared
     // across multiplexed child streams.
     export struct SessionExtras {
+        // Non-owning identity for a Host dial. The worker retains its profile.
+        void const* originating_plugin = nullptr;
         std::string process_path;
         std::string source_user;
         std::string package_name;

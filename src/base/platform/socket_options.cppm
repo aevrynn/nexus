@@ -33,6 +33,9 @@ export namespace platform {
         [[nodiscard]] auto valid() const noexcept -> bool { return mask && !(mark & ~mask); }
     };
 
+#ifdef __linux__
+    auto send_protect_request(int control, int fd) noexcept -> std::error_code;
+#endif
     using SocketDeadline = std::chrono::steady_clock::time_point;
 
     // Global in-process socket protection hook (e.g., Android VpnService.protect / iOS bypass).

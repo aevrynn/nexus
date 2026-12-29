@@ -218,7 +218,8 @@ namespace relay::vless_out_detail {
                 error = res;
             } else {
                 if (self.tcp_options_.configured()) {
-                    auto prep = net::prepare_tcp_socket(*self.tcp_, endpoint, self.tcp_options_, deadline);
+                    auto prep = (self.tcp_options_.binding.protect_path.empty() ? net::prepare_tcp_socket(*self.tcp_, endpoint, self.tcp_options_, deadline) :
+                        co_await net::prepare_protected_tcp(*self.tcp_, endpoint, self.tcp_options_, deadline));
                     bool const expired = Clock::now() >= deadline || (prep && prep == std::errc::timed_out);
                     if (prep || expired) {
                         self.tcp_.reset();

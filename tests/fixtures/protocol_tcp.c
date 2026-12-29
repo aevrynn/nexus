@@ -11,6 +11,8 @@ struct state {
     uint64_t ids[4], listener, accept, dial, client, server, read, write, eof, pending;
     size_t sent, received;
     unsigned flags;
+    int route, reject, protect, timeout;
+    uint64_t finish, opening;
 };
 
 static void complete(void *, uint64_t, uint64_t, int, uint64_t, size_t);
@@ -28,6 +30,16 @@ static void complete(void *user, uint64_t task, uint64_t gen, int status, uint64
     struct state *s = user;
     const nx_tcp_v1 *tcp = s->tcp;
     if (s->rt->cancel(s->scope, task) || gen != 1) abort();
+    if (task == s->dial && s->reject) {
+        if (status != (s->timeout ? NX_TASK_TIMEOUT : NX_TASK_FAILED) || stream || n) abort();
+        s->flags |= 3;
+        return;
+    }
+    if (task == s->finish) {
+        if (status != NX_TASK_OK || stream != s->client || n || tcp->shutdown_write(s->scope, stream)) abort();
+        s->flags |= 1;
+        return;
+    }
     if (task == s->pending) {
         if (status != NX_TASK_STALE || stream || n) abort();
         s->flags |= 4;
@@ -73,6 +85,11 @@ static void complete(void *user, uint64_t task, uint64_t gen, int status, uint64
         if (writing) s->write = id;
         else s->read = id;
     } else if (writing) {
+        if (s->route) {
+            s->finish = tcp->finish_write(s->scope, gen, stream, 3000, complete, s);
+            if (!s->finish || tcp->finish_write(s->scope, gen, stream, 3000, complete, s)) abort();
+            return;
+        }
         if (!tcp->shutdown_write(s->scope, stream) || tcp->shutdown_write(s->scope, stream)) abort();
         s->flags |= 1;
     } else {
@@ -82,6 +99,15 @@ static void complete(void *user, uint64_t task, uint64_t gen, int status, uint64
         s->pending = tcp->accept(s->scope, 1, s->listener, 60000, complete, s);
         if (!s->pending) abort();
     }
+}
+
+static void opened(void *user, uint64_t task, uint64_t gen, int status, uint64_t socket, uint16_t port) {
+    struct state *s = user;
+    if (task != s->opening || gen != 1) abort();
+    if (s->reject) {
+        if (socket || port || status != (s->timeout ? NX_TASK_TIMEOUT : NX_TASK_FAILED)) abort();
+    } else if (status || !port || !socket || !s->rt->udp->close(s->scope, socket)) abort();
+    s->flags |= 8;
 }
 
 static void start(void *cfg, nx_task_scope *scope, uint64_t gen) {
@@ -106,9 +132,20 @@ static void start(void *cfg, nx_task_scope *scope, uint64_t gen) {
     if (tcp->listen(scope, gen+1, &local, NULL) || tcp->dial(scope, gen, &local, 3000, complete, s)) abort();
     s->listener = tcp->listen(scope, gen, &local, &local.port);
     if (!s->listener || !local.port) abort();
-    s->accept = tcp->accept(scope, gen, s->listener, 3000, complete, s);
-    s->dial = tcp->dial(scope, gen, &local, 3000, complete, s);
-    if (!s->accept || !s->dial || tcp->accept(scope, gen, s->listener, 3000, complete, s)) abort();
+    if (s->protect) {
+        if (s->rt->udp->open(scope, gen, 4, 0, NULL)) abort();
+        s->opening = s->rt->udp->open_async(scope, gen, 4, NULL, 0, 3000, opened, s);
+        if (!s->opening) abort();
+    }
+    if (s->reject) s->pending = tcp->accept(scope, gen, s->listener, 60000, complete, s);
+    else s->accept = tcp->accept(scope, gen, s->listener, 3000, complete, s);
+    if (s->route) {
+        nx_destination dst = {.network=NX_TCP, .family=4, .length=4, .host={127,0,0,1}, .port=local.port};
+        s->dial = tcp->route(scope, gen, &dst, 3000, complete, s);
+        dst.length = 1;
+        if (tcp->route(scope, gen, &dst, 3000, complete, s)) abort();
+    } else s->dial = tcp->dial(scope, gen, &local, 3000, complete, s);
+    if (!(s->accept || s->pending) || !s->dial || tcp->accept(scope, gen, s->listener, 3000, complete, s)) abort();
 }
 static void changed(void *cfg, nx_task_scope *scope, uint64_t gen) {
     struct state *s = cfg;
@@ -121,7 +158,7 @@ static void stop(void *cfg, nx_task_scope *scope) {
 }
 static void drained(void *cfg, nx_task_scope *scope) {
     struct state *s = cfg;
-    if (s->flags != 7 || s->scope != scope) abort();
+    if (s->flags != (s->protect ? 15u : 7u) || s->scope != scope) abort();
 }
 static void *configure(const nx_host_v1 *host, uint32_t role, const char *options, size_t length) {
     (void)options; (void)length;
@@ -129,7 +166,15 @@ static void *configure(const nx_host_v1 *host, uint32_t role, const char *option
     if (role != NX_INBOUND || !r || r->size < sizeof(*r) || !r->tcp || !r->pool ||
         r->tcp->version != NX_TCP_ABI || r->pool->version != NX_POOL_ABI) return NULL;
     struct state *s = calloc(1, sizeof(*s));
-    if (s) { s->tcp = r->tcp; s->rt = r; }
+    if (s) {
+        s->tcp = r->tcp; s->rt = r;
+        s->timeout = length == 7 && !memcmp(options, "timeout", 7);
+        s->protect = s->timeout || (int)(length == 7 && !memcmp(options, "protect", 7)) ||
+                     (int)(length == 4 && !memcmp(options, "deny", 4));
+        s->reject = s->timeout || (length == 5 && !memcmp(options, "block", 5)) ||
+                    (length == 4 && !memcmp(options, "deny", 4));
+        s->route = (length == 5 && !memcmp(options, "route", 5)) || (s->reject && !s->protect);
+    }
     return s;
 }
 static void *open_session(const void *cfg) {

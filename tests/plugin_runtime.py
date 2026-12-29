@@ -1,6 +1,8 @@
 """Host-managed plugin DNS, cancellation, network generations and shutdown."""
 import asyncio
+from contextlib import ExitStack, nullcontext
 import os
+import sys
 from pathlib import Path
 import socket
 
@@ -58,7 +60,10 @@ async def verify_runtime(binary, root: Path, build, config, running, reject):
 
     # UDP loopback exercises batch I/O, segmentation, lease ownership,
     # explicit cancellation, a real timeout and outstanding reads at reset/stop.
-    for protocol, modes in (("tcp", ["stream"]), ("udp", ["batch", "gro"])):
+    tcp_modes = ["stream", "route", "block"]
+    if sys.platform == "linux":
+        tcp_modes.extend(("protect", "deny", "timeout"))
+    for protocol, modes in (("tcp", tcp_modes), ("udp", ["batch", "gro"])):
         lib = root / f"{protocol}-runtime.so"
         source = Path(__file__).resolve().parent / "fixtures" / f"protocol_{protocol}.c"
         cc = await asyncio.create_subprocess_exec(os.environ.get("CC", "cc"), "-std=c11", "-Wall",
@@ -66,9 +71,77 @@ async def verify_runtime(binary, root: Path, build, config, running, reject):
             source, "-o", lib)
         assert await cc.wait() == 0
         base = text.replace(str(library), str(lib)).replace('user-limits { user "tester" connections=8; }', '')
+        if protocol == "tcp":
+            await verify_routed_stream(binary, root, base, cfg, listener, running, wait_flags, notify_network_change)
         for mode in modes:
-            cfg.write_text(base.replace('options "server"', f'options "{mode}"'))
-            async with running(binary, cfg, listener):
-                await wait_flags(3)
-                await notify_network_change()
-                await wait_flags(7)
+            source = base.replace('options "server"', f'options "{mode}"')
+            if mode == "block":
+                source = source.replace('final "direct";', 'rules { - action="reject"; - final "direct"; };')
+            protected = mode in ("protect", "deny", "timeout")
+            if protected:
+                path = root / f"{mode}.sock"
+                source = source.replace('direct "direct";', f'direct "direct" {{ protect-path "{path}"; }};')
+            cfg.write_text(source)
+            with (socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) if protected else nullcontext()) as bridge:
+                if protected:
+                    bridge.bind(str(path))
+                    bridge.listen(4)
+                    bridge.setblocking(False)
+                async with running(binary, cfg, listener):
+                    if protected:
+                        await verify_protection(bridge, mode, listener, wait_flags)
+                    await wait_flags(11 if protected else 3)
+                    await notify_network_change()
+                    await wait_flags(15 if protected else 7)
+
+
+async def verify_protection(bridge, mode, listener, wait_flags):
+    types = set()
+    loop = asyncio.get_running_loop()
+    async with asyncio.timeout(4):
+        with ExitStack() as peers:
+            for _ in range(2):
+                peer, _ = await loop.sock_accept(bridge)
+                peers.enter_context(peer)
+                peer.settimeout(2)
+                data, fds, flags, _ = await asyncio.to_thread(socket.recv_fds, peer, 1, 1)
+                try:
+                    assert data == b"\x01" and not flags & socket.MSG_CTRUNC and len(fds) == 1
+                    with socket.socket(fileno=os.dup(fds[0])) as target:
+                        types.add(target.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE))
+                finally:
+                    for fd in fds:
+                        os.close(fd)
+                if mode == "protect":
+                    peer.sendall(b"\x00")
+            if mode == "timeout":
+                # Both protection calls are outstanding on the same worker.
+                # A third connection must be serviced before either completes.
+                reader, writer = await asyncio.open_connection("127.0.0.1", listener)
+                try:
+                    assert await reader.readexactly(1) == b"\x00"
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
+                await wait_flags(11)
+        assert types == {socket.SOCK_STREAM, socket.SOCK_DGRAM}
+
+
+async def verify_routed_stream(binary, root, base, cfg, listener, running, wait_flags, change):
+    port = free_port(socket.SOCK_STREAM)
+    peer = root / "route-peer.kdl"
+    peer.write_text(f'''workers 1
+shutdown-grace-ms 200
+inbounds {{ socks5 "local" {{ listen "127.0.0.1:{port}"; authentication "none"; }}; }}
+outbounds {{ direct "direct"; }}
+routing {{ final "direct"; }}
+''')
+    text = base.replace('options "server"', 'options "route"').replace(
+        'direct "direct";', f'direct "direct"; socks5 "hop" {{ server "127.0.0.1:{port}"; }};').replace(
+        'final "direct";', 'rules unknown="skip" { - action="sniff"; - final "hop"; };')
+    cfg.write_text(text)
+    async with running(binary, peer, port):
+        async with running(binary, cfg, listener):
+            await wait_flags(3)
+            await change()
+            await wait_flags(7)

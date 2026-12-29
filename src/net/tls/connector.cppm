@@ -112,7 +112,8 @@ export namespace tls::detail {
                 auto* interfaces=options_.binding.network ? &options_ : nullptr;
                 if (!interfaces && options_.configured()) {
                     auto* socket=owner_->unconnected_socket();
-                    if (!socket || net::prepare_tcp_socket(*socket,endpoint,options_,deadline)) co_return ConnectResult::failed;
+                    if (!socket || (options_.binding.protect_path.empty() ? net::prepare_tcp_socket(*socket,endpoint,options_,deadline) :
+                        co_await net::prepare_protected_tcp(*socket,endpoint,options_,deadline))) co_return ConnectResult::failed;
                 }
                 auto connected=co_await owner_->start(endpoint,interfaces);
                 if (canceled_) co_return ConnectResult::failed;
@@ -391,7 +392,8 @@ export namespace tls::detail {
                         auto [res,sel]=co_await corosio::timeout(std::move(cand),until);
                         (void)sel; error=res;
                     } else {
-                        if (options_.configured() && net::prepare_tcp_socket(*tcp_,endpoint,options_,until)) { tcp_.reset(); co_return ConnectResult::failed; }
+                        if (options_.configured() && (options_.binding.protect_path.empty() ? net::prepare_tcp_socket(*tcp_,endpoint,options_,until) :
+                            co_await net::prepare_protected_tcp(*tcp_,endpoint,options_,until))) { tcp_.reset(); co_return ConnectResult::failed; }
                         auto [res]=co_await corosio::timeout(tcp_->connect(endpoint),until);
                         error=res;
                     }

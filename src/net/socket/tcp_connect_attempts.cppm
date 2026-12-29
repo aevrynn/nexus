@@ -112,7 +112,8 @@ export namespace net {
                     (options.binding.network || options.binding.auto_detect_interface || options.binding.network_strategy);
                 if (dynamic_bind) saw_bound_attempt = true;
                 if (settings.configured()) {
-                    if (auto err = prepare_tcp_socket(sock, ep, settings, deadline)) {
+                    if (auto err = (settings.binding.protect_path.empty() ? prepare_tcp_socket(sock, ep, settings, deadline) :
+                        co_await prepare_protected_tcp(sock, ep, settings, deadline))) {
                         sock.close();
                         if (dynamic_bind && platform::network::retry_interface_error(err)) {
                             mark_failed_slot(bind_idx, ep.is_v6(), err);
@@ -227,7 +228,8 @@ export namespace net {
                     (options.binding.network || options.binding.auto_detect_interface || options.binding.network_strategy);
                 if (dynamic_bind) saw_bound_attempt = true;
                 if (settings.configured()) {
-                    if (auto error = prepare_tcp_socket(socket, endpoint, settings, deadline)) {
+                    if (auto error = (settings.binding.protect_path.empty() ? prepare_tcp_socket(socket, endpoint, settings, deadline) :
+                        co_await prepare_protected_tcp(socket, endpoint, settings, deadline))) {
                         socket.close();
                         if (dynamic_bind && error != std::errc::operation_not_permitted) all_bound_eperm = false;
                         if (dynamic_bind && platform::network::retry_interface_error(error)) { last = error; co_return std::nullopt; }

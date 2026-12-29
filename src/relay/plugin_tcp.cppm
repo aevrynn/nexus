@@ -1,15 +1,29 @@
 // Executor-local streams. Only integer handles and leased buffers cross the ABI.
-export module relay.plugin_tcp;
+module relay:plugin_tcp;
+import :types;
+import :session_interface;
+import :route_interface;
+import :traffic_interface;
+import :tunnel_facade;
+import :internal_decls;
+import :server_interface;
+import sniff.tcp;
+import sniff.tcp_io;
+import net.datagram_frame;
+import socks5;
+import rules;
+import proxy.v4;
 import std;
 import capy;
 import corosio;
 import net.tcp_connect;
+import platform.socket_options;
 import relay.plugin;
 import relay.plugin_udp;
 import relay.session_quota;
 
-export namespace relay::plugin::tcp {
-    enum class Kind { accept, dial, read, write };
+namespace relay::plugin::tcp {
+    enum class Kind { accept, dial, route, read, write, finish };
 
     inline auto endpoint(SocketAddress const& addr) -> std::optional<corosio::endpoint> {
         if (addr.ip.family == 4 && !addr.scope_id) {
@@ -24,16 +38,24 @@ export namespace relay::plugin::tcp {
     }
 
     struct Channel {
-        SessionQuota::Lease quota;
+        std::optional<SessionQuota::Lease> quota;
+        std::unique_ptr<Session> routed;
         std::variant<corosio::tcp_socket, corosio::tcp_acceptor> io;
         std::uint64_t reader = 0, writer = 0;
         bool half_closed = false;
+        std::vector<capy::mutable_buffer> read_cache, write_cache;
+        auto cache(Kind k) noexcept -> std::vector<capy::mutable_buffer>& {
+            return k == Kind::write ? write_cache : read_cache;
+        }
         template<class Socket>
         Channel(SessionQuota::Lease lease, Socket&& socket)
             : quota(std::move(lease)), io(std::forward<Socket>(socket)) {}
-        auto socket() noexcept { return std::get_if<corosio::tcp_socket>(&io); }
+        ~Channel() { if (routed) routed->close(); }
+        auto socket() noexcept {
+            return routed ? &routed->target : std::get_if<corosio::tcp_socket>(&io);
+        }
         auto listener() noexcept { return std::get_if<corosio::tcp_acceptor>(&io); }
-        auto pending(Kind k) noexcept -> std::uint64_t& { return k == Kind::write ? writer : reader; }
+        auto pending(Kind k) noexcept -> std::uint64_t& { return k == Kind::write || k == Kind::finish ? writer : reader; }
     };
 
     struct Registry {
@@ -51,6 +73,7 @@ export namespace relay::plugin::tcp {
         auto shutdown(std::uint64_t id) noexcept -> bool {
             auto ch = find(id);
             if (!ch || (*ch)->writer || (*ch)->half_closed || !(*ch)->socket()) return false;
+            if ((*ch)->routed && (*ch)->routed->tunnel) return false;
             if ((*ch)->socket()->shutdown(corosio::shutdown_send)) return false;
             (*ch)->half_closed = true;
             return true;
@@ -65,7 +88,9 @@ export namespace relay::plugin::tcp {
         std::shared_ptr<Channel> result;
         udp::Pool::Pins pins;
         std::size_t bytes = 0;
+        bool shaped = false;
         std::optional<corosio::endpoint> peer;
+        std::unique_ptr<socks5::Request> request;
         // A single block is inline. Extra descriptors are only needed for
         // scatter/gather. No payload is copied into the coroutine frame.
         capy::mutable_buffer first;
@@ -74,7 +99,11 @@ export namespace relay::plugin::tcp {
         Operation(Kind kind, TcpDone done, std::uint64_t handle) : kind(kind), done(done), handle(handle) {}
         auto prepare(udp::Pool& pool, std::span<BlockLease const> views) -> bool {
             if (!pool.pin(views, nullptr, kind == Kind::write, pins)) return false;
-            if (views.size() > 1) batch.reserve(views.size());
+            if (views.size() > 1) {
+                batch = std::move(channel->cache(kind));
+                batch.clear();
+                batch.reserve(views.size());
+            }
             for (auto const& v : views) {
                 auto const& b = v.buffer;
                 auto data = b.base + b.offset;
@@ -86,23 +115,108 @@ export namespace relay::plugin::tcp {
             return true;
         }
 
-        auto run(udp::Deadline deadline, platform::TcpSocketOptions const& options) -> capy::task<int> {
+        auto release_views() noexcept -> void {
+            pins.clear();
+            // TCP completions publish only a byte count. Return descriptor
+            // memory before re-entering the plugin so immediate resubmission
+            // can reuse it even when the next batch is submitted in done().
+            if (channel && !batch.empty()) channel->cache(kind) = std::move(batch);
+        }
+
+        auto set_target(RouteTarget const& target) -> bool {
+            if (target.network != network_tcp || !target.port ||
+                (target.family != 4 && target.family != 6 && target.family != 0)) return false;
+            net::ProxyAddress a{};
+            a.family = target.family == 4 ? net::ProxyAddressFamily::ipv4 :
+                       target.family == 6 ? net::ProxyAddressFamily::ipv6 : net::ProxyAddressFamily::domain;
+            a.length = target.length;
+            a.port = target.port;
+            std::copy_n(target.host, a.length, a.bytes.begin());
+            if (!net::valid_proxy_address(a)) return false;
+            request = std::make_unique<socks5::Request>();
+            request->status = socks5::Status::accepted;
+            request->command = 1;
+            request->address_type = target.family == 4 ? 1 : target.family == 6 ? 4 : 3;
+            request->port = target.port;
+            request->address_length = a.length;
+            std::copy_n(a.bytes.begin(), a.length, request->address.begin());
+            return true;
+        }
+
+        // A plugin dial has no inbound bytes until it receives a stream.
+        static auto no_payload(void*, sniff::TcpSniffer& in, Clock::time_point)
+            -> capy::task<sniff::TcpReadResult> {
+            co_return {sniff::TcpReadStop::eof, in.finish(), {}};
+        }
+
+        auto connect_route(Server& owner, Profile const& origin, udp::Deadline deadline) -> capy::task<capy::results<>> {
+            auto& io = owner.executor_context();
+            result->routed = std::make_unique<Session>(io);
+            auto& s = *result->routed;
+            owner.attach_session(s, std::move(*result->quota));
+            result->quota.reset();
+            s.ensure_mutable_extras().originating_plugin = &origin;
+            s.handshake_deadline = deadline;
+            s.begin_traffic(TrafficProtocol::plugin, request->port);
+            auto const& policy = s.route_snapshot ? s.route_snapshot->matcher : owner.routing_policy();
+            bool ok = s.ordered_tcp ? co_await route_ordered_stream_tcp(s, io, *request, nullptr, no_payload)
+                                    : !(co_await dial_destination(s, io, policy, *request, deadline));
+            if (!ok || s.closed) co_return capy::results<>{std::make_error_code(std::errc::connection_refused)};
+            s.relaying = true;
+            s.touched = Clock::now();
+            co_return capy::results<>{};
+        }
+
+        auto tunnel_io(Session& s, capy::mutable_buffer part, udp::Deadline deadline) -> capy::task<capy::results<>> {
+            auto* data = static_cast<std::uint8_t*>(part.data());
+            bool ok = false;
+            if (kind == Kind::finish) ok = co_await s.tunnel->close_output();
+            else if (kind == Kind::write) {
+                if (s.tunnel) ok = co_await s.tunnel->send({data, part.size()});
+                else ok = co_await replay_shaped_direct(s, {data, part.size()}, {}, deadline);
+                if (ok) bytes = part.size();
+            } else {
+                auto read = co_await s.tunnel->read({data, part.size()});
+                if (read && *read <= part.size()) { bytes = *read; ok = true; }
+            }
+            if (!ok) co_return capy::results<>{std::make_error_code(std::errc::io_error)};
+            co_return capy::results<>{};
+        }
+
+        auto run(udp::Deadline deadline, Server& owner, Profile const& origin) -> capy::task<int> {
             if (std::chrono::steady_clock::now() >= deadline) co_return task_timeout;
             auto failure = [](std::error_code ec) { return capy::is_timeout(ec) ? task_timeout : task_failed; };
+            if (kind == Kind::route) {
+                auto [ec] = co_await corosio::timeout(connect_route(owner, origin, deadline), deadline);
+                co_return ec ? failure(ec) : task_ok;
+            }
             if (kind == Kind::accept) {
                 auto [ec, socket] = co_await corosio::timeout(channel->listener()->accept(), deadline);
                 if (ec) co_return failure(ec);
                 *result->socket() = std::move(socket);
             } else if (kind == Kind::dial) {
+                auto const& options = owner.direct_socket_options();
                 auto& socket = *result->socket();
                 auto address = net::apply_link_local_scope(*peer, options);
-                if (net::prepare_tcp_socket(socket, address, options, deadline)) co_return task_failed;
+                auto prep = options.binding.protect_path.empty() ? net::prepare_tcp_socket(socket, address, options, deadline) :
+                    co_await net::prepare_protected_tcp(socket, address, options, deadline);
+                if (prep) co_return prep == std::errc::timed_out ? task_timeout : failure(prep);
                 auto [ec] = co_await corosio::timeout(socket.connect(address), deadline);
                 if (ec) co_return failure(ec);
             } else {
                 auto& socket = *channel->socket();
                 auto buffers = batch.empty() ? std::span(&first, 1) : std::span(batch);
-                if (kind == Kind::write) {
+                auto* s = channel->routed.get();
+                if (s && s->closed) co_return task_failed;
+                if (s && (s->tunnel || (kind == Kind::write && s->direct_shaping_pending()))) {
+                    shaped = !s->tunnel;
+                    auto [ec] = co_await corosio::timeout(tunnel_io(*s, kind == Kind::finish ?
+                        capy::mutable_buffer{} : buffers.front(), deadline), deadline);
+                    if (ec) { s->close(); co_return failure(ec); }
+                    if (!bytes && kind == Kind::read) co_return task_eof;
+                } else if (kind == Kind::finish) {
+                    if (auto ec = socket.shutdown(corosio::shutdown_send)) co_return failure(ec);
+                } else if (kind == Kind::write) {
                     auto [ec, n] = co_await corosio::timeout(socket.write_some(buffers), deadline);
                     bytes = n;
                     if (ec) co_return failure(ec);

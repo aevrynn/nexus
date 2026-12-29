@@ -4,6 +4,8 @@ import platform.socket_options;
 import platform.network_selection;
 import platform.udp_batch;
 import corosio;
+import capy;
+import net.socket_protection;
 
 export namespace net {
     namespace detail {
@@ -68,5 +70,16 @@ export namespace net {
             }
         }
         return {};
+    }
+
+    auto prepare_protected_udp(corosio::udp_socket& socket, corosio::endpoint const& peer,
+                               platform::SocketBinding binding, platform::SocketDeadline deadline)
+        -> capy::task<std::error_code> {
+        if (!binding.valid()) co_return std::make_error_code(std::errc::invalid_argument);
+        auto path = std::exchange(binding.protect_path, {});
+        if (auto ec = prepare_udp_socket(socket, peer, &binding, deadline)) co_return ec;
+        auto ec = co_await protect_async(socket, path, deadline);
+        if (ec) socket.close();
+        co_return ec;
     }
 }

@@ -239,7 +239,8 @@ namespace relay {
                     if (!valid_destination(endpoint)) continue;
                     if (Clock::now()>=deadline) co_return TunnelConnectResult::timeout;
                     remote_.emplace(context_);
-                    if (auto error=net::prepare_tcp_socket(*remote_,endpoint,tcp_options_,deadline))
+                    if (auto error=(tcp_options_.binding.protect_path.empty() ? net::prepare_tcp_socket(*remote_,endpoint,tcp_options_,deadline) :
+                        co_await net::prepare_protected_tcp(*remote_,endpoint,tcp_options_,deadline)))
                         co_return TunnelConnectResult::failed;
                     auto operation=remote_->connect(endpoint);
                     auto [connect_error]=co_await io::timeout(std::move(operation),deadline);

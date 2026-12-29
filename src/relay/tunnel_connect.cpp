@@ -2,11 +2,25 @@ module relay;
 import std;
 import proxy.v4;
 import rules;
+import relay.plugin;
 import capy;
 import corosio;
 
 namespace relay {
     auto TunnelFactory::operator()(Session& session,corosio::io_context& context,bool relay_local) const -> pro::proxy<TunnelFacade> {
+        // Host-routed plugin dials must not select their own factory, even
+        // through a detour. Detour cycles are rejected when the graph is built.
+        if (session.extras && session.extras->originating_plugin) {
+            auto const* selected = this;
+            for (;;) {
+                auto const& profile = selected->plugin_profile;
+                if (profile && (profile->parent ? profile->parent.get() : profile.get()) ==
+                        session.extras->originating_plugin) return {};
+                if (!selected->detour) break;
+                if (!session.tunnel_factories || *selected->detour >= session.tunnel_factories->size()) return {};
+                selected = &(*session.tunnel_factories)[*selected->detour];
+            }
+        }
         if (requires_direct_socket && (detour || detour_direct)) return {};
         if (!detour) return create(session,context,relay_local,detour_direct ? session.direct_tcp_options : nullptr);
         if (!through || !session.tunnel_factories || *detour>=session.tunnel_factories->size()) return {};
