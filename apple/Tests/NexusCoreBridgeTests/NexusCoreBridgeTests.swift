@@ -412,7 +412,7 @@ final class NexusCoreBridgeTests: XCTestCase {
 
         let injectedSpec = LaunchDaemonPlistSpec(
             label: "org.nexus.<evil>&\"'daemon",
-            binaryPath: "/tmp/a&b<c>/nxp",
+            binaryPath: "/tmp/a&b<c>/nxd",
             configPath: "/tmp/x\"y'z</string><key>Injected</key><string>/c.kdl",
             dataDirectory: "/tmp/data\0null",
             workingDirectory: "/tmp/work<&>",
@@ -438,7 +438,7 @@ final class NexusCoreBridgeTests: XCTestCase {
         XCTAssertEqual(
             safeArgs,
             [
-                "/tmp/a&b<c>/nxp",
+                "/tmp/a&b<c>/nxd",
                 "-D",
                 "/tmp/datanull",
                 "run",
@@ -449,7 +449,7 @@ final class NexusCoreBridgeTests: XCTestCase {
     }
 
     func testPosixShellAndAppleScriptEscapingAgainstInjection() throws {
-        XCTAssertEqual(quotePosixShellArg("/usr/local/bin/nxp"), "'/usr/local/bin/nxp'")
+        XCTAssertEqual(quotePosixShellArg("/usr/local/bin/nxd"), "'/usr/local/bin/nxd'")
         XCTAssertEqual(quotePosixShellArg(""), "''")
 
         let payload = "a'b\"c\\d$(touch /tmp/pwn)`id`\nrm -rf /\0"
@@ -468,7 +468,7 @@ final class NexusCoreBridgeTests: XCTestCase {
         XCTAssertFalse(asEscaped.contains("\0"))
 
         let script = try buildSessionElevationAppleScript(
-            binaryPath: "/tmp/bin'\"\\$(id)`whoami`/nxp",
+            binaryPath: "/tmp/bin'\"\\$(id)`whoami`/nxd",
             configPath: "/tmp/dir with spaces/c'\"$(uname).kdl",
             workingDirectory: "/tmp/work'\"\\`id`"
         )
@@ -482,10 +482,10 @@ final class NexusCoreBridgeTests: XCTestCase {
         let runRange = try XCTUnwrap(script.range(of: " run --config "))
         XCTAssertLessThan(dRange.lowerBound, runRange.lowerBound)
 
-        XCTAssertThrowsError(try buildSessionElevationAppleScript(binaryPath: "/tmp/nxp\nrm -rf /", configPath: "/tmp/c.kdl"))
-        XCTAssertThrowsError(try buildSessionElevationAppleScript(binaryPath: "/tmp/nxp", configPath: "/tmp/c.kdl\rid"))
-        XCTAssertThrowsError(try buildSessionElevationAppleScript(binaryPath: "/tmp/nxp", configPath: "/tmp/c.kdl", workingDirectory: "/tmp/w\0x"))
-        XCTAssertThrowsError(try buildSessionElevationAppleScript(binaryPath: "./nxp", configPath: "/tmp/c.kdl"))
-        XCTAssertThrowsError(try buildSessionElevationAppleScript(binaryPath: "/tmp/nxp", configPath: ""))
+        XCTAssertThrowsError(try buildSessionElevationAppleScript(binaryPath: "/tmp/nxd\nrm -rf /", configPath: "/tmp/c.kdl"))
+        XCTAssertThrowsError(try buildSessionElevationAppleScript(binaryPath: "/tmp/nxd", configPath: "/tmp/c.kdl\rid"))
+        XCTAssertThrowsError(try buildSessionElevationAppleScript(binaryPath: "/tmp/nxd", configPath: "/tmp/c.kdl", workingDirectory: "/tmp/w\0x"))
+        XCTAssertThrowsError(try buildSessionElevationAppleScript(binaryPath: "./nxd", configPath: "/tmp/c.kdl"))
+        XCTAssertThrowsError(try buildSessionElevationAppleScript(binaryPath: "/tmp/nxd", configPath: ""))
     }
 }

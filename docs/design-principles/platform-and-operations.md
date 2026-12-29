@@ -22,7 +22,7 @@
 - **特权 Daemon 纵深防御（macOS 阶段 A）**：
   - GUI 永不以 root 运行；受保护内核副本经 SHA-256 校验安装至 root 私有目录；
   - 控制 IPC 仅暴露窄动词，**严禁接受任意可执行文件路径**；
-  - UDS 服务端通过 `getpeereid` 校验对端 UID，并遵守 Darwin 的 104 字节 `sun_path` 上限。Apple 宿主在进程内调用工作区 C 接口，macOS 发布包内的 `libnexus_workspace.dylib` 与转发助手 `nxp` 分别签名。导出和还原时的临时密钥由 `KeychainBackupRestore.swift` 清理。
+  - UDS 服务端通过 `getpeereid` 校验对端 UID，并遵守 Darwin 的 104 字节 `sun_path` 上限。Apple 宿主在进程内调用工作区 C 接口，macOS 发布包内的 `libnexus_workspace.dylib` 与转发助手 `nxd` 分别签名。导出和还原时的临时密钥由 `KeychainBackupRestore.swift` 清理。
   - 防 TOCTOU：配置文件核对属主与 `config_sha256`，热重载内容经控制器内联下发；提供不碰宿主机路由/DNS 的无副作用 `utun` 自测探针。
 - **NetworkExtension 与 XNU 内核边界（阶段 B）**：基于 `NWPathMonitor` 监控物理网口并过滤自身 `utunX` 防自触发环路；`NexusPacketTunnelProvider` 重写 `sleep()`（休眠前 `clearCache()`）与 `wake()`（同 SSID 唤醒主动触发 `network-change` 与内存水位检查）；`utun` 默认并钳制安全 MTU 为 **`4064`**（`4096 - UTUN_IF_HEADROOM_SIZE`），避免突破 4 KiB 页头引发吞吐断崖；路由排除私网及 `224.0.0.251/32`、`ff02::fb/128` 保持 AirDrop/Bonjour/mDNS 畅通；出站套接字绑定使用 `IP_BOUND_IF`/`IPV6_BOUND_IF` 与 `SO_NOSIGPIPE`，XNU `pcblist_n` 进程反查遵循 8 字节对齐步长（Darwin `>= 22`: `408B`，`< 22`: `384B`）；iOS 扩展严格遵循 `< 50 MiB` 内存红线并使用 App Group Keychain 保管控制面凭据。
 

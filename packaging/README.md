@@ -19,11 +19,10 @@ OpenWrt 将启动脚本切换到 `/etc/init.d/nxd`，按原设置恢复开机启
 
 ## 1. Linux 内核与管理工具
 
-Linux 发布版的 `nxd`、`nxp` 和 `nxc` 动态链接 glibc，运行环境要求 **glibc 2.39 或更新版本**（Ubuntu 24.04 基线）。可用 `getconf GNU_LIBC_VERSION` 核对。三个程序使用 glibc 的分配器和内置 C++ 运行库。服务端支持全部协议和入站。启动时默认自动选择 `io_uring`，在旧内核或受限容器中回退到 `epoll`。也可以用 `NEXUS_IO_BACKEND=epoll` 显式选择后端。
+Linux 发布版的 `nxd` 和 `nxc` 动态链接 glibc，运行环境要求 **glibc 2.39 或更新版本**（Ubuntu 24.04 基线）。可用 `getconf GNU_LIBC_VERSION` 核对。两个程序使用 glibc 的分配器和内置 C++ 运行库。服务端支持全部协议和入站。启动时默认自动选择 `io_uring`，在旧内核或受限容器中回退到 `epoll`。也可以用 `NEXUS_IO_BACKEND=epoll` 显式选择后端。
 
 - 默认构建全协议 `nxd`。服务入口提供 `run`、`check`、`version`，并保留 systemd 停机清理所需的 `--cleanup-tun`。`nxc` 由 `build-linux-glibc.sh --tools-only` 单独生成。也可向同一脚本传入 `--split-tools` 一次构建 `nxd` 和 `nxc`。
 - `nxc` 提供 `acme`、`dashboard`、`rule`、`control`、`state`、`generate`、`tools`、`convert-config`、`workspace`、`provider`、`system-proxy`、`service` 和 `version`。例如，用 `nxc generate uuid` 生成 UUID，用 `nxc control /run/nexus/control.sock status` 查询已配置的本地控制端点。
-- `--client-only` 单独构建桌面私有内核，安装到 `/usr/lib/nexus-desktop/nxp`，由桌面程序 `nxui` 托管。体积记录见[独立内核体积](../docs/operations/benchmarks.md#独立内核体积)。
 - Linux 发行与 CI 的内核、模块和管理工具使用 `-O3` 与 Full LTO，跳过 PGO。构建时通过 `--features io-uring` 加入 io_uring，保留 epoll 回退。
 - 发行包通过 `readelf`（binutils）检查架构、glibc 加载器、动态依赖、PIE、Full RELRO、栈保护与不可执行栈。CI 拒绝引用高于 `GLIBC_2.39` 的符号。本机打包时，若系统较新且程序引用了新符号，软件包会相应提高 glibc 依赖版本。需要 `libgcc_s.so.1` 时，打包脚本会加入对应的运行库依赖。
 
@@ -32,8 +31,6 @@ Linux 发布版的 `nxd`、`nxp` 和 `nxc` 动态链接 glibc，运行环境要�
 bash scripts/build-linux-glibc.sh --features io-uring --out target/linux-glibc/nxd
 bash scripts/build-linux-glibc.sh --tools-only --features io-uring --out target/linux-glibc/nxc
 
-# Linux x86_64 精简 client-only 内核（供 nexus-desktop 内置）
-bash scripts/build-linux-glibc.sh --features io-uring --client-only --out target/linux-glibc/nxp
 
 # 跨平台 macOS arm64 / Windows x64 2-stage LLVM PGO 构建（均保持 -Oz + LTO + PGO）
 bash scripts/build-core-pgo.sh --target darwin-arm64 --out target/darwin-arm64/nxd
@@ -44,14 +41,14 @@ pwsh -File scripts/build-core-pgo.ps1 -Out target/windows-x64/nxd.exe
 
 ### Linux 协议模块
 
-[Linux 构建脚本](../scripts/build-linux-glibc.sh)把配套协议模块输出到内核旁。传入 `--core-bin` 或 `--client-bin` 时，打包脚本按[模块清单](linux-modules.list)从指定程序所在目录读取同一次构建的文件。CI 和发布工作流也按这份清单生成校验和。`nxc` 可以单独分发。
+[Linux 构建脚本](../scripts/build-linux-glibc.sh)把配套协议模块输出到内核旁。传入 `--core-bin` 时，打包脚本按[模块清单](linux-modules.list)从指定程序所在目录读取同一次构建的文件。CI 和发布工作流也按这份清单生成校验和。`nxc` 可以单独分发。
 
-两个内核都提供 Snell、SSH、ShadowTLS、OpenConnect、OpenVPN、Naive、AnyTLS、MASQUE、Trojan、TUIC 出站、Hysteria 2 出站和 WireGuard 模块。Tor 与 Tailscale 只随 `nxd` 分发。模块文件名使用内核名前缀，例如服务端的 `nxd-anytls.so` 和客户端的 `nxp-anytls.so`。
+桌面包和服务包复用同一次构建的内核及全部 17 个模块。未使用的模块不会在启动时加载。
 
 | 程序 | 随包文件 | Arch、Debian、RPM 安装目录 | tar.gz 解压后的目录 |
 | --- | --- | --- | --- |
 | `nxd` | 17 个 `nxd-*.so`，包括 `nxd-tor.so` | `/usr/lib/nexus/` | `bin/` |
-| `nxp` | 14 个 `nxp-*.so` | `/usr/lib/nexus-desktop/` | `lib/nexus-desktop/` |
+| `nxd` | 17 个 `nxd-*.so` | `/usr/lib/nexus-desktop/` | `lib/nexus-desktop/` |
 
 内核首次需要相应协议时加载模块。未使用某个协议时可以移除对应文件，后续升级可能重新安装。启用前应从相同构建恢复文件并重启内核。升级和回退也要一起替换内核及模块。不要混用两个内核的模块，或将它们作为第三方协议插件配置。手工部署时，保持内核文件名和上表布局，并确保其他用户无法改写模块目录和文件。
 
@@ -65,7 +62,7 @@ pwsh -File scripts/build-core-pgo.ps1 -Out target/windows-x64/nxd.exe
 | --- | --- | --- | --- |
 | **`nexus`**（独立内核） | `/usr/bin/nxd`（全量内核）、`/usr/lib/nexus/` 内的协议模块、`/usr/include/nexus/core_c_api.h`、`/usr/include/nexus/protocol_plugin.h`、`/usr/include/nexus/protocol_buffer.h`、`/usr/include/nexus/protocol_datagram.h`、`/usr/include/nexus/protocol_runtime.h`、`/usr/lib/sysusers.d/nexus.conf`（静态 `User=nexus`）、`/usr/share/polkit-1/rules.d/50-nexus.rules`（`systemd-resolved` 授权）、Bash/Zsh/Fish 补全、文档 | **包含** `/usr/lib/systemd/system/nxd.service` 与 `nxd@.service` | **是** |
 | **`nexus-tools`**（可选管理工具） | `/usr/bin/nxc`、对应的 Bash/Zsh/Fish 补全、`/usr/share/doc/nexus-tools/` | 可选的 `/usr/lib/systemd/system/nxc-acme.service` | 否 |
-| **`nexus-desktop`**（桌面 GUI） | `/usr/bin/nxui`、`/usr/lib/nexus-desktop/nxp`（私有 `--client-only`内核）与同目录协议模块、可选 `/usr/lib/nexus-desktop/libslint_cpp.so`、`/usr/share/applications/nexus-desktop.desktop`、`/usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg`、文档 | **严格不包含** | **否** |
+| **`nexus-desktop`**（桌面 GUI） | `/usr/bin/nxui`、`/usr/lib/nexus-desktop/nxd`（私有转发内核）与同目录协议模块、可选 `/usr/lib/nexus-desktop/libslint_cpp.so`、`/usr/share/applications/nexus-desktop.desktop`、`/usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg`、文档 | **严格不包含** | **否** |
 
 Linux 的[桌面入口](desktop/nexus-desktop.desktop)使用 `nexus-desktop` 图标。Linux 和 macOS 打包共用[桌面源图](../desktop/ui/icons/nexus-prism.svg)，安装时命名为 `nexus-desktop.svg`。
 
@@ -78,7 +75,7 @@ bash scripts/package-linux-deb.sh --only core \
   --version 0.1.0 --arch amd64 --out-dir dist/deb
 ```
 
-打包桌面时必须显式提供 `--client-bin`。打包脚本校验各包文件清单及路径冲突，并为本次生成的软件包写入 `SHA256SUMS`。Linux 服务和工具的补全由 [install-linux.sh](completions/install-linux.sh) 从完整命令定义分别生成。开发版一体化入口 `nxd` 可直接使用仓库内的完整补全。
+打包桌面时必须显式提供 `--core-bin`。打包脚本校验各包文件清单及路径冲突，并为本次生成的软件包写入 `SHA256SUMS`。Linux 服务和工具的补全由 [install-linux.sh](completions/install-linux.sh) 从完整命令定义分别生成。开发版一体化入口 `nxd` 可直接使用仓库内的完整补全。
 
 ### 2.1 Debian / Ubuntu（`.deb`）
 
@@ -88,7 +85,6 @@ bash scripts/package-linux-deb.sh --only core \
 bash scripts/package-linux-deb.sh \
   --core-bin target/linux-glibc/nxd \
   --tools-bin target/linux-glibc/nxc \
-  --client-bin target/linux-glibc/nxp \
   --desktop-bin target/desktop-build/nxui \
   --version 0.1.0 --arch amd64 --out-dir dist/deb
 ```
@@ -101,7 +97,6 @@ bash scripts/package-linux-deb.sh \
 bash scripts/package-linux-rpm.sh \
   --core-bin target/linux-glibc/nxd \
   --tools-bin target/linux-glibc/nxc \
-  --client-bin target/linux-glibc/nxp \
   --desktop-bin target/desktop-build/nxui \
   --version 0.1.0 --arch x86_64 --out-dir dist/rpm
 ```
@@ -110,13 +105,12 @@ bash scripts/package-linux-rpm.sh \
 
 运行系统服务时只需安装独立内核包。校验后执行 `run0 pacman -U ./nexus-0.1.0-1-x86_64.pkg.tar.zst`，按实际版本替换文件名。配置权限、TUN 预检、服务切换及回退见 [Arch Linux 本机迁移与回退](../docs/operations/linux-service.md#4-arch-linux-本机迁移与回退)。
 
-[Arch 打包脚本](../scripts/package-linux-arch.sh)将预编译产物传给 [PKGBUILD](arch/PKGBUILD)，对应 `NEXUS_PREBUILT_BIN`、`NEXUS_TOOLS_BIN`、`NEXUS_CLIENT_BIN` 和 `NEXUS_DESKTOP_BIN`。直接使用 `makepkg` 从源码构建服务时，默认调用 `build-linux-glibc.sh --split-tools` 同时生成两个入口，桌面包使用 `--client-only` 单独构建 `nxp`。源码与预编译打包都包含对应的协议模块，`makepkg --nocheck` 也会在安装阶段检查模块。
+[Arch 打包脚本](../scripts/package-linux-arch.sh)将预编译产物传给 [PKGBUILD](arch/PKGBUILD)，对应 `NEXUS_PREBUILT_BIN`、`NEXUS_TOOLS_BIN` 和 `NEXUS_DESKTOP_BIN`。直接使用 `makepkg` 从源码构建服务时，默认调用 `build-linux-glibc.sh --split-tools` 同时生成两个入口，桌面包复用同一份 `nxd`。源码与预编译打包都包含对应的协议模块，`makepkg --nocheck` 也会在安装阶段检查模块。
 
 ```bash
 bash scripts/package-linux-arch.sh \
   --core-bin target/linux-glibc/nxd \
   --tools-bin target/linux-glibc/nxc \
-  --client-bin target/linux-glibc/nxp \
   --desktop-bin target/desktop-build/nxui \
   --version 0.1.0 --out-dir dist/arch
 ```
@@ -145,8 +139,8 @@ bash scripts/package-linux-arch.sh \
 
 ## 4. macOS、Windows、Android 与 Web 发行打包
 
-- **macOS（`arm64`）**：[scripts/package-macos-release.sh](../scripts/package-macos-release.sh) 产出独立 CLI 压缩包 `nexus-<ver>-darwin-arm64.tar.gz`（含 `bin/nxd`、[launchd/org.nexus.core.daemon.plist](launchd/org.nexus.core.daemon.plist)，CLI 服务独占 `org.nexus.core.daemon` / `org.nexus.core.daemon.<name>` 与 Shell 补全）及 `Nexus.app` 应用包（`Contents/MacOS/Nexus` + `Contents/Helpers/nxp` + `Contents/Library/LaunchDaemons/org.nexus.apple.daemon.plist`（含 `BundleProgram` 指向 `Contents/Helpers/nxp`），并在存在 `apple/Frameworks/NexusCore.xcframework` 时自动嵌入 `Contents/Frameworks/NexusCoreC.framework` + ad-hoc 签名，产出 `.app.zip` 与 `.dmg`）。
+- **macOS（`arm64`）**：[scripts/package-macos-release.sh](../scripts/package-macos-release.sh) 产出独立 CLI 压缩包 `nexus-<ver>-darwin-arm64.tar.gz`（含 `bin/nxd`、[launchd/org.nexus.core.daemon.plist](launchd/org.nexus.core.daemon.plist)，CLI 服务独占 `org.nexus.core.daemon` / `org.nexus.core.daemon.<name>` 与 Shell 补全）及 `Nexus.app` 应用包（`Contents/MacOS/Nexus` + `Contents/Helpers/nxd` + `Contents/Library/LaunchDaemons/org.nexus.apple.daemon.plist`（含 `BundleProgram` 指向 `Contents/Helpers/nxd`），并在存在 `apple/Frameworks/NexusCore.xcframework` 时自动嵌入 `Contents/Frameworks/NexusCoreC.framework` + ad-hoc 签名，产出 `.app.zip` 与 `.dmg`）。
 - **Windows 运行库**。独立内核和桌面端需要 [Microsoft Visual C++ v14 x64 运行库](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)。提示缺少 `VCRUNTIME140` 或 `MSVCP140` 时，请安装或更新微软提供的 x64 版本。桌面端还需保留压缩包内的 `slint_cpp.dll`。
-- **Windows（`amd64`）**：[scripts/package-windows-release.ps1](../scripts/package-windows-release.ps1) 产出独立内核包 `nexus-<ver>-windows-amd64.zip`（含 `nxd.exe` 和 [windows/install-service.ps1](windows/install-service.ps1)）与桌面端包 `nexus-desktop-<ver>-windows-amd64.zip`（含 `nxui.exe`、同目录私有 `nxp.exe`、可选 `nexus-tun-helper.exe` 与 `slint_cpp.dll`）。手动打包桌面端时必须通过 `-ClientBinary` 提供私有客户端内核。
+- **Windows（`amd64`）**：[scripts/package-windows-release.ps1](../scripts/package-windows-release.ps1) 产出独立内核包 `nexus-<ver>-windows-amd64.zip`（含 `nxd.exe` 和 [windows/install-service.ps1](windows/install-service.ps1)）与桌面端包 `nexus-desktop-<ver>-windows-amd64.zip`（含 `nxui.exe`、同目录私有 `nxd.exe`、可选 `nexus-tun-helper.exe` 与 `slint_cpp.dll`）。手动打包桌面端时必须通过 `-CoreBinary` 提供统一内核。
 - **Shell 自动补全**：[completions/nxd.bash](completions/nxd.bash)、[completions/_nxd](completions/_nxd)、[completions/nxd.fish](completions/nxd.fish)。
 - [跨平台 CI](../.github/workflows/ci-cross-platform.yml) 和[发布工作流](../.github/workflows/release.yml) 仅在手动触发并选择 Apple 运行器后构建 macOS 产物。`v*` 标签发布包含 Linux、Windows、Android 和 Web 产物。发布目录中的 `SOURCE_COMMIT` 标识源码提交，`SHA256SUMS` 覆盖本次归档的各个文件。

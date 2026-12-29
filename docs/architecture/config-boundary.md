@@ -136,9 +136,9 @@ Clients keep portable workspace data and host settings separate. The `workspace.
 
 | Caller | In-process configuration path | Forwarding path |
 | --- | --- | --- |
-| Slint desktop (`nxui`) | [C++ workspace calls](../../desktop/src/gui/workspace_recompose.cpp) to `app-provider` | [Service supervisor](../../desktop/src/core_supervisor.cpp) checks and launches the bundled `nxp` runtime, or [attaches to a local `nxd` service](../../desktop/src/control_config.cpp) without taking ownership of its process. |
+| Slint desktop (`nxui`) | [C++ workspace calls](../../desktop/src/gui/workspace_recompose.cpp) to `app-provider` | [Service supervisor](../../desktop/src/core_supervisor.cpp) checks and launches the bundled `nxd` runtime, or [attaches to a local `nxd` service](../../desktop/src/control_config.cpp) without taking ownership of its process. |
 | Android | [WorkspaceNative](../../android/core-bridge/src/main/kotlin/org/nexus/android/bridge/workspace/WorkspaceNative.kt) passes UTF-8 bytes through [JNI](../../mcpp/android-client/jni.cpp) to `libnexus_workspace.so`. | `NexusVpnService` manages `libnxp.so` as a separate executable. |
-| macOS SwiftUI | [Swift bindings](../../apple/Sources/NexusCoreBridge/EmbeddedCoreCAPIHooks.swift) resolve the workspace C API. The release app bundles `Contents/Frameworks/libnexus_workspace.dylib`. | `Contents/Helpers/nxp` or the installed privileged service handles forwarding. |
+| macOS SwiftUI | [Swift bindings](../../apple/Sources/NexusCoreBridge/EmbeddedCoreCAPIHooks.swift) resolve the workspace C API. The release app bundles `Contents/Frameworks/libnexus_workspace.dylib`. | `Contents/Helpers/nxd` or the installed privileged service handles forwarding. |
 | iOS | The host calls workspace symbols in the embedded framework. | The packet tunnel extension runs the embedded forwarding runtime. |
 
 Slint and Android also call [app-policy](../../src/app/policy/) to explain a route from a draft or an isolated snapshot. The binding returns the action, selected outbound, DNS decision and zero-based rule index. CLI flags, formatting and assertions stay in [rule_explain.cpp](../../src/app/tools/rule_explain.cpp).

@@ -56,7 +56,7 @@ build() {
     src_dir="$(_nexus_src_dir)"
     source "$src_dir/scripts/package-linux-files.sh"
 
-    if [[ "$only" == "both" || "$only" == "core" ]]; then
+    if [[ "$only" != tools ]]; then
         # 1. Standalone full core binary
         if [[ -n "${NEXUS_PREBUILT_BIN:-}" ]]; then
             [[ -x "$NEXUS_PREBUILT_BIN" ]] || { echo "ERROR: NEXUS_PREBUILT_BIN is not executable: $NEXUS_PREBUILT_BIN" >&2; return 1; }
@@ -78,19 +78,7 @@ build() {
     fi
 
     if [[ "$only" == "both" || "$only" == "desktop" ]]; then
-        # 2. Private client-only core binary for nexus-desktop
-        if [[ -n "${NEXUS_CLIENT_BIN:-}" ]]; then
-            [[ -x "$NEXUS_CLIENT_BIN" ]] || { echo "ERROR: NEXUS_CLIENT_BIN is not executable: $NEXUS_CLIENT_BIN" >&2; return 1; }
-            install -Dm755 "$NEXUS_CLIENT_BIN" "$srcdir/nxp"
-            install_linux_modules "$NEXUS_CLIENT_BIN" nxp "$srcdir" || return 1
-        else
-            [[ -f "$src_dir/mcpp.toml" ]] || { echo "ERROR: set NEXUS_CLIENT_BIN or provide full source checkout" >&2; return 1; }
-            command -v mcpp >/dev/null 2>&1 || { echo "ERROR: mcpp required to build client-only core (or set NEXUS_CLIENT_BIN)" >&2; return 1; }
-            bash "$src_dir/scripts/build-linux-glibc.sh" --client-only \
-                --features "${NEXUS_CLIENT_FEATURES:-io-uring}" --out "$srcdir/nxp"
-        fi
-
-        # 3. Slint desktop GUI binary
+        # 2. Slint desktop GUI binary
         if [[ -n "${NEXUS_DESKTOP_BIN:-}" ]]; then
             [[ -x "$NEXUS_DESKTOP_BIN" ]] || { echo "ERROR: NEXUS_DESKTOP_BIN is not executable: $NEXUS_DESKTOP_BIN" >&2; return 1; }
             install -Dm755 "$NEXUS_DESKTOP_BIN" "$srcdir/nxui"
@@ -150,14 +138,13 @@ _verify_desktop_elfs() {
 check() {
     source "$(_nexus_src_dir)/scripts/package-linux-files.sh"
     local only="${NEXUS_PKG_ONLY:-both}"
-    if [[ "$only" == "both" || "$only" == "core" ]]; then
+    if [[ "$only" != tools ]]; then
         _check_core "$srcdir/nxd"
     fi
     if [[ " ${pkgname[*]} " == *" nexus-tools "* ]]; then
         _check_core "$srcdir/nxc"
     fi
     if [[ "$only" == "both" || "$only" == "desktop" ]]; then
-        _check_core "$srcdir/nxp"
         _verify_desktop_elfs
 
         local d_phdr
@@ -209,8 +196,8 @@ package_nexus-tools() {
 }
 
 package_nexus-desktop() {
-    pkgdesc='Nexus Desktop GUI client with bundled private client-only core (no systemd units)'
-    _runtime_depends "$srcdir/nxp"
+    pkgdesc='Nexus Desktop GUI client with bundled private core (no systemd units)'
+    _runtime_depends "$srcdir/nxd"
     depends+=('libstdc++' 'fontconfig' 'freetype2' 'libxkbcommon' 'libinput' 'systemd-libs' 'mesa')
     optdepends=(
         'ca-certificates: TLS root certificate store'
@@ -221,8 +208,8 @@ package_nexus-desktop() {
     _verify_desktop_elfs
 
     install -Dm755 "$srcdir/nxui" "$pkgdir/usr/bin/nxui"
-    install -Dm755 "$srcdir/nxp" "$pkgdir/usr/lib/nexus-desktop/nxp"
-    install_linux_modules "$srcdir/nxp" nxp "$pkgdir/usr/lib/nexus-desktop" || return 1
+    install -Dm755 "$srcdir/nxd" "$pkgdir/usr/lib/nexus-desktop/nxd"
+    install_linux_modules "$srcdir/nxd" nxd "$pkgdir/usr/lib/nexus-desktop" || return 1
     if [[ -f "$srcdir/libslint_cpp.so" ]]; then
         install -Dm755 "$srcdir/libslint_cpp.so" "$pkgdir/usr/lib/nexus-desktop/libslint_cpp.so"
         if command -v patchelf >/dev/null 2>&1; then

@@ -53,7 +53,7 @@
 | [app-policy](../../src/app/policy/) | 本地规则加载、DNS 策略、全局出站选择与离线路由解释。GUI 使用结构化结果，CLI 提供输出格式和断言 |
 | [diagnostics](../../src/app/diagnostics/) | 可由客户端与命令行复用的诊断逻辑 |
 | [control_api](../../src/app/control_api/) | 本地 IPC、HTTP API、事件流、指标与Web 控制台 |
-| [tools](../../src/app/tools/) | [`nxd` 和 `nxp` 的运行入口](../../src/app/tools/main.cpp)、[`nxc` 管理入口](../../src/app/tools/tools_main.cpp)、[管理命令](../../src/app/tools/management.cpp)、[运行时装配](../../src/app/tools/proxy_run.cppm)、[运行时 C 接口](../../src/app/tools/core_c_api.cpp)及平台集成。公共头文件见 [core_c_api.h](../../include/nexus/core_c_api.h)。 |
+| [tools](../../src/app/tools/) | [`nxd` 的运行入口](../../src/app/tools/main.cpp)、[`nxc` 管理入口](../../src/app/tools/tools_main.cpp)、[管理命令](../../src/app/tools/management.cpp)、[运行时装配](../../src/app/tools/proxy_run.cppm)、[运行时 C 接口](../../src/app/tools/core_c_api.cpp)及平台集成。公共头文件见 [core_c_api.h](../../include/nexus/core_c_api.h)。 |
 
 ## 其他目录
 

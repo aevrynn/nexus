@@ -2,7 +2,7 @@
 name = "nexus-linux-glibc"
 version = "0.1.0"
 standard = "c++26"
-mcpp = ">=2026.12.29.1"
+mcpp = ">=2026.12.29.2"
 
 [toolchain]
 default = "llvm@23.1.6"
@@ -24,7 +24,6 @@ protocol-modules = ["nexus/protocol-modules"]
 server = ["nexus/profile-linux-base", "nexus/tailscale-outbound"]
 daemon = ["server"]
 full = ["daemon", "nexus/runtime-only"]
-client-only = ["nexus/profile-client-only", "nexus/distribution-client"]
 tools = ["server", "nexus/split-tools"]
 split-tools = ["daemon", "tools"]
 # Optional static io_uring backend (built from pinned liburing source in 3rdparty/mcpp-index).
@@ -53,11 +52,6 @@ ldflags = ["-Wl,--lto-O3", "-Wl,--lto-CGO3"]
 required_features = ["daemon"]
 kind = "bin"
 main = { from = "nexus/nexus-cli" }
-
-[targets.nxp]
-kind = "bin"
-main = { from = "nexus/nexus-cli" }
-required_features = ["client-only"]
 
 [targets.nxc]
 kind = "bin"

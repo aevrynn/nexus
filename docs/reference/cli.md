@@ -5,10 +5,9 @@
 | Linux 程序 | 可用命令 |
 | --- | --- |
 | `nxd`（`nexus` 包） | `run`、`check`、`version`。独立服务保留全协议能力，systemd 单元为 `nxd.service`。 |
-| `nxp`（`nexus-desktop` 包） | `run`、`check`、`version`。桌面私有内核带有 `client-only` 标记。 |
 | `nxc`（可选） | `rule`、`provider`、`workspace`、`convert-config`、`control`、`state`、`generate`、`service`、`system-proxy`、`tools`、`dashboard`、`acme` 和 `version`。 |
 
-管理工具 `nxc` 由可选的 `nexus-tools` 包提供。桌面程序 `nxui` 直接调用配置库处理工作区和导入，默认启动随包的 `nxp`，无需安装管理工具。各命令行程序的 `--help` 会列出实际支持的命令。详见[构建特性](../build/mcpp-workspace.md)。
+管理工具 `nxc` 由可选的 `nexus-tools` 包提供。桌面程序 `nxui` 直接调用配置库处理工作区和导入，默认启动随包的 `nxd`，无需安装管理工具。各命令行程序的 `--help` 会列出实际支持的命令。详见[构建特性](../build/mcpp-workspace.md)。
 
 > **相关参考**：[KDL 2.0 配置参考](../configuration/spec.md) · [顶层 `endpoints` 参考](../configuration/endpoints.md) · [HTTP 控制面与 `/metrics` 参考](control-api.md) · [本地 IPC (`NEXUS/1`) 参考](ipc.md) · [跨平台路径与隔离边界](../platform/cross-platform-os-boundaries.md) · [Linux Systemd 部署指南](../operations/linux-service.md)
 
@@ -35,12 +34,10 @@
 
 ```sh
 nxd [-D <dir> | --directory <dir>]... <command> [args...]
-nxp [-D <dir> | --directory <dir>]... <command> [args...]
 nxc [-D <dir> | --directory <dir>]... <command> [args...]
 nxd --version [--json]
 nxd --help
 nxc --help
-nxp --help
 ```
 
 | 全局参数 | 说明 |
@@ -104,11 +101,10 @@ nxd check [--config <file> | -c <file> | --config-dir <dir> | -C <dir> | <config
 
 ```sh
 nxd version [--json]
-nxp version [--json]
 nxc version [--json]
 ```
 
-`nxc version --json` 返回 `name`、`version` 和 `features: ["management"]`。用 `nxd version --json` 或 `nxp version --json` 查看内核的平台与 I/O 信息。Linux 桌面包中的私有内核可用完整路径 `/usr/lib/nexus-desktop/nxp version --json` 查询。
+`nxc version --json` 返回 `name`、`version` 和 `features: ["management"]`。用 `nxd version --json` 查看内核的平台与 I/O 信息。Linux 桌面包中的私有内核可用完整路径 `/usr/lib/nexus-desktop/nxd version --json` 查询。
 
 - `version`：语义化版本号（如 `"0.1.0"`）
 - `os` / `arch`：目标操作系统与 CPU 架构（如 `"linux"` / `"x86_64"`）

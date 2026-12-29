@@ -17,7 +17,7 @@ final class ApplePathsAndStorageTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: home) }
 
         let bundle = home.appendingPathComponent("Nexus.app", isDirectory: true)
-        let helper = bundle.appendingPathComponent("Contents/Helpers/nxp")
+        let helper = bundle.appendingPathComponent("Contents/Helpers/nxd")
         try FileManager.default.createDirectory(at: helper.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data().write(to: helper)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
@@ -34,7 +34,7 @@ final class ApplePathsAndStorageTests: XCTestCase {
         XCTAssertTrue(macPaths.cacheDir.path.hasSuffix("/Library/Caches/NexusDesktop"))
         XCTAssertTrue(macPaths.logDir.path.hasSuffix("/Library/Logs/NexusDesktop"))
         XCTAssertEqual(macPaths.coreBinaryPath, helper.path)
-        XCTAssertEqual(AppleStoragePaths.macOSPrivilegedBinaryPath, "/Library/Application Support/NexusDesktop/bin/nxp")
+        XCTAssertEqual(AppleStoragePaths.macOSPrivilegedBinaryPath, "/Library/Application Support/NexusDesktop/bin/nxd")
         XCTAssertEqual(macPaths.controlSocketPath, AppleStoragePaths.macOSControlSocketPath)
 
         // Sandboxed macOS disables path overrides.

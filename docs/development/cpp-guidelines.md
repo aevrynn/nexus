@@ -131,7 +131,7 @@ auto buffer_size(Sized auto const& value) -> std::size_t {
 
 - **工具链**：Clang（`llvm@23.1.6`，macOS/iOS 固定 `llvm@23.1.3`）+ 静态链接 `libc++` + C++26 Modules（`import std;`；Linux 桌面端对齐预编译 Slint SDK 使用 `libstdc++`）。
 - **发布优化**使用各入口的 [`release` 档位](../build/mcpp-workspace.md#优化档位)。Linux glibc 的内核、工具和随包模块采用 `-O3` 和 Full LTO。新增源码依赖时，核对实际编译命令，保持优化级别、断言和插桩设置一致，保留依赖要求的 ABI、宏和平台参数。
-- Linux 的 `profile-linux` 支持 `io_uring` 自动回退到 `epoll`。Linux 内核单阶段构建，`split-tools` 可联合构建服务与管理工具。跨端配置有 `profile-sidecar`、`profile-embedded` 和 `profile-client-only`。
+- Linux 的 `profile-linux` 支持 `io_uring` 自动回退到 `epoll`。Linux 内核单阶段构建，`split-tools` 可联合构建服务与管理工具。跨端配置有 `profile-sidecar`、`profile-embedded` 和 `profile-android`。
 
 ## 静态检查与自定义 Clang-Tidy 插件
 

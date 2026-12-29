@@ -149,17 +149,17 @@ public static class DesktopSmoke {
 }
 '@
 
-function Test-WindowsCore([string]$Archive, [string]$Destination, [bool]$ClientOnly) {
+function Test-WindowsCore([string]$Archive, [string]$Destination) {
     Write-Host "Testing $Archive SHA256 $((Get-FileHash -LiteralPath $Archive).Hash)"
     Expand-Archive -LiteralPath $Archive -DestinationPath $Destination
-    $coreName = if ($ClientOnly) { 'nxp.exe' } else { 'nxd.exe' }
+    $coreName = 'nxd.exe'
     $core = Join-Path $Destination $coreName
     $info = & $core version --json | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or !$info.version -or $info.os -ne 'windows' -or $info.arch -ne 'x86_64' -or
-        $info.backend -ne 'iocp' -or ($info.features -contains 'client-only') -ne $ClientOnly) {
+        $info.backend -ne 'iocp') {
         throw "Unexpected Windows core in $Archive"
     }
-    Write-Host "PASS $coreName $($info.version) $($info.arch) $($info.backend) client-only=$ClientOnly"
+    Write-Host "PASS $coreName $($info.version) $($info.arch) $($info.backend)"
     foreach ($example in 'socks5.kdl','mixed.kdl') {
         & $core check -c "$PSScriptRoot\..\docs\configuration\examples\$example"
         if ($LASTEXITCODE -ne 0) { throw "Failed to check $example" }
@@ -174,8 +174,8 @@ try {
         $archives = @(Get-ChildItem -LiteralPath $PackageDir -Filter 'nexus-desktop-*-windows-amd64.zip' -File)
         if ($archives.Count -ne 1) { throw 'Expected one Windows desktop package' }
         $standalone = $archives[0].Name -replace '^nexus-desktop-', 'nexus-'
-        Test-WindowsCore (Join-Path $PackageDir $standalone) "$temp\standalone" $false
-        Test-WindowsCore $archives[0].FullName "$temp\app" $true
+        Test-WindowsCore (Join-Path $PackageDir $standalone) "$temp\standalone"
+        Test-WindowsCore $archives[0].FullName "$temp\app"
         if (!(Test-Path -LiteralPath "$temp\app\slint_cpp.dll" -PathType Leaf)) { throw 'Missing slint_cpp.dll' }
         $DesktopBinary = "$temp\app\nxui.exe"
     }

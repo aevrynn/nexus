@@ -2,7 +2,7 @@
 
 官方 SDK 只维护 C 和 C++。两者使用同一套 C ABI。其他语言的绑定和示例不属于官方维护范围。
 
-`nxd` 和 `nxp` 可以从本地 KDL 配置加载可信的入站和出站协议。Linux 使用动态链接 glibc 的发行包，Windows 使用 x64 DLL，macOS 使用动态库。Android 和 iOS 只允许应用预先注册的内置协议，禁止通过配置加载外部代码。
+`nxd` 可以从本地 KDL 配置加载可信的入站和出站协议。Linux 使用动态链接 glibc 的发行包，Windows 使用 x64 DLL，macOS 使用动态库。Android 和 iOS 只允许应用预先注册的内置协议，禁止通过配置加载外部代码。
 
 **插件拥有宿主进程的全部权限。** 只加载自己审核过的库，确保配置、库及其父目录不可由非授权用户修改。`nxd check` 也会加载库，执行入口、配置与释放回调。远程订阅、托管 provider 和工作区导入不能指定本地插件。管理工具不会为了转换配置执行插件代码。
 
@@ -143,11 +143,11 @@ outbounds {
 
 ## Linux 发行包中的协议模块
 
-Trojan、Shadowsocks、VLESS、TUIC 和 Hysteria 2 模块提供双向工厂，客户端只保留出站。DERP 服务由 nxd-derp.so 提供。共享 QUIC 传输仍在宿主。WireGuard 模块处理用户态和系统模式的协议工厂，系统 TUN 与路由由宿主管理。Tailscale 模块只随守护进程提供。
+Trojan、Shadowsocks、VLESS、TUIC 和 Hysteria 2 模块提供双向工厂，桌面与服务使用同一实现。DERP 服务由 nxd-derp.so 提供。共享 QUIC 传输仍在宿主。WireGuard 模块处理用户态和系统模式的协议工厂，系统 TUN 与路由由宿主管理。
 
-`nxd-anytls.so` 提供 AnyTLS 双向工厂，`nxd-naive.so` 提供 Naive 出站与 HTTP/2 入站工厂，`nxd-masque.so` 提供 MASQUE 双向工厂，`nxd-tor.so` 提供 Tor 控制服务与出站。客户端 `nxp` 不含 Tor 和入站工厂。
+`nxd-anytls.so` 提供 AnyTLS 双向工厂，`nxd-naive.so` 提供 Naive 出站与 HTTP/2 入站工厂，`nxd-masque.so` 提供 MASQUE 双向工厂，`nxd-tor.so` 提供 Tor 控制服务与出站。
 
-同一构建的 `nxd-snell.so` 提供 Snell v4/v6 出站与 v5/v6 入站，包括共享的重放检测。`nxd-ssh.so` 提供 SSH 出站，`nxd-shadowtls.so` 提供 ShadowTLS 入站和出站。`nxd-openconnect.so` 和 `nxd-openvpn.so` 分别提供 OpenConnect 和 OpenVPN 客户端会话。两个客户端都支持用户态出站和原始 IP 包收发。系统 TUN 的创建、路由更新和回收由宿主负责。OpenVPN 服务端与客户端共用 `nxd-openvpn.so` 中的控制通道、数据帧和会话实现。服务端监听、地址租赁与重协商也由模块处理。`nxp-openvpn.so` 只包含客户端。配置继续使用各自的协议名。桌面客户端使用独立匹配的 `nxp-*.so`。包管理器把服务模块安装到 `/usr/lib/nexus`，私有客户端和压缩包从可执行文件所在目录加载模块。这些发行模块按原生协议名加载，无需在 `libraries` 中声明。它们使用同一构建的内部接口，不能作为第三方 C ABI 插件混用。更新后需重启服务。
+同一构建的 `nxd-snell.so` 提供 Snell v4/v6 出站与 v5/v6 入站，包括共享的重放检测。`nxd-ssh.so` 提供 SSH 出站，`nxd-shadowtls.so` 提供 ShadowTLS 入站和出站。`nxd-openconnect.so` 和 `nxd-openvpn.so` 分别提供 OpenConnect 和 OpenVPN 客户端会话。两个客户端都支持用户态出站和原始 IP 包收发。系统 TUN 的创建、路由更新和回收由宿主负责。OpenVPN 服务端与客户端共用 `nxd-openvpn.so` 中的控制通道、数据帧和会话实现。服务端监听、地址租赁与重协商也由模块处理。配置继续使用各自的协议名。桌面与服务共用同批次的 `nxd-*.so`。包管理器把服务模块安装到 `/usr/lib/nexus`，私有客户端和压缩包从可执行文件所在目录加载模块。这些发行模块按原生协议名加载，无需在 `libraries` 中声明。它们使用同一构建的内部接口，不能作为第三方 C ABI 插件混用。更新后需重启服务。
 
 这些随包模块直接使用同一构建的内部工厂和协程类型，与公共插件 ABI 分开。构建标记和动态符号在打包时校验，不可在不同主程序或版本之间交换。其他平台保留内置实现。
 
@@ -165,7 +165,7 @@ Trojan、Shadowsocks、VLESS、TUIC 和 Hysteria 2 模块提供双向工厂，�
 
 | 平台 | 分发方式 | 扩展更新 |
 | --- | --- | --- |
-| Android ARM64 | `profile-desktop-client` 和 `android-sidecar` 将协议编入 `nxp`。APK 将这个 Bionic PIE 程序打包为 `libnxp.so`，启动前校验摘要 | 随签名应用更新 |
+| Android ARM64 | `profile-android` 和 `android-sidecar` 将协议编入 `nxp`。APK 将这个 Bionic PIE 程序打包为 `libnxp.so`，启动前校验摘要 | 随签名应用更新 |
 | iOS ARM64 | `profile-embedded` 将选定协议编入 XCFramework 的 iOS 产物，由应用签名并嵌入 | 随应用和网络扩展一起更新 |
 
 两端均不分发 Linux 的独立协议模块，拒绝 `library` 的 `path`。使用内嵌 C API 的应用可以在检查配置前注册内置描述符，再通过 `builtin` 选择。注册只在当前进程生效，Android 管理进程的注册不会传给独立的 `nxp`。应用未编入的协议不能通过订阅补装。

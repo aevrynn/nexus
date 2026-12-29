@@ -1,15 +1,12 @@
 <#
 .SYNOPSIS
 Reusable 2-stage LLVM PGO builder for Nexus Core on Windows x64 (x86_64-windows-msvc).
-Preserves -Oz + LTO + PGO for full (profile-sidecar) or -ClientOnly builds.
 PGO compiler/linker flags are injected natively by build.mcpp via NEXUS_PGO_GENERATE / NEXUS_PGO_USE.
 
 .EXAMPLE
   .\scripts\build-core-pgo.ps1 -Out target\windows-x64\nxd.exe
-  .\scripts\build-core-pgo.ps1 -ClientOnly -Out target\windows-x64\nxp.exe
 #>
 param(
-    [switch]$ClientOnly,
     [switch]$NoPgo,
     [string]$PgoGenerate = "",
     [switch]$Offline,
@@ -22,13 +19,13 @@ param(
 $ErrorActionPreference = "Stop"
 if ($NoPgo -and $PgoGenerate) { throw "-NoPgo and -PgoGenerate are mutually exclusive" }
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$manifestDir = if ($ClientOnly) { "mcpp/desktop-client" } else { "mcpp/windows-x64" }
+$manifestDir = "mcpp/windows-x64"
 $pkgDir = Join-Path $RepoRoot $manifestDir
 if (-not $Out) {
-    $Out = Join-Path $RepoRoot $(if ($ClientOnly) { "target\windows-x64\nxp.exe" } else { "target\windows-x64\nxd.exe" })
+    $Out = Join-Path $RepoRoot "target\windows-x64\nxd.exe"
 }
 if (-not [System.IO.Path]::IsPathRooted($Out)) {
-    $Out = Join-Path (Get-Location).Path $Out
+    $Out = Join-Path (Get-Location) $Out
 }
 if (-not $McppHome) {
     $McppHome = if ($env:MCPP_HOME) { $env:MCPP_HOME } else { Join-Path $HOME ".mcpp" }
@@ -39,7 +36,6 @@ if ($DryRun) {
     Write-Host "  target:      x86_64-windows-msvc"
     $stageProfile = if ($PgoGenerate) { "pgo-gen" } else { "release (-Oz + LTO)" }
     Write-Host "  profile:     $stageProfile"
-    Write-Host "  client-only: $($ClientOnly.IsPresent)"
     Write-Host "  pgo:         $(-not $NoPgo.IsPresent) (native build.mcpp NEXUS_PGO_GENERATE -> train -> llvm-profdata -> NEXUS_PGO_USE)"
     if ($PgoGenerate) { Write-Host "  generate:    $PgoGenerate (Stage 1 only)" }
     Write-Host "  manifest:    $pkgDir\mcpp.toml"
@@ -102,13 +98,8 @@ try {
         $mergedProf = Join-Path $workRoot "merged.profdata"
         New-Item -ItemType Directory -Force -Path $profrawDir | Out-Null
 
-        $server = $env:NEXUS_PGO_SERVER
         if ($env:NEXUS_PGO_STAGE1_DIR) {
             $stage1Exe = Join-Path $env:NEXUS_PGO_STAGE1_DIR "nxd.exe"
-            if ($ClientOnly) {
-                $server = $stage1Exe
-                $stage1Exe = Join-Path $env:NEXUS_PGO_STAGE1_DIR "nxp.exe"
-            }
         } else {
             Write-Host "==> [Windows PGO 1/3] Building Stage 1 instrumented nxd.exe via build.mcpp..."
             Invoke-McppWindowsBuild $pkgDir $stage1Exe "generate" $profrawDir (Join-Path $workRoot "mcpp-gen.log")
@@ -117,8 +108,6 @@ try {
         Write-Host "==> [Windows PGO 2/3] Running cross-platform loopback PGO training workload..."
         $py = if (Get-Command python -ErrorAction SilentlyContinue) { "python" } else { "python3" }
         $trainArgs = @((Join-Path $RepoRoot "scripts\pgo-train-loopback.py"), $stage1Exe, "--profraw-dir", $profrawDir)
-        if ($ClientOnly) { $trainArgs += "--client-only" }
-        if ($server) { $trainArgs += @("--server-binary", $server) }
         & $py @trainArgs
         if ($LASTEXITCODE -ne 0) { throw "PGO loopback training failed with exit code $LASTEXITCODE" }
 
@@ -134,7 +123,7 @@ try {
         & $Out --version --json
         if ($LASTEXITCODE -ne 0) { throw "nxd.exe --version --json failed" }
         $helpText = (& $Out --help) | Out-String
-        $program = if ($ClientOnly) { "nxp" } else { "nxd" }
+        $program = "nxd"
         if ($helpText -notmatch "usage: $program ") { throw "$program.exe --help missing usage banner" }
     }
     Write-Host "==> Built: $Out"

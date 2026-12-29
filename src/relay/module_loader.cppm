@@ -13,13 +13,7 @@ export namespace relay {
         if (ec || !exe.is_absolute()) return std::unexpected("cannot locate executable for protocol module");
         auto dir = exe.parent_path();
         if (dir == "/usr/bin") dir = "/usr/lib/nexus";
-        auto file = dir / (std::string(
-#ifdef NEXUS_DISTRIBUTION_CLIENT
-            "nxp-"
-#else
-            "nxd-"
-#endif
-        ) + name + ".so");
+        auto file = dir / (std::string("nxd-") + name + ".so");
         auto handle = dlopen(file.c_str(), RTLD_NOW | RTLD_LOCAL);
         if (!handle) {
             auto reason = dlerror();

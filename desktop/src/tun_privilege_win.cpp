@@ -152,7 +152,7 @@ namespace desktop {
         auto const search_dir = core_binary.parent_path();
         if (!search_dir.empty() && !detect_wintun_dll(search_dir).has_value()) {
             out.status = TunPrivilegeStatus::unavailable;
-            out.detail = "wintun.dll not found next to nxp.exe";
+            out.detail = "wintun.dll not found next to nxd.exe";
             return out;
         }
         out.supports_persistent = resolve_tun_helper_binary(core_binary).has_value();

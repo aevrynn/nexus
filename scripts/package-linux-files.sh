@@ -135,7 +135,7 @@ check_linux_runtime_elf() {
     check_linux_core_elf "$bin" "$arch" || return 1
     case "$program" in
         nxc) return 0 ;;
-        nxd|nxp) ;;
+        nxd) ;;
         *) echo "error: unknown Linux runtime $program" >&2; return 1 ;;
     esac
     dir="$(dirname "$bin")"
@@ -155,20 +155,18 @@ check_linux_runtime_elf() {
     local -a vpn_entries=(nx_openvpn nx_openvpn_raw) anytls_entries=(nx_anytls) naive_entries=(nx_naive)
     local -a ss_entries=(nx_shadowsocks) vless_entries=(nx_vless nx_vless_cache nx_vless_xhttp)
     local -a trojan_entries=(nx_trojan) tuic_entries=(nx_tuic) hysteria2_entries=(nx_hysteria2) masque_entries=(nx_masque)
-    if [[ "$program" == nxd ]]; then
-        vpn_entries+=(nx_openvpn_server)
-        anytls_entries+=(nx_anytls_inbound)
-        trojan_entries+=(nx_trojan_inbound)
-        ss_entries+=(nx_shadowsocks_inbound nx_shadowsocks_udp)
-        vless_entries+=(nx_vless_inbound nx_vless_xhttp_inbound nx_vless_h3)
-        tuic_entries+=(nx_tuic_inbound)
-        hysteria2_entries+=(nx_hysteria2_inbound)
-        masque_entries+=(nx_masque_inbound)
-        naive_entries+=(nx_naive_h2_inbound)
-        _check_linux_module_api "$bin" "$dir/$program-tailscale.so" nx_tailscale nx_tailscale_system || return 1
-        _check_linux_module_api "$bin" "$dir/$program-derp.so" nx_derp nx_derp_port nx_derp_stun nx_derp_key || return 1
-        _check_linux_module_api "$bin" "$dir/$program-tor.so" nx_tor nx_tor_service nx_tor_signal nx_tor_bootstrap || return 1
-    fi
+    vpn_entries+=(nx_openvpn_server)
+    anytls_entries+=(nx_anytls_inbound)
+    trojan_entries+=(nx_trojan_inbound)
+    ss_entries+=(nx_shadowsocks_inbound nx_shadowsocks_udp)
+    vless_entries+=(nx_vless_inbound nx_vless_xhttp_inbound nx_vless_h3)
+    tuic_entries+=(nx_tuic_inbound)
+    hysteria2_entries+=(nx_hysteria2_inbound)
+    masque_entries+=(nx_masque_inbound)
+    naive_entries+=(nx_naive_h2_inbound)
+    _check_linux_module_api "$bin" "$dir/$program-tailscale.so" nx_tailscale nx_tailscale_system || return 1
+    _check_linux_module_api "$bin" "$dir/$program-derp.so" nx_derp nx_derp_port nx_derp_stun nx_derp_key || return 1
+    _check_linux_module_api "$bin" "$dir/$program-tor.so" nx_tor nx_tor_service nx_tor_signal nx_tor_bootstrap || return 1
     _check_linux_module_api "$bin" "$dir/$program-shadowsocks.so" "${ss_entries[@]}" || return 1
     _check_linux_module_api "$bin" "$dir/$program-vless.so" "${vless_entries[@]}" || return 1
     _check_linux_module_api "$bin" "$dir/$program-trojan.so" "${trojan_entries[@]}" || return 1
@@ -233,8 +231,8 @@ collect_linux_packages() {
         esac
         required=("/usr/bin/$program")
         if [[ "$name" == nexus-desktop ]]; then
-            linux_module_files nxp modules /usr/lib/nexus-desktop/ || return 1
-            required+=(/usr/lib/nexus-desktop/nxp "${modules[@]}"
+            linux_module_files nxd modules /usr/lib/nexus-desktop/ || return 1
+            required+=(/usr/lib/nexus-desktop/nxd "${modules[@]}"
                 /usr/share/applications/nexus-desktop.desktop
                 /usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg)
         else
@@ -257,11 +255,11 @@ collect_linux_packages() {
         for path in "${required[@]}"; do
             grep -qxF "$path" <<< "$paths" || { echo "FAIL: $file missing $path" >&2; return 1; }
         done
-        if [[ "$name" != nexus-desktop ]] && grep -qxF "/usr/lib/nexus-desktop/nxp" <<< "$paths"; then
+        if [[ "$name" != nexus-desktop ]] && grep -qxF "/usr/lib/nexus-desktop/nxd" <<< "$paths"; then
             echo "FAIL: $file contains the desktop's private core" >&2
             return 1
         fi
-        for other in nxd nxc nxui nxp nexus nexus-tools nexus-desktop; do
+        for other in nxd nxc nxui nexus nexus-tools nexus-desktop; do
             if [[ "$other" != "$program" ]] && grep -qxF "/usr/bin/$other" <<< "$paths"; then
                 echo "FAIL: $file contains /usr/bin/$other" >&2
                 return 1
@@ -274,7 +272,7 @@ collect_linux_packages() {
             fi
             owners[$path]="$name"
             case "$path" in
-                */systemd/*|*.service|*/sysusers.d/*|*/nxd-*.so|*/nxp-*.so)
+                */systemd/*|*.service|*/sysusers.d/*|*/nxd-*.so)
                     for other in "${required[@]}"; do
                         [[ "$path" == "$other" ]] && continue 2
                     done

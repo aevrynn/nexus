@@ -116,14 +116,10 @@ jobs:
           echo "Resolved release version=${VER} tag=${TAG}"
 
   linux-runtime:
-    name: Linux x86_64 Release ${{ matrix.binary }}
+    name: Linux x86_64 Release nxd
     needs: resolve-version
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        binary: [nxd, nxp]
     steps:
       - uses: actions/checkout@v7
       - name: Install pinned mcpp
@@ -140,28 +136,22 @@ jobs:
           restore-keys: release-linux-mcpp-${{ env.MCPP_VER }}-
       - name: Build and check the glibc runtime
         env:
-          BINARY: ${{ matrix.binary }}
+          BINARY: nxd
           NEXUS_IO_BACKEND: epoll
         run: |
-          flags=(--split-tools)
-          if [[ "$BINARY" == nxp ]]; then flags=(--client-only); fi
-          bash scripts/build-linux-glibc.sh --arch x86_64 --features io-uring "${flags[@]}" --out "dist-linux-bins/$BINARY"
+          bash scripts/build-linux-glibc.sh --arch x86_64 --features io-uring --split-tools --out "dist-linux-bins/$BINARY"
           "dist-linux-bins/$BINARY" --version --json | grep -q '"backend":"epoll"'
-          if [[ "$BINARY" == nxp ]]; then
-            python3 tests/runtime_entry.py dist-linux-bins/nxp --client
-          else
-            python3 tests/rules_format.py dist-linux-bins/nxc
-            python3 tests/runtime_entry.py dist-linux-bins/nxd --tools dist-linux-bins/nxc
-            python3 tests/protocol_plugin_e2e.py dist-linux-bins/nxd
-          fi
+          python3 tests/rules_format.py dist-linux-bins/nxc
+          python3 tests/runtime_entry.py dist-linux-bins/nxd --tools dist-linux-bins/nxc
+          python3 tests/protocol_plugin_e2e.py dist-linux-bins/nxd
       - uses: ./.github/actions/linux-runtime
         id: runtime
         with:
-          binary: ${{ matrix.binary }}
+          binary: nxd
           directory: dist-linux-bins
       - uses: ./.github/actions/upload-build
         with:
-          name: linux-runtime-${{ matrix.binary }}
+          name: linux-runtime-nxd
           path: ${{ steps.runtime.outputs.paths }}
           retention-days: 1
 
@@ -189,11 +179,11 @@ jobs:
           pattern: linux-runtime-*
           merge-multiple: true
           path: dist-linux-bins
-      - name: Verify both Linux runtimes
+      - name: Verify Linux runtime and tools
         working-directory: dist-linux-bins
         run: |
-          sha256sum -c nxd.sha256 nxp.sha256
-          chmod +x nxd nxc nxp
+          sha256sum -c nxd.sha256
+          chmod +x nxd nxc
       - name: Install Linux desktop & packaging dependencies
         run: |
           sudo apt-get update -qq
@@ -204,7 +194,7 @@ jobs:
           (
             set -o pipefail
             cd desktop
-            NEXUS_DISABLE_NATIVE_TRAY=1 NEXUS_CORE_BIN="$PWD/../dist-linux-bins/nxp" \
+            NEXUS_DISABLE_NATIVE_TRAY=1 NEXUS_CORE_BIN="$PWD/../dist-linux-bins/nxd" \
               mcpp --locked test --strict
             mcpp --locked build --profile release --strict --features gui nxui \
               2>&1 | tee ../target/desktop-release-mcpp.log
@@ -220,7 +210,7 @@ jobs:
           VER: ${{ needs.resolve-version.outputs.version }}
         run: |
           args=(--core-bin dist-linux-bins/nxd --tools-bin dist-linux-bins/nxc
-                --client-bin dist-linux-bins/nxp --desktop-bin dist-linux-bins/nxui
+                --desktop-bin dist-linux-bins/nxui
                 --version "$VER")
           if [[ -f dist-linux-bins/libslint_cpp.so ]]; then args+=(--slint-lib dist-linux-bins/libslint_cpp.so); fi
           bash scripts/package-linux-deb.sh "${args[@]}" --arch amd64 --out-dir release-linux/deb
@@ -277,9 +267,8 @@ jobs:
           chmod +x "$bins/nxd" "$bins/nxc"
           args=(--only "$ONLY" --core-bin "$bins/nxd" --tools-bin "$bins/nxc" --version "$VER")
           if [[ "$ONLY" == both ]]; then
-            (cd "$bins" && sha256sum -c nxp.sha256)
-            chmod +x "$bins/nxp" "$bins/nxui"
-            args+=(--client-bin "$bins/nxp" --desktop-bin "$bins/nxui")
+            chmod +x "$bins/nxd" "$bins/nxui"
+            args+=(--desktop-bin "$bins/nxui")
             if [[ -f "$bins/libslint_cpp.so" ]]; then args+=(--slint-lib "$bins/libslint_cpp.so"); fi
           fi
           mkdir -p release-arch
@@ -292,9 +281,9 @@ jobs:
           cmp "$bins/nxc" /usr/bin/nxc
           NEXUS_IO_BACKEND=epoll /usr/bin/nxd --version --json | grep -q '"backend":"epoll"'
           if [[ "$ONLY" == both ]]; then
-            compare_linux_modules "$bins" nxp /usr/lib/nexus-desktop
-            cmp "$bins/nxp" /usr/lib/nexus-desktop/nxp
-            /usr/lib/nexus-desktop/nxp --version --json | grep -q '"client-only"'
+            compare_linux_modules "$bins" nxd /usr/lib/nexus-desktop
+            cmp "$bins/nxd" /usr/lib/nexus-desktop/nxd
+            /usr/lib/nexus-desktop/nxd --version --json | grep -q '"runtime-only"'
           fi
       - name: Upload Arch .pkg.tar.zst release assets
         uses: ./.github/actions/upload-build
@@ -305,14 +294,10 @@ jobs:
 
   windows-instrumented:
     if: ${{ !inputs.linux_only }}
-    name: Sample binary Windows ${{ matrix.binary }}
+    name: Sample binary Windows nxd
     needs: resolve-version
     runs-on: windows-latest
     timeout-minutes: 45
-    strategy: &native-cores
-      fail-fast: false
-      matrix:
-        binary: [nxd, nxp]
     steps: &native-stage1
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-mcpp
@@ -330,14 +315,13 @@ jobs:
         name: Compile Windows core
         if: runner.os == 'Windows'
         env:
-          BINARY: ${{ matrix.binary }}
+          BINARY: nxd
         shell: pwsh
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vcvars = & $vswhere -latest -prerelease -products * -find VC\Auxiliary\Build\vcvarsall.bat | Select-Object -First 1
           if (-not $vcvars) { throw "vcvarsall.bat not found" }
           $flags = @()
-          if ($env:BINARY -eq "nxp") { $flags += "-ClientOnly" }
           if (-not $env:NEXUS_PGO_STAGE1_DIR) { $flags += @("-PgoGenerate", "profraw", "-NoVerify") }
           cmd /d /c "call `"$vcvars`" x64 && pwsh -NoProfile -File scripts\build-core-pgo.ps1 -Out dist-core\$env:BINARY.exe $flags"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -346,38 +330,35 @@ jobs:
         shell: bash
         if: runner.os == 'macOS'
         env:
-          BINARY: ${{ matrix.binary }}
+          BINARY: nxd
         run: |
           flags=()
-          if [[ "$BINARY" == nxp ]]; then flags+=(--client-only); fi
           if [[ -z "${NEXUS_PGO_STAGE1_DIR:-}" ]]; then
             flags+=(--pgo-generate "$RUNNER_TEMP/profraw" --no-verify)
           else
-            chmod +x "$NEXUS_PGO_STAGE1_DIR"/{nxd,nxp}
+            chmod +x "$NEXUS_PGO_STAGE1_DIR"/nxd
           fi
           bash scripts/build-core-pgo.sh --target darwin-arm64 --out "dist-core/$BINARY" "${flags[@]}"
       - uses: ./.github/actions/upload-build
         with:
-          name: native-stage1-${{ runner.os }}-${{ matrix.binary }}
+          name: native-stage1-${{ runner.os }}-nxd
           path: dist-core/*
           retention-days: 1
 
   macos-instrumented:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.apple_runner != 'disabled' && !inputs.linux_only }}
-    name: Sample binary macOS ${{ matrix.binary }}
+    name: Sample binary macOS nxd
     needs: resolve-version
     runs-on: ${{ inputs.apple_runner == 'macos-latest' && 'macos-latest' || 'xcode-27' }}
     timeout-minutes: 45
-    strategy: *native-cores
     steps: *native-stage1
 
   windows-pgo:
     if: ${{ !inputs.linux_only }}
-    name: PGO Windows ${{ matrix.binary }}
+    name: PGO Windows nxd
     needs: windows-instrumented
     runs-on: windows-latest
     timeout-minutes: 60
-    strategy: *native-cores
     env:
       NEXUS_PGO_STAGE1_DIR: stage1
     steps: &native-stage2
@@ -396,17 +377,16 @@ jobs:
       - *macos-pgo
       - uses: ./.github/actions/upload-build
         with:
-          name: native-pgo-${{ runner.os }}-${{ matrix.binary }}
+          name: native-pgo-${{ runner.os }}-nxd
           path: dist-core/*
           retention-days: 1
 
   macos-pgo:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.apple_runner != 'disabled' && !inputs.linux_only }}
-    name: PGO macOS ${{ matrix.binary }}
+    name: PGO macOS nxd
     needs: macos-instrumented
     runs-on: ${{ inputs.apple_runner == 'macos-latest' && 'macos-latest' || 'xcode-27' }}
     timeout-minutes: 60
-    strategy: *native-cores
     env:
       NEXUS_PGO_STAGE1_DIR: stage1
     steps: *native-stage2
@@ -453,7 +433,6 @@ jobs:
           if (-not $slintDll) { throw "Missing slint_cpp.dll in the desktop output and Slint SDK" }
           pwsh -NoProfile -File scripts/package-windows-release.ps1 `
             -CoreBinary "dist-win\nxd.exe" `
-            -ClientBinary "dist-win\nxp.exe" `
             -DesktopBinary "$binDir\nxui.exe" `
             -TunHelperBinary "$binDir\nexus-tun-helper.exe" `
             -SlintDll $slintDll `
@@ -480,7 +459,7 @@ jobs:
           pattern: native-pgo-macOS-*
           merge-multiple: true
           path: dist-macos
-      - run: chmod +x dist-macos/{nxd,nxp}
+      - run: chmod +x dist-macos/nxd
       - uses: ./.github/actions/setup-mcpp
       - name: Build the macOS configuration library
         run: bash scripts/build-macos-workspace.sh dist-macos
@@ -497,7 +476,6 @@ jobs:
           APP_BIN="$(cd apple && swift build -c release --show-bin-path)/NexusMenuBarApp"
           bash scripts/package-macos-release.sh \
             --app-bin "$APP_BIN" \
-            --client-bin dist-macos/nxp \
             --workspace-lib dist-macos/libnexus_workspace.dylib \
             --dmg \
             dist-macos/nxd "$VER" arm64 release-macos

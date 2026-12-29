@@ -11,7 +11,7 @@ This matrix covers the [workspace bindings](../architecture/config-boundary.md) 
 - **Cross-platform OS FS + Logging + State + Control**: Provides `src/base/platform/os_fs{.cppm,_darwin.cpp,_posix.cpp,_unix.cpp,_windows.cpp}` (`sync_native_handle`, `atomic_replace_path`, `is_reparse_or_symlink`, `normalize_windows_pipe_name`), `src/base/logging/{fd,sink}_{posix,windows}.*`, `src/base/state/{file,lock}_{posix,windows}.*`, `src/app/control_api/http_socket{.cppm,_posix.cpp,_windows.cpp}`, and `src/app/tools/control_{posix_common,linux,posix,windows}.cpp`.
 - **BoringSSL `crypto::random_bytes` unified for `state`**: Removed `<sys/random.h>` (`getrandom`) from `src/base/state/fakeip_meta.cpp` and `src/base/state/ruleset_index.cpp`.
 - **Linux AArch64 ABI alignment**: Fixed `O_NOFOLLOW` (`32768` on `aarch64` vs `131072` on `x86_64`) in `src/base/platform/netlink_abi.cppm`, relaxed 6 LP64 guards, and locked system header constants with `static_assert` in `src/base/platform/socket_namespace_linux.cpp`.
-- **Aggregate profile features & canonical target profiles**: `mcpp/{darwin-arm64,windows-x64}/mcpp.toml` consume `features = ["profile-sidecar", "management"]`, `mcpp/android-arm64/mcpp.toml` consumes `features = ["profile-desktop-client", "android-sidecar"]`, and `mcpp/ios-arm64/mcpp.toml` targets the embedded NetworkExtension shared library (`XCFramework`), while Linux full profiles consume `profile-linux` (with runtime `io_uring -> epoll` auto-fallback).
+- **Aggregate profile features & canonical target profiles**: `mcpp/{darwin-arm64,windows-x64}/mcpp.toml` consume `features = ["profile-sidecar", "management"]`, `mcpp/android-arm64/mcpp.toml` consumes `features = ["profile-android", "android-sidecar"]`, and `mcpp/ios-arm64/mcpp.toml` targets the embedded NetworkExtension shared library (`XCFramework`), while Linux full profiles consume `profile-linux` (with runtime `io_uring -> epoll` auto-fallback).
 
 ## 2. OS-Specific Boundaries Status
 
@@ -40,11 +40,11 @@ The executable paths below select the forwarding program. Slint clients link the
 | Platform & Role | Core Binary / Packaging | Config Dir | Data Dir | Cache Dir | Log Dir | Runtime / IPC | Settings Controls (`Settings → Storage`) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | **Linux — Standalone Core (`nxd`)** | `/usr/bin/nxd`; ships `nxd.service` + `nxd@.service` + `/usr/lib/sysusers.d/nexus.conf` (`User=nexus`) | System: `/etc/nexus`<br>User CLI: `~/.config/nexus` | System: `/var/lib/nexus`<br>User CLI: `~/.local/share/nexus` | System: `/var/cache/nexus`<br>User CLI: `~/.cache/nexus` | System: journald / `/var/log/nexus`<br>User CLI: `~/.local/state/nexus` | System: `/run/nexus`<br>User CLI: `$XDG_RUNTIME_DIR/nexus` | CLI flags / config file (no GUI) |
-| **Linux — Desktop GUI (`nxui`)** | Lookup: `core_binary_path` → `NEXUS_CORE_BIN` → `<exe>/../lib/nexus-desktop/nxp` → `/usr/lib/nexus-desktop/nxp` → `/usr/libexec/nexus-desktop/nxp` → `./nxp` → `PATH` (`nxp`). **NO systemd units.** | `$XDG_CONFIG_HOME/nexus-desktop` (`~/.config/nexus-desktop`) | `$XDG_DATA_HOME/nexus-desktop` (`~/.local/share/nexus-desktop`) | `$XDG_CACHE_HOME/nexus-desktop` (`~/.cache/nexus-desktop`) | `$XDG_STATE_HOME/nexus-desktop/logs` (`~/.local/state/nexus-desktop/logs`) | `$XDG_RUNTIME_DIR/nexus-desktop` (`control.sock`, PID, lock) | Inspect paths, Open Folder, Override Core / Data / Log, Reset to Default |
+| **Linux — Desktop GUI (`nxui`)** | Lookup: `core_binary_path` → `NEXUS_CORE_BIN` → `<exe>/../lib/nexus-desktop/nxd` → `/usr/lib/nexus-desktop/nxd` → `/usr/libexec/nexus-desktop/nxd` → `./nxd` → `PATH` (`nxd`). **NO systemd units.** | `$XDG_CONFIG_HOME/nexus-desktop` (`~/.config/nexus-desktop`) | `$XDG_DATA_HOME/nexus-desktop` (`~/.local/share/nexus-desktop`) | `$XDG_CACHE_HOME/nexus-desktop` (`~/.cache/nexus-desktop`) | `$XDG_STATE_HOME/nexus-desktop/logs` (`~/.local/state/nexus-desktop/logs`) | `$XDG_RUNTIME_DIR/nexus-desktop` (`control.sock`, PID, lock) | Inspect paths, Open Folder, Override Core / Data / Log, Reset to Default |
 | **Windows — Standalone Core (`nxd.exe`)** | Service / CLI `nxd.exe` | Service: `%ProgramData%\Nexus`<br>CLI: `%APPDATA%\Nexus` | Service: `%ProgramData%\Nexus`<br>CLI: `%APPDATA%\Nexus` | `%ProgramData%\Nexus\cache` / `%LOCALAPPDATA%\Nexus\cache` | `%ProgramData%\Nexus\logs` / `%LOCALAPPDATA%\Nexus\logs` | `\\.\pipe\nexus-control` (owner/admin DACL) | CLI / SCM service config |
-| **Windows — Desktop GUI (`nxui.exe`)** | Lookup: `core_binary_path` → `NEXUS_CORE_BIN` → exe-adjacent `nxp.exe` → `PATH` (`nxp.exe`) | `%APPDATA%\NexusDesktop` | `%APPDATA%\NexusDesktop` | `%LOCALAPPDATA%\NexusDesktop\cache` | `%LOCALAPPDATA%\NexusDesktop\logs` | `\\.\pipe\nexus-desktop-control` (owner-only DACL) | Inspect paths, Open Folder, Override Core / Data / Log, Reset to Default |
+| **Windows — Desktop GUI (`nxui.exe`)** | Lookup: `core_binary_path` → `NEXUS_CORE_BIN` → exe-adjacent `nxd.exe` → `PATH` (`nxd.exe`) | `%APPDATA%\NexusDesktop` | `%APPDATA%\NexusDesktop` | `%LOCALAPPDATA%\NexusDesktop\cache` | `%LOCALAPPDATA%\NexusDesktop\logs` | `\\.\pipe\nexus-desktop-control` (owner-only DACL) | Inspect paths, Open Folder, Override Core / Data / Log, Reset to Default |
 | **macOS — Standalone Core (`nxd`)** | `/usr/local/bin/nxd` or Homebrew; optional `launchd` daemon | System: `/usr/local/etc/nexus`<br>CLI: `~/.config/nexus` | System: `/usr/local/var/lib/nexus`<br>CLI: `~/.local/share/nexus` | `~/Library/Caches/Nexus` | System: `/usr/local/var/log/nexus`<br>CLI: `~/Library/Logs/Nexus` | `/var/run/nexus/c.sock` (`<104B`) | CLI / `launchd` plist |
-| **macOS — GUI App (`Nexus.app`)** | `Contents/Frameworks/libnexus_workspace.dylib` for configuration and `Contents/Helpers/nxp` for forwarding (+ `/Library/Application Support/NexusDesktop/bin/nxp` if TUN daemon installed); non-sandboxed allows override | `~/Library/Application Support/NexusDesktop` (or App Group `group.org.nexus.apple`) | `~/Library/Application Support/NexusDesktop` (or `<AppGroup>/data`) | `~/Library/Caches/NexusDesktop` (or `<AppGroup>/cache`) | `~/Library/Logs/NexusDesktop` (or `<AppGroup>/logs`) | `<AppGroup>/c.sock` or `/var/run/nexus-desktop/c.sock` (`<104B`) | Inspect paths, Reveal in Finder, optional Core/Data/Log override (non-sandboxed), Reset to Default |
+| **macOS — GUI App (`Nexus.app`)** | `Contents/Frameworks/libnexus_workspace.dylib` for configuration and `Contents/Helpers/nxd` for forwarding (+ `/Library/Application Support/NexusDesktop/bin/nxd` if TUN daemon installed); non-sandboxed allows override | `~/Library/Application Support/NexusDesktop` (or App Group `group.org.nexus.apple`) | `~/Library/Application Support/NexusDesktop` (or `<AppGroup>/data`) | `~/Library/Caches/NexusDesktop` (or `<AppGroup>/cache`) | `~/Library/Logs/NexusDesktop` (or `<AppGroup>/logs`) | `<AppGroup>/c.sock` or `/var/run/nexus-desktop/c.sock` (`<104B`) | Inspect paths, Reveal in Finder, optional Core/Data/Log override (non-sandboxed), Reset to Default |
 | **iOS (`Nexus` + `NEPacketTunnelProvider`)** | Embedded in-process dynamic framework (`NexusCoreC.framework` / `NexusCore.xcframework`, **no external executable**) | `<AppGroup>/data` (`group.org.nexus.apple`) | `<AppGroup>/data` (`nexus-client.db`, runtime, state) | `<AppGroup>/cache` | `<AppGroup>/logs` | `<AppGroup>/c.sock` (`<104B`) | Storage breakdown, Clear Cache, Export/Import backup (**NO Core binary input**) |
 | **Android (`Nexus` APK)** | `libnexus_workspace.so` for JNI and `libnxp.so` for the ARM64 forwarding process | `filesDir/nexus-app/data` | `filesDir/nexus-app/data` (`nexus-client.db`, `0600` secrets) | `cacheDir/nexus-app` | `filesDir/nexus-app/logs` | Private short-path UDS (`<108B`, `p.sock`/`c.sock`/`d.sock`/`t.sock`) | Path/storage overview, Clear Cache, Export/Import backup (**NO external binary input**) |
 
@@ -53,16 +53,16 @@ The executable paths below select the forwarding program. Slint clients link the
 - **Strict Package & Service Separation**:
   - Standalone Core packages (`nexus` `.deb` / `.rpm` / `.pkg.tar.zst`) install `/usr/bin/nxd` and ship `systemd` units (`/usr/lib/systemd/system/nxd.service`, `nxd@.service`, and `/usr/lib/sysusers.d/nexus.conf` for static `User=nexus`/`Group=nexus`) using `/etc/nexus`, `/var/lib/nexus`, `/var/cache/nexus`, and `/run/nexus` (user-invoked CLI uses `~/.config/nexus`, `~/.local/share/nexus`, `~/.cache/nexus`, `~/.local/state/nexus`, `$XDG_RUNTIME_DIR/nexus`).
   - The optional `nexus-tools` package installs `/usr/bin/nxc` for management commands and local IPC.
-  - Desktop GUI packages (`nexus-desktop` `.deb` / `.rpm` / `.pkg.tar.zst`) install `/usr/bin/nxui` without systemd service units. They bundle a private `--client-only` core binary at `/usr/lib/nexus-desktop/nxp` (or `/usr/libexec/nexus-desktop/nxp` on libexec-convention distros) and supervise it strictly as a user-session child process (or via the desktop TUN helper when TUN is enabled).
+  - Desktop GUI packages (`nexus-desktop` `.deb` / `.rpm` / `.pkg.tar.zst`) install `/usr/bin/nxui` without systemd service units. They bundle a private core binary at `/usr/lib/nexus-desktop/nxd` (or `/usr/libexec/nexus-desktop/nxd` on libexec-convention distros) and supervise it strictly as a user-session child process (or via the desktop TUN helper when TUN is enabled).
 - **Core Binary Resolution Order (`nxui`)**:
   1. Explicit user override (`core_binary_path` in host bootstrap settings).
   2. `NEXUS_CORE_BIN` environment variable.
-  3. Bundled private `--client-only` core binary, checked in order:
-     - `<exe_dir>/../lib/nexus-desktop/nxp`
-     - `/usr/lib/nexus-desktop/nxp`
-     - `/usr/libexec/nexus-desktop/nxp`
-     - Executable-adjacent `./nxp` (same directory as `nxui`)
-  4. System `PATH` lookup (`nxp`).
+  3. Bundled private core binary, checked in order:
+     - `<exe_dir>/../lib/nexus-desktop/nxd`
+     - `/usr/lib/nexus-desktop/nxd`
+     - `/usr/libexec/nexus-desktop/nxd`
+     - Executable-adjacent `./nxd` (same directory as `nxui`)
+  4. System `PATH` lookup (`nxd`).
 - **Standard XDG Directories (`nexus-desktop`)**:
   - **Config**: `$XDG_CONFIG_HOME/nexus-desktop` (default `~/.config/nexus-desktop`) — host path bootstrap (`paths.json`) and desktop host preferences.
   - **Data**: `$XDG_DATA_HOME/nexus-desktop` (default `~/.local/share/nexus-desktop`) — `nexus-client.db` (SQLite 3 WAL, `0600`), generated runtime KDL (`runtime/`), `0600` secrets (`secrets/`), selector state (`state/`).
@@ -79,14 +79,14 @@ The executable paths below select the forwarding program. Slint clients link the
   - Desktop GUI uses `%APPDATA%\NexusDesktop` / `%LOCALAPPDATA%\NexusDesktop` and Named Pipe `\\.\pipe\nexus-desktop-control` (owner-only DACL).
 - **Core Binary Resolution Order (`nxui.exe`)**:
   1. Explicit user override (`core_binary_path`), then the `NEXUS_CORE_BIN` environment variable.
-  2. Executable-adjacent `nxp.exe` (bundled `--client-only` core in the same folder as `nxui.exe`).
-  3. System `PATH` lookup (`nxp.exe`).
+  2. Executable-adjacent `nxd.exe` (bundled core in the same folder as `nxui.exe`).
+  3. System `PATH` lookup (`nxd.exe`).
 - **Standard Known Folders** (resolved via `SHGetKnownFolderPath`):
   - **Config & Data**: `%APPDATA%\NexusDesktop` (`FOLDERID_RoamingAppData\NexusDesktop`) — `nexus-client.db`, generated runtime config, private-ACL `secrets\`, selector state, host bootstrap prefs.
   - **Cache**: `%LOCALAPPDATA%\NexusDesktop\cache` (`FOLDERID_LocalAppData\NexusDesktop\cache`) — rule-set cache & temp downloads.
   - **Logs**: `%LOCALAPPDATA%\NexusDesktop\logs` (`FOLDERID_LocalAppData\NexusDesktop\logs`) — rotating core & GUI logs.
 - **Portable Mode**: Enabled when a `data\` directory exists beside `nxui.exe` (or `NEXUS_DATA_DIR` is set), storing config/data in `.\data\`, cache in `.\data\cache\`, and logs in `.\data\logs\`.
-- **Privileged TUN Helper (`NexusTunHelper` Service)**: Stages `nexus-tun-helper.exe`, `nxp.exe`, and `wintun.dll` under `%ProgramData%\Nexus\helper` with verified `SYSTEM`/`Administrators` ownership + protected DACL and HKLM-pinned SHA-256 hashes (both `nxp.exe` and `wintun.dll`). On `START`, validates and sandboxes `config.kdl` (rejecting raw strings, privileged service/provider blocks, and out-of-workdir paths) and copies owner-verified `secrets\` files into `SYSTEM`-only `%ProgramData%\Nexus\helper\runtime` (`D:P(A;OICI;GA;;;SY)`), wiping staged runtime files on `STOP`/failure/uninstall.
+- **Privileged TUN Helper (`NexusTunHelper` Service)**: Stages `nexus-tun-helper.exe`, `nxd.exe`, and `wintun.dll` under `%ProgramData%\Nexus\helper` with verified `SYSTEM`/`Administrators` ownership + protected DACL and HKLM-pinned SHA-256 hashes (both `nxd.exe` and `wintun.dll`). On `START`, validates and sandboxes `config.kdl` (rejecting raw strings, privileged service/provider blocks, and out-of-workdir paths) and copies owner-verified `secrets\` files into `SYSTEM`-only `%ProgramData%\Nexus\helper\runtime` (`D:P(A;OICI;GA;;;SY)`), wiping staged runtime files on `STOP`/failure/uninstall.
 - **Settings Controls (`Settings → Storage`)**: Inspect resolved paths, Open Folder (Explorer), override **Core path** (`core_binary_path`), **Data dir** (`data_dir`), **Log dir** (`log_dir`), and **Reset to Default**.
 
 ### 3.4 macOS (`Nexus.app` + Optional Privileged TUN Daemon)
@@ -97,10 +97,10 @@ The signed release bundles `Contents/Frameworks/libnexus_workspace.dylib`. [Embe
   - Standalone Core CLI/service uses `/usr/local/etc/nexus/config.kdl`, `/usr/local/var/lib/nexus`, `/usr/local/var/log/nexus/daemon.log`, `~/.config/nexus`, and `/var/run/nexus/c.sock`.
   - `Nexus.app` uses `NexusDesktop` directories (or App Group `group.org.nexus.apple` when sharing with `NEPacketTunnelProvider`) and `/var/run/nexus-desktop/c.sock` for its optional privileged TUN helper daemon.
 - **Core Binary Resolution**:
-  - Bundled core: `Nexus.app/Contents/Helpers/nxp` (code-signed inside the bundle).
+  - Bundled core: `Nexus.app/Contents/Helpers/nxd` (code-signed inside the bundle).
   - Privileged TUN helper daemon (when installed):
-    - SwiftUI `Nexus.app`: LaunchDaemon `org.nexus.apple.daemon` (`/Library/Application Support/NexusDesktop/bin/nxp`).
-    - Slint `nxui` (optional macOS build): LaunchDaemon `io.nexus.tun-helper` (`/Library/Application Support/Nexus/bin/nxp`, root-owned, SHA-256 verified); on `START`, sandboxes `config.kdl` and stages owner-verified `0600` secret files into root-only `/Library/Application Support/Nexus/runtime` (`0700`/`0600`), zero-wiping and removing staged files on `STOP`/failure/uninstall.
+    - SwiftUI `Nexus.app`: LaunchDaemon `org.nexus.apple.daemon` (`/Library/Application Support/NexusDesktop/bin/nxd`).
+    - Slint `nxui` (optional macOS build): LaunchDaemon `io.nexus.tun-helper` (`/Library/Application Support/Nexus/bin/nxd`, root-owned, SHA-256 verified); on `START`, sandboxes `config.kdl` and stages owner-verified `0600` secret files into root-only `/Library/Application Support/Nexus/runtime` (`0700`/`0600`), zero-wiping and removing staged files on `STOP`/failure/uninstall.
   - **Non-sandboxed builds** (direct / Developer ID distribution) support `core_binary_path` override + **Reset to Default**. **Sandboxed / App Store builds** MUST forbid arbitrary external binary overrides and load only the signed bundled/in-process Core.
 - **Standard Directories**:
   - **Data & Config**: `~/Library/Application Support/NexusDesktop` (standalone desktop) or App Group container `group.org.nexus.apple` (`<AppGroup>/data/` when sharing with `NEPacketTunnelProvider`).

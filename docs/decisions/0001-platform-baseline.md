@@ -20,6 +20,6 @@ Nexus 定位为高性能通用代理平台，统一覆盖 `client` 与 `server` 
 
 ## 影响
 
-- 所有核心协议、路由、DNS、TUN、控制面与工具命令均基于同一模块化工作区构建，并通过 feature 与三层发布 Profile（`profile-embedded` / `profile-sidecar` / `profile-linux`，以及 `profile-client-only`）按部署场景裁剪。
+- 所有核心协议、路由、DNS、TUN、控制面与工具命令均基于同一模块化工作区构建，并通过 feature 与三层发布 Profile（`profile-embedded` / `profile-sidecar` / `profile-linux`，以及 `profile-android`）按部署场景裁剪。
 - 第三方库全部封装在独立模块边界后，通过固定归档校验和与精确补丁保证离线可复现构建。
 - 如需调整基础技术栈，须新增独立架构决策记录并同步更新文档索引。

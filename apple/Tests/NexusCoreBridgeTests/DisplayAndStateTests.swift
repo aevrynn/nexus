@@ -83,7 +83,7 @@ final class DisplayAndStateTests: XCTestCase {
         let shareErr = NexusDisplayCopy.friendlyErrorMessage(ShareLinkError.missingScheme)
         XCTAssertEqual(shareErr, "缺少协议头")
 
-        let binErr = NexusDisplayCopy.friendlyErrorMessage(ApplePathValidationError.coreBinaryNotFound("/usr/local/bin/nxp"))
+        let binErr = NexusDisplayCopy.friendlyErrorMessage(ApplePathValidationError.coreBinaryNotFound("/usr/local/bin/nxd"))
         XCTAssertFalse(binErr.contains("/usr/local/bin"))
 
         // Verify fallback display names never leak internal ID prefixes (ob_ / grp_ / sub_ / raw_).

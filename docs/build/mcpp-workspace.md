@@ -1,6 +1,6 @@
 # mcpp 工作区与构建参考
 
-Nexus 使用 `mcpp`（`>= 2026.12.29.1`）多包工作区统一组织全部 C++26 Modules、跨平台构建视图、原生 `build.mcpp` 构建插件、两阶段 LLVM PGO 流水线、特性裁剪与离线锁定依赖。包边界与可选 API 约定见[模块与可选功能](../architecture/modules.md)，源码目录结构见[源码目录规划](../architecture/source-tree.md)。
+Nexus 使用 `mcpp`（`>= 2026.12.29.2`）多包工作区统一组织全部 C++26 Modules、跨平台构建视图、原生 `build.mcpp` 构建插件、两阶段 LLVM PGO 流水线、特性裁剪与离线锁定依赖。包边界与可选 API 约定见[模块与可选功能](../architecture/modules.md)，源码目录结构见[源码目录规划](../architecture/source-tree.md)。
 
 ## 1. 工具链、统一优化档位与两阶段 LLVM PGO
 
@@ -34,7 +34,7 @@ Linux 的 LTO 链接还启用 LLVM `MergeFunctions`。LLVM 在生成机器码前
 
 ### PGO 训练与核验
 
-[发布工作流](../../.github/workflows/release.yml)在 Windows 和启用的 macOS 任务中分别构建 `nxd` 和 `nxp` 的插桩程序。两者来自同一轮工作流的同一架构，经 `NEXUS_PGO_STAGE1_DIR` 传给第二阶段。两种内核并行训练和优化，客户端使用插桩完整版作回环服务端，只合并自己的采样数据。每个平台单独打包。macOS 默认暂停构建，只有手动指定 `apple_runner` 时才执行插桩、优化和打包。
+[发布工作流](../../.github/workflows/release.yml)在 Windows 和启用的 macOS 任务中各构建一份插桩程序，训练后由独立包和 GUI 复用同一份 `nxd`。macOS 默认暂停构建。
 
 Windows 用 Clang 前端采集分支执行次数（`-fprofile-instr-generate` / `-fprofile-instr-use`），避免协程拆分后 IR 控制流和训练时不一致。Android 和 macOS 使用 IR 插桩。Windows 构建遇到 Clang 崩溃时保留本次编译已完成的目标文件，改用单个编译进程重试一次。单独在本地构建精简客户端时可用 `NEXUS_PGO_SERVER` 指定同版本完整版的绝对路径，省略时仅执行本地 SOCKS5 和 HTTP 阶段。
 
@@ -44,9 +44,9 @@ Windows 用 Clang 前端采集分支执行次数（`-fprofile-instr-generate` / 
 
 [构建产物上传](../../.github/actions/upload-build/action.yml)失败时，当前任务用原文件重试一次。重试仍失败或必需文件缺失，任务会报错。已压缩的安装包使用 ZIP 存储模式，避免重复压缩。等待该轮工作流结束后，`gh run rerun <运行编号> --failed` 可只重跑失败任务及其依赖方。
 
-仅验证 Linux x86-64 发布构建时，可运行 `gh workflow run release.yml --ref main -f linux_only=true`。此模式生成 `nxd`、`nxp`、配套协议模块、管理工具 `nxc` 以及 Arch 服务包和工具包，跳过其他平台、桌面打包及发布操作。需要双后端基准报告时追加 `-f linux_benchmarks=true`。完整发布仍生成基准报告。从 `release-assets-linux-arch` 下载 `.pkg.tar.zst`。工作流会安装这两个包，将服务、工具和模块与本次构建输出逐字节比对。
+仅验证 Linux x86-64 发布构建时，可运行 `gh workflow run release.yml --ref main -f linux_only=true`。此模式生成 `nxd`、配套协议模块、管理工具 `nxc` 以及 Arch 服务包和工具包，跳过其他平台、桌面打包及发布操作。需要双后端基准报告时追加 `-f linux_benchmarks=true`。完整发布仍生成基准报告。从 `release-assets-linux-arch` 下载 `.pkg.tar.zst`。工作流会安装这两个包，将服务、工具和模块与本次构建输出逐字节比对。
 
-Windows 发布任务在上传前解压两个 ZIP，核对独立内核 `nxd.exe` 和客户端内核 `nxp.exe` 的构建特性，并用两者检查 SOCKS5 和 mixed 示例配置。桌面测试通过 Windows UI Automation 确认 `Ctrl+2` 打开出站、`Ctrl+1` 返回首页。窗口最小化和关闭到托盘后，分别再次启动程序，确认原进程恢复窗口并重新测试快捷键，最后用 `Ctrl+Q` 退出。
+Windows 发布任务在上传前解压两个 ZIP，核对独立内核 `nxd.exe` 和客户端内核 `nxd.exe` 的构建特性，并用两者检查 SOCKS5 和 mixed 示例配置。桌面测试通过 Windows UI Automation 确认 `Ctrl+2` 打开出站、`Ctrl+1` 返回首页。窗口最小化和关闭到托盘后，分别再次启动程序，确认原进程恢复窗口并重新测试快捷键，最后用 `Ctrl+Q` 退出。
 
 要复测已成功构建的 Windows 包，把 `RUN_ID` 换成发布工作流的运行编号。该命令读取保留期内的 `release-assets-windows`，只运行 Windows 测试，不重新构建或更新发布草稿。
 
@@ -83,20 +83,18 @@ Nexus 通过原生 `build.mcpp` 插件注入 PGO 标志、生成 GUI 源码和�
 | `management` | 启用订阅清单、转换与诊断相关依赖。根工作区默认启用它、`dns-fakeip` 和 `io-uring`，开发时可使用组合命令行 `nxd` |
 | `runtime-only` | 只注册启动、检查和版本命令，并从源文件列表排除管理命令。协议支持由所选 profile 决定 |
 | `split-tools` | 提供独立目标 `nxd`、`nxc`。可单独选择 `nxc`，也可在非 PGO 构建中同时选择两个目标 |
-| `profile-desktop-client` | Windows、macOS、Linux 和 Android 客户端共享。包含 `runtime-only`、JSON 控制 API 与 OpenMetrics，省去管理命令、服务端入站、后台守护服务与 Web 静态托管 |
-| `profile-client-only` | Linux 精简客户端，在共享配置上启用 kTLS |
+| `profile-android` | Android Bionic 目标。包含 `runtime-only`、JSON 控制 API 与 OpenMetrics，省去管理命令、服务端入站、后台守护服务与 Web 静态托管 |
 | `profile-linux` | Linux 旗舰全功能配置（唯一 Linux 聚合 Profile，编译启用 `io_uring`，运行期自动探测 `io_uring -> epoll` 回退，支持 `NEXUS_IO_BACKEND=auto\|io_uring\|epoll` 覆写） |
 
 各单项协议与子系统特性（`crypto`、`tls`、`ktls`、`vless`、`ss2022`、`trojan`、`anytls`、`http2`、`http2-client`、`hy2-cli`、`tuic`、`masque-*`、`wireguard-*`、`tailscale-*`、`tun-inbound`、`dns-fakeip`、`srs`、`control-http`、`metrics-openmetrics` 等；测试夹具开关 `test-bins` 独立定义于 `tests/fixtures/mcpp.toml`）均可独立按需组合，完整支持范围见[代理内核支持矩阵](../planning/proxy-kernel-support-matrix.md)与[QUIC 依赖边界](third-party-modules.md#quic-依赖边界)。
 
 ### Linux glibc 构建与发布
 
-在架构与目标一致的 Linux 主机上，从仓库根目录运行 [glibc 构建脚本](../../scripts/build-linux-glibc.sh)。默认输出目录为 `target/linux-glibc/`，`--client-only`、`--tools-only`、`--split-tools` 三个选项互斥。
+在架构与目标一致的 Linux 主机上，从仓库根目录运行 [glibc 构建脚本](../../scripts/build-linux-glibc.sh)。默认输出目录为 `target/linux-glibc/`，`--tools-only` 与 `--split-tools` 互斥。
 
 | 普通 Release 构建命令 | 输出 | 用途 |
 | --- | --- | --- |
 | `bash scripts/build-linux-glibc.sh` | `nxd` | 全协议服务 |
-| `bash scripts/build-linux-glibc.sh --client-only` | `nxp` | 客户端私有内核 |
 | `bash scripts/build-linux-glibc.sh --tools-only` | `nxc` | 单独链接管理程序 |
 | `bash scripts/build-linux-glibc.sh --split-tools` | `nxd`、`nxc` | 同一次非 PGO 构建生成服务和工具 |
 
@@ -104,18 +102,16 @@ CI 和发布工作流并行生成服务与管理工具、客户端内核两组�
 
 ```sh
 bash scripts/build-linux-glibc.sh --split-tools --features io-uring
-bash scripts/build-linux-glibc.sh --client-only --features io-uring
 (cd desktop && mcpp --locked build --profile release --strict --features gui nxui)
 ```
 
-服务 `nxd` 负责加载原生 KDL、更新远程规则集和处理重载。订阅清单由 `nxc` 或 GUI 展开。桌面程序 `nxui` 直接调用配置库，默认启动随包的 `nxp`。测试分离构建时，设置 `NEXUS_TOOLS_BIN` 指向配套的 `nxc`。使用开发版组合入口 `nxd` 时可省略该变量。
+服务 `nxd` 负责加载原生 KDL、更新远程规则集和处理重载。订阅清单由 `nxc` 或 GUI 展开。桌面程序 `nxui` 直接调用配置库，默认启动随包的 `nxd`。测试分离构建时，设置 `NEXUS_TOOLS_BIN` 指向配套的 `nxc`。使用开发版组合入口 `nxd` 时可省略该变量。
 
 [模块链接脚本](../../scripts/link-protocol-modules.py)复用同一批目标文件，宿主和各模块统一使用 `--lto-O3` 和 `--lto-CGO3` 完成链接时优化和机器码生成。工具链预编译库与外部插件沿用各自的编译参数。核对体积时应分别统计程序文件和包含配套模块的整套文件。
 
 ### `mcpp/` 独立跨平台构建入口
 
-- `mcpp/desktop-client` 共用 Windows 和 macOS 的精简客户端特性。构建脚本将此入口的 `nxd` 目标输出为 `nxp` 或 `nxp.exe`，macOS 构建显式选择 `--toolchain llvm@23.1.3`。
-- `mcpp/linux-glibc/` 在 Ubuntu 24.04 上构建发行包，动态链接 glibc，使用系统分配器。发行包要求 glibc 2.39 或更高版本。在更新的主机上自行构建时，所需的 glibc 版本可能更高。Linux 运行时通过系统动态加载器加载[可信协议插件](../reference/protocol-plugins.md)。默认的 `full` 启用 `profile-linux-base`、`tailscale-outbound` 和 `runtime-only`。直接调用 mcpp 时，用 `--features full,io-uring nxd` 生成服务，`--features split-tools,io-uring nxc` 单独生成工具，`--features split-tools,io-uring nxd nxc` 联合构建两个普通 Release 入口，或 `--features client-only,io-uring nxp` 生成客户端。普通构建脚本 `build-linux-glibc.sh` 默认只启用 epoll，追加 `--features io-uring` 可同时启用 io_uring。CI 和发布工作流都启用两种后端。
+- `mcpp/linux-glibc/` 在 Ubuntu 24.04 上构建发行包，动态链接 glibc，使用系统分配器。发行包要求 glibc 2.39 或更高版本。在更新的主机上自行构建时，所需的 glibc 版本可能更高。Linux 运行时通过系统动态加载器加载[可信协议插件](../reference/protocol-plugins.md)。默认的 `full` 启用 `profile-linux-base`、`tailscale-outbound` 和 `runtime-only`。直接调用 mcpp 时，用 `--features full,io-uring nxd` 生成服务，`--features tools,io-uring nxc` 单独生成工具，`--features split-tools,io-uring nxd nxc` 联合构建两个普通 Release 入口。普通构建脚本 `build-linux-glibc.sh` 默认只启用 epoll，追加 `--features io-uring` 可同时启用 io_uring。CI 和发布工作流都启用两种后端。
 - [mcpp/android-client](../../mcpp/android-client/mcpp.toml) 构建 `libnexus_workspace.so`。Android 目标使用 NDK `30.0.16248370` 和 API 29，Linux x86_64 主机目标供 JVM 单测加载。Gradle 通过 [build-android-workspace.sh](../../scripts/build-android-workspace.sh) 分别构建两种产物。
 - [mcpp/android-arm64](../../mcpp/android-arm64/mcpp.toml) 以 `aarch64-linux-android` 为目标，通过 NDK 构建独立的 PIE 转发程序 `nxp`。它动态链接 Bionic，使用系统分配器和 epoll。Gradle 将该程序打包为 `libnxp.so`，同时生成 `nxp.sha256`。
 - [mcpp/apple-client](../../mcpp/apple-client/mcpp.toml) 构建独立的 `libnexus_workspace.dylib`。发布时通过 [build-macos-workspace.sh](../../scripts/build-macos-workspace.sh) 生成，交给 [macOS 打包脚本](../../scripts/package-macos-release.sh) 的 `--workspace-lib` 参数。
@@ -146,7 +142,7 @@ Android CI 和发布任务通过 `.github/actions/setup-android` 使用 Azul Zul
 
 推送、拉取请求、定时 CI 和标签发布均跳过 macOS 任务。手动触发时 `apple_runner` 默认为 `disabled`。需要恢复 Apple 验证时可显式选择 `xcode-27` 或 `macos-latest`。启用后所有 Apple 任务必须成功才会合并发布产物。
 
-Slint 桌面端 `nxui` 直接链接 `app-provider`，工作区测试可以单独运行。Linux 桌面联调通过随包的 `nxp` 验证服务启动、控制 API 和 `/metrics`。`metrics-openmetrics` 只依赖 `control-http-json`，需要静态 Web 资源时再启用 `control-http`。
+Slint 桌面端 `nxui` 直接链接 `app-provider`，工作区测试可以单独运行。Linux 桌面联调通过随包的 `nxd` 验证服务启动、控制 API 和 `/metrics`。`metrics-openmetrics` 只依赖 `control-http-json`，需要静态 Web 资源时再启用 `control-http`。
 
 Linux 核心单测已包含 `route_mode_control_unit`，直接覆盖网络恢复和策略组测速，无需单独构建夹具。
 

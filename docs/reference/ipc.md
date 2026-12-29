@@ -177,6 +177,6 @@ Linux 客户端以非阻塞方式连接、发送和收取一帧回复，三步�
 | **独立内核（CLI / systemd / 服务端）** | Linux | UDS `/run/nexus/control.sock`（或用户态 `$XDG_RUNTIME_DIR/nexus/control.sock`） | `nxd.service` / `nxd@.service` 通过 `nxc control` 或 `SIGHUP` 管理，可选开启 `http-listen` + `/metrics`。 |
 | **独立内核（CLI / 服务）** | Windows | Named Pipe `\\.\pipe\nexus-control` | 通过 `nxd control \\.\pipe\nexus-control status` 操控，无 systemd 依赖。 |
 | **独立内核（CLI / launchd）** | macOS | UDS `/var/run/nexus/c.sock` | 注意 Darwin `sun_path` 104 字节硬上限，采用短文件名 `c.sock`。 |
-| **Desktop GUI（`nxui`）** | Linux / Windows | HTTP 回环控制面（随机/受管端口 + Bearer Token）+ 隔离 IPC（`$XDG_RUNTIME_DIR/nexus-desktop/control.sock` 或 `\\.\pipe\nexus-desktop-control`） | 桌面端以子进程托管 `nxp`（`-D` 指向 `nexus-desktop` / `NexusDesktop` 隔离目录），不安装 systemd 单元，主要通过 `/v1/*` 与 `/v1/ws` 通信。 |
+| **Desktop GUI（`nxui`）** | Linux / Windows | HTTP 回环控制面（随机/受管端口 + Bearer Token）+ 隔离 IPC（`$XDG_RUNTIME_DIR/nexus-desktop/control.sock` 或 `\\.\pipe\nexus-desktop-control`） | 桌面端以子进程托管 `nxd`（`-D` 指向 `nexus-desktop` / `NexusDesktop` 隔离目录），不安装 systemd 单元，主要通过 `/v1/*` 与 `/v1/ws` 通信。 |
 | **Android App** | Android | 私有目录短路径 UDS（`< 108 B`，含 `protect` 的 `SCM_RIGHTS` 描述符传递）和回环 HTTP（`/v1/*`、`/v1/ws`） | 应用通过 JNI 调用工作区库。UDS 和 HTTP 用于与独立的转发进程通信，TUN 包无需经过 JNI。 |
 | **Apple App（macOS / iOS）** | macOS / iOS | App Group 短路径 UDS（`<AppGroup>/c.sock` 或 `/var/run/nexus-desktop/c.sock`）+ 回环 HTTP 控制面（`HttpControlClient`） | 网络扩展内嵌或守护进程隔离运行，遵循 App Group 沙箱路径边界。 |

@@ -8,13 +8,6 @@ from quic_loopback import wait_udp
 
 
 async def verify_leaf_modules(binary, root, reject, running):
-    # The preceding module checks staged copies of nxd and (when present) nxp
-    # without any adjacent modules. Reuse them to check missing-module errors.
-    programs = [binary]
-    client = binary.with_name("nxp")
-    if client.is_file():
-        programs.append(client)
-
     for kind in ("shadowsocks", "vless"):
         folder = root / kind
         folder.mkdir()
@@ -28,11 +21,9 @@ async def verify_leaf_modules(binary, root, reject, running):
             if kind == "shadowsocks":
                 async with asyncio.timeout(8):
                     await wait_udp(sid, set(), port)
-            for program in programs:
-                module = f"{program.name}-{kind}.so"
-                await reject(root / program.name, outbound, outbound.read_text(), module)
-                async with running(program, outbound, proxy) as pid:
-                    await check_udp(proxy)
-                    for owner, expected in ((sid, name), (pid, module)):
-                        loaded = mapped_modules(owner)
-                        assert loaded == {expected}, (expected, loaded)
+            await reject(root / binary.name, outbound, outbound.read_text(), name)
+            async with running(binary, outbound, proxy) as pid:
+                await check_udp(proxy)
+                for owner in (sid, pid):
+                    loaded = mapped_modules(owner)
+                    assert loaded == {name}, (name, loaded)

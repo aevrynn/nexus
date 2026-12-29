@@ -4,17 +4,16 @@ set -euo pipefail
 # Packages macOS release artifacts:
 #   1. Standalone Core tarball: nexus-<ver>-darwin-<arch>.tar.gz (CLI + C header + launchd + completions)
 #   2. Nexus.app bundle zip (+ optional dmg on macOS): Nexus-<ver>-darwin-<arch>.app.zip
-#      with SwiftUI app at Contents/MacOS/Nexus and bundled PGO core at Contents/Helpers/nxp.
+#      with SwiftUI app at Contents/MacOS/Nexus and bundled PGO core at Contents/Helpers/nxd.
 #
 # Usage:
 #   ./scripts/package-macos-release.sh [--dry-run] [--lib <lib-path>] [--app-bin <NexusMenuBarApp>] \
-#     [--client-bin <client-core-bin>] [--workspace-lib <dylib> | --xcframework <NexusCore.xcframework>] [--dmg] <core-binary-path> [version] [arch] [output-dir]
+#     [--workspace-lib <dylib> | --xcframework <NexusCore.xcframework>] [--dmg] <core-binary-path> [version] [arch] [output-dir]
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DRY_RUN=0
 LIB_PATH=""
 APP_BIN=""
-CLIENT_BIN=""
 WORKSPACE_LIB=""
 XCFW_PATH="$ROOT/apple/Frameworks/NexusCore.xcframework"
 MAKE_DMG=0
@@ -27,8 +26,6 @@ while [ "$#" -gt 0 ]; do
         --lib=*) LIB_PATH="${1#*=}"; shift ;;
         --desktop|--app-bin) APP_BIN="${2:?--app-bin requires path}"; shift 2 ;;
         --desktop=*|--app-bin=*) APP_BIN="${1#*=}"; shift ;;
-        --client-bin) CLIENT_BIN="${2:?--client-bin requires path}"; shift 2 ;;
-        --client-bin=*) CLIENT_BIN="${1#*=}"; shift ;;
         --workspace-lib) WORKSPACE_LIB="${2:?--workspace-lib requires path}"; shift 2 ;;
         --xcframework) XCFW_PATH="${2:?--xcframework requires path}"; shift 2 ;;
         --xcframework=*) XCFW_PATH="${1#*=}"; shift ;;
@@ -62,13 +59,13 @@ if [ "$DRY_RUN" -eq 1 ]; then
     if [ -n "$APP_BIN" ]; then
         fw_note=", Contents/Frameworks/libnexus_workspace.dylib"
         if [ -z "$WORKSPACE_LIB" ] && [ -d "$XCFW_PATH" ]; then fw_note=", Contents/Frameworks/NexusCoreC.framework"; fi
-        echo "[dry-run] stage Nexus.app bundle -> $OUT_DIR/Nexus-${VERSION}-darwin-${ARCH}.app.zip (Contents/Helpers/nxp, Contents/Library/LaunchDaemons/org.nexus.apple.daemon.plist${fw_note})"
+        echo "[dry-run] stage Nexus.app bundle -> $OUT_DIR/Nexus-${VERSION}-darwin-${ARCH}.app.zip (Contents/Helpers/nxd, Contents/Library/LaunchDaemons/org.nexus.apple.daemon.plist${fw_note})"
         [ "$MAKE_DMG" -eq 1 ] && echo "[dry-run] stage DMG -> $OUT_DIR/Nexus-${VERSION}-darwin-${ARCH}.dmg"
     fi
     exit 0
 fi
 
-BIN="${POS[0]:?usage: $0 [--dry-run] [--lib <lib-path>] [--app-bin <app-bin>] [--client-bin <core>] [--dmg] <binary-path> [version] [arch] [output-dir]}"
+BIN="${POS[0]:?usage: $0 [--dry-run] [--lib <lib-path>] [--app-bin <app-bin>] [--dmg] <binary-path> [version] [arch] [output-dir]}"
 [ -x "$BIN" ] || { echo "error: executable binary not found: $BIN" >&2; exit 1; }
 
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/${PKG_NAME}.XXXXXX")"
@@ -100,10 +97,10 @@ tar -C "$STAGE" -czf "$TARBALL" "$PKG_NAME"
 write_sha256 "$OUT_DIR" "${PKG_NAME}.tar.gz"
 echo "Packaged: $TARBALL"
 
-# 2. Nexus.app macOS GUI bundle (Contents/MacOS/Nexus + Contents/Helpers/nxp + Contents/Library/LaunchDaemons/org.nexus.apple.daemon.plist)
+# 2. Nexus.app macOS GUI bundle (Contents/MacOS/Nexus + Contents/Helpers/nxd + Contents/Library/LaunchDaemons/org.nexus.apple.daemon.plist)
 if [ -n "$APP_BIN" ]; then
     [ -x "$APP_BIN" ] || { echo "error: executable macOS app binary not found: $APP_BIN" >&2; exit 1; }
-    HELPER_CORE="${CLIENT_BIN:-$BIN}"
+    HELPER_CORE="$BIN"
     [ -x "$HELPER_CORE" ] || { echo "error: executable helper core not found: $HELPER_CORE" >&2; exit 1; }
     GUI_DAEMON_PLIST="$ROOT/packaging/launchd/org.nexus.apple.daemon.plist"
     [ -f "$GUI_DAEMON_PLIST" ] || { echo "error: GUI daemon launchd plist not found: $GUI_DAEMON_PLIST" >&2; exit 1; }
@@ -111,7 +108,7 @@ if [ -n "$APP_BIN" ]; then
     APP_ROOT="$STAGE/app-stage/Nexus.app"
     mkdir -p "$APP_ROOT/Contents/MacOS" "$APP_ROOT/Contents/Helpers" "$APP_ROOT/Contents/Resources" "$APP_ROOT/Contents/Library/LaunchDaemons"
     install -m 0755 "$APP_BIN" "$APP_ROOT/Contents/MacOS/Nexus"
-    install -m 0755 "$HELPER_CORE" "$APP_ROOT/Contents/Helpers/nxp"
+    install -m 0755 "$HELPER_CORE" "$APP_ROOT/Contents/Helpers/nxd"
     install -m 0644 "$GUI_DAEMON_PLIST" "$APP_ROOT/Contents/Library/LaunchDaemons/org.nexus.apple.daemon.plist"
     APP_SVG="$APP_ROOT/Contents/Resources/nexus-desktop.svg"
     install -m 0644 "$ROOT/desktop/ui/icons/nexus-prism.svg" "$APP_SVG"
@@ -197,7 +194,7 @@ EOF
         fi
         opts=(--force --sign "$identity")
         if [[ "$identity" != "-" ]]; then opts+=(--options runtime --timestamp); fi
-        codesign "${opts[@]}" "$APP_ROOT/Contents/Helpers/nxp"
+        codesign "${opts[@]}" "$APP_ROOT/Contents/Helpers/nxd"
         if [[ -f "$APP_ROOT/Contents/Frameworks/libnexus_workspace.dylib" ]]; then
             codesign "${opts[@]}" "$APP_ROOT/Contents/Frameworks/libnexus_workspace.dylib"
         fi

@@ -64,18 +64,17 @@ def link(record, program, output, profile):
         "openconnect": ("nx_openconnect", "nx_openconnect_raw"),
         "openvpn": ("nx_openvpn", "nx_openvpn_raw"),
     }
-    if program == "nxd":
-        entry_points["openvpn"] += ("nx_openvpn_server",)
-        entry_points["tailscale"] = ("nx_tailscale", "nx_tailscale_system")
-        entry_points["derp"] = ("nx_derp", "nx_derp_port", "nx_derp_stun", "nx_derp_key")
-        entry_points["tor"] = ("nx_tor", "nx_tor_service", "nx_tor_signal", "nx_tor_bootstrap")
-        entry_points["anytls"] += ("nx_anytls_inbound",)
-        entry_points["trojan"] += ("nx_trojan_inbound",)
-        entry_points["shadowsocks"] += ("nx_shadowsocks_inbound", "nx_shadowsocks_udp")
-        entry_points["vless"] += ("nx_vless_inbound", "nx_vless_xhttp_inbound", "nx_vless_h3")
-        for name in ("tuic", "hysteria2", "masque"):
-            entry_points[name] += (f"nx_{name}_inbound",)
-        entry_points["naive"] += ("nx_naive_h2_inbound",)
+    entry_points["openvpn"] += ("nx_openvpn_server",)
+    entry_points["tailscale"] = ("nx_tailscale", "nx_tailscale_system")
+    entry_points["derp"] = ("nx_derp", "nx_derp_port", "nx_derp_stun", "nx_derp_key")
+    entry_points["tor"] = ("nx_tor", "nx_tor_service", "nx_tor_signal", "nx_tor_bootstrap")
+    entry_points["anytls"] += ("nx_anytls_inbound",)
+    entry_points["trojan"] += ("nx_trojan_inbound",)
+    entry_points["shadowsocks"] += ("nx_shadowsocks_inbound", "nx_shadowsocks_udp")
+    entry_points["vless"] += ("nx_vless_inbound", "nx_vless_xhttp_inbound", "nx_vless_h3")
+    for name in ("tuic", "hysteria2", "masque"):
+        entry_points[name] += (f"nx_{name}_inbound",)
+    entry_points["naive"] += ("nx_naive_h2_inbound",)
     manifest = Path(__file__).resolve().parents[1] / "packaging/linux-modules.list"
     expected = {name for name in manifest.read_text().splitlines() if name.startswith(program + "-")}
     if expected != {f"{program}-{name}.so" for name in entry_points}:
@@ -109,11 +108,11 @@ def link(record, program, output, profile):
             groups[stream].append(obj)
         elif "/proxy/" in obj and Path(obj).parent.name in dedicated:
             groups[Path(obj).parent.name].append(obj)
-        elif program == "nxd" and "/src/app/tools/" in obj and leaf.startswith(("tuic_cli.", "hy2_cli.")):
+        elif "/src/app/tools/" in obj and leaf.startswith(("tuic_cli.", "hy2_cli.")):
             groups["tuic" if leaf.startswith("tuic") else "hysteria2"].append(obj)
         # CONNECT-IP system TUN uses the client sessions in the host. Only
         # move the server side of these libraries alongside the MASQUE adapter.
-        elif program == "nxd" and (("/src/app/tools/" in obj and leaf.startswith(("masque_cli.", "masque_ip_server"))) or
+        elif (("/src/app/tools/" in obj and leaf.startswith(("masque_cli.", "masque_ip_server"))) or
                 ("/vpn/masque/" in obj and leaf.split(".", 1)[0] in {
                     "connect_udp", "target", "udp_owner", "bearer", "ip_server", "server", "config", "host", "listener"})):
             groups["masque"].append(obj)
@@ -125,19 +124,18 @@ def link(record, program, output, profile):
             groups["naive"].append(obj)
         elif "/endpoints/" in obj and leaf in {"masque_outbound.o", "masque_common.m.o", "masque_ip_tunnel.m.o"}:
             groups["masque"].append(obj)
-        elif program == "nxd" and leaf in {"svc_derp.o", "svc_derp_support.m.o", "derp_server.o", "derp_server.m.o"}:
+        elif leaf in {"svc_derp.o", "svc_derp_support.m.o", "derp_server.o", "derp_server.m.o"}:
             groups["derp"].append(obj)
-        elif program == "nxd" and (obj.endswith("/src/app/tools/svc_tor.o") or
+        elif (obj.endswith("/src/app/tools/svc_tor.o") or
                                    ("/mcpplibs_relay-runtime/" in obj and leaf in {"tor_tunnel.o", "tor_outbound.o", "tor_outbound.m.o"})):
             groups["tor"].append(obj)
-        # nxd shares the WireGuard endpoint and port with Tailscale. nxp
-        # has no Tailscale worker, so all WireGuard objects can travel together.
+        # Tailscale shares the WireGuard endpoint and port with the host.
         elif ("/endpoints/" in obj and leaf in {"wireguard_outbound.o", "wireguard_udp.m.o", "wireguard_detour.m.o"}) or (
-                "/vpn/wireguard/" in obj and (program == "nxp" or leaf.startswith("multi_peer_"))):
+                "/vpn/wireguard/" in obj and leaf.startswith("multi_peer_")):
             groups["wireguard"].append(obj)
         # Keep the endpoint registry, DNS and certificates
         # in the host. The module owns the live identity and exit views.
-        elif program == "nxd" and (("/src/app/tools/tailscale_" in obj and (
+        elif (("/src/app/tools/tailscale_" in obj and (
                 leaf == "tailscale_endpoint.o" or leaf.startswith(("tailscale_bootstrap.", "tailscale_mesh_link.",
                     "tailscale_identity", "tailscale_pkt_wait_", "tailscale_relay_runner.")))) or
                 ("/vpn/tailscale/" in obj and leaf.startswith(("wireguard_", "netlink_worker", "discovery.",
@@ -145,11 +143,9 @@ def link(record, program, output, profile):
                     "control_connection.", "control_early.", "control_stream.", "control_record_codec.")))):
             groups["tailscale"].append(obj)
         elif "/endpoints/openvpn_server" in obj:
-            # Only the interface belongs to the host. Client builds never
-            # include a server implementation, even inside their module.
             if obj.endswith("/openvpn_server.m.o"):
                 host.append(obj)
-            elif program == "nxd":
+            else:
                 groups["openvpn"].append(obj)
         elif "/endpoints/openvpn_" in obj and not obj.endswith("/openvpn_dispatch.o"):
             groups["openvpn"].append(obj)
@@ -221,7 +217,7 @@ def link(record, program, output, profile):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("record", type=Path)
-    parser.add_argument("program", choices=["nxd", "nxp"])
+    parser.add_argument("program", choices=["nxd"])
     parser.add_argument("output", type=Path)
     parser.add_argument("profile")
     options = parser.parse_args()

@@ -302,7 +302,7 @@ namespace desktop::tun_stage {
         if (is_reparse_point_win(stage_dir)) return;
         wipe_win_runtime_dir(stage_dir);
         (void)::RemoveDirectoryW((stage_dir / L"runtime").c_str());
-        for (wchar_t const* name : {L"nxp.exe", L"wintun.dll", L"nexus-tun-helper.exe"}) {
+        for (wchar_t const* name : {L"nxd.exe", L"wintun.dll", L"nexus-tun-helper.exe"}) {
             auto p = stage_dir / name;
             if (!::DeleteFileW(p.c_str()) && ::GetLastError() != ERROR_FILE_NOT_FOUND) {
                 (void)::MoveFileExW(p.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);

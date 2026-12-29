@@ -4,7 +4,7 @@ set -euo pipefail
 # Builds separate Linux Debian packages:
 #   1. nexus_<ver>-<rel>_<arch>.deb         (standalone glibc core + systemd units + completions)
 #   2. nexus-tools_<ver>-<rel>_<arch>.deb (optional management commands + completions)
-#   3. nexus-desktop_<ver>-<rel>_<arch>.deb (Slint GUI + private /usr/lib/nexus-desktop/nxp, NO systemd)
+#   3. nexus-desktop_<ver>-<rel>_<arch>.deb (Slint GUI + private /usr/lib/nexus-desktop/nxd, NO systemd)
 #
 # Uses dpkg-deb when available, falling back automatically to packaging/deb/build_deb.py
 # (standard Debian 2.0 ar archive with control.tar.gz + data.tar.xz).
@@ -12,7 +12,6 @@ set -euo pipefail
 # Usage:
 #   ./scripts/package-linux-deb.sh \
 #     --core-bin <nxd> [--tools-bin <nxc>] \
-#     --client-bin <nxp> \
 #     --desktop-bin <nxui> \
 #     [--slint-lib <libslint_cpp.so>] \
 #     [--version 0.1.0] [--release 1] [--arch amd64] [--out-dir dist/deb] [--only both|core|desktop]
@@ -20,7 +19,6 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CORE_BIN=""
 TOOLS_BIN=""
-CLIENT_BIN=""
 DESKTOP_BIN=""
 SLINT_LIB="${NEXUS_SLINT_LIB:-}"
 VERSION="${NEXUS_PKGVER:-0.1.0}"
@@ -35,8 +33,6 @@ while [ "$#" -gt 0 ]; do
         --core-bin=*) CORE_BIN="${1#*=}"; shift ;;
         --tools-bin) TOOLS_BIN="${2:?--tools-bin requires a path}"; shift 2 ;;
         --tools-bin=*) TOOLS_BIN="${1#*=}"; : "${TOOLS_BIN:?--tools-bin requires a path}"; shift ;;
-        --client-bin) CLIENT_BIN="${2:?--client-bin requires a path}"; shift 2 ;;
-        --client-bin=*) CLIENT_BIN="${1#*=}"; shift ;;
         --desktop-bin) DESKTOP_BIN="${2:?--desktop-bin requires a path}"; shift 2 ;;
         --desktop-bin=*) DESKTOP_BIN="${1#*=}"; shift ;;
         --slint-lib) SLINT_LIB="${2:?--slint-lib requires a path}"; shift 2 ;;
@@ -234,13 +230,12 @@ fi
 
 if [ "$ONLY" = "both" ] || [ "$ONLY" = "desktop" ]; then
     [ -n "$DESKTOP_BIN" ] && [ -x "$DESKTOP_BIN" ] || { echo "error: executable --desktop-bin required" >&2; exit 1; }
-    [ -n "$CLIENT_BIN" ] && [ -x "$CLIENT_BIN" ] || { echo "error: executable --client-bin required" >&2; exit 1; }
-    check_deb_runtime "$CLIENT_BIN" nxp
+    check_deb_runtime "$CORE_BIN" nxd
     DSTAGE="$STAGE/nexus-desktop"
     mkdir -p "$DSTAGE/DEBIAN"
     install -Dm0755 "$DESKTOP_BIN" "$DSTAGE/usr/bin/nxui"
-    install -Dm0755 "$CLIENT_BIN" "$DSTAGE/usr/lib/nexus-desktop/nxp"
-    install_linux_modules "$CLIENT_BIN" nxp "$DSTAGE/usr/lib/nexus-desktop"
+    install -Dm0755 "$CORE_BIN" "$DSTAGE/usr/lib/nexus-desktop/nxd"
+    install_linux_modules "$CORE_BIN" nxd "$DSTAGE/usr/lib/nexus-desktop"
     RESOLVED_SLINT="$(detect_slint_lib "$DESKTOP_BIN")"
     if [ -n "$RESOLVED_SLINT" ]; then
         install -Dm0755 "$RESOLVED_SLINT" "$DSTAGE/usr/lib/nexus-desktop/libslint_cpp.so"
@@ -266,8 +261,8 @@ Homepage: https://github.com/aevrynn/nexus
 Depends: ${RUNTIME_DEPS}, libstdc++6, libfontconfig1, libfreetype6, libxkbcommon0, libinput10, libudev1, libgbm1
 Recommends: ca-certificates, libgl1 | libegl1
 Description: Nexus Desktop GUI client with bundled private core
- Native Slint desktop controller for Nexus with a private client-only
- core at /usr/lib/nexus-desktop/nxp. Ships no systemd units and installs
+ Native Slint desktop controller for Nexus with a private
+ core at /usr/lib/nexus-desktop/nxd. Ships no systemd units and installs
  cleanly side-by-side with the standalone nexus package.
 EOF
     cat > "$DSTAGE/DEBIAN/postinst" <<'EOF'

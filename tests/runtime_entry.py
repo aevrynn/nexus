@@ -12,7 +12,6 @@ import tempfile
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("binary", type=Path)
-    parser.add_argument("--client", action="store_true")
     parser.add_argument("--tools", type=Path)
     args = parser.parse_args()
     binary = args.binary.resolve()
@@ -33,7 +32,6 @@ def main():
 
         version = json.loads(call("version", "--json"))
         assert "runtime-only" in version["features"]
-        assert ("client-only" in version["features"]) == args.client
 
         def commands(exe, name):
             help_text = call("--help", exe=exe)
@@ -43,7 +41,7 @@ def main():
 
         management = {"generate", "workspace", "convert-config", "provider", "rule", "control",
                       "service", "state", "system-proxy", "tools", "acme", "dashboard"}
-        assert commands(binary, "nxp" if args.client else "nxd") == ["run", "check", "version"]
+        assert commands(binary, "nxd") == ["run", "check", "version"]
         for command in sorted(management):
             call(command, "--help", code=2)
         assert "configuration valid" in call("check", "--config", examples / "socks5.kdl")

@@ -4,12 +4,11 @@ set -euo pipefail
 # Builds Arch Linux split packages (.pkg.tar.zst) via packaging/arch/PKGBUILD:
 #   1. nexus-<ver>-<rel>-<arch>.pkg.tar.zst         (standalone glibc core + systemd + completions)
 #   2. nexus-tools-<ver>-<rel>-<arch>.pkg.tar.zst (optional management commands + completions)
-#   3. nexus-desktop-<ver>-<rel>-<arch>.pkg.tar.zst (Slint GUI + private /usr/lib/nexus-desktop/nxp, NO systemd)
+#   3. nexus-desktop-<ver>-<rel>-<arch>.pkg.tar.zst (Slint GUI + private /usr/lib/nexus-desktop/nxd, NO systemd)
 #
 # Usage:
 #   ./scripts/package-linux-arch.sh \
 #     --core-bin <nxd> [--tools-bin <nxc>] \
-#     --client-bin <nxp> \
 #     --desktop-bin <nxui> \
 #     [--slint-lib <libslint_cpp.so>] \
 #     [--version 0.1.0] [--release 1] [--arch x86_64|aarch64] [--out-dir dist/arch] [--only both|core|desktop]
@@ -17,7 +16,6 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CORE_BIN=""
 TOOLS_BIN=""
-CLIENT_BIN=""
 DESKTOP_BIN=""
 SLINT_LIB="${NEXUS_SLINT_LIB:-}"
 VERSION="${NEXUS_PKGVER:-0.1.0}"
@@ -39,8 +37,6 @@ while [ "$#" -gt 0 ]; do
         --core-bin=*) CORE_BIN="${1#*=}"; shift ;;
         --tools-bin) TOOLS_BIN="${2:?--tools-bin requires a path}"; shift 2 ;;
         --tools-bin=*) TOOLS_BIN="${1#*=}"; : "${TOOLS_BIN:?--tools-bin requires a path}"; shift ;;
-        --client-bin) CLIENT_BIN="${2:?--client-bin requires a path}"; shift 2 ;;
-        --client-bin=*) CLIENT_BIN="${1#*=}"; shift ;;
         --desktop-bin) DESKTOP_BIN="${2:?--desktop-bin requires a path}"; shift 2 ;;
         --desktop-bin=*) DESKTOP_BIN="${1#*=}"; shift ;;
         --slint-lib) SLINT_LIB="${2:?--slint-lib requires a path}"; shift 2 ;;
@@ -76,23 +72,16 @@ if [ -n "$ARCH" ]; then
 fi
 
 command -v makepkg >/dev/null 2>&1 || { echo "error: makepkg not found (run on Arch Linux or archlinux:base-devel)" >&2; exit 1; }
-if [ "$ONLY" = "both" ] || [ "$ONLY" = "core" ]; then
-    [ -n "$CORE_BIN" ] && [ -x "$CORE_BIN" ] || { echo "error: executable --core-bin required" >&2; exit 1; }
-    CORE_BIN="$(resolve_abs "$CORE_BIN")"
-else
-    CORE_BIN=""
-fi
+[ -n "$CORE_BIN" ] && [ -x "$CORE_BIN" ] || { echo "error: executable --core-bin required" >&2; exit 1; }
+CORE_BIN="$(resolve_abs "$CORE_BIN")"
 if [ -n "$TOOLS_BIN" ]; then
     [ -f "$TOOLS_BIN" ] && [ -x "$TOOLS_BIN" ] || { echo "error: executable --tools-bin required" >&2; exit 1; }
     TOOLS_BIN="$(resolve_abs "$TOOLS_BIN")"
 fi
 if [ "$ONLY" = "both" ] || [ "$ONLY" = "desktop" ]; then
-    [ -n "$CLIENT_BIN" ] && [ -x "$CLIENT_BIN" ] || { echo "error: executable --client-bin required" >&2; exit 1; }
     [ -n "$DESKTOP_BIN" ] && [ -x "$DESKTOP_BIN" ] || { echo "error: executable --desktop-bin required" >&2; exit 1; }
-    CLIENT_BIN="$(resolve_abs "$CLIENT_BIN")"
     DESKTOP_BIN="$(resolve_abs "$DESKTOP_BIN")"
 else
-    CLIENT_BIN=""
     DESKTOP_BIN=""
     SLINT_LIB=""
 fi
@@ -123,7 +112,6 @@ cp "$ROOT/packaging/arch/PKGBUILD" "$WORK/pkg/PKGBUILD"
     export NEXUS_PKG_ONLY="$ONLY"
     export NEXUS_PREBUILT_BIN="$CORE_BIN"
     export NEXUS_TOOLS_BIN="$TOOLS_BIN"
-    export NEXUS_CLIENT_BIN="$CLIENT_BIN"
     export NEXUS_DESKTOP_BIN="$DESKTOP_BIN"
     export NEXUS_SLINT_LIB="$SLINT_LIB"
     export NEXUS_PKGVER="$VERSION"
@@ -143,7 +131,7 @@ cp "$ROOT/packaging/arch/PKGBUILD" "$WORK/pkg/PKGBUILD"
 )
 
 packages=()
-[ -n "$CORE_BIN" ] && packages+=(nexus)
+[ "$ONLY" != desktop ] && packages+=(nexus)
 [ -n "$TOOLS_BIN" ] && packages+=(nexus-tools)
 [ -n "$DESKTOP_BIN" ] && packages+=(nexus-desktop)
 collect_linux_packages "$WORK/out" "$VERSION-$RELEASE-$TARGET_ARCH.pkg.tar.zst" "$OUT_DIR" "${packages[@]}"

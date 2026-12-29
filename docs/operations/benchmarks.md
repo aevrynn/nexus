@@ -26,7 +26,7 @@ for run in "${BASE_RUN:?}" "${CANDIDATE_RUN:?}"; do
 done
 ```
 
-完整内核使用 `nxd`，精简客户端使用 `nxp`。下文命令按当前文件名编写。复测早期归档时，先按原始 `SHA256SUMS` 校验，再将示例中的文件名换成对应的归档名称。记录各自的提交、SHA-256、实际后端、libc 版本和分配器。跨构建类型的结果不能单独归因于内核代码变化。发布包的验证使用[发布工作流](../../.github/workflows/release.yml)生成的 Linux Release 内核与配套报告。当前 Linux glibc 产物使用 `-O3` 和 Full LTO，历史 PGO 数据保留原有构建口径。
+当前桌面与服务复用 `nxd`。旧记录中的 `nxp` 为当时的精简桌面构建。下文命令按当前文件名编写。复测早期归档时，先按原始 `SHA256SUMS` 校验，再将示例中的文件名换成对应的归档名称。记录各自的提交、SHA-256、实际后端、libc 版本和分配器。跨构建类型的结果不能单独归因于内核代码变化。发布包的验证使用[发布工作流](../../.github/workflows/release.yml)生成的 Linux Release 内核与配套报告。当前 Linux glibc 产物使用 `-O3` 和 Full LTO，历史 PGO 数据保留原有构建口径。
 
 ## 独立内核体积
 

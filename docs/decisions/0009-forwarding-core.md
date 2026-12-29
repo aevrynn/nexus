@@ -10,7 +10,7 @@ Nexus 内核专注于转发。配置库与图形客户端、命令行和服务�
 
 ## GUI 与管理 CLI
 
-GUI 和管理 CLI 分别调用配置库，图形客户端在进程内处理工作区，无须另装管理 CLI。Linux 发行包的 `nxd` 和客户端私有内核 `nxp` 都提供 `run`、`check`、`version`。可选的 `nxc` 提供十组[管理命令](../../src/app/tools/management.cpp)和版本查询。默认开发构建和 macOS、Windows 的独立命令行版保留组合入口 `nxd`。
+GUI 和管理 CLI 分别调用配置库，图形客户端在进程内处理工作区，无须另装管理 CLI。Linux 发行包的 `nxd` 提供 `run`、`check`、`version`。可选的 `nxc` 提供十组[管理命令](../../src/app/tools/management.cpp)和版本查询。默认开发构建和 macOS、Windows 的独立命令行版保留组合入口 `nxd`。
 
 | 操作 | GUI 调用路径 |
 | --- | --- |
@@ -45,7 +45,7 @@ GUI 和管理 CLI 分别调用配置库，图形客户端在进程内处理工�
 
 ## 拆分时必须处理的调用关系
 
-- [构建目标](../../mcpp.toml)中，`runtime-only` 排除管理命令源文件，`split-tools` 提供独立的管理入口 `nxc`。Linux 发行时 `nxd`、`nxp` 与 `nxc` 使用 `-O3` 和 Full LTO，`nxui` 使用桌面 Release。[订阅解析和节点筛选](../../src/app/tools/proxy_providers.cpp)由管理端调用。`run`、`check` 和服务重载拒绝未展开的管理清单。
+- [构建目标](../../mcpp.toml)中，`runtime-only` 排除管理命令源文件，`split-tools` 提供独立的管理入口 `nxc`。Linux 发行时 `nxd` 与 `nxc` 使用 `-O3` 和 Full LTO，`nxui` 使用桌面 Release。[订阅解析和节点筛选](../../src/app/tools/proxy_providers.cpp)由管理端调用。`run`、`check` 和服务重载拒绝未展开的管理清单。
 - [桌面进程管理器](../../desktop/src/core_supervisor.cpp) 仍调用服务程序的 `check`。完整检查需要加载资源并编译规则，不能只校验内存里的 KDL 文本。
 - [proxy_run.cppm](../../src/app/tools/proxy_run.cppm) 在启动和重载时读取原生配置，准备远程规则和证书。发布新配置后，旧资源在最后一个使用者释放前需保持可读。
 - [运行时 C 接口](../../src/app/tools/core_c_api.cpp) 与 [工作区 C 接口](../../src/app/client/workspace_c_api.cpp) 已拆分实现，仍共用[公共声明](../../include/nexus/core_c_api.h)。iOS 嵌入框架，macOS 发布包附带单独的配置库。加载配置库成功仅说明相应配置接口可用。

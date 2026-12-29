@@ -229,8 +229,8 @@ namespace desktop {
         if (auto v = trim_str(overrides.service_config_path); !v.empty()) p.service_config_path = utf8_to_path(v);
         if (auto v = trim_str(overrides.log_dir); !v.empty()) p.log_dir = utf8_to_path(v);
 
-        // Search only for the client runtime. Attaching to nxd is explicit.
-        std::string_view const exe_name = (env.platform == DesktopPlatform::windows) ? "nxp.exe" : "nxp";
+        // Prefer the bundled runtime. Attaching to a running service is explicit.
+        std::string_view const exe_name = (env.platform == DesktopPlatform::windows) ? "nxd.exe" : "nxd";
         if (auto ov = trim_str(overrides.core_binary_path); !ov.empty()) {
             p.core_binary_path = utf8_to_path(ov);
             p.core_source = CoreBinarySource::user_override;

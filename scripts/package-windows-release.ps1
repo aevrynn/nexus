@@ -2,11 +2,10 @@
 .SYNOPSIS
 Packages Windows release archives with strict Standalone Core vs Desktop GUI separation:
   1. nexus-<ver>-windows-amd64.zip         (PGO full nxd.exe + install-service.ps1 + C ABI header)
-  2. nexus-desktop-<ver>-windows-amd64.zip (nxui.exe + private client-only nxp.exe + optional slint_cpp.dll / nexus-tun-helper.exe)
+  2. nexus-desktop-<ver>-windows-amd64.zip (nxui.exe + private nxd.exe + optional slint_cpp.dll / nexus-tun-helper.exe)
 #>
 param(
     [string]$CoreBinary = "",
-    [string]$ClientBinary = "",
     [string]$DesktopBinary = "",
     [string]$TunHelperBinary = "",
     [string]$SlintDll = "",
@@ -20,12 +19,7 @@ $CleanVer = $Version.TrimStart('v')
 $OutFull = if ([System.IO.Path]::IsPathRooted($OutputDir)) { $OutputDir } else { Join-Path $RepoRoot $OutputDir }
 New-Item -ItemType Directory -Force -Path $OutFull | Out-Null
 
-if (-not $CoreBinary -and -not $DesktopBinary) {
-    throw "Provide -CoreBinary and/or -DesktopBinary"
-}
-if ($DesktopBinary -and (-not $ClientBinary -or -not (Test-Path $ClientBinary -PathType Leaf))) {
-    throw "Desktop bundle requires -ClientBinary pointing to the private nxp.exe"
-}
+if (-not $CoreBinary) { throw "Provide -CoreBinary" }
 
 function Write-ZipAndSha([string]$StageDir, [string]$ArchiveBaseName) {
     $ZipPath = Join-Path $OutFull "$ArchiveBaseName.zip"
@@ -74,7 +68,7 @@ if ($DesktopBinary) {
     New-Item -ItemType Directory -Force -Path $DStageRoot | Out-Null
 
     Copy-Item $DesktopBinary (Join-Path $DStageRoot "nxui.exe")
-    Copy-Item $ClientBinary (Join-Path $DStageRoot "nxp.exe")
+    Copy-Item $CoreBinary (Join-Path $DStageRoot "nxd.exe")
 
     $DesktopDir = Split-Path -Parent (Resolve-Path $DesktopBinary).Path
     $ResolvedHelper = if ($TunHelperBinary) { $TunHelperBinary } else { Join-Path $DesktopDir "nexus-tun-helper.exe" }

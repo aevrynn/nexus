@@ -15,7 +15,7 @@ Linux 和 Windows 客户端使用 Slint 1.19.1。macOS 也可以编译这套界�
 
 工作区、订阅、路由、规则集、出站遥测、小时流量账本和本机选项保存在私有 SQLite 数据库中。WebDAV 密码与同步口令保存在权限受限的独立凭据文件中，不写入数据库或便携备份。
 
-[配置合成](src/gui/workspace_recompose.cpp)、订阅导入、[分享与同步](src/gui/workspace_sync_flow.cpp)直接调用 [app-provider](../src/app/provider/) 的 C++ 接口，无需另装管理命令行工具 `nxc`。随包模式下，`nxp` 负责[完整配置检查](src/core_supervisor.cpp)和转发，配置合成成功后还会检查外部资源。
+[配置合成](src/gui/workspace_recompose.cpp)、订阅导入、[分享与同步](src/gui/workspace_sync_flow.cpp)直接调用 [app-provider](../src/app/provider/) 的 C++ 接口，无需另装管理命令行工具 `nxc`。随包模式下，`nxd` 负责[完整配置检查](src/core_supervisor.cpp)和转发，配置合成成功后还会检查外部资源。
 
 切换页面时，桌面端检查 SQLite 的 `data_version`。其他连接提交修改后才重新读取工作区，本进程内的编辑直接更新当前数据。读取失败时保留上次成功的内容，暂停写入工作区。修复数据库后重新打开出站页即可重试。新保存的本地出站会省略全部为默认值的协议扩展。导出和同步使用共享工作区格式。
 
@@ -30,7 +30,7 @@ Linux 和 Windows 客户端使用 Slint 1.19.1。macOS 也可以编译这套界�
 
 ## 连接已有服务
 
-默认由 `nxui` 启动随包的客户端内核 `nxp`。Linux 包将它们分别安装到 `/usr/bin/nxui` 和 `/usr/lib/nexus-desktop/nxp`。Windows 将 `nxui.exe` 与 `nxp.exe` 放在同一目录。关闭到托盘时连接继续，退出应用时回收桌面端启动的进程。
+默认由 `nxui` 启动随包的转发内核 `nxd`。Linux 包将它们分别安装到 `/usr/bin/nxui` 和 `/usr/lib/nexus-desktop/nxd`。Windows 将 `nxui.exe` 与 `nxd.exe` 放在同一目录。关闭到托盘时连接继续，退出应用时回收桌面端启动的进程。
 
 若已使用系统服务（Linux 上为 `nxd.service`），在设置的存储路径中填写“服务”，例如 `/etc/nexus/config.kdl`，应用后重启客户端。也可以在桌面端的 `paths.json` 中设置 `service_config_path`。清空该项并重启即可恢复随包模式。
 
@@ -74,8 +74,8 @@ Linux 和 Windows 客户端使用 Slint 1.19.1。macOS 也可以编译这套界�
 ## 构建与自测（`mcpp`）
 
 ```bash
-# 1. 无 Slint SDK 即可离线编测 C++26 桥接库与 mcpp.toml 中登记的全部测试（可选接入实际的 nxp 客户端内核）
-NEXUS_CORE_BIN=/path/to/nxp ./scripts/build-desktop.sh
+# 1. 无 Slint SDK 即可离线编测 C++26 桥接库与 mcpp.toml 中登记的全部测试（可选接入实际的 nxd 客户端内核）
+NEXUS_CORE_BIN=/path/to/nxd ./scripts/build-desktop.sh
 # 或直接调用 mcpp：
 (cd desktop && NEXUS_DISABLE_NATIVE_TRAY=1 mcpp --locked test --strict)
 

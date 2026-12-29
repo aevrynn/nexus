@@ -330,7 +330,6 @@ jobs:
         with:
           path: |
             target/ci-apple/nxd
-            target/ci-apple/nxp
             target/ci-apple/libnexus_workspace.dylib
           key: apple-core-v2-${{ runner.arch }}-${{ env.SIDECAR_PROFILE }}-${{ steps.swift-env.outputs.id }}-${{ steps.swift-env.outputs.core }}
       - name: Install pinned mcpp on macOS arm64
@@ -378,7 +377,6 @@ jobs:
           DARWIN_BIN="mcpp/darwin-arm64/target/aarch64-macos/$SIDECAR_PROFILE/bin/nxd"
           test -x "$DARWIN_BIN"
           install -m 755 "$DARWIN_BIN" target/ci-apple/nxd
-          bash scripts/build-core-pgo.sh --target darwin-arm64 --no-pgo --client-only --out target/ci-apple/nxp
           bash scripts/build-macos-workspace.sh target/ci-apple
       - name: Verify macOS arm64 core and package the Swift app with its icon
         run: |
@@ -389,22 +387,18 @@ jobs:
           APP_BIN="$PWD/target/ci-apple/NexusMenuBarApp"
           out="$RUNNER_TEMP/macos"
           bash scripts/package-macos-release.sh --workspace-lib target/ci-apple/libnexus_workspace.dylib \
-            --client-bin target/ci-apple/nxp --app-bin "$APP_BIN" "$DARWIN_BIN" 0.1.0 arm64 "$out"
+            --app-bin "$APP_BIN" "$DARWIN_BIN" 0.1.0 arm64 "$out"
           ditto -x -k "$out"/*.app.zip "$out"
-          "$out/Nexus.app/Contents/Helpers/nxp" --version --json | grep -q '"client-only"'
+          "$out/Nexus.app/Contents/Helpers/nxd" --help | grep -q 'usage: nxd '
           cmp desktop/ui/icons/nexus-prism.svg "$out/Nexus.app/Contents/Resources/nexus-desktop.svg"
           python3 tests/workspace_library.py "$out/Nexus.app/Contents/Frameworks/libnexus_workspace.dylib"
 
   linux-glibc-build:
     needs: audit
     if: ${{ needs.audit.outputs.linux == 'true' }}
-    name: Linux Release ${{ matrix.binary }} (x86_64 glibc, O3 Full LTO)
+    name: Linux Release nxd (x86_64 glibc, O3 Full LTO)
     runs-on: ubuntu-24.04
     timeout-minutes: 50
-    strategy:
-      fail-fast: false
-      matrix:
-        binary: [nxd, nxp]
     steps:
       - uses: actions/checkout@v7
       - name: Fingerprint core inputs
@@ -417,7 +411,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: dist-glibc/
-          key: glibc-x86_64-v3-${{ matrix.binary }}-${{ steps.inputs.outputs.digest }}-${{ hashFiles('packaging/linux-modules.list') }}
+          key: glibc-x86_64-v3-nxd-${{ steps.inputs.outputs.digest }}-${{ hashFiles('packaging/linux-modules.list') }}
       - name: Install pinned mcpp & validate xpkg descriptors
         if: steps.binary.outputs.cache-hit != 'true'
         uses: ./.github/actions/setup-mcpp
@@ -440,27 +434,25 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.mcpp/build-cache
-          key: glibc-build-v3-${{ matrix.binary }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ hashFiles('mcpp.toml', 'mcpp.lock', 'mcpp/linux-glibc/mcpp.*', 'scripts/*linux-glibc*.sh', '3rdparty/**', 'src/**') }}
+          key: glibc-build-v3-nxd-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ hashFiles('mcpp.toml', 'mcpp.lock', 'mcpp/linux-glibc/mcpp.*', 'scripts/*linux-glibc*.sh', '3rdparty/**', 'src/**') }}
           restore-keys: |
-            glibc-build-v3-${{ matrix.binary }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-
+            glibc-build-v3-nxd-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-
       - name: Build glibc binary
         if: steps.binary.outputs.cache-hit != 'true'
         env:
-          BINARY: ${{ matrix.binary }}
+          BINARY: nxd
         run: |
           mkdir -p dist-glibc
-          flags=()
-          if [[ "$BINARY" == nxp ]]; then flags+=(--client-only); else flags+=(--split-tools); fi
           bash scripts/build-linux-glibc.sh --arch x86_64 \
-            --profile release --features io-uring "${flags[@]}" --out "dist-glibc/$BINARY"
+            --profile release --features io-uring --split-tools --out "dist-glibc/$BINARY"
       - uses: ./.github/actions/linux-runtime
         id: runtime
         with:
-          binary: ${{ matrix.binary }}
+          binary: nxd
           directory: dist-glibc
       - uses: ./.github/actions/upload-build
         with:
-          name: glibc-build-${{ matrix.binary }}
+          name: glibc-build-nxd
           path: ${{ steps.runtime.outputs.paths }}
           retention-days: 1
 
@@ -481,24 +473,17 @@ jobs:
       - name: Verify the service, tools and client digests
         working-directory: dist-glibc
         run: |
-          sha256sum -c nxd.sha256 nxp.sha256
-          chmod +x nxd nxp nxc
+          sha256sum -c nxd.sha256
+          chmod +x nxd nxc
       - name: Verify runtime io_uring -> epoll fallback (NEXUS_IO_BACKEND=epoll)
         run: |
           dist-glibc/nxd --version --json | grep -q '"io-uring"'
           NEXUS_IO_BACKEND=epoll dist-glibc/nxd --version --json | tee /dev/stderr | grep -q '"backend":"epoll"'
-          NEXUS_IO_BACKEND=epoll dist-glibc/nxp --version --json | tee /dev/stderr | grep -q '"backend":"epoll"'
-          NEXUS_IO_BACKEND=epoll dist-glibc/nxp --version --json | grep -q '"client-only"'
           python3 tests/runtime_entry.py dist-glibc/nxd --tools "$NEXUS_TOOLS_BIN"
-          python3 tests/runtime_entry.py dist-glibc/nxp --client
           NEXUS_IO_BACKEND=epoll python3 tests/protocol_plugin_e2e.py dist-glibc/nxd
           NEXUS_IO_BACKEND=epoll python3 tests/plugin_sdk.py dist-glibc/nxd
           NEXUS_IO_BACKEND=epoll python3 tests/config_boundary_cli_e2e.py dist-glibc/nxd
           NEXUS_IO_BACKEND=epoll python3 tests/provider_watch_cli.py dist-glibc/nxd
-          TMP_SMOKE="$(mktemp -d)"
-          NEXUS_IO_BACKEND=epoll python3 scripts/pgo-train-loopback.py dist-glibc/nxp \
-            --profraw-dir "$TMP_SMOKE" --client-only --server-binary dist-glibc/nxd --allow-empty-profraw
-          rm -rf "$TMP_SMOKE"
           python3 tests/corpus_cli_replay.py dist-glibc/nxd "$NEXUS_TOOLS_BIN"
           NEXUS_IO_BACKEND=epoll python3 tests/control_lifecycle_e2e.py dist-glibc/nxd
           NEXUS_IO_BACKEND=epoll python3 tests/control_ws_probe_e2e.py dist-glibc/nxd
@@ -522,7 +507,7 @@ jobs:
         shell: bash
         working-directory: dist-glibc
         run: |
-          cat nxd.sha256 nxp.sha256 > SHA256SUMS
+          cat nxd.sha256 > SHA256SUMS
           sha256sum -c SHA256SUMS
           {
             echo '### Linux x86_64 binaries (glibc, no desktop GUI)'
@@ -530,7 +515,7 @@ jobs:
             echo '| Binary | Executable bytes | Modules bytes | Total MiB |'
             echo '| --- | ---: | ---: | ---: |'
             source "$GITHUB_WORKSPACE/scripts/package-linux-files.sh"
-            for program in nxd nxp nxc; do
+            for program in nxd nxc; do
               modules=()
               if [[ "$program" != nxc ]]; then linux_module_files "$program" modules; fi
               stat -Lc '%n %s' "$program" "${modules[@]}" | awk '
@@ -544,7 +529,7 @@ jobs:
       - name: Check TUN reloads, mobile socket policy and mixed traffic in isolated Linux namespaces
         run: |
           sudo env NEXUS_IO_BACKEND=epoll python3 tests/tun_hot_reload_e2e.py dist-glibc/nxd
-          sudo env NEXUS_IO_BACKEND=epoll python3 tests/tun_mobile_e2e.py dist-glibc/nxp
+          sudo env NEXUS_IO_BACKEND=epoll python3 tests/tun_mobile_e2e.py dist-glibc/nxd
           sudo env NEXUS_IO_BACKEND=epoll python3 tests/soak_handover_stability_e2e.py dist-glibc/nxd --isolated --duration 6
       - name: Upload Linux x86_64 glibc artifacts
         uses: ./.github/actions/upload-build
@@ -552,7 +537,6 @@ jobs:
           name: nexus-linux-x86_64-glibc
           path: |
             dist-glibc/nxd
-            dist-glibc/nxp
             dist-glibc/nxc
             dist-glibc/*.so
             dist-glibc/SHA256SUMS
@@ -741,9 +725,9 @@ jobs:
           path: target
       - name: Run archived Workspace v2 tests with the bundled client
         run: |
-          chmod +x dist-glibc/nxp
+          chmod +x dist-glibc/nxd
           cd desktop
-          NEXUS_DISABLE_NATIVE_TRAY=1 NEXUS_CORE_BIN="$PWD/../dist-glibc/nxp" \
+          NEXUS_DISABLE_NATIVE_TRAY=1 NEXUS_CORE_BIN="$PWD/../dist-glibc/nxd" \
             mcpp --locked test --strict --archive ../target/desktop-tests.tar
 
   linux-desktop-pkg:
@@ -763,14 +747,14 @@ jobs:
           path: dist-desktop
       - name: Install Linux packaging and verification tools
         run: |
-          chmod +x dist-glibc/nxd dist-glibc/nxc dist-glibc/nxp dist-desktop/nxui
+          chmod +x dist-glibc/nxd dist-glibc/nxc dist-desktop/nxui
           sudo apt-get update -qq
           sudo apt-get install -y -qq dpkg-dev rpm patchelf libfontconfig1 libfreetype6 \
             libxkbcommon0 libgbm1 libinput10 libudev1
       - name: Build & verify split .deb and .rpm packages in parallel
         shell: bash
         run: |
-          args=(--core-bin dist-glibc/nxd --tools-bin dist-glibc/nxc --client-bin dist-glibc/nxp
+          args=(--core-bin dist-glibc/nxd --tools-bin dist-glibc/nxc
                 --desktop-bin dist-desktop/nxui --version 0.1.0)
           if [[ -f dist-desktop/libslint_cpp.so ]]; then
             args+=(--slint-lib dist-desktop/libslint_cpp.so)
@@ -821,7 +805,7 @@ jobs:
           path: dist-desktop
       - name: Package split nexus, nexus-tools & nexus-desktop .pkg.tar.zst as builder
         run: |
-          chmod +x dist-glibc/nxd dist-glibc/nxc dist-glibc/nxp dist-desktop/nxui
+          chmod +x dist-glibc/nxd dist-glibc/nxc dist-desktop/nxui
           rm -rf /tmp/nexus-arch-work "$GITHUB_WORKSPACE/dist-arch"
           mkdir -p /tmp/nexus-arch-work/out "$GITHUB_WORKSPACE/dist-arch"
           chown -R builder:builder /tmp/nexus-arch-work "$GITHUB_WORKSPACE/dist-glibc" "$GITHUB_WORKSPACE/dist-desktop"
@@ -834,7 +818,6 @@ jobs:
             bash '$GITHUB_WORKSPACE/scripts/package-linux-arch.sh' \
               --core-bin '$GITHUB_WORKSPACE/dist-glibc/nxd' \
               --tools-bin '$GITHUB_WORKSPACE/dist-glibc/nxc' \
-              --client-bin '$GITHUB_WORKSPACE/dist-glibc/nxp' \
               --desktop-bin '$GITHUB_WORKSPACE/dist-desktop/nxui' \
               \"\${SLINT_ARG[@]}\" \
               --version 0.1.0 \
@@ -849,13 +832,13 @@ jobs:
           pacman -U --noconfirm "$GITHUB_WORKSPACE"/dist-arch/*.pkg.tar.zst
           cmp dist-glibc/nxd /usr/bin/nxd
           cmp dist-glibc/nxc /usr/bin/nxc
-          cmp dist-glibc/nxp /usr/lib/nexus-desktop/nxp
+          cmp dist-glibc/nxd /usr/lib/nexus-desktop/nxd
           source scripts/package-linux-files.sh
           compare_linux_modules dist-glibc nxd /usr/lib/nexus
-          compare_linux_modules dist-glibc nxp /usr/lib/nexus-desktop
+          compare_linux_modules dist-glibc nxd /usr/lib/nexus-desktop
           python3 tests/runtime_entry.py /usr/bin/nxd --tools /usr/bin/nxc
           NEXUS_IO_BACKEND=epoll /usr/bin/nxd --version --json | grep -q '"backend":"epoll"'
-          /usr/lib/nexus-desktop/nxp --version --json | grep -q '"client-only"'
+          /usr/lib/nexus-desktop/nxd --version --json | grep -q '"runtime-only"'
           test -x /usr/bin/nxui
           test -f /usr/lib/sysusers.d/nexus.conf
           test -f /usr/lib/systemd/system/nxd.service
@@ -868,8 +851,8 @@ jobs:
           test -f /usr/include/nexus/protocol_runtime.h
           test -f /usr/share/applications/nexus-desktop.desktop
           cmp desktop/ui/icons/nexus-prism.svg /usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg
-          if pacman -Ql nexus-desktop | grep -E 'systemd|\.service$|/usr/bin/(nxd|nxc|nxp)$'; then
-            echo "FAIL: nexus-desktop must keep nxp private and leave systemd, nxd and nxc to other packages" >&2
+          if pacman -Ql nexus-desktop | grep -E 'systemd|\.service$|/usr/bin/(nxd|nxc)$'; then
+            echo "FAIL: nexus-desktop must keep nxd private and leave systemd, nxd and nxc to other packages" >&2
             exit 1
           fi
       - name: Upload Arch Linux split package artifacts

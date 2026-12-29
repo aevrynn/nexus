@@ -3,7 +3,7 @@ members = ["3rdparty/mcpp-corosio", "src/net/core", "src/net/rules", "src/net/dn
 
 [workspace.package]
 standard = "c++26"
-mcpp = ">=2026.12.29.1"
+mcpp = ">=2026.12.29.2"
 
 [workspace.build]
 # ABI flags must reach the std BMI, module scans and every C++ consumer together.
@@ -44,7 +44,6 @@ platform = { path = "src/base/platform" }
 nexus-pgo-plugin = { path = "mcpp/pgo-plugin", host-module = true }
 
 [features]
-distribution-client = ["relay-runtime/distribution-client"]
 protocol-modules = { implies = ["relay-runtime/protocol-modules"], defines = ["NEXUS_PROTOCOL_MODULES"], sources = ["src/app/tools/tor_dispatch.cpp", "src/app/tools/udp_dispatch.cppm", "src/app/tools/tailscale_dispatch.cpp", "src/app/tools/quic_dispatch.cppm"] }
 # Keep the development CLI combined. Platform consumers opt into each entry.
 default = ["io-uring", "management", "dns-fakeip"]
@@ -88,11 +87,8 @@ profile-linux-base = [
     "ssmapi", "reverse-tunnel", "bridge", "tor", "dns-dhcp", "dns-mdns",
     "openvpn", "openconnect",
 ]
-# - profile-client-only: slim Linux client build (SOCKS5/HTTP/TUN local inbounds, all client outbounds,
-#   DNS/FakeIP/Rules, JSON control API and OpenMetrics. No server-only protocol inbounds, daemons, management commands or web assets).
-profile-client-only = ["profile-desktop-client", "ktls"]
-# Shared client features for Windows, macOS and the Linux client.
-profile-desktop-client = [
+# Android bundles protocol implementations in its Bionic executable.
+profile-android = [
     "client-only",
     "http-connect-tls", "quic-sniff",
     "vless-client", "xhttp-vless-client", "grpc-vless-client",

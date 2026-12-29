@@ -2,7 +2,6 @@
 from pathlib import Path
 import base64
 import os
-import shutil
 import socket
 
 from quic_loopback import free_port
@@ -16,7 +15,7 @@ def mapped_modules(pid):
         fields = line.split(None, 5)
         if len(fields) == 6:
             name = Path(fields[5]).name
-            if name.startswith(("nxd-", "nxp-")) and name.endswith(".so"):
+            if name.startswith("nxd-") and name.endswith(".so"):
                 modules.add(name)
     return modules
 
@@ -57,26 +56,17 @@ async def verify_protocol_modules(binary, root, reject, running):
             loaded = mapped_modules(pid)
             assert loaded == {name}, (name, loaded)
 
-    # Running from an extracted service-only archive is supported. CI provides
-    # both programs, each with its own host-specific module set.
-    client = binary.with_name("nxp")
-    programs = [binary]
-    if client.is_file():
-        shutil.copy2(client, root / client.name)
-        programs.append(client)
-    for program in programs:
-        for kind in ("trojan", "tuic", "hysteria2"):
-            port = free_port(socket.SOCK_STREAM)
-            await verify(program, kind, outbound_config(kind, port, secret, user_id, cert), port)
+    for kind in ("trojan", "tuic", "hysteria2"):
+        port = free_port(socket.SOCK_STREAM)
+        await verify(binary, kind, outbound_config(kind, port, secret, user_id, cert), port)
 
     for file in ("private", "peer"):
         path = root / file
         path.write_bytes(base64.b64encode(os.urandom(32)))
         path.chmod(0o600)
-    for program in programs:
-        port = free_port(socket.SOCK_STREAM)
-        def mesh_config(endpoint):
-            return f"""
+    port = free_port(socket.SOCK_STREAM)
+    def mesh_config(endpoint):
+        return f"""
 workers 1
 log {{ privacy "verbose"; }}
 inbounds {{ socks5 "local" {{ listen host="{HOST}" port={port}; authentication "none"; }} }}
@@ -84,7 +74,7 @@ outbounds {{ direct "direct"; }}
 endpoints {{ {endpoint} }}
 routing {{ final "direct"; }}
 """
-        wg = f"""wireguard "wg" {{
+    wg = f"""wireguard "wg" {{
     private-key-file "{root}/private"
     local-address "10.8.0.2/32"
     on-demand #true
@@ -94,18 +84,17 @@ routing {{ final "direct"; }}
         allowed-ips "10.8.0.0/24"
     }}
 }}"""
-        await verify(program, "wireguard", mesh_config(wg), port)
-        if program == binary:
-            ts = f"""tailscale "ts" {{
+    await verify(binary, "wireguard", mesh_config(wg), port)
+    ts = f"""tailscale "ts" {{
     hostname "test"
     control-url "https://127.0.0.1:9"
     state-dir "{root}/ts"
     ephemeral #true
 }}"""
-            await verify(program, "tailscale", mesh_config(ts), port)
-            # A CONNECT-IP server endpoint requires the module even with no
-            # MASQUE inbound. Exercise the userspace port without a TUN device.
-            mq = f"""masque-server "ip" {{
+    await verify(binary, "tailscale", mesh_config(ts), port)
+    # A CONNECT-IP server endpoint requires the module even with no
+    # MASQUE inbound. Exercise the userspace port without a TUN device.
+    mq = f"""masque-server "ip" {{
     listen host="{HOST}" port={free_port(socket.SOCK_DGRAM)}
     system #false
     version 3
@@ -117,7 +106,7 @@ routing {{ final "direct"; }}
     advertise-routes "10.99.0.0/24"
     allow-ip "10.99.0.0/24"
 }}"""
-            await verify(program, "masque", mesh_config(mq), port)
+    await verify(binary, "masque", mesh_config(mq), port)
 
     port = free_port(socket.SOCK_STREAM)
     derp = f"""

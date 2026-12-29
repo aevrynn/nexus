@@ -2,7 +2,7 @@ name: Select Linux runtime files
 description: Record checksums and upload paths for one Linux executable and its matching protocol modules.
 inputs:
   binary:
-    description: nxd or nxp
+    description: nxd
     required: true
   directory:
     description: Build output directory
@@ -22,8 +22,7 @@ runs:
       run: |
         source "$GITHUB_WORKSPACE/scripts/package-linux-files.sh"
         linux_module_files "$BINARY" modules
-        files=("$BINARY" "${modules[@]}")
-        if [[ "$BINARY" == nxd ]]; then files+=(nxc); fi
+        files=("$BINARY" nxc "${modules[@]}")
         sha256sum "${files[@]}" > "$BINARY.sha256"
         {
           echo 'paths<<EOF'

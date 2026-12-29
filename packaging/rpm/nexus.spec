@@ -55,9 +55,9 @@ run diagnostics and control an installed Nexus service.
 %package -n nexus-desktop
 Summary:        Nexus Desktop GUI client with bundled private core
 AutoReqProv:    no
-%{!?client_glibc:%define client_glibc 2.39}
-Requires:       glibc >= %{client_glibc}
-%if 0%{?client_libgcc}
+%{!?core_glibc:%define core_glibc 2.39}
+Requires:       glibc >= %{core_glibc}
+%if 0%{?core_libgcc}
 Requires:       libgcc
 %endif
 Requires:       libstdc++
@@ -70,8 +70,8 @@ Requires:       mesa-libgbm
 Recommends:     ca-certificates
 
 %description -n nexus-desktop
-Native Slint desktop controller for Nexus with a private client-only
-core at /usr/lib/nexus-desktop/nxp. Ships no systemd service units and
+Native Slint desktop controller for Nexus with a private
+core at /usr/lib/nexus-desktop/nxd. Ships no systemd service units and
 installs cleanly independently or side-by-side with the standalone nexus package.
 %endif
 
@@ -108,8 +108,8 @@ install -Dm0644 "%{repo_root}/packaging/README.md" "%{buildroot}/usr/share/doc/n
 
 %if 0%{?with_desktop}
 install -Dm0755 "%{desktop_bin}" "%{buildroot}/usr/bin/nxui"
-install -Dm0755 "%{client_bin}" "%{buildroot}/usr/lib/nexus-desktop/nxp"
-install -Dm0644 -t "%{buildroot}/usr/lib/nexus-desktop" "%{_sourcedir}"/nxp-*.so
+install -Dm0755 "%{core_bin}" "%{buildroot}/usr/lib/nexus-desktop/nxd"
+install -Dm0644 -t "%{buildroot}/usr/lib/nexus-desktop" "%{_sourcedir}"/nxd-*.so
 %if 0%{?with_slint_lib}
 install -Dm0755 "%{slint_lib}" "%{buildroot}/usr/lib/nexus-desktop/libslint_cpp.so"
 if command -v patchelf >/dev/null 2>&1; then
@@ -192,8 +192,8 @@ fi
 
 %files -n nexus-desktop
 /usr/bin/nxui
-/usr/lib/nexus-desktop/nxp
-/usr/lib/nexus-desktop/nxp-*.so
+/usr/lib/nexus-desktop/nxd
+/usr/lib/nexus-desktop/nxd-*.so
 %if 0%{?with_slint_lib}
 /usr/lib/nexus-desktop/libslint_cpp.so
 %endif

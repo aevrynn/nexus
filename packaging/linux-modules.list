@@ -15,17 +15,3 @@ nxd-shadowsocks.so
 nxd-vless.so
 nxd-tuic.so
 nxd-hysteria2.so
-nxp-snell.so
-nxp-ssh.so
-nxp-shadowtls.so
-nxp-openconnect.so
-nxp-openvpn.so
-nxp-naive.so
-nxp-anytls.so
-nxp-masque.so
-nxp-wireguard.so
-nxp-trojan.so
-nxp-shadowsocks.so
-nxp-vless.so
-nxp-tuic.so
-nxp-hysteria2.so

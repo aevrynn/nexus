@@ -58,7 +58,7 @@ def check_sidecar_features() -> None:
         ("split-tools", {"split-tools", "management"}, {"client-only", "runtime-only"}),
         ("profile-sidecar", REQUIRED_SIDECAR, FORBIDDEN_SIDECAR),
         ("profile-embedded", REQUIRED_EMBEDDED, FORBIDDEN_EMBEDDED),
-        ("profile-desktop-client", {"client-only", "runtime-only", "control-http-json", "metrics-openmetrics", "trojan-client", "naive-client"},
+        ("profile-android", {"client-only", "runtime-only", "control-http-json", "metrics-openmetrics", "trojan-client", "naive-client"},
          {"ktls", "io-uring", "control-http", "trojan", "naive", "masque-ip-server", "management", "split-tools"}),
     ):
         root_pkg = resolve_features(profile)["nexus"]
@@ -84,11 +84,10 @@ def check_sidecar_features() -> None:
             raise SystemExit(f"{profile} isolation failed: missing={missing}, leaked={leaked}")
 
     for consumer, expected_features in (
-        ("mcpp/android-arm64/mcpp.toml", {"profile-desktop-client", "android-sidecar"}),
+        ("mcpp/android-arm64/mcpp.toml", {"profile-android", "android-sidecar"}),
         ("mcpp/darwin-arm64/mcpp.toml", {"profile-sidecar", "management"}),
         ("mcpp/windows-x64/mcpp.toml", {"profile-sidecar", "management"}),
         ("mcpp/ios-arm64/mcpp.toml", {"profile-embedded", "management"}),
-        ("mcpp/desktop-client/mcpp.toml", {"profile-desktop-client"}),
         ("mcpp/linux-glibc/mcpp.toml", set()),
     ):
         data = tomllib.loads((ROOT / consumer).read_text(encoding="utf-8"))
@@ -115,21 +114,20 @@ def check_sidecar_features() -> None:
         ("full", {"daemon", "nexus/runtime-only"}),
         ("tools", {"server", "nexus/split-tools"}),
         ("split-tools", {"daemon", "tools"}),
-        ("client-only", {"nexus/profile-client-only", "nexus/distribution-client"}),
     ):
         if set(glibc["features"][preset]) != expected:
             raise SystemExit(f"unexpected glibc {preset} feature set, expected {sorted(expected)}")
     root = tomllib.loads((ROOT / "mcpp.toml").read_text(encoding="utf-8"))
     for manifest, target, feature in (
         (root, "nexus-tools-cli", "split-tools"), (root, "nxc", "split-tools"),
-        (glibc, "nxd", "daemon"), (glibc, "nxc", "tools"), (glibc, "nxp", "client-only"),
+        (glibc, "nxd", "daemon"), (glibc, "nxc", "tools"),
     ):
         if manifest["targets"][target].get("required_features") != [feature]:
             raise SystemExit(f"{manifest['package']['name']} target {target} must require {feature}")
     for target, entry in (("nxd", "nexus-cli"), ("nxc", "nexus-tools-cli")):
         if root["targets"][target]["main"] != root["targets"][entry]["main"]:
             raise SystemExit(f"root {target} must use the {entry} entry")
-    for target, entry in (("nxp", "nexus-cli"), ("nxc", "nexus-tools-cli")):
+    for target, entry in (("nxd", "nexus-cli"), ("nxc", "nexus-tools-cli")):
         if glibc["targets"][target]["main"] != {"from": f"nexus/{entry}"}:
             raise SystemExit(f"glibc {target} must use the {entry} entry")
     desktop = tomllib.loads((ROOT / "desktop/mcpp.toml").read_text(encoding="utf-8"))
@@ -145,7 +143,7 @@ def check_sidecar_features() -> None:
 def check_macos_toolchains() -> None:
     darwin = tomllib.loads((ROOT / "mcpp/darwin-arm64/mcpp.toml").read_text(encoding="utf-8"))
     expected = darwin["toolchain"]["default"]
-    for manifest in ("desktop/mcpp.toml", "mcpp/desktop-client/mcpp.toml"):
+    for manifest in ("desktop/mcpp.toml",):
         data = tomllib.loads((ROOT / manifest).read_text(encoding="utf-8"))
         macos = data.get("target", {}).get("aarch64-macos", {})
         selected = macos.get("toolchain", data["toolchain"]["default"])
@@ -248,7 +246,7 @@ def check_subproject_opt_profiles() -> None:
         "opt": 3, "lto": True, "strip": True, "ndebug": True, "trim_paths": True,
         "ldflags": ["-Wl,--lto-O3", "-Wl,--lto-CGO3"],
     }
-    pgo_targets = {"android-arm64", "darwin-arm64", "windows-x64", "desktop-client"}
+    pgo_targets = {"android-arm64", "darwin-arm64", "windows-x64"}
     for manifest, profile in profiles.items():
         if manifest.parent.name == "linux-glibc":
             if profile != {"release": linux_release}:

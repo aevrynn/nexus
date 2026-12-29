@@ -28,9 +28,9 @@ Nexus 的 Apple 客户端支持 macOS 14 及 iOS 17 以上系统。SwiftUI 管�
 
 ## 在 macOS 上运行单测、构建与打包
 
-macOS 发行包将独立配置库放在 `Nexus.app/Contents/Frameworks/libnexus_workspace.dylib`，把转发程序放在 `Contents/Helpers/nxp`。工作区操作无需启动命令行进程。更改设置中的核心路径只影响转发程序。已链接 `NexusCoreC.framework` 的构建也可以直接使用其工作区符号。
+macOS 发行包将独立配置库放在 `Nexus.app/Contents/Frameworks/libnexus_workspace.dylib`，把转发程序放在 `Contents/Helpers/nxd`。工作区操作无需启动命令行进程。更改设置中的核心路径只影响转发程序。已链接 `NexusCoreC.framework` 的构建也可以直接使用其工作区符号。
 
-在仓库根目录执行以下命令。将 `NEXUS_BIN` 指向 macOS arm64 完整内核 `nxd`，`NEXUS_CLIENT_BIN` 指向客户端内核 `nxp`。单元测试可使用注入的 Swift 回调，实际工作区操作需要随应用打包的配置库或已链接的框架。
+在仓库根目录执行以下命令。将 `NEXUS_BIN` 指向 macOS arm64 完整内核 `nxd`。单元测试可使用注入的 Swift 回调，实际工作区操作需要随应用打包的配置库或已链接的框架。
 
 ```bash
 (cd apple && swift test --parallel && swift build -c release)
@@ -38,7 +38,7 @@ bash scripts/build-macos-workspace.sh target/apple
 APP_BIN="$(cd apple && swift build -c release --show-bin-path)/NexusMenuBarApp"
 bash scripts/package-macos-release.sh \
   --workspace-lib target/apple/libnexus_workspace.dylib \
-  --app-bin "$APP_BIN" --client-bin "${NEXUS_CLIENT_BIN:?请指定 nxp 路径}" \
+  --app-bin "$APP_BIN" \
   "${NEXUS_BIN:?请指定 nxd 路径}" 0.1.0 arm64 target/apple
 ```
 

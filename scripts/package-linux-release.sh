@@ -4,18 +4,17 @@ set -euo pipefail
 # Packages separate Linux service, tools and desktop archives:
 #   - Standalone Core: nexus-<ver>-linux-<arch>.tar.gz (glibc core + systemd + OpenWrt + completions)
 #   - Tools:           nexus-tools-<ver>-linux-<arch>.tar.gz (optional management commands + completions)
-#   - Desktop GUI:     nexus-desktop-<ver>-linux-<arch>.tar.gz (Slint GUI + private lib/nexus-desktop/nxp, NO systemd)
+#   - Desktop GUI:     nexus-desktop-<ver>-linux-<arch>.tar.gz (Slint GUI + private lib/nexus-desktop/nxd, NO systemd)
 #
 # Usage:
 #   ./scripts/package-linux-release.sh [--core-bin <nxd>] [--tools-bin <nxc>] \
-#     [--desktop-bin <nxui> --client-bin <nxp>] [--slint-lib <libslint_cpp.so>] \
+#     [--desktop-bin <nxui>] [--slint-lib <libslint_cpp.so>] \
 #     [--version <ver>] [--arch <arch>] [--out-dir <dir>] [--only core|desktop|both]
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CORE_BIN=""
 TOOLS_BIN=""
 ONLY=""
-CLIENT_BIN=""
 DESKTOP_BIN=""
 SLINT_LIB="${NEXUS_SLINT_LIB:-}"
 VERSION=""
@@ -30,8 +29,6 @@ while [ "$#" -gt 0 ]; do
         --tools-bin=*) TOOLS_BIN="${1#*=}"; : "${TOOLS_BIN:?--tools-bin requires a path}"; shift ;;
         --only) ONLY="${2:?--only requires both|core|desktop}"; shift 2 ;;
         --only=*) ONLY="${1#*=}"; shift ;;
-        --client-bin) CLIENT_BIN="${2:?--client-bin requires a path}"; shift 2 ;;
-        --client-bin=*) CLIENT_BIN="${1#*=}"; shift ;;
         --desktop|--desktop-bin) DESKTOP_BIN="${2:?--desktop-bin requires a path}"; shift 2 ;;
         --desktop=*|--desktop-bin=*) DESKTOP_BIN="${1#*=}"; shift ;;
         --slint-lib) SLINT_LIB="${2:?--slint-lib requires a path}"; shift 2 ;;
@@ -62,7 +59,7 @@ check_linux_package_names "$VERSION" "$ARCH"
 
 case "$ONLY" in
     core) DESKTOP_BIN="" ;;
-    desktop) CORE_BIN="" ;;
+    desktop) ;;
     both|"") ;;
     *) echo "error: --only must be both, core, or desktop" >&2; exit 2 ;;
 esac
@@ -77,8 +74,8 @@ if [ -z "$CORE_BIN$TOOLS_BIN$DESKTOP_BIN" ]; then
     exit 2
 fi
 if [ -n "$DESKTOP_BIN" ]; then
+    [ -x "$CORE_BIN" ] || { echo "error: desktop requires executable --core-bin" >&2; exit 1; }
     [ -x "$DESKTOP_BIN" ] || { echo "error: executable desktop binary not found: $DESKTOP_BIN" >&2; exit 1; }
-    [ -f "$CLIENT_BIN" ] && [ -x "$CLIENT_BIN" ] || { echo "error: desktop tarball requires executable --client-bin" >&2; exit 1; }
 fi
 
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/nexus-linux-tar.XXXXXX")"
@@ -101,7 +98,7 @@ stage_cli() {
     install -m 0644 "$ROOT/packaging/README.md" "$dir/README.md"
 }
 
-if [ -n "$CORE_BIN" ]; then
+if [[ -n "$CORE_BIN" && "$ONLY" != desktop ]]; then
     PKG_NAME="nexus-${VERSION}-linux-${ARCH}"
     P="$STAGE/$PKG_NAME"
     stage_cli nxd "$CORE_BIN" "$P"
@@ -134,9 +131,9 @@ if [ -n "$DESKTOP_BIN" ]; then
     D="$STAGE/$DPKG_NAME"
     mkdir -p "$D/bin" "$D/lib/nexus-desktop" "$D/share/applications" "$D/share/icons/hicolor/scalable/apps"
     install -m 0755 "$DESKTOP_BIN" "$D/bin/nxui"
-    check_linux_runtime_elf "$CLIENT_BIN" "$ARCH" nxp
-    install_linux_modules "$CLIENT_BIN" nxp "$D/lib/nexus-desktop"
-    install -m 0755 "$CLIENT_BIN" "$D/lib/nexus-desktop/nxp"
+    check_linux_runtime_elf "$CORE_BIN" "$ARCH" nxd
+    install_linux_modules "$CORE_BIN" nxd "$D/lib/nexus-desktop"
+    install -m 0755 "$CORE_BIN" "$D/lib/nexus-desktop/nxd"
 
     RESOLVED_SLINT="$SLINT_LIB"
     if [ -z "$RESOLVED_SLINT" ] && command -v readelf >/dev/null 2>&1 && readelf -d "$DESKTOP_BIN" 2>/dev/null | grep -q 'libslint_cpp\.so'; then

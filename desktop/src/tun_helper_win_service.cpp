@@ -83,7 +83,7 @@ namespace {
 
         auto const stage_dir = resolve_win_stage_dir();
         auto const staged_helper = stage_dir / L"nexus-tun-helper.exe";
-        auto const staged_core = stage_dir / L"nxp.exe";
+        auto const staged_core = stage_dir / L"nxd.exe";
         if (!ensure_privileged_stage_dir(stage_dir) ||
             !stage_file_atomic_win(self_canon, staged_helper) ||
             !stage_file_atomic_win(bin, staged_core)) {

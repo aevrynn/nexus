@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Two-stage LLVM PGO for macOS arm64 full and client-only cores.
+# Two-stage LLVM PGO for macOS arm64 core.
 # PGO compiler/linker flags are injected natively by build.mcpp via NEXUS_PGO_GENERATE / NEXUS_PGO_USE.
 #
 # Usage:
@@ -10,7 +10,6 @@ set -euo pipefail
 # Options:
 #   --target <darwin-arm64>                Target profile (default: darwin-arm64)
 #   --features <list>                       Extra comma-separated mcpp features
-#   --client-only                           Build minimal client-only GUI sidecar core
 #   --no-pgo                                Build single-stage profile without PGO training
 #   --pgo-generate <profdir>                Only build the instrumented Stage 1 binary
 #   --out <path>                            Output binary path
@@ -21,7 +20,6 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TARGET="darwin-arm64"
 FEATURES=""
-CLIENT_ONLY=0
 USE_PGO=1
 PGO_GENERATE=""
 OUT_BIN=""
@@ -50,7 +48,6 @@ while [ "$#" -gt 0 ]; do
         --target=*) TARGET="${1#*=}"; shift ;;
         --features) FEATURES="${2:?--features requires a list}"; shift 2 ;;
         --features=*) FEATURES="${1#*=}"; shift ;;
-        --client-only) CLIENT_ONLY=1; shift ;;
         --no-pgo) USE_PGO=0; shift ;;
         --pgo-generate) PGO_GENERATE="${2:?--pgo-generate requires a directory path}"; shift 2 ;;
         --out) OUT_BIN="${2:?--out requires a path}"; shift 2 ;;
@@ -77,9 +74,7 @@ if [ "$TARGET" != "darwin-arm64" ]; then
 fi
 
 PKG_DIR="$ROOT/mcpp/darwin-arm64"
-if [ "$CLIENT_ONLY" -eq 1 ]; then PKG_DIR="$ROOT/mcpp/desktop-client"; fi
 PROGRAM=nxd
-if (( CLIENT_ONLY )); then PROGRAM=nxp; fi
 OUT_BIN="${OUT_BIN:-$ROOT/target/darwin-arm64/$PROGRAM}"
 OUT_BIN="$(resolve_abs_path "$OUT_BIN")"
 
@@ -91,7 +86,6 @@ if [ "$DRY_RUN" -eq 1 ]; then
     else
         echo "  profile:     release (-Oz + LTO)"
     fi
-    echo "  client-only: $CLIENT_ONLY"
     echo "  pgo:         $USE_PGO (native build.mcpp NEXUS_PGO_GENERATE -> train -> llvm-profdata -> NEXUS_PGO_USE)"
     [ -z "$PGO_GENERATE" ] || echo "  generate:    $PGO_GENERATE (Stage 1 only)"
     echo "  features:    ${FEATURES:-<default>}"
@@ -170,13 +164,8 @@ else
     MERGED_PROF="$WORK_DIR/merged.profdata"
     mkdir -p "$PROFRAW_DIR"
 
-    SERVER="${NEXUS_PGO_SERVER:-}"
     if [ -n "${NEXUS_PGO_STAGE1_DIR:-}" ]; then
         STAGE1_BIN="$NEXUS_PGO_STAGE1_DIR/nxd"
-        if [ "$CLIENT_ONLY" -eq 1 ]; then
-            SERVER="$STAGE1_BIN"
-            STAGE1_BIN="$NEXUS_PGO_STAGE1_DIR/nxp"
-        fi
     else
         echo "==> [macOS PGO 1/3] Building Stage 1 instrumented binary via build.mcpp..."
         build_darwin_stage "$PKG_DIR" "$STAGE1_BIN" "generate" "$PROFRAW_DIR"
@@ -184,8 +173,6 @@ else
 
     echo "==> [macOS PGO 2/3] Running loopback PGO training workload..."
     TRAIN_ARGS=("$STAGE1_BIN" --profraw-dir "$PROFRAW_DIR")
-    [ "$CLIENT_ONLY" -eq 1 ] && TRAIN_ARGS+=(--client-only)
-    [ -n "$SERVER" ] && TRAIN_ARGS+=(--server-binary "$SERVER")
     python3 "$ROOT/scripts/pgo-train-loopback.py" "${TRAIN_ARGS[@]}"
 
     PROFDATA_BIN="$(find_darwin_llvm_profdata)" || {
