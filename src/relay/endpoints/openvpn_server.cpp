@@ -89,12 +89,12 @@ namespace relay::endpoints {
         if (out.rx_ip) data_rx_packets_.fetch_add(1, std::memory_order_relaxed);
         record_ctrl_stats(sess, out.just_established, out.rekey_promoted, out.rekey_used_auth_token, out.received_exit_notify);
         if (out.just_established && !notified) { notified = true; if (callbacks_.on_client_connected) callbacks_.on_client_connected(sess.peer_id(), sess.username(), sess.peer_cert_cn()); }
-        if (out.rx_ip && callbacks_.on_client_ip) callbacks_.on_client_ip(sess.peer_id(), *out.rx_ip);
+        if (out.rx_ip) route_client_ip(sess.peer_id(), *out.rx_ip);
     }
     auto OpenVpnServerHost::record_data_rx(ServerClientSession const& sess, DataRxResult const& dr) -> void {
         if (!dr.rx_ip.empty()) data_rx_packets_.fetch_add(1, std::memory_order_relaxed);
         record_ctrl_stats(sess, false, dr.rekey_promoted, dr.rekey_used_auth_token, dr.received_exit_notify);
-        if (!dr.rx_ip.empty() && callbacks_.on_client_ip) callbacks_.on_client_ip(sess.peer_id(), dr.rx_ip);
+        if (!dr.rx_ip.empty()) route_client_ip(sess.peer_id(), dr.rx_ip);
     }
     auto OpenVpnServerHost::update_active_client_count() -> void { std::lock_guard lock(stats_mutex_); stats_data_.active_clients = udp_by_pid_.size() + tcp_by_pid_.size(); }
     auto OpenVpnServerHost::release_and_notify(ServerClientSession& sess, bool was_notified) -> void {
@@ -449,33 +449,6 @@ namespace relay::endpoints {
         if (auto ok = spawn([&] { return run_tcp_accept(self); }, [&] { acceptor_->close(); acceptor_.reset(); }); !ok) return std::unexpected(ok.error());
         return port;
     }
-    auto OpenVpnServerHost::CrossTxResume::operator()() const noexcept -> void {
-        auto self = std::move(host->cross_tx_keepalive_); if (!self) return;
-        struct Guard { std::shared_ptr<OpenVpnServerHost> h; ~Guard() noexcept { h->active_tasks_.fetch_sub(1, std::memory_order_acq_rel); } } g{std::move(self)};
-        g.h->cross_tx_posted_.store(false, std::memory_order_release);
-        std::deque<std::pair<std::uint32_t, std::vector<std::uint8_t>>> batch;
-        { std::lock_guard lk(g.h->cross_tx_mu_); batch.swap(g.h->cross_tx_q_); }
-        for (auto const& [pid, pkt] : batch) try { (void)g.h->send_ip_to_peer_on_executor(pid, pkt); } catch (...) {}
-    }
-    auto OpenVpnServerHost::CrossTxDestroy::operator()() const noexcept -> void {
-        if (auto self = std::move(host->cross_tx_keepalive_)) { self->cross_tx_posted_.store(false, std::memory_order_release); self->active_tasks_.fetch_sub(1, std::memory_order_acq_rel); }
-    }
-    auto OpenVpnServerHost::send_ip_to_peer(std::uint32_t peer_id, std::span<std::uint8_t const> ip_packet) -> bool {
-        if (stopped_flag_.load(std::memory_order_acquire) || ip_packet.empty()) return false;
-        if (context_.get_executor().running_in_this_thread()) return send_ip_to_peer_on_executor(peer_id, ip_packet);
-        if (!pool_.has_peer(peer_id)) return false;
-        { std::lock_guard lk(cross_tx_mu_); if (stopped_flag_.load(std::memory_order_acquire) || cross_tx_q_.size() >= kMaxPendingTunTx) return false;
-          cross_tx_q_.emplace_back(peer_id, std::vector<std::uint8_t>(ip_packet.begin(), ip_packet.end())); }
-        if (!cross_tx_posted_.exchange(true, std::memory_order_acq_rel)) {
-            auto self = weak_from_this().lock();
-            if (!self) { cross_tx_posted_.store(false, std::memory_order_release); return false; }
-            active_tasks_.fetch_add(1, std::memory_order_acq_rel); cross_tx_keepalive_ = std::move(self);
-            try { context_.get_executor().post(cross_tx_node_.item()); }
-            catch (...) { cross_tx_keepalive_.reset(); cross_tx_posted_.store(false, std::memory_order_release); active_tasks_.fetch_sub(1, std::memory_order_acq_rel); return false; }
-        }
-        return true;
-    }
-    auto OpenVpnServerHost::send_ip_packet(std::span<std::uint8_t const> ip_packet) -> bool { auto pid = pool_.lookup_destination_peer(ip_packet); return pid && send_ip_to_peer(*pid, ip_packet); }
     auto OpenVpnServerHost::trigger_rekey(std::uint32_t peer_id) -> bool { return !stopped_flag_.load(std::memory_order_acquire) && (context_.get_executor().running_in_this_thread() ? trigger_rekey_on_executor(peer_id) : (pool_.has_peer(peer_id) && post_on_executor([peer_id](OpenVpnServerHost& s) { (void)s.trigger_rekey_on_executor(peer_id); }))); }
     auto OpenVpnServerHost::set_admitting(bool admitting) noexcept -> void { admitting_flag_.store(admitting, std::memory_order_release); }
     auto OpenVpnServerHost::stop() noexcept -> void {

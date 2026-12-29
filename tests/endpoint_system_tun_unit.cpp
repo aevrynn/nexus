@@ -272,6 +272,23 @@ namespace {
         auto arrived_cli = slot.cli_wire->pop_tx(2000ms);
         require(arrived_cli && *arrived_cli == s2c, "IPv4 reply forwarded from server TUN to client TUN");
 
+        // Cross two batch boundaries, with an unleased destination between valid packets.
+        std::vector<std::vector<std::uint8_t>> burst;
+        {
+            std::lock_guard lock(slot.srv_wire->mu);
+            for (int i = 0; i < 65; ++i) {
+                if (i == 17) slot.srv_wire->rx_queue.push_back(
+                    make_ipv4_udp({10, 55, 0, 1}, {10, 55, 0, 254}, 5555, 40001, "unleased"));
+                burst.push_back(make_ipv4_udp({10, 55, 0, 1}, *assigned_v4, 5555, 40001, std::to_string(i)));
+                slot.srv_wire->rx_queue.push_back(burst.back());
+            }
+        }
+        slot.srv_wire->cv.notify_all();
+        for (auto const& expected : burst) {
+            auto pkt = slot.cli_wire->pop_tx(2000ms);
+            require(pkt && *pkt == expected, "batched server packets retain order across leases");
+        }
+
         // Verify /v1/endpoints snapshot captures live system TUN status & interface name.
         auto rt_health = cli::run_detail::EndpointRuntimeHealth{
             .openvpn_servers = &ovpn_srv, .system_endpoints = &sys_rt};

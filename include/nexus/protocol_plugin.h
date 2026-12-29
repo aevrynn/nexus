@@ -6,7 +6,7 @@
 extern "C" {
 #endif
 
-#define NX_PROTOCOL_ABI 2u
+#define NX_PROTOCOL_ABI 3u
 #define NX_HOST_ABI 1u
 #define NX_INBOUND 1u
 #define NX_OUTBOUND 2u
@@ -45,8 +45,9 @@ typedef struct nx_endpoint_network {
 } nx_endpoint_network;
 
 typedef void (*nx_endpoint_wake)(void *context);
-typedef struct nx_endpoint_v1 {
-    uint32_t size;
+#define NX_ENDPOINT_ABI 2u
+typedef struct nx_endpoint_v2 {
+    uint32_t size, version;
     /* 1 ready, 0 temporarily unavailable, negative on permanent failure. */
     int (*network)(void *configuration, nx_endpoint_network *out);
     int (*failed)(void *configuration); /* 0 healthy, nonzero on permanent failure */
@@ -59,15 +60,17 @@ typedef struct nx_endpoint_v1 {
     int (*bind_worker)(void *configuration, uint32_t worker_id, uint16_t mtu,
                        nx_endpoint_wake wake, void *context);
     void (*unbind_worker)(void *configuration, uint32_t worker_id);
-    /* One complete raw IPv4/IPv6 packet, no link header. Route replies to the
-       sending worker. Return 1 on success, 0 on backpressure, empty queue or
-       stale revision, negative on permanent failure. Only successful receive
-       sets *written to a nonzero length. Never exceed the worker MTU. */
+    /* Send one complete IPv4/IPv6 packet. Return 1 on success, 0 on
+       backpressure or stale revision, negative on permanent failure. */
     int (*send)(void *configuration, uint32_t worker_id, uint64_t revision,
                 const uint8_t *packet, size_t length);
-    int (*receive)(void *configuration, uint32_t worker_id, uint64_t revision,
-                   uint8_t *packet, size_t capacity, size_t *written);
-} nx_endpoint_v1;
+    /* Drain up to capacity packets for this worker without waiting. Return
+       the count, 0 on empty/stale revision, negative on permanent failure.
+       Slot i begins at data + i * mtu. Set lengths[i] to 1..mtu. A short
+       batch means the queue is drained; wake the worker on new arrivals. */
+    int (*receive_batch)(void *configuration, uint32_t worker_id, uint64_t revision,
+                         uint8_t *data, uint16_t mtu, uint16_t *lengths, size_t capacity);
+} nx_endpoint_v2;
 
 /* Shared immutable host services. Safe on any worker until release returns.
    Check version and size before use. New services append to this table. */
@@ -83,7 +86,7 @@ typedef struct nx_host_v1 {
 /* Callbacks may use host services but must never block, throw, retain borrowed
    buffers or re-enter the relay. Configurations can be shared across workers. Each session runs
    on one worker. All allocation and destruction stay in the same library. */
-typedef struct nx_protocol_v2 {
+typedef struct nx_protocol_v3 {
     uint32_t version, size, capabilities;
     void *(*configure)(const nx_host_v1 *host, uint32_t role, const char *options, size_t length);
     void (*release)(void *configuration);
@@ -105,16 +108,16 @@ typedef struct nx_protocol_v2 {
     int (*result)(void *session, int connected, uint8_t *out, size_t capacity, size_t *written);
     /* Required with NX_ENDPOINT. configure receives NX_ENDPOINT as its role.
        Endpoint-only plugins may omit the stream callbacks. */
-    const nx_endpoint_v1 *endpoint;
-} nx_protocol_v2;
+    const nx_endpoint_v2 *endpoint;
+} nx_protocol_v3;
 
-typedef const nx_protocol_v2 *(*nx_protocol_entry)(void);
+typedef const nx_protocol_v3 *(*nx_protocol_entry)(void);
 #ifdef _WIN32
 #define NX_PROTOCOL_EXPORT __declspec(dllexport)
 #else
 #define NX_PROTOCOL_EXPORT __attribute__((visibility("default")))
 #endif
-const nx_protocol_v2 *nexus_protocol(void);
+const nx_protocol_v3 *nexus_protocol(void);
 #ifdef __cplusplus
 }
 #endif

@@ -113,14 +113,16 @@ export namespace relay {
     PRO_DEF_MEM_DISPATCH(MeshLinkBindWorker, bind_worker);
     PRO_DEF_MEM_DISPATCH(MeshLinkUnbindWorker, unbind_worker);
     PRO_DEF_MEM_DISPATCH(MeshLinkSend, send);
-    PRO_DEF_MEM_DISPATCH(MeshLinkReceive, receive);
+    inline constexpr std::size_t mesh_receive_budget = 32;
+    using MeshPacketSink = functional::function_ref<void(std::span<std::uint8_t const>)>;
+    PRO_DEF_MEM_DISPATCH(MeshLinkReceive, drain);
     struct MeshLinkFacade : pro::facade_builder
         ::add_convention<MeshLinkNetwork, std::optional<MeshNetwork>() const>
         ::add_convention<MeshLinkFailed, bool() const noexcept>
         ::add_convention<MeshLinkBindWorker, std::optional<MeshWorkerBinding>(void (*)(void*) noexcept, void*)>
         ::add_convention<MeshLinkUnbindWorker, void(std::size_t) noexcept>
         ::add_convention<MeshLinkSend, bool(std::size_t, std::uint64_t, std::span<std::uint8_t const>)>
-        ::add_convention<MeshLinkReceive, std::optional<std::vector<std::uint8_t>>(std::size_t, std::uint64_t)>
+        ::add_convention<MeshLinkReceive, std::size_t(std::size_t, std::uint64_t, MeshPacketSink)>
         ::support_copy<pro::constraint_level::nothrow>
         ::build {};
     using MeshLink = pro::proxy<MeshLinkFacade>;

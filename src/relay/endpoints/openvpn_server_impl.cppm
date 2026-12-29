@@ -78,7 +78,14 @@ export namespace relay::endpoints {
         std::atomic<bool> running_flag_{false}, stopped_flag_{false}, admitting_flag_{true};
         std::atomic<std::size_t> active_tasks_{0};
         std::mutex cross_tx_mu_;
-        std::deque<std::pair<std::uint32_t, std::vector<std::uint8_t>>> cross_tx_q_;
+        struct PendingTx {
+            struct Entry { std::uint32_t peer; std::size_t offset, length; };
+            std::vector<Entry> entries;
+            std::vector<std::uint8_t> bytes;
+            auto clear() noexcept -> void { entries.clear(); bytes.clear(); }
+        };
+        PendingTx cross_tx_q_, draining_tx_;
+        auto enqueue_packets(std::span<OpenVpnPacket const>, std::span<std::uint32_t const>) -> bool;
         std::atomic_bool cross_tx_posted_{false};
         std::shared_ptr<OpenVpnServerHost> cross_tx_keepalive_;
         struct CrossTxResume { OpenVpnServerHost* host; auto operator()() const noexcept -> void; };
@@ -101,6 +108,7 @@ export namespace relay::endpoints {
         auto remove_tcp_peer(std::shared_ptr<TcpPeer> const& peer) -> void;
         auto cleanup_udp_state() -> void;
         template<class Fn> auto post_on_executor(Fn&& fn) -> bool;
+        auto route_client_ip(std::uint32_t peer_id, OpenVpnPacket packet) -> void;
         auto send_ip_to_peer_on_executor(std::uint32_t peer_id, std::span<std::uint8_t const> ip_packet) -> bool;
         auto trigger_rekey_on_executor(std::uint32_t peer_id) -> bool;
         auto handle_udp_datagram(corosio::endpoint const& src, std::span<std::uint8_t const> wire, std::uint64_t ms) -> void;
@@ -130,11 +138,7 @@ export namespace relay::endpoints {
         // Returns the actual bound listening port (supports ephemeral port 0 in tests).
         [[nodiscard]] auto start() -> std::expected<std::uint16_t, std::string> override;
 
-        // Inject an IP packet addressed to a specific connected client peer_id.
-        auto send_ip_to_peer(std::uint32_t peer_id, std::span<std::uint8_t const> ip_packet) -> bool override;
-
-        // Route an IPv4/IPv6 packet by its destination IP to the owning leased client peer.
-        auto send_ip_packet(std::span<std::uint8_t const> ip_packet) -> bool override;
+        auto submit_tun(std::span<OpenVpnPacket const> packets) -> void override;
 
         // Trigger a server-initiated live CONTROL_SOFT_RESET_V1 rekey on an active client session.
         auto trigger_rekey(std::uint32_t peer_id) -> bool override;

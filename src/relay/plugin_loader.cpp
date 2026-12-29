@@ -50,12 +50,12 @@ namespace relay::plugin {
 #endif
         if (!entry) return std::unexpected("missing nexus_protocol export");
         auto api = entry();
-        if (!api || api->version != NX_PROTOCOL_ABI || api->size < sizeof(nx_protocol_v2) ||
+        if (!api || api->version != NX_PROTOCOL_ABI || api->size < sizeof(nx_protocol_v3) ||
             !api->configure || !api->release)
             return std::unexpected("invalid protocol plugin ABI");
         if (role == NX_ENDPOINT) {
             auto ep = api->endpoint;
-            if (!ep || ep->size < sizeof(nx_endpoint_v1) || !ep->network || !ep->failed || !ep->bind_worker || !ep->unbind_worker || !ep->send || !ep->receive)
+            if (!ep || ep->size < sizeof(nx_endpoint_v2) || ep->version != NX_ENDPOINT_ABI || !ep->network || !ep->failed || !ep->bind_worker || !ep->unbind_worker || !ep->send || !ep->receive_batch)
                 return std::unexpected("invalid endpoint plugin ABI");
         } else if (!api->open || !api->close || !api->handshake) {
             return std::unexpected("invalid stream plugin ABI");

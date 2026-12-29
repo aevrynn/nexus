@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 
 from framed_udp import check_udp
+from bench_ss2022_udp import association
 from quic_loopback import echo, free_port, socks5_connect
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -254,6 +255,25 @@ async def run(binary):
         mesh = f'endpoints {{ plugin "mesh" {{ library "example"; options "mesh"; mtu 1420; }}; }}'
         await reject(binary, server, server_config(port, library) + mesh.replace("mtu 1420", "mtu 900"),
                      "endpoint mtu", "check")
+        # Exercise the actual L3 mux. The endpoint echoes two IP datagrams
+        # in a single receive callback and never opens an upstream socket.
+        proxy = free_port(socket.SOCK_STREAM)
+        client.write_text(f"""
+workers 1
+log {{ privacy "verbose"; }}
+libraries {{ library "example" path={json.dumps(str(library))}; }}
+inbounds {{ socks5 "local" {{ listen host="{HOST}" port={proxy}; authentication "none"; }} }}
+outbounds {{ direct "direct"; }}
+{mesh}
+routing {{ final "mesh"; }}
+""")
+        async with running(binary, client, proxy), asyncio.timeout(10), association(proxy) as (sock, relay):
+            loop = asyncio.get_running_loop()
+            message = bytes.fromhex("00000001c00002011f90") + b"endpoint-batch"
+            await loop.sock_sendto(sock, message, relay)
+            for _ in range(2):
+                reply, _ = await loop.sock_recvfrom(sock, 2048)
+                assert reply == message, reply
         valid = server_config(port, library)
         await reject(binary, server, valid + "libraries {}\n", "duplicate libraries", "check")
         await reject(binary, server, valid.replace('library "example" path=', 'library "example" path="/unused"; library "example" path='),
@@ -284,7 +304,7 @@ async def run(binary):
             client.write_text(client_config(proxy, port, library))
             async with running(binary, client, proxy):
                 await check_udp(proxy)
-    print("Protocol plugin ABI, configuration rejection, TCP, ordered sniff replay and UDP over stream passed")
+    print("Protocol plugin ABI, configuration rejection, TCP, ordered sniff replay and UDP over stream and L3 receive batches passed")
 
 
 if __name__ == "__main__":

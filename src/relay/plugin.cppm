@@ -9,16 +9,16 @@ import net.socket_stream;
 
 export namespace relay::plugin {
     using EndpointNetwork = nx_endpoint_network;
-    using EndpointApi = nx_endpoint_v1;
+    using EndpointApi = nx_endpoint_v2;
     struct Profile {
-        nx_protocol_v2 const* api;
+        nx_protocol_v3 const* api;
         void* configuration;
         std::shared_ptr<void> library;
         auto framing() const noexcept -> net::DatagramFraming {
             return {(api->capabilities & NX_SOCKS_ADDRESS) ? net::AddressWire::socks : net::AddressWire::uot,
                     false, (api->capabilities & NX_TRAILING_CRLF) != 0};
         }
-        Profile(nx_protocol_v2 const* table, void* cfg, std::shared_ptr<void> owner)
+        Profile(nx_protocol_v3 const* table, void* cfg, std::shared_ptr<void> owner)
             : api(table), configuration(cfg), library(std::move(owner)) {}
         Profile(Profile const&) = delete;
         ~Profile() { api->release(configuration); }

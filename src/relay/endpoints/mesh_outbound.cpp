@@ -91,14 +91,13 @@ namespace relay {
                     auto now=now_ms();
                     std::size_t drained = 0;
                     if(self->binding && self->revision) {
-                        for(; drained<32; ++drained) {
-                            auto packet=self->link->receive(self->binding->worker_id,*self->revision);
-                            if(!packet)break;
-                            self->mux.on_ip_packet(*packet, now, L3Mux::ReceiveMode::batched);
-                        }
+                        auto deliver = [&](std::span<std::uint8_t const> packet) {
+                            self->mux.on_ip_packet(packet, now, L3Mux::ReceiveMode::batched);
+                        };
+                        drained = self->link->drain(self->binding->worker_id, *self->revision, deliver);
                         self->mux.tick(now);
                     }
-                    if (drained == 32) {
+                    if (drained == mesh_receive_budget) {
                         self->in_drive = false;
                         co_await capy::yield_to_executor();
                         continue;

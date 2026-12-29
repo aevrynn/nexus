@@ -265,7 +265,21 @@ export namespace relay::endpoints::ovpn_srv_detail {
             return active_peers_.contains(peer_id);
         }
 
-        [[nodiscard]] auto lookup_destination_peer(std::span<std::uint8_t const> ip_packet) const noexcept
+        [[nodiscard]] auto lookup_destination_peer(std::span<std::uint8_t const> packet) const noexcept
+            -> std::optional<std::uint32_t> {
+            std::lock_guard lock(*mutex_);
+            return lookup_locked(packet);
+        }
+
+        auto lookup_destinations(std::span<std::span<std::uint8_t const> const> packets,
+                                 std::span<std::uint32_t> peers) const noexcept -> void {
+            std::lock_guard lock(*mutex_);
+            for (std::size_t i = 0; i < packets.size(); ++i)
+                peers[i] = lookup_locked(packets[i]).value_or(0);
+        }
+
+    private:
+        [[nodiscard]] auto lookup_locked(std::span<std::uint8_t const> ip_packet) const noexcept
             -> std::optional<std::uint32_t> {
             if (ip_packet.empty()) return std::nullopt;
             auto const ver = ip_packet[0] >> 4;
@@ -274,14 +288,12 @@ export namespace relay::endpoints::ovpn_srv_detail {
                 std::size_t const total = (std::size_t(ip_packet[2]) << 8) | ip_packet[3];
                 if (ihl < 20 || total < ihl || total > ip_packet.size()) return std::nullopt;
                 std::array<std::uint8_t, 4> dst{ip_packet[16], ip_packet[17], ip_packet[18], ip_packet[19]};
-                std::lock_guard lock(*mutex_);
                 if (auto it = v4_to_peer_.find(read_be32(dst)); it != v4_to_peer_.end()) return it->second;
             } else if (ver == 6 && ip_packet.size() >= 40) {
                 std::size_t const payload = (std::size_t(ip_packet[4]) << 8) | ip_packet[5];
                 if (40u + payload > ip_packet.size()) return std::nullopt;
                 std::array<std::uint8_t, 16> dst{};
                 std::copy_n(ip_packet.begin() + 24, 16, dst.begin());
-                std::lock_guard lock(*mutex_);
                 if (auto it = v6_to_peer_.find(dst); it != v6_to_peer_.end()) return it->second;
             }
             return std::nullopt;

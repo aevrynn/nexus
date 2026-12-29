@@ -130,8 +130,15 @@ export namespace cli::tailscale_endpoint {
         auto send(std::size_t worker_id, std::uint64_t generation, std::span<std::uint8_t const> packet) -> bool {
             return target_->send(worker_id, generation, packet);
         }
-        auto receive(std::size_t worker_id, std::uint64_t generation) -> std::optional<std::vector<std::uint8_t>> {
-            return target_->receive(worker_id, generation);
+        auto drain(std::size_t worker_id, std::uint64_t generation, relay::MeshPacketSink deliver) -> std::size_t {
+            std::size_t count = 0;
+            while (count < relay::mesh_receive_budget) {
+                auto packet = target_->receive(worker_id, generation);
+                if (!packet) break;
+                deliver(*packet);
+                ++count;
+            }
+            return count;
         }
     };
 

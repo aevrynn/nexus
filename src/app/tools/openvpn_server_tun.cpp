@@ -72,7 +72,9 @@ namespace cli::openvpn_server_detail {
         stop_.store(false, std::memory_order_release);
         reader_failed_.store(false, std::memory_order_release);
         reader_ = std::jthread([this, &host](std::stop_token) {
-            auto scratch = std::make_unique<std::array<std::uint8_t, 65536>>();
+            constexpr std::size_t max_packet = 65536;
+            auto scratch = std::make_unique_for_overwrite<std::uint8_t[]>(2 * max_packet);
+            std::array<relay::endpoints::OpenVpnPacket, relay::endpoints::openvpn_batch_size> packets;
             while (!stop_.load(std::memory_order_acquire)) {
                 auto wait = tun_->wait_readable(std::chrono::milliseconds(250));
                 if (stop_.load(std::memory_order_acquire)) break;
@@ -81,20 +83,30 @@ namespace cli::openvpn_server_detail {
                     break;
                 }
                 if (wait == packet::EndpointTunWaitResult::timeout) continue;
+                std::size_t count = 0, used = 0;
                 while (!stop_.load(std::memory_order_acquire)) {
-                    auto rd = tun_->read_packet(*scratch);
+                    // Keep an entire maximum-size datagram available for every read.
+                    auto slot = std::span(scratch.get() + used, max_packet);
+                    auto rd = tun_->read_packet(slot);
                     if (!rd) {
                         auto ec = rd.error();
                         if (ec == std::errc::operation_would_block || ec == std::errc::resource_unavailable_try_again ||
                             ec == std::errc::interrupted || ec == std::errc::no_buffer_space ||
                             ec == std::errc::not_enough_memory)
                             break;
+                        if (count) host.submit_tun(std::span(packets).first(count));
                         reader_failed_.store(true, std::memory_order_release);
                         return;
                     }
                     if (!*rd) break;
-                    (void)host.send_ip_packet(std::span<std::uint8_t const>(scratch->data(), **rd));
+                    packets[count++] = slot.first(**rd);
+                    used += **rd;
+                    if (count == packets.size() || used > max_packet) {
+                        host.submit_tun(std::span(packets).first(count));
+                        count = used = 0;
+                    }
                 }
+                if (count) host.submit_tun(std::span(packets).first(count));
             }
         });
         return {};

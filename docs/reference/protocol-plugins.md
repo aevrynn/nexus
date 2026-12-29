@@ -9,7 +9,7 @@
 顶层 `libraries` 统一声明受信任的本地库，名称必须唯一，`path` 必须是绝对路径。入站、出站和端点通过 `library` 引用名称。声明顺序不限，未引用的库不会加载。下面是两台主机的配置片段。入站从握手中取得目标，再由正常路由规则转发。
 
 ```kdl
-libraries { library "example" path="/opt/nexus/example-v2.so"; }
+libraries { library "example" path="/opt/nexus/example-v3.so"; }
 inbounds {
     plugin "entry" {
         listen host="127.0.0.1" port=8300
@@ -24,7 +24,7 @@ routing { final "direct"; }
 客户端在出站指定对端和同一协议的客户端实现。
 
 ```kdl
-libraries { library "example" path="/opt/nexus/example-v2.so"; }
+libraries { library "example" path="/opt/nexus/example-v3.so"; }
 inbounds {
     socks5 "local" {
         listen host="127.0.0.1" port=1080
@@ -47,7 +47,7 @@ routing { final "upstream"; }
 
 ## 实现
 
-协议 ABI v2 通过 `configure` 的首个参数传入只读的 `nx_host_v1`。旧插件需重新编译并适配签名。检查表的版本和所需字段大小后，可在任一工作线程调用，最迟在 `release` 返回时停止使用。宿主新增工具只在表尾追加字段。
+协议 ABI v3 通过 `configure` 的首个参数传入只读的 `nx_host_v1`。旧插件需重新编译并适配签名。检查表的版本和所需字段大小后，可在任一工作线程调用，最迟在 `release` 返回时停止使用。宿主新增工具只在表尾追加字段。
 
 - `monotonic_ms()` 返回单调时间的毫秒数，可计算间隔，不表示日期，也不阻塞等待。
 - `secure_random(out, length)` 使用系统安全随机源填充调用方缓冲区。成功返回 0，失败返回负数并需丢弃全部输出。只有长度为零时才允许空指针。
@@ -65,7 +65,7 @@ routing { final "upstream"; }
 同一个库可同时声明 `NX_INBOUND | NX_OUTBOUND | NX_ENDPOINT`。宿主按配置实例传入角色，每个实例有独立的配置句柄。库可在内部共享不可变资源。入站的 `principal` 回调返回认证后的用户名，内核将其交给现有 `user-limits` 和流量统计。入站的 `result` 回调可以在目标拨号后生成原始应答。启用嗅探的路由可能先等待首包。流内 UDP 可通过 `NX_SOCKS_ADDRESS` 与 `NX_TRAILING_CRLF` 选择地址格式与帧尾。
 
 ```kdl
-libraries { library "example" path="/opt/nexus/example-v2.so"; }
+libraries { library "example" path="/opt/nexus/example-v3.so"; }
 endpoints {
     plugin "mesh" {
         library "example"
@@ -75,7 +75,7 @@ endpoints {
 }
 ```
 
-可在路由或选择器中直接引用 `mesh`。端点通过 `nx_endpoint_v1` 报告 IPv4、IPv6 和网络代次，收发完整 IP 数据报。MTU 取值 1280 到 1500。网络变动后必须递增代次并通知所有工作线程。注销线程前必须撤销唤醒回调并等待在途回调结束。此接口只支持用户态网络，插件无法通过该接口修改系统路由。
+可在路由或选择器中直接引用 `mesh`。端点通过 `nx_endpoint_v2` 报告 IPv4、IPv6 和网络代次，收发完整 IP 数据报。MTU 取值 1280 到 1500。网络变动后必须递增代次并通知所有工作线程。注销线程前必须撤销唤醒回调并等待在途回调结束。端点表的 `version` 必须是 `NX_ENDPOINT_ABI`。接收回调 `receive_batch` 直接向宿主提供的连续缓冲区写入完整 IP 包，第 i 个包从 `data + i * mtu` 开始，长度写入 `lengths[i]`。返回实际包数，空队列返回 0，永久错误返回负数。无需等待凑满一批，后续到包需唤醒工作线程。此接口只支持用户态网络，插件无法通过该接口修改系统路由。
 
 ## Linux 发行包中的协议模块
 

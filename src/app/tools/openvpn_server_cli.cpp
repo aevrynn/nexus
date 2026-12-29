@@ -95,8 +95,6 @@ namespace cli {
             entry.drain_posted.store(false, std::memory_order_release);
             entry.failed.store(false, std::memory_order_release);
 
-            auto weak_holder = std::make_shared<std::weak_ptr<relay::endpoints::OpenVpnServer>>();
-            auto weak_tun = std::make_shared<std::weak_ptr<OpenVpnServerTunBridge>>();
             auto src_guard = std::make_shared<PeerSourceGuard>(parse_server_pools(entry.cfg.addresses));
             relay::endpoints::OpenVpnServerCallbacks cbs{};
             cbs.issue_auth_token = true;
@@ -114,42 +112,42 @@ namespace cli {
                 if (logs) logs->emit(logging::Level::info, logging::Domain::core, 102, {},
                     "OpenVPN server '{}' peer {} disconnected", name, pid);
             };
-            cbs.on_client_ip = [weak_holder, weak_tun, hooks = entry.hooks, srv_v4 = entry.server_v4, src_guard](
-                std::uint32_t pid, std::span<std::uint8_t const> pkt) {
+            using relay::endpoints::OpenVpnPacket;
+            using relay::endpoints::OpenVpnReply;
+            cbs.consume = [hooks = entry.hooks, src_guard](std::uint32_t pid, OpenVpnPacket pkt, OpenVpnReply reply) {
                 if (!src_guard->allow_packet(pid, pkt)) {
                     if (hooks) hooks->packets_dropped_invalid.fetch_add(1, std::memory_order_relaxed);
-                    return;
+                    return true;
                 }
-                if (hooks) hooks->packets_in.fetch_add(1, std::memory_order_relaxed);
-                auto host = weak_holder->lock();
-                if (!host) return;
-                auto reply_fn = [&](std::span<std::uint8_t const> reply) -> bool {
-                    bool ok = host->send_ip_to_peer(pid, reply);
-                    if (ok && hooks) hooks->packets_out.fetch_add(1, std::memory_order_relaxed);
-                    return ok;
+                if (!hooks) return false;
+                hooks->packets_in.fetch_add(1, std::memory_order_relaxed);
+                auto counted = [&](OpenVpnPacket response) {
+                    if (!reply(response)) return false;
+                    hooks->packets_out.fetch_add(1, std::memory_order_relaxed);
+                    return true;
                 };
-                if (hooks) {
-                    std::lock_guard lk(hooks->mu);
-                    if (hooks->on_packet && hooks->on_packet(pid, pkt, reply_fn)) return;
-                }
-                if (host->send_ip_packet(pkt)) {
-                    if (hooks) {
-                        hooks->packets_peer_routed.fetch_add(1, std::memory_order_relaxed);
-                        hooks->packets_out.fetch_add(1, std::memory_order_relaxed);
-                    }
+                std::lock_guard lk(hooks->mu);
+                return hooks->on_packet && hooks->on_packet(pid, pkt, counted);
+            };
+            if (entry.hooks) cbs.on_peer_routed = [hooks = entry.hooks] {
+                hooks->packets_peer_routed.fetch_add(1, std::memory_order_relaxed);
+                hooks->packets_out.fetch_add(1, std::memory_order_relaxed);
+            };
+            // The worker is joined before the entry releases its bridge.
+            cbs.fallback = [&entry](OpenVpnPacket pkt, OpenVpnReply reply) {
+                if (entry.tun_bridge) {
+                    if (entry.tun_bridge->write_from_peer(pkt) && entry.hooks)
+                        entry.hooks->packets_out.fetch_add(1, std::memory_order_relaxed);
                     return;
                 }
-                if (auto tun = weak_tun->lock()) {
-                    if (tun->write_from_peer(pkt) && hooks) hooks->packets_out.fetch_add(1, std::memory_order_relaxed);
-                    return;
-                }
-                if (auto icmp = try_icmpv4_echo_reply(pkt, srv_v4)) {
-                    if (reply_fn(*icmp) && hooks) hooks->packets_icmp_replied.fetch_add(1, std::memory_order_relaxed);
+                if (auto icmp = try_icmpv4_echo_reply(pkt, entry.server_v4); icmp && reply(*icmp) && entry.hooks) {
+                    entry.hooks->packets_out.fetch_add(1, std::memory_order_relaxed);
+                    entry.hooks->packets_icmp_replied.fetch_add(1, std::memory_order_relaxed);
                 }
             };
             auto created = relay::endpoints::make_openvpn_server(entry.cfg, *entry.io, std::move(cbs));
             if (!created) { entry.stop(); return std::unexpected("OpenVPN server '" + entry.name + "': " + created.error()); }
-            entry.host = std::move(*created); *weak_holder = entry.host;
+            entry.host = std::move(*created);
             auto port = entry.host->start();
             if (!port) { entry.stop(); return std::unexpected("OpenVPN server '" + entry.name + "': " + port.error()); }
             entry.bound_port.store(*port, std::memory_order_release);
@@ -160,7 +158,7 @@ namespace cli {
                     entry.stop();
                     return std::unexpected("OpenVPN server '" + entry.name + "' system TUN: " + ok.error());
                 }
-                entry.tun_bridge = std::move(tun_bridge); *weak_tun = entry.tun_bridge;
+                entry.tun_bridge = std::move(tun_bridge);
             }
             entry.exited.store(false, std::memory_order_release);
             try {

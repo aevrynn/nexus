@@ -141,26 +141,34 @@ namespace cli::plugin_endpoint {
                 return result == 1;
             }
 
-            auto receive(std::size_t worker, std::uint64_t revision) -> std::optional<std::vector<std::uint8_t>> {
-                if (worker >= relay::L3PortPool::kUnowned || failed_.load(std::memory_order_acquire)) return {};
-                if (!revision || revision_.load(std::memory_order_acquire) != revision) return {};
-                std::array<std::uint8_t, 1500> packet;
-                std::size_t written = 0;
-                auto result = api_.receive(cfg_, static_cast<std::uint32_t>(worker), revision, packet.data(), mtu_, &written);
-                if (!result && !written) return {};
-                if (result != 1 || !written || written > mtu_) {
-                    fail();
-                    return {};
-                }
+            auto drain(std::size_t worker, std::uint64_t revision, relay::MeshPacketSink deliver) -> std::size_t {
+                if (worker >= relay::L3PortPool::kUnowned || failed_.load(std::memory_order_acquire) ||
+                    !revision || revision_.load(std::memory_order_acquire) != revision) return 0;
+                // Keep borrowed packets on this synchronous stack frame. The
+                // plugin has returned before the mux can call send() again.
+                std::array<std::uint8_t, relay::mesh_receive_budget * 1500> data;
+                std::array<std::uint16_t, relay::mesh_receive_budget> lengths{};
+                int n = api_.receive_batch(cfg_, static_cast<std::uint32_t>(worker), revision,
+                                           data.data(), mtu_, lengths.data(), lengths.size());
+                if (!n) return 0;
+                if (n < 0 || static_cast<std::size_t>(n) > lengths.size()) { fail(); return 0; }
+                relay::MeshNetwork network;
                 {
                     std::lock_guard lock(network_mutex_);
-                    if (revision_.load(std::memory_order_relaxed) != revision) return {};
-                    if (!valid_packet(Packet(packet.data(), written), snapshot_)) {
-                        fail();
-                        return {};
-                    }
+                    if (revision_.load(std::memory_order_relaxed) != revision) return 0;
+                    network = snapshot_;
                 }
-                return std::vector<std::uint8_t>(packet.begin(), packet.begin() + written);
+                auto packet = [&](std::size_t i) { return Packet(data.data() + i * mtu_, lengths[i]); };
+                auto count = static_cast<std::size_t>(n);
+                for (std::size_t i = 0; i < count; ++i) {
+                    if (lengths[i] > mtu_ || !valid_packet(packet(i), network)) { fail(); return 0; }
+                }
+                for (std::size_t i = 0; i < count; ++i) {
+                    if (revision_.load(std::memory_order_acquire) != revision || failed_.load(std::memory_order_acquire))
+                        return i;
+                    deliver(packet(i));
+                }
+                return count;
             }
         };
     }

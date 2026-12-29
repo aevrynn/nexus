@@ -7,8 +7,13 @@ import openvpn.types;
 import corosio;
 
 export namespace relay::endpoints {
+    using OpenVpnPacket = std::span<std::uint8_t const>;
+    using OpenVpnReply = functional::function_ref<bool(OpenVpnPacket)>;
     struct OpenVpnServerCallbacks {
-        functional::move_only_function<void(std::uint32_t peer_id, std::span<std::uint8_t const> ip_packet)> on_client_ip;
+        // Borrowed reply is synchronous and valid only during the callback.
+        functional::move_only_function<bool(std::uint32_t, OpenVpnPacket, OpenVpnReply)> consume;
+        functional::move_only_function<void(OpenVpnPacket, OpenVpnReply)> fallback;
+        functional::move_only_function<void()> on_peer_routed;
         functional::move_only_function<void(std::uint32_t peer_id, std::string_view username, std::optional<std::string_view> cert_cn)> on_client_connected;
         functional::move_only_function<void(std::uint32_t peer_id)> on_client_disconnected;
         bool issue_auth_token = true;
@@ -30,11 +35,13 @@ export namespace relay::endpoints {
 
     // The host owns the interface and reload lifecycle. The implementation
     // owns all protocol state, including pending handshakes and peer leases.
+    inline constexpr std::size_t openvpn_batch_size = 32;
+
     struct OpenVpnServer {
+        // Borrowed until return. Drain immediately even for a single packet.
+        virtual auto submit_tun(std::span<OpenVpnPacket const> packets) -> void = 0;
         virtual ~OpenVpnServer() = default;
         virtual auto start() -> std::expected<std::uint16_t, std::string> = 0;
-        virtual auto send_ip_to_peer(std::uint32_t, std::span<std::uint8_t const>) -> bool = 0;
-        virtual auto send_ip_packet(std::span<std::uint8_t const>) -> bool = 0;
         virtual auto trigger_rekey(std::uint32_t) -> bool = 0;
         virtual auto set_admitting(bool) noexcept -> void = 0;
         virtual auto stop() noexcept -> void = 0;
