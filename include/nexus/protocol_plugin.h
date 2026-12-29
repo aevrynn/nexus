@@ -33,6 +33,7 @@ extern "C" {
 #define NX_HOST_AUTH 2048u
 #define NX_HOST_TLS 4096u
 #define NX_HOST_QUIC 8192u
+#define NX_HOST_QUIC_SERVER 16384u
 #define NX_TCP 1u
 #define NX_UDP 2u
 

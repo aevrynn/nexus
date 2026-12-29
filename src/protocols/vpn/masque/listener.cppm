@@ -29,7 +29,7 @@ export namespace masque {
     // DNS/readiness roots before native QUIC and HTTP3 storage can retire.
     template<std::size_t Sessions=0,std::size_t Streams=16,std::size_t Window=16384> class Listener {
         using Clock=std::chrono::steady_clock;
-        using Registry=quic::CidRegistry<Sessions,8>;
+        using Registry=quic::CidRegistry<Sessions, quic::server_cid_slots>;
         using Host=ServerHost<quic::TlsServer,Streams>;
         using NativeSession=quic::DatagramSession<quic::TlsServer,typename Host::ServerType::Application>;
         struct Bundle {
@@ -162,7 +162,7 @@ export namespace masque {
             auto failed(quic::SessionHandle owner,int) noexcept -> void {if(owner.slot<bundles.size()){auto& e=bundles[owner.slot];if(e)e->host.stop();}listener.notify();listener.signal_wake();}
             auto destroy(quic::SessionHandle owner,Session&) noexcept -> void {if(owner.slot<bundles.size()){auto& e=bundles[owner.slot];listener.clean_&=e && e->host.clean() && !e->memory.used();e.reset();}listener.notify();listener.signal_wake();}
         };
-        using Port=quic::DatagramPort<Factory,Sessions,8,8,true>;
+        using Port=quic::DatagramPort<Factory, Sessions, quic::server_cid_slots, 8, true>;
         using Driver=net::DatagramDriver<Port>;
         corosio::io_context& context_;HostConfig const& config_;tls::ServerCredential const* credential_=nullptr;
         std::shared_ptr<tls::AtomicServerCredential> atomic_credential_{};

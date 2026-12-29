@@ -3,6 +3,10 @@ import std;
 import crypto;
 
 export namespace quic {
+    // ngtcp2 1.27.1 retains at most NGTCP2_MAX_SCID_POOL_SIZE (8)
+    // source IDs. Servers also route retransmitted Initials by original DCID.
+    inline constexpr std::size_t server_cid_slots = 8 + 1;
+
     struct SessionHandle {
         std::uint32_t slot=0;
         std::uint64_t generation=0;

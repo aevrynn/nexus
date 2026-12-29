@@ -29,7 +29,7 @@ export namespace tuic {
     template<class Hooks, std::size_t Sessions = 32, std::size_t Streams = 64, std::size_t Window = 32768>
     class Listener {
         using Clock = std::chrono::steady_clock;
-        using Registry = quic::CidRegistry<Sessions, 8>;
+        using Registry = quic::CidRegistry<Sessions, quic::server_cid_slots>;
 
         struct SessionHooks {
             Listener& listener;
@@ -249,7 +249,7 @@ export namespace tuic {
         };
 
     public:
-        using Port = quic::DatagramPort<Factory, Sessions, 8, 8, false>;
+        using Port = quic::DatagramPort<Factory, Sessions, quic::server_cid_slots, 8, false>;
         using MaskedPort = net::finalmask::FinalMaskDatagramPort<Port>;
         using Driver = net::DatagramDriver<MaskedPort, corosio::udp_socket>;
 

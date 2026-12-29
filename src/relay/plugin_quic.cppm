@@ -9,6 +9,10 @@ import ngtcp2;
 import quic.connection;
 import quic.endpoint_path;
 import quic.tls_client;
+import quic.tls_server;
+import quic.cid_registry;
+import relay.plugin;
+import :server_interface;
 import quic.transport_memory;
 import quic.transport_options;
 import tls.certificate_trust;
@@ -18,7 +22,7 @@ import platform.ip_address;
 import platform.wall_clock;
 import relay.session_quota;
 
-namespace relay::plugin::quic_client {
+namespace relay::plugin::quic_host {
     namespace n = ::ngtcp2;
     using Bytes = std::span<std::uint8_t const>;
     inline auto timestamp() noexcept -> std::uint64_t {
@@ -37,24 +41,55 @@ namespace relay::plugin::quic_client {
         }
     };
 
-    struct Client {
-        using Tls = quic::TlsClient<Verify>;
-        using Connection = quic::Connection<Tls, Client>;
+    // Dispatch only during the TLS flight. Packet processing, stream
+    // bookkeeping and ngtcp2 callbacks share one concrete instantiation.
+    struct Handshake {
+        using SharedHandshakeTransport = void;
+        using Outgoing = quic::TlsClient<Verify>;
+        std::variant<Outgoing, quic::TlsServer> tls;
+        template<class... Args>
+        explicit Handshake(Args&&... args) : tls(std::forward<Args>(args)...) {}
+        template<class Transport>
+        auto start(Transport& t) -> int {
+            return std::visit([&](auto& h) { return h.start(t); }, tls);
+        }
+        template<class Transport>
+        auto receive(Transport& t, n::ngtcp2_encryption_level level, std::uint64_t off, Bytes bytes) -> int {
+            return std::visit([&](auto& h) { return h.receive(t, level, off, bytes); }, tls);
+        }
+        auto complete() const -> bool {
+            return std::visit([](auto const& h) { return h.complete(); }, tls);
+        }
+    };
+
+    struct Listener {
+        quic::CidRegistry<0, quic::server_cid_slots> ids;
+        std::vector<std::uint64_t> handles;
+    };
+    struct Registration {
+        Listener* listener = nullptr;
+        quic::SessionHandle owner{};
+        ~Registration() { if (listener) (void)listener->ids.release(owner); }
+    };
+
+    struct Session {
+        using Connection = quic::Connection<Handshake, Session>;
+        Registration registration;
         SessionQuota::Lease quota;
         quic::EndpointPath path;
         nx_quic_event event;
         void* user;
-        bool ready = false, failed = false;
+        bool ready = false, failed = false, closing = false;
         struct Stream {
             std::uint64_t unread = 0;
             bool finished = false, closed = false;
         };
         std::map<std::int64_t, Stream> streams;
         quic::NativeTransportMemory<> memory;
-        std::optional<Tls> handshake;
+        std::optional<Handshake> handshake;
         std::optional<Connection> connection;
 
-        Client(SessionQuota::Lease lease, corosio::endpoint local, corosio::endpoint peer,
+        Session(SessionQuota::Lease lease, corosio::endpoint local, corosio::endpoint peer,
                nx_quic_event callback, void* context, std::size_t limit)
             : quota(std::move(lease)), path(local, peer), event(callback), user(context), memory(limit) {}
 
@@ -68,7 +103,24 @@ namespace relay::plugin::quic_client {
                 p.hybrid_only, tls::HandshakeTransport::quic);
             auto hello = tls::make_fingerprint_hello(sni, protocols, config, tls::HandshakeTransport::quic, Bytes{}, {}, false);
             if (!hello) return false;
-            handshake.emplace(std::move(hello->hello), hello->initial_groups(), Verify{p}, protocols.front());
+            handshake.emplace(std::in_place_type<Handshake::Outgoing>, std::move(hello->hello), hello->initial_groups(), Verify{p}, protocols.front());
+            return initialize(options, nullptr);
+        }
+
+        auto accept(QuicServerIdentity const& identity, quic::TransportOptions const& options,
+                    Listener& listener, n::ngtcp2_pkt_hd const& initial, std::uint64_t handle) -> bool {
+            auto owner = listener.ids.reserve();
+            if (!owner) return false;
+            registration.listener = &listener;
+            registration.owner = *owner;
+            if (listener.handles.size() <= owner->slot) listener.handles.resize(std::size_t{owner->slot} + 1);
+            listener.handles[owner->slot] = handle;
+            if (!listener.ids.insert(*owner, {initial.dcid.data, initial.dcid.datalen})) return false;
+            handshake.emplace(std::in_place_type<quic::TlsServer>, identity.credential, identity.alpn);
+            return initialize(options, &initial);
+        }
+
+        auto initialize(quic::TransportOptions const& options, n::ngtcp2_pkt_hd const* initial) -> bool {
             connection.emplace(*handshake, *this);
             using Profile = quic::TransportProfile<0, 262144>;
             auto settings = Profile::settings(options);
@@ -77,9 +129,14 @@ namespace relay::plugin::quic_client {
             if (!settings || !params || !crypto::random_bytes(ids)) return false;
             n::ngtcp2_cid src{}, dst{};
             n::ngtcp2_cid_init(&src, ids.data(), 8);
-            n::ngtcp2_cid_init(&dst, ids.data() + 8, 16);
+            if (initial) {
+                if (!registration.listener->ids.insert(registration.owner, {src.data, src.datalen})) return false;
+                params->original_dcid = initial->dcid;
+                params->original_dcid_present = 1;
+                dst = initial->scid;
+            } else n::ngtcp2_cid_init(&dst, ids.data() + 8, 16);
             settings->initial_ts = timestamp();
-            return !connection->start(false, dst, src, path.native(), *settings, *params, memory.transport());
+            return !connection->start(initial != nullptr, dst, src, path.native(), *settings, *params, memory.transport());
         }
 
         auto signal(std::uint32_t type, std::int64_t id = -1, std::uint64_t offset = 0,
@@ -94,8 +151,15 @@ namespace relay::plugin::quic_client {
         }
         auto handshake_confirmed(Connection&) -> int { return signal(NX_QUIC_CONFIRMED); }
         auto connection_closed(Connection&, int) noexcept -> void {}
-        auto add_connection_id(Connection&, n::ngtcp2_cid const&, n::ngtcp2_stateless_reset_token const&) -> int { return 0; }
-        auto remove_connection_id(Connection&, n::ngtcp2_cid const&) -> int { return 0; }
+        auto add_connection_id(Connection&, n::ngtcp2_cid const& id, n::ngtcp2_stateless_reset_token const&) -> int {
+            if (registration.listener && !registration.listener->ids.insert(registration.owner, {id.data, id.datalen}))
+                return n::err_callback_failure;
+            return 0;
+        }
+        auto remove_connection_id(Connection&, n::ngtcp2_cid const& id) -> int {
+            if (registration.listener) (void)registration.listener->ids.remove(registration.owner, {id.data, id.datalen});
+            return 0;
+        }
         auto stream_limit(Connection&, bool bidi, std::uint64_t limit) -> int {
             return signal(NX_QUIC_WRITABLE, bidi ? -1 : -2, limit);
         }
@@ -115,7 +179,7 @@ namespace relay::plugin::quic_client {
                 if (it->second.unread) it->second.closed = true;
                 else streams.erase(it);
             }
-            if (id & 1) {
+            if (bool(id & 1) != c.server()) {
                 if (id & 2) n::ngtcp2_conn_extend_max_streams_uni(c.native(), 1);
                 else n::ngtcp2_conn_extend_max_streams_bidi(c.native(), 1);
             }
@@ -138,6 +202,18 @@ namespace relay::plugin::quic_client {
             if (op.kind == NX_QUIC_INPUT) {
                 if (!op.length || op.length > 65535 || c.read(path.native(), nullptr, {op.data, op.length}, now)) return false;
                 op.accepted = 1;
+                return true;
+            }
+            if (op.kind == NX_QUIC_SHUTDOWN) {
+                if (!op.packet || op.capacity < 1500 || op.value >= (std::uint64_t{1} << 62)) return false;
+                n::ngtcp2_ccerr error{};
+                n::ngtcp2_ccerr_default(&error);
+                if (ready) n::ngtcp2_ccerr_set_application_error(&error, op.value, nullptr, 0);
+                auto result = c.write_close({op.packet, op.capacity}, nullptr, nullptr, error, now);
+                if (!result || !*result) return false;
+                op.produced = *result;
+                op.accepted = 1;
+                closing = true;
                 return true;
             }
             if (op.kind != NX_QUIC_FLUSH && !ready) return true;
@@ -184,7 +260,7 @@ namespace relay::plugin::quic_client {
                 if (result->accepted) { op.accepted = 1; op.consumed = op.length; }
             } else if (op.kind == NX_QUIC_SEND || op.kind == NX_QUIC_SEND_FIN) {
                 auto it = streams.find(op.stream);
-                if (it == streams.end() || it->second.closed || it->second.finished || (op.stream & 3) == 3) return true;
+                if (it == streams.end() || it->second.closed || it->second.finished || (op.stream & 3) == (c.server() ? 2 : 3)) return true;
                 auto fin = op.kind == NX_QUIC_SEND_FIN;
                 auto result = c.write_stream(packet, nullptr, nullptr, op.stream, {&vec, 1}, fin, now);
                 if (!result) return c.active() && result.error() == n::err_stream_data_blocked;
@@ -202,8 +278,12 @@ namespace relay::plugin::quic_client {
         auto step(std::span<nx_quic_op> ops, std::uint32_t& delay) -> bool {
             auto now = timestamp();
             if (auto next = connection->expiry(); next && *next <= now && connection->expire(now)) return false;
-            for (auto& op : ops) if (!execute(op, now)) return false;
+            for (auto& op : ops) {
+                if (op.kind == NX_QUIC_SHUTDOWN && &op != &ops.back()) return false;
+                if (!execute(op, now)) return false;
+            }
             delay = UINT32_MAX;
+            if (closing) return true;
             if (auto next = connection->expiry()) {
                 auto ns = *next > now ? *next - now : 0;
                 delay = static_cast<std::uint32_t>(std::min<std::uint64_t>(UINT32_MAX - 1, ns / 1000000 + (ns % 1000000 != 0)));
@@ -213,9 +293,49 @@ namespace relay::plugin::quic_client {
     };
 
     struct Registry {
-        std::map<std::uint64_t, std::unique_ptr<Client>> sessions;
+        // Registrations release their CIDs before the listener is destroyed.
+        std::unique_ptr<Listener> listener;
+        std::map<std::uint64_t, std::unique_ptr<Session>> sessions;
         std::uint64_t next = 1;
         bool busy = false;
+
+        auto clear() noexcept -> void {
+            sessions.clear();
+            listener.reset();
+        }
+
+        auto accept(Server& server, QuicServerIdentity const& identity, corosio::endpoint local,
+                    corosio::endpoint peer, Bytes packet, std::uint32_t timeout,
+                    nx_quic_event event, void* user, int& created) -> std::uint64_t {
+            if (busy || !local.port() || !peer.port() || packet.empty()) return 0;
+            n::ngtcp2_version_cid parsed{};
+            if (n::ngtcp2_pkt_decode_version_cid(&parsed, packet.data(), packet.size(), 8)) return 0;
+            if (listener) {
+                if (auto known = listener->ids.find({parsed.dcid, parsed.dcidlen})) {
+                    auto handle = listener->handles[known->slot];
+                    auto it = sessions.find(handle);
+                    if (it == sessions.end() || it->second->closing || it->second->failed) return 0;
+                    auto const& path = it->second->path.native();
+                    return quic::EndpointPath::endpoint(path.local) == local &&
+                           quic::EndpointPath::endpoint(path.remote) == peer ? handle : 0;
+                }
+            }
+            n::ngtcp2_pkt_hd initial{};
+            if (!next || !timeout || !event || packet.size() < 1200 || parsed.version != n::proto_ver_v1 ||
+                n::ngtcp2_accept(&initial, packet.data(), packet.size())) return 0;
+            quic::TransportOptions options;
+            options.enable_datagrams = true;
+            options.handshake_timeout = std::chrono::milliseconds(timeout);
+            if (!options.valid()) return 0;
+            auto lease = server.acquire_session();
+            if (!lease) return 0;
+            if (!listener) listener = std::make_unique<Listener>();
+            auto session = std::make_unique<Session>(std::move(*lease), local, peer, event, user, options.native_bytes);
+            if (!session->accept(identity, options, *listener, initial, next)) return 0;
+            sessions.emplace(next, std::move(session));
+            created = 1;
+            return next++;
+        }
 
         auto create(SessionQuota::Lease lease, tls::ShapedClientProfile const& profile,
                     corosio::endpoint local, corosio::endpoint peer, std::uint32_t timeout,
@@ -225,7 +345,7 @@ namespace relay::plugin::quic_client {
             options.enable_datagrams = true;
             options.handshake_timeout = std::chrono::milliseconds(timeout);
             if (!options.valid()) return 0;
-            auto client = std::make_unique<Client>(std::move(lease), local, peer, event, user, options.native_bytes);
+            auto client = std::make_unique<Session>(std::move(lease), local, peer, event, user, options.native_bytes);
             if (!client->start(profile, options)) return 0;
             sessions.emplace(next, std::move(client));
             return next++;
@@ -233,7 +353,7 @@ namespace relay::plugin::quic_client {
         auto step(std::uint64_t id, nx_quic_op* ops, std::size_t count, std::uint32_t* delay) noexcept -> bool {
             if (busy || (!ops && count) || !delay) return false;
             auto it = sessions.find(id);
-            if (it == sessions.end() || it->second->failed) return false;
+            if (it == sessions.end() || it->second->failed || it->second->closing) return false;
             busy = true;
             auto& client = *it->second;
             try { client.failed = !client.step({ops, count}, *delay); }

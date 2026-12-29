@@ -30,7 +30,7 @@ import :quic_retry_inbound;
 namespace relay {
     class Xhttp3Listener final : public Xhttp3Inbound {
         using Profile = vless_xhttp::InboundProfile;
-        using Registry = quic::CidRegistry<0, 8>;
+        using Registry = quic::CidRegistry<0, quic::server_cid_slots>;
         using Hooks = vless_xhttp::Http3Streams<Registry, true, 16>;
         using Tls = quic::TlsServer;
         using Application = quic::Http3DatagramSession<Tls, Hooks, false>;
@@ -101,7 +101,7 @@ namespace relay {
         using Transport = quic::TransportProfile<Hooks::stream_capacity(), vless_xhttp::h3_window>;
         using Factory = quic_inbound_detail::RetrySessionFactory<
             Xhttp3Listener, Native, std::unique_ptr<Bundle>, Transport, capacity>;
-        using Port = quic::DatagramPort<Factory, capacity, 8, 8, true>;
+        using Port = quic::DatagramPort<Factory, capacity, quic::server_cid_slots, 8, true>;
         using Driver = net::DatagramDriver<Port>;
         friend Factory;
 

@@ -43,6 +43,20 @@ namespace relay {
             },
             [](nx_task_scope* s, std::uint64_t id) noexcept -> int {
                 return owns(s) && !active_scope->quic.busy && active_scope->quic.sessions.erase(id);
+            },
+            [](nx_task_scope* s, std::uint64_t gen, nx_socket_address const* local, nx_socket_address const* peer,
+               std::uint8_t const* packet, std::size_t length, std::uint32_t timeout, nx_quic_event event,
+               void* user, int* created) noexcept -> std::uint64_t {
+                if (!created) return 0;
+                *created = 0;
+                if (!owns(s) || !local || !peer || local->ip.family != peer->ip.family || !packet || length > 65535 ||
+                    active_scope->generation != gen || active_scope->stopping || !active_scope->profile->quic_server) return 0;
+                try {
+                    auto src = plugin::tcp::endpoint(*local), dst = plugin::tcp::endpoint(*peer);
+                    if (!src || !dst) return 0;
+                    return active_scope->quic.accept(active_scope->owner, *active_scope->profile->quic_server,
+                        *src, *dst, {packet, length}, timeout, event, user, *created);
+                } catch (...) { return 0; }
             }
         };
 #endif

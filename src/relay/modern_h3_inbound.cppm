@@ -33,7 +33,7 @@ import :quic_retry_inbound;
 
 namespace relay {
     struct ModernHttp3Inbound {
-        using Registry = quic::CidRegistry<0, 8>;
+        using Registry = quic::CidRegistry<0, quic::server_cid_slots>;
         using Hooks = naive::H3ConnectHooks<Registry, true, naive::kH3StreamCapacity, true>;
         using Tls = quic::TlsServer;
         using Application = quic::Http3DatagramSession<Tls, Hooks, true>;
@@ -73,7 +73,7 @@ namespace relay {
         using Transport = quic::TransportProfile<naive::kH3StreamCapacity, naive::kH3Window>;
         using Factory = quic_inbound_detail::RetrySessionFactory<
             ModernHttp3Inbound, Native, std::unique_ptr<Bundle>, Transport, capacity>;
-        using Port = quic::DatagramPort<Factory, capacity, 8, 8, true>;
+        using Port = quic::DatagramPort<Factory, capacity, quic::server_cid_slots, 8, true>;
         using Driver = net::DatagramDriver<Port>;
 
         auto is_draining() const noexcept -> bool { return draining_; }

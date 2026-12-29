@@ -51,7 +51,7 @@ namespace relay::plugin_worker {
         std::map<std::uint64_t, std::shared_ptr<plugin::udp::Channel>> sockets;
         std::uint64_t generation = 1, next_id = 1, next_socket = 1;
 #ifdef NEXUS_PLUGIN_QUIC
-        plugin::quic_client::Registry quic;
+        plugin::quic_host::Registry quic;
 #endif
         nx_scope_stats_v1 totals{};
         bool stopping = false;
@@ -337,7 +337,7 @@ namespace relay::plugin_worker {
         }
         auto cancel_all() noexcept -> void {
 #ifdef NEXUS_PLUGIN_QUIC
-            quic.sessions.clear();
+            quic.clear();
 #endif
             while (!streams.channels.empty()) close_stream(streams.channels.begin()->first);
             while (!sockets.empty()) udp_close(sockets.begin()->first);

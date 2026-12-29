@@ -3,6 +3,8 @@
 All notable changes to Nexus are documented in this file.
 
 ## Unreleased
+- Fixed QUIC listeners rejecting handshakes when peers allowed eight active connection IDs.
+- Inbound C plugins can accept QUIC v1 connections on a shared UDP path, reuse sessions by connection ID and produce CONNECTION_CLOSE packets.
 - The C plugin runtime now supports QUIC clients with verified TLS, bidirectional and unidirectional streams, datagrams and explicit receive credit.
 - Plugins can establish verified target TLS over a configured host stream and inspect negotiated ALPN through the C ABI.
 - Native plugins can bind a host-managed outbound, verify a configured password and inspect per-worker payload counters through the public C ABI.

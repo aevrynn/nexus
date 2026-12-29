@@ -201,6 +201,10 @@ typedef int (*nx_quic_event)(void *user, uint32_t event, int64_t stream,
 #define NX_QUIC_OPEN_UNI 7u
 #define NX_QUIC_CONSUME 8u
 #define NX_QUIC_ABORT 9u
+/* Final operation in a batch. Produces CONNECTION_CLOSE using application
+   error value after handshake, or transport NO_ERROR before handshake.
+   Send the output, then dispose with close(). No subsequent step is valid. */
+#define NX_QUIC_SHUTDOWN 10u
 /* INPUT takes one wire packet from the configured peer. FLUSH, SEND,
    SEND_FIN and SEND_DATAGRAM write at most one wire packet (capacity
    >= 1500, disjoint from input). Send each produced packet in order,
@@ -233,6 +237,14 @@ typedef struct nx_quic_v1 {
     /* Local disposal, no callbacks. All ids expire before network_changed
        and drained. Keep event context alive until then or explicit close. */
     int (*close)(nx_task_scope *, uint64_t connection);
+    /* Fixed-path server demultiplexer. Return the existing id or reserve
+       a new one for a v1 Initial. Only new sessions bind event/user and
+       set created=1. No packet is consumed here. Pass the same datagram
+       to step(INPUT) exactly once on success. Reject unknown short packets,
+       stale generations and path changes with zero. */
+    uint64_t (*accept)(nx_task_scope *, uint64_t generation, const nx_socket_address *local,
+                       const nx_socket_address *peer, const uint8_t *packet, size_t length,
+                       uint32_t handshake_ms, nx_quic_event, void *user, int *created);
 } nx_quic_v1;
 
 typedef struct nx_runtime_v1 {

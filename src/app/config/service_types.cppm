@@ -5,10 +5,15 @@ import utility;
 import config.tls_types;
 
 export namespace config {
+    struct PluginQuicServer {
+        std::string certificate, key, alpn;
+        auto operator==(PluginQuicServer const&) const -> bool = default;
+    };
     struct PluginHost {
         std::string outbound, password_file;
         std::optional<std::size_t> index;
         utility::IndirectOptional<TcpProxyTls> tls, quic;
+        utility::IndirectOptional<PluginQuicServer> server;
         auto operator==(PluginHost const&) const -> bool = default;
     };
     struct PluginSpec {
@@ -23,7 +28,8 @@ export namespace config {
         }
         static constexpr auto is_field(std::string_view name) noexcept -> bool {
             return name == "library" || name == "protocol" || name == "options" ||
-                   name == "host-stream" || name == "host-tls" || name == "host-quic" || name == "host-password-file";
+                   name == "host-stream" || name == "host-tls" || name == "host-quic" ||
+                   name == "host-quic-server" || name == "host-password-file";
         }
         auto operator==(PluginSpec const&) const -> bool = default;
     };

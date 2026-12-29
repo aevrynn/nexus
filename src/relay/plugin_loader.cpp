@@ -15,6 +15,7 @@ import rulefile;
 import rules;
 #if defined(NEXUS_PLUGIN_TLS) || defined(NEXUS_PLUGIN_QUIC)
 import tls.profiles;
+import tls.server_credential;
 import tls.fingerprint;
 #endif
 import crypto;
@@ -284,7 +285,20 @@ namespace relay::plugin {
 #endif
 #ifdef NEXUS_PLUGIN_QUIC
         std::unique_ptr<tls::ShapedClientProfile const> quic_identity;
+        std::unique_ptr<QuicServerIdentity const> quic_server;
 #endif
+        if (spec.host && spec.host->server) {
+            if (!lifecycle || !(api->capabilities & NX_HOST_QUIC_SERVER) || role != NX_INBOUND)
+                return std::unexpected("plugin cannot use host-quic-server");
+#ifdef NEXUS_PLUGIN_QUIC
+            auto const& settings = *spec.host->server;
+            auto credential = tls::load_server_credential(settings.certificate, settings.key);
+            if (!credential) return std::unexpected("host-quic-server: " + credential.error());
+            quic_server = std::make_unique<QuicServerIdentity>(std::move(*credential), settings.alpn);
+#else
+            return std::unexpected("host-quic-server is unavailable in this build");
+#endif
+        }
         if (spec.host && spec.host->quic) {
             if (!lifecycle || !(api->capabilities & NX_HOST_QUIC) || (role != NX_INBOUND && role != NX_OUTBOUND))
                 return std::unexpected("plugin cannot use host-quic");
@@ -325,6 +339,7 @@ namespace relay::plugin {
             profile->stop_endpoint = api->endpoint->stop;
 #ifdef NEXUS_PLUGIN_QUIC
         profile->quic_identity = std::move(quic_identity);
+        profile->quic_server = std::move(quic_server);
 #endif
         profile->credential = std::move(credential);
         profile->carrier = std::move(carrier);

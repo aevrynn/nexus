@@ -9,6 +9,7 @@ import config;
 import rules;
 #if defined(NEXUS_PLUGIN_TLS) || defined(NEXUS_PLUGIN_QUIC)
 import tls.profiles;
+import tls.server_credential;
 #endif
 import net.datagram_frame;
 import net.socket_stream;
@@ -56,12 +57,19 @@ export namespace relay::plugin {
     auto load_tls(config::TcpProxyTls const&, bool http_default)
         -> std::expected<tls::ShapedClientProfile, std::string>;
 #endif
+#ifdef NEXUS_PLUGIN_QUIC
+    struct QuicServerIdentity {
+        tls::ServerCredential credential;
+        std::string alpn;
+    };
+#endif
     struct Credential;
     struct Profile {
         std::shared_ptr<Credential const> credential;
         std::unique_ptr<rules::RouteProgram> carrier;
 #ifdef NEXUS_PLUGIN_QUIC
         std::unique_ptr<tls::ShapedClientProfile const> quic_identity;
+        std::unique_ptr<QuicServerIdentity const> quic_server;
 #endif
 #ifdef NEXUS_PLUGIN_TLS
         std::unique_ptr<tls::ShapedClientProfile const> secure;

@@ -40,7 +40,7 @@ export namespace hysteria2 {
     private:
         using Clock=std::chrono::steady_clock;
         using ConnectionState=typename ListenerConnectionState<Hooks>::Type;
-        using Registry=quic::CidRegistry<Sessions,8>;
+        using Registry=quic::CidRegistry<Sessions, quic::server_cid_slots>;
         struct Policy {
             Listener& listener;Hooks& hooks;Registry& registry;quic::SessionHandle owner;capy::async_event& work;
             std::optional<std::size_t> user;
@@ -205,7 +205,7 @@ export namespace hysteria2 {
                 release_bundle(owner.slot);listener.work_.set();listener.signal_wake();
             }
         };
-        using Port=quic::DatagramPort<Factory,Sessions,8,8,true>;
+        using Port=quic::DatagramPort<Factory, Sessions, quic::server_cid_slots, 8, true>;
     public:
         using Driver=net::DatagramDriver<SalamanderPort<Port>>;
         using Channel=TcpChannel<App,Driver>;

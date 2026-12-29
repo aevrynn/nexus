@@ -248,8 +248,18 @@ async def verify_quic(binary, root, base, cfg, listener, running, reject, wait_f
             await wait_flags(3)
             await change()
             await wait_flags(35)
+    key = root / "tls.key"
+    server = f'host-quic-server {{ alpn "h3"; certificate-file "{cert}"; private-key-file "{key}"; }}'
+    pair = template.replace('options "PORT"', server + '; options "+"')
+    await reject(binary, cfg, pair.replace('private-key-file', 'certificate-file'), "duplicate field", "check")
+    cfg.write_text(pair)
+    async with running(binary, cfg, listener):
+        await wait_flags(223)
+        await change()
+        await wait_flags(255)
     if os.environ.get("NEXUS_QUIC_ECHO") == "1":
         await verify_quic_echo(binary, root, template, cfg, listener, running, wait_flags, change)
+        await verify_quic_client(binary, cert, base, server, cfg, listener, running, wait_flags, change)
 
 
 async def verify_quic_echo(binary, root, template, cfg, listener, running, wait_flags, change):
@@ -277,3 +287,37 @@ async def verify_quic_echo(binary, root, template, cfg, listener, running, wait_
             await wait_flags(127)
     finally:
         server.close()
+
+
+async def verify_quic_client(binary, cert, base, server, cfg, listener, running, wait_flags, change):
+    from aioquic.asyncio import connect, QuicConnectionProtocol
+    from aioquic.quic.configuration import QuicConfiguration
+    from aioquic.quic.events import ConnectionTerminated, DatagramFrameReceived, StreamDataReceived
+
+    received = {}
+    closed = asyncio.get_running_loop().create_future()
+
+    class Client(QuicConnectionProtocol):
+        def quic_event_received(self, event):
+            if isinstance(event, DatagramFrameReceived):
+                received["datagram"] = event.data
+            if isinstance(event, StreamDataReceived):
+                received[event.stream_id] = received.get(event.stream_id, b"") + event.data
+            if isinstance(event, ConnectionTerminated) and not closed.done():
+                closed.set_result(event.error_code)
+
+    port = free_port(socket.SOCK_DGRAM)
+    config = QuicConfiguration(is_client=True, alpn_protocols=["h3"], server_name="localhost",
+                               cafile=str(cert), max_datagram_frame_size=65535)
+    cfg.write_text(base.replace('options "server"', f'{server}; options "@{port}"'))
+    async with running(binary, cfg, listener):
+        async with asyncio.timeout(6):
+            async with connect("127.0.0.1", port, configuration=config, create_protocol=Client) as client:
+                client._quic.send_stream_data(0, b"ping", end_stream=True)
+                client._quic.send_stream_data(2, b"ping", end_stream=True)
+                client._quic.send_datagram_frame(b"ping")
+                client.transmit()
+                assert await closed == 17
+                assert received == {0: b"ping", 3: b"ping", "datagram": b"ping"}
+        await change()
+        await wait_flags(32)

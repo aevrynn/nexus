@@ -55,5 +55,15 @@ auto main() -> int {
     if (!dense.release(owners[1]) || !dense.release(owners[5])) return 32;
     auto x=dense.reserve(),y=dense.reserve();
     if (!x || !y || x->slot==y->slot || dense.reserve() || dense.live(owners[1]) || dense.live(owners[5])) return 33;
+    // The client's Initial DCID stays routable while the server issues
+    // its full ngtcp2 source CID pool, including rotated identifiers.
+    q::CidRegistry<0, q::server_cid_slots> server;
+    auto session = server.reserve();
+    if (!session || !server.insert(*session, first)) return 34;
+    for (unsigned i = 0; i < 8; ++i)
+        if (!server.insert(*session, make_cid(100 + i))) return 35;
+    if (server.find(first) != *session || !server.remove(*session, make_cid(100)) ||
+        !server.insert(*session, make_cid(108)) || !server.release(*session)) return 36;
+    if (server.find(first) || server.find(make_cid(108))) return 37;
     std::println("bounded & dynamic QUIC CID registry: collisions, per-owner/port limits, dynamic rehash/reuse, 100000 nonreviving slot generations; owner={} bytes",sizeof(registry));
 }

@@ -191,4 +191,12 @@ Linux x86_64 O3 Full LTO 下 nxd 从 16,781,840 增至 16,791,056 字节。独�
 
 默认回环用本机 HTTP/3 监听器验证握手、开流、重入拒绝和切网失效。独立对端使用 `NEXUS_QUIC_ECHO=1 uv run --no-project --with aioquic==1.10.0 python tests/protocol_plugin_e2e.py /path/to/nxd`，已验证双向与单向载荷、FIN、ACK、接收额度和数据报。aioquic 仅用于测试对端。互通对照沿用 sing-box testing `1914b7044e237153661c19205a4f9f9fc525354d`。
 
-下一批仍需服务端监听与接收、连接关闭报文、端点和会话复用。TUIC 还需要握手导出材料的受限调用接口，Hysteria 2 还需要 HTTP/3 控制流与认证。官方模块尚未切换到这套接口。
+### 第三阶段的 QUIC 服务端与关闭
+
+入站插件通过 `host-quic-server` 配置独立的证书、私钥与 ALPN。UDP 监听和投递继续沿用现有接口，`accept` 负责按连接 ID 和固定地址查找已有会话，合法的 QUIC v1 Initial 才能创建连接。接收端与发起端共享包处理和流控代码，仅在握手时区分 TLS 角色。主动结束连接使用 `NX_QUIC_SHUTDOWN` 生成关闭包，`close` 释放本地状态。当前未接入无状态 Retry、路径迁移或跨工作线程分发。
+
+服务端连接 ID 注册表按需创建。ngtcp2 1.27.1 最多保留 8 个源 ID，另有客户端首包的原始目标 ID 需要路由重传。现在为原始 ID 单独计入容量，避免对端允许 8 个活跃 ID 时握手失败。共用这项修复的监听器包括插件、TUIC、Hysteria 2、MASQUE、HTTP/3 和 XHTTP。动态表继续随实际条目数增长。
+
+剩余工作包括端点和跨请求会话池。TUIC 还需要握手导出材料的受限调用接口，Hysteria 2 还需要 HTTP/3 控制流与认证。官方模块尚未切换到这套接口。
+
+Linux x86_64 O3 Full LTO 的 nxd 从 16,821,584 增至 16,831,568 字节。同一 C 插件已验证双端握手、重复首包查询、拒绝地址变化、流与数据报收发、主动关闭和切网。aioquic 1.10.0 默认客户端已验证并发流、数据报和应用关闭码 17。连接 ID 回归覆盖原始目标 ID 与 8 个源 ID 共存、轮换和释放。本轮 sing-box testing 对照为 `1914b7044e237153661c19205a4f9f9fc525354d`。

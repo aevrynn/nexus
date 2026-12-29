@@ -79,6 +79,26 @@ namespace config {
                     return c <= 0x20 || c == 0x7f || c == '/' || c == '\\';
                 })) return fail("protocol", "invalid protocol name");
                 spec.protocol = *name;
+            } else if (child.name == "host-quic-server") {
+                if (!spec.host) spec.host.emplace();
+                if (spec.host->server || child.tag || !child.arguments.empty() || !child.properties.empty())
+                    return fail(child.name, "expected one server block");
+                auto& server = spec.host->server.emplace();
+                std::vector<std::string> protocols;
+                for (auto const& field : child.children) {
+                    if (field.name == "alpn") {
+                        if (!kdl::parse_alpn_list(field, protocols)) return fail(child.name, "invalid ALPN");
+                        continue;
+                    }
+                    auto path = kdl::scalar(field);
+                    if (!path || !kdl::absolute_path(*path)) return fail(child.name, "expected absolute path");
+                    if (field.name == "certificate-file" && server.certificate.empty()) server.certificate = *path;
+                    else if (field.name == "private-key-file" && server.key.empty()) server.key = *path;
+                    else return fail(child.name, "unknown or duplicate field");
+                }
+                if (server.certificate.empty() || server.key.empty() || protocols.size() != 1)
+                    return fail(child.name, "requires certificate-file, private-key-file and one ALPN");
+                server.alpn = std::move(protocols.front());
             } else if (child.name == "host-tls" || child.name == "host-quic") {
                 if (!spec.host) spec.host.emplace();
                 bool quic = child.name == "host-quic";
