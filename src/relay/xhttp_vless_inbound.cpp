@@ -181,6 +181,9 @@ namespace relay {
         return profile;
     }
 
+#ifdef NEXUS_PROTOCOL_MODULES
+#define make_vless_xhttp_inbound_factory nx_vless_xhttp_inbound
+#endif
     auto make_vless_xhttp_inbound_factory(std::string_view certificate,std::string_view key,std::span<std::string const> users,
         std::span<std::string const> names,xhttp::Profile transport,std::optional<RealityInbound> reality,InboundTlsRuntime const& tls_rt)
         -> std::expected<InboundFactory,std::string> {
@@ -191,41 +194,22 @@ namespace relay {
         }};
     }
 
-    auto Server::prepare_xhttp3(std::string_view certificate,std::string_view key,std::span<std::string const> users,
-        std::span<std::string const> names,xhttp::Profile transport) -> std::expected<void,std::string> {
+#ifdef NEXUS_PROTOCOL_MODULES
+#define make_vless_h3 nx_vless_h3
+#endif
+    auto make_vless_h3(Server& server,std::string_view certificate,std::string_view key,std::span<std::string const> users,
+        std::span<std::string const> names,xhttp::Profile transport, InboundTlsRuntime const& inbound_tls_runtime)
+        -> std::expected<std::shared_ptr<Xhttp3Inbound>, std::string> {
         auto profile=load_xhttp_inbound(certificate,key,users,names,std::move(transport),{},inbound_tls_runtime);
         if (!profile) return std::unexpected(profile.error());
         std::string alpn=!inbound_tls_runtime.alpn.empty() ? inbound_tls_runtime.alpn.front() : "h3";
         if (inbound_tls_runtime.atomic_credential) {
             auto atomic=std::static_pointer_cast<tls::AtomicServerCredential>(inbound_tls_runtime.atomic_credential);
-            xhttp3_inbound=std::make_shared<Xhttp3Inbound>(*this,std::move(*profile),std::nullopt,std::move(atomic),std::move(alpn));
+            return std::make_shared<Xhttp3Listener>(server,std::move(*profile),std::nullopt,std::move(atomic),std::move(alpn));
         } else {
             auto credential=tls::load_server_credential(certificate,key);
             if (!credential) return std::unexpected(credential.error());
-            xhttp3_inbound=std::make_shared<Xhttp3Inbound>(*this,std::move(*profile),std::move(*credential),nullptr,std::move(alpn));
-        }
-        vless_xhttp_inbound=true;
-        return {};
-    }
-
-    auto Server::start_xhttp3(corosio::endpoint endpoint) -> std::expected<std::uint16_t,std::error_code> {
-        if (admission) return std::unexpected(std::make_error_code(std::errc::operation_not_supported));
-        if (auto active=activate_context();!active) {stop();return std::unexpected(active.error());}
-        try {
-            if (auto owner=xhttp3_inbound->restart_owner()) xhttp3_inbound=std::move(owner);
-            auto bound=xhttp3_inbound->start(endpoint,[this] {record_failure({FailureKind::accept_task,{}});});
-            if (!bound) {stop();return std::unexpected(bound.error());}
-            bound_listener=*bound;
-            inbound_type=Inbound::vless;
-            accepting=true;
-            return bound->port();
-        } catch (...) {
-            stop();
-            throw;
+            return std::make_shared<Xhttp3Listener>(server,std::move(*profile),std::move(*credential),nullptr,std::move(alpn));
         }
     }
-
-    auto Server::drain_xhttp3() noexcept -> void {if (xhttp3_inbound) xhttp3_inbound->drain();}
-    auto Server::stop_xhttp3() noexcept -> void {if (xhttp3_inbound) xhttp3_inbound->stop();}
-    auto Server::xhttp3_drained() const noexcept -> bool {return !xhttp3_inbound || xhttp3_inbound->drained();}
 }

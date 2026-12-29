@@ -32,7 +32,7 @@ nexus-pgo-plugin = { path = "../../mcpp/pgo-plugin", host-module = true }
 # belong to separate members and are shared with non-proxy consumers.
 [dependencies]
 policy = { path = "../net/rules" }
-net-core = { path = "../net/core" }
+net-core = { path = "../net/core", features = ["datagram-driver"] }
 app-config = { path = "../app/config" }
 dns = { path = "../net/dns" }
 protocols = { path = "../protocols" }
@@ -45,7 +45,7 @@ dns-group-core = { path = "../net/dns-shared" }
 
 [features]
 distribution-client = { defines = ["NEXUS_DISTRIBUTION_CLIENT"] }
-protocol-modules = { defines = ["NEXUS_PROTOCOL_MODULES"], sources = ["module_loader.cppm", "protocol_modules.cpp", "tor_dispatch.cpp", "endpoints/openvpn_dispatch.cpp", "endpoints/wireguard_dispatch.cpp"] }
+protocol-modules = { defines = ["NEXUS_PROTOCOL_MODULES"], sources = ["module_loader.cppm", "protocol_modules.cpp", "leaf_dispatch.cpp", "tor_dispatch.cpp", "endpoints/openvpn_dispatch.cpp", "endpoints/wireguard_dispatch.cpp"] }
 default = ["request-standard"]
 hy2-inbound = { implies = ["protocols/hysteria2-listener", "protocols/stream-datagrams"], sources = ["hysteria2_masquerade.cppm", "hysteria2_business.cppm", "hysteria2_business.cpp", "hysteria2_host.cppm", "hysteria2_host.cpp"] }
 snell-outbound = { implies = ["protocols/snell", "stream-datagrams"], defines = ["NEXUS_ENABLE_SNELL"], sources = ["snell_common.cppm", "snell_outbound_core.cppm", "snell_inbound_core.cppm", "snell_dispatch.cpp", "snell.cpp", "snell_v6.cpp", "snell_inbound.cpp", "snell_v6_inbound.cpp"] }
@@ -72,7 +72,7 @@ naive = { implies = ["naive-outbound", "quic-retry-inbound", "protocols/naive"],
 mesh-outbound = { implies = ["l3-tunnel", "protocols/wireguard"], sources = ["endpoints/mesh_outbound.cpp"] }
 dns-response = { implies = ["dns-group-core/dns-response", "app-config/dns-response"], defines = ["NEXUS_DNS_RESPONSE"], sources = ["dns_response_transport.cpp", "dns_response_program.cpp"] }
 tproxy-udp = { implies = ["stream-datagrams"], defines = ["NEXUS_TPROXY_UDP"], sources = ["tproxy_reply_cache.cppm", "tproxy_reply_cache_linux.cpp", "tproxy_udp_linux.cpp", "tproxy_udp_stub.cpp"] }
-http-connect-tls = { implies = ["quic-ech", "net-core/tls"], sources = ["tcp_proxy_tls.cpp", "!tcp_proxy.cpp", "probe_tls.cpp", "!probe_no_tls.cpp"] }
+http-connect-tls = { implies = ["quic-ech", "transport-helpers"], sources = ["tcp_proxy_tls.cpp", "!tcp_proxy.cpp", "probe_tls.cpp", "!probe_no_tls.cpp"] }
 request-standard = { sources = ["request_backend_default.cppm"] }
 fakeip = { implies = ["dns/fakeip"], defines = ["NEXUS_ENABLE_FAKEIP"], sources = ["request_backend_fakeip.cppm", "!request_backend_default.cppm"] }
 h2mux = { implies = ["net-core/h2mux"], defines = ["NEXUS_ENABLE_H2MUX"], sources = ["mux_h2_outbound.cpp"] }
@@ -112,7 +112,7 @@ sources = [
     "session_udp_framed.cpp", "session_udp_tunnel.cpp", "session_udp_fakeip.cpp", "session_udp_route.cpp",
     "dns_internal.cppm", "dns.cpp",
     "dial.cpp", "route_resolve.cpp", "redirect_tcp_dns.cpp", "route_resolve_udp.cpp", "tunnel_connect.cpp",
-    "plugin.cppm", "plugin_loader.cpp", "plugin_runtime.cpp", "plugin_inbound.cpp", "probe_wire.cppm", "tcp_proxy_udp.cppm", "tcp_proxy_handshake.cppm", "tcp_proxy_impl.cppm",
+    "plugin.cppm", "plugin_loader.cpp", "plugin_runtime.cpp", "plugin_udp.cppm", "plugin_inbound.cpp", "probe_wire.cppm", "tcp_proxy_udp.cppm", "tcp_proxy_handshake.cppm", "tcp_proxy_impl.cppm",
     "probe_no_tls.cpp", "tcp_proxy.cpp", "http_forward.cpp", "outbound_api.cpp", "outbound_context.cpp", "mux_outbound_pool.cppm", "mux_outbound.cpp",
     "endpoints/raw_l3_host.cppm", "endpoints/endpoint_factory.cppm", "disabled_stubs.cpp",
 ]

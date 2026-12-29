@@ -69,6 +69,8 @@ def check_sidecar_features() -> None:
 
         active_root = set(root_pkg["features"]["active"])
         closure = profile_closure(root_pkg, profile)
+        if "protocol-modules" in active_root:
+            raise SystemExit(f"{profile} must not require Linux loadable modules")
         expected_active = default_features | closure
         if active_root != expected_active:
             raise SystemExit(
@@ -93,6 +95,14 @@ def check_sidecar_features() -> None:
         nexus_dep = data.get("dependencies", {}).get("nexus", {})
         if nexus_dep.get("default-features") is not False or set(nexus_dep.get("features", [])) != expected_features:
             raise SystemExit(f"{consumer}: expected default-features = false and {sorted(expected_features)}")
+        if consumer in {"mcpp/android-arm64/mcpp.toml", "mcpp/ios-arm64/mcpp.toml"}:
+            features = set()
+            for feature in expected_features:
+                features.update(profile_closure(root_pkg, feature))
+            required = ({"ss2022-client", "vless-client", "hy2-client", "tuic-client", "dns-fakeip"}
+                        if "android" in consumer else REQUIRED_EMBEDDED)
+            if "protocol-modules" in features or not required <= features:
+                raise SystemExit(f"{consumer}: invalid built-in protocols, missing {sorted(required - features)}")
         entry = "nxp" if consumer == "mcpp/android-arm64/mcpp.toml" else "nxd"
         if consumer != "mcpp/ios-arm64/mcpp.toml" and data["targets"][entry]["main"] != {"from": "nexus/nexus-cli"}:
             raise SystemExit(f"{consumer} must build nxd from the nexus-cli entry")
@@ -100,8 +110,11 @@ def check_sidecar_features() -> None:
     glibc = tomllib.loads((ROOT / "mcpp/linux-glibc/mcpp.toml").read_text(encoding="utf-8"))
     server = {"nexus/profile-linux-base", "nexus/tailscale-outbound"}
     for preset, expected in (
-        ("full", server | {"nexus/runtime-only"}),
-        ("split-tools", server | {"nexus/split-tools"}),
+        ("server", server),
+        ("daemon", {"server"}),
+        ("full", {"daemon", "nexus/runtime-only"}),
+        ("tools", {"server", "nexus/split-tools"}),
+        ("split-tools", {"daemon", "tools"}),
         ("client-only", {"nexus/profile-client-only", "nexus/distribution-client"}),
     ):
         if set(glibc["features"][preset]) != expected:
@@ -109,7 +122,7 @@ def check_sidecar_features() -> None:
     root = tomllib.loads((ROOT / "mcpp.toml").read_text(encoding="utf-8"))
     for manifest, target, feature in (
         (root, "nexus-tools-cli", "split-tools"), (root, "nxc", "split-tools"),
-        (glibc, "nxc", "split-tools"), (glibc, "nxp", "client-only"),
+        (glibc, "nxd", "daemon"), (glibc, "nxc", "tools"), (glibc, "nxp", "client-only"),
     ):
         if manifest["targets"][target].get("required_features") != [feature]:
             raise SystemExit(f"{manifest['package']['name']} target {target} must require {feature}")

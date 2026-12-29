@@ -1,4 +1,3 @@
-// Exported Server class and TcpAdmission declarations for proxy runtime.
 export module relay:server_interface;
 import std;
 import capy;
@@ -35,6 +34,7 @@ import :session_interface;
 import :shared_worker_pool;
 
 export namespace relay {
+    [[nodiscard]] auto validate_plugin_transport(config::TcpProxyOutbound const&) -> std::expected<void, std::string>;
     // One publication point for every ordinary TCP listener in a host.
     // Publication quiesces previous-generation acceptors before advancing generation.
     class TcpAdmission {
@@ -251,6 +251,7 @@ export namespace relay {
         auto start_pooled_listeners(io::endpoint endpoint, Inbound inbound, unsigned count, Server const* previous, bool single_acceptor) -> std::expected<std::uint16_t, std::error_code>;
         auto start_listeners(io::endpoint endpoint, Inbound inbound, unsigned count, Server const* previous) -> std::expected<std::uint16_t, std::error_code>;
 #ifdef NEXUS_ENABLE_XHTTP_VLESS
+        friend class Xhttp3Listener;
         std::shared_ptr<class Xhttp3Inbound> xhttp3_inbound;
         auto prepare_xhttp3(std::string_view, std::string_view, std::span<std::string const>,
             std::span<std::string const>, xhttp::Profile) -> std::expected<void, std::string>;
@@ -492,7 +493,7 @@ export namespace relay {
     class ScopedOutboundLoadCache {
         void* state_ = nullptr;
     public:
-        ScopedOutboundLoadCache() noexcept; ~ScopedOutboundLoadCache() noexcept;
+        explicit ScopedOutboundLoadCache(bool enabled = true) noexcept; ~ScopedOutboundLoadCache() noexcept;
         ScopedOutboundLoadCache(ScopedOutboundLoadCache const&) = delete;
         auto operator=(ScopedOutboundLoadCache const&) -> ScopedOutboundLoadCache& = delete;
     };

@@ -16,6 +16,18 @@ namespace config {
         if (auto ok = normalize_outbound_references(document); !ok) return ok;
         // Resolve before reload identities are computed. Only referenced paths
         // survive normalization, so unused declarations never load code.
+        static constexpr std::string_view inbound_types[] = {"socks5", "mixed", "http", "fixed-tcp", "fixed-udp", "vless", "shadowsocks", "trojan", "anytls", "hysteria2", "snell", "masque", "redirect", "tproxy", "tun", "naive", "shadowtls", "tuic"};
+        static constexpr std::string_view outbound_types[] = {"direct", "block", "vless", "shadowsocks", "trojan", "anytls", "hysteria2", "snell", "socks5", "http-connect", "selector", "fallback", "url-test", "load-balance", "naive", "shadowtls", "tuic", "masque", "ssh"};
+        static constexpr std::string_view endpoint_types[] = {"wireguard", "tailscale", "openvpn-client", "openvpn-server", "openconnect", "masque-client", "masque-server"};
+        static constexpr std::string_view service_types[] = {"memory-watchdog", "ssmapi", "sni-demux", "acme", "reverse-tunnel", "bridge", "tor", "derp-server"};
+        auto reserved = [](std::string_view name) {
+            if (name.starts_with("default-") || name == "interface" || name == "mark" ||
+                name == "network-type" || name == "network-strategy" || name == "auto-detect-interface") return true;
+            return name == "plugin" || name == "library" || name == "libraries" || name == "reference" ||
+                   name == "default" || name == "inbound" || name == "outbound" || name == "endpoint" ||
+                   std::ranges::contains(inbound_types, name) || std::ranges::contains(outbound_types, name) ||
+                   std::ranges::contains(endpoint_types, name) || std::ranges::contains(service_types, name);
+        };
         containers::FlatHashMap<std::string_view, std::string> libraries;
         bool libraries_seen = false;
         for (auto const& block : document) {
@@ -30,34 +42,51 @@ namespace config {
                 if (entry.name != "library" || !name || !valid_name(*name) || name->find_first_of("/\\") != name->npos ||
                     !entry.children.empty() || entry.properties.size() != 1 ||
                     (builtin ? !PluginSpec::valid_builtin(*builtin) : !path || !absolute_path(*path)))
-                    return error("libraries requires a name and an absolute library path");
+                    return error("library requires a name and either an absolute library path or a builtin ID");
+                if (reserved(*name) || name->contains('.') || !PluginSpec::valid_builtin(*name))
+                    return error("reserved or invalid library name: " + *name);
                 if (!libraries.emplace(*name, builtin ? "builtin:" + *builtin : *path).second) return error("duplicate library: " + *name);
             }
         }
-        auto typed = [&libraries](Node& group, std::string_view canonical, std::initializer_list<std::string_view> allowed)
+        auto resolve_library = [&libraries](Node& child, std::string_view group) -> std::expected<void, std::string> {
+            std::string_view type = child.name;
+            auto dot = type.find('.');
+            auto found = libraries.find(type.substr(0, dot));
+            if (found == libraries.end())
+                return error("unsupported type in " + std::string(group) + ": " + child.name);
+            if (property(child, "type") || property(child, "library") || property(child, "protocol") ||
+                std::ranges::any_of(child.children, [](auto const& field) {
+                    return field.name == "library" || field.name == "protocol";
+                })) return error("plugin " + child.name + " already selects its library and protocol");
+            if (dot != type.npos) {
+                auto protocol = type.substr(dot + 1);
+                if (!PluginSpec::valid_builtin(protocol)) return error("invalid plugin protocol: " + child.name);
+                child.children.push_back(Node{.name = "protocol", .arguments = {{std::string(protocol), {}}}});
+            }
+            child.children.push_back(Node{.name = "library", .arguments = {{found->second, {}}}});
+            child.name = "plugin";
+            return {};
+        };
+        auto typed = [&resolve_library](Node& group, std::string_view canonical, std::span<std::string_view const> allowed)
             -> std::expected<void, std::string> {
             for (auto& child : group.children) {
-                if (child.name != canonical) {
-                    if (std::ranges::find(allowed, child.name) == allowed.end() || property(child, "type"))
-                        return error("unsupported type in " + group.name);
-                    if (group.name == "inbounds" && child.arguments.empty() && !child.tag && !property(child, "name"))
-                        child.arguments.push_back({child.name, {}});
-                    auto only_display_name = child.properties.size() == 1 && child.properties[0].first == "display-name";
-                    if (group.name == "outbounds" && (child.name == "direct" || child.name == "block") &&
-                        child.arguments.empty() && (child.properties.empty() || only_display_name) && !child.tag)
-                        child.arguments.push_back({child.name, {}});
-                    child.properties.push_back({"type", {child.name, {}}});
-                    child.name = canonical;
+                if (child.name == canonical) {
+                    auto type = text_property(child, "type");
+                    if (type && *type == "plugin") return error("use the declared library name as the plugin node");
+                    continue;
                 }
-                auto type = text_property(child, "type");
-                if (!type || *type != "plugin") continue;
-                for (auto& field : child.children) {
-                    if (field.name != "library") continue;
-                    auto ref = scalar(field);
-                    auto it = ref ? libraries.find(*ref) : libraries.end();
-                    if (it == libraries.end()) return error("plugin requires a declared library name");
-                    field.arguments.front().data = std::string(it->second);
+                if (property(child, "type")) return error("unsupported type in " + group.name);
+                if (!std::ranges::contains(allowed, child.name)) {
+                    if (auto ok = resolve_library(child, group.name); !ok) return ok;
+                } else if (group.name == "inbounds" && child.arguments.empty() && !child.tag && !property(child, "name")) {
+                    child.arguments.push_back({child.name, {}});
                 }
+                auto only_display_name = child.properties.size() == 1 && child.properties[0].first == "display-name";
+                if (group.name == "outbounds" && (child.name == "direct" || child.name == "block") &&
+                    child.arguments.empty() && (child.properties.empty() || only_display_name) && !child.tag)
+                    child.arguments.push_back({child.name, {}});
+                child.properties.push_back({"type", {child.name, {}}});
+                child.name = canonical;
             }
             return {};
         };
@@ -100,10 +129,10 @@ namespace config {
                         return ok;
                 }
                 auto result = node.name == "inbounds" ?
-                    typed(node, "inbound", {"socks5", "mixed", "http", "plugin", "fixed-tcp", "fixed-udp", "vless", "shadowsocks", "trojan", "anytls", "hysteria2", "snell", "masque", "redirect", "tproxy", "tun", "naive", "shadowtls", "tuic"}) :
+                    typed(node, "inbound", inbound_types) :
                     node.name == "endpoints" ?
-                    typed(node, "endpoint", {"plugin", "wireguard", "tailscale", "openvpn-client", "openvpn-server", "openconnect", "masque-client", "masque-server"}) :
-                    typed(node, "outbound", {"direct", "block", "vless", "shadowsocks", "trojan", "anytls", "hysteria2", "snell", "socks5", "http-connect", "plugin", "selector", "fallback", "url-test", "load-balance", "naive", "shadowtls", "tuic", "masque", "ssh"});
+                    typed(node, "endpoint", endpoint_types) :
+                    typed(node, "outbound", outbound_types);
                 if (!result) return result;
                 if (auto ok = desugar_detail::desugar_endpoints(node); !ok) return ok;
                 if (node.name == "outbounds" || node.name == "endpoints") {
@@ -119,6 +148,10 @@ namespace config {
                 return error("proxy-providers requires expansion before loading. Run nxc provider sync first");
             } else if (node.name == "outbound" || node.name == "endpoint") {
                 if (auto ok = hoist_display_name(node); !ok) return ok;
+            } else if (node.name == "services") {
+                for (auto& child : node.children) if (!std::ranges::contains(service_types, child.name)) {
+                    if (auto ok = resolve_library(child, node.name); !ok) return ok;
+                }
             } else if (node.name == "http-clients") {
                 if (std::exchange(http_clients_seen, true)) return error("duplicate http-clients block");
                 if (auto ok = desugar_detail::desugar_http_clients(node, hoisted, hoisted_keys); !ok) return ok;

@@ -12,6 +12,9 @@ import shadowsocks.key;
 import shadowsocks.identity;
 import ss_udp.shared_coordinator;
 import ss_udp.ordered_sender;
+#ifdef NEXUS_PROTOCOL_MODULES
+import cli.udp_dispatch;
+#endif
 
 namespace cli {
     std::atomic<ShadowsocksUdpRuntime::UndrainedNode*> ShadowsocksUdpRuntime::undrained_head_{nullptr};
@@ -347,3 +350,20 @@ namespace cli {
         return all_stopped;
     }
 }
+
+#ifdef NEXUS_PROTOCOL_MODULES
+namespace cli {
+    auto nx_shadowsocks_udp() -> udp_dispatch::Factory {
+        return {
+            [](std::size_t count, udp_dispatch::Listener const* previous, std::uint64_t generation)
+                -> std::unique_ptr<udp_dispatch::Listener> {
+                auto runtime = std::make_unique<ShadowsocksUdpRuntime>();
+                if (generation) runtime->stage_admission(static_cast<ShadowsocksUdpRuntime const*>(previous), generation);
+                runtime->resize(count, true);
+                return runtime;
+            },
+            &ShadowsocksUdpRuntime::has_retained_shared_context
+        };
+    }
+}
+#endif

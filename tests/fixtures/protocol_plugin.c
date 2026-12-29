@@ -451,10 +451,11 @@ NX_PROTOCOL_EXPORT const nx_protocol_v3 *nexus_protocol(void) {
         NX_INBOUND | NX_OUTBOUND | NX_DATAGRAMS | NX_ENDPOINT,
         configure, release_configuration, open_session, free, handshake, transform, transform, principal, result, &endpoint, 7, 1, NULL, &datagram, select_protocol,
 #ifdef FIXTURE_RUNTIME
-        &lifecycle
+        &lifecycle,
 #else
-        NULL
+        NULL,
 #endif
+        NULL
     };
     return &api;
 }

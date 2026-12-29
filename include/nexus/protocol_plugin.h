@@ -23,6 +23,11 @@ extern "C" {
 #define NX_WRITE 2
 #define NX_MORE 3
 #define NX_WAIT 4
+/* End an inbound handshake locally after emitting any response via NX_WRITE.
+   Only allowed with NX_LOCAL_SERVICE. No outbound or route is created. */
+#define NX_FINISH 5
+#define NX_LOCAL_SERVICE 256u
+#define NX_SERVICE 512u
 #define NX_KDL_OPTIONS 128u
 #define NX_TCP 1u
 #define NX_UDP 2u
@@ -172,6 +177,22 @@ typedef struct nx_host_v1 {
     const nx_runtime_v1 *runtime;
 } nx_host_v1;
 
+#define NX_SERVICE_ABI 1u
+#define NX_LOG_INFO 1u
+#define NX_LOG_WARN 2u
+#define NX_LOG_ERROR 3u
+
+/* Service callbacks run on the management executor. Never block or keep a
+   borrowed argument. Emit numeric diagnostics only, never credential data.
+   The context and emit function are valid until stop returns. */
+typedef void (*nx_service_emit)(void *context, uint32_t level, uint32_t event, uint64_t value);
+typedef struct nx_service_v1 {
+    uint32_t version, size;
+    int (*start)(void *configuration, void *context, nx_service_emit emit);
+    void (*poll)(void *configuration, uint64_t monotonic_ms);
+    void (*stop)(void *configuration);
+} nx_service_v1;
+
 /* Callbacks may use host services but must never block, throw, retain borrowed
    buffers or re-enter the relay. Configurations can be shared across workers. Each session runs
    on one worker. All allocation and destruction stay in the same library. */
@@ -219,6 +240,9 @@ typedef struct nx_protocol_v3 {
     const struct nx_protocol_v3 *(*select_protocol)(const char *name, size_t length);
     /* Optional worker-scoped host tasks. */
     const nx_lifecycle_v1 *lifecycle;
+    /* NX_SERVICE only. start is never called during configuration checks.
+       On start failure undo partial setup before returning a negative code. */
+    const nx_service_v1 *service;
 } nx_protocol_v3;
 
 typedef const nx_protocol_v3 *(*nx_protocol_entry)(void);

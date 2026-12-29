@@ -38,7 +38,6 @@ namespace relay::tcp_proxy_detail {
         using Socket = std::conditional_t<Carrier == UpstreamCarrier::detour, LayeredSocket, corosio::tcp_socket>;
         using Stream = std::conditional_t<Carrier == UpstreamCarrier::fast_open,
             net::FastOpenStream, net::SocketByteStream<Socket>>;
-        using TlsSocket = std::conditional_t<Carrier == UpstreamCarrier::fast_open, net::ByteStreamAdapter<Stream>, Socket>;
         static constexpr bool kFastOpen = (Carrier == UpstreamCarrier::fast_open);
 
         Session& session_;
@@ -52,7 +51,7 @@ namespace relay::tcp_proxy_detail {
         struct Transport {
             std::optional<Socket> socket;
             std::optional<Stream> stream;
-            typename TlsOps::template State<TlsSocket, Stream> tls;
+            typename TlsOps::State tls;
         };
         std::shared_ptr<Transport> transport_ = std::make_shared<Transport>();
         std::shared_ptr<SocksUdpRelay> udp_;
@@ -109,7 +108,7 @@ namespace relay::tcp_proxy_detail {
         ~TcpProxyTunnel() { if (udp_) cancel(); }
 
         auto connect_domain(std::string_view domain, std::uint16_t port, Clock::time_point deadline) -> capy::task<TunnelConnectResult> {
-            co_return co_await connect_until(corosio::endpoint(corosio::ipv4_address{}, port), deadline, domain);
+            return connect_until(corosio::endpoint(corosio::ipv4_address{}, port), deadline, domain);
         }
 
         auto connect_until(corosio::endpoint target, Clock::time_point deadline, std::string_view domain = {}, bool packets = false) -> capy::task<TunnelConnectResult> {
@@ -140,17 +139,18 @@ namespace relay::tcp_proxy_detail {
                     accepted = result.has_value();
                 } else if (profile_.tls_profile) {
                     if constexpr (TlsOps::supported) {
-                        Socket* raw_socket = nullptr;
-                        if constexpr (kFastOpen) (void)raw_socket;
-                        else raw_socket = &*transport_->socket;
-                        accepted = co_await TlsOps::template handshake_and_connect<kFastOpen, Socket, Stream>(
-                            session_, transport_->tls, raw_socket, *transport_->stream,
+                        if constexpr (kFastOpen) transport_->tls.socket.bind(*transport_->stream);
+                        else if constexpr (Carrier == UpstreamCarrier::detour) transport_->tls.socket.bind(lower_stream_);
+                        else transport_->tls.socket.bind(*transport_->socket);
+                        accepted = co_await TlsOps::handshake_and_connect(session_, transport_->tls,
                             profile_, target, buffered_, deadline, domain, canceled_, packets);
                         if (!accepted && attempt == 0 && !canceled_ && !session_.closed && Clock::now() < deadline &&
                             TlsOps::take_ech_retry(transport_->tls)) {
                             transport_->stream.reset();
                             transport_->socket.reset();
-                            if constexpr (Carrier == UpstreamCarrier::detour) lower_.cancel();
+                            if constexpr (Carrier == UpstreamCarrier::detour) {
+                                if (!lower_.retry()) co_return TunnelConnectResult::failed;
+                            }
                             continue;
                         }
                     }
@@ -292,6 +292,8 @@ namespace relay::tcp_proxy_detail {
         using TcpProxyProfile = BasicTcpProxyProfile<Profile>;
         if (server_busy)
             return std::unexpected("stop the server before changing the outbound");
+        if (config.transport && (config.protocol != config::TcpProxyProtocol::plugin || !config.tls))
+            return std::unexpected("plugin transport requires authenticated TLS");
         if (config.protocol == config::TcpProxyProtocol::http_connect && config.http_version != config::HttpProxyVersion::h1) {
 #ifdef NEXUS_ENABLE_NAIVE
             if (config.bootstrap_index && (!dns_routing || *config.bootstrap_index >= dns_routing->resolver_count()))
@@ -331,7 +333,7 @@ namespace relay::tcp_proxy_detail {
             profile->plugin_profile = std::move(*loaded);
         }
         if (config.tls) {
-            auto loaded = TlsOps::load(*config.tls, dns_routing.has_value(), !config.plugin);
+            auto loaded = TlsOps::load(config, dns_routing.has_value());
             if (!loaded) return std::unexpected(loaded.error());
             profile->tls_profile.emplace(std::move(*loaded));
         }

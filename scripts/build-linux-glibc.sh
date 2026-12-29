@@ -31,8 +31,8 @@ done
 ((CLIENT_ONLY + TOOLS_ONLY + SPLIT_TOOLS <= 1)) || fail "conflicting targets"
 PROGRAM=nxd BUILD_FEATURES=full
 if ((CLIENT_ONLY)); then PROGRAM=nxp; BUILD_FEATURES=client-only; fi
-if ((SPLIT_TOOLS || TOOLS_ONLY)); then BUILD_FEATURES=split-tools; fi
-if ((TOOLS_ONLY)); then PROGRAM=nxc; fi
+if ((SPLIT_TOOLS)); then BUILD_FEATURES=split-tools; fi
+if ((TOOLS_ONLY)); then PROGRAM=nxc; BUILD_FEATURES=tools; fi
 if ((!TOOLS_ONLY)); then BUILD_FEATURES+=,protocol-modules; fi
 BUILD_FEATURES+="${FEATURES:+,$FEATURES}"
 OUT_BIN="$(realpath -m "${OUT_BIN:-$ROOT/target/linux-glibc/$PROGRAM}")"

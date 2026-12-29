@@ -318,6 +318,9 @@ namespace relay {
             fail();
         }
     }
+#ifdef NEXUS_PROTOCOL_MODULES
+#define make_shadowsocks_inbound_factory nx_shadowsocks_inbound
+#endif
     auto make_shadowsocks_inbound_factory(std::span<std::uint8_t const> key,std::span<ShadowsocksUserKey const> users,ShadowsocksCipher cipher,std::optional<config::InboundMultiplexConfig> multiplex)
         -> std::expected<InboundFactory,std::string> {
         if (key.size()!=16 && key.size()!=32) return std::unexpected("invalid Shadowsocks 2022 key length");

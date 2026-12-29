@@ -91,11 +91,22 @@ namespace config {
         return cfg;
     }
 
+    auto parse_plugin_spec(Node const&, std::optional<PluginSpec>&) -> std::expected<void, std::string>;
     [[gnu::cold]] auto parse_services_node(g::KdlNode const& node, ServicesConfig& out) -> std::expected<void, std::string> {
         if (node.tag || !node.arguments.empty() || !node.properties.empty())
             return error("services node takes no arguments or properties");
         for (auto const& child : node.children) {
-            if (child.name == "memory-watchdog") {
+            if (child.name == "plugin") {
+                auto name = argument(child);
+                if (!name || !valid_name(*name) || !child.properties.empty() ||
+                    std::ranges::find(out.plugins, *name, &PluginService::name) != out.plugins.end())
+                    return error("invalid or duplicate service plugin name");
+                for (auto const& field : child.children)
+                    if (!PluginSpec::is_field(field.name)) return error("unsupported service plugin field: " + field.name);
+                std::optional<PluginSpec> spec;
+                if (auto ok = parse_plugin_spec(child, spec); !ok) return ok;
+                out.plugins.push_back({*name, std::move(*spec)});
+            } else if (child.name == "memory-watchdog") {
                 if (out.memory_watchdog) return error("duplicate memory-watchdog service");
                 auto parsed = parse_memory_watchdog(child);
                 if (!parsed) return std::unexpected(parsed.error());

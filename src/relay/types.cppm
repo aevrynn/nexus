@@ -61,6 +61,18 @@ export namespace relay {
     };
 
     class Server;
+#ifdef MCPP_FEATURE_XHTTP_VLESS
+    // The listener owns its transport, workers and credentials across restarts.
+    class Xhttp3Inbound {
+    public:
+        virtual ~Xhttp3Inbound() = default;
+        virtual auto restart_owner() -> std::shared_ptr<Xhttp3Inbound> = 0;
+        virtual auto start(corosio::endpoint) -> std::expected<corosio::endpoint, std::error_code> = 0;
+        virtual auto drain() noexcept -> void = 0;
+        virtual auto stop() noexcept -> void = 0;
+        virtual auto drained() const noexcept -> bool = 0;
+    };
+#endif
     struct Session;
     struct SnellReplayRegistry;
     auto create_snell_replay_registry() -> std::shared_ptr<SnellReplayRegistry>;

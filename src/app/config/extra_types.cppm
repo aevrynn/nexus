@@ -7,21 +7,6 @@ export import config.service_types;
 export import utility.tls_fingerprint;
 
 export namespace config {
-    struct PluginSpec {
-        std::string library, options, protocol;
-        bool structured_options = false;
-        static constexpr auto valid_builtin(std::string_view id) noexcept -> bool {
-            if (id.empty() || id.size() > 255) return false;
-            for (unsigned char c : id)
-                if (c <= 32 || c == 127 || c == '/' || c == '\\' || c == ':') return false;
-            return true;
-        }
-        static constexpr auto is_field(std::string_view name) noexcept -> bool {
-            return name == "library" || name == "protocol" || name == "options";
-        }
-        auto operator==(PluginSpec const&) const -> bool = default;
-    };
-
     struct CertificateConfig {
         std::string ca_file;
         bool system_store = false;

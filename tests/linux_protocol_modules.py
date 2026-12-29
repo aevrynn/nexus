@@ -103,28 +103,54 @@ routing {{ final "direct"; }}
     ephemeral #true
 }}"""
             await verify(program, "tailscale", mesh_config(ts), port)
+            # A CONNECT-IP server endpoint requires the module even with no
+            # MASQUE inbound. Exercise the userspace port without a TUN device.
+            mq = f"""masque-server "ip" {{
+    listen host="{HOST}" port={free_port(socket.SOCK_DGRAM)}
+    system #false
+    version 3
+    authority "localhost"
+    authentication bearer-file="{secret}"
+    tls {{ certificate-file "{cert}"; private-key-file "{key}"; }}
+    address "10.99.0.1/24"
+    client-address "10.99.0.0/29"
+    advertise-routes "10.99.0.0/24"
+    allow-ip "10.99.0.0/24"
+}}"""
+            await verify(program, "masque", mesh_config(mq), port)
 
-    # Trojan loads the same module for either direction. The built-in QUIC
-    # listeners must start without either client module in the executable directory.
-    for kind in ("trojan", "tuic", "hysteria2"):
+    port = free_port(socket.SOCK_STREAM)
+    derp = f"""
+workers 1
+log {{ privacy "verbose"; }}
+inbounds {{ socks5 "local" {{ listen host="{HOST}" port={port}; authentication "none"; }} }}
+outbounds {{ direct "direct"; }}
+routing {{ final "direct"; }}
+services {{ derp-server listen-host="{HOST}" listen-port=0 stun-enabled=#false; }}
+"""
+    await verify(binary, "derp", derp, port)
+
+    # Server and client adapters share one module. The host must not load
+    # unrelated listeners when a single QUIC service is configured.
+    for kind in ("trojan", "tuic", "hysteria2", "masque"):
         port = free_port(socket.SOCK_STREAM if kind == "trojan" else socket.SOCK_DGRAM)
         uuid = f'uuid-file="{user_id}"' if kind == "tuic" else ""
+        auth = f'authentication {{ user "local" {uuid} password-file="{secret}"; }}'
+        if kind == "masque":
+            auth = f'''authority "localhost"
+        authentication {{ bearer-file "{secret}"; }}
+        allow cidr="127.0.0.0/8" first-port=1 last-port=65535'''
         inbound = f"""
 workers 1
 log {{ privacy "verbose"; }}
 inbounds {{
     inbound "local" type="{kind}" {{
         listen host="{HOST}" port={port}
-        authentication {{ user "local" {uuid} password-file="{secret}"; }}
+        {auth}
         tls {{ certificate-file "{cert}"; private-key-file "{key}"; }}
     }}
 }}
 outbounds {{ direct "direct"; }}
 routing {{ final "direct"; }}
 """
-        if kind == "trojan":
-            await verify(binary, kind, inbound, port)
-        else:
-            cfg.write_text(inbound)
-            async with running(root / binary.name, cfg, port) as pid:
-                assert not mapped_modules(pid)
+        await verify(binary, kind, inbound, port)

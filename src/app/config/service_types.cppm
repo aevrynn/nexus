@@ -3,6 +3,27 @@ export module config.service_types;
 import std;
 
 export namespace config {
+    struct PluginSpec {
+        std::string library, options, protocol;
+        bool structured_options = false;
+        static constexpr auto valid_builtin(std::string_view id) noexcept -> bool {
+            if (id.empty() || id.size() > 255) return false;
+            for (unsigned char c : id)
+                if (c <= 32 || c == 127 || c == '/' || c == '\\' || c == ':') return false;
+            return true;
+        }
+        static constexpr auto is_field(std::string_view name) noexcept -> bool {
+            return name == "library" || name == "protocol" || name == "options";
+        }
+        auto operator==(PluginSpec const&) const -> bool = default;
+    };
+
+    struct PluginService {
+        std::string name;
+        PluginSpec spec;
+        auto operator==(PluginService const&) const -> bool = default;
+    };
+
     struct MemoryWatchdogConfig {
         std::uint64_t soft_mb = 64;
         std::uint64_t hard_mb = 88;
@@ -115,6 +136,7 @@ export namespace config {
     };
 
     struct ServicesConfig {
+        std::vector<PluginService> plugins;
         std::optional<MemoryWatchdogConfig> memory_watchdog;
         std::optional<SsmApiConfig> ssmapi;
         std::optional<SniDemuxConfig> sni_demux;
@@ -126,7 +148,7 @@ export namespace config {
         auto operator==(ServicesConfig const&) const -> bool = default;
 
         [[nodiscard]] auto any_configured() const noexcept -> bool {
-            return memory_watchdog || (ssmapi && ssmapi->enabled) || sni_demux ||
+            return !plugins.empty() || memory_watchdog || (ssmapi && ssmapi->enabled) || sni_demux ||
                    acme || reverse_tunnel || bridge || tor || derp_server;
         }
     };

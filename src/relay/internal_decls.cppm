@@ -44,6 +44,11 @@ namespace relay {
     auto make_vless_grpc_factory(std::string_view, std::uint16_t, std::string_view, std::string_view, std::string_view, TlsKeyExchange, std::optional<std::size_t>, std::uint32_t, TcpSocketOptions, GrpcTransport, TlsFingerprint, std::optional<std::uint16_t>, std::span<std::array<std::uint8_t, 32> const> pins = {}, QuicEchOptions const& ech = {}, bool dns_available = false, std::optional<Reality> reality = {}) -> std::expected<TunnelFactory, std::string>;
     auto make_vless_grpc_inbound_factory(std::string_view, std::string_view, std::span<std::string const>, std::span<std::string const>, GrpcTransport, InboundTlsRuntime const& tls_rt = {}, std::optional<RealityInbound> reality = {}) -> std::expected<InboundFactory, std::string>;
 #ifdef NEXUS_ENABLE_XHTTP_VLESS
+#ifdef MCPP_FEATURE_XHTTP_VLESS
+    auto make_vless_h3(Server&, std::string_view, std::string_view, std::span<std::string const>,
+        std::span<std::string const>, xhttp::Profile, InboundTlsRuntime const&)
+        -> std::expected<std::shared_ptr<Xhttp3Inbound>, std::string>;
+#endif
     auto make_vless_xhttp_factory(std::string_view, std::uint16_t, std::string_view, std::string_view, std::string_view, TlsKeyExchange,
         std::optional<std::size_t>, std::uint32_t, TcpSocketOptions, xhttp::Profile, TlsFingerprint, std::optional<std::uint16_t>, std::optional<Reality>, std::span<std::array<std::uint8_t, 32> const> pins = {}, QuicEchOptions const& ech = {}, bool dns_available = false)
         -> std::expected<TunnelFactory, std::string>;

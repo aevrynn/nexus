@@ -347,7 +347,11 @@ rules:
             auto blocked = provider::expand_providers_in_kdl(local, injected);
             check(!blocked && blocked.error().contains("plugin"), "provider cannot install native code");
         }
-        auto local_plugin = provider::expand_providers_in_kdl(R"(outbounds { direct; plugin "native"; })", pmap);
+        constexpr std::string_view with_library = R"(libraries { library "demo" builtin="local"; }
+outbounds { direct; demo "native"; })";
+        injected["work"] = {{"edge", R"(demo.other "edge")"}};
+        check(!provider::expand_providers_in_kdl(with_library, injected), "provider cannot select local plugin");
+        auto local_plugin = provider::expand_providers_in_kdl(with_library, pmap);
         check(local_plugin && local_plugin->contains("native"), "local plugin retained during provider expansion");
         auto remote = provider::parse_subscription(R"({"outbounds":[{"type":"direct"},{"type":"plugin"}]})",
                                                    provider::ProviderFormat::singbox_json);

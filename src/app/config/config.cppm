@@ -246,6 +246,7 @@ export namespace config {
         std::size_t native_bytes=8*1024*1024;
         std::optional<TcpProxyTls> tls;
         std::optional<PluginSpec> plugin;
+        utility::IndirectOptional<HttpUpgradeTransport> transport;
         std::string host,username,password_file;
         std::uint16_t port=0;
         std::uint32_t connect_timeout_ms=10000;

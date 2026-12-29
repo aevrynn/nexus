@@ -3,6 +3,8 @@
 All notable changes to Nexus are documented in this file.
 
 ## Unreleased
+- Breaking KDL change for native plugins. Use the declared library name or library.protocol as the node name in all four roles. Keep private settings inside options.
+- Linux loads Shadowsocks, VLESS, DERP and QUIC protocol listeners on demand. Native plugins gain service callbacks, local replies and asynchronous UDP with reusable buffers.
 
 - Remove control-plane SSE. Use /v1/ws for metrics, connections, logs and endpoint updates. HTTP snapshot and mutation routes remain available.
 

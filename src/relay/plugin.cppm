@@ -34,6 +34,9 @@ export namespace relay::plugin {
     using TaskDone = nx_task_done;
     using TaskAddress = nx_ip_address;
     using Lifecycle = nx_lifecycle_v1;
+    using UdpPacket = nx_udp_packet;
+    using UdpDone = nx_udp_done;
+    inline constexpr auto udp_gro = NX_UDP_GRO, udp_batch_max = NX_UDP_BATCH_MAX;
     inline constexpr int task_ok = NX_TASK_OK, task_cancelled = NX_TASK_CANCELLED, task_stale = NX_TASK_STALE,
                          task_timeout = NX_TASK_TIMEOUT, task_failed = NX_TASK_FAILED;
 
@@ -43,6 +46,12 @@ export namespace relay::plugin {
         auto opaque() noexcept -> TaskScope* { return reinterpret_cast<TaskScope*>(this); }
         virtual auto submit(std::uint64_t, std::string_view, std::uint32_t, TaskDone, void*) noexcept -> std::uint64_t = 0;
         virtual auto cancel(std::uint64_t) noexcept -> bool = 0;
+        virtual auto udp_open(std::uint64_t, std::uint8_t, std::uint32_t, std::uint16_t*) noexcept -> std::uint64_t = 0;
+        virtual auto udp_close(std::uint64_t) noexcept -> bool = 0;
+        virtual auto borrow(std::size_t, UdpPacket&) noexcept -> bool = 0;
+        virtual auto release(std::uint64_t) noexcept -> bool = 0;
+        virtual auto transfer(bool, std::uint64_t, std::uint64_t, std::span<UdpPacket const>,
+                              std::uint32_t, UdpDone, void*) noexcept -> std::uint64_t = 0;
     protected:
         ~RuntimeScope() = default;
     };
@@ -74,6 +83,8 @@ export namespace relay::plugin {
     using Handle = std::shared_ptr<Profile const>;
     auto load(config::PluginSpec const&, bool inbound, bool udp) -> std::expected<Handle, std::string>;
 
+    inline constexpr auto log_info = NX_LOG_INFO, log_warn = NX_LOG_WARN, log_error = NX_LOG_ERROR;
+    auto load_service(config::PluginSpec const&) -> std::expected<Handle, std::string>;
     auto load_endpoint(config::PluginSpec const&) -> std::expected<Handle, std::string>;
 
     // Scoped to one configuration build. Views retain their parent even if
@@ -134,7 +145,7 @@ export namespace relay::plugin {
 
         // No stop-state allocation on the usual read/write-only handshake.
         std::optional<std::stop_source> wait_stop_;
-        auto handshake(nx_destination& target, Deadline until, std::stop_token parent) -> capy::task<bool> {
+        auto handshake(bool inbound, nx_destination& target, Deadline until, std::stop_token parent) -> capy::task<bool> {
             if (!state_) co_return false;
             std::size_t received = 0;
             ControlBuffer buffer(profile_.handshake_capacity);
@@ -144,6 +155,10 @@ export namespace relay::plugin {
                 auto op = profile_.api->handshake(state_, &target, buffer.get(), profile_.handshake_capacity, received, &count);
                 received = 0;
                 if (op == NX_READY) co_return true;
+                if (op == NX_FINISH && inbound && (profile_.api->capabilities & NX_LOCAL_SERVICE)) {
+                    finished_ = true;
+                    co_return true;
+                }
                 if (op == NX_WAIT) {
                     if (!count || !until || count > std::numeric_limits<std::uint32_t>::max()) co_return false;
                     auto now = std::chrono::steady_clock::now();
@@ -240,7 +255,8 @@ export namespace relay::plugin {
         }
         auto accept(Deadline until, std::stop_token stop) -> capy::task<std::expected<Destination, std::string>> {
             nx_destination d{};
-            if (!co_await handshake(d, until, stop)) co_return std::unexpected("plugin handshake failed");
+            if (!co_await handshake(true, d, until, stop)) co_return std::unexpected("plugin handshake failed");
+            if (finished_) co_return Destination{};
             if (d.network == NX_UDP && (profile_.api->capabilities & NX_DATAGRAMS)) co_return Destination{};
             if (d.network != NX_TCP || (d.family != 4 && d.family != 6 && d.family != 0))
                 co_return std::unexpected("invalid plugin destination");
@@ -272,8 +288,9 @@ export namespace relay::plugin {
                     std::ranges::copy(target.address().to_v4().to_bytes(), d.host);
                 }
             }
-            co_return co_await handshake(d, until, stop);
+            co_return co_await handshake(false, d, until, stop);
         }
+        auto served_locally() const noexcept -> bool { return finished_; }
         auto cancel_wait() noexcept -> void { if (wait_stop_) wait_stop_->request_stop(); }
         auto cancel() noexcept -> void { cancel_wait(); raw_.cancel(); }
         auto send(Input in, Deadline until = {}) -> capy::task<bool> {

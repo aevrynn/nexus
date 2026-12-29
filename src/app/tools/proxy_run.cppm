@@ -150,7 +150,6 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
         if (!shared_outbounds) return log_failure(logs,logging::Domain::proxy,"listener configuration failed",shared_outbounds.error());
         auto dns_transports=cli::prepare_dns_transports(*config,{},*shared_outbounds,1);
         if(!dns_transports) {return log_failure(logs,logging::Domain::core,"proxy configuration failed",dns_transports.error());}
-        if(auto supported=hy2.configure_outbound(*config);!supported){return log_failure(logs,logging::Domain::core,"proxy configuration failed",supported.error());}
         hy2.resize(config->inbounds.size());masque.resize(config->inbounds.size());tuic.resize(config->inbounds.size());tun.resize(config->inbounds.size());
         if (auto ok = init_run_listeners(*config, workers, listeners, shared_io, &shared_pool); !ok) return log_failure(logs,logging::Domain::core,"cannot initialize proxy",ok.error());
         if (auto pipes=config->tcp_splice_pipes.value_or(default_tcp_splice_pipes()); pipes && !configure_splice(listeners,pipes)) return log_failure(logs,logging::Domain::core,"cannot configure TCP splice");

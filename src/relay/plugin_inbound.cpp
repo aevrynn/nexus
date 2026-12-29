@@ -117,7 +117,7 @@ namespace relay {
         } finish{session};
         PluginConnection incoming(session.client, profile);
         auto accepted = co_await incoming.stream.accept(session.handshake_deadline, session.stop.get_token());
-        if (!accepted || session.closed) co_return;
+        if (!accepted || session.closed || incoming.stream.served_locally()) co_return;
         auto user = incoming.stream.principal();
         if (!user || (!user->empty() && !session.admit_principal(*user))) {
             (void)co_await incoming.stream.reply(false, session.handshake_deadline);

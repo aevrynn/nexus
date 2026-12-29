@@ -31,9 +31,9 @@ namespace relay {
         : previous(std::exchange(g_network_change_reap, active)) {}
     ScopedNetworkChangeReap::~ScopedNetworkChangeReap() noexcept { g_network_change_reap = previous; }
 
-    ScopedOutboundLoadCache::ScopedOutboundLoadCache() noexcept {
+    ScopedOutboundLoadCache::ScopedOutboundLoadCache([[maybe_unused]] bool enabled) noexcept {
 #ifdef NEXUS_ENABLE_VLESS
-        state_ = begin_vless_load_cache();
+        if (enabled) state_ = begin_vless_load_cache();
 #endif
     }
     ScopedOutboundLoadCache::~ScopedOutboundLoadCache() noexcept {
@@ -425,4 +425,35 @@ namespace relay {
 #endif
     }
 
+#ifdef MCPP_FEATURE_XHTTP_VLESS
+    auto Server::prepare_xhttp3(std::string_view certificate, std::string_view key, std::span<std::string const> users,
+        std::span<std::string const> names, xhttp::Profile transport) -> std::expected<void, std::string> {
+        auto listener = make_vless_h3(*this, certificate, key, users, names, std::move(transport), inbound_tls_runtime);
+        if (!listener) return std::unexpected(listener.error());
+        xhttp3_inbound = std::move(*listener);
+        vless_xhttp_inbound = true;
+        return {};
+    }
+
+    auto Server::start_xhttp3(corosio::endpoint endpoint) -> std::expected<std::uint16_t,std::error_code> {
+        if (admission) return std::unexpected(std::make_error_code(std::errc::operation_not_supported));
+        if (auto active=activate_context();!active) {stop();return std::unexpected(active.error());}
+        try {
+            if (auto owner=xhttp3_inbound->restart_owner()) xhttp3_inbound=std::move(owner);
+            auto bound=xhttp3_inbound->start(endpoint);
+            if (!bound) {stop();return std::unexpected(bound.error());}
+            bound_listener=*bound;
+            inbound_type=Inbound::vless;
+            accepting=true;
+            return bound->port();
+        } catch (...) {
+            stop();
+            throw;
+        }
+    }
+
+    auto Server::drain_xhttp3() noexcept -> void {if (xhttp3_inbound) xhttp3_inbound->drain();}
+    auto Server::stop_xhttp3() noexcept -> void {if (xhttp3_inbound) xhttp3_inbound->stop();}
+    auto Server::xhttp3_drained() const noexcept -> bool {return !xhttp3_inbound || xhttp3_inbound->drained();}
+#endif
 }

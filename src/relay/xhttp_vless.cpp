@@ -172,6 +172,9 @@ namespace relay {
         }
     }
 
+#ifdef NEXUS_PROTOCOL_MODULES
+#define make_vless_xhttp_factory nx_vless_xhttp
+#endif
     auto make_vless_xhttp_factory(std::string_view host,std::uint16_t port,std::string_view uuid,std::string_view server_name,
         std::string_view ca,TlsKeyExchange exchange,std::optional<std::size_t> bootstrap,std::uint32_t timeout,
         TcpSocketOptions options,xhttp::Profile transport,TlsFingerprint fingerprint,std::optional<std::uint16_t> record_size,std::optional<Reality> reality,std::span<std::array<std::uint8_t,32> const> pins,QuicEchOptions const& ech,bool dns_available)

@@ -226,6 +226,9 @@ namespace relay {
     auto make_vless_enc_factory(vless::detail::ClientProfile&&, std::optional<std::size_t>, std::uint32_t,
                                 TcpSocketOptions const&, bool, bool, bool, quic_ech::Profile&&) -> TunnelFactory;
 
+#ifdef NEXUS_PROTOCOL_MODULES
+#define make_vless_factory nx_vless
+#endif
     auto make_vless_factory(std::string_view host, std::uint16_t port, std::string_view uuid_file,
                             std::string_view server_name, std::string_view ca_file, TlsKeyExchange key_exchange, std::optional<std::size_t> bootstrap, std::optional<Reality> reality, bool vision, std::uint32_t timeout_ms, TcpSocketOptions tcp_options, std::optional<HttpUpgradeTransport> transport, std::optional<GrpcTransport> grpc, bool fast_open, TlsFingerprint fingerprint, std::optional<std::uint16_t> record_size_limit, bool packetaddr, bool fixed_udp, std::span<std::array<std::uint8_t, 32> const> pins, QuicEchOptions const& ech, bool dns_available, config::OutboundTlsFragment const& tls_fragment, std::span<std::string const> alpn, std::string_view encryption, std::optional<net::finalmask::Config> finalmask)
         -> std::expected<TunnelFactory, std::string> {
@@ -286,6 +289,14 @@ namespace relay {
         factory.packet_dual_family = packetaddr; factory.packet_fixed_peer = fixed_udp;
         factory.pinned_egress = PinnedEgress::from(tcp_options.binding); return factory;
     }
+#ifdef NEXUS_PROTOCOL_MODULES
+    auto nx_vless_cache(void* previous) noexcept -> void* {
+        if (!previous) return new (std::nothrow) Profile::LoadScope();
+        delete static_cast<Profile::LoadScope*>(previous);
+        return nullptr;
+    }
+#else
     auto begin_vless_load_cache() noexcept -> void* { return new (std::nothrow) Profile::LoadScope(); }
     auto end_vless_load_cache(void* p) noexcept -> void { delete static_cast<Profile::LoadScope*>(p); }
+#endif
 }

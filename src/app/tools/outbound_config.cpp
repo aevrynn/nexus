@@ -146,13 +146,12 @@ namespace cli {
         auto const proxies=config.proxy_count();
         server.reserve_outbounds(proxies+config.routable_endpoint_count());
         OutboundRegistration registration{server};
-        relay::ScopedOutboundLoadCache load_cache;
         auto to_kx=[](config::TlsKeyExchange k) {
             return k==config::TlsKeyExchange::x25519 ? relay::TlsKeyExchange::x25519 :
                 k==config::TlsKeyExchange::x25519_mlkem768 ? relay::TlsKeyExchange::x25519_mlkem768 :
                 relay::TlsKeyExchange::x25519_mlkem768_only;
         };
-        for (auto const& named : config.vless_outbounds) {
+        for (relay::ScopedOutboundLoadCache cache(!config.vless_outbounds.empty()); auto const& named : config.vless_outbounds) {
             auto const& outbound=named.config;
             std::optional<relay::Reality> reality;
             if (outbound.reality) reality=relay::Reality{outbound.reality->public_key,outbound.reality->short_id,outbound.reality->mldsa65_verify};

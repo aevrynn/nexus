@@ -3,6 +3,7 @@ import std;
 import cli.proxy_listener;
 import cli.route_files;
 import config;
+import relay;
 import relay.plugin;
 
 export namespace cli {
@@ -27,6 +28,9 @@ export namespace cli {
             if (auto snap=cli::compile_route_snapshot(*cfg,routes,in.name); !snap) return std::unexpected(snap.error());
         }
         if (load_local_plugins) {
+            for (auto const& service : cfg->services.plugins)
+                if (auto loaded = relay::plugin::load_service(service.spec); !loaded)
+                    return std::unexpected(service.name + ": " + loaded.error());
             relay::plugin::EndpointProfiles profiles;
             for (auto const& ep : cfg->endpoints) {
                 if (auto p = std::get_if<config::PluginEndpoint>(&ep.config))
@@ -40,6 +44,8 @@ export namespace cli {
             }
             for (auto const& out : cfg->tcp_proxy_outbounds) {
                 if (!out.config.plugin) continue;
+                if (auto valid = relay::validate_plugin_transport(out.config); !valid)
+                    return std::unexpected(out.name + ": " + valid.error());
                 if (auto loaded = relay::plugin::load(*out.config.plugin, false, out.config.udp); !loaded)
                     return std::unexpected(out.name + ": " + loaded.error());
             }

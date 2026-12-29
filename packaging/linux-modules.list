@@ -4,12 +4,15 @@ nxd-shadowtls.so
 nxd-openconnect.so
 nxd-openvpn.so
 nxd-tor.so
+nxd-derp.so
 nxd-naive.so
 nxd-anytls.so
 nxd-masque.so
 nxd-wireguard.so
 nxd-tailscale.so
 nxd-trojan.so
+nxd-shadowsocks.so
+nxd-vless.so
 nxd-tuic.so
 nxd-hysteria2.so
 nxp-snell.so
@@ -22,5 +25,7 @@ nxp-anytls.so
 nxp-masque.so
 nxp-wireguard.so
 nxp-trojan.so
+nxp-shadowsocks.so
+nxp-vless.so
 nxp-tuic.so
 nxp-hysteria2.so

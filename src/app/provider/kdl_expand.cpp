@@ -204,6 +204,7 @@ namespace provider {
             return name == "auto-detect-interface" || name == "interface" || name == "mark" ||
                    name == "network-type" || name == "network-strategy";
         };
+        std::set<std::string, std::less<>> libraries;
         std::set<std::string> static_outbounds;
         // Appending either missing block may reallocate the document.
         std::optional<std::size_t> outbounds_index, endpoints_index;
@@ -215,7 +216,10 @@ namespace provider {
         };
         for (std::size_t i = 0; i < doc->size(); ++i) {
             auto const& top = (*doc)[i];
-            if (top.name == "outbounds") {
+            if (top.name == "libraries") {
+                for (auto const& entry : top.children)
+                    if (auto name = outbound_name(entry); !name.empty()) libraries.insert(std::move(name));
+            } else if (top.name == "outbounds") {
                 if (!outbounds_index) outbounds_index = i;
                 for (auto const& ch : top.children) scan_existing(ch);
             } else if (top.name == "endpoints") {
@@ -268,7 +272,8 @@ namespace provider {
                 auto sub = glaze::read_kdl_document(kdl);
                 if (!sub || sub->empty()) return provider_error("internal error parsing provider outbound ", orig_tag);
                 for (auto& ob : *sub) {
-                    if (plugin_directive(ob)) return provider_error("provider cannot install a plugin: ", orig_tag);
+                    if (plugin_directive(ob) || libraries.contains(std::string_view(ob.name).substr(0, ob.name.find('.'))))
+                        return provider_error("provider cannot install a plugin: ", orig_tag);
                     if (eff_tag != orig_tag && (ob.name == "outbound" || ob.name == "endpoint") && !ob.arguments.empty())
                         ob.arguments.front().data = eff_tag;
                     if (!local_rename.empty()) {

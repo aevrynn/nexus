@@ -3,12 +3,16 @@ module relay;
 import :tcp_proxy_handshake;
 import :tcp_proxy_impl;
 import :quic_ech;
+import :transport_helpers;
 import std;
 import capy;
 import config;
 import relay.plugin;
 import corosio;
-import net.socket_stream;
+import httpupgrade;
+import httpupgrade.stream;
+import websocket.stream;
+import net.unified_stream;
 import platform.wall_clock;
 import quic.ech_config;
 import tls.byte_stream;
@@ -18,26 +22,47 @@ import tls.fingerprint;
 import tls.profiles;
 
 namespace relay {
+    auto validate_plugin_transport(config::TcpProxyOutbound const& cfg) -> std::expected<void, std::string> {
+        if (cfg.transport) {
+            if (!cfg.tls) return std::unexpected("plugin transport requires authenticated TLS");
+            auto profile = transport_detail::compile_httpupgrade(*cfg.transport, true, cfg.tls->server_name);
+            if (!profile) return std::unexpected(std::move(profile.error()));
+        }
+        return {};
+    }
+
     namespace tcp_proxy_detail {
         struct HttpConnectTlsOps {
             struct Profile {
                 tls::ShapedClientProfile tls;
                 quic_ech::Profile ech;
+                std::unique_ptr<httpupgrade::Profile> transport;
             };
             static constexpr bool supported = true;
 
-            template<class TlsSocket, class Stream>
+            // All carriers share the same TLS and framing instantiations.
+            using TlsSocket = net::UnifiedStreamSocket;
+            using TlsStream = websocket::VlessByteStream<TlsSocket>;
             struct State {
                 DnsSlot ech_dns;
                 std::optional<quic::EchConfig> ech;
                 std::optional<quic::EchConfig> retry_ech;
-                std::optional<net::ByteStreamAdapter<Stream>> tls_fast_open;
+                TlsSocket socket;
                 std::unique_ptr<tls::detail::ClientConnection<TlsSocket>> tls_client;
-                std::unique_ptr<tls::detail::ByteStream<TlsSocket>> tls_stream;
-                std::unique_ptr<plugin::Stream<tls::detail::ByteStream<TlsSocket>>> codec;
+                std::unique_ptr<TlsStream> tls_stream;
+                std::unique_ptr<plugin::Stream<TlsStream>> codec;
             };
 
-            static auto load(config::TcpProxyTls const& tls_cfg, bool dns_available, bool http) -> std::expected<Profile, std::string> {
+            static auto load(config::TcpProxyOutbound const& cfg, bool dns_available) -> std::expected<Profile, std::string> {
+                auto const& tls_cfg = *cfg.tls;
+                std::unique_ptr<httpupgrade::Profile> transport;
+                if (cfg.transport) {
+                    if (!tls_cfg.alpn.empty() && (tls_cfg.alpn.size() != 1 || tls_cfg.alpn.front() != "http/1.1"))
+                        return std::unexpected("plugin transport requires HTTP/1.1 ALPN");
+                    auto compiled = transport_detail::compile_httpupgrade(*cfg.transport, true, tls_cfg.server_name);
+                    if (!compiled) return std::unexpected(compiled.error());
+                    transport = std::make_unique<httpupgrade::Profile>(std::move(*compiled));
+                }
                 if ((tls_cfg.ech.dns || !tls_cfg.ech.config_file.empty()) && tls_cfg.fingerprint == config::TlsFingerprint::tls12)
                     return std::unexpected("HTTP CONNECT ECH requires TLS 1.3");
                 auto ech = quic_ech::Profile::load(tls_cfg.ech, tls_cfg.server_name, dns_available);
@@ -46,7 +71,7 @@ namespace relay {
                 std::vector<std::string_view> custom_protocols;
                 custom_protocols.reserve(tls_cfg.alpn.size());
                 for (auto const& proto : tls_cfg.alpn) custom_protocols.emplace_back(proto);
-                auto protocols = http && custom_protocols.empty()
+                auto protocols = (!cfg.plugin || transport) && custom_protocols.empty()
                     ? std::span<std::string_view const>(default_protocols)
                     : std::span<std::string_view const>(custom_protocols);
                 auto identity = tls::ClientProfile::load(tls_cfg.server_name, tls_cfg.ca_file,
@@ -63,11 +88,10 @@ namespace relay {
                 };
                 auto shaped = tls::ShapedClientProfile::create(std::move(*identity), tls_cfg.fingerprint);
                 if (!shaped) return std::unexpected(shaped.error());
-                return Profile{std::move(*shaped), std::move(*ech)};
+                return Profile{std::move(*shaped), std::move(*ech), std::move(transport)};
             }
 
-            template<class TlsSocket, class Stream>
-            static auto resolve_ech(Session& session, corosio::io_context& context, State<TlsSocket, Stream>& state,
+            static auto resolve_ech(Session& session, corosio::io_context& context, State& state,
                 BasicTcpProxyProfile<Profile> const& profile, Clock::time_point deadline, bool const& canceled)
                 -> capy::task<TunnelConnectResult> {
                 if (!profile.tls_profile) co_return TunnelConnectResult::connected;
@@ -79,9 +103,8 @@ namespace relay {
                 co_return TunnelConnectResult::connected;
             }
 
-            template<bool FastOpen, class Socket, class Stream, class TlsSocket>
-            static auto handshake_and_connect(Session& session, State<TlsSocket, Stream>& state,
-                Socket* raw_socket, Stream& stream, BasicTcpProxyProfile<Profile> const& profile,
+            static auto handshake_and_connect(Session& session, State& state,
+                BasicTcpProxyProfile<Profile> const& profile,
                 corosio::endpoint target, std::string& buffered, Clock::time_point deadline,
                 std::string_view domain, bool const& canceled, bool packets) -> capy::task<bool> {
                 using std::chrono::duration_cast;
@@ -94,11 +117,8 @@ namespace relay {
                     static_cast<std::uint64_t>(end), verified, std::span<std::uint8_t const>{},
                     state.ech ? &*state.ech : nullptr);
                 if (!handshake) co_return false;
-                TlsSocket* socket = nullptr;
-                if constexpr (FastOpen) socket = &state.tls_fast_open.emplace(stream);
-                else socket = raw_socket;
                 state.tls_client = std::make_unique<tls::detail::ClientConnection<TlsSocket>>(
-                    *socket, std::move(*handshake));
+                    state.socket, std::move(*handshake));
                 auto authenticated = co_await state.tls_client->start();
                 if (!authenticated || canceled || session.closed) {
                     if (!canceled && !session.closed && state.ech && state.tls_client) {
@@ -109,35 +129,38 @@ namespace relay {
                 }
                 auto* application = state.tls_client->application();
                 if (!application) co_return false;
-                state.tls_stream = std::make_unique<tls::detail::ByteStream<TlsSocket>>(*application);
-                (void)state.tls_stream->try_enable_ktls();
+#ifdef NEXUS_ENABLE_KTLS
+                if (!profile.tls_profile->transport) (void)application->try_enable_ktls();
+#endif
+                state.tls_stream = std::make_unique<TlsStream>(*application);
+                if (auto const& upgrade = profile.tls_profile->transport) {
+                    if (!co_await transport_detail::handshake_ws_or_hu(*state.tls_stream, *upgrade, deadline) ||
+                        canceled || session.closed) co_return false;
+                }
                 if (profile.plugin_profile) {
-                    state.codec = std::make_unique<plugin::Stream<tls::detail::ByteStream<TlsSocket>>>(
+                    state.codec = std::make_unique<plugin::Stream<TlsStream>>(
                         *profile.plugin_profile, *state.tls_stream);
                     co_return co_await state.codec->connect(target, domain, packets, deadline, session.stop.get_token());
                 }
                 co_return co_await http_connect(*state.tls_stream, profile, target, buffered, deadline, domain);
             }
 
-            template<class TlsSocket, class Stream>
-            static auto take_ech_retry(State<TlsSocket, Stream>& state) noexcept -> bool {
+            static auto take_ech_retry(State& state) noexcept -> bool {
                 if (!state.retry_ech) return false;
                 state.ech = std::move(state.retry_ech);
                 state.retry_ech.reset();
                 state.codec.reset();
                 state.tls_stream.reset();
                 state.tls_client.reset();
-                state.tls_fast_open.reset();
+                state.socket.reset();
                 return true;
             }
 
-            template<class TlsSocket, class Stream>
-            static auto active(State<TlsSocket, Stream> const& state) noexcept -> bool {
+            static auto active(State const& state) noexcept -> bool {
                 return static_cast<bool>(state.tls_stream);
             }
 
-            template<class TlsSocket, class Stream>
-            static auto cancel(State<TlsSocket, Stream>& state) noexcept -> bool {
+            static auto cancel(State& state) noexcept -> bool {
                 state.ech_dns.cancel();
                 if (state.codec) state.codec->cancel_wait();
                 if (state.tls_stream) {
@@ -151,13 +174,11 @@ namespace relay {
                 return false;
             }
 
-            template<class TlsSocket, class Stream>
-            static auto send(State<TlsSocket, Stream>& state, std::span<std::uint8_t const> bytes) -> capy::task<bool> {
+            static auto send(State& state, std::span<std::uint8_t const> bytes) -> capy::task<bool> {
                 return state.codec ? state.codec->send(bytes) : state.tls_stream->send(bytes);
             }
 
-            template<class TlsSocket, class Stream>
-            static auto read(State<TlsSocket, Stream>& state, std::span<std::uint8_t> bytes)
+            static auto read(State& state, std::span<std::uint8_t> bytes)
                 -> capy::task<std::expected<std::size_t, std::string>> {
                 if (state.codec) co_return co_await state.codec->read(bytes);
                 auto count = co_await state.tls_stream->read(bytes);
@@ -165,8 +186,7 @@ namespace relay {
                 co_return *count;
             }
 
-            template<class TlsSocket, class Stream>
-            static auto close_output(State<TlsSocket, Stream>& state) -> capy::task<bool> {
+            static auto close_output(State& state) -> capy::task<bool> {
                 return state.codec ? state.codec->close_output() : state.tls_stream->close_output();
             }
         };

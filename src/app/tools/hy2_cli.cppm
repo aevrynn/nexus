@@ -33,7 +33,6 @@ export namespace cli::hy2_enabled {
         Runtime(Runtime const&)=delete;auto operator=(Runtime const&)->Runtime& = delete;
         ~Runtime();
         auto resize(std::size_t) -> void;
-        auto configure_outbound(config::Config const&) -> std::expected<void,std::string>;
         auto configure(std::size_t,config::InboundConfig const&,std::shared_ptr<void> const& acme_credential={},
             cli::CertReloaderHub* cert_reloaders=nullptr,logging::Runtime const* logs=nullptr) -> std::expected<void,std::string>;
         auto start(std::size_t,relay::Server&,std::uint16_t,bool,unsigned) -> std::expected<std::uint16_t,std::string>;

@@ -8,7 +8,7 @@ Nexus 是用 C++26 编写的代理内核和多端客户端。独立内核 `nxd` 
 
 以下命令从仓库根目录运行，假设已将匹配当前平台的 `nxd` 可执行文件放在该目录。其他安装位置请替换 `./nxd`。
 
-Linux 压缩包请保留 `bin/` 的目录结构。Snell、SSH、ShadowTLS、OpenConnect、OpenVPN、AnyTLS、Naive、MASQUE、Tor、Trojan、TUIC 出站、Hysteria 2 出站、WireGuard 和 Tailscale 按需加载同批构建的 `nxd-*.so`。使用包管理器安装时由软件包配置模块路径。参见[协议插件](docs/reference/protocol-plugins.md)。
+Linux 压缩包请保留 `bin/` 的目录结构。Snell、SSH、ShadowTLS、OpenConnect、OpenVPN、AnyTLS、Naive、MASQUE、Tor、Trojan、TUIC、Hysteria 2、Shadowsocks、VLESS、DERP、WireGuard 和 Tailscale 按需加载同批构建的 `nxd-*.so`。使用包管理器安装时由软件包配置模块路径。参见[协议插件](docs/reference/protocol-plugins.md)。
 
 ```bash
 ./nxd version --json
@@ -32,7 +32,7 @@ Linux 压缩包请保留 `bin/` 的目录结构。Snell、SSH、ShadowTLS、Open
 
 Linux 发布包动态链接 glibc 2.39 或更高版本，使用系统分配器。安装前可以用 `getconf GNU_LIBC_VERSION` 核对版本。自行构建见 [Linux 构建与发布](docs/build/mcpp-workspace.md#linux-glibc-构建与发布)。
 
-Linux、Windows 和 macOS 的本地原生配置可使用[协议插件](docs/reference/protocol-plugins.md)。Android 和 iOS 只使用内置协议。
+Linux、Windows 和 macOS 的本地原生配置可使用[协议插件](docs/reference/protocol-plugins.md)。Android 和 iOS 把选定协议随应用签名分发，配置只引用内置实现。详见[移动端分发](docs/reference/protocol-plugins.md#移动端分发)。
 
 含 `proxy-providers` 或策略组 `use` 的清单先用 `nxc provider sync -c manifest.kdl -o config.kdl` 生成原生配置，再交给 `nxd check` 和 `nxd run`。macOS、Windows 独立命令行版和默认开发构建使用 `nxd` 执行管理命令。
 

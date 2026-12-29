@@ -277,6 +277,9 @@ namespace relay {
             auto download() -> capy::task<bool> { return relay_ ? relay_->download(session_.traffic_delivery()) : Session::unavailable_transfer(); }
         };
     }
+#ifdef NEXUS_PROTOCOL_MODULES
+#define make_shadowsocks_factory nx_shadowsocks
+#endif
     auto make_shadowsocks_factory(std::string_view host,std::uint16_t port,std::span<std::uint8_t const> key,std::optional<std::size_t> bootstrap,bool udp_over_tcp,std::uint32_t timeout_ms,TcpSocketOptions tcp_options,bool fast_open,
         std::span<std::array<std::uint8_t,32> const> identities,ShadowsocksCipher cipher,bool udp_native)
         -> std::expected<TunnelFactory,std::string> {

@@ -28,7 +28,7 @@ import :xhttp_http3_server;
 import :quic_retry_inbound;
 
 namespace relay {
-    class Xhttp3Inbound {
+    class Xhttp3Listener final : public Xhttp3Inbound {
         using Profile = vless_xhttp::InboundProfile;
         using Registry = quic::CidRegistry<0, 8>;
         using Hooks = vless_xhttp::Http3Streams<Registry, true, 16>;
@@ -39,7 +39,7 @@ namespace relay {
         static constexpr std::size_t capacity = 0;
 
         struct Bundle {
-            Xhttp3Inbound& owner;
+            Xhttp3Listener& owner;
             quic::SessionHandle id;
             Session parent;
             std::optional<tls::ServerCredential> dynamic_credential;
@@ -50,7 +50,7 @@ namespace relay {
             Native session;
             bool working = false;
 
-            Bundle(Xhttp3Inbound& listener, Registry& registry, quic::SessionHandle handle, Endpoint const& peer,
+            Bundle(Xhttp3Listener& listener, Registry& registry, quic::SessionHandle handle, Endpoint const& peer,
                    SessionQuota::Lease lease, std::optional<tls::ServerCredential> dyn_cred)
                 : owner(listener), id(handle), parent(owner.context_), dynamic_credential(std::move(dyn_cred)),
                   tls(dynamic_credential ? *dynamic_credential : *owner.credential_, owner.alpn_),
@@ -100,7 +100,7 @@ namespace relay {
         };
         using Transport = quic::TransportProfile<Hooks::stream_capacity(), vless_xhttp::h3_window>;
         using Factory = quic_inbound_detail::RetrySessionFactory<
-            Xhttp3Inbound, Native, std::unique_ptr<Bundle>, Transport, capacity>;
+            Xhttp3Listener, Native, std::unique_ptr<Bundle>, Transport, capacity>;
         using Port = quic::DatagramPort<Factory, capacity, 8, 8, true>;
         using Driver = net::DatagramDriver<Port>;
         friend Factory;
@@ -161,32 +161,31 @@ namespace relay {
             }
         }
     public:
-        Xhttp3Inbound(Server& server, std::unique_ptr<Profile> profile, std::optional<tls::ServerCredential> credential,
+        Xhttp3Listener(Server& server, std::unique_ptr<Profile> profile, std::optional<tls::ServerCredential> credential,
                       std::shared_ptr<tls::AtomicServerCredential> atomic_credential = {}, std::string alpn = "h3")
             : server_(server), context_(server.executor_context()), profile_(std::move(profile)),
               credential_(std::move(credential)), atomic_credential_(std::move(atomic_credential)),
               alpn_(alpn.empty() ? "h3" : std::move(alpn)), socket_(context_) { transport_.enable_datagrams = false; }
-        ~Xhttp3Inbound() { stop(); }
-        auto restart_owner() -> std::shared_ptr<Xhttp3Inbound> {
+        ~Xhttp3Listener() override { stop(); }
+        auto restart_owner() -> std::shared_ptr<Xhttp3Inbound> override {
             if (!stopped_) return {};
-            return std::make_shared<Xhttp3Inbound>(server_, std::move(profile_), std::move(credential_),
+            return std::make_shared<Xhttp3Listener>(server_, std::move(profile_), std::move(credential_),
                 std::move(atomic_credential_), alpn_);
         }
-        template<class Failure>
-        auto start(Endpoint endpoint, Failure failure) -> std::expected<Endpoint, std::error_code> {
+        auto start(Endpoint endpoint) -> std::expected<Endpoint, std::error_code> override {
             return quic_inbound_detail::start_udp_retry_driver(
                 factory_.retry, socket_, context_, driver_, local_, running_, stopped_,
-                [this]() noexcept { stop(); }, endpoint, std::move(failure));
+                [this]() noexcept { stop(); }, endpoint, [this] { server_.record_failure({FailureKind::accept_task,{}}); });
         }
-        auto drain() noexcept -> void {
+        auto drain() noexcept -> void override {
             draining_ = true;
             driver_.notify();
         }
-        auto drained() const noexcept -> bool {
+        auto drained() const noexcept -> bool override {
             return !running_ && !driver_.running() &&
                    std::ranges::none_of(factory_.sessions, [](auto const& s) { return static_cast<bool>(s); });
         }
-        auto stop() noexcept -> void {
+        auto stop() noexcept -> void override {
             if (std::exchange(stopped_, true)) return;
             draining_ = true;
             for (auto& session : factory_.sessions) if (session) session->stop();

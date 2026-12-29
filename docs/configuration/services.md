@@ -163,3 +163,7 @@ services {
 | `key-exchange` | 否 | `"x25519"` \| `"x25519-mlkem768"` \| `"x25519-mlkem768-only"` | `"x25519"` | — |
 | `record-size-limit` | 否 | `64..16385` | 未设置 | 仅 `http/1.1` / `h2`。 |
 | `ech-config-file` / `max-udp-payload-size` / `disable-path-mtu-discovery` | 否 | 绝对路径 / `1200..1500` / `#bool` | 未设置 / `#false` | **仅 `protocol "h3"`**。 |
+
+### 原生插件服务
+
+在 `services` 中使用 `库名 "实例名"` 或 `库名.协议名 "实例名"` 引用顶层 `libraries` 声明的库。`options` 按描述符传递字符串或 KDL 块。服务名不能重复。仅加载受信任的本地库，配置检查也会运行库代码。详见[服务生命周期](../reference/protocol-plugins.md#服务与原生数据报)。

@@ -1,5 +1,8 @@
 module cli.hy2_enabled;
 import std;
+#ifdef NEXUS_PROTOCOL_MODULES
+import cli.quic_dispatch;
+#endif
 import config;
 import relay;
 import relay.hysteria2_host;
@@ -18,7 +21,6 @@ import corosio;
 namespace cli::hy2_enabled {
     Runtime::~Runtime(){stop();}
     auto Runtime::resize(std::size_t count)->void {profiles_.resize(count);}
-    auto Runtime::configure_outbound(config::Config const&)->std::expected<void,std::string> {return {};}
     auto Runtime::configure(std::size_t index,config::InboundConfig const& entry,
         std::shared_ptr<void> const& acme_credential,cli::CertReloaderHub* cert_reloaders,logging::Runtime const* logs)->std::expected<void,std::string> {
         if(!entry.hysteria2)return {};
@@ -126,3 +128,11 @@ namespace cli::hy2_enabled {
         try{if(!failure_ && !healthy())failure_=failure();}catch(...){}
     }
 }
+
+#ifdef NEXUS_PROTOCOL_MODULES
+namespace cli {
+    auto nx_hysteria2_inbound(std::size_t count) -> std::unique_ptr<quic_dispatch::Listener> {
+        return std::make_unique<quic_dispatch::Adapter<hy2_enabled::Runtime>>(count);
+    }
+}
+#endif

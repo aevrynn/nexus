@@ -153,20 +153,29 @@ check_linux_runtime_elf() {
     _check_linux_module_api "$bin" "$dir/$program-shadowtls.so" nx_shadowtls nx_shadowtls_inbound || return 1
     _check_linux_module_api "$bin" "$dir/$program-openconnect.so" nx_openconnect nx_openconnect_raw || return 1
     local -a vpn_entries=(nx_openvpn nx_openvpn_raw) anytls_entries=(nx_anytls) naive_entries=(nx_naive)
-    local -a trojan_entries=(nx_trojan)
+    local -a ss_entries=(nx_shadowsocks) vless_entries=(nx_vless nx_vless_cache nx_vless_xhttp)
+    local -a trojan_entries=(nx_trojan) tuic_entries=(nx_tuic) hysteria2_entries=(nx_hysteria2) masque_entries=(nx_masque)
     if [[ "$program" == nxd ]]; then
         vpn_entries+=(nx_openvpn_server)
         anytls_entries+=(nx_anytls_inbound)
         trojan_entries+=(nx_trojan_inbound)
+        ss_entries+=(nx_shadowsocks_inbound nx_shadowsocks_udp)
+        vless_entries+=(nx_vless_inbound nx_vless_xhttp_inbound nx_vless_h3)
+        tuic_entries+=(nx_tuic_inbound)
+        hysteria2_entries+=(nx_hysteria2_inbound)
+        masque_entries+=(nx_masque_inbound)
         naive_entries+=(nx_naive_h2_inbound)
         _check_linux_module_api "$bin" "$dir/$program-tailscale.so" nx_tailscale nx_tailscale_system || return 1
+        _check_linux_module_api "$bin" "$dir/$program-derp.so" nx_derp nx_derp_port nx_derp_stun nx_derp_key || return 1
         _check_linux_module_api "$bin" "$dir/$program-tor.so" nx_tor nx_tor_service nx_tor_signal nx_tor_bootstrap || return 1
     fi
+    _check_linux_module_api "$bin" "$dir/$program-shadowsocks.so" "${ss_entries[@]}" || return 1
+    _check_linux_module_api "$bin" "$dir/$program-vless.so" "${vless_entries[@]}" || return 1
     _check_linux_module_api "$bin" "$dir/$program-trojan.so" "${trojan_entries[@]}" || return 1
-    _check_linux_module_api "$bin" "$dir/$program-tuic.so" nx_tuic || return 1
-    _check_linux_module_api "$bin" "$dir/$program-hysteria2.so" nx_hysteria2 || return 1
+    _check_linux_module_api "$bin" "$dir/$program-tuic.so" "${tuic_entries[@]}" || return 1
+    _check_linux_module_api "$bin" "$dir/$program-hysteria2.so" "${hysteria2_entries[@]}" || return 1
     _check_linux_module_api "$bin" "$dir/$program-wireguard.so" nx_wireguard nx_wireguard_raw || return 1
-    _check_linux_module_api "$bin" "$dir/$program-masque.so" nx_masque || return 1
+    _check_linux_module_api "$bin" "$dir/$program-masque.so" "${masque_entries[@]}" || return 1
     _check_linux_module_api "$bin" "$dir/$program-anytls.so" "${anytls_entries[@]}" || return 1
     _check_linux_module_api "$bin" "$dir/$program-naive.so" "${naive_entries[@]}" || return 1
     _check_linux_module_api "$bin" "$dir/$program-openvpn.so" "${vpn_entries[@]}"

@@ -273,6 +273,9 @@ namespace relay {
         std::optional<net::finalmask::Config>)
         -> std::expected<InboundFactory, std::string>;
 
+#ifdef NEXUS_PROTOCOL_MODULES
+#define make_vless_inbound_factory nx_vless_inbound
+#endif
     auto make_vless_inbound_factory(std::string_view certificate,std::string_view key,std::span<std::string const> users, bool vision, std::optional<RealityInbound> reality_config,std::span<std::string const> names,std::optional<HttpUpgradeTransport> transport,std::optional<GrpcTransport> grpc,std::optional<config::InboundMultiplexConfig> multiplex,InboundTlsRuntime const& tls_rt,std::string_view decryption,std::optional<net::finalmask::Config> finalmask,std::span<std::uint8_t const> user_vision)
         -> std::expected<InboundFactory,std::string> {
         bool const any_vision = vision || std::ranges::any_of(user_vision, [](std::uint8_t v) noexcept { return v != 0; });

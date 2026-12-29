@@ -1,5 +1,8 @@
 module cli.tuic_enabled;
 import std;
+#ifdef NEXUS_PROTOCOL_MODULES
+import cli.quic_dispatch;
+#endif
 import config;
 import relay;
 import relay.tuic_host;
@@ -111,3 +114,11 @@ namespace cli::tuic_enabled {
         for (auto& p : profiles_) if (p && p->host) p->host->stop();
     }
 }
+
+#ifdef NEXUS_PROTOCOL_MODULES
+namespace cli {
+    auto nx_tuic_inbound(std::size_t count) -> std::unique_ptr<quic_dispatch::Listener> {
+        return std::make_unique<quic_dispatch::Adapter<tuic_enabled::Runtime>>(count);
+    }
+}
+#endif

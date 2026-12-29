@@ -2,6 +2,7 @@
 #define NEXUS_PROTOCOL_RUNTIME_H
 #include <stddef.h>
 #include <stdint.h>
+#include "protocol_buffer.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -25,6 +26,60 @@ typedef struct nx_ip_address {
 typedef void (*nx_task_done)(void *user, uint64_t task, uint64_t generation,
                             int status, const nx_ip_address *addresses, size_t count);
 
+#define NX_UDP_ABI 1u
+#define NX_UDP_BATCH_MAX 32u
+#define NX_UDP_GRO 1u
+
+typedef struct nx_udp_packet {
+    uint64_t lease;
+    nx_buffer buffer;
+    nx_ip_address peer;
+    uint16_t port; /* host order */
+    /* 0 for a single datagram. Otherwise split the payload at this stride,
+       including a possibly short final datagram. */
+    uint16_t segment_size;
+    uint32_t scope_id; /* IPv6 interface index */
+} nx_udp_packet;
+
+/* Exactly one deferred callback per accepted task, on the owning worker.
+   packets is borrowed for this callback only. count is the completed prefix,
+   even on error or cancellation. For a segmented send the returned length
+   is the accepted byte prefix. Never resend that prefix. All submitted leases
+   become writable and releasable again before the callback. */
+typedef void (*nx_udp_done)(void *user, uint64_t task, uint64_t generation,
+                           int status, const nx_udp_packet *packets, size_t count);
+
+typedef struct nx_udp_v1 {
+    uint32_t version, size;
+    /* Scope-local direct socket, family 4 or 6. Uses host binding and port
+       policy. Returns 0 on failure. Optional local_port receives the bound
+       port. NX_UDP_GRO opts into coalesced receive when available. */
+    uint64_t (*open)(nx_task_scope *, uint64_t generation, uint8_t family,
+                     uint32_t flags, uint16_t *local_port);
+    /* Closes admission and cancels both directions. Network change and
+       shutdown retire all sockets automatically. */
+    int (*close)(nx_task_scope *, uint64_t socket_id);
+    /* borrow initializes a packet with at least capacity (1..65536) bytes of
+       uninitialized storage. Release each lease once. Storage belongs to the
+       scope until release or drained. Neither operation accepts a busy lease.
+       Do not change lease, base or capacity. Return 1 for success, else 0. */
+    int (*borrow)(nx_task_scope *, size_t capacity, nx_udp_packet *out);
+    int (*release)(nx_task_scope *, uint64_t lease);
+    /* One send and one receive at a time per socket. Standard runtime task
+       IDs, cancellation and generation rules apply. timeout_ms > 0. Descriptors
+       are copied, payloads are pinned (do not access until completion). Submit
+       1..NX_UDP_BATCH_MAX distinct leases. Send a single segmented packet or
+       an array of independent datagrams. Receive fills the available space
+       after offset, returns ready packets without waiting to fill the batch,
+       and fails on truncation. Use 65536 bytes for GRO. */
+    uint64_t (*send)(nx_task_scope *, uint64_t generation, uint64_t socket_id,
+                     const nx_udp_packet *, size_t count, uint32_t timeout_ms,
+                     nx_udp_done done, void *user);
+    uint64_t (*receive)(nx_task_scope *, uint64_t generation, uint64_t socket_id,
+                        const nx_udp_packet *, size_t count, uint32_t timeout_ms,
+                        nx_udp_done done, void *user);
+} nx_udp_v1;
+
 typedef struct nx_runtime_v1 {
     uint32_t version, size;
     /* Use only on the owning executor, from lifecycle or completion callbacks.
@@ -41,6 +96,8 @@ typedef struct nx_runtime_v1 {
     /* Returns 1 if cancellation was requested, 0 for an unknown or finished
        task. The caller retains user storage until completion. */
     int (*cancel)(nx_task_scope *scope, uint64_t task);
+    /* Check runtime size before reading this optional tail. */
+    const nx_udp_v1 *udp;
 } nx_runtime_v1;
 
 /* One scope per configured identity and active relay worker. Different

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Link matching optional protocol modules from the same LLVM objects as the host."""
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 import argparse
 import hashlib
 import json
@@ -52,6 +53,8 @@ def link(record, program, output, profile):
         "ssh": ("nx_ssh",),
         "anytls": ("nx_anytls",),
         "trojan": ("nx_trojan",),
+        "shadowsocks": ("nx_shadowsocks",),
+        "vless": ("nx_vless", "nx_vless_cache", "nx_vless_xhttp"),
         "tuic": ("nx_tuic",),
         "hysteria2": ("nx_hysteria2",),
         "naive": ("nx_naive",),
@@ -64,15 +67,21 @@ def link(record, program, output, profile):
     if program == "nxd":
         entry_points["openvpn"] += ("nx_openvpn_server",)
         entry_points["tailscale"] = ("nx_tailscale", "nx_tailscale_system")
+        entry_points["derp"] = ("nx_derp", "nx_derp_port", "nx_derp_stun", "nx_derp_key")
         entry_points["tor"] = ("nx_tor", "nx_tor_service", "nx_tor_signal", "nx_tor_bootstrap")
         entry_points["anytls"] += ("nx_anytls_inbound",)
         entry_points["trojan"] += ("nx_trojan_inbound",)
+        entry_points["shadowsocks"] += ("nx_shadowsocks_inbound", "nx_shadowsocks_udp")
+        entry_points["vless"] += ("nx_vless_inbound", "nx_vless_xhttp_inbound", "nx_vless_h3")
+        for name in ("tuic", "hysteria2", "masque"):
+            entry_points[name] += (f"nx_{name}_inbound",)
         entry_points["naive"] += ("nx_naive_h2_inbound",)
     manifest = Path(__file__).resolve().parents[1] / "packaging/linux-modules.list"
     expected = {name for name in manifest.read_text().splitlines() if name.startswith(program + "-")}
     if expected != {f"{program}-{name}.so" for name in entry_points}:
         raise RuntimeError(f"module set for {program} disagrees with packaging manifest")
     groups = {name: [] for name in entry_points}
+    dedicated = {"snell", "ssh", "shadowtls", "trojan", "tuic", "hysteria2"}
     host = []
     for obj in shlex.split(match[1]):
         # Ninja passes only explicit inputs to $in.
@@ -80,18 +89,34 @@ def link(record, program, output, profile):
             break
         leaf = Path(obj).name
         stream = leaf.split(".", 1)[0].split("_", 1)[0]
-        if "/mcpplibs_relay-runtime/" in obj and stream in {"snell", "ssh", "shadowtls", "trojan"}:
+        # The SS user directory is shared with the management API. All native
+        # UDP listener work, including its DNS bindings, belongs to the module.
+        if ("/proxy/shadowsocks/" in obj or "/mcpplibs_ss-udp-runtime/" in obj or
+                "/mcpplibs_dns-group-udp/" in obj or
+                ("/mcpplibs_relay-runtime/" in obj and stream == "shadowsocks" and leaf != "shadowsocks_users.m.o") or
+                ("/src/app/tools/" in obj and leaf in {"udp_cli_runtime.o", "udp_cli_enabled.m.o"})):
+            groups["shadowsocks"].append(obj)
+            continue
+        # XUDP wire and client sessions also serve TUN and other UDP tunnels.
+        # Keep those and the XHTTP configuration parser in the host.
+        if (("/proxy/vless/" in obj and ("/xudp/" not in obj or leaf.startswith("server_"))) or
+                ("/transport/xhttp/" in obj and leaf.split(".", 1)[0] in {"client", "server", "xmux"}) or
+                ("/mcpplibs_relay-runtime/" in obj and
+                 (stream in {"vless", "xhttp"} or leaf.startswith(("grpc_vless", "reality_tcp_server."))))):
+            groups["vless"].append(obj)
+            continue
+        if "/mcpplibs_relay-runtime/" in obj and stream in dedicated:
             groups[stream].append(obj)
-        elif "/proxy/" in obj and Path(obj).parent.name in {"snell", "ssh", "shadowtls", "trojan"}:
+        elif "/proxy/" in obj and Path(obj).parent.name in dedicated:
             groups[Path(obj).parent.name].append(obj)
-        # TUIC and Hysteria 2 listeners share wire and transport code with
-        # clients. Move only the dialers, their pools and client-only objects.
-        elif ("/mcpplibs_relay-runtime/" in obj and leaf == "tuic.o") or (
-                "/proxy/tuic/" in obj and leaf in {"client.m.o", "client_profile.o", "udp_inbox.m.o"}):
-            groups["tuic"].append(obj)
-        elif ("/mcpplibs_relay-runtime/" in obj and leaf in {"hysteria2_outbound.o", "hysteria2_outbound_pool.m.o"}) or (
-                "/proxy/hysteria2/" in obj and leaf in {"client.m.o", "client_profile.m.o", "client_profile.o"}):
-            groups["hysteria2"].append(obj)
+        elif program == "nxd" and "/src/app/tools/" in obj and leaf.startswith(("tuic_cli.", "hy2_cli.")):
+            groups["tuic" if leaf.startswith("tuic") else "hysteria2"].append(obj)
+        # CONNECT-IP system TUN uses the client sessions in the host. Only
+        # move the server side of these libraries alongside the MASQUE adapter.
+        elif program == "nxd" and (("/src/app/tools/" in obj and leaf.startswith(("masque_cli.", "masque_ip_server"))) or
+                ("/vpn/masque/" in obj and leaf.split(".", 1)[0] in {
+                    "connect_udp", "target", "udp_owner", "bearer", "ip_server", "server", "config", "host", "listener"})):
+            groups["masque"].append(obj)
         elif "/mcpplibs_relay-runtime/" in obj and leaf in {"anytls.o", "anytls_grpc.m.o", "anytls_inbound.o"}:
             groups["anytls"].append(obj)
         elif "/proxy/anytls/" in obj and leaf in {"auth.m.o", "writer.m.o", "session.m.o", "connection.m.o", "client.m.o"}:
@@ -100,6 +125,8 @@ def link(record, program, output, profile):
             groups["naive"].append(obj)
         elif "/endpoints/" in obj and leaf in {"masque_outbound.o", "masque_common.m.o", "masque_ip_tunnel.m.o"}:
             groups["masque"].append(obj)
+        elif program == "nxd" and leaf in {"svc_derp.o", "svc_derp_support.m.o", "derp_server.o", "derp_server.m.o"}:
+            groups["derp"].append(obj)
         elif program == "nxd" and (obj.endswith("/src/app/tools/svc_tor.o") or
                                    ("/mcpplibs_relay-runtime/" in obj and leaf in {"tor_tunnel.o", "tor_outbound.o", "tor_outbound.m.o"})):
             groups["tor"].append(obj)
@@ -108,8 +135,8 @@ def link(record, program, output, profile):
         elif ("/endpoints/" in obj and leaf in {"wireguard_outbound.o", "wireguard_udp.m.o", "wireguard_detour.m.o"}) or (
                 "/vpn/wireguard/" in obj and (program == "nxp" or leaf.startswith("multi_peer_"))):
             groups["wireguard"].append(obj)
-        # Keep the endpoint registry, DNS, certificates and standalone DERP
-        # service in the host. The module owns the live identity and exit views.
+        # Keep the endpoint registry, DNS and certificates
+        # in the host. The module owns the live identity and exit views.
         elif program == "nxd" and (("/src/app/tools/tailscale_" in obj and (
                 leaf == "tailscale_endpoint.o" or leaf.startswith(("tailscale_bootstrap.", "tailscale_mesh_link.",
                     "tailscale_identity", "tailscale_pkt_wait_", "tailscale_relay_runner.")))) or
@@ -140,7 +167,8 @@ def link(record, program, output, profile):
         # Do not let an updated process bind to an older C++ module, even when
         # its entry symbol still happens to have the same spelling.
         stamp = hashlib.sha256(program.encode())
-        inputs = [p for p in host if "/mcpplibs_relay-runtime/" in p or "/mcpplibs_app-config/" in p]
+        inputs = [p for p in host if "/mcpplibs_relay-runtime/" in p or "/mcpplibs_app-config/" in p
+                  or p.endswith("/src/app/tools/quic_dispatch.m.o")]
         for objects in groups.values():
             inputs.extend(objects)
         for path in sorted(inputs):
@@ -153,21 +181,21 @@ def link(record, program, output, profile):
             return obj
         host.append(str(marker("host", f"void {key}(void) {{}}")))
         guard = marker("guard", f"extern void {key}(void); __attribute__((constructor)) static void verify(void) {{ {key}(); }}")
-        imports = set()
-        for group, objects in groups.items():
+        def link_group(group):
+            objects = groups[group]
             entries = entry_points[group]
             exports = symbols(nm, objects, "--defined-only", "--extern-only")
             aliases = []
             for entry in entries:
                 # Match the factory declaration, never a template instantiated
                 # with one of its local lambdas as a parameter.
-                prefix = re.compile(rf"^_ZN(?:5relay(?:9endpoints)?W5relay(?:W9endpointsW14openvpn_server)?|3cliW3cliW14proxy_services|3cli18tailscale_endpointW3cliW18tailscale_endpoint){len(entry)}{entry}E")
+                prefix = re.compile(rf"^_ZN(?:5relay(?:9endpoints)?W5relay(?:W9endpointsW14openvpn_server)?|3cliW3cliW11udp_enabled|3cliW3cliW(?:14proxy_services|12tuic_enabled|11hy2_enabled|14masque_enabled)|3cli18tailscale_endpointW3cliW18tailscale_endpoint){len(entry)}{entry}E")
                 matches = [s for s in exports if prefix.match(s)]
                 if len(matches) != 1:
                     raise RuntimeError(f"expected one {entry} factory, found {len(matches)}")
                 symbol = matches[0]
                 aliases.extend([f"-Wl,-u,{symbol}", f"-Wl,--defsym,{entry}={symbol}"])
-            version = temp / "public.map"
+            version = temp / (group + ".map")
             version.write_text("{ global: " + "; ".join(entries) + "; local: *; };\n")
             dest = output.with_name(program + "-" + group + ".so")
             subprocess.run([cxx, "--no-default-config", "-fuse-ld=lld", "-shared", "-nostdlib++",
@@ -177,7 +205,10 @@ def link(record, program, output, profile):
             required = symbols(nm, [dest], "--undefined-only", "--dynamic")
             if group == "openvpn" and any(re.match(r"_ZN[KVR]*7openvpn", sym) for sym in required):
                 raise RuntimeError("OpenVPN module still depends on host protocol code")
-            imports.update(required)
+            return required
+
+        with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as pool:
+            imports = set().union(*pool.map(link_group, groups))
         dynamic = temp / "exports.list"
         dynamic.write_text("{\n" + "".join(f"  {s};\n" for s in sorted(imports) if re.fullmatch(r"\w+", s)) + "};\n")
         rsp = temp / "host.rsp"

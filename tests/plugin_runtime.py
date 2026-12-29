@@ -44,11 +44,30 @@ async def verify_runtime(binary, root: Path, build, config, running, reject):
                     await writer.wait_closed()
                 await asyncio.sleep(0.01)
 
-    async with running(binary, cfg, listener):
-        await wait_flags(7)  # localhost, explicitly cancelled DNS, posted work
+    async def notify_network_change():
         auth = {"Authorization": "Bearer " + token.read_text(), "Content-Type": "application/json"}
         code, _, response = await asyncio.to_thread(http_req, control, "POST", "/v1/network-change", auth, b"{}")
         assert code == 200, response
+
+    async with running(binary, cfg, listener):
+        await wait_flags(7)  # localhost, explicitly cancelled DNS, posted work
+        await notify_network_change()
         await wait_flags(31)  # stale task completed and current generation accepted
         # A long task is pending at shutdown. The fixture verifies stop ->
         # final cancellation -> drained -> release, including rejected resubmission.
+
+    # UDP loopback exercises batch I/O, segmentation, lease ownership,
+    # explicit cancellation, a real timeout and outstanding reads at reset/stop.
+    udp = root / "udp-runtime.so"
+    source = Path(__file__).resolve().parent / "fixtures" / "protocol_udp.c"
+    cc = await asyncio.create_subprocess_exec(os.environ.get("CC", "cc"), "-std=c11", "-Wall",
+        "-Wextra", "-Werror", "-fPIC", "-shared", "-I", source.parents[2] / "include",
+        source, "-o", udp)
+    assert await cc.wait() == 0
+    udp_config = text.replace(str(library), str(udp)).replace('user-limits { user "tester" connections=8; }', '')
+    for mode in ("batch", "gro"):
+        cfg.write_text(udp_config.replace('options "server"', f'options "{mode}"'))
+        async with running(binary, cfg, listener):
+            await wait_flags(3)
+            await notify_network_change()
+            await wait_flags(7)

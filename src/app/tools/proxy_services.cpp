@@ -2,12 +2,36 @@ module cli.proxy_services;
 import std;
 import cli.tailscale_outbound;
 import config;
+import relay.plugin;
 import functional;
 import logging;
 import logging.cli;
 
 namespace cli {
     namespace {
+        struct PluginServiceState {
+            relay::plugin::Handle profile;
+            logging::Runtime& logs;
+            std::string name;
+            bool active = false;
+            ~PluginServiceState() {
+                if (active) profile->api->service->stop(profile->configuration);
+            }
+            static auto emit(void* context, std::uint32_t level, std::uint32_t code, std::uint64_t value) noexcept -> void {
+                auto& self = *static_cast<PluginServiceState*>(context);
+                auto severity = level == relay::plugin::log_error ? logging::Level::error :
+                    level == relay::plugin::log_warn ? logging::Level::warn : logging::Level::info;
+                try {
+                    self.logs.emit(severity, logging::Domain::core, 127, {},
+                        "service={} event={} value={}", self.name, code, value);
+                } catch (...) {}
+            }
+            static auto poll(void* context, std::uint64_t now, logging::Runtime&) noexcept -> void {
+                auto& self = *static_cast<PluginServiceState*>(context);
+                self.profile->api->service->poll(self.profile->configuration, now);
+            }
+        };
+
         struct ProviderRegistry {
             mutable std::mutex mu;
             std::unordered_map<std::string, std::shared_ptr<void>> entries;
@@ -353,6 +377,18 @@ namespace cli {
             services_.push_back(std::move(*h));
         }
         if (auto ok = add(cfg.derp_server, init_derp_server_service); !ok) return ok;
+        for (auto const& service : cfg.plugins) {
+            auto profile = relay::plugin::load_service(service.spec);
+            if (!profile) { stop(); return std::unexpected(service.name + ": " + profile.error()); }
+            auto state = std::make_unique<PluginServiceState>(std::move(*profile), logs, service.name);
+            auto const& api = *state->profile->api->service;
+            if (api.start(state->profile->configuration, state.get(), PluginServiceState::emit) != 0) {
+                stop();
+                return std::unexpected("plugin service failed to start: " + service.name);
+            }
+            state->active = true;
+            services_.push_back(ServiceHandle::create(std::move(state), api.poll ? PluginServiceState::poll : nullptr));
+        }
         return {};
     }
 

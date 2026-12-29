@@ -50,8 +50,8 @@ pwsh -File scripts/build-core-pgo.ps1 -Out target/windows-x64/nxd.exe
 
 | 程序 | 随包文件 | Arch、Debian、RPM 安装目录 | tar.gz 解压后的目录 |
 | --- | --- | --- | --- |
-| `nxd` | 14 个 `nxd-*.so`，包括 `nxd-tor.so` | `/usr/lib/nexus/` | `bin/` |
-| `nxp` | 12 个 `nxp-*.so` | `/usr/lib/nexus-desktop/` | `lib/nexus-desktop/` |
+| `nxd` | 17 个 `nxd-*.so`，包括 `nxd-tor.so` | `/usr/lib/nexus/` | `bin/` |
+| `nxp` | 14 个 `nxp-*.so` | `/usr/lib/nexus-desktop/` | `lib/nexus-desktop/` |
 
 内核首次需要相应协议时加载模块。未使用某个协议时可以移除对应文件，后续升级可能重新安装。启用前应从相同构建恢复文件并重启内核。升级和回退也要一起替换内核及模块。不要混用两个内核的模块，或将它们作为第三方协议插件配置。手工部署时，保持内核文件名和上表布局，并确保其他用户无法改写模块目录和文件。
 

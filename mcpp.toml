@@ -45,7 +45,7 @@ nexus-pgo-plugin = { path = "mcpp/pgo-plugin", host-module = true }
 
 [features]
 distribution-client = ["relay-runtime/distribution-client"]
-protocol-modules = { implies = ["relay-runtime/protocol-modules"], defines = ["NEXUS_PROTOCOL_MODULES"], sources = ["src/app/tools/tor_dispatch.cpp", "src/app/tools/tailscale_dispatch.cpp"] }
+protocol-modules = { implies = ["relay-runtime/protocol-modules"], defines = ["NEXUS_PROTOCOL_MODULES"], sources = ["src/app/tools/tor_dispatch.cpp", "src/app/tools/udp_dispatch.cppm", "src/app/tools/tailscale_dispatch.cpp", "src/app/tools/quic_dispatch.cppm"] }
 # Keep the development CLI combined. Platform consumers opt into each entry.
 default = ["io-uring", "management", "dns-fakeip"]
 # A dependency with default-features = false can use just the library. Keep
@@ -198,7 +198,7 @@ hy2-cli = { implies = ["hy2-client", "hysteria2-listener", "relay-runtime/hy2-in
 dns-response = { implies = ["app-config/dns-response", "relay-runtime/dns-response"], defines = ["NEXUS_DNS_RESPONSE"] }
 dns-response-ss = ["dns-response", "ss2022", "ss-udp-runtime/dns-response", "dns-group-udp/dns-response"]
 ss2022-client = { implies = ["crypto", "protocols/ss2022-client", "relay-runtime/ss2022-outbound"], defines = ["NEXUS_ENABLE_SS2022_CLIENT"] }
-ss2022 = { implies = ["crypto", "protocols/ss2022", "relay-runtime/ss2022"], sources = ["src/app/tools/udp_cli_enabled.cppm", "src/app/tools/udp_cli_runtime.cpp", "src/app/tools/udp_cli_enabled.cpp", "!src/app/tools/proxy_server.cpp"] }
+ss2022 = { implies = ["crypto", "protocols/ss2022", "relay-runtime/ss2022"], sources = ["src/app/tools/udp_cli_enabled.cppm", "src/app/tools/udp_cli_runtime.cpp"] }
 shadowtls = ["crypto", "protocols/shadowtls"]
 shadowtls-proxy = { implies = ["tls", "protocols/shadowtls-runtime", "relay-runtime/shadowtls"], defines = ["NEXUS_ENABLE_SHADOWTLS"] }
 tuic-core = ["crypto", "tls", "protocols/tuic-core"]

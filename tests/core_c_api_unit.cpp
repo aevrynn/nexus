@@ -179,7 +179,7 @@ int main() {
     auto builtin_dir = make_temp_dir("nexus-static-plugin");
     auto builtin = builtin_dir / "local.kdl";
     std::ofstream(builtin) << R"(libraries { library "demo" builtin="local"; }
-inbounds { plugin "in" { listen host="127.0.0.1" port=1080; library "demo"; }; }
+inbounds { demo "in" { listen host="127.0.0.1" port=1080; }; }
 outbounds { direct; }
 routing { final "direct"; }
 )";

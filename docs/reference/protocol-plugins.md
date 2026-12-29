@@ -1,19 +1,20 @@
 # 原生协议插件
 
+官方 SDK 只维护 C 和 C++。两者使用同一套 C ABI。其他语言的绑定和示例不属于官方维护范围。
+
 `nxd` 和 `nxp` 可以从本地 KDL 配置加载可信的入站和出站协议。Linux 使用动态链接 glibc 的发行包，Windows 使用 x64 DLL，macOS 使用动态库。Android 和 iOS 只允许应用预先注册的内置协议，禁止通过配置加载外部代码。
 
 **插件拥有宿主进程的全部权限。** 只加载自己审核过的库，确保配置、库及其父目录不可由非授权用户修改。`nxd check` 也会加载库，执行入口、配置与释放回调。远程订阅、托管 provider 和工作区导入不能指定本地插件。管理工具不会为了转换配置执行插件代码。
 
 ## 使用
 
-顶层 `libraries` 统一声明受信任的本地库，名称必须唯一，`path` 必须是绝对路径。入站、出站和端点通过 `library` 引用名称。声明顺序不限，未引用的库不会加载。下面是两台主机的配置片段。入站从握手中取得目标，再由正常路由规则转发。
+顶层 `libraries` 统一声明受信任的本地库，名称必须唯一，`path` 必须是绝对路径。入站、出站、端点和服务直接用库名作为节点名，后跟实例名。多协议库用 `库名.协议名` 选择实现。库名不能含点或占用内置类型名。声明顺序不限，未引用的库不会加载。下面是两台主机的配置片段。入站从握手中取得目标，再由正常路由规则转发。
 
 ```kdl
 libraries { library "example" path="/opt/nexus/example-v3.so"; }
 inbounds {
-    plugin "entry" {
+    example "entry" {
         listen host="127.0.0.1" port=8300
-        library "example"
         options "server"
     }
 }
@@ -33,9 +34,8 @@ inbounds {
 }
 outbounds {
     direct "direct"
-    plugin "upstream" {
+    example "upstream" {
         server host="127.0.0.1" port=8300
-        library "example"
         options "client"
         udp #true
     }
@@ -52,17 +52,15 @@ routing { final "upstream"; }
 ```kdl
 libraries { library "local" builtin="demo"; }
 outbounds {
-    plugin "upstream" {
+    local.block "upstream" {
         server host="127.0.0.1" port=8300
-        library "local"
-        protocol "block"
         options { mode "client"; }
         tls { server-name "localhost"; alpn "nx-test"; verify #true; }
     }
 }
 ```
 
-省略 `protocol` 使用入口表，否则由 `select_protocol` 选择具名描述符。结构化 `options` 要求 `NX_KDL_OPTIONS`，宿主把子节点序列化成 KDL 文档交给插件。字符串形式原样传递。启用出站 TLS 后，宿主先完成证书验证和 ALPN 协商，再把字节流交给插件握手。官方模块可复用宿主 HTTP、QUIC、连接池、日志和流量统计，公共 C 接口尚未开放任意 QUIC 流或连接池。
+省略协议后缀使用入口表，否则由 `select_protocol` 选择具名描述符。结构化 `options` 要求 `NX_KDL_OPTIONS`，宿主把子节点序列化成 KDL 文档交给插件。字符串形式原样传递。启用出站 TLS 后，宿主先完成证书验证和 ALPN 协商，再把字节流交给插件握手。官方模块可复用宿主 HTTP、QUIC、连接池、日志和流量统计，公共 C 接口尚未开放任意 QUIC 流或连接池。
 
 ## 实现
 
@@ -97,8 +95,7 @@ outbounds {
 ```kdl
 libraries { library "example" path="/opt/nexus/example-v3.so"; }
 endpoints {
-    plugin "mesh" {
-        library "example"
+    example "mesh" {
         options "mesh"
         mtu 1420
     }
@@ -142,10 +139,29 @@ outbounds {
 
 ## Linux 发行包中的协议模块
 
-Trojan 模块提供双向工厂，客户端只保留出站。TUIC 和 Hysteria 2 模块提供出站，服务端 QUIC 监听和共享传输仍在宿主。WireGuard 模块处理用户态和系统模式的协议工厂，系统 TUN 与路由由宿主管理。Tailscale 模块只随守护进程提供。
+Trojan、Shadowsocks、VLESS、TUIC 和 Hysteria 2 模块提供双向工厂，客户端只保留出站。DERP 服务由 nxd-derp.so 提供。共享 QUIC 传输仍在宿主。WireGuard 模块处理用户态和系统模式的协议工厂，系统 TUN 与路由由宿主管理。Tailscale 模块只随守护进程提供。
 
-`nxd-anytls.so` 提供 AnyTLS 双向工厂，`nxd-naive.so` 提供 Naive 出站与 HTTP/2 入站工厂，`nxd-masque.so` 提供 MASQUE 出站工厂，`nxd-tor.so` 提供 Tor 控制服务与出站。客户端 `nxp` 不含 Tor 和入站工厂。
+`nxd-anytls.so` 提供 AnyTLS 双向工厂，`nxd-naive.so` 提供 Naive 出站与 HTTP/2 入站工厂，`nxd-masque.so` 提供 MASQUE 双向工厂，`nxd-tor.so` 提供 Tor 控制服务与出站。客户端 `nxp` 不含 Tor 和入站工厂。
 
 同一构建的 `nxd-snell.so` 提供 Snell v4/v6 出站与 v5/v6 入站，包括共享的重放检测。`nxd-ssh.so` 提供 SSH 出站，`nxd-shadowtls.so` 提供 ShadowTLS 入站和出站。`nxd-openconnect.so` 和 `nxd-openvpn.so` 分别提供 OpenConnect 和 OpenVPN 客户端会话。两个客户端都支持用户态出站和原始 IP 包收发。系统 TUN 的创建、路由更新和回收由宿主负责。OpenVPN 服务端与客户端共用 `nxd-openvpn.so` 中的控制通道、数据帧和会话实现。服务端监听、地址租赁与重协商也由模块处理。`nxp-openvpn.so` 只包含客户端。配置继续使用各自的协议名。桌面客户端使用独立匹配的 `nxp-*.so`。包管理器把服务模块安装到 `/usr/lib/nexus`，私有客户端和压缩包从可执行文件所在目录加载模块。这些发行模块按原生协议名加载，无需在 `libraries` 中声明。它们使用同一构建的内部接口，不能作为第三方 C ABI 插件混用。更新后需重启服务。
 
 这些随包模块直接使用同一构建的内部工厂和协程类型，与公共插件 ABI 分开。构建标记和动态符号在打包时校验，不可在不同主程序或版本之间交换。其他平台保留内置实现。
+
+### 服务与原生数据报
+
+同一个库可同时声明 `NX_SERVICE` 和其他角色。宿主在配置检查时只调用配置和释放回调。运行时在管理执行器调用 `start`，成功后可选调用 `poll`，销毁前调用一次 `stop`。启动失败时插件自行清理本次部分初始化的资源，宿主停止之前启动成功的服务。诊断回调只接收数值，事件 127 记录服务名、事件号和值。
+
+声明 `NX_LOCAL_SERVICE` 的入站可以用 `NX_READ` 和 `NX_WRITE` 在握手期限内完成本地请求，再返回 `NX_FINISH` 关闭连接。这条路径不会进入出站路由。插件出站可使用宿主提供的 WebSocket、HTTPUpgrade，或经 detour 复用 HTTP/2、HTTP/3 CONNECT。
+
+[运行时接口](../../include/nexus/protocol_runtime.h) 提供直连 UDP、批量收发和缓冲区租约。每个通道允许同时挂起一次读和一次写。操作结束前不得释放正在使用的租约。启用套接字保护路径时拒绝不受保护的直连。该接口与流内数据报独立。
+
+### 移动端分发
+
+官方协议在各平台沿用同一套 KDL 类型名。使用 VLESS 等官方协议无需声明库。可用协议取决于应用构建时选定的功能。
+
+| 平台 | 分发方式 | 扩展更新 |
+| --- | --- | --- |
+| Android ARM64 | `profile-desktop-client` 和 `android-sidecar` 将协议编入 `nxp`。APK 将这个 Bionic PIE 程序打包为 `libnxp.so`，启动前校验摘要 | 随签名应用更新 |
+| iOS ARM64 | `profile-embedded` 将选定协议编入 XCFramework 的 iOS 产物，由应用签名并嵌入 | 随应用和网络扩展一起更新 |
+
+两端均不分发 Linux 的独立协议模块，拒绝 `library` 的 `path`。使用内嵌 C API 的应用可以在检查配置前注册内置描述符，再通过 `builtin` 选择。注册只在当前进程生效，Android 管理进程的注册不会传给独立的 `nxp`。应用未编入的协议不能通过订阅补装。

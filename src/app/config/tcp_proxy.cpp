@@ -4,6 +4,7 @@ import config.kdl_common;
 import glaze;
 
 namespace config {
+    auto parse_httpupgrade_transport(glaze::KdlNode const&) -> std::expected<HttpUpgradeTransport,std::string>;
     auto parse_tcp_dial_option(kdl::Node const&,TcpSocketOptions&) -> std::expected<bool,std::string>;
     auto parse_quic_ech_field(kdl::Node const&,QuicEchOptions&) -> bool;
     auto parse_outbound_tls_fragment(kdl::Node const&,OutboundTlsFragment&) -> std::expected<void,std::string>;
@@ -166,6 +167,11 @@ namespace config {
                 auto name=scalar(child);
                 if (dependency || !name || !valid_name(*name)) return error("invalid TCP proxy outbound dependency");
                 dependency=*name;
+            } else if (result.plugin && child.name=="transport") {
+                if (result.transport) return error("duplicate plugin transport");
+                auto transport=parse_httpupgrade_transport(child);
+                if (!transport) return std::unexpected(transport.error());
+                result.transport=std::move(*transport);
             } else if (child.name=="tls") {
                 if (protocol==TcpProxyProtocol::socks5 || result.tls)
                     return error("tls is supported once on HTTP CONNECT and plugin outbounds");
@@ -185,6 +191,12 @@ namespace config {
                 if (!option) return std::unexpected(option.error());
                 if (!*option) return error("unsupported TCP proxy outbound field: "+child.name);
             }
+        }
+        if (result.transport) {
+            if (!result.tls) return error("plugin transport requires authenticated TLS");
+            auto const& protocols=result.tls->alpn;
+            if (!protocols.empty() && (protocols.size()!=1 || protocols.front()!="http/1.1"))
+                return error("plugin transport requires HTTP/1.1 ALPN");
         }
         if (result.connection_rotation_ms && result.http_version==HttpProxyVersion::h1)
             return error("connection rotation requires HTTP/2 or HTTP/3");

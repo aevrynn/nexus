@@ -285,18 +285,15 @@ routing {
     auto plugin_configuration() -> bool {
         std::string input = R"kdl(
 inbounds {
-    plugin "accept" {
+    acceptor.accept-v1 "accept" {
         listen host="127.0.0.1" port=1080
-        library "acceptor"
-        protocol "accept-v1"
         options "in-v1"
     }
 }
 outbounds {
     direct
-    outbound "exit" type="plugin" {
+    dialer "exit" {
         server host="192.0.2.1" port=443
-        library "dialer"
         options "out-v1"
         udp #true
     }
@@ -335,13 +332,14 @@ libraries {
         auto tcp = config::parse_kdl(change("udp #true", tls));
         if (!tcp || config::outbound_supports_udp(*tcp, "exit") || !tcp->tcp_proxy_outbounds.front().config.tls ||
             tcp->tcp_proxy_outbounds.front().config.tls->alpn != std::vector<std::string>{"custom"}) return false;
-        if (!config::parse_kdl(change(R"(outbound "exit" type="plugin")", R"(plugin "exit")"))) return false;
+        if (config::parse_kdl(change(R"(library "dialer")", R"(library "direct")"))) return false;
         auto before = config::reload_identities(input);
         auto changed_in = config::reload_identities(change("in-v1", "in-v2"));
         auto changed_out = config::reload_identities(change("/opt/nexus/out.so", "/opt/nexus/other.so"));
         if (!before || !changed_in || !changed_out || before->full == changed_in->full ||
             before->full == changed_out->full) return false;
-        auto structured = change(R"(options "out-v1")", R"(protocol "example"; options { server "plugin-value"; nested { mode 42; }; })");
+        auto structured = change(R"(options "out-v1")", R"(options { server "plugin-value"; nested { mode 42; }; })");
+        structured.insert(structured.find("dialer") + 6, ".example");
         auto parsed = config::parse_kdl(structured);
         if (!parsed) { std::cerr << parsed.error() << '\n'; return false; }
         auto const& spec = parsed->tcp_proxy_outbounds.front().config.plugin;
@@ -359,7 +357,7 @@ libraries {
                !config::parse_kdl(change(R"(options "out-v1")", R"(options "mixed" { mode 42; })")) &&
                !config::parse_kdl(change(root + "in.so", "in.so")) &&
                !config::parse_kdl(change(root + "out.so", "out.so")) &&
-               !config::parse_kdl(change(R"(library "dialer")", "")) &&
+               !config::parse_kdl(change(R"(dialer "exit")", R"(missing "exit")")) &&
                !config::parse_kdl(change("in-v1", R"(in\u{0}v1)")) &&
                !config::parse_kdl(change("out-v1", R"(out\u{0}v1)")) &&
                !config::parse_kdl(change("udp #true", R"(options "")")) &&

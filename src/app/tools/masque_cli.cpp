@@ -1,5 +1,8 @@
 module cli.masque_enabled;
 import std;
+#ifdef NEXUS_PROTOCOL_MODULES
+import cli.quic_dispatch;
+#endif
 import relay;
 import crypto;
 import masque.bearer;
@@ -312,3 +315,27 @@ namespace cli::masque_enabled {
         profile.accounting_owner.reset();
     }
 }
+
+#ifdef NEXUS_PROTOCOL_MODULES
+namespace cli {
+    struct MasqueListener final : quic_dispatch::Adapter<masque_enabled::Runtime, quic_dispatch::Server> {
+        explicit MasqueListener(std::size_t count) : Adapter(count, false) {}
+        auto configure_endpoint(std::string_view name, config::MasqueServerEndpoint const& ep,
+            std::shared_ptr<void> const& credential, CertReloaderHub* hub, logging::Runtime const* logs)
+            -> quic_dispatch::EndpointIndex override {
+            return runtime.configure_endpoint(name, ep, credential, hub, logs);
+        }
+        auto start_endpoints(std::shared_ptr<relay::Server> server, unsigned workers) -> quic_dispatch::Ports override {
+            return runtime.start_endpoints(std::move(server), workers);
+        }
+        auto endpoint_count() const noexcept -> std::size_t override { return runtime.endpoint_count(); }
+        auto endpoint_bound_port(std::size_t i) const noexcept -> std::uint16_t override { return runtime.endpoint_bound_port(i); }
+        auto endpoint_device_name(std::size_t i) const -> std::string override { return runtime.endpoint_device_name(i); }
+        auto endpoint_healthy(std::size_t i) const noexcept -> bool override { return runtime.endpoint_healthy(i); }
+    };
+
+    auto nx_masque_inbound(std::size_t count) -> std::unique_ptr<quic_dispatch::Server> {
+        return std::make_unique<MasqueListener>(count);
+    }
+}
+#endif

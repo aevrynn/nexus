@@ -8,7 +8,6 @@ export namespace cli::hy2_enabled {
     class Runtime {
     public:
         auto resize(std::size_t) noexcept -> void {}
-        auto configure_outbound(config::Config const&) -> std::expected<void,std::string> {return {};}
         auto configure(std::size_t,config::InboundConfig const& entry,std::shared_ptr<void> const& ={},
             cli::CertReloaderHub* =nullptr,logging::Runtime const* =nullptr) -> std::expected<void,std::string> {
             if(entry.hysteria2)return std::unexpected("Hysteria2 is unavailable in this build");return {};

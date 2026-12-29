@@ -71,12 +71,9 @@ namespace cli {
             std::size_t active_pre_upgrade = 0;
             containers::FlatHashMap<corosio::tcp_socket*, std::uint8_t> pre_upgrade_socks;
             std::atomic_bool stopping{false};
-            std::mutex conns_mu;
+            // All connection mutations run on the single DERP executor.
             containers::FlatHashMap<std::uint64_t, std::shared_ptr<DerpPeerConn>> conns;
             // Declared after relay/conns so ~io_context() tears down frames before state.
-            std::mutex shutdown_mu;
-            std::condition_variable shutdown_cv;
-            bool shutdown_done = false, worker_done = false;
             corosio::io_context io{corosio::unsafe_io_options()};
             corosio::tcp_acceptor acceptor{io};
             std::optional<corosio::udp_socket> stun_socket;
@@ -95,7 +92,6 @@ namespace cli {
                 acceptor.close();
                 if (stun_socket) stun_socket->close();
                 for (auto& [s, _] : pre_upgrade_socks) if (s) s->cancel();
-                std::lock_guard lk(conns_mu);
                 for (auto& [_, c] : conns) c->close();
             }
 
@@ -107,22 +103,15 @@ namespace cli {
                     try {
                         capy::post_work(io.get_executor(), [this]() noexcept {
                             close_on_io();
-                            { std::lock_guard lk(shutdown_mu); shutdown_done = true; }
-                            shutdown_cv.notify_all();
                             io.stop();
                         });
-                        std::unique_lock lk(shutdown_mu);
-                        shutdown_cv.wait_for(lk, std::chrono::seconds(2), [&] { return shutdown_done || worker_done; });
-                    } catch (...) {}
-                    io.stop();
+                    } catch (...) { io.stop(); }
                     worker.join();
                 }
-                std::lock_guard lk(conns_mu);
                 conns.clear();
             }
 
             auto dispatch(std::vector<tailscale::derp::OutboundFrame> frames) -> void {
-                std::lock_guard lk(conns_mu);
                 for (auto& f : frames) {
                     if (auto it = conns.find(f.connection_id); it != conns.end())
                         it->second->enqueue(std::move(f.frame), f.close_after);
@@ -356,19 +345,12 @@ namespace cli {
                 auto conn = std::make_shared<DerpPeerConn>();
                 conn->id = cid;
                 conn->websocket = is_ws;
-                bool admitted = false;
-                {
-                    std::lock_guard lk(conns_mu);
-                    if (!stopping.load(std::memory_order_acquire) && (max_conns == 0 || conns.size() < max_conns)) {
-                        conn->sock = &sock;
-                        conns[cid] = conn;
-                        admitted = true;
-                    }
-                }
-                if (!admitted) {
+                if (stopping.load(std::memory_order_acquire) || (max_conns && conns.size() >= max_conns)) {
                     (void)co_await send_http("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                     co_return;
                 }
+                conn->sock = &sock;
+                conns.emplace(cid, conn);
                 pre_guard.release();
                 struct Cleanup {
                     DerpServiceState& st;
@@ -376,7 +358,6 @@ namespace cli {
                     std::shared_ptr<DerpPeerConn> conn;
                     ~Cleanup() {
                         {
-                            std::lock_guard lk(st.conns_mu);
                             conn->close();
                             conn->sock = nullptr;
                             st.conns.erase(id);
@@ -414,6 +395,12 @@ namespace cli {
         };
     }
 
+#ifdef NEXUS_PROTOCOL_MODULES
+#define init_derp_server_service nx_derp
+#define derp_bound_port nx_derp_port
+#define derp_stun_bound_port nx_derp_stun
+#define derp_public_key nx_derp_key
+#endif
     auto init_derp_server_service(config::DerpServerServiceConfig const& cfg, logging::Runtime& logs)
         -> std::expected<ServiceHandle, std::string> {
         auto ep = svc_detail::parse_ip_ep(cfg.listen_host, cfg.listen_port, "derp-server: invalid listen_host: ");
@@ -466,11 +453,7 @@ namespace cli {
         capy::run_async(st->io.get_executor())(st->accept_loop());
         if (st->keepalive_interval_ms > 0)
             capy::run_async(st->io.get_executor())(st->keepalive_loop());
-        st->worker = std::jthread([ptr = st.get()] {
-            ptr->io.run();
-            { std::lock_guard lk(ptr->shutdown_mu); ptr->worker_done = true; }
-            ptr->shutdown_cv.notify_all();
-        });
+        st->worker = std::jthread([ptr = st.get()] { ptr->io.run(); });
         logs.emit(logging::Level::info, logging::Domain::core, 101, {},
             "derp-server listening on {}:{} (tls={}, stun_port={}, max_peers={})",
             cfg.listen_host, st->bound_port, st->tls_cred.has_value(), st->stun_bound_port, cfg.max_peers);

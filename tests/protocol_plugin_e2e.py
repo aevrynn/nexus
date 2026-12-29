@@ -17,6 +17,9 @@ import tempfile
 from core_control_e2e import http_req
 from plugin_actions import verify_actions
 from plugin_runtime import verify_runtime
+from plugin_transport import verify_plugin_transport
+from linux_leaf_modules import verify_leaf_modules
+from plugin_services import verify_services
 from linux_protocol_modules import verify_protocol_modules
 from framed_udp import check_udp
 from bench_ss2022_udp import association
@@ -39,9 +42,8 @@ shutdown-grace-ms 200
 libraries {{ library "example" path={json.dumps(str(library))}; }}
 log {{ privacy "verbose"; }}
 inbounds {{
-    plugin "entry" {{
+    example "entry" {{
         listen host="{HOST}" port={port}
-        library "example"
         options "{options}"
         user-limits {{ user "tester" connections=8; }}
     }}
@@ -60,9 +62,8 @@ log {{ privacy "verbose"; }}
 inbounds {{ socks5 "local" {{ listen host="{HOST}" port={proxy}; authentication "none"; }} }}
 outbounds {{
     direct "direct"
-    plugin "upstream" {{
+    example "upstream" {{
         server host="{HOST}" port={server}
-        library "example"
         options "client"
         udp #true
     }}
@@ -357,12 +358,15 @@ async def run(binary):
         await verify_openvpn_server(binary, root)
         await verify_stream_modules(binary, root)
         await verify_protocol_modules(binary, root, reject, running)
+        await verify_leaf_modules(binary, root, reject, running)
+        await verify_services(binary, root, reject, running)
         library, invalid = root / "plugin.so", root / "invalid.so"
         build_fixture(library)
         inplace = root / "inplace.so"
         build_fixture(inplace, "-DIN_PLACE")
         build_fixture(invalid, "-DBAD_ABI")
         await verify_plugin_tls(binary, root, library)
+        await verify_plugin_transport(binary, root, library, client_config, running, reject)
         await verify_runtime(binary, root, build_fixture, server_config, running, reject)
         port = free_port(socket.SOCK_STREAM)
         server, client = root / "server.kdl", root / "client.kdl"
@@ -382,7 +386,7 @@ async def run(binary):
         await reject(binary, server, server_config(port, invalid), "invalid protocol plugin ABI", "check")
         await reject(binary, server, server_config(port, invalid), "invalid protocol plugin ABI")
         await reject(binary, server, server_config(port, library, "wrong"), "plugin rejected configuration")
-        mesh = f'endpoints {{ plugin "mesh" {{ library "example"; options "mesh"; mtu 1420; }}; }}'
+        mesh = f'endpoints {{ example "mesh" {{ options "mesh"; mtu 1420; }}; }}'
         await reject(binary, server, server_config(port, library) + mesh.replace("mtu 1420", "mtu 900"),
                      "endpoint mtu", "check")
         # Read independent endpoint instances in a single generation.
@@ -409,9 +413,9 @@ outbounds {{
     reference "east-view" endpoint="mesh" exit-node="east"
 }}
 endpoints {{
-    plugin "mesh" {{ library "example"; options "mesh"; mtu 1420; }}
-    plugin "pending" {{ library "example"; options "login"; mtu 1420; }}
-    plugin "basic" {{ library "short"; options "mesh"; mtu 1420; }}
+    example "mesh" {{ options "mesh"; mtu 1420; }}
+    example "pending" {{ options "login"; mtu 1420; }}
+    short "basic" {{ options "mesh"; mtu 1420; }}
 }}
 routing {{ final "direct"; }}
 """)
@@ -451,21 +455,21 @@ routing {{ final "mesh"; }}
                 reply, _ = await loop.sock_recvfrom(sock, 2048)
                 assert reply == message, reply
         valid = server_config(port, library)
-        await reject(binary, server, valid.replace('options "server"', 'protocol "missing"; options "server"'),
+        await reject(binary, server, valid.replace('example "entry"', 'example.missing "entry"'),
                      "unknown plugin protocol", "check")
         await reject(binary, server, valid.replace('options "server"', 'options { mode "x"; }'),
                      "options format mismatch", "check")
         await reject(binary, server, valid + "libraries {}\n", "duplicate libraries", "check")
         await reject(binary, server, valid.replace('library "example" path=', 'library "example" path="/unused"; library "example" path='),
                      "duplicate library", "check")
-        for ref in ("missing", str(library)):
-            await reject(binary, server, valid.replace('library "example"\n', f'library "{ref}"\n'),
-                         "declared library name", "check")
+        for ref in ("missing", "plugin"):
+            await reject(binary, server, valid.replace('example "entry"', f'{ref} "entry"'),
+                         "unsupported type in inbounds", "check")
         server.write_text(valid.replace("libraries {", 'libraries { library "unused" path="/not-installed.so";') + mesh)
         async with running(binary, server, port):
             proxy = free_port(socket.SOCK_STREAM)
             client.write_text(client_config(proxy, port, library).replace(
-                'options "client"', 'protocol "block"; options { mode "client"; }'))
+                'example "upstream"', 'example.block "upstream"').replace('options "client"', 'options { mode "client"; }'))
             async with running(binary, client, proxy), asyncio.timeout(20):
                 async with await asyncio.start_server(echo, HOST, 0) as listener:
                     dest = listener.sockets[0].getsockname()[1]
