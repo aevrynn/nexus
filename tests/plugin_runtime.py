@@ -252,11 +252,13 @@ async def verify_quic(binary, root, base, cfg, listener, running, reject, wait_f
     server = f'host-quic-server {{ alpn "h3"; certificate-file "{cert}"; private-key-file "{key}"; }}'
     pair = template.replace('options "PORT"', server + '; options "+"')
     await reject(binary, cfg, pair.replace('private-key-file', 'certificate-file'), "duplicate field", "check")
-    cfg.write_text(pair)
-    async with running(binary, cfg, listener):
-        await wait_flags(223)
-        await change()
-        await wait_flags(255)
+    for mode in ("+", "#"):
+        cfg.write_text(pair.replace('options "+"', f'options "{mode}"'))
+        async with running(binary, cfg, listener):
+            await wait_flags(223)
+            await change()
+            await wait_flags(255)
+    await verify_native_auth(binary, root, template, cfg, listener, running, wait_flags, change)
     if os.environ.get("NEXUS_QUIC_ECHO") == "1":
         await verify_quic_echo(binary, root, template, cfg, listener, running, wait_flags, change)
         await verify_quic_client(binary, cert, base, server, cfg, listener, running, wait_flags, change)
@@ -321,3 +323,42 @@ async def verify_quic_client(binary, cert, base, server, cfg, listener, running,
                 assert received == {0: b"ping", 3: b"ping", "datagram": b"ping"}
         await change()
         await wait_flags(32)
+
+
+async def verify_native_auth(binary, root, template, cfg, listener, running, wait_flags, change):
+    async def echo(reader, writer):
+        try:
+            writer.write(await reader.readexactly(4))
+            await writer.drain()
+        finally:
+            writer.close()
+
+    secret, identity = root / "quic.password", root / "quic.uuid"
+    secret.write_text("fixture")
+    identity.write_text("01000000-0000-0000-0000-000000000000")
+    secret.chmod(0o600)
+    identity.chmod(0o600)
+    cert, key = root / "tls.crt", root / "tls.key"
+    async with await asyncio.start_server(echo, "127.0.0.1", 0) as target:
+        for kind in ("tuic", "hysteria2"):
+            port = free_port(socket.SOCK_DGRAM)
+            uuid = f'uuid-file="{identity}"' if kind == "tuic" else ""
+            options = f"{port}/{target.sockets[0].getsockname()[1]}" if uuid else f"H{port}"
+            peer = root / "quic-native.kdl"
+            peer.write_text(f'''workers 1
+inbounds {{
+    inbound "local" type="{kind}" {{
+        listen host="127.0.0.1" port={port}
+        authentication {{ user "local" {uuid} password-file="{secret}"; }}
+        tls {{ certificate-file "{cert}"; private-key-file "{key}"; }}
+    }}
+}}
+outbounds {{ direct "direct"; }}
+routing {{ final "direct"; }}
+''')
+            cfg.write_text(template.replace("PORT", options))
+            async with running(binary, peer, port), running(binary, cfg, listener):
+                mask = 7 if uuid else 3
+                await wait_flags(mask)
+                await change()
+                await wait_flags(mask | 32)

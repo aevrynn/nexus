@@ -10,20 +10,74 @@ struct state {
     nx_task_scope *scope;
     uint64_t conn, socket, tx, rx;
     nx_udp_packet in, out;
-    uint16_t port;
+    uint16_t port, target;
+    int hy2;
+    uint8_t login[50], connect[13];
     nx_socket_address local;
     nx_udp_packet server_in, server_out;
     uint64_t server, listener, server_tx, server_rx;
-    unsigned received, replied;
+    unsigned received, replied, h3, auth_tx, auth_rx;
     unsigned flags, sent;
     uint64_t credit[2], acked[2];
     int echo, changed, standalone, closing;
     int64_t bidi, uni;
 };
+#define FIELD(k,v) {k,v,sizeof(k)-1,sizeof(v)-1}
+static const nx_h3_field request[] = {
+    FIELD(":method","POST"), FIELD(":scheme","https"), FIELD(":authority","hysteria"), FIELD(":path","/auth"),
+    FIELD("hysteria-auth","fixture"), FIELD("hysteria-cc-rx","0"), FIELD("hysteria-padding","test")
+};
+static const nx_h3_field response[] = {
+    FIELD(":status","233"), FIELD("hysteria-udp","true"), FIELD("hysteria-cc-rx","auto"), FIELD("hysteria-padding","ok")
+};
+static int headers(void *user, const nx_h3_field *fields, size_t count) {
+    struct state *s = user;
+    CHECK(!s->q->publish(s->scope, s->conn, 1));
+    if (s->hy2) {
+        CHECK(count && fields[0].name_size == 7 && !memcmp(fields[0].name, ":status", 7));
+        CHECK(fields[0].value_size == 3 && !memcmp(fields[0].value, "233", 3));
+        s->auth_rx = 2;
+        return 0;
+    }
+    const nx_h3_field *expected = s->auth_rx ? response : request;
+    CHECK(count == (s->auth_rx ? 4u : 7u));
+    for (size_t i = 0; i < count; ++i) {
+        CHECK(fields[i].name_size == expected[i].name_size && fields[i].value_size == expected[i].value_size);
+        CHECK(!memcmp(fields[i].name, expected[i].name, fields[i].name_size));
+        CHECK(!memcmp(fields[i].value, expected[i].value, fields[i].value_size));
+    }
+    ++s->auth_rx;
+    return 0;
+}
+static void acquire_pair(struct state *s) {
+    const nx_quic_v1 *q = s->q;
+    nx_socket_address addr = s->local;
+    int64_t id;
+    CHECK(q->publish(s->scope, s->conn, 7) && !q->publish(s->scope, s->server, 7));
+    CHECK(!q->publish(s->scope, s->conn, 8) && !q->acquire(s->scope, 1, 8, &addr, &id));
+    CHECK(!q->acquire(s->scope, 2, 7, &addr, &id));
+    addr.port ^= 1;
+    CHECK(!q->acquire(s->scope, 1, 7, &addr, &id));
+    CHECK(q->acquire(s->scope, 1, 7, &s->local, &s->bidi) == s->conn && s->bidi == 4);
+    CHECK(q->acquire(s->scope, 1, 7, &s->local, &s->uni) == s->conn && s->uni == 8);
+    CHECK(q->publish(s->scope, s->conn, 0) && !q->acquire(s->scope, 1, 7, &s->local, &id));
+    CHECK(q->publish(s->scope, s->conn, 7));
+}
+static void verify_export(struct state *s) {
+    const uint8_t label[16] = {1,0,3}, context[] = "fixture";
+    uint8_t a[32], b[32];
+    CHECK(s->q->export32(s->scope, s->conn, label, 16, context, 7, a));
+    CHECK(s->q->export32(s->scope, s->server, label, 16, context, 7, b) && !memcmp(a,b,32));
+    CHECK(s->q->export32(s->scope, s->server, label, 16, context, 6, b) && memcmp(a,b,32));
+}
 static int event(void *user, uint32_t kind, int64_t id, uint64_t offset,
                  const uint8_t *data, size_t n, uint64_t code) {
     struct state *s = user;
     CHECK(!s->q->close(s->scope, s->conn));
+    if (s->target && (kind & NX_QUIC_DATA)) {
+        CHECK(id == 0 && offset + n <= 4 && (!n || !memcmp(data, "ping" + offset, n)));
+        if (offset + n == 4) s->flags |= 4;
+    }
     if (kind == NX_QUIC_READY) {
         CHECK(!s->echo || code);
         s->flags |= 1;
@@ -37,7 +91,7 @@ static int event(void *user, uint32_t kind, int64_t id, uint64_t offset,
         s->acked[index] += code;
         if (s->acked[0] == 4 && s->acked[1] == 4) s->flags |= 64;
     } else if ((kind & NX_QUIC_DATA) && s->echo) {
-        CHECK(id == s->bidi || id == 3);
+        CHECK(id == s->bidi || id == (s->h3 ? 8 : 3));
         s->credit[id == s->bidi ? 0 : 1] += n;
         CHECK(offset + n <= 4 && (!n || !memcmp(data, "ping" + offset, n)));
         if (kind & NX_QUIC_FIN) s->flags |= id == s->bidi ? 8u : 16u;
@@ -53,7 +107,23 @@ static void drive(struct state *s, const nx_udp_packet *packet) {
         nx_quic_op in = {.kind=NX_QUIC_INPUT, .data=nx_buffer_data(&packet->buffer), .length=packet->buffer.length};
         CHECK(s->q->step(s->scope, s->conn, &in, 1, &delay) && in.accepted);
     }
-    if (s->flags == 1) {
+    if (s->flags == 1 && s->h3) {
+        if (!s->auth_tx) {
+            CHECK(!s->q->publish(s->scope, s->conn, 7));
+            CHECK(s->q->submit_h3(s->scope, s->conn, request, 7));
+            CHECK(!s->q->submit_h3(s->scope, s->conn, request, 7));
+            ++s->auth_tx;
+        }
+        if (s->auth_rx == 2) {
+            if (s->hy2) {
+                CHECK(s->q->publish(s->scope, s->conn, 7));
+                s->flags |= 2;
+                return;
+            }
+            acquire_pair(s);
+            s->flags |= 2;
+        }
+    } else if (s->flags == 1) {
         nx_quic_op open[] = {{.kind=NX_QUIC_OPEN_BIDI}, {.kind=NX_QUIC_OPEN_UNI}};
         CHECK(s->q->step(s->scope, s->conn, open, 2, &delay));
         CHECK(open[0].accepted && open[0].stream == 0 && open[1].accepted && open[1].stream == 2);
@@ -63,17 +133,27 @@ static void drive(struct state *s, const nx_udp_packet *packet) {
     }
     for (unsigned i = 0; i < 2; ++i) {
         if (!s->credit[i]) continue;
-        nx_quic_op credit = {.kind=NX_QUIC_CONSUME, .stream=i ? 3 : s->bidi, .value=s->credit[i]};
+        nx_quic_op credit = {.kind=NX_QUIC_CONSUME, .stream=i ? (s->h3 ? 8 : 3) : s->bidi, .value=s->credit[i]};
         CHECK(s->q->step(s->scope, s->conn, &credit, 1, &delay) && credit.accepted);
         s->credit[i] = 0;
     }
-    if (s->tx) return;
-    if (s->flags == (s->echo ? 95u : 3u)) {
+    if (s->tx || (s->target && s->flags == 7)) return;
+    if (s->target && s->flags == 3 && !s->sent) {
+        s->login[0] = 5;
+        s->login[2] = 1;
+        CHECK(s->q->export32(s->scope, s->conn, s->login + 2, 16, (const uint8_t*)"fixture", 7, s->login + 18));
+        memcpy(s->connect, (const uint8_t[]){5,1,1,127,0,0,1,0,0,'p','i','n','g'}, 13);
+        s->connect[7] = s->target >> 8;
+        s->connect[8] = (uint8_t)s->target;
+    }
+    if (!s->target && s->flags == (s->echo ? 95u : 3u)) {
         if (s->server) {
+            verify_export(s);
             uint8_t wire[1500];
             nx_quic_op end = {.kind=NX_QUIC_SHUTDOWN, .value=17, .packet=wire, .capacity=sizeof(wire)};
             CHECK(s->q->step(s->scope, s->conn, &end, 1, &delay) && end.accepted && end.produced);
             CHECK(!s->q->step(s->scope, s->conn, NULL, 0, &delay));
+            CHECK(!s->q->acquire(s->scope, 1, 7, &s->local, &s->bidi));
             nx_quic_op in = {.kind=NX_QUIC_INPUT, .data=wire, .length=end.produced};
             CHECK(!s->q->step(s->scope, s->server, &in, 1, &delay));
             CHECK(s->q->close(s->scope, s->server) && !s->q->close(s->scope, s->server));
@@ -82,14 +162,19 @@ static void drive(struct state *s, const nx_udp_packet *packet) {
         return;
     }
     nx_quic_op op = {.kind=NX_QUIC_FLUSH, .packet=s->out.buffer.base, .capacity=s->out.buffer.capacity};
-    if ((s->flags & 2) && s->sent < 3) {
+    if (s->target && (s->flags & 2) && s->sent < 2) {
+        op.kind = s->sent ? NX_QUIC_SEND : NX_QUIC_SEND_FIN;
+        op.stream = s->sent ? s->bidi : s->uni;
+        op.data = s->sent ? s->connect : s->login;
+        op.length = s->sent ? sizeof(s->connect) : sizeof(s->login);
+    } else if (s->echo && (s->flags & 2) && s->sent < 3) {
         op.kind = s->sent == 2 ? NX_QUIC_SEND_DATAGRAM : NX_QUIC_SEND_FIN;
         op.stream = s->sent ? s->uni : s->bidi;
         op.data = (const uint8_t*)"ping";
         op.length = 4;
     }
     CHECK(s->q->step(s->scope, s->conn, &op, 1, &delay));
-    if (op.length && op.accepted) { CHECK(op.consumed == 4); ++s->sent; }
+    if (op.length && op.accepted) { CHECK(op.consumed == op.length); ++s->sent; }
     if (op.produced) {
         s->out.buffer.length = op.produced;
         s->tx = udp->send(s->scope, 1, s->socket, &s->out, 1, 3000, done, s);
@@ -124,8 +209,8 @@ static int server_event(void *user, uint32_t kind, int64_t id, uint64_t offset,
         CHECK(n == 4 && !memcmp(data, "ping", 4));
         s->received |= 8;
     } else if (kind & NX_QUIC_DATA) {
-        CHECK((id == 0 || id == 2) && offset+n <= 4 && (!n || !memcmp(data, "ping"+offset, n)));
-        if (kind & NX_QUIC_FIN) s->received |= id == 0 ? 2u : 4u;
+        CHECK((s->h3 ? (id == 4 || id == 8) : (id == 0 || id == 2)) && offset+n <= 4 && (!n || !memcmp(data, "ping"+offset, n)));
+        if (kind & NX_QUIC_FIN) s->received |= id == (s->h3 ? 4 : 0) ? 2u : 4u;
     }
     return 0;
 }
@@ -142,6 +227,7 @@ static void server_done(void *user, uint64_t task, uint64_t gen, int status, con
         uint64_t id = s->q->accept(s->scope, gen, &s->local, &peer, wire, p->buffer.length, 3000, server_event, s, &created);
         CHECK(id && (s->server ? !created && id == s->server : created));
         s->server = id;
+        if (created && s->h3) CHECK(s->q->enable_h3(s->scope, id, headers));
         CHECK(s->q->accept(s->scope, gen, &s->local, &peer, wire, p->buffer.length, 0, NULL, NULL, &created) == id && !created);
         peer.port ^= 1;
         CHECK(!s->q->accept(s->scope, gen, &s->local, &peer, wire, p->buffer.length, 3000, server_event, s, &created));
@@ -155,7 +241,16 @@ static void server_done(void *user, uint64_t task, uint64_t gen, int status, con
         CHECK(task == s->server_tx && !status && count == 1);
     }
     nx_quic_op op = {.kind=NX_QUIC_FLUSH, .packet=s->server_out.buffer.base, .capacity=s->server_out.buffer.capacity};
-    if (s->received == 15 && !s->replied) {
+    if (s->auth_rx == 1 && s->auth_tx == 1) {
+        CHECK(s->q->submit_h3(s->scope, s->server, response, 4));
+        ++s->auth_tx;
+    }
+    if (s->h3 && s->received == 15 && !s->replied) {
+        nx_quic_op credit[] = {{.kind=NX_QUIC_CONSUME,.stream=4,.value=4},
+                               {.kind=NX_QUIC_CONSUME,.stream=8,.value=4}};
+        CHECK(s->q->step(s->scope, s->server, credit, 2, &delay) && credit[0].accepted && credit[1].accepted);
+        ++s->replied;
+    } else if (s->received == 15 && !s->replied) {
         nx_quic_op open[] = {{.kind=NX_QUIC_OPEN_UNI}, {.kind=NX_QUIC_CONSUME,.stream=0,.value=4},
                              {.kind=NX_QUIC_CONSUME,.stream=2,.value=4}};
         CHECK(s->q->step(s->scope, s->server, open, 3, &delay));
@@ -168,7 +263,7 @@ static void server_done(void *user, uint64_t task, uint64_t gen, int status, con
         s->closing = 1;
     } else if (s->replied && s->replied <= 3) {
         op.kind = s->replied == 3 ? NX_QUIC_SEND_DATAGRAM : NX_QUIC_SEND_FIN;
-        op.stream = s->replied == 1 ? 0 : 3;
+        op.stream = s->h3 ? (s->replied == 1 ? 4 : 8) : (s->replied == 1 ? 0 : 3);
         op.data = (const uint8_t*)"ping";
         op.length = 4;
     }
@@ -207,6 +302,10 @@ static void start(void *cfg, nx_task_scope *scope, uint64_t gen) {
     CHECK(!s->q->create(scope, gen+1, &local, &peer, 3000, event, s));
     s->conn = s->q->create(scope, gen, &local, &peer, 3000, event, s);
     CHECK(s->conn);
+    uint8_t out[32];
+    CHECK(!s->q->export32(scope, s->conn, (const uint8_t*)"test", 4, NULL, 0, out));
+    CHECK(!s->q->publish(scope, s->conn, 7));
+    if (s->h3) CHECK(s->q->enable_h3(scope, s->conn, headers) && !s->q->enable_h3(scope, s->conn, headers));
     drive(s, NULL);
 }
 static void changed(void *cfg, nx_task_scope *scope, uint64_t gen) {
@@ -231,9 +330,17 @@ static void *configure(const nx_host_v1 *host, uint32_t role, const char *option
     if (!s) return NULL;
     s->rt = rt;
     s->q = rt->quic;
-    s->echo = options[0] == '+';
+    s->hy2 = options[0] == 'H';
+    s->h3 = options[0] == '#';
+    s->echo = s->h3 || options[0] == '+';
     s->standalone = options[0] == '@';
-    for (size_t i = s->echo || s->standalone; i < length; ++i) s->port = (uint16_t)(s->port*10 + options[i]-'0');
+    s->h3 |= s->hy2;
+    uint16_t *number = &s->port;
+    for (size_t i = s->echo || s->standalone || s->hy2; i < length; ++i) {
+        if (options[i] == '/') { number = &s->target; continue; }
+        CHECK(options[i] >= '0' && options[i] <= '9');
+        *number = (uint16_t)(*number*10 + options[i]-'0');
+    }
     return s;
 }
 static void *open_session(const void *cfg) {

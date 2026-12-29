@@ -6,6 +6,7 @@ import std;
 import :plugin_scope;
 #ifdef NEXUS_PLUGIN_QUIC
 import :plugin_quic;
+import :plugin_h3;
 import corosio;
 import relay.session_quota;
 #endif
@@ -42,7 +43,7 @@ namespace relay {
                 return owns(s) && !active_scope->stopping && active_scope->quic.step(id, ops, count, delay);
             },
             [](nx_task_scope* s, std::uint64_t id) noexcept -> int {
-                return owns(s) && !active_scope->quic.busy && active_scope->quic.sessions.erase(id);
+                return owns(s) && active_scope->quic.close(id);
             },
             [](nx_task_scope* s, std::uint64_t gen, nx_socket_address const* local, nx_socket_address const* peer,
                std::uint8_t const* packet, std::size_t length, std::uint32_t timeout, nx_quic_event event,
@@ -57,6 +58,36 @@ namespace relay {
                     return active_scope->quic.accept(active_scope->owner, *active_scope->profile->quic_server,
                         *src, *dst, {packet, length}, timeout, event, user, *created);
                 } catch (...) { return 0; }
+            },
+            [](nx_task_scope* s, std::uint64_t id, std::uint8_t const* label, std::size_t length,
+               std::uint8_t const* context, std::size_t size, std::uint8_t* out) noexcept -> int {
+                if (!owns(s) || !label || (!context && size)) return 0;
+                auto* session = active_scope->quic.find(id);
+                try { return session && session->export32({label, length}, {context, size}, out); }
+                catch (...) { return 0; }
+            },
+            [](nx_task_scope* s, std::uint64_t id, std::uint64_t key) noexcept -> int {
+                try { return owns(s) && !active_scope->stopping && active_scope->quic.publish(id, key); }
+                catch (...) { return 0; }
+            },
+            [](nx_task_scope* s, std::uint64_t gen, std::uint64_t key, nx_socket_address const* peer,
+               std::int64_t* stream) noexcept -> std::uint64_t {
+                if (!owns(s) || !peer || !stream || active_scope->stopping || active_scope->generation != gen) return 0;
+                auto remote = plugin::tcp::endpoint(*peer);
+                return remote ? active_scope->quic.acquire(key, *remote, *stream) : 0;
+            },
+            [](nx_task_scope* s, std::uint64_t id, nx_h3_headers callback) noexcept -> int {
+                if (!owns(s) || !callback || active_scope->stopping) return 0;
+                auto* session = active_scope->quic.find(id);
+                if (!session || session->now_ns || !session->h3_alpn || session->bootstrap) return 0;
+                try { session->bootstrap = std::make_unique<plugin::quic_host::Bootstrap>(callback, session->user); }
+                catch (...) { return 0; }
+                return 1;
+            },
+            [](nx_task_scope* s, std::uint64_t id, nx_h3_field const* fields, std::size_t count) noexcept -> int {
+                if (!owns(s) || !fields || active_scope->stopping) return 0;
+                auto* session = active_scope->quic.find(id);
+                return session && session->ready && session->bootstrap && session->bootstrap->submit({fields, count});
             }
         };
 #endif

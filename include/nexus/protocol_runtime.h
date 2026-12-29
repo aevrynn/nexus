@@ -224,6 +224,15 @@ typedef struct nx_quic_op {
     size_t produced, consumed;
 } nx_quic_op;
 
+/* Header names and values are explicit byte ranges. Received fields
+   are borrowed only during this callback. Return zero on success.
+   Never call back into the QUIC table during this callback. */
+typedef struct nx_h3_field {
+    const char *name, *value;
+    size_t name_size, value_size;
+} nx_h3_field;
+typedef int (*nx_h3_headers)(void *user, const nx_h3_field *, size_t count);
+
 typedef struct nx_quic_v1 {
     uint32_t version, size;
     /* One client connection on a fixed local/peer path. The plugin
@@ -245,6 +254,25 @@ typedef struct nx_quic_v1 {
     uint64_t (*accept)(nx_task_scope *, uint64_t generation, const nx_socket_address *local,
                        const nx_socket_address *peer, const uint8_t *packet, size_t length,
                        uint32_t handshake_ms, nx_quic_event, void *user, int *created);
+    /* TLS 1.3 exporter on a completed handshake. Binary label and context.
+       Writes 32 bytes on success. The exporter master stays in the host. */
+    int (*export32)(nx_task_scope *, uint64_t connection, const uint8_t *label, size_t label_size,
+                    const uint8_t *context, size_t context_size, uint8_t *out);
+    /* Publish a client only after application authentication. A nonzero
+       group identifies the plugin's identity and transport policy within
+       one scope. Zero withdraws without interrupting existing streams.
+       acquire opens a fresh bidi stream and returns the owner connection
+       or zero. It never rebinds the event callback or creates a connection. */
+    int (*publish)(nx_task_scope *, uint64_t connection, uint64_t group);
+    uint64_t (*acquire)(nx_task_scope *, uint64_t generation, uint64_t group,
+                        const nx_socket_address *peer, int64_t *stream);
+    /* Optional header-only HTTP/3 bootstrap on stream 0. Enable immediately
+       after create/accept, before the first step. Reserves all uni streams
+       for H3 control and QPACK. Other bidi streams remain raw. Submit once
+       after READY (server: after request headers), then FLUSH. All fields
+       are copied by the host and never indexed. No request/response body. */
+    int (*enable_h3)(nx_task_scope *, uint64_t connection, nx_h3_headers);
+    int (*submit_h3)(nx_task_scope *, uint64_t connection, const nx_h3_field *, size_t count);
 } nx_quic_v1;
 
 typedef struct nx_runtime_v1 {

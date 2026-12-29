@@ -3,6 +3,7 @@
 All notable changes to Nexus are documented in this file.
 
 ## Unreleased
+- QUIC plugins can derive TLS exporter values, exchange HTTP/3 authentication headers and open streams on explicitly pooled client sessions.
 - Fixed QUIC listeners rejecting handshakes when peers allowed eight active connection IDs.
 - Inbound C plugins can accept QUIC v1 connections on a shared UDP path, reuse sessions by connection ID and produce CONNECTION_CLOSE packets.
 - The C plugin runtime now supports QUIC clients with verified TLS, bidirectional and unidirectional streams, datagrams and explicit receive credit.

@@ -23,7 +23,7 @@ import tempfile
 import threading
 import time
 
-from e2e_harness import tools_binary
+from e2e_harness import nexus_process, tools_binary
 
 
 def free_port() -> int:
@@ -385,10 +385,7 @@ inbounds {{ inbound "in" type="socks5" {{ listen host="127.0.0.1" port={s5_port}
 outbounds {{ outbound "direct" type="direct" }}
 routing {{ final "direct" }}
 ''')
-            dns_proc = subprocess.Popen([str(nexus_bin), "run", "-c", str(tmp / "nx_fakeip_dns.kdl")],
-                                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-            try:
-                wait_port(s5_port)
+            with nexus_process(nexus_bin, tmp / "nx_fakeip_dns.kdl"):
                 def dns_q(qid: int, qtype: int) -> bytes:
                     hdr = struct.pack("!HHHHHH", qid, 0x0100, 1, 0, 0, 0)
                     qname = b"\x07example\x03com\x00" + struct.pack("!HH", qtype, 1)
@@ -403,10 +400,6 @@ routing {{ final "direct" }}
                 if (struct.unpack("!H", r_https[2:4])[0] & 0x0f) != 0 or struct.unpack("!H", r_https[6:8])[0] != 0:
                     raise RuntimeError(f"FakeIP HTTPS(65) did not return NOERROR NODATA: {r_https.hex()}")
                 print("PASS: Nexus FakeIP DNS A->FakeIP + HTTPS(65)->NOERROR NODATA")
-            finally:
-                dns_proc.terminate()
-                try: dns_proc.wait(timeout=4)
-                except subprocess.TimeoutExpired: dns_proc.kill(); dns_proc.wait()
 
     finally:
         stop_echo.set()
