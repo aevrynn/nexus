@@ -273,7 +273,10 @@ namespace {
           "inbounds": [{"tag": "m-host", "type": "mixed", "listen": "127.0.0.1:7890"}]
         })json";
         // Reject untrusted raw_kdl with forbidden local paths
-        constexpr std::array<std::pair<std::string_view, std::string_view>, 8> bad_raws{{
+        constexpr std::pair<std::string_view, std::string_view> bad_raws[]{
+            {"libraries", R"(libraries { library "test" path="/tmp/test.so"; }
+outbounds { direct; }
+routing { final "direct"; })"},
             {"plugin-in", R"(inbounds { plugin "inject" { library "/tmp/test.so"; }; }
 outbounds { direct; }
 routing { final "direct"; })"},
@@ -285,7 +288,7 @@ routing { final "edge"; })"},
             {"log-file", "log { file \"/tmp/evil.log\"; }\noutbounds { direct; }\nrouting { final \"direct\"; }\n"},
             {"control-socket", "control socket=\"/tmp/evil.sock\"\noutbounds { direct; }\nrouting { final \"direct\"; }\n"},
             {"state-dir", "state { directory \"/tmp/evil-state\"; }\noutbounds { direct; }\nrouting { final \"direct\"; }\n"},
-        }};
+        };
         for (auto [label, kdl] : bad_raws) {
             auto r = provider::compose_raw_kdl_override(kdl, host, {.secrets_dir = (tmp.path / "rk").string(), .untrusted_raw_kdl = true});
             check(!r.ok && !r.errors.empty(), std::format("untrusted raw_kdl rejected forbidden {}", label));

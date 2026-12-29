@@ -287,7 +287,7 @@ routing {
 inbounds {
     plugin "accept" {
         listen host="127.0.0.1" port=1080
-        library "/opt/nexus/in.so"
+        library "acceptor"
         options "in-v1"
     }
 }
@@ -295,12 +295,16 @@ outbounds {
     direct
     outbound "exit" type="plugin" {
         server host="192.0.2.1" port=443
-        library "/opt/nexus/out.so"
+        library "dialer"
         options "out-v1"
         udp #true
     }
 }
 routing { final "exit"; }
+libraries {
+    library "acceptor" path="/opt/nexus/in.so"
+    library "dialer" path="/opt/nexus/out.so"
+}
 )kdl";
         std::string root = "/opt/nexus/";
         if constexpr (std::filesystem::path::preferred_separator == '\\') {
@@ -335,7 +339,7 @@ routing { final "exit"; }
             before->full == changed_out->full) return false;
         return !config::parse_kdl(change(root + "in.so", "in.so")) &&
                !config::parse_kdl(change(root + "out.so", "out.so")) &&
-               !config::parse_kdl(change("library \"" + root + "out.so\"", "")) &&
+               !config::parse_kdl(change(R"(library "dialer")", "")) &&
                !config::parse_kdl(change("in-v1", R"(in\u{0}v1)")) &&
                !config::parse_kdl(change("out-v1", R"(out\u{0}v1)")) &&
                !config::parse_kdl(change("udp #true", R"(options "")")) &&

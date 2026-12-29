@@ -6,13 +6,14 @@
 
 ## 使用
 
-下面是两台主机的配置片段。库路径和选项由插件作者定义。入站从握手中取得目标，再由正常路由规则转发。
+顶层 `libraries` 统一声明受信任的本地库，名称必须唯一，`path` 必须是绝对路径。入站、出站和端点通过 `library` 引用名称。声明顺序不限，未引用的库不会加载。下面是两台主机的配置片段。入站从握手中取得目标，再由正常路由规则转发。
 
 ```kdl
+libraries { library "example" path="/opt/nexus/example-v2.so"; }
 inbounds {
     plugin "entry" {
         listen host="127.0.0.1" port=8300
-        library "/opt/nexus/example-v2.so"
+        library "example"
         options "server"
     }
 }
@@ -23,6 +24,7 @@ routing { final "direct"; }
 客户端在出站指定对端和同一协议的客户端实现。
 
 ```kdl
+libraries { library "example" path="/opt/nexus/example-v2.so"; }
 inbounds {
     socks5 "local" {
         listen host="127.0.0.1" port=1080
@@ -33,7 +35,7 @@ outbounds {
     direct "direct"
     plugin "upstream" {
         server host="127.0.0.1" port=8300
-        library "/opt/nexus/example-v2.so"
+        library "example"
         options "client"
         udp #true
     }
@@ -41,7 +43,7 @@ outbounds {
 routing { final "upstream"; }
 ```
 
-`library` 必须是绝对路径。`options` 是可选的 UTF-8 字符串，避免在其中内联秘密。出站默认只提供 TCP，设置 `udp #true` 时要求插件声明 `NX_DATAGRAMS`。两端都以 TCP 流为载体。UDP 使用流内数据报，地址和长度格式见 [DatagramFraming](../../src/net/socket/datagram_frame.cppm) 的 UoT 默认值。插件可将此格式转换成自身的线缆格式。原生 UDP 监听、系统 TUN 和连接复用尚未开放给第三方插件。
+同一文件中只写一个 `libraries` 块。节点内直接填写路径会报错。`options` 是可选的 UTF-8 字符串，避免在其中内联秘密。出站默认只提供 TCP，设置 `udp #true` 时要求插件声明 `NX_DATAGRAMS`。两端都以 TCP 流为载体。UDP 使用流内数据报，地址和长度格式见 [DatagramFraming](../../src/net/socket/datagram_frame.cppm) 的 UoT 默认值。插件可将此格式转换成自身的线缆格式。原生 UDP 监听、系统 TUN 和连接复用尚未开放给第三方插件。
 
 ## 实现
 
@@ -63,9 +65,10 @@ routing { final "upstream"; }
 同一个库可同时声明 `NX_INBOUND | NX_OUTBOUND | NX_ENDPOINT`。宿主按配置实例传入角色，每个实例有独立的配置句柄。库可在内部共享不可变资源。入站的 `principal` 回调返回认证后的用户名，内核将其交给现有 `user-limits` 和流量统计。入站的 `result` 回调可以在目标拨号后生成原始应答。启用嗅探的路由可能先等待首包。流内 UDP 可通过 `NX_SOCKS_ADDRESS` 与 `NX_TRAILING_CRLF` 选择地址格式与帧尾。
 
 ```kdl
+libraries { library "example" path="/opt/nexus/example-v2.so"; }
 endpoints {
     plugin "mesh" {
-        library "/opt/nexus/example-v2.so"
+        library "example"
         options "mesh"
         mtu 1420
     }

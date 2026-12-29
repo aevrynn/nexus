@@ -346,7 +346,7 @@ namespace provider::ws_detail {
     // could be selected later. Parse KDL to cover quoted and escaped identifiers.
     inline auto validate_workspace_plugins(Workspace const& ws) -> std::expected<void, std::string> {
         auto check = [](std::string_view text) -> std::expected<void, std::string> {
-            if (!text.contains("plugin") && !text.contains("library") && !text.contains('\\')) return {};
+            if (!text.contains("plugin") && !text.contains("librar") && !text.contains('\\')) return {};
             auto doc = glaze::read_kdl_document(text);
             if (!doc) return provider_error("invalid workspace KDL");
             auto blocked = [](this auto const& self, glaze::KdlNode const& node) -> bool {

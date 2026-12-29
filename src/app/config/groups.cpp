@@ -14,20 +14,48 @@ namespace config {
     auto normalize_groups(g::KdlDocument& document, bool provider_manifest,
         FlatNameMap<std::string>* outbound_display_names) -> std::expected<void, std::string> {
         if (auto ok = normalize_outbound_references(document); !ok) return ok;
-        auto typed = [](Node& group, std::string_view canonical, std::initializer_list<std::string_view> allowed)
+        // Resolve before reload identities are computed. Only referenced paths
+        // survive normalization, so unused declarations never load code.
+        std::unordered_map<std::string_view, std::string_view> libraries;
+        bool libraries_seen = false;
+        for (auto const& block : document) {
+            if (block.name != "libraries") continue;
+            if constexpr (!plugins_supported) return error("libraries require Linux with glibc, macOS or Windows");
+            if (std::exchange(libraries_seen, true) || block.tag || !block.arguments.empty() || !block.properties.empty())
+                return error("invalid or duplicate libraries block");
+            for (auto const& entry : block.children) {
+                auto name = argument(entry);
+                auto path = text_property(entry, "path");
+                if (entry.name != "library" || !name || !valid_name(*name) || name->find_first_of("/\\") != name->npos ||
+                    !entry.children.empty() || entry.properties.size() != 1 || !path || !absolute_path(*path))
+                    return error("libraries requires a name and an absolute library path");
+                if (!libraries.emplace(*name, *path).second) return error("duplicate library: " + *name);
+            }
+        }
+        auto typed = [&libraries](Node& group, std::string_view canonical, std::initializer_list<std::string_view> allowed)
             -> std::expected<void, std::string> {
             for (auto& child : group.children) {
-                if (child.name == canonical) continue;
-                if (std::ranges::find(allowed, child.name) == allowed.end() || property(child, "type"))
-                    return error("unsupported type in " + group.name);
-                if (group.name == "inbounds" && child.arguments.empty() && !child.tag && !property(child, "name"))
-                    child.arguments.push_back({child.name, {}});
-                auto only_display_name = child.properties.size() == 1 && child.properties[0].first == "display-name";
-                if (group.name == "outbounds" && (child.name == "direct" || child.name == "block") &&
-                    child.arguments.empty() && (child.properties.empty() || only_display_name) && !child.tag)
-                    child.arguments.push_back({child.name, {}});
-                child.properties.push_back({"type", {child.name, {}}});
-                child.name = canonical;
+                if (child.name != canonical) {
+                    if (std::ranges::find(allowed, child.name) == allowed.end() || property(child, "type"))
+                        return error("unsupported type in " + group.name);
+                    if (group.name == "inbounds" && child.arguments.empty() && !child.tag && !property(child, "name"))
+                        child.arguments.push_back({child.name, {}});
+                    auto only_display_name = child.properties.size() == 1 && child.properties[0].first == "display-name";
+                    if (group.name == "outbounds" && (child.name == "direct" || child.name == "block") &&
+                        child.arguments.empty() && (child.properties.empty() || only_display_name) && !child.tag)
+                        child.arguments.push_back({child.name, {}});
+                    child.properties.push_back({"type", {child.name, {}}});
+                    child.name = canonical;
+                }
+                auto type = text_property(child, "type");
+                if (!type || *type != "plugin") continue;
+                for (auto& field : child.children) {
+                    if (field.name != "library") continue;
+                    auto ref = scalar(field);
+                    auto it = ref ? libraries.find(*ref) : libraries.end();
+                    if (it == libraries.end()) return error("plugin requires a declared library name");
+                    field.arguments.front().data = std::string(it->second);
+                }
             }
             return {};
         };
@@ -107,6 +135,7 @@ namespace config {
                 document.push_back(Node{.name = "routing", .children = std::move(hoisted)});
             }
         }
+        if (libraries_seen) std::erase_if(document, [](auto const& node) { return node.name == "libraries"; });
         return {};
     }
 

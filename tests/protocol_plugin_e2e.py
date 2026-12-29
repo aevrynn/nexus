@@ -29,11 +29,12 @@ def server_config(port, library, options="server"):
     return f'''
 workers 2
 shutdown-grace-ms 200
+libraries {{ library "example" path={json.dumps(str(library))}; }}
 log {{ privacy "verbose"; }}
 inbounds {{
     plugin "entry" {{
         listen host="{HOST}" port={port}
-        library {json.dumps(str(library))}
+        library "example"
         options "{options}"
         user-limits {{ user "tester" connections=8; }}
     }}
@@ -47,13 +48,14 @@ def client_config(proxy, server, library):
     return f'''
 workers 1
 shutdown-grace-ms 200
+libraries {{ library "example" path={json.dumps(str(library))}; }}
 log {{ privacy "verbose"; }}
 inbounds {{ socks5 "local" {{ listen host="{HOST}" port={proxy}; authentication "none"; }} }}
 outbounds {{
     direct "direct"
     plugin "upstream" {{
         server host="{HOST}" port={server}
-        library {json.dumps(str(library))}
+        library "example"
         options "client"
         udp #true
     }}
@@ -205,10 +207,17 @@ async def run(binary):
         await reject(binary, server, server_config(port, invalid), "invalid protocol plugin ABI", "check")
         await reject(binary, server, server_config(port, invalid), "invalid protocol plugin ABI")
         await reject(binary, server, server_config(port, library, "wrong"), "plugin rejected configuration")
-        mesh = f'endpoints {{ plugin "mesh" {{ library {json.dumps(str(library))}; options "mesh"; mtu 1420; }}; }}'
+        mesh = f'endpoints {{ plugin "mesh" {{ library "example"; options "mesh"; mtu 1420; }}; }}'
         await reject(binary, server, server_config(port, library) + mesh.replace("mtu 1420", "mtu 900"),
                      "endpoint mtu", "check")
-        server.write_text(server_config(port, library) + mesh)
+        valid = server_config(port, library)
+        await reject(binary, server, valid + "libraries {}\n", "duplicate libraries", "check")
+        await reject(binary, server, valid.replace('library "example" path=', 'library "example" path="/unused"; library "example" path='),
+                     "duplicate library", "check")
+        for ref in ("missing", str(library)):
+            await reject(binary, server, valid.replace('library "example"\n', f'library "{ref}"\n'),
+                         "declared library name", "check")
+        server.write_text(valid.replace("libraries {", 'libraries { library "unused" path="/not-installed.so";') + mesh)
         async with running(binary, server, port):
             proxy = free_port(socket.SOCK_STREAM)
             client.write_text(client_config(proxy, port, library))
