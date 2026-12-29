@@ -434,6 +434,9 @@ namespace relay {
         }
     }
 
+#ifdef NEXUS_PROTOCOL_MODULES
+#define make_anytls_inbound_factory nx_anytls_inbound
+#endif
     auto make_anytls_inbound_factory(std::string_view certificate, std::string_view key,
         std::span<std::string const> passwords, std::span<std::string const> names,
         std::optional<HttpUpgradeTransport> transport, std::optional<GrpcTransport> grpc_cfg,

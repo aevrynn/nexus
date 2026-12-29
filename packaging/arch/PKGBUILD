@@ -185,6 +185,8 @@ package_nexus() {
     install_linux_modules "$srcdir/nxd" nxd "$pkgdir/usr/lib/nexus" || return 1
     install -Dm644 "$src_dir/include/nexus/core_c_api.h" "$pkgdir/usr/include/nexus/core_c_api.h"
     install -Dm644 "$src_dir/include/nexus/protocol_plugin.h" "$pkgdir/usr/include/nexus/protocol_plugin.h"
+    install -Dm644 "$src_dir/include/nexus/protocol_buffer.h" "$pkgdir/usr/include/nexus/protocol_buffer.h"
+    install -Dm644 "$src_dir/include/nexus/protocol_datagram.h" "$pkgdir/usr/include/nexus/protocol_datagram.h"
     install -Dm644 "$src_dir/packaging/systemd/nxd.service" "$pkgdir/usr/lib/systemd/system/nxd.service"
     install -Dm644 "$src_dir/packaging/systemd/nxd@.service" "$pkgdir/usr/lib/systemd/system/nxd@.service"
     install -Dm644 "$src_dir/packaging/systemd/nexus-sysusers.conf" "$pkgdir/usr/lib/sysusers.d/nexus.conf"

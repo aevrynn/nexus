@@ -188,7 +188,7 @@ namespace config {
                 result.listen_ipv6 = parsed_ip->size == 16; result.listen_host = *host; result.listen_address = parsed_ip->bytes;
                 port = static_cast<std::uint16_t>(*number); listen_seen = true;
             } else if (result.plugin) {
-                if (child.name != "library" && child.name != "options") return error("unsupported plugin inbound field: " + child.name);
+                if (!PluginSpec::is_field(child.name)) return error("unsupported plugin inbound field: " + child.name);
             } else if (http_cfg && child.name == "tls") {
                 if (tls_seen) return error("duplicate HTTP inbound TLS");
                 if (auto ok = kdl::parse_inbound_tls(child, *http_cfg, &http_cfg->alpn); !ok)

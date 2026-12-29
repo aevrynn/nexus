@@ -12,7 +12,7 @@ namespace relay {
             static constexpr bool supported = false;
             template<class TlsSocket, class Stream> struct State {};
 
-            static auto load(config::TcpProxyTls const&, bool = false) -> std::expected<Profile, std::string> {
+            static auto load(config::TcpProxyTls const&, bool, bool) -> std::expected<Profile, std::string> {
                 return std::unexpected("HTTP CONNECT TLS is unavailable in this build");
             }
             template<class TlsSocket, class Stream>
@@ -23,7 +23,7 @@ namespace relay {
             template<bool FastOpen, class Socket, class Stream, class TlsSocket>
             static auto handshake_and_connect(Session&, State<TlsSocket, Stream>&, Socket*, Stream&,
                 BasicTcpProxyProfile<Profile> const&, corosio::endpoint, std::string&, Clock::time_point,
-                std::string_view, bool const&) -> capy::task<bool> {
+                std::string_view, bool const&, bool) -> capy::task<bool> {
                 co_return false;
             }
             template<class TlsSocket, class Stream>

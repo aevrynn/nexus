@@ -4,6 +4,7 @@ import std;
 import corosio;
 import utility;
 import cli.proxy_run;
+import relay.plugin;
 import cli.route_files;
 import platform.platform_defaults;
 import platform.socket_options;
@@ -59,6 +60,15 @@ namespace {
 }
 
 extern "C" {
+    int nexus_core_register_protocol(const char* name, const nx_protocol_v3* descriptor) {
+        if (!name || !descriptor) return 2;
+        try {
+            std::lock_guard lock(g_lifecycle_mu);
+            if (g_core_running.load(std::memory_order_acquire)) return 1;
+            return relay::plugin::register_builtin(name, descriptor) ? 0 : 2;
+        } catch (...) { return 1; }
+    }
+
     const char* nexus_core_version(void) {
         return "0.1.0";
     }

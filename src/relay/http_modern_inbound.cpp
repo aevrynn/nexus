@@ -8,11 +8,15 @@ import naive.h2_server;
 import http.connect;
 import http2.headers;
 import tls.byte_stream;
+import tls.server_credential;
+import tls.profiles;
+import quic.transport_options;
 import rules;
 import capy;
 import corosio;
 import :naive_inbound_helpers;
 import :http_modern_h1;
+import :modern_h3_inbound;
 
 namespace relay::http_modern_detail {
     namespace {
@@ -116,4 +120,81 @@ namespace relay {
                 });
         }};
     }
+
+    // HTTP CONNECT and Naive share this H3 listener and its worker lifecycle.
+    auto Server::prepare_modern_h3_naive(config::NaiveInbound const& cfg) -> std::expected<void, std::string> {
+        std::optional<tls::ServerCredential> static_cred;
+        std::shared_ptr<tls::AtomicServerCredential> atomic_cred;
+        if (inbound_tls_runtime.atomic_credential) {
+            atomic_cred = std::static_pointer_cast<tls::AtomicServerCredential>(inbound_tls_runtime.atomic_credential);
+        } else {
+            auto cred = tls::load_server_credential(cfg.certificate_file, cfg.private_key_file);
+            if (!cred) return std::unexpected("NaiveProxy H3 TLS credential: " + cred.error());
+            static_cred.emplace(std::move(*cred));
+        }
+        auto users = naive_in_detail::load_naive_users(cfg.users);
+        if (!users) return std::unexpected(users.error());
+        quic::TransportOptions opts{std::chrono::milliseconds(cfg.handshake_timeout_ms),
+                                    std::chrono::milliseconds(cfg.idle_timeout_ms), cfg.native_bytes, true};
+        if (!opts.valid()) return std::unexpected("invalid NaiveProxy H3 transport options");
+        std::string alpn = !cfg.alpn.empty() ? cfg.alpn.front()
+                         : !inbound_tls_runtime.alpn.empty() ? inbound_tls_runtime.alpn.front() : "h3";
+        auto* raw = new ModernHttp3Inbound(*this, std::move(static_cred), std::move(atomic_cred), std::move(alpn),
+                                         opts, std::move(*users), std::nullopt,
+                                         true, cfg.padding, false, cfg.fallback_status);
+        modern_h3_inbound = {raw, +[](ModernHttp3Inbound* p) noexcept { delete p; }};
+        return {};
+    }
+
+    auto Server::prepare_modern_h3_http(config::HttpInbound const& cfg, std::optional<Credentials> const& creds)
+        -> std::expected<void, std::string> {
+        std::optional<tls::ServerCredential> static_cred;
+        std::shared_ptr<tls::AtomicServerCredential> atomic_cred;
+        if (inbound_tls_runtime.atomic_credential) {
+            atomic_cred = std::static_pointer_cast<tls::AtomicServerCredential>(inbound_tls_runtime.atomic_credential);
+        } else {
+            auto cred = tls::load_server_credential(cfg.certificate_file, cfg.private_key_file);
+            if (!cred) return std::unexpected("HTTP/3 TLS credential: " + cred.error());
+            static_cred.emplace(std::move(*cred));
+        }
+        quic::TransportOptions opts{std::chrono::milliseconds(cfg.handshake_timeout_ms),
+                                    std::chrono::milliseconds(cfg.idle_timeout_ms), cfg.native_bytes, cfg.connect_udp};
+        if (!opts.valid()) return std::unexpected("invalid HTTP/3 transport options");
+        std::string alpn = !cfg.alpn.empty() ? cfg.alpn.front()
+                         : !inbound_tls_runtime.alpn.empty() ? inbound_tls_runtime.alpn.front() : "h3";
+        auto* raw = new ModernHttp3Inbound(*this, std::move(static_cred), std::move(atomic_cred), std::move(alpn),
+                                         opts, {}, creds,
+                                         false, false, cfg.connect_udp, 404);
+        modern_h3_inbound = {raw, +[](ModernHttp3Inbound* p) noexcept { delete p; }};
+        return {};
+    }
+
+    auto Server::start_modern_h3(corosio::endpoint ep) -> std::expected<std::uint16_t, std::error_code> {
+        if (!modern_h3_inbound || admission) return std::unexpected(std::make_error_code(std::errc::operation_not_supported));
+        if (!running) {
+            if (auto active = activate_context(); !active) { stop(); return std::unexpected(active.error()); }
+        }
+        try {
+            if (modern_h3_inbound->used_) {
+                auto fresh = modern_h3_inbound->clone_fresh();
+                if (!fresh) return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+                modern_h3_inbound = std::move(fresh);
+            }
+            auto bound = modern_h3_inbound->start(ep, [this]() { record_failure({FailureKind::accept_task, {}}); });
+            if (!bound) { stop(); return std::unexpected(bound.error()); }
+            if (!running) {
+                bound_listener = *bound;
+                accepting = true;
+                running = true;
+            }
+            return bound->port();
+        } catch (...) {
+            stop();
+            throw;
+        }
+    }
+
+    auto Server::drain_modern_h3() noexcept -> void { if (modern_h3_inbound) modern_h3_inbound->drain(); }
+    auto Server::stop_modern_h3() noexcept -> void { if (modern_h3_inbound) modern_h3_inbound->stop(); }
+    auto Server::modern_h3_drained() const noexcept -> bool { return !modern_h3_inbound || modern_h3_inbound->drained(); }
 }

@@ -16,20 +16,22 @@ namespace config {
         if (auto ok = normalize_outbound_references(document); !ok) return ok;
         // Resolve before reload identities are computed. Only referenced paths
         // survive normalization, so unused declarations never load code.
-        containers::FlatHashMap<std::string_view, std::string_view> libraries;
+        containers::FlatHashMap<std::string_view, std::string> libraries;
         bool libraries_seen = false;
         for (auto const& block : document) {
             if (block.name != "libraries") continue;
-            if constexpr (!plugins_supported) return error("libraries require Linux with glibc, macOS or Windows");
             if (std::exchange(libraries_seen, true) || block.tag || !block.arguments.empty() || !block.properties.empty())
                 return error("invalid or duplicate libraries block");
             for (auto const& entry : block.children) {
                 auto name = argument(entry);
                 auto path = text_property(entry, "path");
+                auto builtin = text_property(entry, "builtin");
+                if (path && !plugins_supported) return error("libraries require Linux with glibc, macOS or Windows");
                 if (entry.name != "library" || !name || !valid_name(*name) || name->find_first_of("/\\") != name->npos ||
-                    !entry.children.empty() || entry.properties.size() != 1 || !path || !absolute_path(*path))
+                    !entry.children.empty() || entry.properties.size() != 1 ||
+                    (builtin ? !PluginSpec::valid_builtin(*builtin) : !path || !absolute_path(*path)))
                     return error("libraries requires a name and an absolute library path");
-                if (!libraries.emplace(*name, *path).second) return error("duplicate library: " + *name);
+                if (!libraries.emplace(*name, builtin ? "builtin:" + *builtin : *path).second) return error("duplicate library: " + *name);
             }
         }
         auto typed = [&libraries](Node& group, std::string_view canonical, std::initializer_list<std::string_view> allowed)

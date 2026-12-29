@@ -75,4 +75,63 @@ namespace relay {
             return (*fn)(cfg, generation, std::move(callbacks));
         }
     }
+
+#ifdef NEXUS_ENABLE_ANYTLS
+    auto make_anytls_factory(std::string_view host, std::uint16_t port, std::string_view password_file,
+        std::string_view server_name, std::string_view ca_file, TlsKeyExchange exchange,
+        std::optional<std::size_t> bootstrap, std::uint32_t timeout, TcpSocketOptions options,
+        AnyTlsOptions pool_options, bool fast_open, TlsFingerprint fingerprint,
+        std::optional<std::uint16_t> record_size_limit, std::span<std::array<std::uint8_t, 32> const> pins,
+        std::optional<HttpUpgradeTransport> transport, std::optional<GrpcTransport> grpc,
+        QuicEchOptions const& ech, bool dns_available, config::OutboundTlsFragment const& tls_fragment,
+        std::span<std::string const> alpn, std::optional<net::finalmask::Config> finalmask)
+        -> std::expected<TunnelFactory, std::string> {
+        static auto const fn = module_entry<decltype(make_anytls_factory)>("anytls", "nx_anytls");
+        if (!fn) return std::unexpected(fn.error());
+        return (*fn)(host, port, password_file, server_name, ca_file, exchange, bootstrap, timeout,
+                     std::move(options), std::move(pool_options), fast_open, fingerprint, record_size_limit,
+                     pins, std::move(transport), std::move(grpc), ech, dns_available, tls_fragment, alpn, std::move(finalmask));
+    }
+#ifdef MCPP_FEATURE_ANYTLS
+    auto make_anytls_inbound_factory(std::string_view certificate, std::string_view key,
+        std::span<std::string const> passwords, std::span<std::string const> names,
+        std::optional<HttpUpgradeTransport> transport, std::optional<GrpcTransport> grpc,
+        InboundTlsRuntime const& tls_rt) -> std::expected<InboundFactory, std::string> {
+        static auto const fn = module_entry<decltype(make_anytls_inbound_factory)>("anytls", "nx_anytls_inbound");
+        if (!fn) return std::unexpected(fn.error());
+        return (*fn)(certificate, key, passwords, names, std::move(transport), std::move(grpc), tls_rt);
+    }
+#endif
+#endif
+#ifdef NEXUS_ENABLE_NAIVE
+    auto make_naive_factory(config::NaiveOutbound const& cfg, bool dns_available)
+        -> std::expected<TunnelFactory, std::string> {
+        static auto const fn = module_entry<decltype(make_naive_factory)>("naive", "nx_naive");
+        if (!fn) return std::unexpected(fn.error());
+        return (*fn)(cfg, dns_available);
+    }
+#ifdef MCPP_FEATURE_NAIVE
+    auto make_naive_h2_inbound_factory(config::NaiveInbound const& cfg, InboundTlsRuntime const& tls_rt)
+        -> std::expected<InboundFactory, std::string> {
+        static auto const fn = module_entry<decltype(make_naive_h2_inbound_factory)>("naive", "nx_naive_h2_inbound");
+        if (!fn) return std::unexpected(fn.error());
+        return (*fn)(cfg, tls_rt);
+    }
+#endif
+#endif
+#ifdef NEXUS_ENABLE_MASQUE_OUTBOUND
+    auto make_masque_factory(std::string_view host, std::uint16_t port, std::string_view authority,
+        std::string_view bearer_file, std::string_view server_name, std::string_view ca_file,
+        TlsKeyExchange exchange, TlsFingerprint fingerprint, std::uint32_t handshake_ms,
+        std::uint32_t idle_ms, std::size_t native_bytes, std::optional<std::size_t> bootstrap,
+        std::uint32_t timeout_ms, TcpSocketOptions options, MasqueIpOptions ip,
+        QuicEchOptions const& ech, bool dns_available, std::span<std::array<std::uint8_t, 32> const> pins,
+        std::span<std::uint8_t const> remote_public_key_spki) -> std::expected<TunnelFactory, std::string> {
+        static auto const fn = module_entry<decltype(make_masque_factory)>("masque", "nx_masque");
+        if (!fn) return std::unexpected(fn.error());
+        return (*fn)(host, port, authority, bearer_file, server_name, ca_file, exchange, fingerprint,
+                     handshake_ms, idle_ms, native_bytes, bootstrap, timeout_ms, std::move(options), std::move(ip),
+                     ech, dns_available, pins, remote_public_key_spki);
+    }
+#endif
 }

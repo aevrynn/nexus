@@ -270,6 +270,9 @@ namespace relay {
             }
         };
     }
+#ifdef NEXUS_PROTOCOL_MODULES
+#define make_anytls_factory nx_anytls
+#endif
     auto make_anytls_factory(std::string_view host,std::uint16_t port,std::string_view password_file,std::string_view server_name,
         std::string_view ca_file,TlsKeyExchange exchange,std::optional<std::size_t> bootstrap,std::uint32_t timeout,TcpSocketOptions options,AnyTlsOptions pool_options,bool fast_open,TlsFingerprint fingerprint,std::optional<std::uint16_t> record_size_limit,std::span<std::array<std::uint8_t,32> const> pins,std::optional<HttpUpgradeTransport> transport,std::optional<GrpcTransport> grpc_cfg,QuicEchOptions const& ech,bool dns_available,config::OutboundTlsFragment const& tls_fragment,std::span<std::string const> custom_alpn,std::optional<net::finalmask::Config> finalmask)
         -> std::expected<TunnelFactory,std::string> {

@@ -346,7 +346,7 @@ namespace config {
         result.spec = std::move(*spec);
         std::uint16_t seen = 0;
         for (auto const& c : node.children) {
-            if (c.name == "library" || c.name == "options") continue;
+            if (PluginSpec::is_field(c.name)) continue;
             if (c.name != "mtu") return error("unsupported plugin endpoint field: " + c.name);
             auto parsed = parse_endpoint_l3_field(c, result.l3, seen, 1280, 1500, false);
             if (!parsed) return std::unexpected(parsed.error());

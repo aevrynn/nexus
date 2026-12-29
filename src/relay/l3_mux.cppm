@@ -20,7 +20,11 @@ export namespace relay {
 
     class L3Mux {
     public:
-        using SendPacketFn = bool (*)(void* ctx, std::span<std::uint8_t const> packet);
+        using PacketView = std::span<std::uint8_t const>;
+        using SendPacketFn = bool (*)(void* ctx, PacketView packet);
+        // Consume a prefix only. Views expire as soon as the callback returns.
+        using SendBatchFn = std::size_t (*)(void* ctx, std::span<PacketView const> packets);
+        static constexpr std::size_t send_batch_limit = 8;
 
         // Batches finish with tick() before the driver yields or waits.
         enum class ReceiveMode { immediate, batched };
@@ -160,6 +164,8 @@ export namespace relay {
         PortTable<TcpFlow> tcp_;
         PortTable<UdpFlow> udp_;
         packet::Bytes tx_scratch_;
+        SendBatchFn send_batch_ = nullptr;
+        std::unique_ptr<std::array<packet::Bytes, send_batch_limit>> batch_scratch_;
         std::vector<std::shared_ptr<TcpFlow>> tick_scratch_;
 
         auto alloc_tcp_port() -> std::optional<std::uint16_t> {
@@ -188,35 +194,38 @@ export namespace relay {
             return cfg_.mtu > hdr + 128 ? static_cast<std::uint16_t>(cfg_.mtu - hdr) : 536;
         }
 
-        auto emit_tcp(TcpFlow const& f, std::uint32_t seq, std::uint32_t ack, std::uint16_t flags,
-                      std::uint16_t win, std::span<std::uint8_t const> opts, std::span<std::uint8_t const> payload,
-                      std::span<std::uint8_t const> payload_tail = {}, tcp::SackBlock duplicate = {}) -> bool {
+        auto make_tcp(packet::Bytes buf, TcpFlow const& f, std::uint32_t seq, std::uint32_t ack,
+                      std::uint16_t flags, std::uint16_t win, PacketView opts, PacketView payload,
+                      PacketView payload_tail, tcp::SackBlock duplicate = {}) -> std::expected<packet::Bytes, packet::PacketError> {
             std::array<std::uint8_t, tcp::max_sack_option_bytes> sack;
             if (f.peer_sack && (flags & 0x10) && opts.empty() && f.recv && (f.recv->has_gaps() || !duplicate.empty())) {
                 auto const used = (f.is_v6 ? 60u : 40u) + payload.size() + payload_tail.size();
                 if (used < cfg_.mtu)
                     opts = f.recv->sack_options(std::span(sack).first(std::min(sack.size(), cfg_.mtu - used)), duplicate);
             }
-            auto buf = std::exchange(tx_scratch_, {});
             if (!f.is_v6) {
                 packet::Address4 dst{};
                 std::copy_n(f.remote.begin(), 4, dst.begin());
                 packet::Tcp4View v{cfg_.local_v4, dst, f.local_port, f.remote_port, seq, ack, flags, win, 0, opts, payload};
-                auto pkt = packet::make_tcp4(v, payload_tail, cfg_.mtu, std::move(buf));
-                if (!pkt) return false;
-                bool ok = send_fn_(send_ctx_, *pkt);
-                tx_scratch_ = std::move(*pkt);
-                return ok;
+                return packet::make_tcp4(v, payload_tail, cfg_.mtu, std::move(buf));
             }
             packet::Address6 dst{};
             std::copy_n(f.remote.begin(), 16, dst.begin());
             packet::Tcp6View v{cfg_.local_v6, dst, f.local_port, f.remote_port, seq, ack, flags, win, 0, opts, payload};
-            auto pkt = packet::make_tcp6(v, payload_tail, cfg_.mtu, std::move(buf));
+            return packet::make_tcp6(v, payload_tail, cfg_.mtu, std::move(buf));
+        }
+
+        auto emit_tcp(TcpFlow const& f, std::uint32_t seq, std::uint32_t ack, std::uint16_t flags,
+                      std::uint16_t win, PacketView opts, PacketView payload, PacketView payload_tail = {},
+                      tcp::SackBlock duplicate = {}) -> bool {
+            auto pkt = make_tcp(std::exchange(tx_scratch_, {}), f, seq, ack, flags, win, opts, payload, payload_tail, duplicate);
             if (!pkt) return false;
             bool ok = send_fn_(send_ctx_, *pkt);
             tx_scratch_ = std::move(*pkt);
             return ok;
         }
+
+        auto emit_batch(TcpFlow&, tcp::SendView, std::uint16_t, std::uint64_t) -> bool;
 
         auto offer_scale(TcpFlow const& f) const noexcept -> bool {
             return cfg_.mtu >= (f.is_v6 ? 60u : 40u) + 12u;
@@ -263,6 +272,7 @@ export namespace relay {
 
         [[nodiscard]] auto endpoint() const noexcept -> L3Endpoint const& { return cfg_; }
         auto set_endpoint(L3Endpoint cfg) noexcept -> void { cfg_ = cfg; }
+        auto set_batch_sender(SendBatchFn callback) noexcept -> void { send_batch_ = callback; }
         auto set_port_range(std::uint16_t begin, std::uint16_t end) noexcept -> void {
             if (begin >= 1024 && begin <= end) { port_begin_ = begin; port_end_ = end; next_port_ = begin; }
         }
@@ -317,27 +327,39 @@ export namespace relay {
         auto on_rx_read(TcpFlow& f, std::uint64_t now, std::size_t bytes) -> void;
 
         auto flush_tx(TcpFlow& f, std::uint64_t now) -> void {
-            if (f.state != TcpFlow::State::established) return;
+            if (f.state != TcpFlow::State::established || !f.peer_mss) return;
+            if (send_batch_ && now < f.write_retry) return;
             f.write_retry = 0;
             auto const cap = std::min<std::size_t>(32768, f.peer_window);
             while (f.send->in_flight() < cap) {
-                auto const budget = std::min<std::size_t>(f.peer_mss, cap - f.send->in_flight());
+                auto budget = cap - f.send->in_flight();
+                if (!send_batch_) budget = std::min<std::size_t>(budget, f.peer_mss);
                 auto slice = f.send->unsent_view(budget);
                 if (slice.empty()) break;
                 auto const rw = win16(f);
-                if (!emit_tcp(f, slice.sequence, f.recv->next(), 0x18, rw, {}, slice.head, slice.tail)) {
-                    // A refused first segment has no ACK or retransmit timer to resume it.
-                    if (!f.send->in_flight()) {
-                        f.write_retry = now + (1ull << f.write_failures);
-                        if (f.write_failures < 8) ++f.write_failures;
+                if (slice.size() > f.peer_mss) {
+                    if (emit_batch(f, slice, rw, now)) continue;
+                    if (f.state == TcpFlow::State::closed) return;
+                } else if (emit_tcp(f, slice.sequence, f.recv->next(), 0x18, rw, {}, slice.head, slice.tail)) {
+                    f.write_failures = 0;
+                    f.ack_pending = false;
+                    f.ack_retry = 0;
+                    f.last_rx_win = rw;
+                    if (!f.send->sent(slice.size(), now)) {
+                        f.state = TcpFlow::State::closed;
+                        f.changed.set();
+                        return;
                     }
-                    break;
+                    continue;
                 }
-                f.write_failures = 0;
-                f.ack_pending = false;
-                f.ack_retry = 0;
-                f.last_rx_win = rw;
-                if (!f.send->sent(slice.size(), now)) break;
+                // A refused first segment has no ACK to resume it. For short
+                // batches retry the unsent suffix even if the peer delays ACKs.
+                if (send_batch_ || !f.send->in_flight()) {
+                    auto delay = std::uint64_t{1} << std::min(f.write_failures, 8u);
+                    f.write_retry = std::min(now, std::numeric_limits<std::uint64_t>::max() - delay) + delay;
+                    if (f.write_failures < 8) ++f.write_failures;
+                }
+                break;
             }
             if (f.peer_window == 0 && f.send->in_flight() == 0 && f.send->queued() > 0 && f.persist_deadline == 0)
                 f.persist_deadline = now + 500;

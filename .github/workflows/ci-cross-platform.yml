@@ -417,7 +417,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: dist-glibc/
-          key: glibc-x86_64-v2-${{ matrix.binary }}-${{ steps.inputs.outputs.digest }}
+          key: glibc-x86_64-v3-${{ matrix.binary }}-${{ steps.inputs.outputs.digest }}-${{ hashFiles('packaging/linux-modules.list') }}
       - name: Install pinned mcpp & validate xpkg descriptors
         if: steps.binary.outputs.cache-hit != 'true'
         uses: ./.github/actions/setup-mcpp
@@ -453,18 +453,15 @@ jobs:
           if [[ "$BINARY" == nxp ]]; then flags+=(--client-only); else flags+=(--split-tools); fi
           bash scripts/build-linux-glibc.sh --arch x86_64 \
             --profile release --features io-uring "${flags[@]}" --out "dist-glibc/$BINARY"
-      - name: Record the checksum before parallel verification
-        working-directory: dist-glibc
-        env:
-          BINARY: ${{ matrix.binary }}
-        run: |
-          files=("$BINARY" "$BINARY-"{snell,ssh,shadowtls,openconnect,openvpn}.so)
-          if [[ "$BINARY" == nxd ]]; then files+=(nxc); fi
-          sha256sum "${files[@]}" > "$BINARY.sha256"
+      - uses: ./.github/actions/linux-runtime
+        id: runtime
+        with:
+          binary: ${{ matrix.binary }}
+          directory: dist-glibc
       - uses: ./.github/actions/upload-build
         with:
           name: glibc-build-${{ matrix.binary }}
-          path: dist-glibc/*
+          path: ${{ steps.runtime.outputs.paths }}
           retention-days: 1
 
   linux-glibc-verify:
@@ -524,13 +521,22 @@ jobs:
         shell: bash
         working-directory: dist-glibc
         run: |
-          sha256sum nxd nxp nxc *.so | tee SHA256SUMS
+          cat nxd.sha256 nxp.sha256 > SHA256SUMS
+          sha256sum -c SHA256SUMS
           {
             echo '### Linux x86_64 binaries (glibc, no desktop GUI)'
             echo
-            echo '| Binary | Bytes | MiB |'
-            echo '| --- | ---: | ---: |'
-            stat -Lc '%n %s' nxd nxp nxc | awk '{printf "| `%s` | %s | %.2f |\n", $1, $2, $2 / 1048576}'
+            echo '| Binary | Executable bytes | Modules bytes | Total MiB |'
+            echo '| --- | ---: | ---: | ---: |'
+            source "$GITHUB_WORKSPACE/scripts/package-linux-files.sh"
+            for program in nxd nxp nxc; do
+              modules=()
+              if [[ "$program" != nxc ]]; then linux_module_files "$program" modules; fi
+              stat -Lc '%n %s' "$program" "${modules[@]}" | awk '
+                NR == 1 { name = $1; exe = $2; next }
+                { modules += $2 }
+                END { printf "| `%s` | %d | %d | %.2f |\n", name, exe, modules, (exe + modules) / 1048576 }'
+            done
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Check NXRULES v2 headers, array lengths and round trips
         run: NEXUS_IO_BACKEND=epoll python3 tests/rules_format.py "$NEXUS_TOOLS_BIN"
@@ -837,11 +843,15 @@ jobs:
           ls -lh "$GITHUB_WORKSPACE/dist-arch"
           cat "$GITHUB_WORKSPACE/dist-arch/SHA256SUMS"
       - name: Install all three Arch packages and check file ownership
+        shell: bash
         run: |
           pacman -U --noconfirm "$GITHUB_WORKSPACE"/dist-arch/*.pkg.tar.zst
           cmp dist-glibc/nxd /usr/bin/nxd
           cmp dist-glibc/nxc /usr/bin/nxc
           cmp dist-glibc/nxp /usr/lib/nexus-desktop/nxp
+          source scripts/package-linux-files.sh
+          compare_linux_modules dist-glibc nxd /usr/lib/nexus
+          compare_linux_modules dist-glibc nxp /usr/lib/nexus-desktop
           python3 tests/runtime_entry.py /usr/bin/nxd --tools /usr/bin/nxc
           NEXUS_IO_BACKEND=epoll /usr/bin/nxd --version --json | grep -q '"backend":"epoll"'
           /usr/lib/nexus-desktop/nxp --version --json | grep -q '"client-only"'
@@ -852,6 +862,8 @@ jobs:
           test -f /usr/lib/systemd/system/nxc-acme.service
           test -f /usr/include/nexus/core_c_api.h
           test -f /usr/include/nexus/protocol_plugin.h
+          test -f /usr/include/nexus/protocol_buffer.h
+          test -f /usr/include/nexus/protocol_datagram.h
           test -f /usr/share/applications/nexus-desktop.desktop
           cmp desktop/ui/icons/nexus-prism.svg /usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg
           if pacman -Ql nexus-desktop | grep -E 'systemd|\.service$|/usr/bin/(nxd|nxc|nxp)$'; then

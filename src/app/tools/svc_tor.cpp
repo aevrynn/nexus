@@ -136,6 +136,11 @@ namespace cli {
         };
     }
 
+#ifdef NEXUS_PROTOCOL_MODULES
+#define init_tor_service nx_tor_service
+#define tor_signal_newnym nx_tor_signal
+#define tor_query_bootstrap nx_tor_bootstrap
+#endif
     auto init_tor_service(config::TorServiceConfig const& cfg, logging::Runtime& logs, TorHooks hooks)
         -> std::expected<ServiceHandle, std::string> {
         relay::tor::Config tc{

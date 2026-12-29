@@ -14,7 +14,7 @@ struct mesh_fixture {
 
 struct connection {
     uint32_t role;
-    unsigned step;
+    unsigned step, waited;
 };
 
 static void *configure(const nx_host_v1 *host, uint32_t role, const char *options, size_t length) {
@@ -41,6 +41,20 @@ static int handshake(void *opaque, nx_destination *d, uint8_t *buf,
                      size_t capacity, size_t received, size_t *count) {
     struct connection *s = opaque;
     if (capacity != 7) return -1;
+#ifdef FIXTURE_WAIT_MS
+    if (!s->waited++) {
+        buf[0] = 0x57;
+        *count = 1;
+        return NX_WRITE;
+    }
+    if (s->waited == 2) {
+        *count = FIXTURE_WAIT_MS;
+#else
+    if (!s->waited++) {
+        *count = 1;
+#endif
+        return NX_WAIT;
+    }
     if (s->role == NX_OUTBOUND) {
         switch (s->step++) {
         case 0:
@@ -155,6 +169,42 @@ static const nx_endpoint_v2 endpoint = {
     NX_ENDPOINT_ABI, sizeof(nx_endpoint_v2), network, failed, bind_worker, unbind_worker, send_ip, receive_batch
 };
 
+static int send_batch(void *cfg, uint32_t worker, uint64_t revision,
+                      const nx_datagram_view *packets, size_t count) {
+    if (!count) return 0;
+    return send_ip(cfg, worker, revision, packets[0].data, packets[0].length);
+}
+
+static const nx_datagram_v1 datagram = {NX_DATAGRAM_ABI, sizeof(nx_datagram_v1), send_batch};
+
+static int block_encode(void *session, nx_buffer *block, int final) {
+    (void)session;
+    if (nx_buffer_headroom(block) != 2 || nx_buffer_tailroom(block) != 1) return -1;
+    if (nx_buffer_prepend(block, SIZE_MAX) || nx_buffer_append(block, SIZE_MAX)) return -1;
+    if (!nx_buffer_prepend(block, 2) || !nx_buffer_append(block, 1)) return -1;
+    if (!nx_buffer_consume(block, 2) || !nx_buffer_trim(block, 1)) return -1;
+    if (final) return block->length ? -1 : NX_READY;
+    uint8_t *data = nx_buffer_data(block);
+    for (size_t i = 0; i < block->length; ++i) data[i] ^= 0xa5;
+    return NX_READY;
+}
+
+static void *named_config(const nx_host_v1 *host, uint32_t role, const char *options, size_t length) {
+    if (role != NX_OUTBOUND || length < 4 || memcmp(options, "mode", 4)) return NULL;
+    return configure(host, role, "client", 6);
+}
+
+static const nx_protocol_v3 *select_protocol(const char *name, size_t length) {
+    static const nx_stream_v1 block = {NX_STREAM_ABI, sizeof(nx_stream_v1), 2, 1, block_encode};
+    static const nx_protocol_v3 named = {
+        .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v3),
+        .capabilities = NX_OUTBOUND | NX_DATAGRAMS | NX_KDL_OPTIONS,
+        .configure = named_config, .release = free, .open = open_session, .close = free,
+        .handshake = handshake, .decode = transform, .handshake_capacity = 7, .stream = &block,
+    };
+    return length == 5 && !memcmp(name, "block", 5) ? &named : NULL;
+}
+
 NX_PROTOCOL_EXPORT const nx_protocol_v3 *nexus_protocol(void) {
     static const nx_protocol_v3 api = {
 #ifdef BAD_ABI
@@ -167,7 +217,7 @@ NX_PROTOCOL_EXPORT const nx_protocol_v3 *nexus_protocol(void) {
         NX_DECODE_IN_PLACE |
 #endif
         NX_INBOUND | NX_OUTBOUND | NX_DATAGRAMS | NX_ENDPOINT,
-        configure, free, open_session, free, handshake, transform, transform, principal, result, &endpoint, 7, 1
+        configure, free, open_session, free, handshake, transform, transform, principal, result, &endpoint, 7, 1, NULL, &datagram, select_protocol
     };
     return &api;
 }

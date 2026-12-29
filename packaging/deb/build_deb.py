@@ -162,15 +162,14 @@ def list_deb_files(deb_path: Path) -> tuple[str, list[str]]:
 def verify_debs(core_deb: Path | None, desktop_deb: Path | None, tools_deb: Path | None = None) -> None:
     packages = {"nexus": core_deb, "nexus-tools": tools_deb, "nexus-desktop": desktop_deb}
     programs = {"nexus": "nxd", "nexus-tools": "nxc", "nexus-desktop": "nxui"}
+    modules = (Path(__file__).resolve().parents[1] / "linux-modules.list").read_text().splitlines()
     required = {
         "nexus": {
-            "/usr/lib/nexus/nxd-snell.so",
-            "/usr/lib/nexus/nxd-ssh.so",
-            "/usr/lib/nexus/nxd-shadowtls.so",
-            "/usr/lib/nexus/nxd-openconnect.so",
-            "/usr/lib/nexus/nxd-openvpn.so",
+            *(f"/usr/lib/nexus/{name}" for name in modules if name.startswith("nxd-")),
             "/usr/include/nexus/core_c_api.h",
             "/usr/include/nexus/protocol_plugin.h",
+            "/usr/include/nexus/protocol_buffer.h",
+            "/usr/include/nexus/protocol_datagram.h",
             "/usr/lib/sysusers.d/nexus.conf",
             "/usr/lib/systemd/system/nxd.service",
             "/usr/lib/systemd/system/nxd@.service",
@@ -179,11 +178,7 @@ def verify_debs(core_deb: Path | None, desktop_deb: Path | None, tools_deb: Path
         "nexus-tools": {"/usr/lib/systemd/system/nxc-acme.service"},
         "nexus-desktop": {
             "/usr/lib/nexus-desktop/nxp",
-            "/usr/lib/nexus-desktop/nxp-snell.so",
-            "/usr/lib/nexus-desktop/nxp-ssh.so",
-            "/usr/lib/nexus-desktop/nxp-shadowtls.so",
-            "/usr/lib/nexus-desktop/nxp-openconnect.so",
-            "/usr/lib/nexus-desktop/nxp-openvpn.so",
+            *(f"/usr/lib/nexus-desktop/{name}" for name in modules if name.startswith("nxp-")),
             "/usr/share/applications/nexus-desktop.desktop",
             "/usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg",
         },

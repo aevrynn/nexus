@@ -1,6 +1,6 @@
 # 原生协议插件
 
-`nxd` 和 `nxp` 可以从本地 KDL 配置加载可信的入站和出站协议。Linux 使用动态链接 glibc 的发行包，Windows 使用 x64 DLL，macOS 使用动态库。Android 和 iOS不接受插件。
+`nxd` 和 `nxp` 可以从本地 KDL 配置加载可信的入站和出站协议。Linux 使用动态链接 glibc 的发行包，Windows 使用 x64 DLL，macOS 使用动态库。Android 和 iOS 只允许应用预先注册的内置协议，禁止通过配置加载外部代码。
 
 **插件拥有宿主进程的全部权限。** 只加载自己审核过的库，确保配置、库及其父目录不可由非授权用户修改。`nxd check` 也会加载库，执行入口、配置与释放回调。远程订阅、托管 provider 和工作区导入不能指定本地插件。管理工具不会为了转换配置执行插件代码。
 
@@ -45,6 +45,25 @@ routing { final "upstream"; }
 
 同一文件中只写一个 `libraries` 块。节点内直接填写路径会报错。`options` 是可选的 UTF-8 字符串，避免在其中内联秘密。出站默认只提供 TCP，设置 `udp #true` 时要求插件声明 `NX_DATAGRAMS`。两端都以 TCP 流为载体。UDP 使用流内数据报，地址和长度格式见 [DatagramFraming](../../src/net/socket/datagram_frame.cppm) 的 UoT 默认值。插件可将此格式转换成自身的线缆格式。原生 UDP 监听、系统 TUN 和连接复用尚未开放给第三方插件。
 
+## 同库多协议和内置注册
+
+嵌入应用在启动或检查配置前调用 `nexus_core_register_protocol("demo", descriptor)`，传入在进程生命周期内有效的描述符。检查返回值，成功为 0。每个库声明只能选择 `builtin` 或 `path` 之一。下例要求应用已注册 demo，且该库支持名为 block 的协议。
+
+```kdl
+libraries { library "local" builtin="demo"; }
+outbounds {
+    plugin "upstream" {
+        server host="127.0.0.1" port=8300
+        library "local"
+        protocol "block"
+        options { mode "client"; }
+        tls { server-name "localhost"; alpn "nx-test"; verify #true; }
+    }
+}
+```
+
+省略 `protocol` 使用入口表，否则由 `select_protocol` 选择具名描述符。结构化 `options` 要求 `NX_KDL_OPTIONS`，宿主把子节点序列化成 KDL 文档交给插件。字符串形式原样传递。启用出站 TLS 后，宿主先完成证书验证和 ALPN 协商，再把字节流交给插件握手。官方模块可复用宿主 HTTP、QUIC、连接池、日志和流量统计，公共 C 接口尚未开放任意 QUIC 流或连接池。
+
 ## 实现
 
 协议 ABI v3 通过 `configure` 的首个参数传入只读的 `nx_host_v1`。旧插件需重新编译并适配签名。检查表的版本和所需字段大小后，可在任一工作线程调用，最迟在 `release` 返回时停止使用。宿主新增工具只在表尾追加字段。
@@ -78,7 +97,15 @@ endpoints {
 
 可在路由或选择器中直接引用 `mesh`。端点通过 `nx_endpoint_v2` 报告 IPv4、IPv6 和网络代次，收发完整 IP 数据报。MTU 取值 1280 到 1500。网络变动后必须递增代次并通知所有工作线程。注销线程前必须撤销唤醒回调并等待在途回调结束。端点表的 `version` 必须是 `NX_ENDPOINT_ABI`。接收回调 `receive_batch` 直接向宿主提供的连续缓冲区写入完整 IP 包，第 i 个包从 `data + i * mtu` 开始，长度写入 `lengths[i]`。返回实际包数，空队列返回 0，永久错误返回负数。无需等待凑满一批，后续到包需唤醒工作线程。此接口只支持用户态网络，插件无法通过该接口修改系统路由。
 
+## 可选数据面扩展
+
+- 检查表的 `size` 是否覆盖所需字段。使用 `nx_stream_v1` 的 `encode_block` 时，宿主将只读输入复制到可复用的可写块。插件可以在头尾预留区原地封装，只能修改内容、偏移和长度。不得保留、释放或替换底层存储。写半关闭时处理最终块。
+- 握手返回 `NX_WAIT` 时将等待毫秒数写入 count，必须大于零并小于剩余握手期限。宿主异步计时，取消或超期会终止握手。插件无需创建线程。
+- `nx_datagram_v1` 的 `send_batch` 按顺序接收一批借用的 IP 包，返回已接受的连续前缀长度。返回零表示背压，负值表示失败。宿主只推进已确认部分，单包无需等待下一包。
+
 ## Linux 发行包中的协议模块
+
+`nxd-anytls.so` 提供 AnyTLS 双向工厂，`nxd-naive.so` 提供 Naive 出站与 HTTP/2 入站工厂，`nxd-masque.so` 提供 MASQUE 出站工厂，`nxd-tor.so` 提供 Tor 控制服务与出站。客户端 `nxp` 不含 Tor 和入站工厂。
 
 同一构建的 `nxd-snell.so` 提供 Snell v4/v6 出站与 v5/v6 入站，包括共享的重放检测。`nxd-ssh.so` 提供 SSH 出站，`nxd-shadowtls.so` 提供 ShadowTLS 入站和出站。`nxd-openconnect.so` 和 `nxd-openvpn.so` 分别提供 OpenConnect 和 OpenVPN 客户端会话。两个客户端都支持用户态出站和原始 IP 包收发。系统 TUN 的创建、路由更新和回收由宿主负责。OpenVPN 服务端与客户端共用 `nxd-openvpn.so` 中的控制通道、数据帧和会话实现。服务端监听、地址租赁与重协商也由模块处理。`nxp-openvpn.so` 只包含客户端。配置继续使用各自的协议名。桌面客户端使用独立匹配的 `nxp-*.so`。包管理器把服务模块安装到 `/usr/lib/nexus`，私有客户端和压缩包从可执行文件所在目录加载模块。这些发行模块按原生协议名加载，无需在 `libraries` 中声明。它们使用同一构建的内部接口，不能作为第三方 C ABI 插件混用。更新后需重启服务。
 

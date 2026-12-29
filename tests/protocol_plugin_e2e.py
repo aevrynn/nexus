@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import socket
+import ssl
 import struct
 import subprocess
 import tempfile
@@ -92,7 +93,7 @@ async def running(binary, cfg, port):
                     break
             else:
                 raise AssertionError((cfg, log))
-        yield
+        yield proc.pid
     finally:
         if proc.returncode is None:
             proc.terminate()
@@ -222,7 +223,31 @@ outbounds {{
     }}
 }}
 """
-    for module, outbound in (("ssh", ssh), ("shadowtls", shadow)):
+    def secure(kind, settings):
+        return f"""
+outbounds {{
+    direct "direct"
+    outbound "upstream" type="{kind}" {{
+        server host="{HOST}" port=9
+        {settings}
+        tls {{ server-name "localhost"; ca-file "/etc/ssl/certs/ca-certificates.crt"; verify #true; }}
+    }}
+}}
+"""
+    anytls = secure("anytls", f'authentication {{ password-file "{secret}"; }}')
+    naive = secure("naive", f'protocol "h2"; authentication username="test" password-file="{secret}"')
+    masque = secure("masque", f'authority "localhost"; authentication {{ bearer-file "{secret}"; }}')
+    tor = """
+services { tor socks-host="127.0.0.1" socks-port=9050 control-host="127.0.0.1" control-port=9051 isolate-streams=#true; }
+outbounds { direct "upstream"; }
+"""
+    def mapped_modules(pid):
+        maps = Path(f"/proc/{pid}/maps").read_text().splitlines()
+        return {Path(line.split()[-1]).name for line in maps
+                if "/nxd-" in line and line.endswith(".so")}
+
+    for module, outbound in (("ssh", ssh), ("shadowtls", shadow), ("anytls", anytls),
+                             ("naive", naive), ("masque", masque), ("tor", tor)):
         port = free_port(socket.SOCK_STREAM)
         text = f"""
 workers 1
@@ -233,11 +258,12 @@ routing {{ final "upstream"; }}
 """
         name = f"nxd-{module}.so"
         await reject(host, cfg, text, name)
-        link = root / name
-        link.symlink_to(binary.with_name(name))
-        async with running(host, cfg, port):
-            pass
-        link.unlink()
+        # All nine modules are available beside the real binary.
+        async with running(binary, cfg, port) as pid:
+            assert mapped_modules(pid) == {name}
+    cfg.write_text(text.replace(tor, 'outbounds { direct "upstream"; }'))
+    async with running(binary, cfg, port) as pid:
+        assert not mapped_modules(pid)
 
 
 async def verify_openvpn_server(binary, root):
@@ -282,6 +308,44 @@ routing {{ final "direct"; }}
         link.unlink()
 
 
+async def verify_plugin_tls(binary, root, library):
+    # The local TLS peer understands only the fixture handshake. An HTTP
+    # CONNECT request or cleartext fallback cannot satisfy this exchange.
+    cert, key = root / "tls.crt", root / "tls.key"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                    "-nodes", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
+                    "-days", "1", "-keyout", key, "-out", cert], check=True, stderr=subprocess.PIPE)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    context.set_alpn_protocols(["nx-fixture"])
+    async def peer(reader, writer):
+        try:
+            assert writer.get_extra_info("ssl_object").selected_alpn_protocol() == "nx-fixture"
+            assert (await reader.readexactly(7))[0] == 1
+            writer.write(b"~")
+            await writer.drain()
+            writer.write(await reader.readexactly(4))
+            await writer.drain()
+        finally:
+            writer.close()
+
+    async with await asyncio.start_server(peer, HOST, 0, ssl=context) as listener:
+        port = free_port(socket.SOCK_STREAM)
+        cfg = root / "tls.kdl"
+        tls = f'tls {{ server-name "localhost"; ca-file "{cert}"; verify #true; alpn "nx-fixture"; }}'
+        cfg.write_text(client_config(port, listener.sockets[0].getsockname()[1], library).replace('udp #true', tls))
+        async with running(binary, cfg, port), asyncio.timeout(10):
+            reader, writer = await asyncio.open_connection(HOST, port)
+            try:
+                await socks5_connect(reader, writer, 8080)
+                writer.write(b"test")
+                await writer.drain()
+                assert await reader.readexactly(4) == b"test"
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+
 async def run(binary):
     with tempfile.TemporaryDirectory(prefix="nx-plugin-") as tmp:
         root = Path(tmp)
@@ -293,8 +357,21 @@ async def run(binary):
         inplace = root / "inplace.so"
         build_fixture(inplace, "-DIN_PLACE")
         build_fixture(invalid, "-DBAD_ABI")
+        await verify_plugin_tls(binary, root, library)
         port = free_port(socket.SOCK_STREAM)
         server, client = root / "server.kdl", root / "client.kdl"
+        for delay in (8000, 60000):
+            timer = root / f"timer-{delay}.so"
+            build_fixture(timer, f"-DFIXTURE_WAIT_MS={delay}")
+            server.write_text(server_config(port, timer))
+            # Quit during a pending wait, or reject an excessive wait immediately.
+            async with running(binary, server, port):
+                reader, writer = await asyncio.open_connection(HOST, port)
+                assert await asyncio.wait_for(reader.readexactly(1), 2) == b"W"
+                if delay == 60000:
+                    assert await asyncio.wait_for(reader.read(1), 2) == b""
+            writer.close()
+            await writer.wait_closed()
         await reject(binary, server, server_config(port, "relative.so"), "absolute library path", "check")
         await reject(binary, server, server_config(port, invalid), "invalid protocol plugin ABI", "check")
         await reject(binary, server, server_config(port, invalid), "invalid protocol plugin ABI")
@@ -322,6 +399,10 @@ routing {{ final "mesh"; }}
                 reply, _ = await loop.sock_recvfrom(sock, 2048)
                 assert reply == message, reply
         valid = server_config(port, library)
+        await reject(binary, server, valid.replace('options "server"', 'protocol "missing"; options "server"'),
+                     "unknown plugin protocol", "check")
+        await reject(binary, server, valid.replace('options "server"', 'options { mode "x"; }'),
+                     "options format mismatch", "check")
         await reject(binary, server, valid + "libraries {}\n", "duplicate libraries", "check")
         await reject(binary, server, valid.replace('library "example" path=', 'library "example" path="/unused"; library "example" path='),
                      "duplicate library", "check")
@@ -331,7 +412,8 @@ routing {{ final "mesh"; }}
         server.write_text(valid.replace("libraries {", 'libraries { library "unused" path="/not-installed.so";') + mesh)
         async with running(binary, server, port):
             proxy = free_port(socket.SOCK_STREAM)
-            client.write_text(client_config(proxy, port, inplace))
+            client.write_text(client_config(proxy, port, library).replace(
+                'options "client"', 'protocol "block"; options { mode "client"; }'))
             async with running(binary, client, proxy), asyncio.timeout(20):
                 async with await asyncio.start_server(echo, HOST, 0) as listener:
                     dest = listener.sockets[0].getsockname()[1]

@@ -7,6 +7,50 @@ import tcp.receive;
 import capy;
 
 namespace relay {
+    auto L3Mux::emit_batch(TcpFlow& f, tcp::SendView bytes, std::uint16_t window, std::uint64_t now) -> bool {
+        // All TCP flows on this mux share the same reusable packet buffers.
+        // Do not advance TimedSend until the endpoint accepts a prefix.
+        if (!batch_scratch_) batch_scratch_ = std::make_unique<std::array<packet::Bytes, send_batch_limit>>();
+        std::array<PacketView, send_batch_limit> views;
+        std::array<std::size_t, send_batch_limit> sizes;
+        std::size_t count = 0;
+        while (count < views.size() && !bytes.empty()) {
+            auto n = std::min<std::size_t>(bytes.size(), f.peer_mss);
+            auto head = bytes.head.first(std::min(n, bytes.head.size()));
+            auto tail = bytes.tail.first(n - head.size());
+            auto& storage = (*batch_scratch_)[count];
+            auto packet = make_tcp(std::move(storage), f, bytes.sequence, f.recv->next(), 0x18, window, {}, head, tail);
+            if (!packet) return false;
+            storage = std::move(*packet);
+            views[count] = storage;
+            sizes[count++] = n;
+            bytes.sequence += static_cast<std::uint32_t>(n);
+            bytes.head = bytes.head.subspan(head.size());
+            bytes.tail = bytes.tail.subspan(tail.size());
+            if (bytes.head.empty()) bytes.head = std::exchange(bytes.tail, {});
+        }
+        auto accepted = send_batch_(send_ctx_, std::span(views).first(count));
+        if (!accepted || f.state == TcpFlow::State::closed) return false;
+        if (accepted > count) {
+            f.state = TcpFlow::State::closed;
+            f.changed.set();
+            return false;
+        }
+        f.write_failures = 0;
+        f.ack_pending = false;
+        f.ack_retry = 0;
+        f.last_rx_win = window;
+        for (std::size_t i = 0; i < accepted; ++i)
+            if (!f.send->sent(sizes[i], now)) {
+                // The peer already owns these bytes. Never replay them as new
+                // data if the sender rejects a stale timestamp or byte count.
+                f.state = TcpFlow::State::closed;
+                f.changed.set();
+                return false;
+            }
+        return accepted == count;
+    }
+
     auto L3Mux::handle_tcp_seg(bool is_v6, std::span<std::uint8_t const> src_ip, std::uint16_t sport, std::uint16_t dport,
                               std::uint32_t seq, std::uint32_t ack, std::uint16_t flags, std::uint16_t peer_win,
                               std::span<std::uint8_t const> opts, std::span<std::uint8_t const> payload,
@@ -170,6 +214,7 @@ namespace relay {
                 (void)emit_syn(*f);
             } else if (f->state == TcpFlow::State::established) {
                 if (f->write_retry && now >= f->write_retry) flush_tx(*f, now);
+                if (f->state == TcpFlow::State::closed) continue;
                 if (f->ack_pending || (f->ack_retry && now >= f->ack_retry)) send_ack(*f, now);
                 if (f->send->expired(now)) { f->state = TcpFlow::State::closed; f->changed.set(); continue; }
                 auto const rtx_max = f->peer_window ? std::min<std::size_t>(f->peer_mss, f->peer_window) : std::size_t{f->peer_mss};

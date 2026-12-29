@@ -305,4 +305,6 @@ namespace relay::naive_out_detail {
             co_return co_await net::stream_relay::download(session_.byte_relay(*this, relay_local_));
         }
     };
+
+    auto make_h2_factory(std::unique_ptr<H2Profile>, std::uint32_t timeout_ms, bool direct_only) -> TunnelFactory;
 }

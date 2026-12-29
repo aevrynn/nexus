@@ -218,10 +218,15 @@ jobs:
             python3 tests/runtime_entry.py dist-linux-bins/nxd --tools dist-linux-bins/nxc
             python3 tests/protocol_plugin_e2e.py dist-linux-bins/nxd
           fi
+      - uses: ./.github/actions/linux-runtime
+        id: runtime
+        with:
+          binary: ${{ matrix.binary }}
+          directory: dist-linux-bins
       - uses: ./.github/actions/upload-build
         with:
           name: linux-pgo-${{ matrix.binary }}
-          path: dist-linux-bins/*
+          path: ${{ steps.runtime.outputs.paths }}
           retention-days: 1
 
   linux-x86_64-pgo-and-gui:
@@ -248,7 +253,11 @@ jobs:
           pattern: linux-pgo-*
           merge-multiple: true
           path: dist-linux-bins
-      - run: chmod +x dist-linux-bins/nxd dist-linux-bins/nxc dist-linux-bins/nxp
+      - name: Verify both Linux runtimes
+        working-directory: dist-linux-bins
+        run: |
+          sha256sum -c nxd.sha256 nxp.sha256
+          chmod +x nxd nxc nxp
       - name: Install Linux desktop & packaging dependencies
         run: |
           sudo apt-get update -qq
@@ -326,9 +335,11 @@ jobs:
           ONLY: ${{ inputs.linux_pgo_only && 'core' || 'both' }}
         run: |
           bins="$GITHUB_WORKSPACE/dist-linux-bins"
+          (cd "$bins" && sha256sum -c nxd.sha256)
           chmod +x "$bins/nxd" "$bins/nxc"
           args=(--only "$ONLY" --core-bin "$bins/nxd" --tools-bin "$bins/nxc" --version "$VER")
           if [[ "$ONLY" == both ]]; then
+            (cd "$bins" && sha256sum -c nxp.sha256)
             chmod +x "$bins/nxp" "$bins/nxui"
             args+=(--client-bin "$bins/nxp" --desktop-bin "$bins/nxui")
             if [[ -f "$bins/libslint_cpp.so" ]]; then args+=(--slint-lib "$bins/libslint_cpp.so"); fi
@@ -337,10 +348,14 @@ jobs:
           chown builder:builder release-arch
           runuser -u builder -- bash scripts/package-linux-arch.sh "${args[@]}" --out-dir "$GITHUB_WORKSPACE/release-arch"
           pacman -U --noconfirm release-arch/*.pkg.tar.zst
+          source scripts/package-linux-files.sh
+          compare_linux_modules "$bins" nxd /usr/lib/nexus
           cmp "$bins/nxd" /usr/bin/nxd
           cmp "$bins/nxc" /usr/bin/nxc
           NEXUS_IO_BACKEND=epoll /usr/bin/nxd --version --json | grep -q '"backend":"epoll"'
           if [[ "$ONLY" == both ]]; then
+            compare_linux_modules "$bins" nxp /usr/lib/nexus-desktop
+            cmp "$bins/nxp" /usr/lib/nexus-desktop/nxp
             /usr/lib/nexus-desktop/nxp --version --json | grep -q '"client-only"'
           fi
       - name: Upload Arch .pkg.tar.zst release assets

@@ -114,7 +114,10 @@ namespace config {
             if (!ok) return ok;
         }
         for (auto& e : config.tcp_proxy_outbounds)
-            if (e.config.tls) if (auto ok = fill(e.config.tls->ca_file, "HTTP CONNECT"); !ok) return ok;
+            if (e.config.tls) {
+                auto label = e.config.protocol == TcpProxyProtocol::plugin ? "plugin" : "HTTP CONNECT";
+                if (auto ok = fill(e.config.tls->ca_file, label); !ok) return ok;
+            }
         for (auto& e : config.http_clients)
             if (auto ok = fill(e.ca_file, "HTTP client"); !ok) return ok;
         if (!fallback.empty()) {

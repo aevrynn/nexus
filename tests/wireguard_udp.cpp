@@ -55,6 +55,83 @@ namespace {
         require(flow->send->acknowledge(74, 105) && !mux.next_tick_ms(105), "idle after ACK");
     }
 
+    auto test_tcp_batch(bool ipv6) -> void {
+        using Mux = relay::L3Mux;
+        using View = Mux::PacketView;
+        struct Sink {
+            bool v6;
+            unsigned batches = 0, singles = 0;
+            std::uint32_t next = 0;
+            std::vector<std::uint8_t> received;
+            auto append(View wire) -> void {
+                auto check = [&](auto const& packet) {
+                    require(packet.sequence == next && packet.flags == 0x18, "TCP batch sequence and flags");
+                    received.append_range(packet.payload);
+                    next += static_cast<std::uint32_t>(packet.payload.size());
+                };
+                if (v6) check(packet::parse_tcp6(wire).value());
+                else check(packet::parse_tcp4(wire).value());
+            }
+        } sink{.v6 = ipv6};
+        auto single = [](void* ctx, View wire) {
+            auto& sink = *static_cast<Sink*>(ctx);
+            if (sink.singles++) sink.append(wire); // First packet is SYN.
+            return true;
+        };
+        auto batch = [](void* ctx, std::span<View const> packets) -> std::size_t {
+            auto& sink = *static_cast<Sink*>(ctx);
+            require(packets.size() > 1 && packets.size() <= Mux::send_batch_limit, "bounded multi-packet submit");
+            ++sink.batches;
+            if (sink.batches == 1) return 0;
+            auto accepted = sink.batches == 2 ? std::size_t{1} : packets.size();
+            for (auto wire : packets.first(accepted)) sink.append(wire);
+            return accepted;
+        };
+        relay::L3Endpoint local{};
+        local.has_v6 = true;
+        local.local_v6[0] = 0xfd;
+        local.local_v6.back() = 1;
+        Mux mux(local, single, &sink);
+        mux.set_batch_sender(batch);
+        auto peer = ipv6 ? io::endpoint(io::ipv6_address::loopback(), 443)
+                         : io::endpoint(io::ipv4_address::loopback(), 443);
+        auto flow = mux.open_tcp(peer, 9, 100);
+        require(flow && sink.singles == 1 && !sink.batches, "SYN takes individual send path");
+        flow->send.emplace(tcp::TimedSend::create(0xffffe000u, 8192).value());
+        flow->recv.emplace(tcp::ReceiveBuffer::create(100, 65536).value());
+        flow->state = Mux::TcpFlow::State::established;
+        flow->peer_mss = 536;
+        // Place the first segment across both the ring and sequence number wrap.
+        std::vector<std::uint8_t> prefix(8100);
+        require(flow->send->enqueue(prefix) && flow->send->sent(prefix.size(), 100) &&
+                flow->send->acknowledge(flow->send->next(), 101), "prime circular send buffer");
+        sink.next = flow->send->next();
+        std::vector<std::uint8_t> payload(7200);
+        for (std::size_t i = 0; i < payload.size(); ++i) payload[i] = static_cast<std::uint8_t>(i % 251);
+        require(flow->send->enqueue(payload).has_value(), "enqueue batch");
+        mux.flush_tx(*flow, 102);
+        require(sink.batches == 1 && !flow->send->in_flight() && mux.next_tick_ms(102) == 103,
+                "zero acceptance arms retry without advancing");
+        mux.flush_tx(*flow, 102);
+        require(sink.batches == 1, "more application writes cannot bypass backpressure");
+        mux.tick(103);
+        require(sink.batches == 2 && flow->send->in_flight() == 536 && mux.next_tick_ms(103) == 104,
+                "only accepted prefix advances send window");
+        mux.tick(104);
+        require(sink.batches == 4 && sink.received == payload && flow->send->in_flight() == payload.size(),
+                "retry resumes exact suffix across several windows");
+        require(flow->send->acknowledge(sink.next, 105).has_value(), "acknowledge accepted bytes");
+        require(flow->send->enqueue(View(payload).first(1)).has_value(), "queue lone byte");
+        mux.flush_tx(*flow, 106);
+        require(sink.singles == 2 && sink.batches == 4, "single packet never waits for batch formation");
+        require(flow->send->acknowledge(sink.next, 107).has_value(), "acknowledge single byte");
+        mux.set_batch_sender([](void*, std::span<View const> packets) { return packets.size() + 1; });
+        require(flow->send->enqueue(payload).has_value(), "queue invalid batch result");
+        mux.flush_tx(*flow, 108);
+        require(flow->state == Mux::TcpFlow::State::closed && !flow->send->in_flight(),
+                "oversized acceptance count cannot commit or replay payload");
+    }
+
     auto test_lost_ack() -> void {
         struct Sink { bool full = false; std::uint32_t ack = 0; } sink;
         auto send = [](void* ctx, std::span<std::uint8_t const> bytes) {
@@ -365,6 +442,8 @@ namespace {
 
 int main() {
     test_blocked_tcp();
+    test_tcp_batch(false);
+    test_tcp_batch(true);
     test_lost_ack();
     test_receive_growth();
     for (bool ipv6 : {false, true})

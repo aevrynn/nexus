@@ -166,6 +166,8 @@ if [ "$ONLY" = "both" ] || [ "$ONLY" = "core" ]; then
     install_linux_modules "$CORE_BIN" nxd "$CSTAGE/usr/lib/nexus"
     install -Dm0644 "$ROOT/include/nexus/core_c_api.h" "$CSTAGE/usr/include/nexus/core_c_api.h"
     install -Dm0644 "$ROOT/include/nexus/protocol_plugin.h" "$CSTAGE/usr/include/nexus/protocol_plugin.h"
+    install -Dm0644 "$ROOT/include/nexus/protocol_buffer.h" "$CSTAGE/usr/include/nexus/protocol_buffer.h"
+    install -Dm0644 "$ROOT/include/nexus/protocol_datagram.h" "$CSTAGE/usr/include/nexus/protocol_datagram.h"
     install -Dm0644 "$ROOT/packaging/systemd/nxd.service" "$CSTAGE/usr/lib/systemd/system/nxd.service"
     install -Dm0644 "$ROOT/packaging/systemd/nxd@.service" "$CSTAGE/usr/lib/systemd/system/nxd@.service"
     install -Dm0644 "$ROOT/packaging/systemd/nexus-sysusers.conf" "$CSTAGE/usr/lib/sysusers.d/nexus.conf"

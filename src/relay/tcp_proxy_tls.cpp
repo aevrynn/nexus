@@ -6,6 +6,7 @@ import :quic_ech;
 import std;
 import capy;
 import config;
+import relay.plugin;
 import corosio;
 import net.socket_stream;
 import platform.wall_clock;
@@ -33,9 +34,10 @@ namespace relay {
                 std::optional<net::ByteStreamAdapter<Stream>> tls_fast_open;
                 std::unique_ptr<tls::detail::ClientConnection<TlsSocket>> tls_client;
                 std::unique_ptr<tls::detail::ByteStream<TlsSocket>> tls_stream;
+                std::unique_ptr<plugin::Stream<tls::detail::ByteStream<TlsSocket>>> codec;
             };
 
-            static auto load(config::TcpProxyTls const& tls_cfg, bool dns_available = false) -> std::expected<Profile, std::string> {
+            static auto load(config::TcpProxyTls const& tls_cfg, bool dns_available, bool http) -> std::expected<Profile, std::string> {
                 if ((tls_cfg.ech.dns || !tls_cfg.ech.config_file.empty()) && tls_cfg.fingerprint == config::TlsFingerprint::tls12)
                     return std::unexpected("HTTP CONNECT ECH requires TLS 1.3");
                 auto ech = quic_ech::Profile::load(tls_cfg.ech, tls_cfg.server_name, dns_available);
@@ -44,7 +46,7 @@ namespace relay {
                 std::vector<std::string_view> custom_protocols;
                 custom_protocols.reserve(tls_cfg.alpn.size());
                 for (auto const& proto : tls_cfg.alpn) custom_protocols.emplace_back(proto);
-                auto protocols = custom_protocols.empty()
+                auto protocols = http && custom_protocols.empty()
                     ? std::span<std::string_view const>(default_protocols)
                     : std::span<std::string_view const>(custom_protocols);
                 auto identity = tls::ClientProfile::load(tls_cfg.server_name, tls_cfg.ca_file,
@@ -81,7 +83,7 @@ namespace relay {
             static auto handshake_and_connect(Session& session, State<TlsSocket, Stream>& state,
                 Socket* raw_socket, Stream& stream, BasicTcpProxyProfile<Profile> const& profile,
                 corosio::endpoint target, std::string& buffered, Clock::time_point deadline,
-                std::string_view domain, bool const& canceled) -> capy::task<bool> {
+                std::string_view domain, bool const& canceled, bool packets) -> capy::task<bool> {
                 using std::chrono::duration_cast;
                 using std::chrono::milliseconds;
                 auto start = duration_cast<milliseconds>(Clock::now().time_since_epoch()).count();
@@ -109,6 +111,11 @@ namespace relay {
                 if (!application) co_return false;
                 state.tls_stream = std::make_unique<tls::detail::ByteStream<TlsSocket>>(*application);
                 (void)state.tls_stream->try_enable_ktls();
+                if (profile.plugin_profile) {
+                    state.codec = std::make_unique<plugin::Stream<tls::detail::ByteStream<TlsSocket>>>(
+                        *profile.plugin_profile, *state.tls_stream);
+                    co_return co_await state.codec->connect(target, domain, packets, deadline, session.stop.get_token());
+                }
                 co_return co_await http_connect(*state.tls_stream, profile, target, buffered, deadline, domain);
             }
 
@@ -117,6 +124,7 @@ namespace relay {
                 if (!state.retry_ech) return false;
                 state.ech = std::move(state.retry_ech);
                 state.retry_ech.reset();
+                state.codec.reset();
                 state.tls_stream.reset();
                 state.tls_client.reset();
                 state.tls_fast_open.reset();
@@ -131,6 +139,7 @@ namespace relay {
             template<class TlsSocket, class Stream>
             static auto cancel(State<TlsSocket, Stream>& state) noexcept -> bool {
                 state.ech_dns.cancel();
+                if (state.codec) state.codec->cancel_wait();
                 if (state.tls_stream) {
                     state.tls_stream->cancel();
                     return true;
@@ -144,12 +153,13 @@ namespace relay {
 
             template<class TlsSocket, class Stream>
             static auto send(State<TlsSocket, Stream>& state, std::span<std::uint8_t const> bytes) -> capy::task<bool> {
-                co_return co_await state.tls_stream->send(bytes);
+                return state.codec ? state.codec->send(bytes) : state.tls_stream->send(bytes);
             }
 
             template<class TlsSocket, class Stream>
             static auto read(State<TlsSocket, Stream>& state, std::span<std::uint8_t> bytes)
                 -> capy::task<std::expected<std::size_t, std::string>> {
+                if (state.codec) co_return co_await state.codec->read(bytes);
                 auto count = co_await state.tls_stream->read(bytes);
                 if (!count) co_return std::unexpected("HTTP CONNECT TLS stream read failed");
                 co_return *count;
@@ -157,7 +167,7 @@ namespace relay {
 
             template<class TlsSocket, class Stream>
             static auto close_output(State<TlsSocket, Stream>& state) -> capy::task<bool> {
-                co_return co_await state.tls_stream->close_output();
+                return state.codec ? state.codec->close_output() : state.tls_stream->close_output();
             }
         };
     }

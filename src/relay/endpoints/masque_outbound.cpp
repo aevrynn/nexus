@@ -318,6 +318,9 @@ namespace relay {
         };
     }
 
+#ifdef NEXUS_PROTOCOL_MODULES
+#define make_masque_factory nx_masque
+#endif
     auto make_masque_factory(std::string_view host, std::uint16_t port, std::string_view authority,
         std::string_view bearer_file, std::string_view server_name, std::string_view ca_file,
         TlsKeyExchange exchange, TlsFingerprint fingerprint, std::uint32_t handshake_ms,

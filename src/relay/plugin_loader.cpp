@@ -75,21 +75,66 @@ namespace relay::plugin {
         return slot->api;
     }
 
-    static auto load_role(config::PluginSpec const& spec, std::uint32_t role, bool udp) -> std::expected<Handle, std::string> {
-        if constexpr (!config::plugins_supported) return std::unexpected("protocol plugins unavailable on this target");
-        if (spec.library.contains('\0') || !std::filesystem::path(spec.library).is_absolute())
+    struct Builtins {
+        std::mutex mu;
+        containers::FlatStringMap<nx_protocol_v3 const*> tables;
+    };
+
+    static auto builtins() -> Builtins& {
+        static Builtins registry;
+        return registry;
+    }
+
+    static auto valid_header(nx_protocol_v3 const* table) noexcept -> bool {
+        return table && table->version == NX_PROTOCOL_ABI && table->size >= offsetof(nx_protocol_v3, handshake_capacity);
+    }
+
+    auto register_builtin(std::string_view name, nx_protocol_v3 const* api) -> bool {
+        if (!config::PluginSpec::valid_builtin(name) || !valid_header(api)) return false;
+        auto& registry = builtins();
+        std::lock_guard lock(registry.mu);
+        return registry.tables.emplace(std::string(name), api).second;
+    }
+
+    static auto lookup(std::string const& library) -> std::expected<nx_protocol_v3 const*, std::string> {
+        if (library.starts_with("builtin:")) {
+            auto& registry = builtins();
+            std::lock_guard lock(registry.mu);
+            auto name = std::string_view(library).substr(8);
+            auto it = registry.tables.find(name);
+            if (it == registry.tables.end()) return std::unexpected("unknown built-in plugin: " + std::string(name));
+            return it->second;
+        }
+        if constexpr (!config::plugins_supported) return std::unexpected("external protocol plugins unavailable on this target");
+        if (library.contains('\0') || !std::filesystem::path(library).is_absolute())
             return std::unexpected("plugin needs an absolute path");
-        auto loaded = descriptor(spec.library);
+        return descriptor(library);
+    }
+
+    static auto load_role(config::PluginSpec const& spec, std::uint32_t role, bool udp) -> std::expected<Handle, std::string> {
+        auto loaded = lookup(spec.library);
         if (!loaded) return std::unexpected(std::move(loaded.error()));
         auto api = *loaded;
-        if (!api || api->version != NX_PROTOCOL_ABI || api->size < offsetof(nx_protocol_v3, handshake_capacity) ||
-            !api->configure || !api->release)
+        if (!valid_header(api)) return std::unexpected("invalid protocol plugin ABI");
+        if (!spec.protocol.empty()) {
+            if (api->size < offsetof(nx_protocol_v3, select_protocol) + sizeof(api->select_protocol) || !api->select_protocol)
+                return std::unexpected("plugin does not support named protocols");
+            api = api->select_protocol(spec.protocol.data(), spec.protocol.size());
+            if (!api) return std::unexpected("unknown plugin protocol: " + spec.protocol);
+        }
+        if (!valid_header(api) || !api->configure || !api->release)
             return std::unexpected("invalid protocol plugin ABI");
+        if (spec.structured_options != bool(api->capabilities & NX_KDL_OPTIONS))
+            return std::unexpected("plugin options format mismatch");
+        auto stream = api->size >= offsetof(nx_protocol_v3, stream) + sizeof(api->stream) ? api->stream : nullptr;
+        auto datagram = api->size >= offsetof(nx_protocol_v3, datagram) + sizeof(api->datagram) ? api->datagram : nullptr;
         if (role == NX_ENDPOINT) {
+            if (datagram && (datagram->version != NX_DATAGRAM_ABI || datagram->size < sizeof(nx_datagram_v1) || !datagram->send_batch))
+                return std::unexpected("invalid datagram plugin ABI");
             auto ep = api->endpoint;
             if (!ep || ep->version != NX_ENDPOINT_ABI || ep->size < sizeof(nx_endpoint_v2) || !ep->network || !ep->failed || !ep->bind_worker || !ep->unbind_worker || !ep->send || !ep->receive_batch)
                 return std::unexpected("invalid endpoint plugin ABI");
-        } else if (!api->open || !api->close || !api->handshake ||
+        } else if ((stream && !nx_stream_valid(stream)) || !api->open || !api->close || !api->handshake ||
                    ((api->capabilities & NX_DECODE_IN_PLACE) && !api->decode)) {
             return std::unexpected("invalid stream plugin ABI");
         }
@@ -102,6 +147,8 @@ namespace relay::plugin {
         if (!cfg) return std::unexpected("plugin rejected configuration");
         std::unique_ptr<void, decltype(api->release)> guard(cfg, api->release);
         auto profile = std::make_shared<Profile>(api, cfg, handshake ? handshake : 65536u, result ? result : 65536u);
+        profile->stream = role == NX_ENDPOINT ? nullptr : stream;
+        profile->datagram = role == NX_ENDPOINT ? datagram : nullptr;
         guard.release();
         return profile;
     }

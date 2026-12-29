@@ -2,6 +2,12 @@
 
 All notable changes to Nexus are documented in this file.
 
+## Unreleased
+
+- Add writable stream blocks, cancellable handshake waits, endpoint batch sends, named protocols and structured KDL options to the plugin SDK.
+- Allow embedded apps to register linked protocols and outbound plugins to use host TLS.
+- Split Linux AnyTLS, Naive, MASQUE and Tor factories into matching runtime modules. Ship Tor with the daemon only.
+
 ## [0.1.0] - 2026-12-28
 
 ### Release and upgrade notes

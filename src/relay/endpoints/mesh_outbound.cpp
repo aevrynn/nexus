@@ -23,7 +23,6 @@ namespace relay {
             capy::async_event ready_event;
             std::optional<MeshWorkerBinding> binding;
             std::optional<std::uint64_t> revision;
-            std::optional<std::uint64_t> armed_ms;
             L3Mux mux;
             bool stopped=false, loop_active=false, connecting=false, in_drive=false;
             std::stop_source stop_source;
@@ -37,21 +36,33 @@ namespace relay {
                   mux({false,{},false,{},mtu},
                     [](void* raw, std::span<std::uint8_t const> packet) {
                         auto& self=*static_cast<MeshHost*>(raw);
-                        if (!self.binding || !self.revision || self.stopped ||
-                            !self.link->send(self.binding->worker_id,*self.revision,packet)) return false;
-                        if (!self.in_drive) {
-                            auto now = now_ms();
-                            if (auto next = self.mux.next_tick_ms(now); next && (!self.armed_ms || *next < *self.armed_ms)) {
-                                self.armed_ms = next;
-                                self.wake->event().set();
-                            }
+                        if (!self.binding || !self.revision || self.stopped) return false;
+                        auto sent = self.link->send(self.binding->worker_id, *self.revision, packet);
+                        // flush_tx records ACK/retry deadlines after the send
+                        // callback. Re-evaluate them on the executor afterwards.
+                        if (!self.in_drive && packet.size() >= 20 && !self.wake->event().is_set()) {
+                            // L3Mux emits plain IPv4/IPv6 headers. UDP creates no
+                            // TCP timer and needs no additional drain on send.
+                            auto protocol = (packet[0] >> 4) == 4 ? packet[9] : packet[6];
+                            if (protocol == 6) self.wake->event().set();
                         }
-                        return true;
+                        return sent;
                     },this) {
                 wake->attach(context);
                 binding = link->bind_worker(&MeshHost::on_mesh_wake, wake.get());
-                if (binding) { mux.set_port_range(binding->port_begin, binding->port_end); mux.set_port_pool(binding->port_pool, binding->worker_id); }
-                else { wake->close(); stopped = true; }
+                if (!binding) { wake->close(); stopped = true; return; }
+                mux.set_port_range(binding->port_begin, binding->port_end);
+                mux.set_port_pool(binding->port_pool, binding->worker_id);
+                if (binding->send_batch) mux.set_batch_sender(&MeshHost::send_batch);
+            }
+
+            static auto send_batch(void* raw, std::span<MeshPacket const> packets) -> std::size_t {
+                auto& self = *static_cast<MeshHost*>(raw);
+                if (!self.binding || !self.revision || self.stopped) return 0;
+                auto const& binding = *self.binding;
+                auto accepted = binding.send_batch(binding.batch_context, binding.worker_id, *self.revision, packets);
+                if (!self.in_drive && !self.wake->event().is_set()) self.wake->event().set();
+                return accepted;
             }
             ~MeshHost() {
                 if (binding && link) { link->unbind_worker(binding->worker_id); binding.reset(); }
@@ -110,7 +121,6 @@ namespace relay {
                         continue;
                     }
                     auto next_ms = self->mux.next_tick_ms(now);
-                    self->armed_ms = next_ms;
                     self->in_drive = false;
                     if (self->stopped || self->link->failed()) break;
                     if (next_ms) {

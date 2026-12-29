@@ -288,6 +288,7 @@ inbounds {
     plugin "accept" {
         listen host="127.0.0.1" port=1080
         library "acceptor"
+        protocol "accept-v1"
         options "in-v1"
     }
 }
@@ -323,21 +324,40 @@ libraries {
         auto const& out = cfg->tcp_proxy_outbounds.front().config;
         if (in.type != config::Inbound::plugin || in.port != 1080 || !in.plugin ||
             in.plugin->library != root + "in.so" || in.plugin->options != "in-v1" ||
+            in.plugin->protocol != "accept-v1" || in.plugin->structured_options ||
             out.protocol != config::TcpProxyProtocol::plugin || !out.plugin || out.port != 443 ||
             out.plugin->library != root + "out.so" || out.plugin->options != "out-v1" ||
             !config::outbound_supports_udp(*cfg, "exit")) return false;
         auto change = [&](std::string_view match, std::string_view replacement) {
             return std::string(input).replace(input.find(match), match.size(), replacement);
         };
-        auto tcp = config::parse_kdl(change("udp #true", ""));
-        auto shorthand = config::parse_kdl(change(R"(outbound "exit" type="plugin")", R"(plugin "exit")"));
-        if (!tcp || config::outbound_supports_udp(*tcp, "exit") || !shorthand) return false;
+        auto tls = std::format(R"(tls {{ server-name "vpn.test"; ca-file "{}ca"; verify #true; alpn "custom"; }})", root);
+        auto tcp = config::parse_kdl(change("udp #true", tls));
+        if (!tcp || config::outbound_supports_udp(*tcp, "exit") || !tcp->tcp_proxy_outbounds.front().config.tls ||
+            tcp->tcp_proxy_outbounds.front().config.tls->alpn != std::vector<std::string>{"custom"}) return false;
+        if (!config::parse_kdl(change(R"(outbound "exit" type="plugin")", R"(plugin "exit")"))) return false;
         auto before = config::reload_identities(input);
         auto changed_in = config::reload_identities(change("in-v1", "in-v2"));
         auto changed_out = config::reload_identities(change("/opt/nexus/out.so", "/opt/nexus/other.so"));
         if (!before || !changed_in || !changed_out || before->full == changed_in->full ||
             before->full == changed_out->full) return false;
-        return !config::parse_kdl(change(root + "in.so", "in.so")) &&
+        auto structured = change(R"(options "out-v1")", R"(protocol "example"; options { server "plugin-value"; nested { mode 42; }; })");
+        auto parsed = config::parse_kdl(structured);
+        if (!parsed) { std::cerr << parsed.error() << '\n'; return false; }
+        auto const& spec = parsed->tcp_proxy_outbounds.front().config.plugin;
+        if (!spec || spec->protocol != "example" || !spec->structured_options ||
+            !spec->options.contains("plugin-value") || !spec->options.contains("42") || spec->options.contains("options")) return false;
+        auto nested = config::reload_identities(structured);
+        auto updated = config::reload_identities(structured.replace(structured.find("mode 42"), 7, "mode 43"));
+        auto renamed = config::reload_identities(change("accept-v1", "accept-v2"));
+        if (!nested || !updated || nested->full == updated->full || !renamed || renamed->full == before->full) return false;
+        return !config::parse_kdl(change("udp #true", tls.replace(tls.find("#true"), 5, "#false"))) &&
+               !config::parse_kdl(change("accept-v1", "")) &&
+               !config::parse_kdl(change("accept-v1", "bad name")) &&
+               !config::parse_kdl(change("listen host", R"(protocol "duplicate"; listen host)")) &&
+               !config::parse_kdl(change("udp #true", "options { mode 42; }")) &&
+               !config::parse_kdl(change(R"(options "out-v1")", R"(options "mixed" { mode 42; })")) &&
+               !config::parse_kdl(change(root + "in.so", "in.so")) &&
                !config::parse_kdl(change(root + "out.so", "out.so")) &&
                !config::parse_kdl(change(R"(library "dialer")", "")) &&
                !config::parse_kdl(change("in-v1", R"(in\u{0}v1)")) &&

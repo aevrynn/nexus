@@ -115,6 +115,21 @@ _check_linux_module_api() {
     ' <<< "$symbols" >&2 || { echo "error: incompatible module $module for $bin" >&2; return 1; }
 }
 
+# Keep executable and module filenames separate so callers can choose the
+# installation directory without rediscovering files from a previous build.
+linux_module_files() {
+    local program="$1" file prefix="${3:-}"
+    local -n result="$2"
+    result=()
+    while IFS= read -r file; do
+        if [[ "$file" == "$program-"*.so ]]; then result+=("$prefix$file"); fi
+    done < "$(dirname "${BASH_SOURCE[0]}")/../packaging/linux-modules.list"
+    if (( !${#result[@]} )); then
+        echo "error: no protocol modules listed for $program" >&2
+        return 1
+    fi
+}
+
 check_linux_runtime_elf() {
     local bin="$1" arch="$2" program="$3" module dir
     check_linux_core_elf "$bin" "$arch" || return 1
@@ -124,7 +139,9 @@ check_linux_runtime_elf() {
         *) echo "error: unknown Linux runtime $program" >&2; return 1 ;;
     esac
     dir="$(dirname "$bin")"
-    for module in "$dir/$program-"{snell,ssh,shadowtls,openconnect,openvpn}.so; do
+    local -a modules
+    linux_module_files "$program" modules "$dir/" || return 1
+    for module in "${modules[@]}"; do
         if [[ ! -f "$module" || -L "$module" ]]; then
             echo "error: missing regular protocol module $module" >&2
             return 1
@@ -135,15 +152,25 @@ check_linux_runtime_elf() {
     _check_linux_module_api "$bin" "$dir/$program-ssh.so" nx_ssh || return 1
     _check_linux_module_api "$bin" "$dir/$program-shadowtls.so" nx_shadowtls nx_shadowtls_inbound || return 1
     _check_linux_module_api "$bin" "$dir/$program-openconnect.so" nx_openconnect nx_openconnect_raw || return 1
-    local -a vpn_entries=(nx_openvpn nx_openvpn_raw)
-    if [[ "$program" == nxd ]]; then vpn_entries+=(nx_openvpn_server); fi
+    local -a vpn_entries=(nx_openvpn nx_openvpn_raw) anytls_entries=(nx_anytls) naive_entries=(nx_naive)
+    if [[ "$program" == nxd ]]; then
+        vpn_entries+=(nx_openvpn_server)
+        anytls_entries+=(nx_anytls_inbound)
+        naive_entries+=(nx_naive_h2_inbound)
+        _check_linux_module_api "$bin" "$dir/$program-tor.so" nx_tor nx_tor_service nx_tor_signal nx_tor_bootstrap || return 1
+    fi
+    _check_linux_module_api "$bin" "$dir/$program-masque.so" nx_masque || return 1
+    _check_linux_module_api "$bin" "$dir/$program-anytls.so" "${anytls_entries[@]}" || return 1
+    _check_linux_module_api "$bin" "$dir/$program-naive.so" "${naive_entries[@]}" || return 1
     _check_linux_module_api "$bin" "$dir/$program-openvpn.so" "${vpn_entries[@]}"
 }
 
 install_linux_modules() {
     local bin="$1" program="$2" dest="$3" dir module
     dir="$(dirname "$bin")"
-    for module in "$program-"{snell,ssh,shadowtls,openconnect,openvpn}.so; do
+    local -a modules
+    linux_module_files "$program" modules || return 1
+    for module in "${modules[@]}"; do
         if [[ ! -f "$dir/$module" || -L "$dir/$module" ]]; then
             echo "error: missing regular protocol module $dir/$module" >&2
             return 1
@@ -152,12 +179,21 @@ install_linux_modules() {
     done
 }
 
+compare_linux_modules() {
+    local source_dir="$1" program="$2" installed_dir="$3" module
+    local -a modules
+    linux_module_files "$program" modules || return 1
+    for module in "${modules[@]}"; do
+        cmp "$source_dir/$module" "$installed_dir/$module" || return 1
+    done
+}
+
 # Shared by the Arch and RPM packagers. Only publish files from this build.
 collect_linux_packages() {
     local source_dir="$1" suffix="$2" destination="$3"
     shift 3
     local name program file paths path other
-    local -a files=() required=()
+    local -a files=() required=() modules
     local -A owners=()
     for name in "$@"; do
         file="$name-$suffix"
@@ -181,7 +217,8 @@ collect_linux_packages() {
         esac
         required=("/usr/bin/$program")
         if [[ "$name" == nexus-desktop ]]; then
-            required+=(/usr/lib/nexus-desktop/nxp /usr/lib/nexus-desktop/nxp-{snell,ssh,shadowtls,openconnect,openvpn}.so
+            linux_module_files nxp modules /usr/lib/nexus-desktop/ || return 1
+            required+=(/usr/lib/nexus-desktop/nxp "${modules[@]}"
                 /usr/share/applications/nexus-desktop.desktop
                 /usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg)
         else
@@ -189,8 +226,11 @@ collect_linux_packages() {
                 "/usr/share/zsh/site-functions/_$program" "/usr/share/fish/vendor_completions.d/$program.fish")
         fi
         if [[ "$name" == nexus ]]; then
-            required+=(/usr/lib/nexus/nxd-{snell,ssh,shadowtls,openconnect,openvpn}.so
+            linux_module_files nxd modules /usr/lib/nexus/ || return 1
+            required+=("${modules[@]}"
                 /usr/include/nexus/core_c_api.h /usr/include/nexus/protocol_plugin.h
+                /usr/include/nexus/protocol_buffer.h
+                /usr/include/nexus/protocol_datagram.h
                 /usr/lib/sysusers.d/nexus.conf
                 /usr/lib/systemd/system/nxd.service /usr/lib/systemd/system/nxd@.service
                 /usr/share/polkit-1/rules.d/50-nexus.rules)

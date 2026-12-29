@@ -19,6 +19,12 @@
 extern "C" {
 #endif
 
+/// Register a statically linked plugin before starting the embedded host.
+/// The descriptor and its callbacks must remain valid until process exit.
+/// Returns 0 on success, 1 on failure, 2 for invalid or duplicate input.
+struct nx_protocol_v3;
+NEXUS_CORE_EXPORT int nexus_core_register_protocol(const char* name, const struct nx_protocol_v3* descriptor);
+
 /// Returns the static core version string.
 NEXUS_CORE_EXPORT const char* nexus_core_version(void);
 

@@ -14,6 +14,7 @@ Nexus 使用 `mcpp`（`>= 2026.12.29.1`）多包工作区统一组织全部 C++2
 | 档位 | 编译与链接 | 用途 |
 | --- | --- | --- |
 | `release` | `-Oz`、LTO、去除调试符号 | 唯一发布档位 |
+| `o3` | `-O3`、Full LTO、去除调试符号，不使用 PGO | Linux glibc 本地候选档位 |
 | `pgo-gen` | `-Oz`、关闭 LTO、保留符号 | 采样用的中间构建 |
 | `dev` | `-O0`、开启调试信息 | 根工作区开发。`bmi_cutoff = "ignore-locations"` 可避免仅源码位置变化引起的下游重编 |
 | `ci` | `-O0` | 根工作区保留行号。`darwin-arm64` 和 `windows-x64` 入口关闭调试信息 |
@@ -109,6 +110,19 @@ bash scripts/build-linux-glibc.sh --tools-only --features io-uring
 ```
 
 服务 `nxd` 负责加载原生 KDL、更新远程规则集和处理重载。订阅清单由 `nxc` 或 GUI 展开。桌面程序 `nxui` 直接调用配置库，默认启动随包的 `nxp`。测试分离构建时，设置 `NEXUS_TOOLS_BIN` 指向配套的 `nxc`。使用开发版组合入口 `nxd` 时可省略该变量。
+
+#### 本地比较 Linux 优化档位
+
+从仓库根目录运行以下命令，生成相同功能集的两个无 PGO 版本。基准版也指定独立目录，避免覆盖已有发布产物。
+
+```sh
+bash scripts/build-linux-glibc.sh --profile release --features io-uring --out target/linux-glibc/oz/nxd
+bash scripts/build-linux-glibc.sh --profile o3 --features io-uring
+```
+
+`o3` 默认写入 `target/linux-glibc/o3/`，可用 `--out` 指定程序路径。比较客户端时，两条命令都加 `--client-only`，并将第一条命令的输出文件名改为 `nxp`。各目录中的程序与配套协议模块需一起使用，并分别统计程序体积和整套文件体积。
+
+[Linux 清单](../../mcpp/linux-glibc/mcpp.toml)的 `o3` 对内核、协议模块及同批编译的 C/C++ 依赖统一启用 `-O3`、`NDEBUG` 和 Full LTO。[模块链接脚本](../../scripts/link-protocol-modules.py)复用这些目标文件，宿主与各模块分别以 `--lto-O3` 和 `--lto-CGO3` 完成链接时优化和机器码生成。工具链预编译库与外部插件沿用各自的编译参数。`o3` 不能与 `--pgo`、`--pgo-generate` 或 `--pgo-use` 组合。
 
 ### `mcpp/` 独立跨平台构建入口
 

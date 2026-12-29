@@ -132,9 +132,9 @@ namespace relay::tcp_proxy_detail {
                 auto prepared = co_await prepare(deadline);
                 if (prepared != TunnelConnectResult::connected) co_return prepared;
                 if (canceled_ || session_.closed) co_return TunnelConnectResult::failed;
-                if (profile_.plugin_profile) {
+                if (profile_.plugin_profile && !profile_.tls_profile) {
                     codec_ = std::make_unique<plugin::Stream<Stream>>(*profile_.plugin_profile, *transport_->stream);
-                    accepted = co_await codec_->connect(target, domain, packets, deadline);
+                    accepted = co_await codec_->connect(target, domain, packets, deadline, session_.stop.get_token());
                 } else if (profile_.protocol == config::TcpProxyProtocol::socks5) {
                     auto result = co_await socks5_command(*transport_->stream, profile_, target, false, deadline, domain);
                     accepted = result.has_value();
@@ -145,7 +145,7 @@ namespace relay::tcp_proxy_detail {
                         else raw_socket = &*transport_->socket;
                         accepted = co_await TlsOps::template handshake_and_connect<kFastOpen, Socket, Stream>(
                             session_, transport_->tls, raw_socket, *transport_->stream,
-                            profile_, target, buffered_, deadline, domain, canceled_);
+                            profile_, target, buffered_, deadline, domain, canceled_, packets);
                         if (!accepted && attempt == 0 && !canceled_ && !session_.closed && Clock::now() < deadline &&
                             TlsOps::take_ech_retry(transport_->tls)) {
                             transport_->stream.reset();
@@ -168,6 +168,7 @@ namespace relay::tcp_proxy_detail {
 
         auto cancel() noexcept -> void {
             canceled_ = true;
+            if (codec_) codec_->cancel_wait();
             dns_.cancel();
             if (udp_) udp_->stop();
             if constexpr (TlsOps::supported) {
@@ -315,8 +316,8 @@ namespace relay::tcp_proxy_detail {
             return std::unexpected("invalid plugin specification");
         if (!config.plugin && config.protocol != config::TcpProxyProtocol::socks5 && (config.udp || config.protocol != config::TcpProxyProtocol::http_connect))
             return std::unexpected("invalid TCP proxy outbound protocol");
-        if (config.tls && config.protocol != config::TcpProxyProtocol::http_connect)
-            return std::unexpected("TLS is supported on HTTP CONNECT outbounds");
+        if (config.tls && !config.plugin && config.protocol != config::TcpProxyProtocol::http_connect)
+            return std::unexpected("TLS requires HTTP CONNECT or plugin outbound");
         if (config.username.size() > 255 || config.username.empty() != config.password_file.empty() ||
             std::ranges::any_of(config.username, [](unsigned char c) { return c < 32 || c == 127; }) ||
             (config.protocol == config::TcpProxyProtocol::http_connect && config.username.contains(':')))
@@ -330,7 +331,7 @@ namespace relay::tcp_proxy_detail {
             profile->plugin_profile = std::move(*loaded);
         }
         if (config.tls) {
-            auto loaded = TlsOps::load(*config.tls, dns_routing.has_value());
+            auto loaded = TlsOps::load(*config.tls, dns_routing.has_value(), !config.plugin);
             if (!loaded) return std::unexpected(loaded.error());
             profile->tls_profile.emplace(std::move(*loaded));
         }

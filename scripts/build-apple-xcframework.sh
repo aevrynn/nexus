@@ -71,6 +71,7 @@ verify_dylib() {
     local exports deps bad_dep
     exports="$(nm -gU "$dylib")"
     for sym in \
+        _nexus_core_register_protocol \
         _nexus_core_version \
         _nexus_core_run_args \
         _nexus_core_run_args_with_ready \
@@ -129,6 +130,9 @@ write_modulemap() {
     cat > "$1" <<'EOF'
 framework module NexusCoreC {
     header "core_c_api.h"
+    header "protocol_plugin.h"
+    header "protocol_buffer.h"
+    header "protocol_datagram.h"
     export *
 }
 EOF
@@ -144,7 +148,7 @@ mkdir -p "$MACOS_FW/Versions/A/Headers" "$MACOS_FW/Versions/A/Modules" "$MACOS_F
 cp "$MACOS_DYLIB" "$MACOS_FW/Versions/A/NexusCoreC"
 chmod 755 "$MACOS_FW/Versions/A/NexusCoreC"
 install_name_tool -id "@rpath/NexusCoreC.framework/Versions/A/NexusCoreC" "$MACOS_FW/Versions/A/NexusCoreC"
-cp "$HEADER" "$MACOS_FW/Versions/A/Headers/core_c_api.h"
+cp "$HEADER" "$ROOT"/include/nexus/protocol_{plugin,buffer,datagram}.h "$MACOS_FW/Versions/A/Headers/"
 write_modulemap "$MACOS_FW/Versions/A/Modules/module.modulemap"
 write_info_plist "$MACOS_FW/Versions/A/Resources/Info.plist" "LSMinimumSystemVersion" "14.0" "MacOSX"
 ln -s A "$MACOS_FW/Versions/Current"
@@ -158,7 +162,7 @@ mkdir -p "$IOS_FW/Headers" "$IOS_FW/Modules"
 cp "$IOS_DYLIB" "$IOS_FW/NexusCoreC"
 chmod 755 "$IOS_FW/NexusCoreC"
 install_name_tool -id "@rpath/NexusCoreC.framework/NexusCoreC" "$IOS_FW/NexusCoreC"
-cp "$HEADER" "$IOS_FW/Headers/core_c_api.h"
+cp "$HEADER" "$ROOT"/include/nexus/protocol_{plugin,buffer,datagram}.h "$IOS_FW/Headers/"
 write_modulemap "$IOS_FW/Modules/module.modulemap"
 write_info_plist "$IOS_FW/Info.plist" "MinimumOSVersion" "17.0" "iPhoneOS"
 

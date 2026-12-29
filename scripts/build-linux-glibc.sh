@@ -35,12 +35,13 @@ while (($#)); do
         --pgo-use) pgo_mode use "${2:?}"; shift ;;
         --pgo-generate) pgo_mode generate "${2:?}"; shift ;;
         --native) ;;
-        --help) echo "usage: $0 [--client-only|--split-tools|--tools-only] [--features io-uring] [--out path] [--pgo]"; exit ;;
+        --help) echo "usage: $0 [--client-only|--split-tools|--tools-only] [--features io-uring] [--out path] [--profile release|o3] [--pgo]"; exit ;;
         *) fail "unexpected argument $1" ;;
     esac
     shift
 done
 [[ "$ARCH" == "$HOST_ARCH" && "$ARCH" =~ ^(x86_64|aarch64)$ ]] || fail "build on a matching Linux host"
+[[ "$PROFILE" == release || "$PROFILE" == o3 ]] || fail "expected --profile release or o3"
 ((CLIENT_ONLY + TOOLS_ONLY + SPLIT_TOOLS <= 1)) || fail "conflicting targets"
 [[ "$PGO_MODE" == none || ( "$PROFILE" == release && "$SPLIT_TOOLS$TOOLS_ONLY" == 00 ) ]] || fail "PGO requires a release forwarding core"
 PROGRAM=nxd BUILD_FEATURES=full
@@ -49,7 +50,9 @@ if ((SPLIT_TOOLS || TOOLS_ONLY)); then BUILD_FEATURES=split-tools; fi
 if ((TOOLS_ONLY)); then PROGRAM=nxc; fi
 if ((!TOOLS_ONLY)) && [[ "$PGO_MODE" != generate ]]; then BUILD_FEATURES+=,protocol-modules; fi
 BUILD_FEATURES+="${FEATURES:+,$FEATURES}"
-OUT_BIN="$(realpath -m "${OUT_BIN:-$ROOT/target/linux-glibc/$PROGRAM}")"
+output_dir="$ROOT/target/linux-glibc"
+if [[ "$PROFILE" == o3 ]]; then output_dir+="/o3"; fi
+OUT_BIN="$(realpath -m "${OUT_BIN:-$output_dir/$PROGRAM}")"
 if ((SPLIT_TOOLS)) && [[ ${OUT_BIN##*/} == nxc ]]; then fail "core output conflicts with nxc"; fi
 echo "Linux $ARCH glibc: $PROGRAM $BUILD_FEATURES profile=$PROFILE pgo=$PGO_MODE -> $OUT_BIN"
 if ((DRY_RUN)); then exit 0; fi
@@ -72,7 +75,7 @@ for program in "${targets[@]}"; do
     dest="$OUT_BIN"
     if [[ "$program" != "$PROGRAM" ]]; then dest="$(dirname "$OUT_BIN")/$program"; fi
     if [[ "$program" != nxc && "$PGO_MODE" != generate ]]; then
-        python3 "$ROOT/scripts/link-protocol-modules.py" "$pkg/target/.last-result.json" "$program" "$dest"
+        python3 "$ROOT/scripts/link-protocol-modules.py" "$pkg/target/.last-result.json" "$program" "$dest" "$PROFILE"
     else
         install -m755 "$products/$program" "$dest"
     fi

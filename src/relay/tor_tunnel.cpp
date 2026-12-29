@@ -206,6 +206,9 @@ namespace relay {
         };
     }
 
+#ifdef NEXUS_PROTOCOL_MODULES
+#define make_tor_factory nx_tor
+#endif
     auto make_tor_factory(config::TorServiceConfig const& cfg, std::uint32_t timeout_ms)
         -> std::expected<TunnelFactory, std::string> {
         tor::Config tc{

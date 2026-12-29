@@ -9,7 +9,7 @@ namespace config {
     auto parse_outbound_tls_fragment(kdl::Node const&,OutboundTlsFragment&) -> std::expected<void,std::string>;
 
     namespace {
-        auto parse_http_proxy_tls(kdl::Node const& node) -> std::optional<TcpProxyTls> {
+        auto parse_tcp_proxy_tls(kdl::Node const& node) -> std::optional<TcpProxyTls> {
             using namespace kdl;
             if (node.tag || !node.arguments.empty() || !node.properties.empty() || node.children.empty())
                 return std::nullopt;
@@ -57,24 +57,43 @@ namespace config {
     }
 
     auto parse_plugin_spec(kdl::Node const& node, std::optional<PluginSpec>& result) -> std::expected<void, std::string> {
-        if constexpr (!plugins_supported) return kdl::error("plugin requires Linux with glibc, macOS or Windows");
+        auto fail = [&](std::string_view field, std::string_view reason) {
+            auto tag = kdl::argument(node);
+            return kdl::error(std::format("plugin '{}' {}: {}", tag ? std::string_view(*tag) : std::string_view{}, field, reason));
+        };
         auto& spec = result.emplace();
         bool options_seen = false;
         for (auto const& child : node.children) {
             if (child.name == "library") {
                 auto path = kdl::scalar(child);
-                if (!spec.library.empty() || !path || !kdl::absolute_path(*path))
-                    return kdl::error("plugin requires one absolute library path");
+                if (!spec.library.empty() || !path ||
+                    !(path->starts_with("builtin:") ? PluginSpec::valid_builtin(std::string_view(*path).substr(8))
+                                                     : plugins_supported && kdl::absolute_path(*path)))
+                    return fail("library", "expected a declared library");
                 spec.library = *path;
+            } else if (child.name == "protocol") {
+                auto name = kdl::scalar(child);
+                if (!spec.protocol.empty()) return fail("protocol", "duplicate name");
+                if (!name || !kdl::valid_name(*name) || std::ranges::any_of(*name, [](unsigned char c) {
+                    return c <= 0x20 || c == 0x7f || c == '/' || c == '\\';
+                })) return fail("protocol", "invalid protocol name");
+                spec.protocol = *name;
             } else if (child.name == "options") {
-                auto text = kdl::scalar(child);
-                if (options_seen || !text || text->contains('\0'))
-                    return kdl::error("plugin options must be a single string without NUL");
-                spec.options = *text;
-                options_seen = true;
+                if (std::exchange(options_seen, true)) return fail("options", "duplicate settings");
+                if (auto text = kdl::scalar(child)) {
+                    if (text->contains('\0')) return fail("options", "string contains NUL");
+                    spec.options = *text;
+                } else {
+                    if (child.tag || !child.arguments.empty() || !child.properties.empty() || child.children.empty())
+                        return fail("options", "expected a string or a nonempty KDL block");
+                    auto encoded = glaze::write_kdl_document(child.children);
+                    if (!encoded) return fail("options", "cannot serialize KDL block");
+                    spec.options = std::move(*encoded);
+                    spec.structured_options = true;
+                }
             }
         }
-        if (spec.library.empty()) return kdl::error("plugin requires library");
+        if (spec.library.empty()) return fail("library", "missing library");
         return {};
     }
 
@@ -86,7 +105,7 @@ namespace config {
         }
         bool timeout_seen=false,authentication_seen=false,udp_seen=false,ver_seen=false,max_seen=false,hs_seen=false,idle_seen=false,mem_seen=false;
         for (auto const& child:node.children) {
-            if (result.plugin && (child.name == "library" || child.name == "options")) continue;
+            if (result.plugin && PluginSpec::is_field(child.name)) continue;
             if (child.name=="server") {
                 auto host=text_property(child,"host");
                 auto port=property(child,"port");
@@ -148,10 +167,10 @@ namespace config {
                 if (dependency || !name || !valid_name(*name)) return error("invalid TCP proxy outbound dependency");
                 dependency=*name;
             } else if (child.name=="tls") {
-                if (protocol!=TcpProxyProtocol::http_connect || result.tls)
-                    return error("TLS is supported once on an HTTP CONNECT outbound");
-                result.tls=parse_http_proxy_tls(child);
-                if (!result.tls) return error("HTTP CONNECT requires authenticated TLS");
+                if (protocol==TcpProxyProtocol::socks5 || result.tls)
+                    return error("tls is supported once on HTTP CONNECT and plugin outbounds");
+                result.tls=parse_tcp_proxy_tls(child);
+                if (!result.tls) return error("TCP proxy requires authenticated TLS");
             } else if (child.name=="udp") {
                 auto enabled=boolean(child);
                 if (udp_seen || !enabled) return error("TCP proxy outbound udp requires one boolean");
@@ -172,7 +191,7 @@ namespace config {
         if (!result.port) return error("TCP proxy outbound requires a server");
         if (result.tls && (result.tls->ech.dns || !result.tls->ech.config_file.empty()) &&
             result.tls->fingerprint==TlsFingerprint::tls12)
-            return error("HTTP CONNECT ECH requires TLS 1.3");
+            return error("TCP proxy ECH requires TLS 1.3");
         if (result.http_version!=HttpProxyVersion::h1 && !result.tls)
             return error("HTTP/2 and HTTP/3 proxy outbounds require TLS");
         if (protocol==TcpProxyProtocol::http_connect && result.udp && result.http_version!=HttpProxyVersion::h3)

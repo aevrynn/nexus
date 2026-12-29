@@ -2,6 +2,8 @@
 #define NEXUS_PROTOCOL_PLUGIN_H
 #include <stddef.h>
 #include <stdint.h>
+#include "protocol_buffer.h"
+#include "protocol_datagram.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -19,6 +21,8 @@ extern "C" {
 #define NX_READ 1
 #define NX_WRITE 2
 #define NX_MORE 3
+#define NX_WAIT 4
+#define NX_KDL_OPTIONS 128u
 #define NX_TCP 1u
 #define NX_UDP 2u
 
@@ -89,13 +93,18 @@ typedef struct nx_host_v1 {
    on one worker. All allocation and destruction stay in the same library. */
 typedef struct nx_protocol_v3 {
     uint32_t version, size, capabilities;
+    /* NX_KDL_OPTIONS accepts a KDL document as options. Its contents are
+       borrowed during configure. Configuration format is per descriptor. */
     void *(*configure)(const nx_host_v1 *host, uint32_t role, const char *options, size_t length);
     void (*release)(void *configuration);
     void *(*open)(const void *configuration);
     void (*close)(void *session);
     /* Start with empty input. NX_READ requests exactly *count bytes, NX_WRITE
        sends *count bytes. NX_READY completes the handshake. A negative return
-       rejects it. The inbound fills destination, the outbound receives it. */
+       rejects it. The inbound fills destination, the outbound receives it.
+       NX_WAIT requests *count milliseconds on the host event loop. It does
+       not extend the handshake deadline. Resume with received=0 unless the
+       operation was cancelled or timed out. Never retain the buffer. */
     int (*handshake)(void *session, nx_destination *destination, uint8_t *buffer,
                      size_t capacity, size_t received, size_t *count);
     /* Optional codecs. NX_READY consumes all input, NX_MORE requests another
@@ -118,6 +127,12 @@ typedef struct nx_protocol_v3 {
        Append fields only, and read them only if size includes the field. */
     uint32_t handshake_capacity;
     uint32_t result_capacity;
+    /* Optional extensions. Omit a table by setting its pointer to NULL. */
+    const nx_stream_v1 *stream;
+    const nx_datagram_v1 *datagram;
+    /* Optional library-level selector. Name is borrowed, length-delimited
+       UTF-8. Return a stable descriptor or NULL. No recursive selection. */
+    const struct nx_protocol_v3 *(*select_protocol)(const char *name, size_t length);
 } nx_protocol_v3;
 
 typedef const nx_protocol_v3 *(*nx_protocol_entry)(void);

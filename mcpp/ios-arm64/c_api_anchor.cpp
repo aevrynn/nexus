@@ -1,6 +1,7 @@
 #include "../../include/nexus/core_c_api.h"
 
 extern "C" __attribute__((used, visibility("default"))) void const* const nexus_ios_c_api_anchor[] = {
+    reinterpret_cast<void const*>(&nexus_core_register_protocol),
     reinterpret_cast<void const*>(&nexus_core_version),
     reinterpret_cast<void const*>(&nexus_core_run_args),
     reinterpret_cast<void const*>(&nexus_core_run_args_with_ready),

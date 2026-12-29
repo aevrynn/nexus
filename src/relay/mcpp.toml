@@ -45,7 +45,7 @@ dns-group-core = { path = "../net/dns-shared" }
 
 [features]
 distribution-client = { defines = ["NEXUS_DISTRIBUTION_CLIENT"] }
-protocol-modules = { defines = ["NEXUS_PROTOCOL_MODULES"], sources = ["module_loader.cppm", "protocol_modules.cpp", "endpoints/openvpn_dispatch.cpp"] }
+protocol-modules = { defines = ["NEXUS_PROTOCOL_MODULES"], sources = ["module_loader.cppm", "protocol_modules.cpp", "tor_dispatch.cpp", "endpoints/openvpn_dispatch.cpp"] }
 default = ["request-standard"]
 hy2-inbound = { implies = ["protocols/hysteria2-listener", "protocols/stream-datagrams"], sources = ["hysteria2_masquerade.cppm", "hysteria2_business.cppm", "hysteria2_business.cpp", "hysteria2_host.cppm", "hysteria2_host.cpp"] }
 snell-outbound = { implies = ["protocols/snell", "stream-datagrams"], defines = ["NEXUS_ENABLE_SNELL"], sources = ["snell_common.cppm", "snell_outbound_core.cppm", "snell_inbound_core.cppm", "snell_dispatch.cpp", "snell.cpp", "snell_v6.cpp", "snell_inbound.cpp", "snell_v6_inbound.cpp"] }
@@ -67,7 +67,7 @@ openconnect = { implies = ["tls-dial", "l3-tunnel", "protocols/openconnect"], de
 host-dns = { sources = ["endpoints/host_dns_types.cppm", "endpoints/resolved_dns.cppm"] }
 ssh = { implies = ["protocols/ssh"], defines = ["NEXUS_ENABLE_SSH"], sources = ["ssh.cpp"] }
 quic-retry-inbound = { implies = ["net-core/quic-retry", "net-core/quic-tls-server"], sources = ["quic_retry_inbound.cppm"] }
-naive-outbound = { implies = ["tls-dial", "quic-ech", "protocols/naive-client"], defines = ["NEXUS_ENABLE_NAIVE"], sources = ["naive_outbound_common.cppm", "naive_outbound_h3.cppm", "naive_outbound_h2.cppm", "naive.cpp"] }
+naive-outbound = { implies = ["tls-dial", "quic-ech", "protocols/naive-client"], defines = ["NEXUS_ENABLE_NAIVE"], sources = ["naive_outbound_common.cppm", "naive_outbound_h3.cppm", "naive_outbound_h2.cppm", "naive.cpp", "naive_module.cpp"] }
 naive = { implies = ["naive-outbound", "quic-retry-inbound", "protocols/naive"], sources = ["naive_inbound_helpers.cppm", "http_modern_h1.cppm", "modern_h3_connect_udp.cppm", "modern_h3_inbound.cppm", "naive_inbound.cpp", "http_modern_inbound.cpp"] }
 mesh-outbound = { implies = ["l3-tunnel", "protocols/wireguard"], sources = ["endpoints/mesh_outbound.cpp"] }
 dns-response = { implies = ["dns-group-core/dns-response", "app-config/dns-response"], defines = ["NEXUS_DNS_RESPONSE"], sources = ["dns_response_transport.cpp", "dns_response_program.cpp"] }

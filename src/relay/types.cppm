@@ -102,11 +102,15 @@ export namespace relay {
         std::optional<std::array<std::uint8_t, 16>> ipv6;
         std::uint64_t revision;
     };
+    using MeshPacket = std::span<std::uint8_t const>;
     struct MeshWorkerBinding {
         std::size_t worker_id = 0;
         std::uint16_t port_begin = 32768;
         std::uint16_t port_end = 60999;
         std::shared_ptr<L3PortPool> port_pool;
+        // Optional borrowed sender. This binding is invalidated by unbind_worker.
+        void* batch_context = nullptr;
+        std::size_t (*send_batch)(void*, std::size_t, std::uint64_t, std::span<MeshPacket const>) = nullptr;
     };
     PRO_DEF_MEM_DISPATCH(MeshLinkNetwork, network);
     PRO_DEF_MEM_DISPATCH(MeshLinkFailed, failed);
@@ -114,7 +118,6 @@ export namespace relay {
     PRO_DEF_MEM_DISPATCH(MeshLinkUnbindWorker, unbind_worker);
     PRO_DEF_MEM_DISPATCH(MeshLinkSend, send);
     inline constexpr std::size_t mesh_receive_budget = 32;
-    using MeshPacket = std::span<std::uint8_t const>;
     // All packet views remain borrowed for the duration of one batch callback.
     using MeshPacketSink = functional::function_ref<std::size_t(std::span<MeshPacket const>,
         std::atomic<std::uint64_t> const*)>;

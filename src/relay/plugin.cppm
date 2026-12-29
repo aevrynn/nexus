@@ -3,16 +3,23 @@ module;
 export module relay.plugin;
 import std;
 import capy;
+import corosio;
+import net.operation_token;
 import config;
 import net.datagram_frame;
 import net.socket_stream;
 
 export namespace relay::plugin {
+    auto register_builtin(std::string_view name, nx_protocol_v3 const* api) -> bool;
     using EndpointNetwork = nx_endpoint_network;
     using EndpointApi = nx_endpoint_v2;
+    using DatagramView = nx_datagram_view;
+    using DatagramApi = nx_datagram_v1;
     struct Profile {
         nx_protocol_v3 const* api;
         void* configuration;
+        nx_stream_v1 const* stream{};
+        DatagramApi const* datagram{};
         std::uint32_t handshake_capacity, result_capacity;
         auto framing() const noexcept -> net::DatagramFraming {
             return {(api->capabilities & NX_SOCKS_ADDRESS) ? net::AddressWire::socks : net::AddressWire::uot,
@@ -38,21 +45,35 @@ export namespace relay::plugin {
         Profile const& profile_;
         Raw& raw_;
         void* state_;
-        static constexpr std::size_t chunk = 16384;
+        static constexpr std::size_t chunk = NX_STREAM_BLOCK_BYTES;
         std::unique_ptr<std::uint8_t[]> tx_, rx_;
         Input pending_;
         bool eof_ = false, drain_ = false, finished_ = false;
+        bool writing_ = false, output_closed_ = false;
 
-        auto handshake(nx_destination& target, Deadline until) -> capy::task<bool> {
+        // No stop-state allocation on the usual read/write-only handshake.
+        std::optional<std::stop_source> wait_stop_;
+        auto handshake(nx_destination& target, Deadline until, std::stop_token parent) -> capy::task<bool> {
             if (!state_) co_return false;
             std::size_t received = 0;
             auto buffer = std::make_unique_for_overwrite<std::uint8_t[]>(profile_.handshake_capacity);
             for (;;) {
-                if (until && std::chrono::steady_clock::now() >= *until) co_return false;
+                if (parent.stop_requested() || (until && std::chrono::steady_clock::now() >= *until)) co_return false;
                 std::size_t count = 0;
                 auto op = profile_.api->handshake(state_, &target, buffer.get(), profile_.handshake_capacity, received, &count);
                 received = 0;
                 if (op == NX_READY) co_return true;
+                if (op == NX_WAIT) {
+                    if (!count || !until || count > std::numeric_limits<std::uint32_t>::max()) co_return false;
+                    auto now = std::chrono::steady_clock::now();
+                    auto pause = std::chrono::milliseconds(count);
+                    if (pause >= *until - now) co_return false;
+                    if (!wait_stop_) wait_stop_.emplace();
+                    std::stop_callback cancel_wait(parent, [this]() noexcept { wait_stop_->request_stop(); });
+                    auto [ec] = co_await net::OperationToken(corosio::delay(pause), *wait_stop_);
+                    if (ec || wait_stop_->stop_requested()) co_return false;
+                    continue;
+                }
                 if (!count || count > profile_.handshake_capacity) co_return false;
                 if (op == NX_READ) {
                     while (received < count) {
@@ -69,6 +90,36 @@ export namespace relay::plugin {
             if (io.produced > cap || io.consumed > in.size()) return false;
             if (status == NX_READY) return io.consumed == in.size();
             return status == NX_MORE && (io.consumed || io.produced);
+        }
+        // The relay can pass immutable input. Keep one writable allocation per
+        // direction and wait for each raw send before reusing its storage.
+        auto encode_blocks(Input in, Deadline until, bool final) -> capy::task<bool> {
+            if (!state_ || writing_ || output_closed_) co_return false;
+            if (in.empty() && !final) co_return true;
+            writing_ = true;
+            struct Reset { bool& busy; ~Reset() { busy = false; } } reset{writing_};
+            output_closed_ = final;
+            auto const& stream = *profile_.stream;
+            auto const head = std::size_t{stream.headroom};
+            auto const tail = std::size_t{stream.tailroom};
+            if (!tx_) {
+                auto capacity = head + tail + (final ? 0 : chunk);
+                tx_ = std::make_unique_for_overwrite<std::uint8_t[]>(capacity);
+            }
+            do {
+                auto const size = std::min(in.size(), chunk);
+                auto const capacity = head + size + tail;
+                auto* const base = tx_.get();
+                if (size) std::memcpy(base + head, in.data(), size);
+                nx_buffer block{base, capacity, head, size};
+                if (stream.encode_block(state_, &block, final) != NX_READY ||
+                    block.base != base || block.capacity != capacity || !nx_buffer_valid(&block))
+                    co_return false;
+                if (block.length && !co_await raw_.send(Input{base + block.offset, block.length}, until))
+                    co_return false;
+                in = in.subspan(size);
+            } while (!in.empty());
+            co_return true;
         }
         auto encode(Input in, Deadline until, bool final) -> capy::task<bool> {
             if (!tx_) tx_ = std::make_unique_for_overwrite<std::uint8_t[]>(chunk);
@@ -106,9 +157,9 @@ export namespace relay::plugin {
             if (!size) co_return true;
             co_return co_await raw_.send(Input{buffer.get(), size}, until);
         }
-        auto accept(Deadline until) -> capy::task<std::expected<Destination, std::string>> {
+        auto accept(Deadline until, std::stop_token stop) -> capy::task<std::expected<Destination, std::string>> {
             nx_destination d{};
-            if (!co_await handshake(d, until)) co_return std::unexpected("plugin handshake failed");
+            if (!co_await handshake(d, until, stop)) co_return std::unexpected("plugin handshake failed");
             if (d.network == NX_UDP && (profile_.api->capabilities & NX_DATAGRAMS)) co_return Destination{};
             if (d.network != NX_TCP || (d.family != 4 && d.family != 6 && d.family != 0))
                 co_return std::unexpected("invalid plugin destination");
@@ -123,7 +174,7 @@ export namespace relay::plugin {
         }
 
         template<class Endpoint>
-        auto connect(Endpoint target, std::string_view domain, bool packets, Deadline until) -> capy::task<bool> {
+        auto connect(Endpoint target, std::string_view domain, bool packets, Deadline until, std::stop_token stop) -> capy::task<bool> {
             nx_destination d{};
             d.network = packets ? NX_UDP : NX_TCP;
             if (!packets) {
@@ -140,14 +191,18 @@ export namespace relay::plugin {
                     std::ranges::copy(target.address().to_v4().to_bytes(), d.host);
                 }
             }
-            co_return co_await handshake(d, until);
+            co_return co_await handshake(d, until, stop);
         }
-        auto cancel() noexcept -> void { raw_.cancel(); }
+        auto cancel_wait() noexcept -> void { if (wait_stop_) wait_stop_->request_stop(); }
+        auto cancel() noexcept -> void { cancel_wait(); raw_.cancel(); }
         auto send(Input in, Deadline until = {}) -> capy::task<bool> {
+            if (profile_.stream) return encode_blocks(in, until, false);
             return profile_.api->encode ? encode(in, until, false) : raw_.send(in, until);
         }
         auto close_output() -> capy::task<bool> {
-            if (profile_.api->encode && !co_await encode({}, {}, true)) co_return false;
+            if (profile_.stream) {
+                if (!co_await encode_blocks({}, {}, true)) co_return false;
+            } else if (profile_.api->encode && !co_await encode({}, {}, true)) co_return false;
             co_return co_await raw_.close_output();
         }
         auto read(Bytes out, Deadline until = {}) -> capy::task<std::expected<std::size_t, std::string>> {

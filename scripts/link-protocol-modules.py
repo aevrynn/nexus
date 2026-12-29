@@ -16,12 +16,14 @@ def symbols(nm, objects, *flags):
     return {s for s in output.splitlines() if s and not s.endswith(":")}
 
 
-def link(record, program, output):
+def link(record, program, output, profile):
     last = json.loads(record.read_text())["data"]
     if last["status"] != "ok":
         raise RuntimeError("no successful build to link")
     result = Path(last["result"])
     data = json.loads(result.read_text())["data"]
+    if data["configuration"]["profile"] != profile:
+        raise RuntimeError(f"expected mcpp profile {profile}, another build replaced the link plan")
     if not any(item["name"] == program and item["kind"] == "bin" for item in data["artifacts"]):
         raise RuntimeError("executable missing from the selected mcpp build")
     os.chdir(data["configuration"]["outputDir"])
@@ -33,15 +35,37 @@ def link(record, program, output):
         raise RuntimeError("missing mcpp executable link plan")
     args = shlex.split(re.search(r"^ldflags\s+= (.+)", plan, re.M)[1]) + shlex.split(match[2])
     args = [a for a in args if not a.startswith("-Wl,-rpath,")]
+    # The module objects already come from the same C/C++ build. Carry the
+    # host's Full LTO level through each separate shared-library link too.
+    lto = [arg for arg in args if arg == "-flto" or arg.startswith(("-Wl,--lto-O", "-Wl,--lto-CGO"))]
+    marker_flags = []
+    if profile == "o3":
+        if not {"-flto", "-Wl,--lto-O3", "-Wl,--lto-CGO3"}.issubset(lto):
+            raise RuntimeError("o3 requires Full LTO at optimization level 3")
+        for name in ("cflags", "cxxflags"):
+            flags = shlex.split(re.search(rf"^{name}\s+= (.+)", plan, re.M)[1])
+            if not {"-O3", "-flto", "-DNDEBUG"}.issubset(flags):
+                raise RuntimeError(f"unexpected o3 {name} in mcpp build plan")
+        marker_flags = ["-O3", "-flto", "-DNDEBUG"]
     entry_points = {
         "snell": ("nx_snell", "nx_snell_inbound", "nx_snell_registry"),
         "ssh": ("nx_ssh",),
+        "anytls": ("nx_anytls",),
+        "naive": ("nx_naive",),
+        "masque": ("nx_masque",),
         "shadowtls": ("nx_shadowtls", "nx_shadowtls_inbound"),
         "openconnect": ("nx_openconnect", "nx_openconnect_raw"),
         "openvpn": ("nx_openvpn", "nx_openvpn_raw"),
     }
     if program == "nxd":
         entry_points["openvpn"] += ("nx_openvpn_server",)
+        entry_points["tor"] = ("nx_tor", "nx_tor_service", "nx_tor_signal", "nx_tor_bootstrap")
+        entry_points["anytls"] += ("nx_anytls_inbound",)
+        entry_points["naive"] += ("nx_naive_h2_inbound",)
+    manifest = Path(__file__).resolve().parents[1] / "packaging/linux-modules.list"
+    expected = {name for name in manifest.read_text().splitlines() if name.startswith(program + "-")}
+    if expected != {f"{program}-{name}.so" for name in entry_points}:
+        raise RuntimeError(f"module set for {program} disagrees with packaging manifest")
     groups = {name: [] for name in entry_points}
     host = []
     for obj in shlex.split(match[1]):
@@ -54,6 +78,17 @@ def link(record, program, output):
             groups[stream].append(obj)
         elif "/proxy/" in obj and Path(obj).parent.name in {"snell", "ssh", "shadowtls"}:
             groups[Path(obj).parent.name].append(obj)
+        elif "/mcpplibs_relay-runtime/" in obj and leaf in {"anytls.o", "anytls_grpc.m.o", "anytls_inbound.o"}:
+            groups["anytls"].append(obj)
+        elif "/proxy/anytls/" in obj and leaf in {"auth.m.o", "writer.m.o", "session.m.o", "connection.m.o", "client.m.o"}:
+            groups["anytls"].append(obj)
+        elif "/mcpplibs_relay-runtime/" in obj and leaf in {"naive_module.o", "naive_inbound.o"}:
+            groups["naive"].append(obj)
+        elif "/endpoints/" in obj and leaf in {"masque_outbound.o", "masque_common.m.o", "masque_ip_tunnel.m.o"}:
+            groups["masque"].append(obj)
+        elif program == "nxd" and (obj.endswith("/src/app/tools/svc_tor.o") or
+                                   ("/mcpplibs_relay-runtime/" in obj and leaf in {"tor_tunnel.o", "tor_outbound.o", "tor_outbound.m.o"})):
+            groups["tor"].append(obj)
         elif "/endpoints/openvpn_server" in obj:
             # Only the interface belongs to the host. Client builds never
             # include a server implementation, even inside their module.
@@ -85,7 +120,8 @@ def link(record, program, output):
         key = "nx_build_" + stamp.hexdigest()[:32]
         def marker(name, body):
             obj = temp / (name + ".o")
-            subprocess.run([cxx, "-x", "c", "-fPIC", "-c", "-", "-o", obj], input=body, text=True, check=True)
+            subprocess.run([cxx, "-x", "c", "-fPIC", *marker_flags, "-c", "-", "-o", obj],
+                           input=body, text=True, check=True)
             return obj
         host.append(str(marker("host", f"void {key}(void) {{}}")))
         guard = marker("guard", f"extern void {key}(void); __attribute__((constructor)) static void verify(void) {{ {key}(); }}")
@@ -97,7 +133,7 @@ def link(record, program, output):
             for entry in entries:
                 # Match the factory declaration, never a template instantiated
                 # with one of its local lambdas as a parameter.
-                prefix = re.compile(rf"^_ZN5relay(?:9endpoints)?W5relay(?:W9endpointsW14openvpn_server)?{len(entry)}{entry}E")
+                prefix = re.compile(rf"^_ZN(?:5relay(?:9endpoints)?W5relay(?:W9endpointsW14openvpn_server)?|3cliW3cliW14proxy_services){len(entry)}{entry}E")
                 matches = [s for s in exports if prefix.match(s)]
                 if len(matches) != 1:
                     raise RuntimeError(f"expected one {entry} factory, found {len(matches)}")
@@ -107,7 +143,7 @@ def link(record, program, output):
             version.write_text("{ global: " + "; ".join(entries) + "; local: *; };\n")
             dest = output.with_name(program + "-" + group + ".so")
             subprocess.run([cxx, "--no-default-config", "-fuse-ld=lld", "-shared", "-nostdlib++",
-                            "-s", "--rtlib=compiler-rt", "--unwindlib=none", "-flto", "-Wl,--gc-sections,-z,now,-z,relro,-z,noexecstack",
+                            "-s", "--rtlib=compiler-rt", "--unwindlib=none", *lto, "-Wl,--gc-sections,-z,now,-z,relro,-z,noexecstack",
                             "-Wl,--version-script=" + str(version), *aliases, *objects, guard, "-o", dest], check=True)
             dest.chmod(0o755)
             required = symbols(nm, [dest], "--undefined-only", "--dynamic")
@@ -128,5 +164,6 @@ if __name__ == "__main__":
     parser.add_argument("record", type=Path)
     parser.add_argument("program", choices=["nxd", "nxp"])
     parser.add_argument("output", type=Path)
+    parser.add_argument("profile")
     options = parser.parse_args()
-    link(options.record.resolve(), options.program, options.output.absolute())
+    link(options.record.resolve(), options.program, options.output.absolute(), options.profile)

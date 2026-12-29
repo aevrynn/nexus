@@ -21,6 +21,11 @@ export namespace config::desugar_detail {
 
     inline auto desugar_endpoints(Node& node) -> std::expected<void, std::string> {
         for (auto& child : node.children) {
+            if (child.name == "options") {
+                // Plugin settings use the plugin's own vocabulary, including
+                // names such as "server" that have special meaning to us.
+                if (auto type = text_property(node, "type"); type && *type == "plugin") continue;
+            }
             if (child.name == "listen" || child.name == "server" ||
                 child.name == "fallback" || child.name == "target") {
                 if (!child.tag && child.properties.empty() && child.children.empty() &&

@@ -4,6 +4,9 @@ import proxy.v4;
 import naive.h3_connect;
 import naive.h3_client;
 import quic.http3_client_profile;
+import quic.transport_options;
+import tls.profiles;
+import tls.fingerprint;
 import quic.ech_config;
 import net.connection_pool;
 import net.operation_token;
@@ -369,4 +372,9 @@ namespace relay::naive_out_detail {
             co_return co_await net::stream_relay::download(session_.byte_relay(*stream_, relay_local_));
         }
     };
+
+    auto make_h3_factory(std::unique_ptr<H3Profile>, std::uint32_t timeout_ms,
+                         bool direct_only, bool enable_datagrams) -> TunnelFactory;
+    auto make_h3_client_profile(tls::ClientProfile const&, std::string_view host, std::uint16_t port,
+                                quic::TransportOptions, tls::Fingerprint) -> std::unique_ptr<quic::Http3ClientProfile>;
 }

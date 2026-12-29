@@ -6,6 +6,7 @@ import config;
 import proxy.v4;
 import relay;
 import relay.plugin;
+import relay.l3_mux;
 
 namespace cli::plugin_endpoint {
     namespace {
@@ -102,6 +103,10 @@ namespace cli::plugin_endpoint {
                 } else {
                     snapshot_ = next;
                     revision_.store(n.revision, std::memory_order_release);
+                    if (failed_.load(std::memory_order_acquire)) {
+                        revision_.store(0, std::memory_order_release);
+                        return {};
+                    }
                 }
                 return next;
             }
@@ -121,7 +126,15 @@ namespace cli::plugin_endpoint {
                     workers_.erase(id);
                     return {};
                 }
-                return relay::MeshWorkerBinding{id, relay::L3PortPool::kBegin, relay::L3PortPool::kEnd, ports_};
+                relay::MeshWorkerBinding binding{id, relay::L3PortPool::kBegin, relay::L3PortPool::kEnd, ports_};
+                if (profile_->datagram) {
+                    binding.batch_context = this;
+                    binding.send_batch = [](void* owner, std::size_t worker, std::uint64_t revision,
+                                            std::span<relay::MeshPacket const> packets) {
+                        return static_cast<Link*>(owner)->send_batch(worker, revision, packets);
+                    };
+                }
+                return binding;
             }
 
             auto unbind_worker(std::size_t worker) noexcept -> void {
@@ -141,6 +154,26 @@ namespace cli::plugin_endpoint {
                 auto result = api_.send(cfg_, static_cast<std::uint32_t>(worker), revision, packet.data(), packet.size());
                 if (result != 0 && result != 1) fail();
                 return result == 1;
+            }
+
+            auto send_batch(std::size_t worker, std::uint64_t revision, std::span<Packet const> packets)
+                -> std::size_t {
+                if (worker >= relay::L3PortPool::kUnowned || failed_.load(std::memory_order_acquire) ||
+                    !revision || revision_.load(std::memory_order_acquire) != revision) return 0;
+                std::array<relay::plugin::DatagramView, relay::L3Mux::send_batch_limit> views;
+                if (packets.empty() || packets.size() > views.size()) return 0;
+                for (std::size_t i = 0; i < packets.size(); ++i) {
+                    auto packet = packets[i];
+                    if (packet.empty() || packet.size() > mtu_) return 0;
+                    views[i] = {packet.data(), packet.size()};
+                }
+                auto result = profile_->datagram->send_batch(cfg_, static_cast<std::uint32_t>(worker),
+                                                             revision, views.data(), packets.size());
+                if (result < 0 || static_cast<std::size_t>(result) > packets.size()) {
+                    fail();
+                    return 0;
+                }
+                return static_cast<std::size_t>(result);
             }
 
             auto drain(std::size_t worker, std::uint64_t revision, relay::MeshPacketSink deliver) -> std::size_t {
