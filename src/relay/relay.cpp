@@ -1,7 +1,9 @@
 module relay;
 import proxy.v4;
 import std;
+#ifdef NEXUS_ENABLE_FAKEIP
 import dns.fakeip_shared;
+#endif
 import config;
 import relay.plugin;
 import capy;
