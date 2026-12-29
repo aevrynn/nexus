@@ -11,6 +11,7 @@ module;
 #include "../../include/nexus/protocol_plugin.h"
 module relay.plugin;
 import std;
+import containers.flat_hash_map;
 import config;
 import platform.linux_random;
 
@@ -57,7 +58,7 @@ namespace relay::plugin {
             std::expected<nx_protocol_v3 const*, std::string> api;
         };
         static std::mutex mu;
-        static std::unordered_map<std::string, std::shared_ptr<Slot>> slots;
+        static containers::FlatStringMap<std::shared_ptr<Slot>> slots;
         auto slot = [&] {
             std::lock_guard lock(mu);
             auto& cached = slots[path];

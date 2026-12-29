@@ -16,7 +16,7 @@ namespace config {
         if (auto ok = normalize_outbound_references(document); !ok) return ok;
         // Resolve before reload identities are computed. Only referenced paths
         // survive normalization, so unused declarations never load code.
-        std::unordered_map<std::string_view, std::string_view> libraries;
+        containers::FlatHashMap<std::string_view, std::string_view> libraries;
         bool libraries_seen = false;
         for (auto const& block : document) {
             if (block.name != "libraries") continue;

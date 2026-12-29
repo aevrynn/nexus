@@ -1,6 +1,7 @@
 // Adapt a userspace IP endpoint to the existing L3 TCP/UDP mux.
 export module cli.plugin_endpoint;
 import std;
+import containers.flat_hash_map;
 import config;
 import proxy.v4;
 import relay;
@@ -47,7 +48,7 @@ namespace cli::plugin_endpoint {
             std::shared_ptr<relay::L3PortPool> ports_ = std::make_shared<relay::L3PortPool>();
             mutable std::atomic<bool> failed_{false};
             mutable std::mutex workers_mutex_;
-            std::unordered_map<std::uint32_t, Wake> workers_;
+            containers::FlatHashMap<std::uint32_t, Wake> workers_;
             std::uint32_t next_worker_ = 0;
             mutable std::mutex network_mutex_;
             mutable relay::MeshNetwork snapshot_{};
