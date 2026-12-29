@@ -53,6 +53,12 @@ static void acquire_pair(struct state *s) {
     const nx_quic_v1 *q = s->q;
     nx_socket_address addr = s->local;
     int64_t id;
+    CHECK(q->state(s->scope, s->conn) == NX_QUIC_ACTIVE);
+    nx_quic_op rate[] = {{.kind=NX_QUIC_RATE, .value=10000000},
+                         {.kind=NX_QUIC_RATE_NO_COMPENSATION, .value=5000000}, {.kind=NX_QUIC_RATE}};
+    uint32_t delay;
+    CHECK(q->step(s->scope, s->conn, rate, 3, &delay));
+    CHECK(rate[0].accepted && rate[1].accepted && rate[2].accepted);
     CHECK(q->publish(s->scope, s->conn, 7) && !q->publish(s->scope, s->server, 7));
     CHECK(!q->publish(s->scope, s->conn, 8) && !q->acquire(s->scope, 1, 8, &addr, &id));
     CHECK(!q->acquire(s->scope, 2, 7, &addr, &id));
@@ -152,10 +158,12 @@ static void drive(struct state *s, const nx_udp_packet *packet) {
             uint8_t wire[1500];
             nx_quic_op end = {.kind=NX_QUIC_SHUTDOWN, .value=17, .packet=wire, .capacity=sizeof(wire)};
             CHECK(s->q->step(s->scope, s->conn, &end, 1, &delay) && end.accepted && end.produced);
+            CHECK(s->q->state(s->scope, s->conn) == NX_QUIC_CLOSING);
             CHECK(!s->q->step(s->scope, s->conn, NULL, 0, &delay));
             CHECK(!s->q->acquire(s->scope, 1, 7, &s->local, &s->bidi));
             nx_quic_op in = {.kind=NX_QUIC_INPUT, .data=wire, .length=end.produced};
             CHECK(!s->q->step(s->scope, s->server, &in, 1, &delay));
+            CHECK(s->q->state(s->scope, s->server) == NX_QUIC_PEER_CLOSED);
             CHECK(s->q->close(s->scope, s->server) && !s->q->close(s->scope, s->server));
             s->flags |= 128;
         }
@@ -279,6 +287,22 @@ static void server_done(void *user, uint64_t task, uint64_t gen, int status, con
         CHECK(s->server_rx);
     }
 }
+static void expire_handshake(void *user, uint64_t task, uint64_t generation, int status,
+                             const nx_ip_address *addresses, size_t count) {
+    struct state *s = user;
+    uint32_t delay;
+    CHECK(task && generation == 1 && status == NX_TASK_OK && !addresses && !count);
+    CHECK(!s->q->step(s->scope, s->conn, NULL, 0, &delay));
+    CHECK(s->q->state(s->scope, s->conn) == NX_QUIC_HANDSHAKE_TIMEOUT);
+    CHECK(s->q->close(s->scope, s->conn));
+    CHECK(s->q->state(s->scope, s->conn) == NX_QUIC_UNKNOWN);
+    nx_socket_address peer = s->local;
+    peer.port = 4443;
+    uint64_t fresh = s->q->create(s->scope, generation, &s->local, &peer, 3000, event, s);
+    CHECK(fresh && fresh != s->conn && s->q->state(s->scope, fresh) == NX_QUIC_HANDSHAKING);
+    s->conn = fresh;
+    s->flags |= 1;
+}
 static void start(void *cfg, nx_task_scope *scope, uint64_t gen) {
     struct state *s = cfg;
     s->scope = scope;
@@ -297,11 +321,19 @@ static void start(void *cfg, nx_task_scope *scope, uint64_t gen) {
     }
     s->socket = udp->listen(scope, gen, &local, 0, &local.port);
     CHECK(s->socket && udp->borrow(scope, 2048, &s->in) && udp->borrow(scope, 2048, &s->out));
+    if (!peer.port) {
+        // No packets are transmitted. Drive expiry on the host executor.
+        s->local = local;
+        peer.port = 4443;
+        s->conn = s->q->create(scope, gen, &local, &peer, 20, event, s);
+        CHECK(s->conn && s->rt->schedule(scope, gen, 50, expire_handshake, s));
+        return;
+    }
     s->port = s->out.port = peer.port;
     s->out.peer = peer.ip;
     CHECK(!s->q->create(scope, gen+1, &local, &peer, 3000, event, s));
     s->conn = s->q->create(scope, gen, &local, &peer, 3000, event, s);
-    CHECK(s->conn);
+    CHECK(s->conn && s->q->state(scope, s->conn) == NX_QUIC_HANDSHAKING);
     uint8_t out[32];
     CHECK(!s->q->export32(scope, s->conn, (const uint8_t*)"test", 4, NULL, 0, out));
     CHECK(!s->q->publish(scope, s->conn, 7));
@@ -312,6 +344,7 @@ static void changed(void *cfg, nx_task_scope *scope, uint64_t gen) {
     struct state *s = cfg;
     uint32_t delay;
     CHECK(gen == 2 && !s->q->step(scope, s->conn, NULL, 0, &delay) && !s->q->close(scope, s->conn));
+    CHECK(s->q->state(scope, s->conn) == NX_QUIC_UNKNOWN);
     s->changed = 1;
     s->flags |= 32;
 }

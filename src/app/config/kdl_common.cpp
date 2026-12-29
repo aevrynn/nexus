@@ -120,6 +120,18 @@ namespace config::kdl {
     auto absolute_path(std::string_view path) noexcept -> bool {
         return platform::kIsWindows ? is_windows_absolute_path(path) : is_posix_absolute_path(path);
     }
+    auto parse_endpoint_node(Node const& child, std::string& host, std::uint16_t& port,
+                             std::string_view label) -> std::expected<void, std::string> {
+        auto h = text_property(child, "host");
+        auto pval = property(child, "port");
+        auto p = pval ? integer(*pval) : std::nullopt;
+        if (child.tag || !child.arguments.empty() || !child.children.empty() || child.properties.size() != 2 ||
+            !h || !endpoint_name(*h) || !p || !*p || *p > 65535)
+            return error("invalid " + std::string(label));
+        host = *h;
+        port = static_cast<std::uint16_t>(*p);
+        return {};
+    }
     auto endpoint_name(std::string_view name) -> bool {
         return !name.empty() && name.size() <= 253 && std::all_of(name.begin(), name.end(),
             [](unsigned char c) { return c >= 33 && c <= 126; });

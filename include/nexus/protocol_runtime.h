@@ -205,6 +205,17 @@ typedef int (*nx_quic_event)(void *user, uint32_t event, int64_t stream,
    error value after handshake, or transport NO_ERROR before handshake.
    Send the output, then dispose with close(). No subsequent step is valid. */
 #define NX_QUIC_SHUTDOWN 10u
+/* Apply the negotiated rate (bytes/second) between completed sends.
+   Zero restores the configured congestion controller. Check accepted. */
+#define NX_QUIC_RATE 11u
+#define NX_QUIC_RATE_NO_COMPENSATION 12u
+#define NX_QUIC_UNKNOWN 0u
+#define NX_QUIC_HANDSHAKING 1u
+#define NX_QUIC_ACTIVE 2u
+#define NX_QUIC_CLOSING 3u
+#define NX_QUIC_PEER_CLOSED 4u
+#define NX_QUIC_HANDSHAKE_TIMEOUT 5u
+#define NX_QUIC_FAILED 6u
 /* INPUT takes one wire packet from the configured peer. FLUSH, SEND,
    SEND_FIN and SEND_DATAGRAM write at most one wire packet (capacity
    >= 1500, disjoint from input). Send each produced packet in order,
@@ -273,6 +284,9 @@ typedef struct nx_quic_v1 {
        are copied by the host and never indexed. No request/response body. */
     int (*enable_h3)(nx_task_scope *, uint64_t connection, nx_h3_headers);
     int (*submit_h3)(nx_task_scope *, uint64_t connection, const nx_h3_field *, size_t count);
+    /* Query after a failed step, before close. No callbacks or timers.
+       Invalid, stale or reentrant handles return NX_QUIC_UNKNOWN. */
+    uint32_t (*state)(nx_task_scope *, uint64_t connection);
 } nx_quic_v1;
 
 typedef struct nx_runtime_v1 {

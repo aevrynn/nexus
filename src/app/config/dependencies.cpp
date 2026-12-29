@@ -220,12 +220,13 @@ namespace config {
             if (found==config.physical_index.end()) return {};
             return found->second;
         };
-        auto bind_stream = [&](auto& spec, auto& edges, std::optional<std::size_t> source) {
-            if (!spec || !spec->host || spec->host->outbound.empty()) return true;
-            auto& host = *spec->host;
+        std::vector<policy::DependencyEdge> dependencies;
+        auto bind_stream = [&](PluginSpec& spec, std::optional<std::size_t> source) {
+            if (!spec.host || spec.host->outbound.empty()) return true;
+            auto& host = *spec.host;
             host.index = physical(host.outbound);
             if (!host.index || *host.index == 1) return false;
-            if (source) edges.push_back({*source, *host.index});
+            if (source) dependencies.push_back({*source, *host.index});
             return true;
         };
         auto declared=[&](std::string_view name) -> std::optional<std::size_t> {
@@ -233,9 +234,8 @@ namespace config {
                 return group_base+it->second;
             return physical(name);
         };
-        std::vector<policy::DependencyEdge> dependencies;
         for (auto& in : config.inbounds)
-            if (!bind_stream(in.plugin, dependencies, {})) return kdl::error("invalid plugin host-stream outbound");
+            if (in.plugin && !bind_stream(*in.plugin, {})) return kdl::error("invalid plugin host-stream outbound");
         for (std::size_t index=0;index<config.selectors.size();++index)
             for (auto const& member : config.selectors[index].members) {
                 auto target = declared(member);
@@ -255,7 +255,7 @@ namespace config {
         };
         auto bind = [&](auto& outbound, std::size_t index) {
             if constexpr (requires { outbound.plugin; })
-                if (!bind_stream(outbound.plugin, dependencies, index)) return false;
+                if (outbound.plugin && !bind_stream(*outbound.plugin, index)) return false;
             if (outbound.detour) {
                 if constexpr (requires { outbound.effective_tcp_options(); }) {
                     if (outbound.effective_tcp_options().configured()) return false;
@@ -312,14 +312,13 @@ namespace config {
             auto ok = std::visit([&](auto& c) {
                 if constexpr (requires { c.detour; c.detour_index; c.bootstrap_index; c.tcp_options; })
                     return bind(c, next);
+                else if constexpr (std::same_as<std::remove_cvref_t<decltype(c)>, PluginEndpoint>) return ep.is_exit_view() || bind_stream(c.spec, next);
                 else return true;
             }, ep.config);
             if (!ok) return std::unexpected("invalid endpoint detour or socket settings on " + ep.name);
             ++next;
         }
-        auto packet_capable = [&](std::optional<std::size_t> index) {
-            return !index || detour_supports_udp(config, *index);
-        };
+        auto packet_capable = [&](std::optional<std::size_t> index) { return !index || detour_supports_udp(config, *index); };
         for(auto const& entry:config.tcp_proxy_outbounds)
             if(entry.config.udp && entry.config.protocol==TcpProxyProtocol::http_connect && !packet_capable(entry.config.detour_index))
                 return kdl::error("HTTP CONNECT-UDP detour requires a datagram-capable outbound");

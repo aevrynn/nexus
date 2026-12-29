@@ -10,7 +10,13 @@ namespace config {
     auto parse_outbound_tls_fragment(kdl::Node const&,OutboundTlsFragment&) -> std::expected<void,std::string>;
 
     namespace {
-        auto parse_tcp_proxy_tls(kdl::Node const& node) -> std::optional<TcpProxyTls> {
+        auto parse_cc(kdl::Node const& node, std::string& target) -> bool {
+            auto value = kdl::scalar(node);
+            if (!target.empty() || !value || !kdl::valid_quic_cc(*value)) return false;
+            target = *value;
+            return true;
+        }
+        auto parse_tcp_proxy_tls(kdl::Node const& node, std::string* quic_cc = nullptr) -> std::optional<TcpProxyTls> {
             using namespace kdl;
             if (node.tag || !node.arguments.empty() || !node.properties.empty() || node.children.empty())
                 return std::nullopt;
@@ -43,6 +49,9 @@ namespace config {
                 }
                 else if (field.name=="alpn") {
                     if (!parse_alpn_list(field,result.alpn)) return std::nullopt;
+                }
+                else if (quic_cc && field.name == "congestion-control") {
+                    if (!parse_cc(field, *quic_cc)) return std::nullopt;
                 }
                 else if (field.name=="verify" && !verified && boolean(field).value_or(false))
                     verified=true;
@@ -86,6 +95,10 @@ namespace config {
                 auto& server = spec.host->server.emplace();
                 std::vector<std::string> protocols;
                 for (auto const& field : child.children) {
+                    if (field.name == "congestion-control") {
+                        if (!parse_cc(field, server.congestion)) return fail(child.name, "invalid congestion-control");
+                        continue;
+                    }
                     if (field.name == "alpn") {
                         if (!kdl::parse_alpn_list(field, protocols)) return fail(child.name, "invalid ALPN");
                         continue;
@@ -104,7 +117,7 @@ namespace config {
                 bool quic = child.name == "host-quic";
                 auto& target = quic ? spec.host->quic : spec.host->tls;
                 if (target) return fail(child.name, "duplicate setting");
-                auto settings = parse_tcp_proxy_tls(child);
+                auto settings = parse_tcp_proxy_tls(child, quic ? &spec.host->congestion : nullptr);
                 if (!settings) return fail(child.name, "expected authenticated TLS settings");
                 if (settings->ech != QuicEchOptions{}) return fail(child.name, "ECH is unavailable for host streams");
                 if (quic && (settings->alpn.size() != 1 || settings->fingerprint == TlsFingerprint::tls12 ||

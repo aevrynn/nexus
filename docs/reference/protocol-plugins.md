@@ -187,7 +187,7 @@ Trojan、Shadowsocks、VLESS、TUIC 和 Hysteria 2 模块提供双向工厂，�
 
 ### 共享出站、认证与统计
 
-插件配置中的 `host-stream "carrier"` 绑定名为 `carrier` 的具体出站。放在与 `options` 同级的位置。仅支持声明 `NX_HOST_STREAM` 且提供生命周期回调的入站或出站插件。不能引用组、拒绝出站或形成依赖环。
+插件配置中的 `host-stream "carrier"` 绑定名为 `carrier` 的具体出站。放在与 `options` 同级的位置。仅支持声明 `NX_HOST_STREAM` 且提供生命周期回调的入站、出站或端点插件。不能引用组、拒绝出站或形成依赖环。
 
 - `tcp.connect` 只用指定出站。它跳过普通分流规则，适合插件自身的上游连接。未绑定时提交返回零。连接失败不会回退直连。需要按规则转发流量时用 `tcp.route`。
 - TLS 和代理认证沿用该出站配置。通过 HTTP/2 或 HTTP/3 CONNECT 拿到的是字节流，TLS 保护范围到代理为止。需要验证最终目标时，配置下文的 `host-tls`。插件不能从流句柄提取 QUIC 会话或发原生 QUIC 数据报。
@@ -207,7 +207,7 @@ Trojan、Shadowsocks、VLESS、TUIC 和 Hysteria 2 模块提供双向工厂，�
 
 ### QUIC 客户端
 
-在插件的入站或出站节点中配置 `host-quic`。它与 `options` 同级，独立于 `host-stream`。插件需声明 `NX_HOST_QUIC` 并提供生命周期回调。构建需包含 `plugin-quic`。配置要求 `server-name`、`verify #true` 和一个 `alpn`，可指定 CA、证书指纹、密钥交换和客户端指纹。只支持 TLS 1.3，拒绝 ECH 和 TCP 分片配置。
+在插件的入站、出站或端点节点中配置 `host-quic`。它与 `options` 同级，独立于 `host-stream`。插件需声明 `NX_HOST_QUIC` 并提供生命周期回调。构建需包含 `plugin-quic`。配置要求 `server-name`、`verify #true` 和一个 `alpn`，可指定 CA、证书指纹、密钥交换和客户端指纹。只支持 TLS 1.3，拒绝 ECH 和 TCP 分片配置。
 
 读取 `runtime.quic` 前检查表大小、指针及 `NX_QUIC_ABI`。仅在当前任务域的执行器回调中操作。一次 `create` 绑定一个固定的本地地址与远端地址，成功返回非零连接编号。它占用宿主会话额度。插件自行选择数据报路径，例如用 `udp.open_async` 创建受保护的 UDP 套接字，并核对收到的源地址和端口。
 
@@ -221,7 +221,7 @@ Trojan、Shadowsocks、VLESS、TUIC 和 Hysteria 2 模块提供双向工厂，�
 
 ### QUIC 服务端与连接关闭
 
-入站插件声明 `NX_HOST_QUIC_SERVER`，提供生命周期回调，并在 `options` 同级配置 `host-quic-server`。块内必须提供 `certificate-file`、`private-key-file` 和一个 `alpn`。证书与私钥为绝对路径，由宿主加载并检查是否匹配。同一入站可同时配置客户端 `host-quic`。两种身份分别加载。
+入站或端点插件声明 `NX_HOST_QUIC_SERVER`，提供生命周期回调，并在 `options` 同级配置 `host-quic-server`。块内必须提供 `certificate-file`、`private-key-file` 和一个 `alpn`。证书与私钥为绝对路径，由宿主加载并检查是否匹配。同一实例可同时配置客户端 `host-quic`。两种身份分别加载。
 
 服务端沿用异步 UDP 监听或插件提供的数据报路径。读取 `nx_quic_v1.accept` 前检查子表大小和指针。
 
@@ -242,3 +242,11 @@ Trojan、Shadowsocks、VLESS、TUIC 和 Hysteria 2 模块提供双向工厂，�
 - `publish` 将已认证客户端加入当前工作线程的复用池。非零组号由插件分配，每种身份和传输策略应使用独立组号。不要直接使用密码、令牌或截断的身份散列。宿主会检查握手及已启用的 HTTP/3 请求与响应进度，插件负责检查认证结果。
 - `acquire` 按当前任务域、网络代次、组号和远端地址端口匹配，成功时返回已有连接编号并打开一条新的双向流。流编号 0 有效。原连接的回调、数据报路径和定时任务继续生效。返回零时由插件选择等待可写或建立新连接。
 - 用组号零调用 `publish` 可停止接收新请求，已有流继续运行。连接失败、关闭或切网时移除复用记录。连接所有者仍负责驱动超时、发送关闭报文、释放连接及归还租约。未发布的连接不参与共享。
+
+### 端点、拥塞控制和故障恢复
+
+同一端点的多个出口视图共用基础身份的工作线程任务域。将 `host-stream`、`host-quic` 和 `host-quic-server` 配在基础端点上。指定出站不能经派生出口回到本端点。切网时旧句柄全部失效，插件在新代次回调中重建所需连接。
+
+客户端和服务端配置块各自接受一次 `congestion-control`，取值为 `cubic`、`bbr` 或 `reno`，默认 `cubic`。握手完成且应用层已确认带宽策略后，在上一次发包完成与下一次生成报文之间提交 `NX_QUIC_RATE`。其 `value` 为每秒字节数。非零值启用或调整 Brutal，`NX_QUIC_RATE_NO_COMPENSATION` 关闭丢包补偿。零值恢复本连接配置的拥塞控制器。通过操作的 `accepted` 确认变更是否生效。
+
+检查 QUIC 表尾大小后可以调用 `state`。握手中和已完成分别返回 `NX_QUIC_HANDSHAKING` 和 `NX_QUIC_ACTIVE`，后者不表示应用认证通过。主动关闭后返回 `NX_QUIC_CLOSING`。若 `step` 失败，在释放句柄前可区分 `NX_QUIC_PEER_CLOSED`、`NX_QUIC_HANDSHAKE_TIMEOUT` 和 `NX_QUIC_FAILED`。无效、过期或重入查询返回 `NX_QUIC_UNKNOWN`。失败连接不会再接收复用请求。插件仍需释放句柄、根据协议决定是否重拨，并避免重放已发送的数据。

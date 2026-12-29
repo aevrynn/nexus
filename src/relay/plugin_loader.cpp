@@ -13,6 +13,9 @@ module relay.plugin;
 import std;
 import rulefile;
 import rules;
+#ifdef NEXUS_PLUGIN_QUIC
+import quic.transport_options;
+#endif
 #if defined(NEXUS_PLUGIN_TLS) || defined(NEXUS_PLUGIN_QUIC)
 import tls.profiles;
 import tls.server_credential;
@@ -125,6 +128,12 @@ namespace relay::plugin {
     }
 #endif
 
+#ifdef NEXUS_PLUGIN_QUIC
+    static auto congestion(std::string_view name) noexcept -> quic::CongestionControl {
+        using enum quic::CongestionControl;
+        return name == "bbr" ? bbr : name == "reno" ? reno : cubic;
+    }
+#endif
     struct Credential {
         crypto::Bytes hash;
         static auto verify(void const* context, std::uint8_t const* data, std::size_t size) noexcept -> int {
@@ -271,9 +280,10 @@ namespace relay::plugin {
             return std::unexpected("invalid plugin lifecycle ABI");
         std::shared_ptr<Credential const> credential;
         std::unique_ptr<rules::RouteProgram> carrier;
+        bool transport_role = role == NX_INBOUND || role == NX_OUTBOUND || role == NX_ENDPOINT;
         if (spec.host && !spec.host->outbound.empty()) {
             if (!lifecycle || !(api->capabilities & NX_HOST_STREAM) || !spec.host->index ||
-                (role != NX_INBOUND && role != NX_OUTBOUND))
+                !transport_role)
                 return std::unexpected("plugin cannot use host-stream");
             auto index = *spec.host->index;
             auto policy = rules::RouteProgram::compile_policy({}, index, std::max<std::size_t>(2, index + 1));
@@ -284,28 +294,28 @@ namespace relay::plugin {
         std::unique_ptr<tls::ShapedClientProfile const> secure;
 #endif
 #ifdef NEXUS_PLUGIN_QUIC
-        std::unique_ptr<tls::ShapedClientProfile const> quic_identity;
+        std::unique_ptr<QuicClientIdentity const> quic_identity;
         std::unique_ptr<QuicServerIdentity const> quic_server;
 #endif
         if (spec.host && spec.host->server) {
-            if (!lifecycle || !(api->capabilities & NX_HOST_QUIC_SERVER) || role != NX_INBOUND)
+            if (!lifecycle || !(api->capabilities & NX_HOST_QUIC_SERVER) || (role != NX_INBOUND && role != NX_ENDPOINT))
                 return std::unexpected("plugin cannot use host-quic-server");
 #ifdef NEXUS_PLUGIN_QUIC
             auto const& settings = *spec.host->server;
             auto credential = tls::load_server_credential(settings.certificate, settings.key);
             if (!credential) return std::unexpected("host-quic-server: " + credential.error());
-            quic_server = std::make_unique<QuicServerIdentity>(std::move(*credential), settings.alpn);
+            quic_server = std::make_unique<QuicServerIdentity>(std::move(*credential), settings.alpn, congestion(settings.congestion));
 #else
             return std::unexpected("host-quic-server is unavailable in this build");
 #endif
         }
         if (spec.host && spec.host->quic) {
-            if (!lifecycle || !(api->capabilities & NX_HOST_QUIC) || (role != NX_INBOUND && role != NX_OUTBOUND))
+            if (!lifecycle || !(api->capabilities & NX_HOST_QUIC) || !transport_role)
                 return std::unexpected("plugin cannot use host-quic");
 #ifdef NEXUS_PLUGIN_QUIC
             auto profile = load_tls(*spec.host->quic, false);
             if (!profile) return std::unexpected("host-quic: " + profile.error());
-            quic_identity = std::make_unique<tls::ShapedClientProfile>(std::move(*profile));
+            quic_identity = std::make_unique<QuicClientIdentity>(std::move(*profile), congestion(spec.host->congestion));
 #else
             return std::unexpected("host-quic is unavailable in this build");
 #endif

@@ -19,6 +19,7 @@ import :plugin_h3;
 import nghttp3;
 import quic.http3;
 import quic.transport_options;
+import quic.pmtud_native;
 import tls.certificate_trust;
 import tls.fingerprint;
 import tls.profiles;
@@ -76,6 +77,10 @@ namespace relay::plugin::quic_host {
         ~Registration() { if (listener) (void)listener->ids.release(owner); }
     };
 
+    struct Session;
+    using Sessions = std::map<std::uint64_t, std::unique_ptr<Session>>;
+    using Pool = std::multimap<std::uint64_t, Sessions::iterator>;
+
     struct Session {
         using Connection = quic::Connection<Handshake, Session>;
         Registration registration;
@@ -84,7 +89,9 @@ namespace relay::plugin::quic_host {
         nx_quic_event event;
         void* user;
         bool ready = false, failed = false, closing = false, h3_alpn = false;
-        std::uint64_t group = 0, now_ns = 0;
+        bool brutal = false;
+        std::optional<Pool::iterator> published;
+        std::uint64_t now_ns = 0;
         struct Stream {
             std::uint64_t unread = 0;
             bool finished = false, closed = false;
@@ -209,6 +216,17 @@ namespace relay::plugin::quic_host {
         }
         auto datagram(Connection&, Bytes data) -> int { return signal(NX_QUIC_DATAGRAM, -1, 0, data); }
 
+        auto open(bool bidi) -> std::expected<std::int64_t, int> {
+            if (!bidi && bootstrap) return std::unexpected(n::err_stream_id_blocked);
+            auto native = connection->native();
+            std::int64_t id = -1;
+            int error = bidi ? n::ngtcp2_conn_open_bidi_stream(native, &id, nullptr)
+                             : n::ngtcp2_conn_open_uni_stream(native, &id, nullptr);
+            if (error) return std::unexpected(error);
+            streams.try_emplace(id);
+            return id;
+        }
+
         auto execute(nx_quic_op& op, std::uint64_t now) -> bool {
             op.accepted = 0;
             op.produced = op.consumed = 0;
@@ -233,16 +251,17 @@ namespace relay::plugin::quic_host {
                 return true;
             }
             if (op.kind != NX_QUIC_FLUSH && !ready) return true;
-            bool bidi = op.kind == NX_QUIC_OPEN_BIDI;
-            if (bidi || op.kind == NX_QUIC_OPEN_UNI) {
-                op.stream = -1;
-                if (!bidi && bootstrap) return true;
-                auto error = bidi ? n::ngtcp2_conn_open_bidi_stream(native, &op.stream, nullptr)
-                                  : n::ngtcp2_conn_open_uni_stream(native, &op.stream, nullptr);
-                if (error) return error == n::err_stream_id_blocked;
-                streams.try_emplace(op.stream);
-                op.accepted = 1;
+            if (op.kind == NX_QUIC_RATE || op.kind == NX_QUIC_RATE_NO_COMPENSATION) {
+                int error = op.value ? quic::nexus_ngtcp2_set_brutal(native, op.value, op.kind == NX_QUIC_RATE, now)
+                                     : brutal ? quic::nexus_ngtcp2_restore_cc(native, now) : 0;
+                if (!error) { brutal = op.value != 0; op.accepted = 1; }
                 return true;
+            }
+            if (op.kind == NX_QUIC_OPEN_BIDI || op.kind == NX_QUIC_OPEN_UNI) {
+                auto result = open(op.kind == NX_QUIC_OPEN_BIDI);
+                op.stream = result.value_or(-1);
+                op.accepted = result.has_value();
+                return result || result.error() == n::err_stream_id_blocked;
             }
             if (op.kind == NX_QUIC_CONSUME || op.kind == NX_QUIC_ABORT) {
                 auto it = streams.find(op.stream);
@@ -326,8 +345,8 @@ namespace relay::plugin::quic_host {
     struct Registry {
         // Registrations release their CIDs before the listener is destroyed.
         std::unique_ptr<Listener> listener;
-        std::map<std::uint64_t, std::unique_ptr<Session>> sessions;
-        std::multimap<std::uint64_t, std::uint64_t> pool;
+        Sessions sessions;
+        Pool pool;
         std::uint64_t next = 1;
         bool busy = false;
 
@@ -337,50 +356,79 @@ namespace relay::plugin::quic_host {
             listener.reset();
         }
 
+        auto state(std::uint64_t id) const noexcept -> std::uint32_t {
+            if (busy) return NX_QUIC_UNKNOWN;
+            auto it = sessions.find(id);
+            if (it == sessions.end()) return NX_QUIC_UNKNOWN;
+            auto const& s = *it->second;
+            if (s.closing) return NX_QUIC_CLOSING;
+            if (!s.failed) return s.ready ? NX_QUIC_ACTIVE : NX_QUIC_HANDSHAKING;
+            switch (s.connection->terminal_error()) {
+            case n::err_draining: return NX_QUIC_PEER_CLOSED;
+            case n::err_handshake_timeout: return NX_QUIC_HANDSHAKE_TIMEOUT;
+            default: return NX_QUIC_FAILED;
+            }
+        }
         auto find(std::uint64_t id) noexcept -> Session* {
             if (busy) return nullptr;
             auto it = sessions.find(id);
             return it == sessions.end() || it->second->failed || it->second->closing ? nullptr : it->second.get();
         }
 
-        auto withdraw(Session& session, std::uint64_t id) noexcept -> void {
-            if (!session.group) return;
-            auto [first, end] = pool.equal_range(std::exchange(session.group, 0));
-            for (; first != end; ++first) if (first->second == id) { pool.erase(first); break; }
+        auto withdraw(Session& session) noexcept -> void {
+            if (session.published) {
+                pool.erase(*session.published);
+                session.published.reset();
+            }
         }
         auto close(std::uint64_t id) noexcept -> bool {
             if (busy) return false;
             auto it = sessions.find(id);
             if (it == sessions.end()) return false;
-            withdraw(*it->second, id);
+            withdraw(*it->second);
             sessions.erase(it);
             return true;
         }
         auto publish(std::uint64_t id, std::uint64_t key) -> bool {
-            auto* s = find(id);
-            if (!s || !s->ready || s->connection->server()) return false;
-            if (!key) { withdraw(*s, id); return true; }
-            if (s->group) return s->group == key;
-            if (s->bootstrap && (!s->bootstrap->received || !s->bootstrap->submitted)) return false;
-            pool.emplace(key, id);
-            s->group = key;
+            if (busy) return false;
+            auto it = sessions.find(id);
+            if (it == sessions.end()) return false;
+            auto& s = *it->second;
+            if (s.failed || s.closing || !s.ready || s.connection->server()) return false;
+            if (!key) { withdraw(s); return true; }
+            if (s.published) return (*s.published)->first == key;
+            if (s.bootstrap && (!s.bootstrap->received || !s.bootstrap->submitted)) return false;
+            s.published = pool.emplace(key, it);
             return true;
         }
         auto acquire(std::uint64_t key, corosio::endpoint peer, std::int64_t& stream) noexcept -> std::uint64_t {
             if (busy || !key) return 0;
             auto [it, end] = pool.equal_range(key);
+            if (it == end) return 0;
+            auto now = timestamp();
             while (it != end) {
-                auto id = (it++)->second;
-                auto* s = find(id);
-                if (!s || quic::EndpointPath::endpoint(s->path.native().remote) != peer) continue;
-                nx_quic_op op{.kind = NX_QUIC_OPEN_BIDI};
-                std::uint32_t delay;
-                if (step(id, &op, 1, &delay) && op.accepted) {
-                    stream = op.stream;
-                    return id;
-                }
+                auto owner = (it++)->second;
+                auto& s = *owner->second;
+                if (quic::EndpointPath::endpoint(s.path.native().remote) != peer) continue;
+                // Only the session driver can process expiry and rearm its timer.
+                if (auto expiry = s.connection->expiry(); expiry && *expiry <= now) continue;
+                try {
+                    auto result = s.open(true);
+                    if (result) { stream = *result; return owner->first; }
+                    if (result.error() == n::err_stream_id_blocked) continue;
+                } catch (...) {}
+                s.failed = true;
+                withdraw(s);
             }
             return 0;
+        }
+
+        static auto options(quic::CongestionControl cc, std::uint32_t timeout) -> quic::TransportOptions {
+            quic::TransportOptions result;
+            result.cc = cc;
+            result.enable_datagrams = true;
+            result.handshake_timeout = std::chrono::milliseconds(timeout);
+            return result;
         }
 
         auto accept(Server& server, QuicServerIdentity const& identity, corosio::endpoint local,
@@ -402,44 +450,41 @@ namespace relay::plugin::quic_host {
             n::ngtcp2_pkt_hd initial{};
             if (!next || !timeout || !event || packet.size() < 1200 || parsed.version != n::proto_ver_v1 ||
                 n::ngtcp2_accept(&initial, packet.data(), packet.size())) return 0;
-            quic::TransportOptions options;
-            options.enable_datagrams = true;
-            options.handshake_timeout = std::chrono::milliseconds(timeout);
-            if (!options.valid()) return 0;
+            auto opts = options(identity.congestion, timeout);
+            if (!opts.valid()) return 0;
             auto lease = server.acquire_session();
             if (!lease) return 0;
             if (!listener) listener = std::make_unique<Listener>();
-            auto session = std::make_unique<Session>(std::move(*lease), local, peer, event, user, options.native_bytes);
-            if (!session->accept(identity, options, *listener, initial, next)) return 0;
+            auto session = std::make_unique<Session>(std::move(*lease), local, peer, event, user, opts.native_bytes);
+            if (!session->accept(identity, opts, *listener, initial, next)) return 0;
             sessions.emplace(next, std::move(session));
             created = 1;
             return next++;
         }
 
-        auto create(SessionQuota::Lease lease, tls::ShapedClientProfile const& profile,
+        auto create(Server& server, QuicClientIdentity const& identity,
                     corosio::endpoint local, corosio::endpoint peer, std::uint32_t timeout,
                     nx_quic_event event, void* user) -> std::uint64_t {
             if (busy || !next || !timeout || !event || !local.port() || !peer.port()) return 0;
-            quic::TransportOptions options;
-            options.enable_datagrams = true;
-            options.handshake_timeout = std::chrono::milliseconds(timeout);
-            if (!options.valid()) return 0;
-            auto client = std::make_unique<Session>(std::move(lease), local, peer, event, user, options.native_bytes);
-            if (!client->start(profile, options)) return 0;
+            auto opts = options(identity.congestion, timeout);
+            if (!opts.valid()) return 0;
+            auto lease = server.acquire_session();
+            if (!lease) return 0;
+            auto client = std::make_unique<Session>(std::move(*lease), local, peer, event, user, opts.native_bytes);
+            if (!client->start(identity.tls, opts)) return 0;
             sessions.emplace(next, std::move(client));
             return next++;
         }
         auto step(std::uint64_t id, nx_quic_op* ops, std::size_t count, std::uint32_t* delay) noexcept -> bool {
             if (busy || (!ops && count) || !delay) return false;
-            auto it = sessions.find(id);
-            if (it == sessions.end() || it->second->failed || it->second->closing) return false;
+            auto* session = find(id);
+            if (!session) return false;
             busy = true;
-            auto& client = *it->second;
-            try { client.failed = !client.step({ops, count}, *delay); }
-            catch (...) { client.failed = true; }
+            try { session->failed = !session->step({ops, count}, *delay); }
+            catch (...) { session->failed = true; }
             busy = false;
-            if (client.failed || client.closing) withdraw(client, id);
-            return !client.failed;
+            if (session->failed || session->closing) withdraw(*session);
+            return !session->failed;
         }
     };
 }

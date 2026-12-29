@@ -51,26 +51,7 @@ namespace config {
         return {};
     }
 
-    namespace {
-        using namespace config::kdl;
-
-        auto parse_endpoint_node(Node const& child, std::string& host, std::uint16_t& port,
-                                 std::string_view label) -> std::expected<void, std::string> {
-            auto h = text_property(child, "host");
-            auto pval = property(child, "port");
-            auto p = pval ? integer(*pval) : std::nullopt;
-            if (child.tag || !child.arguments.empty() || !child.children.empty() || child.properties.size() != 2 ||
-                !h || !endpoint_name(*h) || !p || !*p || *p > 65535)
-                return error("invalid " + std::string(label));
-            host = *h;
-            port = static_cast<std::uint16_t>(*p);
-            return {};
-        }
-
-        auto parse_cc_name(std::string_view v) -> bool {
-            return v == "cubic" || v == "reno" || v == "bbr";
-        }
-    }
+    using namespace config::kdl;
 
     auto parse_quic_tls_block(Node const& child, std::string& sni, std::string& ca,
                               TlsKeyExchange& exchange, TlsFingerprint& fp, QuicEchOptions& ech,
@@ -148,7 +129,7 @@ namespace config {
                     return std::unexpected(ok.error());
                 tls = true;
             } else if (child.name == "congestion-control") {
-                auto v = scalar(child); if (cc || !v || !parse_cc_name(*v)) return error("invalid TUIC congestion-control");
+                auto v = scalar(child); if (cc || !v || !kdl::valid_quic_cc(*v)) return error("invalid TUIC congestion-control");
                 cfg.congestion_control = *v; cc = true;
             } else if (child.name == "udp-over-stream") {
                 auto v = boolean(child); if (uos || !v) return error("invalid TUIC udp-over-stream");

@@ -6,11 +6,11 @@ import config.tls_types;
 
 export namespace config {
     struct PluginQuicServer {
-        std::string certificate, key, alpn;
+        std::string certificate, key, alpn, congestion;
         auto operator==(PluginQuicServer const&) const -> bool = default;
     };
     struct PluginHost {
-        std::string outbound, password_file;
+        std::string outbound, password_file, congestion;
         std::optional<std::size_t> index;
         utility::IndirectOptional<TcpProxyTls> tls, quic;
         utility::IndirectOptional<PluginQuicServer> server;

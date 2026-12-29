@@ -58,10 +58,10 @@ export namespace config::routing_detail {
                 refs[it->second] = 1;
         };
         auto mark_stream = [&](auto const& spec) {
-            if (spec && spec->host && !spec->host->outbound.empty()) mark(spec->host->outbound);
+            if (spec.host && !spec.host->outbound.empty()) mark(spec.host->outbound);
         };
-        for (auto const& in : config.inbounds) mark_stream(in.plugin);
-        for (auto const& out : config.tcp_proxy_outbounds) mark_stream(out.config.plugin);
+        for (auto const& in : config.inbounds) if (in.plugin) mark_stream(*in.plugin);
+        for (auto const& out : config.tcp_proxy_outbounds) if (out.config.plugin) mark_stream(*out.config.plugin);
         for (auto const& hc : config.http_clients) mark(hc.outbound);
         if (config.dns) for (auto const& s : config.dns->servers) if (s.upstream && s.upstream->detour) mark(*s.upstream->detour);
         if (route.default_outbound) mark(*route.default_outbound);
@@ -78,6 +78,7 @@ export namespace config::routing_detail {
         });
         for (auto const& ep : config.endpoints) std::visit([&](auto const& c) {
             if constexpr (requires { c.detour; }) if (c.detour) mark(*c.detour);
+            if constexpr (std::same_as<std::remove_cvref_t<decltype(c)>, PluginEndpoint>) mark_stream(c.spec);
         }, ep.config);
         return refs;
     }

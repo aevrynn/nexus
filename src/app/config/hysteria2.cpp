@@ -121,7 +121,7 @@ namespace config {
                     }
                     if(field.name=="congestion-control") {
                         auto value=kdl::scalar(field);
-                        if(fields[13] || !value || (*value!="cubic" && *value!="bbr" && *value!="reno"))
+                        if(fields[13] || !value || !kdl::valid_quic_cc(*value))
                             return kdl::error("Hysteria2 congestion-control must be cubic, bbr, or reno");
                         fields[13]=true;result.congestion_control=*value;continue;
                     }

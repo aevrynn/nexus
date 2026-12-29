@@ -8,7 +8,6 @@ import :plugin_scope;
 import :plugin_quic;
 import :plugin_h3;
 import corosio;
-import relay.session_quota;
 #endif
 import :plugin_tcp;
 import relay.plugin;
@@ -33,9 +32,8 @@ namespace relay {
                     active_scope->generation != gen || active_scope->stopping || !active_scope->profile->quic_identity) return 0;
                 try {
                     auto src = plugin::tcp::endpoint(*local), dst = plugin::tcp::endpoint(*peer);
-                    auto lease = active_scope->owner.acquire_session();
-                    if (!src || !dst || !lease) return 0;
-                    return active_scope->quic.create(std::move(*lease), *active_scope->profile->quic_identity,
+                    if (!src || !dst) return 0;
+                    return active_scope->quic.create(active_scope->owner, *active_scope->profile->quic_identity,
                                                      *src, *dst, timeout, event, user);
                 } catch (...) { return 0; }
             },
@@ -88,6 +86,9 @@ namespace relay {
                 if (!owns(s) || !fields || active_scope->stopping) return 0;
                 auto* session = active_scope->quic.find(id);
                 return session && session->ready && session->bootstrap && session->bootstrap->submit({fields, count});
+            },
+            [](nx_task_scope* s, std::uint64_t id) noexcept -> std::uint32_t {
+                return owns(s) ? active_scope->quic.state(id) : NX_QUIC_UNKNOWN;
             }
         };
 #endif

@@ -7,6 +7,9 @@ import corosio;
 import net.operation_token;
 import config;
 import rules;
+#ifdef NEXUS_PLUGIN_QUIC
+import quic.transport_options;
+#endif
 #if defined(NEXUS_PLUGIN_TLS) || defined(NEXUS_PLUGIN_QUIC)
 import tls.profiles;
 import tls.server_credential;
@@ -61,6 +64,11 @@ export namespace relay::plugin {
     struct QuicServerIdentity {
         tls::ServerCredential credential;
         std::string alpn;
+        quic::CongestionControl congestion;
+    };
+    struct QuicClientIdentity {
+        tls::ShapedClientProfile tls;
+        quic::CongestionControl congestion;
     };
 #endif
     struct Credential;
@@ -68,7 +76,7 @@ export namespace relay::plugin {
         std::shared_ptr<Credential const> credential;
         std::unique_ptr<rules::RouteProgram> carrier;
 #ifdef NEXUS_PLUGIN_QUIC
-        std::unique_ptr<tls::ShapedClientProfile const> quic_identity;
+        std::unique_ptr<QuicClientIdentity const> quic_identity;
         std::unique_ptr<QuicServerIdentity const> quic_server;
 #endif
 #ifdef NEXUS_PLUGIN_TLS

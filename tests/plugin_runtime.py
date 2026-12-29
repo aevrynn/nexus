@@ -70,6 +70,31 @@ async def verify_runtime(binary, root: Path, build, config, client_config, runni
         # A long task is pending at shutdown. The fixture verifies stop ->
         # final cancellation -> drained -> release, including rejected resubmission.
 
+    mesh = root / "mesh-runtime.so"
+    build(mesh, "-DFIXTURE_MESH_RUNTIME")
+    cert, key = root / "tls.crt", root / "tls.key"
+    endpoint = f'''workers 1
+libraries {{ library "fixture" path="{mesh}"; }}
+inbounds {{ socks5 "local" {{ listen host="127.0.0.1" port={listener}; authentication "none"; }} }}
+outbounds {{ direct "direct"; reference "west" endpoint="mesh" exit-node="west"; }}
+endpoints {{
+    fixture "mesh" {{
+        options "mesh"
+        mtu 1420
+        host-stream "direct"
+        host-quic {{ server-name "localhost"; ca-file "{cert}"; verify #true; alpn "h3"; }}
+        host-quic-server {{ certificate-file "{cert}"; private-key-file "{key}"; alpn "h3"; }}
+    }}
+}}
+routing {{ final "mesh"; }}
+control http-listen="127.0.0.1:{control}" bearer-token-file="{token}"
+'''
+    await reject(binary, cfg, endpoint.replace('host-stream "direct"', 'host-stream "west"'),
+                 "outbound or DNS dependency cycle", "check")
+    cfg.write_text(endpoint)
+    async with running(binary, cfg, listener):
+        await notify_network_change()
+
     # UDP loopback exercises batch I/O, segmentation, lease ownership,
     # explicit cancellation, a real timeout and outstanding reads at reset/stop.
     tcp_modes = ["stream", "route", "block"]
@@ -251,6 +276,10 @@ async def verify_quic(binary, root, base, cfg, listener, running, reject, wait_f
     key = root / "tls.key"
     server = f'host-quic-server {{ alpn "h3"; certificate-file "{cert}"; private-key-file "{key}"; }}'
     pair = template.replace('options "PORT"', server + '; options "+"')
+    pair = pair.replace('host-quic {', 'host-quic { congestion-control "bbr";')
+    pair = pair.replace('host-quic-server {', 'host-quic-server { congestion-control "reno";')
+    await reject(binary, cfg, pair.replace('"bbr"', '"unknown"'), "expected authenticated TLS", "check")
+    await reject(binary, cfg, pair.replace('"reno"', '"unknown"'), "invalid congestion-control", "check")
     await reject(binary, cfg, pair.replace('private-key-file', 'certificate-file'), "duplicate field", "check")
     for mode in ("+", "#"):
         cfg.write_text(pair.replace('options "+"', f'options "{mode}"'))
@@ -258,6 +287,11 @@ async def verify_quic(binary, root, base, cfg, listener, running, reject, wait_f
             await wait_flags(223)
             await change()
             await wait_flags(255)
+    cfg.write_text(template.replace("PORT", "0"))
+    async with running(binary, cfg, listener):
+        await wait_flags(1)
+        await change()
+        await wait_flags(33)
     await verify_native_auth(binary, root, template, cfg, listener, running, wait_flags, change)
     if os.environ.get("NEXUS_QUIC_ECHO") == "1":
         await verify_quic_echo(binary, root, template, cfg, listener, running, wait_flags, change)

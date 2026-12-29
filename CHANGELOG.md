@@ -3,6 +3,7 @@
 All notable changes to Nexus are documented in this file.
 
 ## Unreleased
+- Endpoint plugins can share host streams and QUIC sessions across exit views. QUIC plugins can select congestion control, apply negotiated rates and inspect connection failures.
 - QUIC plugins can derive TLS exporter values, exchange HTTP/3 authentication headers and open streams on explicitly pooled client sessions.
 - Fixed QUIC listeners rejecting handshakes when peers allowed eight active connection IDs.
 - Inbound C plugins can accept QUIC v1 connections on a shared UDP path, reuse sessions by connection ID and produce CONNECTION_CLOSE packets.

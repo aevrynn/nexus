@@ -5,6 +5,9 @@
 
 struct mesh_fixture {
     uint32_t role;
+#ifdef FIXTURE_MESH_RUNTIME
+    const nx_quic_v1 *quic; uint64_t conn;
+#endif
     int login, pending, west, children;
     struct mesh_fixture *parent;
     uint64_t revision;
@@ -158,6 +161,9 @@ static void *configure(const nx_host_v1 *host, uint32_t role, const char *option
     uint32_t *config = calloc(1, role == NX_ENDPOINT ? sizeof(struct mesh_fixture) : sizeof(*config));
     if (config) *config = role;
     if (config && role == NX_ENDPOINT) {
+#ifdef FIXTURE_MESH_RUNTIME
+        ((struct mesh_fixture *)config)->quic = host->runtime->quic;
+#endif
         ((struct mesh_fixture *)config)->login = login;
         ((struct mesh_fixture *)config)->revision = login ? 0 : 1;
     }
@@ -437,6 +443,36 @@ static const nx_protocol_v3 *select_protocol(const char *name, size_t length) {
     return length == 5 && !memcmp(name, "block", 5) ? &named : NULL;
 }
 
+#ifdef FIXTURE_MESH_RUNTIME
+static int mesh_event(void *user, uint32_t event, int64_t stream, uint64_t offset,
+                      const uint8_t *data, size_t length, uint64_t code) {
+    (void)user; (void)event; (void)stream; (void)offset; (void)data; (void)length; (void)code;
+    return 0;
+}
+static void mesh_start(void *cfg, nx_task_scope *scope, uint64_t generation) {
+    struct mesh_fixture *m = cfg;
+    nx_socket_address addr = {.ip={.family=4,.bytes={127,0,0,1}},.port=4443};
+    if (!m->quic || m->conn || m->parent) abort();
+    m->conn = m->quic->create(scope, generation, &addr, &addr, 1000, mesh_event, m);
+    if (!m->conn) abort();
+}
+static void mesh_changed(void *cfg, nx_task_scope *scope, uint64_t generation) {
+    struct mesh_fixture *m = cfg;
+    if (m->quic->state(scope, m->conn) != NX_QUIC_UNKNOWN) abort();
+    m->conn = 0;
+    mesh_start(cfg, scope, generation);
+}
+static void mesh_stop(void *cfg, nx_task_scope *scope) {
+    struct mesh_fixture *m = cfg; if (!m->quic->close(scope, m->conn)) abort();
+}
+static void mesh_drained(void *cfg, nx_task_scope *scope) {
+    struct mesh_fixture *m = cfg;
+    if (m->quic->state(scope, m->conn) != NX_QUIC_UNKNOWN) abort();
+}
+static const nx_lifecycle_v1 lifecycle = {
+    NX_RUNTIME_ABI, sizeof(nx_lifecycle_v1), mesh_start, mesh_changed, mesh_stop, mesh_drained
+};
+#endif
 NX_PROTOCOL_EXPORT const nx_protocol_v3 *nexus_protocol(void) {
     static const nx_protocol_v3 api = {
 #ifdef BAD_ABI
@@ -448,9 +484,12 @@ NX_PROTOCOL_EXPORT const nx_protocol_v3 *nexus_protocol(void) {
 #ifdef IN_PLACE
         NX_DECODE_IN_PLACE |
 #endif
+#ifdef FIXTURE_MESH_RUNTIME
+        NX_HOST_STREAM | NX_HOST_QUIC | NX_HOST_QUIC_SERVER |
+#endif
         NX_INBOUND | NX_OUTBOUND | NX_DATAGRAMS | NX_ENDPOINT,
         configure, release_configuration, open_session, free, handshake, transform, transform, principal, result, &endpoint, 7, 1, NULL, &datagram, select_protocol,
-#ifdef FIXTURE_RUNTIME
+#if defined(FIXTURE_RUNTIME) || defined(FIXTURE_MESH_RUNTIME)
         &lifecycle,
 #else
         NULL,

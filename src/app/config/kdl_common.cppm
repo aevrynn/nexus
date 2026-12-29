@@ -6,6 +6,9 @@ export namespace config::kdl {
     namespace g = ::glaze;
     using Node = g::KdlNode;
     using Value = g::KdlValue;
+    inline constexpr auto valid_quic_cc(std::string_view name) noexcept -> bool {
+        return name == "cubic" || name == "reno" || name == "bbr";
+    }
     [[gnu::cold, gnu::noinline]] auto error(char const* text) -> std::unexpected<std::string>;
     [[gnu::cold, gnu::noinline]] auto error(std::string text) -> std::unexpected<std::string>;
     auto string(Value const& value) -> std::string const*;
@@ -62,6 +65,8 @@ export namespace config::kdl {
     auto is_windows_absolute_path(std::string_view path) noexcept -> bool;
     auto is_posix_absolute_path(std::string_view path) noexcept -> bool;
     auto absolute_path(std::string_view path) noexcept -> bool;
+    auto parse_endpoint_node(Node const& child, std::string& host, std::uint16_t& port,
+                             std::string_view label) -> std::expected<void, std::string>;
     auto endpoint_name(std::string_view name) -> bool;
     [[gnu::noinline]] auto value(Node const& node) -> Value const*;
     [[gnu::noinline]] auto integer(Node const& node) -> std::optional<std::uint64_t>;

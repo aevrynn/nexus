@@ -24,18 +24,6 @@ namespace config {
             return out;
         }
 
-        auto parse_endpoint_node(Node const& child, std::string& host, std::uint16_t& port,
-                                 std::string_view label) -> std::expected<void, std::string> {
-            auto h = text_property(child, "host");
-            auto pval = property(child, "port");
-            auto p = pval ? integer(*pval) : std::nullopt;
-            if (child.tag || !child.arguments.empty() || !child.children.empty() || child.properties.size() != 2 ||
-                !h || !endpoint_name(*h) || !p || !*p || *p > 65535)
-                return error("invalid " + std::string(label));
-            host = *h;
-            port = static_cast<std::uint16_t>(*p);
-            return {};
-        }
 
         auto parse_sni_target(Node const& node, std::string_view sni_raw, std::size_t target_arg_idx,
                               std::vector<std::pair<std::string, FallbackTarget>>& out)
@@ -82,9 +70,6 @@ namespace config {
             return static_cast<std::uint16_t>(*port);
         }
 
-        auto parse_cc_name(std::string_view v) -> bool {
-            return v == "cubic" || v == "reno" || v == "bbr";
-        }
     }
 
     [[gnu::cold]] auto parse_shadowtls_inbound(Node const& node, InboundConfig& result) -> std::expected<std::uint16_t, std::string> {
@@ -208,7 +193,7 @@ namespace config {
                 tls = true;
             } else if (child.name == "congestion-control") {
                 auto v = scalar(child);
-                if (cc || !v || !parse_cc_name(*v)) return error("invalid TUIC congestion-control");
+                if (cc || !v || !kdl::valid_quic_cc(*v)) return error("invalid TUIC congestion-control");
                 cfg.congestion_control = *v; cc = true;
             } else if (child.name == "udp") {
                 auto v = boolean(child); if (udp || !v) return error("invalid TUIC udp flag");
