@@ -1,5 +1,9 @@
 name: Set up the Android Gradle toolchain
 description: Set up the Android Gradle toolchain for CI and releases.
+inputs:
+  cache-native:
+    description: Reuse native JNI compilation results
+    default: "true"
 runs:
   using: composite
   steps:
@@ -22,7 +26,9 @@ runs:
         key: android-provider-v${{ env.MCPP_VER }}-${{ hashFiles('mcpp/android-client/mcpp.*', '3rdparty/mcpp-index/**/*.lua', '3rdparty/patches/**') }}
         restore-keys: |
           android-provider-v${{ env.MCPP_VER }}-
+    # Release JNI must not mix restored Clang module files with a fresh host build.
     - name: Cache native client dependencies
+      if: inputs.cache-native == 'true'
       uses: actions/cache@v6
       with:
         path: |

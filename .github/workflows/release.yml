@@ -606,6 +606,8 @@ jobs:
           name: release-android-arm64-core
           path: dist-android-core
       - uses: ./.github/actions/setup-android
+        with:
+          cache-native: "false"
       - name: Bundle arm64-v8a core, test, sign & verify release APK
         working-directory: android
         env:
