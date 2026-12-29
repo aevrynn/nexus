@@ -5,6 +5,7 @@ import os
 import sys
 from pathlib import Path
 import socket
+import ssl
 
 from core_control_e2e import http_req
 from quic_loopback import free_port
@@ -84,6 +85,7 @@ async def verify_runtime(binary, root: Path, build, config, client_config, runni
         base = text.replace(str(library), str(lib)).replace('user-limits { user "tester" connections=8; }', '')
         if protocol == "tcp":
             await verify_routed_stream(binary, root, base, cfg, listener, running, wait_flags, notify_network_change)
+            await verify_secure_stream(binary, root, base, cfg, listener, running, reject, wait_flags, notify_network_change)
             password = root / "host-password"
             password.write_text("fixture")
             password.chmod(0o600)
@@ -175,3 +177,57 @@ routing {{ final "direct"; }}
             await wait_flags(3)
             await change()
             await wait_flags(7)
+
+
+async def verify_secure_stream(binary, root, base, cfg, listener, running, reject, wait_flags, change):
+    cert = root / "tls.crt"
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, root / "tls.key")
+    context.set_alpn_protocols(["nx-fixture"])
+
+    async def echo(reader, writer):
+        try:
+            writer.write(await reader.readexactly(6))
+            await writer.drain()
+            await reader.read(1)
+        finally:
+            writer.close()
+
+    hello = asyncio.Event()
+
+    async def stall(reader, writer):
+        try:
+            if await reader.read(1) == b"\x16":
+                hello.set()
+            await reader.read()
+        finally:
+            writer.close()
+
+    settings = f'host-tls {{ server-name "localhost"; ca-file "{cert}"; verify #true; alpn "nx-fixture"; }}'
+    template = base.replace('options "server"', settings + '; options "stream"')
+    await reject(binary, cfg, template, "host-tls requires host-stream", "check")
+    await reject(binary, cfg, template.replace('verify #true', 'verify #false'), "expected authenticated TLS", "check")
+    for version in ("direct", "h2", "h3", "wrong-name", "timeout", "reset"):
+        async with AsyncExitStack() as stack:
+            hello.clear()
+            stalled = version in ("timeout", "reset")
+            server = await stack.enter_async_context(await asyncio.start_server(
+                stall if stalled else echo, "127.0.0.1", 0, ssl=None if stalled else context))
+            port = server.sockets[0].getsockname()[1]
+            text = template
+            carrier = "direct"
+            if version in ("h2", "h3"):
+                carrier = "carrier"
+                lower = await proxy_carrier(stack, binary, root, running, version)
+                text = text.replace('direct "direct";', 'direct "direct";' + lower)
+            if version == "wrong-name":
+                text = text.replace('"localhost"', '"wrong.invalid"')
+            mode = {"wrong-name": "-", "timeout": "!", "reset": "~"}.get(version, "+")
+            cfg.write_text(text.replace('options "stream"', f'host-stream "{carrier}"; options "tls:{mode}{port}"'))
+            async with running(binary, cfg, listener):
+                if stalled:
+                    await asyncio.wait_for(hello.wait(), 3)
+                if version != "reset":
+                    await wait_flags(3)
+                await change()
+                await wait_flags(7)

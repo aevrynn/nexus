@@ -235,7 +235,6 @@ export namespace config {
     };
     struct NamedMasqueOutbound {std::string name;MasqueOutbound config;};
     enum class TcpProxyProtocol { socks5, http_connect, plugin };
-    struct TcpProxyTls { std::string server_name,ca_file; std::vector<std::array<std::uint8_t,32>> certificate_sha256; TlsKeyExchange key_exchange = TlsKeyExchange::x25519; TlsFingerprint fingerprint = TlsFingerprint::native; QuicEchOptions ech{}; OutboundTlsFragment tls_fragment{}; std::vector<std::string> alpn; };
     struct TcpProxyOutbound {
         TcpProxyProtocol protocol=TcpProxyProtocol::socks5;
         bool udp=false;

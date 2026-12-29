@@ -7,6 +7,9 @@ import corosio;
 import net.operation_token;
 import config;
 import rules;
+#ifdef NEXUS_PLUGIN_TLS
+import tls.profiles;
+#endif
 import net.datagram_frame;
 import net.socket_stream;
 
@@ -49,10 +52,20 @@ export namespace relay::plugin {
     inline constexpr int task_eof = NX_TASK_EOF;
     inline constexpr auto pool_batch_max = NX_POOL_BATCH_MAX;
 
+#ifdef NEXUS_PLUGIN_TLS
+    auto load_tls(config::TcpProxyTls const&, bool http_default)
+        -> std::expected<tls::ShapedClientProfile, std::string>;
+#endif
     struct Credential;
     struct Profile {
         std::shared_ptr<Credential const> credential;
         std::unique_ptr<rules::RouteProgram> carrier;
+#ifdef NEXUS_PLUGIN_TLS
+        std::unique_ptr<tls::ShapedClientProfile const> secure;
+        auto requires_tls() const noexcept -> bool { return bool(secure); }
+#else
+        auto requires_tls() const noexcept -> bool { return false; }
+#endif
         std::shared_ptr<Profile const> parent;
         nx_protocol_v3 const* api;
         void* configuration;

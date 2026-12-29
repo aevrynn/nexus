@@ -190,8 +190,17 @@ Trojan、Shadowsocks、VLESS、TUIC 和 Hysteria 2 模块提供双向工厂，�
 插件配置中的 `host-stream "carrier"` 绑定名为 `carrier` 的具体出站。放在与 `options` 同级的位置。仅支持声明 `NX_HOST_STREAM` 且提供生命周期回调的入站或出站插件。不能引用组、拒绝出站或形成依赖环。
 
 - `tcp.connect` 只用指定出站。它跳过普通分流规则，适合插件自身的上游连接。未绑定时提交返回零。连接失败不会回退直连。需要按规则转发流量时用 `tcp.route`。
-- TLS 和代理认证沿用该出站配置。通过 HTTP/2 或 HTTP/3 CONNECT 拿到的是字节流，TLS 保护范围到代理为止。最终目标的 TLS 需另行处理。插件不能从流句柄提取 QUIC 会话或发原生 QUIC 数据报。
+- TLS 和代理认证沿用该出站配置。通过 HTTP/2 或 HTTP/3 CONNECT 拿到的是字节流，TLS 保护范围到代理为止。需要验证最终目标时，配置下文的 `host-tls`。插件不能从流句柄提取 QUIC 会话或发原生 QUIC 数据报。
 - 声明 `NX_HOST_AUTH` 的插件可配置 `host-password-file` 绝对路径。宿主按配置读取密码并提供只读 `host.auth`，未配置时为空。插件调用 `verify` 校验候选密码，返回 1 才表示通过。插件负责拒绝未认证请求。此接口不会向插件返回密码，也不能隔离同进程原生代码。
 - `runtime.snapshot` 在所属执行器回调内读取当前任务域的 TCP 和 UDP 载荷字节、句柄与待完成任务数。包含本次完成的有效前缀，TCP 句柄包含监听器，待完成数不含当前回调。切网保留累计值，新任务域从零开始。它与全局流量统计可能覆盖同一连接，不能相加。
 
 访问新增表尾前检查表大小和指针，验证器还要检查 `NX_AUTH_ABI`。不要跨配置保存认证对象。
+
+### 目标端 TLS
+
+插件同时声明 `NX_HOST_STREAM` 与 `NX_HOST_TLS` 时，可在 `host-stream` 同级配置 `host-tls`。这个块描述最终目标的 TLS 身份，出站本身的 TLS 配置仍然只管到代理的连接。即使连接目标是 IP，宿主也始终使用配置中的 `server-name` 验证证书。
+
+- 必须配置 `server-name` 和 `verify #true`。可使用 `ca-file`、`certificate-sha256`、`alpn`、`key-exchange`、`fingerprint` 和 `tls-fragment`。当前不接受 ECH。构建缺少 `http-connect-tls` 时会拒绝该配置。
+- 检查 `nx_tcp_v1` 的大小和函数指针后调用 `connect_tls`。宿主在同一截止时间内完成出站连接和目标握手，验证成功后才返回流句柄。带 `host-tls` 的配置拒绝普通 `connect`，未配置则拒绝 `connect_tls`。独立的 `dial` 和 `route` 不使用这组配置。
+- `alpn` 成功时返回 1，长度为零表示未协商协议。插件若要求特定协议，须在首次读写前检查。结果借用至关闭或切网。失效句柄和非 TLS 流返回 0。
+- 沿用流读写和缓冲区租约。写方向结束时调用异步 `finish_write` 发送 TLS 关闭通知。同步 `shutdown_write` 会被拒绝。超时或 I/O 失败后关闭流，不要重放可能已发送的数据。

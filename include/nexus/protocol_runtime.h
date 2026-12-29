@@ -155,6 +155,14 @@ typedef struct nx_tcp_v1 {
        authentication and connection pool. No fallback to route or direct. */
     uint64_t (*connect)(nx_task_scope *, uint64_t generation, const struct nx_destination *,
                         uint32_t timeout_ms, nx_tcp_done, void *user);
+    /* Requires host-stream and host-tls. Timeout includes the verified
+       handshake. Plain connect rejects TLS-bound profiles. No downgrade.
+       Use finish_write to send close_notify. */
+    uint64_t (*connect_tls)(nx_task_scope *, uint64_t generation, const struct nx_destination *,
+                            uint32_t timeout_ms, nx_tcp_done, void *user);
+    /* Returns 1 for a live TLS stream, 0 otherwise. On success the borrowed
+       bytes are valid until close or network reset. Empty means no ALPN. */
+    int (*alpn)(nx_task_scope *, uint64_t stream, const uint8_t **data, size_t *length);
 } nx_tcp_v1;
 
 /* Lifetime totals for one worker scope, including completed prefixes on

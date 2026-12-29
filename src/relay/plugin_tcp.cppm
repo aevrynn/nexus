@@ -21,6 +21,16 @@ import platform.socket_options;
 import relay.plugin;
 import relay.plugin_udp;
 import relay.session_quota;
+#ifdef NEXUS_PLUGIN_TLS
+import :probe_wire;
+import net.unified_stream;
+import tls.profiles;
+import tls.client_handshake_io;
+import tls.corosio_client;
+import tls.byte_stream;
+import tls.encrypted_extensions;
+import platform.wall_clock;
+#endif
 
 namespace relay::plugin::tcp {
     enum class Kind { accept, dial, route, carrier, read, write, finish };
@@ -37,9 +47,53 @@ namespace relay::plugin::tcp {
         return corosio::endpoint(corosio::ipv6_address(bytes, addr.scope_id), addr.port);
     }
 
+#ifdef NEXUS_PLUGIN_TLS
+    // All adapters borrow the previous layer. Keep their addresses stable
+    // until both the reader and the writer have released their channel.
+    struct SecureStream {
+        using Socket = net::UnifiedStreamSocket;
+        std::optional<probe_detail::ProxyLowerStream> lower;
+        Socket socket;
+        std::optional<tls::detail::ClientConnection<Socket>> client;
+        std::optional<tls::detail::ByteStream<Socket>> stream;
+
+        auto start(Session& s, tls::ShapedClientProfile const& profile, udp::Deadline deadline)
+            -> capy::task<std::error_code> {
+            using namespace std::chrono;
+            auto start = duration_cast<milliseconds>(Clock::now().time_since_epoch()).count();
+            auto end = duration_cast<milliseconds>(deadline.time_since_epoch()).count();
+            auto wall = platform::calibrated_wall_seconds();
+            if (start < 0 || end <= start) co_return std::make_error_code(std::errc::timed_out);
+            if (wall < 0 || s.direct_shaping_pending()) co_return std::make_error_code(std::errc::invalid_argument);
+            auto handshake = profile.handshake(static_cast<std::uint64_t>(start), static_cast<std::uint64_t>(end), wall);
+            if (!handshake) co_return std::make_error_code(std::errc::protocol_error);
+            if (s.tunnel) socket.bind(lower.emplace(s.tunnel));
+            else socket.bind(s.target);
+            client.emplace(socket, std::move(*handshake));
+            auto result = co_await client->start();
+            if (!result || s.closed || !client->application()) {
+                if (Clock::now() >= deadline || (!result && result.error() == tls::detail::AsyncHandshakeError::timeout))
+                    co_return std::make_error_code(std::errc::timed_out);
+                co_return std::make_error_code(std::errc::protocol_error);
+            }
+#ifdef NEXUS_ENABLE_KTLS
+            if (!s.tunnel) (void)client->application()->try_enable_ktls();
+#endif
+            stream.emplace(*client->application());
+            co_return std::error_code{};
+        }
+    };
+#endif
+
     struct Channel {
         std::optional<SessionQuota::Lease> quota;
         std::unique_ptr<Session> routed;
+#ifdef NEXUS_PLUGIN_TLS
+        std::unique_ptr<SecureStream> secure;
+        auto encrypted() const noexcept -> bool { return bool(secure); }
+#else
+        auto encrypted() const noexcept -> bool { return false; }
+#endif
         std::variant<corosio::tcp_socket, corosio::tcp_acceptor> io;
         std::uint64_t reader = 0, writer = 0;
         bool half_closed = false;
@@ -70,10 +124,22 @@ namespace relay::plugin::tcp {
             channels.emplace(next, std::move(ch));
             return next++;
         }
+        auto alpn(std::uint64_t id) const noexcept -> std::optional<Input> {
+#ifdef NEXUS_PLUGIN_TLS
+            auto ch = find(id);
+            if (!ch || !(*ch)->secure || (*ch)->routed->closed) return {};
+            auto ext = (*ch)->secure->client->negotiated();
+            if (!ext) return {};
+            return ext->alpn ? Input(*ext->alpn) : Input{};
+#else
+            (void)id;
+            return {};
+#endif
+        }
         auto shutdown(std::uint64_t id) noexcept -> bool {
             auto ch = find(id);
             if (!ch || (*ch)->writer || (*ch)->half_closed || !(*ch)->socket()) return false;
-            if ((*ch)->routed && (*ch)->routed->tunnel) return false;
+            if ((*ch)->encrypted() || ((*ch)->routed && (*ch)->routed->tunnel)) return false;
             if ((*ch)->socket()->shutdown(corosio::shutdown_send)) return false;
             (*ch)->half_closed = true;
             return true;
@@ -163,6 +229,13 @@ namespace relay::plugin::tcp {
             bool ok = kind != Kind::carrier && s.ordered_tcp ? co_await route_ordered_stream_tcp(s, io, *request, nullptr, no_payload)
                                     : !(co_await dial_destination(s, io, policy, *request, deadline));
             if (!ok || s.closed) co_return capy::results<>{std::make_error_code(std::errc::connection_refused)};
+#ifdef NEXUS_PLUGIN_TLS
+            if (kind == Kind::carrier && origin.secure) {
+                result->secure = std::make_unique<SecureStream>();
+                if (auto ec = co_await result->secure->start(s, *origin.secure, deadline))
+                    co_return capy::results<>{ec};
+            }
+#endif
             s.relaying = true;
             s.touched = Clock::now();
             co_return capy::results<>{};
@@ -171,6 +244,19 @@ namespace relay::plugin::tcp {
         auto tunnel_io(Session& s, capy::mutable_buffer part, udp::Deadline deadline) -> capy::task<capy::results<>> {
             auto* data = static_cast<std::uint8_t*>(part.data());
             bool ok = false;
+#ifdef NEXUS_PLUGIN_TLS
+            if (channel->secure) {
+                auto& stream = *channel->secure->stream;
+                if (kind == Kind::finish) ok = co_await stream.close_output();
+                else if (kind == Kind::write) {
+                    ok = co_await stream.send({data, part.size()});
+                    if (ok) bytes = part.size();
+                } else {
+                    auto read = co_await stream.read({data, part.size()});
+                    if (read && *read <= part.size()) { bytes = *read; ok = true; }
+                }
+            } else
+#endif
             if (kind == Kind::finish) ok = co_await s.tunnel->close_output();
             else if (kind == Kind::write) {
                 if (s.tunnel) ok = co_await s.tunnel->send({data, part.size()});
@@ -186,7 +272,7 @@ namespace relay::plugin::tcp {
 
         auto run(udp::Deadline deadline, Server& owner, Profile const& origin) -> capy::task<int> {
             if (std::chrono::steady_clock::now() >= deadline) co_return task_timeout;
-            auto failure = [](std::error_code ec) { return capy::is_timeout(ec) ? task_timeout : task_failed; };
+            auto failure = [](std::error_code ec) { return (capy::is_timeout(ec) || ec == std::errc::timed_out) ? task_timeout : task_failed; };
             if (kind == Kind::route || kind == Kind::carrier) {
                 auto [ec] = co_await corosio::timeout(connect_route(owner, origin, deadline), deadline);
                 co_return ec ? failure(ec) : task_ok;
@@ -209,8 +295,8 @@ namespace relay::plugin::tcp {
                 auto buffers = batch.empty() ? std::span(&first, 1) : std::span(batch);
                 auto* s = channel->routed.get();
                 if (s && s->closed) co_return task_failed;
-                if (s && (s->tunnel || (kind == Kind::write && s->direct_shaping_pending()))) {
-                    shaped = !s->tunnel;
+                if (s && (channel->encrypted() || s->tunnel || (kind == Kind::write && s->direct_shaping_pending()))) {
+                    shaped = !s->tunnel && !channel->encrypted();
                     auto [ec] = co_await corosio::timeout(tunnel_io(*s, kind == Kind::finish ?
                         capy::mutable_buffer{} : buffers.front(), deadline), deadline);
                     if (ec) { s->close(); co_return failure(ec); }

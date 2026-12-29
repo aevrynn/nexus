@@ -44,7 +44,7 @@ namespace config {
                 else if (field.name=="alpn") {
                     if (!parse_alpn_list(field,result.alpn)) return std::nullopt;
                 }
-                else if (field.name=="verify" && boolean(field).value_or(false))
+                else if (field.name=="verify" && !verified && boolean(field).value_or(false))
                     verified=true;
                 else if (!parse_quic_ech_field(field,result.ech)) return std::nullopt;
             }
@@ -79,6 +79,13 @@ namespace config {
                     return c <= 0x20 || c == 0x7f || c == '/' || c == '\\';
                 })) return fail("protocol", "invalid protocol name");
                 spec.protocol = *name;
+            } else if (child.name == "host-tls") {
+                if (!spec.host) spec.host.emplace();
+                if (spec.host->tls) return fail(child.name, "duplicate setting");
+                auto settings = parse_tcp_proxy_tls(child);
+                if (!settings) return fail(child.name, "expected authenticated TLS settings");
+                if (settings->ech != QuicEchOptions{}) return fail(child.name, "ECH is unavailable for host streams");
+                spec.host->tls.emplace(std::move(*settings));
             } else if (child.name == "host-stream" || child.name == "host-password-file") {
                 auto value = kdl::scalar(child);
                 bool stream = child.name == "host-stream";

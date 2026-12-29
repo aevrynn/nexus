@@ -4,7 +4,7 @@ import std;
 import platform.socket_options;
 import rules;
 export import config.service_types;
-export import utility.tls_fingerprint;
+export import config.tls_types;
 
 export namespace config {
     struct CertificateConfig {
@@ -24,22 +24,6 @@ export namespace config {
         auto operator==(PortRange const&) const -> bool = default;
     };
 
-    enum class TlsKeyExchange { x25519, x25519_mlkem768, x25519_mlkem768_only };
-    struct QuicEchOptions {
-        std::string config_file;
-        bool dns = false;
-        std::string query_server_name;
-        auto operator==(QuicEchOptions const&) const -> bool = default;
-    };
-    struct OutboundTlsFragment {
-        bool enabled = false;
-        bool record_fragment = false;
-        std::uint16_t min_bytes = 10;
-        std::uint16_t max_bytes = 100;
-        std::uint32_t fallback_delay_ms = 500;
-        auto operator==(OutboundTlsFragment const&) const -> bool = default;
-    };
-    using TlsFingerprint = utility::TlsFingerprintId;
     [[nodiscard]] inline auto parse_tls_fingerprint(std::string_view value) noexcept -> std::optional<TlsFingerprint> {
         return utility::parse_tls_fingerprint_id(value);
     }

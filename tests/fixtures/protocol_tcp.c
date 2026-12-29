@@ -11,7 +11,8 @@ struct state {
     uint64_t ids[4], listener, accept, dial, client, server, read, write, eof, pending;
     size_t sent, received;
     unsigned flags;
-    int carrier, route, reject, protect, timeout;
+    uint16_t tls_port;
+    int carrier, route, reject, protect, timeout, reset;
     uint64_t finish, opening;
 };
 
@@ -31,7 +32,8 @@ static void complete(void *user, uint64_t task, uint64_t gen, int status, uint64
     const nx_tcp_v1 *tcp = s->tcp;
     if (s->rt->cancel(s->scope, task) || gen != 1) abort();
     if (task == s->dial && s->reject) {
-        if (status != (s->timeout ? NX_TASK_TIMEOUT : NX_TASK_FAILED) || stream || n) abort();
+        int expected = s->reset ? NX_TASK_STALE : (s->timeout ? NX_TASK_TIMEOUT : NX_TASK_FAILED);
+        if (status != expected || stream || n) abort();
         s->flags |= 3;
         return;
     }
@@ -55,6 +57,13 @@ static void complete(void *user, uint64_t task, uint64_t gen, int status, uint64
         if (n) abort();
         if (task == s->accept) s->server = stream;
         else s->client = stream;
+        const uint8_t *alpn = NULL;
+        size_t length = 0;
+        if (s->tls_port) {
+            if (!tcp->alpn(s->scope, stream, &alpn, &length) || length != 10 ||
+                memcmp(alpn, "nx-fixture", length) || tcp->shutdown_write(s->scope, stream)) abort();
+            s->server = stream;
+        } else if (tcp->alpn(s->scope, stream, &alpn, &length)) abort();
         if (!s->client || !s->server) return;
         s->read = transfer(s, 0);
         s->write = transfer(s, 1);
@@ -81,21 +90,26 @@ static void complete(void *user, uint64_t task, uint64_t gen, int status, uint64
     }
     nx_scope_stats_v1 stats;
     if (!s->rt->snapshot(s->scope, &stats) || stats.tcp_read != s->received ||
-        stats.tcp_written != s->sent || stats.tcp_handles != 3 || stats.udp_handles) abort();
+        stats.tcp_written != s->sent || stats.tcp_handles != (s->tls_port ? 2u : 3u) || stats.udp_handles) abort();
     if (*progress < 6) {
         uint64_t id = transfer(s, writing);
         if (!id) abort();
         if (writing) s->write = id;
         else s->read = id;
-    } else if (writing) {
-        if (s->route) {
+    } else if (s->tls_port && (s->received != 6 || s->sent != 6)) {
+        // asyncio's TLS server answers close_notify before the application
+        // can echo pending bytes. Finish only after the full response.
+        return;
+    } else {
+        if (s->route && (writing || s->tls_port)) {
             s->finish = tcp->finish_write(s->scope, gen, stream, 3000, complete, s);
             if (!s->finish || tcp->finish_write(s->scope, gen, stream, 3000, complete, s)) abort();
+            if (!s->tls_port) return;
+        } else if (writing) {
+            if (!tcp->shutdown_write(s->scope, stream) || tcp->shutdown_write(s->scope, stream)) abort();
+            s->flags |= 1;
             return;
         }
-        if (!tcp->shutdown_write(s->scope, stream) || tcp->shutdown_write(s->scope, stream)) abort();
-        s->flags |= 1;
-    } else {
         s->views[2].buffer.length = 0;
         s->eof = tcp->read(s->scope, 1, stream, s->views+2, 1, 3000, complete, s);
         if (!s->eof) abort();
@@ -140,10 +154,19 @@ static void start(void *cfg, nx_task_scope *scope, uint64_t gen) {
         s->opening = s->rt->udp->open_async(scope, gen, 4, NULL, 0, 3000, opened, s);
         if (!s->opening) abort();
     }
+    if (s->tls_port) {
+        nx_destination dst = {.network=NX_TCP, .family=4, .length=4, .host={127,0,0,1}, .port=s->tls_port};
+        if (tcp->connect(scope, gen, &dst, 3000, complete, s)) abort();
+        if (s->reject && !(s->pending = tcp->accept(scope, gen, s->listener, 60000, complete, s))) abort();
+        s->dial = tcp->connect_tls(scope, gen, &dst, s->timeout ? 200 : 3000, complete, s);
+        if (!s->dial) abort();
+        return;
+    }
     if (s->reject) s->pending = tcp->accept(scope, gen, s->listener, 60000, complete, s);
     else s->accept = tcp->accept(scope, gen, s->listener, 3000, complete, s);
     if (s->route) {
         nx_destination dst = {.network=NX_TCP, .family=4, .length=4, .host={127,0,0,1}, .port=local.port};
+        if (tcp->connect_tls(scope, gen, &dst, 3000, complete, s)) abort();
         if (!s->carrier && tcp->connect(scope, gen, &dst, 3000, complete, s)) abort();
         s->dial = (s->carrier ? tcp->connect : tcp->route)(scope, gen, &dst, 3000, complete, s);
         dst.length = 1;
@@ -184,8 +207,21 @@ static void *configure(const nx_host_v1 *host, uint32_t role, const char *option
                      (int)(length == 4 && !memcmp(options, "deny", 4));
         s->reject = s->timeout || (length == 5 && !memcmp(options, "block", 5)) ||
                     (length == 4 && !memcmp(options, "deny", 4));
+        if (length > 5 && !memcmp(options, "tls:", 4)) {
+            unsigned port = 0;
+            for (size_t i = 5; i < length; ++i) {
+                if (options[i] < '0' || options[i] > '9') abort();
+                port = port * 10 + (unsigned)(options[i] - '0');
+                if (port > 65535) abort();
+            }
+            if (!port) abort();
+            s->tls_port = (uint16_t)port;
+            s->reject = options[4] != '+';
+            s->timeout = options[4] == '!';
+            s->reset = options[4] == '~';
+        }
         s->carrier = carrier;
-        s->route = carrier || (length == 5 && !memcmp(options, "route", 5)) || (s->reject && !s->protect);
+        s->route = s->tls_port || carrier || (length == 5 && !memcmp(options, "route", 5)) || (s->reject && !s->protect);
     }
     return s;
 }
@@ -206,7 +242,7 @@ static int handshake(void *session, nx_destination *dst, uint8_t *buf, size_t ca
 NX_PROTOCOL_EXPORT const nx_protocol_v3 *nexus_protocol(void) {
     static const nx_lifecycle_v1 life = {NX_RUNTIME_ABI, sizeof(nx_lifecycle_v1), start, changed, stop, drained};
     static const nx_protocol_v3 api = {
-        .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v3), .capabilities = NX_INBOUND | NX_HOST_STREAM | NX_HOST_AUTH,
+        .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v3), .capabilities = NX_INBOUND | NX_HOST_STREAM | NX_HOST_AUTH | NX_HOST_TLS,
         .configure = configure, .release = free, .open = open_session, .close = free,
         .handshake = handshake, .handshake_capacity = 1, .lifecycle = &life
     };

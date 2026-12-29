@@ -89,7 +89,20 @@ namespace relay {
                 return owns(s) ? active_scope->tcp(Kind::finish, gen, id, nullptr, {}, ms, done, user) : 0;
             },
             [](nx_task_scope* s, std::uint64_t gen, nx_destination const* target, std::uint32_t ms, nx_tcp_done done, void* user) noexcept -> std::uint64_t {
-                return owns(s) ? active_scope->tcp(Kind::carrier, gen, 0, nullptr, {}, ms, done, user, target) : 0;
+                if (!owns(s) || active_scope->profile->requires_tls()) return 0;
+                return active_scope->tcp(Kind::carrier, gen, 0, nullptr, {}, ms, done, user, target);
+            },
+            [](nx_task_scope* s, std::uint64_t gen, nx_destination const* target, std::uint32_t ms, nx_tcp_done done, void* user) noexcept -> std::uint64_t {
+                if (!owns(s) || !active_scope->profile->requires_tls()) return 0;
+                return active_scope->tcp(Kind::carrier, gen, 0, nullptr, {}, ms, done, user, target);
+            },
+            [](nx_task_scope* s, std::uint64_t id, std::uint8_t const** data, std::size_t* size) noexcept -> int {
+                if (!owns(s) || !data || !size) return 0;
+                auto value = active_scope->streams.alpn(id);
+                if (!value) return 0;
+                *data = value->data();
+                *size = value->size();
+                return 1;
             }
         };
     }

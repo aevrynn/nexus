@@ -71,7 +71,7 @@ naive = { implies = ["naive-outbound", "quic-retry-inbound", "protocols/naive"],
 mesh-outbound = { implies = ["l3-tunnel", "protocols/wireguard"], sources = ["endpoints/mesh_outbound.cpp"] }
 dns-response = { implies = ["dns-group-core/dns-response", "app-config/dns-response"], defines = ["NEXUS_DNS_RESPONSE"], sources = ["dns_response_transport.cpp", "dns_response_program.cpp"] }
 tproxy-udp = { implies = ["stream-datagrams"], defines = ["NEXUS_TPROXY_UDP"], sources = ["tproxy_reply_cache.cppm", "tproxy_reply_cache_linux.cpp", "tproxy_udp_linux.cpp", "tproxy_udp_stub.cpp"] }
-http-connect-tls = { implies = ["quic-ech", "transport-helpers"], sources = ["tcp_proxy_tls.cpp", "!tcp_proxy.cpp", "probe_tls.cpp", "!probe_no_tls.cpp"] }
+http-connect-tls = { defines = ["NEXUS_PLUGIN_TLS"], implies = ["quic-ech", "transport-helpers"], sources = ["tcp_proxy_tls.cpp", "!tcp_proxy.cpp", "probe_tls.cpp", "!probe_no_tls.cpp"] }
 request-standard = { sources = ["request_backend_default.cppm"] }
 fakeip = { implies = ["dns/fakeip"], defines = ["NEXUS_ENABLE_FAKEIP"], sources = ["request_backend_fakeip.cppm", "!request_backend_default.cppm"] }
 h2mux = { implies = ["net-core/h2mux"], defines = ["NEXUS_ENABLE_H2MUX"], sources = ["mux_h2_outbound.cpp"] }

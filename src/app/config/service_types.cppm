@@ -2,11 +2,13 @@
 export module config.service_types;
 import std;
 import utility;
+import config.tls_types;
 
 export namespace config {
     struct PluginHost {
         std::string outbound, password_file;
         std::optional<std::size_t> index;
+        utility::IndirectOptional<TcpProxyTls> tls;
         auto operator==(PluginHost const&) const -> bool = default;
     };
     struct PluginSpec {
@@ -21,7 +23,7 @@ export namespace config {
         }
         static constexpr auto is_field(std::string_view name) noexcept -> bool {
             return name == "library" || name == "protocol" || name == "options" ||
-                   name == "host-stream" || name == "host-password-file";
+                   name == "host-stream" || name == "host-tls" || name == "host-password-file";
         }
         auto operator==(PluginSpec const&) const -> bool = default;
     };

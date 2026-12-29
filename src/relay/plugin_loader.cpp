@@ -13,6 +13,10 @@ module relay.plugin;
 import std;
 import rulefile;
 import rules;
+#ifdef NEXUS_PLUGIN_TLS
+import tls.profiles;
+import tls.fingerprint;
+#endif
 import crypto;
 import crypto.aead_context;
 import boringssl;
@@ -93,6 +97,32 @@ namespace relay::plugin {
         },
         &crypto_services, &nexus_host_runtime, nullptr,
     };
+
+#ifdef NEXUS_PLUGIN_TLS
+    auto load_tls(config::TcpProxyTls const& tls_cfg, bool http_default)
+        -> std::expected<tls::ShapedClientProfile, std::string> {
+        constexpr std::array<std::string_view, 1> default_protocols{"http/1.1"};
+        std::vector<std::string_view> custom_protocols;
+        custom_protocols.reserve(tls_cfg.alpn.size());
+        for (auto const& proto : tls_cfg.alpn) custom_protocols.emplace_back(proto);
+        auto protocols = http_default && custom_protocols.empty()
+            ? std::span<std::string_view const>(default_protocols)
+            : std::span<std::string_view const>(custom_protocols);
+        auto identity = tls::ClientProfile::load(tls_cfg.server_name, tls_cfg.ca_file,
+            tls_cfg.key_exchange == config::TlsKeyExchange::x25519 ? std::uint16_t{0x001d} : std::uint16_t{0x11ec},
+            tls_cfg.key_exchange == config::TlsKeyExchange::x25519_mlkem768_only, protocols);
+        if (!identity) return std::unexpected(identity.error());
+        identity->certificate_pins = tls_cfg.certificate_sha256;
+        identity->tls_fragment = {
+            .enabled = tls_cfg.tls_fragment.enabled,
+            .record_fragment = tls_cfg.tls_fragment.record_fragment,
+            .min_bytes = tls_cfg.tls_fragment.min_bytes,
+            .max_bytes = tls_cfg.tls_fragment.max_bytes,
+            .fallback_delay_ms = tls_cfg.tls_fragment.fallback_delay_ms,
+        };
+        return tls::ShapedClientProfile::create(std::move(*identity), tls_cfg.fingerprint);
+    }
+#endif
 
     struct Credential {
         crypto::Bytes hash;
@@ -249,6 +279,20 @@ namespace relay::plugin {
             if (!policy) return std::unexpected("invalid host-stream route");
             carrier = std::make_unique<rules::RouteProgram>(std::move(*policy));
         }
+#ifdef NEXUS_PLUGIN_TLS
+        std::unique_ptr<tls::ShapedClientProfile const> secure;
+#endif
+        if (spec.host && spec.host->tls) {
+            if (!carrier || !(api->capabilities & NX_HOST_TLS))
+                return std::unexpected("host-tls requires host-stream and plugin TLS support");
+#ifdef NEXUS_PLUGIN_TLS
+            auto profile = load_tls(*spec.host->tls, false);
+            if (!profile) return std::unexpected("host-tls: " + profile.error());
+            secure = std::make_unique<tls::ShapedClientProfile>(std::move(*profile));
+#else
+            return std::unexpected("host-tls is unavailable in this build");
+#endif
+        }
         if (spec.host && !spec.host->password_file.empty()) {
             if (!(api->capabilities & NX_HOST_AUTH)) return std::unexpected("plugin cannot use host-password-file");
             auto password = rulefile::read_password_file(spec.host->password_file);
@@ -267,6 +311,9 @@ namespace relay::plugin {
             profile->stop_endpoint = api->endpoint->stop;
         profile->credential = std::move(credential);
         profile->carrier = std::move(carrier);
+#ifdef NEXUS_PLUGIN_TLS
+        profile->secure = std::move(secure);
+#endif
         profile->lifecycle = lifecycle;
         profile->stream = role == NX_ENDPOINT ? nullptr : stream;
         profile->datagram = role == NX_ENDPOINT ? datagram : nullptr;
