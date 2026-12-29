@@ -169,7 +169,7 @@ namespace relay {
         };
     }
 
-    auto Server::add_mesh(MeshLink link, std::uint16_t mtu) -> std::expected<std::size_t,std::string> {
+    auto Server::add_mesh(MeshLink link, std::uint16_t mtu, EndpointMonitor monitor) -> std::expected<std::size_t,std::string> {
         if(!link || mtu<1280 || mtu>1500 || !can_mutate_outbounds())
             return std::unexpected("invalid mesh endpoint or routing state");
         auto profile=std::make_shared<MeshProfile>(std::move(link),mtu);
@@ -185,6 +185,7 @@ namespace relay {
         factory.self_detour = true;
         l3_detail::attach_l3_factory_lifecycle(factory, profile);
         auto index=outbounds.size()+2;
+        if (monitor.snapshot) endpoint_monitors.push_back(std::move(monitor));
         outbounds.push_back(std::move(factory));
         return index;
     }

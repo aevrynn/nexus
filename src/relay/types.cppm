@@ -102,6 +102,15 @@ export namespace relay {
         std::optional<std::array<std::uint8_t, 16>> ipv6;
         std::uint64_t revision;
     };
+    struct EndpointSnapshot {
+        std::optional<MeshNetwork> network;
+        std::optional<std::uint32_t> latency_ms, peers;
+        bool failed = false, needs_login = false, reporting_error = false;
+    };
+    struct EndpointMonitor {
+        std::string name;
+        functional::move_only_function<EndpointSnapshot() const> snapshot;
+    };
     using MeshPacket = std::span<std::uint8_t const>;
     struct MeshWorkerBinding {
         std::size_t worker_id = 0;

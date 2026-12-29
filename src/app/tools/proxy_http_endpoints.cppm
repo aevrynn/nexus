@@ -5,6 +5,8 @@ import cli.endpoint_system_tun;
 import cli.openvpn_server;
 import cli.tailscale_outbound;
 import config;
+import platform.ip_address;
+import relay;
 import control_api;
 import control_api.types;
 
@@ -19,14 +21,17 @@ export namespace cli::run_detail {
         bool tun_runtime_healthy = true;
         cli::OpenVpnServerRuntime const* openvpn_servers = nullptr;
         cli::EndpointSystemTunRuntime const* system_endpoints = nullptr;
+        relay::SharedOutboundsHandle outbounds;
+
     };
 
     template<class Masque, class Tun>
     inline auto capture_endpoint_runtime_health(Masque const& masque, Tun const& tun,
         cli::OpenVpnServerRuntime const* openvpn_servers = nullptr,
-        cli::EndpointSystemTunRuntime const* system_endpoints = nullptr) -> EndpointRuntimeHealth {
+        cli::EndpointSystemTunRuntime const* system_endpoints = nullptr,
+        relay::SharedOutboundsHandle outbounds = {}) -> EndpointRuntimeHealth {
         EndpointRuntimeHealth h{.masque_runtime_healthy = masque.healthy(), .tun_runtime_healthy = tun.healthy(),
-                                .openvpn_servers = openvpn_servers, .system_endpoints = system_endpoints};
+                                .openvpn_servers = openvpn_servers, .system_endpoints = system_endpoints, .outbounds = std::move(outbounds)};
         for (std::size_t i = 0, n = masque.endpoint_count(); i < n; ++i) {
             h.masque_server_healthy.push_back(masque.endpoint_healthy(i));
             h.masque_server_ports.push_back(masque.endpoint_bound_port(i));
@@ -70,6 +75,7 @@ namespace cli::run_detail {
                     item.detail = item.detail.empty() ? st->detail : (item.detail + " (" + st->detail + ")");
             }
         };
+        auto monitors = rt_health.outbounds ? rt_health.outbounds->endpoint_monitors() : std::span<relay::EndpointMonitor const>{};
         for (auto const& ep : cfg.endpoints) {
             control_api::EndpointStatusMetric item{};
             item.name = ep.name; item.display_name = std::string(cfg.outbound_display_name(ep.name));
@@ -78,7 +84,27 @@ namespace cli::run_detail {
                 ? "server" : "client";
             item.system = ep.is_system(); item.interface_name = ep.l3().interface_name; item.state = "running";
             switch (ep.kind) {
-            case config::EndpointKind::plugin: break;
+            case config::EndpointKind::plugin: {
+                // Registration follows configuration order. Never resolve a
+                // missing instance against an older generation or another name.
+                if (monitors.empty() || monitors.front().name != ep.name) {
+                    item.state = "stopped";
+                    break;
+                }
+                auto status = monitors.front().snapshot();
+                monitors = monitors.subspan(1);
+                item.needs_login = status.needs_login;
+                item.state = status.failed ? "failed" : status.reporting_error ? "degraded" :
+                    status.needs_login ? "needs_login" : status.network ? "running" : "disconnected";
+                item.peers = status.peers;
+                item.latency_ms = status.latency_ms;
+                if (auto const& n = status.network) {
+                    item.network_revision = n->revision;
+                    if (n->ipv4) item.addresses.push_back(platform::format_ipv4(*n->ipv4));
+                    if (n->ipv6) item.addresses.push_back(platform::format_ipv6(*n->ipv6));
+                }
+                break;
+            }
             case config::EndpointKind::wireguard: {
                 auto const& w = std::get<config::WireGuardEndpoint>(ep.config);
                 item.addresses = w.addresses;

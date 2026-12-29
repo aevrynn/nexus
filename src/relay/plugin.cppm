@@ -13,6 +13,10 @@ export namespace relay::plugin {
     auto register_builtin(std::string_view name, nx_protocol_v3 const* api) -> bool;
     using EndpointNetwork = nx_endpoint_network;
     using EndpointApi = nx_endpoint_v2;
+    using EndpointStatus = nx_endpoint_status;
+    inline constexpr auto status_abi = NX_STATUS_ABI;
+    inline constexpr auto status_latency = NX_STATUS_LATENCY, status_peers = NX_STATUS_PEERS, status_login = NX_STATUS_NEEDS_LOGIN;
+    inline constexpr auto status_size = offsetof(nx_endpoint_v2, status) + sizeof(nx_endpoint_v2::status);
     using DatagramView = nx_datagram_view;
     using DatagramApi = nx_datagram_v1;
     struct Profile {

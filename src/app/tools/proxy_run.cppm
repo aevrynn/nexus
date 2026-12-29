@@ -319,7 +319,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
     report_ready(logs,listeners,workers,traffic_stats,workers_clamped_from,host_parallelism);
     ::platform::reclaim_thread_buffers();
     utility::scope_exit clear_health([]() noexcept { clear_runtime_health(); });
-    auto sync_health = [&] { return sync_runtime_health(listeners, reload_config, dns_messages, *udp, hy2, masque, tuic, tun, control_operations, &openvpn_servers, &system_endpoints); };
+    auto sync_health = [&] { return sync_runtime_health(listeners, reload_config, dns_messages, *udp, hy2, masque, tuic, tun, control_operations, &openvpn_servers, &system_endpoints, host.endpoint_server.get()); };
     (void)sync_health();
     if (reload_config) remote_rulesets.start_background(*reload_config, logs);
     if (reload_config && route_snapshots) local_rulesets.start(*reload_config,run_args.config_path,&logs);
@@ -427,7 +427,8 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
                     auto snapshot = network ? network->get() : nullptr;
                     auto comp = control_api::has_field(fields, control_api::SnapshotFields::meta) ? std::optional(sync_health()) : std::nullopt;
                     auto ep_health = control_api::has_field(fields, control_api::SnapshotFields::endpoints)
-                        ? std::optional(capture_endpoint_runtime_health(masque, tun, &openvpn_servers, &system_endpoints)) : std::nullopt;
+                        ? std::optional(capture_endpoint_runtime_health(masque, tun, &openvpn_servers, &system_endpoints,
+                            active_endpoint_table(listeners, dns_messages, host.endpoint_server.get()))) : std::nullopt;
                     return build_control_api_snapshot(listeners, reload_config, workers, route_outbound_names, snapshot.get(),
                         group_health ? &*group_health : nullptr, control_operations, control, &route_mode, fields, cid, listener_reload.retired_tcp,
                         host.reclaimed_traffic(), comp, &openvpn_servers, ep_health ? &*ep_health : nullptr, host.endpoint_server.get(), listener_reload.outbound_traffic);

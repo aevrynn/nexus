@@ -98,6 +98,7 @@ export namespace relay {
         std::vector<TunnelFactory> outbounds;
         std::vector<TunnelFactory> const* borrowed_outbounds = nullptr;
         SharedOutboundsHandle shared_outbounds;
+        std::vector<EndpointMonitor> endpoint_monitors;
         std::optional<std::size_t> tor_outbound_index;
         std::optional<config::TorServiceConfig> tor_config;
         [[nodiscard]] auto outbound_factories() const noexcept -> std::vector<TunnelFactory> const& {
@@ -462,7 +463,7 @@ export namespace relay {
         [[nodiscard]] auto add_tor(config::TorServiceConfig const&, std::uint32_t timeout_ms = 15000) -> std::expected<std::size_t, std::string>;
         [[nodiscard]] auto prepare_naive_inbound(config::NaiveInbound const&) -> std::expected<void, std::string>;
         [[nodiscard]] auto prepare_http_modern_inbound(config::HttpInbound const&) -> std::expected<void, std::string>;
-        [[nodiscard]] auto add_mesh(MeshLink, std::uint16_t mtu) -> std::expected<std::size_t, std::string>;
+        [[nodiscard]] auto add_mesh(MeshLink, std::uint16_t mtu, EndpointMonitor monitor = {}) -> std::expected<std::size_t, std::string>;
         // Workers: 1..16.
         auto set_udp_advertise(io::endpoint address) noexcept -> void { session_resources.udp_advertise = address; }
         auto set_fixed_unix_target(std::string_view path) -> bool;

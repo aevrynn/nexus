@@ -212,14 +212,35 @@ namespace cli::plugin_endpoint {
 }
 
 export namespace cli::plugin_endpoint {
-    [[nodiscard]] auto prepare(relay::Server& server, config::PluginSpec const& spec, std::uint16_t mtu)
+    [[nodiscard]] auto prepare(relay::Server& server, std::string const& name, config::PluginSpec const& spec, std::uint16_t mtu)
         -> std::expected<std::size_t, std::string> {
         if (mtu < 1280 || mtu > 1500) return std::unexpected("plugin endpoint MTU must be 1280..1500");
         auto profile = relay::plugin::load_endpoint(spec);
         if (!profile) return std::unexpected(std::move(profile.error()));
-        auto link = pro::make_proxy_shared<relay::MeshLinkFacade, Link>(std::move(*profile), mtu);
+        auto link = pro::make_proxy_shared<relay::MeshLinkFacade, Link>(*profile, mtu);
         (void)link->network();
         if (link->failed()) return std::unexpected("plugin endpoint failed or returned an invalid network");
-        return server.add_mesh(std::move(link), mtu);
+        auto const& api = *(*profile)->api->endpoint;
+        auto status = api.size >= relay::plugin::status_size ? api.status : nullptr;
+        // The copied proxy owns the same Link (and therefore configuration).
+        relay::EndpointMonitor monitor{name, [link, status, cfg = (*profile)->configuration] {
+            using namespace relay::plugin;
+            relay::EndpointSnapshot result;
+            if (!link->failed()) result.network = link->network();
+            if (link->failed()) {
+                result.network.reset();
+                result.failed = true;
+            } else if (status) {
+                EndpointStatus data{status_abi, sizeof(EndpointStatus), 0, 0, 0};
+                auto rc = status(cfg, result.network ? result.network->revision : 0, &data);
+                if (rc == 1 && data.version == status_abi && data.size == sizeof(data)) {
+                    if (data.flags & status_latency) result.latency_ms = data.latency_ms;
+                    if (data.flags & status_peers) result.peers = data.peers;
+                    result.needs_login = (data.flags & status_login) != 0;
+                } else result.reporting_error = rc != 0;
+            }
+            return result;
+        }};
+        return server.add_mesh(std::move(link), mtu, std::move(monitor));
     }
 }

@@ -49,6 +49,19 @@ typedef struct nx_endpoint_network {
     uint8_t has_ipv4, has_ipv6, ipv4[4], ipv6[16];
 } nx_endpoint_network;
 
+/* Optional, read-only endpoint metrics. Host initializes version and size.
+   Write only fields that fit and set their flags. Never include credentials.
+   Called on the control thread, concurrently with workers. Do not perform I/O,
+   change state or retain the output. The revision is zero when disconnected. */
+#define NX_STATUS_ABI 1u
+#define NX_STATUS_LATENCY 1u
+#define NX_STATUS_PEERS 2u
+#define NX_STATUS_NEEDS_LOGIN 4u
+typedef struct nx_endpoint_status {
+    uint32_t version, size, flags;
+    uint32_t latency_ms, peers;
+} nx_endpoint_status;
+
 typedef void (*nx_endpoint_wake)(void *context);
 #define NX_ENDPOINT_ABI 2u
 typedef struct nx_endpoint_v2 {
@@ -75,6 +88,9 @@ typedef struct nx_endpoint_v2 {
        batch means the queue is drained; wake the worker on new arrivals. */
     int (*receive_batch)(void *configuration, uint32_t worker_id, uint64_t revision,
                          uint8_t *data, uint16_t mtu, uint16_t *lengths, size_t capacity);
+    /* 1 snapshot for this revision, 0 unavailable or stale, negative on
+       reporting error. Reporting failures do not terminate the data plane. */
+    int (*status)(void *configuration, uint64_t revision, nx_endpoint_status *out);
 } nx_endpoint_v2;
 
 #define NX_CRYPTO_ABI 1u

@@ -69,6 +69,7 @@ export namespace control_api {
         std::string detail;
         bool needs_login = false;
         std::string auth_url;
+        std::optional<std::uint64_t> network_revision;
     };
 
     struct GroupMetric {

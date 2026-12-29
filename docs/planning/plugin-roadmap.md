@@ -59,7 +59,7 @@ Linux glibc 发行内核采用 `-O3` 和 Full LTO，保留按需加载。取消 
 
 ## 下一步的协议控制
 
-对照本轮 sing-box testing 的 `experimental/libbox/command_client.go`，Tailscale 和 NetBird 都有按端点订阅状态的入口，登录与退出由独立命令处理。Nexus 的 `/v1/endpoints` 目前对插件端点默认显示 running。优先接入真实状态快照，再考虑命令。
+对照本轮 sing-box testing 的 `experimental/libbox/command_client.go`，Tailscale 和 NetBird 都有按端点订阅状态的入口，登录与退出由独立命令处理。Nexus 的 `/v1/endpoints` 已接入插件网络状态和可选的只读指标，变更命令留待后续实现。
 
 - 由插件实例按能力声明可查询状态和可执行操作。宿主负责鉴权、实例定位和网络代次。经现有控制通道返回，不增加插件监听端口。
 - 只读查询不触发登录或联网。变更操作需要显式授权，可取消，重载后不向旧实例提交。状态字段不得包含凭据。

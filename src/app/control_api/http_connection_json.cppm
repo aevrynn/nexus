@@ -127,6 +127,7 @@ export namespace control_api::http_detail {
             append_optional_text(out, ",\"role\":", e.role);
             append_optional_text(out, ",\"interface_name\":", e.interface_name);
             if (e.latency_ms) append_json_number(out, ",\"latency_ms\":", *e.latency_ms);
+            if (e.network_revision) append_json_number(out, ",\"network_revision\":", *e.network_revision);
             if (e.peers) append_json_number(out, ",\"peers\":", *e.peers);
             if (!e.addresses.empty()) {
                 out += ",\"addresses\":";

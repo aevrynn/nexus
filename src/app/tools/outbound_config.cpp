@@ -261,7 +261,7 @@ namespace cli {
             case config::EndpointKind::plugin: {
 #ifdef NEXUS_ENABLE_WIREGUARD
                 auto const& p = std::get<config::PluginEndpoint>(ep.config);
-                if (auto r = plugin_endpoint::prepare(server, p.spec, p.l3.mtu); !r) return configuration_error("plugin endpoint: ", r.error());
+                if (auto r = plugin_endpoint::prepare(server, ep.name, p.spec, p.l3.mtu); !r) return configuration_error("plugin endpoint: ", r.error());
                 break;
 #else
                 return std::unexpected("plugin endpoint requires mesh support");

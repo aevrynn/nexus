@@ -14,6 +14,7 @@ import struct
 import subprocess
 import tempfile
 
+from core_control_e2e import http_req
 from framed_udp import check_udp
 from bench_ss2022_udp import association
 from quic_loopback import echo, free_port, socks5_connect
@@ -379,6 +380,47 @@ async def run(binary):
         mesh = f'endpoints {{ plugin "mesh" {{ library "example"; options "mesh"; mtu 1420; }}; }}'
         await reject(binary, server, server_config(port, library) + mesh.replace("mtu 1420", "mtu 900"),
                      "endpoint mtu", "check")
+        # Read two independent endpoint instances in a single generation.
+        # An older ABI reports addresses without exposing its optional tail.
+        short = root / "short.so"
+        build_fixture(short, "-DSHORT_ENDPOINT")
+        token = root / "token"
+        token.write_text("plugin-control-test-local-only-12345")
+        token.chmod(0o600)
+        auth = {"Authorization": "Bearer " + token.read_text()}
+        control = free_port(socket.SOCK_STREAM)
+        proxy = free_port(socket.SOCK_STREAM)
+        while proxy == control:
+            proxy = free_port(socket.SOCK_STREAM)
+        client.write_text(f"""
+workers 1
+log {{ privacy "verbose"; }}
+control http-listen="{HOST}:{control}" bearer-token-file="{token}"
+libraries {{ library "example" path="{library}"; library "short" path="{short}"; }}
+inbounds {{ socks5 "local" {{ listen host="{HOST}" port={proxy}; authentication "none"; }} }}
+outbounds {{ direct "direct"; }}
+endpoints {{
+    plugin "mesh" {{ library "example"; options "mesh"; mtu 1420; }}
+    plugin "pending" {{ library "example"; options "login"; mtu 1420; }}
+    plugin "basic" {{ library "short"; options "mesh"; mtu 1420; }}
+}}
+routing {{ final "direct"; }}
+""")
+        async with running(binary, client, proxy):
+            path = "/v1/endpoints"
+            assert (await asyncio.to_thread(http_req, control, "GET", path))[0] == 401
+            code, _, body = await asyncio.to_thread(http_req, control, "GET", path, auth)
+            assert code == 200 and b"plugin-control-test" not in body, body
+            rows = {row["name"]: row for row in json.loads(body)["endpoints"]}
+            for name in ("mesh", "basic"):
+                row = rows[name]
+                assert row["state"] == "running" and row["addresses"] == ["10.99.2.1"], row
+                assert row["network_revision"] == 1, row
+            assert rows["mesh"]["peers"] == 0 and rows["mesh"]["latency_ms"] == 17, rows
+            assert "peers" not in rows["basic"] and "latency_ms" not in rows["basic"]
+            row = rows["pending"]
+            assert row["state"] == "needs_login" and row["needs_login"], row
+            assert "network_revision" not in row and "addresses" not in row and "auth_url" not in row
         # Exercise the actual L3 mux. The endpoint echoes two IP datagrams
         # in a single receive callback and never opens an upstream socket.
         proxy = free_port(socket.SOCK_STREAM)

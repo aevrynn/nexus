@@ -210,7 +210,7 @@ namespace relay {
         if (borrowed_outbounds) return std::unexpected("cannot share borrowed outbounds");
         outbounds.shrink_to_fit();
         shared_outbounds = SharedOutboundsHandle(new SharedOutbounds(
-            std::move(outbounds), max_bootstrap_index, tor_outbound_index, tor_config, config_generation));
+            std::move(outbounds), max_bootstrap_index, tor_outbound_index, tor_config, config_generation, std::move(endpoint_monitors)));
         outbounds.clear();
         return shared_outbounds;
     }

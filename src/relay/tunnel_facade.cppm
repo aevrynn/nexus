@@ -155,17 +155,21 @@ namespace relay {
     export class SharedOutbounds {
         friend class Server;
         std::vector<TunnelFactory> factories_;
+        std::vector<EndpointMonitor> monitors_;
         std::optional<std::size_t> max_bootstrap_index_;
         std::optional<std::size_t> tor_outbound_index_;
         std::optional<config::TorServiceConfig> tor_config_;
         std::uint64_t config_generation_ = 0;
         SharedOutbounds(std::vector<TunnelFactory> factories, std::optional<std::size_t> max_bootstrap_index,
             std::optional<std::size_t> tor_outbound_index, std::optional<config::TorServiceConfig> tor_config,
-            std::uint64_t config_generation) noexcept
-            : factories_(std::move(factories)), max_bootstrap_index_(max_bootstrap_index),
+            std::uint64_t config_generation, std::vector<EndpointMonitor> monitors) noexcept
+            : factories_(std::move(factories)), monitors_(std::move(monitors)), max_bootstrap_index_(max_bootstrap_index),
               tor_outbound_index_(tor_outbound_index), tor_config_(std::move(tor_config)), config_generation_(config_generation) {}
         [[nodiscard]] auto factories() const noexcept -> std::vector<TunnelFactory> const& { return factories_; }
     public:
+        // Same lifetime as the factories. No process-global name registry
+        // and no extra fields or dispatch in a tunnel or packet operation.
+        [[nodiscard]] auto endpoint_monitors() const noexcept -> std::span<EndpointMonitor const> { return monitors_; }
         SharedOutbounds() = default;
         SharedOutbounds(SharedOutbounds const&) = delete;
         auto operator=(SharedOutbounds const&) -> SharedOutbounds& = delete;

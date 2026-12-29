@@ -193,7 +193,7 @@ namespace relay::plugin {
             if (datagram && (datagram->version != NX_DATAGRAM_ABI || datagram->size < sizeof(nx_datagram_v1) || !datagram->send_batch))
                 return std::unexpected("invalid datagram plugin ABI");
             auto ep = api->endpoint;
-            if (!ep || ep->version != NX_ENDPOINT_ABI || ep->size < sizeof(nx_endpoint_v2) || !ep->network || !ep->failed || !ep->bind_worker || !ep->unbind_worker || !ep->send || !ep->receive_batch)
+            if (!ep || ep->version != NX_ENDPOINT_ABI || ep->size < offsetof(nx_endpoint_v2, receive_batch) + sizeof(ep->receive_batch) || !ep->network || !ep->failed || !ep->bind_worker || !ep->unbind_worker || !ep->send || !ep->receive_batch)
                 return std::unexpected("invalid endpoint plugin ABI");
         } else if ((stream && !nx_stream_valid(stream)) || !api->open || !api->close || !api->handshake ||
                    ((api->capabilities & NX_DECODE_IN_PLACE) && !api->decode)) {

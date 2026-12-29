@@ -154,6 +154,16 @@ export namespace cli::run_detail {
         return {};
     }
 
+    template<class Listeners>
+    auto active_endpoint_table(Listeners const& listeners, DnsMessageRuntime const& dns, relay::Server const* endpoint)
+        -> relay::SharedOutboundsHandle {
+        for (auto const& listener : listeners)
+            if (listener.server && listener.server->shared_outbounds_handle())
+                return listener.server->shared_outbounds_handle();
+        if (auto table = dns.shared_outbounds_handle()) return table;
+        return endpoint ? endpoint->shared_outbounds_handle() : relay::SharedOutboundsHandle{};
+    }
+
     template<class Listeners, class Udp, class Hy2, class Masque, class Tuic, class Tun>
     auto build_runtime_components(
         Listeners const& listeners,
@@ -165,7 +175,7 @@ export namespace cli::run_detail {
         Tuic const& tuic,
         Tun const& tun,
         cli::OpenVpnServerRuntime const* openvpn_servers = nullptr,
-        cli::EndpointSystemTunRuntime const* system_endpoints = nullptr) -> control_api::RuntimeComponents {
+        cli::EndpointSystemTunRuntime const* system_endpoints = nullptr, relay::Server const* endpoint = nullptr) -> control_api::RuntimeComponents {
         control_api::RuntimeComponents comp{};
         std::size_t tun_count = 0;
         bool ordinary_ok = true;
@@ -197,7 +207,8 @@ export namespace cli::run_detail {
         comp.tun.state = tun_count == 0 ? "disabled" : (tun_ok ? "running" : "degraded");
         if (tun_count > 0 && !tun_ok) comp.tun.detail = "tun-failed";
 
-        auto ep_health = capture_endpoint_runtime_health(masque, tun, openvpn_servers, system_endpoints);
+        auto ep_health = capture_endpoint_runtime_health(masque, tun, openvpn_servers, system_endpoints,
+            active_endpoint_table(listeners, dns_messages, endpoint));
         auto ep_rows = running ? build_endpoints_snapshot(*running, ep_health) : std::vector<control_api::EndpointStatusMetric>{};
         std::size_t const ep_count = ep_rows.size();
         auto bad_ep = std::ranges::find_if(ep_rows, [](auto const& r) { return r.state != "running"; });
@@ -226,9 +237,9 @@ export namespace cli::run_detail {
         Tun const& tun,
         ControlOperations const& operations,
         cli::OpenVpnServerRuntime const* openvpn_servers = nullptr,
-        cli::EndpointSystemTunRuntime const* system_endpoints = nullptr) -> control_api::RuntimeComponents {
+        cli::EndpointSystemTunRuntime const* system_endpoints = nullptr, relay::Server const* endpoint = nullptr) -> control_api::RuntimeComponents {
         auto comp = build_runtime_components(listeners, running, dns_messages, udp, hy2, masque, tuic, tun,
-            openvpn_servers, system_endpoints);
+            openvpn_servers, system_endpoints, endpoint);
         auto rs = operations.reload_status();
         publish_runtime_health({
             .active = true,

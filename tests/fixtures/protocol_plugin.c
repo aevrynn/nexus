@@ -5,6 +5,7 @@
 
 struct mesh_fixture {
     uint32_t role;
+    int login;
     nx_endpoint_wake wake;
     void *context;
     uint32_t worker;
@@ -63,9 +64,12 @@ static void *configure(const nx_host_v1 *host, uint32_t role, const char *option
     if (host->secure_random(sample, sizeof(sample)) || host->secure_random(NULL, 0) ||
         host->secure_random(NULL, 1) >= 0 || host->monotonic_ms() < start) return NULL;
     const char *expected = role == NX_INBOUND ? "server" : role == NX_ENDPOINT ? "mesh" : "client";
+    int login = role == NX_ENDPOINT && length == 5 && !memcmp(options, "login", 5);
+    if (login) expected = "login";
     if (length != strlen(expected) || memcmp(options, expected, length)) return NULL;
     uint32_t *config = calloc(1, role == NX_ENDPOINT ? sizeof(struct mesh_fixture) : sizeof(*config));
     if (config) *config = role;
+    if (config && login) ((struct mesh_fixture *)config)->login = 1;
     return config;
 }
 
@@ -160,6 +164,7 @@ static int result(void *s, int connected, uint8_t *out, size_t capacity, size_t 
 
 static int network(void *cfg, nx_endpoint_network *out) {
     if (*(uint32_t *)cfg != NX_ENDPOINT) return -1;
+    if (((struct mesh_fixture *)cfg)->login) return 0;
     *out = (nx_endpoint_network){.revision = 1, .has_ipv4 = 1, .ipv4 = {10, 99, 2, 1}};
     return 1;
 }
@@ -203,8 +208,24 @@ static int receive_batch(void *cfg, uint32_t worker, uint64_t revision, uint8_t 
     mesh->length = 0;
     return 2;
 }
+static int status(void *cfg, uint64_t revision, nx_endpoint_status *out) {
+    if (out->version != NX_STATUS_ABI || out->size < sizeof(*out)) return -1;
+    if (((struct mesh_fixture *)cfg)->login) {
+        out->flags = NX_STATUS_NEEDS_LOGIN;
+        return revision == 0 ? 1 : -1;
+    }
+    out->flags = NX_STATUS_LATENCY | NX_STATUS_PEERS;
+    out->latency_ms = 17;
+    out->peers = 0;
+    return revision == 1 ? 1 : -1;
+}
 static const nx_endpoint_v2 endpoint = {
-    NX_ENDPOINT_ABI, sizeof(nx_endpoint_v2), network, failed, bind_worker, unbind_worker, send_ip, receive_batch
+#ifdef SHORT_ENDPOINT
+    NX_ENDPOINT_ABI, offsetof(nx_endpoint_v2, status),
+#else
+    NX_ENDPOINT_ABI, sizeof(nx_endpoint_v2),
+#endif
+    network, failed, bind_worker, unbind_worker, send_ip, receive_batch, status
 };
 
 static int send_batch(void *cfg, uint32_t worker, uint64_t revision,
