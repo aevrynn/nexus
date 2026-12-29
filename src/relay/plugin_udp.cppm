@@ -53,6 +53,7 @@ export namespace relay::plugin::udp {
             std::unique_ptr<std::uint8_t[]> data;
             std::size_t capacity = 0;
             bool busy = false;
+            Block* next_pin = nullptr;
         };
         std::map<std::uint64_t, Block> active;
         using Node = decltype(active)::node_type;
@@ -60,7 +61,8 @@ export namespace relay::plugin::udp {
         std::uint64_t next = 1;
 
     public:
-        auto borrow(std::size_t capacity, UdpPacket& out) -> bool {
+        template<class View>
+        auto borrow(std::size_t capacity, View& out) -> bool {
             if (!next || !capacity || capacity > 65536) return false;
             auto found = std::ranges::find_if(idle, [capacity](Node const& b) { return b.mapped().capacity >= capacity; });
             Block* slot;
@@ -81,47 +83,95 @@ export namespace relay::plugin::udp {
             return true;
         }
 
-        auto release(std::uint64_t id, bool recycle) noexcept -> bool {
+        auto borrow_batch(std::span<std::size_t const> sizes, BlockLease* out) noexcept -> bool {
+            std::size_t count = 0;
+            try {
+                for (; count < sizes.size(); ++count)
+                    if (!borrow(sizes[count], out[count])) break;
+            } catch (...) {}
+            if (count == sizes.size()) return true;
+            while (count) release(out[--count].lease, true);
+            return false;
+        }
+
+        using Position = decltype(active)::iterator;
+        auto recycle(Position it, bool retain) noexcept -> void {
+            if (retain && idle.size() < pool_batch_max) {
+                try { idle.push_back(active.extract(it)); } catch (...) {}
+            } else active.erase(it);
+        }
+
+        auto release(std::uint64_t id, bool retain) noexcept -> bool {
             auto it = active.find(id);
             if (it == active.end() || it->second.busy) return false;
-            if (recycle && idle.size() < udp_batch_max) {
-                try { idle.push_back(active.extract(it)); } catch (...) {}
-            } else {
-                active.erase(it);
+            recycle(it, retain);
+            return true;
+        }
+
+        auto release_batch(std::span<std::uint64_t const> ids, bool retain) noexcept -> bool {
+            if (ids.size() > pool_batch_max) return false;
+            std::array<Position, pool_batch_max> slots;
+            std::size_t n = 0;
+            for (auto id : ids) {
+                auto it = active.find(id);
+                if (it == active.end() || it->second.busy) {
+                    while (n) slots[--n]->second.busy = false;
+                    return false;
+                }
+                it->second.busy = true;
+                slots[n++] = it;
+            }
+            while (n) {
+                auto it = slots[--n];
+                it->second.busy = false;
+                recycle(it, retain);
             }
             return true;
         }
 
         auto clear_idle() noexcept -> void { idle.clear(); }
 
-        auto unpin(std::span<UdpPacket const> packets) noexcept -> void {
-            for (auto const& packet : packets) active.find(packet.lease)->second.busy = false;
-        }
+        // Pinned map nodes cannot be released or moved until completion.
+        // Keep one intrusive chain per operation, independent of batch size.
+        struct Pins {
+            Block* head = nullptr;
+            Pins() = default;
+            Pins(Pins const&) = delete;
+            ~Pins() { clear(); }
+            auto clear() noexcept -> void {
+                while (head) {
+                    head->busy = false;
+                    head = std::exchange(head->next_pin, nullptr);
+                }
+            }
+        };
 
-        auto pin(std::span<UdpPacket const> packets, Channel const& channel, bool sending) noexcept -> bool {
-            std::size_t pinned = 0;
+        template<class Packet>
+        auto pin(std::span<Packet const> packets, Channel const* channel, bool sending, Pins& pins) noexcept -> bool {
             for (auto const& p : packets) {
                 auto it = active.find(p.lease);
                 auto const& b = p.buffer;
                 if (it == active.end() || it->second.busy || it->second.data.get() != b.base ||
-                    it->second.capacity != b.capacity || b.offset > b.capacity || b.length > b.capacity - b.offset) break;
-                if (sending) {
-                    if (!p.port || p.peer.family != channel.family || (p.peer.family == 4 && p.scope_id) ||
+                    it->second.capacity != b.capacity || b.offset > b.capacity || b.length > b.capacity - b.offset) return false;
+                if constexpr (std::same_as<Packet, BlockLease>) {
+                    if (sending ? !b.length : b.length == b.capacity - b.offset) return false;
+                } else if (sending) {
+                    if (!p.port || p.peer.family != channel->family || (p.peer.family == 4 && p.scope_id) ||
                         (p.segment_size && (packets.size() != 1 || p.segment_size >= b.length ||
-                                            b.length > 64u * p.segment_size))) break;
-                    auto max_size = channel.family == 4 ? 65507u : 65527u;
-                    if ((p.segment_size ? p.segment_size : b.length) > max_size) break;
-                } else if (b.capacity == b.offset || (channel.gro && b.capacity - b.offset < platform::kUdpGroBufferSize)) break;
+                                            b.length > 64u * p.segment_size))) return false;
+                    auto max_size = channel->family == 4 ? 65507u : 65527u;
+                    if ((p.segment_size ? p.segment_size : b.length) > max_size) return false;
+                } else if (b.capacity == b.offset || (channel->gro && b.capacity - b.offset < platform::kUdpGroBufferSize)) return false;
                 it->second.busy = true;
-                ++pinned;
+                it->second.next_pin = pins.head;
+                pins.head = &it->second;
             }
-            if (pinned == packets.size()) return true;
-            unpin(packets.first(pinned));
-            return false;
+            return true;
         }
     };
 
     struct Operation {
+        Pool::Pins pins;
         std::shared_ptr<Channel> channel;
         std::vector<UdpPacket> packets;
         UdpDone done;

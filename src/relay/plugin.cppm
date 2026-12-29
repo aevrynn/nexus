@@ -30,7 +30,6 @@ export namespace relay::plugin {
     inline constexpr auto status_size = offsetof(nx_endpoint_v2, status) + sizeof(nx_endpoint_v2::status);
     using DatagramView = nx_datagram_view;
     using DatagramApi = nx_datagram_v1;
-    using TaskScope = nx_task_scope;
     using TaskDone = nx_task_done;
     using TaskAddress = nx_ip_address;
     using Lifecycle = nx_lifecycle_v1;
@@ -40,23 +39,11 @@ export namespace relay::plugin {
     inline constexpr int task_ok = NX_TASK_OK, task_cancelled = NX_TASK_CANCELLED, task_stale = NX_TASK_STALE,
                          task_timeout = NX_TASK_TIMEOUT, task_failed = NX_TASK_FAILED;
 
-    // The host table forwards to the owning executor without exposing any
-    // C++ implementation type or scheduler object through the C ABI.
-    struct RuntimeScope {
-        auto opaque() noexcept -> TaskScope* { return reinterpret_cast<TaskScope*>(this); }
-        virtual auto submit(std::uint64_t, std::string_view, std::uint32_t, TaskDone, void*) noexcept -> std::uint64_t = 0;
-        virtual auto cancel(std::uint64_t) noexcept -> bool = 0;
-        virtual auto udp_open(std::uint64_t, std::uint8_t, std::uint32_t, std::uint16_t*) noexcept -> std::uint64_t = 0;
-        virtual auto udp_close(std::uint64_t) noexcept -> bool = 0;
-        virtual auto borrow(std::size_t, UdpPacket&) noexcept -> bool = 0;
-        virtual auto release(std::uint64_t) noexcept -> bool = 0;
-        virtual auto transfer(bool, std::uint64_t, std::uint64_t, std::span<UdpPacket const>,
-                              std::uint32_t, UdpDone, void*) noexcept -> std::uint64_t = 0;
-    protected:
-        ~RuntimeScope() = default;
-    };
-
-    inline thread_local RuntimeScope* active_scope = nullptr;
+    using BlockLease = nx_block_lease;
+    using SocketAddress = nx_socket_address;
+    using TcpDone = nx_tcp_done;
+    inline constexpr int task_eof = NX_TASK_EOF;
+    inline constexpr auto pool_batch_max = NX_POOL_BATCH_MAX;
 
     struct Profile {
         std::shared_ptr<Profile const> parent;

@@ -47,7 +47,7 @@ outbounds {
 routing { final "upstream"; }
 ```
 
-同一文件中只写一个 `libraries` 块。节点内直接填写路径会报错。`options` 是可选的 UTF-8 字符串，避免在其中内联秘密。出站默认只提供 TCP，设置 `udp #true` 时要求插件声明 `NX_DATAGRAMS`。两端都以 TCP 流为载体。UDP 使用流内数据报，地址和长度格式见 [DatagramFraming](../../src/net/socket/datagram_frame.cppm) 的 UoT 默认值。插件可将此格式转换成自身的线缆格式。原生 UDP 监听、系统 TUN 和连接复用尚未开放给第三方插件。
+同一文件中只写一个 `libraries` 块。节点内直接填写路径会报错。`options` 是可选的 UTF-8 字符串，避免在其中内联秘密。出站默认只提供 TCP，设置 `udp #true` 时要求插件声明 `NX_DATAGRAMS`。两端都以 TCP 流为载体。UDP 使用流内数据报，地址和长度格式见 [DatagramFraming](../../src/net/socket/datagram_frame.cppm) 的 UoT 默认值。插件可将此格式转换成自身的线缆格式。原生 UDP 监听使用任务域接口。系统 TUN 仍由宿主管理。
 
 ## 同库多协议和内置注册
 
@@ -169,3 +169,12 @@ Trojan、Shadowsocks、VLESS、TUIC 和 Hysteria 2 模块提供双向工厂，�
 | iOS ARM64 | `profile-embedded` 将选定协议编入 XCFramework 的 iOS 产物，由应用签名并嵌入 | 随应用和网络扩展一起更新 |
 
 两端均不分发 Linux 的独立协议模块，拒绝 `library` 的 `path`。使用内嵌 C API 的应用可以在检查配置前注册内置描述符，再通过 `builtin` 选择。注册只在当前进程生效，Android 管理进程的注册不会传给独立的 `nxp`。应用未编入的协议不能通过订阅补装。
+
+### 宿主任务域中的 TCP 与批量缓冲区
+
+从 `nx_runtime_v1` 表尾读取 `pool`、`tcp` 和 `udp` 的扩展前先校验字段末尾偏移、子表版本和大小。只在当前工作线程的任务域回调中使用。插件无需保存 C++ 对象或管理事件循环。
+
+- `nx_pool_v1` 一次租借或归还 1 到 32 个缓冲区。单块最多 65536 字节。批次失败时没有任何所有权转移。提交后直到完成回调开始前禁止访问或归还。UDP 与 TCP 共用租约。
+- `nx_tcp_v1` 提供本地监听、接收、直连 IP 拨号、分散读写、写半关闭与关闭。一个监听器最多挂起一个接收，每个流可同时挂起一次读和一次写。拨号沿用宿主直连套接字策略，配置了同步保护路径时拒绝拨号。域名由异步解析接口处理。
+- 读入各块尾部的可用空间，写出有效载荷。回调的字节数是已完成前缀，即使出错也要推进视图。遇到 `NX_TASK_EOF` 仍可向对端发送。切网时旧代次的监听器和流关闭，未完成任务返回 `NX_TASK_STALE`。
+- `nx_udp_v1.listen` 接收明确的本地 IP 和端口，不能覆盖宿主已指定的源地址或端口。传入端口 0 可由系统分配。现阶段仅提供无 scope ID 的地址。

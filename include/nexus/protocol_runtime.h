@@ -26,6 +26,12 @@ typedef struct nx_ip_address {
 typedef void (*nx_task_done)(void *user, uint64_t task, uint64_t generation,
                             int status, const nx_ip_address *addresses, size_t count);
 
+typedef struct nx_socket_address {
+    nx_ip_address ip;
+    uint16_t port; /* host order, zero selects a free listener port */
+    uint32_t scope_id;
+} nx_socket_address;
+
 #define NX_UDP_ABI 1u
 #define NX_UDP_BATCH_MAX 32u
 #define NX_UDP_GRO 1u
@@ -78,7 +84,59 @@ typedef struct nx_udp_v1 {
     uint64_t (*receive)(nx_task_scope *, uint64_t generation, uint64_t socket_id,
                         const nx_udp_packet *, size_t count, uint32_t timeout_ms,
                         nx_udp_done done, void *user);
+    /* Optional explicit local binding. Host binding policy takes precedence.
+       Only unscoped addresses are supported. Zero port selects a free port. */
+    uint64_t (*listen)(nx_task_scope *, uint64_t generation, const nx_socket_address *,
+                       uint32_t flags, uint16_t *port);
 } nx_udp_v1;
+
+/* Generic worker-local storage. A lease can back a UDP packet by copying
+   its id and view. Do not modify base, capacity or lease. Borrow and release
+   are all-or-nothing. A failed borrow leaves output unspecified and transfers
+   no ownership. A failed release leaves every lease with the caller. */
+#define NX_POOL_ABI 1u
+#define NX_POOL_BATCH_MAX 32u
+typedef struct nx_block_lease {
+    uint64_t lease;
+    nx_buffer buffer;
+} nx_block_lease;
+
+typedef struct nx_pool_v1 {
+    uint32_t version, size;
+    /* Each capacity is 1..65536, count is 1..NX_POOL_BATCH_MAX. */
+    int (*borrow)(nx_task_scope *, const size_t *capacities, nx_block_lease *out, size_t count);
+    /* Distinct idle leases only. Never access a submitted payload until its
+       completion. Release any outstanding storage by the end of drained. */
+    int (*release)(nx_task_scope *, const uint64_t *leases, size_t count);
+} nx_pool_v1;
+
+#define NX_TCP_ABI 1u
+#define NX_TASK_EOF 5
+/* Incoming connections and direct dials return a new stream id on success.
+   Transfer completions return the original stream id and the byte prefix
+   actually transferred, even on error. Do not replay that prefix. */
+typedef void (*nx_tcp_done)(void *user, uint64_t task, uint64_t generation,
+                            int status, uint64_t stream, size_t bytes);
+typedef struct nx_tcp_v1 {
+    uint32_t version, size;
+    uint64_t (*listen)(nx_task_scope *, uint64_t generation, const nx_socket_address *, uint16_t *port);
+    uint64_t (*accept)(nx_task_scope *, uint64_t generation, uint64_t listener,
+                       uint32_t timeout_ms, nx_tcp_done, void *user);
+    uint64_t (*dial)(nx_task_scope *, uint64_t generation, const nx_socket_address *,
+                     uint32_t timeout_ms, nx_tcp_done, void *user);
+    /* One accept per listener, one read and one write per stream. Descriptors
+       are copied on submission. All referenced storage stays pinned until
+       completion. Read into tailroom and write the payload in array order.
+       Advance the caller's views by bytes. Each call can complete partially.
+       Count is 1..NX_POOL_BATCH_MAX. Timeout must be positive. */
+    uint64_t (*read)(nx_task_scope *, uint64_t generation, uint64_t stream,
+                     const nx_block_lease *, size_t count, uint32_t timeout_ms, nx_tcp_done, void *user);
+    uint64_t (*write)(nx_task_scope *, uint64_t generation, uint64_t stream,
+                      const nx_block_lease *, size_t count, uint32_t timeout_ms, nx_tcp_done, void *user);
+    /* Reject half-close while a write is pending. Reads remain available. */
+    int (*shutdown_write)(nx_task_scope *, uint64_t stream);
+    int (*close)(nx_task_scope *, uint64_t stream_or_listener);
+} nx_tcp_v1;
 
 typedef struct nx_runtime_v1 {
     uint32_t version, size;
@@ -98,6 +156,9 @@ typedef struct nx_runtime_v1 {
     int (*cancel)(nx_task_scope *scope, uint64_t task);
     /* Check runtime size before reading this optional tail. */
     const nx_udp_v1 *udp;
+    /* Optional tail. Check size and NX_POOL_ABI before use. */
+    const nx_pool_v1 *pool;
+    const nx_tcp_v1 *tcp;
 } nx_runtime_v1;
 
 /* One scope per configured identity and active relay worker. Different

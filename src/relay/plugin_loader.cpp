@@ -76,46 +76,7 @@ namespace relay::plugin {
         };
     }
 
-    static auto owns(nx_task_scope* scope) noexcept -> bool {
-        return active_scope && active_scope->opaque() == scope;
-    }
-
-    template<bool send>
-    static auto transfer(nx_task_scope* scope, std::uint64_t generation, std::uint64_t socket,
-                         nx_udp_packet const* packets, std::size_t count, std::uint32_t timeout,
-                         nx_udp_done done, void* user) noexcept -> std::uint64_t {
-        if (!owns(scope) || !packets || !count || count > udp_batch_max || !timeout || !done) return 0;
-        return active_scope->transfer(send, generation, socket, {packets, count}, timeout, done, user);
-    }
-
-    static constexpr nx_udp_v1 udp_services{
-        NX_UDP_ABI, sizeof(nx_udp_v1),
-        [](nx_task_scope* s, std::uint64_t generation, std::uint8_t family,
-           std::uint32_t flags, std::uint16_t* port) noexcept -> std::uint64_t {
-            return owns(s) ? active_scope->udp_open(generation, family, flags, port) : 0;
-        },
-        [](nx_task_scope* s, std::uint64_t id) noexcept -> int { return owns(s) && active_scope->udp_close(id); },
-        [](nx_task_scope* s, std::size_t cap, nx_udp_packet* out) noexcept -> int {
-            return owns(s) && out && active_scope->borrow(cap, *out);
-        },
-        [](nx_task_scope* s, std::uint64_t id) noexcept -> int { return owns(s) && active_scope->release(id); },
-        transfer<true>, transfer<false>
-    };
-
-    static constexpr nx_runtime_v1 runtime_services{
-        NX_RUNTIME_ABI, sizeof(nx_runtime_v1),
-        [](nx_task_scope* scope, std::uint64_t generation, char const* name, std::size_t length, std::uint32_t timeout,
-           nx_task_done done, void* user) noexcept -> std::uint64_t {
-            if (!owns(scope) || !name || !length || length > 254 || !timeout) return 0;
-            return active_scope->submit(generation, {name, length}, timeout, done, user);
-        },
-        [](nx_task_scope* scope, std::uint64_t generation, std::uint32_t delay, nx_task_done done, void* user) noexcept -> std::uint64_t {
-            return owns(scope) ? active_scope->submit(generation, {}, delay, done, user) : 0;
-        },
-        [](nx_task_scope* scope, std::uint64_t id) noexcept -> int {
-            return owns(scope) && active_scope->cancel(id);
-        }, &udp_services
-    };
+    extern "C" const nx_runtime_v1 nexus_host_runtime;
 
     static constexpr nx_host_v1 services{
         NX_HOST_ABI, sizeof(nx_host_v1),
@@ -128,7 +89,7 @@ namespace relay::plugin {
             if (!out) return -1;
             return platform::secure_random(std::as_writable_bytes(std::span(out, length))) ? 0 : -1;
         },
-        &crypto_services, &runtime_services,
+        &crypto_services, &nexus_host_runtime,
     };
 
     // Native code can retain thread-local destructors beyond the last profile.

@@ -101,7 +101,9 @@ static void start(void *cfg, nx_task_scope *scope, uint64_t gen) {
     if (!u->release(scope, old) || !u->borrow(scope, 16, &probe) || u->release(scope, old) ||
         !u->release(scope, probe.lease)) abort();
     if (u->open(scope, gen, 7, 0, NULL) || u->open(scope, gen + 1, 4, 0, NULL)) abort();
-    s->socket = u->open(scope, gen, 4, s->gro, &s->port);
+    nx_socket_address local = {.ip = {.family = 4, .bytes = {127,0,0,1}}};
+    if (!u->listen || u->listen(scope, gen+1, &local, 0, NULL)) abort();
+    s->socket = u->listen(scope, gen, &local, s->gro, &s->port);
     if (!s->socket || !s->port) abort();
     for (size_t i = 0; i < 4; ++i)
         if (!u->borrow(scope, 65536, &s->receive[i])) abort();

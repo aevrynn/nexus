@@ -1,0 +1,157 @@
+/* In-process host stream and pool checks. All traffic stays on loopback. */
+#include <nexus/protocol_plugin.h>
+#include <stdlib.h>
+#include <string.h>
+
+struct state {
+    const nx_runtime_v1 *rt;
+    const nx_tcp_v1 *tcp;
+    nx_task_scope *scope;
+    nx_block_lease views[4];
+    uint64_t ids[4], listener, accept, dial, client, server, read, write, eof, pending;
+    size_t sent, received;
+    unsigned flags;
+};
+
+static void complete(void *, uint64_t, uint64_t, int, uint64_t, size_t);
+
+static uint64_t transfer(struct state *s, int write) {
+    size_t offset = write ? s->sent : s->received;
+    nx_block_lease *base = s->views + (write ? 0 : 2);
+    size_t i = offset >= 3;
+    if (write)
+        return s->tcp->write(s->scope, 1, s->client, base+i, 2-i, 3000, complete, s);
+    return s->tcp->read(s->scope, 1, s->server, base+i, 2-i, 3000, complete, s);
+}
+
+static void complete(void *user, uint64_t task, uint64_t gen, int status, uint64_t stream, size_t n) {
+    struct state *s = user;
+    const nx_tcp_v1 *tcp = s->tcp;
+    if (s->rt->cancel(s->scope, task) || gen != 1) abort();
+    if (task == s->pending) {
+        if (status != NX_TASK_STALE || stream || n) abort();
+        s->flags |= 4;
+        return;
+    }
+    if (task == s->eof) {
+        if (status != NX_TASK_EOF || n || stream != s->server) abort();
+        s->flags |= 2;
+        return;
+    }
+    if (status != NX_TASK_OK || !stream) abort();
+    if (task == s->accept || task == s->dial) {
+        if (n) abort();
+        if (task == s->accept) s->server = stream;
+        else s->client = stream;
+        if (!s->client || !s->server) return;
+        s->read = transfer(s, 0);
+        s->write = transfer(s, 1);
+        if (!s->read || !s->write || transfer(s, 0) || transfer(s, 1) ||
+            tcp->shutdown_write(s->scope, s->client) || s->rt->pool->release(s->scope, s->ids, 4)) abort();
+        return;
+    }
+    int writing = task == s->write;
+    if ((!writing && task != s->read) || !n || stream != (writing ? s->client : s->server)) abort();
+    size_t *progress = writing ? &s->sent : &s->received;
+    if (n > 6 - *progress) abort();
+    while (n) {
+        nx_buffer *b = &s->views[(writing ? 0 : 2) + (*progress >= 3)].buffer;
+        size_t take = 3 - *progress % 3;
+        if (take > n) take = n;
+        if (writing) {
+            if (!nx_buffer_consume(b, take)) abort();
+        } else {
+            if (memcmp(b->base + b->offset + b->length, "abcdef" + *progress, take)) abort();
+            b->length += take;
+        }
+        *progress += take;
+        n -= take;
+    }
+    if (*progress < 6) {
+        uint64_t id = transfer(s, writing);
+        if (!id) abort();
+        if (writing) s->write = id;
+        else s->read = id;
+    } else if (writing) {
+        if (!tcp->shutdown_write(s->scope, stream) || tcp->shutdown_write(s->scope, stream)) abort();
+        s->flags |= 1;
+    } else {
+        s->views[2].buffer.length = 0;
+        s->eof = tcp->read(s->scope, 1, stream, s->views+2, 1, 3000, complete, s);
+        if (!s->eof) abort();
+        s->pending = tcp->accept(s->scope, 1, s->listener, 60000, complete, s);
+        if (!s->pending) abort();
+    }
+}
+
+static void start(void *cfg, nx_task_scope *scope, uint64_t gen) {
+    struct state *s = cfg;
+    s->scope = scope;
+    const nx_pool_v1 *pool = s->rt->pool;
+    const nx_tcp_v1 *tcp = s->tcp;
+    size_t sizes[] = {3,3,3,0};
+    if (pool->borrow(scope, sizes, s->views, 4) || pool->borrow(scope, sizes, s->views, 0) ||
+        pool->borrow(scope, sizes, s->views, NX_POOL_BATCH_MAX+1)) abort();
+    sizes[3] = 3;
+    if (!pool->borrow(scope, sizes, s->views, 4)) abort();
+    for (size_t i=0; i<4; ++i) {
+        s->ids[i] = s->views[i].lease;
+        nx_buffer *b = &s->views[i].buffer;
+        b->offset = b->capacity - 3;
+        if (i < 2) memcpy(nx_buffer_append(b, 3), "abcdef" + 3*i, 3);
+    }
+    uint64_t dup[] = {s->ids[0], s->ids[0]};
+    if (pool->release(scope, dup, 2)) abort();
+    nx_socket_address local = {.ip = {.family = 4, .bytes = {127,0,0,1}}};
+    if (tcp->listen(scope, gen+1, &local, NULL) || tcp->dial(scope, gen, &local, 3000, complete, s)) abort();
+    s->listener = tcp->listen(scope, gen, &local, &local.port);
+    if (!s->listener || !local.port) abort();
+    s->accept = tcp->accept(scope, gen, s->listener, 3000, complete, s);
+    s->dial = tcp->dial(scope, gen, &local, 3000, complete, s);
+    if (!s->accept || !s->dial || tcp->accept(scope, gen, s->listener, 3000, complete, s)) abort();
+}
+static void changed(void *cfg, nx_task_scope *scope, uint64_t gen) {
+    struct state *s = cfg;
+    if (gen != 2 || s->tcp->close(scope, s->listener) || s->tcp->close(scope, s->server) ||
+        s->tcp->close(scope, s->client)) abort();
+}
+static void stop(void *cfg, nx_task_scope *scope) {
+    struct state *s = cfg;
+    if (!s->rt->pool->release(scope, s->ids, 4) || s->rt->pool->release(scope, s->ids, 4)) abort();
+}
+static void drained(void *cfg, nx_task_scope *scope) {
+    struct state *s = cfg;
+    if (s->flags != 7 || s->scope != scope) abort();
+}
+static void *configure(const nx_host_v1 *host, uint32_t role, const char *options, size_t length) {
+    (void)options; (void)length;
+    const nx_runtime_v1 *r = host->runtime;
+    if (role != NX_INBOUND || !r || r->size < sizeof(*r) || !r->tcp || !r->pool ||
+        r->tcp->version != NX_TCP_ABI || r->pool->version != NX_POOL_ABI) return NULL;
+    struct state *s = calloc(1, sizeof(*s));
+    if (s) { s->tcp = r->tcp; s->rt = r; }
+    return s;
+}
+static void *open_session(const void *cfg) {
+    unsigned *v = malloc(sizeof(*v));
+    if (v) *v = ((const struct state *)cfg)->flags;
+    return v;
+}
+static int handshake(void *session, nx_destination *dst, uint8_t *buf, size_t cap, size_t n, size_t *count) {
+    (void)dst; (void)cap; (void)n;
+    unsigned *v = session;
+    if (*v > 255) return -1;
+    *buf = (uint8_t)*v;
+    *v = 256;
+    *count = 1;
+    return NX_WRITE;
+}
+NX_PROTOCOL_EXPORT const nx_protocol_v3 *nexus_protocol(void) {
+    static const nx_lifecycle_v1 life = {NX_RUNTIME_ABI, sizeof(nx_lifecycle_v1), start, changed, stop, drained};
+    static const nx_protocol_v3 api = {
+        .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v3), .capabilities = NX_INBOUND,
+        .configure = configure, .release = free, .open = open_session, .close = free,
+        .handshake = handshake, .handshake_capacity = 1, .lifecycle = &life
+    };
+    return &api;
+}

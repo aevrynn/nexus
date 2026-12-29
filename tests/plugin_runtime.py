@@ -58,16 +58,17 @@ async def verify_runtime(binary, root: Path, build, config, running, reject):
 
     # UDP loopback exercises batch I/O, segmentation, lease ownership,
     # explicit cancellation, a real timeout and outstanding reads at reset/stop.
-    udp = root / "udp-runtime.so"
-    source = Path(__file__).resolve().parent / "fixtures" / "protocol_udp.c"
-    cc = await asyncio.create_subprocess_exec(os.environ.get("CC", "cc"), "-std=c11", "-Wall",
-        "-Wextra", "-Werror", "-fPIC", "-shared", "-I", source.parents[2] / "include",
-        source, "-o", udp)
-    assert await cc.wait() == 0
-    udp_config = text.replace(str(library), str(udp)).replace('user-limits { user "tester" connections=8; }', '')
-    for mode in ("batch", "gro"):
-        cfg.write_text(udp_config.replace('options "server"', f'options "{mode}"'))
-        async with running(binary, cfg, listener):
-            await wait_flags(3)
-            await notify_network_change()
-            await wait_flags(7)
+    for protocol, modes in (("tcp", ["stream"]), ("udp", ["batch", "gro"])):
+        lib = root / f"{protocol}-runtime.so"
+        source = Path(__file__).resolve().parent / "fixtures" / f"protocol_{protocol}.c"
+        cc = await asyncio.create_subprocess_exec(os.environ.get("CC", "cc"), "-std=c11", "-Wall",
+            "-Wextra", "-Werror", "-fPIC", "-shared", "-I", source.parents[2] / "include",
+            source, "-o", lib)
+        assert await cc.wait() == 0
+        base = text.replace(str(library), str(lib)).replace('user-limits { user "tester" connections=8; }', '')
+        for mode in modes:
+            cfg.write_text(base.replace('options "server"', f'options "{mode}"'))
+            async with running(binary, cfg, listener):
+                await wait_flags(3)
+                await notify_network_change()
+                await wait_flags(7)
