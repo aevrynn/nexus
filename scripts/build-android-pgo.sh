@@ -65,7 +65,7 @@ assert {"client-only", "snell", "openconnect", "tun-inbound"} <= set(info["featu
 cat > "$work/plugin.kdl" <<'KDL'
 libraries { library "external" path="/tmp/plugin.so"; }
 inbounds { socks5 "local" { listen host="127.0.0.1" port=1080; authentication "none"; } }
-outbounds { plugin "external" { server host="127.0.0.1" port=1081; library "external"; } }
+outbounds { direct "direct"; plugin "external" { server host="127.0.0.1" port=1081; library "external"; } }
 routing { final "external"; }
 KDL
 if "$qemu" -L "$work/sysroot" "$out" check -c "$work/plugin.kdl" >check.log 2>&1; then
