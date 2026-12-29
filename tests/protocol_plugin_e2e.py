@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 
 from core_control_e2e import http_req
+from plugin_actions import verify_actions
 from framed_udp import check_udp
 from bench_ss2022_udp import association
 from quic_loopback import echo, free_port, socks5_connect
@@ -421,6 +422,7 @@ routing {{ final "direct"; }}
             row = rows["pending"]
             assert row["state"] == "needs_login" and row["needs_login"], row
             assert "network_revision" not in row and "addresses" not in row and "auth_url" not in row
+            await verify_actions(control, auth)
         # Exercise the actual L3 mux. The endpoint echoes two IP datagrams
         # in a single receive callback and never opens an upstream socket.
         proxy = free_port(socket.SOCK_STREAM)

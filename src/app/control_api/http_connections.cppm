@@ -4,6 +4,51 @@ import control_api.http_format;
 import control_api.http_stream;
 
 export namespace control_api::http_detail {
+    // Mutations require a complete snapshot identity. Reject unknown, missing
+    // and repeated fields rather than accepting ambiguous commands.
+    inline auto handle_endpoint_action(std::string_view body, StreamCommandFn command) -> std::string {
+        constexpr std::array<std::string_view, 5> keys{"name","action","instance","control_generation","network_revision"};
+        std::array<std::string, keys.size()> values;
+        std::size_t pos = 0;
+        auto take = [&](char c) {
+            skip_json_ws(body, pos);
+            if (pos == body.size() || body[pos] != c) return false;
+            ++pos;
+            return true;
+        };
+        auto invalid = [] { return json_error(400, "Bad Request", "invalid-action", "expected endpoint action and snapshot identity"); };
+        if (body.size() > 4096 || !take('{')) return invalid();
+        std::string key;
+        for (std::size_t i = 0; i < keys.size(); ++i) {
+            if ((i && !take(',')) || !parse_json_string_at(body, pos, key) || !take(':')) return invalid();
+            auto field = std::ranges::find(keys, key);
+            if (field == keys.end()) return invalid();
+            auto& value = values[field - keys.begin()];
+            if (!value.empty()) return invalid();
+            skip_json_ws(body, pos);
+            if (key == "network_revision" && pos < body.size() && body[pos] != '"') {
+                auto start = pos;
+                while (pos < body.size() && body[pos] >= '0' && body[pos] <= '9') ++pos;
+                value = body.substr(start, pos - start);
+                if (value.size() > 1 && value.front() == '0') return invalid();
+            } else if (!parse_json_string_at(body, pos, value)) return invalid();
+            if (value.empty() || value.find('\0') != std::string::npos) return invalid();
+        }
+        if (!take('}')) return invalid();
+        skip_json_ws(body, pos);
+        if (pos != body.size()) return invalid();
+        std::array<std::string_view, 6> args{"endpoint-action", values[0], values[1], values[2], values[3], values[4]};
+        auto result = command(args);
+        if (!result) {
+            auto const& e = result.error();
+            if (e == "unknown-endpoint") return json_error(404, "Not Found", e, e);
+            if (e == "invalid-revision") return invalid();
+            if (e == "permission-denied") return json_error(403, "Forbidden", e, e);
+            return json_error(409, "Conflict", e, e);
+        }
+        return build_http_response(202, "Accepted", "application/json", "{\"accepted\":true}\n");
+    }
+
     // Validate the entire confirmation snapshot before enqueueing any closes.
     inline auto parse_connection_ids(std::string_view body) -> std::optional<std::vector<std::string>> {
         std::size_t pos = 0;

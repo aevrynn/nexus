@@ -376,6 +376,8 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
     };
     auto notify_network = make_network_notifier(listeners, listener_reload.retired_tcp, host.endpoint_server, tun, dns_messages);
     auto manage=[&](cli::ControlRole role,std::span<std::string_view const> command,bool http_mode=false) -> std::expected<std::string,std::string> {
+        if (command.front()=="endpoint-action") return endpoint_action(command, role == cli::ControlRole::administrator,
+            control_operations, control.instance(), active_endpoint_table(listeners, dns_messages, host.endpoint_server.get()));
         if (command.front()=="log-level") return logs.control(role==cli::ControlRole::administrator,command.subspan(1));
         if (command.front()=="logs") return role==cli::ControlRole::administrator ? logs.control_logs(command.subspan(1),http_mode) : std::unexpected("permission-denied");
         auto generation=listener_reload.tcp_admission ? std::optional(listener_reload.listener_generation) : std::nullopt;

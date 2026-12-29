@@ -16,6 +16,12 @@ export namespace relay::plugin {
     using EndpointStatus = nx_endpoint_status;
     inline constexpr auto status_abi = NX_STATUS_ABI;
     inline constexpr auto status_latency = NX_STATUS_LATENCY, status_peers = NX_STATUS_PEERS, status_login = NX_STATUS_NEEDS_LOGIN;
+    inline constexpr auto status_pending = NX_STATUS_PENDING;
+    inline constexpr auto command_size = offsetof(nx_endpoint_v2, command) + sizeof(nx_endpoint_v2::command);
+    inline constexpr auto endpoint_actions = std::array{
+        std::pair{"reconnect", NX_ENDPOINT_RECONNECT}, std::pair{"login", NX_ENDPOINT_LOGIN},
+        std::pair{"logout", NX_ENDPOINT_LOGOUT}, std::pair{"cancel", NX_ENDPOINT_CANCEL}};
+    inline constexpr int accepted = NX_ACTION_ACCEPTED, busy = NX_ACTION_BUSY, stale = NX_ACTION_STALE, unavailable = NX_ACTION_UNAVAILABLE;
     inline constexpr auto status_size = offsetof(nx_endpoint_v2, status) + sizeof(nx_endpoint_v2::status);
     using DatagramView = nx_datagram_view;
     using DatagramApi = nx_datagram_v1;
@@ -32,7 +38,11 @@ export namespace relay::plugin {
         Profile(nx_protocol_v3 const* table, void* cfg, std::uint32_t handshake, std::uint32_t result)
             : api(table), configuration(cfg), handshake_capacity(handshake), result_capacity(result) {}
         Profile(Profile const&) = delete;
-        ~Profile() { api->release(configuration); }
+        void (*stop_endpoint)(void*) = nullptr;
+        ~Profile() {
+            if (stop_endpoint) stop_endpoint(configuration);
+            api->release(configuration);
+        }
     };
     using Handle = std::shared_ptr<Profile const>;
     auto load(config::PluginSpec const&, bool inbound, bool udp) -> std::expected<Handle, std::string>;

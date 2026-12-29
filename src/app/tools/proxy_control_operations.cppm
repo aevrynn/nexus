@@ -262,7 +262,7 @@ export namespace cli::run_detail {
     public:
         enum class EventKind {
             reload_queued, reload_succeeded, reload_failed, selector_changed,
-            close_queued, cache_cleared, network_changed, probe_triggered, mode_changed
+            close_queued, cache_cleared, network_changed, probe_triggered, mode_changed, endpoint_action
         };
 
     private:
@@ -324,6 +324,7 @@ export namespace cli::run_detail {
             case EventKind::cache_cleared: return "cache-cleared";
             case EventKind::network_changed: return "network-changed";
             case EventKind::probe_triggered: return "probe-triggered";
+            case EventKind::endpoint_action: return "endpoint-action";
             case EventKind::mode_changed: return "mode-changed";
             }
             std::unreachable();

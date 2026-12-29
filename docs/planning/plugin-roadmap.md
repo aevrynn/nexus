@@ -59,8 +59,26 @@ Linux glibc 发行内核采用 `-O3` 和 Full LTO，保留按需加载。取消 
 
 ## 下一步的协议控制
 
-对照本轮 sing-box testing 的 `experimental/libbox/command_client.go`，Tailscale 和 NetBird 都有按端点订阅状态的入口，登录与退出由独立命令处理。Nexus 的 `/v1/endpoints` 已接入插件网络状态和可选的只读指标，变更命令留待后续实现。
+对照本轮 sing-box testing 的 `experimental/libbox/command_client.go`，Tailscale 和 NetBird 都有按端点订阅状态的入口，登录与退出由独立命令处理。Nexus 的 `/v1/endpoints` 已接入插件网络状态和可选的只读指标，控制面已支持按实例提交登录、退出、重连和取消。插件自行声明支持范围。
 
 - 由插件实例按能力声明可查询状态和可执行操作。宿主负责鉴权、实例定位和网络代次。经现有控制通道返回，不增加插件监听端口。
 - 只读查询不触发登录或联网。变更操作需要显式授权，可取消，重载后不向旧实例提交。状态字段不得包含凭据。
 - 管理客户端按实际能力展示入口，协议专属逻辑留在模块。验证断网、重新认证、重载、取消和退出时的状态变化。
+
+
+## 上游能力对照与后续顺序
+
+本轮核对的 [sing-box testing](https://github.com/SagerNet/sing-box/tree/1914b7044e237153661c19205a4f9f9fc525354d) 与上轮相同。以下按实际用途安排，尚未实现的条目不构成公共 ABI 承诺。
+
+| 优先级 | 源码依据 | Nexus 候选能力 |
+| --- | --- | --- |
+| 1 | `adapter/lifecycle.go` 的 Scope，`adapter/network.go` 的 InterfaceUpdateListener | 把异步任务绑定到配置实例。支持网络变更通知、停止新任务、取消和排空后释放。 |
+| 2 | `experimental/libbox/command_client.go` 的状态订阅、出口选择和 Ping | 通过已有事件流订阅状态变化，支持按身份列出可用出口和取消探测。避免重复登录。 |
+| 3 | `adapter/outbound.go` 的 ParameterizedOutbound、IdleConnectionKeeper | 派生轻量出站视图，区分共享会话与每个出口的路由状态，按需回收空闲连接。 |
+| 4 | `adapter/dns.go` 的 ExchangeAsync、Reset 和首选域名 | 插件调用宿主异步 DNS，显式传入网络代次和取消句柄，阻止解析循环。 |
+
+## 下一批 Linux 模块候选
+
+先验证 Trojan 双向工厂与专属编解码器，宿主保留 TLS、gRPC 和多路复用。其次是 TUIC 客户端会话和 Hysteria 2 出站连接池。两者入站与专用监听器及工作线程关联，待启动和排空接口稳定后再迁移。验证项包括 0-RTT、分层拨号、端口跳跃、UDP 和退出时连接池清理。WireGuard 与 Tailscale 共享底层，Shadowsocks 关联原生 UDP 运行时，暂缓拆分。
+
+官方同构建模块与第三方 C 插件使用不同接口。拆分工厂不会自动赋予第三方插件 QUIC 访问能力。

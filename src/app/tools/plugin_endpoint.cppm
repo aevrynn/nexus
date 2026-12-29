@@ -236,11 +236,34 @@ export namespace cli::plugin_endpoint {
                 if (rc == 1 && data.version == status_abi && data.size == sizeof(data)) {
                     if (data.flags & status_latency) result.latency_ms = data.latency_ms;
                     if (data.flags & status_peers) result.peers = data.peers;
+                    result.pending = (data.flags & status_pending) != 0;
                     result.needs_login = (data.flags & status_login) != 0;
                 } else result.reporting_error = rc != 0;
             }
             return result;
         }};
+        using namespace relay::plugin;
+        if (api.size >= command_size && api.command && api.actions) {
+            for (auto [label, bit] : endpoint_actions)
+                if (api.actions & bit) monitor.actions.emplace_back(label);
+            monitor.command = [link, cfg = (*profile)->configuration, mask = api.actions, submit = api.command]
+                (std::string_view action, std::uint64_t revision) -> std::expected<void, std::string> {
+                for (auto [label, bit] : endpoint_actions) {
+                    if (!(bit & mask) || action != label) continue;
+                    auto network = link->network();
+                    if (link->failed()) return std::unexpected("endpoint-failed");
+                    if (revision != (network ? network->revision : 0)) return std::unexpected("stale-network");
+                    switch (submit(cfg, bit, revision)) {
+                    case accepted: return {};
+                    case busy: return std::unexpected("endpoint-busy");
+                    case stale: return std::unexpected("stale-network");
+                    case unavailable: return std::unexpected("action-unavailable");
+                    default: return std::unexpected("endpoint-action-failed");
+                    }
+                }
+                return std::unexpected("action-unavailable");
+            };
+        }
         return server.add_mesh(std::move(link), mtu, std::move(monitor));
     }
 }

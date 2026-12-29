@@ -2,6 +2,7 @@
 export module cli.proxy_http_endpoints;
 import std;
 import cli.endpoint_system_tun;
+import cli.proxy_control_operations;
 import cli.openvpn_server;
 import cli.tailscale_outbound;
 import config;
@@ -11,6 +12,31 @@ import control_api;
 import control_api.types;
 
 export namespace cli::run_detail {
+    inline auto endpoint_action(std::span<std::string_view const> args, bool admin,
+        ControlOperations& operations, std::string_view instance, relay::SharedOutboundsHandle table)
+        -> std::expected<std::string, std::string> {
+        if (!admin) return std::unexpected("permission-denied");
+        if (args.size() != 6) return std::unexpected("invalid-action");
+        if (operations.pending()) return std::unexpected("reload-busy");
+        if (args[3] != operations.resolve_instance(instance)) return std::unexpected("stale-instance");
+        if (args[4] != std::to_string(operations.generation())) return std::unexpected("stale-generation");
+        std::uint64_t revision{};
+        auto text = args[5];
+        if (text.empty()) return std::unexpected("invalid-revision");
+        auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), revision);
+        if (ec != std::errc{} || end != text.data() + text.size()) return std::unexpected("invalid-revision");
+        if (table) for (auto const& monitor : table->endpoint_monitors()) {
+            if (monitor.name != args[1]) continue;
+            if (!monitor.command) return std::unexpected("action-unavailable");
+            auto result = monitor.command(args[2], revision);
+            if (!result) return std::unexpected(std::move(result.error()));
+            operations.published();
+            operations.record(ControlOperations::EventKind::endpoint_action);
+            return "accepted";
+        }
+        return std::unexpected("unknown-endpoint");
+    }
+
     struct EndpointRuntimeHealth {
         std::vector<bool> masque_server_healthy;
         std::vector<std::uint16_t> masque_server_ports;
@@ -92,6 +118,9 @@ namespace cli::run_detail {
                     break;
                 }
                 auto status = monitors.front().snapshot();
+                if (!status.failed)
+                    for (auto action : monitors.front().actions) item.actions.emplace_back(action);
+                item.pending = status.pending;
                 monitors = monitors.subspan(1);
                 item.needs_login = status.needs_login;
                 item.state = status.failed ? "failed" : status.reporting_error ? "degraded" :

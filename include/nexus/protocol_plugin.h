@@ -57,6 +57,20 @@ typedef struct nx_endpoint_network {
 #define NX_STATUS_LATENCY 1u
 #define NX_STATUS_PEERS 2u
 #define NX_STATUS_NEEDS_LOGIN 4u
+#define NX_STATUS_PENDING 8u
+
+/* Optional per-instance endpoint control. Each action is one bit. The host
+   serializes commands on the control thread. Callbacks must only enqueue work
+   or change local state, never wait for network I/O. Check revision again
+   before accepting work. Cancel pending work before releasing configuration. */
+#define NX_ENDPOINT_RECONNECT 1u
+#define NX_ENDPOINT_LOGIN 2u
+#define NX_ENDPOINT_LOGOUT 4u
+#define NX_ENDPOINT_CANCEL 8u
+#define NX_ACTION_ACCEPTED 0
+#define NX_ACTION_BUSY 1
+#define NX_ACTION_STALE 2
+#define NX_ACTION_UNAVAILABLE 3
 typedef struct nx_endpoint_status {
     uint32_t version, size, flags;
     uint32_t latency_ms, peers;
@@ -91,6 +105,14 @@ typedef struct nx_endpoint_v2 {
     /* 1 snapshot for this revision, 0 unavailable or stale, negative on
        reporting error. Reporting failures do not terminate the data plane. */
     int (*status)(void *configuration, uint64_t revision, nx_endpoint_status *out);
+    /* Both fields are optional as a pair. Only advertise supported actions.
+       Login starts the plugin's own authentication flow. No credentials are
+       transported here. Return NX_ACTION_* or a negative error on failure. */
+    uint32_t actions;
+    int (*command)(void *configuration, uint32_t action, uint64_t revision);
+    /* Called once after workers detach and before release. Signal cancellation
+       without waiting. Also valid for a configured but never started instance. */
+    void (*stop)(void *configuration);
 } nx_endpoint_v2;
 
 #define NX_CRYPTO_ABI 1u

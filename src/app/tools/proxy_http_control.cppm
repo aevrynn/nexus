@@ -296,7 +296,7 @@ export namespace cli::run_detail {
             snap.instance = std::string(operations.resolve_instance(control.instance()));
             return snap;
         }
-        if (need_meta || need_metrics || need_diagnostics) snap.control_generation = operations.generation();
+        if (need_meta || need_metrics || need_diagnostics || need_endpoints) snap.control_generation = operations.generation();
         if (need_metrics || need_diagnostics) {
             auto diag = control.diagnostics();
             snap.authorized_requests = diag.authorized;
@@ -308,7 +308,7 @@ export namespace cli::run_detail {
             snap.dns_detour_timeouts = detour_timeouts();
             snap.dns_detour_connect_timeouts = detour_connect_timeouts();
         }
-        if (need_meta || need_diagnostics) snap.instance = std::string(operations.resolve_instance(control.instance()));
+        if (need_meta || need_diagnostics || need_endpoints) snap.instance = std::string(operations.resolve_instance(control.instance()));
         if (need_meta) {
             if (route_mode) {
                 snap.route_mode = std::string(route_mode->mode_name());

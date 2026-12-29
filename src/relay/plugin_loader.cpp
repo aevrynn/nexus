@@ -195,6 +195,8 @@ namespace relay::plugin {
             auto ep = api->endpoint;
             if (!ep || ep->version != NX_ENDPOINT_ABI || ep->size < offsetof(nx_endpoint_v2, receive_batch) + sizeof(ep->receive_batch) || !ep->network || !ep->failed || !ep->bind_worker || !ep->unbind_worker || !ep->send || !ep->receive_batch)
                 return std::unexpected("invalid endpoint plugin ABI");
+            if (ep->size >= command_size && ep->actions && !ep->command)
+                return std::unexpected("missing endpoint command callback");
         } else if ((stream && !nx_stream_valid(stream)) || !api->open || !api->close || !api->handshake ||
                    ((api->capabilities & NX_DECODE_IN_PLACE) && !api->decode)) {
             return std::unexpected("invalid stream plugin ABI");
@@ -208,6 +210,8 @@ namespace relay::plugin {
         if (!cfg) return std::unexpected("plugin rejected configuration");
         std::unique_ptr<void, decltype(api->release)> guard(cfg, api->release);
         auto profile = std::make_shared<Profile>(api, cfg, handshake ? handshake : 65536u, result ? result : 65536u);
+        if (role == NX_ENDPOINT && api->endpoint->size >= offsetof(nx_endpoint_v2, stop) + sizeof(api->endpoint->stop))
+            profile->stop_endpoint = api->endpoint->stop;
         profile->stream = role == NX_ENDPOINT ? nullptr : stream;
         profile->datagram = role == NX_ENDPOINT ? datagram : nullptr;
         guard.release();

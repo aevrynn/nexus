@@ -88,6 +88,10 @@ namespace control_api {
             return handle_get_operation(path.substr(15), command);
         if (method == "GET" && path == "/v1/mode")
             return build_http_response(200, "OK", "application/json", render_mode_json(fetch(SnapshotFields::meta)));
+        if (method == "POST" && path == "/v1/endpoints/action") {
+            if (token_.empty()) return json_error(403, "Forbidden", "token-required", "configure a bearer token");
+            return handle_endpoint_action(body, command);
+        }
         if (method == "GET" && path == "/v1/endpoints")
             return build_http_response(200, "OK", "application/json", render_endpoints_json(fetch(SnapshotFields::endpoints)));
         if (method == "GET" && path == "/v1/traffic/outbounds") {

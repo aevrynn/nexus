@@ -252,6 +252,16 @@ curl -sS -X PUT http://127.0.0.1:9090/v1/mode \
 
 策略组可选字段：当 `url-test` / `fallback` 为 UDP 选路出独立于 TCP 的有效出口时，会附加 `selected_udp` 与 `selected_udp_display_name`。成员可选字段仅在有值时出现：`display_name`、`protocol` / `type`（如 `vless`、`snell`、`wireguard`、`openvpn-client` 等）、`kind`（`"outbound"` 或 `"endpoint"`）、`version`（如 Snell `4`/`6`）、`system` / `interface_name`（L3 端点）、`latency_ms`、`ewma_ms`、`last_status`、`breaker_open`（仅熔断打开时输出 `true`）；顶层还可按需附带 `endpoints[]` 摘要数组。
 
+### `POST /v1/endpoints/action`
+
+向已注册的插件端点提交操作。必须启用 Bearer 鉴权，请求头使用 `Content-Type: application/json`。先从 `GET /v1/endpoints` 读取顶层 `instance`、`control_generation` 和目标行的 `actions`、`network_revision`。没有网络代次时传 0。请求体只接受这五个字段。
+
+```json
+{"name":"mesh","action":"reconnect","instance":"<instance>","control_generation":"3","network_revision":1}
+```
+
+只允许端点声明的 `reconnect`、`login`、`logout`、`cancel`。HTTP 202 表示已接受，完成状态以重新读取端点为准。每次接受操作后控制代次都会推进，旧请求重放、重载中、网络已变化或端点忙均返回 409。未知端点返回 404。登录由插件自行发起，接口不接受凭据。
+
 ### `GET /v1/endpoints`
 
 插件端点使用当前生效的出站表。网络可用时附带 `network_revision` 和 `addresses`。插件可选报 `latency_ms`、`peers` 和 `needs_login`。未注册、暂无网络、永久失败和状态回调错误分别显示 `stopped`、`disconnected`、`failed`、`degraded`。控制查询不会自动登录或启动隧道。

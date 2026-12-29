@@ -127,6 +127,11 @@ export namespace control_api::http_detail {
             append_optional_text(out, ",\"role\":", e.role);
             append_optional_text(out, ",\"interface_name\":", e.interface_name);
             if (e.latency_ms) append_json_number(out, ",\"latency_ms\":", *e.latency_ms);
+            if (!e.actions.empty()) {
+                out += ",\"actions\":";
+                append_string_array_json(out, e.actions);
+            }
+            if (e.pending) out += ",\"pending\":true";
             if (e.network_revision) append_json_number(out, ",\"network_revision\":", *e.network_revision);
             if (e.peers) append_json_number(out, ",\"peers\":", *e.peers);
             if (!e.addresses.empty()) {
@@ -142,7 +147,10 @@ export namespace control_api::http_detail {
     }
 
     auto render_endpoints_json(ControlSnapshot const& snap) -> std::string {
-        std::string out = "{\"endpoints\":";
+        std::string out;
+        append_json_text(out, "{\"instance\":", snap.instance);
+        append_json_number(out, ",\"control_generation\":\"", snap.control_generation);
+        out += "\",\"endpoints\":";
         append_endpoints_array_json(out, snap.endpoints);
         out += "}\n";
         return out;

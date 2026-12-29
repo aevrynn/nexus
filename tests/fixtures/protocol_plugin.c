@@ -5,7 +5,8 @@
 
 struct mesh_fixture {
     uint32_t role;
-    int login;
+    int login, pending;
+    uint64_t revision;
     nx_endpoint_wake wake;
     void *context;
     uint32_t worker;
@@ -69,7 +70,10 @@ static void *configure(const nx_host_v1 *host, uint32_t role, const char *option
     if (length != strlen(expected) || memcmp(options, expected, length)) return NULL;
     uint32_t *config = calloc(1, role == NX_ENDPOINT ? sizeof(struct mesh_fixture) : sizeof(*config));
     if (config) *config = role;
-    if (config && login) ((struct mesh_fixture *)config)->login = 1;
+    if (config && role == NX_ENDPOINT) {
+        ((struct mesh_fixture *)config)->login = login;
+        ((struct mesh_fixture *)config)->revision = login ? 0 : 1;
+    }
     return config;
 }
 
@@ -165,7 +169,7 @@ static int result(void *s, int connected, uint8_t *out, size_t capacity, size_t 
 static int network(void *cfg, nx_endpoint_network *out) {
     if (*(uint32_t *)cfg != NX_ENDPOINT) return -1;
     if (((struct mesh_fixture *)cfg)->login) return 0;
-    *out = (nx_endpoint_network){.revision = 1, .has_ipv4 = 1, .ipv4 = {10, 99, 2, 1}};
+    *out = (nx_endpoint_network){.revision = ((struct mesh_fixture *)cfg)->revision, .has_ipv4 = 1, .ipv4 = {10, 99, 2, 1}};
     return 1;
 }
 static int failed(void *cfg) { return cfg == NULL; }
@@ -214,10 +218,39 @@ static int status(void *cfg, uint64_t revision, nx_endpoint_status *out) {
         out->flags = NX_STATUS_NEEDS_LOGIN;
         return revision == 0 ? 1 : -1;
     }
-    out->flags = NX_STATUS_LATENCY | NX_STATUS_PEERS;
+    struct mesh_fixture *m = cfg;
+    out->flags = NX_STATUS_LATENCY | NX_STATUS_PEERS | (m->pending ? NX_STATUS_PENDING : 0);
     out->latency_ms = 17;
     out->peers = 0;
-    return revision == 1 ? 1 : -1;
+    return revision == m->revision ? 1 : -1;
+}
+static int command(void *cfg, uint32_t action, uint64_t revision) {
+    struct mesh_fixture *m = cfg;
+    if (revision != (m->login ? 0 : m->revision)) return NX_ACTION_STALE;
+    if (m->pending && action != NX_ENDPOINT_CANCEL) return NX_ACTION_BUSY;
+    if (action == NX_ENDPOINT_LOGIN && m->login) {
+        m->login = 0;
+        ++m->revision;
+    } else if (action == NX_ENDPOINT_LOGOUT && !m->login) {
+        m->login = 1;
+    } else if (action == NX_ENDPOINT_RECONNECT && !m->login) {
+        m->pending = 1;
+    } else if (action == NX_ENDPOINT_CANCEL && m->pending) {
+        m->pending = 0;
+    } else return NX_ACTION_UNAVAILABLE;
+    if (m->wake) m->wake(m->context);
+    return NX_ACTION_ACCEPTED;
+}
+static void stop_endpoint(void *cfg) {
+    struct mesh_fixture *m = cfg;
+    if (m->wake || m->pending == -1) abort();
+    m->pending = -1;
+}
+static void release_configuration(void *cfg) {
+#ifndef SHORT_ENDPOINT
+    if (*(uint32_t *)cfg == NX_ENDPOINT && ((struct mesh_fixture *)cfg)->pending != -1) abort();
+#endif
+    free(cfg);
 }
 static const nx_endpoint_v2 endpoint = {
 #ifdef SHORT_ENDPOINT
@@ -225,7 +258,8 @@ static const nx_endpoint_v2 endpoint = {
 #else
     NX_ENDPOINT_ABI, sizeof(nx_endpoint_v2),
 #endif
-    network, failed, bind_worker, unbind_worker, send_ip, receive_batch, status
+    network, failed, bind_worker, unbind_worker, send_ip, receive_batch, status,
+    NX_ENDPOINT_LOGIN | NX_ENDPOINT_LOGOUT | NX_ENDPOINT_RECONNECT | NX_ENDPOINT_CANCEL, command, stop_endpoint
 };
 
 static int send_batch(void *cfg, uint32_t worker, uint64_t revision,
@@ -276,7 +310,7 @@ NX_PROTOCOL_EXPORT const nx_protocol_v3 *nexus_protocol(void) {
         NX_DECODE_IN_PLACE |
 #endif
         NX_INBOUND | NX_OUTBOUND | NX_DATAGRAMS | NX_ENDPOINT,
-        configure, free, open_session, free, handshake, transform, transform, principal, result, &endpoint, 7, 1, NULL, &datagram, select_protocol
+        configure, release_configuration, open_session, free, handshake, transform, transform, principal, result, &endpoint, 7, 1, NULL, &datagram, select_protocol
     };
     return &api;
 }

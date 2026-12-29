@@ -105,11 +105,13 @@ export namespace relay {
     struct EndpointSnapshot {
         std::optional<MeshNetwork> network;
         std::optional<std::uint32_t> latency_ms, peers;
-        bool failed = false, needs_login = false, reporting_error = false;
+        bool failed = false, needs_login = false, reporting_error = false, pending = false;
     };
     struct EndpointMonitor {
         std::string name;
         functional::move_only_function<EndpointSnapshot() const> snapshot;
+        std::vector<std::string_view> actions;
+        functional::move_only_function<std::expected<void, std::string>(std::string_view, std::uint64_t) const> command;
     };
     using MeshPacket = std::span<std::uint8_t const>;
     struct MeshWorkerBinding {
