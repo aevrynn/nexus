@@ -45,7 +45,7 @@ dns-group-core = { path = "../net/dns-shared" }
 
 [features]
 distribution-client = { defines = ["NEXUS_DISTRIBUTION_CLIENT"] }
-protocol-modules = { defines = ["NEXUS_PROTOCOL_MODULES"], sources = ["protocol_modules.cpp"] }
+protocol-modules = { defines = ["NEXUS_PROTOCOL_MODULES"], sources = ["module_loader.cppm", "protocol_modules.cpp", "endpoints/openvpn_dispatch.cpp"] }
 default = ["request-standard"]
 hy2-inbound = { implies = ["protocols/hysteria2-listener", "protocols/stream-datagrams"], sources = ["hysteria2_masquerade.cppm", "hysteria2_business.cppm", "hysteria2_business.cpp", "hysteria2_host.cppm", "hysteria2_host.cpp"] }
 snell-outbound = { implies = ["protocols/snell", "stream-datagrams"], defines = ["NEXUS_ENABLE_SNELL"], sources = ["snell_common.cppm", "snell_outbound_core.cppm", "snell_inbound_core.cppm", "snell_dispatch.cpp", "snell.cpp", "snell_v6.cpp", "snell_inbound.cpp", "snell_v6_inbound.cpp"] }
@@ -62,7 +62,7 @@ grpc-pool = { implies = ["tls-dial", "quic-ech", "net-core/grpc-tls"], sources =
 l3-mux = { sources = ["l3_mux.cppm", "l3_mux.cpp"] }
 l3-tunnel = { implies = ["l3-mux"], sources = ["l3_tunnel.cppm", "endpoints/raw_l3_runner.cppm"] }
 wireguard = { implies = ["l3-tunnel", "net-core/datagram-driver", "protocols/wireguard", "protocols/packet-stream-socket"], defines = ["NEXUS_ENABLE_WIREGUARD"], sources = ["endpoints/wireguard_detour.cppm", "endpoints/wireguard_udp.cppm", "endpoints/wireguard_outbound.cpp"] }
-openvpn = { implies = ["l3-tunnel", "protocols/openvpn", "protocols/packet-stream-socket"], defines = ["NEXUS_ENABLE_OPENVPN"], sources = ["endpoints/vpn_dns_registry.cppm", "endpoints/openvpn_rekey.cppm", "endpoints/openvpn_transport.cppm", "endpoints/openvpn_rekey.cpp", "endpoints/openvpn_transport.cpp", "endpoints/openvpn_outbound.cpp", "endpoints/openvpn_server_pool.cppm", "endpoints/openvpn_server_pool.cpp", "endpoints/openvpn_server_session.cppm", "endpoints/openvpn_server_session.cpp", "endpoints/openvpn_server.cppm", "endpoints/openvpn_server.cpp"] }
+openvpn = { implies = ["l3-tunnel", "protocols/openvpn", "protocols/packet-stream-socket"], defines = ["NEXUS_ENABLE_OPENVPN"], sources = ["endpoints/vpn_dns_registry.cppm", "endpoints/openvpn_rekey.cppm", "endpoints/openvpn_transport.cppm", "endpoints/openvpn_rekey.cpp", "endpoints/openvpn_transport.cpp", "endpoints/openvpn_outbound.cpp", "endpoints/openvpn_server_pool.cppm", "endpoints/openvpn_server_pool.cpp", "endpoints/openvpn_server_session.cppm", "endpoints/openvpn_server_session.cpp", "endpoints/openvpn_server.cppm", "endpoints/openvpn_server_impl.cppm", "endpoints/openvpn_server_factory.cpp", "endpoints/openvpn_server.cpp"] }
 openconnect = { implies = ["tls-dial", "l3-tunnel", "protocols/openconnect"], defines = ["NEXUS_ENABLE_OPENCONNECT"], sources = ["endpoints/vpn_dns_registry.cppm", "endpoints/openconnect_otp.cppm", "endpoints/openconnect_dtls.cppm", "endpoints/openconnect_helpers.cppm", "endpoints/openconnect_outbound.cpp"] }
 host-dns = { sources = ["endpoints/host_dns_types.cppm", "endpoints/resolved_dns.cppm"] }
 ssh = { implies = ["protocols/ssh"], defines = ["NEXUS_ENABLE_SSH"], sources = ["ssh.cpp"] }

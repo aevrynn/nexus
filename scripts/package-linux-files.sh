@@ -93,9 +93,11 @@ _check_linux_payload() {
 # The modules import internal C++ symbols from the specific host executable.
 # Check the exports and unversioned strong imports without loading target code.
 _check_linux_module_api() {
-    local bin="$1" module="$2" first="$3" second="$4" symbols
+    local bin="$1" module="$2" symbols
+    shift 2
     symbols="$(LC_ALL=C readelf -W --dyn-syms "$bin" "$module")" || return 1
-    LC_ALL=C awk -v first="$first" -v second="$second" '
+    LC_ALL=C awk -v entries="$*" '
+        BEGIN { count = split(entries, expected, " ") }
         /^File: / { ++file; next }
         file == 1 && $7 != "UND" && ($5 == "GLOBAL" || $5 == "WEAK") { host[$8] = 1 }
         file == 2 && $5 == "GLOBAL" {
@@ -106,7 +108,10 @@ _check_linux_module_api() {
                 missing = 1
             }
         }
-        END { exit (file != 2 || !marker || missing || !(first in exported) || !(second in exported)) }
+        END {
+            if (file != 2 || !marker || missing || length(exported) != count) exit 1
+            for (i = 1; i <= count; i++) if (!(expected[i] in exported)) exit 1
+        }
     ' <<< "$symbols" >&2 || { echo "error: incompatible module $module for $bin" >&2; return 1; }
 }
 
@@ -128,7 +133,9 @@ check_linux_runtime_elf() {
     done
     _check_linux_module_api "$bin" "$dir/$program-snell.so" nx_snell_v4 nx_snell_v5 || return 1
     _check_linux_module_api "$bin" "$dir/$program-openconnect.so" nx_openconnect nx_openconnect_raw || return 1
-    _check_linux_module_api "$bin" "$dir/$program-openvpn.so" nx_openvpn nx_openvpn_raw
+    local -a vpn_entries=(nx_openvpn nx_openvpn_raw)
+    if [[ "$program" == nxd ]]; then vpn_entries+=(nx_openvpn_server); fi
+    _check_linux_module_api "$bin" "$dir/$program-openvpn.so" "${vpn_entries[@]}"
 }
 
 install_linux_modules() {

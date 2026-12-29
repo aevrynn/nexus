@@ -1,5 +1,6 @@
 // OpenVPN Server Endpoint Host implementation (event-driven Corosio UDP & TCP listeners).
-module relay.endpoints.openvpn_server;
+module relay.endpoints.openvpn_server_impl;
+import relay.endpoints.openvpn_server;
 import std;
 import containers.flat_hash_map;
 import config.endpoint_types;
@@ -422,11 +423,6 @@ namespace relay::endpoints {
         (void)co_await capy::when_all(tcp_accept_loop(self), stop_watcher(self.get()));
     }
 
-    auto OpenVpnServerHost::create(corosio::io_context& context, config::OpenVpnServerEndpoint cfg, OpenVpnServerCallbacks callbacks) -> std::expected<std::shared_ptr<OpenVpnServerHost>, std::string> {
-        auto loaded = load_server_shared_config(std::move(cfg), callbacks.issue_auth_token);
-        if (!loaded) return std::unexpected(loaded.error());
-        return std::shared_ptr<OpenVpnServerHost>(new OpenVpnServerHost(context, std::move(loaded->first), std::move(callbacks), std::move(loaded->second)));
-    }
     auto OpenVpnServerHost::start() -> std::expected<std::uint16_t, std::string> {
         auto self = weak_from_this().lock();
         if (!self || running_flag_.load(std::memory_order_relaxed) || !quiesced()) return std::unexpected("OpenVPN server already running or draining");

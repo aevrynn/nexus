@@ -15,7 +15,7 @@ All notable changes to Nexus are documented in this file.
 ### December 29 changes
 - Linux packages dynamically link glibc 2.39 or later. The ARM64 Android forwarding process uses the NDK and links against Bionic. Both use the system allocator.
 - Load trusted protocol plugins for inbound streams, outbound streams and userspace IP endpoints on desktops. Mobile builds keep their built-in protocols.
-- Load Linux Snell v4/v5, OpenConnect and OpenVPN client modules on demand. Keep the matching shared libraries with the host. Endpoint system interfaces are opt-in and empty route hints no longer install default routes.
+- Load Linux Snell v4/v5, OpenConnect and OpenVPN client/server modules on demand. Keep the matching shared libraries with the host. Endpoint system interfaces are opt-in and empty route hints no longer install default routes.
 - Select a named WireGuard peer or a Tailscale exit node directly in outbound references. Concurrent userspace exits share one Tailscale identity.
 - Run certificate issuance with `nxc acme watch`. The service reads renewed credentials without restarting.
 - Export the dashboard with `nxc dashboard export` and serve its directory through `dashboard-root`. Use `nxc control <socket> probe-batch` to test multiple outbounds.

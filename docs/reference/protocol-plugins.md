@@ -79,6 +79,6 @@ endpoints {
 
 ## Linux 发行包中的协议模块
 
-同一构建的 `nxd-snell.so` 提供 Snell v4 出站与 v5 入站，`nxd-openconnect.so` 和 `nxd-openvpn.so` 分别提供 OpenConnect 和 OpenVPN 客户端会话。两个客户端都支持用户态出站和原始 IP 包收发。系统 TUN 的创建、路由更新和回收由宿主负责。Snell v6 和 OpenVPN 服务端内置。配置继续使用各自的协议名。桌面客户端使用独立匹配的 `nxp-*.so`。包管理器把服务模块安装到 `/usr/lib/nexus`，私有客户端和压缩包从可执行文件所在目录加载模块。只有选择相应协议时才会加载。更新后需重启服务。
+同一构建的 `nxd-snell.so` 提供 Snell v4 出站与 v5 入站，`nxd-openconnect.so` 和 `nxd-openvpn.so` 分别提供 OpenConnect 和 OpenVPN 客户端会话。两个客户端都支持用户态出站和原始 IP 包收发。系统 TUN 的创建、路由更新和回收由宿主负责。Snell v6 内置。OpenVPN 服务端与客户端共用 `nxd-openvpn.so` 中的控制通道、数据帧和会话实现。服务端监听、地址租赁与重协商也由模块处理。`nxp-openvpn.so` 只包含客户端。配置继续使用各自的协议名。桌面客户端使用独立匹配的 `nxp-*.so`。包管理器把服务模块安装到 `/usr/lib/nexus`，私有客户端和压缩包从可执行文件所在目录加载模块。这些发行模块按原生协议名加载，无需在 `libraries` 中声明。它们使用同一构建的内部接口，不能作为第三方 C ABI 插件混用。更新后需重启服务。
 
 这些随包模块直接使用同一构建的内部工厂和协程类型，与公共插件 ABI 分开。构建标记和动态符号在打包时校验，不可在不同主程序或版本之间交换。其他平台保留内置实现。

@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 from contextlib import asynccontextmanager
+import errno
 import json
 import os
 from pathlib import Path
@@ -194,10 +195,53 @@ routing {{ final "vpn"; }}
         link.unlink()
 
 
+async def verify_openvpn_server(binary, root):
+    host, cfg = root / "nxd", root / "openvpn-server.kdl"
+    key, cert = root / "server.key", root / "server.crt"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                    "-nodes", "-subj", "/CN=localhost", "-days", "1", "-keyout", key, "-out", cert],
+                   check=True, stderr=subprocess.PIPE)
+    key.chmod(0o600)
+    name = "nxd-openvpn.so"
+    link = root / name
+    for transport, kind in (("tcp", socket.SOCK_STREAM), ("udp", socket.SOCK_DGRAM)):
+        port = free_port(kind)
+        listener = free_port(socket.SOCK_STREAM)
+        while listener == port:
+            listener = free_port(socket.SOCK_STREAM)
+        text = f"""
+workers 1
+log {{ privacy "verbose"; }}
+inbounds {{ socks5 "local" {{ listen host="{HOST}" port={listener}; authentication "none"; }} }}
+outbounds {{ direct "direct"; }}
+endpoints {{ openvpn-server "server" {{
+    listen host="{HOST}" port={port}
+    transport "{transport}"
+    address "10.55.0.1/24"
+    tls {{ certificate-file "{cert}"; private-key-file "{key}"; client-ca-file "{cert}"; verify-client-certificate "require"; }}
+}} }}
+routing {{ final "direct"; }}
+"""
+        await reject(host, cfg, text, name)
+        link.symlink_to(binary.with_name(name))
+        async with running(host, cfg, listener):
+            with socket.socket(socket.AF_INET, kind) as probe:
+                try:
+                    probe.bind((HOST, port))
+                except OSError as exc:
+                    assert exc.errno == errno.EADDRINUSE, exc
+                else:
+                    raise AssertionError(f"OpenVPN {transport} did not bind its listener")
+        with socket.socket(socket.AF_INET, kind) as probe:
+            probe.bind((HOST, port))
+        link.unlink()
+
+
 async def run(binary):
     with tempfile.TemporaryDirectory(prefix="nx-plugin-") as tmp:
         root = Path(tmp)
         await verify_vpn_modules(binary, root)
+        await verify_openvpn_server(binary, root)
         library, invalid = root / "plugin.so", root / "invalid.so"
         build_fixture(library)
         build_fixture(invalid, "-DBAD_ABI")

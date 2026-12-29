@@ -1,43 +1,12 @@
 // Distribution-only native adapters use the exact same module graph as their
 // host. No C++ objects cross the public third-party protocol ABI.
-module;
-#include <dlfcn.h>
 module relay;
 import std;
 import config;
+import relay.module_loader;
 import :raw_l3_host;
 
 namespace relay {
-    namespace {
-        // Factory closures and worker-local pools may outlive the configuration.
-        // Keep each module resident until process exit, including during reload.
-        template<class Fn>
-        auto module_entry(char const* name, char const* symbol) -> std::expected<Fn*, std::string> {
-            std::error_code ec;
-            auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
-            if (ec || !exe.is_absolute()) return std::unexpected("cannot locate executable for protocol module");
-            auto dir = exe.parent_path();
-            if (dir == "/usr/bin") dir = "/usr/lib/nexus";
-            auto file = dir / (std::string(
-#ifdef NEXUS_DISTRIBUTION_CLIENT
-                "nxp-"
-#else
-                "nxd-"
-#endif
-            ) + name + ".so");
-            auto handle = dlopen(file.c_str(), RTLD_NOW | RTLD_LOCAL);
-            if (!handle) {
-                auto reason = dlerror();
-                return std::unexpected(reason ? reason : "cannot load protocol module");
-            }
-            auto entry = reinterpret_cast<Fn*>(dlsym(handle, symbol));
-            if (!entry) {
-                dlclose(handle);
-                return std::unexpected("incompatible protocol module " + file.string());
-            }
-            return entry;
-        }
-    }
 
     auto make_snell_v4_factory(config::SnellOutbound const& cfg) -> std::expected<TunnelFactory, std::string> {
         static auto const fn = module_entry<decltype(make_snell_v4_factory)>("snell", "nx_snell_v4");

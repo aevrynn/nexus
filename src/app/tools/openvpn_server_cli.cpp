@@ -1,4 +1,4 @@
-// Enabled CLI runtime for EndpointKind::openvpn_server backed by relay::endpoints::OpenVpnServerHost.
+// Enabled CLI runtime for EndpointKind::openvpn_server backed by relay::endpoints::OpenVpnServer.
 module cli.openvpn_server;
 import std;
 import capy;
@@ -31,7 +31,7 @@ namespace cli {
         std::shared_ptr<OpenVpnServerPacketHooks> hooks;
         std::vector<std::array<std::uint8_t, 4>> server_v4;
         std::unique_ptr<corosio::io_context> io;
-        std::shared_ptr<relay::endpoints::OpenVpnServerHost> host;
+        std::shared_ptr<relay::endpoints::OpenVpnServer> host;
         std::shared_ptr<OpenVpnServerTunBridge> tun_bridge;
         std::thread worker;
         std::atomic<std::uint16_t> bound_port{0};
@@ -95,7 +95,7 @@ namespace cli {
             entry.drain_posted.store(false, std::memory_order_release);
             entry.failed.store(false, std::memory_order_release);
 
-            auto weak_holder = std::make_shared<std::weak_ptr<relay::endpoints::OpenVpnServerHost>>();
+            auto weak_holder = std::make_shared<std::weak_ptr<relay::endpoints::OpenVpnServer>>();
             auto weak_tun = std::make_shared<std::weak_ptr<OpenVpnServerTunBridge>>();
             auto src_guard = std::make_shared<PeerSourceGuard>(parse_server_pools(entry.cfg.addresses));
             relay::endpoints::OpenVpnServerCallbacks cbs{};
@@ -147,7 +147,7 @@ namespace cli {
                     if (reply_fn(*icmp) && hooks) hooks->packets_icmp_replied.fetch_add(1, std::memory_order_relaxed);
                 }
             };
-            auto created = relay::endpoints::OpenVpnServerHost::create(*entry.io, entry.cfg, std::move(cbs));
+            auto created = relay::endpoints::make_openvpn_server(entry.cfg, *entry.io, std::move(cbs));
             if (!created) { entry.stop(); return std::unexpected("OpenVPN server '" + entry.name + "': " + created.error()); }
             entry.host = std::move(*created); *weak_holder = entry.host;
             auto port = entry.host->start();
@@ -297,7 +297,7 @@ namespace cli {
             auto probe_io = relay::make_shared_io_context();
             if (!probe_io) return std::unexpected("OpenVPN server reload io_context: " + probe_io.error().message());
             for (auto const& [name, spec] : next) {
-                auto check = relay::endpoints::OpenVpnServerHost::create(**probe_io, spec);
+                auto check = relay::endpoints::make_openvpn_server(spec, **probe_io);
                 if (!check) return std::unexpected("OpenVPN server '" + name + "': " + check.error());
             }
         }

@@ -26,7 +26,7 @@ export namespace cli::openvpn_server_detail {
         auto operator=(OpenVpnServerTunBridge const&) -> OpenVpnServerTunBridge& = delete;
 
         [[nodiscard]] auto start(config::OpenVpnServerEndpoint const& ep,
-                                 relay::endpoints::OpenVpnServerHost& host)
+                                 relay::endpoints::OpenVpnServer& host)
             -> std::expected<void, std::string>;
         auto write_from_peer(std::span<std::uint8_t const> ip_packet) noexcept -> bool;
         auto stop_reader() noexcept -> void;

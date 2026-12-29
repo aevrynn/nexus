@@ -60,7 +60,7 @@ namespace cli::openvpn_server_detail {
     }
 
     auto OpenVpnServerTunBridge::start(config::OpenVpnServerEndpoint const& ep,
-                                       relay::endpoints::OpenVpnServerHost& host)
+                                       relay::endpoints::OpenVpnServer& host)
         -> std::expected<void, std::string> {
         open_drained_.store(true, std::memory_order_release);
         auto cfg = build_openvpn_server_tun_config(ep);

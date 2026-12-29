@@ -38,6 +38,8 @@ def link(record, program, output):
         "openconnect": ("nx_openconnect", "nx_openconnect_raw"),
         "openvpn": ("nx_openvpn", "nx_openvpn_raw"),
     }
+    if program == "nxd":
+        entry_points["openvpn"] += ("nx_openvpn_server",)
     groups = {name: [] for name in entry_points}
     host = []
     for obj in shlex.split(match[1]):
@@ -46,8 +48,16 @@ def link(record, program, output):
             break
         if "/mcpplibs_relay-runtime/" in obj and obj.endswith(("/snell.o", "/snell_inbound.o")):
             groups["snell"].append(obj)
-        elif "/endpoints/openvpn_" in obj and Path(obj).name.split(".", 1)[0] in {"openvpn_outbound", "openvpn_rekey", "openvpn_transport"}:
-            # The server stays in the host and shares the wire and control codecs.
+        elif "/endpoints/openvpn_server" in obj:
+            # Only the interface belongs to the host. Client builds never
+            # include a server implementation, even inside their module.
+            if obj.endswith("/openvpn_server.m.o"):
+                host.append(obj)
+            elif program == "nxd":
+                groups["openvpn"].append(obj)
+        elif "/endpoints/openvpn_" in obj and not obj.endswith("/openvpn_dispatch.o"):
+            groups["openvpn"].append(obj)
+        elif "/vpn/openvpn/" in obj and not obj.endswith(("/ovpn_parser.o", "/ovpn_parser.m.o")):
             groups["openvpn"].append(obj)
         elif "/vpn/openconnect/" in obj or "/endpoints/openconnect_" in obj:
             groups["openconnect"].append(obj)
@@ -62,9 +72,9 @@ def link(record, program, output):
         temp = Path(temp)
         # Do not let an updated process bind to an older C++ module, even when
         # its entry symbol still happens to have the same spelling.
-        stamp = hashlib.sha256()
+        stamp = hashlib.sha256(program.encode())
         for path in sorted(host + [obj for objects in groups.values() for obj in objects]):
-            if "/mcpplibs_relay-runtime/" in path or "/mcpplibs_app-config/" in path:
+            if "/mcpplibs_relay-runtime/" in path or "/mcpplibs_app-config/" in path or "/vpn/" in path:
                 stamp.update(Path(path).read_bytes())
         key = "nx_build_" + stamp.hexdigest()[:32]
         def marker(name, body):
@@ -88,7 +98,10 @@ def link(record, program, output):
                             "-s", "--rtlib=compiler-rt", "--unwindlib=none", "-flto", "-Wl,--gc-sections,-z,now,-z,relro,-z,noexecstack",
                             "-Wl,--version-script=" + str(version), *aliases, *objects, guard, "-o", dest], check=True)
             dest.chmod(0o755)
-            imports.update(symbols(nm, [dest], "--undefined-only", "--dynamic"))
+            required = symbols(nm, [dest], "--undefined-only", "--dynamic")
+            if group == "openvpn" and any(re.match(r"_ZN[KVR]*7openvpn", sym) for sym in required):
+                raise RuntimeError("OpenVPN module still depends on host protocol code")
+            imports.update(required)
         dynamic = temp / "exports.list"
         dynamic.write_text("{\n" + "".join(f"  {s};\n" for s in sorted(imports) if re.fullmatch(r"\w+", s)) + "};\n")
         rsp = temp / "host.rsp"
