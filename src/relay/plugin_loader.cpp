@@ -13,7 +13,7 @@ module relay.plugin;
 import std;
 import rulefile;
 import rules;
-#ifdef NEXUS_PLUGIN_TLS
+#if defined(NEXUS_PLUGIN_TLS) || defined(NEXUS_PLUGIN_QUIC)
 import tls.profiles;
 import tls.fingerprint;
 #endif
@@ -98,7 +98,7 @@ namespace relay::plugin {
         &crypto_services, &nexus_host_runtime, nullptr,
     };
 
-#ifdef NEXUS_PLUGIN_TLS
+#if defined(NEXUS_PLUGIN_TLS) || defined(NEXUS_PLUGIN_QUIC)
     auto load_tls(config::TcpProxyTls const& tls_cfg, bool http_default)
         -> std::expected<tls::ShapedClientProfile, std::string> {
         constexpr std::array<std::string_view, 1> default_protocols{"http/1.1"};
@@ -282,6 +282,20 @@ namespace relay::plugin {
 #ifdef NEXUS_PLUGIN_TLS
         std::unique_ptr<tls::ShapedClientProfile const> secure;
 #endif
+#ifdef NEXUS_PLUGIN_QUIC
+        std::unique_ptr<tls::ShapedClientProfile const> quic_identity;
+#endif
+        if (spec.host && spec.host->quic) {
+            if (!lifecycle || !(api->capabilities & NX_HOST_QUIC) || (role != NX_INBOUND && role != NX_OUTBOUND))
+                return std::unexpected("plugin cannot use host-quic");
+#ifdef NEXUS_PLUGIN_QUIC
+            auto profile = load_tls(*spec.host->quic, false);
+            if (!profile) return std::unexpected("host-quic: " + profile.error());
+            quic_identity = std::make_unique<tls::ShapedClientProfile>(std::move(*profile));
+#else
+            return std::unexpected("host-quic is unavailable in this build");
+#endif
+        }
         if (spec.host && spec.host->tls) {
             if (!carrier || !(api->capabilities & NX_HOST_TLS))
                 return std::unexpected("host-tls requires host-stream and plugin TLS support");
@@ -309,6 +323,9 @@ namespace relay::plugin {
         auto profile = std::make_shared<Profile>(api, cfg, handshake ? handshake : 65536u, result ? result : 65536u);
         if (role == NX_ENDPOINT && api->endpoint->size >= offsetof(nx_endpoint_v2, stop) + sizeof(api->endpoint->stop))
             profile->stop_endpoint = api->endpoint->stop;
+#ifdef NEXUS_PLUGIN_QUIC
+        profile->quic_identity = std::move(quic_identity);
+#endif
         profile->credential = std::move(credential);
         profile->carrier = std::move(carrier);
 #ifdef NEXUS_PLUGIN_TLS

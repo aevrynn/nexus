@@ -3,6 +3,7 @@
 All notable changes to Nexus are documented in this file.
 
 ## Unreleased
+- The C plugin runtime now supports QUIC clients with verified TLS, bidirectional and unidirectional streams, datagrams and explicit receive credit.
 - Plugins can establish verified target TLS over a configured host stream and inspect negotiated ALPN through the C ABI.
 - Native plugins can bind a host-managed outbound, verify a configured password and inspect per-worker payload counters through the public C ABI.
 - Desktop packages now reuse the same nxd build as the standalone runtime. Android keeps its Bionic target.

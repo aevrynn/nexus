@@ -7,7 +7,7 @@ import corosio;
 import net.operation_token;
 import config;
 import rules;
-#ifdef NEXUS_PLUGIN_TLS
+#if defined(NEXUS_PLUGIN_TLS) || defined(NEXUS_PLUGIN_QUIC)
 import tls.profiles;
 #endif
 import net.datagram_frame;
@@ -52,7 +52,7 @@ export namespace relay::plugin {
     inline constexpr int task_eof = NX_TASK_EOF;
     inline constexpr auto pool_batch_max = NX_POOL_BATCH_MAX;
 
-#ifdef NEXUS_PLUGIN_TLS
+#if defined(NEXUS_PLUGIN_TLS) || defined(NEXUS_PLUGIN_QUIC)
     auto load_tls(config::TcpProxyTls const&, bool http_default)
         -> std::expected<tls::ShapedClientProfile, std::string>;
 #endif
@@ -60,6 +60,9 @@ export namespace relay::plugin {
     struct Profile {
         std::shared_ptr<Credential const> credential;
         std::unique_ptr<rules::RouteProgram> carrier;
+#ifdef NEXUS_PLUGIN_QUIC
+        std::unique_ptr<tls::ShapedClientProfile const> quic_identity;
+#endif
 #ifdef NEXUS_PLUGIN_TLS
         std::unique_ptr<tls::ShapedClientProfile const> secure;
         auto requires_tls() const noexcept -> bool { return bool(secure); }

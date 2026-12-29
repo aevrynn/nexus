@@ -9,6 +9,9 @@ import dns.local_config;
 import relay.plugin;
 import relay.plugin_udp;
 import :plugin_tcp;
+#ifdef NEXUS_PLUGIN_QUIC
+import :plugin_quic;
+#endif
 import platform.socket_options;
 import relay.session_quota;
 import :types;
@@ -47,6 +50,9 @@ namespace relay::plugin_worker {
         std::map<std::uint64_t, Task> tasks;
         std::map<std::uint64_t, std::shared_ptr<plugin::udp::Channel>> sockets;
         std::uint64_t generation = 1, next_id = 1, next_socket = 1;
+#ifdef NEXUS_PLUGIN_QUIC
+        plugin::quic_client::Registry quic;
+#endif
         nx_scope_stats_v1 totals{};
         bool stopping = false;
         bool drained = false;
@@ -330,6 +336,9 @@ namespace relay::plugin_worker {
             return true;
         }
         auto cancel_all() noexcept -> void {
+#ifdef NEXUS_PLUGIN_QUIC
+            quic.sessions.clear();
+#endif
             while (!streams.channels.empty()) close_stream(streams.channels.begin()->first);
             while (!sockets.empty()) udp_close(sockets.begin()->first);
             buffers.clear_idle();

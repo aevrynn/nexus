@@ -173,6 +173,68 @@ typedef struct nx_scope_stats_v1 {
     uint64_t tcp_handles, udp_handles, pending;
 } nx_scope_stats_v1;
 
+#define NX_QUIC_ABI 1u
+#define NX_QUIC_READY 1u
+#define NX_QUIC_DATA 2u
+#define NX_QUIC_FIN 4u /* ORed into DATA */
+#define NX_QUIC_ACK 8u
+#define NX_QUIC_CLOSED 16u
+#define NX_QUIC_RESET 32u
+#define NX_QUIC_STOP 64u
+#define NX_QUIC_DATAGRAM 128u
+#define NX_QUIC_WRITABLE 256u
+#define NX_QUIC_CONFIRMED 512u
+
+/* Events are synchronous within step(). Do not reenter the QUIC table.
+   DATA and DATAGRAM borrow bytes for the callback only. ACK uses code as the byte count and releases
+   [offset,offset+code) of a stream. RESET reports final offset and
+   application error. CLOSED releases all stream storage and reports
+   receive and transmit errors in offset and code. Return 0 on success. */
+typedef int (*nx_quic_event)(void *user, uint32_t event, int64_t stream,
+                             uint64_t offset, const uint8_t *data, size_t length, uint64_t code);
+#define NX_QUIC_INPUT 1u
+#define NX_QUIC_FLUSH 2u
+#define NX_QUIC_SEND 3u
+#define NX_QUIC_SEND_FIN 4u
+#define NX_QUIC_SEND_DATAGRAM 5u
+#define NX_QUIC_OPEN_BIDI 6u
+#define NX_QUIC_OPEN_UNI 7u
+#define NX_QUIC_CONSUME 8u
+#define NX_QUIC_ABORT 9u
+/* INPUT takes one wire packet from the configured peer. FLUSH, SEND,
+   SEND_FIN and SEND_DATAGRAM write at most one wire packet (capacity
+   >= 1500, disjoint from input). Send each produced packet in order,
+   even if accepted is false. Stream data must remain immutable until
+   ACK, CLOSED or connection disposal. Datagram data is borrowed only
+   during step. CONSUME credits delivered stream bytes using value.
+   ABORT uses value as application error. OPEN returns stream, including
+   zero. If blocked, retry after input or expiry, never spin. */
+typedef struct nx_quic_op {
+    uint32_t kind, accepted;
+    int64_t stream;
+    uint64_t value;
+    const uint8_t *data;
+    size_t length;
+    uint8_t *packet;
+    size_t capacity;
+    size_t produced, consumed;
+} nx_quic_op;
+
+typedef struct nx_quic_v1 {
+    uint32_t version, size;
+    /* One client connection on a fixed local/peer path. The plugin
+       transports packets via async UDP or its own datagram layer. */
+    uint64_t (*create)(nx_task_scope *, uint64_t generation, const nx_socket_address *local,
+                       const nx_socket_address *peer, uint32_t handshake_ms, nx_quic_event, void *user);
+    /* Processes a batch and any due timer, returning 1 on success.
+       Schedule the next step after delay_ms (UINT32_MAX means unarmed).
+       Zero ops is a timer tick. On failure dispose before freeing data. */
+    int (*step)(nx_task_scope *, uint64_t connection, nx_quic_op *, size_t count, uint32_t *delay_ms);
+    /* Local disposal, no callbacks. All ids expire before network_changed
+       and drained. Keep event context alive until then or explicit close. */
+    int (*close)(nx_task_scope *, uint64_t connection);
+} nx_quic_v1;
+
 typedef struct nx_runtime_v1 {
     uint32_t version, size;
     /* Use only on the owning executor, from lifecycle or completion callbacks.
@@ -195,6 +257,7 @@ typedef struct nx_runtime_v1 {
     const nx_pool_v1 *pool;
     const nx_tcp_v1 *tcp;
     int (*snapshot)(nx_task_scope *, nx_scope_stats_v1 *out);
+    const nx_quic_v1 *quic; /* optional, check size and NX_QUIC_ABI */
 } nx_runtime_v1;
 
 /* One scope per configured identity and active relay worker. Different

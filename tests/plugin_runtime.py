@@ -75,7 +75,7 @@ async def verify_runtime(binary, root: Path, build, config, client_config, runni
     tcp_modes = ["stream", "route", "block"]
     if sys.platform == "linux":
         tcp_modes.extend(("protect", "deny", "timeout"))
-    for protocol, modes in (("tcp", tcp_modes), ("udp", ["batch", "gro"])):
+    for protocol, modes in (("tcp", tcp_modes), ("udp", ["batch", "gro"]), ("quic", [])):
         lib = root / f"{protocol}-runtime.so"
         source = Path(__file__).resolve().parent / "fixtures" / f"protocol_{protocol}.c"
         cc = await asyncio.create_subprocess_exec(os.environ.get("CC", "cc"), "-std=c11", "-Wall",
@@ -83,6 +83,8 @@ async def verify_runtime(binary, root: Path, build, config, client_config, runni
             source, "-o", lib)
         assert await cc.wait() == 0
         base = text.replace(str(library), str(lib)).replace('user-limits { user "tester" connections=8; }', '')
+        if protocol == "quic":
+            await verify_quic(binary, root, base, cfg, listener, running, reject, wait_flags, notify_network_change)
         if protocol == "tcp":
             await verify_routed_stream(binary, root, base, cfg, listener, running, wait_flags, notify_network_change)
             await verify_secure_stream(binary, root, base, cfg, listener, running, reject, wait_flags, notify_network_change)
@@ -231,3 +233,47 @@ async def verify_secure_stream(binary, root, base, cfg, listener, running, rejec
                     await wait_flags(3)
                 await change()
                 await wait_flags(7)
+
+
+async def verify_quic(binary, root, base, cfg, listener, running, reject, wait_flags, change):
+    cert = root / "tls.crt"
+    settings = f'host-quic {{ server-name "localhost"; ca-file "{cert}"; verify #true; alpn "h3"; }}'
+    template = base.replace('options "server"', settings + '; options "PORT"')
+    await reject(binary, cfg, template.replace('alpn "h3";', ''), "requires one ALPN", "check")
+    async with AsyncExitStack() as stack:
+        lower = await proxy_carrier(stack, binary, root, running, "h3")
+        port = int(lower.split('port=', 1)[1].split()[0])
+        cfg.write_text(template.replace("PORT", str(port)))
+        async with running(binary, cfg, listener):
+            await wait_flags(3)
+            await change()
+            await wait_flags(35)
+    if os.environ.get("NEXUS_QUIC_ECHO") == "1":
+        await verify_quic_echo(binary, root, template, cfg, listener, running, wait_flags, change)
+
+
+async def verify_quic_echo(binary, root, template, cfg, listener, running, wait_flags, change):
+    from aioquic.asyncio import QuicConnectionProtocol, serve
+    from aioquic.quic.configuration import QuicConfiguration
+    from aioquic.quic.events import DatagramFrameReceived, StreamDataReceived
+
+    class Echo(QuicConnectionProtocol):
+        def quic_event_received(self, event):
+            if isinstance(event, DatagramFrameReceived):
+                self._quic.send_datagram_frame(event.data)
+            elif isinstance(event, StreamDataReceived):
+                stream = 3 if event.stream_id == 2 else event.stream_id
+                self._quic.send_stream_data(stream, event.data, end_stream=event.end_stream)
+
+    config = QuicConfiguration(is_client=False, alpn_protocols=["h3"], max_datagram_frame_size=65535)
+    config.load_cert_chain(root / "tls.crt", root / "tls.key")
+    port = free_port(socket.SOCK_DGRAM)
+    server = await serve("127.0.0.1", port, configuration=config, create_protocol=Echo)
+    try:
+        cfg.write_text(template.replace("PORT", f"+{port}"))
+        async with running(binary, cfg, listener):
+            await wait_flags(95)
+            await change()
+            await wait_flags(127)
+    finally:
+        server.close()

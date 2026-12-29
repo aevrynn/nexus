@@ -4,6 +4,11 @@ module;
 module relay;
 import std;
 import :plugin_scope;
+#ifdef NEXUS_PLUGIN_QUIC
+import :plugin_quic;
+import corosio;
+import relay.session_quota;
+#endif
 import :plugin_tcp;
 import relay.plugin;
 import relay.plugin_udp;
@@ -17,6 +22,30 @@ namespace relay {
         static auto owns(nx_task_scope* scope) noexcept -> bool {
             return active_scope && active_scope->opaque() == scope;
         }
+
+#ifdef NEXUS_PLUGIN_QUIC
+        constexpr nx_quic_v1 quic_services{
+            NX_QUIC_ABI, sizeof(nx_quic_v1),
+            [](nx_task_scope* s, std::uint64_t gen, nx_socket_address const* local, nx_socket_address const* peer,
+               std::uint32_t timeout, nx_quic_event event, void* user) noexcept -> std::uint64_t {
+                if (!owns(s) || !local || !peer || local->ip.family != peer->ip.family ||
+                    active_scope->generation != gen || active_scope->stopping || !active_scope->profile->quic_identity) return 0;
+                try {
+                    auto src = plugin::tcp::endpoint(*local), dst = plugin::tcp::endpoint(*peer);
+                    auto lease = active_scope->owner.acquire_session();
+                    if (!src || !dst || !lease) return 0;
+                    return active_scope->quic.create(std::move(*lease), *active_scope->profile->quic_identity,
+                                                     *src, *dst, timeout, event, user);
+                } catch (...) { return 0; }
+            },
+            [](nx_task_scope* s, std::uint64_t id, nx_quic_op* ops, std::size_t count, std::uint32_t* delay) noexcept -> int {
+                return owns(s) && !active_scope->stopping && active_scope->quic.step(id, ops, count, delay);
+            },
+            [](nx_task_scope* s, std::uint64_t id) noexcept -> int {
+                return owns(s) && !active_scope->quic.busy && active_scope->quic.sessions.erase(id);
+            }
+        };
+#endif
 
         template<bool send>
         static auto transfer(nx_task_scope* scope, std::uint64_t generation, std::uint64_t socket,
@@ -127,7 +156,12 @@ namespace relay {
             out->udp_handles = active_scope->sockets.size();
             out->pending = active_scope->tasks.size();
             return 1;
-        }
+        },
+#ifdef NEXUS_PLUGIN_QUIC
+        &quic_services
+#else
+        nullptr
+#endif
     };
 
     struct PluginTasks {

@@ -79,13 +79,18 @@ namespace config {
                     return c <= 0x20 || c == 0x7f || c == '/' || c == '\\';
                 })) return fail("protocol", "invalid protocol name");
                 spec.protocol = *name;
-            } else if (child.name == "host-tls") {
+            } else if (child.name == "host-tls" || child.name == "host-quic") {
                 if (!spec.host) spec.host.emplace();
-                if (spec.host->tls) return fail(child.name, "duplicate setting");
+                bool quic = child.name == "host-quic";
+                auto& target = quic ? spec.host->quic : spec.host->tls;
+                if (target) return fail(child.name, "duplicate setting");
                 auto settings = parse_tcp_proxy_tls(child);
                 if (!settings) return fail(child.name, "expected authenticated TLS settings");
                 if (settings->ech != QuicEchOptions{}) return fail(child.name, "ECH is unavailable for host streams");
-                spec.host->tls.emplace(std::move(*settings));
+                if (quic && (settings->alpn.size() != 1 || settings->fingerprint == TlsFingerprint::tls12 ||
+                             settings->tls_fragment != OutboundTlsFragment{}))
+                    return fail(child.name, "requires one ALPN and TLS 1.3 without TCP fragmentation");
+                target.emplace(std::move(*settings));
             } else if (child.name == "host-stream" || child.name == "host-password-file") {
                 auto value = kdl::scalar(child);
                 bool stream = child.name == "host-stream";
