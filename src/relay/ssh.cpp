@@ -336,6 +336,9 @@ namespace relay {
         };
     }
 
+#ifdef NEXUS_PROTOCOL_MODULES
+#define make_ssh_factory nx_ssh
+#endif
     auto make_ssh_factory(std::string_view host, std::uint16_t port, std::string_view user,
         std::optional<std::string_view> password_file, std::optional<std::string_view> private_key_file,
         std::span<std::array<std::uint8_t, 32> const> host_key_sha256, std::string_view cipher,

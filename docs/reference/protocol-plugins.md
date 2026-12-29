@@ -52,10 +52,11 @@ routing { final "upstream"; }
 - `monotonic_ms()` 返回单调时间的毫秒数，可计算间隔，不表示日期，也不阻塞等待。
 - `secure_random(out, length)` 使用系统安全随机源填充调用方缓冲区。成功返回 0，失败返回负数并需丢弃全部输出。只有长度为零时才允许空指针。
 
-[公共 C 头文件](../../include/nexus/protocol_plugin.h) 定义函数表。每个平台需分别编译。导出 `nexus_protocol`，返回在库加载期内有效的只读表，宿主校验版本、大小、方向和回调。Windows 使用 `NX_PROTOCOL_EXPORT` 导出函数。每次配置调用 `configure`，同一配置可跨工作线程共享。每条连接独立调用 `open` 和 `close`。宿主在配置释放后才释放动态库引用。升级时使用新的带版本文件名，切勿原地覆盖活动映射。
+[公共 C 头文件](../../include/nexus/protocol_plugin.h) 定义函数表。每个平台需分别编译。导出 `nexus_protocol`，返回在库加载期内有效的只读表，宿主校验版本、大小、方向和回调。Windows 使用 `NX_PROTOCOL_EXPORT` 导出函数。每次配置调用 `configure`，同一配置可跨工作线程共享。每条连接独立调用 `open` 和 `close`。同一路径的库只初始化一次。配置释放时调用 `release`，动态库保留至进程退出。升级时使用新的带版本文件名，排空并重启进程，切勿原地覆盖活动映射。
 
-- 握手返回 `NX_READ` 或 `NX_WRITE` 时在 `count` 中给出所需长度。宿主按连接期限异步完成指定字节数的操作，成功后继续回调。单步最多 65,536 字节。成功返回 `NX_READY`，失败返回负值。
+- 握手返回 `NX_READ` 或 `NX_WRITE` 时在 `count` 中给出所需长度。宿主按连接期限异步完成指定字节数的操作，成功后继续回调。可用表尾的 `handshake_capacity` 和 `result_capacity` 分别声明握手与应答的最大缓冲区大小。字段缺省或为 0 时使用 65,536 字节，超过此值会拒绝加载。成功返回 `NX_READY`，失败返回负值。
 - 编解码回调报告实际消费和写入长度。输出空间不足时返回 `NX_MORE`，每次必须有进展。只在已消费全部输入时返回 `NX_READY`。输入结束时 `final` 为 1，可输出最后一批数据或拒绝残缺帧。
+- 若解码可在原缓冲区完成，可声明 `NX_DECODE_IN_PLACE`。此模式下输入和输出共用内存，每次必须消费全部输入并返回 `NX_READY`，输出不得超过本次输入长度，EOF 时不得追加数据。需要跨块输出或在 EOF 刷新数据的插件继续使用普通解码。
 - 未设置编解码回调的方向直接传递字节。回调只能同步处理内存，不得阻塞等待、保留缓冲区指针或跨 ABI 抛异常。库负责销毁自身分配的对象。网络 I/O、取消、路由、统计和背压由宿主管理。
 
 [测试插件](../../tests/fixtures/protocol_plugin.c) 仅用于本机回环，不提供安全保护。用 `NEXUS_IO_BACKEND=epoll python3 tests/protocol_plugin_e2e.py /path/to/nxd` 验证 Linux 动态库、两端握手、TCP、流内 UDP 和错误处理。
@@ -79,6 +80,6 @@ endpoints {
 
 ## Linux 发行包中的协议模块
 
-同一构建的 `nxd-snell.so` 提供 Snell v4 出站与 v5 入站，`nxd-openconnect.so` 和 `nxd-openvpn.so` 分别提供 OpenConnect 和 OpenVPN 客户端会话。两个客户端都支持用户态出站和原始 IP 包收发。系统 TUN 的创建、路由更新和回收由宿主负责。Snell v6 内置。OpenVPN 服务端与客户端共用 `nxd-openvpn.so` 中的控制通道、数据帧和会话实现。服务端监听、地址租赁与重协商也由模块处理。`nxp-openvpn.so` 只包含客户端。配置继续使用各自的协议名。桌面客户端使用独立匹配的 `nxp-*.so`。包管理器把服务模块安装到 `/usr/lib/nexus`，私有客户端和压缩包从可执行文件所在目录加载模块。这些发行模块按原生协议名加载，无需在 `libraries` 中声明。它们使用同一构建的内部接口，不能作为第三方 C ABI 插件混用。更新后需重启服务。
+同一构建的 `nxd-snell.so` 提供 Snell v4/v6 出站与 v5/v6 入站，包括共享的重放检测。`nxd-ssh.so` 提供 SSH 出站，`nxd-shadowtls.so` 提供 ShadowTLS 入站和出站。`nxd-openconnect.so` 和 `nxd-openvpn.so` 分别提供 OpenConnect 和 OpenVPN 客户端会话。两个客户端都支持用户态出站和原始 IP 包收发。系统 TUN 的创建、路由更新和回收由宿主负责。OpenVPN 服务端与客户端共用 `nxd-openvpn.so` 中的控制通道、数据帧和会话实现。服务端监听、地址租赁与重协商也由模块处理。`nxp-openvpn.so` 只包含客户端。配置继续使用各自的协议名。桌面客户端使用独立匹配的 `nxp-*.so`。包管理器把服务模块安装到 `/usr/lib/nexus`，私有客户端和压缩包从可执行文件所在目录加载模块。这些发行模块按原生协议名加载，无需在 `libraries` 中声明。它们使用同一构建的内部接口，不能作为第三方 C ABI 插件混用。更新后需重启服务。
 
 这些随包模块直接使用同一构建的内部工厂和协程类型，与公共插件 ABI 分开。构建标记和动态符号在打包时校验，不可在不同主程序或版本之间交换。其他平台保留内置实现。

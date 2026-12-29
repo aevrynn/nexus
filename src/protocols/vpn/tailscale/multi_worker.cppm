@@ -141,6 +141,7 @@ export namespace tailscale {
         std::optional<Network> network_;
         std::optional<std::uint64_t> device_generation_;
         std::uint64_t revision_ = 0;
+        std::atomic<std::uint64_t> live_revision_{0};
         PacketRing<OutboundPacket> outbound_;
         containers::FlatHashMap<FlowKey, std::size_t, FlowKeyHash> flow_owner_;
         std::deque<FlowKey> flow_order_;
@@ -291,6 +292,7 @@ export namespace tailscale {
 
         auto mark_failed() noexcept -> void {
             std::lock_guard lock(mutex_);
+            live_revision_.store(0, std::memory_order_release);
             failed_.store(true, std::memory_order_release);
             wake_all_workers_locked();
         }
@@ -299,6 +301,7 @@ export namespace tailscale {
         auto update_network(std::optional<Network> const& device_net) -> void {
             std::lock_guard lock(mutex_);
             if (!device_net || device_generation_ != device_net->revision) {
+                live_revision_.store(0, std::memory_order_release);
                 bool const had_net = network_.has_value();
                 outbound_.clear();
                 flow_owner_.clear();
@@ -309,6 +312,7 @@ export namespace tailscale {
                 if (device_net) {
                     device_generation_ = device_net->revision;
                     network_.emplace(Network{device_net->ipv4, device_net->ipv6, ++revision_});
+                    if (!failed()) live_revision_.store(revision_, std::memory_order_release);
                 }
                 if (had_net || network_.has_value()) wake_all_workers_locked();
             }
@@ -316,6 +320,7 @@ export namespace tailscale {
 
         auto withdraw() noexcept -> void {
             std::lock_guard lock(mutex_);
+            live_revision_.store(0, std::memory_order_release);
             network_.reset();
             device_generation_.reset();
             outbound_.clear();
@@ -388,14 +393,24 @@ export namespace tailscale {
         }
 
     public:
-        // Called concurrently by each worker thread to consume ONLY its own packets.
-        [[nodiscard]] auto receive_for_worker(std::size_t worker_id, std::uint64_t revision)
-            -> std::optional<std::vector<std::uint8_t>> {
+        auto live_revision() const noexcept -> std::atomic<std::uint64_t> const& { return live_revision_; }
+
+        // Pop a FIFO prefix under one lock. Never call back into the mux while
+        // holding the hub lock: processing a packet can synchronously send.
+        auto drain_worker(std::size_t worker_id, std::uint64_t revision,
+                          std::span<std::vector<std::uint8_t>> slots) -> std::size_t {
             std::lock_guard lock(mutex_);
             auto* w = lookup(worker_id);
+            if (!w || !network_ || network_->revision != revision) return 0;
+            std::size_t count = 0;
+            while (count < slots.size() && w->inbound.pop(slots[count])) ++count;
+            return count;
+        }
+
+        [[nodiscard]] auto receive_for_worker(std::size_t worker_id, std::uint64_t revision)
+            -> std::optional<std::vector<std::uint8_t>> {
             std::vector<std::uint8_t> result;
-            if (!w || !network_ || network_->revision != revision || !w->inbound.pop(result))
-                return std::nullopt;
+            if (!drain_worker(worker_id, revision, {&result, 1})) return std::nullopt;
             return result;
         }
     };

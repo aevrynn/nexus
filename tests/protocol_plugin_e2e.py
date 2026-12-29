@@ -196,6 +196,50 @@ routing {{ final "vpn"; }}
         link.unlink()
 
 
+async def verify_stream_modules(binary, root):
+    host, cfg = root / "nxd", root / "streams.kdl"
+    secret = root / "local-test.password"
+    secret.write_text("local-fixture-password")
+    secret.chmod(0o600)
+    ssh = f"""
+outbounds {{
+    direct "direct"
+    ssh "upstream" {{
+        server host="{HOST}" port=9
+        user "test"
+        password-file "{secret}"
+        host-key-sha256 "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    }}
+}}
+"""
+    shadow = f"""
+outbounds {{
+    direct "direct"
+    shadowtls "upstream" {{
+        server host="{HOST}" port=9
+        authentication {{ password-file "{secret}"; }}
+        tls {{ server-name "localhost"; ca-file "/etc/ssl/certs/ca-certificates.crt"; verify #true; }}
+    }}
+}}
+"""
+    for module, outbound in (("ssh", ssh), ("shadowtls", shadow)):
+        port = free_port(socket.SOCK_STREAM)
+        text = f"""
+workers 1
+log {{ privacy "verbose"; }}
+inbounds {{ socks5 "local" {{ listen host="{HOST}" port={port}; authentication "none"; }} }}
+{outbound}
+routing {{ final "upstream"; }}
+"""
+        name = f"nxd-{module}.so"
+        await reject(host, cfg, text, name)
+        link = root / name
+        link.symlink_to(binary.with_name(name))
+        async with running(host, cfg, port):
+            pass
+        link.unlink()
+
+
 async def verify_openvpn_server(binary, root):
     host, cfg = root / "nxd", root / "openvpn-server.kdl"
     key, cert = root / "server.key", root / "server.crt"
@@ -243,8 +287,11 @@ async def run(binary):
         root = Path(tmp)
         await verify_vpn_modules(binary, root)
         await verify_openvpn_server(binary, root)
+        await verify_stream_modules(binary, root)
         library, invalid = root / "plugin.so", root / "invalid.so"
         build_fixture(library)
+        inplace = root / "inplace.so"
+        build_fixture(inplace, "-DIN_PLACE")
         build_fixture(invalid, "-DBAD_ABI")
         port = free_port(socket.SOCK_STREAM)
         server, client = root / "server.kdl", root / "client.kdl"
@@ -284,7 +331,7 @@ routing {{ final "mesh"; }}
         server.write_text(valid.replace("libraries {", 'libraries { library "unused" path="/not-installed.so";') + mesh)
         async with running(binary, server, port):
             proxy = free_port(socket.SOCK_STREAM)
-            client.write_text(client_config(proxy, port, library))
+            client.write_text(client_config(proxy, port, inplace))
             async with running(binary, client, proxy), asyncio.timeout(20):
                 async with await asyncio.start_server(echo, HOST, 0) as listener:
                     dest = listener.sockets[0].getsockname()[1]
@@ -301,7 +348,7 @@ routing {{ final "mesh"; }}
             await verify_wire(port)
             await verify_wire(port, delayed=True)
             proxy = free_port(socket.SOCK_STREAM)
-            client.write_text(client_config(proxy, port, library))
+            client.write_text(client_config(proxy, port, inplace))
             async with running(binary, client, proxy):
                 await check_udp(proxy)
     print("Protocol plugin ABI, configuration rejection, TCP, ordered sniff replay and UDP over stream and L3 receive batches passed")

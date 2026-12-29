@@ -48,8 +48,8 @@ pwsh -File scripts/build-core-pgo.ps1 -Out target/windows-x64/nxd.exe
 
 | 程序 | 随包文件 | Arch、Debian、RPM 安装目录 | tar.gz 解压后的目录 |
 | --- | --- | --- | --- |
-| `nxd` | `nxd-snell.so`、`nxd-openconnect.so`、`nxd-openvpn.so` | `/usr/lib/nexus/` | `bin/` |
-| `nxp` | `nxp-snell.so`、`nxp-openconnect.so`、`nxp-openvpn.so` | `/usr/lib/nexus-desktop/` | `lib/nexus-desktop/` |
+| `nxd` | `nxd-snell.so`、`nxd-ssh.so`、`nxd-shadowtls.so`、`nxd-openconnect.so`、`nxd-openvpn.so` | `/usr/lib/nexus/` | `bin/` |
+| `nxp` | `nxp-snell.so`、`nxp-ssh.so`、`nxp-shadowtls.so`、`nxp-openconnect.so`、`nxp-openvpn.so` | `/usr/lib/nexus-desktop/` | `lib/nexus-desktop/` |
 
 内核首次需要相应协议时加载模块。未使用某个协议时可以移除对应文件，后续升级可能重新安装。启用前应从相同构建恢复文件并重启内核。升级和回退也要一起替换内核及模块。不要混用两个内核的模块，或将它们作为第三方协议插件配置。手工部署时，保持内核文件名和上表布局，并确保其他用户无法改写模块目录和文件。
 
@@ -124,7 +124,7 @@ bash scripts/package-linux-arch.sh \
 ## 3. Linux `systemd` 单元与 OpenWrt `procd`
 
 - **systemd**：[systemd/nxd.service](systemd/nxd.service)（读取 `/etc/nexus/config.kdl`）、[systemd/nxd@.service](systemd/nxd@.service)（多实例隔离 `/etc/nexus/%i.kdl` 与 `StateDirectory`/`CacheDirectory`/`RuntimeDirectory`）、[systemd/nexus-sysusers.conf](systemd/nexus-sysusers.conf)（安装至 `/usr/lib/sysusers.d/nexus.conf` 自动创建静态 `nexus` 系统用户）及 [systemd/nexus.rules](systemd/nexus.rules)（安装至 `/usr/share/polkit-1/rules.d/50-nexus.rules` 授予 `nexus` 用户调用 `systemd-resolved` D-Bus 的权限）。启用 `User=nexus`、`Group=nexus`、`CAP_NET_BIND_SERVICE`、`CAP_NET_ADMIN`、`ProtectSystem=strict`、`ProtectKernelTunables=no`（保障 `strict-route`/`auto-redirect` 调整 `rp_filter`）、`ProtectKernelLogs=yes` 与原生 `ExecStartPre`/`ExecReload` 配置预检。仅由 `nexus` 独立内核包与 Linux Core 压缩包分发。
-- **OpenWrt**：[openwrt/nxd.init](openwrt/nxd.init)（安装至 `/etc/init.d/nxd`，`USE_PROCD=1`、`respawn 3600 5 5`、易失状态隔离至 `/tmp/nexus`）与 [openwrt/Makefile](openwrt/Makefile)（兼容 `.apk`/`.ipk`）。压缩包中的 OpenWrt 文件为打包模板。需在模板目录提供适配目标系统和架构的 `nxd`、`nxd-snell.so`、`nxd-openconnect.so`、`nxd-openvpn.so`。使用 musl 的设备无法直接运行压缩包内的 glibc 二进制。
+- **OpenWrt**：[openwrt/nxd.init](openwrt/nxd.init)（安装至 `/etc/init.d/nxd`，`USE_PROCD=1`、`respawn 3600 5 5`、易失状态隔离至 `/tmp/nexus`）与 [openwrt/Makefile](openwrt/Makefile)（兼容 `.apk`/`.ipk`）。压缩包中的 OpenWrt 文件为打包模板。需在模板目录提供适配目标系统和架构的 `nxd`、`nxd-snell.so`、`nxd-ssh.so`、`nxd-shadowtls.so`、`nxd-openconnect.so`、`nxd-openvpn.so`。使用 musl 的设备无法直接运行压缩包内的 glibc 二进制。
 - [压缩包脚本](../scripts/package-linux-release.sh) 按传入的二进制分别产出 `nexus-<ver>-linux-<arch>.tar.gz`、`nexus-tools-<ver>-linux-<arch>.tar.gz` 和 `nexus-desktop-<ver>-linux-<arch>.tar.gz`，每个压缩包都有单独的 `.sha256` 文件。内核压缩包在 `include/nexus/` 下提供 `core_c_api.h` 与 `protocol_plugin.h`。只传 `--tools-bin` 可单独打包工具。
 
 ---

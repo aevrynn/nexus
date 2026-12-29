@@ -71,7 +71,7 @@ namespace cli::openvpn_server_detail {
         tun_ = std::move(*opened);
         stop_.store(false, std::memory_order_release);
         reader_failed_.store(false, std::memory_order_release);
-        reader_ = std::jthread([this, &host](std::stop_token) {
+        reader_ = std::jthread([this, state = host.state, submit = host.ops->submit_tun](std::stop_token) {
             constexpr std::size_t max_packet = 65536;
             auto scratch = std::make_unique_for_overwrite<std::uint8_t[]>(2 * max_packet);
             std::array<relay::endpoints::OpenVpnPacket, relay::endpoints::openvpn_batch_size> packets;
@@ -94,7 +94,7 @@ namespace cli::openvpn_server_detail {
                             ec == std::errc::interrupted || ec == std::errc::no_buffer_space ||
                             ec == std::errc::not_enough_memory)
                             break;
-                        if (count) host.submit_tun(std::span(packets).first(count));
+                        if (count) submit(state.get(), std::span(packets).first(count));
                         reader_failed_.store(true, std::memory_order_release);
                         return;
                     }
@@ -102,11 +102,11 @@ namespace cli::openvpn_server_detail {
                     packets[count++] = slot.first(**rd);
                     used += **rd;
                     if (count == packets.size() || used > max_packet) {
-                        host.submit_tun(std::span(packets).first(count));
+                        submit(state.get(), std::span(packets).first(count));
                         count = used = 0;
                     }
                 }
-                if (count) host.submit_tun(std::span(packets).first(count));
+                if (count) submit(state.get(), std::span(packets).first(count));
             }
         });
         return {};

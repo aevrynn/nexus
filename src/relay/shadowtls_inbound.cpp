@@ -196,6 +196,9 @@ namespace relay {
         }
     }
 
+#ifdef NEXUS_PROTOCOL_MODULES
+#define make_shadowtls_inbound_factory nx_shadowtls_inbound
+#endif
     auto make_shadowtls_inbound_factory(std::string_view handshake_host, std::uint16_t handshake_port,
         std::string_view target_host, std::uint16_t target_port,
         std::span<std::string const> password_files, std::span<std::string const> names,

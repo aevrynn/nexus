@@ -365,7 +365,12 @@ namespace {
                                               {100, 64, 0, 1}, static_cast<std::uint16_t>(10000 + (i % 500)), i);
             check(hub.dispatch_inbound(reply), "MultiWorkerMeshHub worker RX accepts > 128 packets");
         }
-        for (std::uint16_t i = 0; i < 500; ++i) {
+        std::array<std::vector<std::uint8_t>, 32> packets;
+        check(!hub.drain_worker(0, rev + 1, packets), "stale revision leaves the queue untouched");
+        check(hub.drain_worker(0, rev, packets) == packets.size(), "receive a full mesh batch");
+        for (std::size_t i = 0; i < packets.size(); ++i)
+            check(packets[i].size() == 32 && packets[i][29] == i, "mesh batch FIFO");
+        for (std::uint16_t i = 32; i < 500; ++i) {
             auto pkt = hub.receive_for_worker(0, rev);
             check(pkt && pkt->size() == 32 && ((std::uint16_t((*pkt)[28]) << 8) | (*pkt)[29]) == i,
                 "MultiWorkerMeshHub worker RX FIFO order preserved across 500 packets");

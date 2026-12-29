@@ -40,7 +40,7 @@ static void *open_session(const void *config) {
 static int handshake(void *opaque, nx_destination *d, uint8_t *buf,
                      size_t capacity, size_t received, size_t *count) {
     struct connection *s = opaque;
-    if (capacity < 7) return -1;
+    if (capacity != 7) return -1;
     if (s->role == NX_OUTBOUND) {
         switch (s->step++) {
         case 0:
@@ -82,7 +82,11 @@ static int transform(void *opaque, nx_io *io, int final) {
     (void)opaque;
     (void)final;
     size_t n = io->available < io->capacity ? io->available : io->capacity;
+#ifdef IN_PLACE
+    if (io->input != io->output && n > 251) n = 251;
+#else
     if (n > 251) n = 251;
+#endif
     for (size_t i = 0; i < n; ++i) io->output[i] = io->input[i] ^ 0xa5;
     io->consumed = io->produced = n;
     return n == io->available ? NX_READY : NX_MORE;
@@ -97,7 +101,7 @@ static const char *principal(void *s, size_t *length) {
 static int result(void *s, int connected, uint8_t *out, size_t capacity, size_t *written) {
     (void)s;
     (void)out;
-    (void)capacity;
+    if (capacity != 1) return -1;
     *written = 0;
     return connected ? NX_READY : -1;
 }
@@ -148,7 +152,7 @@ static int receive_batch(void *cfg, uint32_t worker, uint64_t revision, uint8_t 
     return 2;
 }
 static const nx_endpoint_v2 endpoint = {
-    sizeof(nx_endpoint_v2), NX_ENDPOINT_ABI, network, failed, bind_worker, unbind_worker, send_ip, receive_batch
+    NX_ENDPOINT_ABI, sizeof(nx_endpoint_v2), network, failed, bind_worker, unbind_worker, send_ip, receive_batch
 };
 
 NX_PROTOCOL_EXPORT const nx_protocol_v3 *nexus_protocol(void) {
@@ -158,8 +162,12 @@ NX_PROTOCOL_EXPORT const nx_protocol_v3 *nexus_protocol(void) {
 #else
         NX_PROTOCOL_ABI,
 #endif
-        sizeof(nx_protocol_v3), NX_INBOUND | NX_OUTBOUND | NX_DATAGRAMS | NX_ENDPOINT,
-        configure, free, open_session, free, handshake, transform, transform, principal, result, &endpoint
+        sizeof(nx_protocol_v3),
+#ifdef IN_PLACE
+        NX_DECODE_IN_PLACE |
+#endif
+        NX_INBOUND | NX_OUTBOUND | NX_DATAGRAMS | NX_ENDPOINT,
+        configure, free, open_session, free, handshake, transform, transform, principal, result, &endpoint, 7, 1
     };
     return &api;
 }

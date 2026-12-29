@@ -14,6 +14,7 @@ extern "C" {
 #define NX_SOCKS_ADDRESS 8u
 #define NX_TRAILING_CRLF 16u
 #define NX_ENDPOINT 32u
+#define NX_DECODE_IN_PLACE 64u
 #define NX_READY 0
 #define NX_READ 1
 #define NX_WRITE 2
@@ -47,7 +48,7 @@ typedef struct nx_endpoint_network {
 typedef void (*nx_endpoint_wake)(void *context);
 #define NX_ENDPOINT_ABI 2u
 typedef struct nx_endpoint_v2 {
-    uint32_t size, version;
+    uint32_t version, size;
     /* 1 ready, 0 temporarily unavailable, negative on permanent failure. */
     int (*network)(void *configuration, nx_endpoint_network *out);
     int (*failed)(void *configuration); /* 0 healthy, nonzero on permanent failure */
@@ -101,6 +102,9 @@ typedef struct nx_protocol_v3 {
        call with the remainder. final marks EOF and may flush pending output.
        A null callback passes bytes through without an intermediate copy. */
     int (*encode)(void *session, nx_io *io, int final);
+    /* NX_DECODE_IN_PLACE opts into aliasing input and output. In that
+       mode consume the entire chunk and return NX_READY, producing at most
+       available bytes. EOF carries no data and cannot flush extra output. */
     int (*decode)(void *session, nx_io *io, int final);
     /* Optional inbound identity, borrowed until the next callback. */
     const char *(*principal)(void *session, size_t *length);
@@ -109,6 +113,11 @@ typedef struct nx_protocol_v3 {
     /* Required with NX_ENDPOINT. configure receives NX_ENDPOINT as its role.
        Endpoint-only plugins may omit the stream callbacks. */
     const nx_endpoint_v2 *endpoint;
+    /* Optional maximum scratch space for handshake and result callbacks.
+       Zero selects 65536. A smaller value reduces per-connection allocation.
+       Append fields only, and read them only if size includes the field. */
+    uint32_t handshake_capacity;
+    uint32_t result_capacity;
 } nx_protocol_v3;
 
 typedef const nx_protocol_v3 *(*nx_protocol_entry)(void);

@@ -114,7 +114,10 @@ export namespace relay {
     PRO_DEF_MEM_DISPATCH(MeshLinkUnbindWorker, unbind_worker);
     PRO_DEF_MEM_DISPATCH(MeshLinkSend, send);
     inline constexpr std::size_t mesh_receive_budget = 32;
-    using MeshPacketSink = functional::function_ref<void(std::span<std::uint8_t const>)>;
+    using MeshPacket = std::span<std::uint8_t const>;
+    // All packet views remain borrowed for the duration of one batch callback.
+    using MeshPacketSink = functional::function_ref<std::size_t(std::span<MeshPacket const>,
+        std::atomic<std::uint64_t> const*)>;
     PRO_DEF_MEM_DISPATCH(MeshLinkReceive, drain);
     struct MeshLinkFacade : pro::facade_builder
         ::add_convention<MeshLinkNetwork, std::optional<MeshNetwork>() const>

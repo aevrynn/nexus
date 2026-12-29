@@ -34,7 +34,9 @@ def link(record, program, output):
     args = shlex.split(re.search(r"^ldflags\s+= (.+)", plan, re.M)[1]) + shlex.split(match[2])
     args = [a for a in args if not a.startswith("-Wl,-rpath,")]
     entry_points = {
-        "snell": ("nx_snell_v4", "nx_snell_v5"),
+        "snell": ("nx_snell", "nx_snell_inbound", "nx_snell_registry"),
+        "ssh": ("nx_ssh",),
+        "shadowtls": ("nx_shadowtls", "nx_shadowtls_inbound"),
         "openconnect": ("nx_openconnect", "nx_openconnect_raw"),
         "openvpn": ("nx_openvpn", "nx_openvpn_raw"),
     }
@@ -46,8 +48,12 @@ def link(record, program, output):
         # Ninja passes only explicit inputs to $in. PGO profiles are implicit dependencies.
         if obj in ("|", "||", "|@"):
             break
-        if "/mcpplibs_relay-runtime/" in obj and obj.endswith(("/snell.o", "/snell_inbound.o")):
-            groups["snell"].append(obj)
+        leaf = Path(obj).name
+        stream = leaf.split(".", 1)[0].split("_", 1)[0]
+        if "/mcpplibs_relay-runtime/" in obj and stream in {"snell", "ssh", "shadowtls"}:
+            groups[stream].append(obj)
+        elif "/proxy/" in obj and Path(obj).parent.name in {"snell", "ssh", "shadowtls"}:
+            groups[Path(obj).parent.name].append(obj)
         elif "/endpoints/openvpn_server" in obj:
             # Only the interface belongs to the host. Client builds never
             # include a server implementation, even inside their module.
@@ -61,8 +67,6 @@ def link(record, program, output):
             groups["openvpn"].append(obj)
         elif "/vpn/openconnect/" in obj or "/endpoints/openconnect_" in obj:
             groups["openconnect"].append(obj)
-        elif obj.endswith(("/snell/http_obfs.o", "/snell/tls_obfs.o")):
-            groups["snell"].append(obj)
         else:
             host.append(obj)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -73,9 +77,11 @@ def link(record, program, output):
         # Do not let an updated process bind to an older C++ module, even when
         # its entry symbol still happens to have the same spelling.
         stamp = hashlib.sha256(program.encode())
-        for path in sorted(host + [obj for objects in groups.values() for obj in objects]):
-            if "/mcpplibs_relay-runtime/" in path or "/mcpplibs_app-config/" in path or "/vpn/" in path:
-                stamp.update(Path(path).read_bytes())
+        inputs = [p for p in host if "/mcpplibs_relay-runtime/" in p or "/mcpplibs_app-config/" in p]
+        for objects in groups.values():
+            inputs.extend(objects)
+        for path in sorted(inputs):
+            stamp.update(Path(path).read_bytes())
         key = "nx_build_" + stamp.hexdigest()[:32]
         def marker(name, body):
             obj = temp / (name + ".o")
@@ -89,7 +95,13 @@ def link(record, program, output):
             exports = symbols(nm, objects, "--defined-only", "--extern-only")
             aliases = []
             for entry in entries:
-                symbol, = [s for s in exports if s.startswith("_ZN5relay") and f"{len(entry)}{entry}ERK" in s]
+                # Match the factory declaration, never a template instantiated
+                # with one of its local lambdas as a parameter.
+                prefix = re.compile(rf"^_ZN5relay(?:9endpoints)?W5relay(?:W9endpointsW14openvpn_server)?{len(entry)}{entry}E")
+                matches = [s for s in exports if prefix.match(s)]
+                if len(matches) != 1:
+                    raise RuntimeError(f"expected one {entry} factory, found {len(matches)}")
+                symbol = matches[0]
                 aliases.extend([f"-Wl,-u,{symbol}", f"-Wl,--defsym,{entry}={symbol}"])
             version = temp / "public.map"
             version.write_text("{ global: " + "; ".join(entries) + "; local: *; };\n")

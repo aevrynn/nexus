@@ -91,10 +91,17 @@ namespace relay {
                     auto now=now_ms();
                     std::size_t drained = 0;
                     if(self->binding && self->revision) {
-                        auto deliver = [&](std::span<std::uint8_t const> packet) {
-                            self->mux.on_ip_packet(packet, now, L3Mux::ReceiveMode::batched);
+                        auto revision = *self->revision;
+                        auto deliver = [&](std::span<MeshPacket const> packets, std::atomic<std::uint64_t> const* live) {
+                            std::size_t count = 0;
+                            for (auto packet : packets) {
+                                if (self->stopped || live->load(std::memory_order_acquire) != revision) break;
+                                self->mux.on_ip_packet(packet, now, L3Mux::ReceiveMode::batched);
+                                ++count;
+                            }
+                            return count;
                         };
-                        drained = self->link->drain(self->binding->worker_id, *self->revision, deliver);
+                        drained = self->link->drain(self->binding->worker_id, revision, deliver);
                         self->mux.tick(now);
                     }
                     if (drained == mesh_receive_budget) {

@@ -52,6 +52,11 @@ namespace relay {
         }
     };
 
+#ifdef NEXUS_PROTOCOL_MODULES
+#define create_snell_replay_registry nx_snell_registry
+#define make_snell_factory nx_snell
+#define make_snell_inbound_factory nx_snell_inbound
+#endif
     auto create_snell_replay_registry() -> std::shared_ptr<SnellReplayRegistry> {
         return std::make_shared<SnellReplayRegistry>();
     }

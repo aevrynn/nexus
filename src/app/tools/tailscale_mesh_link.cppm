@@ -87,8 +87,10 @@ export namespace cli::tailscale_endpoint {
         auto send(std::size_t worker_id, std::uint64_t revision, std::span<std::uint8_t const> packet) -> bool {
             return hub_.send_from_worker(worker_id, revision, packet);
         }
-        auto receive(std::size_t worker_id, std::uint64_t revision) -> std::optional<std::vector<std::uint8_t>> {
-            return hub_.receive_for_worker(worker_id, revision);
+        auto live_revision() const noexcept -> std::atomic<std::uint64_t> const& { return hub_.live_revision(); }
+        auto drain_worker(std::size_t worker_id, std::uint64_t revision,
+                          std::span<std::vector<std::uint8_t>> slots) -> std::size_t {
+            return hub_.drain_worker(worker_id, revision, slots);
         }
     };
 
@@ -109,8 +111,10 @@ export namespace cli::tailscale_endpoint {
         auto send(std::size_t worker_id, std::uint64_t generation, std::span<std::uint8_t const> packet) -> bool {
             return link_.send(worker_id, generation, packet);
         }
-        auto receive(std::size_t worker_id, std::uint64_t generation) -> std::optional<std::vector<std::uint8_t>> {
-            return link_.receive(worker_id, generation);
+        auto live_revision() const noexcept -> std::atomic<std::uint64_t> const& { return link_.live_revision(); }
+        auto drain_worker(std::size_t worker_id, std::uint64_t generation,
+                          std::span<std::vector<std::uint8_t>> slots) -> std::size_t {
+            return link_.drain_worker(worker_id, generation, slots);
         }
     };
 
@@ -131,14 +135,12 @@ export namespace cli::tailscale_endpoint {
             return target_->send(worker_id, generation, packet);
         }
         auto drain(std::size_t worker_id, std::uint64_t generation, relay::MeshPacketSink deliver) -> std::size_t {
-            std::size_t count = 0;
-            while (count < relay::mesh_receive_budget) {
-                auto packet = target_->receive(worker_id, generation);
-                if (!packet) break;
-                deliver(*packet);
-                ++count;
-            }
-            return count;
+            std::array<std::vector<std::uint8_t>, relay::mesh_receive_budget> storage;
+            auto count = target_->drain_worker(worker_id, generation, storage);
+            if (!count) return 0;
+            std::array<relay::MeshPacket, relay::mesh_receive_budget> packets;
+            for (std::size_t i = 0; i < count; ++i) packets[i] = storage[i];
+            return deliver(std::span(packets).first(count), &target_->live_revision());
         }
     };
 

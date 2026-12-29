@@ -72,7 +72,7 @@ WireGuard、OpenConnect 和 OpenVPN 客户端只上报地址、MTU、路由建�
 1. **运行时托管（`src/app/tools/`）**：
    - `EndpointSystemTunRuntime`（`cli.endpoint_system_tun`）统一托管客户端系统态端点（`wireguard`、`tailscale`、`openvpn-client`、`openconnect`）；
    - `MasqueTunHost`（`src/app/tools/masque_tun.cppm`）与 `masque::ServerHost`（`src/app/tools/masque_ip_server.cppm`）升级至 `EndpointSystemTunDevice`，消除 Linux 独占限制；MASQUE 与 OpenVPN 出站拨号按解析候选顺序遍历全部端点（MASQUE 同时复用连接池）；
-   - `OpenVpnServerRuntime`（`openvpn-server system #true`）通过 `OpenVpnServer::submit_tun` 提交当前可读的 IP 包，每批至多 32 包，读空即提交。模块按目标 IP 查询租赁池，在服务端执行器内直接转发客户端之间的流量；
+   - `OpenVpnServerRuntime`（`openvpn-server system #true`）通过 `OpenVpnServerOps::submit_tun` 提交当前可读的 IP 包，每批至多 32 包，读空即提交。模块按目标 IP 查询租赁池，在服务端执行器内直接转发客户端之间的流量；
    - `Tailscale` 后台网络工作线程 `NetlinkWorker`（`src/protocols/vpn/tailscale/netlink_worker.cppm`）基于 `EndpointSystemTunDevice` 实现，移除 Linux `netlink`/`epoll` 硬绑定。
 2. **统一重载兼容性契约（`system_endpoints_reload_compatible`）**：
    - 配置中任何 `system #true` 端点（7 类任一）或 `masque-server` 发生新增、删除、重排、参数变更、下级 `detour` 链变更或相关密钥轮换（`system_endpoint_secrets_fingerprint`），热重载不破坏旧运行时并明确标记 `restart_required: true` 与 `restart_reasons[]`（HTTP `POST /v1/reload` 返回 `202 Accepted` 附带重启原因，`/v1/health` 与 `/v1/status` 同步可见）；

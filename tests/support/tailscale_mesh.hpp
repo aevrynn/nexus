@@ -64,8 +64,8 @@ namespace {
             port.replies.push_back(make_ipv4_udp({100,64,0,9}, {100,64,0,1}, 53, 12000, "r"));
         auto* first_data = port.replies.front().data();
         require(pump(true) && !pump(true) && rx == 1, "blocked sends do not stall batched replies");
-        auto first = link.receive(worker->worker_id, revision);
-        require(first && first->data() == first_data, "inbound packet ownership moves to worker");
+        std::array<std::vector<std::uint8_t>, 1> first;
+        require(link.drain_worker(worker->worker_id, revision, first) == 1 && first.front().data() == first_data, "inbound packet ownership moves to worker");
         port.result = Result::blocked;
         send(69);
         require(!pump(), "retain a blocked packet before network change");
@@ -74,7 +74,7 @@ namespace {
         require(!pump() && port.submitted.size() == 68 && !link.send(worker->worker_id, revision, packet),
                 "new generation discards blocked packet and rejects old producer");
         revision = link.network()->revision;
-        require(!link.receive(worker->worker_id, revision), "new generation clears unread replies");
+        require(!link.drain_worker(worker->worker_id, revision, first), "new generation clears unread replies");
         send(70);
         port.result = Result::blocked;
         require(!pump(), "retain a blocked packet before withdrawal");

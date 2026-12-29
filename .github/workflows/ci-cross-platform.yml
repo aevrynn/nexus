@@ -458,7 +458,7 @@ jobs:
         env:
           BINARY: ${{ matrix.binary }}
         run: |
-          files=("$BINARY" "$BINARY-"{snell,openconnect,openvpn}.so)
+          files=("$BINARY" "$BINARY-"{snell,ssh,shadowtls,openconnect,openvpn}.so)
           if [[ "$BINARY" == nxd ]]; then files+=(nxc); fi
           sha256sum "${files[@]}" > "$BINARY.sha256"
       - uses: ./.github/actions/upload-build

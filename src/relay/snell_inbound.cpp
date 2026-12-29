@@ -128,9 +128,6 @@ namespace relay {
             }
         };
     }
-#ifdef NEXUS_PROTOCOL_MODULES
-#define make_snell_v5_factory nx_snell_v5
-#endif
     auto make_snell_v5_factory(config::SnellInbound const& cfg, std::shared_ptr<SnellReplayRegistry> registry)
         -> std::expected<InboundFactory, std::string> {
         auto obfs = snell_detail::effective_obfs(cfg.obfs_mode);

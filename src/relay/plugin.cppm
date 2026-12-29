@@ -13,13 +13,13 @@ export namespace relay::plugin {
     struct Profile {
         nx_protocol_v3 const* api;
         void* configuration;
-        std::shared_ptr<void> library;
+        std::uint32_t handshake_capacity, result_capacity;
         auto framing() const noexcept -> net::DatagramFraming {
             return {(api->capabilities & NX_SOCKS_ADDRESS) ? net::AddressWire::socks : net::AddressWire::uot,
                     false, (api->capabilities & NX_TRAILING_CRLF) != 0};
         }
-        Profile(nx_protocol_v3 const* table, void* cfg, std::shared_ptr<void> owner)
-            : api(table), configuration(cfg), library(std::move(owner)) {}
+        Profile(nx_protocol_v3 const* table, void* cfg, std::uint32_t handshake, std::uint32_t result)
+            : api(table), configuration(cfg), handshake_capacity(handshake), result_capacity(result) {}
         Profile(Profile const&) = delete;
         ~Profile() { api->release(configuration); }
     };
@@ -39,7 +39,6 @@ export namespace relay::plugin {
         Raw& raw_;
         void* state_;
         static constexpr std::size_t chunk = 16384;
-        static constexpr std::size_t max_handshake = 65536;
         std::unique_ptr<std::uint8_t[]> tx_, rx_;
         Input pending_;
         bool eof_ = false, drain_ = false, finished_ = false;
@@ -47,14 +46,14 @@ export namespace relay::plugin {
         auto handshake(nx_destination& target, Deadline until) -> capy::task<bool> {
             if (!state_) co_return false;
             std::size_t received = 0;
-            auto buffer = std::make_unique_for_overwrite<std::uint8_t[]>(max_handshake);
+            auto buffer = std::make_unique_for_overwrite<std::uint8_t[]>(profile_.handshake_capacity);
             for (;;) {
                 if (until && std::chrono::steady_clock::now() >= *until) co_return false;
                 std::size_t count = 0;
-                auto op = profile_.api->handshake(state_, &target, buffer.get(), max_handshake, received, &count);
+                auto op = profile_.api->handshake(state_, &target, buffer.get(), profile_.handshake_capacity, received, &count);
                 received = 0;
                 if (op == NX_READY) co_return true;
-                if (!count || count > max_handshake) co_return false;
+                if (!count || count > profile_.handshake_capacity) co_return false;
                 if (op == NX_READ) {
                     while (received < count) {
                         auto n = co_await raw_.read(Bytes{buffer.get() + received, count - received}, until);
@@ -100,10 +99,10 @@ export namespace relay::plugin {
         }
         auto reply(bool connected, Deadline until) -> capy::task<bool> {
             if (!profile_.api->result) co_return true;
-            auto buffer = std::make_unique_for_overwrite<std::uint8_t[]>(max_handshake);
+            auto buffer = std::make_unique_for_overwrite<std::uint8_t[]>(profile_.result_capacity);
             std::size_t size = 0;
-            if (profile_.api->result(state_, connected, buffer.get(), max_handshake, &size) != NX_READY ||
-                size > max_handshake) co_return false;
+            if (profile_.api->result(state_, connected, buffer.get(), profile_.result_capacity, &size) != NX_READY ||
+                size > profile_.result_capacity) co_return false;
             if (!size) co_return true;
             co_return co_await raw_.send(Input{buffer.get(), size}, until);
         }
@@ -157,6 +156,18 @@ export namespace relay::plugin {
                 auto n = co_await raw_.read(out, until);
                 if (!n) co_return std::unexpected("plugin read failed");
                 co_return *n;
+            }
+            if (profile_.api->capabilities & NX_DECODE_IN_PLACE) {
+                for (;;) {
+                    auto n = co_await raw_.read(out, until);
+                    if (!n || *n > out.size()) co_return std::unexpected("plugin read failed");
+                    nx_io io{out.data(), *n, 0, out.data(), *n, 0};
+                    auto rc = profile_.api->decode(state_, &io, !*n);
+                    if (rc != NX_READY || io.consumed != *n || io.produced > *n)
+                        co_return std::unexpected("invalid in-place plugin decode");
+                    finished_ = !*n;
+                    if (io.produced || finished_) co_return io.produced;
+                }
             }
             if (!rx_) rx_ = std::make_unique_for_overwrite<std::uint8_t[]>(chunk);
             for (;;) {

@@ -86,9 +86,6 @@ namespace relay {
             }
         };
     }
-#ifdef NEXUS_PROTOCOL_MODULES
-#define make_snell_v4_factory nx_snell_v4
-#endif
     auto make_snell_v4_factory(config::SnellOutbound const& cfg) -> std::expected<TunnelFactory, std::string> {
         auto obfs = effective_obfs(cfg.obfs_mode);
         auto visible = [](std::string_view value) {

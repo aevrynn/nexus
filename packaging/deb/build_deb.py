@@ -165,6 +165,8 @@ def verify_debs(core_deb: Path | None, desktop_deb: Path | None, tools_deb: Path
     required = {
         "nexus": {
             "/usr/lib/nexus/nxd-snell.so",
+            "/usr/lib/nexus/nxd-ssh.so",
+            "/usr/lib/nexus/nxd-shadowtls.so",
             "/usr/lib/nexus/nxd-openconnect.so",
             "/usr/lib/nexus/nxd-openvpn.so",
             "/usr/include/nexus/core_c_api.h",
@@ -178,6 +180,8 @@ def verify_debs(core_deb: Path | None, desktop_deb: Path | None, tools_deb: Path
         "nexus-desktop": {
             "/usr/lib/nexus-desktop/nxp",
             "/usr/lib/nexus-desktop/nxp-snell.so",
+            "/usr/lib/nexus-desktop/nxp-ssh.so",
+            "/usr/lib/nexus-desktop/nxp-shadowtls.so",
             "/usr/lib/nexus-desktop/nxp-openconnect.so",
             "/usr/lib/nexus-desktop/nxp-openvpn.so",
             "/usr/share/applications/nexus-desktop.desktop",

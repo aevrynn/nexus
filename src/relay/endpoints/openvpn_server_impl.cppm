@@ -14,7 +14,7 @@ import capy;
 import corosio;
 
 export namespace relay::endpoints {
-    class OpenVpnServerHost final : public OpenVpnServer, public std::enable_shared_from_this<OpenVpnServerHost> {
+    class OpenVpnServerHost final : public std::enable_shared_from_this<OpenVpnServerHost> {
         static constexpr std::size_t kMaxPendingHandshakes = 64;
         static constexpr std::size_t kMaxPendingTunTx = 256;
 
@@ -128,7 +128,7 @@ export namespace relay::endpoints {
     public:
         OpenVpnServerHost(corosio::io_context& ctx, ovpn_srv_detail::ServerSharedConfig sh,
                           OpenVpnServerCallbacks cb, ovpn_srv_detail::IpLeasePool p);
-        ~OpenVpnServerHost() override;
+        ~OpenVpnServerHost();
         OpenVpnServerHost(OpenVpnServerHost const&) = delete;
         auto operator=(OpenVpnServerHost const&) -> OpenVpnServerHost& = delete;
         OpenVpnServerHost(OpenVpnServerHost&&) = delete;
@@ -136,20 +136,20 @@ export namespace relay::endpoints {
 
         // Bind UDP or TCP listener and spawn event-driven Corosio server coroutines.
         // Returns the actual bound listening port (supports ephemeral port 0 in tests).
-        [[nodiscard]] auto start() -> std::expected<std::uint16_t, std::string> override;
+        [[nodiscard]] auto start() -> std::expected<std::uint16_t, std::string>;
 
-        auto submit_tun(std::span<OpenVpnPacket const> packets) -> void override;
+        auto submit_tun(std::span<OpenVpnPacket const> packets) -> void;
 
         // Trigger a server-initiated live CONTROL_SOFT_RESET_V1 rekey on an active client session.
-        auto trigger_rekey(std::uint32_t peer_id) -> bool override;
+        auto trigger_rekey(std::uint32_t peer_id) -> bool;
 
         // Cancel listeners and client sessions cleanly without blocking sleep.
-        auto set_admitting(bool admitting) noexcept -> void override;
-        auto stop() noexcept -> void override;
+        auto set_admitting(bool admitting) noexcept -> void;
+        auto stop() noexcept -> void;
 
-        [[nodiscard]] auto running() const noexcept -> bool override;
-        [[nodiscard]] auto quiesced() const noexcept -> bool override;
-        [[nodiscard]] auto bound_port() const noexcept -> std::uint16_t override;
-        [[nodiscard]] auto stats() const -> OpenVpnServerStats override;
+        [[nodiscard]] auto running() const noexcept -> bool;
+        [[nodiscard]] auto quiesced() const noexcept -> bool;
+        [[nodiscard]] auto bound_port() const noexcept -> std::uint16_t;
+        [[nodiscard]] auto stats() const -> OpenVpnServerStats;
     };
 }

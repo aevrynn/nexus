@@ -55,6 +55,7 @@ namespace cli::plugin_endpoint {
 
             auto fail() const noexcept -> void {
                 if (failed_.exchange(true, std::memory_order_acq_rel)) return;
+                revision_.store(0, std::memory_order_release);
                 std::lock_guard lock(workers_mutex_);
                 for (auto const& [_, wake] : workers_) wake.notify(wake.context);
             }
@@ -158,17 +159,14 @@ namespace cli::plugin_endpoint {
                     if (revision_.load(std::memory_order_relaxed) != revision) return 0;
                     network = snapshot_;
                 }
-                auto packet = [&](std::size_t i) { return Packet(data.data() + i * mtu_, lengths[i]); };
+                std::array<Packet, relay::mesh_receive_budget> packets;
                 auto count = static_cast<std::size_t>(n);
                 for (std::size_t i = 0; i < count; ++i) {
-                    if (lengths[i] > mtu_ || !valid_packet(packet(i), network)) { fail(); return 0; }
+                    if (!lengths[i] || lengths[i] > mtu_) { fail(); return 0; }
+                    packets[i] = Packet(data.data() + i * mtu_, lengths[i]);
+                    if (!valid_packet(packets[i], network)) { fail(); return 0; }
                 }
-                for (std::size_t i = 0; i < count; ++i) {
-                    if (revision_.load(std::memory_order_acquire) != revision || failed_.load(std::memory_order_acquire))
-                        return i;
-                    deliver(packet(i));
-                }
-                return count;
+                return deliver(std::span(packets).first(count), &revision_);
             }
         };
     }

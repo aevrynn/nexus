@@ -37,21 +37,32 @@ export namespace relay::endpoints {
     // owns all protocol state, including pending handshakes and peer leases.
     inline constexpr std::size_t openvpn_batch_size = 32;
 
+    // The implementation and its deleter stay in the same distribution
+    // module. Only lifecycle operations and a whole TUN batch cross this table.
+    struct OpenVpnServerOps {
+        void (*submit_tun)(void*, std::span<OpenVpnPacket const>);
+        std::expected<std::uint16_t, std::string> (*start)(void*);
+        void (*set_admitting)(void*, bool) noexcept;
+        void (*stop)(void*) noexcept;
+        bool (*running)(void*) noexcept;
+        bool (*quiesced)(void*) noexcept;
+        OpenVpnServerStats (*stats)(void*);
+    };
+
     struct OpenVpnServer {
-        // Borrowed until return. Drain immediately even for a single packet.
-        virtual auto submit_tun(std::span<OpenVpnPacket const> packets) -> void = 0;
-        virtual ~OpenVpnServer() = default;
-        virtual auto start() -> std::expected<std::uint16_t, std::string> = 0;
-        virtual auto trigger_rekey(std::uint32_t) -> bool = 0;
-        virtual auto set_admitting(bool) noexcept -> void = 0;
-        virtual auto stop() noexcept -> void = 0;
-        virtual auto running() const noexcept -> bool = 0;
-        virtual auto quiesced() const noexcept -> bool = 0;
-        virtual auto bound_port() const noexcept -> std::uint16_t = 0;
-        virtual auto stats() const -> OpenVpnServerStats = 0;
+        std::shared_ptr<void> state;
+        OpenVpnServerOps const* ops = nullptr;
+
+        explicit operator bool() const noexcept { return bool(state); }
+        auto start() const { return ops->start(state.get()); }
+        auto set_admitting(bool value) const noexcept -> void { ops->set_admitting(state.get(), value); }
+        auto stop() const noexcept -> void { ops->stop(state.get()); }
+        auto running() const noexcept -> bool { return ops->running(state.get()); }
+        auto quiesced() const noexcept -> bool { return ops->quiesced(state.get()); }
+        auto stats() const -> OpenVpnServerStats { return ops->stats(state.get()); }
     };
 
     [[nodiscard]] auto make_openvpn_server(config::OpenVpnServerEndpoint const& cfg, corosio::io_context& context,
                                             OpenVpnServerCallbacks callbacks = {})
-        -> std::expected<std::shared_ptr<OpenVpnServer>, std::string>;
+        -> std::expected<OpenVpnServer, std::string>;
 }

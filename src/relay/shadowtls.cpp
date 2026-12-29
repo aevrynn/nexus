@@ -166,6 +166,9 @@ namespace relay {
         };
     }
 
+#ifdef NEXUS_PROTOCOL_MODULES
+#define make_shadowtls_factory nx_shadowtls
+#endif
     auto make_shadowtls_factory(std::string_view host, std::uint16_t port, std::string_view password_file,
         std::string_view server_name, std::string_view ca_file, TlsKeyExchange exchange,
         std::optional<std::size_t> bootstrap, std::uint32_t timeout_ms, TcpSocketOptions options,
