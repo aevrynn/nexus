@@ -27,19 +27,6 @@ namespace relay::trojan_in {
         return default_target ? &*default_target : nullptr;
     }
 
-    inline auto trojan_prefix_plausible(std::span<std::uint8_t const> buf) noexcept -> bool {
-        auto const key_len = std::min<std::size_t>(buf.size(), 56);
-        for (std::size_t i = 0; i < key_len; ++i) {
-            auto const c = buf[i];
-            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
-        }
-        if (buf.size() >= 57 && buf[56] != '\r') return false;
-        if (buf.size() >= 58 && buf[57] != '\n') return false;
-        if (buf.size() >= 59 && buf[58] != 1 && buf[58] != 3) return false;
-        if (buf.size() >= 60 && buf[59] != 1 && buf[59] != 3 && buf[59] != 4) return false;
-        return true;
-    }
-
     // Adapter serving leftover post-header bytes before delegating to the live TLS ByteStream.
     class PrefixedTlsStream {
         tls::detail::ByteStream<corosio::tcp_socket>& inner_;
@@ -105,48 +92,28 @@ namespace relay::trojan_in {
         trojan::UserTable const& users,
         Clock::time_point deadline) -> capy::task<TrojanProbeOutcome> {
         TrojanProbeOutcome out;
-        trojan::RequestDecoder decoder;
-        std::array<std::uint8_t, 4096> chunk{};
-        struct WipeChunk { std::array<std::uint8_t, 4096>& b; ~WipeChunk() { crypto::cleanse(b); } } wipe{chunk};
-        constexpr std::size_t kMaxProbeBytes = 4096;
-        while (out.bytes.size() < kMaxProbeBytes) {
-            auto const space = std::min(chunk.size(), kMaxProbeBytes - out.bytes.size());
-            auto got = co_await stream.read(std::span(chunk).first(space), deadline);
-            if (!got) {
-                crypto::cleanse(out.bytes);
-                out.bytes.clear();
-                co_return out;
+        std::array<std::uint8_t, 4096> chunk;
+        std::size_t filled = 0;
+        struct WipeChunk {
+            std::array<std::uint8_t, 4096>& buffer;
+            std::size_t& filled;
+            ~WipeChunk() { crypto::cleanse(std::span(buffer).first(filled)); }
+        } wipe{chunk, filled};
+        while (filled < chunk.size()) {
+            auto got = co_await stream.read(std::span(chunk).subspan(filled), deadline);
+            if (!got || *got > chunk.size() - filled) co_return out;
+            filled += *got;
+            auto prefix = std::span(chunk).first(filled);
+            auto header = trojan::parse_request(prefix);
+            if (*got && header.status == trojan::Status::incomplete) continue;
+            if (header.status == trojan::Status::accepted) {
+                if (auto user = users.authenticate(header.key)) {
+                    out.accepted = trojan::detail::AcceptedRequest{header.request, *user};
+                    prefix = prefix.subspan(header.consumed);
+                }
             }
-            if (!*got) {
-                out.fallback = !out.bytes.empty();
-                co_return out;
-            }
-            auto const prev = out.bytes.size();
-            out.bytes.insert(out.bytes.end(), chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(*got));
-            if (!trojan_prefix_plausible(out.bytes)) {
-                out.fallback = true;
-                co_return out;
-            }
-            auto const fed = decoder.feed(std::span(out.bytes).subspan(prev));
-            if (fed.status == trojan::Status::incomplete) continue;
-            if (fed.status != trojan::Status::accepted) {
-                out.fallback = true;
-                co_return out;
-            }
-            auto const* hdr = decoder.request();
-            auto user = hdr ? users.authenticate(hdr->key) : std::nullopt;
-            if (!user) {
-                out.fallback = true;
-                co_return out;
-            }
-            auto const total_consumed = prev + fed.consumed;
-            out.accepted = trojan::detail::AcceptedRequest{hdr->request, *user};
-            std::vector<std::uint8_t> leftover;
-            if (total_consumed < out.bytes.size()) {
-                leftover.assign(out.bytes.begin() + static_cast<std::ptrdiff_t>(total_consumed), out.bytes.end());
-            }
-            crypto::cleanse(out.bytes);
-            out.bytes = std::move(leftover);
+            out.fallback = !out.accepted && filled != 0;
+            out.bytes.assign(prefix.begin(), prefix.end());
             co_return out;
         }
         out.fallback = true;

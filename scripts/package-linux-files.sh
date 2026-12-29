@@ -97,19 +97,19 @@ _check_linux_module_api() {
     shift 2
     symbols="$(LC_ALL=C readelf -W --dyn-syms "$bin" "$module")" || return 1
     LC_ALL=C awk -v entries="$*" '
-        BEGIN { count = split(entries, expected, " ") }
+        BEGIN { count = split(entries, expected, " "); abi = entries == "nexus_protocol" }
         /^File: / { ++file; next }
         file == 1 && $7 != "UND" && ($5 == "GLOBAL" || $5 == "WEAK") { host[$8] = 1 }
         file == 2 && $5 == "GLOBAL" {
             if ($4 == "FUNC" && $6 == "DEFAULT" && $7 != "UND") exported[$8] = 1
             if ($7 == "UND" && $8 ~ /^nx_build_[a-f0-9]+$/ && length($8) == 41) marker = 1
-            if ($7 == "UND" && $8 !~ /@/ && !($8 in host)) {
+            if ($7 == "UND" && $8 !~ /@/ && (abi || !($8 in host))) {
                 print "missing host export: " $8
                 missing = 1
             }
         }
         END {
-            if (file != 2 || !marker || missing || length(exported) != count) exit 1
+            if (file != 2 || (!abi && !marker) || missing || length(exported) != count) exit 1
             for (i = 1; i <= count; i++) if (!(expected[i] in exported)) exit 1
         }
     ' <<< "$symbols" >&2 || { echo "error: incompatible module $module for $bin" >&2; return 1; }
@@ -154,10 +154,9 @@ check_linux_runtime_elf() {
     _check_linux_module_api "$bin" "$dir/$program-openconnect.so" nx_openconnect nx_openconnect_raw || return 1
     local -a vpn_entries=(nx_openvpn nx_openvpn_raw) anytls_entries=(nx_anytls) naive_entries=(nx_naive)
     local -a ss_entries=(nx_shadowsocks) vless_entries=(nx_vless nx_vless_cache nx_vless_xhttp)
-    local -a trojan_entries=(nx_trojan) tuic_entries=(nx_tuic) hysteria2_entries=(nx_hysteria2) masque_entries=(nx_masque)
+    local -a tuic_entries=(nx_tuic) hysteria2_entries=(nx_hysteria2) masque_entries=(nx_masque)
     vpn_entries+=(nx_openvpn_server)
     anytls_entries+=(nx_anytls_inbound)
-    trojan_entries+=(nx_trojan_inbound)
     ss_entries+=(nx_shadowsocks_inbound nx_shadowsocks_udp)
     vless_entries+=(nx_vless_inbound nx_vless_xhttp_inbound nx_vless_h3)
     tuic_entries+=(nx_tuic_inbound)
@@ -169,7 +168,7 @@ check_linux_runtime_elf() {
     _check_linux_module_api "$bin" "$dir/$program-tor.so" nx_tor nx_tor_service nx_tor_signal nx_tor_bootstrap || return 1
     _check_linux_module_api "$bin" "$dir/$program-shadowsocks.so" "${ss_entries[@]}" || return 1
     _check_linux_module_api "$bin" "$dir/$program-vless.so" "${vless_entries[@]}" || return 1
-    _check_linux_module_api "$bin" "$dir/$program-trojan.so" "${trojan_entries[@]}" || return 1
+    _check_linux_module_api "$bin" "$dir/$program-trojan.so" nexus_protocol || return 1
     _check_linux_module_api "$bin" "$dir/$program-tuic.so" "${tuic_entries[@]}" || return 1
     _check_linux_module_api "$bin" "$dir/$program-hysteria2.so" "${hysteria2_entries[@]}" || return 1
     _check_linux_module_api "$bin" "$dir/$program-wireguard.so" nx_wireguard nx_wireguard_raw || return 1

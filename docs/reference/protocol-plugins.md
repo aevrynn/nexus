@@ -143,7 +143,21 @@ outbounds {
 
 ## Linux 发行包中的协议模块
 
-Trojan、Shadowsocks、VLESS、TUIC 和 Hysteria 2 模块提供双向工厂，桌面与服务使用同一实现。DERP 服务由 nxd-derp.so 提供。共享 QUIC 传输仍在宿主。WireGuard 模块处理用户态和系统模式的协议工厂，系统 TUN 与路由由宿主管理。
+### 公共请求头接口
+
+`nxd-trojan.so` 采用 [nx_request_v1](../../include/nexus/protocol_plugin.h)，仅导出 `nexus_protocol`。沿用原生 Trojan 入站、出站及 KDL 配置。宿主按需从发行目录加载模块，无需再声明 `libraries`。其他平台在编译时注册同一份 C 实现。
+
+模块声明 `NX_REQUEST_CODEC`，宿主校验描述符版本、表长、协议名、密钥长度和请求头上限。此接口供已有宿主传输适配器使用。仅提供请求头表的库不能作为任意协议的通用流插件加载。
+
+- `derive` 在配置加载时派生用户密钥，宿主提供 SHA-224 回调、密码视图和输出空间。密钥表及用户查找留在宿主。
+- `write` 将完整请求头写入宿主缓冲区。TCP 和流内 UDP 共用接口。宿主在异步发送完成后清除缓冲区。
+- `read` 每次接收从请求头起点开始的连续前缀。返回 `NX_READ` 时等待更多数据。返回 `NX_READY` 时给出目的地址、消耗长度及借用的密钥视图。宿主在覆盖输入前完成认证，保留同批到达的首段载荷。负值拒绝请求，已配置的回落路径仍可读取原始输入。
+
+TLS、WebSocket、HTTPUpgrade、gRPC、回落和转发继续由宿主管理。模块不持有套接字或协程。更新模块后重启进程，配置重载继续使用已加载的描述符。
+
+### 仍使用内部工厂的模块
+
+Shadowsocks、VLESS、TUIC 和 Hysteria 2 模块提供双向工厂，桌面与服务使用同一实现。DERP 服务由 nxd-derp.so 提供。共享 QUIC 传输仍在宿主。WireGuard 模块处理用户态和系统模式的协议工厂，系统 TUN 与路由由宿主管理。
 
 `nxd-anytls.so` 提供 AnyTLS 双向工厂，`nxd-naive.so` 提供 Naive 出站与 HTTP/2 入站工厂，`nxd-masque.so` 提供 MASQUE 双向工厂，`nxd-tor.so` 提供 Tor 控制服务与出站。
 

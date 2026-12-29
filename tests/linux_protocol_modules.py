@@ -5,6 +5,7 @@ import os
 import socket
 
 from quic_loopback import free_port
+from framed_udp import check_udp
 
 HOST = "127.0.0.1"
 
@@ -20,7 +21,7 @@ def mapped_modules(pid):
     return modules
 
 
-def outbound_config(kind, listener, password, user_id, cert):
+def outbound_config(kind, listener, password, user_id, cert, *, target=9):
     uuid = f'uuid-file "{user_id}";' if kind == "tuic" else ""
     return f"""
 workers 1
@@ -29,7 +30,7 @@ inbounds {{ socks5 "local" {{ listen host="{HOST}" port={listener}; authenticati
 outbounds {{
     direct "direct"
     outbound "remote" type="{kind}" {{
-        server host="{HOST}" port=9
+        server host="{HOST}" port={target}
         authentication {{ {uuid} password-file "{password}"; }}
         tls {{ server-name "localhost"; ca-file "{cert}"; verify #true; }}
     }}
@@ -39,8 +40,7 @@ routing {{ final "remote"; }}
 
 
 async def verify_protocol_modules(binary, root, reject, running):
-    # verify_openvpn_server has created this temporary keypair. Only loopback
-    # listeners start here. No data is sent to the configured dial targets.
+    # Reuse the temporary loopback certificate for the Trojan UDP pair.
     cert, key = root / "server.crt", root / "server.key"
     secret, user_id = root / "module.password", root / "module.uuid"
     secret.write_text("loopback-fixture-password\n")
@@ -143,3 +143,11 @@ outbounds {{ direct "direct"; }}
 routing {{ final "direct"; }}
 """
         await verify(binary, kind, inbound, port)
+        if kind == "trojan":
+            peer = root / "trojan-peer.kdl"
+            peer.write_text(inbound)
+            async with running(binary, peer, port):
+                proxy = free_port(socket.SOCK_STREAM)
+                cfg.write_text(outbound_config(kind, proxy, secret, user_id, cert, target=port))
+                async with running(binary, cfg, proxy):
+                    await check_udp(proxy, large=True)

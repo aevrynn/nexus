@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import subprocess
+import shutil
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,6 +62,33 @@ int main() {
     library = tmp / "native.so"
     run(os.environ.get("CC", "cc"), "-std=c11", *flags, "-shared", "-fPIC",
         ROOT / "tests/fixtures/protocol_plugin.c", "-o", library)
+    # Build the official codec from a clean directory with the extracted SDK.
+    # Its sole entry is public and the host must reject a different descriptor.
+    if host.with_name("nxd-trojan.so").is_file():
+        from linux_protocol_modules import outbound_config
+        from e2e_harness import nexus_process, reload_signal
+        from quic_loopback import free_port
+        import socket
+        local = tmp / "nxd"
+        shutil.copy2(host, local)
+        codec = tmp / "codec.c"
+        shutil.copyfile(ROOT / "src/protocols/proxy/trojan/codec.c", codec)
+        module = tmp / "nxd-trojan.so"
+        password = tmp / "password"
+        password.write_text("test-only-password")
+        password.chmod(0o600)
+        cfg = tmp / "codec.kdl"
+        cert = tmp / "ca.pem"
+        run("openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+            "-nodes", "-subj", "/CN=localhost", "-days", "1", "-keyout", tmp / "key.pem", "-out", cert)
+        cfg.write_text(outbound_config("trojan", free_port(socket.SOCK_STREAM), password, None, cert))
+        shutil.copyfile(library, module)
+        bad = subprocess.run([local, "run", "--config", cfg], capture_output=True, timeout=5)
+        assert bad.returncode == 1 and b"invalid Trojan protocol ABI" in bad.stderr, bad
+        run(os.environ.get("CC", "cc"), "-std=c11", *flags, "-shared", "-fPIC", "-Wl,-z,defs",
+            codec, "-o", module)
+        with nexus_process(local, cfg) as proc:
+            reload_signal(proc)
     destination = tmp / 'installed "native"'
     manifest = tmp / "source.json"
     manifest.write_text(json.dumps({"library": "probe", "protocols": [

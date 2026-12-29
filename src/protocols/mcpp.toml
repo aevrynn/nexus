@@ -40,6 +40,7 @@ platform = { path = "../base/platform" }
 capy-corosio = { path = "../../3rdparty/mcpp-corosio" }
 
 [features]
+protocol-modules = { defines = ["NEXUS_PROTOCOL_MODULES"], sources = ["module_loader.cppm"] }
 packet-stream-socket = { implies = ["net-core/unified-datagram"], sources = ["../net/socket/packet_stream_socket.cppm"] }
 stream-datagrams = { implies = ["net-core/stream-datagram-base"], sources = ["../net/socket/stream_datagram_route.cppm", "../net/socket/stream_datagrams.cppm"] }
 ntp = { sources = ["service/ntp/sntp.cppm", "service/ntp/sntp.cpp", "service/ntp/sntp_posix.cpp", "service/ntp/sntp_windows.cpp"] }
@@ -179,6 +180,8 @@ crypto = { path = "../base/crypto" }
 
 [build]
 c_standard = "gnu23"
+defines = ["NEXUS_BUILTIN_CODECS"]
+cflags = ["-fstack-protector-strong"]
 sources = [
     "proxy/socks5/socks5.cppm", "proxy/socks5/parse.cpp",
     "proxy/socks5/udp_route.cppm", "proxy/socks5/udp_route.cpp",
@@ -186,7 +189,7 @@ sources = [
     "proxy/socks5/udp_ingress.cppm", "proxy/socks5/udp_ingress.cpp", "proxy/socks5/udp_alias_relay.cpp",
     "proxy/socks5/udp_tunnel_authorization.cppm",
     "proxy/uot/uot.cppm", "proxy/uot/uot.cpp",
-    "proxy/trojan/trojan.cppm",
+    "proxy/trojan/trojan.cppm", "proxy/trojan/codec.c",
     "proxy/anytls/anytls.cppm", "proxy/anytls/settings.cppm", "proxy/anytls/padding.cppm",
     "proxy/anytls/pool.cppm", "proxy/anytls/streams.cppm",
     "vpn/wireguard/wireguard.cppm", "vpn/wireguard/blake2s.cppm",

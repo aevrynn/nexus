@@ -52,7 +52,7 @@ def link(record, program, output, profile):
         "snell": ("nx_snell", "nx_snell_inbound", "nx_snell_registry"),
         "ssh": ("nx_ssh",),
         "anytls": ("nx_anytls",),
-        "trojan": ("nx_trojan",),
+        "trojan": ("nexus_protocol",),
         "shadowsocks": ("nx_shadowsocks",),
         "vless": ("nx_vless", "nx_vless_cache", "nx_vless_xhttp"),
         "tuic": ("nx_tuic",),
@@ -69,7 +69,6 @@ def link(record, program, output, profile):
     entry_points["derp"] = ("nx_derp", "nx_derp_port", "nx_derp_stun", "nx_derp_key")
     entry_points["tor"] = ("nx_tor", "nx_tor_service", "nx_tor_signal", "nx_tor_bootstrap")
     entry_points["anytls"] += ("nx_anytls_inbound",)
-    entry_points["trojan"] += ("nx_trojan_inbound",)
     entry_points["shadowsocks"] += ("nx_shadowsocks_inbound", "nx_shadowsocks_udp")
     entry_points["vless"] += ("nx_vless_inbound", "nx_vless_xhttp_inbound", "nx_vless_h3")
     for name in ("tuic", "hysteria2", "masque"):
@@ -80,7 +79,7 @@ def link(record, program, output, profile):
     if expected != {f"{program}-{name}.so" for name in entry_points}:
         raise RuntimeError(f"module set for {program} disagrees with packaging manifest")
     groups = {name: [] for name in entry_points}
-    dedicated = {"snell", "ssh", "shadowtls", "trojan", "tuic", "hysteria2"}
+    dedicated = {"snell", "ssh", "shadowtls", "tuic", "hysteria2"}
     host = []
     for obj in shlex.split(match[1]):
         # Ninja passes only explicit inputs to $in.
@@ -104,7 +103,9 @@ def link(record, program, output, profile):
                  (stream in {"vless", "xhttp"} or leaf.startswith(("grpc_vless", "reality_tcp_server."))))):
             groups["vless"].append(obj)
             continue
-        if "/mcpplibs_relay-runtime/" in obj and stream in dedicated:
+        if "/proxy/trojan/" in obj and leaf in {"codec.o", "codec.c.o"}:
+            groups["trojan"].append(obj)
+        elif "/mcpplibs_relay-runtime/" in obj and stream in dedicated:
             groups[stream].append(obj)
         elif "/proxy/" in obj and Path(obj).parent.name in dedicated:
             groups[Path(obj).parent.name].append(obj)
@@ -165,8 +166,9 @@ def link(record, program, output, profile):
         stamp = hashlib.sha256(program.encode())
         inputs = [p for p in host if "/mcpplibs_relay-runtime/" in p or "/mcpplibs_app-config/" in p
                   or p.endswith("/src/app/tools/quic_dispatch.m.o")]
-        for objects in groups.values():
-            inputs.extend(objects)
+        for name, objects in groups.items():
+            if name != "trojan":
+                inputs.extend(objects)
         for path in sorted(inputs):
             stamp.update(Path(path).read_bytes())
         key = "nx_build_" + stamp.hexdigest()[:32]
@@ -182,7 +184,13 @@ def link(record, program, output, profile):
             entries = entry_points[group]
             exports = symbols(nm, objects, "--defined-only", "--extern-only")
             aliases = []
+            public = entries == ("nexus_protocol",)
             for entry in entries:
+                if public:
+                    if entry not in exports:
+                        raise RuntimeError(f"missing C ABI entry in {group}: {objects}")
+                    aliases.append(f"-Wl,-u,{entry}")
+                    continue
                 # Match the factory declaration, never a template instantiated
                 # with one of its local lambdas as a parameter.
                 prefix = re.compile(rf"^_ZN(?:5relay(?:9endpoints)?W5relay(?:W9endpointsW14openvpn_server)?|3cliW3cliW11udp_enabled|3cliW3cliW(?:14proxy_services|12tuic_enabled|11hy2_enabled|14masque_enabled)|3cli18tailscale_endpointW3cliW18tailscale_endpoint){len(entry)}{entry}E")
@@ -196,9 +204,13 @@ def link(record, program, output, profile):
             dest = output.with_name(program + "-" + group + ".so")
             subprocess.run([cxx, "--no-default-config", "-fuse-ld=lld", "-shared", "-nostdlib++",
                             "-s", "--rtlib=compiler-rt", "--unwindlib=none", *lto, "-Wl,--icf=safe,--gc-sections,-z,now,-z,relro,-z,noexecstack",
-                            "-Wl,--version-script=" + str(version), *aliases, *objects, guard, "-o", dest], check=True)
+                            "-Wl,--version-script=" + str(version), *aliases, *objects, *([] if public else [guard]), "-o", dest], check=True)
             dest.chmod(0o755)
             required = symbols(nm, [dest], "--undefined-only", "--dynamic")
+            if public:
+                if any(sym.startswith(("_Z", "nx_")) for sym in required):
+                    raise RuntimeError(f"{group} has private imports: {required}")
+                return set()
             if group == "openvpn" and any(re.match(r"_ZN[KVR]*7openvpn", sym) for sym in required):
                 raise RuntimeError("OpenVPN module still depends on host protocol code")
             return required

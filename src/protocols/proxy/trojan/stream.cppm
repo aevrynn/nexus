@@ -21,11 +21,11 @@ export namespace trojan::detail {
         auto start(std::span<std::uint8_t const> key,Request const& request,tls::detail::ApplicationDeadline deadline={}) -> capy::task<bool> {
             if (started_) co_return false;
             started_=true;
-            auto header=encode_request(key,request);
-            if (!header) { stream_.cancel(); co_return false; }
-            struct Erase { std::vector<std::uint8_t>& bytes; ~Erase() { crypto::cleanse(bytes); } } erase{*header};
-            auto sent=co_await stream_.send(*header,deadline);
-            co_return sent;
+            Header header;
+            struct Erase { Header& bytes; ~Erase() { crypto::cleanse(bytes); } } erase{header};
+            auto size=encode_request(key, request, header);
+            if (!size) { stream_.cancel(); co_return false; }
+            co_return co_await stream_.send(std::span(header).first(size),deadline);
         }
         auto read(std::span<std::uint8_t> bytes,tls::detail::ApplicationDeadline deadline={}) { return stream_.read(bytes,deadline); }
         auto send(std::span<std::uint8_t const> bytes,tls::detail::ApplicationDeadline deadline={}) { return stream_.send(bytes,deadline); }
@@ -79,25 +79,20 @@ export namespace trojan::detail {
                 bool done=false;
                 ~Guard() { if (!done) { crypto::cleanse(owner.buffer_); owner.stream_.cancel(); } }
             } guard{*this};
-            RequestDecoder decoder;
+            std::size_t filled = 0;
             for (;;) {
-                auto received=co_await stream_.read(buffer_,deadline);
-                if (!received || !*received) co_return std::nullopt;
-                auto fed=decoder.feed(std::span(buffer_).first(*received));
-                if (fed.status==Status::incomplete) {
-                    crypto::cleanse(std::span(buffer_).first(*received));
-                    continue;
-                }
-                if (fed.status!=Status::accepted) co_return std::nullopt;
-                auto const* header=decoder.request();
-                auto user=header ? (user_table_ ? user_table_->authenticate(header->key) : authenticate(users_,header->key)) : std::nullopt;
+                auto received = co_await stream_.read(std::span(buffer_).subspan(filled), deadline);
+                if (!received || !*received || *received > buffer_.size() - filled) co_return std::nullopt;
+                filled += *received;
+                auto header = parse_request(std::span(buffer_).first(filled));
+                if (header.status == Status::incomplete) continue;
+                if (header.status != Status::accepted) co_return std::nullopt;
+                auto user = user_table_ ? user_table_->authenticate(header.key) : authenticate(users_, header.key);
                 if (!user) co_return std::nullopt;
-                auto accepted=AcceptedRequest{header->request,*user};
-                if (fed.consumed < *received) {
-                    unread_off_=fed.consumed;
-                    unread_end_=*received;
-                }
-                crypto::cleanse(std::span(buffer_).first(fed.consumed));
+                auto accepted = AcceptedRequest{header.request, *user};
+                unread_off_ = header.consumed;
+                unread_end_ = filled;
+                crypto::cleanse(std::span(buffer_).first(header.consumed));
                 guard.done=true;
                 co_return accepted;
             }

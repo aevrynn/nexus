@@ -275,7 +275,7 @@ async def verify_openvpn_server(binary, root):
     host, cfg = root / "nxd", root / "openvpn-server.kdl"
     key, cert = root / "server.key", root / "server.crt"
     subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
-                    "-nodes", "-subj", "/CN=localhost", "-days", "1", "-keyout", key, "-out", cert],
+                    "-nodes", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-days", "1", "-keyout", key, "-out", cert],
                    check=True, stderr=subprocess.PIPE)
     key.chmod(0o600)
     name = "nxd-openvpn.so"

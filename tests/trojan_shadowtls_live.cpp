@@ -175,21 +175,23 @@ namespace {
             trojan::Key wrong_key;
             std::ranges::fill(wrong_key, std::uint8_t{'f'});
             trojan::Address dest{trojan::Family::ipv4, {127, 0, 0, 1}, 4, echo_port};
-            auto wrong_wire = trojan::encode_request(wrong_key, {trojan::Command::tcp, dest});
-            if (!wrong_wire) { err = 22; co_return; }
+            std::vector<std::uint8_t> wrong_wire(sizeof(trojan::Header));
+            wrong_wire.resize(trojan::encode_request(wrong_key, {trojan::Command::tcp, dest}, wrong_wire));
+            if (wrong_wire.empty()) { err = 22; co_return; }
             std::string_view tail = "WRONG-PASS-TAIL";
-            wrong_wire->insert(wrong_wire->end(), tail.begin(), tail.end());
+            wrong_wire.insert(wrong_wire.end(), tail.begin(), tail.end());
             std::string expected_wrong = "DEFAULT-DECOY:";
-            expected_wrong.append(reinterpret_cast<char const*>(wrong_wire->data()), wrong_wire->size());
-            if (!co_await tls_exchange({}, *wrong_wire, reply) || reply != expected_wrong) {
+            expected_wrong.append(reinterpret_cast<char const*>(wrong_wire.data()), wrong_wire.size());
+            if (!co_await tls_exchange({}, wrong_wire, reply) || reply != expected_wrong) {
                 err = 23; co_return;
             }
             // 4. Legitimate Trojan client with coalesced payload -> proxied to real_echo, zero bytes lost.
-            auto good_wire = trojan::encode_request(valid_key->view(), {trojan::Command::tcp, dest});
-            if (!good_wire) { err = 24; co_return; }
+            std::vector<std::uint8_t> good_wire(sizeof(trojan::Header));
+            good_wire.resize(trojan::encode_request(valid_key->view(), {trojan::Command::tcp, dest}, good_wire));
+            if (good_wire.empty()) { err = 24; co_return; }
             std::string_view payload = "VALID-TROJAN-COALESCED-PAYLOAD";
-            good_wire->insert(good_wire->end(), payload.begin(), payload.end());
-            if (!co_await tls_exchange({}, *good_wire, reply) || reply != std::string("REAL-ECHO:") + std::string(payload)) {
+            good_wire.insert(good_wire.end(), payload.begin(), payload.end());
+            if (!co_await tls_exchange({}, good_wire, reply) || reply != std::string("REAL-ECHO:") + std::string(payload)) {
                 err = 25; co_return;
             }
         };

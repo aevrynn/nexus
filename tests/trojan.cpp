@@ -16,29 +16,23 @@ auto main() -> int {
     std::array<std::uint8_t,4> payload{0,1,2,255};
     for (auto const& destination:{ipv4,ipv6,domain,address(Family::domain,std::string(255,'x'))}) {
         for (auto command:{Command::tcp,Command::udp}) {
-            auto encoded=encode_request(key,{command,destination});
-            if (!encoded || encoded->size()>320) return 1;
-            auto wire=*encoded; wire.insert(wire.end(),payload.begin(),payload.end());
-            auto parsed=parse_request(wire);
-            if (parsed.status!=Status::accepted || parsed.consumed!=encoded->size() || parsed.key!=key ||
-                parsed.request.command!=command || parsed.request.destination!=destination) return 2;
-            for (std::size_t split=0;split<=encoded->size();++split) {
-                RequestDecoder decoder;
-                auto first=decoder.feed(std::span(wire).first(split));
-                auto next=decoder.feed(std::span(wire).subspan(split));
-                if ((split<encoded->size() && first.status!=Status::incomplete) || next.status!=Status::accepted ||
-                    first.consumed+next.consumed!=encoded->size() || !decoder.request() ||
-                    decoder.request()->request.destination!=destination) return 3;
-                if (decoder.feed(payload).consumed) return 4;
-            }
-            RequestDecoder bytewise;
-            for (std::size_t i=0;i<encoded->size();++i) {
-                auto fed=bytewise.feed(std::span(wire).subspan(i,1));
-                if (fed.consumed!=1 || fed.status!=(i+1==encoded->size() ? Status::accepted : Status::incomplete)) return 5;
-            }
+            Header storage;
+            auto size = encode_request(key, {command,destination}, storage);
+            if (!size || size > storage.size() ||
+                encode_request(key, {command,destination}, std::span(storage).first(size-1))) return 1;
+            std::vector<std::uint8_t> wire(storage.begin(), storage.begin() + size);
+            wire.insert(wire.end(), payload.begin(), payload.end());
+            auto parsed = parse_request(wire);
+            if (parsed.status != Status::accepted || parsed.consumed != size ||
+                parsed.key.data() != wire.data() || !std::ranges::equal(parsed.key, key) ||
+                parsed.request.command != command || parsed.request.destination != destination) return 2;
+            for (std::size_t split=0; split<size; ++split)
+                if (parse_request(std::span(wire).first(split)).status != Status::incomplete) return 3;
         }
     }
-    auto header=*encode_request(key,{Command::tcp,ipv4});
+    Header storage;
+    auto size = encode_request(key,{Command::tcp,ipv4},storage);
+    std::vector<std::uint8_t> header(storage.begin(), storage.begin() + size);
     std::vector<std::uint8_t> expected(56,'a');
     for (auto value:{13,10,1,1,127,0,0,1,1,187,13,10}) expected.push_back(static_cast<std::uint8_t>(value));
     if (header!=expected) return 6;
@@ -47,10 +41,10 @@ auto main() -> int {
         if (parse_request(bad).status==Status::accepted || parse_request(bad).status==Status::incomplete) return 7;
     }
     auto no_port=ipv4; no_port.port=0;
-    if (encode_request(key,{Command::tcp,no_port}) || !encode_request(key,{Command::udp,no_port}) ||
-        encode_request(key,{static_cast<Command>(127),ipv4})) return 8;
+    if (encode_request(key,{Command::tcp,no_port},storage) || !encode_request(key,{Command::udp,no_port},storage) ||
+        encode_request(key,{static_cast<Command>(127),ipv4},storage)) return 8;
     auto bad=domain; bad.bytes[0]=0;
-    if (encode_request(key,{Command::tcp,bad})) return 9;
+    if (encode_request(key,{Command::tcp,bad},storage)) return 9;
     for (auto const& destination:{ipv4,ipv6,domain}) for (auto size:{0u,1u,4096u,65535u}) {
         std::vector<std::uint8_t> data(size,173);
         auto frame=net::encode_datagram(datagram_framing,destination,data);

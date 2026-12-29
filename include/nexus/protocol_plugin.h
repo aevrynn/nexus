@@ -209,6 +209,33 @@ typedef struct nx_service_v1 {
     void (*stop)(void *configuration);
 } nx_service_v1;
 
+#define NX_REQUEST_ABI 1u
+#define NX_REQUEST_CODEC 32768u
+#define NX_REQUEST_BAD_KEY -1
+#define NX_REQUEST_BAD_COMMAND -2
+#define NX_REQUEST_BAD_ADDRESS -3
+#define NX_REQUEST_BAD_FRAME -4
+#define NX_REQUEST_NO_SPACE -5
+/* Stateless request header codecs. The host owns transport, user lookup
+   and all storage. A codec-only descriptor does not require session hooks.
+   derive runs at configuration time. sha224 writes 28 bytes on success. */
+typedef int (*nx_sha224)(const uint8_t *, size_t, uint8_t *);
+typedef struct nx_request_v1 {
+    uint32_t version, size;
+    const char *name;
+    uint32_t key_bytes, max_header;
+    int (*derive)(nx_sha224 sha224, const uint8_t *password, size_t length, uint8_t *key);
+    /* Return NX_READY and set used, or a negative NX_REQUEST_* error.
+       key and output have key_bytes and capacity bytes respectively. */
+    int (*write)(const uint8_t *key, const nx_destination *destination,
+                 uint8_t *output, size_t capacity, size_t *used);
+    /* Input always starts at the beginning of the header. NX_READ needs
+       another chunk. NX_READY returns a borrowed key within the consumed
+       prefix, and leaves any application payload with the host. */
+    int (*read)(const uint8_t *input, size_t length, nx_destination *destination,
+                const uint8_t **key, size_t *used);
+} nx_request_v1;
+
 /* Callbacks may use host services but must never block, throw, retain borrowed
    buffers or re-enter the relay. Configurations can be shared across workers. Each session runs
    on one worker. All allocation and destruction stay in the same library. */
@@ -259,6 +286,7 @@ typedef struct nx_protocol_v3 {
     /* NX_SERVICE only. start is never called during configuration checks.
        On start failure undo partial setup before returning a negative code. */
     const nx_service_v1 *service;
+    const nx_request_v1 *request; /* NX_REQUEST_CODEC, optional tail */
 } nx_protocol_v3;
 
 typedef const nx_protocol_v3 *(*nx_protocol_entry)(void);

@@ -12,16 +12,21 @@ export namespace trojan {
     public:
         static auto from_password(std::span<std::uint8_t const> password) -> std::expected<PasswordKey, std::string> {
             if (password.empty() || password.size() > 4096) return std::unexpected("invalid Trojan password length");
-            auto hash = crypto::digest(crypto::Hash::sha224, password);
-            if (!hash || hash->size() != 28) return std::unexpected("cannot derive Trojan password key");
+            auto const& api = codec();
+            if (!api) return std::unexpected(api.error());
+            auto digest = [](std::uint8_t const* data, std::size_t length, std::uint8_t* out) noexcept -> int {
+                if (!data || !out) return -1;
+                try {
+                    auto hash = crypto::digest(crypto::Hash::sha224, {data, length});
+                    if (!hash || hash->size() != 28) return -1;
+                    std::copy_n(hash->data(), 28, out);
+                    crypto::cleanse(*hash);
+                    return 0;
+                } catch (...) { return -1; }
+            };
             PasswordKey result;
-            constexpr std::string_view hex = "0123456789abcdef";
-            auto dst = result.mutable_view();
-            for (std::size_t i = 0; i < hash->size(); ++i) {
-                dst[2 * i] = static_cast<std::uint8_t>(hex[(*hash)[i] >> 4]);
-                dst[2 * i + 1] = static_cast<std::uint8_t>(hex[(*hash)[i] & 15]);
-            }
-            crypto::cleanse(*hash);
+            if ((*api)->derive(digest, password.data(), password.size(), result.mutable_view().data()))
+                return std::unexpected("cannot derive Trojan password key");
             return result;
         }
         static auto load(std::string_view path) -> std::expected<PasswordKey, std::string> {

@@ -8,7 +8,7 @@ Nexus 是用 C++26 编写的代理内核和多端客户端。独立内核 `nxd` 
 
 以下命令从仓库根目录运行，假设已将匹配当前平台的 `nxd` 可执行文件放在该目录。其他安装位置请替换 `./nxd`。
 
-Linux 压缩包请保留 `bin/` 的目录结构。Snell、SSH、ShadowTLS、OpenConnect、OpenVPN、AnyTLS、Naive、MASQUE、Tor、Trojan、TUIC、Hysteria 2、Shadowsocks、VLESS、DERP、WireGuard 和 Tailscale 按需加载同批构建的 `nxd-*.so`。使用包管理器安装时由软件包配置模块路径。参见[协议插件](docs/reference/protocol-plugins.md)。
+Linux 压缩包请保留 `bin/` 的目录结构。Snell、SSH、ShadowTLS、OpenConnect、OpenVPN、AnyTLS、Naive、MASQUE、Tor、TUIC、Hysteria 2、Shadowsocks、VLESS、DERP、WireGuard 和 Tailscale 按需加载同批构建的 `nxd-*.so`。Trojan 的请求头模块 `nxd-trojan.so` 使用公共 C ABI，保留原有配置写法。使用包管理器安装时由软件包配置模块路径。参见[协议插件](docs/reference/protocol-plugins.md)。
 
 ```bash
 ./nxd version --json

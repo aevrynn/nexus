@@ -44,7 +44,7 @@ platform = { path = "../base/platform" }
 dns-group-core = { path = "../net/dns-shared" }
 
 [features]
-protocol-modules = { defines = ["NEXUS_PROTOCOL_MODULES"], sources = ["module_loader.cppm", "protocol_modules.cpp", "leaf_dispatch.cpp", "tor_dispatch.cpp", "endpoints/openvpn_dispatch.cpp", "endpoints/wireguard_dispatch.cpp"] }
+protocol-modules = { implies = ["protocols/protocol-modules"], defines = ["NEXUS_PROTOCOL_MODULES"], sources = ["protocol_modules.cpp", "leaf_dispatch.cpp", "tor_dispatch.cpp", "endpoints/openvpn_dispatch.cpp", "endpoints/wireguard_dispatch.cpp"] }
 default = ["request-standard"]
 hy2-inbound = { implies = ["protocols/hysteria2-listener", "protocols/stream-datagrams"], sources = ["hysteria2_masquerade.cppm", "hysteria2_business.cppm", "hysteria2_business.cpp", "hysteria2_host.cppm", "hysteria2_host.cpp"] }
 snell-outbound = { implies = ["protocols/snell", "stream-datagrams"], defines = ["NEXUS_ENABLE_SNELL"], sources = ["snell_common.cppm", "snell_outbound_core.cppm", "snell_inbound_core.cppm", "snell_dispatch.cpp", "snell.cpp", "snell_v6.cpp", "snell_inbound.cpp", "snell_v6_inbound.cpp"] }
