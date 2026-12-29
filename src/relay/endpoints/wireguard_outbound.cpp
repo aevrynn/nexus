@@ -1,6 +1,7 @@
 module relay;
 import std;
 import containers.flat_hash_map;
+import containers.flat_hash_set;
 import proxy.v4;
 import config;
 import crypto;
@@ -62,6 +63,7 @@ namespace relay {
             wireguard::SecretKey private_key;
             std::vector<WgPeerConfig> peers;
             L3Endpoint l3{};
+            std::unique_ptr<endpoints::RawIpNetworkSpec> raw_network;
             bool on_demand = false;
             std::uint32_t idle_timeout_s = 120;
             TcpSocketOptions options;
@@ -86,7 +88,6 @@ namespace relay {
                 std::optional<io::udp_socket> multi_udp_v4, multi_udp_v6;
                 L3Mux mux;
                 endpoints::RawL3Callbacks raw_l3;
-                std::vector<std::string> resolved_outer_excludes;
                 std::vector<net::UdpEndpoint> resolved_peers;
                 bool started = false, connecting = false, stopped = false, loop_active = false;
                 std::optional<wireguard::PeerHandle> peer;
@@ -229,7 +230,6 @@ namespace relay {
                         }
                         spec.endpoint = to_udp_endpoint(ep);
                         resolved_peers.push_back(spec.endpoint);
-                        resolved_outer_excludes.push_back(raw_l3_detail::udp_host_cidr(spec.endpoint));
                         spec.allowed_ips = pc.allowed_ips; spec.mtu = pc.mtu ? pc.mtu : profile.l3.mtu;
                         spec.persistent_keepalive = std::chrono::seconds(pc.keepalive_s);
                         spec.reserved = pc.reserved; spec.on_demand = profile.on_demand;
@@ -259,7 +259,7 @@ namespace relay {
                     }
                     if (stopped) co_return false;
                     connecting = true;
-                    resolved_peers.clear(); resolved_outer_excludes.clear();
+                    resolved_peers.clear();
                     struct Fin {
                         Host& h;
                         ~Fin() {
@@ -291,11 +291,10 @@ namespace relay {
                             auto connected = co_await detour->connect(*via, context, deadline);
                             detour->session.physical_peer = nullptr; detour->session.physical_peers = nullptr;
                             if (!connected || stopped || s.closed || Clock::now() >= deadline) co_return false;
-                            if (!detour_peers.empty()) for (auto const& dp : detour_peers) { resolved_peers.push_back(dp); resolved_outer_excludes.push_back(raw_l3_detail::udp_host_cidr(dp)); }
-                            else { auto sel = detour_peer.port ? detour_peer : target; resolved_peers.push_back(sel); resolved_outer_excludes.push_back(raw_l3_detail::udp_host_cidr(sel)); }
+                            if (!detour_peers.empty()) resolved_peers = std::move(detour_peers);
+                            else resolved_peers.push_back(detour_peer.port ? detour_peer : target);
                         } else {
                             resolved_peers.push_back(target);
-                            resolved_outer_excludes.push_back(raw_l3_detail::udp_host_cidr(target));
                             direct_peer = ep;
                             direct_udp.emplace(context);
                             if (net::prepare_udp_socket(*direct_udp, ep, binding.configured() ? &binding : nullptr, deadline)) co_return false;
@@ -337,6 +336,11 @@ namespace relay {
                         co_return false;
                     }
                     started = !stopped;
+                    if (started && raw_l3.on_network_update && profile.raw_network) {
+                        auto spec = *profile.raw_network;
+                        spec.outer_peers = resolved_peers;
+                        raw_l3.on_network_update(spec);
+                    }
                     co_return started;
                 }
 
@@ -352,7 +356,7 @@ namespace relay {
             std::mutex mutex;
             containers::FlatHashMap<io::io_context*, std::shared_ptr<Host>> hosts;
             std::vector<std::pair<io::io_context*, std::shared_ptr<Host>>> retired;
-            containers::FlatHashMap<io::io_context*, std::uint8_t> stopping;
+            containers::FlatHashSet<io::io_context*> stopped_contexts;
 
             ~WgProfile() { private_key.clear(); }
 
@@ -458,25 +462,19 @@ namespace relay {
                 return std::unexpected("WireGuard detoured system TUN supports only a single non-on-demand peer");
             auto built = build_wg_profile(cfg);
             if (!built) return std::unexpected(built.error());
-            auto seed = [cfg](WgProfile::Host& h) {
-                if (!h.raw_l3.on_network_update) return;
-                RawIpNetworkSpec spec{.interface_name = cfg.l3.interface_name, .mtu = cfg.l3.mtu, .exclude_routes = cfg.route_excludes};
-                for (auto const& e : h.resolved_outer_excludes) if (!e.empty()) spec.exclude_routes.push_back(e);
-                if (!cfg.addresses.empty()) spec.addresses = cfg.addresses;
-                else {
-                    std::string v4, v6; raw_l3_detail::format_l3_addresses(v4, v6, cfg.has_v4, cfg.local_v4, cfg.has_v6, cfg.local_v6);
-                    if (!v4.empty()) spec.addresses.push_back(v4); if (!v6.empty()) spec.addresses.push_back(v6);
-                }
-                auto add_def = [&]() { if (cfg.has_v4) spec.include_routes.emplace_back("0.0.0.0/0"); if (cfg.has_v6) spec.include_routes.emplace_back("::/0"); };
-                if (cfg.peers.empty()) add_def();
-                else for (auto const& p : cfg.peers) {
-                    if (p.allowed_ips.empty()) add_def();
-                    else for (auto const& a : p.allowed_ips) spec.include_routes.push_back(a);
-                }
-                h.raw_l3.on_network_update(spec);
-            };
-            return RawL3Session(std::make_unique<raw_l3_detail::RawL3Runner<WgProfile, WgProfile::Host, decltype(seed)>>(
-                std::move(*built), std::move(callbacks), cfg.tcp_options.binding, cfg.connect_timeout_ms, std::move(seed)));
+            auto spec = std::make_unique<RawIpNetworkSpec>();
+            spec->mtu = cfg.l3.mtu;
+            spec->addresses = cfg.addresses;
+            if (spec->addresses.empty()) {
+                if (cfg.has_v4) spec->addresses.push_back(raw_l3_detail::cidr(cfg.local_v4, 32));
+                if (cfg.has_v6) spec->addresses.push_back(raw_l3_detail::cidr(cfg.local_v6, 128));
+            }
+            spec->routes.exclude = cfg.route_excludes;
+            // Implicit cryptokey routing defaults are not OS route requests.
+            for (auto const& peer : cfg.peers) spec->routes.include.append_range(peer.allowed_ips);
+            (*built)->raw_network = std::move(spec);
+            return RawL3Session(std::make_unique<raw_l3_detail::RawL3Runner<WgProfile, WgProfile::Host>>(
+                std::move(*built), std::move(callbacks), cfg.tcp_options.binding, cfg.connect_timeout_ms));
         }
     }
 }

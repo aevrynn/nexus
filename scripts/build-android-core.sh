@@ -23,12 +23,8 @@ case "${1:-}" in
 esac
 out="$(realpath -m "$out")"
 cd "$root/mcpp/android-arm64"
-log="$(mktemp)"
-trap 'rm -f "$log"' EXIT
-mcpp --locked build --target aarch64-linux-android --profile "$profile" --strict --print-fingerprint nxp 2>&1 | tee "$log"
-lineage="$(awk '/^Lineage:/{print $2;exit}' "$log")"
-[[ "$lineage" =~ ^[[:xdigit:]]+$ ]]
-bin="target/aarch64-linux-android/$lineage/bin/nxp"
+mcpp --locked build --target aarch64-linux-android --profile "$profile" --strict nxp
+bin="target/aarch64-linux-android/$profile/bin/nxp"
 elf="$(LC_ALL=C readelf -Whld "$bin")"
 grep -Eq 'Machine:[[:space:]]+AArch64' <<< "$elf"
 grep -Eq 'Type:[[:space:]]+DYN' <<< "$elf"

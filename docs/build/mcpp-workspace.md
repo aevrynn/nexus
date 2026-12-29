@@ -1,6 +1,6 @@
 # mcpp 工作区与构建参考
 
-Nexus 使用 `mcpp`（`>= 2026.12.20.1`）多包工作区统一组织全部 C++26 Modules、跨平台构建视图、原生 `build.mcpp` 构建插件、两阶段 LLVM PGO 流水线、特性裁剪与离线锁定依赖。包边界与可选 API 约定见[模块与可选功能](../architecture/modules.md)，源码目录结构见[源码目录规划](../architecture/source-tree.md)。
+Nexus 使用 `mcpp`（`>= 2026.12.29.1`）多包工作区统一组织全部 C++26 Modules、跨平台构建视图、原生 `build.mcpp` 构建插件、两阶段 LLVM PGO 流水线、特性裁剪与离线锁定依赖。包边界与可选 API 约定见[模块与可选功能](../architecture/modules.md)，源码目录结构见[源码目录规划](../architecture/source-tree.md)。
 
 ## 1. 工具链、统一优化档位与两阶段 LLVM PGO
 
@@ -79,7 +79,7 @@ Nexus 通过原生 `build.mcpp` 插件注入 PGO 标志、生成 GUI 源码和�
 | --- | --- |
 | `profile-embedded` | 精简现代客户端（面向移动端扩展 / 低内存路由器） |
 | `profile-sidecar` | macOS 与 Windows 的通用代理配置，也是 Linux 服务配置的基础 |
-| `management` | 启用订阅清单、转换与诊断相关依赖。根工作区默认启用它和 `io-uring`，开发时可使用组合命令行 `nxd` |
+| `management` | 启用订阅清单、转换与诊断相关依赖。根工作区默认启用它、`dns-fakeip` 和 `io-uring`，开发时可使用组合命令行 `nxd` |
 | `runtime-only` | 只注册启动、检查和版本命令，并从源文件列表排除管理命令。协议支持由所选 profile 决定 |
 | `split-tools` | 提供独立目标 `nxd`、`nxc`。可单独选择 `nxc`，也可在非 PGO 构建中同时选择两个目标 |
 | `profile-desktop-client` | Windows、macOS、Linux 和 Android 客户端共享。包含 `runtime-only`、JSON 控制 API 与 OpenMetrics，省去管理命令、服务端入站、后台守护服务与 Web 静态托管 |

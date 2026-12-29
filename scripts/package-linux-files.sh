@@ -90,7 +90,7 @@ _check_linux_payload() {
     fi
 }
 
-# The two modules import internal C++ symbols from the specific host executable.
+# The modules import internal C++ symbols from the specific host executable.
 # Check the exports and unversioned strong imports without loading target code.
 _check_linux_module_api() {
     local bin="$1" module="$2" first="$3" second="$4" symbols
@@ -119,7 +119,7 @@ check_linux_runtime_elf() {
         *) echo "error: unknown Linux runtime $program" >&2; return 1 ;;
     esac
     dir="$(dirname "$bin")"
-    for module in "$dir/$program-snell.so" "$dir/$program-openconnect.so"; do
+    for module in "$dir/$program-"{snell,openconnect,openvpn}.so; do
         if [[ ! -f "$module" || -L "$module" ]]; then
             echo "error: missing regular protocol module $module" >&2
             return 1
@@ -127,13 +127,14 @@ check_linux_runtime_elf() {
         _check_linux_payload "$module" "$arch" dso || return 1
     done
     _check_linux_module_api "$bin" "$dir/$program-snell.so" nx_snell_v4 nx_snell_v5 || return 1
-    _check_linux_module_api "$bin" "$dir/$program-openconnect.so" nx_openconnect nx_openconnect_raw
+    _check_linux_module_api "$bin" "$dir/$program-openconnect.so" nx_openconnect nx_openconnect_raw || return 1
+    _check_linux_module_api "$bin" "$dir/$program-openvpn.so" nx_openvpn nx_openvpn_raw
 }
 
 install_linux_modules() {
     local bin="$1" program="$2" dest="$3" dir module
     dir="$(dirname "$bin")"
-    for module in "$program-snell.so" "$program-openconnect.so"; do
+    for module in "$program-"{snell,openconnect,openvpn}.so; do
         if [[ ! -f "$dir/$module" || -L "$dir/$module" ]]; then
             echo "error: missing regular protocol module $dir/$module" >&2
             return 1
@@ -171,7 +172,7 @@ collect_linux_packages() {
         esac
         required=("/usr/bin/$program")
         if [[ "$name" == nexus-desktop ]]; then
-            required+=(/usr/lib/nexus-desktop/nxp /usr/lib/nexus-desktop/nxp-{snell,openconnect}.so
+            required+=(/usr/lib/nexus-desktop/nxp /usr/lib/nexus-desktop/nxp-{snell,openconnect,openvpn}.so
                 /usr/share/applications/nexus-desktop.desktop
                 /usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg)
         else
@@ -179,7 +180,7 @@ collect_linux_packages() {
                 "/usr/share/zsh/site-functions/_$program" "/usr/share/fish/vendor_completions.d/$program.fish")
         fi
         if [[ "$name" == nexus ]]; then
-            required+=(/usr/lib/nexus/nxd-{snell,openconnect}.so
+            required+=(/usr/lib/nexus/nxd-{snell,openconnect,openvpn}.so
                 /usr/include/nexus/core_c_api.h /usr/include/nexus/protocol_plugin.h
                 /usr/lib/sysusers.d/nexus.conf
                 /usr/lib/systemd/system/nxd.service /usr/lib/systemd/system/nxd@.service

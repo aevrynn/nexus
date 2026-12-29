@@ -11,12 +11,8 @@ out="${2:?missing destination directory}"
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 cd "$root/mcpp/android-client"
-log="$(mktemp)"
-trap 'rm -f "$log"' EXIT
-mcpp --locked build --profile release --strict --target "$target" --print-fingerprint nexus_workspace 2>&1 | tee "$log"
-lineage="$(awk '/^Lineage:/{print $2;exit}' "$log")"
-[[ "$lineage" =~ ^[[:xdigit:]]+$ ]]
-lib="target/$target/$lineage/bin/libnexus_workspace.so"
+mcpp --locked build --profile release --strict --target "$target" nexus_workspace
+lib="target/$target/release/bin/libnexus_workspace.so"
 test -s "$lib"
 if ! cmp -s "$lib" "$out/libnexus_workspace.so"; then
     install -m 0755 "$lib" "$out/libnexus_workspace.so"

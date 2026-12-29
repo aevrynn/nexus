@@ -110,10 +110,8 @@ namespace desktop {
             os::ensure_private_db_perms(token_path);
             return true;
         }
-        if (!token_path.parent_path().empty()) {
-            std::filesystem::create_directories(token_path.parent_path(), ec);
-            os::chmod_private_dir(token_path.parent_path());
-        }
+        if (auto parent = token_path.parent_path(); !parent.empty() &&
+            !os::ensure_private_dir(parent, "control token directory")) return false;
         auto token = generate_random_hex_token();
         struct WipeToken {
             std::string& s;

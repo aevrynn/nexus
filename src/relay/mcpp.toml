@@ -1,7 +1,7 @@
 [package]
 name = "relay-runtime"
 version = "0.1.0"
-mcpp = ">=2026.12.20.1"
+mcpp = ">=2026.12.29.1"
 
 [defines.NEXUS_RELAY_DIRECT_BUF_BYTES]
 type    = "integer"
@@ -114,7 +114,7 @@ sources = [
     "dial.cpp", "route_resolve.cpp", "redirect_tcp_dns.cpp", "route_resolve_udp.cpp", "tunnel_connect.cpp",
     "plugin.cppm", "plugin_loader.cpp", "plugin_inbound.cpp", "probe_wire.cppm", "tcp_proxy_udp.cppm", "tcp_proxy_handshake.cppm", "tcp_proxy_impl.cppm",
     "probe_no_tls.cpp", "tcp_proxy.cpp", "http_forward.cpp", "outbound_api.cpp", "outbound_context.cpp", "mux_outbound_pool.cppm", "mux_outbound.cpp",
-    "endpoints/raw_l3_host.cppm", "disabled_stubs.cpp",
+    "endpoints/raw_l3_host.cppm", "endpoints/endpoint_factory.cppm", "disabled_stubs.cpp",
 ]
 
 [target.'cfg(not(os = "windows"))'.build]

@@ -5,6 +5,7 @@
 
 import std;
 import desktop.client_db;
+import desktop.os;
 import desktop.desktop_host_config;
 import desktop.telemetry_store;
 import desktop.ui_prefs;
@@ -231,6 +232,8 @@ namespace {
         expect(db.has_value(), "open db for host_kv & secret isolation test");
 
         auto host = desktop::make_default_desktop_host_config(dir, "/run/nexus.sock");
+        expect(!host.control_bearer_file.empty(), "create control credentials before storing the host");
+        if (auto ok = desktop::os::secure_verify_private_dir(sec_dir, "bearer token directory"); !ok) expect(false, ok.error());
         expect(host.workers == 1, "default host workers == 1");
         host.workers = 24;
         host.workers_spec = "max-2";

@@ -87,6 +87,7 @@ installs cleanly independently or side-by-side with the standalone nexus package
 install -Dm0755 "%{core_bin}" "%{buildroot}/usr/bin/nxd"
 install -Dm0644 "%{_sourcedir}/nxd-snell.so" "%{buildroot}/usr/lib/nexus/nxd-snell.so"
 install -Dm0644 "%{_sourcedir}/nxd-openconnect.so" "%{buildroot}/usr/lib/nexus/nxd-openconnect.so"
+install -Dm0644 "%{_sourcedir}/nxd-openvpn.so" "%{buildroot}/usr/lib/nexus/nxd-openvpn.so"
 install -Dm0644 "%{repo_root}/include/nexus/core_c_api.h" "%{buildroot}/usr/include/nexus/core_c_api.h"
 install -Dm0644 "%{repo_root}/include/nexus/protocol_plugin.h" "%{buildroot}/usr/include/nexus/protocol_plugin.h"
 install -Dm0644 "%{repo_root}/packaging/systemd/nxd.service" "%{buildroot}/usr/lib/systemd/system/nxd.service"
@@ -109,6 +110,7 @@ install -Dm0755 "%{desktop_bin}" "%{buildroot}/usr/bin/nxui"
 install -Dm0755 "%{client_bin}" "%{buildroot}/usr/lib/nexus-desktop/nxp"
 install -Dm0644 "%{_sourcedir}/nxp-snell.so" "%{buildroot}/usr/lib/nexus-desktop/nxp-snell.so"
 install -Dm0644 "%{_sourcedir}/nxp-openconnect.so" "%{buildroot}/usr/lib/nexus-desktop/nxp-openconnect.so"
+install -Dm0644 "%{_sourcedir}/nxp-openvpn.so" "%{buildroot}/usr/lib/nexus-desktop/nxp-openvpn.so"
 %if 0%{?with_slint_lib}
 install -Dm0755 "%{slint_lib}" "%{buildroot}/usr/lib/nexus-desktop/libslint_cpp.so"
 if command -v patchelf >/dev/null 2>&1; then
@@ -138,6 +140,7 @@ fi
 /usr/bin/nxd
 /usr/lib/nexus/nxd-snell.so
 /usr/lib/nexus/nxd-openconnect.so
+/usr/lib/nexus/nxd-openvpn.so
 /usr/include/nexus/core_c_api.h
 /usr/include/nexus/protocol_plugin.h
 /usr/lib/systemd/system/nxd.service
@@ -192,6 +195,7 @@ fi
 /usr/lib/nexus-desktop/nxp
 /usr/lib/nexus-desktop/nxp-snell.so
 /usr/lib/nexus-desktop/nxp-openconnect.so
+/usr/lib/nexus-desktop/nxp-openvpn.so
 %if 0%{?with_slint_lib}
 /usr/lib/nexus-desktop/libslint_cpp.so
 %endif

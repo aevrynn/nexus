@@ -109,8 +109,14 @@ namespace provider {
             return ::SetFileInformationByHandle(h, FileDispositionInfo, &disp, sizeof(disp)) != 0;
         }
 
-        auto rename_rel(HANDLE h, HANDLE dir_h, std::wstring const& target, bool replace) noexcept -> bool {
-            if (target.size() >= 1024u) return false;
+        // Win32 FileRenameInfo requires a null RootDirectory. Use the NT operation
+        // directly to keep the destination relative to the verified parent handle.
+        auto rename_rel(HANDLE h, HANDLE dir_h, std::wstring const& target, bool replace) noexcept -> NTSTATUS {
+            using SetInfo = NTSTATUS(NTAPI*)(HANDLE, PIO_STATUS_BLOCK, PVOID, ULONG, FILE_INFORMATION_CLASS);
+            static auto const set_info = reinterpret_cast<SetInfo>(
+                ::GetProcAddress(::GetModuleHandleW(L"ntdll.dll"), "NtSetInformationFile"));
+            if (!set_info || target.empty() || target.size() >= 1024u)
+                return static_cast<NTSTATUS>(0xC000000Du);
             std::size_t bytes = target.size() * sizeof(wchar_t);
             alignas(FILE_RENAME_INFO) std::array<std::byte, sizeof(FILE_RENAME_INFO) + 1024u * sizeof(wchar_t)> buf{};
             auto* info = reinterpret_cast<FILE_RENAME_INFO*>(buf.data());
@@ -118,8 +124,10 @@ namespace provider {
             info->RootDirectory = dir_h;
             info->FileNameLength = static_cast<DWORD>(bytes);
             std::memcpy(info->FileName, target.data(), bytes);
-            DWORD const total = static_cast<DWORD>(sizeof(FILE_RENAME_INFO) + bytes + sizeof(wchar_t));
-            return ::SetFileInformationByHandle(h, FileRenameInfo, info, total) != 0;
+            auto total = static_cast<ULONG>(std::max(sizeof(FILE_RENAME_INFO), offsetof(FILE_RENAME_INFO, FileName) + bytes));
+            IO_STATUS_BLOCK iosb{};
+            constexpr auto rename_information = static_cast<FILE_INFORMATION_CLASS>(10);
+            return set_info(h, &iosb, info, total, rename_information);
         }
 
         auto is_private_owned(HANDLE h, PSID cur_user, SecretFileIdentity* id_out = nullptr, bool expect_dir = false) noexcept -> bool {
@@ -189,7 +197,7 @@ namespace provider {
                         st = nt_open_rel(cur.value, parts[i], acc, FILE_ATTRIBUTE_DIRECTORY, kShareAll, kFileOpen, kDirOpts, nullptr, nh);
                 }
                 if (!NT_SUCCESS(st) || nh == INVALID_HANDLE_VALUE)
-                    return std::unexpected("cannot open secrets-dir safely: " + dir.string());
+                    return std::unexpected(std::format("cannot open secrets-dir component {} (NTSTATUS {:#x}): {}", i, static_cast<ULONG>(st), dir.string()));
                 WinHandle next_h(nh);
                 if (!is_dir_no_reparse(next_h.value))
                     return std::unexpected("refusing reparse-point secrets-dir component: " + dir.string());
@@ -227,7 +235,7 @@ namespace provider {
             NTSTATUS st = nt_open_rel(dir_h, tmp, GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
                                       FILE_ATTRIBUTE_NORMAL, 0, kFileCreate, kFileOpts, sec.sd, raw_h);
             if (!NT_SUCCESS(st) || raw_h == INVALID_HANDLE_VALUE)
-                return std::unexpected("cannot create secret file: " + std::string(display));
+                return std::unexpected(std::format("cannot create secret file (NTSTATUS {:#x}): {}", static_cast<ULONG>(st), display));
             WinHandle file(raw_h);
             auto drop = [&] { (void)mark_delete(file.value); (void)file.close_checked(); };
             BY_HANDLE_FILE_INFORMATION info{};
@@ -292,15 +300,15 @@ namespace provider {
         }
         auto lock_secret_dir(HANDLE dir_h, OwnerSecurity const& sec) -> std::expected<WinHandle, std::string> {
             std::wstring lk_name = L".secrets.lock"; HANDLE lk_raw = INVALID_HANDLE_VALUE;
-            if (!NT_SUCCESS(nt_open_rel(dir_h, lk_name, GENERIC_READ | GENERIC_WRITE | READ_CONTROL | SYNCHRONIZE,
-                                        FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ | FILE_SHARE_WRITE, 3u, kFileOpts, sec.sd, lk_raw)) ||
-                lk_raw == INVALID_HANDLE_VALUE)
-                return std::unexpected("cannot open secrets directory lock");
+            auto status = nt_open_rel(dir_h, lk_name, GENERIC_READ | GENERIC_WRITE | READ_CONTROL | SYNCHRONIZE,
+                                      FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ | FILE_SHARE_WRITE, 3u, kFileOpts, sec.sd, lk_raw);
+            if (!NT_SUCCESS(status) || lk_raw == INVALID_HANDLE_VALUE)
+                return std::unexpected(std::format("cannot open secrets directory lock (NTSTATUS {:#x})", static_cast<ULONG>(status)));
             WinHandle lk(lk_raw);
             if (!is_private_owned(lk.value, sec.user_sid)) return std::unexpected("insecure secrets directory lock");
             OVERLAPPED ov{};
             if (!::LockFileEx(lk.value, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &ov))
-                return std::unexpected("cannot lock secrets directory");
+                return std::unexpected(std::format("cannot lock secrets directory ({})", ::GetLastError()));
             return lk;
         }
     }
@@ -347,14 +355,15 @@ namespace provider {
             pending.push_back({std::move(tmp->handle), std::move(fw), item.content, std::move(disp)});
         }
         for (auto& p : pending) {
-            if (!rename_rel(p.handle.value, dh_r->value, p.final_w, false)) {
+            auto status = rename_rel(p.handle.value, dh_r->value, p.final_w, false);
+            if (!NT_SUCCESS(status)) {
                 if (existing_matches(dh_r->value, p.final_w, p.content, sec_r->user_sid)) {
                     bool deleted = mark_delete(p.handle.value);
                     bool closed = p.handle.close_checked();
                     if (!deleted || !closed) return std::unexpected("cannot clean up superseded temp secret file: " + p.display);
                     continue;
                 }
-                return std::unexpected("cannot install secret file: " + p.display);
+                return std::unexpected(std::format("cannot install secret file (NTSTATUS {:#x}): {}", static_cast<ULONG>(status), p.display));
             }
         }
         batch_guard.committed = true;
@@ -378,12 +387,13 @@ namespace provider {
         if (!ex) return std::unexpected(ex.error());
         auto tmp = write_temp_at(dh_r->value, filename, content, display, *sec_r);
         if (!tmp) return std::unexpected(tmp.error());
-        if (!rename_rel(tmp->handle.value, dh_r->value, fw, *ex)) {
+        auto status = rename_rel(tmp->handle.value, dh_r->value, fw, *ex);
+        if (!NT_SUCCESS(status)) {
             bool deleted = mark_delete(tmp->handle.value);
             bool closed = tmp->handle.close_checked();
             if (!*ex && deleted && closed && existing_matches(dh_r->value, fw, content, sec_r->user_sid, &id))
                 return WriteSecretResult{.created = false, .identity = id};
-            return std::unexpected("cannot install secret file: " + display);
+            return std::unexpected(std::format("cannot install secret file (NTSTATUS {:#x}): {}", static_cast<ULONG>(status), display));
         }
         if (!tmp->handle.close_checked()) return std::unexpected("cannot close secret file: " + display);
         return WriteSecretResult{.created = !*ex, .identity = tmp->identity};

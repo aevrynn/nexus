@@ -33,7 +33,7 @@ endef
 
 define Build/Prepare
 	mkdir -p $(PKG_BUILD_DIR)
-	$(CP) "$(CURDIR)/nxd" "$(CURDIR)/nxd-snell.so" "$(CURDIR)/nxd-openconnect.so" $(PKG_BUILD_DIR)/
+	$(CP) "$(CURDIR)/nxd" "$(CURDIR)/nxd-snell.so" "$(CURDIR)/nxd-openconnect.so" "$(CURDIR)/nxd-openvpn.so" $(PKG_BUILD_DIR)/
 endef
 
 define Build/Compile
@@ -45,6 +45,7 @@ define Package/nexus/install
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/nxd $(1)/usr/bin/nxd
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/nxd-snell.so $(1)/usr/lib/nexus/nxd-snell.so
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/nxd-openconnect.so $(1)/usr/lib/nexus/nxd-openconnect.so
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/nxd-openvpn.so $(1)/usr/lib/nexus/nxd-openvpn.so
 	$(INSTALL_DIR) $(1)/etc/init.d
 	$(INSTALL_BIN) ./nxd.init $(1)/etc/init.d/nxd
 	$(INSTALL_DIR) $(1)/etc/nexus

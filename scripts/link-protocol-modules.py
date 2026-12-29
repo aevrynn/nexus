@@ -3,6 +3,7 @@
 from pathlib import Path
 import argparse
 import hashlib
+import json
 import os
 import re
 import shlex
@@ -15,9 +16,16 @@ def symbols(nm, objects, *flags):
     return {s for s in output.splitlines() if s and not s.endswith(":")}
 
 
-def link(build, program, output):
-    os.chdir(build)
-    plan = Path("build.ninja").read_text()
+def link(record, program, output):
+    last = json.loads(record.read_text())["data"]
+    if last["status"] != "ok":
+        raise RuntimeError("no successful build to link")
+    result = Path(last["result"])
+    data = json.loads(result.read_text())["data"]
+    if not any(item["name"] == program and item["kind"] == "bin" for item in data["artifacts"]):
+        raise RuntimeError("executable missing from the selected mcpp build")
+    os.chdir(data["configuration"]["outputDir"])
+    plan = result.with_name("build.ninja").read_text()
     cxx = Path(re.search(r"^cxx\s+= (.+)", plan, re.M)[1])
     nm = cxx.with_name("llvm-nm")
     match = re.search(rf"^build bin/{program} : cxx_link (.+)\n  unit_ldflags = (.*)", plan, re.M)
@@ -25,11 +33,22 @@ def link(build, program, output):
         raise RuntimeError("missing mcpp executable link plan")
     args = shlex.split(re.search(r"^ldflags\s+= (.+)", plan, re.M)[1]) + shlex.split(match[2])
     args = [a for a in args if not a.startswith("-Wl,-rpath,")]
-    groups = {"snell": [], "openconnect": []}
+    entry_points = {
+        "snell": ("nx_snell_v4", "nx_snell_v5"),
+        "openconnect": ("nx_openconnect", "nx_openconnect_raw"),
+        "openvpn": ("nx_openvpn", "nx_openvpn_raw"),
+    }
+    groups = {name: [] for name in entry_points}
     host = []
     for obj in shlex.split(match[1]):
+        # Ninja passes only explicit inputs to $in. PGO profiles are implicit dependencies.
+        if obj in ("|", "||", "|@"):
+            break
         if "/mcpplibs_relay-runtime/" in obj and obj.endswith(("/snell.o", "/snell_inbound.o")):
             groups["snell"].append(obj)
+        elif "/endpoints/openvpn_" in obj and Path(obj).name.split(".", 1)[0] in {"openvpn_outbound", "openvpn_rekey", "openvpn_transport"}:
+            # The server stays in the host and shares the wire and control codecs.
+            groups["openvpn"].append(obj)
         elif "/vpn/openconnect/" in obj or "/endpoints/openconnect_" in obj:
             groups["openconnect"].append(obj)
         elif obj.endswith(("/snell/http_obfs.o", "/snell/tls_obfs.o")):
@@ -44,7 +63,7 @@ def link(build, program, output):
         # Do not let an updated process bind to an older C++ module, even when
         # its entry symbol still happens to have the same spelling.
         stamp = hashlib.sha256()
-        for path in sorted(host + groups["snell"] + groups["openconnect"]):
+        for path in sorted(host + [obj for objects in groups.values() for obj in objects]):
             if "/mcpplibs_relay-runtime/" in path or "/mcpplibs_app-config/" in path:
                 stamp.update(Path(path).read_bytes())
         key = "nx_build_" + stamp.hexdigest()[:32]
@@ -56,7 +75,7 @@ def link(build, program, output):
         guard = marker("guard", f"extern void {key}(void); __attribute__((constructor)) static void verify(void) {{ {key}(); }}")
         imports = set()
         for group, objects in groups.items():
-            entries = ["nx_snell_v4", "nx_snell_v5"] if group == "snell" else ["nx_openconnect", "nx_openconnect_raw"]
+            entries = entry_points[group]
             exports = symbols(nm, objects, "--defined-only", "--extern-only")
             aliases = []
             for entry in entries:
@@ -81,8 +100,8 @@ def link(build, program, output):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("build", type=Path)
+    parser.add_argument("record", type=Path)
     parser.add_argument("program", choices=["nxd", "nxp"])
     parser.add_argument("output", type=Path)
     options = parser.parse_args()
-    link(options.build.resolve(), options.program, options.output.absolute())
+    link(options.record.resolve(), options.program, options.output.absolute())

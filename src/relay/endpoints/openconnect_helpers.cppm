@@ -2,6 +2,8 @@
 export module relay:openconnect_helpers;
 import std;
 import config;
+import platform.ip_address;
+import :raw_l3_host;
 import crypto;
 import encoding.hex;
 import rulefile;
@@ -24,6 +26,64 @@ import :tls_dial;
 import :openconnect_dtls;
 
 export namespace relay::oc_detail {
+    inline auto extract_cstp_split_routes(std::string_view raw_hdrs, endpoints::RawRouteHints& hints) -> void {
+        auto trim = [](std::string_view s) {
+            while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
+            while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r')) s.remove_suffix(1);
+            return s;
+        };
+        auto ieq = [](std::string_view a, std::string_view b) noexcept {
+            return a.size() == b.size() && std::ranges::equal(a, b, [](unsigned char x, unsigned char y) {
+                return (x >= 'A' && x <= 'Z' ? x + 32 : x) == (y >= 'A' && y <= 'Z' ? y + 32 : y);
+            });
+        };
+        auto parse_net_mask = [&](std::string_view val) -> std::string {
+            val = trim(val);
+            auto slash = val.find('/');
+            if (slash == val.npos) return {};
+            auto addr = platform::parse_ip_address(val.substr(0, slash));
+            if (!addr) return {};
+            auto tail = trim(val.substr(slash + 1));
+            std::uint8_t pfx = 0;
+            if (auto m = platform::parse_ip_address(tail); m && addr->size == 4 && m->size == 4) {
+                auto prefix = raw_l3_detail::prefix_from_netmask(m->view());
+                if (!prefix) return {};
+                pfx = *prefix;
+            } else {
+                unsigned p = 0;
+                auto [end, ec] = std::from_chars(tail.data(), tail.data() + tail.size(), p);
+                std::uint8_t const max_p = addr->size == 4 ? 32u : 128u;
+                if (ec != std::errc{} || end != tail.data() + tail.size() || p > max_p) return {};
+                pfx = static_cast<std::uint8_t>(p);
+            }
+            auto masked = addr->bytes;
+            std::size_t const total_bytes = addr->size;
+            std::size_t const keep_full = pfx / 8u;
+            std::size_t const rem_bits = pfx % 8u;
+            if (keep_full < total_bytes) {
+                if (rem_bits) masked[keep_full] &= static_cast<std::uint8_t>(0xffu << (8u - rem_bits));
+                for (std::size_t i = keep_full + (rem_bits ? 1u : 0u); i < total_bytes; ++i) masked[i] = 0;
+            }
+            return raw_l3_detail::cidr(std::span(masked).first(total_bytes), pfx);
+        };
+        std::size_t pos = 0;
+        while (pos < raw_hdrs.size()) {
+            auto nl = raw_hdrs.find('\n', pos);
+            auto line = raw_hdrs.substr(pos, nl == raw_hdrs.npos ? raw_hdrs.size() - pos : nl - pos);
+            pos = nl == raw_hdrs.npos ? raw_hdrs.size() : nl + 1;
+            auto col = line.find(':');
+            if (col == line.npos) continue;
+            auto k = trim(line.substr(0, col));
+            auto v = trim(line.substr(col + 1));
+            if (ieq(k, "x-cstp-split-include") || ieq(k, "x-cstp-split-include-ip6") || ieq(k, "x-cstp-split-include-ipv6")) {
+                if (auto cidr = parse_net_mask(v); !cidr.empty())
+                    hints.include.push_back(std::move(cidr));
+            } else if (ieq(k, "x-cstp-split-exclude") || ieq(k, "x-cstp-split-exclude-ip6") || ieq(k, "x-cstp-split-exclude-ipv6")) {
+                if (auto cidr = parse_net_mask(v); !cidr.empty()) hints.exclude.push_back(std::move(cidr));
+            }
+        }
+    }
+
     struct StrWipe {
         std::string& s;
         ~StrWipe() {

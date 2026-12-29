@@ -64,7 +64,7 @@ def check_sidecar_features() -> None:
         root_pkg = resolve_features(profile)["nexus"]
         by_name = {item["name"]: item for item in root_pkg["features"]["list"]}
         default_features = {name for name, info in by_name.items() if info.get("default")}
-        if default_features != {"io-uring", "management"}:
+        if default_features != {"io-uring", "management", "dns-fakeip"}:
             raise SystemExit(f"unexpected root default features: {sorted(default_features)}")
 
         active_root = set(root_pkg["features"]["active"])

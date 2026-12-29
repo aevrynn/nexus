@@ -88,8 +88,6 @@ export namespace relay::ovpn_detail {
         static constexpr std::size_t kTxQueueCap = 256;
         L3Mux mux;
         endpoints::RawL3Callbacks raw_l3;
-        std::string resolved_outer_cidr;
-        std::vector<std::string> resolved_outer_excludes;
         std::vector<net::UdpEndpoint> resolved_peers;
         containers::RingQueue<kTxQueueCap> tx_ring;
         std::array<std::vector<std::uint8_t>, kTxQueueCap> tx_slots;

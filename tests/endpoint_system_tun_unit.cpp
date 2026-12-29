@@ -2,6 +2,8 @@
 #include "tls/mtls_test_pki.hpp"
 import std;
 import cli.endpoint_system_tun;
+import cli.endpoint_tun_config;
+import net.udp_socket;
 import cli.openvpn_server;
 import cli.openvpn_server_tun;
 import cli.outbounds;
@@ -96,6 +98,43 @@ namespace {
         std::array<std::uint8_t, 4> ip{};
         std::copy_n(parsed->address.begin(), 4, ip.begin());
         return ip;
+    }
+
+    auto test_raw_network_hints() -> void {
+        relay::endpoints::RawIpNetworkSpec spec{
+            .mtu = 1350,
+            .addresses = {"10.8.0.10/24", "fd00::10/64"},
+            .outer_peers = {
+                {4, {198, 51, 100, 8}, 443},
+                {6, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 198, 51, 100, 8}, 1194},
+                {6, {0x20, 1, 0xd, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, 443},
+            },
+        };
+        using cli::endpoint_tun_detail::to_tun_config;
+        auto initial = to_tun_config(spec, "vpn0");
+        require(initial.interface_name == "vpn0" && initial.mtu == 1350 && initial.addresses == spec.addresses,
+                "host interface and negotiated settings");
+        auto plan = packet::build_endpoint_tun_route_plan(initial);
+        require(!initial.auto_route && plan && plan->routes.empty(), "no implicit default from empty route hints");
+        require(initial.exclude_routes.size() == 2 && initial.exclude_routes[0] == "198.51.100.8/32" &&
+                initial.exclude_routes[1] == "2001:db8::1/128", "outer bypass deduplicates mapped IPv4 and keeps IPv6");
+
+        spec.outer_peers = {{4, {203, 0, 113, 9}, 443}};
+        spec.routes.exclude = {"192.0.2.0/24"};
+        spec.routes.include = {"10.0.0.0/8"};
+        auto split = to_tun_config(spec, "vpn0");
+        require(split.exclude_routes == std::vector<std::string>{"192.0.2.0/24", "203.0.113.9/32"},
+                "reconnect replaces outer bypass and retains split exclusions");
+        plan = packet::build_endpoint_tun_route_plan(split);
+        require(plan && plan->routes.size() == 1 && plan->routes.front().prefix == 8, "split include only");
+        spec.routes.include.clear();
+        spec.routes.default_v4 = true;
+        plan = packet::build_endpoint_tun_route_plan(to_tun_config(spec, "vpn0"));
+        require(plan && plan->routes.size() == 2 && std::ranges::all_of(plan->routes,
+                [](auto const& route) { return route.family == 4 && route.prefix == 1; }), "explicit IPv4 redirect only");
+        spec.routes.default_v6 = true;
+        plan = packet::build_endpoint_tun_route_plan(to_tun_config(spec, "vpn0"));
+        require(plan && plan->routes.size() == 4, "explicit dual-stack redirect");
     }
 
     auto test_route_planner_and_loopback() -> void {
@@ -270,6 +309,15 @@ routing {{ final "direct"; }}
             kdl_path(crt), kdl_path(key), kdl_path(crt), kdl_path(crt), kdl_path(crt),
             kdl_path(crt), kdl_path(crt), kdl_path(crt), kdl_path(key));
 
+        auto defaults = kdl;
+        constexpr std::string_view flag = "system #true;";
+        for (auto pos = defaults.find(flag); pos != std::string::npos; pos = defaults.find(flag, pos))
+            defaults.erase(pos, flag.size());
+        auto userspace = config::parse_kdl(defaults);
+        require(userspace.has_value(), userspace ? "" : userspace.error());
+        require(userspace->endpoints.size() == 7 && std::ranges::none_of(userspace->endpoints,
+                [](auto const& endpoint) { return endpoint.is_system(); }), "system defaults to false");
+
         auto base = config::parse_kdl(kdl);
         require(base.has_value(), base ? "" : "parse 7-endpoint KDL: " + base.error());
         require(cli::system_endpoints_reload_compatible(*base, *base), "7-endpoint identity compatible");
@@ -301,6 +349,7 @@ routing {{ final "direct"; }}
 
 auto main() -> int {
     TempDir tmp;
+    test_raw_network_hints();
     test_route_planner_and_loopback();
     test_live_openvpn_system_tun_loopback(tmp);
     test_reload_compatibility_all_7_endpoints(tmp);

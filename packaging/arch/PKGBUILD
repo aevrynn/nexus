@@ -98,16 +98,14 @@ build() {
             command -v mcpp >/dev/null 2>&1 || { echo "ERROR: mcpp required to build nxui (or set NEXUS_DESKTOP_BIN)" >&2; return 1; }
             local desktop_feat="gui"
             [[ -n "${NEXUS_SLINT_DIR:-}${SLINT_DIR:-}" ]] && desktop_feat="gui-local"
-            local d_log="$srcdir/mcpp-desktop.log" d_lineage d_bin_dir
+            local d_log="$srcdir/mcpp-desktop.log" d_bin_dir
             (
                 set -o pipefail
                 cd "$src_dir/desktop"
-                mcpp --locked build --release --strict --print-fingerprint --features "$desktop_feat" nxui 2>&1 \
+                mcpp --locked build --release --strict --features "$desktop_feat" nxui 2>&1 \
                     | tee "$d_log"
             )
-            d_lineage="$(awk '/^Lineage:[[:space:]]+/ { print $2; exit }' "$d_log")"
-            [[ -n "$d_lineage" ]] || { echo "ERROR: failed to extract desktop mcpp lineage from $d_log" >&2; return 1; }
-            d_bin_dir="$(find "$src_dir/desktop/target" -path "*/$d_lineage/bin" -type d | head -n 1)"
+            d_bin_dir="$src_dir/desktop/target/$CARCH-linux-gnu/release/bin"
             [[ -n "$d_bin_dir" && -x "$d_bin_dir/nxui" ]] || { echo "ERROR: built nxui not found in $d_bin_dir" >&2; return 1; }
             install -Dm755 "$d_bin_dir/nxui" "$srcdir/nxui"
             if [[ -f "$d_bin_dir/libslint_cpp.so" ]]; then

@@ -129,6 +129,8 @@ namespace provider {
             emit(p, structured, std::move(*kdl), node_secrets);
             ++emitted;
         }
+        if (emitted == 0 && !doc.warnings.empty())
+            return provider_error("no valid proxies could be emitted: ", doc.warnings.back());
         if (emitted == 0) return provider_error("no valid proxies could be emitted");
         if (any_insecure)
             doc.warnings.push_back("upstream skip-cert-verify/insecure was upgraded to verified TLS (specify --ca-file or trust system CAs)");

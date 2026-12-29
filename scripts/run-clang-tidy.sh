@@ -107,7 +107,15 @@ if (( BUILD_ONLY == 1 )); then
 fi
 
 if [[ -z "$COMPDB" ]]; then
-    COMPDB="$(ls -t "$ROOT_DIR"/target/*/*/compile_commands.json 2>/dev/null | head -1 || true)"
+    COMPDB="$(python3 - "$ROOT_DIR/target/.last-result.json" <<'PYTHON'
+import json, sys
+from pathlib import Path
+last = json.loads(Path(sys.argv[1]).read_text())["data"]
+if last["status"] != "ok":
+    raise SystemExit("mcpp build did not complete")
+print(json.loads(Path(last["result"]).read_text())["data"]["compileDatabase"])
+PYTHON
+)"
 fi
 if [[ -d "$COMPDB" ]]; then
     COMPDB="$COMPDB/compile_commands.json"

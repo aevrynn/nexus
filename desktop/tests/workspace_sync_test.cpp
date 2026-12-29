@@ -4,6 +4,7 @@
 
 import std;
 import provider.workspace_compose;
+import provider.secret_file;
 import diagnostics.udp_probe;
 import desktop.desktop_host_config;
 import desktop.share_link;
@@ -152,6 +153,19 @@ namespace {
         expect(!provider::open_workspace_sync(sealed.envelope_json, "different-passphrase", dir.string()).ok,
                "reject the wrong passphrase");
         expect(std::filesystem::is_empty(dir), "no intermediate workspace, URI, envelope or passphrase files");
+        // Exercise the same relative create/rename as an imported OpenVPN CA,
+        // reporting any filesystem error before the converter aggregates warnings.
+        auto folder = dir / "managed";
+        provider::SecretFileWrite files[]{{"ca.secret", "fixture", "ca.secret"}};
+        auto saved = provider::write_secret_files_batch(folder, files);
+        if (!saved) expect(false, saved.error());
+        auto read = provider::read_safe_secret_file(folder, "ca.secret");
+        if (!read) expect(false, read.error());
+        expect(*read == "fixture", "batch-created secret round trip");
+        auto replaced = provider::write_secret_file_memoized(folder, "ca.secret", "updated");
+        if (!replaced) expect(false, replaced.error());
+        expect(!replaced->created && provider::verify_secret_file_identity(folder, "ca.secret", replaced->identity),
+               "memoized replacement uses the verified parent directory");
         auto src = dir / "source";
         auto dst = dir / "destination";
         auto advanced = desktop::convert_ovpn(

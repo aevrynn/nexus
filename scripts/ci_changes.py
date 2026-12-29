@@ -77,6 +77,7 @@ def select(paths):
             "tests/corpus_cli_replay.py", "tests/quic_active_migration.py", "tests/runtime_entry.py",
             "tests/config_boundary_cli_e2e.py", "tests/provider_watch_cli.py",
             "tests/bench_xudp.py", "tests/xudp_handover.py", "tests/bench_protocols.py", "tests/bench_protocols_test.py", "tests/release_benchmarks.py",
+            "tests/protocol_plugin_e2e.py", "tests/fixtures/protocol_plugin.c",
             "tests/framed_udp.py", "tests/snell_hopping_dashboard_rule_explain_e2e.py",
             "tests/tun_hot_reload_e2e.py", "tests/tun_mobile_e2e.py", "tests/soak_handover_stability_e2e.py",
             "tests/bench_native.py", "tests/bench_ss2022_udp.py", "tests/bench_fixed_udp.py",

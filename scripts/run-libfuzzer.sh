@@ -53,23 +53,12 @@ cd "$ROOT_DIR"
 printf 'Building full-workspace instrumented libFuzzer + ASan/UBSan targets: %s\n' "${TARGETS[*]}" >&2
 profile="${NEXUS_FUZZ_PROFILE:-fuzz}"
 # Plugin-injected sanitizer flags can share a package cache key with normal C builds.
-if ! build_out="$(NEXUS_FUZZ_INSTRUMENT=1 mcpp --locked build --cache=local -p fuzz-tests --profile "$profile" --print-fingerprint 2>&1)"; then
-    printf '%s\n' "$build_out" >&2
-    exit 1
-fi
-printf '%s\n' "$build_out"
-# An early awk exit must not interrupt a pipe writer under pipefail on long logs.
-lineage="$(awk '/^[[:space:]]*Lineage:[[:space:]]*/ { print $2; exit }' <<<"$build_out")"
-
+NEXUS_FUZZ_INSTRUMENT=1 mcpp --locked build --cache=local -p fuzz-tests --profile "$profile"
 mkdir -p "$CORPUS_ROOT" "$ARTIFACT_ROOT"
 seed_corpora
 
 for target in "${TARGETS[@]}"; do
-    if [[ -n "$lineage" ]]; then
-        bin="$(ls -t "$ROOT_DIR"/target/*/"$lineage"/bin/fuzz-tests/"$target" 2>/dev/null | head -1 || true)"
-    else
-        bin="$(ls -t "$ROOT_DIR"/target/*/*/bin/fuzz-tests/"$target" 2>/dev/null | head -1 || true)"
-    fi
+    bin="$ROOT_DIR/target/$(uname -m)-linux-gnu/$profile/bin/fuzz-tests/$target"
     if [[ -z "$bin" || ! -x "$bin" ]]; then
         printf 'FAIL: built fuzz binary not found for %s\n' "$target" >&2
         exit 1

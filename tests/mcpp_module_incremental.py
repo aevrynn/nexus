@@ -21,7 +21,7 @@ MANIFEST_HEADER = '''[package]
 name = "{name}"
 version = "0.1.0"
 standard = "c++26"
-mcpp = ">=2026.12.20.1"
+mcpp = ">=2026.12.29.1"
 
 [toolchain]
 default = "llvm@23.1.6"
@@ -121,7 +121,7 @@ main = "client.cpp"
             run(consumer, command, env)
             data = result(consumer)
             build = Path(data["configuration"]["outputDir"])
-            candidates = [Path(item["path"]) for item in data["artifacts"]
+            candidates = [consumer / item["productPath"] for item in data["artifacts"]
                           if item["name"] == "client" and item["kind"] == "bin"]
             if len(candidates) != 1 or not candidates[0].is_file():
                 raise RuntimeError("expected one built client")

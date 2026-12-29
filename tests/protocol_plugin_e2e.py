@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import struct
 import subprocess
@@ -155,9 +156,46 @@ async def verify_wire(port, *, delayed=False):
             await writer.wait_closed()
 
 
+async def verify_vpn_modules(binary, root):
+    # Never copy or modify the installed modules. Each run has a fresh loader.
+    host = root / "nxd"
+    shutil.copy2(binary, host)
+    cookie = root / "test.cookie"
+    cookie.write_text("loopback-test")
+    cookie.chmod(0o600)
+    cfg = root / "vpn.kdl"
+    for module, kind in (("openconnect", "openconnect"), ("openvpn", "openvpn-client")):
+        port = free_port(socket.SOCK_STREAM)
+        auth = f'authentication cookie-file="{cookie}"' if module == "openconnect" else ""
+        text = f"""
+workers 1
+shutdown-grace-ms 200
+log {{ privacy "verbose"; }}
+inbounds {{ socks5 "local" {{ listen host="{HOST}" port={port}; authentication "none"; }} }}
+outbounds {{ direct "direct"; }}
+endpoints {{ {kind} "vpn" {{
+    server host="{HOST}" port=9
+    {auth}
+    tls {{ server-name "localhost"; ca-file "/etc/ssl/certs/ca-certificates.crt"; }}
+}} }}
+routing {{ final "vpn"; }}
+"""
+        name = f"nxd-{module}.so"
+        await reject(host, cfg, text, name)
+        link = root / name
+        link.symlink_to(binary.with_name("nxd-snell.so"))
+        await reject(host, cfg, text, "incompatible protocol module")
+        link.unlink()
+        link.symlink_to(binary.with_name(name))
+        async with running(host, cfg, port):
+            pass
+        link.unlink()
+
+
 async def run(binary):
     with tempfile.TemporaryDirectory(prefix="nx-plugin-") as tmp:
         root = Path(tmp)
+        await verify_vpn_modules(binary, root)
         library, invalid = root / "plugin.so", root / "invalid.so"
         build_fixture(library)
         build_fixture(invalid, "-DBAD_ABI")

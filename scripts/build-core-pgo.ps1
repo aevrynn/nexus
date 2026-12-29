@@ -49,10 +49,10 @@ if ($DryRun) {
 
 function Invoke-McppWindowsBuild([string]$PkgDir, [string]$DestExe, [string]$PgoMode, [string]$PgoPath, [string]$LogPath) {
     $stageProfile = if ($PgoMode -eq "generate") { "pgo-gen" } else { "release" }
-    # Keep completed objects for a crash retry. --cache=off clears the whole lineage.
+    # Keep completed objects for a crash retry.
     $buildArgs = @()
     if ($Offline) { $buildArgs += "--offline" }
-    $buildArgs += @("build", "--profile", $stageProfile, "--print-fingerprint", "--cache=local")
+    $buildArgs += @("build", "--target", "x86_64-windows-msvc", "--profile", $stageProfile, "--cache=local")
     $prevHome = $env:MCPP_HOME
     $prevGen = $env:NEXUS_PGO_GENERATE
     $prevUse = $env:NEXUS_PGO_USE
@@ -73,14 +73,10 @@ function Invoke-McppWindowsBuild([string]$PkgDir, [string]$DestExe, [string]$Pgo
         $env:NEXUS_PGO_GENERATE = $prevGen
         $env:NEXUS_PGO_USE = $prevUse
     }
-    $lineageMatch = Select-String -Path $LogPath -Pattern '^Lineage:\s+(\S+)' | Select-Object -First 1
-    if (-not $lineageMatch) { throw "Failed to extract mcpp Lineage from $LogPath" }
-    $lineage = $lineageMatch.Matches[0].Groups[1].Value
-    $built = Get-ChildItem -Path (Join-Path $PkgDir "target") -Recurse -Filter "nxd.exe" |
-        Where-Object { $_.FullName -match [regex]::Escape($lineage) } | Select-Object -First 1
-    if (-not $built) { throw "Built nxd.exe not found for lineage $lineage" }
+    $built = Join-Path $PkgDir "target\x86_64-windows-msvc\$stageProfile\bin\nxd.exe"
+    if (-not (Test-Path -LiteralPath $built -PathType Leaf)) { throw "Built nxd.exe not found at $built" }
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $DestExe) | Out-Null
-    Copy-Item -Force $built.FullName $DestExe
+    Copy-Item -Force -LiteralPath $built -Destination $DestExe
 }
 
 function Find-LlvmProfdata([string]$OrigReg) {

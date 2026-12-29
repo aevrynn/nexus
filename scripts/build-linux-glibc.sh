@@ -64,21 +64,17 @@ if ((OFFLINE)); then flags+=(--offline); fi
 targets=("$PROGRAM")
 if ((SPLIT_TOOLS)); then targets+=(nxc); fi
 pkg="$ROOT/mcpp/linux-glibc"
-tmp=$(mktemp -d)
-_cleanup_dirs+=("$tmp")
 (cd "$pkg" && mcpp "${flags[@]}" build --profile "$PROFILE" --target "$ARCH-linux-gnu" --strict \
-    --print-fingerprint --features "$BUILD_FEATURES" "${targets[@]}" 2>&1 | tee "$tmp/build.log")
-lineage="$(awk '/^ *Lineage:/{print $2;exit}' "$tmp/build.log")"
-test -n "$lineage"
+    --features "$BUILD_FEATURES" "${targets[@]}")
+products="$pkg/target/$ARCH-linux-gnu/$PROFILE/bin"
 mkdir -p "$(dirname "$OUT_BIN")"
 for program in "${targets[@]}"; do
     dest="$OUT_BIN"
     if [[ "$program" != "$PROGRAM" ]]; then dest="$(dirname "$OUT_BIN")/$program"; fi
-    build="$pkg/target/$ARCH-linux-gnu/$lineage"
     if [[ "$program" != nxc && "$PGO_MODE" != generate ]]; then
-        python3 "$ROOT/scripts/link-protocol-modules.py" "$build" "$program" "$dest"
+        python3 "$ROOT/scripts/link-protocol-modules.py" "$pkg/target/.last-result.json" "$program" "$dest"
     else
-        install -m755 "$build/bin/$program" "$dest"
+        install -m755 "$products/$program" "$dest"
     fi
     if ((VERIFY)); then
         if [[ "$PGO_MODE" == generate ]]; then

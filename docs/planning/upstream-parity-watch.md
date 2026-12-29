@@ -7,6 +7,7 @@
 对照 [sing-box testing 1914b704](https://github.com/SagerNet/sing-box/tree/1914b7044e237153661c19205a4f9f9fc525354d)，与上一轮 20061654 按源码树比较。分支重写过历史，提交数不能直接反映功能增量。
 
 - [上游 QUIC 修复](https://github.com/SagerNet/sing-box/commit/2b19530ce)覆盖 DoQ、DoH3 和 HTTP/3 客户端。Nexus 在 [DoQ 建连](../../src/net/dns/quic_query_runtime.cppm)时显式选择 ngtcp2 BBR，与已有 DoH3 连接池、规则下载和抓取工具一致。两端的 BBR 实现及参数不保证相同。TUIC 和 Hysteria 2 仍按配置选择。
+- [端点设备](https://github.com/SagerNet/sing-box/blob/1914b7044e237153661c19205a4f9f9fc525354d/transport/device/device.go)默认走用户态。Nexus 同样要求显式启用系统接口。Linux 上收到空的路由建议时，WireGuard 和 OpenConnect 不再自动添加默认路由。显式路由的作用范围仍以[宿主路由计划](../architecture/endpoint-system-tun.md)为准。
 - [mDNS](https://github.com/SagerNet/sing-box/blob/1914b7044e237153661c19205a4f9f9fc525354d/dns/transport/mdns/mdns.go)调整了网卡选择和缺少接口监视器时的回退。Nexus 仍使用显式接口或系统默认路由，没有引入跨接口广播。
 - 上游移除了 Tailscale 认证通知，Nexus 没有相应的通知入口。PTR 地址匹配已具备，Realm 自动端口映射和 NetBird 不在本次接入范围内。
 

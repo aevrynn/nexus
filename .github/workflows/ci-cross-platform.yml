@@ -372,11 +372,10 @@ jobs:
           (
             set -o pipefail
             cd mcpp/darwin-arm64
-            mcpp build --profile "$SIDECAR_PROFILE" --strict --print-fingerprint nxd 2>&1 | tee ../../target/darwin-ci-mcpp.log
+            mcpp build --profile "$SIDECAR_PROFILE" --strict nxd 2>&1 | tee ../../target/darwin-ci-mcpp.log
             mcpp clean --stale
           )
-          LINEAGE="$(awk '/^Lineage:[[:space:]]+/ { print $2; exit }' target/darwin-ci-mcpp.log)"
-          DARWIN_BIN="$(find mcpp/darwin-arm64/target -path "*/$LINEAGE/bin/nxd" -type f -perm +111 | head -n 1)"
+          DARWIN_BIN="mcpp/darwin-arm64/target/aarch64-macos/$SIDECAR_PROFILE/bin/nxd"
           test -x "$DARWIN_BIN"
           install -m 755 "$DARWIN_BIN" target/ci-apple/nxd
           bash scripts/build-core-pgo.sh --target darwin-arm64 --no-pgo --client-only --out target/ci-apple/nxp
@@ -459,7 +458,7 @@ jobs:
         env:
           BINARY: ${{ matrix.binary }}
         run: |
-          files=("$BINARY" "$BINARY-snell.so" "$BINARY-openconnect.so")
+          files=("$BINARY" "$BINARY-"{snell,openconnect,openvpn}.so)
           if [[ "$BINARY" == nxd ]]; then files+=(nxc); fi
           sha256sum "${files[@]}" > "$BINARY.sha256"
       - uses: ./.github/actions/upload-build
@@ -684,11 +683,10 @@ jobs:
             set -o pipefail
             cd desktop
             mcpp --locked test --strict --no-run --archive ../target/desktop-tests.tar
-            mcpp --locked build --profile release --strict --print-fingerprint --features gui nxui \
+            mcpp --locked build --profile release --strict --features gui nxui \
               2>&1 | tee ../target/desktop-linux-mcpp.log
           )
-          LINEAGE="$(awk '/^Lineage:[[:space:]]+/ { print $2; exit }' target/desktop-linux-mcpp.log)"
-          BIN_DIR="$(find desktop/target -path "*/$LINEAGE/bin" -type d | head -n 1)"
+          BIN_DIR=desktop/target/x86_64-linux-gnu/release/bin
           test -x "$BIN_DIR/nxui"
           install -m 0755 "$BIN_DIR/nxui" dist-desktop/nxui
           if [ -f "$BIN_DIR/libslint_cpp.so" ]; then
@@ -954,8 +952,8 @@ jobs:
         uses: actions/cache@v6
         with:
           path: |
-            target/x86_64-linux-gnu
-            !target/x86_64-linux-gnu/*/bin
+            target/.build
+            !target/.build/*/bin
             target/fuzz-corpus
           key: quality-build-v3-${{ matrix.check }}-${{ matrix.check == 'tidy' && 'ci' || env.NEXUS_FUZZ_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ hashFiles('mcpp.toml', 'mcpp.lock', 'mcpp/pgo-plugin/**', 'src/**', 'tests/fuzz/**') }}
           restore-keys: |
@@ -963,13 +961,11 @@ jobs:
       - name: Run full-workspace libFuzzer + ASan/UBSan/LSan seeded smoke campaign
         if: matrix.check == 'fuzz'
         run: |
-          rm -f target/*/*/compile_commands.json
           NEXUS_FUZZ_SECONDS=5 bash scripts/run-libfuzzer.sh
       - name: Build tidy compilation database
         if: matrix.check == 'tidy'
         run: |
-          rm -f target/*/*/compile_commands.json
-          mcpp --locked build -p fuzz-tests --profile ci --print-fingerprint
+          mcpp --locked build -p fuzz-tests --profile ci
       - name: Run nexus-tidy AST architecture & compiler-guard scan
         if: matrix.check == 'tidy'
         run: bash scripts/run-clang-tidy.sh --plugin-only --warnings-as-errors

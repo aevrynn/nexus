@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build a small fixture graph. Only execute binaries from this build's lineage.
+# Build a small fixture graph. Run binaries placed by this profile.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 target=x86_64-linux-gnu
@@ -16,16 +16,9 @@ bins=(socket-binding-tcp core-c-api-unit control-state-audit-unit tun-udp-fragme
       tailscale-bootstrap-unit tailscale-stun-test tailscale-map-policy-test
       tailscale-zero-pin-loopback-unit derp-ssmapi-memory-watchdog-unit
       ss2022-udp-datapath ss-ordered-dispatch-test ss2022-udp-audit-unit udp-fastpath-unit)
-log=$(mktemp)
-trap 'rm -f "$log"' EXIT
-mcpp --locked build -p nexus-fixtures "${options[@]}" --print-fingerprint \
-    --features test-hy2-production,tailscale-map-projection,tailscale-outbound,dns-tls,tls,derp-server,ssmapi,memory-budget,tuic,wireguard-outbound,vless,http2,grpc,dns-response,ss2022,tun-inbound,dns-fakeip,control-http,network-bins 2>&1 | tee "$log"
-lineage=$(awk '/^[[:space:]]*Lineage:[[:space:]]*/ {print $2; exit}' "$log")
-if [[ ! "$lineage" =~ ^[[:xdigit:]]+$ ]]; then
-    echo "Missing mcpp build lineage" >&2
-    exit 1
-fi
+mcpp --locked build -p nexus-fixtures "${options[@]}" \
+    --features test-hy2-production,tailscale-map-projection,tailscale-outbound,dns-tls,tls,derp-server,ssmapi,memory-budget,tuic,wireguard-outbound,vless,http2,grpc,dns-response,ss2022,tun-inbound,dns-fakeip,control-http,network-bins
 for bin in "${bins[@]}"; do
     echo "Running $bin"
-    timeout 90 "target/$target/$lineage/bin/nexus-fixtures/$bin"
+    timeout 90 "target/$target/ci/bin/nexus-fixtures/$bin"
 done

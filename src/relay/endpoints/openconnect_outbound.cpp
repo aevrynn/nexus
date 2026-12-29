@@ -56,7 +56,7 @@ namespace relay {
             }
             struct Host : std::enable_shared_from_this<Host> {
                 io::io_context& context; OpenConnectProfile const& profile; platform::TcpSocketOptions options; TunnelFactory const* via;
-                net::UdpEndpoint connected_peer{}; std::vector<net::UdpEndpoint> connected_peers, resolved_peers;
+                net::UdpEndpoint connected_peer{}; std::vector<net::UdpEndpoint> resolved_peers;
                 std::unique_ptr<Session> conn_session; std::unique_ptr<OcConnector> conn; std::unique_ptr<OcTlsStream> tls_stream;
                 DtlsChannel dtls; std::vector<std::uint8_t> rx_buf; std::size_t rx_head = 0; openconnect::Session oc_session; L3Mux mux; endpoints::RawL3Callbacks raw_l3;
                 std::uint16_t dpd_s = 30, keepalive_s = 20; std::deque<std::vector<std::uint8_t>> tx_queue;
@@ -95,11 +95,11 @@ namespace relay {
 
                 auto open_tls(Session& p, std::unique_ptr<Session>& s, std::unique_ptr<OcConnector>& c,
                               std::unique_ptr<OcTlsStream>& st, Clock::time_point dl) -> capy::task<bool> {
-                    return oc_detail::open_oc_tls(context, p, profile.tls, options, via, profile.cfg, connected_peer, s, c, st, dl, &connected_peers);
+                    return oc_detail::open_oc_tls(context, p, profile.tls, options, via, profile.cfg, connected_peer, s, c, st, dl, &resolved_peers);
                 }
                 auto authenticate_wire(Session& p, std::string const& req, Clock::time_point dl)
                     -> capy::task<std::expected<AuthStepOutput, std::string>> {
-                    return oc_detail::oc_authenticate_wire(context, p, profile.tls, options, via, profile.cfg, connected_peer, req, dl, &connected_peers);
+                    return oc_detail::oc_authenticate_wire(context, p, profile.tls, options, via, profile.cfg, connected_peer, req, dl, &resolved_peers);
                 }
 
                 static auto rx_loop(Host* h) -> capy::task<capy::results<>> {
@@ -289,7 +289,7 @@ namespace relay {
                     } fin{*this};
 
                     std::string cookie = profile.initial_cookie, cstp_req, dtls_secret_hex;
-                    connected_peers.clear(); resolved_peers.clear();
+                    connected_peer = {}; resolved_peers.clear();
                     std::array<std::uint8_t, 48> dtls_secret{};
                     StrWipe w1{cookie}, w2{cstp_req}, w3{dtls_secret_hex};
                     struct SecWipe {
@@ -334,7 +334,6 @@ namespace relay {
                     }
 
                     if (!co_await open_tls(s, conn_session, conn, tls_stream, deadline)) co_return false;
-                    resolved_peers = connected_peers;
                     if (connected_peer.port != 0 && !std::ranges::contains(resolved_peers, connected_peer)) resolved_peers.push_back(connected_peer);
                     bool const try_dtls = profile.cfg.dtls && !via;
                     if (try_dtls) {
@@ -391,28 +390,17 @@ namespace relay {
                     }
                     mux.set_endpoint(ep_l3); dpd_s = parsed->dpd_s; keepalive_s = parsed->keepalive_s;
                     if (raw_l3.on_network_update) {
-                        endpoints::RawIpNetworkSpec spec{.interface_name = profile.cfg.l3.interface_name, .mtu = ep_l3.mtu};
-                        for (auto const& dp : connected_peers)
-                            if (auto outer = raw_l3_detail::udp_host_cidr(dp); !outer.empty() && !std::ranges::contains(spec.exclude_routes, outer))
-                                spec.exclude_routes.push_back(std::move(outer));
-                        if (auto outer = raw_l3_detail::udp_host_cidr(connected_peer); !outer.empty() && !std::ranges::contains(spec.exclude_routes, outer))
-                            spec.exclude_routes.push_back(std::move(outer));
+                        endpoints::RawIpNetworkSpec spec{.mtu = ep_l3.mtu, .outer_peers = resolved_peers};
                         std::uint8_t v4_pfx = pushed_v4 ? std::uint8_t{32} : profile.cfg.local_v4_prefix;
                         if (pushed_v4 && !parsed->ipv4_netmask.empty()) {
-                            if (auto nm = platform::parse_ip_address(parsed->ipv4_netmask); nm && nm->size == 4) {
-                                auto mb = nm->view();
-                                std::uint32_t const m = (std::uint32_t(mb[0]) << 24) | (std::uint32_t(mb[1]) << 16) |
-                                    (std::uint32_t(mb[2]) << 8) | mb[3];
-                                std::uint32_t const inv = ~m;
-                                if ((inv & (inv + 1u)) == 0u) v4_pfx = static_cast<std::uint8_t>(std::popcount(m));
-                            }
+                            if (auto nm = platform::parse_ip_address(parsed->ipv4_netmask))
+                                v4_pfx = raw_l3_detail::prefix_from_netmask(nm->view()).value_or(v4_pfx);
                         }
                         std::uint8_t const v6_pfx = pushed_v6 ? (parsed->has_ipv6_prefix ? parsed->ipv6_prefix : std::uint8_t{128})
                                                               : profile.cfg.local_v6_prefix;
-                        std::string v4, v6;
-                        raw_l3_detail::format_l3_addresses(v4, v6, ep_l3.has_v4, ep_l3.local_v4, ep_l3.has_v6, ep_l3.local_v6, v4_pfx, v6_pfx);
-                        if (!v4.empty()) spec.addresses.push_back(v4); if (!v6.empty()) spec.addresses.push_back(v6);
-                        raw_l3_detail::extract_cstp_split_routes(raw_hdrs, spec);
+                        if (ep_l3.has_v4) spec.addresses.push_back(raw_l3_detail::cidr(ep_l3.local_v4, v4_pfx));
+                        if (ep_l3.has_v6) spec.addresses.push_back(raw_l3_detail::cidr(ep_l3.local_v6, v6_pfx));
+                        oc_detail::extract_cstp_split_routes(raw_hdrs, spec.routes);
                         if (!spec.addresses.empty()) raw_l3.on_network_update(spec);
                     }
                     rx_buf = std::move(pending_rx); rx_head = 0;
@@ -491,9 +479,8 @@ namespace relay {
         auto make_openconnect_raw_l3(config::OpenConnectEndpoint const& cfg, std::uint64_t config_generation, RawL3Callbacks callbacks) -> std::expected<RawL3Session, std::string> {
             if (cfg.l3.on_demand) return std::unexpected("OpenConnect system #true TUN does not support on-demand");
             auto built = build_oc_profile(cfg, config_generation); if (!built) return std::unexpected(built.error());
-            auto net_seed = [](OpenConnectProfile::Host&) {};
-            return RawL3Session(std::make_unique<raw_l3_detail::RawL3Runner<OpenConnectProfile, OpenConnectProfile::Host, decltype(net_seed), platform::TcpSocketOptions>>(
-                std::move(*built), std::move(callbacks), cfg.tcp_options, cfg.connect_timeout_ms, net_seed));
+            return RawL3Session(std::make_unique<raw_l3_detail::RawL3Runner<OpenConnectProfile, OpenConnectProfile::Host, platform::TcpSocketOptions>>(
+                std::move(*built), std::move(callbacks), cfg.tcp_options, cfg.connect_timeout_ms));
         }
     }
 }

@@ -170,7 +170,7 @@ build_darwin_stage() {
     if [ "$OFFLINE" -eq 1 ]; then
         mcpp_cmd+=(--offline)
     fi
-    mcpp_cmd+=(build --profile "$stage_profile" --print-fingerprint --cache=off)
+    mcpp_cmd+=(build --profile "$stage_profile" --cache=off)
     if [ -n "$FEATURES" ]; then
         mcpp_cmd+=(--features "$FEATURES")
     fi
@@ -185,11 +185,8 @@ build_darwin_stage() {
         cd "$pkg_dir"
         env MCPP_HOME="$HOST_MCPP_HOME" "${pgo_env[@]}" "${mcpp_cmd[@]}" 2>&1 | tee "$build_log"
     )
-    local lineage built_bin
-    lineage="$(awk '/^Lineage:[[:space:]]+/ { print $2; exit }' "$build_log")"
-    [ -n "$lineage" ] || { echo "error: failed to extract mcpp lineage" >&2; return 1; }
-    built_bin="$(find "$pkg_dir/target" -path "*/$lineage/bin/nxd" -type f | head -n 1)"
-    [ -x "$built_bin" ] || { echo "error: built nxd binary not found for lineage $lineage" >&2; return 1; }
+    local built_bin="$pkg_dir/target/aarch64-macos/$stage_profile/bin/nxd"
+    [ -x "$built_bin" ] || { echo "error: missing $built_bin" >&2; return 1; }
     mkdir -p "$(dirname "$dest_bin")"
     install -m 0755 "$built_bin" "$dest_bin"
 }

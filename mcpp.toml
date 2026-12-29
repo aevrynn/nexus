@@ -3,7 +3,7 @@ members = ["3rdparty/mcpp-corosio", "src/net/core", "src/net/rules", "src/net/dn
 
 [workspace.package]
 standard = "c++26"
-mcpp = ">=2026.12.20.1"
+mcpp = ">=2026.12.29.1"
 
 [workspace.build]
 # ABI flags must reach the std BMI, module scans and every C++ consumer together.
@@ -47,7 +47,7 @@ nexus-pgo-plugin = { path = "mcpp/pgo-plugin", host-module = true }
 distribution-client = ["relay-runtime/distribution-client"]
 protocol-modules = ["relay-runtime/protocol-modules"]
 # Keep the development CLI combined. Platform consumers opt into each entry.
-default = ["io-uring", "management"]
+default = ["io-uring", "management", "dns-fakeip"]
 # A dependency with default-features = false can use just the library. Keep
 # the management sources behind the same gate as provider and diagnostics.
 # The HTTP features below select the live fetch clients or their stubs.
@@ -156,7 +156,7 @@ tailscale = ["crypto", "protocols/tailscale"]
 tailscale-control = ["tailscale", "tls", "http2", "protocols/tailscale-control"]
 tailscale-policy = ["protocols/tailscale-policy"]
 tailscale-map-projection = ["tailscale-control", "tailscale-policy", "protocols/tailscale-map-projection"]
-endpoint-system-tun = { sources = ["src/app/tools/endpoint_system_tun.cppm", "src/app/tools/endpoint_system_tun.cpp", "!src/app/tools/endpoint_system_tun_disabled.cppm"] }
+endpoint-system-tun = { sources = ["src/app/tools/endpoint_tun_config.cppm", "src/app/tools/endpoint_system_tun.cppm", "src/app/tools/endpoint_system_tun.cpp", "!src/app/tools/endpoint_system_tun_disabled.cppm"] }
 tailscale-endpoint = { implies = ["wireguard", "tailscale-map-projection", "protocols/tailscale-wireguard-tun"], sources = ["src/app/tools/tailscale_pkt_wait_linux.cppm", "src/app/tools/tailscale_pkt_wait_linux.cpp", "src/app/tools/tailscale_pkt_wait_posix.cppm", "src/app/tools/tailscale_pkt_wait_posix.cpp", "src/app/tools/tailscale_pkt_wait_windows.cppm", "src/app/tools/tailscale_pkt_wait_windows.cpp", "src/app/tools/tailscale_registry.cppm", "src/app/tools/tailscale_registry.cpp", "src/app/tools/tailscale_bootstrap.cppm", "src/app/tools/tailscale_mesh_link.cppm", "src/app/tools/tailscale_relay_runner.cppm", "src/app/tools/tailscale_endpoint.cpp", "src/app/tools/tailscale_identity.cppm", "src/app/tools/tailscale_identity_posix.cpp", "src/app/tools/tailscale_identity_windows.cpp", "!src/app/tools/tailscale_endpoint_disabled.cpp"] }
 tailscale-outbound = { implies = ["tailscale-endpoint", "endpoint-system-tun", "relay-runtime/mesh-outbound"], sources = ["src/app/tools/tailscale_outbound.cpp", "!src/app/tools/tailscale_outbound_disabled.cpp"] }
 hysteria2-core = ["protocols/hysteria2-core"]

@@ -25,7 +25,7 @@
 由 `src/net/tun/mcpp.toml` 编排，模块接口（`endpoint_tun.cppm`、`endpoint_tun_loopback.cppm`）与分平台实现（`endpoint_tun_{plan,linux_net,linux_nonet,darwin,windows,stub}.cpp`）均位于 `src/net/packet/`，按 `[target.'cfg(...)'.build]` 条件编译，零业务层宏污染：
 
 ```text
-EndpointConfig ─▶ RoutePlan (地址/包含路由/排除路由)
+RawIpNetworkSpec ─▶ EndpointTunConfig ─▶ RoutePlan (地址/包含路由/排除路由)
                       │
          ┌────────────┼────────────┐
          ▼            ▼            ▼
@@ -36,6 +36,8 @@ EndpointConfig ─▶ RoutePlan (地址/包含路由/排除路由)
                       ▼
              EndpointTunPort（统一异步就绪 + 批量收发 + 动态重配）
 ```
+
+WireGuard、OpenConnect 和 OpenVPN 客户端只上报地址、MTU、路由建议和外层对端。宿主在握手或重连时根据新快照重建路由计划，逐包收发无需重复解析配置。省略 `system` 时使用用户态设备，与 sing-box testing 的默认值一致。仅启用系统接口不会自动添加默认路由。Nexus 仍会应用显式的 `/0` 和 OpenVPN 的 `redirect-gateway`，使用 `route-no-pull` 时忽略推送路由。
 
 ### 接口与不变量
 

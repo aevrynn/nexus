@@ -69,13 +69,16 @@ if [ "$BUILD_UI" = "ON" ] || [ "$BUILD_UI" = "1" ] || [ "$BUILD_UI" = "true" ]; 
     (
         set -o pipefail
         cd "$ROOT/desktop"
-        mcpp "${MCPP_COMMON[@]}" build --profile "$PROFILE" --strict --print-fingerprint \
+        mcpp "${MCPP_COMMON[@]}" build --profile "$PROFILE" --strict \
             --features "$GUI_FEATURE" nxui 2>&1 | tee "$BUILD_LOG"
     )
 
-    LINEAGE="$(awk '/^Lineage:[[:space:]]+/ { print $2; exit }' "$BUILD_LOG")"
-    [ -n "$LINEAGE" ] || { echo "error: failed to extract mcpp lineage from $BUILD_LOG" >&2; exit 1; }
-    BIN_DIR="$(find "$ROOT/desktop/target" -path "*/$LINEAGE/bin" -type d | head -n 1)"
+    case "$(uname -s)" in
+        Darwin) triple=aarch64-macos ;;
+        Linux) triple="$(uname -m)-linux-gnu" ;;
+        *) echo "Unsupported desktop build host" >&2; exit 1 ;;
+    esac
+    BIN_DIR="$ROOT/desktop/target/$triple/$PROFILE/bin"
     [ -x "$BIN_DIR/nxui" ] || { echo "error: built nxui not found under $BIN_DIR" >&2; exit 1; }
 
     install -m 0755 "$BIN_DIR/nxui" "$OUT_DIR/nxui"

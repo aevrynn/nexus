@@ -1,10 +1,8 @@
-// Shared executor/detour/reconnect runner and address helpers for raw L3 system TUN endpoints.
+// Shared executor/detour/reconnect runner for raw L3 system TUN endpoints.
 export module relay:raw_l3_runner;
 import std;
 import capy;
 import corosio;
-import net.udp_socket;
-import platform.ip_address;
 import platform.socket_options;
 import :route_interface;
 import :server_interface;
@@ -18,113 +16,12 @@ export namespace relay::raw_l3_detail {
     namespace io = ::corosio;
     using Clock = std::chrono::steady_clock;
 
-    inline auto format_ip_cidr(std::uint8_t fam, std::span<std::uint8_t const> bytes, std::uint8_t prefix) -> std::string {
-        auto ip = platform::format_ip_address(bytes.first(fam == 4 ? 4u : 16u));
-        return ip ? *ip + "/" + std::to_string(prefix) : std::string{};
-    }
-
-    inline auto udp_host_cidr(net::UdpEndpoint const& ep) -> std::string {
-        if (ep.family == 4) return format_ip_cidr(4, ep.address, 32);
-        if (ep.family == 6) {
-            if (ep.address[10] == 255 && ep.address[11] == 255 &&
-                std::ranges::all_of(std::span(ep.address).first<10>(), [](auto b) { return b == 0; }))
-                return format_ip_cidr(4, std::span(ep.address).subspan(12, 4), 32);
-            return format_ip_cidr(6, ep.address, 128);
-        }
-        return {};
-    }
-
-    inline auto corosio_host_cidr(io::endpoint const& ep) -> std::string {
-        auto const addr = ep.address();
-        if (addr.is_v4()) {
-            auto b = addr.to_v4().to_bytes();
-            return format_ip_cidr(4, b, 32);
-        }
-        auto b = addr.to_v6().to_bytes();
-        if (b[10] == 255 && b[11] == 255 && std::ranges::all_of(std::span(b).first<10>(), [](auto x) { return x == 0; }))
-            return format_ip_cidr(4, std::span(b).subspan(12, 4), 32);
-        return format_ip_cidr(6, b, 128);
-    }
-
-    inline auto format_l3_addresses(std::string& ipv4_cidr, std::string& ipv6_cidr,
-                                    bool has_v4, std::array<std::uint8_t, 4> const& v4,
-                                    bool has_v6, std::array<std::uint8_t, 16> const& v6,
-                                    std::uint8_t v4_prefix = 32, std::uint8_t v6_prefix = 128) -> void {
-        if (has_v4) ipv4_cidr = format_ip_cidr(4, v4, v4_prefix);
-        if (has_v6) ipv6_cidr = format_ip_cidr(6, v6, v6_prefix);
-    }
-
-    inline auto extract_cstp_split_routes(std::string_view raw_hdrs, endpoints::RawIpNetworkSpec& spec) -> void {
-        auto trim = [](std::string_view s) {
-            while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
-            while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r')) s.remove_suffix(1);
-            return s;
-        };
-        auto ieq = [](std::string_view a, std::string_view b) noexcept {
-            return a.size() == b.size() && std::ranges::equal(a, b, [](unsigned char x, unsigned char y) {
-                return (x >= 'A' && x <= 'Z' ? x + 32 : x) == (y >= 'A' && y <= 'Z' ? y + 32 : y);
-            });
-        };
-        auto parse_net_mask = [&](std::string_view val) -> std::string {
-            val = trim(val);
-            auto slash = val.find('/');
-            if (slash == val.npos) return {};
-            auto addr = platform::parse_ip_address(val.substr(0, slash));
-            if (!addr) return {};
-            auto tail = trim(val.substr(slash + 1));
-            std::uint8_t pfx = 0;
-            if (auto m = platform::parse_ip_address(tail); m && addr->size == 4 && m->size == 4) {
-                auto const mb = m->view();
-                std::uint32_t const mask = (std::uint32_t(mb[0]) << 24) | (std::uint32_t(mb[1]) << 16) |
-                                           (std::uint32_t(mb[2]) << 8) | mb[3];
-                std::uint32_t const inv = ~mask;
-                if ((inv & (inv + 1u)) != 0u) return {};
-                pfx = static_cast<std::uint8_t>(std::popcount(mask));
-            } else {
-                unsigned p = 0;
-                auto [end, ec] = std::from_chars(tail.data(), tail.data() + tail.size(), p);
-                std::uint8_t const max_p = addr->size == 4 ? 32u : 128u;
-                if (ec != std::errc{} || end != tail.data() + tail.size() || p > max_p) return {};
-                pfx = static_cast<std::uint8_t>(p);
-            }
-            auto masked = addr->bytes;
-            std::size_t const total_bytes = addr->size;
-            std::size_t const keep_full = pfx / 8u;
-            std::size_t const rem_bits = pfx % 8u;
-            if (keep_full < total_bytes) {
-                if (rem_bits) masked[keep_full] &= static_cast<std::uint8_t>(0xffu << (8u - rem_bits));
-                for (std::size_t i = keep_full + (rem_bits ? 1u : 0u); i < total_bytes; ++i) masked[i] = 0;
-            }
-            return format_ip_cidr(addr->size == 4 ? 4 : 6, masked, pfx);
-        };
-        bool saw_include = false;
-        std::size_t pos = 0;
-        while (pos < raw_hdrs.size()) {
-            auto nl = raw_hdrs.find('\n', pos);
-            auto line = raw_hdrs.substr(pos, nl == raw_hdrs.npos ? raw_hdrs.size() - pos : nl - pos);
-            pos = nl == raw_hdrs.npos ? raw_hdrs.size() : nl + 1;
-            auto col = line.find(':');
-            if (col == line.npos) continue;
-            auto k = trim(line.substr(0, col));
-            auto v = trim(line.substr(col + 1));
-            if (ieq(k, "x-cstp-split-include") || ieq(k, "x-cstp-split-include-ip6") || ieq(k, "x-cstp-split-include-ipv6")) {
-                saw_include = true;
-                if (auto cidr = parse_net_mask(v); !cidr.empty())
-                    spec.include_routes.push_back(std::move(cidr));
-            } else if (ieq(k, "x-cstp-split-exclude") || ieq(k, "x-cstp-split-exclude-ip6") || ieq(k, "x-cstp-split-exclude-ipv6")) {
-                if (auto cidr = parse_net_mask(v); !cidr.empty()) spec.exclude_routes.push_back(std::move(cidr));
-            }
-        }
-        spec.auto_route = !saw_include;
-    }
-
-    template<class Profile, class Host, class NetSeedFn, class DialOpts = platform::SocketBinding>
+    template<class Profile, class Host, class DialOpts = platform::SocketBinding>
     class RawL3Runner {
         std::shared_ptr<Profile> profile_;
         endpoints::RawL3Callbacks callbacks_;
         DialOpts default_dial_opts_;
         std::uint32_t connect_timeout_ms_ = 10000;
-        NetSeedFn net_seed_;
 
         std::shared_ptr<Server> endpoint_server_;
         std::unique_ptr<Server> routing_;
@@ -188,15 +85,12 @@ export namespace relay::raw_l3_detail {
                     self.tx_wake_->close();
                     if (self.profile_ && self.ctx_) {
                         std::lock_guard plk(self.profile_->mutex);
-                        if constexpr (requires { self.profile_->stopped_contexts; })
-                            self.profile_->stopped_contexts.insert(self.ctx_);
-                        else if constexpr (requires { self.profile_->stopping; })
-                            self.profile_->stopping.emplace(self.ctx_, 1);
+                        self.profile_->stopped_contexts.insert(self.ctx_);
                         if (all_drained) {
                             self.profile_->hosts.erase(self.ctx_);
                             std::erase_if(self.profile_->retired, [&](auto const& e) { return e.first == self.ctx_; });
                         }
-                        if constexpr (requires { self.profile_->hosts_epoch; }) self.profile_->hosts_epoch.bump();
+                        self.profile_->hosts_epoch.bump();
                     }
                     self.drained_.store(all_drained, std::memory_order_release);
                 }
@@ -253,7 +147,6 @@ export namespace relay::raw_l3_detail {
                     DnsSlot dns{};
                     auto dl = Clock::now() + std::chrono::milliseconds(connect_timeout_ms_);
                     if (co_await host->ensure_started(*sess, dns, dl)) {
-                        net_seed_(*host);
                         if (callbacks_.on_health) callbacks_.on_health(true, "connected");
                         backoff = std::chrono::milliseconds(250);
                         auto monitor = [&]() -> capy::task<capy::results<>> {
@@ -309,9 +202,9 @@ export namespace relay::raw_l3_detail {
 
     public:
         RawL3Runner(std::shared_ptr<Profile> profile, endpoints::RawL3Callbacks callbacks,
-                    DialOpts dial_opts, std::uint32_t timeout_ms, NetSeedFn seed)
+                    DialOpts dial_opts, std::uint32_t timeout_ms)
             : profile_(std::move(profile)), callbacks_(std::move(callbacks)),
-              default_dial_opts_(std::move(dial_opts)), connect_timeout_ms_(timeout_ms), net_seed_(std::move(seed)) {}
+              default_dial_opts_(std::move(dial_opts)), connect_timeout_ms_(timeout_ms) {}
 
         ~RawL3Runner() { stop(); }
 

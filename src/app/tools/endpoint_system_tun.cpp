@@ -2,30 +2,19 @@
 module cli.endpoint_system_tun;
 import std;
 import config;
+import cli.endpoint_tun_config;
+import relay.endpoint_factory;
 import packet.endpoint_tun;
 import relay;
 import cli.tailscale_outbound;
 
 namespace cli {
     namespace endpoint_tun_detail {
-        auto to_tun_config(relay::endpoints::RawIpNetworkSpec const& spec) -> packet::EndpointTunConfig {
-            return {
-                .interface_name = spec.interface_name,
-                .mtu = spec.mtu,
-                .addresses = spec.addresses,
-                .include_routes = spec.include_routes,
-                .exclude_routes = spec.exclude_routes,
-                .auto_route = spec.auto_route,
-            };
-        }
-
         struct RawSlot : std::enable_shared_from_this<RawSlot> {
             std::string name;
             std::string configured_iface;
             std::optional<std::size_t> detour_index;
-            std::variant<std::monostate, config::WireGuardEndpoint, config::OpenVpnClientEndpoint,
-                         config::OpenConnectEndpoint> cfg;
-            std::uint64_t config_generation = 0;
+            relay::endpoints::RawFactory factory;
 
             std::mutex session_mu;
             relay::endpoints::RawL3Session session;
@@ -140,7 +129,7 @@ namespace cli {
             auto on_network(std::shared_ptr<RawSlot> const& self,
                             relay::endpoints::RawIpNetworkSpec const& spec) -> void {
                 if (stopping.load(std::memory_order_acquire)) return;
-                auto tun_cfg = to_tun_config(spec);
+                auto tun_cfg = to_tun_config(spec, configured_iface);
                 std::unique_lock lk(tun_mu);
                 if (stopping.load(std::memory_order_acquire)) return;
                 if (!tun) {
@@ -260,14 +249,7 @@ namespace cli {
                         s->set_error(msg.empty() ? "system TUN session failed" : std::string(msg));
                     },
                 };
-                std::expected<relay::endpoints::RawL3Session, std::string> built =
-                    std::unexpected("unsupported raw L3 endpoint");
-                if (auto const* wg = std::get_if<config::WireGuardEndpoint>(&cfg))
-                    built = relay::endpoints::make_wireguard_raw_l3(*wg, std::move(cbs));
-                else if (auto const* ov = std::get_if<config::OpenVpnClientEndpoint>(&cfg))
-                    built = relay::endpoints::make_openvpn_raw_l3(*ov, std::numeric_limits<std::uint64_t>::max(), std::move(cbs));
-                else if (auto const* oc = std::get_if<config::OpenConnectEndpoint>(&cfg))
-                    built = relay::endpoints::make_openconnect_raw_l3(*oc, std::numeric_limits<std::uint64_t>::max(), std::move(cbs));
+                auto built = factory(std::move(cbs));
                 if (!built) return std::unexpected(built.error());
                 {
                     std::lock_guard slk(session_mu);
@@ -402,15 +384,8 @@ namespace cli {
         slot->name = ep.name;
         slot->configured_iface = ep.l3().interface_name;
         slot->detour_index = ep.detour_index();
-        slot->config_generation = config_generation;
-        if (ep.kind == config::EndpointKind::wireguard)
-            slot->cfg = std::get<config::WireGuardEndpoint>(ep.config);
-        else if (ep.kind == config::EndpointKind::openvpn_client)
-            slot->cfg = std::get<config::OpenVpnClientEndpoint>(ep.config);
-        else if (ep.kind == config::EndpointKind::openconnect)
-            slot->cfg = std::get<config::OpenConnectEndpoint>(ep.config);
-        else
-            return std::unexpected("unsupported endpoint kind in EndpointSystemTunRuntime");
+        slot->factory = relay::endpoints::raw_factory(ep);
+        if (!slot->factory) return std::unexpected("system TUN unavailable for endpoint '" + ep.name + "'");
         order_.emplace_back(false, raw_slots_.size());
         raw_slots_.push_back(std::move(slot));
         return {};
