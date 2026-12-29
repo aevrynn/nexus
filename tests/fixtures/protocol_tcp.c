@@ -11,7 +11,7 @@ struct state {
     uint64_t ids[4], listener, accept, dial, client, server, read, write, eof, pending;
     size_t sent, received;
     unsigned flags;
-    int route, reject, protect, timeout;
+    int carrier, route, reject, protect, timeout;
     uint64_t finish, opening;
 };
 
@@ -79,6 +79,9 @@ static void complete(void *user, uint64_t task, uint64_t gen, int status, uint64
         *progress += take;
         n -= take;
     }
+    nx_scope_stats_v1 stats;
+    if (!s->rt->snapshot(s->scope, &stats) || stats.tcp_read != s->received ||
+        stats.tcp_written != s->sent || stats.tcp_handles != 3 || stats.udp_handles) abort();
     if (*progress < 6) {
         uint64_t id = transfer(s, writing);
         if (!id) abort();
@@ -141,7 +144,8 @@ static void start(void *cfg, nx_task_scope *scope, uint64_t gen) {
     else s->accept = tcp->accept(scope, gen, s->listener, 3000, complete, s);
     if (s->route) {
         nx_destination dst = {.network=NX_TCP, .family=4, .length=4, .host={127,0,0,1}, .port=local.port};
-        s->dial = tcp->route(scope, gen, &dst, 3000, complete, s);
+        if (!s->carrier && tcp->connect(scope, gen, &dst, 3000, complete, s)) abort();
+        s->dial = (s->carrier ? tcp->connect : tcp->route)(scope, gen, &dst, 3000, complete, s);
         dst.length = 1;
         if (tcp->route(scope, gen, &dst, 3000, complete, s)) abort();
     } else s->dial = tcp->dial(scope, gen, &local, 3000, complete, s);
@@ -165,6 +169,13 @@ static void *configure(const nx_host_v1 *host, uint32_t role, const char *option
     const nx_runtime_v1 *r = host->runtime;
     if (role != NX_INBOUND || !r || r->size < sizeof(*r) || !r->tcp || !r->pool ||
         r->tcp->version != NX_TCP_ABI || r->pool->version != NX_POOL_ABI) return NULL;
+    if (host->size < sizeof(*host) || r->tcp->size < sizeof(*r->tcp) || !r->snapshot) return NULL;
+    int carrier = length == 7 && !memcmp(options, "carrier", 7);
+    const nx_auth_v1 *auth = host->auth;
+    if (carrier && (!auth || auth->version != NX_AUTH_ABI || auth->size < sizeof(*auth) ||
+        !auth->verify(auth->context, (const uint8_t*)"fixture", 7) ||
+        auth->verify(auth->context, (const uint8_t*)"fixtura", 7) ||
+        auth->verify(auth->context, NULL, 7))) return NULL;
     struct state *s = calloc(1, sizeof(*s));
     if (s) {
         s->tcp = r->tcp; s->rt = r;
@@ -173,7 +184,8 @@ static void *configure(const nx_host_v1 *host, uint32_t role, const char *option
                      (int)(length == 4 && !memcmp(options, "deny", 4));
         s->reject = s->timeout || (length == 5 && !memcmp(options, "block", 5)) ||
                     (length == 4 && !memcmp(options, "deny", 4));
-        s->route = (length == 5 && !memcmp(options, "route", 5)) || (s->reject && !s->protect);
+        s->carrier = carrier;
+        s->route = carrier || (length == 5 && !memcmp(options, "route", 5)) || (s->reject && !s->protect);
     }
     return s;
 }
@@ -194,7 +206,7 @@ static int handshake(void *session, nx_destination *dst, uint8_t *buf, size_t ca
 NX_PROTOCOL_EXPORT const nx_protocol_v3 *nexus_protocol(void) {
     static const nx_lifecycle_v1 life = {NX_RUNTIME_ABI, sizeof(nx_lifecycle_v1), start, changed, stop, drained};
     static const nx_protocol_v3 api = {
-        .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v3), .capabilities = NX_INBOUND,
+        .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v3), .capabilities = NX_INBOUND | NX_HOST_STREAM | NX_HOST_AUTH,
         .configure = configure, .release = free, .open = open_session, .close = free,
         .handshake = handshake, .handshake_capacity = 1, .lifecycle = &life
     };

@@ -11,6 +11,8 @@ module;
 #include "../../include/nexus/protocol_plugin.h"
 module relay.plugin;
 import std;
+import rulefile;
+import rules;
 import crypto;
 import crypto.aead_context;
 import boringssl;
@@ -89,7 +91,23 @@ namespace relay::plugin {
             if (!out) return -1;
             return platform::secure_random(std::as_writable_bytes(std::span(out, length))) ? 0 : -1;
         },
-        &crypto_services, &nexus_host_runtime,
+        &crypto_services, &nexus_host_runtime, nullptr,
+    };
+
+    struct Credential {
+        crypto::Bytes hash;
+        static auto verify(void const* context, std::uint8_t const* data, std::size_t size) noexcept -> int {
+            if (!context || !data || !size) return 0;
+            try {
+                auto digest = crypto::digest(crypto::Hash::sha256, {data, size});
+                return digest && crypto::constant_time_equal(*digest, static_cast<Credential const*>(context)->hash);
+            } catch (...) { return 0; }
+        }
+        nx_auth_v1 auth{NX_AUTH_ABI, sizeof(nx_auth_v1), this, verify};
+        nx_host_v1 host = services;
+        explicit Credential(crypto::Bytes value) : hash(std::move(value)) { host.auth = &auth; }
+        Credential(Credential const&) = delete;
+        ~Credential() { crypto::cleanse(hash); }
     };
 
     // Native code can retain thread-local destructors beyond the last profile.
@@ -220,12 +238,35 @@ namespace relay::plugin {
         if (lifecycle && (lifecycle->version != NX_RUNTIME_ABI || lifecycle->size < sizeof(nx_lifecycle_v1) ||
             !lifecycle->start || !lifecycle->network_changed || !lifecycle->stop || !lifecycle->drained))
             return std::unexpected("invalid plugin lifecycle ABI");
-        auto cfg = api->configure(&services, role, spec.options.data(), spec.options.size());
+        std::shared_ptr<Credential const> credential;
+        std::unique_ptr<rules::RouteProgram> carrier;
+        if (spec.host && !spec.host->outbound.empty()) {
+            if (!lifecycle || !(api->capabilities & NX_HOST_STREAM) || !spec.host->index ||
+                (role != NX_INBOUND && role != NX_OUTBOUND))
+                return std::unexpected("plugin cannot use host-stream");
+            auto index = *spec.host->index;
+            auto policy = rules::RouteProgram::compile_policy({}, index, std::max<std::size_t>(2, index + 1));
+            if (!policy) return std::unexpected("invalid host-stream route");
+            carrier = std::make_unique<rules::RouteProgram>(std::move(*policy));
+        }
+        if (spec.host && !spec.host->password_file.empty()) {
+            if (!(api->capabilities & NX_HOST_AUTH)) return std::unexpected("plugin cannot use host-password-file");
+            auto password = rulefile::read_password_file(spec.host->password_file);
+            if (!password || password->empty()) return std::unexpected("cannot load plugin host-password-file");
+            auto bytes = std::span(reinterpret_cast<std::uint8_t*>(password->data()), password->size());
+            auto hash = crypto::digest(crypto::Hash::sha256, bytes);
+            crypto::cleanse(bytes);
+            if (!hash) return std::unexpected("cannot initialize plugin authentication");
+            credential = std::make_shared<Credential>(std::move(*hash));
+        }
+        auto cfg = api->configure(credential ? &credential->host : &services, role, spec.options.data(), spec.options.size());
         if (!cfg) return std::unexpected("plugin rejected configuration");
         std::unique_ptr<void, decltype(api->release)> guard(cfg, api->release);
         auto profile = std::make_shared<Profile>(api, cfg, handshake ? handshake : 65536u, result ? result : 65536u);
         if (role == NX_ENDPOINT && api->endpoint->size >= offsetof(nx_endpoint_v2, stop) + sizeof(api->endpoint->stop))
             profile->stop_endpoint = api->endpoint->stop;
+        profile->credential = std::move(credential);
+        profile->carrier = std::move(carrier);
         profile->lifecycle = lifecycle;
         profile->stream = role == NX_ENDPOINT ? nullptr : stream;
         profile->datagram = role == NX_ENDPOINT ? datagram : nullptr;

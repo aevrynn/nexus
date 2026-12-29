@@ -3,6 +3,7 @@
 All notable changes to Nexus are documented in this file.
 
 ## Unreleased
+- Native plugins can bind a host-managed outbound, verify a configured password and inspect per-worker payload counters through the public C ABI.
 - Desktop packages now reuse the same nxd build as the standalone runtime. Android keeps its Bionic target.
 - Breaking KDL change for native plugins. Use the declared library name or library.protocol as the node name in all four roles. Keep private settings inside options.
 - Linux loads Shadowsocks, VLESS, DERP and QUIC protocol listeners on demand. Native plugins gain service callbacks, local replies and asynchronous UDP with reusable buffers.

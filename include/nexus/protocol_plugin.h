@@ -29,6 +29,8 @@ extern "C" {
 #define NX_LOCAL_SERVICE 256u
 #define NX_SERVICE 512u
 #define NX_KDL_OPTIONS 128u
+#define NX_HOST_STREAM 1024u
+#define NX_HOST_AUTH 2048u
 #define NX_TCP 1u
 #define NX_UDP 2u
 
@@ -164,6 +166,15 @@ typedef struct nx_crypto_v1 {
     void (*cleanse)(uint8_t *data, size_t length);
 } nx_crypto_v1;
 
+#define NX_AUTH_ABI 1u
+/* Immutable, borrowed through release(). Verify a presented password.
+   Never store the candidate or return the configured password. */
+typedef struct nx_auth_v1 {
+    uint32_t version, size;
+    const void *context;
+    int (*verify)(const void *context, const uint8_t *candidate, size_t length);
+} nx_auth_v1;
+
 /* Shared immutable host services. Safe on any worker until release returns.
    Check version and size before use. New services append to this table. */
 typedef struct nx_host_v1 {
@@ -175,6 +186,8 @@ typedef struct nx_host_v1 {
     int (*secure_random)(uint8_t *out, size_t length);
     const nx_crypto_v1 *crypto;
     const nx_runtime_v1 *runtime;
+    /* Optional tail. NULL without host-password-file. */
+    const nx_auth_v1 *auth;
 } nx_host_v1;
 
 #define NX_SERVICE_ABI 1u

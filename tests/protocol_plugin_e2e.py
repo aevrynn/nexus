@@ -367,7 +367,7 @@ async def run(binary):
         build_fixture(invalid, "-DBAD_ABI")
         await verify_plugin_tls(binary, root, library)
         await verify_plugin_transport(binary, root, library, client_config, running, reject)
-        await verify_runtime(binary, root, build_fixture, server_config, running, reject)
+        await verify_runtime(binary, root, build_fixture, server_config, client_config, running, reject)
         port = free_port(socket.SOCK_STREAM)
         server, client = root / "server.kdl", root / "client.kdl"
         for delay in (8000, 60000):

@@ -1,11 +1,18 @@
 // Optional service configuration types for config module.
 export module config.service_types;
 import std;
+import utility;
 
 export namespace config {
+    struct PluginHost {
+        std::string outbound, password_file;
+        std::optional<std::size_t> index;
+        auto operator==(PluginHost const&) const -> bool = default;
+    };
     struct PluginSpec {
         std::string library, options, protocol;
         bool structured_options = false;
+        utility::IndirectOptional<PluginHost> host;
         static constexpr auto valid_builtin(std::string_view id) noexcept -> bool {
             if (id.empty() || id.size() > 255) return false;
             for (unsigned char c : id)
@@ -13,7 +20,8 @@ export namespace config {
             return true;
         }
         static constexpr auto is_field(std::string_view name) noexcept -> bool {
-            return name == "library" || name == "protocol" || name == "options";
+            return name == "library" || name == "protocol" || name == "options" ||
+                   name == "host-stream" || name == "host-password-file";
         }
         auto operator==(PluginSpec const&) const -> bool = default;
     };

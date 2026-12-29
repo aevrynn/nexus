@@ -143,6 +143,9 @@ static void stop(void *cfg, nx_task_scope *scope) {
 }
 static void drained(void *cfg, nx_task_scope *scope) {
     struct state *s = cfg;
+    nx_scope_stats_v1 stats;
+    if (!s->runtime->snapshot(scope, &stats) || stats.udp_sent != 9 || stats.udp_received != 9 ||
+        stats.pending || stats.tcp_handles || stats.udp_handles) abort();
     if (s->flags != 15 || s->drained++ || !s->stopped || !s->udp->release(scope, s->extra.lease)) abort();
     for (size_t i = 0; i < 4; ++i)
         if (!s->udp->release(scope, s->receive[i].lease)) abort();

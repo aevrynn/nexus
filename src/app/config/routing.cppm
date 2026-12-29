@@ -57,6 +57,11 @@ export namespace config::routing_detail {
             if (auto it = config.physical_index.find(name); it != config.physical_index.end() && it->second < refs.size())
                 refs[it->second] = 1;
         };
+        auto mark_stream = [&](auto const& spec) {
+            if (spec && spec->host && !spec->host->outbound.empty()) mark(spec->host->outbound);
+        };
+        for (auto const& in : config.inbounds) mark_stream(in.plugin);
+        for (auto const& out : config.tcp_proxy_outbounds) mark_stream(out.config.plugin);
         for (auto const& hc : config.http_clients) mark(hc.outbound);
         if (config.dns) for (auto const& s : config.dns->servers) if (s.upstream && s.upstream->detour) mark(*s.upstream->detour);
         if (route.default_outbound) mark(*route.default_outbound);

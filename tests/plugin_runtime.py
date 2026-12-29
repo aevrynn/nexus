@@ -1,6 +1,6 @@
 """Host-managed plugin DNS, cancellation, network generations and shutdown."""
 import asyncio
-from contextlib import ExitStack, nullcontext
+from contextlib import AsyncExitStack, ExitStack, nullcontext
 import os
 import sys
 from pathlib import Path
@@ -8,11 +8,22 @@ import socket
 
 from core_control_e2e import http_req
 from quic_loopback import free_port
+from plugin_transport import proxy_carrier
 
 
-async def verify_runtime(binary, root: Path, build, config, running, reject):
+async def verify_runtime(binary, root: Path, build, config, client_config, running, reject):
     library = root / "runtime.so"
     build(library, "-DFIXTURE_RUNTIME")
+    outbound = client_config(free_port(socket.SOCK_STREAM), 443, library)
+    for settings, error in (
+        ('host-stream "upstream"', "outbound or DNS dependency cycle"),
+        ('host-stream "direct"', "plugin cannot use host-stream"),
+        ('host-password-file "/unused"', "plugin cannot use host-password-file"),
+        ('host-password-file "relative"', "expected absolute path"),
+        ('host-stream "direct"; host-stream "direct"', "duplicate setting"),
+    ):
+        await reject(binary, root / "host.kdl", outbound.replace('options "client"', settings + '; options "client"'),
+                     error, "check")
     listener = free_port(socket.SOCK_STREAM)
     control = free_port(socket.SOCK_STREAM)
     while control == listener:
@@ -73,6 +84,25 @@ async def verify_runtime(binary, root: Path, build, config, running, reject):
         base = text.replace(str(library), str(lib)).replace('user-limits { user "tester" connections=8; }', '')
         if protocol == "tcp":
             await verify_routed_stream(binary, root, base, cfg, listener, running, wait_flags, notify_network_change)
+            password = root / "host-password"
+            password.write_text("fixture")
+            password.chmod(0o600)
+            host = base.replace('options "server"', f'''options "carrier"
+        host-password-file "{password}"
+        host-stream "carrier"''')
+            await reject(binary, cfg, host, "invalid plugin host-stream outbound", "check")
+            for version in ("h2", "h3"):
+                async with AsyncExitStack() as stack:
+                    lower = await proxy_carrier(stack, binary, root, running, version)
+                    via = host.replace('direct "direct";', 'direct "direct";' + lower)
+                    via = via.replace('final "direct";', 'rules { - action="reject"; - final "direct"; };')
+                    await reject(binary, cfg, via.replace(str(password), str(password) + ".missing"),
+                                 "cannot load plugin host-password-file", "check")
+                    cfg.write_text(via)
+                    async with running(binary, cfg, listener):
+                        await wait_flags(3)
+                        await notify_network_change()
+                        await wait_flags(7)
         for mode in modes:
             source = base.replace('options "server"', f'options "{mode}"')
             if mode == "block":

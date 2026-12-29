@@ -23,7 +23,7 @@ import relay.plugin_udp;
 import relay.session_quota;
 
 namespace relay::plugin::tcp {
-    enum class Kind { accept, dial, route, read, write, finish };
+    enum class Kind { accept, dial, route, carrier, read, write, finish };
 
     inline auto endpoint(SocketAddress const& addr) -> std::optional<corosio::endpoint> {
         if (addr.ip.family == 4 && !addr.scope_id) {
@@ -158,8 +158,9 @@ namespace relay::plugin::tcp {
             s.ensure_mutable_extras().originating_plugin = &origin;
             s.handshake_deadline = deadline;
             s.begin_traffic(TrafficProtocol::plugin, request->port);
-            auto const& policy = s.route_snapshot ? s.route_snapshot->matcher : owner.routing_policy();
-            bool ok = s.ordered_tcp ? co_await route_ordered_stream_tcp(s, io, *request, nullptr, no_payload)
+            auto const& policy = kind == Kind::carrier ? *origin.carrier :
+                s.route_snapshot ? s.route_snapshot->matcher : owner.routing_policy();
+            bool ok = kind != Kind::carrier && s.ordered_tcp ? co_await route_ordered_stream_tcp(s, io, *request, nullptr, no_payload)
                                     : !(co_await dial_destination(s, io, policy, *request, deadline));
             if (!ok || s.closed) co_return capy::results<>{std::make_error_code(std::errc::connection_refused)};
             s.relaying = true;
@@ -186,7 +187,7 @@ namespace relay::plugin::tcp {
         auto run(udp::Deadline deadline, Server& owner, Profile const& origin) -> capy::task<int> {
             if (std::chrono::steady_clock::now() >= deadline) co_return task_timeout;
             auto failure = [](std::error_code ec) { return capy::is_timeout(ec) ? task_timeout : task_failed; };
-            if (kind == Kind::route) {
+            if (kind == Kind::route || kind == Kind::carrier) {
                 auto [ec] = co_await corosio::timeout(connect_route(owner, origin, deadline), deadline);
                 co_return ec ? failure(ec) : task_ok;
             }

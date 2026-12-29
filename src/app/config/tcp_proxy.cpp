@@ -79,6 +79,15 @@ namespace config {
                     return c <= 0x20 || c == 0x7f || c == '/' || c == '\\';
                 })) return fail("protocol", "invalid protocol name");
                 spec.protocol = *name;
+            } else if (child.name == "host-stream" || child.name == "host-password-file") {
+                auto value = kdl::scalar(child);
+                bool stream = child.name == "host-stream";
+                if (!value || !(stream ? kdl::valid_name(*value) : kdl::absolute_path(*value)))
+                    return fail(child.name, stream ? "expected outbound name" : "expected absolute path");
+                if (!spec.host) spec.host.emplace();
+                auto& field = stream ? spec.host->outbound : spec.host->password_file;
+                if (!field.empty()) return fail(child.name, "duplicate setting");
+                field = *value;
             } else if (child.name == "options") {
                 if (std::exchange(options_seen, true)) return fail("options", "duplicate settings");
                 if (auto text = kdl::scalar(child)) {

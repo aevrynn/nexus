@@ -6,6 +6,7 @@ import capy;
 import corosio;
 import net.operation_token;
 import config;
+import rules;
 import net.datagram_frame;
 import net.socket_stream;
 
@@ -48,7 +49,10 @@ export namespace relay::plugin {
     inline constexpr int task_eof = NX_TASK_EOF;
     inline constexpr auto pool_batch_max = NX_POOL_BATCH_MAX;
 
+    struct Credential;
     struct Profile {
+        std::shared_ptr<Credential const> credential;
+        std::unique_ptr<rules::RouteProgram> carrier;
         std::shared_ptr<Profile const> parent;
         nx_protocol_v3 const* api;
         void* configuration;

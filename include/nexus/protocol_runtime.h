@@ -151,7 +151,19 @@ typedef struct nx_tcp_v1 {
                       uint32_t timeout_ms, nx_tcp_done, void *user);
     uint64_t (*finish_write)(nx_task_scope *, uint64_t generation, uint64_t stream,
                              uint32_t timeout_ms, nx_tcp_done, void *user);
+    /* Uses only the configured host-stream outbound, including its TLS,
+       authentication and connection pool. No fallback to route or direct. */
+    uint64_t (*connect)(nx_task_scope *, uint64_t generation, const struct nx_destination *,
+                        uint32_t timeout_ms, nx_tcp_done, void *user);
 } nx_tcp_v1;
+
+/* Lifetime totals for one worker scope, including completed prefixes on
+   failure. Live handles include listeners. The current callback is no
+   longer pending. Values are payload bytes, excluding transport overhead. */
+typedef struct nx_scope_stats_v1 {
+    uint64_t tcp_read, tcp_written, udp_received, udp_sent;
+    uint64_t tcp_handles, udp_handles, pending;
+} nx_scope_stats_v1;
 
 typedef struct nx_runtime_v1 {
     uint32_t version, size;
@@ -174,6 +186,7 @@ typedef struct nx_runtime_v1 {
     /* Optional tail. Check size and NX_POOL_ABI before use. */
     const nx_pool_v1 *pool;
     const nx_tcp_v1 *tcp;
+    int (*snapshot)(nx_task_scope *, nx_scope_stats_v1 *out);
 } nx_runtime_v1;
 
 /* One scope per configured identity and active relay worker. Different

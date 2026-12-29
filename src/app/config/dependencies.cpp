@@ -7,7 +7,6 @@ namespace config {
     auto make_outbound_distribution(Config const& config, std::string_view direct,
                                     std::optional<std::string> const& block)
         -> std::shared_ptr<rules::OutboundDistribution const>;
-
     auto bind_indexed_dependencies(Config&, std::string_view, std::optional<std::string> const&)
         -> std::expected<void, std::string>;
     auto detour_supports_udp(Config const&, std::size_t) noexcept -> bool;
@@ -24,19 +23,16 @@ namespace config {
         for (auto const& ep : config.endpoints)
             if (ep.is_routable()) config.physical_index.emplace(ep.name, idx++);
     }
-
     static auto populate_selector_index(Config& config) -> void {
         config.selector_index.clear();
         config.selector_index.reserve(config.selectors.size());
         for (std::uint32_t i = 0; i < config.selectors.size(); ++i)
             config.selector_index.emplace(config.selectors[i].name, i);
     }
-
     auto find_selector(Config const& config, std::string_view name) noexcept -> OutboundSelector const* {
         auto index = selector_index(config, name);
         return index ? &config.selectors[*index] : nullptr;
     }
-
     static auto physical_outbound_index(Config const& config,std::string_view direct,std::optional<std::string> const& block,std::string_view name)
         -> std::optional<std::size_t> {
         if (name==direct) return 0;
@@ -62,23 +58,18 @@ namespace config {
         }
         return {};
     }
-
     auto selected_outbound(Config const& config,std::string_view name) noexcept -> std::string_view {
         auto const* group=find_selector(config,name);
         return !group ? name : std::string_view(group->selected_leaf);
     }
-
     auto outbound_index(Config const& config,std::string_view direct,std::optional<std::string> const& block,
         std::string_view name) -> std::optional<std::size_t> {
         return physical_outbound_index(config,direct,block,selected_outbound(config,name));
     }
-
     auto configured_outbound_index(Config const& config,std::string_view name) -> std::optional<std::size_t> {
         return outbound_index(config,config.direct_outbound_name,config.block_outbound_name,name);
     }
-
     auto pick_initial_udp_member(Config const&, OutboundSelector const&) noexcept -> std::string_view;
-
     static auto resolve_selector_members(Config& config) -> std::expected<void,std::string> {
         std::vector<policy::DependencyEdge> edges;
         for (std::size_t index=0;index<config.selectors.size();++index) {
@@ -115,7 +106,6 @@ namespace config {
         }
         return {};
     }
-
     auto bind_outbound_selectors(Config& config,std::string_view direct,std::optional<std::string> const& block)
         -> std::expected<void,std::string> {
         populate_physical_index(config,direct,block);
@@ -134,7 +124,6 @@ namespace config {
         }
         return resolve_selector_members(config);
     }
-
     static auto finish_reselection(Config const& running,Config&& next) -> std::expected<Config,std::string> {
         auto const& direct=next.direct_outbound_name;
         auto const& block=next.block_outbound_name;
@@ -170,7 +159,6 @@ namespace config {
                 }, ep.config);
             }))
             return kdl::error("selector change alters a running detour and requires restart");
-
         auto lookup=[&](std::string_view name) {return *outbound_index(next,direct,block,name);};
         next.default_outbound=lookup(next.default_outbound_name);
         if (next.default_outbound==1) return kdl::error("default-outbound cannot select block");
@@ -232,12 +220,22 @@ namespace config {
             if (found==config.physical_index.end()) return {};
             return found->second;
         };
+        auto bind_stream = [&](auto& spec, auto& edges, std::optional<std::size_t> source) {
+            if (!spec || !spec->host || spec->host->outbound.empty()) return true;
+            auto& host = *spec->host;
+            host.index = physical(host.outbound);
+            if (!host.index || *host.index == 1) return false;
+            if (source) edges.push_back({*source, *host.index});
+            return true;
+        };
         auto declared=[&](std::string_view name) -> std::optional<std::size_t> {
             if (auto it=config.selector_index.find(name); it!=config.selector_index.end())
                 return group_base+it->second;
             return physical(name);
         };
         std::vector<policy::DependencyEdge> dependencies;
+        for (auto& in : config.inbounds)
+            if (!bind_stream(in.plugin, dependencies, {})) return kdl::error("invalid plugin host-stream outbound");
         for (std::size_t index=0;index<config.selectors.size();++index)
             for (auto const& member : config.selectors[index].members) {
                 auto target = declared(member);
@@ -256,6 +254,8 @@ namespace config {
             return true;
         };
         auto bind = [&](auto& outbound, std::size_t index) {
+            if constexpr (requires { outbound.plugin; })
+                if (!bind_stream(outbound.plugin, dependencies, index)) return false;
             if (outbound.detour) {
                 if constexpr (requires { outbound.effective_tcp_options(); }) {
                     if (outbound.effective_tcp_options().configured()) return false;

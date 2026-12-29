@@ -93,35 +93,7 @@ async def verify_plugin_transport(binary, root, library, config, running, reject
             transport += ' }'
             lower = ""
             if detour:
-                port = free_port(socket.SOCK_DGRAM if detour == "h3" else socket.SOCK_STREAM)
-                secret = root / "proxy.password"
-                secret.write_text("proxy-password")
-                secret.chmod(0o600)
-                options = "http2 #false; http3 #true" if detour == "h3" else "http2 #true"
-                proxy = root / "detour.kdl"
-                proxy.write_text(f'''
-workers 1
-inbounds {{
-    http "proxy" {{
-        listen host="{HOST}" port={port}
-        authentication "password" username="u" password-file="{secret}"
-        tls {{ certificate-file "{cert}"; private-key-file "{key}"; }}
-        {options}
-    }}
-}}
-outbounds {{ direct "direct"; }}
-routing {{ final "direct"; }}
-''')
-                await stack.enter_async_context(running(binary, proxy, port))
-                lower = f'''
-    http-connect "carrier" {{
-        server host="{HOST}" port={port}
-        http-version "{detour}"
-        max-sessions 1
-        authentication username="u" password-file="{secret}"
-        {tls}
-    }}
-'''
+                lower = await proxy_carrier(stack, binary, root, running, detour)
                 transport += '; detour "carrier"'
             local = free_port(socket.SOCK_STREAM)
             text = config(local, dest, library).replace("udp #true", tls + "; " + transport)
@@ -151,3 +123,37 @@ routing {{ final "direct"; }}
     await scenario("websocket")
     await scenario("httpupgrade", "h2")
     await scenario("websocket", "h3", early=True)
+
+
+async def proxy_carrier(stack, binary, root, running, detour):
+    cert, key = root / "tls.crt", root / "tls.key"
+    tls = f'tls {{ server-name "localhost"; ca-file "{cert}"; verify #true; }}'
+    port = free_port(socket.SOCK_DGRAM if detour == "h3" else socket.SOCK_STREAM)
+    secret = root / "proxy.password"
+    secret.write_text("proxy-password")
+    secret.chmod(0o600)
+    options = "http2 #false; http3 #true" if detour == "h3" else "http2 #true"
+    proxy = root / "detour.kdl"
+    proxy.write_text(f'''
+workers 1
+inbounds {{
+    http "proxy" {{
+        listen host="{HOST}" port={port}
+        authentication "password" username="u" password-file="{secret}"
+        tls {{ certificate-file "{cert}"; private-key-file "{key}"; }}
+        {options}
+    }}
+}}
+outbounds {{ direct "direct"; }}
+routing {{ final "direct"; }}
+''')
+    await stack.enter_async_context(running(binary, proxy, port))
+    return f'''
+    http-connect "carrier" {{
+        server host="{HOST}" port={port}
+        http-version "{detour}"
+        max-sessions 1
+        authentication username="u" password-file="{secret}"
+        {tls}
+    }}
+'''
