@@ -144,7 +144,7 @@ namespace control_api {
             return build_http_response(200, "OK", "application/json", render_connection_detail_json(*it));
         }
         if (method == "GET" && path == "/v1/logs") {
-            auto params = parse_log_query(query, false);
+            auto params = parse_log_query(query);
             if (!params) return json_error(400, "Bad Request", params.error(), "malformed query parameter");
             std::array<std::string_view, 2 + log_query_keys.size()> args{"logs"};
             std::ranges::copy(params->args, args.begin() + 1);
@@ -369,19 +369,12 @@ namespace control_api {
             return try_upgrade_ws_peer(peer, req, peer.framing.header_end, req.body.size(), ws_peers_,
                 token_, cors_allow_origins_, now, authorized_, unauthorized_, max_peer_out_, max_page_);
         }
-        auto kind = detect_stream_kind(req.method, req.path, req.query);
         bool const probe = is_outbound_probe_route(req.method, req.path);
-        if (kind != StreamKind::none || probe || (req.method == "GET" && req.path == "/v1/dns/query")) {
+        if (probe || (req.method == "GET" && req.path == "/v1/dns/query")) {
             if (!origin->empty()) peer.cors_origin.assign(*origin);
             if (!check_auth(req.headers, req.query)) {
                 peer.out = inject_cors_headers(json_error(401, "Unauthorized", "unauthorized", "missing or invalid bearer token"), *origin);
                 peer.writing = true;
-            } else if (kind != StreamKind::none) {
-                auto fetch = [&](SnapshotFields f, std::optional<std::uint64_t> cid) { return fetch_snapshot(snapshot, f, cid); };
-                if (!setup_sse_peer(peer, kind, req.query, now, fetch, max_peer_out_, max_page_)) {
-                    peer.out = inject_cors_headers(json_error(400, "Bad Request", "invalid-query", "malformed query parameter"), *origin);
-                    peer.writing = true;
-                }
             } else if (probe) start_deferred_probe(peer, req.path, req.body, now, command);
             else start_deferred_dns_query(peer, req.query, now, command);
             return false;
@@ -445,9 +438,7 @@ namespace control_api {
             }
             if (!done && it->has_pending_probe() && now >= it->next_stream_poll) poll_deferred_probe(*it, now, command);
             if (!done && it->has_pending_dns_query() && now >= it->next_stream_poll) poll_deferred_dns_query(*it, now, command);
-            if (!done && it->is_streaming() && it->out_offset >= it->out.size() && now >= it->next_stream_poll)
-                tick_sse_peer(*it, now, fetch, command, self.max_peer_out_, self.max_page_);
-            if (!done && it->writing) done = flush_peer_writes(*it, now);
+            if (!done && it->writing) done = flush_peer_writes(*it);
             if (done) { cleanse_string(it->in); it = self.peers_.erase(it); } else ++it;
         }
         poll_ws_peers(self.ws_peers_, self.token_, now, fetch, command, self.authorized_, self.unauthorized_, self.expired_);

@@ -212,18 +212,20 @@ namespace cli::plugin_endpoint {
 }
 
 export namespace cli::plugin_endpoint {
-    [[nodiscard]] auto prepare(relay::Server& server, std::string const& name, config::PluginSpec const& spec, std::uint16_t mtu)
+    [[nodiscard]] auto prepare(relay::Server& server, std::string const& name, relay::plugin::EndpointProfiles& profiles, config::PluginEndpoint const& ep)
         -> std::expected<std::size_t, std::string> {
+        auto mtu = ep.l3.mtu;
         if (mtu < 1280 || mtu > 1500) return std::unexpected("plugin endpoint MTU must be 1280..1500");
-        auto profile = relay::plugin::load_endpoint(spec);
+        auto profile = profiles.load(name, ep);
         if (!profile) return std::unexpected(std::move(profile.error()));
         auto link = pro::make_proxy_shared<relay::MeshLinkFacade, Link>(*profile, mtu);
         (void)link->network();
         if (link->failed()) return std::unexpected("plugin endpoint failed or returned an invalid network");
         auto const& api = *(*profile)->api->endpoint;
         auto status = api.size >= relay::plugin::status_size ? api.status : nullptr;
+        auto exits = api.size >= relay::plugin::exits_size ? api.exits : nullptr;
         // The copied proxy owns the same Link (and therefore configuration).
-        relay::EndpointMonitor monitor{name, [link, status, cfg = (*profile)->configuration] {
+        relay::EndpointMonitor monitor{name, [link, status, exits, cfg = (*profile)->configuration] {
             using namespace relay::plugin;
             relay::EndpointSnapshot result;
             if (!link->failed()) result.network = link->network();
@@ -240,20 +242,46 @@ export namespace cli::plugin_endpoint {
                     result.needs_login = (data.flags & status_login) != 0;
                 } else result.reporting_error = rc != 0;
             }
+            if (exits && !result.failed) {
+                auto emit = [](void* ctx, char const* id, std::size_t size, int selected) noexcept -> int {
+                    auto& row = *static_cast<relay::EndpointSnapshot*>(ctx);
+                    try {
+                        if (id && size && size <= 253 && config::valid_exit_node({id, size}) &&
+                            (selected == 0 || (selected == 1 && row.selected_exit.empty()))) {
+                            row.exits.emplace_back(id, size);
+                            if (selected) row.selected_exit = row.exits.back();
+                            return 0;
+                        }
+                    } catch (...) {}
+                    row.reporting_error = true;
+                    return -1;
+                };
+                int rc = exits(cfg, result.network ? result.network->revision : 0, emit, &result);
+                if (rc != 1 || result.reporting_error) {
+                    result.reporting_error |= rc != 0;
+                    result.exits.clear();
+                    result.selected_exit.clear();
+                }
+            }
             return result;
         }};
         using namespace relay::plugin;
-        if (api.size >= command_size && api.command && api.actions) {
+        if (api.size >= command_size && api.actions) {
             for (auto [label, bit] : endpoint_actions)
                 if (api.actions & bit) monitor.actions.emplace_back(label);
-            monitor.command = [link, cfg = (*profile)->configuration, mask = api.actions, submit = api.command]
-                (std::string_view action, std::uint64_t revision) -> std::expected<void, std::string> {
+            monitor.command = [link, cfg = (*profile)->configuration, mask = api.actions, submit = api.command,
+                               send_target = api.size >= target_size ? api.target_command : nullptr]
+                (std::string_view action, std::uint64_t revision, std::string_view target) -> std::expected<void, std::string> {
                 for (auto [label, bit] : endpoint_actions) {
                     if (!(bit & mask) || action != label) continue;
                     auto network = link->network();
                     if (link->failed()) return std::unexpected("endpoint-failed");
                     if (revision != (network ? network->revision : 0)) return std::unexpected("stale-network");
-                    switch (submit(cfg, bit, revision)) {
+                    if ((bit & targeted) ? !config::valid_exit_node(target) : !target.empty())
+                        return std::unexpected("invalid-target");
+                    auto rc = (bit & targeted) ? send_target(cfg, bit, revision, target.data(), target.size())
+                                               : submit(cfg, bit, revision);
+                    switch (rc) {
                     case accepted: return {};
                     case busy: return std::unexpected("endpoint-busy");
                     case stale: return std::unexpected("stale-network");
@@ -264,6 +292,7 @@ export namespace cli::plugin_endpoint {
                 return std::unexpected("action-unavailable");
             };
         }
-        return server.add_mesh(std::move(link), mtu, std::move(monitor));
+        auto const& runtime = (*profile)->parent ? (*profile)->parent : *profile;
+        return server.add_mesh(std::move(link), mtu, std::move(monitor), runtime);
     }
 }

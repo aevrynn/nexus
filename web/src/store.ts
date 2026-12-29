@@ -1,6 +1,5 @@
 import { DashboardEvents } from './dashboard-events.ts';
 import {
-  createStatusStream,
   formatErrorMessage,
   getBearerToken,
   nexusApi,
@@ -8,7 +7,6 @@ import {
   onAuthEvent,
 } from './api.ts';
 import { RuntimeHealthTracker, runReloadWithPoll, type ReloadOutcome } from './runtime-state.ts';
-import type { ManagedStream } from './sse.ts';
 import {
   applyThemeToDocument,
   loadThemePreference,
@@ -17,6 +15,7 @@ import {
 } from './theme-dom.ts';
 import type {
   ConnectionItem,
+  EndpointSnapshot,
   EndpointStatusItem,
   GroupsResponse,
   HealthResponse,
@@ -39,6 +38,8 @@ import { ControlWsClient, type WsChannel } from './ws.ts';
 
 export type { ReloadOutcome } from './runtime-state.ts';
 
+type PageChannel = Exclude<WsChannel, 'metrics'>;
+
 const MAX_HISTORY = 45;
 const MAX_ONSETS = 12;
 
@@ -50,7 +51,6 @@ export class AppStore extends DashboardEvents {
   private readSession = new AbortController();
   private refreshRevision = 0;
   streamState: StreamState = 'connecting';
-  streamTransport: 'ws' | 'sse' = 'ws';
   streamError = '';
   authRequired = false;
   upRate = 0;
@@ -67,8 +67,7 @@ export class AppStore extends DashboardEvents {
 
   private runtimeHealth = new RuntimeHealthTracker();
   private wsClient: ControlWsClient | null = null;
-  private sseFallback: ManagedStream<StatusResponse> | null = null;
-  private channelRefs: Record<'connections' | 'logs', number> = { connections: 0, logs: 0 };
+  private channelRefs: Record<PageChannel, number> = { connections: 0, logs: 0, endpoints: 0 };
   private logSince = 0;
   private lastUp = 0;
   private lastDown = 0;
@@ -88,23 +87,17 @@ export class AppStore extends DashboardEvents {
 
   get displayStreamState(): StreamState {
     if (this.authRequired) return 'unauthorized';
-    if (!this.status && (this.streamState === 'live' || this.streamState === 'polling')) return 'connecting';
+    if (!this.status && this.streamState === 'live') return 'connecting';
     return this.streamState;
   }
 
   get connected(): boolean {
-    const state = this.displayStreamState;
-    return state === 'live' || state === 'polling';
+    return this.displayStreamState === 'live';
   }
 
   get components(): RuntimeComponents | null { return this.runtimeHealth.components; }
   get restartRequired(): boolean { return this.runtimeHealth.restartRequired; }
   get restartReasons(): string[] { return this.runtimeHealth.restartReasons; }
-  get wsLive(): boolean { return this.wsClient?.isLive ?? false; }
-  get shouldUseSseFallback(): boolean {
-    return this.streamTransport === 'sse' && !this.wsLive && !this.authRequired && !this.hiddenPaused;
-  }
-
   start(): void {
     if (this.started) return;
     this.started = true;
@@ -121,8 +114,6 @@ export class AppStore extends DashboardEvents {
         this.invalidateSession();
         this.streamState = 'unauthorized';
         this.wsClient?.stop();
-        this.sseFallback?.stop();
-        this.emit('transport-change');
         this.emit('change');
         this.emit('auth-required');
       }),
@@ -130,12 +121,9 @@ export class AppStore extends DashboardEvents {
         this.invalidateSession();
         this.streamState = 'connecting';
         this.authRequired = false;
-        this.streamTransport = 'ws';
         this.streamError = '';
-        this.sseFallback?.stop();
         if (!this.hiddenPaused) this.wsClient?.restart();
         void this.refreshMode();
-        this.emit('transport-change');
         this.emit('change');
         this.emit('refresh');
       }),
@@ -157,25 +145,28 @@ export class AppStore extends DashboardEvents {
         if (entry.seq > this.logSince) this.logSince = entry.seq;
         this.dispatchEvent(new CustomEvent('ws-log', { detail: entry }));
       },
-      onState: (st) => {
-        if (st === 'live' || st === 'unauthorized' || (st === 'connecting' && this.streamTransport === 'ws')) {
-          this.streamState = st;
-          if (st === 'live') {
-            this.streamTransport = 'ws';
-            this.authRequired = false;
-            this.streamError = '';
-          }
-          this.emit('change');
+      onEndpoints: (snapshot) => {
+        this.latestEndpoints = snapshot.endpoints;
+        this.dispatchEvent(new CustomEvent('ws-endpoints', { detail: snapshot }));
+      },
+      onState: (state) => {
+        this.streamState = state;
+        if (state === 'offline') {
+          this.connectedSince = 0;
+          this.status = null;
+          this.resetRates();
+        } else if (state === 'live') {
+          this.authRequired = false;
+          this.streamError = '';
         }
+        this.emit('change');
       },
       onError: (err) => {
         this.streamError = err;
         this.emit('change');
       },
       onUnauthorized: notifyUnauthorized,
-      onFallback: () => this.activateSseFallback(),
       onRecovered: () => {
-        this.stopSseFallback();
         void this.refreshMode();
       },
     });
@@ -190,14 +181,12 @@ export class AppStore extends DashboardEvents {
     this.hiddenPaused = false;
     this.wsClient?.stop();
     this.wsClient = null;
-    this.sseFallback?.stop();
-    this.sseFallback = null;
     this.mediaQuery?.removeEventListener('change', this.handleMediaChange);
     for (const fn of this.subscriptions) fn();
     this.subscriptions = [];
   }
 
-  acquireChannel(channel: 'connections' | 'logs', since?: number): () => void {
+  acquireChannel(channel: PageChannel, since?: number): () => void {
     if (channel === 'logs' && since !== undefined && since >= 0) {
       this.logSince = since;
     }
@@ -217,6 +206,16 @@ export class AppStore extends DashboardEvents {
       this.logSince = since;
       if (this.channelRefs.logs > 0) this.wsClient?.syncSubscriptions();
     }
+  }
+
+  watchEndpoints(cb: (snapshot: EndpointSnapshot) => void): () => void {
+    const handler = (ev: Event) => cb((ev as CustomEvent<EndpointSnapshot>).detail);
+    this.addEventListener('ws-endpoints', handler);
+    const release = this.acquireChannel('endpoints');
+    return () => {
+      this.removeEventListener('ws-endpoints', handler);
+      release();
+    };
   }
 
   onWsConnections(cb: (items: ConnectionItem[]) => void): () => void {
@@ -360,48 +359,8 @@ export class AppStore extends DashboardEvents {
     const list: WsChannel[] = ['metrics'];
     if (this.channelRefs.connections > 0) list.push('connections');
     if (this.channelRefs.logs > 0) list.push('logs');
+    if (this.channelRefs.endpoints > 0) list.push('endpoints');
     return list;
-  }
-
-  private activateSseFallback(): void {
-    if (!this.started || this.authRequired || this.hiddenPaused) return;
-    if (this.streamTransport === 'ws') this.streamState = 'connecting';
-    this.streamTransport = 'sse';
-    if (!this.sseFallback) {
-      this.sseFallback = createStatusStream(
-        (s) => this.ingestStatus(s),
-        (st) => {
-          if (this.wsLive) return;
-          this.streamState = st;
-          if (st === 'offline' || st === 'unauthorized') {
-            this.connectedSince = 0;
-            this.status = null;
-            this.resetRates();
-          }
-          if (st === 'live' || st === 'polling') {
-            this.authRequired = false;
-            this.streamError = '';
-          }
-          this.emit('change');
-        },
-        (err) => {
-          if (this.wsLive) return;
-          this.streamError = err;
-          this.emit('change');
-        },
-        1500,
-      );
-    }
-    this.sseFallback.start();
-    this.emit('transport-change');
-    this.emit('change');
-  }
-
-  private stopSseFallback(): void {
-    this.streamTransport = 'ws';
-    this.sseFallback?.stop();
-    this.emit('transport-change');
-    this.emit('change');
   }
 
   private ingestStatus(s: StatusResponse, fromStream = true, freshMode: ModeResponse | null = null): void {
@@ -459,11 +418,8 @@ export class AppStore extends DashboardEvents {
     if (!this.started || this.authRequired || this.hiddenPaused) return;
     this.cancelReads();
     this.resetRates();
-    this.sseFallback?.stop();
-    this.streamTransport = 'ws';
     this.wsClient?.restart();
     void this.refreshNow();
-    this.emit('transport-change');
   };
 
   private pausePage = (): void => {
@@ -473,15 +429,12 @@ export class AppStore extends DashboardEvents {
     this.resetRates();
     this.status = null;
     this.wsClient?.stop();
-    this.sseFallback?.stop();
-    this.emit('transport-change');
   };
 
   private resumePage = (): void => {
     if (!this.started || !this.hiddenPaused) return;
     this.hiddenPaused = false;
-    if (this.authRequired) this.emit('transport-change');
-    else this.handleOnline();
+    if (!this.authRequired) this.handleOnline();
   };
 
   private handleMediaChange = (): void => {

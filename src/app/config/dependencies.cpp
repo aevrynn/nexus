@@ -303,9 +303,10 @@ namespace config {
                 }
                 continue;
             }
-            if (auto ts = std::get_if<TailscaleEndpoint>(&ep.config); ts && !ts->exit_parent.empty()) {
-                auto parent = physical(ts->exit_parent);
-                if (!parent || *parent < 2 || *parent >= next) return kdl::error("invalid Tailscale exit parent");
+            if (ep.is_exit_view()) {
+                auto parent = physical(ep.kind == EndpointKind::plugin
+                    ? std::get<PluginEndpoint>(ep.config).exit_parent : std::get<TailscaleEndpoint>(ep.config).exit_parent);
+                if (!parent || *parent < 2 || *parent >= next) return kdl::error("invalid exit parent");
                 dependencies.push_back({next, *parent});
             }
             auto ok = std::visit([&](auto& c) {

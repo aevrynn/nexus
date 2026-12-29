@@ -332,6 +332,7 @@ namespace relay {
         return true;
     }
     auto Server::stop_outbound_contexts(std::optional<Clock::time_point> overall_deadline) noexcept -> void {
+        if (plugin_tasks) stop_plugin_tasks(*plugin_tasks);
         if (!outbound_contexts_started) return;
         if (active_shared_lease) {
             std::erase(active_shared_lease->servers, this);
@@ -406,6 +407,7 @@ namespace relay {
         return true;
     }
     auto Server::finish_outbound_contexts() noexcept -> void {
+        plugin_tasks.reset();
         if (!outbound_contexts_started) return;
         if (active_shared_lease) {
             if (owns_shared_outbound_stop) {

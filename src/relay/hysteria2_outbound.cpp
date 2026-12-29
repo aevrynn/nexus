@@ -404,6 +404,9 @@ namespace relay {
             }
         };
     }
+#ifdef NEXUS_PROTOCOL_MODULES
+#define make_hysteria2_factory nx_hysteria2
+#endif
     auto make_hysteria2_factory(std::string_view host,std::uint16_t port,std::string_view password_file,std::string_view server_name,
         std::string_view ca_file,TlsKeyExchange exchange,std::optional<std::size_t> bootstrap,std::uint32_t timeout,TcpSocketOptions options,
         std::uint32_t handshake_ms,std::uint32_t idle_ms,std::size_t native_bytes,bool udp,

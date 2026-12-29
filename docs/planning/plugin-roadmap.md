@@ -27,7 +27,7 @@ Linux glibc 发行内核采用 `-O3` 和 Full LTO，保留按需加载。取消 
 
 ## 本轮实现范围
 
-前三批使用可写块编码、握手阶段的异步等待和端点批量发送。第四批通过同一套描述符支持内置注册和按名称选择协议。第五批把宿主 TLS 接到公共出站接口。官方模块继续直接复用宿主的传输和运行时服务，Linux 守护进程配套九个模块，客户端配套八个。公共接口的边界和调用约定见[插件文档](../reference/protocol-plugins.md)。
+前三批使用可写块编码、握手阶段的异步等待和端点批量发送。第四批通过同一套描述符支持内置注册和按名称选择协议。第五批把宿主 TLS 接到公共出站接口。官方模块继续直接复用宿主的传输和运行时服务，Linux 守护进程配套 14 个模块，客户端配套 12 个。公共接口的边界和调用约定见[插件文档](../reference/protocol-plugins.md)。
 
 第六批统一模块分发清单。Linux glibc 的 release 使用 `-O3` 和 Full LTO，删除独立候选档位、Linux 插桩及训练流程。Windows 和移动端保留原策略。宿主与模块启用安全的相同代码折叠。配置解析器共享字段校验，协议入口标记为低频函数。
 
@@ -57,7 +57,7 @@ Linux glibc 发行内核采用 `-O3` 和 Full LTO，保留按需加载。取消 
 
 以 `89bf6c70` 的 Linux x86_64 候选版为基线，沿用 Clang 23.1.6、`--split-tools --features io-uring` 和 Full LTO。两组均为 `-O3` 且无 PGO。加入宿主加密表、端点批处理优化和配置读取复用后，`nxd` 从 21,984,856 减至 21,906,264 字节，九个独立模块从 4,587,784 减至 4,504,952 字节。主程序原有安全折叠，独立模块补上同一选项。体积变化不代表常驻内存或吞吐变化。
 
-## 下一步的协议控制
+## 协议控制
 
 对照本轮 sing-box testing 的 `experimental/libbox/command_client.go`，Tailscale 和 NetBird 都有按端点订阅状态的入口，登录与退出由独立命令处理。Nexus 的 `/v1/endpoints` 已接入插件网络状态和可选的只读指标，控制面已支持按实例提交登录、退出、重连和取消。插件自行声明支持范围。
 
@@ -66,19 +66,19 @@ Linux glibc 发行内核采用 `-O3` 和 Full LTO，保留按需加载。取消 
 - 管理客户端按实际能力展示入口，协议专属逻辑留在模块。验证断网、重新认证、重载、取消和退出时的状态变化。
 
 
-## 上游能力对照与后续顺序
+## 上游能力对照与本轮实现
 
-本轮核对的 [sing-box testing](https://github.com/SagerNet/sing-box/tree/1914b7044e237153661c19205a4f9f9fc525354d) 与上轮相同。以下按实际用途安排，尚未实现的条目不构成公共 ABI 承诺。
+本轮核对的 [sing-box testing](https://github.com/SagerNet/sing-box/tree/1914b7044e237153661c19205a4f9f9fc525354d) 与上轮相同。本轮在现有 C ABI 表尾追加能力，按字段末尾偏移判断支持情况。
 
-| 优先级 | 源码依据 | Nexus 候选能力 |
-| --- | --- | --- |
-| 1 | `adapter/lifecycle.go` 的 Scope，`adapter/network.go` 的 InterfaceUpdateListener | 把异步任务绑定到配置实例。支持网络变更通知、停止新任务、取消和排空后释放。 |
-| 2 | `experimental/libbox/command_client.go` 的状态订阅、出口选择和 Ping | 通过已有事件流订阅状态变化，支持按身份列出可用出口和取消探测。避免重复登录。 |
-| 3 | `adapter/outbound.go` 的 ParameterizedOutbound、IdleConnectionKeeper | 派生轻量出站视图，区分共享会话与每个出口的路由状态，按需回收空闲连接。 |
-| 4 | `adapter/dns.go` 的 ExchangeAsync、Reset 和首选域名 | 插件调用宿主异步 DNS，显式传入网络代次和取消句柄，阻止解析循环。 |
+| sing-box 参考 | Nexus 接入范围 |
+| --- | --- |
+| `adapter/lifecycle.go`、`adapter/network.go` | 配置身份绑定工作线程任务域，切网失效、取消、停止接收任务和排空 |
+| `experimental/libbox/command_client.go` | WebSocket 状态变化订阅、出口枚举和选择、可取消探测，Web 端点卡片按能力展示 |
+| `adapter/outbound.go` | 通过 `exit-node` 共享插件配置身份并派生独立视图，提供空闲连接回收命令 |
+| `adapter/dns.go` | 通过宿主本地解析路径异步引导，显式传入网络代次和超时，避免回到插件自身 |
 
-## 下一批 Linux 模块候选
+## Linux 模块拆分
 
-先验证 Trojan 双向工厂与专属编解码器，宿主保留 TLS、gRPC 和多路复用。其次是 TUIC 客户端会话和 Hysteria 2 出站连接池。两者入站与专用监听器及工作线程关联，待启动和排空接口稳定后再迁移。验证项包括 0-RTT、分层拨号、端口跳跃、UDP 和退出时连接池清理。WireGuard 与 Tailscale 共享底层，Shadowsocks 关联原生 UDP 运行时，暂缓拆分。
+Trojan 入站和出站共享同一模块。TUIC 与 Hysteria 2 移出客户端工厂和专属会话，入站保留在宿主。WireGuard 移出用户态与原始 IP 工厂，守护进程保留 Tailscale 共用的底层实现。Tailscale 使用独立的身份和控制会话模块。客户端不启用 Tailscale。
 
-官方同构建模块与第三方 C 插件使用不同接口。拆分工厂不会自动赋予第三方插件 QUIC 访问能力。
+官方同构建模块与第三方 C 插件使用不同接口。独立 UDP 监听、通用 QUIC 流、任意 DNS 传输和系统路由管理不在本轮公共接口内。

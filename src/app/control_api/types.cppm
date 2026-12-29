@@ -70,7 +70,8 @@ export namespace control_api {
         bool needs_login = false;
         std::string auth_url;
         std::optional<std::uint64_t> network_revision;
-        std::vector<std::string> actions;
+        std::vector<std::string> actions, exits;
+        std::string selected_exit;
         bool pending = false;
     };
 

@@ -263,7 +263,7 @@ auto main() -> int {
               "WS received log, fragmented connections, and metrics events");
     }
 
-    // 5. Upgrade rejection (404) returns error cleanly (enabling transparent SSE fallback)
+    // 5. Upgrade rejection (404) returns error cleanly
     {
         LoopbackWsMock mock([](SockHandle c) {
             std::string rx;
@@ -272,7 +272,7 @@ auto main() -> int {
         });
         desktop::HttpControlClient cli("127.0.0.1", mock.port);
         auto res = cli.stream_ws({"logs"}, [](desktop::WsEvent&&) { return true; });
-        check(!res.has_value() && res.error().contains("404"), "WS 404 rejection triggers clean error for SSE fallback");
+        check(!res.has_value() && res.error().contains("404"), "WS 404 rejection triggers clean error");
     }
 
     // 6. Oversized incoming frame (> 8 MiB) fails closed and sends Close 1009

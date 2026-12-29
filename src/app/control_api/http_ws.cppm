@@ -21,9 +21,6 @@ export namespace control_api::http_detail {
     inline constexpr auto kWsPingInterval = std::chrono::seconds(20);
     inline constexpr auto kWsLogPollInterval = std::chrono::milliseconds(100);
 
-    inline constexpr std::uint8_t kWsChanLogs = 1u << 0;
-    inline constexpr std::uint8_t kWsChanConnections = 1u << 1;
-    inline constexpr std::uint8_t kWsChanMetrics = 1u << 2;
 
     enum class WsAuthState : std::uint8_t { pending_auth, authenticated };
     enum class WsDecodeStatus : std::uint8_t { need_more, frame, protocol_error, too_large };
@@ -37,7 +34,7 @@ export namespace control_api::http_detail {
         std::size_t out_offset = 0, max_out_bytes = kMaxWsOutBytes, max_connections_per_page = kMaxConnectionsPerPage;
         WsAuthState auth = WsAuthState::pending_auth;
         std::uint8_t channels = 0;
-        std::string log_cursor{"0"}, frag_buf;
+        std::string log_cursor{"0"}, frag_buf, last_endpoints;
         std::chrono::milliseconds interval{1000};
         bool frag_active = false, closing = false;
         StreamClock::time_point auth_deadline{}, idle_deadline{}, next_log_poll{}, next_snap_poll{}, last_ping_sent{};
@@ -255,23 +252,6 @@ export namespace control_api::http_detail {
         }
     }
 
-    inline auto format_ws_channels_reply(std::uint8_t channels) -> std::string {
-        std::string out = "{\"type\":\"subscribed\",\"channels\":[";
-        bool first = true;
-        auto add = [&](std::uint8_t bit, std::string_view name) {
-            if (!(channels & bit)) return;
-            if (!first) out.push_back(',');
-            first = false; out.push_back('"'); out.append(name); out.push_back('"');
-        };
-        add(kWsChanLogs, "logs"); add(kWsChanConnections, "connections"); add(kWsChanMetrics, "metrics");
-        return out + "]}";
-    }
-
-    inline auto ws_strip_trailing_nl(std::string s) -> std::string {
-        while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
-        return s;
-    }
-
     inline auto append_ws_frame(WsPeer& peer, std::string const& frame) -> bool {
         if (peer.max_out_bytes > 0 && peer.out.size() - peer.out_offset + frame.size() > peer.max_out_bytes) { peer.closing = true; return false; }
         peer.out += frame; return true;
@@ -306,12 +286,20 @@ export namespace control_api::http_detail {
         auto fields = SnapshotFields::none;
         if (mask & kWsChanConnections) fields = SnapshotFields::connections;
         if (mask & kWsChanMetrics) fields = fields | SnapshotFields::meta | SnapshotFields::listeners;
+        if (mask & kWsChanEndpoints) fields = fields | SnapshotFields::endpoints;
         if (fields == SnapshotFields::none) return;
         auto snap = fetch_snap(fields, std::nullopt);
         if (mask & kWsChanConnections) {
             auto body = ws_strip_trailing_nl(render_connections_json(snap,
                 std::nullopt, std::nullopt, peer.max_connections_per_page));
             queue_ws_text(peer, R"({"type":"connections","data":)", body, "}");
+        }
+        if (mask & kWsChanEndpoints) {
+            auto body = ws_strip_trailing_nl(render_endpoints_json(snap));
+            if (peer.last_endpoints != body) {
+                queue_ws_text(peer, R"({"type":"endpoints","data":)", body, "}");
+                if (!peer.closing) peer.last_endpoints = std::move(body);
+            }
         }
         if (mask & kWsChanMetrics) {
             auto body = ws_strip_trailing_nl(render_status_json(snap));
@@ -355,6 +343,7 @@ export namespace control_api::http_detail {
             for (auto const& ch : *list) {
                 if (ch == "logs") added |= kWsChanLogs;
                 else if (ch == "connections") added |= kWsChanConnections;
+                else if (ch == "endpoints") added |= kWsChanEndpoints;
                 else if (ch == "metrics") added |= kWsChanMetrics;
                 else {
                     queue_ws_text(peer, std::format("{{\"type\":\"error\",\"code\":\"invalid-channel\",\"message\":{}}}",
@@ -370,10 +359,11 @@ export namespace control_api::http_detail {
             }
             if (auto ms = extract_json_uint(text, "interval_ms"))
                 peer.interval = std::chrono::milliseconds(std::clamp<std::uint64_t>(*ms, 200u, 10000u));
+            if (added & kWsChanEndpoints) peer.last_endpoints.clear();
             peer.channels |= added;
             queue_ws_text(peer, format_ws_channels_reply(peer.channels));
             if (added & kWsChanLogs) { push_ws_logs(peer, command); peer.next_log_poll = now + kWsLogPollInterval; }
-            if (added & (kWsChanConnections | kWsChanMetrics)) { push_ws_snapshots(peer, added, fetch_snap); peer.next_snap_poll = now + peer.interval; }
+            if (added & kWsSnapshots) { push_ws_snapshots(peer, added, fetch_snap); peer.next_snap_poll = now + peer.interval; }
             return;
         }
         if (*type == "unsubscribe") {
@@ -382,6 +372,10 @@ export namespace control_api::http_detail {
             for (auto const& ch : *list) {
                 if (ch == "logs") peer.channels &= static_cast<std::uint8_t>(~kWsChanLogs);
                 else if (ch == "connections") peer.channels &= static_cast<std::uint8_t>(~kWsChanConnections);
+                else if (ch == "endpoints") {
+                    peer.channels &= static_cast<std::uint8_t>(~kWsChanEndpoints);
+                    std::string{}.swap(peer.last_endpoints);
+                }
                 else if (ch == "metrics") peer.channels &= static_cast<std::uint8_t>(~kWsChanMetrics);
             }
             queue_ws_text(peer, format_ws_channels_reply(peer.channels));
@@ -433,7 +427,7 @@ export namespace control_api::http_detail {
         if (!peer.closing && peer.auth == WsAuthState::authenticated &&
             (peer.max_out_bytes == 0 || peer.out.size() - peer.out_offset < peer.max_out_bytes / 2)) {
             if ((peer.channels & kWsChanLogs) && now >= peer.next_log_poll) { push_ws_logs(peer, command); peer.next_log_poll = now + kWsLogPollInterval; }
-            if ((peer.channels & (kWsChanConnections | kWsChanMetrics)) && now >= peer.next_snap_poll) { push_ws_snapshots(peer, peer.channels, fetch_snap); peer.next_snap_poll = now + peer.interval; }
+            if ((peer.channels & kWsSnapshots) && now >= peer.next_snap_poll) { push_ws_snapshots(peer, peer.channels, fetch_snap); peer.next_snap_poll = now + peer.interval; }
             if (now - peer.last_ping_sent >= kWsPingInterval && append_ws_frame(peer, encode_ws_frame(0x9, {}))) peer.last_ping_sent = now;
         }
         return true;
@@ -493,7 +487,7 @@ export namespace control_api::http_detail {
             };
             if (p.auth == WsAuthState::pending_auth) clamp_rem(p.auth_deadline);
             if (p.channels & kWsChanLogs) clamp_rem(p.next_log_poll);
-            if (p.channels & (kWsChanConnections | kWsChanMetrics)) clamp_rem(p.next_snap_poll);
+            if (p.channels & kWsSnapshots) clamp_rem(p.next_snap_poll);
         }
         return min_wait;
     }

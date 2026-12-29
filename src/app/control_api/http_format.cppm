@@ -360,19 +360,17 @@ export namespace control_api::http_detail {
     }
 
     inline constexpr std::array<std::string_view, 5> log_query_keys{"since", "level", "domain", "search", "limit"};
-    inline constexpr std::size_t kMaxLogFilters = log_query_keys.size() - 2; // Exclude cursor and batch size.
     struct LogQuery {
-        std::string cursor;
         std::vector<std::string> args;
     };
 
-    inline auto parse_log_query(std::string_view query, bool stream) -> std::expected<LogQuery, std::string> {
+    inline auto parse_log_query(std::string_view query) -> std::expected<LogQuery, std::string> {
         LogQuery result;
         if (auto tail = find_query_param_raw(query, "tail")) {
             auto value = url_decode_once(*tail);
             if (!value || (*value != "0" && *value != "1")) return std::unexpected("invalid-tail");
             if (*value == "1") {
-                if (stream || find_query_param_raw(query, "since") || find_query_param_raw(query, "stream"))
+                if (find_query_param_raw(query, "since"))
                     return std::unexpected("invalid-tail");
                 result.args.emplace_back("tail=1");
             }
@@ -383,25 +381,9 @@ export namespace control_api::http_detail {
             auto v = url_decode_once(*raw, true);
             if (!v) return std::unexpected("invalid-query");
             if (v->empty()) continue;
-            if (stream && key == "since") result.cursor = std::move(*v);
-            // Streams use a fixed batch size. Still validate the client's encoding.
-            else if (!stream || key != "limit") {
-                if (result.args.empty()) result.args.reserve(stream ? kMaxLogFilters : log_query_keys.size());
-                result.args.emplace_back(key).append("=").append(*v);
-            }
+            result.args.emplace_back(key).append("=").append(*v);
         }
         return result;
-    }
-
-    inline auto format_sse_logs(std::string_view wire, std::string& cursor, std::size_t max_out = 0) -> std::string {
-        std::string out;
-        consume_log_stream(wire, cursor, [&](std::string_view entry) {
-            constexpr std::string_view prefix = "event: log\ndata: ";
-            if (max_out && out.size() + prefix.size() + entry.size() + 2 > max_out) return false;
-            out.append(prefix).append(entry).append("\n\n");
-            return true;
-        });
-        return out;
     }
 
     auto render_diagnostics_json(control_api::ControlSnapshot const& snap) -> std::string {

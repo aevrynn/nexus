@@ -1,4 +1,4 @@
-// Private SSE streaming and deferred outbound-probe peer helpers for control_api HTTP server.
+// Deferred HTTP requests and shared WebSocket helpers for control_api HTTP server.
 export module control_api.http_stream;
 
 import std;
@@ -12,17 +12,44 @@ export namespace control_api::http_detail {
     using StreamCommandFn = functional::function_ref<std::expected<std::string, std::string>(std::span<std::string_view const>)>;
     using StreamSnapshotFn = functional::function_ref<ControlSnapshot(SnapshotFields, std::optional<std::uint64_t>)>;
 
-    inline constexpr auto kSseKeepalive = std::chrono::seconds(15);
-    inline constexpr auto kSseStallDeadline = std::chrono::seconds(30);
+    inline constexpr std::uint8_t kWsChanLogs = 1u << 0;
+    inline constexpr std::uint8_t kWsChanConnections = 1u << 1;
+    inline constexpr std::uint8_t kWsChanMetrics = 1u << 2;
+    inline constexpr std::uint8_t kWsChanEndpoints = 1u << 3;
+    inline constexpr auto kWsSnapshots = kWsChanConnections | kWsChanMetrics | kWsChanEndpoints;
+    inline auto format_ws_channels_reply(std::uint8_t channels) -> std::string {
+        std::string out = "{\"type\":\"subscribed\",\"channels\":[";
+        bool first = true;
+        auto add = [&](std::uint8_t bit, std::string_view name) {
+            if (!(channels & bit)) return;
+            if (!first) out.push_back(',');
+            first = false; out.push_back('"'); out.append(name); out.push_back('"');
+        };
+        add(kWsChanLogs, "logs"); add(kWsChanConnections, "connections"); add(kWsChanMetrics, "metrics"); add(kWsChanEndpoints, "endpoints");
+        return out + "]}";
+    }
+
+    inline auto ws_strip_trailing_nl(std::string s) -> std::string {
+        while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
+        return s;
+    }
+
+    inline auto poll_logs(StreamCommandFn command, std::string_view cursor) -> std::expected<std::string, std::string> {
+        constexpr std::string_view prefix = "since=";
+        std::array<char, 26> storage;
+        std::string overflow;
+        std::string_view since;
+        if (cursor.size() <= storage.size() - prefix.size()) {
+            std::ranges::copy(cursor, std::ranges::copy(prefix, storage.begin()).out);
+            since = {storage.data(), prefix.size() + cursor.size()};
+        } else since = overflow.assign(prefix).append(cursor);
+        std::array<std::string_view, 4> args{"logs", since, "limit=64", "stream"};
+        return command(args);
+    }
     inline constexpr auto kPeerIoTimeout = std::chrono::seconds(2);
     inline constexpr auto kProbePollInterval = std::chrono::milliseconds(10);
     inline constexpr auto kProbeQueueAndReplyLimit = std::chrono::seconds(65);
     inline constexpr std::string_view kDefaultProbeUrl = "https://www.gstatic.com/generate_204";
-    inline constexpr std::string_view kSseHeaders =
-        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\n"
-        "Cache-Control: no-store\r\nConnection: close\r\n\r\n";
-
-    enum class StreamKind : std::uint8_t { none, logs, status, connections };
     inline constexpr std::size_t kMaxRequestBytes = 64 * 1024;
     enum class RequestStatus { incomplete, ready, invalid_length, too_large };
 
@@ -53,19 +80,12 @@ export namespace control_api::http_detail {
         std::string out;
         std::size_t out_offset = 0;
         bool writing = false;
-        StreamKind stream = StreamKind::none;
-        std::string stream_cursor{"0"};
-        std::vector<std::string> stream_filters;
-        std::chrono::milliseconds stream_interval{100};
         std::uint64_t pending_probe_id = 0;
         std::uint64_t pending_dns_query_id = 0;
         std::string cors_origin;
         StreamClock::time_point deadline{};
         StreamClock::time_point probe_hard_deadline{};
         StreamClock::time_point next_stream_poll{};
-        StreamClock::time_point last_sse_write{};
-
-        [[nodiscard]] auto is_streaming() const noexcept -> bool { return stream != StreamKind::none; }
         [[nodiscard]] auto has_pending_probe() const noexcept -> bool { return pending_probe_id != 0; }
         [[nodiscard]] auto has_pending_dns_query() const noexcept -> bool { return pending_dns_query_id != 0; }
     };
@@ -92,130 +112,6 @@ export namespace control_api::http_detail {
         }
         auto headers = first_eol == std::string_view::npos ? std::string_view{} : head.substr(first_eol + 2);
         return {method, path, query, headers, body, target, true};
-    }
-
-    inline auto detect_stream_kind(std::string_view method, std::string_view path, std::string_view query) -> StreamKind {
-        if (method != "GET" || query.empty()) return StreamKind::none;
-        auto kind = path == "/v1/logs" ? StreamKind::logs : path == "/v1/status" ? StreamKind::status :
-            path == "/v1/connections" ? StreamKind::connections : StreamKind::none;
-        if (kind == StreamKind::none) return kind;
-        auto flag = parse_query_param(query, "stream");
-        return flag && (*flag == "1" || *flag == "true") ? kind : StreamKind::none;
-    }
-
-    inline auto parse_stream_interval_ms(std::string_view query) -> std::chrono::milliseconds {
-        auto raw = parse_query_param(query, "interval_ms");
-        if (!raw || raw->empty()) return std::chrono::milliseconds(1000);
-        std::uint64_t val = 0;
-        auto [end, ec] = std::from_chars(raw->data(), raw->data() + raw->size(), val);
-        if (ec != std::errc{} || end != raw->data() + raw->size()) return std::chrono::milliseconds(1000);
-        return std::chrono::milliseconds(std::clamp<std::uint64_t>(val, 200u, 10000u));
-    }
-
-    inline auto format_sse_frame(std::string_view event_name, std::string json_line) -> std::string {
-        while (!json_line.empty() && (json_line.back() == '\n' || json_line.back() == '\r'))
-            json_line.pop_back();
-        std::string out;
-        out.reserve(event_name.size() + json_line.size() + 18);
-        out += "event: ";
-        out += event_name;
-        out += "\ndata: ";
-        out += json_line;
-        out += "\n\n";
-        return out;
-    }
-
-    inline constexpr std::size_t kMaxSseOutBytes = 16ull * 1024u * 1024u;
-
-    inline auto cap_sse_frame(std::string& out, std::size_t max_out = kMaxSseOutBytes) -> void {
-        if (max_out > 0 && out.size() > max_out) out = ": frame-truncated\n\n";
-    }
-
-    auto render_stream_snapshot_frame(StreamKind kind, StreamSnapshotFn fetch_snap,
-        std::size_t max_page = kMaxConnectionsPerPage) -> std::string {
-        if (kind == StreamKind::status) {
-            return format_sse_frame("status",
-                render_status_json(fetch_snap(SnapshotFields::meta | SnapshotFields::listeners, std::nullopt)));
-        }
-        if (kind == StreamKind::connections) {
-            return format_sse_frame("connections",
-                render_connections_json(fetch_snap(SnapshotFields::connections, std::nullopt), std::nullopt, std::nullopt, max_page));
-        }
-        return {};
-    }
-
-    inline auto poll_logs(StreamCommandFn command, std::string_view cursor,
-        std::span<std::string const> filters = {}) -> std::expected<std::string, std::string> {
-        // Normal cursors are decimal uint64 values. Preserve longer client inputs.
-        constexpr std::string_view prefix = "since=";
-        std::array<char, prefix.size() + 20> storage;
-        std::string overflow;
-        std::string_view since;
-        if (cursor.size() <= 20) {
-            std::ranges::copy(cursor, std::ranges::copy(prefix, storage.begin()).out);
-            since = {storage.data(), prefix.size() + cursor.size()};
-        } else since = overflow.assign(prefix).append(cursor);
-        std::array<std::string_view, 4 + kMaxLogFilters> args{"logs", since, "limit=64"};
-        if (filters.size() > kMaxLogFilters) return std::unexpected("too-many-log-filters");
-        std::ranges::copy(filters, args.begin() + 3);
-        args[3 + filters.size()] = "stream";
-        return command(std::span(args).first(4 + filters.size()));
-    }
-
-    inline auto setup_sse_peer(Peer& peer, StreamKind kind, std::string_view query,
-        StreamClock::time_point now, StreamSnapshotFn fetch_snap,
-        std::size_t max_out = kMaxSseOutBytes, std::size_t max_page = kMaxConnectionsPerPage) -> bool {
-        if (kind == StreamKind::logs) {
-            auto params = parse_log_query(query, true);
-            if (!params) return false;
-            if (!params->cursor.empty()) peer.stream_cursor = std::move(params->cursor);
-            peer.stream_filters = std::move(params->args);
-        }
-        peer.stream = kind;
-        if (!peer.cors_origin.empty()) {
-            peer.out = std::format(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\n"
-                "Access-Control-Allow-Origin: {}\r\nVary: Origin\r\n"
-                "Cache-Control: no-store\r\nConnection: close\r\n\r\n",
-                peer.cors_origin);
-        } else {
-            peer.out.assign(kSseHeaders);
-        }
-        peer.out_offset = 0;
-        peer.writing = true;
-        peer.last_sse_write = now;
-        peer.deadline = now + kSseStallDeadline;
-        if (kind == StreamKind::logs) {
-            peer.stream_interval = std::chrono::milliseconds(100);
-            peer.next_stream_poll = now;
-        } else {
-            peer.stream_interval = parse_stream_interval_ms(query);
-            auto frame = render_stream_snapshot_frame(kind, fetch_snap, max_page);
-            cap_sse_frame(frame, max_out);
-            peer.out += frame;
-            peer.next_stream_poll = now + peer.stream_interval;
-        }
-        return true;
-    }
-
-    inline auto tick_sse_peer(Peer& peer, StreamClock::time_point now,
-        StreamSnapshotFn fetch_snap, StreamCommandFn command,
-        std::size_t max_out = kMaxSseOutBytes, std::size_t max_page = kMaxConnectionsPerPage) -> void {
-        peer.next_stream_poll = now + peer.stream_interval;
-        if (peer.stream == StreamKind::logs) {
-            if (auto res = poll_logs(command, peer.stream_cursor, peer.stream_filters); res) {
-                peer.out = format_sse_logs(*res, peer.stream_cursor, max_out);
-                if (peer.out.empty() && now - peer.last_sse_write >= kSseKeepalive)
-                    peer.out = ": keepalive\n\n";
-                peer.out_offset = 0;
-            }
-            return;
-        }
-        peer.out = render_stream_snapshot_frame(peer.stream, fetch_snap, max_page);
-        cap_sse_frame(peer.out, max_out);
-        if (peer.out.empty() && now - peer.last_sse_write >= kSseKeepalive)
-            peer.out = ": keepalive\n\n";
-        peer.out_offset = 0;
     }
 
     struct ProbeRequestParams {
@@ -416,22 +312,18 @@ export namespace control_api::http_detail {
                 p.id, json_escape(p.outbound), json_escape(p.resolved), json_escape(p.url)));
     }
 
-    inline auto flush_peer_writes(Peer& peer, StreamClock::time_point now) noexcept -> bool {
+    inline auto flush_peer_writes(Peer& peer) noexcept -> bool {
         while (peer.out_offset < peer.out.size()) {
             std::size_t n = 0;
             auto status = send_nonblocking(peer.fd,
                 std::span<char const>(peer.out.data() + peer.out_offset, peer.out.size() - peer.out_offset), n);
             if (status == SocketIoStatus::ok) {
                 peer.out_offset += n;
-                if (peer.is_streaming() && n > 0) {
-                    peer.last_sse_write = now;
-                    peer.deadline = now + kSseStallDeadline;
-                }
             } else {
                 return status == SocketIoStatus::closed;
             }
         }
-        return !peer.is_streaming() && peer.out_offset >= peer.out.size();
+        return true;
     }
 
     inline auto compute_peers_poll_delay(std::span<Peer const> peers, StreamClock::time_point now) noexcept
@@ -439,7 +331,7 @@ export namespace control_api::http_detail {
         if (peers.empty()) return std::nullopt;
         std::chrono::milliseconds min_wait(100);
         for (auto const& p : peers) {
-            if ((!p.is_streaming() && !p.has_pending_probe() && !p.has_pending_dns_query()) || p.out_offset < p.out.size())
+            if ((!p.has_pending_probe() && !p.has_pending_dns_query()) || p.out_offset < p.out.size())
                 return std::chrono::milliseconds(5);
             auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(p.next_stream_poll - now);
             min_wait = std::min(min_wait, std::max(rem, std::chrono::milliseconds(1)));

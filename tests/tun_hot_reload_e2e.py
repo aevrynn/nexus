@@ -14,7 +14,7 @@ import threading
 import uuid
 from pathlib import Path
 
-from control_sse_probe_e2e import http_req, wait_operation
+from control_ws_probe_e2e import http_req, wait_operation
 from e2e_harness import (
     DnsPeer, bind_same_port, echo_pair, enter_test_network, exact, ip, isolated_network, line, listener_ports,
     make_cert, nexus_process, peer_network, process, question, reload_signal, serve_local, socks5_connect,

@@ -241,7 +241,7 @@ namespace {
             p.in += make_masked_frame(0x1, R"({"type":"ping"})");
             process_ws_peer_input(p, tok, now, snap_fn, cmd_fn, authed, unauthed);
             require(!p.closing && p.auth == WsAuthState::authenticated && authed == 1, "browser auth succeeded");
-            require(p.channels == (kWsChanLogs | kWsChanConnections | kWsChanMetrics) && p.log_cursor == "2", "subscribed all 3 channels & advanced cursor");
+            require(p.channels == (kWsChanLogs | kWsChanConnections | kWsChanMetrics) && p.log_cursor == "2", "subscribed requested channels & advanced cursor");
 
             std::vector<ServerFrame> frames;
             while (auto f = pop_server_frame(p.out)) frames.push_back(std::move(*f));
@@ -349,8 +349,6 @@ namespace {
 #endif
 
     void test_log_backlog_cursor_pagination() {
-        auto now = StreamClock::now();
-        auto snap_fn = [](SnapshotFields, std::optional<std::uint64_t>) -> ControlSnapshot { return {}; };
         auto parse_kv = [](std::span<std::string_view const> args, std::string_view prefix) -> std::uint64_t {
             for (auto a : args) {
                 if (!a.starts_with(prefix)) continue;
@@ -362,14 +360,13 @@ namespace {
             return 0;
         };
         {
-            std::array<std::string, 3> filters{"level=warn", "domain=test", "search=long term"};
             auto check_args = [&](std::span<std::string_view const> args) -> std::expected<std::string, std::string> {
-                require(args.size() == 7 && args[0] == "logs" && args[2] == "limit=64" && args.back() == "stream" &&
-                        std::ranges::equal(args.subspan(3, 3), filters), "SSE log filter order");
+                require(args.size() == 4 && args[0] == "logs" && args[2] == "limit=64" && args[3] == "stream",
+                    "WebSocket log poll arguments");
                 return std::string(args[1]);
             };
             for (std::string_view cursor : {"0", "18446744073709551615", "184467440737095516150"})
-                require(poll_logs(check_args, cursor, filters) == std::format("since={}", cursor), "log cursor preserved");
+                require(poll_logs(check_args, cursor) == std::format("since={}", cursor), "log cursor preserved");
         }
         auto backlog_cmd = [&](std::span<std::string_view const> args) -> std::expected<std::string, std::string> {
             auto since = parse_kv(args, "since=");
@@ -382,12 +379,10 @@ namespace {
             return out;
         };
 
-        // WS and SSE must deliver the same two contiguous pages.
+        // A backlog larger than a page must arrive in contiguous frames.
         {
-            WsPeer ws{}; ws.auth = WsAuthState::authenticated; ws.channels = kWsChanLogs;
-            ws.idle_deadline = now + kWsIdleTimeout; ws.last_ping_sent = now;
-            Peer sse{}; sse.stream = StreamKind::logs; sse.last_sse_write = now;
-            std::uint64_t ws_seq = 0, sse_seq = 0;
+            WsPeer ws{};
+            std::uint64_t ws_seq = 0;
             auto collect = [](std::string_view wire, std::uint64_t& last) {
                 std::size_t pos = 0;
                 while ((pos = wire.find(R"("seq":)", pos)) != std::string_view::npos) {
@@ -405,29 +400,23 @@ namespace {
                     collect(f->payload, ws_seq);
                     require(ws_seq == prev + 1, "one log per WS frame");
                 }
-                tick_sse_peer(sse, expected == 64 ? now : now + std::chrono::milliseconds(100), snap_fn, backlog_cmd);
-                collect(sse.out, sse_seq);
                 require(ws_seq == expected && ws.log_cursor == std::to_string(expected), "WS page cursor");
-                require(sse_seq == expected && sse.stream_cursor == ws.log_cursor, "SSE page cursor");
             }
             push_ws_logs(ws, backlog_cmd);
             require(ws.log_cursor == "100" && ws.out.empty(), "WS page 3 caught up");
         }
 
-        // 3. Empty evicted/filtered batch advances to latest_seq; future cursor never regresses; partial batches use the last queued entry.
         {
-            std::string c1 = "0";
-            auto out1 = format_sse_logs("150", c1);
-            require(out1.empty() && c1 == "150", "empty evicted batch advances cursor to latest_seq");
-            std::string c2 = "500";
-            (void)format_sse_logs("150", c2);
-            require(c2 == "500", "future cursor never regresses on smaller latest_seq");
-            std::string c3 = "0";
-            auto wire = "100\n{\"seq\":1,\"message\":\"a\"}\n{\"seq\":30,\"message\":\"b\"}";
-            auto partial = format_sse_logs(wire, c3, 50);
-            require(c3 == "1" && !partial.contains(R"("seq":30)"), "SSE only advances past queued frames");
-            (void)format_sse_logs(wire, c3);
-            require(c3 == "30", "partial batch advances to last entry, not ring head");
+            auto reject_entry = [](std::string_view) {
+                require(false, "evicted batch must not emit entries");
+                return false;
+            };
+            std::string cursor = "0";
+            consume_log_stream("150", cursor, reject_entry);
+            require(cursor == "150", "empty evicted batch advances cursor to latest_seq");
+            cursor = "500";
+            consume_log_stream("150", cursor, reject_entry);
+            require(cursor == "500", "future cursor never regresses on smaller latest_seq");
             WsPeer slow{}; slow.max_out_bytes = 80;
             push_ws_logs(slow, backlog_cmd);
             require(slow.log_cursor == "1" && !slow.closing, "WS leaves undelivered logs for the next batch");

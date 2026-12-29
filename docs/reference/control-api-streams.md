@@ -1,6 +1,6 @@
 # Nexus 控制面流式观测、指标与扩展参考
 
-本文档承接 [HTTP 控制面（核心 REST API）参考](control-api.md)，完整规范活动连接管理与 SSE 连接流（`/v1/connections`）、环形日志流与动态日志级别（`/v1/logs`、`/v1/log-level`）、多路复用 RFC 6455 WebSocket（`/v1/ws`）、OpenMetrics 1.0.0 指标端点（`/metrics`）、可选 Shadowsocks 多用户管理接口（`/ssmapi/*`）以及Web 控制台（`dashboard-root`）。所有路由、鉴权、CORS 与资源限额均遵循 [HTTP 控制面参考 §1–§2](control-api.md#2-鉴权cors限额与错误格式)。
+本文档承接 [HTTP 控制面（核心 REST API）参考](control-api.md)，完整规范活动连接管理与 WebSocket 连接流（`/v1/connections`）、环形日志流与动态日志级别（`/v1/logs`、`/v1/log-level`）、多路复用 RFC 6455 WebSocket（`/v1/ws`）、OpenMetrics 1.0.0 指标端点（`/metrics`）、可选 Shadowsocks 多用户管理接口（`/ssmapi/*`）以及Web 控制台（`dashboard-root`）。所有路由、鉴权、CORS 与资源限额均遵循 [HTTP 控制面参考 §1–§2](control-api.md#2-鉴权cors限额与错误格式)。
 
 > **相关参考**：[HTTP 控制面（核心 REST API）参考](control-api.md) · [KDL 2.0 配置参考](../configuration/spec.md) · [CLI 参考](cli.md) · [本地 IPC (`NEXUS/1`) 参考](ipc.md) · [控制面架构与安全边界](../architecture/control-api.md)
 
@@ -19,7 +19,7 @@
 
 ### `GET /v1/connections` 与 `GET /v1/connections/{id}`
 
-返回当前活动连接分页列表（默认单页最多 `4096` 条，支持 `?cursor=<id>&limit=<n>` 分页，响应顶层含 `connections[]`、`total_active` 与可选 `next_cursor`）或指定数字 ID 的单条连接详情。支持 `GET /v1/connections?stream=1&interval_ms=1000` SSE 实时流（`event: connections`）。
+返回当前活动连接分页列表（默认单页最多 `4096` 条，支持 `?cursor=<id>&limit=<n>` 分页，响应顶层含 `connections[]`、`total_active` 与可选 `next_cursor`）或指定数字 ID 的单条连接详情。
 
 单条连接对象结构：
 
@@ -81,8 +81,7 @@ TUN 与透明 TCP 连接已经选定出站、有上行但尚无下行字节时�
   - `domain=<core|net|tls|quic|dns|route|tun|proxy|control|state>`：模块域过滤。
   - `search=<substr>`：消息子串过滤。
   - `limit=<1..2048>`：单次返回最大条数。
-  - `tail=1` 从匹配记录中选取最近的 `limit` 条，仍按序号递增返回，供日志页首次加载。只用于快照，不能和 `since` 或 `stream` 同用。
-  - `stream=1`（或 `stream=true`）：切换为 SSE 实时流，逐条推送 `event: log\ndata: <单条 entry JSON>\n\n` 并自动推进服务端游标。
+  - `tail=1` 从匹配记录中选取最近的 `limit` 条，仍按序号递增返回，供日志页首次加载。只用于快照，不能和 `since` 同用。
 
 `latest_seq` 是整个环形缓冲区的最新序号。增量分页时，下一次 `since` 使用本页最后一条记录的 `seq`，避免跳过本页之后的匹配项。返回空页时可以将游标推进到 `latest_seq`。
 
@@ -117,7 +116,7 @@ TUN 与透明 TCP 连接已经选定出站、有上行但尚无下行字节时�
 
 ## 3. 多路复用 WebSocket (`GET /v1/ws`)
 
-单 TCP 连接多路复用日志、连接与实时状态流，供桌面端、移动端与 Web 控制台使用，与 SSE 端点完全共存。
+单 TCP 连接多路复用日志、连接与实时状态流，供桌面端、移动端与 Web 控制台使用。
 
 ### 握手与安全校验
 
@@ -139,7 +138,7 @@ TUN 与透明 TCP 连接已经选定出站、有上行但尚无下行字节时�
 | 方向 | 帧内容 | 说明 |
 | --- | --- | --- |
 | Client → Server | `{"type":"auth","token":"<token>"}` | 浏览器首帧鉴权（仅 `pending_auth` 阶段） |
-| Client → Server | `{"type":"subscribe","channels":["logs","connections","metrics"],"since":0,"interval_ms":1000}` | 订阅一个或多个频道，可指定日志起始游标 `since` 与推送间隔 `interval_ms` |
+| Client → Server | `{"type":"subscribe","channels":["logs","connections","metrics","endpoints"],"since":0,"interval_ms":1000}` | 订阅一个或多个频道，可指定日志起始游标 `since` 与推送间隔 `interval_ms` |
 | Client → Server | `{"type":"unsubscribe","channels":["logs"]}` | 动态退订指定频道 |
 | Client → Server | `{"type":"ping"}` | 应用层心跳 |
 | Server → Client | `{"type":"auth_ok"}` | 首帧鉴权通过 |
@@ -147,6 +146,7 @@ TUN 与透明 TCP 连接已经选定出站、有上行但尚无下行字节时�
 | Server → Client | `{"type":"pong"}` | 应用层心跳回复 |
 | Server → Client | `{"type":"log","data":{...}}` | 单条增量日志对象（结构同 `GET /v1/logs` 中 `entries[]` 元素） |
 | Server → Client | `{"type":"connections","data":{"connections":[...]}}` | 活动连接快照（结构同 `GET /v1/connections`） |
+| Server → Client | `{"type":"endpoints","data":{...}}` | 当前端点快照，首次订阅和内容变化时推送 |
 | Server → Client | `{"type":"metrics","data":{...}}` | 运行状态与流量指标快照（结构同 `GET /v1/status`） |
 | Server → Client | `{"type":"error","code":"...","message":"..."}` | 结构化错误回报 |
 

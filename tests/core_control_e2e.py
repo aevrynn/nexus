@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
-import hashlib
 import http.client
 import json
 import os
@@ -18,9 +16,9 @@ import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
+from control_ws import ws_connect, ws_frame, ws_recv
 from e2e_harness import listener_ports
 
-WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 TOKEN = "core-control-e2e-secret-token-2026"
 
 
@@ -202,72 +200,6 @@ def socks5_http_get(socks_port: int, target_ip: str, target_port: int) -> bytes 
         return b"".join(chunks)
 
 
-def ws_frame(opcode: int, payload: bytes) -> bytes:
-    mask = b"\x37\xfa\x21\x3d"
-    hdr = bytearray([0x80 | (opcode & 0x0F)])
-    n = len(payload)
-    if n < 126:
-        hdr.append(0x80 | n)
-    elif n <= 65535:
-        hdr.append(0x80 | 126)
-        hdr.extend(struct.pack("!H", n))
-    else:
-        hdr.append(0x80 | 127)
-        hdr.extend(struct.pack("!Q", n))
-    hdr.extend(mask)
-    return bytes(hdr) + bytes(b ^ mask[i & 3] for i, b in enumerate(payload))
-
-
-def ws_recv(sock: socket.socket, buf: bytearray) -> tuple[int, bytes]:
-    def need(n: int) -> None:
-        while len(buf) < n:
-            chunk = sock.recv(4096)
-            if not chunk:
-                raise EOFError("ws closed")
-            buf.extend(chunk)
-
-    need(2)
-    op, length, pos = buf[0] & 0x0F, buf[1] & 0x7F, 2
-    if length == 126:
-        need(4)
-        length, pos = struct.unpack("!H", buf[2:4])[0], 4
-    elif length == 127:
-        need(10)
-        length, pos = struct.unpack("!Q", buf[2:10])[0], 10
-    need(pos + length)
-    payload = bytes(buf[pos : pos + length])
-    del buf[: pos + length]
-    return op, payload
-
-
-def ws_connect(port: int, path: str, extra: dict[str, str] | None = None) -> tuple[int, socket.socket, bytearray]:
-    key = base64.b64encode(os.urandom(16)).decode("ascii")
-    expected = base64.b64encode(hashlib.sha1((key + WS_GUID).encode("ascii")).digest()).decode("ascii")
-    s = socket.create_connection(("127.0.0.1", port), timeout=5.0)
-    s.settimeout(5.0)
-    hdrs = [
-        f"GET {path} HTTP/1.1", f"Host: 127.0.0.1:{port}",
-        "Upgrade: websocket", "Connection: Upgrade",
-        f"Sec-WebSocket-Key: {key}", "Sec-WebSocket-Version: 13",
-        *(f"{k}: {v}" for k, v in (extra or {}).items()),
-    ]
-    s.sendall(("\r\n".join(hdrs) + "\r\n\r\n").encode("ascii"))
-    buf = bytearray()
-    while b"\r\n\r\n" not in buf:
-        chunk = s.recv(4096)
-        if not chunk:
-            break
-        buf.extend(chunk)
-    end = buf.find(b"\r\n\r\n")
-    lines = bytes(buf[:end]).decode("iso-8859-1").split("\r\n")
-    del buf[: end + 4]
-    status = int(lines[0].split()[1])
-    parsed = {k.lower().strip(): v.strip() for ln in lines[1:] if ":" in ln for k, v in [ln.split(":", 1)]}
-    if status == 101:
-        assert parsed.get("sec-websocket-accept") == expected, (parsed, expected)
-    return status, s, buf
-
-
 async def start_nexus(nexus_bin: Path, cfg: Path, http_port: int, auth: dict[str, str]) -> subprocess.Popen[str]:
     proc = subprocess.Popen([str(nexus_bin), "run", "--config", str(cfg)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     deadline = time.monotonic() + 10.0
@@ -399,19 +331,6 @@ routing {{
             st, _, body = http_req(http_port, "POST", "/v1/outbounds/direct/probe", {**auth, "Content-Type": "application/json"}, pbody)
             assert st == 200 and ("latency_ms" in json.loads(body) or json.loads(body).get("ok") is True), (st, body)
             print("  [PASS] Control REST API (/v1/status, /v1/rules, /v1/dns/query, fakeip/flush, log-level, probe)")
-
-            with socket.create_connection(("127.0.0.1", http_port), timeout=5.0) as sse:
-                sse.settimeout(3.0)
-                sse.sendall(f"GET /v1/logs?stream=1&since=0 HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nAuthorization: Bearer {TOKEN}\r\n\r\n".encode())
-                buf = b""
-                end = time.monotonic() + 3.0
-                while time.monotonic() < end and b"data:" not in buf:
-                    chunk = sse.recv(4096)
-                    if not chunk:
-                        break
-                    buf += chunk
-                assert b"200 OK" in buf and b"text/event-stream" in buf.lower() and b"data:" in buf, buf[:300]
-            print("  [PASS] SSE live streaming (/v1/logs?stream=1)")
 
             st, s_bad, _ = ws_connect(http_port, f"/v1/ws?token={TOKEN}")
             s_bad.close()

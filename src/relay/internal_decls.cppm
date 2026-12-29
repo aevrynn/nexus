@@ -31,6 +31,11 @@ import :relay_pool;
 import :session_interface;
 
 namespace relay {
+    auto start_plugin_tasks(Server&, plugin::Handle const&, std::span<TunnelFactory const>) -> std::shared_ptr<PluginTasks>;
+    auto change_plugin_network(PluginTasks&) noexcept -> void;
+    auto stop_plugin_tasks(PluginTasks&) noexcept -> void;
+    auto plugin_tasks_drained(PluginTasks const&) noexcept -> bool;
+
 #ifdef NEXUS_ENABLE_VLESS
     auto make_vless_inbound_factory(std::string_view certificate, std::string_view key, std::span<std::string const> users, bool vision, std::optional<RealityInbound> reality, std::span<std::string const> names, std::optional<HttpUpgradeTransport> transport = {}, std::optional<GrpcTransport> grpc = {}, std::optional<config::InboundMultiplexConfig> multiplex = {}, InboundTlsRuntime const& tls_rt = {}, std::string_view decryption = {}, std::optional<net::finalmask::Config> finalmask = {}, std::span<std::uint8_t const> user_vision = {})
         -> std::expected<InboundFactory, std::string>;

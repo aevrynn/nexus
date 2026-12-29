@@ -1,6 +1,6 @@
-import type { ConnectionItem, LogEntry, StatusResponse, StreamState } from './types.ts';
+import type { ConnectionItem, EndpointSnapshot, LogEntry, StatusResponse, StreamState } from './types.ts';
 
-export type WsChannel = 'logs' | 'connections' | 'metrics';
+export type WsChannel = 'logs' | 'connections' | 'metrics' | 'endpoints';
 
 export interface WsLike {
   readonly readyState: number;
@@ -18,11 +18,11 @@ export interface ControlWsOptions {
   getSubscribe: () => { channels: WsChannel[]; since?: number; interval_ms?: number };
   onMetrics?: (status: StatusResponse) => void;
   onConnections?: (items: ConnectionItem[]) => void;
+  onEndpoints?: (snapshot: EndpointSnapshot) => void;
   onLog?: (entry: LogEntry) => void;
   onState: (state: StreamState) => void;
   onError?: (err: string, code?: string) => void;
   onUnauthorized?: () => void;
-  onFallback?: () => void;
   onRecovered?: () => void;
   createSocket?: (url: string) => WsLike;
   baseBackoffMs?: number;
@@ -155,8 +155,7 @@ export class ControlWsClient {
     this.subscribedChannels.clear();
     this.clearTimers();
     this.closeSocket('transport lost');
-    this.setState('connecting');
-    this.opts.onFallback?.();
+    this.setState('offline');
     this.scheduleReconnect();
   }
 
@@ -206,7 +205,7 @@ export class ControlWsClient {
     try { msg = JSON.parse(raw) as Record<string, unknown>; } catch { return; }
     if (!msg || typeof msg !== 'object') return;
     const kind = typeof msg.type === 'string' ? msg.type : '';
-    if (kind === 'pong' || kind === 'metrics' || kind === 'connections' || kind === 'log') {
+    if (kind === 'pong' || kind === 'metrics' || kind === 'connections' || kind === 'endpoints' || kind === 'log') {
       this.received = true;
       this.backoffMs = this.baseBackoffMs;
     }
@@ -226,6 +225,13 @@ export class ControlWsClient {
       if (!this.authenticated) { this.markLive(gen); this.syncIfChannelsChanged(); }
       const payload = msg.data as { connections?: ConnectionItem[] };
       if (this.subscribedChannels.has('connections')) this.opts.onConnections?.(Array.isArray(payload.connections) ? payload.connections : []);
+    } else if (kind === 'endpoints' && msg.data && typeof msg.data === 'object') {
+      if (!this.authenticated) { this.markLive(gen); this.syncIfChannelsChanged(); }
+      const snapshot = msg.data as EndpointSnapshot;
+      if (this.subscribedChannels.has('endpoints') && typeof snapshot.instance === 'string' &&
+          typeof snapshot.control_generation === 'string' && Array.isArray(snapshot.endpoints)) {
+        this.opts.onEndpoints?.(snapshot);
+      }
     } else if (kind === 'log' && msg.data && typeof msg.data === 'object') {
       if (!this.authenticated) { this.markLive(gen); this.syncIfChannelsChanged(); }
       if (this.subscribedChannels.has('logs')) this.opts.onLog?.(msg.data as LogEntry);
@@ -242,7 +248,7 @@ export class ControlWsClient {
     const factory =
       this.opts.createSocket ??
       (typeof WebSocket !== 'undefined' ? (u: string) => new WebSocket(u) as unknown as WsLike : null);
-    if (!factory) { this.opts.onFallback?.(); return; }
+    if (!factory) { this.setState('offline'); return; }
 
     const gen = ++this.connGen;
     this.authenticated = false;
@@ -250,7 +256,7 @@ export class ControlWsClient {
     try {
       sock = factory((this.opts.buildUrl ?? buildControlWsUrl)());
     } catch {
-      this.opts.onFallback?.();
+      this.setState('offline');
       this.scheduleReconnect();
       return;
     }

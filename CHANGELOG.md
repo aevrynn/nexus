@@ -4,6 +4,12 @@ All notable changes to Nexus are documented in this file.
 
 ## Unreleased
 
+- Remove control-plane SSE. Use /v1/ws for metrics, connections, logs and endpoint updates. HTTP snapshot and mutation routes remain available.
+
+- Add endpoint event streams, shared exit views, cancellable peer probes and idle connection cleanup to the plugin interface. The dashboard shows actions advertised by each endpoint.
+- Add worker-scoped asynchronous plugin timers and local bootstrap DNS.
+- Load Trojan, WireGuard, Tailscale and the TUIC and Hysteria 2 client factories on demand in Linux packages.
+
 - Expose reusable host AEAD contexts, HKDF-SHA256 and memory cleansing to C plugins.
 - Use Full LTO at -O3 for glibc releases without a Linux training build.
 - Reduce per-handshake allocations and batch endpoint send bookkeeping.

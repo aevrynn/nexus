@@ -4,7 +4,6 @@ import { customElement, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import {
   copyTextSafe,
-  createLogsStream,
   formatErrorMessage,
   formatLogDomain,
   formatTimestampNs,
@@ -13,7 +12,6 @@ import {
 } from '../api.ts';
 import { icons } from '../icons.ts';
 import { onLocaleChange, t } from '../i18n.ts';
-import type { ManagedStream } from '../sse.ts';
 import { appStore } from '../store.ts';
 import { sharedStyles } from '../styles.ts';
 import {
@@ -48,7 +46,6 @@ export class NexusLogsPage extends LitElement {
   @state() private toast = '';
   @state() private toastKind: 'ok' | 'err' = 'ok';
 
-  private stream: ManagedStream<LogEntry> | null = null;
   private releaseLogsChannel: (() => void) | null = null;
   private pendingEntries: LogEntry[] = [];
   private seenSeq = new Set<number>();
@@ -71,7 +68,6 @@ export class NexusLogsPage extends LitElement {
           this.appendEntry(entry);
         }
       }),
-      appStore.subscribe(() => this.syncTransport(), 'transport-change'),
       appStore.subscribe(() => { if (!this.paused) void this.reloadStream(); }, 'refresh'),
       appStore.subscribe(() => this.resetSession(), 'session-reset'),
       onLocaleChange(() => this.requestUpdate()),
@@ -79,16 +75,10 @@ export class NexusLogsPage extends LitElement {
     void this.reloadStream();
   }
 
-  private stopStream(): void {
-    this.stream?.stop();
-    this.stream = null;
-  }
-
   private cancelReload(): void {
     this.reloadToken++;
     this.snapshot?.abort();
     this.snapshot = undefined;
-    this.stopStream();
     if (this.searchTimer !== null) { clearTimeout(this.searchTimer); this.searchTimer = null; }
   }
 
@@ -110,31 +100,6 @@ export class NexusLogsPage extends LitElement {
     this.resetSession();
     for (const u of this.unsubs) u();
     this.unsubs = [];
-  }
-
-  private getFilterParams() {
-    return {
-      level: this.level === 'all' ? undefined : this.level,
-      domain: this.domain === 'all' ? undefined : this.domain,
-      search: this.search.trim() || undefined,
-      since: this.latestSeq > 0 ? this.latestSeq : undefined,
-    };
-  }
-
-  private syncTransport(): void {
-    if (this.paused || this.snapshot || this.searchTimer !== null || !appStore.shouldUseSseFallback) { this.stopStream(); return; }
-    if (!this.stream && this.isConnected) this.startFallbackSse(this.reloadToken);
-  }
-
-  private startFallbackSse(token: number): void {
-    this.stopStream();
-    this.stream = createLogsStream(
-      () => this.getFilterParams(),
-      (entry) => { if (!this.paused && token === this.reloadToken) this.appendEntry(entry); },
-      (resp) => { if (!this.paused && token === this.reloadToken) this.applySnapshot(resp.entries ?? [], resp.latest_seq ?? 0); },
-      () => {}, () => {},
-    );
-    this.stream.start();
   }
 
   private async reloadStream(): Promise<void> {
@@ -169,7 +134,6 @@ export class NexusLogsPage extends LitElement {
     if (!this.releaseLogsChannel && !this.paused) {
       this.releaseLogsChannel = appStore.acquireChannel('logs', this.latestSeq);
     }
-    this.syncTransport();
   }
 
   private pruneSeenSeq(kept: LogEntry[], extra: LogEntry[] = []): void {
@@ -188,28 +152,6 @@ export class NexusLogsPage extends LitElement {
     this.pendingCount = 0;
     this.seenSeq = new Set(kept.map((e) => e.seq));
     this.latestSeq = maxSeq;
-    this.entries = kept;
-    this.scrollToBottom();
-  }
-
-  private applySnapshot(items: LogEntry[], latest: number): void {
-    if (!items.length) this.latestSeq = Math.max(this.latestSeq, latest);
-    const fresh: LogEntry[] = [];
-    for (const item of items) {
-      if (this.seenSeq.has(item.seq)) continue;
-      this.seenSeq.add(item.seq);
-      if (item.seq > this.latestSeq) this.latestSeq = item.seq;
-      fresh.push(item);
-    }
-    if (fresh.length === 0) return;
-    if (!this.autoScroll) {
-      this.pendingEntries = mergeLogEntries(this.pendingEntries, fresh, MAX_ENTRIES);
-      this.pendingCount = this.pendingEntries.length;
-      this.pruneSeenSeq(this.entries, this.pendingEntries);
-      return;
-    }
-    const kept = mergeLogEntries(this.entries, fresh, MAX_ENTRIES);
-    this.pruneSeenSeq(kept);
     this.entries = kept;
     this.scrollToBottom();
   }

@@ -5,7 +5,6 @@ type StoreEvent =
   | 'refresh'
   | 'session-reset'
   | 'auth-required'
-  | 'transport-change'
   | 'navigate'
   | 'open-palette'
   | 'open-auth'

@@ -27,9 +27,10 @@ export namespace cli {
             if (auto snap=cli::compile_route_snapshot(*cfg,routes,in.name); !snap) return std::unexpected(snap.error());
         }
         if (load_local_plugins) {
+            relay::plugin::EndpointProfiles profiles;
             for (auto const& ep : cfg->endpoints) {
                 if (auto p = std::get_if<config::PluginEndpoint>(&ep.config))
-                    if (auto loaded = relay::plugin::load_endpoint(p->spec); !loaded)
+                    if (auto loaded = profiles.load(ep.name, *p); !loaded)
                         return std::unexpected(ep.name + ": " + loaded.error());
             }
             for (auto const& in : cfg->inbounds) {

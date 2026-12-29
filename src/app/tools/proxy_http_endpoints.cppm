@@ -16,7 +16,7 @@ export namespace cli::run_detail {
         ControlOperations& operations, std::string_view instance, relay::SharedOutboundsHandle table)
         -> std::expected<std::string, std::string> {
         if (!admin) return std::unexpected("permission-denied");
-        if (args.size() != 6) return std::unexpected("invalid-action");
+        if (args.size() != 6 && args.size() != 7) return std::unexpected("invalid-action");
         if (operations.pending()) return std::unexpected("reload-busy");
         if (args[3] != operations.resolve_instance(instance)) return std::unexpected("stale-instance");
         if (args[4] != std::to_string(operations.generation())) return std::unexpected("stale-generation");
@@ -28,7 +28,7 @@ export namespace cli::run_detail {
         if (table) for (auto const& monitor : table->endpoint_monitors()) {
             if (monitor.name != args[1]) continue;
             if (!monitor.command) return std::unexpected("action-unavailable");
-            auto result = monitor.command(args[2], revision);
+            auto result = monitor.command(args[2], revision, args.size() == 7 ? args[6] : std::string_view{});
             if (!result) return std::unexpected(std::move(result.error()));
             operations.published();
             operations.record(ControlOperations::EventKind::endpoint_action);
@@ -121,6 +121,8 @@ namespace cli::run_detail {
                 if (!status.failed)
                     for (auto action : monitors.front().actions) item.actions.emplace_back(action);
                 item.pending = status.pending;
+                item.exits = std::move(status.exits);
+                item.selected_exit = std::move(status.selected_exit);
                 monitors = monitors.subspan(1);
                 item.needs_login = status.needs_login;
                 item.state = status.failed ? "failed" : status.reporting_error ? "degraded" :

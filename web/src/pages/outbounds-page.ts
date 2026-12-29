@@ -1,4 +1,5 @@
 import { listPage, pageControls } from '../components/list-page.ts';
+import { EndpointActions } from './endpoint-actions.ts';
 import { probeMembers } from './probe-task.ts';
 import { LitElement, html, css } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
@@ -83,6 +84,8 @@ export class NexusOutboundsPage extends LitElement {
   @state() private progress = '';
   private actions = new AbortController();
   private refreshRequest?: AbortController;
+  private endpointActions = new EndpointActions(this, rows => { this.explicitEndpoints = rows; },
+    message => { this.toast = message; this.toastKind = 'err'; });
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -100,9 +103,11 @@ export class NexusOutboundsPage extends LitElement {
     this.refreshRequest?.abort();
     this.cancelProbe();
     this.actions.abort();
+    this.endpointActions.stop();
     this.actions = new AbortController();
     this.page = 0;
     this.groups = [];
+    this.activeGroup = '';
     this.explicitEndpoints = [];
     this.liveProbes = new Map();
     this.probingNodes = new Set();
@@ -127,7 +132,7 @@ export class NexusOutboundsPage extends LitElement {
       const resp = await nexusApi.groups(signal);
       if (signal.aborted) return;
       this.groups = resp.groups ?? [];
-      this.explicitEndpoints = resp.endpoints ?? [];
+      if (this.activeGroup !== ENDPOINTS_VIEW) this.explicitEndpoints = resp.endpoints ?? [];
       appStore.cacheOverview(resp);
       const allEndpoints = collectDetectedEndpoints(this.groups, this.explicitEndpoints);
       const validSelection =
@@ -251,6 +256,7 @@ export class NexusOutboundsPage extends LitElement {
   private view?: ReturnType<typeof buildOutboundView>;
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
+    if (changed.has('activeGroup')) this.endpointActions.watch(this.activeGroup === ENDPOINTS_VIEW);
     const filters = ['activeGroup', 'search', 'sortOrder', 'categoryFilter'].some(k => changed.has(k));
     if (filters) this.page = 0;
     if (filters || changed.has('groups') || changed.has('explicitEndpoints') || changed.has('liveProbes')) this.view = undefined;
@@ -367,6 +373,7 @@ export class NexusOutboundsPage extends LitElement {
                     liveProbes: this.liveProbes,
                     probingNodes: this.probingNodes,
                     onSearch: (val) => { this.search = val; },
+                    actions: ep => this.endpointActions.render(ep),
                     onProbe: (ep) => void this.runProbe(endpointLabel(ep), [ep.name]),
                   })
                 : group

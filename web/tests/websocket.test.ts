@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ManagedStream } from '../src/sse.ts';
 import { AppStore } from '../src/store.ts';
 import { buildControlWsUrl, ControlWsClient, type WsChannel, type WsLike } from '../src/ws.ts';
 
@@ -123,10 +122,9 @@ test('ControlWsClient performs first-frame auth -> auth_ok -> subscribe and disp
   assert.ok(states.includes('live'));
 });
 
-test('ControlWsClient handles 4401 auth rejection and triggers graceful SSE fallback on disconnect', () => {
+test('ControlWsClient distinguishes auth rejection from a lost connection', () => {
   let sock: MockWebSocket | null = null;
   let unauthCount = 0;
-  let fallbackCount = 0;
   const states: string[] = [];
 
   const client = new ControlWsClient({
@@ -135,7 +133,6 @@ test('ControlWsClient handles 4401 auth rejection and triggers graceful SSE fall
     getSubscribe: () => ({ channels: ['metrics'], since: 0, interval_ms: 1000 }),
     onState: (s) => states.push(s),
     onUnauthorized: () => unauthCount++,
-    onFallback: () => fallbackCount++,
     createSocket: () => {
       sock = new MockWebSocket();
       return sock;
@@ -144,18 +141,15 @@ test('ControlWsClient handles 4401 auth rejection and triggers graceful SSE fall
     pingIntervalMs: 0,
   });
 
-  // Case 1: Close 4401 triggers unauthorized without SSE fallback
   client.start();
   sock!.triggerOpen();
   sock!.triggerClose(4401, 'unauthorized');
   assert.equal(unauthCount, 1);
-  assert.equal(fallbackCount, 0);
   assert.equal(states[states.length - 1], 'unauthorized');
 
-  // Case 2: Restart and fail upgrade (1006) -> invokes SSE fallback
   client.restart();
   sock!.triggerClose(1006, 'upgrade rejected');
-  assert.equal(fallbackCount, 1);
+  assert.equal(states.at(-1), 'offline');
   client.stop();
 });
 
@@ -199,7 +193,7 @@ test('ControlWsClient empty-token mode resyncs channels acquired between onopen 
   client.stop();
 });
 
-test('AppStore emits transport-change on WS live and 4401 and gates SSE fallback cleanly', () => {
+test('AppStore waits for metrics before showing live and clears session data on 4401', () => {
   const origWs = globalThis.WebSocket;
   const origFetch = globalThis.fetch;
   const sockets: MockWebSocket[] = [];
@@ -215,21 +209,13 @@ test('AppStore emits transport-change on WS live and 4401 and gates SSE fallback
     new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
 
   const store = new AppStore();
-  let transportEvents = 0;
-  store.subscribe(() => transportEvents++, 'transport-change');
 
   try {
     store.start();
-    // Connecting phase: MUST NOT trigger SSE fallback
-    assert.equal(store.shouldUseSseFallback, false);
     assert.equal(sockets.length, 1);
 
-    // WS opens + subscribed -> emits transport-change even though streamTransport started as 'ws'
     sockets[0].triggerOpen();
     sockets[0].triggerMessage({ type: 'subscribed', channels: ['metrics'] });
-    assert.equal(store.wsLive, true);
-    assert.equal(store.shouldUseSseFallback, false);
-    assert.equal(transportEvents, 1);
     assert.equal(store.displayStreamState, 'connecting');
     assert.equal(store.connected, false);
 
@@ -242,7 +228,6 @@ test('AppStore emits transport-change on WS live and 4401 and gates SSE fallback
     assert.equal(store.latestEndpoints.length, 1);
     assert.equal(store.history.length, 1);
 
-    // Close 4401 -> emits transport-change, marks authRequired, and MUST NOT enable SSE fallback
     sockets[0].triggerClose(4401, 'unauthorized');
     assert.equal(store.authRequired, true);
     assert.equal(store.connected, false);
@@ -251,13 +236,54 @@ test('AppStore emits transport-change on WS live and 4401 and gates SSE fallback
     assert.equal(store.restartRequired, false);
     assert.deepEqual(store.history, []);
     assert.deepEqual(store.latestEndpoints, []);
-    assert.equal(store.shouldUseSseFallback, false);
-    assert.equal(transportEvents, 2);
   } finally {
     store.stop();
     globalThis.WebSocket = origWs;
     globalThis.fetch = origFetch;
   }
+});
+
+test('endpoint subscriptions survive reconnect and ignore stale or unsubscribed frames', (ctx) => {
+  ctx.mock.timers.enable({ apis: ['setTimeout'] });
+  const sockets: MockWebSocket[] = [];
+  ctx.mock.method(globalThis, 'WebSocket', function () {
+    const socket = new MockWebSocket();
+    sockets.push(socket);
+    return socket;
+  });
+  ctx.mock.method(globalThis, 'fetch', async (path: string) => {
+    assert.equal(path, '/v1/mode');
+    return Response.json({});
+  });
+  const store = new AppStore();
+  ctx.after(() => store.stop());
+  const generations: string[] = [];
+  const release = store.watchEndpoints(snapshot => generations.push(snapshot.control_generation));
+  store.start();
+  const first = sockets[0];
+  const frame = (generation: string) => ({
+    type: 'endpoints', data: { instance: 'nx', control_generation: generation, endpoints: [{ name: 'vpn' }] },
+  });
+  first.triggerOpen();
+  assert.deepEqual(JSON.parse(first.sent[0]).channels, ['metrics', 'endpoints']);
+  first.triggerMessage(frame('1'));
+  assert.equal(store.latestEndpoints[0].name, 'vpn');
+  const late = first.onmessage!;
+  first.triggerClose();
+  assert.equal(store.displayStreamState, 'offline');
+  ctx.mock.timers.tick(1000);
+  const next = sockets[1];
+  next.triggerOpen();
+  assert.deepEqual(JSON.parse(next.sent[0]).channels, ['metrics', 'endpoints']);
+  next.triggerMessage({ type: 'subscribed' });
+  next.triggerMessage({ type: 'endpoints', data: { endpoints: [] } });
+  next.triggerMessage(frame('2'));
+  late({ data: JSON.stringify(frame('1')) });
+  release();
+  assert.deepEqual(JSON.parse(next.sent[1]), { type: 'unsubscribe', channels: ['endpoints'] });
+  next.triggerMessage({ type: 'endpoints', data: { ...frame('3').data, endpoints: [] } });
+  assert.deepEqual(generations, ['1', '2']);
+  assert.equal(store.latestEndpoints[0].name, 'vpn');
 });
 
 test('manual refresh preserves newer stream data and resets counters on instance changes', async (ctx) => {
@@ -300,7 +326,7 @@ test('lost websocket handshake and missing pong recover once, ignoring the previ
   const client = new ControlWsClient({
     getToken: () => '', getSubscribe: () => ({ channels: ['metrics'] }),
     createSocket: () => { const s = new MockWebSocket(); sockets.push(s); return s; },
-    onState: () => {}, onFallback: () => counts.lost++, onMetrics: () => counts.delivered++,
+    onState: (state) => { if (state === 'offline') counts.lost++; }, onMetrics: () => counts.delivered++,
     handshakeTimeoutMs: 100, pingIntervalMs: 50, baseBackoffMs: 1000,
   });
   ctx.after(() => client.stop());
@@ -333,13 +359,13 @@ test('lost websocket handshake and missing pong recover once, ignoring the previ
   assert.equal(sockets.length, 2);
 });
 
-test('a write error triggers fallback without waiting for a close event', (ctx) => {
+test('a write error marks the socket offline without waiting for a close event', (ctx) => {
   const socket = new MockWebSocket();
   const seen: string[] = [];
   const client = new ControlWsClient({
     createSocket: () => socket,
     getToken: () => '', getSubscribe: () => ({ channels: ['metrics'] }),
-    onState: () => {}, onFallback: () => seen.push('sse'),
+    onState: (state) => seen.push(state),
   });
   ctx.after(() => client.stop());
   client.start();
@@ -347,34 +373,7 @@ test('a write error triggers fallback without waiting for a close event', (ctx) 
   socket.send = () => { throw new Error('network lost'); };
   socket.triggerOpen();
   lateClose({ code: 1006 });
-  assert.deepEqual(seen, ['sse']);
-});
-
-test('SSE watchdog aborts a stalled connection and stops its fallback on teardown', async (ctx) => {
-  ctx.mock.timers.enable({ apis: ['setTimeout'] });
-  const pending = Promise.withResolvers<Response>();
-  const requests: AbortSignal[] = [];
-  ctx.mock.method(globalThis, 'fetch', (_path: string, init: RequestInit) => {
-    requests.push(init.signal!);
-    return pending.promise;
-  });
-  const polls: AbortSignal[] = [];
-  const stream = new ManagedStream<string>({
-    buildUrl: () => '/events', getToken: () => '', parseFrame: frame => frame.data,
-    onData: () => assert.fail('stale event'), onState: () => {}, idleTimeoutMs: 10,
-    pollFallback: async (signal) => { polls.push(signal); },
-  });
-  stream.start();
-  ctx.mock.timers.tick(10);
-  assert.equal(requests[0].aborted, true);
-  assert.equal(polls.length, 1);
-  stream.stop();
-  assert.equal(polls[0].aborted, true);
-  pending.resolve(new Response(null, { status: 401 }));
-  await pending.promise;
-  ctx.mock.timers.tick(15_000);
-  assert.equal(requests.length, 1);
-  assert.equal(polls.length, 1);
+  assert.deepEqual(seen, ['offline']);
 });
 
 test('visibility, page cache and network changes replace a stale socket exactly once', (ctx) => {

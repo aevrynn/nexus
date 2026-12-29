@@ -489,7 +489,7 @@ namespace {
 
 int main() {
     test_171a_shared_io_context();
-    test_171b_control_http_lazy_and_sse();
+    test_171b_control_http_lazy_and_ws();
     test_171c_tun_engine_bridge_and_wait();
     test_171d_direct_wait_and_l3_mux();
     test_guarded_reload();

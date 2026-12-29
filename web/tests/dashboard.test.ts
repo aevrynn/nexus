@@ -6,24 +6,23 @@ import test from 'node:test';
 import {
   buildDnsQueryUrl,
   buildLogsQuery,
-  createStatusStream,
+  nexusApi,
   formatBytes,
   formatDuration,
   getLatencyTier,
   followOperation,
 } from '../src/api.ts';
 import { getLocale, setLocale, t, toggleLocale } from '../src/i18n.ts';
-import { ManagedStream, SseParser } from '../src/sse.ts';
 import { AppStore } from '../src/store.ts';
-test('SseParser parses split chunks, CRLF, keepalive comments, and multiline data', () => {
-  const parser = new SseParser();
-  const f1 = parser.push(': keepalive\r\n\r\nevent: status\r\ndata: {"state":');
-  assert.equal(f1.length, 0);
 
-  const f2 = parser.push('"running"}\r\n\r\nevent: log\ndata: line1\ndata: line2\n\n');
-  assert.equal(f2.length, 2);
-  assert.deepEqual(f2[0], { event: 'status', data: '{"state":"running"}', id: undefined });
-  assert.deepEqual(f2[1], { event: 'log', data: 'line1\nline2', id: undefined });
+test('endpoint snapshots use a plain HTTP GET and retain generation precision', async (ctx) => {
+  const snapshot = { instance: 'nx', control_generation: '18446744073709551615', endpoints: [] };
+  ctx.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {
+    assert.equal(path, '/v1/endpoints');
+    assert.equal(init.method ?? 'GET', 'GET');
+    return Response.json(snapshot);
+  });
+  assert.deepEqual(await nexusApi.endpoints(), snapshot);
 });
 
 test('buildDnsQueryUrl and buildLogsQuery encode query parameters cleanly without tokens', () => {
@@ -31,13 +30,12 @@ test('buildDnsQueryUrl and buildLogsQuery encode query parameters cleanly withou
   assert.equal(dnsUrl, '/v1/dns/query?name=example.com&type=HTTPS&server=cf-doh');
   assert.equal(dnsUrl.includes('token='), false);
 
-  const logsUrl = buildLogsQuery({ level: 'warn', domain: 'route', search: 'foo bar', since: 42 }, true);
-  assert.equal(logsUrl, '/v1/logs?stream=1&level=warn&domain=route&search=foo%20bar&since=42');
+  const logsUrl = buildLogsQuery({ level: 'warn', domain: 'route', search: 'foo bar', since: 42 });
+  assert.equal(logsUrl, '/v1/logs?level=warn&domain=route&search=foo%20bar&since=42&limit=250');
   assert.equal(logsUrl.includes('+'), false);
   assert.equal(logsUrl.includes('token='), false);
   assert.equal(buildLogsQuery({ tail: true }), '/v1/logs?tail=1&limit=250');
   assert.equal(buildLogsQuery({ tail: true, since: 10 }), '/v1/logs?since=10&limit=250');
-  assert.equal(buildLogsQuery({ tail: true }, true), '/v1/logs?stream=1');
 });
 
 test('formatters and 5-tier latency classification match design thresholds', () => {
@@ -64,200 +62,6 @@ test('i18n toggles locales and interpolates parameters cleanly', () => {
   assert.equal(getLocale(), 'zh');
   assert.equal(t('overview.flushedFakeip', { count: 7 }), '已清空 FakeIP (7)');
   setLocale('en');
-});
-
-test('ManagedStream sends Bearer header only (never query token) and handles 401 cleanly', async () => {
-  const originalFetch = globalThis.fetch;
-  const seenUrls: string[] = [];
-  let seenAuth = '';
-  let unauthCalls = 0;
-
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    seenUrls.push(String(input));
-    const h = new Headers(init?.headers);
-    seenAuth = h.get('Authorization') ?? '';
-    return new Response('{"error":{"code":"unauthorized","message":"bad"}}', {
-      status: 401,
-      headers: { 'content-type': 'application/json' },
-    });
-  }) as typeof fetch;
-
-  try {
-    const states: string[] = [];
-    const stream = new ManagedStream<string>({
-      buildUrl: () => '/v1/status?stream=1&interval_ms=1500',
-      getToken: () => 'secret-demo-token',
-      parseFrame: (f) => f.data,
-      onData: () => {},
-      onState: (s) => states.push(s),
-      onUnauthorized: () => {
-        unauthCalls++;
-      },
-      pollFallback: async () => {},
-    });
-    stream.start();
-    await new Promise((r) => setTimeout(r, 30));
-    stream.stop();
-
-    assert.equal(seenUrls.length, 1);
-    assert.equal(seenUrls[0].includes('token='), false);
-    assert.equal(seenAuth, 'Bearer secret-demo-token');
-    assert.equal(unauthCalls, 1);
-    assert.ok(states.includes('unauthorized'));
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
-});
-
-test('ManagedStream delivers SSE frames and falls back to polling when SSE is unavailable', async () => {
-  const originalFetch = globalThis.fetch;
-  let mode: 'sse' | 'fail' = 'sse';
-  const received: Array<{ state: string }> = [];
-  let pollCount = 0;
-
-  globalThis.fetch = (async () => {
-    if (mode === 'fail') {
-      return new Response('unavailable', { status: 503, headers: { 'content-type': 'text/plain' } });
-    }
-    const encoder = new TextEncoder();
-    const body = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(encoder.encode('event: status\ndata: {"state":"running"}\n\n'));
-        controller.close();
-      },
-    });
-    mode = 'fail';
-    return new Response(body, {
-      status: 200,
-      headers: { 'content-type': 'text/event-stream; charset=utf-8' },
-    });
-  }) as typeof fetch;
-
-  try {
-    const states: string[] = [];
-    const stream = new ManagedStream<{ state: string }>({
-      buildUrl: () => '/v1/status?stream=1',
-      getToken: () => '',
-      parseFrame: (f) => (f.event === 'status' ? (JSON.parse(f.data) as { state: string }) : null),
-      onData: (item) => received.push(item),
-      onState: (s) => states.push(s),
-      pollFallback: async () => {
-        pollCount++;
-      },
-      pollIntervalMs: 50,
-      baseBackoffMs: 200,
-    });
-    stream.start();
-    await new Promise((r) => setTimeout(r, 80));
-    stream.stop();
-
-    assert.deepEqual(received, [{ state: 'running' }]);
-    assert.ok(states.includes('live'));
-    assert.ok(pollCount >= 1);
-    assert.ok(states.includes('polling'));
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
-});
-
-test('ManagedStream restart ignores stale connection aborts via connGen guard', async () => {
-  const originalFetch = globalThis.fetch;
-  let call = 0;
-  const received: string[] = [];
-
-  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
-    const idx = ++call;
-    if (idx === 1) {
-      await new Promise((r) => setTimeout(r, 40));
-      if (init?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-    }
-    const encoder = new TextEncoder();
-    const body = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(encoder.encode(`event: status\ndata: "conn-${idx}"\n\n`));
-      },
-    });
-    return new Response(body, {
-      status: 200,
-      headers: { 'content-type': 'text/event-stream; charset=utf-8' },
-    });
-  }) as typeof fetch;
-
-  try {
-    const states: string[] = [];
-    const stream = new ManagedStream<string>({
-      buildUrl: () => '/v1/status?stream=1',
-      getToken: () => '',
-      parseFrame: (f) => JSON.parse(f.data) as string,
-      onData: (item) => received.push(item),
-      onState: (s) => states.push(s),
-      pollFallback: async () => {},
-    });
-    stream.start();
-    stream.restart();
-    await new Promise((r) => setTimeout(r, 70));
-    stream.stop();
-
-    assert.deepEqual(received, ['conn-2']);
-    assert.equal(states[states.length - 1], 'live');
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
-});
-
-test('status fallback cancels the in-flight poll on stop and discards late responses', async (ctx) => {
-  const started = Promise.withResolvers<AbortSignal>();
-  const late = Promise.withResolvers<Response>();
-  ctx.mock.method(globalThis, 'fetch', async (input: string, init: RequestInit) => {
-    if (input.includes('stream=1')) return new Response(null, { status: 503 });
-    started.resolve(init.signal!);
-    return late.promise;
-  });
-  const events: string[] = [];
-  const stream = createStatusStream((s) => events.push(s.instance), (state) => events.push(state));
-  ctx.after(() => stream.stop());
-  stream.start();
-  const signal = await started.promise;
-  stream.stop();
-  assert.equal(signal.aborted, true);
-  late.resolve(Response.json({ instance: 'old' }));
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  assert.deepEqual(events, []);
-});
-
-test('polling never overlaps a pending request and stops when SSE recovers', async (ctx) => {
-  const started = Promise.withResolvers<void>();
-  const late = Promise.withResolvers<void>();
-  const recovered = Promise.withResolvers<void>();
-  let attempts = 0;
-  let polls = 0;
-  let active: AbortSignal | undefined;
-  ctx.mock.method(globalThis, 'fetch', async () => {
-    if (++attempts === 1) return new Response(null, { status: 503 });
-    return new Response(new ReadableStream(), { headers: { 'content-type': 'text/event-stream' } });
-  });
-  const stream = new ManagedStream({
-    buildUrl: () => '/test',
-    getToken: () => '',
-    onData: () => {},
-    onState: (state) => { if (state === 'live') recovered.resolve(); },
-    parseFrame: () => null,
-    pollFallback: async (signal) => {
-      polls++;
-      active = signal;
-      started.resolve();
-      await late.promise;
-    },
-    pollIntervalMs: 1,
-    baseBackoffMs: 15,
-  });
-  ctx.after(() => stream.stop());
-  stream.start();
-  await started.promise;
-  await recovered.promise;
-  late.resolve();
-  assert.equal(polls, 1);
-  assert.equal(active?.aborted, true);
 });
 
 test('mode changes serialize writes, ignore older reads and recover from failed writes', async (ctx) => {

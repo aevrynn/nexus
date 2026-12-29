@@ -170,6 +170,7 @@ def verify_debs(core_deb: Path | None, desktop_deb: Path | None, tools_deb: Path
             "/usr/include/nexus/protocol_plugin.h",
             "/usr/include/nexus/protocol_buffer.h",
             "/usr/include/nexus/protocol_datagram.h",
+            "/usr/include/nexus/protocol_runtime.h",
             "/usr/lib/sysusers.d/nexus.conf",
             "/usr/lib/systemd/system/nxd.service",
             "/usr/lib/systemd/system/nxd@.service",

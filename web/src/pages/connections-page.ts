@@ -3,7 +3,6 @@ import { LitElement, html } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import {
-  createConnectionsStream,
   formatErrorMessage,
   nexusApi,
   type ConnectionItem,
@@ -11,7 +10,6 @@ import {
 import { disconnectSelection } from './connection-actions.ts';
 import { icons } from '../icons.ts';
 import { onLocaleChange, t } from '../i18n.ts';
-import type { ManagedStream } from '../sse.ts';
 import { appStore } from '../store.ts';
 import { sharedStyles } from '../styles.ts';
 import {
@@ -42,7 +40,6 @@ export class NexusConnectionsPage extends LitElement {
   @state() private toast = '';
   @state() private toastKind: 'ok' | 'err' = 'ok';
 
-  private stream: ManagedStream<ConnectionItem[]> | null = null;
   private drawerOriginId = '';
   private unsubs: (() => void)[] = [];
 
@@ -56,22 +53,18 @@ export class NexusConnectionsPage extends LitElement {
       appStore.onWsConnections((items) => {
         if (!this.paused) this.applyConnections(items);
       }),
-      appStore.subscribe(() => this.syncTransport(), 'transport-change'),
       appStore.subscribe(() => this.resetSession(), 'session-reset'),
       appStore.subscribe(() => this.requestUpdate(), 'change'),
       appStore.subscribe(() => void this.refreshOnce(), 'refresh'),
       onLocaleChange(() => this.requestUpdate()),
     );
     window.addEventListener('keydown', this.handleWindowKeydown);
-    this.syncTransport();
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
     this.resetSession();
     window.removeEventListener('keydown', this.handleWindowKeydown);
-    this.stream?.stop();
-    this.stream = null;
     for (const u of this.unsubs) u();
     this.unsubs = [];
   }
@@ -122,30 +115,6 @@ export class NexusConnectionsPage extends LitElement {
         match?.focus();
       });
     }
-  }
-
-  private syncTransport(): void {
-    if (!appStore.shouldUseSseFallback) {
-      this.stream?.stop();
-      this.stream = null;
-      return;
-    }
-    if (!this.stream) {
-      this.startStream();
-    }
-  }
-
-  private startStream(): void {
-    this.stream?.stop();
-    this.stream = createConnectionsStream(
-      (items) => {
-        if (!this.paused) this.applyConnections(items);
-      },
-      () => {},
-      () => {},
-      2000,
-    );
-    this.stream.start();
   }
 
   private async refreshOnce(): Promise<void> {

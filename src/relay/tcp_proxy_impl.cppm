@@ -363,6 +363,7 @@ namespace relay::tcp_proxy_detail {
                     session, context, *borrowed, detour, relay_local);
             },
             std::nullopt, config.tcp_options.configured()};
+        factory.plugin_profile = borrowed->plugin_profile;
         factory.packet_dual_family = config.udp;
         factory.pinned_egress = PinnedEgress::from(config.tcp_options.binding);
         outbounds.push_back(std::move(factory));

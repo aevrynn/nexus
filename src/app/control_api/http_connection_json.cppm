@@ -131,6 +131,11 @@ export namespace control_api::http_detail {
                 out += ",\"actions\":";
                 append_string_array_json(out, e.actions);
             }
+            if (!e.exits.empty()) {
+                out += ",\"exits\":";
+                append_string_array_json(out, e.exits);
+                append_optional_text(out, ",\"selected_exit\":", e.selected_exit);
+            }
             if (e.pending) out += ",\"pending\":true";
             if (e.network_revision) append_json_number(out, ",\"network_revision\":", *e.network_revision);
             if (e.peers) append_json_number(out, ",\"peers\":", *e.peers);

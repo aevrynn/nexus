@@ -273,8 +273,9 @@ namespace cli::tailscale_outbound {
         }
         opts->config_generation = config_generation;
         auto mtu = opts->mtu;
-        relay::MeshLink link = tailscale_endpoint::make_userspace(std::move(*opts), exits);
-        if (auto added = server.add_mesh(std::move(link), mtu); !added)
+        auto link = tailscale_endpoint::make_userspace(std::move(*opts), exits);
+        if (!link) return std::unexpected(std::move(link.error()));
+        if (auto added = server.add_mesh(std::move(*link), mtu); !added)
             return std::unexpected(added.error());
         return {};
     }

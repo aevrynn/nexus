@@ -1,7 +1,9 @@
 """Control-plane checks for the loopback plugin, without external identity providers."""
 import asyncio
 import json
+from contextlib import ExitStack
 
+from control_ws import subscribe
 from core_control_e2e import http_req
 
 
@@ -27,7 +29,9 @@ async def verify_actions(port, auth):
     assert "actions" not in basic
     await post(dict(base, action="login"), 409)
     row, identity = await read()
-    assert set(row["actions"]) == {"login", "logout", "reconnect", "cancel"}
+    assert set(row["actions"]) == {"login", "logout", "reconnect", "cancel", "select-exit", "ping", "close-idle"}
+    assert (await read("west-view"))[0]["selected_exit"] == "west"
+    assert (await read("east-view"))[0]["selected_exit"] == "east"
     login = dict(identity, action="login")
     await post(login, 401, {})
     await post(dict(login, instance="stale"), 409)
@@ -56,5 +60,31 @@ async def verify_actions(port, auth):
     assert current["network_revision"] == 2
     await post(dict(current, action="logout", network_revision=1), 409)
     assert (await read("mesh"))[1]["network_revision"] == 1
+    assert row["exits"] == ["east", "west"]
+    await post(dict(current, action="ping"), 400)
+    await post(dict(current, action="cancel", target="east"), 400)
+    await post(dict(current, action="select-exit", target="absent"), 409)
+    with ExitStack() as stack:
+        snapshot = await asyncio.to_thread(stack.enter_context, subscribe(port, auth, "endpoints"))
+
+        async def selected(identity):
+            data = await asyncio.to_thread(snapshot)
+            assert data["instance"] == current["instance"]
+            assert data["control_generation"] == identity["control_generation"]
+            return next(ep for ep in data["endpoints"] if ep["name"] == "pending")["selected_exit"]
+
+        assert await selected(current) == "east"
+        await post(dict(current, action="select-exit", target="west"), 202)
+        _, updated = await read()
+        assert await selected(updated) == "west"
+    row, current = await read()
+    assert row["selected_exit"] == "west" and current["network_revision"] == 3
+    await post(dict(current, action="ping", target="east"), 202)
+    row, current = await read()
+    assert row["pending"]
+    await post(dict(current, action="cancel"), 202)
+    _, current = await read()
+    await post(dict(current, action="close-idle"), 202)
+    _, current = await read()
     # Leave work pending. The fixture verifies stop-before-release on shutdown.
     await post(dict(current, action="reconnect"), 202)

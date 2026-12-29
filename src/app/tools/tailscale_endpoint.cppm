@@ -98,6 +98,6 @@ export namespace cli::tailscale_endpoint {
 
     // Owned by one outbound build, never shared across reload generations.
     using ExitLinks = std::map<std::pair<std::string, std::string>, relay::MeshLink>;
-    auto make_userspace(Config, ExitLinks*) -> relay::MeshLink;
+    auto make_userspace(Config, ExitLinks*) -> std::expected<relay::MeshLink, std::string>;
     auto make_system_service(Config) -> std::expected<SystemService, std::string>;
 }

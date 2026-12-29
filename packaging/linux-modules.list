@@ -7,6 +7,11 @@ nxd-tor.so
 nxd-naive.so
 nxd-anytls.so
 nxd-masque.so
+nxd-wireguard.so
+nxd-tailscale.so
+nxd-trojan.so
+nxd-tuic.so
+nxd-hysteria2.so
 nxp-snell.so
 nxp-ssh.so
 nxp-shadowtls.so
@@ -15,3 +20,7 @@ nxp-openvpn.so
 nxp-naive.so
 nxp-anytls.so
 nxp-masque.so
+nxp-wireguard.so
+nxp-trojan.so
+nxp-tuic.so
+nxp-hysteria2.so

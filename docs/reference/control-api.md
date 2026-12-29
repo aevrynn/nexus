@@ -22,7 +22,7 @@ HTTP 控制面默认关闭，需在主配置顶层 `control` 节点显式启用�
 
 | 功能 | 所需编译特性 | 配置字段 |
 | --- | --- | --- |
-| `/v1/*` JSON / SSE / `/v1/ws` | `control-http-json`（被 `control-http` 隐含） | `control http-listen="127.0.0.1:9090"` |
+| `/v1/*` JSON / `/v1/ws` | `control-http-json`（被 `control-http` 隐含） | `control http-listen="127.0.0.1:9090"` |
 | Web 控制台 | `control-http` | 将 `dashboard-root` 指向静态目录（省略时不托管 Web UI） |
 | `/metrics` OpenMetrics 1.0.0 | `metrics-openmetrics` | `metrics=#true` |
 | `/ssmapi/*` SS-2022 用户管理 | `ssmapi` | `services { ssmapi enabled=#true prefix="/ssmapi" }` |
@@ -62,12 +62,11 @@ control socket="/run/nexus/control.sock" \
 
 | 限制项 | 数值 | 超限行为 |
 | --- | --- | --- |
-| 最大并发 HTTP/SSE 连接数 | `128` | 超出暂不 accept，等待空闲槽位 |
+| 最大并发 HTTP 连接数 | `128` | 超出暂不 accept，等待空闲槽位 |
 | 最大并发 WebSocket 连接数 | `128` | 返回 `503 Service Unavailable` |
 | 单次 HTTP 请求总大小（头+体） | `64 KiB`（65536 字节） | `413 Payload Too Large`（`request-too-large`） |
 | 单次 HTTP 请求体 `Content-Length` | `64 KiB`（65536 字节） | `413 Payload Too Large`（`body-too-large`） |
 | 普通 HTTP 请求空闲超时 | `2s` | 服务端关闭连接并计入 `expired_requests` |
-| SSE 心跳保活 / 写阻塞超时 | `15s` / `30s` | 超时断开 |
 | 活动连接列表单页默认上限 | `4096` 条（支持 `?cursor=&limit=` 分页，可经 `max-connections-per-page` 调整） | 返回 `total_active` 与可选 `next_cursor`，受 14 MiB JSON / 16 MiB 单连接输出上限保护 |
 
 ### 统一错误响应格式
@@ -85,7 +84,7 @@ control socket="/run/nexus/control.sock" \
 | 方法与路径 | 说明 | 流式 / 详述位置 |
 | --- | --- | --- |
 | `GET /v1/health` | 组件级健康状态（`listeners` / `dns` / `tun` / `endpoints`）与 `restart_required` | 同步（[§4](#4-健康检查状态与异步操作)） |
-| `GET /v1/status` | 实例、工作线程、监听器、上下行总量、组件健康与活动会话汇总 | 支持 `?stream=1` SSE（[§4](#4-健康检查状态与异步操作)） |
+| `GET /v1/status` | 实例、工作线程、监听器、上下行总量、组件健康与活动会话汇总 | WebSocket `metrics` 频道 |
 | `GET /v1/operations/{id}` | 查询异步操作（如 `reload`）状态、`control_generation` 与 `restart_reasons` | 同步（[§4](#4-健康检查状态与异步操作)） |
 | `GET /v1/mode` / `PUT /v1/mode` | 读取或切换全局路由模式（`rule` / `global` / `direct`）及全局出站 | 同步（[§5](#5-模式策略组l3-端点与出站探活)） |
 | `GET /v1/traffic/outbounds` | 按实际出站标签累计上传和下载字节数 | 只读快照 |
@@ -100,8 +99,8 @@ control socket="/run/nexus/control.sock" \
 | `GET /v1/diagnostics` / `GET /v1/events` | 控制面鉴权/超时诊断统计与操作/选择变更审计事件游标拉取 | 同步（[§7](#7-热重载诊断缓存与网络事件)） |
 | `POST /v1/cache/fakeip/flush` / `POST /v1/state/clear-cache` / `POST /v1/network-change` | 清空 FakeIP 映射、清理持久/内存缓存与通知宿主网络切换 | 同步（[§7](#7-热重载诊断缓存与网络事件)） |
 | `POST /v1/connections/close` | 按确认时的连接 ID 批量断开 | [请求格式与部分失败处理](control-api-streams.md#post-v1connectionsclose) |
-| `GET`/`DELETE /v1/connections[/{id}]` | 活动连接快照、单条详情与关闭控制 | 支持 `?stream=1` SSE（[扩展参考 §1](control-api-streams.md#1-活动连接与连接流-v1connections)） |
-| `GET /v1/logs` / `POST /v1/log-level` | 常驻环形日志查询、实时日志流与动态日志级别调整 | 支持 `?stream=1` SSE（[扩展参考 §2](control-api-streams.md#2-环形日志流与动态日志级别-v1logsv1log-level)） |
+| `GET`/`DELETE /v1/connections[/{id}]` | 活动连接快照、单条详情与关闭控制 | WebSocket `connections` 频道 |
+| `GET /v1/logs` / `POST /v1/log-level` | 常驻环形日志查询、实时日志流与动态日志级别调整 | WebSocket `logs` 频道 |
 | `GET /v1/ws` | 多路复用 RFC 6455 WebSocket（`logs` / `connections` / `metrics`） | 双向长连接（[扩展参考 §3](control-api-streams.md#3-多路复用-websocket-get-v1ws)） |
 | `GET /metrics` | OpenMetrics 1.0.0 低基数文本指标 | 同步（[扩展参考 §4](control-api-streams.md#4-openmetrics-指标-get-metrics)） |
 | `/ssmapi/*` / `dashboard-root` | 可选 Shadowsocks 2022 多用户管理与显式启用的 Web 控制台 | 同步（[扩展参考 §5–§6](control-api-streams.md#5-shadowsocks-多用户管理-ssmapi)） |
@@ -163,7 +162,6 @@ control socket="/run/nexus/control.sock" \
 }
 ```
 
-- **SSE 实时流**：`GET /v1/status?stream=1&interval_ms=1000`（`stream=1` 或 `stream=true`；`interval_ms` 范围 `200..10000`），持续推送 `event: status\ndata: <JSON>\n\n`。
 
 ### `GET /v1/operations/{id}`
 
@@ -254,15 +252,17 @@ curl -sS -X PUT http://127.0.0.1:9090/v1/mode \
 
 ### `POST /v1/endpoints/action`
 
-向已注册的插件端点提交操作。必须启用 Bearer 鉴权，请求头使用 `Content-Type: application/json`。先从 `GET /v1/endpoints` 读取顶层 `instance`、`control_generation` 和目标行的 `actions`、`network_revision`。没有网络代次时传 0。请求体只接受这五个字段。
+向已注册的插件端点提交操作。必须启用 Bearer 鉴权，请求头使用 `Content-Type: application/json`。先从 `GET /v1/endpoints` 读取顶层 `instance`、`control_generation` 和目标行的 `actions`、`network_revision`。没有网络代次时传 0。`ping` 和 `select-exit` 还必须提供字符串 `target`，其余操作禁止该字段。
 
 ```json
 {"name":"mesh","action":"reconnect","instance":"<instance>","control_generation":"3","network_revision":1}
 ```
 
-只允许端点声明的 `reconnect`、`login`、`logout`、`cancel`。HTTP 202 表示已接受，完成状态以重新读取端点为准。每次接受操作后控制代次都会推进，旧请求重放、重载中、网络已变化或端点忙均返回 409。未知端点返回 404。登录由插件自行发起，接口不接受凭据。
+只允许端点声明的 `reconnect`、`login`、`logout`、`cancel`、`select-exit`、`ping`、`close-idle`。后两种针对网络对端和空闲连接池。HTTP 202 表示已接受，完成状态以重新读取端点为准。每次接受操作后控制代次都会推进，旧请求重放、重载中、网络已变化或端点忙均返回 409。未知端点返回 404。登录由插件自行发起，接口不接受凭据。
 
 ### `GET /v1/endpoints`
+
+在 `/v1/ws` 订阅 `endpoints` 频道 会先收到 `endpoints` 事件，此后按指定间隔采样并只发送变化的完整快照。间隔范围为 200 到 10000 毫秒。每个事件的数据格式与普通 GET 相同。可用出口在 `exits` 字段，已选出口为 `selected_exit`。使用 `pending` 判断是否有待处理的操作。
 
 插件端点使用当前生效的出站表。网络可用时附带 `network_revision` 和 `addresses`。插件可选报 `latency_ms`、`peers` 和 `needs_login`。未注册、暂无网络、永久失败和状态回调错误分别显示 `stopped`、`disconnected`、`failed`、`degraded`。控制查询不会自动登录或启动隧道。
 

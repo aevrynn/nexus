@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Wave 25 Track B: Control API SSE streaming (/v1/status, /v1/connections, /v1/logs) + ad-hoc outbound probe."""
+"""Control WebSocket subscriptions + ad-hoc outbound probe."""
 import argparse
 import asyncio
 import http.client
@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 
 from control_h2_probe import check_h2_probe, check_parallel_probes, check_reused_probes
+from control_ws import subscribe, ws_connect
 from control_probe_batch import check_probe_batch
 from quic_loopback import generate_self_signed
 
@@ -178,48 +179,6 @@ def handle_http_connect(c: socket.socket):
         if up: up.close()
 
 
-class SseReader:
-    def __init__(self, port: int, path: str, token: str):
-        self.sock = socket.create_connection(("127.0.0.1", port), timeout=5.0)
-        self.sock.settimeout(3.0)
-        req = f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\n\r\n"
-        self.sock.sendall(req.encode("ascii"))
-        self.buf = b""
-        while b"\r\n\r\n" not in self.buf:
-            chunk = self.sock.recv(4096)
-            assert chunk, "SSE socket closed before headers"
-            self.buf += chunk
-        hdr, rest = self.buf.split(b"\r\n\r\n", 1)
-        self.headers = hdr.decode("utf-8", errors="replace")
-        self.buf = rest
-
-    def next_event(self, timeout_s: float = 3.0) -> tuple[str, str]:
-        deadline = time.monotonic() + timeout_s
-        while time.monotonic() < deadline:
-            while b"\n\n" in self.buf:
-                block, self.buf = self.buf.split(b"\n\n", 1)
-                text = block.decode("utf-8", errors="replace")
-                if not text or text.startswith(":"):
-                    continue
-                ev, data_lines = "", []
-                for line in text.split("\n"):
-                    if line.startswith("event: "):
-                        ev = line[7:]
-                    elif line.startswith("data: "):
-                        data_lines.append(line[6:])
-                if ev or data_lines:
-                    assert len(data_lines) == 1, f"expected single-line SSE data, got {data_lines!r}"
-                    return ev, data_lines[0]
-            self.sock.settimeout(max(0.05, deadline - time.monotonic()))
-            chunk = self.sock.recv(8192)
-            assert chunk, "SSE stream closed unexpectedly"
-            self.buf += chunk
-        raise TimeoutError("timed out waiting for SSE event")
-
-    def close(self):
-        self.sock.close()
-
-
 def unix_control_cmd(sock_path: Path, line: str) -> str:
     tokens = line.split()
     wire = ("NEXUS/1 " + "\0".join(tokens)).encode("utf-8")
@@ -313,28 +272,21 @@ routing {{
                 else:
                     raise RuntimeError("nxd HTTP control did not become healthy")
 
-                # 1. Auth enforcement on SSE endpoints and probe endpoint
-                for path in (
-                    "/v1/status?stream=1",
-                    "/v1/connections?stream=1",
-                    "/v1/traffic/outbounds",
-                    f"/v1/status?stream=1&token={token}",
-                    f"/v1/connections?stream=true&token={token}",
-                ):
-                    st, hdrs, _ = http_req(ctrl_port, "GET", path, token=None)
-                    assert st == 401 and "text/event-stream" not in hdrs.get("Content-Type", ""), (path, st, hdrs)
-                    st2, _, _ = http_req(ctrl_port, "GET", path, token="wrong-token-00000000000000000000")
-                    assert st2 == 401, (path, st2)
+                auth = {"Authorization": f"Bearer {token}"}
+                wrong = "wrong-token-00000000000000000000"
+                st, sock, _ = ws_connect(ctrl_port, "/v1/ws", {"Authorization": f"Bearer {wrong}"})
+                sock.close()
+                assert st == 401, st
+                for path in ("/v1/status", "/v1/connections", "/v1/traffic/outbounds",
+                             f"/v1/status?token={token}", f"/v1/connections?token={token}"):
+                    for bearer in (None, wrong):
+                        st, _, _ = http_req(ctrl_port, "GET", path, token=bearer)
+                        assert st == 401, (path, st)
                 st, _, _ = http_req(ctrl_port, "POST", "/v1/outbounds/direct/probe", token=None, body="{}")
                 assert st == 401, f"probe without token must 401, got {st}"
 
-                # 2. SSE /v1/status?stream=1&interval_ms=200 + live traffic counter update
-                st_sse = SseReader(ctrl_port, "/v1/status?stream=1&interval_ms=200", token)
-                try:
-                    assert "200 OK" in st_sse.headers and "text/event-stream" in st_sse.headers, st_sse.headers
-                    ev0, data0 = st_sse.next_event(2.0)
-                    assert ev0 == "status", ev0
-                    j0 = json.loads(data0)
+                with subscribe(ctrl_port, auth, "metrics") as metrics:
+                    j0 = metrics()
                     assert j0["state"] == "running" and j0["workers"] == 2, j0
                     base_up = int(j0["upload_bytes_total"])
                     base_down = int(j0["download_bytes_total"])
@@ -346,66 +298,45 @@ routing {{
 
                     saw_bytes = False
                     for _ in range(10):
-                        ev, data = st_sse.next_event(2.0)
-                        assert ev == "status", ev
-                        jn = json.loads(data)
+                        jn = metrics()
                         if int(jn["upload_bytes_total"]) >= base_up + len(blob) and \
                            int(jn["download_bytes_total"]) >= base_down + len(blob):
                             saw_bytes = True
                             break
-                    assert saw_bytes, "SSE /v1/status did not observe proxied byte counter increase"
+                    assert saw_bytes, "metrics channel did not observe proxied byte counter increase"
                     status, _, raw = http_req(ctrl_port, "GET", "/v1/traffic/outbounds", token)
                     assert status == 200, raw
                     rows = json.loads(raw)["outbounds"]
                     assert rows == [{"tag": "upstream", "upload_bytes": str(len(blob)),
                                      "download_bytes": str(len(blob))}], rows
-                finally:
-                    st_sse.close()
 
-                # 3. SSE /v1/connections?stream=true&interval_ms=200 + active connection visibility
-                conn_sse = SseReader(ctrl_port, "/v1/connections?stream=true&interval_ms=200", token)
-                try:
-                    assert "200 OK" in conn_sse.headers and "text/event-stream" in conn_sse.headers, conn_sse.headers
-                    ev0, data0 = conn_sse.next_event(2.0)
-                    assert ev0 == "connections" and "connections" in json.loads(data0), (ev0, data0)
-
+                with subscribe(ctrl_port, auth, "connections") as connections:
+                    assert "connections" in connections()
                     held = socks5_connect(front_port, "127.0.0.1", echo_port)
                     try:
-                        held.sendall(b"sse-active-conn")
-                        assert recv_exact(held, 15) == b"sse-active-conn"
+                        held.sendall(b"ws-active-proxy")
+                        assert recv_exact(held, 15) == b"ws-active-proxy"
                         saw_active = False
                         for _ in range(10):
-                            ev, data = conn_sse.next_event(2.0)
-                            assert ev == "connections", ev
-                            conns = json.loads(data)["connections"]
+                            conns = connections()["connections"]
                             if any(c.get("outbound") == "upstream" and int(c.get("upload_bytes", 0)) >= 15 for c in conns):
                                 saw_active = True
                                 break
-                        assert saw_active, "SSE /v1/connections did not observe active proxied session"
+                        assert saw_active, "connections channel did not observe active proxied session"
                     finally:
                         held.close()
 
                     saw_empty = False
                     for _ in range(10):
-                        ev, data = conn_sse.next_event(2.0)
-                        assert ev == "connections", ev
-                        if len(json.loads(data)["connections"]) == 0:
+                        if not connections()["connections"]:
                             saw_empty = True
                             break
-                    assert saw_empty, "SSE /v1/connections did not drop closed connection"
-                finally:
-                    conn_sse.close()
+                    assert saw_empty, "connections channel did not drop closed connection"
 
-                # 4. Backwards-compatible SSE /v1/logs?stream=1
-                log_sse = SseReader(ctrl_port, "/v1/logs?stream=1", token)
-                try:
-                    assert "200 OK" in log_sse.headers and "text/event-stream" in log_sse.headers, log_sse.headers
-                    ev, data = log_sse.next_event(2.0)
-                    assert ev == "log" and "message" in json.loads(data), (ev, data)
-                finally:
-                    log_sse.close()
+                with subscribe(ctrl_port, auth, "logs") as log:
+                    assert "message" in log()
 
-                # 5. Ad-hoc single-outbound delay probe (POST /v1/outbounds/{tag}/probe)
+                # Ad-hoc single-outbound delay probe (POST /v1/outbounds/{tag}/probe)
                 await check_h2_probe(cert, key, http_req, ctrl_port, token)
                 await check_parallel_probes(http_req, ctrl_port, token)
                 await check_reused_probes(cert, key, http_req, ctrl_port, token)
@@ -464,7 +395,7 @@ routing {{
                 st, _, raw = http_req(ctrl_port, "GET", "/v1/outbounds", token)
                 assert st == 200 and any(g["name"] == "sel" for g in json.loads(raw)["groups"]), (st, raw)
 
-                # 6. Local Unix control socket probe-outbound / probe-result
+                # Local Unix control socket probe-outbound / probe-result
                 enq = unix_control_cmd(ctrl_sock, f"probe-outbound direct {probe_url} 3000 http")
                 assert "state=pending" in enq and "outbound=direct" in enq and "resolved=direct" in enq, enq
                 pid_tok = [t.split("=", 1)[1] for t in enq.strip().split() if t.startswith("id=")][0]
@@ -476,7 +407,7 @@ routing {{
                     await asyncio.sleep(0.02)
                 assert "state=up" in done_line and "status-code=204" in done_line and f"url={probe_url}" in done_line, done_line
 
-                print(f"WAVE 25 CONTROL SSE + AD-HOC PROBE PASSED [{binary.name}]", flush=True)
+                print(f"WAVE 25 CONTROL WS + AD-HOC PROBE PASSED [{binary.name}]", flush=True)
             finally:
                 proc.terminate()
                 try:

@@ -189,6 +189,7 @@ export namespace relay {
         config::ListenOptions listen_options{};
         std::shared_ptr<DetourHandle> self_detour; std::weak_ptr<DetourHandle> detour_target; bool detour_enabled = false;
         plugin::Handle inbound_plugin;
+        std::shared_ptr<PluginTasks> plugin_tasks;
         std::optional<socks5::Request> fixed_tcp_target;
         std::string fixed_unix_target;
         functional::move_only_function<void() noexcept> unix_listener_cleanup;
@@ -463,7 +464,7 @@ export namespace relay {
         [[nodiscard]] auto add_tor(config::TorServiceConfig const&, std::uint32_t timeout_ms = 15000) -> std::expected<std::size_t, std::string>;
         [[nodiscard]] auto prepare_naive_inbound(config::NaiveInbound const&) -> std::expected<void, std::string>;
         [[nodiscard]] auto prepare_http_modern_inbound(config::HttpInbound const&) -> std::expected<void, std::string>;
-        [[nodiscard]] auto add_mesh(MeshLink, std::uint16_t mtu, EndpointMonitor monitor = {}) -> std::expected<std::size_t, std::string>;
+        [[nodiscard]] auto add_mesh(MeshLink, std::uint16_t mtu, EndpointMonitor monitor = {}, plugin::Handle runtime = {}) -> std::expected<std::size_t, std::string>;
         // Workers: 1..16.
         auto set_udp_advertise(io::endpoint address) noexcept -> void { session_resources.udp_advertise = address; }
         auto set_fixed_unix_target(std::string_view path) -> bool;

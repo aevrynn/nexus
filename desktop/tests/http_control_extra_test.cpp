@@ -26,7 +26,7 @@ namespace {
         }
     }
 
-    // Minimal loopback HTTP/1.1 mock server for testing Control API & SSE endpoints.
+    // Minimal loopback HTTP/1.1 mock server for testing Control API endpoints.
     struct LoopbackHttpMock {
 #ifdef _WIN32
         SOCKET listen_fd = INVALID_SOCKET;
@@ -285,7 +285,7 @@ auto main() -> int {
               "parse_reload_json 409 reload-unavailable");
     }
 
-    // 6. Live loopback HTTP mock server for /v1/status, /v1/reload, /v1/rules, /v1/dns/query, /v1/cache/fakeip/flush, /v1/log-level?domain, and SSE stream
+    // 6. Live loopback HTTP mock server for /v1/status, /v1/reload, /v1/rules, /v1/dns/query, /v1/cache/fakeip/flush, /v1/log-level?domain
     {
         LoopbackHttpMock mock([](std::string const& req) -> std::string {
             if (req.starts_with("GET /v1/status ")) {

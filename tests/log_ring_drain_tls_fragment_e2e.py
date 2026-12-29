@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Log, reload and transport integration tests.
-  log-ring decoupled from stderr warn + GET /v1/logs + SSE + GET /v1/connections/{id} + CLI
+  log-ring decoupled from stderr warn + GET /v1/logs + WebSocket + GET /v1/connections/{id} + CLI
   SIGHUP reload hard drain grace with active long-lived idle TCP session
   Traffic reject method="default" (no-drop) vs method="drop"
   Direct TLS ClientHello record fragmentation (wire verified) + tcp-prefix +
@@ -22,6 +22,7 @@ import time
 import urllib.error
 import urllib.request
 
+from control_ws import subscribe
 from e2e_harness import (core_binary, exact, free_port, line, make_cert, ntp_reply,
                          tcp_echo, tcp_responder, tools_binary, udp_responders)
 
@@ -245,25 +246,10 @@ routing {{
             )
             assert "ntp synced" in cli_logs.stdout, f"CLI control logs missing ntp synced: {cli_logs.stdout}"
 
-            # SSE /v1/logs?stream=1 check
-            with socket.create_connection(("127.0.0.1", http_port), timeout=3.0) as sse:
-                sse.settimeout(2.0)
-                sse.sendall(
-                    f"GET /v1/logs?stream=1&limit=16 HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nAuthorization: Bearer {token}\r\n\r\n".encode()
-                )
-                sse_data = b""
-                deadline = time.monotonic() + 1.5
-                while time.monotonic() < deadline and b"event: log" not in sse_data:
-                    try:
-                        chunk = sse.recv(4096)
-                        if not chunk:
-                            break
-                        sse_data += chunk
-                    except TimeoutError:
-                        break
-                sse_text = sse_data.decode("utf-8", errors="replace")
-                assert "text/event-stream" in sse_text and "event: log" in sse_text, f"bad SSE reply: {sse_text[:300]}"
-            print("[PASS] GET /v1/logs?stream=1 SSE + CLI control logs")
+            with subscribe(http_port, {"Authorization": f"Bearer {token}"}, "logs") as log:
+                assert log() == logs_obj["entries"][0]
+            print("[PASS] WebSocket and REST share the log backlog + CLI control logs")
+
 
             # Active connection detail inspection (HTTP + CLI)
             conn_sock, rep = socks5_connect_raw(socks_port, "127.0.0.1", echo)

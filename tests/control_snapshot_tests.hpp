@@ -61,7 +61,7 @@ void test_control_snapshots() {
     auto combined = render_outbounds_response_json(outbounds);
     require(is_valid_json_object(endpoints) && is_valid_json_object(combined) &&
         endpoints.contains(R"("peers":0,"addresses":["first\naddress","second"])") &&
-        combined.ends_with(endpoints.substr(1)), "standalone and group endpoint objects match");
+        endpoints.contains(R"("endpoints":)") && combined.ends_with(endpoints.substr(endpoints.find(R"("endpoints":)"))), "standalone and group endpoint objects match");
 
     WsPeer peer{};
     std::vector<SnapshotFields> requested;
@@ -69,12 +69,10 @@ void test_control_snapshots() {
         requested.push_back(fields);
         return snap;
     };
-    Peer logs{};
-    require(!setup_sse_peer(logs, StreamKind::logs, "stream=1&tail=1", {}, fetch) && !logs.writing &&
-        !setup_sse_peer(logs, StreamKind::logs, "stream=1&limit=%XZ", {}, fetch), "reject malformed log streams");
-    require(setup_sse_peer(logs, StreamKind::logs, "stream=1&since=42&limit=5&level=info&search=%252F", {}, fetch) &&
-        logs.stream_cursor == "42" && logs.stream_filters == std::vector<std::string>{"level=info", "search=%2F"} &&
-        requested.empty(), "decode SSE filters once and keep the cursor separate");
+    require(!parse_log_query("tail=1&since=0") && !parse_log_query("limit=%XZ"), "reject malformed log queries");
+    auto logs = parse_log_query("since=42&limit=5&level=info&search=%252F");
+    require(logs && logs->args == std::vector<std::string>{"since=42", "level=info", "search=%2F", "limit=5"},
+        "decode REST log filters once");
     push_ws_snapshots(peer, kWsChanConnections | kWsChanMetrics, fetch);
     require(requested.size() == 1 && requested.front() ==
         (SnapshotFields::meta | SnapshotFields::listeners | SnapshotFields::connections), "one snapshot for both channels");
@@ -86,6 +84,21 @@ void test_control_snapshots() {
     push_ws_snapshots(peer, kWsChanMetrics, fetch);
     require(requested.size() == 2 && requested.back() == (SnapshotFields::meta | SnapshotFields::listeners),
         "metrics do not collect connection rows");
+    WsPeer endpoint_peer{};
+    snap.endpoints = outbounds.endpoints;
+    snap.instance = "test";
+    snap.control_generation = 42;
+    push_ws_snapshots(endpoint_peer, kWsChanEndpoints, fetch);
+    auto frame = pop_server_frame(endpoint_peer.out);
+    require(requested.back() == SnapshotFields::endpoints && frame &&
+        frame->payload == R"({"type":"endpoints","data":)" + ws_strip_trailing_nl(render_endpoints_json(snap)) + "}",
+        "endpoint subscription sends a complete REST snapshot");
+    push_ws_snapshots(endpoint_peer, kWsChanEndpoints, fetch);
+    require(endpoint_peer.out.empty(), "unchanged endpoint snapshot is suppressed");
+    ++snap.control_generation;
+    push_ws_snapshots(endpoint_peer, kWsChanEndpoints, fetch);
+    auto changed = pop_server_frame(endpoint_peer.out);
+    require(changed && changed->payload.contains(R"("control_generation":"43")"), "new generation invalidates endpoint identity");
     for (std::size_t n : {125, 126, 65535, 65536}) {
         std::string data(n - 2, 'x');
         WsPeer output{};

@@ -178,9 +178,15 @@ namespace config {
                     selected.tcp_options = wg->tcp_options;
                     selected.peers.push_back(peer);
                     selected.select_primary();
+                } else if (auto plugin = std::get_if<PluginEndpoint>(&base)) {
+                    auto& exit = view.config.emplace<PluginEndpoint>();
+                    exit.l3.tag = *name;
+                    exit.l3.mtu = plugin->l3.mtu;
+                    exit.exit_parent = key->endpoint;
+                    exit.exit_node = std::move(key->parameter);
                 } else {
                     auto ts = std::get_if<TailscaleEndpoint>(&base);
-                    if (!ts) return error("exit-node requires a Tailscale endpoint");
+                    if (!ts) return error("exit-node requires a Tailscale or plugin endpoint");
                     ts->exit_nodes.push_back(key->parameter);
                     auto& exit = view.config.emplace<TailscaleEndpoint>();
                     exit.l3.tag = *name;

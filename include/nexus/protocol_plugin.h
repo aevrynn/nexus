@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "protocol_buffer.h"
 #include "protocol_datagram.h"
+#include "protocol_runtime.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -67,6 +68,9 @@ typedef struct nx_endpoint_network {
 #define NX_ENDPOINT_LOGIN 2u
 #define NX_ENDPOINT_LOGOUT 4u
 #define NX_ENDPOINT_CANCEL 8u
+#define NX_ENDPOINT_SELECT_EXIT 16u
+#define NX_ENDPOINT_PING 32u
+#define NX_ENDPOINT_CLOSE_IDLE 64u
 #define NX_ACTION_ACCEPTED 0
 #define NX_ACTION_BUSY 1
 #define NX_ACTION_STALE 2
@@ -76,6 +80,9 @@ typedef struct nx_endpoint_status {
     uint32_t latency_ms, peers;
 } nx_endpoint_status;
 
+/* Borrowed stable exit IDs. emit returns 0 on success. Stop on any
+   nonzero result. Never retain emit or its context. */
+typedef int (*nx_exit_emit)(void *context, const char *id, size_t length, int selected);
 typedef void (*nx_endpoint_wake)(void *context);
 #define NX_ENDPOINT_ABI 2u
 typedef struct nx_endpoint_v2 {
@@ -113,6 +120,15 @@ typedef struct nx_endpoint_v2 {
     /* Called once after workers detach and before release. Signal cancellation
        without waiting. Also valid for a configured but never started instance. */
     void (*stop)(void *configuration);
+    /* Derive a distinct configuration sharing this identity. No I/O during
+       construction. The host stops and releases each view before its parent. */
+    void *(*derive_exit)(void *configuration, const char *id, size_t length);
+    /* Nonblocking local snapshot. 1 complete, 0 stale, negative error. */
+    int (*exits)(void *configuration, uint64_t revision, nx_exit_emit emit, void *context);
+    /* SELECT_EXIT or PING. Validate the borrowed target and revision before
+       enqueueing. Use CANCEL to abort and status to report latency. */
+    int (*target_command)(void *configuration, uint32_t action, uint64_t revision,
+                          const char *target, size_t length);
 } nx_endpoint_v2;
 
 #define NX_CRYPTO_ABI 1u
@@ -153,6 +169,7 @@ typedef struct nx_host_v1 {
        The caller owns the buffer. NULL is valid only for zero length. */
     int (*secure_random)(uint8_t *out, size_t length);
     const nx_crypto_v1 *crypto;
+    const nx_runtime_v1 *runtime;
 } nx_host_v1;
 
 /* Callbacks may use host services but must never block, throw, retain borrowed
@@ -200,6 +217,8 @@ typedef struct nx_protocol_v3 {
     /* Optional library-level selector. Name is borrowed, length-delimited
        UTF-8. Return a stable descriptor or NULL. No recursive selection. */
     const struct nx_protocol_v3 *(*select_protocol)(const char *name, size_t length);
+    /* Optional worker-scoped host tasks. */
+    const nx_lifecycle_v1 *lifecycle;
 } nx_protocol_v3;
 
 typedef const nx_protocol_v3 *(*nx_protocol_entry)(void);

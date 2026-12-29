@@ -1,4 +1,3 @@
-import { ManagedStream } from './sse.ts';
 import type {
   CacheClearResponse,
   CacheClearTarget,
@@ -7,11 +6,11 @@ import type {
   DiagnosticsResponse,
   DnsQueryResponse,
   EventsResponse,
+  EndpointSnapshot,
   FakeIpFlushResponse,
   GroupsResponse,
   HealthResponse,
   LatencyTier,
-  LogEntry,
   LogsResponse,
   ModeResponse,
   NetworkChangeResponse,
@@ -24,7 +23,6 @@ import type {
   SsmapiStatsResponse,
   SsmapiUserItem,
   StatusResponse,
-  StreamState,
 } from './types.ts';
 
 export type * from './types.ts';
@@ -141,15 +139,14 @@ export function buildDnsQueryUrl(params: { name: string; type?: string; server?:
 
 type LogQuery = { level?: string; domain?: string; search?: string; since?: number; limit?: number; tail?: boolean };
 
-export function buildLogsQuery(params: LogQuery, stream = false): string {
+export function buildLogsQuery(params: LogQuery): string {
   const pairs: Array<[string, string]> = [];
-  if (stream) pairs.push(['stream', '1']);
   if (params.level && params.level !== 'all') pairs.push(['level', params.level]);
   if (params.domain && params.domain !== 'all') pairs.push(['domain', params.domain]);
   if (params.search?.trim()) pairs.push(['search', params.search.trim()]);
   if (params.since !== undefined && params.since > 0) pairs.push(['since', String(params.since)]);
-  else if (!stream && params.tail) pairs.push(['tail', '1']);
-  if (!stream) pairs.push(['limit', String(params.limit ?? 250)]);
+  else if (params.tail) pairs.push(['tail', '1']);
+  pairs.push(['limit', String(params.limit ?? 250)]);
   return `/v1/logs?${encodeQuery(pairs)}`;
 }
 
@@ -269,6 +266,10 @@ export const nexusApi = {
       method: 'PUT',
       body: JSON.stringify(outbound ? { mode, outbound } : { mode }),
     }),
+  endpoints: (signal?: AbortSignal) => requestJson<EndpointSnapshot>('/v1/endpoints', { signal }),
+  endpointAction: (body: {name: string; action: string; instance: string; control_generation: string;
+    network_revision: number; target?: string}, signal?: AbortSignal) =>
+    requestJson<{accepted: boolean}>('/v1/endpoints/action', { method: 'POST', body: JSON.stringify(body), signal }),
   groups: (signal?: AbortSignal) => requestJson<GroupsResponse>('/v1/groups', { signal }),
   selectGroup: (tag: string, member: string, signal?: AbortSignal) =>
     requestJson<{ group: string; selected: string; result: string }>(
@@ -321,7 +322,7 @@ export const nexusApi = {
   closeAllConnections: (signal?: AbortSignal) =>
     requestJson<{ closed: number }>('/v1/connections', { method: 'DELETE', signal }),
   logs: (params: LogQuery, signal?: AbortSignal) =>
-    requestJson<LogsResponse>(buildLogsQuery(params, false), { signal }),
+    requestJson<LogsResponse>(buildLogsQuery(params), { signal }),
   setLogLevel: (level: string, domain = 'global', signal?: AbortSignal) =>
     requestJson<{ domain: string; level: string }>('/v1/log-level', {
       method: 'POST',
@@ -342,92 +343,3 @@ export const nexusApi = {
   ssmapiUsers: (signal?: AbortSignal) => requestJson<{ users: SsmapiUserItem[] }>('/ssmapi/users', { signal }),
   ssmapiStats: (signal?: AbortSignal) => requestJson<SsmapiStatsResponse>('/ssmapi/stats', { signal }),
 };
-
-export function createStatusStream(
-  onData: (status: StatusResponse) => void,
-  onState: (state: StreamState) => void,
-  onError?: (err: string) => void,
-  intervalMs = 1500,
-): ManagedStream<StatusResponse> {
-  return new ManagedStream<StatusResponse>({
-    buildUrl: () => `/v1/status?stream=1&interval_ms=${intervalMs}`,
-    getToken: getBearerToken,
-    parseFrame: (frame) => {
-      if (frame.event !== 'status' && frame.event !== 'message') return null;
-      try {
-        return JSON.parse(frame.data) as StatusResponse;
-      } catch {
-        return null;
-      }
-    },
-    onData,
-    onState,
-    onError,
-    onUnauthorized: notifyUnauthorized,
-    pollFallback: async (signal) => {
-      const status = await nexusApi.status(signal);
-      if (!signal.aborted) onData(status);
-    },
-    pollIntervalMs: Math.max(2000, intervalMs),
-  });
-}
-
-export function createConnectionsStream(
-  onData: (items: ConnectionItem[]) => void,
-  onState: (state: StreamState) => void,
-  onError?: (err: string) => void,
-  intervalMs = 2000,
-): ManagedStream<ConnectionItem[]> {
-  return new ManagedStream<ConnectionItem[]>({
-    buildUrl: () => `/v1/connections?stream=1&interval_ms=${intervalMs}`,
-    getToken: getBearerToken,
-    parseFrame: (frame) => {
-      if (frame.event !== 'connections' && frame.event !== 'message') return null;
-      try {
-        const parsed = JSON.parse(frame.data) as ConnectionsResponse;
-        return parsed.connections ?? [];
-      } catch {
-        return null;
-      }
-    },
-    onData,
-    onState,
-    onError,
-    onUnauthorized: notifyUnauthorized,
-    pollFallback: async (signal) => {
-      const resp = await nexusApi.connections(signal);
-      if (!signal.aborted) onData(resp.connections ?? []);
-    },
-    pollIntervalMs: Math.max(2500, intervalMs),
-  });
-}
-
-export function createLogsStream(
-  getFilters: () => { level?: string; domain?: string; search?: string; since?: number },
-  onEntry: (entry: LogEntry) => void,
-  onPollBatch: (resp: LogsResponse) => void,
-  onState: (state: StreamState) => void,
-  onError?: (err: string) => void,
-): ManagedStream<LogEntry> {
-  return new ManagedStream<LogEntry>({
-    buildUrl: () => buildLogsQuery(getFilters(), true),
-    getToken: getBearerToken,
-    parseFrame: (frame) => {
-      if (frame.event !== 'log' && frame.event !== 'message') return null;
-      try {
-        return JSON.parse(frame.data) as LogEntry;
-      } catch {
-        return null;
-      }
-    },
-    onData: onEntry,
-    onState,
-    onError,
-    onUnauthorized: notifyUnauthorized,
-    pollFallback: async (signal) => {
-      const batch = await nexusApi.logs({ ...getFilters(), limit: 250 }, signal);
-      if (!signal.aborted) onPollBatch(batch);
-    },
-    pollIntervalMs: 2000,
-  });
-}

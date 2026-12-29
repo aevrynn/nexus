@@ -7,6 +7,7 @@ import std;
 import capy;
 import corosio;
 import config;
+import relay.plugin;
 import functional;
 import proxy.v4;
 import utility;
@@ -147,6 +148,7 @@ namespace relay {
         // Optional native HTTP/transport probe hook for datagram-only tunnels (e.g. MASQUE CONNECT-UDP).
         IndirectMoveOnlyFunction<capy::task<std::optional<std::uint16_t>>(
             Session&, io::io_context&, OutboundProbe const&, TunnelFactory const*) const> probe_outbound;
+        plugin::Handle plugin_profile;
         // Only the terminal relay owns cancellation of the inbound socket.
         auto operator()(Session& session, io::io_context& context, bool relay_local = true) const -> pro::proxy<TunnelFacade>;
     };

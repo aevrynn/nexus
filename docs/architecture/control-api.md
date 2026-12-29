@@ -16,7 +16,7 @@ Nexus 独立内核对外同时暴露 **本地 IPC（`NEXUS/1`）** 与 **HTTP/1.
 ```mermaid
 flowchart LR
     CLI["CLI / systemd / 运维脚本"] -->|NEXUS/1 UDS / Named Pipe| IPC["本地 IPC 网关\n(OS 内核凭据认证)"]
-    GUI["Desktop / Android / Apple / Web UI"] -->|HTTP/1.1 + SSE + /v1/ws| HTTP["HTTP 控制面\n(Bearer + Origin/CORS)"]
+    GUI["Desktop / Android / Apple / Web UI"] -->|HTTP/1.1 + /v1/ws| HTTP["HTTP 控制面\n(Bearer + Origin/CORS)"]
     Prom["Prometheus / 监控"] -->|GET /metrics| HTTP
     IPC --> Core["统一控制调度器 & 只读快照器\n(control-generation / 串行发布)"]
     HTTP --> Core
@@ -24,7 +24,7 @@ flowchart LR
 ```
 
 - **本地 IPC（`NEXUS/1`）**：面向本机 CLI、Linux `systemd` 与低权限只读监控账户（`read-uid`），依赖操作系统内核身份认证（Linux `SO_PEERCRED`、macOS `getpeereid`、Windows Owner-Only SDDL DACL + 客户端管道属主 SID 校验与 `3s` `CancelIoEx` 重叠 `TransactNamedPipe`），零令牌传递。
-- **HTTP 控制面**：面向原生四端 GUI（Desktop / Android / Apple）、Web 控制台及 OpenMetrics 采集器，提供结构化 JSON、SSE、RFC 6455 单连接多路复用 WebSocket 与低基数 `/metrics`。
+- **HTTP 控制面**：面向原生四端 GUI（Desktop / Android / Apple）、Web 控制台及 OpenMetrics 采集器，提供结构化 JSON、RFC 6455 单连接多路复用 WebSocket 与低基数 `/metrics`。
 
 ---
 

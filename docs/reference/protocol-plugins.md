@@ -123,7 +123,26 @@ endpoints {
 
 异步操作期间可通过状态回调报告 `NX_STATUS_PENDING`。取消只作用于当前配置实例的在途操作。宿主在工作线程解绑后、释放配置前调用一次可选的 `stop`，包括仅检查配置而未启动的实例。插件负责取消并回收任务，网络变更时唤醒已注册的工作线程。无操作回调的旧表继续提供只读查询。
 
+### 共享身份和出口
+
+`derive_exit` 接收父配置及长度限定的出口 ID。返回独立配置指针，失败时返回空指针。检查配置时也会调用，禁止在此阶段发起登录或拨号。每个视图复用父实例的运行时，单独解绑工作线程并释放视图配置。宿主保证最后释放父实例。禁止以视图为父再次派生。
+
+```kdl
+outbounds {
+    reference "east-vpn" endpoint="mesh" exit-node="east"
+    reference "west-vpn" endpoint="mesh" exit-node="west"
+}
+```
+
+`exits` 使用回调同步枚举本地出口和选中状态，不能保留回调指针。通过 `target_command` 接受 `NX_ENDPOINT_SELECT_EXIT` 和 `NX_ENDPOINT_PING`，目标是借用的字符串，异步执行前必须复制并检查其属于当前身份。探测使用原有的取消、等待状态和延迟字段。网络变化时先清理旧队列，再推进网络代次并唤醒工作线程。通过 `NX_ENDPOINT_CLOSE_IDLE` 回收闲置连接，保留活动流和身份。
+
+### 工作线程和异步任务
+
+参见 [protocol_runtime.h](../../include/nexus/protocol_runtime.h)。检查宿主表的大小、运行时指针与版本。按工作线程接收生命周期事件，定时与本地引导 DNS 请求从所属执行器提交。每个被接受的任务都有非零 ID，最终回调一次。取消后仍须保留用户上下文至回调结束。切网后丢弃旧代次结果，停止时不再提交新任务，排空后释放工作线程状态。
+
 ## Linux 发行包中的协议模块
+
+Trojan 模块提供双向工厂，客户端只保留出站。TUIC 和 Hysteria 2 模块提供出站，服务端 QUIC 监听和共享传输仍在宿主。WireGuard 模块处理用户态和系统模式的协议工厂，系统 TUN 与路由由宿主管理。Tailscale 模块只随守护进程提供。
 
 `nxd-anytls.so` 提供 AnyTLS 双向工厂，`nxd-naive.so` 提供 Naive 出站与 HTTP/2 入站工厂，`nxd-masque.so` 提供 MASQUE 出站工厂，`nxd-tor.so` 提供 Tor 控制服务与出站。客户端 `nxp` 不含 Tor 和入站工厂。
 

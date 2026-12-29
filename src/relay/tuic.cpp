@@ -387,6 +387,9 @@ namespace relay {
         };
     }
 
+#ifdef NEXUS_PROTOCOL_MODULES
+#define make_tuic_factory nx_tuic
+#endif
     auto make_tuic_factory(std::string_view host, std::uint16_t port, std::string_view uuid_file,
         std::string_view password_file, std::string_view server_name, std::string_view ca_file,
         TlsKeyExchange exchange, TlsFingerprint fingerprint, std::string_view cc, bool udp_over_stream,

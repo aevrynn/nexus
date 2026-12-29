@@ -73,11 +73,11 @@ def select(paths):
             jobs.add("apple")
         elif path.startswith("mcpp/linux-glibc/") or path in {
             "scripts/build-linux-glibc.sh", "scripts/link-protocol-modules.py",
-            "tests/control_lifecycle_e2e.py", "tests/control_sse_probe_e2e.py", "tests/control_h2_probe.py",
+            "tests/control_lifecycle_e2e.py", "tests/control_ws_probe_e2e.py", "tests/control_ws.py", "tests/control_h2_probe.py",
             "tests/corpus_cli_replay.py", "tests/quic_active_migration.py", "tests/runtime_entry.py",
             "tests/config_boundary_cli_e2e.py", "tests/provider_watch_cli.py",
             "tests/bench_xudp.py", "tests/xudp_handover.py", "tests/bench_protocols.py", "tests/bench_protocols_test.py", "tests/release_benchmarks.py",
-            "tests/protocol_plugin_e2e.py", "tests/plugin_actions.py", "tests/fixtures/protocol_plugin.c",
+            "tests/protocol_plugin_e2e.py", "tests/plugin_actions.py", "tests/linux_protocol_modules.py", "tests/plugin_runtime.py", "tests/fixtures/protocol_plugin.c",
             "tests/framed_udp.py", "tests/snell_hopping_dashboard_rule_explain_e2e.py",
             "tests/tun_hot_reload_e2e.py", "tests/tun_mobile_e2e.py", "tests/soak_handover_stability_e2e.py",
             "tests/bench_native.py", "tests/bench_ss2022_udp.py", "tests/bench_fixed_udp.py",

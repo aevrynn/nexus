@@ -87,7 +87,7 @@ export namespace desktop {
         [[nodiscard]] auto count_outbound_payloads(this ClientDatabase& self)
             -> std::expected<std::int64_t, std::string>;
 
-        // Fast targeted update of group selected_target (persists 1ms PUT /v1/groups/{tag} & SSE/WS mirrors).
+        // Fast targeted update of group selected_target (persists 1ms PUT /v1/groups/{tag} & WS mirrors).
         [[nodiscard]] auto update_group_selected_target(
             this ClientDatabase& self, std::string_view group_id_or_tag, std::string_view selected_target)
             -> std::expected<bool, std::string>;

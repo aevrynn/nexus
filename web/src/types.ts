@@ -16,7 +16,7 @@ export type DnsRecordType =
   | 'SOA'
   | 'CAA';
 
-export type StreamState = 'connecting' | 'live' | 'polling' | 'unauthorized' | 'offline';
+export type StreamState = 'connecting' | 'live' | 'unauthorized' | 'offline';
 
 export type ThemePreference = 'system' | 'obsidian' | 'daylight' | 'amber';
 
@@ -83,7 +83,18 @@ export type OutboundCategoryFilter = 'all' | 'proxy' | 'endpoint';
 
 export type EndpointRole = 'client' | 'server';
 
+export interface EndpointSnapshot {
+  instance: string;
+  control_generation: string;
+  endpoints: EndpointStatusItem[];
+}
+
 export interface EndpointStatusItem {
+  network_revision?: number;
+  selected_exit?: string;
+  exits?: string[];
+  actions?: string[];
+  pending?: boolean;
   name: string;
   display_name?: string;
   type: string;

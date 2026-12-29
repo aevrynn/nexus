@@ -437,6 +437,10 @@ namespace relay {
         }
     }
 
+#ifdef NEXUS_PROTOCOL_MODULES
+#define make_wireguard_factory nx_wireguard
+#define make_wireguard_raw_l3 nx_wireguard_raw
+#endif
     auto make_wireguard_factory(config::WireGuardEndpoint const& cfg) -> std::expected<TunnelFactory, std::string> {
         auto built = build_wg_profile(cfg); if (!built) return std::unexpected(built.error());
         auto profile = std::move(*built);

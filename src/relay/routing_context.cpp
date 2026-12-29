@@ -339,6 +339,7 @@ namespace relay {
         if(!start_outbound_contexts())return std::unexpected(std::make_error_code(std::errc::invalid_argument));
         register_context_server(context, this, (dns_routing && std::ranges::any_of(dns_routing->servers,&DnsServer::proxy_detour)) || route_snapshots!=nullptr);
         context_registered=true;
+        plugin_tasks = start_plugin_tasks(*this, inbound_plugin, outbound_factories());
         running=true;return {};
     }
     auto Server::prepare_routing(unsigned count,bool child_workers)->std::expected<void,std::error_code> {

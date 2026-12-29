@@ -51,16 +51,22 @@ def link(record, program, output, profile):
         "snell": ("nx_snell", "nx_snell_inbound", "nx_snell_registry"),
         "ssh": ("nx_ssh",),
         "anytls": ("nx_anytls",),
+        "trojan": ("nx_trojan",),
+        "tuic": ("nx_tuic",),
+        "hysteria2": ("nx_hysteria2",),
         "naive": ("nx_naive",),
         "masque": ("nx_masque",),
+        "wireguard": ("nx_wireguard", "nx_wireguard_raw"),
         "shadowtls": ("nx_shadowtls", "nx_shadowtls_inbound"),
         "openconnect": ("nx_openconnect", "nx_openconnect_raw"),
         "openvpn": ("nx_openvpn", "nx_openvpn_raw"),
     }
     if program == "nxd":
         entry_points["openvpn"] += ("nx_openvpn_server",)
+        entry_points["tailscale"] = ("nx_tailscale", "nx_tailscale_system")
         entry_points["tor"] = ("nx_tor", "nx_tor_service", "nx_tor_signal", "nx_tor_bootstrap")
         entry_points["anytls"] += ("nx_anytls_inbound",)
+        entry_points["trojan"] += ("nx_trojan_inbound",)
         entry_points["naive"] += ("nx_naive_h2_inbound",)
     manifest = Path(__file__).resolve().parents[1] / "packaging/linux-modules.list"
     expected = {name for name in manifest.read_text().splitlines() if name.startswith(program + "-")}
@@ -74,10 +80,18 @@ def link(record, program, output, profile):
             break
         leaf = Path(obj).name
         stream = leaf.split(".", 1)[0].split("_", 1)[0]
-        if "/mcpplibs_relay-runtime/" in obj and stream in {"snell", "ssh", "shadowtls"}:
+        if "/mcpplibs_relay-runtime/" in obj and stream in {"snell", "ssh", "shadowtls", "trojan"}:
             groups[stream].append(obj)
-        elif "/proxy/" in obj and Path(obj).parent.name in {"snell", "ssh", "shadowtls"}:
+        elif "/proxy/" in obj and Path(obj).parent.name in {"snell", "ssh", "shadowtls", "trojan"}:
             groups[Path(obj).parent.name].append(obj)
+        # TUIC and Hysteria 2 listeners share wire and transport code with
+        # clients. Move only the dialers, their pools and client-only objects.
+        elif ("/mcpplibs_relay-runtime/" in obj and leaf == "tuic.o") or (
+                "/proxy/tuic/" in obj and leaf in {"client.m.o", "client_profile.o", "udp_inbox.m.o"}):
+            groups["tuic"].append(obj)
+        elif ("/mcpplibs_relay-runtime/" in obj and leaf in {"hysteria2_outbound.o", "hysteria2_outbound_pool.m.o"}) or (
+                "/proxy/hysteria2/" in obj and leaf in {"client.m.o", "client_profile.m.o", "client_profile.o"}):
+            groups["hysteria2"].append(obj)
         elif "/mcpplibs_relay-runtime/" in obj and leaf in {"anytls.o", "anytls_grpc.m.o", "anytls_inbound.o"}:
             groups["anytls"].append(obj)
         elif "/proxy/anytls/" in obj and leaf in {"auth.m.o", "writer.m.o", "session.m.o", "connection.m.o", "client.m.o"}:
@@ -89,6 +103,20 @@ def link(record, program, output, profile):
         elif program == "nxd" and (obj.endswith("/src/app/tools/svc_tor.o") or
                                    ("/mcpplibs_relay-runtime/" in obj and leaf in {"tor_tunnel.o", "tor_outbound.o", "tor_outbound.m.o"})):
             groups["tor"].append(obj)
+        # nxd shares the WireGuard endpoint and port with Tailscale. nxp
+        # has no Tailscale worker, so all WireGuard objects can travel together.
+        elif ("/endpoints/" in obj and leaf in {"wireguard_outbound.o", "wireguard_udp.m.o", "wireguard_detour.m.o"}) or (
+                "/vpn/wireguard/" in obj and (program == "nxp" or leaf.startswith("multi_peer_"))):
+            groups["wireguard"].append(obj)
+        # Keep the endpoint registry, DNS, certificates and standalone DERP
+        # service in the host. The module owns the live identity and exit views.
+        elif program == "nxd" and (("/src/app/tools/tailscale_" in obj and (
+                leaf == "tailscale_endpoint.o" or leaf.startswith(("tailscale_bootstrap.", "tailscale_mesh_link.",
+                    "tailscale_identity", "tailscale_pkt_wait_", "tailscale_relay_runner.")))) or
+                ("/vpn/tailscale/" in obj and leaf.startswith(("wireguard_", "netlink_worker", "discovery.",
+                    "multi_worker.", "derp_connection.", "derp_handshake.", "stun_queries.", "control_application.",
+                    "control_connection.", "control_early.", "control_stream.", "control_record_codec.")))):
+            groups["tailscale"].append(obj)
         elif "/endpoints/openvpn_server" in obj:
             # Only the interface belongs to the host. Client builds never
             # include a server implementation, even inside their module.
@@ -133,7 +161,7 @@ def link(record, program, output, profile):
             for entry in entries:
                 # Match the factory declaration, never a template instantiated
                 # with one of its local lambdas as a parameter.
-                prefix = re.compile(rf"^_ZN(?:5relay(?:9endpoints)?W5relay(?:W9endpointsW14openvpn_server)?|3cliW3cliW14proxy_services){len(entry)}{entry}E")
+                prefix = re.compile(rf"^_ZN(?:5relay(?:9endpoints)?W5relay(?:W9endpointsW14openvpn_server)?|3cliW3cliW14proxy_services|3cli18tailscale_endpointW3cliW18tailscale_endpoint){len(entry)}{entry}E")
                 matches = [s for s in exports if prefix.match(s)]
                 if len(matches) != 1:
                     raise RuntimeError(f"expected one {entry} factory, found {len(matches)}")

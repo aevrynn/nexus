@@ -76,6 +76,21 @@ namespace relay::plugin {
         };
     }
 
+    static constexpr nx_runtime_v1 runtime_services{
+        NX_RUNTIME_ABI, sizeof(nx_runtime_v1),
+        [](nx_task_scope* scope, std::uint64_t generation, char const* name, std::size_t length, std::uint32_t timeout,
+           nx_task_done done, void* user) noexcept -> std::uint64_t {
+            if (!active_scope || active_scope->opaque() != scope || !name || !length || length > 254 || !timeout) return 0;
+            return active_scope->submit(generation, {name, length}, timeout, done, user);
+        },
+        [](nx_task_scope* scope, std::uint64_t generation, std::uint32_t delay, nx_task_done done, void* user) noexcept -> std::uint64_t {
+            return active_scope && active_scope->opaque() == scope ? active_scope->submit(generation, {}, delay, done, user) : 0;
+        },
+        [](nx_task_scope* scope, std::uint64_t id) noexcept -> int {
+            return active_scope && active_scope->opaque() == scope && active_scope->cancel(id);
+        }
+    };
+
     static constexpr nx_host_v1 services{
         NX_HOST_ABI, sizeof(nx_host_v1),
         []() noexcept -> std::uint64_t {
@@ -87,7 +102,7 @@ namespace relay::plugin {
             if (!out) return -1;
             return platform::secure_random(std::as_writable_bytes(std::span(out, length))) ? 0 : -1;
         },
-        &crypto_services,
+        &crypto_services, &runtime_services,
     };
 
     // Native code can retain thread-local destructors beyond the last profile.
@@ -195,8 +210,11 @@ namespace relay::plugin {
             auto ep = api->endpoint;
             if (!ep || ep->version != NX_ENDPOINT_ABI || ep->size < offsetof(nx_endpoint_v2, receive_batch) + sizeof(ep->receive_batch) || !ep->network || !ep->failed || !ep->bind_worker || !ep->unbind_worker || !ep->send || !ep->receive_batch)
                 return std::unexpected("invalid endpoint plugin ABI");
-            if (ep->size >= command_size && ep->actions && !ep->command)
+            if (ep->size >= command_size && (ep->actions & ~targeted) && !ep->command)
                 return std::unexpected("missing endpoint command callback");
+            if (ep->size >= command_size && (ep->actions & targeted) &&
+                (ep->size < target_size || !ep->target_command))
+                return std::unexpected("missing targeted endpoint callback");
         } else if ((stream && !nx_stream_valid(stream)) || !api->open || !api->close || !api->handshake ||
                    ((api->capabilities & NX_DECODE_IN_PLACE) && !api->decode)) {
             return std::unexpected("invalid stream plugin ABI");
@@ -206,12 +224,17 @@ namespace relay::plugin {
         auto handshake = api->size >= offsetof(nx_protocol_v3, result_capacity) ? api->handshake_capacity : 0u;
         auto result = api->size >= offsetof(nx_protocol_v3, result_capacity) + sizeof(api->result_capacity) ? api->result_capacity : 0u;
         if (handshake > 65536 || result > 65536) return std::unexpected("invalid plugin buffer capacity");
+        auto lifecycle = api->size >= offsetof(nx_protocol_v3, lifecycle) + sizeof(api->lifecycle) ? api->lifecycle : nullptr;
+        if (lifecycle && (lifecycle->version != NX_RUNTIME_ABI || lifecycle->size < sizeof(nx_lifecycle_v1) ||
+            !lifecycle->start || !lifecycle->network_changed || !lifecycle->stop || !lifecycle->drained))
+            return std::unexpected("invalid plugin lifecycle ABI");
         auto cfg = api->configure(&services, role, spec.options.data(), spec.options.size());
         if (!cfg) return std::unexpected("plugin rejected configuration");
         std::unique_ptr<void, decltype(api->release)> guard(cfg, api->release);
         auto profile = std::make_shared<Profile>(api, cfg, handshake ? handshake : 65536u, result ? result : 65536u);
         if (role == NX_ENDPOINT && api->endpoint->size >= offsetof(nx_endpoint_v2, stop) + sizeof(api->endpoint->stop))
             profile->stop_endpoint = api->endpoint->stop;
+        profile->lifecycle = lifecycle;
         profile->stream = role == NX_ENDPOINT ? nullptr : stream;
         profile->datagram = role == NX_ENDPOINT ? datagram : nullptr;
         guard.release();

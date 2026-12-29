@@ -10,10 +10,9 @@ from contextlib import closing
 from pathlib import Path
 
 from e2e_harness import listener_ports
-from control_sse_probe_e2e import handle_tcp_echo, recv_exact, socks5_connect, start_tcp_server, wait_operation
-from core_control_e2e import (
-    TOKEN, MockDnsServer, find_nexus_bin, http_req, start_nexus, stop_nexus, ws_connect, ws_frame, ws_recv,
-)
+from control_ws_probe_e2e import handle_tcp_echo, recv_exact, socks5_connect, start_tcp_server, wait_operation
+from control_ws import ws_connect, ws_frame, ws_recv
+from core_control_e2e import TOKEN, MockDnsServer, find_nexus_bin, http_req, start_nexus, stop_nexus
 
 AUTH = {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"}
 

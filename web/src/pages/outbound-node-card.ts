@@ -294,6 +294,7 @@ export function renderOutboundNodeCard(p: {
 
 function renderEndpointCard(p: {
   endpoint: EndpointStatusItem;
+  actions?: (ep: EndpointStatusItem) => unknown;
   liveProbe?: OutboundProbeResult;
   probing: boolean;
   onProbe?: () => void;
@@ -359,6 +360,7 @@ function renderEndpointCard(p: {
         </span>
         ${modeLabel ? html`<span class="badge">${modeLabel}</span>` : ''}
       </div>
+      ${p.actions?.(ep)}
       ${safeAuthUrl
         ? html`
             <div class="row between nowrap" style="gap:6px">
@@ -414,6 +416,7 @@ function renderEndpointCard(p: {
 export function renderEndpointsPane(p: {
   total: number;
   endpoints: readonly EndpointStatusItem[];
+  actions?: (ep: EndpointStatusItem) => unknown;
   page: number;
   onPage: (index: number) => void;
   search: string;
@@ -454,6 +457,7 @@ export function renderEndpointsPane(p: {
               ${repeat(page.items, (ep) => ep.name, (ep) =>
                 renderEndpointCard({
                   endpoint: ep,
+                  actions: p.actions,
                   liveProbe: p.liveProbes.get(ep.name),
                   probing: p.probingNodes.has(ep.name),
                   onProbe: () => p.onProbe(ep),

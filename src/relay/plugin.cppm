@@ -17,19 +17,45 @@ export namespace relay::plugin {
     inline constexpr auto status_abi = NX_STATUS_ABI;
     inline constexpr auto status_latency = NX_STATUS_LATENCY, status_peers = NX_STATUS_PEERS, status_login = NX_STATUS_NEEDS_LOGIN;
     inline constexpr auto status_pending = NX_STATUS_PENDING;
+    inline constexpr auto target_size = offsetof(nx_endpoint_v2, target_command) + sizeof(nx_endpoint_v2::target_command);
+    inline constexpr auto exits_size = offsetof(nx_endpoint_v2, exits) + sizeof(nx_endpoint_v2::exits);
+    inline constexpr auto targeted = NX_ENDPOINT_SELECT_EXIT | NX_ENDPOINT_PING;
     inline constexpr auto command_size = offsetof(nx_endpoint_v2, command) + sizeof(nx_endpoint_v2::command);
     inline constexpr auto endpoint_actions = std::array{
         std::pair{"reconnect", NX_ENDPOINT_RECONNECT}, std::pair{"login", NX_ENDPOINT_LOGIN},
-        std::pair{"logout", NX_ENDPOINT_LOGOUT}, std::pair{"cancel", NX_ENDPOINT_CANCEL}};
+        std::pair{"logout", NX_ENDPOINT_LOGOUT}, std::pair{"cancel", NX_ENDPOINT_CANCEL},
+        std::pair{"select-exit", NX_ENDPOINT_SELECT_EXIT}, std::pair{"ping", NX_ENDPOINT_PING},
+        std::pair{"close-idle", NX_ENDPOINT_CLOSE_IDLE}};
     inline constexpr int accepted = NX_ACTION_ACCEPTED, busy = NX_ACTION_BUSY, stale = NX_ACTION_STALE, unavailable = NX_ACTION_UNAVAILABLE;
     inline constexpr auto status_size = offsetof(nx_endpoint_v2, status) + sizeof(nx_endpoint_v2::status);
     using DatagramView = nx_datagram_view;
     using DatagramApi = nx_datagram_v1;
+    using TaskScope = nx_task_scope;
+    using TaskDone = nx_task_done;
+    using TaskAddress = nx_ip_address;
+    using Lifecycle = nx_lifecycle_v1;
+    inline constexpr int task_ok = NX_TASK_OK, task_cancelled = NX_TASK_CANCELLED, task_stale = NX_TASK_STALE,
+                         task_timeout = NX_TASK_TIMEOUT, task_failed = NX_TASK_FAILED;
+
+    // The host table forwards to the owning executor without exposing any
+    // C++ implementation type or scheduler object through the C ABI.
+    struct RuntimeScope {
+        auto opaque() noexcept -> TaskScope* { return reinterpret_cast<TaskScope*>(this); }
+        virtual auto submit(std::uint64_t, std::string_view, std::uint32_t, TaskDone, void*) noexcept -> std::uint64_t = 0;
+        virtual auto cancel(std::uint64_t) noexcept -> bool = 0;
+    protected:
+        ~RuntimeScope() = default;
+    };
+
+    inline thread_local RuntimeScope* active_scope = nullptr;
+
     struct Profile {
+        std::shared_ptr<Profile const> parent;
         nx_protocol_v3 const* api;
         void* configuration;
         nx_stream_v1 const* stream{};
         DatagramApi const* datagram{};
+        Lifecycle const* lifecycle{};
         std::uint32_t handshake_capacity, result_capacity;
         auto framing() const noexcept -> net::DatagramFraming {
             return {(api->capabilities & NX_SOCKS_ADDRESS) ? net::AddressWire::socks : net::AddressWire::uot,
@@ -40,6 +66,7 @@ export namespace relay::plugin {
         Profile(Profile const&) = delete;
         void (*stop_endpoint)(void*) = nullptr;
         ~Profile() {
+            if (!configuration) return;
             if (stop_endpoint) stop_endpoint(configuration);
             api->release(configuration);
         }
@@ -48,6 +75,34 @@ export namespace relay::plugin {
     auto load(config::PluginSpec const&, bool inbound, bool udp) -> std::expected<Handle, std::string>;
 
     auto load_endpoint(config::PluginSpec const&) -> std::expected<Handle, std::string>;
+
+    // Scoped to one configuration build. Views retain their parent even if
+    // the outbound table destroys the base factory first.
+    class EndpointProfiles {
+        std::map<std::string_view, Handle, std::less<>> bases_;
+    public:
+        auto load(std::string_view name, config::PluginEndpoint const& ep) -> std::expected<Handle, std::string> {
+            if (ep.exit_parent.empty()) {
+                auto base = load_endpoint(ep.spec);
+                if (base) bases_.emplace(name, *base);
+                return base;
+            }
+            auto it = bases_.find(ep.exit_parent);
+            if (it == bases_.end()) return std::unexpected("missing plugin identity");
+            auto const& base = it->second;
+            auto const& api = *base->api->endpoint;
+            if (api.size < offsetof(nx_endpoint_v2, derive_exit) + sizeof(api.derive_exit) || !api.derive_exit)
+                return std::unexpected("plugin does not support exit views");
+            auto view = std::make_shared<Profile>(base->api, nullptr, base->handshake_capacity, base->result_capacity);
+            view->parent = base;
+            auto cfg = api.derive_exit(base->configuration, ep.exit_node.data(), ep.exit_node.size());
+            if (!cfg || cfg == base->configuration) return std::unexpected("plugin rejected exit view");
+            view->configuration = cfg;
+            view->datagram = base->datagram;
+            view->stop_endpoint = base->stop_endpoint;
+            return view;
+        }
+    };
 
     using Deadline = net::StreamDeadline;
     using Bytes = std::span<std::uint8_t>;

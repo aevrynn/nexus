@@ -16,6 +16,8 @@ import tempfile
 
 from core_control_e2e import http_req
 from plugin_actions import verify_actions
+from plugin_runtime import verify_runtime
+from linux_protocol_modules import verify_protocol_modules
 from framed_udp import check_udp
 from bench_ss2022_udp import association
 from quic_loopback import echo, free_port, socks5_connect
@@ -260,7 +262,7 @@ routing {{ final "upstream"; }}
 """
         name = f"nxd-{module}.so"
         await reject(host, cfg, text, name)
-        # All nine modules are available beside the real binary.
+        # All packaged modules are available beside the real binary.
         async with running(binary, cfg, port) as pid:
             assert mapped_modules(pid) == {name}
     cfg.write_text(text.replace(tor, 'outbounds { direct "upstream"; }'))
@@ -354,12 +356,14 @@ async def run(binary):
         await verify_vpn_modules(binary, root)
         await verify_openvpn_server(binary, root)
         await verify_stream_modules(binary, root)
+        await verify_protocol_modules(binary, root, reject, running)
         library, invalid = root / "plugin.so", root / "invalid.so"
         build_fixture(library)
         inplace = root / "inplace.so"
         build_fixture(inplace, "-DIN_PLACE")
         build_fixture(invalid, "-DBAD_ABI")
         await verify_plugin_tls(binary, root, library)
+        await verify_runtime(binary, root, build_fixture, server_config, running, reject)
         port = free_port(socket.SOCK_STREAM)
         server, client = root / "server.kdl", root / "client.kdl"
         for delay in (8000, 60000):
@@ -381,7 +385,7 @@ async def run(binary):
         mesh = f'endpoints {{ plugin "mesh" {{ library "example"; options "mesh"; mtu 1420; }}; }}'
         await reject(binary, server, server_config(port, library) + mesh.replace("mtu 1420", "mtu 900"),
                      "endpoint mtu", "check")
-        # Read two independent endpoint instances in a single generation.
+        # Read independent endpoint instances in a single generation.
         # An older ABI reports addresses without exposing its optional tail.
         short = root / "short.so"
         build_fixture(short, "-DSHORT_ENDPOINT")
@@ -399,7 +403,11 @@ log {{ privacy "verbose"; }}
 control http-listen="{HOST}:{control}" bearer-token-file="{token}"
 libraries {{ library "example" path="{library}"; library "short" path="{short}"; }}
 inbounds {{ socks5 "local" {{ listen host="{HOST}" port={proxy}; authentication "none"; }} }}
-outbounds {{ direct "direct"; }}
+outbounds {{
+    direct "direct"
+    reference "west-view" endpoint="mesh" exit-node="west"
+    reference "east-view" endpoint="mesh" exit-node="east"
+}}
 endpoints {{
     plugin "mesh" {{ library "example"; options "mesh"; mtu 1420; }}
     plugin "pending" {{ library "example"; options "login"; mtu 1420; }}

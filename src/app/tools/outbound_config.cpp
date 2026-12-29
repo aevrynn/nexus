@@ -5,6 +5,7 @@ import config;
 import cli.dns_transports;
 import dns.corosio_query;
 import relay;
+import relay.plugin;
 import rules;
 import rulefile;
 import state.core;
@@ -251,6 +252,7 @@ namespace cli {
             auto prepared=server.add_tcp_proxy(named.config);
             if (auto result=registration.finish(prepared,named.config.detour_index,"TCP proxy configuration: "); !result) return result;
         }
+        relay::plugin::EndpointProfiles profiles;
         cli::tailscale_outbound::ExitLinks exits;
         auto endpoint_index=proxies+2;
         for (auto const& ep : config.endpoints) {
@@ -261,7 +263,7 @@ namespace cli {
             case config::EndpointKind::plugin: {
 #ifdef NEXUS_ENABLE_WIREGUARD
                 auto const& p = std::get<config::PluginEndpoint>(ep.config);
-                if (auto r = plugin_endpoint::prepare(server, ep.name, p.spec, p.l3.mtu); !r) return configuration_error("plugin endpoint: ", r.error());
+                if (auto r = plugin_endpoint::prepare(server, ep.name, profiles, p); !r) return configuration_error("plugin endpoint: ", r.error());
                 break;
 #else
                 return std::unexpected("plugin endpoint requires mesh support");

@@ -3,7 +3,6 @@ import test from 'node:test';
 import {
   ApiError,
   connectionOutboundLabel,
-  createConnectionsStream,
   displayNameOrTag,
   formatCacheCleared,
   formatControlEvent,
@@ -317,23 +316,6 @@ test('nexusApi uses /v1/groups directly, sends immutable tags on PUT, and stream
         { status: 200, headers: { 'content-type': 'application/json' } },
       );
     }
-    if (url.startsWith('/v1/connections?stream=1')) {
-      const encoder = new TextEncoder();
-      const streamBody = new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.enqueue(
-            encoder.encode(
-              'event: connections\ndata: {"connections":[{"id":"1","listener":1,"protocol":"tcp","path":"proxy","destination_port":443,"upload_bytes":"1","download_bytes":"2","duration_ms":5,"can_close":true,"outbound":"ob_aabbccddeeff","outbound_display_name":"HK Edge 01"}]}\n\n',
-            ),
-          );
-          controller.close();
-        },
-      });
-      return new Response(streamBody, {
-        status: 200,
-        headers: { 'content-type': 'text/event-stream; charset=utf-8' },
-      });
-    }
     return new Response('{"connections":[]}', { status: 200, headers: { 'content-type': 'application/json' } });
   }) as typeof fetch;
 
@@ -357,14 +339,6 @@ test('nexusApi uses /v1/groups directly, sends immutable tags on PUT, and stream
     assert.equal(calls[3].url, '/v1/mode');
     assert.deepEqual(JSON.parse(calls[3].body), { mode: 'global', outbound: 'grp_001122334455' });
     assert.equal(modeRes.outbound_display_name, 'Main Proxy');
-
-    // SSE stream preserves outbound_display_name
-    const sseReceived: ConnectionItem[][] = [];
-    const sse = createConnectionsStream((items) => sseReceived.push(items), () => {});
-    sse.start();
-    await new Promise((r) => setTimeout(r, 30));
-    sse.stop();
-    assert.equal(sseReceived[0]?.[0]?.outbound_display_name, 'HK Edge 01');
 
     // WS stream preserves outbound_display_name
     let sock: WsLike | null = null;
@@ -426,7 +400,7 @@ test('EN and ZH dictionaries strictly enforce 2-4 word tool-style copy and KDL-u
   assert.deepEqual([...enKeys].sort(), [...zhKeys].sort());
 
   const forbidden =
-    /\.\.\.|\/v1\/|\b(?:kdl|sqlite|wal|beve|custom_kdl|full_template|routing_profiles?|policy_group|sse|ws|ewma|l3|bearer|401|degraded)\b|\b(?:ob|grp)_[0-9a-f]{6,}\b|\b(?:select a|enable this|if you want|click .* to|please )\b|这里是用来|请点击|请配置|请先|请选择|曜石仪表|暖纸日光|精密琥珀|代次|已淘汰|L3 端点|[.。;；]/i;
+    /\.\.\.|\/v1\/|\b(?:kdl|sqlite|wal|beve|custom_kdl|full_template|routing_profiles?|policy_group|ws|ewma|l3|bearer|401|degraded)\b|\b(?:ob|grp)_[0-9a-f]{6,}\b|\b(?:select a|enable this|if you want|click .* to|please )\b|这里是用来|请点击|请配置|请先|请选择|曜石仪表|暖纸日光|精密琥珀|代次|已淘汰|L3 端点|[.。;；]/i;
 
   for (const k of enKeys) {
     const en = EN[k];

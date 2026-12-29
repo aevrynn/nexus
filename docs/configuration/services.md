@@ -133,7 +133,7 @@ services {
 | `socket` | POSIX 绝对路径（`/` 开头、无尾 `/`）或 Windows Named Pipe | 未设置 | 本地 `NEXUS/1` IPC 监听通道。 |
 | `read-uid` | `0..4294967294` | 未设置 | 需 `socket`；授权指定 POSIX UID 只读观测权限。 |
 | `selector-state-directory` | 规范绝对目录（无尾 `/`） | 回退 `state.directory` | 持久化策略组手动选择目录（原子写入 `selectors.state`）。 |
-| `http-listen` | `"ipv4:port"` 或 `"[ipv6]:port"`（必须为数值 IP） | 未设置 | 启用 HTTP/1.1 + SSE + WebSocket 控制面；**非回环监听强制要求 `bearer-token-file`**。 |
+| `http-listen` | `"ipv4:port"` 或 `"[ipv6]:port"`（必须为数值 IP） | 未设置 | 启用 HTTP/1.1 + WebSocket 控制面；**非回环监听强制要求 `bearer-token-file`**。 |
 | `bearer-token-file` | 绝对文件路径（内容 `16..512` 字节） | 未设置 | 需 `http-listen`。 |
 | `metrics` | `#bool` | `#false` | 需 `http-listen`；启用 OpenMetrics `/metrics`（需 `metrics-openmetrics` 特性）。 |
 | `dashboard-root` | 不含 `..` 的非空目录路径 | 省略时关闭 | 需 `http-listen` 和 `control-http`。可用 `nxc dashboard export /srv/nexus-ui` 创建静态目录，详见 [Web 控制台](../reference/control-api-streams.md#6-web-控制台-dashboard-root)。 |

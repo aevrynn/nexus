@@ -442,6 +442,7 @@ namespace relay::mux_pool_detail {
                 return make_tunnel(session, context, local);
             },
             profile->inner.detour, profile->inner.requires_direct_socket};
+        out.plugin_profile = profile->inner.plugin_profile;
         out.self_detour = profile->inner.self_detour;
         out.detour_direct = profile->inner.detour_direct;
         out.packet_dual_family = !cfg.only_tcp || profile->inner.packet_dual_family;

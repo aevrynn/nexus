@@ -186,6 +186,7 @@ namespace relay {
             return;
         }
         { std::lock_guard lk(handoff_mutex); }
+        if (plugin_tasks) stop_plugin_tasks(*plugin_tasks);
         accepting=false;
         if (admission) admission->detach(this);
         close_listener();
@@ -268,7 +269,10 @@ namespace relay {
             net_prev = std::exchange(pending_net_prev, {});
             net_curr = std::exchange(pending_net_curr, {});
         }
-        if (net_curr) apply_memory_reclaim(2, net_prev.get(), net_curr.get());
+        if (net_curr) {
+            apply_memory_reclaim(2, net_prev.get(), net_curr.get());
+            if (plugin_tasks) change_plugin_network(*plugin_tasks);
+        }
         start_pending_probe();
         auto cap = std::chrono::milliseconds::max();
         if (session_resources.splice_pipe_pool.has_idle() || session_resources.direct_buffers.has_idle() || idle_reclaim_pending)
@@ -318,7 +322,8 @@ namespace relay {
         else if (idle_reclaim_pending && !session_resources.direct_buffers.has_idle() && !session_resources.splice_pipe_pool.has_idle() && now - last_session_activity >= 250ms) {
             idle_reclaim_pending = false; platform::reclaim_thread_buffers();
         }
-        if (drain_requested.load(std::memory_order_relaxed) && sessions.empty() && active_probes.load(std::memory_order_acquire)==0 &&
+        if (drain_requested.load(std::memory_order_relaxed) && (!plugin_tasks || plugin_tasks_drained(*plugin_tasks)) &&
+            sessions.empty() && active_probes.load(std::memory_order_acquire)==0 &&
             pending_handoffs.load(std::memory_order_acquire)==0 && !(inbound_type == Inbound::fixed_udp && accept_task_active)
 #ifdef NEXUS_ENABLE_NAIVE
             && modern_h3_drained()
@@ -374,6 +379,7 @@ namespace relay {
             state.workers.clear(); state.handoff_active = false; state.running = false; state.admission.reset();
             return;
         }
+        if (state.plugin_tasks) stop_plugin_tasks(*state.plugin_tasks);
         state.running = false; state.accepting = false;
         { std::lock_guard lk(state.handoff_mutex); state.handoff_closed.store(true, std::memory_order_release); }
         if (auto cb = std::exchange(state.retire_done, nullptr)) cb(false, kInvalidSocket);
@@ -426,7 +432,8 @@ namespace relay {
 #ifdef NEXUS_ENABLE_XHTTP_VLESS
             h3_ok = h3_ok && state.xhttp3_drained();
 #endif
-            return !state.accept_task_active && state.active_probes.load(std::memory_order_acquire)==0 &&
+            return (!state.plugin_tasks || plugin_tasks_drained(*state.plugin_tasks)) &&
+                   !state.accept_task_active && state.active_probes.load(std::memory_order_acquire)==0 &&
                    state.pending_handoffs.load(std::memory_order_acquire)==0 && dns_ok && state.outbound_contexts_quiesced() && h3_ok;
         };
         auto const require_empty_sessions = !full_io_shutdown || state.worker_context;

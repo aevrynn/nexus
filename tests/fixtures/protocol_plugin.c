@@ -5,7 +5,8 @@
 
 struct mesh_fixture {
     uint32_t role;
-    int login, pending;
+    int login, pending, west, children;
+    struct mesh_fixture *parent;
     uint64_t revision;
     nx_endpoint_wake wake;
     void *context;
@@ -14,9 +15,87 @@ struct mesh_fixture {
     size_t length;
 };
 
+#ifdef FIXTURE_RUNTIME
+struct runtime_fixture {
+    uint32_t role;
+    const nx_runtime_v1 *api;
+    nx_task_scope *scope;
+    uint64_t generation, resolve, cancel, post, stale, fresh, shutdown;
+    unsigned flags, stopping, drained;
+};
+
+static void completed(void *user, uint64_t task, uint64_t generation, int status,
+                      const nx_ip_address *addresses, size_t count) {
+    struct runtime_fixture *r = user;
+    if (r->drained || r->api->cancel(r->scope, task)) abort();
+    if (task == r->resolve) {
+        if (status != NX_TASK_OK || !addresses || !count || generation != 1) abort();
+        int loopback = 0;
+        for (size_t i = 0; i < count; ++i)
+            if ((addresses[i].family == 4 && addresses[i].bytes[0] == 127) ||
+                (addresses[i].family == 6 && addresses[i].bytes[15] == 1)) loopback = 1;
+        if (!loopback) abort();
+        r->flags |= 1;
+    } else {
+        if (addresses || count) abort();
+        if (task == r->cancel && status == NX_TASK_CANCELLED) r->flags |= 2;
+        else if (task == r->post && status == NX_TASK_OK) r->flags |= 4;
+        else if (task == r->stale && status == NX_TASK_STALE && generation == 1) r->flags |= 8;
+        else if (task == r->fresh && status == NX_TASK_OK && generation == r->generation) r->flags |= 16;
+        else if (task == r->shutdown && r->stopping && status == NX_TASK_CANCELLED) r->flags |= 32;
+        else abort();
+    }
+}
+
+static void runtime_start(void *cfg, nx_task_scope *scope, uint64_t generation) {
+    struct runtime_fixture *r = cfg;
+    if (getenv("NX_FIXTURE_CHECK") || r->scope || generation != 1) abort();
+    r->scope = scope;
+    r->generation = generation;
+    if (r->api->resolve(scope, generation, "bad..name", 9, 100, completed, r) ||
+        r->api->resolve(scope, generation, "localhost", 9, 0, completed, r) ||
+        r->api->schedule(scope, generation, 0, NULL, r)) abort();
+    r->resolve = r->api->resolve(scope, generation, "localhost", 9, 3000, completed, r);
+    r->cancel = r->api->resolve(scope, generation, "localhost", 9, 3000, completed, r);
+    r->post = r->api->schedule(scope, generation, 0, completed, r);
+    r->stale = r->api->schedule(scope, generation, 60000, completed, r);
+    if (!r->resolve || !r->cancel || !r->post || !r->stale || !r->api->cancel(scope, r->cancel) ||
+        r->api->cancel(scope, r->cancel) || r->flags) abort();
+}
+
+static void runtime_network(void *cfg, nx_task_scope *scope, uint64_t generation) {
+    struct runtime_fixture *r = cfg;
+    if (r->scope != scope || generation <= r->generation ||
+        r->api->schedule(scope, r->generation, 1, completed, r)) abort();
+    r->generation = generation;
+    r->fresh = r->api->schedule(scope, generation, 1, completed, r);
+    r->shutdown = r->api->schedule(scope, generation, 60000, completed, r);
+    if (!r->fresh || !r->shutdown) abort();
+}
+
+static void runtime_stop(void *cfg, nx_task_scope *scope) {
+    struct runtime_fixture *r = cfg;
+    if (r->scope != scope || r->stopping++ || r->api->schedule(scope, r->generation, 0, completed, r)) abort();
+}
+
+static void runtime_drained(void *cfg, nx_task_scope *scope) {
+    struct runtime_fixture *r = cfg;
+    if (r->scope != scope || !r->stopping || r->drained++ || r->flags != 63) abort();
+}
+
+static const nx_lifecycle_v1 lifecycle = {
+#ifdef BAD_RUNTIME
+    NX_RUNTIME_ABI + 1,
+#else
+    NX_RUNTIME_ABI,
+#endif
+    sizeof(nx_lifecycle_v1), runtime_start, runtime_network, runtime_stop, runtime_drained
+};
+#endif
+
 struct connection {
     uint32_t role;
-    unsigned step, waited;
+    unsigned step, waited, flags;
 };
 
 static int check_crypto(const nx_crypto_v1 *api) {
@@ -64,6 +143,14 @@ static void *configure(const nx_host_v1 *host, uint32_t role, const char *option
     uint8_t sample[16];
     if (host->secure_random(sample, sizeof(sample)) || host->secure_random(NULL, 0) ||
         host->secure_random(NULL, 1) >= 0 || host->monotonic_ms() < start) return NULL;
+#ifdef FIXTURE_RUNTIME
+    if (role != NX_INBOUND || !host->runtime || host->runtime->version != NX_RUNTIME_ABI ||
+        host->runtime->size < sizeof(nx_runtime_v1) || !host->runtime->resolve ||
+        !host->runtime->schedule || !host->runtime->cancel) return NULL;
+    struct runtime_fixture *r = calloc(1, sizeof(*r));
+    if (r) { r->role = role; r->api = host->runtime; }
+    return r;
+#endif
     const char *expected = role == NX_INBOUND ? "server" : role == NX_ENDPOINT ? "mesh" : "client";
     int login = role == NX_ENDPOINT && length == 5 && !memcmp(options, "login", 5);
     if (login) expected = "login";
@@ -80,6 +167,9 @@ static void *configure(const nx_host_v1 *host, uint32_t role, const char *option
 static void *open_session(const void *config) {
     struct connection *s = calloc(1, sizeof(*s));
     if (s) s->role = *(const uint32_t *)config;
+#ifdef FIXTURE_RUNTIME
+    if (s) s->flags = ((const struct runtime_fixture *)config)->flags;
+#endif
     return s;
 }
 
@@ -87,6 +177,12 @@ static int handshake(void *opaque, nx_destination *d, uint8_t *buf,
                      size_t capacity, size_t received, size_t *count) {
     struct connection *s = opaque;
     if (capacity != 7) return -1;
+#ifdef FIXTURE_RUNTIME
+    if (s->step++) return -1;
+    buf[0] = (uint8_t)s->flags;
+    *count = 1;
+    return NX_WRITE;
+#endif
 #ifdef FIXTURE_WAIT_MS
     if (!s->waited++) {
         buf[0] = 0x57;
@@ -237,16 +333,58 @@ static int command(void *cfg, uint32_t action, uint64_t revision) {
         m->pending = 1;
     } else if (action == NX_ENDPOINT_CANCEL && m->pending) {
         m->pending = 0;
+    } else if (action == NX_ENDPOINT_CLOSE_IDLE) {
+        return NX_ACTION_ACCEPTED;
     } else return NX_ACTION_UNAVAILABLE;
     if (m->wake) m->wake(m->context);
     return NX_ACTION_ACCEPTED;
 }
+static int exit_id(const char *id, size_t size) {
+    if (size != 4) return -1;
+    return !memcmp(id, "west", 4) ? 1 : !memcmp(id, "east", 4) ? 0 : -1;
+}
+static void *derive(void *cfg, const char *id, size_t size) {
+    struct mesh_fixture *base = cfg;
+    int west = exit_id(id, size);
+    if (west < 0 || base->parent) return NULL;
+    struct mesh_fixture *view = calloc(1, sizeof(*view));
+    if (!view) return NULL;
+    view->role = NX_ENDPOINT;
+    view->parent = base;
+    view->west = west;
+    view->revision = 1;
+    ++base->children;
+    return view;
+}
+static int exits(void *cfg, uint64_t revision, nx_exit_emit emit, void *ctx) {
+    struct mesh_fixture *m = cfg;
+    if (m->login || revision != m->revision) return 0;
+    return emit(ctx, "east", 4, !m->west) || emit(ctx, "west", 4, m->west) ? -1 : 1;
+}
+static int submit_target(void *cfg, uint32_t action, uint64_t revision, const char *id, size_t size) {
+    struct mesh_fixture *m = cfg;
+    if (m->login || revision != m->revision) return NX_ACTION_STALE;
+    if (m->pending) return NX_ACTION_BUSY;
+    int west = exit_id(id, size);
+    if (west < 0) return NX_ACTION_UNAVAILABLE;
+    if (action == NX_ENDPOINT_PING) m->pending = 1;
+    else if (action == NX_ENDPOINT_SELECT_EXIT && !m->parent) {
+        m->west = west;
+        ++m->revision;
+    } else return NX_ACTION_UNAVAILABLE;
+    return NX_ACTION_ACCEPTED;
+}
 static void stop_endpoint(void *cfg) {
     struct mesh_fixture *m = cfg;
-    if (m->wake || m->pending == -1) abort();
+    if (m->wake || m->pending == -1 || m->children) abort();
+    if (m->parent) --m->parent->children;
     m->pending = -1;
 }
 static void release_configuration(void *cfg) {
+#ifdef FIXTURE_RUNTIME
+    struct runtime_fixture *r = cfg;
+    if (r->scope && !r->drained) abort();
+#endif
 #ifndef SHORT_ENDPOINT
     if (*(uint32_t *)cfg == NX_ENDPOINT && ((struct mesh_fixture *)cfg)->pending != -1) abort();
 #endif
@@ -259,7 +397,8 @@ static const nx_endpoint_v2 endpoint = {
     NX_ENDPOINT_ABI, sizeof(nx_endpoint_v2),
 #endif
     network, failed, bind_worker, unbind_worker, send_ip, receive_batch, status,
-    NX_ENDPOINT_LOGIN | NX_ENDPOINT_LOGOUT | NX_ENDPOINT_RECONNECT | NX_ENDPOINT_CANCEL, command, stop_endpoint
+    NX_ENDPOINT_LOGIN | NX_ENDPOINT_LOGOUT | NX_ENDPOINT_RECONNECT | NX_ENDPOINT_CANCEL |
+    NX_ENDPOINT_PING | NX_ENDPOINT_SELECT_EXIT | NX_ENDPOINT_CLOSE_IDLE, command, stop_endpoint, derive, exits, submit_target
 };
 
 static int send_batch(void *cfg, uint32_t worker, uint64_t revision,
@@ -310,7 +449,12 @@ NX_PROTOCOL_EXPORT const nx_protocol_v3 *nexus_protocol(void) {
         NX_DECODE_IN_PLACE |
 #endif
         NX_INBOUND | NX_OUTBOUND | NX_DATAGRAMS | NX_ENDPOINT,
-        configure, release_configuration, open_session, free, handshake, transform, transform, principal, result, &endpoint, 7, 1, NULL, &datagram, select_protocol
+        configure, release_configuration, open_session, free, handshake, transform, transform, principal, result, &endpoint, 7, 1, NULL, &datagram, select_protocol,
+#ifdef FIXTURE_RUNTIME
+        &lifecycle
+#else
+        NULL
+#endif
     };
     return &api;
 }

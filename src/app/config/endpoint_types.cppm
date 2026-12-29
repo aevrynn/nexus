@@ -315,6 +315,7 @@ export namespace config {
     struct PluginEndpoint {
         EndpointL3Options l3;
         PluginSpec spec;
+        std::string exit_parent, exit_node;
         auto operator==(PluginEndpoint const&) const -> bool = default;
     };
 
@@ -334,6 +335,7 @@ export namespace config {
         EndpointVariant config;
 
         [[nodiscard]] auto is_exit_view() const noexcept -> bool {
+            if (auto p = std::get_if<PluginEndpoint>(&config)) return !p->exit_parent.empty();
             auto const* ts = std::get_if<TailscaleEndpoint>(&config);
             return ts && !ts->exit_parent.empty();
         }

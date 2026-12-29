@@ -5,7 +5,7 @@ The management CLI bundles the console. Run `nxc dashboard export <new-directory
 
 ## Features
 
-- **Multiplexed RFC 6455 WebSocket + SSE fallback**: prefers single-connection `/v1/ws` (`metrics`, `connections`, `logs`) with browser first-frame auth (`{"type":"auth","token":"..."}`, never `?token=` in URL), and transparently falls back to `fetch` `ReadableStream` SSE (`/v1/status?stream=1`, `/v1/connections?stream=1`, `/v1/logs?stream=1`) + polling.
+- **Multiplexed RFC 6455 WebSocket** shares one `/v1/ws` connection across `metrics`, `connections`, `logs` and `endpoints`. The browser sends credentials in the first frame, reconnects with exponential backoff and restores active subscriptions. Ordinary HTTP GETs provide snapshots.
 - The overview adapts to the available panel width. It separates service authorization and reload from outbound selection, route mode, traffic and diagnostics. See the [client workflow](../docs/design-principles/client-experience.md).
 - **Full control-plane coverage**: route mode switching (`PUT /v1/mode`), single-outbound and group probes (`POST /v1/outbounds/{tag}/probe`, `POST /v1/groups/{tag}/probe`), live searchable routing rules (`GET /v1/rules`), interactive live DNS query (`GET /v1/dns/query`), FakeIP/DNS/ruleset cache flushing (`POST /v1/cache/fakeip/flush`, `POST /v1/state/clear-cache`), hot reload & restart-required tracking (`POST /v1/reload`, `GET /v1/operations/{id}`), per-component runtime health (`GET /v1/health`, `GET /v1/status`), live log level control (`POST /v1/log-level`), OpenMetrics telemetry (`/metrics`), and `ssmapi` metering.
 - **Keyboard shortcuts**: `Ctrl+K` / `Cmd+K` command palette, `1`–`7` switch pages, `/` focuses page search, `R` refreshes active view.
@@ -48,4 +48,4 @@ control http-listen="127.0.0.1:9090" bearer-token-file="/path/to/token" dashboar
 
 Use an `nxd` build with `control-http`. Give the service read access to the files and search access to the directories. You can also point `dashboard-root` directly at `web/dist/`. Static files are publicly readable over the control listener. Keep tokens and configuration outside that directory. Omitting `dashboard-root` disables static hosting and leaves the API available.
 
-Bearer tokens are sent strictly via the `Authorization: Bearer` HTTP header and stored only in the current tab's `sessionStorage` (never passed in URL query strings).
+The console keeps bearer tokens in the current tab’s `sessionStorage`. HTTP requests use the `Authorization: Bearer` header and WebSockets use an initial `auth` frame. Neither places credentials in URLs.

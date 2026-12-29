@@ -111,6 +111,7 @@ if [ -n "$CORE_BIN" ]; then
     install -m 0644 "$ROOT/include/nexus/protocol_plugin.h" "$P/include/nexus/protocol_plugin.h"
     install -m 0644 "$ROOT/include/nexus/protocol_buffer.h" "$P/include/nexus/protocol_buffer.h"
     install -m 0644 "$ROOT/include/nexus/protocol_datagram.h" "$P/include/nexus/protocol_datagram.h"
+    install -m 0644 "$ROOT/include/nexus/protocol_runtime.h" "$P/include/nexus/protocol_runtime.h"
     install -m 0644 "$ROOT/packaging/systemd/nxd.service" "$P/systemd/nxd.service"
     install -m 0644 "$ROOT/packaging/systemd/nxd@.service" "$P/systemd/nxd@.service"
     install -m 0644 "$ROOT/packaging/systemd/nexus-sysusers.conf" "$P/systemd/nexus-sysusers.conf"

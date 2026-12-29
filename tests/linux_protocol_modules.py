@@ -1,0 +1,130 @@
+"""Validate the optional Linux protocol modules without changing installed files."""
+from pathlib import Path
+import base64
+import os
+import shutil
+import socket
+
+from quic_loopback import free_port
+
+HOST = "127.0.0.1"
+
+
+def mapped_modules(pid):
+    modules = set()
+    for line in Path(f"/proc/{pid}/maps").read_text().splitlines():
+        fields = line.split(None, 5)
+        if len(fields) == 6:
+            name = Path(fields[5]).name
+            if name.startswith(("nxd-", "nxp-")) and name.endswith(".so"):
+                modules.add(name)
+    return modules
+
+
+def outbound_config(kind, listener, password, user_id, cert):
+    uuid = f'uuid-file "{user_id}";' if kind == "tuic" else ""
+    return f"""
+workers 1
+log {{ privacy "verbose"; }}
+inbounds {{ socks5 "local" {{ listen host="{HOST}" port={listener}; authentication "none"; }} }}
+outbounds {{
+    direct "direct"
+    outbound "remote" type="{kind}" {{
+        server host="{HOST}" port=9
+        authentication {{ {uuid} password-file "{password}"; }}
+        tls {{ server-name "localhost"; ca-file "{cert}"; verify #true; }}
+    }}
+}}
+routing {{ final "remote"; }}
+"""
+
+
+async def verify_protocol_modules(binary, root, reject, running):
+    # verify_openvpn_server has created this temporary keypair. Only loopback
+    # listeners start here. No data is sent to the configured dial targets.
+    cert, key = root / "server.crt", root / "server.key"
+    secret, user_id = root / "module.password", root / "module.uuid"
+    secret.write_text("loopback-fixture-password\n")
+    user_id.write_text("486e2ae2-6147-4dc3-93db-31982607b7d2\n")
+    secret.chmod(0o600)
+    user_id.chmod(0o600)
+    cfg = root / "native-modules.kdl"
+
+    async def verify(program, kind, text, port):
+        name = f"{program.name}-{kind}.so"
+        await reject(root / program.name, cfg, text, name)
+        async with running(program, cfg, port) as pid:
+            loaded = mapped_modules(pid)
+            assert loaded == {name}, (name, loaded)
+
+    # Running from an extracted service-only archive is supported. CI provides
+    # both programs, each with its own host-specific module set.
+    client = binary.with_name("nxp")
+    programs = [binary]
+    if client.is_file():
+        shutil.copy2(client, root / client.name)
+        programs.append(client)
+    for program in programs:
+        for kind in ("trojan", "tuic", "hysteria2"):
+            port = free_port(socket.SOCK_STREAM)
+            await verify(program, kind, outbound_config(kind, port, secret, user_id, cert), port)
+
+    for file in ("private", "peer"):
+        path = root / file
+        path.write_bytes(base64.b64encode(os.urandom(32)))
+        path.chmod(0o600)
+    for program in programs:
+        port = free_port(socket.SOCK_STREAM)
+        def mesh_config(endpoint):
+            return f"""
+workers 1
+log {{ privacy "verbose"; }}
+inbounds {{ socks5 "local" {{ listen host="{HOST}" port={port}; authentication "none"; }} }}
+outbounds {{ direct "direct"; }}
+endpoints {{ {endpoint} }}
+routing {{ final "direct"; }}
+"""
+        wg = f"""wireguard "wg" {{
+    private-key-file "{root}/private"
+    local-address "10.8.0.2/32"
+    on-demand #true
+    peer {{
+        server host="127.0.0.1" port=9
+        peer-public-key-file "{root}/peer"
+        allowed-ips "10.8.0.0/24"
+    }}
+}}"""
+        await verify(program, "wireguard", mesh_config(wg), port)
+        if program == binary:
+            ts = f"""tailscale "ts" {{
+    hostname "test"
+    control-url "https://127.0.0.1:9"
+    state-dir "{root}/ts"
+    ephemeral #true
+}}"""
+            await verify(program, "tailscale", mesh_config(ts), port)
+
+    # Trojan loads the same module for either direction. The built-in QUIC
+    # listeners must start without either client module in the executable directory.
+    for kind in ("trojan", "tuic", "hysteria2"):
+        port = free_port(socket.SOCK_STREAM if kind == "trojan" else socket.SOCK_DGRAM)
+        uuid = f'uuid-file="{user_id}"' if kind == "tuic" else ""
+        inbound = f"""
+workers 1
+log {{ privacy "verbose"; }}
+inbounds {{
+    inbound "local" type="{kind}" {{
+        listen host="{HOST}" port={port}
+        authentication {{ user "local" {uuid} password-file="{secret}"; }}
+        tls {{ certificate-file "{cert}"; private-key-file "{key}"; }}
+    }}
+}}
+outbounds {{ direct "direct"; }}
+routing {{ final "direct"; }}
+"""
+        if kind == "trojan":
+            await verify(binary, kind, inbound, port)
+        else:
+            cfg.write_text(inbound)
+            async with running(root / binary.name, cfg, port) as pid:
+                assert not mapped_modules(pid)

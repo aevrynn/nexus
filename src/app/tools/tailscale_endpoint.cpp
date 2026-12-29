@@ -454,8 +454,11 @@ namespace cli::tailscale_endpoint {
             }
         };
     }
-
-    auto make_userspace(Config config, ExitLinks* exits) -> relay::MeshLink {
+#ifdef NEXUS_PROTOCOL_MODULES
+#define make_userspace nx_tailscale
+#define make_system_service nx_tailscale_system
+#endif
+    auto make_userspace(Config config, ExitLinks* exits) -> std::expected<relay::MeshLink, std::string> {
         auto tag = config.tag.empty() ? config.name : config.tag;
         auto views = config.exit_nodes;
         auto bind = [&](std::shared_ptr<OutboundLink> owner, EndpointRegistry::Registration registration) {

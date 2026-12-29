@@ -183,7 +183,6 @@ export class NexusDiagnosticsPage extends LitElement {
     const report = {
       captured_at: new Date().toISOString(),
       theme: appStore.resolvedTheme,
-      transport: appStore.streamTransport,
       stream_state: appStore.streamState,
       health: this.health,
       status: appStore.status,

@@ -7,7 +7,7 @@ export namespace control_api::http_detail {
     // Mutations require a complete snapshot identity. Reject unknown, missing
     // and repeated fields rather than accepting ambiguous commands.
     inline auto handle_endpoint_action(std::string_view body, StreamCommandFn command) -> std::string {
-        constexpr std::array<std::string_view, 5> keys{"name","action","instance","control_generation","network_revision"};
+        constexpr std::array<std::string_view, 6> keys{"name","action","instance","control_generation","network_revision","target"};
         std::array<std::string, keys.size()> values;
         std::size_t pos = 0;
         auto take = [&](char c) {
@@ -20,6 +20,10 @@ export namespace control_api::http_detail {
         if (body.size() > 4096 || !take('{')) return invalid();
         std::string key;
         for (std::size_t i = 0; i < keys.size(); ++i) {
+            if (i == 5) {
+                skip_json_ws(body, pos);
+                if (pos < body.size() && body[pos] == '}') break;
+            }
             if ((i && !take(',')) || !parse_json_string_at(body, pos, key) || !take(':')) return invalid();
             auto field = std::ranges::find(keys, key);
             if (field == keys.end()) return invalid();
@@ -37,12 +41,15 @@ export namespace control_api::http_detail {
         if (!take('}')) return invalid();
         skip_json_ws(body, pos);
         if (pos != body.size()) return invalid();
-        std::array<std::string_view, 6> args{"endpoint-action", values[0], values[1], values[2], values[3], values[4]};
-        auto result = command(args);
+        for (std::size_t i = 0; i < 5; ++i) if (values[i].empty()) return invalid();
+        bool targeted = values[1] == "select-exit" || values[1] == "ping";
+        if (targeted == values[5].empty()) return invalid();
+        std::array<std::string_view, 7> args{"endpoint-action", values[0], values[1], values[2], values[3], values[4], values[5]};
+        auto result = command(std::span(args).first(targeted ? 7 : 6));
         if (!result) {
             auto const& e = result.error();
             if (e == "unknown-endpoint") return json_error(404, "Not Found", e, e);
-            if (e == "invalid-revision") return invalid();
+            if (e == "invalid-revision" || e == "invalid-target") return invalid();
             if (e == "permission-denied") return json_error(403, "Forbidden", e, e);
             return json_error(409, "Conflict", e, e);
         }

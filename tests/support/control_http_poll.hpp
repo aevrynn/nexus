@@ -1,6 +1,6 @@
 #pragma once
 
-auto test_171b_control_http_lazy_and_sse() -> void {
+auto test_171b_control_http_lazy_and_ws() -> void {
     control_api::HttpControlServer http;
     require(http.start(config::ControlHttpConfig{.host = "127.0.0.1", .port = 0, .metrics = metrics::available(),
         .cors_allow_origins = {"https://ui.example"}}).has_value(), "http start");
@@ -85,31 +85,33 @@ auto test_171b_control_http_lazy_and_sse() -> void {
             scrape.ends_with("# EOF\n"), "OpenMetrics includes listener and group aggregates");
     } else require(scrape.starts_with("HTTP/1.1 404"), "disabled OpenMetrics");
 
-    // Live SSE peer makes next_poll_delay bounded non-nullopt.
-    Fd sse(::socket(AF_INET, SOCK_STREAM, 0));
-    require(sse.fd >= 0 && ::connect(sse.fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0, "sse connect");
-    std::string_view sse_req = "GET /v1/logs?stream=1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
-    require(::send(sse.fd, sse_req.data(), sse_req.size(), 0) == static_cast<ssize_t>(sse_req.size()), "send SSE request");
-    constexpr std::string_view prefix = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream";
+    // Live WS peer makes next_poll_delay bounded non-nullopt.
+    Fd ws(::socket(AF_INET, SOCK_STREAM, 0));
+    require(ws.fd >= 0 && ::connect(ws.fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0, "ws connect");
+    constexpr std::string_view ws_req =
+        "GET /v1/ws HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
+        "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+    require(::send(ws.fd, ws_req.data(), ws_req.size(), 0) == static_cast<ssize_t>(ws_req.size()), "send WS request");
+    constexpr std::string_view prefix = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket";
     std::array<char, prefix.size()> response{};
     std::size_t received = 0;
     auto deadline = std::chrono::steady_clock::now() + 1s;
-    require(wait_readable(lfd, deadline) > 0, "SSE client waiting to be accepted");
+    require(wait_readable(lfd, deadline) > 0, "WS client waiting to be accepted");
     while (received < response.size()) {
         http.poll(build, cmd);
         auto delay = http.next_poll_delay();
-        require(delay && *delay > 0ms && *delay <= 100ms, "SSE peer gives bounded next_poll_delay");
+        require(delay && *delay > 0ms && *delay <= 100ms, "WS peer gives bounded next_poll_delay");
         auto now = std::chrono::steady_clock::now();
-        require(now < deadline, "SSE response deadline");
-        auto ready = wait_readable(sse.fd, std::min(deadline, now + *delay));
-        require(ready >= 0, "poll SSE client");
+        require(now < deadline, "WS response deadline");
+        auto ready = wait_readable(ws.fd, std::min(deadline, now + *delay));
+        require(ready >= 0, "poll WS client");
         if (!ready) continue;
-        auto n = ::recv(sse.fd, response.data() + received, response.size() - received, MSG_DONTWAIT);
+        auto n = ::recv(ws.fd, response.data() + received, response.size() - received, MSG_DONTWAIT);
         if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
-        require(n > 0, "read SSE headers");
+        require(n > 0, "read WS headers");
         received += static_cast<std::size_t>(n);
     }
-    require(std::string_view(response.data(), received) == prefix, "SSE headers received");
+    require(std::string_view(response.data(), received) == prefix, "WS headers received");
     http.stop();
     require(!http.active() && http.listen_native_fd() < 0, "http stop clears fd");
 }

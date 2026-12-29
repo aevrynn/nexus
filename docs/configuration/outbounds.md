@@ -8,7 +8,7 @@
 
 ## 引用端点的指定出口
 
-已有 WireGuard 端点 `wg` 和 Tailscale 端点 `ts` 时，可直接在引用处选择对端或出口。需要稳定名称时用 `reference` 命名，后续用这个名称作为普通出站。
+已有 WireGuard 端点 `wg` 和 Tailscale 端点 `ts` 时，可直接在引用处选择对端或出口。支持 `derive_exit` 的用户态插件端点也可以通过 `exit-node` 派生出站。每个视图有自己的路由状态，复用父身份。需要稳定名称时用 `reference` 命名，后续用这个名称作为普通出站。
 
 ```kdl
 outbounds {

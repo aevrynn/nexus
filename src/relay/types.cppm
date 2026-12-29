@@ -103,6 +103,8 @@ export namespace relay {
         std::uint64_t revision;
     };
     struct EndpointSnapshot {
+        std::vector<std::string> exits;
+        std::string selected_exit;
         std::optional<MeshNetwork> network;
         std::optional<std::uint32_t> latency_ms, peers;
         bool failed = false, needs_login = false, reporting_error = false, pending = false;
@@ -111,7 +113,7 @@ export namespace relay {
         std::string name;
         functional::move_only_function<EndpointSnapshot() const> snapshot;
         std::vector<std::string_view> actions;
-        functional::move_only_function<std::expected<void, std::string>(std::string_view, std::uint64_t) const> command;
+        functional::move_only_function<std::expected<void, std::string>(std::string_view, std::uint64_t, std::string_view) const> command;
     };
     using MeshPacket = std::span<std::uint8_t const>;
     struct MeshWorkerBinding {
@@ -168,6 +170,7 @@ export namespace relay {
 }
 
 namespace relay {
+    struct PluginTasks;
     struct SharedOutboundContextLease;
     namespace capy = ::capy;
     namespace io = ::corosio;

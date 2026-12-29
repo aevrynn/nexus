@@ -14,7 +14,8 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from control_sse_probe_e2e import (
+from control_ws import subscribe
+from control_ws_probe_e2e import (
     find_default_binary, handle_probe_http, handle_tcp_echo, http_req, recv_exact, socks5_connect,
     start_tcp_server, wait_operation,
 )
@@ -172,7 +173,7 @@ routing {{
                 stop_flag = threading.Event()
                 errors: list[str] = []
                 lock = threading.Lock()
-                counts = {"tcp": 0, "udp": 0, "dns": 0, "sse_status": 0, "sse_conn": 0, "reloads": 0, "sighup": 0, "probes": 0}
+                counts = {"tcp": 0, "udp": 0, "dns": 0, "ws_metrics": 0, "ws_conn": 0, "reloads": 0, "sighup": 0, "probes": 0}
 
                 def fail(msg: str):
                     with lock:
@@ -236,46 +237,23 @@ routing {{
                             bump("dns")
                             await asyncio.sleep(0.02)
 
-                def sse_worker(path: str, expected_ev: str, key: str):
+                def ws_worker(channel: str, key: str):
+                    auth = {"Authorization": f"Bearer {token}"}
                     while not stop_flag.is_set():
-                        sock = None
                         try:
-                            sock = socket.create_connection(("127.0.0.1", ctrl), timeout=4.0)
-                            sock.settimeout(1.5)
-                            sock.sendall(f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{ctrl}\r\nAuthorization: Bearer {token}\r\n\r\n".encode("ascii"))
-                            buf = b""
-                            while b"\r\n\r\n" not in buf and not stop_flag.is_set():
-                                ch = sock.recv(4096)
-                                if not ch: break
-                                buf += ch
-                            if b"\r\n\r\n" not in buf: continue
-                            hdr, buf = buf.split(b"\r\n\r\n", 1)
-                            if b"text/event-stream" not in hdr:
-                                fail(f"sse {path}: missing text/event-stream"); return
-                            frames = 0
-                            while not stop_flag.is_set() and frames < 10:
-                                while b"\n\n" in buf:
-                                    blk, buf = buf.split(b"\n\n", 1)
-                                    txt = blk.decode("utf-8", errors="replace")
-                                    if not txt or txt.startswith(":"): continue
-                                    ev = dat = ""
-                                    for ln in txt.split("\n"):
-                                        if ln.startswith("event: "): ev = ln[7:]
-                                        elif ln.startswith("data: "): dat = ln[6:]
-                                    if ev != expected_ev:
-                                        fail(f"sse {path}: unexpected event {ev!r}"); return
-                                    json.loads(dat); frames += 1; bump(key)
-                                try:
-                                    ch = sock.recv(8192)
-                                    if not ch: break
-                                    buf += ch
-                                except TimeoutError:
-                                    continue
+                            with subscribe(ctrl, auth, channel) as read:
+                                for _ in range(10):
+                                    if stop_flag.is_set():
+                                        return
+                                    assert isinstance(read(), dict)
+                                    bump(key)
+                        except EOFError:
+                            # Reload can close the control listener. Reconnect and subscribe again.
+                            continue
                         except OSError as exc:
                             if not stop_flag.is_set():
-                                fail(f"sse {path}: {exc}"); return
-                        finally:
-                            if sock: sock.close()
+                                fail(f"WebSocket {channel}: {exc}")
+                                return
 
                 async def control_worker():
                     step = 0
@@ -310,8 +288,8 @@ routing {{
                 jobs = [
                     *((tcp_worker, i) for i in range(4)),
                     *((udp_worker, i) for i in range(2)),
-                    (sse_worker, "/v1/status?stream=1&interval_ms=200", "status", "sse_status"),
-                    (sse_worker, "/v1/connections?stream=1&interval_ms=200", "connections", "sse_conn"),
+                    (ws_worker, "metrics", "ws_metrics"),
+                    (ws_worker, "connections", "ws_conn"),
                 ]
                 loop = asyncio.get_running_loop()
                 # Reserve one slot for control requests even on a two-core runner.
@@ -334,7 +312,7 @@ routing {{
                 assert not errors, f"soak worker errors: {errors[:5]}"
                 assert proc.poll() is None, f"nxd exited unexpectedly ({proc.returncode})"
                 assert counts["tcp"] >= 20 and counts["udp"] >= 20 and counts["dns"] >= 20, counts
-                assert counts["sse_status"] >= 10 and counts["sse_conn"] >= 10, counts
+                assert counts["ws_metrics"] >= 10 and counts["ws_conn"] >= 10, counts
                 assert counts["reloads"] >= 2 and counts["sighup"] >= 2 and counts["probes"] >= 4, counts
 
                 await asyncio.sleep(0.8)
