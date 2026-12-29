@@ -63,12 +63,16 @@ assert {"client-only", "snell", "openconnect", "tun-inbound"} <= set(info["featu
 '
 
 cat > "$work/plugin.kdl" <<'KDL'
+libraries { library "external" path="/tmp/plugin.so"; }
 inbounds { socks5 "local" { listen host="127.0.0.1" port=1080; authentication "none"; } }
-outbounds { plugin "external" { server host="127.0.0.1" port=1081; library "/tmp/plugin.so"; } }
+outbounds { plugin "external" { server host="127.0.0.1" port=1081; library "external"; } }
 routing { final "external"; }
 KDL
 if "$qemu" -L "$work/sysroot" "$out" check -c "$work/plugin.kdl" >check.log 2>&1; then
     echo 'Android must reject external protocol plugins' >&2
     exit 1
 fi
-grep -Fq 'plugin requires Linux with glibc, macOS or Windows' check.log
+if ! grep -Fq 'libraries require Linux with glibc, macOS or Windows' check.log; then
+    cat check.log >&2
+    exit 1
+fi
