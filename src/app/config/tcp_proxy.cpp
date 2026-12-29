@@ -97,7 +97,7 @@ namespace config {
         return {};
     }
 
-    auto parse_tcp_proxy_outbound(kdl::Node const& node,TcpProxyProtocol protocol, TcpProxyOutbound& result) -> std::expected<void, std::string> {
+    [[gnu::cold]] auto parse_tcp_proxy_outbound(kdl::Node const& node,TcpProxyProtocol protocol, TcpProxyOutbound& result) -> std::expected<void, std::string> {
         using namespace kdl;
         result.protocol=protocol;
         if (protocol == TcpProxyProtocol::plugin) {

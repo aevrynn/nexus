@@ -231,8 +231,16 @@ def check_subproject_opt_profiles() -> None:
         if "nexus" in data.get("dependencies", {}):
             profiles[path.relative_to(ROOT)] = data.get("profile", {})
 
-    pgo_targets = {"linux-glibc", "darwin-arm64", "windows-x64", "desktop-client"}
+    linux_release = {
+        "opt": 3, "lto": True, "strip": True, "ndebug": True, "trim_paths": True,
+        "ldflags": ["-Wl,--lto-O3", "-Wl,--lto-CGO3"],
+    }
+    pgo_targets = {"android-arm64", "darwin-arm64", "windows-x64", "desktop-client"}
     for manifest, profile in profiles.items():
+        if manifest.parent.name == "linux-glibc":
+            if profile != {"release": linux_release}:
+                raise SystemExit(f"{manifest}: expected a single O3 Full LTO release profile")
+            continue
         if profile.get("release") != release:
             raise SystemExit(f"{manifest}: unexpected [profile.release]: {profile.get('release')!r}")
         needs_training = manifest.parent == Path(".") or manifest.parent.name in pgo_targets

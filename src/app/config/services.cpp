@@ -91,7 +91,7 @@ namespace config {
         return cfg;
     }
 
-    auto parse_services_node(g::KdlNode const& node, ServicesConfig& out) -> std::expected<void, std::string> {
+    [[gnu::cold]] auto parse_services_node(g::KdlNode const& node, ServicesConfig& out) -> std::expected<void, std::string> {
         if (node.tag || !node.arguments.empty() || !node.properties.empty())
             return error("services node takes no arguments or properties");
         for (auto const& child : node.children) {

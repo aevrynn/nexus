@@ -25,7 +25,7 @@ namespace config {
         }
     }
 
-    auto parse_snell_inbound(kdl::Node const& node, InboundConfig& result) -> std::expected<std::uint16_t, std::string> {
+    [[gnu::cold]] auto parse_snell_inbound(kdl::Node const& node, InboundConfig& result) -> std::expected<std::uint16_t, std::string> {
         using namespace config::kdl;
         auto name = argument(node);
         auto type = text_property(node, "type");
@@ -114,7 +114,7 @@ namespace config {
         return result.port;
     }
 
-    auto parse_snell_outbound(kdl::Node const& node, SnellOutbound& out) -> std::expected<void, std::string> {
+    [[gnu::cold]] auto parse_snell_outbound(kdl::Node const& node, SnellOutbound& out) -> std::expected<void, std::string> {
         using namespace config::kdl;
         bool server = false, version_seen = false, psk = false, timeout = false;
         bool obfs_seen = false, mode_seen = false, obfs_host = false, obfs_uri = false, reuse = false;

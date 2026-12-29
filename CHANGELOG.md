@@ -4,6 +4,10 @@ All notable changes to Nexus are documented in this file.
 
 ## Unreleased
 
+- Expose reusable host AEAD contexts, HKDF-SHA256 and memory cleansing to C plugins.
+- Use Full LTO at -O3 for glibc releases without a Linux training build.
+- Reduce per-handshake allocations and batch endpoint send bookkeeping.
+
 - Add writable stream blocks, cancellable handshake waits, endpoint batch sends, named protocols and structured KDL options to the plugin SDK.
 - Allow embedded apps to register linked protocols and outbound plugins to use host TLS.
 - Split Linux AnyTLS, Naive, MASQUE and Tor factories into matching runtime modules. Ship Tor with the daemon only.

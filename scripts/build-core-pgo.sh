@@ -1,19 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Reusable 2-stage LLVM PGO builder for Nexus Core on Linux (glibc)
-# and macOS (darwin-arm64, kqueue), preserving -Oz + LTO + PGO for full or --client-only builds.
+# Two-stage LLVM PGO for macOS arm64 full and client-only cores.
 # PGO compiler/linker flags are injected natively by build.mcpp via NEXUS_PGO_GENERATE / NEXUS_PGO_USE.
 #
 # Usage:
 #   ./scripts/build-core-pgo.sh [options]
 #
 # Options:
-#   --target <auto|linux-glibc|darwin-arm64> Target profile (default: auto from host OS)
-#   --arch <x86_64|aarch64|arm64>           Target architecture (Linux only)
+#   --target <darwin-arm64>                Target profile (default: darwin-arm64)
 #   --features <list>                       Extra comma-separated mcpp features
 #   --client-only                           Build minimal client-only GUI sidecar core
-#   --no-io-uring                           Disable default io-uring feature on Linux
 #   --no-pgo                                Build single-stage profile without PGO training
 #   --pgo-generate <profdir>                Only build the instrumented Stage 1 binary
 #   --out <path>                            Output binary path
@@ -22,11 +19,9 @@ set -euo pipefail
 #   --dry-run                               Print build plan without compiling
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-TARGET="auto"
-ARCH=""
+TARGET="darwin-arm64"
 FEATURES=""
 CLIENT_ONLY=0
-IO_URING=1
 USE_PGO=1
 PGO_GENERATE=""
 OUT_BIN=""
@@ -51,14 +46,11 @@ resolve_abs_path() {
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --target) TARGET="${2:?--target requires linux-glibc or darwin-arm64}"; shift 2 ;;
+        --target) TARGET="${2:?--target requires darwin-arm64}"; shift 2 ;;
         --target=*) TARGET="${1#*=}"; shift ;;
-        --arch) ARCH="${2:?--arch requires a value}"; shift 2 ;;
-        --arch=*) ARCH="${1#*=}"; shift ;;
         --features) FEATURES="${2:?--features requires a list}"; shift 2 ;;
         --features=*) FEATURES="${1#*=}"; shift ;;
         --client-only) CLIENT_ONLY=1; shift ;;
-        --no-io-uring) IO_URING=0; shift ;;
         --no-pgo) USE_PGO=0; shift ;;
         --pgo-generate) PGO_GENERATE="${2:?--pgo-generate requires a directory path}"; shift 2 ;;
         --out) OUT_BIN="${2:?--out requires a path}"; shift 2 ;;
@@ -67,7 +59,7 @@ while [ "$#" -gt 0 ]; do
         --no-verify) VERIFY=0; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         -h|--help)
-            sed -n '4,25p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '4,/^$/p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *) echo "error: unknown argument: $1" >&2; exit 2 ;;
@@ -79,37 +71,8 @@ if [ "$USE_PGO" -eq 0 ] && [ -n "$PGO_GENERATE" ]; then
     exit 2
 fi
 
-if [ "$TARGET" = "auto" ]; then
-    case "$(uname -s)" in
-        Linux) TARGET="linux-glibc" ;;
-        Darwin) TARGET="darwin-arm64" ;;
-        *) echo "error: unsupported host OS '$(uname -s)'; use scripts/build-core-pgo.ps1 on Windows" >&2; exit 2 ;;
-    esac
-fi
-
-if [[ "$TARGET" == linux-glibc ]]; then
-    LINUX_FEATURES="$FEATURES"
-    if [ "$IO_URING" -eq 1 ] && [[ ",$LINUX_FEATURES," != *",io-uring,"* ]]; then
-        LINUX_FEATURES="${LINUX_FEATURES:+$LINUX_FEATURES,}io-uring"
-    fi
-    ARGS=()
-    [ -n "$ARCH" ] && ARGS+=(--arch "$ARCH")
-    [ -n "$LINUX_FEATURES" ] && ARGS+=(--features "$LINUX_FEATURES")
-    [ "$CLIENT_ONLY" -eq 1 ] && ARGS+=(--client-only)
-    if [ -n "$PGO_GENERATE" ]; then
-        ARGS+=(--pgo-generate "$PGO_GENERATE")
-    elif [ "$USE_PGO" -eq 1 ]; then
-        ARGS+=(--pgo)
-    fi
-    [ -n "$OUT_BIN" ] && ARGS+=(--out "$OUT_BIN")
-    [ "$OFFLINE" -eq 1 ] && ARGS+=(--offline)
-    [ "$VERIFY" -eq 0 ] && ARGS+=(--no-verify)
-    [ "$DRY_RUN" -eq 1 ] && ARGS+=(--dry-run)
-    exec bash "$ROOT/scripts/build-linux-glibc.sh" "${ARGS[@]}"
-fi
-
 if [ "$TARGET" != "darwin-arm64" ]; then
-    echo "error: unsupported --target '$TARGET' (expected linux-glibc or darwin-arm64)" >&2
+    echo "error: unsupported --target '$TARGET' (expected darwin-arm64)" >&2
     exit 2
 fi
 

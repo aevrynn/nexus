@@ -334,7 +334,7 @@ namespace config {
             return out;
         }
     }
-    auto parse_hysteria2_inbound(glaze::KdlNode const& node, InboundConfig& result) -> std::expected<std::uint16_t, std::string> {
+    [[gnu::cold]] auto parse_hysteria2_inbound(glaze::KdlNode const& node, InboundConfig& result) -> std::expected<std::uint16_t, std::string> {
         auto port = parse_password_tls_inbound(node, Inbound::hysteria2, result);
         if (!port) return port;
         auto options = parse_quic_options(node, true);
@@ -345,7 +345,7 @@ namespace config {
         result.hysteria2->masquerade = std::move(*masq);
         return port;
     }
-    auto parse_hysteria2_outbound(glaze::KdlNode const& node, Hysteria2Outbound& out) -> std::expected<void, std::string> {
+    [[gnu::cold]] auto parse_hysteria2_outbound(glaze::KdlNode const& node, Hysteria2Outbound& out) -> std::expected<void, std::string> {
         if (auto parsed=parse_password_tls_outbound(node,"Hysteria2","quic",out.connection); !parsed) return parsed;
         // Socket binding fields are shared with the existing dial schema.
         // TCP-only settings have no meaning on a physical QUIC UDP socket.

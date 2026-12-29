@@ -51,7 +51,7 @@ namespace config {
         return true;
     }
 
-    auto parse_vless_outbound(Node const& node, VlessOutbound& result) -> std::expected<void, std::string> {
+    [[gnu::cold]] auto parse_vless_outbound(Node const& node, VlessOutbound& result) -> std::expected<void, std::string> {
         TcpSocketOptions parsed_tcp{};
         OutboundTlsExtras parsed_tls_extras{};
         bool server_seen=false, auth_seen=false, tls_seen=false, flow_seen=false, timeout_seen=false, encoding_seen=false, enc_seen=false;

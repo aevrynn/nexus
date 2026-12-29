@@ -72,7 +72,7 @@ def select(paths):
         }:
             jobs.add("apple")
         elif path.startswith("mcpp/linux-glibc/") or path in {
-            "scripts/build-linux-glibc.sh", "scripts/linux-pgo.sh", "scripts/link-protocol-modules.py",
+            "scripts/build-linux-glibc.sh", "scripts/link-protocol-modules.py",
             "tests/control_lifecycle_e2e.py", "tests/control_sse_probe_e2e.py", "tests/control_h2_probe.py",
             "tests/corpus_cli_replay.py", "tests/quic_active_migration.py", "tests/runtime_entry.py",
             "tests/config_boundary_cli_e2e.py", "tests/provider_watch_cli.py",

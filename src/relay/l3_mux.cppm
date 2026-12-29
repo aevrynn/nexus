@@ -165,7 +165,10 @@ export namespace relay {
         PortTable<UdpFlow> udp_;
         packet::Bytes tx_scratch_;
         SendBatchFn send_batch_ = nullptr;
-        std::unique_ptr<std::array<packet::Bytes, send_batch_limit>> batch_scratch_;
+        // Reuse tx_scratch_ for the first segment. Only a multi-segment
+        // submission needs additional storage.
+        using BatchStorage = std::array<packet::Bytes, send_batch_limit - 1>;
+        std::unique_ptr<BatchStorage> batch_scratch_;
         std::vector<std::shared_ptr<TcpFlow>> tick_scratch_;
 
         auto alloc_tcp_port() -> std::optional<std::uint16_t> {
@@ -331,9 +334,9 @@ export namespace relay {
             if (send_batch_ && now < f.write_retry) return;
             f.write_retry = 0;
             auto const cap = std::min<std::size_t>(32768, f.peer_window);
-            while (f.send->in_flight() < cap) {
-                auto budget = cap - f.send->in_flight();
-                if (!send_batch_) budget = std::min<std::size_t>(budget, f.peer_mss);
+            auto const limit = send_batch_ ? cap : std::size_t{f.peer_mss};
+            while (f.send->in_flight() < cap && f.send->in_flight() < f.send->queued()) {
+                auto budget = std::min(limit, cap - f.send->in_flight());
                 auto slice = f.send->unsent_view(budget);
                 if (slice.empty()) break;
                 auto const rw = win16(f);

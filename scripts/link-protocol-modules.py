@@ -39,13 +39,13 @@ def link(record, program, output, profile):
     # host's Full LTO level through each separate shared-library link too.
     lto = [arg for arg in args if arg == "-flto" or arg.startswith(("-Wl,--lto-O", "-Wl,--lto-CGO"))]
     marker_flags = []
-    if profile == "o3":
+    if profile == "release":
         if not {"-flto", "-Wl,--lto-O3", "-Wl,--lto-CGO3"}.issubset(lto):
-            raise RuntimeError("o3 requires Full LTO at optimization level 3")
+            raise RuntimeError("release requires Full LTO at optimization level 3")
         for name in ("cflags", "cxxflags"):
             flags = shlex.split(re.search(rf"^{name}\s+= (.+)", plan, re.M)[1])
             if not {"-O3", "-flto", "-DNDEBUG"}.issubset(flags):
-                raise RuntimeError(f"unexpected o3 {name} in mcpp build plan")
+                raise RuntimeError(f"unexpected release {name} in mcpp build plan")
         marker_flags = ["-O3", "-flto", "-DNDEBUG"]
     entry_points = {
         "snell": ("nx_snell", "nx_snell_inbound", "nx_snell_registry"),
@@ -69,7 +69,7 @@ def link(record, program, output, profile):
     groups = {name: [] for name in entry_points}
     host = []
     for obj in shlex.split(match[1]):
-        # Ninja passes only explicit inputs to $in. PGO profiles are implicit dependencies.
+        # Ninja passes only explicit inputs to $in.
         if obj in ("|", "||", "|@"):
             break
         leaf = Path(obj).name
@@ -143,7 +143,7 @@ def link(record, program, output, profile):
             version.write_text("{ global: " + "; ".join(entries) + "; local: *; };\n")
             dest = output.with_name(program + "-" + group + ".so")
             subprocess.run([cxx, "--no-default-config", "-fuse-ld=lld", "-shared", "-nostdlib++",
-                            "-s", "--rtlib=compiler-rt", "--unwindlib=none", *lto, "-Wl,--gc-sections,-z,now,-z,relro,-z,noexecstack",
+                            "-s", "--rtlib=compiler-rt", "--unwindlib=none", *lto, "-Wl,--icf=safe,--gc-sections,-z,now,-z,relro,-z,noexecstack",
                             "-Wl,--version-script=" + str(version), *aliases, *objects, guard, "-o", dest], check=True)
             dest.chmod(0o755)
             required = symbols(nm, [dest], "--undefined-only", "--dynamic")

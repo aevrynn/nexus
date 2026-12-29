@@ -16,7 +16,7 @@
 Name:           nexus
 Version:        %{pkg_version}
 Release:        %{pkg_release}
-Summary:        Nexus C++26 modular network proxy core (glibc + PGO)
+Summary:        Nexus C++26 modular network proxy core (glibc + O3 Full LTO)
 License:        Apache-2.0
 URL:            https://github.com/aevrynn/nexus
 AutoReqProv:    no
@@ -30,7 +30,7 @@ Suggests:       systemd
 Suggests:       nexus-tools
 
 %description
-Standalone glibc + PGO network proxy core for Nexus with
+Standalone glibc + O3 Full LTO network proxy core for Nexus with
 automatic Linux io_uring to epoll runtime fallback, hardened systemd service
 units, C ABI and protocol plugin headers, and shell completions.
 

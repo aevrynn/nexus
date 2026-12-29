@@ -10,20 +10,21 @@ namespace relay {
     auto L3Mux::emit_batch(TcpFlow& f, tcp::SendView bytes, std::uint16_t window, std::uint64_t now) -> bool {
         // All TCP flows on this mux share the same reusable packet buffers.
         // Do not advance TimedSend until the endpoint accepts a prefix.
-        if (!batch_scratch_) batch_scratch_ = std::make_unique<std::array<packet::Bytes, send_batch_limit>>();
+        if (!batch_scratch_) batch_scratch_ = std::make_unique<BatchStorage>();
         std::array<PacketView, send_batch_limit> views;
-        std::array<std::size_t, send_batch_limit> sizes;
+        auto const ack = f.recv->next();
+        auto const mss = std::size_t{f.peer_mss};
+        auto const available = bytes.size();
         std::size_t count = 0;
         while (count < views.size() && !bytes.empty()) {
-            auto n = std::min<std::size_t>(bytes.size(), f.peer_mss);
+            auto n = std::min(bytes.size(), mss);
             auto head = bytes.head.first(std::min(n, bytes.head.size()));
             auto tail = bytes.tail.first(n - head.size());
-            auto& storage = (*batch_scratch_)[count];
-            auto packet = make_tcp(std::move(storage), f, bytes.sequence, f.recv->next(), 0x18, window, {}, head, tail);
+            auto& storage = count ? (*batch_scratch_)[count - 1] : tx_scratch_;
+            auto packet = make_tcp(std::move(storage), f, bytes.sequence, ack, 0x18, window, {}, head, tail);
             if (!packet) return false;
             storage = std::move(*packet);
-            views[count] = storage;
-            sizes[count++] = n;
+            views[count++] = storage;
             bytes.sequence += static_cast<std::uint32_t>(n);
             bytes.head = bytes.head.subspan(head.size());
             bytes.tail = bytes.tail.subspan(tail.size());
@@ -40,14 +41,16 @@ namespace relay {
         f.ack_pending = false;
         f.ack_retry = 0;
         f.last_rx_win = window;
-        for (std::size_t i = 0; i < accepted; ++i)
-            if (!f.send->sent(sizes[i], now)) {
-                // The peer already owns these bytes. Never replay them as new
-                // data if the sender rejects a stale timestamp or byte count.
-                f.state = TcpFlow::State::closed;
-                f.changed.set();
-                return false;
-            }
+        // The first MSS sets the RTT checkpoint and arms retransmission.
+        // All remaining segments use the same send time. Commit their bytes
+        // together, accounting for a short segment only at the end.
+        auto const committed = std::min(available, accepted * mss);
+        if (!f.send->sent(mss, now) || (committed > mss && !f.send->sent(committed - mss, now))) {
+            // The endpoint already owns this prefix. Never submit it twice.
+            f.state = TcpFlow::State::closed;
+            f.changed.set();
+            return false;
+        }
         return accepted == count;
     }
 
@@ -156,10 +159,13 @@ namespace relay {
 
     auto L3Mux::on_ip_packet(std::span<std::uint8_t const> pkt, std::uint64_t now,
                              ReceiveMode mode) -> void {
-        if (pkt.empty()) return;
+        if (pkt.size() < 20) return;
         auto ver = pkt[0] >> 4;
         if (ver == 4) {
-            if (auto u = packet::parse_udp4(pkt)) {
+            // Select the transport before verifying the IPv4 header checksum.
+            if (pkt[9] == 17) {
+                auto u = packet::parse_udp4(pkt);
+                if (!u) return;
                 if (auto* flow = udp_.find(u->destination_port); flow && !flow->rx_queue.full()) {
                     UdpDatagram dg{false, {}, u->source_port, {u->payload.begin(), u->payload.end()}};
                     std::ranges::copy(u->source, dg.source.begin());
@@ -168,18 +174,24 @@ namespace relay {
                 }
                 return;
             }
+            if (pkt[9] != 6) return;
             if (auto t = packet::parse_tcp4(pkt)) {
                 handle_tcp_seg(false, t->source, t->source_port, t->destination_port,
                                t->sequence, t->acknowledgement, t->flags, t->window, t->options, t->payload, now, mode);
             }
-        } else if (ver == 6) {
-            if (auto u = packet::parse_udp6(pkt)) {
-                if (auto* flow = udp_.find(u->destination_port); flow && !flow->rx_queue.full()) {
-                    UdpDatagram dg{true, u->source, u->source_port, {u->payload.begin(), u->payload.end()}};
-                    flow->rx_queue.push_back(std::move(dg));
-                    flow->rx_event.set();
+        } else if (ver == 6 && pkt.size() >= 40) {
+            // IPv6 extension headers still need the full transport parsers.
+            if (pkt[6] != 6) {
+                auto u = packet::parse_udp6(pkt);
+                if (!u && pkt[6] == 17) return;
+                if (u) {
+                    if (auto* flow = udp_.find(u->destination_port); flow && !flow->rx_queue.full()) {
+                        UdpDatagram dg{true, u->source, u->source_port, {u->payload.begin(), u->payload.end()}};
+                        flow->rx_queue.push_back(std::move(dg));
+                        flow->rx_event.set();
+                    }
+                    return;
                 }
-                return;
             }
             if (auto t = packet::parse_tcp6(pkt)) {
                 handle_tcp_seg(true, t->source, t->source_port, t->destination_port,

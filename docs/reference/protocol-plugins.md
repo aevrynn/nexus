@@ -71,6 +71,16 @@ outbounds {
 - `monotonic_ms()` 返回单调时间的毫秒数，可计算间隔，不表示日期，也不阻塞等待。
 - `secure_random(out, length)` 使用系统安全随机源填充调用方缓冲区。成功返回 0，失败返回负数并需丢弃全部输出。只有长度为零时才允许空指针。
 
+### 宿主加密服务
+
+通过 `host->crypto` 使用可选的 `nx_crypto_v1`。先检查 `host->size >= offsetof(nx_host_v1, crypto) + sizeof(host->crypto)`，再检查指针、`NX_CRYPTO_ABI` 与所需字段大小。宿主复用 BoringSSL，插件无需链接它。
+
+- `create` 创建可复用的密钥上下文。AES-128-GCM 使用 16 字节密钥，AES-256-GCM、ChaCha20-Poly1305 和 XChaCha20-Poly1305 使用 32 字节密钥。用完必须调用 `destroy`，且要在插件释放配置前完成。
+- `seal` 和 `open` 直接改写 `nx_buffer` 的负载和长度。加密需留 16 字节尾部空间。XChaCha 使用 24 字节 nonce，其他算法使用 12 字节。协议负责确保同一密钥下每次加密的 nonce 唯一。认证失败时丢弃整块数据。
+- `hkdf_sha256` 按 RFC 5869 派生 1 到 8160 字节，输入和输出不得重叠。用 `cleanse` 清除插件持有的临时密钥材料。
+
+### 协议描述符
+
 [公共 C 头文件](../../include/nexus/protocol_plugin.h) 定义函数表。每个平台需分别编译。导出 `nexus_protocol`，返回在库加载期内有效的只读表，宿主校验版本、大小、方向和回调。Windows 使用 `NX_PROTOCOL_EXPORT` 导出函数。每次配置调用 `configure`，同一配置可跨工作线程共享。每条连接独立调用 `open` 和 `close`。同一路径的库只初始化一次。配置释放时调用 `release`，动态库保留至进程退出。升级时使用新的带版本文件名，排空并重启进程，切勿原地覆盖活动映射。
 
 - 握手返回 `NX_READ` 或 `NX_WRITE` 时在 `count` 中给出所需长度。宿主按连接期限异步完成指定字节数的操作，成功后继续回调。可用表尾的 `handshake_capacity` 和 `result_capacity` 分别声明握手与应答的最大缓冲区大小。字段缺省或为 0 时使用 65,536 字节，超过此值会拒绝加载。成功返回 `NX_READY`，失败返回负值。

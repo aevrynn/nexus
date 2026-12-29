@@ -132,7 +132,7 @@ namespace config {
         }
     }
 
-    auto parse_openvpn_client_endpoint(Node const& node, OpenVpnClientEndpoint& out) -> std::expected<void, std::string> {
+    [[gnu::cold]] auto parse_openvpn_client_endpoint(Node const& node, OpenVpnClientEndpoint& out) -> std::expected<void, std::string> {
         std::uint16_t l3_seen = 0;
         bool srv = false, tr = false, cip = false, dcip = false, tls_s = false, auth_s = false;
         bool skey = false, tmode = false, kdir = false, sha1 = false, rrand = false;

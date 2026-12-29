@@ -11,10 +11,6 @@ import :l3_tunnel;
 namespace relay {
     namespace {
         using l3_detail::L3Tunnel;
-        auto now_ms() noexcept -> std::uint64_t {
-            return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
-        }
-
         struct MeshHost : std::enable_shared_from_this<MeshHost> {
             MeshLink link;
             io::io_context& context;
@@ -83,7 +79,10 @@ namespace relay {
             auto refresh() -> void {
                 auto next=link->network();
                 if(!next) {
-                    if(revision)mux.reset_flows();
+                    if (revision) {
+                        mux.reset_flows();
+                        ready_event.clear();
+                    }
                     revision.reset();
                     return;
                 }
@@ -92,14 +91,16 @@ namespace relay {
                 revision=next->revision;
                 mux.set_endpoint({next->ipv4.has_value(),next->ipv4.value_or(std::array<std::uint8_t,4>{}),
                     next->ipv6.has_value(),next->ipv6.value_or(std::array<std::uint8_t,16>{}),mtu});
+                ready_event.set();
             }
             static auto drive(std::shared_ptr<MeshHost> self) -> capy::task<> {
                 while(!self->stopped && !self->link->failed()) {
                     self->in_drive = true;
                     self->wake->event().clear();
                     self->refresh();
-                    if (self->revision) self->ready_event.set();
-                    auto now=now_ms();
+                    auto const started = Clock::now();
+                    auto const now = static_cast<std::uint64_t>(
+                        std::chrono::duration_cast<std::chrono::milliseconds>(started.time_since_epoch()).count());
                     std::size_t drained = 0;
                     if(self->binding && self->revision) {
                         auto revision = *self->revision;
@@ -125,7 +126,7 @@ namespace relay {
                     if (self->stopped || self->link->failed()) break;
                     if (next_ms) {
                         auto const wait_ms = *next_ms > now ? (*next_ms - now) : 1u;
-                        auto [error]=co_await io::timeout(self->wake->event().wait(), Clock::now() + std::chrono::milliseconds(wait_ms));
+                        auto [error]=co_await io::timeout(self->wake->event().wait(), started + std::chrono::milliseconds(wait_ms));
                         if(error && error != capy::cond::timeout)break;
                     } else {
                         auto [error]=co_await self->wake->event().wait();

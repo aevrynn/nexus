@@ -9,12 +9,12 @@ Nexus 使用 `mcpp`（`>= 2026.12.29.1`）多包工作区统一组织全部 C++2
 
 ### 优化档位
 
-[根清单](../../mcpp.toml)为核心子包和 `3rdparty/mcpp-corosio` 统一选择优化档位。各平台的独立入口在 [`mcpp/`](../../mcpp) 下声明可用档位。Clang 发布构建使用 `-Oz` 和 Full LTO（`-flto`）。发布时只对独立内核 `nxd` 和客户端内核 `nxp` 运行两阶段 PGO。`nxc` 管理工具和 `nxui` 桌面应用分别使用普通 Release 构建。直接执行 `mcpp build --profile release` 不会启动训练。
+[根清单](../../mcpp.toml)为核心子包和 `3rdparty/mcpp-corosio` 统一选择优化档位。各平台的独立入口在 [`mcpp/`](../../mcpp) 下声明可用档位。Linux glibc 的内核、管理工具、官方协议模块及随包编译的 C/C++ 依赖使用 `-O3`、Full LTO 和 `NDEBUG`。Linux 桌面界面和其他平台保留各自的优化档位。Windows、macOS 和 Android 的转发内核继续使用两阶段 PGO。直接执行 `mcpp build --profile release` 不会启动训练。
 
 | 档位 | 编译与链接 | 用途 |
 | --- | --- | --- |
-| `release` | `-Oz`、LTO、去除调试符号 | 唯一发布档位 |
-| `o3` | `-O3`、Full LTO、去除调试符号，不使用 PGO | Linux glibc 本地候选档位 |
+| `release` | `-O3`、Full LTO、去除调试符号 | Linux glibc 发行入口，CI 和发布均单阶段构建 |
+| `release` | `-Oz`、Full LTO、去除调试符号 | 根工作区和其他平台的独立入口 |
 | `pgo-gen` | `-Oz`、关闭 LTO、保留符号 | 采样用的中间构建 |
 | `dev` | `-O0`、开启调试信息 | 根工作区开发。`bmi_cutoff = "ignore-locations"` 可避免仅源码位置变化引起的下游重编 |
 | `ci` | `-O0` | 根工作区保留行号。`darwin-arm64` 和 `windows-x64` 入口关闭调试信息 |
@@ -27,24 +27,24 @@ PGO 插件按包传入编译参数。通过 `embed = true` 将第三方源码交
 
 Linux 的 LTO 链接还启用 LLVM `MergeFunctions`。LLVM 在生成机器码前合并等价函数，保留需要独立地址的入口，链接器随后执行 `--icf=safe`。Linux 包从根清单继承这些选项。对比体积时，保持目标架构、功能集、优化档位、剥离方式和 PGO 状态一致，核对实际链接命令和最终 ELF。
 
-[Unix 构建脚本](../../scripts/build-core-pgo.sh)和 [Windows 构建脚本](../../scripts/build-core-pgo.ps1)将 PGO 分成两步。
+[macOS 构建脚本](../../scripts/build-core-pgo.sh)和 [Windows 构建脚本](../../scripts/build-core-pgo.ps1)将 PGO 分成两步。
 
 1. 训练时自动选择 `pgo-gen` 并设置 `NEXUS_PGO_GENERATE`。回环训练生成 `.profraw`，由 `llvm-profdata` 合并为 `.profdata`。
 2. 最终构建自动选择 `release`，通过 `NEXUS_PGO_USE` 读取合并后的剖面并启用 LTO。
 
 ### PGO 训练与核验
 
-[发布工作流](../../.github/workflows/release.yml)分别构建 `nxd` 和 `nxp` 的插桩程序。两者来自同一轮工作流的同一架构，经 `NEXUS_PGO_STAGE1_DIR` 传给第二阶段。两种内核并行训练和优化，客户端使用插桩完整版作回环服务端，只合并自己的采样数据。每个平台单独打包。macOS 默认暂停构建，只有手动指定 `apple_runner` 时才执行插桩、优化和打包。
+[发布工作流](../../.github/workflows/release.yml)在 Windows 和启用的 macOS 任务中分别构建 `nxd` 和 `nxp` 的插桩程序。两者来自同一轮工作流的同一架构，经 `NEXUS_PGO_STAGE1_DIR` 传给第二阶段。两种内核并行训练和优化，客户端使用插桩完整版作回环服务端，只合并自己的采样数据。每个平台单独打包。macOS 默认暂停构建，只有手动指定 `apple_runner` 时才执行插桩、优化和打包。
 
-Windows 用 Clang 前端采集分支执行次数（`-fprofile-instr-generate` / `-fprofile-instr-use`），避免协程拆分后 IR 控制流和训练时不一致。Linux、Android、macOS 继续使用 IR 插桩。Windows 构建遇到 Clang 崩溃时保留本次编译已完成的目标文件，改用单个编译进程重试一次。单独在本地构建精简客户端时可用 `NEXUS_PGO_SERVER` 指定同版本完整版的绝对路径，省略时仅执行本地 SOCKS5 和 HTTP 阶段。
+Windows 用 Clang 前端采集分支执行次数（`-fprofile-instr-generate` / `-fprofile-instr-use`），避免协程拆分后 IR 控制流和训练时不一致。Android 和 macOS 使用 IR 插桩。Windows 构建遇到 Clang 崩溃时保留本次编译已完成的目标文件，改用单个编译进程重试一次。单独在本地构建精简客户端时可用 `NEXUS_PGO_SERVER` 指定同版本完整版的绝对路径，省略时仅执行本地 SOCKS5 和 HTTP 阶段。
 
 [训练脚本](../../scripts/pgo-train-loopback.py)等待监听就绪，覆盖 DNS、规则、SOCKS5、HTTP、三种 Shadowsocks 2022 配置、VLESS、Trojan、Hysteria 2 与 TUIC。混合阶段保留一条 TCP 长连接，并发运行 DNS、规则查询、TCP 短连接、批量传输和 UDP。启用 `control-http` 时在两轮之间发送网络变化通知，检查原 TCP 连接可继续收发。隧道阶段并发运行 TCP 和 48 至 1160 字节的 UDP 负载，再执行 8 MiB 单向下载。TLS 场景使用临时证书并启用验证。
 
-每个后端的完整训练检查 16 个目标进程，配对的精简客户端检查 9 个。Linux x86-64 发布任务通过 `NEXUS_PGO_DUAL_BACKEND=1` 分别运行 epoll 和 io_uring，核验实际后端及两组阶段名后合并。Android 保持 epoll。输出目录不得混入旧采样。每个目标进程退出后检查自己的 `.profraw`，辅助命令与外部服务端的采样单独隔离。[合并工具](../../scripts/pgo_profiles.py)拒绝损坏、空白或没有命中函数的剖面，记录合并摘要和按符号名称匹配的函数数。编译器内联和符号命名会影响计数，各组可能重叠。判断性能变化仍需对比同类发布内核。
+每个后端的完整训练检查 16 个目标进程，配对的精简客户端检查 9 个。Android 在 Bionic 下使用 epoll 采样，仅将本轮 Linux Release 的 `nxd` 作为协议对端。输出目录不得混入旧采样。每个目标进程退出后检查自己的 `.profraw`，辅助命令与外部服务端的采样单独隔离。[合并工具](../../scripts/pgo_profiles.py)拒绝损坏、空白或没有命中函数的剖面，记录合并摘要和按符号名称匹配的函数数。编译器内联和符号命名会影响计数，各组可能重叠。判断性能变化仍需对比同类发布内核。
 
 [构建产物上传](../../.github/actions/upload-build/action.yml)失败时，当前任务用原文件重试一次。重试仍失败或必需文件缺失，任务会报错。已压缩的安装包使用 ZIP 存储模式，避免重复压缩。等待该轮工作流结束后，`gh run rerun <运行编号> --failed` 可只重跑失败任务及其依赖方。
 
-仅验证 Linux x86-64 的发布优化时，可运行 `gh workflow run release.yml --ref main -f linux_pgo_only=true`。此模式生成 `nxd` 和 `nxp` 两种 PGO 内核、普通 Release 管理工具 `nxc` 以及 Arch 服务包和工具包，跳过其他平台、桌面打包及发布操作。需要双后端基准报告时追加 `-f linux_pgo_benchmarks=true`。完整发布仍生成基准报告。从 `release-assets-linux-arch` 下载 `.pkg.tar.zst` 即可。工作流会安装两个包，将 `/usr/bin/nxd` 与 PGO 内核逐字节比对，并将 `/usr/bin/nxc` 与独立构建的 Release 工具逐字节比对。
+仅验证 Linux x86-64 发布构建时，可运行 `gh workflow run release.yml --ref main -f linux_only=true`。此模式生成 `nxd`、`nxp`、配套协议模块、管理工具 `nxc` 以及 Arch 服务包和工具包，跳过其他平台、桌面打包及发布操作。需要双后端基准报告时追加 `-f linux_benchmarks=true`。完整发布仍生成基准报告。从 `release-assets-linux-arch` 下载 `.pkg.tar.zst`。工作流会安装这两个包，将服务、工具和模块与本次构建输出逐字节比对。
 
 Windows 发布任务在上传前解压两个 ZIP，核对独立内核 `nxd.exe` 和客户端内核 `nxp.exe` 的构建特性，并用两者检查 SOCKS5 和 mixed 示例配置。桌面测试通过 Windows UI Automation 确认 `Ctrl+2` 打开出站、`Ctrl+1` 返回首页。窗口最小化和关闭到托盘后，分别再次启动程序，确认原进程恢复窗口并重新测试快捷键，最后用 `Ctrl+Q` 退出。
 
@@ -62,7 +62,7 @@ Nexus 通过原生 `build.mcpp` 插件注入 PGO 标志、生成 GUI 源码和�
 | --- | --- | --- |
 | PGO 构建插件 | `mcpp/pgo-plugin/` 中的 `nexus.mplugin.pgo`（`host-module = true`） | 根工程、核心子包与 `3rdparty/mcpp-corosio` 共用。插件跟踪 `NEXUS_PGO_GENERATE` 和 `NEXUS_PGO_USE`，禁止同时设置，按目标平台注入[插桩或优化参数](#1-工具链统一优化档位与两阶段-llvm-pgo)。 |
 | Slint UI 构建插件 | `desktop/slint-plugin/` -> `nexus.mplugin.slint`（`host-module = true`） | 由 `desktop/build.mcpp` 调用；解析自有索引 `slint-cpp-sdk`（`=1.19.1`）或本地 `NEXUS_SLINT_DIR`/`SLINT_DIR`，监听 `ui/**/*.slint` 与 `ui/icons/*.svg`，以 `--embed-resources=embed-files` 将界面编译为 16 个并行单元并自动配置动态库部署、rpath 与 Windows GUI subsystem |
-| Linux 发行入口 | [mcpp/linux-glibc/](../../mcpp/linux-glibc/) | 清单针对 x86_64 和 AArch64 选择 `glibc@system`。`build.mcpp` 将 PGO 参数传给链接器。 |
+| Linux 发行入口 | [mcpp/linux-glibc/](../../mcpp/linux-glibc/) | 清单针对 x86_64 和 AArch64 选择 `glibc@system`。发行档位使用 `-O3` 和 Full LTO。 |
 | 原生 `mcpp pack` 与具名 runner | 根 `mcpp.toml`（`[pack]`）与根 `build.mcpp` | 声明 `[pack] include = ["docs/**", "packaging/**"]` 与 `descriptions = ["pkg-config", "cps"]`（库打包自动输出 `.pc` 与 CPS 0.15.0 描述文件）；Linux 目标上通过 `mcpp::provides_pack_format` 注册 `deb`、`rpm`、`arch` 三种原生打包格式（`mcpp::pack_program("nxd")`），将 `${mcpp.stage_dir}/bin/nxd` 交由 `scripts/package-linux-{deb,rpm,arch}.sh` 生成 `.deb`、`.rpm` 与 `.pkg.tar.zst`。同时注册 `smoke`、`ldd`、`check-lines` 具名 runner、`NEXUS_CHECK_LINES=1` 可选行限检查 |
 
 - **库级可赋值编译期宏（`[defines.<MACRO>]`）**：`net-core`、`protocols`、`relay-runtime` 与 `nexus-sqlite3` 将关键缓冲池与 SBO 容量声明为带类型与上下界约束的 `scope = "private"` 编译期宏（直接烘焙入 C++26 模块 BMI，零下游宏污染、零运行时开销、零源码 OS `#if`），并通过 `[target.'cfg(os = "ios")'.defines.<MACRO>]` 为 iOS Network Extension（50 MiB 内存红线）自动收紧默认上限；下游消费者可在依赖边以 `defines = { MACRO = value }` 安全覆写，由 `mcpp why defines` 与 `tests/mcpp_sidecar_isolation.py` 持续校验：
@@ -100,34 +100,22 @@ Nexus 通过原生 `build.mcpp` 插件注入 PGO 标志、生成 GUI 源码和�
 | `bash scripts/build-linux-glibc.sh --tools-only` | `nxc` | 单独链接管理程序 |
 | `bash scripts/build-linux-glibc.sh --split-tools` | `nxd`、`nxc` | 同一次非 PGO 构建生成服务和工具 |
 
-发布时分别构建两个内核、工具和界面。`build-core-pgo.sh` 默认执行两阶段 PGO，只接受内核目标。`--split-tools` 仅用于上表的非 PGO 联合构建。
+CI 和发布工作流并行生成服务与管理工具、客户端内核两组产物。手动触发发布工作流时，`linux_only` 只构建 Linux 产物及独立 Arch 包，`linux_benchmarks` 可额外生成基准报告。
 
 ```sh
-bash scripts/build-core-pgo.sh --target linux-glibc
-bash scripts/build-core-pgo.sh --target linux-glibc --client-only
-bash scripts/build-linux-glibc.sh --tools-only --features io-uring
+bash scripts/build-linux-glibc.sh --split-tools --features io-uring
+bash scripts/build-linux-glibc.sh --client-only --features io-uring
 (cd desktop && mcpp --locked build --profile release --strict --features gui nxui)
 ```
 
 服务 `nxd` 负责加载原生 KDL、更新远程规则集和处理重载。订阅清单由 `nxc` 或 GUI 展开。桌面程序 `nxui` 直接调用配置库，默认启动随包的 `nxp`。测试分离构建时，设置 `NEXUS_TOOLS_BIN` 指向配套的 `nxc`。使用开发版组合入口 `nxd` 时可省略该变量。
 
-#### 本地比较 Linux 优化档位
-
-从仓库根目录运行以下命令，生成相同功能集的两个无 PGO 版本。基准版也指定独立目录，避免覆盖已有发布产物。
-
-```sh
-bash scripts/build-linux-glibc.sh --profile release --features io-uring --out target/linux-glibc/oz/nxd
-bash scripts/build-linux-glibc.sh --profile o3 --features io-uring
-```
-
-`o3` 默认写入 `target/linux-glibc/o3/`，可用 `--out` 指定程序路径。比较客户端时，两条命令都加 `--client-only`，并将第一条命令的输出文件名改为 `nxp`。各目录中的程序与配套协议模块需一起使用，并分别统计程序体积和整套文件体积。
-
-[Linux 清单](../../mcpp/linux-glibc/mcpp.toml)的 `o3` 对内核、协议模块及同批编译的 C/C++ 依赖统一启用 `-O3`、`NDEBUG` 和 Full LTO。[模块链接脚本](../../scripts/link-protocol-modules.py)复用这些目标文件，宿主与各模块分别以 `--lto-O3` 和 `--lto-CGO3` 完成链接时优化和机器码生成。工具链预编译库与外部插件沿用各自的编译参数。`o3` 不能与 `--pgo`、`--pgo-generate` 或 `--pgo-use` 组合。
+[模块链接脚本](../../scripts/link-protocol-modules.py)复用同一批目标文件，宿主和各模块统一使用 `--lto-O3` 和 `--lto-CGO3` 完成链接时优化和机器码生成。工具链预编译库与外部插件沿用各自的编译参数。核对体积时应分别统计程序文件和包含配套模块的整套文件。
 
 ### `mcpp/` 独立跨平台构建入口
 
 - `mcpp/desktop-client` 共用 Windows 和 macOS 的精简客户端特性。构建脚本将此入口的 `nxd` 目标输出为 `nxp` 或 `nxp.exe`，macOS 构建显式选择 `--toolchain llvm@23.1.3`。
-- `mcpp/linux-glibc/` 在 Ubuntu 24.04 上构建发行包，动态链接 glibc，使用系统分配器。发行包要求 glibc 2.39 或更高版本。在更新的主机上自行构建时，所需的 glibc 版本可能更高。Linux 运行时通过系统动态加载器加载[可信协议插件](../reference/protocol-plugins.md)。默认的 `full` 启用 `profile-linux-base`、`tailscale-outbound` 和 `runtime-only`。直接调用 mcpp 时，用 `--features full,io-uring nxd` 生成服务，`--features split-tools,io-uring nxc` 单独生成工具，`--features split-tools,io-uring nxd nxc` 联合构建两个普通 Release 入口，或 `--features client-only,io-uring nxp` 生成客户端。普通构建脚本 `build-linux-glibc.sh` 默认只启用 epoll，追加 `--features io-uring` 可同时启用 io_uring。发布脚本 `build-core-pgo.sh` 默认启用二者，可用 `--no-io-uring` 关闭 io_uring。
+- `mcpp/linux-glibc/` 在 Ubuntu 24.04 上构建发行包，动态链接 glibc，使用系统分配器。发行包要求 glibc 2.39 或更高版本。在更新的主机上自行构建时，所需的 glibc 版本可能更高。Linux 运行时通过系统动态加载器加载[可信协议插件](../reference/protocol-plugins.md)。默认的 `full` 启用 `profile-linux-base`、`tailscale-outbound` 和 `runtime-only`。直接调用 mcpp 时，用 `--features full,io-uring nxd` 生成服务，`--features split-tools,io-uring nxc` 单独生成工具，`--features split-tools,io-uring nxd nxc` 联合构建两个普通 Release 入口，或 `--features client-only,io-uring nxp` 生成客户端。普通构建脚本 `build-linux-glibc.sh` 默认只启用 epoll，追加 `--features io-uring` 可同时启用 io_uring。CI 和发布工作流都启用两种后端。
 - [mcpp/android-client](../../mcpp/android-client/mcpp.toml) 构建 `libnexus_workspace.so`。Android 目标使用 NDK `30.0.16248370` 和 API 29，Linux x86_64 主机目标供 JVM 单测加载。Gradle 通过 [build-android-workspace.sh](../../scripts/build-android-workspace.sh) 分别构建两种产物。
 - [mcpp/android-arm64](../../mcpp/android-arm64/mcpp.toml) 以 `aarch64-linux-android` 为目标，通过 NDK 构建独立的 PIE 转发程序 `nxp`。它动态链接 Bionic，使用系统分配器和 epoll。Gradle 将该程序打包为 `libnxp.so`，同时生成 `nxp.sha256`。
 - [mcpp/apple-client](../../mcpp/apple-client/mcpp.toml) 构建独立的 `libnexus_workspace.dylib`。发布时通过 [build-macos-workspace.sh](../../scripts/build-macos-workspace.sh) 生成，交给 [macOS 打包脚本](../../scripts/package-macos-release.sh) 的 `--workspace-lib` 参数。

@@ -83,7 +83,7 @@ namespace {
             require(packets.size() > 1 && packets.size() <= Mux::send_batch_limit, "bounded multi-packet submit");
             ++sink.batches;
             if (sink.batches == 1) return 0;
-            auto accepted = sink.batches == 2 ? std::size_t{1} : packets.size();
+            auto accepted = sink.batches == 2 ? std::size_t{1} : sink.batches == 5 ? std::size_t{2} : packets.size();
             for (auto wire : packets.first(accepted)) sink.append(wire);
             return accepted;
         };
@@ -125,9 +125,30 @@ namespace {
         mux.flush_tx(*flow, 106);
         require(sink.singles == 2 && sink.batches == 4, "single packet never waits for batch formation");
         require(flow->send->acknowledge(sink.next, 107).has_value(), "acknowledge single byte");
+        // A short peer window permits two full segments and an odd tail.
+        // The first cumulative ACK must still sample RTT at one MSS.
+        auto const start = sink.next;
+        flow->peer_window = 2 * flow->peer_mss + 17;
+        sink.received.clear();
+        require(flow->send->enqueue(payload).has_value(), "queue a window-limited batch");
+        mux.flush_tx(*flow, 108);
+        require(flow->send->in_flight() == 2u * flow->peer_mss && sink.batches == 5 &&
+                sink.received.size() == flow->send->in_flight() && mux.next_tick_ms(108) == 109,
+                "short acceptance commits full segments without counting the unaccepted tail");
+        mux.tick(109);
+        require(flow->send->in_flight() == flow->peer_window && sink.singles == 3 &&
+                std::ranges::equal(sink.received, View(payload).first(flow->peer_window)),
+                "window-limited tail retries as an immediate single packet");
+        auto srtt = flow->send->srtt_ms().value();
+        require(flow->send->acknowledge(start + flow->peer_mss, 208) &&
+                flow->send->srtt_ms() == (7 * srtt + 100) / 8, "RTT checkpoint remains at first segment");
+        flow->peer_window = 65535;
+        mux.flush_tx(*flow, 209);
+        require(sink.received == payload && flow->send->acknowledge(sink.next, 210),
+                "remaining bytes resume exactly after a short tail");
         mux.set_batch_sender([](void*, std::span<View const> packets) { return packets.size() + 1; });
         require(flow->send->enqueue(payload).has_value(), "queue invalid batch result");
-        mux.flush_tx(*flow, 108);
+        mux.flush_tx(*flow, 211);
         require(flow->state == Mux::TcpFlow::State::closed && !flow->send->in_flight(),
                 "oversized acceptance count cannot commit or replay payload");
     }

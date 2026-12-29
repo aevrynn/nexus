@@ -77,7 +77,7 @@ namespace config {
         }
     }
 
-    auto parse_logging(glaze::KdlNode const& node) -> std::expected<logging::Config, std::string> {
+    [[gnu::cold]] auto parse_logging(glaze::KdlNode const& node) -> std::expected<logging::Config, std::string> {
         using namespace kdl;
         if (node.tag || !node.arguments.empty() || !node.properties.empty())
             return error("log accepts only child nodes");

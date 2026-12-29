@@ -398,7 +398,7 @@ jobs:
   linux-glibc-build:
     needs: audit
     if: ${{ needs.audit.outputs.linux == 'true' }}
-    name: Linux ${{ matrix.binary }} (x86_64 glibc)
+    name: Linux Release ${{ matrix.binary }} (x86_64 glibc, O3 Full LTO)
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     strategy:
@@ -432,7 +432,7 @@ jobs:
             ~/.mcpp/cache
             ~/.mcpp/indices
             mcpp/linux-glibc/.mcpp
-          key: glibc-mcpp-v${{ env.MCPP_VER }}-${{ hashFiles('mcpp.lock', 'mcpp/linux-glibc/mcpp.*', 'mcpp/linux-glibc/build.mcpp', 'scripts/*linux-glibc*.sh', '3rdparty/mcpp-index/**/*.lua', '3rdparty/patches/**') }}
+          key: glibc-mcpp-v${{ env.MCPP_VER }}-${{ hashFiles('mcpp.lock', 'mcpp/linux-glibc/mcpp.*', 'scripts/*linux-glibc*.sh', '3rdparty/mcpp-index/**/*.lua', '3rdparty/patches/**') }}
           restore-keys: |
             glibc-mcpp-v${{ env.MCPP_VER }}-
       - name: Cache Linux glibc incremental mcpp build
@@ -440,7 +440,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.mcpp/build-cache
-          key: glibc-build-v3-${{ matrix.binary }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ hashFiles('mcpp.toml', 'mcpp.lock', 'mcpp/linux-glibc/mcpp.*', 'mcpp/linux-glibc/build.mcpp', 'scripts/*linux-glibc*.sh', '3rdparty/**', 'src/**') }}
+          key: glibc-build-v3-${{ matrix.binary }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ hashFiles('mcpp.toml', 'mcpp.lock', 'mcpp/linux-glibc/mcpp.*', 'scripts/*linux-glibc*.sh', '3rdparty/**', 'src/**') }}
           restore-keys: |
             glibc-build-v3-${{ matrix.binary }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-
       - name: Build glibc binary

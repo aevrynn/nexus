@@ -34,7 +34,7 @@ namespace config {
         }
     }
 
-    auto parse_ssh_outbound(Node const& node, SshOutbound& cfg) -> std::expected<void, std::string> {
+    [[gnu::cold]] auto parse_ssh_outbound(Node const& node, SshOutbound& cfg) -> std::expected<void, std::string> {
         bool server = false, user = false, cipher = false, to = false, ka = false, maxs = false, tfo = false;
         for (auto const& child : node.children) {
             if (child.name == "server") {

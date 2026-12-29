@@ -227,7 +227,7 @@ namespace config {
             return p;
         }
 
-        auto parse_wireguard_endpoint(Node const& node, WireGuardEndpoint& out) -> std::expected<void, std::string> {
+        [[gnu::cold]] auto parse_wireguard_endpoint(Node const& node, WireGuardEndpoint& out) -> std::expected<void, std::string> {
             std::uint16_t l3_seen = 0;
             bool srv = false, priv = false, pub = false, psk = false, res = false, warp = false;
             bool ka = false, timeout = false, v4_set = false, v6_set = false;
@@ -340,7 +340,7 @@ namespace config {
     }
 
     auto parse_plugin_spec(Node const&, std::optional<PluginSpec>&) -> std::expected<void, std::string>;
-    auto parse_plugin_endpoint(Node const& node, PluginEndpoint& result) -> std::expected<void, std::string> {
+    [[gnu::cold]] auto parse_plugin_endpoint(Node const& node, PluginEndpoint& result) -> std::expected<void, std::string> {
         std::optional<PluginSpec> spec;
         if (auto ok = parse_plugin_spec(node, spec); !ok) return ok;
         result.spec = std::move(*spec);
@@ -388,7 +388,7 @@ namespace config {
         return error("unsupported endpoint type");
     }
 
-    auto parse_certificate_providers_node(Node const& block, std::vector<CertificateProviderConfig>& out)
+    [[gnu::cold]] auto parse_certificate_providers_node(Node const& block, std::vector<CertificateProviderConfig>& out)
         -> std::expected<void, std::string> {
         if (block.tag || !block.arguments.empty() || !block.properties.empty())
             return error("certificate-providers takes child nodes only");

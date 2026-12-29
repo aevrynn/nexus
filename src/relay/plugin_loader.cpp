@@ -11,11 +11,71 @@ module;
 #include "../../include/nexus/protocol_plugin.h"
 module relay.plugin;
 import std;
+import crypto;
+import crypto.aead_context;
+import boringssl;
 import containers.flat_hash_map;
 import config;
 import platform.linux_random;
 
 namespace relay::plugin {
+    namespace {
+        auto create_key(std::uint32_t id, std::uint8_t const* key, std::size_t length) noexcept -> nx_aead* {
+            crypto::Aead algorithm;
+            switch (id) {
+            case NX_AES_128_GCM: algorithm = crypto::Aead::aes_128_gcm; break;
+            case NX_AES_256_GCM: algorithm = crypto::Aead::aes_256_gcm; break;
+            case NX_CHACHA20_POLY1305: algorithm = crypto::Aead::chacha20_poly1305; break;
+            case NX_XCHACHA20_POLY1305: algorithm = crypto::Aead::xchacha20_poly1305; break;
+            default: return nullptr;
+            }
+            if (!key || length != (id == NX_AES_128_GCM ? 16u : 32u)) return nullptr;
+            auto* ctx = new (std::nothrow) crypto::AeadContext;
+            if (!ctx || !ctx->reset(algorithm, {key, length})) {
+                delete ctx;
+                return nullptr;
+            }
+            return reinterpret_cast<nx_aead*>(ctx);
+        }
+
+        template<bool seal>
+        auto transform(nx_aead const* key, nx_buffer* block, std::uint8_t const* nonce, std::size_t nonce_size,
+                       std::uint8_t const* aad, std::size_t aad_size) noexcept -> int {
+            if (!key || !nx_buffer_valid(block) || !nonce || (nonce_size != 12 && nonce_size != 24) ||
+                (!aad && aad_size) || aad_size > PTRDIFF_MAX) return -1;
+            auto const* ctx = reinterpret_cast<crypto::AeadContext const*>(key);
+            std::span output(block->base + block->offset, block->capacity - block->offset);
+            auto input = output.first(block->length);
+            auto result = seal ? ctx->seal_to(output, {nonce, nonce_size}, input, {aad, aad_size})
+                               : ctx->open_to(output, {nonce, nonce_size}, input, {aad, aad_size});
+            if (!result) return -1;
+            block->length = *result;
+            return 0;
+        }
+
+        auto derive(std::uint8_t* out, std::size_t length, std::uint8_t const* secret, std::size_t secret_size,
+                    std::uint8_t const* salt, std::size_t salt_size, std::uint8_t const* info, std::size_t info_size) noexcept -> int {
+            if (!out || !length || length > 255 * 32) return -1;
+            auto disjoint = [=](std::uint8_t const* data, std::size_t size) {
+                auto dst = reinterpret_cast<std::uintptr_t>(out), src = reinterpret_cast<std::uintptr_t>(data);
+                return !size || (data && size <= PTRDIFF_MAX && (dst < src ? src - dst >= length : dst - src >= size));
+            };
+            if (!disjoint(secret, secret_size) || !disjoint(salt, salt_size) || !disjoint(info, info_size)) return -1;
+            if (boringssl::HKDF(out, length, boringssl::EVP_sha256(), secret, secret_size,
+                                salt, salt_size, info, info_size)) return 0;
+            boringssl::ERR_clear_error();
+            crypto::cleanse({out, length});
+            return -1;
+        }
+
+        constexpr nx_crypto_v1 crypto_services{
+            NX_CRYPTO_ABI, sizeof(nx_crypto_v1), create_key,
+            [](nx_aead* ctx) noexcept { delete reinterpret_cast<crypto::AeadContext*>(ctx); },
+            transform<true>, transform<false>, derive,
+            [](std::uint8_t* data, std::size_t length) noexcept { if (data) crypto::cleanse({data, length}); }
+        };
+    }
+
     static constexpr nx_host_v1 services{
         NX_HOST_ABI, sizeof(nx_host_v1),
         []() noexcept -> std::uint64_t {
@@ -27,6 +87,7 @@ namespace relay::plugin {
             if (!out) return -1;
             return platform::secure_random(std::as_writable_bytes(std::span(out, length))) ? 0 : -1;
         },
+        &crypto_services,
     };
 
     // Native code can retain thread-local destructors beyond the last profile.

@@ -13,9 +13,6 @@ sysroot = "glibc@system"
 [target.aarch64-linux-gnu]
 sysroot = "glibc@system"
 
-[build-dependencies]
-nexus-pgo-plugin = { path = "../pgo-plugin", host-module = true }
-
 [indices]
 default = { path = "../../3rdparty/mcpp-index" }
 
@@ -42,26 +39,12 @@ ldflags = [
 ]
 
 [profile.release]
-opt = "z"
-lto = true
-strip = true
-
-# Local throughput candidate. lld's LTO optimization level is independent
-# of the optimization level used to compile each translation unit.
-[profile.o3]
 opt = 3
 ndebug = true
 trim_paths = true
 lto = true
 strip = true
 ldflags = ["-Wl,--lto-O3", "-Wl,--lto-CGO3"]
-
-[profile.pgo-gen]
-ndebug = true
-trim_paths = true
-opt = "z"
-lto = false
-strip = false
 
 [targets.nxd]
 kind = "bin"

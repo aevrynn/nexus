@@ -40,6 +40,18 @@ export namespace relay::plugin {
     using Input = std::span<std::uint8_t const>;
     using Destination = std::optional<net::ProxyAddress>;
 
+    // Keep short greetings in the coroutine frame. Large or unspecified
+    // handshakes retain their advertised capacity without inflating every frame.
+    class ControlBuffer {
+        std::array<std::uint8_t, 64> local_;
+        std::unique_ptr<std::uint8_t[]> storage_;
+    public:
+        explicit ControlBuffer(std::size_t capacity) {
+            if (capacity > local_.size()) storage_ = std::make_unique_for_overwrite<std::uint8_t[]>(capacity);
+        }
+        auto get() noexcept -> std::uint8_t* { return storage_ ? storage_.get() : local_.data(); }
+    };
+
     template<class Raw>
     class Stream {
         Profile const& profile_;
@@ -56,7 +68,7 @@ export namespace relay::plugin {
         auto handshake(nx_destination& target, Deadline until, std::stop_token parent) -> capy::task<bool> {
             if (!state_) co_return false;
             std::size_t received = 0;
-            auto buffer = std::make_unique_for_overwrite<std::uint8_t[]>(profile_.handshake_capacity);
+            ControlBuffer buffer(profile_.handshake_capacity);
             for (;;) {
                 if (parent.stop_requested() || (until && std::chrono::steady_clock::now() >= *until)) co_return false;
                 std::size_t count = 0;
@@ -150,7 +162,7 @@ export namespace relay::plugin {
         }
         auto reply(bool connected, Deadline until) -> capy::task<bool> {
             if (!profile_.api->result) co_return true;
-            auto buffer = std::make_unique_for_overwrite<std::uint8_t[]>(profile_.result_capacity);
+            ControlBuffer buffer(profile_.result_capacity);
             std::size_t size = 0;
             if (profile_.api->result(state_, connected, buffer.get(), profile_.result_capacity, &size) != NX_READY ||
                 size > profile_.result_capacity) co_return false;

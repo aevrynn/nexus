@@ -7,11 +7,12 @@ export namespace config::kdl {
     using Node = g::KdlNode;
     using Value = g::KdlValue;
     [[gnu::cold, gnu::noinline]] auto error(char const* text) -> std::unexpected<std::string>;
-    auto error(std::string text) -> std::unexpected<std::string>;
+    [[gnu::cold, gnu::noinline]] auto error(std::string text) -> std::unexpected<std::string>;
     auto string(Value const& value) -> std::string const*;
-    auto argument(Node const& node) -> std::string const*;
-    auto property(Node const& node, std::string_view name) -> Value const*;
-    auto text_property(Node const& node, std::string_view name) -> std::string const*;
+    // Share KDL validation across protocol parsers even under Full LTO.
+    [[gnu::noinline]] auto argument(Node const& node) -> std::string const*;
+    [[gnu::noinline]] auto property(Node const& node, std::string_view name) -> Value const*;
+    [[gnu::noinline]] auto text_property(Node const& node, std::string_view name) -> std::string const*;
     auto optional_text(Value const* value, bool& valid) noexcept -> std::string const*;
     struct ParsedSubnet {
         std::array<std::uint8_t, 16> address;
@@ -54,7 +55,7 @@ export namespace config::kdl {
         [[nodiscard]] auto collect(Node const& node, std::span<Value const*> values) const noexcept -> bool;
     };
 
-    auto scalar(Node const& node) -> std::string const*;
+    [[gnu::noinline]] auto scalar(Node const& node) -> std::string const*;
     auto integer(Value const& value) -> std::optional<std::uint64_t>;
     auto connect_timeout(Node const& node) -> std::optional<std::uint32_t>;
     auto valid_name(std::string_view name) -> bool;
@@ -62,9 +63,9 @@ export namespace config::kdl {
     auto is_posix_absolute_path(std::string_view path) noexcept -> bool;
     auto absolute_path(std::string_view path) noexcept -> bool;
     auto endpoint_name(std::string_view name) -> bool;
-    auto value(Node const& node) -> Value const*;
-    auto integer(Node const& node) -> std::optional<std::uint64_t>;
-    auto boolean(Node const& node) -> std::optional<bool>;
+    [[gnu::noinline]] auto value(Node const& node) -> Value const*;
+    [[gnu::noinline]] auto integer(Node const& node) -> std::optional<std::uint64_t>;
+    [[gnu::noinline]] auto boolean(Node const& node) -> std::optional<bool>;
     auto read_document(std::string_view input, std::size_t limit = 0) -> std::expected<glaze::KdlDocument, std::string>;
     auto parse_certificate_sha256(Node const& field, std::vector<std::array<std::uint8_t, 32>>& out)
         -> std::expected<void, std::string>;

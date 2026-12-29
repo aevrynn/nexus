@@ -190,7 +190,7 @@ Depends: ${RUNTIME_DEPS}
 Recommends: ca-certificates
 Suggests: systemd, nexus-tools
 Description: Nexus C++26 modular network proxy core
- Standalone glibc + PGO network proxy core with automatic
+ Standalone glibc + O3 Full LTO network proxy core with automatic
  Linux io_uring to epoll runtime fallback, hardened systemd service units,
  C ABI and protocol plugin headers, and shell completions.
 EOF

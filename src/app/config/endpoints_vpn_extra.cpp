@@ -25,7 +25,7 @@ namespace config {
                        std::optional<std::string>&, OutboundTlsFragment&, std::vector<std::string>&,
                        std::string_view) -> std::expected<void, std::string>;
 
-    auto parse_openvpn_server_endpoint(Node const& node, OpenVpnServerEndpoint& out) -> std::expected<void, std::string> {
+    [[gnu::cold]] auto parse_openvpn_server_endpoint(Node const& node, OpenVpnServerEndpoint& out) -> std::expected<void, std::string> {
         std::uint16_t l3_seen = 0;
         bool ls = false, tr = false, mc = false, tls_s = false, skey = false, tmode = false;
         bool kdir = false, sha1 = false, dcip = false, push_s = false, rsec = false, mss = false;
@@ -206,7 +206,7 @@ namespace config {
         return {};
     }
 
-    auto parse_openconnect_endpoint(Node const& node, OpenConnectEndpoint& out) -> std::expected<void, std::string> {
+    [[gnu::cold]] auto parse_openconnect_endpoint(Node const& node, OpenConnectEndpoint& out) -> std::expected<void, std::string> {
         std::uint16_t l3_seen = 0;
         bool srv = false, tls_s = false, auth_s = false, dtls_s = false, fb_s = false;
         bool dpd_s = false, ka_s = false, ua_s = false, timeout = false, v4_set = false, v6_set = false;

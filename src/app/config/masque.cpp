@@ -26,7 +26,7 @@ namespace config {
             return options;
         }
     }
-    auto parse_masque_inbound(kdl::Node const& node, InboundConfig& result) -> std::expected<std::uint16_t, std::string> {
+    [[gnu::cold]] auto parse_masque_inbound(kdl::Node const& node, InboundConfig& result) -> std::expected<std::uint16_t, std::string> {
         using namespace config::kdl;
         auto& config = result.masque.emplace();
         auto tag=argument(node),type=text_property(node,"type");

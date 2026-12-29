@@ -124,7 +124,7 @@ namespace config {
         return {};
     }
 
-    auto parse_tuic_outbound(Node const& node, TuicOutbound& cfg) -> std::expected<void, std::string> {
+    [[gnu::cold]] auto parse_tuic_outbound(Node const& node, TuicOutbound& cfg) -> std::expected<void, std::string> {
         bool server = false, auth = false, tls = false, cc = false, uos = false, hb = false, hs_t = false, idle_t = false, mem = false, to = false, zrt = false;
         for (auto const& child : node.children) {
             if (child.name == "server") {
@@ -192,7 +192,7 @@ namespace config {
         return {};
     }
 
-    auto parse_masque_outbound(Node const& node, MasqueOutbound& cfg) -> std::expected<void, std::string> {
+    [[gnu::cold]] auto parse_masque_outbound(Node const& node, MasqueOutbound& cfg) -> std::expected<void, std::string> {
         bool server = false, authority = false, auth = false, tls = false, hs_t = false, idle_t = false, mem = false, to = false;
         bool protocol_seen=false, path_seen=false, mtu_seen=false, mode_seen=false;
         for (auto const& child : node.children) {

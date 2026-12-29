@@ -89,7 +89,7 @@ namespace config {
         }
     }
 
-    auto parse_tailscale_endpoint(Node const& node, TailscaleEndpoint& out) -> std::expected<void, std::string> {
+    [[gnu::cold]] auto parse_tailscale_endpoint(Node const& node, TailscaleEndpoint& out) -> std::expected<void, std::string> {
         std::uint16_t l3_seen = 0;
         bool url = false, caddr = false, csni = false, ckey = false, ca = false;
         bool ls = false, auth = false, sdir = false, host = false, eph = false;

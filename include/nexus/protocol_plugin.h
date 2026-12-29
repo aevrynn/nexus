@@ -77,6 +77,34 @@ typedef struct nx_endpoint_v2 {
                          uint8_t *data, uint16_t mtu, uint16_t *lengths, size_t capacity);
 } nx_endpoint_v2;
 
+#define NX_CRYPTO_ABI 1u
+#define NX_AES_128_GCM 1u
+#define NX_AES_256_GCM 2u
+#define NX_CHACHA20_POLY1305 3u
+#define NX_XCHACHA20_POLY1305 4u
+#define NX_AEAD_TAG_BYTES 16u
+
+typedef struct nx_aead nx_aead;
+typedef struct nx_crypto_v1 {
+    uint32_t version, size;
+    /* The host owns this reusable key context. The caller must destroy it
+       before release returns. Never reuse a nonce under the same key. */
+    nx_aead *(*create)(uint32_t algorithm, const uint8_t *key, size_t key_size);
+    void (*destroy)(nx_aead *key);
+    /* In-place operations on borrowed storage. Seal needs 16 bytes of
+       tailroom. Open verifies and removes the tag. Nonce and AAD must be
+       disjoint from the output. On failure discard the whole block. */
+    int (*seal)(const nx_aead *key, nx_buffer *block, const uint8_t *nonce, size_t nonce_size,
+                const uint8_t *aad, size_t aad_size);
+    int (*open)(const nx_aead *key, nx_buffer *block, const uint8_t *nonce, size_t nonce_size,
+                const uint8_t *aad, size_t aad_size);
+    /* RFC 5869. Output (1..8160 bytes) must not overlap any input.
+       All operations return 0 on success and -1 on failure. */
+    int (*hkdf_sha256)(uint8_t *out, size_t length, const uint8_t *secret, size_t secret_size,
+                       const uint8_t *salt, size_t salt_size, const uint8_t *info, size_t info_size);
+    void (*cleanse)(uint8_t *data, size_t length);
+} nx_crypto_v1;
+
 /* Shared immutable host services. Safe on any worker until release returns.
    Check version and size before use. New services append to this table. */
 typedef struct nx_host_v1 {
@@ -86,6 +114,7 @@ typedef struct nx_host_v1 {
     /* 0 on success, negative on failure. Discard all output on failure.
        The caller owns the buffer. NULL is valid only for zero length. */
     int (*secure_random)(uint8_t *out, size_t length);
+    const nx_crypto_v1 *crypto;
 } nx_host_v1;
 
 /* Callbacks may use host services but must never block, throw, retain borrowed

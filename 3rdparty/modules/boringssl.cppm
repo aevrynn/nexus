@@ -188,6 +188,7 @@ export namespace boringssl {
     using ::EVP_sha256;
     using ::EVP_sha384;
     using ::EVP_sha512;
+    using ::HKDF;
     using ::HKDF_expand;
     using ::HKDF_extract;
     using ::HMAC;

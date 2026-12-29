@@ -87,7 +87,7 @@ namespace config {
         }
     }
 
-    auto parse_shadowtls_inbound(Node const& node, InboundConfig& result) -> std::expected<std::uint16_t, std::string> {
+    [[gnu::cold]] auto parse_shadowtls_inbound(Node const& node, InboundConfig& result) -> std::expected<std::uint16_t, std::string> {
         auto tag = argument(node);
         auto type = text_property(node, "type");
         if (!tag || !valid_name(*tag) || node.properties.size() != 1 || !type || *type != "shadowtls")
@@ -160,7 +160,7 @@ namespace config {
         return result.port;
     }
 
-    auto parse_shadowtls_outbound(Node const& node, ShadowTlsOutbound& out) -> std::expected<void, std::string> {
+    [[gnu::cold]] auto parse_shadowtls_outbound(Node const& node, ShadowTlsOutbound& out) -> std::expected<void, std::string> {
         if (auto parsed = parse_password_tls_outbound(node, "ShadowTLS", "strict-tls13", out.connection); !parsed) return parsed;
         bool strict_seen = false;
         for (auto const& child : node.children) {
@@ -172,7 +172,7 @@ namespace config {
         return {};
     }
 
-    auto parse_tuic_inbound(Node const& node, InboundConfig& result) -> std::expected<std::uint16_t, std::string> {
+    [[gnu::cold]] auto parse_tuic_inbound(Node const& node, InboundConfig& result) -> std::expected<std::uint16_t, std::string> {
         auto tag = argument(node);
         auto type = text_property(node, "type");
         if (!tag || !valid_name(*tag) || node.properties.size() != 1 || !type || *type != "tuic")

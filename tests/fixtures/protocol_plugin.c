@@ -17,9 +17,47 @@ struct connection {
     unsigned step, waited;
 };
 
+static int check_crypto(const nx_crypto_v1 *api) {
+    if (!api || api->version != NX_CRYPTO_ABI || api->size < sizeof(*api)) return 0;
+    uint8_t key[32] = {0}, nonce[24] = {0}, buf[40] = {0};
+    /* NIST AES-GCM, empty plaintext and AAD. */
+    static const uint8_t tag[] = {0x58,0xe2,0xfc,0xce,0xfa,0x7e,0x30,0x61,
+                                  0x36,0x7f,0x1d,0x57,0xa4,0xe7,0x45,0x5a};
+    if (api->create(0, key, 32) || api->create(NX_AES_128_GCM, key, 32)) return 0;
+    for (uint32_t id = NX_AES_128_GCM; id <= NX_XCHACHA20_POLY1305; ++id) {
+        nx_aead *ctx = api->create(id, key, id == NX_AES_128_GCM ? 16 : 32);
+        if (!ctx) return 0;
+        size_t n = id == NX_XCHACHA20_POLY1305 ? 24 : 12;
+        size_t size = id == NX_AES_128_GCM ? 0 : 5;
+        nx_buffer block = {buf, 2 + size + 15, 2, size};
+        memcpy(buf + 2, "hello", size);
+        int ok = api->seal(ctx, &block, nonce, n, NULL, 0) < 0 && block.length == size;
+        ++block.capacity;
+        ok = ok && api->seal(ctx, &block, nonce, n, NULL, 0) == 0 && block.length == size + 16 &&
+             (size || !memcmp(buf + 2, tag, 16));
+        uint8_t saved[21];
+        memcpy(saved, buf + 2, size + 16);
+        buf[2] ^= 1;
+        ok = ok && api->open(ctx, &block, nonce, n, NULL, 0) < 0;
+        memcpy(buf + 2, saved, size + 16);
+        ok = ok && api->open(ctx, &block, nonce, n, NULL, 0) == 0 && block.length == size &&
+             !memcmp(buf + 2, "hello", size);
+        api->destroy(ctx);
+        if (!ok) return 0;
+    }
+    /* RFC 5869 A.3, first 16 bytes. */
+    static const uint8_t expected[] = {0x8d,0xa4,0xe7,0x75,0xa5,0x63,0xc1,0x8f,
+                                       0x71,0x5f,0x80,0x2a,0x06,0x3c,0x5a,0x31};
+    memset(key, 0x0b, 22);
+    if (api->hkdf_sha256(buf, 16, key, 22, NULL, 0, NULL, 0) ||
+        memcmp(buf, expected, 16) || api->hkdf_sha256(key, 16, key, 22, NULL, 0, NULL, 0) >= 0) return 0;
+    api->cleanse(key, sizeof(key));
+    return !memcmp(key, (uint8_t[32]){0}, sizeof(key));
+}
+
 static void *configure(const nx_host_v1 *host, uint32_t role, const char *options, size_t length) {
     if (!host || host->version != NX_HOST_ABI || host->size < sizeof(nx_host_v1) ||
-        !host->monotonic_ms || !host->secure_random) return NULL;
+        !host->monotonic_ms || !host->secure_random || !check_crypto(host->crypto)) return NULL;
     uint64_t start = host->monotonic_ms();
     uint8_t sample[16];
     if (host->secure_random(sample, sizeof(sample)) || host->secure_random(NULL, 0) ||

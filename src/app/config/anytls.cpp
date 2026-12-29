@@ -6,7 +6,7 @@ import glaze;
 namespace config {
     auto parse_password_tls_outbound(glaze::KdlNode const&, std::string_view, std::string_view, PasswordTlsOutbound&)
         -> std::expected<void, std::string>;
-    auto parse_anytls_outbound(glaze::KdlNode const& node, AnyTlsOutbound& result) -> std::expected<void, std::string> {
+    [[gnu::cold]] auto parse_anytls_outbound(glaze::KdlNode const& node, AnyTlsOutbound& result) -> std::expected<void, std::string> {
         if (auto parsed=parse_password_tls_outbound(node,"AnyTLS","pool",result.connection); !parsed) return parsed;
         bool seen=false;
         for (auto const& child:node.children) {

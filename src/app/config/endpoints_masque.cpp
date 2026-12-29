@@ -65,7 +65,7 @@ namespace config {
         }
     }
 
-    auto parse_masque_client_endpoint(Node const& node, MasqueClientEndpoint& out) -> std::expected<void, std::string> {
+    [[gnu::cold]] auto parse_masque_client_endpoint(Node const& node, MasqueClientEndpoint& out) -> std::expected<void, std::string> {
         std::uint16_t l3_seen = 0;
         bool srv = false, auth_h = false, cred = false, tls_s = false, ver = false, fb = false;
         bool path_s = false, proto_s = false, hs_to = false, idle_to = false, conn_to = false, nb = false;
@@ -183,7 +183,7 @@ namespace config {
         return {};
     }
 
-    auto parse_masque_server_endpoint(Node const& node, MasqueServerEndpoint& out) -> std::expected<void, std::string> {
+    [[gnu::cold]] auto parse_masque_server_endpoint(Node const& node, MasqueServerEndpoint& out) -> std::expected<void, std::string> {
         std::uint16_t l3_seen = 0;
         bool ls = false, tls_s = false, ver_s = false, path_s = false, auth_h = false, cred = false, nb = false;
         for (auto const& c : node.children) {

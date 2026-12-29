@@ -84,10 +84,22 @@ namespace cli::plugin_endpoint {
                 Network n{};
                 auto result = api_.network(cfg_, &n);
                 if (!result) {
-                    revision_.store(0, std::memory_order_release);
+                    if (revision_.load(std::memory_order_relaxed)) revision_.store(0, std::memory_order_release);
                     return {};
                 }
-                if (result != 1 || !valid_network(n) || n.revision < snapshot_.revision) {
+                // A repeated revision reuses the validated snapshot. Reject
+                // address changes without a revision change, even after withdrawal.
+                if (result == 1 && n.revision == snapshot_.revision) {
+                    if (!revision_.load(std::memory_order_relaxed) ||
+                        n.has_ipv4 != snapshot_.ipv4.has_value() || n.has_ipv6 != snapshot_.ipv6.has_value() ||
+                        (n.has_ipv4 && !std::ranges::equal(n.ipv4, *snapshot_.ipv4)) ||
+                        (n.has_ipv6 && !std::ranges::equal(n.ipv6, *snapshot_.ipv6))) {
+                        fail();
+                        return {};
+                    }
+                    return snapshot_;
+                }
+                if (result != 1 || n.revision < snapshot_.revision || !valid_network(n)) {
                     fail();
                     return {};
                 }
@@ -95,18 +107,11 @@ namespace cli::plugin_endpoint {
                 next.revision = n.revision;
                 if (n.has_ipv4) next.ipv4 = std::to_array(n.ipv4);
                 if (n.has_ipv6) next.ipv6 = std::to_array(n.ipv6);
-                if (n.revision == snapshot_.revision) {
-                    if (!revision_.load(std::memory_order_relaxed) || snapshot_.ipv4 != next.ipv4 || snapshot_.ipv6 != next.ipv6) {
-                        fail();
-                        return {};
-                    }
-                } else {
-                    snapshot_ = next;
-                    revision_.store(n.revision, std::memory_order_release);
-                    if (failed_.load(std::memory_order_acquire)) {
-                        revision_.store(0, std::memory_order_release);
-                        return {};
-                    }
+                snapshot_ = next;
+                revision_.store(n.revision, std::memory_order_release);
+                if (failed_.load(std::memory_order_acquire)) {
+                    revision_.store(0, std::memory_order_release);
+                    return {};
                 }
                 return next;
             }

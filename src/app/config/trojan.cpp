@@ -52,7 +52,7 @@ namespace config {
             return {};
         }
     }
-    auto parse_password_tls_inbound(Node const& node, Inbound mode, InboundConfig& result)
+    [[gnu::cold]] auto parse_password_tls_inbound(Node const& node, Inbound mode, InboundConfig& result)
         -> std::expected<std::uint16_t, std::string> {
         std::string_view kind = mode == Inbound::anytls ? "anytls" : mode == Inbound::hysteria2 ? "hysteria2" : "trojan";
         std::string label(mode == Inbound::anytls ? "AnyTLS" : mode == Inbound::hysteria2 ? "Hysteria2" : "Trojan");
@@ -131,7 +131,7 @@ namespace config {
         if (!listen || !auth || !tls) return error(label+" inbound requires listen, authentication and TLS");
         return result.port;
     }
-    auto parse_password_tls_outbound(Node const& node, std::string_view kind, std::string_view extra,
+    [[gnu::cold]] auto parse_password_tls_outbound(Node const& node, std::string_view kind, std::string_view extra,
                                      PasswordTlsOutbound& result) -> std::expected<void, std::string> {
         std::string label(kind);
         bool const stream_tls = kind=="Trojan" || kind=="AnyTLS";
@@ -233,7 +233,7 @@ namespace config {
         if (result.detour && result.tcp_fast_open) return error("tcp-fast-open belongs to the physical outbound, not a layered node");
         return {};
     }
-    auto parse_trojan_outbound(Node const& node, TrojanOutbound& result) -> std::expected<void, std::string> {
+    [[gnu::cold]] auto parse_trojan_outbound(Node const& node, TrojanOutbound& result) -> std::expected<void, std::string> {
         return parse_password_tls_outbound(node,"Trojan",{},result);
     }
 }

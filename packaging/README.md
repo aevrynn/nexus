@@ -21,19 +21,19 @@ OpenWrt 将启动脚本切换到 `/etc/init.d/nxd`，按原设置恢复开机启
 
 Linux 发布版的 `nxd`、`nxp` 和 `nxc` 动态链接 glibc，运行环境要求 **glibc 2.39 或更新版本**（Ubuntu 24.04 基线）。可用 `getconf GNU_LIBC_VERSION` 核对。三个程序使用 glibc 的分配器和内置 C++ 运行库。服务端支持全部协议和入站。启动时默认自动选择 `io_uring`，在旧内核或受限容器中回退到 `epoll`。也可以用 `NEXUS_IO_BACKEND=epoll` 显式选择后端。
 
-- 默认构建全协议 `nxd`。服务入口提供 `run`、`check`、`version`，并保留 systemd 停机清理所需的 `--cleanup-tun`。PGO 只用于转发内核，`nxc` 由 `build-linux-glibc.sh --tools-only` 单独生成。无需 PGO 时可向同一脚本传入 `--split-tools` 一次构建 `nxd` 和 `nxc`。
+- 默认构建全协议 `nxd`。服务入口提供 `run`、`check`、`version`，并保留 systemd 停机清理所需的 `--cleanup-tun`。`nxc` 由 `build-linux-glibc.sh --tools-only` 单独生成。也可向同一脚本传入 `--split-tools` 一次构建 `nxd` 和 `nxc`。
 - `nxc` 提供 `acme`、`dashboard`、`rule`、`control`、`state`、`generate`、`tools`、`convert-config`、`workspace`、`provider`、`system-proxy`、`service` 和 `version`。例如，用 `nxc generate uuid` 生成 UUID，用 `nxc control /run/nexus/control.sock status` 查询已配置的本地控制端点。
 - `--client-only` 单独构建桌面私有内核，安装到 `/usr/lib/nexus-desktop/nxp`，由桌面程序 `nxui` 托管。体积记录见[独立内核体积](../docs/operations/benchmarks.md#独立内核体积)。
-- `build-core-pgo.sh` 默认启用 `io-uring` 和两阶段 LLVM PGO，可分别通过 `--no-io-uring`、`--no-pgo` 关闭。
+- Linux 发行与 CI 的内核、模块和管理工具使用 `-O3` 与 Full LTO，跳过 PGO。构建时通过 `--features io-uring` 加入 io_uring，保留 epoll 回退。
 - 发行包通过 `readelf`（binutils）检查架构、glibc 加载器、动态依赖、PIE、Full RELRO、栈保护与不可执行栈。CI 拒绝引用高于 `GLIBC_2.39` 的符号。本机打包时，若系统较新且程序引用了新符号，软件包会相应提高 glibc 依赖版本。需要 `libgcc_s.so.1` 时，打包脚本会加入对应的运行库依赖。
 
 ```bash
 # Linux 全协议服务与可选管理工具
-bash scripts/build-core-pgo.sh --target linux-glibc --out target/linux-glibc/nxd
-bash scripts/build-linux-glibc.sh --tools-only --out target/linux-glibc/nxc
+bash scripts/build-linux-glibc.sh --features io-uring --out target/linux-glibc/nxd
+bash scripts/build-linux-glibc.sh --tools-only --features io-uring --out target/linux-glibc/nxc
 
-# Linux x86_64 2-stage LLVM PGO 精简 client-only 内核（供 nexus-desktop 内置）
-bash scripts/build-core-pgo.sh --target linux-glibc --client-only --out target/linux-glibc/nxp
+# Linux x86_64 精简 client-only 内核（供 nexus-desktop 内置）
+bash scripts/build-linux-glibc.sh --features io-uring --client-only --out target/linux-glibc/nxp
 
 # 跨平台 macOS arm64 / Windows x64 2-stage LLVM PGO 构建（均保持 -Oz + LTO + PGO）
 bash scripts/build-core-pgo.sh --target darwin-arm64 --out target/darwin-arm64/nxd
@@ -63,9 +63,9 @@ pwsh -File scripts/build-core-pgo.ps1 -Out target/windows-x64/nxd.exe
 
 | 软件包 | 安装路径与内容 | Systemd 服务单元 | 是否拥有 `/usr/bin/nxd` |
 | --- | --- | --- | --- |
-| **`nexus`**（独立内核） | `/usr/bin/nxd`（全量 PGO 内核）、`/usr/lib/nexus/` 内的协议模块、`/usr/include/nexus/core_c_api.h`、`/usr/include/nexus/protocol_plugin.h`、`/usr/include/nexus/protocol_buffer.h`、`/usr/include/nexus/protocol_datagram.h`、`/usr/lib/sysusers.d/nexus.conf`（静态 `User=nexus`）、`/usr/share/polkit-1/rules.d/50-nexus.rules`（`systemd-resolved` 授权）、Bash/Zsh/Fish 补全、文档 | **包含** `/usr/lib/systemd/system/nxd.service` 与 `nxd@.service` | **是** |
+| **`nexus`**（独立内核） | `/usr/bin/nxd`（全量内核）、`/usr/lib/nexus/` 内的协议模块、`/usr/include/nexus/core_c_api.h`、`/usr/include/nexus/protocol_plugin.h`、`/usr/include/nexus/protocol_buffer.h`、`/usr/include/nexus/protocol_datagram.h`、`/usr/lib/sysusers.d/nexus.conf`（静态 `User=nexus`）、`/usr/share/polkit-1/rules.d/50-nexus.rules`（`systemd-resolved` 授权）、Bash/Zsh/Fish 补全、文档 | **包含** `/usr/lib/systemd/system/nxd.service` 与 `nxd@.service` | **是** |
 | **`nexus-tools`**（可选管理工具） | `/usr/bin/nxc`、对应的 Bash/Zsh/Fish 补全、`/usr/share/doc/nexus-tools/` | 可选的 `/usr/lib/systemd/system/nxc-acme.service` | 否 |
-| **`nexus-desktop`**（桌面 GUI） | `/usr/bin/nxui`、`/usr/lib/nexus-desktop/nxp`（私有 `--client-only` PGO 内核）与同目录协议模块、可选 `/usr/lib/nexus-desktop/libslint_cpp.so`、`/usr/share/applications/nexus-desktop.desktop`、`/usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg`、文档 | **严格不包含** | **否** |
+| **`nexus-desktop`**（桌面 GUI） | `/usr/bin/nxui`、`/usr/lib/nexus-desktop/nxp`（私有 `--client-only`内核）与同目录协议模块、可选 `/usr/lib/nexus-desktop/libslint_cpp.so`、`/usr/share/applications/nexus-desktop.desktop`、`/usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg`、文档 | **严格不包含** | **否** |
 
 Linux 的[桌面入口](desktop/nexus-desktop.desktop)使用 `nexus-desktop` 图标。Linux 和 macOS 打包共用[桌面源图](../desktop/ui/icons/nexus-prism.svg)，安装时命名为 `nexus-desktop.svg`。
 
