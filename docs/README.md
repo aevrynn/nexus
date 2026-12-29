@@ -12,6 +12,7 @@
 | 选路与解析 | [DNS、FakeIP 与路由](configuration/dns-and-routing.md) · [规则集与格式转换](configuration/rule-sets.md) |
 | 配置服务 | [服务、日志与状态](configuration/services.md) · [Linux 服务部署](operations/linux-service.md) · [安装、升级和回退](../packaging/README.md#安装升级和回退) |
 | 接入控制面 | [HTTP API](reference/control-api.md) · [事件流、WebSocket 与指标](reference/control-api-streams.md) · [本地 IPC](reference/ipc.md) |
+| 开发插件 | [协议插件 API](reference/protocol-plugins.md) · [分批实施计划](planning/plugin-roadmap.md) |
 
 ## 构建和验证
 
