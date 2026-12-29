@@ -112,7 +112,7 @@ namespace provider {
         // Win32 FileRenameInfo requires a null RootDirectory. Use the NT operation
         // directly to keep the destination relative to the verified parent handle.
         auto rename_rel(HANDLE h, HANDLE dir_h, std::wstring const& target, bool replace) noexcept -> NTSTATUS {
-            using SetInfo = NTSTATUS(NTAPI*)(HANDLE, PIO_STATUS_BLOCK, PVOID, ULONG, FILE_INFORMATION_CLASS);
+            using SetInfo = NTSTATUS(NTAPI*)(HANDLE, PIO_STATUS_BLOCK, PVOID, ULONG, ULONG);
             static auto const set_info = reinterpret_cast<SetInfo>(
                 ::GetProcAddress(::GetModuleHandleW(L"ntdll.dll"), "NtSetInformationFile"));
             if (!set_info || target.empty() || target.size() >= 1024u)
@@ -126,7 +126,7 @@ namespace provider {
             std::memcpy(info->FileName, target.data(), bytes);
             auto total = static_cast<ULONG>(std::max(sizeof(FILE_RENAME_INFO), offsetof(FILE_RENAME_INFO, FileName) + bytes));
             IO_STATUS_BLOCK iosb{};
-            constexpr auto rename_information = static_cast<FILE_INFORMATION_CLASS>(10);
+            constexpr ULONG rename_information = 10; // FileRenameInformation is absent from winternl.h
             return set_info(h, &iosb, info, total, rename_information);
         }
 

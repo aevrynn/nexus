@@ -6,7 +6,8 @@
 extern "C" {
 #endif
 
-#define NX_PROTOCOL_ABI 1u
+#define NX_PROTOCOL_ABI 2u
+#define NX_HOST_ABI 1u
 #define NX_INBOUND 1u
 #define NX_OUTBOUND 2u
 #define NX_DATAGRAMS 4u
@@ -68,12 +69,23 @@ typedef struct nx_endpoint_v1 {
                    uint8_t *packet, size_t capacity, size_t *written);
 } nx_endpoint_v1;
 
-/* Callbacks must never block, throw, retain borrowed buffers or call the host
-   recursively. Configurations can be shared across workers. Each session runs
+/* Shared immutable host services. Safe on any worker until release returns.
+   Check version and size before use. New services append to this table. */
+typedef struct nx_host_v1 {
+    uint32_t version, size;
+    /* Milliseconds since an unspecified epoch, for elapsed time only. */
+    uint64_t (*monotonic_ms)(void);
+    /* 0 on success, negative on failure. Discard all output on failure.
+       The caller owns the buffer. NULL is valid only for zero length. */
+    int (*secure_random)(uint8_t *out, size_t length);
+} nx_host_v1;
+
+/* Callbacks may use host services but must never block, throw, retain borrowed
+   buffers or re-enter the relay. Configurations can be shared across workers. Each session runs
    on one worker. All allocation and destruction stay in the same library. */
-typedef struct nx_protocol_v1 {
+typedef struct nx_protocol_v2 {
     uint32_t version, size, capabilities;
-    void *(*configure)(uint32_t role, const char *options, size_t length);
+    void *(*configure)(const nx_host_v1 *host, uint32_t role, const char *options, size_t length);
     void (*release)(void *configuration);
     void *(*open)(const void *configuration);
     void (*close)(void *session);
@@ -94,15 +106,15 @@ typedef struct nx_protocol_v1 {
     /* Required with NX_ENDPOINT. configure receives NX_ENDPOINT as its role.
        Endpoint-only plugins may omit the stream callbacks. */
     const nx_endpoint_v1 *endpoint;
-} nx_protocol_v1;
+} nx_protocol_v2;
 
-typedef const nx_protocol_v1 *(*nx_protocol_entry)(void);
+typedef const nx_protocol_v2 *(*nx_protocol_entry)(void);
 #ifdef _WIN32
 #define NX_PROTOCOL_EXPORT __declspec(dllexport)
 #else
 #define NX_PROTOCOL_EXPORT __attribute__((visibility("default")))
 #endif
-const nx_protocol_v1 *nexus_protocol(void);
+const nx_protocol_v2 *nexus_protocol(void);
 #ifdef __cplusplus
 }
 #endif

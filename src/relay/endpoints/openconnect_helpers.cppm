@@ -1,6 +1,7 @@
 // OpenConnect TLS connector adapters and secret/credential loader.
 export module relay:openconnect_helpers;
 import std;
+import net.udp_socket;
 import config;
 import platform.ip_address;
 import :raw_l3_host;

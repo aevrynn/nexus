@@ -1,6 +1,6 @@
 # 原生协议插件
 
-`nxd` 和 `nxp` 可以从本地 KDL 配置加载可信的入站和出站协议。Linux 使用动态链接 glibc 的发行包，Windows 使用 x64 DLL，macOS 使用动态库。Android、iOS 和静态 musl 构建不接受插件。
+`nxd` 和 `nxp` 可以从本地 KDL 配置加载可信的入站和出站协议。Linux 使用动态链接 glibc 的发行包，Windows 使用 x64 DLL，macOS 使用动态库。Android 和 iOS不接受插件。
 
 **插件拥有宿主进程的全部权限。** 只加载自己审核过的库，确保配置、库及其父目录不可由非授权用户修改。`nxd check` 也会加载库，执行入口、配置与释放回调。远程订阅、托管 provider 和工作区导入不能指定本地插件。管理工具不会为了转换配置执行插件代码。
 
@@ -12,7 +12,7 @@
 inbounds {
     plugin "entry" {
         listen host="127.0.0.1" port=8300
-        library "/opt/nexus/example-v1.so"
+        library "/opt/nexus/example-v2.so"
         options "server"
     }
 }
@@ -33,7 +33,7 @@ outbounds {
     direct "direct"
     plugin "upstream" {
         server host="127.0.0.1" port=8300
-        library "/opt/nexus/example-v1.so"
+        library "/opt/nexus/example-v2.so"
         options "client"
         udp #true
     }
@@ -44,6 +44,11 @@ routing { final "upstream"; }
 `library` 必须是绝对路径。`options` 是可选的 UTF-8 字符串，避免在其中内联秘密。出站默认只提供 TCP，设置 `udp #true` 时要求插件声明 `NX_DATAGRAMS`。两端都以 TCP 流为载体。UDP 使用流内数据报，地址和长度格式见 [DatagramFraming](../../src/net/socket/datagram_frame.cppm) 的 UoT 默认值。插件可将此格式转换成自身的线缆格式。原生 UDP 监听、系统 TUN 和连接复用尚未开放给第三方插件。
 
 ## 实现
+
+协议 ABI v2 通过 `configure` 的首个参数传入只读的 `nx_host_v1`。旧插件需重新编译并适配签名。检查表的版本和所需字段大小后，可在任一工作线程调用，最迟在 `release` 返回时停止使用。宿主新增工具只在表尾追加字段。
+
+- `monotonic_ms()` 返回单调时间的毫秒数，可计算间隔，不表示日期，也不阻塞等待。
+- `secure_random(out, length)` 使用系统安全随机源填充调用方缓冲区。成功返回 0，失败返回负数并需丢弃全部输出。只有长度为零时才允许空指针。
 
 [公共 C 头文件](../../include/nexus/protocol_plugin.h) 定义函数表。每个平台需分别编译。导出 `nexus_protocol`，返回在库加载期内有效的只读表，宿主校验版本、大小、方向和回调。Windows 使用 `NX_PROTOCOL_EXPORT` 导出函数。每次配置调用 `configure`，同一配置可跨工作线程共享。每条连接独立调用 `open` 和 `close`。宿主在配置释放后才释放动态库引用。升级时使用新的带版本文件名，切勿原地覆盖活动映射。
 
@@ -60,7 +65,7 @@ routing { final "upstream"; }
 ```kdl
 endpoints {
     plugin "mesh" {
-        library "/opt/nexus/example-v1.so"
+        library "/opt/nexus/example-v2.so"
         options "mesh"
         mtu 1420
     }

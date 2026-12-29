@@ -1,5 +1,6 @@
 module relay;
 import std;
+import net.udp_socket;
 import containers.flat_hash_map;
 import containers.flat_hash_set;
 import proxy.v4;

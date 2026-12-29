@@ -8,7 +8,13 @@ struct connection {
     unsigned step;
 };
 
-static void *configure(uint32_t role, const char *options, size_t length) {
+static void *configure(const nx_host_v1 *host, uint32_t role, const char *options, size_t length) {
+    if (!host || host->version != NX_HOST_ABI || host->size < sizeof(nx_host_v1) ||
+        !host->monotonic_ms || !host->secure_random) return NULL;
+    uint64_t start = host->monotonic_ms();
+    uint8_t sample[16];
+    if (host->secure_random(sample, sizeof(sample)) || host->secure_random(NULL, 0) ||
+        host->secure_random(NULL, 1) >= 0 || host->monotonic_ms() < start) return NULL;
     const char *expected = role == NX_INBOUND ? "server" : role == NX_ENDPOINT ? "mesh" : "client";
     if (length != strlen(expected) || memcmp(options, expected, length)) return NULL;
     uint32_t *config = malloc(sizeof(*config));
@@ -111,14 +117,14 @@ static const nx_endpoint_v1 endpoint = {
     sizeof(nx_endpoint_v1), network, failed, bind_worker, unbind_worker, send_ip, receive_ip
 };
 
-NX_PROTOCOL_EXPORT const nx_protocol_v1 *nexus_protocol(void) {
-    static const nx_protocol_v1 api = {
+NX_PROTOCOL_EXPORT const nx_protocol_v2 *nexus_protocol(void) {
+    static const nx_protocol_v2 api = {
 #ifdef BAD_ABI
-        NX_PROTOCOL_ABI + 1,
+        NX_PROTOCOL_ABI - 1,
 #else
         NX_PROTOCOL_ABI,
 #endif
-        sizeof(nx_protocol_v1), NX_INBOUND | NX_OUTBOUND | NX_DATAGRAMS | NX_ENDPOINT,
+        sizeof(nx_protocol_v2), NX_INBOUND | NX_OUTBOUND | NX_DATAGRAMS | NX_ENDPOINT,
         configure, free, open_session, free, handshake, transform, transform, principal, result, &endpoint
     };
     return &api;

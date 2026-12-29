@@ -1,6 +1,7 @@
 // Event-driven zero-poll OpenVPN UDP/TCP transport, codecs, and live soft-reset HostState declaration.
 export module relay:openvpn_transport;
 import std;
+import net.udp_socket;
 import containers.ring_queue;
 import config;
 import platform.socket_options;
