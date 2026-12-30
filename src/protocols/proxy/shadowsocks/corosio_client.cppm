@@ -6,6 +6,8 @@ import shadowsocks.key;
 import shadowsocks.request;
 import shadowsocks.response;
 import shadowsocks.frame;
+import shadowsocks.codec;
+import net.record_reader;
 import platform.byte_pool;
 import platform.socket_fast_io;
 import platform.socket_options;
@@ -181,30 +183,24 @@ export namespace shadowsocks::detail {
     template<class Socket>
     class FrameReader {
         Socket& socket_;
-        FrameDecoder decoder_;
+        ChunkCipher cipher_;
+        net::RecordDrain decoder_;
         std::array<std::uint8_t, 4096> small_input_;
         PooledBuffer128K large_input_;
         std::vector<std::uint8_t> extra_input_;
-        std::vector<std::uint8_t> output_;
-        std::size_t input_offset_=0, input_len_=0, output_offset_=0, total_read_=0;
-        std::optional<ReadError> pending_error_;
+        std::span<std::uint8_t const> pending_;
+        std::size_t total_read_=0;
         bool reading_=false, active_=true, eof_=false;
         [[nodiscard]] auto input_data() noexcept -> std::uint8_t* {
-            if (!extra_input_.empty()) return extra_input_.data();
             return large_input_ ? large_input_.get() : small_input_.data();
         }
         [[nodiscard]] auto input_capacity() const noexcept -> std::size_t {
-            if (!extra_input_.empty()) return extra_input_.size();
             return large_input_ ? PooledBuffer128K::size : small_input_.size();
         }
     public:
         FrameReader(Socket& socket, StartedResponse response)
-            : socket_(socket), decoder_(std::move(response.cipher)), output_(std::move(response.payload)) {
-            // The handshake already owns these bytes. Drain them before
-            // acquiring a receive buffer, even when the first read times out.
-            extra_input_=std::move(response.unread);
-            input_len_=extra_input_.size();
-        }
+            : socket_(socket), cipher_(std::move(response.cipher)), decoder_(std::move(response.payload)),
+              extra_input_(std::move(response.unread)), pending_(extra_input_) {}
         FrameReader(FrameReader const&)=delete;
         auto operator=(FrameReader const&) -> FrameReader& = delete;
         auto cancel() noexcept -> void { active_=false; socket_.cancel(); }
@@ -218,46 +214,12 @@ export namespace shadowsocks::detail {
             for (;;) {
                 if (!active_) co_return std::unexpected(ReadError::state);
                 if (bounded && std::chrono::steady_clock::now()>=deadline) {guard.done=preserve_timeout;co_return std::unexpected(ReadError::timeout);}
-                if (output_offset_<output_.size()) {
-                    auto n=std::min(output.size(),output_.size()-output_offset_);
-                    std::copy_n(output_.data()+output_offset_,n,output.data()); output_offset_+=n;
-                    if (output_offset_==output_.size()) { output_.clear(); output_offset_=0; }
-                    guard.done=true; co_return n;
-                }
-                if (pending_error_) {
-                    auto const err = *pending_error_;
-                    pending_error_.reset();
-                    co_return std::unexpected(err);
-                }
                 if (eof_) { guard.done=true; co_return 0; }
-                if (input_offset_<input_len_) {
-                    auto const* in_ptr = input_data();
-                    std::size_t written = 0;
-                    while (input_offset_<input_len_ && written<output.size()) {
-                        auto step=decoder_.feed_span(
-                            std::span<std::uint8_t const>(in_ptr+input_offset_, input_len_-input_offset_),
-                            output.subspan(written), output_);
-                        if (!step) {
-                            auto const err = step.error()==FrameError::authentication ? ReadError::authentication : ReadError::transport;
-                            output_.clear(); output_offset_ = 0;
-                            if (written > 0) { pending_error_ = err; guard.done = true; co_return written; }
-                            co_return std::unexpected(err);
-                        }
-                        input_offset_+=step->consumed;
-                        if (step->has_overflow) {
-                            output_offset_=0;
-                            if (written > 0) { guard.done=true; co_return written; }
-                            break;
-                        }
-                        written += step->direct_written;
-                        if (!step->has_frame) break;
-                    }
-                    if (written > 0) { guard.done=true; co_return written; }
-                    if (output_offset_<output_.size()) continue;
-                    if (input_offset_<input_len_) continue;
-                }
-                input_offset_=0; input_len_=0;
-                if (!extra_input_.empty()) { std::vector<std::uint8_t>{}.swap(extra_input_); }
+                auto decoded=decoder_.drain(cipher_.records(),&cipher_.state(),pending_,output);
+                if (!decoded) co_return std::unexpected(decoded.error()==auth_failed ?
+                    ReadError::authentication : ReadError::transport);
+                if (*decoded) { guard.done=true; co_return *decoded; }
+                if (!extra_input_.empty()) std::vector<std::uint8_t>{}.swap(extra_input_);
                 if (!large_input_ && total_read_ >= 4096) (void)large_input_.acquire();
                 auto* buf = input_data();
                 auto const cap = input_capacity();
@@ -268,8 +230,8 @@ export namespace shadowsocks::detail {
                             auto const res = platform::try_recv_nonblock(
                                 handle, std::as_writable_bytes(std::span(buf, cap)));
                             if (res.status == platform::FastIoStatus::ok) {
-                                input_len_ = res.bytes;
-                                total_read_ += input_len_;
+                                pending_={buf,res.bytes};
+                                total_read_+=res.bytes;
                                 continue;
                             }
                             if (res.status == platform::FastIoStatus::eof) {
@@ -288,8 +250,7 @@ export namespace shadowsocks::detail {
                     std::tie(error,n)=co_await corosio::timeout(std::move(operation),deadline);
                     if(n>cap)co_return std::unexpected(ReadError::transport);
                     if (capy::is_timeout(error) || (!error && std::chrono::steady_clock::now()>=deadline)) {
-                        if(preserve_timeout && !error && n) {input_len_=n;input_offset_=0;}
-                        else {input_len_=0;input_offset_=0;}
+                        if (preserve_timeout && !error && n) { pending_={buf,n}; total_read_+=n; }
                         guard.done=preserve_timeout;co_return std::unexpected(ReadError::timeout);
                     }
                 } else {
@@ -297,12 +258,11 @@ export namespace shadowsocks::detail {
                 }
                 if (!active_) co_return std::unexpected(ReadError::state);
                 if (capy::is_eof(error) || (!error && !n)) {
-                    input_len_=0; input_offset_=0;
                     if (!decoder_.finish()) co_return std::unexpected(ReadError::truncated);
                     eof_=true; continue;
                 }
                 if (error || n>cap) co_return std::unexpected(ReadError::transport);
-                input_len_=n; input_offset_=0; total_read_+=n;
+                pending_={buf,n}; total_read_+=n;
             }
         }
     };

@@ -15,10 +15,14 @@ namespace shadowsocks {
         if (used_) crypto::cleanse({data(),used_});
     }
     auto UdpPacketBuffer::prepare(std::size_t size) -> std::span<std::uint8_t> {
-        if (size>local_.size() && size>used_) {
-            auto next=std::make_unique_for_overwrite<std::uint8_t[]>(size);
+        if (size>capacity_) {
+            // Reserve at most a datagram of speculative capacity. A larger
+            // explicit request is still honored without rounding overflow.
+            auto capacity=size<=65536 ? std::bit_ceil(size) : size;
+            auto next=std::make_unique_for_overwrite<std::uint8_t[]>(capacity);
             if (used_) crypto::cleanse({data(),used_});
             heap_=std::move(next);
+            capacity_=capacity;
         }
         used_=std::max(used_,size);
         return {data(),size};

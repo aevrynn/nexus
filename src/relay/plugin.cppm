@@ -163,43 +163,9 @@ export namespace relay::plugin {
 
     // Only allocated for record plugins. Pending input borrows wire until
     // every decoded byte has been drained, including after a short read.
-    class RecordInput {
-        net::RecordReader reader_;
-        std::vector<std::uint8_t> overflow_;
-        std::size_t offset_=0;
-        bool failed_=false;
-    public:
+    struct RecordInput {
+        net::RecordDrain decoder;
         std::array<std::uint8_t,NX_STREAM_BLOCK_BYTES> wire;
-        auto finish() noexcept -> bool { return !failed_ && reader_.finish(); }
-        auto drain(nx_record_v1 const& api, void* state, Input& pending, Bytes out)
-            -> std::expected<std::size_t,std::string> {
-            if (failed_) return std::unexpected("plugin record decode failed");
-            if (offset_<overflow_.size()) {
-                auto n=std::min(out.size(),overflow_.size()-offset_);
-                std::memcpy(out.data(),overflow_.data()+offset_,n);
-                offset_+=n;
-                if (offset_==overflow_.size()) { overflow_.clear(); offset_=0; }
-                return n;
-            }
-            std::size_t written=0;
-            while (!pending.empty() && written<out.size()) {
-                auto step=reader_.feed(api,state,pending,out.subspan(written),overflow_);
-                if (!step) {
-                    failed_=true;
-                    if (written) return written;
-                    return std::unexpected("plugin record decode failed");
-                }
-                pending=pending.subspan(step->consumed);
-                written+=step->direct_written;
-                if (step->has_overflow) {
-                    if (written) break;
-                    std::memcpy(out.data(),overflow_.data(),out.size());
-                    offset_=out.size();
-                    return out.size();
-                }
-            }
-            return written;
-        }
     };
 
     template<class Raw>
@@ -393,12 +359,13 @@ export namespace relay::plugin {
             if (auto api=profile_.records) {
                 if (!records_) records_=std::make_unique_for_overwrite<RecordInput>();
                 for (;;) {
-                    auto result=records_->drain(*api,state_,pending_,out);
-                    if (!result || *result) co_return result;
+                    auto result=records_->decoder.drain(*api,state_,pending_,out);
+                    if (!result) co_return std::unexpected("plugin record decode failed");
+                    if (*result) co_return *result;
                     auto n=co_await raw_.read(records_->wire,until);
                     if (!n || *n>chunk) co_return std::unexpected("plugin read failed");
                     if (!*n) {
-                        if (!records_->finish()) co_return std::unexpected("truncated plugin record");
+                        if (!records_->decoder.finish()) co_return std::unexpected("truncated plugin record");
                         finished_=true;
                         co_return 0;
                     }

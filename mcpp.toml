@@ -350,7 +350,7 @@ required_features = ["split-tools"]
 
 [test]
 discover = [
-    "tests/ngcpp_proxy_module.cpp", "tests/network_modules.cpp",
+    "tests/ngcpp_proxy_module.cpp", "tests/network_modules.cpp", "tests/record_drain.cpp",
     "tests/capy_quitter.cpp", "tests/corosio_endpoint.cpp",
     "tests/corosio_connect.cpp", "tests/io.cpp", "tests/io_threads.cpp",
     "tests/http_sniff.cpp", "tests/udp_sniff.cpp", "tests/tls_sniff.cpp", "tests/sniff_route.cpp", "tests/config.cpp", "tests/config_endpoints.cpp", "tests/config_tunnels.cpp", "tests/config_detour.cpp", "tests/config_dial.cpp", "tests/tcp_socket_options.cpp", "tests/dependency_graph.cpp", "tests/rules_kdl.cpp", "tests/rules_beve.cpp", "tests/rules_match.cpp", "tests/rules_v2.cpp", "tests/rules_patterns_allocation.cpp", "tests/route_program_perf_unit.cpp",

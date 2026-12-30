@@ -46,7 +46,7 @@ export namespace net {
         // The same descriptor can be constant for a native codec or supplied
         // by a loaded library. No erased C++ callable or per-record owner.
         [[nodiscard]] auto feed(auto const& api, void* session, Input input, Output output,
-                                 std::vector<std::uint8_t>& overflow) -> std::expected<RecordStep,int> {
+                                 std::vector<std::uint8_t>& overflow, bool defer_spill=false) -> std::expected<RecordStep,int> {
             if (!std::exchange(active_,false)) return std::unexpected(0);
             auto const initial=input.size();
             if (!body_) {
@@ -56,6 +56,13 @@ export namespace net {
                     auto rc=api.header(session,header.data(),&body_,&plain_);
                     if (rc || !body_ || body_>api.max_body || plain_>api.max_plain) return std::unexpected(rc);
                 }
+            }
+            // Some plaintext is already deliverable. Leave the body in the
+            // input window so the next read can decode directly into a fresh
+            // destination. Never consume a second header for the same body.
+            if (defer_spill && body_ && plain_>output.size()) {
+                active_=true;
+                return RecordStep{initial-input.size(),0,false,false};
             }
             if (body_ && !input.empty()) {
                 auto body=take(input,body_);
@@ -76,6 +83,49 @@ export namespace net {
             }
             active_=true;
             return RecordStep{initial-input.size(),0,false,false};
+        }
+    };
+
+    // Socket-independent receive state. A nonzero result must be delivered
+    // before another socket read. Empty records are consumed, never EOF.
+    class RecordDrain {
+        RecordReader reader_;
+        std::vector<std::uint8_t> overflow_;
+        std::size_t offset_=0;
+        std::optional<int> failure_;
+
+        auto copy_pending(std::span<std::uint8_t> out) noexcept -> std::size_t {
+            auto n=std::min(out.size(),overflow_.size()-offset_);
+            std::memcpy(out.data(),overflow_.data()+offset_,n);
+            offset_+=n;
+            if (offset_==overflow_.size()) { overflow_.clear(); offset_=0; }
+            return n;
+        }
+    public:
+        RecordDrain()=default;
+        explicit RecordDrain(std::vector<std::uint8_t> initial) : overflow_(std::move(initial)) {}
+        [[nodiscard]] auto finish() noexcept -> bool {
+            return overflow_.empty() && !failure_ && reader_.finish();
+        }
+        [[nodiscard]] auto drain(auto const& api,void* state,std::span<std::uint8_t const>& input,
+                                 std::span<std::uint8_t> out) -> std::expected<std::size_t,int> {
+            if (failure_) return std::unexpected(*failure_);
+            if (out.empty()) return std::unexpected(0);
+            if (!overflow_.empty()) return copy_pending(out);
+            std::size_t written=0;
+            while (!input.empty() && written<out.size()) {
+                auto step=reader_.feed(api,state,input,out.subspan(written),overflow_,written!=0);
+                if (!step) {
+                    failure_=step.error();
+                    if (written) break;
+                    return std::unexpected(*failure_);
+                }
+                input=input.subspan(step->consumed);
+                if (!step->has_frame) break;
+                if (step->has_overflow) return copy_pending(out);
+                written+=step->direct_written;
+            }
+            return written;
         }
     };
 }

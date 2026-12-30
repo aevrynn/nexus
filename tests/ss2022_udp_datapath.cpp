@@ -301,6 +301,12 @@ namespace {
 }
 
 int main() {
+    ss::UdpPacketBuffer scratch;
+    auto first=scratch.prepare(2065).data();
+    require(scratch.prepare(4096).data()==first,"reuse rounded scratch capacity");
+    auto large=scratch.prepare(32769).data();
+    require(scratch.prepare(65535).data()==large && scratch.prepare(65536).size()==65536,
+            "reuse large datagram without truncation");
     replay_window();
     table_growth();
     mixed_expiry();

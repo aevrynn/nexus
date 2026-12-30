@@ -29,7 +29,7 @@ export namespace shadowsocks {
     class UdpPacketBuffer {
         std::array<std::uint8_t,16+2048> local_; // separate header + common body
         std::unique_ptr<std::uint8_t[]> heap_;
-        std::size_t used_=0;
+        std::size_t capacity_=local_.size(), used_=0;
         auto data() noexcept -> std::uint8_t* { return heap_ ? heap_.get() : local_.data(); }
     public:
         UdpPacketBuffer()=default;
