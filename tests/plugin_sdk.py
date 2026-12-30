@@ -2,6 +2,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
+import argparse
 import hashlib
 import json
 import os
@@ -37,6 +38,31 @@ int main() {
     constexpr auto desc = descriptor(NX_INBOUND);
     static_assert(desc.version == NX_PROTOCOL_ABI && desc.size == sizeof(desc));
     uint8_t storage[9]{};
+    nx_request_v1 table{NX_REQUEST_ABI, sizeof(nx_request_v1), "probe", 2, 5,
+        [](nx_sha224, const uint8_t*, size_t, uint8_t*) { return NX_READY; },
+        [](const uint8_t*, const nx_destination*, uint8_t*, size_t, size_t* n) {
+            *n = 6;
+            return NX_READY;
+        },
+        [](const uint8_t* data, size_t len, nx_destination*, const uint8_t** ptr, size_t* n) {
+            if (len < 3 || data[0] == 0) return NX_READ;
+            *ptr = data + data[0];
+            *n = 3;
+            return NX_READY;
+        }};
+    request_codec codec(&table);
+    nx_destination dst{};
+    size_t used = 0;
+    input credential;
+    storage[0] = 1;
+    assert(codec.read(storage, dst, credential, used) == NX_READY && used == 3);
+    assert(credential.data() == storage + 1 && credential.size() == 2);
+    assert(codec.write(credential, dst, storage, used) == NX_REQUEST_BAD_FRAME && !used);
+    storage[0] = 2;
+    assert(codec.read(storage, dst, credential, used) == NX_REQUEST_BAD_FRAME && credential.empty() && !used);
+    storage[0] = 0;
+    assert(codec.read({}, dst, credential, used) == NX_READ && credential.empty() && !used);
+    assert(codec.read(storage, dst, credential, used) == NX_REQUEST_BAD_FRAME);
     nx_buffer raw{storage, sizeof(storage), 2, 4};
     buffer b(raw);
     assert(b.valid() && b.data().size() == 4 && b.prepend(3).empty());
@@ -55,6 +81,11 @@ int main() {
     host.crypto = &crypto;
     assert(!make_key(&host, NX_AES_128_GCM, storage));
     host.size = sizeof(host);
+    crypto.size = offsetof(nx_crypto_v1, destroy) + sizeof(crypto.destroy);
+    assert(nx_crypto_v1_has_keys(&crypto) && !nx_crypto_v1_valid(&crypto));
+    --crypto.size;
+    assert(!make_key(&host, NX_AES_128_GCM, storage));
+    ++crypto.size;
     { auto k = make_key(&host, NX_AES_128_GCM, storage); assert(k); }
     assert(destroyed == 1);
 }
@@ -128,6 +159,13 @@ routing { final "edge"; }
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("host", type=Path)
+    parser.add_argument("--require-modules", action="store_true")
+    args = parser.parse_args()
+    host = args.host.resolve(strict=True)
+    if args.require_modules and not host.with_name("nxd-trojan.so").is_file():
+        parser.error("expected nxd-trojan.so beside the modular host")
     with TemporaryDirectory() as tmp:
-        verify(Path(sys.argv[1]).resolve(strict=True), Path(tmp))
+        verify(host, Path(tmp))
     print("SDK archive, C/C++ consumers, installation and rendered KDL passed")

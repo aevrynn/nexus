@@ -144,6 +144,7 @@ jobs:
           python3 tests/rules_format.py dist-linux-bins/nxc
           python3 tests/runtime_entry.py dist-linux-bins/nxd --tools dist-linux-bins/nxc
           python3 tests/protocol_plugin_e2e.py dist-linux-bins/nxd
+          python3 tests/plugin_sdk.py --require-modules dist-linux-bins/nxd
       - uses: ./.github/actions/linux-runtime
         id: runtime
         with:

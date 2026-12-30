@@ -481,7 +481,7 @@ jobs:
           NEXUS_IO_BACKEND=epoll dist-glibc/nxd --version --json | tee /dev/stderr | grep -q '"backend":"epoll"'
           python3 tests/runtime_entry.py dist-glibc/nxd --tools "$NEXUS_TOOLS_BIN"
           NEXUS_IO_BACKEND=epoll python3 tests/protocol_plugin_e2e.py dist-glibc/nxd
-          NEXUS_IO_BACKEND=epoll python3 tests/plugin_sdk.py dist-glibc/nxd
+          NEXUS_IO_BACKEND=epoll python3 tests/plugin_sdk.py --require-modules dist-glibc/nxd
           NEXUS_IO_BACKEND=epoll python3 tests/config_boundary_cli_e2e.py dist-glibc/nxd
           NEXUS_IO_BACKEND=epoll python3 tests/provider_watch_cli.py dist-glibc/nxd
           python3 tests/corpus_cli_replay.py dist-glibc/nxd "$NEXUS_TOOLS_BIN"

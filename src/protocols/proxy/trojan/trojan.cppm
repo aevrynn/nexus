@@ -38,7 +38,7 @@ export namespace trojan {
             constexpr auto flags = NX_REQUEST_CODEC | NX_INBOUND | NX_OUTBOUND | NX_DATAGRAMS |
                                    NX_SOCKS_ADDRESS | NX_TRAILING_CRLF;
             if (!api || api->version != NX_PROTOCOL_ABI ||
-                api->size < offsetof(nx_protocol_v3, request) + sizeof(api->request) ||
+                !nx_protocol_v3_has(api, offsetof(nx_protocol_v3, request), sizeof(api->request)) ||
                 (api->capabilities & flags) != flags)
                 return std::unexpected("invalid Trojan protocol ABI");
             auto request = api->request;
@@ -65,7 +65,7 @@ export namespace trojan {
         std::copy_n(a.bytes.data(), a.length, d.host);
         std::size_t used = 0;
         if ((*api)->write(key.data(), &d, output.data(), output.size(), &used) != NX_READY ||
-            used > output.size()) return 0;
+            used < sizeof(Key) || used > sizeof(Header) || used > output.size()) return 0;
         return used;
     }
 

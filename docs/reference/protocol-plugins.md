@@ -75,7 +75,7 @@ outbounds {
 
 ### 宿主加密服务
 
-通过 `host->crypto` 使用可选的 `nx_crypto_v1`。先检查 `host->size >= offsetof(nx_host_v1, crypto) + sizeof(host->crypto)`，再检查指针、`NX_CRYPTO_ABI` 与所需字段大小。宿主复用 BoringSSL，插件无需链接它。
+通过 `host->crypto` 使用可选的 `nx_crypto_v1`。先检查 `host->size >= offsetof(nx_host_v1, crypto) + sizeof(host->crypto)`，仅创建和释放上下文时用 `nx_crypto_v1_has_keys` 检查到 `destroy` 为止的字段。使用全部 v1 服务时用 `nx_crypto_v1_valid` 检查表长、版本与所有必需回调。宿主复用 BoringSSL，插件无需链接它。
 
 - `create` 创建可复用的密钥上下文。AES-128-GCM 使用 16 字节密钥，AES-256-GCM、ChaCha20-Poly1305 和 XChaCha20-Poly1305 使用 32 字节密钥。用完必须调用 `destroy`，且要在插件释放配置前完成。
 - `seal` 和 `open` 直接改写 `nx_buffer` 的负载和长度。加密需留 16 字节尾部空间。XChaCha 使用 24 字节 nonce，其他算法使用 12 字节。协议负责确保同一密钥下每次加密的 nonce 唯一。认证失败时丢弃整块数据。
@@ -152,6 +152,8 @@ outbounds {
 - `derive` 在配置加载时派生用户密钥，宿主提供 SHA-224 回调、密码视图和输出空间。密钥表及用户查找留在宿主。
 - `write` 将完整请求头写入宿主缓冲区。TCP 和流内 UDP 共用接口。宿主在异步发送完成后清除缓冲区。
 - `read` 每次接收从请求头起点开始的连续前缀。返回 `NX_READ` 时等待更多数据。返回 `NX_READY` 时给出目的地址、消耗长度及借用的密钥视图。宿主在覆盖输入前完成认证，保留同批到达的首段载荷。负值拒绝请求，已配置的回落路径仍可读取原始输入。
+
+C++ 的 `request_codec::read` 只返回已消费前缀内长度为 `key_bytes` 的密钥视图。读取未完成或失败时，视图为空且 `used` 为零。达到 `max_header` 后仍要求更多输入会返回 `NX_REQUEST_BAD_FRAME`。
 
 TLS、WebSocket、HTTPUpgrade、gRPC、回落和转发继续由宿主管理。模块不持有套接字或协程。更新模块后重启进程，配置重载继续使用已加载的描述符。
 

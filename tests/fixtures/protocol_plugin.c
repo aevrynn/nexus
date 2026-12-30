@@ -102,7 +102,7 @@ struct connection {
 };
 
 static int check_crypto(const nx_crypto_v1 *api) {
-    if (!api || api->version != NX_CRYPTO_ABI || api->size < sizeof(*api)) return 0;
+    if (!nx_crypto_v1_valid(api)) return 0;
     uint8_t key[32] = {0}, nonce[24] = {0}, buf[40] = {0};
     /* NIST AES-GCM, empty plaintext and AAD. */
     static const uint8_t tag[] = {0x58,0xe2,0xfc,0xce,0xfa,0x7e,0x30,0x61,

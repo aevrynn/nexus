@@ -25,29 +25,39 @@ public:
         return valid() ? api_->max_header : 0;
     }
     [[nodiscard]] auto derive(nx_sha224 digest, input password, bytes key) const noexcept -> int {
-        if (!valid() || key.size() < api_->key_bytes)
+        if (!valid() || !digest || key.size() < api_->key_bytes)
             return NX_REQUEST_BAD_KEY;
         return api_->derive(digest, password.data(), password.size(), key.data());
     }
     [[nodiscard]] auto write(input key, nx_destination const& destination, bytes output,
                              size_t& used) const noexcept -> int {
-        if (!valid() || key.size() != api_->key_bytes)
-            return NX_REQUEST_BAD_KEY;
-        return api_->write(key.data(), &destination, output.data(), output.size(), &used);
+        used = 0;
+        if (!valid() || key.size() != api_->key_bytes) return NX_REQUEST_BAD_KEY;
+        size_t count = 0;
+        int rc = api_->write(key.data(), &destination, output.data(), output.size(), &count);
+        if (rc < 0) return rc;
+        if (rc != NX_READY || count < api_->key_bytes || count > output.size() ||
+            count > api_->max_header) return NX_REQUEST_BAD_FRAME;
+        used = count;
+        return NX_READY;
     }
     [[nodiscard]] auto read(input input_bytes, nx_destination& destination,
                             input& key, size_t& used) const noexcept -> int {
+        key = {};
+        used = 0;
         if (!valid()) return NX_REQUEST_BAD_FRAME;
-        auto const* key_ptr = static_cast<uint8_t const*>(nullptr);
-        auto result = api_->read(input_bytes.data(), input_bytes.size(), &destination,
-                                 &key_ptr, &used);
-        if (!key_ptr || key_ptr < input_bytes.data() ||
-            static_cast<size_t>(key_ptr - input_bytes.data()) > input_bytes.size()) {
-            key = input{};
-        } else {
-            key = input_bytes.subspan(static_cast<size_t>(key_ptr - input_bytes.data()));
-        }
-        return result;
+        uint8_t const* ptr = nullptr;
+        size_t count = 0;
+        int rc = api_->read(input_bytes.data(), input_bytes.size(), &destination, &ptr, &count);
+        if (rc < 0 || (rc == NX_READ && input_bytes.size() < api_->max_header)) return rc;
+        if (rc != NX_READY || !ptr || count < api_->key_bytes ||
+            count > input_bytes.size() || count > api_->max_header) return NX_REQUEST_BAD_FRAME;
+        auto const start = reinterpret_cast<uintptr_t>(input_bytes.data());
+        auto const address = reinterpret_cast<uintptr_t>(ptr);
+        if (address < start || address - start > count - api_->key_bytes) return NX_REQUEST_BAD_FRAME;
+        key = input_bytes.subspan(address - start, api_->key_bytes);
+        used = count;
+        return NX_READY;
     }
 };
 
@@ -73,7 +83,7 @@ using key = std::unique_ptr<nx_aead, void (*)(nx_aead*)>;
     if (host && host->version == NX_HOST_ABI &&
         host->size >= offsetof(nx_host_v1, crypto) + sizeof(host->crypto)) {
         const auto* api = host->crypto;
-        if (nx_crypto_v1_valid(api) && api->create && api->destroy)
+        if (nx_crypto_v1_has_keys(api))
             return key(api->create(algorithm, secret.data(), secret.size()), api->destroy);
     }
     return key(nullptr, +[](nx_aead*) {});
