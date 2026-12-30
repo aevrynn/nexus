@@ -1,3 +1,5 @@
+module;
+#include "../../include/nexus/protocol_plugin.h"
 module relay;
 import std;
 import config;
@@ -5,18 +7,13 @@ import relay.module_loader;
 
 namespace relay {
 #ifdef NEXUS_ENABLE_VLESS
-    namespace {
-        using Cache = void*(void*) noexcept;
-        auto vless_cache() noexcept -> Cache* {
-            static auto const fn = module_entry<Cache, "vless">("nx_vless_cache").value_or(nullptr);
-            return fn;
-        }
-    }
     auto begin_vless_load_cache() noexcept -> void* {
-        auto fn = vless_cache();
-        return fn ? fn(nullptr) : nullptr;
+        auto* factory = module_resource<"vless", NX_RESOURCE_BATCH>();
+        return factory ? factory->create() : nullptr;
     }
-    auto end_vless_load_cache(void* state) noexcept -> void { vless_cache()(state); }
+    auto end_vless_load_cache(void* state) noexcept -> void {
+        module_resource<"vless", NX_RESOURCE_BATCH>()->destroy(state);
+    }
 
     auto make_vless_factory(std::string_view host, std::uint16_t port, std::string_view uuid_file,
         std::string_view server_name, std::string_view ca_file, TlsKeyExchange exchange,

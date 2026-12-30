@@ -49,12 +49,12 @@ def link(record, program, output, profile):
                 raise RuntimeError(f"unexpected release {name} in mcpp build plan")
         marker_flags = ["-O3", "-flto", "-DNDEBUG"]
     entry_points = {
-        "snell": ("nx_snell", "nx_snell_inbound", "nx_snell_registry"),
+        "snell": ("nx_snell", "nx_snell_inbound"),
         "ssh": ("nx_ssh",),
         "anytls": ("nx_anytls",),
         "trojan": ("nexus_protocol",),
         "shadowsocks": ("nexus_protocol",),
-        "vless": ("nx_vless", "nx_vless_cache", "nx_vless_xhttp"),
+        "vless": ("nx_vless", "nx_vless_xhttp"),
         "tuic": ("nx_tuic",),
         "hysteria2": ("nx_hysteria2",),
         "naive": ("nx_naive",),

@@ -134,6 +134,9 @@ static int read_request(const uint8_t *in, size_t len, uint32_t allowed, nx_mux_
     return NX_READY;
 }
 
+#ifdef NEXUS_PROTOCOL_MODULES
+extern const nx_resource_v1 nx_vless_resource;
+#endif
 #ifdef NEXUS_BUILTIN_CODECS
 const nx_protocol_v3 *nx_builtin_vless(void) {
 #else
@@ -142,6 +145,9 @@ NX_PROTOCOL_EXPORT const nx_protocol_v3 *nexus_protocol(void) {
     static const nx_mux_requests_v1 requests = {sizeof(nx_mux_requests_v1), KEY, HEADER, read_request, write_request};
     static const nx_mux_v1 codec = {NX_MUX_ABI, sizeof(nx_mux_v1), "vless", NULL, &requests};
     static const nx_protocol_v3 api = {
+#ifdef NEXUS_PROTOCOL_MODULES
+        .resource = &nx_vless_resource,
+#endif
         .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v3),
         .capabilities = NX_MUX_CODEC | NX_INBOUND | NX_OUTBOUND | NX_DATAGRAMS, .mux = &codec
     };

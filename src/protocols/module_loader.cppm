@@ -1,5 +1,6 @@
 module;
 #include <dlfcn.h>
+#include "../../include/nexus/protocol_plugin.h"
 export module relay.module_loader;
 import std;
 
@@ -30,6 +31,19 @@ export namespace relay {
         if (!result) return std::unexpected(std::move(result.error()));
         return reinterpret_cast<Fn*>(*result);
     }
+
+    // Validate the descriptor and bind the matched pair once per resource.
+    template<module_detail::Name name, std::uint32_t scope>
+    auto module_resource() -> nx_resource_v1 const* {
+        static auto const* resource = []() -> nx_resource_v1 const* {
+            auto entry = module_entry<decltype(nexus_protocol), name>("nexus_protocol");
+            if (!entry) return nullptr;
+            auto api = (*entry)();
+            return nx_protocol_resource(api, scope);
+        }();
+        return resource;
+    }
+
 }
 
 module :private;

@@ -189,6 +189,15 @@ TLS、WebSocket、HTTPUpgrade、gRPC、回落和转发继续由宿主管理。�
 | Snell | `filter.snell` | 记录头、长度、填充、正文、EOF 与连接复用 |
 | ShadowTLS | `filter.shadowtls` | 整批记录、签名和验证回调、切换探测 |
 
+### 配置阶段的资源工厂
+
+`nx_protocol_v3.resource` 是可选的 `nx_resource_v1`。通过 `nx_protocol_resource(api, scope)` 检查版本、字段长度、作用域和创建与销毁回调。返回空指针表示该能力不可用。回调不得阻塞或抛出异常。创建失败返回空指针。创建成功后，宿主必须使用同一张表的 `destroy` 释放一次。
+
+- `NX_RESOURCE_BATCH` 只在创建线程有效，嵌套时按创建顺序的逆序释放。VLESS 用它在同批出站间复用 UUID 与证书文件读取结果，缓存不可用时仍逐项加载。
+- `NX_RESOURCE_LISTENERS` 可供同一实例的多个监听器和重载候选共享。Snell 用它保留重放窗口。创建失败时拒绝配置。宿主负责引用计数，工厂仅在构建入站时借用句柄，模块内的监听器持有各自所需的缓存引用。
+
+此表只管理配置资源。仅有资源表的库不能直接作为流入站或出站使用。两个混合模块需与本次宿主一起更新。
+
 ### 仍使用内部工厂的模块
 
 VLESS、TUIC 和 Hysteria 2 模块提供双向工厂，桌面与服务使用同一实现。DERP 服务由 nxd-derp.so 提供。共享 QUIC 传输仍在宿主。WireGuard 模块处理用户态和系统模式的协议工厂，系统 TUN 与路由由宿主管理。

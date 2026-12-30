@@ -1,3 +1,5 @@
+module;
+#include "../../include/nexus/protocol_plugin.h"
 module relay;
 import proxy.v4;
 import std;
@@ -290,13 +292,13 @@ namespace relay {
         factory.pinned_egress = PinnedEgress::from(tcp_options.binding); return factory;
     }
 #ifdef NEXUS_PROTOCOL_MODULES
-    auto nx_vless_cache(void* previous) noexcept -> void* {
-        if (!previous) return new (std::nothrow) Profile::LoadScope();
-        delete static_cast<Profile::LoadScope*>(previous);
-        return nullptr;
-    }
+    extern "C" const nx_resource_v1 nx_vless_resource{
+        NX_RESOURCE_ABI, sizeof(nx_resource_v1), NX_RESOURCE_BATCH,
+        []() noexcept -> void* { return new (std::nothrow) Profile::LoadScope; },
+        [](void* p) noexcept { delete static_cast<Profile::LoadScope*>(p); }
+    };
 #else
-    auto begin_vless_load_cache() noexcept -> void* { return new (std::nothrow) Profile::LoadScope(); }
+    auto begin_vless_load_cache() noexcept -> void* { return new (std::nothrow) Profile::LoadScope; }
     auto end_vless_load_cache(void* p) noexcept -> void { delete static_cast<Profile::LoadScope*>(p); }
 #endif
 }

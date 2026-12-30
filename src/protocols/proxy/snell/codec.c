@@ -59,6 +59,9 @@ static int resume(nx_snell_state *state) {
     return NX_FILTER_OK;
 }
 
+#ifdef NEXUS_PROTOCOL_MODULES
+extern const nx_resource_v1 nx_snell_resource;
+#endif
 #ifdef NEXUS_BUILTIN_CODECS
 const nx_protocol_v3 *nx_builtin_snell(void) {
 #else
@@ -67,6 +70,9 @@ NX_PROTOCOL_EXPORT const nx_protocol_v3 *nexus_protocol(void) {
     static const nx_snell_filter ops = { write_header, read_header, finish, resume };
     static const nx_filter_v1 filter = { NX_FILTER_ABI, sizeof(nx_filter_v1), "snell", &ops, NULL };
     static const nx_protocol_v3 api = {
+#ifdef NEXUS_PROTOCOL_MODULES
+        .resource = &nx_snell_resource,
+#endif
         .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v3),
         .capabilities = NX_FILTER_CODEC | NX_INBOUND | NX_OUTBOUND,
         .filter = &filter

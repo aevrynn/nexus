@@ -37,6 +37,24 @@ static void destroy(nx_aead*) { ++destroyed; }
 int main() {
     constexpr auto desc = descriptor(NX_INBOUND);
     static_assert(desc.version == NX_PROTOCOL_ABI && desc.size == sizeof(desc));
+    static int resource_value;
+    nx_resource_v1 resource{NX_RESOURCE_ABI, sizeof(nx_resource_v1), NX_RESOURCE_BATCH,
+        []() -> void* { return &resource_value; },
+        [](void* p) { assert(p == &resource_value); ++resource_value; }};
+    auto provider = desc;
+    provider.resource = &resource;
+    auto factory = nx_protocol_resource(&provider, NX_RESOURCE_BATCH);
+    assert(factory && !nx_protocol_resource(&provider, NX_RESOURCE_LISTENERS));
+    factory->destroy(factory->create());
+    assert(resource_value == 1);
+    provider.size = offsetof(nx_protocol_v3, resource);
+    assert(!nx_protocol_resource(&provider, NX_RESOURCE_BATCH));
+    provider.size = sizeof(provider);
+    resource.size = offsetof(nx_resource_v1, destroy);
+    assert(!nx_protocol_resource(&provider, NX_RESOURCE_BATCH));
+    resource.size = sizeof(resource);
+    resource.destroy = nullptr;
+    assert(!nx_protocol_resource(&provider, NX_RESOURCE_BATCH));
     uint8_t storage[9]{};
     nx_request_v1 table{NX_REQUEST_ABI, sizeof(nx_request_v1), "probe", 2, 5,
         [](nx_sha224, const uint8_t*, size_t, uint8_t*) { return NX_READY; },

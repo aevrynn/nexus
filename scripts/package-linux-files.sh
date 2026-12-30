@@ -148,12 +148,12 @@ check_linux_runtime_elf() {
         fi
         _check_linux_payload "$module" "$arch" dso || return 1
     done
-    _check_linux_module_api "$bin" "$dir/$program-snell.so" nx_snell nx_snell_inbound nx_snell_registry nexus_protocol || return 1
+    _check_linux_module_api "$bin" "$dir/$program-snell.so" nx_snell nx_snell_inbound nexus_protocol || return 1
     _check_linux_module_api "$bin" "$dir/$program-ssh.so" nx_ssh || return 1
     _check_linux_module_api "$bin" "$dir/$program-shadowtls.so" nx_shadowtls nx_shadowtls_inbound nexus_protocol || return 1
     _check_linux_module_api "$bin" "$dir/$program-openconnect.so" nx_openconnect nx_openconnect_raw || return 1
     local -a vpn_entries=(nx_openvpn nx_openvpn_raw) anytls_entries=(nx_anytls) naive_entries=(nx_naive)
-    local -a vless_entries=(nx_vless nx_vless_cache nx_vless_xhttp)
+    local -a vless_entries=(nx_vless nx_vless_xhttp)
     local -a tuic_entries=(nx_tuic) hysteria2_entries=(nx_hysteria2) masque_entries=(nx_masque)
     vpn_entries+=(nx_openvpn_server)
     anytls_entries+=(nx_anytls_inbound)

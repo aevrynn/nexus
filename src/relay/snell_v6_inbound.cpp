@@ -108,19 +108,13 @@ namespace relay::snell_detail {
         };
     }
 
-    auto make_snell_v6_inbound_factory(config::SnellInbound const& cfg, std::shared_ptr<SnellReplayRegistry> registry)
+    auto make_snell_v6_inbound_factory(config::SnellInbound const& cfg, SnellReplayRegistry& registry)
         -> std::expected<InboundFactory, std::string> {
         if (effective_obfs(cfg.obfs_mode) != snell::ObfsMode::none)
             return std::unexpected("Snell v6 inbound does not support obfs options");
-        if (!cfg.replay_window_seconds || cfg.replay_window_seconds > 86400)
-            return std::unexpected("invalid Snell replay window");
-        if (cfg.replay_cache_capacity && ((*cfg.replay_cache_capacity > 0 && *cfg.replay_cache_capacity < 16) ||
-            *cfg.replay_cache_capacity > snell::ReplayCache<0>::kUnlimitedDynamicCap))
-            return std::unexpected("invalid Snell replay cache capacity");
-        if (!registry) return std::unexpected("Snell replay registry is required");
         auto cred = load_v6_server_credential(cfg);
         if (!cred) return std::unexpected(cred.error());
-        auto caches = acquire_snell_replay_pair(*registry, cred->psk(), cfg.replay_window_seconds, cfg.replay_cache_capacity);
+        auto caches = acquire_snell_replay_pair(registry, cred->psk(), cfg.replay_window_seconds, cfg.replay_cache_capacity);
         if (!caches) return std::unexpected(caches.error());
         auto profile = std::make_unique<SnellV6InboundTraits::Profile>(
             std::move(*cred), cfg.replay_window_seconds, std::move(caches->first), std::move(caches->second));

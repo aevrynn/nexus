@@ -376,6 +376,6 @@ namespace relay::snell_detail {
     }
 
     auto make_snell_v6_factory(config::SnellOutbound const& cfg) -> std::expected<TunnelFactory, std::string>;
-    auto make_snell_v6_inbound_factory(config::SnellInbound const& cfg, std::shared_ptr<SnellReplayRegistry> registry)
+    auto make_snell_v6_inbound_factory(config::SnellInbound const& cfg, SnellReplayRegistry& registry)
         -> std::expected<InboundFactory, std::string>;
 }

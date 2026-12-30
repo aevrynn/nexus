@@ -26,7 +26,7 @@ namespace relay {
     auto create_snell_replay_registry() -> std::shared_ptr<SnellReplayRegistry> { return {}; }
 #else
     auto make_snell_factory(config::SnellOutbound const&) -> std::expected<TunnelFactory, std::string>;
-    auto make_snell_inbound_factory(config::SnellInbound const&, std::shared_ptr<SnellReplayRegistry>)
+    auto make_snell_inbound_factory(config::SnellInbound const&, SnellReplayRegistry*)
         -> std::expected<InboundFactory, std::string>;
 #endif
 
@@ -161,7 +161,7 @@ namespace relay {
             return std::unexpected("stop the server before changing authentication");
 #ifdef NEXUS_ENABLE_SNELL
         if (snell_inbound) return std::unexpected("Snell inbound is already configured");
-        auto prepared = make_snell_inbound_factory(cfg, std::move(registry));
+        auto prepared = make_snell_inbound_factory(cfg, registry.get());
         if (!prepared) return std::unexpected(prepared.error());
         snell_inbound = std::move(*prepared);
         return {};

@@ -1,3 +1,5 @@
+module;
+#include "../../include/nexus/protocol_plugin.h"
 // Distribution-only native adapters use the exact same module graph as their
 // host. No C++ objects cross the public third-party protocol ABI.
 module relay;
@@ -9,19 +11,22 @@ import :raw_l3_host;
 namespace relay {
 
     auto create_snell_replay_registry() -> std::shared_ptr<SnellReplayRegistry> {
-        static auto const fn = module_entry<decltype(create_snell_replay_registry), "snell">("nx_snell_registry");
-        return fn ? (*fn)() : nullptr;
+        auto* factory = module_resource<"snell", NX_RESOURCE_LISTENERS>();
+        if (!factory) return {};
+        auto* registry = static_cast<SnellReplayRegistry*>(factory->create());
+        if (!registry) return {};
+        return std::shared_ptr<SnellReplayRegistry>(registry, factory->destroy);
     }
     auto make_snell_factory(config::SnellOutbound const& cfg) -> std::expected<TunnelFactory, std::string> {
         static auto const fn = module_entry<decltype(make_snell_factory), "snell">("nx_snell");
         if (!fn) return std::unexpected(fn.error());
         return (*fn)(cfg);
     }
-    auto make_snell_inbound_factory(config::SnellInbound const& cfg, std::shared_ptr<SnellReplayRegistry> registry)
+    auto make_snell_inbound_factory(config::SnellInbound const& cfg, SnellReplayRegistry* registry)
         -> std::expected<InboundFactory, std::string> {
         static auto const fn = module_entry<decltype(make_snell_inbound_factory), "snell">("nx_snell_inbound");
         if (!fn) return std::unexpected(fn.error());
-        return (*fn)(cfg, std::move(registry));
+        return (*fn)(cfg, registry);
     }
     auto make_ssh_factory(std::string_view host, std::uint16_t port, std::string_view user,
         std::optional<std::string_view> password_file, std::optional<std::string_view> private_key_file,

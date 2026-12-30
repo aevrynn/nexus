@@ -359,6 +359,20 @@ static inline int nx_session_valid(const nx_session_v1 *api) {
            api->read_request && api->write_packet && api->read_packet;
 }
 
+/* Module-owned configuration resources. A batch is thread-local and must
+   unwind in reverse creation order on the creating thread. A listener group
+   may span workers and reloads. The host shares its ownership and passes only
+   borrowed pointers to factories in the originating module. No I/O, no
+   exceptions. NULL indicates creation failure. Destroy exactly once. */
+#define NX_RESOURCE_ABI 1u
+#define NX_RESOURCE_BATCH 1u
+#define NX_RESOURCE_LISTENERS 2u
+typedef struct nx_resource_v1 {
+    uint32_t version, size, scope;
+    void *(*create)(void);
+    void (*destroy)(void *resource);
+} nx_resource_v1;
+
 /* Callbacks may use host services but must never block, throw, retain borrowed
    buffers or re-enter the relay. Configurations can be shared across workers. Each session runs
    on one worker. All allocation and destruction stay in the same library. */
@@ -416,6 +430,7 @@ typedef struct nx_protocol_v3 {
     const nx_session_v1 *session_codec; /* NX_SESSION_CODEC */
     const nx_mux_v1 *mux;
     const nx_filter_v1 *filter;
+    const nx_resource_v1 *resource; /* optional configuration scope */
 } nx_protocol_v3;
 
 typedef const nx_protocol_v3 *(*nx_protocol_entry)(void);
@@ -424,6 +439,17 @@ typedef const nx_protocol_v3 *(*nx_protocol_entry)(void);
    avoids wraparound when a malformed descriptor advertises a tiny table. */
 static inline int nx_protocol_v3_has(const nx_protocol_v3 *api, size_t offset, size_t bytes) {
     return api && offset <= api->size && bytes <= api->size - offset;
+}
+
+static inline const nx_resource_v1 *nx_protocol_resource(const nx_protocol_v3 *api, uint32_t scope) {
+    if (!api || api->version != NX_PROTOCOL_ABI ||
+        !nx_protocol_v3_has(api, offsetof(nx_protocol_v3, resource), sizeof(api->resource))) return NULL;
+    const nx_resource_v1 *r = api->resource;
+    if (!r || r->version != NX_RESOURCE_ABI ||
+        r->size < offsetof(nx_resource_v1, destroy) + sizeof(r->destroy) ||
+        (scope != NX_RESOURCE_BATCH && scope != NX_RESOURCE_LISTENERS) ||
+        r->scope != scope || !r->create || !r->destroy) return NULL;
+    return r;
 }
 
 #ifdef _WIN32

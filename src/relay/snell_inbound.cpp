@@ -128,12 +128,12 @@ namespace relay {
             }
         };
     }
-    auto make_snell_v5_factory(config::SnellInbound const& cfg, std::shared_ptr<SnellReplayRegistry> registry)
+    auto make_snell_v5_factory(config::SnellInbound const& cfg, SnellReplayRegistry& registry)
         -> std::expected<InboundFactory, std::string> {
         auto obfs = snell_detail::effective_obfs(cfg.obfs_mode);
         auto credential = snell_detail::load_v5_server_credential(cfg);
         if (!credential) return std::unexpected(credential.error());
-        auto caches = snell_detail::acquire_snell_replay_pair(*registry, credential->psk(), cfg.replay_window_seconds, cfg.replay_cache_capacity);
+        auto caches = snell_detail::acquire_snell_replay_pair(registry, credential->psk(), cfg.replay_window_seconds, cfg.replay_cache_capacity);
         if (!caches) return std::unexpected(caches.error());
         std::vector<std::string> names;
         names.reserve(cfg.users.size());

@@ -1,3 +1,5 @@
+module;
+#include "../../include/nexus/protocol_plugin.h"
 module relay;
 import std;
 import config;
@@ -53,13 +55,18 @@ namespace relay {
     };
 
 #ifdef NEXUS_PROTOCOL_MODULES
-#define create_snell_replay_registry nx_snell_registry
+    extern "C" const nx_resource_v1 nx_snell_resource{
+        NX_RESOURCE_ABI, sizeof(nx_resource_v1), NX_RESOURCE_LISTENERS,
+        []() noexcept -> void* { return new (std::nothrow) SnellReplayRegistry; },
+        [](void* p) noexcept { delete static_cast<SnellReplayRegistry*>(p); }
+    };
 #define make_snell_factory nx_snell
 #define make_snell_inbound_factory nx_snell_inbound
-#endif
+#else
     auto create_snell_replay_registry() -> std::shared_ptr<SnellReplayRegistry> {
         return std::make_shared<SnellReplayRegistry>();
     }
+#endif
 
     namespace snell_detail {
         auto acquire_snell_replay_pair(SnellReplayRegistry& registry, snell::View key, std::uint32_t window,
@@ -70,7 +77,7 @@ namespace relay {
     }
 
     auto make_snell_v4_factory(config::SnellOutbound const&) -> std::expected<TunnelFactory, std::string>;
-    auto make_snell_v5_factory(config::SnellInbound const&, std::shared_ptr<SnellReplayRegistry>)
+    auto make_snell_v5_factory(config::SnellInbound const&, SnellReplayRegistry&)
         -> std::expected<InboundFactory, std::string>;
 
     auto make_snell_factory(config::SnellOutbound const& cfg) -> std::expected<TunnelFactory, std::string> {
@@ -83,7 +90,7 @@ namespace relay {
         return make_snell_v4_factory(cfg);
     }
 
-    auto make_snell_inbound_factory(config::SnellInbound const& cfg, std::shared_ptr<SnellReplayRegistry> registry)
+    auto make_snell_inbound_factory(config::SnellInbound const& cfg, SnellReplayRegistry* registry)
         -> std::expected<InboundFactory, std::string> {
         if (!snell::filter_codec()) return std::unexpected("invalid Snell filter ABI");
         if (!cfg.replay_window_seconds || cfg.replay_window_seconds > 86400)
@@ -92,8 +99,8 @@ namespace relay {
             *cfg.replay_cache_capacity > snell::ReplayCache<0>::kUnlimitedDynamicCap))
             return std::unexpected("invalid Snell replay cache capacity");
         if (!registry) return std::unexpected("Snell replay registry is required");
-        if (cfg.version == 6) return snell_detail::make_snell_v6_inbound_factory(cfg, std::move(registry));
+        if (cfg.version == 6) return snell_detail::make_snell_v6_inbound_factory(cfg, *registry);
         if (cfg.version != 5) return std::unexpected("unsupported Snell inbound version (expected 5 or 6)");
-        return make_snell_v5_factory(cfg, std::move(registry));
+        return make_snell_v5_factory(cfg, *registry);
     }
 }
