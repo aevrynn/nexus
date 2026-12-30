@@ -248,6 +248,11 @@ namespace relay::plugin {
             return std::unexpected("invalid protocol plugin ABI");
         if (spec.structured_options != bool(api->capabilities & NX_KDL_OPTIONS))
             return std::unexpected("plugin options format mismatch");
+        auto transport = (role == NX_INBOUND || role == NX_OUTBOUND) &&
+            nx_protocol_v3_has(api, offsetof(nx_protocol_v3, transport), sizeof(api->transport)) ? api->transport : nullptr;
+        if (transport && !nx_transport_valid(transport, role))
+            return std::unexpected("invalid transport factory ABI");
+        bool local_accept = transport && role == NX_INBOUND && transport->accept_local;
         auto stream = nx_protocol_v3_has(api, offsetof(nx_protocol_v3, stream), sizeof(api->stream)) ? api->stream : nullptr;
         auto records = nx_protocol_v3_has(api, offsetof(nx_protocol_v3, records), sizeof(api->records)) ? api->records : nullptr;
         auto datagram = nx_protocol_v3_has(api, offsetof(nx_protocol_v3, datagram), sizeof(api->datagram)) ? api->datagram : nullptr;
@@ -267,10 +272,14 @@ namespace relay::plugin {
             if (ep->size >= command_size && (ep->actions & targeted) &&
                 (ep->size < target_size || !ep->target_command))
                 return std::unexpected("missing targeted endpoint callback");
+        } else if (local_accept) {
+            if (!(api->capabilities & NX_LOCAL_SERVICE) || udp || stream || records || api->decode || api->encode ||
+                api->principal || api->result || api->handshake)
+                return std::unexpected("invalid local stream factory");
         } else if (records && (!nx_record_valid(records) || api->decode ||
                               (api->capabilities & NX_DECODE_IN_PLACE))) {
             return std::unexpected("invalid record plugin ABI");
-        } else if ((stream && !nx_stream_valid(stream)) || !api->open || !api->close || !api->handshake ||
+        } else if ((stream && !nx_stream_valid(stream)) || (!transport && (!api->open || !api->close)) || !api->handshake ||
                    ((api->capabilities & NX_DECODE_IN_PLACE) && !api->decode)) {
             return std::unexpected("invalid stream plugin ABI");
         }
@@ -280,6 +289,7 @@ namespace relay::plugin {
         auto result = nx_protocol_v3_has(api, offsetof(nx_protocol_v3, result_capacity), sizeof(api->result_capacity)) ? api->result_capacity : 0u;
         if (handshake > 65536 || result > 65536) return std::unexpected("invalid plugin buffer capacity");
         auto lifecycle = nx_protocol_v3_has(api, offsetof(nx_protocol_v3, lifecycle), sizeof(api->lifecycle)) ? api->lifecycle : nullptr;
+        if (local_accept && !lifecycle) return std::unexpected("local stream factory requires lifecycle");
         if (lifecycle && (lifecycle->version != NX_RUNTIME_ABI || lifecycle->size < sizeof(nx_lifecycle_v1) ||
             !lifecycle->start || !lifecycle->network_changed || !lifecycle->stop || !lifecycle->drained))
             return std::unexpected("invalid plugin lifecycle ABI");
@@ -362,6 +372,8 @@ namespace relay::plugin {
         profile->secure = std::move(secure);
 #endif
         profile->lifecycle = lifecycle;
+        profile->transport = transport;
+        profile->local_accept = local_accept;
         if (role == NX_INBOUND || role == NX_OUTBOUND) {
             profile->stream = stream;
             profile->records = records;

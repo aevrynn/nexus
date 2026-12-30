@@ -1,17 +1,17 @@
-nxd-snell.so
-nxd-ssh.so
-nxd-shadowtls.so
-nxd-openconnect.so
-nxd-openvpn.so
-nxd-tor.so
-nxd-derp.so
-nxd-naive.so
-nxd-anytls.so
-nxd-masque.so
-nxd-wireguard.so
-nxd-tailscale.so
-nxd-trojan.so
-nxd-shadowsocks.so
-nxd-vless.so
-nxd-tuic.so
-nxd-hysteria2.so
+nxd-snell.so nx_snell_bind nx_snell_bind_inbound nexus_protocol
+nxd-ssh.so nx_ssh
+nxd-shadowtls.so nx_shadowtls nx_shadowtls_inbound nexus_protocol
+nxd-openconnect.so nx_openconnect nx_openconnect_raw
+nxd-openvpn.so nx_openvpn nx_openvpn_raw nx_openvpn_server
+nxd-tor.so nx_tor nx_tor_service nx_tor_signal nx_tor_bootstrap
+nxd-derp.so nx_derp nx_derp_port nx_derp_stun nx_derp_key
+nxd-naive.so nx_naive nx_naive_h2_inbound
+nxd-anytls.so nx_anytls nx_anytls_inbound nexus_protocol
+nxd-masque.so nx_masque nx_masque_inbound
+nxd-wireguard.so nx_wireguard nx_wireguard_raw
+nxd-tailscale.so nx_tailscale nx_tailscale_system
+nxd-trojan.so nexus_protocol
+nxd-shadowsocks.so nexus_protocol
+nxd-vless.so nx_vless nx_vless_xhttp nx_vless_inbound nx_vless_xhttp_inbound nx_vless_h3 nexus_protocol
+nxd-tuic.so nx_tuic nx_tuic_inbound
+nxd-hysteria2.so nx_hysteria2 nx_hysteria2_inbound

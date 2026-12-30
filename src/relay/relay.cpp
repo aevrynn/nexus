@@ -69,6 +69,8 @@ namespace relay {
         if (running || !sessions.empty() || !workers.empty()) return std::unexpected("drain the listener before changing plugins");
         auto profile = plugin::load(spec, true, false);
         if (!profile) return std::unexpected(profile.error());
+        if ((*profile)->local_accept && principal_policy())
+            return std::unexpected("local stream factory does not support user limits");
         inbound_plugin = std::move(*profile);
         return {};
     }

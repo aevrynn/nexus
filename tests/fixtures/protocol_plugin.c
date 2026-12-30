@@ -468,7 +468,50 @@ static int record_decode(void *opaque, const uint8_t *body, size_t length, uint8
     return 0;
 }
 
+static void *transport_open(const void *cfg, uint32_t role, const nx_destination *target, uint64_t deadline) {
+    if (!deadline || deadline == UINT64_MAX || role != *(const uint32_t *)cfg ||
+        (role == NX_INBOUND) != (target == NULL)) abort();
+    if (target && target->network != NX_TCP && target->network != NX_UDP) abort();
+    return open_session(cfg);
+}
+
+static int transport_step(void *opaque, nx_destination *d, uint8_t *buf,
+                          size_t capacity, size_t received, size_t *count) {
+    struct connection *s = opaque;
+    if (s->role == NX_INBOUND && s->step == 2 && d->network == NX_TCP) {
+        *count = 3;
+        ++s->step;
+        return NX_READ;
+    }
+    if (s->role == NX_INBOUND && s->step == 3 && d->network == NX_TCP) {
+        if (received != 3) return -1;
+        for (size_t i = 0; i < received; ++i) buf[i] ^= 0xa5;
+        *count = received;
+        return NX_READY;
+    }
+    return handshake(opaque, d, buf, capacity, received, count);
+}
+
 static const nx_protocol_v3 *select_protocol(const char *name, size_t length) {
+    static const nx_transport_v1 factory = {
+        NX_TRANSPORT_ABI, sizeof(nx_transport_v1), transport_open, free, NULL, NULL
+    };
+    static const nx_transport_v1 short_factory = {
+        NX_TRANSPORT_ABI, offsetof(nx_transport_v1, accept_local), transport_open, free, NULL, NULL
+    };
+    static const nx_protocol_v3 transport = {
+        .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v3),
+        .capabilities = NX_INBOUND | NX_OUTBOUND | NX_DATAGRAMS,
+        .configure = configure, .release = release_configuration, .handshake = transport_step,
+        .encode = transform, .decode = transform, .principal = principal, .result = result,
+        .handshake_capacity = 7, .result_capacity = 1, .transport = &factory
+    };
+    static const nx_protocol_v3 invalid = {
+        .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v3), .capabilities = NX_INBOUND,
+        .configure = configure, .release = release_configuration, .transport = &short_factory
+    };
+    if (length == 9 && !memcmp(name, "transport", 9)) return &transport;
+    if (length == 5 && !memcmp(name, "short", 5)) return &invalid;
     static const nx_record_v1 records = {
         NX_RECORD_ABI, sizeof(nx_record_v1), 3, 262145, 262144, record_header, record_decode
     };

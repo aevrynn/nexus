@@ -4,11 +4,11 @@
 
 ## 完整传输工厂迁移计划
 
-本节是后续执行顺序。新增的传输工厂表尚未交付，当前可调用的接口见[协议插件 API](../reference/protocol-plugins.md)。从 `4d9c2860` 开始，先完成宿主能力，再按协议依赖迁移。每批完成后直接推进下一批，关联改动完成后集中构建和验证。
+本节是后续执行顺序。双向流工厂与本地服务接管已接入，原生连接复用尚未迁移。当前可调用的接口见[协议插件 API](../reference/protocol-plugins.md)。从 `4d9c2860` 开始，先完成宿主能力，再按协议依赖迁移。每批完成后直接推进下一批，关联改动完成后集中构建和验证。
 
 ### 基线与终点
 
-[Linux 清单](../../packaging/linux-modules.list)有 17 个模块。[链接规则](../../scripts/link-protocol-modules.py)决定哪些对象进入宿主、哪些还需私有别名。当前 Linux x86_64 的 `nxd` 为 17,960,784 字节，模块合计 10,771,600 字节，全套为 28,732,384 字节。以上不含 `nxc` 和 GUI。
+[Linux 清单](../../packaging/linux-modules.list)有 17 个模块。[链接规则](../../scripts/link-protocol-modules.py)决定哪些对象进入宿主、哪些还需私有别名。基线 Linux x86_64 的 `nxd` 为 17,960,784 字节，模块合计 10,771,600 字节，全套为 28,732,384 字节。以上不含 `nxc` 和 GUI。
 
 | 当前状态 | 模块 | 剩余工作 |
 | --- | --- | --- |
@@ -35,7 +35,7 @@
 
 ### 按依赖推进
 
-以下各批均待执行。表里的私有模块数量是验收目标。只有该库所有角色都通过独立构建与回环验证，才从统计中移除。
+第 1、2 批和第 9 批已有部分实现，进度见[公共流工厂和模块依赖核对](#公共流工厂和模块依赖核对)。表里的私有模块数量是验收目标。只有该库所有角色都通过独立构建与回环验证，才从统计中移除。
 
 | 批次 | 交付与删除 | 关键验证 | 剩余私有模块 |
 | --- | --- | --- | ---: |
@@ -394,3 +394,37 @@ Snell 未定义的 C++ 动态符号从 203 个降至 168 个。ShadowTLS 仍为 
 - 公共表布局不变。原生连接仍使用 C++ 会话和流适配器。此处只共享物理拨号实现，未将原生传输工厂迁入公共 ABI。
 
 Linux x86_64 O3 Full LTO 下，`nxd` 增加 1,280 字节至 17,960,784 字节。17 个模块合计仍为 10,771,600 字节。主项目 91 项、协议 29 项、14 个专项程序、双向中继、SDK、插件回环、重载和互通通过。覆盖取消后重复请求、套接字保护拒绝与超时、TLS 握手切网，以及 Snell Fast Open 和复用组合。逐字节核对了 Arch、DEB 和 tar 的内核、模块与过滤器头文件。未验证其他平台，未做吞吐跑分。
+
+## 公共流工厂和模块依赖核对
+
+基线 `4d9c2860`，sing-box testing `1914b7044e237153661c19205a4f9f9fc525354d`。本次交付连接就绪后创建双向会话、提前数据交付、本地服务接管已接收的 TCP 流，以及统一的 Linux 文件与入口清单。动态模块仍保留构建标记。
+
+以下数量取 Linux x86_64 O3 Full LTO 产物的动态未定义符号和宿主导出的交集，包含构建标记和非 C++ 符号。它与单纯统计 C++ 动态导入的口径不同。
+
+| 模块 | 宿主引用数 | 尚需替换的私有入口 |
+| --- | ---: | --- |
+| snell | 181 | `nx_snell_bind`、`nx_snell_bind_inbound` |
+| ssh | 209 | `nx_ssh` |
+| shadowtls | 252 | `nx_shadowtls`、`nx_shadowtls_inbound` |
+| openconnect | 251 | `nx_openconnect`、`nx_openconnect_raw` |
+| openvpn | 415 | `nx_openvpn`、`nx_openvpn_raw`、`nx_openvpn_server` |
+| tor | 130 | `nx_tor`、`nx_tor_service`、`nx_tor_signal`、`nx_tor_bootstrap` |
+| derp | 343 | `nx_derp`、`nx_derp_port`、`nx_derp_stun`、`nx_derp_key` |
+| naive | 336 | `nx_naive`、`nx_naive_h2_inbound` |
+| anytls | 444 | `nx_anytls`、`nx_anytls_inbound` |
+| masque | 636 | `nx_masque`、`nx_masque_inbound` |
+| wireguard | 286 | `nx_wireguard`、`nx_wireguard_raw` |
+| tailscale | 483 | `nx_tailscale`、`nx_tailscale_system` |
+| trojan | 0 | 无 |
+| shadowsocks | 0 | 无 |
+| vless | 1043 | `nx_vless`、`nx_vless_xhttp`、`nx_vless_inbound`、`nx_vless_xhttp_inbound`、`nx_vless_h3` |
+| tuic | 547 | `nx_tuic`、`nx_tuic_inbound` |
+| hysteria2 | 674 | `nx_hysteria2`、`nx_hysteria2_inbound` |
+
+内核 17,973,200 字节，内核及模块合计 28,744,848 字节。
+
+相对基线内核增加 12,416 字节，17 个模块合计增加 48 字节。没有提前数据时不新增收发缓冲区。大握手缓冲可以移交接收方向，小缓冲只复制提前数据。本地服务沿用连接配额和工作线程流表，省去普通转发会话和路由握手。普通入站仍由宿主执行用户策略和路由。
+
+主项目 91 项、协议 29 项、14 个专项程序、双向中继、C/C++ SDK、插件和互通通过。独立 C 插件覆盖双向 TCP、流内 UDP、提前数据、经 HTTP/2 和 HTTP/3 复用连接、短表拒绝、本地接管、切网与旧流关闭。核对了 Arch、DEB、tar 中的内核、17 个模块和协议主头文件。
+
+未完成项包括原生协议池的复用许可与交还、传输层独立发起的异步操作与关闭反馈，以及第 3 至 8 批的整库迁移。第 9 批已统一导出清单与检查，私有别名和构建标记仍需保留。Android、iOS 和 Windows 本轮未修改或验证。

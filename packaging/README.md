@@ -41,7 +41,7 @@ pwsh -File scripts/build-core-pgo.ps1 -Out target/windows-x64/nxd.exe
 
 ### Linux 协议模块
 
-[Linux 构建脚本](../scripts/build-linux-glibc.sh)把配套协议模块输出到内核旁。传入 `--core-bin` 时，打包脚本按[模块清单](linux-modules.list)从指定程序所在目录读取同一次构建的文件。CI 和发布工作流也按这份清单生成校验和。`nxc` 可以单独分发。
+[Linux 构建脚本](../scripts/build-linux-glibc.sh)把配套协议模块输出到内核旁。传入 `--core-bin` 时，打包脚本按[模块清单](linux-modules.list)从指定程序所在目录读取同一次构建的文件。每行第一列为模块文件名，其余列为允许导出的全部入口。链接与打包共用该清单。CI 和发布工作流也按这份清单生成校验和。`nxc` 可以单独分发。
 
 桌面包和服务包复用同一次构建的内核及全部 17 个模块。未使用的模块不会在启动时加载。
 

@@ -18,6 +18,7 @@ import net.datagram_frame;
 import net.ordered_datagram;
 import net.udp_socket;
 import relay.plugin;
+import relay.session_quota;
 import relay.tun_tcp_resets;
 import platform.ip_address;
 import sniff.tcp;
@@ -32,6 +33,7 @@ import :session_interface;
 
 namespace relay {
     auto start_plugin_tasks(Server&, plugin::Handle const&, std::span<TunnelFactory const>) -> std::shared_ptr<PluginTasks>;
+    auto accept_plugin_local(PluginTasks&, io::tcp_socket&&, SessionQuota::Lease&&) noexcept -> void;
     auto change_plugin_network(PluginTasks&) noexcept -> void;
     auto stop_plugin_tasks(PluginTasks&) noexcept -> void;
     auto plugin_tasks_drained(PluginTasks const&) noexcept -> bool;

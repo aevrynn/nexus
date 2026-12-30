@@ -533,6 +533,19 @@ routing {{ final "mesh"; }}
             for _ in range(2):
                 reply, _ = await loop.sock_recvfrom(sock, 2048)
                 assert reply == message, reply
+        port = free_port(socket.SOCK_STREAM)
+        spec = server_config(port, library)
+        await reject(binary, server, spec.replace('example "entry"', 'example.short "entry"'),
+                     "invalid transport factory ABI", "check")
+        server.write_text(spec.replace('example "entry"', 'example.transport "entry"'))
+        async with running(binary, server, port):
+            proxy = free_port(socket.SOCK_STREAM)
+            client.write_text(client_config(proxy, port, library).replace(
+                'example "upstream"', 'example.transport "upstream"'))
+            async with running(binary, client, proxy), asyncio.timeout(15):
+                async with await asyncio.start_server(echo, HOST, 0) as listener:
+                    await verify_tcp(proxy, listener.sockets[0].getsockname()[1])
+                await check_udp(proxy)
         await verify_direct_encoder(binary, client, library)
         await verify_record_decoder(binary, client, library)
         valid = server_config(port, library)

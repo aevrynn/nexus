@@ -2,6 +2,7 @@ module relay;
 import std;
 import net.udp_socket;
 import relay.principal_limits;
+import relay.plugin;
 import relay.session_quota;
 import rules;
 import sniff.route_tcp;
@@ -214,6 +215,7 @@ namespace relay {
 
     auto Server::set_principal_policy(std::shared_ptr<PrincipalPolicy const> snapshot) noexcept -> bool {
         if (running || !sessions.empty() || !workers.empty()) return false;
+        if (snapshot && inbound_plugin && inbound_plugin->local_accept) return false;
         session_resources.principals=std::move(snapshot);
         return true;
     }

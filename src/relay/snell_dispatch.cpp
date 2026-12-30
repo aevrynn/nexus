@@ -15,9 +15,9 @@ namespace relay {
         auto snell_descriptor() -> std::expected<nx_protocol_v3 const*, std::string> const& {
             static auto const api = []() -> std::expected<nx_protocol_v3 const*, std::string> {
 #ifdef NEXUS_PROTOCOL_MODULES
-                auto entry = module_entry<decltype(nexus_protocol), "snell">("nexus_protocol");
+                auto const& entry = module_descriptor<"snell">();
                 if (!entry) return std::unexpected(entry.error());
-                auto p = (*entry)();
+                auto p = *entry;
 #else
                 auto p = nx_builtin_snell();
 #endif

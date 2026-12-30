@@ -69,7 +69,7 @@ async def verify_plugin_transport(binary, root, library, config, running, reject
     ):
         await reject(binary, cfg, base.replace("udp #true", body), error, "check")
 
-    async def scenario(kind, detour=None, early=False):
+    async def scenario(kind, detour=None, early=False, factory=False):
         outcomes = asyncio.Queue()
         finish = asyncio.Event()
 
@@ -97,7 +97,8 @@ async def verify_plugin_transport(binary, root, library, config, running, reject
                 transport += '; detour "carrier"'
             local = free_port(socket.SOCK_STREAM)
             text = config(local, dest, library).replace("udp #true", tls + "; " + transport)
-            cfg.write_text(text.replace('    example "upstream"', lower + '    example "upstream"'))
+            name = "example.transport" if factory else "example"
+            cfg.write_text(text.replace('    example "upstream"', lower + f'    {name} "upstream"'))
             await stack.enter_async_context(running(binary, cfg, local))
             # Hold the first stream open while the second uses the same pool.
             writers = []
@@ -123,6 +124,8 @@ async def verify_plugin_transport(binary, root, library, config, running, reject
     await scenario("websocket")
     await scenario("httpupgrade", "h2")
     await scenario("websocket", "h3", early=True)
+    await scenario("httpupgrade", "h2", factory=True)
+    await scenario("websocket", "h3", early=True, factory=True)
 
 
 async def proxy_carrier(stack, binary, root, running, detour):

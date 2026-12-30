@@ -189,6 +189,15 @@ TLS、WebSocket、HTTPUpgrade、gRPC、回落和转发继续由宿主管理。�
 | Snell | `filter.snell` | 记录头、长度、填充、正文、EOF 与连接复用 |
 | ShadowTLS | `filter.shadowtls` | 整批记录、签名和验证回调、切换探测 |
 
+### 已连接流的公共工厂
+
+`nx_protocol_v3.transport` 是可选尾字段，读取前使用 `nx_protocol_v3_has` 检查长度。存在时按角色调用 `nx_transport_valid`。不支持的版本、表截断或缺少必需操作会使配置失败。旧的同步编解码接口仍可单独使用。
+
+- 转发型入站和出站由宿主驱动。底层流就绪后调用 `open`，传入配置、角色、借用的出站目标和宿主单调时钟的绝对截止毫秒。入站目标为空。握手和收发沿用现有表。工厂返回空指针表示拒绝。每个成功创建的状态仅由模块的 `destroy` 释放一次。可选 `interrupt` 只用于通知中断，不能释放状态。
+- 使用工厂时，握手返回 `NX_READY` 可以通过 `count` 交付缓冲区开头已经解码的业务数据。长度不得超过握手容量。宿主在下一次底层读取前按顺序消费这段数据，支持小输出区分次读取。身份、路由、结果反馈与半关闭沿用现有流程。
+- 本地服务可通过 `accept_local` 接收宿主已经接受的 TCP 流。必须声明 `NX_INBOUND`、`NX_LOCAL_SERVICE` 和生命周期表。每个工作线程使用自己的作用域和网络代次。只在该回调及已有的生命周期、完成回调内使用运行时。返回 `NX_READY` 后服务负责通过 `runtime.tcp.close` 关闭句柄，其他返回值由宿主关闭。切网和停止时宿主统一回收。
+- 本地接管保留连接配额，不提供普通转发的用户识别或路由反馈。不能同时配置用户限额、流编码、解码或握手。需要这些能力的协议应使用转发型工厂。
+
 ### Snell 传输参数
 
 通过 `nx_snell_planner(api->filter)` 取得可选的 `prepare_snell`。只有记录编解码表的模块仍能通过 `nx_filter_valid`，但不能用于随包 Snell 传输。调用前将 `nx_snell_options` 和 `nx_snell_plan` 清零，两者的 `version` 均填 `NX_SNELL_PLAN_ABI`，`size` 填各自的结构大小。

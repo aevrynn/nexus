@@ -37,6 +37,13 @@ static void destroy(nx_aead*) { ++destroyed; }
 int main() {
     constexpr auto desc = descriptor(NX_INBOUND);
     static_assert(desc.version == NX_PROTOCOL_ABI && desc.size == sizeof(desc));
+    nx_transport_v1 transport{NX_TRANSPORT_ABI, sizeof(nx_transport_v1),
+        [](const void*, uint32_t, const nx_destination*, uint64_t) -> void* { return nullptr; },
+        [](void*) {}, nullptr, nullptr};
+    assert(nx_transport_valid(&transport, NX_INBOUND) && nx_transport_valid(&transport, NX_OUTBOUND));
+    assert(!nx_transport_valid(&transport, NX_ENDPOINT));
+    transport.size = offsetof(nx_transport_v1, accept_local);
+    assert(!nx_transport_valid(&transport, NX_INBOUND));
     static int resource_value;
     nx_resource_v1 resource{NX_RESOURCE_ABI, sizeof(nx_resource_v1), NX_RESOURCE_BATCH,
         []() -> void* { return &resource_value; },

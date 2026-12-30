@@ -118,10 +118,10 @@ _check_linux_module_api() {
 # Keep executable and module filenames separate so callers can choose the
 # installation directory without rediscovering files from a previous build.
 linux_module_files() {
-    local program="$1" file prefix="${3:-}"
+    local program="$1" file entries prefix="${3:-}"
     local -n result="$2"
     result=()
-    while IFS= read -r file; do
+    while read -r file entries; do
         if [[ "$file" == "$program-"*.so ]]; then result+=("$prefix$file"); fi
     done < "$(dirname "${BASH_SOURCE[0]}")/../packaging/linux-modules.list"
     if (( !${#result[@]} )); then
@@ -139,42 +139,25 @@ check_linux_runtime_elf() {
         *) echo "error: unknown Linux runtime $program" >&2; return 1 ;;
     esac
     dir="$(dirname "$bin")"
-    local -a modules
-    linux_module_files "$program" modules "$dir/" || return 1
-    for module in "${modules[@]}"; do
+    local -a entries
+    local -A seen=()
+    local file
+    while read -r -a entries; do
+        file="${entries[0]:-}"
+        if [[ ! "$file" =~ ^nxd-[a-z0-9]+\.so$ || -n "${seen[$file]:-}" || ${#entries[@]} -lt 2 ]]; then
+            echo "error: invalid protocol module declaration: $file" >&2
+            return 1
+        fi
+        seen[$file]=1
+        module="$dir/$file"
         if [[ ! -f "$module" || -L "$module" ]]; then
             echo "error: missing regular protocol module $module" >&2
             return 1
         fi
         _check_linux_payload "$module" "$arch" dso || return 1
-    done
-    _check_linux_module_api "$bin" "$dir/$program-snell.so" nx_snell_bind nx_snell_bind_inbound nexus_protocol || return 1
-    _check_linux_module_api "$bin" "$dir/$program-ssh.so" nx_ssh || return 1
-    _check_linux_module_api "$bin" "$dir/$program-shadowtls.so" nx_shadowtls nx_shadowtls_inbound nexus_protocol || return 1
-    _check_linux_module_api "$bin" "$dir/$program-openconnect.so" nx_openconnect nx_openconnect_raw || return 1
-    local -a vpn_entries=(nx_openvpn nx_openvpn_raw) anytls_entries=(nx_anytls) naive_entries=(nx_naive)
-    local -a vless_entries=(nx_vless nx_vless_xhttp)
-    local -a tuic_entries=(nx_tuic) hysteria2_entries=(nx_hysteria2) masque_entries=(nx_masque)
-    vpn_entries+=(nx_openvpn_server)
-    anytls_entries+=(nx_anytls_inbound)
-    vless_entries+=(nx_vless_inbound nx_vless_xhttp_inbound nx_vless_h3)
-    tuic_entries+=(nx_tuic_inbound)
-    hysteria2_entries+=(nx_hysteria2_inbound)
-    masque_entries+=(nx_masque_inbound)
-    naive_entries+=(nx_naive_h2_inbound)
-    _check_linux_module_api "$bin" "$dir/$program-tailscale.so" nx_tailscale nx_tailscale_system || return 1
-    _check_linux_module_api "$bin" "$dir/$program-derp.so" nx_derp nx_derp_port nx_derp_stun nx_derp_key || return 1
-    _check_linux_module_api "$bin" "$dir/$program-tor.so" nx_tor nx_tor_service nx_tor_signal nx_tor_bootstrap || return 1
-    _check_linux_module_api "$bin" "$dir/$program-shadowsocks.so" nexus_protocol || return 1
-    _check_linux_module_api "$bin" "$dir/$program-vless.so" "${vless_entries[@]}" nexus_protocol || return 1
-    _check_linux_module_api "$bin" "$dir/$program-trojan.so" nexus_protocol || return 1
-    _check_linux_module_api "$bin" "$dir/$program-tuic.so" "${tuic_entries[@]}" || return 1
-    _check_linux_module_api "$bin" "$dir/$program-hysteria2.so" "${hysteria2_entries[@]}" || return 1
-    _check_linux_module_api "$bin" "$dir/$program-wireguard.so" nx_wireguard nx_wireguard_raw || return 1
-    _check_linux_module_api "$bin" "$dir/$program-masque.so" "${masque_entries[@]}" || return 1
-    _check_linux_module_api "$bin" "$dir/$program-anytls.so" "${anytls_entries[@]}" nexus_protocol || return 1
-    _check_linux_module_api "$bin" "$dir/$program-naive.so" "${naive_entries[@]}" || return 1
-    _check_linux_module_api "$bin" "$dir/$program-openvpn.so" "${vpn_entries[@]}"
+        _check_linux_module_api "$bin" "$module" "${entries[@]:1}" || return 1
+    done < "$(dirname "${BASH_SOURCE[0]}")/../packaging/linux-modules.list"
+    (( ${#seen[@]} > 0 ))
 }
 
 install_linux_modules() {

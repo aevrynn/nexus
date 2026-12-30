@@ -94,6 +94,8 @@ export namespace relay::plugin {
         decltype(nx_stream_v1::encode_into) encode_into{};
         DatagramApi const* datagram{};
         Lifecycle const* lifecycle{};
+        nx_transport_v1 const* transport{};
+        bool local_accept = false;
         std::uint32_t handshake_capacity, result_capacity;
         auto framing() const noexcept -> net::DatagramFraming {
             return {(api->capabilities & NX_SOCKS_ADDRESS) ? net::AddressWire::socks : net::AddressWire::uot,
@@ -159,6 +161,7 @@ export namespace relay::plugin {
             if (capacity > local_.size()) storage_ = std::make_unique_for_overwrite<std::uint8_t[]>(capacity);
         }
         auto get() noexcept -> std::uint8_t* { return storage_ ? storage_.get() : local_.data(); }
+        auto take() noexcept -> std::unique_ptr<std::uint8_t[]> { return std::move(storage_); }
     };
 
     // Only allocated for record plugins. Pending input borrows wire until
@@ -172,26 +175,47 @@ export namespace relay::plugin {
     class Stream {
         Profile const& profile_;
         Raw& raw_;
-        void* state_;
+        void* state_ = nullptr;
         static constexpr std::size_t chunk = NX_STREAM_BLOCK_BYTES;
         std::unique_ptr<std::uint8_t[]> tx_, rx_;
         Input pending_;
         std::unique_ptr<RecordInput> records_;
         bool eof_ = false, drain_ = false, finished_ = false;
-        bool output_closed_ = false;
+        bool output_closed_ = false, interrupted_ = false;
+        bool early_ = false;
 
         // No stop-state allocation on the usual read/write-only handshake.
         std::optional<std::stop_source> wait_stop_;
         auto handshake(bool inbound, nx_destination& target, Deadline until, std::stop_token parent) -> capy::task<bool> {
+            if (state_ || interrupted_ || parent.stop_requested() ||
+                (until && std::chrono::steady_clock::now() >= *until)) co_return false;
+            if (auto t = profile_.transport) {
+                auto limit = until ? static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                    until->time_since_epoch()).count()) : UINT64_MAX;
+                state_ = t->open(profile_.configuration, inbound ? NX_INBOUND : NX_OUTBOUND,
+                                 inbound ? nullptr : &target, limit);
+            } else state_ = profile_.api->open(profile_.configuration);
             if (!state_) co_return false;
             std::size_t received = 0;
             ControlBuffer buffer(profile_.handshake_capacity);
             for (;;) {
-                if (parent.stop_requested() || (until && std::chrono::steady_clock::now() >= *until)) co_return false;
+                if (interrupted_ || parent.stop_requested() || (until && std::chrono::steady_clock::now() >= *until)) co_return false;
                 std::size_t count = 0;
                 auto op = profile_.api->handshake(state_, &target, buffer.get(), profile_.handshake_capacity, received, &count);
                 received = 0;
-                if (op == NX_READY) co_return true;
+                if (op == NX_READY) {
+                    if (profile_.transport && count) {
+                        if (count > profile_.handshake_capacity) co_return false;
+                        if (profile_.handshake_capacity >= chunk) rx_ = buffer.take();
+                        if (!rx_) {
+                            rx_ = std::make_unique_for_overwrite<std::uint8_t[]>(profile_.api->decode ? std::max(chunk, count) : count);
+                            std::copy_n(buffer.get(), count, rx_.get());
+                        }
+                        early_ = true;
+                        pending_ = {rx_.get(), count};
+                    }
+                    co_return true;
+                }
                 if (op == NX_FINISH && inbound && (profile_.api->capabilities & NX_LOCAL_SERVICE)) {
                     finished_ = true;
                     co_return true;
@@ -280,9 +304,11 @@ export namespace relay::plugin {
             }
         }
     public:
-        Stream(Profile const& p, Raw& raw) : profile_(p), raw_(raw), state_(p.api->open(p.configuration)) {}
+        Stream(Profile const& p, Raw& raw) : profile_(p), raw_(raw) {}
         Stream(Stream const&) = delete;
-        ~Stream() { if (state_) profile_.api->close(state_); }
+        ~Stream() {
+            if (state_) (profile_.transport ? profile_.transport->destroy : profile_.api->close)(state_);
+        }
 
         auto framing() const noexcept -> net::DatagramFraming { return profile_.framing(); }
         auto principal() const -> std::optional<std::string_view> {
@@ -342,7 +368,12 @@ export namespace relay::plugin {
             co_return co_await handshake(false, d, until, stop);
         }
         auto served_locally() const noexcept -> bool { return finished_; }
-        auto cancel_wait() noexcept -> void { if (wait_stop_) wait_stop_->request_stop(); }
+        auto cancel_wait() noexcept -> void {
+            if (std::exchange(interrupted_, true)) return;
+            if (state_ && profile_.transport && profile_.transport->interrupt)
+                profile_.transport->interrupt(state_);
+            if (wait_stop_) wait_stop_->request_stop();
+        }
         auto cancel() noexcept -> void { cancel_wait(); raw_.cancel(); }
         auto send(Input in, Deadline until = {}) -> capy::task<bool> {
             if (profile_.stream) return encode_blocks(in, until, false);
@@ -356,6 +387,13 @@ export namespace relay::plugin {
         }
         auto read(Bytes out, Deadline until = {}) -> capy::task<std::expected<std::size_t, std::string>> {
             if (out.empty() || finished_) co_return 0;
+            if (early_) {
+                auto n = std::min(pending_.size(), out.size());
+                std::copy_n(pending_.data(), n, out.data());
+                early_ = n != pending_.size();
+                pending_ = pending_.subspan(n);
+                co_return n;
+            }
             if (auto api=profile_.records) {
                 if (!records_) records_=std::make_unique_for_overwrite<RecordInput>();
                 for (;;) {

@@ -1,13 +1,14 @@
 // Runtime callbacks and operation ownership are confined to a relay executor.
 module;
-#include "../../include/nexus/protocol_runtime.h"
+#include "../../include/nexus/protocol_plugin.h"
 module relay;
 import std;
+import relay.session_quota;
+import corosio;
 import :plugin_scope;
 #ifdef NEXUS_PLUGIN_QUIC
 import :plugin_quic;
 import :plugin_h3;
-import corosio;
 #endif
 import :plugin_tcp;
 import relay.plugin;
@@ -217,6 +218,7 @@ namespace relay {
 
     struct PluginTasks {
         std::vector<std::unique_ptr<Scope>> scopes;
+        Scope* local = nullptr;
     };
 
     auto start_plugin_tasks(Server& server, plugin::Handle const& inbound, std::span<TunnelFactory const> factories)
@@ -231,10 +233,26 @@ namespace relay {
             group->scopes.push_back(std::make_unique<Scope>(server, base));
         };
         add(inbound);
+        if (inbound && inbound->local_accept) group->local = group->scopes.front().get();
         for (auto const& factory : factories) add(factory.plugin_profile);
         if (group) for (auto& s : group->scopes)
             s->invoke(s->profile->lifecycle->start, s->profile->configuration, s->opaque(), s->generation);
         return group;
+    }
+
+    auto accept_plugin_local(PluginTasks& tasks, corosio::tcp_socket&& socket, SessionQuota::Lease&& lease) noexcept -> void {
+        auto* scope = tasks.local;
+        if (!scope || !scope->accepts(scope->generation)) return;
+        std::uint64_t id;
+        try {
+            id = scope->streams.insert(std::make_shared<plugin::tcp::Channel>(std::move(lease), std::move(socket)));
+        } catch (...) { return; }
+        if (!id) return;
+        auto& profile = *scope->profile;
+        auto* previous = std::exchange(active_scope, scope);
+        auto status = profile.transport->accept_local(profile.configuration, scope->opaque(), scope->generation, id);
+        active_scope = previous;
+        if (status != NX_READY) scope->close_stream(id);
     }
 
     auto change_plugin_network(PluginTasks& tasks) noexcept -> void {

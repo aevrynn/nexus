@@ -376,6 +376,38 @@ typedef struct nx_resource_v1 {
 /* Callbacks may use host services but must never block, throw, retain borrowed
    buffers or re-enter the relay. Configurations can be shared across workers. Each session runs
    on one worker. All allocation and destruction stay in the same library. */
+/* A host-driven transport starts on an already connected, possibly layered
+   stream. The destination is borrowed for open only and NULL on inbound.
+   deadline_ms is absolute on host.monotonic_ms, UINT64_MAX if unbounded.
+   The existing handshake, principal, result and codec callbacks receive the
+   returned state. On NX_READY count may expose decrypted early bytes in
+   buffer[0..count). The host delivers these once before the next wire read.
+   A successful open has exactly one destroy after all stream I/O drains.
+   interrupt is optional, idempotent, and must never free the state. */
+#define NX_TRANSPORT_ABI 1u
+typedef struct nx_transport_v1 {
+    uint32_t version, size;
+    void *(*open)(const void *configuration, uint32_t role,
+                  const nx_destination *destination, uint64_t deadline_ms);
+    void (*destroy)(void *state);
+    void (*interrupt)(void *state);
+    /* Alternative inbound local service. Requires NX_LOCAL_SERVICE and
+       lifecycle. The host transfers the already accepted TCP handle and
+       quota to the worker scope. Use runtime.tcp and close it when done.
+       Return NX_READY to retain the handle, otherwise the host closes it.
+       No stream codecs, principal limits or forwarding in this mode. */
+    int (*accept_local)(void *configuration, nx_task_scope *scope,
+                        uint64_t generation, uint64_t stream);
+} nx_transport_v1;
+
+static inline int nx_transport_valid(const nx_transport_v1 *t, uint32_t role) {
+    if (!t || t->version != NX_TRANSPORT_ABI ||
+        t->size < offsetof(nx_transport_v1, accept_local) + sizeof(t->accept_local) ||
+        (role != NX_INBOUND && role != NX_OUTBOUND)) return 0;
+    if (role == NX_INBOUND && t->accept_local) return 1;
+    return t->open && t->destroy;
+}
+
 typedef struct nx_protocol_v3 {
     uint32_t version, size, capabilities;
     /* NX_KDL_OPTIONS accepts a KDL document as options. Its contents are
@@ -431,6 +463,7 @@ typedef struct nx_protocol_v3 {
     const nx_mux_v1 *mux;
     const nx_filter_v1 *filter;
     const nx_resource_v1 *resource; /* optional configuration scope */
+    const nx_transport_v1 *transport; /* optional connected stream factory */
 } nx_protocol_v3;
 
 typedef const nx_protocol_v3 *(*nx_protocol_entry)(void);

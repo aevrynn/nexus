@@ -3,11 +3,38 @@ from pathlib import Path
 import base64
 import os
 import socket
+import subprocess
 
 from quic_loopback import free_port
 from framed_udp import check_udp
 
 HOST = "127.0.0.1"
+
+
+def verify_module_abi(binary):
+    """Count only actual host dependencies, including weak private imports."""
+    def symbols(path, kind):
+        output = subprocess.check_output(
+            ["nm", "-D", "--format=just-symbols", kind, path], text=True)
+        return set(output.splitlines())
+
+    manifest = Path(__file__).resolve().parents[1] / "packaging/linux-modules.list"
+    host = symbols(binary, "--defined-only")
+    public, mixed, private = [], [], []
+    for line in manifest.read_text().splitlines():
+        name, *entries = line.split()
+        path = binary.with_name(name)
+        exported = symbols(path, "--defined-only")
+        assert exported == set(entries), (name, exported, entries)
+        imports = symbols(path, "--undefined-only") & host
+        if entries == ["nexus_protocol"]:
+            assert not imports, (name, imports)
+            public.append(name)
+        else:
+            assert any(s.startswith("nx_build_") for s in imports), name
+            (mixed if "nexus_protocol" in entries else private).append(name)
+        print(f"{name}: {path.stat().st_size} bytes, {len(imports)} host imports")
+    print(f"Modules: {len(public)} public, {len(mixed)} mixed, {len(private)} private")
 
 
 def mapped_modules(pid):
@@ -40,6 +67,7 @@ routing {{ final "remote"; }}
 
 
 async def verify_protocol_modules(binary, root, reject, running):
+    verify_module_abi(binary)
     # Reuse the temporary loopback certificate for the Trojan UDP pair.
     cert, key = root / "server.crt", root / "server.key"
     secret, user_id = root / "module.password", root / "module.uuid"

@@ -79,7 +79,7 @@ def select(paths):
             "tests/config_boundary_cli_e2e.py", "tests/provider_watch_cli.py",
             "tests/bench_xudp.py", "tests/xudp_handover.py", "tests/bench_protocols.py", "tests/bench_protocols_test.py", "tests/release_benchmarks.py",
             "tests/plugin_services.py", "tests/plugin_transport.py", "tests/fixtures/protocol_service.c",
-            "tests/protocol_plugin_e2e.py", "tests/plugin_actions.py", "tests/linux_protocol_modules.py", "tests/plugin_runtime.py", "tests/fixtures/protocol_plugin.c", "tests/fixtures/protocol_udp.c", "tests/fixtures/protocol_quic.c", "tests/fixtures/protocol_tcp.c", "tests/linux_leaf_modules.py",
+            "tests/protocol_plugin_e2e.py", "tests/plugin_actions.py", "tests/linux_protocol_modules.py", "tests/plugin_runtime.py", "tests/fixtures/protocol_plugin.c", "tests/fixtures/protocol_udp.c", "tests/fixtures/protocol_quic.c", "tests/fixtures/protocol_tcp.c", "tests/fixtures/protocol_local.c", "tests/linux_leaf_modules.py",
             "tests/framed_udp.py", "tests/snell_hopping_dashboard_rule_explain_e2e.py",
             "tests/tun_hot_reload_e2e.py", "tests/tun_mobile_e2e.py", "tests/soak_handover_stability_e2e.py",
             "tests/bench_native.py", "tests/bench_ss2022_udp.py", "tests/bench_fixed_udp.py",

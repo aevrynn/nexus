@@ -2,6 +2,7 @@ module relay;
 import std;
 import config.listen_types;
 import relay.session_quota;
+import relay.plugin;
 import capy;
 import functional;
 import relay.dns_backend;
@@ -87,8 +88,13 @@ namespace relay {
         auto lease = pre_lease ? std::move(pre_lease) : quota.try_acquire();
         if (!lease) return;
         dispatched_sessions.fetch_add(1, std::memory_order_relaxed);
+        tune_accepted_tcp_low_latency(accepted.native_handle());
+        if (inbound_type == Inbound::plugin && inbound_plugin && inbound_plugin->local_accept) {
+            if (plugin_tasks && !principal_policy())
+                accept_plugin_local(*plugin_tasks, std::move(accepted), std::move(*lease));
+            return;
+        }
         auto session = std::make_unique<Session>(context); session->client = std::move(accepted);
-        tune_accepted_tcp_low_latency(session->client.native_handle());
         attach_session(*session, std::move(*lease));
         auto launch = [&]() -> capy::task<> { return serve_session(std::move(session)); };
         bool custom_inbound = false;

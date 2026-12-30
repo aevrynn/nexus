@@ -32,14 +32,27 @@ export namespace relay {
         return reinterpret_cast<Fn*>(*result);
     }
 
+    // The public entry is common to all roles of the same module.
+    template<module_detail::Name name>
+    auto module_descriptor() -> std::expected<nx_protocol_v3 const*, std::string> const& {
+        static auto const api = []() -> std::expected<nx_protocol_v3 const*, std::string> {
+            auto entry = module_entry<decltype(nexus_protocol), name>("nexus_protocol");
+            if (!entry) return std::unexpected(entry.error());
+            auto* table = (*entry)();
+            if (!table || table->version != NX_PROTOCOL_ABI ||
+                !nx_protocol_v3_has(table, offsetof(nx_protocol_v3, capabilities), sizeof(table->capabilities)))
+                return std::unexpected(std::string("invalid protocol descriptor: ") + name.value);
+            return table;
+        }();
+        return api;
+    }
+
     // Validate the descriptor and bind the matched pair once per resource.
     template<module_detail::Name name, std::uint32_t scope>
     auto module_resource() -> nx_resource_v1 const* {
         static auto const* resource = []() -> nx_resource_v1 const* {
-            auto entry = module_entry<decltype(nexus_protocol), name>("nexus_protocol");
-            if (!entry) return nullptr;
-            auto api = (*entry)();
-            return nx_protocol_resource(api, scope);
+            auto const& api = module_descriptor<name>();
+            return api ? nx_protocol_resource(*api, scope) : nullptr;
         }();
         return resource;
     }

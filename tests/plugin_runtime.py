@@ -100,7 +100,7 @@ control http-listen="127.0.0.1:{control}" bearer-token-file="{token}"
     tcp_modes = ["stream", "route", "block"]
     if sys.platform == "linux":
         tcp_modes.extend(("protect", "deny", "timeout"))
-    for protocol, modes in (("tcp", tcp_modes), ("udp", ["batch", "gro", "dial", "dial-gro"]), ("quic", [])):
+    for protocol, modes in (("local", []), ("tcp", tcp_modes), ("udp", ["batch", "gro", "dial", "dial-gro"]), ("quic", [])):
         lib = root / f"{protocol}-runtime.so"
         source = Path(__file__).resolve().parent / "fixtures" / f"protocol_{protocol}.c"
         cc = await asyncio.create_subprocess_exec(os.environ.get("CC", "cc"), "-std=c11", "-Wall",
@@ -108,6 +108,31 @@ control http-listen="127.0.0.1:{control}" bearer-token-file="{token}"
             source, "-o", lib)
         assert await cc.wait() == 0
         base = text.replace(str(library), str(lib)).replace('user-limits { user "tester" connections=8; }', '')
+        if protocol == "local":
+            await reject(binary, cfg, text.replace(str(library), str(lib)),
+                         "local stream factory does not support user limits")
+            cfg.write_text(base)
+            async with running(binary, cfg, listener):
+                async def exchange(generation):
+                    reader, writer = await asyncio.open_connection("127.0.0.1", listener)
+                    try:
+                        writer.write(b"A")
+                        await writer.drain()
+                        assert await asyncio.wait_for(reader.readexactly(1), 4) == bytes([65 ^ generation])
+                        assert not await asyncio.wait_for(reader.read(1), 4)
+                    finally:
+                        writer.close()
+                        await writer.wait_closed()
+                await exchange(1)
+                reader, writer = await asyncio.open_connection("127.0.0.1", listener)
+                try:
+                    await exchange(1)
+                    await notify_network_change()
+                    assert not await asyncio.wait_for(reader.read(1), 4)
+                    await exchange(2)
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
         if protocol == "quic":
             await verify_quic(binary, root, base, cfg, listener, running, reject, wait_flags, notify_network_change)
         if protocol == "tcp":

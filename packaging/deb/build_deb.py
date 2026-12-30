@@ -162,7 +162,8 @@ def list_deb_files(deb_path: Path) -> tuple[str, list[str]]:
 def verify_debs(core_deb: Path | None, desktop_deb: Path | None, tools_deb: Path | None = None) -> None:
     packages = {"nexus": core_deb, "nexus-tools": tools_deb, "nexus-desktop": desktop_deb}
     programs = {"nexus": "nxd", "nexus-tools": "nxc", "nexus-desktop": "nxui"}
-    modules = (Path(__file__).resolve().parents[1] / "linux-modules.list").read_text().splitlines()
+    manifest = Path(__file__).resolve().parents[1] / "linux-modules.list"
+    modules = [line.split()[0] for line in manifest.read_text().splitlines()]
     required = {
         "nexus": {
             *(f"/usr/lib/nexus/{name}" for name in modules if name.startswith("nxd-")),

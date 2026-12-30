@@ -48,37 +48,18 @@ def link(record, program, output, profile):
             if not {"-O3", "-flto", "-DNDEBUG"}.issubset(flags):
                 raise RuntimeError(f"unexpected release {name} in mcpp build plan")
         marker_flags = ["-O3", "-flto", "-DNDEBUG"]
-    entry_points = {
-        "snell": ("nx_snell_bind", "nx_snell_bind_inbound"),
-        "ssh": ("nx_ssh",),
-        "anytls": ("nx_anytls",),
-        "trojan": ("nexus_protocol",),
-        "shadowsocks": ("nexus_protocol",),
-        "vless": ("nx_vless", "nx_vless_xhttp"),
-        "tuic": ("nx_tuic",),
-        "hysteria2": ("nx_hysteria2",),
-        "naive": ("nx_naive",),
-        "masque": ("nx_masque",),
-        "wireguard": ("nx_wireguard", "nx_wireguard_raw"),
-        "shadowtls": ("nx_shadowtls", "nx_shadowtls_inbound"),
-        "openconnect": ("nx_openconnect", "nx_openconnect_raw"),
-        "openvpn": ("nx_openvpn", "nx_openvpn_raw"),
-    }
-    entry_points["openvpn"] += ("nx_openvpn_server",)
-    entry_points["tailscale"] = ("nx_tailscale", "nx_tailscale_system")
-    entry_points["derp"] = ("nx_derp", "nx_derp_port", "nx_derp_stun", "nx_derp_key")
-    entry_points["tor"] = ("nx_tor", "nx_tor_service", "nx_tor_signal", "nx_tor_bootstrap")
-    entry_points["anytls"] += ("nx_anytls_inbound",)
-    entry_points["vless"] += ("nx_vless_inbound", "nx_vless_xhttp_inbound", "nx_vless_h3")
-    for name in ("tuic", "hysteria2", "masque"):
-        entry_points[name] += (f"nx_{name}_inbound",)
-    entry_points["naive"] += ("nx_naive_h2_inbound",)
     manifest = Path(__file__).resolve().parents[1] / "packaging/linux-modules.list"
-    expected = {name for name in manifest.read_text().splitlines() if name.startswith(program + "-")}
-    if expected != {f"{program}-{name}.so" for name in entry_points}:
-        raise RuntimeError(f"module set for {program} disagrees with packaging manifest")
-    for name in ("snell", "shadowtls", "anytls", "vless"):
-        entry_points[name] += ("nexus_protocol",)
+    entry_points = {}
+    for line in manifest.read_text().splitlines():
+        filename, *entries = line.split()
+        match_name = re.fullmatch(rf"{program}-([a-z0-9]+)\.so", filename)
+        if (not match_name or match_name[1] in entry_points or not entries or
+                len(set(entries)) != len(entries) or
+                any(not re.fullmatch(r"nexus_protocol|nx_[a-z0-9_]+", e) for e in entries)):
+            raise RuntimeError(f"invalid protocol module declaration: {line}")
+        entry_points[match_name[1]] = tuple(entries)
+    if not entry_points:
+        raise RuntimeError("empty protocol module manifest")
     groups = {name: [] for name in entry_points}
     dedicated = {"snell", "ssh", "shadowtls", "tuic", "hysteria2"}
     host = []
