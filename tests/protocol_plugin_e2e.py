@@ -111,6 +111,27 @@ async def running(binary, cfg, port):
         assert proc.returncode == 0, (cfg, proc.returncode, log + rest)
 
 
+async def verify_prefix(port):
+    # The factory reads one byte first, then accumulates at least three
+    # without waiting for all seven. Check both sides of the buffer boundary.
+    async with asyncio.timeout(10), await asyncio.start_server(echo, HOST, 0) as listener:
+        dest = listener.sockets[0].getsockname()[1]
+        for size in (3, 7, 8):
+            reader, writer = await asyncio.open_connection(HOST, port)
+            try:
+                writer.write(bytes([1, 127, 0, 0, 1]) + dest.to_bytes(2, "big"))
+                assert await reader.readexactly(1) == b"~"
+                data = bytes(range(size))
+                writer.write(data)
+                await writer.drain()
+                assert await reader.readexactly(size) == data
+                writer.write_eof()
+                assert await reader.read(1) == b""
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+
 async def verify_tcp(proxy, port):
     reader, writer = await asyncio.open_connection(HOST, proxy)
     try:
@@ -452,7 +473,7 @@ async def run(binary):
         for delay in (8000, 60000):
             timer = root / f"timer-{delay}.so"
             build_fixture(timer, f"-DFIXTURE_WAIT_MS={delay}")
-            server.write_text(server_config(port, timer))
+            server.write_text(server_config(port, timer).replace('example "entry"', 'example.transport "entry"'))
             # Quit during a pending wait, or reject an excessive wait immediately.
             async with running(binary, server, port):
                 reader, writer = await asyncio.open_connection(HOST, port)
@@ -539,6 +560,7 @@ routing {{ final "mesh"; }}
                      "invalid transport factory ABI", "check")
         server.write_text(spec.replace('example "entry"', 'example.transport "entry"'))
         async with running(binary, server, port):
+            await verify_prefix(port)
             proxy = free_port(socket.SOCK_STREAM)
             client.write_text(client_config(proxy, port, library).replace(
                 'example "upstream"', 'example.transport "upstream"'))

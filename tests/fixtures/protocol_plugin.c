@@ -99,7 +99,7 @@ static const nx_lifecycle_v1 lifecycle = {
 struct connection {
     uint32_t role;
     unsigned step, waited, flags;
-    uint8_t position;
+    uint8_t position, interrupted;
 };
 
 static int check_crypto(const nx_crypto_v1 *api) {
@@ -475,16 +475,32 @@ static void *transport_open(const void *cfg, uint32_t role, const nx_destination
     return open_session(cfg);
 }
 
+static void transport_interrupt(void *opaque) {
+    struct connection *s = opaque;
+    if (s->interrupted++) abort();
+}
+
+static void transport_destroy(void *opaque) {
+#ifdef FIXTURE_WAIT_MS
+    if (!((struct connection *)opaque)->interrupted) abort();
+#endif
+    free(opaque);
+}
+
 static int transport_step(void *opaque, nx_destination *d, uint8_t *buf,
                           size_t capacity, size_t received, size_t *count) {
     struct connection *s = opaque;
     if (s->role == NX_INBOUND && s->step == 2 && d->network == NX_TCP) {
-        *count = 3;
+        *count = 1; /* Force accumulation even for a coalesced write. */
         ++s->step;
-        return NX_READ;
+        return NX_READ_PREFIX;
     }
     if (s->role == NX_INBOUND && s->step == 3 && d->network == NX_TCP) {
-        if (received != 3) return -1;
+        if (!received || received > capacity || s->interrupted) abort();
+        if (received < 3) {
+            *count = capacity;
+            return NX_READ_PREFIX;
+        }
         for (size_t i = 0; i < received; ++i) buf[i] ^= 0xa5;
         *count = received;
         return NX_READY;
@@ -494,7 +510,7 @@ static int transport_step(void *opaque, nx_destination *d, uint8_t *buf,
 
 static const nx_protocol_v3 *select_protocol(const char *name, size_t length) {
     static const nx_transport_v1 factory = {
-        NX_TRANSPORT_ABI, sizeof(nx_transport_v1), transport_open, free, NULL, NULL
+        NX_TRANSPORT_ABI, sizeof(nx_transport_v1), transport_open, transport_destroy, transport_interrupt, NULL
     };
     static const nx_transport_v1 short_factory = {
         NX_TRANSPORT_ABI, offsetof(nx_transport_v1, accept_local), transport_open, free, NULL, NULL

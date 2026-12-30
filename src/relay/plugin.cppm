@@ -197,28 +197,49 @@ export namespace relay::plugin {
                                  inbound ? nullptr : &target, limit);
             } else state_ = profile_.api->open(profile_.configuration);
             if (!state_) co_return false;
+            struct HandshakeGuard {
+                Stream& stream;
+                bool committed = false;
+                ~HandshakeGuard() {
+                    if (!committed) stream.cancel_wait();
+                    stream.wait_stop_.reset();
+                }
+            } guard{*this};
             std::size_t received = 0;
             ControlBuffer buffer(profile_.handshake_capacity);
             for (;;) {
                 if (interrupted_ || parent.stop_requested() || (until && std::chrono::steady_clock::now() >= *until)) co_return false;
                 std::size_t count = 0;
                 auto op = profile_.api->handshake(state_, &target, buffer.get(), profile_.handshake_capacity, received, &count);
+                if (op == NX_READ || op == NX_READ_PREFIX) {
+                    if (op == NX_READ) received = 0;
+                    if (count <= received || count > profile_.handshake_capacity) co_return false;
+                    do {
+                        auto n = co_await raw_.read(Bytes{buffer.get() + received, count - received}, until);
+                        if (!n || !*n || *n > count - received || interrupted_ || parent.stop_requested())
+                            co_return false;
+                        received += *n;
+                    } while (op == NX_READ && received < count);
+                    continue;
+                }
                 received = 0;
                 if (op == NX_READY) {
                     if (profile_.transport && count) {
                         if (count > profile_.handshake_capacity) co_return false;
-                        if (profile_.handshake_capacity >= chunk) rx_ = buffer.take();
+                        bool const buffered = profile_.api->decode && !(profile_.api->capabilities & NX_DECODE_IN_PLACE);
+                        if (!buffered || profile_.handshake_capacity >= chunk) rx_ = buffer.take();
                         if (!rx_) {
-                            rx_ = std::make_unique_for_overwrite<std::uint8_t[]>(profile_.api->decode ? std::max(chunk, count) : count);
+                            rx_ = std::make_unique_for_overwrite<std::uint8_t[]>(buffered ? std::max(chunk, count) : count);
                             std::copy_n(buffer.get(), count, rx_.get());
                         }
                         early_ = true;
                         pending_ = {rx_.get(), count};
                     }
+                    guard.committed = true;
                     co_return true;
                 }
                 if (op == NX_FINISH && inbound && (profile_.api->capabilities & NX_LOCAL_SERVICE)) {
-                    finished_ = true;
+                    finished_ = guard.committed = true;
                     co_return true;
                 }
                 if (op == NX_WAIT) {
@@ -232,16 +253,8 @@ export namespace relay::plugin {
                     if (ec || wait_stop_->stop_requested()) co_return false;
                     continue;
                 }
-                if (!count || count > profile_.handshake_capacity) co_return false;
-                if (op == NX_READ) {
-                    while (received < count) {
-                        auto n = co_await raw_.read(Bytes{buffer.get() + received, count - received}, until);
-                        if (!n || !*n || *n > count - received) co_return false;
-                        received += *n;
-                    }
-                } else if (op == NX_WRITE) {
-                    if (!co_await raw_.send(Input{buffer.get(), count}, until)) co_return false;
-                } else co_return false;
+                if (op != NX_WRITE || !count || count > profile_.handshake_capacity) co_return false;
+                if (!co_await raw_.send(Input{buffer.get(), count}, until)) co_return false;
             }
         }
         static auto valid(int status, nx_io const& io, Input in, std::size_t cap) noexcept -> bool {
@@ -252,7 +265,7 @@ export namespace relay::plugin {
         // The relay can pass immutable input. Keep one writable allocation per
         // direction and wait for each raw send before reusing its storage.
         auto encode_blocks(Input in, Deadline until, bool final) -> capy::task<bool> {
-            if (!state_ || output_closed_) co_return false;
+            if (!state_ || output_closed_ || interrupted_) co_return false;
             if (in.empty() && !final) co_return true;
             // State may advance before a send fails or is cancelled. Only
             // reopen after the entire write commits, never retry a prefix.
@@ -288,19 +301,26 @@ export namespace relay::plugin {
                 if (!frame.empty() && !co_await raw_.send(frame, until)) {
                     co_return false;
                 }
+                if (interrupted_) co_return false;
                 in = in.subspan(size);
             } while (!in.empty());
             output_closed_ = final;
             co_return true;
         }
         auto encode(Input in, Deadline until, bool final) -> capy::task<bool> {
+            if (!state_ || output_closed_ || interrupted_) co_return false;
+            output_closed_ = true;
             if (!tx_) tx_ = std::make_unique_for_overwrite<std::uint8_t[]>(chunk);
             for (;;) {
                 nx_io io{in.data(), in.size(), 0, tx_.get(), chunk, 0};
                 auto rc = profile_.api->encode(state_, &io, final);
                 if (!valid(rc, io, in, chunk)) co_return false;
                 if (io.produced && !co_await raw_.send(Input{tx_.get(), io.produced}, until)) co_return false;
-                if (rc == NX_READY) co_return true;
+                if (interrupted_) co_return false;
+                if (rc == NX_READY) {
+                    output_closed_ = final;
+                    co_return true;
+                }
                 in = in.subspan(io.consumed);
             }
         }
@@ -393,6 +413,10 @@ export namespace relay::plugin {
                 std::copy_n(pending_.data(), n, out.data());
                 early_ = n != pending_.size();
                 pending_ = pending_.subspan(n);
+                if (!early_) {
+                    pending_ = {};
+                    if (!profile_.api->decode || (profile_.api->capabilities & NX_DECODE_IN_PLACE)) rx_.reset();
+                }
                 co_return n;
             }
             if (auto api=profile_.records) {

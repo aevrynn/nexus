@@ -34,7 +34,6 @@ namespace relay::trojan_in {
         std::vector<std::pair<std::string, config::FallbackTarget>> fallback_for_alpn;
     };
 
-    PRO_DEF_MEM_DISPATCH(TrojanInReadRequest, read_request);
     PRO_DEF_MEM_DISPATCH(TrojanInRead, read);
     PRO_DEF_MEM_DISPATCH(TrojanInReadSniff, read_sniff);
     PRO_DEF_MEM_DISPATCH(TrojanInSend, send);
@@ -42,7 +41,6 @@ namespace relay::trojan_in {
     PRO_DEF_MEM_DISPATCH(TrojanInCancel, cancel);
 
     struct TrojanInboundFacade : pro::facade_builder
-        ::add_convention<TrojanInReadRequest, capy::task<std::optional<trojan::detail::AcceptedRequest>>(tls::detail::ApplicationDeadline)>
         ::add_convention<TrojanInRead, capy::task<std::expected<std::size_t, tls::detail::ByteStreamError>>(std::span<std::uint8_t>, tls::detail::ApplicationDeadline)>
         ::add_convention<TrojanInReadSniff, capy::task<std::expected<std::size_t, tls::detail::ByteStreamError>>(std::span<std::uint8_t>, tls::detail::ApplicationDeadline)>
         ::add_convention<TrojanInSend, capy::task<bool>(std::span<std::uint8_t const>, tls::detail::ApplicationDeadline)>
@@ -58,7 +56,6 @@ namespace relay::trojan_in {
             return {pro::make_proxy_view<TrojanInboundFacade>(in)};
         }
 
-        auto read_request(tls::detail::ApplicationDeadline d = {}) { return view->read_request(d); }
         auto read(std::span<std::uint8_t> b, tls::detail::ApplicationDeadline d = {}) { return view->read(b, d); }
         auto read_sniff(std::span<std::uint8_t> b, tls::detail::ApplicationDeadline d) {
             return view->read_sniff(b, d);
@@ -72,7 +69,7 @@ namespace relay::trojan_in {
 
     auto serve_trojan_stream(Session& session, corosio::io_context& context, rules::RouteProgram const& policy,
         TrojanInboundProfile const& profile, TrojanInboundRef& incoming, Clock::time_point deadline,
-        std::optional<trojan::detail::AcceptedRequest> pre_accepted = {})
+        trojan::detail::AcceptedRequest const& accepted)
         -> capy::task<>;
 
     auto serve_trojan_grpc(Session& session, corosio::io_context& context, rules::RouteProgram const& policy,

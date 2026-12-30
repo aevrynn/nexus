@@ -43,8 +43,10 @@ namespace relay::trojan_in {
                 std::stop_callback sc(session.stop.get_token(), [&]() noexcept { child.close(); rpc.cancel(); });
                 std::stop_callback sc_child(child.stop.get_token(), [&]() noexcept { rpc.cancel(); });
                 trojan::detail::Inbound<corosio::tcp_socket, decltype(adapted)&> in(adapted, profile.users);
+                auto accepted = co_await in.read_request(child.handshake_deadline);
+                if (!accepted || child.closed) co_return;
                 auto erased = trojan_in::TrojanInboundRef::from(in);
-                co_await serve_trojan_stream(child, context, policy, profile, erased, child.handshake_deadline);
+                co_await serve_trojan_stream(child, context, policy, profile, erased, child.handshake_deadline, *accepted);
             } catch (std::bad_alloc const&) {
                 rpc.cancel({grpc::Error::allocation});
             } catch (...) {

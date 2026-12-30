@@ -84,26 +84,6 @@ namespace relay {
                 co_await trojan_in::serve_trojan_grpc(session, context, policy, profile, connection);
                 fail(); co_return;
             }
-            if (!profile.transport && (profile.fallback || !profile.fallback_for_alpn.empty())) {
-                tls::detail::ByteStream<corosio::tcp_socket> tls_stream(connection);
-                auto probed = co_await trojan_in::probe_trojan_header(tls_stream, profile.users, deadline);
-                if (session.closed) { fail(); co_return; }
-                if (probed.fallback) {
-                    if (auto const* target = trojan_in::select_fallback_target(
-                            profile.fallback, profile.fallback_for_alpn, negotiated_alpn)) {
-                        co_await trojan_in::relay_trojan_fallback(
-                            session, context, tls_stream, *target, std::move(probed.bytes), deadline);
-                    }
-                    fail(); co_return;
-                }
-                if (probed.accepted) {
-                    trojan_in::PrefixedTlsStream prefixed(tls_stream, std::move(probed.bytes));
-                    auto erased = trojan_in::TrojanInboundRef::from(prefixed);
-                    co_await trojan_in::serve_trojan_stream(
-                        session, context, policy, profile, erased, deadline, std::move(probed.accepted));
-                }
-                fail(); co_return;
-            }
             Incoming incoming(connection, profile.users);
             if (profile.transport) {
                 if (!co_await transport_detail::handshake_ws_or_hu(incoming.stream(), *profile.transport, deadline) ||
@@ -111,8 +91,16 @@ namespace relay {
                     fail(); co_return;
                 }
             }
-            auto erased = trojan_in::TrojanInboundRef::from(incoming);
-            co_await trojan_in::serve_trojan_stream(session, context, policy, profile, erased, deadline);
+            auto fallback = profile.transport ? nullptr : trojan_in::select_fallback_target(
+                profile.fallback, profile.fallback_for_alpn, negotiated_alpn);
+            auto accepted = co_await incoming.read_request(deadline, fallback != nullptr);
+            if (!session.closed && accepted) {
+                auto erased = trojan_in::TrojanInboundRef::from(incoming);
+                co_await trojan_in::serve_trojan_stream(session, context, policy, profile, erased, deadline, *accepted);
+            } else if (!session.closed && fallback && !incoming.buffered_prefix().empty()) {
+                co_await trojan_in::relay_trojan_fallback(
+                    session, context, incoming.stream(), *fallback, incoming.buffered_prefix(), deadline);
+            }
             fail();
         }
     }

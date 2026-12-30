@@ -25,6 +25,7 @@ extern "C" {
 #define NX_WRITE 2
 #define NX_MORE 3
 #define NX_WAIT 4
+#define NX_READ_PREFIX 6
 /* End an inbound handshake locally after emitting any response via NX_WRITE.
    Only allowed with NX_LOCAL_SERVICE. No outbound or route is created. */
 #define NX_FINISH 5
@@ -383,7 +384,8 @@ typedef struct nx_resource_v1 {
    returned state. On NX_READY count may expose decrypted early bytes in
    buffer[0..count). The host delivers these once before the next wire read.
    A successful open has exactly one destroy after all stream I/O drains.
-   interrupt is optional, idempotent, and must never free the state. */
+   interrupt is optional. A failed or cancelled handshake calls it once
+   before destroy. It must never free the state. */
 #define NX_TRANSPORT_ABI 1u
 typedef struct nx_transport_v1 {
     uint32_t version, size;
@@ -417,7 +419,11 @@ typedef struct nx_protocol_v3 {
     void *(*open)(const void *configuration);
     void (*close)(void *session);
     /* Start with empty input. NX_READ requests exactly *count bytes, NX_WRITE
-       sends *count bytes. NX_READY completes the handshake. A negative return
+       sends *count bytes. NX_READ_PREFIX preserves buffer[0..received) and
+       appends one nonempty read up to *count TOTAL bytes. The next callback
+       receives the accumulated size. Require received < *count <= capacity.
+       NX_READ starts over. NX_WRITE and NX_WAIT reset received to zero.
+       NX_READY completes the handshake. A negative return
        rejects it. The inbound fills destination, the outbound receives it.
        NX_WAIT requests *count milliseconds on the host event loop. It does
        not extend the handshake deadline. Resume with received=0 unless the

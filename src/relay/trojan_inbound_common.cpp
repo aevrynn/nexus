@@ -77,12 +77,11 @@ namespace relay::trojan_in {
 
     auto serve_trojan_stream(Session& session, corosio::io_context& context, rules::RouteProgram const& policy,
         TrojanInboundProfile const& profile, TrojanInboundRef& incoming, Clock::time_point deadline,
-        std::optional<trojan::detail::AcceptedRequest> pre_accepted)
+        trojan::detail::AcceptedRequest const& accepted)
         -> capy::task<> {
-        auto accepted = pre_accepted ? std::move(pre_accepted) : co_await incoming.read_request(deadline);
-        if (!accepted || session.closed || accepted->user >= profile.users.size()) co_return;
-        if (!profile.names.empty() && !session.admit_principal(profile.names[accepted->user])) co_return;
-        if (accepted->request.command == trojan::Command::udp) {
+        if (session.closed || accepted.user >= profile.users.size()) co_return;
+        if (!profile.names.empty() && !session.admit_principal(profile.names[accepted.user])) co_return;
+        if (accepted.request.command == trojan::Command::udp) {
             if (session.ordered_tcp && !session.ordered_tcp->udp) co_return;
             session.begin_traffic(TrafficProtocol::trojan_udp, 0);
             session.select_traffic_path(ConnectPath::datagrams);
@@ -97,7 +96,7 @@ namespace relay::trojan_in {
             catch (...) { session.close(); state.cancel(); throw; }
             co_return;
         }
-        auto const& destination = accepted->request.destination;
+        auto const& destination = accepted.request.destination;
         if (profile.multiplex && profile.multiplex->enabled && destination.family == trojan::Family::domain &&
             mux::sing::is_mux_destination(
                 std::string_view(reinterpret_cast<char const*>(destination.bytes.data()), destination.length),

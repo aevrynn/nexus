@@ -39,7 +39,7 @@ export namespace trojan::detail {
         Stream stream_;
         std::span<PasswordKey const> users_;
         UserTable const* user_table_ = nullptr;
-        std::array<std::uint8_t,4096> buffer_{};
+        std::array<std::uint8_t,4096> buffer_;
         std::size_t unread_off_=0, unread_end_=0;
         bool started_=false;
         using ReadTask = capy::task<std::expected<std::size_t,tls::detail::ByteStreamError>>;
@@ -69,33 +69,46 @@ export namespace trojan::detail {
             requires std::is_reference_v<Stream> : stream_(stream),users_(users) {}
         Inbound(Stream stream,UserTable const& table)
             requires std::is_reference_v<Stream> : stream_(stream),users_(table.users()),user_table_(&table) {}
-        ~Inbound() { crypto::cleanse(buffer_); }
+        ~Inbound() { crypto::cleanse(std::span(buffer_).first(unread_end_)); }
         auto stream() noexcept -> auto& { return stream_; }
-        auto read_request(tls::detail::ApplicationDeadline deadline={}) -> capy::task<std::optional<AcceptedRequest>> {
+        // On a rejected request the caller may replay the exact TLS prefix.
+        // Its lifetime is bounded by this stream, including during backend dial.
+        auto buffered_prefix() noexcept -> std::span<std::uint8_t> {
+            return std::span(buffer_).subspan(unread_off_, unread_end_ - unread_off_);
+        }
+        auto read_request(tls::detail::ApplicationDeadline deadline={}, bool fallback=false) -> capy::task<std::optional<AcceptedRequest>> {
             if (started_) co_return std::nullopt;
             started_=true;
             struct Guard {
                 Inbound& owner;
                 bool done=false;
-                ~Guard() { if (!done) { crypto::cleanse(owner.buffer_); owner.stream_.cancel(); } }
+                ~Guard() {
+                    if (!done) {
+                        crypto::cleanse(owner.buffer_);
+                        owner.unread_end_ = 0;
+                        owner.stream_.cancel();
+                    }
+                }
             } guard{*this};
-            std::size_t filled = 0;
-            for (;;) {
-                auto received = co_await stream_.read(std::span(buffer_).subspan(filled), deadline);
-                if (!received || !*received || *received > buffer_.size() - filled) co_return std::nullopt;
-                filled += *received;
-                auto header = parse_request(std::span(buffer_).first(filled));
+            while (unread_end_ < buffer_.size()) {
+                auto received = co_await stream_.read(std::span(buffer_).subspan(unread_end_), deadline);
+                if (!received || *received > buffer_.size() - unread_end_) co_return std::nullopt;
+                if (!*received) break;
+                unread_end_ += *received;
+                auto header = parse_request(std::span(buffer_).first(unread_end_));
                 if (header.status == Status::incomplete) continue;
-                if (header.status != Status::accepted) co_return std::nullopt;
+                if (header.status != Status::accepted) break;
                 auto user = user_table_ ? user_table_->authenticate(header.key) : authenticate(users_, header.key);
-                if (!user) co_return std::nullopt;
+                if (!user) break;
                 auto accepted = AcceptedRequest{header.request, *user};
                 unread_off_ = header.consumed;
-                unread_end_ = filled;
                 crypto::cleanse(std::span(buffer_).first(header.consumed));
+                if (unread_off_ == unread_end_) unread_off_ = unread_end_ = 0;
                 guard.done=true;
                 co_return accepted;
             }
+            guard.done = fallback && unread_end_ != 0;
+            co_return std::nullopt;
         }
         auto read(std::span<std::uint8_t> bytes,tls::detail::ApplicationDeadline deadline={}) -> ReadTask {
             if (bytes.empty()) return reject_empty();
