@@ -161,9 +161,9 @@ Shadowsocks、VLESS、TUIC 和 Hysteria 2 模块提供双向工厂，桌面与�
 
 `nxd-anytls.so` 提供 AnyTLS 双向工厂，`nxd-naive.so` 提供 Naive 出站与 HTTP/2 入站工厂，`nxd-masque.so` 提供 MASQUE 双向工厂，`nxd-tor.so` 提供 Tor 控制服务与出站。
 
-同一构建的 `nxd-snell.so` 提供 Snell v4/v6 出站与 v5/v6 入站，包括共享的重放检测。`nxd-ssh.so` 提供 SSH 出站，`nxd-shadowtls.so` 提供 ShadowTLS 入站和出站。`nxd-openconnect.so` 和 `nxd-openvpn.so` 分别提供 OpenConnect 和 OpenVPN 客户端会话。两个客户端都支持用户态出站和原始 IP 包收发。系统 TUN 的创建、路由更新和回收由宿主负责。OpenVPN 服务端与客户端共用 `nxd-openvpn.so` 中的控制通道、数据帧和会话实现。服务端监听、地址租赁与重协商也由模块处理。配置继续使用各自的协议名。桌面与服务共用同批次的 `nxd-*.so`。包管理器把服务模块安装到 `/usr/lib/nexus`，私有客户端和压缩包从可执行文件所在目录加载模块。这些发行模块按原生协议名加载，无需在 `libraries` 中声明。它们使用同一构建的内部接口，不能作为第三方 C ABI 插件混用。更新后需重启服务。
+同一构建的 `nxd-snell.so` 提供 Snell v4/v6 出站与 v5/v6 入站，包括共享的重放检测。`nxd-ssh.so` 提供 SSH 出站，`nxd-shadowtls.so` 提供 ShadowTLS 入站和出站。`nxd-openconnect.so` 和 `nxd-openvpn.so` 分别提供 OpenConnect 和 OpenVPN 客户端会话。两个客户端都支持用户态出站和原始 IP 包收发。系统 TUN 的创建、路由更新和回收由宿主负责。OpenVPN 服务端与客户端共用 `nxd-openvpn.so` 中的控制通道、数据帧和会话实现。服务端监听、地址租赁与重协商也由模块处理。配置继续使用各自的协议名。桌面与服务共用同批次的 `nxd-*.so`。包管理器把服务模块安装到 `/usr/lib/nexus`，私有客户端和压缩包从可执行文件所在目录加载模块。这些发行模块按原生协议名加载，无需在 `libraries` 中声明。它们目前使用同一构建的内部工厂，暂时不能作为第三方 C ABI 插件混用。该限制是迁移阶段的实现状态，不是长期接口设计。更新后需重启服务。
 
-这些随包模块直接使用同一构建的内部工厂和协程类型，与公共插件 ABI 分开。构建标记和动态符号在打包时校验，不可在不同主程序或版本之间交换。其他平台保留内置实现。
+这些随包模块直接使用同一构建的内部工厂和协程类型，与公共插件 ABI 分开。构建标记和动态符号在打包时校验，不可在不同主程序或版本之间交换。后续迁移会先把所需的 Host API 补齐，再让官方模块和第三方模块共同实现同一套 C ABI。不会保留两套协议语义或两套配置模型。其他平台在迁移完成前保留内置实现。
 
 ### 服务与原生数据报
 
