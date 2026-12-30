@@ -1,5 +1,7 @@
 import std;
 import shadowsocks.response;
+import shadowsocks.request;
+import shadowsocks.replay;
 import shadowsocks.frame;
 import shadowsocks.key;
 import shadowsocks.chunk;
@@ -17,6 +19,16 @@ int main() {
         std::array<std::uint8_t,32> key{},salt{},request{};
         for (std::size_t i=0;i<size;++i) { key[i]=i; request[i]=i+size; salt[i]=i+2*size; }
         auto k=std::span{key}.first(size); auto r=std::span{request}.first(size); auto s=std::span{salt}.first(size);
+        std::array<std::uint8_t,7> address{1,127,0,0,1,0,80};
+        auto req=s::encode_request(k,r,42,address,{},payload);
+        if (!req) return 19;
+        s::ReplayTable replay(8);
+        auto head=s::decode_request_prefix(k,req->wire,42,{},replay);
+        if (!head || head->consumed!=size+27) return 20;
+        auto body=std::span(req->wire).subspan(head->consumed);
+        auto decoded_req=s::decode_request_header(std::move(*head),body);
+        if (!decoded_req || !std::ranges::equal(decoded_req->header.address,address) ||
+            !std::ranges::equal(decoded_req->header.payload,payload)) return 21;
         auto encoded=s::encode_response(k,s,r,42,payload);
         auto vector=hex(size==16 ? "202122232425262728292a2b2c2d2e2fcfd439ccd5ae0bf118874d1521cc11d623310888444d4ba6dd1ab8510d804230fbc66b6e181eecc277da4f1fdf91cfb5bad2b83f5e5d619f652490cf99e9" : "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f6874e6d351a6d63ef4e5455e54edf8f6c233ea6c714db7b18bc0a4e65b4840528dd5be3b89a9e7f3a8a03547bc41a7954a4ff3d69c6209f17d800def3dffdad31c02d7aa67841d8ca0d6f239f170");
         if (!encoded || encoded->wire!=vector) return 1;
@@ -38,7 +50,9 @@ int main() {
         if (!max) return 11; auto p=s::decode_response_prefix(k,r,max->wire,42);
         if (!p || s::decode_response_payload(std::move(*p),std::span{max->wire}.subspan(2*size+27))->payload!=large) return 12;
         large.push_back(0); if (s::encode_response(k,s,r,42,large).error()!=s::ResponseError::invalid_payload) return 13;
-        auto zkey=s::SessionKey::derive(k,s); auto zhdr=s::make_fixed_header(true,42,0,r); auto zcipher=s::ChunkCipher::create(std::move(*zkey),true);
+        std::array<std::uint8_t,43> storage;
+        if (s::write_fixed_header(std::span(storage).first(10+size),true,42,0,r).error()!=s::HeaderError::invalid_length) return 18;
+        auto zkey=s::SessionKey::derive(k,s); auto zhdr=s::write_fixed_header(storage,true,42,0,r); auto zcipher=s::ChunkCipher::create(std::move(*zkey),true);
         auto zf=zcipher->process(*zhdr); auto zs=zcipher->process(std::span<std::uint8_t const>{});
         std::vector<std::uint8_t> zwire(s.begin(),s.end()); zwire.insert(zwire.end(),zf->begin(),zf->end()); zwire.insert(zwire.end(),zs->begin(),zs->end());
         auto zp=s::decode_response_prefix(k,r,zwire,42); if (!zp || zp->consumed!=2*size+27 || zp->payload_length!=0) return 14;

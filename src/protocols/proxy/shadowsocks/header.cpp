@@ -46,14 +46,17 @@ namespace shadowsocks {
         return RequestHeader{std::vector<std::uint8_t>(bytes.begin(),bytes.begin()+*size),
             std::vector<std::uint8_t>(bytes.begin()+start+padding,bytes.end())};
     }
-    auto make_fixed_header(bool response, std::uint64_t timestamp, std::uint16_t length,
-                           std::span<std::uint8_t const> request_salt) -> std::expected<std::vector<std::uint8_t>,HeaderError> {
+    auto write_fixed_header(std::span<std::uint8_t> storage, bool response, std::uint64_t timestamp, std::uint16_t length,
+                           std::span<std::uint8_t const> request_salt) -> std::expected<std::span<std::uint8_t const>,HeaderError> {
         if (!valid_salt(response,request_salt)) return std::unexpected(HeaderError::invalid_salt);
-        std::vector<std::uint8_t> result; result.reserve(11+request_salt.size()); result.push_back(response ? 1 : 0);
-        for (int shift=56;shift>=0;shift-=8) result.push_back(static_cast<std::uint8_t>(timestamp>>shift));
-        result.insert(result.end(),request_salt.begin(),request_salt.end());
-        result.push_back(static_cast<std::uint8_t>(length>>8)); result.push_back(static_cast<std::uint8_t>(length));
-        return result;
+        auto const size=11+request_salt.size();
+        if (storage.size()<size) return std::unexpected(HeaderError::invalid_length);
+        storage[0]=response ? 1 : 0;
+        for (unsigned i=0;i<8;++i) storage[1+i]=static_cast<std::uint8_t>(timestamp>>(56-8*i));
+        std::ranges::copy(request_salt,storage.begin()+9);
+        storage[size-2]=static_cast<std::uint8_t>(length>>8);
+        storage[size-1]=static_cast<std::uint8_t>(length);
+        return storage.first(size);
     }
     auto parse_fixed_header(std::span<std::uint8_t const> bytes, bool response, std::uint64_t now,
                             std::span<std::uint8_t const> request_salt) -> std::expected<FixedHeader,HeaderError> {

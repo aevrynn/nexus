@@ -22,7 +22,8 @@ namespace shadowsocks {
             return std::unexpected(RequestError::invalid_key_or_salt);
         auto variable=make_request_header(address,padding,payload);
         if (!variable) return std::unexpected(RequestError::invalid_header);
-        auto fixed=make_fixed_header(false,timestamp,static_cast<std::uint16_t>(variable->size()));
+        std::array<std::uint8_t,11> header_bytes;
+        auto fixed=write_fixed_header(header_bytes,false,timestamp,static_cast<std::uint16_t>(variable->size()));
         auto cipher=ChunkCipher::create(std::move(*key),true);
         if (!fixed || !cipher) return std::unexpected(RequestError::crypto);
         auto const first_size=fixed->size()+16;
@@ -60,9 +61,10 @@ namespace shadowsocks {
         if (!key) return std::unexpected(RequestError::invalid_key_or_salt);
         auto cipher=ChunkCipher::create(std::move(*key),false);
         if (!cipher) return std::unexpected(RequestError::crypto);
-        auto plaintext=cipher->process(input.subspan(encrypted_offset,27));
-        if (!plaintext) return std::unexpected(chunk_error(plaintext.error()));
-        auto fixed=parse_fixed_header(*plaintext,false,now);
+        std::array<std::uint8_t,11> plaintext;
+        auto written=cipher->process_to(input.subspan(encrypted_offset,27),plaintext);
+        if (!written) return std::unexpected(chunk_error(written.error()));
+        auto fixed=parse_fixed_header(std::span(plaintext).first(*written),false,now);
         if (!fixed) return std::unexpected(RequestError::invalid_header);
         auto admitted=monotonic_now ? replay.admit(salt,*monotonic_now,now) : replay.admit_current(salt,fixed->timestamp);
         if (!admitted) {
