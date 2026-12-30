@@ -210,30 +210,31 @@ export namespace anytls {
                     input=std::span<std::uint8_t const>(target.data(),*received);
                 }
                 while (!input.empty() && !closed_) {
+                    // This coroutine owns the input until dispatch completes, including
+                    // waits for queue space. Retain a payload only across socket reads.
+                    std::optional<Frame> frame;
                     if (decoder.at_boundary() && input.size()>=header_size) {
                         auto hdr=parse_header(input);
+                        if (!hdr) co_return capy::results<>{std::make_error_code(std::errc::protocol_error)};
                         auto const total=header_size+std::size_t(hdr->length);
                         if (input.size()>=total) {
-                            Frame direct{*hdr,input.subspan(header_size,hdr->length)};
-                            if (auto sync=try_dispatch_sync(direct)) {
-                                ++received_frames_;
-                                if (open_deadline_) { open_deadline_.reset(); controls_.set(); }
-                                if (!*sync) co_return capy::results<>{std::make_error_code(std::errc::protocol_error)};
-                                input=input.subspan(total);
-                                continue;
-                            }
+                            frame=Frame{*hdr,input.subspan(header_size,hdr->length)};
+                            input=input.subspan(total);
                         }
                     }
-                    auto fed=decoder.feed(input); input=input.subspan(fed.consumed);
-                    if (fed.status==Status::incomplete) break;
-                    auto frame=decoder.frame();
-                    if (fed.status!=Status::accepted || !frame) co_return capy::results<>{std::make_error_code(std::errc::protocol_error)};
+                    if (!frame) {
+                        auto fed=decoder.feed(input);
+                        input=input.subspan(fed.consumed);
+                        if (fed.status==Status::incomplete) break;
+                        frame=decoder.frame();
+                        if (!frame) co_return capy::results<>{std::make_error_code(std::errc::protocol_error)};
+                    }
                     ++received_frames_;
                     if (open_deadline_) { open_deadline_.reset(); controls_.set(); }
                     auto sync=try_dispatch_sync(*frame);
                     bool ok=sync ? *sync : co_await dispatch_async(*frame);
-                    if (!ok) co_return capy::results<>{std::make_error_code(std::errc::protocol_error)};
-                    if (!decoder.consume()) co_return capy::results<>{std::make_error_code(std::errc::protocol_error)};
+                    if (!ok || (!decoder.at_boundary() && !decoder.consume()))
+                        co_return capy::results<>{std::make_error_code(std::errc::protocol_error)};
                 }
             }
             co_return capy::results<>{closed_ ? std::error_code{} : std::make_error_code(std::errc::io_error)};

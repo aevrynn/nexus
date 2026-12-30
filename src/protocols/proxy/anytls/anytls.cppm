@@ -1,3 +1,6 @@
+module;
+#include "../../../../include/nexus/protocol_plugin.h"
+extern "C" const nx_protocol_v3* nx_builtin_anytls(void);
 export module anytls;
 export import net.datagram_frame;
 import std;
@@ -14,22 +17,67 @@ export namespace anytls {
     struct Header { Command command; std::uint32_t stream; std::uint16_t length; };
     struct Frame { Header header; std::span<std::uint8_t const> payload; };
     struct FeedResult { Status status=Status::incomplete; std::size_t consumed=0; };
-    inline auto parse_header(std::span<std::uint8_t const> input) noexcept -> std::optional<Header> {
-        if (input.size()<header_size) return {};
-        return Header{static_cast<Command>(input[0]),(std::uint32_t(input[1])<<24)|(std::uint32_t(input[2])<<16)|
-            (std::uint32_t(input[3])<<8)|input[4],static_cast<std::uint16_t>((std::uint16_t(input[5])<<8)|input[6])};
+    using MuxState = nx_mux_state;
+    inline auto frame_codec() noexcept -> nx_mux_frames_v1 const* {
+        static auto const* codec = []() -> nx_mux_frames_v1 const* {
+            auto api = nx_builtin_anytls();
+            if (!api || api->version != NX_PROTOCOL_ABI ||
+                !nx_protocol_v3_has(api, offsetof(nx_protocol_v3, mux), sizeof(api->mux)) ||
+                !(api->capabilities & NX_MUX_CODEC) || !nx_mux_valid(api->mux) ||
+                std::string_view(api->mux->name) != "anytls") return nullptr;
+            auto frames = api->mux->frames;
+            return frames && frames->header_bytes == header_size && frames->max_payload == max_payload ? frames : nullptr;
+        }();
+        return codec;
     }
-    inline auto append_header(std::vector<std::uint8_t>& output,Header header) -> void {
-        output.push_back(static_cast<std::uint8_t>(header.command));
-        for (auto shift:{24,16,8,0}) output.push_back(static_cast<std::uint8_t>(header.stream>>shift));
-        output.push_back(static_cast<std::uint8_t>(header.length>>8)); output.push_back(static_cast<std::uint8_t>(header.length));
+    inline auto parse_header(std::span<std::uint8_t const> input) noexcept -> std::optional<Header> {
+        nx_mux_frame frame;
+        auto codec = frame_codec();
+        if (!codec || codec->read(input.data(), input.size(), &frame) != NX_READY) return {};
+        return Header{static_cast<Command>(frame.command),frame.stream,frame.length};
+    }
+    inline auto append_header(std::vector<std::uint8_t>& output,Header header) -> bool {
+        nx_mux_frame frame{header.stream,header.length,static_cast<std::uint8_t>(header.command)};
+        auto codec = frame_codec();
+        auto pos = output.size();
+        if (!codec || output.max_size() - pos < header_size) return false;
+        output.resize(pos + header_size);
+        if (codec->write(&frame, output.data()+pos, header_size) == NX_READY) return true;
+        output.resize(pos);
+        return false;
+    }
+    inline auto pack_data(std::uint32_t id, std::span<std::uint8_t const> input,
+                          std::span<std::uint8_t> output) noexcept -> std::size_t {
+        auto codec = frame_codec();
+        std::size_t n = 0;
+        if (!codec || input.empty() || codec->pack(id, input.data(), input.size(), output.data(), output.size(), &n)
+            != NX_READY || n > output.size() || n < input.size() ||
+            n - input.size() != ((input.size()-1)/max_payload+1)*header_size) return 0;
+        return n;
+    }
+    enum class Admission { accepted, closed, exhausted, duplicate, full, invalid };
+    inline auto admit_stream(MuxState& state, std::size_t limit, std::uint32_t id) noexcept -> Admission {
+        auto codec = frame_codec();
+        if (!codec) return Admission::invalid;
+        switch (codec->admit(&state,limit,id)) {
+            case NX_READY: return Admission::accepted;
+            case NX_MUX_CLOSED: return Admission::closed;
+            case NX_MUX_EXHAUSTED: return Admission::exhausted;
+            case NX_MUX_DUPLICATE: return Admission::duplicate;
+            case NX_MUX_FULL: return Admission::full;
+            default: return Admission::invalid;
+        }
+    }
+    inline auto release_stream(MuxState& state) noexcept -> bool {
+        auto codec = frame_codec();
+        return codec && codec->release(&state) == NX_READY;
     }
     inline auto encode_frame(Command command,std::uint32_t stream,std::span<std::uint8_t const> payload={})
         -> std::expected<std::vector<std::uint8_t>,Status> {
         if (payload.size()>max_payload) return std::unexpected(Status::too_large);
         std::vector<std::uint8_t> output;
         output.reserve(header_size+payload.size());
-        append_header(output,{command,stream,static_cast<std::uint16_t>(payload.size())});
+        if (!append_header(output,{command,stream,static_cast<std::uint16_t>(payload.size())})) return std::unexpected(Status::closed);
         output.insert(output.end(),payload.begin(),payload.end()); return output;
     }
     // Exactly one retained frame. Its borrowed payload remains valid until
@@ -53,6 +101,7 @@ export namespace anytls {
             if (size_<header_size) return {Status::incomplete,consumed};
             if (!parsed_) {
                 parsed_=parse_header(header_);
+                if (!parsed_) return {status_=Status::closed,consumed};
                 if (parsed_->length>limit_) { status_=Status::too_large; return {status_,consumed}; }
                 payload_.reserve(parsed_->length);
             }

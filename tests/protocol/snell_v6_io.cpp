@@ -465,6 +465,13 @@ namespace {
 
     auto run_all(io::io_context& ctx, bool& ok) -> capy::task<> {
         ok = false;
+        if (!snell::filter_codec()) co_return;
+        snell::RecordState state;
+        std::array<std::uint8_t, 7> head{4, 0, 0, 0, 8, 0, 0};
+        if (!state.read(snell::Framing::shaped, head.data()) || state.body_size() != 8 || state.resume() ||
+            state.finish(7) || !state.pending() || !state.finish(8) || !state.resume() ||
+            !state.ready() || state.sequence() != 1) co_return;
+        if (state.read(snell::Framing::unshaped, head.data()) || state.resume() || state.ready()) co_return;
         for (auto mode : {snell::v6::Mode::default_shaped, snell::v6::Mode::unshaped, snell::v6::Mode::unsafe_raw}) {
             if (!co_await test_tcp_and_reuse_mode(mode)) co_return;
             if (!co_await test_udp_mode(mode)) co_return;

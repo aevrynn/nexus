@@ -14,7 +14,7 @@ import capy;
 import corosio;
 export namespace shadowsocks::detail {
     enum class StartError { invalid_input, random, timeout, transport, partial_write };
-    struct StartedRequest { std::vector<std::uint8_t> salt; ChunkCipher cipher; };
+    struct StartedRequest { KeyBytes salt; ChunkCipher cipher; };
     // One executor owns the socket. Input spans and the socket must live until completion.
     // Failure after submission cancels the socket; retain it until cancellation drains.
     template<class Socket>
@@ -47,7 +47,7 @@ export namespace shadowsocks::detail {
             written += n;
         }
         guard.done=true;
-        co_return StartedRequest{std::vector<std::uint8_t>(salt_span.begin(),salt_span.end()),std::move(request->cipher)};
+        co_return StartedRequest{KeyBytes(salt_span.begin(),salt_span.end()),std::move(request->cipher)};
     }
     enum class SendError { invalid_frame, timeout, transport };
     // Single writer; keep the socket, encoder and payload alive until completion.

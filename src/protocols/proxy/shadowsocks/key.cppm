@@ -1,7 +1,9 @@
 export module shadowsocks.key;
 import std;
+import containers.inplace_vector;
 import boringssl;
 export namespace shadowsocks {
+    using KeyBytes=containers::inplace_vector<std::uint8_t,32>;
     enum class CipherMethod : std::uint8_t { aes, chacha20 };
     [[nodiscard]] auto transform_aes_block(std::span<std::uint8_t const> key,
         std::span<std::uint8_t const,16> block,bool encrypt) noexcept -> std::optional<std::array<std::uint8_t,16>>;

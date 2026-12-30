@@ -6,6 +6,7 @@ import config;
 import rulefile;
 import crypto;
 import shadowtls.v3;
+import shadowtls.codec;
 import shadowtls.stream;
 import tls.profiles;
 import tls.fingerprint;
@@ -173,6 +174,7 @@ namespace relay {
         std::string_view server_name, std::string_view ca_file, TlsKeyExchange exchange,
         std::optional<std::size_t> bootstrap, std::uint32_t timeout_ms, TcpSocketOptions options,
         TlsFingerprint fingerprint, bool strict_tls13, std::span<std::array<std::uint8_t,32> const> pins) -> std::expected<TunnelFactory, std::string> {
+        if (!shadowtls::filter_codec()) return std::unexpected("invalid ShadowTLS filter ABI");
         if (host.empty() || host.size() > 253 || !port || !timeout_ms || timeout_ms > 3600000 || !options.valid())
             return std::unexpected("invalid ShadowTLS outbound options");
         auto pass = rulefile::read_password_file(password_file);

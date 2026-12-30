@@ -64,7 +64,7 @@ vless = { implies = ["vless-client", "net-core/xhttp"], sources = [
     "proxy/vless/xudp/server_activity_wait_other.cppm", "proxy/vless/xudp/server_io.cppm",
 ] }
 snell = { implies = ["stream-datagrams", "net-core/unified-stream"], sources = [
-    "proxy/snell/http_obfs.cppm", "proxy/snell/http_obfs.cpp", "proxy/snell/tls_obfs.cppm", "proxy/snell/tls_obfs.cpp",
+    "proxy/snell/codec.c", "proxy/snell/codec.cppm", "proxy/snell/http_obfs.cppm", "proxy/snell/http_obfs.cpp", "proxy/snell/tls_obfs.cppm", "proxy/snell/tls_obfs.cpp",
     "proxy/snell/record.cppm", "proxy/snell/users.cppm", "proxy/snell/kdf.cppm", "proxy/snell/cipher.cppm",
     "proxy/snell/async_record.cppm", "proxy/snell/packet.cppm", "proxy/snell/async_packet.cppm", "proxy/snell/replay.cppm",
     "proxy/snell/server_start.cppm", "proxy/snell/server_reply.cppm", "proxy/snell/server_stream.cppm", "proxy/snell/owner.cppm",
@@ -136,7 +136,7 @@ ss2022 = { implies = ["ss2022-client"], sources = [
     "proxy/shadowsocks/udp_relay.cppm", "proxy/shadowsocks/udp_relay.cpp", "proxy/shadowsocks/udp_dispatch.cppm", "proxy/shadowsocks/udp_dispatch.cpp",
     "proxy/shadowsocks/udp_sessions.cppm", "proxy/shadowsocks/udp_sessions.cpp",
 ] }
-shadowtls = { sources = ["proxy/shadowtls/v3.cppm", "proxy/shadowtls/v3.cpp"] }
+shadowtls = { sources = ["proxy/shadowtls/codec.c", "proxy/shadowtls/codec.cppm", "proxy/shadowtls/v3.cppm", "proxy/shadowtls/v3.cpp"] }
 shadowtls-runtime = { implies = ["shadowtls", "net-core/tls"], sources = ["proxy/shadowtls/stream.cppm"] }
 
 tuic-core = { implies = ["net-core/tls"], sources = ["proxy/tuic/wire.cppm", "proxy/tuic/wire.cpp"] }
@@ -190,12 +190,12 @@ sources = [
     "proxy/socks5/udp_tunnel_authorization.cppm",
     "proxy/uot/uot.cppm", "proxy/uot/uot.cpp",
     "proxy/trojan/trojan.cppm", "proxy/trojan/codec.c",
-    "proxy/anytls/anytls.cppm", "proxy/anytls/settings.cppm", "proxy/anytls/padding.cppm",
+    "proxy/anytls/codec.c", "proxy/anytls/anytls.cppm", "proxy/anytls/settings.cppm", "proxy/anytls/padding.cppm",
     "proxy/anytls/pool.cppm", "proxy/anytls/streams.cppm",
     "vpn/wireguard/wireguard.cppm", "vpn/wireguard/blake2s.cppm",
     "vpn/openvpn/types.cppm", "vpn/openvpn/ovpn_parser.cppm", "vpn/openvpn/ovpn_parser.cpp",
     "proxy/vless/vision/vision.cppm", "proxy/vless/vision/vision.cpp",
-    "proxy/vless/vless.cppm", "proxy/vless/vless.cpp",
+    "proxy/vless/codec.c", "proxy/vless/vless.cppm", "proxy/vless/vless.cpp",
     "proxy/vless/xudp/xudp.cppm", "proxy/vless/xudp/xudp.cpp",
     "proxy/vless/xudp/client_sessions.cppm", "proxy/vless/xudp/client_io.cppm",
 ]

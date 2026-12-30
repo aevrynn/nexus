@@ -32,20 +32,6 @@ namespace shadowsocks {
             }
             return total;
         }
-        auto seal_aes_identities(std::span<std::uint8_t const> psk,std::span<std::uint8_t const,16> header,
-            std::span<std::array<std::uint8_t,32> const> identities,std::uint8_t* out) noexcept -> std::optional<std::size_t> {
-            std::size_t pos=16;
-            for (std::size_t i=0;i<identities.size();++i) {
-                auto next=i+1==identities.size() ? psk : std::span(identities[i+1]).first(psk.size());
-                auto hash=identity_hash(next);
-                for (std::size_t j=0;j<hash.size();++j) hash[j]^=header[j];
-                auto block=transform_aes_block(std::span(identities[i]).first(psk.size()),hash,true);
-                if (!block) return std::nullopt;
-                std::memcpy(out+pos,block->data(),16);
-                pos+=16;
-            }
-            return pos;
-        }
         auto open_chacha_into(crypto::AeadContext const& ctx,std::span<std::uint8_t const> packet,
             std::span<std::uint8_t> body_output) noexcept -> std::expected<UdpOpened,UdpCipherError> {
             auto const plain_len=packet.size()-40;
@@ -167,10 +153,11 @@ namespace shadowsocks {
             if (!encrypted) return std::unexpected(UdpCipherError::crypto);
             std::memcpy(output.data(),encrypted->data(),16);
         }
-        auto pos=seal_aes_identities(psk,header,identities,output.data());
-        if (!pos) return std::unexpected(UdpCipherError::crypto);
+        auto pos=16+identities.size()*16;
+        if (!identities.empty() && !write_identities(psk,identities,{},header.data(),output.subspan(16,pos-16)))
+            return std::unexpected(UdpCipherError::crypto);
         auto seal=[&](crypto::AeadContext const& ctx) -> std::expected<std::size_t,UdpCipherError> {
-            auto dest=output.subspan(*pos,total-*pos);
+            auto dest=output.subspan(pos,total-pos);
             auto nonce=header.subspan<4,12>();
             auto sealed=framing.empty() ? ctx.seal_to(dest,nonce,payload)
                                         : ctx.seal_scatter_to(dest,nonce,framing,payload);

@@ -6,7 +6,7 @@ import re
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
-HEADERS = ("core_c_api.h", "protocol_buffer.h", "protocol_datagram.h",
+HEADERS = ("core_c_api.h", "protocol_buffer.h", "protocol_datagram.h", "protocol_mux.h", "protocol_filter.h",
            "protocol_plugin.h", "protocol_runtime.h", "protocol_plugin.hpp")
 
 

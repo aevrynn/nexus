@@ -5,6 +5,7 @@ import rules;
 import rulefile;
 import crypto;
 import shadowtls.v3;
+import shadowtls.codec;
 import shadowtls.stream;
 import relay.stream_relay;
 import platform.socket_options;
@@ -205,6 +206,7 @@ namespace relay {
         bool strict_tls13,
         std::span<std::pair<std::string, config::FallbackTarget> const> handshake_for_server_name,
         std::string_view wildcard_sni) -> std::expected<InboundFactory, std::string> {
+        if (!shadowtls::filter_codec()) return std::unexpected("invalid ShadowTLS filter ABI");
         if (handshake_host.empty() || !handshake_port || target_host.empty() || !target_port ||
             password_files.empty() || (!names.empty() && names.size() != password_files.size()))
             return std::unexpected("invalid ShadowTLS inbound configuration");

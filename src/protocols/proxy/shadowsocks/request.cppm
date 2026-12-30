@@ -12,13 +12,13 @@ export namespace shadowsocks {
     };
     struct RequestPrefix {
         ChunkCipher cipher; // Fixed header has consumed the first nonce.
-        std::vector<std::uint8_t> salt;
+        KeyBytes salt;
         std::size_t header_length;
         std::size_t consumed;
     };
     struct DecodedRequest {
         ChunkCipher cipher;
-        std::vector<std::uint8_t> salt;
+        KeyBytes salt;
         RequestHeader header;
     };
     // Caller must generate a fresh random salt and send the returned wire in one socket write.

@@ -37,7 +37,7 @@ export namespace anytls {
             scratch_.clear();
             auto const total=header_size+payload.size();
             if (scratch_.capacity()<total) scratch_.reserve(total);
-            append_header(scratch_,{command,id,static_cast<std::uint16_t>(payload.size())});
+            if (!append_header(scratch_,{command,id,static_cast<std::uint16_t>(payload.size())})) return false;
             scratch_.insert(scratch_.end(),payload.begin(),payload.end());
             return true;
         }
@@ -163,21 +163,8 @@ export namespace anytls {
                     auto* dst = batch_buf.get();
                     while (!input.empty()) {
                         auto const batch = std::min(input.size(), kMaxBatchPayload);
-                        std::size_t out_len = 0, packed = 0;
-                        while (packed < batch) {
-                            auto const chunk = input.subspan(packed, std::min(batch - packed, max_payload));
-                            auto const len = static_cast<std::uint16_t>(chunk.size());
-                            dst[out_len] = static_cast<std::uint8_t>(Command::push);
-                            dst[out_len + 1] = static_cast<std::uint8_t>(id >> 24);
-                            dst[out_len + 2] = static_cast<std::uint8_t>(id >> 16);
-                            dst[out_len + 3] = static_cast<std::uint8_t>(id >> 8);
-                            dst[out_len + 4] = static_cast<std::uint8_t>(id);
-                            dst[out_len + 5] = static_cast<std::uint8_t>(len >> 8);
-                            dst[out_len + 6] = static_cast<std::uint8_t>(len);
-                            std::memcpy(dst + out_len + header_size, chunk.data(), chunk.size());
-                            out_len += header_size + chunk.size();
-                            packed += chunk.size();
-                        }
+                        auto out_len = pack_data(id, input.first(batch), {dst, tls::detail::TlsIoBuffer::size});
+                        if (!out_len) co_return false;
                         if (!co_await write(std::span<std::uint8_t const>(dst, out_len), deadline)) co_return false;
                         input = input.subspan(batch);
                     }

@@ -94,6 +94,16 @@ int main() {
     library = tmp / "native.so"
     run(os.environ.get("CC", "cc"), "-std=c11", *flags, "-shared", "-fPIC",
         ROOT / "tests/fixtures/protocol_plugin.c", "-o", library)
+    # The standalone mux and filter tables use only SDK definitions and libc, even
+    # when the distribution also links its transport into the same module.
+    for name in ("anytls", "vless", "snell", "shadowtls"):
+        kind = "mux" if name in ("anytls", "vless") else "filter"
+        source = tmp / f"{name}_codec.c"
+        shutil.copyfile(ROOT / f"src/protocols/proxy/{name}/codec.c", source)
+        check = tmp / f"{kind}_{name}"
+        run(os.environ.get("CC", "cc"), "-std=c11", *flags,
+            ROOT / f"tests/fixtures/protocol_{kind}.c", source, "-o", check)
+        run(check)
     # Build the official codec from a clean directory with the extracted SDK.
     # Its sole entry is public and the host must reject a different descriptor.
     if host.with_name("nxd-trojan.so").is_file():

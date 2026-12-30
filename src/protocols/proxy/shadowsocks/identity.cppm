@@ -3,6 +3,7 @@ import std;
 import crypto;
 import blake3;
 import shadowsocks.key;
+import shadowsocks.codec;
 
 export namespace shadowsocks {
     using IdentityBlock=std::array<std::uint8_t,16>;
@@ -12,6 +13,10 @@ export namespace shadowsocks {
     [[nodiscard]] auto tcp_identity(std::span<std::uint8_t const> identity_key,
         std::span<std::uint8_t const> salt,std::span<std::uint8_t const,16> block,bool encrypt) noexcept
         -> std::optional<IdentityBlock>;
+    // TCP uses the request salt. UDP supplies the separate header as a mask.
+    [[nodiscard]] auto write_identities(std::span<std::uint8_t const> psk,
+        std::span<std::array<std::uint8_t,32> const> keys, std::span<std::uint8_t const> salt,
+        std::uint8_t const* mask,std::span<std::uint8_t> out) -> bool;
     struct UdpIdentity {
         IdentityBlock header;
         IdentityBlock user_hash;
@@ -55,6 +60,31 @@ namespace shadowsocks {
         auto subkey=std::span(key.value).first(identity_key.size());
         blake3::blake3_hasher_finalize(&hash.value,subkey.data(),subkey.size());
         return transform_aes_block(subkey,block,encrypt);
+    }
+
+    auto write_identities(std::span<std::uint8_t const> psk,
+        std::span<std::array<std::uint8_t,32> const> keys, std::span<std::uint8_t const> salt,
+        std::uint8_t const* mask,std::span<std::uint8_t> out) -> bool {
+        if (keys.empty()) return true;
+        auto const& api=session_codec();
+        if (!api || (psk.size()!=16 && psk.size()!=32) || keys.size()>out.size()/16) return false;
+        struct Chain {
+            std::span<std::uint8_t const> psk,salt;
+            std::span<std::array<std::uint8_t,32> const> keys;
+        } chain{psk,salt,keys};
+        return (*api)->channel->identities(keys.size(),mask,out.data(),out.size(),
+            [](void* ctx,std::size_t i,std::uint8_t const* mask,std::uint8_t* dest) noexcept {
+                auto& c=*static_cast<Chain*>(ctx);
+                if (i>=c.keys.size()) return -1;
+                auto key=std::span(c.keys[i]).first(c.psk.size());
+                auto next=i+1==c.keys.size() ? c.psk : std::span(c.keys[i+1]).first(c.psk.size());
+                auto hash=identity_hash(next);
+                if (mask) for (std::size_t j=0;j<hash.size();++j) hash[j]^=mask[j];
+                auto block=mask ? transform_aes_block(key,hash,true) : tcp_identity(key,c.salt,hash,true);
+                if (!block) return -1;
+                std::memcpy(dest,block->data(),block->size());
+                return 0;
+            },&chain)==0;
     }
 
     auto open_udp_identity(std::span<std::uint8_t const> identity_key,

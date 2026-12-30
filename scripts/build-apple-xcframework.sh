@@ -133,6 +133,8 @@ framework module NexusCoreC {
     header "protocol_plugin.h"
     header "protocol_buffer.h"
     header "protocol_datagram.h"
+    header "protocol_mux.h"
+    header "protocol_filter.h"
     header "protocol_runtime.h"
     export *
 }

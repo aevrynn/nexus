@@ -1,11 +1,40 @@
 #include <assert.h>
 #include <nexus/protocol_plugin.h>
 #include <string.h>
+static int observe(void *ctx, const uint8_t nonce[12], const uint8_t *input, size_t length,
+                   uint8_t *output, size_t size) {
+    unsigned *calls = ctx;
+    assert(nonce[0] == (uint8_t)*calls && nonce[1] == (uint8_t)(*calls >> 8));
+    ++*calls;
+    assert(size == length + 16);
+    if (length) memcpy(output, input, length);
+    memset(output + length, 0, 16);
+    return 0;
+}
+
+static void check_channel(const nx_channel_v1 *api) {
+    assert(nx_channel_valid(api));
+    nx_channel_v1 short_api = *api;
+    short_api.size = offsetof(nx_channel_v1, begin);
+    assert(!nx_channel_valid(&short_api));
+    nx_channel_state state = {.version = NX_CHANNEL_ABI, .size = sizeof(state)};
+    unsigned calls = 0;
+    uint8_t input[2] = {1, 2}, output[36];
+    assert(!api->start(&state, &calls, observe, 1));
+    assert(api->start(&state, &calls, observe, 1) == NX_SESSION_BINDING);
+    for (unsigned i = 0; i < 130; ++i)
+        assert(!api->frame(&state, input, sizeof(input), output, sizeof(output)));
+    assert(calls == 260);
+    assert(api->frame(&state, input, sizeof(input), output, sizeof(output)-1) == NX_SESSION_LENGTH);
+    assert(api->frame(&state, input, sizeof(input), output, sizeof(output)) == NX_SESSION_CLOSED);
+    assert(calls == 260);
+}
 int main(void) {
     const nx_protocol_v3 *p = nexus_protocol();
     assert(p && p->version == NX_PROTOCOL_ABI && (p->capabilities & NX_SESSION_CODEC));
     const nx_session_v1 *codec = p->session_codec;
     assert(nx_session_valid(codec));
+    check_channel(codec->channel);
     nx_session_v1 short_table = *codec;
     short_table.size = offsetof(nx_session_v1, read_packet);
     assert(!nx_session_valid(&short_table));

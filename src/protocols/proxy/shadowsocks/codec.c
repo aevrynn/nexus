@@ -118,14 +118,127 @@ static int read_packet(const uint8_t *header, const uint8_t *body, size_t size, 
     return NX_READY;
 }
 
+static int start_channel(nx_channel_state *s, void *key, nx_channel_apply apply, int sealing) {
+    if (!s || s->version != NX_CHANNEL_ABI || s->size < sizeof(*s) || !key || !apply ||
+        s->active || s->key || (sealing != 0 && sealing != 1)) return NX_SESSION_BINDING;
+    s->key = key;
+    s->apply = apply;
+    memset(s->nonce,0,sizeof(s->nonce));
+    s->sealing = (uint8_t)sealing;
+    s->active = 1;
+    return NX_READY;
+}
+
+static int fail_channel(nx_channel_state *s, int error) {
+    if (s) s->active = 0;
+    return error;
+}
+
+static int process_chunk(nx_channel_state *s, const uint8_t *in, size_t n, uint8_t *out, size_t capacity) {
+    if (!s || !s->active) return NX_SESSION_CLOSED;
+    s->active = 0;
+    if ((!in && n) || (s->sealing ? n > 65535 : (n < 16 || n > 65551))) return NX_SESSION_LENGTH;
+    size_t need = s->sealing ? n+16 : n-16;
+    if (capacity < need || (!out && need)) return NX_SESSION_LENGTH;
+    int rc = s->apply(s->key,s->nonce,in,n,out,need);
+    if (rc) return rc;
+    for (size_t i=0; i<sizeof(s->nonce); ++i) {
+        if (++s->nonce[i]) { s->active = 1; break; }
+    }
+    return NX_READY;
+}
+
+static int encode_frame(nx_channel_state *s, const uint8_t *in, size_t n, uint8_t *out, size_t capacity) {
+    if (!s || !s->active) return NX_SESSION_CLOSED;
+    if (!s->sealing || !out || n > 65535 || capacity < n+34) return fail_channel(s,NX_SESSION_LENGTH);
+    const uint8_t length[2] = {(uint8_t)(n>>8),(uint8_t)n};
+    int rc = process_chunk(s,length,2,out,18);
+    return rc ? rc : process_chunk(s,in,n,out+18,n+16);
+}
+
+static int decode_length(void *state, const uint8_t *header, size_t *body, size_t *plain) {
+    nx_channel_state *s = state;
+    if (!s || s->sealing || !body || !plain) return fail_channel(s,NX_SESSION_BINDING);
+    uint8_t bytes[2];
+    int rc = process_chunk(s,header,18,bytes,2);
+    if (rc) return rc;
+    *plain = (bytes[0]<<8) | bytes[1];
+    *body = *plain + 16;
+    return NX_READY;
+}
+
+static int decode_body(void *state, const uint8_t *body, size_t n, uint8_t *plain, size_t size) {
+    nx_channel_state *s = state;
+    if (!s || s->sealing || size > 65535 || n != size+16) return fail_channel(s,NX_SESSION_LENGTH);
+    return process_chunk(s,body,n,plain,size);
+}
+
+static int begin_channel(nx_channel_state *s, uint8_t *out, size_t size, uint64_t time,
+                         const uint8_t *binding, size_t n, const uint8_t *addr, size_t a,
+                         const uint8_t *pad, size_t p, const uint8_t *payload, size_t d) {
+    if (!s || !s->active) return NX_SESSION_CLOSED;
+    if (!s->sealing || !out || (n && n!=16 && n!=32) || size<43+n || size-43-n>65535)
+        return fail_channel(s,NX_SESSION_LENGTH);
+    size_t length=size-43-n;
+    if (n && (a || p || !d || d!=length || !payload)) return fail_channel(s,NX_SESSION_LENGTH);
+    int rc=write_fixed(out,11+n,n!=0,time,(uint16_t)length,binding,n);
+    if (rc) return fail_channel(s,rc);
+    rc=process_chunk(s,out,11+n,out,27+n);
+    if (rc) return rc;
+    uint8_t *second=out+27+n;
+    if (!n) {
+        rc=write_request(second,length,addr,a,pad,p,payload,d);
+        if (rc) {
+            memset(second,0,length);
+            return fail_channel(s,rc);
+        }
+        payload=second;
+    }
+    rc=process_chunk(s,payload,length,second,length+16);
+    if (rc) memset(second,0,length);
+    return rc;
+}
+
+static int accept_prefix(nx_channel_state *s, const uint8_t *input, size_t length,
+                         int response, uint64_t now, size_t n, uint8_t *binding,
+                         uint16_t *next_length, nx_replay_admit admit, void *context) {
+    if (!s || s->sealing || !next_length || (response ? (!binding || (n!=16 && n!=32)) : (n || !admit)))
+        return fail_channel(s,NX_SESSION_BINDING);
+    if (length != 27+n) return fail_channel(s,NX_SESSION_LENGTH);
+    uint8_t header[43];
+    int rc = process_chunk(s,input,length,header,sizeof(header));
+    if (rc) return rc;
+    uint64_t time;
+    rc = read_prefix(header,11+n,response,now,n,&time,next_length);
+    if (rc) return fail_channel(s,rc);
+    if (response) memcpy(binding,header+9,n);
+    else if (admit(context,time)) return fail_channel(s,NX_SESSION_REPLAY);
+    return NX_READY;
+}
+
+static int identities(size_t count, const uint8_t *mask, uint8_t *output, size_t capacity,
+                      nx_identity_transform transform, void *context) {
+    if (count>8 || count>capacity/16 || (count && (!transform || !output))) return NX_SESSION_LENGTH;
+    for (size_t i=0; i<count; ++i)
+        if (transform(context,i,mask,output+16*i)) return NX_SESSION_BACKEND;
+    return NX_READY;
+}
+
 #ifdef NEXUS_BUILTIN_CODECS
 const nx_protocol_v3 *nx_builtin_shadowsocks(void) {
 #else
 NX_PROTOCOL_EXPORT const nx_protocol_v3 *nexus_protocol(void) {
 #endif
+    static const nx_record_v1 records = {
+        NX_RECORD_ABI, sizeof(nx_record_v1), 18, 65551, 65535, decode_length, decode_body
+    };
+    static const nx_channel_v1 channel = {
+        NX_CHANNEL_ABI, sizeof(nx_channel_v1), start_channel, process_chunk, encode_frame,
+        accept_prefix, identities, &records, begin_channel
+    };
     static const nx_session_v1 codec = {
         NX_SESSION_ABI, sizeof(nx_session_v1), "shadowsocks-2022",
-        write_fixed, read_fixed, write_request, read_request, write_packet, read_packet
+        write_fixed, read_fixed, write_request, read_request, write_packet, read_packet, &channel
     };
     static const nx_protocol_v3 api = {
         .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v3),

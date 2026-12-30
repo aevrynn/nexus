@@ -276,6 +276,7 @@ namespace relay {
     auto make_anytls_factory(std::string_view host,std::uint16_t port,std::string_view password_file,std::string_view server_name,
         std::string_view ca_file,TlsKeyExchange exchange,std::optional<std::size_t> bootstrap,std::uint32_t timeout,TcpSocketOptions options,AnyTlsOptions pool_options,bool fast_open,TlsFingerprint fingerprint,std::optional<std::uint16_t> record_size_limit,std::span<std::array<std::uint8_t,32> const> pins,std::optional<HttpUpgradeTransport> transport,std::optional<GrpcTransport> grpc_cfg,QuicEchOptions const& ech,bool dns_available,config::OutboundTlsFragment const& tls_fragment,std::span<std::string const> custom_alpn,std::optional<net::finalmask::Config> finalmask)
         -> std::expected<TunnelFactory,std::string> {
+        if (!anytls::frame_codec()) return std::unexpected("invalid AnyTLS multiplexing ABI");
         auto pool=pool_options;
         if (host.empty() || host.size()>253 || !port || std::ranges::any_of(host,[](unsigned char c) { return c<33 || c>126; }) ||
             !timeout || timeout>3600000 || !options.valid() || !pool.valid()) return std::unexpected("invalid AnyTLS dial options");

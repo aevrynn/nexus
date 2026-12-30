@@ -74,6 +74,7 @@ namespace relay {
         -> std::expected<InboundFactory, std::string>;
 
     auto make_snell_factory(config::SnellOutbound const& cfg) -> std::expected<TunnelFactory, std::string> {
+        if (!snell::filter_codec()) return std::unexpected("invalid Snell filter ABI");
         if (cfg.host.empty() || cfg.host.size() > 253 || !cfg.port ||
             !cfg.connect_timeout_ms || cfg.connect_timeout_ms > 3600000 || !cfg.tcp_options.valid())
             return std::unexpected("invalid Snell dial options");
@@ -84,6 +85,7 @@ namespace relay {
 
     auto make_snell_inbound_factory(config::SnellInbound const& cfg, std::shared_ptr<SnellReplayRegistry> registry)
         -> std::expected<InboundFactory, std::string> {
+        if (!snell::filter_codec()) return std::unexpected("invalid Snell filter ABI");
         if (!cfg.replay_window_seconds || cfg.replay_window_seconds > 86400)
             return std::unexpected("invalid Snell replay window");
         if (cfg.replay_cache_capacity && ((*cfg.replay_cache_capacity > 0 && *cfg.replay_cache_capacity < 16) ||

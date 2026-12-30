@@ -90,6 +90,8 @@ install -Dm0644 "%{repo_root}/include/nexus/core_c_api.h" "%{buildroot}/usr/incl
 install -Dm0644 "%{repo_root}/include/nexus/protocol_plugin.h" "%{buildroot}/usr/include/nexus/protocol_plugin.h"
 install -Dm0644 "%{repo_root}/include/nexus/protocol_buffer.h" "%{buildroot}/usr/include/nexus/protocol_buffer.h"
 install -Dm0644 "%{repo_root}/include/nexus/protocol_datagram.h" "%{buildroot}/usr/include/nexus/protocol_datagram.h"
+install -Dm0644 "%{repo_root}/include/nexus/protocol_mux.h" "%{buildroot}/usr/include/nexus/protocol_mux.h"
+install -Dm0644 "%{repo_root}/include/nexus/protocol_filter.h" "%{buildroot}/usr/include/nexus/protocol_filter.h"
 install -Dm0644 "%{repo_root}/include/nexus/protocol_runtime.h" "%{buildroot}/usr/include/nexus/protocol_runtime.h"
 install -Dm0644 "%{repo_root}/packaging/systemd/nxd.service" "%{buildroot}/usr/lib/systemd/system/nxd.service"
 install -Dm0644 "%{repo_root}/packaging/systemd/nxd@.service" "%{buildroot}/usr/lib/systemd/system/nxd@.service"
@@ -142,6 +144,8 @@ fi
 /usr/include/nexus/protocol_plugin.h
 /usr/include/nexus/protocol_buffer.h
 /usr/include/nexus/protocol_datagram.h
+/usr/include/nexus/protocol_mux.h
+/usr/include/nexus/protocol_filter.h
 /usr/include/nexus/protocol_runtime.h
 /usr/lib/systemd/system/nxd.service
 /usr/lib/systemd/system/nxd@.service

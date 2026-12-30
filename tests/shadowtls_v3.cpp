@@ -1,6 +1,7 @@
 import std;
 import crypto;
 import shadowtls.v3;
+import shadowtls.codec;
 
 namespace st = shadowtls;
 namespace c = ::crypto;
@@ -125,6 +126,7 @@ int main() {
     if (!unmasked || *unmasked != real_server_app) return 7;
 
     // 4. Cutover and bidirectional chained HMAC VerifiedStream roundtrip (incl. >16 KiB multi-record).
+    if (!st::filter_codec()) return 90;
     auto client_stream = st::VerifiedStream::create(st::StreamRole::client, pass, server_random, std::move(*unmasker).take_hmac(), false);
     auto server_stream = st::VerifiedStream::create(st::StreamRole::server, pass, server_random, {}, true);
     if (!client_stream || !server_stream) return 8;
@@ -149,9 +151,16 @@ int main() {
     if (req_records.size() != 2) return 13;
 
     std::vector<std::uint8_t> received_req;
+    auto malformed = req_records[0];
+    malformed[4] ^= 1;
+    if (server_stream->accept_cutover_record(malformed).status != st::VerifiedStream::DecodeStatus::ignored_handshake)
+        return 91;
     auto first = server_stream->accept_cutover_record(req_records[0]);
     if (first.status != st::VerifiedStream::DecodeStatus::payload) return 14;
     received_req.insert(received_req.end(), first.payload.begin(), first.payload.end());
+    malformed = req_records[1];
+    malformed[4] ^= 1;
+    if (server_stream->decode(malformed).status != st::VerifiedStream::DecodeStatus::malformed) return 92;
     auto second = server_stream->decode(req_records[1]);
     if (second.status != st::VerifiedStream::DecodeStatus::payload) return 15;
     received_req.insert(received_req.end(), second.payload.begin(), second.payload.end());

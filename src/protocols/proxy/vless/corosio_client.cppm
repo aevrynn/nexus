@@ -133,6 +133,7 @@ export namespace vless::detail {
             -> capy::task<std::expected<void,ClientError>> {
             if (vision!=Vision || (state_!=State::initial && state_!=State::transport_ready) || writing_) co_return std::unexpected(ClientError::state);
             auto header=encode_mux_request(user,Vision);
+            if (header.empty()) co_return std::unexpected(ClientError::invalid_request);
             state_=State::sending_header; writing_=true; OperationGuard guard{*this,writing_};
             if constexpr (Vision) {
                 if (!co_await connection_->send_all(header,deadline)) co_return fail(ClientError::tls);

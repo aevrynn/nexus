@@ -108,6 +108,8 @@ if [[ -n "$CORE_BIN" && "$ONLY" != desktop ]]; then
     install -m 0644 "$ROOT/include/nexus/protocol_plugin.h" "$P/include/nexus/protocol_plugin.h"
     install -m 0644 "$ROOT/include/nexus/protocol_buffer.h" "$P/include/nexus/protocol_buffer.h"
     install -m 0644 "$ROOT/include/nexus/protocol_datagram.h" "$P/include/nexus/protocol_datagram.h"
+    install -m 0644 "$ROOT/include/nexus/protocol_mux.h" "$P/include/nexus/protocol_mux.h"
+    install -m 0644 "$ROOT/include/nexus/protocol_filter.h" "$P/include/nexus/protocol_filter.h"
     install -m 0644 "$ROOT/include/nexus/protocol_runtime.h" "$P/include/nexus/protocol_runtime.h"
     install -m 0644 "$ROOT/packaging/systemd/nxd.service" "$P/systemd/nxd.service"
     install -m 0644 "$ROOT/packaging/systemd/nxd@.service" "$P/systemd/nxd@.service"

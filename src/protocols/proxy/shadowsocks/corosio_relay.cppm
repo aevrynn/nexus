@@ -13,7 +13,7 @@ export namespace shadowsocks::detail {
     template<class LocalSocket,class RemoteSocket>
     class DuplexRelay {
         LocalSocket& local_; RemoteSocket& remote_;
-        std::vector<std::uint8_t> psk_,salt_;
+        KeyBytes psk_,salt_;
         CipherMethod method_;
         FrameEncoder encoder_;
         std::unique_ptr<FrameReader<RemoteSocket>> reader_;

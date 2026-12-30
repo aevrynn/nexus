@@ -199,8 +199,14 @@ export namespace snell::v6 {
                 : e == Error::authentication ? RecordIoError::authentication
                 : RecordIoError::protocol);
         }
+        // The authenticated view aliases the receive buffer. Only shaped records
+        // with nonempty padding need a move to the start of the same allocation.
+        if (!plain->empty() && plain->data() != body.data())
+            std::memmove(body.data(), plain->data(), plain->size());
+        crypto::cleanse(std::span(body).subspan(plain->size()));
+        body.resize(plain->size());
         guard.done = true;
-        co_return std::move(*plain);
+        co_return std::move(body);
     }
 
     template<class Socket>

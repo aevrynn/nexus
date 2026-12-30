@@ -13,7 +13,8 @@ export namespace shadowsocks::detail {
     template<class Socket>
     class InboundStream {
         Socket& socket_;
-        std::vector<std::uint8_t> address_,psk_,salt_;
+        std::vector<std::uint8_t> address_;
+        KeyBytes psk_,salt_;
         CipherMethod method_;
         FrameReader<Socket> reader_;
         std::optional<FrameEncoder> writer_;

@@ -1,11 +1,11 @@
 export module snell.record;
 import std;
+export import snell.codec;
 
 export namespace snell {
     using Bytes=std::vector<std::uint8_t>;
     using View=std::span<std::uint8_t const>;
     constexpr std::size_t max_payload=0x3fff, tag_size=16, header_size=23;
-    enum class Error { invalid_length, bad_version, authentication, terminal, nonce_exhausted, invalid_request, crypto_failure };
     struct Request { std::uint8_t command; Bytes client_id; std::string host; std::uint16_t port; };
     struct ParsedRequest { Request request; std::size_t consumed; };
     [[nodiscard]] auto encode_request(Request const& r) -> std::expected<Bytes,Error> {
@@ -41,11 +41,11 @@ export namespace snell {
     // Cipher must expose seal/open(nonce, input), returning expected<Bytes,Error>.
     // Each instance owns one direction's AEAD and must not be copied or reused.
     template<class Cipher> class Record {
-        Cipher cipher_; Nonce nonce_{}; bool terminal_=false,clean_terminal_=false;
+        Cipher cipher_; Nonce nonce_{}; RecordState state_;
         auto crypt(bool seal, View input) -> std::expected<Bytes,Error> {
-            if (nonce_.exhausted) { terminal_=true; return std::unexpected(Error::nonce_exhausted); }
+            if (nonce_.exhausted) { state_.fail(); return std::unexpected(Error::nonce_exhausted); }
             auto result=seal ? cipher_.seal(nonce_.bytes,input) : cipher_.open(nonce_.bytes,input);
-            if (!result) { terminal_=true; return std::unexpected(result.error()); }
+            if (!result) { state_.fail(); return std::unexpected(result.error()); }
             nonce_.advance(); return result;
         }
     public:
@@ -54,42 +54,41 @@ export namespace snell {
         Record(Record&&)=default; auto operator=(Record&&) -> Record& = default;
         // Padding is caller-generated randomness; salt and key initialization precede this layer.
         [[nodiscard]] auto encode(View payload,View padding) -> std::expected<Bytes,Error> {
-            if (terminal_) return std::unexpected(Error::terminal);
-            if (payload.size()>max_payload || padding.size()>65535 || (payload.empty() && !padding.empty())) return std::unexpected(Error::invalid_length);
-            std::array<std::uint8_t,7> h{4,0,0,std::uint8_t(padding.size()>>8),std::uint8_t(padding.size()),std::uint8_t(payload.size()>>8),std::uint8_t(payload.size())};
+            std::array<std::uint8_t,7> h;
+            if (auto r=state_.write(Framing::legacy,h.data(),padding.size(),payload.size()); !r)
+                return std::unexpected(r.error());
             auto head=crypt(true,h); if (!head) return std::unexpected(head.error());
-            if (head->size()!=header_size) { terminal_=true; return std::unexpected(Error::authentication); }
-            Bytes out=std::move(*head); if (payload.empty()) { terminal_=true; clean_terminal_=true; return out; }
+            if (head->size()!=header_size) { state_.fail(); return std::unexpected(Error::authentication); }
+            Bytes out=std::move(*head); if (payload.empty()) return out;
             auto body=crypt(true,payload); if (!body) return std::unexpected(body.error());
-            if (body->size()!=payload.size()+tag_size) { terminal_=true; return std::unexpected(Error::authentication); }
-            Bytes pad(padding.begin(),padding.end());
-            for (std::size_t i=0;i<std::min(pad.size(),body->size());i+=2) std::swap(pad[i],(*body)[i]);
-            out.insert(out.end(),pad.begin(),pad.end()); out.insert(out.end(),body->begin(),body->end()); return out;
+            if (body->size()!=payload.size()+tag_size) { state_.fail(); return std::unexpected(Error::authentication); }
+            out.reserve(header_size+padding.size()+body->size());
+            out.insert(out.end(),padding.begin(),padding.end());
+            for (std::size_t i=0;i<std::min(padding.size(),body->size());i+=2) std::swap(out[header_size+i],(*body)[i]);
+            out.insert(out.end(),body->begin(),body->end()); return out;
         }
         // Header and body are separate so callers may bound reads after authenticating the header.
-        struct Lengths { std::uint16_t padding,payload; };
+        using Lengths = RecordState::Lengths;
         [[nodiscard]] auto read_header(View wire) -> std::expected<Lengths,Error> {
-            if (terminal_ || pending_) return std::unexpected(Error::terminal);
+            if (!state_.ready()) return std::unexpected(Error::terminal);
             if (wire.size()!=header_size) return std::unexpected(Error::invalid_length);
             auto h=crypt(false,wire); if (!h) return std::unexpected(h.error());
-            if (h->size()!=7 || (*h)[0]!=4) {terminal_=true;return std::unexpected(Error::bad_version);}
-            Lengths n{std::uint16_t((unsigned((*h)[3])<<8)|(*h)[4]),std::uint16_t((unsigned((*h)[5])<<8)|(*h)[6])};
-            if (n.payload>max_payload || (!n.payload && n.padding)) {terminal_=true;return std::unexpected(Error::invalid_length);}
-            if (!n.payload) { terminal_=true; clean_terminal_=true; } else pending_=n;
-            return n;
+            if (h->size()!=7) {state_.fail();return std::unexpected(Error::bad_version);}
+            return state_.read(Framing::legacy,h->data());
         }
         [[nodiscard]] auto read_body(View wire) -> std::expected<Bytes,Error> {
-            if (terminal_ || !pending_) return std::unexpected(Error::terminal);
-            auto n=*pending_; if (wire.size()!=std::size_t(n.padding)+n.payload+tag_size) return std::unexpected(Error::invalid_length);
+            if (!state_.pending()) return std::unexpected(Error::terminal);
+            if (wire.size()!=state_.body_size()) return std::unexpected(Error::invalid_length);
+            auto n=state_.lengths();
             Bytes body(wire.begin()+n.padding,wire.end());
             for (std::size_t i=0;i<std::min<std::size_t>(n.padding,body.size());i+=2) body[i]=wire[i];
             auto plaintext=crypt(false,body); if (!plaintext) return std::unexpected(plaintext.error());
-            if (plaintext->size()!=n.payload) {terminal_=true;return std::unexpected(Error::authentication);}
-            pending_.reset(); return plaintext;
+            if (plaintext->size()!=n.payload) {state_.fail();return std::unexpected(Error::authentication);}
+            if (!state_.finish(wire.size())) return std::unexpected(Error::terminal);
+            return plaintext;
         }
         // Only an authenticated protocol EOF can delimit a reusable logical
         // stream. Authentication and nonce failures remain terminal forever.
-        [[nodiscard]] auto resume() noexcept ->bool {if(!terminal_ || !clean_terminal_ || nonce_.exhausted)return false;terminal_=false;clean_terminal_=false;return true;}
-    private: std::optional<Lengths> pending_;
+        [[nodiscard]] auto resume() noexcept -> bool { return !nonce_.exhausted && state_.resume(); }
     };
 }

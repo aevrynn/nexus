@@ -60,7 +60,7 @@ pwsh -File scripts/build-core-pgo.ps1 -Out target/windows-x64/nxd.exe
 
 | 软件包 | 安装路径与内容 | Systemd 服务单元 | 是否拥有 `/usr/bin/nxd` |
 | --- | --- | --- | --- |
-| **`nexus`**（独立内核） | `/usr/bin/nxd`（全量内核）、`/usr/lib/nexus/` 内的协议模块、`/usr/include/nexus/core_c_api.h`、`/usr/include/nexus/protocol_plugin.h`、`/usr/include/nexus/protocol_buffer.h`、`/usr/include/nexus/protocol_datagram.h`、`/usr/include/nexus/protocol_runtime.h`、`/usr/lib/sysusers.d/nexus.conf`（静态 `User=nexus`）、`/usr/share/polkit-1/rules.d/50-nexus.rules`（`systemd-resolved` 授权）、Bash/Zsh/Fish 补全、文档 | **包含** `/usr/lib/systemd/system/nxd.service` 与 `nxd@.service` | **是** |
+| **`nexus`**（独立内核） | `/usr/bin/nxd`（全量内核）、`/usr/lib/nexus/` 内的协议模块、`/usr/include/nexus/core_c_api.h`、`/usr/include/nexus/protocol_plugin.h`、`/usr/include/nexus/protocol_buffer.h`、`/usr/include/nexus/protocol_datagram.h`、`/usr/include/nexus/protocol_mux.h`、`/usr/include/nexus/protocol_filter.h`、`/usr/include/nexus/protocol_runtime.h`、`/usr/lib/sysusers.d/nexus.conf`（静态 `User=nexus`）、`/usr/share/polkit-1/rules.d/50-nexus.rules`（`systemd-resolved` 授权）、Bash/Zsh/Fish 补全、文档 | **包含** `/usr/lib/systemd/system/nxd.service` 与 `nxd@.service` | **是** |
 | **`nexus-tools`**（可选管理工具） | `/usr/bin/nxc`、对应的 Bash/Zsh/Fish 补全、`/usr/share/doc/nexus-tools/` | 可选的 `/usr/lib/systemd/system/nxc-acme.service` | 否 |
 | **`nexus-desktop`**（桌面 GUI） | `/usr/bin/nxui`、`/usr/lib/nexus-desktop/nxd`（私有转发内核）与同目录协议模块、可选 `/usr/lib/nexus-desktop/libslint_cpp.so`、`/usr/share/applications/nexus-desktop.desktop`、`/usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg`、文档 | **严格不包含** | **否** |
 
@@ -121,7 +121,7 @@ bash scripts/package-linux-arch.sh \
 
 - **systemd**：[systemd/nxd.service](systemd/nxd.service)（读取 `/etc/nexus/config.kdl`）、[systemd/nxd@.service](systemd/nxd@.service)（多实例隔离 `/etc/nexus/%i.kdl` 与 `StateDirectory`/`CacheDirectory`/`RuntimeDirectory`）、[systemd/nexus-sysusers.conf](systemd/nexus-sysusers.conf)（安装至 `/usr/lib/sysusers.d/nexus.conf` 自动创建静态 `nexus` 系统用户）及 [systemd/nexus.rules](systemd/nexus.rules)（安装至 `/usr/share/polkit-1/rules.d/50-nexus.rules` 授予 `nexus` 用户调用 `systemd-resolved` D-Bus 的权限）。启用 `User=nexus`、`Group=nexus`、`CAP_NET_BIND_SERVICE`、`CAP_NET_ADMIN`、`ProtectSystem=strict`、`ProtectKernelTunables=no`（保障 `strict-route`/`auto-redirect` 调整 `rp_filter`）、`ProtectKernelLogs=yes` 与原生 `ExecStartPre`/`ExecReload` 配置预检。仅由 `nexus` 独立内核包与 Linux Core 压缩包分发。
 - **OpenWrt**：[openwrt/nxd.init](openwrt/nxd.init)（安装至 `/etc/init.d/nxd`，`USE_PROCD=1`、`respawn 3600 5 5`、易失状态隔离至 `/tmp/nexus`）与 [openwrt/Makefile](openwrt/Makefile)（兼容 `.apk`/`.ipk`）。压缩包中的 `openwrt/` 目录已包含 `Makefile`、`nxd.init` 和 `linux-modules.list`，可单独复制。使用仓库模板时也需一并复制清单。在模板目录提供适配目标系统和架构的 `nxd` 以及清单中全部 `nxd-*.so`。使用 musl 的设备无法直接运行压缩包内的 glibc 二进制。
-- [压缩包脚本](../scripts/package-linux-release.sh) 按传入的二进制分别产出 `nexus-<ver>-linux-<arch>.tar.gz`、`nexus-tools-<ver>-linux-<arch>.tar.gz` 和 `nexus-desktop-<ver>-linux-<arch>.tar.gz`，每个压缩包都有单独的 `.sha256` 文件。内核压缩包在 `include/nexus/` 下提供 `core_c_api.h`、`protocol_plugin.h`、`protocol_buffer.h`、`protocol_datagram.h` 和 `protocol_runtime.h`。只传 `--tools-bin` 可单独打包工具。
+- [压缩包脚本](../scripts/package-linux-release.sh) 按传入的二进制分别产出 `nexus-<ver>-linux-<arch>.tar.gz`、`nexus-tools-<ver>-linux-<arch>.tar.gz` 和 `nexus-desktop-<ver>-linux-<arch>.tar.gz`，每个压缩包都有单独的 `.sha256` 文件。内核压缩包在 `include/nexus/` 下提供 `core_c_api.h`、`protocol_plugin.h`、`protocol_buffer.h`、`protocol_datagram.h`、`protocol_mux.h`、`protocol_filter.h` 和 `protocol_runtime.h`。只传 `--tools-bin` 可单独打包工具。
 
 ---
 

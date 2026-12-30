@@ -1,6 +1,7 @@
 module shadowtls.v3;
 import std;
 import crypto;
+import shadowtls.codec;
 
 namespace shadowtls {
     namespace {
@@ -23,13 +24,6 @@ namespace shadowtls {
             if (auto ok = ctx->update(server_random); !ok) return std::unexpected(ok.error());
             if (!role.empty()) if (auto ok = ctx->update(role); !ok) return std::unexpected(ok.error());
             return ctx;
-        }
-        auto verify_frame(crypto::HmacSha1Context& ctx, std::span<std::uint8_t const> record, bool chain_tag) -> bool {
-            if (record.size() < tls_hmac_header_size || record[0] != tls_record_application_data || record[1] != 3 || record[2] != 3) return false;
-            auto payload = record.subspan(tls_hmac_header_size), tag = record.subspan(tls_header_size, hmac_tag_size);
-            if (!ctx.update(payload)) return false;
-            auto digest = ctx.snapshot();
-            return digest && crypto::constant_time_equal(tag, std::span(*digest).first(hmac_tag_size)) && (!chain_tag || ctx.update(tag).has_value());
         }
     }
 
@@ -451,21 +445,14 @@ namespace shadowtls {
     auto VerifiedStream::encode_into(std::span<std::uint8_t const> plaintext, std::vector<std::uint8_t>& out) -> std::expected<void, crypto::Error> {
         out.clear();
         if (plaintext.empty()) return {};
-        auto const chunks = (plaintext.size() + max_plaintext_chunk - 1) / max_plaintext_chunk;
-        out.reserve(plaintext.size() + chunks * tls_hmac_header_size);
-        std::size_t offset = 0;
-        do {
-            auto chunk = plaintext.subspan(offset, std::min(max_plaintext_chunk, plaintext.size() - offset));
-            if (auto ok = hmac_write_.update(chunk); !ok) return std::unexpected(ok.error());
-            auto mac = hmac_write_.snapshot(); if (!mac) return std::unexpected(mac.error());
-            if (auto ok = hmac_write_.update(std::span(*mac).first(hmac_tag_size)); !ok) return std::unexpected(ok.error());
-            auto len = static_cast<std::uint16_t>(hmac_tag_size + chunk.size());
-            out.push_back(tls_record_application_data); out.push_back(3); out.push_back(3);
-            out.push_back(static_cast<std::uint8_t>(len >> 8)); out.push_back(static_cast<std::uint8_t>(len));
-            out.insert(out.end(), mac->begin(), mac->begin() + hmac_tag_size);
-            out.insert(out.end(), chunk.begin(), chunk.end());
-            offset += chunk.size();
-        } while (offset < plaintext.size());
+        auto const chunks = 1 + (plaintext.size() - 1) / max_plaintext_chunk;
+        if (plaintext.size() > out.max_size() || chunks > (out.max_size() - plaintext.size()) / tls_hmac_header_size)
+            return std::unexpected(crypto::Error::invalid_length);
+        out.resize(plaintext.size() + chunks * tls_hmac_header_size);
+        if (filter_codec()->write(&hmac_write_, sign_record, plaintext.data(), plaintext.size(), out.data(), out.size())) {
+            out.clear();
+            return std::unexpected(crypto::Error::backend_failure);
+        }
         return {};
     }
     auto VerifiedStream::encode(std::span<std::uint8_t const> plaintext) -> std::expected<std::vector<std::uint8_t>, crypto::Error> {
@@ -473,24 +460,26 @@ namespace shadowtls {
     }
 
     auto VerifiedStream::decode(std::span<std::uint8_t const> record) -> Decoded {
-        if (record.size() < tls_header_size) return {DecodeStatus::malformed, {}};
-        if (record[0] == tls_record_alert) return {DecodeStatus::alert_closed, {}};
-        if (record[0] != tls_record_application_data || record.size() < tls_hmac_header_size ||
-            record[1] != 3 || record[2] != 3) return {DecodeStatus::malformed, {}};
-        if (hmac_ignore_) {
-            if (verify_frame(*hmac_ignore_, record, false)) return {DecodeStatus::ignored_handshake, {}};
-            hmac_ignore_.reset();
+        auto const status = static_cast<FilterStatus>(filter_codec()->read(&hmac_read_,
+            hmac_ignore_ ? &*hmac_ignore_ : nullptr, verify_record, record.data(), record.size(), 0));
+        switch (status) {
+            case FilterStatus::ignored_handshake: return {DecodeStatus::ignored_handshake, {}};
+            case FilterStatus::alert_closed: return {DecodeStatus::alert_closed, {}};
+            case FilterStatus::auth_failed: hmac_ignore_.reset(); return {DecodeStatus::auth_failed, {}};
+            case FilterStatus::payload:
+                hmac_ignore_.reset();
+                return {DecodeStatus::payload, record.subspan(tls_hmac_header_size)};
+            default: return {DecodeStatus::malformed, {}};
         }
-        if (!verify_frame(hmac_read_, record, true)) return {DecodeStatus::auth_failed, {}};
-        return {DecodeStatus::payload, record.subspan(tls_hmac_header_size)};
     }
 
     auto VerifiedStream::accept_cutover_record(std::span<std::uint8_t const> record) -> Decoded {
-        if (!read_seed_ || record.size() <= tls_hmac_header_size || record[0] != tls_record_application_data ||
-            record[1] != 3 || record[2] != 3) return {DecodeStatus::ignored_handshake, {}};
+        if (!read_seed_ || record.size() <= tls_hmac_header_size || record[0] != tls_record_application_data)
+            return {DecodeStatus::ignored_handshake, {}};
         auto probe = read_seed_->clone();
         if (!probe) return {DecodeStatus::auth_failed, {}};
-        if (!verify_frame(*probe, record, true)) return {DecodeStatus::ignored_handshake, {}};
+        auto status = filter_codec()->read(&*probe, nullptr, verify_record, record.data(), record.size(), 1);
+        if (status) return {DecodeStatus::ignored_handshake, {}};
         hmac_read_ = std::move(*probe);
         read_seed_.reset();
         return {DecodeStatus::payload, record.subspan(tls_hmac_header_size)};

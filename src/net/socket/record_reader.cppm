@@ -46,15 +46,15 @@ export namespace net {
         // The same descriptor can be constant for a native codec or supplied
         // by a loaded library. No erased C++ callable or per-record owner.
         [[nodiscard]] auto feed(auto const& api, void* session, Input input, Output output,
-                                 std::vector<std::uint8_t>& overflow) -> std::optional<RecordStep> {
-            if (!std::exchange(active_,false)) return {};
+                                 std::vector<std::uint8_t>& overflow) -> std::expected<RecordStep,int> {
+            if (!std::exchange(active_,false)) return std::unexpected(0);
             auto const initial=input.size();
             if (!body_) {
                 auto header=take(input,api.header_bytes);
                 if (!header.empty()) {
                     plain_=std::numeric_limits<std::size_t>::max();
-                    if (api.header(session,header.data(),&body_,&plain_) ||
-                        !body_ || body_>api.max_body || plain_>api.max_plain) return {};
+                    auto rc=api.header(session,header.data(),&body_,&plain_);
+                    if (rc || !body_ || body_>api.max_body || plain_>api.max_plain) return std::unexpected(rc);
                 }
             }
             if (body_ && !input.empty()) {
@@ -65,9 +65,9 @@ export namespace net {
                         overflow.resize(plain_);
                         output=overflow;
                     }
-                    if (api.decode(session,body.data(),body_,output.data(),plain_)) {
+                    if (int rc=api.decode(session,body.data(),body_,output.data(),plain_)) {
                         if (spill) overflow.clear();
-                        return {};
+                        return std::unexpected(rc);
                     }
                     body_=0;
                     active_=true;

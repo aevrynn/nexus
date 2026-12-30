@@ -100,7 +100,7 @@ export namespace anytls {
         auto remaining=size-input.size();
         while (input.empty() ? remaining>0 : remaining>header_size) {
             auto length=std::min(input.empty() ? remaining : remaining-header_size,max_payload);
-            append_header(result,{Command::waste,0,static_cast<std::uint16_t>(length)});
+            if (!append_header(result,{Command::waste,0,static_cast<std::uint16_t>(length)})) return std::unexpected(PaddingError::invalid);
             result.resize(result.size()+length,0);
             remaining-=input.empty() ? length : header_size+length;
         }

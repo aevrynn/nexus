@@ -42,7 +42,7 @@ auto async_close(bool uring,bool fail) -> int {
     std::array<std::uint8_t,16> psk{},salt{};
     auto key=s::SessionKey::derive(psk,salt); if (!key) return 2;
     auto cipher=s::ChunkCipher::create(std::move(*key),true); if (!cipher) return 3;
-    s::detail::StartedRequest started{std::vector<std::uint8_t>(salt.begin(),salt.end()),std::move(*cipher)};
+    s::detail::StartedRequest started{s::KeyBytes(salt.begin(),salt.end()),std::move(*cipher)};
     FramedTransport transport{remote,fail}; net::ByteStreamAdapter stream(transport);
     s::detail::DuplexRelay relay(local,stream,psk,std::move(started)); Result result;
     capy::run_async(context.get_executor())(close_relay(relay,result)); context.run_for(1s);
@@ -78,7 +78,7 @@ auto framed_exchange(bool uring) -> int {
     auto wall=std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     std::array<std::uint8_t,5> hello{'h','e','l','l','o'},world{'w','o','r','l','d'};
     auto response=s::encode_response(psk,response_salt,request_salt,wall,world); if (!response) return 2;
-    s::detail::StartedRequest started{std::vector<std::uint8_t>(request_salt.begin(),request_salt.end()),std::move(*cipher)};
+    s::detail::StartedRequest started{s::KeyBytes(request_salt.begin(),request_salt.end()),std::move(*cipher)};
     FramedTransport transport{remote}; net::ByteStreamAdapter stream(transport);
     s::detail::DuplexRelay relay(local,stream,psk,std::move(started));
     Result local_send,peer_send,local_read,peer_read,up,down; auto ex=context.get_executor();
@@ -108,7 +108,7 @@ auto run(bool use_uring) -> int {
     auto wall=std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     std::array<std::uint8_t,5> hello{'h','e','l','l','o'},world{'w','o','r','l','d'};
     auto response=s::encode_response(psk,response_salt,request_salt,wall,world); if (!response) return 2;
-    s::detail::StartedRequest started{std::vector<std::uint8_t>(request_salt.begin(),request_salt.end()),std::move(*send_cipher)};
+    s::detail::StartedRequest started{s::KeyBytes(request_salt.begin(),request_salt.end()),std::move(*send_cipher)};
     Relay relay(local,remote,psk,std::move(started));
     Result local_send,peer_send,local_read,peer_read,up,down; auto ex=context.get_executor();
     capy::run_async(ex)(write_close(client,hello,local_send)); capy::run_async(ex)(write_close(peer,response->wire,peer_send));
@@ -124,7 +124,7 @@ auto run(bool use_uring) -> int {
     Socket client2(context),local2(context),remote2(context),peer2(context);
     if (io::connect_pair(client2,local2) || io::connect_pair(remote2,peer2)) return 6;
     auto key2=s::SessionKey::derive(psk,request_salt); auto cipher2=s::ChunkCipher::create(std::move(*key2),true);
-    s::detail::StartedRequest started2{std::vector<std::uint8_t>(request_salt.begin(),request_salt.end()),std::move(*cipher2)};
+    s::detail::StartedRequest started2{s::KeyBytes(request_salt.begin(),request_salt.end()),std::move(*cipher2)};
     Relay relay2(local2,remote2,psk,std::move(started2)); Result pending_up,pending_down;
     context.restart(); capy::run_async(ex)(upload(relay2,pending_up)); capy::run_async(ex)(download(relay2,pending_down)); context.run_for(30ms);
     if (pending_up.done || pending_down.done) return 7;

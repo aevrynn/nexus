@@ -442,6 +442,7 @@ namespace relay {
         std::optional<HttpUpgradeTransport> transport, std::optional<GrpcTransport> grpc_cfg,
         InboundTlsRuntime const& tls_rt)
         -> std::expected<InboundFactory, std::string> {
+        if (!anytls::frame_codec()) return std::unexpected("invalid AnyTLS multiplexing ABI");
         if (passwords.empty() || (!names.empty() && names.size() != passwords.size()))
             return std::unexpected("invalid AnyTLS users");
         if (transport && grpc_cfg) return std::unexpected("AnyTLS inbound accepts at most one transport");

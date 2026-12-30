@@ -4,9 +4,6 @@ export namespace shadowsocks {
     enum class HeaderError { invalid_length, invalid_type, invalid_timestamp, invalid_salt, invalid_address, invalid_padding };
     struct FixedHeader { std::uint64_t timestamp; std::uint16_t length; };
     struct RequestHeader { std::vector<std::uint8_t> address; std::vector<std::uint8_t> payload; };
-    [[nodiscard]] auto make_request_header(std::span<std::uint8_t const> address,
-        std::span<std::uint8_t const> padding, std::span<std::uint8_t const> payload)
-        -> std::expected<std::vector<std::uint8_t>,HeaderError>;
     [[nodiscard]] auto parse_request_header(std::span<std::uint8_t const> bytes)
         -> std::expected<RequestHeader,HeaderError>;
     [[nodiscard]] auto write_fixed_header(std::span<std::uint8_t> storage, bool response, std::uint64_t timestamp, std::uint16_t length,

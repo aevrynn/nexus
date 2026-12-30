@@ -174,6 +174,8 @@ package_nexus() {
     install -Dm644 "$src_dir/include/nexus/protocol_plugin.h" "$pkgdir/usr/include/nexus/protocol_plugin.h"
     install -Dm644 "$src_dir/include/nexus/protocol_buffer.h" "$pkgdir/usr/include/nexus/protocol_buffer.h"
     install -Dm644 "$src_dir/include/nexus/protocol_datagram.h" "$pkgdir/usr/include/nexus/protocol_datagram.h"
+    install -Dm644 "$src_dir/include/nexus/protocol_mux.h" "$pkgdir/usr/include/nexus/protocol_mux.h"
+    install -Dm644 "$src_dir/include/nexus/protocol_filter.h" "$pkgdir/usr/include/nexus/protocol_filter.h"
     install -Dm644 "$src_dir/include/nexus/protocol_runtime.h" "$pkgdir/usr/include/nexus/protocol_runtime.h"
     install -Dm644 "$src_dir/packaging/systemd/nxd.service" "$pkgdir/usr/lib/systemd/system/nxd.service"
     install -Dm644 "$src_dir/packaging/systemd/nxd@.service" "$pkgdir/usr/lib/systemd/system/nxd@.service"

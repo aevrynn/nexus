@@ -848,6 +848,8 @@ jobs:
           test -f /usr/include/nexus/protocol_plugin.h
           test -f /usr/include/nexus/protocol_buffer.h
           test -f /usr/include/nexus/protocol_datagram.h
+          test -f /usr/include/nexus/protocol_mux.h
+          test -f /usr/include/nexus/protocol_filter.h
           test -f /usr/include/nexus/protocol_runtime.h
           test -f /usr/share/applications/nexus-desktop.desktop
           cmp desktop/ui/icons/nexus-prism.svg /usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg

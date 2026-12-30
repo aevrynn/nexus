@@ -46,6 +46,8 @@ if ($CoreBinary) {
         Copy-Item (Join-Path $RepoRoot "include/nexus/protocol_plugin.h") $IncDir
         Copy-Item (Join-Path $RepoRoot "include/nexus/protocol_buffer.h") $IncDir
         Copy-Item (Join-Path $RepoRoot "include/nexus/protocol_datagram.h") $IncDir
+        Copy-Item (Join-Path $RepoRoot "include/nexus/protocol_mux.h") $IncDir
+        Copy-Item (Join-Path $RepoRoot "include/nexus/protocol_filter.h") $IncDir
         Copy-Item (Join-Path $RepoRoot "include/nexus/protocol_runtime.h") $IncDir
     }
     $SvcHelper = Join-Path $RepoRoot "packaging/windows/install-service.ps1"

@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include "protocol_buffer.h"
 #include "protocol_datagram.h"
+#include "protocol_mux.h"
+#include "protocol_filter.h"
 #include "protocol_runtime.h"
 #ifdef __cplusplus
 extern "C" {
@@ -271,6 +273,63 @@ typedef struct nx_session_fields {
     uint64_t timestamp, packet_id;
     size_t address_offset, address_size, payload_offset;
 } nx_session_fields;
+/* One direction per channel. The host owns the key context and the state
+   storage. Move state only by transferring exclusive ownership. Never reuse
+   a channel after an error. All callbacks are synchronous. */
+#define NX_CHANNEL_ABI 1u
+#define NX_SESSION_AUTH -8
+#define NX_SESSION_CLOSED -9
+#define NX_SESSION_BACKEND -10
+#define NX_SESSION_REPLAY -11
+typedef int (*nx_channel_apply)(void *key, const uint8_t nonce[12], const uint8_t *input,
+                                size_t length, uint8_t *output, size_t exact_size);
+typedef struct nx_channel_state {
+    uint32_t version, size;
+    void *key;
+    nx_channel_apply apply;
+    uint8_t nonce[12], sealing, active;
+} nx_channel_state;
+
+/* The identity callback receives only indexes into an immutable host chain.
+   For native UDP, mask is the 16-byte separate header. For TCP it is NULL.
+   The host performs a whole identity transform without exporting raw keys. */
+typedef int (*nx_identity_transform)(void *context, size_t index, const uint8_t *mask, uint8_t out[16]);
+/* Admission is scoped to the selected user. Call only after authentication
+   and timestamp validation, once per request. The host owns the replay table. */
+typedef int (*nx_replay_admit)(void *context, uint64_t timestamp);
+
+typedef struct nx_channel_v1 {
+    uint32_t version, size;
+    int (*start)(nx_channel_state *state, void *key, nx_channel_apply apply, int sealing);
+    int (*chunk)(nx_channel_state *state, const uint8_t *input, size_t length,
+                 uint8_t *output, size_t capacity);
+    /* One complete length-prefixed frame, 34 bytes of expansion. */
+    int (*frame)(nx_channel_state *state, const uint8_t *input, size_t length,
+                 uint8_t *output, size_t capacity);
+    /* Authenticated fixed prefix. Request reads require a replay callback.
+       A reply carries the original salt, checked by the host before use. */
+    int (*accept)(nx_channel_state *state, const uint8_t *input, size_t length,
+                  int response, uint64_t now, size_t binding_size, uint8_t *binding,
+                  uint16_t *next_length, nx_replay_admit admit, void *context);
+    int (*identities)(size_t count, const uint8_t *mask, uint8_t *output, size_t capacity,
+                      nx_identity_transform transform, void *context);
+    const nx_record_v1 *records;
+    /* Seal fixed and variable blocks into an exact-sized output, excluding
+       salt and identity chain. No binding for requests, no address or padding
+       for responses. apply must support exact in-place seal. */
+    int (*begin)(nx_channel_state *state, uint8_t *output, size_t size, uint64_t time,
+                 const uint8_t *binding, size_t binding_size, const uint8_t *address,
+                 size_t address_size, const uint8_t *padding, size_t padding_size,
+                 const uint8_t *payload, size_t payload_size);
+} nx_channel_v1;
+
+static inline int nx_channel_valid(const nx_channel_v1 *api) {
+    return api && api->version == NX_CHANNEL_ABI &&
+           api->size >= offsetof(nx_channel_v1, begin) + sizeof(api->begin) &&
+           api->begin && api->start && api->chunk && api->frame && api->accept && api->identities &&
+           nx_record_valid(api->records);
+}
+
 typedef struct nx_session_v1 {
     uint32_t version, size;
     const char *name;
@@ -290,6 +349,7 @@ typedef struct nx_session_v1 {
                         const uint8_t *address, size_t address_size, const uint8_t *padding, size_t padding_size);
     int (*read_packet)(const uint8_t *header, const uint8_t *body, size_t size, uint64_t now,
                        const uint8_t *client, nx_session_fields *fields);
+    const nx_channel_v1 *channel; /* optional tail */
 } nx_session_v1;
 
 static inline int nx_session_valid(const nx_session_v1 *api) {
@@ -354,6 +414,8 @@ typedef struct nx_protocol_v3 {
        Fail configure on hosts without record_abi to avoid raw passthrough. */
     const nx_record_v1 *records;
     const nx_session_v1 *session_codec; /* NX_SESSION_CODEC */
+    const nx_mux_v1 *mux;
+    const nx_filter_v1 *filter;
 } nx_protocol_v3;
 
 typedef const nx_protocol_v3 *(*nx_protocol_entry)(void);

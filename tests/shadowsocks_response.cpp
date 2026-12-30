@@ -23,7 +23,14 @@ int main() {
         auto req=s::encode_request(k,r,42,address,{},payload);
         if (!req) return 19;
         s::ReplayTable replay(8);
+        auto invalid=req->wire;
+        invalid[size]^=1;
+        if (s::decode_request_prefix(k,invalid,42,{},replay).error()!=s::RequestError::authentication ||
+            replay.size()!=0) return 32;
+        if (s::decode_request_prefix(k,req->wire,73,{},replay).error()!=s::RequestError::invalid_header ||
+            replay.size()!=0) return 33;
         auto head=s::decode_request_prefix(k,req->wire,42,{},replay);
+        if (s::decode_request_prefix(k,req->wire,42,{},replay).error()!=s::RequestError::replay) return 34;
         if (!head || head->consumed!=size+27) return 20;
         auto body=std::span(req->wire).subspan(head->consumed);
         auto decoded_req=s::decode_request_header(std::move(*head),body);

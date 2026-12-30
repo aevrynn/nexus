@@ -16,20 +16,6 @@ namespace shadowsocks {
             }
         }
     }
-    auto make_request_header(std::span<std::uint8_t const> address, std::span<std::uint8_t const> padding,
-                             std::span<std::uint8_t const> payload) -> std::expected<std::vector<std::uint8_t>,HeaderError> {
-        if (address.empty() || address.size()>259) return std::unexpected(HeaderError::invalid_address);
-        if (padding.size()>900) return std::unexpected(HeaderError::invalid_padding);
-        auto prefix=address.size()+2+padding.size();
-        if (payload.size()>65535-prefix) return std::unexpected(HeaderError::invalid_length);
-        auto const& api=session_codec();
-        if (!api) return std::unexpected(HeaderError::invalid_type);
-        std::vector<std::uint8_t> result(prefix+payload.size());
-        auto rc=(*api)->write_request(result.data(),result.size(),address.data(),address.size(),
-                                      padding.data(),padding.size(),payload.data(),payload.size());
-        if (rc) return std::unexpected(header_error(rc));
-        return result;
-    }
     auto parse_request_header(std::span<std::uint8_t const> bytes) -> std::expected<RequestHeader,HeaderError> {
         auto const& api=session_codec();
         if (!api) return std::unexpected(HeaderError::invalid_type);

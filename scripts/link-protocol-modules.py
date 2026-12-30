@@ -77,6 +77,8 @@ def link(record, program, output, profile):
     expected = {name for name in manifest.read_text().splitlines() if name.startswith(program + "-")}
     if expected != {f"{program}-{name}.so" for name in entry_points}:
         raise RuntimeError(f"module set for {program} disagrees with packaging manifest")
+    for name in ("snell", "shadowtls", "anytls", "vless"):
+        entry_points[name] += ("nexus_protocol",)
     groups = {name: [] for name in entry_points}
     dedicated = {"snell", "ssh", "shadowtls", "tuic", "hysteria2"}
     host = []
@@ -113,7 +115,7 @@ def link(record, program, output, profile):
             groups["masque"].append(obj)
         elif "/mcpplibs_relay-runtime/" in obj and leaf in {"anytls.o", "anytls_grpc.m.o", "anytls_inbound.o"}:
             groups["anytls"].append(obj)
-        elif "/proxy/anytls/" in obj and leaf in {"auth.m.o", "writer.m.o", "session.m.o", "connection.m.o", "client.m.o"}:
+        elif "/proxy/anytls/" in obj and leaf != "pool.m.o":
             groups["anytls"].append(obj)
         elif "/mcpplibs_relay-runtime/" in obj and leaf in {"naive_module.o", "naive_inbound.o"}:
             groups["naive"].append(obj)
@@ -180,7 +182,7 @@ def link(record, program, output, profile):
             aliases = []
             public = entries == ("nexus_protocol",)
             for entry in entries:
-                if public:
+                if entry == "nexus_protocol":
                     # mcpp first links all selected codecs together. Only the
                     # standalone DSO can give each one the same public entry.
                     symbol = f"nx_builtin_{group}"

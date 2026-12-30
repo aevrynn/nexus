@@ -68,7 +68,7 @@ export namespace shadowsocks::detail {
     };
     struct AcceptedRequest {
         ChunkCipher cipher;
-        std::vector<std::uint8_t> salt;
+        KeyBytes salt;
         RequestHeader header;
         std::vector<std::uint8_t> unread;
         std::optional<std::size_t> user{};
