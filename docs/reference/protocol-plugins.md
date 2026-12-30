@@ -363,3 +363,7 @@ Linux 与 Android 的 `protect-path` 使用异步 Unix 套接字握手，等待�
 客户端和服务端配置块各自接受一次 `congestion-control`，取值为 `cubic`、`bbr` 或 `reno`，默认 `cubic`。握手完成且应用层已确认带宽策略后，在上一次发包完成与下一次生成报文之间提交 `NX_QUIC_RATE`。其 `value` 为每秒字节数。非零值启用或调整 Brutal，`NX_QUIC_RATE_NO_COMPENSATION` 关闭丢包补偿。零值恢复本连接配置的拥塞控制器。通过操作的 `accepted` 确认变更是否生效。
 
 检查 QUIC 表尾大小后可以调用 `state`。握手中和已完成分别返回 `NX_QUIC_HANDSHAKING` 和 `NX_QUIC_ACTIVE`，后者不表示应用认证通过。主动关闭后返回 `NX_QUIC_CLOSING`。若 `step` 失败，在释放句柄前可区分 `NX_QUIC_PEER_CLOSED`、`NX_QUIC_HANDSHAKE_TIMEOUT` 和 `NX_QUIC_FAILED`。无效、过期或重入查询返回 `NX_QUIC_UNKNOWN`。失败连接不会再接收复用请求。插件仍需释放句柄、根据协议决定是否重拨，并避免重放已发送的数据。
+
+### WebSocket 流半关闭
+
+启用 WebSocket 传输时，宿主与同类 Nexus 端点会协商 `X-Stream-Fin`。出站在写端半关闭时发送空的最终二进制帧，入站将它转换为流 EOF，同时保持反向数据继续传输。未协商该字段的普通 WebSocket 对端继续使用标准 Close 帧语义。该扩展只用于 Nexus 流转发，控制面和外部 WebSocket 客户端不会主动添加它。
