@@ -81,7 +81,7 @@ namespace relay::trojan_in {
         -> capy::task<> {
         if (session.closed || accepted.user >= profile.users.size()) co_return;
         if (!profile.names.empty() && !session.admit_principal(profile.names[accepted.user])) co_return;
-        if (accepted.request.command == trojan::Command::udp) {
+        if (accepted.target.network == static_cast<std::uint8_t>(trojan::Command::udp)) {
             if (session.ordered_tcp && !session.ordered_tcp->udp) co_return;
             session.begin_traffic(TrafficProtocol::trojan_udp, 0);
             session.select_traffic_path(ConnectPath::datagrams);
@@ -96,19 +96,19 @@ namespace relay::trojan_in {
             catch (...) { session.close(); state.cancel(); throw; }
             co_return;
         }
-        auto const& destination = accepted.request.destination;
-        if (profile.multiplex && profile.multiplex->enabled && destination.family == trojan::Family::domain &&
+        auto const& destination = accepted.target;
+        if (profile.multiplex && profile.multiplex->enabled && destination.family == 0 &&
             mux::sing::is_mux_destination(
-                std::string_view(reinterpret_cast<char const*>(destination.bytes.data()), destination.length),
+                std::string_view(reinterpret_cast<char const*>(destination.host), destination.length),
                 destination.port)) {
             co_await serve_mux_session(session, context, policy, incoming, *profile.multiplex);
             co_return;
         }
         socks5::Request target; target.status = socks5::Status::accepted;
-        target.address_type = destination.family == trojan::Family::ipv4 ? 1
-                            : destination.family == trojan::Family::ipv6 ? 4 : 3;
+        target.address_type = destination.family == 4 ? 1
+                            : destination.family == 6 ? 4 : 3;
         target.address_length = destination.length; target.port = destination.port;
-        std::copy_n(destination.bytes.begin(), destination.length, target.address.begin());
+        std::copy_n(destination.host, destination.length, target.address.begin());
         session.begin_traffic(TrafficProtocol::trojan, target.port);
         if (session.ordered_tcp) {
             if (!co_await serve_ordered_tcp(session, context, target, incoming, deadline)) co_return;

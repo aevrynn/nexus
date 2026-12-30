@@ -58,7 +58,6 @@ namespace relay {
         class Tunnel {
             using Socket=typename Connector::Socket;
             using WsStream=websocket::VlessByteStream<Socket>;
-            using Client=trojan::detail::Client<Socket,WsStream>;
             Session& session_;
             corosio::io_context& context_;
             Profile const& profile_;
@@ -66,7 +65,7 @@ namespace relay {
             std::stop_source stop_;
             DnsSlot ech_dns_;
             Connector connector_;
-            std::unique_ptr<Client> client_;
+            std::optional<WsStream> client_;
         public:
             template<class... Args>
             Tunnel(Session& session,corosio::io_context& context,Profile const& profile,bool relay_local,Args&&... args)
@@ -104,18 +103,18 @@ namespace relay {
                 if (connected!=Connected::connected) co_return result(connected);
                 auto* application=connector_.application();
                 if (!application) co_return TunnelConnectResult::failed;
-                trojan::Request request;
+                trojan::Destination request{};
                 if (!trojan_detail::prepare_request(request, endpoint, packets, domain, packet_peer))
                     co_return TunnelConnectResult::failed;
 #ifdef NEXUS_ENABLE_KTLS
                 if (!profile_.transport) (void)application->try_enable_ktls();
 #endif
-                client_=std::make_unique<Client>(*application);
+                client_.emplace(*application);
                 if (profile_.transport) {
-                    if (!co_await transport_detail::handshake_ws_or_hu(client_->stream(),*profile_.transport,deadline) || session_.closed || stop_.stop_requested())
+                    if (!co_await transport_detail::handshake_ws_or_hu(*client_,*profile_.transport,deadline) || session_.closed || stop_.stop_requested())
                         co_return Clock::now()>=deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
                 }
-                auto sent=co_await client_->start(profile_.password.view(),request,deadline);
+                auto sent=co_await trojan::detail::start(*client_,profile_.password.view(),request,deadline);
                 if (!sent || session_.closed || stop_.stop_requested()) co_return Clock::now()>=deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
                 ready_=true; guard.done=true; co_return TunnelConnectResult::connected;
             }

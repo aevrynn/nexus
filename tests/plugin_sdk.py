@@ -194,6 +194,10 @@ NX_PROTOCOL_EXPORT const nx_protocol_v3 *nexus_protocol(void) {
         assert bad.returncode == 1 and b"invalid Trojan protocol ABI" in bad.stderr, bad
         run(os.environ.get("CC", "cc"), "-std=c11", *flags, "-shared", "-fPIC", "-Wl,-z,defs",
             codec, "-o", module)
+        check = tmp / "connected-request"
+        run(os.environ.get("CC", "cc"), "-std=c11", *flags,
+            ROOT / "tests/fixtures/protocol_request_transport.c", module, "-o", check)
+        run(check)
         with nexus_process(local, cfg) as proc:
             reload_signal(proc)
     if host.with_name("nxd-shadowsocks.so").is_file():

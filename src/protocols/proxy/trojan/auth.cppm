@@ -12,7 +12,7 @@ export namespace trojan {
     public:
         static auto from_password(std::span<std::uint8_t const> password) -> std::expected<PasswordKey, std::string> {
             if (password.empty() || password.size() > 4096) return std::unexpected("invalid Trojan password length");
-            auto const& api = codec();
+            auto const& api = descriptor();
             if (!api) return std::unexpected(api.error());
             auto digest = [](std::uint8_t const* data, std::size_t length, std::uint8_t* out) noexcept -> int {
                 if (!data || !out) return -1;
@@ -25,7 +25,7 @@ export namespace trojan {
                 } catch (...) { return -1; }
             };
             PasswordKey result;
-            if ((*api)->derive(digest, password.data(), password.size(), result.mutable_view().data()))
+            if ((*api)->request->derive(digest, password.data(), password.size(), result.mutable_view().data()))
                 return std::unexpected("cannot derive Trojan password key");
             return result;
         }

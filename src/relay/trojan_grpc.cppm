@@ -30,33 +30,31 @@ import :quic_ech;
 namespace relay::trojan_detail {
     // All stream carriers use the same request wire format. Keep the existing
     // unspecified IPv4 destination when a UDP association has no first peer.
-    inline auto prepare_request(trojan::Request& request, corosio::endpoint const& endpoint,
+    inline auto prepare_request(trojan::Destination& d, corosio::endpoint const& endpoint,
                                 bool packets, std::string_view domain, net::ProxyAddress const* peer = nullptr)
         noexcept -> bool {
-        auto& address = request.destination;
+        d.network = static_cast<std::uint8_t>(packets ? trojan::Command::udp : trojan::Command::tcp);
         if (packets) {
-            request.command = trojan::Command::udp;
             if (peer && peer->port && peer->length) {
-                address.family = peer->family;
-                address.length = peer->length;
-                address.port = peer->port;
-                std::copy_n(peer->bytes.begin(), peer->length, address.bytes.begin());
-            } else address.length = 4;
+                d.family = peer->family == trojan::Family::ipv4 ? 4 : peer->family == trojan::Family::ipv6 ? 6 : 0;
+                d.length = peer->length;
+                d.port = peer->port;
+                std::copy_n(peer->bytes.begin(), peer->length, d.host);
+            } else d.family = d.length = 4;
             return true;
         }
-        address.port = endpoint.port();
+        d.port = endpoint.port();
         if (!domain.empty()) {
-            if (domain.size() > address.bytes.size()) return false;
-            address.family = trojan::Family::domain;
-            address.length = static_cast<std::uint8_t>(domain.size());
-            std::ranges::copy(domain, address.bytes.begin());
+            if (domain.size() > sizeof(d.host)) return false;
+            d.length = static_cast<std::uint8_t>(domain.size());
+            std::ranges::copy(domain, d.host);
         } else if (endpoint.address().is_v4()) {
-            address.length = 4;
-            std::ranges::copy(endpoint.address().to_v4().to_bytes(), address.bytes.begin());
+            d.family = d.length = 4;
+            std::ranges::copy(endpoint.address().to_v4().to_bytes(), d.host);
         } else {
-            address.family = trojan::Family::ipv6;
-            address.length = 16;
-            std::ranges::copy(endpoint.address().to_v6().to_bytes(), address.bytes.begin());
+            d.family = 6;
+            d.length = 16;
+            std::ranges::copy(endpoint.address().to_v6().to_bytes(), d.host);
         }
         return true;
     }
@@ -117,8 +115,6 @@ namespace relay::trojan_grpc {
         using Pool = Worker::Pool;
         using Rpc = grpc_pool::Connection::Protocol::Stream;
         using Adapted = transport_detail::GrpcByteStream<Rpc>;
-        using Socket = grpc_pool::Node::Socket;
-        using Client = trojan::detail::Client<Socket, Adapted&>;
         Session& session_;
         Worker& worker_;
         bool relay_local_, ready_ = false;
@@ -126,14 +122,13 @@ namespace relay::trojan_grpc {
         std::optional<typename Pool::Lease> lease_;
         std::optional<Rpc> rpc_;
         std::optional<Adapted> adapted_;
-        std::optional<Client> client_;
 
         auto start(corosio::endpoint endpoint, bool packets, Clock::time_point deadline,
                    std::string_view domain = {}) -> capy::task<TunnelConnectResult> {
             if (ready_ || lease_ || stop_.stop_requested() || session_.closed || worker_.grpc.stopped)
                 co_return TunnelConnectResult::failed;
             struct Guard { Tunnel& owner; bool done = false; ~Guard() { if (!done) owner.cancel(); } } guard{*this};
-            trojan::Request request;
+            trojan::Destination request{};
             if (!trojan_detail::prepare_request(request, endpoint, packets, domain)) co_return TunnelConnectResult::failed;
             std::uint64_t skip_seq = 0;
             for (int attempt = 0; attempt < 2; ++attempt) {
@@ -148,15 +143,14 @@ namespace relay::trojan_grpc {
                 if (opened) {
                     rpc_.emplace(channel, *opened);
                     adapted_.emplace(*rpc_, &session_);
-                    client_.emplace(*adapted_);
-                    auto sent = co_await client_->start(worker_.profile.password.view(), request, deadline);
+                    auto sent = co_await trojan::detail::start(*adapted_, worker_.profile.password.view(), request, deadline);
                     if (sent && !session_.closed && !stop_.stop_requested()) {
                         ready_ = true; guard.done = true; co_return TunnelConnectResult::connected;
                     }
                 }
                 if (attempt == 0 && reused && !session_.closed && !stop_.stop_requested() && Clock::now() < deadline &&
                     (!opened || !lease_->connection().usable() || (rpc_ && rpc_->failure()))) {
-                    client_.reset(); adapted_.reset();
+                    adapted_.reset();
                     if (rpc_) { rpc_->cancel(); rpc_.reset(); }
                     if (!lease_->connection().usable()) lease_->connection().stop();
                     skip_seq = lease_->sequence(); lease_.reset();
@@ -174,7 +168,6 @@ namespace relay::trojan_grpc {
         auto cancel() noexcept -> void {
             if (normal()) return;
             stop_.request_stop();
-            if (client_) client_->cancel();
             if (rpc_) rpc_->cancel();
             if (ready_ && relay_local_) session_.client.cancel();
         }
@@ -188,27 +181,27 @@ namespace relay::trojan_grpc {
         auto connect_packets(Clock::time_point dl) -> capy::task<TunnelConnectResult> { return start({}, true, dl); }
         auto send(std::span<std::uint8_t const> b) -> capy::task<bool> {
             if (!ready_ || stop_.stop_requested()) co_return false;
-            auto ok = co_await client_->send(b);
+            auto ok = co_await adapted_->send(b);
             if (!ok) cancel();
             co_return ok;
         }
         auto read(std::span<std::uint8_t> b) -> capy::task<std::expected<std::size_t, std::string>> {
             if (!ready_ || stop_.stop_requested()) co_return std::unexpected("tunnel closed");
-            auto r = co_await client_->read(b);
+            auto r = co_await adapted_->read(b);
             if (!r) { cancel(); co_return std::unexpected("Trojan gRPC stream read failed"); }
             co_return *r;
         }
         auto close_output() -> capy::task<bool> {
             if (!ready_ || stop_.stop_requested()) co_return false;
-            co_return co_await client_->close_output();
+            co_return co_await adapted_->close_output();
         }
         auto upload() -> capy::task<bool> {
             if (!ready_ || stop_.stop_requested()) return Session::unavailable_transfer();
-            return net::stream_relay::upload(session_.byte_relay(*client_, relay_local_));
+            return net::stream_relay::upload(session_.byte_relay(*adapted_, relay_local_));
         }
         auto download() -> capy::task<bool> {
             if (!ready_ || stop_.stop_requested()) return Session::unavailable_transfer();
-            return net::stream_relay::download(session_.byte_relay(*client_, relay_local_));
+            return net::stream_relay::download(session_.byte_relay(*adapted_, relay_local_));
         }
     };
 

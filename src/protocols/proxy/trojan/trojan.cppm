@@ -27,8 +27,8 @@ export namespace trojan {
     inline constexpr net::DatagramFraming datagram_framing{net::AddressWire::socks, false, true};
 
     // Resolve and validate once in this module, outside importing transport units.
-    auto codec() -> std::expected<nx_request_v1 const*, std::string> const& {
-        static auto const table = []() -> std::expected<nx_request_v1 const*, std::string> {
+    auto descriptor() -> std::expected<nx_protocol_v3 const*, std::string> const& {
+        static auto const table = []() -> std::expected<nx_protocol_v3 const*, std::string> {
 #ifdef NEXUS_PROTOCOL_MODULES
             auto const& entry = relay::module_descriptor<"trojan">();
             if (!entry) return std::unexpected(entry.error());
@@ -38,24 +38,22 @@ export namespace trojan {
 #endif
             constexpr auto flags = NX_REQUEST_CODEC | NX_INBOUND | NX_OUTBOUND | NX_DATAGRAMS |
                                    NX_SOCKS_ADDRESS | NX_TRAILING_CRLF;
-            if (!api || api->version != NX_PROTOCOL_ABI ||
-                !nx_protocol_v3_has(api, offsetof(nx_protocol_v3, request), sizeof(api->request)) ||
+            if (!nx_request_transport_valid(api, NX_INBOUND) || !nx_request_transport_valid(api, NX_OUTBOUND) ||
                 (api->capabilities & flags) != flags)
                 return std::unexpected("invalid Trojan protocol ABI");
             auto request = api->request;
-            if (!request || request->version != NX_REQUEST_ABI || request->size < sizeof(nx_request_v1) ||
-                !request->name || std::string_view(request->name) != "trojan" ||
-                request->key_bytes != sizeof(Key) || request->max_header != sizeof(Header) ||
-                !request->derive || !request->read || !request->write)
-                return std::unexpected("invalid Trojan request codec");
-            return request;
+            if (std::string_view(request->name) != "trojan" || request->key_bytes != sizeof(Key) ||
+                request->max_header != sizeof(Header)) return std::unexpected("invalid Trojan request codec");
+            return api;
         }();
         return table;
     }
 
+    using Destination = nx_destination;
+
     inline auto encode_request(std::span<std::uint8_t const> key, Request const& request,
                                std::span<std::uint8_t> output) -> std::size_t {
-        auto const& api = codec();
+        auto const& api = descriptor();
         if (!api || key.size() != sizeof(Key)) return 0;
         auto const& a = request.destination;
         nx_destination d;
@@ -65,19 +63,19 @@ export namespace trojan {
         d.length = a.length;
         std::copy_n(a.bytes.data(), a.length, d.host);
         std::size_t used = 0;
-        if ((*api)->write(key.data(), &d, output.data(), output.size(), &used) != NX_READY ||
+        if ((*api)->request->write(key.data(), &d, output.data(), output.size(), &used) != NX_READY ||
             used < sizeof(Key) || used > sizeof(Header) || used > output.size()) return 0;
         return used;
     }
 
     // Returned credential view borrows the caller's contiguous read prefix.
     inline auto parse_request(std::span<std::uint8_t const> input) -> RequestResult {
-        auto const& api = codec();
+        auto const& api = descriptor();
         if (!api) return {Status::invalid};
         nx_destination d{};
         std::uint8_t const* key = nullptr;
         std::size_t used = 0;
-        int rc = (*api)->read(input.data(), input.size(), &d, &key, &used);
+        int rc = (*api)->request->read(input.data(), input.size(), &d, &key, &used);
         if (rc == NX_READ && input.size() < sizeof(Header)) return {};
         if (rc != NX_READY || used > input.size() || used > sizeof(Header) || used < sizeof(Key) ||
             key != input.data() || (d.network != NX_TCP && d.network != NX_UDP) ||

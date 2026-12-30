@@ -168,7 +168,7 @@ outbounds {
 
 `nxd-trojan.so` 采用 [nx_request_v1](../../include/nexus/protocol_plugin.h)，仅导出 `nexus_protocol`。沿用原生 Trojan 入站、出站及 KDL 配置。宿主按需从发行目录加载模块，无需再声明 `libraries`。其他平台在编译时注册同一份 C 实现。
 
-模块声明 `NX_REQUEST_CODEC`，宿主校验描述符版本、表长、协议名、密钥长度和请求头上限。此接口供已有宿主传输适配器使用。仅提供请求头表的库不能作为任意协议的通用流插件加载。C++ SDK 的 `request_codec` 只做表长、版本和缓冲区边界校验，不引入额外虚调用。
+模块声明 `NX_REQUEST_CODEC` 和 `NX_REQUEST_TRANSPORT`，宿主通过 `nx_request_transport_valid` 检查角色、描述符、工厂和请求表，再检查协议名、密钥长度和请求头上限。此接口供已有宿主传输适配器使用。仅提供请求头表的库不能作为任意协议的通用流插件加载。C++ SDK 的 `request_codec` 只做表长、版本和缓冲区边界校验，不引入额外虚调用。
 
 - `derive` 在配置加载时派生用户密钥，宿主提供 SHA-224 回调、密码视图和输出空间。密钥表及用户查找留在宿主。
 - `write` 将完整请求头写入宿主缓冲区。TCP 和流内 UDP 共用接口。宿主在异步发送完成后清除缓冲区。
@@ -176,7 +176,13 @@ outbounds {
 
 C++ 的 `request_codec::read` 只返回已消费前缀内长度为 `key_bytes` 的密钥视图。读取未完成或失败时，视图为空且 `used` 为零。达到 `max_header` 后仍要求更多输入会返回 `NX_REQUEST_BAD_FRAME`。
 
-TLS、WebSocket、HTTPUpgrade、gRPC、回落和转发继续由宿主管理。模块不持有套接字或协程。更新模块后重启进程，配置重载继续使用已加载的描述符。
+### 已连接流的请求握手
+
+Trojan 双向握手使用 `nx_transport_v1`。宿主为每次尝试创建清零的 `nx_request_exchange`，出站填入只读密钥和长度。调用 `open` 时传入 `nx_request_open_v1`，其中的交换区直到 `destroy` 才失效。配置结构和目标只在调用期间有效。模块可以直接使用交换区作为握手状态，握手结束后不再参与数据转发。
+
+- 出站先返回 `NX_WRITE` 和请求长度。宿主完整发送后再次调用握手，模块返回 `NX_READY`。重试必须创建独立状态。
+- 入站以 `NX_READ_PREFIX` 请求追加读取，累计前缀保持不变。返回 `NX_READY` 时 `count` 为零，`consumed` 和 `key_offset` 标识完整请求头和待核验密钥。宿主检查边界、查找用户并保留后续业务字节。格式或认证拒绝时可将原始前缀交给已配置的回退目标。
+- 打开后未成功完成握手时先调用可选的 `interrupt`，随后由宿主调用一次 `destroy`。模块不得保存 I/O 缓冲区指针。TLS、WebSocket、HTTPUpgrade、gRPC、回退和路由由宿主管理。更新模块后重启进程，配置重载继续使用已加载的描述符。
 
 ### 会话与原生数据报编解码
 

@@ -255,6 +255,28 @@ typedef struct nx_request_v1 {
                 const uint8_t **key, size_t *used);
 } nx_request_v1;
 
+/* Connected request transports run only during the initial exchange. The
+   host owns one zero-initialized exchange per attempt, stable until destroy.
+   Pass nx_request_open_v1 as the configuration to transport.open. The key
+   is outbound only and borrowed until destroy. The plugin may return the
+   exchange itself as state, or allocate its own state and release it in
+   destroy. No pointer to the destination or I/O buffer may be retained.
+   Inbound NX_READY reports the authenticated-key candidate and header by
+   offsets into the unmodified prefix. The host authenticates before routing.
+   count must be zero on NX_READY. Payload starts at consumed. */
+#define NX_REQUEST_TRANSPORT 524288u
+#define NX_REQUEST_OPEN_ABI 1u
+typedef struct nx_request_exchange {
+    const uint8_t *key;
+    size_t key_size, key_offset, consumed;
+    uint32_t phase;
+} nx_request_exchange;
+
+typedef struct nx_request_open_v1 {
+    uint32_t version, size;
+    nx_request_exchange *exchange;
+} nx_request_open_v1;
+
 /* Authenticated session framing. Host adapters own keys, identity selection,
    replay admission and packet numbers. Codecs see only authenticated plaintext
    on read. Synchronous, allocation-free, borrowed buffers, no retained state.
@@ -473,6 +495,17 @@ typedef struct nx_protocol_v3 {
 } nx_protocol_v3;
 
 typedef const nx_protocol_v3 *(*nx_protocol_entry)(void);
+
+static inline int nx_request_transport_valid(const nx_protocol_v3 *api, uint32_t role) {
+    const uint32_t required = NX_REQUEST_CODEC | NX_REQUEST_TRANSPORT | role;
+    if (!api || api->version != NX_PROTOCOL_ABI ||
+        api->size < offsetof(nx_protocol_v3, transport) + sizeof(api->transport) ||
+        (api->capabilities & required) != required || !api->handshake ||
+        !nx_transport_valid(api->transport, role) || api->transport->accept_local) return 0;
+    const nx_request_v1 *r = api->request;
+    return r && r->version == NX_REQUEST_ABI && r->size >= sizeof(*r) && r->name &&
+           r->key_bytes && r->key_bytes <= r->max_header && r->derive && r->read && r->write;
+}
 
 /* Safely test an optional tail field before reading it. The subtraction form
    avoids wraparound when a malformed descriptor advertises a tiny table. */
