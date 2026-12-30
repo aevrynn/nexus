@@ -200,6 +200,24 @@ NX_PROTOCOL_EXPORT const nx_protocol_v3 *nexus_protocol(void) {
         run(check)
         with nexus_process(local, cfg) as proc:
             reload_signal(proc)
+        # Exercise installed prefixes independently of the build directory.
+        prefix = tmp / "prefix"
+        program = prefix / "bin/nxd"
+        program.parent.mkdir(parents=True)
+        shutil.copy2(host, program)
+        for relative in ("bin", "lib64/nexus", "lib/nexus"):
+            candidate = prefix / relative / module.name
+            candidate.parent.mkdir(parents=True, exist_ok=True)
+            # A broken higher-priority module must not silently select a
+            # working lower-priority copy. Missing modules also need guidance.
+            if relative != "bin":
+                candidate.write_bytes(b"broken")
+            bad = subprocess.run([program, "run", "--config", cfg], capture_output=True, timeout=5)
+            assert bad.returncode == 1 and b"restart nxd" in bad.stderr, bad
+            shutil.copy2(module, candidate)
+            with nexus_process(program, cfg) as proc:
+                reload_signal(proc)
+                assert str(candidate.resolve()) in Path(f"/proc/{proc.pid}/maps").read_text()
     if host.with_name("nxd-shadowsocks.so").is_file():
         from bench_ss2022_udp import configs
         from e2e_harness import nexus_process, reload_signal

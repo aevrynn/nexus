@@ -39,17 +39,90 @@ namespace relay::plugin_worker {
         int status = plugin::task_failed;
         std::variant<Lookup, Udp, Tcp, plugin::udp::Opening> operation;
     };
-    struct Scope;
-    inline thread_local Scope* active_scope = nullptr;
+    // Index and incarnation form an opaque ticket. Only the small directory
+    // moves on growth. Operations keep a stable Task& across executor yields.
+    class Tasks {
+        using Index = std::uint32_t;
+        static constexpr Index none = UINT32_MAX;
+        struct Slot {
+            std::unique_ptr<std::optional<Task>> storage;
+            Index incarnation = 0, next = none;
+            bool active = false;
+        };
+        std::vector<Slot> slots_;
+        Index free_ = none;
+        std::size_t count_ = 0;
+
+        static auto ticket(Index index, Slot const& slot) noexcept -> std::uint64_t {
+            return (std::uint64_t(slot.incarnation) << 32) | index;
+        }
+    public:
+        auto size() const noexcept -> std::size_t { return count_; }
+        auto empty() const noexcept -> bool { return !count_; }
+        auto create() -> std::uint64_t {
+            if (free_ == none) {
+                if (slots_.size() == none) return 0;
+                slots_.emplace_back();
+                free_ = static_cast<Index>(slots_.size() - 1);
+            }
+            auto i = free_;
+            auto& slot = slots_[i];
+            if (!slot.storage) slot.storage = std::make_unique<std::optional<Task>>();
+            slot.storage->emplace();
+            free_ = slot.next;
+            ++slot.incarnation;
+            slot.active = true;
+            ++count_;
+            return ticket(i, slot);
+        }
+        auto find(std::uint64_t id) noexcept -> Task* {
+            auto i = static_cast<Index>(id);
+            if (i >= slots_.size()) return nullptr;
+            auto& slot = slots_[i];
+            return slot.active && ticket(i, slot) == id ? &**slot.storage : nullptr;
+        }
+        // Detach before invoking user code. Keep the storage unavailable
+        // for reuse until borrowed completion data is no longer observable.
+        auto detach(std::uint64_t id) noexcept -> Task* {
+            auto* task = find(id);
+            if (task) {
+                slots_[static_cast<Index>(id)].active = false;
+                --count_;
+            }
+            return task;
+        }
+        auto recycle(std::uint64_t id) noexcept -> void {
+            auto i = static_cast<Index>(id);
+            slots_[i].storage->reset();
+            auto& slot = slots_[i];
+            if (slot.incarnation == UINT32_MAX) {
+                slot.storage.reset();
+                return;
+            }
+            slot.next = free_;
+            free_ = i;
+        }
+        auto trim() noexcept -> void {
+            for (auto& slot : slots_)
+                if (slot.storage && !slot.storage->has_value()) slot.storage.reset();
+        }
+        template<class Fn>
+        auto cancel_all(Fn cancel) noexcept -> void {
+            // Admission is closed during a reset. Never retain a slot
+            // reference across a callback that may complete adjacent tasks.
+            for (Index i = 0; i < slots_.size(); ++i)
+                if (slots_[i].active) cancel(ticket(i, slots_[i]));
+        }
+    };
     struct Scope final {
         auto opaque() noexcept -> nx_task_scope* { return reinterpret_cast<nx_task_scope*>(this); }
         Server& owner;
         plugin::Handle profile;
         plugin::udp::Pool buffers;
         plugin::tcp::Registry streams;
-        std::map<std::uint64_t, Task> tasks;
+        Tasks tasks;
         std::map<std::uint64_t, std::shared_ptr<plugin::udp::Channel>> sockets;
-        std::uint64_t generation = 1, next_id = 1, next_socket = 1, accepting = 0;
+        std::uint64_t generation = 1, next_socket = 1, accepting = 0;
 #ifdef NEXUS_PLUGIN_QUIC
         plugin::quic_host::Registry quic;
 #endif
@@ -64,9 +137,8 @@ namespace relay::plugin_worker {
         // Only lifecycle and completion callbacks may use this scope.
         template<class Fn, class... Args>
         auto invoke(Fn fn, Args... args) noexcept -> void {
-            auto* previous = std::exchange(active_scope, this);
+            ScopeGuard guard(this);
             fn(args...);
-            active_scope = previous;
         }
         auto notify_drained() noexcept -> void {
             if (!stopping || draining || active_scope == this || !tasks.empty() || drained) return;
@@ -75,10 +147,9 @@ namespace relay::plugin_worker {
             buffers = {};
         }
         auto finish(std::uint64_t id) noexcept -> void {
-            // Extract before calling the plugin so cancel(id) is a no-op
-            // and completion may immediately use the released slot.
-            auto entry = tasks.extract(id);
-            auto& task = entry.mapped();
+            auto* finished = tasks.detach(id);
+            if (!finished) return;
+            auto& task = *finished;
             int status = task.generation != generation ? plugin::task_stale :
                 task.stop.stop_requested() ? plugin::task_cancelled : task.status;
             if (auto open = std::get_if<plugin::udp::Opening>(&task.operation)) {
@@ -129,6 +200,7 @@ namespace relay::plugin_worker {
                 auto count = status == plugin::task_ok ? lookup.addresses.size() : 0;
                 invoke(lookup.done, task.user, id, task.generation, status, count ? lookup.addresses.data() : nullptr, count);
             }
+            tasks.recycle(id);
             notify_drained();
         }
         auto execute(Task& task) -> capy::task<> {
@@ -243,24 +315,26 @@ namespace relay::plugin_worker {
         }
         template<class Init>
         auto launch(std::uint64_t epoch, std::uint32_t ms, void* user, Init init) noexcept -> std::uint64_t {
-            if (!accepts(epoch) || !next_id) return 0;
-            auto id = next_id++;
+            if (!accepts(epoch)) return 0;
+            std::uint64_t id = 0;
             try {
-                auto& task = tasks.try_emplace(id).first->second;
+                id = tasks.create();
+                if (!id) return 0;
+                auto& task = *tasks.find(id);
                 task.generation = epoch;
                 task.deadline = Clock::now() + std::chrono::milliseconds(ms);
                 task.user = user;
-                if (!init(task, id)) { tasks.erase(id); return 0; }
+                if (!init(task, id)) { tasks.detach(id); tasks.recycle(id); return 0; }
                 capy::run_async(owner.executor_context().get_executor(), task.stop.get_token(),
                     [this, id]() noexcept { finish(id); },
                     [this, id](std::exception_ptr) noexcept { finish(id); })(execute(task));
                 return id;
             } catch (...) {
-                auto entry = tasks.extract(id);
-                if (!entry.empty()) {
-                    auto& task = entry.mapped();
+                if (auto* failed = tasks.detach(id)) {
+                    auto& task = *failed;
                     if (auto udp = std::get_if<Udp>(&task.operation)) unpin(*udp);
                     if (auto tcp = std::get_if<Tcp>(&task.operation); tcp && tcp->channel) tcp->channel->pending(tcp->kind) = 0;
+                    tasks.recycle(id);
                 }
                 return 0;
             }
@@ -345,10 +419,10 @@ namespace relay::plugin_worker {
             });
         }
         auto cancel(std::uint64_t id) noexcept -> bool {
-            auto it = tasks.find(id);
-            if (it == tasks.end() || it->second.stop.stop_requested()) return false;
+            auto* task = tasks.find(id);
+            if (!task || task->stop.stop_requested()) return false;
             // Completions can retire their task during stop notification.
-            auto stop = it->second.stop;
+            auto stop = task->stop;
             return stop.request_stop();
         }
         auto cancel_all() noexcept -> void {
@@ -359,12 +433,8 @@ namespace relay::plugin_worker {
             while (!streams.channels.empty()) close_stream(streams.channels.begin()->first);
             while (!sockets.empty()) udp_close(sockets.begin()->first);
             buffers.clear_idle();
-            // A cancellation callback may retire other entries.
-            for (auto it = tasks.begin(); it != tasks.end();) {
-                auto id = it->first;
-                cancel(id);
-                it = tasks.upper_bound(id);
-            }
+            tasks.cancel_all([this](std::uint64_t id) { cancel(id); });
+            tasks.trim();
         }
         auto changed() noexcept -> void {
             if (stopping) return;

@@ -60,7 +60,8 @@ static void sent(void *user, uint64_t task, uint64_t gen, int status, uint64_t s
 
 static void retire(void *user, uint64_t ticket) {
     struct worker *w = user;
-    if (!ticket || !w->parked) abort();
+    nx_scope_stats_v1 snapshot;
+    if (!ticket || !w->parked || w->rt->snapshot(w->scope, &snapshot)) abort();
     --w->parked;
 }
 

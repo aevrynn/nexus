@@ -24,7 +24,8 @@ struct runtime_fixture {
     const nx_runtime_v1 *api;
     nx_task_scope *scope;
     uint64_t generation, resolve, cancel, post, stale, fresh, shutdown;
-    unsigned flags, stopping, drained;
+    unsigned flags, stopping, drained, rounds;
+    uint64_t prior[2];
 };
 
 static void completed(void *user, uint64_t task, uint64_t generation, int status,
@@ -42,7 +43,15 @@ static void completed(void *user, uint64_t task, uint64_t generation, int status
     } else {
         if (addresses || count) abort();
         if (task == r->cancel && status == NX_TASK_CANCELLED) r->flags |= 2;
-        else if (task == r->post && status == NX_TASK_OK) r->flags |= 4;
+        else if (task == r->post && status == NX_TASK_OK) {
+            if (++r->rounds == 512) r->flags |= 4;
+            else {
+                r->prior[r->rounds % 2] = task;
+                r->post = r->api->schedule(r->scope, generation, 0, completed, r);
+                if (!r->post || r->api->cancel(r->scope, r->prior[0]) ||
+                    r->api->cancel(r->scope, r->prior[1])) abort();
+            }
+        }
         else if (task == r->stale && status == NX_TASK_STALE && generation == 1) r->flags |= 8;
         else if (task == r->fresh && status == NX_TASK_OK && generation == r->generation) r->flags |= 16;
         else if (task == r->shutdown && r->stopping && status == NX_TASK_CANCELLED) r->flags |= 32;

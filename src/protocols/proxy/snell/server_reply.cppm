@@ -9,13 +9,20 @@ import capy;
 import corosio;
 export namespace snell {
     [[nodiscard]] inline auto encode_error_reply(std::uint8_t code, std::string_view message) -> Bytes {
-        auto len = std::min<std::size_t>(message.size(), 255u);
-        Bytes payload;
-        payload.reserve(3 + len);
-        payload.push_back(2);
-        payload.push_back(code);
-        payload.push_back(static_cast<std::uint8_t>(len));
-        for (std::size_t i = 0; i < len; ++i) payload.push_back(static_cast<std::uint8_t>(message[i]));
+        auto len = std::min<std::size_t>(message.size(), 255);
+        Bytes payload(3 + len);
+        std::size_t written;
+        if (wire_codec().write_reply(2, code, reinterpret_cast<std::uint8_t const*>(message.data()), len,
+                                     payload.data(), payload.size(), &written) || written != payload.size())
+            throw std::logic_error("invalid Snell error reply");
+        return payload;
+    }
+    [[nodiscard]] inline auto encode_tunnel_reply(View early) -> Bytes {
+        if (early.size() == std::numeric_limits<std::size_t>::max()) throw std::length_error("Snell reply");
+        Bytes payload(1 + early.size());
+        std::size_t written;
+        if (wire_codec().write_reply(0, 0, early.data(), early.size(), payload.data(), payload.size(), &written) ||
+            written != payload.size()) throw std::logic_error("invalid Snell tunnel reply");
         return payload;
     }
     template<class Socket>

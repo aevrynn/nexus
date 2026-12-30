@@ -286,20 +286,14 @@ export namespace snell::v6 {
         template<class Socket>
         auto reply_tunnel(Socket& socket, View early, Deadline deadline) const
             -> capy::task<std::expected<RecordWriter, IoError>> {
-            Bytes payload;
-            payload.reserve(1 + early.size());
-            payload.push_back(0x00);
-            payload.insert(payload.end(), early.begin(), early.end());
+            auto payload = encode_tunnel_reply(early);
             co_return co_await reply_initial(socket, payload, deadline);
         }
 
         template<class Socket>
         auto reply_tunnel_reuse(Socket& socket, RecordWriter& writer, View early, Deadline deadline) const
             -> capy::task<std::expected<void, IoError>> {
-            Bytes payload;
-            payload.reserve(1 + early.size());
-            payload.push_back(0x00);
-            payload.insert(payload.end(), early.begin(), early.end());
+            auto payload = encode_tunnel_reply(early);
             co_return co_await send_stream(socket, writer, payload, deadline);
         }
 

@@ -121,6 +121,13 @@ typedef struct nx_snell_wire_v1 {
        0 for server to client. Capacity includes all packet headers. */
     int (*read_packet)(const uint8_t *, size_t, int request, nx_snell_packet *);
     int (*write_packet)(const nx_snell_packet *, int request, uint8_t *, size_t capacity, size_t *written);
+    /* A complete authenticated tunnel reply. Success starts with 0 and
+       may carry early data. Rejection starts with 2, code and message size.
+       The returned body borrows the record. */
+    int (*read_reply)(const uint8_t *, size_t, uint8_t *kind, uint8_t *code,
+                      const uint8_t **body, size_t *length);
+    int (*write_reply)(uint8_t kind, uint8_t code, const uint8_t *body, size_t length,
+                       uint8_t *out, size_t capacity, size_t *written);
 } nx_snell_wire_v1;
 
 typedef struct nx_filter_v1 {
@@ -150,8 +157,9 @@ static inline const nx_snell_wire_v1 *nx_snell_wire(const nx_filter_v1 *api) {
         api->size < offsetof(nx_filter_v1, snell_wire) + sizeof(api->snell_wire)) return NULL;
     const nx_snell_wire_v1 *w = api->snell_wire;
     return w && w->version == NX_SNELL_WIRE_ABI &&
-           w->size >= offsetof(nx_snell_wire_v1, write_packet) + sizeof(w->write_packet) &&
-           w->read_request && w->write_request && w->read_packet && w->write_packet ? w : NULL;
+           w->size >= offsetof(nx_snell_wire_v1, write_reply) + sizeof(w->write_reply) &&
+           w->read_request && w->write_request && w->read_packet && w->write_packet &&
+           w->read_reply && w->write_reply ? w : NULL;
 }
 #ifdef __cplusplus
 }

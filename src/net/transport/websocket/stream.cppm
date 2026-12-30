@@ -247,6 +247,13 @@ export namespace websocket {
                 return lower_.send(std::span<std::uint8_t const>(p,size),deadline);
             }
 
+            static auto control_deadline(ApplicationDeadline deadline, ReadTimeoutPolicy policy) noexcept
+                -> ApplicationDeadline {
+                if (policy == ReadTimeoutPolicy::preserve_connection && deadline)
+                    return std::max(*deadline, Clock::now() + std::chrono::seconds(5));
+                return deadline;
+            }
+
             auto control(unsigned opcode,std::span<std::uint8_t const> payload,ApplicationDeadline deadline)
                 -> capy::task<bool> {
                 auto operation=writer_.scoped_lock();
@@ -339,13 +346,7 @@ export namespace websocket {
                         if (fragmented_!=(frame->opcode==0)) co_return fail(ByteStreamError::protocol);
                         if (stream_fin_ && frame->opcode==2 && frame->final && !frame->length) {
                             input_closed_=true;
-                            // Match Close-frame handling when preserve_connection
-                            // is active. The peer FIN must not turn a short read
-                            // deadline into a transport cancellation.
-                            auto fin_deadline=(policy==ReadTimeoutPolicy::preserve_connection && deadline)
-                                ? ApplicationDeadline{std::max(*deadline,std::chrono::steady_clock::now()+std::chrono::seconds(5))}
-                                : deadline;
-                            if (output_closed_ && !co_await control(8,normal_close,fin_deadline))
+                            if (output_closed_ && !co_await control(8,normal_close,control_deadline(deadline,policy)))
                                 co_return fail(ByteStreamError::io);
                             co_return 0;
                         }
@@ -364,17 +365,14 @@ export namespace websocket {
                         if (!read) co_return fail(read.error());
                         if (!client_) xor_mask(payload.data(),payload,frame->mask);
                     }
-                    auto ctrl_deadline=(policy==ReadTimeoutPolicy::preserve_connection && deadline)
-                        ? ApplicationDeadline{std::max(*deadline,std::chrono::steady_clock::now()+std::chrono::seconds(5))}
-                        : deadline;
                     if (frame->opcode==8) {
                         if (!close_payload_valid(payload)) co_return fail(ByteStreamError::protocol);
-                        if (!co_await control(8,payload,ctrl_deadline)) co_return fail(ByteStreamError::io);
+                        if (!co_await control(8,payload,control_deadline(deadline,policy))) co_return fail(ByteStreamError::io);
                         input_closed_=true;
                         co_return 0;
                     }
                     if (frame->opcode==9) {
-                        auto answered=co_await control(10,payload,ctrl_deadline);
+                        auto answered=co_await control(10,payload,control_deadline(deadline,policy));
                         if (!answered) co_return fail(ByteStreamError::io);
                     }
                 }

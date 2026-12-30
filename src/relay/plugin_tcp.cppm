@@ -32,6 +32,17 @@ import tls.encrypted_extensions;
 import :transport_helpers;
 #endif
 
+namespace relay::plugin_worker {
+    struct Scope;
+    inline thread_local Scope* active_scope = nullptr;
+    struct ScopeGuard {
+        Scope* previous;
+        explicit ScopeGuard(Scope* current) noexcept : previous(std::exchange(active_scope, current)) {}
+        ScopeGuard(ScopeGuard const&) = delete;
+        ~ScopeGuard() { active_scope = previous; }
+    };
+}
+
 namespace relay::plugin::tcp {
     enum class Kind { accept, dial, route, carrier, read, write, finish };
 
@@ -137,7 +148,10 @@ namespace relay::plugin::tcp {
             auto user = node.mapped()->retire_user;
             auto ticket = node.key();
             node.mapped().reset();
-            if (done) done(user, ticket);
+            if (done) {
+                plugin_worker::ScopeGuard guard(nullptr);
+                done(user, ticket);
+            }
         }
         auto discard(std::uint64_t ticket) noexcept -> bool {
             auto node = idle.extract(ticket);

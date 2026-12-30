@@ -11,6 +11,17 @@ export namespace snell {
     struct ClientReply {Record<Cipher> reader;Bytes early;ClientReply(Record<Cipher> r,Bytes e):reader(std::move(r)),early(std::move(e)){}ClientReply(ClientReply&&)=default;auto operator=(ClientReply&&)->ClientReply& =default;};
     struct RemoteError {std::uint8_t code;std::string message;};
     using ReplyError=std::variant<IoError,RemoteError>;
+    [[nodiscard]] inline auto parse_reply(View input) -> std::expected<View, ReplyError> {
+        std::uint8_t kind, code;
+        std::uint8_t const* data;
+        std::size_t length;
+        if (wire_codec().read_reply(input.data(), input.size(), &kind, &code, &data, &length))
+            return std::unexpected(ReplyError(IoError::record));
+        if (kind) return std::unexpected(ReplyError(RemoteError{
+            code, std::string(reinterpret_cast<char const*>(data), length)}));
+        return View(data, length);
+    }
+
     template<class Socket> auto client_start(Socket& socket,View psk,Request const& request,View early,Deadline deadline)
       ->capy::task<std::expected<Record<Cipher>,IoError>> {
         struct Guard{Socket& s;bool done=false;~Guard(){if(!done)s.cancel();}} guard{socket};
@@ -45,10 +56,10 @@ export namespace snell {
         std::array<std::uint8_t,header_size> h{};r=co_await read(h);if(!r)co_return std::unexpected(ReplyError(r.error()));auto n=reader.read_header(h);
         if(!n||!n->payload)co_return std::unexpected(ReplyError(IoError::record));Bytes body(std::size_t(n->padding)+n->payload+tag_size);
         r=co_await read(body);if(!r)co_return std::unexpected(ReplyError(r.error()));auto reply=reader.read_body(body);
-        if(!reply||reply->empty())co_return std::unexpected(ReplyError(IoError::record));
-        if((*reply)[0]==2){if(reply->size()<3 || reply->size()!=3+std::size_t((*reply)[2]))co_return std::unexpected(ReplyError(IoError::record));
-            co_return std::unexpected(ReplyError(RemoteError{(*reply)[1],std::string(reply->begin()+3,reply->end())}));}
-        if((*reply)[0]!=0)co_return std::unexpected(ReplyError(IoError::record));
-        Bytes early(reply->begin()+1,reply->end());guard.done=true;co_return ClientReply(std::move(reader),std::move(early));
+        if (!reply) co_return std::unexpected(ReplyError(IoError::record));
+        auto parsed = parse_reply(*reply);
+        if (!parsed) co_return std::unexpected(std::move(parsed.error()));
+        guard.done = true;
+        co_return ClientReply(std::move(reader), Bytes(parsed->begin(), parsed->end()));
     }
 }

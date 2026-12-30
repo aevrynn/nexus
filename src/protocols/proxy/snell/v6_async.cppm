@@ -11,20 +11,6 @@ import capy;
 import corosio;
 
 export namespace snell::v6 {
-    [[nodiscard]] inline auto parse_reply(View record) -> std::expected<Bytes, ReplyError> {
-        if (record.empty()) return std::unexpected(ReplyError(IoError::record));
-        if (record[0] == 2) {
-            if (record.size() < 3 || record.size() != 3 + static_cast<std::size_t>(record[2]))
-                return std::unexpected(ReplyError(IoError::record));
-            return std::unexpected(ReplyError(RemoteError{
-                record[1],
-                std::string(reinterpret_cast<char const*>(record.data() + 3), record[2]),
-            }));
-        }
-        if (record[0] != 0) return std::unexpected(ReplyError(IoError::record));
-        return Bytes(record.begin() + 1, record.end());
-    }
-
     enum class RecordIoError { timeout, transport, truncated, crypto, authentication, protocol };
 
     inline auto to_io_error(RecordIoError err) noexcept -> IoError {

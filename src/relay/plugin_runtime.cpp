@@ -192,13 +192,11 @@ namespace relay {
             },
             [](nx_task_scope* s, std::uint64_t gen, std::uint64_t ticket) noexcept -> std::uint64_t {
                 if (!owns(s) || !active_scope->accepts(gen)) return 0;
-                struct Guard { Scope* previous; ~Guard() { active_scope = previous; } } guard{std::exchange(active_scope, nullptr)};
-                return guard.previous->streams.resume(ticket);
+                return active_scope->streams.resume(ticket);
             },
             [](nx_task_scope* s, std::uint64_t gen, std::uint64_t ticket) noexcept -> int {
                 if (!owns(s) || active_scope->generation != gen) return 0;
-                struct Guard { Scope* previous; ~Guard() { active_scope = previous; } } guard{std::exchange(active_scope, nullptr)};
-                return guard.previous->streams.discard(ticket);
+                return active_scope->streams.discard(ticket);
             },
             stream_io<Kind::read, true>, stream_io<Kind::write, true>
         };
@@ -265,16 +263,21 @@ namespace relay {
         } catch (...) { return; }
         if (!id) return;
         auto& profile = *scope->profile;
-        auto* previous = std::exchange(active_scope, scope);
-        scope->accepting = id;
-        auto status = profile.transport->accept_local(profile.configuration, scope->opaque(), scope->generation, id);
-        scope->accepting = 0;
-        active_scope = previous;
+        int status;
+        {
+            ScopeGuard guard(scope);
+            scope->accepting = id;
+            status = profile.transport->accept_local(profile.configuration, scope->opaque(), scope->generation, id);
+            scope->accepting = 0;
+        }
         if (status != NX_READY) scope->close_stream(id);
     }
 
     auto reap_plugin_streams(PluginTasks& tasks, Clock::time_point now) noexcept -> void {
-        for (auto& scope : tasks.scopes) scope->streams.reap(now);
+        for (auto& scope : tasks.scopes) {
+            scope->streams.reap(now);
+            if (now == Clock::time_point::max()) scope->tasks.trim();
+        }
     }
 
     auto change_plugin_network(PluginTasks& tasks) noexcept -> void {

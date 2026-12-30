@@ -28,6 +28,7 @@ export namespace net {
             PoolClock::time_point idle_since,created;
             std::conditional_t<Shared,std::size_t,bool> leased=0;
             bool retiring=false,draining=false;
+            std::size_t index=0;
         };
         PoolOptions options_;
         std::vector<std::unique_ptr<Entry>> entries_;
@@ -38,10 +39,30 @@ export namespace net {
         auto lease_limit() const noexcept -> std::size_t {
             return options_.max_leases.value_or(options_.max_sessions);
         }
+        // cancel(), stop() and released() may synchronously release a sibling.
+        // Never erase a node under a callback or an active traversal.
+        unsigned depth_ = 0;
+        struct Guard {
+            unsigned& depth;
+            explicit Guard(unsigned& d) : depth(d) { ++depth; }
+            ~Guard() { --depth; }
+        };
+        auto remove(std::size_t i) noexcept -> void {
+            auto old = std::move(entries_[i]);
+            if (i + 1 != entries_.size()) {
+                entries_[i] = std::move(entries_.back());
+                entries_[i]->index = i;
+            }
+            entries_.pop_back();
+        }
         auto collect() noexcept -> void {
-            std::erase_if(entries_, [](auto const& entry) {
-                return !entry->leased && entry->retiring && entry->connection->drained();
-            });
+            if (depth_) return;
+            Guard guard(depth_);
+            for (std::size_t i = 0; i < entries_.size();) {
+                auto const& e = *entries_[i];
+                if (!e.leased && e.retiring && e.connection->drained()) remove(i);
+                else ++i;
+            }
         }
         auto retire(Entry& entry) noexcept -> void {
             if (entry.retiring) return;
@@ -59,14 +80,14 @@ export namespace net {
             if (entry.draining && !entry.leased) retire(entry);
         }
         auto release(Entry& entry,PoolClock::time_point now) noexcept -> void {
+            Guard guard(depth_);
             if constexpr(Shared){--entry.leased;--leases_;if(!entry.leased)entry.idle_since=now;}
             else{entry.leased=false;entry.idle_since=now;}
             if (closed_ || !entry.connection->usable()) retire(entry);
             else rotate(entry,now);
             if constexpr (requires(Connection& value) { { value.released() } noexcept; }) entry.connection->released();
-            // Reclaim drained retired entries immediately after the final lease.
-            // This keeps acquire() from scanning old network generations.
-            collect();
+            if (depth_ == 1 && !entry.leased && entry.retiring && entry.connection->drained())
+                remove(entry.index);
         }
     public:
         class Lease {
@@ -88,7 +109,7 @@ export namespace net {
             auto connection() const noexcept -> Connection& { return *entry_->connection; }
             auto sequence() const noexcept -> std::uint64_t { return entry_->sequence; }
             auto reset(PoolClock::time_point now=PoolClock::now()) noexcept -> void {
-                if (pool_) { pool_->release(*entry_,now); pool_=nullptr; }
+                if (auto* owner = std::exchange(pool_, nullptr)) owner->release(*entry_, now);
             }
         };
         class Creation {
@@ -115,6 +136,7 @@ export namespace net {
                 if (!pool.next_sequence_) return std::unexpected(PoolError::exhausted);
                 auto entry=std::make_unique<Entry>(nullptr,pool.next_sequence_,now,now);
                 auto* accepted=entry.get();
+                accepted->index=pool.entries_.size();
                 pool.entries_.push_back(std::move(entry));
                 accepted->connection=std::move(connection);
                 ++pool.next_sequence_; reset();
@@ -130,6 +152,7 @@ export namespace net {
         auto acquire(std::uint64_t exclude_seq = 0,PoolClock::time_point now=PoolClock::now()) noexcept -> std::optional<Lease> {
             if (closed_) return {};
             if constexpr(Shared)if(auto cap=lease_limit();cap && leases_+creating_>=cap)return {};
+            Guard guard(depth_);
             Entry* selected=nullptr;
             for (auto& owned:entries_) {
                 auto& entry=*owned;
@@ -153,6 +176,7 @@ export namespace net {
             if (closed_) return std::unexpected(PoolError::closed);
             if (!next_sequence_) return std::unexpected(PoolError::exhausted);
             if constexpr(Shared)if(auto cap=lease_limit();cap && leases_+creating_>=cap)return std::unexpected(PoolError::full);
+            Guard guard(depth_);
             if (options_.rotation_interval.count()) for (auto& entry:entries_) rotate(*entry,now);
             if (options_.max_sessions && active_count()+creating_>=options_.max_sessions) return std::unexpected(PoolError::full);
             return Creation(*this);
@@ -186,40 +210,53 @@ export namespace net {
         }
         // Memory pressure must not advance live carriers' rotation clocks.
         auto trim_idle() noexcept -> void {
-            for (auto& entry : entries_)
-                if (!entry->leased) retire(*entry);
+            {
+                Guard guard(depth_);
+                for (auto& entry : entries_)
+                    if (!entry->leased) retire(*entry);
+            }
             collect();
         }
         auto reap(PoolClock::time_point now,bool maintain_min_idle=true) noexcept -> void {
-            if (options_.rotation_interval.count()) for (auto& entry:entries_) rotate(*entry,now);
-            auto idle=idle_count();
-            auto minimum=maintain_min_idle ? options_.min_idle : 0;
-            for (auto& owned:entries_) {
-                auto& entry=*owned;
-                if (!entry.connection->usable()) retire(entry);
-                if (!entry.leased && !entry.retiring && idle>minimum && now>=entry.idle_since && now-entry.idle_since>=options_.idle_timeout) {
-                    retire(entry); --idle;
+            {
+                Guard guard(depth_);
+                if (options_.rotation_interval.count()) for (auto& entry:entries_) rotate(*entry,now);
+                auto idle=idle_count();
+                auto minimum=maintain_min_idle ? options_.min_idle : 0;
+                for (auto& owned:entries_) {
+                    auto& entry=*owned;
+                    if (!entry.connection->usable()) retire(entry);
+                    if (!entry.leased && !entry.retiring && idle>minimum && now>=entry.idle_since && now-entry.idle_since>=options_.idle_timeout) {
+                        retire(entry); --idle;
+                    }
                 }
             }
             collect();
         }
         template<class Fn>
         auto retire_or_keep(Fn&& keep_active) noexcept -> void {
-            for (auto& entry:entries_) {
-                if (!entry->retiring && entry->leased && keep_active(*entry->connection)) continue;
-                if constexpr (requires(Connection& connection) {{connection.stop()} noexcept;}) entry->connection->stop();
-                retire(*entry);
+            {
+                Guard guard(depth_);
+                for (auto& entry:entries_) {
+                    if (!entry->retiring && entry->leased && keep_active(*entry->connection)) continue;
+                    if constexpr (requires(Connection& connection) {{connection.stop()} noexcept;}) entry->connection->stop();
+                    retire(*entry);
+                }
             }
             collect();
         }
         auto retire_all() noexcept -> void {
-            for (auto& entry:entries_) {
-                if constexpr (requires(Connection& connection) {{connection.stop()} noexcept;}) entry->connection->stop();
-                retire(*entry);
+            {
+                Guard guard(depth_);
+                for (auto& entry:entries_) {
+                    if constexpr (requires(Connection& connection) {{connection.stop()} noexcept;}) entry->connection->stop();
+                    retire(*entry);
+                }
             }
             collect();
         }
         auto stop() noexcept -> void {
+            Guard guard(depth_);
             closed_=true;
             for (auto& entry:entries_) {
                 if constexpr (requires(Connection& connection) {{connection.stop()} noexcept;}) entry->connection->stop();

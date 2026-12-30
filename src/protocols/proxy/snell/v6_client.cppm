@@ -206,7 +206,7 @@ export namespace snell::v6 {
             auto parsed = parse_reply(*rec);
             if (!parsed) co_return std::unexpected(parsed.error());
             guard.done = true;
-            co_return ClientReply(std::move(*reader), std::move(*parsed));
+            co_return ClientReply(std::move(*reader), Bytes(parsed->begin(), parsed->end()));
         }
 
         template<class Socket>
@@ -379,8 +379,8 @@ export namespace snell::v6 {
                     reply_error_ = std::move(parsed.error());
                     co_return std::unexpected(IoError::record);
                 }
-                cache_ = std::move(*parsed);
-                offset_ = 0;
+                offset_ = rec->size() - parsed->size();
+                cache_ = std::move(*rec);
                 reused_reply_ = false;
             }
             if (offset_ == cache_.size() && !input_eof_) {

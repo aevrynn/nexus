@@ -108,6 +108,33 @@ static int write_packet(const nx_snell_packet *p, int request, uint8_t *out, siz
     return NX_FILTER_OK;
 }
 
+static int read_reply(const uint8_t *in, size_t n, uint8_t *kind, uint8_t *code,
+                      const uint8_t **body, size_t *length) {
+    if (!in || !n || !kind || !code || !body || !length) return NX_SNELL_INVALID;
+    if (*in == 2) {
+        if (n < 3 || n != 3u + in[2]) return NX_FILTER_LENGTH;
+    } else if (*in) return NX_SNELL_INVALID;
+    const size_t header = *in ? 3 : 1;
+    *kind = *in;
+    *code = *in ? in[1] : 0;
+    *body = in + header;
+    *length = n - header;
+    return NX_FILTER_OK;
+}
+
+static int write_reply(uint8_t kind, uint8_t code, const uint8_t *body, size_t n,
+                       uint8_t *out, size_t cap, size_t *written) {
+    if (!out || !written || (n && !body) || (kind != 0 && kind != 2) || (!kind && code))
+        return NX_SNELL_INVALID;
+    const size_t header = kind ? 3 : 1;
+    if ((kind && n > 255) || cap < header || n > cap - header) return NX_FILTER_LENGTH;
+    out[0] = kind;
+    if (kind) { out[1] = code; out[2] = (uint8_t)n; }
+    if (n) memcpy(out + header, body, n);
+    *written = header + n;
+    return NX_FILTER_OK;
+}
+
 static int visible(const char *s, size_t limit) {
     if (!s) return 1;
     for (; *s; ++s) {
@@ -229,7 +256,8 @@ NX_PROTOCOL_EXPORT const nx_protocol_v3 *nexus_protocol(void) {
 #endif
     static const nx_snell_filter ops = { write_header, read_header, finish, resume };
     static const nx_snell_wire_v1 wire = {
-        NX_SNELL_WIRE_ABI, sizeof(nx_snell_wire_v1), read_request, write_request, read_packet, write_packet
+        NX_SNELL_WIRE_ABI, sizeof(nx_snell_wire_v1), read_request, write_request, read_packet, write_packet,
+        read_reply, write_reply
     };
     static const nx_filter_v1 filter = { NX_FILTER_ABI, sizeof(nx_filter_v1), "snell", &ops, NULL, prepare, &wire };
     static const nx_protocol_v3 api = {

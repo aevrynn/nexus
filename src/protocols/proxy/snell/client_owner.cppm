@@ -136,11 +136,16 @@ export namespace snell {
             if(!reader_){auto response=co_await owner_.reply(socket_,deadline);if(!response){reply_error_=std::move(response.error());co_return std::unexpected(IoError::record);}
                 reader_.emplace(std::move(response->reader));cache_=std::move(response->early);offset_=0;}
             else if(reused_reply_){auto response=co_await receive_record(socket_,*reader_,deadline);
-                if(!response||response->empty())co_return std::unexpected(response?IoError::record:response.error());
-                if((*response)[0]==2){if(response->size()>=3&&response->size()==3+std::size_t((*response)[2]))
-                    reply_error_=RemoteError{(*response)[1],std::string(response->begin()+3,response->end())};co_return std::unexpected(IoError::record);}
-                if((*response)[0]!=0)co_return std::unexpected(IoError::record);
-                cache_.assign(response->begin()+1,response->end());offset_=0;reused_reply_=false;}
+                if (!response) co_return std::unexpected(response.error());
+                auto parsed = parse_reply(*response);
+                if (!parsed) {
+                    reply_error_ = std::move(parsed.error());
+                    co_return std::unexpected(IoError::record);
+                }
+                offset_ = response->size() - parsed->size();
+                cache_ = std::move(*response);
+                reused_reply_ = false;
+            }
             if(offset_==cache_.size()&&!input_eof_){auto next=co_await receive_record(socket_,*reader_,deadline);if(!next)co_return std::unexpected(next.error());cache_=std::move(*next);offset_=0;if(cache_.empty())input_eof_=true;}
             if(input_eof_){guard.done=true;co_return 0;}
             auto n=std::min(output.size(),cache_.size()-offset_);std::ranges::copy(std::span(cache_).subspan(offset_,n),output.begin());offset_+=n;guard.done=true;co_return n;

@@ -72,6 +72,21 @@ int main(){try{
         changing.trim_idle();
         require(!changing.size() && changing.drained(), "network reset drained");
     }
+    {
+        Pool changes({.max_sessions=0});
+        std::vector<Pool::Lease> active;
+        for (unsigned i=0; i<32; ++i) {
+            auto slot=changes.reserve();
+            auto lease=slot->commit(std::make_unique<Connection>(100+i));
+            lease->connection().running=false;
+            active.push_back(std::move(*lease));
+        }
+        changes.reset_network();
+        for (unsigned i=0; i<32; ++i) {
+            active[i].reset();
+            require(changes.size()==31-i, "drained old path removed at last release");
+        }
+    }
     Pool rotating({.max_sessions=1,.max_leases=0,.rotation_interval=1s});
     auto start=net::PoolClock::now();
     auto slot=rotating.reserve(start);

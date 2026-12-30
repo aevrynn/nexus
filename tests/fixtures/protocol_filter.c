@@ -110,6 +110,20 @@ int main(void) {
         assert(!wire->read_packet(bytes, used, 1, &packet) && packet.address_size == 255);
         p.payload_size = SIZE_MAX;
         assert(wire->write_packet(&p, 1, bytes, sizeof(bytes), &used) == NX_FILTER_LENGTH);
+        const uint8_t *body;
+        uint8_t kind, code;
+        size_t length;
+        for (int error = 0; error <= 1; ++error) {
+            assert(!wire->write_reply(error ? 2 : 0, error ? 7 : 0, id, sizeof(id), bytes, sizeof(bytes), &used));
+            assert(!wire->read_reply(bytes, used, &kind, &code, &body, &length));
+            assert(kind == 2*error && code == 7*error && length == sizeof(id));
+            assert(body == bytes + (error ? 3 : 1) && !memcmp(body, id, length));
+            assert(wire->write_reply(kind, code, id, sizeof(id), bytes, used-1, &used) == NX_FILTER_LENGTH);
+        }
+        assert(wire->read_reply(bytes, used-1, &kind, &code, &body, &length) == NX_FILTER_LENGTH);
+        assert(wire->write_reply(2, 1, id, 256, bytes, sizeof(bytes), &used) == NX_FILTER_LENGTH);
+        assert(!wire->write_reply(0, 0, NULL, 0, bytes, sizeof(bytes), &used) && used == 1);
+        assert(!wire->read_reply(bytes, used, &kind, &code, &body, &length) && !length);
         const nx_snell_filter *f = api->filter->snell;
         nx_snell_state tx = {0}, rx = {0};
         uint8_t header[7];
