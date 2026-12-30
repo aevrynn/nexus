@@ -6,26 +6,74 @@ function quote(s) {
     check(typeof s === "string" && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029\ud800-\udfff]/u.test(s), "文本含无效字符");
     return JSON.stringify(s);
 }
+const absolute = /^(\/|[a-z]:[\\/]|\\\\)/i;
+const commonFields = new Map([
+    ["host-stream", "宿主出站标签"],
+    ["host-tls", "宿主 TLS 服务器名称"],
+    ["host-password-file", "宿主凭据文件绝对路径"],
+    ["detour", "前置出站标签"],
+]);
+function fieldValue(f, raw) {
+    check(typeof raw === "string" && raw !== "", "请填写 " + f.name);
+    if (f.type === "integer") {
+        check(/^-?(0|[1-9]\d*)$/.test(raw) && Number.isSafeInteger(Number(raw)), f.name + " 需要安全整数");
+        return raw;
+    }
+    if (f.type === "boolean") {
+        check(raw === "true" || raw === "false", f.name + " 需要布尔值");
+        return "#" + raw;
+    }
+    if (f.type === "enum") check(f.values.includes(raw), f.name + " 选项无效");
+    return quote(raw);
+}
+function initial(f) {
+    return Object.hasOwn(f, "default") ? String(f.default) : "";
+}
+function choices(f) {
+    const list = f.type === "enum" ? f.values.map(v => [v, v]) :
+        f.type === "boolean" ? [["true","开启"],["false","关闭"]] : null;
+    return list && [["","请选择"], ...list];
+}
 function validate(info) {
     check(typeof info.library === "string" && identifier.test(info.library), "库名无效");
     check((Object.hasOwn(info, "path") !== Object.hasOwn(info, "builtin")) &&
-        (info.path ? /^(\/|[a-z]:[\\/]|\\\\)/i.test(info.path) : !!info.builtin), "需要绝对路径或内置标识");
+        (info.path ? absolute.test(info.path) : !!info.builtin), "需要绝对路径或内置标识");
     quote(info.path || info.builtin);
+    if (info.builtin) check(!/[\s\\/:]/u.test(info.builtin) &&
+        new TextEncoder().encode(info.builtin).length <= 255, "内置标识无效");
     check(Array.isArray(info.protocols) && info.protocols.length, "缺少协议");
     const seen = new Set();
     for (const p of info.protocols) {
-        check(Object.hasOwn(groups, p.role) && (p.name === undefined ||
+        check(typeof p.role === "string" && Object.hasOwn(groups, p.role) && (p.name === undefined ||
             (typeof p.name === "string" && p.name.split(".").every(part => identifier.test(part)))), "协议或角色无效");
         const key = p.role + "." + (p.name || "");
         check(!seen.has(key), "重复的协议和角色");
         seen.add(key);
+        if (p.common !== undefined) {
+            check(Array.isArray(p.common) && p.common.every(k => commonFields.has(k)) &&
+                new Set(p.common).size === p.common.length, "公共设置无效或重复");
+            check(!p.common.includes("host-tls") || p.common.includes("host-stream"), "宿主 TLS 需要宿主出站");
+            check(!p.common.includes("detour") || p.role === "outbounds", "前置出站只适用于出站");
+            check(p.role !== "services" || !p.common.includes("host-stream"), "服务不支持宿主出站");
+        }
         if (p.fields === undefined || p.fields === "string") continue;
         check(Array.isArray(p.fields) && p.fields.length > 0, "字段列表无效");
         const names = new Set();
         for (const f of p.fields) {
             check(typeof f.name === "string" && identifier.test(f.name) && !names.has(f.name) &&
-                ["string","integer","boolean"].includes(f.type), "字段名称或类型无效");
+                ["string","integer","boolean","enum"].includes(f.type), "字段名称或类型无效");
             check(f.label === undefined || typeof f.label === "string", "字段标题无效");
+            check(f.optional === undefined || typeof f.optional === "boolean", "可选标记无效");
+            check(f.secret === undefined || f.secret === false, "离线编辑器不接收明文凭据，请改用宿主凭据文件或安全客户端");
+            if (f.type === "enum") {
+                check(Array.isArray(f.values) && f.values.length && new Set(f.values).size === f.values.length &&
+                    f.values.every(v => typeof v === "string" && v && quote(v)), "枚举选项无效或重复");
+            } else check(f.values === undefined, "只有枚举支持选项");
+            if (Object.hasOwn(f, "default")) {
+                const type = f.type === "integer" ? "number" : f.type === "enum" ? "string" : f.type;
+                check(typeof f.default === type, f.name + " 默认值类型无效");
+                fieldValue(f, initial(f));
+            }
             names.add(f.name);
         }
     }
@@ -42,22 +90,20 @@ function renderKdl(info, p, input) {
         lines.push("        " + (p.role === "inbounds" ? "listen" : "server") +
             " host=" + quote(input.host) + " port=" + Number(input.port));
     }
+    for (const key of p.common || []) {
+        const value = input.common?.[key];
+        check(typeof value === "string" && value.trim(), "请填写" + commonFields.get(key));
+        if (key === "host-password-file") check(absolute.test(value), "凭据文件需要绝对路径");
+        if (key === "host-tls") lines.push("        host-tls { server-name " + quote(value) + "; verify #true; }");
+        else lines.push("        " + key + " " + quote(value));
+    }
     if (p.fields === "string") lines.push("        options " + quote(input.options));
     else if (p.fields) {
         lines.push("        options {");
         for (const f of p.fields) {
-            const raw = input.fields[f.name];
+            const raw = Object.hasOwn(input.fields, f.name) ? input.fields[f.name] : initial(f);
             if (raw === "" && f.optional === true) continue;
-            check(typeof raw === "string" && raw !== "", "请填写 " + f.name);
-            let value = quote(raw);
-            if (f.type === "integer") {
-                check(/^-?(0|[1-9]\d*)$/.test(raw) && Number.isSafeInteger(Number(raw)), f.name + " 需要安全整数");
-                value = raw;
-            } else if (f.type === "boolean") {
-                check(raw === "true" || raw === "false", f.name + " 需要布尔值");
-                value = "#" + raw;
-            }
-            lines.push("            " + f.name + " " + value);
+            lines.push("            " + f.name + " " + fieldValue(f, raw));
         }
         check(lines.at(-1) !== "        options {", "至少填写一个结构化选项");
         lines.push("        }");
@@ -68,6 +114,7 @@ function renderKdl(info, p, input) {
 function editor() {
     const el = id => document.getElementById(id);
     const form = el("form");
+    form.onsubmit = event => event.preventDefault();
     let content = "", generation = 0;
     function show(text, error = "") {
         content = text;
@@ -106,18 +153,20 @@ function editor() {
                 port = field(body, "端口", listen ? "1080" : "443");
                 port.inputMode = "numeric";
             }
+            const common = new Map();
+            for (const key of p.common || []) common.set(key, field(body, commonFields.get(key)));
             if (p.fields === "string") options = field(body, "选项");
             else if (p.fields) {
                 const section = document.createElement("fieldset");
                 body.append(section);
                 for (const f of p.fields) fields.set(f.name, field(section,
-                    (f.label || f.name) + (f.optional === true ? "（可选）" : ""), "",
-                    f.type === "boolean" ? [["","请选择"],["true","开启"],["false","关闭"]] : null));
+                    (f.label || f.name) + (f.optional === true ? "（可选）" : ""), initial(f), choices(f)));
             }
             form.oninput = () => {
                 try {
                     const values = Object.fromEntries(Array.from(fields, ([k, v]) => [k, v.value]));
                     show(renderKdl(info, p, {tag:tag.value, host:host?.value, port:port?.value,
+                        common:Object.fromEntries(Array.from(common, ([k,v]) => [k,v.value])),
                         options:options?.value, fields:values}));
                 } catch (e) { show("", e.message); }
             };

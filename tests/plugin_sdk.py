@@ -244,7 +244,7 @@ NX_PROTOCOL_EXPORT const nx_protocol_v3 *nexus_protocol(void) {
     destination = tmp / 'installed "native"'
     manifest = tmp / "source.json"
     manifest.write_text(json.dumps({"library": "probe", "protocols": [
-        {"role": "outbounds", "name": "block", "fields": [{"name": "mode", "type": "string"}]}]}))
+        {"role": "outbounds", "name": "block", "fields": [{"name": "mode", "type": "enum", "values": ["client", "server"], "default": "client"}]}]}))
     digest = hashlib.sha256(library.read_bytes()).hexdigest()
     install = [sys.executable, sdk / "install.py", library, manifest, destination, "--sha256"]
     run(*install, "0" * 64, ok=False)
@@ -269,7 +269,26 @@ for (const role of ["inbounds","services","endpoints","outbounds"]) {
     const text = renderKdl(data,q,{...values,fields:{a:"42",b:"true"}});
     assert(text.includes(role + " {") && text.includes("a 42") && text.includes("b #true"));
 }
-console.log(renderKdl(info,p,values));
+assert.throws(() => renderKdl(info,p,{...values,fields:{mode:"invalid"}}));
+const schema = q => validate({...info,protocols:[q]});
+for (const field of [
+    {type:"enum",values:["a","a"]}, {type:"enum",values:["a"],default:"b"},
+    {type:"integer",default:"1"}, {type:"integer",default:1.5},
+    {type:"string",secret:true}, {type:"boolean",optional:"yes"}
+]) assert.throws(() => schema({...p,fields:[{name:"mode",...field}]}));
+for (const common of [["host-tls"], ["unknown"], ["detour","detour"]])
+    assert.throws(() => schema({...p,common}));
+const q = {...p,common:["host-stream","host-tls","host-password-file","detour"],fields:[
+    {name:"count",type:"integer",default:0}, {name:"flag",type:"boolean",default:false},
+    {name:"opt",type:"string",optional:true,default:"hint"}
+]};
+const common = {"host-stream":"direct","host-tls":"localhost","host-password-file":"/private/key",detour:"up"};
+const text = renderKdl(schema(q),q,{...values,fields:{opt:""},common});
+assert(text.includes("count 0") && text.includes("flag #false") && !text.includes("hint"));
+assert(text.includes('host-tls { server-name "localhost"; verify #true; }') &&
+       text.includes('host-password-file "/private/key"') && text.includes('detour "up"'));
+assert.throws(() => renderKdl(info,q,{...values,common:{...common,"host-password-file":"relative"}}));
+console.log(renderKdl(info,p,{...values,fields:{}}));
 ''', installed, cwd=sdk)
     cfg = tmp / "check.kdl"
     cfg.write_text(result.replace('outbounds {', 'outbounds {\n    direct') + '''inbounds { socks5 "local" { listen host="127.0.0.1" port=1080; authentication "none"; }; }

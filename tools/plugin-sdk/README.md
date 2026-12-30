@@ -12,4 +12,6 @@
 
 - JSON 对象的 `library` 是本地库别名，使用字母或下划线开头，其后可用字母、数字、下划线和短横线。不要使用内置类型名。安装时自动填入绝对路径 `path`。内置库改用已注册的 `builtin`。
 - `protocols` 是非空数组。每个对象指定 `role`，取值为 `inbounds`、`outbounds`、`endpoints` 或 `services`。省略 `name` 使用默认入口，具名协议由 `select_protocol` 选择。每种角色和协议组合只声明一次。
-- 无选项时省略 `fields`。字符串选项用 `"fields":"string"`。声明了 `NX_KDL_OPTIONS` 的协议使用字段数组，每项包含 `name`、`type`，可选 `label` 和 `optional`。支持单层字符串 `string`、安全整数 `integer` 和布尔值 `boolean`。复杂嵌套、传输、认证和路由请在 KDL 中补充。不要输入凭据，表单输出为明文。
+- 无选项时省略 `fields`。字符串选项用 `"fields":"string"`。声明了 `NX_KDL_OPTIONS` 的协议使用字段数组，每项包含 `name`、`type`，可选 `label` 和 `optional`。支持单层字符串 `string`、安全整数 `integer`、布尔值 `boolean` 和字符串枚举 `enum`。枚举的 `values` 是非空、无重复的字符串数组。`default` 使用字段对应的 JSON 类型，枚举默认值必须包含在选项中。可选字段手动清空后省略。结构化选项块至少保留一个值。
+- 协议可声明 `common` 字符串数组。每项在表单中对应一个必填的宿主设置，输出在 `options` 之外。`host-stream` 选择宿主出站，`host-tls` 需要同时声明 `host-stream`，启用证书校验。`detour` 仅用于出站。`host-password-file` 只接受绝对路径。声明不能替代运行时能力检查。
+- 离线工具会以明文显示、复制和保存配置。不要输入凭据。标记 `secret: true` 的描述文件会被拒绝。优先使用支持 `host-password-file` 的插件，复杂嵌套参数在本地 KDL 中补充。
