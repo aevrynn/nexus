@@ -34,104 +34,101 @@ namespace relay::snell_detail {
         std::vector<std::unique_ptr<Worker>> layered;
         std::vector<std::unique_ptr<Worker>> fast;
 
-        SnellProfileBase(std::string_view h, std::uint16_t p, typename Traits::Credential cred,
-                         std::optional<std::size_t> b, std::uint32_t t, TcpSocketOptions o)
-            : target{std::string(h), p, b}, owner(std::move(cred)), timeout(t), options(std::move(o)) {}
-        ~SnellProfileBase() = default;
+        SnellProfileBase(std::string_view h, std::uint16_t p, typename Traits::Credential&& cred,
+                         std::optional<std::size_t> b, std::uint32_t t, TcpSocketOptions const& o)
+            : target{std::string(h), p, b}, owner(std::move(cred)), timeout(t), options(o) {}
     };
 
+    template<class Traits> class SnellPooledTunnelCore;
+
+    template<class Result>
+    struct StreamOperation {
+        Session& session;
+        std::optional<capy::task<Result>> task;
+        auto await_ready() const noexcept -> bool { return !task || task->await_ready(); }
+        template<class Context> auto await_suspend(std::coroutine_handle<> next, Context const* ctx) {
+            return task->await_suspend(next, ctx);
+        }
+        auto await_resume() -> Result {
+            if (!task) {
+                if constexpr (std::same_as<Result, bool>) return false;
+                else return std::unexpected(snell::IoError::state);
+            }
+            auto result = task->await_resume();
+            if constexpr (std::same_as<Result, bool>) {
+                if (result) session.touched = Clock::now();
+            } else if (result && *result) session.touched = Clock::now();
+            return result;
+        }
+    };
+
+    // Stream storage stays with the transport or its pool lease. Both paths use
+    // the same transfer loops, reply deadline and activity accounting.
     template<class Traits>
-    class SnellRelayCore {
-        using Socket = typename Traits::TransportSocket;
-        using Profile = typename Traits::Profile;
-        using Stream = typename Traits::Stream;
-        using PacketState = typename Traits::PacketState;
+    class SnellStreamIO {
         Session& session_;
-        Socket& socket_;
-        Profile const& profile_;
-        bool local_;
-        std::optional<Stream> stream_;
-        PacketState packets_;
-        PacketOutput packet_output_;
-        bool upload_started_ = false, download_started_ = false;
+        typename Traits::Stream* stream_ = nullptr;
+        SnellPooledTunnelCore<Traits>* pooled_;
+        std::uint32_t timeout_;
+        bool local_, upload_started_ = false, download_started_ = false;
+
+        auto write(std::span<std::uint8_t const> bytes) {
+            StreamOperation<bool> op{session_, {}};
+            if (stream_) op.task.emplace(stream_->send(bytes, Clock::now() + 300s));
+            return op;
+        }
+        auto receive(std::span<std::uint8_t> bytes) {
+            StreamOperation<std::expected<std::size_t, snell::IoError>> op{session_, {}};
+            if (stream_) {
+                auto timeout = stream_->reply_pending() ? std::chrono::milliseconds(timeout_) : 300s;
+                op.task.emplace(stream_->read(bytes, Clock::now() + timeout));
+            }
+            return op;
+        }
+        using Adapter = decltype(std::declval<Session&>().byte_relay(std::declval<SnellStreamIO&>(), false));
+        struct Transfer : Adapter {
+            // Claim a direction on first execution, so discarding an unstarted
+            // task cannot block the next attempt.
+            auto start_upload() const -> bool {
+                return this->stream.stream_ && !std::exchange(this->stream.upload_started_, true);
+            }
+            auto start_download() const -> bool {
+                return this->stream.stream_ && !std::exchange(this->stream.download_started_, true);
+            }
+            auto send_upload(std::span<std::uint8_t const> data) const { return this->stream.write(data); }
+            auto receive(std::span<std::uint8_t> data) const { return this->stream.receive(data); }
+        };
     public:
-        SnellRelayCore(Session& session, Socket& socket, Profile const& profile, bool local)
-            : session_(session), socket_(socket), profile_(profile), local_(local) {}
+        SnellStreamIO(Session& session, bool local, std::uint32_t timeout, SnellPooledTunnelCore<Traits>* pooled = nullptr)
+            : session_(session), pooled_(pooled), timeout_(timeout ? timeout : 10000u), local_(local) {}
+        auto bind(typename Traits::Stream* stream) noexcept -> void { stream_ = stream; }
         auto cancel() noexcept -> void {
-            if (stream_) stream_->cancel();
-            else if (packets_.active()) packets_.cancel();
-            else socket_.cancel();
-        }
-        auto start(corosio::endpoint destination, Clock::time_point deadline, std::string_view domain = {})
-            -> capy::task<TunnelConnectResult> {
-            if ((domain.empty() && !valid_destination(destination)) || Clock::now() >= deadline)
-                co_return Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
-            snell::Request request{5, {}, domain.empty() ? destination.address().to_string() : std::string(domain), destination.port()};
-            auto writer = co_await profile_.owner.start(socket_, std::move(request), {}, deadline);
-            if (session_.closed) { socket_.cancel(); co_return TunnelConnectResult::failed; }
-            if (!writer) co_return writer.error() == snell::IoError::timeout ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
-            stream_.emplace(socket_, profile_.owner, std::move(*writer));
-            co_return TunnelConnectResult::connected;
-        }
-        auto start_packets(Clock::time_point deadline) -> capy::task<TunnelConnectResult> {
-            co_return co_await packets_.start(socket_, profile_, session_, deadline);
+            if (pooled_) pooled_->cancel();
+            else if (stream_) stream_->cancel();
         }
         auto send(std::span<std::uint8_t const> data) -> capy::task<bool> {
-            if (packets_.active()) {
-                auto packet = snell_frame_to_packet(data, true);
-                if (!packet) { cancel(); co_return false; }
-                auto sent = co_await packets_.send(*packet, Clock::now() + 300s);
-                if (sent) session_.touched = Clock::now();
-                co_return bool(sent);
-            }
-            if (!stream_) co_return false;
-            auto ok = co_await stream_->send(data, Clock::now() + 300s);
-            if (ok) session_.touched = Clock::now();
-            co_return ok;
+            co_return co_await write(data);
         }
         auto read(std::span<std::uint8_t> data) -> capy::task<std::expected<std::size_t, std::string>> {
-            if (packets_.active()) {
-                if (data.empty()) co_return std::unexpected(std::string("empty ") + Traits::kLabel + " packet output buffer");
-                if (packet_output_.pending()) {
-                    session_.touched = Clock::now();
-                    co_return packet_output_.drain(data);
-                }
-                auto packet = co_await packets_.receive(Clock::now() + 300s);
-                if (!packet) co_return std::unexpected(std::string(Traits::kLabel) + " packet read failed");
-                auto result = packet_output_.deliver(*packet, data);
-                if (!result) cancel();
-                else session_.touched = Clock::now();
-                co_return result;
-            }
-            if (!stream_) co_return std::unexpected(std::string(Traits::kLabel) + " stream not started");
-            auto const read_timeout = stream_->reply_pending()
-                ? std::chrono::milliseconds(profile_.timeout ? profile_.timeout : 10000u)
-                : std::chrono::milliseconds(300000);
-            auto value = co_await stream_->read(data, Clock::now() + read_timeout);
+            auto* stream = stream_;
+            if (!stream) co_return std::unexpected(std::string(Traits::kLabel) + (pooled_ ? " stream closed" : " stream not started"));
+            auto value = co_await receive(data);
             if (!value) {
-                auto const& remote = stream_->reply_error();
-                if (remote && std::holds_alternative<snell::RemoteError>(*remote)) {
-                    auto const& error = std::get<snell::RemoteError>(*remote);
-                    co_return std::unexpected("Snell remote error " + std::to_string(error.code) + ": " + error.message);
-                }
+                auto const& remote = stream->reply_error();
+                if (auto* error = remote ? std::get_if<snell::RemoteError>(&*remote) : nullptr)
+                    co_return std::unexpected("Snell remote error " + std::to_string(error->code) + ": " + error->message);
                 co_return std::unexpected(std::string(Traits::kLabel) + " stream read failed");
             }
-            if (*value) session_.touched = Clock::now();
             co_return *value;
         }
         auto close_output() -> capy::task<bool> {
-            return !stream_ ? ([]() -> capy::task<bool> { co_return false; }())
-                : stream_->close_output(Clock::now() + 300s);
+            return stream_ ? stream_->close_output(Clock::now() + 300s) : Session::unavailable_transfer();
         }
         auto upload() -> capy::task<bool> {
-            if (upload_started_ || !stream_) co_return false;
-            upload_started_ = true;
-            co_return co_await net::stream_relay::upload(session_.byte_relay(*this, local_));
+            return net::stream_relay::upload(Transfer{session_.byte_relay(*this, local_)});
         }
         auto download() -> capy::task<bool> {
-            if (download_started_ || !stream_) co_return false;
-            download_started_ = true;
-            co_return co_await net::stream_relay::download(session_.byte_relay(*this, local_));
+            return net::stream_relay::download(Transfer{session_.byte_relay(*this, local_)});
         }
     };
 
@@ -148,17 +145,42 @@ namespace relay::snell_detail {
         StreamDial dial_;
         Socket socket_;
         typename Traits::DirectTransport transport_;
-        SnellRelayCore<Traits> relay_;
+        SnellStreamIO<Traits> relay_;
+        using Datagrams = typename Traits::PacketState;
+        std::variant<std::monostate, typename Traits::Stream, Datagrams> channel_;
         bool stopped_ = false, starting_ = false, connected_ = false;
+
+        auto send_packet(Datagrams& packets, std::span<std::uint8_t const> data) -> capy::task<bool> {
+            auto packet = snell_frame_to_packet(data, true);
+            if (!packet) { packets.cancel(); co_return false; }
+            auto sent = co_await packets.send(*packet, Clock::now() + 300s);
+            if (sent) session_.touched = Clock::now();
+            co_return bool(sent);
+        }
+        auto read_packet(Datagrams& packets, std::span<std::uint8_t> data)
+            -> capy::task<std::expected<std::size_t, std::string>> {
+            if (data.empty()) co_return std::unexpected(std::string("empty ") + Traits::kLabel + " packet output buffer");
+            if (packets.output.pending()) {
+                session_.touched = Clock::now();
+                co_return packets.output.drain(data);
+            }
+            auto packet = co_await packets.receive(Clock::now() + 300s);
+            if (!packet) co_return std::unexpected(std::string(Traits::kLabel) + " packet read failed");
+            auto result = packets.output.deliver(*packet, data);
+            if (!result) packets.cancel();
+            else session_.touched = Clock::now();
+            co_return result;
+        }
     public:
         SnellDirectTunnelCore(StreamCarrier mode, Session& s, corosio::io_context& c, Profile const& p, bool local,
                               TcpSocketOptions const& options, TunnelFactory const* detour = nullptr)
             : mode_(mode), session_(s), context_(c), profile_(p), options_(options), detour_(detour),
-              transport_(socket_, p), relay_(s, transport_.socket(), p, local) {}
+              transport_(socket_, p), relay_(s, local, p.timeout) {}
         auto cancel() noexcept -> void {
             if (std::exchange(stopped_, true)) return;
-            if (connected_) relay_.cancel();
-            else dial_.cancel();
+            if (!connected_) dial_.cancel();
+            else if (auto* packets = std::get_if<Datagrams>(&channel_)) packets->cancel();
+            else relay_.cancel();
         }
         auto connect_until(corosio::endpoint target, Clock::time_point deadline) -> capy::task<TunnelConnectResult> { return start(target, deadline, false); }
         auto connect_domain(std::string_view domain, std::uint16_t port, Clock::time_point deadline) {
@@ -175,14 +197,41 @@ namespace relay::snell_detail {
                                                 options_, detour_, deadline, &socket_);
             if (stopped_ || session_.closed) co_return TunnelConnectResult::failed;
             if (bound != TunnelConnectResult::connected) co_return bound;
-            TunnelConnectResult result = packets ? co_await relay_.start_packets(deadline) : co_await relay_.start(target, deadline, domain);
-            if (stopped_ || session_.closed) co_return TunnelConnectResult::failed;
-            if (result != TunnelConnectResult::connected) co_return Clock::now() >= deadline ? TunnelConnectResult::timeout : result;
+            auto& socket = transport_.socket();
+            if (packets) {
+                auto connected = co_await profile_.owner.connect(socket, snell::Request{6, {}, {}, 0}, {}, deadline);
+                if (stopped_ || session_.closed) { socket.cancel(); co_return TunnelConnectResult::failed; }
+                if (!connected) {
+                    auto* error = std::get_if<snell::IoError>(&connected.error());
+                    co_return (error && *error == snell::IoError::timeout) || Clock::now() >= deadline
+                        ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
+                }
+                if (!connected->early.empty()) {
+                    socket.cancel();
+                    co_return Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
+                }
+                channel_.template emplace<Datagrams>(socket, std::move(*connected));
+            } else {
+                if (Clock::now() >= deadline) co_return TunnelConnectResult::timeout;
+                if (domain.empty() && !valid_destination(target)) co_return TunnelConnectResult::failed;
+                snell::Request request{5, {}, domain.empty() ? target.address().to_string() : std::string(domain), target.port()};
+                auto writer = co_await profile_.owner.start(socket, std::move(request), {}, deadline);
+                if (stopped_ || session_.closed) { socket.cancel(); co_return TunnelConnectResult::failed; }
+                if (!writer) co_return writer.error() == snell::IoError::timeout || Clock::now() >= deadline
+                    ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
+                relay_.bind(&channel_.template emplace<typename Traits::Stream>(socket, profile_.owner, std::move(*writer)));
+            }
             connected_ = true;
-            co_return result;
+            co_return TunnelConnectResult::connected;
         }
-        auto send(std::span<std::uint8_t const> b) { return relay_.send(b); }
-        auto read(std::span<std::uint8_t> b) { return relay_.read(b); }
+        auto send(std::span<std::uint8_t const> b) {
+            if (auto* packets = std::get_if<Datagrams>(&channel_)) return send_packet(*packets, b);
+            return relay_.send(b);
+        }
+        auto read(std::span<std::uint8_t> b) {
+            if (auto* packets = std::get_if<Datagrams>(&channel_)) return read_packet(*packets, b);
+            return relay_.read(b);
+        }
         auto close_output() { return relay_.close_output(); }
         auto upload() { return relay_.upload(); }
         auto download() { return relay_.download(); }
@@ -207,7 +256,7 @@ namespace relay::snell_detail {
         typename Traits::DirectTransport transport_;
         std::unique_ptr<Stream> stream_;
         std::optional<Reuse> reusable_;
-        bool stopping_ = false, open_ = false;
+        bool stopping_ = false;
     public:
         SnellNodeCore(StreamCarrier mode, OutboundContext const& env, Profile const& profile,
                       TcpSocketOptions const& options, TunnelFactory const* detour)
@@ -217,7 +266,7 @@ namespace relay::snell_detail {
         }
         ~SnellNodeCore() { cancel(); }
         [[nodiscard]] auto stopping() const noexcept -> bool { return stopping_; }
-        [[nodiscard]] auto reusable() const noexcept -> bool { return !stopping_ && open_ && reusable_.has_value() && !stream_; }
+        [[nodiscard]] auto reusable() const noexcept -> bool { return !stopping_ && reusable_.has_value() && !stream_; }
         auto cancel() noexcept -> void {
             if (stopping_) return;
             stopping_ = true;
@@ -226,23 +275,17 @@ namespace relay::snell_detail {
             else dial_.cancel();
             state_.close();
         }
-        auto connect(Clock::time_point deadline) -> capy::task<TunnelConnectResult> {
-            if (stopping_ || Clock::now() >= deadline)
-                co_return Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
-            if (open_) co_return TunnelConnectResult::connected;
-            auto const& peer = profile_.target;
-            auto bound = co_await dial_.connect(state_, context_, mode_, peer.host, peer.port, peer.bootstrap,
-                                                options_, detour_, deadline, &socket_);
-            if (stopping_ || state_.closed) co_return TunnelConnectResult::failed;
-            if (bound != TunnelConnectResult::connected) co_return bound;
-            open_ = true;
-            co_return TunnelConnectResult::connected;
-        }
         auto start(corosio::endpoint target, Clock::time_point deadline, std::string_view domain = {})
             -> capy::task<TunnelConnectResult> {
             if (stopping_ || stream_ || (domain.empty() && !valid_destination(target))) co_return TunnelConnectResult::failed;
-            auto connected = co_await connect(deadline);
-            if (connected != TunnelConnectResult::connected) co_return connected;
+            if (Clock::now() >= deadline) co_return TunnelConnectResult::timeout;
+            if (!reusable_) {
+                auto const& peer = profile_.target;
+                auto bound = co_await dial_.connect(state_, context_, mode_, peer.host, peer.port, peer.bootstrap,
+                                                    options_, detour_, deadline, &socket_);
+                if (stopping_ || state_.closed) co_return TunnelConnectResult::failed;
+                if (bound != TunnelConnectResult::connected) co_return bound;
+            }
             snell::Request request{5, {}, domain.empty() ? target.address().to_string() : std::string(domain), target.port()};
             auto& sock = transport_.socket();
             if (reusable_) {
@@ -278,11 +321,11 @@ namespace relay::snell_detail {
         StreamCarrier mode;
         OutboundContext env;
         Profile const& profile;
-        TcpSocketOptions options;
+        TcpSocketOptions const& options;
         TunnelFactory const* detour;
         snell::ClientPool<Node> pool;
-        SnellOutboundWorker(StreamCarrier m, OutboundContext const& e, Profile const& p, TcpSocketOptions o, TunnelFactory const* d)
-            : mode(m), env(e), profile(p), options(std::move(o)), detour(d), pool(e.context) {}
+        SnellOutboundWorker(StreamCarrier m, OutboundContext const& e, Profile const& p, TcpSocketOptions const& o, TunnelFactory const* d)
+            : mode(m), env(e), profile(p), options(o), detour(d), pool(e.context) {}
         auto create() -> std::shared_ptr<Node> { return std::make_shared<Node>(mode, env, profile, options, detour); }
     };
 
@@ -349,16 +392,18 @@ namespace relay::snell_detail {
         using Pool = snell::ClientPool<Node>;
         Session& session_;
         Worker& worker_;
-        bool local_, starting_ = false, ready_ = false, upload_started_ = false, download_started_ = false;
-        bool stopped_ = false;
+        bool local_, starting_ = false, ready_ = false, stopped_ = false;
         std::optional<typename Pool::Lease> lease_;
-        pro::proxy<TunnelFacade> packet_tunnel_;
+        std::unique_ptr<SnellDirectTunnelCore<Traits>> packet_tunnel_;
+        SnellStreamIO<Traits> relay_;
     public:
-        SnellPooledTunnelCore(Session& session, Worker& worker, bool local) : session_(session), worker_(worker), local_(local) {}
+        SnellPooledTunnelCore(Session& session, Worker& worker, bool local)
+            : session_(session), worker_(worker), local_(local), relay_(session, local, worker.profile.timeout, this) {}
         ~SnellPooledTunnelCore() { cancel(); }
         auto cancel() noexcept -> void {
             if (std::exchange(stopped_, true)) return;
-            if (packet_tunnel_) packet_tunnel_->cancel();
+            relay_.bind(nullptr);
+            if (packet_tunnel_) return packet_tunnel_->cancel();
             if (lease_) { auto node = lease_->hold(); if (!node->finish()) node->cancel(); }
         }
         auto connect_domain(std::string_view d, std::uint16_t p, Clock::time_point dl) {
@@ -377,60 +422,31 @@ namespace relay::snell_detail {
             auto result = co_await lease_->node().start(endpoint, deadline, domain);
             if (stopped_ || session_.closed || lease_->node().stopping()) co_return TunnelConnectResult::failed;
             ready_ = result == TunnelConnectResult::connected;
+            if (ready_) relay_.bind(lease_->node().stream());
             co_return result;
         }
         auto connect_packets(Clock::time_point deadline) -> capy::task<TunnelConnectResult> {
             if (starting_ || ready_ || packet_tunnel_ || stopped_ || session_.closed) co_return TunnelConnectResult::failed;
             starting_ = true;
             utility::scope_exit guard{[this]() noexcept { starting_ = false; if (!ready_) cancel(); }};
-            packet_tunnel_ = pro::make_proxy<TunnelFacade, SnellDirectTunnelCore<Traits>>(
+            packet_tunnel_ = std::make_unique<SnellDirectTunnelCore<Traits>>(
                 worker_.mode, session_, worker_.env.context, worker_.profile, local_, worker_.options, worker_.detour);
             auto result = co_await packet_tunnel_->connect_packets(deadline);
             if (stopped_ || session_.closed) co_return TunnelConnectResult::failed;
             ready_ = result == TunnelConnectResult::connected;
             co_return result;
         }
-        auto send(std::span<std::uint8_t const> data) -> capy::task<bool> {
-            if (packet_tunnel_) co_return co_await packet_tunnel_->send(data);
-            if (!ready_ || stopped_) co_return false;
-            auto result = co_await lease_->node().stream()->send(data, Clock::now() + 300s);
-            if (result) session_.touched = Clock::now();
-            co_return result;
+        auto send(std::span<std::uint8_t const> data) {
+            return packet_tunnel_ ? packet_tunnel_->send(data) : relay_.send(data);
         }
-        auto read(std::span<std::uint8_t> data) -> capy::task<std::expected<std::size_t, std::string>> {
-            if (packet_tunnel_) co_return co_await packet_tunnel_->read(data);
-            if (!ready_ || stopped_) co_return std::unexpected(std::string(Traits::kLabel) + " stream closed");
-            auto* stream = lease_->node().stream();
-            auto const read_timeout = stream->reply_pending()
-                ? std::chrono::milliseconds(worker_.profile.timeout ? worker_.profile.timeout : 10000u)
-                : std::chrono::milliseconds(300000);
-            auto result = co_await stream->read(data, Clock::now() + read_timeout);
-            if (!result) {
-                auto const& remote = stream->reply_error();
-                if (remote && std::holds_alternative<snell::RemoteError>(*remote)) {
-                    auto const& error = std::get<snell::RemoteError>(*remote);
-                    co_return std::unexpected("Snell remote error " + std::to_string(error.code) + ": " + error.message);
-                }
-                co_return std::unexpected(std::string(Traits::kLabel) + " stream read failed");
-            }
-            if (*result) session_.touched = Clock::now();
-            co_return *result;
+        auto read(std::span<std::uint8_t> data) {
+            return packet_tunnel_ ? packet_tunnel_->read(data) : relay_.read(data);
         }
-        auto close_output() -> capy::task<bool> {
-            if (packet_tunnel_) co_return co_await packet_tunnel_->close_output();
-            if (!ready_ || stopped_) co_return false;
-            co_return co_await lease_->node().stream()->close_output(Clock::now() + 300s);
-        }
-        auto relay_dir(bool up) -> capy::task<bool> {
-            if (packet_tunnel_) co_return co_await (up ? packet_tunnel_->upload() : packet_tunnel_->download());
-            auto& flag = up ? upload_started_ : download_started_;
-            if (!ready_ || flag) co_return false;
-            flag = true;
-            auto adapter = session_.byte_relay(*this, local_);
-            co_return co_await (up ? net::stream_relay::upload(std::move(adapter)) : net::stream_relay::download(std::move(adapter)));
-        }
-        auto upload() -> capy::task<bool> { return relay_dir(true); }
-        auto download() -> capy::task<bool> { return relay_dir(false); }
+        // A task can be obtained before cancellation but started after the
+        // lease's stream has been retired. Resolve its pointer at first resume.
+        auto close_output() -> capy::task<bool> { co_return co_await relay_.close_output(); }
+        auto upload() { return relay_.upload(); }
+        auto download() { return relay_.download(); }
         auto packet_transport() const noexcept -> net::PacketTransport { return {net::PacketTransportKind::framed, {}, false}; }
     };
 

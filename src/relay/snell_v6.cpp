@@ -35,25 +35,13 @@ namespace relay::snell_detail {
             };
 
             struct PacketState {
-                std::optional<snell::v6::AsyncPacket<TransportSocket>> packets;
-                [[nodiscard]] auto active() const noexcept -> bool { return packets.has_value(); }
-                auto cancel() noexcept -> void { if (packets) packets->cancel(); }
-                auto start(TransportSocket& sock, Profile const& profile, Session& session, Clock::time_point deadline)
-                    -> capy::task<TunnelConnectResult> {
-                    auto connected = co_await profile.owner.open_udp(sock, deadline);
-                    if (session.closed) { sock.cancel(); co_return TunnelConnectResult::failed; }
-                    if (!connected) {
-                        auto const& e = connected.error();
-                        co_return std::holds_alternative<snell::IoError>(e) && std::get<snell::IoError>(e) == snell::IoError::timeout
-                            ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
-                    }
-                    packets.emplace(sock, std::move(connected->reader), std::move(connected->writer), true);
-                    co_return TunnelConnectResult::connected;
-                }
-                auto send(snell::Packet p, Clock::time_point dl) {
-                    return packets->send(p, dl);
-                }
-                auto receive(Clock::time_point dl) { return packets->receive(dl); }
+                snell::v6::AsyncPacket<TransportSocket> packets;
+                PacketOutput output;
+                PacketState(TransportSocket& socket, snell::v6::ClientConnected&& connected)
+                    : packets(socket, std::move(connected.reader), std::move(connected.writer), true) {}
+                auto cancel() noexcept -> void { packets.cancel(); }
+                auto send(snell::Packet const& p, Clock::time_point dl) { return packets.send(p, dl); }
+                auto receive(Clock::time_point dl) { return packets.receive(dl); }
             };
 
             static auto resume_start(TransportSocket& sock, Profile const& profile, Reuse&& reuse,
@@ -67,7 +55,7 @@ namespace relay::snell_detail {
         std::optional<std::string_view> user;
         if (cfg.user_file) user = cfg.user_file;
         auto cred = load_v6_client_credential(cfg.psk_file, to_v6_mode(plan), user);
-        if (!cred) return std::unexpected(cred.error());
+        if (!cred) return std::unexpected(std::move(cred.error()));
         auto profile = std::make_unique<SnellV6Traits::Profile>(
             cfg.host, cfg.port, std::move(*cred), bootstrap(cfg), cfg.timeout_ms, tcp);
         return build_snell_outbound_factory<SnellV6Traits>(cfg, tcp, std::move(profile));

@@ -32,9 +32,9 @@ namespace relay {
             struct Profile : SnellProfileBase<SnellV4Traits> {
                 snell::ObfsMode obfs_mode;
                 std::string obfs_host, obfs_uri;
-                Profile(std::string_view h, std::uint16_t p, snell::Credential cred, std::optional<std::size_t> b,
-                        std::uint32_t t, TcpSocketOptions o, snell::ObfsMode obfs, std::string_view oh, std::string_view ou)
-                    : SnellProfileBase(h, p, std::move(cred), b, t, std::move(o)),
+                Profile(std::string_view h, std::uint16_t p, snell::Credential&& cred, std::optional<std::size_t> b,
+                        std::uint32_t t, TcpSocketOptions const& o, snell::ObfsMode obfs, std::string_view oh, std::string_view ou)
+                    : SnellProfileBase(h, p, std::move(cred), b, t, o),
                       obfs_mode(obfs), obfs_host(oh), obfs_uri(ou) {}
             };
 
@@ -47,28 +47,14 @@ namespace relay {
 
             struct PacketState {
                 using RecordStream = snell::AsyncRecord<TransportSocket, snell::Cipher>;
-                std::optional<RecordStream> stream;
-                std::optional<snell::AsyncPacket<RecordStream>> packets;
-                [[nodiscard]] auto active() const noexcept -> bool { return packets.has_value(); }
-                auto cancel() noexcept -> void { if (packets) packets->cancel(); }
-                auto start(TransportSocket& sock, Profile const& profile, Session& session, Clock::time_point deadline)
-                    -> capy::task<TunnelConnectResult> {
-                    auto connected = co_await profile.owner.connect(sock, snell::Request{6, {}, "", 0}, {}, deadline);
-                    if (session.closed) { sock.cancel(); co_return TunnelConnectResult::failed; }
-                    if (!connected) {
-                        auto const& e = connected.error();
-                        co_return std::holds_alternative<snell::IoError>(e) && std::get<snell::IoError>(e) == snell::IoError::timeout
-                            ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
-                    }
-                    if (!connected->early.empty()) { sock.cancel(); co_return TunnelConnectResult::failed; }
-                    stream.emplace(sock, std::move(connected->reader), std::move(connected->writer));
-                    packets.emplace(*stream, true);
-                    co_return TunnelConnectResult::connected;
-                }
-                auto send(snell::Packet p, Clock::time_point dl) {
-                    return packets->send(p, {}, dl);
-                }
-                auto receive(Clock::time_point dl) { return packets->receive(dl); }
+                RecordStream stream;
+                snell::AsyncPacket<RecordStream> packets;
+                PacketOutput output;
+                PacketState(TransportSocket& socket, snell::ClientConnected&& connected)
+                    : stream(socket, std::move(connected.reader), std::move(connected.writer)), packets(stream, true) {}
+                auto cancel() noexcept -> void { packets.cancel(); }
+                auto send(snell::Packet const& p, Clock::time_point dl) { return packets.send(p, {}, dl); }
+                auto receive(Clock::time_point dl) { return packets.receive(dl); }
             };
 
             static auto resume_start(TransportSocket& sock, Profile const& profile, Reuse&& reuse,
@@ -82,7 +68,7 @@ namespace relay {
         std::optional<std::string_view> user;
         if (cfg.user_file) user = cfg.user_file;
         auto credential = snell::load_credential(cfg.psk_file, user);
-        if (!credential) return std::unexpected(credential.error());
+        if (!credential) return std::unexpected(std::move(credential.error()));
         auto profile = std::make_unique<SnellV4Traits::Profile>(
             cfg.host, cfg.port, std::move(*credential), bootstrap(cfg), cfg.timeout_ms,
             tcp, obfs, cfg.obfs_host, cfg.obfs_uri);
