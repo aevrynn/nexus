@@ -68,7 +68,19 @@ namespace relay::module_detail {
             auto exe = std::filesystem::read_symlink("/proc/self/exe",ec);
             if (ec || !exe.is_absolute()) return {};
             auto parent = exe.parent_path();
-            return parent == "/usr/bin" ? std::filesystem::path("/usr/lib/nexus") : parent;
+            std::array<std::filesystem::path,4> candidates{
+                parent,
+                parent / "../lib/nexus",
+                parent / "../lib64/nexus",
+                parent == "/usr/bin" ? std::filesystem::path("/usr/lib/nexus") : std::filesystem::path{}
+            };
+            for (auto const& candidate : candidates) {
+                if (candidate.empty()) continue;
+                std::error_code probe;
+                if (std::filesystem::exists(candidate, probe) && std::filesystem::is_directory(candidate, probe))
+                    return std::filesystem::weakly_canonical(candidate, probe);
+            }
+            return parent;
         }();
         if (dir.empty()) return std::unexpected("cannot locate executable for protocol module");
         auto file = dir / (std::string("nxd-") + name + ".so");

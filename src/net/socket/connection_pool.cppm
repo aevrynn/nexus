@@ -64,6 +64,9 @@ export namespace net {
             if (closed_ || !entry.connection->usable()) retire(entry);
             else rotate(entry,now);
             if constexpr (requires(Connection& value) { { value.released() } noexcept; }) entry.connection->released();
+            // Reclaim drained retired entries immediately after the final lease.
+            // This keeps acquire() from scanning old network generations.
+            collect();
         }
     public:
         class Lease {

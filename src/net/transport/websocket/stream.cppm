@@ -339,9 +339,13 @@ export namespace websocket {
                         if (fragmented_!=(frame->opcode==0)) co_return fail(ByteStreamError::protocol);
                         if (stream_fin_ && frame->opcode==2 && frame->final && !frame->length) {
                             input_closed_=true;
-                            // Both peers may finish concurrently. Serialize Close
-                            // with the local FIN and any outstanding data write.
-                            if (output_closed_ && !co_await control(8,normal_close,deadline))
+                            // Match Close-frame handling when preserve_connection
+                            // is active. The peer FIN must not turn a short read
+                            // deadline into a transport cancellation.
+                            auto fin_deadline=(policy==ReadTimeoutPolicy::preserve_connection && deadline)
+                                ? ApplicationDeadline{std::max(*deadline,std::chrono::steady_clock::now()+std::chrono::seconds(5))}
+                                : deadline;
+                            if (output_closed_ && !co_await control(8,normal_close,fin_deadline))
                                 co_return fail(ByteStreamError::io);
                             co_return 0;
                         }

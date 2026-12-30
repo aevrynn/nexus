@@ -191,10 +191,14 @@ namespace relay {
                 return active_scope->streams.park(id, ms, retire, user);
             },
             [](nx_task_scope* s, std::uint64_t gen, std::uint64_t ticket) noexcept -> std::uint64_t {
-                return owns(s) && active_scope->accepts(gen) ? active_scope->streams.resume(ticket) : 0;
+                if (!owns(s) || !active_scope->accepts(gen)) return 0;
+                struct Guard { Scope* previous; ~Guard() { active_scope = previous; } } guard{std::exchange(active_scope, nullptr)};
+                return guard.previous->streams.resume(ticket);
             },
             [](nx_task_scope* s, std::uint64_t gen, std::uint64_t ticket) noexcept -> int {
-                return owns(s) && active_scope->generation == gen && active_scope->streams.discard(ticket);
+                if (!owns(s) || active_scope->generation != gen) return 0;
+                struct Guard { Scope* previous; ~Guard() { active_scope = previous; } } guard{std::exchange(active_scope, nullptr)};
+                return guard.previous->streams.discard(ticket);
             },
             stream_io<Kind::read, true>, stream_io<Kind::write, true>
         };
