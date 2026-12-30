@@ -41,9 +41,8 @@ export namespace snell {
         }
     };
     struct ClientConnected {
-        Record<Cipher> reader,writer;Bytes early;
-        ClientConnected(Record<Cipher> r,Record<Cipher> w,Bytes e):reader(std::move(r)),writer(std::move(w)),early(std::move(e)){}
-        ClientConnected(ClientConnected&&)=default;auto operator=(ClientConnected&&)->ClientConnected& =default;
+        Record<Cipher> reader, writer;
+        ClientBuffer early;
     };
     // Transport has already been dialed (possibly through detour). This owner
     // neither redials nor restarts the deadline; borrowed owner/socket must
@@ -85,16 +84,16 @@ export namespace snell {
             auto writer=co_await start(socket,std::move(request),early,deadline);
             if(!writer)co_return std::unexpected(ReplyError(writer.error()));
             auto reply=co_await client_reply(socket,credential_.psk(),deadline);
-            if(!reply)co_return std::unexpected(reply.error());
+            if(!reply)co_return std::unexpected(std::move(reply.error()));
             guard.done=true;
-            co_return ClientConnected(std::move(reply->reader),std::move(*writer),std::move(reply->early));
+            co_return ClientConnected{std::move(reply->reader),std::move(*writer),std::move(reply->early)};
         }
     };
     // The returned stream and borrowed owner/transport share one executor.
     // One reader and serialized writers; cancel then drain before destruction.
     template<class Socket> class ClientStream {
         Socket& socket_;ClientOwner const& owner_;Record<Cipher> writer_;std::optional<Record<Cipher>> reader_;
-        capy::async_mutex write_lock_;Bytes cache_;std::size_t offset_=0,writers_=0;bool active_=true,reading_=false,input_eof_=false,output_eof_=false,reused_reply_=false;
+        capy::async_mutex write_lock_;ClientBuffer cache_;std::size_t writers_=0;bool active_=true,reading_=false,input_eof_=false,output_eof_=false,reused_reply_=false;
         std::optional<ReplyError> reply_error_;
     public:
         ClientStream(Socket& socket,ClientOwner const& owner,Record<Cipher> writer):socket_(socket),owner_(owner),writer_(std::move(writer)){}
@@ -111,7 +110,7 @@ export namespace snell {
         ClientStream(ClientStream const&)=delete;auto operator=(ClientStream const&)->ClientStream& =delete;
         auto cancel() noexcept ->void {if(active_){active_=false;socket_.cancel();}}
         [[nodiscard]] auto finish() ->std::optional<ClientReuse<Socket>> {
-            if(!active_||reading_||writers_||!reader_||reused_reply_||!input_eof_||!output_eof_||offset_!=cache_.size())return {};
+            if(!active_||reading_||writers_||!reader_||reused_reply_||!input_eof_||!output_eof_||!cache_.empty())return {};
             if(!reader_->resume()||!writer_.resume()){cancel();return {};}
             active_=false;return ClientReuse<Socket>(socket_,owner_,std::move(*reader_),std::move(writer_));
         }
@@ -134,21 +133,20 @@ export namespace snell {
             if(!active_||reading_||output.empty())co_return std::unexpected(IoError::state);
             reading_=true;struct Guard{ClientStream& s;bool done=false;~Guard(){s.reading_=false;if(!done)s.cancel();}} guard{*this};
             if(!reader_){auto response=co_await owner_.reply(socket_,deadline);if(!response){reply_error_=std::move(response.error());co_return std::unexpected(IoError::record);}
-                reader_.emplace(std::move(response->reader));cache_=std::move(response->early);offset_=0;}
+                reader_.emplace(std::move(response->reader));cache_=std::move(response->early);}
             else if(reused_reply_){auto response=co_await receive_record(socket_,*reader_,deadline);
                 if (!response) co_return std::unexpected(response.error());
-                auto parsed = parse_reply(*response);
+                auto parsed = parse_reply(std::move(*response));
                 if (!parsed) {
                     reply_error_ = std::move(parsed.error());
                     co_return std::unexpected(IoError::record);
                 }
-                offset_ = response->size() - parsed->size();
-                cache_ = std::move(*response);
+                cache_ = std::move(*parsed);
                 reused_reply_ = false;
             }
-            if(offset_==cache_.size()&&!input_eof_){auto next=co_await receive_record(socket_,*reader_,deadline);if(!next)co_return std::unexpected(next.error());cache_=std::move(*next);offset_=0;if(cache_.empty())input_eof_=true;}
+            if(cache_.empty()&&!input_eof_){auto next=co_await receive_record(socket_,*reader_,deadline);if(!next)co_return std::unexpected(next.error());cache_=ClientBuffer(std::move(*next));if(cache_.empty())input_eof_=true;}
             if(input_eof_){guard.done=true;co_return 0;}
-            auto n=std::min(output.size(),cache_.size()-offset_);std::ranges::copy(std::span(cache_).subspan(offset_,n),output.begin());offset_+=n;guard.done=true;co_return n;
+            auto n=cache_.read(output);guard.done=true;co_return n;
         }
     };
 }

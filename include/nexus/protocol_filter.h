@@ -93,6 +93,28 @@ typedef struct nx_snell_plan {
 } nx_snell_plan;
 typedef const char *(*nx_snell_prepare)(const nx_snell_options *, nx_snell_plan *);
 
+/* Check the v1 result prefix against the supplied options. The caller also
+   checks direction: only listeners without an explicit capacity use defaults.
+   The module chooses the default and the bounded ping cache size. */
+static inline int nx_snell_plan_valid(const nx_snell_options *o, const nx_snell_plan *p) {
+    if (!o || o->version != NX_SNELL_PLAN_ABI ||
+        o->size < offsetof(nx_snell_options, capacity) + sizeof(o->capacity) ||
+        !p || p->version != NX_SNELL_PLAN_ABI ||
+        p->size < offsetof(nx_snell_plan, ping_capacity) + sizeof(p->ping_capacity) ||
+        p->framing != o->framing || p->obfs != o->obfs ||
+        o->has_capacity > 1 || (o->has_capacity && p->replay_capacity != o->capacity))
+        return 0;
+    if (o->wire_version == 6) {
+        if (p->framing < NX_SNELL_SHAPED || p->framing > NX_SNELL_RAW || p->obfs != NX_SNELL_OBFS_NONE)
+            return 0;
+    } else if ((o->wire_version != 4 && o->wire_version != 5) ||
+               p->framing != NX_SNELL_LEGACY || p->obfs > NX_SNELL_OBFS_TLS)
+        return 0;
+    if (!p->replay_capacity) return !p->ping_capacity;
+    return p->replay_capacity <= UINT32_MAX / 2 &&
+           p->ping_capacity >= 16 && p->ping_capacity <= p->replay_capacity;
+}
+
 /* The decoded spans borrow the authenticated plaintext. No input is retained.
    Writers require non-overlapping storage. Failure leaves outputs unchanged.
    Only the request reader can return MORE, for a header split across records. */

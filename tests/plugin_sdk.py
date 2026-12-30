@@ -147,28 +147,54 @@ inbounds {{ socks5 "local" {{ listen host="127.0.0.1" port={free_port(socket.SOC
 outbounds {{ direct "direct"; snell "up" {{ server host="127.0.0.1" port=443; version 6; psk-file "{psk}"; }}; }}
 routing {{ final "up"; }}
 ''')
-        # A valid record codec can lack the planner or the native binding.
-        # Both must fail before any connection is attempted.
-        short = tmp / "short.c"
-        short.write_text('''#define nexus_protocol full_descriptor
+        # Exercise the descriptor, planner and binding gates in order, using
+        # a single standalone codec with no native binding.
+        fixture = tmp / "snell_provider.c"
+        fixture.write_text('''#include <stdlib.h>
+#include <string.h>
+#define nexus_protocol full_descriptor
 #include "snell_codec.c"
 #undef nexus_protocol
+static const char *scenario;
+static const char *plan_for_test(const nx_snell_options *o, nx_snell_plan *p) {
+    const char *error = full_descriptor()->filter->prepare_snell(o, p);
+    if (error) return error;
+    if (!strcmp(scenario, "version")) ++p->version;
+    if (!strcmp(scenario, "short-plan")) p->size = offsetof(nx_snell_plan, ping_capacity);
+    if (!strcmp(scenario, "framing")) p->framing = NX_SNELL_LEGACY;
+    if (!strcmp(scenario, "obfs")) p->obfs = NX_SNELL_OBFS_HTTP;
+    if (!strcmp(scenario, "replay")) p->replay_capacity = p->ping_capacity = 16;
+    if (!strcmp(scenario, "ping")) p->ping_capacity = 16;
+    return NULL;
+}
 NX_PROTOCOL_EXPORT const nx_protocol_v3 *nexus_protocol(void) {
     static nx_protocol_v3 provider;
     static nx_filter_v1 table;
+    static nx_snell_wire_v1 wire;
+    scenario = getenv("NX_TEST_SNELL");
     provider = *full_descriptor();
     table = *provider.filter;
-    table.size = offsetof(nx_filter_v1, prepare_snell);
+    wire = *table.snell_wire;
+    table.snell_wire = &wire;
+    table.prepare_snell = plan_for_test;
+    if (!strcmp(scenario, "short-filter")) table.size = offsetof(nx_filter_v1, prepare_snell);
+    if (!strcmp(scenario, "short-wire")) wire.size = offsetof(nx_snell_wire_v1, write_reply);
+    if (!strcmp(scenario, "extended")) { ++table.size; ++wire.size; }
     provider.filter = &table;
     return &provider;
 }
 ''')
-        for codec, error in [(short, b"invalid Snell transport ABI"),
-                             (tmp / "snell_codec.c", b"missing nx_snell_bind")]:
-            run(os.environ.get("CC", "cc"), "-std=c11", *flags, "-shared", "-fPIC", "-Wl,-z,defs",
-                codec, "-o", module)
-            bad = subprocess.run([local, "run", "--config", cfg], capture_output=True, timeout=5)
-            assert bad.returncode == 1 and error in bad.stderr, bad
+        run(os.environ.get("CC", "cc"), "-std=c11", *flags, "-shared", "-fPIC", "-Wl,-z,defs",
+            fixture, "-o", module)
+        for scenarios, error in [
+            (("short-filter", "short-wire"), b"invalid Snell transport ABI"),
+            (("version", "short-plan", "framing", "obfs", "replay", "ping"), b"invalid Snell transport plan"),
+            (("valid", "extended"), b"missing nx_snell_bind"),
+        ]:
+            for scenario in scenarios:
+                bad = subprocess.run([local, "run", "--config", cfg], capture_output=True, timeout=5,
+                                     env={**os.environ, "NX_TEST_SNELL": scenario})
+                assert bad.returncode == 1 and error in bad.stderr, (scenario, bad)
     # Build the official codec from a clean directory with the extracted SDK.
     # Its sole entry is public and the host must reject a different descriptor.
     if host.with_name("nxd-trojan.so").is_file():

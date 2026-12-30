@@ -84,20 +84,13 @@ export namespace snell::v6 {
 
     struct ClientReply {
         RecordReader reader;
-        Bytes early;
-        ClientReply(RecordReader r, Bytes e) : reader(std::move(r)), early(std::move(e)) {}
-        ClientReply(ClientReply&&) noexcept = default;
-        auto operator=(ClientReply&&) noexcept -> ClientReply& = default;
+        ClientBuffer early;
     };
 
     struct ClientConnected {
         RecordReader reader;
         RecordWriter writer;
-        Bytes early;
-        ClientConnected(RecordReader r, RecordWriter w, Bytes e)
-            : reader(std::move(r)), writer(std::move(w)), early(std::move(e)) {}
-        ClientConnected(ClientConnected&&) noexcept = default;
-        auto operator=(ClientConnected&&) noexcept -> ClientConnected& = default;
+        ClientBuffer early;
     };
 
     class ClientOwner;
@@ -203,10 +196,10 @@ export namespace snell::v6 {
             if (!reader) co_return std::unexpected(ReplyError(IoError::record));
             auto rec = co_await receive_record(socket, *reader, credential_.psk(), deadline);
             if (!rec) co_return std::unexpected(ReplyError(rec.error()));
-            auto parsed = parse_reply(*rec);
-            if (!parsed) co_return std::unexpected(parsed.error());
+            auto parsed = parse_reply(std::move(*rec));
+            if (!parsed) co_return std::unexpected(std::move(parsed.error()));
             guard.done = true;
-            co_return ClientReply(std::move(*reader), Bytes(parsed->begin(), parsed->end()));
+            co_return ClientReply{std::move(*reader), std::move(*parsed)};
         }
 
         template<class Socket>
@@ -216,16 +209,16 @@ export namespace snell::v6 {
             auto writer = co_await start(socket, std::move(request), early, deadline);
             if (!writer) co_return std::unexpected(ReplyError(writer.error()));
             auto rep = co_await reply(socket, deadline);
-            if (!rep) co_return std::unexpected(rep.error());
+            if (!rep) co_return std::unexpected(std::move(rep.error()));
             guard.done = true;
-            co_return ClientConnected(std::move(rep->reader), std::move(*writer), std::move(rep->early));
+            co_return ClientConnected{std::move(rep->reader), std::move(*writer), std::move(rep->early)};
         }
 
         template<class Socket>
         auto open_udp(Socket& socket, Deadline deadline) const
             -> capy::task<std::expected<ClientConnected, ReplyError>> {
             auto connected = co_await connect(socket, Request{6, {}, {}, 0}, {}, deadline);
-            if (!connected) co_return std::unexpected(connected.error());
+            if (!connected) co_return std::unexpected(std::move(connected.error()));
             if (!connected->early.empty()) {
                 socket.cancel();
                 co_return std::unexpected(ReplyError(IoError::record));
@@ -276,8 +269,7 @@ export namespace snell::v6 {
         RecordWriter writer_;
         std::optional<RecordReader> reader_;
         capy::async_mutex write_lock_;
-        Bytes cache_;
-        std::size_t offset_ = 0;
+        ClientBuffer cache_;
         std::size_t writers_ = 0;
         bool active_ = true;
         bool reading_ = false;
@@ -319,7 +311,7 @@ export namespace snell::v6 {
 
         [[nodiscard]] auto finish() -> std::optional<ClientReuse<Socket>> {
             if (!active_ || reading_ || writers_ || !reader_ || reused_reply_ ||
-                !input_eof_ || !output_eof_ || offset_ != cache_.size()) {
+                !input_eof_ || !output_eof_ || !cache_.empty()) {
                 return std::nullopt;
             }
             if (!reader_->resume() || !writer_.resume()) {
@@ -370,33 +362,28 @@ export namespace snell::v6 {
                 }
                 reader_.emplace(std::move(response->reader));
                 cache_ = std::move(response->early);
-                offset_ = 0;
             } else if (reused_reply_) {
                 auto rec = co_await receive_record(socket_, *reader_, {}, deadline);
                 if (!rec) co_return std::unexpected(rec.error());
-                auto parsed = parse_reply(*rec);
+                auto parsed = parse_reply(std::move(*rec));
                 if (!parsed) {
                     reply_error_ = std::move(parsed.error());
                     co_return std::unexpected(IoError::record);
                 }
-                offset_ = rec->size() - parsed->size();
-                cache_ = std::move(*rec);
+                cache_ = std::move(*parsed);
                 reused_reply_ = false;
             }
-            if (offset_ == cache_.size() && !input_eof_) {
+            if (cache_.empty() && !input_eof_) {
                 auto next = co_await receive_record(socket_, *reader_, {}, deadline);
                 if (!next) co_return std::unexpected(next.error());
-                cache_ = std::move(*next);
-                offset_ = 0;
+                cache_ = ClientBuffer(std::move(*next));
                 if (cache_.empty()) input_eof_ = true;
             }
             if (input_eof_) {
                 guard.done = true;
                 co_return std::size_t{0};
             }
-            auto const n = std::min(output.size(), cache_.size() - offset_);
-            std::ranges::copy(std::span(cache_).subspan(offset_, n), output.begin());
-            offset_ += n;
+            auto const n = cache_.read(output);
             guard.done = true;
             co_return n;
         }

@@ -8,10 +8,38 @@ import snell.async_record;
 import capy;
 import corosio;
 export namespace snell {
-    struct ClientReply {Record<Cipher> reader;Bytes early;ClientReply(Record<Cipher> r,Bytes e):reader(std::move(r)),early(std::move(e)){}ClientReply(ClientReply&&)=default;auto operator=(ClientReply&&)->ClientReply& =default;};
+    // Keep the decrypted record intact. The cursor skips the reply header on
+    // first and reused streams, and starts at zero on subsequent records.
+    class ClientBuffer {
+        Bytes record_;
+        std::size_t offset_ = 0;
+    public:
+        ClientBuffer() = default;
+        explicit ClientBuffer(Bytes&& record, std::size_t offset = 0) noexcept
+            : record_(std::move(record)), offset_(offset) {}
+        ClientBuffer(ClientBuffer&&) noexcept = default;
+        auto operator=(ClientBuffer&&) noexcept -> ClientBuffer& = default;
+
+        [[nodiscard]] auto empty() const noexcept -> bool { return offset_ >= record_.size(); }
+        [[nodiscard]] auto view() const & noexcept -> View {
+            return empty() ? View{} : View(record_).subspan(offset_);
+        }
+        auto read(std::span<std::uint8_t> output) noexcept -> std::size_t {
+            auto const data = view();
+            auto const n = std::min(output.size(), data.size());
+            std::ranges::copy(data.first(n), output.begin());
+            offset_ += n;
+            return n;
+        }
+    };
+
+    struct ClientReply {
+        Record<Cipher> reader;
+        ClientBuffer early;
+    };
     struct RemoteError {std::uint8_t code;std::string message;};
     using ReplyError=std::variant<IoError,RemoteError>;
-    [[nodiscard]] inline auto parse_reply(View input) -> std::expected<View, ReplyError> {
+    [[nodiscard]] inline auto parse_reply(Bytes&& input) -> std::expected<ClientBuffer, ReplyError> {
         std::uint8_t kind, code;
         std::uint8_t const* data;
         std::size_t length;
@@ -19,7 +47,9 @@ export namespace snell {
             return std::unexpected(ReplyError(IoError::record));
         if (kind) return std::unexpected(ReplyError(RemoteError{
             code, std::string(reinterpret_cast<char const*>(data), length)}));
-        return View(data, length);
+        if (!length) return ClientBuffer{};
+        auto const offset = input.size() - length;
+        return ClientBuffer(std::move(input), offset);
     }
 
     template<class Socket> auto client_start(Socket& socket,View psk,Request const& request,View early,Deadline deadline)
@@ -57,9 +87,9 @@ export namespace snell {
         if(!n||!n->payload)co_return std::unexpected(ReplyError(IoError::record));Bytes body(std::size_t(n->padding)+n->payload+tag_size);
         r=co_await read(body);if(!r)co_return std::unexpected(ReplyError(r.error()));auto reply=reader.read_body(body);
         if (!reply) co_return std::unexpected(ReplyError(IoError::record));
-        auto parsed = parse_reply(*reply);
+        auto parsed = parse_reply(std::move(*reply));
         if (!parsed) co_return std::unexpected(std::move(parsed.error()));
         guard.done = true;
-        co_return ClientReply(std::move(reader), Bytes(parsed->begin(), parsed->end()));
+        co_return ClientReply{std::move(reader), std::move(*parsed)};
     }
 }

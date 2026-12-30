@@ -3,6 +3,7 @@ import snell.record;
 import snell.users;
 import snell.replay;
 import snell.packet;
+import snell.async_record;
 import snell.client_start;
 import snell.server_start;
 import snell.client_pool;
@@ -113,6 +114,7 @@ namespace {
             snell::Bytes big(20480);
             for (std::size_t i = 0; i < big.size(); ++i) big[i] = static_cast<std::uint8_t>((i * 29u + 11u) & 0xffu);
             std::array<snell::Bytes, 3> payloads{to_bytes("early-stream-0"), big, to_bytes("final-reused-stream-2")};
+            std::array<snell::Bytes, 3> replies{to_bytes("ACK:"), snell::Bytes{}, to_bytes("REUSE:")};
             std::array<std::string, 3> hosts{"one.example", "two.example", "three.example"};
 
             bool srv_ok = false, cli_ok = false;
@@ -128,10 +130,10 @@ namespace {
                     if (req.command != 5 || req.host != hosts[i] || req.port != static_cast<std::uint16_t>(8000 + i))
                         co_return;
                     if (!writer) {
-                        auto w = co_await srv_owner.reply_tunnel(s_end, to_bytes("ACK:"), dl);
+                        auto w = co_await srv_owner.reply_tunnel(s_end, replies[i], dl);
                         if (!w) co_return;
                         writer.emplace(std::move(*w));
-                    } else if (!co_await srv_owner.reply_tunnel_reuse(s_end, *writer, to_bytes("ACK:"), dl)) {
+                    } else if (!co_await srv_owner.reply_tunnel_reuse(s_end, *writer, replies[i], dl)) {
                         co_return;
                     }
                     snell::v6::ServerStream stream(s_end, std::move(*reader), std::move(*writer), std::move(early));
@@ -179,15 +181,18 @@ namespace {
                         if (!stream || !co_await stream->send(payloads[i], dl)) co_return;
                     }
                     if (!co_await stream->close_output(dl)) co_return;
-                    snell::Bytes got;
+                    if (!stream->reply_pending()) co_return;
                     std::array<std::uint8_t, 383> buf{};
+                    auto first = co_await stream->read(std::span(buf).first(1), dl);
+                    if (!first || *first != 1 || stream->reply_pending() || stream->finish()) co_return;
+                    snell::Bytes got{buf.front()};
                     for (;;) {
                         auto r = co_await stream->read(buf, dl);
                         if (!r) co_return;
                         if (*r == 0) break;
                         got.insert(got.end(), buf.begin(), buf.begin() + static_cast<std::ptrdiff_t>(*r));
                     }
-                    snell::Bytes expected = to_bytes("ACK:");
+                    auto expected = replies[i];
                     expected.insert(expected.end(), payloads[i].begin(), payloads[i].end());
                     if (got != expected) co_return;
                     reuse = stream->finish();
@@ -524,9 +529,26 @@ namespace {
         co_return true;
     }
 
+    auto test_reply_buffer() -> bool {
+        snell::Bytes record{0, 0xaa, 0xbb, 0xcc};
+        auto const* payload = record.data() + 1;
+        auto parsed = snell::parse_reply(std::move(record));
+        if (!parsed || parsed->view().data() != payload) return false;
+        std::array<std::uint8_t, 2> output{};
+        if (parsed->read(output) != 2 || output[0] != 0xaa || output[1] != 0xbb) return false;
+        auto moved = std::move(*parsed);
+        if (moved.view().data() != payload + 2 || moved.read(output) != 1 ||
+            output.front() != 0xcc || !moved.empty() || moved.read(output) != 0) return false;
+        auto ack = snell::parse_reply(snell::Bytes{0});
+        auto malformed = snell::parse_reply(snell::Bytes{2, 9, 1});
+        if (!ack || !ack->empty() || malformed) return false;
+        auto const* error = std::get_if<snell::IoError>(&malformed.error());
+        return error && *error == snell::IoError::record;
+    }
+
     auto run_all(io::io_context& ctx, bool& ok) -> capy::task<> {
         ok = false;
-        if (!snell::filter_codec()) co_return;
+        if (!snell::filter_codec() || !test_reply_buffer()) co_return;
         {
             snell::Bytes payload(65535 - 9, 0x7c), wire;
             std::array<std::uint8_t, 4> ip{127,0,0,1};
