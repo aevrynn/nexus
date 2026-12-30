@@ -47,6 +47,31 @@ int main(){try{
     for(auto* p:raw)p->running=false;
     unbounded.reap(net::PoolClock::now());require(unbounded.drained()&&!unbounded.size(),"unbounded pool drained");
     using namespace std::chrono_literals;
+    {
+        Pool changing({.max_sessions=2,.max_leases=0,.rotation_interval=1h});
+        auto initial = changing.reserve();
+        auto active = initial->commit(std::make_unique<Connection>(20));
+        auto& old = active->connection();
+        changing.trim_idle();
+        auto shared = changing.acquire();
+        require(shared && &shared->connection() == &old, "memory trim preserves live carrier");
+        auto pending = changing.reserve();
+        require(bool(pending), "reserve before network change");
+        changing.reset_network();
+        require(!old.cancels && !changing.acquire(), "old path can drain but cannot accept new streams");
+        auto late = std::make_unique<Connection>(21);
+        auto rejected = pending->commit(std::move(late));
+        require(!rejected && late && rejected.error() == net::PoolError::closed, "late dial retains caller ownership");
+        late->running=false;
+        pending->reset();
+        active->reset();
+        require(!old.cancels, "sibling lease keeps carrier alive");
+        shared->reset();
+        require(old.cancels == 1, "last old lease retires carrier");
+        old.running=false;
+        changing.trim_idle();
+        require(!changing.size() && changing.drained(), "network reset drained");
+    }
     Pool rotating({.max_sessions=1,.max_leases=0,.rotation_interval=1s});
     auto start=net::PoolClock::now();
     auto slot=rotating.reserve(start);

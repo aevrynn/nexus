@@ -437,8 +437,8 @@ namespace relay {
             }
             if (pool) pool->stop_all();
         };
-        factory.reap_context = [profile](io::io_context& ctx) noexcept {
-            bool const force = network_change_reap_active();
+        factory.reap_context = [profile](io::io_context& ctx, ReclaimReason reason) noexcept {
+            bool const force = reason == ReclaimReason::network;
             std::vector<std::shared_ptr<MasqueIpHost>> hosts;
             std::shared_ptr<MasqueUdpPool> pool;
             {

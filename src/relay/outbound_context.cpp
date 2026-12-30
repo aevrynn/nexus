@@ -392,7 +392,8 @@ namespace relay {
         };
         for(auto idx : order) {
             auto const& factory=factories[idx];
-            if(factory.reap_context && should_reap(idx))factory.reap_context(context);
+            if (factory.reap_context && should_reap(idx))
+                factory.reap_context(context, curr ? ReclaimReason::network : ReclaimReason::memory);
         }
     }
     auto Server::outbound_contexts_quiesced() const noexcept -> bool {

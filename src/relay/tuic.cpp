@@ -455,8 +455,8 @@ namespace relay {
             { std::lock_guard lock(borrowed->mutex); w = worker_slot(*borrowed, ctx); if (w) borrowed->workers_epoch.bump(); }
             if (w) w->stop();
         };
-        factory.reap_context = [borrowed](io::io_context& ctx) noexcept {
-            bool const force = network_change_reap_active();
+        factory.reap_context = [borrowed](io::io_context& ctx, ReclaimReason reason) noexcept {
+            bool const force = reason == ReclaimReason::network;
             std::shared_ptr<TuicWorker> w;
             { std::lock_guard lock(borrowed->mutex); w = worker_slot(*borrowed, ctx); if (w) borrowed->workers_epoch.bump(); }
             if (!w || (!force && !w->current)) return;

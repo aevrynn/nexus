@@ -274,14 +274,19 @@ namespace relay::grpc_pool {
     }
 
     template<class Profile>
-    auto reap(Profile& profile, corosio::io_context& context) noexcept -> void {
+    auto reap(Profile& profile, corosio::io_context& context, ReclaimReason reason) noexcept -> void {
         for (auto mode : {Mode::physical, Mode::layered, Mode::fast_open}) {
             typename std::remove_reference_t<decltype(slots(profile, mode))>::value_type::element_type* worker = nullptr;
             { std::lock_guard lock(profile.mutex); worker = find(profile, mode, context); }
             if (worker) {
-                if constexpr (requires { worker->reap(); }) worker->reap();
-                else if constexpr (requires { worker->grpc; }) worker->grpc.pool.reap(Clock::time_point::max());
-                else worker->pool.reap(Clock::time_point::max());
+                bool const reset = reason == ReclaimReason::network;
+                auto trim = [reset](auto& pool) {
+                    if (reset) pool.reset_network();
+                    else pool.trim_idle();
+                };
+                if constexpr (requires { worker->reap(reset); }) worker->reap(reset);
+                else if constexpr (requires { worker->grpc; }) trim(worker->grpc.pool);
+                else trim(worker->pool);
             }
         }
     }
@@ -356,7 +361,7 @@ namespace relay::grpc_pool {
                           : init_worker(*borrowed, fast ? Mode::fast_open : Mode::physical, environment, nullptr, direct);
         };
         factory.stop_context = [borrowed](corosio::io_context& context) noexcept { stop(*borrowed, context); };
-        factory.reap_context = [borrowed](corosio::io_context& context) noexcept { reap(*borrowed, context); };
+        factory.reap_context = [borrowed](corosio::io_context& context, ReclaimReason reason) noexcept { reap(*borrowed, context, reason); };
         factory.quiesced_context = [borrowed](corosio::io_context& context) noexcept { return drained(*borrowed, context); };
         factory.finish_context = [borrowed](corosio::io_context& context) noexcept { finish(*borrowed, context); };
         return factory;

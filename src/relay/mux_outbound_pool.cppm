@@ -15,10 +15,6 @@ import :relay_pool;
 import :session_interface;
 import :internal_decls;
 
-namespace relay {
-    [[nodiscard]] auto network_change_reap_active() noexcept -> bool;
-}
-
 namespace relay::mux_pool_detail {
     struct LowerAdapter {
         pro::proxy<TunnelFacade> lower;
@@ -71,7 +67,7 @@ namespace relay::mux_pool_detail {
         LowerAdapter raw;
         PaddedLower lower;
         Proto proto;
-        bool starting = false, running = false, canceled = false;
+        bool starting = false, running = false, canceled = false, draining = false;
         Clock::time_point idle_since{};
 
         struct ReaderGuard {
@@ -101,7 +97,7 @@ namespace relay::mux_pool_detail {
             lower.cancel();
             state.close();
         }
-        auto usable() const noexcept -> bool { return !canceled && proto.usable(); }
+        auto usable() const noexcept -> bool { return !draining && !canceled && proto.usable(); }
         auto drained() const noexcept -> bool { return !starting && !running && proto.drained(); }
         auto start_run(std::shared_ptr<Carrier> const& self, corosio::io_context& ctx) -> void {
             running = true;
@@ -134,9 +130,10 @@ namespace relay::mux_pool_detail {
                           : inner.create(session, env.context, local, direct ? env.direct_options : nullptr);
         }
 
-        auto reap(Clock::time_point now) noexcept -> void {
-            bool const force = (now == Clock::time_point::max()) || network_change_reap_active();
+        auto reap(Clock::time_point now, bool reset = false) noexcept -> void {
+            bool const force = now == Clock::time_point::max();
             std::erase_if(carriers, [&](auto const& c) noexcept {
+                if (reset) c->draining = true;
                 if (!c->running || c->canceled) return c->drained();
                 if (c->proto.active_streams() > 0) c->idle_since = {};
                 else if (force || !c->usable()) c->cancel();
@@ -225,11 +222,11 @@ namespace relay::mux_pool_detail {
             if (!carrier->raw.lower) co_return std::unexpected(TunnelConnectResult::failed);
             std::stop_callback cb(stop.get_token(), [carrier]() noexcept { carrier->cancel(); });
             auto connected = co_await carrier->raw.lower->connect_domain(mux::sing::magic_domain, mux::sing::magic_port, deadline);
-            if (connected != TunnelConnectResult::connected || stopped || stop.stop_requested())
+            if (connected != TunnelConnectResult::connected || carrier->draining || stopped || stop.stop_requested())
                 co_return std::unexpected(connected == TunnelConnectResult::connected ? TunnelConnectResult::failed : connected);
             auto sreq = mux::sing::encode_session_request({mux::sing::version_1, Traits::proto_id, cfg.padding});
             auto [ec, sent] = co_await corosio::timeout(timed_bool(carrier->raw.send(sreq)), deadline);
-            if (ec || !sent || stopped || stop.stop_requested())
+            if (ec || !sent || carrier->draining || stopped || stop.stop_requested())
                 co_return std::unexpected(capy::is_timeout(ec) || Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed);
             carrier->starting = false; carrier->start_run(carrier, env.context); start_guard.committed = true;
             co_return carrier;
@@ -463,9 +460,9 @@ namespace relay::mux_pool_detail {
             if (w) w->stop();
             if (profile->inner.stop_context) profile->inner.stop_context(ctx);
         };
-        out.reap_context = [profile](io::io_context& ctx) noexcept {
-            if (auto* w = profile->find(ctx)) w->reap(Clock::time_point::max());
-            if (profile->inner.reap_context) profile->inner.reap_context(ctx);
+        out.reap_context = [profile](io::io_context& ctx, ReclaimReason reason) noexcept {
+            if (auto* w = profile->find(ctx)) w->reap(Clock::time_point::max(), reason == ReclaimReason::network);
+            if (profile->inner.reap_context) profile->inner.reap_context(ctx, reason);
         };
         out.quiesced_context = [profile](io::io_context& ctx) noexcept -> bool {
             auto* w = profile->find(ctx);

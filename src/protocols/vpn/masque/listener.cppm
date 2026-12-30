@@ -23,6 +23,24 @@ import ngtcp2;
 import capy;
 import corosio;
 
+namespace masque::detail {
+    struct Flow {
+        std::int64_t stream;
+        relay::SessionQuota::Lease quota;
+        relay::TrafficRegistration traffic;
+    };
+
+    // Admission and accounting do not depend on the QUIC session or stream limits.
+    auto admit_flow(std::optional<Flow>& slot, relay::Server& server, net::UdpEndpoint const& source,
+                    std::int64_t stream, std::uint16_t port, bool ip) -> bool {
+        auto lease = server.acquire_session();
+        if (!lease) return false;
+        auto protocol = ip ? relay::TrafficProtocol::masque_ip : relay::TrafficProtocol::masque_udp;
+        slot.emplace(stream, std::move(*lease), server.track_traffic(protocol, relay::ConnectPath::datagrams, source, port, true));
+        return true;
+    }
+}
+
 export namespace masque {
     // Concrete per-executor production listener. A shared QUIC port handles
     // Retry/CID routing; each admitted connection owns its host and joins all
@@ -34,13 +52,8 @@ export namespace masque {
         using NativeSession=quic::DatagramSession<quic::TlsServer,typename Host::ServerType::Application>;
         struct Bundle {
             Listener& listener;Registry& registry;quic::SessionHandle owner;
-            struct Flow {
-                std::int64_t stream;
-                relay::SessionQuota::Lease quota;
-                relay::TrafficRegistration traffic;
-            };
             net::UdpEndpoint source;
-            std::array<std::optional<Flow>,Streams> flows;
+            std::array<std::optional<detail::Flow>,Streams> flows;
             quic::TlsServer tls;quic::NativeMemory<> memory;Host host;NativeSession session;
 
             static auto source_endpoint(corosio::endpoint const& endpoint) -> net::UdpEndpoint {
@@ -57,12 +70,7 @@ export namespace masque {
             }
             auto open_flow(std::int64_t stream,std::uint16_t port,bool ip) -> bool {
                 auto slot=std::ranges::find_if(flows,[](auto const& item) {return !item;});
-                auto lease=listener.accounting_->acquire_session();
-                if (slot==flows.end() || !lease) return false;
-                auto protocol=ip ? relay::TrafficProtocol::masque_ip : relay::TrafficProtocol::masque_udp;
-                auto traffic=listener.accounting_->track_traffic(protocol,relay::ConnectPath::datagrams,source,port,true);
-                slot->emplace(Flow{stream,std::move(*lease),std::move(traffic)});
-                return true;
+                return slot != flows.end() && detail::admit_flow(*slot, *listener.accounting_, source, stream, port, ip);
             }
             Bundle(Listener& parent,Registry& table,quic::SessionHandle id,corosio::endpoint const& peer,std::optional<tls::ServerCredential>&& dynamic_credential)
                 :listener(parent),registry(table),owner(id),source(source_endpoint(peer)),tls(std::move(dynamic_credential),parent.credential_,"h3",parent.ech_keys_),memory(parent.config_.native_bytes),

@@ -155,8 +155,8 @@ namespace relay {
                 }
                 if (worker) worker->stop();
             };
-            factory.reap_context = [workers](corosio::io_context& context) noexcept {
-                if (auto worker = workers->get(context)) worker->reap(network_change_reap_active());
+            factory.reap_context = [workers](corosio::io_context& context, ReclaimReason reason) noexcept {
+                if (auto worker = workers->get(context)) worker->reap(reason == ReclaimReason::network);
             };
             factory.quiesced_context = [workers](corosio::io_context& context) noexcept {
                 auto worker = workers->get(context);

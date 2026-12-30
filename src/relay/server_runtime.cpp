@@ -248,7 +248,7 @@ namespace relay {
                 dns::reset_tls_queries(context); dns::reset_https_queries(context); dns::reset_quic_queries(context);
             }
             else { dns::reap_idle_tls_queries(context,Clock::time_point::max()); dns::reap_idle_https_queries(context,Clock::time_point::max()); }
-            ScopedNetworkChangeReap net_reap(curr != nullptr);
+            if (!curr && plugin_tasks) reap_plugin_streams(*plugin_tasks, Clock::time_point::max());
             reap_outbound_contexts(prev,curr);
         }
         if (level>=2) {
@@ -296,6 +296,7 @@ namespace relay {
             session_resources.splice_pipe_pool.clear();
         } else {
             if (maintain_dns) dns_tls_maintenance.poll(context, now);
+            if (plugin_tasks) reap_plugin_streams(*plugin_tasks, now);
             session_resources.direct_buffers.reap(now);
             session_resources.splice_pipe_pool.reap(now);
         }

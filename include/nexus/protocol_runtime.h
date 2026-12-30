@@ -134,6 +134,9 @@ typedef struct nx_pool_v1 {
    actually transferred, even on error. Do not replay that prefix. */
 typedef void (*nx_tcp_done)(void *user, uint64_t task, uint64_t generation,
                             int status, uint64_t stream, size_t bytes);
+/* Called once if a parked stream is retired without a successful resume.
+   Release protocol state only. Never call host functions from this hook. */
+typedef void (*nx_tcp_retire)(void *user, uint64_t ticket);
 struct nx_destination;
 typedef struct nx_tcp_v1 {
     uint32_t version, size;
@@ -173,10 +176,30 @@ typedef struct nx_tcp_v1 {
     /* Returns 1 for a live TLS stream, 0 otherwise. On success the borrowed
        bytes are valid until close or network reset. Empty means no ALPN. */
     int (*alpn)(nx_task_scope *, uint64_t stream, const uint8_t **data, size_t *length);
+    /* Optional exclusive reuse. After the protocol has authenticated its
+       logical end, park an idle full-duplex stream. Success invalidates the
+       stream ID and returns a one-use ticket scoped to this worker and
+       generation. No in-flight, failed, EOF or half-closed stream may park.
+       The plugin retains protocol state and associates it with the ticket.
+       It must never mix identities, destinations or dial policies.
+       Resume returns a fresh stream ID or zero on miss. Discard releases an
+       idle ticket. Tickets expire after idle_ms or on reset/reclaim/stop.
+       All three calls are synchronous, never wait for I/O, and return zero
+       on invalid input. A failed park leaves ownership unchanged. */
+    uint64_t (*park)(nx_task_scope *, uint64_t generation, uint64_t stream, uint32_t idle_ms,
+                     nx_tcp_retire retire, void *user);
+    uint64_t (*resume)(nx_task_scope *, uint64_t generation, uint64_t ticket);
+    int (*discard)(nx_task_scope *, uint64_t generation, uint64_t ticket);
 } nx_tcp_v1;
 
+static inline int nx_tcp_has_reuse(const nx_tcp_v1 *tcp) {
+    return tcp && tcp->version == NX_TCP_ABI &&
+        tcp->size >= offsetof(nx_tcp_v1, discard) + sizeof(tcp->discard) &&
+        tcp->park && tcp->resume && tcp->discard;
+}
+
 /* Lifetime totals for one worker scope, including completed prefixes on
-   failure. Live handles include listeners. The current callback is no
+   failure. Live handles include listeners and parked streams. The current callback is no
    longer pending. Values are payload bytes, excluding transport overhead. */
 typedef struct nx_scope_stats_v1 {
     uint64_t tcp_read, tcp_written, udp_received, udp_sent;

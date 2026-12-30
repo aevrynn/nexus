@@ -23,14 +23,6 @@ namespace relay {
     auto begin_vless_load_cache() noexcept -> void*;
     auto end_vless_load_cache(void*) noexcept -> void;
 #endif
-    namespace {
-        thread_local bool g_network_change_reap = false;
-    }
-    auto network_change_reap_active() noexcept -> bool { return g_network_change_reap; }
-    ScopedNetworkChangeReap::ScopedNetworkChangeReap(bool active) noexcept
-        : previous(std::exchange(g_network_change_reap, active)) {}
-    ScopedNetworkChangeReap::~ScopedNetworkChangeReap() noexcept { g_network_change_reap = previous; }
-
     ScopedOutboundLoadCache::ScopedOutboundLoadCache([[maybe_unused]] bool enabled) noexcept {
 #ifdef NEXUS_ENABLE_VLESS
         if (enabled) state_ = begin_vless_load_cache();

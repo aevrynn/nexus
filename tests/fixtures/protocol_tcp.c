@@ -54,13 +54,22 @@ static void complete(void *user, uint64_t task, uint64_t gen, int status, uint64
         return;
     }
     if (task == s->eof) {
-        if (status != NX_TASK_EOF || n || stream != s->server) abort();
+        if (status != NX_TASK_EOF || n || stream != s->server || tcp->park(s->scope, gen, stream, 5000, NULL, NULL)) abort();
         s->flags |= 2;
         return;
     }
     if (status != NX_TASK_OK || !stream) abort();
     if (task == s->accept || task == s->dial) {
         if (n) abort();
+        if (tcp->park(s->scope, gen, stream, 0, NULL, NULL) || tcp->park(s->scope, gen+1, stream, 5000, NULL, NULL) ||
+            tcp->park(s->scope, gen, s->listener, 5000, NULL, NULL)) abort();
+        uint64_t ticket = tcp->park(s->scope, gen, stream, 5000, NULL, NULL);
+        if (!ticket || tcp->close(s->scope, stream) || tcp->resume(s->scope, gen+1, ticket) ||
+            tcp->discard(s->scope, gen+1, ticket)) abort();
+        uint64_t fresh = tcp->resume(s->scope, gen, ticket);
+        if (!fresh || fresh == stream || tcp->resume(s->scope, gen, ticket) ||
+            tcp->discard(s->scope, gen, ticket) || tcp->close(s->scope, stream)) abort();
+        stream = fresh;
         if (task == s->accept) s->server = stream;
         else s->client = stream;
         const uint8_t *alpn = NULL;
@@ -73,7 +82,8 @@ static void complete(void *user, uint64_t task, uint64_t gen, int status, uint64
         if (!s->client || !s->server) return;
         s->read = transfer(s, 0);
         s->write = transfer(s, 1);
-        if (!s->read || !s->write || transfer(s, 0) || transfer(s, 1) ||
+        if (tcp->park(s->scope, gen, s->server, 5000, NULL, NULL) || tcp->park(s->scope, gen, s->client, 5000, NULL, NULL) ||
+            !s->read || !s->write || transfer(s, 0) || transfer(s, 1) ||
             tcp->shutdown_write(s->scope, s->client) || s->rt->pool->release(s->scope, s->ids, 4)) abort();
         return;
     }
@@ -206,7 +216,10 @@ static void *configure(const nx_host_v1 *host, uint32_t role, const char *option
     const nx_runtime_v1 *r = host->runtime;
     if (role != NX_INBOUND || !r || r->size < sizeof(*r) || !r->tcp || !r->pool ||
         r->tcp->version != NX_TCP_ABI || r->pool->version != NX_POOL_ABI) return NULL;
-    if (host->size < sizeof(*host) || r->tcp->size < sizeof(*r->tcp) || !r->snapshot) return NULL;
+    if (host->size < sizeof(*host) || !nx_tcp_has_reuse(r->tcp) || !r->snapshot) return NULL;
+    nx_tcp_v1 short_api = *r->tcp;
+    short_api.size = offsetof(nx_tcp_v1, discard);
+    if (nx_tcp_has_reuse(&short_api)) abort();
     int carrier = length == 7 && !memcmp(options, "carrier", 7);
     const nx_auth_v1 *auth = host->auth;
     if (carrier && (!auth || auth->version != NX_AUTH_ABI || auth->size < sizeof(*auth) ||

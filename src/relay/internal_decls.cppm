@@ -34,6 +34,7 @@ import :session_interface;
 namespace relay {
     auto start_plugin_tasks(Server&, plugin::Handle const&, std::span<TunnelFactory const>) -> std::shared_ptr<PluginTasks>;
     auto accept_plugin_local(PluginTasks&, io::tcp_socket&&, SessionQuota::Lease&&) noexcept -> void;
+    auto reap_plugin_streams(PluginTasks&, Clock::time_point) noexcept -> void;
     auto change_plugin_network(PluginTasks&) noexcept -> void;
     auto stop_plugin_tasks(PluginTasks&) noexcept -> void;
     auto plugin_tasks_drained(PluginTasks const&) noexcept -> bool;

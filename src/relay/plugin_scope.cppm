@@ -49,7 +49,7 @@ namespace relay::plugin_worker {
         plugin::tcp::Registry streams;
         std::map<std::uint64_t, Task> tasks;
         std::map<std::uint64_t, std::shared_ptr<plugin::udp::Channel>> sockets;
-        std::uint64_t generation = 1, next_id = 1, next_socket = 1;
+        std::uint64_t generation = 1, next_id = 1, next_socket = 1, accepting = 0;
 #ifdef NEXUS_PLUGIN_QUIC
         plugin::quic_host::Registry quic;
 #endif
@@ -102,7 +102,10 @@ namespace relay::plugin_worker {
                     if (!op.shaped) session.count_traffic(op.kind == Kind::write, op.bytes);
                 }
                 if (op.kind == Kind::finish && status == plugin::task_ok) op.channel->half_closed = true;
-                if (op.channel) op.channel->pending(op.kind) = 0;
+                if (op.channel) {
+                    if (status != plugin::task_ok && op.kind != Kind::accept) op.channel->reuse_failed = true;
+                    op.channel->pending(op.kind) = 0;
+                }
                 // An opening owns its unpublished channel until this point.
                 // Never hand a delayed success to a cancelled or expired caller.
                 if (op.result && status == plugin::task_ok && Clock::now() >= task.deadline)
@@ -350,6 +353,7 @@ namespace relay::plugin_worker {
 #ifdef NEXUS_PLUGIN_QUIC
             quic.clear();
 #endif
+            streams.reap(Clock::time_point::max());
             while (!streams.channels.empty()) close_stream(streams.channels.begin()->first);
             while (!sockets.empty()) udp_close(sockets.begin()->first);
             buffers.clear_idle();

@@ -184,6 +184,17 @@ namespace relay {
                 *data = value->data();
                 *size = value->size();
                 return 1;
+            },
+            [](nx_task_scope* s, std::uint64_t gen, std::uint64_t id, std::uint32_t ms,
+               nx_tcp_retire retire, void* user) noexcept -> std::uint64_t {
+                if (!owns(s) || !active_scope->accepts(gen) || active_scope->accepting == id) return 0;
+                return active_scope->streams.park(id, ms, retire, user);
+            },
+            [](nx_task_scope* s, std::uint64_t gen, std::uint64_t ticket) noexcept -> std::uint64_t {
+                return owns(s) && active_scope->accepts(gen) ? active_scope->streams.resume(ticket) : 0;
+            },
+            [](nx_task_scope* s, std::uint64_t gen, std::uint64_t ticket) noexcept -> int {
+                return owns(s) && active_scope->generation == gen && active_scope->streams.discard(ticket);
             }
         };
     }
@@ -204,7 +215,7 @@ namespace relay {
         [](nx_task_scope* scope, nx_scope_stats_v1* out) noexcept -> int {
             if (!owns(scope) || !out) return 0;
             *out = active_scope->totals;
-            out->tcp_handles = active_scope->streams.channels.size();
+            out->tcp_handles = active_scope->streams.channels.size() + active_scope->streams.idle.size();
             out->udp_handles = active_scope->sockets.size();
             out->pending = active_scope->tasks.size();
             return 1;
@@ -250,9 +261,15 @@ namespace relay {
         if (!id) return;
         auto& profile = *scope->profile;
         auto* previous = std::exchange(active_scope, scope);
+        scope->accepting = id;
         auto status = profile.transport->accept_local(profile.configuration, scope->opaque(), scope->generation, id);
+        scope->accepting = 0;
         active_scope = previous;
         if (status != NX_READY) scope->close_stream(id);
+    }
+
+    auto reap_plugin_streams(PluginTasks& tasks, Clock::time_point now) noexcept -> void {
+        for (auto& scope : tasks.scopes) scope->streams.reap(now);
     }
 
     auto change_plugin_network(PluginTasks& tasks) noexcept -> void {

@@ -139,7 +139,11 @@ export namespace anytls {
             changed_.set();
         }
         auto drained() const noexcept -> bool { return !monitor_running_ && pool_.drained(); }
-        auto reap() noexcept -> void { pool_.reap(IoClock::time_point::max(), false); changed_.set(); }
+        auto reap(bool reset = false) noexcept -> void {
+            if (reset) pool_.reset_network();
+            else pool_.trim_idle();
+            changed_.set();
+        }
         auto idle_count() const noexcept -> std::size_t { return pool_.idle_count(); }
         auto size() const noexcept -> std::size_t { return pool_.size(); }
         auto acquire(IoClock::time_point deadline,std::stop_token token={},bool* reused=nullptr) -> capy::task<std::expected<Lease,ClientError>> {

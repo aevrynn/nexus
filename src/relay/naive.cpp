@@ -64,11 +64,18 @@ namespace relay::naive_out_detail {
             for (auto& w : raw->fast) if (w && &w->environment.context == &ctx) w->stop();
             raw->workers_epoch.bump();
         };
-        factory.reap_context = [raw](corosio::io_context& ctx) noexcept {
+        factory.reap_context = [raw](corosio::io_context& ctx, ReclaimReason reason) noexcept {
             std::lock_guard lock(raw->mutex);
-            for (auto& w : raw->physical) if (w && &w->environment.context == &ctx) w->pool.reap(Clock::time_point::max());
-            for (auto& w : raw->layered) if (w && &w->environment.context == &ctx) w->pool.reap(Clock::time_point::max());
-            for (auto& w : raw->fast) if (w && &w->environment.context == &ctx) w->pool.reap(Clock::time_point::max());
+            bool const reset = reason == ReclaimReason::network;
+            for (auto* slots : {&raw->physical, &raw->layered, &raw->fast}) {
+                for (auto& w : *slots) {
+                    if (!w || &w->environment.context != &ctx) continue;
+                    if (reset) {
+                        if (w->starting_conn) w->starting_conn->stop();
+                        w->pool.reset_network();
+                    } else w->pool.trim_idle();
+                }
+            }
         };
         factory.quiesced_context = [raw](corosio::io_context& ctx) noexcept {
             std::lock_guard lock(raw->mutex);
@@ -132,8 +139,8 @@ namespace relay::naive_out_detail {
             for (auto& w : raw->layered) if (w && &w->environment.context == &ctx) w->stop();
             raw->workers_epoch.bump();
         };
-        f.reap_context = [raw](corosio::io_context& ctx) noexcept {
-            bool const force = network_change_reap_active();
+        f.reap_context = [raw](corosio::io_context& ctx, ReclaimReason reason) noexcept {
+            bool const force = reason == ReclaimReason::network;
             std::lock_guard lock(raw->mutex);
             auto reap_one = [&](auto& arr, bool allow_migrate) noexcept {
                 for (auto& w : arr) {
@@ -155,7 +162,7 @@ namespace relay::naive_out_detail {
                             w->pool.retire_all();
                         }
                     } else {
-                        w->pool.reap(Clock::time_point::max());
+                        w->pool.trim_idle();
                     }
                 }
             };

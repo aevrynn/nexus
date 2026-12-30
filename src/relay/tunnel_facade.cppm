@@ -126,6 +126,7 @@ namespace relay {
             return (*fn_)(std::forward<Args>(args)...);
         }
     };
+    enum class ReclaimReason : std::uint8_t { memory, network };
     struct TunnelFactory {
         functional::move_only_function<pro::proxy<TunnelFacade>(Session&, io::io_context&, bool, TcpSocketOptions const*) const> create;
         std::uint32_t timeout_ms;
@@ -139,7 +140,8 @@ namespace relay {
         bool packet_fixed_peer = false;
         bool remote_domain_dial = false;
         IndirectMoveOnlyFunction<bool(OutboundContext const&, TunnelFactory const*, bool) const> start_context;
-        IndirectMoveOnlyFunction<void(io::io_context&) const noexcept> stop_context, finish_context, reap_context;
+        IndirectMoveOnlyFunction<void(io::io_context&) const noexcept> stop_context, finish_context;
+        IndirectMoveOnlyFunction<void(io::io_context&, ReclaimReason) const noexcept> reap_context;
         // Optional shutdown barrier for a consumer whose final packets use
         // a lower factory. Evaluated only while stopping, on this executor.
         IndirectMoveOnlyFunction<bool(io::io_context&) const noexcept> quiesced_context;

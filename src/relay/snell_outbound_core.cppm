@@ -445,14 +445,11 @@ namespace relay::snell_detail {
         auto* borrowed = profile.get();
         TunnelFactory factory{[profile = std::move(profile), fast_open, reuse](
             Session& s, corosio::io_context& c, bool local, TcpSocketOptions const* inherited) -> pro::proxy<TunnelFacade> {
-            if (reuse) {
-                if (auto w = snell_find_cached<Traits>(*profile, StreamCarrier::fast_open, c))
-                    return pro::make_proxy<TunnelFacade, SnellPooledTunnelCore<Traits>>(s, *w, local);
-                if (auto w = snell_find_cached<Traits>(*profile, StreamCarrier::physical, c))
-                    return pro::make_proxy<TunnelFacade, SnellPooledTunnelCore<Traits>>(s, *w, local);
-                return {};
-            }
             auto mode = (inherited ? inherited->tcp_fast_open.value_or(false) : fast_open) ? StreamCarrier::fast_open : StreamCarrier::physical;
+            if (reuse) {
+                auto w = snell_find_cached<Traits>(*profile, mode, c);
+                return w ? pro::make_proxy<TunnelFacade, SnellPooledTunnelCore<Traits>>(s, *w, local) : pro::proxy<TunnelFacade>{};
+            }
             return pro::make_proxy<TunnelFacade, SnellDirectTunnelCore<Traits>>(mode, s, c, *profile, local, inherited ? *inherited : profile->options);
         }, cfg.timeout_ms, [borrowed, reuse](
             Session& s, corosio::io_context& c, TunnelFactory const& detour, bool local) -> pro::proxy<TunnelFacade> {
@@ -470,11 +467,13 @@ namespace relay::snell_detail {
                     : snell_initialize<Traits>(*borrowed, fast ? StreamCarrier::fast_open : StreamCarrier::physical, env, nullptr, direct);
             };
             factory.stop_context = [borrowed](corosio::io_context& c) noexcept { snell_stop<Traits>(*borrowed, c); };
-            factory.reap_context = [borrowed](corosio::io_context& c) noexcept {
+            factory.reap_context = [borrowed](corosio::io_context& c, ReclaimReason reason) noexcept {
                 for (auto m : {StreamCarrier::physical, StreamCarrier::layered, StreamCarrier::fast_open}) {
                     SnellOutboundWorker<Traits>* w = nullptr;
                     { std::lock_guard lock(borrowed->mutex); w = snell_find<Traits>(*borrowed, m, c); }
-                    if (w) w->pool.reap(Clock::time_point::max());
+                    if (!w) continue;
+                    if (reason == ReclaimReason::network) w->pool.reset_network();
+                    else w->pool.reap(Clock::time_point::max());
                 }
             };
             factory.quiesced_context = [borrowed](corosio::io_context& c) noexcept {

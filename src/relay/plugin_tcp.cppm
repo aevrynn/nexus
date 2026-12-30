@@ -90,7 +90,14 @@ namespace relay::plugin::tcp {
 #endif
         std::variant<std::monostate, corosio::tcp_socket, corosio::tcp_acceptor> io;
         std::uint64_t reader = 0, writer = 0;
-        bool half_closed = false;
+        bool half_closed = false, reuse_failed = false;
+        Clock::time_point expires{};
+        TcpRetire retire = nullptr;
+        void* retire_user = nullptr;
+        auto reusable() const noexcept -> bool {
+            return !reader && !writer && !half_closed && !reuse_failed &&
+                (routed ? !routed->closed : std::holds_alternative<corosio::tcp_socket>(io));
+        }
         std::vector<capy::mutable_buffer> read_cache, write_cache;
         auto cache(Kind k) noexcept -> std::vector<capy::mutable_buffer>& {
             return k == Kind::write ? write_cache : read_cache;
@@ -109,7 +116,59 @@ namespace relay::plugin::tcp {
 
     struct Registry {
         std::map<std::uint64_t, std::shared_ptr<Channel>> channels;
+        // Transfer map nodes, never copy a socket or allocate on reacquisition.
+        decltype(channels) idle;
+        Clock::time_point earliest = Clock::time_point::max();
         std::uint64_t next = 1;
+
+        auto park(std::uint64_t id, std::uint32_t ms, TcpRetire retire, void* user) noexcept -> std::uint64_t {
+            auto it = channels.find(id);
+            if (!ms || it == channels.end() || !it->second->reusable()) return 0;
+            auto deadline = Clock::now() + std::chrono::milliseconds(ms);
+            it->second->expires = deadline;
+            it->second->retire = retire;
+            it->second->retire_user = user;
+            earliest = std::min(earliest, deadline);
+            idle.insert(idle.end(), channels.extract(it));
+            return id;
+        }
+        static auto retire(decltype(idle)::node_type node) noexcept -> void {
+            auto done = node.mapped()->retire;
+            auto user = node.mapped()->retire_user;
+            auto ticket = node.key();
+            node.mapped().reset();
+            if (done) done(user, ticket);
+        }
+        auto discard(std::uint64_t ticket) noexcept -> bool {
+            auto node = idle.extract(ticket);
+            if (!node) return false;
+            retire(std::move(node));
+            return true;
+        }
+        auto resume(std::uint64_t ticket) noexcept -> std::uint64_t {
+            auto node = idle.extract(ticket);
+            if (!node) return 0;
+            if (!next || !node.mapped()->reusable() || node.mapped()->expires <= Clock::now()) {
+                retire(std::move(node));
+                return 0;
+            }
+            node.mapped()->retire = nullptr;
+            node.mapped()->retire_user = nullptr;
+            node.key() = next;
+            channels.insert(channels.end(), std::move(node));
+            return next++;
+        }
+        auto reap(Clock::time_point now) noexcept -> void {
+            if (now < earliest) return;
+            earliest = Clock::time_point::max();
+            for (auto it = idle.begin(); it != idle.end();) {
+                if (it->second->expires <= now) retire(idle.extract(it++));
+                else {
+                    earliest = std::min(earliest, it->second->expires);
+                    ++it;
+                }
+            }
+        }
         auto find(std::uint64_t id) const noexcept -> std::shared_ptr<Channel> const* {
             auto it = channels.find(id);
             return it == channels.end() ? nullptr : &it->second;

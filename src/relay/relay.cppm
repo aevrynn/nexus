@@ -16,14 +16,3 @@ export import :internal_decls;
 export import :shared_worker_pool;
 export import :server_interface;
 export import :raw_l3_host;
-
-namespace relay {
-    [[nodiscard]] auto network_change_reap_active() noexcept -> bool;
-    struct ScopedNetworkChangeReap {
-        bool previous;
-        explicit ScopedNetworkChangeReap(bool active) noexcept;
-        ~ScopedNetworkChangeReap() noexcept;
-        ScopedNetworkChangeReap(ScopedNetworkChangeReap const&) = delete;
-        auto operator=(ScopedNetworkChangeReap const&) -> ScopedNetworkChangeReap& = delete;
-    };
-}

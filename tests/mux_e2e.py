@@ -235,6 +235,37 @@ async def mux_capacity_and_udp(root, binary, protocol, origin):
             await writer.wait_closed()
 
 
+async def mux_network_change(root, binary, protocol, origin):
+    from core_control_e2e import http_req
+    port, control, proxy = listener_ports(2, tcp_udp=True)
+    server, client = pair(root, binary, None, port, proxy, protocol, False, single_stream=True)
+    secret = root / "mux-token"
+    secret.write_text(str(uuid.uuid4()))
+    secret.chmod(0o600)
+    with (root / "client.kdl").open("a") as cfg:
+        cfg.write(f'control http-listen="127.0.0.1:{control}" bearer-token-file="{secret}"\n')
+    async with server, client, asyncio.timeout(15):
+        await asyncio.gather(wait_tcp(port), wait_tcp(proxy), wait_tcp(control))
+        reader, writer = await asyncio.open_connection("127.0.0.1", proxy)
+        try:
+            await socks5_connect(reader, writer, origin)
+            writer.write(b"before")
+            assert await reader.readexactly(6) == b"before"
+            await expect_full_pool(proxy, origin)
+            auth = {"Authorization": "Bearer " + secret.read_text(), "Content-Type": "application/json"}
+            code, _, body = await asyncio.to_thread(http_req, control, "POST", "/v1/network-change", auth, b"{}")
+            assert code == 200, body
+            # The first carrier is still full. A new connection now needs a
+            # replacement, while the original stream must continue to work.
+            await exchange(proxy, origin, 9)
+            writer.write(b"after")
+            await writer.drain()
+            assert await reader.readexactly(5) == b"after"
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+
 async def run(root, binary, interop):
     generate_self_signed(root)
     user = root / "uuid"
@@ -261,6 +292,7 @@ async def run(root, binary, interop):
                         await h2mux_error_reply(root, port)
             if not sing:
                 await mux_capacity_and_udp(root, binary, protocol, origin)
+                await mux_network_change(root, binary, protocol, origin)
     await h2mux_goaway(root, binary)
 
 

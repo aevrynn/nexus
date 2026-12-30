@@ -158,11 +158,11 @@ namespace relay {
                 if (worker) worker->client.stop();
             }
         }
-        auto reap(Profile& profile,corosio::io_context& context) noexcept -> void {
+        auto reap(Profile& profile, corosio::io_context& context, ReclaimReason reason) noexcept -> void {
             for (auto mode : {Mode::physical,Mode::layered,Mode::fast_open}) {
                 Worker* worker=nullptr;
                 { std::lock_guard lock(profile.mutex); worker=find(profile,mode,context); }
-                if (worker) worker->client.reap();
+                if (worker) worker->client.reap(reason == ReclaimReason::network);
             }
         }
         auto drained(Profile& profile,corosio::io_context& context) noexcept -> bool {
@@ -337,7 +337,7 @@ namespace relay {
                 initialize(*borrowed,fast ? Mode::fast_open : Mode::physical,environment,nullptr,direct);
         };
         factory.stop_context=[borrowed](corosio::io_context& context) noexcept { stop(*borrowed,context); };
-        factory.reap_context=[borrowed](corosio::io_context& context) noexcept { reap(*borrowed,context); };
+        factory.reap_context=[borrowed](corosio::io_context& context, ReclaimReason reason) noexcept { reap(*borrowed, context, reason); };
         factory.quiesced_context=[borrowed](corosio::io_context& context) noexcept { return drained(*borrowed,context); };
         factory.finish_context=[borrowed](corosio::io_context& context) noexcept { finish(*borrowed,context); };
         return factory;

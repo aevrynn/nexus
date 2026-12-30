@@ -6,7 +6,7 @@ struct worker {
     const nx_runtime_v1 *rt;
     nx_task_scope *scope;
     uint64_t generation;
-    unsigned live;
+    unsigned live, parked;
     int stopped;
 };
 struct request {
@@ -18,7 +18,7 @@ struct request {
 static void *configure(const nx_host_v1 *host, uint32_t role, const char *options, size_t length) {
     (void)options;
     (void)length;
-    if (role != NX_INBOUND || !host->runtime || !host->runtime->tcp || !host->runtime->pool) return NULL;
+    if (role != NX_INBOUND || !host->runtime || !nx_tcp_has_reuse(host->runtime->tcp) || !host->runtime->pool) return NULL;
     struct worker *w = calloc(1, sizeof(*w));
     if (w) w->rt = host->runtime;
     return w;
@@ -41,7 +41,7 @@ static void stop(void *cfg, nx_task_scope *scope) {
 }
 static void drained(void *cfg, nx_task_scope *scope) {
     struct worker *w = cfg;
-    if (!w->stopped || scope != w->scope || w->live) abort();
+    if (!w->stopped || scope != w->scope || w->live || w->parked) abort();
 }
 
 static void finish(struct request *r) {
@@ -58,6 +58,12 @@ static void sent(void *user, uint64_t task, uint64_t gen, int status, uint64_t s
     finish(r);
 }
 
+static void retire(void *user, uint64_t ticket) {
+    struct worker *w = user;
+    if (!ticket || !w->parked) abort();
+    --w->parked;
+}
+
 static void received(void *user, uint64_t task, uint64_t gen, int status, uint64_t stream, size_t n) {
     struct request *r = user;
     struct worker *w = r->worker;
@@ -66,6 +72,23 @@ static void received(void *user, uint64_t task, uint64_t gen, int status, uint64
     if (gen != w->generation || n != 1) abort();
     nx_buffer *b = &r->block.buffer;
     b->length = n;
+    uint8_t input = b->base[b->offset];
+    if (input == 'D' || input == 'E' || input == 'N') {
+        uint64_t ticket = w->rt->tcp->park(w->scope, gen, stream, input == 'E' ? 1 : 60000, retire, w);
+        if (!ticket) abort();
+        ++w->parked;
+        if (input == 'D' && (!w->rt->tcp->discard(w->scope, gen, ticket) ||
+            w->rt->tcp->discard(w->scope, gen, ticket) || w->rt->tcp->resume(w->scope, gen, ticket))) abort();
+        finish(r);
+        return;
+    }
+    uint64_t ticket = w->rt->tcp->park(w->scope, gen, stream, 10000, retire, w);
+    if (!ticket) abort();
+    ++w->parked;
+    stream = w->rt->tcp->resume(w->scope, gen, ticket);
+    if (!stream || stream == r->stream || !w->parked) abort();
+    --w->parked;
+    r->stream = stream;
     b->base[b->offset] ^= (uint8_t)gen;
     if (!w->rt->tcp->write(w->scope, gen, stream, &r->block, 1, 3000, sent, r)) abort();
 }
@@ -77,6 +100,7 @@ static int accepted(void *cfg, nx_task_scope *scope, uint64_t gen, uint64_t stre
     size_t size = 1;
     if (!r || !w->rt->pool->borrow(scope, &size, &r->block, 1)) abort();
     r->block.buffer.offset = r->block.buffer.capacity - 1;
+    if (w->rt->tcp->park(scope, gen, stream, 10000, NULL, NULL)) abort();
     r->worker = w;
     r->stream = stream;
     ++w->live;

@@ -124,8 +124,19 @@ control http-listen="127.0.0.1:{control}" bearer-token-file="{token}"
                         writer.close()
                         await writer.wait_closed()
                 await exchange(1)
+                for command in (b"D", b"E"):
+                    reader, writer = await asyncio.open_connection("127.0.0.1", listener)
+                    try:
+                        writer.write(command)
+                        await writer.drain()
+                        assert not await asyncio.wait_for(reader.read(1), 2)
+                    finally:
+                        writer.close()
+                        await writer.wait_closed()
                 reader, writer = await asyncio.open_connection("127.0.0.1", listener)
                 try:
+                    writer.write(b"N")
+                    await writer.drain()
                     await exchange(1)
                     await notify_network_change()
                     assert not await asyncio.wait_for(reader.read(1), 4)

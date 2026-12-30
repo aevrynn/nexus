@@ -54,6 +54,7 @@ export namespace relay::plugin {
     inline constexpr auto network_tcp = NX_TCP;
     using SocketAddress = nx_socket_address;
     using TcpDone = nx_tcp_done;
+    using TcpRetire = nx_tcp_retire;
     inline constexpr int task_eof = NX_TASK_EOF;
     inline constexpr auto pool_batch_max = NX_POOL_BATCH_MAX;
 

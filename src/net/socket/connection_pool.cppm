@@ -32,11 +32,16 @@ export namespace net {
         PoolOptions options_;
         std::vector<std::unique_ptr<Entry>> entries_;
         std::size_t creating_=0;
-        std::uint64_t next_sequence_=1;
+        std::uint64_t next_sequence_=1, generation_=1;
         bool closed_=false;
         [[no_unique_address]] std::conditional_t<Shared,std::size_t,EmptyLeaseCount> leases_{};
         auto lease_limit() const noexcept -> std::size_t {
             return options_.max_leases.value_or(options_.max_sessions);
+        }
+        auto collect() noexcept -> void {
+            std::erase_if(entries_, [](auto const& entry) {
+                return !entry->leased && entry->retiring && entry->connection->drained();
+            });
         }
         auto retire(Entry& entry) noexcept -> void {
             if (entry.retiring) return;
@@ -44,7 +49,12 @@ export namespace net {
         }
         // Rotation is checked on demand. An in-flight stream keeps its lease until release.
         auto rotate(Entry& entry,PoolClock::time_point now) noexcept -> void {
-            if (!options_.rotation_interval.count() || entry.retiring) return;
+            if (entry.retiring) return;
+            if (entry.draining) {
+                if (!entry.leased) retire(entry);
+                return;
+            }
+            if (!options_.rotation_interval.count()) return;
             if (now>=entry.created && now-entry.created>=options_.rotation_interval) entry.draining=true;
             if (entry.draining && !entry.leased) retire(entry);
         }
@@ -81,13 +91,14 @@ export namespace net {
         class Creation {
             friend class ConnectionPool;
             ConnectionPool* pool_=nullptr;
-            explicit Creation(ConnectionPool& pool) noexcept : pool_(&pool) { ++pool.creating_; }
+            std::uint64_t generation_;
+            explicit Creation(ConnectionPool& pool) noexcept : pool_(&pool), generation_(pool.generation_) { ++pool.creating_; }
         public:
             Creation(Creation const&)=delete;
             auto operator=(Creation const&) -> Creation& = delete;
-            Creation(Creation&& other) noexcept : pool_(std::exchange(other.pool_,nullptr)) {}
+            Creation(Creation&& other) noexcept : pool_(std::exchange(other.pool_,nullptr)), generation_(other.generation_) {}
             auto operator=(Creation&& other) noexcept -> Creation& {
-                if (this!=&other) { reset(); pool_=std::exchange(other.pool_,nullptr); } return *this;
+                if (this!=&other) { reset(); pool_=std::exchange(other.pool_,nullptr); generation_=other.generation_; } return *this;
             }
             ~Creation() { reset(); }
             auto reset() noexcept -> void { if (pool_) { --pool_->creating_; pool_=nullptr; } }
@@ -97,7 +108,7 @@ export namespace net {
                 -> std::expected<Lease,PoolError> {
                 if (!pool_ || !connection || !connection->usable()) return std::unexpected(PoolError::invalid);
                 auto& pool=*pool_;
-                if (pool.closed_) return std::unexpected(PoolError::closed);
+                if (pool.closed_ || generation_ != pool.generation_) return std::unexpected(PoolError::closed);
                 if (!pool.next_sequence_) return std::unexpected(PoolError::exhausted);
                 auto entry=std::make_unique<Entry>(nullptr,pool.next_sequence_,now,now);
                 auto* accepted=entry.get();
@@ -145,7 +156,7 @@ export namespace net {
         }
         auto idle_count() const noexcept -> std::size_t {
             return std::ranges::count_if(entries_,[](auto const& entry) {
-                return !entry->leased && !entry->retiring && entry->connection->usable();
+                return !entry->leased && !entry->retiring && !entry->draining && entry->connection->usable();
             });
         }
         auto prewarm_needed() const noexcept -> std::size_t {
@@ -163,6 +174,19 @@ export namespace net {
             }
             return std::min(deficit,sess_headroom);
         }
+        // Invalidate in-progress dials and stop assigning new logical streams
+        // to the old path. Existing leases keep the carrier until last release.
+        auto reset_network() noexcept -> void {
+            ++generation_;
+            for (auto& entry : entries_) entry->draining = true;
+            trim_idle();
+        }
+        // Memory pressure must not advance live carriers' rotation clocks.
+        auto trim_idle() noexcept -> void {
+            for (auto& entry : entries_)
+                if (!entry->leased) retire(*entry);
+            collect();
+        }
         auto reap(PoolClock::time_point now,bool maintain_min_idle=true) noexcept -> void {
             if (options_.rotation_interval.count()) for (auto& entry:entries_) rotate(*entry,now);
             auto idle=idle_count();
@@ -174,7 +198,7 @@ export namespace net {
                     retire(entry); --idle;
                 }
             }
-            std::erase_if(entries_,[](auto const& entry) { return !entry->leased && entry->retiring && entry->connection->drained(); });
+            collect();
         }
         template<class Fn>
         auto retire_or_keep(Fn&& keep_active) noexcept -> void {
@@ -183,14 +207,14 @@ export namespace net {
                 if constexpr (requires(Connection& connection) {{connection.stop()} noexcept;}) entry->connection->stop();
                 retire(*entry);
             }
-            std::erase_if(entries_,[](auto const& entry) { return !entry->leased && entry->retiring && entry->connection->drained(); });
+            collect();
         }
         auto retire_all() noexcept -> void {
             for (auto& entry:entries_) {
                 if constexpr (requires(Connection& connection) {{connection.stop()} noexcept;}) entry->connection->stop();
                 retire(*entry);
             }
-            std::erase_if(entries_,[](auto const& entry) { return !entry->leased && entry->retiring && entry->connection->drained(); });
+            collect();
         }
         auto stop() noexcept -> void {
             closed_=true;

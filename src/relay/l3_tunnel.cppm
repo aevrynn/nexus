@@ -12,10 +12,6 @@ import :tunnel_facade;
 import :route_interface;
 import :session_interface;
 
-namespace relay {
-    [[nodiscard]] auto network_change_reap_active() noexcept -> bool;
-}
-
 namespace relay::l3_detail {
     namespace io = ::corosio;
 
@@ -251,8 +247,8 @@ namespace relay::l3_detail {
             for (auto const& [c, h] : profile->retired) if (c == &ctx && h) h->stop();
             if constexpr (requires { profile->hosts_epoch; }) profile->hosts_epoch.bump();
         };
-        factory.reap_context = [profile](io::io_context& ctx) noexcept {
-            if (!relay::network_change_reap_active()) return;
+        factory.reap_context = [profile](io::io_context& ctx, ReclaimReason reason) noexcept {
+            if (reason != ReclaimReason::network) return;
             std::lock_guard lock(profile->mutex);
             std::erase_if(profile->retired, [&](auto const& e) {
                 return e.first == &ctx && (!e.second || (!e.second->loop_active && !e.second->connecting));

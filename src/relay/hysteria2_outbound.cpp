@@ -443,8 +443,8 @@ namespace relay {
             return detour ? initialize(*borrowed,true,env,detour,direct) : initialize(*borrowed,false,env,nullptr,direct);
         };
         factory.stop_context=[borrowed](corosio::io_context& context) noexcept {stop(*borrowed,false,context);stop(*borrowed,true,context);};
-        factory.reap_context=[borrowed](corosio::io_context& context) noexcept {
-            bool const force=network_change_reap_active();
+        factory.reap_context=[borrowed](corosio::io_context& context, ReclaimReason reason) noexcept {
+            bool const force=reason == ReclaimReason::network;
             auto reap_worker=[&](bool is_layered) noexcept {
                 std::shared_ptr<Worker> worker;
                 {std::lock_guard lock(borrowed->mutex);worker=find_shared(*borrowed,is_layered,context);}

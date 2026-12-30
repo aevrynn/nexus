@@ -282,6 +282,36 @@ namespace {
         co_return srv_ok && cli_ok;
     }
 
+    auto test_pool_generation(io::io_context& ctx) -> bool {
+        struct Node {
+            bool stopped = false;
+            auto stopping() const noexcept -> bool { return stopped; }
+            auto reusable() const noexcept -> bool { return !stopped; }
+            auto cancel() noexcept -> void { stopped = true; }
+        };
+        snell::ClientPool<Node> pool(ctx);
+        auto make = [] { return std::make_shared<Node>(); };
+        auto active = pool.take(make);
+        auto idle = pool.take(make);
+        auto old = active->hold();
+        auto cached = idle->hold();
+        idle.reset();
+        pool.reset_network();
+        if (old->stopped || !cached->stopped) return false;
+        auto moved = std::move(*active);
+        {
+            auto draining = std::move(moved);
+            if (draining.hold() != old) return false;
+        }
+        if (!old->stopped || !pool.drained()) return false;
+        auto current = pool.take(make);
+        auto next = current->hold();
+        pool.reap(std::chrono::steady_clock::time_point::max());
+        current.reset();
+        auto reused = pool.take(make);
+        return reused->hold() == next && next != old && !next->stopped;
+    }
+
     auto test_pool_release(io::io_context& ctx) -> bool {
         struct Node {
             bool stopped = false;
@@ -504,6 +534,7 @@ namespace {
             if (!co_await test_tcp_and_reuse_mode(mode)) co_return;
             if (!co_await test_udp_mode(mode)) co_return;
         }
+        if (!test_pool_generation(ctx)) co_return;
         if (!test_pool_release(ctx)) co_return;
         if (!co_await test_pool_integration(ctx)) co_return;
         if (!co_await test_ping_auth_and_replay_isolation()) co_return;

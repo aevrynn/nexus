@@ -418,11 +418,16 @@ namespace relay {
             ssh_stop<1>(*borrowed, context);
             ssh_stop<2>(*borrowed, context);
         };
-        factory.reap_context = [borrowed](corosio::io_context& context) noexcept {
+        factory.reap_context = [borrowed](corosio::io_context& context, ReclaimReason reason) noexcept {
             std::lock_guard lock(borrowed->mutex);
-            if (auto* w = ssh_find<0>(*borrowed, context)) w->pool.reap(Clock::time_point::max());
-            if (auto* w = ssh_find<1>(*borrowed, context)) w->pool.reap(Clock::time_point::max());
-            if (auto* w = ssh_find<2>(*borrowed, context)) w->pool.reap(Clock::time_point::max());
+            auto reap = [reset = reason == ReclaimReason::network](auto* worker) {
+                if (!worker) return;
+                if (reset) worker->pool.reset_network();
+                else worker->pool.trim_idle();
+            };
+            reap(ssh_find<0>(*borrowed, context));
+            reap(ssh_find<1>(*borrowed, context));
+            reap(ssh_find<2>(*borrowed, context));
         };
         factory.quiesced_context = [borrowed](corosio::io_context& context) noexcept {
             return ssh_drained<0>(*borrowed, context) && ssh_drained<1>(*borrowed, context) && ssh_drained<2>(*borrowed, context);

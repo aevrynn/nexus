@@ -20,6 +20,7 @@ export namespace snell {
         corosio::io_context& context_;std::vector<Idle> idle_;
         Lease* active_ = nullptr;
         std::size_t outstanding_ = 0;
+        std::uint64_t generation_ = 1;
         std::stop_source stop_;bool stopped_=false,monitor_running_=false;
         static constexpr std::size_t max_idle=10;
         static constexpr auto max_age=std::chrono::seconds(180),interval=std::chrono::seconds(20);
@@ -34,9 +35,9 @@ export namespace snell {
             auto& owner=*lifetime.owner;
             while(!owner.stopped_){owner.reap(Clock::now());auto [error]=co_await corosio::delay(interval);if(error)break;}
         }
-        auto release(std::shared_ptr<Node> node) noexcept ->void {
+        auto release(std::shared_ptr<Node> node, std::uint64_t generation) noexcept ->void {
             --outstanding_;
-            if(!stopped_&&node->reusable()&&idle_.size()<max_idle){
+            if(!stopped_ && generation == generation_ && node->reusable()&&idle_.size()<max_idle){
                 // Capacity is reserved at construction; no allocation can
                 // fail while a lease destructor returns an idle connection.
                 idle_.push_back(Idle{std::move(node),Clock::now()});return;
@@ -48,6 +49,7 @@ export namespace snell {
             friend class ClientPool;
             ClientPool* owner_=nullptr;std::shared_ptr<Node> node_;
             // Link the lease itself. Moving a lease repairs its two neighbours.
+            std::uint64_t generation_;
             Lease** link_;
             Lease* next_;
             auto attach() noexcept -> void {
@@ -62,7 +64,7 @@ export namespace snell {
                 next_ = nullptr;
             }
             Lease(ClientPool& owner, std::shared_ptr<Node> node) noexcept
-                : owner_(&owner), node_(std::move(node)), link_(&owner.active_), next_(owner.active_) {
+                : owner_(&owner), node_(std::move(node)), generation_(owner.generation_), link_(&owner.active_), next_(owner.active_) {
                 attach();
                 ++owner.outstanding_;
             }
@@ -70,14 +72,14 @@ export namespace snell {
             Lease(Lease const&)=delete;auto operator=(Lease const&)->Lease& =delete;
             Lease(Lease&& other) noexcept
                 : owner_(std::exchange(other.owner_, nullptr)), node_(std::move(other.node_)),
-                  link_(std::exchange(other.link_, nullptr)), next_(std::exchange(other.next_, nullptr)) {
+                  generation_(other.generation_), link_(std::exchange(other.link_, nullptr)), next_(std::exchange(other.next_, nullptr)) {
                 if (link_) attach();
             }
             auto operator=(Lease&&)->Lease& =delete;
             ~Lease() {
                 if (!owner_) return;
                 unlink();
-                owner_->release(std::move(node_));
+                owner_->release(std::move(node_), generation_);
             }
             auto node() const noexcept ->Node& {return *node_;}
             auto hold() const noexcept ->std::shared_ptr<Node> {return node_;}
@@ -103,6 +105,11 @@ export namespace snell {
             }
         }
         [[nodiscard]] auto drained() const noexcept ->bool {return !monitor_running_ && !outstanding_;}
+        // Existing streams may drain but cannot re-enter a new network.
+        auto reset_network() noexcept -> void {
+            ++generation_;
+            reap(Clock::time_point::max());
+        }
         auto reap(Clock::time_point now) noexcept ->void {
             std::erase_if(idle_,[now](Idle& entry){
                 if(!entry.node->reusable()||(now>=entry.since&&now-entry.since>=max_age)){entry.node->cancel();return true;}return false;

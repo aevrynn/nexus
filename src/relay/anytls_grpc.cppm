@@ -202,7 +202,11 @@ namespace relay::anytls_grpc {
               client(env.context, Factory{grpc}, p.key.view(), std::move(padding), p.pool, std::chrono::milliseconds(p.timeout)) {}
         auto environment() const noexcept -> OutboundContext const& { return grpc.environment(); }
         auto stop() noexcept -> void { client.stop(); grpc.stop(); }
-        auto reap() noexcept -> void { client.reap(); grpc.pool.reap(Clock::time_point::max()); }
+        auto reap(bool reset) noexcept -> void {
+            if (reset) grpc.pool.reset_network();
+            else grpc.pool.trim_idle();
+            client.reap(reset);
+        }
         auto drained() const noexcept -> bool { return client.drained() && grpc.drained(); }
     };
     inline Profile::~Profile() = default;
