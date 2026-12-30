@@ -266,11 +266,11 @@ namespace relay::naive_out_detail {
         auto send(std::span<std::uint8_t const> bytes) -> capy::task<bool> {
             if (!ready_ || canceled_) co_return false;
             if (udp_mode_) {
+                auto frame = net::parse_uot(bytes);
+                if (!frame) co_return false;
                 if (!udp_opened_) {
                     if (!lease_) co_return false;
-                    auto frame = net::parse_datagram({}, {}, bytes);
-                    if (frame.status != net::DatagramStatus::accepted || frame.consumed != bytes.size()) co_return false;
-                    remote_addr_ = frame.destination;
+                    if (!frame->destination.store(remote_addr_)) co_return false;
                     if (remote_addr_.family == net::ProxyAddressFamily::ipv4) {
                         corosio::ipv4_address::bytes_type b{};
                         std::copy_n(remote_addr_.bytes.begin(), 4, b.begin());
@@ -310,12 +310,8 @@ namespace relay::naive_out_detail {
                     stream_ = std::move(*st);
                     udp_opened_ = true;
                     udp_opened_event_.set();
-                }
-                auto frame = net::parse_datagram({}, {}, bytes);
-                if (frame.status != net::DatagramStatus::accepted || frame.consumed != bytes.size() ||
-                    frame.destination != remote_addr_)
-                    co_return false;
-                bool ok = stream_->send_datagram(frame.payload);
+                } else if (!frame->destination.matches(remote_addr_)) co_return false;
+                bool ok = stream_->send_datagram(frame->payload);
                 if (ok) session_.touched = Clock::now();
                 co_return ok;
             }
@@ -343,9 +339,9 @@ namespace relay::naive_out_detail {
                     }
                     auto pkt = co_await stream_->recv_datagram(Clock::now() + std::chrono::seconds(300));
                     if (!pkt) co_return std::unexpected("HTTP/3 datagram stream closed");
-                    if (auto written = datagram_.deliver(remote_addr_, *pkt, bytes)) {
+                    if (auto written = datagram_.deliver({net::address_view(remote_addr_), *pkt}, bytes)) {
                         session_.touched = Clock::now();
-                        co_return *written;
+                        co_return written;
                     }
                 }
             }

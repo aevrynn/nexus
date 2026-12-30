@@ -278,32 +278,25 @@ namespace relay::snell_detail {
             if (a.kind == snell::AddressKind::domain && !std::ranges::all_of(a.value, [](std::uint8_t c) {
                 return c > 32 && c < 127 && c != '%' && c != ':' && c != '[' && c != ']';
             })) return std::unexpected("invalid Snell domain");
-            net::ProxyAddress address;
-            address.family = a.kind == snell::AddressKind::ipv4 ? net::ProxyAddressFamily::ipv4
+            auto family = a.kind == snell::AddressKind::ipv4 ? net::ProxyAddressFamily::ipv4
                 : a.kind == snell::AddressKind::ipv6 ? net::ProxyAddressFamily::ipv6 : net::ProxyAddressFamily::domain;
-            if (a.value.size() > address.bytes.size()) return std::unexpected("invalid Snell address");
-            address.length = static_cast<std::uint8_t>(a.value.size());
-            address.port = a.port;
-            std::ranges::copy(a.value, address.bytes.begin());
-            auto n = net::DatagramOutputFrame::deliver(address, packet.payload, dst);
+            auto n = net::DatagramOutputFrame::deliver({{family, a.value, a.port}, packet.payload}, dst);
             if (!n) return std::unexpected("invalid Snell packet");
-            return *n;
+            return n;
         }
     };
 
     inline auto snell_frame_to_packet(
         std::span<std::uint8_t const> wire, bool allow_domain)
         -> std::optional<snell::Packet> {
-        auto p = net::parse_datagram({}, {}, wire);
-        if (p.status != net::DatagramStatus::accepted || p.consumed != wire.size()) return {};
-        auto const& a = p.destination;
+        auto p = net::parse_uot(wire);
+        if (!p) return {};
+        auto const& a = p->destination;
         if (!allow_domain && a.family == net::ProxyAddressFamily::domain) return {};
         auto kind = a.family == net::ProxyAddressFamily::ipv4 ? snell::AddressKind::ipv4
             : a.family == net::ProxyAddressFamily::ipv6 ? snell::AddressKind::ipv6
             : snell::AddressKind::domain;
-        // Borrow the original UoT bytes, never the parser's local address array.
-        auto address = wire.subspan(kind == snell::AddressKind::domain ? 2 : 1, a.length);
-        return snell::Packet{{kind, address, a.port}, p.payload};
+        return snell::Packet{{kind, a.bytes, a.port}, p->payload};
     }
 
     auto make_snell_v6_factory(Options const&, Plan const&, TcpSocketOptions const&) -> std::expected<TunnelFactory, std::string>;

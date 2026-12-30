@@ -31,7 +31,7 @@ namespace relay {
             if (v>=10) { *p++=static_cast<char>('0'+v/10); *p++=static_cast<char>('0'+v%10); return p; }
             *p++=static_cast<char>('0'+v); return p;
         }
-        auto format_v4_or_domain_authority(net::ProxyAddress const& address,std::array<char,272>& buf) noexcept -> std::string_view {
+        auto format_v4_or_domain_authority(net::AddressView address,std::array<char,272>& buf) noexcept -> std::string_view {
             char* p=buf.data();
             if (address.family==net::ProxyAddressFamily::ipv4) {
                 p=append_u8_dec(p,address.bytes[0]); *p++='.';
@@ -39,39 +39,22 @@ namespace relay {
                 p=append_u8_dec(p,address.bytes[2]); *p++='.';
                 p=append_u8_dec(p,address.bytes[3]);
             } else {
-                std::memcpy(p,address.bytes.data(),address.length);
-                p+=address.length;
+                std::memcpy(p,address.bytes.data(),address.bytes.size());
+                p+=address.bytes.size();
             }
             *p++=':';
             auto [end,ec]=std::to_chars(p,buf.data()+buf.size(),address.port);
             return {buf.data(),static_cast<std::size_t>(end-buf.data())};
         }
-        auto parse_hy2_udp_address(std::string_view authority,net::ProxyAddress& address) noexcept -> bool {
-            auto parsed=http::parse_destination_authority(authority);
-            if (parsed.status!=http::ConnectStatus::accepted || !parsed.port) return false;
-            address.port=parsed.port;
-            if (parsed.kind==http::HostKind::domain) {
-                if (parsed.host.empty() || parsed.host.size()>address.bytes.size()) return false;
-                address.family=net::ProxyAddressFamily::domain;
-                address.length=static_cast<std::uint8_t>(parsed.host.size());
-                std::memcpy(address.bytes.data(),parsed.host.data(),address.length);
-                return true;
-            }
-            address.family=parsed.kind==http::HostKind::ipv4 ? net::ProxyAddressFamily::ipv4 : net::ProxyAddressFamily::ipv6;
-            address.length=address.family==net::ProxyAddressFamily::ipv4 ? 4 : 16;
-            std::memcpy(address.bytes.data(),parsed.address.data(),address.length);
-            return true;
-        }
-        auto hy2_uot_frame_size(net::ProxyAddress const& addr,std::size_t payload_size) noexcept -> std::optional<std::size_t> {
-            if (!net::valid_proxy_address(addr) || payload_size>65535) return {};
-            return ((addr.family==net::ProxyAddressFamily::domain ? std::size_t{4} : std::size_t{3})+addr.length)+2+payload_size;
-        }
-        auto write_hy2_uot_frame(std::uint8_t* out,net::ProxyAddress const& addr,std::span<std::uint8_t const> payload) noexcept -> std::size_t {
-            auto pos=net::write_proxy_address(out,addr,net::AddressWire::uot);
-            out[pos++]=static_cast<std::uint8_t>(payload.size()>>8);
-            out[pos++]=static_cast<std::uint8_t>(payload.size());
-            if (!payload.empty()) std::memcpy(out+pos,payload.data(),payload.size());
-            return pos+payload.size();
+        auto hy2_datagram(http::ConnectRequest const& parsed, std::span<std::uint8_t const> payload)
+            noexcept -> net::DatagramView {
+            if (parsed.status != http::ConnectStatus::accepted || !parsed.port) return {};
+            using Family = net::ProxyAddressFamily;
+            if (parsed.kind == http::HostKind::domain)
+                return {{Family::domain, {reinterpret_cast<std::uint8_t const*>(parsed.host.data()), parsed.host.size()},
+                         parsed.port}, payload};
+            auto v6 = parsed.kind == http::HostKind::ipv6;
+            return {{v6 ? Family::ipv6 : Family::ipv4, {parsed.address.data(), v6 ? 16u : 4u}, parsed.port}, payload};
         }
         class Tunnel {
             Session& session_;
@@ -83,11 +66,10 @@ namespace relay {
             std::optional<Node::Client::Channel> channel_;
             std::optional<h::UdpSessionHandle> udp_;
             std::uint16_t packet_id_=0;
-            std::vector<std::uint8_t> reply_;
-            std::size_t reply_offset_=0;
-            net::ProxyAddress last_v6_addr_{};
+            net::DatagramOutputFrame reply_;
+            corosio::ipv6_address::bytes_type last_v6_addr_{};
+            std::uint16_t last_v6_port_ = 0;
             std::string last_v6_host_;
-            bool has_last_v6_=false;
             bool relay_local_,ready_=false,canceled_=false,pooled_node_=false;
             auto release() noexcept -> void {
                 channel_.reset();
@@ -296,34 +278,35 @@ namespace relay {
             auto send(std::span<std::uint8_t const> bytes) -> capy::task<bool> {
                 if (!ready_ || canceled_) co_return false;
                 if (udp_) {
-                    auto frame=net::parse_datagram({}, {},bytes);
-                    if (frame.status!=net::DatagramStatus::accepted || frame.consumed!=bytes.size()) co_return false;
-                    auto const& address=frame.destination;
+                    auto frame=net::parse_uot(bytes);
+                    if (!frame) co_return false;
+                    auto const& address=frame->destination;
                     std::array<char,272> host_buf{};
                     std::string_view host_view;
                     if (address.family==net::ProxyAddressFamily::ipv6) {
-                        if (!has_last_v6_ || last_v6_addr_!=address) {
-                            corosio::ipv6_address::bytes_type raw{};std::memcpy(raw.data(),address.bytes.data(),16);
+                        if (last_v6_host_.empty() || last_v6_port_ != address.port ||
+                            std::memcmp(last_v6_addr_.data(), address.bytes.data(), 16)) {
+                            std::memcpy(last_v6_addr_.data(), address.bytes.data(), 16);
+                            last_v6_port_ = address.port;
                             last_v6_host_.clear();
                             last_v6_host_.push_back('[');
-                            last_v6_host_.append(corosio::ipv6_address(raw).to_string());
+                            last_v6_host_.append(corosio::ipv6_address(last_v6_addr_).to_string());
                             last_v6_host_.append("]:");
                             char pbuf[8]; auto [end,ec]=std::to_chars(pbuf,pbuf+sizeof(pbuf),address.port);
                             last_v6_host_.append(pbuf,static_cast<std::size_t>(end-pbuf));
-                            last_v6_addr_=address; has_last_v6_=true;
                         }
                         host_view=last_v6_host_;
                     } else {
                         host_view=format_v4_or_domain_authority(address,host_buf);
                     }
-                    auto ticket=node_->client.submit_udp(*udp_,++packet_id_,host_view,frame.payload);
+                    auto ticket=node_->client.submit_udp(*udp_,++packet_id_,host_view,frame->payload);
                     if (!ticket && ticket.error()==h::UdpSendError::state) {
                         // This dedicated UDP carrier reopens the same wire ID
                         // only after its old local generation has expired.
                         auto reopened=node_->client.open_udp(1);
                         if (!reopened) co_return false;
                         udp_=*reopened;
-                        ticket=node_->client.submit_udp(*udp_,packet_id_,host_view,frame.payload);
+                        ticket=node_->client.submit_udp(*udp_,packet_id_,host_view,frame->payload);
                     }
                     if (!ticket) co_return false;
                     struct Pending {Node::Client& client;bool done=false;~Pending(){if (!done) client.cancel_udp_send();}} pending{node_->client};
@@ -344,45 +327,24 @@ namespace relay {
                 if (udp_) {
                     while (!canceled_ && !session_.closed) {
                         auto& changed=node_->client.driver().changed();changed.clear();
-                        if (reply_offset_<reply_.size()) {
-                            auto count=std::min(bytes.size(),reply_.size()-reply_offset_);
-                            std::memcpy(bytes.data(),reply_.data()+reply_offset_,count);reply_offset_+=count;
-                            if (reply_offset_==reply_.size()) {reply_.clear();reply_offset_=0;}
-                            co_return count;
-                        }
-                        auto packet=node_->client.udp_packet();
-                        if (packet) {
-                            net::ProxyAddress address{};
-                            if (packet->owner==*udp_ && parse_hy2_udp_address(packet->address,address)) {
-                                if (auto total=hy2_uot_frame_size(address,packet->payload.size())) {
-                                    if (*total<=bytes.size()) {
-                                        std::size_t written=write_hy2_uot_frame(bytes.data(),address,packet->payload);
-                                        (void)node_->client.consume_udp();
-                                        while (auto next=node_->client.udp_packet()) {
-                                            net::ProxyAddress next_addr{};
-                                            if (next->owner!=*udp_ || !parse_hy2_udp_address(next->address,next_addr)) {
-                                                (void)node_->client.consume_udp(); continue;
-                                            }
-                                            auto next_total=hy2_uot_frame_size(next_addr,next->payload.size());
-                                            if (!next_total) { (void)node_->client.consume_udp(); continue; }
-                                            if (*next_total>bytes.size()-written) break;
-                                            written+=write_hy2_uot_frame(bytes.data()+written,next_addr,next->payload);
-                                            (void)node_->client.consume_udp();
-                                        }
-                                        session_.touched=Clock::now();
-                                        co_return written;
-                                    }
-                                    reply_.resize(*total);
-                                    (void)write_hy2_uot_frame(reply_.data(),address,packet->payload);
-                                    reply_offset_=0;
-                                    (void)node_->client.consume_udp();
-                                    session_.touched=Clock::now();
-                                    continue;
-                                }
+                        if (bytes.empty()) co_return std::size_t{};
+                        if (reply_.pending()) co_return reply_.drain(bytes);
+                        std::size_t written = 0;
+                        while (auto packet = node_->client.udp_packet()) {
+                            if (packet->owner == *udp_) {
+                                auto parsed = http::parse_destination_authority(packet->address);
+                                auto frame = hy2_datagram(parsed, packet->payload);
+                                auto n = written ? frame.write(bytes.subspan(written)) : reply_.deliver(frame, bytes);
+                                // Only the first frame may split. Leave a valid successor queued.
+                                if (!n && written && frame.size()) break;
+                                written += n;
                             }
                             (void)node_->client.consume_udp();
-                            // A discarded packet may have more packets queued behind it.
-                            continue;
+                            if (written == bytes.size()) break;
+                        }
+                        if (written) {
+                            session_.touched = Clock::now();
+                            co_return written;
                         }
                         if (!node_->client.driver().running()) break;
                         node_->client.maintain_udp();

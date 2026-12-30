@@ -1,3 +1,5 @@
+module;
+#include "../../../include/nexus/protocol_datagram.h"
 export module net.datagram_frame;
 import std;
 
@@ -36,16 +38,83 @@ export namespace net {
         std::span<std::uint8_t const> payload{};
     };
     struct DatagramFeed { DatagramStatus status=DatagramStatus::incomplete; std::size_t consumed=0; };
-    // Write directly to the reader when a complete unconnected UoT frame
-    // fits. Otherwise retain just this frame until the reader drains it.
+    struct AddressView {
+        ProxyAddressFamily family;
+        std::span<std::uint8_t const> bytes;
+        std::uint16_t port;
+
+        inline auto matches(ProxyAddress const& a) const noexcept -> bool {
+            return !bytes.empty() && family == a.family && port == a.port && bytes.size() == a.length &&
+                   std::memcmp(bytes.data(), a.bytes.data(), a.length) == 0;
+        }
+        // Only retained destinations need owned address storage.
+        [[nodiscard]] inline auto store(ProxyAddress& a) const noexcept -> bool {
+            if (bytes.empty() || bytes.size() > a.bytes.size()) return false;
+            a.family = family;
+            a.port = port;
+            a.length = static_cast<std::uint8_t>(bytes.size());
+            std::memcpy(a.bytes.data(), bytes.data(), bytes.size());
+            return true;
+        }
+    };
+    inline auto address_view(ProxyAddress const& a) noexcept -> AddressView {
+        return {a.family, {a.bytes.data(), a.length}, a.port};
+    }
+    struct DatagramView {
+        AddressView destination;
+        std::span<std::uint8_t const> payload;
+
+        inline auto wire() const noexcept -> nx_uot_view {
+            auto const& a = destination;
+            std::uint8_t family = a.family == ProxyAddressFamily::ipv4 ? 4 :
+                                  a.family == ProxyAddressFamily::ipv6 ? 6 :
+                                  a.family == ProxyAddressFamily::domain ? 0 : 255;
+            return {a.bytes.data(), payload.data(), a.bytes.size(), payload.size(), a.port, family};
+        }
+        inline auto size() const noexcept -> std::size_t {
+            auto v = wire();
+            return nx_uot_size(&v);
+        }
+        inline auto write(std::span<std::uint8_t> out) const noexcept -> std::size_t {
+            auto v = wire();
+            return nx_uot_write(&v, out.data(), out.size());
+        }
+    };
+    // Single-frame tunnel send. Reject truncation and trailing bytes.
+    inline auto parse_uot(std::span<std::uint8_t const> bytes) noexcept -> std::optional<DatagramView> {
+        nx_uot_view v;
+        auto n = nx_uot_read(bytes.data(), bytes.size(), &v);
+        if (n <= 0 || std::size_t(n) != bytes.size()) return {};
+        auto family = v.family == 4 ? ProxyAddressFamily::ipv4 :
+                      v.family == 6 ? ProxyAddressFamily::ipv6 : ProxyAddressFamily::domain;
+        return DatagramView{{family, {v.address, v.address_size}, v.port}, {v.payload, v.payload_size}};
+    }
+
+    // One retained frame on short reads. Full frames go directly to the reader.
     class DatagramOutputFrame {
-        std::vector<std::uint8_t> tail_;
-        std::size_t offset_ = 0;
+        std::unique_ptr<std::uint8_t[]> storage_;
+        std::size_t capacity_ = 0, offset_ = 0, end_ = 0;
     public:
-        auto pending() const noexcept -> bool { return offset_ < tail_.size(); }
-        auto drain(std::span<std::uint8_t> dst) noexcept -> std::size_t;
-        auto deliver(ProxyAddress const& address, std::span<std::uint8_t const> payload,
-                     std::span<std::uint8_t> dst) -> std::expected<std::size_t, DatagramStatus>;
+        inline auto pending() const noexcept -> bool { return offset_ < end_; }
+        inline auto drain(std::span<std::uint8_t> dst) noexcept -> std::size_t {
+            auto n = std::min(dst.size(), end_ - offset_);
+            if (n) std::memcpy(dst.data(), storage_.get() + offset_, n);
+            offset_ += n;
+            return n;
+        }
+        inline auto deliver(DatagramView frame, std::span<std::uint8_t> dst) -> std::size_t {
+            if (pending() || dst.empty()) return 0;
+            auto n = frame.size();
+            if (!n) return 0;
+            if (n <= dst.size()) return frame.write(dst);
+            if (capacity_ < n) {
+                storage_ = std::make_unique_for_overwrite<std::uint8_t[]>(n);
+                capacity_ = n;
+            }
+            offset_ = 0;
+            end_ = frame.write({storage_.get(), n});
+            return drain(dst);
+        }
     };
     auto encode_datagram_into(std::vector<std::uint8_t>& output,DatagramFraming framing,ProxyAddress const& address,
         std::span<std::uint8_t const> payload) -> std::expected<void,DatagramStatus>;

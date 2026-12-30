@@ -60,17 +60,17 @@ namespace relay::tcp_proxy_detail {
         }
 
         auto send(std::span<std::uint8_t const> bytes) -> capy::task<bool> {
-            auto packet = net::parse_datagram({}, {}, bytes);
-            if (stopped_ || packet.status != net::DatagramStatus::accepted || packet.consumed != bytes.size())
+            auto packet = net::parse_uot(bytes);
+            if (stopped_ || !packet)
                 co_return false;
-            auto const& target = packet.destination;
+            auto const& target = packet->destination;
             socks5::UdpDatagram datagram;
             datagram.address_type = target.family == net::ProxyAddressFamily::ipv4 ? 1 :
                 target.family == net::ProxyAddressFamily::ipv6 ? 4 : 3;
-            datagram.address = target.bytes;
-            datagram.address_length = target.length;
+            std::ranges::copy(target.bytes, datagram.address.begin());
+            datagram.address_length = static_cast<std::uint8_t>(target.bytes.size());
             datagram.port = target.port;
-            datagram.data = packet.payload;
+            datagram.data = packet->payload;
             auto wire = socks5::encode_udp_datagram(datagram);
             if (!wire || wire->size() > 65507) co_return false;
             auto [error, size] = co_await socket_.send_to(capy::const_buffer(wire->data(), wire->size()), relay_);
@@ -89,13 +89,10 @@ namespace relay::tcp_proxy_detail {
                 if (source != relay_) continue;
                 auto packet = socks5::parse_udp_datagram(std::span(wire).first(count));
                 if (!packet || !packet->port) continue;
-                net::ProxyAddress address;
-                address.family = packet->address_type == 1 ? net::ProxyAddressFamily::ipv4 :
+                auto family = packet->address_type == 1 ? net::ProxyAddressFamily::ipv4 :
                     packet->address_type == 4 ? net::ProxyAddressFamily::ipv6 : net::ProxyAddressFamily::domain;
-                address.bytes = packet->address;
-                address.length = packet->address_length;
-                address.port = packet->port;
-                if (auto written = response_.deliver(address, packet->data, output)) co_return *written;
+                net::AddressView source_address{family, {packet->address.data(), packet->address_length}, packet->port};
+                if (auto n = response_.deliver({source_address, packet->data}, output)) co_return n;
             }
         }
     };

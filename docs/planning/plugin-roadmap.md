@@ -455,3 +455,14 @@ Linux x86_64 O3 Full LTO 下，主程序 17,981,776 字节，17 个模块合计 
 - 按模块累计的宿主导入从 6,223 增至 6,237。新增的公共实现依赖是 `DatagramOutputFrame` 的 `pending`、`deliver`、`drain` 三个 C++ 符号。Snell 仍通过同批构建的原生工厂绑定。后续迁移传输工厂时应由宿主持有短读状态，模块只交付地址与载荷视图。
 
 主项目 91 项、协议 29 项、24 个专项程序、Shadowsocks 双向中继、SDK、插件回环、重载和互通通过。独立 Snell C11 测试通过 ASan 与 UBSan。逐字节核对 Arch、DEB 和 tar 中的主程序、17 个模块及 `protocol_filter.h`。其他平台未验证。
+
+## UoT 帧视图和模块依赖
+
+基线 `16eb73a3`。sing-box testing 固定为 `1914b7044e237153661c19205a4f9f9fc525354d`。
+
+- Snell、SOCKS5、三层隧道、Naive HTTP/3、MASQUE、TUIC 和 Hysteria2 的单帧发送直接借用输入中的地址与载荷。Naive HTTP/3 首包只解析一次。固定目标连接保留目标地址，后续只比较有效字节。Hysteria2 IPv6 缓存只保存 16 字节地址和端口。
+- UoT 读写使用公共 C 头中的内联函数。短读状态仍由各隧道对象持有，首次空间不足才分配可复用存储。TUIC 和 Hysteria2 只允许首帧拆分，后续帧放不下时留在原队列，避免消费后再恢复。完整的传输工厂迁移仍需处理异步生命周期。
+- Linux x86_64 O3 Full LTO 下，主程序减少 1,024 字节至 17,982,352 字节。17 个模块共 10,766,904 字节，合计 28,749,256 字节，减少 2,976 字节。MASQUE、OpenConnect、OpenVPN 和 WireGuard 分别增加 552、184、168 和 96 字节。未测吞吐和常驻内存。
+- 按模块累计宿主导入从 6,237 降至 6,215。排除构建标识后，去重减少五个 C++ 符号，包含上轮引入的三个 `DatagramOutputFrame` 操作以及 `parse_datagram` 和 `write_proxy_address`。这些函数仍可用于宿主内部。
+
+主项目 91 项、协议 29 项、28 个专项程序、Shadowsocks 双向中继、SDK、插件回环、重载及互通通过。独立 C11 测试及 1,799 组地址与载荷组合通过 ASan 和 UBSan。逐字节核对 Arch、DEB 和 tar 中的主程序、17 个模块及 `protocol_datagram.h`。其他平台未验证。

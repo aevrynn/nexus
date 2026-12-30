@@ -99,12 +99,12 @@ namespace relay::l3_detail {
             sync_host_control();
             if (udp_) {
                 if (udp_->closed) co_return false;
-                auto f = net::parse_datagram({}, {}, bytes);
-                if (f.status != net::DatagramStatus::accepted || f.consumed != bytes.size()) co_return false;
-                if (f.destination.family != net::ProxyAddressFamily::ipv4 &&
-                    f.destination.family != net::ProxyAddressFamily::ipv6) co_return false;
-                bool ok = host_->mux.send_udp(*udp_, f.destination.family == net::ProxyAddressFamily::ipv6,
-                                              f.destination.bytes, f.destination.port, f.payload);
+                auto f = net::parse_uot(bytes);
+                if (!f) co_return false;
+                if (f->destination.family != net::ProxyAddressFamily::ipv4 &&
+                    f->destination.family != net::ProxyAddressFamily::ipv6) co_return false;
+                bool ok = host_->mux.send_udp(*udp_, f->destination.family == net::ProxyAddressFamily::ipv6,
+                                              f->destination.bytes, f->destination.port, f->payload);
                 if (ok) session_.touched = Clock::now();
                 co_return ok;
             }
@@ -142,14 +142,12 @@ namespace relay::l3_detail {
                     if (!flow->rx_queue.empty()) {
                         auto dg = std::move(flow->rx_queue.front());
                         flow->rx_queue.pop_front();
-                        net::ProxyAddress pa{};
-                        pa.family = dg.is_v6 ? net::ProxyAddressFamily::ipv6 : net::ProxyAddressFamily::ipv4;
-                        pa.length = dg.is_v6 ? 16 : 4;
-                        pa.port = dg.source_port;
-                        std::copy_n(dg.source.begin(), pa.length, pa.bytes.begin());
-                        if (auto written = datagram_.deliver(pa, dg.payload, out)) {
+                        net::AddressView source{
+                            dg.is_v6 ? net::ProxyAddressFamily::ipv6 : net::ProxyAddressFamily::ipv4,
+                            {dg.source.data(), dg.is_v6 ? 16u : 4u}, dg.source_port};
+                        if (auto written = datagram_.deliver({source, dg.payload}, out)) {
                             session_.touched = Clock::now();
-                            co_return *written;
+                            co_return written;
                         }
                         continue;
                     }

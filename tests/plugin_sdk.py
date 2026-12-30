@@ -116,6 +116,9 @@ int main() {
 }
 ''')
     run(exe)
+    run(os.environ.get("CC", "cc"), "-std=c11", *flags,
+        ROOT / "tests/fixtures/protocol_datagram.c", "-o", exe)
+    run(exe)
     library = tmp / "native.so"
     run(os.environ.get("CC", "cc"), "-std=c11", *flags, "-shared", "-fPIC",
         ROOT / "tests/fixtures/protocol_plugin.c", "-o", library)

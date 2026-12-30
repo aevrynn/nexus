@@ -171,31 +171,24 @@ namespace relay {
             return t;
         }
 
-        auto to_proxy_address(tuic::TargetAddress const& dst, net::ProxyAddress& addr) noexcept -> bool {
-            addr.port = dst.port;
-            if (dst.type == tuic::AddressType::ipv4) { addr.family = net::ProxyAddressFamily::ipv4; addr.length = 4; std::memcpy(addr.bytes.data(), dst.address.data(), 4); return true; }
-            if (dst.type == tuic::AddressType::ipv6) { addr.family = net::ProxyAddressFamily::ipv6; addr.length = 16; std::memcpy(addr.bytes.data(), dst.address.data(), 16); return true; }
-            if (dst.type == tuic::AddressType::domain && !dst.domain.empty() && dst.domain.size() <= addr.bytes.size()) {
-                addr.family = net::ProxyAddressFamily::domain; addr.length = static_cast<std::uint8_t>(dst.domain.size()); std::memcpy(addr.bytes.data(), dst.domain.data(), addr.length); return true;
+        auto tuic_datagram(tuic::IncomingUdpPacket const& packet) noexcept -> net::DatagramView {
+            auto const& dst = packet.destination;
+            using Family = net::ProxyAddressFamily;
+            switch (dst.type) {
+            case tuic::AddressType::ipv4: return {{Family::ipv4, {dst.address.data(), 4}, dst.port}, packet.payload};
+            case tuic::AddressType::ipv6: return {{Family::ipv6, {dst.address.data(), 16}, dst.port}, packet.payload};
+            case tuic::AddressType::domain:
+                return {{Family::domain, {reinterpret_cast<std::uint8_t const*>(dst.domain.data()), dst.domain.size()},
+                         dst.port}, packet.payload};
+            default: return {};
             }
-            return false;
-        }
-        auto uot_frame_size(net::ProxyAddress const& addr, std::size_t payload_size) noexcept -> std::optional<std::size_t> {
-            if (!net::valid_proxy_address(addr) || payload_size > 65535) return {};
-            return ((addr.family == net::ProxyAddressFamily::domain ? std::size_t{4} : std::size_t{3}) + addr.length) + 2 + payload_size;
-        }
-        auto write_uot_frame(std::uint8_t* out, net::ProxyAddress const& addr, std::span<std::uint8_t const> payload) noexcept -> std::size_t {
-            auto pos = net::write_proxy_address(out, addr, net::AddressWire::uot);
-            out[pos++] = static_cast<std::uint8_t>(payload.size() >> 8); out[pos++] = static_cast<std::uint8_t>(payload.size());
-            if (!payload.empty()) std::memcpy(out + pos, payload.data(), payload.size());
-            return pos + payload.size();
         }
 
         class TuicTunnel {
             using Worker = TuicWorker;
             Session& session_; std::shared_ptr<Worker> worker_; TuicProfile& profile_; bool relay_local_;
             DnsSlot dns_; std::unique_ptr<Worker::Client::Channel> channel_; std::optional<std::uint16_t> assoc_;
-            tuic::TargetAddress udp_tx_target_{}; std::vector<std::uint8_t> udp_reply_; std::size_t udp_reply_off_ = 0;
+            tuic::TargetAddress udp_tx_target_{}; net::DatagramOutputFrame udp_reply_;
             bool ready_ = false, canceled_ = false, pooled_ = true, counted_ = false;
             auto release_worker() noexcept -> void { if (std::exchange(counted_, false) && worker_) worker_->release_ref(); }
             auto connected(bool udp) noexcept -> TunnelConnectResult {
@@ -317,18 +310,18 @@ namespace relay {
             auto send(std::span<std::uint8_t const> bytes) -> capy::task<bool> {
                 if (!ready_ || canceled_) co_return false;
                 if (assoc_) {
-                    auto frame = net::parse_datagram({}, {}, bytes);
-                    if (frame.status != net::DatagramStatus::accepted || frame.consumed != bytes.size()) co_return false;
-                    udp_tx_target_.port = frame.destination.port;
-                    if (frame.destination.family == net::ProxyAddressFamily::ipv4) {
-                        udp_tx_target_.type = tuic::AddressType::ipv4; std::memcpy(udp_tx_target_.address.data(), frame.destination.bytes.data(), 4);
-                    } else if (frame.destination.family == net::ProxyAddressFamily::ipv6) {
-                        udp_tx_target_.type = tuic::AddressType::ipv6; std::memcpy(udp_tx_target_.address.data(), frame.destination.bytes.data(), 16);
+                    auto frame = net::parse_uot(bytes);
+                    if (!frame) co_return false;
+                    udp_tx_target_.port = frame->destination.port;
+                    if (frame->destination.family == net::ProxyAddressFamily::ipv4) {
+                        udp_tx_target_.type = tuic::AddressType::ipv4; std::memcpy(udp_tx_target_.address.data(), frame->destination.bytes.data(), 4);
+                    } else if (frame->destination.family == net::ProxyAddressFamily::ipv6) {
+                        udp_tx_target_.type = tuic::AddressType::ipv6; std::memcpy(udp_tx_target_.address.data(), frame->destination.bytes.data(), 16);
                     } else {
                         udp_tx_target_.type = tuic::AddressType::domain;
-                        udp_tx_target_.domain.assign(reinterpret_cast<char const*>(frame.destination.bytes.data()), frame.destination.length);
+                        udp_tx_target_.domain.assign(reinterpret_cast<char const*>(frame->destination.bytes.data()), frame->destination.bytes.size());
                     }
-                    bool ok = worker_->client().send_udp(*assoc_, udp_tx_target_, frame.payload);
+                    bool ok = worker_->client().send_udp(*assoc_, udp_tx_target_, frame->payload);
                     if (ok) session_.touched = Clock::now();
                     co_return ok;
                 }
@@ -340,37 +333,28 @@ namespace relay {
             auto read(std::span<std::uint8_t> bytes) -> capy::task<std::expected<std::size_t, std::string>> {
                 if (!ready_ || canceled_) co_return std::unexpected("TUIC tunnel closed");
                 if (assoc_) {
+                    if (bytes.empty()) co_return std::size_t{};
+                    if (udp_reply_.pending()) {
+                        session_.touched = Clock::now();
+                        co_return udp_reply_.drain(bytes);
+                    }
                     for (;;) {
-                        if (udp_reply_off_ < udp_reply_.size()) {
-                            auto n = std::min(bytes.size(), udp_reply_.size() - udp_reply_off_);
-                            std::memcpy(bytes.data(), udp_reply_.data() + udp_reply_off_, n);
-                            udp_reply_off_ += n;
-                            if (udp_reply_off_ == udp_reply_.size()) { udp_reply_.clear(); udp_reply_off_ = 0; }
-                            session_.touched = Clock::now(); co_return n;
-                        }
                         auto pkt = co_await worker_->client().wait_udp(Clock::now() + std::chrono::seconds(300), assoc_);
                         if (!pkt || canceled_ || !assoc_) co_return std::unexpected("TUIC UDP session closed");
-                        net::ProxyAddress addr{};
-                        if (!to_proxy_address(pkt->destination, addr)) continue;
-                        auto total = uot_frame_size(addr, pkt->payload.size());
-                        if (!total) continue;
-                        if (*total <= bytes.size()) {
-                            std::size_t written = write_uot_frame(bytes.data(), addr, pkt->payload);
-                            while (auto const* peek = worker_->client().peek_udp(assoc_)) {
-                                net::ProxyAddress next_addr{};
-                                if (!to_proxy_address(peek->destination, next_addr)) { (void)worker_->client().take_udp(assoc_); continue; }
-                                auto next_total = uot_frame_size(next_addr, peek->payload.size());
-                                if (!next_total) { (void)worker_->client().take_udp(assoc_); continue; }
-                                if (*next_total > bytes.size() - written) break;
-                                auto next_pkt = worker_->client().take_udp(assoc_);
-                                if (!next_pkt) break;
-                                written += write_uot_frame(bytes.data() + written, next_addr, next_pkt->payload);
-                            }
-                            session_.touched = Clock::now(); co_return written;
+                        auto written = udp_reply_.deliver(tuic_datagram(*pkt), bytes);
+                        if (!written) continue;
+                        while (written < bytes.size()) {
+                            auto peek = worker_->client().peek_udp(assoc_);
+                            if (!peek) break;
+                            // Both the address and payload borrow the queue entry until take_udp.
+                            auto frame = tuic_datagram(*peek);
+                            auto n = frame.write(bytes.subspan(written));
+                            if (!n && frame.size()) break;
+                            (void)worker_->client().take_udp(assoc_);
+                            written += n;
                         }
-                        udp_reply_.resize(*total);
-                        (void)write_uot_frame(udp_reply_.data(), addr, pkt->payload);
-                        udp_reply_off_ = 0;
+                        session_.touched = Clock::now();
+                        co_return written;
                     }
                 }
                 auto n = co_await channel_->read(bytes);

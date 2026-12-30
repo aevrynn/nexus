@@ -33,18 +33,23 @@ int main() {
         auto decoded=u::parse_packet(false,{},packet);
         if (decoded.status!=u::Status::accepted || decoded.consumed!=packet.size() || decoded.destination!=parsed.request.destination || !std::ranges::equal(decoded.payload,hex("deadbeef"))) return 5;
         auto built=u::encode_packet(false,decoded.destination,decoded.payload); if (!built || *built!=packet) return 6;
+        auto view=net::parse_uot(packet);
+        if (!view || !view->destination.matches(decoded.destination) || view->payload.data()!=decoded.payload.data() ||
+            view->destination.bytes.data()!=packet.data()+(packet[0]==2 ? 2 : 1)) return 55;
+        for (std::size_t n=0;n<packet.size();++n) if (net::parse_uot(std::span(packet).first(n))) return 56;
         net::DatagramOutputFrame output;
         Bytes result(packet.size());
         for (std::size_t split=1; split<=packet.size(); ++split) {
-            auto written=output.deliver(decoded.destination,decoded.payload,std::span(result).first(split));
-            if (!written || *written!=split || output.pending()!=(split<packet.size())) return 51;
-            if (output.pending() && output.deliver(decoded.destination,decoded.payload,result)) return 52;
+            auto written=output.deliver(*view,std::span(result).first(split));
+            if (!written || written!=split || output.pending()!=(split<packet.size())) return 51;
+            if (output.pending() && output.deliver(*view,result)) return 52;
             for (auto i=split; i<packet.size(); ++i)
                 if (output.drain(std::span(result).subspan(i,1))!=1) return 53;
             if (output.pending() || output.drain(result) || result!=packet) return 54;
             std::ranges::fill(result,0);
         }
         packet.insert(packet.end(),{0,0,0xff});
+        if (net::parse_uot(packet)) return 57;
         decoded=u::parse_packet(false,{},packet); if (decoded.consumed!=packet.size()-3) return 7;
         auto connected=u::encode_packet(true,parsed.request.destination,hex("deadbeef"));
         if (!connected || *connected!=hex("0004deadbeef")) return 8;
@@ -67,6 +72,10 @@ int main() {
     if (bad_request.status!=u::Status::invalid_address || bad_request.consumed!=3 || invalid_request.feed(Bytes{1}).status!=u::Status::invalid_address) return 40;
     Bytes maximum(65535,0xa5);
     auto wire=u::encode_packet(false,target,maximum); if (!wire) return 11;
+    auto largest=net::parse_uot(*wire);
+    if (!largest || largest->size()!=wire->size() || !largest->destination.matches(target)) return 58;
+    Bytes roundtrip(wire->size());
+    if (!largest->write(roundtrip) || roundtrip!=*wire) return 59;
     auto parsed=u::parse_packet(false,{},*wire);
     if (parsed.status!=u::Status::accepted || parsed.destination!=target || !std::ranges::equal(parsed.payload,maximum)) return 12;
     maximum.push_back(0); if (u::encode_packet(false,target,maximum).error()!=u::Status::too_large) return 13;
