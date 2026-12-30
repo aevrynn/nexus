@@ -205,6 +205,8 @@ typedef struct nx_host_v1 {
     const nx_runtime_v1 *runtime;
     /* Optional tail. NULL without host-password-file. */
     const nx_auth_v1 *auth;
+    /* Check size and NX_RECORD_ABI during configure before using records. */
+    uint32_t record_abi;
 } nx_host_v1;
 
 #define NX_SERVICE_ABI 1u
@@ -301,6 +303,9 @@ typedef struct nx_protocol_v3 {
        On start failure undo partial setup before returning a negative code. */
     const nx_service_v1 *service;
     const nx_request_v1 *request; /* NX_REQUEST_CODEC, optional tail */
+    /* Optional stream receive path, mutually exclusive with decode.
+       Fail configure on hosts without record_abi to avoid raw passthrough. */
+    const nx_record_v1 *records;
 } nx_protocol_v3;
 
 typedef const nx_protocol_v3 *(*nx_protocol_entry)(void);

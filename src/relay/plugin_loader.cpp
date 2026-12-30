@@ -99,7 +99,7 @@ namespace relay::plugin {
             if (!out) return -1;
             return platform::secure_random(std::as_writable_bytes(std::span(out, length))) ? 0 : -1;
         },
-        &crypto_services, &nexus_host_runtime, nullptr,
+        &crypto_services, &nexus_host_runtime, nullptr, NX_RECORD_ABI,
     };
 
 #if defined(NEXUS_PLUGIN_TLS) || defined(NEXUS_PLUGIN_QUIC)
@@ -249,6 +249,7 @@ namespace relay::plugin {
         if (spec.structured_options != bool(api->capabilities & NX_KDL_OPTIONS))
             return std::unexpected("plugin options format mismatch");
         auto stream = nx_protocol_v3_has(api, offsetof(nx_protocol_v3, stream), sizeof(api->stream)) ? api->stream : nullptr;
+        auto records = nx_protocol_v3_has(api, offsetof(nx_protocol_v3, records), sizeof(api->records)) ? api->records : nullptr;
         auto datagram = nx_protocol_v3_has(api, offsetof(nx_protocol_v3, datagram), sizeof(api->datagram)) ? api->datagram : nullptr;
         if (role == NX_SERVICE) {
             if (!nx_protocol_v3_has(api, offsetof(nx_protocol_v3, service), sizeof(api->service)) || !api->service ||
@@ -266,6 +267,9 @@ namespace relay::plugin {
             if (ep->size >= command_size && (ep->actions & targeted) &&
                 (ep->size < target_size || !ep->target_command))
                 return std::unexpected("missing targeted endpoint callback");
+        } else if (records && (!nx_record_valid(records) || api->decode ||
+                              (api->capabilities & NX_DECODE_IN_PLACE))) {
+            return std::unexpected("invalid record plugin ABI");
         } else if ((stream && !nx_stream_valid(stream)) || !api->open || !api->close || !api->handshake ||
                    ((api->capabilities & NX_DECODE_IN_PLACE) && !api->decode)) {
             return std::unexpected("invalid stream plugin ABI");
@@ -360,6 +364,7 @@ namespace relay::plugin {
         profile->lifecycle = lifecycle;
         if (role == NX_INBOUND || role == NX_OUTBOUND) {
             profile->stream = stream;
+            profile->records = records;
             if (nx_stream_has_encode_into(stream)) profile->encode_into = stream->encode_into;
         }
         profile->datagram = role == NX_ENDPOINT ? datagram : nullptr;

@@ -161,6 +161,50 @@ async def verify_direct_encoder(binary, client, library):
                 await writer.wait_closed()
 
 
+async def verify_record_decoder(binary, client, library):
+    def frame(seq, payload):
+        return len(payload).to_bytes(3, "big") + bytes([seq]) + payload
+
+    large = bytes(range(256)) * 1024
+    prefix = frame(0, b"first") + frame(1, b"") + frame(2, large)
+    cases = [
+        (prefix + frame(3, b"last"), b"first" + large + b"last"),
+        (frame(0, b"ok") + frame(9, b"rejected"), b"ok"),
+        (frame(0, b"ok") + frame(1, b"short")[:-1], b"ok"),
+        (frame(0, b"ok") + b"\x00", b"ok"),
+        (frame(0, b"ok") + frame(1, large + b"x"), b"ok"),
+    ]
+    requests = iter(cases)
+
+    async def peer(reader, writer):
+        try:
+            await reader.readexactly(7)
+            wire, _ = next(requests)
+            writer.write(b"~" + wire)
+            await writer.drain()
+        except ConnectionResetError:
+            pass
+        finally:
+            writer.close()
+
+    async with asyncio.timeout(15), await asyncio.start_server(peer, HOST, 0) as listener:
+        port = listener.sockets[0].getsockname()[1]
+        proxy = free_port(socket.SOCK_STREAM)
+        client.write_text(client_config(proxy, port, library).replace(
+            'example "upstream"', 'example.records "upstream"').replace('options "client"', 'options { mode "client"; }').replace('udp #true', 'udp #false'))
+        async with running(binary, client, proxy):
+            for _, expected in cases:
+                reader, writer = await asyncio.open_connection(HOST, proxy)
+                try:
+                    await socks5_connect(reader, writer, 443)
+                    writer.write_eof()
+                    assert await reader.readexactly(len(expected)) == expected
+                    assert await reader.read(1) == b""
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
+
+
 async def verify_wire(port, *, delayed=False):
     # The independent peer verifies plaintext upstream and encoded downstream.
     # An echo alone could not detect both codecs being bypassed.
@@ -490,6 +534,7 @@ routing {{ final "mesh"; }}
                 reply, _ = await loop.sock_recvfrom(sock, 2048)
                 assert reply == message, reply
         await verify_direct_encoder(binary, client, library)
+        await verify_record_decoder(binary, client, library)
         valid = server_config(port, library)
         await reject(binary, server, valid.replace('example "entry"', 'example.missing "entry"'),
                      "unknown plugin protocol", "check")

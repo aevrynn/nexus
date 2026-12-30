@@ -188,31 +188,22 @@ export namespace shadowsocks::detail {
         std::vector<std::uint8_t> output_;
         std::size_t input_offset_=0, input_len_=0, output_offset_=0, total_read_=0;
         std::optional<ReadError> pending_error_;
-        bool reading_=false, active_=true, eof_=false, using_extra_=false;
+        bool reading_=false, active_=true, eof_=false;
         [[nodiscard]] auto input_data() noexcept -> std::uint8_t* {
-            if (using_extra_) return extra_input_.data();
+            if (!extra_input_.empty()) return extra_input_.data();
             return large_input_ ? large_input_.get() : small_input_.data();
         }
         [[nodiscard]] auto input_capacity() const noexcept -> std::size_t {
-            if (using_extra_) return extra_input_.size();
+            if (!extra_input_.empty()) return extra_input_.size();
             return large_input_ ? PooledBuffer128K::size : small_input_.size();
         }
     public:
         FrameReader(Socket& socket, StartedResponse response)
             : socket_(socket), decoder_(std::move(response.cipher)), output_(std::move(response.payload)) {
-            auto const n = response.unread.size();
-            if (n == 0) return;
-            if (n <= small_input_.size()) {
-                std::memcpy(small_input_.data(), response.unread.data(), n);
-                input_len_ = n;
-            } else if (n <= PooledBuffer128K::size && large_input_.acquire()) {
-                std::memcpy(large_input_.get(), response.unread.data(), n);
-                input_len_ = n;
-            } else {
-                extra_input_ = std::move(response.unread);
-                input_len_ = extra_input_.size();
-                using_extra_ = true;
-            }
+            // The handshake already owns these bytes. Drain them before
+            // acquiring a receive buffer, even when the first read times out.
+            extra_input_=std::move(response.unread);
+            input_len_=extra_input_.size();
         }
         FrameReader(FrameReader const&)=delete;
         auto operator=(FrameReader const&) -> FrameReader& = delete;
@@ -266,7 +257,7 @@ export namespace shadowsocks::detail {
                     if (input_offset_<input_len_) continue;
                 }
                 input_offset_=0; input_len_=0;
-                if (using_extra_) { std::vector<std::uint8_t>{}.swap(extra_input_); using_extra_=false; }
+                if (!extra_input_.empty()) { std::vector<std::uint8_t>{}.swap(extra_input_); }
                 if (!large_input_ && total_read_ >= 4096) (void)large_input_.acquire();
                 auto* buf = input_data();
                 auto const cap = input_capacity();

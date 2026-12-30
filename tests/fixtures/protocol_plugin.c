@@ -448,7 +448,37 @@ static void *named_config(const nx_host_v1 *host, uint32_t role, const char *opt
     return configure(host, role, "client", 6);
 }
 
+static void *record_config(const nx_host_v1 *host, uint32_t role, const char *options, size_t length) {
+    if (host->size < offsetof(nx_host_v1, record_abi) + sizeof(host->record_abi) ||
+        host->record_abi != NX_RECORD_ABI) return NULL;
+    return named_config(host, role, options, length);
+}
+
+static int record_header(void *opaque, const uint8_t *header, size_t *body, size_t *plain) {
+    (void)opaque;
+    *plain = ((size_t)header[0] << 16) | ((size_t)header[1] << 8) | header[2];
+    *body = *plain + 1;
+    return 0;
+}
+
+static int record_decode(void *opaque, const uint8_t *body, size_t length, uint8_t *plain, size_t size) {
+    struct connection *session = opaque;
+    if (length != size + 1 || body[0] != session->position++) return -1;
+    if (size) memcpy(plain, body + 1, size);
+    return 0;
+}
+
 static const nx_protocol_v3 *select_protocol(const char *name, size_t length) {
+    static const nx_record_v1 records = {
+        NX_RECORD_ABI, sizeof(nx_record_v1), 3, 262145, 262144, record_header, record_decode
+    };
+    static const nx_protocol_v3 receiver = {
+        .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v3),
+        .capabilities = NX_OUTBOUND | NX_KDL_OPTIONS,
+        .configure = record_config, .release = free, .open = open_session, .close = free,
+        .handshake = handshake, .handshake_capacity = 7, .records = &records,
+    };
+    if (length == 7 && !memcmp(name, "records", 7)) return &receiver;
     static const nx_stream_v1 block = {
         NX_STREAM_ABI, offsetof(nx_stream_v1, encode_into), 2, 1, block_encode, NULL
     };
@@ -520,7 +550,7 @@ NX_PROTOCOL_EXPORT const nx_protocol_v3 *nexus_protocol(void) {
 #else
         NULL,
 #endif
-        NULL, NULL
+        NULL, NULL, NULL
     };
     return &api;
 }

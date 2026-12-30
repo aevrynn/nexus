@@ -1,11 +1,10 @@
 export module shadowsocks.frame;
 import std;
 import shadowsocks.chunk;
+import net.record_reader;
 export namespace shadowsocks {
     enum class FrameError { invalid_length, authentication, crypto, truncated, closed };
     struct FrameStep { std::size_t consumed; std::optional<std::vector<std::uint8_t>> payload; };
-    struct FrameIntoStep { std::size_t consumed; bool has_payload; };
-    struct FrameSpanStep { std::size_t consumed; std::size_t direct_written; bool has_frame; bool has_overflow; };
     // Each instance owns a cipher already positioned after the stream header.
     class FrameEncoder {
         ChunkCipher cipher_;
@@ -26,24 +25,16 @@ export namespace shadowsocks {
     };
     class FrameDecoder {
         ChunkCipher cipher_;
-        std::unique_ptr<std::uint8_t[]> buffer_;
-        std::size_t buf_size_=0;
-        std::size_t buf_cap_=0;
-        std::size_t needed_=18;
-        bool length_=true;
-        bool active_=true;
-        auto ensure_buffer(std::size_t target) -> void;
+        net::RecordReader reader_;
     public:
         explicit FrameDecoder(ChunkCipher cipher) noexcept : cipher_(std::move(cipher)) {}
         FrameDecoder(FrameDecoder const&) = delete;
         auto operator=(FrameDecoder const&) -> FrameDecoder& = delete;
         // Returns at most one authenticated payload. Caller retains input after consumed.
         [[nodiscard]] auto feed(std::span<std::uint8_t const> input) -> std::expected<FrameStep,FrameError>;
-        // Reusable-buffer variant writing decoded payload directly into out without reallocating capacity.
-        [[nodiscard]] auto feed_into(std::span<std::uint8_t const> input, std::vector<std::uint8_t>& out) -> std::expected<FrameIntoStep,FrameError>;
         // Zero-copy variant: decrypts directly into direct_out when payload fits, else writes to overflow_out.
         [[nodiscard]] auto feed_span(std::span<std::uint8_t const> input, std::span<std::uint8_t> direct_out,
-            std::vector<std::uint8_t>& overflow_out) -> std::expected<FrameSpanStep,FrameError>;
+            std::vector<std::uint8_t>& overflow_out) -> std::expected<net::RecordStep,FrameError>;
         // Signal EOF; succeeds only between complete frames and closes the decoder.
         [[nodiscard]] auto finish() -> std::expected<void,FrameError>;
     };

@@ -70,6 +70,31 @@ NX_BUFFER_INLINE int nx_buffer_trim(nx_buffer *b, size_t count) {
 #define NX_STREAM_BLOCK_BYTES 16384u
 #define NX_STREAM_MAX_CAPACITY 65536u
 
+/* Optional record receive path. The host assembles one fixed header and
+   one nonempty body, then drains all decoded bytes before the next record.
+   header sets both exact lengths on success. decode must initialize exactly
+   plain_size bytes, authenticating the entire body before returning success.
+   Both callbacks return zero on success, nonzero on terminal error. Storage
+   is borrowed for the call. EOF is legal only between records. */
+#define NX_RECORD_ABI 1u
+typedef struct nx_record_v1 {
+    uint32_t version, size;
+    uint32_t header_bytes, max_body, max_plain;
+    int (*header)(void *session, const uint8_t *header, size_t *body_size, size_t *plain_size);
+    int (*decode)(void *session, const uint8_t *body, size_t body_size,
+                  uint8_t *plain, size_t plain_size);
+} nx_record_v1;
+
+NX_BUFFER_INLINE int nx_record_valid(const nx_record_v1 *api) {
+    return api && api->version == NX_RECORD_ABI &&
+           api->size >= offsetof(nx_record_v1, decode) + sizeof(api->decode) &&
+           api->header_bytes && api->max_body && api->header && api->decode
+#if PTRDIFF_MAX < UINT32_MAX
+           && api->header_bytes <= PTRDIFF_MAX && api->max_body <= PTRDIFF_MAX && api->max_plain <= PTRDIFF_MAX
+#endif
+           ;
+}
+
 typedef struct nx_stream_v1 {
     uint32_t version, size;
     uint32_t headroom, tailroom;

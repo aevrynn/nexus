@@ -54,6 +54,17 @@ int main() {
             auto buffered_step=reader.feed(*buffered);
             if (!buffered_step || !buffered_step->payload || *buffered_step->payload!=data) return 25;
         }
+        for (std::size_t split=1;split<payload.size()+34;++split) {
+            auto record=writer.encode_wire(payload);
+            if (!record) return 27;
+            std::array<std::uint8_t,2> tiny{};
+            std::vector<std::uint8_t> overflow;
+            auto a=reader.feed_span(record->first(split),tiny,overflow);
+            if (!a || a->consumed!=split || a->has_frame || !overflow.empty()) return 28;
+            auto b=reader.feed_span(record->subspan(split),tiny,overflow);
+            if (!b || !b->has_overflow || b->direct_written || b->consumed!=record->size()-split ||
+                !std::ranges::equal(overflow,payload)) return 29;
+        }
         std::array<std::uint8_t,36> short_output{};
         if (!reader.finish() || writer.encode_into(payload,short_output).error()!=s::FrameError::invalid_length ||
             writer.encode_wire(payload).error()!=s::FrameError::closed) return 26;
@@ -76,6 +87,12 @@ int main() {
         auto znext=zw.encode(payload); if (!znext) return 16;
         auto zstep=zr.feed(*znext);
         if (!zstep || !zstep->payload || !std::ranges::equal(*zstep->payload,payload)) return 17;
+        auto broken=zw.encode(payload);
+        if (!broken) return 30;
+        broken->back()^=1;
+        auto failed=zr.feed(*broken);
+        if (failed || failed.error()!=s::FrameError::authentication || zr.feed(*broken).error()!=s::FrameError::closed)
+            return 31;
     }
     std::cout << "Shadowsocks 2022 response vectors passed\n";
 }
