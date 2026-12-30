@@ -20,11 +20,16 @@ namespace shadowsocks {
         auto fixed=make_fixed_header(true,timestamp,static_cast<std::uint16_t>(payload.size()),request_salt);
         auto cipher=ChunkCipher::create(std::move(*key),true);
         if (!fixed || !cipher) return std::unexpected(ResponseError::crypto);
-        auto first=cipher->process(*fixed); if (!first) return std::unexpected(chunk_error(first.error()));
-        auto second=cipher->process(payload); if (!second) return std::unexpected(chunk_error(second.error()));
-        std::vector<std::uint8_t> wire; wire.reserve(salt.size()+first->size()+second->size());
-        wire.insert(wire.end(),salt.begin(),salt.end()); wire.insert(wire.end(),first->begin(),first->end());
-        wire.insert(wire.end(),second->begin(),second->end());
+        auto const first_size=fixed->size()+16;
+        auto const second_size=payload.size()+16;
+        std::vector<std::uint8_t> wire(salt.size()+first_size+second_size);
+        std::copy(salt.begin(),salt.end(),wire.begin());
+        auto const first_offset=salt.size();
+        auto first=cipher->process_to(*fixed,std::span(wire).subspan(first_offset,first_size));
+        if (!first) return std::unexpected(chunk_error(first.error()));
+        auto second=cipher->process_to(payload,std::span(wire).subspan(first_offset+first_size,second_size));
+        if (!second) return std::unexpected(chunk_error(second.error()));
+        if (*first!=first_size || *second!=second_size) return std::unexpected(ResponseError::crypto);
         return EncodedResponse{std::move(wire),std::move(*cipher)};
     }
     auto decode_response_prefix(std::span<std::uint8_t const> psk, std::span<std::uint8_t const> request_salt,

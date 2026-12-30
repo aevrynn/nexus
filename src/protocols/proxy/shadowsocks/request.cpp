@@ -25,20 +25,25 @@ namespace shadowsocks {
         auto fixed=make_fixed_header(false,timestamp,static_cast<std::uint16_t>(variable->size()));
         auto cipher=ChunkCipher::create(std::move(*key),true);
         if (!fixed || !cipher) return std::unexpected(RequestError::crypto);
-        auto first=cipher->process(*fixed); if (!first) return std::unexpected(chunk_error(first.error()));
-        auto second=cipher->process(*variable); if (!second) return std::unexpected(chunk_error(second.error()));
-        std::vector<std::uint8_t> wire;
-        wire.reserve(salt.size()+identity_keys.size()*16+first->size()+second->size());
-        wire.insert(wire.end(),salt.begin(),salt.end());
+        auto const first_size=fixed->size()+16;
+        auto const second_size=variable->size()+16;
+        auto const identity_size=identity_keys.size()*16;
+        std::vector<std::uint8_t> wire(salt.size()+identity_size+first_size+second_size);
+        std::copy(salt.begin(),salt.end(),wire.begin());
+        auto position=salt.size();
         for (std::size_t index=0;index<identity_keys.size();++index) {
             auto current=std::span(identity_keys[index]).first(psk.size());
             auto next=index+1<identity_keys.size() ? std::span(identity_keys[index+1]).first(psk.size()) : psk;
             auto header=tcp_identity(current,salt,identity_hash(next),true);
             if (!header) return std::unexpected(RequestError::crypto);
-            wire.insert(wire.end(),header->begin(),header->end());
+            std::copy(header->begin(),header->end(),wire.begin()+position);
+            position+=header->size();
         }
-        wire.insert(wire.end(),first->begin(),first->end());
-        wire.insert(wire.end(),second->begin(),second->end());
+        auto first=cipher->process_to(*fixed,std::span(wire).subspan(position,first_size));
+        if (!first) return std::unexpected(chunk_error(first.error()));
+        auto second=cipher->process_to(*variable,std::span(wire).subspan(position+first_size,second_size));
+        if (!second) return std::unexpected(chunk_error(second.error()));
+        if (*first!=first_size || *second!=second_size) return std::unexpected(RequestError::crypto);
         return EncodedRequest{std::move(wire),std::move(*cipher)};
     }
     namespace {
