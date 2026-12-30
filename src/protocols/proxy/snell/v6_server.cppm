@@ -248,6 +248,10 @@ export namespace snell::v6 {
         [[nodiscard]] auto credential() const noexcept -> ServerCredential const& { return credential_; }
         [[nodiscard]] auto psk() const noexcept -> View { return credential_.psk(); }
         [[nodiscard]] auto mode() const noexcept -> Mode { return credential_.mode(); }
+        [[nodiscard]] auto user_name(std::size_t index) const noexcept -> std::string_view {
+            auto const* table = credential_.users();
+            return table ? table->user_name(index) : std::string_view{};
+        }
 
         template<class Socket>
         auto start(Socket& socket, Deadline deadline) const -> capy::task<std::expected<ServerStart, StartError>> {

@@ -51,9 +51,7 @@ namespace relay::snell_detail {
 
             static auto admit_user(Session& session, Profile const& profile, std::optional<std::size_t> index) -> bool {
                 if (!index) return true;
-                auto const* table = profile.owner.credential().users();
-                if (!table) return true;
-                auto name = table->user_name(*index);
+                auto name = profile.owner.user_name(*index);
                 return name.empty() || session.admit_principal(name);
             }
 
