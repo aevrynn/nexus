@@ -36,6 +36,17 @@ export namespace net {
         std::span<std::uint8_t const> payload{};
     };
     struct DatagramFeed { DatagramStatus status=DatagramStatus::incomplete; std::size_t consumed=0; };
+    // Write directly to the reader when a complete unconnected UoT frame
+    // fits. Otherwise retain just this frame until the reader drains it.
+    class DatagramOutputFrame {
+        std::vector<std::uint8_t> tail_;
+        std::size_t offset_ = 0;
+    public:
+        auto pending() const noexcept -> bool { return offset_ < tail_.size(); }
+        auto drain(std::span<std::uint8_t> dst) noexcept -> std::size_t;
+        auto deliver(ProxyAddress const& address, std::span<std::uint8_t const> payload,
+                     std::span<std::uint8_t> dst) -> std::expected<std::size_t, DatagramStatus>;
+    };
     auto encode_datagram_into(std::vector<std::uint8_t>& output,DatagramFraming framing,ProxyAddress const& address,
         std::span<std::uint8_t const> payload) -> std::expected<void,DatagramStatus>;
     auto encode_datagram(DatagramFraming framing,ProxyAddress const& address,std::span<std::uint8_t const> payload)

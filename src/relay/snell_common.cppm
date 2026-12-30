@@ -271,28 +271,25 @@ namespace relay::snell_detail {
         co_return {true, 0, false};
     }
 
-    inline auto snell_packet_to_frame(snell::Packet const& packet, bool allow_domain)
-        -> std::expected<snell::Bytes, std::string> {
-        if (!allow_domain && packet.address.kind == snell::AddressKind::domain)
-            return std::unexpected("invalid Snell packet source");
-        if (packet.address.kind == snell::AddressKind::domain &&
-            !std::ranges::all_of(packet.address.value, [](std::uint8_t c) {
+    struct PacketOutput : net::DatagramOutputFrame {
+        auto deliver(snell::Packet packet, std::span<std::uint8_t> dst)
+            -> std::expected<std::size_t, std::string> {
+            auto const& a = packet.address;
+            if (a.kind == snell::AddressKind::domain && !std::ranges::all_of(a.value, [](std::uint8_t c) {
                 return c > 32 && c < 127 && c != '%' && c != ':' && c != '[' && c != ']';
-            }))
-            return std::unexpected("invalid Snell domain");
-        net::ProxyAddress a;
-        a.family = packet.address.kind == snell::AddressKind::ipv4 ? net::ProxyAddressFamily::ipv4
-            : packet.address.kind == snell::AddressKind::ipv6 ? net::ProxyAddressFamily::ipv6
-            : net::ProxyAddressFamily::domain;
-        if (packet.address.value.size() > a.bytes.size())
-            return std::unexpected("invalid Snell destination");
-        a.length = static_cast<std::uint8_t>(packet.address.value.size());
-        a.port = packet.address.port;
-        std::ranges::copy(packet.address.value, a.bytes.begin());
-        auto frame = net::encode_datagram({}, a, packet.payload);
-        if (!frame) return std::unexpected("invalid Snell packet");
-        return std::move(*frame);
-    }
+            })) return std::unexpected("invalid Snell domain");
+            net::ProxyAddress address;
+            address.family = a.kind == snell::AddressKind::ipv4 ? net::ProxyAddressFamily::ipv4
+                : a.kind == snell::AddressKind::ipv6 ? net::ProxyAddressFamily::ipv6 : net::ProxyAddressFamily::domain;
+            if (a.value.size() > address.bytes.size()) return std::unexpected("invalid Snell address");
+            address.length = static_cast<std::uint8_t>(a.value.size());
+            address.port = a.port;
+            std::ranges::copy(a.value, address.bytes.begin());
+            auto n = net::DatagramOutputFrame::deliver(address, packet.payload, dst);
+            if (!n) return std::unexpected("invalid Snell packet");
+            return *n;
+        }
+    };
 
     inline auto snell_frame_to_packet(
         std::span<std::uint8_t const> wire, bool allow_domain)
@@ -304,8 +301,9 @@ namespace relay::snell_detail {
         auto kind = a.family == net::ProxyAddressFamily::ipv4 ? snell::AddressKind::ipv4
             : a.family == net::ProxyAddressFamily::ipv6 ? snell::AddressKind::ipv6
             : snell::AddressKind::domain;
-        return snell::Packet{{kind, snell::Bytes(a.bytes.begin(), a.bytes.begin() + a.length), a.port},
-                             snell::Bytes(p.payload.begin(), p.payload.end())};
+        // Borrow the original UoT bytes, never the parser's local address array.
+        auto address = wire.subspan(kind == snell::AddressKind::domain ? 2 : 1, a.length);
+        return snell::Packet{{kind, address, a.port}, p.payload};
     }
 
     auto make_snell_v6_factory(Options const&, Plan const&, TcpSocketOptions const&) -> std::expected<TunnelFactory, std::string>;

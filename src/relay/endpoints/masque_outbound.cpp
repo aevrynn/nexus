@@ -117,8 +117,7 @@ namespace relay {
             bool pooled_fresh_ = false;
             capy::async_event opened_event_;
             std::stop_source cancel_stop_;
-            std::vector<std::uint8_t> rx_buf_;
-            std::size_t rx_off_ = 0;
+            net::DatagramOutputFrame datagram_;
             net::ProxyAddress remote_addr_{};
             std::string remote_host_;
 
@@ -295,21 +294,20 @@ namespace relay {
                     if (ec) co_return std::unexpected("MASQUE interrupted");
                 }
                 for (;;) {
-                    if (rx_off_ < rx_buf_.size()) {
-                        auto n = std::min(bytes.size(), rx_buf_.size() - rx_off_);
-                        std::copy_n(rx_buf_.begin() + static_cast<std::ptrdiff_t>(rx_off_), n, bytes.begin());
-                        rx_off_ += n;
-                        if (rx_off_ == rx_buf_.size()) { rx_buf_.clear(); rx_off_ = 0; }
+                    if (bytes.empty()) co_return std::size_t{};
+                    if (datagram_.pending()) {
                         session_.touched = Clock::now();
-                        co_return n;
+                        co_return datagram_.drain(bytes);
                     }
                     auto deadline = Clock::now() + std::chrono::seconds(300);
                     auto pkt = pooled_entry_
                         ? co_await connection_->client.receive_udp_stream(*udp_stream_id_, deadline)
                         : co_await connection_->client.receive(deadline);
                     if (!pkt) co_return std::unexpected("MASQUE datagram stream closed");
-                    if (net::encode_datagram_into(rx_buf_, {}, remote_addr_, *pkt)) rx_off_ = 0;
-                    else { rx_buf_.clear(); rx_off_ = 0; }
+                    if (auto written = datagram_.deliver(remote_addr_, *pkt, bytes)) {
+                        session_.touched = Clock::now();
+                        co_return *written;
+                    }
                 }
             }
             auto close_output() -> capy::task<bool> { co_return true; }

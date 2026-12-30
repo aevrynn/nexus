@@ -24,7 +24,7 @@ namespace relay {
                 constexpr auto required = NX_FILTER_CODEC | NX_OUTBOUND | NX_INBOUND;
                 if (!p || p->version != NX_PROTOCOL_ABI ||
                     !nx_protocol_v3_has(p, offsetof(nx_protocol_v3, filter), sizeof(p->filter)) ||
-                    (p->capabilities & required) != required || !nx_snell_planner(p->filter) ||
+                    (p->capabilities & required) != required || !nx_snell_planner(p->filter) || !nx_snell_wire(p->filter) ||
                     std::string_view(p->filter->name) != "snell")
                     return std::unexpected("invalid Snell transport ABI");
                 return p;

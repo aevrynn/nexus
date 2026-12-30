@@ -65,8 +65,8 @@ namespace relay {
                     packets.emplace(*stream, true);
                     co_return TunnelConnectResult::connected;
                 }
-                auto send(snell::Packet const& p, Clock::time_point dl) -> capy::task<bool> {
-                    co_return bool(co_await packets->send(p, {}, dl));
+                auto send(snell::Packet p, Clock::time_point dl) {
+                    return packets->send(p, {}, dl);
                 }
                 auto receive(Clock::time_point dl) { return packets->receive(dl); }
             };

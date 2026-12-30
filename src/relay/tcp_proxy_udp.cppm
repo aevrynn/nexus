@@ -13,8 +13,7 @@ namespace relay::tcp_proxy_detail {
     class SocksUdpRelay {
         corosio::udp_socket socket_;
         corosio::endpoint relay_;
-        std::vector<std::uint8_t> response_;
-        std::size_t sent_ = 0;
+        net::DatagramOutputFrame response_;
         bool stopped_ = false;
 
     public:
@@ -80,8 +79,10 @@ namespace relay::tcp_proxy_detail {
 
         auto read(std::span<std::uint8_t> output) -> capy::task<std::expected<std::size_t, std::string>> {
             if (output.empty()) co_return std::size_t{};
+            if (stopped_) co_return std::unexpected("SOCKS5 UDP relay closed");
+            if (response_.pending()) co_return response_.drain(output);
             std::array<std::uint8_t, 65536> wire;
-            while (!stopped_ && sent_ == response_.size()) {
+            for (;;) {
                 corosio::endpoint source;
                 auto [error, count] = co_await socket_.recv_from(capy::mutable_buffer(wire.data(), wire.size()), source);
                 if (error || stopped_) co_return std::unexpected("SOCKS5 UDP relay closed");
@@ -94,14 +95,8 @@ namespace relay::tcp_proxy_detail {
                 address.bytes = packet->address;
                 address.length = packet->address_length;
                 address.port = packet->port;
-                if (!net::encode_datagram_into(response_, {}, address, packet->data)) continue;
-                sent_ = 0;
+                if (auto written = response_.deliver(address, packet->data, output)) co_return *written;
             }
-            if (stopped_) co_return std::unexpected("SOCKS5 UDP relay closed");
-            auto count = std::min(output.size(), response_.size() - sent_);
-            std::copy_n(response_.begin() + sent_, count, output.begin());
-            sent_ += count;
-            co_return count;
         }
     };
 }

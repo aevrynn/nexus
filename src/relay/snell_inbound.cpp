@@ -54,8 +54,8 @@ namespace relay {
                 PacketState(Socket& s, Reader r, Writer w) : records(s, std::move(r), std::move(w)), packets(records, false) {}
                 auto cancel() noexcept -> void { packets.cancel(); }
                 auto receive(Clock::time_point dl) { return packets.receive(dl); }
-                auto send(snell::Packet const& p, Clock::time_point dl) -> capy::task<bool> {
-                    co_return bool(co_await packets.send(p, {}, dl));
+                auto send(snell::Packet p, Clock::time_point dl) {
+                    return packets.send(p, {}, dl);
                 }
             };
 
@@ -90,11 +90,11 @@ namespace relay {
                 co_return bool(co_await snell::send_record(sock, *writer, ack, {}, dl));
             }
 
-            static auto parse_early_packet(snell::Bytes const& early) -> std::optional<std::optional<snell::Packet>> {
-                if (early.empty()) return std::optional<snell::Packet>{};
-                auto p = snell::parse_packet(early, true);
+            static auto parse_early_packet(snell::Bytes& early) -> std::optional<std::optional<snell::ReceivedPacket>> {
+                if (early.empty()) return std::optional<snell::ReceivedPacket>{};
+                auto p = snell::parse_packet(std::move(early), true);
                 if (!p) return std::nullopt;
-                return std::optional<snell::Packet>(std::move(*p));
+                return std::optional<snell::ReceivedPacket>(std::move(*p));
             }
 
             static auto receive_next(Socket& sock, Profile& profile, Reader& reader, Session& session,

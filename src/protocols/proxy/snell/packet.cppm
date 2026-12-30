@@ -1,31 +1,45 @@
 export module snell.packet;
 import std;
 import snell.record;
+
 export namespace snell {
-    enum class AddressKind { domain,ipv4,ipv6 };
-    struct Address { AddressKind kind; Bytes value; std::uint16_t port; };
-    struct Packet { Address address; Bytes payload; };
-    [[nodiscard]] auto encode_packet(Packet const& p,bool request,std::size_t limit=max_payload) -> std::expected<Bytes,Error> {
-        if(!p.address.port)return std::unexpected(Error::invalid_request);
-        auto n=p.address.value.size();
-        if((p.address.kind==AddressKind::domain && (!request || !n || n>255)) ||
-           (p.address.kind==AddressKind::ipv4 && n!=4) || (p.address.kind==AddressKind::ipv6 && n!=16)) return std::unexpected(Error::invalid_request);
-        Bytes out;if(request)out.push_back(1);
-        if(p.address.kind==AddressKind::domain)out.push_back(n);
-        else {if(request)out.push_back(0);out.push_back(p.address.kind==AddressKind::ipv4?4:6);}
-        out.insert(out.end(),p.address.value.begin(),p.address.value.end());out.push_back(p.address.port>>8);out.push_back(p.address.port);
-        if(limit<out.size() || p.payload.size()>limit-out.size())return std::unexpected(Error::invalid_length);
-        out.insert(out.end(),p.payload.begin(),p.payload.end());return out;
+    enum class AddressKind : std::uint8_t { domain = 0, ipv4 = 4, ipv6 = 6 };
+    struct Address { AddressKind kind; View value; std::uint16_t port; };
+    struct Packet { Address address; View payload; };
+
+    // Received views share a single plaintext record. Moving a vector transfers
+    // its storage unchanged, copying the owner would leave dangling views.
+    struct ReceivedPacket : Packet {
+        Bytes record;
+        ReceivedPacket(Packet packet, Bytes&& bytes) noexcept : Packet(packet), record(std::move(bytes)) {}
+        ReceivedPacket(ReceivedPacket&&) noexcept = default;
+        auto operator=(ReceivedPacket&&) noexcept -> ReceivedPacket& = default;
+    };
+
+    [[nodiscard]] auto encode_packet(Bytes& out, Packet p, bool request, std::size_t limit = max_payload)
+        -> std::expected<void, Error> {
+        auto const& a = p.address;
+        auto const n = a.value.size();
+        if (n > 255) return std::unexpected(Error::invalid_request);
+        auto const header = n + (request ? (a.kind == AddressKind::domain ? 4u : 5u) : 3u);
+        if (limit < header || p.payload.size() > limit - header) return std::unexpected(Error::invalid_length);
+        WirePacket packet{a.value.data(), p.payload.data(), n, p.payload.size(), a.port, std::to_underlying(a.kind)};
+        auto size = header + p.payload.size();
+        // The C encoder fills every byte. Keep live storage between sends.
+        out.resize(size);
+        std::size_t written;
+        if (wire_codec().write_packet(&packet, request, out.data(), size, &written) || written != size)
+            return std::unexpected(Error::invalid_request);
+        return {};
     }
-    [[nodiscard]] auto parse_packet(View input,bool request,std::size_t limit=max_payload) -> std::expected<Packet,Error> {
-        std::size_t p=0;if(request && (input.empty() || input[p++]!=1))return std::unexpected(Error::invalid_request);
-        if(p>=input.size())return std::unexpected(Error::invalid_request);auto first=input[p++];AddressKind kind;std::size_t n;
-        if(request && first) {kind=AddressKind::domain;n=first;}
-        else {if(request){if(p>=input.size())return std::unexpected(Error::invalid_request);first=input[p++];}
-            if(first==4){kind=AddressKind::ipv4;n=4;}else if(first==6){kind=AddressKind::ipv6;n=16;}else return std::unexpected(Error::invalid_request);}
-        if(input.size()-p<n+2 || input.size()>limit)return std::unexpected(Error::invalid_length);
-        Bytes value(input.begin()+p,input.begin()+p+n);p+=n;auto port=std::uint16_t((unsigned(input[p])<<8)|input[p+1]);p+=2;
-        if(!port)return std::unexpected(Error::invalid_request);
-        return Packet{Address{kind,std::move(value),port},Bytes(input.begin()+p,input.end())};
+
+    [[nodiscard]] auto parse_packet(Bytes&& input, bool request, std::size_t limit = max_payload)
+        -> std::expected<ReceivedPacket, Error> {
+        if (input.size() > limit) return std::unexpected(Error::invalid_length);
+        WirePacket p;
+        if (wire_codec().read_packet(input.data(), input.size(), request, &p))
+            return std::unexpected(Error::invalid_request);
+        return ReceivedPacket{{{static_cast<AddressKind>(p.family), {p.address, p.address_size}, p.port},
+                               {p.payload, p.payload_size}}, std::move(input)};
     }
 }

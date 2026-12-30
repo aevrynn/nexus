@@ -45,7 +45,7 @@ const nx_protocol_v3 *nx_builtin_shadowtls(void) {
 NX_PROTOCOL_EXPORT const nx_protocol_v3 *nexus_protocol(void) {
 #endif
     static const nx_shadowtls_filter ops = { write_records, read_record };
-    static const nx_filter_v1 filter = { NX_FILTER_ABI, sizeof(nx_filter_v1), "shadowtls", NULL, &ops, NULL };
+    static const nx_filter_v1 filter = { NX_FILTER_ABI, sizeof(nx_filter_v1), "shadowtls", NULL, &ops, NULL, NULL };
     static const nx_protocol_v3 api = {
         .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v3),
         .capabilities = NX_FILTER_CODEC | NX_INBOUND | NX_OUTBOUND,

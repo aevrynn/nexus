@@ -224,8 +224,7 @@ namespace relay::naive_out_detail {
         std::unique_ptr<StreamHandle> stream_;
         net::ProxyAddress remote_addr_{};
         std::string remote_host_;
-        std::vector<std::uint8_t> dgram_rx_;
-        std::size_t dgram_off_ = 0;
+        net::DatagramOutputFrame datagram_;
         bool ready_ = false, udp_mode_ = false, udp_opened_ = false, canceled_ = false, lease_reused_ = false;
         bool up_done_ = false, down_done_ = false;
         capy::async_event udp_opened_event_;
@@ -337,18 +336,17 @@ namespace relay::naive_out_detail {
                     if (ec) co_return std::unexpected("HTTP/3 UDP interrupted");
                 }
                 for (;;) {
-                    if (dgram_off_ < dgram_rx_.size()) {
-                        auto n = std::min(bytes.size(), dgram_rx_.size() - dgram_off_);
-                        std::copy_n(dgram_rx_.begin() + static_cast<std::ptrdiff_t>(dgram_off_), n, bytes.begin());
-                        dgram_off_ += n;
-                        if (dgram_off_ == dgram_rx_.size()) { dgram_rx_.clear(); dgram_off_ = 0; }
+                    if (bytes.empty()) co_return std::size_t{};
+                    if (datagram_.pending()) {
                         session_.touched = Clock::now();
-                        co_return n;
+                        co_return datagram_.drain(bytes);
                     }
                     auto pkt = co_await stream_->recv_datagram(Clock::now() + std::chrono::seconds(300));
                     if (!pkt) co_return std::unexpected("HTTP/3 datagram stream closed");
-                    if (net::encode_datagram_into(dgram_rx_, {}, remote_addr_, *pkt)) dgram_off_ = 0;
-                    else { dgram_rx_.clear(); dgram_off_ = 0; }
+                    if (auto written = datagram_.deliver(remote_addr_, *pkt, bytes)) {
+                        session_.touched = Clock::now();
+                        co_return *written;
+                    }
                 }
             }
             if (!stream_) co_return std::unexpected("HTTP/3 stream closed");

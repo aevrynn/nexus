@@ -28,43 +28,35 @@ namespace relay::snell_detail {
     class SnellInboundPacketBridge {
         typename Traits::PacketState packets_;
         capy::async_mutex send_lock_;
-        std::optional<snell::Packet> early_;
-        snell::Bytes output_;
-        std::size_t offset_ = 0;
+        std::optional<snell::ReceivedPacket> early_;
+        PacketOutput output_;
     public:
         SnellInboundPacketBridge(typename Traits::Socket& s, typename Traits::Reader r,
-                                 typename Traits::Writer w, std::optional<snell::Packet> early)
+                                 typename Traits::Writer w, std::optional<snell::ReceivedPacket> early)
             : packets_(s, std::move(r), std::move(w)), early_(std::move(early)) {}
         auto cancel() noexcept -> void { packets_.cancel(); }
         auto read(std::span<std::uint8_t> data, Clock::time_point deadline)
             -> capy::task<std::expected<std::size_t, std::string>> {
             if (data.empty()) co_return std::unexpected(std::string("empty ") + Traits::kLabel + " packet buffer");
-            if (offset_ == output_.size()) {
-                std::optional<snell::Packet> packet;
-                if (early_) {
-                    packet = std::move(early_);
-                    early_.reset();
-                } else {
-                    auto value = co_await packets_.receive(deadline);
-                    if (!value) co_return std::unexpected(std::string(Traits::kLabel) + " packet receive failed");
-                    packet = std::move(*value);
-                }
-                auto frame = snell_packet_to_frame(*packet, true);
-                if (!frame) { cancel(); co_return std::unexpected(frame.error()); }
-                output_ = std::move(*frame);
-                offset_ = 0;
+            if (output_.pending()) co_return output_.drain(data);
+            if (early_) {
+                auto result = output_.deliver(*early_, data);
+                early_.reset();
+                if (!result) cancel();
+                co_return result;
             }
-            auto n = std::min(data.size(), output_.size() - offset_);
-            std::ranges::copy(std::span(output_).subspan(offset_, n), data.begin());
-            offset_ += n;
-            co_return n;
+            auto packet = co_await packets_.receive(deadline);
+            if (!packet) co_return std::unexpected(std::string(Traits::kLabel) + " packet receive failed");
+            auto result = output_.deliver(*packet, data);
+            if (!result) cancel();
+            co_return result;
         }
         auto send(std::span<std::uint8_t const> wire, Clock::time_point deadline) -> capy::task<bool> {
             auto [ec, lock] = co_await send_lock_.scoped_lock();
             if (ec) co_return false;
             auto packet = snell_frame_to_packet(wire, false);
             if (!packet) { cancel(); co_return false; }
-            co_return co_await packets_.send(*packet, deadline);
+            co_return bool(co_await packets_.send(*packet, deadline));
         }
     };
 

@@ -62,6 +62,54 @@ int main(void) {
         ++o.size;
         --plan.size;
         assert(prepare(&o, &plan));
+        const nx_snell_wire_v1 *wire = nx_snell_wire(api->filter);
+        assert(wire && !nx_snell_wire(&truncated));
+        nx_snell_wire_v1 short_wire = *wire;
+        nx_filter_v1 copy = *api->filter;
+        copy.snell_wire = &short_wire;
+        --short_wire.size;
+        assert(!nx_snell_wire(&copy));
+        uint8_t bytes[520];
+        const uint8_t id[] = {7, 0, 9}, name[] = {'a', '.', 'b'};
+        nx_snell_request request = {id, name, 3, 3, 443, 5}, decoded = {0};
+        size_t used = 42, consumed = 43;
+        assert(wire->write_request(&request, bytes, 11, &used) == NX_FILTER_LENGTH && used == 42);
+        assert(!wire->write_request(&request, bytes, sizeof(bytes), &used) && used == 12);
+        const uint8_t expected[] = {1,5,3,7,0,9,3,'a','.','b',1,187};
+        assert(!memcmp(expected, bytes, used));
+        for (size_t i = 0; i < used; ++i)
+            assert(wire->read_request(bytes, i, &decoded, &consumed) == NX_SNELL_MORE && consumed == 43);
+        bytes[used] = 123;
+        assert(!wire->read_request(bytes, used+1, &decoded, &consumed) && consumed == used);
+        assert(decoded.client_id == bytes+3 && decoded.host == bytes+7 && decoded.port == 443);
+        bytes[10] = bytes[11] = 0;
+        assert(wire->read_request(bytes, used, &decoded, &consumed) == NX_SNELL_INVALID);
+        bytes[0] = 2;
+        assert(wire->read_request(bytes, used, &decoded, &consumed) == NX_FILTER_VERSION);
+        request.command = 6;
+        assert(!wire->write_request(&request, bytes, 6, &used) && used == 6);
+        assert(!wire->read_request(bytes, used, &decoded, &consumed) && !decoded.host && !decoded.port);
+        uint8_t addr[255] = {127,0,0,1};
+        nx_snell_packet p = {addr, id, 4, sizeof(id), 53, 4}, packet = {0};
+        for (int reply = 0; reply <= 1; ++reply) {
+            assert(!wire->write_packet(&p, !reply, bytes, sizeof(bytes), &used));
+            size_t prefix = reply ? 7 : 9;
+            assert(used == prefix + sizeof(id));
+            for (size_t i = 0; i < prefix; ++i)
+                assert(wire->read_packet(bytes, i, !reply, &packet) < 0);
+            assert(!wire->read_packet(bytes, prefix, !reply, &packet) && !packet.payload_size);
+            assert(!wire->read_packet(bytes, used, !reply, &packet));
+            assert(packet.address == bytes + prefix - 6 && packet.payload == bytes + prefix);
+            assert(packet.port == 53 && packet.family == 4 && !memcmp(packet.payload, id, sizeof(id)));
+            assert(wire->write_packet(&p, !reply, bytes, used-1, &used) == NX_FILTER_LENGTH);
+        }
+        p.family = 0;
+        p.address_size = sizeof(addr);
+        assert(wire->write_packet(&p, 0, bytes, sizeof(bytes), &used) == NX_SNELL_INVALID);
+        assert(!wire->write_packet(&p, 1, bytes, sizeof(bytes), &used));
+        assert(!wire->read_packet(bytes, used, 1, &packet) && packet.address_size == 255);
+        p.payload_size = SIZE_MAX;
+        assert(wire->write_packet(&p, 1, bytes, sizeof(bytes), &used) == NX_FILTER_LENGTH);
         const nx_snell_filter *f = api->filter->snell;
         nx_snell_state tx = {0}, rx = {0};
         uint8_t header[7];

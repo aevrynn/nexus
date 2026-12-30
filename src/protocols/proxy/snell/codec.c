@@ -4,6 +4,110 @@
 #include "../../../../include/nexus/protocol_plugin.h"
 #endif
 
+#include <string.h>
+
+static int read_request(const uint8_t *in, size_t size, nx_snell_request *out, size_t *consumed) {
+    if (!out || !consumed || (!in && size)) return NX_SNELL_INVALID;
+    if (size < 3) return NX_SNELL_MORE;
+    if (in[0] != 1) return NX_FILTER_VERSION;
+    const uint8_t cmd = in[1];
+    if (cmd != 0 && cmd != 1 && cmd != 5 && cmd != 6) return NX_SNELL_INVALID;
+    size_t pos = 3u + in[2];
+    if (size < pos) return NX_SNELL_MORE;
+    nx_snell_request req = {.client_id = in + 3, .client_size = in[2], .command = cmd};
+    if (cmd == 1 || cmd == 5) {
+        if (size == pos) return NX_SNELL_MORE;
+        req.host_size = in[pos++];
+        if (!req.host_size) return NX_SNELL_INVALID;
+        if (size - pos < req.host_size + 2) return NX_SNELL_MORE;
+        req.host = in + pos;
+        pos += req.host_size;
+        req.port = (uint16_t)((in[pos] << 8) | in[pos + 1]);
+        if (!req.port) return NX_SNELL_INVALID;
+        pos += 2;
+    }
+    *out = req;
+    *consumed = pos;
+    return NX_FILTER_OK;
+}
+
+static int write_request(const nx_snell_request *r, uint8_t *out, size_t cap, size_t *written) {
+    if (!r || !out || !written || r->client_size > 255 || (r->client_size && !r->client_id))
+        return NX_SNELL_INVALID;
+    const int connect = r->command == 1 || r->command == 5;
+    if (connect ? (!r->host || !r->host_size || r->host_size > 255 || !r->port)
+                : (r->command != 0 && r->command != 6)) return NX_SNELL_INVALID;
+    size_t pos = 3 + r->client_size;
+    if (cap < pos + (connect ? 3 + r->host_size : 0)) return NX_FILTER_LENGTH;
+    out[0] = 1;
+    out[1] = r->command;
+    out[2] = (uint8_t)r->client_size;
+    if (r->client_size) memcpy(out + 3, r->client_id, r->client_size);
+    if (connect) {
+        out[pos++] = (uint8_t)r->host_size;
+        memcpy(out + pos, r->host, r->host_size);
+        pos += r->host_size;
+        out[pos++] = (uint8_t)(r->port >> 8);
+        out[pos++] = (uint8_t)r->port;
+    }
+    *written = pos;
+    return NX_FILTER_OK;
+}
+
+static int read_packet(const uint8_t *in, size_t size, int request, nx_snell_packet *out) {
+    if (!in || !out || (request != 0 && request != 1)) return NX_SNELL_INVALID;
+    if (!size || size > UINT16_MAX) return NX_FILTER_LENGTH;
+    size_t pos = 0;
+    if (request && in[pos++] != 1) return NX_SNELL_INVALID;
+    if (pos == size) return NX_FILTER_LENGTH;
+    uint8_t family = 0;
+    size_t length;
+    if (request && in[pos]) {
+        length = in[pos++];
+    } else {
+        if (request && ++pos == size) return NX_FILTER_LENGTH;
+        family = in[pos++];
+        if (family != 4 && family != 6) return NX_SNELL_INVALID;
+        length = family == 4 ? 4 : 16;
+    }
+    if (size - pos < length + 2) return NX_FILTER_LENGTH;
+    const uint8_t *address = in + pos;
+    pos += length;
+    uint16_t port = (uint16_t)((in[pos] << 8) | in[pos + 1]);
+    if (!port) return NX_SNELL_INVALID;
+    pos += 2;
+    *out = (nx_snell_packet){address, in + pos, length, size - pos, port, family};
+    return NX_FILTER_OK;
+}
+
+static int write_packet(const nx_snell_packet *p, int request, uint8_t *out, size_t cap, size_t *written) {
+    if (!p || !out || !written || (request != 0 && request != 1) ||
+        !p->address || !p->port || (p->payload_size && !p->payload)) return NX_SNELL_INVALID;
+    size_t n = p->address_size;
+    switch (p->family) {
+    case 0: if (!request || !n || n > 255) return NX_SNELL_INVALID; break;
+    case 4: if (n != 4) return NX_SNELL_INVALID; break;
+    case 6: if (n != 16) return NX_SNELL_INVALID; break;
+    default: return NX_SNELL_INVALID;
+    }
+    size_t header = n + (request ? (p->family ? 5u : 4u) : 3u);
+    if (cap < header || p->payload_size > cap - header || p->payload_size > UINT16_MAX - header)
+        return NX_FILTER_LENGTH;
+    size_t pos = 0;
+    if (request) {
+        out[pos++] = 1;
+        out[pos++] = p->family ? 0 : (uint8_t)n;
+    }
+    if (p->family) out[pos++] = p->family;
+    memcpy(out + pos, p->address, n);
+    pos += n;
+    out[pos++] = (uint8_t)(p->port >> 8);
+    out[pos++] = (uint8_t)p->port;
+    if (p->payload_size) memcpy(out + pos, p->payload, p->payload_size);
+    *written = pos + p->payload_size;
+    return NX_FILTER_OK;
+}
+
 static int visible(const char *s, size_t limit) {
     if (!s) return 1;
     for (; *s; ++s) {
@@ -124,7 +228,10 @@ const nx_protocol_v3 *nx_builtin_snell(void) {
 NX_PROTOCOL_EXPORT const nx_protocol_v3 *nexus_protocol(void) {
 #endif
     static const nx_snell_filter ops = { write_header, read_header, finish, resume };
-    static const nx_filter_v1 filter = { NX_FILTER_ABI, sizeof(nx_filter_v1), "snell", &ops, NULL, prepare };
+    static const nx_snell_wire_v1 wire = {
+        NX_SNELL_WIRE_ABI, sizeof(nx_snell_wire_v1), read_request, write_request, read_packet, write_packet
+    };
+    static const nx_filter_v1 filter = { NX_FILTER_ABI, sizeof(nx_filter_v1), "snell", &ops, NULL, prepare, &wire };
     static const nx_protocol_v3 api = {
 #ifdef NEXUS_PROTOCOL_MODULES
         .resource = &nx_snell_resource,

@@ -93,12 +93,43 @@ typedef struct nx_snell_plan {
 } nx_snell_plan;
 typedef const char *(*nx_snell_prepare)(const nx_snell_options *, nx_snell_plan *);
 
+/* The decoded spans borrow the authenticated plaintext. No input is retained.
+   Writers require non-overlapping storage. Failure leaves outputs unchanged.
+   Only the request reader can return MORE, for a header split across records. */
+#define NX_SNELL_WIRE_ABI 1u
+#define NX_SNELL_MORE 1
+#define NX_SNELL_INVALID (-5)
+typedef struct nx_snell_request {
+    const uint8_t *client_id, *host;
+    size_t client_size, host_size;
+    uint16_t port;
+    uint8_t command;
+} nx_snell_request;
+
+typedef struct nx_snell_packet {
+    const uint8_t *address, *payload;
+    size_t address_size, payload_size;
+    uint16_t port;
+    uint8_t family; /* 0 domain (request only), 4 IPv4, 6 IPv6 */
+} nx_snell_packet;
+
+typedef struct nx_snell_wire_v1 {
+    uint32_t version, size;
+    int (*read_request)(const uint8_t *, size_t, nx_snell_request *, size_t *consumed);
+    int (*write_request)(const nx_snell_request *, uint8_t *, size_t capacity, size_t *written);
+    /* One packet per plaintext record. request is 1 for client to server,
+       0 for server to client. Capacity includes all packet headers. */
+    int (*read_packet)(const uint8_t *, size_t, int request, nx_snell_packet *);
+    int (*write_packet)(const nx_snell_packet *, int request, uint8_t *, size_t capacity, size_t *written);
+} nx_snell_wire_v1;
+
 typedef struct nx_filter_v1 {
     uint32_t version, size;
     const char *name;
     const nx_snell_filter *snell;
     const nx_shadowtls_filter *shadowtls;
     nx_snell_prepare prepare_snell;
+    const nx_snell_wire_v1 *snell_wire;
 } nx_filter_v1;
 
 static inline int nx_filter_valid(const nx_filter_v1 *api) {
@@ -113,6 +144,14 @@ static inline nx_snell_prepare nx_snell_planner(const nx_filter_v1 *api) {
     return nx_filter_valid(api) && api->snell &&
            api->size >= offsetof(nx_filter_v1, prepare_snell) + sizeof(api->prepare_snell)
         ? api->prepare_snell : NULL;
+}
+static inline const nx_snell_wire_v1 *nx_snell_wire(const nx_filter_v1 *api) {
+    if (!nx_filter_valid(api) || !api->snell ||
+        api->size < offsetof(nx_filter_v1, snell_wire) + sizeof(api->snell_wire)) return NULL;
+    const nx_snell_wire_v1 *w = api->snell_wire;
+    return w && w->version == NX_SNELL_WIRE_ABI &&
+           w->size >= offsetof(nx_snell_wire_v1, write_packet) + sizeof(w->write_packet) &&
+           w->read_request && w->write_request && w->read_packet && w->write_packet ? w : NULL;
 }
 #ifdef __cplusplus
 }

@@ -15,14 +15,8 @@ export namespace snell {
       ->capy::task<std::expected<Record<Cipher>,IoError>> {
         struct Guard{Socket& s;bool done=false;~Guard(){if(!done)s.cancel();}} guard{socket};
         if(std::chrono::steady_clock::now()>=deadline)co_return std::unexpected(IoError::timeout);
-        auto plain=encode_request(request);if(!plain)co_return std::unexpected(IoError::record);
+        auto plain=encode_request(request,early,max_payload);if(!plain)co_return std::unexpected(IoError::record);
         struct ErasePlain {Bytes& bytes;~ErasePlain(){crypto::cleanse(bytes);}} erase_plain{*plain};
-        if(early.size()>max_payload-plain->size())co_return std::unexpected(IoError::record);
-        if(!early.empty()){
-            Bytes expanded;expanded.reserve(plain->size()+early.size());
-            expanded.insert(expanded.end(),plain->begin(),plain->end());expanded.insert(expanded.end(),early.begin(),early.end());
-            crypto::cleanse(*plain);*plain=std::move(expanded);
-        }
         std::array<std::uint8_t,16> salt{};std::array<std::uint8_t,1> choice{};
         if(!crypto::random_bytes(salt)||!crypto::random_bytes(choice))co_return std::unexpected(IoError::record);
         auto key=Key::derive(psk,salt);if(!key)co_return std::unexpected(IoError::record);Record<Cipher> writer{Cipher(std::move(*key))};

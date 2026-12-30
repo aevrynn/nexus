@@ -33,6 +33,17 @@ int main() {
         auto decoded=u::parse_packet(false,{},packet);
         if (decoded.status!=u::Status::accepted || decoded.consumed!=packet.size() || decoded.destination!=parsed.request.destination || !std::ranges::equal(decoded.payload,hex("deadbeef"))) return 5;
         auto built=u::encode_packet(false,decoded.destination,decoded.payload); if (!built || *built!=packet) return 6;
+        net::DatagramOutputFrame output;
+        Bytes result(packet.size());
+        for (std::size_t split=1; split<=packet.size(); ++split) {
+            auto written=output.deliver(decoded.destination,decoded.payload,std::span(result).first(split));
+            if (!written || *written!=split || output.pending()!=(split<packet.size())) return 51;
+            if (output.pending() && output.deliver(decoded.destination,decoded.payload,result)) return 52;
+            for (auto i=split; i<packet.size(); ++i)
+                if (output.drain(std::span(result).subspan(i,1))!=1) return 53;
+            if (output.pending() || output.drain(result) || result!=packet) return 54;
+            std::ranges::fill(result,0);
+        }
         packet.insert(packet.end(),{0,0,0xff});
         decoded=u::parse_packet(false,{},packet); if (decoded.consumed!=packet.size()-3) return 7;
         auto connected=u::encode_packet(true,parsed.request.destination,hex("deadbeef"));

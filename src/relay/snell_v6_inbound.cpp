@@ -44,8 +44,8 @@ namespace relay::snell_detail {
                 PacketState(Socket& s, Reader r, Writer w) : packets(s, std::move(r), std::move(w), false) {}
                 auto cancel() noexcept -> void { packets.cancel(); }
                 auto receive(Clock::time_point dl) { return packets.receive(dl); }
-                auto send(snell::Packet const& p, Clock::time_point dl) -> capy::task<bool> {
-                    co_return bool(co_await packets.send(p, dl));
+                auto send(snell::Packet p, Clock::time_point dl) {
+                    return packets.send(p, dl);
                 }
             };
 
@@ -81,9 +81,9 @@ namespace relay::snell_detail {
                 co_return bool(co_await profile.owner.reply_tunnel_reuse(sock, *writer, {}, dl));
             }
 
-            static auto parse_early_packet(snell::Bytes const& early) -> std::optional<std::optional<snell::Packet>> {
+            static auto parse_early_packet(snell::Bytes& early) -> std::optional<std::optional<snell::ReceivedPacket>> {
                 if (!early.empty()) return std::nullopt;
-                return std::optional<snell::Packet>{};
+                return std::optional<snell::ReceivedPacket>{};
             }
 
             static auto receive_next(Socket& sock, Profile& profile, Reader& reader, Session& session,

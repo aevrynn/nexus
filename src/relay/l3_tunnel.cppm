@@ -50,8 +50,7 @@ namespace relay::l3_detail {
         DnsSlot dns_;
         std::shared_ptr<L3Mux::TcpFlow> tcp_;
         std::shared_ptr<L3Mux::UdpFlow> udp_;
-        std::vector<std::uint8_t> rx_buf_;
-        std::size_t rx_off_ = 0;
+        net::DatagramOutputFrame datagram_;
         bool relay_local_ = true;
         bool canceled_ = false;
 
@@ -135,13 +134,10 @@ namespace relay::l3_detail {
                 for (;;) {
                     if (canceled_ || session_.closed || flow->closed || host_->stopped)
                         co_return std::unexpected("IP tunnel UDP closed");
-                    if (rx_off_ < rx_buf_.size()) {
-                        auto n = std::min(out.size(), rx_buf_.size() - rx_off_);
-                        std::copy_n(rx_buf_.begin() + static_cast<std::ptrdiff_t>(rx_off_), n, out.begin());
-                        rx_off_ += n;
-                        if (rx_off_ == rx_buf_.size()) { rx_buf_.clear(); rx_off_ = 0; }
+                    if (out.empty()) co_return std::size_t{};
+                    if (datagram_.pending()) {
                         session_.touched = Clock::now();
-                        co_return n;
+                        co_return datagram_.drain(out);
                     }
                     if (!flow->rx_queue.empty()) {
                         auto dg = std::move(flow->rx_queue.front());
@@ -151,10 +147,9 @@ namespace relay::l3_detail {
                         pa.length = dg.is_v6 ? 16 : 4;
                         pa.port = dg.source_port;
                         std::copy_n(dg.source.begin(), pa.length, pa.bytes.begin());
-                        if (net::encode_datagram_into(rx_buf_, {}, pa, dg.payload)) {
-                            rx_off_ = 0;
-                        } else {
-                            rx_buf_.clear(); rx_off_ = 0;
+                        if (auto written = datagram_.deliver(pa, dg.payload, out)) {
+                            session_.touched = Clock::now();
+                            co_return *written;
                         }
                         continue;
                     }

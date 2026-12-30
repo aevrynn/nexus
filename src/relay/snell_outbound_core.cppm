@@ -52,8 +52,7 @@ namespace relay::snell_detail {
         bool local_;
         std::optional<Stream> stream_;
         PacketState packets_;
-        std::vector<std::uint8_t> packet_output_;
-        std::size_t packet_offset_ = 0;
+        PacketOutput packet_output_;
         bool upload_started_ = false, download_started_ = false;
     public:
         SnellRelayCore(Session& session, Socket& socket, Profile const& profile, bool local)
@@ -83,7 +82,7 @@ namespace relay::snell_detail {
                 if (!packet) { cancel(); co_return false; }
                 auto sent = co_await packets_.send(*packet, Clock::now() + 300s);
                 if (sent) session_.touched = Clock::now();
-                co_return sent;
+                co_return bool(sent);
             }
             if (!stream_) co_return false;
             auto ok = co_await stream_->send(data, Clock::now() + 300s);
@@ -93,19 +92,16 @@ namespace relay::snell_detail {
         auto read(std::span<std::uint8_t> data) -> capy::task<std::expected<std::size_t, std::string>> {
             if (packets_.active()) {
                 if (data.empty()) co_return std::unexpected(std::string("empty ") + Traits::kLabel + " packet output buffer");
-                if (packet_offset_ == packet_output_.size()) {
-                    auto packet = co_await packets_.receive(Clock::now() + 300s);
-                    if (!packet) co_return std::unexpected(std::string(Traits::kLabel) + " packet read failed");
-                    auto framed = snell_packet_to_frame(*packet, false);
-                    if (!framed) { cancel(); co_return std::unexpected(framed.error()); }
-                    packet_output_ = std::move(*framed);
-                    packet_offset_ = 0;
+                if (packet_output_.pending()) {
+                    session_.touched = Clock::now();
+                    co_return packet_output_.drain(data);
                 }
-                auto n = std::min(data.size(), packet_output_.size() - packet_offset_);
-                std::ranges::copy(std::span(packet_output_).subspan(packet_offset_, n), data.begin());
-                packet_offset_ += n;
-                session_.touched = Clock::now();
-                co_return n;
+                auto packet = co_await packets_.receive(Clock::now() + 300s);
+                if (!packet) co_return std::unexpected(std::string(Traits::kLabel) + " packet read failed");
+                auto result = packet_output_.deliver(*packet, data);
+                if (!result) cancel();
+                else session_.touched = Clock::now();
+                co_return result;
             }
             if (!stream_) co_return std::unexpected(std::string(Traits::kLabel) + " stream not started");
             auto const read_timeout = stream_->reply_pending()

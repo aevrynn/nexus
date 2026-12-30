@@ -11,53 +11,6 @@ import capy;
 import corosio;
 
 export namespace snell::v6 {
-    enum class RequestParseState { complete, incomplete, invalid };
-
-    // Matches snell-server v6.0.0b4 request framing:
-    // - CommandPing (0x00) carries optional client-id (id_len=0 is a 3-byte ping).
-    // - CommandConnect (0x01) / CommandConnectV2 (0x05) carry client-id + host + u16be port.
-    // - CommandUDP (0x06) carries client-id only.
-    [[nodiscard]] inline auto inspect_request(View b) noexcept -> RequestParseState {
-        if (b.size() < 3) return RequestParseState::incomplete;
-        if (b[0] != 1) return RequestParseState::invalid;
-        auto const cmd = b[1];
-        if (cmd != 0 && cmd != 1 && cmd != 5 && cmd != 6) return RequestParseState::invalid;
-        auto const id_len = static_cast<std::size_t>(b[2]);
-        if (b.size() < 3 + id_len) return RequestParseState::incomplete;
-        if (cmd == 0 || cmd == 6) return RequestParseState::complete;
-        std::size_t pos = 3 + id_len;
-        if (pos == b.size()) return RequestParseState::incomplete;
-        auto const host_len = static_cast<std::size_t>(b[pos++]);
-        if (host_len == 0) return RequestParseState::invalid;
-        if (b.size() - pos < host_len + 2) return RequestParseState::incomplete;
-        auto const port = static_cast<std::uint16_t>((static_cast<unsigned>(b[pos + host_len]) << 8) | b[pos + host_len + 1]);
-        if (port == 0) return RequestParseState::invalid;
-        return RequestParseState::complete;
-    }
-
-    [[nodiscard]] inline auto parse_request(View b) -> std::expected<ParsedRequest, Error> {
-        if (b.size() < 3) return std::unexpected(Error::invalid_request);
-        if (b[0] != 1) return std::unexpected(Error::bad_version);
-        auto const cmd = b[1];
-        if (cmd != 0 && cmd != 1 && cmd != 5 && cmd != 6) return std::unexpected(Error::invalid_request);
-        auto const id_len = static_cast<std::size_t>(b[2]);
-        if (b.size() < 3 + id_len) return std::unexpected(Error::invalid_request);
-        Request req{cmd, {}, {}, 0};
-        std::size_t pos = 3 + id_len;
-        if (cmd == 1 || cmd == 5) {
-            if (pos == b.size()) return std::unexpected(Error::invalid_request);
-            auto const host_len = static_cast<std::size_t>(b[pos++]);
-            if (host_len == 0 || b.size() - pos < host_len + 2) return std::unexpected(Error::invalid_request);
-            req.host.assign(reinterpret_cast<char const*>(b.data() + pos), host_len);
-            pos += host_len;
-            req.port = static_cast<std::uint16_t>((static_cast<unsigned>(b[pos]) << 8) | b[pos + 1]);
-            pos += 2;
-            if (req.port == 0) return std::unexpected(Error::invalid_request);
-        }
-        req.client_id.assign(b.begin() + 3, b.begin() + static_cast<std::ptrdiff_t>(3 + id_len));
-        return ParsedRequest{std::move(req), pos};
-    }
-
     [[nodiscard]] inline auto parse_reply(View record) -> std::expected<Bytes, ReplyError> {
         if (record.empty()) return std::unexpected(ReplyError(IoError::record));
         if (record[0] == 2) {
@@ -130,16 +83,6 @@ export namespace snell::v6 {
         if (!writer.encode_stream(payload, current_unix_seconds(), wire))
             co_return std::unexpected(IoError::record);
         if (wire.empty()) co_return std::expected<void, IoError>{};
-        co_return co_await write_exact(socket, wire, deadline);
-    }
-
-    template<class Socket>
-    auto send_packet(Socket& socket, RecordWriter& writer, View datagram, Deadline deadline)
-        -> capy::task<std::expected<void, IoError>> {
-        if (std::chrono::steady_clock::now() >= deadline) co_return std::unexpected(IoError::timeout);
-        Bytes wire;
-        if (!writer.encode_packet(datagram, current_unix_seconds(), wire))
-            co_return std::unexpected(IoError::record);
         co_return co_await write_exact(socket, wire, deadline);
     }
 
@@ -219,6 +162,7 @@ export namespace snell::v6 {
 
     // Async Snell v6 UDP packet session (supports full 0xffff-byte v6 datagrams).
     template<class Socket> class AsyncPacket {
+        Bytes frame_, wire_;
         Socket& socket_;
         RecordReader reader_;
         RecordWriter writer_;
@@ -240,26 +184,27 @@ export namespace snell::v6 {
             }
         }
 
-        auto send(Packet const& packet, Deadline deadline) -> capy::task<std::expected<void, IoError>> {
+        auto send(Packet packet, Deadline deadline) -> capy::task<std::expected<void, IoError>> {
             if (closed_ || writing_) co_return std::unexpected(IoError::state);
-            auto frame = encode_packet(packet, client_, max_payload);
-            if (!frame) co_return std::unexpected(IoError::record);
+            if (std::chrono::steady_clock::now() >= deadline) co_return std::unexpected(IoError::timeout);
+            if (!encode_packet(frame_, packet, client_, max_payload)) co_return std::unexpected(IoError::record);
             writing_ = true;
             struct Guard { AsyncPacket& p; bool done = false; ~Guard() { p.writing_ = false; if (!done) p.cancel(); } } guard{*this};
-            auto res = co_await send_packet(socket_, writer_, *frame, deadline);
+            if (!writer_.encode_packet(frame_, current_unix_seconds(), wire_)) co_return std::unexpected(IoError::record);
+            auto res = co_await write_exact(socket_, wire_, deadline);
             if (!res) co_return std::unexpected(res.error());
             guard.done = true;
             co_return std::expected<void, IoError>{};
         }
 
-        auto receive(Deadline deadline) -> capy::task<std::expected<Packet, IoError>> {
+        auto receive(Deadline deadline) -> capy::task<std::expected<ReceivedPacket, IoError>> {
             if (closed_ || reading_) co_return std::unexpected(IoError::state);
             reading_ = true;
             struct Guard { AsyncPacket& p; bool done = false; ~Guard() { p.reading_ = false; if (!done) p.cancel(); } } guard{*this};
             auto rec = co_await receive_record(socket_, reader_, {}, deadline);
             if (!rec) co_return std::unexpected(rec.error());
             if (rec->empty()) co_return std::unexpected(IoError::truncated);
-            auto packet = parse_packet(*rec, !client_, max_payload);
+            auto packet = parse_packet(std::move(*rec), !client_, max_payload);
             if (!packet) co_return std::unexpected(IoError::record);
             guard.done = true;
             co_return std::move(*packet);

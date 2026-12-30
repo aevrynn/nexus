@@ -16,6 +16,13 @@ export namespace snell {
         }();
         return ops;
     }
+    using WireRequest = nx_snell_request;
+    using WirePacket = nx_snell_packet;
+    inline auto wire_codec() noexcept -> nx_snell_wire_v1 const& {
+        static auto const* wire = nx_snell_wire(nx_builtin_snell()->filter);
+        return *wire;
+    }
+    inline constexpr int wire_more = NX_SNELL_MORE;
     enum class Error { invalid_length, bad_version, authentication, terminal, nonce_exhausted, invalid_request, crypto_failure };
     enum class Framing : std::uint32_t {
         legacy = NX_SNELL_LEGACY, shaped = NX_SNELL_SHAPED, unshaped = NX_SNELL_UNSHAPED, raw = NX_SNELL_RAW

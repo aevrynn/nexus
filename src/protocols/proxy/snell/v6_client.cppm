@@ -154,16 +154,8 @@ export namespace snell::v6 {
         auto encode_client_request(Request& request, View early) const -> std::expected<Bytes, IoError> {
             if (!request.client_id.empty()) return std::unexpected(IoError::state);
             if (auto user = credential_.user()) request.client_id.assign(user->begin(), user->end());
-            auto plain = encode_request(request);
+            auto plain = encode_request(request, early);
             if (!plain) return std::unexpected(IoError::record);
-            if (!early.empty()) {
-                Bytes expanded;
-                expanded.reserve(plain->size() + early.size());
-                expanded.insert(expanded.end(), plain->begin(), plain->end());
-                expanded.insert(expanded.end(), early.begin(), early.end());
-                crypto::cleanse(*plain);
-                *plain = std::move(expanded);
-            }
             return std::move(*plain);
         }
 

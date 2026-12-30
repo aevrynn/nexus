@@ -53,6 +53,40 @@ namespace net {
         address.port=static_cast<std::uint16_t>((std::uint16_t(input[size-2])<<8)|input[size-1]);
         return {DatagramStatus::accepted,size,address};
     }
+    namespace {
+        auto write_frame(std::uint8_t* out, DatagramFraming framing, ProxyAddress const& address,
+                         std::span<std::uint8_t const> payload) noexcept -> void {
+            std::size_t pos=0;
+            if (!framing.connected) pos+=write_proxy_address(out,address,framing.address);
+            out[pos++]=static_cast<std::uint8_t>(payload.size()>>8); out[pos++]=static_cast<std::uint8_t>(payload.size());
+            if (framing.crlf) { out[pos++]='\r'; out[pos++]='\n'; }
+            if (!payload.empty()) std::memcpy(out+pos,payload.data(),payload.size());
+        }
+    }
+
+    auto DatagramOutputFrame::drain(std::span<std::uint8_t> dst) noexcept -> std::size_t {
+        auto n = std::min(dst.size(), tail_.size() - offset_);
+        if (n) std::memcpy(dst.data(), tail_.data() + offset_, n);
+        offset_ += n;
+        return n;
+    }
+
+    auto DatagramOutputFrame::deliver(ProxyAddress const& address, std::span<std::uint8_t const> payload,
+                                      std::span<std::uint8_t> dst) -> std::expected<std::size_t, DatagramStatus> {
+        if (pending() || dst.empty()) return std::unexpected(DatagramStatus::invalid_frame);
+        if (!valid_proxy_address(address)) return std::unexpected(DatagramStatus::invalid_address);
+        if (payload.size() > 65535) return std::unexpected(DatagramStatus::too_large);
+        auto size = (address.family == ProxyAddressFamily::domain ? 6u : 5u) + address.length + payload.size();
+        if (size <= dst.size()) {
+            write_frame(dst.data(), {}, address, payload);
+            return size;
+        }
+        tail_.resize(size);
+        offset_ = 0;
+        write_frame(tail_.data(), {}, address, payload);
+        return drain(dst);
+    }
+
     auto encode_datagram_into(std::vector<std::uint8_t>& output,DatagramFraming framing,ProxyAddress const& address,
         std::span<std::uint8_t const> payload) -> std::expected<void,DatagramStatus> {
         if (framing.address==AddressWire::packetaddr) {
@@ -74,11 +108,7 @@ namespace net {
         auto total=addr_size+2+(framing.crlf ? 2 : 0)+payload.size();
         output.resize(total);
         auto* out=output.data();
-        std::size_t pos=0;
-        if (!framing.connected) pos+=write_proxy_address(out,address,framing.address);
-        out[pos++]=static_cast<std::uint8_t>(payload.size()>>8); out[pos++]=static_cast<std::uint8_t>(payload.size());
-        if (framing.crlf) { out[pos++]='\r'; out[pos++]='\n'; }
-        if (!payload.empty()) std::memcpy(out+pos,payload.data(),payload.size());
+        write_frame(out, framing, address, payload);
         return {};
     }
     auto encode_datagram(DatagramFraming framing,ProxyAddress const& address,std::span<std::uint8_t const> payload)

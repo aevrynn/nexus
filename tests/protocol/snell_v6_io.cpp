@@ -239,10 +239,13 @@ namespace {
         for (std::size_t i = 0; i < large_dgram.size(); ++i)
             large_dgram[i] = static_cast<std::uint8_t>((i * 19u + 3u) & 0xffu);
 
+        auto domain = to_bytes("dns.example"), query = to_bytes("query-domain"), quic = to_bytes("quic-v6");
+        std::array<std::uint8_t, 4> ipv4{1,1,1,1}, reply{8,8,8,8};
+        std::array<std::uint8_t, 16> ipv6{0x20,0x01,0x48,0x60,0,0,0,0,0,0,0,0,0,0,0x88,0x88};
         std::array<snell::Packet, 3> reqs{
-            snell::Packet{{snell::AddressKind::domain, to_bytes("dns.example"), 53}, to_bytes("query-domain")},
-            snell::Packet{{snell::AddressKind::ipv4, {1, 1, 1, 1}, 53}, large_dgram},
-            snell::Packet{{snell::AddressKind::ipv6, {0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88, 0x88}, 443}, to_bytes("quic-v6")},
+            snell::Packet{{snell::AddressKind::domain, domain, 53}, query},
+            snell::Packet{{snell::AddressKind::ipv4, ipv4, 53}, large_dgram},
+            snell::Packet{{snell::AddressKind::ipv6, ipv6, 443}, quic},
         };
 
         bool srv_ok = false, cli_ok = false;
@@ -255,10 +258,10 @@ namespace {
             for (std::size_t i = 0; i < reqs.size(); ++i) {
                 auto got = co_await pkt.receive(dl);
                 if (!got || got->address.kind != reqs[i].address.kind || got->address.port != reqs[i].address.port ||
-                    got->address.value != reqs[i].address.value || got->payload != reqs[i].payload) co_return;
+                    !std::ranges::equal(got->address.value, reqs[i].address.value) || !std::ranges::equal(got->payload, reqs[i].payload)) co_return;
                 snell::Packet rep{
                     {i == 2 ? snell::AddressKind::ipv6 : snell::AddressKind::ipv4,
-                     i == 2 ? reqs[2].address.value : snell::Bytes{8, 8, 8, 8}, reqs[i].address.port},
+                     i == 2 ? reqs[2].address.value : snell::View(reply), reqs[i].address.port},
                     got->payload};
                 if (!co_await pkt.send(rep, dl)) co_return;
             }
@@ -271,9 +274,9 @@ namespace {
             for (std::size_t i = 0; i < reqs.size(); ++i) {
                 if (!co_await pkt.send(reqs[i], dl)) co_return;
                 auto rep = co_await pkt.receive(dl);
-                if (!rep || rep->payload != reqs[i].payload || rep->address.port != reqs[i].address.port) co_return;
+                if (!rep || !std::ranges::equal(rep->payload, reqs[i].payload) || rep->address.port != reqs[i].address.port) co_return;
                 if (i == 2 && rep->address.kind != snell::AddressKind::ipv6) co_return;
-                if (i != 2 && (rep->address.kind != snell::AddressKind::ipv4 || rep->address.value != snell::Bytes{8, 8, 8, 8}))
+                if (i != 2 && (rep->address.kind != snell::AddressKind::ipv4 || !std::ranges::equal(rep->address.value, reply)))
                     co_return;
             }
             cli_ok = true;
@@ -524,6 +527,22 @@ namespace {
     auto run_all(io::io_context& ctx, bool& ok) -> capy::task<> {
         ok = false;
         if (!snell::filter_codec()) co_return;
+        {
+            snell::Bytes payload(65535 - 9, 0x7c), wire;
+            std::array<std::uint8_t, 4> ip{127,0,0,1};
+            snell::Packet p{{snell::AddressKind::ipv4, ip, 53}, payload};
+            if (snell::encode_packet(wire, p, true) ||
+                !snell::encode_packet(wire, p, true, 65535) || wire.size() != 65535) co_return;
+            auto* start = wire.data();
+            auto packet = snell::parse_packet(std::move(wire), true, 65535);
+            if (!packet) co_return;
+            auto moved = std::move(*packet);
+            if (moved.record.data() != start || moved.payload.data() != start + 9 ||
+                !std::ranges::equal(moved.payload, payload)) co_return;
+            payload.push_back(1);
+            p.payload = payload;
+            if (snell::encode_packet(wire, p, true, 65535)) co_return;
+        }
         snell::RecordState state;
         std::array<std::uint8_t, 7> head{4, 0, 0, 0, 8, 0, 0};
         if (!state.read(snell::Framing::shaped, head.data()) || state.body_size() != 8 || state.resume() ||

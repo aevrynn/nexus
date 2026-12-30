@@ -184,15 +184,15 @@ export namespace snell::v6 {
             struct CleansePlain { Bytes& b; ~CleansePlain() { crypto::cleanse(b); } } cleanse_plain{plain};
 
             // Large userkey + host requests can exceed a shaped profile's first_record_cap (>=256B).
-            while (inspect_request(plain) == RequestParseState::incomplete && plain.size() < max_request_header_bytes) {
+            auto parsed = snell::parse_request(plain);
+            while (!parsed && parsed.error() == RequestError::incomplete && plain.size() < max_request_header_bytes) {
                 auto cont = co_await receive_record_detailed(socket, reader, credential_.psk(), deadline);
                 if (!cont) co_return std::unexpected(map_record_io_to_start(cont.error()));
                 if (cont->empty()) co_return std::unexpected(StartError::request);
                 plain.insert(plain.end(), cont->begin(), cont->end());
                 crypto::cleanse(*cont);
+                parsed = snell::parse_request(plain);
             }
-
-            auto parsed = parse_request(plain);
             if (!parsed) co_return std::unexpected(StartError::request);
             struct CleanseId { Request& req; ~CleanseId() { crypto::cleanse(req.client_id); } } cleanse_id{parsed->request};
 
