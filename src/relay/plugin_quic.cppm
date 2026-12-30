@@ -36,9 +36,9 @@ namespace relay::plugin::quic_host {
     }
     struct Verify {
         tls::ClientProfile const& profile;
+        std::optional<platform::IpAddress> ip;
         auto operator()(std::span<Bytes const> chain) const -> std::expected<void, tls::CertificateTrustError> {
             auto const& name = profile.server_name;
-            auto ip = platform::parse_ip_address(name);
             auto identity = ip ? ip->view() : Bytes(reinterpret_cast<std::uint8_t const*>(name.data()), name.size());
             return tls::verify_server_certificate_chain(chain, profile.anchors,
                 ip ? tls::PeerNameKind::ip : tls::PeerNameKind::dns, identity,
@@ -67,18 +67,24 @@ namespace relay::plugin::quic_host {
         }
     };
 
+    struct Session;
+    using Sessions = std::map<std::uint64_t, std::unique_ptr<Session>>;
     struct Listener {
         quic::CidRegistry<0, quic::server_cid_slots> ids;
-        std::vector<std::uint64_t> handles;
+        // Null until admission commits. CID lifetime is tied to the stable
+        // map node, avoiding a second tree lookup per shared-port packet.
+        std::vector<Sessions::value_type const*> handles;
     };
     struct Registration {
         Listener* listener = nullptr;
         quic::SessionHandle owner{};
-        ~Registration() { if (listener) (void)listener->ids.release(owner); }
+        ~Registration() {
+            if (!listener) return;
+            if (owner.slot < listener->handles.size()) listener->handles[owner.slot] = nullptr;
+            (void)listener->ids.release(owner);
+        }
     };
 
-    struct Session;
-    using Sessions = std::map<std::uint64_t, std::unique_ptr<Session>>;
     using Pool = std::multimap<std::uint64_t, Sessions::iterator>;
 
     struct Session {
@@ -112,23 +118,23 @@ namespace relay::plugin::quic_host {
             h3_alpn = p.alpn.front() == "h3";
             std::array<std::string_view, 1> protocols{p.alpn.front()};
             std::optional<std::string_view> sni;
-            if (!platform::parse_ip_address(p.server_name)) sni = p.server_name;
+            auto ip = platform::parse_ip_address(p.server_name);
+            if (!ip) sni = p.server_name;
             auto config = tls::make_profile_fingerprint_config(identity.fingerprint(), p.key_share,
                 p.hybrid_only, tls::HandshakeTransport::quic);
             auto hello = tls::make_fingerprint_hello(sni, protocols, config, tls::HandshakeTransport::quic, Bytes{}, {}, false);
             if (!hello) return false;
-            handshake.emplace(std::in_place_type<Handshake::Outgoing>, std::move(hello->hello), hello->initial_groups(), Verify{p}, protocols.front());
+            handshake.emplace(std::in_place_type<Handshake::Outgoing>, std::move(hello->hello), hello->initial_groups(), Verify{p, ip}, protocols.front());
             return initialize(options, nullptr);
         }
 
         auto accept(QuicServerIdentity const& identity, quic::TransportOptions const& options,
-                    Listener& listener, n::ngtcp2_pkt_hd const& initial, std::uint64_t handle) -> bool {
+                    Listener& listener, n::ngtcp2_pkt_hd const& initial) -> bool {
             auto owner = listener.ids.reserve();
             if (!owner) return false;
             registration.listener = &listener;
             registration.owner = *owner;
             if (listener.handles.size() <= owner->slot) listener.handles.resize(std::size_t{owner->slot} + 1);
-            listener.handles[owner->slot] = handle;
             if (!listener.ids.insert(*owner, {initial.dcid.data, initial.dcid.datalen})) return false;
             h3_alpn = identity.alpn == "h3";
             handshake.emplace(std::in_place_type<quic::TlsServer>, identity.credential, identity.alpn);
@@ -439,12 +445,11 @@ namespace relay::plugin::quic_host {
             if (n::ngtcp2_pkt_decode_version_cid(&parsed, packet.data(), packet.size(), 8)) return 0;
             if (listener) {
                 if (auto known = listener->ids.find({parsed.dcid, parsed.dcidlen})) {
-                    auto handle = listener->handles[known->slot];
-                    auto it = sessions.find(handle);
-                    if (it == sessions.end() || it->second->closing || it->second->failed) return 0;
+                    auto* it = listener->handles[known->slot];
+                    if (!it || it->second->closing || it->second->failed) return 0;
                     auto const& path = it->second->path.native();
                     return quic::EndpointPath::endpoint(path.local) == local &&
-                           quic::EndpointPath::endpoint(path.remote) == peer ? handle : 0;
+                           quic::EndpointPath::endpoint(path.remote) == peer ? it->first : 0;
                 }
             }
             n::ngtcp2_pkt_hd initial{};
@@ -456,8 +461,9 @@ namespace relay::plugin::quic_host {
             if (!lease) return 0;
             if (!listener) listener = std::make_unique<Listener>();
             auto session = std::make_unique<Session>(std::move(*lease), local, peer, event, user, opts.native_bytes);
-            if (!session->accept(identity, opts, *listener, initial, next)) return 0;
-            sessions.emplace(next, std::move(session));
+            if (!session->accept(identity, opts, *listener, initial)) return 0;
+            auto slot = session->registration.owner.slot;
+            listener->handles[slot] = std::addressof(*sessions.emplace_hint(sessions.end(), next, std::move(session)));
             created = 1;
             return next++;
         }
@@ -472,7 +478,7 @@ namespace relay::plugin::quic_host {
             if (!lease) return 0;
             auto client = std::make_unique<Session>(std::move(*lease), local, peer, event, user, opts.native_bytes);
             if (!client->start(identity.tls, opts)) return 0;
-            sessions.emplace(next, std::move(client));
+            sessions.emplace_hint(sessions.end(), next, std::move(client));
             return next++;
         }
         auto step(std::uint64_t id, nx_quic_op* ops, std::size_t count, std::uint32_t* delay) noexcept -> bool {

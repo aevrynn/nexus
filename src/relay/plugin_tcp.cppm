@@ -29,7 +29,7 @@ import tls.client_handshake_io;
 import tls.corosio_client;
 import tls.byte_stream;
 import tls.encrypted_extensions;
-import platform.wall_clock;
+import :transport_helpers;
 #endif
 
 namespace relay::plugin::tcp {
@@ -59,17 +59,11 @@ namespace relay::plugin::tcp {
 
         auto start(Session& s, tls::ShapedClientProfile const& profile, udp::Deadline deadline)
             -> capy::task<std::error_code> {
-            using namespace std::chrono;
-            auto start = duration_cast<milliseconds>(Clock::now().time_since_epoch()).count();
-            auto end = duration_cast<milliseconds>(deadline.time_since_epoch()).count();
-            auto wall = platform::calibrated_wall_seconds();
-            if (start < 0 || end <= start) co_return std::make_error_code(std::errc::timed_out);
-            if (wall < 0 || s.direct_shaping_pending()) co_return std::make_error_code(std::errc::invalid_argument);
-            auto handshake = profile.handshake(static_cast<std::uint64_t>(start), static_cast<std::uint64_t>(end), wall);
-            if (!handshake) co_return std::make_error_code(std::errc::protocol_error);
+            if (s.direct_shaping_pending()) co_return std::make_error_code(
+                Clock::now() >= deadline ? std::errc::timed_out : std::errc::invalid_argument);
             if (s.tunnel) socket.bind(lower.emplace(s.tunnel));
             else socket.bind(s.target);
-            client.emplace(socket, std::move(*handshake));
+            if (auto ec = transport_detail::prepare_client(client, socket, profile, deadline)) co_return ec;
             auto result = co_await client->start();
             if (!result || s.closed || !client->application()) {
                 if (Clock::now() >= deadline || (!result && result.error() == tls::detail::AsyncHandshakeError::timeout))

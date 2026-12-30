@@ -105,31 +105,8 @@ namespace relay {
                 auto* application=connector_.application();
                 if (!application) co_return TunnelConnectResult::failed;
                 trojan::Request request;
-                request.command=packets ? trojan::Command::udp : trojan::Command::tcp;
-                auto& address=request.destination;
-                if (packets) {
-                    if (packet_peer && packet_peer->port != 0 && packet_peer->length > 0 && packet_peer->length <= address.bytes.size()) {
-                        address.family = packet_peer->family == net::ProxyAddressFamily::ipv4 ? trojan::Family::ipv4
-                            : packet_peer->family == net::ProxyAddressFamily::ipv6 ? trojan::Family::ipv6
-                            : trojan::Family::domain;
-                        address.length = packet_peer->length;
-                        address.port = packet_peer->port;
-                        std::copy_n(packet_peer->bytes.begin(), packet_peer->length, address.bytes.begin());
-                    } else { address.family=trojan::Family::ipv4; address.length=4; }
-                } else {
-                    address.port=endpoint.port();
-                    if (!domain.empty()) {
-                        if (domain.size() > address.bytes.size()) co_return TunnelConnectResult::failed;
-                        address.family=trojan::Family::domain; address.length=static_cast<std::uint8_t>(domain.size());
-                        std::ranges::copy(domain,address.bytes.begin());
-                    } else if (endpoint.address().is_v4()) {
-                        address.family=trojan::Family::ipv4; address.length=4;
-                        auto bytes=endpoint.address().to_v4().to_bytes(); std::ranges::copy(bytes,address.bytes.begin());
-                    } else {
-                        address.family=trojan::Family::ipv6; address.length=16;
-                        auto bytes=endpoint.address().to_v6().to_bytes(); std::ranges::copy(bytes,address.bytes.begin());
-                    }
-                }
+                if (!trojan_detail::prepare_request(request, endpoint, packets, domain, packet_peer))
+                    co_return TunnelConnectResult::failed;
 #ifdef NEXUS_ENABLE_KTLS
                 if (!profile_.transport) (void)application->try_enable_ktls();
 #endif

@@ -1,4 +1,4 @@
-// Private transport helpers shared by Trojan and AnyTLS (WS / HTTPUpgrade / gRPC).
+// Relay transports share TLS setup, HTTP upgrades and gRPC stream adaptation.
 module relay:transport_helpers;
 import std;
 import httpupgrade;
@@ -7,12 +7,39 @@ import grpc.headers;
 import grpc.session;
 import grpc.multiplex;
 import platform.ip_address;
+#ifdef NEXUS_PLUGIN_TLS
+import platform.wall_clock;
+import net.unified_stream;
+import tls.corosio_client;
+import tls.client_handshake_io;
+import tls.profiles;
+import quic.ech_config;
+#endif
 import tls.byte_stream;
 import capy;
 import :types;
 import :session_interface;
 
 namespace relay::transport_detail {
+#ifdef NEXUS_PLUGIN_TLS
+    // Build the temporary handshake outside the suspended dial frame. Each
+    // connection still has its own randomness and absolute handshake deadline.
+    inline auto prepare_client(std::optional<tls::detail::ClientConnection<net::UnifiedStreamSocket>>& client,
+                        net::UnifiedStreamSocket& socket,
+                        tls::ShapedClientProfile const& profile, Clock::time_point deadline,
+                        quic::EchConfig const* ech = nullptr) -> std::error_code {
+        using namespace std::chrono;
+        auto now = duration_cast<milliseconds>(Clock::now().time_since_epoch()).count();
+        auto end = duration_cast<milliseconds>(deadline.time_since_epoch()).count();
+        if (now < 0 || end <= now) return std::make_error_code(std::errc::timed_out);
+        auto wall = platform::calibrated_wall_seconds();
+        if (wall < 0) return std::make_error_code(std::errc::invalid_argument);
+        auto handshake = profile.handshake(static_cast<std::uint64_t>(now), static_cast<std::uint64_t>(end), wall, {}, ech);
+        if (!handshake) return std::make_error_code(std::errc::protocol_error);
+        client.emplace(socket, std::move(*handshake));
+        return {};
+    }
+#endif
     inline auto compile_httpupgrade(HttpUpgradeTransport const& cfg, bool client, std::string_view fallback_host)
         -> std::expected<httpupgrade::Profile, std::string> {
         std::vector<httpupgrade::Field> fields;
@@ -38,11 +65,15 @@ namespace relay::transport_detail {
         -> std::expected<GrpcSettings, std::string> {
         if (!client && (cfg.response_policy != GrpcTransport::ResponsePolicy::standard || cfg.authority.empty()))
             return std::unexpected("invalid gRPC inbound policy/authority");
-        std::string authority = cfg.authority;
+        std::string_view authority = cfg.authority;
+        std::string bracketed;
         if (client && authority.empty()) {
-            authority = std::string(fallback_host);
-            if (auto ip = platform::parse_ip_address(authority); ip && ip->size == 16)
-                authority = "[" + authority + "]";
+            authority = fallback_host;
+            if (auto ip = platform::parse_ip_address(authority); ip && ip->size == 16) {
+                bracketed.reserve(authority.size() + 2);
+                bracketed.append("[").append(authority).append("]");
+                authority = bracketed;
+            }
         }
         auto req = grpc::RequestProfile::create(cfg.service_name, authority, true);
         auto resp = cfg.response_policy == GrpcTransport::ResponsePolicy::standard
@@ -75,9 +106,13 @@ namespace relay::transport_detail {
         Rpc& rpc;
         Session* touch = nullptr;
 
+        static auto limit(std::optional<Clock::time_point> deadline) noexcept -> Clock::time_point {
+            return deadline ? *deadline : Clock::now() + std::chrono::seconds(300);
+        }
+
         auto read(std::span<std::uint8_t> bytes, std::optional<Clock::time_point> deadline = {})
             -> capy::task<std::expected<std::size_t, tls::detail::ByteStreamError>> {
-            auto lim = deadline.value_or(Clock::now() + std::chrono::seconds(300));
+            auto lim = limit(deadline);
             auto r = co_await rpc.read(bytes, lim);
             if (!r) co_return std::unexpected(Clock::now() >= lim
                 ? tls::detail::ByteStreamError::timeout : tls::detail::ByteStreamError::io);
@@ -86,13 +121,13 @@ namespace relay::transport_detail {
         }
         auto send(std::span<std::uint8_t const> bytes, std::optional<Clock::time_point> deadline = {})
             -> capy::task<bool> {
-            auto lim = deadline.value_or(Clock::now() + std::chrono::seconds(300));
+            auto lim = limit(deadline);
             auto ok = co_await rpc.send(bytes, lim);
             if (ok && touch) touch->touched = Clock::now();
             co_return ok;
         }
         auto close_output(std::optional<Clock::time_point> deadline = {}) -> capy::task<bool> {
-            co_return co_await rpc.close_output(deadline.value_or(Clock::now() + std::chrono::seconds(300)));
+            return rpc.close_output(limit(deadline));
         }
         auto cancel() noexcept -> void { rpc.cancel(); }
     };
