@@ -1,6 +1,8 @@
 """Validate the optional Linux protocol modules without changing installed files."""
 from pathlib import Path
 import base64
+import json
+from core_control_e2e import http_req
 import os
 import socket
 import subprocess
@@ -77,10 +79,51 @@ async def verify_protocol_modules(binary, root, reject, running):
     user_id.chmod(0o600)
     cfg = root / "native-modules.kdl"
 
+    # A query cannot run library constructors or poison a later load.
+    token = root / "caps.token"
+    token.write_text("test-capabilities-local-token-2026")
+    token.chmod(0o600)
+    control_headers = {"Authorization": "Bearer " + token.read_text()}
+    api_port = free_port(socket.SOCK_STREAM)
+    control = f'control http-listen="{HOST}:{api_port}" bearer-token-file="{token}"\n'
+    manifest = Path(__file__).resolve().parents[1] / "packaging/linux-modules.list"
+    expected = {line.split()[0][4:-3] for line in manifest.read_text().splitlines()}
+    def capabilities():
+        status, _, body = http_req(api_port, "GET", "/v1/capabilities", control_headers)
+        assert status == 200 and b"/" not in body, body
+        rows = json.loads(body)["protocols"]
+        assert {r["module"] for r in rows if "module" in r} == expected, rows
+        return {r["type"]: r for r in rows}
+
+    port = free_port(socket.SOCK_STREAM)
+    cfg.write_text(control + f"""
+workers 1
+inbounds {{ socks5 "local" {{ listen host="{HOST}" port={port}; authentication "none"; }} }}
+outbounds {{ direct "direct"; }}
+routing {{ final "direct"; }}
+""")
+    async with running(root / binary.name, cfg, port) as pid:
+        assert capabilities()["trojan"]["state"] == "missing"
+        candidate = root / "nxd-trojan.so"
+        candidate.symlink_to(binary.with_name(candidate.name).resolve())
+        try:
+            assert capabilities()["trojan"]["state"] == "present"
+            assert not mapped_modules(pid)
+        finally:
+            candidate.unlink()
+
     async def verify(program, kind, text, port):
         name = f"{program.name}-{kind}.so"
+        if kind == "trojan":
+            text = control + text
         await reject(root / program.name, cfg, text, name)
         async with running(program, cfg, port) as pid:
+            if kind == "trojan":
+                rows = capabilities()
+                assert rows["trojan"]["state"] == "loaded", rows
+                assert rows["snell"]["state"] == "present"
+                assert rows["ssh"]["roles"] == ["outbound"]
+                assert rows["openvpn-server"]["roles"] == ["endpoint"]
             loaded = mapped_modules(pid)
             assert loaded == {name}, (name, loaded)
 

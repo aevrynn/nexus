@@ -315,6 +315,15 @@ routing {{
             st, _, body = http_req(http_port, "GET", "/v1/status", auth)
             status1 = json.loads(body)
             assert st == 200 and status1.get("state") == "running" and len(status1.get("instance", "")) >= 16, (st, body)
+            assert http_req(http_port, "GET", "/v1/capabilities")[0] == 401
+            st, _, body = http_req(http_port, "GET", "/v1/capabilities", auth)
+            caps = json.loads(body)
+            assert st == 200 and caps["instance"] == status1["instance"]
+            assert caps["control_generation"] == status1["control_generation"]
+            entries = {row["type"]: row for row in caps["protocols"]}
+            assert len(entries) == len(caps["protocols"])
+            assert entries["direct"] == {"type": "direct", "roles": ["outbound"], "state": "builtin"}
+            assert entries["socks5"]["roles"] == ["inbound", "outbound"]
             st, _, body = http_req(http_port, "GET", "/v1/mode", auth)
             assert st == 200 and json.loads(body).get("mode") == "rule", (st, body)
             st, _, body = http_req(http_port, "GET", "/v1/rules", auth)

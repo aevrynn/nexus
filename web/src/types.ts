@@ -57,6 +57,19 @@ export interface HealthResponse {
   endpoints?: EndpointStatusItem[];
 }
 
+export interface ProtocolCapability {
+  type: string;
+  roles: ('inbound' | 'outbound' | 'endpoint' | 'service')[];
+  module?: string;
+  state: 'builtin' | 'present' | 'missing' | 'loaded' | 'failed' | 'unknown';
+}
+
+export interface CapabilitiesResponse {
+  instance: string;
+  control_generation: string;
+  protocols: ProtocolCapability[];
+}
+
 export interface StatusResponse {
   instance: string;
   state: string;

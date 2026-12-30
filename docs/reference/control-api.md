@@ -84,6 +84,7 @@ control socket="/run/nexus/control.sock" \
 | 方法与路径 | 说明 | 流式 / 详述位置 |
 | --- | --- | --- |
 | `GET /v1/health` | 组件级健康状态（`listeners` / `dns` / `tun` / `endpoints`）与 `restart_required` | 同步（[§4](#4-健康检查状态与异步操作)） |
+| `GET /v1/capabilities` | 当前构建的协议角色与官方模块加载状态 | 按需读取 |
 | `GET /v1/status` | 实例、工作线程、监听器、上下行总量、组件健康与活动会话汇总 | WebSocket `metrics` 频道 |
 | `GET /v1/operations/{id}` | 查询异步操作（如 `reload`）状态、`control_generation` 与 `restart_reasons` | 同步（[§4](#4-健康检查状态与异步操作)） |
 | `GET /v1/mode` / `PUT /v1/mode` | 读取或切换全局路由模式（`rule` / `global` / `direct`）及全局出站 | 同步（[§5](#5-模式策略组l3-端点与出站探活)） |
@@ -129,6 +130,21 @@ control socket="/run/nexus/control.sock" \
 ```
 
 组件对象字段：`state`（`"running"` / `"disabled"` / `"degraded"` 等字符串）、`healthy`（布尔）、`count`（整数，如已加载的顶层端点数量）、可选 `detail`（非空时出现）。未声明任何顶层 `endpoints` 时，`components.endpoints` 报告 `{"state": "disabled", "healthy": true, "count": 0}`。
+
+### `GET /v1/capabilities`
+
+沿用控制面鉴权。返回 `instance`、字符串形式的 `control_generation` 和 `protocols` 数组。每项的 `type` 对应 KDL 类型，`roles` 列出该构建支持的 `inbound`、`outbound`、`endpoint` 或 `service`。有独立模块的类型另带逻辑名 `module`。例如 `openvpn-client` 和 `openvpn-server` 都对应 `openvpn`。范围为内置基础转发协议与官方协议模块，不包含策略组、第三方库和通用运维服务。
+
+| `state` | 含义 |
+| --- | --- |
+| `builtin` | 已编入程序 |
+| `present` | 按加载路径找到了普通文件，尚未验证 ABI |
+| `missing` | 未找到文件 |
+| `unknown` | 无法确定文件状态 |
+| `loaded` | 进程已加载动态库，不保证每个角色都已验证或正在使用 |
+| `failed` | 本进程加载库、查找入口或检查公共描述符基础字段失败，修复安装后需重启 |
+
+查询不加载模块，不返回文件路径、凭据和错误原文。客户端切换实例或重载后重新查询。文件安装状态也可能在代次不变时变化。查询失败时保留现有配置，不能据此判定模块缺失。
 
 ### `GET /v1/status`
 

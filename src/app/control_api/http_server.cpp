@@ -16,6 +16,7 @@ import crypto;
 import metrics;
 import platform.ip_address;
 import rulefile;
+import control_api.http_capabilities;
 
 namespace control_api {
     using namespace http_detail;
@@ -81,6 +82,8 @@ namespace control_api {
             auto [ok, hbody] = render_health_json(fetch(SnapshotFields::meta));
             return build_http_response(ok ? 200 : 503, ok ? "OK" : "Service Unavailable", "application/json", hbody);
         }
+        if (method == "GET" && path == "/v1/capabilities")
+            return build_http_response(200, "OK", "application/json", render_capabilities_json(fetch(SnapshotFields::meta)));
         if (method == "GET" && path == "/v1/status")
             return build_http_response(200, "OK", "application/json",
                 render_status_json(fetch(SnapshotFields::meta | SnapshotFields::listeners)));

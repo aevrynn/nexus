@@ -15,20 +15,41 @@ namespace relay::module_detail {
     auto open(char const* name) -> Result;
     auto resolve(Result const& library, char const* name, char const* symbol) -> Result;
 
+    enum class Load { untried, loaded, failed };
+    template<Name name> inline std::atomic<Load> state{};
+    auto probe(char const* name) -> std::string_view;
+
     // One resident handle per library, shared across signatures and callers.
     // Local static initialization serializes only users of this module.
     template<Name name>
     auto library() -> Result const& {
-        static auto const handle = open(name.value);
+        static auto const handle = [] {
+            auto result = open(name.value);
+            state<name>.store(result ? Load::loaded : Load::failed, std::memory_order_relaxed);
+            return result;
+        }();
         return handle;
     }
 }
 
 export namespace relay {
+    // Reading the status must never initialize library<name>().
+    template<module_detail::Name name>
+    auto module_status() -> std::string_view {
+        using namespace module_detail;
+        auto loaded = state<name>.load(std::memory_order_relaxed);
+        if (loaded == Load::loaded) return "loaded";
+        if (loaded == Load::failed) return "failed";
+        return probe(name.value);
+    }
+
     template<class Fn, module_detail::Name name>
     auto module_entry(char const* symbol) -> std::expected<Fn*,std::string> {
         auto result = module_detail::resolve(module_detail::library<name>(),name.value,symbol);
-        if (!result) return std::unexpected(std::move(result.error()));
+        if (!result) {
+            module_detail::state<name>.store(module_detail::Load::failed, std::memory_order_relaxed);
+            return std::unexpected(std::move(result.error()));
+        }
         return reinterpret_cast<Fn*>(*result);
     }
 
@@ -40,8 +61,10 @@ export namespace relay {
             if (!entry) return std::unexpected(entry.error());
             auto* table = (*entry)();
             if (!table || table->version != NX_PROTOCOL_ABI ||
-                !nx_protocol_v3_has(table, offsetof(nx_protocol_v3, capabilities), sizeof(table->capabilities)))
+                !nx_protocol_v3_has(table, offsetof(nx_protocol_v3, capabilities), sizeof(table->capabilities))) {
+                module_detail::state<name>.store(module_detail::Load::failed, std::memory_order_relaxed);
                 return std::unexpected(std::string("invalid protocol descriptor: ") + name.value);
+            }
             return table;
         }();
         return api;
@@ -62,14 +85,14 @@ export namespace relay {
 module :private;
 
 namespace relay::module_detail {
-    auto open(char const* name) -> Result {
+    auto locate(char const* name) -> std::filesystem::path {
         static auto const parent = []() -> std::filesystem::path {
             std::error_code ec;
             auto exe = std::filesystem::read_symlink("/proc/self/exe",ec);
             if (ec || !exe.is_absolute()) return {};
             return exe.parent_path();
         }();
-        if (parent.empty()) return std::unexpected("cannot locate executable for protocol module");
+        if (parent.empty()) return {};
         auto file = std::string("nxd-") + name + ".so";
         auto path = parent / file;
         // A packaged executable can live in any prefix. Stop at the first
@@ -84,6 +107,21 @@ namespace relay::module_detail {
                 break;
             }
         }
+        return path;
+    }
+
+    auto probe(char const* name) -> std::string_view {
+        auto path = locate(name);
+        if (path.empty()) return "unknown";
+        std::error_code ec;
+        auto status = std::filesystem::status(path, ec);
+        if (status.type() == std::filesystem::file_type::not_found) return "missing";
+        return std::filesystem::is_regular_file(status) ? "present" : "unknown";
+    }
+
+    auto open(char const* name) -> Result {
+        auto path = locate(name);
+        if (path.empty()) return std::unexpected("cannot locate executable for protocol module");
         if (auto handle = dlopen(path.c_str(),RTLD_NOW | RTLD_LOCAL)) return handle;
         auto reason = dlerror();
         return std::unexpected(std::string(reason ? reason : "cannot load protocol module") +

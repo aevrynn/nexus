@@ -12,13 +12,13 @@ namespace dashboard_assets {
         bool gzipped;
     };
     inline constexpr unsigned char kAsset_0[] = {
-#embed "embedded_assets/assets__index-BbDQu8ba.js.gz"
+#embed "embedded_assets/assets__index-C4aCvnge.js.gz"
     };
     inline constexpr unsigned char kAsset_1[] = {
 #embed "embedded_assets/index.html"
     };
     inline constexpr Entry kEntries[] = {
-        {"assets/index-BbDQu8ba.js", kAsset_0, sizeof(kAsset_0), true},
+        {"assets/index-C4aCvnge.js", kAsset_0, sizeof(kAsset_0), true},
         {"index.html", kAsset_1, sizeof(kAsset_1), false},
     };
 }

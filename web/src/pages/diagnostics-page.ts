@@ -6,6 +6,7 @@ import {
   formatErrorMessage,
   nexusApi,
   type ControlEventItem,
+  type ProtocolCapability,
   type DiagnosticsResponse,
   type HealthResponse,
 } from '../api.ts';
@@ -74,6 +75,27 @@ export class NexusDiagnosticsPage extends LitElement {
         background: var(--tone);
         border: 1px solid var(--hairline);
       }
+      .protocols summary { cursor: pointer; font-weight: 600; }
+      .protocols summary:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+      .protocols .diag-list { margin-top: 10px; gap: 0; }
+      .protocol {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+        align-items: center;
+        gap: 8px;
+        padding: 9px 0;
+        border-bottom: 1px solid var(--hairline);
+        overflow-wrap: anywhere;
+      }
+      .protocol small { color: var(--text-secondary); }
+      .protocol [data-state="failed"] { color: var(--error); }
+      .protocol [data-state="missing"] { color: var(--warn); }
+      .protocol [data-state="loaded"] { color: var(--success); }
+      @media (max-width: 480px) {
+        .protocol { grid-template-columns: minmax(0, 1fr) auto; row-gap: 2px; }
+        .protocol small { grid-row: 2; }
+        .protocol [data-state] { grid-column: 2; grid-row: 1 / 3; }
+      }
       .metrics-pre {
         margin: 0;
         padding: 14px 16px;
@@ -93,6 +115,7 @@ export class NexusDiagnosticsPage extends LitElement {
 
   @state() private diag: DiagnosticsResponse | null = null;
   @state() private health: HealthResponse | null = null;
+  @state() private protocols: ProtocolCapability[] = [];
   @state() private events: ControlEventItem[] = [];
   @state() private metricsText = '';
   @state() private metricsEnabled = false;
@@ -129,6 +152,7 @@ export class NexusDiagnosticsPage extends LitElement {
     this.copied = this.showRawMetrics = this.metricsEnabled = this.busy = false;
     this.toast = this.metricsText = '';
     this.events = [];
+    this.protocols = [];
     this.diag = this.health = null;
   }
 
@@ -141,14 +165,17 @@ export class NexusDiagnosticsPage extends LitElement {
     try {
       if (notifyNetwork) await nexusApi.networkChange(signal);
       if (signal.aborted) return;
-      const [diag, health, events, metrics] = await Promise.all([
+      const [diag, health, events, metrics, caps] = await Promise.all([
         nexusApi.diagnostics(signal),
         nexusApi.health(undefined, signal),
         this.recentEvents(signal),
         nexusApi.metricsText(signal).catch(() => null),
+        nexusApi.capabilities(signal).catch(() => null),
       ]);
       if (signal.aborted) return;
       this.diag = diag;
+      this.protocols = caps && caps.instance === diag.instance && caps.control_generation === diag.control_generation
+        ? caps.protocols : [];
       this.health = health;
       appStore.ingestHealth(health);
       this.events = events;
@@ -316,6 +343,20 @@ export class NexusDiagnosticsPage extends LitElement {
                     </span>
                   </div>
                 </div>
+                ${this.protocols.length ? html`
+                  <details class="protocols">
+                    <summary>${t('diag.protocols')}</summary>
+                    <div class="diag-list" role="list">
+                      ${this.protocols.map(p => html`
+                        <div class="protocol" role="listitem">
+                          <span class="mono">${p.type}</span>
+                          <small>${p.roles.map(role => t(`diag.role.${role}`)).join(' · ')}</small>
+                          <span data-state=${p.state}>${t(`diag.state.${p.state}`)}</span>
+                        </div>
+                      `)}
+                    </div>
+                  </details>
+                ` : ''}
               </section>
             `
           : ''}

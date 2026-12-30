@@ -1,6 +1,7 @@
 import type {
   CacheClearResponse,
   CacheClearTarget,
+  CapabilitiesResponse,
   ConnectionItem,
   ConnectionsResponse,
   DiagnosticsResponse,
@@ -259,6 +260,7 @@ export async function followOperation(
 
 export const nexusApi = {
   health: requestHealth,
+  capabilities: (signal?: AbortSignal) => requestJson<CapabilitiesResponse>('/v1/capabilities', { signal }),
   status: (signal?: AbortSignal) => requestJson<StatusResponse>('/v1/status', { signal }),
   mode: (signal?: AbortSignal) => requestJson<ModeResponse>('/v1/mode', { signal }),
   setMode: (mode: RouteMode, outbound?: string) =>
