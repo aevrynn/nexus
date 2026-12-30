@@ -99,6 +99,7 @@ static const nx_lifecycle_v1 lifecycle = {
 struct connection {
     uint32_t role;
     unsigned step, waited, flags;
+    uint8_t position;
 };
 
 static int check_crypto(const nx_crypto_v1 *api) {
@@ -427,13 +428,38 @@ static int block_encode(void *session, nx_buffer *block, int final) {
     return NX_READY;
 }
 
+static int encode_into(void *opaque, const uint8_t *input, size_t length, uint8_t *output,
+                       size_t capacity, size_t *written, int final) {
+    struct connection *session = opaque;
+    if (capacity != length + 1 || length > NX_STREAM_BLOCK_BYTES || (final && length)) return -1;
+    if (final) {
+        output[0] = session->position;
+        *written = 1;
+        return NX_READY;
+    }
+    if (!length || !input || input == output) return -1;
+    for (size_t i = 0; i < length; ++i) output[i] = input[i] ^ session->position++;
+    *written = length;
+    return NX_READY;
+}
+
 static void *named_config(const nx_host_v1 *host, uint32_t role, const char *options, size_t length) {
     if (role != NX_OUTBOUND || length < 4 || memcmp(options, "mode", 4)) return NULL;
     return configure(host, role, "client", 6);
 }
 
 static const nx_protocol_v3 *select_protocol(const char *name, size_t length) {
-    static const nx_stream_v1 block = {NX_STREAM_ABI, sizeof(nx_stream_v1), 2, 1, block_encode};
+    static const nx_stream_v1 block = {
+        NX_STREAM_ABI, offsetof(nx_stream_v1, encode_into), 2, 1, block_encode, NULL
+    };
+    static const nx_stream_v1 direct = {NX_STREAM_ABI, sizeof(nx_stream_v1), 0, 1, NULL, encode_into};
+    static const nx_protocol_v3 framed = {
+        .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v3),
+        .capabilities = NX_OUTBOUND | NX_DATAGRAMS | NX_KDL_OPTIONS,
+        .configure = named_config, .release = free, .open = open_session, .close = free,
+        .handshake = handshake, .handshake_capacity = 7, .stream = &direct,
+    };
+    if (length == 6 && !memcmp(name, "framed", 6)) return &framed;
     static const nx_protocol_v3 named = {
         .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v3),
         .capabilities = NX_OUTBOUND | NX_DATAGRAMS | NX_KDL_OPTIONS,

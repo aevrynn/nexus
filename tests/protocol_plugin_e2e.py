@@ -126,6 +126,41 @@ async def verify_tcp(proxy, port):
         await writer.wait_closed()
 
 
+async def verify_direct_encoder(binary, client, library):
+    data = b"frame-boundary" * 5101
+    expected = bytes(b ^ (i & 255) for i, b in enumerate(data)) + bytes([len(data) & 255])
+    received = asyncio.get_running_loop().create_future()
+
+    async def peer(reader, writer):
+        try:
+            await reader.readexactly(7)
+            writer.write(b"\x7e")
+            received.set_result(await reader.read())
+            writer.write(b"after-fin")
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async with asyncio.timeout(10), await asyncio.start_server(peer, HOST, 0) as listener:
+        port = listener.sockets[0].getsockname()[1]
+        proxy = free_port(socket.SOCK_STREAM)
+        client.write_text(client_config(proxy, port, library).replace(
+            'example "upstream"', 'example.framed "upstream"').replace('options "client"', 'options { mode "client"; }'))
+        async with running(binary, client, proxy):
+            reader, writer = await asyncio.open_connection(HOST, proxy)
+            try:
+                await socks5_connect(reader, writer, 443)
+                writer.write(data)
+                await writer.drain()
+                writer.write_eof()
+                assert await received == expected
+                assert await reader.read() == b"after-fin"
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+
 async def verify_wire(port, *, delayed=False):
     # The independent peer verifies plaintext upstream and encoded downstream.
     # An echo alone could not detect both codecs being bypassed.
@@ -454,6 +489,7 @@ routing {{ final "mesh"; }}
             for _ in range(2):
                 reply, _ = await loop.sock_recvfrom(sock, 2048)
                 assert reply == message, reply
+        await verify_direct_encoder(binary, client, library)
         valid = server_config(port, library)
         await reject(binary, server, valid.replace('example "entry"', 'example.missing "entry"'),
                      "unknown plugin protocol", "check")

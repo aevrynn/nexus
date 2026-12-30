@@ -358,7 +358,10 @@ namespace relay::plugin {
         profile->secure = std::move(secure);
 #endif
         profile->lifecycle = lifecycle;
-        profile->stream = role == NX_ENDPOINT ? nullptr : stream;
+        if (role == NX_INBOUND || role == NX_OUTBOUND) {
+            profile->stream = stream;
+            if (nx_stream_has_encode_into(stream)) profile->encode_into = stream->encode_into;
+        }
         profile->datagram = role == NX_ENDPOINT ? datagram : nullptr;
         guard.release();
         return profile;

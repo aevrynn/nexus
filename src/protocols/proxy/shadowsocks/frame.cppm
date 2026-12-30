@@ -17,6 +17,9 @@ export namespace shadowsocks {
         FrameEncoder(FrameEncoder const&) = delete;
         auto operator=(FrameEncoder const&) -> FrameEncoder& = delete;
         [[nodiscard]] auto encode(std::span<std::uint8_t const> payload) -> std::expected<std::vector<std::uint8_t>,FrameError>;
+        // Disjoint caller storage. A short buffer closes this encoder.
+        [[nodiscard]] auto encode_into(std::span<std::uint8_t const> payload, std::span<std::uint8_t> output)
+            -> std::expected<std::size_t,FrameError>;
         // Reusable-buffer variant returning a view into internal wire_ storage (valid until next encode_wire/close).
         [[nodiscard]] auto encode_wire(std::span<std::uint8_t const> payload) -> std::expected<std::span<std::uint8_t const>,FrameError>;
         auto close() noexcept -> void { active_=false; }

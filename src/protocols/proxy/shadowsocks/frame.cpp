@@ -9,26 +9,45 @@ namespace shadowsocks {
     }
     auto FrameEncoder::encode_wire(std::span<std::uint8_t const> payload) -> std::expected<std::span<std::uint8_t const>,FrameError> {
         if (!active_) return std::unexpected(FrameError::closed);
-        active_=false;
-        if (payload.size()>65535) return std::unexpected(FrameError::invalid_length);
+        if (payload.size()>65535) {
+            active_=false;
+            return std::unexpected(FrameError::invalid_length);
+        }
         auto const total = std::size_t{18} + payload.size() + 16;
         if (wire_cap_ < total) {
-            auto const next_cap = std::max(total, total <= 4096 ? std::size_t{4096} : std::size_t{65569});
+            // Keep a common 16 KiB relay write below the maximum frame allocation.
+            std::size_t const next_cap = total<=4096 ? 4096 : payload.size()<=16384 ? 16384+34 : 65535+34;
             wire_ = std::make_unique_for_overwrite<std::uint8_t[]>(next_cap);
             wire_cap_ = next_cap;
         }
+        auto written=encode_into(payload,{wire_.get(),total});
+        if (!written) return std::unexpected(written.error());
+        return std::span<std::uint8_t const>(wire_.get(),*written);
+    }
+    auto FrameEncoder::encode_into(std::span<std::uint8_t const> payload, std::span<std::uint8_t> output)
+        -> std::expected<std::size_t,FrameError> {
+        if (!active_) return std::unexpected(FrameError::closed);
+        active_=false;
+        if (payload.size()>65535 || output.size()<payload.size()+34)
+            return std::unexpected(FrameError::invalid_length);
         std::array<std::uint8_t,2> length{static_cast<std::uint8_t>(payload.size()>>8),static_cast<std::uint8_t>(payload.size())};
-        auto first=cipher_.process_to(length, std::span(wire_.get(), 18));
-        if (!first || *first != 18) return std::unexpected(first ? FrameError::crypto : frame_error(first.error()));
-        auto second=cipher_.process_to(payload, std::span(wire_.get() + 18, payload.size() + 16));
-        if (!second) return std::unexpected(frame_error(second.error()));
+        auto first=cipher_.process_to(length,output.first<18>());
+        if (!first || *first!=18) return std::unexpected(first ? FrameError::crypto : frame_error(first.error()));
+        auto second=cipher_.process_to(payload,output.subspan(18,payload.size()+16));
+        if (!second || *second!=payload.size()+16) return std::unexpected(second ? FrameError::crypto : frame_error(second.error()));
         active_=true;
-        return std::span<std::uint8_t const>(wire_.get(), 18 + *second);
+        return 18+*second;
     }
     auto FrameEncoder::encode(std::span<std::uint8_t const> payload) -> std::expected<std::vector<std::uint8_t>,FrameError> {
-        auto wire = encode_wire(payload);
-        if (!wire) return std::unexpected(wire.error());
-        return std::vector<std::uint8_t>(wire->begin(), wire->end());
+        if (!active_) return std::unexpected(FrameError::closed);
+        if (payload.size()>65535) {
+            active_=false;
+            return std::unexpected(FrameError::invalid_length);
+        }
+        std::vector<std::uint8_t> result(payload.size()+34);
+        auto written=encode_into(payload,result);
+        if (!written) return std::unexpected(written.error());
+        return result;
     }
     auto FrameDecoder::ensure_buffer(std::size_t target) -> void {
         if (buf_cap_ >= target) return;

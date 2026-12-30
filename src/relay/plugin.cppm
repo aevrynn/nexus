@@ -89,6 +89,7 @@ export namespace relay::plugin {
         nx_protocol_v3 const* api;
         void* configuration;
         nx_stream_v1 const* stream{};
+        decltype(nx_stream_v1::encode_into) encode_into{};
         DatagramApi const* datagram{};
         Lifecycle const* lifecycle{};
         std::uint32_t handshake_capacity, result_capacity;
@@ -167,7 +168,7 @@ export namespace relay::plugin {
         std::unique_ptr<std::uint8_t[]> tx_, rx_;
         Input pending_;
         bool eof_ = false, drain_ = false, finished_ = false;
-        bool writing_ = false, output_closed_ = false;
+        bool output_closed_ = false;
 
         // No stop-state allocation on the usual read/write-only handshake.
         std::optional<std::stop_source> wait_stop_;
@@ -216,11 +217,11 @@ export namespace relay::plugin {
         // The relay can pass immutable input. Keep one writable allocation per
         // direction and wait for each raw send before reusing its storage.
         auto encode_blocks(Input in, Deadline until, bool final) -> capy::task<bool> {
-            if (!state_ || writing_ || output_closed_) co_return false;
+            if (!state_ || output_closed_) co_return false;
             if (in.empty() && !final) co_return true;
-            writing_ = true;
-            struct Reset { bool& busy; ~Reset() { busy = false; } } reset{writing_};
-            output_closed_ = final;
+            // State may advance before a send fails or is cancelled. Only
+            // reopen after the entire write commits, never retry a prefix.
+            output_closed_ = true;
             auto const& stream = *profile_.stream;
             auto const head = std::size_t{stream.headroom};
             auto const tail = std::size_t{stream.tailroom};
@@ -232,15 +233,29 @@ export namespace relay::plugin {
                 auto const size = std::min(in.size(), chunk);
                 auto const capacity = head + size + tail;
                 auto* const base = tx_.get();
-                if (size) std::memcpy(base + head, in.data(), size);
-                nx_buffer block{base, capacity, head, size};
-                if (stream.encode_block(state_, &block, final) != NX_READY ||
-                    block.base != base || block.capacity != capacity || !nx_buffer_valid(&block))
+                Input frame;
+                if (auto encode_into = profile_.encode_into) {
+                    std::size_t written = 0;
+                    if (encode_into(state_, in.data(), size, base, capacity, &written, final) != NX_READY ||
+                        written > capacity) {
+                        co_return false;
+                    }
+                    frame = {base, written};
+                } else {
+                    if (size) std::memcpy(base + head, in.data(), size);
+                    nx_buffer block{base, capacity, head, size};
+                    if (stream.encode_block(state_, &block, final) != NX_READY ||
+                        block.base != base || block.capacity != capacity || !nx_buffer_valid(&block)) {
+                        co_return false;
+                    }
+                    frame = {base + block.offset, block.length};
+                }
+                if (!frame.empty() && !co_await raw_.send(frame, until)) {
                     co_return false;
-                if (block.length && !co_await raw_.send(Input{base + block.offset, block.length}, until))
-                    co_return false;
+                }
                 in = in.subspan(size);
             } while (!in.empty());
+            output_closed_ = final;
             co_return true;
         }
         auto encode(Input in, Deadline until, bool final) -> capy::task<bool> {

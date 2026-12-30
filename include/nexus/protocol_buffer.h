@@ -80,13 +80,28 @@ typedef struct nx_stream_v1 {
        At half-close the host supplies one empty block with final=1. Use the
        reserved space for any final bytes. Reads may continue after half-close. */
     int (*encode_block)(void *session, nx_buffer *block, int final);
+    /* Optional tail, preferred over encode_block. Host supplies immutable
+       input and disjoint uninitialized output with capacity equal to
+       headroom + length + tailroom. Write a contiguous frame starting at
+       output[0], set *written and return NX_READY. Never retain either
+       buffer. The final call has length zero and may emit a trailer.
+       Return any other status to terminate this direction permanently. */
+    int (*encode_into)(void *session, const uint8_t *input, size_t length,
+                       uint8_t *output, size_t capacity, size_t *written, int final);
 } nx_stream_v1;
+
+NX_BUFFER_INLINE int nx_stream_has_encode_into(const nx_stream_v1 *stream) {
+    return stream && stream->version == NX_STREAM_ABI &&
+           stream->size >= offsetof(nx_stream_v1, encode_into) + sizeof(stream->encode_into) &&
+           stream->encode_into;
+}
 
 NX_BUFFER_INLINE int nx_stream_valid(const nx_stream_v1 *stream) {
     const uint32_t space = NX_STREAM_MAX_CAPACITY - NX_STREAM_BLOCK_BYTES;
     return stream && stream->version == NX_STREAM_ABI &&
            stream->size >= offsetof(nx_stream_v1, encode_block) + sizeof(stream->encode_block) &&
-           stream->encode_block && stream->headroom <= space && stream->tailroom <= space - stream->headroom;
+           (stream->encode_block || nx_stream_has_encode_into(stream)) &&
+           stream->headroom <= space && stream->tailroom <= space - stream->headroom;
 }
 
 #undef NX_BUFFER_INLINE

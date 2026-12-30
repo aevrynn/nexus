@@ -42,7 +42,21 @@ int main() {
         if (!decoded || !std::ranges::equal(decoded->payload,payload)) return 7;
         s::FrameEncoder writer(std::move(encoded->cipher)); s::FrameDecoder reader(std::move(decoded->cipher));
         auto next=writer.encode(payload); if (!next) return 8;
-        auto step=reader.feed(*next); if (!step || !step->payload || !std::ranges::equal(*step->payload,payload) || !reader.finish()) return 8;
+        auto step=reader.feed(*next); if (!step || !step->payload || !std::ranges::equal(*step->payload,payload)) return 8;
+        for (std::size_t n : {4096u,16384u,16385u,65535u}) {
+            std::vector<std::uint8_t> data(n,0x29), wire(n+35,0xff);
+            auto written=writer.encode_into(data,wire);
+            if (!written || *written!=n+34 || wire.back()!=0xff) return 22;
+            auto direct=reader.feed(std::span(wire).first(*written));
+            if (!direct || !direct->payload || *direct->payload!=data) return 23;
+            auto buffered=writer.encode_wire(data);
+            if (!buffered) return 24;
+            auto buffered_step=reader.feed(*buffered);
+            if (!buffered_step || !buffered_step->payload || *buffered_step->payload!=data) return 25;
+        }
+        std::array<std::uint8_t,36> short_output{};
+        if (!reader.finish() || writer.encode_into(payload,short_output).error()!=s::FrameError::invalid_length ||
+            writer.encode_wire(payload).error()!=s::FrameError::closed) return 26;
         prefix=s::decode_response_prefix(k,r,vector,42); bad=vector; bad.back()^=1;
         if (s::decode_response_payload(std::move(*prefix),std::span{bad}.subspan(2*size+27)).error()!=s::ResponseError::authentication) return 9;
         if (s::encode_response(k,s,r,42,{}).error()!=s::ResponseError::invalid_payload) return 10;
