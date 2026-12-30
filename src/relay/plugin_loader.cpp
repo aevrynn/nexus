@@ -207,7 +207,8 @@ namespace relay::plugin {
     }
 
     static auto valid_header(nx_protocol_v3 const* table) noexcept -> bool {
-        return table && table->version == NX_PROTOCOL_ABI && table->size >= offsetof(nx_protocol_v3, handshake_capacity);
+        return table && table->version == NX_PROTOCOL_ABI &&
+               table->size >= offsetof(nx_protocol_v3, handshake_capacity);
     }
 
     auto register_builtin(std::string_view name, nx_protocol_v3 const* api) -> bool {
@@ -238,7 +239,7 @@ namespace relay::plugin {
         auto api = *loaded;
         if (!valid_header(api)) return std::unexpected("invalid protocol plugin ABI");
         if (!spec.protocol.empty()) {
-            if (api->size < offsetof(nx_protocol_v3, select_protocol) + sizeof(api->select_protocol) || !api->select_protocol)
+            if (!nx_protocol_v3_has(api, offsetof(nx_protocol_v3, select_protocol), sizeof(api->select_protocol)) || !api->select_protocol)
                 return std::unexpected("plugin does not support named protocols");
             api = api->select_protocol(spec.protocol.data(), spec.protocol.size());
             if (!api) return std::unexpected("unknown plugin protocol: " + spec.protocol);
@@ -247,10 +248,10 @@ namespace relay::plugin {
             return std::unexpected("invalid protocol plugin ABI");
         if (spec.structured_options != bool(api->capabilities & NX_KDL_OPTIONS))
             return std::unexpected("plugin options format mismatch");
-        auto stream = api->size >= offsetof(nx_protocol_v3, stream) + sizeof(api->stream) ? api->stream : nullptr;
-        auto datagram = api->size >= offsetof(nx_protocol_v3, datagram) + sizeof(api->datagram) ? api->datagram : nullptr;
+        auto stream = nx_protocol_v3_has(api, offsetof(nx_protocol_v3, stream), sizeof(api->stream)) ? api->stream : nullptr;
+        auto datagram = nx_protocol_v3_has(api, offsetof(nx_protocol_v3, datagram), sizeof(api->datagram)) ? api->datagram : nullptr;
         if (role == NX_SERVICE) {
-            if (api->size < offsetof(nx_protocol_v3, service) + sizeof(api->service) || !api->service ||
+            if (!nx_protocol_v3_has(api, offsetof(nx_protocol_v3, service), sizeof(api->service)) || !api->service ||
                 api->service->version != NX_SERVICE_ABI || api->service->size < sizeof(nx_service_v1) ||
                 !api->service->start || !api->service->stop)
                 return std::unexpected("invalid service plugin ABI");
@@ -271,10 +272,10 @@ namespace relay::plugin {
         }
         if (!(api->capabilities & role) || (udp && !(api->capabilities & NX_DATAGRAMS)))
             return std::unexpected("unsupported plugin role or transport");
-        auto handshake = api->size >= offsetof(nx_protocol_v3, result_capacity) ? api->handshake_capacity : 0u;
-        auto result = api->size >= offsetof(nx_protocol_v3, result_capacity) + sizeof(api->result_capacity) ? api->result_capacity : 0u;
+        auto handshake = nx_protocol_v3_has(api, offsetof(nx_protocol_v3, handshake_capacity), sizeof(api->handshake_capacity)) ? api->handshake_capacity : 0u;
+        auto result = nx_protocol_v3_has(api, offsetof(nx_protocol_v3, result_capacity), sizeof(api->result_capacity)) ? api->result_capacity : 0u;
         if (handshake > 65536 || result > 65536) return std::unexpected("invalid plugin buffer capacity");
-        auto lifecycle = api->size >= offsetof(nx_protocol_v3, lifecycle) + sizeof(api->lifecycle) ? api->lifecycle : nullptr;
+        auto lifecycle = nx_protocol_v3_has(api, offsetof(nx_protocol_v3, lifecycle), sizeof(api->lifecycle)) ? api->lifecycle : nullptr;
         if (lifecycle && (lifecycle->version != NX_RUNTIME_ABI || lifecycle->size < sizeof(nx_lifecycle_v1) ||
             !lifecycle->start || !lifecycle->network_changed || !lifecycle->stop || !lifecycle->drained))
             return std::unexpected("invalid plugin lifecycle ABI");

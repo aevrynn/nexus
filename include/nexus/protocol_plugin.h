@@ -173,9 +173,7 @@ typedef struct nx_crypto_v1 {
    advertised table and never calls into the host. */
 static inline int nx_crypto_v1_valid(const nx_crypto_v1 *api) {
     return api && api->version == NX_CRYPTO_ABI &&
-           api->size >= offsetof(nx_crypto_v1, cleanse) + sizeof(api->cleanse) &&
-           api->create && api->destroy && api->seal && api->open &&
-           api->hkdf_sha256 && api->cleanse;
+           api->size >= sizeof(*api);
 }
 
 #define NX_AUTH_ABI 1u
@@ -299,6 +297,13 @@ typedef struct nx_protocol_v3 {
 } nx_protocol_v3;
 
 typedef const nx_protocol_v3 *(*nx_protocol_entry)(void);
+
+/* Safely test an optional tail field before reading it. The subtraction form
+   avoids wraparound when a malformed descriptor advertises a tiny table. */
+static inline int nx_protocol_v3_has(const nx_protocol_v3 *api, size_t offset, size_t bytes) {
+    return api && offset <= api->size && bytes <= api->size - offset;
+}
+
 #ifdef _WIN32
 #define NX_PROTOCOL_EXPORT __declspec(dllexport)
 #else
