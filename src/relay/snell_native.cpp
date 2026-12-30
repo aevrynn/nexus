@@ -15,12 +15,12 @@ namespace relay {
             std::shared_ptr<snell::ReplayCache<0>> replay;
             std::shared_ptr<snell::ReplayCache<0>> ping_replay;
             std::uint32_t window;
-            std::size_t cap;
+            std::size_t cap, ping_capacity;
             snell::Bytes psk;
             Entry(snell::View key, std::uint32_t seconds, std::size_t main_cap, std::size_t ping_cap)
                 : replay(std::make_shared<snell::ReplayCache<0>>(main_cap)),
                   ping_replay(std::make_shared<snell::ReplayCache<0>>(ping_cap)),
-                  window(seconds), cap(main_cap), psk(key.begin(), key.end()) {}
+                  window(seconds), cap(main_cap), ping_capacity(ping_cap), psk(key.begin(), key.end()) {}
             ~Entry() { crypto::cleanse(psk); }
         };
         std::mutex mutex;
@@ -37,7 +37,7 @@ namespace relay {
             });
             for (auto const& entry : entries) {
                 if (crypto::constant_time_equal(entry->psk, key)) {
-                    if (entry->window != window || entry->cap != main_cap)
+                    if (entry->window != window || entry->cap != main_cap || entry->ping_capacity != ping_cap)
                         return std::unexpected("Snell listeners sharing a PSK require the same replay window and capacity");
                     return CachePair{entry->replay, entry->ping_replay};
                 }
@@ -49,13 +49,11 @@ namespace relay {
         }
     };
 
-#ifdef NEXUS_PROTOCOL_MODULES
     extern "C" const nx_resource_v1 nx_snell_resource{
         NX_RESOURCE_ABI, sizeof(nx_resource_v1), NX_RESOURCE_LISTENERS,
         []() noexcept -> void* { return new (std::nothrow) SnellReplayRegistry; },
         [](void* p) noexcept { delete static_cast<SnellReplayRegistry*>(p); }
     };
-#endif
 
     namespace snell_detail {
         auto acquire_snell_replay_pair(SnellReplayRegistry& registry, snell::View key, std::uint32_t window,
@@ -75,14 +73,11 @@ namespace relay {
         if (plan.framing == NX_SNELL_LEGACY) return make_snell_v4_factory(cfg, plan, tcp);
         return snell_detail::make_snell_v6_factory(cfg, plan, tcp);
     }
-    auto nx_snell_bind_inbound(nx_snell_options const& cfg, nx_snell_plan const& plan, SnellReplayRegistry* registry)
+    auto nx_snell_bind_inbound(nx_snell_options const& cfg, nx_snell_plan const& plan, void* resource)
         -> std::expected<InboundFactory, std::string> {
+        if (!resource) return std::unexpected("missing Snell listener resource");
+        auto* registry = static_cast<SnellReplayRegistry*>(resource);
         if (plan.framing == NX_SNELL_LEGACY) return make_snell_v5_factory(cfg, plan, *registry);
         return snell_detail::make_snell_v6_inbound_factory(cfg, plan, *registry);
     }
-#ifndef NEXUS_PROTOCOL_MODULES
-    auto create_snell_replay_registry() -> std::shared_ptr<SnellReplayRegistry> {
-        return std::make_shared<SnellReplayRegistry>();
-    }
-#endif
 }

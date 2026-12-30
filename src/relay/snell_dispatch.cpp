@@ -64,21 +64,26 @@ namespace relay {
         }
     }
 
-#ifdef NEXUS_PROTOCOL_MODULES
+#ifndef NEXUS_PROTOCOL_MODULES
+    extern "C" const nx_resource_v1 nx_snell_resource;
+#endif
     auto create_snell_replay_registry() -> std::shared_ptr<SnellReplayRegistry> {
+#ifdef NEXUS_PROTOCOL_MODULES
         auto const& api = snell_descriptor();
         if (!api) return {};
         auto* factory = nx_protocol_resource(*api, NX_RESOURCE_LISTENERS);
         if (!factory) return {};
+#else
+        auto* factory = &nx_snell_resource;
+#endif
         auto* registry = static_cast<SnellReplayRegistry*>(factory->create());
         if (!registry) return {};
         return std::shared_ptr<SnellReplayRegistry>(registry, factory->destroy);
     }
-#endif
 
     auto nx_snell_bind(nx_snell_options const&, nx_snell_plan const&, TcpSocketOptions const&)
         -> std::expected<TunnelFactory, std::string>;
-    auto nx_snell_bind_inbound(nx_snell_options const&, nx_snell_plan const&, SnellReplayRegistry*)
+    auto nx_snell_bind_inbound(nx_snell_options const&, nx_snell_plan const&, void*)
         -> std::expected<InboundFactory, std::string>;
 
     auto make_snell_factory(config::SnellOutbound const& cfg) -> std::expected<TunnelFactory, std::string> {
