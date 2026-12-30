@@ -55,7 +55,11 @@ namespace relay::plugin_worker {
 #endif
         nx_scope_stats_v1 totals{};
         bool stopping = false;
+        bool draining = false;
         bool drained = false;
+        auto accepts(std::uint64_t epoch) const noexcept -> bool {
+            return !stopping && !draining && generation == epoch;
+        }
         Scope(Server& server, plugin::Handle handle) : owner(server), profile(std::move(handle)) {}
         // Only lifecycle and completion callbacks may use this scope.
         template<class Fn, class... Args>
@@ -65,7 +69,7 @@ namespace relay::plugin_worker {
             active_scope = previous;
         }
         auto notify_drained() noexcept -> void {
-            if (!stopping || !tasks.empty() || drained) return;
+            if (!stopping || draining || active_scope == this || !tasks.empty() || drained) return;
             drained = true;
             invoke(profile->lifecycle->drained, profile->configuration, opaque());
             buffers = {};
@@ -99,6 +103,10 @@ namespace relay::plugin_worker {
                 }
                 if (op.kind == Kind::finish && status == plugin::task_ok) op.channel->half_closed = true;
                 if (op.channel) op.channel->pending(op.kind) = 0;
+                // An opening owns its unpublished channel until this point.
+                // Never hand a delayed success to a cancelled or expired caller.
+                if (op.result && status == plugin::task_ok && Clock::now() >= task.deadline)
+                    status = plugin::task_timeout;
                 if (op.result && status == plugin::task_ok) {
                     try { op.handle = streams.insert(std::move(op.result)); }
                     catch (...) { op.handle = 0; }
@@ -155,6 +163,7 @@ namespace relay::plugin_worker {
             // Infrastructure lookups must not recurse through this outbound.
             // The local bootstrap path uses the host's DNS coordinator, cache,
             // interface binding, fake-IP exclusions and cancellable DnsSlot.
+            std::stop_callback cancel_dns(task.stop.get_token(), [&lookup]() noexcept { lookup.dns.cancel(); });
             auto endpoints = co_await resolve_local_owned(session, io, lookup.dns, std::move(lookup.name), 1, task.deadline);
             session.close();
             if (task.stop.stop_requested()) co_return;
@@ -176,7 +185,7 @@ namespace relay::plugin_worker {
         }
         auto udp_open(std::uint64_t epoch, std::uint8_t family, std::uint32_t flags,
                       std::uint16_t* port, nx_socket_address const* local_addr = nullptr) noexcept -> std::uint64_t {
-            if (stopping || epoch != generation || !next_socket || (family != 4 && family != 6) ||
+            if (!accepts(epoch) || !next_socket || (family != 4 && family != 6) ||
                 (flags & ~plugin::udp_gro)) return 0;
             try {
                 auto lease = owner.acquire_session();
@@ -231,7 +240,7 @@ namespace relay::plugin_worker {
         }
         template<class Init>
         auto launch(std::uint64_t epoch, std::uint32_t ms, void* user, Init init) noexcept -> std::uint64_t {
-            if (stopping || generation != epoch || !next_id) return 0;
+            if (!accepts(epoch) || !next_id) return 0;
             auto id = next_id++;
             try {
                 auto& task = tasks.try_emplace(id).first->second;
@@ -254,7 +263,7 @@ namespace relay::plugin_worker {
             }
         }
         auto listen(std::uint64_t epoch, nx_socket_address const& addr, std::uint16_t* port) noexcept -> std::uint64_t {
-            if (stopping || generation != epoch) return 0;
+            if (!accepts(epoch)) return 0;
             try {
                 auto ep = plugin::tcp::endpoint(addr);
                 if (!ep) return 0;
@@ -282,7 +291,7 @@ namespace relay::plugin_worker {
         auto tcp(Kind kind, std::uint64_t epoch, std::uint64_t handle, nx_socket_address const* address,
                  std::span<nx_block_lease const> blocks, std::uint32_t ms, nx_tcp_done done, void* user, plugin::RouteTarget const* target = nullptr) noexcept -> std::uint64_t {
             if (!ms || !done) return 0;
-            auto ch = streams.find(handle);
+            auto ch = handle ? streams.find(handle) : nullptr;
             if (kind == Kind::dial) {
                 if (!address || !address->port) return 0;
             } else if (kind == Kind::route || kind == Kind::carrier) {
@@ -290,19 +299,18 @@ namespace relay::plugin_worker {
             } else if (!ch || (*ch)->pending(kind) || (kind == Kind::accept) != bool((*ch)->listener()) ||
                        ((kind == Kind::write || kind == Kind::finish) && (*ch)->half_closed)) return 0;
             return launch(epoch, ms, user, [&](Task& task, std::uint64_t id) {
-                bool opening = kind == Kind::dial || kind == Kind::route || kind == Kind::carrier || kind == Kind::accept;
-                auto& op = task.operation.emplace<Tcp>(kind, done, opening ? 0 : handle);
-                if (opening) {
+                auto& op = task.operation.emplace<Tcp>(kind, done, handle);
+                if (op.opening()) {
+                    op.handle = 0;
                     if (target && !op.set_target(*target)) return false;
-                    if (address && !(op.peer = plugin::tcp::endpoint(*address))) return false;
+                    if (address && (!(op.peer = plugin::tcp::endpoint(*address)) || !valid_destination(*op.peer))) return false;
                     auto lease = owner.acquire_session();
                     if (!lease) return false;
-                    op.result = std::make_shared<plugin::tcp::Channel>(std::move(*lease),
-                        corosio::tcp_socket(owner.executor_context()));
+                    op.result = std::make_shared<plugin::tcp::Channel>(std::move(*lease));
                 }
                 if (ch) {
                     op.channel = *ch;
-                    if (!opening && kind != Kind::finish && !op.prepare(buffers, blocks)) return false;
+                    if ((kind == Kind::read || kind == Kind::write) && !op.prepare(buffers, blocks)) return false;
                     op.channel->pending(kind) = id;
                 }
                 return true;
@@ -334,11 +342,9 @@ namespace relay::plugin_worker {
         auto cancel(std::uint64_t id) noexcept -> bool {
             auto it = tasks.find(id);
             if (it == tasks.end() || it->second.stop.stop_requested()) return false;
-            auto& task = it->second;
-            auto* lookup = std::get_if<Lookup>(&task.operation);
-            task.stop.request_stop();
-            if (lookup) lookup->dns.cancel();
-            return true;
+            // Completions can retire their task during stop notification.
+            auto stop = it->second.stop;
+            return stop.request_stop();
         }
         auto cancel_all() noexcept -> void {
 #ifdef NEXUS_PLUGIN_QUIC
@@ -347,21 +353,27 @@ namespace relay::plugin_worker {
             while (!streams.channels.empty()) close_stream(streams.channels.begin()->first);
             while (!sockets.empty()) udp_close(sockets.begin()->first);
             buffers.clear_idle();
+            // A cancellation callback may retire other entries.
             for (auto it = tasks.begin(); it != tasks.end();) {
-                auto id = (it++)->first;
+                auto id = it->first;
                 cancel(id);
+                it = tasks.upper_bound(id);
             }
         }
         auto changed() noexcept -> void {
             if (stopping) return;
             ++generation;
+            draining = true;
             cancel_all();
+            draining = false;
             invoke(profile->lifecycle->network_changed, profile->configuration, opaque(), generation);
         }
         auto stop() noexcept -> void {
             if (std::exchange(stopping, true)) return;
+            draining = true;
             invoke(profile->lifecycle->stop, profile->configuration, opaque());
             cancel_all();
+            draining = false;
             notify_drained();
         }
     };

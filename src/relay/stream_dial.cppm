@@ -12,6 +12,7 @@ import :tunnel_facade;
 import :route_interface;
 import :session_interface;
 import :internal_decls;
+import :physical_dial;
 
 namespace relay {
     enum class StreamCarrier : std::uint8_t { physical, layered, fast_open };
@@ -66,6 +67,7 @@ namespace relay {
             LowerConnector::Candidates candidates;
             auto result = co_await lower_->connect(session, deadline, candidates);
             if (session.closed || dns_.canceled) co_return Result::failed;
+            if (Clock::now() >= deadline) co_return Result::timeout;
             if (result == Result::connected && socket) socket->bind(*lower_);
             co_return result;
         }
@@ -81,13 +83,9 @@ namespace relay {
             co_return Result::connected;
         }
         bool preparation_failed = false;
-        auto attempt = connect_valid_destinations(tcp_.emplace(ctx), *resolved, options, preparation_failed, deadline);
-        auto [error, selected] = co_await corosio::timeout(std::move(attempt), deadline);
-        if (session.closed || dns_.canceled) co_return Result::failed;
-        if (error) {
-            if (capy::is_timeout(error) || Clock::now() >= deadline) co_return Result::timeout;
-            co_return preparation_failed ? Result::failed : Result::retryable;
-        }
+        auto [error, selected] = co_await physical_dial(tcp_.emplace(ctx), *resolved, options, preparation_failed, deadline);
+        auto result = dial_result(error, preparation_failed, deadline, session.closed || dns_.canceled);
+        if (result != Result::connected) co_return result;
         if (socket) socket->bind(*tcp_);
         co_return Result::connected;
     }

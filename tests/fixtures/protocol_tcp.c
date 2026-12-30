@@ -13,7 +13,8 @@ struct state {
     unsigned flags;
     uint16_t tls_port;
     int carrier, route, reject, protect, timeout, reset;
-    uint64_t finish, opening;
+    uint64_t finish, opening, cancelled;
+    int cancellation_seen;
 };
 
 static void complete(void *, uint64_t, uint64_t, int, uint64_t, size_t);
@@ -31,6 +32,11 @@ static void complete(void *user, uint64_t task, uint64_t gen, int status, uint64
     struct state *s = user;
     const nx_tcp_v1 *tcp = s->tcp;
     if (s->rt->cancel(s->scope, task) || gen != 1) abort();
+    if (task == s->cancelled) {
+        if (s->cancellation_seen || status != NX_TASK_CANCELLED || stream || n) abort();
+        s->cancellation_seen = 1;
+        return;
+    }
     if (task == s->dial && s->reject) {
         int expected = s->reset ? NX_TASK_STALE : (s->timeout ? NX_TASK_TIMEOUT : NX_TASK_FAILED);
         if (status != expected || stream || n) abort();
@@ -149,6 +155,14 @@ static void start(void *cfg, nx_task_scope *scope, uint64_t gen) {
     if (tcp->listen(scope, gen+1, &local, NULL) || tcp->dial(scope, gen, &local, 3000, complete, s)) abort();
     s->listener = tcp->listen(scope, gen, &local, &local.port);
     if (!s->listener || !local.port) abort();
+    nx_socket_address invalid = {.ip = {.family = 4}, .port = local.port};
+    if (tcp->dial(scope, gen, &invalid, 3000, complete, s)) abort();
+    invalid.ip.family = 6;
+    invalid.ip.bytes[10] = invalid.ip.bytes[11] = 255;
+    if (tcp->dial(scope, gen, &invalid, 3000, complete, s)) abort();
+    s->cancelled = tcp->dial(scope, gen, &local, 3000, complete, s);
+    if (!s->cancelled || !s->rt->cancel(scope, s->cancelled) ||
+        s->rt->cancel(scope, s->cancelled) || s->cancellation_seen) abort();
     if (s->protect) {
         if (s->rt->udp->open(scope, gen, 4, 0, NULL)) abort();
         s->opening = s->rt->udp->open_async(scope, gen, 4, NULL, 0, 3000, opened, s);
@@ -185,7 +199,7 @@ static void stop(void *cfg, nx_task_scope *scope) {
 }
 static void drained(void *cfg, nx_task_scope *scope) {
     struct state *s = cfg;
-    if (s->flags != (s->protect ? 15u : 7u) || s->scope != scope) abort();
+    if (!s->cancellation_seen || s->flags != (s->protect ? 15u : 7u) || s->scope != scope) abort();
 }
 static void *configure(const nx_host_v1 *host, uint32_t role, const char *options, size_t length) {
     (void)options; (void)length;

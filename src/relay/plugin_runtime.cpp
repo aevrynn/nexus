@@ -29,7 +29,7 @@ namespace relay {
             [](nx_task_scope* s, std::uint64_t gen, nx_socket_address const* local, nx_socket_address const* peer,
                std::uint32_t timeout, nx_quic_event event, void* user) noexcept -> std::uint64_t {
                 if (!owns(s) || !local || !peer || local->ip.family != peer->ip.family ||
-                    active_scope->generation != gen || active_scope->stopping || !active_scope->profile->quic_identity) return 0;
+                    !active_scope->accepts(gen) || !active_scope->profile->quic_identity) return 0;
                 try {
                     auto src = plugin::tcp::endpoint(*local), dst = plugin::tcp::endpoint(*peer);
                     if (!src || !dst) return 0;
@@ -49,7 +49,7 @@ namespace relay {
                 if (!created) return 0;
                 *created = 0;
                 if (!owns(s) || !local || !peer || local->ip.family != peer->ip.family || !packet || length > 65535 ||
-                    active_scope->generation != gen || active_scope->stopping || !active_scope->profile->quic_server) return 0;
+                    !active_scope->accepts(gen) || !active_scope->profile->quic_server) return 0;
                 try {
                     auto src = plugin::tcp::endpoint(*local), dst = plugin::tcp::endpoint(*peer);
                     if (!src || !dst) return 0;
@@ -70,7 +70,7 @@ namespace relay {
             },
             [](nx_task_scope* s, std::uint64_t gen, std::uint64_t key, nx_socket_address const* peer,
                std::int64_t* stream) noexcept -> std::uint64_t {
-                if (!owns(s) || !peer || !stream || active_scope->stopping || active_scope->generation != gen) return 0;
+                if (!owns(s) || !peer || !stream || !active_scope->accepts(gen)) return 0;
                 auto remote = plugin::tcp::endpoint(*peer);
                 return remote ? active_scope->quic.acquire(key, *remote, *stream) : 0;
             },

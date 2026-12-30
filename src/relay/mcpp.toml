@@ -113,7 +113,7 @@ sources = [
     "session_udp_framed.cpp", "session_udp_tunnel.cpp", "session_udp_fakeip.cpp", "session_udp_route.cpp",
     "dns_internal.cppm", "dns.cpp",
     "dial.cpp", "route_resolve.cpp", "redirect_tcp_dns.cpp", "route_resolve_udp.cpp", "tunnel_connect.cpp",
-    "plugin.cppm", "plugin_loader.cpp", "plugin_runtime.cpp", "plugin_udp.cppm", "plugin_tcp.cppm", "plugin_scope.cppm", "plugin_inbound.cpp", "probe_wire.cppm", "tcp_proxy_udp.cppm", "tcp_proxy_handshake.cppm", "tcp_proxy_impl.cppm",
+    "plugin.cppm", "plugin_loader.cpp", "plugin_runtime.cpp", "plugin_udp.cppm", "physical_dial.cppm", "plugin_tcp.cppm", "plugin_scope.cppm", "plugin_inbound.cpp", "probe_wire.cppm", "tcp_proxy_udp.cppm", "tcp_proxy_handshake.cppm", "tcp_proxy_impl.cppm",
     "probe_no_tls.cpp", "tcp_proxy.cpp", "http_forward.cpp", "outbound_api.cpp", "outbound_context.cpp", "mux_outbound_pool.cppm", "mux_outbound.cpp",
     "endpoints/raw_l3_host.cppm", "endpoints/endpoint_factory.cppm", "disabled_stubs.cpp",
 ]

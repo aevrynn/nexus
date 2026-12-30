@@ -16,7 +16,7 @@ import proxy.v4;
 import std;
 import capy;
 import corosio;
-import net.tcp_connect;
+import :physical_dial;
 import platform.socket_options;
 import relay.plugin;
 import relay.plugin_udp;
@@ -88,13 +88,14 @@ namespace relay::plugin::tcp {
 #else
         auto encrypted() const noexcept -> bool { return false; }
 #endif
-        std::variant<corosio::tcp_socket, corosio::tcp_acceptor> io;
+        std::variant<std::monostate, corosio::tcp_socket, corosio::tcp_acceptor> io;
         std::uint64_t reader = 0, writer = 0;
         bool half_closed = false;
         std::vector<capy::mutable_buffer> read_cache, write_cache;
         auto cache(Kind k) noexcept -> std::vector<capy::mutable_buffer>& {
             return k == Kind::write ? write_cache : read_cache;
         }
+        explicit Channel(SessionQuota::Lease lease) : quota(std::move(lease)) {}
         template<class Socket>
         Channel(SessionQuota::Lease lease, Socket&& socket)
             : quota(std::move(lease)), io(std::forward<Socket>(socket)) {}
@@ -157,6 +158,10 @@ namespace relay::plugin::tcp {
         std::vector<capy::mutable_buffer> batch;
 
         Operation(Kind kind, TcpDone done, std::uint64_t handle) : kind(kind), done(done), handle(handle) {}
+        auto opening() const noexcept -> bool {
+            return kind == Kind::dial || kind == Kind::accept || kind == Kind::route || kind == Kind::carrier;
+        }
+
         auto prepare(udp::Pool& pool, std::span<BlockLease const> views) -> bool {
             if (!pool.pin(views, nullptr, kind == Kind::write, pins)) return false;
             if (views.size() > 1) {
@@ -213,6 +218,11 @@ namespace relay::plugin::tcp {
             auto& io = owner.executor_context();
             result->routed = std::make_unique<Session>(io);
             auto& s = *result->routed;
+            // Cancellation of the enclosing timeout must reach DNS, detours
+            // and any handshake already using the new session.
+            auto token = co_await capy::this_coro::stop_token;
+            std::stop_callback cancel(token, [&s]() noexcept { s.close(); });
+            if (s.closed) co_return capy::results<>{std::make_error_code(std::errc::operation_canceled)};
             owner.attach_session(s, std::move(*result->quota));
             result->quota.reset();
             s.ensure_mutable_extras().originating_plugin = &origin;
@@ -269,21 +279,21 @@ namespace relay::plugin::tcp {
             auto failure = [](std::error_code ec) { return (capy::is_timeout(ec) || ec == std::errc::timed_out) ? task_timeout : task_failed; };
             if (kind == Kind::route || kind == Kind::carrier) {
                 auto [ec] = co_await corosio::timeout(connect_route(owner, origin, deadline), deadline);
+                if (Clock::now() >= deadline) co_return task_timeout;
                 co_return ec ? failure(ec) : task_ok;
             }
             if (kind == Kind::accept) {
                 auto [ec, socket] = co_await corosio::timeout(channel->listener()->accept(), deadline);
                 if (ec) co_return failure(ec);
-                *result->socket() = std::move(socket);
+                result->io.emplace<corosio::tcp_socket>(std::move(socket));
             } else if (kind == Kind::dial) {
-                auto const& options = owner.direct_socket_options();
-                auto& socket = *result->socket();
-                auto address = net::apply_link_local_scope(*peer, options);
-                auto prep = options.binding.protect_path.empty() ? net::prepare_tcp_socket(socket, address, options, deadline) :
-                    co_await net::prepare_protected_tcp(socket, address, options, deadline);
-                if (prep) co_return prep == std::errc::timed_out ? task_timeout : failure(prep);
-                auto [ec] = co_await corosio::timeout(socket.connect(address), deadline);
-                if (ec) co_return failure(ec);
+                auto& socket = result->io.emplace<corosio::tcp_socket>(owner.executor_context());
+                bool preparation_failed = false;
+                auto [ec, selected] = co_await physical_dial(socket, {&*peer, 1}, owner.direct_socket_options(),
+                                                             preparation_failed, deadline);
+                auto status = dial_result(ec, preparation_failed, deadline, false);
+                if (status != TunnelConnectResult::connected)
+                    co_return status == TunnelConnectResult::timeout ? task_timeout : task_failed;
             } else {
                 auto& socket = *channel->socket();
                 auto buffers = batch.empty() ? std::span(&first, 1) : std::span(batch);
