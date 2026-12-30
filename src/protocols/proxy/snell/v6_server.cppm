@@ -182,6 +182,7 @@ export namespace snell::v6 {
 
             Bytes plain = std::move(*first);
             struct CleansePlain { Bytes& b; ~CleansePlain() { crypto::cleanse(b); } } cleanse_plain{plain};
+            plain.reserve(max_request_header_bytes);
 
             // Large userkey + host requests can exceed a shaped profile's first_record_cap (>=256B).
             auto parsed = snell::parse_request(plain);

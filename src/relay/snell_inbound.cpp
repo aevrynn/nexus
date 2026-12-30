@@ -33,13 +33,12 @@ namespace relay {
             struct Profile {
                 snell::ServerOwner<0> owner;
                 snell::ObfsMode obfs_mode;
-                std::vector<std::string> user_names;
                 Profile(snell::Credential c, std::uint32_t window,
                         std::shared_ptr<snell::ReplayCache<0>> replay,
                         std::shared_ptr<snell::ReplayCache<0>> ping_replay,
-                        snell::ObfsMode obfs, std::vector<std::string> names)
+                        snell::ObfsMode obfs)
                     : owner(std::move(c), std::chrono::seconds(window), std::move(replay), std::move(ping_replay)),
-                      obfs_mode(obfs), user_names(std::move(names)) {}
+                      obfs_mode(obfs) {}
             };
 
             struct SocketHolder {
@@ -60,8 +59,8 @@ namespace relay {
             };
 
             static auto admit_user(Session& session, Profile const& profile, std::optional<std::size_t> index) -> bool {
-                if (!index || *index >= profile.user_names.size()) return true;
-                auto const& name = profile.user_names[*index];
+                if (!index) return true;
+                auto name = profile.owner.user_name(*index);
                 return name.empty() || session.admit_principal(name);
             }
 
@@ -131,12 +130,9 @@ namespace relay {
         if (!credential) return std::unexpected(credential.error());
         auto caches = snell_detail::acquire_snell_replay_pair(registry, credential->psk(), cfg.replay_seconds, plan);
         if (!caches) return std::unexpected(caches.error());
-        std::vector<std::string> names;
-        names.reserve(cfg.user_count);
-        for (auto const& u : std::span(cfg.users, cfg.user_count)) names.push_back(u.name);
         auto profile = std::make_unique<SnellV5InboundTraits::Profile>(
             std::move(*credential), cfg.replay_seconds,
-            std::move(caches->first), std::move(caches->second), obfs, std::move(names));
+            std::move(caches->first), std::move(caches->second), obfs);
         return InboundFactory{[profile = std::move(profile)](
                                   Session& session, corosio::io_context& context, rules::RouteProgram const& policy) {
             return serve_snell_inbound<SnellV5InboundTraits>(session, context, policy, *profile);

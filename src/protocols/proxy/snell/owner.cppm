@@ -83,5 +83,9 @@ export namespace snell {
         [[nodiscard]] auto is_multi_user() const noexcept ->bool{return credential_.is_multi_user();}
         [[nodiscard]] auto authenticate(Request const& request) const noexcept ->std::optional<UserMatch>{return credential_.authenticate(request);}
         [[nodiscard]] auto accepts(Request const& request) const noexcept ->bool{return credential_.accepts(request);}
+        [[nodiscard]] auto user_name(std::size_t index) const noexcept ->std::string_view {
+            auto const* table = credential_.users();
+            return table ? table->user_name(index) : std::string_view{};
+        }
     };
 }
