@@ -76,8 +76,9 @@ typedef struct nx_udp_v1 {
     /* One send and one receive at a time per socket. Standard runtime task
        IDs, cancellation and generation rules apply. timeout_ms > 0. Descriptors
        are copied, payloads are pinned (do not access until completion). Submit
-       1..NX_UDP_BATCH_MAX distinct leases. Send a single segmented packet or
-       an array of independent datagrams. Receive fills the available space
+       1..NX_UDP_BATCH_MAX distinct leases. A send may mix plain datagrams
+       and segmented payloads (up to 64 segments each) in wire order. Only
+       the last completed payload can be partial. Receive fills the space
        after offset, returns ready packets without waiting to fill the batch,
        and fails on truncation. Use 65536 bytes for GRO. */
     uint64_t (*send)(nx_task_scope *, uint64_t generation, uint64_t socket_id,
@@ -95,6 +96,15 @@ typedef struct nx_udp_v1 {
     uint64_t (*open_async)(nx_task_scope *, uint64_t generation, uint8_t family,
                            const nx_socket_address *local, uint32_t flags, uint32_t timeout_ms,
                            nx_udp_open_done done, void *user);
+    /* Optional connected direct outbound. Like open_async, applies host
+       binding and protection before connecting. Copies both addresses.
+       local may be NULL. peer needs an IP and nonzero port. The socket accepts
+       replies only from peer. For send, leave family, port and scope_id zero
+       or supply the same peer. A different destination rejects the batch.
+       Completed packets always identify the peer. Check size before use. */
+    uint64_t (*dial)(nx_task_scope *, uint64_t generation, const nx_socket_address *peer,
+                     const nx_socket_address *local, uint32_t flags, uint32_t timeout_ms,
+                     nx_udp_open_done done, void *user);
 } nx_udp_v1;
 
 /* Generic worker-local storage. A lease can back a UDP packet by copying

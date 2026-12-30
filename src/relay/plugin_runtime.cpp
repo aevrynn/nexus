@@ -120,6 +120,11 @@ namespace relay {
             [](nx_task_scope* s, std::uint64_t gen, std::uint8_t family, nx_socket_address const* local,
                std::uint32_t flags, std::uint32_t ms, nx_udp_open_done done, void* user) noexcept -> std::uint64_t {
                 return owns(s) ? active_scope->open_async(gen, family, local, flags, ms, done, user) : 0;
+            },
+            [](nx_task_scope* s, std::uint64_t gen, nx_socket_address const* peer, nx_socket_address const* local,
+               std::uint32_t flags, std::uint32_t ms, nx_udp_open_done done, void* user) noexcept -> std::uint64_t {
+                if (!owns(s) || !peer || !peer->port) return 0;
+                return active_scope->open_async(gen, peer->ip.family, local, flags, ms, done, user, peer);
             }
         };
 

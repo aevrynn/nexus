@@ -100,7 +100,7 @@ control http-listen="127.0.0.1:{control}" bearer-token-file="{token}"
     tcp_modes = ["stream", "route", "block"]
     if sys.platform == "linux":
         tcp_modes.extend(("protect", "deny", "timeout"))
-    for protocol, modes in (("tcp", tcp_modes), ("udp", ["batch", "gro"]), ("quic", [])):
+    for protocol, modes in (("tcp", tcp_modes), ("udp", ["batch", "gro", "dial", "dial-gro"]), ("quic", [])):
         lib = root / f"{protocol}-runtime.so"
         source = Path(__file__).resolve().parent / "fixtures" / f"protocol_{protocol}.c"
         cc = await asyncio.create_subprocess_exec(os.environ.get("CC", "cc"), "-std=c11", "-Wall",
@@ -149,9 +149,13 @@ control http-listen="127.0.0.1:{control}" bearer-token-file="{token}"
                 async with running(binary, cfg, listener):
                     if protected:
                         await verify_protection(bridge, mode, listener, wait_flags)
-                    await wait_flags(11 if protected else 3)
+                    # Connected UDP also verifies a foreign port is filtered before the reply.
+                    ready = 11 if protected else 3
+                    if mode.startswith("dial"):
+                        ready |= 16 | 32  # peer filtering and cancelled dial
+                    await wait_flags(ready)
                     await notify_network_change()
-                    await wait_flags(15 if protected else 7)
+                    await wait_flags(ready | 4)
 
 
 async def verify_protection(bridge, mode, listener, wait_flags):

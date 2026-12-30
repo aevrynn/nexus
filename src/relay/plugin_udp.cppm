@@ -19,6 +19,7 @@ export namespace relay::plugin::udp {
         SessionQuota::Lease quota;
         corosio::udp_socket socket;
         platform::UdpGsoSender gso;
+        std::optional<corosio::endpoint> peer;
         std::uint64_t reader = 0, writer = 0;
         std::vector<UdpPacket> read_cache, write_cache;
         std::uint8_t family;
@@ -75,17 +76,50 @@ export namespace relay::plugin::udp {
 
         auto run(platform::SocketBinding const& binding, Deadline deadline) -> capy::task<int> {
             if (std::chrono::steady_clock::now() >= deadline) co_return task_timeout;
-            if (binding.protect_path.empty())
-                co_return channel->open_bound(binding, coalesce, local ? &*local : nullptr) ? task_ok : task_failed;
-            auto options = binding;
-            if (local && !channel->select(options, *local)) co_return task_failed;
-            auto peer = channel->wildcard();
-            if (auto ec = co_await net::prepare_protected_udp(channel->socket, peer, std::move(options), deadline))
-                co_return capy::is_timeout(ec) || ec == std::errc::timed_out ? task_timeout : task_failed;
-            channel->enable_gro(coalesce);
+            if (binding.protect_path.empty()) {
+                if (!channel->open_bound(binding, coalesce, local ? &*local : nullptr)) co_return task_failed;
+            } else {
+                auto options = binding;
+                if (local && !channel->select(options, *local)) co_return task_failed;
+                auto target = channel->peer.value_or(channel->wildcard());
+                if (auto ec = co_await net::prepare_protected_udp(channel->socket, target, std::move(options), deadline))
+                    co_return capy::is_timeout(ec) || ec == std::errc::timed_out ? task_timeout : task_failed;
+                channel->enable_gro(coalesce);
+            }
+            if (channel->peer) {
+                if (std::chrono::steady_clock::now() >= deadline) co_return task_timeout;
+                auto [ec] = co_await corosio::timeout(channel->socket.connect(*channel->peer), deadline);
+                if (ec) co_return capy::is_timeout(ec) ? task_timeout : task_failed;
+            }
             co_return task_ok;
         }
     };
+
+    inline auto target(UdpPacket const& p) noexcept -> corosio::endpoint {
+        if (p.peer.family == 4) {
+            corosio::ipv4_address::bytes_type bytes;
+            std::copy_n(p.peer.bytes, 4, bytes.begin());
+            return {corosio::ipv4_address(bytes), p.port};
+        }
+        corosio::ipv6_address::bytes_type bytes;
+        std::copy_n(p.peer.bytes, 16, bytes.begin());
+        return {corosio::ipv6_address(bytes, p.scope_id), p.port};
+    }
+
+    inline auto set_peer(UdpPacket& p, corosio::endpoint const& peer) noexcept -> void {
+        p.port = peer.port();
+        p.scope_id = 0;
+        p.peer = {};
+        auto ip = peer.address();
+        if (ip.is_v4()) {
+            p.peer.family = 4;
+            std::ranges::copy(ip.to_v4().to_bytes(), p.peer.bytes);
+        } else {
+            p.peer.family = 6;
+            p.scope_id = static_cast<std::uint32_t>(ip.to_v6().scope_id());
+            std::ranges::copy(ip.to_v6().to_bytes(), p.peer.bytes);
+        }
+    }
 
     class Pool {
         struct Block {
@@ -186,18 +220,19 @@ export namespace relay::plugin::udp {
         };
 
         template<class Packet>
-        auto pin(std::span<Packet const> packets, Channel const* channel, bool sending, Pins& pins) noexcept -> bool {
-            for (auto const& p : packets) {
+        auto pin(std::span<Packet> packets, Channel const* channel, bool sending, Pins& pins) noexcept -> bool {
+            for (auto& p : packets) {
                 auto it = active.find(p.lease);
                 auto const& b = p.buffer;
                 if (it == active.end() || it->second.busy || it->second.data.get() != b.base ||
                     it->second.capacity != b.capacity || b.offset > b.capacity || b.length > b.capacity - b.offset) return false;
-                if constexpr (std::same_as<Packet, BlockLease>) {
+                if constexpr (std::same_as<std::remove_const_t<Packet>, BlockLease>) {
                     if (sending ? !b.length : b.length == b.capacity - b.offset) return false;
                 } else if (sending) {
-                    if (!p.port || p.peer.family != channel->family || (p.peer.family == 4 && p.scope_id) ||
-                        (p.segment_size && (packets.size() != 1 || p.segment_size >= b.length ||
-                                            b.length > 64u * p.segment_size))) return false;
+                    if (channel->peer && !p.port && !p.peer.family && !p.scope_id) set_peer(p, *channel->peer);
+                    else if (!p.port || p.peer.family != channel->family || (p.peer.family == 4 && p.scope_id) ||
+                             (channel->peer && target(p) != *channel->peer)) return false;
+                    if (p.segment_size && (p.segment_size >= b.length || b.length > 64u * p.segment_size)) return false;
                     auto max_size = channel->family == 4 ? 65507u : 65527u;
                     if ((p.segment_size ? p.segment_size : b.length) > max_size) return false;
                 } else if (b.capacity == b.offset || (channel->gro && b.capacity - b.offset < platform::kUdpGroBufferSize)) return false;
@@ -229,31 +264,9 @@ export namespace relay::plugin::udp {
             if (packets.capacity() > cache.capacity()) cache = std::move(packets);
         }
 
-        static auto target(UdpPacket const& p) noexcept -> corosio::endpoint {
-            if (p.peer.family == 4) {
-                corosio::ipv4_address::bytes_type bytes;
-                std::copy_n(p.peer.bytes, 4, bytes.begin());
-                return {corosio::ipv4_address(bytes), p.port};
-            }
-            corosio::ipv6_address::bytes_type bytes;
-            std::copy_n(p.peer.bytes, 16, bytes.begin());
-            return {corosio::ipv6_address(bytes, p.scope_id), p.port};
-        }
-
         auto received(corosio::endpoint const& peer, std::size_t size, std::uint16_t segment = 0) noexcept -> void {
             auto& p = packets[completed++];
-            p.port = peer.port();
-            p.scope_id = 0;
-            p.peer = {};
-            auto ip = peer.address();
-            if (ip.is_v4()) {
-                p.peer.family = 4;
-                std::ranges::copy(ip.to_v4().to_bytes(), p.peer.bytes);
-            } else {
-                p.peer.family = 6;
-                p.scope_id = static_cast<std::uint32_t>(ip.to_v6().scope_id());
-                std::ranges::copy(ip.to_v6().to_bytes(), p.peer.bytes);
-            }
+            set_peer(p, peer);
             p.segment_size = size > segment ? segment : 0;
             p.buffer.length = size;
         }
@@ -261,26 +274,44 @@ export namespace relay::plugin::udp {
         // Synchronous helpers use only nonblocking syscalls. Keep the native
         // slot arrays on the stack instead of in suspended coroutine frames.
         auto try_send(int fd) noexcept -> bool {
-            auto& first = packets.front();
-            if (first.segment_size) {
-                auto& b = first.buffer;
-                auto result = wire::send_udp_gso_sync(channel->gso, fd, target(first),
-                    {b.base + b.offset, b.length}, first.segment_size);
-                if (!result) return false;
-                if (*result) { completed = 1; b.length = *result; }
-                return true;
-            }
             std::array<wire::SockAddrStorage, udp_batch_max> peers;
             std::array<platform::UdpSendSlot, udp_batch_max> slots;
-            for (std::size_t i = 0; i < packets.size(); ++i) {
-                auto const& b = packets[i].buffer;
-                auto len = wire::endpoint_to_sockaddr(target(packets[i]), peers[i]);
-                if (!len) return false;
-                slots[i] = {reinterpret_cast<decltype(slots[i].peer)>(&peers[i]), len, b.base + b.offset, b.length};
+            while (completed < packets.size()) {
+                auto& first = packets[completed];
+                if (first.segment_size) {
+                    auto& b = first.buffer;
+                    std::span<std::uint8_t const> payload{b.base + b.offset, b.length};
+                    auto result = channel->peer
+                        ? channel->gso.send_segments(fd, nullptr, 0, payload, first.segment_size)
+                        : wire::send_udp_gso_sync(channel->gso, fd, target(first), payload, first.segment_size);
+                    if (!result) return false;
+                    if (!*result) break;
+                    ++completed;
+                    b.length = *result;
+                    if (*result < payload.size()) break;
+                    continue;
+                }
+
+                // A connected socket needs no per-message sockaddr. Group
+                // contiguous plain datagrams into a single sendmmsg call.
+                std::size_t n = 0;
+                for (auto const& p : std::span(packets).subspan(completed)) {
+                    if (p.segment_size) break;
+                    auto& slot = slots[n];
+                    if (!channel->peer) {
+                        slot.peer_len = wire::endpoint_to_sockaddr(target(p), peers[n]);
+                        if (!slot.peer_len) return false;
+                        slot.peer = reinterpret_cast<decltype(slot.peer)>(&peers[n]);
+                    }
+                    slot.data = p.buffer.base + p.buffer.offset;
+                    slot.size = p.buffer.length;
+                    ++n;
+                }
+                auto result = platform::send_udp_batch(fd, std::span(slots).first(n));
+                if (!result) return false;
+                completed += *result;
+                if (*result < n) break;
             }
-            auto result = platform::send_udp_batch(fd, std::span(slots).first(packets.size()));
-            if (!result) return false;
-            completed = *result;
             return true;
         }
 
@@ -291,7 +322,7 @@ export namespace relay::plugin::udp {
                     auto rx = platform::recv_udp_gro(fd, {b.base + b.offset, b.capacity - b.offset});
                     if (!rx || rx->truncated) return false;
                     if (!rx->has_packet) break;
-                    auto peer = wire::decode_udp_peer(&rx->peer, rx->peer_len);
+                    auto peer = channel->peer ? channel->peer : wire::decode_udp_peer(&rx->peer, rx->peer_len);
                     if (!peer) return false;
                     received(*peer, rx->received, rx->segment_size);
                 }
@@ -306,7 +337,7 @@ export namespace relay::plugin::udp {
             auto result = platform::recv_udp_batch(fd, std::span(slots).first(packets.size()));
             if (!result) return false;
             for (auto const& slot : std::span(slots).first(*result)) {
-                auto peer = wire::decode_udp_peer(&slot.peer, slot.peer_len);
+                auto peer = channel->peer ? channel->peer : wire::decode_udp_peer(&slot.peer, slot.peer_len);
                 if (!peer || slot.truncated) return false;
                 received(*peer, slot.received);
             }
@@ -332,20 +363,22 @@ export namespace relay::plugin::udp {
             auto& p = packets.front();
             auto& b = p.buffer;
             if (sending) {
-                auto peer = target(p);
                 auto size = p.segment_size ? p.segment_size : b.length;
-                auto [ec, n] = co_await corosio::timeout(socket.send_to(capy::const_buffer(b.base + b.offset, size), peer), deadline);
+                auto data = capy::const_buffer(b.base + b.offset, size);
+                auto [ec, n] = channel->peer ? co_await corosio::timeout(socket.send(data), deadline)
+                                            : co_await corosio::timeout(socket.send_to(data, target(p)), deadline);
                 if (ec) co_return capy::is_timeout(ec) ? task_timeout : task_failed;
                 if (n != size) co_return task_failed;
                 b.length = n;
                 completed = 1;
             } else {
                 corosio::endpoint source;
-                auto [ec, n] = co_await corosio::timeout(socket.recv_from(
-                    capy::mutable_buffer(b.base + b.offset, b.capacity - b.offset), source), deadline);
+                auto data = capy::mutable_buffer(b.base + b.offset, b.capacity - b.offset);
+                auto [ec, n] = channel->peer ? co_await corosio::timeout(socket.recv(data), deadline)
+                                            : co_await corosio::timeout(socket.recv_from(data, source), deadline);
                 if (ec) co_return capy::is_timeout(ec) ? task_timeout : task_failed;
                 if (n > b.capacity - b.offset) co_return task_failed;
-                received(source, n);
+                received(channel->peer ? *channel->peer : source, n);
             }
             co_return task_ok;
         }

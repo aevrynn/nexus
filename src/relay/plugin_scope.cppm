@@ -192,7 +192,8 @@ namespace relay::plugin_worker {
             } catch (...) { return 0; }
         }
         auto open_async(std::uint64_t gen, std::uint8_t family, nx_socket_address const* local,
-                        std::uint32_t flags, std::uint32_t ms, nx_udp_open_done done, void* user) noexcept -> std::uint64_t {
+                        std::uint32_t flags, std::uint32_t ms, nx_udp_open_done done, void* user,
+                        nx_socket_address const* peer = nullptr) noexcept -> std::uint64_t {
             if (!ms || !done || !next_socket || (family != 4 && family != 6) ||
                 (flags & ~plugin::udp_gro) || (local && local->ip.family != family)) return 0;
             return launch(gen, ms, user, [&](Task& task, std::uint64_t) {
@@ -200,6 +201,10 @@ namespace relay::plugin_worker {
                 if (!lease) return false;
                 auto& op = task.operation.emplace<plugin::udp::Opening>();
                 op.channel = std::make_shared<plugin::udp::Channel>(owner.executor_context(), std::move(*lease), family);
+                if (peer) {
+                    op.channel->peer = plugin::tcp::endpoint(*peer);
+                    if (!op.channel->peer || op.channel->peer->address().is_unspecified()) return false;
+                }
                 if (local) op.local = *local;
                 op.coalesce = flags & plugin::udp_gro;
                 op.done = done;
@@ -310,7 +315,7 @@ namespace relay::plugin_worker {
             if (it == sockets.end() || it->second->pending(sending)) return 0;
             return launch(epoch, ms, user, [&](Task& task, std::uint64_t id) {
                 auto& op = task.operation.emplace<Udp>(it->second, packets, done, sending);
-                if (!buffers.pin(std::span<plugin::UdpPacket const>(op.packets), op.channel.get(), sending, op.pins)) return false;
+                if (!buffers.pin(std::span(op.packets), op.channel.get(), sending, op.pins)) return false;
                 op.channel->pending(sending) = id;
                 return true;
             });
