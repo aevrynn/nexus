@@ -258,6 +258,9 @@ namespace httpupgrade {
             return std::unexpected(Status::malformed);
         std::string clean_target(target);
         if (websocket) {
+            if (detail::equal_ci(early_data_header_name,"X-Stream-Fin") ||
+                std::ranges::any_of(headers, [](auto const& f) {return detail::equal_ci(f.name,"X-Stream-Fin");}))
+                return std::unexpected(Status::malformed);
             std::optional<std::uint32_t> query_ed;
             if (!detail::extract_ed_query(target,clean_target,query_ed)) return std::unexpected(Status::path);
             if (query_ed && max_early_data==0) max_early_data=*query_ed;
@@ -285,6 +288,9 @@ namespace httpupgrade {
             return std::unexpected(Status::malformed);
         std::string clean_path(path);
         if (websocket) {
+            if (detail::equal_ci(early_data_header_name,"X-Stream-Fin") ||
+                std::ranges::any_of(headers, [](auto const& f) {return detail::equal_ci(f.name,"X-Stream-Fin");}))
+                return std::unexpected(Status::malformed);
             std::optional<std::uint32_t> query_ed;
             if (!detail::extract_ed_query(path,clean_path,query_ed)) return std::unexpected(Status::path);
             if (query_ed && max_early_data==0) max_early_data=*query_ed;

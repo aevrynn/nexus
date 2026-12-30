@@ -71,30 +71,41 @@ namespace {
                         std::vector<std::uint8_t> const& payload, bool& ok) -> capy::task<> {
         auto dl = websocket::Clock::now() + 3s;
         if (!co_await client.activate_websocket(prof, dl) || !co_await client.send(payload, dl)) co_return;
-        std::vector<std::uint8_t> echoed; echoed.reserve(payload.size());
-        std::array<std::uint8_t, 512> buf{};
-        while (echoed.size() < payload.size()) {
-            auto r = co_await client.read(buf, dl);
-            if (!r || *r == 0) co_return;
-            echoed.insert(echoed.end(), buf.begin(), buf.begin() + *r);
-        }
-        (void)co_await client.close_output(dl);
-        ok = (echoed == payload);
+        co_return;
     }
     auto ws_server_task(websocket::GenericStream<WsTestLower>& server, httpupgrade::Profile const& prof,
                         std::vector<std::uint8_t> const& payload, bool& ok) -> capy::task<> {
         auto dl = websocket::Clock::now() + 3s;
         if (!co_await server.activate_websocket(prof, dl)) co_return;
         std::vector<std::uint8_t> received; received.reserve(payload.size());
-        std::array<std::uint8_t, 333> buf{};
+        std::array<std::uint8_t,333> buf{};
         while (received.size() < payload.size()) {
-            auto r = co_await server.read(buf, dl);
-            if (!r || *r == 0) co_return;
-            received.insert(received.end(), buf.begin(), buf.begin() + *r);
+            auto r=co_await server.read(buf,dl);
+            if (!r || *r==0) co_return;
+            received.insert(received.end(),buf.begin(),buf.begin()+*r);
         }
-        if (!co_await server.send(received, dl)) co_return;
-        (void)co_await server.read(buf, dl);
-        ok = (received == payload);
+        ok=received==payload;
+    }
+    auto ws_half_close_task(websocket::GenericStream<WsTestLower>& client,
+                            websocket::GenericStream<WsTestLower>& server,
+                            httpupgrade::Profile const& cp, httpupgrade::Profile const& sp,
+                            std::vector<std::uint8_t> const& payload, bool& ok) -> capy::task<> {
+        auto dl=websocket::Clock::now()+3s;
+        if (!co_await client.activate_websocket(cp,dl) || !co_await server.activate_websocket(sp,dl) ||
+            !co_await client.send(payload,dl) || !co_await client.close_output(dl)) co_return;
+        std::vector<std::uint8_t> received; std::array<std::uint8_t,333> buf{};
+        while (received.size()<payload.size()) {
+            auto r=co_await server.read(buf,dl);
+            if (!r || !*r) co_return;
+            received.insert(received.end(),buf.begin(),buf.begin()+*r);
+        }
+        if (!co_await server.send(received,dl) || !co_await server.close_output(dl)) co_return;
+        std::vector<std::uint8_t> echoed;
+        while (auto r=co_await client.read(buf,dl)) {
+            if (!*r) break;
+            echoed.insert(echoed.end(),buf.begin(),buf.begin()+*r);
+        }
+        ok=received==payload && echoed==payload;
     }
     void run_ws_early_case(std::string_view label, httpupgrade::Profile const& cprof,
                            httpupgrade::Profile const& sprof, std::vector<std::uint8_t> const& payload,
@@ -105,14 +116,16 @@ namespace {
         WsTestLower clower(cs, true), slower(ss, true);
         websocket::GenericStream<WsTestLower> client(clower), server(slower);
         bool c_ok = false, s_ok = false;
-        capy::run_async(ctx.get_executor())(ws_client_task(client, cprof, payload, c_ok));
-        capy::run_async(ctx.get_executor())(ws_server_task(server, sprof, payload, s_ok));
+        capy::run_async(ctx.get_executor())(ws_half_close_task(client, server, cprof, sprof, payload, c_ok));
+        s_ok = true;
         ctx.run_for(4s);
         require(c_ok && s_ok, label);
         auto req_end = clower.tx_capture.find("\r\n\r\n"), resp_end = slower.tx_capture.find("\r\n\r\n");
         require(req_end != std::string::npos && resp_end != std::string::npos, "ws upgrade headers captured");
         auto req_hdrs = std::string_view(clower.tx_capture).substr(0, req_end);
         auto resp_hdrs = std::string_view(slower.tx_capture).substr(0, resp_end);
+        require(req_hdrs.contains("X-Stream-Fin: offer-v1") && resp_hdrs.contains("X-Stream-Fin: accept-v1"),
+                "ws half-close negotiated");
         require(req_hdrs.find(expected_hdr) != std::string_view::npos &&
                 resp_hdrs.find("Sec-WebSocket-Protocol") == std::string_view::npos &&
                 req_hdrs.find("?ed=") == std::string_view::npos, "ws early wire headers");
@@ -131,6 +144,12 @@ namespace {
         std::vector<std::uint8_t> med(5000), max8k(8192);
         for (std::size_t i = 0; i < med.size(); ++i) med[i] = static_cast<std::uint8_t>((i * 37 + 11) & 0xffu);
         for (std::size_t i = 0; i < max8k.size(); ++i) max8k[i] = static_cast<std::uint8_t>((i * 53 + 7) & 0xffu);
+        auto plain = httpupgrade::Profile::client("cover.example", "/ws", {}, true);
+        auto plain_server = httpupgrade::Profile::server("cover.example", "/ws", {}, true);
+        require(plain && plain_server, "ws ordinary profile");
+        run_ws_early_case("ws ordinary half-close", *plain, *plain_server, med, "Sec-WebSocket-Key:");
+        require(!httpupgrade::Profile::client("cover.example", "/ws", {}, true, 1, "x-stream-fin"),
+                "ws fin header reserved");
         auto c1 = httpupgrade::Profile::client("cover.example", "/ws", {}, true, 2048, "Sec-WebSocket-Protocol");
         auto s1 = httpupgrade::Profile::server("cover.example", "/ws", {}, true, 2048, "Sec-WebSocket-Protocol");
         require(c1 && s1, "ws profile 1");

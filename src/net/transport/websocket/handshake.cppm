@@ -15,6 +15,7 @@ export namespace websocket {
     struct UpgradeReady {
         std::size_t prefetched=0;
         std::vector<std::uint8_t> early_data;
+        bool stream_fin = false;
     };
 
     namespace detail {
@@ -36,9 +37,14 @@ export namespace websocket {
             return encoding::encode_base64(hash);
         }
 
+        inline constexpr std::string_view fin_header = "X-Stream-Fin";
+        inline constexpr std::string_view fin_offer = "X-Stream-Fin: offer-v1\r\n";
+        inline constexpr std::string_view fin_accept = "X-Stream-Fin: accept-v1\r\n";
+
         struct ValidationResult {
             std::string_view token;
             std::optional<std::string_view> early_header_value;
+            bool stream_fin = false;
         };
 
         inline auto validation(std::string_view wire,bool client,std::string_view expected,
@@ -46,7 +52,7 @@ export namespace websocket {
             using httpupgrade::detail::equal_ci;
             std::optional<std::string_view> token;
             std::optional<std::string_view> early_val;
-            bool version=false;
+            bool version=false, fin_seen=false, stream_fin=false;
             std::string_view remaining=http::inspect_header(wire).field_lines;
             std::size_t count=0;
             for (;;) {
@@ -63,16 +69,20 @@ export namespace websocket {
                 } else if (!client && !early_header_name.empty() && equal_ci(name,early_header_name)) {
                     if (early_val) return {};
                     early_val=value;
+                } else if (equal_ci(name,fin_header)) {
+                    if (fin_seen) return {};
+                    fin_seen=true;
+                    stream_fin=value==(client ? "accept-v1" : "offer-v1");
                 } else if (client && name.size()>=14 && equal_ci(name.substr(0,14),"sec-websocket-") &&
                            !equal_ci(name,"sec-websocket-protocol") && !equal_ci(name,"sec-websocket-extensions")) {
                     return {};
                 }
             }
             if (!token) return {};
-            if (client) return *token==expected ? std::optional<ValidationResult>{{*token,{}}} : std::nullopt;
+            if (client) return *token==expected ? std::optional<ValidationResult>{{*token,{},stream_fin}} : std::nullopt;
             std::array<std::uint8_t,16> decoded;
             if (!version || !encoding::decode_base64_exact({token->data(),token->size()},decoded)) return {};
-            return ValidationResult{*token,early_val};
+            return ValidationResult{*token,early_val,stream_fin};
         }
 
         template<class Stream>
@@ -94,6 +104,7 @@ export namespace websocket {
         struct Guard { Stream& stream; bool accepted=false; ~Guard() {if (!accepted) stream.cancel();} } guard{stream};
         auto client=profile.is_client();
         std::optional<std::string> expected;
+        bool offered = false;
         if (client) {
             std::array<std::uint8_t,16> random;
             if (!crypto::random_bytes(random)) co_return std::unexpected(Violation::closed);
@@ -107,6 +118,10 @@ export namespace websocket {
                 fields.append(": ");
                 fields.append(encoded);
                 fields.append("\r\n");
+            }
+            if (profile.wire().size()+fields.size()+detail::fin_offer.size() <= http::max_header_bytes) {
+                fields.append(detail::fin_offer);
+                offered = true;
             }
             if (!expected || !co_await detail::write_upgrade(stream,profile,fields,deadline))
                 co_return std::unexpected(Violation::closed);
@@ -131,6 +146,7 @@ export namespace websocket {
         auto const early_hdr=profile.effective_early_data_header();
         auto validated=detail::validation(header,client,expected ? std::string_view(*expected) : std::string_view{},early_hdr);
         if (!validated) co_return std::unexpected(Violation::upgrade);
+        bool stream_fin = validated->stream_fin && (!client || offered);
         std::vector<std::uint8_t> server_early;
         if (!client) {
             if (validated->early_header_value && !validated->early_header_value->empty()) {
@@ -146,13 +162,16 @@ export namespace websocket {
             auto accept=detail::proof(validated->token);
             if (!accept) co_return std::unexpected(Violation::upgrade);
             auto fields="Sec-WebSocket-Accept: "+*accept+"\r\n";
+            if (stream_fin && profile.wire().size()+fields.size()+detail::fin_accept.size() <= http::max_header_bytes)
+                fields.append(detail::fin_accept);
+            else stream_fin=false;
             if (!co_await detail::write_upgrade(stream,profile,fields,deadline)) co_return std::unexpected(Violation::closed);
         }
         auto data=reinterpret_cast<std::uint8_t const*>(header.data());
         if (!stream.prepend_owned(std::vector<std::uint8_t>(data+consumed,data+header.size())))
             co_return std::unexpected(Violation::closed);
         guard.accepted=true;
-        co_return UpgradeReady{header.size()-consumed,std::move(server_early)};
+        co_return UpgradeReady{header.size()-consumed,std::move(server_early),stream_fin};
     }
 
     template<class Stream>

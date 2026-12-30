@@ -82,6 +82,8 @@ export namespace websocket {
             std::unique_ptr<std::uint8_t[]> tx_buf_;
             std::size_t tx_capacity_=0;
             bool client_;
+            bool stream_fin_=false, close_sent_=false;
+            static constexpr std::array<std::uint8_t,2> normal_close{3,232};
             bool pending_upgrade_=false,upgrading_=false,upgrade_failed_=false;
             std::uint64_t remaining_=0,position_=0;
             std::array<std::uint8_t,4> mask_{};
@@ -117,6 +119,7 @@ export namespace websocket {
                     upgrade_ready_.set();
                     co_return false;
                 }
+                stream_fin_=ready->stream_fin;
                 upgrade_ready_.set();
                 co_return true;
             }
@@ -250,16 +253,16 @@ export namespace websocket {
                 auto [error,lock]=deadline ? co_await corosio::timeout(std::move(operation),*deadline) :
                     co_await std::move(operation);
                 if (error) co_return false;
-                if (output_closed_) co_return true;
-                if (opcode==8) output_closed_=true;
+                if (close_sent_) co_return true;
+                if (opcode==8) close_sent_=output_closed_=true;
                 if (!co_await emit(opcode,payload,deadline)) co_return false;
                 if (opcode==8) co_return co_await lower_.close_output(deadline);
                 co_return true;
             }
 
         public:
-            BinaryFrames(Lower& lower,bool client,std::vector<std::uint8_t> early_rx={})
-                :lower_(lower),early_rx_(std::move(early_rx)),client_(client) {}
+            BinaryFrames(Lower& lower,bool client,std::vector<std::uint8_t> early_rx={},bool stream_fin=false)
+                :lower_(lower),early_rx_(std::move(early_rx)),client_(client),stream_fin_(stream_fin) {}
 
             BinaryFrames(Lower& lower,httpupgrade::Profile profile,Clock::time_point deadline)
                 :lower_(lower),deferred_profile_(std::move(profile)),deferred_deadline_(deadline),
@@ -301,8 +304,11 @@ export namespace websocket {
                 }
                 if (output_closed_) co_return true;
                 output_closed_=true;
-                static constexpr std::array<std::uint8_t,2> normal{3,232};
-                if (!co_await emit(8,normal,deadline)) co_return false;
+                // A WebSocket Close ends both directions. A negotiated empty
+                // binary message ends only this byte-stream direction.
+                if (stream_fin_ && !input_closed_) co_return co_await emit(2,{},deadline);
+                close_sent_=true;
+                if (!co_await emit(8,normal_close,deadline)) co_return false;
                 co_return co_await lower_.close_output(deadline);
             }
 
@@ -331,6 +337,14 @@ export namespace websocket {
                     if (!frame) co_return std::unexpected(frame.error());
                     if (frame->opcode==0 || frame->opcode==2) {
                         if (fragmented_!=(frame->opcode==0)) co_return fail(ByteStreamError::protocol);
+                        if (stream_fin_ && frame->opcode==2 && frame->final && !frame->length) {
+                            input_closed_=true;
+                            // Both peers may finish concurrently. Serialize Close
+                            // with the local FIN and any outstanding data write.
+                            if (output_closed_ && !co_await control(8,normal_close,deadline))
+                                co_return fail(ByteStreamError::io);
+                            co_return 0;
+                        }
                         fragmented_=!frame->final;
                         remaining_=frame->length;
                         position_=0;
@@ -408,7 +422,7 @@ export namespace websocket {
             auto ready=co_await websocket::upgrade_early(lower_,profile,deadline);
             if (!ready) co_return std::unexpected(ready.error());
             auto const count=ready->prefetched+ready->early_data.size();
-            frames_=std::make_unique<detail::BinaryFrames<Lower>>(lower_,profile.is_client(),std::move(ready->early_data));
+            frames_=std::make_unique<detail::BinaryFrames<Lower>>(lower_,profile.is_client(),std::move(ready->early_data),ready->stream_fin);
             co_return count;
         }
         auto read(std::span<std::uint8_t> data,ApplicationDeadline deadline={},
@@ -439,7 +453,7 @@ export namespace websocket {
             auto ready=co_await websocket::upgrade_early(lower_,profile,deadline);
             if (!ready) co_return std::unexpected(ready.error());
             auto const count=ready->prefetched+ready->early_data.size();
-            frames_=std::make_unique<detail::BinaryFrames<Lower>>(lower_,profile.is_client(),std::move(ready->early_data));
+            frames_=std::make_unique<detail::BinaryFrames<Lower>>(lower_,profile.is_client(),std::move(ready->early_data),ready->stream_fin);
             co_return count;
         }
         auto read(std::span<std::uint8_t> data,ApplicationDeadline deadline={},
