@@ -98,10 +98,16 @@ namespace relay {
     }
 
     auto replay_shaped_direct(Session& session,std::span<std::uint8_t const> head,std::span<std::uint8_t const> tail,Clock::time_point deadline) -> capy::task<bool> {
-        std::vector<std::uint8_t> combined; combined.reserve(head.size()+tail.size());
-        combined.insert(combined.end(),head.begin(),head.end()); combined.insert(combined.end(),tail.begin(),tail.end());
-        std::size_t prefix_len=0; auto shaped=shape_direct_first_payload(session,combined,&prefix_len);
-        auto bytes=shaped ? std::span<std::uint8_t const>(*shaped) : std::span<std::uint8_t const>(combined);
+        std::vector<std::uint8_t> combined;
+        auto input = head.empty() ? tail : head;
+        if (!head.empty() && !tail.empty()) {
+            combined.reserve(head.size() + tail.size());
+            combined.insert(combined.end(), head.begin(), head.end());
+            combined.insert(combined.end(), tail.begin(), tail.end());
+            input = combined;
+        }
+        std::size_t prefix_len=0; auto shaped=shape_direct_first_payload(session,input,&prefix_len);
+        auto bytes=shaped ? std::span<std::uint8_t const>(*shaped) : input;
         auto const* sh=session.direct_shaping_ptr(); prefix_len=shaped ? std::min<std::size_t>(prefix_len,bytes.size()) : 0u;
         if (!session.tunnel && shaped && sh && sh->tls_record_fragment) {
             auto const fallback_delay_ms=sh->tls_fragment_fallback_delay_ms;

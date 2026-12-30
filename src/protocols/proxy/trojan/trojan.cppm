@@ -26,7 +26,8 @@ export namespace trojan {
     };
     inline constexpr net::DatagramFraming datagram_framing{net::AddressWire::socks, false, true};
 
-    inline auto codec() -> std::expected<nx_request_v1 const*, std::string> const& {
+    // Resolve and validate once in this module, outside importing transport units.
+    auto codec() -> std::expected<nx_request_v1 const*, std::string> const& {
         static auto const table = []() -> std::expected<nx_request_v1 const*, std::string> {
 #ifdef NEXUS_PROTOCOL_MODULES
             auto const& entry = relay::module_descriptor<"trojan">();

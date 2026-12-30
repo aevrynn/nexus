@@ -141,12 +141,12 @@ namespace relay {
             }
         };
 
-        template<Kind kind>
+        template<Kind kind, bool exact = false>
         auto stream_io(nx_task_scope* scope, std::uint64_t epoch, std::uint64_t handle,
                        nx_block_lease const* views, std::size_t n, std::uint32_t ms,
                        nx_tcp_done done, void* user) noexcept -> std::uint64_t {
             if (!owns(scope) || !views || !n || n > NX_POOL_BATCH_MAX) return 0;
-            return active_scope->tcp(kind, epoch, handle, nullptr, {views, n}, ms, done, user);
+            return active_scope->tcp(kind, epoch, handle, nullptr, {views, n}, ms, done, user, nullptr, exact);
         }
 
         constexpr nx_tcp_v1 tcp_services{
@@ -195,7 +195,8 @@ namespace relay {
             },
             [](nx_task_scope* s, std::uint64_t gen, std::uint64_t ticket) noexcept -> int {
                 return owns(s) && active_scope->generation == gen && active_scope->streams.discard(ticket);
-            }
+            },
+            stream_io<Kind::read, true>, stream_io<Kind::write, true>
         };
     }
 

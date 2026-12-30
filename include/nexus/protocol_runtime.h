@@ -190,7 +190,21 @@ typedef struct nx_tcp_v1 {
                      nx_tcp_retire retire, void *user);
     uint64_t (*resume)(nx_task_scope *, uint64_t generation, uint64_t ticket);
     int (*discard)(nx_task_scope *, uint64_t generation, uint64_t ticket);
+    /* One task and absolute deadline for the entire batch. Same leases,
+       pinning and directional exclusion as read/write. OK means all tailroom
+       was filled or all payload sent. EOF, timeout, cancellation and errors
+       report the completed prefix, which must not be replayed. */
+    uint64_t (*read_exact)(nx_task_scope *, uint64_t generation, uint64_t stream,
+                           const nx_block_lease *, size_t count, uint32_t timeout_ms, nx_tcp_done, void *user);
+    uint64_t (*write_all)(nx_task_scope *, uint64_t generation, uint64_t stream,
+                          const nx_block_lease *, size_t count, uint32_t timeout_ms, nx_tcp_done, void *user);
 } nx_tcp_v1;
+
+static inline int nx_tcp_has_exact_io(const nx_tcp_v1 *tcp) {
+    return tcp && tcp->version == NX_TCP_ABI &&
+        tcp->size >= offsetof(nx_tcp_v1, write_all) + sizeof(tcp->write_all) &&
+        tcp->read_exact && tcp->write_all;
+}
 
 static inline int nx_tcp_has_reuse(const nx_tcp_v1 *tcp) {
     return tcp && tcp->version == NX_TCP_ABI &&

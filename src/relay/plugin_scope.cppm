@@ -292,7 +292,8 @@ namespace relay::plugin_worker {
             return true;
         }
         auto tcp(Kind kind, std::uint64_t epoch, std::uint64_t handle, nx_socket_address const* address,
-                 std::span<nx_block_lease const> blocks, std::uint32_t ms, nx_tcp_done done, void* user, plugin::RouteTarget const* target = nullptr) noexcept -> std::uint64_t {
+                 std::span<nx_block_lease const> blocks, std::uint32_t ms, nx_tcp_done done, void* user, plugin::RouteTarget const* target = nullptr,
+                 bool exact = false) noexcept -> std::uint64_t {
             if (!ms || !done) return 0;
             auto ch = handle ? streams.find(handle) : nullptr;
             if (kind == Kind::dial) {
@@ -303,6 +304,7 @@ namespace relay::plugin_worker {
                        ((kind == Kind::write || kind == Kind::finish) && (*ch)->half_closed)) return 0;
             return launch(epoch, ms, user, [&](Task& task, std::uint64_t id) {
                 auto& op = task.operation.emplace<Tcp>(kind, done, handle);
+                op.exact = exact;
                 if (op.opening()) {
                     op.handle = 0;
                     if (target && !op.set_target(*target)) return false;

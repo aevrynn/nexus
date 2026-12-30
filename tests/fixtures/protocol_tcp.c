@@ -12,7 +12,7 @@ struct state {
     size_t sent, received;
     unsigned flags;
     uint16_t tls_port;
-    int carrier, route, reject, protect, timeout, reset;
+    int carrier, route, reject, protect, timeout, reset, exact, short_read;
     uint64_t finish, opening, cancelled;
     int cancellation_seen;
 };
@@ -23,6 +23,11 @@ static uint64_t transfer(struct state *s, int write) {
     size_t offset = write ? s->sent : s->received;
     nx_block_lease *base = s->views + (write ? 0 : 2);
     size_t i = offset >= 3;
+    if (s->exact) {
+        if (offset) abort();
+        if (write) return s->tcp->write_all(s->scope, 1, s->client, base, 2, 3000, complete, s);
+        return s->tcp->read_exact(s->scope, 1, s->server, base, 2, 3000, complete, s);
+    }
     if (write)
         return s->tcp->write(s->scope, 1, s->client, base+i, 2-i, 3000, complete, s);
     return s->tcp->read(s->scope, 1, s->server, base+i, 2-i, 3000, complete, s);
@@ -58,7 +63,8 @@ static void complete(void *user, uint64_t task, uint64_t gen, int status, uint64
         s->flags |= 2;
         return;
     }
-    if (status != NX_TASK_OK || !stream) abort();
+    int partial_eof = s->short_read && task == s->read;
+    if (status != (partial_eof ? NX_TASK_EOF : NX_TASK_OK) || !stream) abort();
     if (task == s->accept || task == s->dial) {
         if (n) abort();
         if (tcp->park(s->scope, gen, stream, 0, NULL, NULL) || tcp->park(s->scope, gen+1, stream, 5000, NULL, NULL) ||
@@ -90,7 +96,7 @@ static void complete(void *user, uint64_t task, uint64_t gen, int status, uint64
     int writing = task == s->write;
     if ((!writing && task != s->read) || !n || stream != (writing ? s->client : s->server)) abort();
     size_t *progress = writing ? &s->sent : &s->received;
-    if (n > 6 - *progress) abort();
+    if (n > 6 - *progress || (s->exact && n != 6)) abort();
     while (n) {
         nx_buffer *b = &s->views[(writing ? 0 : 2) + (*progress >= 3)].buffer;
         size_t take = 3 - *progress % 3;
@@ -151,12 +157,12 @@ static void start(void *cfg, nx_task_scope *scope, uint64_t gen) {
     size_t sizes[] = {3,3,3,0};
     if (pool->borrow(scope, sizes, s->views, 4) || pool->borrow(scope, sizes, s->views, 0) ||
         pool->borrow(scope, sizes, s->views, NX_POOL_BATCH_MAX+1)) abort();
-    sizes[3] = 3;
+    sizes[3] = s->short_read ? 4 : 3;
     if (!pool->borrow(scope, sizes, s->views, 4)) abort();
     for (size_t i=0; i<4; ++i) {
         s->ids[i] = s->views[i].lease;
         nx_buffer *b = &s->views[i].buffer;
-        b->offset = b->capacity - 3;
+        b->offset = b->capacity - 3 - (s->short_read && i == 3);
         if (i < 2) memcpy(nx_buffer_append(b, 3), "abcdef" + 3*i, 3);
     }
     uint64_t dup[] = {s->ids[0], s->ids[0]};
@@ -217,7 +223,10 @@ static void *configure(const nx_host_v1 *host, uint32_t role, const char *option
     if (role != NX_INBOUND || !r || r->size < sizeof(*r) || !r->tcp || !r->pool ||
         r->tcp->version != NX_TCP_ABI || r->pool->version != NX_POOL_ABI) return NULL;
     if (host->size < sizeof(*host) || !nx_tcp_has_reuse(r->tcp) || !r->snapshot) return NULL;
+    if (!nx_tcp_has_exact_io(r->tcp)) return NULL;
     nx_tcp_v1 short_api = *r->tcp;
+    short_api.size = offsetof(nx_tcp_v1, write_all);
+    if (nx_tcp_has_exact_io(&short_api) || !nx_tcp_has_reuse(&short_api)) abort();
     short_api.size = offsetof(nx_tcp_v1, discard);
     if (nx_tcp_has_reuse(&short_api)) abort();
     int carrier = length == 7 && !memcmp(options, "carrier", 7);
@@ -248,6 +257,8 @@ static void *configure(const nx_host_v1 *host, uint32_t role, const char *option
             s->reset = options[4] == '~';
         }
         s->carrier = carrier;
+        s->short_read = length == 5 && !memcmp(options, "short", 5);
+        s->exact = s->short_read || carrier || s->tls_port || (length == 5 && !memcmp(options, "exact", 5));
         s->route = s->tls_port || carrier || (length == 5 && !memcmp(options, "route", 5)) || (s->reject && !s->protect);
     }
     return s;

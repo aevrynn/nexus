@@ -208,7 +208,7 @@ namespace relay::plugin::tcp {
         std::shared_ptr<Channel> result;
         udp::Pool::Pins pins;
         std::size_t bytes = 0;
-        bool shaped = false;
+        bool shaped = false, exact = false;
         std::optional<corosio::endpoint> peer;
         std::unique_ptr<socks5::Request> request;
         // A single block is inline. Extra descriptors are only needed for
@@ -304,32 +304,79 @@ namespace relay::plugin::tcp {
             co_return capy::results<>{};
         }
 
-        auto tunnel_io(Session& s, capy::mutable_buffer part, udp::Deadline deadline) -> capy::task<capy::results<>> {
-            auto* data = static_cast<std::uint8_t*>(part.data());
-            bool ok = false;
-#ifdef NEXUS_PLUGIN_TLS
-            if (channel->secure) {
-                auto& stream = *channel->secure->stream;
-                if (kind == Kind::finish) ok = co_await stream.close_output();
-                else if (kind == Kind::write) {
-                    ok = co_await stream.send({data, part.size()});
-                    if (ok) bytes = part.size();
-                } else {
-                    auto read = co_await stream.read({data, part.size()});
-                    if (read && *read <= part.size()) { bytes = *read; ok = true; }
+        using Buffers = std::span<capy::mutable_buffer>;
+
+        // Advance only our descriptor copies. The plugin owns the original
+        // offsets and receives the completed prefix once, including on EOF.
+        static auto advance(Buffers& buffers, std::size_t n) noexcept -> void {
+            while (n && !buffers.empty()) {
+                auto& b = buffers.front();
+                if (n < b.size()) {
+                    b = {static_cast<std::uint8_t*>(b.data()) + n, b.size() - n};
+                    break;
                 }
-            } else
-#endif
-            if (kind == Kind::finish) ok = co_await s.tunnel->close_output();
-            else if (kind == Kind::write) {
-                if (s.tunnel) ok = co_await s.tunnel->send({data, part.size()});
-                else ok = co_await replay_shaped_direct(s, {data, part.size()}, {}, deadline);
-                if (ok) bytes = part.size();
-            } else {
-                auto read = co_await s.tunnel->read({data, part.size()});
-                if (read && *read <= part.size()) { bytes = *read; ok = true; }
+                n -= b.size();
+                buffers = buffers.subspan(1);
             }
-            if (!ok) co_return capy::results<>{std::make_error_code(std::errc::io_error)};
+        }
+
+        auto tunnel_io(Session& s, Buffers& buffers, udp::Deadline deadline) -> capy::task<capy::results<>> {
+            auto stop = co_await capy::this_coro::stop_token;
+            do {
+                auto part = buffers.front();
+                auto* data = static_cast<std::uint8_t*>(part.data());
+                std::size_t n = 0;
+                bool ok = false;
+#ifdef NEXUS_PLUGIN_TLS
+                if (channel->secure) {
+                    auto& stream = *channel->secure->stream;
+                    if (kind == Kind::finish) ok = co_await stream.close_output();
+                    else if (kind == Kind::write) {
+                        ok = co_await stream.send({data, part.size()});
+                        if (ok) n = part.size();
+                    } else {
+                        auto read = co_await stream.read({data, part.size()});
+                        if (read && *read <= part.size()) { n = *read; ok = true; }
+                    }
+                } else
+#endif
+                if (kind == Kind::finish) ok = co_await s.tunnel->close_output();
+                else if (kind == Kind::write) {
+                    if (s.tunnel) {
+                        ok = co_await s.tunnel->send({data, part.size()});
+                        if (ok) n = part.size();
+                    } else {
+                        // Shaping observes the entire first write, even if a
+                        // record header is split across multiple leases.
+                        std::vector<std::uint8_t> joined;
+                        std::span<std::uint8_t const> input{data, part.size()};
+                        if (exact && buffers.size() > 1) {
+                            std::size_t size = 0;
+                            for (auto b : buffers) size += b.size();
+                            joined.reserve(size);
+                            for (auto b : buffers) {
+                                auto start = static_cast<std::uint8_t const*>(b.data());
+                                joined.insert(joined.end(), start, start + b.size());
+                            }
+                            input = joined;
+                        }
+                        ok = co_await replay_shaped_direct(s, input, {}, deadline);
+                        if (ok) n = input.size();
+                    }
+                } else {
+                    auto read = co_await s.tunnel->read({data, part.size()});
+                    if (read && *read <= part.size()) { n = *read; ok = true; }
+                }
+                if (!ok) co_return capy::results<>{std::make_error_code(std::errc::io_error)};
+                bytes += n;
+                if (!n || !exact) break;
+                advance(buffers, n);
+                if (buffers.empty()) break;
+                if (s.closed || stop.stop_requested())
+                    co_return capy::results<>{std::make_error_code(std::errc::operation_canceled)};
+                if (Clock::now() >= deadline)
+                    co_return capy::results<>{std::make_error_code(std::errc::timed_out)};
+            } while (true);
             co_return capy::results<>{};
         }
 
@@ -360,22 +407,32 @@ namespace relay::plugin::tcp {
                 if (s && s->closed) co_return task_failed;
                 if (s && (channel->encrypted() || s->tunnel || (kind == Kind::write && s->direct_shaping_pending()))) {
                     shaped = !s->tunnel && !channel->encrypted();
-                    auto [ec] = co_await corosio::timeout(tunnel_io(*s, kind == Kind::finish ?
-                        capy::mutable_buffer{} : buffers.front(), deadline), deadline);
+                    auto [ec] = co_await corosio::timeout(tunnel_io(*s, buffers, deadline), deadline);
                     if (ec) { s->close(); co_return failure(ec); }
-                    if (!bytes && kind == Kind::read) co_return task_eof;
+                    if (kind == Kind::read && (exact ? !buffers.empty() : !bytes)) co_return task_eof;
                 } else if (kind == Kind::finish) {
                     if (auto ec = socket.shutdown(corosio::shutdown_send)) co_return failure(ec);
-                } else if (kind == Kind::write) {
-                    auto [ec, n] = co_await corosio::timeout(socket.write_some(buffers), deadline);
-                    bytes = n;
-                    if (ec) co_return failure(ec);
-                    if (!n) co_return task_failed;
                 } else {
-                    auto [ec, n] = co_await corosio::timeout(socket.read_some(buffers), deadline);
-                    bytes = n;
-                    if (capy::is_eof(ec) || (!ec && !n)) co_return task_eof;
-                    if (ec) co_return failure(ec);
+                    for (;;) {
+                        std::error_code ec;
+                        std::size_t n;
+                        if (kind == Kind::write) {
+                            auto [err, count] = co_await corosio::timeout(socket.write_some(buffers), deadline);
+                            ec = err; n = count;
+                        } else {
+                            auto [err, count] = co_await corosio::timeout(socket.read_some(buffers), deadline);
+                            ec = err; n = count;
+                        }
+                        bytes += n;
+                        if (kind == Kind::read && (capy::is_eof(ec) || (!ec && !n))) co_return task_eof;
+                        if (ec) co_return failure(ec);
+                        if (!n) co_return task_failed;
+                        if (!exact) break;
+                        advance(buffers, n);
+                        if (buffers.empty()) break;
+                        if (Clock::now() >= deadline) co_return task_timeout;
+                        if ((co_await capy::this_coro::stop_token).stop_requested()) co_return task_cancelled;
+                    }
                 }
             }
             co_return task_ok;

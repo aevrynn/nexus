@@ -97,7 +97,7 @@ control http-listen="127.0.0.1:{control}" bearer-token-file="{token}"
 
     # UDP loopback exercises batch I/O, segmentation, lease ownership,
     # explicit cancellation, a real timeout and outstanding reads at reset/stop.
-    tcp_modes = ["stream", "route", "block"]
+    tcp_modes = ["stream", "exact", "short", "route", "block"]
     if sys.platform == "linux":
         tcp_modes.extend(("protect", "deny", "timeout"))
     for protocol, modes in (("local", []), ("tcp", tcp_modes), ("udp", ["batch", "gro", "dial", "dial-gro"]), ("quic", [])):
