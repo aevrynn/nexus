@@ -53,7 +53,7 @@ def link(record, program, output, profile):
         "ssh": ("nx_ssh",),
         "anytls": ("nx_anytls",),
         "trojan": ("nexus_protocol",),
-        "shadowsocks": ("nx_shadowsocks",),
+        "shadowsocks": ("nexus_protocol",),
         "vless": ("nx_vless", "nx_vless_cache", "nx_vless_xhttp"),
         "tuic": ("nx_tuic",),
         "hysteria2": ("nx_hysteria2",),
@@ -69,7 +69,6 @@ def link(record, program, output, profile):
     entry_points["derp"] = ("nx_derp", "nx_derp_port", "nx_derp_stun", "nx_derp_key")
     entry_points["tor"] = ("nx_tor", "nx_tor_service", "nx_tor_signal", "nx_tor_bootstrap")
     entry_points["anytls"] += ("nx_anytls_inbound",)
-    entry_points["shadowsocks"] += ("nx_shadowsocks_inbound", "nx_shadowsocks_udp")
     entry_points["vless"] += ("nx_vless_inbound", "nx_vless_xhttp_inbound", "nx_vless_h3")
     for name in ("tuic", "hysteria2", "masque"):
         entry_points[name] += (f"nx_{name}_inbound",)
@@ -87,12 +86,7 @@ def link(record, program, output, profile):
             break
         leaf = Path(obj).name
         stream = leaf.split(".", 1)[0].split("_", 1)[0]
-        # The SS user directory is shared with the management API. All native
-        # UDP listener work, including its DNS bindings, belongs to the module.
-        if ("/proxy/shadowsocks/" in obj or "/mcpplibs_ss-udp-runtime/" in obj or
-                "/mcpplibs_dns-group-udp/" in obj or
-                ("/mcpplibs_relay-runtime/" in obj and stream == "shadowsocks" and leaf != "shadowsocks_users.m.o") or
-                ("/src/app/tools/" in obj and leaf in {"udp_cli_runtime.o", "udp_cli_enabled.m.o"})):
+        if "/proxy/shadowsocks/" in obj and leaf in {"codec.o", "codec.c.o"}:
             groups["shadowsocks"].append(obj)
             continue
         # XUDP wire and client sessions also serve TUN and other UDP tunnels.
@@ -167,7 +161,7 @@ def link(record, program, output, profile):
         inputs = [p for p in host if "/mcpplibs_relay-runtime/" in p or "/mcpplibs_app-config/" in p
                   or p.endswith("/src/app/tools/quic_dispatch.m.o")]
         for name, objects in groups.items():
-            if name != "trojan":
+            if entry_points[name] != ("nexus_protocol",):
                 inputs.extend(objects)
         for path in sorted(inputs):
             stamp.update(Path(path).read_bytes())
@@ -187,9 +181,12 @@ def link(record, program, output, profile):
             public = entries == ("nexus_protocol",)
             for entry in entries:
                 if public:
-                    if entry not in exports:
+                    # mcpp first links all selected codecs together. Only the
+                    # standalone DSO can give each one the same public entry.
+                    symbol = f"nx_builtin_{group}"
+                    if symbol not in exports:
                         raise RuntimeError(f"missing C ABI entry in {group}: {objects}")
-                    aliases.append(f"-Wl,-u,{entry}")
+                    aliases.extend([f"-Wl,-u,{symbol}", f"-Wl,--defsym,{entry}={symbol}"])
                     continue
                 # Match the factory declaration, never a template instantiated
                 # with one of its local lambdas as a parameter.

@@ -122,7 +122,7 @@ hysteria2-listener = { implies = ["hysteria2-application", "net-core/quic-retry"
 hysteria2-client = { implies = ["hysteria2-application", "net-core/quic-tls-client", "net-core/quic-shared-port", "hysteria2-support", "hysteria2-salamander", "packet-stream-socket"], sources = ["proxy/hysteria2/client_profile.cppm", "proxy/hysteria2/client_profile.cpp", "proxy/hysteria2/client.cppm"] }
 
 ss2022-client = { implies = ["net-core/blake3", "stream-datagrams"], sources = [
-    "proxy/shadowsocks/chunk.cppm", "proxy/shadowsocks/chunk.cpp", "proxy/shadowsocks/header.cppm", "proxy/shadowsocks/header.cpp",
+    "proxy/shadowsocks/codec.cppm", "proxy/shadowsocks/codec.c", "proxy/shadowsocks/chunk.cppm", "proxy/shadowsocks/chunk.cpp", "proxy/shadowsocks/header.cppm", "proxy/shadowsocks/header.cpp",
     "proxy/shadowsocks/key.cppm", "proxy/shadowsocks/key.cpp", "proxy/shadowsocks/identity.cppm",
     "proxy/shadowsocks/replay.cppm", "proxy/shadowsocks/replay.cpp", "proxy/shadowsocks/request.cppm", "proxy/shadowsocks/request.cpp",
     "proxy/shadowsocks/response.cppm", "proxy/shadowsocks/response.cpp", "proxy/shadowsocks/frame.cppm", "proxy/shadowsocks/frame.cpp",
@@ -181,7 +181,7 @@ crypto = { path = "../base/crypto" }
 [build]
 c_standard = "gnu23"
 defines = ["NEXUS_BUILTIN_CODECS"]
-cflags = ["-fstack-protector-strong"]
+cflags = ["-fstack-protector-all"]
 sources = [
     "proxy/socks5/socks5.cppm", "proxy/socks5/parse.cpp",
     "proxy/socks5/udp_route.cppm", "proxy/socks5/udp_route.cpp",

@@ -2,7 +2,7 @@ module shadowsocks.udp_packet;
 import std;
 import crypto;
 import crypto.aead_context;
-import shadowsocks.header;
+import shadowsocks.codec;
 import shadowsocks.key;
 import shadowsocks.udp_cipher;
 
@@ -24,14 +24,15 @@ namespace shadowsocks {
         return {data(),size};
     }
     namespace {
-        using shadowsocks::request_address_size;
-        auto store_u64(std::uint8_t* out,std::uint64_t value) noexcept -> void {
-            for (std::size_t i=0;i<8;++i) out[i]=static_cast<std::uint8_t>(value>>(56-8*i));
-        }
-        auto read_u64(std::span<std::uint8_t const,8> bytes) -> std::uint64_t {
-            std::uint64_t value=0;
-            for (auto byte:bytes) value=(value<<8)|byte;
-            return value;
+        auto packet_error(int rc) noexcept -> UdpPacketError {
+            switch (rc) {
+                case bad_type: return UdpPacketError::invalid_type;
+                case bad_time: return UdpPacketError::invalid_timestamp;
+                case bad_binding: return UdpPacketError::invalid_session;
+                case collision: return UdpPacketError::session_collision;
+                case bad_address: return UdpPacketError::invalid_address;
+                default: return UdpPacketError::invalid_length;
+            }
         }
         auto map(UdpCipherError error) -> UdpPacketError {
             switch (error) {
@@ -49,8 +50,7 @@ namespace shadowsocks {
         auto validate_encode(UdpDirection direction,UdpPacketView const& packet,
             std::span<std::uint8_t const> padding,CipherMethod method,
             std::span<std::array<std::uint8_t,32> const> identities) -> std::expected<PreparedEncode,UdpPacketError> {
-            auto address=request_address_size(packet.address);
-            if (!address || *address!=packet.address.size()) return std::unexpected(UdpPacketError::invalid_address);
+            if (packet.address.empty() || packet.address.size()>259) return std::unexpected(UdpPacketError::invalid_address);
             auto const server=direction==UdpDirection::server;
             if ((!server && packet.client_session) || (server && (!packet.client_session || *packet.client_session==packet.session_id)))
                 return std::unexpected(UdpPacketError::invalid_session);
@@ -65,21 +65,18 @@ namespace shadowsocks {
             auto const body_size=fixed+padding.size()+packet.address.size()+packet.payload.size();
             return PreparedEncode{body_size,overhead+body_size};
         }
-        auto fill_encode_prefix(UdpDirection direction,UdpPacketView const& packet,
-            std::span<std::uint8_t const> padding,std::uint8_t* body,std::span<std::uint8_t,16> header) noexcept -> void {
-            auto const server=direction==UdpDirection::server;
-            std::size_t pos=0;
-            body[pos++]=server ? 1 : 0;
-            store_u64(body+pos,packet.timestamp); pos+=8;
-            if (server) { std::memcpy(body+pos,packet.client_session->data(),8); pos+=8; }
-            body[pos++]=static_cast<std::uint8_t>(padding.size()>>8);
-            body[pos++]=static_cast<std::uint8_t>(padding.size());
-            if (!padding.empty()) { std::memcpy(body+pos,padding.data(),padding.size()); pos+=padding.size(); }
-            std::memcpy(body+pos,packet.address.data(),packet.address.size());
-            std::memcpy(header.data(),packet.session_id.data(),8);
-            store_u64(header.data()+8,packet.packet_id);
+        auto fill_encode_prefix(UdpPacketView const& packet,std::span<std::uint8_t const> padding,
+            std::span<std::uint8_t> prefix) -> std::expected<void,UdpPacketError> {
+            auto const& api=session_codec();
+            if (!api) return std::unexpected(UdpPacketError::crypto);
+            auto rc=(*api)->write_packet(prefix.data(),prefix.data()+16,prefix.size()-16,
+                packet.session_id.data(),packet.packet_id,packet.timestamp,
+                packet.client_session ? packet.client_session->data() : nullptr,
+                packet.address.data(),packet.address.size(),padding.data(),padding.size());
+            if (rc) return std::unexpected(packet_error(rc));
+            return {};
         }
-        auto encode_prepared(UdpPskState const& state,UdpDirection direction,UdpPacketView const& packet,
+        auto encode_prepared(UdpPskState const& state,UdpPacketView const& packet,
             std::span<std::uint8_t const> padding,PreparedEncode prep,std::span<std::uint8_t> output,
             crypto::AeadContext const* session_aead,std::span<std::array<std::uint8_t,32> const> identities)
             -> std::expected<std::size_t,UdpPacketError> {
@@ -94,7 +91,8 @@ namespace shadowsocks {
             UdpPacketBuffer scratch;
             auto prefix=scratch.prepare(staged_size);
             auto* data=prefix.data();
-            fill_encode_prefix(direction,packet,padding,data+16,prefix.first<16>());
+            auto filled=fill_encode_prefix(packet,padding,prefix.first(header_size));
+            if (!filled) return std::unexpected(filled.error());
             if (overlap) {
                 std::memcpy(data+header_size,payload.data(),payload.size());
                 payload={};
@@ -108,29 +106,23 @@ namespace shadowsocks {
             -> std::expected<UdpPacketView,UdpPacketError> {
             auto const server=direction==UdpDirection::server;
             if (server!=expected_client.has_value()) return std::unexpected(UdpPacketError::invalid_session);
-            auto const fixed=std::size_t{11}+(server ? 8 : 0);
-            if (body.size()<fixed) return std::unexpected(UdpPacketError::invalid_length);
-            if (body[0]!=(server ? 1 : 0)) return std::unexpected(UdpPacketError::invalid_type);
-            auto const timestamp=read_u64(std::span<std::uint8_t const,8>{body.data()+1,8});
-            if ((timestamp>now ? timestamp-now : now-timestamp)>30) return std::unexpected(UdpPacketError::invalid_timestamp);
+            auto const& api=session_codec();
+            if (!api) return std::unexpected(UdpPacketError::crypto);
+            SessionFields fields{};
+            auto rc=(*api)->read_packet(separate_header.data(),body.data(),body.size(),now,
+                expected_client ? expected_client->data() : nullptr,&fields);
+            if (rc) return std::unexpected(packet_error(rc));
+            if (!fields.address_size || fields.address_size>259 || fields.address_offset>body.size() ||
+                fields.address_size>body.size()-fields.address_offset ||
+                fields.payload_offset!=fields.address_offset+fields.address_size)
+                return std::unexpected(UdpPacketError::invalid_length);
             UdpPacketView result;
-            std::ranges::copy(std::span{separate_header}.first<8>(),result.session_id.begin());
-            result.packet_id=read_u64(std::span<std::uint8_t const,8>{separate_header.data()+8,8});
-            result.timestamp=timestamp;
-            if (server) {
-                std::array<std::uint8_t,8> client{}; std::ranges::copy(body.subspan(9,8),client.begin());
-                if (client!=*expected_client) return std::unexpected(UdpPacketError::invalid_session);
-                if (client==result.session_id) return std::unexpected(UdpPacketError::session_collision);
-                result.client_session=client;
-            }
-            auto const padding_offset=std::size_t{9}+(server ? 8 : 0);
-            auto const padding=(static_cast<std::size_t>(body[padding_offset])<<8)|body[padding_offset+1];
-            if (padding>body.size()-fixed) return std::unexpected(UdpPacketError::invalid_length);
-            auto const remaining=body.subspan(fixed+padding);
-            auto const address=request_address_size(remaining);
-            if (!address) return std::unexpected(UdpPacketError::invalid_address);
-            result.address=remaining.first(*address);
-            result.payload=remaining.subspan(*address);
+            std::copy_n(separate_header.begin(),8,result.session_id.begin());
+            result.packet_id=fields.packet_id;
+            result.timestamp=fields.timestamp;
+            result.client_session=expected_client;
+            result.address=body.subspan(fields.address_offset,fields.address_size);
+            result.payload=body.subspan(fields.payload_offset);
             return result;
         }
     }
@@ -143,7 +135,7 @@ namespace shadowsocks {
         auto prep=validate_encode(direction,packet,padding,state.method(),identities);
         if (!prep) return std::unexpected(prep.error());
         if (output.size()<prep->total_size) return std::unexpected(UdpPacketError::invalid_length);
-        return encode_prepared(state,direction,packet,padding,*prep,output,session_aead,identities);
+        return encode_prepared(state,packet,padding,*prep,output,session_aead,identities);
     }
 
     auto encode_udp_packet_view(UdpPskState const& state,UdpDirection direction,UdpPacketView const& packet,
@@ -154,7 +146,7 @@ namespace shadowsocks {
         auto prep=validate_encode(direction,packet,padding,state.method(),identities);
         if (!prep) return std::unexpected(prep.error());
         storage.resize(prep->total_size);
-        auto sealed=encode_prepared(state,direction,packet,padding,*prep,storage,session_aead,identities);
+        auto sealed=encode_prepared(state,packet,padding,*prep,storage,session_aead,identities);
         if (!sealed) return std::unexpected(sealed.error());
         return storage;
     }
@@ -162,20 +154,9 @@ namespace shadowsocks {
     auto encode_udp_packet_view(std::span<std::uint8_t const> psk,UdpDirection direction,UdpPacketView const& packet,
                                 std::span<std::uint8_t const> padding,CipherMethod method,
                                 std::span<std::array<std::uint8_t,32> const> identities) -> std::expected<std::vector<std::uint8_t>,UdpPacketError> {
-        auto prep=validate_encode(direction,packet,padding,method,identities);
-        if (!prep) return std::unexpected(prep.error());
-        if (psk.size()!=32 && (psk.size()!=16 || method!=CipherMethod::aes))
-            return std::unexpected(UdpPacketError::invalid_key);
-        UdpPacketBuffer scratch;
-        auto* body=scratch.prepare(prep->body_size).data();
-        std::array<std::uint8_t,16> header{};
-        fill_encode_prefix(direction,packet,padding,body,header);
-        if (!packet.payload.empty())
-            std::memcpy(body+prep->body_size-packet.payload.size(),packet.payload.data(),packet.payload.size());
-        std::vector<std::uint8_t> out(prep->total_size);
-        auto sealed=seal_udp_into(psk,header,std::span<std::uint8_t const>(body,prep->body_size),out,method,identities);
-        if (!sealed) return std::unexpected(map(sealed.error()));
-        return out;
+        UdpPskState state;
+        if (auto ready=state.reset(psk,method); !ready) return std::unexpected(map(ready.error()));
+        return encode_udp_packet_view(state,direction,packet,padding,nullptr,identities);
     }
 
     auto encode_udp_packet(std::span<std::uint8_t const> psk,UdpDirection direction,UdpPacket const& packet,

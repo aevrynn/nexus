@@ -121,6 +121,29 @@ int main() {
             codec, "-o", module)
         with nexus_process(local, cfg) as proc:
             reload_signal(proc)
+    if host.with_name("nxd-shadowsocks.so").is_file():
+        from bench_ss2022_udp import configs
+        from e2e_harness import nexus_process, reload_signal
+        local = tmp / "nxd"
+        shutil.copy2(host, local)
+        codec = tmp / "ss_codec.c"
+        shutil.copyfile(ROOT / "src/protocols/proxy/shadowsocks/codec.c", codec)
+        module = tmp / "nxd-shadowsocks.so"
+        server, _, client, _ = configs(tmp, "aes-128-gcm")
+        shutil.copyfile(library, module)
+        for cfg in (server, client):
+            cfg.write_text('log { privacy "verbose"; }\n' + cfg.read_text())
+            bad = subprocess.run([local, "run", "--config", cfg], capture_output=True, timeout=5)
+            assert bad.returncode == 1 and b"invalid Shadowsocks session ABI" in bad.stderr, bad
+        run(os.environ.get("CC", "cc"), "-std=c11", *flags, "-shared", "-fPIC", "-Wl,-z,defs",
+            codec, "-o", module)
+        check = tmp / "session"
+        run(os.environ.get("CC", "cc"), "-std=c11", *flags, ROOT / "tests/fixtures/protocol_session.c",
+            module, "-o", check)
+        run(check)
+        for cfg in (server, client):
+            with nexus_process(local, cfg) as proc:
+                reload_signal(proc)
     destination = tmp / 'installed "native"'
     manifest = tmp / "source.json"
     manifest.write_text(json.dumps({"library": "probe", "protocols": [
@@ -164,8 +187,10 @@ if __name__ == "__main__":
     parser.add_argument("--require-modules", action="store_true")
     args = parser.parse_args()
     host = args.host.resolve(strict=True)
-    if args.require_modules and not host.with_name("nxd-trojan.so").is_file():
-        parser.error("expected nxd-trojan.so beside the modular host")
+    if args.require_modules:
+        for module in ("nxd-trojan.so", "nxd-shadowsocks.so"):
+            if not host.with_name(module).is_file():
+                parser.error(f"expected {module} beside the modular host")
     with TemporaryDirectory() as tmp:
         verify(host, Path(tmp))
     print("SDK archive, C/C++ consumers, installation and rendered KDL passed")

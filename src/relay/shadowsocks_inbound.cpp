@@ -10,6 +10,7 @@ import crypto;
 import shadowsocks.replay;
 import shadowsocks.identity;
 import shadowsocks.key;
+import shadowsocks.codec;
 import shadowsocks.corosio_server;
 import shadowsocks.corosio_inbound;
 import shadowsocks.corosio_client;
@@ -68,63 +69,49 @@ namespace relay {
         // replay window elapses.
         struct ProfilePools {
             std::mutex mutex;
-            std::vector<std::shared_ptr<Profile>> permanent;
-            struct DynamicEntry {
+            struct Entry {
                 std::shared_ptr<Profile> profile;
-                std::optional<Clock::time_point> unreferenced_since;
+                bool permanent;
+                mutable std::optional<Clock::time_point> unreferenced_since;
             };
-            std::vector<DynamicEntry> dynamic;
+            std::multimap<shadowsocks::IdentityBlock,Entry> profiles;
+            auto collect(Clock::time_point now) -> void {
+                std::erase_if(profiles,[&](auto const& pair) {
+                    auto& entry=pair.second;
+                    if (entry.permanent) return false;
+                    if (entry.profile.use_count()>1) {
+                        entry.unreferenced_since.reset();
+                        return false;
+                    }
+                    if (!entry.unreferenced_since) entry.unreferenced_since=now;
+                    return now-*entry.unreferenced_since>=std::chrono::seconds(90);
+                });
+            }
+            // Caller holds mutex. A hash only narrows candidates. Never share
+            // a replay window across different keys, even on hash collision.
+            auto acquire(std::span<std::uint8_t const> key, shadowsocks::IdentityBlock const& hash,
+                         bool permanent) -> std::shared_ptr<Profile> {
+                auto [first,last]=profiles.equal_range(hash);
+                for (auto it=first;it!=last;++it) {
+                    auto& entry=it->second;
+                    if (!crypto::constant_time_equal(entry.profile->key,key)) continue;
+                    entry.permanent|=permanent;
+                    entry.unreferenced_since.reset();
+                    return entry.profile;
+                }
+                auto created=std::make_shared<Profile>(key);
+                profiles.emplace_hint(last,hash,Entry{created,permanent,{}});
+                return created;
+            }
         };
         auto profile_pools() -> ProfilePools& {
             static ProfilePools pools;
             return pools;
         }
-        auto shared_profile(std::span<std::uint8_t const> key) -> std::expected<Profile*,std::string> {
-            auto& pools = profile_pools();
+        auto shared_profile(std::span<std::uint8_t const> key, shadowsocks::IdentityBlock const& hash) -> Profile* {
+            auto& pools=profile_pools();
             std::lock_guard lock(pools.mutex);
-            for (auto const& profile : pools.permanent)
-                if (crypto::constant_time_equal(profile->key,key)) return profile.get();
-            for (auto it = pools.dynamic.begin(); it != pools.dynamic.end(); ++it) {
-                if (crypto::constant_time_equal(it->profile->key, key)) {
-                    auto p = std::move(it->profile);
-                    pools.dynamic.erase(it);
-                    auto* result = p.get();
-                    pools.permanent.push_back(std::move(p));
-                    return result;
-                }
-            }
-            auto profile=std::make_shared<Profile>(key);
-            auto* result=profile.get();
-            pools.permanent.push_back(std::move(profile)); return result;
-        }
-        auto dynamic_profile(std::span<std::uint8_t const> key) -> std::shared_ptr<Profile> {
-            auto& pools = profile_pools();
-            auto const now = Clock::now();
-            constexpr auto kRetention = std::chrono::seconds(90);
-            std::lock_guard lock(pools.mutex);
-            for (auto const& profile : pools.permanent)
-                if (crypto::constant_time_equal(profile->key, key)) return profile;
-            std::shared_ptr<Profile> found;
-            std::erase_if(pools.dynamic, [&](ProfilePools::DynamicEntry& entry) noexcept {
-                if (!found && crypto::constant_time_equal(entry.profile->key, key)) {
-                    entry.unreferenced_since.reset();
-                    found = entry.profile;
-                    return false;
-                }
-                if (entry.profile.use_count() > 1) {
-                    entry.unreferenced_since.reset();
-                    return false;
-                }
-                if (!entry.unreferenced_since) {
-                    entry.unreferenced_since = now;
-                    return false;
-                }
-                return now - *entry.unreferenced_since >= kRetention;
-            });
-            if (found) return found;
-            auto created = std::make_shared<Profile>(key);
-            pools.dynamic.push_back({created, std::nullopt});
-            return created;
+            return pools.acquire(key,hash,true).get();
         }
         struct DynamicTable {
             std::shared_ptr<std::vector<std::shared_ptr<ShadowsocksDynamicUser>> const> snap;
@@ -160,14 +147,18 @@ namespace relay {
             built->users.reserve(built->users.size() + snap->size());
             built->dyn_refs.reserve(built->dyn_refs.size() + snap->size());
             built->owned_profiles.reserve(snap->size());
-            for (auto const& entry : *snap) {
-                if (entry->key_len != key_size || entry->removed.load(std::memory_order_acquire) ||
-                    !entry->enabled.load(std::memory_order_acquire)) continue;
-                auto owner = dynamic_profile(entry->key_span());
-                if (!owner) continue;
-                built->users.push_back({entry->key_span(), &owner->replay, entry->identity_hash});
-                built->dyn_refs.push_back(entry);
-                built->owned_profiles.push_back(std::move(owner));
+            {
+                auto& pools=profile_pools();
+                std::lock_guard lock(pools.mutex);
+                pools.collect(Clock::now());
+                for (auto const& entry : *snap) {
+                    if (entry->key_len != key_size || entry->removed.load(std::memory_order_acquire) ||
+                        !entry->enabled.load(std::memory_order_acquire)) continue;
+                    auto owner = pools.acquire(entry->key_span(),entry->identity_hash,false);
+                    built->users.push_back({entry->key_span(), &owner->replay, entry->identity_hash});
+                    built->dyn_refs.push_back(entry);
+                    built->owned_profiles.push_back(std::move(owner));
+                }
             }
             built->user_index = shadowsocks::detail::IdentityTable(built->users);
             std::shared_ptr<DynamicTable const> result = std::move(built);
@@ -318,11 +309,9 @@ namespace relay {
             fail();
         }
     }
-#ifdef NEXUS_PROTOCOL_MODULES
-#define make_shadowsocks_inbound_factory nx_shadowsocks_inbound
-#endif
     auto make_shadowsocks_inbound_factory(std::span<std::uint8_t const> key,std::span<ShadowsocksUserKey const> users,ShadowsocksCipher cipher,std::optional<config::InboundMultiplexConfig> multiplex)
         -> std::expected<InboundFactory,std::string> {
+        if (auto const& api=shadowsocks::session_codec(); !api) return std::unexpected(api.error());
         if (key.size()!=16 && key.size()!=32) return std::unexpected("invalid Shadowsocks 2022 key length");
         if (cipher==ShadowsocksCipher::chacha20 && (key.size()!=32 || !users.empty()))
             return std::unexpected("ChaCha20 requires a 32-byte key and has no identity headers");
@@ -341,9 +330,8 @@ namespace relay {
                 auto hash=shadowsocks::identity_hash(user.key);
                 if (!seen_hashes.insert(hash).second)
                     return std::unexpected("duplicate Shadowsocks user key");
-                auto owner=shared_profile(user.key);
-                if (!owner) return std::unexpected(owner.error());
-                profile->users.push_back({(*owner)->key,&(*owner)->replay,hash});
+                auto owner=shared_profile(user.key,hash);
+                profile->users.push_back({owner->key,&owner->replay,hash});
                 profile->names.emplace_back(user.name);
             }
             profile->user_index = shadowsocks::detail::IdentityTable(profile->users);
@@ -351,9 +339,8 @@ namespace relay {
                 return serve(session,context,policy,profile->key,nullptr,shadowsocks::CipherMethod::aes,profile.get(),multiplex);
             });
         }
-        auto profile=shared_profile(key);
-        if (!profile) return std::unexpected(profile.error());
-        return InboundFactory([profile=*profile,method,multiplex=std::move(multiplex)](Session& session,io::io_context& context,rules::RouteProgram const& policy) {
+        auto profile=shared_profile(key,shadowsocks::identity_hash(key));
+        return InboundFactory([profile,method,multiplex=std::move(multiplex)](Session& session,io::io_context& context,rules::RouteProgram const& policy) {
             return serve(session,context,policy,profile->key,&profile->replay,method,nullptr,multiplex);
         });
     }

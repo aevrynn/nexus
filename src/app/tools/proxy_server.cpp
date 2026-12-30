@@ -1,9 +1,7 @@
 import cli.proxy_run;
 import cli.tun_enabled;
 import cli.udp;
-#if defined(NEXUS_PROTOCOL_MODULES) && !defined(NEXUS_CLIENT_ONLY)
-import cli.udp_dispatch;
-#elif defined(MCPP_FEATURE_SS2022) && !defined(NEXUS_CLIENT_ONLY)
+#if defined(MCPP_FEATURE_SS2022) && !defined(NEXUS_CLIENT_ONLY)
 import cli.udp_enabled;
 #endif
 #if defined(NEXUS_PROTOCOL_MODULES) && !defined(NEXUS_CLIENT_ONLY)
@@ -15,9 +13,7 @@ import cli.tuic_enabled;
 #endif
 
 namespace {
-#if defined(NEXUS_PROTOCOL_MODULES) && !defined(NEXUS_CLIENT_ONLY)
-    using Udp = cli::udp_dispatch::Dispatch;
-#elif defined(MCPP_FEATURE_SS2022) && !defined(NEXUS_CLIENT_ONLY)
+#if defined(MCPP_FEATURE_SS2022) && !defined(NEXUS_CLIENT_ONLY)
     using Udp = cli::ShadowsocksUdpRuntime;
 #else
     using Udp = cli::UdpRuntime;

@@ -12,9 +12,7 @@ import shadowsocks.key;
 import shadowsocks.identity;
 import ss_udp.shared_coordinator;
 import ss_udp.ordered_sender;
-#ifdef NEXUS_PROTOCOL_MODULES
-import cli.udp_dispatch;
-#endif
+import shadowsocks.codec;
 
 namespace cli {
     std::atomic<ShadowsocksUdpRuntime::UndrainedNode*> ShadowsocksUdpRuntime::undrained_head_{nullptr};
@@ -46,6 +44,7 @@ namespace cli {
         if (!std::ranges::any_of(config.inbounds, [](auto const& item) { return item.shadowsocks.has_value(); })) {
             return {};
         }
+        if (auto const& api=shadowsocks::session_codec(); !api) return std::unexpected(api.error());
         bool const need_ingress = staged_admission_ || dynamic_users_ ||
             std::ranges::any_of(keys_, [](auto const& keys) { return keys && !keys->users.empty(); });
         if (need_ingress && generation_ == 0) generation_ = 1;
@@ -350,20 +349,3 @@ namespace cli {
         return all_stopped;
     }
 }
-
-#ifdef NEXUS_PROTOCOL_MODULES
-namespace cli {
-    auto nx_shadowsocks_udp() -> udp_dispatch::Factory {
-        return {
-            [](std::size_t count, udp_dispatch::Listener const* previous, std::uint64_t generation)
-                -> std::unique_ptr<udp_dispatch::Listener> {
-                auto runtime = std::make_unique<ShadowsocksUdpRuntime>();
-                if (generation) runtime->stage_admission(static_cast<ShadowsocksUdpRuntime const*>(previous), generation);
-                runtime->resize(count, true);
-                return runtime;
-            },
-            &ShadowsocksUdpRuntime::has_retained_shared_context
-        };
-    }
-}
-#endif

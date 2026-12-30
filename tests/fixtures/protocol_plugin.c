@@ -550,7 +550,7 @@ NX_PROTOCOL_EXPORT const nx_protocol_v3 *nexus_protocol(void) {
 #else
         NULL,
 #endif
-        NULL, NULL, NULL
+        NULL, NULL, NULL, NULL
     };
     return &api;
 }

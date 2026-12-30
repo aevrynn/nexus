@@ -167,9 +167,18 @@ C++ 的 `request_codec::read` 只返回已消费前缀内长度为 `key_bytes` �
 
 TLS、WebSocket、HTTPUpgrade、gRPC、回落和转发继续由宿主管理。模块不持有套接字或协程。更新模块后重启进程，配置重载继续使用已加载的描述符。
 
+### 会话与原生数据报编解码
+
+`nxd-shadowsocks.so` 只导出 `nexus_protocol`。宿主按原生 Shadowsocks 2022 配置加载它，检查 `NX_SESSION_CODEC`、角色、表长、版本、名称和全部回调。其他平台编入同一份 C11 实现。仅提供会话编解码表的插件需要对应的宿主适配器。
+
+- `nx_session_v1` 的固定头回调处理方向、时间戳和长度。宿主在认证后调用解析器，核对响应所绑定的请求盐。请求通过固定头检查后，宿主按用户密钥在共享重放表登记盐，再处理可变请求头。
+- `write_request` 和 `read_request` 负责目的地址、填充和首段载荷。解析返回偏移，宿主在借用或复制前检查范围。
+- `write_packet` 只写 16 字节独立头和正文前缀，宿主可以直接使用原始载荷。`read_packet` 在认证后返回包号、时间戳与地址和载荷偏移。客户端会话 ID 只在服务端回复中出现。回调不持有借用的内存。
+- 监听器、DNS、用户目录、密钥派生、分块加密、会话状态和重放窗口由宿主管理。动态库不接收密钥、套接字、协程或 C++ 对象。替换模块后需要重启。
+
 ### 仍使用内部工厂的模块
 
-Shadowsocks、VLESS、TUIC 和 Hysteria 2 模块提供双向工厂，桌面与服务使用同一实现。DERP 服务由 nxd-derp.so 提供。共享 QUIC 传输仍在宿主。WireGuard 模块处理用户态和系统模式的协议工厂，系统 TUN 与路由由宿主管理。
+VLESS、TUIC 和 Hysteria 2 模块提供双向工厂，桌面与服务使用同一实现。DERP 服务由 nxd-derp.so 提供。共享 QUIC 传输仍在宿主。WireGuard 模块处理用户态和系统模式的协议工厂，系统 TUN 与路由由宿主管理。
 
 `nxd-anytls.so` 提供 AnyTLS 双向工厂，`nxd-naive.so` 提供 Naive 出站与 HTTP/2 入站工厂，`nxd-masque.so` 提供 MASQUE 双向工厂，`nxd-tor.so` 提供 Tor 控制服务与出站。
 

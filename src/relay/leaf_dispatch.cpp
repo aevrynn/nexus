@@ -4,27 +4,6 @@ import config;
 import relay.module_loader;
 
 namespace relay {
-#ifdef NEXUS_ENABLE_SS2022
-    auto make_shadowsocks_factory(std::string_view host, std::uint16_t port, std::span<std::uint8_t const> key,
-        std::optional<std::size_t> bootstrap, bool udp_over_tcp, std::uint32_t timeout, TcpSocketOptions options,
-        bool fast_open, std::span<std::array<std::uint8_t, 32> const> identities, ShadowsocksCipher cipher,
-        bool udp_native) -> std::expected<TunnelFactory, std::string> {
-        static auto const fn = module_entry<decltype(make_shadowsocks_factory)>("shadowsocks", "nx_shadowsocks");
-        if (!fn) return std::unexpected(fn.error());
-        return (*fn)(host, port, key, bootstrap, udp_over_tcp, timeout, std::move(options), fast_open, identities,
-                     cipher, udp_native);
-    }
-#ifdef MCPP_FEATURE_SS2022
-    auto make_shadowsocks_inbound_factory(std::span<std::uint8_t const> key, std::span<ShadowsocksUserKey const> users,
-        ShadowsocksCipher cipher, std::optional<config::InboundMultiplexConfig> multiplex)
-        -> std::expected<InboundFactory, std::string> {
-        static auto const fn = module_entry<decltype(make_shadowsocks_inbound_factory)>("shadowsocks", "nx_shadowsocks_inbound");
-        if (!fn) return std::unexpected(fn.error());
-        return (*fn)(key, users, cipher, std::move(multiplex));
-    }
-#endif
-#endif
-
 #ifdef NEXUS_ENABLE_VLESS
     namespace {
         using Cache = void*(void*) noexcept;

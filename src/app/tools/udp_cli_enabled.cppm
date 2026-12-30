@@ -8,16 +8,9 @@ import rules;
 import crypto;
 import relay;
 import ss_udp.shared_coordinator;
-#ifdef NEXUS_PROTOCOL_MODULES
-import cli.udp_dispatch;
-#endif
 
 export namespace cli {
-    class ShadowsocksUdpRuntime final
-#ifdef NEXUS_PROTOCOL_MODULES
-        : public udp_dispatch::Listener
-#endif
-    {
+    class ShadowsocksUdpRuntime final {
         struct Shard {
             std::shared_ptr<shadowsocks::detail::UdpListenerIngress> ingress;
             std::unique_ptr<relay::Server> routing;

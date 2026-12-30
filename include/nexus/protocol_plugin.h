@@ -252,6 +252,53 @@ typedef struct nx_request_v1 {
                 const uint8_t **key, size_t *used);
 } nx_request_v1;
 
+/* Authenticated session framing. Host adapters own keys, identity selection,
+   replay admission and packet numbers. Codecs see only authenticated plaintext
+   on read. Synchronous, allocation-free, borrowed buffers, no retained state.
+   Offsets in nx_session_fields are relative to the supplied plaintext body.
+   For stream requests address starts at zero. For native datagrams payload
+   follows address immediately. Never include payload in write_packet. */
+#define NX_SESSION_CODEC 65536u
+#define NX_SESSION_ABI 1u
+#define NX_SESSION_LENGTH -1
+#define NX_SESSION_TYPE -2
+#define NX_SESSION_TIME -3
+#define NX_SESSION_BINDING -4
+#define NX_SESSION_ADDRESS -5
+#define NX_SESSION_PADDING -6
+#define NX_SESSION_COLLISION -7
+typedef struct nx_session_fields {
+    uint64_t timestamp, packet_id;
+    size_t address_offset, address_size, payload_offset;
+} nx_session_fields;
+typedef struct nx_session_v1 {
+    uint32_t version, size;
+    const char *name;
+    /* Request binding is empty. Response binding is the original request
+       salt. The host compares the echoed bytes at binding_offset before use. */
+    int (*write_fixed)(uint8_t *out, size_t capacity, int response, uint64_t time,
+                       uint16_t length, const uint8_t *binding, size_t binding_size);
+    int (*read_fixed)(const uint8_t *in, size_t size, int response, uint64_t now,
+                      size_t binding_size, uint64_t *time, uint16_t *length, size_t *binding_offset);
+    int (*write_request)(uint8_t *out, size_t size, const uint8_t *address, size_t address_size,
+                         const uint8_t *padding, size_t padding_size, const uint8_t *payload, size_t payload_size);
+    int (*read_request)(const uint8_t *in, size_t size, nx_session_fields *fields);
+    /* 16-byte separate header, 8-byte session IDs. A non-null client ID
+       denotes a server reply. The body prefix excludes the borrowed payload. */
+    int (*write_packet)(uint8_t *header, uint8_t *prefix, size_t capacity,
+                        const uint8_t *session, uint64_t id, uint64_t time, const uint8_t *client,
+                        const uint8_t *address, size_t address_size, const uint8_t *padding, size_t padding_size);
+    int (*read_packet)(const uint8_t *header, const uint8_t *body, size_t size, uint64_t now,
+                       const uint8_t *client, nx_session_fields *fields);
+} nx_session_v1;
+
+static inline int nx_session_valid(const nx_session_v1 *api) {
+    return api && api->version == NX_SESSION_ABI &&
+           api->size >= offsetof(nx_session_v1, read_packet) + sizeof(api->read_packet) &&
+           api->name && api->write_fixed && api->read_fixed && api->write_request &&
+           api->read_request && api->write_packet && api->read_packet;
+}
+
 /* Callbacks may use host services but must never block, throw, retain borrowed
    buffers or re-enter the relay. Configurations can be shared across workers. Each session runs
    on one worker. All allocation and destruction stay in the same library. */
@@ -306,6 +353,7 @@ typedef struct nx_protocol_v3 {
     /* Optional stream receive path, mutually exclusive with decode.
        Fail configure on hosts without record_abi to avoid raw passthrough. */
     const nx_record_v1 *records;
+    const nx_session_v1 *session_codec; /* NX_SESSION_CODEC */
 } nx_protocol_v3;
 
 typedef const nx_protocol_v3 *(*nx_protocol_entry)(void);

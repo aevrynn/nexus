@@ -44,7 +44,7 @@ platform = { path = "src/base/platform" }
 nexus-pgo-plugin = { path = "mcpp/pgo-plugin", host-module = true }
 
 [features]
-protocol-modules = { implies = ["relay-runtime/protocol-modules"], defines = ["NEXUS_PROTOCOL_MODULES"], sources = ["src/app/tools/tor_dispatch.cpp", "src/app/tools/udp_dispatch.cppm", "src/app/tools/tailscale_dispatch.cpp", "src/app/tools/quic_dispatch.cppm"] }
+protocol-modules = { implies = ["relay-runtime/protocol-modules"], defines = ["NEXUS_PROTOCOL_MODULES"], sources = ["src/app/tools/tor_dispatch.cpp", "src/app/tools/tailscale_dispatch.cpp", "src/app/tools/quic_dispatch.cppm"] }
 # Keep the development CLI combined. Platform consumers opt into each entry.
 default = ["io-uring", "management", "dns-fakeip"]
 # A dependency with default-features = false can use just the library. Keep

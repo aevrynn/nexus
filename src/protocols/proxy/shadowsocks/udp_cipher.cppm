@@ -57,18 +57,6 @@ export namespace shadowsocks {
         std::span<std::uint8_t> output,crypto::AeadContext const* session_aead,
         std::span<std::array<std::uint8_t,32> const> identities) noexcept
         -> std::expected<std::size_t,UdpCipherError>;
-    // Zero-allocation span-based seal/open helpers.
-    [[nodiscard]] auto seal_udp_into(UdpPskState const& state,
-        std::span<std::uint8_t const,16> separate_header, std::span<std::uint8_t const> body,
-        std::span<std::uint8_t> output, crypto::AeadContext const* session_aead=nullptr,
-        std::span<std::array<std::uint8_t,32> const> identities={}) noexcept
-        -> std::expected<std::size_t,UdpCipherError>;
-    [[nodiscard]] auto seal_udp_into(std::span<std::uint8_t const> psk,
-        std::span<std::uint8_t const,16> separate_header, std::span<std::uint8_t const> body,
-        std::span<std::uint8_t> output, CipherMethod method=CipherMethod::aes,
-        std::span<std::array<std::uint8_t,32> const> identities={}) noexcept
-        -> std::expected<std::size_t,UdpCipherError>;
-
     // A body-sized span is sufficient. Providing 16 more bytes with
     // ChaCha avoids both a temporary buffer and the body relocation.
     [[nodiscard]] auto open_udp_into(UdpPskState const& state, std::span<std::uint8_t const> packet,

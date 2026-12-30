@@ -104,7 +104,7 @@ static int read_request(const uint8_t *in, size_t n, nx_destination *d,
     return NX_READY;
 }
 
-#if defined(NEXUS_BUILTIN_CODECS) && !defined(NEXUS_PROTOCOL_MODULES)
+#ifdef NEXUS_BUILTIN_CODECS
 const nx_protocol_v3 *nx_builtin_trojan(void) {
 #else
 NX_PROTOCOL_EXPORT const nx_protocol_v3 *nexus_protocol(void) {
