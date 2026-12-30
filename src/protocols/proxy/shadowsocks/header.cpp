@@ -2,28 +2,28 @@ module shadowsocks.header;
 import std;
 import crypto;
 namespace shadowsocks {
-    namespace {
-        auto address_size(std::span<std::uint8_t const> bytes) -> std::optional<std::size_t> {
-            if (bytes.empty()) return {};
-            std::size_t size=0;
-            switch (bytes[0]) {
-                case 1: size=7; break;
-                case 4: size=19; break;
-                case 3:
-                    if (bytes.size()<2 || bytes[1]==0) return {};
-                    size=static_cast<std::size_t>(bytes[1])+4; break;
-                default: return {};
-            }
-            if (bytes.size()<size) return {};
-            return size;
+    auto request_address_size(std::span<std::uint8_t const> bytes) noexcept -> std::optional<std::size_t> {
+        if (bytes.empty()) return {};
+        std::size_t size=0;
+        switch (bytes[0]) {
+            case 1: size=7; break;
+            case 4: size=19; break;
+            case 3:
+                if (bytes.size()<2 || bytes[1]==0) return {};
+                size=static_cast<std::size_t>(bytes[1])+4; break;
+            default: return {};
         }
+        if (bytes.size()<size) return {};
+        return size;
+    }
+    namespace {
         auto valid_salt(bool response, std::span<std::uint8_t const> salt) -> bool {
             return response ? salt.size()==16 || salt.size()==32 : salt.empty();
         }
     }
     auto make_request_header(std::span<std::uint8_t const> address, std::span<std::uint8_t const> padding,
                              std::span<std::uint8_t const> payload) -> std::expected<std::vector<std::uint8_t>,HeaderError> {
-        auto size=address_size(address);
+        auto size=request_address_size(address);
         if (!size || *size!=address.size()) return std::unexpected(HeaderError::invalid_address);
         if (padding.size()>900 || (padding.empty() && payload.empty())) return std::unexpected(HeaderError::invalid_padding);
         if (address.size()+2+padding.size()>65535 || payload.size()>65535-address.size()-2-padding.size())
@@ -36,7 +36,7 @@ namespace shadowsocks {
     }
     auto parse_request_header(std::span<std::uint8_t const> bytes) -> std::expected<RequestHeader,HeaderError> {
         if (bytes.size()>65535) return std::unexpected(HeaderError::invalid_length);
-        auto size=address_size(bytes);
+        auto size=request_address_size(bytes);
         if (!size) return std::unexpected(HeaderError::invalid_address);
         if (bytes.size()-*size<2) return std::unexpected(HeaderError::invalid_length);
         auto padding=(static_cast<std::size_t>(bytes[*size])<<8)|bytes[*size+1];

@@ -234,3 +234,9 @@ Linux x86_64 的 `nxd-trojan.so` 只导出 `nexus_protocol`，使用 `nx_request
 宿主增加 349.31 KiB，两者合计减少 260.40 KiB。文件大小不代表常驻内存。下一步先整理宿主传输适配器，避免逐个迁移时把重复的传输实例化带回内核，再验证独立的数据报模块。
 
 本批通过 SDK 解压后独立编译、拒绝不匹配的描述符、启动与重载、认证向量、分片请求、回落及同包首段载荷、TCP 与大报文 UDP、WebSocket、HTTPUpgrade、gRPC 回环。sing-box testing 对照为 `1914b7044e237153661c19205a4f9f9fc525354d`。Linux 的 Arch、DEB 和 tar 包已核对模块及主程序。
+
+### 第四阶段第二批 · Shadowsocks 评估
+
+Shadowsocks 暂不直接迁移为无状态请求插件。它的请求前缀同时依赖会话盐、分块 AEAD、重放表、身份链和接收方向。把这些状态拆到插件边界会重复密钥调度并扩大密钥生命周期，性能和错误恢复都更差。
+
+本批只整理纯 framing 层。请求地址长度解析现在由 `shadowsocks.header` 提供，TCP 请求头和 UDP 包不再各自维护一份相同的 ATYP 分支。加密、重放和身份判断继续留在宿主，后续等 Host 加密上下文接口完成后再决定是否迁移。

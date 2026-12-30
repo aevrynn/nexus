@@ -5,6 +5,7 @@ export namespace shadowsocks {
     struct FixedHeader { std::uint64_t timestamp; std::uint16_t length; };
     struct RequestHeader { std::vector<std::uint8_t> address; std::vector<std::uint8_t> payload; };
     // The address is one complete SOCKS5 ATYP/address/port encoding.
+    [[nodiscard]] auto request_address_size(std::span<std::uint8_t const> bytes) noexcept -> std::optional<std::size_t>;
     [[nodiscard]] auto make_request_header(std::span<std::uint8_t const> address,
         std::span<std::uint8_t const> padding, std::span<std::uint8_t const> payload)
         -> std::expected<std::vector<std::uint8_t>,HeaderError>;

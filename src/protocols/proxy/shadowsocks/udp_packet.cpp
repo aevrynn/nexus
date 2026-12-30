@@ -2,6 +2,7 @@ module shadowsocks.udp_packet;
 import std;
 import crypto;
 import crypto.aead_context;
+import shadowsocks.header;
 import shadowsocks.key;
 import shadowsocks.udp_cipher;
 
@@ -23,19 +24,7 @@ namespace shadowsocks {
         return {data(),size};
     }
     namespace {
-        auto length(std::span<std::uint8_t const> address) -> std::optional<std::size_t> {
-            if (address.empty()) return {};
-            std::size_t size=0;
-            switch (address[0]) {
-                case 1: size=7; break;
-                case 4: size=19; break;
-                case 3:
-                    if (address.size()<2 || !address[1]) return {};
-                    size=static_cast<std::size_t>(address[1])+4; break;
-                default: return {};
-            }
-            return address.size()>=size ? std::optional{size} : std::nullopt;
-        }
+        using shadowsocks::request_address_size;
         auto store_u64(std::uint8_t* out,std::uint64_t value) noexcept -> void {
             for (std::size_t i=0;i<8;++i) out[i]=static_cast<std::uint8_t>(value>>(56-8*i));
         }
@@ -60,7 +49,7 @@ namespace shadowsocks {
         auto validate_encode(UdpDirection direction,UdpPacketView const& packet,
             std::span<std::uint8_t const> padding,CipherMethod method,
             std::span<std::array<std::uint8_t,32> const> identities) -> std::expected<PreparedEncode,UdpPacketError> {
-            auto address=length(packet.address);
+            auto address=request_address_size(packet.address);
             if (!address || *address!=packet.address.size()) return std::unexpected(UdpPacketError::invalid_address);
             auto const server=direction==UdpDirection::server;
             if ((!server && packet.client_session) || (server && (!packet.client_session || *packet.client_session==packet.session_id)))
@@ -138,7 +127,7 @@ namespace shadowsocks {
             auto const padding=(static_cast<std::size_t>(body[padding_offset])<<8)|body[padding_offset+1];
             if (padding>body.size()-fixed) return std::unexpected(UdpPacketError::invalid_length);
             auto const remaining=body.subspan(fixed+padding);
-            auto const address=length(remaining);
+            auto const address=request_address_size(remaining);
             if (!address) return std::unexpected(UdpPacketError::invalid_address);
             result.address=remaining.first(*address);
             result.payload=remaining.subspan(*address);
