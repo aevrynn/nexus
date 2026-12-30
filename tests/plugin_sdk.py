@@ -30,6 +30,7 @@ def verify(host, tmp):
 #include <nexus/protocol_plugin.hpp>
 #include <cassert>
 using namespace nexus::plugin;
+static_assert(nexus::plugin::request_codec{}.key_bytes() == 0);
 static int destroyed;
 static void destroy(nx_aead*) { ++destroyed; }
 int main() {

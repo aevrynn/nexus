@@ -7,6 +7,45 @@ namespace nexus::plugin {
 using bytes = std::span<uint8_t>;
 using input = std::span<const uint8_t>;
 
+class request_codec {
+    nx_request_v1 const* api_ = nullptr;
+public:
+    constexpr request_codec() noexcept = default;
+    explicit constexpr request_codec(nx_request_v1 const* api) noexcept : api_(api) {}
+    [[nodiscard]] constexpr auto valid() const noexcept -> bool {
+        return api_ && api_->version == NX_REQUEST_ABI &&
+            api_->size >= sizeof(nx_request_v1) && api_->name &&
+            api_->derive && api_->write && api_->read;
+    }
+    [[nodiscard]] constexpr auto key_bytes() const noexcept -> size_t {
+        return valid() ? api_->key_bytes : 0;
+    }
+    [[nodiscard]] constexpr auto max_header() const noexcept -> size_t {
+        return valid() ? api_->max_header : 0;
+    }
+    [[nodiscard]] auto derive(nx_sha224 digest, input password, bytes key) const noexcept -> int {
+        if (!valid() || key.size() < api_->key_bytes)
+            return NX_REQUEST_BAD_KEY;
+        return api_->derive(digest, password.data(), password.size(), key.data());
+    }
+    [[nodiscard]] auto write(input key, nx_destination const& destination, bytes output,
+                             size_t& used) const noexcept -> int {
+        if (!valid() || key.size() != api_->key_bytes)
+            return NX_REQUEST_BAD_KEY;
+        return api_->write(key.data(), &destination, output.data(), output.size(), &used);
+    }
+    [[nodiscard]] auto read(input input_bytes, nx_destination& destination,
+                            input& key, size_t& used) const noexcept -> int {
+        if (!valid()) return NX_REQUEST_BAD_FRAME;
+        auto const* key_ptr = static_cast<uint8_t const*>(nullptr);
+        auto result = api_->read(input_bytes.data(), input_bytes.size(), &destination,
+                                 &key_ptr, &used);
+        key = key_ptr ? input_bytes.subspan(static_cast<size_t>(key_ptr - input_bytes.data()))
+                      : input{};
+        return result;
+    }
+};
+
 // A view is valid only during the host callback that supplied the block.
 class buffer {
     nx_buffer& block;
