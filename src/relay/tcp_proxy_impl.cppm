@@ -23,7 +23,6 @@ import :tunnel_facade;
 import :route_interface;
 import :session_interface;
 import :internal_decls;
-import :probe_wire;
 import :tcp_proxy_handshake;
 import :tcp_proxy_udp;
 
@@ -34,7 +33,7 @@ namespace relay::tcp_proxy_detail {
     class TcpProxyTunnel {
         using Profile = typename TlsOps::Profile;
         using TcpProxyProfile = BasicTcpProxyProfile<Profile>;
-        using LayeredSocket = net::ByteStreamAdapter<probe_detail::ProxyLowerStream>;
+        using LayeredSocket = net::ByteStreamAdapter<ProxyLowerStream>;
         using Socket = std::conditional_t<Carrier == UpstreamCarrier::detour, LayeredSocket, corosio::tcp_socket>;
         using Stream = std::conditional_t<Carrier == UpstreamCarrier::fast_open,
             net::FastOpenStream, net::SocketByteStream<Socket>>;
@@ -47,7 +46,7 @@ namespace relay::tcp_proxy_detail {
         bool relay_local_;
         DnsSlot dns_;
         LowerConnector lower_;
-        probe_detail::ProxyLowerStream lower_stream_{lower_.tunnel};
+        ProxyLowerStream lower_stream_{lower_.tunnel};
         struct Transport {
             std::optional<Socket> socket;
             std::optional<Stream> stream;

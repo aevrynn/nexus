@@ -180,6 +180,10 @@ def test_149_3_trojan_anytls_transports(tmp: pathlib.Path, cert: pathlib.Path, k
     for proto in ("trojan", "anytls"):
         for tname, tblock in transports:
             p_srv, p_cli = free_port(), free_port()
+            # Exercise inherited Fast Open with a pooled transport and an
+            # explicit per-outbound Fast Open with the upgrade adapter.
+            direct = ' { tcp-fast-open #true; }' if tname == "grpc" else ''
+            dial = 'detour "direct";' if tname == "grpc" else 'tcp-fast-open #true;' if tname == "hu" else ''
             srv_kdl, cli_kdl = tmp / f"{proto}_{tname}_srv.kdl", tmp / f"{proto}_{tname}_cli.kdl"
             srv_kdl.write_text(f'''
 inbounds {{ inbound "in" type="{proto}" {{ listen host="127.0.0.1" port={p_srv}; authentication {{ user "u1" password-file="{pw}"; }}; tls {{ certificate-file "{cert}"; private-key-file "{key}"; }}; {tblock}; }}; }}
@@ -189,8 +193,8 @@ routing {{ final "direct"; }}
             cli_kdl.write_text(f'''
 inbounds {{ inbound "local" type="socks5" {{ listen host="127.0.0.1" port={p_cli}; authentication "none"; }}; }}
 outbounds {{
-  outbound "direct" type="direct"
-  outbound "up" type="{proto}" {{ server host="127.0.0.1" port={p_srv}; authentication {{ password-file "{pw}"; }}; tls {{ server-name "localhost"; ca-file "{cert}"; verify #true; }}; {tblock}; }}
+  outbound "direct" type="direct"{direct}
+  outbound "up" type="{proto}" {{ {dial} server host="127.0.0.1" port={p_srv}; authentication {{ password-file "{pw}"; }}; tls {{ server-name "localhost"; ca-file "{cert}"; verify #true; }}; {tblock}; }}
 }}
 routing {{ final "up"; }}
 ''')

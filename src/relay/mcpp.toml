@@ -59,7 +59,7 @@ masque-outbound = { implies = ["quic-ech", "l3-tunnel", "protocols/masque-client
 quic-ech = { implies = ["net-core/tls"], sources = ["quic_ech.cppm", "quic_ech.cpp"] }
 transport-helpers = { implies = ["net-core/websocket", "net-core/grpc-tls"], sources = ["transport_helpers.cppm"] }
 tls-dial = { implies = ["net-core/tls"], sources = ["tls_dial.cppm"] }
-grpc-pool = { implies = ["tls-dial", "quic-ech", "net-core/grpc-tls"], sources = ["grpc_pool.cppm"] }
+grpc-pool = { implies = ["tls-dial", "quic-ech", "net-core/grpc-tls"], sources = ["grpc_pool.cppm", "transport_workers.cppm"] }
 l3-mux = { sources = ["l3_mux.cppm", "l3_mux.cpp"] }
 l3-tunnel = { implies = ["l3-mux"], sources = ["l3_tunnel.cppm", "endpoints/raw_l3_runner.cppm"] }
 wireguard = { implies = ["l3-tunnel", "net-core/datagram-driver", "protocols/wireguard", "protocols/packet-stream-socket"], defines = ["NEXUS_ENABLE_WIREGUARD"], sources = ["endpoints/wireguard_detour.cppm", "endpoints/wireguard_udp.cppm", "endpoints/wireguard_outbound.cpp"] }

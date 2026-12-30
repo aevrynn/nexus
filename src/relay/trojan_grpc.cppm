@@ -25,6 +25,7 @@ import :session_interface;
 import :internal_decls;
 import :transport_helpers;
 import :grpc_pool;
+import :transport_workers;
 import :quic_ech;
 
 namespace relay::trojan_detail {
@@ -98,13 +99,14 @@ namespace relay::trojan_grpc {
             : grpc(env, endpoint_spec(p), detour, std::move(opts), mode), profile(p) {}
         auto environment() const noexcept -> OutboundContext const& { return grpc.environment(); }
         auto stop() noexcept -> void { grpc.stop(); }
+        auto reap(bool reset) noexcept -> void { grpc.reap(reset); }
         auto drained() const noexcept -> bool { return grpc.drained(); }
     };
     inline Profile::~Profile() = default;
 
     inline auto initialize(Profile& profile, Mode mode, OutboundContext const& environment,
                            TunnelFactory const* detour, bool direct) -> bool {
-        return grpc_pool::install_worker(profile, mode, environment, direct, [&](TcpSocketOptions const& opts) {
+        return transport_workers::install_worker(profile, mode, environment, direct, [&](TcpSocketOptions const& opts) {
             auto w = std::make_unique<Worker>(environment, profile, detour, opts, mode);
             w->grpc.start_reaper();
             return w;
@@ -207,7 +209,7 @@ namespace relay::trojan_grpc {
 
     inline auto make_factory(std::unique_ptr<Profile> profile) -> TunnelFactory {
         auto timeout = profile->timeout_ms;
-        return grpc_pool::make_tunnel_factory(
+        return transport_workers::make_tunnel_factory(
             std::move(profile), timeout,
             [](Session& session, Worker& worker, Profile const&, bool local) {
                 return pro::make_proxy<TunnelFacade, Tunnel>(session, worker, local);

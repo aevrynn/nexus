@@ -61,6 +61,15 @@ namespace relay {
         ::add_convention<TunnelDownload, capy::task<bool>()>
         ::add_convention<TunnelCloseOutput, capy::task<bool>()>
         ::add_convention<TunnelCancel, void() noexcept>::build {};
+
+    struct ProxyLowerStream {
+        pro::proxy<TunnelFacade>& tunnel;
+        auto read(std::span<std::uint8_t> bytes) { return tunnel->read(bytes); }
+        auto send(std::span<std::uint8_t const> bytes) { return tunnel->send(bytes); }
+        auto close_output() { return tunnel->close_output(); }
+        auto cancel() noexcept -> void { tunnel->cancel(); }
+    };
+
     struct PinnedEgress {
         struct State {
             std::string bind_interface;

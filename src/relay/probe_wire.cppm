@@ -11,14 +11,6 @@ import :tunnel_facade;
 import :session_interface;
 
 namespace relay::probe_detail {
-    struct ProxyLowerStream {
-        pro::proxy<TunnelFacade>& tunnel;
-        auto read(std::span<std::uint8_t> bytes) { return tunnel->read(bytes); }
-        auto send(std::span<std::uint8_t const> bytes) { return tunnel->send(bytes); }
-        auto close_output() { return tunnel->close_output(); }
-        auto cancel() noexcept -> void { tunnel->cancel(); }
-    };
-
     inline constexpr std::array<std::uint8_t, 8> kPingOpaque{
         'N', 'X', '9', '5', 'P', 'I', 'N', 'G'
     };

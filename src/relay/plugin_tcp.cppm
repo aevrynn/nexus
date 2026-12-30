@@ -22,7 +22,6 @@ import relay.plugin;
 import relay.plugin_udp;
 import relay.session_quota;
 #ifdef NEXUS_PLUGIN_TLS
-import :probe_wire;
 import net.unified_stream;
 import tls.profiles;
 import tls.client_handshake_io;
@@ -63,7 +62,7 @@ namespace relay::plugin::tcp {
     // until both the reader and the writer have released their channel.
     struct SecureStream {
         using Socket = net::UnifiedStreamSocket;
-        std::optional<probe_detail::ProxyLowerStream> lower;
+        std::optional<ProxyLowerStream> lower;
         Socket socket;
         std::optional<tls::detail::ClientConnection<Socket>> client;
         std::optional<tls::detail::ByteStream<Socket>> stream;

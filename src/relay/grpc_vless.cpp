@@ -24,6 +24,7 @@ import platform.ip_address;
 import capy;
 import corosio;
 import :grpc_pool;
+import :transport_workers;
 import :quic_ech;
 
 namespace relay {
@@ -72,7 +73,7 @@ namespace relay {
 
         auto initialize(Profile& profile, Mode mode, OutboundContext const& environment,
                         TunnelFactory const* detour, bool direct) -> bool {
-            return grpc_pool::install_worker(profile, mode, environment, direct, [&](TcpSocketOptions const& opts) {
+            return transport_workers::install_worker(profile, mode, environment, direct, [&](TcpSocketOptions const& opts) {
                 auto worker = std::make_unique<Worker>(environment, endpoint_spec(profile), detour, opts, mode);
                 worker->start_reaper();
                 return worker;
@@ -220,7 +221,7 @@ namespace relay {
         if (!request || !grpc::MultiplexSession::create(grpc::Role::client, *request, response, limits))
             return std::unexpected("invalid gRPC TLS/request/limits");
         auto profile = std::make_unique<v::Profile>(std::string(host), port, *user, std::move(shaped), std::move(reality_prof), std::move(*request), response, limits, transport.max_sessions, bootstrap, timeout, options, transport.tcp_fast_open, std::move(*ech_profile));
-        return grpc_pool::make_tunnel_factory(
+        return transport_workers::make_tunnel_factory(
             std::move(profile), timeout,
             [](Session& session, v::Worker& worker, v::Profile const& p, bool local) {
                 return pro::make_proxy<TunnelFacade, v::Tunnel>(session, worker, p, local);

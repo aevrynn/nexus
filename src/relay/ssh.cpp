@@ -35,6 +35,10 @@ namespace relay {
             std::vector<std::unique_ptr<SshWorker<1>>> layered;
             std::vector<std::unique_ptr<SshWorker<2>>> fast;
             ~SshProfile();
+
+            [[nodiscard]] auto uses_fast_open(TcpSocketOptions const* inherited) const noexcept -> bool {
+                return inherited ? inherited->tcp_fast_open.value_or(false) : fast_open;
+            }
         };
 
         struct SshLower {
@@ -193,12 +197,6 @@ namespace relay {
             return nullptr;
         }
         template<int Mode>
-        auto ssh_find_cached(SshProfile& profile, corosio::io_context& context) noexcept -> SshWorker<Mode>* {
-            return cached_worker_ptr<SshWorker<Mode>, int>(profile.workers_epoch, profile.mutex, &context, Mode, [&]() noexcept {
-                return ssh_find<Mode>(profile, context);
-            });
-        }
-        template<int Mode>
         auto ssh_initialize(SshProfile& profile, OutboundContext const& env, TunnelFactory const* detour, bool direct) -> bool {
             std::lock_guard lock(profile.mutex);
             if (ssh_find<Mode>(profile, env.context)) return false;
@@ -210,21 +208,7 @@ namespace relay {
             return true;
         }
         template<int Mode>
-        auto ssh_stop(SshProfile& profile, corosio::io_context& context) noexcept -> void {
-            SshWorker<Mode>* worker = nullptr;
-            { std::lock_guard lock(profile.mutex); worker = ssh_find<Mode>(profile, context); if (worker) profile.workers_epoch.bump(); }
-            if (worker) worker->stop();
-        }
-        template<int Mode>
-        auto ssh_drained(SshProfile& profile, corosio::io_context& context) noexcept -> bool {
-            std::lock_guard lock(profile.mutex);
-            for (auto const& worker : ssh_slots<Mode>(profile))
-                if (worker && &worker->environment.context == &context && !worker->drained()) return false;
-            return true;
-        }
-        template<int Mode>
-        auto ssh_finish(SshProfile& profile, corosio::io_context& context) noexcept -> void {
-            std::lock_guard lock(profile.mutex);
+        auto ssh_finish_locked(SshProfile& profile, corosio::io_context& context) noexcept -> void {
             for (auto& worker : ssh_slots<Mode>(profile)) {
                 if (worker && &worker->environment.context == &context) {
                     if (!worker->drained()) std::terminate();
@@ -334,6 +318,17 @@ namespace relay {
                 return net::stream_relay::download(session_.byte_relay(*channel_, relay_local_));
             }
         };
+
+        template<int Mode>
+        auto ssh_tunnel(SshProfile& profile, Session& session, corosio::io_context& context, bool local)
+            -> pro::proxy<TunnelFacade> {
+            auto* worker = cached_worker_ptr<SshWorker<Mode>, int>(
+                profile.workers_epoch, profile.mutex, &context, Mode, [&]() noexcept {
+                    return ssh_find<Mode>(profile, context);
+                });
+            if (!worker) return {};
+            return pro::make_proxy<TunnelFacade, SshTunnel<Mode>>(session, *worker, local);
+        }
     }
 
 #ifdef NEXUS_PROTOCOL_MODULES
@@ -392,31 +387,40 @@ namespace relay {
             bootstrap, timeout_ms, max_sessions, options, fast_open);
         auto* borrowed = profile.get();
         TunnelFactory factory{
-            [profile = std::move(profile)](Session& session, corosio::io_context& context, bool local, TcpSocketOptions const*) -> pro::proxy<TunnelFacade> {
-                if (auto* fast = ssh_find_cached<2>(*profile, context))
-                    return pro::make_proxy<TunnelFacade, SshTunnel<2>>(session, *fast, local);
-                auto* worker = ssh_find_cached<0>(*profile, context);
-                return worker ? pro::make_proxy<TunnelFacade, SshTunnel<0>>(session, *worker, local) : pro::proxy<TunnelFacade>{};
+            [profile = std::move(profile)](Session& session, corosio::io_context& context, bool local,
+                                           TcpSocketOptions const* inherited) {
+                if (profile->uses_fast_open(inherited)) return ssh_tunnel<2>(*profile, session, context, local);
+                return ssh_tunnel<0>(*profile, session, context, local);
             },
             timeout_ms,
-            [borrowed](Session& session, corosio::io_context& context, TunnelFactory const&, bool local) -> pro::proxy<TunnelFacade> {
-                auto* worker = ssh_find_cached<1>(*borrowed, context);
-                return worker ? pro::make_proxy<TunnelFacade, SshTunnel<1>>(session, *worker, local) : pro::proxy<TunnelFacade>{};
+            [borrowed](Session& session, corosio::io_context& context, TunnelFactory const&, bool local) {
+                return ssh_tunnel<1>(*borrowed, session, context, local);
             },
             std::nullopt,
             options.configured() || fast_open
         };
         factory.pinned_egress = PinnedEgress::from(options.binding);
         factory.start_context = [borrowed](OutboundContext const& env, TunnelFactory const* detour, bool direct) {
-            auto fast = direct && env.direct_options ? env.direct_options->tcp_fast_open.value_or(false) : borrowed->fast_open;
-            return detour ? ssh_initialize<1>(*borrowed, env, detour, direct)
-                          : (fast ? ssh_initialize<2>(*borrowed, env, nullptr, direct)
-                                  : ssh_initialize<0>(*borrowed, env, nullptr, direct));
+            if (detour) return ssh_initialize<1>(*borrowed, env, detour, direct);
+            if (borrowed->uses_fast_open(direct ? env.direct_options : nullptr))
+                return ssh_initialize<2>(*borrowed, env, nullptr, direct);
+            return ssh_initialize<0>(*borrowed, env, nullptr, direct);
         };
         factory.stop_context = [borrowed](corosio::io_context& context) noexcept {
-            ssh_stop<0>(*borrowed, context);
-            ssh_stop<1>(*borrowed, context);
-            ssh_stop<2>(*borrowed, context);
+            SshWorker<0>* physical;
+            SshWorker<1>* layered;
+            SshWorker<2>* fast;
+            {
+                std::lock_guard lock(borrowed->mutex);
+                physical = ssh_find<0>(*borrowed, context);
+                layered = ssh_find<1>(*borrowed, context);
+                fast = ssh_find<2>(*borrowed, context);
+                if (physical || layered || fast) borrowed->workers_epoch.bump();
+            }
+            // Cancellation can invoke callbacks. Workers live until finish_context.
+            if (physical) physical->stop();
+            if (layered) layered->stop();
+            if (fast) fast->stop();
         };
         factory.reap_context = [borrowed](corosio::io_context& context, ReclaimReason reason) noexcept {
             std::lock_guard lock(borrowed->mutex);
@@ -430,12 +434,16 @@ namespace relay {
             reap(ssh_find<2>(*borrowed, context));
         };
         factory.quiesced_context = [borrowed](corosio::io_context& context) noexcept {
-            return ssh_drained<0>(*borrowed, context) && ssh_drained<1>(*borrowed, context) && ssh_drained<2>(*borrowed, context);
+            std::lock_guard lock(borrowed->mutex);
+            auto drained = [](auto* worker) noexcept { return !worker || worker->drained(); };
+            return drained(ssh_find<0>(*borrowed, context)) && drained(ssh_find<1>(*borrowed, context)) &&
+                   drained(ssh_find<2>(*borrowed, context));
         };
         factory.finish_context = [borrowed](corosio::io_context& context) noexcept {
-            ssh_finish<0>(*borrowed, context);
-            ssh_finish<1>(*borrowed, context);
-            ssh_finish<2>(*borrowed, context);
+            std::lock_guard lock(borrowed->mutex);
+            ssh_finish_locked<0>(*borrowed, context);
+            ssh_finish_locked<1>(*borrowed, context);
+            ssh_finish_locked<2>(*borrowed, context);
         };
         return factory;
     }

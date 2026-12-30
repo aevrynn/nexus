@@ -51,8 +51,8 @@ namespace relay {
 
     auto Server::probe_tls(Session& session, OutboundProbe& probe) -> capy::task<std::optional<std::uint32_t>> {
         if (session.tunnel) {
-            probe_detail::ProxyLowerStream lower{session.tunnel};
-            net::ByteStreamAdapter<probe_detail::ProxyLowerStream> adapter(lower);
+            ProxyLowerStream lower{session.tunnel};
+            net::ByteStreamAdapter<ProxyLowerStream> adapter(lower);
             co_return co_await probe_detail::exchange_tls(session, adapter, probe);
         }
         co_return co_await probe_detail::exchange_tls(session, session.target, probe);

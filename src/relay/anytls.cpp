@@ -32,7 +32,7 @@ import net.operation_token;
 import capy;
 import corosio;
 import :transport_helpers;
-import :grpc_pool;
+import :transport_workers;
 import :quic_ech;
 import :tls_dial;
 import :anytls_grpc;
@@ -102,7 +102,7 @@ namespace relay {
         };
         struct Factory {
             using Connection=a::PooledConnection<Node>;
-            OutboundContext environment;
+            OutboundContext const& environment;
             Profile const& profile;
             TunnelFactory const* detour;
             TcpSocketOptions const& options;
@@ -115,72 +115,29 @@ namespace relay {
             }
         };
         struct Worker {
-            OutboundContext environment;
+            // The client owns its factory. Keep both borrowed inputs alive
+            // until the client has stopped and released every connection.
+            OutboundContext environment_;
             TcpSocketOptions options;
             a::Client<Factory> client;
-            Worker(OutboundContext const& env,Profile const& profile,TunnelFactory const* detour,TcpSocketOptions socket_options,Mode mode,a::PaddingScheme padding)
-                : environment(env),options(socket_options),client(env.context,Factory{environment,profile,detour,options,mode},
+            Worker(OutboundContext const& env,Profile const& profile,TunnelFactory const* detour,
+                   TcpSocketOptions const& socket_options,Mode mode,a::PaddingScheme padding)
+                : environment_(env),options(socket_options),client(env.context,Factory{environment_,profile,detour,options,mode},
                     profile.key.view(),std::move(padding),profile.pool,std::chrono::milliseconds(profile.timeout)) {}
+            auto environment() const noexcept -> OutboundContext const& { return environment_; }
+            auto stop() noexcept -> void { client.stop(); }
+            auto reap(bool reset) noexcept -> void { client.reap(reset); }
+            auto drained() const noexcept -> bool { return client.drained(); }
         };
         Profile::~Profile()=default;
-        auto slots(Profile& profile,Mode mode) noexcept -> auto& {
-            if (mode==Mode::layered) return profile.layered;
-            if (mode==Mode::fast_open) return profile.fast;
-            return profile.physical;
-        }
-        auto find(Profile& profile,Mode mode,corosio::io_context& context) noexcept -> Worker* {
-            for (auto const& worker:slots(profile,mode)) if (worker && &worker->environment.context==&context) return worker.get();
-            return nullptr;
-        }
-        auto find_cached(Profile& profile,Mode mode,corosio::io_context& context) noexcept -> Worker* {
-            return cached_worker_ptr<Worker>(profile.workers_epoch, profile.mutex, &context, mode,
-                [&]() noexcept { return find(profile, mode, context); });
-        }
         auto initialize(Profile& profile,Mode mode,OutboundContext const& environment,TunnelFactory const* detour,bool direct) -> bool {
-            std::lock_guard lock(profile.mutex);
-            if (find(profile,mode,environment.context)) return false;
-            auto& entries=slots(profile,mode);
-            auto padding=a::PaddingScheme::parse(a::default_padding_scheme);
-            if (!padding || (direct && !environment.direct_options)) return false;
-            auto worker=std::make_unique<Worker>(environment,profile,detour,direct ? *environment.direct_options : profile.options,mode,std::move(*padding));
-            start_profile_worker(entries, std::move(worker), [](auto& item) { item.client.start(); });
-            profile.workers_epoch.bump();
-            return true;
-        }
-        auto stop(Profile& profile,corosio::io_context& context) noexcept -> void {
-            for (auto mode : {Mode::physical,Mode::layered,Mode::fast_open}) {
-                Worker* worker=nullptr;
-                {
-                    std::lock_guard lock(profile.mutex);
-                    worker=find(profile,mode,context);
-                    if (worker) profile.workers_epoch.bump();
-                }
-                if (worker) worker->client.stop();
-            }
-        }
-        auto reap(Profile& profile, corosio::io_context& context, ReclaimReason reason) noexcept -> void {
-            for (auto mode : {Mode::physical,Mode::layered,Mode::fast_open}) {
-                Worker* worker=nullptr;
-                { std::lock_guard lock(profile.mutex); worker=find(profile,mode,context); }
-                if (worker) worker->client.reap(reason == ReclaimReason::network);
-            }
-        }
-        auto drained(Profile& profile,corosio::io_context& context) noexcept -> bool {
-            std::lock_guard lock(profile.mutex);
-            for (auto mode : {Mode::physical,Mode::layered,Mode::fast_open})
-                for (auto const& worker:slots(profile,mode))
-                    if (worker && &worker->environment.context==&context && !worker->client.drained()) return false;
-            return true;
-        }
-        auto finish(Profile& profile,corosio::io_context& context) noexcept -> void {
-            std::lock_guard lock(profile.mutex);
-            for (auto mode : {Mode::physical,Mode::layered,Mode::fast_open})
-                for (auto& worker:slots(profile,mode)) if (worker && &worker->environment.context==&context) {
-                    if (!worker->client.drained()) std::terminate();
-                    worker.reset();
-                    profile.workers_epoch.bump();
-                    break;
-                }
+            return transport_workers::install_worker(profile,mode,environment,direct,[&](TcpSocketOptions const& options) -> std::unique_ptr<Worker> {
+                auto padding=a::PaddingScheme::parse(a::default_padding_scheme);
+                if (!padding) return nullptr;
+                auto worker=std::make_unique<Worker>(environment,profile,detour,options,mode,std::move(*padding));
+                worker->client.start();
+                return worker;
+            });
         }
         class Tunnel {
             using Client=a::Client<Factory>;
@@ -320,26 +277,11 @@ namespace relay {
             return anytls_grpc::make_factory(std::move(gp));
         }
         auto profile=std::make_unique<Profile>(std::string(host),port,std::move(*key),std::move(*shaped),bootstrap,timeout,options,pool,fast_open,std::move(hu_prof),std::move(*ech_profile));
-        auto* borrowed=profile.get();
-        TunnelFactory factory{[profile=std::move(profile)](Session& session,corosio::io_context& context,bool local,TcpSocketOptions const*) -> pro::proxy<TunnelFacade> {
-            if (auto* fast = find_cached(*profile, Mode::fast_open, context))
-                return pro::make_proxy<TunnelFacade,Tunnel>(session,fast->client,local);
-            auto* worker = find_cached(*profile, Mode::physical, context);
-            return worker ? pro::make_proxy<TunnelFacade,Tunnel>(session,worker->client,local) : pro::proxy<TunnelFacade>{};
-        },timeout,[borrowed](Session& session,corosio::io_context& context,TunnelFactory const&,bool local) -> pro::proxy<TunnelFacade> {
-            auto* worker = find_cached(*borrowed, Mode::layered, context);
-            return worker ? pro::make_proxy<TunnelFacade,Tunnel>(session,worker->client,local) : pro::proxy<TunnelFacade>{};
-        },std::nullopt,options.configured() || fast_open};
-        factory.pinned_egress = PinnedEgress::from(options.binding);
-        factory.start_context=[borrowed](OutboundContext const& environment,TunnelFactory const* detour,bool direct) {
-            auto fast=direct && environment.direct_options ? environment.direct_options->tcp_fast_open.value_or(false) : borrowed->fast_open;
-            return detour ? initialize(*borrowed,Mode::layered,environment,detour,direct) :
-                initialize(*borrowed,fast ? Mode::fast_open : Mode::physical,environment,nullptr,direct);
-        };
-        factory.stop_context=[borrowed](corosio::io_context& context) noexcept { stop(*borrowed,context); };
-        factory.reap_context=[borrowed](corosio::io_context& context, ReclaimReason reason) noexcept { reap(*borrowed, context, reason); };
-        factory.quiesced_context=[borrowed](corosio::io_context& context) noexcept { return drained(*borrowed,context); };
-        factory.finish_context=[borrowed](corosio::io_context& context) noexcept { finish(*borrowed,context); };
-        return factory;
+        return transport_workers::make_tunnel_factory(
+            std::move(profile), timeout,
+            [](Session& session, Worker& worker, Profile const&, bool local) {
+                return pro::make_proxy<TunnelFacade,Tunnel>(session,worker.client,local);
+            },
+            &initialize);
     }
 }

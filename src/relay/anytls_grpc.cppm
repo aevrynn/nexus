@@ -31,6 +31,7 @@ import :session_interface;
 import :internal_decls;
 import :transport_helpers;
 import :grpc_pool;
+import :transport_workers;
 import :quic_ech;
 
 namespace relay::anytls_grpc {
@@ -203,8 +204,7 @@ namespace relay::anytls_grpc {
         auto environment() const noexcept -> OutboundContext const& { return grpc.environment(); }
         auto stop() noexcept -> void { client.stop(); grpc.stop(); }
         auto reap(bool reset) noexcept -> void {
-            if (reset) grpc.pool.reset_network();
-            else grpc.pool.trim_idle();
+            grpc.reap(reset);
             client.reap(reset);
         }
         auto drained() const noexcept -> bool { return client.drained() && grpc.drained(); }
@@ -213,7 +213,7 @@ namespace relay::anytls_grpc {
 
     inline auto initialize(Profile& profile, Mode mode, OutboundContext const& environment,
                            TunnelFactory const* detour, bool direct) -> bool {
-        return grpc_pool::install_worker(profile, mode, environment, direct, [&](TcpSocketOptions const& opts) -> std::unique_ptr<Worker> {
+        return transport_workers::install_worker(profile, mode, environment, direct, [&](TcpSocketOptions const& opts) -> std::unique_ptr<Worker> {
             auto padding = a::PaddingScheme::parse(a::default_padding_scheme);
             if (!padding) return nullptr;
             auto w = std::make_unique<Worker>(environment, profile, detour, opts, mode, std::move(*padding));
@@ -314,7 +314,7 @@ namespace relay::anytls_grpc {
 
     inline auto make_factory(std::unique_ptr<Profile> profile) -> TunnelFactory {
         auto timeout = profile->timeout;
-        return grpc_pool::make_tunnel_factory(
+        return transport_workers::make_tunnel_factory(
             std::move(profile), timeout,
             [](Session& session, Worker& worker, Profile const&, bool local) {
                 return pro::make_proxy<TunnelFacade, Tunnel>(session, worker.client, local);
