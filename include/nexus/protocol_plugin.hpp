@@ -15,7 +15,8 @@ public:
     [[nodiscard]] constexpr auto valid() const noexcept -> bool {
         return api_ && api_->version == NX_REQUEST_ABI &&
             api_->size >= sizeof(nx_request_v1) && api_->name &&
-            api_->derive && api_->write && api_->read;
+            api_->key_bytes != 0 && api_->key_bytes <= api_->max_header &&
+            api_->max_header != 0 && api_->derive && api_->write && api_->read;
     }
     [[nodiscard]] constexpr auto key_bytes() const noexcept -> size_t {
         return valid() ? api_->key_bytes : 0;
@@ -40,8 +41,12 @@ public:
         auto const* key_ptr = static_cast<uint8_t const*>(nullptr);
         auto result = api_->read(input_bytes.data(), input_bytes.size(), &destination,
                                  &key_ptr, &used);
-        key = key_ptr ? input_bytes.subspan(static_cast<size_t>(key_ptr - input_bytes.data()))
-                      : input{};
+        if (!key_ptr || key_ptr < input_bytes.data() ||
+            static_cast<size_t>(key_ptr - input_bytes.data()) > input_bytes.size()) {
+            key = input{};
+        } else {
+            key = input_bytes.subspan(static_cast<size_t>(key_ptr - input_bytes.data()));
+        }
         return result;
     }
 };
