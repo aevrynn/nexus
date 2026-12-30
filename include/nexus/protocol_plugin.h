@@ -169,6 +169,15 @@ typedef struct nx_crypto_v1 {
     void (*cleanse)(uint8_t *data, size_t length);
 } nx_crypto_v1;
 
+/* Small inline validator shared by C and C++ plugins. It only inspects the
+   advertised table and never calls into the host. */
+static inline int nx_crypto_v1_valid(const nx_crypto_v1 *api) {
+    return api && api->version == NX_CRYPTO_ABI &&
+           api->size >= offsetof(nx_crypto_v1, cleanse) + sizeof(api->cleanse) &&
+           api->create && api->destroy && api->seal && api->open &&
+           api->hkdf_sha256 && api->cleanse;
+}
+
 #define NX_AUTH_ABI 1u
 /* Immutable, borrowed through release(). Verify a presented password.
    Never store the candidate or return the configured password. */

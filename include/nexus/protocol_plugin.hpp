@@ -73,9 +73,7 @@ using key = std::unique_ptr<nx_aead, void (*)(nx_aead*)>;
     if (host && host->version == NX_HOST_ABI &&
         host->size >= offsetof(nx_host_v1, crypto) + sizeof(host->crypto)) {
         const auto* api = host->crypto;
-        if (api && api->version == NX_CRYPTO_ABI &&
-            api->size >= offsetof(nx_crypto_v1, destroy) + sizeof(api->destroy) &&
-            api->create && api->destroy)
+        if (nx_crypto_v1_valid(api))
             return key(api->create(algorithm, secret.data(), secret.size()), api->destroy);
     }
     return key(nullptr, +[](nx_aead*) {});
