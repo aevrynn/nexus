@@ -56,10 +56,7 @@ export namespace snell {
         // awaiting a server that delays its acknowledgement until first data.
         template<class Socket> auto start(Socket& socket,Request request,View early,Deadline deadline) const
           ->capy::task<std::expected<Record<Cipher>,IoError>> {
-            struct Clear {Request& request;~Clear(){crypto::cleanse(request.client_id);}} clear{request};
-            if(!request.client_id.empty())co_return std::unexpected(IoError::state);
-            if(auto user=credential_.user())request.client_id.assign(user->begin(),user->end());
-            co_return co_await client_start(socket,credential_.psk(),request,early,deadline);
+            return client_start(socket,credential_.psk(),std::move(request),credential_.user().value_or(View{}),early,deadline);
         }
         template<class Socket> auto reply(Socket& socket,Deadline deadline) const {return client_reply(socket,credential_.psk(),deadline);}
         // Continue the existing record sequence after both sides have sent an
@@ -67,12 +64,10 @@ export namespace snell {
         // or abandonment, so suspended I/O cannot observe a moved token.
         template<class Socket> auto resume_start(Socket& socket,ClientReuse<Socket> reuse,Request request,Deadline deadline) const
           ->capy::task<std::expected<ClientReuse<Socket>,IoError>> {
-            struct Clear {Request& request;~Clear(){crypto::cleanse(request.client_id);}} clear{request};
-            if(reuse.socket_!=&socket||reuse.owner_!=this||reuse.phase_||!request.client_id.empty()||request.command!=5)co_return std::unexpected(IoError::state);
+            if(reuse.socket_!=&socket||reuse.owner_!=this||reuse.phase_||request.command!=5)co_return std::unexpected(IoError::state);
             reuse.phase_=1;
             struct Guard {Socket& socket;bool done=false;~Guard(){if(!done)socket.cancel();}} guard{socket};
-            if(auto user=credential_.user())request.client_id.assign(user->begin(),user->end());
-            auto plain=encode_request(request);if(!plain)co_return std::unexpected(IoError::record);
+            auto plain=encode_request(request,credential_.user().value_or(View{}));if(!plain)co_return std::unexpected(IoError::record);
             struct ClearPlain {Bytes& bytes;~ClearPlain(){crypto::cleanse(bytes);}} clear_plain{*plain};
             auto result=co_await send_record(socket,reuse.writer_,*plain,{},deadline);if(!result)co_return std::unexpected(result.error());
             reuse.phase_=2;guard.done=true;co_return std::move(reuse);

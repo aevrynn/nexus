@@ -199,7 +199,7 @@ namespace relay::snell_detail {
             if (bound != TunnelConnectResult::connected) co_return bound;
             auto& socket = transport_.socket();
             if (packets) {
-                auto connected = co_await profile_.owner.connect(socket, snell::Request{6, {}, {}, 0}, {}, deadline);
+                auto connected = co_await profile_.owner.connect(socket, snell::Request{6, {}, 0}, {}, deadline);
                 if (stopped_ || session_.closed) { socket.cancel(); co_return TunnelConnectResult::failed; }
                 if (!connected) {
                     auto* error = std::get_if<snell::IoError>(&connected.error());
@@ -214,7 +214,7 @@ namespace relay::snell_detail {
             } else {
                 if (Clock::now() >= deadline) co_return TunnelConnectResult::timeout;
                 if (domain.empty() && !valid_destination(target)) co_return TunnelConnectResult::failed;
-                snell::Request request{5, {}, domain.empty() ? target.address().to_string() : std::string(domain), target.port()};
+                snell::Request request{5, domain.empty() ? target.address().to_string() : std::string(domain), target.port()};
                 auto writer = co_await profile_.owner.start(socket, std::move(request), {}, deadline);
                 if (stopped_ || session_.closed) { socket.cancel(); co_return TunnelConnectResult::failed; }
                 if (!writer) co_return writer.error() == snell::IoError::timeout || Clock::now() >= deadline
@@ -286,7 +286,7 @@ namespace relay::snell_detail {
                 if (stopping_ || state_.closed) co_return TunnelConnectResult::failed;
                 if (bound != TunnelConnectResult::connected) co_return bound;
             }
-            snell::Request request{5, {}, domain.empty() ? target.address().to_string() : std::string(domain), target.port()};
+            snell::Request request{5, domain.empty() ? target.address().to_string() : std::string(domain), target.port()};
             auto& sock = transport_.socket();
             if (reusable_) {
                 auto resumed = co_await Traits::resume_start(sock, profile_, std::move(*reusable_), std::move(request), deadline);

@@ -289,7 +289,7 @@ namespace {
                 auto dl = Clock::now() + 3s; io::tcp_socket s(ctx); require(!s.open(io::family::v4), "open bad");
                 auto [ce] = co_await io::timeout(s.connect(io::endpoint(io::ipv4_address::loopback(), *snell_port)), dl);
                 require(!ce, "connect bad");
-                require((co_await bad_owner.start(s, snell::Request{5, {}, "127.0.0.1", tcp_port}, {}, dl)).has_value(), "send bad start");
+                require((co_await bad_owner.start(s, snell::Request{5, "127.0.0.1", tcp_port}, {}, dl)).has_value(), "send bad start");
                 require(!(co_await bad_owner.reply(s, dl)).has_value(), "server rejected invalid userkey");
                 s.close();
             }
@@ -304,7 +304,7 @@ namespace {
                 auto dl = Clock::now() + 3s; io::tcp_socket s(ctx); require(!s.open(io::family::v4), "open raw");
                 auto [ce] = co_await io::timeout(s.connect(io::endpoint(io::ipv4_address::loopback(), *snell_port)), dl);
                 require(!ce, "connect raw");
-                auto w = co_await raw_owner.start_with_salt(s, snell::Request{5, {}, "127.0.0.1", tcp_port}, {}, fixed_salt, dl);
+                auto w = co_await raw_owner.start_with_salt(s, snell::Request{5, "127.0.0.1", tcp_port}, {}, fixed_salt, dl);
                 require(w.has_value(), "send raw start");
                 auto rep = co_await raw_owner.reply(s, dl);
                 require(rep.has_value() == expect_ok, expect_ok ? "first salt accepted" : "replayed salt rejected");
@@ -448,7 +448,7 @@ namespace {
             auto ping_v6 = [&](std::uint16_t port, bool expect_pong) -> capy::task<> {
                 auto dl = Clock::now() + 3s; io::tcp_socket s(ctx); require(!s.open(io::family::v4), "open v6 ping");
                 auto [ce] = co_await io::timeout(s.connect(io::endpoint(io::ipv4_address::loopback(), port)), dl); require(!ce, "conn v6 ping");
-                require((co_await own.start_with_salt(s, snell::Request{0, {}, {}, 0}, {}, salt6, dl)).has_value(), "send v6 ping");
+                require((co_await own.start_with_salt(s, snell::Request{0, {}, 0}, {}, salt6, dl)).has_value(), "send v6 ping");
                 auto rdr = snell::v6::RecordReader::create(own.credential().mode(), own.credential().profile()); require(rdr.has_value(), "v6 rdr");
                 auto rec = co_await snell::v6::receive_record(s, *rdr, own.credential().psk(), dl);
                 require((rec.has_value() && rec->size() == 1 && (*rec)[0] == 0x01) == expect_pong, expect_pong ? "v6 ping #1 pong" : "v6 ping replay across listeners rejected");
@@ -457,7 +457,7 @@ namespace {
             co_await ping_v6(*p6a, true); co_await ping_v6(*p6b, false);
             std::array<std::uint8_t, 16> salt5{}; salt5.fill(0x7c);
             auto k5 = snell::Key::derive(snell::Bytes(psk_s.begin(), psk_s.end()), salt5);
-            auto rq5 = snell::encode_request(snell::Request{0, {}, {}, 0}); require(k5 && rq5, "v5 ping req");
+            auto rq5 = snell::encode_request(snell::Request{0, {}, 0}, {}); require(k5 && rq5, "v5 ping req");
             snell::Record<snell::Cipher> w5{snell::Cipher(std::move(*k5))};
             auto fr5 = w5.encode(*rq5, snell::Bytes(32, 0)); require(fr5.has_value(), "v5 enc");
             snell::Bytes wire5(salt5.begin(), salt5.end()); wire5.insert(wire5.end(), fr5->begin(), fr5->end());

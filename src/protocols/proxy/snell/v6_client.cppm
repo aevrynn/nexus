@@ -144,10 +144,8 @@ export namespace snell::v6 {
     class ClientOwner {
         ClientCredential credential_;
 
-        auto encode_client_request(Request& request, View early) const -> std::expected<Bytes, IoError> {
-            if (!request.client_id.empty()) return std::unexpected(IoError::state);
-            if (auto user = credential_.user()) request.client_id.assign(user->begin(), user->end());
-            auto plain = encode_request(request, early);
+        auto encode_client_request(Request const& request, View early) const -> std::expected<Bytes, IoError> {
+            auto plain = encode_request(request, credential_.user().value_or(View{}), early);
             if (!plain) return std::unexpected(IoError::record);
             return std::move(*plain);
         }
@@ -165,7 +163,6 @@ export namespace snell::v6 {
             Socket& socket, Request request, View early,
             std::span<std::uint8_t const, salt_len> salt, Deadline deadline) const
             -> capy::task<std::expected<RecordWriter, IoError>> {
-            struct ClearReq { Request& r; ~ClearReq() { crypto::cleanse(r.client_id); } } clear_req{request};
             struct Guard { Socket& s; bool done = false; ~Guard() { if (!done) s.cancel(); } } guard{socket};
             if (std::chrono::steady_clock::now() >= deadline) co_return std::unexpected(IoError::timeout);
             auto plain = encode_client_request(request, early);
@@ -217,7 +214,7 @@ export namespace snell::v6 {
         template<class Socket>
         auto open_udp(Socket& socket, Deadline deadline) const
             -> capy::task<std::expected<ClientConnected, ReplyError>> {
-            auto connected = co_await connect(socket, Request{6, {}, {}, 0}, {}, deadline);
+            auto connected = co_await connect(socket, Request{6, {}, 0}, {}, deadline);
             if (!connected) co_return std::unexpected(std::move(connected.error()));
             if (!connected->early.empty()) {
                 socket.cancel();
@@ -229,7 +226,7 @@ export namespace snell::v6 {
         template<class Socket>
         auto ping(Socket& socket, Deadline deadline) const -> capy::task<std::expected<void, IoError>> {
             struct Guard { Socket& s; bool done = false; ~Guard() { if (!done) s.cancel(); } } guard{socket};
-            auto writer = co_await start(socket, Request{0, {}, {}, 0}, {}, deadline);
+            auto writer = co_await start(socket, Request{0, {}, 0}, {}, deadline);
             if (!writer) co_return std::unexpected(writer.error());
             auto reader = RecordReader::create(credential_.mode(), credential_.profile());
             if (!reader) co_return std::unexpected(IoError::record);
@@ -244,9 +241,8 @@ export namespace snell::v6 {
         auto resume_start(
             Socket& socket, ClientReuse<Socket> reuse, Request request, View early, Deadline deadline) const
             -> capy::task<std::expected<ClientReuse<Socket>, IoError>> {
-            struct ClearReq { Request& r; ~ClearReq() { crypto::cleanse(r.client_id); } } clear_req{request};
             if (reuse.socket_ != &socket || reuse.owner_ != this || reuse.phase_ != 0 ||
-                !request.client_id.empty() || request.command != 5) {
+                request.command != 5) {
                 co_return std::unexpected(IoError::state);
             }
             reuse.phase_ = 1;

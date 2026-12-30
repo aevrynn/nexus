@@ -52,17 +52,20 @@ export namespace snell {
         return ClientBuffer(std::move(input), offset);
     }
 
-    template<class Socket> auto client_start(Socket& socket,View psk,Request const& request,View early,Deadline deadline)
+    template<class Socket> auto client_start(Socket& socket,View psk,Request request,View user,View early,Deadline deadline)
       ->capy::task<std::expected<Record<Cipher>,IoError>> {
         struct Guard{Socket& s;bool done=false;~Guard(){if(!done)s.cancel();}} guard{socket};
         if(std::chrono::steady_clock::now()>=deadline)co_return std::unexpected(IoError::timeout);
-        auto plain=encode_request(request,early,max_payload);if(!plain)co_return std::unexpected(IoError::record);
+        auto plain=encode_request(request,user,early,max_payload);if(!plain)co_return std::unexpected(IoError::record);
         struct ErasePlain {Bytes& bytes;~ErasePlain(){crypto::cleanse(bytes);}} erase_plain{*plain};
         std::array<std::uint8_t,16> salt{};std::array<std::uint8_t,1> choice{};
         if(!crypto::random_bytes(salt)||!crypto::random_bytes(choice))co_return std::unexpected(IoError::record);
         auto key=Key::derive(psk,salt);if(!key)co_return std::unexpected(IoError::record);Record<Cipher> writer{Cipher(std::move(*key))};
         Bytes padding(256+choice[0]);if(!crypto::random_bytes(padding))co_return std::unexpected(IoError::record);
-        auto frame=writer.encode(*plain,padding);if(!frame)co_return std::unexpected(IoError::record);Bytes wire(salt.begin(),salt.end());wire.insert(wire.end(),frame->begin(),frame->end());
+        auto frame=writer.encode(*plain,padding);if(!frame)co_return std::unexpected(IoError::record);Bytes wire;
+        wire.reserve(salt.size()+frame->size());
+        wire.insert(wire.end(),salt.begin(),salt.end());
+        wire.insert(wire.end(),frame->begin(),frame->end());
         std::size_t offset=0;while(offset<wire.size()){
             if(std::chrono::steady_clock::now()>=deadline)co_return std::unexpected(IoError::timeout);
             auto op=socket.write_some(capy::const_buffer(wire.data()+offset,wire.size()-offset));auto [ec,n]=co_await corosio::timeout(std::move(op),deadline);

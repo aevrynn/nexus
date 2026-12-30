@@ -2,6 +2,7 @@ export module snell.owner;
 import std;
 import crypto;
 import snell.record;
+import snell.cipher;
 import snell.users;
 import snell.replay;
 import snell.server_start;
@@ -42,15 +43,17 @@ export namespace snell {
         }
         [[nodiscard]] auto psk() const noexcept ->View{return psk_;}
         [[nodiscard]] auto user() const noexcept ->std::optional<View>{if(!user_)return {};return View(*user_);}
-        [[nodiscard]] auto is_multi_user() const noexcept ->bool{return users_.has_value();}
-        [[nodiscard]] auto users() const noexcept ->UserTable const*{return users_?&*users_:nullptr;}
-        [[nodiscard]] auto authenticate(Request const& request) const noexcept ->std::optional<UserMatch> {
-            if(!users_)return std::nullopt;
-            return users_->authenticate(request.client_id);
+        [[nodiscard]] auto user_name(std::optional<std::size_t> index) const noexcept -> std::string_view {
+            return users_ && index ? users_->user_name(*index) : std::string_view{};
         }
-        [[nodiscard]] auto accepts(Request const& request) const noexcept ->bool {
-            if(users_) return users_->authenticate(request.client_id).has_value();
-            return !user_ || crypto::constant_time_equal(*user_,request.client_id);
+        [[nodiscard]] auto authenticate(View id) const noexcept
+            -> std::expected<std::optional<std::size_t>, StartError> {
+            if (users_) {
+                if (auto match = users_->authenticate(id)) return match->index;
+                return std::unexpected(StartError::unauthorized);
+            }
+            if (user_ && !crypto::constant_time_equal(*user_, id)) return std::unexpected(StartError::unauthorized);
+            return std::nullopt;
         }
     };
     // Shared across workers for one credential generation. Owner must outlive
@@ -64,28 +67,32 @@ export namespace snell {
             if(!replay_ || !ping_replay_ || window<=std::chrono::steady_clock::duration::zero())throw std::invalid_argument("invalid Snell replay window");
         }
         ServerOwner(ServerOwner const&)=delete;auto operator=(ServerOwner const&)->ServerOwner& =delete;
-        template<class Socket> auto start(Socket& socket,Deadline deadline)->capy::task<std::expected<ServerStart,StartError>> {
-            std::optional<UserMatch> matched;
-            auto started=co_await server_start(socket,credential_.psk(),*replay_,*ping_replay_,window_,deadline,[this,&matched](Request const& request){
-                if(credential_.is_multi_user()){
-                    matched=credential_.authenticate(request);
-                    return matched.has_value();
-                }
-                return credential_.accepts(request);
-            });
-            if(started && matched){
-                started->user_index=matched->index;
-                started->user_name=std::string(matched->name);
-            }
-            co_return started;
+        template<class Socket> auto start(Socket& socket, Deadline deadline) const {
+            return server_start(socket, credential_.psk(), *replay_, *ping_replay_, window_, deadline,
+                                [this](View id) { return credential_.authenticate(id); });
         }
-        [[nodiscard]] auto psk() const noexcept ->View{return credential_.psk();}
-        [[nodiscard]] auto is_multi_user() const noexcept ->bool{return credential_.is_multi_user();}
-        [[nodiscard]] auto authenticate(Request const& request) const noexcept ->std::optional<UserMatch>{return credential_.authenticate(request);}
-        [[nodiscard]] auto accepts(Request const& request) const noexcept ->bool{return credential_.accepts(request);}
-        [[nodiscard]] auto user_name(std::size_t index) const noexcept ->std::string_view {
-            auto const* table = credential_.users();
-            return table ? table->user_name(index) : std::string_view{};
+        template<class Socket>
+        auto next_request(Socket& socket, Record<Cipher>& reader, Deadline deadline) const
+            -> capy::task<std::expected<NextRequest, StartError>> {
+            auto plain = co_await receive_record(socket, reader, deadline);
+            if (!plain) {
+                switch (plain.error()) {
+                    case IoError::timeout: co_return std::unexpected(StartError::timeout);
+                    case IoError::truncated: co_return std::unexpected(StartError::truncated);
+                    case IoError::record: co_return std::unexpected(StartError::authentication);
+                    default: co_return std::unexpected(StartError::transport);
+                }
+            }
+            struct Erase { Bytes& b; ~Erase() { crypto::cleanse(b); } } erase{*plain};
+            auto parsed = parse_request(*plain);
+            if (!parsed) co_return std::unexpected(StartError::request);
+            auto user = credential_.authenticate(parsed->client_id);
+            if (!user) co_return std::unexpected(user.error());
+            co_return take_request(*parsed, *plain, *user);
+        }
+        [[nodiscard]] auto psk() const noexcept -> View { return credential_.psk(); }
+        [[nodiscard]] auto user_name(std::optional<std::size_t> index) const noexcept -> std::string_view {
+            return credential_.user_name(index);
         }
     };
 }

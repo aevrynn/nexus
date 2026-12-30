@@ -49,12 +49,6 @@ namespace relay::snell_detail {
                 }
             };
 
-            static auto admit_user(Session& session, Profile const& profile, std::optional<std::size_t> index) -> bool {
-                if (!index) return true;
-                auto name = profile.owner.user_name(*index);
-                return name.empty() || session.admit_principal(name);
-            }
-
             static auto send_error(Socket& sock, Profile& profile, std::optional<Writer>& writer,
                                    std::uint8_t code, std::string_view msg, Clock::time_point dl) -> capy::task<bool> {
                 if (!writer) co_return bool(co_await profile.owner.reply_error(sock, code, msg, dl));
@@ -82,22 +76,6 @@ namespace relay::snell_detail {
             static auto parse_early_packet(snell::Bytes& early) -> std::optional<std::optional<snell::ReceivedPacket>> {
                 if (!early.empty()) return std::nullopt;
                 return std::optional<snell::ReceivedPacket>{};
-            }
-
-            static auto receive_next(Socket& sock, Profile& profile, Reader& reader, Session& session,
-                                     std::optional<std::size_t>& initial_user, Clock::time_point dl)
-                -> capy::task<std::optional<std::pair<snell::Request, snell::Bytes>>> {
-                auto next = co_await profile.owner.next_request(sock, reader, dl);
-                if (!next || session.closed) co_return std::nullopt;
-                if (profile.owner.credential().is_multi_user()) {
-                    if (!next->user_index) co_return std::nullopt;
-                    if (initial_user && *initial_user != *next->user_index) co_return std::nullopt;
-                    if (!initial_user) {
-                        initial_user = next->user_index;
-                        if (!admit_user(session, profile, initial_user)) co_return std::nullopt;
-                    }
-                }
-                co_return std::pair{std::move(next->request), std::move(next->early)};
             }
         };
     }

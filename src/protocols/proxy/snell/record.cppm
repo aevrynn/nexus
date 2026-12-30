@@ -6,18 +6,19 @@ export namespace snell {
     using Bytes=std::vector<std::uint8_t>;
     using View=std::span<std::uint8_t const>;
     constexpr std::size_t max_payload=0x3fff, tag_size=16, header_size=23;
-    struct Request { std::uint8_t command; Bytes client_id; std::string host; std::uint16_t port; };
-    struct ParsedRequest { Request request; std::size_t consumed; };
-    [[nodiscard]] auto encode_request(Request const& r, View early = {},
+    struct Request { std::uint8_t command; std::string host; std::uint16_t port; };
+    // Borrow the identity only until authentication finishes, before releasing the record.
+    struct ParsedRequest { Request request; View client_id; std::size_t consumed; };
+    [[nodiscard]] auto encode_request(Request const& r, View client_id, View early = {},
                                       std::size_t limit = std::numeric_limits<std::size_t>::max())
         -> std::expected<Bytes,Error> {
         bool const connect = r.command == 1 || r.command == 5;
-        if (r.client_id.size() > 255 || (connect && r.host.size() > 255))
+        if (client_id.size() > 255 || (connect && r.host.size() > 255))
             return std::unexpected(Error::invalid_request);
-        auto size = 3 + r.client_id.size() + (connect ? 3 + r.host.size() : 0);
+        auto size = 3 + client_id.size() + (connect ? 3 + r.host.size() : 0);
         if (size > limit || early.size() > limit - size) return std::unexpected(Error::invalid_length);
-        WireRequest req{r.client_id.data(), reinterpret_cast<std::uint8_t const*>(r.host.data()),
-                        r.client_id.size(), r.host.size(), r.port, r.command};
+        WireRequest req{client_id.data(), reinterpret_cast<std::uint8_t const*>(r.host.data()),
+                        client_id.size(), r.host.size(), r.port, r.command};
         Bytes out(size + early.size());
         std::size_t written;
         if (wire_codec().write_request(&req, out.data(), size, &written) || written != size)
@@ -32,10 +33,9 @@ export namespace snell {
         std::size_t consumed;
         auto rc = wire_codec().read_request(b.data(), b.size(), &req, &consumed);
         if (rc) return std::unexpected(rc == wire_more ? RequestError::incomplete : RequestError::invalid);
-        Request r{req.command, {}, {}, req.port};
+        Request r{req.command, {}, req.port};
         if (req.host_size) r.host.assign(reinterpret_cast<char const*>(req.host), req.host_size);
-        r.client_id.assign(req.client_id, req.client_id + req.client_size);
-        return ParsedRequest{std::move(r), consumed};
+        return ParsedRequest{std::move(r), View(req.client_id, req.client_size), consumed};
     }
     struct Nonce {
         std::array<std::uint8_t,12> bytes{}; bool exhausted=false;

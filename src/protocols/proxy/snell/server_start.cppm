@@ -10,13 +10,31 @@ import capy;
 import corosio;
 export namespace snell {
     enum class StartError { timeout,transport,truncated,crypto,authentication,request,unauthorized,replay,capacity };
-    struct ServerStart {
-        Request request;Bytes early;Record<Cipher> reader;
+    struct NextRequest {
+        Request request;
+        Bytes early;
         std::optional<std::size_t> user_index;
-        std::string user_name;
-        ServerStart(Request r,Bytes e,Record<Cipher> cipher):request(std::move(r)),early(std::move(e)),reader(std::move(cipher)){}
-        ServerStart(ServerStart&&)=default;auto operator=(ServerStart&&) -> ServerStart& =default;ServerStart(ServerStart const&)=delete;
     };
+    template<class Reader> struct Started : NextRequest {
+        Reader reader;
+    };
+    using ServerStart = Started<Record<Cipher>>;
+
+    // The identity view never crosses a suspension point. Only the table
+    // index and the application bytes survive the plaintext cleanup.
+    inline auto take_request(ParsedRequest& parsed, View plain, std::optional<std::size_t> index) -> NextRequest {
+        auto early = plain.subspan(parsed.consumed);
+        return {std::move(parsed.request), Bytes(early.begin(), early.end()), index};
+    }
+    template<std::size_t N>
+    auto publish_salt(ReplayCache<N>& cache, std::span<std::uint8_t const, 16> salt,
+                      std::chrono::steady_clock::duration window) -> std::expected<void, StartError> {
+        using Result = typename ReplayCache<N>::Result;
+        auto result = cache.publish(salt, std::chrono::steady_clock::now(), window);
+        if (result == Result::replay) return std::unexpected(StartError::replay);
+        if (result != Result::accepted) return std::unexpected(StartError::capacity);
+        return {};
+    }
     // The credential, cache, socket and task inputs must outlive the operation.
     // One cache is shared for a credential epoch across all workers. Failed
     // authentication never inserts salt; authenticated duplicate claims race
@@ -45,23 +63,13 @@ export namespace snell {
         auto plain=reader.read_body(body);if(!plain)co_return std::unexpected(plain.error()==Error::crypto_failure?StartError::crypto:StartError::authentication);
         struct ErasePlain {Bytes& bytes;~ErasePlain(){crypto::cleanse(bytes);}} erase_plain{*plain};
         auto parsed=parse_request(*plain);if(!parsed)co_return std::unexpected(StartError::request);
-        struct EraseIdentity {Request& request;~EraseIdentity(){crypto::cleanse(request.client_id);}} erase_identity{parsed->request};
-        if(!authenticate(parsed->request))co_return std::unexpected(StartError::unauthorized);
-        if(parsed->request.command==0){
-            auto result=ping_cache.publish(salt,std::chrono::steady_clock::now(),replay_window);
-            if(result==ReplayCache<PingN>::Result::replay)co_return std::unexpected(StartError::replay);
-            if(result!=ReplayCache<PingN>::Result::accepted)co_return std::unexpected(StartError::capacity);
-        } else {
-            auto result=cache.publish(salt,std::chrono::steady_clock::now(),replay_window);
-            if(result==ReplayCache<N>::Result::replay)co_return std::unexpected(StartError::replay);
-            if(result!=ReplayCache<N>::Result::accepted)co_return std::unexpected(StartError::capacity);
-        }
-        Bytes early(plain->begin()+parsed->consumed,plain->end());crypto::cleanse(parsed->request.client_id);parsed->request.client_id.clear();guard.done=true;
-        co_return ServerStart(std::move(parsed->request),std::move(early),std::move(reader));
-    }
-    template<class Socket,std::size_t N,class Authenticate>
-    auto server_start(Socket& socket,View psk,ReplayCache<N>& cache,std::chrono::steady_clock::duration replay_window,Deadline deadline,Authenticate authenticate)
-      -> capy::task<std::expected<ServerStart,StartError>> {
-        co_return co_await server_start(socket,psk,cache,cache,replay_window,deadline,std::move(authenticate));
+        auto user = authenticate(parsed->client_id);
+        if (!user) co_return std::unexpected(user.error());
+        auto published = parsed->request.command == 0 ? publish_salt(ping_cache, salt, replay_window)
+                                                       : publish_salt(cache, salt, replay_window);
+        if (!published) co_return std::unexpected(published.error());
+        auto result = take_request(*parsed, *plain, *user);
+        guard.done = true;
+        co_return ServerStart{std::move(result), std::move(reader)};
     }
 }

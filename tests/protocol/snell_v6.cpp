@@ -197,14 +197,17 @@ namespace {
             snell::v6::ServerOwner<64> owner(std::move(*cred), 60s, std::make_shared<snell::ReplayCache<64>>());
             auto st = co_await owner.start(srv, dl);
             if (!st || st->request.command != 5 || st->request.host != "example.com" || st->request.port != 443 ||
-                st->early != to_bytes("hi-v6") || st->user_index != 0 || st->user_name != "alice") co_return false;
+                st->early != to_bytes("hi-v6") || st->user_index != 0 || owner.user_name(st->user_index) != "alice") co_return false;
             // Bit-for-bit deterministic re-encode match against Go sing-snell's 1108-byte shaped wire capture!
             auto prof = snell::v6::Profile::derive(psk);
             if (!prof || !st->reader.salt()) co_return false;
             auto writer = snell::v6::RecordWriter::create_with_salt(
                 snell::v6::Mode::default_shaped, psk, &*prof, *st->reader.salt());
-            auto req_bytes = snell::encode_request(snell::Request{5, user, "example.com", 443});
+            auto req_bytes = snell::encode_request(snell::Request{5, "example.com", 443}, user);
             if (!writer || !req_bytes) co_return false;
+            auto parsed = snell::parse_request(*req_bytes);
+            if (!parsed || parsed->client_id.data() != req_bytes->data() + 3 ||
+                !std::ranges::equal(parsed->client_id, user)) co_return false;
             auto early_hi = to_bytes("hi-v6");
             req_bytes->insert(req_bytes->end(), early_hi.begin(), early_hi.end());
             snell::Bytes reencoded;
@@ -240,7 +243,7 @@ namespace {
             std::array<std::uint8_t, 16> salt{};
             if (st->reader.salt()) salt = *st->reader.salt();
             auto writer = snell::v6::RecordWriter::create_with_salt(mode, psk, nullptr, salt);
-            auto req_bytes = snell::encode_request(snell::Request{5, user, "example.com", 443});
+            auto req_bytes = snell::encode_request(snell::Request{5, "example.com", 443}, user);
             if (!writer || !req_bytes) co_return false;
             auto early_p = to_bytes("ping-v6");
             req_bytes->insert(req_bytes->end(), early_p.begin(), early_p.end());
@@ -277,7 +280,7 @@ namespace {
                 std::expected<snell::v6::RecordWriter, snell::IoError> w = std::unexpected(snell::IoError::state);
                 std::expected<snell::v6::ServerStart, snell::StartError> st = std::unexpected(snell::StartError::request);
                 co_await run_pair(
-                    [&]() -> capy::task<> { w = co_await bad_cli.start_with_salt(c, snell::Request{5, {}, "a.test", 443}, {}, fixed_salt, dl); },
+                    [&]() -> capy::task<> { w = co_await bad_cli.start_with_salt(c, snell::Request{5, "a.test", 443}, {}, fixed_salt, dl); },
                     [&]() -> capy::task<> { st = co_await srv_owner.start(s, dl); });
                 if (!w || st.has_value() || st.error() != snell::StartError::unauthorized) co_return false;
             }
@@ -286,16 +289,16 @@ namespace {
                 std::expected<snell::v6::RecordWriter, snell::IoError> w = std::unexpected(snell::IoError::state);
                 std::expected<snell::v6::ServerStart, snell::StartError> st = std::unexpected(snell::StartError::request);
                 co_await run_pair(
-                    [&]() -> capy::task<> { w = co_await good_cli.start_with_salt(c, snell::Request{5, {}, "a.test", 443}, {}, fixed_salt, dl); },
+                    [&]() -> capy::task<> { w = co_await good_cli.start_with_salt(c, snell::Request{5, "a.test", 443}, {}, fixed_salt, dl); },
                     [&]() -> capy::task<> { st = co_await srv_owner.start(s, dl); });
-                if (!w || !st || st->user_name != "good") co_return false;
+                if (!w || !st || srv_owner.user_name(st->user_index) != "good") co_return false;
             }
             {
                 auto [c, s] = make_pipe(128);
                 std::expected<snell::v6::RecordWriter, snell::IoError> w = std::unexpected(snell::IoError::state);
                 std::expected<snell::v6::ServerStart, snell::StartError> st = std::unexpected(snell::StartError::request);
                 co_await run_pair(
-                    [&]() -> capy::task<> { w = co_await good_cli.start_with_salt(c, snell::Request{5, {}, "a.test", 443}, {}, fixed_salt, dl); },
+                    [&]() -> capy::task<> { w = co_await good_cli.start_with_salt(c, snell::Request{5, "a.test", 443}, {}, fixed_salt, dl); },
                     [&]() -> capy::task<> { st = co_await srv_owner.start(s, dl); });
                 if (!w || st.has_value() || st.error() != snell::StartError::replay) co_return false;
             }
@@ -312,7 +315,7 @@ namespace {
             std::expected<snell::v6::RecordWriter, snell::IoError> w = std::unexpected(snell::IoError::state);
             std::expected<snell::v6::ServerStart, snell::StartError> st = std::unexpected(snell::StartError::transport);
             co_await run_pair(
-                [&]() -> capy::task<> { w = co_await cli_owner.start(c, snell::Request{6, {}, {}, 0}, to_bytes("trailing-dgram"), dl); },
+                [&]() -> capy::task<> { w = co_await cli_owner.start(c, snell::Request{6, {}, 0}, to_bytes("trailing-dgram"), dl); },
                 [&]() -> capy::task<> { st = co_await srv_owner.start(s, dl); });
             if (!w || st.has_value() || st.error() != snell::StartError::request) co_return false;
         }
@@ -330,10 +333,10 @@ namespace {
             std::expected<snell::v6::RecordWriter, snell::IoError> w = std::unexpected(snell::IoError::state);
             std::expected<snell::v6::ServerStart, snell::StartError> st = std::unexpected(snell::StartError::request);
             co_await run_pair(
-                [&]() -> capy::task<> { w = co_await cli_owner.start(c, snell::Request{5, {}, big_host, 8443}, to_bytes("early!"), dl); },
+                [&]() -> capy::task<> { w = co_await cli_owner.start(c, snell::Request{5, big_host, 8443}, to_bytes("early!"), dl); },
                 [&]() -> capy::task<> { st = co_await srv_owner.start(s, dl); });
             if (!w || !st || st->request.host != big_host || st->request.port != 8443 ||
-                st->early != to_bytes("early!") || st->user_name != "big") co_return false;
+                st->early != to_bytes("early!") || srv_owner.user_name(st->user_index) != "big") co_return false;
         }
 
         // 4. Tampering with salt, prefix AAD, header, padding AAD, or payload fails auth.
@@ -384,7 +387,7 @@ namespace {
                 auto [c, s] = make_pipe(128);
                 std::expected<snell::ServerStart, snell::StartError> st = std::unexpected(snell::StartError::request);
                 co_await run_pair(
-                    [&]() -> capy::task<> { (void)co_await unauth_cli.start(c, snell::Request{0, {}, {}, 0}, {}, dl); },
+                    [&]() -> capy::task<> { (void)co_await unauth_cli.start(c, snell::Request{0, {}, 0}, {}, dl); },
                     [&]() -> capy::task<> { st = co_await srv_owner.start(s, dl); });
                 if (st.has_value() || st.error() != snell::StartError::unauthorized) co_return false;
             }
@@ -393,18 +396,18 @@ namespace {
                 auto [c, s] = make_pipe(128);
                 std::expected<snell::ServerStart, snell::StartError> st = std::unexpected(snell::StartError::request);
                 co_await run_pair(
-                    [&]() -> capy::task<> { (void)co_await cli_owner.start(c, snell::Request{0, {}, {}, 0}, {}, dl); },
+                    [&]() -> capy::task<> { (void)co_await cli_owner.start(c, snell::Request{0, {}, 0}, {}, dl); },
                     [&]() -> capy::task<> { st = co_await srv_owner.start(s, dl); });
-                if (!st || st->request.command != 0 || st->user_name != "u1") co_return false;
+                if (!st || st->request.command != 0 || srv_owner.user_name(st->user_index) != "u1") co_return false;
             }
             for (int i = 0; i < 2; ++i) {
                 auto [c, s] = make_pipe(128);
                 std::expected<snell::Record<snell::Cipher>, snell::IoError> w = std::unexpected(snell::IoError::state);
                 std::expected<snell::ServerStart, snell::StartError> st = std::unexpected(snell::StartError::request);
                 co_await run_pair(
-                    [&]() -> capy::task<> { w = co_await cli_owner.start(c, snell::Request{5, {}, "v5.test", 443}, to_bytes("hi"), dl); },
+                    [&]() -> capy::task<> { w = co_await cli_owner.start(c, snell::Request{5, "v5.test", 443}, to_bytes("hi"), dl); },
                     [&]() -> capy::task<> { st = co_await srv_owner.start(s, dl); });
-                if (!w || !st || st->user_index != 1 || st->user_name != "u1" || st->early != to_bytes("hi")) co_return false;
+                if (!w || !st || st->user_index != 1 || srv_owner.user_name(st->user_index) != "u1" || st->early != to_bytes("hi")) co_return false;
             }
         }
         // 6. Multi-record encode_stream single pre-reserve accuracy & round-trip across all 3 modes (~200 KiB payload).

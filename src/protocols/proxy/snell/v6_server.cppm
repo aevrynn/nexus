@@ -18,139 +18,50 @@ export namespace snell::v6 {
     // the traffic-shaping profile when mode == default_shaped, and supporting single-PSK,
     // single-user, or constant-time multi-user authentication.
     class ServerCredential {
-        Bytes psk_;
-        Mode mode_ = Mode::default_shaped;
+        Credential identity_;
+        Mode mode_;
         std::optional<Profile> profile_;
-        std::optional<Bytes> user_;
-        std::optional<UserTable> users_;
 
-        ServerCredential(
-            Bytes psk, Mode mode, std::optional<Profile> profile,
-            std::optional<Bytes> user, std::optional<UserTable> users) noexcept
-            : psk_(std::move(psk)), mode_(mode), profile_(std::move(profile)),
-              user_(std::move(user)), users_(std::move(users)) {}
+        ServerCredential(Credential identity, Mode mode, std::optional<Profile> profile)
+            : identity_(std::move(identity)), mode_(mode), profile_(std::move(profile)) {}
 
-        auto clear() noexcept -> void {
-            crypto::cleanse(psk_);
-            if (user_) crypto::cleanse(*user_);
-            users_.reset();
-            profile_.reset();
-        }
-
-        static auto validate_psk_err(View psk) noexcept -> std::optional<CredentialError> {
-            if (psk.empty()) return CredentialError::missing_psk;
-            if (!valid_psk(psk)) return CredentialError::invalid_psk_length;
-            return std::nullopt;
-        }
-
-    public:
-        ~ServerCredential() { clear(); }
-        ServerCredential(ServerCredential const&) = delete;
-        auto operator=(ServerCredential const&) -> ServerCredential& = delete;
-        ServerCredential(ServerCredential&& other) noexcept = default;
-        auto operator=(ServerCredential&& other) noexcept -> ServerCredential& {
-            if (this != &other) {
-                clear();
-                psk_ = std::move(other.psk_);
-                mode_ = other.mode_;
-                profile_ = std::move(other.profile_);
-                user_ = std::move(other.user_);
-                users_ = std::move(other.users_);
+        static auto prepare(std::expected<Credential, CredentialError> identity, Mode mode)
+            -> std::expected<ServerCredential, CredentialError> {
+            if (!identity) return std::unexpected(identity.error());
+            std::optional<Profile> profile;
+            if (mode == Mode::default_shaped) {
+                auto derived = Profile::derive(identity->psk());
+                if (!derived) return std::unexpected(CredentialError::invalid_psk_length);
+                profile.emplace(std::move(*derived));
             }
-            return *this;
+            return ServerCredential(std::move(*identity), mode, std::move(profile));
         }
-
+    public:
         [[nodiscard]] static auto create(Bytes psk, Mode mode, std::optional<Bytes> user = std::nullopt)
             -> std::expected<ServerCredential, CredentialError> {
-            if (auto err = validate_psk_err(psk)) {
+            if (!psk.empty() && !valid_psk(psk)) {
                 crypto::cleanse(psk);
                 if (user) crypto::cleanse(*user);
-                return std::unexpected(*err);
+                return std::unexpected(CredentialError::invalid_psk_length);
             }
-            if (user && user->size() > 255) {
-                crypto::cleanse(psk);
-                crypto::cleanse(*user);
-                return std::unexpected(CredentialError::userkey_too_long);
-            }
-            std::optional<Profile> profile;
-            if (mode == Mode::default_shaped) {
-                auto derived = Profile::derive(psk);
-                if (!derived) {
-                    crypto::cleanse(psk);
-                    if (user) crypto::cleanse(*user);
-                    return std::unexpected(CredentialError::invalid_psk_length);
-                }
-                profile.emplace(std::move(*derived));
-            }
-            return ServerCredential(std::move(psk), mode, std::move(profile), std::move(user), std::nullopt);
+            return prepare(Credential::create(std::move(psk), std::move(user)), mode);
         }
-
         [[nodiscard]] static auto create_multi(Bytes psk, Mode mode, std::vector<SnellUser> users)
             -> std::expected<ServerCredential, CredentialError> {
-            auto table = UserTable::create_owning(std::move(users));
-            if (auto err = validate_psk_err(psk)) {
+            if (!psk.empty() && !valid_psk(psk)) {
                 crypto::cleanse(psk);
-                return std::unexpected(*err);
+                for (auto& user : users) crypto::cleanse(user.userkey);
+                return std::unexpected(CredentialError::invalid_psk_length);
             }
-            if (!table) {
-                crypto::cleanse(psk);
-                switch (table.error()) {
-                    case UserTableError::no_users: return std::unexpected(CredentialError::no_users);
-                    case UserTableError::empty_userkey: return std::unexpected(CredentialError::empty_userkey);
-                    case UserTableError::userkey_too_long: return std::unexpected(CredentialError::userkey_too_long);
-                    case UserTableError::duplicate_userkey: return std::unexpected(CredentialError::duplicate_userkey);
-                }
-            }
-            std::optional<Profile> profile;
-            if (mode == Mode::default_shaped) {
-                auto derived = Profile::derive(psk);
-                if (!derived) {
-                    crypto::cleanse(psk);
-                    return std::unexpected(CredentialError::invalid_psk_length);
-                }
-                profile.emplace(std::move(*derived));
-            }
-            return ServerCredential(std::move(psk), mode, std::move(profile), std::nullopt, std::move(*table));
+            return prepare(Credential::create_multi(std::move(psk), std::move(users)), mode);
         }
-
-        [[nodiscard]] auto psk() const noexcept -> View { return psk_; }
+        [[nodiscard]] auto psk() const noexcept -> View { return identity_.psk(); }
         [[nodiscard]] auto mode() const noexcept -> Mode { return mode_; }
         [[nodiscard]] auto profile() const noexcept -> Profile const* { return profile_ ? &*profile_ : nullptr; }
-        [[nodiscard]] auto is_multi_user() const noexcept -> bool { return users_.has_value(); }
-        [[nodiscard]] auto users() const noexcept -> UserTable const* { return users_ ? &*users_ : nullptr; }
-
-        [[nodiscard]] auto authenticate(Request const& request) const noexcept -> std::optional<UserMatch> {
-            if (!users_) return std::nullopt;
-            return users_->authenticate(request.client_id);
-        }
-
-        [[nodiscard]] auto accepts(Request const& request) const noexcept -> bool {
-            if (users_) return users_->authenticate(request.client_id).has_value();
-            return !user_ || crypto::constant_time_equal(*user_, request.client_id);
-        }
+        [[nodiscard]] auto identity() const noexcept -> Credential const& { return identity_; }
     };
 
-    struct ServerStart {
-        Request request;
-        Bytes early;
-        RecordReader reader;
-        std::optional<std::size_t> user_index;
-        std::string user_name;
-
-        ServerStart(Request r, Bytes e, RecordReader rd, std::optional<std::size_t> uid = std::nullopt, std::string uname = {})
-            : request(std::move(r)), early(std::move(e)), reader(std::move(rd)),
-              user_index(uid), user_name(std::move(uname)) {}
-        ServerStart(ServerStart&&) noexcept = default;
-        auto operator=(ServerStart&&) noexcept -> ServerStart& = default;
-        ServerStart(ServerStart const&) = delete;
-    };
-
-    struct NextRequest {
-        Request request;
-        Bytes early;
-        std::optional<std::size_t> user_index;
-        std::string user_name;
-    };
+    using ServerStart = Started<RecordReader>;
 
     inline auto map_record_io_to_start(RecordIoError err) noexcept -> StartError {
         switch (err) {
@@ -195,41 +106,23 @@ export namespace snell::v6 {
                 parsed = snell::parse_request(plain);
             }
             if (!parsed) co_return std::unexpected(StartError::request);
-            struct CleanseId { Request& req; ~CleanseId() { crypto::cleanse(req.client_id); } } cleanse_id{parsed->request};
-
             // snell-server v6.0.0b4 rejects UDP tunnel requests carrying trailing bytes in the handshake record.
             if (parsed->request.command == 6 && parsed->consumed < plain.size())
                 co_return std::unexpected(StartError::request);
 
-            std::optional<std::size_t> user_index;
-            std::string user_name;
-            if (credential_.is_multi_user()) {
-                auto matched = credential_.authenticate(parsed->request);
-                if (!matched) co_return std::unexpected(StartError::unauthorized);
-                user_index = matched->index;
-                user_name = std::string(matched->name);
-            } else if (!credential_.accepts(parsed->request)) {
-                co_return std::unexpected(StartError::unauthorized);
-            }
+            auto user = credential_.identity().authenticate(parsed->client_id);
+            if (!user) co_return std::unexpected(user.error());
 
             // Publish salt to replay cache strictly after authentication succeeds (encrypted modes only).
             // Isolate ping salts into ping_replay_ so pings cannot exhaust tunnel replay capacity.
             if (check_replay && reader.salt().has_value()) {
-                if (parsed->request.command == 0) {
-                    auto pub = ping_replay_->publish(*reader.salt(), std::chrono::steady_clock::now(), window_);
-                    if (pub == ReplayCache<0>::Result::replay) co_return std::unexpected(StartError::replay);
-                    if (pub != ReplayCache<0>::Result::accepted) co_return std::unexpected(StartError::capacity);
-                } else {
-                    auto pub = replay_->publish(*reader.salt(), std::chrono::steady_clock::now(), window_);
-                    if (pub == ReplayCache<Capacity>::Result::replay) co_return std::unexpected(StartError::replay);
-                    if (pub != ReplayCache<Capacity>::Result::accepted) co_return std::unexpected(StartError::capacity);
-                }
+                auto published = parsed->request.command == 0
+                    ? publish_salt(*ping_replay_, *reader.salt(), window_)
+                    : publish_salt(*replay_, *reader.salt(), window_);
+                if (!published) co_return std::unexpected(published.error());
             }
 
-            Bytes early(plain.begin() + static_cast<std::ptrdiff_t>(parsed->consumed), plain.end());
-            crypto::cleanse(parsed->request.client_id);
-            parsed->request.client_id.clear();
-            co_return NextRequest{std::move(parsed->request), std::move(early), user_index, std::move(user_name)};
+            co_return take_request(*parsed, plain, *user);
         }
 
     public:
@@ -245,12 +138,10 @@ export namespace snell::v6 {
         ServerOwner(ServerOwner const&) = delete;
         auto operator=(ServerOwner const&) -> ServerOwner& = delete;
 
-        [[nodiscard]] auto credential() const noexcept -> ServerCredential const& { return credential_; }
         [[nodiscard]] auto psk() const noexcept -> View { return credential_.psk(); }
         [[nodiscard]] auto mode() const noexcept -> Mode { return credential_.mode(); }
-        [[nodiscard]] auto user_name(std::size_t index) const noexcept -> std::string_view {
-            auto const* table = credential_.users();
-            return table ? table->user_name(index) : std::string_view{};
+        [[nodiscard]] auto user_name(std::optional<std::size_t> index) const noexcept -> std::string_view {
+            return credential_.identity().user_name(index);
         }
 
         template<class Socket>
@@ -261,9 +152,7 @@ export namespace snell::v6 {
             auto req = co_await read_and_auth_request(socket, *reader, true, deadline);
             if (!req) co_return std::unexpected(req.error());
             guard.done = true;
-            co_return ServerStart(
-                std::move(req->request), std::move(req->early), std::move(*reader),
-                req->user_index, std::move(req->user_name));
+            co_return ServerStart{std::move(*req), std::move(*reader)};
         }
 
         template<class Socket>

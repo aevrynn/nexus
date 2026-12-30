@@ -71,8 +71,9 @@ namespace relay::snell_detail {
         if (!start || session.closed) { fail(); co_return; }
         auto request = std::move(start->request);
         auto early = std::move(start->early);
-        std::optional<std::size_t> initial_user = start->user_index;
-        if (!Traits::admit_user(session, profile, initial_user)) { fail(); co_return; }
+        auto const initial_user = start->user_index;
+        auto name = profile.owner.user_name(initial_user);
+        if (!name.empty() && !session.admit_principal(name)) { fail(); co_return; }
         std::optional<typename Traits::Reader> reader(std::move(start->reader));
         std::optional<typename Traits::Writer> writer;
 
@@ -130,10 +131,10 @@ namespace relay::snell_detail {
                 session.fakeip_target.reset();
 #endif
                 session.touched = Clock::now();
-                auto next = co_await Traits::receive_next(socket, profile, *reader, session, initial_user, Clock::now() + 300s);
-                if (!next || session.closed) { fail(); co_return; }
-                request = std::move(next->first);
-                early = std::move(next->second);
+                auto next = co_await profile.owner.next_request(socket, *reader, Clock::now() + 300s);
+                if (!next || session.closed || next->user_index != initial_user) { fail(); co_return; }
+                request = std::move(next->request);
+                early = std::move(next->early);
                 session.started = Clock::now();
                 session.handshake_deadline = session.started + 10s;
                 session.relaying = false;

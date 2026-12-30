@@ -95,7 +95,7 @@ namespace {
             bool srv_ok = false, cli_ok = false;
             auto s_task = [&]() -> capy::task<> {
                 auto st = co_await srv_owner.start(s_end, dl);
-                if (!st || st->request.command != 0 || st->user_name != "bob") co_return;
+                if (!st || st->request.command != 0 || srv_owner.user_name(st->user_index) != "bob") co_return;
                 if (!co_await srv_owner.reply_pong(s_end, dl)) co_return;
                 s_end.close_tx();
                 srv_ok = true;
@@ -120,7 +120,7 @@ namespace {
             bool srv_ok = false, cli_ok = false;
             auto s_task = [&]() -> capy::task<> {
                 auto started = co_await srv_owner.start(s_end, dl);
-                if (!started || started->user_index != 1 || started->user_name != "bob") co_return;
+                if (!started || started->user_index != 1 || srv_owner.user_name(started->user_index) != "bob") co_return;
                 std::optional<snell::v6::RecordReader> reader(std::move(started->reader));
                 std::optional<snell::v6::RecordWriter> writer;
                 auto req = std::move(started->request);
@@ -156,7 +156,7 @@ namespace {
                     writer.emplace(std::move(resumed->second));
                     if (i + 1 < 3) {
                         auto next = co_await srv_owner.next_request(s_end, *reader, dl);
-                        if (!next || next->user_index != 1 || next->user_name != "bob") co_return;
+                        if (!next || next->user_index != 1 || srv_owner.user_name(next->user_index) != "bob") co_return;
                         req = std::move(next->request);
                         early = std::move(next->early);
                     }
@@ -167,7 +167,7 @@ namespace {
             auto c_task = [&]() -> capy::task<> {
                 std::optional<snell::v6::ClientReuse<PipeEnd>> reuse;
                 for (std::size_t i = 0; i < 3; ++i) {
-                    snell::Request req{5, {}, hosts[i], static_cast<std::uint16_t>(8000 + i)};
+                    snell::Request req{5, hosts[i], static_cast<std::uint16_t>(8000 + i)};
                     std::unique_ptr<snell::v6::ClientStream<PipeEnd>> stream;
                     if (!reuse) {
                         auto w = co_await cli_owner.start(c_end, std::move(req), payloads[i], dl);
@@ -215,7 +215,7 @@ namespace {
                 srv_ok = true;
             };
             auto c_task = [&]() -> capy::task<> {
-                auto res = co_await cli_owner.connect(c_end, snell::Request{5, {}, "bad.example", 80}, {}, dl);
+                auto res = co_await cli_owner.connect(c_end, snell::Request{5, "bad.example", 80}, {}, dl);
                 if (res.has_value() || !std::holds_alternative<snell::RemoteError>(res.error())) co_return;
                 auto const& re = std::get<snell::RemoteError>(res.error());
                 if (re.code != 0x06 || re.message != "connection refused") co_return;
@@ -256,7 +256,7 @@ namespace {
         bool srv_ok = false, cli_ok = false;
         auto s_task = [&]() -> capy::task<> {
             auto st = co_await srv_owner.start(s_end, dl);
-            if (!st || st->request.command != 6 || !st->early.empty() || st->user_name != "udp") co_return;
+            if (!st || st->request.command != 6 || !st->early.empty() || srv_owner.user_name(st->user_index) != "udp") co_return;
             auto w = co_await srv_owner.reply_tunnel(s_end, {}, dl);
             if (!w) co_return;
             snell::v6::AsyncPacket<PipeEnd> pkt(s_end, std::move(st->reader), std::move(*w), false);
@@ -407,11 +407,11 @@ namespace {
                 auto& node = lease->node();
                 std::unique_ptr<snell::v6::ClientStream<PipeEnd>> stream;
                 if (!node.token) {
-                    auto w = co_await cli_owner.start(node.sock, snell::Request{5, {}, "pool.test", 443}, to_bytes("r0"), dl);
+                    auto w = co_await cli_owner.start(node.sock, snell::Request{5, "pool.test", 443}, to_bytes("r0"), dl);
                     if (!w) co_return;
                     stream = std::make_unique<snell::v6::ClientStream<PipeEnd>>(node.sock, cli_owner, std::move(*w));
                 } else {
-                    auto res = co_await cli_owner.resume_start(node.sock, std::move(*node.token), snell::Request{5, {}, "pool.test", 443}, {}, dl);
+                    auto res = co_await cli_owner.resume_start(node.sock, std::move(*node.token), snell::Request{5, "pool.test", 443}, {}, dl);
                     node.token.reset();
                     if (!res) co_return;
                     stream = snell::v6::ClientStream<PipeEnd>::resume(node.sock, cli_owner, std::move(*res));
@@ -475,7 +475,7 @@ namespace {
                 auto s_task = [&]() -> capy::task<> {
                     auto st = co_await srv_owner.start(s_end, dl);
                     if (i == 0) {
-                        if (st && st->request.command == 0 && st->user_name == "alice") {
+                        if (st && st->request.command == 0 && srv_owner.user_name(st->user_index) == "alice") {
                             (void)co_await srv_owner.reply_pong(s_end, dl);
                             ok_step = true;
                         }
@@ -485,7 +485,7 @@ namespace {
                     s_end.close_tx();
                 };
                 auto c_task = [&]() -> capy::task<> {
-                    (void)co_await cli_ok.start_with_salt(c_end, snell::Request{0, {}, {}, 0}, {}, fixed_salt, dl);
+                    (void)co_await cli_ok.start_with_salt(c_end, snell::Request{0, {}, 0}, {}, fixed_salt, dl);
                     c_end.close_tx();
                 };
                 co_await run_pair(s_task, c_task);
@@ -515,12 +515,12 @@ namespace {
             bool ok_step = false;
             auto s_task = [&]() -> capy::task<> {
                 auto st = co_await srv_owner.start(s_end, dl);
-                if (i < 4) ok_step = (st && st->request.command == 5 && st->user_name == "alice");
+                if (i < 4) ok_step = (st && st->request.command == 5 && srv_owner.user_name(st->user_index) == "alice");
                 else ok_step = (!st && st.error() == snell::StartError::capacity);
                 s_end.close_tx();
             };
             auto c_task = [&]() -> capy::task<> {
-                (void)co_await cli_ok.start(c_end, snell::Request{5, {}, "ok.example", 443}, {}, dl);
+                (void)co_await cli_ok.start(c_end, snell::Request{5, "ok.example", 443}, {}, dl);
                 c_end.close_tx();
             };
             co_await run_pair(s_task, c_task);

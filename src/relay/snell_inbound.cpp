@@ -2,7 +2,6 @@
 module relay;
 import std;
 import config;
-import crypto;
 import snell.record;
 import snell.cipher;
 import snell.owner;
@@ -58,12 +57,6 @@ namespace relay {
                 }
             };
 
-            static auto admit_user(Session& session, Profile const& profile, std::optional<std::size_t> index) -> bool {
-                if (!index) return true;
-                auto name = profile.owner.user_name(*index);
-                return name.empty() || session.admit_principal(name);
-            }
-
             static auto send_error(Socket& sock, Profile& profile, std::optional<Writer>& writer,
                                    std::uint8_t code, std::string_view msg, Clock::time_point dl) -> capy::task<bool> {
                 if (!writer) co_return bool(co_await snell::server_error_reply(sock, profile.owner.psk(), code, msg, dl));
@@ -94,32 +87,6 @@ namespace relay {
                 auto p = snell::parse_packet(std::move(early), true);
                 if (!p) return std::nullopt;
                 return std::optional<snell::ReceivedPacket>(std::move(*p));
-            }
-
-            static auto receive_next(Socket& sock, Profile& profile, Reader& reader, Session& session,
-                                     std::optional<std::size_t>& initial_user, Clock::time_point dl)
-                -> capy::task<std::optional<std::pair<snell::Request, snell::Bytes>>> {
-                auto next = co_await snell::receive_record(sock, reader, dl);
-                if (!next || next->empty() || session.closed) co_return std::nullopt;
-                struct ErasePlain { snell::Bytes& bytes; ~ErasePlain() { crypto::cleanse(bytes); } } erase_plain{*next};
-                auto parsed = snell::parse_request(*next);
-                if (!parsed) co_return std::nullopt;
-                struct EraseIdentity { snell::Request& req; ~EraseIdentity() { crypto::cleanse(req.client_id); } } erase_id{parsed->request};
-                if (profile.owner.is_multi_user()) {
-                    auto matched = profile.owner.authenticate(parsed->request);
-                    if (!matched) co_return std::nullopt;
-                    if (initial_user && *initial_user != matched->index) co_return std::nullopt;
-                    if (!initial_user) {
-                        initial_user = matched->index;
-                        if (!admit_user(session, profile, initial_user)) co_return std::nullopt;
-                    }
-                } else if (!profile.owner.accepts(parsed->request)) {
-                    co_return std::nullopt;
-                }
-                snell::Bytes early(next->begin() + static_cast<std::ptrdiff_t>(parsed->consumed), next->end());
-                crypto::cleanse(parsed->request.client_id);
-                parsed->request.client_id.clear();
-                co_return std::pair{std::move(parsed->request), std::move(early)};
             }
         };
     }
