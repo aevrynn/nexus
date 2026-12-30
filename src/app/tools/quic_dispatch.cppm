@@ -68,10 +68,10 @@ export namespace cli::quic_dispatch {
             if (runtime_) return {};
             static auto const factory = [] {
                 if constexpr (Kind == Protocol::tuic)
-                    return relay::module_entry<Factory>("tuic", "nx_tuic_inbound");
+                    return relay::module_entry<Factory, "tuic">("nx_tuic_inbound");
                 else if constexpr (Kind == Protocol::hysteria2)
-                    return relay::module_entry<Factory>("hysteria2", "nx_hysteria2_inbound");
-                else return relay::module_entry<Factory>("masque", "nx_masque_inbound");
+                    return relay::module_entry<Factory, "hysteria2">("nx_hysteria2_inbound");
+                else return relay::module_entry<Factory, "masque">("nx_masque_inbound");
             }();
             if (!factory) return std::unexpected(factory.error());
             runtime_ = (*factory)(count_);

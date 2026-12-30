@@ -9,17 +9,17 @@ import :raw_l3_host;
 namespace relay {
 
     auto create_snell_replay_registry() -> std::shared_ptr<SnellReplayRegistry> {
-        static auto const fn = module_entry<decltype(create_snell_replay_registry)>("snell", "nx_snell_registry");
+        static auto const fn = module_entry<decltype(create_snell_replay_registry), "snell">("nx_snell_registry");
         return fn ? (*fn)() : nullptr;
     }
     auto make_snell_factory(config::SnellOutbound const& cfg) -> std::expected<TunnelFactory, std::string> {
-        static auto const fn = module_entry<decltype(make_snell_factory)>("snell", "nx_snell");
+        static auto const fn = module_entry<decltype(make_snell_factory), "snell">("nx_snell");
         if (!fn) return std::unexpected(fn.error());
         return (*fn)(cfg);
     }
     auto make_snell_inbound_factory(config::SnellInbound const& cfg, std::shared_ptr<SnellReplayRegistry> registry)
         -> std::expected<InboundFactory, std::string> {
-        static auto const fn = module_entry<decltype(make_snell_inbound_factory)>("snell", "nx_snell_inbound");
+        static auto const fn = module_entry<decltype(make_snell_inbound_factory), "snell">("nx_snell_inbound");
         if (!fn) return std::unexpected(fn.error());
         return (*fn)(cfg, std::move(registry));
     }
@@ -29,7 +29,7 @@ namespace relay {
         std::optional<std::size_t> bootstrap, std::uint32_t timeout_ms, std::uint32_t keepalive_ms,
         std::size_t max_sessions, TcpSocketOptions options, bool fast_open,
         std::optional<std::string_view> passphrase_file, std::string_view client_version) -> std::expected<TunnelFactory, std::string> {
-        static auto const fn = module_entry<decltype(make_ssh_factory)>("ssh", "nx_ssh");
+        static auto const fn = module_entry<decltype(make_ssh_factory), "ssh">("nx_ssh");
         if (!fn) return std::unexpected(fn.error());
         return (*fn)(host, port, user, password_file, private_key_file, host_key_sha256, cipher, bootstrap, timeout_ms, keepalive_ms, max_sessions, options, fast_open, passphrase_file, client_version);
     }
@@ -37,7 +37,7 @@ namespace relay {
         std::string_view server_name, std::string_view ca_file, TlsKeyExchange exchange,
         std::optional<std::size_t> bootstrap, std::uint32_t timeout_ms, TcpSocketOptions options,
         TlsFingerprint fingerprint, bool strict_tls13, std::span<std::array<std::uint8_t,32> const> pins) -> std::expected<TunnelFactory, std::string> {
-        static auto const fn = module_entry<decltype(make_shadowtls_factory)>("shadowtls", "nx_shadowtls");
+        static auto const fn = module_entry<decltype(make_shadowtls_factory), "shadowtls">("nx_shadowtls");
         if (!fn) return std::unexpected(fn.error());
         return (*fn)(host, port, password_file, server_name, ca_file, exchange, bootstrap, timeout_ms, options, fingerprint, strict_tls13, pins);
     }
@@ -47,30 +47,30 @@ namespace relay {
         bool strict_tls13,
         std::span<std::pair<std::string, config::FallbackTarget> const> handshake_for_server_name,
         std::string_view wildcard_sni) -> std::expected<InboundFactory, std::string> {
-        static auto const fn = module_entry<decltype(make_shadowtls_inbound_factory)>("shadowtls", "nx_shadowtls_inbound");
+        static auto const fn = module_entry<decltype(make_shadowtls_inbound_factory), "shadowtls">("nx_shadowtls_inbound");
         if (!fn) return std::unexpected(fn.error());
         return (*fn)(handshake_host, handshake_port, target_host, target_port, password_files, names, strict_tls13, handshake_for_server_name, wildcard_sni);
     }
     auto make_openvpn_factory(config::OpenVpnClientEndpoint const& cfg) -> std::expected<TunnelFactory, std::string> {
-        static auto const fn = module_entry<decltype(make_openvpn_factory)>("openvpn", "nx_openvpn");
+        static auto const fn = module_entry<decltype(make_openvpn_factory), "openvpn">("nx_openvpn");
         if (!fn) return std::unexpected(fn.error());
         return (*fn)(cfg);
     }
     auto make_openconnect_factory(config::OpenConnectEndpoint const& cfg) -> std::expected<TunnelFactory, std::string> {
-        static auto const fn = module_entry<decltype(make_openconnect_factory)>("openconnect", "nx_openconnect");
+        static auto const fn = module_entry<decltype(make_openconnect_factory), "openconnect">("nx_openconnect");
         if (!fn) return std::unexpected(fn.error());
         return (*fn)(cfg);
     }
     namespace endpoints {
         auto make_openvpn_raw_l3(config::OpenVpnClientEndpoint const& cfg, std::uint64_t generation,
                                      RawL3Callbacks callbacks) -> std::expected<RawL3Session, std::string> {
-            static auto const fn = module_entry<decltype(make_openvpn_raw_l3)>("openvpn", "nx_openvpn_raw");
+            static auto const fn = module_entry<decltype(make_openvpn_raw_l3), "openvpn">("nx_openvpn_raw");
             if (!fn) return std::unexpected(fn.error());
             return (*fn)(cfg, generation, std::move(callbacks));
         }
         auto make_openconnect_raw_l3(config::OpenConnectEndpoint const& cfg, std::uint64_t generation,
                                      RawL3Callbacks callbacks) -> std::expected<RawL3Session, std::string> {
-            static auto const fn = module_entry<decltype(make_openconnect_raw_l3)>("openconnect", "nx_openconnect_raw");
+            static auto const fn = module_entry<decltype(make_openconnect_raw_l3), "openconnect">("nx_openconnect_raw");
             if (!fn) return std::unexpected(fn.error());
             return (*fn)(cfg, generation, std::move(callbacks));
         }
@@ -86,7 +86,7 @@ namespace relay {
         QuicEchOptions const& ech, bool dns_available, config::OutboundTlsFragment const& tls_fragment,
         std::span<std::string const> alpn, std::optional<net::finalmask::Config> finalmask)
         -> std::expected<TunnelFactory, std::string> {
-        static auto const fn = module_entry<decltype(make_anytls_factory)>("anytls", "nx_anytls");
+        static auto const fn = module_entry<decltype(make_anytls_factory), "anytls">("nx_anytls");
         if (!fn) return std::unexpected(fn.error());
         return (*fn)(host, port, password_file, server_name, ca_file, exchange, bootstrap, timeout,
                      std::move(options), std::move(pool_options), fast_open, fingerprint, record_size_limit,
@@ -97,7 +97,7 @@ namespace relay {
         std::span<std::string const> passwords, std::span<std::string const> names,
         std::optional<HttpUpgradeTransport> transport, std::optional<GrpcTransport> grpc,
         InboundTlsRuntime const& tls_rt) -> std::expected<InboundFactory, std::string> {
-        static auto const fn = module_entry<decltype(make_anytls_inbound_factory)>("anytls", "nx_anytls_inbound");
+        static auto const fn = module_entry<decltype(make_anytls_inbound_factory), "anytls">("nx_anytls_inbound");
         if (!fn) return std::unexpected(fn.error());
         return (*fn)(certificate, key, passwords, names, std::move(transport), std::move(grpc), tls_rt);
     }
@@ -106,14 +106,14 @@ namespace relay {
 #ifdef NEXUS_ENABLE_NAIVE
     auto make_naive_factory(config::NaiveOutbound const& cfg, bool dns_available)
         -> std::expected<TunnelFactory, std::string> {
-        static auto const fn = module_entry<decltype(make_naive_factory)>("naive", "nx_naive");
+        static auto const fn = module_entry<decltype(make_naive_factory), "naive">("nx_naive");
         if (!fn) return std::unexpected(fn.error());
         return (*fn)(cfg, dns_available);
     }
 #ifdef MCPP_FEATURE_NAIVE
     auto make_naive_h2_inbound_factory(config::NaiveInbound const& cfg, InboundTlsRuntime const& tls_rt)
         -> std::expected<InboundFactory, std::string> {
-        static auto const fn = module_entry<decltype(make_naive_h2_inbound_factory)>("naive", "nx_naive_h2_inbound");
+        static auto const fn = module_entry<decltype(make_naive_h2_inbound_factory), "naive">("nx_naive_h2_inbound");
         if (!fn) return std::unexpected(fn.error());
         return (*fn)(cfg, tls_rt);
     }
@@ -127,7 +127,7 @@ namespace relay {
         std::uint32_t timeout_ms, TcpSocketOptions options, MasqueIpOptions ip,
         QuicEchOptions const& ech, bool dns_available, std::span<std::array<std::uint8_t, 32> const> pins,
         std::span<std::uint8_t const> remote_public_key_spki) -> std::expected<TunnelFactory, std::string> {
-        static auto const fn = module_entry<decltype(make_masque_factory)>("masque", "nx_masque");
+        static auto const fn = module_entry<decltype(make_masque_factory), "masque">("nx_masque");
         if (!fn) return std::unexpected(fn.error());
         return (*fn)(host, port, authority, bearer_file, server_name, ca_file, exchange, fingerprint,
                      handshake_ms, idle_ms, native_bytes, bootstrap, timeout_ms, std::move(options), std::move(ip),
@@ -144,7 +144,7 @@ namespace relay {
         QuicEchOptions const& ech, bool dns_available, std::span<std::array<std::uint8_t, 32> const> pins,
         bool zero_rtt_handshake, std::optional<net::finalmask::Config> finalmask)
         -> std::expected<TunnelFactory, std::string> {
-        static auto const fn = module_entry<decltype(make_tuic_factory)>("tuic", "nx_tuic");
+        static auto const fn = module_entry<decltype(make_tuic_factory), "tuic">("nx_tuic");
         if (!fn) return std::unexpected(fn.error());
         return (*fn)(host, port, uuid_file, password_file, server_name, ca_file, exchange, fingerprint,
                      cc, udp_over_stream, heartbeat_ms, handshake_ms, idle_ms, native_bytes, bootstrap, timeout_ms,
@@ -162,7 +162,7 @@ namespace relay {
         quic::ReceiveWindows windows, std::span<std::array<std::uint8_t, 32> const> pins,
         std::span<config::PortRange const> port_ranges, std::uint32_t hop_interval_ms,
         std::uint32_t hop_interval_max_ms, Hysteria2DialTuning tuning) -> std::expected<TunnelFactory, std::string> {
-        static auto const fn = module_entry<decltype(make_hysteria2_factory)>("hysteria2", "nx_hysteria2");
+        static auto const fn = module_entry<decltype(make_hysteria2_factory), "hysteria2">("nx_hysteria2");
         if (!fn) return std::unexpected(fn.error());
         return (*fn)(host, port, password_file, server_name, ca_file, exchange, bootstrap, timeout_ms, std::move(options),
                      handshake_ms, idle_ms, native_bytes, udp, salamander_file, max_udp_payload_size,

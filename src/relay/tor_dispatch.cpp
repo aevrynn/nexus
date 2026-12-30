@@ -7,7 +7,7 @@ import relay.module_loader;
 namespace relay {
     auto make_tor_factory(config::TorServiceConfig const& cfg, std::uint32_t timeout_ms)
         -> std::expected<TunnelFactory, std::string> {
-        static auto const fn = module_entry<decltype(make_tor_factory)>("tor", "nx_tor");
+        static auto const fn = module_entry<decltype(make_tor_factory), "tor">("nx_tor");
         if (!fn) return std::unexpected(fn.error());
         return (*fn)(cfg, timeout_ms);
     }

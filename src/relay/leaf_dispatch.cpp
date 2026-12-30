@@ -8,7 +8,7 @@ namespace relay {
     namespace {
         using Cache = void*(void*) noexcept;
         auto vless_cache() noexcept -> Cache* {
-            static auto const fn = module_entry<Cache>("vless", "nx_vless_cache").value_or(nullptr);
+            static auto const fn = module_entry<Cache, "vless">("nx_vless_cache").value_or(nullptr);
             return fn;
         }
     }
@@ -28,7 +28,7 @@ namespace relay {
         config::OutboundTlsFragment const& tls_fragment, std::span<std::string const> alpn,
         std::string_view encryption, std::optional<net::finalmask::Config> finalmask)
         -> std::expected<TunnelFactory, std::string> {
-        static auto const fn = module_entry<decltype(make_vless_factory)>("vless", "nx_vless");
+        static auto const fn = module_entry<decltype(make_vless_factory), "vless">("nx_vless");
         if (!fn) return std::unexpected(fn.error());
         return (*fn)(host, port, uuid_file, server_name, ca_file, exchange, bootstrap, std::move(reality), vision,
                      timeout, std::move(options), std::move(transport), std::move(grpc), fast_open, fingerprint,
@@ -42,7 +42,7 @@ namespace relay {
         std::optional<config::InboundMultiplexConfig> multiplex, InboundTlsRuntime const& tls_rt,
         std::string_view decryption, std::optional<net::finalmask::Config> finalmask, std::span<std::uint8_t const> user_vision)
         -> std::expected<InboundFactory, std::string> {
-        static auto const fn = module_entry<decltype(make_vless_inbound_factory)>("vless", "nx_vless_inbound");
+        static auto const fn = module_entry<decltype(make_vless_inbound_factory), "vless">("nx_vless_inbound");
         if (!fn) return std::unexpected(fn.error());
         return (*fn)(certificate, key, users, vision, std::move(reality), names, std::move(transport), std::move(grpc),
                      std::move(multiplex), tls_rt, decryption, std::move(finalmask), user_vision);
@@ -55,7 +55,7 @@ namespace relay {
         TlsFingerprint fingerprint, std::optional<std::uint16_t> record_size, std::optional<Reality> reality,
         std::span<std::array<std::uint8_t, 32> const> pins, QuicEchOptions const& ech, bool dns_available)
         -> std::expected<TunnelFactory, std::string> {
-        static auto const fn = module_entry<decltype(make_vless_xhttp_factory)>("vless", "nx_vless_xhttp");
+        static auto const fn = module_entry<decltype(make_vless_xhttp_factory), "vless">("nx_vless_xhttp");
         if (!fn) return std::unexpected(fn.error());
         return (*fn)(host, port, uuid_file, server_name, ca_file, exchange, bootstrap, timeout, std::move(options),
                      std::move(transport), fingerprint, record_size, std::move(reality), pins, ech, dns_available);
@@ -64,14 +64,14 @@ namespace relay {
     auto make_vless_xhttp_inbound_factory(std::string_view certificate, std::string_view key,
         std::span<std::string const> users, std::span<std::string const> names, xhttp::Profile transport,
         std::optional<RealityInbound> reality, InboundTlsRuntime const& tls_rt) -> std::expected<InboundFactory, std::string> {
-        static auto const fn = module_entry<decltype(make_vless_xhttp_inbound_factory)>("vless", "nx_vless_xhttp_inbound");
+        static auto const fn = module_entry<decltype(make_vless_xhttp_inbound_factory), "vless">("nx_vless_xhttp_inbound");
         if (!fn) return std::unexpected(fn.error());
         return (*fn)(certificate, key, users, names, std::move(transport), std::move(reality), tls_rt);
     }
     auto make_vless_h3(Server& server, std::string_view certificate, std::string_view key,
         std::span<std::string const> users, std::span<std::string const> names, xhttp::Profile transport,
         InboundTlsRuntime const& tls_rt) -> std::expected<std::shared_ptr<Xhttp3Inbound>, std::string> {
-        static auto const fn = module_entry<decltype(make_vless_h3)>("vless", "nx_vless_h3");
+        static auto const fn = module_entry<decltype(make_vless_h3), "vless">("nx_vless_h3");
         if (!fn) return std::unexpected(fn.error());
         return (*fn)(server, certificate, key, users, names, std::move(transport), tls_rt);
     }

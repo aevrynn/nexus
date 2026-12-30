@@ -29,7 +29,7 @@ export namespace trojan {
     inline auto codec() -> std::expected<nx_request_v1 const*, std::string> const& {
         static auto const table = []() -> std::expected<nx_request_v1 const*, std::string> {
 #ifdef NEXUS_PROTOCOL_MODULES
-            auto entry = relay::module_entry<decltype(nexus_protocol)>("trojan", "nexus_protocol");
+            auto entry = relay::module_entry<decltype(nexus_protocol), "trojan">("nexus_protocol");
             if (!entry) return std::unexpected(entry.error());
             auto api = (*entry)();
 #else

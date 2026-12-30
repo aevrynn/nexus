@@ -3,27 +3,56 @@ module;
 export module relay.module_loader;
 import std;
 
+namespace relay::module_detail {
+    template<std::size_t N>
+    struct Name {
+        char value[N];
+        consteval Name(char const (&name)[N]) { std::copy_n(name,N,value); }
+    };
+
+    using Result = std::expected<void*,std::string>;
+    auto open(char const* name) -> Result;
+    auto resolve(Result const& library, char const* name, char const* symbol) -> Result;
+
+    // One resident handle per library, shared across signatures and callers.
+    // Local static initialization serializes only users of this module.
+    template<Name name>
+    auto library() -> Result const& {
+        static auto const handle = open(name.value);
+        return handle;
+    }
+}
+
 export namespace relay {
-    // Factory closures and worker-local pools may outlive the configuration.
-    // Keep each module resident until process exit, including during reload.
-    template<class Fn>
-    auto module_entry(char const* name, char const* symbol) -> std::expected<Fn*, std::string> {
-        std::error_code ec;
-        auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
-        if (ec || !exe.is_absolute()) return std::unexpected("cannot locate executable for protocol module");
-        auto dir = exe.parent_path();
-        if (dir == "/usr/bin") dir = "/usr/lib/nexus";
+    template<class Fn, module_detail::Name name>
+    auto module_entry(char const* symbol) -> std::expected<Fn*,std::string> {
+        auto result = module_detail::resolve(module_detail::library<name>(),name.value,symbol);
+        if (!result) return std::unexpected(std::move(result.error()));
+        return reinterpret_cast<Fn*>(*result);
+    }
+}
+
+module :private;
+
+namespace relay::module_detail {
+    auto open(char const* name) -> Result {
+        static auto const dir = []() -> std::filesystem::path {
+            std::error_code ec;
+            auto exe = std::filesystem::read_symlink("/proc/self/exe",ec);
+            if (ec || !exe.is_absolute()) return {};
+            auto parent = exe.parent_path();
+            return parent == "/usr/bin" ? std::filesystem::path("/usr/lib/nexus") : parent;
+        }();
+        if (dir.empty()) return std::unexpected("cannot locate executable for protocol module");
         auto file = dir / (std::string("nxd-") + name + ".so");
-        auto handle = dlopen(file.c_str(), RTLD_NOW | RTLD_LOCAL);
-        if (!handle) {
-            auto reason = dlerror();
-            return std::unexpected(reason ? reason : "cannot load protocol module");
-        }
-        auto entry = reinterpret_cast<Fn*>(dlsym(handle, symbol));
-        if (!entry) {
-            dlclose(handle);
-            return std::unexpected("incompatible protocol module " + file.string());
-        }
-        return entry;
+        if (auto handle = dlopen(file.c_str(),RTLD_NOW | RTLD_LOCAL)) return handle;
+        auto reason = dlerror();
+        return std::unexpected(reason ? reason : "cannot load protocol module");
+    }
+
+    auto resolve(Result const& library, char const* name, char const* symbol) -> Result {
+        if (!library) return std::unexpected(library.error());
+        if (auto entry = dlsym(*library,symbol)) return entry;
+        return std::unexpected(std::string("incompatible protocol module nxd-") + name + ".so: missing " + symbol);
     }
 }

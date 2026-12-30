@@ -24,7 +24,7 @@ export namespace shadowsocks {
     inline auto session_codec() -> std::expected<nx_session_v1 const*,std::string> const& {
         static auto const table=[]() -> std::expected<nx_session_v1 const*,std::string> {
 #ifdef NEXUS_PROTOCOL_MODULES
-            auto entry=relay::module_entry<decltype(nexus_protocol)>("shadowsocks","nexus_protocol");
+            auto entry=relay::module_entry<decltype(nexus_protocol), "shadowsocks">("nexus_protocol");
             if (!entry) return std::unexpected(entry.error());
             auto api=(*entry)();
 #else
