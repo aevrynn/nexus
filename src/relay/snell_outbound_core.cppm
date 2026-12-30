@@ -446,8 +446,8 @@ namespace relay::snell_detail {
     };
 
     template<class Traits>
-    auto build_snell_outbound_factory(config::SnellOutbound const& cfg, std::unique_ptr<typename Traits::Profile> profile) -> TunnelFactory {
-        bool const fast_open = cfg.tcp_fast_open.value_or(false);
+    auto build_snell_outbound_factory(Options const& cfg, TcpSocketOptions const& tcp, std::unique_ptr<typename Traits::Profile> profile) -> TunnelFactory {
+        bool const fast_open = cfg.fast_open;
         bool const reuse = cfg.reuse;
         auto* borrowed = profile.get();
         TunnelFactory factory{[profile = std::move(profile), fast_open, reuse](
@@ -461,15 +461,15 @@ namespace relay::snell_detail {
             }
             auto mode = (inherited ? inherited->tcp_fast_open.value_or(false) : fast_open) ? SnellMode::fast_open : SnellMode::physical;
             return pro::make_proxy<TunnelFacade, SnellDirectTunnelCore<Traits>>(mode, s, c, *profile, local, inherited ? *inherited : profile->options);
-        }, cfg.connect_timeout_ms, [borrowed, reuse](
+        }, cfg.timeout_ms, [borrowed, reuse](
             Session& s, corosio::io_context& c, TunnelFactory const& detour, bool local) -> pro::proxy<TunnelFacade> {
             if (reuse) {
                 auto w = snell_find_cached<Traits>(*borrowed, SnellMode::layered, c);
                 return w ? pro::make_proxy<TunnelFacade, SnellPooledTunnelCore<Traits>>(s, *w, local) : pro::proxy<TunnelFacade>{};
             }
             return pro::make_proxy<TunnelFacade, SnellDirectTunnelCore<Traits>>(SnellMode::layered, s, c, *borrowed, local, borrowed->options, &detour);
-        }, std::nullopt, cfg.tcp_options.configured() || fast_open};
-        factory.pinned_egress = PinnedEgress::from(cfg.tcp_options.binding);
+        }, std::nullopt, tcp.configured() || fast_open};
+        factory.pinned_egress = PinnedEgress::from(tcp.binding);
         if (reuse) {
             factory.start_context = [borrowed, fast_open](OutboundContext const& env, TunnelFactory const* detour, bool direct) {
                 auto fast = direct && env.direct_options ? env.direct_options->tcp_fast_open.value_or(false) : fast_open;

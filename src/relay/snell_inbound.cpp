@@ -20,10 +20,6 @@ import :snell_common;
 import :snell_inbound_core;
 
 namespace relay {
-    namespace snell_detail {
-        auto acquire_snell_replay_pair(SnellReplayRegistry&, snell::View, std::uint32_t, std::optional<std::size_t>)
-            -> std::expected<std::pair<std::shared_ptr<snell::ReplayCache<0>>, std::shared_ptr<snell::ReplayCache<0>>>, std::string>;
-    }
     namespace {
         using namespace snell_detail;
 
@@ -128,18 +124,18 @@ namespace relay {
             }
         };
     }
-    auto make_snell_v5_factory(config::SnellInbound const& cfg, SnellReplayRegistry& registry)
+    auto make_snell_v5_factory(snell_detail::Options const& cfg, snell_detail::Plan const& plan, SnellReplayRegistry& registry)
         -> std::expected<InboundFactory, std::string> {
-        auto obfs = snell_detail::effective_obfs(cfg.obfs_mode);
+        auto obfs = static_cast<snell::ObfsMode>(plan.obfs);
         auto credential = snell_detail::load_v5_server_credential(cfg);
         if (!credential) return std::unexpected(credential.error());
-        auto caches = snell_detail::acquire_snell_replay_pair(registry, credential->psk(), cfg.replay_window_seconds, cfg.replay_cache_capacity);
+        auto caches = snell_detail::acquire_snell_replay_pair(registry, credential->psk(), cfg.replay_seconds, plan);
         if (!caches) return std::unexpected(caches.error());
         std::vector<std::string> names;
-        names.reserve(cfg.users.size());
-        for (auto const& u : cfg.users) names.push_back(u.name);
+        names.reserve(cfg.user_count);
+        for (auto const& u : std::span(cfg.users, cfg.user_count)) names.push_back(u.name);
         auto profile = std::make_unique<SnellV5InboundTraits::Profile>(
-            std::move(*credential), cfg.replay_window_seconds,
+            std::move(*credential), cfg.replay_seconds,
             std::move(caches->first), std::move(caches->second), obfs, std::move(names));
         return InboundFactory{[profile = std::move(profile)](
                                   Session& session, corosio::io_context& context, rules::RouteProgram const& policy) {

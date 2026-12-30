@@ -70,16 +70,13 @@ namespace relay::snell_detail {
         };
     }
 
-    auto make_snell_v6_factory(config::SnellOutbound const& cfg) -> std::expected<TunnelFactory, std::string> {
-        if (effective_obfs(cfg.obfs_mode) != snell::ObfsMode::none ||
-            !cfg.obfs_host.empty() || !cfg.obfs_uri.empty())
-            return std::unexpected("Snell v6 does not support obfs options");
+    auto make_snell_v6_factory(snell_detail::Options const& cfg, snell_detail::Plan const& plan, TcpSocketOptions const& tcp) -> std::expected<TunnelFactory, std::string> {
         std::optional<std::string_view> user;
-        if (cfg.user_file) user = *cfg.user_file;
-        auto cred = load_v6_client_credential(cfg.psk_file, to_v6_mode(cfg.mode), user);
+        if (cfg.user_file) user = cfg.user_file;
+        auto cred = load_v6_client_credential(cfg.psk_file, to_v6_mode(plan), user);
         if (!cred) return std::unexpected(cred.error());
         auto profile = std::make_unique<SnellV6Traits::Profile>(
-            cfg.host, cfg.port, std::move(*cred), cfg.bootstrap_index, cfg.connect_timeout_ms, cfg.tcp_options);
-        return build_snell_outbound_factory<SnellV6Traits>(cfg, std::move(profile));
+            cfg.host, cfg.port, std::move(*cred), bootstrap(cfg), cfg.timeout_ms, tcp);
+        return build_snell_outbound_factory<SnellV6Traits>(cfg, tcp, std::move(profile));
     }
 }

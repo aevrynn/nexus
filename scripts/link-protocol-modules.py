@@ -49,7 +49,7 @@ def link(record, program, output, profile):
                 raise RuntimeError(f"unexpected release {name} in mcpp build plan")
         marker_flags = ["-O3", "-flto", "-DNDEBUG"]
     entry_points = {
-        "snell": ("nx_snell", "nx_snell_inbound"),
+        "snell": ("nx_snell_bind", "nx_snell_bind_inbound"),
         "ssh": ("nx_ssh",),
         "anytls": ("nx_anytls",),
         "trojan": ("nexus_protocol",),
@@ -101,6 +101,8 @@ def link(record, program, output, profile):
             continue
         if "/proxy/trojan/" in obj and leaf in {"codec.o", "codec.c.o"}:
             groups["trojan"].append(obj)
+        elif "/mcpplibs_relay-runtime/" in obj and leaf == "snell_dispatch.o":
+            host.append(obj)
         elif "/mcpplibs_relay-runtime/" in obj and stream in dedicated:
             groups[stream].append(obj)
         elif "/proxy/" in obj and Path(obj).parent.name in dedicated:

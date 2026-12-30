@@ -17,10 +17,6 @@ import :snell_common;
 import :snell_inbound_core;
 
 namespace relay::snell_detail {
-    auto acquire_snell_replay_pair(SnellReplayRegistry& registry, snell::View key, std::uint32_t window,
-                                   std::optional<std::size_t> replay_cap = std::nullopt)
-        -> std::expected<std::pair<std::shared_ptr<snell::ReplayCache<0>>, std::shared_ptr<snell::ReplayCache<0>>>, std::string>;
-
     namespace {
         struct SnellV6InboundTraits {
             static constexpr char const* kLabel = "Snell v6";
@@ -108,16 +104,14 @@ namespace relay::snell_detail {
         };
     }
 
-    auto make_snell_v6_inbound_factory(config::SnellInbound const& cfg, SnellReplayRegistry& registry)
+    auto make_snell_v6_inbound_factory(snell_detail::Options const& cfg, snell_detail::Plan const& plan, SnellReplayRegistry& registry)
         -> std::expected<InboundFactory, std::string> {
-        if (effective_obfs(cfg.obfs_mode) != snell::ObfsMode::none)
-            return std::unexpected("Snell v6 inbound does not support obfs options");
-        auto cred = load_v6_server_credential(cfg);
+        auto cred = load_v6_server_credential(cfg, plan);
         if (!cred) return std::unexpected(cred.error());
-        auto caches = acquire_snell_replay_pair(registry, cred->psk(), cfg.replay_window_seconds, cfg.replay_cache_capacity);
+        auto caches = acquire_snell_replay_pair(registry, cred->psk(), cfg.replay_seconds, plan);
         if (!caches) return std::unexpected(caches.error());
         auto profile = std::make_unique<SnellV6InboundTraits::Profile>(
-            std::move(*cred), cfg.replay_window_seconds, std::move(caches->first), std::move(caches->second));
+            std::move(*cred), cfg.replay_seconds, std::move(caches->first), std::move(caches->second));
         return InboundFactory{[profile = std::move(profile)](
                                   Session& session, corosio::io_context& context, rules::RouteProgram const& policy) {
             return serve_snell_inbound<SnellV6InboundTraits>(session, context, policy, *profile);

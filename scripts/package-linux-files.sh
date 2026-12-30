@@ -148,7 +148,7 @@ check_linux_runtime_elf() {
         fi
         _check_linux_payload "$module" "$arch" dso || return 1
     done
-    _check_linux_module_api "$bin" "$dir/$program-snell.so" nx_snell nx_snell_inbound nexus_protocol || return 1
+    _check_linux_module_api "$bin" "$dir/$program-snell.so" nx_snell_bind nx_snell_bind_inbound nexus_protocol || return 1
     _check_linux_module_api "$bin" "$dir/$program-ssh.so" nx_ssh || return 1
     _check_linux_module_api "$bin" "$dir/$program-shadowtls.so" nx_shadowtls nx_shadowtls_inbound nexus_protocol || return 1
     _check_linux_module_api "$bin" "$dir/$program-openconnect.so" nx_openconnect nx_openconnect_raw || return 1

@@ -4,6 +4,62 @@
 #include "../../../../include/nexus/protocol_plugin.h"
 #endif
 
+static int visible(const char *s, size_t limit) {
+    if (!s) return 1;
+    for (; *s; ++s) {
+        if (!limit || (unsigned char)*s <= 32 || (unsigned char)*s >= 127) return 0;
+        --limit;
+    }
+    return 1;
+}
+
+static const char *prepare(const nx_snell_options *o, nx_snell_plan *out) {
+    if (!o || o->version != NX_SNELL_PLAN_ABI || o->size < sizeof(*o) ||
+        !out || out->version != NX_SNELL_PLAN_ABI || out->size < sizeof(*out))
+        return "invalid Snell plan ABI";
+    if (!o->psk_file || !*o->psk_file || (o->user_file && !*o->user_file))
+        return "invalid Snell credential path";
+    if (o->obfs > NX_SNELL_OBFS_TLS ||
+        (o->wire_version == 6 && o->obfs != NX_SNELL_OBFS_NONE))
+        return "invalid Snell obfs options";
+    if (o->wire_version == 6 ? (o->framing < NX_SNELL_SHAPED || o->framing > NX_SNELL_RAW)
+                             : o->framing != NX_SNELL_LEGACY)
+        return "invalid Snell framing";
+    uint32_t cap = 0, ping = 0;
+    if (o->direction == NX_OUTBOUND) {
+        if (o->wire_version != 4 && o->wire_version != 6)
+            return "Snell outbound requires version 4 or 6";
+        if (!o->host || !*o->host || !visible(o->host, 253) || !o->port ||
+            !o->timeout_ms || o->timeout_ms > 3600000 || o->user_count ||
+            o->fast_open > 1 || o->reuse > 1 || o->has_bootstrap > 1)
+            return "invalid Snell dial options";
+        if ((o->obfs_host && *o->obfs_host && !o->obfs) ||
+            (o->obfs_uri && *o->obfs_uri && (o->obfs != NX_SNELL_OBFS_HTTP || *o->obfs_uri != '/')) ||
+            !visible(o->obfs_host, 253) || !visible(o->obfs_uri, 1024))
+            return "invalid Snell obfs options";
+    } else if (o->direction == NX_INBOUND) {
+        if (o->wire_version != 5 && o->wire_version != 6)
+            return "unsupported Snell inbound version (expected 5 or 6)";
+        if (!o->replay_seconds || o->replay_seconds > 86400)
+            return "invalid Snell replay window";
+        if (o->has_capacity > 1 || (o->has_capacity && o->capacity &&
+            (o->capacity < 16 || o->capacity > UINT32_MAX / 2)))
+            return "invalid Snell replay cache capacity";
+        if (o->user_count && (!o->users || o->user_file))
+            return "invalid Snell users list";
+        for (size_t i = 0; i < o->user_count; ++i)
+            if (!o->users[i].name || !o->users[i].user_file || !*o->users[i].user_file)
+                return "invalid Snell user";
+        cap = o->has_capacity ? (uint32_t)o->capacity : 262144u;
+        ping = !cap ? 0 : cap < 64 ? 16 : cap / 4;
+    } else return "invalid Snell direction";
+    out->framing = o->framing;
+    out->obfs = o->obfs;
+    out->replay_capacity = cap;
+    out->ping_capacity = ping;
+    return NULL;
+}
+
 static int valid(uint32_t mode, size_t pad, size_t payload) {
     if (pad > UINT16_MAX || payload > UINT16_MAX) return 0;
     switch (mode) {
@@ -68,7 +124,7 @@ const nx_protocol_v3 *nx_builtin_snell(void) {
 NX_PROTOCOL_EXPORT const nx_protocol_v3 *nexus_protocol(void) {
 #endif
     static const nx_snell_filter ops = { write_header, read_header, finish, resume };
-    static const nx_filter_v1 filter = { NX_FILTER_ABI, sizeof(nx_filter_v1), "snell", &ops, NULL };
+    static const nx_filter_v1 filter = { NX_FILTER_ABI, sizeof(nx_filter_v1), "snell", &ops, NULL, prepare };
     static const nx_protocol_v3 api = {
 #ifdef NEXUS_PROTOCOL_MODULES
         .resource = &nx_snell_resource,

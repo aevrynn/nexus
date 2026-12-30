@@ -86,23 +86,15 @@ namespace relay {
             }
         };
     }
-    auto make_snell_v4_factory(config::SnellOutbound const& cfg) -> std::expected<TunnelFactory, std::string> {
-        auto obfs = effective_obfs(cfg.obfs_mode);
-        auto visible = [](std::string_view value) {
-            return std::ranges::all_of(value, [](unsigned char ch) { return ch > 32 && ch < 127; });
-        };
-        if ((obfs == snell::ObfsMode::none && (!cfg.obfs_host.empty() || !cfg.obfs_uri.empty())) ||
-            (obfs == snell::ObfsMode::tls && !cfg.obfs_uri.empty()) ||
-            cfg.obfs_host.size() > 253 || !visible(cfg.obfs_host) ||
-            cfg.obfs_uri.size() > 1024 || (!cfg.obfs_uri.empty() && cfg.obfs_uri.front() != '/') || !visible(cfg.obfs_uri))
-            return std::unexpected("invalid Snell obfs options");
+    auto make_snell_v4_factory(snell_detail::Options const& cfg, snell_detail::Plan const& plan, TcpSocketOptions const& tcp) -> std::expected<TunnelFactory, std::string> {
+        auto obfs = static_cast<snell::ObfsMode>(plan.obfs);
         std::optional<std::string_view> user;
-        if (cfg.user_file) user = *cfg.user_file;
+        if (cfg.user_file) user = cfg.user_file;
         auto credential = snell::load_credential(cfg.psk_file, user);
         if (!credential) return std::unexpected(credential.error());
         auto profile = std::make_unique<SnellV4Traits::Profile>(
-            cfg.host, cfg.port, std::move(*credential), cfg.bootstrap_index, cfg.connect_timeout_ms,
-            cfg.tcp_options, obfs, cfg.obfs_host, cfg.obfs_uri);
-        return build_snell_outbound_factory<SnellV4Traits>(cfg, std::move(profile));
+            cfg.host, cfg.port, std::move(*credential), bootstrap(cfg), cfg.timeout_ms,
+            tcp, obfs, cfg.obfs_host, cfg.obfs_uri);
+        return build_snell_outbound_factory<SnellV4Traits>(cfg, tcp, std::move(profile));
     }
 }

@@ -1,4 +1,6 @@
 // Shared Snell outbound/inbound transport, obfs, credential, and dial helpers.
+module;
+#include "../../include/nexus/protocol_filter.h"
 module relay:snell_common;
 import std;
 import proxy.v4;
@@ -84,20 +86,19 @@ namespace relay::snell_detail {
         }
     };
 
-    [[nodiscard]] inline auto effective_obfs(config::SnellObfsMode mode) noexcept -> snell::ObfsMode {
-        if (mode == config::SnellObfsMode::tls) return snell::ObfsMode::tls;
-        if (mode == config::SnellObfsMode::http) return snell::ObfsMode::http;
-        return snell::ObfsMode::none;
+    using Options = nx_snell_options;
+    using Plan = nx_snell_plan;
+    inline auto bootstrap(Options const& cfg) -> std::optional<std::size_t> {
+        if (cfg.has_bootstrap) return cfg.bootstrap;
+        return {};
     }
-
-    [[nodiscard]] inline auto to_v6_mode(config::SnellV6Mode mode) noexcept -> snell::v6::Mode {
-        switch (mode) {
-        case config::SnellV6Mode::default_shaped: return snell::v6::Mode::default_shaped;
-        case config::SnellV6Mode::unshaped: return snell::v6::Mode::unshaped;
-        case config::SnellV6Mode::unsafe_raw: return snell::v6::Mode::unsafe_raw;
-        }
+    inline auto to_v6_mode(Plan const& plan) noexcept -> snell::v6::Mode {
+        if (plan.framing == NX_SNELL_RAW) return snell::v6::Mode::unsafe_raw;
+        if (plan.framing == NX_SNELL_UNSHAPED) return snell::v6::Mode::unshaped;
         return snell::v6::Mode::default_shaped;
     }
+    auto acquire_snell_replay_pair(SnellReplayRegistry&, snell::View, std::uint32_t, Plan const&)
+        -> std::expected<std::pair<std::shared_ptr<snell::ReplayCache<0>>, std::shared_ptr<snell::ReplayCache<0>>>, std::string>;
 
     [[nodiscard]] inline auto credential_error_message(snell::CredentialError err) noexcept -> std::string_view {
         switch (err) {
@@ -129,7 +130,7 @@ namespace relay::snell_detail {
         return snell::Bytes(raw->begin(), raw->end());
     }
 
-    [[nodiscard]] inline auto load_users(std::span<config::SnellInboundUser const> entries)
+    [[nodiscard]] inline auto load_users(std::span<nx_snell_user const> entries)
         -> std::expected<std::vector<snell::SnellUser>, std::string> {
         if (entries.empty()) return std::unexpected("invalid Snell users list");
         std::vector<snell::SnellUser> out;
@@ -165,33 +166,29 @@ namespace relay::snell_detail {
         return std::move(*cred);
     }
 
-    [[nodiscard]] inline auto load_v5_server_credential(config::SnellInbound const& cfg)
+    [[nodiscard]] inline auto load_v5_server_credential(Options const& cfg)
         -> std::expected<snell::Credential, std::string> {
-        if (cfg.user_file && !cfg.users.empty())
-            return std::unexpected("Snell inbound cannot combine user-file and users");
-        if (!cfg.users.empty()) {
+        if (cfg.user_count) {
             auto psk = read_secret_bytes(cfg.psk_file, "Snell PSK file");
             if (!psk) return std::unexpected(psk.error());
-            auto users = load_users(cfg.users);
+            auto users = load_users({cfg.users, cfg.user_count});
             if (!users) { crypto::cleanse(*psk); return std::unexpected(users.error()); }
             auto cred = snell::Credential::create_multi(std::move(*psk), std::move(*users));
             if (!cred) return std::unexpected(std::string(credential_error_message(cred.error())));
             return std::move(*cred);
         }
         std::optional<std::string_view> user;
-        if (cfg.user_file) user = *cfg.user_file;
+        if (cfg.user_file) user = cfg.user_file;
         return snell::load_credential(cfg.psk_file, user);
     }
 
-    [[nodiscard]] inline auto load_v6_server_credential(config::SnellInbound const& cfg)
+    [[nodiscard]] inline auto load_v6_server_credential(Options const& cfg, Plan const& plan)
         -> std::expected<snell::v6::ServerCredential, std::string> {
-        if (cfg.user_file && !cfg.users.empty())
-            return std::unexpected("Snell inbound cannot combine user-file and users");
-        auto mode = to_v6_mode(cfg.mode);
+        auto mode = to_v6_mode(plan);
         auto psk = read_secret_bytes(cfg.psk_file, "Snell PSK file");
         if (!psk) return std::unexpected(psk.error());
-        if (!cfg.users.empty()) {
-            auto users = load_users(cfg.users);
+        if (cfg.user_count) {
+            auto users = load_users({cfg.users, cfg.user_count});
             if (!users) { crypto::cleanse(*psk); return std::unexpected(users.error()); }
             auto cred = snell::v6::ServerCredential::create_multi(std::move(*psk), mode, std::move(*users));
             if (!cred) return std::unexpected(std::string(credential_error_message(cred.error())));
@@ -199,7 +196,7 @@ namespace relay::snell_detail {
         }
         std::optional<snell::Bytes> user;
         if (cfg.user_file) {
-            auto u = read_secret_bytes(*cfg.user_file, "Snell user key file");
+            auto u = read_secret_bytes(cfg.user_file, "Snell user key file");
             if (!u) { crypto::cleanse(*psk); return std::unexpected(u.error()); }
             user.emplace(std::move(*u));
         }
@@ -375,7 +372,7 @@ namespace relay::snell_detail {
                              snell::Bytes(p.payload.begin(), p.payload.end())};
     }
 
-    auto make_snell_v6_factory(config::SnellOutbound const& cfg) -> std::expected<TunnelFactory, std::string>;
-    auto make_snell_v6_inbound_factory(config::SnellInbound const& cfg, SnellReplayRegistry& registry)
+    auto make_snell_v6_factory(Options const&, Plan const&, TcpSocketOptions const&) -> std::expected<TunnelFactory, std::string>;
+    auto make_snell_v6_inbound_factory(Options const&, Plan const&, SnellReplayRegistry&)
         -> std::expected<InboundFactory, std::string>;
 }

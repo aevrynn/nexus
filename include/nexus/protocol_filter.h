@@ -63,20 +63,56 @@ typedef struct nx_shadowtls_filter {
                 size_t size, int cutover);
 } nx_shadowtls_filter;
 
+/* Prepare once per listener or outbound. Strings are borrowed, NUL-terminated
+   and valid only during setup. No file is opened by prepare. NULL user_file
+   means absent. An explicit zero capacity means unlimited. On failure the
+   returned diagnostic has static storage and the output is unchanged. */
+#define NX_SNELL_PLAN_ABI 1u
+#define NX_SNELL_OBFS_NONE 0u
+#define NX_SNELL_OBFS_HTTP 1u
+#define NX_SNELL_OBFS_TLS 2u
+typedef struct nx_snell_user {
+    const char *name, *user_file;
+} nx_snell_user;
+typedef struct nx_snell_options {
+    uint32_t version, size, direction, wire_version, framing, obfs;
+    const char *psk_file, *user_file;
+    const nx_snell_user *users;
+    size_t user_count;
+    uint32_t replay_seconds, has_capacity;
+    size_t capacity;
+    const char *host, *obfs_host, *obfs_uri;
+    uint16_t port;
+    uint32_t timeout_ms, fast_open, reuse, has_bootstrap;
+    size_t bootstrap;
+} nx_snell_options;
+
+typedef struct nx_snell_plan {
+    uint32_t version, size;
+    uint32_t framing, obfs, replay_capacity, ping_capacity;
+} nx_snell_plan;
+typedef const char *(*nx_snell_prepare)(const nx_snell_options *, nx_snell_plan *);
+
 typedef struct nx_filter_v1 {
     uint32_t version, size;
     const char *name;
     const nx_snell_filter *snell;
     const nx_shadowtls_filter *shadowtls;
+    nx_snell_prepare prepare_snell;
 } nx_filter_v1;
 
 static inline int nx_filter_valid(const nx_filter_v1 *api) {
-    if (!api || api->version != NX_FILTER_ABI || api->size < sizeof(nx_filter_v1) || !api->name)
+    if (!api || api->version != NX_FILTER_ABI || api->size < offsetof(nx_filter_v1, shadowtls) + sizeof(api->shadowtls) || !api->name)
         return 0;
     if (api->snell)
         return !api->shadowtls && api->snell->write && api->snell->read &&
                api->snell->finish && api->snell->resume;
     return api->shadowtls && api->shadowtls->write && api->shadowtls->read;
+}
+static inline nx_snell_prepare nx_snell_planner(const nx_filter_v1 *api) {
+    return nx_filter_valid(api) && api->snell &&
+           api->size >= offsetof(nx_filter_v1, prepare_snell) + sizeof(api->prepare_snell)
+        ? api->prepare_snell : NULL;
 }
 #ifdef __cplusplus
 }

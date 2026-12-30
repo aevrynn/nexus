@@ -1,106 +1,131 @@
 module;
 #include "../../include/nexus/protocol_plugin.h"
+#ifndef NEXUS_PROTOCOL_MODULES
+extern "C" const nx_protocol_v3* nx_builtin_snell(void);
+#endif
 module relay;
 import std;
 import config;
-import crypto;
-import snell.record;
-import snell.replay;
-import :snell_common;
+#ifdef NEXUS_PROTOCOL_MODULES
+import relay.module_loader;
+#endif
 
 namespace relay {
-    struct SnellReplayRegistry {
-        using CachePair = std::pair<std::shared_ptr<snell::ReplayCache<0>>, std::shared_ptr<snell::ReplayCache<0>>>;
-        struct Entry {
-            std::shared_ptr<snell::ReplayCache<0>> replay;
-            std::shared_ptr<snell::ReplayCache<0>> ping_replay;
-            std::uint32_t window;
-            std::size_t cap;
-            snell::Bytes psk;
-            Entry(snell::View key, std::uint32_t seconds, std::size_t main_cap, std::size_t ping_cap)
-                : replay(std::make_shared<snell::ReplayCache<0>>(main_cap)),
-                  ping_replay(std::make_shared<snell::ReplayCache<0>>(ping_cap)),
-                  window(seconds), cap(main_cap), psk(key.begin(), key.end()) {}
-            ~Entry() { crypto::cleanse(psk); }
-        };
-        std::mutex mutex;
-        std::vector<std::unique_ptr<Entry>> entries;
-        auto acquire_caches(snell::View key, std::uint32_t window,
-                            std::optional<std::size_t> replay_cap = std::nullopt) -> std::expected<CachePair, std::string> {
-            std::size_t main_cap = snell::ReplayCache<0>::kDefaultDynamicCap;
-            std::size_t ping_cap = 65536;
-            if (replay_cap) {
-                main_cap = *replay_cap == 0 ? 0
-                    : std::clamp<std::size_t>(*replay_cap, 16, snell::ReplayCache<0>::kUnlimitedDynamicCap);
-                ping_cap = main_cap == 0 ? 0 : std::clamp<std::size_t>(main_cap / 4, 16, main_cap);
-            }
-            std::lock_guard lock(mutex);
-            auto const now = std::chrono::steady_clock::now();
-            std::erase_if(entries, [now](std::unique_ptr<Entry> const& e) {
-                return e->replay.use_count() == 1 && e->ping_replay.use_count() == 1 &&
-                    e->replay->prune_and_empty(now) && e->ping_replay->prune_and_empty(now);
-            });
-            for (auto const& entry : entries) {
-                if (crypto::constant_time_equal(entry->psk, key)) {
-                    if (entry->window != window || entry->cap != main_cap)
-                        return std::unexpected("Snell listeners sharing a PSK require the same replay window and capacity");
-                    return CachePair{entry->replay, entry->ping_replay};
-                }
-            }
-            auto entry = std::make_unique<Entry>(key, window, main_cap, ping_cap);
-            CachePair pair{entry->replay, entry->ping_replay};
-            entries.push_back(std::move(entry));
-            return pair;
+    namespace {
+        auto snell_descriptor() -> std::expected<nx_protocol_v3 const*, std::string> const& {
+            static auto const api = []() -> std::expected<nx_protocol_v3 const*, std::string> {
+#ifdef NEXUS_PROTOCOL_MODULES
+                auto entry = module_entry<decltype(nexus_protocol), "snell">("nexus_protocol");
+                if (!entry) return std::unexpected(entry.error());
+                auto p = (*entry)();
+#else
+                auto p = nx_builtin_snell();
+#endif
+                constexpr auto required = NX_FILTER_CODEC | NX_OUTBOUND | NX_INBOUND;
+                if (!p || p->version != NX_PROTOCOL_ABI ||
+                    !nx_protocol_v3_has(p, offsetof(nx_protocol_v3, filter), sizeof(p->filter)) ||
+                    (p->capabilities & required) != required || !nx_snell_planner(p->filter) ||
+                    std::string_view(p->filter->name) != "snell")
+                    return std::unexpected("invalid Snell transport ABI");
+                return p;
+            }();
+            return api;
         }
-    };
+
+        bool valid_text(std::string const& value) { return !value.contains('\0'); }
+        bool valid_paths(auto const& cfg) {
+            return valid_text(cfg.psk_file) && (!cfg.user_file || valid_text(*cfg.user_file));
+        }
+
+        auto options(auto const& cfg, std::uint32_t direction) -> nx_snell_options {
+            nx_snell_options o{};
+            o.version = NX_SNELL_PLAN_ABI;
+            o.size = sizeof(o);
+            o.direction = direction;
+            o.wire_version = cfg.version;
+            o.framing = cfg.version == 6 ? NX_SNELL_SHAPED + std::to_underlying(cfg.mode) : NX_SNELL_LEGACY;
+            o.obfs = std::to_underlying(cfg.obfs_mode);
+            o.psk_file = cfg.psk_file.c_str();
+            o.user_file = cfg.user_file ? cfg.user_file->c_str() : nullptr;
+            return o;
+        }
+
+        auto prepare(nx_snell_options const& o) -> std::expected<nx_snell_plan, std::string> {
+            auto const& api = snell_descriptor();
+            if (!api) return std::unexpected(api.error());
+            nx_snell_plan plan{};
+            plan.version = NX_SNELL_PLAN_ABI;
+            plan.size = sizeof(plan);
+            if (auto error = (*api)->filter->prepare_snell(&o, &plan)) return std::unexpected(error);
+            return plan;
+        }
+    }
 
 #ifdef NEXUS_PROTOCOL_MODULES
-    extern "C" const nx_resource_v1 nx_snell_resource{
-        NX_RESOURCE_ABI, sizeof(nx_resource_v1), NX_RESOURCE_LISTENERS,
-        []() noexcept -> void* { return new (std::nothrow) SnellReplayRegistry; },
-        [](void* p) noexcept { delete static_cast<SnellReplayRegistry*>(p); }
-    };
-#define make_snell_factory nx_snell
-#define make_snell_inbound_factory nx_snell_inbound
-#else
     auto create_snell_replay_registry() -> std::shared_ptr<SnellReplayRegistry> {
-        return std::make_shared<SnellReplayRegistry>();
+        auto const& api = snell_descriptor();
+        if (!api) return {};
+        auto* factory = nx_protocol_resource(*api, NX_RESOURCE_LISTENERS);
+        if (!factory) return {};
+        auto* registry = static_cast<SnellReplayRegistry*>(factory->create());
+        if (!registry) return {};
+        return std::shared_ptr<SnellReplayRegistry>(registry, factory->destroy);
     }
 #endif
 
-    namespace snell_detail {
-        auto acquire_snell_replay_pair(SnellReplayRegistry& registry, snell::View key, std::uint32_t window,
-                                       std::optional<std::size_t> replay_cap)
-            -> std::expected<std::pair<std::shared_ptr<snell::ReplayCache<0>>, std::shared_ptr<snell::ReplayCache<0>>>, std::string> {
-            return registry.acquire_caches(key, window, replay_cap);
-        }
-    }
-
-    auto make_snell_v4_factory(config::SnellOutbound const&) -> std::expected<TunnelFactory, std::string>;
-    auto make_snell_v5_factory(config::SnellInbound const&, SnellReplayRegistry&)
+    auto nx_snell_bind(nx_snell_options const&, nx_snell_plan const&, TcpSocketOptions const&)
+        -> std::expected<TunnelFactory, std::string>;
+    auto nx_snell_bind_inbound(nx_snell_options const&, nx_snell_plan const&, SnellReplayRegistry*)
         -> std::expected<InboundFactory, std::string>;
 
     auto make_snell_factory(config::SnellOutbound const& cfg) -> std::expected<TunnelFactory, std::string> {
-        if (!snell::filter_codec()) return std::unexpected("invalid Snell filter ABI");
-        if (cfg.host.empty() || cfg.host.size() > 253 || !cfg.port ||
-            !cfg.connect_timeout_ms || cfg.connect_timeout_ms > 3600000 || !cfg.tcp_options.valid())
-            return std::unexpected("invalid Snell dial options");
-        if (cfg.version == 6) return snell_detail::make_snell_v6_factory(cfg);
-        if (cfg.version != 4) return std::unexpected("Snell outbound requires version 4 or 6");
-        return make_snell_v4_factory(cfg);
+        if (!valid_paths(cfg) || !valid_text(cfg.host) || !valid_text(cfg.obfs_host) ||
+            !valid_text(cfg.obfs_uri) || !cfg.tcp_options.valid()) return std::unexpected("invalid Snell dial options");
+        auto o = options(cfg, NX_OUTBOUND);
+        o.host = cfg.host.c_str();
+        o.port = cfg.port;
+        o.obfs_host = cfg.obfs_host.c_str();
+        o.obfs_uri = cfg.obfs_uri.c_str();
+        o.timeout_ms = cfg.connect_timeout_ms;
+        o.reuse = cfg.reuse;
+        o.fast_open = cfg.tcp_fast_open.value_or(false);
+        o.has_bootstrap = cfg.bootstrap_index.has_value();
+        o.bootstrap = cfg.bootstrap_index.value_or(0);
+        auto plan = prepare(o);
+        if (!plan) return std::unexpected(plan.error());
+#ifdef NEXUS_PROTOCOL_MODULES
+        static auto const fn = module_entry<decltype(nx_snell_bind), "snell">("nx_snell_bind");
+        if (!fn) return std::unexpected(fn.error());
+        return (*fn)(o, *plan, cfg.tcp_options);
+#else
+        return nx_snell_bind(o, *plan, cfg.tcp_options);
+#endif
     }
 
     auto make_snell_inbound_factory(config::SnellInbound const& cfg, SnellReplayRegistry* registry)
         -> std::expected<InboundFactory, std::string> {
-        if (!snell::filter_codec()) return std::unexpected("invalid Snell filter ABI");
-        if (!cfg.replay_window_seconds || cfg.replay_window_seconds > 86400)
-            return std::unexpected("invalid Snell replay window");
-        if (cfg.replay_cache_capacity && ((*cfg.replay_cache_capacity > 0 && *cfg.replay_cache_capacity < 16) ||
-            *cfg.replay_cache_capacity > snell::ReplayCache<0>::kUnlimitedDynamicCap))
-            return std::unexpected("invalid Snell replay cache capacity");
         if (!registry) return std::unexpected("Snell replay registry is required");
-        if (cfg.version == 6) return snell_detail::make_snell_v6_inbound_factory(cfg, *registry);
-        if (cfg.version != 5) return std::unexpected("unsupported Snell inbound version (expected 5 or 6)");
-        return make_snell_v5_factory(cfg, *registry);
+        if (!valid_paths(cfg)) return std::unexpected("invalid Snell credential path");
+        auto o = options(cfg, NX_INBOUND);
+        std::vector<nx_snell_user> users;
+        users.reserve(cfg.users.size());
+        for (auto const& u : cfg.users) {
+            if (!valid_text(u.name) || !valid_text(u.user_file)) return std::unexpected("invalid Snell user");
+            users.push_back({u.name.c_str(), u.user_file.c_str()});
+        }
+        o.users = users.data();
+        o.user_count = users.size();
+        o.replay_seconds = cfg.replay_window_seconds;
+        o.has_capacity = cfg.replay_cache_capacity.has_value();
+        o.capacity = cfg.replay_cache_capacity.value_or(0);
+        auto plan = prepare(o);
+        if (!plan) return std::unexpected(plan.error());
+#ifdef NEXUS_PROTOCOL_MODULES
+        static auto const fn = module_entry<decltype(nx_snell_bind_inbound), "snell">("nx_snell_bind_inbound");
+        if (!fn) return std::unexpected(fn.error());
+        return (*fn)(o, *plan, registry);
+#else
+        return nx_snell_bind_inbound(o, *plan, registry);
+#endif
     }
 }

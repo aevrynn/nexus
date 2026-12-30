@@ -189,6 +189,15 @@ TLS、WebSocket、HTTPUpgrade、gRPC、回落和转发继续由宿主管理。�
 | Snell | `filter.snell` | 记录头、长度、填充、正文、EOF 与连接复用 |
 | ShadowTLS | `filter.shadowtls` | 整批记录、签名和验证回调、切换探测 |
 
+### Snell 传输参数
+
+通过 `nx_snell_planner(api->filter)` 取得可选的 `prepare_snell`。只有记录编解码表的模块仍能通过 `nx_filter_valid`，但不能用于随包 Snell 传输。调用前将 `nx_snell_options` 和 `nx_snell_plan` 清零，两者的 `version` 均填 `NX_SNELL_PLAN_ABI`，`size` 填各自的结构大小。
+
+- `direction` 取 `NX_OUTBOUND` 或 `NX_INBOUND`。出站支持线路版本 4 和 6，入站支持 5 和 6。4 和 5 使用 `NX_SNELL_LEGACY`，6 显式选择整形、非整形或原始帧，禁用混淆。
+- 凭据路径、用户名和服务器字段均为以 NUL 结尾的借用字符串。单用户的 `user_file` 与多用户数组互斥。准备阶段不读取文件，不保留输入指针。成功返回空指针，失败返回静态错误字符串，输出保持不变。
+- 入站的 `replay_seconds` 为 1 至 86400 秒。省略容量时主表和探测表分别使用 262144 和 65536。显式设置 `has_capacity=1` 且容量为 0 时两表按需增长。其他容量范围为 16 到 2147483647，探测表使用四分之一且至少为 16。
+- 宿主完成参数准备后，在借用数据仍有效时同步绑定原生工厂。模块持有后续所需的数据。TCP 套接字选项、工厂返回值和协程仍依赖宿主的 C++ 实现，必须使用同批构建。
+
 ### 配置阶段的资源工厂
 
 `nx_protocol_v3.resource` 是可选的 `nx_resource_v1`。通过 `nx_protocol_resource(api, scope)` 检查版本、字段长度、作用域和创建与销毁回调。返回空指针表示该能力不可用。回调不得阻塞或抛出异常。创建失败返回空指针。创建成功后，宿主必须使用同一张表的 `destroy` 释放一次。

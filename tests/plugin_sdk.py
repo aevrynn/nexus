@@ -122,6 +122,43 @@ int main() {
         run(os.environ.get("CC", "cc"), "-std=c11", *flags,
             ROOT / f"tests/fixtures/protocol_{kind}.c", source, "-o", check)
         run(check)
+    if host.with_name("nxd-snell.so").is_file():
+        from quic_loopback import free_port
+        import socket
+        local = tmp / "nxd"
+        shutil.copy2(host, local)
+        module = tmp / "nxd-snell.so"
+        cfg = tmp / "snell.kdl"
+        psk = tmp / "snell.psk"
+        psk.write_text("0123456789abcdef0123456789abcdef")
+        psk.chmod(0o600)
+        cfg.write_text(f'''log {{ privacy "verbose"; }}
+inbounds {{ socks5 "local" {{ listen host="127.0.0.1" port={free_port(socket.SOCK_STREAM)}; authentication "none"; }}; }}
+outbounds {{ direct "direct"; snell "up" {{ server host="127.0.0.1" port=443; version 6; psk-file "{psk}"; }}; }}
+routing {{ final "up"; }}
+''')
+        # A valid record codec can lack the planner or the native binding.
+        # Both must fail before any connection is attempted.
+        short = tmp / "short.c"
+        short.write_text('''#define nexus_protocol full_descriptor
+#include "snell_codec.c"
+#undef nexus_protocol
+NX_PROTOCOL_EXPORT const nx_protocol_v3 *nexus_protocol(void) {
+    static nx_protocol_v3 provider;
+    static nx_filter_v1 table;
+    provider = *full_descriptor();
+    table = *provider.filter;
+    table.size = offsetof(nx_filter_v1, prepare_snell);
+    provider.filter = &table;
+    return &provider;
+}
+''')
+        for codec, error in [(short, b"invalid Snell transport ABI"),
+                             (tmp / "snell_codec.c", b"missing nx_snell_bind")]:
+            run(os.environ.get("CC", "cc"), "-std=c11", *flags, "-shared", "-fPIC", "-Wl,-z,defs",
+                codec, "-o", module)
+            bad = subprocess.run([local, "run", "--config", cfg], capture_output=True, timeout=5)
+            assert bad.returncode == 1 and error in bad.stderr, bad
     # Build the official codec from a clean directory with the extracted SDK.
     # Its sole entry is public and the host must reject a different descriptor.
     if host.with_name("nxd-trojan.so").is_file():
