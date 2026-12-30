@@ -12,9 +12,14 @@ export namespace snell {
     // Node::cancel() must mark stopping() before invoking any callback, which
     // permits stop() to tolerate synchronous lease release and list mutation.
     template<class Node> class ClientPool {
+    public:
+        class Lease;
+    private:
         using Clock=std::chrono::steady_clock;
         struct Idle {std::shared_ptr<Node> node;Clock::time_point since;};
-        corosio::io_context& context_;std::vector<Idle> idle_;std::vector<std::shared_ptr<Node>> active_;
+        corosio::io_context& context_;std::vector<Idle> idle_;
+        Lease* active_ = nullptr;
+        std::size_t outstanding_ = 0;
         std::stop_source stop_;bool stopped_=false,monitor_running_=false;
         static constexpr std::size_t max_idle=10;
         static constexpr auto max_age=std::chrono::seconds(180),interval=std::chrono::seconds(20);
@@ -30,24 +35,50 @@ export namespace snell {
             while(!owner.stopped_){owner.reap(Clock::now());auto [error]=co_await corosio::delay(interval);if(error)break;}
         }
         auto release(std::shared_ptr<Node> node) noexcept ->void {
-            auto found=std::ranges::find(active_,node);if(found==active_.end())std::terminate();active_.erase(found);
+            --outstanding_;
             if(!stopped_&&node->reusable()&&idle_.size()<max_idle){
                 // Capacity is reserved at construction; no allocation can
                 // fail while a lease destructor returns an idle connection.
                 idle_.push_back(Idle{std::move(node),Clock::now()});return;
             }
-            node->cancel();
+            if (!node->stopping()) node->cancel();
         }
     public:
         class Lease {
             friend class ClientPool;
             ClientPool* owner_=nullptr;std::shared_ptr<Node> node_;
-            Lease(ClientPool& owner,std::shared_ptr<Node> node):owner_(&owner),node_(std::move(node)){}
+            // Link the lease itself. Moving a lease repairs its two neighbours.
+            Lease** link_;
+            Lease* next_;
+            auto attach() noexcept -> void {
+                *link_ = this;
+                if (next_) next_->link_ = &next_;
+            }
+            auto unlink() noexcept -> void {
+                if (!link_) return;
+                *link_ = next_;
+                if (next_) next_->link_ = link_;
+                link_ = nullptr;
+                next_ = nullptr;
+            }
+            Lease(ClientPool& owner, std::shared_ptr<Node> node) noexcept
+                : owner_(&owner), node_(std::move(node)), link_(&owner.active_), next_(owner.active_) {
+                attach();
+                ++owner.outstanding_;
+            }
         public:
             Lease(Lease const&)=delete;auto operator=(Lease const&)->Lease& =delete;
-            Lease(Lease&& value) noexcept:owner_(std::exchange(value.owner_,nullptr)),node_(std::move(value.node_)){}
+            Lease(Lease&& other) noexcept
+                : owner_(std::exchange(other.owner_, nullptr)), node_(std::move(other.node_)),
+                  link_(std::exchange(other.link_, nullptr)), next_(std::exchange(other.next_, nullptr)) {
+                if (link_) attach();
+            }
             auto operator=(Lease&&)->Lease& =delete;
-            ~Lease(){auto* owner=std::exchange(owner_,nullptr);auto node=std::move(node_);if(owner)owner->release(std::move(node));}
+            ~Lease() {
+                if (!owner_) return;
+                unlink();
+                owner_->release(std::move(node_));
+            }
             auto node() const noexcept ->Node& {return *node_;}
             auto hold() const noexcept ->std::shared_ptr<Node> {return node_;}
         };
@@ -63,10 +94,15 @@ export namespace snell {
         auto stop() noexcept ->void {
             if(stopped_)return;stopped_=true;stop_.request_stop();
             for(auto& item:idle_)item.node->cancel();idle_.clear();
-            for(;;){auto found=std::ranges::find_if(active_,[](auto const& value){return !value->stopping();});
-                if(found==active_.end())break;auto node=*found;node->cancel();}
+            // cancel may synchronously destroy this lease or any neighbour.
+            // Detached leases still count until their final I/O has drained.
+            while (active_) {
+                auto node = active_->hold();
+                active_->unlink();
+                if (!node->stopping()) node->cancel();
+            }
         }
-        [[nodiscard]] auto drained() const noexcept ->bool {return !monitor_running_&&active_.empty();}
+        [[nodiscard]] auto drained() const noexcept ->bool {return !monitor_running_ && !outstanding_;}
         auto reap(Clock::time_point now) noexcept ->void {
             std::erase_if(idle_,[now](Idle& entry){
                 if(!entry.node->reusable()||(now>=entry.since&&now-entry.since>=max_age)){entry.node->cancel();return true;}return false;
@@ -79,7 +115,7 @@ export namespace snell {
             if(!idle_.empty()){node=std::move(idle_.back().node);idle_.pop_back();}
             else node=std::forward<Create>(create)();
             if(!node)return {};
-            try{active_.push_back(node);}catch(...){node->cancel();throw;}
+            if (stopped_) { node->cancel(); return {}; }
             return Lease(*this,std::move(node));
         }
     };

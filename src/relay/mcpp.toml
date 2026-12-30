@@ -47,10 +47,11 @@ dns-group-core = { path = "../net/dns-shared" }
 protocol-modules = { implies = ["protocols/protocol-modules"], defines = ["NEXUS_PROTOCOL_MODULES"], sources = ["protocol_modules.cpp", "leaf_dispatch.cpp", "tor_dispatch.cpp", "endpoints/openvpn_dispatch.cpp", "endpoints/wireguard_dispatch.cpp"] }
 default = ["request-standard"]
 hy2-inbound = { implies = ["protocols/hysteria2-listener", "protocols/stream-datagrams"], sources = ["hysteria2_masquerade.cppm", "hysteria2_business.cppm", "hysteria2_business.cpp", "hysteria2_host.cppm", "hysteria2_host.cpp"] }
-snell-outbound = { implies = ["protocols/snell", "stream-datagrams"], defines = ["NEXUS_ENABLE_SNELL"], sources = ["snell_common.cppm", "snell_outbound_core.cppm", "snell_inbound_core.cppm", "snell_dispatch.cpp", "snell_native.cpp", "snell.cpp", "snell_v6.cpp", "snell_inbound.cpp", "snell_v6_inbound.cpp"] }
+stream-dial = { implies = ["net-core/unified-stream"], sources = ["stream_dial.cppm"] }
+snell-outbound = { implies = ["stream-dial", "protocols/snell", "stream-datagrams"], defines = ["NEXUS_ENABLE_SNELL"], sources = ["snell_common.cppm", "snell_outbound_core.cppm", "snell_inbound_core.cppm", "snell_dispatch.cpp", "snell_native.cpp", "snell.cpp", "snell_v6.cpp", "snell_inbound.cpp", "snell_v6_inbound.cpp"] }
 plugin-quic = { implies = ["net-core/quic-native-memory", "net-core/quic-shared-port", "net-core/quic-tls-server"], defines = ["NEXUS_PLUGIN_QUIC"], sources = ["plugin_quic.cppm", "plugin_h3.cppm"] }
 hy2-outbound = { implies = ["plugin-quic", "quic-ech", "protocols/hysteria2-client"], defines = ["NEXUS_ENABLE_HY2_CLIENT"], sources = ["hysteria2_outbound_pool.cppm", "hysteria2_outbound.cpp"] }
-shadowtls = { implies = ["protocols/shadowtls-runtime"], defines = ["NEXUS_ENABLE_SHADOWTLS"], sources = ["shadowtls.cpp", "shadowtls_inbound.cpp"] }
+shadowtls = { implies = ["stream-dial", "protocols/shadowtls-runtime"], defines = ["NEXUS_ENABLE_SHADOWTLS"], sources = ["shadowtls.cpp", "shadowtls_inbound.cpp"] }
 lower-packet-stream = { implies = ["protocols/packet-stream-socket"], sources = ["lower_packet_stream.cppm"] }
 tuic-outbound = { implies = ["plugin-quic", "quic-ech", "protocols/tuic-client", "protocols/stream-datagrams", "lower-packet-stream"], defines = ["NEXUS_ENABLE_TUIC"], sources = ["tuic.cpp"] }
 tuic = { implies = ["tuic-outbound", "protocols/tuic"], sources = ["tuic_inbound_hooks.cppm", "tuic_host.cppm", "tuic_inbound.cpp"] }

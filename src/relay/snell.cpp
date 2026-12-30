@@ -45,15 +45,6 @@ namespace relay {
                 auto socket() noexcept -> TransportSocket& { return obfs; }
             };
 
-            struct LazyTransport {
-                std::unique_ptr<TransportSocket> obfs;
-                auto bind(net::UnifiedStreamSocket& base, Profile const& p) -> void {
-                    obfs = std::make_unique<TransportSocket>(base, p.obfs_mode, false, p.obfs_host, p.obfs_uri);
-                }
-                auto socket() noexcept -> TransportSocket& { return *obfs; }
-                auto cancel() noexcept -> void { if (obfs) obfs->cancel(); }
-            };
-
             struct PacketState {
                 using RecordStream = snell::AsyncRecord<TransportSocket, snell::Cipher>;
                 std::optional<RecordStream> stream;

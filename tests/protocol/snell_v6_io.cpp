@@ -282,6 +282,34 @@ namespace {
         co_return srv_ok && cli_ok;
     }
 
+    auto test_pool_release(io::io_context& ctx) -> bool {
+        struct Node {
+            bool stopped = false;
+            std::function<void()> on_stop;
+            auto stopping() const noexcept -> bool { return stopped; }
+            auto reusable() const noexcept -> bool { return false; }
+            auto cancel() noexcept -> void {
+                if (std::exchange(stopped, true)) std::terminate();
+                if (on_stop) on_stop();
+            }
+        };
+        using Pool = snell::ClientPool<Node>;
+        Pool pool(ctx);
+        auto make = [] { return std::make_shared<Node>(); };
+        auto first = pool.take(make);
+        auto middle = pool.take(make);
+        auto last = pool.take(make);
+        if (!first || !middle || !last) return false;
+        std::optional<Pool::Lease> moved(std::move(*middle));
+        auto node = last->hold();
+        node->on_stop = [&] { last.reset(); moved.reset(); };
+        pool.stop();
+        if (last || moved || !node->stopped || !first->node().stopping() || pool.drained()) return false;
+        std::optional<Pool::Lease> detached(std::move(*first));
+        detached.reset();
+        return pool.drained() && !pool.take(make);
+    }
+
     auto test_pool_integration(io::io_context& ctx) -> capy::task<bool> {
         struct PoolNode {
             PipeEnd sock;
@@ -476,6 +504,7 @@ namespace {
             if (!co_await test_tcp_and_reuse_mode(mode)) co_return;
             if (!co_await test_udp_mode(mode)) co_return;
         }
+        if (!test_pool_release(ctx)) co_return;
         if (!co_await test_pool_integration(ctx)) co_return;
         if (!co_await test_ping_auth_and_replay_isolation()) co_return;
         ok = true;

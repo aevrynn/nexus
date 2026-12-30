@@ -12,6 +12,7 @@ import tls.profiles;
 import tls.fingerprint;
 import net.stream_relay;
 import net.tcp_fast_open_stream;
+import :stream_dial;
 import capy;
 import corosio;
 
@@ -53,90 +54,63 @@ namespace relay {
             auto cancel() noexcept -> void { lower->cancel(); }
         };
 
-        enum class Carrier { tcp, fast_open, detour };
-        template<Carrier Mode>
+        template<StreamCarrier Mode>
         class StlsTunnel {
             using FastSocket=net::ByteStreamAdapter<net::FastOpenStream>;
-            using Socket=std::conditional_t<Mode==Carrier::detour,LowerSocket,
-                std::conditional_t<Mode==Carrier::fast_open,FastSocket,io::tcp_socket>>;
+            using Socket=std::conditional_t<Mode==StreamCarrier::layered,LowerSocket,
+                std::conditional_t<Mode==StreamCarrier::fast_open,FastSocket,io::tcp_socket>>;
             Session& session_;
             io::io_context& context_;
             StlsProfile const& profile_;
             TcpSocketOptions const& physical_options_;
             bool relay_local_;
-            DnsSlot dns_;
-            LowerConnector lower_;
-            std::unique_ptr<net::FastOpenStream> fast_stream_;
-            std::optional<Socket> socket_;
+            TunnelFactory const* detour_ = nullptr;
+            StreamDial dial_;
+            using Adapter = std::conditional_t<Mode == StreamCarrier::layered, LowerSocket, FastSocket>;
+            std::conditional_t<Mode == StreamCarrier::physical, std::monostate, std::optional<Adapter>> adapter_;
             std::unique_ptr<shadowtls::VerifiedSocket<Socket>> stream_;
             bool ready_ = false;
             bool canceled_ = false;
 
             auto start(Clock::time_point deadline) -> capy::task<TunnelConnectResult> {
-                if (canceled_ || session_.closed || Clock::now() >= deadline)
-                    co_return Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
-                if constexpr (Mode==Carrier::detour) {
-                    typename LowerConnector::Candidates candidates;
-                    auto connected = co_await lower_.connect(session_, deadline, candidates);
-                    if (canceled_ || session_.closed) co_return TunnelConnectResult::failed;
-                    if (connected != TunnelConnectResult::connected) co_return connected;
-                    socket_.emplace(LowerSocket{lower_.tunnel});
-                } else {
-                    auto eps = profile_.bootstrap
-                        ? co_await resolve_bootstrap_owned(session_, context_, dns_, *profile_.bootstrap, profile_.host, profile_.port, deadline)
-                        : co_await resolve_local_owned(session_, context_, dns_, profile_.host, profile_.port, deadline);
-                    if (canceled_ || session_.closed) co_return TunnelConnectResult::failed;
-                    if (!eps || eps->empty())
-                        co_return Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::retryable;
-                    if constexpr (Mode==Carrier::fast_open) {
-                        fast_stream_=std::make_unique<net::FastOpenStream>(context_,std::move(*eps),deadline,physical_options_);
-                        socket_.emplace(*fast_stream_);
-                    } else {
-                        socket_.emplace(context_);
-                        bool preparation_failed=false;
-                        auto connect=connect_valid_destinations(*socket_, *eps,
-                            physical_options_,preparation_failed,deadline);
-                        auto [error,selected]=co_await io::timeout(std::move(connect),deadline);
-                        (void)selected;
-                        if (canceled_ || session_.closed) co_return TunnelConnectResult::failed;
-                        if (error) {
-                            if (capy::is_timeout(error) || Clock::now()>=deadline)
-                                co_return TunnelConnectResult::timeout;
-                            co_return preparation_failed ? TunnelConnectResult::failed : TunnelConnectResult::retryable;
-                        }
-                    }
-                }
+                auto connected = co_await dial_.connect(session_, context_, Mode, profile_.host, profile_.port,
+                                                        profile_.bootstrap, physical_options_, detour_, deadline);
+                if (canceled_ || session_.closed) co_return TunnelConnectResult::failed;
+                if (connected != TunnelConnectResult::connected) co_return connected;
+                auto& socket = [&]() -> Socket& {
+                    if constexpr (Mode == StreamCarrier::physical) return dial_.tcp();
+                    else if constexpr (Mode == StreamCarrier::fast_open) return adapter_.emplace(dial_.fast());
+                    else return adapter_.emplace(LowerSocket{dial_.tunnel()});
+                }();
                 auto now_sec = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
                 auto hs = co_await shadowtls::handshake_client(
-                    *socket_, profile_.tls, profile_.fingerprint, profile_.password,
+                    socket, profile_.tls, profile_.fingerprint, profile_.password,
                     deadline, now_sec, profile_.strict_tls13);
                 if (!hs || canceled_ || session_.closed) {
                     cancel();
                     co_return Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
                 }
                 stream_ = std::make_unique<shadowtls::VerifiedSocket<Socket>>(
-                    *socket_, std::move(hs->stream), std::move(hs->unread_wire));
+                    socket, std::move(hs->stream), std::move(hs->unread_wire));
                 ready_ = true;
                 co_return TunnelConnectResult::connected;
             }
 
         public:
             StlsTunnel(Session& s, io::io_context& ctx, StlsProfile const& p,
-                TcpSocketOptions const& options, bool relay_local) requires (Mode!=Carrier::detour)
+                TcpSocketOptions const& options, bool relay_local) requires (Mode!=StreamCarrier::layered)
                 : session_(s), context_(ctx), profile_(p), physical_options_(options), relay_local_(relay_local) {}
-            StlsTunnel(Session& s, io::io_context& ctx, TunnelFactory const& detour, StlsProfile const& p, bool relay_local) requires (Mode==Carrier::detour)
+            StlsTunnel(Session& s, io::io_context& ctx, TunnelFactory const& detour, StlsProfile const& p, bool relay_local) requires (Mode==StreamCarrier::layered)
                 : session_(s), context_(ctx), profile_(p), physical_options_(p.options), relay_local_(relay_local),
-                  lower_{{}, &ctx, &detour, p.host, p.port, p.bootstrap} {}
+                  detour_(&detour) {}
 
             auto cancel() noexcept -> void {
-                canceled_ = true;
-                dns_.cancel();
+                if (std::exchange(canceled_, true)) return;
                 if (stream_) stream_->cancel();
-                else if (socket_) socket_->cancel();
-                else lower_.cancel();
+                else dial_.cancel();
             }
             auto connect_until(io::endpoint, Clock::time_point deadline) -> capy::task<TunnelConnectResult> {
-                co_return co_await start(deadline);
+                return start(deadline);
             }
             auto packet_transport() const noexcept -> net::PacketTransport { return {}; }
             auto connect_packets(Clock::time_point) -> capy::task<TunnelConnectResult> { co_return TunnelConnectResult::failed; }
@@ -191,12 +165,12 @@ namespace relay {
             [profile = std::move(profile)](Session& s, io::io_context& ctx, bool relay_local, TcpSocketOptions const* inherited) -> pro::proxy<TunnelFacade> {
                 auto const& physical = inherited ? *inherited : profile->options;
                 if (physical.tcp_fast_open.value_or(false))
-                    return pro::make_proxy<TunnelFacade, StlsTunnel<Carrier::fast_open>>(s,ctx,*profile,physical,relay_local);
-                return pro::make_proxy<TunnelFacade, StlsTunnel<Carrier::tcp>>(s,ctx,*profile,physical,relay_local);
+                    return pro::make_proxy<TunnelFacade, StlsTunnel<StreamCarrier::fast_open>>(s,ctx,*profile,physical,relay_local);
+                return pro::make_proxy<TunnelFacade, StlsTunnel<StreamCarrier::physical>>(s,ctx,*profile,physical,relay_local);
             },
             timeout_ms,
             [borrowed](Session& s, io::io_context& ctx, TunnelFactory const& detour, bool relay_local) -> pro::proxy<TunnelFacade> {
-                return pro::make_proxy<TunnelFacade, StlsTunnel<Carrier::detour>>(s, ctx, detour, *borrowed, relay_local);
+                return pro::make_proxy<TunnelFacade, StlsTunnel<StreamCarrier::layered>>(s, ctx, detour, *borrowed, relay_local);
             },
             std::nullopt, options.configured()};
         factory.pinned_egress = PinnedEgress::from(options.binding);

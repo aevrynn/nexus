@@ -3,7 +3,6 @@ module;
 #include "../../include/nexus/protocol_filter.h"
 module relay:snell_common;
 import std;
-import proxy.v4;
 import config;
 import crypto;
 import rulefile;
@@ -19,9 +18,6 @@ import snell.v6_profile;
 import snell.v6_client;
 import snell.v6_server;
 import net.datagram_frame;
-import net.tcp_connect;
-import net.tcp_fast_open_stream;
-import net.unified_stream;
 import rules;
 import sniff.tcp;
 import sniff.route_tcp;
@@ -36,16 +32,6 @@ import :internal_decls;
 
 namespace relay::snell_detail {
     using namespace std::chrono_literals;
-
-    enum class SnellMode : std::uint8_t { physical, layered, fast_open };
-
-    struct SnellLower {
-        pro::proxy<TunnelFacade>& lower;
-        auto read(std::span<std::uint8_t> data) { return lower->read(data); }
-        auto send(std::span<std::uint8_t const> data) { return lower->send(data); }
-        auto close_output() { return lower->close_output(); }
-        auto cancel() noexcept -> void { if (lower) lower->cancel(); }
-    };
 
     struct SnellDialTarget {
         std::string host;
@@ -203,56 +189,6 @@ namespace relay::snell_detail {
         auto cred = snell::v6::ServerCredential::create(std::move(*psk), mode, std::move(user));
         if (!cred) return std::unexpected(std::string(credential_error_message(cred.error())));
         return std::move(*cred);
-    }
-
-    // Shared lower-connection helper across v4/v6 direct tunnels and pooled nodes.
-    inline auto bind_snell_socket(
-        SnellMode mode, Session& state, corosio::io_context& ctx, SnellDialTarget const& target,
-        TcpSocketOptions const& options, TunnelFactory const* detour, DnsSlot& dns,
-        std::unique_ptr<LowerConnector>& lower, std::unique_ptr<SnellLower>& lower_stream,
-        std::unique_ptr<corosio::tcp_socket>& tcp, std::unique_ptr<net::FastOpenStream>& fast,
-        net::UnifiedStreamSocket& socket, Clock::time_point deadline) -> capy::task<TunnelConnectResult> {
-        if (mode == SnellMode::layered) {
-            if (!detour) co_return TunnelConnectResult::failed;
-            lower = std::unique_ptr<LowerConnector>(
-                new LowerConnector{{}, &ctx, detour, target.host, target.port, target.bootstrap});
-            LowerConnector::Candidates candidates;
-            auto result = co_await lower->connect(state, deadline, candidates);
-            if (state.closed) co_return TunnelConnectResult::failed;
-            if (result != TunnelConnectResult::connected) co_return result;
-            lower_stream = std::make_unique<SnellLower>(SnellLower{lower->tunnel});
-            socket.bind(*lower_stream);
-            co_return TunnelConnectResult::connected;
-        }
-        auto resolved = target.bootstrap
-            ? co_await resolve_bootstrap_owned(state, ctx, dns, *target.bootstrap, target.host, target.port, deadline)
-            : co_await resolve_local_owned(state, ctx, dns, target.host, target.port, deadline);
-        if (state.closed) co_return TunnelConnectResult::failed;
-        if (!resolved || resolved->empty())
-            co_return Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::retryable;
-        if (mode == SnellMode::fast_open) {
-            fast = std::make_unique<net::FastOpenStream>(ctx, std::move(*resolved), deadline, options);
-            socket.bind(*fast);
-            co_return TunnelConnectResult::connected;
-        }
-        tcp = std::make_unique<corosio::tcp_socket>(ctx);
-        for (auto endpoint : *resolved) {
-            if (state.closed) co_return TunnelConnectResult::failed;
-            if (!valid_destination(endpoint)) continue;
-            if (Clock::now() >= deadline) co_return TunnelConnectResult::timeout;
-            if ((options.binding.protect_path.empty() ? net::prepare_tcp_socket(*tcp, endpoint, options, deadline) :
-                co_await net::prepare_protected_tcp(*tcp, endpoint, options, deadline))) co_return TunnelConnectResult::failed;
-            auto [error] = co_await corosio::timeout(tcp->connect(endpoint), deadline);
-            if (state.closed) co_return TunnelConnectResult::failed;
-            if (error) {
-                tcp->close();
-                if (capy::is_timeout(error) || Clock::now() >= deadline) co_return TunnelConnectResult::timeout;
-                continue;
-            }
-            socket.bind(*tcp);
-            co_return TunnelConnectResult::connected;
-        }
-        co_return TunnelConnectResult::retryable;
     }
 
     inline auto snell_target_request(std::string_view host, std::uint16_t port) -> std::optional<socks5::Request> {

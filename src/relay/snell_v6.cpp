@@ -34,13 +34,6 @@ namespace relay::snell_detail {
                 auto socket() noexcept -> TransportSocket& { return raw; }
             };
 
-            struct LazyTransport {
-                TransportSocket* raw = nullptr;
-                auto bind(TransportSocket& base, Profile const&) noexcept -> void { raw = &base; }
-                auto socket() noexcept -> TransportSocket& { return *raw; }
-                auto cancel() noexcept -> void {}
-            };
-
             struct PacketState {
                 std::optional<snell::v6::AsyncPacket<TransportSocket>> packets;
                 [[nodiscard]] auto active() const noexcept -> bool { return packets.has_value(); }
