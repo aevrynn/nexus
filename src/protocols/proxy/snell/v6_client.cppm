@@ -274,21 +274,24 @@ export namespace snell::v6 {
         bool reused_reply_ = false;
         std::optional<ReplyError> reply_error_;
 
-        ClientStream(Socket& socket, ClientOwner const& owner, RecordReader reader, RecordWriter writer)
-            : socket_(socket), owner_(owner), writer_(std::move(writer)),
-              reader_(std::move(reader)), reused_reply_(true) {}
-
+        struct Resumed { explicit Resumed() = default; };
     public:
         ClientStream(Socket& socket, ClientOwner const& owner, RecordWriter writer)
             : socket_(socket), owner_(owner), writer_(std::move(writer)) {}
 
-        static auto resume(Socket& socket, ClientOwner const& owner, ClientReuse<Socket>&& reuse)
-            -> std::unique_ptr<ClientStream> {
+        ClientStream(Resumed, Socket& socket, ClientOwner const& owner, RecordReader reader, RecordWriter writer)
+            : socket_(socket), owner_(owner), writer_(std::move(writer)),
+              reader_(std::move(reader)), reused_reply_(true) {}
+
+        using Channel = std::variant<std::monostate, ClientStream, ClientReuse<Socket>>;
+        static auto resume(Channel& channel, Socket& socket, ClientOwner const& owner,
+                           ClientReuse<Socket>&& reuse) -> ClientStream* {
+            if (std::holds_alternative<ClientStream>(channel)) return nullptr;
             auto records = reuse.claim(socket, owner);
-            if (!records) return {};
+            if (!records) return nullptr;
             try {
-                return std::unique_ptr<ClientStream>(
-                    new ClientStream(socket, owner, std::move(records->first), std::move(records->second)));
+                return &channel.template emplace<ClientStream>(Resumed{}, socket, owner,
+                    std::move(records->first), std::move(records->second));
             } catch (...) {
                 socket.cancel();
                 throw;

@@ -168,16 +168,18 @@ namespace {
                 std::optional<snell::v6::ClientReuse<PipeEnd>> reuse;
                 for (std::size_t i = 0; i < 3; ++i) {
                     snell::Request req{5, hosts[i], static_cast<std::uint16_t>(8000 + i)};
-                    std::unique_ptr<snell::v6::ClientStream<PipeEnd>> stream;
+                    using Stream = snell::v6::ClientStream<PipeEnd>;
+                    Stream::Channel channel;
+                    Stream* stream;
                     if (!reuse) {
                         auto w = co_await cli_owner.start(c_end, std::move(req), payloads[i], dl);
                         if (!w) co_return;
-                        stream = std::make_unique<snell::v6::ClientStream<PipeEnd>>(c_end, cli_owner, std::move(*w));
+                        stream = &channel.emplace<Stream>(c_end, cli_owner, std::move(*w));
                     } else {
                         auto r = co_await cli_owner.resume_start(c_end, std::move(*reuse), std::move(req), {}, dl);
                         reuse.reset();
                         if (!r) co_return;
-                        stream = snell::v6::ClientStream<PipeEnd>::resume(c_end, cli_owner, std::move(*r));
+                        stream = Stream::resume(channel, c_end, cli_owner, std::move(*r));
                         if (!stream || !co_await stream->send(payloads[i], dl)) co_return;
                     }
                     if (!co_await stream->close_output(dl)) co_return;
@@ -290,64 +292,6 @@ namespace {
         co_return srv_ok && cli_ok;
     }
 
-    auto test_pool_generation(io::io_context& ctx) -> bool {
-        struct Node {
-            bool stopped = false;
-            auto stopping() const noexcept -> bool { return stopped; }
-            auto reusable() const noexcept -> bool { return !stopped; }
-            auto cancel() noexcept -> void { stopped = true; }
-        };
-        snell::ClientPool<Node> pool(ctx);
-        auto make = [] { return std::make_shared<Node>(); };
-        auto active = pool.take(make);
-        auto idle = pool.take(make);
-        auto old = active->hold();
-        auto cached = idle->hold();
-        idle.reset();
-        pool.reset_network();
-        if (old->stopped || !cached->stopped) return false;
-        auto moved = std::move(*active);
-        {
-            auto draining = std::move(moved);
-            if (draining.hold() != old) return false;
-        }
-        if (!old->stopped || !pool.drained()) return false;
-        auto current = pool.take(make);
-        auto next = current->hold();
-        pool.reap(std::chrono::steady_clock::time_point::max());
-        current.reset();
-        auto reused = pool.take(make);
-        return reused->hold() == next && next != old && !next->stopped;
-    }
-
-    auto test_pool_release(io::io_context& ctx) -> bool {
-        struct Node {
-            bool stopped = false;
-            std::function<void()> on_stop;
-            auto stopping() const noexcept -> bool { return stopped; }
-            auto reusable() const noexcept -> bool { return false; }
-            auto cancel() noexcept -> void {
-                if (std::exchange(stopped, true)) std::terminate();
-                if (on_stop) on_stop();
-            }
-        };
-        using Pool = snell::ClientPool<Node>;
-        Pool pool(ctx);
-        auto make = [] { return std::make_shared<Node>(); };
-        auto first = pool.take(make);
-        auto middle = pool.take(make);
-        auto last = pool.take(make);
-        if (!first || !middle || !last) return false;
-        std::optional<Pool::Lease> moved(std::move(*middle));
-        auto node = last->hold();
-        node->on_stop = [&] { last.reset(); moved.reset(); };
-        pool.stop();
-        if (last || moved || !node->stopped || !first->node().stopping() || pool.drained()) return false;
-        std::optional<Pool::Lease> detached(std::move(*first));
-        detached.reset();
-        return pool.drained() && !pool.take(make);
-    }
-
     auto test_pool_integration(io::io_context& ctx) -> capy::task<bool> {
         struct PoolNode {
             PipeEnd sock;
@@ -367,7 +311,7 @@ namespace {
         snell::v6::ServerOwner<32> srv_owner(std::move(*sc), 60s, std::make_shared<snell::ReplayCache<32>>());
         snell::v6::ClientOwner cli_owner(std::move(*cc));
 
-        snell::ClientPool<PoolNode> pool(ctx);
+        snell::ClientPool<PoolNode> pool(ctx, 10, 180s);
         pool.start();
         auto [c_end, s_end] = make_pipe(256);
         int created_count = 0;
@@ -405,16 +349,18 @@ namespace {
                 auto lease = pool.take([&] { ++created_count; return std::make_shared<PoolNode>(c_end); });
                 if (!lease) co_return;
                 auto& node = lease->node();
-                std::unique_ptr<snell::v6::ClientStream<PipeEnd>> stream;
+                using Stream = snell::v6::ClientStream<PipeEnd>;
+                Stream::Channel channel;
+                Stream* stream;
                 if (!node.token) {
                     auto w = co_await cli_owner.start(node.sock, snell::Request{5, "pool.test", 443}, to_bytes("r0"), dl);
                     if (!w) co_return;
-                    stream = std::make_unique<snell::v6::ClientStream<PipeEnd>>(node.sock, cli_owner, std::move(*w));
+                    stream = &channel.emplace<Stream>(node.sock, cli_owner, std::move(*w));
                 } else {
                     auto res = co_await cli_owner.resume_start(node.sock, std::move(*node.token), snell::Request{5, "pool.test", 443}, {}, dl);
                     node.token.reset();
                     if (!res) co_return;
-                    stream = snell::v6::ClientStream<PipeEnd>::resume(node.sock, cli_owner, std::move(*res));
+                    stream = Stream::resume(channel, node.sock, cli_owner, std::move(*res));
                     if (!stream || !co_await stream->send(to_bytes("r1"), dl)) co_return;
                 }
                 if (!co_await stream->close_output(dl)) co_return;
@@ -529,54 +475,12 @@ namespace {
         co_return true;
     }
 
-    auto test_reply_buffer() -> bool {
-        snell::Bytes record{0, 0xaa, 0xbb, 0xcc};
-        auto const* payload = record.data() + 1;
-        auto parsed = snell::parse_reply(std::move(record));
-        if (!parsed || parsed->view().data() != payload) return false;
-        std::array<std::uint8_t, 2> output{};
-        if (parsed->read(output) != 2 || output[0] != 0xaa || output[1] != 0xbb) return false;
-        auto moved = std::move(*parsed);
-        if (moved.view().data() != payload + 2 || moved.read(output) != 1 ||
-            output.front() != 0xcc || !moved.empty() || moved.read(output) != 0) return false;
-        auto ack = snell::parse_reply(snell::Bytes{0});
-        auto malformed = snell::parse_reply(snell::Bytes{2, 9, 1});
-        if (!ack || !ack->empty() || malformed) return false;
-        auto const* error = std::get_if<snell::IoError>(&malformed.error());
-        return error && *error == snell::IoError::record;
-    }
-
     auto run_all(io::io_context& ctx, bool& ok) -> capy::task<> {
         ok = false;
-        if (!snell::filter_codec() || !test_reply_buffer()) co_return;
-        {
-            snell::Bytes payload(65535 - 9, 0x7c), wire;
-            std::array<std::uint8_t, 4> ip{127,0,0,1};
-            snell::Packet p{{snell::AddressKind::ipv4, ip, 53}, payload};
-            if (snell::encode_packet(wire, p, true) ||
-                !snell::encode_packet(wire, p, true, 65535) || wire.size() != 65535) co_return;
-            auto* start = wire.data();
-            auto packet = snell::parse_packet(std::move(wire), true, 65535);
-            if (!packet) co_return;
-            auto moved = std::move(*packet);
-            if (moved.record.data() != start || moved.payload.data() != start + 9 ||
-                !std::ranges::equal(moved.payload, payload)) co_return;
-            payload.push_back(1);
-            p.payload = payload;
-            if (snell::encode_packet(wire, p, true, 65535)) co_return;
-        }
-        snell::RecordState state;
-        std::array<std::uint8_t, 7> head{4, 0, 0, 0, 8, 0, 0};
-        if (!state.read(snell::Framing::shaped, head.data()) || state.body_size() != 8 || state.resume() ||
-            state.finish(7) || !state.pending() || !state.finish(8) || !state.resume() ||
-            !state.ready() || state.sequence() != 1) co_return;
-        if (state.read(snell::Framing::unshaped, head.data()) || state.resume() || state.ready()) co_return;
         for (auto mode : {snell::v6::Mode::default_shaped, snell::v6::Mode::unshaped, snell::v6::Mode::unsafe_raw}) {
             if (!co_await test_tcp_and_reuse_mode(mode)) co_return;
             if (!co_await test_udp_mode(mode)) co_return;
         }
-        if (!test_pool_generation(ctx)) co_return;
-        if (!test_pool_release(ctx)) co_return;
         if (!co_await test_pool_integration(ctx)) co_return;
         if (!co_await test_ping_auth_and_replay_isolation()) co_return;
         ok = true;

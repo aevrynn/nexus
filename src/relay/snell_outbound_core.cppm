@@ -188,7 +188,8 @@ namespace relay::snell_detail {
         }
         auto start(corosio::endpoint target, Clock::time_point deadline, bool packets, std::string_view domain = {})
             -> capy::task<TunnelConnectResult> {
-            if (starting_ || connected_ || stopped_ || session_.closed) co_return TunnelConnectResult::failed;
+            if (starting_ || connected_ || stopped_ || session_.closed ||
+                (!packets && domain.empty() && !valid_destination(target))) co_return TunnelConnectResult::failed;
             if (Clock::now() >= deadline) co_return TunnelConnectResult::timeout;
             starting_ = true;
             utility::scope_exit guard{[this]() noexcept { starting_ = false; if (!connected_) cancel(); }};
@@ -213,7 +214,6 @@ namespace relay::snell_detail {
                 channel_.template emplace<Datagrams>(socket, std::move(*connected));
             } else {
                 if (Clock::now() >= deadline) co_return TunnelConnectResult::timeout;
-                if (domain.empty() && !valid_destination(target)) co_return TunnelConnectResult::failed;
                 snell::Request request{5, domain.empty() ? target.address().to_string() : std::string(domain), target.port()};
                 auto writer = co_await profile_.owner.start(socket, std::move(request), {}, deadline);
                 if (stopped_ || session_.closed) { socket.cancel(); co_return TunnelConnectResult::failed; }
@@ -254,8 +254,9 @@ namespace relay::snell_detail {
         StreamDial dial_;
         Socket socket_;
         typename Traits::DirectTransport transport_;
-        std::unique_ptr<Stream> stream_;
-        std::optional<Reuse> reusable_;
+        // The physical connection provides stable storage for one logical
+        // stream or its authenticated reuse token, never both.
+        typename Stream::Channel channel_;
         bool stopping_ = false;
     public:
         SnellNodeCore(StreamCarrier mode, OutboundContext const& env, Profile const& profile,
@@ -266,20 +267,22 @@ namespace relay::snell_detail {
         }
         ~SnellNodeCore() { cancel(); }
         [[nodiscard]] auto stopping() const noexcept -> bool { return stopping_; }
-        [[nodiscard]] auto reusable() const noexcept -> bool { return !stopping_ && reusable_.has_value() && !stream_; }
+        [[nodiscard]] auto reusable() const noexcept -> bool { return !stopping_ && std::holds_alternative<Reuse>(channel_); }
         auto cancel() noexcept -> void {
             if (stopping_) return;
             stopping_ = true;
-            reusable_.reset();
-            if (stream_) stream_->cancel();
-            else dial_.cancel();
+            if (auto* live = stream()) live->cancel();
+            else {
+                channel_.template emplace<std::monostate>();
+                dial_.cancel();
+            }
             state_.close();
         }
         auto start(corosio::endpoint target, Clock::time_point deadline, std::string_view domain = {})
             -> capy::task<TunnelConnectResult> {
-            if (stopping_ || stream_ || (domain.empty() && !valid_destination(target))) co_return TunnelConnectResult::failed;
+            if (stopping_ || stream() || (domain.empty() && !valid_destination(target))) co_return TunnelConnectResult::failed;
             if (Clock::now() >= deadline) co_return TunnelConnectResult::timeout;
-            if (!reusable_) {
+            if (!reusable()) {
                 auto const& peer = profile_.target;
                 auto bound = co_await dial_.connect(state_, context_, mode_, peer.host, peer.port, peer.bootstrap,
                                                     options_, detour_, deadline, &socket_);
@@ -288,30 +291,31 @@ namespace relay::snell_detail {
             }
             snell::Request request{5, domain.empty() ? target.address().to_string() : std::string(domain), target.port()};
             auto& sock = transport_.socket();
-            if (reusable_) {
-                auto resumed = co_await Traits::resume_start(sock, profile_, std::move(*reusable_), std::move(request), deadline);
-                reusable_.reset();
-                if (stopping_) co_return TunnelConnectResult::failed;
+            if (auto* token = std::get_if<Reuse>(&channel_)) {
+                auto resumed = co_await Traits::resume_start(sock, profile_, std::move(*token), std::move(request), deadline);
+                if (stopping_ || state_.closed) co_return TunnelConnectResult::failed;
+                if (Clock::now() >= deadline) co_return TunnelConnectResult::timeout;
                 if (!resumed) co_return resumed.error() == snell::IoError::timeout ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
-                stream_ = Stream::resume(sock, profile_.owner, std::move(*resumed));
-                if (!stream_) co_return TunnelConnectResult::failed;
+                if (!Stream::resume(channel_, sock, profile_.owner, std::move(*resumed)))
+                    co_return TunnelConnectResult::failed;
             } else {
                 auto writer = co_await profile_.owner.start(sock, std::move(request), {}, deadline);
-                if (stopping_) co_return TunnelConnectResult::failed;
+                if (stopping_ || state_.closed) co_return TunnelConnectResult::failed;
+                if (Clock::now() >= deadline) co_return TunnelConnectResult::timeout;
                 if (!writer) co_return writer.error() == snell::IoError::timeout ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
-                stream_ = std::make_unique<Stream>(sock, profile_.owner, std::move(*writer));
+                channel_.template emplace<Stream>(sock, profile_.owner, std::move(*writer));
             }
             co_return TunnelConnectResult::connected;
         }
         auto finish() -> bool {
-            if (stopping_ || !stream_) return false;
-            auto completed = stream_->finish();
+            auto* live = stream();
+            if (stopping_ || !live) return false;
+            auto completed = live->finish();
             if (!completed) return false;
-            stream_.reset();
-            reusable_.emplace(std::move(*completed));
+            channel_.template emplace<Reuse>(std::move(*completed));
             return true;
         }
-        auto stream() noexcept -> Stream* { return stream_.get(); }
+        auto stream() noexcept -> Stream* { return std::get_if<Stream>(&channel_); }
     };
 
     template<class Traits>
@@ -324,8 +328,10 @@ namespace relay::snell_detail {
         TcpSocketOptions const& options;
         TunnelFactory const* detour;
         snell::ClientPool<Node> pool;
-        SnellOutboundWorker(StreamCarrier m, OutboundContext const& e, Profile const& p, TcpSocketOptions const& o, TunnelFactory const* d)
-            : mode(m), env(e), profile(p), options(o), detour(d), pool(e.context) {}
+        SnellOutboundWorker(StreamCarrier m, OutboundContext const& e, Profile const& p, TcpSocketOptions const& o, TunnelFactory const* d,
+                            StreamPolicy policy)
+            : mode(m), env(e), profile(p), options(o), detour(d),
+              pool(e.context, policy.idle_limit, std::chrono::milliseconds(policy.idle_ms)) {}
         auto create() -> std::shared_ptr<Node> { return std::make_shared<Node>(mode, env, profile, options, detour); }
     };
 
@@ -354,12 +360,12 @@ namespace relay::snell_detail {
 
     template<class Traits>
     auto snell_initialize(typename Traits::Profile& profile, StreamCarrier mode, OutboundContext const& env,
-                          TunnelFactory const* detour, bool direct) -> bool {
+                          TunnelFactory const* detour, bool direct, StreamPolicy policy) -> bool {
         std::lock_guard lock(profile.mutex);
         if (snell_find<Traits>(profile, mode, env.context) || (direct && !env.direct_options)) return false;
         auto& slots = snell_slots(profile, mode);
         auto worker = std::make_unique<SnellOutboundWorker<Traits>>(
-            mode, env, profile, direct ? *env.direct_options : profile.options, detour);
+            mode, env, profile, direct ? *env.direct_options : profile.options, detour, policy);
         start_profile_worker(slots, std::move(worker), [](auto& item) { item.pool.start(); });
         profile.workers_epoch.bump();
         return true;
@@ -450,14 +456,22 @@ namespace relay::snell_detail {
         auto packet_transport() const noexcept -> net::PacketTransport { return {net::PacketTransportKind::framed, {}, false}; }
     };
 
+    inline auto snell_carrier(bool fast_open, TcpSocketOptions const* inherited, bool layered) noexcept -> StreamCarrier {
+        static_assert(std::to_underlying(StreamCarrier::physical) == carrier(false, false) &&
+                      std::to_underlying(StreamCarrier::fast_open) == carrier(false, true) &&
+                      std::to_underlying(StreamCarrier::layered) == carrier(true, false));
+        auto fast = inherited ? inherited->tcp_fast_open.value_or(false) : fast_open;
+        return static_cast<StreamCarrier>(carrier(layered, fast));
+    }
+
     template<class Traits>
-    auto build_snell_outbound_factory(Options const& cfg, TcpSocketOptions const& tcp, std::unique_ptr<typename Traits::Profile> profile) -> TunnelFactory {
+    auto build_snell_outbound_factory(Options const& cfg, StreamPolicy policy, TcpSocketOptions const& tcp, std::unique_ptr<typename Traits::Profile> profile) -> TunnelFactory {
         bool const fast_open = cfg.fast_open;
-        bool const reuse = cfg.reuse;
+        bool const reuse = policy.idle_limit != 0;
         auto* borrowed = profile.get();
         TunnelFactory factory{[profile = std::move(profile), fast_open, reuse](
             Session& s, corosio::io_context& c, bool local, TcpSocketOptions const* inherited) -> pro::proxy<TunnelFacade> {
-            auto mode = (inherited ? inherited->tcp_fast_open.value_or(false) : fast_open) ? StreamCarrier::fast_open : StreamCarrier::physical;
+            auto mode = snell_carrier(fast_open, inherited, false);
             if (reuse) {
                 auto w = snell_find_cached<Traits>(*profile, mode, c);
                 return w ? pro::make_proxy<TunnelFacade, SnellPooledTunnelCore<Traits>>(s, *w, local) : pro::proxy<TunnelFacade>{};
@@ -473,10 +487,9 @@ namespace relay::snell_detail {
         }, std::nullopt, tcp.configured() || fast_open};
         factory.pinned_egress = PinnedEgress::from(tcp.binding);
         if (reuse) {
-            factory.start_context = [borrowed, fast_open](OutboundContext const& env, TunnelFactory const* detour, bool direct) {
-                auto fast = direct && env.direct_options ? env.direct_options->tcp_fast_open.value_or(false) : fast_open;
-                return detour ? snell_initialize<Traits>(*borrowed, StreamCarrier::layered, env, detour, direct)
-                    : snell_initialize<Traits>(*borrowed, fast ? StreamCarrier::fast_open : StreamCarrier::physical, env, nullptr, direct);
+            factory.start_context = [borrowed, fast_open, policy](OutboundContext const& env, TunnelFactory const* detour, bool direct) {
+                auto mode = snell_carrier(fast_open, direct ? env.direct_options : nullptr, detour != nullptr);
+                return snell_initialize<Traits>(*borrowed, mode, env, detour, direct, policy);
             };
             factory.stop_context = [borrowed](corosio::io_context& c) noexcept { snell_stop<Traits>(*borrowed, c); };
             factory.reap_context = [borrowed](corosio::io_context& c, ReclaimReason reason) noexcept {

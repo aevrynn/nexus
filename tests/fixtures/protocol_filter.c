@@ -61,6 +61,22 @@ int main(void) {
             .direction = NX_OUTBOUND, .wire_version = 4, .psk_file = "psk", .host = "localhost",
             .port = 443, .timeout_ms = 1000, .obfs = NX_SNELL_OBFS_HTTP, .obfs_uri = "/"};
         assert(!prepare(&o, &plan));
+        assert(!plan.stream.idle_limit && !plan.stream.idle_ms);
+        assert(nx_stream_carrier(0, 0) == NX_DIAL_PHYSICAL);
+        assert(nx_stream_carrier(0, 1) == NX_DIAL_FAST_OPEN);
+        assert(nx_stream_carrier(1, 1) == NX_DIAL_LAYERED);
+        o.fast_open = o.reuse = 1;
+        assert(!prepare(&o, &plan) && nx_snell_plan_valid(&o, &plan));
+        assert(plan.stream.idle_limit == 10 && plan.stream.idle_ms == 180000);
+        bad = plan;
+        bad.size = offsetof(nx_snell_plan, stream);
+        assert(!nx_snell_plan_valid(&o, &bad));
+        bad = plan;
+        bad.stream.idle_limit = 0;
+        assert(!nx_snell_plan_valid(&o, &bad));
+        bad = plan;
+        bad.stream.idle_ms = 0;
+        assert(!nx_snell_plan_valid(&o, &bad));
         o.obfs = NX_SNELL_OBFS_TLS;
         assert(prepare(&o, &plan));
         o.obfs_uri = NULL;

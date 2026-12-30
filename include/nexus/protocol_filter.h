@@ -87,9 +87,30 @@ typedef struct nx_snell_options {
     size_t bootstrap;
 } nx_snell_options;
 
+/* The module chooses idle retention at setup. Active connections are not
+   limited by this policy. A disabled pool has both fields zero. */
+typedef struct nx_stream_policy {
+    uint32_t idle_limit, idle_ms;
+} nx_stream_policy;
+
+/* A detour owns physical dialing. Otherwise an inherited direct route
+   replaces the local Fast Open setting, including an explicit disable. */
+#define NX_DIAL_PHYSICAL 0u
+#define NX_DIAL_LAYERED 1u
+#define NX_DIAL_FAST_OPEN 2u
+#ifdef __cplusplus
+static constexpr
+#else
+static inline
+#endif
+uint32_t nx_stream_carrier(int layered, int fast_open) {
+    return layered ? NX_DIAL_LAYERED : fast_open ? NX_DIAL_FAST_OPEN : NX_DIAL_PHYSICAL;
+}
+
 typedef struct nx_snell_plan {
     uint32_t version, size;
     uint32_t framing, obfs, replay_capacity, ping_capacity;
+    nx_stream_policy stream;
 } nx_snell_plan;
 typedef const char *(*nx_snell_prepare)(const nx_snell_options *, nx_snell_plan *);
 
@@ -98,10 +119,12 @@ typedef const char *(*nx_snell_prepare)(const nx_snell_options *, nx_snell_plan 
    The module chooses the default and the bounded ping cache size. */
 static inline int nx_snell_plan_valid(const nx_snell_options *o, const nx_snell_plan *p) {
     if (!o || o->version != NX_SNELL_PLAN_ABI ||
-        o->size < offsetof(nx_snell_options, capacity) + sizeof(o->capacity) ||
+        o->size < offsetof(nx_snell_options, reuse) + sizeof(o->reuse) ||
         !p || p->version != NX_SNELL_PLAN_ABI ||
-        p->size < offsetof(nx_snell_plan, ping_capacity) + sizeof(p->ping_capacity) ||
+        p->size < offsetof(nx_snell_plan, stream) + sizeof(p->stream) ||
         p->framing != o->framing || p->obfs != o->obfs ||
+        o->reuse > 1 || o->fast_open > 1 ||
+        !!p->stream.idle_limit != o->reuse || !!p->stream.idle_ms != o->reuse ||
         o->has_capacity > 1 || (o->has_capacity && p->replay_capacity != o->capacity))
         return 0;
     if (o->wire_version == 6) {

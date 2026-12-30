@@ -21,7 +21,7 @@ discover = [
     "tls_client_hello_driver.cpp", "tls_client_handshake_io.cpp", "vision_corosio_writer.cpp",
     "vless_vision_server.cpp", "xudp_client_io.cpp", "xudp_client_sessions.cpp",
     "xudp_server_direct.cpp", "xudp_server_io.cpp", "xudp_server_sessions.cpp",
-    "snell_tls_obfs.cpp", "snell_v6.cpp", "snell_v6_io.cpp",
+    "snell_tls_obfs.cpp", "snell_v6.cpp", "snell_v6_io.cpp", "snell_pool.cpp",
 ]
 
 [targets.shadowsocks-corosio-relay]

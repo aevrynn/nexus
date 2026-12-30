@@ -160,6 +160,8 @@ static const char *plan_for_test(const nx_snell_options *o, nx_snell_plan *p) {
     const char *error = full_descriptor()->filter->prepare_snell(o, p);
     if (error) return error;
     if (!strcmp(scenario, "version")) ++p->version;
+    if (!strcmp(scenario, "pool")) p->stream.idle_limit = 10;
+    if (!strcmp(scenario, "short-policy")) p->size = offsetof(nx_snell_plan, stream);
     if (!strcmp(scenario, "short-plan")) p->size = offsetof(nx_snell_plan, ping_capacity);
     if (!strcmp(scenario, "framing")) p->framing = NX_SNELL_LEGACY;
     if (!strcmp(scenario, "obfs")) p->obfs = NX_SNELL_OBFS_HTTP;
@@ -188,7 +190,7 @@ NX_PROTOCOL_EXPORT const nx_protocol_v3 *nexus_protocol(void) {
             fixture, "-o", module)
         for scenarios, error in [
             (("short-filter", "short-wire"), b"invalid Snell transport ABI"),
-            (("version", "short-plan", "framing", "obfs", "replay", "ping"), b"invalid Snell transport plan"),
+            (("version", "short-plan", "short-policy", "pool", "framing", "obfs", "replay", "ping"), b"invalid Snell transport plan"),
             (("valid", "extended"), b"missing nx_snell_bind"),
         ]:
             for scenario in scenarios:

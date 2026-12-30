@@ -58,6 +58,6 @@ namespace relay::snell_detail {
         if (!cred) return std::unexpected(std::move(cred.error()));
         auto profile = std::make_unique<SnellV6Traits::Profile>(
             cfg.host, cfg.port, std::move(*cred), bootstrap(cfg), cfg.timeout_ms, tcp);
-        return build_snell_outbound_factory<SnellV6Traits>(cfg, tcp, std::move(profile));
+        return build_snell_outbound_factory<SnellV6Traits>(cfg, plan.stream, tcp, std::move(profile));
     }
 }

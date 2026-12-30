@@ -72,6 +72,6 @@ namespace relay {
         auto profile = std::make_unique<SnellV4Traits::Profile>(
             cfg.host, cfg.port, std::move(*credential), bootstrap(cfg), cfg.timeout_ms,
             tcp, obfs, cfg.obfs_host, cfg.obfs_uri);
-        return build_snell_outbound_factory<SnellV4Traits>(cfg, tcp, std::move(profile));
+        return build_snell_outbound_factory<SnellV4Traits>(cfg, plan.stream, tcp, std::move(profile));
     }
 }

@@ -171,6 +171,7 @@ static const char *prepare(const nx_snell_options *o, nx_snell_plan *out) {
     } else if (o->direction == NX_INBOUND) {
         if (o->wire_version != 5 && o->wire_version != 6)
             return "unsupported Snell inbound version (expected 5 or 6)";
+        if (o->reuse || o->fast_open) return "invalid Snell listener dial policy";
         if (!o->replay_seconds || o->replay_seconds > 86400)
             return "invalid Snell replay window";
         if (o->has_capacity > 1 || (o->has_capacity && o->capacity &&
@@ -188,6 +189,7 @@ static const char *prepare(const nx_snell_options *o, nx_snell_plan *out) {
     out->obfs = o->obfs;
     out->replay_capacity = cap;
     out->ping_capacity = ping;
+    out->stream = o->reuse ? (nx_stream_policy){10, 180000} : (nx_stream_policy){0, 0};
     return NULL;
 }
 

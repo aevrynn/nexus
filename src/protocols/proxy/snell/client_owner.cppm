@@ -93,15 +93,27 @@ export namespace snell {
     public:
         ClientStream(Socket& socket,ClientOwner const& owner,Record<Cipher> writer):socket_(socket),owner_(owner),writer_(std::move(writer)){}
     private:
-        ClientStream(Socket& socket,ClientOwner const& owner,Record<Cipher> reader,Record<Cipher> writer)
-            :socket_(socket),owner_(owner),writer_(std::move(writer)),reader_(std::move(reader)),reused_reply_(true){}
+        struct Resumed { explicit Resumed() = default; };
     public:
-        // A successful resume_start must precede consuming this token.
-        static auto resume(Socket& socket,ClientOwner const& owner,ClientReuse<Socket>&& reuse) ->std::unique_ptr<ClientStream> {
-            auto records=reuse.claim(socket,owner);if(!records)return {};
-            try{return std::unique_ptr<ClientStream>(new ClientStream(socket,owner,std::move(records->first),std::move(records->second)));}
-            catch(...){socket.cancel();throw;}
+        ClientStream(Resumed, Socket& socket, ClientOwner const& owner, Record<Cipher> reader, Record<Cipher> writer)
+            : socket_(socket), owner_(owner), writer_(std::move(writer)),
+              reader_(std::move(reader)), reused_reply_(true) {}
+
+        using Channel = std::variant<std::monostate, ClientStream, ClientReuse<Socket>>;
+        static auto resume(Channel& channel, Socket& socket, ClientOwner const& owner,
+                           ClientReuse<Socket>&& reuse) -> ClientStream* {
+            if (std::holds_alternative<ClientStream>(channel)) return nullptr;
+            auto records = reuse.claim(socket, owner);
+            if (!records) return nullptr;
+            try {
+                return &channel.template emplace<ClientStream>(Resumed{}, socket, owner,
+                    std::move(records->first), std::move(records->second));
+            } catch (...) {
+                socket.cancel();
+                throw;
+            }
         }
+
         ClientStream(ClientStream const&)=delete;auto operator=(ClientStream const&)->ClientStream& =delete;
         auto cancel() noexcept ->void {if(active_){active_=false;socket_.cancel();}}
         [[nodiscard]] auto finish() ->std::optional<ClientReuse<Socket>> {

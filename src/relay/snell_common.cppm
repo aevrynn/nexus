@@ -74,6 +74,10 @@ namespace relay::snell_detail {
 
     using Options = nx_snell_options;
     using Plan = nx_snell_plan;
+    using StreamPolicy = nx_stream_policy;
+    constexpr auto carrier(bool layered, bool fast_open) noexcept {
+        return nx_stream_carrier(layered, fast_open);
+    }
     inline auto bootstrap(Options const& cfg) -> std::optional<std::size_t> {
         if (cfg.has_bootstrap) return cfg.bootstrap;
         return {};

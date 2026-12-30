@@ -54,7 +54,7 @@ namespace relay {
             auto const& api = snell_descriptor();
             if (!api) return std::unexpected(api.error());
             // Zero denotes a valid legacy mode or unlimited cache. Detect unwritten fields.
-            nx_snell_plan plan{NX_SNELL_PLAN_ABI, sizeof(plan), UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX};
+            nx_snell_plan plan{NX_SNELL_PLAN_ABI, sizeof(plan), UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, {0, 0}};
             if (auto error = (*api)->filter->prepare_snell(&o, &plan)) return std::unexpected(error);
             if (!nx_snell_plan_valid(&o, &plan) ||
                 (o.direction == NX_OUTBOUND && (o.wire_version == 5 || plan.replay_capacity)) ||
