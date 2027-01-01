@@ -22,10 +22,8 @@ export namespace control_api {
         static constexpr std::size_t kDefaultMaxTotalOutBytes = 256ull * 1024u * 1024u;
         Fd listen_fd_;
         bool metrics_enabled_ = false;
-        bool ssmapi_enabled_ = false;
-        std::string ssmapi_prefix_{"/ssmapi"};
         std::string listen_host_;
-        SsmApiBridge ssmapi_;
+        [[no_unique_address]] SsmApiBridge listener_api_;
         std::filesystem::path dashboard_root_;
         std::vector<std::uint8_t> token_;
         std::vector<std::string> cors_allow_origins_;
@@ -39,7 +37,7 @@ export namespace control_api {
             std::optional<std::uint64_t> cid = std::nullopt) const -> ControlSnapshot;
         auto handle_request(http_detail::ParsedHttpRequest const& req, std::string_view origin,
             ScopedSnapshotBuilder snapshot, CommandHandler command) -> std::string;
-        auto handle_api_request(http_detail::ParsedHttpRequest const& req, bool is_ssmapi,
+        auto handle_api_request(http_detail::ParsedHttpRequest const& req,
             ScopedSnapshotBuilder snapshot, CommandHandler command) -> std::string;
         auto dispatch_peer(http_detail::Peer& peer, http_detail::StreamClock::time_point now,
             ScopedSnapshotBuilder snapshot, CommandHandler command) -> bool;
@@ -54,10 +52,11 @@ export namespace control_api {
         [[nodiscard]] auto active(this HttpControlServer const& self) noexcept -> bool;
         [[nodiscard]] auto start(this HttpControlServer& self, config::ControlHttpConfig const& cfg)
             -> std::expected<void, std::string>;
-        [[nodiscard]] auto configure_ssmapi(this HttpControlServer& self, bool enabled,
-            std::string prefix = "/ssmapi", std::string cache_path = {},
-            std::uint32_t cache_save_interval_ms = 60000) -> std::expected<void, std::string>;
-        auto attach_ssmapi_users(this HttpControlServer& self, std::shared_ptr<relay::ListenerUserDirectory> users) noexcept -> void;
+        [[nodiscard]] auto mount_listener_users(this HttpControlServer& self,
+            std::shared_ptr<relay::ListenerUserDirectory> users, config::SsmApiConfig const& adapter)
+            -> std::expected<void, std::string> {
+            return self.listener_api_.mount(std::move(users), adapter);
+        }
         [[nodiscard]] auto handle_direct_http_for_test(this HttpControlServer& self, std::string_view raw,
             SnapshotBuilder snapshot, CommandHandler command) -> std::string;
         [[nodiscard]] auto handle_direct_http_for_test(this HttpControlServer& self, std::string_view raw,
@@ -66,6 +65,7 @@ export namespace control_api {
         [[nodiscard]] auto listen_native_fd(this HttpControlServer const& self) noexcept -> int;
         [[nodiscard]] auto next_poll_delay(this HttpControlServer const& self) noexcept
             -> std::optional<std::chrono::milliseconds>;
+        auto stop_accepting(this HttpControlServer& self) noexcept -> void;
         auto stop(this HttpControlServer& self) noexcept -> void;
     };
 }

@@ -46,10 +46,8 @@ namespace control_api {
     auto HttpControlServer::handle_request(ParsedHttpRequest const& req, std::string_view origin,
         ScopedSnapshotBuilder snapshot, CommandHandler command) -> std::string {
         auto path = req.path;
-        bool const is_ssmapi = ssmapi_enabled_ && (ssmapi_prefix_ == "/" || path == ssmapi_prefix_ ||
-            (path.starts_with(ssmapi_prefix_) && path.substr(ssmapi_prefix_.size()).starts_with('/')) ||
-            path == "/server/v1" || path.starts_with("/server/v1/"));
-        bool const is_api = is_ssmapi || path == "/v1" || path.starts_with("/v1/") || path == "/metrics";
+        auto const user_path = listener_api_.match(path);
+        bool const is_api = !user_path.empty() || path == "/v1" || path.starts_with("/v1/") || path == "/metrics";
         if (!is_api) {
             if (!dashboard_root_.empty()) return serve_dashboard_request(dashboard_root_, req.method, path);
         }
@@ -59,20 +57,19 @@ namespace control_api {
         }
         if (!check_auth(req.headers, req.query))
             return inject_cors_headers(json_error(401, "Unauthorized", "unauthorized", "missing or invalid bearer token"), origin);
-        return inject_cors_headers(handle_api_request(req, is_ssmapi, snapshot, command), origin);
+        if (!user_path.empty()) {
+            auto [status, json] = listener_api_.dispatch(req.method, user_path, req.query, req.body);
+            auto const* reason = status == 201 ? "Created" : status == 204 ? "No Content" :
+                status == 400 ? "Bad Request" : status == 404 ? "Not Found" : "OK";
+            if (!json.empty()) json.push_back('\n');
+            return inject_cors_headers(build_http_response(status, reason, "application/json", json), origin);
+        }
+        return inject_cors_headers(handle_api_request(req, snapshot, command), origin);
     }
 
-    auto HttpControlServer::handle_api_request(ParsedHttpRequest const& req, bool is_ssmapi,
+    auto HttpControlServer::handle_api_request(ParsedHttpRequest const& req,
         ScopedSnapshotBuilder snapshot, CommandHandler command) -> std::string {
         auto const method = req.method, path = req.path, query = req.query, body = req.body;
-        if (is_ssmapi) {
-            if (auto res = ssmapi_.dispatch(ssmapi_prefix_, method, req.target, body)) {
-                auto const* reason = res->first == 201 ? "Created" : res->first == 204 ? "No Content" :
-                    res->first == 400 ? "Bad Request" : res->first == 404 ? "Not Found" : "OK";
-                if (!res->second.empty()) res->second.push_back('\n');
-                return build_http_response(res->first, reason, "application/json", res->second);
-            }
-        }
 
         auto fetch = [&](SnapshotFields f, std::optional<std::uint64_t> cid = std::nullopt) -> ControlSnapshot {
             return fetch_snapshot(snapshot, f, cid);
@@ -253,8 +250,7 @@ namespace control_api {
     HttpControlServer::~HttpControlServer() { stop(); }
     HttpControlServer::HttpControlServer(HttpControlServer&& other) noexcept
         : listen_fd_(std::move(other.listen_fd_)), metrics_enabled_(std::exchange(other.metrics_enabled_, false)),
-          ssmapi_enabled_(std::exchange(other.ssmapi_enabled_, false)),
-          ssmapi_prefix_(std::move(other.ssmapi_prefix_)), listen_host_(std::move(other.listen_host_)), ssmapi_(std::move(other.ssmapi_)),
+          listen_host_(std::move(other.listen_host_)), listener_api_(std::move(other.listener_api_)),
           dashboard_root_(std::move(other.dashboard_root_)), token_(std::move(other.token_)),
           cors_allow_origins_(std::move(other.cors_allow_origins_)), peers_(std::move(other.peers_)),
           ws_peers_(std::move(other.ws_peers_)), authorized_(std::exchange(other.authorized_, 0)),
@@ -266,9 +262,8 @@ namespace control_api {
             stop();
             listen_fd_ = std::move(other.listen_fd_);
             metrics_enabled_ = std::exchange(other.metrics_enabled_, false);
-            ssmapi_enabled_ = std::exchange(other.ssmapi_enabled_, false);
-            ssmapi_prefix_ = std::move(other.ssmapi_prefix_); listen_host_ = std::move(other.listen_host_);
-            ssmapi_ = std::move(other.ssmapi_); dashboard_root_ = std::move(other.dashboard_root_);
+            listen_host_ = std::move(other.listen_host_);
+            listener_api_ = std::move(other.listener_api_); dashboard_root_ = std::move(other.dashboard_root_);
             token_ = std::move(other.token_); cors_allow_origins_ = std::move(other.cors_allow_origins_);
             peers_ = std::move(other.peers_); ws_peers_ = std::move(other.ws_peers_);
             authorized_ = std::exchange(other.authorized_, 0); unauthorized_ = std::exchange(other.unauthorized_, 0);
@@ -309,21 +304,8 @@ namespace control_api {
         if (!sock) return std::unexpected(sock.error());
         next.listen_fd_ = std::move(*sock);
         next.listen_host_ = cfg.host;
+        next.listener_api_ = std::move(self.listener_api_);
         self = std::move(next);
-        return {};
-    }
-
-    auto HttpControlServer::configure_ssmapi(this HttpControlServer& self, bool enabled,
-        std::string prefix, std::string cache_path, std::uint32_t cache_save_interval_ms) -> std::expected<void, std::string> {
-        if (!enabled) { self.ssmapi_enabled_ = false; return {}; }
-        if (!ssmapi_available()) return std::unexpected("ssmapi feature is not enabled in this build");
-        if (prefix.empty()) prefix = "/ssmapi";
-        while (prefix.size() > 1 && prefix.back() == '/') prefix.pop_back();
-        if (prefix == "/" || !prefix.starts_with('/'))
-            return std::unexpected("ssmapi prefix must be a non-root absolute path starting with '/'");
-        if (auto ok = self.ssmapi_.configure_cache(std::move(cache_path), cache_save_interval_ms); !ok) return ok;
-        self.ssmapi_enabled_ = true;
-        self.ssmapi_prefix_ = std::move(prefix);
         return {};
     }
 
@@ -391,8 +373,8 @@ namespace control_api {
 
     auto HttpControlServer::poll(this HttpControlServer& self, ScopedSnapshotBuilder snapshot, CommandHandler command) -> void {
         if (!self.listen_fd_.valid()) return;
-        if (self.ssmapi_enabled_) self.ssmapi_.maybe_save_cache();
         auto now = StreamClock::now();
+        self.listener_api_.maybe_save_cache(now);
         auto fetch = [&](SnapshotFields f, std::optional<std::uint64_t> cid) -> ControlSnapshot {
             return self.fetch_snapshot(snapshot, f, cid);
         };
@@ -468,19 +450,21 @@ namespace control_api {
         return (d1 && d2) ? std::optional(std::min(*d1, *d2)) : (d1 ? d1 : d2);
     }
 
-    auto HttpControlServer::attach_ssmapi_users(this HttpControlServer& self,
-        std::shared_ptr<relay::ListenerUserDirectory> users) noexcept -> void { self.ssmapi_.attach_users(std::move(users)); }
-
-    auto HttpControlServer::stop(this HttpControlServer& self) noexcept -> void {
+    auto HttpControlServer::stop_accepting(this HttpControlServer& self) noexcept -> void {
         self.listen_fd_.close();
         for (auto& p : self.peers_) cleanse_string(p.in);
         for (auto& w : self.ws_peers_) { cleanse_string(w.in); cleanse_string(w.frag_buf); }
         self.peers_.clear(); self.ws_peers_.clear(); self.listen_host_.clear();
+    }
+
+    auto HttpControlServer::stop(this HttpControlServer& self) noexcept -> void {
+        self.stop_accepting();
+        self.listener_api_ = {};
         if (!self.token_.empty()) { crypto::cleanse(self.token_); self.token_.clear(); }
         self.cors_allow_origins_.clear(); self.dashboard_root_.clear();
-        self.metrics_enabled_ = false; self.ssmapi_enabled_ = false;
-        self.ssmapi_prefix_.clear(); self.ssmapi_ = SsmApiBridge{};
+        self.metrics_enabled_ = false;
         self.authorized_ = 0; self.unauthorized_ = 0; self.expired_ = 0;
         self.max_page_ = 4096; self.max_total_out_ = kDefaultMaxTotalOutBytes; self.max_peer_out_ = 16ull * 1024u * 1024u;
     }
+
 }

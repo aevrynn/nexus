@@ -18,12 +18,12 @@ export namespace control_api {
             -> std::expected<void, std::string> {
             return std::unexpected("control-http feature is not enabled in this build");
         }
-        [[nodiscard]] auto configure_ssmapi(this HttpControlServer&, bool enabled,
-            std::string = "/ssmapi", std::string = {}, std::uint32_t = 60000) -> std::expected<void, std::string> {
-            if (enabled) return std::unexpected("control-http feature is not enabled in this build");
+        [[nodiscard]] auto mount_listener_users(this HttpControlServer&,
+            std::shared_ptr<relay::ListenerUserDirectory>, config::SsmApiConfig const& adapter)
+            -> std::expected<void, std::string> {
+            if (adapter.enabled) return std::unexpected("control-http feature is not enabled in this build");
             return {};
         }
-        auto attach_ssmapi_users(this HttpControlServer&, std::shared_ptr<relay::ListenerUserDirectory>) noexcept -> void {}
         [[nodiscard]] auto handle_direct_http_for_test(this HttpControlServer&, std::string_view,
             SnapshotBuilder, CommandHandler) -> std::string { return {}; }
         [[nodiscard]] auto handle_direct_http_for_test(this HttpControlServer&, std::string_view,
@@ -32,6 +32,7 @@ export namespace control_api {
         [[nodiscard]] auto listen_native_fd(this HttpControlServer const&) noexcept -> int { return -1; }
         [[nodiscard]] auto next_poll_delay(this HttpControlServer const&) noexcept
             -> std::optional<std::chrono::milliseconds> { return std::nullopt; }
+        auto stop_accepting(this HttpControlServer&) noexcept -> void {}
         auto stop(this HttpControlServer&) noexcept -> void {}
     };
 }

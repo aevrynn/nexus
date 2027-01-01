@@ -17,6 +17,8 @@ namespace control_api::ssmapi {
             std::uint64_t uplinkPackets = 0;
             std::uint64_t downlinkPackets = 0;
             std::uint64_t byteQuota = 0;
+            std::uint64_t clearedUplinkBytes = 0;
+            std::uint64_t clearedDownlinkBytes = 0;
             ~CachedUserWire() { UserRecord::cleanse_secret(uPSK); }
         };
 
@@ -48,10 +50,13 @@ namespace control_api::ssmapi {
                 auto const& u = users_[i];
                 if (i > 0) out.push_back(',');
                 out += std::format(
-                    "{{\"username\":{},\"uPSK\":{},\"enabled\":{},\"uplinkBytes\":{},\"downlinkBytes\":{},\"uplinkPackets\":{},\"downlinkPackets\":{},\"byteQuota\":{}}}",
+                    "{{\"username\":{},\"uPSK\":{},\"enabled\":{},\"uplinkBytes\":{},\"downlinkBytes\":{},\"uplinkPackets\":{},\"downlinkPackets\":{},\"byteQuota\":{}",
                     encoding::json_quote(u.username), encoding::json_quote(u.u_psk),
                     u.enabled ? "true" : "false", u.uplink_bytes, u.downlink_bytes,
                     u.uplink_packets, u.downlink_packets, u.byte_quota);
+                if (u.cleared_up || u.cleared_down)
+                    out += std::format(R"(,"clearedUplinkBytes":{},"clearedDownlinkBytes":{})", u.cleared_up, u.cleared_down);
+                out.push_back('}');
             }
             out += "]}\n";
         }
@@ -61,7 +66,10 @@ namespace control_api::ssmapi {
     auto UserStore::load_from_file(std::string_view path) -> std::expected<std::size_t, std::string> {
         if (path.empty()) return 0;
         std::error_code ec;
-        if (!std::filesystem::exists(std::filesystem::path(path), ec)) return 0;
+        if (!std::filesystem::exists(std::filesystem::path(path), ec)) {
+            if (ec) return std::unexpected("ssmapi cache status: " + ec.message());
+            return 0;
+        }
         auto raw = rulefile::read_private_file(path);
         if (!raw) return std::unexpected("ssmapi cache read: " + raw.error());
         std::string_view view(raw->bytes().data(), raw->bytes().size());
@@ -79,7 +87,10 @@ namespace control_api::ssmapi {
             rec.uplink_packets = u.uplinkPackets;
             rec.downlink_packets = u.downlinkPackets;
             rec.byte_quota = u.byteQuota;
-            if (auto ok = restore_user(std::move(rec)); ok) ++loaded;
+            rec.cleared_up = u.clearedUplinkBytes;
+            rec.cleared_down = u.clearedDownlinkBytes;
+            if (auto ok = restore_user(std::move(rec)); !ok) return std::unexpected("ssmapi cache: " + ok.error());
+            ++loaded;
         }
         return loaded;
     }

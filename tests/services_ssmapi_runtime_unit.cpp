@@ -356,8 +356,7 @@ namespace {
 
         // 3. HttpControlServer with ssmapi attached.
         control_api::HttpControlServer ctl;
-        require(ctl.configure_ssmapi(true, "/ssmapi").has_value(), "ctl ssmapi");
-        ctl.attach_ssmapi_users(dir);
+        require(ctl.mount_listener_users(dir, config::SsmApiConfig{.enabled = true}).has_value(), "ctl ssmapi");
         auto snap_fn = []() -> control_api::ControlSnapshot { return {}; };
         auto cmd_fn = [](std::span<std::string_view const>) -> std::expected<std::string, std::string> { return std::string{"ok"}; };
         auto http = [&](std::string_view method, std::string_view path, std::string_view body = {}) {

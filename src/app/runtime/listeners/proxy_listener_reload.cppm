@@ -50,7 +50,7 @@ export namespace cli::run_detail {
         ReloadFiles& reload_files;
         std::shared_ptr<rules::RuntimeRouteMode const> runtime_mode{};
         std::shared_ptr<std::atomic_bool const> memory_shed{};
-        std::shared_ptr<relay::ListenerUserDirectory> ssmapi_users{};
+        std::shared_ptr<relay::ListenerUserDirectory> listener_users{};
         corosio::io_context* shared_io = nullptr;
         std::shared_ptr<relay::GroupRuntimeHooks> group_hooks{};
         std::shared_ptr<void> acme_credential{};
@@ -74,7 +74,7 @@ export namespace cli::run_detail {
             -> std::expected<void, std::string> {
             auto [listeners, reload_config, dns_generation, dns_messages, route_snapshots, group_route_files,
                 group_health, listener_resources, network, reload_identity, log, reverse_cache, reload_files, runtime_mode,
-                memory_shed, ssmapi_users, shared_io, group_hooks, acme_credential, cert_reloaders,
+                memory_shed, listener_users, shared_io, group_hooks, acme_credential, cert_reloaders,
                 shared_pool] = running;
             auto const& stop = reload_files.stop;
             if (stop.stop_requested()) return std::unexpected("listener reload canceled");
@@ -121,7 +121,7 @@ export namespace cli::run_detail {
             cli::CertReloaderHub candidate_cert_reloaders;
             auto candidate_resources = listener_resources;
             auto candidate_udp = std::make_unique<UdpRuntime>();
-            if (ssmapi_users) candidate_udp->set_dynamic_users(ssmapi_users);
+            if (listener_users) candidate_udp->set_dynamic_users(listener_users);
             candidate_udp->stage_admission(udp.get(), next);
             if (has_udp) candidate_udp->resize(config->inbounds.size());
             auto const udp_shards = has_udp ? native_udp_shard_count(shared_pool) : 0;
@@ -172,7 +172,7 @@ export namespace cli::run_detail {
                 if (config->defaults.find_process) (*server)->set_find_process(true);
                 if (group_hooks) (*server)->set_group_hooks(group_hooks);
                 if (memory_shed) (*server)->set_memory_shed(memory_shed);
-                if (ssmapi_users) (*server)->set_listener_users(ssmapi_users);
+                if (listener_users) (*server)->set_listener_users(listener_users);
                 auto index = candidate.listeners.size();
                 auto remember = [&](std::unique_ptr<relay::ListenerKeys> keys) {
                     candidate_udp->remember(index, std::move(keys));

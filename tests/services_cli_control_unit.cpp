@@ -292,7 +292,7 @@ routing { final "direct" }
     // 2. HTTP control + ssmapi dispatch round-trip.
     {
         control_api::HttpControlServer srv;
-        require(srv.configure_ssmapi(true, "/ssmapi").has_value(), "configure ssmapi");
+        require(srv.mount_listener_users({}, config::SsmApiConfig{.enabled = true}).has_value(), "configure ssmapi");
         auto snap_fn = []() -> control_api::ControlSnapshot { return {}; };
         auto cmd_fn = [](std::span<std::string_view const>) -> std::expected<std::string, std::string> {
             return std::string{"ok"};

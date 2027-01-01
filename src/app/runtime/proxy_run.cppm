@@ -84,7 +84,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
     std::optional<config::NtpConfig> ntp_config; std::optional<cli::StartupServices> startup_services;
     std::vector<config::CertificateProviderConfig> cert_provider_configs; cli::CertificateProviderScope cert_providers;
     cli::NtpRuntime ntp_runtime; cli::CertReloaderHub cert_reloaders; std::shared_ptr<void> acme_credential;
-    std::shared_ptr<relay::ListenerUserDirectory> ssmapi_users; cli::SelectorState selector_state;
+    std::shared_ptr<relay::ListenerUserDirectory> listener_users; cli::SelectorState selector_state;
     std::shared_ptr<::platform::network::Monitor> network; std::shared_ptr<relay::GroupRuntimeHooks> group_hooks;
     ::platform::network::EgressResetTracker network_reset; bool need_interrupt_traffic = false;
     std::string control_socket; std::optional<std::uint32_t> control_read_uid; ControlOperations control_operations; RuntimeRouteModeController route_mode;
@@ -123,6 +123,13 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
         }
         workers=config->workers; host_parallelism=config->host_parallelism; workers_clamped_from=config->workers_clamped_from;
         control_socket=config->control_socket; control_read_uid=config->control_read_uid; control_http_config=config->control_http;
+        if (auto const& api=config->services.ssmapi; api && api->enabled) {
+            if (!control_http_config) return log_failure(logs,logging::Domain::control,"ssmapi requires control-http listener");
+            listener_users=std::make_shared<relay::ListenerUserDirectory>();
+            if (auto ok=http_control.mount_listener_users(listener_users,*api); !ok)
+                return log_failure(logs,logging::Domain::control,"ssmapi startup failed",ok.error());
+            udp->set_dynamic_users(listener_users);
+        }
         ntp_config=config->ntp; if (config->services.acme) acme_credential=cli::make_atomic_credential_erased();
         cert_provider_configs=config->certificate_providers;
         if (auto ok=cert_providers.prepare(cert_provider_configs); !ok) return log_failure(logs,logging::Domain::core,"certificate-provider",ok.error());
@@ -153,6 +160,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
             if (network) server.set_network_monitor(network);
             if (config->defaults.find_process) server.set_find_process(true);
             if (group_hooks) server.set_group_hooks(group_hooks);
+            if (listener_users) server.set_listener_users(listener_users);
             auto remember=[&](std::unique_ptr<relay::ListenerKeys> keys) { udp->remember(index,std::move(keys)); };
             if (auto result=configure_listener(server,*config,entry,*dns_transports,*route_files,listener_resources,remember,listener_reload.principals,acme_credential,&cert_reloaders,&logs,*shared_outbounds,1); !result)
                 return log_failure(logs,logging::Domain::proxy,"listener configuration failed",result.error());
@@ -193,10 +201,6 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
         if (has_udp && (traffic_stats || !control_socket.empty() || control_http_config))
             for (std::size_t index=0;index<listeners.size();++index)
                 if (config->inbounds[index].native_listener()) listeners[index].packet_slots=64 * udp_shards;
-        if (config->services.ssmapi && config->services.ssmapi->enabled) {
-            ssmapi_users=std::make_shared<relay::ListenerUserDirectory>(); udp->set_dynamic_users(ssmapi_users);
-            for (auto& l:listeners) l.server->set_listener_users(ssmapi_users);
-        }
         if (auto result=configure_native_udp(*udp,*config,*route_files,listeners,*dns_transports,
                 traffic_stats || !control_socket.empty() || control_http_config, shared_pool.get()); !result)
             return log_failure(logs,logging::Domain::proxy,"UDP listener configuration failed",result.error());
@@ -284,11 +288,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
         auto const& services_config = reload_config ? reload_config->services : startup_services->settings;
         if (control_http_config) {
             if (auto started=http_control.start(*control_http_config); !started) return log_failure(logs,logging::Domain::control,"http control startup failed",started.error());
-            if (services_config.ssmapi && services_config.ssmapi->enabled) {
-                if (auto ok=http_control.configure_ssmapi(true,services_config.ssmapi->prefix,services_config.ssmapi->cache_path,services_config.ssmapi->cache_save_interval_ms); !ok) return log_failure(logs,logging::Domain::control,"ssmapi startup failed",ok.error());
-                http_control.attach_ssmapi_users(ssmapi_users); }
-        } else if (services_config.ssmapi && services_config.ssmapi->enabled)
-            return log_failure(logs,logging::Domain::control,"ssmapi requires control-http listener");
+        }
         control_wake.attach(shared_io.get(), control.listen_native_fd(), http_control.listen_native_fd());
         if (auto started=ntp_runtime.start(ntp_config,logs); !started) return log_failure(logs,logging::Domain::core,"ntp startup failed",started.error());
         if (auto started=services_runtime.start(services_config,logs,host.make_watchdog_hooks(acme_credential)); !started) return log_failure(logs,logging::Domain::core,"optional services startup failed",started.error());
@@ -332,7 +332,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
         auto res = dispatch_reload_routes(listener_reload, tun_live_reload,
             {listeners, reload_config, dns_generation, dns_messages, route_snapshots, group_route_files,
              group_health, listener_resources, network, reload_identity, logs, reverse_cache, reload_files,
-             route_mode.shared, host.memory_shed, ssmapi_users, shared_io.get(),
+             route_mode.shared, host.memory_shed, listener_users, shared_io.get(),
              group_hooks, acme_credential, &cert_reloaders,
              shared_pool.get()},
             input, std::move(requested), std::move(ids),
@@ -484,11 +484,12 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
     remote_rulesets.stop(); local_rulesets.stop();
     host.service_io = nullptr;
     services_runtime.stop(); cert_reloaders.stop(); ntp_runtime.stop();
-    http_control.stop(); control.stop();
+    http_control.stop_accepting(); control.stop();
     logs.emit(logging::Level::info,logging::Domain::core,104,{.generation=listener_reload.listener_generation},"proxy draining");
     auto failed=!host.healthy(), udp_failed=udp->failed();
     if (!failed) { host.drain(shutdown_grace); dns_messages.checkpoint(); }
     host.stop();
+    http_control.stop(); // Include the traffic completed during listener drain in the final cache write.
     if (network) network->stop();
     failed|=!quic_app.healthy() || !masque.healthy() || !tun.healthy() || !ip_listeners.healthy() || !system_endpoints.healthy() || host.udp_undrained();
     auto status=report_exit(logs,failed,udp_failed || host.udp_undrained(),listener_reload.listener_generation,listeners,masque,quic_app,tun);

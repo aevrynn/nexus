@@ -183,7 +183,9 @@ curl -sS http://127.0.0.1:9090/metrics \
 
 ## 5. Shadowsocks 多用户管理 (`ssmapi`)
 
-当二进制启用 `ssmapi` 特性且配置 `services { ssmapi enabled=#true prefix="/ssmapi" cache-path="..." cache-save-interval-ms=60000 }` 时，HTTP 控制面会在指定前缀下（同时兼容 `/server/v1/` 路由前缀）挂载 SS-2022 多用户管理接口（与 `/v1/*` 共享同一 Bearer 鉴权与 CORS 策略）。
+当二进制启用 `ssmapi` 特性且配置 `services { ssmapi enabled=#true prefix="/ssmapi" cache-path="..." cache-save-interval-ms=60000 }` 时，HTTP 控制面在指定前缀下挂载 SS-2022 多用户管理接口，同时支持 `/v1/ssmapi` 和 `/server/v1` 前缀。所有入口与 `/v1/*` 共用 Bearer 鉴权和 CORS 策略。适配器负责校验 uPSK 和读写缓存，TCP、UDP 和重载后的监听器通过 `ListenerUserDirectory` 共享账户和计量。
+
+`GET /ssmapi/stats?clear=true` 清零本期统计，已用字节仍计入配额。缓存中可选的 `clearedUplinkBytes` 和 `clearedDownlinkBytes` 保存已清零的字节数，旧缓存缺少这些字段时均按零读取。宿主在启动监听器前恢复用户，停止接收请求并排空连接后保存最后一轮统计。
 
 | 方法与路径（以默认前缀 `/ssmapi` 为例） | 说明 |
 | --- | --- |

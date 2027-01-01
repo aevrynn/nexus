@@ -1,31 +1,50 @@
 export module control_api.ssmapi_bridge;
 import std;
+import config.service_types;
 import control_api.ssmapi;
 import relay;
 
 export namespace control_api {
+    // The control server carries only a nullable owner. The compatibility
+    // routes and cache live together for the lifetime of the mounted service.
     class SsmApiBridge {
-        ssmapi::UserStore store_;
-        std::shared_ptr<relay::ListenerUserDirectory> users_;
-        std::string cache_path_;
-        std::chrono::milliseconds cache_save_interval_{60000};
-        std::chrono::steady_clock::time_point last_save_{};
-        std::uint64_t last_saved_revision_ = 0;
-        auto sync_stats() -> void;
-        auto sync_directory_from_store() -> void;
-    public:
-        SsmApiBridge() noexcept;
-        ~SsmApiBridge();
-        SsmApiBridge(SsmApiBridge&&) noexcept;
-        auto operator=(SsmApiBridge&&) noexcept -> SsmApiBridge&;
-        [[nodiscard]] auto configure_cache(std::string cache_path, std::uint32_t save_interval_ms = 60000)
-            -> std::expected<void, std::string>;
-        auto attach_users(std::shared_ptr<relay::ListenerUserDirectory> users) noexcept -> void;
-        auto maybe_save_cache() noexcept -> void;
-        auto flush_cache() noexcept -> void;
-        [[nodiscard]] auto dispatch(std::string_view prefix, std::string_view method,
-            std::string_view target, std::string_view body) -> std::optional<std::pair<int, std::string>>;
-    };
+        struct State {
+            ssmapi::UserStore store;
+            std::string prefix, cache_path;
+            std::chrono::milliseconds interval;
+            std::chrono::steady_clock::time_point next_save;
+            std::uint64_t saved_revision = 0;
 
-    [[nodiscard]] auto ssmapi_available() noexcept -> bool;
+            State(std::string, std::uint32_t);
+            ~State();
+            auto flush() noexcept -> void;
+        };
+        std::unique_ptr<State> state_;
+    public:
+        [[nodiscard]] auto mount(std::shared_ptr<relay::ListenerUserDirectory> users, config::SsmApiConfig const& cfg)
+            -> std::expected<void, std::string>;
+        [[nodiscard]] auto match(std::string_view path) const noexcept -> std::string_view {
+            if (!state_) return {};
+            constexpr std::string_view legacy = "/server/v1";
+            auto strip = [&](std::string_view prefix) {
+                if (!path.starts_with(prefix) || (path.size() > prefix.size() && path[prefix.size()] != '/'))
+                    return false;
+                path.remove_prefix(prefix.size());
+                return true;
+            };
+            if (strip(state_->prefix)) strip(legacy);
+            else if (!strip(legacy) && !strip("/v1/ssmapi")) return {};
+            return path.empty() ? "/" : path;
+        }
+        [[nodiscard]] auto dispatch(std::string_view method, std::string_view path,
+            std::string_view query, std::string_view body) -> std::pair<int, std::string> {
+            auto result = ssmapi::handle_resource(state_->store, method, path, query, body);
+            return {result.status, std::move(result.json)};
+        }
+        auto maybe_save_cache(std::chrono::steady_clock::time_point now) noexcept -> void {
+            if (!state_ || state_->cache_path.empty() || now < state_->next_save) return;
+            state_->next_save = now + state_->interval;
+            state_->flush();
+        }
+    };
 }
