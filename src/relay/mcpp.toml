@@ -99,6 +99,7 @@ host-dns = { sources = ["endpoints/host_dns_types.cppm", "endpoints/resolved_dns
 ssh = ["protocols/ssh", "multiplex-client"]
 quic-retry-inbound = { implies = ["net-core/quic-retry", "net-core/quic-tls-server"], sources = ["quic/quic_retry_inbound.cppm"] }
 naive-outbound = ["http-stream", "protocols/naive-client"]
+http-h2-stream-io = { implies = ["net-core/http2-server"], sources = ["http/http_h2_stream_io.cppm"] }
 http-h3-stream-io = { sources = ["http/http_h3_stream_io.cppm"] }
 http-stream = { implies = ["http-h3-stream-io", "tls-dial", "transport-workers", "lower-packet-stream", "quic-ech", "net-core/http2-client", "net-core/http3-client-profile", "net-core/http3-datagram", "net-core/http3-stream-table", "net-core/quic-shared-port", "net-core/quic-native-memory"], defines = ["NEXUS_HTTP_STREAM"], sources = [
     "http/http_stream.cppm", "http/http_stream.cpp", "http/http_h2_connect.cppm", "http/http_h3_connect.cppm",
@@ -106,7 +107,7 @@ http-stream = { implies = ["http-h3-stream-io", "tls-dial", "transport-workers",
     "http/http_outbound_h2.cppm", "http/http_modern_outbound.cpp"
 ] }
 naive = ["naive-outbound", "http-server", "protocols/naive"]
-http-server = { implies = ["http-stream", "quic-retry-inbound", "net-core/http2-server"], defines = ["NEXUS_HTTP_SERVER"], sources = [
+http-server = { implies = ["http-stream", "quic-retry-inbound", "http-h2-stream-io"], defines = ["NEXUS_HTTP_SERVER"], sources = [
     "http/http_h2_server.cppm", "http/http_inbound_helpers.cppm", "http/http_modern_h1.cppm",
     "http/modern_h3_connect_udp.cppm", "http/modern_h3_inbound.cppm", "http/http_modern_inbound.cpp"
 ] }
@@ -124,7 +125,7 @@ vless = ["vless-outbound", "stream-admission", "protocols/vless"]
 grpc-vless-outbound = ["vless-outbound"]
 grpc-vless = ["grpc-vless-outbound", "vless"]
 http-channel-outbound = { implies = ["http-h3-stream-io", "setup-grpc", "net-core/xhttp-client", "net-core/http2-client", "net-core/http3-client-profile", "net-core/http3-datagram", "net-core/http3-stream-table", "net-core/quic-shared-port", "net-core/quic-native-memory"], sources = ["xhttp/xhttp_http1.cppm", "xhttp/xhttp_http3_streams.cppm", "xhttp/xhttp_http3_channel.cppm", "xhttp/xhttp_http1_dial.cppm", "xhttp/xhttp_http1_client.cppm", "xhttp/xhttp_http2_client.cppm", "xhttp/xhttp_http3_client.cppm", "xhttp/xhttp_carrier.cppm", "xhttp/xhttp_http2_pool.cppm", "xhttp/xhttp_stream_client.cppm", "xhttp/http_channel_client.cpp"] }
-http-channel = { implies = ["http-channel-outbound", "stream-admission", "net-core/xhttp", "quic-retry-inbound", "net-core/http2-server", "net-core/quic-tls-server", "net-core/quic-retry"], sources = ["xhttp/xhttp_inbound_types.cppm", "xhttp/xhttp_http1_ingress.cppm", "xhttp/xhttp_http2_server.cppm", "xhttp/xhttp_http3_server.cppm", "xhttp/xhttp_http3_listener.cppm", "xhttp/http_channel_listener.cpp"] }
+http-channel = { implies = ["http-channel-outbound", "stream-admission", "net-core/xhttp", "quic-retry-inbound", "http-h2-stream-io", "net-core/quic-tls-server", "net-core/quic-retry"], sources = ["xhttp/xhttp_inbound_types.cppm", "xhttp/xhttp_http1_ingress.cppm", "xhttp/xhttp_http2_server.cppm", "xhttp/xhttp_http3_server.cppm", "xhttp/xhttp_http3_listener.cppm", "xhttp/http_channel_listener.cpp"] }
 xhttp-vless-outbound = ["http-channel-outbound", "vless-outbound", "protocols/xhttp"]
 xhttp-vless = ["http-channel", "vless", "protocols/xhttp"]
 stream-pool = { implies = ["transport-workers"], sources = ["plugin/plugin_pool.cppm"] }

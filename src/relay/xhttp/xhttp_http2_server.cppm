@@ -18,88 +18,51 @@ import corosio;
 import :types;
 import :session_interface;
 import :xhttp_http1;
+import :http_h2_stream_io;
 import :xhttp_inbound_types;
 
 namespace relay::http_channel {
     using H2Ticket = http2::StreamTicket;
     using H2Session = http2::ServerStreams;
-    struct H2Policy {
-        using Failure = http2::ClientFailure;
-        static auto canceled_failure() noexcept -> Failure { return {http2::ClientError::canceled}; }
-        static auto transport_failure(bool timeout) noexcept -> Failure { return {timeout ? http2::ClientError::timeout : http2::ClientError::transport}; }
-        static auto protocol_failure() noexcept -> Failure { return {http2::ClientError::http2}; }
-        static auto input_complete(H2Session const& session) noexcept -> bool { return session.draining() && session.all_closed(); }
-        static auto finish_after_drain(H2Session const& session) noexcept -> bool { return input_complete(session); }
-        static auto on_stop(H2Session& session, Failure failure) noexcept -> void { session.cancel(failure); }
-        template<class Driver> static auto after_receive(Driver&) noexcept -> void {}
-    };
-    using H2Driver = http2::detail::Driver<Lower, H2Session, H2Policy>;
+    using H2Driver = http_stream::H2ServerDriver<Lower>;
 
     class H2Request {
-        H2Driver& driver_;
+        http_stream::H2ServerStreamIo<Lower> wire_;
         Session& owner_;
-        H2Ticket ticket_;
-        bool responded_ = false;
     public:
-        H2Request(H2Driver& driver, Session& owner, H2Ticket ticket) noexcept : driver_(driver), owner_(owner), ticket_(ticket) {}
-        ~H2Request() {
-            auto state = inspect();
-            driver_.protocol().release(ticket_, !state || !state->local_end || !state->remote_end);
-            driver_.wake();
-        }
-        auto inspect() noexcept -> std::expected<http2::IncomingView, http2::ClientFailure> { return driver_.protocol().inspect(ticket_); }
+        H2Request(H2Driver& driver, Session& owner, H2Ticket ticket) noexcept : wire_(driver, ticket), owner_(owner) {}
+        auto inspect() noexcept { return wire_.inspect(); }
         auto failure() noexcept -> bool { auto state = inspect(); return !state || state->failure.has_value(); }
-        auto wait(Deadline until = {}) { return driver_.wait_change(until); }
-        auto cancel() noexcept -> void { driver_.protocol().release(ticket_); driver_.wake(); }
-        auto respond(std::span<xhttp::Header const> headers,bool stream) -> bool {
-            std::array<http2::FieldView,9> fields;
-            if (headers.size()>fields.size()) return false;
-            std::size_t count=0;
-            for (auto const& [name,value]:headers)
-                fields[count++]={xhttp::view(name),xhttp::view(value)};
-            if (!driver_.protocol().respond(ticket_, std::span(fields).first(count), !stream)) return false;
-            responded_ = true;
-            driver_.wake();
-            return true;
+        auto wait(Deadline until = {}) { return wire_.wait(until); }
+        auto cancel() noexcept -> void { wire_.cancel(); }
+        auto respond(std::span<xhttp::Header const> headers, bool stream) -> bool {
+            std::array<http2::FieldView, 9> fields;
+            if (headers.size() > fields.size()) return false;
+            std::size_t count = 0;
+            for (auto const& [name, value] : headers)
+                fields[count++] = {xhttp::view(name), xhttp::view(value)};
+            return wire_.respond(std::span(fields).first(count), !stream);
         }
         auto read(std::span<std::uint8_t> out, Deadline until = {})
             -> capy::task<std::expected<std::size_t, IoError>> {
             for (;;) {
-                auto result = driver_.protocol().pull(ticket_, out);
+                auto result = wire_.pull(out);
                 if (!result) co_return std::unexpected(IoError::io);
                 if (*result) {
-                    if (**result) { owner_.touched = Clock::now(); driver_.wake(); }
+                    if (**result) owner_.touched = Clock::now();
                     co_return **result;
                 }
-                if (!co_await wait(until)) co_return std::unexpected(until && Clock::now() >= *until ? IoError::timeout : IoError::io);
+                if (!co_await wait(until))
+                    co_return std::unexpected(until && Clock::now() >= *until ? IoError::timeout : IoError::io);
             }
         }
         auto send(std::span<std::uint8_t const> input, Deadline until = {}) -> capy::task<bool> {
-            if (!responded_) co_return false;
-            auto result = driver_.protocol().provide(ticket_, {input, false});
-            if (!result || !*result) co_return false;
-            driver_.wake();
-            for (;;) {
-                auto sent = driver_.protocol().tx_consumed(ticket_);
-                if (!sent) co_return false;
-                if (*sent) { owner_.touched = Clock::now(); co_return true; }
-                if (!co_await wait(until)) co_return false;
-            }
+            if (!co_await wire_.send_raw_chunk(input, false, until)) co_return false;
+            owner_.touched = Clock::now();
+            co_return true;
         }
-        auto wait_sent(Deadline until = {}) -> capy::task<bool> {
-            for (;;) {
-                auto state = inspect();
-                if (!state || state->failure) co_return false;
-                if (state->local_end && driver_.output_drained()) co_return true;
-                if (!co_await wait(until)) co_return false;
-            }
-        }
-        auto close_output(Deadline until = {}) -> capy::task<bool> {
-            auto result = driver_.protocol().provide(ticket_, {{}, true});
-            if (!result || !*result) co_return false;
-            driver_.wake();
-            co_return co_await wait_sent(until);
-        }
+        auto wait_sent(Deadline until = {}) { return wire_.wait_sent(until); }
+        auto close_output(Deadline until = {}) { return wire_.close_output(until); }
     };
 
     // Borrow the physical request until all tasks join. PayloadStream binds

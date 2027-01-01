@@ -7,6 +7,7 @@ import config;
 import :http_stream;
 import :http_h2_connect;
 import :http_h2_server;
+import :http_h2_stream_io;
 import http.header;
 import http.connect;
 import http2.headers;
