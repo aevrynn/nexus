@@ -134,7 +134,7 @@ namespace tuic_test {
         explicit Port(qa::Binding const& b, t::Bytes secret = {})
             : exporter(secret.begin(),secret.end()), binding(b), app(*b.application), tunnel(*b.tunnel) {
             if (exporter.empty()) exporter.resize(32,0x37);
-            connection = app.create(b.configuration,b.server ? NX_INBOUND : NX_OUTBOUND,&port,now);
+            connection = app.create(b.configuration(), b.role,&port,now);
             if (!connection) throw std::runtime_error("TUIC application creation failed");
         }
         Port(Port const&) = delete;

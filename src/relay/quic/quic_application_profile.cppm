@@ -32,6 +32,7 @@ export namespace relay::quic_app {
         std::size_t overhead{};
         bool server{};
 
+        Binding() = default;
         explicit Binding(RoleBinding&& role) noexcept : RoleBinding(std::move(role)) {}
         ~Binding() {
             for (auto& mask : masks) {
