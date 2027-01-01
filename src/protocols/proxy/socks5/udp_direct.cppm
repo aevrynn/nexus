@@ -3,6 +3,8 @@ export import socks5.udp_route;
 export import net.udp_socket;
 import rules;
 import std;
+import capy;
+import corosio;
 import net.udp_dial;
 import platform.socket_options;
 
@@ -23,6 +25,14 @@ export namespace socks5 {
             std::chrono::steady_clock::time_point deadline=std::chrono::steady_clock::time_point::max())
             -> std::expected<void,std::error_code> {
             return socket_.send(udp_endpoint(target),data,deadline);
+        }
+        [[nodiscard]] auto needs_protection(UdpPeer const& peer) const noexcept -> bool {
+            return socket_.needs_protection(udp_endpoint(peer));
+        }
+        [[nodiscard]] auto send_protected(corosio::io_context& ctx,UdpPeer peer,
+            std::span<std::uint8_t const> data,platform::SocketDeadline deadline,
+            net::UdpDialSockets::SendGuard current,void* owner) {
+            return socket_.send_protected(ctx,udp_endpoint(peer),data,deadline,current,owner);
         }
         [[nodiscard]] auto peek(std::span<std::uint8_t> buffer) -> std::expected<std::optional<UdpSocketPacket>,std::error_code> {
             auto packet=socket_.peek(buffer);
@@ -59,6 +69,14 @@ export namespace socks5 {
         auto operator=(UdpDirect const&) -> UdpDirect& = delete;
         [[nodiscard]] auto send(UdpDatagram const& packet,UdpPeer candidate,
             std::chrono::steady_clock::time_point deadline=std::chrono::steady_clock::time_point::max()) -> std::expected<void,UdpDirectError>;
+        [[nodiscard]] auto needs_protection(UdpPeer const& target) const noexcept -> bool {
+            return socket_.needs_protection(target);
+        }
+        // The ingress writer owns the authorization token until completion.
+        [[nodiscard]] auto send_protected(corosio::io_context& ctx,UdpPeer peer,std::span<std::uint8_t const> data,
+            platform::SocketDeadline deadline,net::UdpDialSockets::SendGuard current,void* owner) {
+            return socket_.send_protected(ctx,peer,data,deadline,current,owner);
+        }
         // Selected direct route: still validates the target and commits reply
         // authorization only after the datagram has been sent successfully.
         [[nodiscard]] auto send_selected(UdpDatagram const& packet,UdpPeer candidate,

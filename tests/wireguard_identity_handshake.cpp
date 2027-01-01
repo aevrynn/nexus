@@ -1,25 +1,24 @@
 import std;
-import crypto;
-import wireguard;
-import wireguard.cookie;
-import wireguard.crypto;
-import wireguard.noise;
-import wireguard.session;
-import wireguard.admission;
-import wireguard.initiation;
-import wireguard.identity;
-import wireguard.endpoint;
-import wireguard.registry;
-import wireguard.routing;
+import relay.plugin_keys;
+import plugin.wireguard.packet;
+import plugin.wireguard.cookie;
+import plugin.wireguard.crypto;
+import plugin.wireguard.noise;
+import plugin.wireguard.session;
+import plugin.wireguard.admission;
+import plugin.wireguard.initiation;
+import plugin.wireguard.identity;
+import plugin.wireguard.endpoint;
+import plugin.wireguard.registry;
+import plugin.wireguard.routing;
+
+#include "support/wireguard.hpp"
 
 namespace {
     using namespace wireguard;
     using namespace std::chrono_literals;
-    auto key(unsigned first) -> ::crypto::X25519Private {
-        Key bytes; for (std::size_t i=0;i<32;++i) bytes[i]=static_cast<std::uint8_t>(first+i);
-        auto value=::crypto::X25519Private::from_bytes(bytes); if (!value) std::terminate(); return std::move(*value);
-    }
-    auto public_key(unsigned first) -> Key { auto value=key(first).public_key(); if (!value) std::terminate(); return *value; }
+    using wg_test::key;
+    using wg_test::public_key;
     auto outer(unsigned node,unsigned suffix=0) -> EndpointAddress { return {4,{198,51,100,static_cast<std::uint8_t>(node)},static_cast<std::uint16_t>(10000+node+suffix)}; }
     auto prefix(unsigned node) -> AllowedPrefix { return {4,{10,42,0,static_cast<std::uint8_t>(node)},32}; }
     auto config(unsigned node,unsigned first) -> EndpointConfig {
@@ -27,7 +26,7 @@ namespace {
     }
     auto packet(unsigned node) -> std::array<std::uint8_t,24> { return {0x45,0,0,24,0,0,0,0,64,253,0,0,10,42,0,static_cast<std::uint8_t>(node),10,42,0,1,1,2,3,4}; }
     struct Context {
-        ::crypto::X25519Private local=key(0);
+        wireguard::crypto::X25519Private local=key(0);
         std::expected<IdentityIngress,identity::Failure> ingress=IdentityIngress::create(local);
         PeerRegistry<2> registry;
         PeerKeys<2> peers;
@@ -43,7 +42,9 @@ namespace {
         -> std::expected<identity::Received,identity::Failure> { return context.ingress->receive(wire,outer(node),true,now,context.peers.view()); }
     auto start(Handshake& remote,Clock::time_point,unsigned epoch=1) -> std::optional<std::array<std::uint8_t,initiation_size>> {
         auto timestamp=make_timestamp(epoch,0); if (!timestamp) return {};
-        auto wire=remote.initiate(100+epoch,*timestamp,key(96+epoch)); return wire ? std::optional(*wire) : std::nullopt;
+        auto wire = remote.initiate(100 + epoch, *timestamp, key(96 + epoch));
+        if (!wire || !detail::add_mac1(*wire, public_key(0))) return {};
+        return *wire;
     }
     auto respond(Context& context,PeerHandle peer,Endpoint& endpoint,HandshakeRequest request,Clock::time_point now) -> std::optional<EndpointDatagram> {
         if (!context.registry.sync(peer,endpoint)) return {};
@@ -79,7 +80,7 @@ namespace {
         if (!received || !received->selected) return false;
         auto replay=local_b->receive_selected(std::move(*received->selected),context.peers.view(),now+30ms,context.routes.view(*context.b));
         if (replay || replay.error().protocol!=Error::replay || local_b->status().latest_attempt!=1 || !local_b->status().pending || local_b->status().current) return false;
-        auto data=session->seal(packet(2),now+31ms); if (!data) return false;
+        auto data=wg_test::seal(*session, packet(2),now+31ms); if (!data) return false;
         auto delivered=local_b->receive(*data,outer(2,10),true,now+31ms,false,context.routes.view(*context.b));
         return delivered && delivered->key_confirmed && std::ranges::equal(delivered->packet,packet(2)) && local_b->status().peer==outer(2,10);
     }
@@ -89,7 +90,7 @@ namespace {
         if (!context.b || !context.ingress || !endpoint || !remote) return false;
         auto wire=start(*remote,now); if (!wire) return false;
         auto damaged=*wire; damaged[88]^=1;
-        auto generator=CookieGenerator::create(public_key(0)); if (!generator || !generator->apply(damaged,now)) return false;
+        auto generator=CookieGenerator::create(wg_test::services(), public_key(0)); if (!generator || !generator->apply(damaged,now)) return false;
         auto selected=select(context,damaged,2,now);
         if (!selected || !selected->selected) return false;
         auto refused=endpoint->receive_selected(std::move(*selected->selected),context.peers.view(),now,context.routes.view(*context.b));
@@ -138,7 +139,8 @@ namespace {
         auto opened=OpenedInitiation::open(local_identity,*wire);
         if (!opened || !responder->consume_opened(std::move(*opened),timestamp,now)) return false;
         auto response=responder->respond(7,key(200));
-        if (!response) return false;
+        if (!response || !detail::add_mac1(*response, public_key(32)) ||
+            !detail::check_mac1(wg_test::services(), *response, public_key(32))) return false;
         auto rejected=initiator->consume_response(*response);
         // IKpsk2 mixes PSK in the response, not the incoming initiation.
         return !rejected && rejected.error()==Error::authentication && !initiator->finish(now);

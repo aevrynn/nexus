@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Packages macOS release artifacts:
-#   1. Standalone Core tarball: nexus-<ver>-darwin-<arch>.tar.gz (CLI + C header + launchd + completions)
+#   1. Standalone Core tarball: nexus-<ver>-darwin-<arch>.tar.gz (CLI + plugin SDK + launchd + completions)
 #   2. Nexus.app bundle zip (+ optional dmg on macOS): Nexus-<ver>-darwin-<arch>.app.zip
 #      with SwiftUI app at Contents/MacOS/Nexus and bundled PGO core at Contents/Helpers/nxd.
 #
@@ -55,7 +55,7 @@ write_sha256() {
 
 if [ "$DRY_RUN" -eq 1 ]; then
     echo "[dry-run] stage $PKG_NAME in $OUT_DIR/${PKG_NAME}.tar.gz"
-    echo "[dry-run] include: bin/nxd, include/nexus/core_c_api.h, launchd/org.nexus.core.daemon.plist, completions/*"
+    echo "[dry-run] include: bin/nxd, include/nexus/core_c_api.h, protocol SDK headers and modules, launchd/org.nexus.core.daemon.plist, completions/*"
     if [ -n "$APP_BIN" ]; then
         fw_note=", Contents/Frameworks/libnexus_workspace.dylib"
         if [ -z "$WORKSPACE_LIB" ] && [ -d "$XCFW_PATH" ]; then fw_note=", Contents/Frameworks/NexusCoreC.framework"; fi
@@ -85,7 +85,7 @@ if [ -n "$LIB_PATH" ] && [ -f "$LIB_PATH" ]; then
     mkdir -p "$STAGE/$PKG_NAME/lib"
     install -m 0644 "$LIB_PATH" "$STAGE/$PKG_NAME/lib/"
 fi
-install -m 0644 "$ROOT/include/nexus/core_c_api.h" "$STAGE/$PKG_NAME/include/nexus/core_c_api.h"
+install -m 0644 "$ROOT/include/nexus"/{core_c_api.h,protocol_*.h,protocol_*.hpp,*.cppm} "$STAGE/$PKG_NAME/include/nexus/"
 install -m 0644 "$ROOT/packaging/launchd/org.nexus.core.daemon.plist" "$STAGE/$PKG_NAME/launchd/org.nexus.core.daemon.plist"
 install -m 0644 "$ROOT/packaging/completions/nxd.bash" "$STAGE/$PKG_NAME/completions/nxd.bash"
 install -m 0644 "$ROOT/packaging/completions/_nxd" "$STAGE/$PKG_NAME/completions/_nxd"

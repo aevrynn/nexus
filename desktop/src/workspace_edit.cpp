@@ -384,6 +384,8 @@ namespace desktop_ui_helpers {
             if (dst.extra.wg_reserved != src.extra.wg_reserved) p0.reserved = dst.extra.wg_reserved;
         }
         dst.extra.snell_obfs_uri = src.extra.snell_obfs_uri;
+        dst.extra.snell_reuse = src.extra.snell_reuse;
+        dst.extra.snell_udp = src.extra.snell_udp;
         dst.extra.l3_idle_timeout_s = src.extra.l3_idle_timeout_s;
         dst.extra.masque_disable_version_fallback = src.extra.masque_disable_version_fallback;
         if (dst.extra.ovpn_cipher == src.extra.ovpn_cipher) dst.extra.ovpn_data_ciphers = src.extra.ovpn_data_ciphers;

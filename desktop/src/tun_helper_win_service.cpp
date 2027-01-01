@@ -22,21 +22,19 @@ import std;
 import platform.core_shutdown;
 import :staging;
 import desktop.win_utf;
+import desktop.tun_protocols_win;
 import platform.windows_service_wait;
 
 namespace {
     using desktop::tun_stage::cleanup_win_stage_dir;
-    using desktop::tun_stage::ensure_privileged_stage_dir;
     using desktop::tun_stage::is_reparse_point_win;
     using desktop::tun_stage::load_pinned_config_from_hklm;
     using desktop::tun_stage::resolve_win_stage_dir;
     using desktop::tun_stage::save_pinned_config_to_hklm;
-    using desktop::tun_stage::stage_file_atomic_win;
     using desktop::tun_stage::stage_win_runtime_config;
-    using desktop::tun_stage::verify_privileged_owner_win;
     using desktop::tun_stage::wipe_win_runtime_dir;
     using desktop::TunHelperCommand;
-    using desktop::TunHelperPinnedConfig;
+    using desktop::tun_stage::WinPinnedConfig;
     using desktop::TunHelperReply;
     using desktop::win_detail::quote_win_arg;
     using desktop::win_detail::utf8_to_wide;
@@ -48,27 +46,36 @@ namespace {
         return (!ec && !c.empty()) ? c : p;
     }
 
+    auto helper_directory() -> std::filesystem::path {
+        std::wstring self(32768,L'\0');
+        auto len=::GetModuleFileNameW(nullptr,self.data(),static_cast<DWORD>(self.size()));
+        if (!len || len>=self.size()) return {};
+        self.resize(len);
+        auto path=std::filesystem::path(self);
+        if (is_reparse_point_win(path) || is_reparse_point_win(path.parent_path())) return {};
+        path=canonical_path(path);
+        if (path.filename()!=L"nexus-tun-helper.exe" || !path.is_absolute()) return {};
+        return path.parent_path();
+    }
+
     auto cmd_install(std::vector<std::wstring> const& args) -> int {
         std::filesystem::path bin, cfg, wd;
-        std::string owner_sid;
+        std::string owner_sid,runtime_sha;
         for (std::size_t i = 2; i + 1 < args.size(); i += 2) {
             if (args[i] == L"--binary") bin = args[i + 1];
             else if (args[i] == L"--config") cfg = args[i + 1];
             else if (args[i] == L"--workdir") wd = args[i + 1];
+            else if (args[i] == L"--runtime-sha256") runtime_sha=wide_to_utf8(args[i+1]);
             else if (args[i] == L"--owner-sid") owner_sid = wide_to_utf8(args[i + 1]);
         }
         if (bin.empty() || cfg.empty() || !desktop::validate_windows_sid(owner_sid)) return 2;
-        bin = canonical_path(bin);
+        auto const source=helper_directory();
+        if (source.empty() || !desktop::win_runtime::bundled_core(source/L"nexus-tun-helper.exe",bin)) return 3;
+        bin=source/L"nxd.exe";
+        auto const files=desktop::win_runtime::inspect(source);
+        if (!files || files->digest!=runtime_sha) return 3;
         cfg = canonical_path(cfg);
         wd = wd.empty() ? cfg.parent_path() : canonical_path(wd);
-
-        auto digest = desktop::sha256_file(bin);
-        if (!digest) return 3;
-
-        wchar_t self_buf[MAX_PATH]{};
-        DWORD len = ::GetModuleFileNameW(nullptr, self_buf, MAX_PATH);
-        if (len == 0 || len >= MAX_PATH) return 5;
-        auto self_canon = canonical_path(std::filesystem::path(self_buf));
 
         auto svc_name = utf8_to_wide(desktop::kWinTunHelperServiceName);
         SC_HANDLE scm = ::OpenSCManagerW(nullptr, nullptr, SC_MANAGER_ALL_ACCESS);
@@ -84,43 +91,17 @@ namespace {
         auto const stage_dir = resolve_win_stage_dir();
         auto const staged_helper = stage_dir / L"nexus-tun-helper.exe";
         auto const staged_core = stage_dir / L"nxd.exe";
-        if (!ensure_privileged_stage_dir(stage_dir) ||
-            !stage_file_atomic_win(self_canon, staged_helper) ||
-            !stage_file_atomic_win(bin, staged_core)) {
+        if (!desktop::tun_stage::stage_runtime(source,stage_dir,*files)) {
             if (existing) ::CloseServiceHandle(existing);
             ::CloseServiceHandle(scm);
             return 9;
         }
-        std::string wintun_sha;
-        std::error_code wintun_ec;
-        if (auto wintun_src = bin.parent_path() / L"wintun.dll"; std::filesystem::is_regular_file(wintun_src, wintun_ec)) {
-            auto const staged_wintun = stage_dir / L"wintun.dll";
-            auto src_wintun_sha = desktop::sha256_file(wintun_src);
-            if (!src_wintun_sha || !stage_file_atomic_win(wintun_src, staged_wintun)) {
-                if (existing) ::CloseServiceHandle(existing);
-                ::CloseServiceHandle(scm);
-                return 10;
-            }
-            auto dst_wintun_sha = desktop::sha256_file(staged_wintun);
-            if (!dst_wintun_sha || *dst_wintun_sha != *src_wintun_sha) {
-                if (existing) ::CloseServiceHandle(existing);
-                ::CloseServiceHandle(scm);
-                return 10;
-            }
-            wintun_sha = std::move(*dst_wintun_sha);
-        }
-        auto staged_sha = desktop::sha256_file(staged_core);
-        if (!staged_sha || *staged_sha != *digest) {
-            if (existing) ::CloseServiceHandle(existing);
-            ::CloseServiceHandle(scm);
-            return 11;
-        }
-
-        TunHelperPinnedConfig pinned{
-            wide_to_utf8(bin.wstring()), *digest, wide_to_utf8(cfg.wstring()),
-            wide_to_utf8(wd.wstring()), owner_sid, wide_to_utf8(staged_core.wstring()),
-            std::move(wintun_sha),
-        };
+        auto wintun=files->files.find("wintun.dll");
+        WinPinnedConfig pinned{{
+            wide_to_utf8(bin.wstring()),files->files.at("nxd.exe"),wide_to_utf8(cfg.wstring()),
+            wide_to_utf8(wd.wstring()),owner_sid,wide_to_utf8(staged_core.wstring()),
+            wintun==files->files.end() ? std::string{} : wintun->second,
+        },files->digest};
         if (!save_pinned_config_to_hklm(pinned)) {
             if (existing) ::CloseServiceHandle(existing);
             ::CloseServiceHandle(scm);
@@ -209,30 +190,13 @@ namespace {
             return {true, false, 0, "STOPPED"};
         }
 
-        auto start(TunHelperPinnedConfig const& cfg) -> TunHelperReply {
+        auto start(WinPinnedConfig const& cfg) -> TunHelperReply {
             std::scoped_lock lk(mu);
             if (refresh_locked()) return {true, true, pid, "RUNNING"};
             auto bin_path = std::filesystem::path(utf8_to_wide(cfg.staged_binary));
-            if (bin_path.empty() || is_reparse_point_win(bin_path)) return {false, false, 0, "invalid staged core binary"};
-            if (!verify_privileged_owner_win(bin_path.parent_path()) || !verify_privileged_owner_win(bin_path)) {
-                return {false, false, 0, "staged core binary failed SYSTEM/Administrators ownership check"};
-            }
-            auto actual_sha = desktop::sha256_file(bin_path);
-            if (!actual_sha) return {false, false, 0, actual_sha.error()};
-            if (*actual_sha != cfg.sha256) return {false, false, 0, "core binary SHA-256 mismatch; re-authorize TUN"};
-
-            auto const staged_wintun = bin_path.parent_path() / L"wintun.dll";
-            std::error_code wt_ec;
-            bool const wintun_present = std::filesystem::exists(staged_wintun, wt_ec) && !wt_ec;
-            if (wintun_present || !cfg.wintun_sha256.empty()) {
-                if (!wintun_present || cfg.wintun_sha256.empty() || is_reparse_point_win(staged_wintun) ||
-                    !verify_privileged_owner_win(staged_wintun)) {
-                    return {false, false, 0, "staged wintun.dll failed integrity check; re-authorize TUN"};
-                }
-                auto wt_sha = desktop::sha256_file(staged_wintun);
-                if (!wt_sha || *wt_sha != cfg.wintun_sha256) {
-                    return {false, false, 0, "staged wintun.dll SHA-256 mismatch; re-authorize TUN"};
-                }
+            if (bin_path!=resolve_win_stage_dir()/L"nxd.exe" ||
+                !desktop::tun_stage::verify_runtime(bin_path.parent_path(),cfg.runtime_sha)) {
+                return {false,false,0,"staged core or DLL inventory changed, re-authorize TUN"};
             }
 
             auto staged_cfg = stage_win_runtime_config(cfg);
@@ -342,7 +306,7 @@ namespace {
         return done && n == len;
     }
 
-    auto handle_pipe_client(HANDLE pipe, TunHelperPinnedConfig const& cfg) -> void {
+    auto handle_pipe_client(HANDLE pipe, WinPinnedConfig const& cfg) -> void {
         std::string req;
         char buf[desktop::kTunHelperMaxRequestBytes + 2]{};
         if (DWORD read_n = read_overlapped_timeout(pipe, buf, static_cast<DWORD>(sizeof(buf) - 1), 3000); read_n > 0) {
@@ -459,6 +423,11 @@ namespace desktop {
         for (int i = 0; i < argc; ++i) args.emplace_back(wargv[i]);
         ::LocalFree(wargv);
 
+        // Read-only package validation. No SCM, registry or staging writes.
+        if (args.size()==3 && args[1]==L"--verify-runtime") {
+            auto files=win_runtime::inspect(helper_directory());
+            return files && files->digest==wide_to_utf8(args[2]) ? 0 : 3;
+        }
         if (args[1] == L"--install") return cmd_install(args);
         if (args[1] == L"--uninstall") return cmd_uninstall();
         if (args[1] == L"--service") {

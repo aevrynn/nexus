@@ -1,14 +1,30 @@
+#include "../include/nexus/protocol_multiplex.h"
 import std;
 import config;
+import config.kdl_common;
+import glaze;
 import crypto;
 import rules;
-import ssh.wire;
-import ssh.crypto;
+import plugin.ssh.wire;
+import plugin.ssh.keys;
+import plugin.ssh.cipher;
+import plugin.ssh.kex;
+import encoding.base64;
+import relay.plugin;
 import platform.os_fs;
 import control_api.types;
+#include "support/ssh_key_fixture.hpp"
 
 namespace {
     int failures = 0;
+
+    auto ssh_field(config::PluginSpec const& spec, std::string_view name, std::string_view expected) -> bool {
+        if (spec.library != "builtin:ssh" || !spec.options.empty()) return false;
+        auto nodes = spec.structured_options.nodes();
+        auto it = std::ranges::find(nodes, name, &config::kdl::Node::name);
+        auto value = it != nodes.end() ? config::kdl::scalar(*it) : nullptr;
+        return value && *value == expected;
+    }
 
     auto expect(bool cond, std::string_view msg) -> void {
         if (!cond) {
@@ -17,77 +33,44 @@ namespace {
         }
     }
 
-    auto b64_encode(std::span<std::uint8_t const> in) -> std::string {
-        static constexpr char kTab[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        std::string out;
-        for (std::size_t i = 0; i < in.size(); i += 3) {
-            std::uint32_t v = std::uint32_t(in[i]) << 16;
-            if (i + 1 < in.size()) v |= std::uint32_t(in[i + 1]) << 8;
-            if (i + 2 < in.size()) v |= std::uint32_t(in[i + 2]);
-            out.push_back(kTab[(v >> 18) & 63]);
-            out.push_back(kTab[(v >> 12) & 63]);
-            out.push_back(i + 1 < in.size() ? kTab[(v >> 6) & 63] : '=');
-            out.push_back(i + 2 < in.size() ? kTab[v & 63] : '=');
-        }
-        return out;
-    }
-
-    auto make_rfc8032_tv1_openssh_pem() -> std::string {
-        // RFC 8032 §7.1 Test Vector 1 (public mathematical test vector, not a production key).
-        static constexpr std::array<std::uint8_t, 32> seed{
-            0x9d, 0x61, 0xb1, 0x9d, 0xef, 0xfd, 0x5a, 0x60, 0xba, 0x84, 0x4a, 0xf4, 0x92, 0xec, 0x2c, 0xc4,
-            0x44, 0x49, 0xc5, 0x69, 0x7b, 0x32, 0x69, 0x19, 0x70, 0x3b, 0xac, 0x03, 0x1c, 0xae, 0x7f, 0x60
-        };
-        static constexpr std::array<std::uint8_t, 32> pub{
-            0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7, 0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64, 0x07, 0x3a,
-            0x0e, 0xe1, 0x72, 0xf3, 0xda, 0xa6, 0x23, 0x25, 0xaf, 0x02, 0x1a, 0x68, 0xf7, 0x07, 0x51, 0x1a
-        };
-        std::array<std::uint8_t, 64> sk64{};
-        std::ranges::copy(seed, sk64.begin());
-        std::ranges::copy(pub, sk64.begin() + 32);
-        ssh::Writer pub_w;
-        pub_w.string("ssh-ed25519").string(pub);
-        ssh::Writer priv_w;
-        priv_w.u32(0x11223344u).u32(0x11223344u).string("ssh-ed25519").string(pub).string(sk64).string("tv1");
-        for (std::uint8_t pad = 1; priv_w.buf.size() % 8 != 0; ++pad) priv_w.byte(pad);
-        ssh::Writer root;
-        for (char c : std::string_view("openssh-key-v1\0", 15)) root.byte(static_cast<std::uint8_t>(c));
-        root.string("none").string("none").string("").u32(1).string(pub_w.buf).string(priv_w.buf);
-        return "-----BEGIN OPENSSH PRIVATE KEY-----\n" + b64_encode(root.buf) + "\n-----END OPENSSH PRIVATE KEY-----\n";
-    }
-
     auto test_wire_and_pins() -> void {
         ssh::Writer w;
-        w.byte(ssh::kMsgKexInit).boolean(true).u32(0x12345678u).string("hello");
+        w.message(ssh::Message::kexinit).byte(1).u32(0x12345678u).string("hello");
         ssh::Reader r{w.buf};
         auto b = r.byte();
-        auto bl = r.boolean();
+        auto bl = r.byte();
         auto u = r.u32();
         auto s = r.text();
-        expect(b && *b == ssh::kMsgKexInit && bl && *bl && u && *u == 0x12345678u && s && *s == "hello" && r.empty(),
+        expect(b && *b == std::to_underlying(ssh::Message::kexinit) && bl && *bl && u && *u == 0x12345678u && s && *s == "hello" && r.empty(),
             "150A: SSH wire codec roundtrip");
         expect(!r.byte().has_value(), "150A: Reader rejects truncated read");
 
-        ssh::KexInit ki{};
-        ki.cookie[0] = 0x5a;
-        ki.kex_algorithms = "curve25519-sha256";
-        ki.server_host_key_algorithms = "ssh-ed25519";
-        ki.enc_c2s = ki.enc_s2c = "chacha20-poly1305@openssh.com";
-        auto raw_ki = ssh::encode_kexinit(ki);
-        auto dec_ki = ssh::decode_kexinit(raw_ki);
-        expect(dec_ki && dec_ki->cookie[0] == 0x5a && dec_ki->kex_algorithms == "curve25519-sha256" &&
-               ssh::list_contains(dec_ki->enc_c2s, "chacha20-poly1305@openssh.com"),
-            "150A: KEXINIT encode/decode roundtrip");
+        constexpr std::string_view cipher = "chacha20-poly1305@openssh.com";
+        ssh::KeyExchange exchange;
+        auto packet = exchange.offer(cipher, false);
+        expect(packet && exchange.negotiate(cipher, *packet) && !exchange.strict(),
+            "150A: KEXINIT encode and negotiate");
+        expect(packet && !exchange.negotiate("aes128-gcm@openssh.com", *packet),
+            "150A: KEXINIT rejects incompatible cipher");
+        if (packet) {
+            auto truncated = packet->first(packet->size() - 1);
+            expect(!exchange.negotiate(cipher, truncated), "KEXINIT missing reserved byte");
+        }
 
-        auto pin_b64 = ssh::parse_host_key_sha256("SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU");
+        auto pin_b64 = ssh::parse_pin("SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU");
         expect(pin_b64.has_value() && (*pin_b64)[0] == 0xe3 && (*pin_b64)[31] == 0x55, "150A: parse SHA256 base64 pin");
-        expect(!ssh::parse_host_key_sha256("SHA256:invalid").has_value(), "150A: reject short pin");
-        expect(!ssh::parse_host_key_sha256("").has_value(), "150A: reject empty pin");
+        expect(!ssh::parse_pin("SHA256:invalid").has_value(), "150A: reject short pin");
+        expect(!ssh::parse_pin("").has_value(), "150A: reject empty pin");
 
+        auto key_length = [](ssh::CipherKind kind) {
+            ssh::DirectionKeys keys;
+            keys.cipher = kind;
+            return keys.key_bytes();
+        };
         expect(ssh::parse_cipher_kind("chacha20-poly1305@openssh.com") == ssh::CipherKind::chacha20_poly1305 &&
-               ssh::cipher_key_bytes(ssh::CipherKind::chacha20_poly1305) == 64 &&
-               ssh::cipher_key_bytes(ssh::CipherKind::aes256_gcm) == 32 &&
-               ssh::cipher_key_bytes(ssh::CipherKind::aes128_gcm) == 16 &&
+               key_length(ssh::CipherKind::chacha20_poly1305) == 64 &&
+               key_length(ssh::CipherKind::aes256_gcm) == 32 &&
+               key_length(ssh::CipherKind::aes128_gcm) == 16 &&
                !ssh::parse_cipher_kind("aes256-ctr").has_value(),
             "150A: cipher table & key lengths");
     }
@@ -97,62 +80,103 @@ namespace {
         std::ranges::fill(secret, std::uint8_t{0x42});
         std::array<std::uint8_t, 4> kex_c{20, 1, 2, 3}, kex_s{20, 4, 5, 6};
         std::array<std::uint8_t, 32> qc{}, qs{}, hblob{};
-        auto h1 = ssh::compute_exchange_hash(ssh::kClientVersion, "SSH-2.0-OpenSSH_10.0", kex_c, kex_s, hblob, qc, qs, secret);
-        auto h2 = ssh::compute_exchange_hash(ssh::kClientVersion, "SSH-2.0-OpenSSH_10.0", kex_c, kex_s, hblob, qc, qs, secret);
-        expect(h1 && h2 && *h1 == *h2, "150A: exchange hash determinism");
+        ssh::Writer transcript;
+        transcript.string("SSH-2.0-Nexus_0.1").string("SSH-2.0-OpenSSH_10.0").string(kex_c)
+                  .string(kex_s).string(hblob).string(qc).string(qs).mpint(secret);
+        auto hash = ssh::sha256(transcript.buf);
+        auto reference = crypto::digest(crypto::Hash::sha256, transcript.buf);
+        expect(reference && std::ranges::equal(*reference, hash), "150A: exchange transcript digest");
 
         for (auto kind : {ssh::CipherKind::chacha20_poly1305, ssh::CipherKind::aes256_gcm, ssh::CipherKind::aes128_gcm}) {
-            auto key = ssh::derive_key(secret, *h1, 'C', *h1, ssh::cipher_key_bytes(kind));
-            auto iv = ssh::derive_key(secret, *h1, 'A', *h1, ssh::cipher_iv_bytes(kind));
-            expect(key && iv, "150A: KDF key/iv");
+            auto keys = [&]() { return ssh_test::direction(kind, secret, hash, hash, true); };
             ssh::PacketCipher enc, dec;
-            expect(enc.activate(kind, *key, *iv) && dec.activate(kind, *key, *iv), "150A: activate cipher");
-
+            expect(enc.activate(keys(), true) && dec.activate(keys(), true), "150A: activate cipher");
+            ssh::Buffer packet;
             for (std::uint32_t seq = 0; seq < 3; ++seq) {
-                std::vector<std::uint8_t> payload(64 + seq * 17, static_cast<std::uint8_t>(0x30 + seq));
-                auto pkt = enc.encrypt(seq, payload);
-                expect(pkt.has_value() && pkt->size() > payload.size(), "150A: AEAD encrypt");
-                auto hdr = std::span<std::uint8_t const, 4>(pkt->data(), 4);
-                auto body_len = dec.decrypt_length(seq, hdr);
-                expect(body_len && *body_len + dec.tag_bytes() + 4 == pkt->size(), "150A: AEAD length");
-                auto plain = dec.decrypt_body(seq, hdr, std::span(*pkt).subspan(4));
-                expect(plain && *plain == payload, "150A: AEAD decrypt roundtrip");
-
-                auto tampered = *pkt;
+                ssh::Buffer payload(64 + seq * 17, static_cast<std::uint8_t>(0x30 + seq));
+                auto peer = seq == 0 ? std::nullopt : std::optional<std::uint32_t>{seq - 1};
+                auto encrypted = enc.seal(packet, payload, peer);
+                expect(encrypted && packet.size() > payload.size(), "150A: AEAD encrypt");
+                if (!encrypted) break;
+                if (!seq) {
+                    auto remaining = (std::size_t{1} << 30) - payload.size();
+                    expect(!enc.needs_rekey(remaining) && enc.needs_rekey(remaining + 1),
+                           "150A: rekey before crossing the 1 GiB boundary");
+                }
+                auto length = dec.length(std::span(packet).first<4>());
+                expect(length && *length == packet.size(), "150A: AEAD length");
+                auto tampered = packet;
                 tampered.back() ^= 0x01;
-                expect(!dec.decrypt_body(seq, std::span<std::uint8_t const, 4>(tampered.data(), 4),
-                    std::span(tampered).subspan(4)).has_value(), "150A: AEAD rejects tampered tag");
+                expect(!dec.open(tampered), "150A: reject tampered tag at the correct sequence number");
+                auto plain = dec.open(packet);
+                if (peer) {
+                    ssh::Writer frame;
+                    frame.message(ssh::Message::data).u32(*peer).string(payload);
+                    expect(plain && std::ranges::equal(*plain, frame.buf), "150A: direct channel packet bytes");
+                } else expect(plain && std::ranges::equal(*plain, payload), "150A: AEAD decrypt roundtrip");
             }
         }
 
-        auto pk = ssh::PrivateKey::parse(make_rfc8032_tv1_openssh_pem());
-        expect(pk.has_value() && pk->algorithm() == "ssh-ed25519", "150A: parse Ed25519 OpenSSH key");
-        if (pk) {
-            auto sig = pk->sign(*h1);
-            expect(sig.has_value(), "150A: sign exchange hash with Ed25519");
-            auto fp_vec = crypto::digest(crypto::Hash::sha256, pk->public_key_blob());
-            expect(fp_vec && fp_vec->size() == 32, "150A: sha256 public key blob");
-            std::array<std::uint8_t, 32> fp_arr{};
-            if (fp_vec && fp_vec->size() == 32) std::ranges::copy(*fp_vec, fp_arr.begin());
-            auto pin_str = ssh::format_host_key_sha256(fp_arr);
-            auto pin = ssh::parse_host_key_sha256(pin_str);
-            expect(pin.has_value() && sig && ssh::verify_host_key(pk->public_key_blob(), std::span{&*pin, 1}, *h1, *sig).has_value(),
-                "150A: verify_host_key with matching pin and signature");
-            if (pin && sig) {
-                auto wrong_pin = *pin;
-                wrong_pin[0] ^= 0xff;
-                expect(!ssh::verify_host_key(pk->public_key_blob(), std::span{&wrong_pin, 1}, *h1, *sig).has_value(),
-                    "150A: reject mismatched host-key-sha256 pin");
-                auto bad_sig = *sig;
-                bad_sig.back() ^= 0xff;
-                expect(!ssh::verify_host_key(pk->public_key_blob(), std::span{&*pin, 1}, *h1, bad_sig).has_value(),
-                    "150A: reject corrupted host key signature");
+        // RFC 4253 retains the connection sequence across a non-strict
+        // rekey. Its per-key packet count restarts independently.
+        {
+            auto keys = [&] {
+                return ssh_test::direction(ssh::CipherKind::chacha20_poly1305, secret, hash, hash, true);
+            };
+            constexpr auto sequence = (1u << 30) + 42u;
+            ssh::PacketCipher enc(sequence), dec(sequence), reset(sequence);
+            ssh::Buffer packet;
+            auto payload = ssh::bytes_of("after rekey");
+            bool active = enc.activate(keys(), false) && dec.activate(keys(), false) && reset.activate(keys(), true);
+            expect(active && !enc.needs_rekey() && enc.seal(packet, payload), "non-strict rekey above 2^30");
+            if (packet.size() >= 20) {
+                auto copy = packet;
+                expect(!reset.open(copy), "strict rekey resets the nonce sequence");
+                auto data = dec.open(packet);
+                expect(data && std::ranges::equal(*data, payload), "non-strict high sequence roundtrip");
             }
         }
+
+        auto pk = ssh::PrivateKey::parse(ssh_test::ed25519_pem(1));
+        expect(pk && pk->algorithm() == "ssh-ed25519", "150A: parse Ed25519 OpenSSH key");
+        if (!pk) return;
+        auto sig = pk->sign(hash);
+        expect(sig.has_value(), "150A: sign exchange hash with Ed25519");
+        auto fingerprint = ssh::sha256(pk->pub_blob);
+        auto pin = ssh::parse_pin("SHA256:" + encoding::encode_base64(fingerprint, false, false));
+        expect(pin && *pin == fingerprint, "150A: OpenSSH fingerprint roundtrip");
+        if (!pin || !sig) return;
+        auto verify = [&](ssh::Fingerprint const& candidate, ssh::Bytes signature, std::string_view algorithm) {
+            return ssh::verify_host_key(pk->pub_blob, std::span{&candidate, 1}, hash, signature, algorithm).has_value();
+        };
+        expect(verify(*pin, *sig, pk->algorithm()), "150A: matching pin and signature");
+        auto wrong_pin = *pin;
+        wrong_pin[0] ^= 0xff;
+        expect(!verify(wrong_pin, *sig, pk->algorithm()), "150A: reject mismatched pin");
+        expect(!verify(*pin, *sig, "rsa-sha2-256"), "150A: reject mismatched host algorithm");
+        sig->back() ^= 0xff;
+        expect(!verify(*pin, *sig, pk->algorithm()), "150A: reject corrupted host signature");
     }
 
     auto test_kdl_ssh_outbound() -> void {
-        auto ok = config::parse_kdl(R"(
+        auto dir = std::filesystem::temp_directory_path() /
+            std::format("nexus-ssh-options-{}", std::chrono::steady_clock::now().time_since_epoch().count());
+        std::filesystem::create_directories(dir);
+        struct Cleanup {
+            std::filesystem::path const& directory;
+            ~Cleanup() { std::error_code ec; std::filesystem::remove_all(directory, ec); }
+        } cleanup{dir};
+        auto file = (dir / "key").string();
+        { std::ofstream output(file); output << ssh_test::ed25519_pem(1); }
+        auto load = [&](std::string document) -> std::expected<relay::plugin::Handle, std::string> {
+            if (auto pos = document.find("/tmp/p"); pos != document.npos) document.replace(pos, 6, file);
+            auto cfg = config::parse_kdl(document);
+            if (!cfg) return std::unexpected(std::move(cfg.error()));
+            if (cfg->tcp_proxy_outbounds.size() != 1 || !cfg->tcp_proxy_outbounds[0].config.plugin)
+                return std::unexpected("missing plugin configuration");
+            return relay::plugin::load(*cfg->tcp_proxy_outbounds[0].config.plugin, false, false);
+        };
+        std::string document = R"(
             dns { servers { server "boot" type="udp" host="1.1.1.1" port=53; }; final "boot"; }
             inbounds { inbound "local" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
             outbounds {
@@ -171,40 +195,47 @@ namespace {
                 outbound "pool" type="selector" { member "jump"; selected "jump"; }
             }
             routing { final "pool"; }
-        )");
-        expect(ok.has_value() && ok->ssh_outbounds.size() == 1 &&
-               ok->ssh_outbounds[0].config.user == "alice" &&
-               ok->ssh_outbounds[0].config.port == 2222 &&
-               ok->ssh_outbounds[0].config.max_sessions == 8 &&
-               ok->ssh_outbounds[0].config.bootstrap_index == 0 &&
-               ok->ssh_outbounds[0].config.detour_index == 0,
-            ok ? "150B: unexpected parsed ssh outbound field" : ("150B: parse valid ssh KDL failed: " + ok.error()));
+        )";
+        constexpr std::string_view marker = "/etc/nexus/id_ed25519";
+        document.replace(document.find(marker), marker.size(), file);
+        auto ok = config::parse_kdl(document);
+        expect(ok && ok->tcp_proxy_outbounds.size() == 1, "150B: parse valid SSH KDL");
+        if (ok && ok->tcp_proxy_outbounds.size() == 1) {
+            auto const& out = ok->tcp_proxy_outbounds.front().config;
+            expect(out.plugin && ssh_field(*out.plugin, "user", "alice") &&
+                   out.port == 2222 && out.bootstrap_index == 0 && out.detour_index == 0,
+                   "150B: preserve SSH options and resolve the carrier");
+        }
+        auto loaded = load(document);
+        expect(loaded && (*loaded)->multiplex && (*loaded)->limits.max_sessions == 8 &&
+               (*loaded)->limits.max_streams == ssh::max_channels,
+               loaded ? "150B: SSH configured pool limits" : loaded.error());
 
-        expect(!config::parse_kdl(R"(
+        expect(!load(R"(
             inbounds { inbound "local" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
             outbounds { outbound "jump" type="ssh" { server host="127.0.0.1" port=22; user "a"; password-file "/tmp/p"; }; }
             routing { final "jump"; }
         )").has_value(), "150B: reject missing host-key-sha256");
 
-        expect(!config::parse_kdl(R"(
+        expect(!load(R"(
             inbounds { inbound "local" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
             outbounds { outbound "jump" type="ssh" { server host="127.0.0.1" port=22; user "a"; host-key-sha256 "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"; }; }
             routing { final "jump"; }
         )").has_value(), "150B: reject ssh outbound without password-file or private-key-file");
 
-        expect(!config::parse_kdl(R"(
+        expect(!load(R"(
             inbounds { inbound "local" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
             outbounds { outbound "jump" type="ssh" { server host="127.0.0.1" port=22; user "a"; password-file "rel/pw"; host-key-sha256 "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"; }; }
             routing { final "jump"; }
         )").has_value(), "150B: reject relative password-file");
 
-        expect(!config::parse_kdl(R"(
+        expect(!load(R"(
             inbounds { inbound "local" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
             outbounds { outbound "jump" type="ssh" { server host="127.0.0.1" port=22; user "a"; password-file "/tmp/p"; cipher "aes256-ctr"; host-key-sha256 "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"; }; }
             routing { final "jump"; }
         )").has_value(), "150B: reject legacy non-AEAD cipher");
 
-        expect(!config::parse_kdl(R"(
+        expect(!load(R"(
             inbounds { inbound "local" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
             outbounds { outbound "jump" type="ssh" { server host="127.0.0.1" port=22; user "a"; password-file "/tmp/p"; host-key-sha256 "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"; }; }
             routing { rule domain="example.com" network="udp" action="jump"; final "jump"; }
@@ -212,7 +243,7 @@ namespace {
 
         // Wave 8: SSH randomized banner, passphrase-file & client-version KDL, unbounded optimistic-cache-seconds,
         // VLESS per-user flow, REALITY+WS/gRPC combos, http-clients default max-redirects=10, and split TCP/UDP url-test!
-        auto banner = ssh::random_client_version();
+        auto banner = ssh::client_banner();
         expect(banner.starts_with("SSH-2.0-OpenSSH_"), "Wave8: randomized OpenSSH client banner");
         auto ssh_ext = config::parse_kdl(R"(
             inbounds { inbound "local" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
@@ -242,8 +273,10 @@ namespace {
         )");
         expect(ssh_ext.has_value(), ssh_ext ? "" : ("Wave8 KDL failed: " + ssh_ext.error()));
         if (ssh_ext) {
-            expect(ssh_ext->ssh_outbounds[0].config.private_key_passphrase_file == "/tmp/id_rsa.pass" &&
-                   ssh_ext->ssh_outbounds[0].config.client_version == "SSH-2.0-OpenSSH_9.6", "Wave8: SSH fields parsed");
+            expect(ssh_ext->tcp_proxy_outbounds.size() == 1 && ssh_ext->tcp_proxy_outbounds[0].config.plugin &&
+                   ssh_field(*ssh_ext->tcp_proxy_outbounds[0].config.plugin, "private-key-passphrase-file", "/tmp/id_rsa.pass") &&
+                   ssh_field(*ssh_ext->tcp_proxy_outbounds[0].config.plugin, "client-version", "SSH-2.0-OpenSSH_9.6"),
+                   "Wave8: SSH fields preserved for trusted plugin configuration");
             expect(ssh_ext->dns && ssh_ext->dns->optimistic_cache_seconds == 10000000u, "Wave8: >30d optimistic-cache accepted");
             expect(ssh_ext->http_clients.size() == 1 && ssh_ext->http_clients[0].max_redirects == 10u,
                    "Wave8: http-clients default max-redirects=10");

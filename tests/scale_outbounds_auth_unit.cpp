@@ -1,31 +1,41 @@
-// Wave 37 Track 1 scale & correctness regression tests:
-// 1. >= 512 outbounds & selector groups (O(1) transparent index, hot reselect, relay::Server registration > 256)
-// 2. >= 128 multi-user inbound configs & O(1) zero-alloc constant-time auth tables (VLESS, Trojan, AnyTLS, SS2022, Hy2, Naive, TUIC)
-// 3. Artificial config caps removed: http-clients (>16), headers (>16), use-providers (>64), probe-expected-status (>16),
-//    probe-concurrency (>16), provider include/exclude regex (>256B) & tag-prefix (>32B), cors-allow-origin (>32),
-//    mux max-connections (>64), tcp-splice-pipes (>256), WS batch items (>16), Tailscale advertise-routes (>64) & packet_filter (>512).
+// Scale regressions for selectors, per-user authentication, provider limits,
+// WebSocket batches, route advertisement and packet-filter rules.
 #include <csignal>
 
+#include "../include/nexus/protocol_plugin.h"
+#include "../include/nexus/protocol_http.h"
+#include "../include/nexus/protocol_listener.h"
+#include "../include/nexus/protocol_keyed.h"
+#include "../include/nexus/protocol_multiplex.h"
+#include "../include/nexus/protocol_admission.h"
 import std;
 import config;
 import provider;
 import relay;
 import rules;
 import cli.proxy_selector_state;
-import vless;
-import trojan;
-import trojan.auth;
-import anytls;
-import anytls.auth;
-import shadowsocks.identity;
-import shadowsocks.corosio_server;
-import shadowsocks.replay;
-import hysteria2.credential;
-import naive.padding;
-import tuic.stream_input;
+import plugin.vless.wire;
+import plugin.vless.options;
+import plugin.vless.session;
+import plugin.anytls.config;
+import plugin.shadowsocks.crypto;
+import plugin.shadowsocks.directory;
+import plugin.hysteria2.profile;
+import plugin.tuic.profile;
+import plugin.tailscale.packet_filter;
+import plugin.tailscale.services;
 import control_api.http_ws;
-import tailscale.packet_filter;
-import cli.tailscale_endpoint;
+import relay.plugin_keys;
+import relay.plugin;
+import relay.plugin_options;
+import encoding.base64;
+import relay.module_loader;
+import net.datagram_frame;
+import crypto;
+import crypto.secret_key_table;
+import rulefile;
+#include "support/trojan_credentials.hpp"
+#include "support/naive_http.hpp"
 
 namespace {
     auto require(bool cond, std::string_view msg) -> void {
@@ -33,6 +43,32 @@ namespace {
             std::cerr << "FAIL: " << msg << '\n';
             std::exit(1);
         }
+    }
+
+    auto test_listener_groups() -> void {
+        std::string input = "inbounds {\n";
+        for (int i = 0; i < 4096; ++i) {
+            input += std::format(
+                R"(socks5 "s{}" {{ listen host="127.0.{}.{}" port=1090; authentication "none"; }})",
+                i, i / 256, i % 256);
+            input += '\n';
+        }
+        auto parse = [&](std::string_view extra) {
+            return config::parse_kdl(input + std::string(extra) +
+                "\n}\noutbounds { direct \"direct\"; }\nrouting { final \"direct\"; }\n");
+        };
+        auto valid = parse(R"(
+            fixed-udp "udp" { listen host="0.0.0.0" port=1090; target host="127.0.0.1" port=9090; }
+            socks5 "v6" { listen host="::" port=1090; authentication "none"; }
+            socks5 "ns" { listen host="0.0.0.0" port=1090; authentication "none"; netns "/var/run/netns/test"; }
+        )");
+        require(valid && valid->inbounds.size() == 4099, valid ? "independent listener groups" : valid.error());
+        for (auto host : {"127.0.1.1", "0.0.0.0"}) {
+            auto bad = parse(std::format(R"(socks5 "x" {{ listen host="{}" port=1090; authentication "none"; }})", host));
+            require(!bad && bad.error().contains("overlap"), "duplicate or wildcard TCP listener");
+        }
+        auto duplicate = parse(R"(socks5 "s256" { listen host="127.0.0.1" port=1091; authentication "none"; })");
+        require(!duplicate && duplicate.error().contains("duplicate inbound name"), "duplicate inbound name");
     }
 
     auto test_outbounds_and_selectors_scale() -> void {
@@ -125,222 +161,12 @@ namespace {
                 "P2-3: build_group_tag_map saturates shared-outbound counts at 258 selectors");
         std::cout << "  [PASS] Outbounds & selectors scale (520 physical + activate_context + TunnelRefBits + 32 probes + 5000-node dep + 258-sel saturation)\n";
     }
+}
 
-    auto test_multi_user_inbound_configs() -> void {
-        constexpr int kUsers = 140;
-        // Shadowsocks (>32), VLESS (>64), Trojan (>64), AnyTLS (>64), Hysteria2 (>64), ShadowTLS (>64), TUIC (>64), Naive (>64)
-        auto parse_server = [](std::string const& body, std::string_view label) {
-            std::string kdl =
-                "inbounds {\n" + body + "}\n"
-                "outbounds { outbound \"direct\" type=\"direct\"; }\n"
-                "routing { final \"direct\"; }\n";
-            auto r = config::parse_kdl(kdl);
-            require(r.has_value(), r ? "" : std::string(label) + ": " + r.error());
-            return std::move(*r);
-        };
+#include "support/scale_auth.hpp"
 
-        std::string ss_users = "    authentication {\n";
-        for (int i = 0; i < kUsers; ++i)
-            ss_users += std::format("      user \"u{:03d}\" key-file=\"/etc/nexus/ss/u{:03d}.key\"\n", i, i);
-        ss_users += "    }\n";
-        auto ss = parse_server(
-            "  inbound \"ss\" type=\"shadowsocks\" {\n"
-            "    listen host=\"127.0.0.1\" port=8388\n"
-            "    method \"2022-blake3-aes-256-gcm\"\n"
-            "    key-file \"/etc/nexus/ss/server.key\"\n" + ss_users + "  }\n", "shadowsocks 140 users");
-        require(ss.inbounds[0].shadowsocks->users.size() == kUsers, "SS2022 140 users");
-
-        std::string vless_users = "    authentication {\n";
-        for (int i = 0; i < kUsers; ++i)
-            vless_users += std::format("      user \"u{:03d}\" uuid-file=\"/etc/nexus/v/u{:03d}.uuid\"\n", i, i);
-        vless_users += "    }\n";
-        auto vl = parse_server(
-            "  inbound \"vl\" type=\"vless\" {\n"
-            "    listen host=\"127.0.0.1\" port=8443\n"
-            "    tls { certificate-file \"/etc/nexus/cert.pem\"; private-key-file \"/etc/nexus/key.pem\"; }\n"
-            + vless_users + "  }\n", "vless 140 users");
-        require(vl.inbounds[0].vless->users.size() == kUsers, "VLESS 140 users");
-
-        std::string pw_users = "    authentication {\n";
-        for (int i = 0; i < kUsers; ++i)
-            pw_users += std::format("      user \"u{:03d}\" password-file=\"/etc/nexus/pw/u{:03d}.pw\"\n", i, i);
-        pw_users += "    }\n";
-        for (std::string_view proto : {"trojan", "anytls", "hysteria2"}) {
-            auto r = parse_server(std::format(
-                "  inbound \"in\" type=\"{}\" {{\n"
-                "    listen host=\"127.0.0.1\" port=8444\n"
-                "    tls {{ certificate-file \"/etc/nexus/cert.pem\"; private-key-file \"/etc/nexus/key.pem\"; }}\n"
-                "{}  }}\n", proto, pw_users), proto);
-            require(!r.inbounds.empty(), proto);
-        }
-
-        auto stls = parse_server(
-            "  inbound \"stls\" type=\"shadowtls\" {\n"
-            "    listen host=\"127.0.0.1\" port=8445\n"
-            "    handshake host=\"example.com\" port=443\n"
-            "    target host=\"127.0.0.1\" port=8388\n" + pw_users + "  }\n", "shadowtls 140 users");
-        require(stls.inbounds[0].shadowtls->users.size() == kUsers, "ShadowTLS 140 users");
-
-        std::string tuic_users = "    authentication {\n";
-        for (int i = 0; i < kUsers; ++i)
-            tuic_users += std::format(
-                "      user \"u{:03d}\" uuid-file=\"/etc/nexus/t/u{:03d}.uuid\" password-file=\"/etc/nexus/t/u{:03d}.pw\"\n",
-                i, i, i);
-        tuic_users += "    }\n";
-        auto tc = parse_server(
-            "  inbound \"tuic\" type=\"tuic\" {\n"
-            "    listen host=\"127.0.0.1\" port=8446\n"
-            "    tls { certificate-file \"/etc/nexus/cert.pem\"; private-key-file \"/etc/nexus/key.pem\"; }\n"
-            + tuic_users + "  }\n", "tuic 140 users");
-        require(tc.inbounds[0].tuic->users.size() == kUsers, "TUIC 140 users");
-
-        std::string naive_users = "    authentication {\n";
-        for (int i = 0; i < kUsers; ++i)
-            naive_users += std::format(
-                "      user \"u{:03d}\" username=\"user{:03d}\" password-file=\"/etc/nexus/n/u{:03d}.pw\"\n",
-                i, i, i);
-        naive_users += "    }\n";
-        auto nv = parse_server(
-            "  inbound \"nv\" type=\"naive\" {\n"
-            "    listen host=\"127.0.0.1\" port=8447\n"
-            "    tls { certificate-file \"/etc/nexus/cert.pem\"; private-key-file \"/etc/nexus/key.pem\"; }\n"
-            + naive_users + "  }\n", "naive 140 users");
-        require(nv.inbounds[0].naive->users.size() == kUsers, "Naive 140 users");
-        std::cout << "  [PASS] Multi-user inbound configs (140 users across SS2022/VLESS/Trojan/AnyTLS/Hy2/ShadowTLS/TUIC/Naive)\n";
-    }
-
-    auto test_o1_auth_tables() -> void {
-        constexpr std::size_t kN = 160;
-        // 1. VLESS UserTable + ServerHandshake
-        std::vector<vless::UserId> v_ids(kN);
-        for (std::size_t i = 0; i < kN; ++i) {
-            v_ids[i].fill(0x11);
-            v_ids[i][0] = static_cast<std::uint8_t>(i & 0xffu);
-            v_ids[i][1] = static_cast<std::uint8_t>((i >> 8) & 0xffu);
-        }
-        auto v_table = vless::UserTable::create(v_ids);
-        require(v_table.has_value() && (*v_table)->size() == kN, "vless::UserTable 160 users");
-        for (std::size_t idx : {std::size_t{0}, std::size_t{79}, kN - 1}) {
-            auto found = (*v_table)->find(v_ids[idx]);
-            require(found && *found == idx, "vless::UserTable O(1) hit");
-            auto hs = vless::ServerHandshake::create_shared(*v_table);
-            require(hs.has_value(), "vless::ServerHandshake::create(shared UserTable)");
-            vless::TcpRequest req{v_ids[idx], vless::AddressKind::ipv4, 443, {127, 0, 0, 1}};
-            auto wire = vless::encode_tcp_request(req);
-            require(wire.has_value(), "vless::encode_tcp_request");
-            auto step = hs->feed(*wire);
-            require(step.status == vless::ServerStatus::dialing && hs->request() && hs->request()->user == v_ids[idx],
-                    "vless::ServerHandshake authenticates user via shared UserTable");
-        }
-        vless::UserId v_miss{}; v_miss.fill(0xee);
-        require(!(*v_table)->find(v_miss).has_value(), "vless::UserTable rejects unknown UUID");
-        std::vector<vless::UserId> v_dup{v_ids[0], v_ids[0]};
-        require(!vless::UserTable::create(v_dup).has_value(), "vless::UserTable rejects duplicate UUID");
-
-        // 2. Trojan UserTable
-        std::vector<trojan::PasswordKey> tr_keys;
-        tr_keys.reserve(kN);
-        std::vector<std::array<std::uint8_t, 56>> tr_raw(kN);
-        for (std::size_t i = 0; i < kN; ++i) {
-            auto pw = std::format("trojan-secret-{}", i);
-            auto k = trojan::PasswordKey::from_password({reinterpret_cast<std::uint8_t const*>(pw.data()), pw.size()});
-            require(k.has_value(), "trojan PasswordKey");
-            std::ranges::copy(k->view(), tr_raw[i].begin());
-            tr_keys.push_back(std::move(*k));
-        }
-        auto tr_table = trojan::UserTable::create(std::move(tr_keys));
-        require(tr_table.has_value() && tr_table->size() == kN, "trojan::UserTable 160 users");
-        for (std::size_t idx : {std::size_t{0}, std::size_t{80}, kN - 1})
-            require(tr_table->authenticate(tr_raw[idx]) == idx, "trojan::UserTable O(1) hit");
-        std::array<std::uint8_t, 56> tr_bad{}; tr_bad.fill('0');
-        require(!tr_table->authenticate(tr_bad).has_value(), "trojan::UserTable miss");
-
-        // 3. AnyTLS UserTable
-        std::vector<anytls::PasswordKey> an_keys;
-        an_keys.reserve(kN);
-        std::vector<std::array<std::uint8_t, 32>> an_raw(kN);
-        for (std::size_t i = 0; i < kN; ++i) {
-            auto pw = std::format("anytls-secret-{}", i);
-            auto k = anytls::PasswordKey::from_password({reinterpret_cast<std::uint8_t const*>(pw.data()), pw.size()});
-            require(k.has_value(), "anytls PasswordKey");
-            std::ranges::copy(k->view(), an_raw[i].begin());
-            an_keys.push_back(std::move(*k));
-        }
-        auto an_table = anytls::UserTable::create(std::move(an_keys));
-        require(an_table.has_value() && an_table->size() == kN, "anytls::UserTable 160 users");
-        for (std::size_t idx : {std::size_t{0}, std::size_t{80}, kN - 1})
-            require(an_table->authenticate(an_raw[idx]) == idx, "anytls::UserTable O(1) hit");
-        std::array<std::uint8_t, 32> an_bad{}; an_bad.fill(0xff);
-        require(!an_table->authenticate(an_bad).has_value(), "anytls::UserTable miss");
-
-        // 4. Shadowsocks 2022 IdentityTable
-        std::vector<std::array<std::uint8_t, 16>> ss_keys(kN);
-        std::vector<shadowsocks::detail::TcpIdentityUser> ss_users;
-        ss_users.reserve(kN);
-        shadowsocks::ReplayTable dummy_replay{64};
-        for (std::size_t i = 0; i < kN; ++i) {
-            ss_keys[i].fill(0x22);
-            ss_keys[i][0] = static_cast<std::uint8_t>(i & 0xffu);
-            ss_keys[i][1] = static_cast<std::uint8_t>((i >> 8) & 0xffu);
-            ss_users.push_back({ss_keys[i], &dummy_replay, shadowsocks::identity_hash(ss_keys[i])});
-        }
-        shadowsocks::detail::IdentityTable ss_table(ss_users);
-        for (std::size_t idx : {std::size_t{0}, std::size_t{80}, kN - 1})
-            require(ss_table.find(ss_users, ss_users[idx].hash) == idx, "shadowsocks IdentityTable O(1) hit");
-        shadowsocks::IdentityBlock ss_bad{}; ss_bad.fill(0xaa);
-        require(!ss_table.find(ss_users, ss_bad).has_value(), "shadowsocks IdentityTable miss");
-
-        // 5. Hysteria2 PasswordIndex
-        std::vector<hysteria2::Password> hy_pws;
-        hy_pws.reserve(kN);
-        for (std::size_t i = 0; i < kN; ++i) {
-            auto s = std::format("hy2-cred-{:04d}", i);
-            auto p = hysteria2::Password::create({reinterpret_cast<std::uint8_t const*>(s.data()), s.size()});
-            require(p.has_value(), "hysteria2 Password");
-            hy_pws.push_back(std::move(*p));
-        }
-        hysteria2::PasswordIndex hy_idx(hy_pws);
-        for (std::size_t idx : {std::size_t{0}, std::size_t{80}, kN - 1})
-            require(hy_idx.authenticate(hy_pws, std::format("hy2-cred-{:04d}", idx)) == idx, "Hysteria2 PasswordIndex O(1) hit");
-        require(!hy_idx.authenticate(hy_pws, "hy2-cred-9999").has_value(), "Hysteria2 PasswordIndex miss");
-
-        // 6. NaiveProxy UserIndex + zero-alloc Basic auth
-        std::vector<naive::UserCredential> nv_users;
-        nv_users.reserve(kN);
-        for (std::size_t i = 0; i < kN; ++i)
-            nv_users.emplace_back(std::format("name-{:03d}", i), std::format("user-{:03d}", i), std::format("pass-{:03d}", i));
-        naive::UserIndex nv_idx(nv_users);
-        for (std::size_t idx : {std::size_t{0}, std::size_t{80}, kN - 1}) {
-            auto hdr = naive::make_basic_auth(std::format("user-{:03d}", idx), std::format("pass-{:03d}", idx));
-            auto m = naive::verify_basic_auth(hdr, nv_users, nv_idx);
-            require(m && *m == std::format("name-{:03d}", idx), "Naive UserIndex O(1) Basic auth hit");
-        }
-        require(!naive::verify_basic_auth(naive::make_basic_auth("user-000", "wrong-pass"), nv_users, nv_idx).has_value(),
-                "Naive UserIndex rejects wrong password");
-        require(!naive::verify_basic_auth(naive::make_basic_auth("ghost", "pass-000"), nv_users, nv_idx).has_value(),
-                "Naive UserIndex rejects unknown user");
-
-        // 7. TUIC UserIndex
-        struct TuicCred { std::array<std::uint8_t, 16> uuid{}; };
-        std::vector<TuicCred> tuic_users(kN);
-        for (std::size_t i = 0; i < kN; ++i) {
-            tuic_users[i].uuid.fill(0x33);
-            tuic_users[i].uuid[0] = static_cast<std::uint8_t>(i & 0xffu);
-            tuic_users[i].uuid[1] = static_cast<std::uint8_t>((i >> 8) & 0xffu);
-        }
-        tuic::detail::UserIndex tuic_idx{std::span<TuicCred const>(tuic_users)};
-        for (std::size_t idx : {std::size_t{0}, std::size_t{80}, kN - 1})
-            require(tuic_idx.find(std::span<TuicCred const>(tuic_users), tuic_users[idx].uuid) == idx, "TUIC UserIndex O(1) hit");
-        std::array<std::uint8_t, 16> tuic_bad{}; tuic_bad.fill(0x77);
-        require(!tuic_idx.find(std::span<TuicCred const>(tuic_users), tuic_bad).has_value(), "TUIC UserIndex miss");
-
-        std::cout << "  [PASS] O(1) zero-alloc constant-time auth tables (VLESS/Trojan/AnyTLS/SS2022/Hy2/Naive/TUIC x 160 users)\n";
-    }
-
+namespace {
     auto test_config_caps_ws_and_tailscale() -> void {
-        // 1. http-clients (>16), headers (>16), use-providers (>64), probe-expected-status (>16),
-        //    probe-concurrency (>16), include/exclude regex (>256B), tag-prefix (>32B),
-        //    cors-allow-origin (>32), mux max-connections (>64), tcp-splice-pipes (>256)
         std::string kdl =
             "tcp-splice-pipes 512\n"
             "control http-listen=\"127.0.0.1:19090\" {\n";
@@ -422,7 +248,8 @@ namespace {
             auto applied = provider::apply_filter(sample, filter);
             require(applied.has_value() && sample.size() == 3, "provider::apply_filter handles >256B regex & multi-include");
         }
-        require(cfg->shadowsocks_outbounds[0].config.multiplex->max_connections == 256, "mux max-connections 256");
+        auto ss = std::ranges::find(cfg->tcp_proxy_outbounds, "ss-mux", &config::NamedTcpProxyOutbound::name);
+        require(ss != cfg->tcp_proxy_outbounds.end() && ss->config.multiplex && ss->config.multiplex->max_connections == 256, "mux max-connections 256");
         require(cfg->selectors.size() == 1 && cfg->selectors[0].members.size() == 74, "72 expanded provider members plus two static members");
         require(cfg->selectors[0].probe.probe_concurrency == 64, "probe-concurrency 64");
         require(cfg->selectors[0].probe.expected_status.size() == 24, "24 probe-expected-status ranges");
@@ -452,9 +279,13 @@ namespace {
         for (int i = 0; i < 100; ++i) ts_ep += std::format(" \"10.{}.0.0/16\"", i + 1);
         ts_ep += "; }; }\nrouting { final \"ts0\"; }\n";
         auto parsed_ts = config::parse_kdl(ts_ep);
-        require(parsed_ts.has_value() && parsed_ts->endpoints.size() == 1 &&
-                std::get<config::TailscaleEndpoint>(parsed_ts->endpoints[0].config).advertise_routes.size() == 100,
-                "Tailscale advertise-routes supports 100 CIDRs (>64)");
+        require(parsed_ts && parsed_ts->endpoints.size() == 1, "Tailscale endpoint");
+        auto const& spec = std::get<config::TailscaleEndpoint>(parsed_ts->endpoints.front().config).spec;
+        relay::plugin::Options options;
+        require(bool(options.assign(spec)), "Tailscale options");
+        auto nodes = std::span(options.get()->nodes, options.get()->count);
+        auto routes = std::ranges::find_if(nodes, [](auto const& n) { return std::string_view(n.name.data, n.name.size) == "advertise-routes"; });
+        require(routes != nodes.end() && routes->argument_count == 100, "Tailscale advertises 100 CIDRs");
 
         // 4. Tailscale packet_filter (>512 rules -> 1024 rules + merged-range binary search)
         std::string acl = "[";
@@ -467,6 +298,7 @@ namespace {
                 a, b, 1000 + i, 1000 + i);
         }
         acl += "]";
+        tailscale::ParseScope scope(*relay::plugin::key_services());
         tailscale::packet_filter::Filter pf;
         auto up = pf.update(acl, std::nullopt);
         require(up.has_value(), "Tailscale packet_filter accepts 1024 ACL rules (>512)");
@@ -490,6 +322,7 @@ namespace {
 
 auto main() -> int {
     std::cout << "Running Wave 37 Track 1 hard-limits removal scale & correctness tests...\n";
+    test_listener_groups();
     test_outbounds_and_selectors_scale();
     test_multi_user_inbound_configs();
     test_o1_auth_tables();

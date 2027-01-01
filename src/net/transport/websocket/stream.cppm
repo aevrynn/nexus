@@ -1,6 +1,7 @@
 export module websocket.stream;
 import std;
 import websocket.handshake;
+export import websocket.frame;
 import httpupgrade;
 import http.header;
 import tls.byte_stream;
@@ -17,55 +18,6 @@ export namespace websocket {
     using tls::detail::ReadTimeoutPolicy;
 
     namespace detail {
-        struct Frame {
-            unsigned opcode;
-            std::uint64_t length;
-            std::array<std::uint8_t,4> mask{};
-            bool final;
-        };
-
-        inline auto close_payload_valid(std::span<std::uint8_t const> bytes) noexcept -> bool {
-            if (bytes.empty()) return true;
-            if (bytes.size()==1) return false;
-            auto status=(unsigned(bytes[0])<<8)|bytes[1];
-            if (!(status>=3000 && status<5000) &&
-                (status<1000 || status>1014 || status==1004 || status==1005 || status==1006)) return false;
-            bytes=bytes.subspan(2);
-            while (!bytes.empty()) {
-                auto initial=bytes.front();
-                if (initial<0x80) {bytes=bytes.subspan(1);continue;}
-                auto size=initial>=0xc2 && initial<0xe0 ? 2u :
-                    initial>=0xe0 && initial<0xf0 ? 3u : initial>=0xf0 && initial<=0xf4 ? 4u : 0u;
-                if (!size || size>bytes.size()) return false;
-                auto tail=bytes.subspan(1,size-1);
-                if ((initial==0xe0 && tail.front()<0xa0) || (initial==0xed && tail.front()>=0xa0) ||
-                    (initial==0xf0 && tail.front()<0x90) || (initial==0xf4 && tail.front()>=0x90) ||
-                    !std::ranges::all_of(tail,[](auto byte) {return (byte&0xc0)==0x80;})) return false;
-                bytes=bytes.subspan(size);
-            }
-            return true;
-        }
-
-        // The destination can be the input itself or a disjoint frame buffer.
-        inline auto xor_mask(std::uint8_t* dst,std::span<std::uint8_t const> bytes,
-            std::array<std::uint8_t,4> mask,std::uint64_t offset=0) noexcept -> void {
-            if (bytes.empty()) return;
-            std::size_t const n=bytes.size();
-            auto const rot=static_cast<std::size_t>(offset&3u);
-            std::array<std::uint8_t,8> pat{};
-            for (std::size_t i=0;i<8;++i) pat[i]=mask[(rot+i)&3u];
-            std::uint64_t m64=0;
-            std::memcpy(&m64,pat.data(),8);
-            std::size_t i=0;
-            for (;i+8<=n;i+=8) {
-                std::uint64_t w=0;
-                std::memcpy(&w,bytes.data()+i,8);
-                w^=m64;
-                std::memcpy(dst+i,&w,8);
-            }
-            for (;i<n;++i) dst[i]=bytes[i]^pat[i&7u];
-        }
-
         template<class Lower>
         class BinaryFrames {
             static constexpr std::size_t kRxChunkSize=16640; // >= tls::ApplicationStreamReader::kMinDirectReadBuffer (16624)
@@ -82,6 +34,7 @@ export namespace websocket {
             std::unique_ptr<std::uint8_t[]> tx_buf_;
             std::size_t tx_capacity_=0;
             bool client_;
+            bool accept_text_=false;
             bool stream_fin_=false, close_sent_=false;
             static constexpr std::array<std::uint8_t,2> normal_close{3,232};
             bool pending_upgrade_=false,upgrading_=false,upgrade_failed_=false;
@@ -216,7 +169,8 @@ export namespace websocket {
                 // Callers hold the writer. The frame remains contiguous at
                 // the lower stream even when writes or control replies yield.
                 if (payload.size() > 65535u) { lower_.cancel(); return failed_write(); }
-                std::size_t const hdr_len=(payload.size()<126 ? 2u : 4u)+(client_ ? 4u : 0u);
+                auto off = header_size(payload.size());
+                auto const hdr_len = off + (client_ ? 4u : 0u);
                 auto const size=hdr_len+payload.size();
                 if (tx_capacity_<size) {
                     auto const cap=std::max(size,std::min<std::size_t>(tx_capacity_*2,65535+8));
@@ -224,16 +178,7 @@ export namespace websocket {
                     tx_capacity_=cap;
                 }
                 auto* p=tx_buf_.get();
-                p[0]=static_cast<std::uint8_t>(0x80|opcode);
-                auto const masked=static_cast<std::uint8_t>(client_ ? 0x80 : 0);
-                std::size_t off=2;
-                if (payload.size()<126) p[1]=static_cast<std::uint8_t>(masked|payload.size());
-                else {
-                    p[1]=static_cast<std::uint8_t>(masked|126);
-                    p[2]=static_cast<std::uint8_t>(payload.size()>>8);
-                    p[3]=static_cast<std::uint8_t>(payload.size());
-                    off=4;
-                }
+                write_header(p, opcode, payload.size(), client_);
                 std::array<std::uint8_t,4> mask{};
                 if (client_) {
                     if (!crypto::random_bytes(mask)) {lower_.cancel();return failed_write();}
@@ -268,8 +213,9 @@ export namespace websocket {
             }
 
         public:
-            BinaryFrames(Lower& lower,bool client,std::vector<std::uint8_t> early_rx={},bool stream_fin=false)
-                :lower_(lower),early_rx_(std::move(early_rx)),client_(client),stream_fin_(stream_fin) {}
+            BinaryFrames(Lower& lower,bool client,std::vector<std::uint8_t> early_rx={},bool stream_fin=false,
+                         bool accept_text=false)
+                :lower_(lower),early_rx_(std::move(early_rx)),client_(client),accept_text_(accept_text),stream_fin_(stream_fin) {}
 
             BinaryFrames(Lower& lower,httpupgrade::Profile profile,Clock::time_point deadline)
                 :lower_(lower),deferred_profile_(std::move(profile)),deferred_deadline_(deadline),
@@ -281,6 +227,16 @@ export namespace websocket {
                     upgrade_failed_=true;
                     upgrade_ready_.set();
                 }
+            }
+
+            // A listener may build a complete unmasked frame directly in
+            // the owned queue. Serialize it with ping/close responses without
+            // copying the payload into a second transmit buffer.
+            auto send_server_frame(this BinaryFrames& self, std::span<std::uint8_t const> frame)
+                -> capy::task<bool> {
+                auto [error, lock] = co_await self.writer_.scoped_lock();
+                if (error || self.client_ || self.output_closed_) co_return false;
+                co_return co_await self.lower_.send(frame, {});
             }
 
             auto send(std::span<std::uint8_t const> data,ApplicationDeadline deadline) -> capy::task<bool> {
@@ -342,7 +298,7 @@ export namespace websocket {
                 while (!remaining_) {
                     auto frame=co_await header(deadline,policy);
                     if (!frame) co_return std::unexpected(frame.error());
-                    if (frame->opcode==0 || frame->opcode==2) {
+                    if (frame->opcode==0 || frame->opcode==2 || (accept_text_ && frame->opcode==1)) {
                         if (fragmented_!=(frame->opcode==0)) co_return fail(ByteStreamError::protocol);
                         if (stream_fin_ && frame->opcode==2 && frame->final && !frame->length) {
                             input_closed_=true;
@@ -404,14 +360,18 @@ export namespace websocket {
     }
 
     template<class Socket>
-    class VlessByteStream {
+    class TlsByteStream {
         using Lower=tls::detail::ByteStream<Socket>;
         Lower lower_;
         std::unique_ptr<detail::BinaryFrames<Lower>> frames_;
     public:
-        explicit VlessByteStream(tls::detail::ApplicationConnection<Socket>& connection) :lower_(connection) {}
+        explicit TlsByteStream(tls::detail::ApplicationConnection<Socket>& connection) :lower_(connection) {}
         auto cancel() noexcept -> void {if (frames_) frames_->cancel(); lower_.cancel();}
         auto prepend_owned(std::vector<std::uint8_t>&& bytes) -> bool {return lower_.prepend_owned(std::move(bytes));}
+        auto detach_input() -> bool { return !frames_ && lower_.detach_input(); }
+        auto detach_output(ApplicationDeadline deadline = {}) -> capy::task<bool> {
+            co_return !frames_ && co_await lower_.detach_output(deadline);
+        }
         auto release_reader() noexcept -> tls::detail::ApplicationStreamReader<Socket>* {
             return frames_ ? nullptr : lower_.release_reader();
         }
@@ -474,5 +434,5 @@ export namespace websocket {
 // TCP and layered connections share framing across all upgraded protocols.
 template class websocket::detail::BinaryFrames<tls::detail::ByteStream<corosio::tcp_socket>>;
 template class websocket::detail::BinaryFrames<tls::detail::ByteStream<net::UnifiedStreamSocket>>;
-template class websocket::VlessByteStream<corosio::tcp_socket>;
-template class websocket::VlessByteStream<net::UnifiedStreamSocket>;
+template class websocket::TlsByteStream<corosio::tcp_socket>;
+template class websocket::TlsByteStream<net::UnifiedStreamSocket>;

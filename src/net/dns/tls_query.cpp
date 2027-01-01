@@ -19,18 +19,14 @@ namespace dns {
         namespace capy = ::capy;
         using namespace std::chrono_literals;
 
-        struct FixedResolver {
-            Endpoint endpoint;
-            auto cancel() noexcept -> void {}
-            auto operator()(Clock::time_point) const -> capy::task<std::optional<std::vector<Endpoint>>> { co_return std::vector{endpoint}; }
-        };
+        using tls::detail::FixedPeer;
         class FastOpenStream {
-            using Connector=tls::detail::FastOpenPhysicalConnector<FixedResolver,tls::ClientProfile>;
+            using Connector=tls::detail::FastOpenPhysicalConnector<FixedPeer,tls::ClientProfile>;
             Connector connector_;
             std::optional<tls::detail::ByteStream<Connector::Socket>> stream_;
         public:
             FastOpenStream(Io& context,Endpoint endpoint,tls::ClientProfile const& profile,platform::TcpSocketOptions const& options)
-                :connector_(context,FixedResolver{endpoint},profile,options) {}
+                :connector_(context,FixedPeer{endpoint},profile,options) {}
             auto start(Clock::time_point deadline) -> capy::task<bool> {
                 if (co_await connector_.start(deadline)!=tls::detail::ConnectResult::connected) co_return false;
                 stream_.emplace(*connector_.application()); co_return true;
@@ -81,7 +77,7 @@ namespace dns {
         // Each transaction ID is used once per connection, including canceled
         // queries, so a delayed response cannot be delivered to a newer query.
         class TlsConnection {
-            using Connector=tls::detail::PhysicalConnector<FixedResolver,tls::ClientProfile>;
+            using Connector=tls::detail::PhysicalConnector<FixedPeer,tls::ClientProfile>;
             using Stream=tls::detail::ByteStream<Connector::Socket>;
             static constexpr std::size_t max_requests=32, max_transactions=4096;
 
@@ -217,7 +213,7 @@ namespace dns {
                     co_return routed_ && co_await routed_->start(deadline) && !closed_;
                 }
                 auto const& physical=std::get<Physical>(profile_->transport);
-                connector_.emplace(context_,FixedResolver{endpoint_},physical.tls,physical.socket);
+                connector_.emplace(context_,FixedPeer{endpoint_},physical.tls,physical.socket);
                 if (co_await connector_->start(deadline)!=tls::detail::ConnectResult::connected || closed_)
                     co_return false;
                 stream_.emplace(*connector_->application());

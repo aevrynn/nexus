@@ -6,9 +6,11 @@ Nexus 是用 C++26 编写的代理内核和多端客户端。独立内核 `nxd` 
 
 ## 在本机启动
 
-以下命令从仓库根目录运行，假设已将匹配当前平台的 `nxd` 可执行文件放在该目录。其他安装位置请替换 `./nxd`。
+以下命令从仓库根目录运行。将 `./nxd` 换成安装位置或解压目录中的程序路径。
 
-Linux 压缩包请保留 `bin/` 的目录结构。Snell、SSH、ShadowTLS、OpenConnect、OpenVPN、AnyTLS、Naive、MASQUE、Tor、TUIC、Hysteria 2、VLESS、DERP、WireGuard 和 Tailscale 按需加载同批构建的 `nxd-*.so`。Trojan 请求头模块 `nxd-trojan.so` 和 Shadowsocks 2022 会话编解码模块 `nxd-shadowsocks.so` 按需加载，使用公共 C ABI，保留原有配置写法。使用包管理器安装时由软件包配置模块路径。参见[协议插件](docs/reference/protocol-plugins.md)。
+解压后请保留完整目录。Linux 的 `bin/` 中有 `nxd` 和 17 个 `nxd-*.so`，Windows 的 `nxd.exe` 旁有 12 个 `nxd-*.dll`。Android 的 14 个模块随 APK 安装。使用包管理器时，程序和模块会安装到[对应目录](packaging/README.md#随包协议模块)。
+
+宿主和[随包协议插件](plugins/)都使用 C++26 命名模块。宿主通过公共 C ABI 提供网络 I/O、路由和连接生命周期管理，按配置加载插件。插件实现协议报文、认证和会话状态。配置直接使用协议名。各平台的发行内容见[随包模块表](packaging/protocol-modules.list)。
 
 ```bash
 ./nxd version --json
@@ -25,20 +27,20 @@ Linux 压缩包请保留 `bin/` 的目录结构。Snell、SSH、ShadowTLS、Open
 | 用途 | 软件包 | 安装的程序 |
 | --- | --- | --- |
 | 独立运行或部署[系统服务](docs/operations/linux-service.md) | `nexus` | 全协议内核 `nxd`，提供 `run`、`check` 和 `version`。系统服务为 `nxd.service`。 |
-| 导入配置、管理订阅或查询本地控制面 | `nexus-tools` | 可独立安装的[管理工具 `nxc`](docs/reference/cli.md)。 |
+| 导入配置、管理订阅或查询本地控制面 | `nexus-tools` | 可独立安装的[管理工具 `nxc`](docs/reference/cli.md)，自带按需加载的协议模块。 |
 | 使用桌面应用 | `nexus-desktop` | 图形界面 `nxui` 和随包的转发内核 `nxd`。 |
 
 从旧版升级时，先查看[服务迁移说明](packaging/README.md)。配置目录仍为 `/etc/nexus`。请将脚本、服务覆盖和监控中引用的旧命令改成上表中的名称。TLS 浏览器指纹使用 `chrome`、`firefox` 等[规范名称](docs/configuration/outbounds.md#22-utls-fingerprint-规范名称)，不再接受带版本号的 KDL 名称。
 
 Linux 发布包动态链接 glibc 2.39 或更高版本，使用系统分配器。安装前可以用 `getconf GNU_LIBC_VERSION` 核对版本。自行构建见 [Linux 构建与发布](docs/build/mcpp-workspace.md#linux-glibc-构建与发布)。
 
-[独立 C/C++ SDK](tools/plugin-sdk/README.md) 提供安装工具和离线 KDL 表单。Linux、Windows 和 macOS 的本地原生配置可使用[协议插件](docs/reference/protocol-plugins.md)。Android 和 iOS 把选定协议随应用签名分发，配置只引用内置实现。详见[移动端分发](docs/reference/protocol-plugins.md#移动端分发)。
+[插件 SDK](tools/plugin-sdk/README.md) 提供公共 ABI 头文件、C++26 模块源码、安装工具和离线 KDL 表单。Linux、Windows 和 macOS 允许在本地原生配置中声明可信的[外部协议插件](docs/reference/protocol-plugins.md)。Android 和 iOS 仅使用应用签名包内提供的协议。
 
 含 `proxy-providers` 或策略组 `use` 的清单先用 `nxc provider sync -c manifest.kdl -o config.kdl` 生成原生配置，再交给 `nxd check` 和 `nxd run`。macOS、Windows 独立命令行版和默认开发构建使用 `nxd` 执行管理命令。
 
 ## 选择客户端
 
-原生客户端直接调用配置库处理工作区、导入、分享和同步。图形界面无需另装管理 CLI。随客户端分发的转发程序只提供 `run`、`check` 和 `version`。
+原生客户端直接调用配置库处理工作区、导入、分享和同步。图形界面无需另装管理 CLI。Linux 与 Windows 桌面包各自复用该平台的独立内核。
 
 | 平台 | 使用方式 |
 | --- | --- |

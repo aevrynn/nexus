@@ -19,21 +19,6 @@ import relay.dns_state;
 
 namespace relay {
     using namespace std::chrono_literals;
-#ifdef NEXUS_ENABLE_VLESS
-    auto begin_vless_load_cache() noexcept -> void*;
-    auto end_vless_load_cache(void*) noexcept -> void;
-#endif
-    ScopedOutboundLoadCache::ScopedOutboundLoadCache([[maybe_unused]] bool enabled) noexcept {
-#ifdef NEXUS_ENABLE_VLESS
-        if (enabled) state_ = begin_vless_load_cache();
-#endif
-    }
-    ScopedOutboundLoadCache::~ScopedOutboundLoadCache() noexcept {
-#ifdef NEXUS_ENABLE_VLESS
-        if (state_) end_vless_load_cache(state_);
-#endif
-    }
-
     auto Server::set_fixed_tcp_target(std::string_view host,std::uint16_t port) -> bool {
         if (running || (listener && listener->is_open()) || !sessions.empty() || !workers.empty() ||
             host.empty() || host.size()>253 || !port) return false;
@@ -57,65 +42,39 @@ namespace relay {
         return true;
     }
 
-    auto Server::set_plugin(config::PluginSpec const& spec) -> std::expected<void, std::string> {
+    auto Server::set_plugin(config::PluginSpec const& spec, plugin::ListenerResources* resources,
+                            TrafficProtocol tcp, TrafficProtocol udp) -> std::expected<void, std::string> {
         if (running || !sessions.empty() || !workers.empty()) return std::unexpected("drain the listener before changing plugins");
-        auto profile = plugin::load(spec, true, false);
+        if (inbound_plugin) return std::unexpected("listener plugin already configured");
+        auto profile = plugin::load(spec, true, false, false, nullptr, resources);
         if (!profile) return std::unexpected(profile.error());
         if ((*profile)->local_accept && principal_policy())
             return std::unexpected("local stream factory does not support user limits");
+#ifdef MCPP_FEATURE_PACKET_ROUTING
+        if ((*profile)->packets) keyed_directory = make_listener_directory(**profile);
+#endif
+        plugin_tcp = tcp;
+        plugin_udp = udp;
         inbound_plugin = std::move(*profile);
         return {};
     }
 
     auto Server::serve_session(std::unique_ptr<Session> session) -> capy::task<> {
         auto const& policy=session->route_snapshot ? session->route_snapshot->matcher : this->policy;
-#ifdef NEXUS_ENABLE_SNELL
-        if(inbound_type==Inbound::snell) {
-            co_await (borrowed_snell_inbound ? *borrowed_snell_inbound : snell_inbound)(*session,context,policy);co_return;
-        }
-#endif
-#ifdef NEXUS_ENABLE_ANYTLS
-        if (inbound_type==Inbound::anytls) {
-            co_await (borrowed_anytls_inbound ? *borrowed_anytls_inbound : anytls_inbound)(*session,context,policy);
+#ifdef MCPP_FEATURE_STREAM_ADMISSION
+        if (inbound_type==Inbound::admission) {
+            co_await (borrowed_stream_admission ? *borrowed_stream_admission : stream_admission)(*session,context,policy);
             co_return;
         }
 #endif
-#ifdef NEXUS_ENABLE_SHADOWTLS
-        if (inbound_type==Inbound::shadowtls) {
-            co_await (borrowed_shadowtls_inbound ? *borrowed_shadowtls_inbound : shadowtls_inbound)(*session,context,policy);
-            co_return;
-        }
-#endif
-#ifdef NEXUS_ENABLE_TROJAN
-        if (inbound_type==Inbound::trojan) {
-            co_await (borrowed_trojan_inbound ? *borrowed_trojan_inbound : trojan_inbound)(*session,context,policy);
-            co_return;
-        }
-#endif
-#ifdef NEXUS_ENABLE_VLESS
-        if (inbound_type==Inbound::vless) {
-            co_await (borrowed_vless_inbound ? *borrowed_vless_inbound : vless_inbound)(*session,context,policy);
-            co_return;
-        }
-#endif
-#ifdef NEXUS_ENABLE_SS2022
-        if (inbound_type==Inbound::shadowsocks) {
-            co_await (borrowed_shadowsocks_inbound ? *borrowed_shadowsocks_inbound : shadowsocks_inbound)(*session,context,policy);
-            co_return;
-        }
-#endif
-#ifdef NEXUS_ENABLE_NAIVE
-        if (inbound_type==Inbound::naive) {
-            co_await (borrowed_naive_inbound ? *borrowed_naive_inbound : naive_inbound)(*session,context,policy);
-            co_return;
-        }
+#ifdef NEXUS_HTTP_SERVER
         if (inbound_type==Inbound::http && http_modern_tcp_enabled) {
             co_await (borrowed_http_modern_inbound ? *borrowed_http_modern_inbound : http_modern_inbound)(*session,context,policy);
             co_return;
         }
 #endif
         if (inbound_type==Inbound::plugin) {
-            co_await serve_plugin(*session, context, policy, *inbound_plugin);
+            co_await serve_plugin(*session, context, policy, *inbound_plugin, plugin_tcp, plugin_udp, keyed_directory.get());
             co_return;
         }
         if (inbound_type==Inbound::fixed_tcp) {
@@ -206,7 +165,7 @@ namespace relay {
     }
 
     auto Server::set_block_rules(std::string_view data, RuleFormat format) -> std::expected<void, std::string> {
-        return set_route(data,format,RouteAction::block,!outbound_factories().empty() ? RouteAction::vless : RouteAction::direct);
+        return set_route(data,format,RouteAction::block,!outbound_factories().empty() ? RouteAction::proxy : RouteAction::direct);
     }
     auto Server::set_route(std::optional<std::string_view> data, RuleFormat format,
                            RouteAction action, RouteAction fallback) -> std::expected<void, std::string> {
@@ -217,7 +176,7 @@ namespace relay {
         return set_routes({},fallback);
     }
     auto Server::set_routes(std::span<RouteRule const> input, RouteAction fallback) -> std::expected<void, std::string> {
-        auto valid=[](RouteAction action) { return action==RouteAction::direct || action==RouteAction::block || action==RouteAction::vless; };
+        auto valid=[](RouteAction action) { return action==RouteAction::direct || action==RouteAction::block || action==RouteAction::proxy; };
         if (!valid(fallback) || std::ranges::any_of(input,[&](auto const& rule) { return !valid(rule.action); }))
             return std::unexpected("invalid route action");
         std::vector<IndexedRouteRule> indexed;
@@ -321,133 +280,5 @@ namespace relay {
         return {};
     }
 
-    auto Server::add_vless(std::string_view host, std::uint16_t port, std::string_view uuid_file,
-                           std::string_view server_name, std::string_view ca_file, TlsKeyExchange key_exchange, std::optional<std::size_t> bootstrap, std::optional<Reality> reality, bool vision, std::uint32_t timeout_ms,TcpSocketOptions tcp_options,std::optional<HttpUpgradeTransport> transport,std::optional<GrpcTransport> grpc,bool fast_open,TlsFingerprint fingerprint,std::optional<std::uint16_t> record_size_limit,bool packetaddr,bool fixed_udp,std::optional<xhttp::Profile> xhttp,std::span<std::array<std::uint8_t,32> const> pins,QuicEchOptions const& ech,config::OutboundTlsFragment const& tls_fragment,std::span<std::string const> alpn,std::string_view encryption,std::optional<net::finalmask::Config> finalmask) -> std::expected<std::size_t, std::string> {
-        if (!can_mutate_outbounds())
-            return std::unexpected("stop the server before changing the outbound");
-#ifdef NEXUS_ENABLE_VLESS
-        if (bootstrap && (!this->dns_routing || *bootstrap>=this->dns_routing->resolver_count())) return std::unexpected("invalid bootstrap resolver");
-        if (xhttp && (vision || transport || grpc || fast_open || packetaddr || fixed_udp || (!encryption.empty() && encryption != "none")))
-            return std::unexpected("invalid VLESS XHTTP outbound options");
-#ifndef NEXUS_ENABLE_XHTTP_VLESS
-        if (xhttp) return std::unexpected("VLESS XHTTP outbound is unavailable in this build");
-#endif
-        auto factory=
-#ifdef NEXUS_ENABLE_XHTTP_VLESS
-            xhttp ? make_vless_xhttp_factory(host,port,uuid_file,server_name,ca_file,key_exchange,bootstrap,timeout_ms,tcp_options,
-                std::move(*xhttp),fingerprint,record_size_limit,reality,pins,ech,this->dns_routing.has_value()) :
-#endif
-            make_vless_factory(host,port,uuid_file,server_name,ca_file,key_exchange,bootstrap,reality,vision,timeout_ms,tcp_options,
-                std::move(transport),std::move(grpc),fast_open,fingerprint,record_size_limit,packetaddr,fixed_udp,pins,ech,this->dns_routing.has_value(),tls_fragment,alpn,encryption,std::move(finalmask));
-        if (!factory) return std::unexpected(factory.error());
-        auto index=this->outbounds.size()+2;
-        this->outbounds.push_back(std::move(*factory));
-        if (bootstrap && (!this->max_bootstrap_index || *bootstrap>*this->max_bootstrap_index)) this->max_bootstrap_index=bootstrap;
-        return index;
-#else
-        (void)host; (void)port; (void)uuid_file; (void)server_name; (void)ca_file; (void)key_exchange; (void)bootstrap; (void)reality; (void)vision; (void)timeout_ms; (void)tcp_options; (void)transport; (void)grpc; (void)fast_open; (void)fingerprint; (void)record_size_limit; (void)packetaddr; (void)fixed_udp; (void)xhttp; (void)pins; (void)ech; (void)tls_fragment; (void)alpn; (void)encryption; (void)finalmask;
-        return std::unexpected("VLESS outbound is not yet available in this build");
-#endif
-    }
 
-    auto Server::add_shadowsocks(std::string_view host,std::uint16_t port,std::span<std::uint8_t const> key,std::optional<std::size_t> bootstrap,bool udp_over_tcp,std::uint32_t timeout_ms,TcpSocketOptions tcp_options,bool fast_open,
-        std::span<std::array<std::uint8_t,32> const> identity_keys,ShadowsocksCipher cipher,bool udp_native)
-        -> std::expected<std::size_t,std::string> {
-        if (!can_mutate_outbounds())
-            return std::unexpected("stop the server before changing the outbound");
-#ifdef NEXUS_ENABLE_SS2022
-        if (bootstrap && (!dns_routing || *bootstrap>=dns_routing->resolver_count())) return std::unexpected("invalid bootstrap resolver");
-        auto factory=make_shadowsocks_factory(host,port,key,bootstrap,udp_over_tcp,timeout_ms,tcp_options,fast_open,identity_keys,cipher,udp_native);
-        if (!factory) return std::unexpected(factory.error());
-        auto index=outbounds.size()+2; outbounds.push_back(std::move(*factory));
-        if (bootstrap && (!max_bootstrap_index || *bootstrap>*max_bootstrap_index)) max_bootstrap_index=bootstrap;
-        return index;
-#else
-        (void)host; (void)port; (void)key; (void)bootstrap; (void)udp_over_tcp; (void)timeout_ms; (void)tcp_options; (void)fast_open; (void)identity_keys; (void)cipher; (void)udp_native;
-        return std::unexpected("Shadowsocks 2022 outbound is not available in this build");
-#endif
-    }
-
-    auto Server::prepare_vless_inbound(std::string_view certificate,std::string_view key,
-            std::span<std::string const> users, bool vision, std::optional<RealityInbound> reality,
-            std::span<std::string const> names,std::optional<HttpUpgradeTransport> transport,std::optional<GrpcTransport> grpc,std::optional<xhttp::Profile> xhttp,std::optional<config::InboundMultiplexConfig> multiplex,std::string_view decryption,std::optional<net::finalmask::Config> finalmask,std::span<std::uint8_t const> user_vision) -> std::expected<void,std::string> {
-        if (running || (listener && listener->is_open()) || !sessions.empty() || !workers.empty()) return std::unexpected("server is running");
-#ifdef NEXUS_ENABLE_VLESS
-        auto fallback_resolver=reality ? reality->fallback_resolver : std::nullopt;
-        if (fallback_resolver && (!dns_routing || *fallback_resolver>=dns_routing->servers.size())) return std::unexpected("invalid Reality fallback resolver");
-        if (xhttp && (vision || transport || grpc || (multiplex && multiplex->enabled) || (!decryption.empty() && decryption != "none")))
-            return std::unexpected("invalid VLESS XHTTP inbound options");
-#ifndef NEXUS_ENABLE_XHTTP_VLESS
-        if (xhttp) return std::unexpected("VLESS XHTTP inbound is unavailable in this build");
-#else
-        if (xhttp && xhttp->endpoint.version==xhttp::HttpVersion::http3) {
-            if (reality) return std::unexpected("VLESS XHTTP HTTP/3 requires ordinary TLS");
-            auto prepared=prepare_xhttp3(certificate,key,users,names,std::move(*xhttp));
-            if (prepared) vless_inbound={};
-            return prepared;
-        }
-#endif
-        auto prepared=
-#ifdef NEXUS_ENABLE_XHTTP_VLESS
-            xhttp ? make_vless_xhttp_inbound_factory(certificate,key,users,names,std::move(*xhttp),std::move(reality),inbound_tls_runtime) :
-#endif
-            make_vless_inbound_factory(certificate,key,users,vision,std::move(reality),names,std::move(transport),std::move(grpc),std::move(multiplex),inbound_tls_runtime,decryption,std::move(finalmask),user_vision);
-        if (!prepared) return std::unexpected(prepared.error());
-#ifdef NEXUS_ENABLE_XHTTP_VLESS
-        xhttp3_inbound.reset();
-#endif
-        vless_inbound=std::move(*prepared);
-        vless_xhttp_inbound=xhttp.has_value();
-        if (fallback_resolver && (!max_bootstrap_index || *fallback_resolver>*max_bootstrap_index)) max_bootstrap_index=fallback_resolver;
-        return {};
-#else
-        (void)vision; (void)reality; (void)names; (void)transport; (void)grpc; (void)xhttp; (void)multiplex; (void)decryption; (void)finalmask; (void)user_vision;
-        return std::unexpected("VLESS inbound is not available in this build");
-#endif
-    }
-
-    auto Server::prepare_shadowsocks_inbound(std::span<std::uint8_t const> key,std::span<ShadowsocksUserKey const> users,ShadowsocksCipher cipher,std::optional<config::InboundMultiplexConfig> multiplex)
-        -> std::expected<void,std::string> {
-        if (running || (listener && listener->is_open()) || !sessions.empty() || !workers.empty()) return std::unexpected("server is running");
-#ifdef NEXUS_ENABLE_SS2022
-        if (shadowsocks_inbound) return std::unexpected("Shadowsocks 2022 inbound is already configured");
-        auto prepared=make_shadowsocks_inbound_factory(key,users,cipher,std::move(multiplex));
-        if (!prepared) return std::unexpected(prepared.error());
-        shadowsocks_inbound=std::move(*prepared); return {};
-#else
-        (void)key; (void)users; (void)cipher; (void)multiplex; return std::unexpected("Shadowsocks 2022 inbound is not available in this build");
-#endif
-    }
-
-#ifdef MCPP_FEATURE_XHTTP_VLESS
-    auto Server::prepare_xhttp3(std::string_view certificate, std::string_view key, std::span<std::string const> users,
-        std::span<std::string const> names, xhttp::Profile transport) -> std::expected<void, std::string> {
-        auto listener = make_vless_h3(*this, certificate, key, users, names, std::move(transport), inbound_tls_runtime);
-        if (!listener) return std::unexpected(listener.error());
-        xhttp3_inbound = std::move(*listener);
-        vless_xhttp_inbound = true;
-        return {};
-    }
-
-    auto Server::start_xhttp3(corosio::endpoint endpoint) -> std::expected<std::uint16_t,std::error_code> {
-        if (admission) return std::unexpected(std::make_error_code(std::errc::operation_not_supported));
-        if (auto active=activate_context();!active) {stop();return std::unexpected(active.error());}
-        try {
-            if (auto owner=xhttp3_inbound->restart_owner()) xhttp3_inbound=std::move(owner);
-            auto bound=xhttp3_inbound->start(endpoint);
-            if (!bound) {stop();return std::unexpected(bound.error());}
-            bound_listener=*bound;
-            inbound_type=Inbound::vless;
-            accepting=true;
-            return bound->port();
-        } catch (...) {
-            stop();
-            throw;
-        }
-    }
-
-    auto Server::drain_xhttp3() noexcept -> void {if (xhttp3_inbound) xhttp3_inbound->drain();}
-    auto Server::stop_xhttp3() noexcept -> void {if (xhttp3_inbound) xhttp3_inbound->stop();}
-    auto Server::xhttp3_drained() const noexcept -> bool {return !xhttp3_inbound || xhttp3_inbound->drained();}
-#endif
 }

@@ -1,21 +1,24 @@
 // Differential replay, wire compatibility and ownership checks for native SS UDP.
 import std;
 import net.principal_bytes;
-import shadowsocks.identity;
-import shadowsocks.key;
-import shadowsocks.udp_cipher;
-import shadowsocks.udp_client;
-import shadowsocks.udp_dispatch;
-import shadowsocks.udp_replay;
+import relay.plugin_keys;
+import net.udp_flow_sessions;
+import plugin.shadowsocks.wire;
+import plugin.shadowsocks.crypto;
+import plugin.shadowsocks.profile;
+import plugin.shadowsocks.client;
+import plugin.shadowsocks.listener;
+import plugin.shadowsocks.packets;
+import plugin.shadowsocks.replay;
+#include "support/shadowsocks_packets.hpp"
 
 namespace {
-    namespace ss=shadowsocks;
+    namespace ss = ss2022;
+    namespace flow = net::udp_flow;
     using namespace std::chrono_literals;
-    using Bytes=std::vector<std::uint8_t>;
-    using Id=std::array<std::uint8_t,8>;
+    using namespace ss_test;
     using Clock=std::chrono::steady_clock;
-    using ss::UdpDirection;
-    using ss::CipherMethod;
+    using Method=std::string_view;
 
     auto require(bool ok,std::string_view label) -> void {
         if (!ok) {
@@ -25,27 +28,27 @@ namespace {
     }
 
     auto replay_window() -> void {
-        using enum ss::UdpReplayResult;
+        using enum ss::Error;
+        ss::Result<void> const fresh{};
         constexpr std::size_t width=8192;
-        static_assert(ss::UdpReplayWindow::width==width);
         // The original distance-indexed bitset serves as the reference model.
-        ss::UdpReplayWindow window;
+        ss::Window window;
         std::bitset<width> reference;
         std::optional<std::uint64_t> high;
         auto feed=[&](std::uint64_t id) {
             auto expected=fresh;
             if (high && id<=*high) {
                 auto age=*high-id;
-                if (age>=width) expected=too_old;
-                else if (reference[age]) expected=duplicate;
+                if (age>=width) expected=std::unexpected(too_old);
+                else if (reference[age]) expected=std::unexpected(duplicate);
             }
-            require(window.check(id)==expected && window.check(id)==expected,"speculative replay check");
+            require([&]{ auto preview = window; return preview.commit(id) == expected; }(),"speculative replay check");
             require(window.commit(id)==expected,"replay commit differs from reference");
             if (expected==fresh) {
                 if (high && id>*high) reference<<=std::min<std::uint64_t>(width,id-*high);
                 if (!high || id>*high) high=id;
                 reference.set(*high-id);
-                require(window.check(id)==duplicate,"fresh ID remains committed");
+                require(window.commit(id)==std::unexpected(duplicate),"fresh ID remains committed");
             }
         };
         for (std::uint64_t i=0;i<3*width;++i) feed(i);
@@ -66,133 +69,214 @@ namespace {
     }
 
     auto table_growth() -> void {
-        ss::udp_detail::IntrusiveU64Table<ss::UdpReplayWindow> table;
-        std::array<ss::UdpReplayWindow*,257> entries{};
+        flow::udp_detail::IntrusiveU64Table<ss::Window> table;
+        std::array<ss::Window*,257> entries{};
         for (std::size_t i=0;i<entries.size();++i) {
             auto idx=table.emplace_front(i);
             entries[i]=&table.at(idx);
-            require(entries[i]->commit(i)==ss::UdpReplayResult::fresh,"new replay slab");
+            require(entries[i]->commit(i).has_value(),"new replay slab");
         }
         for (std::size_t i=0;i<entries.size();i+=2) table.erase(*table.find(i));
         for (std::size_t i=0;i<entries.size();i+=2) {
             auto idx=table.emplace_back(i);
-            require(table.at(idx).check(i)==ss::UdpReplayResult::fresh,"reused slot resets state");
+            require(table.at(idx).commit(i).has_value(),"reused slot resets state");
         }
         for (std::size_t i=1;i<entries.size();i+=2) {
             auto idx=table.find(i);
-            require(idx && &table.at(*idx)==entries[i] && entries[i]->check(i)==ss::UdpReplayResult::duplicate,
+            require(idx && &table.at(*idx)==entries[i] && entries[i]->commit(i)==std::unexpected(Error::duplicate),
                 "live replay state stable across slab growth and erase");
         }
     }
 
-    auto wire_cases(CipherMethod method,std::size_t key_size) -> void {
-        Bytes key(key_size,0x51);
-        ss::UdpPskState state;
-        require(state.reset(key,method).has_value(),"initialize UDP state");
-        std::array<std::array<std::uint8_t,32>,1> identities{};
-        identities.front().fill(0x36);
-        for (auto direction : {UdpDirection::client,UdpDirection::server}) {
-            bool const server=direction==UdpDirection::server;
-            std::optional<Id> client=server ? std::optional{Id{9}} : std::nullopt;
-            Bytes address{3,255};
-            address.resize(257,'x');
-            address.insert(address.end(),{0x01,0xbb});
-            auto overhead=ss::udp_cipher_overhead(method)+(server ? 19 : 11)+address.size();
-            auto maximum=65535-overhead;
-            std::uint64_t packet_id=0;
-            for (auto length : std::array<std::size_t,7>{0,1,63,1472,2049,12000,maximum}) {
-                Bytes payload(length);
-                for (std::size_t i=0;i<length;++i) payload[i]=static_cast<std::uint8_t>(i*37);
-                Bytes padding(length==12000 ? 3500 : 0,0x2f);
-                ss::UdpPacketView packet{{1},packet_id++,1000,client,address,payload};
-                auto wire=ss::encode_udp_packet_view(state,direction,packet,padding);
-                auto wire_size=overhead+padding.size()+length;
-                require(wire && wire->size()==wire_size,"scatter encoded size");
-                if (method==CipherMethod::aes) {
-                    auto reference=ss::encode_udp_packet_view(key,direction,packet,padding,method);
-                    require(reference && *reference==*wire,"AES wire differs from contiguous encoder");
-                }
-                Bytes tight(wire_size-ss::udp_cipher_overhead(method)),roomy(tight.size()+16);
-                auto compact=ss::open_udp_into(state,*wire,tight);
-                auto direct=ss::open_udp_into(state,*wire,roomy);
-                require(compact && direct && compact->separate_header==direct->separate_header &&
-                    compact->body.data()==tight.data() && direct->body.data()==roomy.data()+(method==CipherMethod::aes ? 0 : 16) &&
-                    std::ranges::equal(compact->body,direct->body),"body-sized and header-sized scratch agree");
-                auto opened=ss::decode_udp_packet(state,direction,*wire,1000,client);
-                require(opened && opened->payload==payload && opened->address==address &&
-                    opened->session_id==packet.session_id && opened->packet_id==packet.packet_id,"wire round trip");
-                auto short_output=Bytes(wire_size-1,0xa5);
-                auto short_result=ss::encode_udp_packet_into(state,direction,packet,padding,short_output);
-                require(!short_result && short_result.error()==ss::UdpPacketError::invalid_length &&
-                    std::ranges::all_of(short_output,[](auto b){return b==0xa5;}),"short output stays untouched");
-                Bytes aliased(wire_size+1,0x81);
-                std::ranges::copy(payload,aliased.begin()+3);
-                packet.payload=std::span(aliased).subspan(3,length);
-                auto written=ss::encode_udp_packet_into(state,direction,packet,padding,aliased);
-                require(written && *written==wire_size && aliased.back()==0x81,"overlapping output bounds");
-                auto roundtrip=ss::decode_udp_packet(state,direction,std::span(aliased).first(*written),1000,client);
-                require(roundtrip && roundtrip->payload==payload && roundtrip->address==address,"overlapping input survives");
-                wire->back()^=0x40;
-                auto damaged=ss::decode_udp_packet(state,direction,*wire,1000,client);
-                require(!damaged && damaged.error()==ss::UdpPacketError::authentication,"modified packet rejected");
+    // Assemble one contiguous plaintext, including optional padding, and
+    // use seal_to independently of the production scatter encoder.
+    auto reference(PacketCodec const& codec, ss::Packet packet, std::optional<std::uint64_t> client,
+                   View padding, View nonce, View identity = {}) -> Bytes {
+        auto crypto = codec.config->crypto;
+        std::size_t fixed = ss::header_size + (client ? 8 : 0) + padding.size() + packet.address.size();
+        Bytes plain(16 + fixed + packet.payload.size());
+        auto header = std::span{plain}.first<16>();
+        require(ss::write_packet(header, std::span{plain}.subspan(16, fixed), packet.session, packet.number,
+            packet.time, client, packet.address, padding).has_value(), "reference header");
+        std::ranges::copy(packet.payload, plain.begin() + 16 + fixed);
+        Bytes wire(plain.size() - 16 + codec.keys.overhead());
+        auto output = std::span{wire};
+        ss::Aead cipher;
+        auto* key = codec.keys.chacha.get();
+        View input = plain;
+        if (key) {
+            std::ranges::copy(nonce, wire.begin());
+            output = output.subspan(24);
+        } else {
+            auto secret = codec.config->key.get();
+            auto block = crypto.block_key(identity.empty() ? secret : identity, true);
+            cipher = crypto.session(secret, header.first<8>());
+            require(block && cipher && crypto.transform(block, header, output.first<16>()).has_value(),
+                    "reference AES header");
+            output = output.subspan(16);
+            if (!identity.empty()) {
+                auto digest = crypto.identity(secret).value();
+                for (unsigned i = 0; i < 16; ++i) digest[i] ^= header[i];
+                require(crypto.transform(block, digest, output.first<16>()).has_value(), "reference identity");
+                output = output.subspan(16);
             }
-            Bytes too_big(maximum+1);
-            ss::UdpPacketView oversized{{1},packet_id,1000,client,address,too_big};
-            auto rejected=ss::encode_udp_packet_view(state,direction,oversized,{});
-            require(!rejected && rejected.error()==ss::UdpPacketError::invalid_length,"oversized packet rejected");
+            key = cipher.get();
+            nonce = header.subspan<4>();
+            input = input.subspan(16);
         }
-        if (method!=CipherMethod::aes) return;
-        Bytes address{1,127,0,0,1,0,53},payload(4096,0x5a);
-        ss::UdpServerSessions sessions(4);
-        for (std::uint64_t i=0;i<2;++i) {
-            ss::UdpPacketView packet{{7},i,1000,{},address,payload};
-            auto wire=ss::encode_udp_packet_view(state,UdpDirection::client,packet,{},nullptr,identities);
-            auto reference=ss::encode_udp_packet_view(key,UdpDirection::client,packet,{},method,identities);
-            require(wire && reference && *reference==*wire,"identity framing agrees with contiguous encoder");
-            auto identity=ss::open_udp_identity(std::span(identities.front()).first(key_size),*wire);
-            require(identity && identity->user_hash==ss::identity_hash(key),"identity block");
-            auto accepted=sessions.receive(key,std::span(*wire).subspan(32),{4,{127,0,0,1},3333},{},1000,
-                {.identity=ss::UdpRequestIdentity{identity->header,"user"}});
-            require(accepted && accepted->new_session==(i==0) && accepted->packet.payload==payload,"identity session lookup");
+        require(crypto.api.seal_to(key, ss::view(nonce), ss::view(input), {}, output.data(), output.size()) == 0,
+                "reference encryption");
+        return wire;
+    }
+
+    auto wire_cases(Method method, std::size_t size) -> void {
+        Bytes key(size, 0x51);
+        PacketCodec codec(key, method);
+        for (bool server : {false, true}) {
+            std::optional<std::uint64_t> client = server ? std::optional{9u} : std::nullopt;
+            Bytes address{3,255};
+            address.resize(257, 'x');
+            address.insert(address.end(), {0x01, 0xbb});
+            auto overhead = codec.keys.overhead() + (server ? 19 : 11) + address.size();
+            auto maximum = 65535 - overhead;
+            std::uint64_t number = 0;
+            for (auto length : std::array<std::size_t,7>{0, 1, 63, 1472, 2049, 12000, maximum}) {
+                Bytes payload(length);
+                for (std::size_t i=0; i<length; ++i) payload[i] = static_cast<std::uint8_t>(i * 37);
+                ss::Packet packet{server ? 2u : 1u, number++, 1000, address, payload};
+                auto encoded = codec.encode(packet, client);
+                require(encoded && encoded->size() == overhead + length, "scatter encoded size");
+                auto nonce = method == chacha ? View{*encoded}.first<24>() : View{};
+                require(*encoded == reference(codec, packet, client, {}, nonce), "scatter and contiguous wire");
+                Bytes tight(encoded->size() - codec.keys.overhead() + (method == chacha ? 16 : 0));
+                Bytes roomy(tight.size() + 16);
+                auto compact = codec.open(*encoded, tight);
+                auto direct = codec.open(*encoded, roomy);
+                require(compact && direct && compact->header == direct->header &&
+                    compact->body.data() == tight.data() + (method == chacha ? 16 : 0) &&
+                    std::ranges::equal(compact->body, direct->body), "exact and larger scratch agree");
+                auto opened = codec.read(*encoded, tight, 1000, client);
+                require(opened && std::ranges::equal(opened->payload, payload) &&
+                    std::ranges::equal(opened->address, address) && opened->session == packet.session &&
+                    opened->number == packet.number, "wire round trip");
+                if (length == 12000) {
+                    Bytes padding(3500, 0x2f);
+                    std::array<std::uint8_t, 24> chacha_nonce{};
+                    chacha_nonce.back() = server ? 2 : 1;
+                    packet.number = number++;
+                    auto padded = reference(codec, packet, client, padding, chacha_nonce);
+                    roomy.resize(padded.size());
+                    auto decoded = codec.read(padded, roomy, 1000, client);
+                    require(decoded && std::ranges::equal(decoded->payload, payload) &&
+                        std::ranges::equal(decoded->address, address), "padded packet");
+                }
+                Bytes short_output(encoded->size() - 1, 0xa5);
+                auto short_result = codec.encode_into(packet, client, short_output);
+                require(!short_result && short_result.error() == Error::length &&
+                    std::ranges::all_of(short_output, [](auto b){return b == 0xa5;}), "short output stays untouched");
+                packet.number = number++;
+                Bytes bounded(encoded->size() + 1, 0x81);
+                auto written = codec.encode_into(packet, client, bounded);
+                require(written && *written == encoded->size() && bounded.back() == 0x81, "output bounds");
+                encoded->back() ^= 0x40;
+                auto damaged = codec.read(*encoded, tight, 1000, client);
+                require(!damaged && damaged.error() == Error::authentication, "modified packet rejected");
+            }
+            Bytes too_big(maximum + 1);
+            auto rejected = codec.encode({1, number, 1000, address, too_big}, client);
+            require(!rejected && rejected.error() == Error::oversize, "oversized packet rejected");
+        }
+        if (method == chacha) return;
+        Bytes identity(size, 0x36), address{1,127,0,0,1,0,53}, payload(4096,0x5a);
+        auto directory = profile(identity, method, NX_INBOUND);
+        nx_listener_user user{"user", 4, ss::view(key), 71};
+        require(ss::install_users(directory.get(), &user, 1, 0) == NX_READY, "publish user");
+        PacketCodec chain(key, method, identity);
+        auto owner = sessions(key, 4, method);
+        for (std::uint64_t i=0; i<2; ++i) {
+            ss::Packet packet{7, i, 1000, address, payload};
+            auto wire = chain.encode(packet);
+            require(wire && *wire == reference(chain, packet, {}, {}, {}, identity), "identity header");
+            nx_packet_route route{};
+            require(ss::packet_listener.select(directory.get(), ss::view(*wire), &route) == NX_READY &&
+                route.token == 71, "identity selection");
+            if (!i) {
+                auto damaged = *wire;
+                damaged.back() ^= 1;
+                auto rejected = owner->receive(damaged, {4,{127,0,0,1},3333}, {}, 1000,
+                    {.identity=flow::UdpRequestIdentity{route, "user"}});
+                require(!rejected && !owner->size(), "a route hint alone cannot admit a user");
+            }
+            auto accepted = owner->receive(*wire, {4,{127,0,0,1},3333}, {}, 1000,
+                {.identity=flow::UdpRequestIdentity{route, "user"}});
+            require(accepted && accepted->new_session == (i == 0) && accepted->packet.payload == payload &&
+                accepted->auth_user == "user", "identity session lookup");
         }
     }
 
-    auto reply_cases(CipherMethod method,std::size_t key_size,std::uint8_t family) -> void {
+    auto reply_cases(Method method,std::size_t key_size,std::uint8_t family) -> void {
         Bytes key(key_size,0x74),address{1,127,0,0,1,1,187},payload(1400,0x31);
-        ss::UdpServerSessions sessions(0,method);
+        auto owner=ss_test::sessions(key,0,method);
+        auto& sessions=*owner;
+        PacketCodec codec(key, method);
         auto const now=Clock::time_point{};
-        ss::UdpPeer peer{family,{127,0,0,1},12000,3};
-        ss::UdpPeer source{4,{127,0,0,1},443};
+        flow::UdpPeer peer{family,{127,0,0,1},12000,3};
+        flow::UdpPeer source{4,{127,0,0,1},443};
         if (family==6) {
             peer.address={};
             peer.address.back()=1;
             source={6,peer.address,443};
         }
-        ss::UdpClientSession client(key,Id{1},4,method);
-        auto request=client.request(address,payload,{},now,1000);
+        UdpClient client(key,Id{1},method);
+        auto request=client.request(address,payload,now,1000);
         require(request.has_value(),"client encode");
-        auto accepted=sessions.receive(key,*request,peer,now,1000,{.listener_generation=5});
+        auto accepted=sessions.receive(*request,peer,now,1000,{.listener_generation=5});
         require(accepted && accepted->new_session,"new session");
-        ss::UdpSessionHandle handle{Id{1},accepted->generation,&sessions};
+        flow::UdpSessionHandle handle{accepted->packet.session_id,accepted->generation,&sessions};
         require(!sessions.reserve_bytes(handle,6,true,payload.size(),now) &&
             sessions.reserve_bytes(handle,5,true,payload.size(),now).has_value(),"listener quota ownership");
         require(!sessions.retire(handle,now,6) && sessions.current(handle,5),"stale retire leaves session active");
-        auto replay=sessions.receive(key,*request,peer,now,1000,{.listener_generation=5});
-        require(!replay && replay.error()==ss::UdpSessionError::duplicate,"cached replay rejected");
-        ss::UdpResponse output;
+        auto replay=sessions.receive(*request,peer,now,1000,{.listener_generation=5});
+        require(!replay && replay.error()==flow::UdpSessionError::duplicate,"cached replay rejected");
+        flow::UdpResponse output;
         auto send=[&](std::span<std::uint8_t const> data) {
-            return sessions.response_from(output,key,handle.id,source,data,now,1000,5);
+            return sessions.response_from(output,handle.id,source,data,now,1000,5);
         };
-        auto stale=sessions.response_from(output,key,handle.id,source,payload,now,1000,6);
-        require(!stale && stale.error()==ss::UdpSessionError::missing,"old listener cannot encode new generation");
+        auto stale=sessions.response_from(output,handle.id,source,payload,now,1000,6);
+        require(!stale && stale.error()==flow::UdpSessionError::missing,"old listener cannot encode new generation");
         auto valid_port=std::exchange(source.port,0);
         auto invalid=send(payload);
-        require(!invalid && invalid.error()==ss::UdpSessionError::invalid_peer,"invalid source rejected");
+        require(!invalid && invalid.error()==flow::UdpSessionError::invalid_peer,"invalid source rejected");
         source.port=valid_port;
         auto ready=send(payload);
         require(ready && *ready && output.peer==peer && output.payload_size==payload.size(),"first reply");
+        auto client_id = flow::udp_detail::id_to_u64(handle.id);
+        auto ids = [&] {
+            Bytes scratch(output.wire.size());
+            auto reply = codec.read(output.wire, scratch, 1000, client_id);
+            require(reply.has_value(), "read response identifiers");
+            return std::pair{reply->session,reply->number};
+        };
+        Bytes expected{static_cast<std::uint8_t>(family == 4 ? 1 : 4)};
+        expected.insert(expected.end(), source.address.begin(), source.address.begin() + (family == 4 ? 4 : 16));
+        expected.insert(expected.end(), {1,187});
         auto initial=client.receive(output.wire,now,1000);
-        require(initial && initial->payload==payload && initial->packet_id==0,"first client receive");
+        auto [server_id,first_number] = ids();
+        require(initial && initial->address == expected && initial->payload == payload && first_number == 0 &&
+            server_id != client_id, "first client receive with numeric source");
+        auto conflict = codec.encode({server_id, 40, 1000, address, payload});
+        require(conflict.has_value(), "encode conflicting client identifier");
+        auto check_conflict = [&] {
+            auto denied = sessions.receive(*conflict, peer, now, 1000, {.listener_generation=5});
+            require(!denied && denied.error() == flow::UdpSessionError::session_id_conflict &&
+                sessions.size() == 1, "server identifier cannot be admitted as a client");
+        };
+        check_conflict();
+        auto next = client.request(address, payload, now, 1000);
+        require(next.has_value(), "existing session request after conflict");
+        auto repeated = sessions.receive(*next, peer, now, 1000, {.listener_generation=5});
+        require(repeated && !repeated->new_session && repeated->generation == handle.generation,
+            "collision does not invalidate the existing flow");
         auto ptr=output.wire.data();
         payload.resize(24);
         ready=send(payload);
@@ -207,7 +291,7 @@ namespace {
         require(later && later->payload==payload && earlier && earlier->payload==Bytes(24,0x31),
             "out-of-order delivery preserves both payloads");
         auto const limit=family==4 ? 65507u : 65527u;
-        auto const max_payload=limit-ss::udp_cipher_overhead(method)-19-(family==4 ? 7 : 19);
+        auto const max_payload=limit-codec.keys.overhead()-19-(family==4 ? 7 : 19);
         payload.resize(max_payload+1);
         ready=send(payload);
         require(ready && !*ready,"reply one byte over IP limit dropped");
@@ -215,77 +299,151 @@ namespace {
         ready=send(payload);
         require(ready && *ready && output.wire.size()==limit,"largest legal IP reply accepted");
         auto maximum=client.receive(output.wire,now,1000);
-        require(maximum && maximum->payload==payload && maximum->packet_id==3,"drop consumes no response ID");
+        require(maximum && maximum->address == expected && maximum->payload == payload &&
+            ids() == std::pair{server_id, std::uint64_t{3}}, "drop consumes no response ID");
         auto previous=output.wire;
         ready=send(std::span(output.wire).first(128));
         auto recycled=client.receive(output.wire,now,1000);
         require(ready && *ready && recycled && std::ranges::equal(recycled->payload,std::span(previous).first(128)),
             "a forwarded slice survives reuse of the output buffer");
+        ready = send({});
+        require(ready && *ready, "empty server reply");
+        auto empty = client.receive(output.wire, now, 1000);
+        require(empty && empty->address == expected && empty->payload.empty(), "empty reply preserves source");
         require(sessions.retire(handle,now,5) && !sessions.current(handle),"retire current handle");
+        check_conflict();
         require(!sessions.reserve_bytes(handle,5,false,1,now),"retired session cannot reserve bytes");
         auto removed=sessions.expire(now+62s,1062,5);
         require(removed && *removed==std::vector<Id>{handle.id} && sessions.size()==0,"expire retired session");
+        auto fresh = codec.encode({server_id, 41, 1062, address, payload});
+        require(fresh.has_value(), "encode request after identifier expiry");
+        auto reused = sessions.receive(*fresh, peer, now+62s, 1062, {.listener_generation=6});
+        require(reused && reused->new_session && reused->generation != handle.generation,
+            "expired server identifier can be admitted as a new client");
     }
 
-    auto client_cases(CipherMethod method,std::size_t size) -> void {
-        using enum ss::UdpClientError;
-        auto now=Clock::time_point{};
-        Id client_id{0x7f,0x7f};
-        Bytes key(size,0x47),address{3,1,'a',1,187},payload(1200,0x55);
-        ss::UdpClientSession client(key,client_id,17,method);
-        auto wire=client.request(address,payload,{},now,1000);
-        require(wire.has_value(),"initial client request");
-        auto storage=wire->data();
-        payload.resize(123);
-        wire=client.request(address,payload,{},now,1000,{},std::move(*wire));
-        require(wire && wire->data()==storage,"recycle completed request storage");
-        auto opened=ss::decode_udp_packet(key,UdpDirection::client,*wire,1000,{},method);
-        require(opened && opened->packet_id==1 && opened->address==address && opened->payload==payload,
-            "reused request has new packet ID and size");
-        auto response=[&](std::uint64_t server,std::uint64_t id) {
-            auto sid=ss::udp_detail::u64_to_id(server);
-            ss::UdpPacketView view{sid,id,1000,client_id,address,payload};
-            auto encoded=ss::encode_udp_packet_view(key,UdpDirection::server,view,{},method);
-            require(encoded.has_value(),"encode rotated server response");
-            return std::move(*encoded);
+    auto receiver_cache(Method method, std::size_t size) -> void {
+        // Count derivations only on this client. The independent peer uses
+        // the original service table, even when creating a rotated response.
+        static thread_local unsigned derived;
+        static thread_local std::uint64_t next_client;
+        next_client = 101;
+        auto services = *relay::plugin::key_services();
+        services.blake3 = [](char const* label, std::size_t length, nx_key_view key, nx_key_view salt,
+                             std::uint8_t* out, std::size_t n) {
+            ++derived;
+            return relay::plugin::key_services()->blake3(label, length, key, salt, out, n);
         };
-        ss::UdpPacketBuffer scratch;
-        ss::UdpPacketView collision{client_id,2,1000,client_id,address,payload};
-        require(ss::encode_udp_packet_view(key,UdpDirection::server,collision,{},method)==
-            std::unexpected(ss::UdpPacketError::invalid_session),"reject matching server and client IDs");
-        ss::UdpClientSession disabled(key,client_id,0,method);
-        require(disabled.receive_view(scratch,response(0,2),now,1000)==std::unexpected(full),"zero server limit");
-        auto damaged=response(99,2);
-        damaged.back()^=1;
-        require(client.receive_view(scratch,damaged,now,1000)==std::unexpected(packet),"invalid response takes no slot");
-        ss::UdpPacket saved;
-        for (std::uint64_t server=0;server<17;++server) {
-            payload.assign(server==1 ? 32768 : server==2 ? 64000 : 128,static_cast<std::uint8_t>(server));
-            auto received=client.receive_view(scratch,response(server,2),now,1000);
-            require(received && received->packet_id==2 && std::ranges::equal(received->payload,payload) &&
-                std::ranges::equal(received->address,address),"server rotation and scratch growth");
-            if (server==1) saved=received->own();
+        services.wall_seconds = [] { return std::int64_t{1000}; };
+        services.monotonic_ns = [] { return std::int64_t{0}; };
+        services.unique_id = [](std::uint64_t* id) { *id = next_client++; return 0; };
+        Bytes key(size,0x35), address{1,127,0,0,1,1,187}, payload{1,2,3};
+        std::array views{ss::view(key)};
+        auto cfg = ss::Profile::create(services, NX_OUTBOUND, NX_PACKET_NATIVE, method, views);
+        require(cfg.has_value(), "cache test profile");
+        std::unique_ptr<void, decltype(&ss::destroy_packets)> client(ss::packets.open(cfg->get()), ss::destroy_packets);
+        auto start = [&](Bytes input) {
+            input.insert(input.end(), {0,0});
+            Bytes storage(input.size() + ss::packets.overhead);
+            nx_buffer buffer{storage.data(),storage.size(),0,0};
+            require(client && ss::packets.encode(client.get(), input.data(), input.size(), &buffer) == NX_READY,
+                "start packet association");
+        };
+        Bytes v6(19);
+        v6.front() = 4;
+        v6[16] = 1;
+        v6[18] = 53;
+        start(address);
+        start(v6);
+        derived = 0;
+        PacketCodec peer(key, method);
+        auto response = [&](std::uint64_t server, std::uint64_t number, bool ipv6 = false) {
+            auto wire = peer.encode({server,number,1000,ipv6 ? v6 : address,payload}, ipv6 ? 102 : 101);
+            require(wire.has_value(), "rotation response");
+            return std::move(*wire);
+        };
+        auto receive = [&](Bytes wire) {
+            nx_buffer packet{wire.data(),wire.size(),0,wire.size()};
+            return ss::packets.decode(client.get(), &packet);
+        };
+        auto a = response(1,0);
+        require(receive(a) == NX_READY && receive(response(2,0)) == NX_READY && derived == 2,
+            "two server sessions each derive once");
+        auto bad = response(3,0);
+        bad.back() ^= 1;
+        require(receive(std::move(bad)) == NX_PACKET_DROP && derived == 3, "unauthenticated third key");
+        require(receive(response(1,1)) == NX_READY && receive(response(2,1)) == NX_READY &&
+            receive(a) == NX_PACKET_DROP && derived == 3, "interleaving and replay reuse both authenticated keys");
+        require(receive(response(3,1)) == NX_READY && derived == 4, "failed authentication did not cache a key");
+        require(receive(a) == NX_PACKET_DROP && derived == 5, "eviction preserves the independent replay window");
+        require(receive(response(2,2)) == NX_READY && receive(response(3,2)) == NX_READY && derived == 5,
+            "replay cannot evict an authenticated key");
+        require(receive(response(4,0,true)) == NX_READY && receive(response(5,0,true)) == NX_READY &&
+            derived == 7, "start two independent IPv6 response sessions");
+        require(receive(response(2,3)) == NX_READY && receive(response(4,1,true)) == NX_READY &&
+            receive(response(3,3)) == NX_READY && receive(response(5,1,true)) == NX_READY && derived == 7,
+            "each address family keeps both receive keys on one association");
+    }
+
+    auto client_cases(Method method, std::size_t size) -> void {
+        auto now = Clock::time_point{};
+        Id id{0x7f, 0x7f};
+        auto client_id = ss::read_be<std::uint64_t>(id.data());
+        Bytes key(size, 0x47), address{3,1,'a',1,187}, payload(1200,0x55);
+        UdpClient client(key, id, method);
+        PacketCodec codec(key, method);
+        auto wire = client.request(address, payload, now, 1000);
+        require(wire.has_value(), "initial client request");
+        auto storage = wire->data();
+        payload.resize(123);
+        wire = client.request(address, payload, now, 1000, std::move(*wire));
+        require(wire && wire->data() == storage, "recycle completed request storage");
+        Bytes scratch(wire->size());
+        auto opened = codec.read(*wire, scratch, 1000);
+        require(opened && opened->number == 1 && std::ranges::equal(opened->address,address) &&
+            std::ranges::equal(opened->payload,payload), "reused request has new packet ID and size");
+        auto response = [&](std::uint64_t server, std::uint64_t number) {
+            return codec.encode({server, number, 1000, address, payload}, client_id).value();
+        };
+        auto collision = codec.encode({client_id,2,1000,address,payload},client_id);
+        require(!collision && collision.error() == Error::conflict, "reject matching server and client IDs");
+        UdpClient idle(key, id, method);
+        require(!idle.receive(response(0,0), now, 1000), "session rejects replies before first request");
+        auto damaged = response(99,2);
+        damaged.back() ^= 1;
+        auto rejected = client.receive(damaged, now, 1000);
+        require(!rejected && rejected.error() == Error::rejected, "invalid response takes no slot");
+        Datagram saved;
+        for (std::uint64_t server=0; server<8; ++server) {
+            payload.assign(server==1 ? 32768 : server==2 ? 64000 : 128, static_cast<std::uint8_t>(server));
+            auto received = client.receive(response(server,2), now, 1000);
+            require(received && received->payload == payload && received->address == address,
+                "server rotation and scratch growth");
+            if (server == 1) saved = std::move(*received);
         }
-        require(saved.payload==Bytes(32768,1) && saved.address==address,"owned response survives scratch reuse");
-        require(client.receive_view(scratch,response(17,2),now,1000)==std::unexpected(full),"rotated server limit");
-        for (auto server : {0u,16u,1u,8u}) {
-            auto late=response(server,1);
-            require(client.receive_view(scratch,late,now,1000).has_value(),"late response after rotation");
-            require(client.receive(late,now,1000)==std::unexpected(duplicate),"independent replay windows");
+        require(saved.payload == Bytes(32768,1) && saved.address == address, "owned response survives scratch reuse");
+        for (auto server : {0u,7u,1u,4u}) {
+            auto late = response(server,1);
+            require(client.receive(late, now, 1000).has_value(), "late response after rotation");
+            auto duplicate = client.receive(late, now, 1000);
+            require(!duplicate && duplicate.error() == Error::rejected, "independent replay windows");
         }
+        auto full = client.receive(response(8,2), now, 1000);
+        require(!full && full.error() == Error::state, "rotated server limit");
     }
 
     auto mixed_expiry() -> void {
-        ss::UdpServerSessions sessions(0);
         auto const now=Clock::time_point{};
         Bytes key(16,0x17),address{1,127,0,0,1,0,80};
-        std::vector<ss::UdpSessionHandle> handles;
+        auto owner = ss_test::sessions(key, 0);
+        auto& sessions = *owner;
+        PacketCodec codec(key);
+        std::vector<flow::UdpSessionHandle> handles;
         for (std::uint64_t i=0;i<129;++i) {
-            auto id=ss::udp_detail::u64_to_id(i);
-            ss::UdpPacketView packet{id,0,1000,{},address,{}};
-            auto wire=ss::encode_udp_packet_view(key,UdpDirection::client,packet,{});
+            auto id=flow::udp_detail::u64_to_id(i);
+            auto wire=codec.encode({i,0,1000,address,{}});
             require(wire.has_value(),"mixed expiry request");
-            auto accepted=sessions.receive(key,*wire,{4,{127,0,0,1},2345},now,1000,{.listener_generation=i%2});
+            auto accepted=sessions.receive(*wire,{4,{127,0,0,1},2345},now,1000,{.listener_generation=i%2});
             require(accepted.has_value(),"mixed listener admission");
             handles.push_back({id,accepted->generation,&sessions});
         }
@@ -294,30 +452,28 @@ namespace {
         require(odd && odd->empty() && sessions.size()==129,"sessions retained before expiry");
         auto even=sessions.expire(now+62s,1062,0);
         require(even && even->size()==65 && sessions.size()==63,"expire only owned and retired entries");
-        for (auto id:*even) require(ss::udp_detail::id_to_u64(id)%2==0,"expiry returns owned IDs only");
+        for (auto id:*even) require(flow::udp_detail::id_to_u64(id)%2==0,"expiry returns owned IDs only");
         odd=sessions.expire(now+62s,1062,1);
         require(odd && odd->size()==63 && sessions.size()==0,"remaining listener expiry");
+        require(sessions.expire(now+62s,1062).has_value(), "idle owner reclaims slabs");
+        auto wire = codec.encode({0,0,1062,address,{}}).value();
+        auto active = sessions.receive(wire, {4,{127,0,0,1},2345}, now+62s, 1062, {});
+        require(active && active->generation > handles.back().generation &&
+            !sessions.current(handles[0]), "old handle cannot address a reused slot");
     }
 }
 
 int main() {
-    ss::UdpPacketBuffer scratch;
-    auto first=scratch.prepare(2065).data();
-    require(scratch.prepare(4096).data()==first,"reuse rounded scratch capacity");
-    auto large=scratch.prepare(32769).data();
-    require(scratch.prepare(65535).data()==large && scratch.prepare(65536).size()==65536,
-            "reuse large datagram without truncation");
     replay_window();
     table_growth();
     mixed_expiry();
-    for (auto method : {CipherMethod::aes,CipherMethod::chacha20}) {
-        for (auto size : {16u,32u}) {
-            if (method==CipherMethod::chacha20 && size!=32) continue;
-            wire_cases(method,size);
-            client_cases(method,size);
-            reply_cases(method,size,4);
-            reply_cases(method,size,6);
-        }
+    for (auto method : {aes128, aes256, chacha}) {
+        auto size = method == aes128 ? 16u : 32u;
+        wire_cases(method, size);
+        client_cases(method, size);
+        if (method != chacha) receiver_cache(method, size);
+        reply_cases(method, size, 4);
+        reply_cases(method, size, 6);
     }
     std::println("SS-2022 UDP replay, encoding, storage and generation checks passed");
 }

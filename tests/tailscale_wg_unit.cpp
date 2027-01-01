@@ -1,26 +1,37 @@
+#include "../include/nexus/protocol_wireguard.h"
+#include "../include/nexus/protocol_mesh.h"
+
 import std;
+import plugin.tailscale.services;
+import relay.plugin_keys;
+import relay.module_loader;
 import config;
+import config.kdl_common;
+import glaze;
 import cli.tailscale_endpoint;
 import cli.tailscale_mesh_link;
 import crypto;
-import net.udp_socket;
-import tailscale.control;
-import tailscale.discovery;
-import tailscale.stun;
-import tailscale.control_messages;
-import tailscale.magic_dns;
-import tailscale.map_session;
-import tailscale.multi_worker;
-import tailscale.snapshot;
-import tailscale.wireguard_routes;
-import tailscale.wireguard_tun;
-import wireguard;
-import wireguard.crypto;
-import wireguard.endpoint;
-import wireguard.multi_peer_outbound;
-import wireguard.port_types;
-import wireguard.routing;
-import wireguard.registry;
+import relay;
+import relay.plugin_options;
+import plugin.tailscale.config;
+import plugin.tailscale.packet_filter;
+import plugin.tailscale.control;
+import plugin.tailscale.discovery;
+import plugin.tailscale.stun_queries;
+import plugin.sdk.stun;
+import plugin.tailscale.control_messages;
+import plugin.tailscale.magic_dns;
+import plugin.tailscale.map_session;
+import cli.tailscale_workers;
+import cli.tailscale_registry;
+import plugin.tailscale.snapshot;
+import plugin.tailscale.wireguard_routes;
+import plugin.tailscale.device;
+import plugin.tailscale.replies;
+
+#include "support/tailscale_fixture.hpp"
+#include "support/tailscale_workers.hpp"
+#include "support/tailscale_device.hpp"
 
 namespace {
     auto require(bool cond, std::string_view msg) -> void { if (!cond) { std::cerr << "FAIL: " << msg << '\n'; std::exit(1); } }
@@ -53,19 +64,28 @@ namespace {
         return pkt;
     }
 
-    auto make_ipv6_udp(std::array<std::uint8_t, 16> src, std::array<std::uint8_t, 16> dst,
-                       std::uint16_t sport, std::uint16_t dport, std::string_view payload)
-        -> std::vector<std::uint8_t> {
-        auto ulen = static_cast<std::uint16_t>(8 + payload.size());
-        std::vector<std::uint8_t> pkt(40 + ulen, 0);
-        pkt[0] = 0x60; pkt[4] = static_cast<std::uint8_t>(ulen >> 8); pkt[5] = static_cast<std::uint8_t>(ulen);
-        pkt[6] = 17; pkt[7] = 64;
-        std::ranges::copy(src, pkt.begin() + 8); std::ranges::copy(dst, pkt.begin() + 24);
-        pkt[40] = static_cast<std::uint8_t>(sport >> 8); pkt[41] = static_cast<std::uint8_t>(sport);
-        pkt[42] = static_cast<std::uint8_t>(dport >> 8); pkt[43] = static_cast<std::uint8_t>(dport);
-        pkt[44] = static_cast<std::uint8_t>(ulen >> 8); pkt[45] = static_cast<std::uint8_t>(ulen);
-        std::copy(payload.begin(), payload.end(), pkt.begin() + 48);
-        return pkt;
+    auto test_advertised_endpoints() -> void {
+        namespace disco = tailscale::discovery;
+        disco::AdvertisedEndpoints output;
+        auto wire = disco::encode_call_me_maybe(output, {}, std::nullopt);
+        auto decoded = disco::decode_call_me_maybe(wire);
+        require(wire.size() == 2 && decoded && decoded->empty(), "empty Disco advertisement");
+        disco::Address v4{4,{192,0,2,3},41641}, v6{6,{0x20,1,0x0d,0xb8},41642}, mapped{4,{192,0,2,4},41643};
+        auto duplicate = v4;
+        duplicate.address.back() = 1;
+        std::array local{v4, disco::Address{}, duplicate, v6};
+        wire = disco::encode_call_me_maybe(output, local, mapped);
+        decoded = disco::decode_call_me_maybe(wire);
+        require(wire.data() == output.data() && wire.size() == 2 + 3 * 18 && decoded &&
+                std::ranges::equal(*decoded, std::array{v4, v6, mapped}), "normalize and deduplicate Disco addresses");
+        wire = disco::encode_call_me_maybe(output, local, v4);
+        require(wire.size() == 2 + 2 * 18, "suppress repeated mapped endpoint on buffer reuse");
+        std::array<disco::Address, 33> many;
+        for (auto& endpoint : many) { endpoint = v4; ++v4.port; }
+        wire = disco::encode_call_me_maybe(output, many, mapped);
+        decoded = disco::decode_call_me_maybe(wire);
+        require(wire.size() == output.size() && decoded && std::ranges::equal(*decoded, std::span(many).first(32)),
+                "retain first 32 local endpoints before the mapped address");
     }
 
     auto test_tailscale_advertise_exit_and_magic_dns() -> void {
@@ -113,8 +133,8 @@ namespace {
         auto fed = session.feed(frame);
         require(!fed.error && state->ready(), "map_session feed with DNSConfig + exit node");
 
-        net::UdpEndpoint ctrl_ep{4, {198, 51, 100, 1}, 443};
-        std::array<net::UdpEndpoint, 1> protected_eps{ctrl_ep};
+        tailscale::SocketAddress ctrl_ep{4, {198, 51, 100, 1}, 443};
+        std::array<tailscale::SocketAddress, 1> protected_eps{ctrl_ep};
         wr::Policy pol{
             .accept_routes = true,
             .exit_node_name = "exit-us",
@@ -128,7 +148,7 @@ namespace {
         bool saw_exit_v4_zero = false, saw_exit_v6_zero = false, saw_other_zero = false;
         for (auto const& p : planned->peers) {
             for (auto const& a : p.settings.allowed_ips) {
-                if (a.bits == 0) {
+                if (a.prefix == 0) {
                     if (p.id == 2 && a.family == 4) saw_exit_v4_zero = true;
                     else if (p.id == 2 && a.family == 6) saw_exit_v6_zero = true;
                     else saw_other_zero = true;
@@ -200,6 +220,7 @@ namespace {
         std::vector<std::thread> dns_readers;
         for (int t = 0; t < 4; ++t) {
             dns_readers.emplace_back([&] {
+                tailscale::ParseScope scope(mesh_fixture::keys());
                 while (!stop_dns.load(std::memory_order_relaxed)) {
                     auto res = resolver->resolve("exit-us.tailnet.ts.net", md::QueryType::a);
                     require(!resolver->ready() || (res.authoritative_local && !res.ipv4.empty()), "concurrent MagicDNS read");
@@ -212,19 +233,34 @@ namespace {
 
         // P2-2: Delta MapResponse with Domain and omitted DNSConfig must preserve split-DNS/resolvers/proxied!
         {
-            namespace wt = tailscale::wireguard_tun;
-            std::array<std::uint8_t, 32> local_seed{42};
-            auto device = std::make_unique<wt::Device>(local_seed,
-                wt::Options{.local_endpoint = {4, {127, 0, 0, 1}, 0}, .magic_dns = resolver});
-            require(device->open() && device->install(*state), "install userspace device");
-            auto installed = state->revision();
-            auto original = device->userspace_network();
-            require(original.has_value(), "initial userspace network");
+            mesh_fixture::Host host;
+            tailscale::Services services{mesh_fixture::keys(),mesh_fixture::port()};
+            tailscale::DeviceOptions options{.exit_nodes={"exit-us","100.64.0.3","missing"}};
+            auto device=std::make_unique<tailscale::Device>(services,host.ip,host.mesh,1,options,
+                                                            std::array<std::uint8_t,32>{42});
+            require(device->open() && device->install(*state,0),"install userspace device");
+            auto installed=state->revision();
+            auto original=host.revision;
+            require(original.has_value(),"initial userspace network");
+            using Send=tailscale::Device::SendResult;
+            auto send=[&](auto const& packet,std::size_t exit) {
+                return device->send(packet,exit,*original,tailscale::Clock::now());
+            };
+            auto packet=make_ipv4_udp({100,64,0,1},{203,0,113,99},33445,443,"exit");
+            auto other=make_ipv4_udp({100,64,0,1},{203,0,113,99},33446,443,"other");
+            auto peer=make_ipv4_udp({100,64,0,1},{100,64,0,3},33447,443,"specific");
+            require(send(packet,1)==Send::accepted &&
+                    send(other,2)==Send::accepted,
+                    "both explicit exits can accept concurrent packets");
+            require(send(packet,3)==Send::dropped &&
+                    send(peer,1)==Send::dropped,
+                    "no fallback on missing exits or more specific routes");
             auto publish_dns = [&] {
                 require(state->dns_only_since(installed) && device->install(*state, installed),
                         "publish DNS-only update");
-                auto current = device->userspace_network();
-                require(current && current->revision == original->revision, "DNS preserves active mesh generation");
+                state->sync_magic_dns(*resolver);
+                auto current = host.revision;
+                require(current && current == original, "DNS preserves active mesh generation");
                 installed = state->revision();
             };
             auto d1 = frame_map_json(R"({"Domain":"renamed.ts.net"})");
@@ -259,172 +295,73 @@ namespace {
             require(!session.feed(combined).error && !state->dns_only_since(installed),
                     "DNS tail cannot hide an earlier policy change");
             require(device->install(*state, installed), "apply policy and DNS together");
-            auto updated = device->userspace_network();
-            require(updated && updated->revision != original->revision, "policy invalidates active mesh generation");
+            auto updated = host.revision;
+            require(updated && updated != original, "policy invalidates active mesh generation");
+            require(send(packet,1)==Send::blocked,
+                    "old packets cannot cross a policy generation");
             installed = state->revision();
             require(!session.feed(frame_map_json(R"({"DNSConfig":null,"PeersChanged":[]})")).error &&
                     !state->dns_only_since(installed), "explicit peer fields require full installation");
             device->revoke();
-            require(!device->userspace_network(), "revoke withdraws network");
+            require(!host.revision, "revoke withdraws network");
         }
     }
 
-    auto test_wireguard_multi_peer_and_on_demand() -> void {
-        using namespace wireguard;
-        auto now = Clock::time_point{std::chrono::seconds(1000)};
-        auto wall = std::chrono::system_clock::now();
-
-        SecretKey cli_priv, peer1_priv, peer2_priv;
-        require(crypto::random_bytes(cli_priv.writable()).has_value(), "rng cli");
-        require(crypto::random_bytes(peer1_priv.writable()).has_value(), "rng peer1");
-        require(crypto::random_bytes(peer2_priv.writable()).has_value(), "rng peer2");
-
-        auto cli_id = crypto::X25519Private::from_bytes(cli_priv.view());
-        auto p1_id = crypto::X25519Private::from_bytes(peer1_priv.view());
-        auto p2_id = crypto::X25519Private::from_bytes(peer2_priv.view());
-        require(cli_id && p1_id && p2_id, "X25519 keys");
-        auto cli_pub = *cli_id->public_key();
-        auto p1_pub = *p1_id->public_key();
-        auto p2_pub = *p2_id->public_key();
-
-        auto outbound_exp = MultiPeerOutbound::create(cli_priv.view());
-        require(outbound_exp.has_value(), "create MultiPeerOutbound");
-        auto& outbound = **outbound_exp;
-
-        EndpointAddress ep1{4, {198, 51, 100, 11}, 51820};
-        EndpointAddress ep2{4, {198, 51, 100, 22}, 51821};
-        EndpointAddress cli_ep{4, {198, 51, 100, 1}, 40000};
-
-        // Peer 1: always-active for 10.10.0.0/16; Peer 2: on-demand (idle 30s) for 10.10.5.0/24 + fd11::/64 (more specific!).
-        OutboundPeerSpec spec1{
-            .peer_public = p1_pub,
-            .endpoint = ep1,
-            .allowed_ips = {{4, {10, 10, 0, 0}, 16}},
-            .on_demand = false,
-        };
-        constexpr std::array<std::uint8_t, 3> warp_tag{0x11, 0x22, 0x33};
-        auto warp_prof = ReservedProfile::create(Provider::warp, warp_tag);
-        require(warp_prof.has_value(), "WARP reserved profile");
-        OutboundPeerSpec spec2{
-            .peer_public = p2_pub,
-            .endpoint = ep2,
-            .allowed_ips = {{4, {10, 10, 5, 0}, 24}, {6, {0xfd, 0x11}, 64}},
-            .reserved = *warp_prof,
-            .on_demand = true,
-            .idle_timeout = std::chrono::seconds(30),
-        };
-        auto h1 = outbound.add_peer(std::move(spec1), now);
-        auto h2 = outbound.add_peer(std::move(spec2), now);
-        require(h1 && h2, "added both WireGuard peers");
-        require(outbound.peer_state(*h1) == PeerActivationState::waking, "peer1 eager waking");
-        require(outbound.peer_state(*h2) == PeerActivationState::asleep, "peer2 on-demand starts asleep");
-
-        // Create real remote responder Endpoints for Peer 1 and Peer 2.
-        EndpointConfig remote1_cfg{.peer_public = cli_pub, .allowed_ips = {{4, {10, 10, 0, 1}, 32}}, .peer = cli_ep};
-        EndpointConfig remote2_cfg{.peer_public = cli_pub, .allowed_ips = {{4, {10, 10, 5, 1}, 32}, {6, {0xfd, 0x11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, 128}}, .peer = cli_ep};
-        std::optional<Endpoint> remote1, remote2;
-        require(Endpoint::emplace_into(remote1, std::move(*p1_id), std::move(remote1_cfg)).has_value(), "remote1");
-        require(Endpoint::emplace_into(remote2, std::move(*p2_id), std::move(remote2_cfg)).has_value(), "remote2");
-
-        std::vector<OutboundDatagram> tx;
-        auto handshake = [&](PeerHandle peer, Endpoint& remote, EndpointAddress source) {
-            auto const& dg = tx.front();
-            require(dg.peer == peer && dg.kind == OutboundKind::initiation, "handshake selected peer");
-            for (auto const& packet : tx) require(outbound.complete_send(packet, true, now), "send completion");
-            require(!outbound.complete_send(dg, true, now), "duplicate completion rejected");
-            auto clean = dg.bytes;
-            clean[1] = clean[2] = clean[3] = 0;
-            require(remote.receive(clean, cli_ep, true, now).has_value(), "remote receive");
-            auto poll = remote.poll(now);
-            require(poll && poll->handshake, "remote response requested");
-            auto eph = crypto::X25519Private::generate();
-            auto reply = remote.respond(*poll->handshake, 0x123400, std::move(*eph), now);
-            require(reply && remote.complete_send(reply->serial, true, now), "remote send");
-            require(outbound.receive_udp(reply->bytes, source, now).value_or(false), "accept response");
-        };
-        require(outbound.poll_tx(now, wall, tx) && tx.size() == 1 && !outbound.stats().tx_datagrams,
-                "only eager peer initiates and polling does not confirm delivery");
-        handshake(*h1, *remote1, ep1);
-        require(outbound.peer_state(*h1) == PeerActivationState::active, "peer1 active after handshake");
-        require(outbound.peer_state(*h2) == PeerActivationState::asleep, "peer2 still asleep");
-
-        // Enqueue IPv4 packet to 10.10.5.99 -> longest-prefix match routes to on-demand Peer 2 & wakes it!
-        auto pkt_p2 = make_ipv4_udp({10, 10, 5, 1}, {10, 10, 5, 99}, 12345, 443, "hello-p2");
-        auto routed = outbound.enqueue_ip(pkt_p2, now);
-        require(routed && *routed == *h2, "LPM 10.10.5.0/24 beats 10.10.0.0/16 -> peer2");
-        require(outbound.peer_state(*h2) == PeerActivationState::waking, "peer2 woke up on first packet");
-
-        require(outbound.poll_tx(now, wall, tx) && !tx.empty(), "wake peer2");
-        auto it = std::ranges::find(tx, *h2, &OutboundDatagram::peer);
-        require(it != tx.end(), "peer2 initiation");
-        std::iter_swap(tx.begin(), it);
-        require(std::ranges::equal(std::span(tx[0].bytes).subspan(1, 3), warp_tag), "peer2 reserved bytes");
-        handshake(*h2, *remote2, ep2);
-        require(outbound.peer_state(*h2) == PeerActivationState::active, "peer2 active after handshake");
-
-        // Poll queued data packet out to peer2 and send an IPv6 reply back!
-        require(outbound.poll_tx(now, wall, tx) && tx.size() == 1 && tx[0].peer == *h2 &&
-                tx[0].kind == OutboundKind::data && outbound.complete_send(tx[0], true, now), "peer2 data");
-        {
-            auto clean = tx[0].bytes;
-            clean[1] = clean[2] = clean[3] = 0;
-            auto r2 = remote2->receive(clean, cli_ep, true, now);
-            require(r2 && r2->packet == pkt_p2, "remote2 decrypted queued packet from client");
-        }
-
-        // Send IPv6 reply from remote2 back to client; verify client decrypts and enforces RPF.
-        auto reply_v6 = make_ipv6_udp(
-            {0xfd, 0x11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9},
-            {0xfd, 0x11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
-            443, 12345, "reply-v6");
-        require(remote2->enqueue(reply_v6, now).has_value(), "remote2 enqueue IPv6 reply");
-        auto r2_poll = remote2->poll(now);
-        require(r2_poll && r2_poll->datagram, "remote2 seal IPv6 reply");
-        require(remote2->complete_send(r2_poll->datagram->serial, true, now).has_value(), "remote2 complete");
-        auto rx_ok = outbound.receive_udp(r2_poll->datagram->bytes, ep2, now);
-        require(rx_ok && *rx_ok, "outbound accepted remote2 IPv6 packet");
-        auto delivered = outbound.take_rx();
-        require(delivered && delivered->peer == *h2 && delivered->ip_packet == reply_v6, "IPv6 reply delivered");
-
-        // Advance clock past peer2's 30s idle_timeout -> peer2 transitions cleanly back to asleep!
-        auto later = now + std::chrono::seconds(35);
-        auto sent = outbound.stats().tx_datagrams;
-        require(outbound.enqueue_ip(pkt_p2, now) && outbound.poll_tx(now, wall, tx) && tx.size() == 1,
-                "prepare failed send");
-        require(outbound.complete_send(tx[0], false, now) && outbound.stats().tx_datagrams == sent &&
-                outbound.stats().tx_failed == 1, "failed send counted separately");
-        require(outbound.enqueue_ip(pkt_p2, now) && outbound.poll_tx(now, wall, tx) == now + std::chrono::seconds(1)
-                && tx.empty(), "next send waits for backoff");
-        require(outbound.poll_tx(now + std::chrono::seconds(1), wall, tx) && tx.size() == 1 &&
-                outbound.complete_send(tx[0], true, now + std::chrono::seconds(1)), "resume after failure");
-        auto tx_idle = outbound.poll_tx(later, wall + std::chrono::seconds(35), tx);
-        require(tx_idle.has_value(), "poll_tx after idle timeout");
-        require(outbound.peer_state(*h2) == PeerActivationState::asleep, "on-demand peer2 returned to asleep");
-        require(outbound.peer_state(*h1) == PeerActivationState::active, "always-on peer1 stayed active");
-        auto st = outbound.stats();
-        require(st.wakes == 1 && st.sleeps == 1 && st.asleep_peers == 1 && st.active_peers == 1, "on-demand stats");
-
-        // Second wake after idle-sleep!
-        auto pkt_wake2 = make_ipv4_udp({10, 10, 5, 1}, {10, 10, 5, 88}, 22222, 443, "wake-again");
-        require(outbound.enqueue_ip(pkt_wake2, later).has_value(), "re-wake peer2");
-        require(outbound.peer_state(*h2) == PeerActivationState::waking && outbound.stats().wakes == 2, "second wake recorded");
-        require(outbound.poll_tx(later, wall + std::chrono::seconds(35), tx) && !tx.empty(), "second initiation");
-        auto pending = std::ranges::find(tx, *h2, &OutboundDatagram::peer);
-        require(pending != tx.end() && outbound.output_valid(*pending), "second wake outstanding");
-        require(outbound.update_peer_endpoint(*h2, ep1) && !outbound.complete_send(*pending, true, later),
-                "old path send invalidated");
-        require(!outbound.update_peer_endpoint(*h1, EndpointAddress{4, {1, 2, 3, 4}, 0}).has_value(), "P2-5 reject port 0");
-        outbound.close();
-        // P2-8: verify MultiWorkerMeshHub rejects non-initial IPv4 fragments in dispatch_inbound.
-        {
-            tailscale::MultiWorkerMeshHub frag_hub(2);
-            frag_hub.update_network(tailscale::MultiWorkerMeshHub::Network{std::array<std::uint8_t, 4>{100, 64, 0, 1}, std::nullopt, 1});
-            auto frag = make_ipv4_udp({1, 1, 1, 1}, {100, 64, 0, 1}, 443, 10005, "frag");
-            frag[7] = 1; // non-zero fragment offset
-            require(!frag_hub.dispatch_inbound(frag), "P2-8 reject non-initial IPv4 fragment");
-        }
+    auto test_detour_cancel() -> void {
+        cli::tailscale_endpoint::DetourRelaySlot relay;
+        std::stop_source cancelled;
+        cancelled.request_stop();
+        require(!relay.wait(cancelled.get_token()), "already cancelled detour");
+        std::atomic_bool started=false;
+        std::jthread worker([&](std::stop_token token) {
+            started.store(true,std::memory_order_release);
+            started.notify_one();
+            require(!relay.wait(token), "detour cancellation before publish");
+        });
+        started.wait(false,std::memory_order_acquire);
+        worker.request_stop();
+        worker.join();
     }
 
+    auto test_mesh_fragment_rejection() -> void {
+        MeshHub frag_hub(2);
+        frag_hub.update_network(MeshHub::Network{std::array<std::uint8_t, 4>{100, 64, 0, 1}, std::nullopt, 1});
+        require(frag_hub.bind_worker()==0 && frag_hub.bind_worker()==1,"register fragment recipients");
+        auto frag = make_ipv4_udp({1, 1, 1, 1}, {100, 64, 0, 1}, 443, 10005, "frag");
+        frag[7] = 1; // non-zero fragment offset
+        require(!dispatch(frag_hub,frag), "reject non-initial IPv4 fragment");
+    }
+
+    auto accepted_wireguard(config::WireGuardEndpoint const& ep) -> bool {
+        auto descriptor=relay::module_descriptor("wireguard",NX_ENDPOINT);
+        require(descriptor.has_value(),"WireGuard descriptor");
+        auto* ip=nx_protocol_ip(*descriptor);
+        require(nx_ip_port_valid(ip),"WireGuard IP extension");
+        relay::plugin::Options source;
+        require(source.assign(ep.application).has_value(),"parse peer options");
+        auto options=*source.get();
+        // Each assigned key file has a different deterministic 32-byte value.
+        options.read_file=[](void*,std::size_t index,nx_option_text* result) {
+            static constexpr std::string_view values[]={
+                "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+                "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+                "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM="};
+            if (index>=std::size(values)) return -1;
+            *result={values[index].data(),values[index].size()};
+            return 0;
+        };
+        auto* prepared=ip->prepare(&mesh_fixture::keys(),&options,0);
+        if (!prepared) return false;
+        (*descriptor)->release(prepared);
+        return true;
+    }
+
+    auto read_config(tailscale::Config& cfg,config::TailscaleEndpoint const& ep) -> bool {
+        relay::plugin::Options options;
+        if (!options.assign(ep.spec)) return false;
+        cfg.name=ep.hostname.empty() ? "fixture" : ep.hostname;
+        return cfg.read(*options.get());
+    }
     auto test_kdl_tailscale_and_wireguard_config() -> void {
         std::string pin = "mkey:" + std::string(64, 'a');
         auto cfg = config::parse_kdl(std::format(
@@ -446,11 +383,28 @@ namespace {
         auto const& ts1 = std::get<config::TailscaleEndpoint>(cfg->endpoints[0].config);
         auto const& ts2 = std::get<config::TailscaleEndpoint>(cfg->endpoints[1].config);
         auto const& wg = std::get<config::WireGuardEndpoint>(cfg->endpoints[2].config);
-        require(ts1.exit_node == "exit-us" && !ts1.exit_node_allow_lan_access && ts1.advertise_routes.size() == 2, "Tailscale exit-node & routes");
-        require(ts2.control_url == "https://controlplane.tailscale.com" && !ts2.control_key && !ts2.control_address && ts2.hostname == "laptop", "Tailscale zero-pin defaults");
-        require(wg.l3.on_demand && wg.l3.idle_timeout_s == 45 && wg.peers.size() == 2 && wg.peers[1].allowed_ips.size() == 2 && wg.peers[1].warp, "WireGuard multi-peer & on-demand");
+        tailscale::Services services{mesh_fixture::keys(),mesh_fixture::port()};
+        tailscale::Config one(services,0),two(services,0);
+        require(ts1.spec.library=="builtin:tailscale" && ts1.exit_node=="exit-us" && !ts1.exit_node_allow_lan_access &&
+                read_config(one,ts1) && one.pin && one.device.advertised.size()==2 && one.device.accept_routes &&
+                one.host=="198.51.100.10","Tailscale exit-node, control server and advertised routes");
+        require(ts2.control_url=="https://controlplane.tailscale.com" && ts2.hostname=="laptop" &&
+                read_config(two,ts2) && !two.pin && two.host=="controlplane.tailscale.com","Tailscale zero-pin defaults");
+        auto nodes=wg.application.structured_options.nodes();
+        auto peer=std::ranges::find_last(nodes,"peer",&glaze::KdlNode::name);
+        require(wg.application.options.empty() && !peer.empty(),"structured WireGuard peer settings");
+        auto const& fields=peer.front().children;
+        auto routes=std::ranges::find(fields,"allowed-ips",&glaze::KdlNode::name);
+        auto reserved=std::ranges::find(fields,"reserved",&glaze::KdlNode::name);
+        require(routes!=fields.end() && routes->arguments.size()==2 && reserved!=fields.end() &&
+                reserved->arguments.size()==3,"all peer arguments preserved");
+        auto ipv6=config::kdl::string(routes->arguments[1]);
+        require(wg.l3.on_demand && wg.l3.idle_timeout_s==45 && wg.peers.size()==2 &&
+                wg.peers[1].host=="198.51.100.22" && ipv6 && *ipv6=="fd11::/64" &&
+                config::kdl::integer(reserved->arguments[2])==3 && accepted_wireguard(wg),
+                "WireGuard multi-peer and on-demand");
         auto wireguard = [](std::string_view extra, std::string_view peer = {}) {
-            return config::parse_kdl(std::format(R"kdl(
+            auto parsed=config::parse_kdl(std::format(R"kdl(
 outbounds {{ direct; }}
 endpoints {{
     wireguard "wg" {{
@@ -461,8 +415,9 @@ endpoints {{
 }}
 routing {{ final "wg"; }}
 )kdl", extra, peer));
+            return parsed && accepted_wireguard(std::get<config::WireGuardEndpoint>(parsed->endpoints.front().config));
         };
-        require(wireguard("on-demand #true; idle-timeout-s 86400", "allowed-ips \"0.0.0.0/0\"").has_value(),
+        require(wireguard("on-demand #true; idle-timeout-s 86400", "allowed-ips \"0.0.0.0/0\""),
                 "WireGuard on-demand and canonical peer options");
         for (auto field : {"udp-mapping \"address-dependent\"", "udp-filtering \"endpoint-independent\"",
                            "udp-nat-max 16", "udp-timeout-ms 3000", "idle-timeout-s 60",
@@ -471,14 +426,40 @@ routing {{ final "wg"; }}
             require(!wireguard(field), std::string("unused or ambiguous endpoint field rejected: ") + field);
         for (auto field : {"allowed-ip \"0.0.0.0/0\"", "persistent-keepalive 25", "persistent-keepalive-s 25"})
             require(!wireguard("", field), std::string("obsolete peer spelling rejected: ") + field);
-        require(!config::parse_kdl(R"(outbounds { direct; }
+        auto mesh_accepted=[&](std::string_view input) {
+            auto parsed=config::parse_kdl(input);
+            if (!parsed) return false;
+            tailscale::Config cfg(services,0);
+            return read_config(cfg,std::get<config::TailscaleEndpoint>(parsed->endpoints.front().config));
+        };
+        auto explicit_mesh=[](std::string_view fields) {
+            return config::parse_kdl(std::format(R"(
+libraries {{ library "package" builtin="tailscale"; }}
+outbounds {{ direct; }}
+endpoints {{ package "view" {{ transport "mesh"; {} }} }}
+routing {{ final "view"; }}
+)",fields));
+        };
+        auto external=explicit_mesh(R"(hostname "node"; options { accept-routes #true; exit-node "relay"; })");
+        require(external && external->endpoints.size()==1,"explicit mesh application binding");
+        auto const& ep=std::get<config::TailscaleEndpoint>(external->endpoints.front().config);
+        tailscale::Config structured(services,0);
+        require(ep.spec.library=="builtin:tailscale" && ep.spec.structured_options && ep.hostname=="node" &&
+                read_config(structured,ep) && structured.device.accept_routes && structured.device.exit_node=="relay",
+                "explicit mesh and native options use the same parser");
+        for (auto invalid : {R"(transport "mesh"; options { accept-routes #true; })",
+                             R"(host-stream "direct"; options { accept-routes #true; })",
+                             R"(accept-routes #true; options { accept-routes #true; })",
+                             R"(options "invalid")"})
+            require(!explicit_mesh(invalid),"reject ambiguous or unstructured mesh settings");
+        require(!mesh_accepted(R"(outbounds { direct; }
 endpoints { tailscale "ts" { ephemeral #true; on-demand #true; }; }
 routing { final "ts"; })"), "Tailscale rejects unsupported on-demand");
         constexpr std::string_view kIn = "inbounds { inbound \"in\" type=\"socks5\" { listen host=\"127.0.0.1\" port=1080; authentication \"none\"; }; }\n";
         require(!config::parse_kdl(std::format("{}workers 17\noutbounds {{ outbound \"direct\" type=\"direct\"; }}\nendpoints {{ endpoint \"ts\" type=\"tailscale\" {{ ephemeral #true; }}; }}\nrouting {{ final \"ts\"; }}\n", kIn)).has_value(), "P1-A reject Tailscale workers > 16");
         require(!config::parse_kdl(std::format("{}outbounds {{ outbound \"direct\" type=\"direct\"; }}\nendpoints {{ endpoint \"wg\" type=\"wireguard\" {{ private-key-file \"/etc/nexus/wg.priv\"; on-demand #true; detour \"direct\"; server host=\"198.51.100.11\" port=51820; peer-public-key-file \"/etc/nexus/p1.pub\"; }}; }}\nrouting {{ final \"wg\"; }}\n", kIn)).has_value(), "P1-C reject WireGuard detour + on-demand");
-        require(!config::parse_kdl(std::format("{}outbounds {{ outbound \"direct\" type=\"direct\"; }}\nendpoints {{ endpoint \"wg\" type=\"wireguard\" {{ private-key-file \"/etc/nexus/wg.priv\"; peer {{ server host=\"198.51.100.11\" port=51820; peer-public-key-file \"/etc/nexus/p1.pub\"; allowed-ips \"10.0.0.1/24\"; }}; }}; }}\nrouting {{ final \"wg\"; }}\n", kIn)).has_value(), "P1-D reject non-canonical WireGuard allowed-ips CIDR");
-        require(!config::parse_kdl(std::format("{}outbounds {{ outbound \"direct\" type=\"direct\"; }}\nendpoints {{ endpoint \"ts-bad\" type=\"tailscale\" {{ advertise-routes \"10.20.0.1/24\"; }}; }}\nrouting {{ final \"ts-bad\"; }}\n", kIn)).has_value(), "P1-D reject non-canonical Tailscale advertise-routes CIDR");
+        require(!wireguard("",R"(allowed-ips "10.0.0.1/24")"),"reject non-canonical WireGuard allowed-ips CIDR");
+        require(!mesh_accepted(std::format("{}outbounds {{ outbound \"direct\" type=\"direct\"; }}\nendpoints {{ endpoint \"ts-bad\" type=\"tailscale\" {{ advertise-routes \"10.20.0.1/24\"; }}; }}\nrouting {{ final \"ts-bad\"; }}\n", kIn)), "P1-D reject non-canonical Tailscale advertise-routes CIDR");
         require(!config::parse_kdl(std::format("{}outbounds {{ outbound \"direct\" type=\"direct\"; outbound \"ts\" type=\"tailscale\" {{ endpoint-file \"/etc/nexus/ts.kdl\"; }}; }}\nrouting {{ final \"ts\"; }}\n", kIn)).has_value(), "reject deleted outbound type=tailscale");
     }
 }
@@ -487,12 +468,15 @@ routing { final "ts"; })"), "Tailscale rejects unsupported on-demand");
 #include "support/tailscale_reply_table.hpp"
 
 int main() {
+    tailscale::ParseScope scope(mesh_fixture::keys());
     test_tailscale_reply_table();
+    test_advertised_endpoints();
     test_discovery_reset();
     test_tailscale_advertise_exit_and_magic_dns();
     test_tailscale_multi_worker_hub();
     test_tailscale_mesh_pump();
-    test_wireguard_multi_peer_and_on_demand();
+    test_detour_cancel();
+    test_mesh_fragment_rejection();
     test_kdl_tailscale_and_wireguard_config();
     std::cout << "tailscale_wg_unit: ALL PASSED\n";
     return 0;

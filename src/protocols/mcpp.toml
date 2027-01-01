@@ -1,34 +1,11 @@
 [package]
 name = "protocols"
 version = "0.1.0"
-mcpp = ">=2026.12.29.2"
-
-[defines.NEXUS_SS2022_POOL_BUF_BYTES]
-type    = "integer"
-default = 131072
-suffix  = "u"
-min     = 16384
-max     = 524288
-scope   = "private"
-
-[defines.NEXUS_SS2022_POOL_CAP]
-type    = "integer"
-default = 16
-suffix  = "u"
-min     = 1
-max     = 64
-scope   = "private"
-
-[target.'cfg(os = "ios")'.defines.NEXUS_SS2022_POOL_BUF_BYTES]
-default = 32768
-
-[target.'cfg(os = "ios")'.defines.NEXUS_SS2022_POOL_CAP]
-default = 4
+mcpp = ">=2026.12.31.1"
 
 [build-dependencies]
 nexus-pgo-plugin = { path = "../../mcpp/pgo-plugin", host-module = true }
 
-# Layer 3 proxy, VPN, and service protocol state machines built on top of net-core.
 [dependencies]
 net-core = { path = "../net/core" }
 policy = { path = "../net/rules" }
@@ -40,164 +17,75 @@ platform = { path = "../base/platform" }
 capy-corosio = { path = "../../3rdparty/mcpp-corosio" }
 
 [features]
-protocol-modules = { defines = ["NEXUS_PROTOCOL_MODULES"], sources = ["module_loader.cppm"] }
+# build.mcpp adds only the selected static plugins. Dynamic hosts compile the
+# registry and the shared services without opening any plugin source directory.
+protocol-modules = []
+plugin-keys = { implies = ["net-core/blake3"], sources = ["plugin_aead.cppm", "plugin_keys.cppm"] }
 packet-stream-socket = { implies = ["net-core/unified-datagram"], sources = ["../net/socket/packet_stream_socket.cppm"] }
 stream-datagrams = { implies = ["net-core/stream-datagram-base"], sources = ["../net/socket/stream_datagram_route.cppm", "../net/socket/stream_datagrams.cppm"] }
 ntp = { sources = ["service/ntp/sntp.cppm", "service/ntp/sntp.cpp", "service/ntp/sntp_posix.cpp", "service/ntp/sntp_windows.cpp"] }
 acme = { implies = ["net-core/tls"], sources = ["service/acme/types.cppm", "service/acme/jws.cppm", "service/acme/jws.cpp", "service/acme/store.cppm", "service/acme/store.cpp", "service/acme/client.cppm", "service/acme/client.cpp", "service/acme/dns01_providers.cppm", "service/acme/dns01_providers.cpp"] }
 
-vless-client = { implies = ["net-core/tls", "net-core/websocket", "net-core/xhttp-client", "net-core/blake3"], sources = [
-    "proxy/vless/reality/auth.cpp", "proxy/vless/reality/auth.cppm", "proxy/vless/reality/client.cpp", "proxy/vless/reality/client.cppm",
-    "proxy/vless/encryption/config.cppm", "proxy/vless/encryption/common.cppm",
-    "proxy/vless/encryption/session.cppm", "proxy/vless/encryption/handshake.cppm",
-    "proxy/vless/vision/random.cpp", "proxy/vless/vision/random.cppm",
-    "proxy/vless/vision/corosio_reader.cppm", "proxy/vless/vision/corosio_writer.cppm",
-    "proxy/vless/client_profile.cppm", "proxy/vless/corosio_client.cppm",
-    "proxy/vless/vision_client.cppm",
-] }
-vless = { implies = ["vless-client", "net-core/xhttp"], sources = [
-    "proxy/vless/reality/fallback.cppm", "proxy/vless/reality/server_auth.cppm", "proxy/vless/reality/server_credential.cppm",
-    "proxy/vless/reality/server_probe.cppm", "proxy/vless/reality/server_profile.cppm",
-    "proxy/vless/server_profile.cppm", "proxy/vless/tls_server.cppm", "proxy/vless/vision_server.cppm",
-    "proxy/vless/xudp/server_sessions.cppm", "proxy/vless/xudp/server_direct.cppm",
-    "proxy/vless/xudp/server_activity_wait_linux.cppm", "proxy/vless/xudp/server_activity_wait_linux.cpp",
-    "proxy/vless/xudp/server_activity_wait_other.cppm", "proxy/vless/xudp/server_io.cppm",
-] }
-snell = { implies = ["stream-datagrams", "net-core/unified-stream"], sources = [
-    "proxy/snell/codec.c", "proxy/snell/codec.cppm", "proxy/snell/http_obfs.cppm", "proxy/snell/http_obfs.cpp", "proxy/snell/tls_obfs.cppm", "proxy/snell/tls_obfs.cpp",
-    "proxy/snell/record.cppm", "proxy/snell/users.cppm", "proxy/snell/kdf.cppm", "proxy/snell/cipher.cppm",
-    "proxy/snell/async_record.cppm", "proxy/snell/packet.cppm", "proxy/snell/async_packet.cppm", "proxy/snell/replay.cppm",
-    "proxy/snell/server_start.cppm", "proxy/snell/server_reply.cppm", "proxy/snell/server_stream.cppm", "proxy/snell/owner.cppm",
-    "proxy/snell/credential_file.cppm", "proxy/snell/client_start.cppm", "proxy/snell/client_owner.cppm", "proxy/snell/client_pool.cppm",
-    "proxy/snell/v6_profile.cppm", "proxy/snell/v6_profile.cpp", "proxy/snell/v6_shaping.cpp", "proxy/snell/v6_record.cppm",
-    "proxy/snell/v6_async.cppm", "proxy/snell/v6_server.cppm", "proxy/snell/v6_client.cppm",
-] }
-trojan = { implies = ["net-core/tls", "net-core/websocket", "net-core/grpc-tls", "stream-datagrams"], sources = ["proxy/trojan/auth.cppm", "proxy/trojan/stream.cppm"] }
-anytls = { implies = ["net-core/tls", "net-core/websocket", "net-core/grpc-tls", "stream-datagrams"], sources = ["proxy/anytls/auth.cppm", "proxy/anytls/writer.cppm", "proxy/anytls/session.cppm", "proxy/anytls/connection.cppm", "proxy/anytls/client.cppm"] }
-ssh = { sources = ["proxy/ssh/wire.cppm", "proxy/ssh/bcrypt_pbkdf.cppm", "proxy/ssh/bcrypt_pbkdf.cpp", "proxy/ssh/crypto.cppm", "proxy/ssh/crypto.cpp", "proxy/ssh/key.cpp", "proxy/ssh/session.cppm", "proxy/ssh/connection.cppm"] }
+# These features select the installed descriptor (or its static entry).
+# The transport owner in relay-runtime declares its own network dependencies.
+trojan = []
+vless-client = []
+vless = ["vless-client"]
+snell = []
+anytls = []
+ssh = []
+wireguard = []
+tailscale = []
+tailscale-policy = ["tailscale"]
+tailscale-control = ["tailscale"]
+tailscale-map-projection = ["tailscale-control", "tailscale-policy"]
+tailscale-wireguard-tun = ["tailscale-map-projection", "wireguard"]
+tor = []
+derp-server = []
 
-wireguard = { sources = [
-    "vpn/wireguard/crypto.cppm", "vpn/wireguard/session.cppm", "vpn/wireguard/admission.cppm", "vpn/wireguard/initiation.cppm",
-    "vpn/wireguard/noise.cppm", "vpn/wireguard/identity.cppm", "vpn/wireguard/cookie.cppm",
-    "vpn/wireguard/endpoint.cppm", "vpn/wireguard/endpoint.cpp", "vpn/wireguard/endpoint_handshake.cpp",
-    "vpn/wireguard/endpoint_timers.cpp", "vpn/wireguard/endpoint_cookie.cpp",
-    "vpn/wireguard/registry.cppm", "vpn/wireguard/host.cppm", "vpn/wireguard/routing.cppm",
-    "vpn/wireguard/port_types.cppm", "vpn/wireguard/port.cppm", "vpn/wireguard/multi_peer_outbound.cppm", "vpn/wireguard/multi_peer_outbound.cpp", "vpn/wireguard/multi_peer_tx.cpp",
-] }
+masque-core = []
+masque-session = ["masque-core"]
+masque-server = ["masque-session"]
+masque-client = ["masque-session"]
+hysteria2-core = []
+hysteria2-application = ["hysteria2-core"]
+hysteria2-listener = ["hysteria2-application"]
+hysteria2-client = ["hysteria2-application"]
+ss2022-client = []
+ss2022 = ["ss2022-client"]
+shadowtls = []
+shadowtls-runtime = ["shadowtls"]
+tuic-core = []
+tuic-client = ["tuic-core"]
+tuic = ["tuic-client"]
+naive-client = []
+naive = ["naive-client"]
+openvpn = []
+openconnect = []
 
-tailscale-json = { sources = ["vpn/tailscale/json.cppm"] }
-tailscale = { implies = ["tailscale-json"], sources = ["vpn/tailscale/derp.cppm", "vpn/tailscale/derp_messages.cppm", "vpn/tailscale/stun.cppm", "vpn/tailscale/stun_queries.cppm", "vpn/tailscale/box.cppm", "vpn/tailscale/derp_info.cppm", "vpn/tailscale/derp_info.cpp", "vpn/tailscale/derp_handshake.cppm", "vpn/tailscale/control.cppm"] }
-tailscale-policy = { implies = ["tailscale-json"], sources = ["vpn/tailscale/packet_filter.cppm", "vpn/tailscale/packet_filter.cpp"] }
-tailscale-control = { implies = ["tailscale", "net-core/tls", "net-core/http2", "net-core/stream-framing"], sources = [
-    "vpn/tailscale/control_http.cppm", "vpn/tailscale/control_messages.cppm",
-    "vpn/tailscale/control_json.cppm", "vpn/tailscale/control_messages.cpp",
-    "vpn/tailscale/control_record_codec.cppm", "vpn/tailscale/control_stream.cppm",
-    "vpn/tailscale/control_early.cppm", "vpn/tailscale/control_early.cpp", "vpn/tailscale/control_connection.cppm",
-    "vpn/tailscale/control_key_fetch.cppm", "vpn/tailscale/control_key_fetch.cpp",
-] }
-tailscale-map-projection = { implies = ["tailscale-control", "tailscale-policy"], sources = [
-    "vpn/tailscale/snapshot.cppm", "vpn/tailscale/magic_dns.cppm", "vpn/tailscale/magic_dns.cpp",
-    "vpn/tailscale/derp_selector.cppm", "vpn/tailscale/derp_map_parse.cpp", "vpn/tailscale/derp_selector.cpp",
-    "vpn/tailscale/map_session.cppm", "vpn/tailscale/dns_transport.cppm", "vpn/tailscale/dns_transport.cpp",
-    "vpn/tailscale/cert_client.cppm", "vpn/tailscale/cert_client.cpp", "vpn/tailscale/control_application.cppm",
-] }
-tailscale-wireguard-tun = { implies = ["tailscale-map-projection", "wireguard"], sources = [
-    "vpn/tailscale/discovery.cppm", "vpn/tailscale/wireguard_routes.cppm",
-    "vpn/tailscale/netlink_worker.cppm", "vpn/tailscale/netlink_worker_linux.cpp", "vpn/tailscale/netlink_worker_other.cpp",
-    "vpn/tailscale/multi_worker.cppm", "vpn/tailscale/wireguard_tun.cppm", "vpn/tailscale/wireguard_tun.cpp",
-    "vpn/tailscale/wireguard_tun_routes.cpp",
-    "vpn/tailscale/derp_connection.cppm",
-] }
-derp-server = { implies = ["tailscale"], sources = ["vpn/tailscale/derp_server.cppm", "vpn/tailscale/derp_server.cpp"] }
-
-masque-core = { implies = ["net-core/http3-datagram-wire"], sources = ["vpn/masque/datagram.cppm", "vpn/masque/capsule.cppm", "vpn/masque/ip_control.cppm", "vpn/masque/ip_receiver.cppm", "vpn/masque/ip_packet.cppm", "vpn/masque/ip_packet.cpp", "vpn/masque/connect_ip.cppm", "vpn/masque/http3.cppm"] }
-masque-session = { implies = ["masque-core", "net-core/http3-datagram"], sources = ["vpn/masque/udp_session.cppm", "vpn/masque/session.cppm"] }
-masque-server = { implies = ["masque-session"], sources = ["vpn/masque/connect_udp.cppm", "vpn/masque/connect_udp.cpp", "vpn/masque/target.cppm", "vpn/masque/udp_owner.cppm", "vpn/masque/bearer.cppm", "vpn/masque/ip_server.cppm", "vpn/masque/ip_server.cpp", "vpn/masque/server.cppm"] }
-
-hysteria2-core = { implies = ["net-core/quic-core"], sources = ["proxy/hysteria2/wire.cppm", "proxy/hysteria2/wire.cpp", "proxy/hysteria2/auth.cppm", "proxy/hysteria2/udp.cppm", "proxy/hysteria2/sessions.cppm", "proxy/hysteria2/fragments.cppm", "proxy/hysteria2/dispatch.cppm"] }
-hysteria2-support = { implies = ["hysteria2-core", "net-core/quic-native-memory"], sources = ["proxy/hysteria2/credential.cppm", "proxy/hysteria2/transport_options.cppm"] }
-hysteria2-salamander = { implies = ["net-core/quic-shared-port"], sources = ["proxy/hysteria2/salamander.cppm"] }
-hysteria2-application = { implies = ["hysteria2-core", "net-core/http3-core", "net-core/quic-transport"], sources = ["proxy/hysteria2/receive_buffer.cppm", "proxy/hysteria2/stream_state.cppm", "proxy/hysteria2/application.cppm", "proxy/hysteria2/tcp_channel.cppm", "proxy/hysteria2/udp_receiver.cppm", "proxy/hysteria2/udp_transmitter.cppm"] }
-hysteria2-listener = { implies = ["hysteria2-application", "net-core/quic-retry", "net-core/quic-tls", "hysteria2-support", "hysteria2-salamander"], sources = ["proxy/hysteria2/listener.cppm"] }
-hysteria2-client = { implies = ["hysteria2-application", "net-core/quic-tls-client", "net-core/quic-shared-port", "hysteria2-support", "hysteria2-salamander", "packet-stream-socket"], sources = ["proxy/hysteria2/client_profile.cppm", "proxy/hysteria2/client_profile.cpp", "proxy/hysteria2/client.cppm"] }
-
-ss2022-client = { implies = ["net-core/blake3", "stream-datagrams"], sources = [
-    "proxy/shadowsocks/codec.cppm", "proxy/shadowsocks/codec.c", "proxy/shadowsocks/chunk.cppm", "proxy/shadowsocks/chunk.cpp", "proxy/shadowsocks/header.cppm", "proxy/shadowsocks/header.cpp",
-    "proxy/shadowsocks/key.cppm", "proxy/shadowsocks/key.cpp", "proxy/shadowsocks/identity.cppm",
-    "proxy/shadowsocks/replay.cppm", "proxy/shadowsocks/replay.cpp", "proxy/shadowsocks/request.cppm", "proxy/shadowsocks/request.cpp",
-    "proxy/shadowsocks/response.cppm", "proxy/shadowsocks/response.cpp", "proxy/shadowsocks/frame.cppm", "proxy/shadowsocks/frame.cpp",
-    "proxy/shadowsocks/corosio_client.cppm", "proxy/shadowsocks/corosio_relay.cppm",
-    "proxy/shadowsocks/udp_cipher.cppm", "proxy/shadowsocks/udp_cipher.cpp", "proxy/shadowsocks/udp_packet.cppm", "proxy/shadowsocks/udp_packet.cpp",
-    "proxy/shadowsocks/udp_replay.cppm", "proxy/shadowsocks/udp_common.cppm", "proxy/shadowsocks/udp_client.cppm", "proxy/shadowsocks/udp_client.cpp",
-] }
-ss2022 = { implies = ["ss2022-client"], sources = [
-    "proxy/shadowsocks/corosio_server.cppm", "proxy/shadowsocks/corosio_inbound.cppm",
-    "proxy/shadowsocks/udp_server.cppm", "proxy/shadowsocks/udp_server.cpp", "proxy/shadowsocks/udp_route.cppm", "proxy/shadowsocks/udp_route.cpp",
-    "proxy/shadowsocks/udp_relay.cppm", "proxy/shadowsocks/udp_relay.cpp", "proxy/shadowsocks/udp_dispatch.cppm", "proxy/shadowsocks/udp_dispatch.cpp",
-    "proxy/shadowsocks/udp_sessions.cppm", "proxy/shadowsocks/udp_sessions.cpp",
-] }
-shadowtls = { sources = ["proxy/shadowtls/codec.c", "proxy/shadowtls/codec.cppm", "proxy/shadowtls/v3.cppm", "proxy/shadowtls/v3.cpp"] }
-shadowtls-runtime = { implies = ["shadowtls", "net-core/tls"], sources = ["proxy/shadowtls/stream.cppm"] }
-
-tuic-core = { implies = ["net-core/tls"], sources = ["proxy/tuic/wire.cppm", "proxy/tuic/wire.cpp"] }
-tuic-client = { implies = ["tuic-core", "net-core/quic-tls-client", "net-core/quic-shared-port", "net-core/finalmask"], sources = ["proxy/tuic/transport_options.cppm", "proxy/tuic/stream_output.cppm", "proxy/tuic/stream_input.cppm", "proxy/tuic/early_data.cppm", "proxy/tuic/application.cppm", "proxy/tuic/stream.cppm", "proxy/tuic/udp_inbox.cppm", "proxy/tuic/client.cppm", "proxy/tuic/client_profile.cpp"] }
-tuic = { implies = ["tuic-client", "net-core/quic-tls-server", "net-core/quic-retry"], sources = ["proxy/tuic/server.cppm"] }
-
-masque-client = { implies = ["masque-session", "net-core/quic-tls-client", "net-core/quic-shared-port", "net-core/quic-native-memory"], sources = ["vpn/masque/client_profile.cppm", "vpn/masque/client_profile.cpp", "vpn/masque/client_hooks.cppm", "vpn/masque/client_http.cppm", "vpn/masque/client_session.cppm"] }
-naive-client = { implies = ["net-core/http2-client", "net-core/http3-client-profile", "net-core/http3-datagram", "net-core/http3-stream-table", "net-core/quic-shared-port", "net-core/quic-native-memory", "packet-stream-socket"], sources = ["proxy/naive/padding.cppm", "proxy/naive/padding.cpp", "proxy/naive/h2_connect.cppm", "proxy/naive/h3_connect.cppm", "proxy/naive/h3_client.cppm"] }
-naive = { implies = ["naive-client", "net-core/http2-server", "net-core/quic-tls-server", "net-core/quic-retry"], sources = ["proxy/naive/h2_server.cppm"] }
-
-openvpn = { implies = ["net-core/tls"], sources = ["vpn/openvpn/wire.cppm", "vpn/openvpn/wire.cpp", "vpn/openvpn/push.cpp", "vpn/openvpn/session.cppm", "vpn/openvpn/session.cpp", "vpn/openvpn/control.cppm", "vpn/openvpn/control.cpp", "vpn/openvpn/tls_crypt.cppm", "vpn/openvpn/tls_crypt.cpp", "vpn/openvpn/tls_crypt_v2.cpp", "vpn/openvpn/mssfix.cppm"] }
-openconnect = { implies = ["net-core/tls"], sources = ["vpn/openconnect/types.cppm", "vpn/openconnect/auth.cppm", "vpn/openconnect/auth.cpp", "vpn/openconnect/cstp.cppm", "vpn/openconnect/cstp.cpp", "vpn/openconnect/dtls.cppm", "vpn/openconnect/dtls.cpp", "vpn/openconnect/dtls_fallback.cpp"] }
-
-[feature-deps.vless-client]
-app-config = { path = "../app/config" }
-
-[feature-deps.shadowtls]
+[feature-deps.plugin-keys]
 crypto = { path = "../base/crypto" }
 
 [feature-deps.snell]
-crypto = { path = "../base/crypto" }
-argon2 = { version = "=20190702", embed = true }
-
-[target.'cfg(os = "linux")'.feature-deps.tailscale-wireguard-tun]
-tun = { path = "../net/tun", default-features = false, features = ["network"] }
-
-[target.'cfg(not(os = "linux"))'.feature-deps.tailscale-wireguard-tun]
-tun = { path = "../net/tun", default-features = false }
-
-[feature-deps.wireguard]
-crypto = { path = "../base/crypto" }
+# Resolve the same pinned source tree in either mode. Only the image owning
+# Snell compiles these units, via build.mcpp or build-protocol-modules.py.
+argon2 = { version = "=20190702", embed = true, exclude = ["*/src/*.c", "*/src/blake2/*.c"] }
 
 [feature-deps.ssh]
 crypto = { path = "../base/crypto" }
 
-[feature-deps.tailscale]
-crypto = { path = "../base/crypto" }
-
-[feature-deps.ss2022-client]
-crypto = { path = "../base/crypto" }
-
 [build]
-c_standard = "gnu23"
-defines = ["NEXUS_BUILTIN_CODECS"]
+include_dirs = ["../../include"]
+# Only the static Snell build adds C translation units, from upstream Argon2.
+c_standard = "gnu11"
 cflags = ["-fstack-protector-all"]
 sources = [
-    "proxy/socks5/socks5.cppm", "proxy/socks5/parse.cpp",
+    "module_bindings.cppm", "module_contract.cppm", "module_loader.cppm", "proxy/socks5/socks5.cppm", "proxy/socks5/parse.cpp",
     "proxy/socks5/udp_route.cppm", "proxy/socks5/udp_route.cpp",
     "proxy/socks5/udp_direct.cppm", "proxy/socks5/udp_direct.cpp",
     "proxy/socks5/udp_ingress.cppm", "proxy/socks5/udp_ingress.cpp", "proxy/socks5/udp_alias_relay.cpp",
     "proxy/socks5/udp_tunnel_authorization.cppm",
     "proxy/uot/uot.cppm", "proxy/uot/uot.cpp",
-    "proxy/trojan/trojan.cppm", "proxy/trojan/codec.c",
-    "proxy/anytls/codec.c", "proxy/anytls/anytls.cppm", "proxy/anytls/settings.cppm", "proxy/anytls/padding.cppm",
-    "proxy/anytls/pool.cppm", "proxy/anytls/streams.cppm",
-    "vpn/wireguard/wireguard.cppm", "vpn/wireguard/blake2s.cppm",
-    "vpn/openvpn/types.cppm", "vpn/openvpn/ovpn_parser.cppm", "vpn/openvpn/ovpn_parser.cpp",
-    "proxy/vless/vision/vision.cppm", "proxy/vless/vision/vision.cpp",
-    "proxy/vless/codec.c", "proxy/vless/vless.cppm", "proxy/vless/vless.cpp",
-    "proxy/vless/xudp/xudp.cppm", "proxy/vless/xudp/xudp.cpp",
-    "proxy/vless/xudp/client_sessions.cppm", "proxy/vless/xudp/client_io.cppm",
 ]
 
 [target.'cfg(not(os = "windows"))'.build]
@@ -205,15 +93,3 @@ sources = ["!service/ntp/sntp_windows.cpp"]
 
 [target.'cfg(os = "windows")'.build]
 sources = ["!service/ntp/sntp_posix.cpp"]
-
-[target.'cfg(os = "linux")'.build]
-sources = [
-    "!proxy/vless/xudp/server_activity_wait_other.cppm",
-    "!vpn/tailscale/netlink_worker_other.cpp",
-]
-
-[target.'cfg(not(os = "linux"))'.build]
-sources = [
-    "!proxy/vless/xudp/server_activity_wait_linux.cppm", "!proxy/vless/xudp/server_activity_wait_linux.cpp",
-    "!vpn/tailscale/netlink_worker_linux.cpp",
-]

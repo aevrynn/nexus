@@ -146,8 +146,8 @@ UDP 的映射行为与回包过滤行为分别建模：映射决定哪些流共�
 - 同一条流的可变状态由同一执行上下文串行处理，跨线程操作通过明确的消息或调度边界传递。
 - 缓冲池、队列、乱序缓存、分片重组及 NAT 表均设有界预算并明确超限行为。
 - 平台级设备批量读写、跨平台运行态与事件唤醒限制在设备适配层，统一接入 Corosio 取消与执行器生命周期：
-  - Linux `tun_device_runtime.cppm` 与 macOS / Windows / Other 共享 `cli.tun_device_runtime_common`（`src/app/tools/tun_device_runtime_common.cppm`）；
-  - Windows `TunEventWait`（`src/app/tools/tun_event_wait_windows.{cppm,cpp}`）通过 Wintun `WintunGetReadWaitEvent` + `WaitForMultipleObjects` 与 `capy::BoundWake<corosio::io_context>` 异步唤醒事件循环，消除空闲轮询延迟；
+  - Linux `tun_device_runtime.cppm` 与 macOS / Windows / Other 共享 `cli.tun_device_runtime_common`（`src/app/runtime/tun/tun_device_runtime_common.cppm`）；
+  - Windows `TunEventWait`（`src/app/runtime/tun/tun_event_wait_windows.{cppm,cpp}`）通过 Wintun `WintunGetReadWaitEvent` + `WaitForMultipleObjects` 与 `capy::BoundWake<corosio::io_context>` 异步唤醒事件循环，消除空闲轮询延迟；
   - `TunHost` 接入 `TrafficRegistry::set_close_wake`（`close_wake_` + `events.notify_async()`），支持控制面主动关闭连接的即时唤醒；
   - `TunHost` / `TunFakeIp` 完整支持路由式 TUN 下的 FakeIP UDP 出站代理（含 UoT 封帧与回包地址重写），并在 TUN UDP 代理流与 FakeIP 流上按 `find-process` 填充进程元数据与流量路由记录。
 

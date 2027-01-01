@@ -32,6 +32,10 @@ struct Socket {
     auto write_some(capy::const_buffer bytes) -> capy::task<capy::results<std::size_t>> {
         ++writes; co_return capy::results<std::size_t>{std::error_code{},bytes.size()};
     }
+    // Releasing the reader must keep the writer on TLS through close_notify.
+    auto shutdown(decltype(io::shutdown_send)) noexcept -> std::error_code {
+        return std::make_error_code(std::errc::operation_not_supported);
+    }
     auto cancel() noexcept -> void {}
 };
 auto secret(unsigned value) -> t::Secret { return t::Secret(Bytes(32,static_cast<std::uint8_t>(value))); }

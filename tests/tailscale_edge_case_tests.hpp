@@ -1,6 +1,6 @@
 // Round-2 Pass B2 regression tests for Tailscale / DNS / Cert / Metadata findings:
 // H-1 (exact SharedOutboundsHandle binding + same_binding reload rejection),
-// H-3 (Dns01WakeBridge same-executor deadlock-free notify + detach ordering),
+// H-3 (BoundWake same-executor deadlock-free notify + detach ordering),
 // M-6 (two-phase prepare_commit + noexcept commit_prepared),
 // M-7 (ScopedRegistryBypass preserves live Tailscale endpoint),
 // M-10 & M-11 (cert auth-before-publish + ACME async jthread exception/failure safety),
@@ -112,10 +112,10 @@ namespace tailscale_r2_b2_detail {
             logs.shutdown();
         }
 
-        // 2) H-3: Dns01WakeBridge called ON the same executor thread must NEVER deadlock, and close is safe!
+        // 2) H-3: BoundWake called ON the same executor thread must NEVER deadlock, and close is safe!
         {
             io::io_context ctx;
-            auto bridge = std::make_shared<cli::tailscale_endpoint::runner_detail::Dns01WakeBridge>();
+            auto bridge = std::make_shared<capy::BoundWake<io::io_context>>();
             bridge->attach(ctx);
             std::atomic<bool> waiter_woke{false};
             std::atomic<bool> self_notified{false};
@@ -140,9 +140,9 @@ namespace tailscale_r2_b2_detail {
             ctx.run();
             ext.join();
             require(self_notified.load() && waiter_woke.load(),
-                    "H-3 Dns01WakeBridge same-executor notify woke waiter without deadlock");
+                    "H-3 BoundWake same-executor notify woke waiter without deadlock");
             bridge->close();
-            require(!bridge->notify(), "H-3 Dns01WakeBridge notify after close is a safe no-op");
+            require(!bridge->notify(), "H-3 BoundWake notify after close is a safe no-op");
         }
 
         // 3) M-6 & M-7: Two-phase prepare_commit/commit_prepared + ScopedRegistryBypass preserves live endpoint!
@@ -190,7 +190,7 @@ namespace tailscale_r2_b2_detail {
             auto& reg = cli::tailscale_endpoint::EndpointRegistry::instance();
             auto svc = std::make_shared<cli::tailscale_endpoint::EndpointServices>("ts-m10");
             std::array<std::string, 1> allowed{"ok.ts.net"};
-            svc->cert_coordinator()->update_cert_domains(allowed);
+            bind_fixture(*svc).cert.update_cert_domains(allowed);
             auto r_live = reg.register_endpoint("ts-m10", svc);
             auto const live_gen = cli::tailscale_outbound::endpoint_generation("ts-m10");
             require(live_gen != 0, "M-10 registered endpoint has nonzero generation");

@@ -31,39 +31,7 @@ namespace {
         }
     }
 
-    void test_network_notifications() {
-        using Snapshot = std::shared_ptr<platform::network::Snapshot const>;
-        struct Server {
-            Snapshot before, after;
-            int count = 0;
-            void request_network_change(Snapshot const& prev, Snapshot const& next) {
-                before = prev; after = next; ++count;
-            }
-        } active, retired, endpoint, tun;
-        struct Listener { Server* server; };
-        struct Generation { std::vector<Listener> listeners; } old{{{&retired}}};
-        struct Dns {
-            std::size_t retired = 0;
-            int resets = 0;
-            void reset_network() { ++resets; }
-            void retire_idle_detours(std::span<std::size_t const> ids) { retired = ids.front(); }
-        } dns;
-        std::array<Listener, 2> listeners{{{&active}, {}}};
-        std::array<Generation*, 2> generations{&old, nullptr};
-        Server* current_endpoint = nullptr;
-        auto notify = cli::run_detail::make_network_notifier(listeners, generations, current_endpoint, tun, dns);
-        auto a = std::make_shared<platform::network::Snapshot>();
-        auto b = std::make_shared<platform::network::Snapshot>();
-        notify({}, a);
-        current_endpoint = &endpoint;
-        notify(a, b);
-        notify.retire_idle_detours(std::array<std::size_t, 1>{3});
-        require(dns.retired == 3, "selective DNS retirement forwards the original detour");
-        require(active.count == 2 && retired.count == 2 && endpoint.count == 1 && tun.count == 2 && dns.resets == 2,
-            "manual and observed changes reach all live generations and the current endpoint");
-        for (auto* server : {&active, &retired, &endpoint, &tun})
-            require(server->before == a && server->after == b, "network delta remains selective");
-    }
+#include "support/network_notifications.hpp"
 
     std::counting_semaphore<> watcher_wakes{0};
     void record_wake() noexcept { watcher_wakes.release(); }

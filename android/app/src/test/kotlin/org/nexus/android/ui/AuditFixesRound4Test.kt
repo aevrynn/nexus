@@ -79,7 +79,7 @@ class AuditFixesRound4Test {
                 dataDir = storage.dataDir,
                 socketPaths = sockets,
                 db = db,
-                supervisor = CoreProcessSupervisor(ContextWrapper(null), nativeLibDirOverride = dir),
+                supervisor = CoreProcessSupervisor(ContextWrapper(null)),
                 controlClient = NexusControlClient(sockets.controlSocket.absolutePath),
                 storagePaths = storage,
             )
@@ -149,7 +149,7 @@ class AuditFixesRound4Test {
                 dataDir = storage.dataDir,
                 socketPaths = sockets,
                 db = db,
-                supervisor = CoreProcessSupervisor(ContextWrapper(null), nativeLibDirOverride = dir),
+                supervisor = CoreProcessSupervisor(ContextWrapper(null)),
                 controlClient = NexusControlClient(sockets.controlSocket.absolutePath),
                 storagePaths = storage,
             )

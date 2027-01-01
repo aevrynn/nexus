@@ -33,7 +33,7 @@ export namespace platform {
         [[nodiscard]] auto valid() const noexcept -> bool { return mask && !(mark & ~mask); }
     };
 
-#ifdef __linux__
+#ifdef NEXUS_SCM_RIGHTS
     auto send_protect_request(int control, int fd) noexcept -> std::error_code;
 #endif
     using SocketDeadline = std::chrono::steady_clock::time_point;

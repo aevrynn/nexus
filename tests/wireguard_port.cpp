@@ -1,49 +1,58 @@
 import std;
-import crypto;
+import relay.plugin_keys;
 import net.udp_socket;
-import wireguard;
-import wireguard.crypto;
-import wireguard.cookie;
-import wireguard.endpoint;
-import wireguard.registry;
-import wireguard.port_types;
-import wireguard.port;
+import plugin.wireguard.packet;
+import plugin.wireguard.crypto;
+import plugin.wireguard.session;
+import plugin.wireguard.cookie;
+import plugin.wireguard.endpoint;
+import plugin.wireguard.registry;
+import plugin.wireguard.port_types;
+import plugin.wireguard.port;
+
+#include "support/wireguard.hpp"
+#include "support/wireguard_port.hpp"
 
 namespace {
     using namespace wireguard;
     using namespace std::chrono_literals;
     struct BlockWrites {
         static inline unsigned calls=0;
-        static auto before_send(std::optional<PeerHandle>,OutboundKind,std::span<std::uint8_t const>) noexcept -> std::optional<std::error_code> {
+        static auto before_send(Bytes) noexcept -> std::optional<std::error_code> {
             ++calls; return std::make_error_code(std::errc::resource_unavailable_try_again);
         }
     };
     struct BlockCookie {
         static inline bool blocked=false,hard_error=false;
         static inline unsigned calls=0;
-        static auto before_send(std::optional<PeerHandle>,OutboundKind kind,std::span<std::uint8_t const>) noexcept -> std::optional<std::error_code> {
-            if(kind==OutboundKind::cookie) { ++calls; if(hard_error)return std::make_error_code(std::errc::network_unreachable); if(blocked)return std::make_error_code(std::errc::resource_unavailable_try_again); }
+        static auto before_send(Bytes wire) noexcept -> std::optional<std::error_code> {
+            if(!wire.empty() && wire.front() == static_cast<std::uint8_t>(MessageType::cookie)) { ++calls; if(hard_error)return std::make_error_code(std::errc::network_unreachable); if(blocked)return std::make_error_code(std::errc::resource_unavailable_try_again); }
             return {};
         }
     };
-    using Port=UdpPort<2,2,256,4,BlockWrites>;
-    auto shift_wall(std::chrono::system_clock::time_point wall,Clock::duration delta) { return wall+std::chrono::duration_cast<std::chrono::system_clock::duration>(delta); }
-    auto bytes(unsigned first) -> Key { Key result; for (std::size_t i=0;i<32;++i) result[i]=static_cast<std::uint8_t>(first+i); return result; }
-    auto public_key(unsigned first) -> Key {
-        auto local=::crypto::X25519Private::from_bytes(bytes(first)); if (!local) std::terminate();
-        auto result=local->public_key(); if (!result) std::terminate(); return *result;
+    using Port = UdpPort<wg_test::Socket<BlockWrites>, 2, 2, 256, 4>;
+
+    template<class Intercept = void>
+    auto live_port(net::UdpSocket& transport, PortOptions options) {
+        using Policy = wg_test::Socket<Intercept>;
+        using LivePort = UdpPort<Policy, 2, 4, 256, 4>;
+        return wg_test::create_port<LivePort>(options, Policy{transport});
     }
-    auto loopback(bool ipv6,std::uint16_t port=0) -> EndpointAddress {
-        EndpointAddress result{ipv6 ? std::uint8_t{6} : std::uint8_t{4},{},port};
-        if (ipv6) result.address[15]=1; else { result.address[0]=127; result.address[3]=1; } return result;
+    auto shift_wall(std::chrono::system_clock::time_point wall,Clock::duration delta) { return wall+std::chrono::duration_cast<std::chrono::system_clock::duration>(delta); }
+    using wg_test::public_key;
+    auto loopback(bool ipv6, std::uint16_t port = 0) -> net::UdpEndpoint {
+        net::UdpEndpoint result{ipv6 ? std::uint8_t{6} : std::uint8_t{4}, {}, port};
+        if (ipv6) result.address[15] = 1;
+        else { result.address[0] = 127; result.address[3] = 1; }
+        return result;
     }
     auto prefix(unsigned node) -> AllowedPrefix { return {4,{10,42,0,static_cast<std::uint8_t>(node)},32}; }
     auto config(unsigned node) -> EndpointConfig {
-        EndpointConfig result; result.peer_public=public_key(node*32); result.peer=loopback(false,static_cast<std::uint16_t>(10000+node));
+        EndpointConfig result; result.peer_public=public_key(node*32); result.peer=EndpointAddress{4, {127, 0, 0, 1}, static_cast<std::uint16_t>(10000+node)};
         result.allowed_ips={prefix(node)}; result.mtu=128; return result;
     }
     auto packet(unsigned node) -> std::array<std::uint8_t,24> { return {0x45,0,0,24,0,0,0,0,64,253,0,0,10,42,0,9,10,42,0,static_cast<std::uint8_t>(node),1,2,3,4}; }
-    struct ExitPolicy : PortOuterAllowAll {
+    struct ExitPolicy : wg_test::Socket<BlockWrites> {
         PeerHandle const* selected;
         auto allows_exit(PeerHandle peer,std::uint8_t family) const noexcept -> bool {
             return *selected==peer && family==4;
@@ -56,13 +65,14 @@ namespace {
     concept ExplicitExit = requires(P& port,PeerHandle peer) { port.enqueue_ip_to(peer,packet(3),Clock::time_point{}); };
     static_assert(!ExplicitExit<Port>);
     auto explicit_exit_selection() -> bool {
-        using ExitPort=UdpPort<2,2,256,4,BlockWrites,ExitPolicy>;
+        using ExitPort = UdpPort<ExitPolicy, 2, 2, 256, 4>;
         static_assert(ExplicitExit<ExitPort>);
         auto now=Clock::time_point(10s);
         PeerHandle selected{};
         PortOptions options; options.business_packets=2; options.business_bytes=256;
-        auto port=ExitPort::create(bytes(0),options,ExitPolicy{{},&selected});
-        if (!port || !port->open(loopback(false),now)) return false;
+        net::UdpSocket transport;
+        auto port = wg_test::create_port<ExitPort>(options, ExitPolicy{{transport}, &selected});
+        if (!port || !transport.bind(loopback(false)) || !port->open(now)) return false;
         auto primary=config(1),alternate=config(2);
         primary.allowed_ips.push_back({4,{},0}); alternate.allowed_ips.push_back({4,{},0});
         auto a=port->add_peer(std::move(primary)),b=port->add_peer(std::move(alternate));
@@ -90,14 +100,14 @@ namespace {
     }
     auto socket_bind_and_actual_dual_receive() -> bool {
         net::UdpSocket receiver;
-        EndpointAddress bad{3,{},0};
+        net::UdpEndpoint bad{3,{},0};
         auto invalid=receiver.bind(bad);
         if (invalid || invalid.error()!=std::errc::invalid_argument || receiver.native_handle()!=-1) return false;
         bad=loopback(false); bad.address[4]=1; invalid=receiver.bind(bad);
         if (invalid || invalid.error()!=std::errc::invalid_argument || receiver.native_handle()!=-1) return false;
         if (!receiver.open() || receiver.native_handle()<0) return false;
         auto unbound=receiver.local_endpoint(); if (unbound || unbound.error()!=std::errc::not_connected) return false;
-        EndpointAddress any{6,{},0};
+        net::UdpEndpoint any{6,{},0};
         if (!receiver.bind(any)) return false;
         auto bound=receiver.local_endpoint(); if (!bound || bound->family!=6 || !bound->port || std::ranges::any_of(bound->address,[](auto c) { return c!=0; })) return false;
         auto duplicate=receiver.bind(any);
@@ -129,8 +139,10 @@ namespace {
     }
     auto staged_two_peers_and_stop() -> bool {
         PortOptions options; options.business_packets=2; options.business_bytes=256;
-        auto port=Port::create(bytes(0),options); auto now=Clock::time_point(10s); auto wall=std::chrono::system_clock::now();
-        if (!port || port->add_peer(config(1)) || !port->open(loopback(false),now) || port->open(loopback(false),now)) return false;
+        net::UdpSocket transport;
+        auto port = wg_test::create_port<Port>(options, wg_test::Socket<BlockWrites>{transport});
+        auto now=Clock::time_point(10s); auto wall=std::chrono::system_clock::now();
+        if (!port || port->add_peer(config(1)) || !transport.bind(loopback(false)) || !port->open(now) || port->open(now)) return false;
         auto a=port->add_peer(config(1)),b=port->add_peer(config(2));
         if (!a || !b || port->add_peer(config(3)) || !port->assign_route(*a,prefix(1)) || !port->assign_route(*b,prefix(2))) return false;
         if (!port->enqueue_ip(packet(1),now) || !port->enqueue_ip(packet(2),now)) return false;
@@ -150,39 +162,41 @@ namespace {
         auto reverse=port->poll(now,wall);
         if (reverse || reverse.error().code!=PortError::clock || port->status().pending_sends!=2) return false;
         port->stop();
-        if (!port->drained() || port->native_handle()!=-1 || port->local_endpoint() || port->valid(*b) || port->enqueue_ip(packet(1),now+2ms)) return false;
+        if (!port->drained() || !wg_test::release_socket(transport) || port->valid(*b) || port->enqueue_ip(packet(1),now+2ms)) return false;
         auto stopped=port->poll(now+2ms,wall+2ms);
         return !stopped && stopped.error().code==PortError::closed;
     }
     auto deadline_closes_pending_outputs() -> bool {
-        auto port=Port::create(bytes(0)); auto now=Clock::time_point(10s); auto wall=std::chrono::system_clock::now();
-        if (!port || !port->open(loopback(true),now,now+1s)) return false;
+        net::UdpSocket transport;
+        auto port = wg_test::create_port<Port>({}, wg_test::Socket<BlockWrites>{transport});
+        auto now=Clock::time_point(10s); auto wall=std::chrono::system_clock::now();
+        if (!port || !transport.bind(loopback(true)) || !port->open(now,now+1s)) return false;
         auto peer=port->add_peer(config(1));
         if (!peer || !port->assign_route(*peer,prefix(1)) || !port->enqueue_ip(packet(1),now)) return false;
         auto polled=port->poll(now,wall);
         if (!polled || !polled->write_blocked || port->status().pending_sends!=1 || polled->next_poll>now+1s) return false;
         auto expired=port->poll(now+1s,wall+1s);
-        return !expired && expired.error().code==PortError::timeout && port->drained() && port->native_handle()==-1 && !port->status().registry.reservations;
+        return !expired && expired.error().code==PortError::timeout && port->drained() && wg_test::release_socket(transport) && !port->status().registry.reservations;
     }
     auto endpoint_inplace_failure_preserves_target() -> bool {
         std::optional<Endpoint> endpoint;
-        auto identity=::crypto::X25519Private::from_bytes(bytes(0)); if (!identity) return false;
-        auto bad=config(1); bad.mtu=67;
-        if (Endpoint::emplace_into(endpoint,std::move(*identity),std::move(bad)) || endpoint) return false;
-        identity=::crypto::X25519Private::from_bytes(bytes(0));
-        if (!identity || !Endpoint::emplace_into(endpoint,std::move(*identity),config(1)) || !endpoint) return false;
-        auto before=endpoint->status(); identity=::crypto::X25519Private::from_bytes(bytes(0));
-        auto occupied=Endpoint::emplace_into(endpoint,std::move(*identity),config(2));
+        auto bad = config(1);
+        bad.mtu = 67;
+        if (Endpoint::emplace_into(endpoint, wg_test::key(0), std::move(bad)) || endpoint) return false;
+        if (!Endpoint::emplace_into(endpoint, wg_test::key(0), config(1)) || !endpoint) return false;
+        auto before = endpoint->status();
+        auto occupied = Endpoint::emplace_into(endpoint, wg_test::key(0), config(2));
         return !occupied && endpoint->status().peer==before.peer && endpoint->status().latest_attempt==before.latest_attempt && !endpoint->status().indexes;
     }
     auto cookie_rate_over_real_udp(bool ipv6) -> bool {
-        using LivePort=UdpPort<2,4,256,4>;
+        net::UdpSocket transport;
         PortOptions options;options.require_cookie=true;
-        auto port=LivePort::create(bytes(0),options);auto now=Clock::time_point(10s);auto wall=std::chrono::system_clock::now();
+        auto port = live_port<>(transport, options);
+        auto now=Clock::time_point(10s);auto wall=std::chrono::system_clock::now();
         net::UdpSocket sender,other_sender;
-        if(!port || !port->open(loopback(ipv6),now) || !sender.bind(loopback(ipv6)) || !other_sender.bind(loopback(ipv6)))return false;
-        auto destination=port->local_endpoint();if(!destination)return false;
-        auto generator=CookieGenerator::create(public_key(0)),other_generator=CookieGenerator::create(public_key(0));if(!generator || !other_generator)return false;
+        if(!port || !transport.bind(loopback(ipv6)) || !port->open(now) || !sender.bind(loopback(ipv6)) || !other_sender.bind(loopback(ipv6)))return false;
+        auto destination=transport.local_endpoint();if(!destination)return false;
+        auto generator=CookieGenerator::create(wg_test::services(), public_key(0)),other_generator=CookieGenerator::create(wg_test::services(), public_key(0));if(!generator || !other_generator)return false;
         std::array<std::uint8_t,response_size> wire{},other_wire{};wire[0]=other_wire[0]=2;wire[4]=1;other_wire[4]=2;
         auto receive_packet=[&](Clock::time_point at) -> bool {
             auto previous=port->status().metrics.received;
@@ -217,12 +231,13 @@ namespace {
         port->stop();return port->drained();
     }
     auto cookie_hard_error_and_rotation() -> bool {
-        using LivePort=UdpPort<2,4,256,4,BlockCookie>;
+        net::UdpSocket transport;
         PortOptions options;options.require_cookie=true;
         auto now=Clock::time_point(10s);auto wall=std::chrono::system_clock::now();
-        auto port=LivePort::create(bytes(0),options);net::UdpSocket first;
-        if(!port || !port->open(loopback(false),now) || !first.bind(loopback(false)))return false;
-        auto target=port->local_endpoint();auto generator=CookieGenerator::create(public_key(0));
+        auto port = live_port<BlockCookie>(transport, options);
+        net::UdpSocket first;
+        if(!port || !transport.bind(loopback(false)) || !port->open(now) || !first.bind(loopback(false)))return false;
+        auto target=transport.local_endpoint();auto generator=CookieGenerator::create(wg_test::services(), public_key(0));
         if(!target || !generator)return false;
         std::array<std::uint8_t,response_size> wire{};wire[0]=2;wire[4]=1;
         if(!generator->apply(wire,now) || !first.send(*target,wire))return false;
@@ -240,20 +255,21 @@ namespace {
         port->stop();return port->drained();
     }
     auto batched_cookie_replies(bool ipv6,bool block_first,bool stop_blocked=false,bool expire=false) -> bool {
-        using LivePort=UdpPort<2,4,256,4,BlockCookie>;
+        net::UdpSocket transport;
         PortOptions options;options.require_cookie=true;
-        auto port=LivePort::create(bytes(0),options);auto now=Clock::time_point(10s);auto wall=std::chrono::system_clock::now();
+        auto port = live_port<BlockCookie>(transport, options);
+        auto now=Clock::time_point(10s);auto wall=std::chrono::system_clock::now();
         net::UdpSocket first,second;
-        if(!port || !port->open(loopback(ipv6),now) || !first.bind(loopback(ipv6)) || !second.bind(loopback(ipv6)))return false;
-        auto target=port->local_endpoint();if(!target)return false;
-        auto a=CookieGenerator::create(public_key(0)),b=CookieGenerator::create(public_key(0));if(!a || !b)return false;
+        if(!port || !transport.bind(loopback(ipv6)) || !port->open(now) || !first.bind(loopback(ipv6)) || !second.bind(loopback(ipv6)))return false;
+        auto target=transport.local_endpoint();if(!target)return false;
+        auto a=CookieGenerator::create(wg_test::services(), public_key(0)),b=CookieGenerator::create(wg_test::services(), public_key(0));if(!a || !b)return false;
         std::array<std::uint8_t,response_size> wa{},wb{};wa[0]=wb[0]=2;wa[4]=1;wb[4]=2;
         if(!a->apply(wa,now) || !b->apply(wb,now) || !first.send(*target,wa) || !second.send(*target,wb))return false;
         BlockCookie::blocked=block_first;
         auto first_step=port->poll(now,wall);if(!first_step)return false;
         if(!block_first && first_step->received!=2)return false;
         if(block_first && (first_step->received!=2 || !first_step->write_blocked || first_step->read_paused || port->status().pending_sends!=1 || port->status().metrics.dropped!=1))return false;
-        if(stop_blocked) {port->stop();BlockCookie::blocked=false;return port->drained() && port->native_handle()==-1;}
+        if(stop_blocked) {port->stop();BlockCookie::blocked=false;return port->drained() && wg_test::release_socket(transport);}
         if(expire) {
             auto before=port->poll(now+4999ms,wall+4999ms);
             if(!before || !before->write_blocked || port->status().pending_sends!=1 || before->next_poll>now+5s)return false;
@@ -320,12 +336,13 @@ namespace {
         return true;
     }
     auto permanent_cookie_with_automatic(bool ipv6,bool automatic) -> bool {
-        using LivePort=UdpPort<2,4,256,4>;
+        net::UdpSocket transport;
         PortOptions options;options.require_cookie=true;options.auto_cookie=automatic;
         auto now=Clock::time_point(10s);auto wall=std::chrono::system_clock::now();
-        auto port=LivePort::create(bytes(0),options);net::UdpSocket sender;
-        if(!port || !port->open(loopback(ipv6),now) || !sender.bind(loopback(ipv6)))return false;
-        auto target=port->local_endpoint();auto generator=CookieGenerator::create(public_key(0));
+        auto port = live_port<>(transport, options);
+        net::UdpSocket sender;
+        if(!port || !transport.bind(loopback(ipv6)) || !port->open(now) || !sender.bind(loopback(ipv6)))return false;
+        auto target=transport.local_endpoint();auto generator=CookieGenerator::create(wg_test::services(), public_key(0));
         if(!target || !generator)return false;
         std::array<std::uint8_t,response_size> wire{};wire[0]=2;wire[4]=1;
         if(!generator->apply(wire,now) || !sender.send(*target,wire))return false;
@@ -344,12 +361,13 @@ namespace {
         port->stop();return port->drained() && !port->status().automatic_cookie_active;
     }
     auto automatic_pending_reply(bool ipv6) -> bool {
-        using LivePort=UdpPort<2,4,256,4,BlockCookie>;
+        net::UdpSocket transport;
         PortOptions options;options.auto_cookie=true;
         auto now=Clock::time_point(10s);auto wall=std::chrono::system_clock::now();
-        auto port=LivePort::create(bytes(0),options);net::UdpSocket flood,first,second;
-        if(!port || !port->open(loopback(ipv6),now) || !flood.bind(loopback(ipv6)) || !first.bind(loopback(ipv6)) || !second.bind(loopback(ipv6)))return false;
-        auto target=port->local_endpoint();auto a=CookieGenerator::create(public_key(0)),b=CookieGenerator::create(public_key(0));
+        auto port = live_port<BlockCookie>(transport, options);
+        net::UdpSocket flood,first,second;
+        if(!port || !transport.bind(loopback(ipv6)) || !port->open(now) || !flood.bind(loopback(ipv6)) || !first.bind(loopback(ipv6)) || !second.bind(loopback(ipv6)))return false;
+        auto target=transport.local_endpoint();auto a=CookieGenerator::create(wg_test::services(), public_key(0)),b=CookieGenerator::create(wg_test::services(), public_key(0));
         if(!target || !a || !b)return false;
         std::array<std::uint8_t,response_size> spoof{},wa{},wb{};spoof[0]=wa[0]=wb[0]=2;wa[4]=1;wb[4]=2;
         // Invalid MAC1, but a structurally correct spoofed packet, can activate protection.
@@ -363,12 +381,13 @@ namespace {
         return port->drained() && !port->status().automatic_cookie_active;
     }
     auto automatic_valid_mac2_direction(bool ipv6,bool initiation) -> bool {
-        using LivePort=UdpPort<2,4,256,4>;
+        net::UdpSocket transport;
         PortOptions options;options.auto_cookie=true;
         auto now=Clock::time_point(10s);auto wall=std::chrono::system_clock::now();
-        auto port=LivePort::create(bytes(0),options);net::UdpSocket sender;
-        if(!port || !port->open(loopback(ipv6),now) || !sender.bind(loopback(ipv6)))return false;
-        auto target=port->local_endpoint();auto generator=CookieGenerator::create(public_key(0));
+        auto port = live_port<>(transport, options);
+        net::UdpSocket sender;
+        if(!port || !transport.bind(loopback(ipv6)) || !port->open(now) || !sender.bind(loopback(ipv6)))return false;
+        auto target=transport.local_endpoint();auto generator=CookieGenerator::create(wg_test::services(), public_key(0));
         if(!target || !generator)return false;
         std::array<std::uint8_t,response_size> spoof{};spoof[0]=2;
         for(unsigned i=0;i<33;++i) { if(!sender.send(*target,spoof) || !port->poll(now,wall))return false; }
@@ -390,11 +409,12 @@ namespace {
         port->stop();return port->drained() && !port->status().automatic_cookie_active;
     }
     auto automatic_cookie_over_real_udp(bool ipv6,bool enabled=true) -> bool {
-        using LivePort=UdpPort<2,4,256,4>;
+        net::UdpSocket transport;
         PortOptions options;options.auto_cookie=enabled;
-        auto port=LivePort::create(bytes(0),options);auto now=Clock::time_point(10s);auto wall=std::chrono::system_clock::now();
-        net::UdpSocket sender;if(!port || !port->open(loopback(ipv6),now) || !sender.bind(loopback(ipv6)))return false;
-        auto destination=port->local_endpoint();if(!destination)return false;
+        auto port = live_port<>(transport, options);
+        auto now=Clock::time_point(10s);auto wall=std::chrono::system_clock::now();
+        net::UdpSocket sender;if(!port || !transport.bind(loopback(ipv6)) || !port->open(now) || !sender.bind(loopback(ipv6)))return false;
+        auto destination=transport.local_endpoint();if(!destination)return false;
         auto send_and_poll=[&](std::span<std::uint8_t const> wire,Clock::time_point at) -> bool {
             auto previous=port->status().metrics.received;if(!sender.send(*destination,wire))return false;
             for(unsigned retry=0;retry<100;++retry) {
@@ -415,7 +435,7 @@ namespace {
             port->stop();return port->drained();
         }
         if(!send_and_poll(wire,now) || !port->status().automatic_cookie_active)return false;
-        auto cookie=CookieGenerator::create(public_key(0));if(!cookie || !cookie->apply(wire,now) || !send_and_poll(wire,now))return false;
+        auto cookie=CookieGenerator::create(wg_test::services(), public_key(0));if(!cookie || !cookie->apply(wire,now) || !send_and_poll(wire,now))return false;
         std::array<std::uint8_t,256> buffer{};bool consumed=false;
         for(unsigned retry=0;retry<100 && !consumed;++retry) {
             auto received=sender.receive(buffer);if(!received)return false;
@@ -435,7 +455,10 @@ namespace {
     }
 }
 
+#include "wireguard_mesh_delivery.hpp"
+
 auto main() -> int {
+    if (!mesh_delivery_fifo()) { std::println("WireGuard mesh delivery FIFO failed"); return 13; }
     if (!explicit_exit_selection()) { std::println("WireGuard explicit exit selection failed"); return 12; }
     if (!socket_bind_and_actual_dual_receive()) { std::println("WireGuard real UDP bind/fixed port/dual receive boundary failed"); return 1; }
     if (!staged_two_peers_and_stop()) { std::println("WireGuard port fixed queues/two peers/EAGAIN/delete/stop failed"); return 2; }
@@ -449,5 +472,5 @@ auto main() -> int {
     if (!permanent_cookie_with_automatic(false,false) || !permanent_cookie_with_automatic(true,false) || !permanent_cookie_with_automatic(false,true) || !permanent_cookie_with_automatic(true,true) || !automatic_pending_reply(false) || !automatic_pending_reply(true)) { std::println("WireGuard static/automatic cookie pending interaction failed"); return 10; }
     if (!automatic_valid_mac2_direction(false,false) || !automatic_valid_mac2_direction(false,true) || !automatic_valid_mac2_direction(true,false) || !automatic_valid_mac2_direction(true,true)) { std::println("WireGuard automatic MAC2 direction quota failed"); return 11; }
     if (!automatic_cookie_over_real_udp(false) || !automatic_cookie_over_real_udp(true) || !automatic_cookie_over_real_udp(false,false) || !automatic_cookie_over_real_udp(true,false)) { std::println("WireGuard automatic cookie load gate failed"); return 9; }
-    std::println("WireGuard one UDP socket, fixed two-peer output/queue bounds, generation deletion, pending send deadline/stop and direct endpoint construction passed; sizeof default port={} two-peer test port={}",sizeof(UdpPort<>),sizeof(Port));
+    std::println("WireGuard one UDP socket, fixed two-peer output/queue bounds, generation deletion, pending send deadline/stop and direct endpoint construction passed; sizeof default port={} two-peer test port={}",sizeof(UdpPort<wg_test::Socket<>>),sizeof(Port));
 }

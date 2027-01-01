@@ -1,15 +1,13 @@
-module ss_udp.ordered_sender;
+module net.udp_runtime.ordered_sender;
 import std;
 import containers.flat_hash_map;
 import rules;
 import relay;
-import ss_udp.listener;
+import net.udp_runtime.listener;
 import net.udp_authorization;
 import net.datagram_frame;
 import uot;
-import xudp;
-import xudp.client_sessions;
-import xudp.client_io;
+import net.packet_channel;
 import capy;
 import corosio;
 
@@ -18,18 +16,12 @@ namespace relay::udp_runtime {
     // Tokens remain under dispatcher budget until the writer takes a packet.
     class OrderedUdpSender : public std::enable_shared_from_this<OrderedUdpSender> {
         using Clock=std::chrono::steady_clock;
-        using Dispatch=shadowsocks::UdpDispatcher;
-        using Peer=shadowsocks::UdpPeer;
-        using Handle=shadowsocks::UdpSessionHandle;
-        using Sink=shadowsocks::detail::UdpTunnelReplySink;
-        using Error=shadowsocks::detail::UdpResolveError;
+        using Dispatch=net::udp_flow::UdpDispatcher;
+        using Peer=net::udp_flow::UdpPeer;
+        using Handle=net::udp_flow::UdpSessionHandle;
+        using Sink=net::udp_flow::detail::UdpTunnelReplySink;
+        using Error=net::udp_flow::detail::UdpResolveError;
         struct Job { std::uint64_t token; Peer target; Clock::time_point deadline; };
-        struct Stream {
-            PacketTunnel* tunnel=nullptr;
-            auto write(std::span<std::uint8_t const> data) -> capy::task<bool> {return tunnel->send(data);}
-            auto read(std::span<std::uint8_t> data) -> capy::task<std::expected<std::size_t,std::string>> {return tunnel->read(data);}
-            auto cancel() noexcept -> void {if(tunnel)tunnel->cancel();}
-        };
         struct Slot : Sink::Link {
             OrderedUdpSender& owner;
             explicit Slot(OrderedUdpSender& sender) : owner(sender) {}
@@ -47,9 +39,7 @@ namespace relay::udp_runtime {
             std::deque<Job> queue;
             net::UdpAuthorization authorization;
             net::PacketTransport transport{};
-            Stream stream;
-            std::unique_ptr<xudp::ClientIo<Stream>> xudp;
-            std::uint16_t xudp_id=0;
+            std::unique_ptr<net::PacketChannel<PacketTunnel>> channel;
             Clock::time_point touched=Clock::now();
             std::optional<Clock::time_point> active_deadline;
             capy::async_event reader_done,auth_wake;
@@ -156,21 +146,9 @@ namespace relay::udp_runtime {
             result.length=peer.family==4 ? 4 : 16;result.port=peer.port;
             std::copy_n(peer.address.begin(),result.length,result.bytes.begin());return result;
         }
-        static auto xaddress(Peer const& peer) -> xudp::Address {
-            xudp::Address result;result.family=peer.family==4 ? xudp::Family::ipv4 : xudp::Family::ipv6;
-            result.length=peer.family==4 ? 4 : 16;result.port=peer.port;
-            std::copy_n(peer.address.begin(),result.length,result.bytes.begin());return result;
-        }
         static auto peer(net::ProxyAddress const& source) -> std::optional<Peer> {
             if(source.family!=net::ProxyAddressFamily::ipv4 && source.family!=net::ProxyAddressFamily::ipv6)return {};
             auto size=source.family==net::ProxyAddressFamily::ipv4 ? 4u : 16u;
-            if(source.length!=size || !source.port)return {};
-            Peer result{static_cast<std::uint8_t>(size==4 ? 4 : 6),{},source.port};
-            std::copy_n(source.bytes.begin(),size,result.address.begin());return result;
-        }
-        static auto peer(xudp::Address const& source) -> std::optional<Peer> {
-            if(source.family!=xudp::Family::ipv4 && source.family!=xudp::Family::ipv6)return {};
-            auto size=source.family==xudp::Family::ipv4 ? 4u : 16u;
             if(source.length!=size || !source.port)return {};
             Peer result{static_cast<std::uint8_t>(size==4 ? 4 : 6),{},source.port};
             std::copy_n(source.bytes.begin(),size,result.address.begin());return result;
@@ -181,7 +159,7 @@ namespace relay::udp_runtime {
             return s.inbound ? std::optional<std::string_view>{*s.inbound} : std::nullopt;
         }
         static auto is_mux_capable(Slot const& s) noexcept -> bool {
-            return s.connected && (s.xudp != nullptr || (s.transport.kind == net::PacketTransportKind::framed && !s.transport.framing.connected));
+            return s.connected && (s.channel != nullptr || (s.transport.kind == net::PacketTransportKind::framed && !s.transport.framing.connected));
         }
         auto register_exact(Slot& slot) -> void {
             if (slot.exact_indexed) return;
@@ -233,7 +211,7 @@ namespace relay::udp_runtime {
             slot.authorization.close();
             slot.auth_wake.set();slot.reader_done.set();timer_wake_.set();
             for(auto& job:slot.queue){(void)slot.dispatcher->cancel(job.token);--pending_;}slot.queue.clear();
-            if(slot.xudp)slot.xudp->cancel();else if(slot.tunnel)slot.tunnel->cancel();
+            if(slot.channel)slot.channel->cancel();else if(slot.tunnel)slot.tunnel->cancel();
             if(slot.routing)slot.routing->close();
             slot.release_if_done();
         }
@@ -277,12 +255,11 @@ namespace relay::udp_runtime {
         }
         auto read_loop(Slot& slot) -> capy::task<> {
             using namespace std::chrono_literals;
-            if(slot.xudp) {
+            if(slot.channel) {
                 while(!stopped_ && !slot.closed) {
-                    auto result=co_await slot.xudp->read_borrowed();if(!result)break;
-                    if(result->action==xudp::Incoming::ended) {if(result->session==slot.xudp_id)slot.xudp_id=0;continue;}
-                    if(result->action!=xudp::Incoming::datagram)continue;
-                    if(!result->address)break;auto source=peer(*result->address);if(!source)break;
+                    auto result=co_await slot.channel->read();if(!result)break;
+                    auto source = peer(result->address);
+                    if (!source) break;
                     if(!co_await slot.deliver(slot.session,*source,result->payload,slot.outbound,slot.touched))break;
                 }
             } else {
@@ -327,8 +304,9 @@ namespace relay::udp_runtime {
             auto connected=co_await slot.tunnel->connect(address(slot.target),deadline);
             if(stopped_ || slot.closed || connected!=PacketConnectResult::connected)co_return false;
             slot.transport=slot.tunnel->transport();
-            if(slot.transport.kind==net::PacketTransportKind::xudp) {
-                slot.stream.tunnel=slot.tunnel.get();slot.xudp=std::make_unique<xudp::ClientIo<Stream>>(slot.stream,1);
+            if(slot.transport.kind==net::PacketTransportKind::channel) {
+                slot.channel = std::make_unique<net::PacketChannel<PacketTunnel>>(*slot.tunnel, slot.transport);
+                if (!slot.channel->active()) co_return false;
             } else if(slot.transport.kind==net::PacketTransportKind::framed) {
                 if(slot.transport.needs_uot_request) {
                     auto request=uot::encode_request({false,address(slot.target)});
@@ -338,16 +316,16 @@ namespace relay::udp_runtime {
             if(stopped_ || slot.closed || Clock::now()>=deadline)co_return false;
             slot.connected=true;register_mux(slot);slot.resume_replies();start_reader(slot);co_return true;
         }
-        auto rotate_xudp(Slot& slot,Clock::time_point deadline) -> capy::task<bool> {
+        auto rotate_channel(Slot& slot,Clock::time_point deadline) -> capy::task<bool> {
             using namespace std::chrono_literals;
-            slot.rotating=true;slot.interrupt();slot.connected=false;unregister_mux(slot);slot.xudp->cancel();
+            slot.rotating=true;slot.interrupt();slot.connected=false;unregister_mux(slot);slot.channel->cancel();
             while(slot.reader && !stopped_ && !slot.closed && Clock::now()<deadline) {
                 slot.reader_done.clear();
                 if(!slot.reader)break;
                 auto [error]=co_await corosio::timeout(slot.reader_done.wait(),deadline);if(error)co_return false;
             }
             if(stopped_ || slot.closed || slot.reader || Clock::now()>=deadline)co_return false;
-            slot.xudp.reset();slot.tunnel.reset();slot.xudp_id=0;slot.stream.tunnel=nullptr;
+            slot.channel.reset();slot.tunnel.reset();
             slot.tunnel=server_.open_packet_tunnel(*slot.routing,slot.outbound);
             if(!slot.tunnel)co_return false;
             slot.rotating=false;
@@ -372,20 +350,13 @@ namespace relay::udp_runtime {
                 if (!credit) {slot.active_deadline.reset();continue;}
                 credit->submit();
                 bool sent=false;
-                if(slot.xudp) {
-                    if(slot.xudp_id) {
-                        auto result=co_await slot.xudp->send(slot.xudp_id,xaddress(packet->target),packet->payload);
-                        sent=result.has_value();
-                        if(!result && (result.error()!=xudp::ClientIoError::session || slot.xudp_id)) {close(slot);break;}
+                if(slot.channel) {
+                    auto result = co_await slot.channel->send(address(packet->target), packet->payload);
+                    if (!slot.closed && !result && result.error() == net::PacketError::rotate) {
+                        if (!co_await rotate_channel(slot, job.deadline) || !slot.channel) { close(slot); break; }
+                        result = co_await slot.channel->send(address(packet->target), packet->payload);
                     }
-                    if(!sent && !slot.closed) {
-                        auto result=co_await slot.xudp->open(xaddress(packet->target),packet->payload);
-                        if(!slot.closed && !result && result.error()==xudp::ClientIoError::exhausted) {
-                            if(!co_await rotate_xudp(slot,job.deadline)){close(slot);break;}
-                            result=co_await slot.xudp->open(xaddress(packet->target),packet->payload);
-                        }
-                        if(result){slot.xudp_id=*result;sent=true;}
-                    }
+                    sent = result.has_value();
                 } else {
                     auto frame_ok=net::encode_datagram_into(tx_frame,slot.transport.framing,address(packet->target),packet->payload);
                     auto transaction=slot.authorization.begin(endpoint(packet->target));
@@ -427,10 +398,10 @@ namespace relay::udp_runtime {
             std::span<Peer const> candidates,std::optional<std::string_view> inbound,Clock::time_point deadline,Sink& sink) -> std::expected<void,Error> {
             if(stopped_ || &context!=&context_ || !allows(outbound) || deadline<=Clock::now())return std::unexpected(Error::state);
             if(outbound==0) {
-                if(!dispatcher.complete_selected(token,candidates,Clock::now()))return std::unexpected(Error::dispatch);
+                if(!dispatcher.complete_selected(token,candidates,Clock::now(),deadline))return std::unexpected(Error::dispatch);
                 return {};
             }
-            std::optional<shadowsocks::UdpTunnelTicket> ticket;
+            std::optional<net::udp_flow::UdpTunnelTicket> ticket;
             for(auto const& candidate:candidates) {auto result=dispatcher.inspect_selected(token,candidate,Clock::now());if(result){ticket=*result;break;}}
             if(!ticket)return std::unexpected(Error::dispatch);
             Slot* selected=nullptr;
@@ -466,7 +437,7 @@ namespace relay::udp_runtime {
         auto finish() noexcept -> void {if(!drained())std::terminate();exact_index_.clear();mux_index_.clear();slots_.clear();}
         [[nodiscard]] auto routing(std::shared_ptr<rules::RouteProgram const> program,std::size_t fallback,bool skip_unknown,
             std::chrono::milliseconds sniff_timeout,std::uint32_t sniff_max_packets,std::uint32_t sniff_max_bytes,std::uint32_t sniff_max_flows)
-            -> shadowsocks::detail::UdpOrderedRouting {
+            -> net::udp_flow::detail::UdpOrderedRouting {
             auto self=shared_from_this();
             return {std::move(program),fallback,skip_unknown,sniff_timeout,
                 [self](std::size_t outbound){return self->allows(outbound);},
@@ -478,7 +449,7 @@ namespace relay::udp_runtime {
     };
     auto make_ordered_udp_sender(Server& server,std::shared_ptr<rules::RouteProgram const> program,
         std::size_t fallback,bool skip_unknown,std::chrono::milliseconds sniff_timeout,
-        std::uint32_t sniff_max_packets,std::uint32_t sniff_max_bytes,std::uint32_t sniff_max_flows) -> shadowsocks::detail::UdpOrderedRouting {
+        std::uint32_t sniff_max_packets,std::uint32_t sniff_max_bytes,std::uint32_t sniff_max_flows) -> net::udp_flow::detail::UdpOrderedRouting {
         auto sender=std::make_shared<OrderedUdpSender>(server);
         return sender->routing(std::move(program),fallback,skip_unknown,sniff_timeout,sniff_max_packets,sniff_max_bytes,sniff_max_flows);
     }

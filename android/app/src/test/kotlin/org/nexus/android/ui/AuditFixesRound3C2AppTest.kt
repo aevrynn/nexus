@@ -37,7 +37,7 @@ class AuditFixesRound3C2AppTest {
             val sockets = org.nexus.android.bridge.model.RuntimeSocketPaths(root)
             val coordinator = WorkspaceCoordinator(
                 root, sockets, NexusClientDatabase.inMemory(),
-                CoreProcessSupervisor(ContextWrapper(null), nativeLibDirOverride = root),
+                CoreProcessSupervisor(ContextWrapper(null)),
                 NexusControlClient(sockets.controlSocket.absolutePath),
             )
             val prior = ComposeResult(true, kdl = "previous", selectorTag = "old")
@@ -77,7 +77,7 @@ class AuditFixesRound3C2AppTest {
             storage.ensureDirectories()
             val sockets = storage.runtimeSockets()
             val db = NexusClientDatabase.inMemory(storage.dbFile)
-            val supervisor = CoreProcessSupervisor(ContextWrapper(null), nativeLibDirOverride = root)
+            val supervisor = CoreProcessSupervisor(ContextWrapper(null))
             val testKey = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
             val coordinator = WorkspaceCoordinator(
                 hostKey = { testKey },

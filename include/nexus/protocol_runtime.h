@@ -1,6 +1,7 @@
 #ifndef NEXUS_PROTOCOL_RUNTIME_H
 #define NEXUS_PROTOCOL_RUNTIME_H
 #include <stddef.h>
+#include "protocol_inline.h"
 #include <stdint.h>
 #include "protocol_buffer.h"
 #ifdef __cplusplus
@@ -200,13 +201,13 @@ typedef struct nx_tcp_v1 {
                           const nx_block_lease *, size_t count, uint32_t timeout_ms, nx_tcp_done, void *user);
 } nx_tcp_v1;
 
-static inline int nx_tcp_has_exact_io(const nx_tcp_v1 *tcp) {
+NX_SDK_INLINE int nx_tcp_has_exact_io(const nx_tcp_v1 *tcp) {
     return tcp && tcp->version == NX_TCP_ABI &&
         tcp->size >= offsetof(nx_tcp_v1, write_all) + sizeof(tcp->write_all) &&
         tcp->read_exact && tcp->write_all;
 }
 
-static inline int nx_tcp_has_reuse(const nx_tcp_v1 *tcp) {
+NX_SDK_INLINE int nx_tcp_has_reuse(const nx_tcp_v1 *tcp) {
     return tcp && tcp->version == NX_TCP_ABI &&
         tcp->size >= offsetof(nx_tcp_v1, discard) + sizeof(tcp->discard) &&
         tcp->park && tcp->resume && tcp->discard;

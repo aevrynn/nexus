@@ -3,31 +3,41 @@
 All notable changes to Nexus are documented in this file.
 
 ## Unreleased
-- The Linux Trojan module now uses the public C request codec ABI. Existing inbound and outbound settings continue to work.
-- Endpoint plugins can share host streams and QUIC sessions across exit views. QUIC plugins can select congestion control, apply negotiated rates and inspect connection failures.
-- QUIC plugins can derive TLS exporter values, exchange HTTP/3 authentication headers and open streams on explicitly pooled client sessions.
-- Fixed QUIC listeners rejecting handshakes when peers allowed eight active connection IDs.
-- Inbound C plugins can accept QUIC v1 connections on a shared UDP path, reuse sessions by connection ID and produce CONNECTION_CLOSE packets.
-- The C plugin runtime now supports QUIC clients with verified TLS, bidirectional and unidirectional streams, datagrams and explicit receive credit.
-- Plugins can establish verified target TLS over a configured host stream and inspect negotiated ALPN through the C ABI.
-- Native plugins can bind a host-managed outbound, verify a configured password and inspect per-worker payload counters through the public C ABI.
-- Desktop packages now reuse the same nxd build as the standalone runtime. Android keeps its Bionic target.
-- Breaking KDL change for native plugins. Use the declared library name or library.protocol as the node name in all four roles. Keep private settings inside options.
-- Linux loads Shadowsocks, VLESS, DERP and QUIC protocol listeners on demand. Native plugins gain service callbacks, local replies and asynchronous UDP with reusable buffers.
 
-- Remove control-plane SSE. Use /v1/ws for metrics, connections, logs and endpoint updates. HTTP snapshot and mutation routes remain available.
+### Protocol modules and packaging
 
-- Add endpoint event streams, shared exit views, cancellable peer probes and idle connection cleanup to the plugin interface. The dashboard shows actions advertised by each endpoint.
-- Add worker-scoped asynchronous plugin timers and local bootstrap DNS.
-- Load Trojan, WireGuard, Tailscale and the TUIC and Hysteria 2 client factories on demand in Linux packages.
+- Move the bundled implementations to `plugins/proxy`, `plugins/vpn` and `plugins/service`. Edit `plugins/plugins.toml` and run `python3 scripts/generate-protocol-manifest.py` to update the build, packaging and discovery tables.
+- Organize host runtime, relay and TLS sources by responsibility. Existing C++ module names and installed module paths remain available.
+- Implement the host and all 17 Linux protocol plugins as C++26 named modules. Each independently built library exports only `nexus_protocol` and receives host services through the public C ABI. The host validates the selected roles and tables before activating a configuration. A rejected reload keeps the current instance running.
+- Ship the same `nxd` and modules in Linux desktop and service packages. Standalone `nxc` has its own module directory so named outbounds work without a service installation. Linux glibc builds use `-O3` and Full LTO in one pass.
+- Replace the client-only build with 14 APK-bundled modules on Android and 12 DLLs in Windows packages. Android loads only from the app's native library directory.
+- Enable the iOS TUN inbound in the embedded profile. Read and write packets through the public Network Extension packet flow API and refresh interface state on network changes.
+- Require mcpp 2026.12.31.1 or newer. Apply platform and external plugin flags only to the affected sources.
 
-- Expose reusable host AEAD contexts, HKDF-SHA256 and memory cleansing to C plugins.
-- Use Full LTO at -O3 for glibc releases without a Linux training build.
-- Reduce per-handshake allocations and batch endpoint send bookkeeping.
+### Plugin API and configuration
 
-- Add writable stream blocks, cancellable handshake waits, endpoint batch sends, named protocols and structured KDL options to the plugin SDK.
-- Allow embedded apps to register linked protocols and outbound plugins to use host TLS.
-- Split Linux AnyTLS, Naive, MASQUE and Tor factories into matching runtime modules. Ship Tor with the daemon only.
+- Share immutable option blocks between configuration copies. Only text consumers need KDL serialization. Reject ambiguous combinations of opaque and structured options.
+- Import sing-box Snell outbounds with version 4 or 6, `psk`, optional `userkey`, `reuse` and `network`. Preserve TCP-only operation across workspace edits. Report unsupported Hysteria 2 obfuscation and Mimic settings during import.
+- Rebuild plugins against ABI v4. Supply the full root descriptor, a stable name and an explicit dependency list. Each optional extension has its own version and size. The loader caches libraries and named protocols and rejects dependency cycles.
+- Add stream admission and setup roles for TLS, WebSocket, HTTPUpgrade and gRPC. Trojan uses both public roles, and Tor uses the setup role. Password digests are available only during preparation. Request codec helpers now require a separate header.
+- Use a library name or `library.protocol` for an inbound, outbound, endpoint or service. Declare paths once under `libraries` and place protocol-specific settings under `options`. Embedded apps can register linked descriptors.
+- Add writable stream blocks, cancellable handshakes, pooled TCP streams, asynchronous UDP, batched endpoint sends, worker timers, bootstrap DNS, host TLS, reusable AEAD contexts, HKDF-SHA256 and memory cleansing.
+- Add QUIC listeners, client sessions, TLS exporters, HTTP/3 authentication headers, stream and datagram I/O, congestion control and session reuse. Fix listeners rejecting a peer limit of eight active connection IDs.
+- Support shared endpoint identities, concurrent exit views, cancellable peer probes, endpoint actions and idle connection cleanup. Use `/v1/ws` for events. The SSE routes have been removed. HTTP snapshots and mutation routes remain available.
+
+### Connections
+
+- Keep replies from a Linux userspace TUN out of the same strict routing table during forwarding. Clean up the associated interface rules even after the device disappears.
+- Honor OpenVPN control retransmission deadlines per frame and refresh VLESS tickets that expire during device sleep.
+- Reuse buffer slots across TCP and UDP operations. Retain active leases across pool growth and reject invalid release batches as a whole.
+- Preserve the inbound protocol when reporting multiplexed streams and attribute encrypted DNS timeouts to the active dial stage.
+- Honor HTTP/3 tunnel read, write and half-close deadlines during direct transfers. Recheck private files before reusing a mesh endpoint during reload.
+- Support multi-step login and client certificates with ocserv over HTTPS and CSTP.
+- Use `user-file` and `obfs-mode` for Snell. The obsolete `userkey-file` and `obfs` aliases have been removed.
+- Interpret OpenVPN `tls-auth` key directions as local to each peer. If both Nexus peers used the same numeric direction, switch the server to the complementary value before upgrading.
+- Share transport workers and stream adapters. Reuse receive buffers and avoid rebuilding fixed peer addresses on each connection.
+- Wait asynchronously for socket protection before the first packet and before switching a QUIC connection to a new port. Reject nonzero acknowledgements and cancel pending requests on shutdown.
+- Honor source binding and socket protection in HTTP/3 fetches and encrypted DNS diagnostics. Drain pending diagnostic operations when a command completes.
 
 ## [0.1.0] - 2026-12-28
 

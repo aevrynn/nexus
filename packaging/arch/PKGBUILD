@@ -1,12 +1,12 @@
 # Maintainer: Nexus Contributors
 pkgbase=nexus
-case "${NEXUS_PKG_ONLY:-both}" in
-    core) pkgname=('nexus') ;;
-    desktop) pkgname=('nexus-desktop') ;;
-    *) pkgname=('nexus' 'nexus-desktop') ;;
-esac
-# A source build produces both entry points in the same mcpp invocation.
-if [[ -n "${NEXUS_TOOLS_BIN:-}" || ( -z "${NEXUS_PREBUILT_BIN:-}" && "${NEXUS_PKG_ONLY:-both}" != desktop ) ]]; then
+_only="${NEXUS_PKG_ONLY:-both}"
+pkgname=()
+if [[ "$_only" == core || "$_only" == both ]]; then pkgname+=('nexus'); fi
+if [[ "$_only" == desktop || "$_only" == both ]]; then pkgname+=('nexus-desktop'); fi
+# Source builds of the service produce both entry points in one invocation.
+if [[ "$_only" == tools || -n "${NEXUS_TOOLS_BIN:-}" ||
+      ( -z "${NEXUS_PREBUILT_BIN:-}" && "$_only" != desktop ) ]]; then
     pkgname+=('nexus-tools')
 fi
 pkgver="${NEXUS_PKGVER:-0.1.0}"
@@ -15,7 +15,7 @@ arch=('x86_64' 'aarch64')
 url='https://github.com/aevrynn/nexus'
 license=('Apache-2.0')
 depends=('glibc>=2.39')
-makedepends=('git' 'patch' 'pkgconf' 'binutils' 'python')
+makedepends=('git' 'patch' 'pkgconf' 'binutils' 'python' 'patchelf')
 options=('!debug' '!strip' '!lto')
 source=()
 
@@ -52,11 +52,11 @@ _detect_slint_lib() {
 }
 
 build() {
-    local src_dir slint_lib="" only="${NEXUS_PKG_ONLY:-both}"
+    local src_dir slint_lib=""
     src_dir="$(_nexus_src_dir)"
     source "$src_dir/scripts/package-linux-files.sh"
 
-    if [[ "$only" != tools ]]; then
+    if [[ "$_only" != tools ]]; then
         # 1. Standalone full core binary
         if [[ -n "${NEXUS_PREBUILT_BIN:-}" ]]; then
             [[ -x "$NEXUS_PREBUILT_BIN" ]] || { echo "ERROR: NEXUS_PREBUILT_BIN is not executable: $NEXUS_PREBUILT_BIN" >&2; return 1; }
@@ -66,7 +66,7 @@ build() {
             [[ -f "$src_dir/mcpp.toml" ]] || { echo "ERROR: Nexus checkout not found at $src_dir" >&2; return 1; }
             command -v mcpp >/dev/null 2>&1 || { echo "ERROR: mcpp required (or set NEXUS_PREBUILT_BIN)" >&2; return 1; }
             local args=()
-            [[ -n "${NEXUS_TOOLS_BIN:-}" ]] || args+=(--split-tools)
+            if [[ "$_only" != desktop && -z "${NEXUS_TOOLS_BIN:-}" ]]; then args+=(--split-tools); fi
             bash "$src_dir/scripts/build-linux-glibc.sh" "${args[@]}" \
                 --features "${NEXUS_FEATURES:-io-uring}" --out "$srcdir/nxd"
         fi
@@ -74,10 +74,15 @@ build() {
 
     if [[ -n "${NEXUS_TOOLS_BIN:-}" ]]; then
         [[ -x "$NEXUS_TOOLS_BIN" ]] || { echo "ERROR: NEXUS_TOOLS_BIN is not executable: $NEXUS_TOOLS_BIN" >&2; return 1; }
-        install -Dm755 "$NEXUS_TOOLS_BIN" "$srcdir/nxc"
+        # A prebuilt tool may come from a different release than the daemon.
+        install -Dm755 "$NEXUS_TOOLS_BIN" "$srcdir/tools/nxc"
+        install_linux_modules "$NEXUS_TOOLS_BIN" nxc "$srcdir/tools" || return 1
+    elif [[ "$_only" == tools ]]; then
+        bash "$src_dir/scripts/build-linux-glibc.sh" --tools-only \
+            --features "${NEXUS_FEATURES:-io-uring}" --out "$srcdir/nxc"
     fi
 
-    if [[ "$only" == "both" || "$only" == "desktop" ]]; then
+    if [[ "$_only" == both || "$_only" == desktop ]]; then
         # 2. Slint desktop GUI binary
         if [[ -n "${NEXUS_DESKTOP_BIN:-}" ]]; then
             [[ -x "$NEXUS_DESKTOP_BIN" ]] || { echo "ERROR: NEXUS_DESKTOP_BIN is not executable: $NEXUS_DESKTOP_BIN" >&2; return 1; }
@@ -110,6 +115,14 @@ build() {
     fi
 }
 
+_tools_bin() {
+    if [[ -n "${NEXUS_TOOLS_BIN:-}" ]]; then
+        printf '%s\n' "$srcdir/tools/nxc"
+    else
+        printf '%s\n' "$srcdir/nxc"
+    fi
+}
+
 _check_core() {
     local bin="$1" help_out
     check_linux_runtime_elf "$bin" "$CARCH" "${bin##*/}" || return 1
@@ -137,14 +150,13 @@ _verify_desktop_elfs() {
 
 check() {
     source "$(_nexus_src_dir)/scripts/package-linux-files.sh"
-    local only="${NEXUS_PKG_ONLY:-both}"
-    if [[ "$only" != tools ]]; then
+    if [[ "$_only" != tools ]]; then
         _check_core "$srcdir/nxd"
     fi
     if [[ " ${pkgname[*]} " == *" nexus-tools "* ]]; then
-        _check_core "$srcdir/nxc"
+        _check_core "$(_tools_bin)"
     fi
-    if [[ "$only" == "both" || "$only" == "desktop" ]]; then
+    if [[ "$_only" == both || "$_only" == desktop ]]; then
         _verify_desktop_elfs
 
         local d_phdr
@@ -170,13 +182,7 @@ package_nexus() {
 
     install -Dm755 "$srcdir/nxd" "$pkgdir/usr/bin/nxd"
     install_linux_modules "$srcdir/nxd" nxd "$pkgdir/usr/lib/nexus" || return 1
-    install -Dm644 "$src_dir/include/nexus/core_c_api.h" "$pkgdir/usr/include/nexus/core_c_api.h"
-    install -Dm644 "$src_dir/include/nexus/protocol_plugin.h" "$pkgdir/usr/include/nexus/protocol_plugin.h"
-    install -Dm644 "$src_dir/include/nexus/protocol_buffer.h" "$pkgdir/usr/include/nexus/protocol_buffer.h"
-    install -Dm644 "$src_dir/include/nexus/protocol_datagram.h" "$pkgdir/usr/include/nexus/protocol_datagram.h"
-    install -Dm644 "$src_dir/include/nexus/protocol_mux.h" "$pkgdir/usr/include/nexus/protocol_mux.h"
-    install -Dm644 "$src_dir/include/nexus/protocol_filter.h" "$pkgdir/usr/include/nexus/protocol_filter.h"
-    install -Dm644 "$src_dir/include/nexus/protocol_runtime.h" "$pkgdir/usr/include/nexus/protocol_runtime.h"
+    install_linux_plugin_sdk "$pkgdir/usr/include/nexus" || return 1
     install -Dm644 "$src_dir/packaging/systemd/nxd.service" "$pkgdir/usr/lib/systemd/system/nxd.service"
     install -Dm644 "$src_dir/packaging/systemd/nxd@.service" "$pkgdir/usr/lib/systemd/system/nxd@.service"
     install -Dm644 "$src_dir/packaging/systemd/nexus-sysusers.conf" "$pkgdir/usr/lib/sysusers.d/nexus.conf"
@@ -188,10 +194,12 @@ package_nexus() {
 package_nexus-tools() {
     pkgdesc='Nexus command-line management tools and diagnostics'
     optdepends=('ca-certificates: TLS root certificate store' 'nexus: local proxy and service account for certificate renewal')
-    local src_dir
+    local src_dir tools
     src_dir="$(_nexus_src_dir)"
-    _runtime_depends "$srcdir/nxc"
-    install -Dm755 "$srcdir/nxc" "$pkgdir/usr/bin/nxc"
+    tools="$(_tools_bin)"
+    _runtime_depends "$tools"
+    install -Dm755 "$tools" "$pkgdir/usr/bin/nxc"
+    install_linux_modules "$tools" nxc "$pkgdir/usr/lib/nexus-tools" || return 1
     install -Dm644 "$src_dir/packaging/systemd/nxc-acme.service" "$pkgdir/usr/lib/systemd/system/nxc-acme.service"
     bash "$src_dir/packaging/completions/install-linux.sh" nxc "$pkgdir/usr/share"
     install -Dm644 "$src_dir/packaging/README.md" "$pkgdir/usr/share/doc/nexus-tools/README.md"
@@ -214,9 +222,7 @@ package_nexus-desktop() {
     install_linux_modules "$srcdir/nxd" nxd "$pkgdir/usr/lib/nexus-desktop" || return 1
     if [[ -f "$srcdir/libslint_cpp.so" ]]; then
         install -Dm755 "$srcdir/libslint_cpp.so" "$pkgdir/usr/lib/nexus-desktop/libslint_cpp.so"
-        if command -v patchelf >/dev/null 2>&1; then
-            patchelf --set-rpath '$ORIGIN/../lib/nexus-desktop' "$pkgdir/usr/bin/nxui"
-        fi
+        patchelf --set-rpath '$ORIGIN/../lib/nexus-desktop' "$pkgdir/usr/bin/nxui"
     fi
     install -Dm644 "$src_dir/packaging/desktop/nexus-desktop.desktop" "$pkgdir/usr/share/applications/nexus-desktop.desktop"
     install -Dm644 "$src_dir/desktop/ui/icons/nexus-prism.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg"

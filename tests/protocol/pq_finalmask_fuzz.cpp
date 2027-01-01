@@ -12,12 +12,17 @@ import net.finalmask_tcp;
 import net.finalmask_udp;
 import net.socket_stream;
 import sniff.tls;
-import vless.encryption_config;
-import vless.encryption_handshake;
+import plugin.vless.wire;
+import plugin.vless.options;
+import plugin.vless.encryption;
+import plugin.vless.exchange;
+import plugin.vless.records;
+import relay.plugin;
+#include "vless_stream_fixture.hpp"
 
 namespace {
     namespace fm = net::finalmask;
-    namespace enc = vless::encryption;
+    namespace enc = nexus::vless::encryption;
 
     struct Rng {
         std::uint64_t s = 0x9e3779b97f4a7c15ull;
@@ -130,8 +135,10 @@ namespace {
             "mlkem768x25519plus.native.0rtt.0-0-0.AAAA",
         };
         for (auto s : kBadConfigs) {
-            if (auto c = enc::parse_client_config(s); c && c->has_value()) co_return false;
-            if (auto sv = enc::parse_server_config(s); sv && sv->has_value()) co_return false;
+            for (bool inbound : {false,true}) {
+                enc::Config cfg(*relay::plugin::key_services(), inbound);
+                if (cfg.load(s)) co_return false;
+            }
         }
 
         // 2. ML-DSA-65 negative/bit-flip signature verification.
@@ -160,9 +167,7 @@ namespace {
         if (!m_pub) co_return false;
         auto srv_str = std::format("mlkem768x25519plus.native.600s.{}.{}",
             encoding::encode_base64url(x_raw, false), encoding::encode_base64url(m_seed, false));
-        auto srv_cfg = enc::parse_server_config(srv_str);
-        if (!srv_cfg || !srv_cfg->has_value()) co_return false;
-        auto srv_ctx = enc::ServerContext::create(**srv_cfg);
+        auto srv_ctx = vless_fixture::profile(true, false, srv_str);
         if (!srv_ctx) co_return false;
 
         for (std::size_t len : {0uz, 1uz, 16uz, 63uz, 256uz, 1200uz}) {
@@ -179,7 +184,8 @@ namespace {
                 auto [aec] = co_await acc.accept(srv);
                 if (aec) co_return capy::results<>{};
                 net::SocketByteStream<corosio::tcp_socket> raw(srv);
-                auto hs = co_await enc::server_handshake(*srv_ctx, raw, deadline, &io);
+                relay::plugin::Stream incoming(*srv_ctx, raw);
+                auto hs = co_await incoming.accept(deadline, {});
                 rejected = !hs.has_value();
                 srv.close();
                 co_return capy::results<>{};

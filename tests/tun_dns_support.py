@@ -1,4 +1,4 @@
-"""DNS peers and policy assertions for the isolated strict-route TUN fixture."""
+"""DNS peers, forwarded replies and recovery in an isolated strict-route network."""
 import asyncio
 import os
 import signal
@@ -6,9 +6,114 @@ import socket
 import struct
 import subprocess
 import sys
+import time
 from pathlib import Path
 
-from e2e_harness import dns_request, exact, free_port, ip, line, nexus_process, process, reload_signal, wire_name
+from e2e_harness import (dns_request, exact, free_port, ip, line, nexus_process, peer_network,
+                         process, reload_signal, wire_name)
+
+
+def return_rules(family, *, detached=False):
+    """Inspect both members of the bypass pair without depending on a fixed priority."""
+    rules = ip(family, "rule", "show").splitlines()
+    incoming = [row for row in rules if "iif nx-strict" in row]
+    assert len(incoming) == 2, rules
+    lookup, guard = incoming
+    assert "lookup 60001" in lookup and "unreachable" in guard, incoming
+    assert all(("detached" in row) == detached for row in incoming), incoming
+    priority = int(lookup.split(":")[0])
+    assert int(guard.split(":")[0]) == priority + 1, incoming
+    return str(priority)
+
+
+def check_forwarded_replies(binary, config, parent_namespace):
+    """Route a separate downstream client through Nexus to the existing upstream peer."""
+    current = os.readlink("/proc/self/ns/net")
+    if not parent_namespace or current == parent_namespace:
+        raise RuntimeError("forwarding requires the isolated gateway namespace")
+
+    # The upstream namespace has no route to the downstream addresses. A
+    # successful echo requires the gateway's own physical outbound socket.
+    paths = (
+        ("-4", "203.0.113.1", "203.0.113.2", 24, "192.0.2.2", "198.18.2.20"),
+        ("-6", "2001:db8:4::1", "2001:db8:4::2", 64, "2001:db8:1::2", "2001:db8:5::20"),
+    )
+    mac = "02:00:00:00:09:02"
+    forwarding = [Path("/proc/sys/net/ipv4/ip_forward"), Path("/proc/sys/net/ipv6/conf/all/forwarding")]
+    saved = [(path, path.read_text()) for path in forwarding]
+    rules = [ip(family, "rule", "show") for family, *_ in paths]
+    client = """import socket, sys
+with socket.create_connection((sys.argv[1], 18080), timeout=4) as conn:
+    assert conn.getsockname()[0] == sys.argv[2]
+    for size in (17, 8192):
+        payload = bytes(i % 251 for i in range(size))
+        conn.sendall(payload)
+        result = bytearray()
+        while len(result) < size:
+            chunk = conn.recv(size - len(result))
+            assert chunk
+            result.extend(chunk)
+        assert result == payload
+    conn.shutdown(socket.SHUT_WR)
+    assert conn.recv(1) == b""
+"""
+
+    def counters():
+        # /proc/net/dev follows the calling task's namespace, including under
+        # unshare -n without a new mount namespace.
+        for row in Path("/proc/net/dev").read_text().splitlines():
+            name, _, data = row.partition(":")
+            if name.strip() == "nx-strict":
+                fields = data.split()
+                return int(fields[0]), int(fields[8])
+        raise AssertionError("missing TUN device")
+
+    with peer_network() as (downstream, prefix):
+        ip("link", "add", "nxdown", "type", "veth", "peer", "name", "nxclient")
+        try:
+            ip("link", "set", "nxclient", "netns", str(downstream))
+            ip("link", "set", "nxclient", "address", mac, prefix=prefix)
+            ip("link", "set", "dev", "nxdown", "addrgenmode", "none")
+            ip("link", "set", "nxclient", "up", prefix=prefix)
+            ip("link", "set", "nxdown", "up")
+            for path, value in saved:
+                if value.strip() != "1":
+                    path.write_text("1")
+            for family, local, source, bits, target, _ in paths:
+                flags = ("nodad",) if family == "-6" else ()
+                ip(family, "address", "add", f"{local}/{bits}", "dev", "nxdown", *flags)
+                ip(family, "address", "add", f"{source}/{bits}", "dev", "nxclient", *flags, prefix=prefix)
+                ip(family, "route", "add", target, "via", local, "dev", "nxclient", prefix=prefix)
+
+            candidate = config.with_name("forwarded.kdl")
+            # MAC exclusions affect nftables only. The route still sends
+            # these TCP flows through the userspace stack, even with REDIRECT.
+            for extra in ("", f'auto-redirect #true; exclude-mac-address "{mac}"'):
+                candidate.write_text(config.read_text().replace("strict-route #true", "strict-route #true\n      " + extra))
+                with nexus_process(binary, candidate, ready=b"TUN listening on nx-strict"):
+                    for family, _, source, _, target, missing in paths:
+                        return_rules(family)
+                        request = ip(family, "route", "get", target, "from", source, "iif", "nxdown")
+                        reply = ip(family, "route", "get", source, "from", target, "iif", "nx-strict")
+                        assert "dev nx-strict" in request and "dev nxdown" in reply, (request, reply)
+                        assert "dev nxphysical" in ip(family, "route", "get", target, "mark", "0x6e780001")
+                        miss = subprocess.run(["ip", family, "route", "get", missing, "from", target, "iif", "nx-strict"],
+                                              capture_output=True, timeout=3)
+                        assert miss.returncode and any(error in miss.stderr.lower()
+                                                       for error in (b"unreachable", b"no route")), miss
+                        rx, tx = counters()
+                        subprocess.run([*prefix, sys.executable, "-c", client, target, source], check=True, timeout=8)
+                        after_rx, after_tx = counters()
+                        assert after_rx >= rx + 8192 and after_tx >= tx + 8192, (family, extra, rx, tx, after_rx, after_tx)
+                assert [ip(family, "rule", "show") for family, *_ in paths] == rules
+        finally:
+            try:
+                ip("link", "del", "nxdown")
+            finally:
+                for path, value in saved:
+                    if path.read_text() != value:
+                        path.write_text(value)
+    print("Forwarded dual-stack TCP replies bypass their TUN with and without automatic redirection")
 
 
 def check_strict_dns(nexus_bin, root, prefix, config):
@@ -69,6 +174,7 @@ routing {{
 def check_kernel_bypass(nexus_bin, root, baseline):
     config = root / "strict-excluded.kdl"
     excluded = '''strict-route #true
+    exclude-interface "nx-strict"
     route-exclude "192.0.2.0/24"
     route-exclude "2001:db8:1::/64"
     route-exclude "198.51.100.85/32"
@@ -85,6 +191,8 @@ def check_kernel_bypass(nexus_bin, root, baseline):
             (socket.AF_INET, "-4", "192.0.2.2", "198.51.100.86"),
             (socket.AF_INET6, "-6", "2001:db8:1::2", "2001:db8:3::85"),
         ):
+            # An explicit exclusion of this TUN must not duplicate its pair.
+            return_rules(switch)
             assert "dev nxphysical" in ip(switch, "route", "get", target)
             assert "dev nx-strict" in ip(switch, "route", "get", captured)
             with socket.socket(family, socket.SOCK_STREAM) as client:
@@ -194,6 +302,7 @@ def check_crash_recovery(nexus_bin, config):
                     raise
                 raise AssertionError(nexus.stderr.read()) from exc
             assert original != rules()
+            priorities = {family: return_rules(family) for family in ("-4", "-6")}
             if max(int(Path("/proc/sys/net/ipv4/conf/all/rp_filter").read_text()), int(saved_filter)) == 1:
                 assert int(reverse_path.read_text()) == 2
             assert record.is_file() and record.stat().st_mode & 0o777 == 0o600
@@ -204,12 +313,21 @@ def check_crash_recovery(nexus_bin, config):
             reload_signal(nexus)
             updated = ip("-4", "route", "show", "table", "60002")
             assert "203.0.113.0/24" in updated and "198.51.100.0/24" not in updated, updated
+            for family, priority in priorities.items():
+                assert return_rules(family) == priority
         finally:
             if nexus.poll() is None:
                 nexus.kill()
             nexus.communicate(timeout=8)
-    link = subprocess.run(["ip", "link", "show", "nx-strict"], capture_output=True, timeout=2)
-    assert link.returncode != 0 and rules() != original
+    # A pending io_uring read can hold the last device reference after
+    # SIGKILL. Wait for the actual link deletion before checking the dump.
+    deadline = time.monotonic() + 3
+    while "nx-strict" in dict(socket.if_nameindex()).values():
+        if time.monotonic() >= deadline:
+            raise AssertionError("TUN survived SIGKILL")
+        time.sleep(0.025)
+    for family, priority in priorities.items():
+        assert return_rules(family, detached=True) == priority
     cleanup(INVOCATION_ID=os.urandom(16).hex())
     assert rules() != original and record.exists()
     contents = record.read_bytes()
@@ -220,8 +338,15 @@ def check_crash_recovery(nexus_bin, config):
     # Never delete an ambiguous rule or claim recovery succeeded with one left behind.
     conflict = ("priority", "10000", "lookup", "main")
     ip("-4", "rule", "add", *conflict)
+    other = ("priority", priorities["-6"], "lookup", "main")
+    ip("-6", "rule", "add", *other)
     cleanup(False)
     assert record.exists() and ip("-4", "rule", "show").count("10000:") == 2
+    conflicting = [row for row in ip("-6", "rule", "show").splitlines()
+                   if row.startswith(priorities["-6"] + ":")]
+    assert len(conflicting) == 2 and any("lookup main" in row for row in conflicting), conflicting
+    assert any("nx-strict" in row and "detached" in row for row in conflicting), conflicting
+    ip("-6", "rule", "del", *other)
     ip("-4", "rule", "del", *conflict)
     # Preserve rules added independently after a crash, even in our priority range.
     ip("-4", "rule", "add", "priority", "10100", "lookup", "main")
@@ -229,6 +354,7 @@ def check_crash_recovery(nexus_bin, config):
     ip("-4", "route", "add", *previous)
     cleanup()
     cleanup()
+    assert all("iif nx-strict" not in listing for listing in rules())
     surviving = ip("-4", "route", "show", "table", "60002")
     assert "198.51.100.0/24" in surviving and "203.0.113.0/24" not in surviving, surviving
     ip("-4", "route", "del", *previous)

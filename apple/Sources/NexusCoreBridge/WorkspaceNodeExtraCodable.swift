@@ -36,6 +36,8 @@ extension WorkspaceNodeExtraConfig: Codable {
         self.snellObfsHost = try c.decodeIfPresent(String.self, forKey: .snellObfsHost) ?? ""
         self.snellObfsUri = try c.decodeIfPresent(String.self, forKey: .snellObfsUri) ?? ""
         self.snellUserKey = try c.decodeIfPresent(String.self, forKey: .snellUserKey) ?? ""
+        self.snellReuse = try c.decodeIfPresent(Bool.self, forKey: .snellReuse) ?? false
+        self.snellUdp = try c.decodeIfPresent(Bool.self, forKey: .snellUdp) ?? true
         self.sshHostKeySha256 = try c.decodeIfPresent([String].self, forKey: .sshHostKeySha256) ?? []
         self.sshPrivateKeyPassphrase = try c.decodeIfPresent(String.self, forKey: .sshPrivateKeyPassphrase) ?? ""
         self.sshClientVersion = try c.decodeIfPresent(String.self, forKey: .sshClientVersion) ?? ""
@@ -119,6 +121,8 @@ extension WorkspaceNodeExtraConfig: Codable {
         if !snellObfsHost.isEmpty { try c.encode(snellObfsHost, forKey: .snellObfsHost) }
         if !snellObfsUri.isEmpty { try c.encode(snellObfsUri, forKey: .snellObfsUri) }
         if !snellUserKey.isEmpty { try c.encode(snellUserKey, forKey: .snellUserKey) }
+        if snellReuse { try c.encode(snellReuse, forKey: .snellReuse) }
+        if !snellUdp { try c.encode(snellUdp, forKey: .snellUdp) }
         if !shadowtlsStrictTls13 { try c.encode(shadowtlsStrictTls13, forKey: .shadowtlsStrictTls13) }
         if endpointSystem { try c.encode(endpointSystem, forKey: .endpointSystem) }
         if !endpointInterfaceName.isEmpty { try c.encode(endpointInterfaceName, forKey: .endpointInterfaceName) }

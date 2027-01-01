@@ -1,4 +1,4 @@
-// ShadowTLS and TUIC inbound/outbound KDL configuration parsers.
+// ShadowTLS inbound/outbound KDL configuration parsers.
 module config;
 import std;
 import config.kdl_common;
@@ -8,52 +8,11 @@ import glaze;
 namespace config {
     auto dns_ipv4(std::string_view) -> std::optional<std::array<std::uint8_t, 4>>;
     auto dns_ipv6(std::string_view) -> std::optional<std::array<std::uint8_t, 16>>;
-    auto dns_hostname(std::string_view) -> bool;
-    auto parse_password_tls_outbound(glaze::KdlNode const&, std::string_view, std::string_view, PasswordTlsOutbound&)
+    auto parse_tcp_proxy_outbound(glaze::KdlNode&, TcpProxyProtocol, TcpProxyOutbound&)
         -> std::expected<void, std::string>;
-    auto parse_finalmask(glaze::KdlNode const&) -> std::expected<net::finalmask::Config, std::string>;
 
     namespace {
         using namespace config::kdl;
-
-        auto lower_ascii(std::string_view text) -> std::string {
-            std::string out;
-            out.reserve(text.size());
-            for (unsigned char c : text)
-                out.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c));
-            return out;
-        }
-
-
-        auto parse_sni_target(Node const& node, std::string_view sni_raw, std::size_t target_arg_idx,
-                              std::vector<std::pair<std::string, FallbackTarget>>& out)
-            -> std::expected<void, std::string> {
-            if (node.tag || !node.children.empty())
-                return error("invalid ShadowTLS handshake-for-server-name entry");
-            auto sni = lower_ascii(sni_raw);
-            if (!dns_hostname(sni) || dns_ipv4(sni))
-                return error("ShadowTLS handshake-for-server-name requires a valid DNS hostname");
-            if (std::ranges::any_of(out, [&](auto const& kv) { return kv.first == sni; }))
-                return error("duplicate ShadowTLS handshake-for-server-name: " + sni);
-            FallbackTarget target{};
-            if (node.properties.empty() && node.arguments.size() == target_arg_idx + 1) {
-                auto raw = string(node.arguments[target_arg_idx]);
-                auto parsed = raw ? parse_host_port_endpoint(*raw) : std::nullopt;
-                if (!parsed) return error("invalid ShadowTLS handshake-for-server-name endpoint");
-                target = {std::move(parsed->first), parsed->second};
-            } else if (node.arguments.size() == target_arg_idx && node.properties.size() == 2) {
-                auto h = text_property(node, "host");
-                auto pv = property(node, "port");
-                auto p = pv ? integer(*pv) : std::nullopt;
-                if (!h || !endpoint_name(*h) || !p || !*p || *p > 65535)
-                    return error("invalid ShadowTLS handshake-for-server-name endpoint");
-                target = {*h, static_cast<std::uint16_t>(*p)};
-            } else {
-                return error("invalid ShadowTLS handshake-for-server-name syntax");
-            }
-            out.emplace_back(std::move(sni), std::move(target));
-            return {};
-        }
 
         auto parse_ip_listen(Node const& child, std::array<std::uint8_t, 16>& addr, bool& ipv6,
                              std::string* out_host, std::string_view label) -> std::expected<std::uint16_t, std::string> {
@@ -62,163 +21,76 @@ namespace config {
             auto port = val ? integer(*val) : std::nullopt;
             if (child.tag || !child.arguments.empty() || !child.children.empty() || child.properties.size() != 2 ||
                 !host || !port || !*port || *port > 65535)
-                return error("invalid " + std::string(label) + " listen");
+                return error("invalid ", label, " listen");
             if (auto ip4 = dns_ipv4(*host)) { std::ranges::copy(*ip4, addr.begin()); ipv6 = false; }
             else if (auto ip6 = dns_ipv6(*host)) { addr = *ip6; ipv6 = true; }
-            else return error(std::string(label) + " listen requires numeric IP without zone");
+            else return error(label, " listen requires numeric IP without zone");
             if (out_host) *out_host = *host;
             return static_cast<std::uint16_t>(*port);
         }
 
     }
 
-    [[gnu::cold]] auto parse_shadowtls_inbound(Node const& node, InboundConfig& result) -> std::expected<std::uint16_t, std::string> {
+    [[gnu::cold, clang::minsize]] auto parse_shadowtls_inbound(Node& node, InboundConfig& result)
+        -> std::expected<std::uint16_t, std::string> {
         auto tag = argument(node);
         auto type = text_property(node, "type");
         if (!tag || !valid_name(*tag) || node.properties.size() != 1 || !type || *type != "shadowtls")
             return error("invalid ShadowTLS inbound");
-        result.type = Inbound::shadowtls;
-        auto& cfg = result.shadowtls.emplace();
-        bool listen = false, hs = false, tgt = false, auth = false, strict_seen = false, wildcard_seen = false;
-        for (auto const& child : node.children) {
+        result.type = Inbound::plugin;
+        glaze::KdlDocument options;
+        for (auto& child : node.children) {
             if (child.name == "listen") {
-                if (listen) return error("duplicate ShadowTLS listen");
-                auto p = parse_ip_listen(child, cfg.listen_address, result.listen_ipv6, nullptr, "ShadowTLS");
-                if (!p) return std::unexpected(p.error());
-                result.port = *p; listen = true;
-            } else if (child.name == "handshake") {
-                if (hs) return error("duplicate ShadowTLS handshake");
-                if (auto ok = parse_endpoint_node(child, cfg.handshake_host, cfg.handshake_port, "ShadowTLS handshake"); !ok)
-                    return std::unexpected(ok.error());
-                hs = true;
-            } else if (child.name == "target") {
-                if (tgt) return error("duplicate ShadowTLS target");
-                if (auto ok = parse_endpoint_node(child, cfg.target_host, cfg.target_port, "ShadowTLS target"); !ok)
-                    return std::unexpected(ok.error());
-                tgt = true;
-            } else if (child.name == "handshake-for-server-name") {
-                if (!child.children.empty()) {
-                    if (child.tag || !child.arguments.empty() || !child.properties.empty())
-                        return error("invalid ShadowTLS handshake-for-server-name block");
-                    for (auto const& entry : child.children) {
-                        if (entry.name == "server" || entry.name == "entry") {
-                            auto sni = entry.arguments.empty() ? nullptr : string(entry.arguments.front());
-                            if (!sni) return error("invalid ShadowTLS handshake-for-server-name entry");
-                            if (auto ok = parse_sni_target(entry, *sni, 1, cfg.handshake_for_server_name); !ok) return std::unexpected(ok.error());
-                        } else {
-                            if (auto ok = parse_sni_target(entry, entry.name, 0, cfg.handshake_for_server_name); !ok) return std::unexpected(ok.error());
-                        }
-                    }
-                } else {
-                    auto sni = child.arguments.empty() ? nullptr : string(child.arguments.front());
-                    if (!sni) return error("invalid ShadowTLS handshake-for-server-name entry");
-                    if (auto ok = parse_sni_target(child, *sni, 1, cfg.handshake_for_server_name); !ok) return std::unexpected(ok.error());
+                if (result.listen_address) return error("duplicate ShadowTLS listen");
+                auto port = parse_ip_listen(child, result.listen_address.emplace(), result.listen_ipv6,
+                                            &result.listen_host, "ShadowTLS");
+                if (!port) return std::unexpected(std::move(port.error()));
+                result.port = *port;
+                continue;
+            }
+            // Retain names for user-limits before trusted plugin loading.
+            // Credential interpretation and duplicate checks belong to the plugin.
+            if (child.name == "authentication") {
+                for (auto const& user : child.children) {
+                    auto name = argument(user);
+                    if (user.name != "user" || !name || !valid_name(*name))
+                        return error("invalid ShadowTLS user");
+                    result.user_limits.push_back({*name});
                 }
-            } else if (child.name == "wildcard-sni") {
-                auto v = scalar(child);
-                if (wildcard_seen || !v || (*v != "off" && *v != "authed" && *v != "all"))
-                    return error("ShadowTLS wildcard-sni must be off, authed or all");
-                cfg.wildcard_sni = *v; wildcard_seen = true;
-            } else if (child.name == "authentication") {
-                if (auth || child.tag || !child.arguments.empty() || !child.properties.empty())
-                    return error("invalid ShadowTLS authentication");
-                std::unordered_set<std::string_view> seen_users;
-                seen_users.reserve(child.children.size());
-                for (auto const& u : child.children) {
-                    auto uname = argument(u), pfile = text_property(u, "password-file");
-                    if (u.name != "user" || !uname || !valid_name(*uname) || !pfile || !absolute_path(*pfile) ||
-                        u.properties.size() != 1 || !u.children.empty() ||
-                        !seen_users.insert(*uname).second)
-                        return error("invalid or duplicate ShadowTLS user");
-                    cfg.users.push_back({*uname, *pfile});
-                }
-                if (cfg.users.empty()) return error("ShadowTLS requires at least one user");
-                auth = true;
-            } else if (child.name == "strict-tls13") {
-                auto v = boolean(child);
-                if (strict_seen || !v) return error("invalid ShadowTLS strict-tls13");
-                cfg.strict_tls13 = *v; strict_seen = true;
-            } else return error("unsupported ShadowTLS inbound field: " + child.name);
+            }
+            options.push_back(std::move(child));
         }
-        if (!listen || !hs || !tgt || !auth)
-            return error("ShadowTLS inbound requires listen, handshake, target and authentication");
+        if (!result.port) return error("ShadowTLS inbound requires listen");
+        auto& spec = result.plugin.emplace();
+        spec.library = "builtin:shadowtls";
+        spec.structured_options = std::move(options);
         return result.port;
     }
 
-    [[gnu::cold]] auto parse_shadowtls_outbound(Node const& node, ShadowTlsOutbound& out) -> std::expected<void, std::string> {
-        if (auto parsed = parse_password_tls_outbound(node, "ShadowTLS", "strict-tls13", out.connection); !parsed) return parsed;
-        bool strict_seen = false;
-        for (auto const& child : node.children) {
-            if (child.name != "strict-tls13") continue;
-            auto v = boolean(child);
-            if (strict_seen || !v) return error("invalid ShadowTLS strict-tls13");
-            out.strict_tls13 = *v; strict_seen = true;
+    [[gnu::cold, clang::minsize]] auto parse_shadowtls_outbound(Node& node, TcpProxyOutbound& out)
+        -> std::expected<void, std::string> {
+        Node carrier{.name = node.name, .arguments = node.arguments};
+        carrier.children.push_back(Node{.name = "library", .arguments = {{std::string{"builtin:shadowtls"}, {}}}});
+        Node options{.name = "options"};
+        for (auto& field : node.children) {
+            if (field.name == "authentication" || field.name == "strict-tls13") {
+                options.children.push_back(std::move(field));
+            } else if (field.name == "udp" || field.name == "udp-mode" || field.name == "transport" ||
+                       field.name == "http-version" || field.name == "multiplex" ||
+                       field.name == "finalmask" || PluginSpec::is_field(field.name)) {
+                return error("unsupported ShadowTLS outbound field: ", field.name);
+            } else {
+                carrier.children.push_back(std::move(field));
+            }
         }
+        carrier.children.push_back(std::move(options));
+        if (auto ok = parse_tcp_proxy_outbound(carrier, TcpProxyProtocol::plugin, out); !ok) return ok;
+        if (!out.tls || out.tls->fingerprint == TlsFingerprint::tls12 || out.tls->ech != QuicEchOptions{} ||
+            out.tls->tls_fragment != OutboundTlsFragment{} || out.tls->record_size_limit || out.tls->reality)
+            return error("invalid ShadowTLS TLS settings");
+        if (out.detour && out.tcp_options.tcp_fast_open)
+            return error("tcp-fast-open belongs to the physical outbound");
         return {};
     }
 
-    [[gnu::cold]] auto parse_tuic_inbound(Node const& node, InboundConfig& result) -> std::expected<std::uint16_t, std::string> {
-        auto tag = argument(node);
-        auto type = text_property(node, "type");
-        if (!tag || !valid_name(*tag) || node.properties.size() != 1 || !type || *type != "tuic")
-            return error("invalid TUIC inbound");
-        result.type = Inbound::tuic;
-        auto& cfg = result.tuic.emplace();
-        bool listen = false, auth = false, tls = false, cc = false, udp = false, hs_t = false, idle_t = false, mem = false, zrt = false;
-        for (auto const& child : node.children) {
-            if (child.name == "listen") {
-                if (listen) return error("duplicate TUIC listen");
-                auto p = parse_ip_listen(child, cfg.listen_address, result.listen_ipv6, &cfg.listen_host, "TUIC");
-                if (!p) return std::unexpected(p.error());
-                result.port = *p; listen = true;
-            } else if (child.name == "authentication") {
-                if (auth || child.tag || !child.arguments.empty() || !child.properties.empty())
-                    return error("invalid TUIC authentication");
-                std::unordered_set<std::string_view> seen_users;
-                seen_users.reserve(child.children.size());
-                for (auto const& u : child.children) {
-                    auto uname = argument(u), ufile = text_property(u, "uuid-file"), pfile = text_property(u, "password-file");
-                    if (u.name != "user" || !uname || !valid_name(*uname) || !ufile || !absolute_path(*ufile) ||
-                        !pfile || !absolute_path(*pfile) || u.properties.size() != 2 || !u.children.empty() ||
-                        !seen_users.insert(*uname).second)
-                        return error("invalid or duplicate TUIC user");
-                    cfg.users.push_back({*uname, *ufile, *pfile});
-                }
-                if (cfg.users.empty()) return error("TUIC requires at least one user");
-                auth = true;
-            } else if (child.name == "tls") {
-                if (tls) return error("duplicate TUIC TLS");
-                if (auto ok = kdl::parse_inbound_tls(child, cfg); !ok)
-                    return std::unexpected(std::move(ok.error()));
-                tls = true;
-            } else if (child.name == "congestion-control") {
-                auto v = scalar(child);
-                if (cc || !v || !kdl::valid_quic_cc(*v)) return error("invalid TUIC congestion-control");
-                cfg.congestion_control = *v; cc = true;
-            } else if (child.name == "udp") {
-                auto v = boolean(child); if (udp || !v) return error("invalid TUIC udp flag");
-                cfg.udp = *v; udp = true;
-            } else if (child.name == "zero-rtt-handshake") {
-                auto v = boolean(child); if (zrt || !v) return error("invalid TUIC zero-rtt-handshake");
-                cfg.zero_rtt_handshake = *v; zrt = true;
-            } else if (child.name == "handshake-timeout-ms") {
-                auto v = integer(child); if (hs_t || !v || !*v || *v > 3600000) return error("invalid TUIC handshake-timeout-ms");
-                cfg.handshake_timeout_ms = static_cast<std::uint32_t>(*v); hs_t = true;
-            } else if (child.name == "idle-timeout-ms") {
-                auto v = integer(child); if (idle_t || !v || !*v || *v > 86400000) return error("invalid TUIC idle-timeout-ms");
-                cfg.idle_timeout_ms = static_cast<std::uint32_t>(*v); idle_t = true;
-            } else if (child.name == "native-bytes") {
-                auto v = integer(child); if (mem || !v || *v < 65536 || *v > 1024ull * 1024 * 1024) return error("invalid TUIC native-bytes");
-                cfg.native_bytes = static_cast<std::size_t>(*v); mem = true;
-            } else if (child.name == "finalmask") {
-                if (cfg.finalmask) return error("duplicate TUIC finalmask");
-                auto fm = parse_finalmask(child);
-                if (!fm) return std::unexpected(fm.error());
-                if (fm->has_tcp()) return error("TUIC finalmask only supports udp masks");
-                cfg.finalmask = std::move(*fm);
-            } else return error("unsupported TUIC inbound field: " + child.name);
-        }
-        if (!listen || !auth || !tls) return error("TUIC inbound requires listen, authentication and TLS");
-        return result.port;
-    }
 }

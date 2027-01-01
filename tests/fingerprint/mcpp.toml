@@ -1,0 +1,17 @@
+[package]
+name = "fingerprint-tests"
+version = "0.1.0"
+
+[dependencies]
+net-core = { path = "../../src/net/core", features = ["tls"] }
+crypto = { path = "../../src/base/crypto" }
+
+[build]
+sources = []
+
+# Interpose only in this test executable. The other TLS tests need real entropy.
+[target.'cfg(os = "linux")'.build]
+ldflags = ["-Wl,--wrap=RAND_bytes"]
+
+[test]
+discover = ["tls_fingerprint_random.cpp"]

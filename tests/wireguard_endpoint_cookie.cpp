@@ -1,18 +1,18 @@
 import std;
-import crypto;
-import wireguard;
-import wireguard.cookie;
-import wireguard.crypto;
-import wireguard.endpoint;
+import relay.plugin_keys;
+import plugin.wireguard.packet;
+import plugin.wireguard.cookie;
+import plugin.wireguard.crypto;
+import plugin.wireguard.session;
+import plugin.wireguard.endpoint;
+
+#include "support/wireguard.hpp"
 
 namespace {
     using namespace wireguard;
     using namespace std::chrono_literals;
-    auto key(unsigned first) -> ::crypto::X25519Private {
-        Key bytes; for (std::size_t i=0;i<32;++i) bytes[i]=static_cast<std::uint8_t>(first+i);
-        auto value=::crypto::X25519Private::from_bytes(bytes); if (!value) std::terminate(); return std::move(*value);
-    }
-    auto public_key(unsigned first) -> Key { auto private_key=key(first); auto value=private_key.public_key(); if (!value) std::terminate(); return *value; }
+    using wg_test::key;
+    using wg_test::public_key;
     auto secret(unsigned first) -> SecretKey {
         SecretKey value; for (std::size_t i=0;i<32;++i) value.writable()[i]=static_cast<std::uint8_t>(first+i); return value;
     }
@@ -66,7 +66,7 @@ namespace {
         // A syntactically valid MAC1 with broken Noise ciphertext must be
         // challenged before any DH, timestamp commit or peer roaming.
         auto malformed=hello->bytes; malformed[40]^=1;
-        auto generator=CookieGenerator::create(public_key(32));
+        auto generator=CookieGenerator::create(wg_test::services(), public_key(32));
         if (!generator || !generator->apply(malformed,now+4ms)) return false;
         auto before_noise=pair.b->receive(malformed,outer(true,2),true,now+4ms,true);
         if (!before_noise || !before_noise->cookie || before_noise->handshake || pair.b->status().latest_attempt || pair.b->status().peer!=outer(true)) return false;
@@ -80,7 +80,7 @@ namespace {
         bad=reply->bytes; bad.back()^=1;
         rejected=pair.a->receive(bad,outer(false),true,now+7ms);
         if (rejected || rejected.error().protocol!=Error::authentication) return false;
-        bad=reply->bytes; store_le32(std::span(bad).subspan<4,4>(),999);
+        bad=reply->bytes; store_integer<std::endian::little, std::uint32_t>(std::span(bad).subspan<4,4>(),999);
         if (pair.a->receive(bad,outer(false),true,now+8ms)) return false;
         auto consumed=pair.a->receive(reply->bytes,outer(false),true,now+9ms);
         if (!consumed || !consumed->cookie_consumed || consumed->peer_changed || consumed->handshake || consumed->cookie || pair.a->status().current) return false;
@@ -189,7 +189,7 @@ namespace {
         now+=10s;
         if (!pair.b->rotate_cookie_secret(secret(128),now)) return false;
         std::array<std::uint8_t,20> packet{0x45,0,0,20,0,0,0,0,64,253,0,0,10,0,0,2,10,0,0,1};
-        if (!pair.b->enqueue(packet,now)) return false;
+        if (!wg_test::enqueue(*pair.b, packet,now)) return false;
         auto held=pair.b->poll(now); if (!held || !held->datagram || held->datagram->kind!=OutboundKind::data) return false;
         auto before=pair.b->status();
         hello=begin(*pair.a,now,2); if (!hello) return false;

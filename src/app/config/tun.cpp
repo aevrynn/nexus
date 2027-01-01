@@ -79,7 +79,7 @@ namespace config {
         }
     }
 
-    [[gnu::cold]] auto parse_tun_inbound(Node const& node, InboundConfig& result) -> std::expected<std::uint16_t, std::string> {
+    [[gnu::cold, clang::minsize]] auto parse_tun_inbound(Node const& node, InboundConfig& result) -> std::expected<std::uint16_t, std::string> {
         auto tag = argument(node);
         auto type = text_property(node, "type");
         if (!tag || !valid_name(*tag) || node.properties.size() != 1 || !type || *type != "tun")
@@ -124,7 +124,7 @@ namespace config {
                     child.properties.size()==1 && mask_value ? integer(*mask_value) : std::nullopt;
                 if (filter || child.tag || !child.children.empty() || !mark || *mark>0xffffffffU ||
                     !mask || !*mask || *mask>0xffffffffU || (*mark & ~*mask))
-                    return error("invalid TUN "+child.name);
+                    return error("invalid TUN ", child.name);
                 filter=platform::RoutingMarkFilter{static_cast<std::uint32_t>(*mark),static_cast<std::uint32_t>(*mask)};
             } else if (child.name=="route-exclude-private") {
                 auto value=boolean(child);
@@ -137,13 +137,13 @@ namespace config {
                 auto& seen = is_inc ? seen_includes : seen_excludes;
                 auto value=scalar(child);
                 auto key = value ? canonical_cidr_key(*value, value->find(':')!=std::string::npos, is_inc) : std::nullopt;
-                if (!key || dst.size()>=65536) return error("invalid TUN "+child.name);
+                if (!key || dst.size()>=65536) return error("invalid TUN ", child.name);
                 if (seen.insert(*key).second) dst.push_back(*value);
             } else if (child.name=="route-address-set" || child.name=="route-exclude-address-set") {
                 auto& dst = child.name=="route-address-set" ? cfg.route_address_sets : cfg.route_exclude_address_sets;
                 auto value=scalar(child);
                 if (!value || !valid_name(*value) || dst.size()==16 || std::ranges::contains(dst,*value))
-                    return error("invalid or duplicate TUN "+child.name);
+                    return error("invalid or duplicate TUN ", child.name);
                 dst.push_back(*value);
             } else if (child.name == "inet4-address") {
                 auto v = scalar(child);
@@ -206,11 +206,11 @@ namespace config {
                 auto& seen = mapping ? map_seen : filter_seen;
                 auto& behavior = mapping ? cfg.udp_mapping : cfg.udp_filtering;
                 auto value = scalar(child);
-                if (seen || !value) return error("invalid TUN " + child.name);
+                if (seen || !value) return error("invalid TUN ", child.name);
                 if (*value == "endpoint-independent") behavior = UdpNatBehavior::endpoint_independent;
                 else if (*value == "address-dependent") behavior = UdpNatBehavior::address_dependent;
                 else if (*value == "address-port-dependent") behavior = UdpNatBehavior::address_port_dependent;
-                else return error("invalid TUN " + child.name);
+                else return error("invalid TUN ", child.name);
                 seen = true;
             } else if (child.name=="dns-hijack-tcp") {
                 auto value=boolean(child);
@@ -244,7 +244,7 @@ namespace config {
                 auto v = child.arguments.size() == 1 ? integer(child.arguments.front()) : std::nullopt;
                 if (dst || child.tag || !child.properties.empty() || !child.children.empty() || !v || *v > 0xffffffffULL ||
                     (child.name == "auto-redirect-tproxy-mark" && *v == 0))
-                    return error("invalid TUN " + child.name);
+                    return error("invalid TUN ", child.name);
                 dst = static_cast<std::uint32_t>(*v);
             } else if (child.name == "auto-redirect-tproxy-port") {
                 auto v = child.arguments.size() == 1 ? integer(child.arguments.front()) : std::nullopt;
@@ -256,14 +256,14 @@ namespace config {
                 auto v = scalar(child);
                 auto mac = v ? parse_mac_address(*v) : std::nullopt;
                 if (!mac || dst.size() >= 16 || std::ranges::contains(dst, *mac))
-                    return error("invalid or duplicate TUN " + child.name);
+                    return error("invalid or duplicate TUN ", child.name);
                 dst.push_back(*mac);
             } else if (child.name == "include-uid" || child.name == "exclude-uid") {
                 auto& dst = child.name == "include-uid" ? cfg.extra.include_uids : cfg.extra.exclude_uids;
                 if (child.tag || !child.properties.empty() || !child.children.empty() || child.arguments.size() != 1 || dst.size() >= 16)
-                    return error("invalid TUN " + child.name);
+                    return error("invalid TUN ", child.name);
                 auto parsed = parse_uid_range(child.arguments.front());
-                if (!parsed || std::ranges::contains(dst, *parsed)) return error("invalid or duplicate TUN " + child.name);
+                if (!parsed || std::ranges::contains(dst, *parsed)) return error("invalid or duplicate TUN ", child.name);
                 dst.push_back(*parsed);
             } else if (child.name == "include-android-user") {
                 auto v = child.arguments.size() == 1 ? integer(child.arguments.front()) : std::nullopt;
@@ -276,10 +276,10 @@ namespace config {
                 auto& dst = child.name == "include-interface" ? cfg.extra.include_interfaces : cfg.extra.exclude_interfaces;
                 auto v = scalar(child);
                 if (!v || !valid_interface_name(*v) || dst.size() >= 8 || std::ranges::contains(dst, *v))
-                    return error("invalid or duplicate TUN " + child.name);
+                    return error("invalid or duplicate TUN ", child.name);
                 dst.push_back(*v);
             } else {
-                return error("unsupported TUN inbound field: " + child.name);
+                return error("unsupported TUN inbound field: ", child.name);
             }
         }
         if (cfg.extra.bridge_mode && (cfg.strict_route || cfg.auto_route || cfg.device_fd || cfg.auto_redirect))
@@ -332,14 +332,6 @@ namespace config {
         return result.port;
     }
 
-    auto tun_endpoints_overlap(std::optional<TunInbound> const& existing,
-        std::optional<TunInbound> const& requested) noexcept -> bool {
-        if (!existing || !requested) return false;
-        return (!existing->interface_name.empty() && existing->interface_name==requested->interface_name) ||
-            (existing->device_fd && requested->device_fd &&
-                existing->device_fd->number==requested->device_fd->number);
-    }
-
     auto tun_dns_listener(TunInbound const& tun, DnsListen const& listener) -> std::string {
         auto const& configured=listener.ipv6 ? tun.inet6_address : tun.inet4_address;
         if (!configured) return {};
@@ -352,7 +344,7 @@ namespace config {
         return {};
     }
 
-    auto configure_tun_network(Config& config) -> std::expected<void, std::string> {
+    [[gnu::cold, clang::minsize]] auto configure_tun_network(Config& config) -> std::expected<void, std::string> {
         // Binding to the interface depends on TUN readiness even without resolved.
         auto const* listener=config.dns && config.dns->listen ? &*config.dns->listen : nullptr;
         for (auto& entry:config.inbounds) {
@@ -396,67 +388,39 @@ namespace config {
         if (config.dns)
             for (auto& server : config.dns->servers)
                 if (server.upstream && !apply_mark(server.upstream->binding))
-                    return std::unexpected("TUN strict-route and DNS server require the same routing mark: " + server.name);
+                    return kdl::error("TUN strict-route and DNS server require the same routing mark: ", server.name);
 
-        auto mark_outbounds = [&](auto& outbounds) -> std::expected<void, std::string> {
+        auto checked = [&] [[gnu::noinline, clang::minsize]] (std::string_view host, bool detour,
+                platform::SocketBinding& binding) {
+            return (dns_ipv4(host) || dns_ipv6(host)) && (detour || apply_mark(binding));
+        };
+        auto check = [&](auto& outbound) {
+            if (outbound.detour_index && *outbound.detour_index >= 2) return true;
+            if constexpr (requires { outbound.mutable_tcp_options(); })
+                return checked(outbound.host, outbound.detour_index.has_value(), outbound.mutable_tcp_options().binding);
+            else
+                return checked(outbound.host, outbound.detour_index.has_value(), outbound.tcp_options.binding);
+        };
+        std::string_view invalid;
+        auto ok = config.visit_outbound_lists([&](auto& outbounds, std::string_view) {
             for (auto& entry : outbounds) {
                 auto& outbound = [&]() -> auto& {
                     if constexpr (requires { entry.config.connection; }) return entry.config.connection;
                     else return entry.config;
                 }();
-                if (outbound.detour_index && *outbound.detour_index >= 2) continue;
-                auto& binding = [&]() -> platform::SocketBinding& {
-                    if constexpr (requires { outbound.mutable_tcp_options(); }) return outbound.mutable_tcp_options().binding;
-                    else return outbound.tcp_options.binding;
-                }();
-                if ((!dns_ipv4(outbound.host) && !dns_ipv6(outbound.host)) ||
-                    (!outbound.detour_index && !apply_mark(binding)))
-                    return std::unexpected("TUN strict-route requires a numeric server and matching routing mark for " + entry.name);
+                if (!check(outbound)) { invalid = entry.name; return false; }
             }
-            return {};
-        };
-        std::expected<void, std::string> result;
-        auto apply = [&](auto&... outbounds) { return ((result = mark_outbounds(outbounds)).has_value() && ...); };
-        if (!apply(config.vless_outbounds, config.shadowsocks_outbounds, config.trojan_outbounds,
-                config.anytls_outbounds, config.hysteria2_outbounds, config.snell_outbounds,
-                config.shadowtls_outbounds, config.tuic_outbounds, config.masque_outbounds,
-                config.ssh_outbounds, config.naive_outbounds, config.tcp_proxy_outbounds))
-            return result;
-        for (auto& ep : config.endpoints) {
-            auto ok = std::visit([&](auto& cfg) -> std::expected<void, std::string> {
-                if constexpr (requires { cfg.host; cfg.detour_index; cfg.tcp_options; }) {
-                    if (cfg.detour_index && *cfg.detour_index >= 2) return {};
-                    if ((!dns_ipv4(cfg.host) && !dns_ipv6(cfg.host)) ||
-                        (!cfg.detour_index && !apply_mark(cfg.tcp_options.binding)))
-                        return std::unexpected("TUN strict-route requires a numeric server and matching routing mark for " + ep.name);
-                }
-                return {};
+            return true;
+        });
+        if (ok) for (auto& ep : config.endpoints) {
+            ok = std::visit([&](auto& cfg) {
+                if constexpr (requires { cfg.host; cfg.detour_index; cfg.tcp_options; }) return check(cfg);
+                else return true;
             }, ep.config);
-            if (!ok) return ok;
+            if (!ok) { invalid = ep.name; break; }
         }
+        if (!ok) return kdl::error("TUN strict-route requires a numeric server and matching routing mark for ", invalid);
         tun.socket_mark = mark;
-        return {};
-    }
-
-    auto validate_tun_rule_set_refs(Config const& config, std::span<std::string const> available,
-        bool check_unused, std::span<std::string const> used_by_rules) -> std::expected<void, std::string> {
-        for (auto const& entry : config.inbounds) {
-            if (!entry.tun) continue;
-            for (auto const* sets : {&entry.tun->route_address_sets, &entry.tun->route_exclude_address_sets}) {
-                for (auto const& tag : *sets) {
-                    if (!std::ranges::contains(available, tag))
-                        return std::unexpected("TUN rule-set reference not found: " + tag);
-                }
-            }
-        }
-        if (check_unused) for (auto const& name : available) {
-            bool used = std::ranges::contains(used_by_rules, name) ||
-                std::ranges::any_of(config.inbounds, [&](auto const& in) {
-                    return in.tun && (std::ranges::contains(in.tun->route_address_sets, name) ||
-                        std::ranges::contains(in.tun->route_exclude_address_sets, name));
-                });
-            if (!used) return kdl::error("unreferenced rule-set");
-        }
         return {};
     }
 }

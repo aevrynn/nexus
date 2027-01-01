@@ -97,7 +97,7 @@ namespace {
     auto run_kdl_relay_spki_loopback(
         TempDir const& tmp,
         std::span<std::uint8_t const> cert_pem_bytes,
-        m::HostConfig const& host_cfg,
+        m::ListenerConfig const& host_cfg,
         tls::ServerCredential const& credential,
         dns::LocalSnapshotSource& snapshots) -> int {
         auto bundle = tls::parse_trust_bundle(
@@ -148,7 +148,7 @@ routing {{ final "mq-pin"; }}
             auto s1 = relay::Server::create_routing_only();
             if (!s1) return 63;
             auto r1 = cli::configure_outbounds(**s1, bad_pin_cfg, {});
-            if (r1 || !r1.error().contains("invalid MASQUE remote-public-key")) return 63;
+            if (r1 || !r1.error().contains("invalid HTTP/3 remote-public-key")) return 63;
 
             auto bad_ca_cfg = *base_parsed;
             bad_ca_cfg.masque_outbounds.front().config.ca_file = tmp.cert_file;
@@ -169,7 +169,9 @@ routing {{ final "mq-pin"; }}
         // matching pin succeeds with spoofed SNI and no CA; wrong pin fails closed before deadline.
         for (bool expect_connect : {true, false}) {
             io::io_context rctx;
-            m::Listener<> rlistener(rctx, host_cfg, credential, snapshots);
+            auto accounting = relay::Server::create_routing_only();
+            if (!accounting) return 66;
+            m::Listener rlistener(rctx, host_cfg, &credential, {}, snapshots, nullptr, **accounting);
             auto rbound = rlistener.prepare(io::endpoint(io::ipv4_address::loopback(), 0));
             if (!rbound) return 66;
             rlistener.start();
@@ -190,7 +192,7 @@ routing {{ final "mq-pin"; }}
             }
             bool done = false, ok = false;
             auto dial_task = [&]() -> capy::task<> {
-                struct StopL { m::Listener<>& l; ~StopL() { l.stop(); } } stop_l{rlistener};
+                struct StopL { m::Listener& l; ~StopL() { l.stop(); } } stop_l{rlistener};
                 auto quota = (*srv)->acquire_session();
                 if (!quota) { done = true; co_return; }
                 // The first address is unreachable for the good pin. A bad pin on the
@@ -228,7 +230,7 @@ routing {{ final "mq-pin"; }}
 
     auto run_ed25519_safari_loopback(
         TempDir const& tmp,
-        m::HostConfig const& host_cfg,
+        m::ListenerConfig const& host_cfg,
         dns::LocalSnapshotSource& snapshots) -> int {
         auto ed_cred = tls::ServerCredential::generate_ed25519();
         if (!ed_cred) return 48;
@@ -239,7 +241,9 @@ routing {{ final "mq-pin"; }}
         auto ep4 = io::endpoint(io::ipv4_address::loopback(), 0);
         if (echo_sock.open(ep4.address().family()) || echo_sock.bind(ep4)) return 50;
         auto echo_port = echo_sock.local_endpoint().port();
-        m::Listener<> ed_listener(ed_ctx, host_cfg, *ed_cred, snapshots);
+        auto accounting = relay::Server::create_routing_only();
+        if (!accounting) return 50;
+        m::Listener ed_listener(ed_ctx, host_cfg, &*ed_cred, {}, snapshots, nullptr, **accounting);
         auto ed_bound = ed_listener.prepare(ep4);
         if (!ed_bound) return 50;
         ed_listener.start();
@@ -258,30 +262,32 @@ routing {{ final "mq-pin"; }}
             }
         };
         auto client_task = [&]() -> capy::task<> {
-            struct Shutdown { bool& s; io::udp_socket& u; m::Listener<>& l;
+            struct Shutdown { bool& s; io::udp_socket& u; m::Listener& l;
                 ~Shutdown() { s = true; u.close(); l.stop(); } } sh{stop_echo, echo_sock, ed_listener};
-            auto prof = m::ClientProfile::load(
+            auto prof = masque_loopback::profile(
                 "spoofed-ed25519.example", "", "localhost", tmp.bearer_file,
                 0x001d, false, quic::TransportOptions{.enable_datagrams = true}, tls::Fingerprint::safari, {}, *ed_spki);
-            if (!prof || (*prof)->resumption_enabled()) { rc = 51; co_return; }
+            if (!prof || (*prof)->http.resumption_enabled()) { rc = 51; co_return; }
             m::Client<> ed_client(ed_ctx, **prof);
             if (!ed_client.start(*ed_bound)) { rc = 52; co_return; }
-            std::stop_callback sc(ed_stop.get_token(), [&]() noexcept { ed_client.finish(); });
+            std::stop_callback sc(ed_stop.get_token(), [&]() noexcept { ed_client.request_stop(); });
             auto deadline = Clock::now() + std::chrono::seconds(5);
             auto ops = [&]() -> capy::task<capy::results<>> {
-                struct Fin { m::Client<>& c; ~Fin() { c.finish(); } } fin{ed_client};
-                if (!co_await ed_client.connect_udp("127.0.0.1", echo_port, deadline) || ed_client.connect_status() != 200) {
+                masque_loopback::Stop stop{ed_client};
+                auto stream = co_await masque_loopback::open_udp(ed_client, echo_port, deadline);
+                if (!stream || ed_client.connect_status() != 200) {
                     rc = 53; co_return capy::results<>{};
                 }
                 std::string_view msg = "hello-masque-ed25519-safari";
-                if (!ed_client.send(as_u8(msg))) { rc = 54; co_return capy::results<>{}; }
-                auto rx = co_await ed_client.receive(deadline);
+                if (ed_client.send_udp_stream(*stream, as_u8(msg)) != m::UdpWrite::sent) { rc = 54; co_return capy::results<>{}; }
+                auto rx = co_await ed_client.receive_udp_stream(*stream, deadline);
                 if (!rx || std::string_view(reinterpret_cast<char const*>(rx->data()), rx->size()) != msg) {
                     rc = 55; co_return capy::results<>{};
                 }
                 co_return capy::results<>{};
             };
             (void)co_await capy::when_all(ed_client.run(), ops());
+            ed_client.finish();
             done = true;
         };
         capy::run_async(ed_ctx.get_executor(), ed_stop.get_token())(echo_loop());
@@ -325,47 +331,48 @@ routing {{ final "mq-pin"; }}
         {
             std::array<std::array<std::uint8_t, 32>, 1> fake_pin{};
             std::array<std::uint8_t, 4> bad_der{0x30, 0x02, 0x05, 0x00};
-            auto r1 = m::ClientProfile::load("localhost", tmp.cert_file, "localhost", tmp.bearer_file,
+            auto r1 = masque_loopback::profile("localhost", tmp.cert_file, "localhost", tmp.bearer_file,
                 0x001d, false, quic::TransportOptions{.enable_datagrams = true}, tls::Fingerprint::chrome, {}, *server_spki);
             if (r1 || !r1.error().contains("cannot be combined with ca-file")) co_return 32;
-            auto r2 = m::ClientProfile::load("localhost", "", "localhost", tmp.bearer_file,
+            auto r2 = masque_loopback::profile("localhost", "", "localhost", tmp.bearer_file,
                 0x001d, false, quic::TransportOptions{.enable_datagrams = true}, tls::Fingerprint::chrome, fake_pin, *server_spki);
             if (r2 || !r2.error().contains("cannot be combined with certificate-sha256")) co_return 33;
-            auto r3 = m::ClientProfile::load("localhost", "", "localhost", tmp.bearer_file,
+            auto r3 = masque_loopback::profile("localhost", "", "localhost", tmp.bearer_file,
                 0x001d, false, quic::TransportOptions{.enable_datagrams = true}, tls::Fingerprint::chrome, {}, bad_der);
-            if (r3 || !r3.error().contains("invalid MASQUE remote-public-key")) co_return 34;
-            auto unpinned = m::ClientProfile::load("localhost", tmp.cert_file, "localhost", tmp.bearer_file,
+            if (r3 || !r3.error().contains("invalid HTTP/3 remote-public-key")) co_return 34;
+            auto unpinned = masque_loopback::profile("localhost", tmp.cert_file, "localhost", tmp.bearer_file,
                 0x001d, false, quic::TransportOptions{.enable_datagrams = true}, tls::Fingerprint::chrome);
-            if (!unpinned || (*unpinned)->resumption_enabled() != m::http_ticket_recovery) co_return 47;
-            auto unpinned_tls = (*unpinned)->tls_client(bound, nullptr);
-            if (!unpinned_tls || (*unpinned_tls)->enable_ech(probe_ech) != !m::http_ticket_recovery) co_return 47;
+            if (!unpinned || (*unpinned)->http.resumption_enabled() != quic::http3_ticket_recovery) co_return 47;
+            auto unpinned_tls = (*unpinned)->http.tls_client(bound, nullptr);
+            if (!unpinned_tls || (*unpinned_tls)->enable_ech(probe_ech) != !quic::http3_ticket_recovery) co_return 47;
         }
 
         // 1. Self-signed P-256 cert + mismatched SNI ("spoofed.example") + NO CA trust SUCCEEDS when SPKI matches.
         if (stop_tok.stop_requested()) co_return 44;
         {
             auto deadline = Clock::now() + std::chrono::seconds(5);
-            auto prof = m::ClientProfile::load(
+            auto prof = masque_loopback::profile(
                 "spoofed.example", "", "localhost", tmp.bearer_file,
                 0x001d, false, quic::TransportOptions{.enable_datagrams = true}, tls::Fingerprint::chrome, {}, *server_spki);
-            if (!prof || (*prof)->resumption_enabled()) co_return 35;
-            auto pinned_tls = (*prof)->tls_client(bound, nullptr);
+            if (!prof || (*prof)->http.resumption_enabled()) co_return 35;
+            auto pinned_tls = (*prof)->http.tls_client(bound, nullptr);
             if (!pinned_tls || !(*pinned_tls)->enable_ech(probe_ech)) co_return 46;
-            auto ech_client = (*prof)->tls_client(bound, &probe_ech);
+            auto ech_client = (*prof)->http.tls_client(bound, &probe_ech);
             if (ech_client || !ech_client.error().contains("cannot be combined with ECH")) co_return 45;
             m::Client<> client(ctx, **prof);
             if (!client.start(bound)) co_return 36;
-            std::stop_callback sc(stop_tok, [&]() noexcept { client.finish(); });
+            std::stop_callback sc(stop_tok, [&]() noexcept { client.request_stop(); });
             int step_err = 0;
             auto ops = [&]() -> capy::task<capy::results<>> {
-                struct Fin { m::Client<>& c; ~Fin() { c.finish(); } } fin{client};
-                if (!co_await client.connect_udp("127.0.0.1", echo_port, deadline) || client.connect_status() != 200) {
+                masque_loopback::Stop stop{client};
+                auto stream = co_await masque_loopback::open_udp(client, echo_port, deadline);
+                if (!stream || client.connect_status() != 200) {
                     step_err = 37;
                     co_return capy::results<>{};
                 }
                 std::string_view msg = "hello-masque-spki-pin";
-                if (!client.send(as_u8(msg))) { step_err = 38; co_return capy::results<>{}; }
-                auto rx = co_await client.receive(deadline);
+                if (client.send_udp_stream(*stream, as_u8(msg)) != m::UdpWrite::sent) { step_err = 38; co_return capy::results<>{}; }
+                auto rx = co_await client.receive_udp_stream(*stream, deadline);
                 if (!rx || std::string_view(reinterpret_cast<char const*>(rx->data()), rx->size()) != msg) {
                     step_err = 39;
                     co_return capy::results<>{};
@@ -373,24 +380,25 @@ routing {{ final "mq-pin"; }}
                 co_return capy::results<>{};
             };
             (void)co_await capy::when_all(client.run(), ops());
+            client.finish();
             if (step_err != 0) co_return step_err;
             if (stop_tok.stop_requested()) co_return 44;
         }
 
         // 2. Identical SNI and fingerprint pinned to a different SPKI key actively FAILS CLOSED before deadline.
         {
-            auto prof = m::ClientProfile::load(
+            auto prof = masque_loopback::profile(
                 "spoofed.example", "", "localhost", tmp.bearer_file,
                 0x001d, false, quic::TransportOptions{.enable_datagrams = true}, tls::Fingerprint::chrome, {}, *other_spki);
             if (!prof) co_return 40;
             m::Client<> bad_pin_client(ctx, **prof);
             if (!bad_pin_client.start(bound)) co_return 41;
-            std::stop_callback sc(stop_tok, [&]() noexcept { bad_pin_client.finish(); });
+            std::stop_callback sc(stop_tok, [&]() noexcept { bad_pin_client.request_stop(); });
             int step_err = 0;
             auto wrong_deadline = Clock::now() + std::chrono::seconds(4);
             auto ops = [&]() -> capy::task<capy::results<>> {
-                struct Fin { m::Client<>& c; ~Fin() { c.finish(); } } fin{bad_pin_client};
-                if (co_await bad_pin_client.connect_udp("127.0.0.1", echo_port, wrong_deadline) ||
+                masque_loopback::Stop stop{bad_pin_client};
+                if (co_await masque_loopback::open_udp(bad_pin_client, echo_port, wrong_deadline) ||
                     bad_pin_client.connect_status() != 0 ||
                     Clock::now() >= wrong_deadline - std::chrono::seconds(1)) {
                     step_err = 42;
@@ -398,6 +406,7 @@ routing {{ final "mq-pin"; }}
                 co_return capy::results<>{};
             };
             (void)co_await capy::when_all(bad_pin_client.run(), ops());
+            bad_pin_client.finish();
             if (step_err != 0) co_return step_err;
             if (stop_tok.stop_requested()) co_return 44;
         }

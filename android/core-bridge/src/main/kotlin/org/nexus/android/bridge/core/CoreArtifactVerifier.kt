@@ -1,82 +1,63 @@
 package org.nexus.android.bridge.core
 
 import java.io.File
-import java.io.RandomAccessFile
+import java.nio.file.Files
 import java.security.MessageDigest
 
-data class ArtifactVerificationResult(
-    val valid: Boolean,
-    val sha256Hex: String,
-    val byteSize: Long,
-    val isAarch64Elf: Boolean,
-    val reason: String,
-)
+internal object CoreArtifactVerifier {
+    const val EXECUTABLE = "libnxd.so"
+    const val MANIFEST = "nxd.sha256"
+    private val checksum = Regex("""([a-f0-9]{64})  (libnxd(?:-[a-z0-9]+)?\.so)""")
+    private val header = byteArrayOf(0x7f, 0x45, 0x4c, 0x46, 2, 1, 1)
+    private const val HEX = "0123456789abcdef"
 
-object CoreArtifactVerifier {
-    private const val EM_AARCH64 = 183
-    private const val BUFFER_BYTES = 16384
-
-    fun computeSha256Hex(file: File): String {
+    /** Gradle checks ELF layout and dependencies. Match those exact APK-signed
+     * bytes before exec, including modules that nxd will load only on demand. */
+    fun verifyBundle(nativeDirectory: File, manifest: String): File {
+        val artifacts = mutableMapOf<String, String>()
+        for (line in manifest.removeSuffix("\n").lineSequence()) {
+            val (hash, name) = requireNotNull(checksum.matchEntire(line)) {
+                "Invalid entry in $MANIFEST"
+            }.destructured
+            require(artifacts.put(name, hash) == null) { "Duplicate checksum for $name" }
+        }
+        require(EXECUTABLE in artifacts && artifacts.size > 1) { "Incomplete $MANIFEST" }
+        val installed = requireNotNull(nativeDirectory.list()) { "Cannot inspect installed native libraries" }
+            .filterTo(mutableSetOf()) { it.startsWith("libnxd") && it.endsWith(".so") }
+        require(installed == artifacts.keys) {
+            "Unexpected nxd libraries: missing=${artifacts.keys - installed}, extra=${installed - artifacts.keys}"
+        }
         val digest = MessageDigest.getInstance("SHA-256")
-        val buffer = ByteArray(BUFFER_BYTES)
-        file.inputStream().use { input ->
-            while (true) {
-                val read = input.read(buffer)
-                if (read <= 0) break
-                digest.update(buffer, 0, read)
+        val buffer = ByteArray(64 * 1024)
+        for ((name, expected) in artifacts) {
+            val file = nativeDirectory.resolve(name)
+            require(file.isFile && !Files.isSymbolicLink(file.toPath())) { "Invalid library: $name" }
+            file.inputStream().use { input ->
+                var offset = 0
+                while (offset < 64) {
+                    val n = input.read(buffer, offset, 64 - offset)
+                    require(n > 0) { "Truncated ELF: $name" }
+                    offset += n
+                }
+                require(header.indices.all { buffer[it] == header[it] } &&
+                    buffer[16].toInt() == 3 && buffer[17].toInt() == 0 &&
+                    buffer[18] == 183.toByte() && buffer[19].toInt() == 0
+                ) { "Expected ARM64 ELF64 ET_DYN: $name" }
+                digest.update(buffer, 0, offset)
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    digest.update(buffer, 0, n)
+                }
             }
+            val actual = digest.digest()
+            require(actual.indices.all { i ->
+                val byte = actual[i].toInt() and 0xff
+                HEX[byte ushr 4] == expected[2 * i] && HEX[byte and 15] == expected[2 * i + 1]
+            }) { "SHA-256 mismatch: $name" }
         }
-        return digest.digest().joinToString(separator = "") { "%02x".format(it) }
+        return nativeDirectory.resolve(EXECUTABLE).also {
+            require(it.canExecute()) { "Missing executable permission: $EXECUTABLE" }
+        }
     }
-
-    fun isLittleEndianArm64Elf(file: File): Boolean {
-        if (!file.isFile || file.length() < 20) return false
-        val header = ByteArray(20)
-        RandomAccessFile(file, "r").use { raf ->
-            raf.readFully(header)
-        }
-        if (header[0] != 0x7f.toByte() || header[1] != 'E'.code.toByte() ||
-            header[2] != 'L'.code.toByte() || header[3] != 'F'.code.toByte()
-        ) {
-            return false
-        }
-        val elfClass = header[4].toInt() and 0xff // 2 = ELFCLASS64
-        val endian = header[5].toInt() and 0xff // 1 = ELFDATA2LSB
-        val machine = (header[18].toInt() and 0xff) or ((header[19].toInt() and 0xff) shl 8)
-        return elfClass == 2 && endian == 1 && machine == EM_AARCH64
-    }
-
-    fun verifyCoreBinary(
-        file: File,
-        expectedSha256Hex: String? = null,
-        requireArm64Elf: Boolean = true,
-    ): ArtifactVerificationResult {
-        if (!file.isFile) {
-            return ArtifactVerificationResult(false, "", 0L, false, "missing binary: ${file.name}")
-        }
-        val arm64 = isLittleEndianArm64Elf(file)
-        if (requireArm64Elf && !arm64) {
-            return ArtifactVerificationResult(false, "", file.length(), false, "expected aarch64 ELF64 binary")
-        }
-        val digestHex = computeSha256Hex(file)
-        if (expectedSha256Hex != null) {
-            val expected = expectedSha256Hex
-                .trim()
-                .substringBefore(' ')
-                .substringBefore('\t')
-                .substringBefore('\n')
-                .substringBefore('\r')
-                .lowercase()
-            if (!isValidSha256Hex(expected)) {
-                return ArtifactVerificationResult(false, digestHex, file.length(), arm64, "invalid expected sha256")
-            }
-            if (digestHex != expected) {
-                return ArtifactVerificationResult(false, digestHex, file.length(), arm64, "sha256 mismatch")
-            }
-        }
-        return ArtifactVerificationResult(true, digestHex, file.length(), arm64, "verified")
-    }
-
-    private fun isValidSha256Hex(hex: String): Boolean =
-        hex.length == 64 && hex.all { it in '0'..'9' || it in 'a'..'f' }
 }

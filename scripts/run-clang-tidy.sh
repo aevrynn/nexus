@@ -17,8 +17,8 @@ Options:
   --checks <spec>       Override clang-tidy --checks=...
   --warnings-as-errors  Treat all enabled checks as errors
   --build-only          Build libnexus-tidy.so without running clang-tidy
-  --changed             Check git-modified/untracked src/ & desktop/src/ files
-  --all                 Check all project src/ & desktop/src/ entries in compile_commands.json
+  --changed             Check git-modified/untracked src/, plugins/ and desktop/src/ files
+  --all                 Check src/, plugins/ and desktop/src/ entries in compile_commands.json
   -h, --help            Show this help
 EOF
 }
@@ -129,14 +129,15 @@ COMPDB_DIR="$(cd "$(dirname "$COMPDB")" && pwd)"
 if (( ${#FILES[@]} == 0 )); then
     if [[ "$MODE" == "changed" ]]; then
         mapfile -t FILES < <(
-            git -C "$ROOT_DIR" status --porcelain | awk '$1 !~ /D/ {print $NF}' | \
-                grep -E '^(src|desktop/src)/.*\.(cpp|cppm|cc|cxx)$' | \
+            git -C "$ROOT_DIR" status --porcelain --untracked-files=all -- src/ plugins/ desktop/src/ | \
+                awk '$1 !~ /D/ {print $NF}' | \
+                grep -E '^(src|plugins|desktop/src)/.*\.(cpp|cppm|cc|cxx)$' | \
                 while IFS= read -r rel; do
                     [[ -f "$ROOT_DIR/$rel" ]] && printf '%s\n' "$ROOT_DIR/$rel"
                 done || true
         )
         if (( ${#FILES[@]} == 0 )); then
-            printf 'No modified C++ source files under src/ or desktop/src/.\n'
+            printf 'No modified C++ source files under src/, plugins/ or desktop/src/.\n'
             exit 0
         fi
     else
@@ -157,7 +158,7 @@ for entry in data:
     if any(a.startswith("@") and not os.path.isfile(a[1:]) for a in args):
         continue
     rel = os.path.relpath(f, root).replace("\\", "/")
-    if (rel.startswith("src/") or rel.startswith("desktop/src/")) and rel.endswith((".cpp", ".cppm", ".cc", ".cxx")):
+    if rel.startswith(("src/", "plugins/", "desktop/src/")) and rel.endswith((".cpp", ".cppm", ".cc", ".cxx")):
         seen.add(f)
         print(f)
 PY

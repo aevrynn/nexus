@@ -1,9 +1,17 @@
+#include "../include/nexus/protocol_wireguard.h"
+#include "../include/nexus/protocol_mesh.h"
+
 import std;
-import tailscale.control;
-import tailscale.control_messages;
-import tailscale.snapshot;
-import tailscale.map_session;
-import tailscale.derp_selector;
+import plugin.tailscale.services;
+import relay.plugin_keys;
+import relay.module_loader;
+import plugin.tailscale.control;
+import plugin.tailscale.control_messages;
+import plugin.tailscale.snapshot;
+import plugin.tailscale.map_session;
+import plugin.tailscale.derp_selector;
+
+#include "support/tailscale_fixture.hpp"
 namespace c=tailscale::control;namespace m=tailscale::control_messages;
 namespace s=tailscale::snapshot;namespace ms=tailscale::map_session;
 
@@ -13,6 +21,7 @@ auto wrap(std::string_view json)->std::vector<std::uint8_t> {
     out.insert(out.end(),json.begin(),json.end());return out;
 }
 auto main()->int {
+    tailscale::ParseScope scope(mesh_fixture::keys());
     std::array<std::uint8_t,32> bytes{};bytes.fill(0x11);auto key=*c::NodePublic::from_bytes(bytes);
     auto state=std::make_unique<ms::State>();auto scratch=std::make_unique<s::Scratch>();
     auto candidate=std::make_unique<m::MapCandidate>();std::vector<std::uint8_t> buffer(m::max_json_bytes);
@@ -43,6 +52,23 @@ auto main()->int {
     bad=apply(R"({"HomeParams":{"RegionScore":{"1":1}},"Regions":{"2":{"RegionID":2,"Nodes":[{"Extra":0}]}}})");
     require(!bad && bad.error().error==m::Error::schema && map.regions.empty() && map.score_for(1)==2.5,38);
     auto node=std::format(R"({{"Node":{{"ID":1,"Key":"nodekey:{}"}},"Peers":[{{"ID":2,"Key":"nodekey:{}"}}]}})",std::string(64,'1'),std::string(64,'2'));
+    auto self_frame=[&](std::string_view members) {
+        return std::format(R"({{"Node":{{"ID":1,"Key":"nodekey:{}",{}}}}})",std::string(64,'1'),members);
+    };
+    auto valid=self_frame(R"("KeyExpiry":"2024-02-29T23:59:59.999999999Z","Addresses":["10.1.2.3/32"],"Endpoints":["[fd00::1]:1234"])");
+    require(bool(m::parse_map(bytes_of(valid),{key,1,1},*candidate)),39);
+    auto projected=candidate->view();
+    require(projected && projected->self && projected->self->has_expiry &&
+            projected->self->expiry_seconds==1709251199 && projected->self->address_count==1 &&
+            projected->self->endpoint_count==1 && projected->self->endpoints[0].port==1234,40);
+    require(check_map(self_frame(R"("KeyExpiry":"2023-02-29T00:00:00Z")"),m::Error::schema),41);
+    require(check_map(self_frame(R"("Addresses":["10.1.2.3/24"])"),m::Error::address),42);
+    require(check_map(self_frame(R"("Endpoints":["[ff02::1]:443"])"),m::Error::address),43);
+    require(check_map(self_frame(R"("AllowedIPs":["10.0.0.0/8","10.0.0.0/8"])"),m::Error::duplicate),44);
+    require(check_map(R"({"KeepAlive":true,"Node":{"ID":0}})",m::Error::identity),45);
+    require(check_map(R"({"DERPMap":{"unknown":[null,]}})",m::Error::json),46);
+    require(check_map(R"({"DNSConfig":{"unknown":"\uD800"}})",m::Error::json),47);
+    require(check_map(R"({"PeersRemoved":[1,1]})",m::Error::duplicate),48);
     auto node_filter=node.substr(0,node.size()-1)+R"(,"PacketFilter":[]})";
     auto node_bytes=std::span(reinterpret_cast<std::uint8_t const*>(node_filter.data()),node_filter.size());
     auto strict=m::parse_map(node_bytes,{key,1,1},*candidate);
@@ -60,7 +86,7 @@ auto main()->int {
         require(state->ready() && state->peers()[0].id==3,8);
         auto bad_policy=wrap(std::format(R"({{"PeersChanged":[{{"ID":4,"Key":"nodekey:{}"}}],"PacketFilter":[{{"SrcIPs":["cap:example"]}}]}})",std::string(64,'4')));
         auto failed=stream.feed(bad_policy);
-        require(failed.error==ms::Error::policy && !stream.active() && !state->ready() && state->peers().empty() && state->policy_chunks().empty() && scratch->peers.empty(),9);
+        require(failed.error==ms::Error::policy && !stream.active() && !state->ready() && state->peers().empty() && state->policy_chunks().empty() && scratch->live.empty() && scratch->incoming.empty(),9);
     }
     {
         ms::Session stream({key,1,2},buffer,*candidate,*state,*scratch);require(stream.active(),10);
@@ -96,7 +122,7 @@ auto main()->int {
         require(stream.active() && !stream.feed(initial).error && state->ready(),23);
         // Destruction while active must revoke with all borrowed owners alive.
     }
-    require(!state->ready() && state->peers().empty() && state->policy_chunks().empty() && scratch->peers.empty(),24);
+    require(!state->ready() && state->peers().empty() && state->policy_chunks().empty() && scratch->live.empty() && scratch->incoming.empty(),24);
     {
         ms::Session stream({key,1,8},buffer,*candidate,*state,*scratch);auto initial=wrap(node_filter);
         require(stream.active() && !stream.feed(initial).error && state->ready(),25);

@@ -11,20 +11,15 @@ namespace config {
 
     auto normalize_outbound_references(g::KdlDocument&) -> std::expected<void, std::string>;
 
-    auto normalize_groups(g::KdlDocument& document, bool provider_manifest,
+    [[gnu::cold, clang::minsize]] auto normalize_groups(g::KdlDocument& document, bool provider_manifest,
         FlatNameMap<std::string>* outbound_display_names) -> std::expected<void, std::string> {
         if (auto ok = normalize_outbound_references(document); !ok) return ok;
         // Resolve before reload identities are computed. Only referenced paths
         // survive normalization, so unused declarations never load code.
-        static constexpr std::string_view inbound_types[] = {"socks5", "mixed", "http", "fixed-tcp", "fixed-udp", "vless", "shadowsocks", "trojan", "anytls", "hysteria2", "snell", "masque", "redirect", "tproxy", "tun", "naive", "shadowtls", "tuic"};
-        static constexpr std::string_view outbound_types[] = {"direct", "block", "vless", "shadowsocks", "trojan", "anytls", "hysteria2", "snell", "socks5", "http-connect", "selector", "fallback", "url-test", "load-balance", "naive", "shadowtls", "tuic", "masque", "ssh"};
-        static constexpr std::string_view endpoint_types[] = {"wireguard", "tailscale", "openvpn-client", "openvpn-server", "openconnect", "masque-client", "masque-server"};
-        static constexpr std::string_view service_types[] = {"memory-watchdog", "ssmapi", "sni-demux", "acme", "reverse-tunnel", "bridge", "tor", "derp-server"};
+#include "protocol_types.inc"
         auto reserved = [](std::string_view name) {
-            if (name.starts_with("default-") || name == "interface" || name == "mark" ||
-                name == "network-type" || name == "network-strategy" || name == "auto-detect-interface") return true;
-            return name == "plugin" || name == "library" || name == "libraries" || name == "reference" ||
-                   name == "default" || name == "inbound" || name == "outbound" || name == "endpoint" ||
+            return std::ranges::any_of(reserved_prefixes, [name](auto prefix) { return name.starts_with(prefix); }) ||
+                   std::ranges::contains(reserved_names, name) ||
                    std::ranges::contains(inbound_types, name) || std::ranges::contains(outbound_types, name) ||
                    std::ranges::contains(endpoint_types, name) || std::ranges::contains(service_types, name);
         };
@@ -43,9 +38,9 @@ namespace config {
                     !entry.children.empty() || entry.properties.size() != 1 ||
                     (builtin ? !PluginSpec::valid_builtin(*builtin) : !path || !absolute_path(*path)))
                     return error("library requires a name and either an absolute library path or a builtin ID");
-                if (reserved(*name) || name->contains('.') || !PluginSpec::valid_builtin(*name))
-                    return error("reserved or invalid library name: " + *name);
-                if (!libraries.emplace(*name, builtin ? "builtin:" + *builtin : *path).second) return error("duplicate library: " + *name);
+                if (reserved(*name) || name->contains('.') || !PluginSpec::valid_alias(*name))
+                    return error("reserved or invalid library name: ", *name);
+                if (!libraries.emplace(*name, builtin ? "builtin:" + *builtin : *path).second) return error("duplicate library: ", *name);
             }
         }
         auto resolve_library = [&libraries](Node& child, std::string_view group) -> std::expected<void, std::string> {
@@ -53,14 +48,14 @@ namespace config {
             auto dot = type.find('.');
             auto found = libraries.find(type.substr(0, dot));
             if (found == libraries.end())
-                return error("unsupported type in " + std::string(group) + ": " + child.name);
+                return error({"unsupported type in ", group, ": ", child.name});
             if (property(child, "type") || property(child, "library") || property(child, "protocol") ||
                 std::ranges::any_of(child.children, [](auto const& field) {
                     return field.name == "library" || field.name == "protocol";
-                })) return error("plugin " + child.name + " already selects its library and protocol");
+                })) return error("plugin ", child.name, " already selects its library and protocol");
             if (dot != type.npos) {
                 auto protocol = type.substr(dot + 1);
-                if (!PluginSpec::valid_builtin(protocol)) return error("invalid plugin protocol: " + child.name);
+                if (!PluginSpec::valid_builtin(protocol)) return error("invalid plugin protocol: ", child.name);
                 child.children.push_back(Node{.name = "protocol", .arguments = {{std::string(protocol), {}}}});
             }
             child.children.push_back(Node{.name = "library", .arguments = {{found->second, {}}}});
@@ -75,7 +70,7 @@ namespace config {
                     if (type && *type == "plugin") return error("use the declared library name as the plugin node");
                     continue;
                 }
-                if (property(child, "type")) return error("unsupported type in " + group.name);
+                if (property(child, "type")) return error("unsupported type in ", group.name);
                 if (!std::ranges::contains(allowed, child.name)) {
                     if (auto ok = resolve_library(child, group.name); !ok) return ok;
                 } else if (group.name == "inbounds" && child.arguments.empty() && !child.tag && !property(child, "name")) {
@@ -232,7 +227,7 @@ namespace config {
         return error("invalid outbound probe-expected-status type");
     }
 
-    auto parse_outbound_selector(g::KdlNode const& node, std::string_view name, std::string_view type)
+    [[gnu::cold, clang::minsize]] auto parse_outbound_selector(g::KdlNode const& node, std::string_view name, std::string_view type)
         -> std::expected<OutboundSelector, std::string> {
         OutboundSelector result;
         result.name = name;
@@ -275,7 +270,7 @@ namespace config {
                     return error("invalid outbound probe-expected-status");
                 for (auto const& arg : child.arguments) {
                     if (auto ok = parse_probe_status_items(arg, result.probe.expected_status); !ok)
-                        return std::unexpected(ok.error());
+                        return std::unexpected(std::move(ok.error()));
                 }
                 status_seen = true;
             } else if (can_probe && child.name == "probe-ca-file" && result.probe.ca_file.empty()) {

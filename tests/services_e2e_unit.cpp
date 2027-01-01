@@ -7,6 +7,9 @@
 #include <unistd.h>
 
 import std;
+import capy;
+import corosio;
+import cli.tor_config;
 import config;
 import cli.proxy_services;
 import logging;
@@ -41,15 +44,21 @@ namespace {
         return s;
     }
 
-    auto listen_loopback() -> std::pair<Fd, std::uint16_t> {
+    auto bind_loopback() -> std::pair<Fd, std::uint16_t> {
         Fd s(::socket(AF_INET, SOCK_STREAM, 0));
         require(s.fd >= 0, "listen socket");
         int one = 1; (void)::setsockopt(s.fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
         sockaddr_in a{.sin_family = AF_INET, .sin_port = 0, .sin_addr = {htonl(INADDR_LOOPBACK)}};
-        require(::bind(s.fd, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0 && ::listen(s.fd, 16) == 0, "bind/listen");
+        require(::bind(s.fd, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0, "bind loopback");
         socklen_t len = sizeof(a);
         require(::getsockname(s.fd, reinterpret_cast<sockaddr*>(&a), &len) == 0, "getsockname");
         return {std::move(s), ntohs(a.sin_port)};
+    }
+
+    auto listen_loopback() -> std::pair<Fd, std::uint16_t> {
+        auto bound = bind_loopback();
+        require(::listen(bound.first.fd, 16) == 0, "listen");
+        return bound;
     }
 
     auto send_all(int fd, std::span<std::uint8_t const> data) -> bool {
@@ -168,7 +177,7 @@ namespace {
         stop = true;
     }
 
-    // 173.C: Tor Real Outbound Dial Factory (Stream Isolation) + ControlPort
+    // Public SOCKS setup, stream isolation and both service binding paths.
     auto test_173c_tor_e2e() -> void {
         auto [socks_fd, socks_port] = listen_loopback();
         auto [ctrl_fd, ctrl_port] = listen_loopback();
@@ -225,17 +234,26 @@ namespace {
                 if (::poll(&p, 1, 10) <= 0) continue;
                 Fd c(::accept(ctrl_fd.fd, nullptr, nullptr));
                 if (c.fd < 0) continue;
-                std::array<char, 256> b{};
-                auto n = ::recv(c.fd, b.data(), b.size(), 0);
-                if (n <= 0 || !std::string_view(b.data(), static_cast<std::size_t>(n)).starts_with("AUTHENTICATE \"secret-tor\"")) continue;
-                (void)send_str(c.fd, "250 OK\r\n");
-                n = ::recv(c.fd, b.data(), b.size(), 0);
-                if (n <= 0) continue;
-                std::string_view cmd(b.data(), static_cast<std::size_t>(n));
-                if (cmd.starts_with("SIGNAL NEWNYM")) {
+                auto line = [&] {
+                    std::string value;
+                    while (value.size() < 256 && !value.ends_with("\r\n")) {
+                        std::uint8_t byte;
+                        if (!recv_exact(c.fd, {&byte, 1})) return std::string{};
+                        value.push_back(static_cast<char>(byte));
+                    }
+                    return value;
+                };
+                if (line() != "AUTHENTICATE \"secret-tor\"\r\n") {
+                    (void)send_str(c.fd, "515 rejected\r\n");
+                    continue;
+                }
+                if (!send_str(c.fd, "250 OK\r\n")) continue;
+                auto cmd = line();
+                if (cmd == "SIGNAL NEWNYM\r\n") {
                     newnym_count.fetch_add(1);
                     (void)send_str(c.fd, "250 OK\r\n");
-                } else if (cmd.starts_with("GETINFO status/bootstrap-phase")) {
+                } else if (cmd == "GETINFO status/bootstrap-phase\r\n") {
+                    (void)send_str(c.fd, "250+state=\r\n" + std::string(4096, 'a') + "\r\n.\r\n");
                     (void)send_str(c.fd, "250-status/bootstrap-phase=NOTICE BOOTSTRAP PROGRESS=100 TAG=done\r\n250 OK\r\n");
                 }
             }
@@ -249,12 +267,14 @@ namespace {
             .control_host = "127.0.0.1", .control_port = ctrl_port,
             .control_password = "secret-tor", .isolate_streams = true,
         };
-        auto tor_h = cli::init_tor_service(tcfg, logs, {.register_outbound = [&](config::TorServiceConfig const& c) {
-            return (*srv)->add_tor(c);
-        }});
-        require(tor_h.has_value(), tor_h ? "" : tor_h.error());
+        auto outbound = cli::tor::outbound(tcfg);
+        require(outbound.has_value(), outbound ? "" : outbound.error());
+        auto added = (*srv)->add_tcp_proxy(*outbound);
+        require(added && *added == 2, "Tor ordinary TCP factory");
+        auto shared = (*srv)->share_outbounds(10, *added);
+        require(shared && (*shared)->service_outbound_index() == *added, "service outbound slot");
         std::array<rules::ProgramRule, 0> no_rules{};
-        require((*srv)->set_ordered_tcp(no_rules, 2, 1000, false, false).has_value(), "ordered tcp -> tor");
+        require((*srv)->set_ordered_tcp(no_rules, *added, 1000, false, false).has_value(), "ordered TCP through Tor");
         auto lp = (*srv)->start(0, relay::Inbound::socks5, 1);
         require(lp.has_value(), "srv start");
         std::jthread srv_thr([&] { while (!stop) (*srv)->poll(5ms); (*srv)->stop(); });
@@ -278,25 +298,61 @@ namespace {
         dial_via_tor("duck.onion", "hello-tor-1");
         dial_via_tor("duck.onion", "hello-tor-2");
 
-        require(seen_users.size() == 2 && seen_users[0] != seen_users[1], "per-stream Tor circuit isolation credentials");
-        require(seen_domains.size() == 2 && seen_domains[0] == "duck.onion", "ATYP=DOMAINNAME zero DNS leak");
-        require(cli::tor_signal_newnym(*tor_h).has_value() && newnym_count.load() == 1, "Tor ControlPort NEWNYM");
-        auto boot = cli::tor_query_bootstrap(*tor_h);
-        require(boot.has_value() && *boot == 100, "Tor ControlPort bootstrap=100");
+        {
+            std::lock_guard lock(mu);
+            require(seen_users.size() == 2 && seen_users[0] != seen_users[1], "per-stream Tor identity");
+            require(seen_domains == std::vector<std::string>{"duck.onion", "duck.onion"}, "Tor remote DNS");
+        }
 
-        // Async hostname resolution + candidate fallback on Tor ControlPort ("localhost" -> ::1 / 127.0.0.1).
-        config::TorServiceConfig lcfg = tcfg;
-        lcfg.control_host = "localhost";
-        auto tor_lh = cli::init_tor_service(lcfg, logs);
-        require(tor_lh.has_value(), tor_lh ? "" : tor_lh.error());
-        require(cli::tor_signal_newnym(*tor_lh).has_value() && newnym_count.load() == 2, "Tor ControlPort localhost NEWNYM");
-        auto lboot = cli::tor_query_bootstrap(*tor_lh);
-        require(lboot.has_value() && *lboot == 100, "Tor ControlPort localhost bootstrap=100");
-        config::TorServiceConfig bcfg = tcfg;
-        bcfg.control_host = "127.0.0.1";
-        bcfg.control_port = 1;
-        auto tor_bh = cli::init_tor_service(bcfg, logs);
-        require(tor_bh.has_value() && !cli::tor_signal_newnym(*tor_bh).has_value(), "Tor ControlPort unreachable fails cleanly");
+        cli::OptionalServicesRuntime services;
+        config::ServicesConfig settings{.tor = tcfg};
+        auto explicit_options = std::format("control-host \"localhost\"\ncontrol-port {}\ncontrol-password \"secret-tor\"\n",
+                                            ctrl_port);
+        auto control = config::PluginSpec::parse_options(explicit_options);
+        require(control.has_value(), "Tor service options");
+        settings.plugins.push_back({"other", {.library = "builtin:tor", .structured_options = std::move(*control)}});
+        auto start = [&] {
+            auto loaded = services.start(settings, logs);
+            require(loaded.has_value(), loaded ? "" : loaded.error());
+        };
+        start();
+        using enum cli::ServiceAction;
+        corosio::io_context context;
+        auto exercise = [&]() -> capy::task<> {
+            for (auto name : {"tor", "other"}) {
+                auto sent = co_await services.control_service(context, name, {.action = refresh_identity});
+                require(sent && sent->code == 250, "Tor ControlPort NEWNYM");
+                auto boot = co_await services.control_service(context, name, {.action = query_status});
+                require(boot && boot->progress == 100 && boot->code == 250, "Tor bootstrap=100");
+            }
+            require(newnym_count == 2, "one command per request");
+            auto missing = co_await services.control_service(context, "missing", {.action = query_status});
+            require(!missing, "unknown control service");
+            auto pending = services.control_service(context, "tor", {.action = refresh_identity});
+            services.stop();
+            auto canceled = co_await std::move(pending);
+            require(!canceled && newnym_count == 2, "stop revokes outstanding operation before opening");
+            settings.tor->control_password = "wrong";
+            start();
+            auto denied = co_await services.control_service(context, "tor", {.action = refresh_identity});
+            require(!denied && denied.error().contains("515") && newnym_count == 2, "control authentication rejected");
+            settings.tor->control_password = "secret-tor";
+            start();
+            auto retried = co_await services.control_service(context, "tor", {.action = query_status});
+            require(retried && retried->progress == 100, "control service recovers after restart");
+            // Reserve an unused port without listening to make refusal deterministic.
+            auto refused = bind_loopback();
+            settings.tor->control_port = refused.second;
+            start();
+            auto failed = co_await services.control_service(context, "tor", {.action = refresh_identity});
+            require(!failed, "unreachable ControlPort");
+        };
+        bool done = false;
+        capy::run_async(context.get_executor(), [&] { done = true; },
+                        [](std::exception_ptr) { require(false, "control operation threw"); })(exercise());
+        context.run();
+        require(done, "control task completed");
+        services.stop();
         stop = true;
     }
 

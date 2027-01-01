@@ -1,8 +1,11 @@
 // Optional service configuration types for config module.
+module;
+#include "../../../include/nexus/protocol_identity.h"
 export module config.service_types;
 import std;
 import utility;
 import config.tls_types;
+import config.kdl_common;
 
 export namespace config {
     struct PluginQuicServer {
@@ -11,6 +14,7 @@ export namespace config {
     };
     struct PluginHost {
         std::string outbound, password_file, congestion;
+        std::vector<std::string> key_files;
         std::optional<std::size_t> index;
         utility::IndirectOptional<TcpProxyTls> tls, quic;
         utility::IndirectOptional<PluginQuicServer> server;
@@ -18,9 +22,29 @@ export namespace config {
     };
     struct PluginSpec {
         std::string library, options, protocol;
-        bool structured_options = false;
+        // Only opaque text lives in options. A block owns just the fields
+        // passed to this role, independent of the outer configuration.
+        kdl::OptionBlock structured_options;
+        bool native_datagrams = false;
         utility::IndirectOptional<PluginHost> host;
-        static constexpr auto valid_builtin(std::string_view id) noexcept -> bool {
+        [[nodiscard]] static auto parse_options(std::string_view text) -> std::expected<kdl::OptionBlock, std::string> {
+            return kdl::OptionBlock::parse(text);
+        }
+        static constexpr auto mixed_options_error = "plugin options cannot combine opaque text with a KDL block";
+        // Only the generic text ABI and the mesh configuration fingerprint
+        // need the wire representation. Other factories borrow the subtree.
+        [[nodiscard]] auto option_text(std::string& storage) const -> std::expected<std::string_view, std::string> {
+            if (!structured_options) return options;
+            if (!options.empty()) return std::unexpected(mixed_options_error);
+            auto result = structured_options.encode();
+            if (!result) return std::unexpected(std::move(result.error()));
+            storage = std::move(*result);
+            return storage;
+        }
+        static auto valid_builtin(std::string_view id) noexcept -> bool {
+            return nx_protocol_id_valid(id.data(), id.size());
+        }
+        static constexpr auto valid_alias(std::string_view id) noexcept -> bool {
             if (id.empty() || id.size() > 255) return false;
             for (unsigned char c : id)
                 if (c <= 32 || c == 127 || c == '/' || c == '\\' || c == ':') return false;
@@ -29,7 +53,7 @@ export namespace config {
         static constexpr auto is_field(std::string_view name) noexcept -> bool {
             return name == "library" || name == "protocol" || name == "options" ||
                    name == "host-stream" || name == "host-tls" || name == "host-quic" ||
-                   name == "host-quic-server" || name == "host-password-file";
+                   name == "host-quic-server" || name == "host-password-file" || name == "host-key-file";
         }
         auto operator==(PluginSpec const&) const -> bool = default;
     };
@@ -133,24 +157,6 @@ export namespace config {
         auto operator==(TorServiceConfig const&) const -> bool = default;
     };
 
-    struct DerpServerServiceConfig {
-        std::size_t max_peers = 1024;
-        std::string listen_host = "127.0.0.1";
-        std::uint16_t listen_port = 0;
-        std::string cert_file;
-        std::string key_file;
-        std::string config_path;
-        bool stun_enabled = false;
-        std::string stun_host = "127.0.0.1";
-        std::uint16_t stun_port = 3478;
-        std::vector<std::string> verify_client_keys;
-        std::vector<std::string> verify_client_urls;
-        std::vector<std::string> verify_client_endpoints;
-        std::uint32_t keepalive_interval_ms = 60000;
-        std::uint32_t keepalive_timeout_ms = 120000;
-        auto operator==(DerpServerServiceConfig const&) const -> bool = default;
-    };
-
     struct ServicesConfig {
         std::vector<PluginService> plugins;
         std::optional<MemoryWatchdogConfig> memory_watchdog;
@@ -160,12 +166,11 @@ export namespace config {
         std::optional<ReverseTunnelServiceConfig> reverse_tunnel;
         std::optional<BridgeServiceConfig> bridge;
         std::optional<TorServiceConfig> tor;
-        std::optional<DerpServerServiceConfig> derp_server;
         auto operator==(ServicesConfig const&) const -> bool = default;
 
         [[nodiscard]] auto any_configured() const noexcept -> bool {
             return !plugins.empty() || memory_watchdog || (ssmapi && ssmapi->enabled) || sni_demux ||
-                   acme || reverse_tunnel || bridge || tor || derp_server;
+                   acme || reverse_tunnel || bridge || tor;
         }
     };
 }

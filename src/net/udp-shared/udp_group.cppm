@@ -1,8 +1,8 @@
-export module ss_udp.shared_cache;
+export module net.udp_runtime.shared_cache;
 import std;
 import relay;
 export import dns.shared_cache;
-export import ss_udp.inbounds;
+export import net.udp_runtime.inbounds;
 
 export namespace relay::udp_runtime {
     // Executor-local membership in a configuration generation.
@@ -13,7 +13,7 @@ export namespace relay::udp_runtime {
         std::optional<dns_shared::GroupBinding> cache_;
         std::optional<dns_shared::GroupSnapshot::Reader> reader_;
     public:
-        using Lookup=shadowsocks::detail::UdpCachedLookup<dns_shared::GroupBinding>;
+        using Lookup=net::udp_flow::detail::UdpCachedLookup<dns_shared::GroupBinding>;
         [[nodiscard]] auto active() const noexcept -> bool { return cache_.has_value(); }
         [[nodiscard]] auto configured() const noexcept -> bool { return group_!=nullptr; }
         [[nodiscard]] auto bind(dns_shared::GroupSnapshot& owner,std::size_t group,std::size_t reader) -> bool {

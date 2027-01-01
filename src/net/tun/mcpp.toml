@@ -37,16 +37,19 @@ sources = [
 sources = ["../packet/fd.cpp", "../packet/fd.cppm", "../packet/tun_linux.cpp", "../packet/tun_linux.cppm", "../packet/tun_device_linux.cppm", "../packet/endpoint_tun_linux_nonet.cpp"]
 
 [target.'cfg(any(os = "macos", os = "ios"))'.build]
-sources = ["../packet/fd_posix.cppm", "../packet/fd_posix.cpp", "../packet/tun_darwin.cppm", "../packet/tun_darwin.cpp", "../packet/tun_device_darwin.cppm", "../packet/tun_network_darwin.cpp"]
+sources = ["../packet/fd_posix.cppm", "../packet/fd_posix.cpp"]
 
-[target.'cfg(not(any(os = "macos", os = "ios")))'.build]
+[target.'cfg(not(os = "macos"))'.build]
 sources = ["../packet/tun_network_darwin_stub.cpp"]
 
 [target.'cfg(os = "macos")'.build]
-sources = ["../packet/endpoint_tun_darwin.cpp"]
+sources = [
+    "../packet/tun_darwin.cppm", "../packet/tun_darwin.cpp", "../packet/tun_device_darwin.cppm",
+    "../packet/tun_network_darwin.cpp", "../packet/endpoint_tun_darwin.cpp",
+]
 
 [target.'cfg(os = "ios")'.build]
-sources = ["../packet/endpoint_tun_stub.cpp"]
+sources = ["../packet/tun_device_stub.cppm", "../packet/endpoint_tun_stub.cpp"]
 
 [target.'cfg(not(os = "windows"))'.build]
 sources = ["../packet/tun_pump_posix.cpp", "../packet/tun_network_windows_stub.cpp"]

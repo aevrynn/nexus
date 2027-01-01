@@ -135,7 +135,8 @@ def generate_self_signed(root: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path
 
 @asynccontextmanager
 async def quic_pair(binary: pathlib.Path, root: pathlib.Path, cert: pathlib.Path, key: pathlib.Path, proto: str,
-                    *, link=None, client_cpu=None, server_cpu=None, server_binary=None, server_host="127.0.0.1"):
+                    *, link=None, client_cpu=None, server_cpu=None, server_binary=None, server_host="127.0.0.1",
+                    protect_path=None):
     if proto not in ("hysteria2", "tuic"):
         raise ValueError(proto)
     server_port = free_port(socket.SOCK_DGRAM)
@@ -197,6 +198,8 @@ async def quic_pair(binary: pathlib.Path, root: pathlib.Path, cert: pathlib.Path
         }}
     }}'''
 
+    if protect_path:
+        cli_out = cli_out.replace('        server host=', f'        protect-path "{protect_path}"\n        server host=')
     srv_cfg = root / f"{proto}_server.kdl"
     srv_cfg.write_text(
         f'inbounds {{\n{srv_in}\n}}\n'

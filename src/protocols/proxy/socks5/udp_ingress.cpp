@@ -24,8 +24,10 @@ namespace socks5 {
     UdpIngress::~UdpIngress() { close(); }
     auto UdpIngress::close() noexcept -> void {
         closed_=true; backpressured_family_=0; wake(); reply_={}; reply_ready_.set(); tunnel_.reset(); input_pending_=false; route_pending_=false; input_size_=0; direct_.close();
+        protected_route_.reset();
         tunnel_alias_.reset();
         deferred_.clear(); deferred_bytes_=0;parked_=replaying_=collecting_=false;input_metadata_={};parked_metadata_={};std::vector<std::uint8_t>{}.swap(parked_bytes_);
+        if (pending_alias_) pending_alias_->close();
         aliases_.clear();
         if (!waiting_) watches_.clear();
         if (fd_>=0) { platform::close_unadopted_socket(fd_); fd_=-1; }
@@ -119,6 +121,13 @@ namespace socks5 {
                     else if (selected->outbound>=2) {
                         if (allow_tunnels_) { tunnel_=*selected; report.tunnel_pending=true; }
                         else report.input_error=UdpDirectError{UdpRouteError::unsupported};
+                    }
+                    else if (external_route_ && direct_.needs_protection(selected->target)) {
+                        // Keep this exact decision, including its predicate. Re-running
+                        // distribution in the ordered writer could select a different route.
+                        protected_route_=*selected;
+                        route_pending_=true;
+                        report.route_pending=true;
                     }
                     else {
                         auto sent=send_target(*packet,selected->target,input_metadata_.deadline);
@@ -288,9 +297,20 @@ namespace socks5 {
         if(!packet)return {};
         return *packet;
     }
-    auto UdpIngress::send_selected(UdpPeer candidate,std::size_t outbound,std::optional<std::size_t> rule,
+    auto UdpIngress::send_pending_direct(corosio::io_context& ctx,bool const& session_closed) -> capy::task<bool> {
+        while (!session_closed && !closed_ && protected_route_ && std::chrono::steady_clock::now()<input_metadata_.deadline) {
+            auto sent=co_await send_selected(ctx,session_closed,protected_route_->target,0,protected_route_->rule);
+            if (sent) co_return true;
+            auto* ec=std::get_if<std::error_code>(&sent.error());
+            if (!ec || (*ec!=std::errc::resource_unavailable_try_again && *ec!=std::errc::interrupted)) break;
+            auto [error]=co_await corosio::delay(std::chrono::milliseconds(5));
+            if (error) break;
+        }
+        co_return false;
+    }
+    auto UdpIngress::send_selected(corosio::io_context& ctx,bool const& session_closed,UdpPeer candidate,std::size_t outbound,std::optional<std::size_t> rule,
         bool replaced_address,std::uint16_t dial_port)
-        -> std::expected<void,UdpDirectError> {
+        -> UdpRouteSend {
         if(closed_ || association_.closed()) {close();return std::unexpected(UdpDirectError{Status::association_closed});}
         auto packet=pending_route();
         if(!packet)return std::unexpected(UdpDirectError{std::make_error_code(std::errc::operation_not_permitted)});
@@ -316,17 +336,67 @@ namespace socks5 {
             if(!allow_tunnels_)return std::unexpected(UdpDirectError{UdpRouteError::unsupported});
             tunnel_=UdpSelection{target,outbound,rule};route_pending_=false;wake();return {};
         }
+        auto selection=protected_route_.value_or(UdpSelection{target,0,rule});
+        if (direct_.needs_protection(target))
+            return send_protected(ctx,session_closed,selection,packet->data);
         auto sent=send_target(*packet,target,input_metadata_.deadline);
-        if (sent) {
-            route_delivery_(external_route_,{target,outbound,rule});
-            delivery_(true,packet->data.size(),0);
-            discard_route();
-        }
+        if (sent) delivered(selection,packet->data.size());
         return sent;
+    }
+    auto UdpIngress::delivered(UdpSelection const& selection,std::size_t size) -> void {
+        route_delivery_(external_route_ && !protected_route_,selection);
+        delivery_(true,size,0);
+        discard_route();
+    }
+    auto UdpIngress::send_protected(corosio::io_context& ctx,bool const& session_closed,UdpSelection selection,
+        std::span<std::uint8_t const> payload,std::optional<AliasRelay> alias) -> capy::task<UdpRouteSend::Result> {
+        if (session_closed || closed_ || association_.closed() || !route_pending_)
+            co_return std::unexpected(UdpDirectError{Status::association_closed});
+        if (!association_.client_peer()) co_return std::unexpected(UdpDirectError{Status::unauthorized_source});
+        auto credit=reserve_bytes(true,payload.size());
+        if (!credit) co_return std::unexpected(UdpDirectError{UdpRouteError::blocked});
+        // The private alias socket and lease stay in this frame. close() can
+        // cancel the wait without invalidating a borrowed vector element.
+        struct Pending {
+            UdpIngress& owner;
+            bool const& stopped;
+            std::uint64_t token=0;
+            ~Pending() {
+                owner.pending_alias_=nullptr;
+                if (token) (void)owner.association_.finish_send(token,false);
+            }
+        } pending{*this,session_closed};
+        if (alias) pending_alias_=alias->socket.get();
+        else {
+            auto token=association_.begin_send(selection.target);
+            if (!token) co_return std::unexpected(UdpDirectError{token.error()});
+            pending.token=*token;
+        }
+        auto current=[](void* p) noexcept {
+            auto& guard=*static_cast<Pending*>(p);
+            return !guard.stopped && !guard.owner.closed_ && guard.owner.route_pending_ &&
+                   !guard.owner.association_.closed();
+        };
+        auto operation=alias
+            ? alias->socket->send_protected(ctx,selection.target,payload,input_metadata_.deadline,current,&pending)
+            : direct_.send_protected(ctx,selection.target,payload,input_metadata_.deadline,current,&pending);
+        auto sent=co_await std::move(operation);
+        if (!sent) co_return std::unexpected(UdpDirectError{sent.error()});
+        if (alias) {
+            pending_alias_=nullptr;
+            alias->touched=std::chrono::steady_clock::now();
+            aliases_.push_back(std::move(*alias));
+        } else {
+            auto done=association_.finish_send(std::exchange(pending.token,0),true);
+            if (!done) co_return std::unexpected(UdpDirectError{done.error()});
+        }
+        credit->complete(payload.size());
+        delivered(selection,payload.size());
+        co_return UdpRouteSend::Result{};
     }
 
     auto UdpIngress::discard_route() noexcept -> void {
-        if(route_pending_) {route_pending_=false;input_pending_=false;input_size_=0;input_metadata_={};wake();}
+        if(route_pending_) {protected_route_.reset();route_pending_=false;input_pending_=false;input_size_=0;input_metadata_={};wake();}
     }
     auto UdpIngress::replay_deferred() noexcept -> bool {
         if(closed_ || association_.closed() || !replaying_ || collecting_ || input_pending_ || route_pending_ || tunnel_)return false;

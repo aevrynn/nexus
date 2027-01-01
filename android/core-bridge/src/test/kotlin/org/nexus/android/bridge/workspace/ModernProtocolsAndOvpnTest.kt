@@ -1,11 +1,35 @@
 package org.nexus.android.bridge.workspace
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ModernProtocolsAndOvpnTest {
+    @Test
+    fun snellVersionEditsPreserveUserKeyReuseAndTcpOnlyMode() {
+        val legacy = WorkspaceJsonCodec.decodeNodeConfig(
+            """{"protocol":"snell","extra":{"snell_version":4,"snell_userkey":" key with spaces "}}"""
+        )
+        assertEquals(" key with spaces ", legacy.extra.snellUserkey)
+        assertFalse(legacy.extra.snellReuse)
+        assertTrue(legacy.extra.snellUdp)
+        var node = legacy.copy(extra = legacy.extra.copy(snellReuse = true, snellUdp = false))
+        for (version in listOf(4, 6, 4)) {
+            val edit = node.copy(extra = node.extra.copy(snellVersion = version))
+            val encoded = WorkspaceJsonCodec.encodeNodeConfig(edit)
+            val extra = JSONObject(encoded).getJSONObject("extra")
+            assertEquals(true, extra.get("snell_reuse"))
+            assertEquals(false, extra.get("snell_udp"))
+            node = WorkspaceJsonCodec.decodeNodeConfig(encoded)
+            assertEquals(version, node.extra.snellVersion)
+            assertEquals(" key with spaces ", node.extra.snellUserkey)
+            assertTrue(node.extra.snellReuse)
+            assertFalse(node.extra.snellUdp)
+        }
+    }
+
     @Test
     fun modernNodeExtrasTlsAlpnMtlsAndRuleSetHttpClientRoundTrip() {
         val doc = WorkspaceDocument(

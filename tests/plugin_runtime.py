@@ -9,12 +9,16 @@ import ssl
 
 from core_control_e2e import http_req
 from quic_loopback import free_port
-from plugin_transport import proxy_carrier
+from plugin_transport import proxy_carrier, verify_packet_filter
+from plugin_services import check
 
 
 async def verify_runtime(binary, root: Path, build, config, client_config, running, reject):
+    def compile_worker(path, name, *flags):
+        build(path, *flags, source=f"protocol_{name}.cppm", imports=("protocol_worker.cppm",))
+
     library = root / "runtime.so"
-    build(library, "-DFIXTURE_RUNTIME")
+    compile_worker(library, "runtime")
     outbound = client_config(free_port(socket.SOCK_STREAM), 443, library)
     for settings, error in (
         ('host-stream "upstream"', "outbound or DNS dependency cycle"),
@@ -36,27 +40,29 @@ async def verify_runtime(binary, root: Path, build, config, client_config, runni
     text = config(listener, library).replace("workers 2", "workers 1")
     text += f'control http-listen="127.0.0.1:{control}" bearer-token-file="{token}"\n'
     invalid = root / "invalid-runtime.so"
-    build(invalid, "-DFIXTURE_RUNTIME", "-DBAD_RUNTIME")
+    compile_worker(invalid, "runtime", "-DBAD_RUNTIME")
     await reject(binary, cfg, text.replace(str(library), str(invalid)), "invalid plugin lifecycle ABI", "check")
     cfg.write_text(text)
     # start() aborts in the check subprocess if configuration validation
     # accidentally activates the runtime before a real listener is present.
-    check = await asyncio.create_subprocess_exec(binary, "check", "--config", cfg,
-        env={**os.environ, "NX_FIXTURE_CHECK": "1"})
-    assert await asyncio.wait_for(check.wait(), 5) == 0
+    await check(binary, cfg)
 
     async def wait_flags(mask):
-        async with asyncio.timeout(8):
-            while True:
-                reader, writer = await asyncio.open_connection("127.0.0.1", listener)
-                try:
-                    flags = (await reader.readexactly(1))[0]
-                    if flags & mask == mask:
-                        return
-                finally:
-                    writer.close()
-                    await writer.wait_closed()
-                await asyncio.sleep(0.01)
+        flags = 0
+        try:
+            async with asyncio.timeout(8):
+                while True:
+                    reader, writer = await asyncio.open_connection("127.0.0.1", listener)
+                    try:
+                        flags = (await reader.readexactly(1))[0]
+                        if flags & mask == mask:
+                            return
+                    finally:
+                        writer.close()
+                        await writer.wait_closed()
+                    await asyncio.sleep(0.01)
+        except TimeoutError as error:
+            raise AssertionError(f"runtime flags {flags:#04x} missing {mask & ~flags:#04x}") from error
 
     async def notify_network_change():
         auth = {"Authorization": "Bearer " + token.read_text(), "Content-Type": "application/json"}
@@ -70,8 +76,10 @@ async def verify_runtime(binary, root: Path, build, config, client_config, runni
         # A long task is pending at shutdown. The fixture verifies stop ->
         # final cancellation -> drained -> release, including rejected resubmission.
 
+    await verify_packet_filter(binary, root, build, client_config, running, reject)
+
     mesh = root / "mesh-runtime.so"
-    build(mesh, "-DFIXTURE_MESH_RUNTIME")
+    compile_worker(mesh, "mesh_runtime")
     cert, key = root / "tls.crt", root / "tls.key"
     endpoint = f'''workers 1
 libraries {{ library "fixture" path="{mesh}"; }}
@@ -102,11 +110,7 @@ control http-listen="127.0.0.1:{control}" bearer-token-file="{token}"
         tcp_modes.extend(("protect", "deny", "timeout"))
     for protocol, modes in (("local", []), ("tcp", tcp_modes), ("udp", ["batch", "gro", "dial", "dial-gro"]), ("quic", [])):
         lib = root / f"{protocol}-runtime.so"
-        source = Path(__file__).resolve().parent / "fixtures" / f"protocol_{protocol}.c"
-        cc = await asyncio.create_subprocess_exec(os.environ.get("CC", "cc"), "-std=c11", "-Wall",
-            "-Wextra", "-Werror", "-fPIC", "-shared", "-I", source.parents[2] / "include",
-            source, "-o", lib)
-        assert await cc.wait() == 0
+        compile_worker(lib, protocol)
         base = text.replace(str(library), str(lib)).replace('user-limits { user "tester" connections=8; }', '')
         if protocol == "local":
             await reject(binary, cfg, text.replace(str(library), str(lib)),
@@ -273,7 +277,7 @@ async def verify_secure_stream(binary, root, base, cfg, listener, running, rejec
     settings = f'host-tls {{ server-name "localhost"; ca-file "{cert}"; verify #true; alpn "nx-fixture"; }}'
     template = base.replace('options "server"', settings + '; options "stream"')
     await reject(binary, cfg, template, "host-tls requires host-stream", "check")
-    await reject(binary, cfg, template.replace('verify #true', 'verify #false'), "expected authenticated TLS", "check")
+    await reject(binary, cfg, template.replace('verify #true', 'verify #false'), "invalid or duplicate TLS field", "check")
     for version in ("direct", "h2", "h3", "wrong-name", "timeout", "reset"):
         async with AsyncExitStack() as stack:
             hello.clear()
@@ -318,7 +322,7 @@ async def verify_quic(binary, root, base, cfg, listener, running, reject, wait_f
     pair = template.replace('options "PORT"', server + '; options "+"')
     pair = pair.replace('host-quic {', 'host-quic { congestion-control "bbr";')
     pair = pair.replace('host-quic-server {', 'host-quic-server { congestion-control "reno";')
-    await reject(binary, cfg, pair.replace('"bbr"', '"unknown"'), "expected authenticated TLS", "check")
+    await reject(binary, cfg, pair.replace('"bbr"', '"unknown"'), "invalid or duplicate QUIC congestion-control", "check")
     await reject(binary, cfg, pair.replace('"reno"', '"unknown"'), "invalid congestion-control", "check")
     await reject(binary, cfg, pair.replace('private-key-file', 'certificate-file'), "duplicate field", "check")
     for mode in ("+", "#"):

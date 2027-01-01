@@ -2,6 +2,64 @@
 // Included by tests/openvpn_openconnect_unit.cpp after openvpn_v2_crypto_tests.hpp.
 
 namespace ovpn_v2_tests {
+    inline auto test_server_lease_isolation() -> void {
+        auto profile = [](std::string_view options) -> std::unique_ptr<Profile> {
+            auto block = config::PluginSpec::parse_options(options);
+            req(block.has_value(), "parse OpenVPN server option block");
+            config::PluginSpec spec{.library = "builtin:openvpn", .structured_options = std::move(*block)};
+            relay::plugin::Options projection;
+            req(projection.assign(spec).has_value(), "project OpenVPN server options");
+            return configure(api, *projection.get(), NX_IP_SERVER | NX_IP_HAS_MEMORY_TLS);
+        };
+        auto server = profile(R"kdl(
+            address "10.44.0.1/24" "fd44::1/64"
+            max-clients 2
+            push { ping-restart 86400; }
+        )kdl");
+        req(server && server->server && server->restart_s == 86400 && server->server->push.ping_restart_s == 86400,
+            "server supports a 24-hour keepalive timeout");
+        req(!profile("address \"10.44.0.1/24\"\npush { ping-restart 86401; }"), "server rejects longer timeout");
+        req(!profile("address \"10.44.0.1/24\" \"10.55.0.1/24\""), "reject duplicate IPv4 pools");
+        LeasePool pool(server->server->pool);
+        auto alice = pool.allocate();
+        auto bob = pool.allocate();
+        req(alice && bob && !pool.allocate(), "lease limit applies to complete dual-stack assignments");
+        auto ipv4 = [](V4 source) {
+            Bytes packet(20);
+            packet[0] = 0x45;
+            packet[3] = 20;
+            std::ranges::copy(source, packet.begin() + 12);
+            return packet;
+        };
+        req(!alice->verify(Bytes(10)) && !alice->verify(ipv4({})) &&
+            !alice->verify(ipv4({10, 44, 0, 1})) && !alice->verify(ipv4({192, 0, 2, 9})) &&
+            !alice->verify(ipv4({224, 0, 0, 1})), "drop short packets, zero, gateway, foreign and multicast sources");
+        auto a = ipv4({10, 44, 0, 2}), b = ipv4({10, 44, 0, 3});
+        req(alice->verify(a) && !alice->verify(b) && !bob->verify(a) && bob->verify(b),
+            "each peer may use only its own leased address");
+        auto v6 = Bytes(40);
+        v6.front() = 0x60;
+        std::ranges::copy(alice->v6, v6.begin() + 8);
+        req(alice->verify(v6) && !bob->verify(v6), "IPv6 source tied to the same lease");
+        std::ranges::copy(alice->v4, b.begin() + 16);
+        std::ranges::copy(alice->v6, v6.begin() + 24);
+        nx_ip_packet batch[]{{b.data(), b.size(), 4}, {v6.data(), v6.size(), 6}};
+        std::array<std::uint64_t, 2> routes{};
+        pool.resolve(batch, routes.data());
+        req(routes[0] == alice->revision && routes[1] == alice->revision, "both addresses resolve to one TUN revision");
+        pool.release(*alice);
+        pool.resolve(batch, routes.data());
+        req(!routes[0] && !routes[1], "release removes both TUN destinations");
+        auto replacement = pool.allocate();
+        req(replacement && replacement->verify(a) && replacement->verify(v6) &&
+            replacement->peer_id != alice->peer_id && replacement->revision != alice->revision,
+            "recycled addresses receive fresh wire IDs and TUN revisions");
+        pool.release(*alice);
+        pool.resolve(batch, routes.data());
+        req(routes[0] == replacement->revision && routes[1] == replacement->revision,
+            "a stale release cannot affect the new lease");
+    }
+
     inline auto compute_tcp_checksum_v4(std::span<std::uint8_t const> ip_pkt) -> std::uint16_t {
         std::size_t const ihl = static_cast<std::size_t>(ip_pkt[0] & 0x0fu) * 4u;
         auto tcp = ip_pkt.subspan(ihl);
@@ -53,7 +111,7 @@ namespace ovpn_v2_tests {
         p.explicit_exit_notify = 2;
         p.cipher = Cipher::aes_128_gcm;
 
-        auto enc = encode_push_reply(p);
+        auto enc = encode_push_reply(api, p);
         auto dec = parse_push_reply(enc);
         req(dec.has_value(), "parse extended PUSH_REPLY");
         req(dec->auth_token == p.auth_token && dec->auth_token_user == p.auth_token_user, "auth-token round-trip");
@@ -78,6 +136,25 @@ namespace ovpn_v2_tests {
             "pull-filter accepted 10.10/16 and ignored 192.168.1/24");
         std::vector<PullFilter> reject_filters{{PullFilterAction::reject, "block-outside-dns"}};
         req(!parse_push_reply(sample_push, reject_filters).has_value(), "pull-filter reject aborts PUSH_REPLY");
+
+        PushConfig parts;
+        req(append_push_reply(api, parts, "PUSH_REPLY,dns server 2 address 10.0.0.1,dns search-domains internal,"
+                                    "route 10.10.0.0/16,push-continuation 2", filters) &&
+            parts.push_continuation == 2, "first PUSH_REPLY fragment");
+        req(append_push_reply(api, parts, "PUSH_REPLY,dns server 2 transport DoT,dns search-domains internal,"
+                                    "route 192.168.0.0/16,compress stub-v2,push-continuation 2", filters) &&
+            parts.push_continuation == 2, "second PUSH_REPLY fragment");
+        req(append_push_reply(api, parts, "PUSH_REPLY,dns server 2 sni dns.internal,peer-id 0", filters) &&
+            !parts.push_continuation && parts.peer_id == 0, "final fragment clears continuation");
+        req(parts.dns_servers_v2.size() == 1 && parts.dns_servers_v2[0].addresses == std::vector<std::string>{"10.0.0.1"} &&
+            parts.dns_servers_v2[0].transport == "DoT" && parts.dns_servers_v2[0].sni == "dns.internal" &&
+            parts.dns_search_domains_v2.size() == 1, "DNS server options span PUSH_REPLY fragments");
+        req(parts.routes_v4.size() == 1 && parts.compression == CompressionFraming::stub_v2,
+            "fragments retain the negotiated framing and apply pull filters");
+        PushConfig rejected;
+        req(append_push_reply(api, rejected, "PUSH_REPLY,push-continuation 2", reject_filters) &&
+            !append_push_reply(api, rejected, "PUSH_REPLY,block-outside-dns,push-continuation 1", reject_filters),
+            "reject a prohibited option on a later fragment");
 
         // 3. AUTH_FAILED / AUTH_PENDING & classify_control_message.
         req(classify_control_message(std::string_view("PUSH_REQUEST\0", 13)) == ControlMessageKind::push_request, "classify PUSH_REQUEST");
@@ -162,8 +239,8 @@ namespace ovpn_v2_tests {
 
         // 5. Full client <-> server KeyMethod2 + PUSH_REQUEST -> PUSH_REPLY + DataChannel round-trip.
         ControlChannel cli_ctrl(0xaaaa1111ull, false), srv_ctrl(0xbbbb2222ull, true);
-        req(srv_ctrl.on_packet(cli_ctrl.begin_client_reset_v3(100), 100).has_value() && srv_ctrl.client_used_v3_reset(), "srv V3 reset");
-        req(cli_ctrl.on_packet(srv_ctrl.make_server_reset(110), 110).has_value(), "cli accepts server reset");
+        req(srv_ctrl.on_packet(cli_ctrl.begin_client_reset_v3(100)).has_value() && srv_ctrl.client_used_v3_reset(), "srv V3 reset");
+        req(cli_ctrl.on_packet(srv_ctrl.make_server_reset(110)).has_value(), "cli accepts server reset");
 
         KeyMethod2Client km_cli;
         req(crypto::random_bytes(km_cli.pre_master).has_value() && crypto::random_bytes(km_cli.random1).has_value() &&
@@ -176,34 +253,39 @@ namespace ovpn_v2_tests {
 
         ServerHandshakeConfig sh_cfg{};
         sh_cfg.data_ciphers = {Cipher::aes_128_gcm, Cipher::aes_256_gcm};
-        sh_cfg.peer_id = 12;
-        sh_cfg.push_config.topology_subnet = true;
-        sh_cfg.push_config.local_v4 = std::array<std::uint8_t, 4>{10, 8, 0, 12};
-        sh_cfg.push_config.auth_token = "srv-tok-999";
-        auto sh_res = srv_ctrl.server_process_key_method2(*km_cli_wire, sh_cfg);
-        req(sh_res && sh_res->negotiated_cipher == Cipher::aes_128_gcm && sh_res->client_km.username == "bob",
-            "server_process_key_method2 negotiated AES-128-GCM");
+        std::size_t consumed{};
+        auto parsed_client = decode_key_method2_client(*km_cli_wire, consumed);
+        req(parsed_client && parsed_client->username == "bob" && consumed == km_cli_wire->size(),
+            "server reads exactly one KM2 identity");
+        auto sh_res = srv_ctrl.server_accept_key_method2(api, *parsed_client, sh_cfg, 1400);
+        req(sh_res && sh_res->negotiated_cipher == Cipher::aes_128_gcm, "server negotiated AES-128-GCM");
 
         auto km_srv_dec = decode_key_method2_server(sh_res->server_km_wire);
         req(km_srv_dec && km_srv_dec->peer_info.contains("IV_CIPHERS=AES-128-GCM:AES-256-GCM"), "decode km_srv + peer_info");
-        auto cli_keys = derive_key_method2_keys(km_cli.pre_master, km_cli.random1, km_srv_dec->random1,
+        auto cli_keys = derive_key_method2_keys(api, km_cli.pre_master, km_cli.random1, km_srv_dec->random1,
             km_cli.random2, km_srv_dec->random2, cli_ctrl.local_session_id(), cli_ctrl.remote_session_id(), false);
         req(cli_keys.has_value(), "derive client keys");
 
-        auto push_wire = srv_ctrl.server_handle_control_message(std::string_view("PUSH_REQUEST\0", 13), sh_res->effective_push);
-        req(push_wire && push_wire->has_value(), "server_handle_control_message PUSH_REQUEST");
-        auto parsed_push = parse_push_reply(std::string_view(reinterpret_cast<char const*>((*push_wire)->data()), (*push_wire)->size()));
+        PushConfig policy;
+        Lease lease{.peer_id = 12, .prefix4 = 24, .v4 = {10, 8, 0, 12}, .mask = {255, 255, 255, 0},
+                    .gateway4 = {10, 8, 0, 1}};
+        lease.assign(policy, sh_res->negotiated_cipher);
+        policy.auth_token = "srv-tok-999";
+        auto push_wire = encode_control_message(encode_push_reply(api, policy));
+        req(!push_wire.empty() && !push_wire.back(), "server encodes PUSH_REPLY");
+        auto parsed_push = parse_push_reply(text(push_wire));
         req(parsed_push && parsed_push->cipher == Cipher::aes_128_gcm && parsed_push->peer_id == 12 &&
-            parsed_push->auth_token == "srv-tok-999", "client parsed server PUSH_REPLY");
+            parsed_push->local_v4 == lease.v4 && parsed_push->auth_token == "srv-tok-999",
+            "client parsed server PUSH_REPLY");
 
-        DataChannel cdc, sdc;
-        req(cdc.init(*parsed_push->cipher, *cli_keys, *parsed_push->peer_id, 0, 200).has_value() &&
-            sdc.init(sh_res->negotiated_cipher, sh_res->keys, sh_cfg.peer_id, 0, 200).has_value(), "e2e dc init");
-        std::vector<std::uint8_t> ip_msg{0x45, 0, 0, 20, 1, 2, 3, 4, 5, 6};
-        auto sealed = cdc.seal_data_v2(ip_msg);
-        req(sealed && *sdc.open_data_v2(*sealed, 210) == ip_msg, "e2e c2s DATA_V2");
-        auto reply = sdc.seal_data_v2(ip_msg);
-        req(reply && *cdc.open_data_v2(*reply, 220) == ip_msg, "e2e s2c DATA_V2");
+        DataChannel cdc(api), sdc(api);
+        req(cdc.init(*parsed_push->cipher, *cli_keys, parsed_push->peer_id, 200) &&
+            sdc.init(sh_res->negotiated_cipher, sh_res->keys, lease.peer_id, 200), "e2e dc init");
+        Bytes ip_msg{0x45, 0, 0, 20, 1, 2, 3, 4, 5, 6};
+        auto sealed = seal_packet(cdc, ip_msg);
+        req(sealed && open_packet(sdc, *sealed, 210) == ip_msg, "e2e c2s DATA_V2");
+        auto reply = seal_packet(sdc, ip_msg);
+        req(reply && open_packet(cdc, *reply, 220) == ip_msg, "e2e s2c DATA_V2");
     }
 
     inline auto test_ovpn_parser() -> void {
@@ -257,29 +339,29 @@ hunter2
 )";
         for (auto seconds : {0u, 65535u, 65536u, 86400u, 86401u}) {
             for (auto directive : {"keepalive 10", "ping-restart"}) {
-                auto config = parse_ovpn(std::format("client\ndev tun\nremote vpn.example 1194\n{} {}\n", directive, seconds));
+                auto config = openvpn::parse_ovpn(std::format("client\ndev tun\nremote vpn.example 1194\n{} {}\n", directive, seconds));
                 if (seconds > 86400) req(!config, "reject .ovpn timeout over 24h");
                 else req(config && config->ping_restart_s == seconds, ".ovpn timeout preserves 24h range");
             }
         }
-        auto parsed = parse_ovpn(full_ovpn);
+        auto parsed = openvpn::parse_ovpn(full_ovpn);
         req(parsed.has_value(), parsed ? "" : parsed.error().c_str());
-        req(parsed->client_mode && parsed->dev == "tun" && parsed->proto == Transport::tcp, "ovpn basic fields");
+        req(parsed->client_mode && parsed->dev == "tun" && parsed->proto == openvpn::Transport::tcp, "ovpn basic fields");
         req(parsed->remotes.size() == 2 && parsed->remotes[0].host == "vpn1.example.com" &&
-            parsed->remotes[0].port == 443 && parsed->remotes[0].transport == Transport::tcp &&
+            parsed->remotes[0].port == 443 && parsed->remotes[0].transport == openvpn::Transport::tcp &&
             parsed->remotes[1].host == "vpn2.example.com" && parsed->remotes[1].port == 1194 &&
-            parsed->remotes[1].transport == Transport::udp && parsed->remote_random, "ovpn remotes");
-        req(parsed->data_ciphers.size() == 3 && parsed->data_ciphers[1] == Cipher::aes_128_gcm &&
-            parsed->auth == "SHA256" && parsed->key_direction == KeyDirection::client_1, "ovpn crypto fields");
+            parsed->remotes[1].transport == openvpn::Transport::udp && parsed->remote_random, "ovpn remotes");
+        req(parsed->data_ciphers.size() == 3 && parsed->data_ciphers[1] == openvpn::Cipher::aes_128_gcm &&
+            parsed->auth == "SHA256" && parsed->key_direction == openvpn::KeyDirection::client_1, "ovpn crypto fields");
         req(parsed->tun_mtu == 1420 && parsed->mssfix == 1360 && parsed->mssfix_fixed &&
             parsed->ping_s == 10 && parsed->ping_restart_s == 60, "ovpn mtu/mssfix/keepalive");
         req(parsed->reneg_sec == 1800 && parsed->reneg_bytes == 67108864ull && parsed->reneg_pkts == 50000ull &&
             parsed->explicit_exit_notify == 2 && parsed->route_nopull, "ovpn reneg/exit/nopull");
-        req(parsed->pull_filters.size() == 2 && parsed->pull_filters[0].action == PullFilterAction::accept &&
+        req(parsed->pull_filters.size() == 2 && parsed->pull_filters[0].action == openvpn::PullFilterAction::accept &&
             parsed->pull_filters[1].prefix == "redirect-gateway def1", "ovpn pull-filters");
         req(parsed->verify_x509_name == "CN=vpn.example.com" && parsed->verify_x509_type == "name" &&
             parsed->peer_fingerprints.size() == 1 && parsed->peer_fingerprints[0] == "AA:BB:CC:DD", "ovpn verify/fp");
-        req(parsed->tls_wrap_mode == OvpnTlsWrapMode::tls_auth && parsed->inline_tls_auth.contains("deadbeef") &&
+        req(parsed->tls_wrap_mode == openvpn::OvpnTlsWrapMode::tls_auth && parsed->inline_tls_auth.contains("deadbeef") &&
             parsed->inline_ca.contains("MIIB") && parsed->inline_cert.contains("MIIC") &&
             parsed->inline_key.contains("MIIE") && parsed->auth_user_pass &&
             parsed->inline_username == "alice" && parsed->inline_password == "hunter2", "ovpn inline blocks");
@@ -287,29 +369,30 @@ hunter2
         TlsCryptV2ServerKey sk;
         std::array<std::uint8_t, kTlsCryptV2ClientKeySize> ck{};
         req(crypto::random_bytes(sk.key).has_value() && crypto::random_bytes(ck).has_value(), "ovpn v2 rng");
-        auto wkc = wrap_tls_crypt_v2_client_key(sk.key, ck);
+        auto wkc = wrap_tls_crypt_v2_client_key(api, sk.key, ck);
         req(wkc.has_value(), "ovpn v2 wkc");
         TlsCryptV2ClientKey ckey; ckey.client_key = ck; ckey.wrapped_key = *wkc;
         std::string v2_ovpn = "client\ndev tun\nremote vpn.example 1194\n<tls-crypt-v2>\n" +
             format_tls_crypt_v2_client_key_pem(ckey) + "</tls-crypt-v2>\n";
-        auto v2_parsed = parse_ovpn(v2_ovpn);
-        req(v2_parsed && v2_parsed->tls_wrap_mode == OvpnTlsWrapMode::tls_crypt_v2, "ovpn inline tls-crypt-v2");
-        TlsCryptV2ClientCodec codec;
+        auto v2_parsed = openvpn::parse_ovpn(v2_ovpn);
+        req(v2_parsed && v2_parsed->tls_wrap_mode == openvpn::OvpnTlsWrapMode::tls_crypt_v2, "ovpn inline tls-crypt-v2");
+        TlsCryptV2ClientCodec codec(api);
         req(codec.init_from_pem(v2_parsed->inline_tls_crypt_v2).has_value(), "ovpn tls-crypt-v2 codec init");
 
-        req(!parse_ovpn("client\ndev tap\nremote vpn.example 1194\n").has_value(), "reject dev tap");
-        req(!parse_ovpn("client\ndev tap0\nremote vpn.example 1194\n").has_value(), "reject dev tap0");
-        req(!parse_ovpn("client\ndev tun\ncipher BF-CBC\n").has_value(), "reject CBC-only BF-CBC");
-        req(!parse_ovpn("client\ndev tun\ncipher AES-256-CBC\n").has_value(), "reject CBC-only AES-256-CBC");
-        auto mixed = parse_ovpn("client\ndev tun\ncipher AES-256-CBC\ndata-ciphers AES-256-GCM:AES-128-GCM\n");
+        req(!openvpn::parse_ovpn("client\ndev tap\nremote vpn.example 1194\n").has_value(), "reject dev tap");
+        req(!openvpn::parse_ovpn("client\ndev tap0\nremote vpn.example 1194\n").has_value(), "reject dev tap0");
+        req(!openvpn::parse_ovpn("client\ndev tun\ncipher BF-CBC\n").has_value(), "reject CBC-only BF-CBC");
+        req(!openvpn::parse_ovpn("client\ndev tun\ncipher AES-256-CBC\n").has_value(), "reject CBC-only AES-256-CBC");
+        auto mixed = openvpn::parse_ovpn("client\ndev tun\ncipher AES-256-CBC\ndata-ciphers AES-256-GCM:AES-128-GCM\n");
         req(mixed && mixed->data_ciphers.size() == 2 && !mixed->warnings.empty(), "legacy cipher + AEAD warns");
-        req(!parse_ovpn("client\ndev tun\ncomp-lzo\n").has_value(), "reject comp-lzo");
-        req(!parse_ovpn("client\ndev tun\ncompress lz4-v2\n").has_value(), "reject compress lz4-v2");
-        req(!parse_ovpn("client\ndev tun\ntls-auth a.key\ntls-crypt b.key\n").has_value(), "reject conflicting wrap");
-        req(!parse_ovpn("client\ndev tun\n<ca>\n-----BEGIN CERTIFICATE-----\n").has_value(), "reject unclosed block");
+        req(!openvpn::parse_ovpn("client\ndev tun\ncomp-lzo\n").has_value(), "reject comp-lzo");
+        req(!openvpn::parse_ovpn("client\ndev tun\ncompress lz4-v2\n").has_value(), "reject compress lz4-v2");
+        req(!openvpn::parse_ovpn("client\ndev tun\ntls-auth a.key\ntls-crypt b.key\n").has_value(), "reject conflicting wrap");
+        req(!openvpn::parse_ovpn("client\ndev tun\n<ca>\n-----BEGIN CERTIFICATE-----\n").has_value(), "reject unclosed block");
     }
 
     inline auto run_all() -> void {
+        test_server_lease_isolation();
         test_aes_128_gcm_and_iv_ciphers();
         test_tls_crypt_v2_client_and_server();
         test_soft_reset_and_dual_slot_rotation();

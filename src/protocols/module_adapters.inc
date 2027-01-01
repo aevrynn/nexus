@@ -1,0 +1,52 @@
+// Generated from plugins/plugins.toml by scripts/generate-protocol-manifest.py.
+#ifdef MCPP_FEATURE_ANYTLS
+NX_MODULE(anytls)
+#endif
+#ifdef MCPP_FEATURE_DERP_SERVER
+NX_MODULE(derp)
+#endif
+#ifdef MCPP_FEATURE_HYSTERIA2_CORE
+NX_MODULE(hysteria2)
+#endif
+#ifdef MCPP_FEATURE_MASQUE_CORE
+NX_MODULE(masque)
+#endif
+#ifdef MCPP_FEATURE_NAIVE_CLIENT
+NX_MODULE(naive)
+#endif
+#ifdef MCPP_FEATURE_OPENCONNECT
+NX_MODULE(openconnect)
+#endif
+#ifdef MCPP_FEATURE_OPENVPN
+NX_MODULE(openvpn)
+#endif
+#ifdef MCPP_FEATURE_SS2022_CLIENT
+NX_MODULE(shadowsocks)
+#endif
+#ifdef MCPP_FEATURE_SHADOWTLS
+NX_MODULE(shadowtls)
+#endif
+#ifdef MCPP_FEATURE_SNELL
+NX_MODULE(snell)
+#endif
+#ifdef MCPP_FEATURE_SSH
+NX_MODULE(ssh)
+#endif
+#ifdef MCPP_FEATURE_TAILSCALE
+NX_MODULE(tailscale)
+#endif
+#ifdef MCPP_FEATURE_TOR
+NX_MODULE(tor)
+#endif
+#ifdef MCPP_FEATURE_TROJAN
+NX_MODULE(trojan)
+#endif
+#ifdef MCPP_FEATURE_TUIC_CORE
+NX_MODULE(tuic)
+#endif
+#ifdef MCPP_FEATURE_VLESS_CLIENT
+NX_MODULE(vless)
+#endif
+#ifdef MCPP_FEATURE_WIREGUARD
+NX_MODULE(wireguard)
+#endif

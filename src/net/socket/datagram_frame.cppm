@@ -1,5 +1,5 @@
 module;
-#include "../../../include/nexus/protocol_datagram.h"
+#include "../../../include/nexus/protocol_packet_stream.h"
 export module net.datagram_frame;
 import std;
 
@@ -25,11 +25,23 @@ export namespace net {
         bool connected=false,crlf=false;
         auto operator==(DatagramFraming const&) const -> bool = default;
     };
-    enum class PacketTransportKind { none,framed,xudp };
+    enum class PacketTransportKind { none, framed, channel };
     struct PacketTransport {
         PacketTransportKind kind=PacketTransportKind::none;
         DatagramFraming framing{};
         bool needs_uot_request=false;
+        nx_packet_stream_v1 const* codec = nullptr;
+        void const* configuration = nullptr;
+
+        [[nodiscard]] static auto plugin(nx_packet_stream_v1 const& api, void const* configuration,
+                                         void const* session = nullptr) noexcept -> PacketTransport {
+            switch (api.kind(configuration, session)) {
+                case NX_ASSOC_FIXED: return {PacketTransportKind::framed, {.connected = true}};
+                case NX_ASSOC_ADDRESSED: return {PacketTransportKind::framed, {AddressWire::packetaddr}};
+                case NX_ASSOC_SHARED: return {PacketTransportKind::channel, {}, false, &api, configuration};
+                default: return {};
+            }
+        }
     };
     struct DatagramResult {
         DatagramStatus status=DatagramStatus::incomplete;

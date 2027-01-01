@@ -43,6 +43,8 @@ public struct WorkspaceNodeExtraConfig: Sendable, Equatable {
     public var snellObfsHost: String
     public var snellObfsUri: String
     public var snellUserKey: String
+    public var snellReuse: Bool
+    public var snellUdp: Bool
     // ShadowTLS
     public var shadowtlsStrictTls13: Bool
     // Shared L3 endpoint options
@@ -132,6 +134,8 @@ public struct WorkspaceNodeExtraConfig: Sendable, Equatable {
         case snellObfsHost = "snell_obfs_host"
         case snellObfsUri = "snell_obfs_uri"
         case snellUserKey = "snell_userkey"
+        case snellReuse = "snell_reuse"
+        case snellUdp = "snell_udp"
         case shadowtlsStrictTls13 = "shadowtls_strict_tls13"
         case endpointSystem = "endpoint_system"
         case endpointInterfaceName = "endpoint_interface_name"
@@ -208,6 +212,8 @@ public struct WorkspaceNodeExtraConfig: Sendable, Equatable {
         snellObfsHost: String = "",
         snellObfsUri: String = "",
         snellUserKey: String = "",
+        snellReuse: Bool = false,
+        snellUdp: Bool = true,
         sshHostKeySha256: [String] = [],
         sshPrivateKeyPassphrase: String = "",
         sshClientVersion: String = "",
@@ -285,6 +291,8 @@ public struct WorkspaceNodeExtraConfig: Sendable, Equatable {
         self.snellObfsHost = snellObfsHost
         self.snellObfsUri = snellObfsUri
         self.snellUserKey = snellUserKey
+        self.snellReuse = snellReuse
+        self.snellUdp = snellUdp
         self.sshHostKeySha256 = sshHostKeySha256
         self.sshPrivateKeyPassphrase = sshPrivateKeyPassphrase
         self.sshClientVersion = sshClientVersion

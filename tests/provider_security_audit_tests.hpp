@@ -1,4 +1,5 @@
 #pragma once
+#include "endpoint_options.hpp"
 // Pass C1 Codex Audit regression tests (C-H1..C-H6, C-M2, C-M3, C-M6, C-M8, C-M9, C-M11..C-M13, C-M18).
 
 namespace {
@@ -120,11 +121,14 @@ namespace {
             check(parsed.has_value() && parsed->endpoints.size() == 1, "C-M2 multi-remote KDL valid");
             if (parsed && !parsed->endpoints.empty()) {
                 auto const* ov = std::get_if<config::OpenVpnClientEndpoint>(&parsed->endpoints[0].config);
-                check(ov && ov->transport == config::OpenVpnTransport::udp &&
-                      ov->servers.size() == 2 &&
-                      ov->servers[0].transport == config::OpenVpnTransport::tcp &&
-                      !ov->servers[1].transport.has_value(),
-                      "C-M2 remote[0]=tcp, remote[1]=default(udp), endpoint transport=udp");
+                check(ov != nullptr, "multi-remote endpoint type");
+                if (ov) {
+                    endpoint_options::Profile cfg(ov->application);
+                    check(cfg.text("transport") == "udp" && cfg.remote_count() == 2 &&
+                          cfg.remote_transport(0) == "tcp" && cfg.remote_transport(1).empty() &&
+                          cfg.child("servers").property("server", "host", 1) == "b.vpn.test",
+                          "C-M2 remote[0]=tcp, remote[1]=default(udp), endpoint transport=udp");
+                }
             }
         }
         constexpr std::string_view kSingleProto =
@@ -136,9 +140,12 @@ namespace {
             auto parsed = config::parse_kdl(sp->first);
             auto const* ov = (parsed && !parsed->endpoints.empty())
                 ? std::get_if<config::OpenVpnClientEndpoint>(&parsed->endpoints[0].config) : nullptr;
-            check(ov && ov->transport == config::OpenVpnTransport::udp &&
-                  ov->servers.size() == 1 && ov->servers[0].transport == config::OpenVpnTransport::tcp,
-                  "C-M2 single-remote preserves profile udp default while applying per-remote tcp override");
+            check(ov != nullptr, "single-remote endpoint type");
+            if (ov) {
+                endpoint_options::Profile cfg(ov->application);
+                check(cfg.text("transport") == "udp" && cfg.remote_count() == 1 && cfg.remote_transport(0) == "tcp",
+                      "C-M2 single-remote preserves profile udp default while applying per-remote tcp override");
+            }
         }
 
         // C-M3: Reject non-exact-hostname verify-x509-name modes cleanly

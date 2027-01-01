@@ -4,18 +4,17 @@ Hysteria 2 入站与出站已接入双后端生产运行时，完整配置与支
 
 ## QUIC 承载与依赖边界
 
-Nexus 采用**用户态、无网络 I/O 的通用 QUIC / HTTP/3 核心**（静态 `libngtcp2` + `libnghttp3`，见[QUIC 依赖](../../build/third-party-modules.md#quic-依赖边界)），由 Nexus 自身驱动异步 UDP I/O、定时唤醒（事件驱动，无忙轮询）、HTTP/3 认证与 Hysteria 2 编解码，并将自研 TLS 1.3 通过 QUIC TLS 加密级别接口接入。
+[Hysteria 2 插件](../../../plugins/proxy/hysteria2/plugin.cppm) 提供入站和出站两个角色。原生配置使用 `builtin:hysteria2`。显式声明的库通过别名选择，实例使用 `transport "quic"`，协议字段放入 `options` 子树。两种路径都由 [配置工厂](../../../plugins/proxy/hysteria2/plugin_options.cppm) 处理认证、拥塞控制、端口跳跃、掩码和伪装站选项。
 
-- **零第三方 `libssl`**：仅链接静态核心库与 BoringSSL `libcrypto` 原语，绝不链接任何第三方 `libssl` 或上游自带 TLS helper。
-- **独立模块层次**：第三方桥接模块为 `ngtcp2` / `nghttp3`，项目核心模块为 `quic` 与 `hysteria2`，分别处理 QUIC 加密级别密钥、头保护、AEAD、传输参数、PMTUD 重启与 Brutal 拥塞控制（单份精确补丁 `3rdparty/patches/ngtcp2/mcpp-exact.patch`）。
+插件使用 C++26 命名模块，通过 [QUIC 公开接口](../../../include/nexus/protocol_quic_profile.h) 向宿主声明传输参数。共享宿主负责网络 I/O、连接池、流控、目标路由和工作线程。TLS 1.3、ngtcp2、nghttp3 以及 PMTUD 和 Brutal 的底层实现由宿主维护。应用只接收头字段、字节和数据报视图。插件在连接发布前完成认证并保留自己的协议状态。
 
 ## 会话与线格式
 
 - **HTTP/3 认证**：建立标准 QUIC + TLS 1.3 连接并验证证书/身份，协商 `h3` 与 DATAGRAM 能力；认证完成前不处理代理业务。客户端发送 HTTP/3 `POST /auth`（authority `hysteria`），携带 `Hysteria-Auth`、`Hysteria-CC-RX` 与可选 `Hysteria-Padding`；服务端认证成功返回状态码 `233` 与 `Hysteria-UDP`、`Hysteria-CC-RX`；认证失败按配置返回普通 HTTP/3 伪装内容或回落伪装站而不泄露错误细节。
-- **TCP 双向流**：每条 TCP 代理请求打开新的双向 QUIC stream，编码依次为 QUIC varint `0x401`、地址长度、`host:port`、填充长度与随机填充；服务端回复单字节状态、消息与填充，成功后进入双向转发，失败关闭该流。varint 与各字段长度严格有界并支持分片到达。
+- **TCP 双向流**：每条 TCP 代理请求打开新的双向 QUIC stream，编码依次为 QUIC varint `0x401`、地址长度、`host:port`、填充长度与可选填充；服务端回复单字节状态、消息与填充，成功后进入双向转发，失败关闭该流。varint 与各字段长度严格有界并支持分片到达。
 - **UDP 数据报与分片重组**：通过 QUIC DATAGRAM 承载，格式为 32 位大端 session ID、16 位 packet ID、8 位 fragment ID、8 位 fragment count、varint 地址长度、地址与载荷。服务端单连接 UDP 会话表按需动态扩容无硬上限（受 `SessionQuota` 与 `user-limits` 约束），分片按同 session/packet、地址与方向有界重组，容忍乱序并对缺片超时整体丢弃。
-- **客户端数据报内存预算**：客户端每连接最多缓存 64 个完成的数据报（首个随连接内联，其余按需复用并在排空/关闭时释放）；所有 Hysteria 2 入出站共享 32 MiB 动态数据报载荷逻辑预算，满队或超限时丢弃新数据报而不破坏已有在途分片。
-- **1-RTT 会话恢复**：启用 `quic-resumption` 特性时，每个具名出站的执行器保留最多 8 张单次提取的 TLS 1.3 恢复票据（按 peer 端点、证书信任、验证身份与 ALPN 严格隔离）；每次连接仍在 TLS 完成后执行 `POST /auth` 认证，所有请求保持 1-RTT。
+- **客户端数据报内存预算**：客户端每连接最多缓存 64 个完成的数据报。有等待中的读取且空间足够时直接写入调用者的缓冲区。其余包进入按需创建的队列；所有 Hysteria 2 入出站共享 32 MiB 动态数据报载荷逻辑预算，满队或超限时丢弃新数据报而不破坏已有在途分片。
+- **1-RTT 会话恢复**：启用 `quic-resumption` 特性时，每个具名出站的执行器保留最多 8 张单次提取的 TLS 1.3 恢复票据（按对端、证书信任、验证身份与 ALPN 隔离）；每次连接仍在 TLS 完成后执行 `POST /auth` 认证，所有请求保持 1-RTT。
 
 ## Brutal 拥塞控制
 
@@ -28,6 +27,6 @@ Nexus 采用**用户态、无网络 I/O 的通用 QUIC / HTTP/3 核心**（静�
 - **端口跳跃**：客户端在显式配置服务端端口或端口范围时按有界间隔与随机策略切换目的端口；服务端配合多端口监听或防火墙映射接入同一 QUIC 端点。切换期间保留旧路径并处理路径验证、NAT 重绑定、CID 与 PMTUD，转发规则纳入平台防环回与清理链。
 - **Salamander 混淆**：可选数据报外层混淆在每个 UDP 报文前附加 8 字节随机 salt，以 `BLAKE2b-256(key || salt)` 的 32 字节摘要循环 XOR 载荷；仅作流量混淆而非独立认证，缩短有效 MTU，收包还原后由 QUIC 执行完整解密认证。
 
-## 验证覆盖
+## 待集中验证
 
-端到端与互通测试覆盖标准 QUIC/TLS 1.3 向量、HTTP/3 `233` 认证与失败伪装、TCP 半关闭、UDP 会话与分片重组、Brutal 拥塞控制与常规算法回退、Salamander 混淆、端口跳跃、PMTUD 重启、1-RTT 恢复及链接图零 `libssl` 审计。
+本轮仍需覆盖原生和显式加载、HTTP/3 认证和伪装站、TCP 半关闭、UDP 乱序重组与共享预算、拥塞协商、Salamander、端口跳跃、PMTUD、1-RTT 恢复、入站配额与停机排空。插件与宿主的链接依赖以最终构建为准。

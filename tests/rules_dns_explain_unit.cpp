@@ -235,6 +235,7 @@ routing {
         require(feed_text(std::string("\x13" "BitTorrent protocol")).client == "bittorrent", "BT client");
     }
 
+#include "support/dns_hosts.hpp"
     auto test_dns_engine_and_hosts() -> void {
         corosio::io_context io;
         auto cfg = config::parse_kdl(R"kdl(
@@ -246,6 +247,10 @@ dns {
         entry host="*.wild.test" ip="192.0.2.2"
         entry host=".sfx.test" ip="192.0.2.3,2001:db8::3"
         entry host="alias.test" cname="sub.wild.test"
+        entry host=".wild.test" ip="192.0.2.4"
+        entry host=".a.wild.test" ip="192.0.2.5"
+        entry host="*.a.wild.test" ip="192.0.2.6"
+        entry host="*.a.wild.test" ip="192.0.2.7"
     }; }
     final "hosts"
 }
@@ -255,6 +260,7 @@ routing { final "direct" }
         auto transports = cli::prepare_dns_transports(*cfg);
         require(transports.has_value() && (*transports)[0], "hosts prepared");
         auto const& hq = *(*transports)[0];
+        check_hosts_priority(hq, io);
         auto r_exact = sync_run(io, run_hosts_query(hq, io, "exact.wild.test", 1));
         require(r_exact && r_exact->rcode == 0 && r_exact->records.size() == 1 && r_exact->wire.size() >= 4, "exact overrides wildcard");
         auto r_wild = sync_run(io, run_hosts_query(hq, io, "sub.wild.test", 1));

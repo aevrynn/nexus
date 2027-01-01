@@ -162,18 +162,14 @@ def list_deb_files(deb_path: Path) -> tuple[str, list[str]]:
 def verify_debs(core_deb: Path | None, desktop_deb: Path | None, tools_deb: Path | None = None) -> None:
     packages = {"nexus": core_deb, "nexus-tools": tools_deb, "nexus-desktop": desktop_deb}
     programs = {"nexus": "nxd", "nexus-tools": "nxc", "nexus-desktop": "nxui"}
-    manifest = Path(__file__).resolve().parents[1] / "linux-modules.list"
-    modules = [line.split()[0] for line in manifest.read_text().splitlines()]
+    root = Path(__file__).resolve().parents[2]
+    manifest = root / "packaging/protocol-modules.list"
+    modules = [f"nxd-{name}.so" for name, *targets in map(str.split, manifest.read_text().splitlines()) if "linux" in targets]
     required = {
         "nexus": {
-            *(f"/usr/lib/nexus/{name}" for name in modules if name.startswith("nxd-")),
             "/usr/include/nexus/core_c_api.h",
-            "/usr/include/nexus/protocol_plugin.h",
-            "/usr/include/nexus/protocol_buffer.h",
-            "/usr/include/nexus/protocol_datagram.h",
-            "/usr/include/nexus/protocol_mux.h",
-            "/usr/include/nexus/protocol_filter.h",
-            "/usr/include/nexus/protocol_runtime.h",
+            *(f"/usr/include/nexus/{entry.name}" for pattern in ("protocol_*.h", "protocol_*.hpp", "*.cppm")
+              for entry in (root / "include/nexus").glob(pattern)),
             "/usr/lib/sysusers.d/nexus.conf",
             "/usr/lib/systemd/system/nxd.service",
             "/usr/lib/systemd/system/nxd@.service",
@@ -182,7 +178,6 @@ def verify_debs(core_deb: Path | None, desktop_deb: Path | None, tools_deb: Path
         "nexus-tools": {"/usr/lib/systemd/system/nxc-acme.service"},
         "nexus-desktop": {
             "/usr/lib/nexus-desktop/nxd",
-            *(f"/usr/lib/nexus-desktop/{name}" for name in modules if name.startswith("nxd-")),
             "/usr/share/applications/nexus-desktop.desktop",
             "/usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg",
         },
@@ -197,6 +192,7 @@ def verify_debs(core_deb: Path | None, desktop_deb: Path | None, tools_deb: Path
         paths = set(files)
         program = programs[name]
         required[name].add(f"/usr/bin/{program}")
+        required[name].update(f"/usr/lib/{name}/{module}" for module in modules)
         if name != "nexus-desktop":
             required[name].update({
                 f"/usr/share/bash-completion/completions/{program}",

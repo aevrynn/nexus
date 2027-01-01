@@ -5,6 +5,7 @@ import crypto;
 import encoding.base64;
 import encoding.hex;
 import glaze;
+import provider.import_policy;
 import provider.workspace_json;
 import provider.kdl_escape;
 import :detail;
@@ -301,7 +302,7 @@ namespace provider {
             if (o.id.empty() || o.id == "direct" || o.id == "block" || !all_ids.insert(o.id).second) {
                 res.errors.push_back("v2 share bundle has missing or duplicate outbound id"); return res;
             }
-            if (lower_ascii(o.node.protocol) == "plugin") {
+            if (plugin_selector(o.node.protocol)) {
                 res.errors.push_back("share cannot import plugins"); return res;
             }
             if (o.kind == "custom_kdl" || !o.custom_kdl.empty()) {

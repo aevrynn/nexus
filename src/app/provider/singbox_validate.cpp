@@ -95,7 +95,6 @@ namespace provider::detail {
             for (auto const& in : ins.arr) {
                 if (in.kind != JsonVal::Kind::obj_v) continue;
                 auto type = lower_ascii(get_str(in, "type"));
-                if (type == "plugin") return provider_error("subscriptions cannot install plugins");
                 std::string ctx = "inbounds[" + (type.empty() ? std::string("unknown") : type) + "]";
                 for (std::string_view k : {"sniff", "sniff_override_destination", "sniff_timeout",
                                            "domain_strategy", "udp_disable_domain_unmapping"}) {
@@ -147,7 +146,6 @@ namespace provider::detail {
             for (auto const& ob : obs.arr) {
                 if (ob.kind != JsonVal::Kind::obj_v) continue;
                 auto type = lower_ascii(get_str(ob, "type"));
-                if (type == "plugin") return provider_error("subscriptions cannot install plugins");
                 std::string ctx = "outbounds[" + (type.empty() ? std::string("unknown") : type) + "]";
                 if (type == "wireguard")
                     return provider_error("outbounds[wireguard]: deprecated WireGuard outbound was removed in sing-box v1.13; move to top-level endpoints[]");
@@ -246,6 +244,62 @@ namespace provider::detail {
         }
     }
 
+    // The inbound version 5 and the outbound version 4 are different
+    // configuration roles. Only the outbound schema belongs here.
+    auto parse_snell_options(JsonVal const& ob, ParsedProxy& proxy) -> std::expected<void, std::string> {
+        using enum JsonVal::Kind;
+        for (auto key : {"password", "user", "user_key", "obfs", "obfs_opts", "obfs_uri"})
+            if (ob.get(key)) return provider_error("outbounds[snell]: unsupported field ", key);
+        auto* version = ob.get("version");
+        if (!version || version->kind != int_v || (version->ival != 4 && version->ival != 6))
+            return provider_error("outbounds[snell]: version must be 4 or 6");
+        proxy.snell_version = static_cast<int>(version->ival);
+        for (auto key : {"psk", "userkey", "mode", "obfs_mode", "obfs_host"})
+            if (auto* v = ob.get(key); v && v->kind != str_v)
+                return provider_error("outbounds[snell]: expected a string for ", key);
+        proxy.secret = get_str(ob, "psk");
+        if (proxy.secret.empty()) return provider_error("outbounds[snell]: missing psk");
+        proxy.snell_userkey = get_str(ob, "userkey");
+        if (auto* reuse = ob.get("reuse")) {
+            if (reuse->kind != bool_v) return provider_error("outbounds[snell]: reuse must be a boolean");
+            proxy.snell_reuse = reuse->bval;
+        }
+        if (auto* network = ob.get("network")) {
+            bool tcp = false, udp = false;
+            auto record = [&](JsonVal const& item) {
+                if (item.kind != str_v) return false;
+                if (item.sval == "tcp") tcp = true;
+                else if (item.sval == "udp") udp = true;
+                else return false;
+                return true;
+            };
+            if (network->kind == arr_v && network->arr.empty()) tcp = udp = true;
+            else if (!(network->kind == arr_v ? std::ranges::all_of(network->arr, record) : record(*network)))
+                return provider_error("outbounds[snell]: invalid network");
+            if (!tcp) return provider_error("outbounds[snell]: UDP-only network cannot be represented");
+            proxy.udp = udp;
+        }
+        if (proxy.snell_version == 6) {
+            if (ob.get("obfs_mode") || ob.get("obfs_host"))
+                return provider_error("outbounds[snell]: obfs_mode and obfs_host require version 4");
+            proxy.snell_mode = get_str(ob, "mode");
+            auto const& mode = proxy.snell_mode;
+            if (!mode.empty() && mode != "default" && mode != "unshaped" && mode != "unsafe-raw")
+                return provider_error("outbounds[snell]: unsupported mode");
+        } else {
+            if (ob.get("mode")) return provider_error("outbounds[snell]: mode requires version 6");
+            proxy.obfs = get_str(ob, "obfs_mode");
+            proxy.host_header = get_str(ob, "obfs_host");
+            if (proxy.obfs != "http" && proxy.obfs != "tls") {
+                if (!proxy.obfs.empty() && proxy.obfs != "none")
+                    return provider_error("outbounds[snell]: unsupported obfs_mode");
+                if (!proxy.host_header.empty())
+                    return provider_error("outbounds[snell]: obfs_host requires http or tls");
+            }
+        }
+        return {};
+    }
+
     auto parse_naive_options(JsonVal const& ob, ParsedProxy& proxy) -> std::expected<void, std::string> {
         if (ob.get("quic_session_receive_window"))
             return provider_error("outbounds[naive]: remove quic_session_receive_window; use connection_receive_window");
@@ -272,7 +326,6 @@ namespace provider::detail {
         if (auto* eps = root.get("endpoints"); eps && eps->kind == JsonVal::Kind::arr_v) {
             for (auto const& ep : eps->arr) {
                 if (ep.kind != JsonVal::Kind::obj_v) continue;
-                if (lower_ascii(get_str(ep, "type")) == "plugin") return provider_error("subscriptions cannot install plugins");
                 if (ep.get("domain_strategy"))
                     return provider_error("endpoints[]: deprecated 'domain_strategy' was removed in sing-box v1.14; use 'domain_resolver'");
                 if (ep.get("proxy_protocol") || ep.get("proxy_protocol_accept_no_header"))

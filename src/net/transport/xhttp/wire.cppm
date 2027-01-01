@@ -1,9 +1,11 @@
+module;
+#include "../../../../include/nexus/protocol_http_channel.h"
 export module xhttp.wire;
 import std;
 import xhttp.config;
 
 export namespace xhttp {
-    enum class WireError { path, session, sequence, padding, header };
+    enum class WireError { path };
     using Field=std::pair<std::string,std::string>;
 
     [[nodiscard]] constexpr auto path_byte(char c) noexcept -> bool {
@@ -27,148 +29,222 @@ export namespace xhttp {
         return result;
     }
 
-    [[nodiscard]] constexpr auto valid_session(std::string_view value) noexcept -> bool {
-        if (value.size()!=36 || value[14]!='4' || std::string_view("89ab").find(value[19])==value.npos) return false;
-        for (std::size_t i=0;i<value.size();++i) {
-            char c=value[i];
-            if (i==8 || i==13 || i==18 || i==23) {
-                if (c!='-') return false;
-            } else if (!(c>='0' && c<='9') && !(c>='a' && c<='f')) return false;
-        }
-        return true;
+    using Wire = nx_http_channel_v1;
+    using Header = nx_http_field;
+    using Incoming = nx_channel_incoming;
+    [[nodiscard]] inline auto wire(nx_protocol_v4 const* api) noexcept -> Wire const* {
+        auto* channel = nx_protocol_http_channel(api);
+        return nx_http_channel_valid(channel) ? channel : nullptr;
     }
-
-    [[nodiscard]] inline auto session_id(std::array<std::uint8_t,16> random) -> std::string {
-        constexpr std::string_view hex="0123456789abcdef";
-        random[6]=(random[6]&15)|64;
-        random[8]=(random[8]&63)|128;
-        std::string result;
-        result.reserve(36);
-        for (std::size_t i=0;i<random.size();++i) {
-            if (i==4 || i==6 || i==8 || i==10) result.push_back('-');
-            result.push_back(hex[random[i]>>4]);
-            result.push_back(hex[random[i]&15]);
-        }
-        return result;
+    [[nodiscard]] inline auto view(nx_http_text value) noexcept -> std::string_view {
+        return value.data ? std::string_view(value.data, value.size) : std::string_view{};
     }
-
-    struct Metadata {
-        std::string_view session;
-        std::optional<std::uint64_t> sequence;
+    [[nodiscard]] inline auto text(std::string_view value) noexcept -> nx_http_text {
+        return {value.data(), value.size()};
+    }
+    [[nodiscard]] inline auto version(HttpVersion protocol) noexcept -> std::uint8_t {
+        return static_cast<std::uint8_t>(std::to_underlying(protocol) + 1);
+    }
+    struct Limits {
+        std::size_t post_bytes{}, buffer_bytes{};
+        std::uint16_t buffered_posts{}, sessions{};
+        std::chrono::milliseconds post_interval{}, pair_timeout{};
     };
-
-    [[nodiscard]] inline auto metadata(std::string_view target,std::string_view prefix) noexcept
-        -> std::expected<Metadata,WireError> {
-        auto path=target.substr(0,target.find('?'));
-        if (!path.starts_with(prefix)) return std::unexpected(WireError::path);
-        auto rest=path.substr(prefix.size());
-        if (rest.empty()) return Metadata{};
-        auto separator=rest.find('/');
-        auto id=rest.substr(0,separator);
-        if (!valid_session(id)) return std::unexpected(WireError::session);
-        if (separator==rest.npos) return Metadata{id,{}};
-        auto seq=rest.substr(separator+1);
-        if (seq.empty() || (seq.size()>1 && seq.front()=='0')) return std::unexpected(WireError::sequence);
-        std::uint64_t number=0;
-        auto [tail,error]=std::from_chars(seq.data(),seq.data()+seq.size(),number);
-        if (error!=std::errc{} || tail!=seq.data()+seq.size() || number==std::numeric_limits<std::uint64_t>::max())
-            return std::unexpected(WireError::sequence);
-        return Metadata{id,number};
+    struct MuxLimits {
+        void const* policy{};
+        std::uint16_t concurrency{}, connections{};
+    };
+    struct Channel {
+        Endpoint endpoint;
+        std::vector<Field> headers;
+        std::unique_ptr<void, void (*)(void*)> policy{nullptr, nullptr};
+        Limits limits;
+        MuxLimits mux;
+        std::uint8_t mode{};
+    };
+    [[nodiscard]] inline auto bind(Wire const& api, Profile const& cfg, nx_options_v1 const* options,
+                                   bool inbound, bool authenticated) -> std::expected<Channel, std::string> {
+        auto upload = version(cfg.endpoint.version);
+        auto download = cfg.download ? version(cfg.download->endpoint.version) : upload;
+        std::vector<Header> headers;
+        headers.reserve(cfg.headers.size());
+        for (auto const& [name, value] : cfg.headers) headers.push_back({text(name), text(value)});
+        nx_channel_config input{options, headers.data(), headers.size(), inbound ? NX_INBOUND : NX_OUTBOUND,
+                                 upload, download, cfg.download.has_value(), authenticated};
+        nx_channel_plan plan{};
+        if (api.prepare(&input, &plan) || !plan.policy)
+            return std::unexpected("HTTP channel configuration rejected");
+        Channel channel;
+        channel.policy = {plan.policy, api.release};
+        if (!plan.max_body || plan.max_body > 8 * 1024 * 1024 || plan.buffer_bytes < plan.max_body ||
+            plan.buffer_bytes > 64 * 1024 * 1024 || !plan.window || plan.window > 256 ||
+            !plan.sessions || plan.sessions > 1024 || !plan.connections || plan.connections > 64 ||
+            !plan.concurrency || plan.concurrency > 256 || plan.interval_ms > 1000 ||
+            plan.pair_timeout_ms < 100 || plan.pair_timeout_ms > 120000)
+            return std::unexpected("HTTP channel limits exceed the transport budget");
+        channel.endpoint = cfg.endpoint;
+        channel.headers = cfg.headers;
+        channel.limits = {plan.max_body, plan.buffer_bytes, plan.window, plan.sessions,
+                          std::chrono::milliseconds(plan.interval_ms), std::chrono::milliseconds(plan.pair_timeout_ms)};
+        channel.mux = {plan.policy, plan.concurrency, plan.connections};
+        channel.mode = plan.mode;
+        return channel;
     }
-
+    [[nodiscard]] inline auto format(Channel const& p, Endpoint const& ep, bool secure) noexcept -> nx_channel_format {
+        return {text(ep.path), text(ep.authority), p.policy.get(), version(ep.version),
+                secure || ep.version == HttpVersion::http3};
+    }
+    [[nodiscard]] inline auto session_id(Wire const& api, std::array<std::uint8_t, 16> const& random) -> std::string {
+        std::string key;
+        key.resize_and_overwrite(NX_CHANNEL_KEY_MAX, [&](char* data, std::size_t capacity) noexcept -> std::size_t {
+            std::size_t count = 0;
+            if (api.session(random.data(), data, &count) || count > capacity || count > NX_CHANNEL_KEY_MAX) return 0;
+            return count;
+        });
+        return key;
+    }
+    [[nodiscard]] inline auto id(Incoming const& request) noexcept -> std::string_view {
+        return {request.key, request.key_size};
+    }
     [[nodiscard]] inline auto valid_header(std::string_view name,std::string_view value) noexcept -> bool {
         constexpr std::string_view punctuation="!#$%&'*+-.^_`|~";
         constexpr std::array forbidden{"host","connection","transfer-encoding","content-length","upgrade",
-            "keep-alive","proxy-connection","te","trailer","referer","x-padding","x-accel-buffering","cache-control"};
+            "keep-alive","proxy-connection","te","trailer"};
         return !name.empty() && name.size()<=64 && !std::ranges::contains(forbidden,name) &&
             std::ranges::all_of(name,[&](char c) {return (c>='a' && c<='z') ||
                 (c>='0' && c<='9') || punctuation.contains(c);}) && value.size()<=2048 &&
             std::ranges::all_of(value,[](unsigned char c){return c>=32 && c<127;});
     }
 
-    [[nodiscard]] inline auto valid_padding(Padding const& padding) noexcept -> bool {
-        return padding.minimum<=padding.maximum && padding.maximum<=8192 &&
-            (padding.placement!=Placement::header || padding.header=="x-padding" || valid_header(padding.header,""));
+    [[nodiscard]] inline auto safe(nx_http_text value) noexcept -> bool {
+        return (!value.size || value.data) && value.size <= 81920 &&
+               view(value).find_first_of(std::string_view("\r\n\0", 3)) == std::string_view::npos;
+    }
+    [[nodiscard]] inline auto equal(std::string_view a, std::string_view b) noexcept -> bool {
+        auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? c + 'a' - 'A' : int(c); };
+        return std::ranges::equal(a, b, std::ranges::equal_to{}, lower, lower);
     }
 
-    [[nodiscard]] inline auto padding_bytes(Padding const& settings,std::uint64_t uniform) -> std::string {
-        auto width=std::uint64_t(settings.maximum)-settings.minimum+1;
-        return std::string(settings.minimum+uniform%width,'X');
-    }
+    // Borrow the HTTP codec's fields until synchronous inspection. Most
+    // requests fit the inline array. A long header list grows only once.
+    class Head {
+        Wire const& api_;
+        nx_http_message head_{};
+        std::array<Header, 16> local_;
+        std::vector<Header> extra_;
 
-    [[nodiscard]] inline auto query_padding(std::string_view target) noexcept
-        -> std::expected<std::optional<std::string_view>,WireError> {
-        auto index=target.find('?');
-        if (index==target.npos) return std::optional<std::string_view>{};
-        target.remove_prefix(index+1);
-        std::optional<std::string_view> result;
-        while (!target.empty()) {
-            auto separator=target.find('&');
-            auto param=target.substr(0,separator);
-            if (param.starts_with("x_padding=")) {
-                if (result) return std::unexpected(WireError::padding);
-                result=param.substr(10);
-            }
-            if (separator==target.npos) break;
-            target.remove_prefix(separator+1);
+        static auto assign(nx_http_text& slot, std::string_view value) noexcept -> bool {
+            if (slot.data || value.empty()) return false;
+            slot = text(value);
+            return true;
         }
-        return result;
-    }
-
-    [[nodiscard]] inline auto authority_matches(std::string_view expected, std::string_view got) noexcept -> bool {
-        if (expected.empty()) return true;
-        auto strip_host = [](std::string_view v) noexcept -> std::string_view {
-            if (v.starts_with('[')) {
-                auto end = v.find(']');
-                if (end != v.npos) return v.substr(0, end + 1);
-                return v;
+        static auto closing(std::string_view value) noexcept -> bool {
+            for (auto part : value | std::views::split(',')) {
+                std::string_view token(part);
+                auto begin = token.find_first_not_of(" \t");
+                if (begin == token.npos) continue;
+                if (equal(token.substr(begin, token.find_last_not_of(" \t") - begin + 1), "close")) return true;
             }
-            auto colon = v.rfind(':');
-            if (colon != v.npos && v.find(':') == colon) return v.substr(0, colon);
-            return v;
-        };
-        auto const a = strip_host(expected);
-        auto const b = strip_host(got);
-        if (a.size() != b.size()) return false;
-        for (std::size_t i = 0; i < a.size(); ++i) {
-            auto ca = static_cast<unsigned char>(a[i]);
-            auto cb = static_cast<unsigned char>(b[i]);
-            if (ca >= 'A' && ca <= 'Z') ca = static_cast<unsigned char>(ca - 'A' + 'a');
-            if (cb >= 'A' && cb <= 'Z') cb = static_cast<unsigned char>(cb - 'A' + 'a');
-            if (ca != cb) return false;
+            return false;
         }
-        return true;
-    }
-
-    [[nodiscard]] inline auto check_padding(Padding const& options,std::string_view target,
-        std::span<Field const> fields) noexcept -> bool {
-        auto valid_pad_char = [](char c) noexcept {
-            return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
-        };
-        std::optional<std::string_view> value;
-        if (options.placement==Placement::query) {
-            auto parsed=query_padding(target);
-            if (!parsed) return false;
-            value=*parsed;
-        } else {
-            auto header=options.placement==Placement::referer ? std::string_view("referer") : std::string_view(options.header);
-            for (auto const& [name,data]:fields) if (name==header) {
-                if (value) return false;
-                value=data;
+    public:
+        explicit Head(Wire const& api) noexcept : api_(api) {}
+        auto start(this Head& self, Channel const& profile, std::string_view line = {}) noexcept -> bool {
+            self.head_ = {.version = version(profile.endpoint.version)};
+            self.extra_.clear();
+            if (self.head_.version != 1) return line.empty();
+            if (!line.ends_with(" HTTP/1.1")) return false;
+            line.remove_suffix(9);
+            auto space = line.find(' ');
+            if (space == line.npos || !space) return false;
+            auto target = line.substr(space + 1);
+            if (!target.starts_with('/') || std::ranges::any_of(target, [](unsigned char c) {
+                    return c <= 32 || c >= 127 || c == '#';
+                })) return false;
+            self.head_.method = text(line.substr(0, space));
+            self.head_.target = text(target);
+            return true;
+        }
+        auto add(this Head& self, std::string_view name, std::string_view value) -> bool {
+            if (name.empty()) return false;
+            auto& m = self.head_;
+            if (m.version != 1 && name.front() == ':') {
+                if (name == ":method") return assign(m.method, value);
+                if (name == ":path") return assign(m.target, value);
+                if (name == ":authority") return assign(m.authority, value);
+                if (name == ":scheme") { m.secure = value == "https"; return assign(m.scheme, value); }
+                if (name == ":protocol") return assign(m.protocol, value);
+                return false;
             }
-            if (options.placement==Placement::referer) {
-                if (value) {
-                    auto parsed=query_padding(*value);
-                    if (!parsed) return false;
-                    value=*parsed;
-                } else {
-                    auto parsed=query_padding(target);
-                    if (!parsed) return false;
-                    value=*parsed;
+            if (m.version == 1) {
+                if (equal(name, "host")) return assign(m.authority, value);
+                if (equal(name, "transfer-encoding") || equal(name, "expect") || equal(name, "upgrade")) return false;
+                if (equal(name, "connection") && closing(value)) m.close = true;
+            }
+            if (equal(name, "content-length")) {
+                if (m.has_length || value.empty()) return false;
+                auto end = value.data() + value.size();
+                auto parsed = std::from_chars(value.data(), end, m.length);
+                if (parsed.ec != std::errc{} || parsed.ptr != end || !std::in_range<std::size_t>(m.length)) return false;
+                m.has_length = true;
+            }
+            Header field{text(name), text(value)};
+            if (m.count < self.local_.size()) self.local_[m.count] = field;
+            else {
+                if (self.extra_.empty()) {
+                    self.extra_.reserve(self.local_.size() * 2);
+                    self.extra_.append_range(self.local_);
                 }
+                self.extra_.push_back(field);
             }
+            ++m.count;
+            return true;
         }
-        return (value || !options.minimum) && (!value || (value->size()>=options.minimum &&
-            value->size()<=options.maximum && std::ranges::all_of(*value,valid_pad_char)));
+        [[nodiscard]] auto finish(this Head const& self, Channel const& profile, bool remote_end) noexcept
+            -> std::optional<Incoming> {
+            auto message = self.head_;
+            message.headers = self.extra_.empty() ? self.local_.data() : self.extra_.data();
+            message.remote_end = remote_end;
+            auto f = format(profile, profile.endpoint, message.secure);
+            Incoming parsed{};
+            if (self.api_.inspect(&f, &message, &parsed) || parsed.kind > NX_CHANNEL_PACKET ||
+                parsed.key_size > sizeof(parsed.key) || bool(parsed.kind) != bool(parsed.key_size) ||
+                parsed.has_length != message.has_length || parsed.length != message.length || parsed.close != message.close)
+                return {};
+            return parsed;
+        }
+    };
+
+    class Message {
+        std::string storage_;
+        nx_channel_message output_{};
+    public:
+        Message() = default;
+        Message(Message const&) = delete;
+        template<class Generate>
+        auto render(this Message& self, Generate generate) -> nx_http_message const* {
+            auto& out = self.output_;
+            out = {};
+            if (generate(&out) || out.used > 128 * 1024) return nullptr;
+            self.storage_.resize(out.used);
+            out.storage = self.storage_.data();
+            out.capacity = self.storage_.size();
+            if (generate(&out) || out.used != self.storage_.size()) return nullptr;
+            auto const& m = out.message;
+            if (m.count > NX_CHANNEL_FIELDS_MAX || (m.count && m.headers != out.fields)) return nullptr;
+            for (auto const& item : std::span(m.headers, m.count))
+                if (!safe(item.name) || !item.name.size || !safe(item.value)) return nullptr;
+            return &m;
+        }
+    };
+
+    inline auto append_field(std::string& output, Header const& field) -> void {
+        output.append("\r\n");
+        bool start = true;
+        for (char c : view(field.name)) {
+            output.push_back(start && c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c);
+            start = c == '-';
+        }
+        output.append(": ").append(view(field.value));
     }
 }

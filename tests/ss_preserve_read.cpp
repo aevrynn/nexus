@@ -1,38 +1,64 @@
 #include <sys/socket.h>
 import std;
-import shadowsocks.key;
-import shadowsocks.chunk;
-import shadowsocks.frame;
-import shadowsocks.corosio_client;
 import capy;
 import corosio;
-namespace s=shadowsocks;namespace io = ::corosio;
-using namespace std::chrono_literals;
-using Socket=io::local_stream_socket;
-struct State {bool done=false,ok=false;};
-auto read(s::detail::FrameReader<Socket>& reader,State& state,bool first) -> capy::task<> {
-    std::array<std::uint8_t,32> bytes{};
-    auto value=co_await reader.read(bytes,std::chrono::steady_clock::now()+(first ? 50ms : 1s),true);
-    state.ok=first ? !value && value.error()==s::detail::ReadError::timeout :
-        value && *value==3 && bytes[0]==1 && bytes[1]==2 && bytes[2]==3;
-    state.done=true;
+import net.socket_stream;
+import net.datagram_frame;
+import relay.module_loader;
+import relay.plugin;
+#include "support/shadowsocks_stream.hpp"
+
+namespace {
+    using namespace std::chrono_literals;
+    using namespace ss_test;
+
+    auto exercise(bool uring, bool first_record) -> bool {
+        auto context = corosio::make_io_context(uring);
+        Socket receiver(context), sender(context);
+        if (corosio::connect_pair(receiver, sender)) return false;
+        net::SocketByteStream carrier(receiver);
+        Pair pair(carrier, sender);
+        if (!pair.establish(context)) return false;
+        std::array<std::uint8_t, 3> payload{1, 2, 3};
+        auto encode = [&] {
+            auto& api = *pair.server_profile->stream;
+            std::vector<std::uint8_t> wire(payload.size() + api.headroom + api.tailroom);
+            std::size_t written = 0;
+            if (api.encode_into(pair.server.state(), payload.data(), payload.size(), wire.data(),
+                                wire.size(), &written, 0) != NX_READY) return std::vector<std::uint8_t>{};
+            wire.resize(written);
+            return wire;
+        };
+        auto send = [&](std::span<std::uint8_t const> bytes) {
+            return ::send(sender.native_handle(), bytes.data(), bytes.size(), MSG_NOSIGNAL) ==
+                   static_cast<ssize_t>(bytes.size());
+        };
+        auto read = [&](bool expect_timeout) {
+            bool done = false, ok = false;
+            auto task = [&] -> capy::task<> {
+                std::array<std::uint8_t,32> bytes{};
+                auto value = co_await pair.client.read(bytes, Time::now() + (expect_timeout ? 50ms : 1s), true);
+                ok = expect_timeout ? !value && value.error() == relay::plugin::read_timeout :
+                    value && *value == payload.size() && std::ranges::equal(payload, std::span{bytes}.first(*value));
+                done = true;
+            };
+            context.restart();
+            capy::run_async(context.get_executor())(task());
+            context.run_for(2s);
+            return done && ok;
+        };
+        if (!first_record) {
+            auto initial = encode();
+            if (initial.empty() || !send(initial) || !read(false)) return false;
+        }
+        auto wire = encode();
+        if (wire.size() < 7 || !send(std::span{wire}.first<6>()) || !read(true)) return false;
+        return send(std::span{wire}.subspan<6>()) && read(false);
+    }
 }
-auto exercise(bool uring) -> bool {
-    auto context=io::make_io_context(uring);Socket receiver(context),sender(context);
-    if(io::connect_pair(receiver,sender))return false;
-    std::array<std::uint8_t,16> psk{},salt{};
-    auto tx=s::SessionKey::derive(psk,salt),rx=s::SessionKey::derive(psk,salt);
-    if(!tx || !rx)return false;
-    auto enc=s::ChunkCipher::create(std::move(*tx),true),dec=s::ChunkCipher::create(std::move(*rx),false);
-    if(!enc || !dec)return false;
-    s::FrameEncoder writer(std::move(*enc));auto frame=writer.encode(std::array<std::uint8_t,3>{1,2,3});
-    if(!frame || frame->size()<7)return false;
-    s::detail::FrameReader reader(receiver,s::detail::StartedResponse{std::move(*dec),{},{}});
-    if(::send(sender.native_handle(),frame->data(),6,MSG_NOSIGNAL)!=6)return false;
-    State first;capy::run_async(context.get_executor())(read(reader,first,true));context.run_for(1s);
-    if(!first.done || !first.ok)return false;
-    if(::send(sender.native_handle(),frame->data()+6,frame->size()-6,MSG_NOSIGNAL)!=static_cast<ssize_t>(frame->size()-6))return false;
-    State second;capy::run_async(context.get_executor())(read(reader,second,false));context.restart();context.run_for(1s);
-    return second.done && second.ok;
+
+auto main() -> int {
+    for (bool initial : {false, true})
+        if (!exercise(false, initial) || (corosio::has_uring && !exercise(true, initial))) return 1;
+    std::println("SS initial and ordinary records resume after a partial read timeout");
 }
-auto main()->int {if(!exercise(false) || !exercise(true))return 1;std::println("SS frame partial read timeout and resume passed");}

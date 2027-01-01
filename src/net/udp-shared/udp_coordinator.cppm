@@ -1,11 +1,11 @@
-export module ss_udp.shared_coordinator;
+export module net.udp_runtime.shared_coordinator;
 import std;
 import relay;
 import dns.response_cache;
-export import ss_udp.shared_cache;
+export import net.udp_runtime.shared_cache;
 export import dns.shared_coordinator;
 
-export namespace shadowsocks::detail {
+export namespace net::udp_flow::detail {
     // The coordinator owns each query and its flight registrations; this
     // adapter returns its task directly without adding a coroutine frame.
     class UdpCoordinatedLookup {
@@ -191,7 +191,7 @@ export namespace relay::udp_runtime {
         bool optimistic_=false;
         std::chrono::milliseconds network_timeout_{std::chrono::seconds(5)};
     public:
-        using Lookup=shadowsocks::detail::UdpCoordinatedLookup;
+        using Lookup=net::udp_flow::detail::UdpCoordinatedLookup;
         [[nodiscard]] auto active() const noexcept -> bool { return group_.active(); }
         [[nodiscard]] auto bind(dns_shared::GroupSnapshot& owner,std::size_t group,std::size_t reader) -> bool {
             return group_.bind(owner,group,reader);

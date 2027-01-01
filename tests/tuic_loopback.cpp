@@ -1,12 +1,22 @@
+#include "../include/nexus/protocol_quic_profile.h"
+#include <cstring>
 import std;
+import quic.stream_output;
+import quic.native_memory;
+import relay.quic_application_buffer;
+import plugin.tuic.profile;
+import plugin.tuic.wire;
+import tls.schedule;
+import config;
+import relay;
+import relay.quic_application_profile;
+import relay.quic_application_gateway;
+import relay.quic_application_routes;
+import relay.quic_application_stream;
+import relay.quic_application_client;
+import relay.quic_application_channel;
+import relay.quic_application_host;
 import crypto;
-import tuic.wire;
-import tuic.stream_output;
-import tuic.application;
-import tuic.early_data;
-import tuic.client;
-import tuic.udp_inbox;
-import tuic.server;
 import quic.cid_registry;
 import quic.datagram_port;
 import tls.fingerprint;
@@ -14,9 +24,12 @@ import tls.server_credential;
 import capy;
 import corosio;
 
+#include "support/quic_application_fixture.hpp"
 namespace io = ::corosio;
 using Clock = std::chrono::steady_clock;
 
+#include "support/quic_echo.hpp"
+#include "support/tuic_port.hpp"
 #include "support/tuic_buffers.hpp"
 
 namespace {
@@ -63,46 +76,10 @@ namespace {
         return {std::istreambuf_iterator<char>(f), {}};
     }
 
-    struct ServerHooks {
-        capy::async_event ev;
-        std::deque<std::pair<quic::SessionHandle, tuic::StreamHandle>> tcp_accepts;
-        std::deque<std::pair<quic::SessionHandle, tuic::IncomingUdpPacket>> udp_rx;
-        std::vector<std::uint16_t> dissociations;
-        unsigned datagram_views = 0, stream_views = 0, reassembled = 0;
-        bool auth_seen = false;
-        void authenticated(quic::SessionHandle, std::size_t) { auth_seen = true; ev.set(); }
-        void connect_stream(quic::SessionHandle owner, tuic::StreamHandle stream, tuic::TargetAddress const&) {
-            tcp_accepts.emplace_back(owner, stream);
-            ev.set();
-        }
-        void udp_packet(quic::SessionHandle owner, tuic::IncomingUdpPacket pkt) {
-            ++reassembled;
-            udp_rx.emplace_back(owner, std::move(pkt));
-            ev.set();
-        }
-        void udp_packet_view(quic::SessionHandle owner, tuic::PacketView const& packet, bool over_stream) {
-            if (packet.header.frag_total != 1) return;
-            if (over_stream) ++stream_views;
-            else ++datagram_views;
-            // The echo queue outlives this callback.
-            udp_rx.emplace_back(owner, tuic::IncomingUdpPacket{packet.header.assoc_id, packet.header.destination,
-                {packet.payload.begin(),packet.payload.end()}, over_stream});
-            ev.set();
-        }
-        void udp_dissociate(quic::SessionHandle, std::uint16_t assoc) {
-            dissociations.push_back(assoc);
-            ev.set();
-        }
-        void transport_closed(quic::SessionHandle) noexcept { ev.set(); }
-        bool session_drained(quic::SessionHandle) const noexcept { return true; }
-        void session_destroyed(quic::SessionHandle) noexcept {}
-    };
 }
 
 auto main() -> int {
     if (!test_datagram_ring()) return 91;
-    if (!test_udp_inbox()) return 90;
-    if (!test_late_udp_replies()) return 92;
     if (int rc = test_tuic_lazy_buffers(); rc != 0) return rc;
     auto tmp = make_temp_files();
     if (!tmp) return 1;
@@ -112,82 +89,36 @@ auto main() -> int {
     ::crypto::cleanse(key);
     if (!cred) return 2;
 
-    auto uuid = tuic::parse_uuid("b7c2f3e8-1d44-4a5b-9e6c-0a1b2c3d4e5f");
-    if (!uuid) return 3;
-    std::array<tuic::UserCredential, 1> users{tuic::UserCredential{*uuid, "tuic-pass", "u1"}};
-    tuic::ClientTransportOptions srv_opts{};
+    if (!test_late_udp_replies(tmp->uuid_file,tmp->pass_file)) return 92;
     io::io_context ctx;
-    ServerHooks hooks;
-    tuic::Listener<ServerHooks> listener(ctx, *cred, users, srv_opts, hooks);
-    auto bound = listener.prepare(io::endpoint(io::ipv4_address::loopback(), 0));
+    qt::Echo echo(ctx);
+    relay::Server parent;
+    auto server = qt::server_profile(*cred,tmp->uuid_file,tmp->pass_file);
+    qt::Signals events(*server->binding);
+    qa::Host listener(parent,*server);
+    auto bound = listener.start({io::ipv4_address::loopback(),0},1);
     if (!bound) return 4;
-    listener.start();
-
-    bool stop_server = false;
-    auto echo_stream = [&](quic::SessionHandle owner, tuic::StreamHandle s) -> capy::task<> {
-        std::array<std::uint8_t, 512> buf{};
-        for (;;) {
-            auto* app = listener.app(owner);
-            if (!app) co_return;
-            auto n = app->read_stream(s, buf);
-            if (!n) co_return;
-            if (*n > 0) {
-                (void)app->send_stream(s, std::span(buf).first(*n));
-                listener.notify();
-                continue;
-            }
-            if (app->stream_eof(s)) {
-                (void)app->close_stream_write(s);
-                listener.notify();
-                co_return;
-            }
-            listener.changed().clear();
-            auto [ec] = co_await io::timeout(listener.changed().wait(), Clock::now() + std::chrono::seconds(3));
-            if (ec) co_return;
-        }
-    };
-
-    auto dispatch_server = [&]() -> capy::task<> {
-        while (!stop_server) {
-            while (!hooks.tcp_accepts.empty()) {
-                auto [owner, stream] = hooks.tcp_accepts.front();
-                hooks.tcp_accepts.pop_front();
-                capy::run_async(ctx.get_executor())(echo_stream(owner, stream));
-            }
-            while (!hooks.udp_rx.empty()) {
-                auto [owner, pkt] = std::move(hooks.udp_rx.front());
-                hooks.udp_rx.pop_front();
-                if (auto* app = listener.app(owner)) {
-                    (void)app->send_udp(pkt.assoc_id, pkt.destination, pkt.payload, pkt.over_stream);
-                    listener.notify();
-                }
-            }
-            hooks.ev.clear();
-            (void)co_await io::timeout(hooks.ev.wait(), Clock::now() + std::chrono::milliseconds(200));
-        }
-    };
+    io::endpoint peer{io::ipv4_address::loopback(),*bound};
 
     int result = 0;
+    bool complete{};
     auto run_clients = [&]() -> capy::task<> {
-        struct Shutdown { bool& s; ServerHooks& h; tuic::Listener<ServerHooks>& l;
-            ~Shutdown() { s = true; h.ev.set(); l.stop(); } } shutdown{stop_server, hooks, listener};
-        auto deadline = Clock::now() + std::chrono::seconds(6);
+        qt::Echo::Stop stop{echo};
+        auto deadline = Clock::now() + std::chrono::seconds(15);
 
         // 1. Standard TUIC v5 + uTLS Chrome (TCP stream + QUIC Datagram UDP + dissociate)
         {
-            auto prof = tuic::ClientProfile::load(
-                "localhost", tmp->cert_file, tmp->uuid_file, tmp->pass_file, 0x001d, false,
-                tuic::ClientTransportOptions{.cc = tuic::CongestionControl::bbr, .udp_over_stream = false},
-                tls::Fingerprint::chrome);
+            auto prof = qt::client_profile(tmp->cert_file,tmp->uuid_file,tmp->pass_file,tls::Fingerprint::chrome, R"(congestion-control "bbr")");
             if (!prof) { result = 10; co_return; }
-            tuic::Client<> client(ctx, **prof);
-            if (!client.start(*bound)) { result = 11; co_return; }
+            InboxProbe inbox(**prof);
+            qa::Client client(ctx, **prof);
+            if (!qt::start(client,peer)) { result = 11; co_return; }
             auto ops = [&]() -> capy::task<capy::results<>> {
-                struct Fin { tuic::Client<>& c; ~Fin() { c.finish(); } } fin{client};
+                qt::Finish fin{client};
                 if (!co_await client.ready(deadline)) { result = 12; co_return capy::results<>{}; }
 
-                tuic::TargetAddress tgt{tuic::AddressType::domain, "echo.local", {}, 9000};
-                auto ch = client.open_channel(tgt);
+                auto tgt = echo.tcp_peer;
+                auto ch = qt::tcp(client,tgt);
                 if (!ch) { result = 13; co_return capy::results<>{}; }
                 std::string_view tcp_msg = "hello-tuic-tcp";
                 if (!co_await (*ch)->send(as_u8(tcp_msg))) { result = 14; co_return capy::results<>{}; }
@@ -205,9 +136,9 @@ auto main() -> int {
                 // Exercise O(1) stream_user_data dispatch and slot reclamation across 8 concurrent + 4 reused streams.
                 for (int wave = 0; wave < 2; ++wave) {
                     int const count = wave == 0 ? 8 : 4;
-                    std::vector<std::shared_ptr<tuic::Client<>::Channel>> chans;
+                    std::vector<std::shared_ptr<qa::Client::Channel>> chans;
                     for (int i = 0; i < count; ++i) {
-                        auto c = client.open_channel(tgt);
+                        auto c = qt::tcp(client,tgt);
                         if (!c) { result = 26; co_return capy::results<>{}; }
                         chans.push_back(std::move(*c));
                     }
@@ -231,30 +162,29 @@ auto main() -> int {
                     }
                 }
 
+                if (!inbox.test(client)) { result = 90; co_return capy::results<>{}; }
+                auto flow = qt::udp(client);
                 std::string_view udp_msg = "hello-tuic-udp";
-                if (!client.send_udp(7, tgt, as_u8(udp_msg))) { result = 18; co_return capy::results<>{}; }
-                auto pkt = co_await client.wait_udp(deadline);
-                if (!pkt || pkt->assoc_id != 7 ||
-                    std::string_view(reinterpret_cast<char const*>(pkt->payload.data()), pkt->payload.size()) != udp_msg) {
-                    result = 19; co_return capy::results<>{};
+                if (!flow || !co_await qt::send(client,*flow,echo.udp_peer,as_u8(udp_msg),deadline)) {
+                    result = 18; co_return capy::results<>{};
                 }
-                if (!client.dissociate(7)) { result = 20; co_return capy::results<>{}; }
-                // Explicit IDs advance the same monotonic allocator used by
-                // pooled tunnels. Exhaustion must not invalidate active IDs.
-                if (client.send_udp(7, tgt, as_u8(udp_msg)) ||
-                    !client.send_udp(65534, tgt, as_u8(udp_msg)) || client.udp_ids_exhausted() ||
-                    client.open_udp() != 65535 || !client.udp_ids_exhausted() || client.open_udp() ||
-                    !client.send_udp(65535, tgt, as_u8(udp_msg))) {
-                    result = 38; co_return capy::results<>{};
+                auto pkt = co_await qt::receive(client,*flow,deadline);
+                if (!pkt || !std::ranges::equal(pkt->bytes,as_u8(udp_msg))) { result = 19; co_return capy::results<>{}; }
+                client.close_udp(*flow);
+                if (client.active(*flow) || qt::try_send(client,*flow,echo.udp_peer,as_u8(udp_msg)) != NX_QUIC_ERROR) {
+                    result = 20; co_return capy::results<>{};
                 }
-                for (auto id : {std::uint16_t{65534}, std::uint16_t{65535}}) {
-                    auto echo = co_await client.wait_udp(deadline, id);
-                    if (!echo || echo->assoc_id != id || !std::ranges::equal(echo->payload, as_u8(udp_msg))) {
+                auto one = qt::udp(client), two = qt::udp(client);
+                if (!one || !two || one->id == two->id || one->id == flow->id) { result = 38; co_return capy::results<>{}; }
+                for (auto id : {*one,*two})
+                    if (!co_await qt::send(client,id,echo.udp_peer,as_u8(udp_msg),deadline)) {
                         result = 39; co_return capy::results<>{};
                     }
-                }
-                if (!client.dissociate(65535) || client.open_udp() || !client.active()) {
-                    result = 40; co_return capy::results<>{};
+                for (auto id : {*two,*one}) {
+                    auto reply = co_await qt::receive(client,id,deadline);
+                    if (!reply || !std::ranges::equal(reply->bytes,as_u8(udp_msg))) {
+                        result = 40; co_return capy::results<>{};
+                    }
                 }
                 co_return capy::results<>{};
             };
@@ -264,33 +194,33 @@ auto main() -> int {
 
         // 2. UDP-over-stream mode + uTLS Safari
         {
-            auto prof = tuic::ClientProfile::load(
-                "localhost", tmp->cert_file, tmp->uuid_file, tmp->pass_file, 0x001d, false,
-                tuic::ClientTransportOptions{.udp_over_stream = true}, tls::Fingerprint::safari);
+            auto prof = qt::client_profile(tmp->cert_file,tmp->uuid_file,tmp->pass_file,tls::Fingerprint::safari, "udp-over-stream #true");
             if (!prof) { result = 21; co_return; }
-            tuic::Client<> client(ctx, **prof);
-            if (!client.start(*bound)) { result = 22; co_return; }
+            qa::Client client(ctx, **prof);
+            if (!qt::start(client,peer)) { result = 22; co_return; }
             auto ops = [&]() -> capy::task<capy::results<>> {
-                struct Fin { tuic::Client<>& c; ~Fin() { c.finish(); } } fin{client};
+                qt::Finish fin{client};
                 if (!co_await client.ready(deadline)) { result = 23; co_return capy::results<>{}; }
-                tuic::TargetAddress tgt{tuic::AddressType::domain, "echo.local", {}, 9001};
+                auto tgt = echo.udp_peer;
+                auto flow = qt::udp(client);
+                if (!flow) { result = 23; co_return capy::results<>{}; }
                 for (int round = 0; round < 70; ++round) {
                     std::string uos_msg = "hello-tuic-uos-" + std::to_string(round);
-                    if (!client.send_udp(9, tgt, as_u8(uos_msg))) { result = 24; co_return capy::results<>{}; }
-                    auto pkt = co_await client.wait_udp(deadline);
-                    if (!pkt || pkt->assoc_id != 9 || !pkt->over_stream ||
-                        std::string_view(reinterpret_cast<char const*>(pkt->payload.data()), pkt->payload.size()) != uos_msg) {
+                    if (!co_await qt::send(client,*flow,tgt,as_u8(uos_msg),deadline)) { result = 24; co_return capy::results<>{}; }
+                    auto pkt = co_await qt::receive(client,*flow,deadline);
+                    if (!pkt || !tuic_test::same(pkt->peer,tgt) ||
+                        std::string_view(reinterpret_cast<char const*>(pkt->bytes.data()), pkt->bytes.size()) != uos_msg) {
                         result = 25; co_return capy::results<>{};
                     }
                 }
-                auto const header = 10 + *tuic::encoded_address_size(tgt);
-                std::array<std::size_t, 6> sizes{0, 1201, 8192 - header, 8193 - header, 32768, 65535};
+                constexpr std::size_t header = 10 + 7;
+                std::array<std::size_t, 6> sizes{0, 1201, 8192 - header, 8193 - header, 32768, 65507};
                 for (auto size : sizes) {
                     std::vector<std::uint8_t> payload(size);
                     std::iota(payload.begin(), payload.end(), std::uint8_t{0});
-                    if (!client.send_udp(9, tgt, payload)) { result = 62; co_return capy::results<>{}; }
-                    auto pkt = co_await client.wait_udp(deadline, 9);
-                    if (!pkt || !pkt->over_stream || pkt->destination != tgt || pkt->payload != payload) {
+                    if (!co_await qt::send(client,*flow,tgt,payload,deadline)) { result = 62; co_return capy::results<>{}; }
+                    auto pkt = co_await qt::receive(client,*flow,deadline);
+                    if (!pkt || !tuic_test::same(pkt->peer,tgt) || pkt->bytes != payload) {
                         result = 63; co_return capy::results<>{};
                     }
                 }
@@ -300,24 +230,21 @@ auto main() -> int {
             if (result) co_return;
         }
 
-        // 3. Cold-connection multi-stream burst (> kTuicPreAuthMaxStreamsBidi = 4) using open_channel_wait.
+        // Open twelve parallel streams while waiting for post-authentication credit.
         {
-            auto prof = tuic::ClientProfile::load(
-                "localhost", tmp->cert_file, tmp->uuid_file, tmp->pass_file, 0x001d, false,
-                tuic::ClientTransportOptions{.cc = tuic::CongestionControl::bbr, .udp_over_stream = false},
-                tls::Fingerprint::native);
+            auto prof = qt::client_profile(tmp->cert_file,tmp->uuid_file,tmp->pass_file,tls::Fingerprint::native, R"(congestion-control "bbr")");
             if (!prof) { result = 31; co_return; }
-            tuic::Client<> client(ctx, **prof);
-            if (!client.start(*bound)) { result = 32; co_return; }
+            qa::Client client(ctx, **prof);
+            if (!qt::start(client,peer)) { result = 32; co_return; }
             auto ops = [&]() -> capy::task<capy::results<>> {
-                struct Fin { tuic::Client<>& c; ~Fin() { c.finish(); } } fin{client};
+                qt::Finish fin{client};
                 if (!co_await client.ready(deadline)) { result = 33; co_return capy::results<>{}; }
-                tuic::TargetAddress tgt{tuic::AddressType::domain, "echo.local", {}, 9002};
+                auto tgt = echo.tcp_peer;
                 constexpr int kBurst = 12;
-                std::vector<std::unique_ptr<tuic::Client<>::Channel>> chans;
+                std::vector<std::unique_ptr<qa::Client::Channel>> chans;
                 chans.reserve(kBurst);
                 for (int i = 0; i < kBurst; ++i) {
-                    auto c = co_await client.open_channel_wait(tgt, deadline);
+                    auto c = co_await qt::open_when_writable(client,tgt,deadline);
                     if (!c) { result = 34; co_return capy::results<>{}; }
                     chans.push_back(std::move(*c));
                 }
@@ -345,22 +272,12 @@ auto main() -> int {
             if (result) co_return;
         }
 
-        stop_server = true;
-        hooks.ev.set();
-        listener.stop();
+        complete = true;
     };
-
-    capy::run_async(ctx.get_executor())(listener.run());
-    capy::run_async(ctx.get_executor())(dispatch_server());
     capy::run_async(ctx.get_executor())(run_clients());
-    ctx.run_for(std::chrono::seconds(8));
-    stop_server = true;
-    hooks.ev.set();
+    ctx.run_for(std::chrono::seconds(20));
     listener.stop();
-    ctx.restart();
-    ctx.run_for(std::chrono::milliseconds(200));
     if (result != 0) return result;
-    if (!hooks.auth_seen) return 30;
-    if (!hooks.datagram_views || !hooks.stream_views || !hooks.reassembled) return 64;
+    if (!complete || events.authenticated != 3 || !listener.healthy()) return 30;
     std::println("TUIC v5 loopback (uTLS Chrome/Safari, BBR TCP echo, QUIC Datagram UDP, UDP-over-stream, dissociate) passed");
 }

@@ -9,9 +9,7 @@ import platform.byte_pool;
 import rules;
 import capy;
 import corosio;
-import xudp;
-import xudp.client_sessions;
-import xudp.client_io;
+import net.packet_channel;
 
 export namespace net::stream_datagrams {
     template<class Session,class Stream,class Resolver>
@@ -152,13 +150,10 @@ export namespace net::stream_datagrams {
                 slot.reader_active=true;
                 if (slot.client) {
                     while (!state.session.closed && !slot.rotating) {
-                        auto reply=co_await slot.client->read_borrowed();
+                        auto reply=co_await slot.client->read();
                         if (!reply) { if (!slot.rotating) state.session.close(); break; }
-                        if (reply->action==xudp::Incoming::ended) { if (reply->session==slot.id) slot.id=0; continue; }
-                        if (!reply->address || (reply->address->family!=xudp::Family::ipv4 && reply->address->family!=xudp::Family::ipv6)) { state.session.close(); break; }
-                        ProxyAddress source; source.family=reply->address->family==xudp::Family::ipv4 ? ProxyAddressFamily::ipv4 : ProxyAddressFamily::ipv6;
-                        source.length=reply->address->length; source.port=reply->address->port;
-                        std::copy_n(reply->address->bytes.begin(),source.length,source.bytes.begin());
+                        auto const& source = reply->address;
+                        if (source.family == ProxyAddressFamily::domain) { state.session.close(); break; }
                         auto sr=try_send_reply_sync(state,replies,source,reply->payload,true,slot.outbound);
                         if (sr==SyncReplyResult::failed || (sr==SyncReplyResult::need_async &&
                             !co_await send_reply(state,replies,source,reply->payload,Clock::now()+300s,true,slot.outbound))) {

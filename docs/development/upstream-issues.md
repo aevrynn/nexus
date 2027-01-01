@@ -21,7 +21,7 @@
 
 ### mcpp 构建工具
 
-CI 和发布流程使用 [mcpp 2026.12.27.3](https://github.com/mcpp-community/mcpp/releases/tag/v2026.12.27.3)，固定校验 OpenKal 包的 SHA-256。该版本按目标工具链生成宏与链接参数，并修复并发创建或回收缓存时的锁文件竞态。此前的 [Windows 长路径](https://github.com/mcpp-community/mcpp/pull/1150)、[盘符](https://github.com/mcpp-community/mcpp/issues/1115) 和 [可执行权限](https://github.com/mcpp-community/mcpp/issues/1113) 问题均已修复。
+CI 和发布流程使用 [mcpp 2026.12.31.1](https://github.com/mcpp-community/mcpp/releases/tag/v2026.12.31.1)，固定校验 OpenKal 包的 SHA-256。该版本修复了跨构建计划切换后复用过期产物的问题。项目通过 `source_cxxflag` 将外部插件加载宏限定到读取它们的两个编译单元。此前的 [Windows 长路径](https://github.com/mcpp-community/mcpp/pull/1150)、[盘符](https://github.com/mcpp-community/mcpp/issues/1115) 和 [可执行权限](https://github.com/mcpp-community/mcpp/issues/1113) 问题均已修复。
 
 ## 二、Clang + MSVC ABI（Windows）编译器上游缺陷跟踪
 

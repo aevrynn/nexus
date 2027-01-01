@@ -13,7 +13,8 @@ import tempfile
 from pathlib import Path
 from e2e_harness import (echo_pair, enter_test_network, exact, free_port, ip, isolated_network,
                          line, nexus_process, peer_network, process, tools_binary, wait_for_control_logs)
-from tun_dns_support import check_crash_recovery, check_kernel_bypass, check_metric_replacement, check_strict_dns
+from tun_dns_support import (check_crash_recovery, check_forwarded_replies, check_kernel_bypass,
+                             check_metric_replacement, check_strict_dns)
 from tun_resolved_support import check_resolved_restart
 from tun_udp_policy_support import check_quic_xudp, check_udp_policy
 
@@ -102,7 +103,7 @@ routing {{ final "manual"; }}
     print("Outbound group probe uses routed TUN's marked socket and executor")
 
 
-def run_strict_route(nexus_bin):
+def run_strict_route(nexus_bin, parent_namespace):
     with tempfile.TemporaryDirectory(prefix="nexus-tun-strict-") as tmp, peer_network() as (peer_pid, prefix):
         ip("link", "add", "nxphysical", "type", "veth", "peer", "name", "nxpeer")
         ip("link", "set", "nxpeer", "netns", str(peer_pid))
@@ -165,6 +166,7 @@ routing { final "direct"; }
             check_kernel_bypass(nexus_bin, root, config.read_text())
             assert rules()==saved_rules
             check_crash_recovery(nexus_bin, config)
+            check_forwarded_replies(nexus_bin, config, parent_namespace)
             check_group_probe(nexus_bin, root, prefix)
             key = root / "ss.key"
             key.write_text(base64.b64encode(os.urandom(16)).decode() + "\n")
@@ -483,9 +485,10 @@ if __name__ == "__main__":
     options = parser.parse_args()
     binary = str(Path(options.nexus_bin).resolve(strict=True))
     if "NEXUS_TEST_PARENT_NETNS" in os.environ:
+        parent_namespace = os.environ["NEXUS_TEST_PARENT_NETNS"]
         enter_test_network()
         if options.strict_inner:
-            run_strict_route(binary)
+            run_strict_route(binary, parent_namespace)
         else:
             run_netns_inner(binary, ordered=options.ordered, native_ss=options.native_ss)
     else:

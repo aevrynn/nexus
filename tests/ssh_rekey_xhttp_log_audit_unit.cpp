@@ -1,15 +1,19 @@
+#include "../include/nexus/protocol_multiplex.h"
 #include <cerrno>
 #include <cstdio>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 import std;
-import capy;
-import corosio;
 import crypto;
 import http2.client_types;
 import logging.sink;
-import ssh.session;
+import relay.plugin;
+import relay.module_loader;
+import encoding.base64;
+import plugin.ssh.wire;
+import plugin.ssh.keys;
+import plugin.ssh.cipher;
 import xhttp.client;
 #include "support/ssh_rekey_mock.hpp"
 
@@ -24,264 +28,149 @@ namespace {
         }
     }
 
-    auto spawn(corosio::io_context& io, capy::task<> t) -> void {
-        capy::run_async(io.get_executor(), []() noexcept {}, [](std::exception_ptr) noexcept {})(std::move(t));
-    }
-
-    // R8 P1-2A: Peer-initiated rekey switching cipher (ChaCha20 -> AES-256-GCM) with active channel
     auto test_ssh_peer_initiated_rekey() -> void {
-        corosio::io_context io;
-        Pipe c2s, s2c;
-        MemStream c_stream(s2c, c2s), s_stream(c2s, s2c);
-        auto host_key = make_ed25519_key(1);
-        ssh::Session<MemStream> session(c_stream);
-        MockSshServer server{s_stream};
-        auto dl = Clock::now() + std::chrono::seconds(5);
-        bool client_ok = false, server_ok = false;
-
-        spawn(io, [&]() -> capy::task<> {
-            auto cid = co_await server.handshake_and_open(host_key, dl);
-            if (!cid) co_return;
-            auto p1 = co_await server.recv_pkt(dl);
-            if (!p1 || (*p1)[0] != ssh::kMsgChannelData) co_return;
-            if (!co_await server.send_ch_data(*cid, "PONG1", dl)) co_return;
-            if (!co_await server.do_kex(false, std::nullopt, std::nullopt, "aes256-gcm@openssh.com", host_key, dl, true)) co_return;
-            if (server.inflight_before_kex != "AFTER-REKEY") {
-                auto p2 = co_await server.recv_pkt(dl);
-                if (!p2 || (*p2)[0] != ssh::kMsgChannelData) co_return;
-                ssh::Reader r{std::span(*p2).subspan(1)}; (void)r.u32();
-                auto d2 = r.text();
-                if (!d2 || *d2 != "AFTER-REKEY") co_return;
-            }
-            if (!co_await server.send_ch_data(*cid, "PONG2", dl)) co_return;
-            // Verify one more roundtrip guaranteed AFTER rekey completes on both sides
-            auto p3 = co_await server.recv_pkt(dl);
-            if (!p3 || (*p3)[0] != ssh::kMsgChannelData) co_return;
-            ssh::Reader r3{std::span(*p3).subspan(1)}; (void)r3.u32();
-            auto d3 = r3.text();
-            if (!d3 || *d3 != "POST-NEWKEYS") co_return;
-            if (!co_await server.send_ch_data(*cid, "PONG3", dl)) co_return;
-            server_ok = true;
-        }());
-        spawn(io, [&]() -> capy::task<> {
-            if (!co_await session.start_client(make_auth(host_key), dl)) { session.cancel(); co_return; }
-            spawn(io, [&]() -> capy::task<> { (void)co_await session.run(); }());
-            auto id = co_await session.open_direct_tcpip("127.0.0.1", 80, dl);
-            if (!id) { session.cancel(); co_return; }
-            {
-                ssh::Channel<MemStream> ch(session, *id);
-                if (!co_await send_str(ch, "PING1")) { session.cancel(); co_return; }
-                if (co_await read_str(ch, 5) != "PONG1") { session.cancel(); co_return; }
-                if (!co_await send_str(ch, "AFTER-REKEY")) { session.cancel(); co_return; }
-                if (co_await read_str(ch, 5) != "PONG2") { session.cancel(); co_return; }
-                if (!co_await send_str(ch, "POST-NEWKEYS")) { session.cancel(); co_return; }
-                if (co_await read_str(ch, 5) != "PONG3") { session.cancel(); co_return; }
-                client_ok = session.usable() && session.rekey_count() == 1;
-            }
-            session.cancel();
-        }());
-        io.run();
-        expect(client_ok && server_ok && server.rekeys_done == 1 && !server.saw_proto_violation,
-            "R8 P1-2A: peer-initiated SSH rekey preserves active forwarded channel across cipher change");
+        MockSshServer server;
+        server.handshake();
+        auto channel = server.open();
+        server.upload(channel, "PING1");
+        server.download(channel, "PONG1");
+        require(server.read(channel) == "PONG1", "first response");
+        require(server.exchange(aes256, false, false, true), "peer initiated cipher change");
+        server.upload(channel, "AFTER-REKEY");
+        server.download(channel, "PONG2");
+        require(server.read(channel) == "PONG2", "response after cipher change");
+        server.upload(channel, "POST-NEWKEYS");
+        server.download(channel, "PONG3");
+        require(server.read(channel) == "PONG3", "another packet after NEWKEYS");
+        server.cancel(channel);
+        (void)server.receive(Message::close);
     }
 
-    // R8 P1-2B: Local TX byte-threshold rekey (simulating 1 GiB) + in-flight server data before KEXINIT
-    auto test_ssh_local_tx_threshold_rekey() -> void {
-        corosio::io_context io;
-        Pipe c2s, s2c;
-        MemStream c_stream(s2c, c2s), s_stream(c2s, s2c);
-        auto host_key = make_ed25519_key(1);
-        ssh::Session<MemStream> session(c_stream);
-        MockSshServer server{s_stream};
-        auto dl = Clock::now() + std::chrono::seconds(5);
-        std::string server_got, client_got;
-        bool ok = false;
-
-        spawn(io, [&]() -> capy::task<> {
-            auto cid = co_await server.handshake_and_open(host_key, dl);
-            if (!cid) co_return;
-            while (server_got.size() < 900) {
-                auto p = co_await server.recv_pkt(dl);
-                if (!p || p->empty()) co_return;
-                if ((*p)[0] == ssh::kMsgKexInit) {
-                    if (!co_await server.send_ch_data(*cid, "INFLIGHT", dl)) co_return;
-                    if (!co_await server.do_kex(false, std::move(*p), std::nullopt, "chacha20-poly1305@openssh.com", host_key, dl)) co_return;
-                } else if ((*p)[0] == ssh::kMsgChannelData) {
-                    ssh::Reader r{std::span(*p).subspan(1)}; (void)r.u32();
-                    if (auto d = r.text()) {
-                        server_got.append(*d);
-                        if (!co_await server.send_ch_data(*cid, *d, dl)) co_return;
-                    }
-                }
+    auto test_ssh_local_rekey() -> void {
+        MockSshServer server;
+        server.handshake();
+        auto channel = server.open();
+        std::string sent, received;
+        for (int i = 0; i < 6; ++i) {
+            std::string chunk(150, static_cast<char>('A' + i));
+            server.upload(channel, chunk);
+            sent.append(chunk);
+            if (i % 2 == 0) {
+                server.tick();
+                require(server.poll().length != 0, "local KEXINIT pending");
+                server.upload(channel, "PAUSED", NX_WAIT);
+                server.download(channel, "INFLIGHT");
+                require(server.exchange(chacha), "repeated local rekey");
+                require(server.read(channel) == "INFLIGHT", "preserve in-flight peer data");
             }
-        }());
-        spawn(io, [&]() -> capy::task<> {
-            if (!co_await session.start_client(make_auth(host_key), dl)) { session.cancel(); co_return; }
-            session.set_rekey_limits(256);
-            spawn(io, [&]() -> capy::task<> { (void)co_await session.run(); }());
-            auto id = co_await session.open_direct_tcpip("example.com", 443, dl);
-            if (!id) { session.cancel(); co_return; }
-            {
-                ssh::Channel<MemStream> ch(session, *id);
-                std::string chunk(150, 'X');
-                for (int i = 0; i < 6; ++i) {
-                    chunk[0] = static_cast<char>('A' + i);
-                    if (!co_await send_str(ch, chunk)) { session.cancel(); co_return; }
-                }
-                std::array<std::uint8_t, 256> rbuf{};
-                while (true) {
-                    auto r = co_await ch.read(rbuf);
-                    if (!r || *r == 0) break;
-                    client_got.append(reinterpret_cast<char const*>(rbuf.data()), *r);
-                    std::size_t expected = 900 + static_cast<std::size_t>(server.rekeys_done) * 8;
-                    if (client_got.size() >= expected && server.rekeys_done >= 2) break;
-                }
-                ok = session.usable() && session.rekey_count() >= 2 && server_got.size() == 900 &&
-                     client_got.contains("INFLIGHT");
-            }
-            session.cancel();
-        }());
-        io.run();
-        expect(ok && !server.saw_proto_violation,
-            "R8 P1-2B: local TX byte-threshold triggers multiple in-place rekeys without dropping channel");
+            server.download(channel, chunk);
+            received.append(server.read(channel));
+        }
+        require(sent == received && received.size() == 900, "all application data survives repeated rekey");
+        server.cancel(channel);
     }
 
-    // R8 P1-2C/D/E: Simultaneous rekey + GLOBAL_REQUEST deferral, RX-only threshold, high seqno & pin check
     auto test_ssh_simultaneous_rx_and_security() -> void {
-        // 1) Simultaneous rekey + deferred GLOBAL_REQUEST failure
         {
-            corosio::io_context io;
-            Pipe c2s, s2c;
-            MemStream c_stream(s2c, c2s), s_stream(c2s, s2c);
-            auto host_key = make_ed25519_key(1);
-            ssh::Session<MemStream> session(c_stream);
-            MockSshServer server{s_stream};
-            auto dl = Clock::now() + std::chrono::seconds(5);
-            bool ok = false;
-
-            spawn(io, [&]() -> capy::task<> {
-                auto cid = co_await server.handshake_and_open(host_key, dl);
-                if (!cid) co_return;
-                auto p1 = co_await server.recv_pkt(dl);
-                if (!p1 || (*p1)[0] != ssh::kMsgChannelData) co_return;
-                ssh::Writer gr; gr.byte(ssh::kMsgGlobalRequest).string("keepalive@openssh.com").boolean(true);
-                if (!co_await server.send_pkt(gr.buf, dl)) co_return;
-                auto is_pkt = server.make_kexinit("aes128-gcm@openssh.com", false);
-                if (!co_await server.send_pkt(is_pkt, dl)) co_return;
-                auto ic_pkt = co_await server.recv_pkt(dl);
-                if (!ic_pkt || (*ic_pkt)[0] != ssh::kMsgKexInit) co_return;
-                if (!co_await server.do_kex(false, std::move(*ic_pkt), std::move(is_pkt), "aes128-gcm@openssh.com", host_key, dl)) co_return;
-                bool got_data2 = false;
-                while (!got_data2 || server.request_failures_seen == 0) {
-                    auto p = co_await server.recv_pkt(dl);
-                    if (!p || p->empty()) co_return;
-                    if ((*p)[0] == ssh::kMsgRequestFailure) ++server.request_failures_seen;
-                    else if ((*p)[0] == ssh::kMsgChannelData) {
-                        got_data2 = true;
-                        if (!co_await server.send_ch_data(*cid, "SIMUL-OK", dl)) co_return;
-                    }
-                }
-            }());
-            spawn(io, [&]() -> capy::task<> {
-                if (!co_await session.start_client(make_auth(host_key), dl)) { session.cancel(); co_return; }
-                session.set_rekey_limits(350);
-                spawn(io, [&]() -> capy::task<> { (void)co_await session.run(); }());
-                auto id = co_await session.open_direct_tcpip("127.0.0.1", 8080, dl);
-                if (!id) { session.cancel(); co_return; }
-                {
-                    ssh::Channel<MemStream> ch(session, *id);
-                    if (!co_await send_str(ch, std::string(180, 'S'))) { session.cancel(); co_return; }
-                    if (!co_await send_str(ch, std::string(180, 'T'))) { session.cancel(); co_return; }
-                    ok = (co_await read_str(ch, 8) == "SIMUL-OK") && session.usable() && session.rekey_count() == 1;
-                }
-                session.cancel();
-            }());
-            io.run();
-            expect(ok && server.rekeys_done == 1 && server.request_failures_seen == 1 && !server.saw_proto_violation,
-                "R8 P1-2C: simultaneous rekey + deferred GLOBAL_REQUEST failure without deadlock");
+            MockSshServer server;
+            server.handshake();
+            auto channel = server.open();
+            server.upload(channel, std::string(180, 'S'));
+            server.tick();
+            require(server.poll().length != 0, "local exchange started");
+            Writer request;
+            server.send(request.message(Message::global_request).string("keepalive@openssh.com").byte(1));
+            require(server.exchange(aes128), "simultaneous exchange");
+            auto failure = server.receive(Message::failure);
+            require(failure.size() == 1 && !server.poll().length, "one deferred GLOBAL_REQUEST failure");
+            server.upload(channel, std::string(180, 'T'));
+            server.download(channel, "SIMUL-OK");
+            require(server.read(channel) == "SIMUL-OK", "simultaneous rekey completes");
+            server.cancel(channel);
         }
-
-        // 2) Local RX byte-threshold rekey (download-only)
         {
-            corosio::io_context io;
-            Pipe c2s, s2c;
-            MemStream c_stream(s2c, c2s), s_stream(c2s, s2c);
-            auto host_key = make_ed25519_key(1);
-            ssh::Session<MemStream> session(c_stream);
-            MockSshServer server{s_stream};
-            auto dl = Clock::now() + std::chrono::seconds(5);
-            bool ok = false;
-
-            spawn(io, [&]() -> capy::task<> {
-                auto cid = co_await server.handshake_and_open(host_key, dl);
-                if (!cid) co_return;
-                if (!co_await server.send_ch_data(*cid, std::string(300, 'D'), dl)) co_return;
-                auto ic = co_await server.recv_pkt(dl);
-                if (!ic || (*ic)[0] != ssh::kMsgKexInit) co_return;
-                if (!co_await server.do_kex(false, std::move(*ic), std::nullopt, "chacha20-poly1305@openssh.com", host_key, dl)) co_return;
-                (void)co_await server.send_ch_data(*cid, "AFTER-RX", dl);
-            }());
-            spawn(io, [&]() -> capy::task<> {
-                if (!co_await session.start_client(make_auth(host_key), dl)) { session.cancel(); co_return; }
-                session.set_rekey_limits(200);
-                spawn(io, [&]() -> capy::task<> { (void)co_await session.run(); }());
-                auto id = co_await session.open_direct_tcpip("127.0.0.1", 8081, dl);
-                if (!id) { session.cancel(); co_return; }
-                {
-                    ssh::Channel<MemStream> ch(session, *id);
-                    auto got = co_await read_str(ch, 308);
-                    ok = (got == std::string(300, 'D') + "AFTER-RX") && session.usable() && session.rekey_count() >= 1;
-                }
-                session.cancel();
-            }());
-            io.run();
-            expect(ok && server.rekeys_done >= 1, "R8 P1-2D: RX-only byte threshold triggers in-place rekey cleanly");
+            MockSshServer server;
+            server.handshake();
+            auto channel = server.open();
+            require(server.exchange(aes256), "start a fresh key epoch without data");
+            require(server.poll().wake_ms == UINT64_MAX, "no rekey timer on unused keys");
+            auto body = std::string(300, 'D');
+            server.download(channel, body);
+            server.tick();
+            require(server.poll().length && server.exchange(chacha), "download-only rekey");
+            server.download(channel, "AFTER-RX");
+            require(server.read(channel) == body + "AFTER-RX", "queued bytes survive RX rekey");
+            server.cancel(channel);
         }
-
-        // 3) PacketCipher high seqno (>= 2^30) works after rekey + wrong host-key pin on rekey rejected
         {
-            ssh::PacketCipher enc, dec;
-            std::array<std::uint8_t, 64> key{}; key.fill(0x5a);
-            expect(enc.activate(ssh::CipherKind::chacha20_poly1305, key, {}) &&
-                   dec.activate(ssh::CipherKind::chacha20_poly1305, key, {}), "R8 P1-2E: activate cipher");
-            std::array<std::uint8_t, 5> msg{1, 2, 3, 4, 5};
-            constexpr std::uint32_t kHighSeq = (1u << 30) + 42u;
-            auto wire = enc.encrypt(kHighSeq, msg);
-            expect(wire.has_value(), "R8 P1-2E: monotonic seqno >= 2^30 succeeds after rekey");
-            if (wire) {
-                auto hdr = std::span<std::uint8_t const, 4>(wire->data(), 4);
-                auto len = dec.decrypt_length(kHighSeq, hdr);
-                auto plain = len ? dec.decrypt_body(kHighSeq, hdr, std::span(*wire).subspan(4)) : std::unexpected(std::string("len"));
-                expect(plain && std::ranges::equal(*plain, msg), "R8 P1-2E: decrypt high seqno roundtrip");
-            }
-
-            corosio::io_context io;
-            Pipe c2s, s2c;
-            MemStream c_stream(s2c, c2s), s_stream(c2s, s2c);
-            auto good_key = make_ed25519_key(1), bad_key = make_ed25519_key(2);
-            ssh::Session<MemStream> session(c_stream);
-            MockSshServer server{s_stream};
-            auto dl = Clock::now() + std::chrono::seconds(5);
-            bool rejected = false;
-            spawn(io, [&]() -> capy::task<> {
-                auto cid = co_await server.handshake_and_open(good_key, dl);
-                if (!cid) co_return;
-                (void)co_await server.do_kex(false, std::nullopt, std::nullopt, "chacha20-poly1305@openssh.com", bad_key, dl);
-            }());
-            spawn(io, [&]() -> capy::task<> {
-                if (!co_await session.start_client(make_auth(good_key), dl)) { session.cancel(); co_return; }
-                spawn(io, [&]() -> capy::task<> { (void)co_await session.run(); }());
-                auto id = co_await session.open_direct_tcpip("127.0.0.1", 8082, dl);
-                if (!id) { session.cancel(); co_return; }
-                ssh::Channel<MemStream> ch(session, *id);
-                std::array<std::uint8_t, 8> buf{};
-                auto r = co_await ch.read(buf);
-                rejected = !r.has_value() && !session.usable() && session.rekey_count() == 0;
-                session.cancel();
-            }());
-            io.run();
-            expect(rejected, "R8 P1-2E: unpinned host key during rekey is rejected and closes session");
+            MockSshServer server;
+            server.handshake();
+            auto channel = server.open();
+            require(!server.exchange(chacha, false, true), "reject unpinned host key on rekey");
+            server.cancel(channel);
         }
+        {
+            MockSshServer server;
+            server.handshake();
+            auto channel = server.open();
+            server.tick();
+            require(server.poll().length && server.timeout(), "abandon stalled rekey at its deadline");
+            server.cancel(channel);
+        }
+    }
+
+    auto test_ssh_channels() -> void {
+        MockSshServer server(30000);
+        server.handshake();
+        auto first = server.open(7, 0);
+        auto second = server.open(9);
+        server.upload(first, "blocked", NX_WAIT);
+        server.upload(second, "independent");
+        std::array<Byte, 3> buffer;
+        nx_multiplex_reader attached{buffer.data(), buffer.size(), 0};
+        server.attach(second, &attached);
+        server.download(second, "pending");
+        server.attach(second, nullptr);
+        require(attached.filled == buffer.size() && std::ranges::equal(buffer, ssh::bytes_of("pen")) &&
+                server.read(second) == "ding", "deliver a direct prefix and queue the remainder");
+        for (auto left = ssh::window_adjust - 7; left;) {
+            auto size = std::min(left, ssh::max_chunk);
+            std::string chunk(size, 'x');
+            server.download(second, chunk);
+            require(server.read(second, size) == chunk, "drain channel window");
+            left -= size;
+            if (left) require(!server.poll().length, "defer credit until enough bytes are consumed");
+        }
+        auto credit = server.receive(Message::adjust);
+        Reader adjustment{Bytes(credit).subspan(1)};
+        require(adjustment.u32() == second.peer && adjustment.u32() == ssh::window_adjust && adjustment.empty(),
+                "direct and buffered reads return the exact window credit");
+        Writer window;
+        server.send(window.message(Message::adjust).u32(first.id).u32(7));
+        server.upload(first, "resumed");
+        server.finish(first);
+        server.upload(first, "late", -1);
+        server.download(first, "tail");
+        Writer eof;
+        server.send(eof.message(Message::eof).u32(first.id));
+        require(server.read(first) == "tail" && server.read(first).empty(), "half-close preserves reads");
+        (void)server.receive(Message::close);
+        server.cancel(first);
+        Writer close;
+        server.send(close.message(Message::close).u32(first.id));
+        require(!server.poll().length, "mutual close retires channel");
+        auto replacement = server.open(10);
+        require(first.id != replacement.id && first.id % ssh::max_channels == replacement.id % ssh::max_channels,
+                "reuse storage but retire the original wire ID");
+        server.download(first, "stale");
+        server.download(replacement, "fresh");
+        require(server.read(replacement) == "fresh", "drop stale channel fragments");
+        server.tick();
+        auto heartbeat = server.receive(Message::global_request);
+        Reader request{Bytes(heartbeat).subspan(1)};
+        require(request.text() == "keepalive@openssh.com" && request.byte() == 1, "periodic keepalive");
+        server.cancel(second);
+        server.cancel(replacement);
     }
 
     // R8 P2-1: XHTTP stream-up colliding upload/download stream IDs & tickets
@@ -431,9 +320,14 @@ namespace {
 }
 
 auto main() -> int {
-    test_ssh_peer_initiated_rekey();
-    test_ssh_local_tx_threshold_rekey();
-    test_ssh_simultaneous_rx_and_security();
+    try {
+        test_ssh_peer_initiated_rekey();
+        test_ssh_local_rekey();
+        test_ssh_simultaneous_rx_and_security();
+        test_ssh_channels();
+    } catch (std::exception const& error) {
+        expect(false, error.what());
+    }
     test_xhttp_stream_up_ticket_release();
     test_windows_log_rotation_safety();
     if (failures) {

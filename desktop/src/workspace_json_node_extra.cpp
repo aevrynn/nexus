@@ -101,6 +101,7 @@ namespace desktop::ws_codec {
             {"snell_version", e.snell_version}, {"snell_mode", e.snell_mode},
             {"snell_obfs", e.snell_obfs}, {"snell_obfs_host", e.snell_obfs_host},
             {"snell_obfs_uri", e.snell_obfs_uri}, {"snell_userkey", e.snell_userkey},
+            {"snell_reuse", e.snell_reuse}, {"snell_udp", e.snell_udp},
             {"shadowtls_strict_tls13", e.shadowtls_strict_tls13},
             {"ssh_host_key_sha256", json_from_string_vec(e.ssh_host_key_sha256)},
             {"ssh_private_key_passphrase", e.ssh_private_key_passphrase},
@@ -181,6 +182,8 @@ namespace desktop::ws_codec {
         e.snell_obfs_host = json_as_string(field("snell_obfs_host"));
         e.snell_obfs_uri = json_as_string(field("snell_obfs_uri"));
         e.snell_userkey = json_as_string(field("snell_userkey"));
+        e.snell_reuse = json_as_bool(field("snell_reuse"));
+        e.snell_udp = json_as_bool(field("snell_udp"), true);
         e.shadowtls_strict_tls13 = json_as_bool(field("shadowtls_strict_tls13"), true);
         e.ssh_host_key_sha256 = json_as_string_vec(field("ssh_host_key_sha256"));
         e.ssh_private_key_passphrase = json_as_string(field("ssh_private_key_passphrase"));

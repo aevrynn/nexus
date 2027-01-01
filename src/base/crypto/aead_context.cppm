@@ -20,33 +20,56 @@ export namespace crypto {
             }
             return nullptr;
         }
-        static auto overlaps(std::span<std::uint8_t> output,std::span<std::uint8_t const> input) noexcept -> bool {
+        static auto overlaps(std::span<std::uint8_t const> output,std::span<std::uint8_t const> input) noexcept -> bool {
             if (output.empty() || input.empty()) return false;
             auto first=reinterpret_cast<std::uintptr_t>(output.data()),second=reinterpret_cast<std::uintptr_t>(input.data());
             return first<=second ? second-first<output.size() : first-second<input.size();
         }
-        auto apply(bool encrypt,std::span<std::uint8_t> output,std::span<std::uint8_t const> nonce,
-            std::span<std::uint8_t const> input,std::span<std::uint8_t const> aad) const noexcept -> std::expected<std::size_t,Error> {
+        enum class Operation { seal, open, seal_detached, open_detached };
+        template<Operation op>
+        auto apply(std::span<std::uint8_t> output,std::span<std::uint8_t const> nonce,
+            std::span<std::uint8_t const> input,std::span<std::uint8_t const> aad,
+            std::span<std::conditional_t<op==Operation::seal_detached,std::uint8_t,std::uint8_t const>> tag={})
+            const noexcept -> std::expected<std::size_t,Error> {
             using namespace boringssl;
             if (!valid_) return std::unexpected(Error::invalid_state);
             if (nonce.size()!=EVP_AEAD_nonce_length(context_.aead)) return std::unexpected(Error::invalid_nonce);
-            if ((!encrypt && input.size()<16) || (encrypt && input.size()>std::numeric_limits<std::size_t>::max()-16))
-                return std::unexpected(Error::invalid_length);
-            auto size=encrypt ? input.size()+16 : input.size()-16;
+            auto size=input.size();
+            if constexpr (op==Operation::seal) {
+                if (size>std::numeric_limits<std::size_t>::max()-16) return std::unexpected(Error::invalid_length);
+                size+=16;
+            } else if constexpr (op==Operation::open) {
+                if (size<16) return std::unexpected(Error::invalid_length);
+                size-=16;
+            }
             if (output.size()<size) return std::unexpected(Error::invalid_length);
             auto destination=output.first(size);
+            if constexpr (op==Operation::seal_detached || op==Operation::open_detached) {
+                if (tag.size()!=16 || overlaps(tag,input) || overlaps(tag,nonce) || overlaps(tag,aad) || overlaps(tag,destination))
+                    return std::unexpected(Error::invalid_length);
+            }
             if ((destination.data()!=input.data() && overlaps(destination,input)) || overlaps(destination,nonce) || overlaps(destination,aad))
                 return std::unexpected(Error::invalid_length);
             std::uint8_t empty=0;
             auto* bytes=destination.empty() ? &empty : destination.data();
-            std::size_t written=0;
-            auto success=encrypt ? EVP_AEAD_CTX_seal(&context_,bytes,&written,size,nonce.data(),nonce.size(),input.data(),input.size(),aad.data(),aad.size()) :
-                EVP_AEAD_CTX_open(&context_,bytes,&written,size,nonce.data(),nonce.size(),input.data(),input.size(),aad.data(),aad.size());
+            std::size_t written=size;
+            int success;
+            if constexpr (op==Operation::seal)
+                success=EVP_AEAD_CTX_seal(&context_,bytes,&written,size,nonce.data(),nonce.size(),input.data(),input.size(),aad.data(),aad.size());
+            else if constexpr (op==Operation::open)
+                success=EVP_AEAD_CTX_open(&context_,bytes,&written,size,nonce.data(),nonce.size(),input.data(),input.size(),aad.data(),aad.size());
+            else if constexpr (op==Operation::seal_detached) {
+                std::size_t tag_size=0;
+                success=EVP_AEAD_CTX_seal_scatter(&context_,bytes,tag.data(),&tag_size,tag.size(),
+                    nonce.data(),nonce.size(),input.data(),input.size(),nullptr,0,aad.data(),aad.size()) && tag_size==tag.size();
+                if (!success) cleanse(tag);
+            } else success=EVP_AEAD_CTX_open_gather(&context_,bytes,nonce.data(),nonce.size(),input.data(),input.size(),
+                tag.data(),tag.size(),aad.data(),aad.size());
             if (!success || written!=size) {
                 cleanse(destination);
                 auto const err=ERR_peek_last_error();
                 ERR_clear_error();
-                if (!encrypt && is_bad_decrypt(err)) return std::unexpected(Error::authentication_failed);
+                if ((op==Operation::open || op==Operation::open_detached) && is_bad_decrypt(err)) return std::unexpected(Error::authentication_failed);
                 return std::unexpected(Error::backend_failure);
             }
             return written;
@@ -80,11 +103,21 @@ export namespace crypto {
         // Nonces and usage limits belong to the protocol owner.
         auto seal_to(std::span<std::uint8_t> output,std::span<std::uint8_t const> nonce,std::span<std::uint8_t const> plaintext,
             std::span<std::uint8_t const> aad={}) const noexcept -> std::expected<std::size_t,Error> {
-            return apply(true,output,nonce,plaintext,aad);
+            return apply<Operation::seal>(output,nonce,plaintext,aad);
         }
         auto open_to(std::span<std::uint8_t> output,std::span<std::uint8_t const> nonce,std::span<std::uint8_t const> ciphertext,
             std::span<std::uint8_t const> aad={}) const noexcept -> std::expected<std::size_t,Error> {
-            return apply(false,output,nonce,ciphertext,aad);
+            return apply<Operation::open>(output,nonce,ciphertext,aad);
+        }
+        auto seal_detached_to(std::span<std::uint8_t> output,std::span<std::uint8_t const> nonce,
+            std::span<std::uint8_t const> plaintext,std::span<std::uint8_t> tag,
+            std::span<std::uint8_t const> aad={}) const noexcept -> std::expected<std::size_t,Error> {
+            return apply<Operation::seal_detached>(output,nonce,plaintext,aad,tag);
+        }
+        auto open_detached_to(std::span<std::uint8_t> output,std::span<std::uint8_t const> nonce,
+            std::span<std::uint8_t const> ciphertext,std::span<std::uint8_t const> tag,
+            std::span<std::uint8_t const> aad={}) const noexcept -> std::expected<std::size_t,Error> {
+            return apply<Operation::open_detached>(output,nonce,ciphertext,aad,tag);
         }
         auto seal_scatter_to(std::span<std::uint8_t> output,std::span<std::uint8_t const> nonce,
             std::span<std::uint8_t const> plaintext,std::span<std::uint8_t const> extra_plaintext,

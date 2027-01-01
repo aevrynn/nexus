@@ -1,61 +1,30 @@
 package org.nexus.android.bridge.core
 
 import android.content.Context
-import android.content.pm.ApplicationInfo
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
-import java.io.FileNotFoundException
 import org.nexus.android.bridge.ignoreFailure
 
-data class CoreValidationResult(val ok: Boolean, val output: String)
-
 /**
- * Manages the native aarch64-linux-android Nexus sidecar binary packaged in nativeLibraryDir/libnxp.so.
+ * Manages the native aarch64-linux-android Nexus sidecar binary packaged in nativeLibraryDir/libnxd.so.
  * Android 10+ W^X requires execution directly from nativeLibraryDir with useLegacyPackaging = true.
  */
-class CoreProcessSupervisor(
-    private val context: Context,
-    private val nativeLibDirOverride: File? = null,
-) {
+class CoreProcessSupervisor(private val context: Context) {
     private class Child(val process: Process) {
         val exited = CompletableDeferred<Int>()
     }
 
     @Volatile private var child: Child? = null
 
-    fun binaryFile(): File = File(nativeLibDirOverride?.absolutePath ?: context.applicationInfo.nativeLibraryDir, "libnxp.so")
+    private fun nativeDirectory(): File = File(context.applicationInfo.nativeLibraryDir)
 
     fun hasExecutableBinary(): Boolean = runCatching {
-        val bin = binaryFile()
+        val bin = nativeDirectory().resolve(CoreArtifactVerifier.EXECUTABLE)
         bin.isFile && bin.canExecute()
     }.getOrDefault(false)
 
     fun isRunning(): Boolean = child?.process?.isAlive == true
-
-    private fun verifyCoreBinary(bin: File): CoreValidationResult? {
-        if (!bin.isFile || !bin.canExecute()) {
-            return CoreValidationResult(false, "Missing executable core binary")
-        }
-        val isDebuggable = runCatching {
-            (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
-        }.getOrDefault(false)
-        val expectedSha = try {
-            context.assets.open(SHA256_ASSET_NAME).bufferedReader(Charsets.UTF_8).use { it.readText() }
-        } catch (_: FileNotFoundException) {
-            if (!isDebuggable && nativeLibDirOverride == null) {
-                return CoreValidationResult(false, "Missing core checksum asset: $SHA256_ASSET_NAME")
-            }
-            null
-        } catch (err: Throwable) {
-            return CoreValidationResult(
-                false,
-                "Failed to read core checksum asset: ${err.message ?: err.javaClass.simpleName}",
-            )
-        }
-        val check = CoreArtifactVerifier.verifyCoreBinary(bin, expectedSha, requireArm64Elf = true)
-        return if (check.valid) null else CoreValidationResult(false, "Core integrity check failed: ${check.reason}")
-    }
 
     @Synchronized
     fun start(
@@ -68,10 +37,12 @@ class CoreProcessSupervisor(
         onExit: ((Int) -> Unit)? = null,
     ): Boolean {
         if (isRunning()) return true
-        val bin = binaryFile()
-        val verifyErr = verifyCoreBinary(bin)
-        if (verifyErr != null) {
-            onLogLine?.invoke("[error] core: ${verifyErr.output}")
+        val bin = try {
+            val manifest = context.assets.open(CoreArtifactVerifier.MANIFEST)
+                .bufferedReader(Charsets.UTF_8).use { it.readText() }
+            CoreArtifactVerifier.verifyBundle(nativeDirectory(), manifest)
+        } catch (err: Exception) {
+            onLogLine?.invoke("[error] nxd integrity check failed: ${err.message ?: err.javaClass.simpleName}")
             return false
         }
 
@@ -89,8 +60,11 @@ class CoreProcessSupervisor(
         val builder = ProcessBuilder(cmd)
             .directory(workingDir)
             .redirectErrorStream(true)
-        if (tunFdSocket != null) {
-            builder.environment()["NEXUS_TUN_FD_SOCK"] = tunFdSocket.absolutePath
+        builder.environment().apply {
+            remove("LD_PRELOAD")
+            remove("LD_LIBRARY_PATH")
+            if (tunFdSocket != null) put("NEXUS_TUN_FD_SOCK", tunFdSocket.absolutePath)
+            else remove("NEXUS_TUN_FD_SOCK")
         }
         val proc = runCatching { builder.start() }.getOrNull() ?: return false
         val started = Child(proc)
@@ -118,7 +92,7 @@ class CoreProcessSupervisor(
             if (unexpected) {
                 onExit?.invoke(exitCode)
             }
-        }, "nxp-log").apply {
+        }, "nxd-log").apply {
             isDaemon = true
             start()
         }
@@ -137,9 +111,5 @@ class CoreProcessSupervisor(
             stopping.process.destroyForcibly()
             withTimeoutOrNull(1_000L) { stopping.exited.await() }
         }
-    }
-
-    companion object {
-        private const val SHA256_ASSET_NAME = "nxp.sha256"
     }
 }

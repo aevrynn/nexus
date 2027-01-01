@@ -3,6 +3,8 @@ import std;
 import grpc.session;
 import grpc.headers;
 import grpc.stream;
+import grpc.stream_operations;
+import net.unified_stream;
 import grpc.multiplex;
 import grpc.multiplex_channel;
 import tls.connector;
@@ -17,8 +19,9 @@ export namespace grpc {
             static auto close_deadline() noexcept {return Clock::now()+std::chrono::seconds(10);}
             static auto convert(Failure failure) noexcept -> Error {
                 if (failure.error==grpc::Error::state) return Error::state;
-                return failure.error==grpc::Error::transport || failure.error==grpc::Error::timeout ||
-                    failure.error==grpc::Error::canceled ? Error::io : Error::protocol;
+                if (failure.error == grpc::Error::timeout) return Error::timeout;
+                return failure.error == grpc::Error::transport ||
+                    failure.error == grpc::Error::canceled ? Error::io : Error::protocol;
             }
         };
     }
@@ -129,3 +132,8 @@ export namespace grpc {
         }
     };
 }
+
+// Pooled and stand-alone gRPC connections share the same stream operations.
+using UnifiedGrpcChannel = grpc::MultiplexChannel<tls::detail::ByteStream<net::UnifiedStreamSocket>,
+                                                 grpc::detail::ByteStreamReadPolicy>;
+template class grpc::detail::StreamOperations<UnifiedGrpcChannel::Stream, grpc::detail::ByteStreamReadPolicy>;

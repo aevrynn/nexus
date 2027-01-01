@@ -70,7 +70,7 @@ namespace config {
 
     // Parse owned configuration values. The transport compiles and validates
     // the complete HTTP wire profile before any listener is opened.
-    auto parse_httpupgrade_transport(glaze::KdlNode const& node) -> std::expected<HttpUpgradeTransport,std::string> {
+    [[gnu::cold, clang::minsize]] auto parse_httpupgrade_transport(glaze::KdlNode const& node) -> std::expected<HttpUpgradeTransport,std::string> {
         auto text=[](auto const& value) -> std::string const* {
             return value.tag ? nullptr : std::get_if<std::string>(&value.data);
         };
@@ -113,7 +113,7 @@ namespace config {
                 result.path=value; path_seen=true;
             } else if (field.name=="early-data-header-name" && result.websocket && !ed_hdr_seen && valid_ws_early_header(value)) {
                 result.early_data_header_name=value; ed_hdr_seen=true;
-            } else return std::unexpected("unsupported or duplicate HTTPUpgrade field: "+field.name);
+            } else return kdl::error("unsupported or duplicate HTTPUpgrade field: ", field.name);
         }
         if (result.websocket) {
             std::optional<std::uint32_t> query_ed;

@@ -4,16 +4,20 @@
 #include <cerrno>
 #include <boost/corosio/backend.hpp>
 import std;
-import xudp;
-import xudp.server_io;
-import xudp.server_activity_wait;
-import xudp.server_direct;
-import xudp.server_sessions;
+import net.datagram_frame;
+import net.packet_channel;
+import plugin.vless.wire;
+import plugin.vless.datagram;
+import plugin.vless.association;
 import net.udp_socket;
 import rules;
 import capy;
 import corosio;
-namespace x=xudp; namespace io = ::corosio;
+import net.packet_ports;
+import net.packet_server;
+import net.packet_activity;
+#include "xudp_fixture.hpp"
+namespace x=xudp_fixture; namespace io = ::corosio;
 using Bytes=std::vector<std::uint8_t>; using namespace std::chrono_literals;
 struct Stream {
     Bytes input,output; std::size_t offset=0,chunk=1; bool canceled=false,wait_write=false,write_entered=false; capy::async_event write_gate;
@@ -34,9 +38,9 @@ struct Resolver {
     auto resolve(x::Address const&) -> capy::task<std::expected<std::vector<net::UdpEndpoint>,int>> { ++calls; if (!candidate) co_return std::unexpected(1); co_return std::vector{*candidate}; }
     auto cancel() noexcept -> void { canceled=true; }
 };
-using Server=x::ServerIo<Stream,Resolver>;
+using Server=net::channel::ServerIo<Stream,Resolver>;
 struct ActiveResolver : Resolver { io::io_context& context; };
-auto execute(x::ServerIo<Stream,ActiveResolver>& server,Stream& stream,int fd,bool domain,bool& ok) -> capy::task<> {
+auto execute(net::channel::ServerIo<Stream,ActiveResolver>& server,Stream& stream,int fd,bool domain,bool& ok) -> capy::task<> {
     if (!co_await server.read_one()) co_return;
     std::array<std::uint8_t,32> data{}; sockaddr_storage source{}; socklen_t length=sizeof(source);
     auto n=::recvfrom(fd,data.data(),data.size(),0,reinterpret_cast<sockaddr*>(&source),&length);
@@ -56,12 +60,12 @@ auto execute(x::ServerIo<Stream,ActiveResolver>& server,Stream& stream,int fd,bo
         auto result=co_await (round==2 ? server.poll_ready(300s,stop) : server.poll_one());
         if (!result || *result!=(round!=2)) co_return;
         auto parsed=x::parse(stream.output);
-        if (parsed.status!=x::Status::ready || parsed.frame.session!=(round==1 ? 65535 : 1) || parsed.frame.kind!=x::Kind::data ||
-            parsed.frame.address.has_value()==domain || !std::ranges::equal(parsed.frame.payload,std::string_view("reply"))) co_return;
+        if (!parsed || parsed->packet.id!=(round==1 ? 65535 : 1) || parsed->packet.kind!=x::Kind::data ||
+            parsed->address().has_value()==domain || !std::ranges::equal(parsed->payload,std::string_view("reply"))) co_return;
         if (round==2) {
-            auto again=x::parse(std::span(stream.output).subspan(parsed.consumed));
-            if (again.status!=x::Status::ready || again.frame.session!=1 || again.frame.kind!=x::Kind::data ||
-                !std::ranges::equal(again.frame.payload,std::string_view("again"))) co_return;
+            auto again=x::parse(std::span(stream.output).subspan(parsed->consumed));
+            if (!again || again->packet.id!=1 || again->packet.kind!=x::Kind::data ||
+                !std::ranges::equal(again->payload,std::string_view("again"))) co_return;
         }
     }
     auto consumed=stream.output.size();
@@ -70,12 +74,12 @@ auto execute(x::ServerIo<Stream,ActiveResolver>& server,Stream& stream,int fd,bo
     stream.write_entered=false;
     if (!co_await server.read_until_closed(stream.write_entered) || !stream.write_entered) co_return;
     auto tail=x::parse(std::span(stream.output).subspan(consumed));
-    if (tail.status!=x::Status::ready || tail.frame.session!=99 || tail.frame.kind!=x::Kind::end ||
-        consumed+tail.consumed!=stream.output.size()) co_return;
+    if (!tail || tail->packet.id!=99 || tail->packet.kind!=x::Kind::end ||
+        consumed+tail->consumed!=stream.output.size()) co_return;
     consumed=stream.output.size();
     if (!co_await server.read_one()) co_return;
     auto last=x::parse(std::span(stream.output).subspan(consumed));
-    ok=last.status==x::Status::ready && last.frame.session==100 && last.frame.kind==x::Kind::end;
+    ok=last && last->packet.id==100 && last->packet.kind==x::Kind::end;
 }
 auto run(int family,std::size_t chunk,bool domain) -> bool {
     int fd=::socket(family,SOCK_DGRAM|SOCK_CLOEXEC,0); if (fd<0) return false;
@@ -98,7 +102,7 @@ auto run(int family,std::size_t chunk,bool domain) -> bool {
     auto policy=::rules::RouteProgram::compile_policy(std::span<::rules::ProgramRule const>{},0,3); if (!policy) return false;
     io::io_context context(io::epoll);
     ActiveResolver resolver{{},context}; resolver.candidate=candidate;
-    x::ServerIo<Stream,ActiveResolver> server(stream,resolver,*policy,2); bool ok=false;
+    net::channel::ServerIo<Stream,ActiveResolver> server(stream,resolver,xudp_fixture::transport(),nullptr,*policy,2); bool ok=false;
     capy::run_async(context.get_executor())(execute(server,stream,fd,domain,ok)); (void)context.run_for(2s); return context.stopped() && ok && resolver.calls==2*int(domain);
 }
 auto read_step(Server& server,bool& done,bool& ok) -> capy::task<> { auto result=co_await server.read_one(); ok=bool(result); done=true; }
@@ -114,7 +118,7 @@ auto blocked_write(bool cancel) -> bool {
         auto wire=x::encode(frame); if (!wire) return false; stream.input.insert(stream.input.end(),wire->begin(),wire->end());
     }
     auto policy=::rules::RouteProgram::compile_policy(std::span<::rules::ProgramRule const>{},0,3); if (!policy) return false;
-    Resolver resolver; Server server(stream,resolver,*policy,2); io::io_context context(io::epoll);
+    Resolver resolver; Server server(stream,resolver,xudp_fixture::transport(),nullptr,*policy,2); io::io_context context(io::epoll);
     bool done=false,ok=false; capy::run_async(context.get_executor())(read_step(server,done,ok)); (void)context.run_for(1s);
     if (!done || !ok) return false;
     sockaddr_storage source{}; socklen_t source_len=sizeof(source); std::array<char,2> buffer{};
@@ -132,7 +136,7 @@ auto blocked_write(bool cancel) -> bool {
 auto resolve_failure_step(Server& server,Stream& stream,bool& ok) -> capy::task<> {
     if (!co_await server.read_one()) co_return;
     auto response=x::parse(stream.output);
-    ok=response.status==x::Status::ready && response.frame.kind==x::Kind::end && response.frame.session==1 && response.frame.error;
+    ok=response && response->packet.kind==x::Kind::end && response->packet.id==1 && response->packet.failed;
 }
 auto resolve_failure() -> bool {
     x::Address domain; domain.family=x::Family::domain; domain.length=11; domain.port=53;
@@ -140,18 +144,18 @@ auto resolve_failure() -> bool {
     Bytes payload{1}; auto wire=x::encode(x::Frame{1,x::Kind::open,true,false,domain,{},payload}); if (!wire) return false;
     Stream stream; stream.input=*wire; Resolver resolver;
     auto policy=::rules::RouteProgram::compile_policy(std::span<::rules::ProgramRule const>{},0,3); if (!policy) return false;
-    Server server(stream,resolver,*policy,2); io::io_context context(io::epoll); bool ok=false;
+    Server server(stream,resolver,xudp_fixture::transport(),nullptr,*policy,2); io::io_context context(io::epoll); bool ok=false;
     capy::run_async(context.get_executor())(resolve_failure_step(server,stream,ok)); (void)context.run_for(1s);
     return context.stopped() && ok && resolver.calls==1 && !stream.canceled;
 }
 auto reject_then_new_step(Server& server,Stream& stream,int target,bool& ok) -> capy::task<> {
     if (!co_await server.read_one()) co_return;
     auto end=x::parse(stream.output);
-    if (end.status!=x::Status::ready || end.frame.session!=1 || end.frame.kind!=x::Kind::end || !end.frame.error) co_return;
+    if (!end || end->packet.id!=1 || end->packet.kind!=x::Kind::end || !end->packet.failed) co_return;
     if (!co_await server.read_one()) co_return;
     std::array<std::uint8_t,8> buffer{};
     auto n=::recv(target,buffer.data(),buffer.size(),MSG_DONTWAIT);
-    ok=n==1 && buffer[0]==42 && stream.output.size()==end.consumed;
+    ok=n==1 && buffer[0]==42 && stream.output.size()==end->consumed;
 }
 auto reject_then_new() -> bool {
     int fd=::socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0); if (fd<0) return false;
@@ -166,7 +170,7 @@ auto reject_then_new() -> bool {
     }
     ::rules::RuleSet rules{{{"ip-cidr","127.0.0.2/32",{}}}};
     auto policy=::rules::RouteProgram::compile_policy(std::array{::rules::ProgramRule{rules,{::rules::ProgramActionKind::route,1}}},0,2); if (!policy) return false;
-    Resolver resolver; Server server(stream,resolver,*policy,2); io::io_context context(io::epoll); bool ok=false;
+    Resolver resolver; Server server(stream,resolver,xudp_fixture::transport(),nullptr,*policy,2); io::io_context context(io::epoll); bool ok=false;
     capy::run_async(context.get_executor())(reject_then_new_step(server,stream,fd,ok)); (void)context.run_for(1s);
     return context.stopped() && ok;
 }
@@ -180,7 +184,7 @@ struct WaitingResolver {
     }
     auto cancel() noexcept -> void { canceled=true; gate.set(); }
 };
-using WaitingServer=x::ServerIo<Stream,WaitingResolver>;
+using WaitingServer=net::channel::ServerIo<Stream,WaitingResolver>;
 auto waiting_read(WaitingServer& server,bool& done,bool& failed) -> capy::task<> {
     auto result=co_await server.read_one(); failed=!result; done=true;
 }
@@ -191,7 +195,7 @@ auto cancel_resolve() -> bool {
     Stream stream; stream.input=*wire; WaitingResolver resolver;
     net::UdpEndpoint candidate{4,{},53}; candidate.address[0]=127; candidate.address[3]=1; resolver.candidate=candidate;
     auto policy=::rules::RouteProgram::compile_policy(std::span<::rules::ProgramRule const>{},0,3); if (!policy) return false;
-    WaitingServer server(stream,resolver,*policy,2); io::io_context context(io::epoll); bool done=false,failed=false;
+    WaitingServer server(stream,resolver,xudp_fixture::transport(),nullptr,*policy,2); io::io_context context(io::epoll); bool done=false,failed=false;
     capy::run_async(context.get_executor())(waiting_read(server,done,failed)); (void)context.run_for(30ms);
     if (!resolver.entered || done) { server.cancel(); return false; }
     server.cancel(); context.restart(); (void)context.run_for(1s);
@@ -208,26 +212,27 @@ auto expire_during_resolve() -> bool {
     Stream stream; stream.input=*wire; WaitingResolver resolver;
     net::UdpEndpoint candidate{4,{},53}; candidate.address[0]=127; candidate.address[3]=1; resolver.candidate=candidate;
     auto policy=::rules::RouteProgram::compile_policy(std::span<::rules::ProgramRule const>{},0,3); if (!policy) return false;
-    WaitingServer server(stream,resolver,*policy,2); io::io_context context(io::epoll); bool done=false,failed=false,expired=false,ok=false;
+    WaitingServer server(stream,resolver,xudp_fixture::transport(),nullptr,*policy,2); io::io_context context(io::epoll); bool done=false,failed=false,expired=false,ok=false;
     capy::run_async(context.get_executor())(waiting_read(server,done,failed)); (void)context.run_for(30ms);
     if (!resolver.entered || done) { server.cancel(); return false; }
     capy::run_async(context.get_executor())(expire_resolve_step(server,expired,ok)); context.restart(); (void)context.run_for(30ms);
     if (!expired || !ok || done) { server.cancel(); return false; }
     resolver.gate.set(); context.restart(); (void)context.run_for(1s);
     auto end=x::parse(stream.output);
-    return context.stopped() && done && !failed && end.status==x::Status::ready && end.frame.kind==x::Kind::end && !end.frame.error && end.consumed==stream.output.size();
+    return context.stopped() && done && !failed && end && end->packet.kind==x::Kind::end && !end->packet.failed && end->consumed==stream.output.size();
 }
-struct BackpressuredDirect : x::ServerDirect {
+struct BackpressuredDirect : net::channel::ServerDirect {
     using ServerDirect::ServerDirect;
     static inline int attempts=0, failures=0;
-    auto send(x::ServerToken token,x::Address const& target,net::UdpEndpoint candidate,std::span<std::uint8_t const> payload)
-        -> std::expected<void,x::ServerDirectFailure> {
+    auto send(net::channel::ServerToken token,x::Address const& target,net::UdpEndpoint candidate,std::span<std::uint8_t const> payload,
+              net::channel::ServerDirect::Protection* protect)
+        -> std::expected<void,net::channel::ServerDirectFailure> {
         ++attempts;
-        if (attempts<=failures) return std::unexpected(x::ServerDirectFailure{std::make_error_code(std::errc::resource_unavailable_try_again)});
-        return ServerDirect::send(token,target,candidate,payload);
+        if (attempts<=failures) return std::unexpected(net::channel::ServerDirectFailure{std::make_error_code(std::errc::resource_unavailable_try_again)});
+        return ServerDirect::send(token,target,candidate,payload,protect);
     }
 };
-using BackpressureServer=x::ServerIo<Stream,Resolver,BackpressuredDirect>;
+using BackpressureServer=net::channel::ServerIo<Stream,Resolver,BackpressuredDirect>;
 auto backpressure_read(BackpressureServer& server,bool& done,bool& ok) -> capy::task<> {
     auto result=co_await server.read_one(); ok=bool(result); done=true;
 }
@@ -240,14 +245,14 @@ auto backpressure(int mode) -> bool {
     Bytes data{1,2}; auto wire=x::encode(x::Frame{1,x::Kind::open,true,false,target,{},data}); if (!wire) return false;
     Stream stream; stream.input=*wire; Resolver resolver;
     auto policy=::rules::RouteProgram::compile_policy(std::span<::rules::ProgramRule const>{},0,3); if (!policy) return false;
-    BackpressureServer server(stream,resolver,*policy,2); io::io_context context(io::epoll); bool done=false,ok=false;
+    BackpressureServer server(stream,resolver,xudp_fixture::transport(),nullptr,*policy,2); io::io_context context(io::epoll); bool done=false,ok=false;
     BackpressuredDirect::attempts=0; BackpressuredDirect::failures=mode?1000:2;
     capy::run_async(context.get_executor())(backpressure_read(server,done,ok)); (void)context.run_for(mode==1?2ms:2s);
     if (mode==1) { if (done || !BackpressuredDirect::attempts) return false; server.cancel(); context.restart(); (void)context.run_for(1s); }
     std::array<std::uint8_t,8> received{}; auto n=::recv(fd,received.data(),received.size(),MSG_DONTWAIT);
     if (!context.stopped() || !done) return false;
     if (mode==1) return !ok && n<0;
-    if (mode==2) { auto end=x::parse(stream.output); return ok && n<0 && BackpressuredDirect::attempts==101 && end.status==x::Status::ready && end.frame.kind==x::Kind::end && end.frame.error; }
+    if (mode==2) { auto end=x::parse(stream.output); return ok && n<0 && BackpressuredDirect::attempts==101 && end && end->packet.kind==x::Kind::end && end->packet.failed; }
     return ok && BackpressuredDirect::attempts==3 && n==2 && received[0]==1 && received[1]==2;
 }
 struct SocketStream {
@@ -265,7 +270,7 @@ struct SocketStream {
     }
     auto cancel() noexcept -> void { socket.cancel(); }
 };
-using SocketServer=x::ServerIo<SocketStream,Resolver>;
+using SocketServer=net::channel::ServerIo<SocketStream,Resolver>;
 auto socket_read(SocketServer& server,bool& done,bool& ok) -> capy::task<> { auto result=co_await server.read_one(); ok=bool(result); done=true; }
 auto socket_poll(SocketServer& server,bool& done,bool& ok) -> capy::task<> { auto result=co_await server.poll_one(); ok=result && !*result; done=true; }
 auto fill(int fd) -> std::optional<std::size_t> {
@@ -295,7 +300,7 @@ template<class Backend> auto socket_backpressure(Backend backend,bool cancel) ->
     Bytes payload{1}; auto frame=x::encode(x::Frame{99,x::Kind::data,true,false,{}, {},payload}); if (!frame) return false;
     if (::send(peer.native_handle(),frame->data(),frame->size(),MSG_NOSIGNAL)!=static_cast<ssize_t>(frame->size())) return false;
     auto policy=::rules::RouteProgram::compile_policy(std::span<::rules::ProgramRule const>{},0,3); if (!policy) return false;
-    SocketStream stream{server_socket}; Resolver resolver; SocketServer server(stream,resolver,*policy,2);
+    SocketStream stream{server_socket}; Resolver resolver; SocketServer server(stream,resolver,xudp_fixture::transport(),nullptr,*policy,2);
     bool read_done=false,read_ok=false,poll_done=false,poll_ok=false;
     capy::run_async(context.get_executor())(socket_read(server,read_done,read_ok));
     (void)context.run_for(30ms);
@@ -311,24 +316,24 @@ template<class Backend> auto socket_backpressure(Backend backend,bool cancel) ->
     if (cancel) return n<0 && (errno==EAGAIN || errno==EWOULDBLOCK);
     if (n<=0) return false;
     auto response=x::parse(std::span(output).first(static_cast<std::size_t>(n)));
-    return response.status==x::Status::ready && response.frame.session==99 && response.frame.kind==x::Kind::end;
+    return response && response->packet.id==99 && response->packet.kind==x::Kind::end;
 }
 struct CloseState {
     void* context=nullptr;
     void (*notify)(void*) noexcept=nullptr;
-    std::optional<x::ServerToken> token;
+    std::optional<net::channel::ServerToken> token;
     int scans=0;
 };
-struct Accounting : x::NoServerAccounting {
+struct Accounting : net::channel::NoServerAccounting {
     CloseState* state;
     auto set_close_wake(void* context,void (*notify)(void*) noexcept) noexcept -> void {
         state->context=context; state->notify=notify;
     }
-    auto opened(x::ServerToken token,x::Address const&) -> bool { state->token=token; return true; }
-    auto close_requested() noexcept -> std::optional<x::ServerToken> { ++state->scans; return state->token; }
-    auto retired(x::ServerToken) noexcept -> void { state->token.reset(); }
+    auto opened(net::channel::ServerToken token,x::Address const&) -> bool { state->token=token; return true; }
+    auto close_requested() noexcept -> std::optional<net::channel::ServerToken> { ++state->scans; return state->token; }
+    auto retired(net::channel::ServerToken) noexcept -> void { state->token.reset(); }
 };
-using Tracked=x::ServerIo<Stream,ActiveResolver,x::ServerDirect,Accounting>;
+using Tracked=net::channel::ServerIo<Stream,ActiveResolver,net::channel::ServerDirect,Accounting>;
 auto close_steps(Tracked& server,Stream& stream,CloseState& state,bool& ok) -> capy::task<> {
     if (!co_await server.read_one() || !state.token || !state.notify) co_return;
     auto initial=co_await server.poll_one();
@@ -342,8 +347,8 @@ auto close_steps(Tracked& server,Stream& stream,CloseState& state,bool& ok) -> c
 #endif
     auto closed=co_await server.poll_one();
     auto parsed=x::parse(stream.output);
-    ok=closed && *closed && state.scans==1 && !state.token && parsed.status==x::Status::ready &&
-       parsed.frame.kind==x::Kind::end && parsed.frame.session==42;
+    ok=closed && *closed && state.scans==1 && !state.token && parsed &&
+       parsed->packet.kind==x::Kind::end && parsed->packet.id==42;
 }
 auto close_wake() -> bool {
     auto policy=::rules::RouteProgram::compile_policy(std::span<::rules::ProgramRule const>{},0,3);
@@ -353,13 +358,13 @@ auto close_wake() -> bool {
     Stream stream; stream.input.assign(wire->begin(),wire->end());
     io::io_context context(io::epoll); ActiveResolver resolver{{},context};
     CloseState state; bool ok=false;
-    Tracked server(stream,resolver,*policy,2,65535,nullptr,{},nullptr,Accounting{{},&state});
+    Tracked server(stream,resolver,xudp_fixture::transport(),nullptr,*policy,2,nullptr,{},nullptr,Accounting{{},&state});
     capy::run_async(context.get_executor())(close_steps(server,stream,state,ok));
     (void)context.run_for(2s);
     return context.stopped() && ok;
 }
 #if defined(__linux__)
-auto signal_rounds(x::detail::ServerActivityWait& wake,bool& done) -> capy::task<> {
+auto signal_rounds(net::channel::detail::ServerActivityWait& wake,bool& done) -> capy::task<> {
     bool closed=false;
     for (int round=0;round<4;++round) {
         for (int i=0;i<256;++i) wake.signal();
@@ -369,7 +374,7 @@ auto signal_rounds(x::detail::ServerActivityWait& wake,bool& done) -> capy::task
 }
 auto repeated_wake() -> bool {
     io::io_context context(io::epoll);
-    x::detail::ServerActivityWait wake;
+    net::channel::detail::ServerActivityWait wake;
     if (!wake.prepare(context)) return false;
     bool done=false;
     capy::run_async(context.get_executor())(signal_rounds(wake,done));

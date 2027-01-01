@@ -1,0 +1,130 @@
+# Edit this file, then run python3 scripts/generate-protocol-manifest.py.
+# Commit all outputs together. Ordinary builds use the checked-in files.
+#
+# A module key is the source directory basename and the installed library ID.
+# feature belongs to src/protocols/mcpp.toml. Type roles list root mcpp.toml
+# features, any of which enables that role. Types retain their display order.
+# A selector picks a named descriptor in the module. Omitting it uses the root.
+# Runtime requirements belong to the descriptors, never to this manifest.
+
+[host]
+# Reserve the full KDL vocabulary even when some features are disabled.
+reserved = [
+    "plugin", "library", "libraries", "reference", "default", "inbound", "outbound", "endpoint",
+    "interface", "mark", "network-type", "network-strategy", "auto-detect-interface",
+]
+prefixes = ["default-"]
+inbound = ["socks5", "mixed", "http", "fixed-tcp", "fixed-udp", "redirect", "tproxy", "tun"]
+outbound = ["direct", "block", "socks5", "http-connect", "selector", "fallback", "url-test", "load-balance"]
+endpoint = []
+service = ["memory-watchdog", "ssmapi", "sni-demux", "acme", "reverse-tunnel", "bridge"]
+
+[module.snell]
+family = "proxy"
+feature = "snell"
+platforms = ["linux", "android", "windows"]
+dependencies = ["argon2"]
+type.snell = { inbound = "snell", outbound = "snell" }
+
+[module.shadowtls]
+family = "proxy"
+feature = "shadowtls"
+platforms = ["linux", "android", "windows"]
+type.shadowtls = { inbound = "shadowtls-proxy", outbound = "shadowtls-proxy" }
+
+[module.ssh]
+family = "proxy"
+feature = "ssh"
+platforms = ["linux", "android", "windows"]
+dependencies = ["boringssl-crypto"]
+type.ssh = { outbound = "ssh" }
+
+[module.tor]
+family = "service"
+feature = "tor"
+platforms = ["linux"]
+# The service creates its own outbound. There is no standalone KDL outbound.
+type.tor = { outbound = "tor", service = "tor", implicit = ["outbound"] }
+
+[module.derp]
+family = "service"
+feature = "derp-server"
+platforms = ["linux"]
+dependencies = ["plugin.sdk.box", "plugin.sdk.stun"]
+type.derp-server = { service = "derp-server" }
+
+[module.openconnect]
+family = "vpn"
+feature = "openconnect"
+platforms = ["linux", "android"]
+type.openconnect = { endpoint = "openconnect" }
+
+[module.wireguard]
+family = "vpn"
+feature = "wireguard"
+platforms = ["linux", "android", "windows"]
+type.wireguard = { endpoint = "wireguard-outbound" }
+
+[module.tailscale]
+family = "vpn"
+feature = "tailscale"
+platforms = ["linux"]
+dependencies = ["plugin.sdk.box", "plugin.sdk.stun", "beman-inplace-vector"]
+type.tailscale = { endpoint = "tailscale-outbound" }
+
+[module.openvpn]
+family = "vpn"
+feature = "openvpn"
+platforms = ["linux", "android"]
+type.openvpn-client = { endpoint = "openvpn" }
+type.openvpn-server = { endpoint = "openvpn" }
+
+[module.masque]
+family = "vpn"
+feature = "masque-core"
+platforms = ["linux", "android", "windows"]
+type.masque-client = { selector = "masque-client", endpoint = "masque-ip-endpoint" }
+type.masque-server = { selector = "masque-server", endpoint = "masque-ip-server" }
+type.masque = { inbound = "masque-cli", outbound = "masque-outbound" }
+
+[module.vless]
+family = "proxy"
+feature = "vless-client"
+platforms = ["linux", "android", "windows"]
+type.vless = { inbound = "vless", outbound = ["vless", "vless-client"] }
+
+[module.trojan]
+family = "proxy"
+feature = "trojan"
+platforms = ["linux", "android", "windows"]
+type.trojan = { inbound = "trojan", outbound = ["trojan", "trojan-client"] }
+
+[module.anytls]
+family = "proxy"
+feature = "anytls"
+platforms = ["linux", "android", "windows"]
+type.anytls = { inbound = "anytls", outbound = ["anytls", "anytls-client"] }
+
+[module.naive]
+family = "proxy"
+feature = "naive-client"
+platforms = ["linux", "android", "windows"]
+type.naive = { inbound = "naive", outbound = ["naive", "naive-client"] }
+
+[module.tuic]
+family = "proxy"
+feature = "tuic-core"
+platforms = ["linux", "android", "windows"]
+type.tuic = { inbound = "tuic", outbound = ["tuic", "tuic-client"] }
+
+[module.hysteria2]
+family = "proxy"
+feature = "hysteria2-core"
+platforms = ["linux", "android", "windows"]
+type.hysteria2 = { inbound = "hy2-cli", outbound = ["hy2-cli", "hy2-client"] }
+
+[module.shadowsocks]
+family = "proxy"
+feature = "ss2022-client"
+platforms = ["linux", "android", "windows"]
+type.shadowsocks = { inbound = "ss2022", outbound = ["ss2022", "ss2022-client"] }

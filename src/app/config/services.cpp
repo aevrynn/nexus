@@ -44,7 +44,7 @@ namespace config {
             auto p = property(n, key);
             if (!p) return false;
             auto v = integer(*p);
-            if (!v) return error(std::string(key) + " must be an unsigned integer");
+            if (!v) return error(key, " must be an unsigned integer");
             out = *v;
             return true;
         }
@@ -53,7 +53,7 @@ namespace config {
             auto p = property(n, key);
             if (!p) return false;
             auto v = string(*p);
-            if (!v || v->empty()) return error(std::string(key) + " must be a non-empty string");
+            if (!v || v->empty()) return error(key, " must be a non-empty string");
             out = *v;
             return true;
         }
@@ -61,7 +61,7 @@ namespace config {
         auto opt_bool_prop(g::KdlNode const& n, std::string_view key, bool& out) -> std::expected<bool, std::string> {
             auto p = property(n, key);
             if (!p) return false;
-            if (p->tag || !std::holds_alternative<bool>(p->data)) return error(std::string(key) + " must be a boolean");
+            if (p->tag || !std::holds_alternative<bool>(p->data)) return error(key, " must be a boolean");
             out = std::get<bool>(p->data);
             return true;
         }
@@ -75,12 +75,12 @@ namespace config {
         for (auto [key, target] : {std::pair{"soft-mb", &cfg.soft_mb}, std::pair{"hard-mb", &cfg.hard_mb},
                  std::pair{"emergency-mb", &cfg.emergency_mb}}) {
             auto seen = opt_u64_prop(node, key, *target);
-            if (!seen) return std::unexpected(seen.error());
+            if (!seen) return std::unexpected(std::move(seen.error()));
             if (*seen) { if (*target == 0) return error("watchdog MiB threshold must be > 0"); ++expected; }
         }
         std::uint64_t cd = cfg.cooldown_ms;
         auto cd_seen = opt_u64_prop(node, "cooldown-ms", cd);
-        if (!cd_seen) return std::unexpected(cd_seen.error());
+        if (!cd_seen) return std::unexpected(std::move(cd_seen.error()));
         if (*cd_seen) {
             if (cd < 100 || cd > 600000) return error("watchdog cooldown-ms must be 100..600000");
             cfg.cooldown_ms = static_cast<std::uint32_t>(cd);
@@ -91,25 +91,25 @@ namespace config {
         return cfg;
     }
 
-    auto parse_plugin_spec(Node const&, std::optional<PluginSpec>&) -> std::expected<void, std::string>;
-    [[gnu::cold]] auto parse_services_node(g::KdlNode const& node, ServicesConfig& out) -> std::expected<void, std::string> {
+    auto parse_plugin_spec(Node&, std::optional<PluginSpec>&) -> std::expected<void, std::string>;
+    [[gnu::cold, clang::minsize]] auto parse_services_node(g::KdlNode& node, ServicesConfig& out) -> std::expected<void, std::string> {
         if (node.tag || !node.arguments.empty() || !node.properties.empty())
             return error("services node takes no arguments or properties");
-        for (auto const& child : node.children) {
+        for (auto& child : node.children) {
             if (child.name == "plugin") {
                 auto name = argument(child);
-                if (!name || !valid_name(*name) || !child.properties.empty() ||
+                if (!name || !valid_name(*name) || !child.properties.empty() || (out.tor && *name == "tor") ||
                     std::ranges::find(out.plugins, *name, &PluginService::name) != out.plugins.end())
                     return error("invalid or duplicate service plugin name");
                 for (auto const& field : child.children)
-                    if (!PluginSpec::is_field(field.name)) return error("unsupported service plugin field: " + field.name);
+                    if (!PluginSpec::is_field(field.name)) return error("unsupported service plugin field: ", field.name);
                 std::optional<PluginSpec> spec;
                 if (auto ok = parse_plugin_spec(child, spec); !ok) return ok;
                 out.plugins.push_back({*name, std::move(*spec)});
             } else if (child.name == "memory-watchdog") {
                 if (out.memory_watchdog) return error("duplicate memory-watchdog service");
                 auto parsed = parse_memory_watchdog(child);
-                if (!parsed) return std::unexpected(parsed.error());
+                if (!parsed) return std::unexpected(std::move(parsed.error()));
                 out.memory_watchdog = std::move(*parsed);
             } else if (child.name == "ssmapi") {
                 if (out.ssmapi || child.tag || !child.arguments.empty() || !child.children.empty())
@@ -117,17 +117,17 @@ namespace config {
                 SsmApiConfig cfg{.enabled = true};
                 std::size_t expected = 0;
                 auto en = opt_bool_prop(child, "enabled", cfg.enabled);
-                if (!en) return std::unexpected(en.error());
+                if (!en) return std::unexpected(std::move(en.error()));
                 expected += *en;
                 auto pfx = opt_str_prop(child, "prefix", cfg.prefix);
-                if (!pfx) return std::unexpected(pfx.error());
+                if (!pfx) return std::unexpected(std::move(pfx.error()));
                 expected += *pfx;
                 auto cp = opt_str_prop(child, "cache-path", cfg.cache_path);
-                if (!cp) return std::unexpected(cp.error());
+                if (!cp) return std::unexpected(std::move(cp.error()));
                 expected += *cp;
                 std::uint64_t csi = cfg.cache_save_interval_ms;
                 auto csi_s = opt_u64_prop(child, "cache-save-interval-ms", csi);
-                if (!csi_s) return std::unexpected(csi_s.error());
+                if (!csi_s) return std::unexpected(std::move(csi_s.error()));
                 expected += *csi_s;
                 while (cfg.prefix.size() > 1 && cfg.prefix.back() == '/') cfg.prefix.pop_back();
                 if (child.properties.size() != expected || !cfg.prefix.starts_with('/') || cfg.prefix == "/" ||
@@ -142,14 +142,14 @@ namespace config {
                 SniDemuxConfig cfg{};
                 std::size_t expected = 0;
                 auto h = opt_str_prop(child, "listen-host", cfg.listen_host);
-                if (!h) return std::unexpected(h.error());
+                if (!h) return std::unexpected(std::move(h.error()));
                 expected += *h;
                 std::uint64_t lp = cfg.listen_port;
                 auto p = opt_u64_prop(child, "listen-port", lp);
-                if (!p) return std::unexpected(p.error());
+                if (!p) return std::unexpected(std::move(p.error()));
                 if (*p) { if (!lp || lp > 65535) return error("invalid sni-demux listen-port"); cfg.listen_port = static_cast<std::uint16_t>(lp); ++expected; }
                 auto fb = opt_str_prop(child, "fallback-upstream", cfg.fallback_upstream);
-                if (!fb) return std::unexpected(fb.error());
+                if (!fb) return std::unexpected(std::move(fb.error()));
                 expected += *fb;
                 if (child.properties.size() != expected) return error("invalid sni-demux properties");
                 for (auto const& r : child.children) {
@@ -199,7 +199,7 @@ namespace config {
                 cfg.dns01_poll_interval_ms = static_cast<std::uint32_t>(dpi);
                 for (auto const& d : child.children) {
                     auto val = scalar(d);
-                    if (!val || val->empty()) return error("invalid acme child entry: " + d.name);
+                    if (!val || val->empty()) return error("invalid acme child entry: ", d.name);
                     if (d.name == "domain") {
                         cfg.domains.push_back(*val);
                     } else if (d.name == "dns01-provider" && cfg.dns01_provider.empty()) {
@@ -215,7 +215,7 @@ namespace config {
                     } else if (d.name == "eab-hmac-file" && cfg.eab_hmac_file.empty()) {
                         cfg.eab_hmac_file = *val;
                     } else {
-                        return error("invalid or duplicate acme entry: " + d.name);
+                        return error("invalid or duplicate acme entry: ", d.name);
                     }
                 }
                 if (cfg.domains.empty()) return error("acme requires at least one domain");
@@ -288,7 +288,8 @@ namespace config {
                 if (child.properties.size() != expected) return error("unsupported bridge property");
                 out.bridge = std::move(cfg);
             } else if (child.name == "tor") {
-                if (out.tor || child.tag || !child.arguments.empty() || !child.children.empty())
+                if (out.tor || child.tag || !child.arguments.empty() || !child.children.empty() ||
+                    std::ranges::find(out.plugins, child.name, &PluginService::name) != out.plugins.end())
                     return error("invalid or duplicate tor service");
                 TorServiceConfig cfg{};
                 static constexpr std::string_view names[] = {
@@ -307,44 +308,15 @@ namespace config {
                 cfg.control_port = static_cast<std::uint16_t>(cp);
                 out.tor = std::move(cfg);
             } else if (child.name == "derp-server") {
-                if (out.derp_server || child.tag || !child.arguments.empty())
-                    return error("invalid or duplicate derp-server service");
-                DerpServerServiceConfig cfg{};
-                static constexpr std::string_view names[] = {
-                    "listen-host", "cert-file", "key-file", "config-path", "stun-host",
-                    "max-peers", "listen-port", "stun-port", "keepalive-interval-ms", "keepalive-timeout-ms", "stun-enabled"};
-                static constexpr PropertyIndex index{names};
-                Value const* fields[std::size(names)];
-                auto valid = index.collect(child, fields);
-                std::uint64_t mp = cfg.max_peers, lp = cfg.listen_port, sp = cfg.stun_port;
-                std::uint64_t ki = cfg.keepalive_interval_ms, kt = cfg.keepalive_timeout_ms;
-                if (!valid || !read_service_fields(fields,
-                    {&cfg.listen_host, &cfg.cert_file, &cfg.key_file, &cfg.config_path, &cfg.stun_host},
-                    {&mp, &lp, &sp, &ki, &kt}, {&cfg.stun_enabled}) ||
-                    lp > 65535 || sp > 65535 || ki > 3600000 || kt > 7200000 ||
-                    (cfg.cert_file.empty() != cfg.key_file.empty()) ||
-                    (!cfg.cert_file.empty() && (!absolute_path(cfg.cert_file) || !absolute_path(cfg.key_file))) ||
-                    (!cfg.config_path.empty() && !absolute_path(cfg.config_path)))
-                    return error("invalid derp-server configuration");
-                for (auto const& sub : child.children) {
-                    auto val = scalar(sub);
-                    if (!val || val->empty()) return error("invalid derp-server child entry: " + sub.name);
-                    if (sub.name == "verify-client-key") cfg.verify_client_keys.push_back(*val);
-                    else if (sub.name == "verify-client-url") {
-                        if (!val->starts_with("http://") && !val->starts_with("https://"))
-                            return error("derp-server verify-client-url must start with http:// or https://");
-                        cfg.verify_client_urls.push_back(*val);
-                    } else if (sub.name == "verify-client-endpoint") cfg.verify_client_endpoints.push_back(*val);
-                    else return error("unsupported derp-server child entry: " + sub.name);
-                }
-                cfg.max_peers = static_cast<std::size_t>(mp);
-                cfg.listen_port = static_cast<std::uint16_t>(lp);
-                cfg.stun_port = static_cast<std::uint16_t>(sp);
-                cfg.keepalive_interval_ms = static_cast<std::uint32_t>(ki);
-                cfg.keepalive_timeout_ms = static_cast<std::uint32_t>(kt);
-                out.derp_server = std::move(cfg);
+                if (std::ranges::find(out.plugins, child.name, &PluginService::name) != out.plugins.end())
+                    return error("duplicate service: ", child.name);
+                // The bundled spelling is shorthand for a service role with
+                // this complete node as its structured options document.
+                g::KdlDocument options;
+                options.push_back(std::move(child));
+                out.plugins.push_back({"derp-server", {.library = "builtin:derp", .structured_options = std::move(options)}});
             } else {
-                return error("unsupported service node: " + child.name);
+                return error("unsupported service node: ", child.name);
             }
         }
         return {};

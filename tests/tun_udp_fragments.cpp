@@ -1,13 +1,15 @@
 import std;
-import xudp.client_io;
-import xudp;
+import net.datagram_frame;
+import net.packet_channel;
+import plugin.vless.wire;
+import plugin.vless.datagram;
+import plugin.vless.association;
 import packet;
 import capy;
 import corosio;
 import cli.tun_udp_proxy;
 import cli.tun_udp_quic;
 import dns.message;
-import net.datagram_frame;
 import net.udp_dial;
 import platform.ip_address;
 import rules;
@@ -15,6 +17,7 @@ import sniff.route_tcp;
 import sniff.udp_quic;
 import cli.tun_udp_fragments;
 import cli.tun_udp_reply_fragments;
+#include "protocol/xudp_fixture.hpp"
 
 using cli::tun_enabled::TunUdpFragments;
 using packet::Bytes;
@@ -213,20 +216,22 @@ namespace {
         unsigned writes = 0;
         auto send(std::span<std::uint8_t const> bytes) -> capy::task<bool> {
             if (!echo || cancelled) co_return false;
-            auto parsed = xudp::parse(bytes);
-            if (parsed.status != xudp::Status::ready || parsed.frame.session != 1 ||
-                parsed.frame.kind != (writes ? xudp::Kind::data : xudp::Kind::open)) co_return false;
+            auto parsed = xudp_fixture::parse(bytes);
+            if (!parsed || parsed->packet.id != 1 ||
+                parsed->packet.kind != (writes ? xudp_fixture::Kind::data : xudp_fixture::Kind::open)) co_return false;
             ++writes;
-            auto reply = parsed.frame;
-            reply.kind = xudp::Kind::data;
+            xudp_fixture::Frame reply{parsed->packet.id, parsed->packet.kind, true, false,
+                                      parsed->address(), {}, parsed->payload};
+            reply.kind = xudp_fixture::Kind::data;
             if (writes == 1) {
                 auto wrong = reply;
+                if (!wrong.address) co_return false;
                 ++wrong.address->port;
-                auto rejected = xudp::encode(wrong);
+                auto rejected = xudp_fixture::encode(wrong);
                 if (!rejected) co_return false;
                 replies.insert(replies.end(), rejected->begin(), rejected->end());
             }
-            auto encoded = xudp::encode(reply);
+            auto encoded = xudp_fixture::encode(reply);
             if (!encoded) co_return false;
             replies.insert(replies.end(), encoded->begin(), encoded->end());
             eof.set();
@@ -255,8 +260,8 @@ namespace {
         struct UdpProxyFlow {
             struct Session { void count_traffic(bool, std::size_t, bool) {} } session;
             std::unique_ptr<Tunnel> tunnel = std::make_unique<Tunnel>();
-            std::unique_ptr<::xudp::PacketChannel<Tunnel>> xudp;
-            void cancel_packets() noexcept { if (xudp) xudp->cancel(); else tunnel->cancel(); }
+            std::unique_ptr<net::PacketChannel<Tunnel>> channel;
+            void cancel_packets() noexcept { if (channel) channel->cancel(); else tunnel->cancel(); }
             net::DatagramFraming framing{};
             net::ProxyAddress first_target{};
             bool failed = false;
@@ -286,7 +291,7 @@ namespace {
         ProxyHost host;
         auto owner = std::make_shared<ProxyHost::UdpProxyFlow>();
         owner->tunnel->echo = true;
-        owner->xudp = std::make_unique<xudp::PacketChannel<Tunnel>>(*owner->tunnel);
+        owner->channel = std::make_unique<net::PacketChannel<Tunnel>>(*owner->tunnel, xudp_fixture::transport());
         bool joined = false;
         auto worker = [&]() -> capy::task<> {
             (void)co_await capy::when_all(TunUdpProxyOps::udp_proxy_writer(host, owner),

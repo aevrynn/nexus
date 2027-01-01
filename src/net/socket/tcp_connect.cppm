@@ -5,14 +5,20 @@ import platform.network_state;
 import platform.network_selection;
 import capy;
 import corosio;
+import functional;
 
 export namespace net {
+    // Layered dials retain their cursor only through connection establishment.
+    // A numeric peer can be exhausted without ever filling the vector.
+    struct DialCandidates {
+        std::vector<corosio::endpoint> endpoints;
+        std::size_t next = 0;
+        bool resolved = false;
+    };
+
+    using EndpointCondition = functional::function_ref<bool(std::error_code const&, corosio::endpoint const&)>;
     namespace detail {
-        struct AcceptAnyEndpoint {
-            constexpr auto operator()(std::error_code const&, corosio::endpoint const&) const noexcept -> bool {
-                return true;
-            }
-        };
+        constexpr auto accept_endpoint(std::error_code const&, corosio::endpoint const&) noexcept -> bool { return true; }
 
         // Keep one racing batch inline, with full-size spill storage for
         // longer candidate lists. Both arrays are filled before each read.
@@ -259,16 +265,12 @@ export namespace net {
         return detail::connect_prepared(socket,std::move(endpoints),std::move(condition),options,preparation_failed,deadline,connected_interface);
     }
 
-    // Borrow a caller-owned list for the duration of the operation. The
-    // single-endpoint helper below owns its copy even for a temporary.
+    // Both the list and any stateful predicate are borrowed until completion.
+    // All real sockets share one racing loop. Admission is evaluated at most
+    // once per candidate, before attempting any connections to that address.
     auto connect_tcp_endpoints(corosio::tcp_socket& socket,std::span<corosio::endpoint const> endpoints,
-        platform::TcpSocketOptions const& options,bool& preparation_failed,platform::SocketDeadline deadline) {
-        return connect_tcp_candidates(socket,endpoints,detail::AcceptAnyEndpoint{},options,preparation_failed,deadline);
-    }
-
-    auto connect_tcp_endpoint(corosio::tcp_socket& socket,corosio::endpoint const& endpoint,
-        platform::TcpSocketOptions const& options,bool& preparation_failed,platform::SocketDeadline deadline) {
-        return connect_tcp_candidates(socket,std::array{endpoint},detail::AcceptAnyEndpoint{},
-            options,preparation_failed,deadline);
+        platform::TcpSocketOptions const& options,bool& preparation_failed,platform::SocketDeadline deadline,
+        std::uint32_t* connected_interface=nullptr,EndpointCondition condition=&detail::accept_endpoint) {
+        return connect_tcp_candidates(socket,endpoints,condition,options,preparation_failed,deadline,connected_interface);
     }
 }

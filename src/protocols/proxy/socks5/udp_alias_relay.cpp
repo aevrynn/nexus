@@ -1,6 +1,8 @@
 // Direct UDP alias relay and reply delivery implementation for SOCKS datagram ingress.
 module socks5.udp_ingress;
 import std;
+import corosio;
+import capy;
 import net.principal_bytes;
 import platform.ip_address;
 import platform.socket_fast_io;
@@ -41,9 +43,9 @@ namespace socks5 {
             return {static_cast<std::uint8_t>(peer.address_type==1 ? 4 : 6),peer.address,peer.port};
         }
     }
-    auto UdpIngress::send_alias(UdpDatagram const& domain,UdpPeer candidate,std::shared_ptr<void> lease,
+    auto UdpIngress::send_alias(corosio::io_context& ctx,bool const& session_closed,UdpDatagram const& domain,UdpPeer candidate,std::shared_ptr<void> lease,
         std::optional<std::size_t> rule,std::optional<std::size_t> predicate,std::size_t outbound,std::uint16_t dial_port)
-        -> std::expected<void,UdpDirectError> {
+        -> UdpRouteSend {
         using Clock=std::chrono::steady_clock;
         if (closed_ || association_.closed()) { close(); return std::unexpected(UdpDirectError{Status::association_closed}); }
         auto packet=pending_route();
@@ -73,28 +75,28 @@ namespace socks5 {
             wake();
             return {};
         }
-        auto credit=reserve_bytes(true,packet->data.size());
-        if (!credit) return std::unexpected(UdpDirectError{UdpRouteError::blocked});
         auto slot=std::ranges::find_if(aliases_,[&](auto const& relay) {
             return relay.alias==alias && relay.target==target;
         });
+        std::unique_ptr<UdpSocket> fresh;
         if (slot==aliases_.end()) {
             if (aliases_.size()==64)
                 return std::unexpected(UdpDirectError{std::make_error_code(std::errc::no_buffer_space)});
             if (aliases_.size()==aliases_.capacity()) aliases_.reserve(64);
-            auto socket=std::make_unique<UdpSocket>(binding_);
-            auto sent=socket->send(target,packet->data,input_metadata_.deadline);
-            if (!sent) return std::unexpected(UdpDirectError{sent.error()});
-            aliases_.push_back(AliasRelay{alias,target,std::move(lease),std::move(socket),now});
-        } else {
-            auto sent=slot->socket->send(target,packet->data,input_metadata_.deadline);
-            if (!sent) return std::unexpected(UdpDirectError{sent.error()});
-            slot->touched=now;
+            fresh=std::make_unique<UdpSocket>(binding_);
+            if (fresh->needs_protection(target))
+                return send_protected(ctx,session_closed,{target,0,rule,predicate},packet->data,
+                    AliasRelay{alias,target,std::move(lease),std::move(fresh),now});
         }
+        auto credit=reserve_bytes(true,packet->data.size());
+        if (!credit) return std::unexpected(UdpDirectError{UdpRouteError::blocked});
+        auto& socket=fresh ? *fresh : *slot->socket;
+        auto sent=socket.send(target,packet->data,input_metadata_.deadline);
+        if (!sent) return std::unexpected(UdpDirectError{sent.error()});
+        if (fresh) aliases_.push_back(AliasRelay{alias,target,std::move(lease),std::move(fresh),now});
+        else slot->touched=now;
         credit->complete(packet->data.size());
-        route_delivery_(external_route_,{target,0,rule,predicate});
-        delivery_(true,packet->data.size(),0);
-        discard_route();
+        delivered({target,0,rule,predicate},packet->data.size());
         return {};
     }
 

@@ -1,8 +1,22 @@
+#include "../include/nexus/protocol_quic_profile.h"
+#include "../include/nexus/protocol_keyed.h"
+#include <cstring>
 import std;
+import platform.os_fs;
+import plugin.hysteria2.wire;
+import plugin.hysteria2.cover;
+import plugin.hysteria2.profile;
+import plugin.hysteria2.options;
+import plugin.tuic.profile;
+import plugin.tuic.wire;
+import relay.plugin;
+import relay.plugin_options;
+import relay.quic_application_stream;
+import relay.quic_application_profile;
+import relay.quic_application_document;
 import config;
+import http.header;
 import crypto;
-import hysteria2.salamander;
-import hysteria2.transport_options;
 import net.datagram_driver;
 import ngtcp2;
 import quic.datagram_port;
@@ -11,19 +25,18 @@ import quic.retry_admission;
 import quic.server_early_data;
 import quic.tls_server;
 import quic.transport_memory;
-import relay.hysteria2_masquerade;
 import tls.fingerprint;
 import tls.psk;
 import tls.psk_server_policy;
 import tls.schedule;
 import tls.server_credential;
-import tuic.application;
-import tuic.client;
-import tuic.transport_options;
-import tuic.wire;
 import capy;
 import corosio;
 
+#include "support/tuic_port.hpp"
+#include "support/hy2_cover.hpp"
+namespace qa = relay::quic_app;
+namespace h = hy2_plugin;
 namespace io = ::corosio;
 using Clock = std::chrono::steady_clock;
 
@@ -55,6 +68,18 @@ namespace {
         return out;
     }
 
+    auto load_hy2(std::string_view text, bool server = true) -> std::expected<std::unique_ptr<h::Profile>,std::string> {
+        auto parsed = config::parse_kdl(text);
+        if (!parsed) return std::unexpected(parsed.error());
+        auto& spec = server ? parsed->inbounds.at(0).quic_app.value().plugin : parsed->quic_app_outbounds.at(0).config.plugin;
+        relay::plugin::Options options;
+        nx_quic_settings settings{};
+        if (!options.assign(spec)) return std::unexpected("invalid plugin options");
+        auto* p = h::prepare(relay::plugin::host_services(),server ? NX_INBOUND : NX_OUTBOUND,options.get(),&settings);
+        if (!p) return std::unexpected("Hysteria2 plugin rejected options");
+        return std::unique_ptr<h::Profile>{static_cast<h::Profile*>(p)};
+    }
+
     auto test_kdl_configs(TempDir const& tmp) -> int {
         auto make_hy2_in = [&](std::string_view masq_block) {
             return std::format(R"(
@@ -70,26 +95,27 @@ outbounds {{ outbound "direct" type="direct" }}
 routing {{ final "direct" }}
 )", tmp.pass, tmp.cert, tmp.key, masq_block);
         };
-        auto c1 = config::parse_kdl(make_hy2_in(R"(masquerade { type "string"; status 418; content "teapot"; header "X-Fake" "nginx"; header "Server" "decoy"; })"));
+        auto c1 = load_hy2(make_hy2_in(R"(masquerade { type "string"; status 418; content "teapot"; header "X-Fake" "nginx"; header "Server" "decoy"; })"));
         if (!c1) { std::cerr << "c1 err: " << c1.error() << "\n"; return 10; }
-        if (c1->inbounds.empty() || !c1->inbounds[0].hysteria2) return 10;
-        auto const& m1 = c1->inbounds[0].hysteria2->masquerade;
-        if (m1.type != "string" || m1.status_code != 418 || m1.target != "teapot" || m1.headers.size() != 2 || m1.headers[0].first != "x-fake") return 11;
-        if (config::parse_kdl(make_hy2_in(R"(masquerade { type "string"; header "Hysteria-Auth" "bad"; })"))) return 12;
-        if (config::parse_kdl(make_hy2_in(R"(masquerade { type "string"; status 99; })"))) return 13;
-        if (config::parse_kdl(make_hy2_in(R"(masquerade { type "string"; status 199; })"))) return 13;
+        auto const& m1 = (*c1)->cover;
+        h::Headers expected{{"x-fake","nginx"},{"server","decoy"},{"content-type","text/plain; charset=utf-8"}};
+        if (m1.kind != h::Cover::Kind::content || m1.status != 418 ||
+            m1.content != "teapot" || m1.headers != expected) return 11;
+        if (load_hy2(make_hy2_in(R"(masquerade { type "string"; header "Hysteria-Auth" "bad"; })"))) return 12;
+        if (load_hy2(make_hy2_in(R"(masquerade { type "string"; status 99; })"))) return 13;
+        if (load_hy2(make_hy2_in(R"(masquerade { type "string"; status 199; })"))) return 13;
 
-        auto c2 = config::parse_kdl(make_hy2_in(std::format(R"(masquerade {{ type "file"; directory "{}"; }})", tmp.dir.string())));
+        auto c2 = load_hy2(make_hy2_in(std::format(R"(masquerade {{ type "file"; directory "{}"; }})", tmp.dir.string())));
         if (!c2) { std::cerr << "c2 err: " << c2.error() << "\n"; return 14; }
-        if (c2->inbounds.empty() || !c2->inbounds[0].hysteria2 || c2->inbounds[0].hysteria2->masquerade.type != "file" ||
-            c2->inbounds[0].hysteria2->masquerade.target != tmp.dir.string()) return 14;
-        if (config::parse_kdl(make_hy2_in(R"(masquerade { type "file"; directory "relative/path"; })"))) return 15;
+        if ((*c2)->cover.kind != h::Cover::Kind::file ||
+            (*c2)->cover.root != tmp.dir.string()) return 14;
+        if (load_hy2(make_hy2_in(R"(masquerade { type "file"; directory "relative/path"; })"))) return 15;
 
-        auto c3 = config::parse_kdl(make_hy2_in(R"(masquerade { type "proxy"; url "http://127.0.0.1:8080"; rewrite-host #false; })"));
+        auto c3 = load_hy2(make_hy2_in(R"(masquerade { type "proxy"; url "http://127.0.0.1:8080"; rewrite-host #false; })"));
         if (!c3) { std::cerr << "c3 err: " << c3.error() << "\n"; return 16; }
-        if (c3->inbounds.empty() || !c3->inbounds[0].hysteria2 || c3->inbounds[0].hysteria2->masquerade.type != "proxy" ||
-            c3->inbounds[0].hysteria2->masquerade.rewrite_host) return 16;
-        if (config::parse_kdl(make_hy2_in(R"(masquerade { type "proxy"; url "ftp://127.0.0.1"; })"))) return 17;
+        if ((*c3)->cover.kind != h::Cover::Kind::proxy ||
+            (*c3)->cover.rewrite) return 16;
+        if (load_hy2(make_hy2_in(R"(masquerade { type "proxy"; url "ftp://127.0.0.1"; })"))) return 17;
 
         auto make_hy2_out = [&](std::string_view quic_block) {
             return std::format(R"(
@@ -106,12 +132,11 @@ outbounds {{
 routing {{ final "hy2-out" }}
 )", tmp.pass, tmp.cert, quic_block);
         };
-        auto ho1 = config::parse_kdl(make_hy2_out(R"(ports "10000-10020"; hop-interval-ms 1000; hop-interval-max-ms 5000)"));
+        auto ho1 = load_hy2(make_hy2_out(R"(ports "10000-10020"; hop-interval-ms 1000; hop-interval-max-ms 5000)"),false);
         if (!ho1) { std::cerr << "ho1 err: " << ho1.error() << "\n"; return 18; }
-        if (ho1->hysteria2_outbounds.empty() || ho1->hysteria2_outbounds[0].config.transport.hop_interval_ms != 1000 ||
-            ho1->hysteria2_outbounds[0].config.transport.hop_interval_max_ms != 5000) return 18;
-        if (config::parse_kdl(make_hy2_out(R"(hop-interval-max-ms 5000)"))) return 19;
-        if (config::parse_kdl(make_hy2_out(R"(ports "10000-10020"; hop-interval-ms 5000; hop-interval-max-ms 2000)"))) return 20;
+        if ((*ho1)->hop.minimum != 1000 || (*ho1)->hop.maximum != 5000) return 18;
+        if (load_hy2(make_hy2_out(R"(hop-interval-max-ms 5000)"),false)) return 19;
+        if (load_hy2(make_hy2_out(R"(ports "10000-10020"; hop-interval-ms 5000; hop-interval-max-ms 2000)"),false)) return 20;
 
         auto tuic_cfg = config::parse_kdl(std::format(R"(
 inbounds {{
@@ -134,40 +159,84 @@ outbounds {{
 routing {{ final "tuic-out" }}
 )", tmp.uuid, tmp.pass, tmp.cert, tmp.key, tmp.uuid, tmp.pass, tmp.cert));
         if (!tuic_cfg) { std::cerr << "tuic_cfg err: " << tuic_cfg.error() << "\n"; return 21; }
-        if (tuic_cfg->inbounds.empty() || !tuic_cfg->inbounds[0].tuic || !tuic_cfg->inbounds[0].tuic->zero_rtt_handshake) return 21;
-        if (tuic_cfg->tuic_outbounds.empty() || !tuic_cfg->tuic_outbounds[0].config.zero_rtt_handshake) return 22;
+        auto server = qa::Binding::load(tuic_cfg->inbounds.at(0).quic_app.value());
+        auto client = qa::Binding::load(tuic_cfg->quic_app_outbounds.at(0).config);
+        if (!server || !(*server)->has(NX_QUIC_ZERO_RTT)) return 21;
+        if (!client || !(*client)->has(NX_QUIC_ZERO_RTT)) return 22;
         return 0;
     }
 
-    struct MockPort {
-        using Failure = quic::DatagramPortError;
-        auto request_stop() noexcept -> void {} auto stop() noexcept -> void {} auto drain() noexcept -> void {}
-        auto next_expiry() const noexcept -> net::DatagramDeadline { return {}; }
-        auto expire(net::DatagramClock::time_point) -> std::expected<void, Failure> { return {}; }
-        auto transmitted(std::uint64_t, net::DatagramClock::time_point) -> std::expected<void, Failure> { return {}; }
-        auto receive(io::endpoint const&, std::span<std::uint8_t const>, net::DatagramClock::time_point) -> std::expected<void, Failure> { return {}; }
-        auto output(std::span<std::uint8_t>, net::DatagramClock::time_point) -> std::expected<std::optional<net::DatagramOutput>, Failure> { return std::nullopt; }
-    };
+    auto test_explicit_quic(TempDir const& tmp) -> int {
+        for (auto tuic : {true,false}) {
+            auto type = tuic ? "tuic" : "hysteria2";
+            auto id_in = tuic ? std::format(R"(uuid-file="{}")",tmp.uuid) : std::string{};
+            auto id_out = tuic ? std::format(R"(uuid-file "{}";)",tmp.uuid) : std::string{};
+            auto document = std::format(R"kdl(
+libraries {{ library "sample" builtin="{}"; }}
+inbounds {{
+    sample "entry" {{
+        transport "quic"
+        listen host="127.0.0.1" port=8443
+        tls {{ certificate-file "{}"; private-key-file "{}"; }}
+        options {{ authentication {{ user "u1" {} password-file="{}"; }} }}
+    }}
+}}
+outbounds {{
+    direct
+    sample "exit" {{
+        transport "quic"
+        server host="127.0.0.1" port=8444
+        tls {{ server-name "localhost"; ca-file "{}"; verify #true; }}
+        options {{ authentication {{ {} password-file "{}"; }} }}
+    }}
+}}
+routing {{ final "exit"; }}
+)kdl",type,tmp.cert,tmp.key,id_in,tmp.pass,tmp.cert,id_out,tmp.pass);
+            auto parsed = config::parse_kdl(document);
+            if (!parsed || parsed->inbounds.size() != 1 || !parsed->inbounds[0].quic_app ||
+                parsed->quic_app_outbounds.size() != 1) return 23;
+            auto& in = *parsed->inbounds[0].quic_app;
+            auto& out = parsed->quic_app_outbounds[0].config;
+            if (in.label != config::QuicAppInbound::Label::plugin || in.principals != std::vector<std::string>{"u1"} ||
+                in.plugin.library != "builtin:" + std::string(type) || out.plugin.library != in.plugin.library ||
+                !in.plugin.structured_options || !out.plugin.structured_options) return 24;
+            // Only the application subtree is projected. The credential index
+            // must preserve the order of properties and child arguments alike.
+            std::array<std::string_view,2> files{tmp.uuid,tmp.pass};
+            auto expected = std::span(files).subspan(tuic ? 0 : 1);
+            for (auto const* plugin : {&in.plugin,&out.plugin}) {
+                if (!plugin->options.empty() || plugin->structured_options.nodes().size() != 1 ||
+                    !std::ranges::equal(plugin->structured_options.files(),expected)) return 27;
+            }
+            auto server = qa::Binding::load(in);
+            auto client = qa::Binding::load(out);
+            if (!server || !client || (*server)->has(NX_QUIC_HTTP3) != !tuic ||
+                (*client)->has(NX_QUIC_HTTP3) != !tuic || (*server)->alpn() != "h3" ||
+                (*client)->alpn() != "h3") return 25;
+            if (qa::Binding::load(in.plugin,false,nullptr) || qa::Binding::load(out.plugin,true,nullptr)) return 26;
+            auto mixed = out.plugin;
+            mixed.options = "opaque";
+            auto rejected = qa::Binding::load(mixed,false,nullptr);
+            if (rejected || rejected.error() != config::PluginSpec::mixed_options_error) return 28;
+        }
+        return 0;
+    }
 
     auto test_hop_jitter() -> int {
-        hysteria2::TransportOptions opts; opts.port_ranges = {{10000, 10050}};
-        opts.hop_interval = std::chrono::milliseconds(1000); opts.hop_interval_max = std::chrono::milliseconds(5000);
-        if (!opts.valid()) return 30;
-        opts.hop_interval_max = std::chrono::milliseconds(900);
-        if (opts.valid()) return 31;
-        MockPort port; hysteria2::SalamanderPort<MockPort> wire(port, std::nullopt);
-        std::array<std::pair<std::uint16_t, std::uint16_t>, 1> ranges{{{10000, 10050}}};
-        auto t = net::DatagramClock::now();
-        wire.configure_hopping(443, ranges, std::chrono::milliseconds(1000), t, std::chrono::milliseconds(5000));
-        std::set<std::int64_t> seen;
+        h::Hop hop;
+        if (!hop.parse("10000-10050,10010-10015") || hop.ranges.size() != 1 ||
+            hop.index(10000) != 0 || hop.index(10050) != 50 || hop.index(10051)) return 30;
+        hop.minimum = 1000;
+        hop.maximum = 5000;
+        std::set<std::uint32_t> seen;
+        std::uint16_t previous = 443;
         for (int i = 0; i < 64; ++i) {
-            auto next = wire.next_hop_time();
-            auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(next - t).count();
-            if (ms < 1000 || ms > 5000) return 32;
-            auto p = wire.active_hop_port();
-            if (p < 10000 || p > 10050) return 33;
-            seen.insert(ms); t = next;
-            if (!wire.expire(t)) return 34;
+            std::uint32_t delay{};
+            auto selected = hop.next(*relay::plugin::host_services(),previous,delay);
+            if (delay < 1000 || delay > 5000) return 32;
+            if (!hop.index(selected) || selected == previous) return 33;
+            previous = selected;
+            seen.insert(delay);
         }
         return seen.size() < 5 ? 35 : 0;
     }
@@ -264,17 +333,18 @@ routing {{ final "tuic-out" }}
     }
 
     auto test_masquerade_unit(TempDir const& tmp) -> int {
-        namespace m = relay::hysteria2_masquerade;
-        config::Hysteria2Masquerade str_cfg{"string", "hello decoy", 418, {{"x-custom", "ok"}, {"hysteria-auth", "leak"}}, true};
-        auto r1 = m::serve_string(str_cfg, {"GET", "/", "example.com", {}});
-        if (r1.status != 418 || std::string_view(reinterpret_cast<char const*>(r1.body.data()), r1.body.size()) != "hello decoy") return 40;
-        for (auto const& [k, _] : r1.headers) if (k.starts_with("hysteria-")) return 41;
-        auto r1_head = m::serve_string(str_cfg, {"HEAD", "/", "example.com", {}});
-        if (!r1_head.omit_body || r1_head.body.size() != 11) return 42;
-        for (std::uint16_t sc : {std::uint16_t{204}, std::uint16_t{304}}) {
-            config::Hysteria2Masquerade nb_cfg{"string", "ignored-body", sc, {}, true};
-            auto r_nb = m::serve_string(nb_cfg, {"GET", "/", "example.com", {}});
-            if (r_nb.status != sc || !r_nb.omit_body || !r_nb.body.empty()) return 42;
+        using hy2_test::CoverExchange;
+        using Kind = h::Cover::Kind;
+        h::Cover content{.kind=Kind::content,.content="hello decoy",.status=418,.headers={{"x-custom","ok"}}};
+        CoverExchange get, head;
+        if (!get.start(content,"GET","/") || !get.end || get.fields[":status"] != "418" ||
+            get.fields["x-custom"] != "ok" || get.body != "hello decoy") return 40;
+        if (!head.start(content,"HEAD","/") || !head.end || !head.body.empty() || head.fields["content-length"] != "11") return 41;
+        for (auto status : {204,304}) {
+            content.status = status;
+            CoverExchange no_body;
+            if (!no_body.start(content,"GET","/") || !no_body.end || !no_body.body.empty() ||
+                no_body.fields[":status"] != std::to_string(status)) return 42;
         }
 
         auto webroot = tmp.dir / "webroot";
@@ -286,18 +356,20 @@ routing {{ final "tuic-out" }}
         std::ofstream(outside / "secret.txt") << "TOPSECRET";
         std::filesystem::create_symlink(outside / "secret.txt", webroot / "escape.txt");
 
-        config::Hysteria2Masquerade file_cfg{"file", webroot.string(), 200, {}, true};
-        auto rf_idx = m::serve_file(file_cfg, {"GET", "/", "localhost", {}});
-        if (rf_idx.status != 200 || std::string_view(reinterpret_cast<char const*>(rf_idx.body.data()), rf_idx.body.size()) != "<h1>Decoy</h1>") return 43;
-        if (rf_idx.headers.empty() || rf_idx.headers[0].second != "text/html; charset=utf-8") return 44;
-        auto rf_json = m::serve_file(file_cfg, {"GET", "/sub/data.json?v=1", "localhost", {}});
-        if (rf_json.status != 200 || rf_json.headers[0].second != "application/json") return 45;
-        if (m::serve_file(file_cfg, {"GET", "/missing.html", "localhost", {}}).status != 404) return 46;
-        if (m::serve_file(file_cfg, {"GET", "/../outside/secret.txt", "localhost", {}}).status != 404) return 47;
-        if (m::serve_file(file_cfg, {"GET", "/%2e%2e/outside/secret.txt", "localhost", {}}).status != 404) return 48;
-        if (m::serve_file(file_cfg, {"GET", "/sub/../../outside/secret.txt", "localhost", {}}).status != 404) return 49;
-        if (m::serve_file(file_cfg, {"GET", "/escape.txt", "localhost", {}}).status != 404) return 50;
-        if (m::serve_file(file_cfg, {"GET", "/index.html%00.txt", "localhost", {}}).status != 404) return 51;
+        h::Cover file{.kind=Kind::file,.root=webroot.string()};
+        auto local = [&](std::string_view path, std::string_view expected, std::string_view mime = {},
+                         std::string_view body = {}) {
+            CoverExchange req;
+            if (!req.start(file,"GET",path)) return false;
+            if (req.fetch && !req.finish(file,qa::document::read_file(file.root,req.request))) return false;
+            return req.end && req.fields[":status"] == expected && req.body == body &&
+                (mime.empty() || req.fields["content-type"] == mime);
+        };
+        if (!local("/","200","text/html; charset=utf-8","<h1>Decoy</h1>")) return 43;
+        if (!local("/sub/data.json?v=1","200","application/json",R"({"ok":true})")) return 45;
+        for (auto path : {"/missing.html","/../outside/secret.txt","/%2e%2e/outside/secret.txt",
+                          "/sub/../../outside/secret.txt","/escape.txt","/index.html%00.txt"})
+            if (!local(path,"404")) return 46;
 
         io::io_context ctx;
         io::tcp_acceptor acc(ctx);
@@ -335,16 +407,21 @@ routing {{ final "tuic-out" }}
                 }
             }
         };
-        int proxy_res = 0;
+        int proxy_res = 53;
         auto run_proxy = [&]() -> capy::task<> {
-            config::Hysteria2Masquerade p1{"proxy", std::format("http://127.0.0.1:{}", port), 200, {}, true};
-            auto resp1 = co_await m::serve_proxy(ctx, p1, {"GET", "/hello", "client.example.com", {{"hysteria-auth", "nope"}}});
-            if (resp1.status != 201) { proxy_res = 53; co_return; }
-            for (auto const& [k, _] : resp1.headers) if (k.starts_with("hysteria-")) { proxy_res = 54; co_return; }
-            if (observed_host1 != std::format("127.0.0.1:{}", port)) { proxy_res = 55; co_return; }
-            config::Hysteria2Masquerade p2{"proxy", std::format("http://127.0.0.1:{}", port), 200, {}, false};
-            auto resp2 = co_await m::serve_proxy(ctx, p2, {"GET", "/hello", "client.example.com", {}});
-            if (resp2.status != 201 || observed_host2 != "client.example.com") { proxy_res = 56; co_return; }
+            h::Cover proxy{.kind=Kind::proxy};
+            if (!proxy.origin.parse(std::format("http://127.0.0.1:{}",port))) co_return;
+            for (bool rewrite : {true,false}) {
+                proxy.rewrite = rewrite;
+                CoverExchange req;
+                if (!req.start(proxy,"GET","/hello") || !req.fetch || req.request.request.contains("hysteria-auth")) co_return;
+                auto reply = co_await qa::document::serve_proxy(ctx,req.request);
+                if (!req.finish(proxy,reply) || req.fields[":status"] != "201" || req.fields.contains("hysteria-auth") ||
+                    req.fields["x-decoy"] != "yes") co_return;
+                if (rewrite && observed_host1 != std::format("127.0.0.1:{}",port)) co_return;
+                if (!rewrite && observed_host2 != "client.example.com") co_return;
+            }
+            proxy_res = 0;
         };
         capy::run_async(ctx.get_executor())(upstream());
         capy::run_async(ctx.get_executor())(run_proxy());
@@ -359,6 +436,7 @@ auto main() -> int {
     auto tmp = make_temp();
     if (!tmp) return 1;
     if (int r = test_kdl_configs(*tmp); r) { std::println("KDL config test failed: {}", r); return r; }
+    if (int r = test_explicit_quic(*tmp); r) { std::println("QUIC alias test failed: {}", r); return r; }
     if (int r = test_hop_jitter(); r) { std::println("Hop jitter test failed: {}", r); return r; }
     if (int r = test_cid_worker_count_256(); r) { std::println("CID worker 256 test failed: {}", r); return r; }
     if (int r = test_tuic_auth_deadline_on_receive(*tmp); r) { std::println("TUIC auth deadline receive test failed: {}", r); return r; }

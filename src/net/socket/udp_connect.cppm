@@ -72,14 +72,44 @@ export namespace net {
         return {};
     }
 
-    auto prepare_protected_udp(corosio::udp_socket& socket, corosio::endpoint const& peer,
-                               platform::SocketBinding binding, platform::SocketDeadline deadline)
+    // A protected client has a separate asynchronous preparation step. Never
+    // enter the synchronous platform fallback from a QUIC startup callback.
+    template<class Socket>
+    auto prepare_datagram_client(Socket& socket, corosio::endpoint const& peer, platform::SocketBinding const* binding,
+                                 platform::SocketDeadline deadline, std::error_code* socket_error)
+        -> std::expected<void, std::string> {
+        std::error_code error;
+        if (binding && !binding->protect_path.empty())
+            error = std::make_error_code(std::errc::operation_not_supported);
+        else if constexpr (std::same_as<Socket, corosio::udp_socket>)
+            error = prepare_udp_socket(socket, peer, binding, deadline);
+        else if constexpr (requires { socket.is_layered(); }) {
+            if (!socket.is_layered()) error = socket.prepare_physical(peer, binding, deadline);
+            else if (binding) return std::unexpected("socket binding belongs to the lower datagram transport");
+        } else if (binding) return std::unexpected("socket binding belongs to the lower datagram transport");
+        if (socket_error) *socket_error = error;
+        if (error) return std::unexpected(error.message());
+        return {};
+    }
+
+    auto prepare_protected_udp(corosio::udp_socket& socket, corosio::endpoint peer,
+                               platform::SocketBinding binding, platform::SocketDeadline deadline,
+                               std::uint16_t avoid_local_port = 0)
         -> capy::task<std::error_code> {
-        if (!binding.valid()) co_return std::make_error_code(std::errc::invalid_argument);
+        if (binding.protect_path.empty() || !binding.valid()) co_return std::make_error_code(std::errc::invalid_argument);
         auto path = std::exchange(binding.protect_path, {});
-        if (auto ec = prepare_udp_socket(socket, peer, &binding, deadline)) co_return ec;
+        if (auto ec = prepare_udp_socket(socket, peer, &binding, deadline, avoid_local_port)) co_return ec;
         auto ec = co_await protect_async(socket, path, deadline);
         if (ec) socket.close();
         co_return ec;
+    }
+
+    // Direct and layered-capable clients use the same asynchronous entry.
+    // An already attached detour cannot be rebound as a physical socket.
+    template<class Socket> requires requires(Socket& s, corosio::endpoint const& ep,
+        platform::SocketBinding const& b, platform::SocketDeadline d) { s.prepare_protected(ep, b, d); }
+    auto prepare_protected_udp(Socket& socket, corosio::endpoint const& peer,
+                               platform::SocketBinding const& binding, platform::SocketDeadline deadline) {
+        return socket.prepare_protected(peer, binding, deadline);
     }
 }

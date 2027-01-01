@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """Cross-implementation live interop verification: Nexus <-> sing-box.
 
-Tests real TCP loopback proxy traffic across independent implementations:
+Tests TCP and UDP loopback proxy traffic across independent implementations:
   1. Nexus client (SOCKS5 -> Trojan+TLS) -> sing-box server (Trojan+TLS -> direct)
   2. Nexus client (SOCKS5 -> VLESS+TLS)  -> sing-box server (VLESS+TLS -> direct)
   3. Nexus client (SOCKS5 -> SS2022)     -> sing-box server (SS2022 -> direct)
   4. sing-box client (SOCKS5 -> VLESS+TLS) -> Nexus server (VLESS+TLS -> direct)
+  5. Snell v4/v5 and v6 in both directions, including converted JSON and UDP.
   Xray-core runs independently in interop_xray.py.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
@@ -23,7 +25,8 @@ import tempfile
 import threading
 import time
 
-from e2e_harness import nexus_process, tools_binary
+from e2e_harness import listener_ports, nexus_process, tools_binary
+from framed_udp import check_udp
 
 
 def free_port() -> int:
@@ -142,6 +145,8 @@ def run_pair(
     client_cmd: list[str],
     client_socks_port: int,
     echo_port: int,
+    *,
+    udp: bool = False,
 ) -> None:
     srv = subprocess.Popen(server_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     cli = None
@@ -151,6 +156,9 @@ def run_pair(
         wait_port(client_socks_port)
         payload = (f"interop-{name}-" * 512).encode("ascii")
         socks5_roundtrip(client_socks_port, echo_port, payload)
+        if udp:
+            asyncio.run(check_udp(client_socks_port))
+            socks5_roundtrip(client_socks_port, echo_port, b"after UDP")
         print(f"PASS: {name} ({len(payload)} bytes)")
     except Exception as exc:
         srv_err = srv.stderr.read() if srv.stderr and srv.poll() is not None else ""
@@ -160,6 +168,55 @@ def run_pair(
         if cli is not None:
             stop_proc(cli)
         stop_proc(srv)
+
+
+def snell_pairs(tmp: pathlib.Path, core: pathlib.Path, singbox: str, echo: int) -> None:
+    # Feed exactly the same outbound to both clients. Conversion must retain
+    # the user key and selected mode as well as the transport settings.
+    psk, user = "0123456789abcdef0123456789abcdef", "interop-user-key"
+    for name, value in (("psk", psk), ("user", user)):
+        (tmp / name).write_text(value)
+        (tmp / name).chmod(0o600)
+    server, client = tmp / "snell-server.json", tmp / "snell-client.json"
+    incoming, outgoing = tmp / "snell-in.kdl", tmp / "snell-out.kdl"
+    for version, modes in ((4, ("none", "http", "tls")), (6, ("default", "unshaped", "unsafe-raw"))):
+        key = "obfs_mode" if version == 4 else "mode"
+        inbound_version = 5 if version == 4 else 6
+        for mode in modes:
+            port, proxy = listener_ports(1, tcp_udp=True)
+            common = {"type": "snell", "tag": "sn", "psk": psk, key: mode}
+            inbound = dict(common, version=inbound_version, listen="127.0.0.1", listen_port=port,
+                           users=[{"name": "local", "userkey": user}])
+            outbound = dict(common, version=version, server="127.0.0.1", server_port=port,
+                            userkey=user, reuse=True, network=["tcp", "udp"])
+            if mode in ("http", "tls"):
+                outbound["obfs_host"] = "cdn.example.test"
+            server.write_text(json.dumps({"log": {"level": "error"}, "inbounds": [inbound],
+                                          "outbounds": [{"type": "direct"}]}))
+            socks = {"type": "socks", "listen": "127.0.0.1", "listen_port": proxy}
+            client.write_text(json.dumps({"log": {"level": "error"}, "inbounds": [socks], "outbounds": [outbound]}))
+            subprocess.run([tools_binary(core), "convert-config", "--from", "sing-box", "--secrets-dir", tmp,
+                            "--inbound-type", "socks5", "--inbound-listen", f"127.0.0.1:{proxy}", "-o", outgoing,
+                            "-"], input=json.dumps({"outbounds": [outbound]}), check=True, text=True, timeout=10)
+            incoming.write_text(f'''
+workers 1
+inbounds {{
+    snell "sn" {{
+        listen host="127.0.0.1" port={port}
+        version {inbound_version}
+        psk-file "{tmp / 'psk'}"
+        {key.replace('_', '-')} "{mode}"
+        users {{ user "local" user-file="{tmp / 'user'}"; }}
+    }}
+}}
+outbounds {{ direct "direct"; }}
+routing {{ final "direct"; }}
+''')
+            label = f"Snell {version}->{inbound_version} {mode} TCP+UDP"
+            run_pair(f"Nexus->sing-box {label}", [singbox, "run", "-c", str(server)], port,
+                     [str(core), "run", "-c", str(outgoing)], proxy, echo, udp=True)
+            run_pair(f"sing-box->Nexus {label}", [str(core), "run", "-c", str(incoming)], port,
+                     [singbox, "run", "-c", str(client)], proxy, echo, udp=True)
 
 
 def main() -> int:
@@ -173,6 +230,7 @@ def main() -> int:
     try:
         with tempfile.TemporaryDirectory(prefix="nexus-interop-") as td:
             tmp = pathlib.Path(td)
+            snell_pairs(tmp, nexus_bin, singbox_bin, echo_port)
             cert, key = gen_self_signed_cert(tmp)
             uuid_str = "11111111-2222-3333-4444-555555555555"
             trojan_pass = "interop-trojan-secret-password"

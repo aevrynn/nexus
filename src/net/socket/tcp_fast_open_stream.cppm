@@ -12,13 +12,16 @@ export namespace net {
         using Clock=std::chrono::steady_clock;
         enum class State {idle,connecting,ready,failed};
         corosio::tcp_socket socket_;
+        template<class Addresses>
         struct Dial {
-            std::vector<corosio::endpoint> candidates;
+            Addresses candidates;
             platform::TcpSocketOptions options;
         };
+        using Fixed = Dial<corosio::endpoint>;
+        using Resolved = Dial<std::vector<corosio::endpoint>>;
         // Only the connecting coroutine borrows Dial. A live connection needs
         // the selected endpoint, not the original candidate storage or policy.
-        std::variant<Dial,corosio::endpoint> destination_;
+        std::variant<Fixed,Resolved,corosio::endpoint> destination_;
         Clock::time_point connect_deadline_;
         capy::async_event connected_;
         State state_=State::idle;
@@ -29,6 +32,8 @@ export namespace net {
         auto connect(std::span<std::uint8_t const> first,StreamDeadline deadline)
             -> capy::task<std::expected<std::size_t,std::error_code>>;
     public:
+        FastOpenStream(corosio::io_context& context,corosio::endpoint endpoint,
+            Clock::time_point deadline,platform::TcpSocketOptions options={});
         FastOpenStream(corosio::io_context& context,std::vector<corosio::endpoint> endpoints,
             Clock::time_point deadline,platform::TcpSocketOptions options={});
         FastOpenStream(FastOpenStream const&)=delete;

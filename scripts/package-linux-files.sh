@@ -51,6 +51,10 @@ _check_linux_payload() {
         arm64|aarch64) loader=/lib/ld-linux-aarch64.so.1 ;;
     esac
     elf="$(LC_ALL=C readelf -W -l -d -V --dyn-syms "$bin")" || return 1
+    if grep -Eq '\((RPATH|RUNPATH)\)' <<< "$elf"; then
+        echo "error: unexpected embedded runtime search path in $bin" >&2
+        return 1
+    fi
     if [[ "$kind" == pie ]]; then
         if ! grep -Fq "Requesting program interpreter: $loader]" <<< "$elf" ||
            ! grep -Eq 'FLAGS_1.*PIE' <<< "$elf" ||
@@ -90,40 +94,43 @@ _check_linux_payload() {
     fi
 }
 
-# The modules import internal C++ symbols from the specific host executable.
-# Check the exports and unversioned strong imports without loading target code.
+# Protocol DSOs have a single C entry point. Reject private imports even if
+# weak, and unversioned strong imports even when this particular host has them.
 _check_linux_module_api() {
-    local bin="$1" module="$2" symbols
-    shift 2
-    symbols="$(LC_ALL=C readelf -W --dyn-syms "$bin" "$module")" || return 1
-    LC_ALL=C awk -v entries="$*" '
-        BEGIN { count = split(entries, expected, " "); abi = entries == "nexus_protocol" }
-        /^File: / { ++file; next }
-        file == 1 && $7 != "UND" && ($5 == "GLOBAL" || $5 == "WEAK") { host[$8] = 1 }
-        file == 2 && $5 == "GLOBAL" {
-            if ($4 == "FUNC" && $6 == "DEFAULT" && $7 != "UND") exported[$8] = 1
-            if ($7 == "UND" && $8 ~ /^nx_build_[a-f0-9]+$/ && length($8) == 41) marker = 1
-            if ($7 == "UND" && $8 !~ /@/ && (abi || !($8 in host))) {
-                print "missing host export: " $8
-                missing = 1
-            }
+    local module="$1" symbols
+    symbols="$(LC_ALL=C readelf -W --dyn-syms "$module")" || return 1
+    LC_ALL=C awk '
+        $5 == "GLOBAL" || $5 == "WEAK" || $5 == "UNIQUE" {
+            if ($7 == "UND") {
+                if ($8 ~ /^(_Z|nx_|nexus_)/ || ($5 != "WEAK" && $8 !~ /@GLIBC_/)) bad = 1
+            } else if ($4 == "FUNC" && $5 == "GLOBAL" && $6 == "DEFAULT" && $8 == "nexus_protocol") {
+                ++entry
+            } else bad = 1
         }
-        END {
-            if (file != 2 || (!abi && !marker) || missing || length(exported) != count) exit 1
-            for (i = 1; i <= count; i++) if (!(expected[i] in exported)) exit 1
-        }
-    ' <<< "$symbols" >&2 || { echo "error: incompatible module $module for $bin" >&2; return 1; }
+        END { if (bad || entry != 1) exit 1 }
+    ' <<< "$symbols" || { echo "error: invalid protocol DSO exports or imports in $module" >&2; return 1; }
 }
 
 # Keep executable and module filenames separate so callers can choose the
 # installation directory without rediscovering files from a previous build.
 linux_module_files() {
-    local program="$1" file entries prefix="${3:-}"
+    local program="$1" name targets prefix="${3:-}"
     local -n result="$2"
+    local -A seen=()
     result=()
-    while read -r file entries; do
-        if [[ "$file" == "$program-"*.so ]]; then result+=("$prefix$file"); fi
-    done < "$(dirname "${BASH_SOURCE[0]}")/../packaging/linux-modules.list"
+    case "$program" in
+        nxd|nxc) ;;
+        *) echo "error: unknown Linux runtime $program" >&2; return 1 ;;
+    esac
+    while read -r name targets; do
+        [[ " $targets " == *" linux "* ]] || continue
+        if [[ ! "$name" =~ ^[a-z0-9]+$ || -n "${seen[$name]:-}" ]]; then
+            echo "error: invalid protocol module declaration: $name" >&2
+            return 1
+        fi
+        seen[$name]=1
+        result+=("${prefix}nxd-$name.so")
+    done < "$(dirname "${BASH_SOURCE[0]}")/../packaging/protocol-modules.list"
     if (( !${#result[@]} )); then
         echo "error: no protocol modules listed for $program" >&2
         return 1
@@ -133,31 +140,19 @@ linux_module_files() {
 check_linux_runtime_elf() {
     local bin="$1" arch="$2" program="$3" module dir
     check_linux_core_elf "$bin" "$arch" || return 1
-    case "$program" in
-        nxc) return 0 ;;
-        nxd) ;;
-        *) echo "error: unknown Linux runtime $program" >&2; return 1 ;;
-    esac
     dir="$(dirname "$bin")"
-    local -a entries
-    local -A seen=()
+    local -a modules
     local file
-    while read -r -a entries; do
-        file="${entries[0]:-}"
-        if [[ ! "$file" =~ ^nxd-[a-z0-9]+\.so$ || -n "${seen[$file]:-}" || ${#entries[@]} -lt 2 ]]; then
-            echo "error: invalid protocol module declaration: $file" >&2
-            return 1
-        fi
-        seen[$file]=1
+    linux_module_files "$program" modules || return 1
+    for file in "${modules[@]}"; do
         module="$dir/$file"
         if [[ ! -f "$module" || -L "$module" ]]; then
             echo "error: missing regular protocol module $module" >&2
             return 1
         fi
         _check_linux_payload "$module" "$arch" dso || return 1
-        _check_linux_module_api "$bin" "$module" "${entries[@]:1}" || return 1
-    done < "$(dirname "${BASH_SOURCE[0]}")/../packaging/linux-modules.list"
-    (( ${#seen[@]} > 0 ))
+        _check_linux_module_api "$module" || return 1
+    done
 }
 
 install_linux_modules() {
@@ -174,11 +169,30 @@ install_linux_modules() {
     done
 }
 
+# Only the standalone service package owns SDK files. Keep the module
+# interfaces as sources so consumers can build them with their own C++ ABI.
+linux_plugin_sdk_files() {
+    local -n files="$1"
+    local include
+    include="$(dirname "${BASH_SOURCE[0]}")/../include/nexus"
+    files=("$include/core_c_api.h" "$include"/protocol_*.h "$include"/protocol_*.hpp "$include"/*.cppm)
+}
+
+install_linux_plugin_sdk() {
+    local -a sdk
+    linux_plugin_sdk_files sdk
+    install -Dm0644 -t "$1" "${sdk[@]}"
+}
+
 compare_linux_modules() {
     local source_dir="$1" program="$2" installed_dir="$3" module
     local -a modules
     linux_module_files "$program" modules || return 1
     for module in "${modules[@]}"; do
+        if [[ ! -f "$installed_dir/$module" || -L "$installed_dir/$module" ]]; then
+            echo "error: missing regular protocol module $installed_dir/$module" >&2
+            return 1
+        fi
         cmp "$source_dir/$module" "$installed_dir/$module" || return 1
     done
 }
@@ -187,7 +201,7 @@ compare_linux_modules() {
 collect_linux_packages() {
     local source_dir="$1" suffix="$2" destination="$3"
     shift 3
-    local name program file paths path other
+    local name program runtime file paths path other
     local -a files=() required=() modules
     local -A owners=()
     for name in "$@"; do
@@ -210,10 +224,13 @@ collect_linux_packages() {
             nexus-desktop) program=nxui ;;
             *) echo "FAIL: unexpected package $name" >&2; return 1 ;;
         esac
-        required=("/usr/bin/$program")
+        # All three packages own their own copy so releases can be upgraded independently.
+        runtime=$program
+        if [[ "$name" == nexus-desktop ]]; then runtime=nxd; fi
+        linux_module_files "$runtime" modules "/usr/lib/$name/" || return 1
+        required=("/usr/bin/$program" "${modules[@]}")
         if [[ "$name" == nexus-desktop ]]; then
-            linux_module_files nxd modules /usr/lib/nexus-desktop/ || return 1
-            required+=(/usr/lib/nexus-desktop/nxd "${modules[@]}"
+            required+=(/usr/lib/nexus-desktop/nxd
                 /usr/share/applications/nexus-desktop.desktop
                 /usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg)
         else
@@ -221,15 +238,13 @@ collect_linux_packages() {
                 "/usr/share/zsh/site-functions/_$program" "/usr/share/fish/vendor_completions.d/$program.fish")
         fi
         if [[ "$name" == nexus ]]; then
-            linux_module_files nxd modules /usr/lib/nexus/ || return 1
-            required+=("${modules[@]}"
-                /usr/include/nexus/core_c_api.h /usr/include/nexus/protocol_plugin.h
-                /usr/include/nexus/protocol_buffer.h
-                /usr/include/nexus/protocol_datagram.h
-                /usr/include/nexus/protocol_mux.h
-                /usr/include/nexus/protocol_filter.h
-                /usr/include/nexus/protocol_runtime.h
-                /usr/lib/sysusers.d/nexus.conf
+            local source
+            local -a sdk
+            linux_plugin_sdk_files sdk
+            for source in "${sdk[@]}"; do
+                required+=("/usr/include/nexus/${source##*/}")
+            done
+            required+=(/usr/lib/sysusers.d/nexus.conf
                 /usr/lib/systemd/system/nxd.service /usr/lib/systemd/system/nxd@.service
                 /usr/share/polkit-1/rules.d/50-nexus.rules)
         elif [[ "$name" == nexus-tools ]]; then

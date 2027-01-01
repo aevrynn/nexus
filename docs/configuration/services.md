@@ -56,6 +56,29 @@ Tailscale 证书签发依赖 Linux 本地 `control-socket`。两个程序需以�
 
 ### 1.7 `tor`（Tor SOCKS/Control 桥接，仅属性）
 - `socks-host`（默认 `"127.0.0.1"`）、`socks-port`（`1..65535`，默认 `9050`）、`control-host`（默认 `"127.0.0.1"`）、`control-port`（`1..65535`，默认 `9051`）、`control-password`、`cookie-hex`、`isolate-streams`（默认 `#true`）、`allow-remote-socks`（默认 `#false`）。
+- 原生服务同时准备控制接口与 SOCKS 出站。默认仅接受 `127.0.0.1`、`::1` 或 `localhost` 作为 SOCKS 服务器。连接远程服务器时须显式启用 `allow-remote-socks`。控制密码不能包含换行符。提供 `cookie-hex` 时优先使用该凭证，其内容必须是偶数位十六进制。
+- 需要独立的命名出站或多个控制实例时，可声明同一模块的不同角色。出站的 `server` 指定 TCP 目标，`options "isolate"`（默认）在对端选择 SOCKS 用户名认证时为每条流生成独立标识，`options "shared"` 只协商无认证模式。路由允许时域名由远端解析。控制服务用 `options` 块接受上面的四个控制字段。两个角色均可单独配置。
+
+```kdl
+libraries {
+    library "onion" builtin="tor"
+}
+outbounds {
+    direct
+    onion "privacy" {
+        server host="127.0.0.1" port=9050
+        options "isolate"
+    }
+}
+services {
+    onion "local-control" {
+        options {
+            control-host "127.0.0.1"
+            control-port 9051
+        }
+    }
+}
+```
 
 ### 1.8 `derp-server`（Tailscale DERP + 可选 STUN 中继服务端）
 - **属性**：`max-peers`（`uint64`，默认 `1024`）、`listen-host`（`"127.0.0.1"`）、`listen-port`（`0..65535`，默认 `0`）、`cert-file` + `key-file`（绝对路径，必须成对）、`config-path`（持久化节点密钥文件）、`stun-enabled`（默认 `#false`）、`stun-host`（`"127.0.0.1"`）、`stun-port`（`0..65535`，默认 `3478`）、`keepalive-interval-ms`（`0..3600000`，默认 `60000`）、`keepalive-timeout-ms`（`0..7200000`，默认 `120000`）。

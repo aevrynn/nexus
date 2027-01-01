@@ -2,7 +2,7 @@
 """Audit Nexus uTLS ClientHello wire output against upstream uTLS specs or live browser captures.
 
 Separates differences into:
-  - DATA DRIFT: capabilities Nexus already implements (fixable in src/net/tls/browser_profiles.cppm).
+  - DATA DRIFT: capabilities Nexus already implements (fixable in src/net/tls/fingerprint/browser_profiles.cppm).
   - CAPABILITY GAP: extensions/ciphers/groups Nexus intentionally omits until implemented in src/net/tls/.
 """
 from __future__ import annotations

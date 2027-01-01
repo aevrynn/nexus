@@ -3,7 +3,7 @@ name = "fuzz-tests"
 version = "0.1.0"
 
 [dependencies]
-nexus = { path = "../..", features = ["profile-linux"] }
+nexus = { path = "../..", features = ["profile-linux", "tailscale"] }
 
 [build]
 sources = []

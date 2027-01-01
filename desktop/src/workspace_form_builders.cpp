@@ -233,10 +233,10 @@ namespace desktop_ui_helpers {
             n.extra.masque_mtu = parse_positive_i64_prefix(d.masque_mtu);
         } else if (proto == "snell") {
             n.extra.snell_version = (d.snell_ver == 6) ? 6 : 4;
+            n.extra.snell_userkey = d.snell_userkey;
             if (n.extra.snell_version == 6) {
                 auto sm = std::string(trim_ascii_ws(d.snell_mode));
                 if (sm == "default" || sm == "unshaped" || sm == "unsafe-raw") n.extra.snell_mode = std::move(sm);
-                n.extra.snell_userkey = std::string(trim_ascii_ws(d.snell_userkey));
             } else if (d.snell_obfs == "http" || d.snell_obfs == "tls") {
                 n.extra.snell_obfs = d.snell_obfs;
                 n.extra.snell_obfs_host = std::string(trim_ascii_ws(d.snell_obfs_host));

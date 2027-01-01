@@ -1,4 +1,4 @@
-"""Independent TLS upgrade peer and pooled CONNECT detours for the C codec."""
+"""Independent upgrade peer and pooled CONNECT detours for a C++26 module."""
 import asyncio
 import base64
 from contextlib import AsyncExitStack
@@ -7,6 +7,7 @@ import socket
 import ssl
 
 from quic_loopback import free_port, socks5_connect
+from bench_ss2022_udp import associate, association, udp_socket
 
 HOST = "127.0.0.1"
 GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -20,13 +21,17 @@ async def read_frame(reader):
     return bytes(x ^ key[i & 3] for i, x in enumerate(data))
 
 
-async def upgraded(reader, writer, websocket, early):
-    assert writer.get_extra_info("ssl_object").selected_alpn_protocol() == "http/1.1"
+async def upgraded(reader, writer, websocket, early, secure):
+    session = writer.get_extra_info("ssl_object")
+    if secure:
+        assert session and session.selected_alpn_protocol() == "http/1.1"
+    else:
+        assert session is None
     header = await reader.readuntil(b"\r\n\r\n")
     request, *fields = header[:-4].split(b"\r\n")
     assert request == b"GET /plugin HTTP/1.1"
     h = {k.lower(): v.strip() for k, v in (line.split(b":", 1) for line in fields)}
-    assert h[b"host"] == b"localhost" and h[b"x-test"] == b"fixture"
+    assert h[b"host"] == (b"localhost" if secure else HOST.encode()) and h[b"x-test"] == b"fixture"
     assert h[b"upgrade"].lower() == b"websocket"
     response = b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
     if websocket:
@@ -61,7 +66,7 @@ async def verify_plugin_transport(binary, root, library, config, running, reject
     base = config(12345, 12346, library)
     ws = 'transport "websocket" { path "/plugin"; }'
     for body, error in (
-        (ws, "plugin transport requires authenticated TLS"),
+        (ws, "gRPC and WebSocket require authenticated TLS"),
         (f"{tls}; {ws}; {ws}", "duplicate plugin transport"),
         (tls.replace("verify #true", 'verify #true; alpn "h2"') + "; " + ws, "requires HTTP/1.1 ALPN"),
         (tls + '; transport "httpupgrade" { max-early-data 3; }', "invalid or duplicate WebSocket"),
@@ -69,13 +74,13 @@ async def verify_plugin_transport(binary, root, library, config, running, reject
     ):
         await reject(binary, cfg, base.replace("udp #true", body), error, "check")
 
-    async def scenario(kind, detour=None, early=False, factory=False):
+    async def scenario(kind, detour=None, early=False, factory=False, secure=True):
         outcomes = asyncio.Queue()
         finish = asyncio.Event()
 
         async def peer(reader, writer):
             try:
-                await upgraded(reader, writer, kind == "websocket", early)
+                await upgraded(reader, writer, kind == "websocket", early, secure)
             except Exception as error:
                 outcomes.put_nowait(error)
             else:
@@ -85,7 +90,8 @@ async def verify_plugin_transport(binary, root, library, config, running, reject
                 writer.close()
 
         async with AsyncExitStack() as stack:
-            listener = await stack.enter_async_context(await asyncio.start_server(peer, HOST, 0, ssl=context))
+            listener = await stack.enter_async_context(await asyncio.start_server(
+                peer, HOST, 0, ssl=context if secure else None))
             dest = listener.sockets[0].getsockname()[1]
             transport = f'transport "{kind}" {{ path "/plugin"; header "X-Test" "fixture";'
             if early:
@@ -96,7 +102,8 @@ async def verify_plugin_transport(binary, root, library, config, running, reject
                 lower = await proxy_carrier(stack, binary, root, running, detour)
                 transport += '; detour "carrier"'
             local = free_port(socket.SOCK_STREAM)
-            text = config(local, dest, library).replace("udp #true", tls + "; " + transport)
+            settings = (tls + "; " if secure else "") + transport
+            text = config(local, dest, library).replace("udp #true", settings)
             name = "example.transport" if factory else "example"
             cfg.write_text(text.replace('    example "upstream"', lower + f'    {name} "upstream"'))
             await stack.enter_async_context(running(binary, cfg, local))
@@ -120,12 +127,89 @@ async def verify_plugin_transport(binary, root, library, config, running, reject
                     writer.close()
                     await writer.wait_closed()
 
+    # Plain HTTPUpgrade takes its host header from the dial target. Its
+    # prefetched acknowledgement has to survive handoff to either factory.
+    await scenario("httpupgrade", secure=False)
+    await scenario("httpupgrade", factory=True, secure=False)
     await scenario("httpupgrade")
     await scenario("websocket")
     await scenario("httpupgrade", "h2")
     await scenario("websocket", "h3", early=True)
     await scenario("httpupgrade", "h2", factory=True)
     await scenario("websocket", "h3", early=True, factory=True)
+
+
+async def verify_packet_filter(binary, root, build, config, running, reject):
+    """Direct and nested datagrams use the same independent packet module."""
+    lib = root / "packet-filter.so"
+    build(lib, source="protocol_packet_filter.cppm")
+    key = root / "packet-filter.key"
+    key.write_bytes(base64.b64encode(b"fixture-key") + b"\r\n")
+    key.chmod(0o600)
+    cfg = root / "packet-filter.kdl"
+    listener = free_port(socket.SOCK_STREAM)
+    loop = asyncio.get_running_loop()
+    with udp_socket() as upstream, udp_socket() as foreign:
+        base = config(listener, upstream.getsockname()[1], lib).replace(
+            "udp #true", f'udp-mode "native"; host-key-file "{key}"')
+        await reject(binary, cfg, base.replace('udp-mode "native"', "udp #true"),
+                     "unsupported keyed stream packet mode", "check")
+        await reject(binary, cfg, base.replace(f'host-key-file "{key}"', ""),
+                     "requires host-key-file", "check")
+        for layered in (False, True):
+            async with AsyncExitStack() as stack:
+                text = base
+                if layered:
+                    port = free_port(socket.SOCK_STREAM)
+                    while port == listener:
+                        port = free_port(socket.SOCK_STREAM)
+                    peer = root / "packet-hop.kdl"
+                    peer.write_text(f'''workers 1
+inbounds {{ socks5 "lower" {{ listen host="{HOST}" port={port}; authentication "none"; }} }}
+outbounds {{ direct "direct"; }}
+routing {{ final "direct"; }}
+''')
+                    await stack.enter_async_context(running(binary, peer, port))
+                    hop = f'socks5 "hop" {{ server host="{HOST}" port={port}; udp #true; }}'
+                    text = text.replace('direct "direct"', 'direct "direct"\n    ' + hop)
+                    text = text.replace('options "client"', 'options "client"; detour "hop"')
+                cfg.write_text(text)
+                await stack.enter_async_context(running(binary, cfg, listener))
+                async with asyncio.timeout(8), association(listener) as (client, relay):
+                    target = socket.inet_aton(HOST) + b"\x1f\x90"
+                    header = b"\0\0\0\1" + target
+                    # The 11-byte UoT+CRLF envelope straddles the 16 KiB
+                    # reader boundary in the middle two cases.
+                    for sequence, size in enumerate((0, 16373, 16374, 32000, 1), 1):
+                        payload = bytes([sequence]) * size
+                        frame = b"\0" + target + size.to_bytes(2, "big") + b"\r\n" + payload
+                        await loop.sock_sendto(client, header + payload, relay)
+                        packet, remote = await loop.sock_recvfrom(upstream, 65535)
+                        assert packet == b"Q" + bytes([sequence]) + frame
+                        await loop.sock_sendto(foreign, b"!" + packet[1:], remote)
+                        await loop.sock_sendto(upstream, b"drop", remote)
+                        await loop.sock_sendto(upstream, b"R" + packet[1:], remote)
+                        response, source = await loop.sock_recvfrom(client, 65535)
+                        assert source == relay and response == header + payload
+                if not layered:
+                    # Encoding failure and invalid output in either direction
+                    # terminate one association. Only probes may reach the peer.
+                    for send, response in ((b"!", None), (b"X", None), (b"probe", b"X"),
+                                           (b"probe", b"R\x01truncated")):
+                        async with asyncio.timeout(4):
+                            reader, writer = await asyncio.open_connection(HOST, listener)
+                            try:
+                                relay = await associate(reader, writer)
+                                with udp_socket() as client:
+                                    await loop.sock_sendto(client, header + send, relay)
+                                    if response is not None:
+                                        packet, remote = await loop.sock_recvfrom(upstream, 65535)
+                                        assert packet.startswith(b"Q\x01") and packet.endswith(send)
+                                        await loop.sock_sendto(upstream, response, remote)
+                                    assert await reader.read(1) == b""
+                            finally:
+                                writer.close()
+                                await writer.wait_closed()
 
 
 async def proxy_carrier(stack, binary, root, running, detour):

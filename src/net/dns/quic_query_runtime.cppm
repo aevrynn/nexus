@@ -52,7 +52,8 @@ export namespace dns::doq_detail {
                     binding.interface_index = path->index;
                     selected = &binding;
                 }
-                bind_error = net::prepare_udp_socket(direct_, peer, selected, deadline);
+                bind_error = selected->protect_path.empty() ? net::prepare_udp_socket(direct_, peer, selected, deadline)
+                    : co_await net::prepare_protected_udp(direct_, peer, *selected, deadline);
                 co_return !bind_error;
             }
             layered_ = profile.datagram(context());

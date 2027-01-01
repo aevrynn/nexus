@@ -18,6 +18,7 @@ module desktop.tun_helper_protocol:staging;
 import std;
 import desktop.tun_helper_protocol;
 import desktop.win_utf;
+import desktop.tun_protocols_win;
 
 namespace desktop::tun_stage {
     using desktop::win_detail::utf8_to_wide;
@@ -117,7 +118,7 @@ namespace desktop::tun_stage {
 
     auto stage_file_atomic_win(std::filesystem::path const& src, std::filesystem::path const& dest) -> bool {
         std::error_code ec;
-        if (!std::filesystem::is_regular_file(src, ec)) return false;
+        if (is_reparse_point_win(src) || !std::filesystem::is_regular_file(src, ec)) return false;
         if (std::filesystem::exists(dest, ec) && !ec) {
             if (is_reparse_point_win(dest)) return false;
             if (std::filesystem::equivalent(src, dest, ec) && !ec) {
@@ -127,7 +128,8 @@ namespace desktop::tun_stage {
         auto tmp = dest;
         tmp += L".tmp";
         if (is_reparse_point_win(tmp)) return false;
-        if (!::CopyFileW(src.c_str(), tmp.c_str(), FALSE)) return false;
+        if (!::DeleteFileW(tmp.c_str()) && ::GetLastError()!=ERROR_FILE_NOT_FOUND) return false;
+        if (!::CopyFileW(src.c_str(), tmp.c_str(), TRUE)) return false;
         if (!apply_privileged_dacl(tmp)) {
             (void)::DeleteFileW(tmp.c_str());
             return false;
@@ -137,6 +139,38 @@ namespace desktop::tun_stage {
             return false;
         }
         return apply_privileged_dacl(dest);
+    }
+
+    struct WinPinnedConfig : TunHelperPinnedConfig {
+        std::string runtime_sha;
+    };
+
+    auto verify_runtime(std::filesystem::path const& dir,std::string_view expected) -> bool {
+        if (dir!=resolve_win_stage_dir() || !verify_privileged_owner_win(dir.parent_path()) ||
+            !verify_privileged_owner_win(dir)) return false;
+        auto actual=win_runtime::inspect(dir);
+        if (!actual || actual->digest!=expected) return false;
+        for (auto const& entry:actual->files)
+            if (!verify_privileged_owner_win(dir/entry.first)) return false;
+        return true;
+    }
+
+    auto stage_runtime(std::filesystem::path const& source,std::filesystem::path const& dir,
+                       win_runtime::Inventory const& files) -> bool {
+        if (!ensure_privileged_stage_dir(dir)) return false;
+        // A newly authorized subset must also remove previously installed
+        // modules. Never copy or delete a path obtained from enumeration.
+        auto prune=[&](std::string const& name) {
+            if (files.files.contains(name)) return true;
+            auto path=dir/name;
+            if (is_reparse_point_win(path)) return false;
+            return ::DeleteFileW(path.c_str()) || ::GetLastError()==ERROR_FILE_NOT_FOUND;
+        };
+        if (!prune("wintun.dll")) return false;
+        for (auto const& name:win_runtime::dll_names()) if (!prune(name)) return false;
+        for (auto const& entry:files.files)
+            if (!stage_file_atomic_win(source/entry.first,dir/entry.first)) return false;
+        return verify_runtime(dir,files.digest);
     }
 
     auto secure_wipe_and_delete_win(std::filesystem::path const& path) noexcept -> void {
@@ -299,15 +333,15 @@ namespace desktop::tun_stage {
     }
 
     auto cleanup_win_stage_dir(std::filesystem::path const& stage_dir) -> void {
-        if (is_reparse_point_win(stage_dir)) return;
+        if (!verify_privileged_owner_win(stage_dir.parent_path()) || !verify_privileged_owner_win(stage_dir)) return;
         wipe_win_runtime_dir(stage_dir);
         (void)::RemoveDirectoryW((stage_dir / L"runtime").c_str());
-        for (wchar_t const* name : {L"nxd.exe", L"wintun.dll", L"nexus-tun-helper.exe"}) {
-            auto p = stage_dir / name;
-            if (!::DeleteFileW(p.c_str()) && ::GetLastError() != ERROR_FILE_NOT_FOUND) {
-                (void)::MoveFileExW(p.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
-            }
-        }
+        auto remove=[&](std::filesystem::path const& p) {
+            if (!is_reparse_point_win(p) && !::DeleteFileW(p.c_str()) && ::GetLastError()!=ERROR_FILE_NOT_FOUND)
+                (void)::MoveFileExW(p.c_str(),nullptr,MOVEFILE_DELAY_UNTIL_REBOOT);
+        };
+        for (auto const& name:win_runtime::dll_names()) remove(stage_dir/name);
+        for (auto name:{L"nxd.exe",L"wintun.dll",L"nexus-tun-helper.exe"}) remove(stage_dir/name);
         (void)::RemoveDirectoryW(stage_dir.c_str());
     }
 
@@ -331,7 +365,7 @@ namespace desktop::tun_stage {
         return wide_to_utf8(buf);
     }
 
-    auto load_pinned_config_from_hklm() -> std::expected<desktop::TunHelperPinnedConfig, std::string> {
+    auto load_pinned_config_from_hklm() -> std::expected<WinPinnedConfig, std::string> {
         HKEY key = nullptr;
         auto subkey = utf8_to_wide(desktop::kWinTunHelperRegSubkey);
         if (::RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey.c_str(), 0, KEY_READ | KEY_WOW64_64KEY, &key) != ERROR_SUCCESS) {
@@ -344,8 +378,10 @@ namespace desktop::tun_stage {
         auto wd = read_reg_sz(key, L"Workdir");
         auto sid = read_reg_sz(key, L"OwnerSid");
         auto wintun_sha = read_reg_sz(key, L"WintunSha256");
+        auto runtime = read_reg_sz(key,L"RuntimeSha256");
         ::RegCloseKey(key);
         if (!bin || !staged || staged->empty() || !sha || !cfg || !sid) return std::unexpected("incomplete HKLM pinned config");
+        if (!runtime || !desktop::is_valid_sha256_hex(*runtime)) return std::unexpected("runtime requires TUN re-authorization");
         if (!desktop::is_valid_sha256_hex(*sha)) return std::unexpected("invalid pinned SHA-256");
         if (wintun_sha && !wintun_sha->empty()) {
             if (!desktop::is_valid_sha256_hex(*wintun_sha)) return std::unexpected("invalid pinned wintun SHA-256");
@@ -353,24 +389,31 @@ namespace desktop::tun_stage {
         }
         if (!desktop::validate_windows_sid(*sid)) return std::unexpected("invalid pinned owner SID");
         for (char& c : *sha) if (c >= 'A' && c <= 'F') c = static_cast<char>(c - 'A' + 'a');
-        return desktop::TunHelperPinnedConfig{std::move(*bin), std::move(*sha), std::move(*cfg), wd.value_or(std::string{}), std::move(*sid), std::move(*staged), wintun_sha.value_or(std::string{})};
+        return WinPinnedConfig{{std::move(*bin), std::move(*sha), std::move(*cfg), wd.value_or(std::string{}), std::move(*sid), std::move(*staged), wintun_sha.value_or(std::string{})},std::move(*runtime)};
     }
 
-    auto save_pinned_config_to_hklm(desktop::TunHelperPinnedConfig const& cfg) -> bool {
+    auto save_pinned_config_to_hklm(WinPinnedConfig const& cfg) -> bool {
         HKEY key = nullptr;
         auto subkey = utf8_to_wide(desktop::kWinTunHelperRegSubkey);
         if (::RegCreateKeyExW(HKEY_LOCAL_MACHINE, subkey.c_str(), 0, nullptr, 0,
                               KEY_WRITE | KEY_WOW64_64KEY, nullptr, &key, nullptr) != ERROR_SUCCESS) {
             return false;
         }
-        bool ok = write_reg_sz(key, L"Binary", cfg.binary)
+        // Publish the runtime pin last. A partial registry update cannot
+        // be mistaken for a previously approved installation.
+        bool ok = write_reg_sz(key,L"RuntimeSha256","")
+               && write_reg_sz(key, L"Binary", cfg.binary)
                && write_reg_sz(key, L"StagedBinary", cfg.staged_binary)
                && write_reg_sz(key, L"Sha256", cfg.sha256)
                && write_reg_sz(key, L"Config", cfg.config)
                && write_reg_sz(key, L"Workdir", cfg.workdir)
                && write_reg_sz(key, L"OwnerSid", cfg.owner)
                && (cfg.wintun_sha256.empty() || write_reg_sz(key, L"WintunSha256", cfg.wintun_sha256));
-        if (cfg.wintun_sha256.empty()) (void)::RegDeleteValueW(key, L"WintunSha256");
+        if (ok && cfg.wintun_sha256.empty()) {
+            auto removed=::RegDeleteValueW(key,L"WintunSha256");
+            ok=removed==ERROR_SUCCESS || removed==ERROR_FILE_NOT_FOUND;
+        }
+        if (ok) ok=write_reg_sz(key,L"RuntimeSha256",cfg.runtime_sha);
         ::RegCloseKey(key);
         return ok;
     }

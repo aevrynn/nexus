@@ -2,6 +2,7 @@
 // REALITY ML-DSA-65 (`pqv` / `mldsa65-verify`) and VLESS Encryption (`encryption`).
 import std;
 import config;
+import config.kdl_common;
 import crypto;
 import crypto.mldsa;
 import crypto.mlkem;
@@ -12,6 +13,8 @@ import provider.node_convert;
 import provider.types;
 import provider.workspace_compose;
 import provider.workspace_types;
+
+#include "endpoint_options.hpp"
 
 namespace {
     int g_failures = 0;
@@ -77,15 +80,15 @@ auto main() -> int {
         auto parsed = config::parse_kdl(kdl->first);
         check(bool(parsed), parsed ? "URI KDL parse ok" : parsed.error());
         if (parsed) {
-            check(parsed->vless_outbounds.size() == 2, "parsed 2 VLESS outbounds");
-            if (parsed->vless_outbounds.size() == 2) {
-                auto const& r = parsed->vless_outbounds[0].config;
-                check(r.reality.has_value() && !r.reality->mldsa65_verify.empty(), "REALITY mldsa65_verify preserved");
+            check(parsed->tcp_proxy_outbounds.size() == 2, "parsed 2 VLESS outbounds");
+            if (parsed->tcp_proxy_outbounds.size() == 2) {
+                auto const& r = *parsed->tcp_proxy_outbounds[0].config.tls;
+                check(r.reality && !r.reality->mldsa65_verify.empty(), "REALITY mldsa65_verify preserved");
                 if (r.reality)
                     check(std::ranges::equal(r.reality->mldsa65_verify, dsa->public_key), "REALITY mldsa65_verify bytes match");
-                auto const& e = parsed->vless_outbounds[1].config;
-                check(e.encryption == vless_enc, "zero-TLS VLESS encryption preserved");
-                check(!e.reality.has_value() && e.server_name.empty(), "zero-TLS VLESS has no TLS block");
+                auto const& e = parsed->tcp_proxy_outbounds[1].config;
+                check(endpoint_options::Profile(*e.plugin).text("encryption") == vless_enc, "zero-TLS VLESS encryption preserved");
+                check(!e.tls, "zero-TLS VLESS has no TLS block");
             }
         }
     }
@@ -116,12 +119,12 @@ auto main() -> int {
     check(bool(clash_kdl), clash_kdl ? "Clash convert ok" : clash_kdl.error());
     if (clash_kdl) {
         auto parsed = config::parse_kdl(clash_kdl->first);
-        check(bool(parsed) && parsed->vless_outbounds.size() == 2,
+        check(bool(parsed) && parsed->tcp_proxy_outbounds.size() == 2,
               parsed ? "Clash KDL parse ok" : ("Clash KDL parse: " + parsed.error()));
-        if (parsed && parsed->vless_outbounds.size() == 2) {
-            check(parsed->vless_outbounds[0].config.reality && !parsed->vless_outbounds[0].config.reality->mldsa65_verify.empty(),
+        if (parsed && parsed->tcp_proxy_outbounds.size() == 2) {
+            check(parsed->tcp_proxy_outbounds[0].config.tls->reality && !parsed->tcp_proxy_outbounds[0].config.tls->reality->mldsa65_verify.empty(),
                   "Clash REALITY mldsa65-verify preserved");
-            check(parsed->vless_outbounds[1].config.encryption == vless_enc && parsed->vless_outbounds[1].config.server_name.empty(),
+            check(endpoint_options::Profile(*parsed->tcp_proxy_outbounds[1].config.plugin).text("encryption") == vless_enc && !parsed->tcp_proxy_outbounds[1].config.tls,
                   "Clash zero-TLS encryption preserved");
         }
     }
@@ -138,11 +141,11 @@ auto main() -> int {
     check(bool(sb_kdl), sb_kdl ? "sing-box convert ok" : sb_kdl.error());
     if (sb_kdl) {
         auto parsed = config::parse_kdl(sb_kdl->first);
-        check(bool(parsed) && parsed->vless_outbounds.size() == 2, "sing-box KDL parse ok");
-        if (parsed && parsed->vless_outbounds.size() == 2) {
-            check(parsed->vless_outbounds[0].config.reality && !parsed->vless_outbounds[0].config.reality->mldsa65_verify.empty(),
+        check(bool(parsed) && parsed->tcp_proxy_outbounds.size() == 2, "sing-box KDL parse ok");
+        if (parsed && parsed->tcp_proxy_outbounds.size() == 2) {
+            check(parsed->tcp_proxy_outbounds[0].config.tls->reality && !parsed->tcp_proxy_outbounds[0].config.tls->reality->mldsa65_verify.empty(),
                   "sing-box REALITY mldsa65_verify preserved");
-            check(parsed->vless_outbounds[1].config.encryption == vless_enc, "sing-box VLESS encryption preserved");
+            check(endpoint_options::Profile(*parsed->tcp_proxy_outbounds[1].config.plugin).text("encryption") == vless_enc, "sing-box VLESS encryption preserved");
         }
     }
 
@@ -167,12 +170,12 @@ auto main() -> int {
         check(composed.ok, composed.ok ? "workspace compose ok" : (composed.errors.empty() ? "workspace compose failed" : composed.errors[0]));
         if (composed.ok) {
             auto parsed = config::parse_kdl(composed.kdl);
-            check(bool(parsed) && parsed->vless_outbounds.size() == 2, "workspace composed KDL parses");
-            if (parsed && parsed->vless_outbounds.size() == 2) {
-                check(parsed->vless_outbounds[0].config.reality &&
-                      std::ranges::equal(parsed->vless_outbounds[0].config.reality->mldsa65_verify, dsa->public_key),
+            check(bool(parsed) && parsed->tcp_proxy_outbounds.size() == 2, "workspace composed KDL parses");
+            if (parsed && parsed->tcp_proxy_outbounds.size() == 2) {
+                check(parsed->tcp_proxy_outbounds[0].config.tls->reality &&
+                      std::ranges::equal(parsed->tcp_proxy_outbounds[0].config.tls->reality->mldsa65_verify, dsa->public_key),
                       "workspace REALITY mldsa65-verify preserved");
-                check(parsed->vless_outbounds[1].config.encryption == vless_enc && parsed->vless_outbounds[1].config.server_name.empty(),
+                check(endpoint_options::Profile(*parsed->tcp_proxy_outbounds[1].config.plugin).text("encryption") == vless_enc && !parsed->tcp_proxy_outbounds[1].config.tls,
                       "workspace zero-TLS encryption preserved");
             }
         }
@@ -216,12 +219,12 @@ auto main() -> int {
             auto parsed = config::parse_kdl(composed.kdl);
             check(bool(parsed), parsed ? "workspace FinalMask KDL parse ok" : parsed.error());
             if (parsed) {
-                check(parsed->vless_outbounds.size() == 1 && parsed->vless_outbounds[0].config.finalmask.has_value() &&
-                      parsed->vless_outbounds[0].config.finalmask->has_tcp(), "VLESS FinalMask TCP http emitted & parsed");
-                check(parsed->trojan_outbounds.size() == 1 && parsed->trojan_outbounds[0].config.finalmask.has_value() &&
-                      parsed->trojan_outbounds[0].config.finalmask->has_tcp(), "Trojan FinalMask TCP fragment emitted & parsed");
-                check(parsed->tuic_outbounds.size() == 1 && parsed->tuic_outbounds[0].config.finalmask.has_value() &&
-                      parsed->tuic_outbounds[0].config.finalmask->has_udp(), "TUIC FinalMask UDP salamander emitted & parsed");
+                check(parsed->tcp_proxy_outbounds.size() == 2 && parsed->tcp_proxy_outbounds[0].config.finalmask.has_value() &&
+                      parsed->tcp_proxy_outbounds[0].config.finalmask->has_tcp(), "VLESS FinalMask TCP http emitted & parsed");
+                check(parsed->tcp_proxy_outbounds.size() == 2 && parsed->tcp_proxy_outbounds[1].config.finalmask.has_value() &&
+                      parsed->tcp_proxy_outbounds[1].config.finalmask->has_tcp(), "Trojan FinalMask TCP fragment emitted & parsed");
+                check(parsed->quic_app_outbounds.size() == 1 && parsed->quic_app_outbounds[0].config.finalmask.has_value() &&
+                      parsed->quic_app_outbounds[0].config.finalmask->has_udp(), "TUIC FinalMask UDP salamander emitted & parsed");
             }
         }
     }

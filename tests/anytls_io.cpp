@@ -1,261 +1,289 @@
+#include "../include/nexus/protocol_keyed.h"
+#include "../include/nexus/protocol_multiplex.h"
 import std;
-import anytls;
-import anytls.auth;
-import anytls.padding;
-import anytls.session;
-import anytls.writer;
-import net.socket_stream;
 import capy;
 import corosio;
+import net.socket_stream;
+import relay.module_loader;
+import relay.plugin;
+#include "support/anytls_fixture.hpp"
 
-namespace a=anytls;
-namespace io = ::corosio;
-using namespace std::chrono_literals;
-struct Capture {
-    std::vector<std::vector<std::uint8_t>> writes;
-    bool canceled=false;
-    auto cancel() noexcept -> void { canceled=true; }
-    auto send(std::span<std::uint8_t const> bytes,a::Deadline) -> capy::task<bool> {
-        writes.emplace_back(bytes.begin(),bytes.end()); co_return !canceled;
+namespace {
+    namespace io = corosio;
+    using namespace anytls_test;
+    using namespace std::chrono_literals;
+    using Clock = std::chrono::steady_clock;
+    using Lower = net::SocketByteStream<io::local_stream_socket>;
+
+    auto deadlines_and_leases() -> void {
+        Endpoint client(NX_OUTBOUND), server(NX_INBOUND);
+        auto auth = client.take();
+        server.receive(auth);
+        auto id = client.open();
+        auto first = client.drain();
+        server.receive(first);
+        Id stream = 0, ticket = 0;
+        require(api().accept(server.get(), &stream) == NX_READY && stream == id);
+        nx_destination dest{};
+        require(api().target(server.get(), id, &dest) == NX_READY && dest.port == target.port);
+        auto reply = server.take();
+        client.receive(reply);
+        require(!server.poll().length && server.limits.write_timeout_ms == 5000);
+
+        // A busy physical writer retains its lease while another command
+        // enters the queue. Waiting does not consume the control write budget.
+        std::array<Byte, 4> data{1, 2, 3, 4};
+        auto data_ticket = server.write(id, data);
+        auto held = server.poll();
+        require(held.flags & NX_MULTIPLEX_DATA);
+        auto ping = frame(8, 7);
+        server.receive(ping);
+        std::size_t used = 0;
+        require(api().write(server.get(), id, data.data(), data.size(), &used, &ticket) == NX_WAIT && !used);
+        auto waiting = server.poll();
+        require(waiting.wire == held.wire && waiting.length == held.length && waiting.committed < data_ticket);
+        require(std::ranges::equal(std::span(waiting.wire, waiting.length), frame(2, 1, data)));
+        require(api().commit(server.get()) == NX_READY);
+        auto pending = server.poll();
+        require(pending.committed == data_ticket && !(pending.flags & NX_MULTIPLEX_DATA));
+        require(server.take() == frame(9, 7));
+        require(!server.poll().length);
+
+        // Cancel one stream between submission and completion. Neither
+        // cancellation nor release invalidates the borrowed physical write.
+        auto delayed = server.write(id, data);
+        auto before = server.poll();
+        api().cancel(server.get(), id);
+        server.release(id);
+        auto after = server.poll();
+        require(before.wire == after.wire && after.committed < delayed);
+        require(server.take() == frame(2, 1, data) && server.poll().committed == delayed);
+        require(server.take() == frame(3, 1) && !server.poll().length);
+        client.release(id);
+
+        // The original connection remains available for the next stream
+        // after the queued FIN has completed.
+        auto again = client.open();
+        require(again == 2);
+        (void)client.drain();
+        client.release(again);
     }
-};
-auto writer(a::Writer<Capture>& output,bool& done) -> capy::task<> {
-    a::Key key{};
-    auto deadline=a::IoClock::now()+1s;
-    a::Address destination{net::ProxyAddressFamily::ipv4,{127,0,0,1},4,443};
-    if (!co_await output.start(key,{},deadline) || !co_await output.open(1,destination,deadline) ||
-        !co_await output.open(2,destination,deadline) || !co_await output.data(2,std::array<std::uint8_t,4>{1,2,3,4},deadline)) co_return;
-    done=true;
-}
-auto check_writer() -> bool {
-    auto padding=a::PaddingScheme::parse(a::default_padding_scheme); if (!padding) return false;
-    auto context=io::make_io_context(false);
-    Capture stream; a::Writer output(stream,*padding,true); bool done=false;
-    capy::run_async(context.get_executor())(writer(output,done)); context.run_for(2s);
-    if (!done || stream.canceled || stream.writes.size()<4 || stream.writes[0].size()!=64 ||
-        stream.writes[0][32] || stream.writes[0][33]!=30) return false;
-    std::vector<std::uint8_t> wire;
-    for (std::size_t i=1;i<stream.writes.size();++i) wire.insert(wire.end(),stream.writes[i].begin(),stream.writes[i].end());
-    a::FrameDecoder decoder;
-    std::vector<a::Command> commands;
-    std::vector<std::uint32_t> streams;
-    std::size_t offset=0;
-    while (offset<wire.size()) {
-        auto fed=decoder.feed(std::span(wire).subspan(offset)); offset+=fed.consumed;
-        auto frame=decoder.frame();
-        if (!frame || fed.status!=a::Status::accepted) return false;
-        if (frame->header.command!=a::Command::waste) { commands.push_back(frame->header.command); streams.push_back(frame->header.stream); }
-        if (!decoder.consume()) return false;
-    }
-    return commands==std::vector{a::Command::settings,a::Command::syn,a::Command::push,a::Command::syn,a::Command::push,a::Command::push} &&
-        streams==std::vector<std::uint32_t>{0,1,1,2,2,2};
-}
-struct DelayedCapture {
-    std::vector<std::chrono::milliseconds> delays;
-    std::vector<std::vector<std::uint8_t>> writes;
-    std::vector<a::Deadline> deadlines;
-    std::vector<a::IoClock::time_point> started;
-    std::size_t index=0;
-    bool canceled=false;
-    capy::async_event cancel_ev;
-    auto cancel() noexcept -> void { canceled=true; cancel_ev.set(); }
-    auto send(std::span<std::uint8_t const> bytes,a::Deadline deadline) -> capy::task<bool> {
-        auto slot=index++;
-        started.push_back(a::IoClock::now());
-        deadlines.push_back(deadline);
-        if (slot<delays.size() && delays[slot]>0ms) {
-            cancel_ev.clear();
-            auto target=a::IoClock::now()+delays[slot];
-            bool clamped=deadline && *deadline<target;
-            if (clamped) target=*deadline;
-            auto [ec]=co_await io::timeout(cancel_ev.wait(),target);
-            if (canceled) co_return false;
-            if (deadline && (a::IoClock::now()>=*deadline || (clamped && ec==capy::cond::timeout))) co_return false;
-        }
-        writes.emplace_back(bytes.begin(),bytes.end());
-        co_return !canceled;
-    }
-};
-auto check_frame_timeout() -> bool {
-    auto padding=a::PaddingScheme::parse(a::default_padding_scheme); if (!padding) return false;
-    auto context=io::make_io_context(false);
-    // 1. Lock wait longer than write_timeout must NOT starve post-lock write timeout.
-    DelayedCapture stream; stream.delays={120ms,0ms};
-    a::Writer out(stream,*padding,false);
-    bool done1=false,done2=false,ok1=false,ok2=false;
-    auto hold=[&]() -> capy::task<> {
-        ok1=co_await out.data(1,std::array<std::uint8_t,4>{1,2,3,4},a::IoClock::now()+1s);
-        done1=true;
-    };
-    auto ctrl=[&]() -> capy::task<> {
-        auto [ec]=co_await io::delay(10ms); (void)ec;
-        ok2=co_await out.frame_timeout(a::Command::heart_response,7,{},80ms);
-        done2=true;
-    };
-    capy::run_async(context.get_executor())(hold());
-    capy::run_async(context.get_executor())(ctrl());
-    context.run_for(2s);
-    if (!done1 || !done2 || !ok1 || !ok2 || out.failed() || stream.writes.size()!=2 ||
-        !stream.deadlines[1] || (*stream.deadlines[1]-stream.started[1])<40ms) return false;
-    a::FrameDecoder dec;
-    auto fed=dec.feed(stream.writes[1]);
-    auto frame=dec.frame();
-    if (fed.status!=a::Status::accepted || !frame || frame->header.command!=a::Command::heart_response ||
-        frame->header.stream!=7) return false;
-    // 2. Post-lock send exceeding write_timeout fails cleanly.
-    DelayedCapture slow; slow.delays={150ms};
-    a::Writer slow_out(slow,*padding,false);
-    bool slow_done=false,slow_ok=true;
-    auto run_slow=[&]() -> capy::task<> {
-        slow_ok=co_await slow_out.frame_timeout(a::Command::heart_response,9,{},40ms);
-        slow_done=true;
-    };
-    context.restart();
-    capy::run_async(context.get_executor())(run_slow());
-    context.run_for(2s);
-    if (!slow_done || slow_ok || !slow_out.failed()) return false;
-    // 3. Cancellation while queued on mutex exits cleanly.
-    DelayedCapture blocked; blocked.delays={500ms};
-    a::Writer blocked_out(blocked,*padding,false);
-    bool b1=false,b2=false,bok2=true;
-    auto hold3=[&]() -> capy::task<> {
-        (void)co_await blocked_out.data(1,std::array<std::uint8_t,2>{9,8},a::IoClock::now()+2s);
-        b1=true;
-    };
-    auto wait3=[&]() -> capy::task<> {
-        auto [ec]=co_await io::delay(10ms); (void)ec;
-        bok2=co_await blocked_out.frame_timeout(a::Command::fin,3,{},5s);
-        b2=true;
-    };
-    auto cancel3=[&]() -> capy::task<> {
-        auto [ec]=co_await io::delay(30ms); (void)ec;
-        blocked_out.cancel();
-    };
-    context.restart();
-    capy::run_async(context.get_executor())(hold3());
-    capy::run_async(context.get_executor())(wait3());
-    capy::run_async(context.get_executor())(cancel3());
-    context.run_for(2s);
-    if (!b1 || !b2 || bok2 || !blocked_out.failed()) return false;
-    // 4. Bounded lock_timeout expires cleanly without poisoning a live writer.
-    DelayedCapture held; held.delays={150ms};
-    a::Writer held_out(held,*padding,false);
-    bool h1=false,h2=false,hok1=false,hok2=true;
-    auto hold4=[&]() -> capy::task<> {
-        hok1=co_await held_out.data(1,std::array<std::uint8_t,2>{5,6},a::IoClock::now()+1s);
-        h1=true;
-    };
-    auto wait4=[&]() -> capy::task<> {
-        auto [ec]=co_await io::delay(10ms); (void)ec;
-        hok2=co_await held_out.frame_timeout(a::Command::heart_response,11,{},5s,40ms);
-        h2=true;
-    };
-    context.restart();
-    capy::run_async(context.get_executor())(hold4());
-    capy::run_async(context.get_executor())(wait4());
-    context.run_for(2s);
-    return h1 && h2 && hok1 && !hok2 && !held_out.failed();
-}
-using Lower=net::SocketByteStream<io::local_stream_socket>;
-using Session=a::Session<Lower>;
-auto read_exact(Session& session,std::uint32_t id,std::span<std::uint8_t> bytes) -> capy::task<bool> {
-    auto deadline=a::IoClock::now()+2s;
-    while (!bytes.empty()) {
-        auto received=co_await session.read(id,bytes,deadline);
-        if (!received || !*received) co_return false;
-        bytes=bytes.subspan(*received);
-    }
-    co_return true;
-}
-auto serve(Session& session,int& result) -> capy::task<> {
-    for (unsigned iteration=0;iteration<5;++iteration) {
-        auto id=co_await session.accept(a::IoClock::now()+2s);
-        if (!id || *id!=iteration+1) { result=20; session.cancel(); co_return; }
-        std::array<std::uint8_t,7> address{};
-        if (!co_await read_exact(session,*id,address) || address!=std::array<std::uint8_t,7>{1,127,0,0,1,1,187}) { result=21; session.cancel(); co_return; }
-        if (iteration!=2 && iteration!=3 && !co_await session.acknowledge(*id,iteration!=1,a::IoClock::now()+2s)) { result=22; session.cancel(); co_return; }
-        if (iteration==1) { session.release(*id); continue; }
-        std::array<std::uint8_t,4096> bytes{};
-        if (iteration==3) {
-            auto closed=co_await session.read(*id,bytes,a::IoClock::now()+2s);
-            if (!closed || *closed || !session.usable()) { result=25; session.cancel(); co_return; }
-            session.release(*id); continue;
-        }
-        for (unsigned packet=0;packet<32;++packet) {
-            if (!co_await read_exact(session,*id,bytes) || !std::ranges::all_of(bytes,[&](auto byte) { return byte==packet; })) {
-                result=23; session.cancel(); co_return;
-            }
-            // A reused UoT/DNS handler can need application bytes before ACK.
-            if (iteration==2 && !packet && !co_await session.acknowledge(*id,true,a::IoClock::now()+2s)) { result=26; session.cancel(); co_return; }
-            if (!co_await session.send(*id,bytes,a::IoClock::now()+2s)) { result=23; session.cancel(); co_return; }
-        }
-        if (!co_await session.finish(*id,a::IoClock::now()+2s)) { result=24; session.cancel(); co_return; }
-        session.release(*id);
-    }
-    result=0; session.cancel();
-}
-auto client(Session& session,int& result) -> capy::task<> {
-    a::Address target{net::ProxyAddressFamily::ipv4,{127,0,0,1},4,443};
-    for (unsigned iteration=0;iteration<5;++iteration) {
-        auto id=co_await session.open(target,a::IoClock::now()+2s);
-        if (iteration==1) {
-            if (!id) { result=30; session.cancel(); co_return; }
-            std::array<std::uint8_t,1> rejected{};
-            auto response=co_await session.read(*id,rejected,a::IoClock::now()+2s);
-            if (response || response.error()!=a::SessionError::remote || !session.usable()) { result=30; session.cancel(); co_return; }
-            session.release(*id);
-            continue;
-        }
-        if (!id || *id!=iteration+1) { result=31; session.cancel(); co_return; }
-        if (iteration==3) { session.cancel_stream(*id); session.release(*id); continue; }
-        std::array<std::uint8_t,4096> bytes{},response{};
-        for (unsigned packet=0;packet<32;++packet) {
-            std::ranges::fill(bytes,packet);
-            if (!co_await session.send(*id,bytes,a::IoClock::now()+2s) || !co_await read_exact(session,*id,response) || bytes!=response) {
-                result=32; session.cancel(); co_return;
+
+    struct Link {
+        Endpoint& from;
+        Endpoint& to;
+        Lower& output;
+        Lower& input;
+        std::size_t chunk;
+
+        auto flush(this Link& self) -> capy::task<> {
+            std::array<Byte, 4096> buffer;
+            auto deadline = Clock::now() + 2s;
+            while (true) {
+                auto state = self.from.poll();
+                if (!state.length) co_return;
+                auto pending = std::span(state.wire, state.length);
+                while (!pending.empty()) {
+                    auto part = pending.first(std::min(pending.size(), self.chunk));
+                    require(co_await self.output.send(part, deadline));
+                    auto left = part.size();
+                    while (left) {
+                        auto n = co_await self.input.read(std::span(buffer).first(left), deadline);
+                        require(n && *n && *n <= left);
+                        self.to.receive(std::span(buffer).first(*n));
+                        left -= *n;
+                    }
+                    pending = pending.subspan(part.size());
+                }
+                require(api().commit(self.from.get()) == NX_READY);
             }
         }
-        auto eof=co_await session.read(*id,response,a::IoClock::now()+2s);
-        if (!eof || *eof || !co_await session.finish(*id,a::IoClock::now()+2s)) { result=33; session.cancel(); co_return; }
-        session.release(*id);
+    };
+
+    auto read_exact(Endpoint& peer, Id stream, std::span<Byte> out) -> void {
+        while (!out.empty()) {
+            auto part = out.first(std::min<std::size_t>(out.size(), 1009));
+            std::size_t n = 0;
+            require(api().read(peer.get(), stream, part.data(), part.size(), &n) == NX_READY && n && n <= part.size());
+            out = out.subspan(n);
+        }
     }
-    result=0; session.cancel();
-}
-auto complete(capy::task<> task) -> capy::task<capy::results<>> { co_await std::move(task); co_return capy::results<>{}; }
-auto server_root(Session& session,std::span<a::PasswordKey const> users,int& result,bool& done) -> capy::task<> {
-    auto user=co_await session.start_server(users,a::IoClock::now()+2s);
-    if (!user || *user) { result=10; session.cancel(); done=true; co_return; }
-    (void)co_await capy::when_all(session.run(),complete(serve(session,result))); done=true;
-}
-auto client_root(Session& session,std::span<std::uint8_t const> key,int& result,bool& done) -> capy::task<> {
-    if (!co_await session.start_client(key,a::IoClock::now()+2s)) { result=11; done=true; co_return; }
-    (void)co_await capy::when_all(session.run(),complete(client(session,result))); done=true;
-}
-auto duplex(bool uring) -> bool {
-    auto context=io::make_io_context(uring);
-    io::local_stream_socket first(context),second(context);
-    if (io::connect_pair(first,second)) return false;
-    Lower one(first),two(second);
-    auto client_padding=a::PaddingScheme::parse(a::default_padding_scheme),server_padding=a::PaddingScheme::parse("stop=2\n0=30-30\n1=200-300");
-    auto key=a::PasswordKey::from_password(std::array<std::uint8_t,6>{'s','e','c','r','e','t'});
-    if (!client_padding || !server_padding || !key) return false;
-    std::vector<a::PasswordKey> users; users.push_back(std::move(*key));
-    Session outgoing(one,*client_padding,true),incoming(two,*server_padding,false);
-    bool client_done=false,server_done=false;
-    int client_result=99,server_result=99;
-    capy::run_async(context.get_executor(),[] {},[&](std::exception_ptr) { outgoing.cancel(); incoming.cancel(); client_result=90; })(client_root(outgoing,users[0].view(),client_result,client_done));
-    capy::run_async(context.get_executor(),[] {},[&](std::exception_ptr) { outgoing.cancel(); incoming.cancel(); server_result=90; })(server_root(incoming,users,server_result,server_done));
-    context.run_for(5s);
-    outgoing.cancel(); incoming.cancel(); context.restart(); context.run_for(1s);
-    if (!context.stopped()) return false;
-    if (!client_done || !server_done || client_result || server_result || client_padding->raw()!=server_padding->raw()) {
-        std::println("AnyTLS I/O failure: client={} server={} done={}/{}",client_result,server_result,client_done,server_done); return false;
+
+    auto duplex(Lower& a, Lower& b, bool& complete) -> capy::task<> {
+        Endpoint client(NX_OUTBOUND), server(NX_INBOUND);
+        Link sending{client, server, a, b, 1}, receiving{server, client, b, a, 13};
+        co_await sending.flush();
+        require(server.poll().principal == 0 && (client.poll().flags & NX_MULTIPLEX_AVAILABLE));
+
+        // A negotiated padding plan belongs to the worker. The next
+        // connection advertises its fingerprint and uses it for auth.
+        auto padding = frame(6, 0, "stop=4\n0=17-17\n1=8-8,128-128\n2=9-9,500-500");
+        client.receive(padding);
+        client.restart();
+        server.restart();
+        require(client.poll().length == 51);
+        co_await sending.flush();
+        require(server.poll().principal == 0);
+        for (std::uint32_t round = 1; round <= 5; ++round) {
+            auto id = client.open();
+            require(id == round);
+            if (round == 1) require(client.poll().length == 8);
+            co_await sending.flush();
+            auto flags = server.poll().flags;
+            require(flags & NX_MULTIPLEX_ACCEPT);
+            Id accepted = 0, ticket = 0;
+            require(api().accept(server.get(), &accepted) == NX_READY && id == accepted);
+            nx_destination dest{};
+            require(api().target(server.get(), id, &dest) == NX_READY);
+            require(dest.network == NX_TCP && dest.port == target.port && dest.family == 4 && dest.length == 4 &&
+                    std::ranges::equal(std::span(dest.host).first(4), std::span(target.host).first(4)));
+            if (round == 1) {
+                // A fingerprint mismatch asks the client to switch back to
+                // the server's default scheme before its next connection.
+                auto update = server.poll();
+                require(update.length && update.wire[0] == 6);
+            }
+            if (round != 3 && round != 4)
+                require(api().result(server.get(), id, round != 2, &ticket) == NX_READY && ticket);
+            co_await receiving.flush();
+            sending.chunk = 4096;
+            receiving.chunk = 2047;
+            std::size_t count = 0;
+            std::array<Byte, 4096> request{}, response{};
+            if (round == 2) {
+                require(api().read(client.get(), id, response.data(), response.size(), &count) < 0);
+                require(api().closed(client.get(), id));
+            } else if (round == 4) {
+                api().cancel(client.get(), id);
+                co_await sending.flush();
+                require(api().read(server.get(), id, response.data(), response.size(), &count) == NX_READY && !count);
+            } else {
+                for (unsigned i = 0; i < 32; ++i) {
+                    std::ranges::fill(request, static_cast<Byte>(i));
+                    auto written = client.write(id, request);
+                    co_await sending.flush();
+                    require(client.poll().committed == written);
+                    read_exact(server, id, response);
+                    require(request == response);
+                    if (round == 3 && !i)
+                        require(api().result(server.get(), id, 1, &ticket) == NX_READY && ticket);
+                    co_await receiving.flush();
+                    auto reply = server.write(id, response);
+                    co_await receiving.flush();
+                    require(server.poll().committed == reply);
+                    read_exact(client, id, response);
+                    require(response == request);
+                }
+                auto fin = server.finish(id);
+                co_await receiving.flush();
+                require(server.poll().committed == fin);
+                require(api().read(client.get(), id, response.data(), response.size(), &count) == NX_READY && !count);
+                require(!client.finish(id));
+            }
+            client.release(id);
+            server.release(id);
+            require(client.poll().flags & NX_MULTIPLEX_AVAILABLE);
+            require(server.poll().flags & NX_MULTIPLEX_READY);
+        }
+        // A deadline failure leaves the outstanding ticket uncommitted.
+        // Keep the range alive until the socket has returned, then drop
+        // the connection without replaying any of its bytes.
+        auto id = client.open();
+        auto before = client.poll();
+        require(before.length && !(before.flags & NX_MULTIPLEX_DATA));
+        auto sent = co_await a.send({before.wire, before.length}, Clock::now() - 1ms);
+        require(!sent);
+        auto failed = client.poll();
+        require(failed.wire == before.wire && failed.committed == before.committed);
+        api().cancel(client.get(), id);
+        client.release(id);
+        client.restart();
+        auto fresh = client.poll();
+        require(fresh.length == 64 && fresh.committed == 0 && !(fresh.flags & NX_MULTIPLEX_READY));
+        complete = true;
     }
-    return true;
+
+    auto uot_and_long_targets() -> void {
+        Endpoint client(NX_OUTBOUND), server(NX_INBOUND);
+        auto auth = client.take();
+        server.receive(auth);
+        nx_destination domain{.network = NX_TCP, .length = 255, .port = 80};
+        std::ranges::fill(domain.host, 'n');
+        nx_destination ipv6{.network = NX_TCP, .family = 6, .length = 16, .port = 443};
+        ipv6.host[15] = 1;
+        for (auto const& target : {domain, ipv6, nx_destination{.network = NX_UDP}}) {
+            auto id = client.open(target);
+            auto wire = client.drain();
+            // The request may span PUSH frames. Supply each address byte
+            // independently to the stream parser before application data.
+            auto raw = std::span(wire);
+            if (id == 1) {
+                require(raw.size() >= 63);
+                server.receive(raw.first(63));
+                raw = raw.subspan(63);
+            }
+            require(raw.size() >= 7 && raw.front() == 1);
+            server.receive(raw.first(7));
+            raw = raw.subspan(7);
+            // Reused streams split SYN and destination into independent
+            // carrier writes. Ignore legal waste frames between them.
+            while (raw.size() >= 7 && raw.front() == 0) {
+                auto skip = std::size_t{7} + (raw[5] << 8) + raw[6];
+                require(skip <= raw.size());
+                raw = raw.subspan(skip);
+            }
+            require(raw.size() >= 7 && raw.front() == 2);
+            auto length = (std::size_t{raw[5]} << 8) + raw[6];
+            require(length && raw.size() >= 7 + length);
+            raw = raw.subspan(7, length);
+            Id accepted = 0;
+            require(api().accept(server.get(), &accepted) == NX_READY && accepted == id);
+            nx_destination result{};
+            for (std::size_t i = 0; i < length; ++i) {
+                auto part = frame(2, static_cast<std::uint32_t>(id), raw.subspan(i, 1));
+                server.receive(part);
+                result = {};
+                require(api().target(server.get(), id, &result) == (i + 1 == length ? NX_READY : NX_WAIT));
+            }
+            require(result.network == target.network);
+            if (target.network == NX_UDP) {
+                require(result.port == 443 && !result.family &&
+                        std::string_view(reinterpret_cast<char const*>(result.host), result.length) ==
+                            "sp.v2.udp-over-tcp.arpa");
+            } else {
+                require(result.family == target.family && result.port == target.port && result.length == target.length);
+                require(std::ranges::equal(std::span(result.host).first(result.length),
+                                           std::span(target.host).first(target.length)));
+            }
+            client.release(id);
+            server.release(id);
+        }
+    }
 }
+
 auto main() -> int {
-    if (!check_writer()) return 1;
-    if (!check_frame_timeout()) return 3;
-    for (bool uring:{false,true}) if ((!uring || io::has_uring) && !duplex(uring)) return 2;
-    std::println("AnyTLS duplex framing, padding updates, reused IDs, isolated rejection/cancellation, frame_timeout and FIN passed on both backends");
+    deadlines_and_leases();
+    uot_and_long_targets();
+    for (bool uring : {false, true}) {
+        if (uring && !corosio::has_uring) continue;
+        auto context = corosio::make_io_context(uring);
+        corosio::local_stream_socket a(context), b(context);
+        if (corosio::connect_pair(a, b)) return 1;
+        Lower first(a), second(b);
+        bool done = false, failed = false;
+        capy::run_async(context.get_executor(), [] {}, [&](std::exception_ptr) noexcept {
+            failed = true;
+            first.cancel();
+            second.cancel();
+        })(duplex(first, second, done));
+        context.run_for(std::chrono::seconds(10));
+        if (!context.stopped()) {
+            first.cancel();
+            second.cancel();
+            context.restart();
+            context.run_for(std::chrono::seconds(1));
+        }
+        if (failed || !done || !context.stopped()) return 2;
+    }
+    std::println("AnyTLS duplex socket I/O, queued controls, stable wire leases, UoT, delayed ACK and FIN passed");
 }

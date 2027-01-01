@@ -300,10 +300,14 @@ namespace {
 
         auto acme_cred = std::make_shared<tls::AtomicServerCredential>();
         (*srv)->set_inbound_tls_runtime({std::static_pointer_cast<void>(acme_cred), {"h2", "http/1.1"}, ""});
-        std::array<std::string, 1> users{uuid_file.string()}, names{"alice"};
-        auto prep = (*srv)->prepare_vless_inbound("", "", users, false, {}, names);
+        auto options = config::PluginSpec::parse_options(std::format(
+            R"(authentication {{ user "alice" uuid-file={:?}; }})", uuid_file.generic_string()));
+        require(options.has_value(), options ? "" : options.error());
+        config::PluginSpec plugin{.library="builtin:vless", .structured_options=std::move(*options)};
+        config::StreamInbound settings{.certificate_provider="acme", .alpn={"h2", "http/1.1"}};
+        auto prep = (*srv)->prepare_admission(plugin, settings, relay::TrafficProtocol::vless, relay::TrafficProtocol::xudp, nullptr);
         require(prep.has_value(), prep ? "" : prep.error());
-        auto port = (*srv)->start(0, relay::Inbound::vless, 1, false);
+        auto port = (*srv)->start(0, relay::Inbound::admission, 1, false);
         require(port.has_value(), "start vless server");
 
         std::array<std::string_view, 2> alpn{"h2", "http/1.1"};
@@ -340,10 +344,11 @@ namespace {
         auto srv = relay::Server::create_shared(**shared_io);
         require(srv.has_value(), "server reload");
         (*srv)->set_inbound_tls_runtime({(*reloader)->credential_erased(), {"http/1.1"}, ""});
-        std::array<std::string, 1> pw{pass_file.string()}, names{"alice"};
-        auto prep = (*srv)->prepare_anytls_inbound("", "", pw, names);
+        config::StreamInbound settings{.users={{"alice", pass_file.string()}}, .alpn={"http/1.1"}, .cert_hot_reload=true};
+        auto prep = (*srv)->prepare_admission({.library="builtin:anytls"}, settings,
+            relay::TrafficProtocol::anytls, relay::TrafficProtocol::anytls_uot, nullptr);
         require(prep.has_value(), prep ? "" : prep.error());
-        auto port = (*srv)->start(0, relay::Inbound::anytls, 1, false);
+        auto port = (*srv)->start(0, relay::Inbound::admission, 1, false);
         require(port.has_value(), "start anytls server");
 
         std::array<std::string_view, 1> alpn{"http/1.1"};
@@ -395,10 +400,10 @@ routing { final "direct" }
                 parsed->services.acme->eab_kid == "kid-123" && parsed->services.acme->eab_hmac_file == "/tmp/eab.hmac",
             "acme dns01/eab fields");
         require(parsed->inbounds.size() == 3 &&
-                parsed->inbounds[0].vless->certificate_provider == "acme" &&
-                parsed->inbounds[0].vless->ech_key_file == "/tmp/ech.key" && parsed->inbounds[0].vless->alpn.size() == 2 &&
+                parsed->inbounds[0].admission->certificate_provider == "acme" &&
+                parsed->inbounds[0].admission->ech_key_file == "/tmp/ech.key" && parsed->inbounds[0].admission->alpn.size() == 2 &&
                 parsed->inbounds[1].http->cert_hot_reload && parsed->inbounds[1].http->alpn.size() == 1 &&
-                parsed->inbounds[2].naive->certificate_provider == "acme" && parsed->inbounds[2].naive->certificate_file.empty(),
+                parsed->inbounds[2].http->certificate_provider == "acme" && parsed->inbounds[2].http->certificate_file.empty(),
             "inbound shared TLS fields");
 
         constexpr std::string_view alidns_kdl = R"kdl(

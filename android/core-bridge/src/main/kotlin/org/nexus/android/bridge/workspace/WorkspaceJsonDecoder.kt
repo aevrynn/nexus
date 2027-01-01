@@ -213,6 +213,8 @@ internal object WorkspaceJsonDecoder {
         snellObfsHost = obj.optString("snell_obfs_host", ""),
         snellObfsUri = obj.optString("snell_obfs_uri", ""),
         snellUserkey = obj.optString("snell_userkey", ""),
+        snellReuse = obj.optBoolean("snell_reuse", false),
+        snellUdp = obj.optBoolean("snell_udp", true),
         shadowtlsStrictTls13 = obj.optBoolean("shadowtls_strict_tls13", true),
         sshHostKeySha256 = readStringList(obj.optJSONArray("ssh_host_key_sha256")),
         sshPrivateKeyPassphrase = obj.optString("ssh_private_key_passphrase", ""),

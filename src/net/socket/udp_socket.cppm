@@ -28,6 +28,12 @@ export namespace net {
         UdpSocket(UdpSocket&& other) noexcept
             : handle_(std::exchange(other.handle_,platform::kInvalidSocketHandle)), closed_(other.closed_),
               bound_(std::exchange(other.bound_,false)), cached_local_(std::exchange(other.cached_local_,std::nullopt)) {}
+        auto swap(UdpSocket& other) noexcept -> void {
+            std::swap(handle_, other.handle_);
+            std::swap(closed_, other.closed_);
+            std::swap(bound_, other.bound_);
+            cached_local_.swap(other.cached_local_);
+        }
         UdpSocket(UdpSocket const&)=delete;
         auto operator=(UdpSocket const&) -> UdpSocket& = delete;
         [[nodiscard]] auto open(bool ipv6_only=false,std::string const& network_namespace={}) -> std::expected<void,std::error_code>;

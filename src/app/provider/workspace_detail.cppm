@@ -346,19 +346,21 @@ namespace provider::ws_detail {
     // could be selected later. Parse KDL to cover quoted and escaped identifiers.
     inline auto validate_workspace_plugins(Workspace const& ws) -> std::expected<void, std::string> {
         auto check = [](std::string_view text) -> std::expected<void, std::string> {
-            if (!text.contains("plugin") && !text.contains("librar") && !text.contains('\\')) return {};
+            bool const declaration = text.contains("plugin") || text.contains("librar") || text.contains('\\');
+            if (!declaration && !text.contains("type")) return {};
             auto doc = glaze::read_kdl_document(text);
-            if (!doc) return provider_error("invalid workspace KDL");
-            auto blocked = [](this auto const& self, glaze::KdlNode const& node) -> bool {
-                if (plugin_directive(node)) return true;
-                for (auto const& child : node.children) if (self(child)) return true;
-                return false;
-            };
-            if (std::ranges::any_of(*doc, blocked)) return provider_error("workspace cannot import plugins");
+            if (!doc) {
+                // Preserve per-node diagnostics for malformed optional
+                // outbounds that do not contain a library declaration.
+                if (declaration) return provider_error("invalid workspace KDL");
+                return {};
+            }
+            if (std::ranges::any_of(*doc, contains_plugin_directive))
+                return provider_error("workspace cannot import plugins");
             return {};
         };
         for (auto const& ob : ws.outbounds) {
-            if (lower_ascii(ob.node.protocol) == "plugin") return provider_error("workspace cannot import plugins");
+            if (plugin_selector(ob.node.protocol)) return provider_error("workspace cannot import plugins");
             if (auto ok = check(ob.custom_kdl); !ok) return ok;
         }
         for (auto const& raw : ws.raw_configs)
@@ -388,7 +390,9 @@ namespace provider::ws_detail {
 
     // Implemented in workspace_host.cpp
     auto emit_direct_and_block(ComposeContext& ctx, kdl_emit::Writer& out) -> void;
-    auto emit_custom_outbound(ComposeContext& ctx, std::string_view raw_kdl, std::string_view tag,
+    auto expand_custom_outbound(std::string_view raw_kdl, std::string_view tag, std::string_view detour)
+        -> std::expected<glaze::KdlDocument, std::string>;
+    auto emit_custom_outbound(ComposeContext& ctx, glaze::KdlDocument& doc, std::string_view tag,
                               std::string_view display_name, std::string_view detour)
         -> std::expected<std::string, std::string>;
     auto emit_group_outbound(WorkspaceGroup const& g, std::string_view tag,

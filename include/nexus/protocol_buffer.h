@@ -1,13 +1,11 @@
 #ifndef NEXUS_PROTOCOL_BUFFER_H
 #define NEXUS_PROTOCOL_BUFFER_H
 #include <stddef.h>
+#include "protocol_inline.h"
 #include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
-#define NX_BUFFER_INLINE inline
-#else
-#define NX_BUFFER_INLINE static inline
 #endif
 
 /* Writable host storage borrowed for one synchronous call. The payload is
@@ -19,33 +17,33 @@ typedef struct nx_buffer {
     size_t capacity, offset, length;
 } nx_buffer;
 
-NX_BUFFER_INLINE int nx_buffer_valid(const nx_buffer *b) {
+NX_SDK_INLINE int nx_buffer_valid(const nx_buffer *b) {
     return b && b->base && b->capacity <= PTRDIFF_MAX &&
            b->capacity <= UINTPTR_MAX - (uintptr_t)b->base &&
            b->offset <= b->capacity && b->length <= b->capacity - b->offset;
 }
 
-NX_BUFFER_INLINE uint8_t *nx_buffer_data(const nx_buffer *b) {
+NX_SDK_INLINE uint8_t *nx_buffer_data(const nx_buffer *b) {
     return nx_buffer_valid(b) ? b->base + b->offset : NULL;
 }
 
-NX_BUFFER_INLINE size_t nx_buffer_headroom(const nx_buffer *b) {
+NX_SDK_INLINE size_t nx_buffer_headroom(const nx_buffer *b) {
     return nx_buffer_valid(b) ? b->offset : 0;
 }
 
-NX_BUFFER_INLINE size_t nx_buffer_tailroom(const nx_buffer *b) {
+NX_SDK_INLINE size_t nx_buffer_tailroom(const nx_buffer *b) {
     return nx_buffer_valid(b) ? b->capacity - b->offset - b->length : 0;
 }
 
 /* Return the start of the added span, or NULL if it does not fit. */
-NX_BUFFER_INLINE uint8_t *nx_buffer_prepend(nx_buffer *b, size_t count) {
+NX_SDK_INLINE uint8_t *nx_buffer_prepend(nx_buffer *b, size_t count) {
     if (!nx_buffer_valid(b) || count > b->offset) return NULL;
     b->offset -= count;
     b->length += count;
     return b->base + b->offset;
 }
 
-NX_BUFFER_INLINE uint8_t *nx_buffer_append(nx_buffer *b, size_t count) {
+NX_SDK_INLINE uint8_t *nx_buffer_append(nx_buffer *b, size_t count) {
     if (!nx_buffer_valid(b) || count > b->capacity - b->offset - b->length) return NULL;
     uint8_t *start = b->base + b->offset + b->length;
     b->length += count;
@@ -53,14 +51,14 @@ NX_BUFFER_INLINE uint8_t *nx_buffer_append(nx_buffer *b, size_t count) {
 }
 
 /* Remove count bytes from the front or back. Return 1 on success, 0 on error. */
-NX_BUFFER_INLINE int nx_buffer_consume(nx_buffer *b, size_t count) {
+NX_SDK_INLINE int nx_buffer_consume(nx_buffer *b, size_t count) {
     if (!nx_buffer_valid(b) || count > b->length) return 0;
     b->offset += count;
     b->length -= count;
     return 1;
 }
 
-NX_BUFFER_INLINE int nx_buffer_trim(nx_buffer *b, size_t count) {
+NX_SDK_INLINE int nx_buffer_trim(nx_buffer *b, size_t count) {
     if (!nx_buffer_valid(b) || count > b->length) return 0;
     b->length -= count;
     return 1;
@@ -85,7 +83,7 @@ typedef struct nx_record_v1 {
                   uint8_t *plain, size_t plain_size);
 } nx_record_v1;
 
-NX_BUFFER_INLINE int nx_record_valid(const nx_record_v1 *api) {
+NX_SDK_INLINE int nx_record_valid(const nx_record_v1 *api) {
     return api && api->version == NX_RECORD_ABI &&
            api->size >= offsetof(nx_record_v1, decode) + sizeof(api->decode) &&
            api->header_bytes && api->max_body && api->header && api->decode
@@ -115,13 +113,13 @@ typedef struct nx_stream_v1 {
                        uint8_t *output, size_t capacity, size_t *written, int final);
 } nx_stream_v1;
 
-NX_BUFFER_INLINE int nx_stream_has_encode_into(const nx_stream_v1 *stream) {
+NX_SDK_INLINE int nx_stream_has_encode_into(const nx_stream_v1 *stream) {
     return stream && stream->version == NX_STREAM_ABI &&
            stream->size >= offsetof(nx_stream_v1, encode_into) + sizeof(stream->encode_into) &&
            stream->encode_into;
 }
 
-NX_BUFFER_INLINE int nx_stream_valid(const nx_stream_v1 *stream) {
+NX_SDK_INLINE int nx_stream_valid(const nx_stream_v1 *stream) {
     const uint32_t space = NX_STREAM_MAX_CAPACITY - NX_STREAM_BLOCK_BYTES;
     return stream && stream->version == NX_STREAM_ABI &&
            stream->size >= offsetof(nx_stream_v1, encode_block) + sizeof(stream->encode_block) &&
@@ -129,7 +127,6 @@ NX_BUFFER_INLINE int nx_stream_valid(const nx_stream_v1 *stream) {
            stream->headroom <= space && stream->tailroom <= space - stream->headroom;
 }
 
-#undef NX_BUFFER_INLINE
 #ifdef __cplusplus
 }
 #endif

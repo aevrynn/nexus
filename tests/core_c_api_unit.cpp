@@ -163,28 +163,10 @@ namespace {
     }
 }
 
+#include "fixtures/core_protocol_registration.inc"
+
 int main() {
-    static int instance;
-    static const nx_protocol_v3 local{
-        .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v3), .capabilities = NX_INBOUND,
-        .configure = [](nx_host_v1 const*, uint32_t, char const*, size_t) -> void* { return &instance; },
-        .release = [](void*) { ++instance; },
-        .open = [](void const*) -> void* { return &instance; },
-        .close = [](void*) {},
-        .handshake = [](void*, nx_destination*, uint8_t*, size_t, size_t, size_t*) { return -1; },
-    };
-    require(nexus_core_register_protocol("local", &local) == 0);
-    require(nexus_core_register_protocol("local", &local) != 0);
-    require(nexus_core_register_protocol("bad/path", &local) != 0);
-    auto builtin_dir = make_temp_dir("nexus-static-plugin");
-    auto builtin = builtin_dir / "local.kdl";
-    std::ofstream(builtin) << R"(libraries { library "demo" builtin="local"; }
-inbounds { demo "in" { listen host="127.0.0.1" port=1080; }; }
-outbounds { direct; }
-routing { final "direct"; }
-)";
-    require(nexus_core_check_config(builtin.c_str()) == 0 && instance > 0);
-    std::filesystem::remove_all(builtin_dir);
+    check_protocol_registration();
     require(nexus_core_version() != nullptr);
     require(nexus_core_is_running() == 0);
     nexus_core_request_reload();

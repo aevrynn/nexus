@@ -3,15 +3,15 @@ set -euo pipefail
 
 # Builds Arch Linux split packages (.pkg.tar.zst) via packaging/arch/PKGBUILD:
 #   1. nexus-<ver>-<rel>-<arch>.pkg.tar.zst         (standalone glibc core + systemd + completions)
-#   2. nexus-tools-<ver>-<rel>-<arch>.pkg.tar.zst (optional management commands + completions)
+#   2. nexus-tools-<ver>-<rel>-<arch>.pkg.tar.zst (management commands + private modules + completions)
 #   3. nexus-desktop-<ver>-<rel>-<arch>.pkg.tar.zst (Slint GUI + private /usr/lib/nexus-desktop/nxd, NO systemd)
 #
 # Usage:
 #   ./scripts/package-linux-arch.sh \
-#     --core-bin <nxd> [--tools-bin <nxc>] \
-#     --desktop-bin <nxui> \
+#     [--core-bin <nxd>] [--tools-bin <nxc>] \
+#     [--desktop-bin <nxui>] \
 #     [--slint-lib <libslint_cpp.so>] \
-#     [--version 0.1.0] [--release 1] [--arch x86_64|aarch64] [--out-dir dist/arch] [--only both|core|desktop]
+#     [--version 0.1.0] [--release 1] [--arch x86_64|aarch64] [--out-dir dist/arch] [--only both|core|tools|desktop]
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CORE_BIN=""
@@ -49,7 +49,7 @@ while [ "$#" -gt 0 ]; do
         --arch=*) ARCH="${1#*=}"; shift ;;
         --out-dir) OUT_DIR="${2:?--out-dir requires a path}"; shift 2 ;;
         --out-dir=*) OUT_DIR="${1#*=}"; shift ;;
-        --only) ONLY="${2:?--only requires both|core|desktop}"; shift 2 ;;
+        --only) ONLY="${2:?--only requires both|core|tools|desktop}"; shift 2 ;;
         --only=*) ONLY="${1#*=}"; shift ;;
         -h|--help)
             sed -n '4,15p' "$0" | sed 's/^# \{0,1\}//'
@@ -61,7 +61,8 @@ done
 
 case "$ONLY" in
     both|core|desktop) ;;
-    *) echo "error: --only must be both, core, or desktop" >&2; exit 2 ;;
+    tools) [ -n "$TOOLS_BIN" ] || { echo "error: --tools-bin required" >&2; exit 2; } ;;
+    *) echo "error: --only must be both, core, tools, or desktop" >&2; exit 2 ;;
 esac
 if [ -n "$ARCH" ]; then
     case "$ARCH" in
@@ -72,8 +73,10 @@ if [ -n "$ARCH" ]; then
 fi
 
 command -v makepkg >/dev/null 2>&1 || { echo "error: makepkg not found (run on Arch Linux or archlinux:base-devel)" >&2; exit 1; }
-[ -n "$CORE_BIN" ] && [ -x "$CORE_BIN" ] || { echo "error: executable --core-bin required" >&2; exit 1; }
-CORE_BIN="$(resolve_abs "$CORE_BIN")"
+if [[ "$ONLY" != tools ]]; then
+    [ -n "$CORE_BIN" ] && [ -x "$CORE_BIN" ] || { echo "error: executable --core-bin required" >&2; exit 1; }
+    CORE_BIN="$(resolve_abs "$CORE_BIN")"
+fi
 if [ -n "$TOOLS_BIN" ]; then
     [ -f "$TOOLS_BIN" ] && [ -x "$TOOLS_BIN" ] || { echo "error: executable --tools-bin required" >&2; exit 1; }
     TOOLS_BIN="$(resolve_abs "$TOOLS_BIN")"
@@ -131,7 +134,7 @@ cp "$ROOT/packaging/arch/PKGBUILD" "$WORK/pkg/PKGBUILD"
 )
 
 packages=()
-[ "$ONLY" != desktop ] && packages+=(nexus)
+[[ "$ONLY" == core || "$ONLY" == both ]] && packages+=(nexus)
 [ -n "$TOOLS_BIN" ] && packages+=(nexus-tools)
 [ -n "$DESKTOP_BIN" ] && packages+=(nexus-desktop)
 collect_linux_packages "$WORK/out" "$VERSION-$RELEASE-$TARGET_ARCH.pkg.tar.zst" "$OUT_DIR" "${packages[@]}"

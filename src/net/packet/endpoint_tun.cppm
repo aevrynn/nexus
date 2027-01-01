@@ -22,6 +22,13 @@ export namespace packet {
     };
 
     enum class EndpointTunWaitResult { readable, woken, timeout, error };
+    // An event-only wait is interrupted by packet arrival, wake() or close().
+    // Its owner must signal wake before joining a reader thread.
+    inline constexpr auto tun_wait_forever=std::chrono::milliseconds::max();
+    [[nodiscard]] constexpr auto tun_poll_timeout(std::chrono::milliseconds timeout) noexcept -> int {
+        if (timeout==tun_wait_forever) return -1;
+        return static_cast<int>(std::clamp<std::chrono::milliseconds::rep>(timeout.count(),0,std::numeric_limits<int>::max()));
+    }
 
     PRO_DEF_MEM_DISPATCH(TunReadPacket, read_packet);
     PRO_DEF_MEM_DISPATCH(TunWritePacket, write_packet);

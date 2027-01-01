@@ -18,11 +18,16 @@
 
 ### 用发行内核复现专项测试
 
-分别核对 Linux glibc 构建的 `./nxd --help`、`./nxc --help`。桌面与服务使用相同的内核和协议模块，分别验证私有目录与服务目录中的文件。
+分别核对 Linux glibc 构建的 `./nxd --help`、`./nxc --help`。桌面与服务使用相同的内核和协议模块，分别验证私有目录与服务目录中的文件。Linux 的 17 个 `nxd-*.so` 需放在[加载器可找到的目录](../../packaging/README.md#随包协议模块)。
 
 ```sh
+python3 scripts/generate-protocol-manifest.py --check
+python3 tests/ci_changes_test.py
 python3 tests/runtime_entry.py ./nxd --tools ./nxc
+python3 tests/plugin_sdk.py --require-modules --wireguard ./nxd
 ```
+
+清单校验覆盖插件源文件、静态入口、平台打包、配置和运行时类型，以及离线表单。独立 SDK 检查在临时目录解包并构建随包插件。用 `NEXUS_IO_BACKEND=epoll` 和 `NEXUS_IO_BACKEND=io_uring` 分别执行 `python3 tests/protocol_plugin_e2e.py ./nxd`，检查每个选中协议的实际映射、直连、短表拒绝、依赖加载与回滚。
 
 下表的 7 个脚本使用同一份 Linux 全协议内核和本机回环。使用分开的发行程序时，先执行 `export NEXUS_TOOLS_BIN="$PWD/nxc"`，让工作区和控制命令调用配套管理工具。开发版组合入口可省略该变量。用 OpenSSL 生成临时测试证书。ECH 用例需要支持服务端 ECH 的 Go 工具链，HTTP 测试需要 `/usr/bin/curl` 支持 `--proxy-http2`。
 
@@ -36,6 +41,16 @@ python3 tests/runtime_entry.py ./nxd --tools ./nxc
 | HTTP/2、HTTP/3、CONNECT-UDP 与 NaiveProxy | `python3 tests/naive_h2_h3_connect_udp_e2e.py --nexus ./nxd` |
 | 日志、连接排空和 TLS 分片 | `NEXUS_BIN=./nxd python3 tests/log_ring_drain_tls_fragment_e2e.py` |
 
+系统 OpenVPN、ocserv 和 Linux WireGuard 对端在临时网络命名空间中运行。安装 OpenVPN 2.6 或更高版本、ocserv（含 ocpasswd）、OpenSSL、iproute2、iputils-ping、wireguard-tools 和 util-linux，并提供可用的 `/dev/net/tun`。脚本自行建立隔离网络。OpenVPN 测试轮换双方的客户和服务角色，检查 TCP 与 UDP、两种控制通道保护、实际租约、隧道收发计数及载荷。
+
+OpenConnect 使用临时 CA，分别以用户名密码和双向 TLS 认证，核对 CSTP 内的 TCP、UDP 往返载荷、地址租约和 TUN 收发计数。每次运行都有独立的网络和 PID 命名空间。普通用户需要 `unshare --map-auto`、`newuidmap`、`newgidmap` 和已分配的下属 UID、GID 范围。此项关闭 DTLS，单独验证 CSTP。
+
+```sh
+python3 tests/interop_openvpn.py ./nxd
+python3 tests/interop_openconnect.py ./nxd
+python3 tests/wireguard_multi_peer_e2e.py ./nxd
+```
+
 ## 2. DNS 与持久状态验证
 
 执行 `python3 tests/rules_format.py ./nxc`，核对 BEVE 容器版本、数组长度、嵌套规则、KDL 双向转换和损坏文件拒绝行为。组合构建使用 `./nxd`。
@@ -44,6 +59,8 @@ python3 tests/runtime_entry.py ./nxd --tools ./nxc
 - **原子落盘与崩溃恢复**：FakeIP WAL、DNS 缓存快照、规则集缓存与策略组状态均验证断电/写失败回滚、旧版兼容迁移与损坏文件降级恢复，确保故障时不破坏上次已提交状态。
 
 ## 3. Linux 系统集成验证
+
+互通对端的获取方式见本节下方。运行 `NEXUS_BIN="$PWD/nxd" NEXUS_TOOLS_BIN="$PWD/nxc" python3 tests/interop_singbox_xray.py` 时，Snell 用同一份出站 JSON 分别启动 sing-box 和通过 `nxc convert-config` 导入的 Nexus 客户端，交换两端角色。v4 到 v5 覆盖无混淆、HTTP、TLS，v6 覆盖三种模式，每组依次执行 TCP、UDP 和第二次 TCP。每轮保留完整提交和对端摘要，见[上游记录](upstream-parity-watch.md)。
 
 以下命令需要 Linux 网络命名空间。TUN 用例还需要 `/dev/net/tun`，WireGuard 用例需要 `iproute2`、`wireguard-tools` 和内核支持。CI 使用 `epoll`，本地可通过 `NEXUS_IO_BACKEND` 切换后端。
 
@@ -59,7 +76,7 @@ python3 tests/runtime_entry.py ./nxd --tools ./nxc
 | 触发条件 | 测试范围 |
 | --- | --- |
 | 常规 Linux 构建 | 发行内核回归、规则集摘要、TUN 热重载和 6 秒混合负载 |
-| 修改 WireGuard、TUN、数据包、UDP 或 Shadowsocks 相关实现、扩展测试及其辅助脚本，或手动运行 CI | 额外运行 [7 项回环测试](#用发行内核复现专项测试)、双栈 TUN、Linux WireGuard、sing-box 和 Xray 互通及 60 秒混合负载 |
+| 修改互通覆盖的插件、sing-box 出站导入与 KDL 输出、TUN 及相关网络实现、扩展测试或辅助脚本，或手动运行 CI | 额外运行 [7 项回环测试](#用发行内核复现专项测试)、双栈 TUN、Linux WireGuard、OpenVPN、ocserv、sing-box 和 Xray 互通及 60 秒混合负载 |
 | 每周运行 | 执行扩展测试，混合负载延长至一小时 |
 
 [任务选择脚本](../../scripts/ci_changes.py) 中的 `LIVE_IMPLEMENTATION` 和 `LIVE_TESTS` 分别匹配实现和测试文件。本地执行互通测试前，运行 `bash scripts/install-interop-peers.sh "$PWD/target/peers"` 使用 Git 和 Go 拉取并构建最新的 sing-box `testing` 分支，下载并校验固定版本的 Xray。脚本在对端目录写入 `sing-box.commit` 和 `SHA256SUMS`，再执行 `export PATH="$PWD/target/peers:$PATH"`。
@@ -87,8 +104,8 @@ python3 tests/runtime_entry.py ./nxd --tools ./nxc
 | 要验证的问题 | Linux x86-64 产物 | 证据范围 |
 | --- | --- | --- |
 | 开发时筛选改动 | 同工具链、同选项的本地构建 | 定位热点、检查正确性、筛选方案 |
-| 主线提交是否回退 | 两次跨平台 CI 的 `nexus-linux-x86_64-glibc` 中的 `nxd` | glibc 2.39 或更高版本，系统分配器，普通 Release 配置 |
-| 发布版本的实际表现 | 发布工作流 `release-linux-bins` 中的 `nxd` 或发行包内同哈希的内核 | 两阶段 LLVM PGO 产物，核对发布报告里的二进制哈希 |
+| 主线提交是否回退 | 两次跨平台 CI 的 `nexus-linux-x86_64-glibc` 中的 `nxd` 和 17 个模块 | glibc 2.39 或更高版本，系统分配器，普通 Release 配置 |
+| 发布版本的实际表现 | 发布工作流 `release-linux-bins` 或同一版发行包内的 `nxd` 和 17 个模块 | `-O3`、Full LTO，单阶段构建。用 `nxd.sha256` 核对程序和模块 |
 
 比较同类产物，记录提交、工作流运行编号、编译器、特性、二进制和压测端 SHA-256。固定 CPU 亲和性、MTU、负载与后端，在同一台机器上交错运行新旧版本。分别报告 `epoll` 与 `io_uring` 的吞吐、短连接速率、尾延迟、每 GiB CPU 开销及 FD、RSS。加速路径和回退路径分别验证。
 

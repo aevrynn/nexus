@@ -1,54 +1,83 @@
+#include "../include/nexus/protocol_quic_tunnel.h"
 import std;
-import masque.udp_owner;
-import masque.connect_udp;
-import masque.target;
-import masque.udp_session;
+import platform.ip_address;
+import plugin.masque.address;
+import plugin.masque.capsule;
+import plugin.masque.packet;
+import plugin.masque.headers;
+import plugin.masque.control;
+import plugin.masque.config;
+import plugin.masque.connection;
 import net.udp_socket;
-import http.header;
-namespace m=masque;
+#include "masque_fixture.hpp"
+
+namespace m = plugin::masque;
+using masque_fixture::Port;
+
 using namespace std::chrono_literals;
-struct Policy {
-    using Identity=std::uint32_t;
-    unsigned calls=0;
-    auto authenticate(std::span<http::HeaderField const> headers) -> std::optional<Identity> {
-        for(auto const& h:headers)if(h.name=="proxy-authorization" && h.value=="Bearer test-only")return 7;
-        return {};
+
+auto receive(net::UdpSocket& socket, std::span<std::uint8_t> bytes) -> std::optional<net::UdpPacket> {
+    for (unsigned attempt = 0; attempt < 100; ++attempt) {
+        auto packet = socket.receive(bytes);
+        if (!packet) return {};
+        if (*packet) return *packet;
+        std::this_thread::sleep_for(1ms);
     }
-    auto allow(Identity identity,m::UdpTarget const& target,net::UdpEndpoint endpoint) -> bool {
-        ++calls;return identity==7 && target.host=="localhost" && endpoint.port==target.port && endpoint.address[0]==127 && endpoint.address[3]==1;
-    }
-};
+    return {};
+}
+
 auto main() -> int {
-    for(auto path:{"/.well-known/masque/udp/","/.well-known/masque/udp/a/0/","/.well-known/masque/udp/a/65536/","/.well-known/masque/udp/%2F/9/","/.well-known/masque/udp/a../9/","/.well-known/masque/udp/::1/9/","/.well-known/masque/udp/a/9/?q"})if(m::parse_well_known_udp_target(path))return 1;
-    auto v6=m::parse_well_known_udp_target("/.well-known/masque/udp/%3A%3A1/53/");if(!v6 || v6->host!="::1" || v6->port!=53)return 2;
-    net::UdpSocket echo;net::UdpEndpoint local{4,{127,0,0,1},0};if(!echo.bind(local))return 3;auto endpoint=echo.local_endpoint();if(!endpoint)return 4;
-    std::string path=std::format("/.well-known/masque/udp/localhost/{}/",endpoint->port);
-    std::vector<http::HeaderField> headers{{":method","CONNECT"},{":protocol","connect-udp"},{":scheme","https"},{":authority","proxy.example"},{":path",path}};
-    Policy policy;m::UdpOwner<Policy,2> owner(policy,"proxy.example");
-    if(owner.begin(0,headers).error()!=m::OwnerError::identity)return 5;
-    headers.push_back({"proxy-authorization","Bearer test-only"});
-    auto pending=owner.begin(0,headers);if(!pending || pending->host!="localhost" || pending->port!=endpoint->port || owner.ready(pending->handle))return 6;
-    auto mapped=*endpoint;mapped.family=6;mapped.address={};mapped.address[10]=mapped.address[11]=255;mapped.address[12]=127;mapped.address[15]=1;
-    auto prior_calls=policy.calls;
-    if(owner.finish_resolve(pending->handle,mapped).error()!=m::OwnerError::resolution || policy.calls!=prior_calls)return 21;
-    auto denied=*endpoint;denied.address[3]=2;
-    if(owner.finish_resolve(pending->handle,denied).error()!=m::OwnerError::policy || owner.ready(pending->handle))return 7;
-    if(!owner.finish_resolve(pending->handle,*endpoint) || !owner.ready(pending->handle))return 8;
-    std::array<std::uint8_t,3> payload{1,2,3};if(owner.send(pending->handle,payload)!=m::OwnerSend::sent)return 9;
-    std::array<std::uint8_t,32> input{};std::optional<net::UdpPacket> received;
-    for(unsigned i=0;i<100 && !received;++i) {auto p=echo.receive(input);if(!p)return 10;received=*p;if(!received)std::this_thread::sleep_for(1ms);}
-    if(!received || !received->valid || received->size!=payload.size() || !std::ranges::equal(payload,std::span(input).first(3)))return 11;
-    net::UdpSocket attacker;if(!attacker.bind(local))return 17;
-    std::array<std::uint8_t,1> forgery{99};if(!attacker.send(received->source,forgery))return 18;
-    bool discarded=false;
-    for(unsigned i=0;i<100 && !discarded;++i) {auto p=owner.receive(pending->handle,input);if(!p || *p)return 19;discarded=input[0]==99;if(!discarded)std::this_thread::sleep_for(1ms);}
-    if(!discarded)return 20;
-    if(!echo.send(received->source,payload))return 12;
-    std::optional<std::size_t> reply;
-    for(unsigned i=0;i<100 && !reply;++i) {auto p=owner.receive(pending->handle,input);if(!p)return 13;reply=*p;if(!reply)std::this_thread::sleep_for(1ms);}
-    if(reply!=3 || !std::ranges::equal(payload,std::span(input).first(3)))return 14;
-    auto first=pending->handle;owner.close(first);
-    auto next=owner.begin(4,headers);if(!next || owner.finish_resolve(first,*endpoint).error()!=m::OwnerError::stale)return 15;
-    owner.stop();if(!owner.drained() || owner.finish_resolve(next->handle,*endpoint).error()!=m::OwnerError::stopped || owner.begin(8,headers).error()!=m::OwnerError::stopped)return 16;
+    auto& keys = masque_fixture::keys();
+    for (auto path : {"/.well-known/masque/udp/", "/.well-known/masque/udp/a/0/",
+        "/.well-known/masque/udp/a/65536/", "/.well-known/masque/udp/%2F/9/",
+        "/.well-known/masque/udp/a../9/", "/.well-known/masque/udp/::1/9/",
+        "/.well-known/masque/udp/a/9/?q"}) if (m::udp_target(keys, path)) return 1;
+    auto v6 = m::udp_target(keys, "/.well-known/masque/udp/%3A%3A1/53/");
+    if (!v6 || v6->family != 6 || v6->host[15] != 1 || v6->port != 53 ||
+        m::udp_path(keys, *v6) != "/.well-known/masque/udp/%3A%3A1/53/") return 2;
+    net::UdpSocket echo, upstream;
+    net::UdpEndpoint local{4, {127,0,0,1}, 0};
+    if (!echo.bind(local) || !upstream.bind(local)) return 3;
+    auto endpoint = echo.local_endpoint();
+    if (!endpoint) return 4;
+    std::string path = std::format("/.well-known/masque/udp/localhost/{}/", endpoint->port);
+    Port port(true);
+    auto& owner = port.connection;
+    if (port.request(path, "") || port.status != "403" || port.flow.generation || !port.destroy(4)) return 5;
+    if (port.request(path) || !port.flow.generation || port.target.port != endpoint->port ||
+        !port.status.empty() || port.target.family ||
+        std::string_view(reinterpret_cast<char const*>(port.target.host), port.target.length) != "localhost") return 6;
+    auto first = port.flow;
+    nx_socket_address peer{.ip = {.family = 4, .bytes = {127, 0, 0, 1}}, .port = endpoint->port};
+    auto mapped = peer;
+    mapped.ip = {.family = 6, .bytes = {0,0,0,0,0,0,0,0,0,0,255,255,127,0,0,1}};
+    if (owner.allow(first, mapped)) return 7;
+    auto denied = peer;
+    denied.ip.bytes[3] = 2;
+    if (owner.allow(first, denied)) return 8;
+    denied = peer;
+    --denied.port;
+    if (owner.allow(first, denied) || !owner.allow(first, peer)) return 9;
+    if (owner.resolved(first, NX_QUIC_OK) || port.status != "200" || owner.allow(first, peer)) return 10;
+
+    m::Storage payload{1, 2, 3};
+    if (owner.datagram(4, m::Storage{0, 1, 2, 3}) || port.received.size() != 1 ||
+        port.received.front() != payload || !upstream.send(*endpoint, port.received.front())) return 11;
+    std::array<std::uint8_t, 32> input{};
+    auto packet = receive(echo, input);
+    if (!packet || !packet->valid || packet->size != payload.size() ||
+        !std::ranges::equal(payload, std::span(input).first(packet->size))) return 12;
+    if (!echo.send(packet->source, payload)) return 13;
+    auto reply = receive(upstream, input);
+    if (!reply || !reply->valid || reply->source != *endpoint || reply->size != payload.size() ||
+        owner.send(first, std::span(input).first(reply->size)) ||
+        port.datagrams != std::vector<m::Storage>{{0, 1, 2, 3}}) return 14;
+    // The full listener loopback sends a reply from an unrelated socket
+    // first and verifies the actual fixed-peer transport filters it.
+    owner.close(first);
+    if (port.closed != 1 || !port.destroy(8) || port.request(path) || owner.allow(first, peer) ||
+        owner.resolved(first, NX_QUIC_OK) || !port.status.empty()) return 15;
+    owner.stop();
+    if (port.closed != 2 || owner.allow(port.flow, peer) || !port.destroy(12) || !port.request(path)) return 16;
     std::println("CONNECT-UDP auth, target policy, UDP echo and stop passed");
 }

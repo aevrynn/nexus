@@ -8,9 +8,7 @@ import config;
 import crypto;
 import logging;
 import logging.cli;
-import masque.client_session;
-import masque.ip_control;
-import masque.ip_packet;
+import relay.http3_datagrams.client;
 import relay;
 import tls.fingerprint;
 import tls.server_credential;
@@ -23,6 +21,9 @@ import cli.tailscale_outbound;
 import cli.tun_enabled;
 import quic.transport_options;
 #include "masque_edge_case_tests.hpp"
+#include "masque_loopback_client.hpp"
+
+namespace h3 = relay::http3_datagrams;
 
 namespace {
     namespace io = ::corosio;
@@ -39,6 +40,12 @@ namespace {
         std::filesystem::path dir;
         std::string cert_file, key_file, bearer_file;
         std::string cert_pem, key_pem;
+        explicit TempEnv(std::filesystem::path root)
+            : dir(std::move(root)), cert_file((dir / "cert.pem").generic_string()),
+              key_file((dir / "key.pem").generic_string()), bearer_file((dir / "bearer.txt").generic_string()) {}
+        TempEnv(TempEnv&& other) noexcept
+            : dir(std::exchange(other.dir, {})), cert_file(std::move(other.cert_file)), key_file(std::move(other.key_file)),
+              bearer_file(std::move(other.bearer_file)), cert_pem(std::move(other.cert_pem)), key_pem(std::move(other.key_pem)) {}
         ~TempEnv() {
             if (!dir.empty()) { std::error_code ec; std::filesystem::remove_all(dir, ec); }
         }
@@ -53,7 +60,7 @@ namespace {
         auto dir = std::filesystem::temp_directory_path() /
             ("nexus-masque-ep-" + std::to_string(Clock::now().time_since_epoch().count()));
         std::filesystem::create_directories(dir);
-        TempEnv env{dir, (dir / "cert.pem").string(), (dir / "key.pem").string(), (dir / "bearer.txt").string(), {}, {}};
+        TempEnv env(std::move(dir));
         auto cmd = std::format(
             "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes "
             "-keyout '{}' -out '{}' -subj /CN=localhost -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' -days 1 >/dev/null 2>&1",
@@ -156,38 +163,48 @@ namespace {
 
         // 3. MASQUE server endpoint validation: versions without 3 rejected; disjoint advertise/allow rejected.
         cli::masque_enabled::Runtime rt(false);
-        config::MasqueServerEndpoint bad_srv{};
+        config::Http3ServerEndpoint bad_srv{};
         bad_srv.listen_host = "127.0.0.1";
         bad_srv.listen_address = {127, 0, 0, 1};
         bad_srv.listen_port = 0;
         bad_srv.certificate_file = env.cert_file;
         bad_srv.private_key_file = env.key_file;
-        bad_srv.bearer_file = env.bearer_file;
-        bad_srv.versions = {1, 2};
-        bad_srv.addresses = {"10.99.0.1/24"};
-        bad_srv.advertise_routes = {"10.99.0.0/24"};
+        auto server_options = std::format(R"(version 1 2
+authority "localhost"
+listen-address "127.0.0.1"
+authentication bearer-file="{}"
+address "10.99.0.1/24"
+advertise-routes "10.99.0.0/24"
+)", env.bearer_file);
+        bad_srv.application = {
+            .library = "builtin:masque", .protocol = "masque-server",
+            .structured_options = config::PluginSpec::parse_options(server_options).value()
+        };
         auto ver_rej = rt.configure_endpoint("ms-bad-ver", bad_srv);
-        require(!ver_rej && ver_rej.error().contains("version 3"), "reject masque-server without version 3");
-
-        bad_srv.versions = {3};
-        bad_srv.allow_ips = {"198.51.100.0/24"};
+        require(!ver_rej && ver_rej.error().contains("version"), "reject masque-server without version 3");
+        server_options.replace(0, std::string_view("version 1 2").size(), "version 3");
+        server_options += "allow-ip \"198.51.100.0/24\"\n";
+        bad_srv.application.structured_options = config::PluginSpec::parse_options(server_options).value();
         auto ov_rej = rt.configure_endpoint("ms-disjoint", bad_srv);
-        require(!ov_rej && ov_rej.error().contains("overlapping"), "reject disjoint advertise-routes & allow-ip");
+        require(!ov_rej && ov_rej.error().contains("allow-ip"), "reject disjoint advertise-routes and allow-ip");
 
         // 4. B-H5: system MASQUE client endpoint with non-direct detour must resolve lower-hop or fail closed!
         {
             cli::tun_enabled::Runtime tun_rt;
             config::Config det_cfg{};
-            config::MasqueClientEndpoint mc_blk{};
-            mc_blk.l3.system = true;
-            mc_blk.host = "127.0.0.1"; mc_blk.port = 8443; mc_blk.authority = "localhost";
-            mc_blk.bearer_file = env.bearer_file; mc_blk.ca_file = env.cert_file;
+            auto system_kdl = ok_kdl;
+            auto first = system_kdl.find("on-demand");
+            system_kdl.replace(first, system_kdl.find("advertise-routes", first) - first, "system #true\n");
+            auto system_cfg = config::parse_kdl(system_kdl);
+            require(system_cfg.has_value(), system_cfg ? "" : system_cfg.error());
+            auto mc_blk = std::get<config::Http3ClientEndpoint>(system_cfg->endpoints.front().config);
+            require(mc_blk.l3.system, "system endpoint projection");
             mc_blk.detour = "block"; mc_blk.detour_index = 1;
             config::NamedEndpoint ep_blk{"mc-det-blk", config::EndpointKind::masque_client, mc_blk};
             auto r_blk = tun_rt.configure_endpoint(ep_blk, det_cfg);
             require(!r_blk.has_value(), "B-H5 reject system masque-client detour=block");
 
-            config::MasqueClientEndpoint mc_bad = mc_blk;
+            config::Http3ClientEndpoint mc_bad = mc_blk;
             mc_bad.detour = "missing"; mc_bad.detour_index = 99;
             config::NamedEndpoint ep_bad{"mc-det-bad", config::EndpointKind::masque_client, mc_bad};
             auto r_bad = tun_rt.configure_endpoint(ep_bad, det_cfg);
@@ -196,9 +213,9 @@ namespace {
 #ifdef NEXUS_ENABLE_TUN
             config::NamedTcpProxyOutbound hop{};
             hop.name = "lower-hop";
-            hop.config.host = "198.51.100.10"; hop.config.port = 1080;
+            hop.config.host = "198.51.100.10"; hop.config.port = 1080; hop.config.udp = true;
             det_cfg.tcp_proxy_outbounds.push_back(hop);
-            config::MasqueClientEndpoint mc_ok = mc_blk;
+            config::Http3ClientEndpoint mc_ok = mc_blk;
             mc_ok.detour = "lower-hop"; mc_ok.detour_index = 2;
             config::NamedEndpoint ep_ok{"mc-det-ok", config::EndpointKind::masque_client, mc_ok};
             auto r_ok = tun_rt.configure_endpoint(ep_ok, det_cfg);
@@ -256,7 +273,7 @@ namespace {
         require(updated.has_value() && atomic_cred->generation() == 1, "installed dynamic cert into certificate-provider");
 
         // Start masque-server endpoint on ephemeral port 0 using the dynamic certificate-provider!
-        auto srv_ep = std::get<config::MasqueServerEndpoint>(parsed->endpoints[1].config);
+        auto srv_ep = std::get<config::Http3ServerEndpoint>(parsed->endpoints[1].config);
         srv_ep.listen_port = 0; // bind ephemeral port for loopback test
         auto hooks = std::make_shared<cli::masque_enabled::MasqueUserspacePortHooks>();
 
@@ -324,16 +341,19 @@ namespace {
             io::io_context ctx;
             quic::TransportOptions topts{.enable_datagrams = true};
             topts.idle_timeout = std::chrono::milliseconds(150);
-            auto prof = masque::ClientProfile::load("localhost", env.cert_file, "localhost", env.bearer_file,
-                0x001d, false, topts, tls::Fingerprint::native);
+            auto const& endpoint = std::get<config::Http3ClientEndpoint>(client_cfg->endpoints.front().config);
+            auto binding = h3::Binding::load(endpoint.application, h3::Role::client);
+            require(binding.has_value(), binding ? "" : binding.error());
+            auto prof = h3::ClientProfile::load(std::move(*binding), "localhost", env.cert_file,
+                "localhost", 0x001d, false, topts, tls::Fingerprint::native, {}, {});
             require(prof.has_value(), prof ? "" : prof.error());
-            masque::Client<> client(ctx, **prof);
+            h3::Client<> client(ctx, **prof);
             auto start_ok = client.start(io::endpoint(io::ipv4_address::loopback(), bound_port));
             require(start_ok.has_value(), start_ok ? "" : start_ok.error());
             bool passed = false;
             std::string fail_stage = "init";
             auto ops = [&]() -> capy::task<capy::results<>> {
-                struct Fin { masque::Client<>& c; ~Fin() { c.finish(); } } fin{client};
+                masque_loopback::Stop stop{client};
                 auto deadline = Clock::now() + std::chrono::seconds(8);
                 fail_stage = "wait_http_ready";
                 if (!co_await client.wait_http_ready(deadline)) {
@@ -341,54 +361,57 @@ namespace {
                     co_return capy::results<>{};
                 }
                 fail_stage = "connect_ip";
-                if (!co_await client.connect_ip("/.well-known/masque/ip/*/*/", deadline, 1296, "connect-ip", {})) {
-                    fail_stage = std::format("connect_ip failed status={} leases={} released={} ready={} addr_ep={} route_ep={} srv_ok={}",
+                if (!co_await client.connect_ip(deadline)) {
+                    fail_stage = std::format("connect_ip failed status={} leases={} released={} ready={} srv_ok={}",
                         client.connect_status(), hooks->leases_acquired.load(), hooks->leases_released.load(),
-                        client.ready(), client.address_epoch(), client.route_epoch(), server_rt.healthy());
+                        client.ready(), server_rt.healthy());
                     co_return capy::results<>{};
                 }
                 fail_stage = "wait_assign";
-                while (client.ready() && (!client.address_epoch() || !client.route_epoch()) && Clock::now() < deadline) {
+                while (client.ready() && Clock::now() < deadline) {
                     client.rx_event().clear();
-                    (void)co_await io::timeout(client.rx_event().wait(), std::min(deadline, Clock::now() + std::chrono::milliseconds(50)));
+                    auto* state = client.network();
+                    if (state && !state->addresses.empty() && !state->routes.empty()) break;
+                    auto [ec] = co_await io::timeout(client.rx_event().wait(), deadline);
+                    if (ec) break;
                 }
-                auto addrs = client.assigned_addresses();
-                auto routes = client.advertised_routes();
-                if (addrs.empty() || addrs[0].version != 4 || routes.size() != 1) {
-                    fail_stage = std::format("addrs={} routes={} ready={}", addrs.size(), routes.size(), client.ready());
-                    co_return capy::results<>{};
-                }
-                // Route must be intersected 10.99.0.0/24 (10.99.0.0 .. 10.99.0.255).
-                if (routes[0].first[0] != 10 || routes[0].first[1] != 99 || routes[0].last[3] != 255) {
+                auto* state = client.network();
+                if (!state || state->addresses.empty() || state->addresses.front().address.family != 4 ||
+                    state->routes.size() != 1) co_return capy::results<>{};
+                auto const& route = state->routes.front();
+                if (route.start.address.bytes[0] != 10 || route.start.address.bytes[1] != 99 ||
+                    route.end.family != 4 || route.end.bytes[3] != 255) {
                     fail_stage = "route_mismatch";
                     co_return capy::results<>{};
                 }
-                std::copy_n(addrs[0].address.begin(), 4, leased_v4_out.begin());
-
-                // Send disallowed packet (198.51.100.5) -> must be dropped by server policy.
+                std::copy_n(state->addresses.front().address.bytes, 4, leased_v4_out.begin());
                 auto blocked = build_icmpv4_echo(leased_v4_out, {198, 51, 100, 5}, 0x4242, seq, "drop-me");
-                (void)client.send(blocked);
+                if (client.try_send(blocked) != h3::IpWrite::denied) {
+                    fail_stage = "unexpected route admission";
+                    co_return capy::results<>{};
+                }
 
                 // Send allowed ICMP Echo Request to server tunnel IP 10.99.0.1 -> expect Echo Reply!
                 fail_stage = "send_ping";
                 auto ping = build_icmpv4_echo(leased_v4_out, {10, 99, 0, 1}, 0x4242, seq, "wave4b2-ping");
                 if (!client.send(ping)) co_return capy::results<>{};
                 fail_stage = "recv_reply";
-                auto reply = co_await client.receive(deadline);
+                auto reply = co_await masque_loopback::receive_ip(client, deadline);
                 if (!reply || reply->size() < 28) {
                     fail_stage = std::format("recv_reply empty/short in={} out={}", hooks->packets_in.load(), hooks->packets_out.load());
                     co_return capy::results<>{};
                 }
-                auto parsed_ip = masque::inspect_ip_packet(*reply);
-                if (!parsed_ip || parsed_ip->version != 4) { fail_stage = "parse_reply"; co_return capy::results<>{}; }
-                // Expect src=10.99.0.1, dst=leased_v4_out, ICMP type=0 (Echo Reply).
-                if (parsed_ip->source[0] != 10 || parsed_ip->source[1] != 99 || parsed_ip->source[3] != 1) {
-                    fail_stage = "reply_src"; co_return capy::results<>{};
+                auto bytes = std::span(*reply);
+                if ((*reply)[0] != 0x45 || (*reply)[9] != 1 || ip_checksum(bytes.first(20)) ||
+                    ip_checksum(bytes.subspan(20))) { fail_stage = "reply framing"; co_return capy::results<>{}; }
+                constexpr std::array<std::uint8_t, 4> server_ip{10, 99, 0, 1};
+                if (!std::ranges::equal(bytes.subspan(12, 4), server_ip) ||
+                    !std::ranges::equal(bytes.subspan(16, 4), leased_v4_out)) {
+                    fail_stage = "reply addresses"; co_return capy::results<>{};
                 }
-                if (!std::ranges::equal(std::span(parsed_ip->destination).first<4>(), leased_v4_out)) {
-                    fail_stage = "reply_dst"; co_return capy::results<>{};
+                if (bytes[20] != 0 || !std::ranges::equal(bytes.subspan(24), std::span(ping).subspan(24))) {
+                    fail_stage = "reply ICMP payload"; co_return capy::results<>{};
                 }
-                if ((*reply)[20] != 0) { fail_stage = "reply_icmp_type"; co_return capy::results<>{}; }
                 passed = true;
                 co_return capy::results<>{};
             };
@@ -397,6 +420,7 @@ namespace {
                 [&](std::exception_ptr) noexcept { done = true; ctx.stop(); })(
                 [](auto& c, auto op) -> capy::task<> { (void)co_await capy::when_all(c.run(), std::move(op)); }(client, ops()));
             while (!done) { ctx.restart(); ctx.run(); }
+            client.finish();
             require(passed, "MASQUE CONNECT-IP loopback session failed at: " + fail_stage);
         };
 

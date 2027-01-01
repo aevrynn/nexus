@@ -6,8 +6,7 @@ CPS, UDP ASSOCIATE), mixed traffic through network changes, ruleset matching,
 local DNS proxy/cache, HTTP (plain
 HTTP/1.1 forwarding and HTTP CONNECT), Shadowsocks-2022 (AES-128-GCM native UDP
 + ChaCha20-Poly1305 UoT v2), VLESS+TLS, Trojan+TLS, Hysteria2, and TUIC v5 using
-stdlib servers and local Nexus processes. Pair client-only builds with a full
-core via --server-binary. Only the target processes contribute to the profile.
+stdlib servers and local Nexus processes. Use --server-binary for a separate local peer. Only the target processes contribute to the profile.
 """
 
 import argparse, base64, contextlib, json, os, secrets, shutil, socket, struct, subprocess, sys, tempfile, threading, uuid
@@ -252,8 +251,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path, help="Path to Nexus binary (usually PGO Stage 1)")
     parser.add_argument("--profraw-dir", type=Path, required=True, help="Directory for LLVM .profraw output")
-    parser.add_argument("--client-only", action="store_true", help="Train an outbound-only core")
-    parser.add_argument("--server-binary", type=Path, help="Full Nexus peer for client-only protocol training")
+    parser.add_argument("--server-binary", type=Path, help="Separate Nexus peer for cross-platform protocol training")
     parser.add_argument("--require-backend", choices=("epoll", "io_uring"), help="Reject a fallback during paired Linux training")
     parser.add_argument("--allow-empty-profraw", action="store_true", help="Smoke test without collecting profiles")
     args = parser.parse_args()
@@ -261,7 +259,7 @@ def main() -> int:
     profraw_dir.mkdir(parents=True, exist_ok=True)
     if any(profraw_dir.glob("*.profraw")):
         parser.error("use a fresh --profraw-dir to avoid merging stale samples")
-    server = args.server_binary.resolve(strict=True) if args.server_binary else None
+    server = args.server_binary.resolve(strict=True) if args.server_binary else binary
     samples = None if args.allow_empty_profraw else profraw_dir
     with tempfile.TemporaryDirectory(prefix="nexus-pgo-train-") as tmp_str, LoopbackEchoServer() as echo:
         root = Path(tmp_str)
@@ -271,12 +269,8 @@ def main() -> int:
         if args.require_backend and ver.get("backend") != args.require_backend:
             parser.error(f"expected {args.require_backend} for training, got {ver.get('backend')}")
         print(f"  [train] Backend: {ver.get('backend')}", flush=True)
-        if not (args.client_only or "client-only" in ver.get("features", [])):
-            if server:
-                parser.error("--server-binary is only for client-only builds")
-            server = binary
         openssl_bin = find_openssl()
-        if server and not openssl_bin:
+        if not openssl_bin:
             parser.error("OpenSSL is required for local TLS and QUIC training")
         socks_port = reserve_port(socket.SOCK_STREAM)
         dns_listen_port = reserve_port(socket.SOCK_STREAM, exclude=(socks_port,), dual=True)
@@ -309,46 +303,43 @@ def main() -> int:
         with run_nexus(binary, http_cfg, samples):
             exercise_http_proxy(http_proxy_port, echo.http_port, echo.tcp_port)
 
-        if server:
-            uid = str(uuid.uuid4())
-            for tag, method, key_size, bulk_mb, udp_opt in (("ss-16", "2022-blake3-aes-128-gcm", 16, 4, 'udp-mode "native";'), ("ss-32-uot", "2022-blake3-chacha20-poly1305", 32, 2, 'udp-over-tcp "v2";'), ("ss-32-udp", "2022-blake3-chacha20-poly1305", 32, 1, 'udp-mode "native";')):
-                ss_key = base64.b64encode(secrets.token_bytes(key_size)).decode("ascii")
-                kf = root / f"{tag}.key"
-                kf.write_text(ss_key + "\n", encoding="utf-8")
-                chmod_0600(kf)
-                run_tunnel_pair(
-                    binary, server, samples, root, tag, f"3/7: SS-2022 ({method} {tag})", socket.SOCK_STREAM, echo, 4 if bulk_mb > 1 else 2, bulk_mb, 120 if bulk_mb > 1 else 40, 96,
-                    lambda sp, m=method, p=kf: f'shadowsocks "ss" {{ listen host="127.0.0.1" port={sp}; method {kdl_str(m)}; key-file {kdl_str(p)}; }}',
-                    lambda sp, m=method, p=kf, u=udp_opt: f'outbound "edge" type="shadowsocks" {{ server host="127.0.0.1" port={sp}; method {kdl_str(m)}; key-file {kdl_str(p)}; {u} }}',
-                    dual_port=True,
-                )
-            cert_path, key_path, pw_file, uid_file = root / "pgo.crt", root / "pgo.key", root / "pgo.pw", root / "pgo.uuid"
-            generate_selfsigned_pem(openssl_bin, cert_path, key_path)
-            pw_file.write_text(f"{secrets.token_urlsafe(18)}\n", encoding="utf-8")
-            uid_file.write_text(f"{uid}\n", encoding="utf-8")
-            chmod_0600(pw_file); chmod_0600(uid_file)
-            tls_srv = f'tls {{ certificate-file {kdl_str(cert_path)}; private-key-file {kdl_str(key_path)}; }}'
-            tls_cli = f'tls {{ server-name "localhost"; ca-file {kdl_str(cert_path)}; verify #true; }}'
-            for tag, label, kind, st, mb, cps, up, mi, mo in (
-                ("vl", "4/7: VLESS+TLS", socket.SOCK_STREAM, 4, 4, 100, 96,
-                 lambda sp: f'vless "edge" {{ listen host="127.0.0.1" port={sp}; authentication {{ user "pgo" uuid-file={kdl_str(uid_file)}; }}; {tls_srv}; }}',
-                 lambda sp: f'vless "edge" {{ server host="127.0.0.1" port={sp}; authentication {{ uuid-file {kdl_str(uid_file)}; }}; {tls_cli}; }}'),
-                ("tr", "5/7: Trojan+TLS", socket.SOCK_STREAM, 2, 2, 60, 64,
-                 lambda sp: f'trojan "edge" {{ listen host="127.0.0.1" port={sp}; authentication {{ user "pgo" password-file={kdl_str(pw_file)}; }}; {tls_srv}; }}',
-                 lambda sp: f'trojan "edge" {{ server host="127.0.0.1" port={sp}; authentication {{ password-file {kdl_str(pw_file)}; }}; {tls_cli}; }}'),
-                ("hy2", "6/7: Hysteria2 QUIC", socket.SOCK_DGRAM, 4, 4, 120, 128,
-                 lambda sp: f'inbound "edge" type="hysteria2" {{ listen host="127.0.0.1" port={sp}; authentication {{ user "pgo" password-file={kdl_str(pw_file)}; }}; {tls_srv}; }}',
-                 lambda sp: f'outbound "edge" type="hysteria2" {{ server host="127.0.0.1" port={sp}; udp-fragment #false; authentication {{ password-file {kdl_str(pw_file)}; }}; {tls_cli}; }}'),
-                ("tuic", "7/7: TUIC v5 QUIC", socket.SOCK_DGRAM, 4, 4, 120, 128,
-                 lambda sp: f'inbound "edge" type="tuic" {{ listen host="127.0.0.1" port={sp}; congestion-control "bbr"; authentication {{ user "pgo" uuid-file={kdl_str(uid_file)} password-file={kdl_str(pw_file)}; }}; {tls_srv}; }}',
-                 lambda sp: f'outbound "edge" type="tuic" {{ server host="127.0.0.1" port={sp}; congestion-control "bbr"; authentication {{ uuid-file {kdl_str(uid_file)}; password-file {kdl_str(pw_file)}; }}; {tls_cli}; }}'),
-            ):
-                run_tunnel_pair(binary, server, samples, root, tag, label, kind, echo, st, mb, cps, up, mi, mo, srv_workers=1 if (tag == "tuic" or (tag == "hy2" and sys.platform != "linux")) else 2)
-        else:
-            print("  [train] Phases 3-7 skipped (client-only binary has no server inbounds)", flush=True)
+        uid = str(uuid.uuid4())
+        for tag, method, key_size, bulk_mb, udp_opt in (("ss-16", "2022-blake3-aes-128-gcm", 16, 4, 'udp-mode "native";'), ("ss-32-uot", "2022-blake3-chacha20-poly1305", 32, 2, 'udp-over-tcp "v2";'), ("ss-32-udp", "2022-blake3-chacha20-poly1305", 32, 1, 'udp-mode "native";')):
+            ss_key = base64.b64encode(secrets.token_bytes(key_size)).decode("ascii")
+            kf = root / f"{tag}.key"
+            kf.write_text(ss_key + "\n", encoding="utf-8")
+            chmod_0600(kf)
+            run_tunnel_pair(
+                binary, server, samples, root, tag, f"3/7: SS-2022 ({method} {tag})", socket.SOCK_STREAM, echo, 4 if bulk_mb > 1 else 2, bulk_mb, 120 if bulk_mb > 1 else 40, 96,
+                lambda sp, m=method, p=kf: f'shadowsocks "ss" {{ listen host="127.0.0.1" port={sp}; method {kdl_str(m)}; key-file {kdl_str(p)}; }}',
+                lambda sp, m=method, p=kf, u=udp_opt: f'outbound "edge" type="shadowsocks" {{ server host="127.0.0.1" port={sp}; method {kdl_str(m)}; key-file {kdl_str(p)}; {u} }}',
+                dual_port=True,
+            )
+        cert_path, key_path, pw_file, uid_file = root / "pgo.crt", root / "pgo.key", root / "pgo.pw", root / "pgo.uuid"
+        generate_selfsigned_pem(openssl_bin, cert_path, key_path)
+        pw_file.write_text(f"{secrets.token_urlsafe(18)}\n", encoding="utf-8")
+        uid_file.write_text(f"{uid}\n", encoding="utf-8")
+        chmod_0600(pw_file); chmod_0600(uid_file)
+        tls_srv = f'tls {{ certificate-file {kdl_str(cert_path)}; private-key-file {kdl_str(key_path)}; }}'
+        tls_cli = f'tls {{ server-name "localhost"; ca-file {kdl_str(cert_path)}; verify #true; }}'
+        for tag, label, kind, st, mb, cps, up, mi, mo in (
+            ("vl", "4/7: VLESS+TLS", socket.SOCK_STREAM, 4, 4, 100, 96,
+             lambda sp: f'vless "edge" {{ listen host="127.0.0.1" port={sp}; authentication {{ user "pgo" uuid-file={kdl_str(uid_file)}; }}; {tls_srv}; }}',
+             lambda sp: f'vless "edge" {{ server host="127.0.0.1" port={sp}; authentication {{ uuid-file {kdl_str(uid_file)}; }}; {tls_cli}; }}'),
+            ("tr", "5/7: Trojan+TLS", socket.SOCK_STREAM, 2, 2, 60, 64,
+             lambda sp: f'trojan "edge" {{ listen host="127.0.0.1" port={sp}; authentication {{ user "pgo" password-file={kdl_str(pw_file)}; }}; {tls_srv}; }}',
+             lambda sp: f'trojan "edge" {{ server host="127.0.0.1" port={sp}; authentication {{ password-file {kdl_str(pw_file)}; }}; {tls_cli}; }}'),
+            ("hy2", "6/7: Hysteria2 QUIC", socket.SOCK_DGRAM, 4, 4, 120, 128,
+             lambda sp: f'inbound "edge" type="hysteria2" {{ listen host="127.0.0.1" port={sp}; authentication {{ user "pgo" password-file={kdl_str(pw_file)}; }}; {tls_srv}; }}',
+             lambda sp: f'outbound "edge" type="hysteria2" {{ server host="127.0.0.1" port={sp}; udp-fragment #false; authentication {{ password-file {kdl_str(pw_file)}; }}; {tls_cli}; }}'),
+            ("tuic", "7/7: TUIC v5 QUIC", socket.SOCK_DGRAM, 4, 4, 120, 128,
+             lambda sp: f'inbound "edge" type="tuic" {{ listen host="127.0.0.1" port={sp}; congestion-control "bbr"; authentication {{ user "pgo" uuid-file={kdl_str(uid_file)} password-file={kdl_str(pw_file)}; }}; {tls_srv}; }}',
+             lambda sp: f'outbound "edge" type="tuic" {{ server host="127.0.0.1" port={sp}; congestion-control "bbr"; authentication {{ uuid-file {kdl_str(uid_file)}; password-file {kdl_str(pw_file)}; }}; {tls_cli}; }}'),
+        ):
+            run_tunnel_pair(binary, server, samples, root, tag, label, kind, echo, st, mb, cps, up, mi, mo, srv_workers=1 if (tag == "tuic" or (tag == "hy2" and sys.platform != "linux")) else 2)
 
     profraws = [p for p in sorted(profraw_dir.glob("*.profraw")) if p.stat().st_size > 0]
-    expected = 2 + (0 if not server else 14 if server == binary else 7)
+    expected = 2 + (14 if server == binary else 7)
     if samples and len(profraws) < expected:
         print(f"error: expected at least {expected} profiles in {profraw_dir}", file=sys.stderr)
         return 1

@@ -179,6 +179,8 @@ namespace provider {
             n.extra.snell_obfs_uri = p.obfs_uri;
             n.extra.snell_mode = p.snell_mode;
             n.extra.snell_userkey = p.snell_userkey;
+            n.extra.snell_reuse = p.snell_reuse.value_or(false);
+            n.extra.snell_udp = p.udp;
             return n;
         case ProxyProtocol::shadowtls:
             n.extra.shadowtls_strict_tls13 = p.shadowtls_strict_tls13;

@@ -115,9 +115,8 @@ namespace packet::endpoint_tun_detail {
                 IoGuard guard{this};
                 std::array<pollfd, 2> fds{pollfd{tun_fd, POLLIN, 0}, pollfd{wake_r, POLLIN, 0}};
                 nfds_t const nfds = wake_r >= 0 ? 2 : 1;
-                int const ms = timeout.count() > std::numeric_limits<int>::max()
-                    ? std::numeric_limits<int>::max()
-                    : static_cast<int>(std::max<std::chrono::milliseconds::rep>(0, timeout.count()));
+                if (timeout==tun_wait_forever && wake_r<0) return EndpointTunWaitResult::error;
+                int const ms = tun_poll_timeout(timeout);
                 int rc = 0;
                 do { rc = ::poll(fds.data(), nfds, ms); } while (rc < 0 && errno == EINTR);
                 if (rc < 0) return EndpointTunWaitResult::error;

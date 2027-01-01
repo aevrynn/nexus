@@ -174,6 +174,8 @@ internal object WorkspaceJsonEncoder {
         put("snell_obfs_host", e.snellObfsHost)
         put("snell_obfs_uri", e.snellObfsUri)
         put("snell_userkey", e.snellUserkey)
+        put("snell_reuse", e.snellReuse)
+        put("snell_udp", e.snellUdp)
         put("shadowtls_strict_tls13", e.shadowtlsStrictTls13)
         put("ssh_host_key_sha256", toJsonStringArray(e.sshHostKeySha256))
         if (e.sshPrivateKeyPassphrase.isNotEmpty()) put("ssh_private_key_passphrase", e.sshPrivateKeyPassphrase)

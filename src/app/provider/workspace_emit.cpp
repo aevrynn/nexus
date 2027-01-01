@@ -281,31 +281,12 @@ namespace provider::ws_detail {
             os << "    udp-over-stream " << (n.extra.tuic_udp_over_stream ? "#true" : "#false") << '\n';
             if (auto ok = emit_finalmask(ctx, os, n.extra, tag, true); !ok) return std::unexpected(ok.error());
         } else if (proto == "snell") {
-            if (n.password.empty()) return provider_error("Snell missing PSK on ", tag);
-            auto kf = ctx.write_hashed_secret("snell-psk", n.password);
-            if (!kf) return std::unexpected(kf.error());
-            int ver = (n.extra.snell_version == 6) ? 6 : 4;
-            os << "    version " << ver << '\n';
-            os.quoted_line("    psk-file ", *kf);
-            if (ver == 6) {
-                if (!n.extra.snell_userkey.empty()) {
-                    auto uk = ctx.write_hashed_secret("snell-user", n.extra.snell_userkey);
-                    if (!uk) return std::unexpected(uk.error());
-                    os.quoted_line("    user-file ", *uk);
-                }
-                auto mode = lower_ascii(n.extra.snell_mode);
-                if (mode == "default" || mode == "unshaped" || mode == "unsafe-raw")
-                    os.quoted_line("    mode ", mode);
-            } else {
-                auto obfs = lower_ascii(n.extra.snell_obfs);
-                if (obfs == "none" || obfs == "http" || obfs == "tls") {
-                    os.quoted_line("    obfs-mode ", obfs);
-                    if ((obfs == "http" || obfs == "tls") && !n.extra.snell_obfs_host.empty())
-                        os.quoted_line("    obfs-host ", n.extra.snell_obfs_host);
-                    if (obfs == "http" && !n.extra.snell_obfs_uri.empty())
-                        os.quoted_line("    obfs-uri ", kdl_emit::leading_slash_default(n.extra.snell_obfs_uri));
-                }
-            }
+            auto const& extra = n.extra;
+            auto snell = kdl_emit::emit_snell(os, {extra.snell_version ? extra.snell_version : 4, n.password,
+                extra.snell_userkey, extra.snell_mode, extra.snell_obfs, extra.snell_obfs_host, extra.snell_obfs_uri,
+                extra.snell_reuse ? std::optional(true) : std::nullopt, extra.snell_udp},
+                make_ws_secret_sink(ctx), tag, "snell-psk", "snell-user");
+            if (!snell) return std::unexpected(std::move(snell.error()));
             if (auto ok = emit_multiplex(os, n.multiplex, tag); !ok) return std::unexpected(ok.error());
         } else if (proto == "naive") {
             if (n.username.empty() || n.password.empty())

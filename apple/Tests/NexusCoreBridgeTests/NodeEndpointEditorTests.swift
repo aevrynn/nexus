@@ -3,6 +3,28 @@ import XCTest
 @testable import NexusCoreBridge
 
 final class NodeEndpointEditorTests: XCTestCase {
+    func testSnellExtraPreservesUserKeyReuseAndTcpOnlyMode() throws {
+        let decoder = JSONDecoder()
+        let old = Data(#"{"snell_version":4,"snell_userkey":" key with spaces "}"#.utf8)
+        var extra = try decoder.decode(WorkspaceNodeExtraConfig.self, from: old)
+        XCTAssertFalse(extra.snellReuse)
+        XCTAssertTrue(extra.snellUdp)
+        extra.snellReuse = true
+        extra.snellUdp = false
+        for version in [4, 6, 4] {
+            extra.snellVersion = version
+            let encoded = try JSONEncoder().encode(extra)
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+            XCTAssertEqual(object["snell_reuse"] as? Bool, true)
+            XCTAssertEqual(object["snell_udp"] as? Bool, false)
+            extra = try decoder.decode(WorkspaceNodeExtraConfig.self, from: encoded)
+            XCTAssertEqual(extra.snellVersion, version)
+            XCTAssertEqual(extra.snellUserKey, " key with spaces ")
+            XCTAssertTrue(extra.snellReuse)
+            XCTAssertFalse(extra.snellUdp)
+        }
+    }
+
     private func makeTempDir() throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("nexus-apple-node-ed-\(UUID().uuidString)", isDirectory: true)
@@ -29,7 +51,9 @@ final class NodeEndpointEditorTests: XCTestCase {
                 extra: WorkspaceNodeExtraConfig(
                     snellVersion: 6,
                     snellMode: "unshaped",
-                    snellUserKey: "user-key-material"
+                    snellUserKey: "user-key-material",
+                    snellReuse: true,
+                    snellUdp: false
                 )
             )
         )
@@ -50,6 +74,8 @@ final class NodeEndpointEditorTests: XCTestCase {
         XCTAssertEqual(saved2.outbounds.first?.name, "Tokyo Snell v6 Fast")
         XCTAssertEqual(saved2.outbounds.first?.tag, immutableTag)
         XCTAssertEqual(saved2.outbounds.first?.node.extra.snellMode, "default")
+        XCTAssertEqual(saved2.outbounds.first?.node.extra.snellReuse, true)
+        XCTAssertEqual(saved2.outbounds.first?.node.extra.snellUdp, false)
 
         // Add L3 WireGuard endpoint detouring through Snell node.
         let wgEndpoint = WorkspaceOutbound(

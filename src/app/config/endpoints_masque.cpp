@@ -1,261 +1,230 @@
-// MASQUE L3 CONNECT-IP client and server endpoint KDL parsers.
+// HTTP/3 datagram applications share the same listener, dial and device
+// fields. Preserve the remaining KDL in order for the selected module.
 module config;
 import std;
 import config.kdl_common;
-import encoding.base64;
+import platform.ip_address;
 import glaze;
 
 namespace config {
-    using namespace config::kdl;
-    auto dns_ipv4(std::string_view) -> std::optional<std::array<std::uint8_t, 4>>;
-    auto dns_ipv6(std::string_view) -> std::optional<std::array<std::uint8_t, 16>>;
+    using namespace kdl;
+    auto parse_transport_plugin(Node&, PluginSpec&) -> std::expected<void, std::string>;
+    auto parse_tcp_dial_option(Node const&, TcpSocketOptions&) -> std::expected<bool, std::string>;
     auto parse_quic_tls_block(Node const&, std::string&, std::string&, TlsKeyExchange&, TlsFingerprint&,
         QuicEchOptions&, std::vector<std::array<std::uint8_t, 32>>&,
-        std::string_view, std::vector<std::uint8_t>* = nullptr, bool = true) -> std::expected<void, std::string>;
-    auto valid_ep_cidr(std::string_view, bool = false, bool = true) -> bool;
-    auto parse_endpoint_l3_field(Node const&, EndpointL3Options&, std::uint16_t&, std::uint16_t, std::uint16_t, bool = false)
+        std::string_view, std::vector<std::uint8_t>*, bool) -> std::expected<void, std::string>;
+    auto parse_endpoint_l3_field(Node const&, EndpointL3Options&, std::uint16_t&, std::uint16_t, std::uint16_t, bool)
         -> std::expected<bool, std::string>;
-    auto parse_endpoint_dial_field(Node const&, std::optional<std::string>&, std::optional<std::string>&,
-        TcpSocketOptions&, std::string_view) -> std::expected<void, std::string>;
+    auto valid_ep_ifname(std::string_view name) noexcept -> bool;
+
+    auto http3_datagram_transport(Node const& node, std::string_view type) -> bool {
+        if (type == "masque") return true;
+        if (type != "plugin") return false;
+        return std::ranges::any_of(node.children, [](Node const& field) {
+            if (field.name != "transport") return false;
+            auto value = scalar(field);
+            return value && *value == "http3-datagram";
+        });
+    }
 
     namespace {
-        auto valid_header_name(std::string_view s) noexcept -> bool {
-            return !s.empty() && s.size() <= 128 && std::ranges::all_of(s, [](unsigned char c) {
-                return c > 32 && c < 127 && c != ':';
-            });
+        struct Http3Options {
+            bool external, selected = false;
+            glaze::KdlDocument document;
+
+            explicit Http3Options(Node const& node) {
+                auto* type = text_property(node, "type");
+                external = type && *type == "plugin";
+            }
+
+            auto collect(this Http3Options& self, Node& field) -> std::expected<void, std::string> {
+                if (!self.external) self.document.push_back(std::move(field));
+                else if (field.name == "transport") {
+                    auto name = scalar(field);
+                    if (std::exchange(self.selected, true) || !name || *name != "http3-datagram")
+                        return error("invalid HTTP/3 datagram transport");
+                } else if (field.name == "options") {
+                    self.document.append_range(field.children | std::views::as_rvalue);
+                } else if (field.name != "library" && field.name != "protocol")
+                    return error("unsupported HTTP/3 transport field: ", field.name);
+                return {};
+            }
+
+            auto finish(this Http3Options& self, Node& node, PluginSpec& spec, std::string_view protocol)
+                -> std::expected<void, std::string> {
+                if (self.external) {
+                    if (!self.selected) return error("HTTP/3 application requires a transport binding");
+                    if (auto ok = parse_transport_plugin(node, spec); !ok) return ok;
+                } else {
+                    spec.library = "builtin:masque";
+                    spec.protocol = protocol;
+                }
+                spec.structured_options = std::move(self.document);
+                return {};
+            }
+
+            auto copy(this Http3Options const& self, std::string_view field, std::vector<std::string>& values) -> void {
+                for (auto const& option : self.document) if (option.name == field)
+                    for (auto const& value : option.arguments)
+                        if (auto* s = string(value)) values.push_back(*s);
+            }
+
+            auto network(this Http3Options& self, EndpointL3Options const& l3) -> void {
+                self.document.push_back({.name = "system", .arguments = {{l3.system, {}}}});
+                self.document.push_back({.name = "mtu", .arguments = {{std::uint64_t(l3.mtu), {}}}});
+            }
+        };
+
+        template<class T>
+        auto client(Node& node, T& out) -> std::expected<void, std::string> {
+            constexpr bool endpoint = std::same_as<T, Http3ClientEndpoint>;
+            Http3Options options(node);
+            bool tls = false, connect = false, handshake = false, idle = false, memory = false;
+            std::uint16_t seen = 0;
+            for (auto& field : node.children) {
+                if constexpr (endpoint) {
+                    auto parsed = parse_endpoint_l3_field(field, out.l3, seen, 1280, 1500, true);
+                    if (!parsed) return std::unexpected(parsed.error());
+                    if (*parsed) continue;
+                }
+                if (field.name == "server") {
+                    if (out.port) return error("duplicate HTTP/3 server");
+                    if (auto ok = parse_endpoint_node(field, out.host, out.port, "HTTP/3 server"); !ok) return ok;
+                } else if (field.name == "tls") {
+                    if (std::exchange(tls, true)) return error("duplicate HTTP/3 TLS");
+                    if (auto ok = parse_quic_tls_block(field, out.server_name, out.ca_file, out.key_exchange,
+                        out.fingerprint, out.ech, out.certificate_sha256, "HTTP/3", &out.remote_public_key_spki,
+                        !endpoint); !ok) return ok;
+                } else if (field.name == "handshake-timeout-ms" || field.name == "idle-timeout-ms" ||
+                           field.name == "connect-timeout-ms") {
+                    bool is_idle = field.name == "idle-timeout-ms", is_connect = field.name == "connect-timeout-ms";
+                    auto& flag = is_idle ? idle : is_connect ? connect : handshake;
+                    auto value = integer(field);
+                    if (std::exchange(flag, true) || !value || !*value || *value > (is_idle ? 86400000 : 3600000))
+                        return error("invalid HTTP/3 timeout: ", field.name);
+                    (is_idle ? out.idle_timeout_ms : is_connect ? out.connect_timeout_ms : out.handshake_timeout_ms)
+                        = static_cast<std::uint32_t>(*value);
+                } else if (field.name == "native-bytes") {
+                    auto n = integer(field);
+                    if (std::exchange(memory, true) || !n || *n < 65536 || *n > (endpoint ? 256ull : 1024ull) << 20)
+                        return error("invalid HTTP/3 native-bytes");
+                    out.native_bytes = *n;
+                } else if (field.name == "domain-resolver" || field.name == "detour") {
+                    auto value = scalar(field);
+                    auto& target = field.name == "detour" ? out.detour : out.bootstrap_resolver;
+                    if (target || !value || !valid_name(*value)) return error("invalid HTTP/3 dependency");
+                    target = *value;
+                } else {
+                    auto parsed = parse_tcp_dial_option(field, out.tcp_options);
+                    if (!parsed) return std::unexpected(parsed.error());
+                    if (!*parsed) if (auto ok = options.collect(field); !ok) return ok;
+                }
+            }
+            if (!out.port || (!endpoint && !tls)) return error("HTTP/3 application requires server and TLS");
+            if (out.tcp_options.tcp_configured()) return error("TCP-only dial options are invalid for HTTP/3");
+            if constexpr (endpoint) {
+                if ((seen & (1u << 4)) && !out.l3.on_demand) return error("idle-timeout-s requires on-demand");
+                if (out.l3.system && out.l3.on_demand) return error("system TUN does not support on-demand");
+                if (out.server_name.empty()) out.server_name = out.host;
+                if (out.l3.system && out.l3.interface_name.empty()) out.l3.interface_name = options.external ? "nx0" : "masque0";
+                if (!options.external && !std::ranges::contains(options.document, "authority", &Node::name))
+                    options.document.push_back({.name = "authority", .arguments = {{out.server_name, {}}}});
+                options.copy("local-address", out.local_addresses);
+                options.copy("advertise-routes", out.advertise_routes);
+                options.network(out.l3);
+            }
+            return options.finish(node, out.application, endpoint ? "masque-client" : "masque");
         }
 
-        auto parse_header_pair(Node const& c, std::vector<std::pair<std::string, std::string>>& headers)
-            -> std::expected<void, std::string> {
-            if (c.tag || !c.properties.empty() || !c.children.empty() || c.arguments.size() != 2 || headers.size() >= 32)
-                return error("MASQUE header requires name and value");
-            auto k = string(c.arguments[0]), v = string(c.arguments[1]);
-            if (!k || !v || !valid_header_name(*k) || v->size() > 1024)
-                return error("invalid MASQUE header");
-            headers.emplace_back(*k, *v);
-            return {};
-        }
-
-        auto parse_masque_auth(Node const& c, std::string& bearer, std::string& user, std::string& pass)
-            -> std::expected<void, std::string> {
-            if (c.tag || !c.arguments.empty()) return error("invalid MASQUE authentication");
-            if (!c.properties.empty()) {
-                if (!c.children.empty()) return error("invalid MASQUE authentication");
-                if (auto bf = text_property(c, "bearer-file"); bf && c.properties.size() == 1) {
-                    if (!absolute_path(*bf)) return error("invalid MASQUE bearer-file");
-                    bearer = *bf; return {};
+        template<class T>
+        auto server(Node& node, T& out, bool& ipv6, std::uint16_t& port) -> std::expected<void, std::string> {
+            constexpr bool endpoint = std::same_as<T, Http3ServerEndpoint>;
+            Http3Options options(node);
+            std::uint16_t seen = 0;
+            bool tls = false, memory = false, timeout = false;
+            for (auto& field : node.children) {
+                if constexpr (endpoint) {
+                    auto parsed = parse_endpoint_l3_field(field, out.l3, seen, 1280, 1500, false);
+                    if (!parsed) return std::unexpected(parsed.error());
+                    if (*parsed) continue;
+                } else {
+                    if (field.name == "dns-timeout-ms") {
+                        auto value = integer(field);
+                        if (std::exchange(timeout, true) || !value || !*value || *value > 60000)
+                            return error("invalid HTTP/3 DNS timeout");
+                        out.dns_timeout_ms = *value;
+                        continue;
+                    }
+                    if (field.name == "interface-name" && options.external) {
+                        auto value = scalar(field);
+                        if (!value || !valid_ep_ifname(*value) || !out.interface_name.empty())
+                            return error("invalid HTTP/3 interface-name");
+                        out.interface_name = *value;
+                        continue;
+                    }
+                    if (field.name == "connect-ip" && !options.external) {
+                        for (auto const& child : field.children) {
+                            if (child.name != "interface-name") continue;
+                            auto value = scalar(child);
+                            if (!value || !valid_ep_ifname(*value) || !out.interface_name.empty())
+                                return error("invalid HTTP/3 interface-name");
+                            out.interface_name = *value;
+                        }
+                    }
                 }
-                auto u = text_property(c, "username"), p = text_property(c, "password-file");
-                if (u && p && c.properties.size() == 2 && !u->empty() && absolute_path(*p)) {
-                    user = *u; pass = *p; return {};
-                }
-                return error("MASQUE authentication requires bearer-file or username+password-file");
+                if (field.name == "listen") {
+                    auto host = text_property(field, "host");
+                    auto value = property(field, "port");
+                    auto number = value ? integer(*value) : std::nullopt;
+                    if (port || field.tag || !field.arguments.empty() || !field.children.empty() ||
+                        field.properties.size() != 2 || !host || !number || !*number || *number > 65535)
+                        return error("invalid HTTP/3 listener");
+                    auto ip = platform::parse_ip_address(*host);
+                    if (!ip) return error("HTTP/3 listen requires a numeric address");
+                    out.listen_address = ip->bytes;
+                    out.listen_host = *host;
+                    ipv6 = ip->size == 16;
+                    port = static_cast<std::uint16_t>(*number);
+                } else if (field.name == "tls") {
+                    if (std::exchange(tls, true)) return error("duplicate HTTP/3 TLS");
+                    if (auto ok = kdl::parse_inbound_tls(field, out); !ok) return ok;
+                } else if (field.name == "native-bytes") {
+                    auto n = integer(field);
+                    if (std::exchange(memory, true) || !n || *n < 65536 || *n > (endpoint ? 256ull : 1024ull) << 20)
+                        return error("invalid HTTP/3 native-bytes");
+                    out.native_bytes = *n;
+                } else if (auto ok = options.collect(field); !ok) return ok;
             }
-            for (auto const& ac : c.children) {
-                auto v = scalar(ac);
-                if (ac.name == "bearer-file" && bearer.empty() && v && absolute_path(*v)) bearer = *v;
-                else if (ac.name == "username" && user.empty() && v && !v->empty() && v->size() <= 255) user = *v;
-                else if (ac.name == "password-file" && pass.empty() && v && absolute_path(*v)) pass = *v;
-                else return error("invalid MASQUE authentication field: " + ac.name);
+            if (!port || !tls) return error("HTTP/3 listener requires listen and TLS");
+            options.document.push_back({.name = "listen-address", .arguments = {{out.listen_host, {}}}});
+            if constexpr (endpoint) {
+                if (out.l3.system && out.l3.interface_name.empty()) out.l3.interface_name = options.external ? "nx0" : "masques0";
+                if (!options.external && !std::ranges::contains(options.document, "authority", &Node::name))
+                    options.document.push_back({.name = "authority", .arguments = {{out.listen_host, {}}}});
+                options.copy("address", out.addresses);
+                options.network(out.l3);
+            } else if (!out.interface_name.empty()) {
+                options.document.push_back({.name = "system", .arguments = {{true, {}}}});
             }
-            bool has_b = !bearer.empty(), has_u = !user.empty() || !pass.empty();
-            if ((has_b && has_u) || (!has_b && (user.empty() || pass.empty())))
-                return error("MASQUE authentication requires either bearer-file or username+password-file");
-            return {};
+            return options.finish(node, out.application, endpoint ? "masque-server" : "masque");
         }
     }
 
-    [[gnu::cold]] auto parse_masque_client_endpoint(Node const& node, MasqueClientEndpoint& out) -> std::expected<void, std::string> {
-        std::uint16_t l3_seen = 0;
-        bool srv = false, auth_h = false, cred = false, tls_s = false, ver = false, fb = false;
-        bool path_s = false, proto_s = false, hs_to = false, idle_to = false, conn_to = false, nb = false;
-        for (auto const& c : node.children) {
-            if (auto matched = parse_endpoint_l3_field(c, out.l3, l3_seen, 1280, 1500, true); !matched)
-                return std::unexpected(matched.error());
-            else if (*matched) continue;
-
-            if (c.name == "server") {
-                auto h = text_property(c, "host");
-                auto pv = property(c, "port");
-                auto port = pv ? integer(*pv) : std::nullopt;
-                if (srv || c.tag || !c.arguments.empty() || !c.children.empty() ||
-                    c.properties.size() != 2 || !h || !endpoint_name(*h) || !port || !*port || *port > 65535)
-                    return error("invalid MASQUE client server");
-                out.host = *h; out.port = static_cast<std::uint16_t>(*port); srv = true;
-            } else if (c.name == "authority") {
-                auto v = scalar(c);
-                if (auth_h || !v || !endpoint_name(*v)) return error("invalid MASQUE authority");
-                out.authority = *v; auth_h = true;
-            } else if (c.name == "version") {
-                auto v = integer(c);
-                if (ver || !v || (*v != 1 && *v != 2 && *v != 3)) return error("MASQUE version must be 1, 2, or 3");
-                out.version = static_cast<std::uint8_t>(*v); ver = true;
-            } else if (c.name == "disable-version-fallback") {
-                auto v = boolean(c);
-                if (fb || !v) return error("invalid MASQUE disable-version-fallback");
-                out.disable_version_fallback = *v; fb = true;
-            } else if (c.name == "path") {
-                auto v = scalar(c);
-                if (path_s || !v || v->empty() || v->front() != '/' || v->size() > 512)
-                    return error("invalid MASQUE path");
-                out.path = *v; path_s = true;
-            } else if (c.name == "protocol") {
-                auto v = scalar(c);
-                if (proto_s || !v || v->empty() || v->size() > 64 || !endpoint_name(*v))
-                    return error("invalid MASQUE protocol");
-                out.protocol = *v; proto_s = true;
-            } else if (c.name == "header") {
-                if (auto ok = parse_header_pair(c, out.headers); !ok) return std::unexpected(ok.error());
-            } else if (c.name == "headers") {
-                if (c.tag || !c.arguments.empty() || !c.properties.empty()) return error("invalid MASQUE headers block");
-                for (auto const& hc : c.children) {
-                    if (hc.name == "header") {
-                        if (auto ok = parse_header_pair(hc, out.headers); !ok) return std::unexpected(ok.error());
-                    } else if (auto v = scalar(hc); v && valid_header_name(hc.name) && v->size() <= 1024) {
-                        out.headers.emplace_back(hc.name, *v);
-                    } else return error("invalid MASQUE headers entry: " + hc.name);
-                }
-            } else if (c.name == "authentication") {
-                if (cred) return error("duplicate MASQUE authentication");
-                if (auto ok = parse_masque_auth(c, out.bearer_file, out.basic_username, out.basic_password_file); !ok)
-                    return std::unexpected(ok.error());
-                cred = true;
-            } else if (c.name == "tls") {
-                if (tls_s) return error("duplicate MASQUE client tls");
-                if (auto ok = parse_quic_tls_block(c, out.server_name, out.ca_file, out.key_exchange, out.fingerprint,
-                        out.ech, out.certificate_sha256, "MASQUE", &out.remote_public_key_spki, false); !ok)
-                    return std::unexpected(ok.error());
-                tls_s = true;
-            } else if (c.name == "local-address") {
-                if (c.tag || !c.properties.empty() || !c.children.empty() || c.arguments.empty())
-                    return error("invalid MASQUE local-address");
-                for (auto const& a : c.arguments) {
-                    auto s = string(a);
-                    if (!s) return error("invalid MASQUE local-address");
-                    auto slash = s->find('/');
-                    auto ip_part = slash == s->npos ? std::string_view(*s) : std::string_view(*s).substr(0, slash);
-                    if (slash != s->npos && !valid_ep_cidr(*s, false, false)) return error("invalid MASQUE local-address CIDR");
-                    if (auto a4 = dns_ipv4(ip_part)) {
-                        if (out.local_v4) return error("duplicate MASQUE IPv4 local-address");
-                        out.local_v4 = *a4;
-                    } else if (auto a6 = dns_ipv6(ip_part)) {
-                        if (out.local_v6) return error("duplicate MASQUE IPv6 local-address");
-                        out.local_v6 = *a6;
-                    } else return error("invalid MASQUE local-address IP");
-                    out.local_addresses.push_back(*s);
-                }
-            } else if (c.name == "advertise-routes") {
-                if (c.tag || !c.properties.empty() || !c.children.empty() || c.arguments.empty())
-                    return error("invalid MASQUE advertise-routes");
-                for (auto const& a : c.arguments) {
-                    auto s = string(a);
-                    if (!s || !valid_ep_cidr(*s, true)) return error("invalid MASQUE advertise-routes CIDR");
-                    out.advertise_routes.push_back(*s);
-                }
-            } else if (c.name == "handshake-timeout-ms") {
-                auto v = connect_timeout(c);
-                if (hs_to || !v) return error("invalid MASQUE handshake-timeout-ms");
-                out.handshake_timeout_ms = *v; hs_to = true;
-            } else if (c.name == "idle-timeout-ms") {
-                auto v = connect_timeout(c);
-                if (idle_to || !v) return error("invalid MASQUE idle-timeout-ms");
-                out.idle_timeout_ms = *v; idle_to = true;
-            } else if (c.name == "connect-timeout-ms") {
-                auto v = connect_timeout(c);
-                if (conn_to || !v) return error("invalid MASQUE connect-timeout-ms");
-                out.connect_timeout_ms = *v; conn_to = true;
-            } else if (c.name == "native-bytes") {
-                auto v = integer(c);
-                if (nb || !v || *v < 65536 || *v > (256ull << 20)) return error("invalid MASQUE native-bytes");
-                out.native_bytes = static_cast<std::size_t>(*v); nb = true;
-            } else if (auto ok = parse_endpoint_dial_field(c, out.detour, out.bootstrap_resolver, out.tcp_options, "MASQUE client"); !ok) {
-                return std::unexpected(ok.error());
-            }
-        }
-        if (!srv) return error("MASQUE client endpoint requires server");
-        if ((l3_seen & (1u << 4)) && !out.l3.on_demand)
-            return error("MASQUE idle-timeout-s requires on-demand");
-        if (out.l3.system && out.l3.on_demand)
-            return error("MASQUE system TUN does not support on-demand");
-        if (out.server_name.empty()) out.server_name = out.host;
-        if (out.authority.empty()) out.authority = out.server_name;
-        if (out.l3.system && out.l3.interface_name.empty()) out.l3.interface_name = "masque0";
-        return {};
+    auto parse_http3_listener(Node& node, InboundConfig& out) -> std::expected<std::uint16_t, std::string> {
+        auto tag = argument(node);
+        if (!tag || !valid_name(*tag) || node.properties.size() != 1) return error("invalid HTTP/3 inbound");
+        out.type = Inbound::masque;
+        auto& cfg = out.masque.emplace();
+        if (auto ok = server(node, cfg, out.listen_ipv6, out.port); !ok) return std::unexpected(ok.error());
+        return out.port;
     }
-
-    [[gnu::cold]] auto parse_masque_server_endpoint(Node const& node, MasqueServerEndpoint& out) -> std::expected<void, std::string> {
-        std::uint16_t l3_seen = 0;
-        bool ls = false, tls_s = false, ver_s = false, path_s = false, auth_h = false, cred = false, nb = false;
-        for (auto const& c : node.children) {
-            if (auto matched = parse_endpoint_l3_field(c, out.l3, l3_seen, 1280, 1500); !matched)
-                return std::unexpected(matched.error());
-            else if (*matched) continue;
-
-            if (c.name == "listen") {
-                auto h = text_property(c, "host");
-                auto pv = property(c, "port");
-                auto port = pv ? integer(*pv) : std::nullopt;
-                if (ls || c.tag || !c.arguments.empty() || !c.children.empty() || c.properties.size() != 2 ||
-                    !h || !port || !*port || *port > 65535)
-                    return error("invalid MASQUE server listen");
-                if (auto a4 = dns_ipv4(*h)) { std::ranges::copy(*a4, out.listen_address.begin()); out.listen_ipv6 = false; }
-                else if (auto a6 = dns_ipv6(*h)) { out.listen_address = *a6; out.listen_ipv6 = true; }
-                else return error("MASQUE server listen host must be numeric IP");
-                out.listen_host = *h; out.listen_port = static_cast<std::uint16_t>(*port); ls = true;
-            } else if (c.name == "tls") {
-                if (tls_s) return error("duplicate MASQUE server tls");
-                if (auto ok = kdl::parse_inbound_tls(c, out); !ok) return ok;
-                tls_s = true;
-            } else if (c.name == "version") {
-                if (ver_s || c.tag || !c.properties.empty() || !c.children.empty() || c.arguments.empty())
-                    return error("invalid MASQUE server version");
-                out.versions.clear();
-                for (auto const& a : c.arguments) {
-                    auto v = integer(a);
-                    if (!v || (*v != 1 && *v != 2 && *v != 3)) return error("MASQUE server version must be 1, 2, or 3");
-                    auto u8 = static_cast<std::uint8_t>(*v);
-                    if (!std::ranges::contains(out.versions, u8)) out.versions.push_back(u8);
-                }
-                ver_s = true;
-            } else if (c.name == "path") {
-                auto v = scalar(c);
-                if (path_s || !v || v->empty() || v->front() != '/' || v->size() > 512)
-                    return error("invalid MASQUE server path");
-                out.path = *v; path_s = true;
-            } else if (c.name == "authority") {
-                auto v = scalar(c);
-                if (auth_h || !v || !endpoint_name(*v)) return error("invalid MASQUE server authority");
-                out.authority = *v; auth_h = true;
-            } else if (c.name == "authentication") {
-                if (cred) return error("duplicate MASQUE server authentication");
-                if (auto ok = parse_masque_auth(c, out.bearer_file, out.basic_username, out.basic_password_file); !ok)
-                    return std::unexpected(ok.error());
-                cred = true;
-            } else if (c.name == "address" || c.name == "client-address" || c.name == "advertise-routes" ||
-                       c.name == "allow-ip") {
-                if (c.tag || !c.properties.empty() || !c.children.empty() || c.arguments.empty())
-                    return error("invalid MASQUE server " + c.name);
-                bool allow_zero = c.name == "advertise-routes" || c.name == "allow-ip";
-                bool strict_net = c.name != "address" && c.name != "client-address";
-                auto& dst = c.name == "address" ? out.addresses :
-                            c.name == "client-address" ? out.client_addresses :
-                            c.name == "allow-ip" ? out.allow_ips : out.advertise_routes;
-                for (auto const& a : c.arguments) {
-                    auto s = string(a);
-                    if (!s || !valid_ep_cidr(*s, allow_zero, strict_net)) return error("invalid MASQUE server CIDR in " + c.name);
-                    dst.push_back(*s);
-                }
-            } else if (c.name == "native-bytes") {
-                auto v = integer(c);
-                if (nb || !v || *v < 65536 || *v > (256ull << 20)) return error("invalid MASQUE server native-bytes");
-                out.native_bytes = static_cast<std::size_t>(*v); nb = true;
-            } else {
-                return error("unsupported MASQUE server endpoint field: " + c.name);
-            }
-        }
-        if (!ls || !tls_s) return error("MASQUE server endpoint requires listen and tls");
-        if (out.l3.system) for (auto const& ca : out.client_addresses) if (!valid_ep_cidr(ca, false, true)) return error("invalid MASQUE server CIDR in client-address");
-        if (out.l3.system && out.l3.interface_name.empty()) out.l3.interface_name = "masques0";
-        return {};
+    auto parse_http3_tunnel(Node& node, Http3TunnelPlan& out) -> std::expected<void, std::string> {
+        return client(node, out);
+    }
+    auto parse_http3_client_endpoint(Node& node, Http3ClientEndpoint& out) -> std::expected<void, std::string> {
+        return client(node, out);
+    }
+    auto parse_http3_server_endpoint(Node& node, Http3ServerEndpoint& out) -> std::expected<void, std::string> {
+        return server(node, out, out.listen_ipv6, out.listen_port);
     }
 }

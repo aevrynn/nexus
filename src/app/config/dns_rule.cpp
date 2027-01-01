@@ -93,7 +93,7 @@ namespace config {
             return std::move(*decoded);
         }
     }
-    auto parse_dns_rule(g::KdlNode const& child,DnsRule& rule) -> std::expected<DnsRuleNames,std::string> {
+    [[gnu::cold, clang::minsize]] auto parse_dns_rule(g::KdlNode const& child,DnsRule& rule) -> std::expected<DnsRuleNames,std::string> {
         static constexpr std::string_view names[] = {
             "rule-set", "ip-cidr-match-source", "ip-match-ptr",
             "domain", "domain-suffix", "domain-keyword", "domain-wildcard", "domain-regex",

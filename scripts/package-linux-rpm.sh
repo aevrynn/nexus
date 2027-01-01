@@ -3,15 +3,15 @@ set -euo pipefail
 
 # Builds Linux RPM packages via rpmbuild + packaging/rpm/nexus.spec:
 #   1. nexus-<ver>-<rel>.<arch>.rpm         (standalone glibc core + systemd units + completions)
-#   2. nexus-tools-<ver>-<rel>.<arch>.rpm (optional management commands + completions)
+#   2. nexus-tools-<ver>-<rel>.<arch>.rpm (management commands + private modules + completions)
 #   3. nexus-desktop-<ver>-<rel>.<arch>.rpm (Slint GUI + private /usr/lib/nexus-desktop/nxd, NO systemd)
 #
 # Usage:
 #   ./scripts/package-linux-rpm.sh \
-#     --core-bin <nxd> [--tools-bin <nxc>] \
-#     --desktop-bin <nxui> \
+#     [--core-bin <nxd>] [--tools-bin <nxc>] \
+#     [--desktop-bin <nxui>] \
 #     [--slint-lib <libslint_cpp.so>] \
-#     [--version 0.1.0] [--release 1] [--arch x86_64] [--out-dir dist/rpm] [--only both|core|desktop]
+#     [--version 0.1.0] [--release 1] [--arch x86_64] [--out-dir dist/rpm] [--only both|core|tools|desktop]
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CORE_BIN=""
@@ -49,7 +49,7 @@ while [ "$#" -gt 0 ]; do
         --arch=*) ARCH="${1#*=}"; shift ;;
         --out-dir) OUT_DIR="${2:?--out-dir requires a path}"; shift 2 ;;
         --out-dir=*) OUT_DIR="${1#*=}"; shift ;;
-        --only) ONLY="${2:?--only requires both|core|desktop}"; shift 2 ;;
+        --only) ONLY="${2:?--only requires both|core|tools|desktop}"; shift 2 ;;
         --only=*) ONLY="${1#*=}"; shift ;;
         -h|--help)
             sed -n '4,15p' "$0" | sed 's/^# \{0,1\}//'
@@ -66,7 +66,8 @@ case "$ARCH" in
 esac
 case "$ONLY" in
     both|core|desktop) ;;
-    *) echo "error: --only must be both, core, or desktop" >&2; exit 2 ;;
+    tools) [ -n "$TOOLS_BIN" ] || { echo "error: --tools-bin required" >&2; exit 2; } ;;
+    *) echo "error: --only must be both, core, tools, or desktop" >&2; exit 2 ;;
 esac
 
 command -v rpmbuild >/dev/null 2>&1 || { echo "error: rpmbuild not found (install rpm / rpm-build)" >&2; exit 1; }
@@ -82,9 +83,11 @@ WITH_CORE=0
 WITH_TOOLS=0
 WITH_DESKTOP=0
 WITH_SLINT=0
-if [ "$ONLY" != desktop ]; then WITH_CORE=1; fi
-[ -n "$CORE_BIN" ] && [ -x "$CORE_BIN" ] || { echo "error: executable --core-bin required" >&2; exit 1; }
-CORE_BIN="$(resolve_abs "$CORE_BIN")"
+if [[ "$ONLY" == core || "$ONLY" == both ]]; then WITH_CORE=1; fi
+if [[ "$ONLY" != tools ]]; then
+    [ -n "$CORE_BIN" ] && [ -x "$CORE_BIN" ] || { echo "error: executable --core-bin required" >&2; exit 1; }
+    CORE_BIN="$(resolve_abs "$CORE_BIN")"
+fi
 if [ -n "$TOOLS_BIN" ]; then
     [ -f "$TOOLS_BIN" ] && [ -x "$TOOLS_BIN" ] || { echo "error: executable --tools-bin required" >&2; exit 1; }
     TOOLS_BIN="$(resolve_abs "$TOOLS_BIN")"
@@ -131,13 +134,12 @@ RPM_DEFS=(
 add_rpm_runtime() {
     local role="$1" bin="$2" program="$3"
     check_linux_runtime_elf "$bin" "$RPM_ARCH" "$program"
-    if [[ "$program" != nxc ]]; then
-        install_linux_modules "$bin" "$program" "$TOPDIR/SOURCES"
-    fi
+    install_linux_modules "$bin" "$program" "$TOPDIR/SOURCES/$role"
     RPM_DEFS+=(--define "${role}_bin $bin" --define "${role}_glibc $LINUX_GLIBC_MIN" --define "${role}_libgcc $LINUX_NEEDS_LIBGCC")
 }
 
-add_rpm_runtime core "$CORE_BIN" nxd
+if (( WITH_CORE || WITH_DESKTOP )); then add_rpm_runtime core "$CORE_BIN" nxd; fi
+if (( WITH_CORE )); then install_linux_plugin_sdk "$TOPDIR/SOURCES/sdk"; fi
 if (( WITH_TOOLS )); then add_rpm_runtime tools "$TOOLS_BIN" nxc; fi
 if (( WITH_DESKTOP )); then
     RPM_DEFS+=(--define "desktop_bin $DESKTOP_BIN")

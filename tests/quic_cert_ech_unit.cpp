@@ -1,3 +1,4 @@
+#include "../include/nexus/protocol_quic_profile.h"
 #include <openssl/bio.h>
 #include <openssl/ec.h>
 #include <openssl/evp.h>
@@ -12,17 +13,20 @@
 #endif
 
 import std;
+import relay.quic_application_profile;
+import relay.quic_application_gateway;
+import relay.quic_application_routes;
+import relay.quic_application_stream;
+import relay.quic_application_client;
+import relay.quic_application_channel;
+import relay.quic_application_host;
 import capy;
 import corosio;
 import config;
 import crypto;
 import dns.local_config;
-import hysteria2.auth;
-import hysteria2.listener;
-import hysteria2.transport_options;
-import masque.bearer;
-import masque.config;
-import masque.listener;
+import relay;
+import relay.http3_datagrams.listener;
 import ngtcp2;
 import quic.cid_registry;
 import quic.connection;
@@ -35,15 +39,13 @@ import tls.ech_server;
 import tls.fingerprint;
 import tls.hello;
 import tls.server_credential;
-import tuic.application;
-import tuic.client;
-import tuic.server;
-import tuic.transport_options;
-import tuic.wire;
+
+#include "masque_ech_listener.hpp"
 
 namespace q = quic;
 namespace n = ::ngtcp2;
 namespace t = tls;
+#include "support/quic_application_fixture.hpp"
 namespace io = ::corosio;
 using Clock = std::chrono::steady_clock;
 
@@ -281,9 +283,9 @@ inbounds {
 outbounds { outbound "direct" type="direct" }; routing { final "direct" })kdl");
         if (!parsed) std::cerr << "hy2/tuic KDL err: " << parsed.error() << '\n';
         require(parsed.has_value() && parsed->inbounds.size() == 4, "parse KDL with Hy2/TUIC acme/reload/ech");
-        require(parsed->inbounds[0].hysteria2->connection.certificate_provider == "acme" && parsed->inbounds[0].hysteria2->connection.ech_key_file == "/tmp/ech.key", "hy2 acme+ech");
-        require(parsed->inbounds[1].hysteria2->connection.cert_hot_reload && parsed->inbounds[2].tuic->certificate_provider == "acme", "hy2 reload & tuic acme");
-        require(parsed->inbounds[2].tuic->ech_key_file == "/tmp/ech.key" && parsed->inbounds[3].tuic->cert_hot_reload, "tuic ech & reload");
+        require(parsed->inbounds[0].quic_app->certificate_provider == "acme" && parsed->inbounds[0].quic_app->ech_key_file == "/tmp/ech.key", "hy2 acme+ech");
+        require(parsed->inbounds[1].quic_app->cert_hot_reload && parsed->inbounds[2].quic_app->certificate_provider == "acme", "hy2 reload & tuic acme");
+        require(parsed->inbounds[2].quic_app->ech_key_file == "/tmp/ech.key" && parsed->inbounds[3].quic_app->cert_hot_reload, "tuic ech & reload");
 
         auto m_acme = config::parse_kdl(R"kdl(
 services { acme directory-url="https://acme.example/dir" email="a@b.c" state-dir="/tmp/acme" { domain "m.example" } }
@@ -306,23 +308,6 @@ outbounds { outbound "direct" type="direct" }; routing { final "direct" })kdl");
         }};
         for (auto doc : invalid_kdl) require(!config::parse_kdl(doc).has_value(), "reject invalid QUIC TLS KDL");
     }
-
-    struct TuicLiveHooks {
-        capy::async_event ev; std::size_t auth_count = 0;
-        void authenticated(quic::SessionHandle, std::size_t) { ++auth_count; ev.set(); }
-        void connect_stream(quic::SessionHandle, tuic::StreamHandle, tuic::TargetAddress const&) {}
-        void udp_packet(quic::SessionHandle, tuic::IncomingUdpPacket) {}
-        void udp_dissociate(quic::SessionHandle, std::uint16_t) {}
-        void transport_closed(quic::SessionHandle) noexcept { ev.set(); }
-        bool session_drained(quic::SessionHandle) const noexcept { return true; }
-        void session_destroyed(quic::SessionHandle) noexcept {}
-    };
-
-    struct Hy2StubHooks {
-        auto authenticate(hysteria2::ClientAuthView) noexcept -> std::optional<std::size_t> { return 0; }
-        auto datagram(quic::SessionHandle, std::span<std::uint8_t const>) noexcept -> int { return 0; }
-        auto serve(auto&) -> capy::task<> { co_return; }
-    };
 
     void test_quic_live_cert_hot_reload() {
         auto cert_a = make_test_cert("first.quic.test", "DNS:first.quic.test", 101);
@@ -359,21 +344,6 @@ outbounds { outbound "direct" type="direct" }; routing { final "direct" })kdl");
             q::TlsClient<PkiVerify> c_a(make_client_hello("first.quic.test", 0x1301), 29, PkiVerify{cert_a.cert_der, "first.quic.test", cert_a.valid_time}, "h3");
             require(run_quic_handshake(c_a, **ed_a, "ed-a").rc == 0, "EarlyDataTlsServer handshake Cert A");
         }
-        {
-            auto ech = make_ech_material(5, 1, "outer.public.example");
-            io::io_context ctx; Hy2StubHooks hy2_hooks;
-            hysteria2::Listener<Hy2StubHooks, 4, 4> hy2_l(ctx, hy2_hooks, atomic, hysteria2::TransportOptions{}, ech.server_keys);
-            require(hy2_l.prepare({io::ipv4_address::loopback(), 0}).has_value(), "hysteria2::Listener prepare(atomic, ech)");
-            hy2_l.stop();
-            auto bearer = masque::BearerCredential::create(to_bytes("test-bearer-token")); require(bearer.has_value(), "MASQUE bearer");
-            masque::DestinationRule rule{}; rule.network.family = 4; rule.network.address[0] = 192; rule.network.address[1] = 0; rule.network.address[2] = 2; rule.prefix = 24; rule.first_port = 1; rule.last_port = 65535;
-            masque::HostConfig mcfg("m.test", std::move(*bearer), {rule});
-            masque::Listener<4, 4> masque_l(ctx, mcfg, atomic, dns::system_local_snapshots(), nullptr, nullptr, ech.server_keys);
-            require(masque_l.prepare({io::ipv4_address::loopback(), 0}).has_value(), "masque::Listener prepare(atomic, ech)");
-            masque_l.stop();
-            dns::stop_system_local_snapshots();
-        }
-        // Live loopback tuic::Listener serves Cert A then hot-swaps to Cert B WITHOUT restarting!
         auto tmp_dir = std::filesystem::temp_directory_path() / ("nexus-w33-quic-" + std::to_string(static_cast<unsigned long>(::getpid())));
         std::filesystem::create_directories(tmp_dir);
         struct Cleanup { std::filesystem::path p; ~Cleanup() { std::error_code ec; std::filesystem::remove_all(p, ec); } } clean{tmp_dir};
@@ -384,41 +354,56 @@ outbounds { outbound "direct" type="direct" }; routing { final "direct" })kdl");
         };
         auto ca_a = write_f("a.pem", cert_a.cert_pem), ca_b = write_f("b.pem", cert_b.cert_pem);
         auto uuid_f = write_f("uuid", "b7c2f3e8-1d44-4a5b-9e6c-0a1b2c3d4e5f\n", true), pass_f = write_f("pass", "w33-secret\n", true);
-        auto uuid = tuic::parse_uuid("b7c2f3e8-1d44-4a5b-9e6c-0a1b2c3d4e5f"); require(uuid.has_value(), "TUIC UUID");
-        std::array<tuic::UserCredential, 1> users{tuic::UserCredential{*uuid, "w33-secret", "u1"}};
-        io::io_context ctx; TuicLiveHooks hooks;
-        tuic::Listener<TuicLiveHooks> listener(ctx, atomic, users, tuic::ClientTransportOptions{}, hooks);
-        auto bound = listener.prepare({io::ipv4_address::loopback(), 0}); require(bound.has_value(), "bind TUIC listener");
-        listener.start();
+        {
+            auto ech = make_ech_material(5,1,"outer.public.example");
+            auto server = qt::server_profile({},pass_f);
+            server->current = atomic;
+            server->ech = ech.server_keys;
+            relay::Server parent;
+            qa::Host host(parent,*server);
+            require(host.start({io::ipv4_address::loopback(),0},1).has_value(),"Hy2 listener prepare(atomic, ech)");
+            host.stop();
+            dns::stop_system_local_snapshots();
+        }
+        {
+            auto keys = make_ech_material(5, 1, "outer.public.example");
+            require(masque_test::prepare_listener(pass_f, atomic, keys.server_keys), "MASQUE listener prepare(atomic, ech)");
+            dns::stop_system_local_snapshots();
+        }
+
+        io::io_context ctx;
+        auto server = qt::server_profile(uuid_f,pass_f);
+        server->current = atomic;
+        qt::Signals events(*server->binding);
+        relay::Server parent;
+        qa::Host listener(parent,*server);
+        auto bound = listener.start({io::ipv4_address::loopback(),0},1);
+        require(bound.has_value(), "bind TUIC listener");
         bool ok = false;
         auto run_live = [&]() -> capy::task<> {
-            struct Guard { tuic::Listener<TuicLiveHooks>& l; ~Guard() { l.stop(); } } g{listener};
             auto connect_expect = [&](std::string_view host, std::string const& ca, std::size_t expect_auth) -> capy::task<bool> {
-                auto prof = tuic::ClientProfile::load(host, ca, uuid_f, pass_f, 0x001d, false, tuic::ClientTransportOptions{}, t::Fingerprint::native);
+                auto prof = qt::client_profile(ca,uuid_f,pass_f,t::Fingerprint::native,{},host);
                 if (!prof) co_return false;
-                tuic::Client<> cli(ctx, **prof);
-                if (!cli.start(*bound)) co_return false;
+                qa::Client cli(ctx, **prof);
+                if (!qt::start(cli,{io::ipv4_address::loopback(),*bound})) co_return false;
                 bool ready = false;
                 auto ops = [&]() -> capy::task<capy::results<>> {
-                    struct F { tuic::Client<>& c; ~F() { c.finish(); } } f{cli};
+                    qt::Finish f{cli};
                     auto dl = Clock::now() + std::chrono::seconds(4);
                     ready = co_await cli.ready(dl);
-                    while (ready && hooks.auth_count < expect_auth && Clock::now() < dl) {
-                        hooks.ev.clear();
-                        auto [ec] = co_await io::timeout(hooks.ev.wait(), dl);
-                        if (ec) break;
+                    while (ready && events.authenticated < expect_auth && Clock::now() < dl) {
+                        (void)co_await io::delay(std::chrono::milliseconds(5));
                     }
                     co_return capy::results<>{};
                 };
                 (void)co_await capy::when_all(cli.run(), ops());
-                co_return ready && hooks.auth_count >= expect_auth;
+                co_return ready && events.authenticated >= expect_auth;
             };
             bool r1 = co_await connect_expect("first.quic.test", ca_a, 1);
             (void)atomic->update(cert_b.to_credential()); // Live hot-swap with ZERO listener restart!
             bool r2 = co_await connect_expect("second.quic.test", ca_b, 2);
-            ok = r1 && r2 && hooks.auth_count == 2;
+            ok = r1 && r2 && events.authenticated == 2;
         };
-        capy::run_async(ctx.get_executor())(listener.run());
         capy::run_async(ctx.get_executor())(run_live());
         ctx.run_for(std::chrono::seconds(10));
         listener.stop(); ctx.restart(); ctx.run_for(std::chrono::milliseconds(100));

@@ -107,7 +107,7 @@ class EchoServer:
         self.sock.close()
 
 
-def socks5_echo(proxy_port: int, dst_port: int, payload: bytes, host: str = "127.0.0.1") -> bytes:
+def socks5_echo(proxy_port: int, dst_port: int, payload: bytes, host: str = "127.0.0.1", *, drain=False) -> bytes:
     with socket.create_connection(("127.0.0.1", proxy_port), timeout=5.0) as s:
         s.settimeout(5.0)
         s.sendall(b"\x05\x01\x00")
@@ -123,11 +123,15 @@ def socks5_echo(proxy_port: int, dst_port: int, payload: bytes, host: str = "127
             rep += chunk
         assert rep[1] == 0, f"SOCKS5 connect failed: {rep!r}"
         s.sendall(payload)
+        if drain:
+            s.shutdown(socket.SHUT_WR)
         got = b""
         while len(got) < len(payload):
             chunk = s.recv(len(payload) - len(got))
             assert chunk, "unexpected EOF on echo"
             got += chunk
+        if drain:
+            assert s.recv(1) == b"", "expected EOF after the complete Snell response"
         return got
 
 
@@ -220,20 +224,45 @@ routing {{ final "up"; }}
     print("  [PASS] 149.3 Trojan & AnyTLS over WebSocket / HTTPUpgrade / gRPC (6/6 live pairs)")
 
 
-def check_snell(tmp: pathlib.Path, echo_port: int, client_version: int, server_version: int) -> None:
+def check_snell(tmp: pathlib.Path, echo_port: int, client_version: int, server_version: int, mode: str) -> None:
     p_srv, p_cli = free_port(), free_port()
+    while p_srv == p_cli:
+        p_cli = free_port()
     psk = write_secret(tmp / "snell.psk", "0123456789abcdef0123456789abcdef")
+    key = write_secret(tmp / "snell-user.key", "echo-client-key")
+    option = "mode" if client_version == 6 else "obfs-mode"
+    settings = f'psk-file "{psk}"; {option} "{mode}";'
+    server = f'version {server_version}; {settings} replay-window-seconds 60;'
+    client = f'version {client_version}; {settings} reuse #true;'
+    if mode not in ("none", "default"):
+        server += f' users {{ user "echo" user-file="{key}"; }};'
+        client += f' user-file "{key}";'
+    if mode in ("http", "tls"):
+        client += ' obfs-host "cdn.example.net";'
+    if mode == "http":
+        client += ' obfs-uri "/test";'
+    library = 'libraries { library "tunnel" builtin="snell"; }'
+    listener = 'inbound "sn" type="snell"'
+    upstream = 'outbound "up" type="snell"'
+    if mode == "http":
+        listener, server = 'tunnel "sn"', f'options {{ {server} }}'
+    if mode == "unshaped":
+        upstream, client = 'tunnel "up"', f'udp #true; options {{ {client} }}'
     srv_kdl, cli_kdl = tmp / "snell_srv.kdl", tmp / "snell_cli.kdl"
     srv_kdl.write_text(f'''
-inbounds {{ inbound "sn" type="snell" {{ listen host="127.0.0.1" port={p_srv}; version {server_version}; psk-file "{psk}"; replay-window-seconds 60; }}; }}
+workers 1
+{library if mode == "http" else ""}
+inbounds {{ {listener} {{ listen host="127.0.0.1" port={p_srv}; {server} }}; }}
 outbounds {{ outbound "direct" type="direct"; }}
 routing {{ final "direct"; }}
 ''')
     cli_kdl.write_text(f'''
+workers 1
+{library if mode == "unshaped" else ""}
 inbounds {{ inbound "local" type="socks5" {{ listen host="127.0.0.1" port={p_cli}; authentication "none"; }}; }}
 outbounds {{
   outbound "direct" type="direct"
-  outbound "up" type="snell" {{ server host="127.0.0.1" port={p_srv}; version {client_version}; psk-file "{psk}"; }}
+  {upstream} {{ server host="127.0.0.1" port={p_srv}; {client} }}
 }}
 routing {{ final "up"; }}
 ''')
@@ -241,13 +270,14 @@ routing {{ final "up"; }}
     try:
         wait_listener(p_srv, ps)
         wait_listener(p_cli, pc)
-        payload = f"snell-{client_version}-{server_version}".encode()
-        assert socks5_echo(p_cli, echo_port, payload) == payload
-        asyncio.run(check_udp(p_cli))
+        payload = f"snell-{client_version}-{server_version}-{mode}".encode()
+        assert socks5_echo(p_cli, echo_port, payload, drain=True) == payload
+        asyncio.run(check_udp(p_cli, large=server_version == 6))
+        assert socks5_echo(p_cli, echo_port, payload * 1024, drain=True) == payload * 1024
     finally:
         stop_nexus(pc)
         stop_nexus(ps)
-    print(f"  [PASS] 149.4 Snell v{client_version} outbound to v{server_version} inbound TCP and UDP")
+    print(f"  [PASS] 149.4 Snell v{client_version} to v{server_version} {mode} TCP and UDP")
 
 
 def test_149_5_hy2_port_hopping(tmp: pathlib.Path, cert: pathlib.Path, key: pathlib.Path, echo_port: int) -> None:
@@ -435,8 +465,10 @@ def main() -> None:
         try:
             test_149_2_fixed_udp(tmp, udp_echo.port)
             test_149_3_trojan_anytls_transports(tmp, cert, key, tcp_echo.port)
-            for outgoing, incoming in ((4, 5), (6, 6)):
-                check_snell(tmp, tcp_echo.port, outgoing, incoming)
+            for mode in ("none", "http", "tls"):
+                check_snell(tmp, tcp_echo.port, 4, 5, mode)
+            for mode in ("default", "unshaped", "unsafe-raw"):
+                check_snell(tmp, tcp_echo.port, 6, 6, mode)
             test_149_5_hy2_port_hopping(tmp, cert, key, tcp_echo.port)
             if not args.transports_only:
                 test_149_6_dashboard_root(tmp)

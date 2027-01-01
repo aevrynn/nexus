@@ -1,5 +1,9 @@
 import std;
 import config;
+import config.kdl_common;
+import glaze;
+#include "endpoint_options.hpp"
+#include "config_detour_inventory.hpp"
 
 namespace {
     auto ss(std::string_view name,std::string_view extra={}) -> std::string {
@@ -15,58 +19,6 @@ outbound "block" type="block"
 )")+nodes+"}\n"+std::string(extra_top)+R"(routing { final "exit"; }
 )");
     }
-    auto index_order_and_udp() -> bool {
-        config::Config cfg;
-        cfg.direct_outbound_name = "direct";
-        cfg.block_outbound_name = "block";
-        cfg.vless_outbounds.emplace_back().name = "vl";
-        cfg.shadowsocks_outbounds.emplace_back().name = "ss";
-        cfg.shadowsocks_outbounds.emplace_back().name = "ss-udp";
-        cfg.shadowsocks_outbounds.back().config.udp_native = true;
-        cfg.trojan_outbounds.emplace_back().name = "trojan";
-        cfg.anytls_outbounds.emplace_back().name = "anytls";
-        cfg.hysteria2_outbounds.emplace_back().name = "hy";
-        cfg.hysteria2_outbounds.back().config.transport.udp = false;
-        cfg.snell_outbounds.emplace_back().name = "snell";
-        cfg.shadowtls_outbounds.emplace_back().name = "shadow";
-        cfg.tuic_outbounds.emplace_back().name = "tuic";
-        cfg.masque_outbounds.emplace_back().name = "masque";
-        cfg.ssh_outbounds.emplace_back().name = "ssh";
-        cfg.naive_outbounds.emplace_back().name = "naive";
-        cfg.naive_outbounds.back().config.protocol = config::NaiveProtocol::h3;
-        cfg.tcp_proxy_outbounds.emplace_back().name = "socks";
-        cfg.tcp_proxy_outbounds.back().config.udp = true;
-        cfg.tcp_proxy_outbounds.emplace_back().name = "http";
-        cfg.tcp_proxy_outbounds.back().config.protocol = config::TcpProxyProtocol::http_connect;
-        cfg.tcp_proxy_outbounds.back().config.udp = true;
-        cfg.endpoints.push_back({"server", config::EndpointKind::masque_server, config::MasqueServerEndpoint{}});
-        cfg.endpoints.push_back({"wg", config::EndpointKind::wireguard, config::WireGuardEndpoint{}});
-        auto check = [&] {
-            constexpr std::pair<std::string_view, bool> expected[] = {
-                {"direct", true}, {"block", false}, {"vl", true}, {"ss", false}, {"ss-udp", true},
-                {"trojan", true}, {"anytls", true}, {"hy", false}, {"snell", true}, {"shadow", false},
-                {"tuic", true}, {"masque", true}, {"ssh", false}, {"naive", true}, {"socks", true},
-                {"http", false}, {"wg", true}
-            };
-            std::size_t idx = 0;
-            for (auto [name, udp] : expected) {
-                if (config::configured_outbound_index(cfg, name) != idx++ ||
-                    config::outbound_supports_udp(cfg, name) != udp) return false;
-            }
-            return !config::configured_outbound_index(cfg, "server") && !config::outbound_supports_udp(cfg, "missing");
-        };
-        if (!check() || !config::bind_outbound_selectors(cfg, cfg.direct_outbound_name, cfg.block_outbound_name) ||
-            !check()) return false;
-        // An HTTP CONNECT-UDP proxy can carry a packet detour, whereas a Naive H3 route cannot.
-        auto& tuic = cfg.tuic_outbounds.front().config;
-        tuic.detour = "http";
-        if (!config::bind_outbound_dependencies(cfg, cfg.direct_outbound_name, cfg.block_outbound_name) ||
-            tuic.detour_index != 15) return false;
-        tuic.detour = "naive";
-        auto rejected = config::bind_outbound_dependencies(cfg, cfg.direct_outbound_name, cfg.block_outbound_name);
-        return !rejected && rejected.error().contains("TUIC detour");
-    }
-
     auto namespace_collisions() -> bool {
         auto duplicate = [](std::string nodes, std::string_view extra = {}) {
             auto result = parse(std::move(nodes), extra);
@@ -262,9 +214,12 @@ routing {
         if (city.exit_parent != "ts" || city.exit_node != "paris" || city.l3.mtu != 1320 ||
             !city.auth_key_file.empty() || city.exit_node_allow_lan_access) return false;
         auto const& wg = std::get<config::WireGuardEndpoint>(cfg->endpoints[4].config);
+        endpoint_options::Profile settings(wg.application);
+        auto peer = settings.child("peer");
         if (cfg->endpoints[4].name != "wg[peer=east]" || wg.peers.size() != 1 ||
-            wg.peers.front().allowed_ips != std::vector<std::string>{"192.0.2.0/24"} ||
-            wg.peers.front().mtu != 1300 || wg.host != "198.51.100.2" || wg.keepalive_s != 17) return false;
+            wg.peers.front().tag != "east" || settings.count("peer") != 1 || settings.text("peer") != "east" ||
+            peer.arity("allowed-ips") != 1 || peer.text("allowed-ips") != "192.0.2.0/24" ||
+            peer.number("mtu") != 1300 || wg.host != "198.51.100.2" || peer.number("keepalive-s") != 17) return false;
         auto change = [&](std::string_view match, std::string_view replacement) {
             return std::string(input).replace(input.find(match), match.size(), replacement);
         };
@@ -323,7 +278,7 @@ libraries {
             in.plugin->library != root + "in.so" || in.plugin->options != "in-v1" ||
             in.plugin->protocol != "accept-v1" || in.plugin->structured_options ||
             out.protocol != config::TcpProxyProtocol::plugin || !out.plugin || out.port != 443 ||
-            out.plugin->library != root + "out.so" || out.plugin->options != "out-v1" ||
+            out.plugin->library != root + "out.so" || out.plugin->options != "out-v1" || out.plugin->structured_options ||
             !config::outbound_supports_udp(*cfg, "exit")) return false;
         auto change = [&](std::string_view match, std::string_view replacement) {
             return std::string(input).replace(input.find(match), match.size(), replacement);
@@ -343,8 +298,13 @@ libraries {
         auto parsed = config::parse_kdl(structured);
         if (!parsed) { std::cerr << parsed.error() << '\n'; return false; }
         auto const& spec = parsed->tcp_proxy_outbounds.front().config.plugin;
-        if (!spec || spec->protocol != "example" || !spec->structured_options ||
-            !spec->options.contains("plugin-value") || !spec->options.contains("42") || spec->options.contains("options")) return false;
+        if (!spec || spec->protocol != "example" || !spec->structured_options || !spec->options.empty()) return false;
+        auto nodes = spec->structured_options.nodes();
+        if (nodes.size() != 2 || nodes[0].name != "server" || nodes[1].name != "nested" ||
+            nodes[1].children.size() != 1 || nodes[1].children.front().name != "mode" ||
+            config::kdl::integer(nodes[1].children.front()) != 42) return false;
+        auto server = config::kdl::scalar(nodes[0]);
+        if (!server || *server != "plugin-value") return false;
         auto nested = config::reload_identities(structured);
         auto updated = config::reload_identities(structured.replace(structured.find("mode 42"), 7, "mode 43"));
         auto renamed = config::reload_identities(change("accept-v1", "accept-v2"));
@@ -379,12 +339,13 @@ authentication { uuid-file "/uuid"; }
 tls { server-name "middle.test"; ca-file "/ca"; verify #true; }
 }
 )";
-    // Forward references cross the parser's protocol-specific index ranges.
+    // TCP proxy slots preserve declaration order across protocol selectors.
     auto result=parse(ss("exit","detour \"middle\";")+middle+ss("front"));
-    if (!result || result->default_outbound!=3 || result->vless_outbounds[0].config.detour_index!=4 ||
-        result->shadowsocks_outbounds[0].config.detour_index!=2) return 1;
+    if (!result || result->default_outbound!=2 || result->tcp_proxy_outbounds.size()!=3 ||
+        result->tcp_proxy_outbounds[1].config.detour_index!=4 ||
+        result->tcp_proxy_outbounds[0].config.detour_index!=3) return 1;
     auto direct=parse(ss("exit","detour \"direct\";"));
-    if (!direct || direct->shadowsocks_outbounds[0].config.detour_index!=0) return 2;
+    if (!direct || direct->tcp_proxy_outbounds[0].config.detour_index!=0) return 2;
     for (auto extra:{"detour \"missing\";", "detour \"block\";", "detour \"exit\";", "detour 2;",
                     "detour \"direct\"; detour \"direct\";", "detour \"direct\" x=1;", "detour \"direct\" { x; };"})
         if (parse(ss("exit",extra))) return 3;
@@ -399,7 +360,7 @@ tls { server-name "middle.test"; ca-file "/ca"; verify #true; }
     auto with_dns=parse(std::string(middle)+ss("front")+
         R"(outbound "exit" type="shadowsocks" { server host="exit.test" port=443; domain-resolver "boot"; detour "middle"; method "2022-blake3-aes-128-gcm"; key-file "/key"; }
 )",dns);
-    if (!with_dns || with_dns->shadowsocks_outbounds[1].config.bootstrap_index!=0) return 7;
+    if (!with_dns || with_dns->tcp_proxy_outbounds[2].config.bootstrap_index!=0) return 7;
 
     // display-name hoisting & stripping across leaf outbounds, groups, direct/block + reload_identities invariance.
     auto make_dn = [](std::string_view dn_vless, std::string_view dn_grp, std::string_view dn_dir, bool as_prop) {

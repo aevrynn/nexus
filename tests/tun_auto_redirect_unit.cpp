@@ -1,11 +1,15 @@
 import std;
 import config;
 import platform.nftables;
+import platform.os_fs;
+import relay;
 #if defined(__linux__)
 import packet.tun_default_policy;
 import packet.tun_network_records;
 import packet.tun_network_types;
 #endif
+
+#include "support/stream_credentials.hpp"
 
 namespace {
     namespace nft=platform::nftables;
@@ -370,29 +374,37 @@ routing {{ final "direct"; }}
         check(!parse_fakeip("198.18.0.0/31").has_value(),"fake-ip /31 rejected");
         check(!parse_fakeip("198.18.0.0/32").has_value(),"fake-ip /32 rejected");
         // OpenConnect strict DTLS (dtls #true, dtls-fallback #false) allowed with detour "direct", rejected with proxy detour
-        auto parse_oc_detour=[](std::string_view target) {
+        stream_test::Credential cookie{"token\n"};
+        auto parse_oc_detour=[&](std::string_view target) {
             std::string extra_hop = target == "hop" ? "    outbound \"hop\" type=\"socks5\" { server host=\"127.0.0.1\" port=1081; }\n" : "";
             return config::parse_kdl(std::format(R"kdl(
+certificate {{ store "system"; }}
 inbounds {{ inbound "s" type="socks5" {{ listen host="127.0.0.1" port=1080; authentication "none"; }}; }}
 outbounds {{
     outbound "direct" type="direct"
 {}}}
 endpoints {{
     endpoint "oc" type="openconnect" {{
-        server host="oc.test" port=443
-        tls {{ server-name "oc.test"; ca-file "/tmp/ca.crt"; }}
-        authentication cookie-file="/tmp/ck"
+        server host="127.0.0.1" port=443
+        tls {{ server-name "oc.test"; verify #true; }}
+        authentication cookie-file="{}"
         dtls #true
         dtls-fallback #false
         detour "{}"
     }}
 }}
 routing {{ final "oc"; }}
-)kdl",extra_hop,target));
+)kdl",extra_hop,cookie.path.generic_string(),target));
         };
         auto oc_direct=parse_oc_detour("direct");
         check(oc_direct.has_value(),oc_direct ? "ok" : "OpenConnect strict DTLS allowed over direct detour: "+oc_direct.error());
-        check(!parse_oc_detour("hop").has_value(),"OpenConnect strict DTLS rejected over proxy detour");
+        auto direct_port=relay::prepare_ip_port(oc_direct->endpoints.front());
+        check(direct_port.has_value(),direct_port ? "ok" : direct_port.error());
+        auto oc_hop=parse_oc_detour("hop");
+        check(oc_hop.has_value(),"OpenConnect proxy detour parses before plugin binding");
+        auto hop_port=relay::prepare_ip_port(oc_hop->endpoints.front());
+        check(!hop_port && hop_port.error().contains("dtls-fallback"),
+              "OpenConnect strict DTLS rejected over proxy detour");
         // TUN KDL route-address accepts /0 (IPv4 & IPv6), while route-exclude and interface addresses still reject /0.
         auto parse_tun_field=[](std::string_view field,std::string_view cidr) {
             return config::parse_kdl(std::format(R"kdl(

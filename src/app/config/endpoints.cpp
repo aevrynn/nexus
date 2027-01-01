@@ -2,21 +2,18 @@
 module config;
 import std;
 import config.kdl_common;
-import encoding.base64;
 import glaze;
-import platform.ip_address;
 
 namespace config {
     using namespace config::kdl;
-    auto dns_ipv4(std::string_view) -> std::optional<std::array<std::uint8_t, 4>>;
-    auto dns_ipv6(std::string_view) -> std::optional<std::array<std::uint8_t, 16>>;
     auto parse_tcp_dial_option(g::KdlNode const&, TcpSocketOptions&) -> std::expected<bool, std::string>;
-    auto parse_tailscale_endpoint(Node const&, TailscaleEndpoint&) -> std::expected<void, std::string>;
-    auto parse_openvpn_client_endpoint(Node const&, OpenVpnClientEndpoint&) -> std::expected<void, std::string>;
-    auto parse_openvpn_server_endpoint(Node const&, OpenVpnServerEndpoint&) -> std::expected<void, std::string>;
-    auto parse_openconnect_endpoint(Node const&, OpenConnectEndpoint&) -> std::expected<void, std::string>;
-    auto parse_masque_client_endpoint(Node const&, MasqueClientEndpoint&) -> std::expected<void, std::string>;
-    auto parse_masque_server_endpoint(Node const&, MasqueServerEndpoint&) -> std::expected<void, std::string>;
+    auto parse_tailscale_endpoint(Node&, TailscaleEndpoint&) -> std::expected<void, std::string>;
+    auto parse_openvpn_client_endpoint(Node&, OpenVpnClientEndpoint&) -> std::expected<void, std::string>;
+    auto parse_ip_listener_endpoint(Node&, IpListenerEndpoint&) -> std::expected<void, std::string>;
+    auto parse_openconnect_endpoint(Node&, OpenConnectEndpoint&) -> std::expected<void, std::string>;
+    auto http3_datagram_transport(Node const&, std::string_view) -> bool;
+    auto parse_http3_client_endpoint(Node&, Http3ClientEndpoint&) -> std::expected<void, std::string>;
+    auto parse_http3_server_endpoint(Node&, Http3ServerEndpoint&) -> std::expected<void, std::string>;
 
     auto valid_ep_ifname(std::string_view name) noexcept -> bool {
         return !name.empty() && name.size() <= 15 && name != "." && name != ".." &&
@@ -24,69 +21,6 @@ namespace config {
                    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
                           (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
                });
-    }
-
-    auto valid_ep_cidr(std::string_view text, bool allow_zero = false, bool strict_network = true) -> bool {
-        auto slash = text.find('/');
-        if (slash == text.npos || slash == 0 || slash + 1 >= text.size()) return false;
-        unsigned bits = 0;
-        auto ps = text.substr(slash + 1);
-        auto [end, ec] = std::from_chars(ps.data(), ps.data() + ps.size(), bits);
-        if (ec != std::errc{} || end != ps.data() + ps.size()) return false;
-        auto ip = platform::parse_ip_address(text.substr(0, slash));
-        if (!ip) return false;
-        unsigned max_bits = ip->size == 4 ? 32u : 128u;
-        if ((!allow_zero && bits == 0) || bits > max_bits) return false;
-        if (strict_network) {
-            std::size_t full = bits / 8u, rem = bits % 8u;
-            if (rem != 0 && (ip->bytes[full] & static_cast<std::uint8_t>((1u << (8u - rem)) - 1u)) != 0) return false;
-            for (std::size_t i = full + (rem != 0 ? 1u : 0u); i < ip->size; ++i)
-                if (ip->bytes[i] != 0) return false;
-        }
-        return true;
-    }
-
-    auto parse_ep_ip_or_cidr(std::string_view text, std::array<std::uint8_t, 4>& v4, bool& has_v4,
-                             std::array<std::uint8_t, 16>& v6, bool& has_v6,
-                             bool& explicit_v4, bool& explicit_v6,
-                             std::uint8_t* pfx_v4 = nullptr, std::uint8_t* pfx_v6 = nullptr) -> std::expected<void, std::string> {
-        auto slash = text.find('/');
-        auto host = slash == text.npos ? text : text.substr(0, slash);
-        if (slash != text.npos) {
-            auto ps = text.substr(slash + 1);
-            unsigned bits = 0;
-            auto [end, ec] = std::from_chars(ps.data(), ps.data() + ps.size(), bits);
-            if (ec != std::errc{} || end != ps.data() + ps.size() || !bits)
-                return error("invalid CIDR prefix in local-address");
-            if (auto a4 = dns_ipv4(host)) {
-                if (bits > 32) return error("invalid IPv4 prefix length");
-                if (explicit_v4) return error("duplicate IPv4 local-address");
-                v4 = *a4; has_v4 = explicit_v4 = true;
-                if (pfx_v4) *pfx_v4 = static_cast<std::uint8_t>(bits);
-                return {};
-            }
-            if (auto a6 = dns_ipv6(host)) {
-                if (bits > 128) return error("invalid IPv6 prefix length");
-                if (explicit_v6) return error("duplicate IPv6 local-address");
-                v6 = *a6; has_v6 = explicit_v6 = true;
-                if (pfx_v6) *pfx_v6 = static_cast<std::uint8_t>(bits);
-                return {};
-            }
-            return error("invalid local-address CIDR");
-        }
-        if (auto a4 = dns_ipv4(host)) {
-            if (explicit_v4) return error("duplicate IPv4 local-address");
-            v4 = *a4; has_v4 = explicit_v4 = true;
-            if (pfx_v4) *pfx_v4 = 32;
-            return {};
-        }
-        if (auto a6 = dns_ipv6(host)) {
-            if (explicit_v6) return error("duplicate IPv6 local-address");
-            v6 = *a6; has_v6 = explicit_v6 = true;
-            if (pfx_v6) *pfx_v6 = 128;
-            return {};
-        }
-        return error("invalid local-address IP");
     }
 
     auto parse_endpoint_l3_field(Node const& c, EndpointL3Options& l3, std::uint16_t& seen,
@@ -129,240 +63,173 @@ namespace config {
         -> std::expected<void, std::string> {
         if (c.name == "detour") {
             auto v = scalar(c);
-            if (detour || !v || !valid_name(*v)) return error("invalid " + std::string(label) + " detour");
+            if (detour || !v || !valid_name(*v)) return error("invalid ", label, " detour");
             detour = *v;
             return {};
         }
         if (c.name == "domain-resolver") {
             auto v = scalar(c);
             if (bootstrap_resolver || !v || !valid_name(*v))
-                return error("invalid " + std::string(label) + " domain-resolver");
+                return error("invalid ", label, " domain-resolver");
             bootstrap_resolver = *v;
             return {};
         }
         auto opt = parse_tcp_dial_option(c, tcp_options);
-        if (!opt) return std::unexpected(opt.error());
-        if (!*opt) return error("unsupported " + std::string(label) + " endpoint field: " + c.name);
+        if (!opt) return std::unexpected(std::move(opt.error()));
+        if (!*opt) return error({"unsupported ", label, " endpoint field: ", c.name});
         return {};
     }
 
     namespace {
-        auto parse_wg_reserved(Node const& c, std::array<std::uint8_t, 3>& out) -> std::expected<void, std::string> {
-            if (c.tag || !c.properties.empty() || !c.children.empty())
-                return error("WireGuard reserved takes arguments only");
-            if (c.arguments.size() == 1) {
-                if (auto s = string(c.arguments[0])) {
-                    auto dec = encoding::decode_base64_flexible(*s);
-                    if (!dec || dec->size() != 3) return error("invalid WireGuard reserved base64");
-                    std::copy_n(dec->begin(), 3, out.begin());
-                    return {};
-                }
-            }
-            if (c.arguments.size() != 3) return error("WireGuard reserved requires 3 bytes (0..255)");
-            for (std::size_t i = 0; i < 3; ++i) {
-                auto v = integer(c.arguments[i]);
-                if (!v || *v > 255) return error("WireGuard reserved byte out of range");
-                out[i] = static_cast<std::uint8_t>(*v);
-            }
+        // A named peer is a separate routable view. Keep the address for
+        // bootstrap selection, and pass its complete subtree to the module.
+        auto peer_address(Node const& field, auto& peer) -> std::expected<void, std::string> {
+            auto host = text_property(field, "host");
+            auto value = property(field, "port");
+            auto port = value ? integer(*value) : std::nullopt;
+            if (!peer.host.empty() || field.tag || !field.arguments.empty() || !field.children.empty() ||
+                field.properties.size() != 2 || !host || !endpoint_name(*host) || !port || !*port || *port > 65535)
+                return error("invalid endpoint peer server");
+            peer.host = *host;
+            peer.port = static_cast<std::uint16_t>(*port);
             return {};
         }
 
-        auto parse_wg_peer(Node const& pnode) -> std::expected<WireGuardPeer, std::string> {
-            if (pnode.tag || !pnode.properties.empty())
-                return error("WireGuard peer accepts an optional positional tag");
-            WireGuardPeer p;
-            if (!pnode.arguments.empty()) {
-                auto tag = argument(pnode);
-                if (!tag || !valid_name(*tag)) return error("invalid WireGuard peer tag");
-                p.tag = *tag;
-            }
-            bool srv = false, pub = false, psk = false, res = false, warp = false, ka = false;
-            for (auto const& c : pnode.children) {
-                if (c.name == "server") {
-                    auto h = text_property(c, "host");
-                    auto pv = property(c, "port");
-                    auto port = pv ? integer(*pv) : std::nullopt;
-                    if (srv || c.tag || !c.arguments.empty() || !c.children.empty() ||
-                        c.properties.size() != 2 || !h || !endpoint_name(*h) || !port || !*port || *port > 65535)
-                        return error("invalid WireGuard peer server");
-                    p.host = *h; p.port = static_cast<std::uint16_t>(*port); srv = true;
-                } else if (c.name == "peer-public-key-file") {
-                    auto v = scalar(c);
-                    if (pub || !v || !absolute_path(*v)) return error("invalid WireGuard peer public key file");
-                    p.peer_public_key_file = *v; pub = true;
-                } else if (c.name == "preshared-key-file") {
-                    auto v = scalar(c);
-                    if (psk || !v || !absolute_path(*v)) return error("invalid WireGuard peer preshared-key-file");
-                    p.preshared_key_file = *v; psk = true;
-                } else if (c.name == "allowed-ips") {
-                    if (c.tag || !c.properties.empty() || !c.children.empty() || c.arguments.empty())
-                        return error("invalid WireGuard peer allowed-ips");
-                    for (auto const& a : c.arguments) {
-                        auto s = string(a);
-                        if (!s || !valid_ep_cidr(*s, true)) return error("invalid WireGuard peer allowed-ips CIDR");
-                        p.allowed_ips.push_back(*s);
-                    }
-                } else if (c.name == "mtu") {
-                    auto v = integer(c);
-                    if (p.mtu || !v || *v < 68 || *v > 1500) return error("WireGuard peer mtu must be 68..1500");
-                    p.mtu = static_cast<std::uint16_t>(*v);
-                } else if (c.name == "reserved") {
-                    if (res) return error("duplicate WireGuard peer reserved");
-                    if (auto ok = parse_wg_reserved(c, p.reserved); !ok) return std::unexpected(ok.error());
-                    if (p.reserved != std::array<std::uint8_t, 3>{}) p.warp = true;
-                    res = true;
-                } else if (c.name == "warp") {
-                    auto v = boolean(c);
-                    if (warp || !v) return error("invalid WireGuard peer warp");
-                    p.warp = *v; warp = true;
-                } else if (c.name == "keepalive-s") {
-                    auto v = integer(c);
-                    if (ka || !v || *v > 65535) return error("invalid WireGuard peer keepalive-s");
-                    p.keepalive_s = static_cast<std::uint16_t>(*v); ka = true;
-                } else {
-                    return error("unsupported WireGuard peer field: " + c.name);
+        [[gnu::cold, clang::minsize]] auto parse_wireguard_endpoint(Node& node, WireGuardEndpoint& out)
+            -> std::expected<void, std::string> {
+            std::uint16_t seen{};
+            bool timeout = false;
+            std::unordered_set<std::string_view> tags;
+            auto index_peer = [&](Node const& block) -> std::expected<void, std::string> {
+                if (block.name != "peer" || block.tag || !block.properties.empty() || block.arguments.size() > 1)
+                    return error("invalid endpoint peer block");
+                auto& peer = out.peers.emplace_back();
+                if (!block.arguments.empty()) {
+                    auto name = argument(block);
+                    if (!name || !valid_name(*name) || !tags.insert(*name).second)
+                        return error("invalid or duplicate endpoint peer tag");
+                    peer.tag = *name;
                 }
-            }
-            if (!srv || !pub) return error("WireGuard peer requires server and peer-public-key-file");
-            return p;
-        }
-
-        [[gnu::cold]] auto parse_wireguard_endpoint(Node const& node, WireGuardEndpoint& out) -> std::expected<void, std::string> {
-            std::uint16_t l3_seen = 0;
-            bool srv = false, priv = false, pub = false, psk = false, res = false, warp = false;
-            bool ka = false, timeout = false, v4_set = false, v6_set = false;
-            for (auto const& c : node.children) {
-                if (auto matched = parse_endpoint_l3_field(c, out.l3, l3_seen, 68, 1500, true); !matched)
-                    return std::unexpected(matched.error());
-                else if (*matched) continue;
-
-                if (c.name == "server") {
-                    auto h = text_property(c, "host");
-                    auto pv = property(c, "port");
-                    auto port = pv ? integer(*pv) : std::nullopt;
-                    if (srv || c.tag || !c.arguments.empty() || !c.children.empty() ||
-                        c.properties.size() != 2 || !h || !endpoint_name(*h) || !port || !*port || *port > 65535)
-                        return error("invalid WireGuard server");
-                    out.host = *h; out.port = static_cast<std::uint16_t>(*port); srv = true;
-                } else if (c.name == "private-key-file") {
-                    auto v = scalar(c);
-                    if (priv || !v || !absolute_path(*v)) return error("invalid WireGuard private-key-file");
-                    out.private_key_file = *v; priv = true;
-                } else if (c.name == "peer-public-key-file") {
-                    auto v = scalar(c);
-                    if (pub || !v || !absolute_path(*v)) return error("invalid WireGuard peer-public-key-file");
-                    out.peer_public_key_file = *v; pub = true;
-                } else if (c.name == "preshared-key-file") {
-                    auto v = scalar(c);
-                    if (psk || !v || !absolute_path(*v)) return error("invalid WireGuard preshared-key-file");
-                    out.preshared_key_file = *v; psk = true;
-                } else if (c.name == "local-address") {
-                    if (c.tag || !c.properties.empty() || !c.children.empty() || c.arguments.empty())
-                        return error("invalid WireGuard local-address");
-                    for (auto const& a : c.arguments) {
-                        auto s = string(a);
-                        if (!s) return error("invalid WireGuard local-address");
-                        if (auto ok = parse_ep_ip_or_cidr(*s, out.local_v4, out.has_v4, out.local_v6, out.has_v6, v4_set, v6_set); !ok)
-                            return std::unexpected(ok.error());
-                        out.addresses.push_back(*s);
-                    }
-                } else if (c.name == "reserved") {
-                    if (res) return error("duplicate WireGuard reserved");
-                    if (auto ok = parse_wg_reserved(c, out.reserved); !ok) return std::unexpected(ok.error());
-                    if (out.reserved != std::array<std::uint8_t, 3>{}) out.warp = true;
-                    res = true;
-                } else if (c.name == "warp") {
-                    auto v = boolean(c);
-                    if (warp || !v) return error("invalid WireGuard warp");
-                    out.warp = *v; warp = true;
-                } else if (c.name == "keepalive-s") {
-                    auto v = integer(c);
-                    if (ka || !v || *v > 65535) return error("invalid WireGuard keepalive-s");
-                    out.keepalive_s = static_cast<std::uint16_t>(*v); ka = true;
-                } else if (c.name == "connect-timeout-ms") {
-                    auto v = connect_timeout(c);
-                    if (timeout || !v) return error("invalid WireGuard connect-timeout-ms");
-                    out.connect_timeout_ms = *v; timeout = true;
-                } else if (c.name == "route-exclude") {
-                    if (c.tag || !c.properties.empty() || !c.children.empty() || c.arguments.empty())
-                        return error("invalid WireGuard route-exclude");
-                    for (auto const& a : c.arguments) {
-                        auto s = string(a);
-                        if (!s || !valid_ep_cidr(*s, false)) return error("invalid WireGuard route-exclude CIDR");
-                        out.route_excludes.push_back(*s);
-                    }
-                } else if (c.name == "peer") {
-                    auto p = parse_wg_peer(c);
-                    if (!p) return std::unexpected(p.error());
-                    out.peers.push_back(std::move(*p));
-                } else if (c.name == "peers") {
-                    if (c.tag || !c.arguments.empty() || !c.properties.empty() || c.children.empty())
-                        return error("invalid WireGuard peers block");
-                    for (auto const& pc : c.children) {
-                        if (pc.name != "peer") return error("invalid WireGuard peer entry");
-                        auto p = parse_wg_peer(pc);
-                        if (!p) return std::unexpected(p.error());
-                        out.peers.push_back(std::move(*p));
-                    }
-                } else if (auto ok = parse_endpoint_dial_field(c, out.detour, out.bootstrap_resolver, out.tcp_options, "WireGuard"); !ok) {
-                    return std::unexpected(ok.error());
+                for (auto const& field : block.children) {
+                    if (field.name != "server") continue;
+                    if (auto r = peer_address(field, peer); !r) return r;
                 }
+                if (peer.host.empty()) return error("endpoint peer requires server");
+                return {};
+            };
+
+            glaze::KdlDocument options;
+            options.reserve(node.children.size());
+            for (auto& field : node.children) {
+                auto l3 = parse_endpoint_l3_field(field, out.l3, seen, 68, 1500, true);
+                if (!l3) return std::unexpected(std::move(l3.error()));
+                if (*l3) {
+                    if (field.name != "system" && field.name != "interface-name") options.push_back(std::move(field));
+                    continue;
+                }
+                if (field.name == "connect-timeout-ms") {
+                    auto value = connect_timeout(field);
+                    if (std::exchange(timeout, true) || !value) return error("invalid endpoint connect-timeout-ms");
+                    out.connect_timeout_ms = *value;
+                    continue;
+                }
+                if (field.name == "detour" || field.name == "domain-resolver") {
+                    auto r = parse_endpoint_dial_field(field, out.detour, out.bootstrap_resolver, out.tcp_options, "IP");
+                    if (!r) return r;
+                    continue;
+                }
+                auto dial = parse_tcp_dial_option(field, out.tcp_options);
+                if (!dial) return std::unexpected(std::move(dial.error()));
+                if (*dial) continue;
+                if (field.name == "server") {
+                    if (auto r = peer_address(field, out); !r) return r;
+                } else if (field.name == "local-address") {
+                    for (auto const& value : field.arguments)
+                        if (auto address = string(value)) out.addresses.push_back(*address);
+                } else if (field.name == "peer") {
+                    if (auto r = index_peer(field); !r) return r;
+                } else if (field.name == "peers") {
+                    for (auto const& peer : field.children)
+                        if (auto r = index_peer(peer); !r) return r;
+                }
+                options.push_back(std::move(field));
             }
-            if (!priv) return error("WireGuard endpoint requires private-key-file");
-            if (!out.l3.system && !out.route_excludes.empty())
-                return error("WireGuard route-exclude requires system #true");
-            if (out.peers.empty() && (!srv || !pub))
-                return error("WireGuard endpoint requires server and peer-public-key-file (or peer blocks)");
-            if (!out.peers.empty() && (srv || pub || psk || res || warp || ka))
-                return error("WireGuard endpoint cannot mix top-level peer options with peer blocks");
-            if (!v4_set && v6_set) out.has_v4 = false;
-            if (!out.has_v4 && !out.has_v6) return error("WireGuard endpoint requires at least one local-address");
+            if (out.peers.empty() == out.host.empty()) return error("endpoint requires server or peer blocks");
             if (!out.peers.empty()) {
-                std::unordered_set<std::string_view> names;
-                for (auto const& peer : out.peers) {
-                    if (!peer.tag.empty() && !names.insert(peer.tag).second)
-                        return error("duplicate WireGuard peer tag: " + peer.tag);
-                    if (!peer.mtu) continue;
-                    bool ipv6 = peer.allowed_ips.empty() ? out.has_v6 :
-                        std::ranges::any_of(peer.allowed_ips, [](auto const& ip) { return ip.contains(':'); });
-                    if (*peer.mtu > out.l3.mtu || (ipv6 && *peer.mtu < 1280))
-                        return error("WireGuard peer mtu exceeds interface mtu or is below IPv6 minimum");
-                }
-                out.select_primary();
+                out.host = out.peers.front().host;
+                out.port = out.peers.front().port;
             }
-            if ((l3_seen & (1u << 4)) && !out.l3.on_demand)
-                return error("WireGuard idle-timeout-s requires on-demand");
-            if (out.l3.on_demand && out.detour)
-                return error("WireGuard on-demand cannot be combined with detour");
+            if (out.l3.on_demand && out.detour) return error("on-demand endpoint cannot use detour");
             if (out.l3.system && out.l3.interface_name.empty()) out.l3.interface_name = "wg0";
+            out.application.structured_options = std::move(options);
             return {};
         }
     }
 
-    auto parse_plugin_spec(Node const&, std::optional<PluginSpec>&) -> std::expected<void, std::string>;
-    [[gnu::cold]] auto parse_plugin_endpoint(Node const& node, PluginEndpoint& result) -> std::expected<void, std::string> {
+    auto parse_plugin_spec(Node&, std::optional<PluginSpec>&) -> std::expected<void, std::string>;
+    [[gnu::cold, clang::minsize]] auto parse_plugin_endpoint(Node& node, PluginEndpoint& result) -> std::expected<void, std::string> {
         std::optional<PluginSpec> spec;
         if (auto ok = parse_plugin_spec(node, spec); !ok) return ok;
         result.spec = std::move(*spec);
         std::uint16_t seen = 0;
+        bool timeout = false;
         for (auto const& c : node.children) {
             if (PluginSpec::is_field(c.name)) continue;
-            if (c.name != "mtu") return error("unsupported plugin endpoint field: " + c.name);
-            auto parsed = parse_endpoint_l3_field(c, result.l3, seen, 1280, 1500, false);
-            if (!parsed) return std::unexpected(parsed.error());
+            auto parsed = parse_endpoint_l3_field(c, result.l3, seen, 68, 65535, false);
+            if (!parsed) return std::unexpected(std::move(parsed.error()));
+            if (*parsed) {
+                if (c.name == "mtu") result.explicit_mtu = true;
+                continue;
+            }
+            result.explicit_dial = true;
+            if (c.name == "connect-timeout-ms") {
+                auto v = connect_timeout(c);
+                if (std::exchange(timeout, true) || !v) return error("invalid plugin endpoint connect-timeout-ms");
+                result.connect_timeout_ms = *v;
+            } else if (c.name == "client-cert-file" || c.name == "client-key-file") {
+                auto& path = c.name == "client-cert-file" ? result.client_cert_file : result.client_key_file;
+                auto value = scalar(c);
+                if (path || !value || !absolute_path(*value)) return error("invalid plugin endpoint ", c.name);
+                path = *value;
+            } else if (auto ok = parse_endpoint_dial_field(c, result.detour, result.bootstrap_resolver,
+                                                           result.tcp_options, "plugin"); !ok) {
+                return std::unexpected(std::move(ok.error()));
+            }
         }
+        if (result.l3.system && result.l3.interface_name.empty()) result.l3.interface_name = "nx0";
+        if (!result.l3.system && !result.l3.interface_name.empty()) return error("interface-name requires system #true");
+        if (result.spec.host && !result.spec.host->outbound.empty() && result.detour)
+            return error("plugin endpoint cannot combine host-stream and detour");
+        if (bool(result.client_cert_file) != bool(result.client_key_file))
+            return error("plugin endpoint client-cert-file and client-key-file must be supplied together");
+        if (result.client_cert_file && (!result.spec.host || !result.spec.host->tls))
+            return error("plugin endpoint client credentials require host-tls");
         return {};
     }
 
-    [[gnu::cold]] auto append_endpoint(Node const& node, std::vector<NamedEndpoint>& entries) -> std::expected<void, std::string> {
+    [[gnu::cold, clang::minsize]] auto append_endpoint(Node& node, std::vector<NamedEndpoint>& entries) -> std::expected<void, std::string> {
         auto name = argument(node);
         auto type = text_property(node, "type");
         if (!name || !valid_name(*name) || !type || node.properties.size() != 1)
             return error("endpoint requires a unique tag and type property");
         auto kind = parse_endpoint_kind(*type);
-        if (!kind) return error("unsupported endpoint type: " + *type);
+        if (!kind) return error("unsupported endpoint type: ", *type);
+        if (*kind == EndpointKind::plugin && std::ranges::any_of(node.children, [](Node const& field) {
+            if (field.name != "transport") return false;
+            auto value = scalar(field);
+            return value && *value == "mesh";
+        })) kind = EndpointKind::tailscale;
+        if (*kind == EndpointKind::plugin && std::ranges::any_of(node.children, [](Node const& field) {
+            if (field.name != "transport") return false;
+            auto value = scalar(field);
+            return value && *value == "ip-listener";
+        })) kind = EndpointKind::ip_listener;
+        if (*kind == EndpointKind::plugin && http3_datagram_transport(node, *type)) {
+            kind = std::ranges::contains(node.children, "listen", &Node::name)
+                ? EndpointKind::masque_server : EndpointKind::masque_client;
+        }
         // Keep the variant in its final vector slot throughout parsing.
-        auto append = [&]<class T>(std::expected<void, std::string> (*parse)(Node const&, T&))
+        auto append = [&]<class T>(std::expected<void, std::string> (*parse)(Node&, T&))
             -> std::expected<void, std::string> {
             auto& entry = entries.emplace_back();
             auto& config = entry.config.emplace<T>();
@@ -380,15 +247,15 @@ namespace config {
         case EndpointKind::wireguard: return append(parse_wireguard_endpoint);
         case EndpointKind::tailscale: return append(parse_tailscale_endpoint);
         case EndpointKind::openvpn_client: return append(parse_openvpn_client_endpoint);
-        case EndpointKind::openvpn_server: return append(parse_openvpn_server_endpoint);
+        case EndpointKind::ip_listener: return append(parse_ip_listener_endpoint);
         case EndpointKind::openconnect: return append(parse_openconnect_endpoint);
-        case EndpointKind::masque_client: return append(parse_masque_client_endpoint);
-        case EndpointKind::masque_server: return append(parse_masque_server_endpoint);
+        case EndpointKind::masque_client: return append(parse_http3_client_endpoint);
+        case EndpointKind::masque_server: return append(parse_http3_server_endpoint);
         }
         return error("unsupported endpoint type");
     }
 
-    [[gnu::cold]] auto parse_certificate_providers_node(Node const& block, std::vector<CertificateProviderConfig>& out)
+    [[gnu::cold, clang::minsize]] auto parse_certificate_providers_node(Node const& block, std::vector<CertificateProviderConfig>& out)
         -> std::expected<void, std::string> {
         if (block.tag || !block.arguments.empty() || !block.properties.empty())
             return error("certificate-providers takes child nodes only");
@@ -404,12 +271,12 @@ namespace config {
                 if (!n || !valid_name(*n)) return error("tailscale certificate-provider requires tag");
                 tag = *n; kind_str = "tailscale";
             } else {
-                return error("unsupported certificate-provider entry: " + c.name);
+                return error("unsupported certificate-provider entry: ", c.name);
             }
             if (kind_str != "tailscale")
-                return error("unsupported certificate-provider type: " + kind_str);
+                return error("unsupported certificate-provider type: ", kind_str);
             if (tag == "acme" || std::ranges::any_of(out, [&](auto const& p) { return p.name == tag; }))
-                return error("duplicate or reserved certificate-provider tag: " + tag);
+                return error("duplicate or reserved certificate-provider tag: ", tag);
             std::string ep_tag;
             std::size_t expected_props = c.name == "certificate-provider" ? 1u : 0u;
             if (auto ep_prop = text_property(c, "endpoint")) {
@@ -418,7 +285,7 @@ namespace config {
                 ++expected_props;
             }
             if (c.properties.size() != expected_props)
-                return error("unsupported property on certificate-provider " + tag);
+                return error("unsupported property on certificate-provider ", tag);
             for (auto const& ch : c.children) {
                 if (ch.name == "endpoint") {
                     auto v = scalar(ch);
@@ -426,11 +293,45 @@ namespace config {
                         return error("invalid or duplicate certificate-provider endpoint");
                     ep_tag = *v;
                 } else {
-                    return error("unsupported certificate-provider field: " + ch.name);
+                    return error("unsupported certificate-provider field: ", ch.name);
                 }
             }
             if (ep_tag.empty()) return error("tailscale certificate-provider requires endpoint");
             out.push_back({std::move(tag), CertificateProviderKind::tailscale, std::move(ep_tag)});
+        }
+        return {};
+    }
+
+    [[gnu::cold, clang::minsize]] auto validate_certificate_providers(Config const& config)
+        -> std::expected<void, std::string> {
+        for (auto const& cp : config.certificate_providers) {
+            if (cp.kind == CertificateProviderKind::tailscale) {
+                auto ep = std::ranges::find(config.endpoints, cp.endpoint_tag, &NamedEndpoint::name);
+                if (ep == config.endpoints.end() || ep->kind != EndpointKind::tailscale || ep->is_exit_view())
+                    return kdl::error({"certificate-provider '", cp.name, "' requires a tailscale endpoint: ", cp.endpoint_tag});
+            }
+        }
+        auto check_cert_provider = [&](std::string_view provider) -> std::expected<void, std::string> {
+            if (provider.empty()) return {};
+            if (provider == "acme" && config.services.acme.has_value()) return {};
+            if (std::ranges::any_of(config.certificate_providers, [&](auto const& p) { return p.name == provider; }))
+                return {};
+            return kdl::error("TLS certificate-provider references unconfigured provider: ", provider);
+        };
+        for (auto const& in : config.inbounds) {
+            if (in.admission && in.admission->http_channel &&
+                in.admission->http_channel->endpoint.version == xhttp::HttpVersion::http3 &&
+                !in.admission->ech_key_file.empty())
+                return kdl::error("HTTP/3 channel listener does not support TLS ech-key-file");
+            if (in.admission) { if (auto ok = check_cert_provider(in.admission->certificate_provider); !ok) return ok; }
+            if (in.quic_app) { if (auto ok = check_cert_provider(in.quic_app->certificate_provider); !ok) return ok; }
+            if (in.masque) { if (auto ok = check_cert_provider(in.masque->certificate_provider); !ok) return ok; }
+            if (in.http) { if (auto ok = check_cert_provider(in.http->certificate_provider); !ok) return ok;
+                if (in.http->has_tls && in.http->http3 && !in.http->ech_key_file.empty())
+                    return kdl::error("HTTP/3 inbound does not support TLS ech-key-file"); }
+        }
+        for (auto const& ep : config.endpoints) {
+            if (auto const* ms = std::get_if<Http3ServerEndpoint>(&ep.config)) { if (auto ok = check_cert_provider(ms->certificate_provider); !ok) return ok; }
         }
         return {};
     }

@@ -52,7 +52,7 @@ class AuditFixesRound2C2Test {
             dataDir = storage.dataDir,
             socketPaths = sockets,
             db = db,
-            supervisor = CoreProcessSupervisor(ContextWrapper(null), nativeLibDirOverride = root),
+            supervisor = CoreProcessSupervisor(ContextWrapper(null)),
             controlClient = NexusControlClient(sockets.controlSocket.absolutePath),
             storagePaths = storage,
         )

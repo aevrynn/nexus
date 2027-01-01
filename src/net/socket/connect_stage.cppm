@@ -2,6 +2,9 @@ export module net.connect_stage;
 import std;
 
 export namespace net {
+    // Both plain and TLS dials propagate the lower link's outcome unchanged.
+    enum class ConnectResult { connected, retryable, failed, timeout };
+
     // Last pending operation on the session's serialized executor. TCP Fast
     // Open may combine dialing with the first write, so report it separately.
     // tcp_prepare covers explicit socket setup. tcp_network includes the

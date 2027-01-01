@@ -1,11 +1,11 @@
-export module ss_udp.ordered_sniff;
+export module net.udp_runtime.ordered_sniff;
 import std;
 import functional;
-import shadowsocks.udp_dispatch;
-import ss_udp.ordered_route;
+import net.udp_flow_dispatch;
+import net.udp_runtime.ordered_route;
 import sniff.udp_quic;
 
-export namespace shadowsocks::detail {
+export namespace net::udp_flow::detail {
     // One serialized executor owns admission, DNS callbacks and replay. Packet
     // storage remains in the dispatcher; this owner retains only tokens and
     // decisions. A flow is admitted before any rule or DNS action can suspend.

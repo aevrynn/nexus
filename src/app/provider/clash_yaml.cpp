@@ -145,8 +145,7 @@ namespace provider::detail {
             } else if (kind == "hysteria2" || kind == "hy2") {
                 p.protocol = ProxyProtocol::hysteria2;
                 p.secret = get_str(item, "password");
-                if (auto* v = item.get("obfs")) p.obfs = v->as_str();
-                if (auto* v = item.get("obfs-password")) p.obfs_password = v->as_str();
+                if (auto ok = parse_hysteria2_obfs(item, p); !ok) return std::unexpected(ok.error());
                 p.hy2_ports = std::move(hy2_ports);
                 if (auto* v = item.get("hop-interval"); v && v->as_int() && *v->as_int() > 0)
                     p.hy2_hop_interval_ms = static_cast<std::uint32_t>(std::min<std::int64_t>(*v->as_int() * 1000, 86400000));
@@ -300,6 +299,7 @@ namespace provider::detail {
         auto root = parse_yaml_dom(body);
         if (!root) return std::unexpected(root.error());
         if (root->kind != YamlVal::Kind::map_v) return provider_error("Clash YAML root must be a mapping");
+        if (subscription_declares_plugin(*root)) return provider_error("subscriptions cannot install plugins");
         ParsedDocument doc{};
         doc.detected_format = ProviderFormat::clash_yaml;
         if (auto mp = valid_port(root->get("mixed-port"))) {
@@ -314,8 +314,6 @@ namespace provider::detail {
         }
         if (auto* px = root->get("proxies"); px && px->kind == YamlVal::Kind::arr_v) {
             for (auto const& item : px->arr) {
-                if (auto type = item.get("type"); type && lower_ascii(type->as_str()) == "plugin")
-                    return provider_error("subscriptions cannot install plugins");
                 auto p = convert_clash_proxy(item, allow_external_files);
                 if (!p) doc.warnings.push_back(p.error());
                 else doc.proxies.push_back(std::move(*p));

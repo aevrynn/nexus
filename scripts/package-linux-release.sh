@@ -3,13 +3,13 @@ set -euo pipefail
 
 # Packages separate Linux service, tools and desktop archives:
 #   - Standalone Core: nexus-<ver>-linux-<arch>.tar.gz (glibc core + systemd + OpenWrt + completions)
-#   - Tools:           nexus-tools-<ver>-linux-<arch>.tar.gz (optional management commands + completions)
+#   - Tools:           nexus-tools-<ver>-linux-<arch>.tar.gz (management commands + modules + completions)
 #   - Desktop GUI:     nexus-desktop-<ver>-linux-<arch>.tar.gz (Slint GUI + private lib/nexus-desktop/nxd, NO systemd)
 #
 # Usage:
 #   ./scripts/package-linux-release.sh [--core-bin <nxd>] [--tools-bin <nxc>] \
 #     [--desktop-bin <nxui>] [--slint-lib <libslint_cpp.so>] \
-#     [--version <ver>] [--arch <arch>] [--out-dir <dir>] [--only core|desktop|both]
+#     [--version <ver>] [--arch <arch>] [--out-dir <dir>] [--only core|tools|desktop|both]
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CORE_BIN=""
@@ -27,7 +27,7 @@ while [ "$#" -gt 0 ]; do
         --core-bin=*) CORE_BIN="${1#*=}"; shift ;;
         --tools-bin) TOOLS_BIN="${2:?--tools-bin requires a path}"; shift 2 ;;
         --tools-bin=*) TOOLS_BIN="${1#*=}"; : "${TOOLS_BIN:?--tools-bin requires a path}"; shift ;;
-        --only) ONLY="${2:?--only requires both|core|desktop}"; shift 2 ;;
+        --only) ONLY="${2:?--only requires both|core|tools|desktop}"; shift 2 ;;
         --only=*) ONLY="${1#*=}"; shift ;;
         --desktop|--desktop-bin) DESKTOP_BIN="${2:?--desktop-bin requires a path}"; shift 2 ;;
         --desktop=*|--desktop-bin=*) DESKTOP_BIN="${1#*=}"; shift ;;
@@ -59,9 +59,12 @@ check_linux_package_names "$VERSION" "$ARCH"
 
 case "$ONLY" in
     core) DESKTOP_BIN="" ;;
+    tools)
+        [ -n "$TOOLS_BIN" ] || { echo "error: --tools-bin required" >&2; exit 2; }
+        CORE_BIN="" DESKTOP_BIN="" ;;
     desktop) ;;
     both|"") ;;
-    *) echo "error: --only must be both, core, or desktop" >&2; exit 2 ;;
+    *) echo "error: --only must be both, core, tools, or desktop" >&2; exit 2 ;;
 esac
 if [[ "$ONLY" == core || "$ONLY" == both ]]; then
     [ -n "$CORE_BIN" ] || { echo "error: --core-bin required" >&2; exit 2; }
@@ -89,34 +92,36 @@ write_archive() {
     echo "Packaged: $OUT_DIR/$name.tar.gz"
 }
 
-stage_cli() {
-    local name="$1" bin="$2" dir="$3"
+validate_cli() {
+    local name="$1" bin="$2"
     [ -f "$bin" ] && [ -x "$bin" ] || { echo "error: executable $name not found: $bin" >&2; exit 1; }
     check_linux_runtime_elf "$bin" "$ARCH" "$name"
+}
+
+stage_cli() {
+    local name="$1" bin="$2" dir="$3"
     install -Dm0755 "$bin" "$dir/bin/$name"
+    install_linux_modules "$bin" "$name" "$dir/bin"
     bash "$ROOT/packaging/completions/install-linux.sh" "$name" "$dir/completions" --archive
     install -m 0644 "$ROOT/packaging/README.md" "$dir/README.md"
 }
+
+# Verify each source independently before publishing any of the archives.
+if [[ -n "$CORE_BIN" ]]; then validate_cli nxd "$CORE_BIN"; fi
+if [[ -n "$TOOLS_BIN" ]]; then validate_cli nxc "$TOOLS_BIN"; fi
 
 if [[ -n "$CORE_BIN" && "$ONLY" != desktop ]]; then
     PKG_NAME="nexus-${VERSION}-linux-${ARCH}"
     P="$STAGE/$PKG_NAME"
     stage_cli nxd "$CORE_BIN" "$P"
-    install_linux_modules "$CORE_BIN" nxd "$P/bin"
-    mkdir -p "$P/include/nexus" "$P/systemd" "$P/openwrt"
-    install -m 0644 "$ROOT/include/nexus/core_c_api.h" "$P/include/nexus/core_c_api.h"
-    install -m 0644 "$ROOT/include/nexus/protocol_plugin.h" "$P/include/nexus/protocol_plugin.h"
-    install -m 0644 "$ROOT/include/nexus/protocol_buffer.h" "$P/include/nexus/protocol_buffer.h"
-    install -m 0644 "$ROOT/include/nexus/protocol_datagram.h" "$P/include/nexus/protocol_datagram.h"
-    install -m 0644 "$ROOT/include/nexus/protocol_mux.h" "$P/include/nexus/protocol_mux.h"
-    install -m 0644 "$ROOT/include/nexus/protocol_filter.h" "$P/include/nexus/protocol_filter.h"
-    install -m 0644 "$ROOT/include/nexus/protocol_runtime.h" "$P/include/nexus/protocol_runtime.h"
+    mkdir -p "$P/systemd" "$P/openwrt"
+    install_linux_plugin_sdk "$P/include/nexus"
     install -m 0644 "$ROOT/packaging/systemd/nxd.service" "$P/systemd/nxd.service"
     install -m 0644 "$ROOT/packaging/systemd/nxd@.service" "$P/systemd/nxd@.service"
     install -m 0644 "$ROOT/packaging/systemd/nexus-sysusers.conf" "$P/systemd/nexus-sysusers.conf"
     install -m 0644 "$ROOT/packaging/systemd/nexus.rules" "$P/systemd/nexus.rules"
     install -m 0755 "$ROOT/packaging/openwrt/nxd.init" "$P/openwrt/nxd.init"
-    install -m 0644 "$ROOT/packaging/linux-modules.list" "$P/openwrt/linux-modules.list"
+    install -m 0644 "$ROOT/packaging/protocol-modules.list" "$P/openwrt/protocol-modules.list"
     install -m 0644 "$ROOT/packaging/openwrt/Makefile" "$P/openwrt/Makefile"
     write_archive "$PKG_NAME"
 fi
@@ -133,7 +138,6 @@ if [ -n "$DESKTOP_BIN" ]; then
     D="$STAGE/$DPKG_NAME"
     mkdir -p "$D/bin" "$D/lib/nexus-desktop" "$D/share/applications" "$D/share/icons/hicolor/scalable/apps"
     install -m 0755 "$DESKTOP_BIN" "$D/bin/nxui"
-    check_linux_runtime_elf "$CORE_BIN" "$ARCH" nxd
     install_linux_modules "$CORE_BIN" nxd "$D/lib/nexus-desktop"
     install -m 0755 "$CORE_BIN" "$D/lib/nexus-desktop/nxd"
 

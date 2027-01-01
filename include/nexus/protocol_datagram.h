@@ -1,5 +1,6 @@
 #ifndef NEXUS_PROTOCOL_DATAGRAM_H
 #define NEXUS_PROTOCOL_DATAGRAM_H
+#include "protocol_inline.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -18,15 +19,9 @@ typedef struct nx_uot_view {
     uint8_t family;
 } nx_uot_view;
 
-#ifdef __cplusplus
-#define NX_UOT_INLINE inline
-#else
-#define NX_UOT_INLINE static inline
-#endif
-
 /* Return the first frame's byte count, zero for incomplete input, or -1
    for malformed input. Leave the output unchanged on failure. */
-NX_UOT_INLINE int nx_uot_read(const uint8_t *src, size_t size, nx_uot_view *out) {
+NX_SDK_INLINE int nx_uot_read(const uint8_t *src, size_t size, nx_uot_view *out) {
     if (!out || (!src && size)) return -1;
     if (!size) return 0;
     size_t pos = 1, n;
@@ -52,7 +47,7 @@ NX_UOT_INLINE int nx_uot_read(const uint8_t *src, size_t size, nx_uot_view *out)
     return (int)(header + length);
 }
 
-NX_UOT_INLINE size_t nx_uot_size(const nx_uot_view *v) {
+NX_SDK_INLINE size_t nx_uot_size(const nx_uot_view *v) {
     if (!v || !v->address || v->payload_size > UINT16_MAX ||
         (v->payload_size && !v->payload)) return 0;
     switch (v->family) {
@@ -66,7 +61,7 @@ NX_UOT_INLINE size_t nx_uot_size(const nx_uot_view *v) {
 
 /* Write one frame into non-overlapping storage. Return zero without
    modifying storage if invalid or too large for the available space. */
-NX_UOT_INLINE size_t nx_uot_write(const nx_uot_view *v, uint8_t *dst, size_t capacity) {
+NX_SDK_INLINE size_t nx_uot_write(const nx_uot_view *v, uint8_t *dst, size_t capacity) {
     const size_t size = nx_uot_size(v);
     if (!size || !dst || size > capacity) return 0;
     size_t pos = 0;
@@ -81,7 +76,6 @@ NX_UOT_INLINE size_t nx_uot_write(const nx_uot_view *v, uint8_t *dst, size_t cap
     if (v->payload_size) memcpy(dst + pos, v->payload, v->payload_size);
     return size;
 }
-#undef NX_UOT_INLINE
 
 /* One complete raw IPv4 or IPv6 packet. The host owns both the views and
    their bytes. Do not modify them or retain them after the callback. */

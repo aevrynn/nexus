@@ -21,9 +21,12 @@ import acme.store;
 import crypto;
 import logging;
 import logging.cli;
-import tailscale.derp;
-import tailscale.derp_handshake;
-import tailscale.derp_messages;
+import plugin.sdk.stun;
+import plugin.tailscale.derp;
+import plugin.tailscale.services;
+import relay.plugin_keys;
+import plugin.tailscale.derp_handshake;
+import plugin.tailscale.derp_messages;
 import tls.client_handshake_io;
 import tls.server_credential;
 
@@ -359,129 +362,8 @@ namespace {
         std::filesystem::remove_all(tmp);
     }
 
-    // 173.D: DERP Server Real HTTP Upgrade + WebSocket Upgrade + Two-Peer Relay
-    auto test_173d_derp_server_e2e() -> void {
-        logging::Runtime logs;
-        config::DerpServerServiceConfig dcfg{.max_peers = 32, .listen_host = "127.0.0.1", .listen_port = 0};
-        auto h = cli::init_derp_server_service(dcfg, logs);
-        require(h.has_value(), h ? "" : h.error());
-        auto port = cli::derp_bound_port(*h);
-        auto srv_pub = cli::derp_public_key(*h);
-        require(port != 0, "derp bound port");
+    #include "support/derp_listener_io.hpp"
 
-        {
-            auto c = connect_loopback(port);
-            require(send_str(c.fd, "GET /generate_204 HTTP/1.1\r\nHost: localhost\r\n\r\n"), "204 req");
-            std::array<char, 64> b{};
-            pollfd p{c.fd, POLLIN, 0};
-            require(::poll(&p, 1, 1000) > 0, "204 poll");
-            auto n = ::recv(c.fd, b.data(), b.size(), 0);
-            require(n > 0 && std::string_view(b.data(), static_cast<std::size_t>(n)).contains("204 No Content"), "204 resp");
-        }
-
-        auto read_http_upgrade = [](int fd, std::vector<std::uint8_t>& rem) {
-            std::string raw; std::array<char, 512> b{};
-            for (;;) {
-                pollfd p{fd, POLLIN, 0};
-                require(::poll(&p, 1, 2000) > 0, "upgrade poll");
-                auto n = ::recv(fd, b.data(), b.size(), 0);
-                require(n > 0, "upgrade recv");
-                raw.append(b.data(), static_cast<std::size_t>(n));
-                if (auto pos = raw.find("\r\n\r\n"); pos != std::string::npos) {
-                    require(raw.starts_with("HTTP/1.1 101"), "101 Switching Protocols");
-                    rem.assign(reinterpret_cast<std::uint8_t const*>(raw.data() + pos + 4),
-                        reinterpret_cast<std::uint8_t const*>(raw.data() + raw.size()));
-                    return;
-                }
-            }
-        };
-        auto read_exact_buf = [&](int fd, std::vector<std::uint8_t>& rem, std::size_t n) -> std::vector<std::uint8_t> {
-            while (rem.size() < n) {
-                std::array<std::uint8_t, 512> tmp{};
-                pollfd p{fd, POLLIN, 0};
-                require(::poll(&p, 1, 2000) > 0, "derp frame poll");
-                auto r = ::recv(fd, tmp.data(), tmp.size(), 0);
-                require(r > 0, "derp frame recv");
-                rem.insert(rem.end(), tmp.begin(), tmp.begin() + r);
-            }
-            std::vector<std::uint8_t> out(rem.begin(), rem.begin() + static_cast<std::ptrdiff_t>(n));
-            rem.erase(rem.begin(), rem.begin() + static_cast<std::ptrdiff_t>(n));
-            return out;
-        };
-        auto read_derp_frame = [&](int fd, std::vector<std::uint8_t>& rem, bool ws) -> std::pair<tailscale::derp::Type, std::vector<std::uint8_t>> {
-            std::vector<std::uint8_t> raw;
-            if (ws) {
-                auto wh = read_exact_buf(fd, rem, 2);
-                std::size_t plen = wh[1] & 0x7f;
-                if (plen == 126) { auto ex = read_exact_buf(fd, rem, 2); plen = (std::size_t(ex[0]) << 8) | ex[1]; }
-                raw = read_exact_buf(fd, rem, plen);
-            } else {
-                auto dh = read_exact_buf(fd, rem, 5);
-                auto hdr = tailscale::derp::parse_header(dh);
-                require(hdr.has_value(), "derp hdr");
-                auto pl = read_exact_buf(fd, rem, hdr->length);
-                return {hdr->type, std::move(pl)};
-            }
-            auto hdr = tailscale::derp::parse_header(raw);
-            require(hdr.has_value() && raw.size() == 5 + hdr->length, "ws derp hdr");
-            return {hdr->type, std::vector<std::uint8_t>(raw.begin() + 5, raw.end())};
-        };
-        auto send_ws_masked = [](int fd, std::span<std::uint8_t const> pl, std::uint8_t opcode = 0x2u) {
-            std::vector<std::uint8_t> out{static_cast<std::uint8_t>(0x80u | (opcode & 0x0fu))};
-            if (pl.size() < 126) out.push_back(static_cast<std::uint8_t>(0x80 | pl.size()));
-            else { out.push_back(0x80 | 126); out.push_back(std::uint8_t(pl.size() >> 8)); out.push_back(std::uint8_t(pl.size())); }
-            std::array<std::uint8_t, 4> mask{0x12, 0x34, 0x56, 0x78};
-            out.insert(out.end(), mask.begin(), mask.end());
-            for (std::size_t i = 0; i < pl.size(); ++i) out.push_back(pl[i] ^ mask[i & 3]);
-            require(send_all(fd, out), "send ws masked");
-        };
-
-        auto key_a = *crypto::X25519Private::generate(), key_b = *crypto::X25519Private::generate();
-        auto pub_a = *key_a.public_key(), pub_b = *key_b.public_key();
-        auto sock_a = connect_loopback(port);
-        require(send_str(sock_a.fd, "GET /derp HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: DERP\r\n\r\n"), "peer A upgrade");
-        std::vector<std::uint8_t> rem_a; read_http_upgrade(sock_a.fd, rem_a);
-        auto sock_b = connect_loopback(port);
-        require(send_str(sock_b.fd, "GET /derp HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"), "peer B ws upgrade");
-        std::vector<std::uint8_t> rem_b; read_http_upgrade(sock_b.fd, rem_b);
-
-        auto do_handshake = [&](int fd, std::vector<std::uint8_t>& rem, crypto::X25519Private const& key, bool ws) {
-            auto now = std::chrono::steady_clock::now();
-            tailscale::derp::PinnedClientHandshake hs(key, srv_pub, now, now + 5s);
-            auto [t1, p1] = read_derp_frame(fd, rem, ws);
-            tailscale::derp::Nonce n{}; require(crypto::random_bytes(n).has_value(), "nonce");
-            auto ci = hs.start({t1, p1}, n, std::chrono::steady_clock::now());
-            require(ci.has_value(), "hs start");
-            if (ws) send_ws_masked(fd, *ci); else require(send_all(fd, *ci), "send ci");
-            auto [t2, p2] = read_derp_frame(fd, rem, ws);
-            require(hs.finish({t2, p2}, std::chrono::steady_clock::now()).has_value(), "hs finish");
-        };
-        do_handshake(sock_a.fd, rem_a, key_a, false);
-        do_handshake(sock_b.fd, rem_b, key_b, true);
-
-        std::string_view payload = "hello-via-derp-ws-relay";
-        auto spkt = *tailscale::derp::encode_packet(tailscale::derp::Type::send_packet, pub_b,
-            {reinterpret_cast<std::uint8_t const*>(payload.data()), payload.size()});
-        require(send_all(sock_a.fd, spkt), "send_packet");
-        auto [rt, rp] = read_derp_frame(sock_b.fd, rem_b, true);
-        auto parsed = tailscale::derp::parse_packet({rt, rp}, tailscale::derp::Type::recv_packet);
-        require(parsed.has_value() && parsed->peer == pub_a &&
-            std::string_view(reinterpret_cast<char const*>(parsed->bytes.data()), parsed->bytes.size()) == payload, "DERP A->B relay");
-
-        // R8 P2-5: Send RFC 6455 masked WebSocket Ping (0x89) and assert unmasked Pong (0x8A) with identical payload.
-        constexpr std::string_view kWsPing = "keepalive-42";
-        send_ws_masked(sock_b.fd, {reinterpret_cast<std::uint8_t const*>(kWsPing.data()), kWsPing.size()}, 0x9u);
-        auto pong_hdr = read_exact_buf(sock_b.fd, rem_b, 2);
-        require(pong_hdr[0] == 0x8Au && (pong_hdr[1] & 0x80u) == 0 && (pong_hdr[1] & 0x7fu) == kWsPing.size(), "R8 P2-5 WS Pong header");
-        auto pong_pl = read_exact_buf(sock_b.fd, rem_b, pong_hdr[1] & 0x7fu);
-        require(std::string_view(reinterpret_cast<char const*>(pong_pl.data()), pong_pl.size()) == kWsPing, "R8 P2-5 WS Pong payload");
-
-        std::array<std::uint8_t, 8> ptok{1,2,3,4,5,6,7,8};
-        send_ws_masked(sock_b.fd, *tailscale::derp::encode_ping(tailscale::derp::Type::ping, ptok));
-        auto [pt, pp] = read_derp_frame(sock_b.fd, rem_b, true);
-        auto pong = tailscale::derp::parse_ping({pt, pp}, tailscale::derp::Type::pong);
-        require(pong.has_value() && *pong == ptok, "DERP ping/pong");
-    }
 }
 
 int main() {

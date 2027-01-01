@@ -32,7 +32,7 @@ Suggests:       nexus-tools
 %description
 Standalone glibc + O3 Full LTO network proxy core for Nexus with
 automatic Linux io_uring to epoll runtime fallback, hardened systemd service
-units, C ABI and protocol plugin headers, and shell completions.
+units, the protocol plugin SDK, and shell completions.
 
 %if 0%{?with_tools}
 %package -n nexus-tools
@@ -85,14 +85,8 @@ installs cleanly independently or side-by-side with the standalone nexus package
 
 %if 0%{?with_core}
 install -Dm0755 "%{core_bin}" "%{buildroot}/usr/bin/nxd"
-install -Dm0644 -t "%{buildroot}/usr/lib/nexus" "%{_sourcedir}"/nxd-*.so
-install -Dm0644 "%{repo_root}/include/nexus/core_c_api.h" "%{buildroot}/usr/include/nexus/core_c_api.h"
-install -Dm0644 "%{repo_root}/include/nexus/protocol_plugin.h" "%{buildroot}/usr/include/nexus/protocol_plugin.h"
-install -Dm0644 "%{repo_root}/include/nexus/protocol_buffer.h" "%{buildroot}/usr/include/nexus/protocol_buffer.h"
-install -Dm0644 "%{repo_root}/include/nexus/protocol_datagram.h" "%{buildroot}/usr/include/nexus/protocol_datagram.h"
-install -Dm0644 "%{repo_root}/include/nexus/protocol_mux.h" "%{buildroot}/usr/include/nexus/protocol_mux.h"
-install -Dm0644 "%{repo_root}/include/nexus/protocol_filter.h" "%{buildroot}/usr/include/nexus/protocol_filter.h"
-install -Dm0644 "%{repo_root}/include/nexus/protocol_runtime.h" "%{buildroot}/usr/include/nexus/protocol_runtime.h"
+install -Dm0644 -t "%{buildroot}/usr/lib/nexus" "%{_sourcedir}"/core/nxd-*.so
+install -Dm0644 -t "%{buildroot}/usr/include/nexus" "%{_sourcedir}"/sdk/*
 install -Dm0644 "%{repo_root}/packaging/systemd/nxd.service" "%{buildroot}/usr/lib/systemd/system/nxd.service"
 install -Dm0644 "%{repo_root}/packaging/systemd/nxd@.service" "%{buildroot}/usr/lib/systemd/system/nxd@.service"
 install -Dm0644 "%{repo_root}/packaging/systemd/nexus-sysusers.conf" "%{buildroot}/usr/lib/sysusers.d/nexus.conf"
@@ -103,6 +97,7 @@ install -Dm0644 "%{repo_root}/packaging/README.md" "%{buildroot}/usr/share/doc/n
 
 %if 0%{?with_tools}
 install -Dm0755 "%{tools_bin}" "%{buildroot}/usr/bin/nxc"
+install -Dm0644 -t "%{buildroot}/usr/lib/nexus-tools" "%{_sourcedir}"/tools/nxd-*.so
 install -Dm0644 "%{repo_root}/packaging/systemd/nxc-acme.service" "%{buildroot}/usr/lib/systemd/system/nxc-acme.service"
 bash "%{repo_root}/packaging/completions/install-linux.sh" nxc "%{buildroot}/usr/share"
 install -Dm0644 "%{repo_root}/packaging/README.md" "%{buildroot}/usr/share/doc/nexus-tools/README.md"
@@ -111,7 +106,7 @@ install -Dm0644 "%{repo_root}/packaging/README.md" "%{buildroot}/usr/share/doc/n
 %if 0%{?with_desktop}
 install -Dm0755 "%{desktop_bin}" "%{buildroot}/usr/bin/nxui"
 install -Dm0755 "%{core_bin}" "%{buildroot}/usr/lib/nexus-desktop/nxd"
-install -Dm0644 -t "%{buildroot}/usr/lib/nexus-desktop" "%{_sourcedir}"/nxd-*.so
+install -Dm0644 -t "%{buildroot}/usr/lib/nexus-desktop" "%{_sourcedir}"/core/nxd-*.so
 %if 0%{?with_slint_lib}
 install -Dm0755 "%{slint_lib}" "%{buildroot}/usr/lib/nexus-desktop/libslint_cpp.so"
 if command -v patchelf >/dev/null 2>&1; then
@@ -140,13 +135,7 @@ fi
 %files
 /usr/bin/nxd
 /usr/lib/nexus/nxd-*.so
-/usr/include/nexus/core_c_api.h
-/usr/include/nexus/protocol_plugin.h
-/usr/include/nexus/protocol_buffer.h
-/usr/include/nexus/protocol_datagram.h
-/usr/include/nexus/protocol_mux.h
-/usr/include/nexus/protocol_filter.h
-/usr/include/nexus/protocol_runtime.h
+/usr/include/nexus
 /usr/lib/systemd/system/nxd.service
 /usr/lib/systemd/system/nxd@.service
 /usr/lib/sysusers.d/nexus.conf
@@ -170,6 +159,7 @@ fi
 
 %files -n nexus-tools
 /usr/bin/nxc
+/usr/lib/nexus-tools/nxd-*.so
 /usr/lib/systemd/system/nxc-acme.service
 /usr/share/bash-completion/completions/nxc
 /usr/share/zsh/site-functions/_nxc

@@ -42,15 +42,20 @@ auto FastOpenStream::connect(std::span<std::uint8_t const> first,StreamDeadline 
             }
         }
     } guard{*this};
-    auto& dial=std::get<Dial>(destination_);
-    auto result=co_await tcp_fast_open_candidates(socket_,std::span(dial.candidates),
+    // Both representations borrow the same span-based dial operation. A
+    // literal address stays in the stream until the attempt has drained.
+    auto* fixed=std::get_if<Fixed>(&destination_);
+    auto* resolved=std::get_if<Resolved>(&destination_);
+    std::span<corosio::endpoint const> candidates=fixed ? std::span(&fixed->candidates,1)
+        : std::span<corosio::endpoint const>(resolved->candidates);
+    auto result=co_await tcp_fast_open_candidates(socket_,candidates,
         [](auto const&,auto const& endpoint){
             auto address=endpoint.address();if(!endpoint.port() || address.is_unspecified())return false;
             if(!address.is_v6())return true;
             auto bytes=address.to_v6().to_bytes();
             bool mapped=std::ranges::all_of(std::span(bytes).first(10),[](auto byte){return byte==0;}) && bytes[10]==255 && bytes[11]==255;
             return !mapped || std::ranges::any_of(std::span(bytes).last(4),[](auto byte){return byte!=0;});
-        },first,until,dial.options);
+        },first,until,fixed ? fixed->options : resolved->options);
     // Wait for every candidate operation to drain before releasing its spans,
     // even if another reader or writer canceled us while awaiting the dial.
     destination_.emplace<corosio::endpoint>(result.endpoint);
@@ -60,9 +65,13 @@ auto FastOpenStream::connect(std::span<std::uint8_t const> first,StreamDeadline 
     state_=State::ready;connected_.set();guard.done=true;co_return result.result.accepted;
 }
 
+FastOpenStream::FastOpenStream(corosio::io_context& context,corosio::endpoint endpoint,
+    Clock::time_point deadline,platform::TcpSocketOptions options)
+    :socket_(context),destination_(std::in_place_type<Fixed>,std::move(endpoint),std::move(options)),connect_deadline_(deadline) {}
+
 FastOpenStream::FastOpenStream(corosio::io_context& context,std::vector<corosio::endpoint> endpoints,
     Clock::time_point deadline,platform::TcpSocketOptions options)
-    :socket_(context),destination_(std::in_place_type<Dial>,std::move(endpoints),std::move(options)),connect_deadline_(deadline) {}
+    :socket_(context),destination_(std::in_place_type<Resolved>,std::move(endpoints),std::move(options)),connect_deadline_(deadline) {}
 
 auto FastOpenStream::cancel() noexcept -> void {fail(std::make_error_code(std::errc::operation_canceled));}
 

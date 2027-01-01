@@ -33,8 +33,14 @@ import platform.wall_clock;
 import relay;
 import relay.principal_limits;
 import rules;
-import shadowsocks.udp_client;
+import relay.plugin;
+import plugin.shadowsocks.client;
+import plugin.shadowsocks.crypto;
+import plugin.shadowsocks.profile;
+import plugin.shadowsocks.wire;
 import state.maintenance;
+#include "support/shadowsocks_udp.hpp"
+#include "support/shadowsocks_listener.hpp"
 
 namespace io = ::corosio;
 namespace fs = std::filesystem;
@@ -216,9 +222,9 @@ namespace {
         auto srv = relay::Server::create();
         check(bool(rf) && bool(dt) && bool(srv), "prepare socks host");
         if (!rf || !dt || !srv) return nullptr;
-        std::shared_ptr<relay::SnellReplayRegistry> snell; relay::PrincipalRegistry principals;
-        auto noop_ss = [](std::span<std::uint8_t const>, std::span<relay::ShadowsocksUserKey const>) {};
-        auto ok = cli::run_detail::configure_listener(**srv, h->cfg, h->cfg.inbounds[0], *dt, *rf, snell, noop_ss, principals);
+        relay::plugin::Resources resources; relay::PrincipalRegistry principals;
+        auto no_keys = [](std::unique_ptr<relay::ListenerKeys>) {};
+        auto ok = cli::run_detail::configure_listener(**srv, h->cfg, h->cfg.inbounds[0], *dt, *rf, resources, no_keys, principals);
         check(bool(ok), ok ? "configure_listener" : std::format("configure_listener: {}", ok.error()));
         if (!ok) return nullptr;
         h->dns_gen = std::make_unique<relay::SharedDnsGeneration>(1, 1, 0);
@@ -382,22 +388,22 @@ dns {{ servers {{ udp "up" host="127.0.0.1" port={}; }}; rules {{ - source-port=
         check(bool(cli::configure_outbounds(**parent, *cfg, {})), "DNS-5b: configure_outbounds");
         std::vector<cli::run_detail::Listener> listeners;
         listeners.push_back(cli::run_detail::make_listener(std::move(*parent), cfg->inbounds[0]));
-        relay::SharedDnsGeneration gen(1, 2, 0); cli::ShadowsocksUdpRuntime udp;
-        udp.resize(1, true); udp.remember(0, psk, {});
+        relay::SharedDnsGeneration gen(1, 2, 0); cli::NativeUdpRuntime udp;
+        if (!ss_test::stage(udp, *cfg, *listeners.front().server)) { check(false, "SS UDP keys"); return; }
         check(bool(cli::run_detail::configure_native_udp(udp, *cfg, *files, listeners, {}, false)) &&
               udp.bind_shared_dns(gen, 0, 0), "DNS-5b: configure & bind SS UDP");
         gen.seal(); check(bool(udp.start()), "DNS-5b: start SS UDP");
         std::atomic<bool> stop_udp{false};
         std::jthread udp_thr([&] { while (!stop_udp.load(std::memory_order_relaxed)) udp.poll(); });
         auto send_ss = [&](int fd, std::array<std::uint8_t, 8> cid) -> std::string {
-            shadowsocks::UdpClientSession cli(psk, cid, 4);
+            ss_test::UdpClient cli(psk, cid);
             std::string_view dom = "udp-indep.test";
             std::vector<std::uint8_t> addr{3, static_cast<std::uint8_t>(dom.size())};
             addr.insert(addr.end(), dom.begin(), dom.end());
             addr.push_back(static_cast<std::uint8_t>(echo1.port >> 8)); addr.push_back(static_cast<std::uint8_t>(echo1.port & 0xff));
             auto wall = static_cast<std::uint64_t>(platform::calibrated_wall_seconds());
             std::array<std::uint8_t, 4> pay{'p', 'i', 'n', 'g'};
-            auto req = cli.request(addr, pay, {}, Clock::now(), wall); if (!req) return {};
+            auto req = cli.request(addr, pay, Clock::now(), wall); if (!req) return {};
             auto dst = addr4({127, 0, 0, 1}, ss_port);
             (void)::sendto(fd, req->data(), req->size(), 0, reinterpret_cast<sockaddr*>(&dst), sizeof(dst));
             if (!wait_readable(fd, 1500)) return {};
@@ -413,7 +419,7 @@ dns {{ servers {{ udp "up" host="127.0.0.1" port={}; }}; rules {{ - source-port=
         check(r2 == "echo-1" && udp_dns.a_hits.load() == 1, std::format("DNS-5b: SS UDP rule 1 shares cache -> echo-1 (got='{}' hits={})", r2, udp_dns.a_hits.load()));
         auto r3 = send_ss(c1_sock.fd, {9,9,9,9,1,1,1,1});
         check(r3 == "echo-1" && udp_dns.a_hits.load() == 1, std::format("DNS-5b: SS UDP rule 0 hits shared cache (got='{}' hits={})", r3, udp_dns.a_hits.load()));
-        stop_udp.store(true); udp_thr.join(); udp.stop();
+        stop_udp.store(true); udp_thr.join(); (void)udp.stop();
     }
 
     // DNS-6 [P2]: rule_scope bit-packing never exhausts ViewRegistry/LocalViewRegistry (5000+ scopes -> 1 slot);

@@ -11,8 +11,8 @@ Nexus 将指纹命名、浏览器线特征数据与握手编排彻底解耦为�
 | 层次 | 源码模块 | 职责 |
 | --- | --- | --- |
 | **指纹标识与基线** | `utility.tls_fingerprint`（[tls_fingerprint.cppm](../../src/base/utility/tls_fingerprint.cppm)） | 定义唯一枚举 `TlsFingerprintId`（`config::TlsFingerprint` 与 `tls::Fingerprint` 均为其类型别名，编译期杜绝漂移）、版本基线元数据、KDL 规范名称及外部订阅归一化器 `normalize_external_tls_fingerprint()`（兼容 `chrome_120`/`chrome_auto`/`firefox_148`/`safari_26_3`/`randomized` 等外部写法，被 [kdl_emit.cpp](../../src/app/provider/kdl_emit.cpp) 与 [workspace_emit.cpp](../../src/app/provider/workspace_emit.cpp) 共用）。 |
-| **声明式规格表** | `tls.browser_profiles`（[browser_profiles.cppm](../../src/net/tls/browser_profiles.cppm)） | 以 `constexpr BrowserPresetSpec` 声明各浏览器的 GREASE 位置（含 `signature_algorithms` 首部 GREASE）、扩展乱序/固定顺序表、TLS 1.3/1.2 套件顺序、签名列表、证书压缩算法、是否含 `P-521`、`record_size_limit`、ALPS、GREASE ECH 与 TCP 最小 padding。 |
-| **编排与扩展构造** | `tls.fingerprint`（[fingerprint.cpp](../../src/net/tls/fingerprint.cpp)、[fingerprint_profiles.cpp](../../src/net/tls/fingerprint_profiles.cpp)）与 `tls.browser_extensions`（[browser_extensions.cppm](../../src/net/tls/browser_extensions.cppm)） | 纯数据驱动生成 TCP/QUIC ClientHello，结合 `tls.hello_config`、真实 `X25519` / `X25519MLKEM768` 密钥对、动态 `required_signature`（如 REALITY 所需 `0x0807`）与拒绝采样 Fisher-Yates 扩展乱序，不新增协程、虚派发或额外堆对象所有权。 |
+| **声明式规格表** | `tls.browser_profiles`（[browser_profiles.cppm](../../src/net/tls/fingerprint/browser_profiles.cppm)） | 以 `constexpr BrowserPresetSpec` 声明各浏览器的 GREASE 位置（含 `signature_algorithms` 首部 GREASE）、扩展乱序/固定顺序表、TLS 1.3/1.2 套件顺序、签名列表、证书压缩算法、是否含 `P-521`、`record_size_limit`、ALPS、GREASE ECH 与 TCP 最小 padding。 |
+| **编排与扩展构造** | `tls.fingerprint`（[fingerprint.cpp](../../src/net/tls/fingerprint/fingerprint.cpp)、[fingerprint_profiles.cpp](../../src/net/tls/fingerprint/fingerprint_profiles.cpp)）与 `tls.browser_extensions`（[browser_extensions.cppm](../../src/net/tls/fingerprint/browser_extensions.cppm)） | 纯数据驱动生成 TCP/QUIC ClientHello，结合 `tls.hello_config`、真实 `X25519` / `X25519MLKEM768` 密钥对、动态 `required_signature`（如 REALITY 所需 `0x0807`）与拒绝采样 Fisher-Yates 扩展乱序，不新增协程、虚派发或额外堆对象所有权。 |
 
 ---
 
@@ -41,7 +41,7 @@ KDL 仅接受家族短名。版本标签记录当前实现的基线，升级后�
 
 审计脚本对 Nexus 实际编码出的 ClientHello 字节与参考样本做逐字段比对（含 JA4），并将所有差异明确归为两类：
 
-- **`[DATA DRIFT]`（数据漂移）**：参考浏览器调整了 Nexus **已支持**的能力（如套件/签名排序、扩展顺序、证书压缩算法列表、`P-521` 开关、`signature_algorithms` GREASE、RSL 数值、ALPS codepoint）。此类差异只需修改 [browser_profiles.cppm](../../src/net/tls/browser_profiles.cppm) 与 [tls_fingerprint.cppm](../../src/base/utility/tls_fingerprint.cppm) 即可零风险同步。
+- **`[DATA DRIFT]`（数据漂移）**：参考浏览器调整了 Nexus **已支持**的能力（如套件/签名排序、扩展顺序、证书压缩算法列表、`P-521` 开关、`signature_algorithms` GREASE、RSL 数值、ALPS codepoint）。此类差异只需修改 [browser_profiles.cppm](../../src/net/tls/fingerprint/browser_profiles.cppm) 与 [tls_fingerprint.cppm](../../src/base/utility/tls_fingerprint.cppm) 即可零风险同步。
 - **`[CAPABILITY GAP]`（能力缺口）**：参考浏览器通告了 Nexus TLS 引擎未提供或有意排除的协议项（如历史 CBC/3DES/RSA-kex 套件或 SHA-1 签名）。此类差异会被明确汇报但不触发数据漂移告警，严禁通过拼假字节掩盖。
 
 ### 3.2 标准升级步骤（Runbook）
@@ -63,7 +63,7 @@ KDL 仅接受家族短名。版本标签记录当前实现的基线，升级后�
    rm -rf "$TMPPROF"
    ```
 3. **收敛同步**：
-   - 若仅出现 `DATA DRIFT`：更新 [browser_profiles.cppm](../../src/net/tls/browser_profiles.cppm) 的对应规格项，并在 [tls_fingerprint.cppm](../../src/base/utility/tls_fingerprint.cppm) 更新基线标签；
+   - 若仅出现 `DATA DRIFT`：更新 [browser_profiles.cppm](../../src/net/tls/fingerprint/browser_profiles.cppm) 的对应规格项，并在 [tls_fingerprint.cppm](../../src/base/utility/tls_fingerprint.cppm) 更新基线标签；
    - 若评估需要补齐某项 `CAPABILITY GAP`：先在 `src/net/tls/` 实现完整状态机与握手校验，再在 `audit-utls.py` 能力集合与 `browser_profiles.cppm` 中开启。
 4. **回归验证**：运行 `utls-profiles-unit`、`tls-fingerprint`、`config-protocols-ext-test` 与 `audit-utls.py --fail-on-data-drift`，确认全部通过且 0 数据漂移。
 

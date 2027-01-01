@@ -129,6 +129,10 @@ export namespace dns::detail {
         auto finish() noexcept -> void { for (auto& slot:active_) slot.reset(); bound_.reset(); }
     };
 
+    template auto BasicLocalAddressResolver<DirectLocalLookup>::resolve_impl<false>(
+        std::string, std::chrono::steady_clock::time_point)
+        -> dns_capy::task<std::expected<AddressResult<false>, ResolveError>>;
+
     // Standalone uncached local resolver for callers without a shared generation.
     class DirectLocalResolver {
         DirectLocalLookup lookup_;

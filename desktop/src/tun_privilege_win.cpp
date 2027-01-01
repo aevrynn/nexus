@@ -16,6 +16,7 @@ module desktop.tun_privilege;
 
 import std;
 import desktop.win_utf;
+import desktop.tun_protocols_win;
 import desktop.tun_helper_protocol;
 
 namespace desktop {
@@ -82,28 +83,19 @@ namespace desktop {
             return win_detail::wide_to_utf8(buf);
         }
 
-        auto win_read_pinned_helper_config() -> std::optional<TunHelperPinnedConfig> {
+        auto matches_grant(std::filesystem::path const& helper,std::filesystem::path const& core) -> bool {
+            if (!win_runtime::bundled_core(helper,core)) return false;
             HKEY key = nullptr;
             auto subkey = win_detail::utf8_to_wide(kWinTunHelperRegSubkey);
-            if (::RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey.c_str(), 0, KEY_READ | KEY_WOW64_64KEY, &key) != ERROR_SUCCESS) {
-                return std::nullopt;
-            }
-            TunHelperPinnedConfig cfg{};
-            auto bin = win_read_reg_str(key, L"Binary");
-            auto staged = win_read_reg_str(key, L"StagedBinary");
-            auto sha = win_read_reg_str(key, L"Sha256");
-            auto cfg_p = win_read_reg_str(key, L"Config");
-            auto wd = win_read_reg_str(key, L"Workdir");
-            auto sid = win_read_reg_str(key, L"OwnerSid");
+            if (::RegOpenKeyExW(HKEY_LOCAL_MACHINE,subkey.c_str(),0,KEY_READ|KEY_WOW64_64KEY,&key)!=ERROR_SUCCESS)
+                return false;
+            auto bin=win_read_reg_str(key,L"Binary");
+            auto runtime=win_read_reg_str(key,L"RuntimeSha256");
             ::RegCloseKey(key);
-            if (!bin || !staged || staged->empty() || !sha || !cfg_p || !sid || !is_valid_sha256_hex(*sha)) return std::nullopt;
-            cfg.binary = std::move(*bin);
-            cfg.sha256 = std::move(*sha);
-            cfg.config = std::move(*cfg_p);
-            cfg.workdir = wd.value_or(std::string{});
-            cfg.owner = std::move(*sid);
-            cfg.staged_binary = std::move(*staged);
-            return cfg;
+            if (!bin || !runtime || !is_valid_sha256_hex(*runtime) ||
+                canonicalize_binary(std::filesystem::path(win_detail::utf8_to_wide(*bin)))!=core) return false;
+            auto inventory=win_runtime::inspect(helper.parent_path());
+            return inventory && inventory->digest==*runtime;
         }
 
         auto run_win_uac_process(std::wstring const& file, std::wstring const& params, int timeout_ms = 30000)
@@ -155,7 +147,9 @@ namespace desktop {
             out.detail = "wintun.dll not found next to nxd.exe";
             return out;
         }
-        out.supports_persistent = resolve_tun_helper_binary(core_binary).has_value();
+        auto const helper=resolve_tun_helper_binary(core_binary);
+        auto const canon=canonicalize_binary(core_binary);
+        out.supports_persistent=helper && win_runtime::bundled_core(*helper,canon);
         out.supports_session_only = true;
         out.has_persistent_grant = win_tun_helper_service_exists();
         if (is_win_process_elevated()) {
@@ -163,10 +157,7 @@ namespace desktop {
             out.detail = "Administrator token active";
             return out;
         }
-        auto const canon = canonicalize_binary(core_binary);
-        auto const cur_sha = sha256_file(canon);
-        if (auto pinned = win_read_pinned_helper_config(); pinned && cur_sha && *cur_sha == pinned->sha256 &&
-            canonicalize_binary(std::filesystem::path(win_detail::utf8_to_wide(pinned->binary))) == canon &&
+        if (helper && out.has_persistent_grant && matches_grant(*helper,canon) &&
             tun_helper_rpc(TunHelperCommand::ping, 1500).ok) {
             out.status = TunPrivilegeStatus::ready_persistent_cap;
             out.has_persistent_grant = true;
@@ -190,10 +181,14 @@ namespace desktop {
         auto const sid = win_current_user_sid_string();
         if (!sid) return {false, false, tr_msg(is_en, "无法获取当前用户 SID", "Failed to resolve current Windows user SID")};
         auto const canon_bin = canonicalize_binary(core_binary);
+        auto inventory=win_runtime::inspect(helper->parent_path());
+        if (!inventory || !win_runtime::bundled_core(*helper,canon_bin))
+            return {false,false,tr_msg(is_en,"请检查同一目录下的内核、助手和协议模块","Check the bundled core, helper and protocol DLLs")};
         auto const wd = workdir.empty() ? config_path.parent_path() : workdir;
         std::wstring params = L"--install --binary " + win_detail::quote_win_arg(canon_bin.wstring())
             + L" --config " + win_detail::quote_win_arg(config_path.wstring())
             + L" --workdir " + win_detail::quote_win_arg(wd.wstring())
+            + L" --runtime-sha256 " + win_detail::utf8_to_wide(inventory->digest)
             + L" --owner-sid " + win_detail::quote_win_arg(win_detail::utf8_to_wide(*sid));
         auto [launched, code] = run_win_uac_process(helper->wstring(), params, 30000);
         if (!launched) {

@@ -1,11 +1,12 @@
+#include "../include/nexus/protocol_admission.h"
 import std;
 import capy;
 import corosio;
 import config;
 import crypto;
 import relay;
-import shadowtls.v3;
-import shadowtls.stream;
+import relay.plugin;
+import relay.plugin_options;
 import tls.profiles;
 import tls.fingerprint;
 import tls.server_credential;
@@ -15,8 +16,8 @@ import tls.client_handshake_io;
 import tls.corosio_client;
 import tls.corosio_application;
 import tls.byte_stream;
-import trojan;
-import trojan.auth;
+import net.datagram_frame;
+#include "support/trojan_vectors.hpp"
 
 namespace io = ::corosio;
 namespace fs = std::filesystem;
@@ -78,8 +79,11 @@ namespace {
         auto pass_path = tmp.path / "alice.pass";
         if (!make_cert(cert_path, key_path, "localhost", "DNS:localhost,IP:127.0.0.1")) return 10;
         if (!write_private(pass_path, "trojan-secret-pass")) return 11;
-        auto valid_key = trojan::PasswordKey::load(pass_path.string());
-        if (!valid_key) return 12;
+        relay::plugin::Options options;
+        auto path = pass_path.string();
+        options.add_password(path);
+        auto client = trojan::Outbound::create(options.get()->passwords);
+        if (!client) return 12;
 
         auto shared = relay::make_shared_io_context();
         if (!shared) return 13;
@@ -98,16 +102,18 @@ namespace {
 
         auto srv = relay::Server::create_shared(ctx);
         if (!srv) return 17;
-        std::array<std::string, 1> pass_files{pass_path.string()};
-        std::array<std::string, 1> names{"alice"};
-        std::array<std::pair<std::string, config::FallbackTarget>, 1> alpn_fb{{{"h2", {"127.0.0.1", h2_port}}}};
-        if (auto ok = (*srv)->prepare_trojan_inbound(
-                cert_path.string(), key_path.string(), pass_files, names, {}, {}, {},
-                config::FallbackTarget{"127.0.0.1", def_port}, alpn_fb); !ok) {
-            std::println("prepare_trojan_inbound failed: {}", ok.error());
+        config::StreamInbound listener;
+        listener.certificate_file = cert_path.string();
+        listener.private_key_file = key_path.string();
+        listener.users.push_back({"alice", pass_path.string()});
+        listener.fallback = config::FallbackTarget{"127.0.0.1", def_port};
+        listener.fallback_for_alpn.emplace_back("h2", config::FallbackTarget{"127.0.0.1", h2_port});
+        if (auto ok = (*srv)->prepare_admission({.library = "builtin:trojan"}, listener,
+                relay::TrafficProtocol::trojan, relay::TrafficProtocol::trojan_udp, nullptr); !ok) {
+            std::println("prepare_admission failed: {}", ok.error());
             return 18;
         }
-        auto trojan_port = (*srv)->start(0, relay::Inbound::trojan, 1, false);
+        auto trojan_port = (*srv)->start(0, relay::Inbound::admission, 1, false);
         if (!trojan_port) return 19;
 
         auto serve_prefix_echo = [](io::tcp_acceptor& acc, std::string prefix, int count) -> capy::task<> {
@@ -172,12 +178,12 @@ namespace {
                 err = 21; co_return;
             }
             // 3. Wrong-password syntactically valid Trojan request -> default decoy with exact replay.
-            trojan::Key wrong_key;
-            std::ranges::fill(wrong_key, std::uint8_t{'f'});
-            trojan::Address dest{trojan::Family::ipv4, {127, 0, 0, 1}, 4, echo_port};
+            nx_destination dest{.network = NX_TCP, .family = 4, .length = 4,
+                                .host = {127, 0, 0, 1}, .port = echo_port};
             std::vector<std::uint8_t> wrong_wire(sizeof(trojan::Header));
-            wrong_wire.resize(trojan::encode_request(wrong_key, {trojan::Command::tcp, dest}, wrong_wire));
+            wrong_wire.resize(client->write(dest, wrong_wire));
             if (wrong_wire.empty()) { err = 22; co_return; }
+            wrong_wire[0] = wrong_wire[0] == 'f' ? '0' : 'f';
             std::string_view tail = "WRONG-PASS-TAIL";
             wrong_wire.insert(wrong_wire.end(), tail.begin(), tail.end());
             std::string expected_wrong = "DEFAULT-DECOY:";
@@ -187,7 +193,7 @@ namespace {
             }
             // 4. Legitimate Trojan client with coalesced payload -> proxied to real_echo, zero bytes lost.
             std::vector<std::uint8_t> good_wire(sizeof(trojan::Header));
-            good_wire.resize(trojan::encode_request(valid_key->view(), {trojan::Command::tcp, dest}, good_wire));
+            good_wire.resize(client->write(dest, good_wire));
             if (good_wire.empty()) { err = 24; co_return; }
             std::string_view payload = "VALID-TROJAN-COALESCED-PAYLOAD";
             good_wire.insert(good_wire.end(), payload.begin(), payload.end());
@@ -243,16 +249,47 @@ namespace {
 
         auto srv = relay::Server::create_shared(ctx);
         if (!srv) return 38;
-        std::array<std::string, 1> pass_files{pass_path.string()};
-        std::array<std::string, 1> names{"u1"};
-        std::array<std::pair<std::string, config::FallbackTarget>, 1> sni_map{{{"alt.example", {"127.0.0.1", alt_port}}}};
-        if (auto ok = (*srv)->prepare_shadowtls_inbound(
-                "127.0.0.1", def_port, "127.0.0.1", tgt_port, pass_files, names, true, sni_map, "all"); !ok) {
-            std::println("prepare_shadowtls_inbound failed: {}", ok.error());
+        config::PluginSpec listener{
+            .library = "builtin:shadowtls",
+            .structured_options = config::PluginSpec::parse_options(std::format(R"(
+authentication {{ user "u1" password-file="{}"; }}
+handshake host="127.0.0.1" port={}
+handshake-for-server-name "alt.example" host="127.0.0.1" port={}
+target host="127.0.0.1" port={}
+strict-tls13 #true
+wildcard-sni "all"
+)", pass_path.string(), def_port, alt_port, tgt_port)).value()
+        };
+        if (auto ok = (*srv)->set_plugin(listener); !ok) {
+            std::println("ShadowTLS inbound setup failed: {}", ok.error());
             return 39;
         }
-        auto stls_port = (*srv)->start(0, relay::Inbound::shadowtls, 1, false);
+        auto stls_port = (*srv)->start(0, relay::Inbound::plugin, 1, false);
         if (!stls_port) return 40;
+
+        // Use a host-driven client as well. The TLS transcript and application
+        // records pass through the public exchange role on both sides.
+        auto client = relay::Server::create_shared(ctx);
+        if (!client) return 58;
+        config::TcpProxyOutbound outbound{
+            .protocol = config::TcpProxyProtocol::plugin,
+            .tls = config::TcpProxyTls{.server_name = "alt.example", .ca_file = alt_cert.string(),
+                                       .fingerprint = config::TlsFingerprint::chrome},
+            .plugin = config::PluginSpec{.library = "builtin:shadowtls",
+                .structured_options = config::PluginSpec::parse_options(std::format(
+                    "authentication {{ password-file \"{}\"; }}\nstrict-tls13 #true\n", pass_path.string())).value()},
+            .host = "127.0.0.1",
+            .port = *stls_port
+        };
+        auto index = (*client)->add_tcp_proxy(outbound);
+        if (!index) {
+            std::println("ShadowTLS outbound setup failed: {}", index.error());
+            return 59;
+        }
+        if (!(*client)->set_indexed_routes({}, *index) || !(*client)->set_fixed_tcp_target("127.0.0.1", tgt_port))
+            return 60;
+        auto client_port = (*client)->start(0, relay::Inbound::fixed_tcp, 1);
+        if (!client_port) return 61;
 
         int def_hits = 0, alt_hits = 0;
         auto serve_cover = [](io::tcp_acceptor& acc, tls::ServerCredential const& cred, int count, int& hits) -> capy::task<> {
@@ -307,22 +344,16 @@ namespace {
             }
             // 2. Authenticated ShadowTLS v3 client with SNI "alt.example" -> cover_alt handshake + target echo.
             {
-                constexpr std::array<std::string_view, 1> alpn{"h2"};
-                auto prof = tls::ClientProfile::load("alt.example", alt_cert.string(), 0x001d, false, alpn);
-                if (!prof) { err = 45; co_return; }
                 io::tcp_socket cli(ctx);
-                if (cli.open(io::family::v4)) { err = 46; co_return; }
-                auto [ce] = co_await io::timeout(cli.connect(io::endpoint(io::ipv4_address::loopback(), *stls_port)), dl);
+                auto [ce] = co_await io::timeout(cli.connect(io::endpoint(io::ipv4_address::loopback(), *client_port)), dl);
                 if (ce) { err = 47; co_return; }
-                auto hs = co_await shadowtls::handshake_client(cli, *prof, tls::Fingerprint::chrome, "stls-sni-secret", dl, vtime, true);
-                if (!hs) { err = 48; co_return; }
-                shadowtls::VerifiedSocket<io::tcp_socket> vs(cli, std::move(hs->stream), std::move(hs->unread_wire));
-                std::string_view msg = "shadowtls-sni-ok";
-                if (!co_await vs.send(as_u8(msg), dl)) { err = 49; co_return; }
-                std::array<std::uint8_t, 64> rx{};
-                auto got = co_await vs.read(rx, dl);
-                if (!got || std::string_view(reinterpret_cast<char const*>(rx.data()), *got) != msg) { err = 50; co_return; }
-                (void)co_await vs.close_output(dl);
+                constexpr std::string_view msg = "shadowtls-sni-ok";
+                auto [we, sent] = co_await io::timeout(capy::write(cli, capy::const_buffer(msg.data(), msg.size())), dl);
+                if (we || sent != msg.size()) { err = 49; co_return; }
+                std::array<char, msg.size()> rx{};
+                auto [re, got] = co_await io::timeout(capy::read(cli, capy::mutable_buffer(rx.data(), rx.size())), dl);
+                if (re || got != msg.size() || std::string_view(rx.data(), got) != msg) { err = 50; co_return; }
+                (void)cli.shutdown(io::shutdown_send);
                 cli.close();
             }
             // 3. Plain TLS client with SSRF SNI "evil.local" under wildcard-sni "all" -> rejected & routed to cover_def.
@@ -345,6 +376,7 @@ namespace {
         capy::run_async(ctx.get_executor(), [] {}, [](std::exception_ptr) noexcept {})(serve_echo());
         capy::run_async(ctx.get_executor(), [&] { done = true; }, [&](std::exception_ptr) noexcept { err = 55; done = true; })(run_clients());
         for (int i = 0; i < 400 && !done; ++i) (void)ctx.run_for(std::chrono::milliseconds(10));
+        (*client)->stop();
         (*srv)->stop();
         if (!done) return 56;
         if (err) return err;
@@ -362,5 +394,5 @@ auto main() -> int {
         std::println("test_shadowtls_sni_routing failed with {}", r);
         return r;
     }
-    std::println("Wave 31E live Trojan fallback/ALPN decoy relay + ShadowTLS SNI/wildcard SSRF routing passed");
+    std::println("Trojan fallback, ALPN replay and ShadowTLS plugin SNI routing passed");
 }

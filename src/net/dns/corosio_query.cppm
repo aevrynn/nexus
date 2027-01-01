@@ -16,8 +16,6 @@ extern "C" void nexus_test_fakeip_dns_received();
 #endif
 
 namespace dns::detail {
-    auto prepare_dns_udp(corosio::udp_socket&,corosio::endpoint const&,
-        platform::SocketBinding const&) -> std::error_code;
     auto prepare_dns_tcp(corosio::tcp_socket&,corosio::endpoint const&,
         platform::SocketBinding const&) -> std::error_code;
 }
@@ -96,10 +94,15 @@ export namespace dns::detail {
             auto id=transaction_id.value_or(query.id);
             (*request)[0]=static_cast<std::uint8_t>(id>>8);(*request)[1]=static_cast<std::uint8_t>(id);
             auto open_error = !binding_ ? socket_.open(upstream.address().family()) :
-                binding_->protect_path.empty() ? prepare_dns_udp(socket_, upstream, *binding_) :
+                binding_->protect_path.empty() ? net::prepare_udp_socket(socket_, upstream, binding_, deadline) :
                 co_await net::prepare_protected_udp(socket_, upstream, *binding_, deadline);
             if (canceled_) { socket_.close(); co_return std::unexpected(UdpError::canceled); }
-            if (open_error) co_return std::unexpected(UdpError::transport);
+            if (open_error) {
+                if (open_error == std::errc::operation_canceled) co_return std::unexpected(UdpError::canceled);
+                if (open_error == std::errc::timed_out || dns_capy::is_timeout(open_error) ||
+                    std::chrono::steady_clock::now() >= deadline) co_return std::unexpected(UdpError::timeout);
+                co_return std::unexpected(UdpError::transport);
+            }
             auto finish = [this](UdpError error) -> std::expected<Response, UdpError> {
                 socket_.close(); return std::unexpected(error);
             };

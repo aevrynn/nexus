@@ -7,9 +7,7 @@ import net.udp_direct;
 import net.lazy_readers;
 import rules;
 import uot;
-import xudp;
-import xudp.client_sessions;
-import xudp.client_io;
+import net.packet_channel;
 import capy;
 import corosio;
 import sniff.udp_quic;
@@ -31,8 +29,8 @@ export namespace net::stream_datagrams {
         Tunnel* tunnel=nullptr;
         std::optional<Clock::time_point>* deadline=nullptr;
         bool const* closed=nullptr;
-        auto write(std::span<std::uint8_t const> bytes) -> capy::task<bool> {
-            // ClientIo commits its authorization immediately after write returns.
+        auto send(std::span<std::uint8_t const> bytes) -> capy::task<bool> {
+            // Packet authorization commits immediately after send returns.
             // Report a late successful transport write as failure before that commit.
             auto until=deadline && *deadline ? **deadline : Clock::time_point::max();
             if ((closed && *closed) || Clock::now()>=until) { cancel(); co_return false; }
@@ -62,8 +60,7 @@ export namespace net::stream_datagrams {
             std::size_t outbound = 1;
             Tunnel tunnel; UdpAuthorization authorization; DatagramFraming framing;
             MultiplexStream<Tunnel> stream;
-            std::unique_ptr<xudp::ClientIo<MultiplexStream<Tunnel>>> client;
-            std::uint16_t id=0;
+            std::unique_ptr<PacketChannel<MultiplexStream<Tunnel>>> client;
             bool ready=false,rotating=false,reader_active=false;
             capy::async_event readiness,reader_done,auth_wake;
             std::optional<Clock::time_point> active_deadline;
@@ -98,11 +95,11 @@ export namespace net::stream_datagrams {
             routed.for_each(w); fixed.for_each(w);
         }
         auto cancel() noexcept -> void {
-            readers.stop(); direct_wake.stop(); wake_all();
+            readers.stop(); direct_wake.stop(); direct.close(); wake_all();
             auto close=[](Slot& slot) noexcept { if (slot.client) slot.client->cancel(); else if (slot.tunnel) slot.tunnel->cancel(); slot.readiness.set(); };
             routed.for_each(close); fixed.for_each(close);
         }
-        ~Association() { cancel(); direct.close(); }
+        ~Association() { cancel(); }
     };
 
     template<class Session>
@@ -148,7 +145,7 @@ export namespace net::stream_datagrams {
         };
         if (evicted) {
             if (!co_await drain_reader()) co_return false;
-            slot.client.reset(); slot.tunnel={}; slot.id=0; slot.authorization={}; slot.rotating=false;
+            slot.client.reset(); slot.tunnel={}; slot.authorization={}; slot.rotating=false;
         }
         for (;;) {
             if(state.session.closed)co_return false;
@@ -166,13 +163,14 @@ export namespace net::stream_datagrams {
                 if (state.session.closed) co_return false;
                 if (expired()) {state.session.close();state.cancel();co_return false;}
                 if (connected!=decltype(connected)::connected) { state.session.close(); co_return false; }
-                if (transport.kind==PacketTransportKind::xudp) {
-                    slot.client=std::make_unique<xudp::ClientIo<std::remove_reference_t<decltype(slot.stream)>>>(slot.stream,1);
+                if (transport.kind==PacketTransportKind::channel) {
+                    slot.client = std::make_unique<PacketChannel<std::remove_reference_t<decltype(slot.stream)>>>(slot.stream, transport);
+                    if (!slot.client->active()) { state.session.close(); co_return false; }
                 } else {
                     slot.framing=transport.framing;
                     if (transport.needs_uot_request) {
                         auto request=uot::encode_request({false,peer_address(target)});
-                        if (!request || !co_await slot.stream.write(*request) || expired()) { state.session.close(); state.cancel(); co_return false; }
+                        if (!request || !co_await slot.stream.send(*request) || expired()) { state.session.close(); state.cancel(); co_return false; }
                     }
                 }
                 slot.rotating=false; slot.ready=true;
@@ -180,33 +178,22 @@ export namespace net::stream_datagrams {
                 slot.readiness.set();
             }
             if (slot.client) {
-                xudp::Address address; address.family=target.family==4 ? xudp::Family::ipv4 : xudp::Family::ipv6;
-                address.length=target.family==4 ? 4 : 16; address.port=target.port;
-                std::copy_n(target.address.begin(),address.length,address.bytes.begin());
-                bool sent=false;
-                if (slot.id) {
-                    auto result=co_await slot.client->send(slot.id,address,payload);
-                    if(expired()) {state.session.close();state.cancel();co_return false;}
-                    if (result) sent=true;
-                    else if (result.error()!=xudp::ClientIoError::session || slot.id) { state.session.close(); co_return false; }
-                }
+                auto sent = co_await slot.client->send(peer_address(target), payload);
+                if (expired()) { state.session.close(); state.cancel(); co_return false; }
                 if (!sent) {
-                    auto opened=co_await slot.client->open(address,payload);
-                    if(expired()) {state.session.close();state.cancel();co_return false;}
-                    if (!opened && opened.error()==xudp::ClientIoError::exhausted) {
-                        slot.rotating=true; slot.ready=false; slot.readiness.clear(); slot.client->cancel();
-                        if (!co_await drain_reader()) co_return false;
-                        slot.client.reset(); slot.tunnel={}; continue;
-                    }
-                    if (!opened) { state.session.close(); co_return false; }
-                    slot.id=*opened;
+                    if (sent.error() != PacketError::rotate) { state.session.close(); co_return false; }
+                    cancel_victim(slot);
+                    if (!co_await drain_reader()) co_return false;
+                    slot.client.reset();
+                    slot.tunnel = {};
+                    continue;
                 }
                 co_return !state.session.closed;
             }
             if (!encode_datagram_into(state.tx_frame,slot.framing,peer_address(target),payload)) co_return false;
             auto token=slot.authorization.begin(target);
             if (!token) co_return false;
-            auto sent=co_await slot.stream.write(state.tx_frame);
+            auto sent=co_await slot.stream.send(state.tx_frame);
             sent=sent && !state.session.closed && !expired();
             (void)slot.authorization.finish(*token,sent);
             slot.auth_wake.set();
@@ -303,7 +290,9 @@ export namespace net::stream_datagrams {
                     co_return PacketAction::done;
                 }
             } else {
-                auto sent=state.direct.send_selected(target,selected->target,payload,deadline);
+                auto sent=state.direct.needs_protection(selected->target)
+                    ? co_await state.direct.send_protected(state.context,target,selected->target,payload,deadline,state.session.closed)
+                    : state.direct.send_selected(target,selected->target,payload,deadline);
                 state.direct_wake.watch(state.direct.native_handles());
                 if (!sent) {
                     auto error=std::get_if<std::error_code>(&sent.error());
@@ -322,7 +311,7 @@ export namespace net::stream_datagrams {
                 if (choice) filter->routed(state.session,choice->idle_timeout_ms);
             }
             state.session.record_datagram_route(choice.has_value(),*selected);
-            state.session.count_traffic(true,payload.size(),proxy,selected->outbound);
+            count_datagram_delivery(state.session,true,payload.size(),proxy,selected->outbound);
             state.session.touched=Clock::now();
             co_return PacketAction::done;
         }

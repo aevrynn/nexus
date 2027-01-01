@@ -3,6 +3,7 @@
 import base64
 import json
 import os
+import re
 import socket
 import stat
 import subprocess
@@ -10,7 +11,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from e2e_harness import exact, free_port, line, listener_ports, nexus_process, process, reload_signal, tools_binary
+from e2e_harness import exact, free_port, line, listener_ports, make_cert, nexus_process, process, reload_signal, tools_binary
 
 
 def check_listener(port: int) -> None:
@@ -78,6 +79,15 @@ def test_check_and_host_override(nexus: str, root: Path, repo: Path) -> None:
         ex = ex_dir / name
         if not ex.exists():
             continue
+        if name == "ergonomic-client.kdl":
+            # Trusted checks now prepare both the VLESS plugin and TLS carrier.
+            uuid = root / "edge.uuid"
+            uuid.write_text("cca19796-8029-485e-a2b1-a9d75aae9d31\n")
+            uuid.chmod(0o600)
+            ca, _ = make_cert(root)
+            example = ex.read_text().replace("/etc/nexus/edge.uuid", str(uuid)).replace("/etc/nexus/ca.pem", str(ca))
+            ex = root / name
+            ex.write_text(example)
         rr = run_cli(nexus, "-D", str(ex_dir), "check", "--config", str(ex), "--host-override", str(empty_ov), "--print-merged")
         assert rr.returncode == 0, f"round-trip failed for {name}: {rr.stderr}"
         rt = root / f"rt-{name}"
@@ -250,6 +260,17 @@ def test_convert_nodes_json(nexus: str, root: Path) -> None:
     xhttp_kdl = by_tag["sub1-VLESS-XHTTP-Reality"]["kdl"]
     assert "reality {" in xhttp_kdl and 'transport "xhttp"' in xhttp_kdl, xhttp_kdl
 
+    # JSON previews intentionally contain placeholder paths. Only a trusted
+    # KDL conversion writes the credentials consumed by the local check.
+    converted = run_cli(tools_binary(nexus), "convert-config", "--from", "base64",
+                        "--secrets-dir", str(sec_dir), "--tag-prefix", "sub1-", "-", stdin_text=b64)
+    assert converted.returncode == 0, converted.stderr
+    def credential(match):
+        stem = match.group(1)
+        files = [file for file in sec_dir.iterdir() if file.name.startswith(stem + "-") and file.suffix == ".secret"]
+        assert len(files) == 1 and str(files[0]) in converted.stdout, stem
+        return str(files[0])
+
     for node in payload["nodes"]:
         assert node["tag"].startswith("sub1-"), node
         assert node["host"].startswith("198.51.100."), node
@@ -263,7 +284,7 @@ def test_convert_nodes_json(nexus: str, root: Path) -> None:
             'certificate { store "system"; }\n'
             'inbounds { inbound "in" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }\n'
             'outbounds {\noutbound "direct" type="direct"\n'
-            + node["kdl"]
+            + re.sub(r'/etc/nexus/secrets/([^/"]+)\.secret', credential, node["kdl"])
             + '}\n'
             + f'routing {{ final "{node["tag"]}"; }}\n'
         )

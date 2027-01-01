@@ -1,8 +1,8 @@
 <#
 .SYNOPSIS
 Packages Windows release archives with strict Standalone Core vs Desktop GUI separation:
-  1. nexus-<ver>-windows-amd64.zip         (PGO full nxd.exe + install-service.ps1 + C ABI header)
-  2. nexus-desktop-<ver>-windows-amd64.zip (nxui.exe + private nxd.exe + optional slint_cpp.dll / nexus-tun-helper.exe)
+  1. nexus-<ver>-windows-amd64.zip         (nxd.exe + protocol DLLs + install-service.ps1 + plugin SDK)
+  2. nexus-desktop-<ver>-windows-amd64.zip (nxui.exe + private nxd.exe + protocol DLLs + optional slint_cpp.dll / nexus-tun-helper.exe)
 #>
 param(
     [string]$CoreBinary = "",
@@ -21,6 +21,31 @@ New-Item -ItemType Directory -Force -Path $OutFull | Out-Null
 
 if (-not $CoreBinary) { throw "Provide -CoreBinary" }
 
+# Keep the offline packager independent of the build toolchain. The service
+# runs from the extracted directory, with its protocol DLLs next to nxd.exe.
+$Core = Get-Item -LiteralPath $CoreBinary
+if ($Core.PSIsContainer -or !$Core.Length) { throw "Invalid core binary $CoreBinary" }
+$Manifest = Join-Path $RepoRoot "packaging/protocol-modules.list"
+$Modules = @{}
+foreach ($line in Get-Content -LiteralPath $Manifest) {
+    if ($line -cnotmatch '^[a-z0-9]+( [a-z0-9-]+)+$') { throw "Invalid protocol manifest entry $line" }
+    $name, $platforms = $line -split ' '
+    if ($platforms -notcontains "windows") { continue }
+    $filename = "nxd-$name.dll"
+    if ($Modules.ContainsKey($filename)) { throw "Duplicate Windows module $filename" }
+    $dll = Get-Item -LiteralPath (Join-Path $Core.DirectoryName $filename)
+    if ($dll.PSIsContainer -or !$dll.Length) { throw "Invalid Windows module $filename" }
+    $Modules[$filename] = $dll
+}
+if (!$Modules.Count) { throw "No Windows modules selected in $Manifest" }
+
+function Copy-WindowsCore([string]$Directory) {
+    Copy-Item -LiteralPath $Core.FullName -Destination (Join-Path $Directory "nxd.exe")
+    foreach ($name in $Modules.Keys) {
+        Copy-Item -LiteralPath ($Modules[$name].FullName) -Destination (Join-Path $Directory $name)
+    }
+}
+
 function Write-ZipAndSha([string]$StageDir, [string]$ArchiveBaseName) {
     $ZipPath = Join-Path $OutFull "$ArchiveBaseName.zip"
     if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
@@ -30,36 +55,26 @@ function Write-ZipAndSha([string]$StageDir, [string]$ArchiveBaseName) {
     Write-Host "Packaged $ZipPath (sha256=$Hash)"
 }
 
-if ($CoreBinary) {
-    if (-not (Test-Path $CoreBinary -PathType Leaf)) { throw "nxd.exe not found at $CoreBinary" }
-    $PkgName = "nexus-$CleanVer-windows-amd64"
-    $StageRoot = Join-Path $RepoRoot "target/pkg-win/$PkgName"
-    if (Test-Path $StageRoot) { Remove-Item -Recurse -Force $StageRoot }
-    New-Item -ItemType Directory -Force -Path $StageRoot | Out-Null
+$PkgName = "nexus-$CleanVer-windows-amd64"
+$StageRoot = Join-Path $RepoRoot "target/pkg-win/$PkgName"
+if (Test-Path $StageRoot) { Remove-Item -Recurse -Force $StageRoot }
+New-Item -ItemType Directory -Force -Path $StageRoot | Out-Null
 
-    Copy-Item $CoreBinary (Join-Path $StageRoot "nxd.exe")
-    $HeaderFile = Join-Path $RepoRoot "include/nexus/core_c_api.h"
-    if (Test-Path $HeaderFile) {
-        $IncDir = Join-Path $StageRoot "include/nexus"
-        New-Item -ItemType Directory -Force -Path $IncDir | Out-Null
-        Copy-Item $HeaderFile (Join-Path $IncDir "core_c_api.h")
-        Copy-Item (Join-Path $RepoRoot "include/nexus/protocol_plugin.h") $IncDir
-        Copy-Item (Join-Path $RepoRoot "include/nexus/protocol_buffer.h") $IncDir
-        Copy-Item (Join-Path $RepoRoot "include/nexus/protocol_datagram.h") $IncDir
-        Copy-Item (Join-Path $RepoRoot "include/nexus/protocol_mux.h") $IncDir
-        Copy-Item (Join-Path $RepoRoot "include/nexus/protocol_filter.h") $IncDir
-        Copy-Item (Join-Path $RepoRoot "include/nexus/protocol_runtime.h") $IncDir
-    }
-    $SvcHelper = Join-Path $RepoRoot "packaging/windows/install-service.ps1"
-    if (Test-Path $SvcHelper) { Copy-Item $SvcHelper (Join-Path $StageRoot "install-service.ps1") }
-    $SampleCfg = Join-Path $RepoRoot "docs/configuration/examples/paired/client.kdl"
-    if (Test-Path $SampleCfg) { Copy-Item $SampleCfg (Join-Path $StageRoot "client.example.kdl") }
-    $Readme = Join-Path $RepoRoot "packaging/README.md"
-    if (Test-Path $Readme) { Copy-Item $Readme (Join-Path $StageRoot "README.md") }
-
-    Write-ZipAndSha $StageRoot $PkgName
-    Remove-Item -Recurse -Force $StageRoot
+Copy-WindowsCore $StageRoot
+$IncDir = Join-Path $StageRoot "include/nexus"
+New-Item -ItemType Directory -Force -Path $IncDir | Out-Null
+foreach ($pattern in "core_c_api.h", "protocol_*.h", "protocol_*.hpp", "*.cppm") {
+    Copy-Item -Path (Join-Path $RepoRoot "include/nexus/$pattern") -Destination $IncDir
 }
+$SvcHelper = Join-Path $RepoRoot "packaging/windows/install-service.ps1"
+Copy-Item -LiteralPath $SvcHelper -Destination (Join-Path $StageRoot "install-service.ps1")
+$SampleCfg = Join-Path $RepoRoot "docs/configuration/examples/paired/client.kdl"
+if (Test-Path $SampleCfg) { Copy-Item $SampleCfg (Join-Path $StageRoot "client.example.kdl") }
+$Readme = Join-Path $RepoRoot "packaging/README.md"
+if (Test-Path $Readme) { Copy-Item $Readme (Join-Path $StageRoot "README.md") }
+
+Write-ZipAndSha $StageRoot $PkgName
+Remove-Item -Recurse -Force $StageRoot
 
 if ($DesktopBinary) {
     if (-not (Test-Path $DesktopBinary -PathType Leaf)) { throw "nxui.exe not found at $DesktopBinary" }
@@ -70,7 +85,7 @@ if ($DesktopBinary) {
     New-Item -ItemType Directory -Force -Path $DStageRoot | Out-Null
 
     Copy-Item $DesktopBinary (Join-Path $DStageRoot "nxui.exe")
-    Copy-Item $CoreBinary (Join-Path $DStageRoot "nxd.exe")
+    Copy-WindowsCore $DStageRoot
 
     $DesktopDir = Split-Path -Parent (Resolve-Path $DesktopBinary).Path
     $ResolvedHelper = if ($TunHelperBinary) { $TunHelperBinary } else { Join-Path $DesktopDir "nexus-tun-helper.exe" }

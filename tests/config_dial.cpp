@@ -21,10 +21,7 @@ routing {{ final "{}"; }}
     }
     auto options(config::Config const& config,std::string_view protocol) -> config::TcpSocketOptions const& {
         if (protocol=="direct") return config.direct_tcp_options;
-        if (protocol=="vless") return config.vless_outbounds[0].config.effective_tcp_options();
-        if (protocol=="shadowsocks") return config.shadowsocks_outbounds[0].config.tcp_options;
-        if (protocol=="trojan") return config.trojan_outbounds[0].config.tcp_options;
-        return config.anytls_outbounds[0].config.connection.tcp_options;
+        return config.tcp_proxy_outbounds[0].config.tcp_options;
     }
 }
 
@@ -167,18 +164,18 @@ routing {
             !inherited->defaults.find_process || inherited->defaults.auto_detect_interface) return 41;
         if (inherited->direct_tcp_options.binding.interface_name() != "lo" ||
             inherited->direct_tcp_options.binding.routing_mark != 0x4242u) return 42;
-        auto const& entry_ob = inherited->shadowsocks_outbounds[0].config;
-        auto const& custom_ob = inherited->shadowsocks_outbounds[1].config;
-        auto const& ip_ob = inherited->shadowsocks_outbounds[2].config;
-        auto const& layered_ob = inherited->vless_outbounds[0].config;
+        auto const& entry_ob = inherited->tcp_proxy_outbounds[0].config;
+        auto const& custom_ob = inherited->tcp_proxy_outbounds[1].config;
+        auto const& ip_ob = inherited->tcp_proxy_outbounds[2].config;
+        auto const& layered_ob = inherited->tcp_proxy_outbounds[3].config;
         if (entry_ob.tcp_options.binding.interface_name() != "lo" || entry_ob.tcp_options.binding.routing_mark != 0x4242u ||
             entry_ob.bootstrap_resolver != "boot" || entry_ob.bootstrap_index != 0) return 43;
         if (custom_ob.tcp_options.binding.interface_name() != "eth1" || custom_ob.tcp_options.binding.routing_mark != 99u ||
             custom_ob.bootstrap_resolver != "alt" || custom_ob.bootstrap_index != 1) return 44;
         if (ip_ob.tcp_options.binding.interface_name() != "lo" || ip_ob.bootstrap_resolver.has_value() ||
             ip_ob.bootstrap_index.has_value()) return 45;
-        if (layered_ob.effective_tcp_options().configured() || layered_ob.bootstrap_resolver != "boot" ||
-            layered_ob.bootstrap_index != 0 || layered_ob.detour_index != 3) return 46;
+        if (layered_ob.tcp_options.configured() || layered_ob.bootstrap_resolver != "boot" ||
+            layered_ob.bootstrap_index != 0 || layered_ob.detour_index != config::configured_outbound_index(*inherited, "entry")) return 46;
 
         auto auto_hybrid = config::parse_kdl(R"(
 inbounds { inbound "in" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
@@ -204,7 +201,7 @@ routing {
         if (!auto_hybrid->direct_network || auto_hybrid->direct_network->strategy != platform::network::Strategy::hybrid ||
             !auto_hybrid->direct_tcp_options.binding.auto_detect_interface ||
             auto_hybrid->direct_tcp_options.binding.network_strategy != platform::network::Strategy::hybrid) return 49;
-        auto const& node_b = auto_hybrid->shadowsocks_outbounds[0].config.tcp_options.binding;
+        auto const& node_b = auto_hybrid->tcp_proxy_outbounds[0].config.tcp_options.binding;
         if (!node_b.auto_detect_interface || node_b.network_strategy != platform::network::Strategy::hybrid ||
             node_b.network_type != platform::network::Type::wifi) return 50;
 
@@ -319,8 +316,8 @@ routing { final "direct"; }
         if (l1.tcp_keepalive.has_value() || l1.tcp_keepalive_idle_s != 60u || l1.tcp_keepalive_interval_s != 15u ||
             l1.tcp_keepalive_count != 5u || l1.reuse_addr != false) return 62;
         if (multi->inbounds[2].listen.tcp_fast_open != false || multi->inbounds[2].listen.tcp_keepalive != false) return 63;
-        if (!multi->inbounds[3].shadowsocks || multi->inbounds[3].shadowsocks->listen.bind_interface != "lo" ||
-            multi->inbounds[3].shadowsocks->listen.udp_fragment != true) return 64;
+        if (!multi->inbounds[3].native_listener() || multi->inbounds[3].listen.bind_interface != "lo" ||
+            multi->inbounds[3].listen.udp_fragment != true) return 64;
         if (!multi->inbounds[4].fixed_udp || multi->inbounds[4].fixed_udp->idle_timeout_ms != 15000u ||
             multi->inbounds[4].fixed_udp->listen.udp_fragment != true) return 65;
         if (multi->inbounds[5].listen.routing_mark != 0x202u || multi->inbounds[5].listen.udp_fragment != false) return 66;

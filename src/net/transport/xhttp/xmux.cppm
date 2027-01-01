@@ -1,109 +1,61 @@
+module;
+#include "../../../../include/nexus/protocol_http_channel.h"
 export module xhttp.xmux;
 import std;
 import xhttp.config;
+import xhttp.wire;
 
 export namespace xhttp {
     class Mux {
     public:
-        using Clock=std::chrono::steady_clock;
+        using Clock = std::chrono::steady_clock;
         struct Ticket {
-            std::size_t slot;
+            std::uint16_t slot;
             std::uint64_t generation;
             auto operator==(Ticket const&) const -> bool = default;
+            auto native(this Ticket self) noexcept -> nx_channel_ticket { return {self.generation, self.slot}; }
         };
-        struct Selection {Ticket ticket;bool create;};
+        struct Selection { Ticket ticket; bool create; };
+        struct Status { bool idle, reclaimable; };
 
     private:
-        struct Connection {
-            Clock::time_point born={};
-            std::uint64_t generation=0;
-            std::uint32_t sessions=0,requests=0;
-            std::uint16_t active=0;
-            bool live=false,draining=false;
-        };
-        MuxLimits limits_;
-        std::vector<Connection> slots_;
-
-        [[nodiscard]] auto lookup(Ticket ticket) noexcept -> Connection* {
-            if (ticket.slot>=slots_.size()) return nullptr;
-            auto& item=slots_[ticket.slot];
-            return item.live && item.generation==ticket.generation ? &item : nullptr;
+        Wire const& api_;
+        std::uint16_t slots_;
+        std::unique_ptr<void, void (*)(void*)> pool_;
+        static auto ticks(Clock::time_point now) noexcept -> std::uint64_t {
+            return std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
         }
-        [[nodiscard]] auto aged(Connection const& item,Clock::time_point now) const noexcept -> bool {
-            auto lifetime=now-item.born;
-            return (limits_.lifetime_ms && lifetime>=std::chrono::milliseconds(limits_.lifetime_ms)) ||
-                (limits_.reusable_seconds && lifetime>=std::chrono::seconds(limits_.reusable_seconds));
-        }
-        auto refresh(Connection& item,Clock::time_point now) const noexcept -> void {
-            if (aged(item,now) || (limits_.requests && item.requests>=limits_.requests)) item.draining=true;
-        }
-        auto admit(std::size_t index,bool create) noexcept -> Selection {
-            auto& item=slots_[index];
-            ++item.active;
-            if (item.sessions<std::numeric_limits<std::uint32_t>::max()) ++item.sessions;
-            return {{index,item.generation},create};
+        auto update(this Mux& self, Ticket ticket, unsigned action, Clock::time_point now = {}) noexcept -> bool {
+            return !self.api_.update(self.pool_.get(), ticket.native(), ticks(now), action);
         }
 
     public:
-        explicit Mux(MuxLimits limits):limits_(limits),slots_(limits.valid() ? limits.connections : 0) {}
-        template<class Match>
-        auto acquire(Clock::time_point now,Match const& matches) noexcept -> std::optional<Selection> {
-            std::optional<std::size_t> best,empty;
-            for (std::size_t i=0;i<slots_.size();++i) {
-                auto& item=slots_[i];
-                if (!item.live) {
-                    if (!empty && item.generation!=std::numeric_limits<std::uint64_t>::max()) empty=i;
-                    continue;
-                }
-                refresh(item,now);
-                if (!item.draining && matches(i) && item.active<limits_.concurrency &&
-                    (!limits_.reuse_times || item.sessions<=limits_.reuse_times) &&
-                    (!best || item.active<slots_[*best].active)) best=i;
-            }
-            if (best) return admit(*best,false);
-            if (!empty) return {};
-            auto& item=slots_[*empty];
-            item=Connection{.born=now,.generation=item.generation+1,.live=true};
-            return admit(*empty,true);
+        Mux(MuxLimits limits, Wire const& api)
+            : api_(api), slots_(limits.connections),
+              pool_(api.create_pool(limits.policy, limits.concurrency),
+                    api.destroy_pool) {
+            if (!pool_) throw std::runtime_error("cannot create HTTP channel pool");
         }
-        auto acquire(Clock::time_point now) noexcept -> std::optional<Selection> {
-            return acquire(now,[](std::size_t) noexcept {return true;});
+        Mux(Mux const&) = delete;
+        auto operator=(Mux const&) -> Mux& = delete;
+        auto acquire(this Mux& self, Clock::time_point now, std::uint64_t eligible = ~std::uint64_t{})
+            noexcept -> std::optional<Selection> {
+            nx_channel_ticket t{};
+            int create = 0;
+            if (self.api_.acquire(self.pool_.get(), ticks(now), eligible, &t, &create) || t.slot >= self.slots_ ||
+                !t.generation || (!create && !(eligible & (std::uint64_t{1} << t.slot)))) return {};
+            return Selection{{t.slot, t.generation}, create != 0};
         }
-        auto idle(Ticket ticket) noexcept -> bool {
-            auto* item=lookup(ticket);
-            return item && !item->active;
+        auto inspect(this Mux& self, Ticket ticket, Clock::time_point now) noexcept -> Status {
+            auto flags = self.api_.status(self.pool_.get(), ticket.native(), ticks(now));
+            return {bool(flags & NX_CHANNEL_IDLE), bool(flags & NX_CHANNEL_RECLAIM)};
         }
-        auto request(Ticket ticket,Clock::time_point now) noexcept -> bool {
-            auto* item=lookup(ticket);
-            if (!item || !item->active) return false;
-            refresh(*item,now);
-            if (item->draining) return false;
-            if (item->requests<std::numeric_limits<std::uint32_t>::max()) ++item->requests;
-            return true;
+        auto idle(this Mux& self, Ticket ticket) noexcept -> bool { return self.inspect(ticket, {}).idle; }
+        auto request(this Mux& self, Ticket ticket, Clock::time_point now) noexcept -> bool {
+            return self.update(ticket, NX_CHANNEL_USE, now);
         }
-        auto release(Ticket ticket) noexcept -> bool {
-            auto* item=lookup(ticket);
-            if (!item || !item->active) return false;
-            --item->active;
-            return true;
-        }
-        auto retire(Ticket ticket) noexcept -> bool {
-            auto* item=lookup(ticket);
-            if (!item) return false;
-            item->draining=true;
-            return true;
-        }
-        [[nodiscard]] auto reclaimable(Ticket ticket,Clock::time_point now) noexcept -> bool {
-            auto* item=lookup(ticket);
-            if (!item) return false;
-            refresh(*item,now);
-            return !item->active && (item->draining || (limits_.reuse_times && item->sessions>limits_.reuse_times));
-        }
-        auto remove(Ticket ticket) noexcept -> bool {
-            auto* item=lookup(ticket);
-            if (!item || item->active) return false;
-            item->live=false;
-            return true;
-        }
+        auto release(this Mux& self, Ticket ticket) noexcept -> bool { return self.update(ticket, NX_CHANNEL_RELEASE); }
+        auto retire(this Mux& self, Ticket ticket) noexcept -> bool { return self.update(ticket, NX_CHANNEL_RETIRE); }
+        auto remove(this Mux& self, Ticket ticket) noexcept -> bool { return self.update(ticket, NX_CHANNEL_REMOVE); }
     };
 }

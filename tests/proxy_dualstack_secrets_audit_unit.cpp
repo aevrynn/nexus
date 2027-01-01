@@ -16,6 +16,7 @@ import cli.route_files;
 import config;
 import dns.message;
 import relay;
+import relay.plugin;
 import relay.principal_limits;
 import rulefile;
 
@@ -170,8 +171,8 @@ namespace {
         auto srv = relay::Server::create();
         check(bool(rf) && bool(dt) && bool(srv), "prepare socks host");
         if (!rf || !dt || !srv) return nullptr;
-        std::shared_ptr<relay::SnellReplayRegistry> snell; relay::PrincipalRegistry principals;
-        auto noop_ss = [](std::span<std::uint8_t const>, std::span<relay::ShadowsocksUserKey const>) {};
+        relay::plugin::Resources snell; relay::PrincipalRegistry principals;
+        auto noop_ss = [](std::unique_ptr<relay::ListenerKeys>) {};
         auto ok = cli::run_detail::configure_listener(**srv, h->cfg, h->cfg.inbounds[0], *dt, *rf, snell, noop_ss, principals);
         check(bool(ok), ok ? "configure_listener" : ok.error());
         if (!ok) return nullptr;
@@ -207,9 +208,9 @@ namespace {
         check(bool(ro1), ro1 ? "R6-1: prepare_readonly v1" : ro1.error());
         if (!ro1) return;
         auto p1 = config::parse_kdl(ro1->expanded_kdl);
-        check(bool(p1) && p1->trojan_outbounds.size() == 1, "R6-1: parsed v1");
-        if (!p1 || p1->trojan_outbounds.empty()) return;
-        fs::path sec1 = p1->trojan_outbounds[0].config.password_file;
+        check(bool(p1) && p1->tcp_proxy_outbounds.size() == 1, "R6-1: parsed v1");
+        if (!p1 || p1->tcp_proxy_outbounds.empty()) return;
+        fs::path sec1 = p1->tcp_proxy_outbounds[0].config.plugin->host->password_file;
         check(!fs::exists(sec1), "R6-1: prepare_readonly writes zero secrets before persist_secrets");
         auto flushed1 = ro1->persist_secrets();
         check(bool(flushed1), flushed1 ? "R6-1: persist_secrets v1 ok" : flushed1.error());
@@ -221,9 +222,9 @@ namespace {
         check(bool(ro2), "R6-1: prepare_readonly v2");
         if (!ro2) return;
         auto p2 = config::parse_kdl(ro2->expanded_kdl);
-        check(bool(p2) && p2->trojan_outbounds.size() == 1, "R6-1: parsed v2");
-        if (!p2 || p2->trojan_outbounds.empty()) return;
-        fs::path sec2 = p2->trojan_outbounds[0].config.password_file;
+        check(bool(p2) && p2->tcp_proxy_outbounds.size() == 1, "R6-1: parsed v2");
+        if (!p2 || p2->tcp_proxy_outbounds.empty()) return;
+        fs::path sec2 = p2->tcp_proxy_outbounds[0].config.plugin->host->password_file;
         check(sec2 != sec1 && !fs::exists(sec2), "R6-1: rotated v2 path absent before persist_secrets");
         {
             auto exported = publish_provider(raw, cfg_p.string());
@@ -421,11 +422,11 @@ routing {{ final "direct"; }}
         write_text(sub1, many);
         auto bulk = publish_provider(make_raw(false), cfg_p.string());
         auto p_bulk = bulk ? config::parse_kdl(bulk->expanded_kdl) : std::unexpected(std::string("none"));
-        check(bool(p_bulk) && p_bulk->trojan_outbounds.size() == 64, "R6-5: 64-node subscription parsed");
-        if (p_bulk && p_bulk->trojan_outbounds.size() == 64) {
+        check(bool(p_bulk) && p_bulk->tcp_proxy_outbounds.size() == 64, "R6-5: 64-node subscription parsed");
+        if (p_bulk && p_bulk->tcp_proxy_outbounds.size() == 64) {
             bool all_ok = true;
             for (int i = 0; i < 64; ++i)
-                if (rulefile::read_regular_file(p_bulk->trojan_outbounds[i].config.password_file) != std::format("secret-pass-{}", i)) all_ok = false;
+                if (rulefile::read_regular_file(p_bulk->tcp_proxy_outbounds[i].config.plugin->host->password_file) != std::format("secret-pass-{}", i)) all_ok = false;
             check(all_ok, "R6-5: all 64 materialized secrets match exact content");
         }
     }

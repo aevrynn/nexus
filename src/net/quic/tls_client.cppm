@@ -1,6 +1,7 @@
 export module quic.tls_client;
 import std;
 import crypto;
+import functional;
 import quic.packet_keys;
 import quic.tls_common;
 import quic.ech_client;
@@ -14,6 +15,57 @@ import tls.hello_config;
 import tls.post_handshake;
 import tls.server_credential;
 import ngtcp2;
+
+namespace quic::detail {
+    // Finished needs one synchronous policy operation in each direction.
+    // Share the two TLS routines across ticket types and cache owners while
+    // keeping the actual secrets and state transitions in the original policy.
+    template<class Result>
+    struct ServerFinishedRecovery {
+        static constexpr bool enabled = true;
+        functional::function_ref<Result(tls::Secret&&, crypto::Hash)> retain_master;
+
+        [[nodiscard, gnu::noinline]] auto verify(this ServerFinishedRecovery& self,
+            tls::RawClientFlight& flight, std::span<std::uint8_t const> wire) {
+            return flight.server_finished(wire, self);
+        }
+    };
+
+    template<class... Recovery>
+    [[nodiscard]] auto verify_server_finished(tls::RawClientFlight& flight,
+        std::span<std::uint8_t const> wire, Recovery&... recovery) {
+        if constexpr (tls::RecoveryPolicy<Recovery...>::enabled) {
+            auto retain = [&](tls::Secret&& master, crypto::Hash hash) {
+                return tls::recovery_policy(recovery...).retain_master(std::move(master), hash);
+            };
+            using Result = std::invoke_result_t<decltype(retain)&, tls::Secret&&, crypto::Hash>;
+            ServerFinishedRecovery<Result> policy{retain};
+            return policy.verify(flight, wire);
+        } else return flight.server_finished(wire, recovery...);
+    }
+
+    template<class Result>
+    struct ClientFinishedRecovery {
+        static constexpr bool enabled = true;
+        functional::function_ref<Result(std::span<std::uint8_t const>)> client_finished;
+
+        [[nodiscard, gnu::noinline]] auto encode(this ClientFinishedRecovery& self, tls::RawClientFlight& flight) {
+            return flight.client_finished(self);
+        }
+    };
+
+    template<class... Recovery>
+    [[nodiscard]] auto encode_client_finished(tls::RawClientFlight& flight, Recovery&... recovery) {
+        if constexpr (tls::RecoveryPolicy<Recovery...>::enabled) {
+            auto derive = [&](std::span<std::uint8_t const> transcript) {
+                return tls::recovery_policy(recovery...).client_finished(transcript);
+            };
+            using Result = std::invoke_result_t<decltype(derive)&, std::span<std::uint8_t const>>;
+            ClientFinishedRecovery<Result> policy{derive};
+            return policy.encode(flight);
+        } else return flight.client_finished(recovery...);
+    }
+}
 
 export namespace quic {
     // CertificatePolicy is a direct concrete member; it authenticates the
@@ -41,7 +93,7 @@ export namespace quic {
         std::uint16_t cipher_suite_=0;
         std::uint8_t expected_message_=8,last_alert_=0;
         auto alpn() const noexcept -> std::span<std::uint8_t const> { return {reinterpret_cast<std::uint8_t const*>(alpn_.data()),alpn_.size()}; }
-        template<class Connection,class... Recovery> auto fail(Connection& connection,std::uint8_t alert,int code=ngtcp2::err_crypto,Recovery&... recovery) noexcept -> int {
+        template<class Connection,class... Recovery> [[gnu::cold, gnu::noinline]] auto fail(Connection& connection,std::uint8_t alert,int code=ngtcp2::err_crypto,Recovery&... recovery) noexcept -> int {
             last_alert_=alert; connection.tls_alert(alert); cancel(recovery...); return code;
         }
         template<class Connection,class... Recovery> auto initial_message(Connection& connection,std::uint8_t type,std::span<std::uint8_t const> wire,Recovery&... recovery) -> int {
@@ -80,13 +132,11 @@ export namespace quic {
                     }
                 }
                 auto outbound=received->outbound;
-                std::vector<std::uint8_t> outer;
                 if (ech_) {
                     auto sealed=ech_->seal(exchange_->current_hello(),true);
                     if (!sealed) return fail(connection,80,ngtcp2::err_crypto,recovery...);
-                    outer=std::move(*sealed);
-                    ech_outer_retry_=outer;
-                    outbound=outer;
+                    ech_outer_retry_=std::move(*sealed);
+                    outbound=ech_outer_retry_;
                 }
                 auto error=connection.submit_crypto(NGTCP2_ENCRYPTION_LEVEL_INITIAL,outbound);
                 if (error) return fail(connection,80,error,recovery...);
@@ -102,6 +152,25 @@ export namespace quic {
             if (error) return fail(connection,80,error,recovery...);
             cipher_suite_=keys->cipher_suite;
             flight_.emplace(std::move(*raw)); exchange_.reset(); state_=State::flight; return 0;
+        }
+        // Peer verification depends only on the certificate policy. Keep
+        // it outside the connection and ticket cache specializations.
+        [[gnu::noinline]] auto verify_certificate(std::span<std::uint8_t const> wire) {
+            if constexpr (requires(CertificatePolicy const& p) { { p.verification_time() } -> std::convertible_to<std::int64_t>; }) {
+                flight_->set_verification_time(static_cast<std::int64_t>(policy_.verification_time()));
+            } else {
+                flight_->set_verification_time(std::chrono::duration_cast<std::chrono::seconds>(
+                    std::chrono::system_clock::now().time_since_epoch()).count());
+            }
+            if constexpr (requires(CertificatePolicy const& p,std::span<std::span<std::uint8_t const> const> c,std::string_view n) { p.verify_outer_dns(c,n); }) {
+                if (ech_rejected_) {
+                    auto outer_policy=[this](std::span<std::span<std::uint8_t const> const> chain) {
+                        return policy_.verify_outer_dns(chain,ech_public_name_);
+                    };
+                    return flight_->certificate_with(wire,outer_policy,tls::ServerCredential::max_certificate_list_size+4);
+                }
+            }
+            return flight_->certificate_with(wire,policy_,tls::ServerCredential::max_certificate_list_size+4);
         }
         template<class Connection,class... Recovery> auto flight_message(Connection& connection,std::uint8_t type,std::span<std::uint8_t const> wire,Recovery&... recovery) -> int {
             using Resumption=tls::RecoveryPolicy<Recovery...>;
@@ -130,23 +199,7 @@ export namespace quic {
                 return 0;
             }
             if (type==11 || compressed) {
-                if constexpr (requires(CertificatePolicy const& p) { { p.verification_time() } -> std::convertible_to<std::int64_t>; }) {
-                    flight_->set_verification_time(static_cast<std::int64_t>(policy_.verification_time()));
-                } else {
-                    flight_->set_verification_time(std::chrono::duration_cast<std::chrono::seconds>(
-                        std::chrono::system_clock::now().time_since_epoch()).count());
-                }
-                auto result=[&] {
-                    if constexpr (requires(CertificatePolicy const& p,std::span<std::span<std::uint8_t const> const> c,std::string_view n) { p.verify_outer_dns(c,n); }) {
-                        if (ech_rejected_) {
-                            auto outer_policy=[this](std::span<std::span<std::uint8_t const> const> chain) {
-                                return policy_.verify_outer_dns(chain,ech_public_name_);
-                            };
-                            return flight_->certificate_with(wire,outer_policy,tls::ServerCredential::max_certificate_list_size+4);
-                        }
-                    }
-                    return flight_->certificate_with(wire,policy_,tls::ServerCredential::max_certificate_list_size+4);
-                }();
+                auto result=verify_certificate(wire);
                 if (!result) return fail(connection,result.error().alert,ngtcp2::err_crypto,recovery...);
                 expected_message_=15; return 0;
             }
@@ -155,12 +208,14 @@ export namespace quic {
                 if (!result) return fail(connection,result.error().alert,ngtcp2::err_crypto,recovery...);
                 expected_message_=20; return 0;
             }
-            auto secrets=flight_->server_finished(wire,recovery...); if (!secrets) return fail(connection,secrets.error().alert,ngtcp2::err_crypto,recovery...);
+            auto secrets=detail::verify_server_finished(*flight_,wire,recovery...);
+            if (!secrets) return fail(connection,secrets.error().alert,ngtcp2::err_crypto,recovery...);
             if (ech_rejected_) {
                 ech_retry_authenticated_=true;
                 return fail(connection,121,ngtcp2::err_crypto,recovery...);
             }
-            auto finished=flight_->client_finished(recovery...); if (!finished) return fail(connection,finished.error().alert,ngtcp2::err_crypto,recovery...);
+            auto finished=detail::encode_client_finished(*flight_,recovery...);
+            if (!finished) return fail(connection,finished.error().alert,ngtcp2::err_crypto,recovery...);
             auto suite=tls_packet_suite(secrets->cipher_suite); if (!suite) return fail(connection,47,ngtcp2::err_crypto,recovery...);
             auto error=connection.submit_crypto(NGTCP2_ENCRYPTION_LEVEL_HANDSHAKE,*finished);
             if (!error) error=connection.install_secret(NGTCP2_ENCRYPTION_LEVEL_1RTT,false,*suite,secrets->server.view());
@@ -231,13 +286,12 @@ export namespace quic {
                 auto decoder=tls::HandshakeDecoder::create(65535); if (!decoder) return fail(connection,80,ngtcp2::err_crypto,recovery...);
                 exchange_.emplace(std::move(*exchange)); decoder_.emplace(std::move(*decoder));
                 auto outbound=exchange_->initial();
-                std::vector<std::uint8_t> outer;
                 if (ech_) {
                     auto sealed=ech_->seal(exchange_->first_hello());
                     if (!sealed) return fail(connection,80,ngtcp2::err_crypto,recovery...);
-                    outer=std::move(*sealed);
-                    ech_outer_first_=outer;
-                    outbound=outer;
+                    // submit_crypto copies from the transcript owner's buffer.
+                    ech_outer_first_=std::move(*sealed);
+                    outbound=ech_outer_first_;
                 }
                 if constexpr(tls::EarlyDataPolicy<Resumption>) {
                     auto& policy=tls::recovery_policy(recovery...);

@@ -2,9 +2,7 @@ export module net.packet_stream_socket;
 import std;
 import net.datagram_frame;
 import uot;
-import xudp;
-import xudp.client_io;
-import xudp.client_sessions;
+import net.packet_channel;
 import capy;
 import corosio;
 
@@ -41,7 +39,7 @@ export namespace net {
             std::size_t begin=0,end=0;
             Framed(DatagramFraming framing,ProxyAddress const& target):decoder(framing,target) {}
         };
-        using Multiplexed=xudp::PacketChannel<Stream>;
+        using Multiplexed=PacketChannel<Stream>;
         // The two codecs are mutually exclusive. Each uses its own input
         // buffer and keeps incomplete frames until the following receive.
         std::variant<std::monostate,Framed,Multiplexed> channel_;
@@ -56,17 +54,6 @@ export namespace net {
         auto send_request(std::span<std::uint8_t const> bytes) -> capy::task<capy::results<>> {
             auto sent=co_await stream_->send(bytes);
             co_return capy::results<>{sent ? std::error_code{} : failure(std::errc::io_error)};
-        }
-        static auto xaddress(Endpoint const& peer) noexcept -> xudp::Address {
-            xudp::Address result;result.port=peer.port();
-            if(peer.is_v6()) {
-                result.family=xudp::Family::ipv6;result.length=16;
-                std::ranges::copy(peer.address().to_v6().to_bytes(),result.bytes.begin());
-            } else {
-                result.family=xudp::Family::ipv4;result.length=4;
-                std::ranges::copy(peer.address().to_v4().to_bytes(),result.bytes.begin());
-            }
-            return result;
         }
         template<class Address>
         static auto endpoint(Address const& address) noexcept -> std::optional<Endpoint> {
@@ -98,7 +85,10 @@ export namespace net {
             local_=peer.is_v6() ? Endpoint(corosio::ipv6_address{},0) : Endpoint(corosio::ipv4_address{},0);
             if constexpr (Roaming) fixed_=fixed_peer || (transport.kind==PacketTransportKind::framed && transport.framing.connected);
             if(transport.kind==PacketTransportKind::framed)channel_.template emplace<Framed>(transport.framing,target_);
-            else if(transport.kind==PacketTransportKind::xudp)channel_.template emplace<Multiplexed>(stream);
+            else if (transport.kind == PacketTransportKind::channel) {
+                auto& channel = channel_.template emplace<Multiplexed>(stream, transport);
+                if (!channel.active()) { stream_ = nullptr; return false; }
+            }
             else {stream_=nullptr;return false;}
             return true;
         }
@@ -134,7 +124,7 @@ export namespace net {
             writing_=true;struct Active{bool& value;~Active(){value=false;}} active{writing_};Guard guard{*this};
             auto bytes=std::span(static_cast<std::uint8_t const*>(buffer.data()),buffer.size());
             if(auto* mux=std::get_if<Multiplexed>(&channel_)) {
-                if(!co_await mux->send(xaddress(destination),bytes) || closed_)
+                if(!co_await mux->send(packet_peer_address(destination),bytes) || closed_)
                     co_return capy::results<std::size_t>{failure(std::errc::io_error),0};
             } else {
                 auto& output=std::get<Framed>(channel_).output;
@@ -175,7 +165,7 @@ export namespace net {
                 auto event=co_await mux->read();
                 if(event && !closed_) {
                     if(fixed_peer())co_return deliver(peer_,event->payload);
-                    if(auto peer=endpoint(*event->address))co_return deliver(*peer,event->payload);
+                    if(auto peer=endpoint(event->address))co_return deliver(*peer,event->payload);
                 }
             } else {
                 auto& framed=std::get<Framed>(channel_);

@@ -39,7 +39,7 @@
 
 加载 KDL/BEVE → 校验版本、引用与能力 → 编译不可变规则和索引 → 比较语义/预算 → 原子发布整份 snapshot。失败保留旧代并回报错误；新请求一次性获取单个代次，不能把旧规则与新索引混用。存量连接按既定策略持有创建时的决策与 snapshot，除非显式提供可取消的重评估机制；控制面状态显示已提交 generation，而不是只报告“开始加载”。
 
-当前生产实现基于 `utility::atomic_shared_ptr` 发布不可变路由代次，并由每个 worker 维护本地 `WorkerRoutePin`（`src/relay/routing_context.cpp`）以 aliasing `std::shared_ptr<RouteSnapshot const>` 承载同 worker 并发会话的引用计数，消除跨核引用计数缓存行争用（详见[并发与多线程架构](concurrency.md#4-热路径无锁与分片原语)）；旧代快照在最后一个存量会话与挂起协程排空后自动回收。
+当前生产实现基于 `utility::atomic_shared_ptr` 发布不可变路由代次，并由每个 worker 维护本地 `WorkerRoutePin`（`src/relay/routing/routing_context.cpp`）以 aliasing `std::shared_ptr<RouteSnapshot const>` 承载同 worker 并发会话的引用计数，消除跨核引用计数缓存行争用（详见[并发与多线程架构](concurrency.md#4-热路径无锁与分片原语)）；旧代快照在最后一个存量会话与挂起协程排空后自动回收。
 
 出站 selector 与运行期路由模式（`RuntimeRouteMode`）拥有独立的原子状态：`RuntimeRouteMode` 在 `select`、健康选路与热重载（含在线 TUN 重载）期间保持单一共享指针（仅全量监听器换代时新建代次）并同步挂载至 `endpoint_server`，跨模式切换/重启保留显式 `global-outbound`，在活动模式或全局出站变更时自动清空 DNS 与反查缓存；在启用 `hijack-dns` 的 `global`/`direct` 模式下，规则级 `route-options`、直连整形、地址/端口覆写、`sniff_override_destination` 与非劫持超时严格隔离，绝不泄漏到 `global`/`direct` 流量。配置代次发布时核验选择对象与成员仍有效，明确已建立连接是否保持原出口。规则快照与 selector 更新的线性化范围要定义，不能暗示所有控制面与网络配置一次全局原子提交。
 

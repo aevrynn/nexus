@@ -26,6 +26,17 @@ proxies:
     auto const& proxy = parsed->proxies.front();
     if (proxy.naive_protocol != "h3" || proxy.naive_stream_window != 131072 ||
         proxy.naive_connection_window != 2097152) return 7;
+    auto secret = [](std::string_view, std::string_view value) -> std::expected<std::string, std::string> {
+        if (value != "example") return std::unexpected("unexpected secret");
+        return "/run/nexus/provider-password";
+    };
+    auto generated = provider::emit_outbound_kdl(proxy, secret, "/etc/nexus/ca.pem");
+    if (!generated || !generated->contains(R"(protocol "h3")") ||
+        !generated->contains("stream-receive-window 131072") ||
+        !generated->contains("connection-receive-window 2097152") ||
+        !generated->contains(R"(password-file="/run/nexus/provider-password")") ||
+        generated->contains(R"("example")")) return 9;
+    if (provider::emit_outbound_kdl(nodes.front(), secret, "/etc/nexus/ca.pem")) return 10;
     for (auto bad : {
         R"("network":"udp")", R"("quic":1)", R"("quic_session_receive_window":"1MB")",
         R"("stream_receive_window":"128KB")", R"("stream_receive_window":"32KB","connection_receive_window":"2MB")",

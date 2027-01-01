@@ -273,7 +273,7 @@ class WorkspaceCoordinatorTest {
                 dataDir = storage.dataDir,
                 socketPaths = sockets,
                 db = editDb,
-                supervisor = org.nexus.android.bridge.core.CoreProcessSupervisor(stubCtx, nativeLibDirOverride = dir),
+                supervisor = org.nexus.android.bridge.core.CoreProcessSupervisor(stubCtx),
                 controlClient = org.nexus.android.bridge.ipc.NexusControlClient(sockets.controlSocket.absolutePath),
                 storagePaths = storage,
             )

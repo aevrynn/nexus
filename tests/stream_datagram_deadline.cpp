@@ -1,17 +1,21 @@
 import std;
-import net.stream_datagrams;
 import net.datagram_frame;
+import net.packet_channel;
+import plugin.vless.wire;
+import plugin.vless.datagram;
+import plugin.vless.association;
+import net.stream_datagrams;
 import net.udp_direct;
+import platform.socket_options;
 import net.udp_domain_cache;
 import rules;
-import xudp;
-import xudp.client_io;
 import capy;
 import corosio;
+#include "protocol/xudp_fixture.hpp"
 
 namespace n=net;
 namespace d=net::stream_datagrams;
-namespace x=xudp;
+namespace x=xudp_fixture;
 namespace io = ::corosio;
 using namespace std::chrono_literals;
 
@@ -51,14 +55,14 @@ struct State {
 auto write_xudp(State& state) -> capy::task<capy::results<>> {
     auto* pointer=&state.tunnel;
     d::MultiplexStream<Tunnel*> stream{&pointer,&state.slot.active_deadline,&state.session.closed};
-    x::ClientIo<decltype(stream)> client(stream,1);
+    net::PacketChannel client(stream, x::transport());
     std::vector<std::uint8_t> payload(128,0x5a);
     state.payload_live=true;
     struct Guard {bool& live;~Guard(){live=false;}} guard{state.payload_live};
     x::Address target{x::Family::ipv4,{127,0,0,1},4,443};
     state.slot.active_deadline=d::Clock::now()+10ms;
     state.timeout_wake.set();
-    auto sent=co_await client.open(target,payload);
+    auto sent=co_await client.send(target,payload);
     // A transport success after expiry must not become a committed XUDP ID.
     state.write_failed=!sent;
     state.writer_done=true;
@@ -155,8 +159,27 @@ auto expired_direct() -> bool {
     if(!error || *error!=std::errc::timed_out)return false;
     std::array<std::uint8_t,32> bytes{};
     auto empty=origin.receive(bytes);if(!empty || *empty)return false;
-    if(!direct.send(target,*endpoint,data,nullptr,{},d::Clock::now()+1s))return false;
+    // Rejection must release the pending authorization before retrying on
+    // the same owner. Neither failed attempt may reach the loopback target.
+    platform::SocketBinding binding;
+    binding.protect_path="/dev/null/nexus-protect";
+    n::UdpDirect protected_direct(*policy,&binding);
     auto ctx=io::make_io_context(false);
+    bool closed=false, rolled_back=false;
+    auto rejected=[&]() -> capy::task<> {
+        for (int attempt=0;attempt!=2;++attempt) {
+            if (!protected_direct.needs_protection(*endpoint)) co_return;
+            auto result=co_await protected_direct.send_protected(ctx,target,*endpoint,data,d::Clock::now()+1s,closed);
+            if (result || !std::holds_alternative<std::error_code>(result.error())) co_return;
+        }
+        rolled_back=true;
+    };
+    capy::run_async(ctx.get_executor())(rejected());
+    ctx.run();
+    empty=origin.receive(bytes);
+    if (!rolled_back || !empty || *empty) return false;
+    ctx.restart();
+    if(!direct.send(target,*endpoint,data,nullptr,{},d::Clock::now()+1s))return false;
     d::DirectSocketWait ready(ctx);
     ready.watch({origin.native_handle(),-1});
     auto receive=[&]() -> capy::task<bool> {

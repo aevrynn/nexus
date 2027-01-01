@@ -12,7 +12,7 @@ import org.nexus.android.bridge.ignoreFailure
 
 /**
  * Filesystem AF_UNIX SCM_RIGHTS server handing the VpnService TUN descriptor
- * to the child libnxp.so process (because fork/exec strips inherited FDs > 2).
+ * to the child libnxd.so process (because fork/exec strips inherited FDs > 2).
  */
 class TunFdSocketServer(
     private val socketPath: File,

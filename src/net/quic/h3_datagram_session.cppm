@@ -138,6 +138,8 @@ export namespace quic {
             }
             if (http3_.bind(ids[0], ids[1], ids[2])) return err_callback_failure;
             handshake_ = true;
+            if constexpr (requires { hooks_.handshake_ready(peer->max_datagram_frame_size); })
+                if (hooks_.handshake_ready(peer->max_datagram_frame_size)) return err_callback_failure;
             signal();
             return 0;
         }
@@ -260,6 +262,14 @@ export namespace quic {
         auto read_data(Http3&, std::int64_t id, std::span<nghttp3::nghttp3_vec> output, std::uint32_t& flags, void* state) -> nghttp3::nghttp3_ssize {
             if constexpr (requires { hooks_.read_data(id, output, flags, state); }) return hooks_.read_data(id, output, flags, state);
             else return hooks_.read_data(id, output, flags);
+        }
+        [[nodiscard]] auto datagram_limit(this Http3DatagramSession& self, std::uint64_t stream,
+                                          bool require_ack = false) noexcept -> std::size_t {
+            if (!self.datagrams_ || !self.transport_ || !self.transport_->active()) return 0;
+            auto path = ngtcp2::ngtcp2_conn_get_path_max_tx_udp_payload_size2(self.transport_->native());
+            if (path <= 64) return 0;
+            return self.datagrams_->datagram_limit(stream, self.hooks_.stream_state(stream),
+                std::min(path - 64, self.hooks_.datagram_budget()), require_ack);
         }
         auto datagram_fits(std::uint64_t stream, std::size_t size) -> bool {
             if (!datagrams_ || !transport_ || !transport_->active()) return false;

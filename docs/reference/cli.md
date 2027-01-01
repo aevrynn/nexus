@@ -306,6 +306,9 @@ Shadowsocks URI 使用 `ss://<userinfo>@<host>:<port>`。可单独对用户信�
 
 **sing-box JSON 迁移**
 
+- Snell 出站需要数字 `version`（4 或 6）和非空的 `psk`。可提供 `userkey` 和布尔值 `reuse`。不要用 `password`、`user` 或 `user_key` 代替。v4 用 `obfs_mode` 选择 `none`、`http` 或 `tls`，后两种可指定 `obfs_host`。v6 用 `mode` 选择 `default`、`unshaped` 或 `unsafe-raw`。转换时拒绝混用两种版本的选项。Clash 和分享链接中的 Snell v5 客户端按 v4 出站处理。
+- Snell 的 `network` 可填字符串或数组。默认允许 TCP 和 UDP，`"tcp"` 会生成 `udp #false`。仅 UDP 的出站无法转换。订阅刷新和工作区编辑会保留用户密钥、连接复用及 UDP 设置。
+- Hysteria 2 支持 Salamander 混淆。转换器会报告无法表示的混淆方式和启用的 Mimic 设置。混合订阅可以跳过这些节点并继续导入其余节点。请核对警告和最终选中的出站。
 - WireGuard 使用顶层 `endpoints`。字符串出站名选择第一个对端。使用 `{"tag":"wg","peer":"east"}` 选取带 `tag` 的额外对端。导入器只为实际引用的额外对端生成目标，拒绝重复标签、旧 `allowed_ips` 和无法拆分的共享监听端口或系统接口。需要保留来源前缀限制时直接使用[原生 WireGuard 配置](../configuration/endpoints.md)。
 - Naive 使用 `quic: true` 开启 HTTP/3。需要设置接收窗口时同时提供 `stream_receive_window` 和 `connection_receive_window`，范围为 64 KiB 到 64 MiB，流窗口不大于连接窗口。可使用整数字节数或带单位的字符串，如 `"128KB"`、`"2MB"`。移除 `network` 和 `quic_session_receive_window`。
 - 省略 `route.final` 或留空时，完整导入和转换采用首个声明的出站。首个出站被过滤或无法转换时会报错。仅包含 `direct` 和 `block` 的配置也可转换。默认出站指向 `block` 时，转换器在路由末尾添加无条件拦截规则。
@@ -499,8 +502,8 @@ nxc tools udp-probe --kind <ntp|dns|stun> [--target <host:port|ip:port>] [--sock
 | 环境变量 | 适用范围 | 默认值与行为说明 |
 | --- | --- | --- |
 | `NEXUS_IO_BACKEND` | Linux（编译启用 `io-uring` 特性时） | 可选值：`auto`（默认）、`io_uring`（或 `uring`）、`epoll`。设为 `auto` 或未设置时，内核在启动阶段执行一次轻量内核探测（`io_uring_setup`）：内核支持且未被 seccomp 拦截时自动启用 `io_uring`；遇到 `ENOSYS`/`EPERM`/`EACCES`/`EINVAL`（如 Docker 默认 seccomp 配置或旧内核）时**无缝静默回退至 `epoll`**，无需切换二进制或重新编译。可通过 `nxd version --json` 中的 `backend` 字段确认实际生效值。 |
-| `NEXUS_NO_WORKER_AFFINITY` | Linux（TCP 多 worker 模式，以及单/多 worker QUIC 宿主） | 默认未设置（混合架构 CPU 自动启用 P-Core 优先亲和性调度；注意 `TuicHost` / `Hysteria2Host` 即使在 `workers 1` 下也会启动独立 worker 线程并调用亲和性绑定）。设为 `1` 或 `true` 时禁用 Linux 混合架构（Intel P-Core / ARM big.LITTLE）自动 worker 亲和性约束，保留操作系统默认调度策略。详见[并发与多线程架构](../architecture/concurrency.md#3-linux-混合架构-cpu-p-core-优先亲和性调度)。 |
-| `NEXUS_WORKER_PIN_STRICT` | Linux（TCP 多 worker 模式，以及单/多 worker QUIC 宿主） | 默认未设置（默认将 worker 线程掩码限定至全部可用 P-Core 与继承亲和性的交集，避免多实例单核冲突；`TuicHost` / `Hysteria2Host` 在 `workers 1` 下同样生效）。设为 `1` 时启用严格 1 对 1 单核绑定：按物理核首线程优先顺序（先全部物理核首线程、再 SMT 兄弟线程）结合进程 PID 加盐轮转分配核心；当 `NEXUS_NO_WORKER_AFFINITY` 生效、非异构拓扑或 `workers` 超出可用 P-Core 数时自动跳过。 |
+| `NEXUS_NO_WORKER_AFFINITY` | Linux（TCP 多 worker 模式，以及单/多 worker QUIC 宿主） | 默认未设置（混合架构 CPU 自动启用 P-Core 优先亲和性调度；注意 TUIC 和 Hysteria 2 共用的 `relay::quic_app::Host` 即使在 `workers 1` 下也会启动独立 worker 线程并调用亲和性绑定）。设为 `1` 或 `true` 时禁用 Linux 混合架构（Intel P-Core / ARM big.LITTLE）自动 worker 亲和性约束，保留操作系统默认调度策略。详见[并发与多线程架构](../architecture/concurrency.md#3-linux-混合架构-cpu-p-core-优先亲和性调度)。 |
+| `NEXUS_WORKER_PIN_STRICT` | Linux（TCP 多 worker 模式，以及单/多 worker QUIC 宿主） | 默认未设置（默认将 worker 线程掩码限定至全部可用 P-Core 与继承亲和性的交集，避免多实例单核冲突；TUIC 和 Hysteria 2 共用的 `relay::quic_app::Host` 在 `workers 1` 下同样生效）。设为 `1` 时启用严格 1 对 1 单核绑定：按物理核首线程优先顺序（先全部物理核首线程、再 SMT 兄弟线程）结合进程 PID 加盐轮转分配核心；当 `NEXUS_NO_WORKER_AFFINITY` 生效、非异构拓扑或 `workers` 超出可用 P-Core 数时自动跳过。 |
 | `SSL_CERT_FILE` / `SSL_CERT_DIR` | 全局 TLS 客户端 | 指定自定义系统根证书 PEM 文件或证书目录（`SSL_CERT_DIR` 仅 Unix）的**绝对路径**，供内置证书信任缓存加载。 |
 | `HOME` | POSIX 上的 `service install --user` | 用于解析用户态服务单元安装路径（如 `~/.config/systemd/user` 或 `~/Library/LaunchAgents`）。 |
 | `NEXUS_TUN_FD_SOCK` | 平台集成（内部） | 供上层宿主（如移动端/沙箱桥接）向内核传递预创建 TUN 文件描述符的内部控制 socket 路径。 |

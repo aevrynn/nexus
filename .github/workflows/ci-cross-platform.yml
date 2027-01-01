@@ -58,6 +58,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
+          python3 scripts/generate-protocol-manifest.py --check
           python3 tests/ci_changes_test.py
           python3 tests/bench_protocols_test.py
           python3 tests/pgo_profiles_test.py
@@ -100,10 +101,10 @@ jobs:
               return "$rc"
             fi
           }
-          forbid_rg -n '^export[[:space:]]+module[[:space:]]+(nexus|thirdparty)\.' src/ 3rdparty/modules/ tests/
-          forbid_rg -n '\bimport\s+(nexus|thirdparty)\.' src/ 3rdparty/modules/ tests/ --glob '!*.patch' --glob '!**/build.mcpp'
+          forbid_rg -n '^export[[:space:]]+module[[:space:]]+(nexus|thirdparty)\.' src/ plugins/ 3rdparty/modules/ tests/
+          forbid_rg -n '\bimport\s+(nexus|thirdparty)\.' src/ plugins/ 3rdparty/modules/ tests/ --glob '!*.patch' --glob '!**/build.mcpp'
           build_rc=0
-          build_hits="$(rg -n '\bimport\s+(nexus|thirdparty)\.' src/ 3rdparty/modules/ tests/ --glob '**/build.mcpp')" || build_rc=$?
+          build_hits="$(rg -n '\bimport\s+(nexus|thirdparty)\.' src/ plugins/ 3rdparty/modules/ tests/ --glob '**/build.mcpp')" || build_rc=$?
           if [[ "$build_rc" -ne 0 && "$build_rc" -ne 1 ]]; then
             echo "FAIL: rg errored (exit $build_rc) scanning build.mcpp imports" >&2
             exit "$build_rc"
@@ -115,15 +116,15 @@ jobs:
               exit 1
             fi
           fi
-          forbid_rg -n '\bnex::|namespace nex\b|nexus_(ngtcp2|nghttp3|boringssl)_abi' src/ 3rdparty/modules/ tests/ scripts/
-          forbid_rg -n 'nexus\.compat|compat_callable' src/ 3rdparty/modules/ tests/ mcpp/ scripts/ mcpp.toml
+          forbid_rg -n '\bnex::|namespace nex\b|nexus_(ngtcp2|nghttp3|boringssl)_abi' src/ plugins/ 3rdparty/modules/ tests/ scripts/
+          forbid_rg -n 'nexus\.compat|compat_callable' src/ plugins/ 3rdparty/modules/ tests/ mcpp/ scripts/ mcpp.toml
           forbid_rg -n '/home/yk' docs/ README.md mcpp/ scripts/ packaging/ android/ apple/ desktop/ web/src/ web/README.md
           forbid_rg -n 'file:///' docs/ README.md mcpp/ scripts/ packaging/ android/ apple/ desktop/ web/src/ web/README.md --glob '!desktop/tests/workspace_sync_test.cpp'
           forbid_rg -n '/(home|work)/' mcpp.lock mcpp/*/mcpp.lock desktop/mcpp.lock
-          forbid_rg -n '^\s*#\s*(if|ifdef|ifndef|elif).*\b(__linux__|_WIN32|WIN32|_WIN64|__APPLE__|__FreeBSD__|__ANDROID__|__unix__|__MACH__|TARGET_OS_)\b' src/ desktop/src/
-          forbid_rg -n '^\s*(struct|class)\s+Impl\b' src/ desktop/src/
+          forbid_rg -n '^\s*#\s*(if|ifdef|ifndef|elif).*\b(__linux__|_WIN32|WIN32|_WIN64|__APPLE__|__FreeBSD__|__ANDROID__|__unix__|__MACH__|TARGET_OS_)\b' src/ plugins/ desktop/src/
+          forbid_rg -n '^\s*(struct|class)\s+Impl\b' src/ plugins/ desktop/src/
           forbid_rg -n 'namespace\s*=\s*"nexus"' 3rdparty/mcpp-index/
-          forbid_rg -n '\bcompat\.(zlib|brotli|zstd)\b' mcpp.toml src/ mcpp/ 3rdparty/ desktop/
+          forbid_rg -n '\bcompat\.(zlib|brotli|zstd)\b' mcpp.toml src/ plugins/ mcpp/ 3rdparty/ desktop/
       - name: Commit message convention audit
         run: |
           if [[ "${{ github.event_name }}" == "pull_request" ]]; then
@@ -157,17 +158,17 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-android
       - name: Build the Bionic VPN client for arm64-v8a
-        run: bash scripts/build-android-core.sh dist-android-core/nxp-arm64
+        run: bash scripts/build-android-core.sh dist-android-core/nxd-arm64
       - name: Run Android unit and screenshot tests and assemble debug APK
         working-directory: android
         env:
-          NEXUS_CORE_BIN: ${{ github.workspace }}/dist-android-core/nxp-arm64
+          NEXUS_CORE_BIN: ${{ github.workspace }}/dist-android-core/nxd-arm64
         run: >-
           ./gradlew :core-bridge:testDebugUnitTest :app:testDebugUnitTest
           :app:testDebugScreenshotTestDefaultTestSuite :app:assembleDebug --no-daemon
-      - name: Verify the packaged forwarding executable
+      - name: Verify the packaged forwarding executable and modules
         run: |
-          unzip -p android/app/build/outputs/apk/debug/app-debug.apk lib/arm64-v8a/libnxp.so | cmp dist-android-core/nxp-arm64 -
+          python3 tests/android_protocol_modules.py android/app/build/outputs/apk/debug/app-debug.apk dist-android-core/nxd-arm64
       - uses: actions/upload-artifact@v7
         if: success()
         with:
@@ -212,7 +213,7 @@ jobs:
             ${{ env.MCPP_HOME }}/build-cache
             desktop/target
             mcpp/windows-x64/target
-          key: desktop-win-build-v2-${{ env.SIDECAR_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ hashFiles('mcpp.toml', 'mcpp.lock', 'mcpp/windows-x64/mcpp.toml', '3rdparty/**', 'src/**', 'desktop/mcpp.toml', 'desktop/mcpp.lock', 'desktop/build.mcpp', 'desktop/sqlite3/**', 'desktop/slint-plugin/**', 'desktop/src/**', 'desktop/ui/**', 'desktop/tests/**') }}
+          key: desktop-win-build-v2-${{ env.SIDECAR_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ hashFiles('mcpp.toml', 'mcpp.lock', 'mcpp/windows-x64/mcpp.toml', '3rdparty/**', 'src/**', 'plugins/**', 'include/nexus/**', 'packaging/protocol-modules.list', 'scripts/build-protocol-modules.py', 'scripts/protocol_toolchain.py', 'scripts/build-core-pgo.ps1', 'desktop/mcpp.toml', 'desktop/mcpp.lock', 'desktop/build.mcpp', 'desktop/sqlite3/**', 'desktop/slint-plugin/**', 'desktop/src/**', 'desktop/ui/**', 'desktop/tests/**') }}
           restore-keys: |
             desktop-win-build-v2-${{ env.SIDECAR_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-
       - uses: ./.github/actions/setup-slint-windows
@@ -235,8 +236,9 @@ jobs:
           call "%VCVARS%" x64 || exit /b 1
           mcpp --version || exit /b 1
           if "${{ needs.audit.outputs.windows_core }}" == "true" (
+            pwsh -NoProfile -File scripts\build-core-pgo.ps1 -BuildProfile %SIDECAR_PROFILE% -Out dist-win\nxd.exe || exit /b 1
+            python tests\windows_protocol_modules.py dist-win\nxd.exe || exit /b 1
             pushd mcpp\windows-x64 || exit /b 1
-            mcpp build --profile %SIDECAR_PROFILE% --strict nxd || exit /b 1
             mcpp clean --stale || exit /b 1
             popd || exit /b 1
           )
@@ -411,7 +413,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: dist-glibc/
-          key: glibc-x86_64-v3-nxd-${{ steps.inputs.outputs.digest }}-${{ hashFiles('packaging/linux-modules.list') }}
+          key: glibc-x86_64-v3-nxd-${{ steps.inputs.outputs.digest }}-${{ hashFiles('packaging/protocol-modules.list') }}
       - name: Install pinned mcpp & validate xpkg descriptors
         if: steps.binary.outputs.cache-hit != 'true'
         uses: ./.github/actions/setup-mcpp
@@ -434,7 +436,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.mcpp/build-cache
-          key: glibc-build-v3-nxd-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ hashFiles('mcpp.toml', 'mcpp.lock', 'mcpp/linux-glibc/mcpp.*', 'scripts/*linux-glibc*.sh', '3rdparty/**', 'src/**') }}
+          key: glibc-build-v3-nxd-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ hashFiles('mcpp.toml', 'mcpp.lock', 'mcpp/linux-glibc/mcpp.*', 'scripts/*linux-glibc*.sh', 'scripts/build-protocol-modules.py', 'scripts/protocol_toolchain.py', 'scripts/remove-build-rpath.cmake', 'scripts/package-linux-files.sh', 'packaging/protocol-modules.list', '3rdparty/**', 'include/nexus/**', 'src/**', 'plugins/**') }}
           restore-keys: |
             glibc-build-v3-nxd-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-
       - name: Build glibc binary
@@ -462,24 +464,52 @@ jobs:
       NEXUS_TOOLS_BIN: ${{ github.workspace }}/dist-glibc/nxc
     needs: [linux-glibc-build]
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-mcpp
+      - name: Restore the C++26 compiler and pinned plugin sources
+        id: sdk-inputs
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.mcpp/registry
+            ~/.mcpp/cache
+            ~/.mcpp/indices
+            mcpp/linux-glibc/.mcpp
+          key: glibc-mcpp-v${{ env.MCPP_VER }}-${{ hashFiles('mcpp.lock', 'mcpp/linux-glibc/mcpp.*', 'scripts/*linux-glibc*.sh', '3rdparty/mcpp-index/**/*.lua', '3rdparty/patches/**') }}
+          restore-keys: |
+            glibc-mcpp-v${{ env.MCPP_VER }}-
+      - name: Resolve SDK inputs if the runtime outlived its compiler cache
+        if: steps.sdk-inputs.outputs.cache-hit != 'true'
+        working-directory: mcpp/linux-glibc
+        run: |
+          mcpp --locked build --configure-only --profile release --target x86_64-linux-gnu \
+            --strict --features split-tools,protocol-modules,io-uring nxd nxc
       - uses: actions/download-artifact@v8
         with:
           pattern: glibc-build-*
           merge-multiple: true
           path: dist-glibc
-      - name: Verify the service, tools and client digests
+      - name: Verify the service, tools and protocol module digests
         working-directory: dist-glibc
         run: |
           sha256sum -c nxd.sha256
           chmod +x nxd nxc
+      - name: Prepare SDK loopback peers
+        run: |
+          if ! dpkg-query -W -f='${db:Status-Status}\n' libsodium23 openssh-server | grep -xc installed | grep -qx 2; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends libsodium23 openssh-server
+          fi
       - name: Verify runtime io_uring -> epoll fallback (NEXUS_IO_BACKEND=epoll)
         run: |
           dist-glibc/nxd --version --json | grep -q '"io-uring"'
           NEXUS_IO_BACKEND=epoll dist-glibc/nxd --version --json | tee /dev/stderr | grep -q '"backend":"epoll"'
           python3 tests/runtime_entry.py dist-glibc/nxd --tools "$NEXUS_TOOLS_BIN"
+          NEXUS_IO_BACKEND=epoll python3 tests/standalone_tools.py "$NEXUS_TOOLS_BIN" --layout both
+          NEXUS_IO_BACKEND=epoll NEXUS_BIN="$PWD/dist-glibc/nxd" python3 tests/vless_pq_finalmask_e2e.py
+          NEXUS_IO_BACKEND=epoll python3 tests/udp_protect_e2e.py dist-glibc/nxd
           NEXUS_IO_BACKEND=epoll python3 tests/protocol_plugin_e2e.py dist-glibc/nxd
           NEXUS_IO_BACKEND=epoll python3 tests/plugin_sdk.py --require-modules dist-glibc/nxd
           NEXUS_IO_BACKEND=epoll python3 tests/config_boundary_cli_e2e.py dist-glibc/nxd
@@ -517,7 +547,7 @@ jobs:
             source "$GITHUB_WORKSPACE/scripts/package-linux-files.sh"
             for program in nxd nxc; do
               modules=()
-              if [[ "$program" != nxc ]]; then linux_module_files "$program" modules; fi
+              linux_module_files "$program" modules
               stat -Lc '%n %s' "$program" "${modules[@]}" | awk '
                 NR == 1 { name = $1; exe = $2; next }
                 { modules += $2 }
@@ -619,10 +649,18 @@ jobs:
           python3 tests/tcp_tls_ech_e2e.py "$NEXUS_BIN"
           python3 tests/naive_h2_h3_connect_udp_e2e.py --nexus "$NEXUS_BIN"
           python3 tests/log_ring_drain_tls_fragment_e2e.py
-      - name: Install isolated TUN and WireGuard test dependencies
+      - name: Install isolated TUN, OpenVPN, OpenConnect and WireGuard test dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq dbus-daemon python3-gi gir1.2-glib-2.0 wireguard-tools
+          sudo apt-get install -y -qq dbus-daemon python3-gi gir1.2-glib-2.0 wireguard-tools openvpn iproute2 iputils-ping
+          # Extract the peer without starting a service on the runner's network.
+          mkdir -p "$RUNNER_TEMP/ocserv"
+          (cd "$RUNNER_TEMP/ocserv" && apt-get download ocserv && dpkg-deb -x ocserv_*.deb .)
+          sudo apt-get satisfy -y -qq --no-install-recommends "$(dpkg-deb -f "$RUNNER_TEMP"/ocserv/ocserv_*.deb Depends)"
+      - name: Check TCP and UDP with OpenVPN as client and server
+        run: sudo env NEXUS_IO_BACKEND=epoll python3 tests/interop_openvpn.py "$NEXUS_BIN"
+      - name: Check OpenConnect authentication and CSTP traffic with ocserv
+        run: sudo env NEXUS_IO_BACKEND=epoll NEXUS_OCSERV_PREFIX="$RUNNER_TEMP/ocserv/usr" python3 tests/interop_openconnect.py "$NEXUS_BIN"
       - name: Check dual-stack TUN and strict routing in isolated namespaces
         run: sudo env NEXUS_IO_BACKEND=epoll NEXUS_TOOLS_BIN="$NEXUS_TOOLS_BIN" PATH="$RUNNER_TEMP/peers:/usr/sbin:/usr/bin:/sbin:/bin" python3 tests/tun_inbound_e2e.py "$NEXUS_BIN"
       - name: Check multi-peer WireGuard with the Linux kernel
@@ -835,6 +873,7 @@ jobs:
           cmp dist-glibc/nxd /usr/lib/nexus-desktop/nxd
           source scripts/package-linux-files.sh
           compare_linux_modules dist-glibc nxd /usr/lib/nexus
+          compare_linux_modules dist-glibc nxc /usr/lib/nexus-tools
           compare_linux_modules dist-glibc nxd /usr/lib/nexus-desktop
           python3 tests/runtime_entry.py /usr/bin/nxd --tools /usr/bin/nxc
           NEXUS_IO_BACKEND=epoll /usr/bin/nxd --version --json | grep -q '"backend":"epoll"'
@@ -844,13 +883,10 @@ jobs:
           test -f /usr/lib/systemd/system/nxd.service
           test -f /usr/lib/systemd/system/nxd@.service
           test -f /usr/lib/systemd/system/nxc-acme.service
-          test -f /usr/include/nexus/core_c_api.h
-          test -f /usr/include/nexus/protocol_plugin.h
-          test -f /usr/include/nexus/protocol_buffer.h
-          test -f /usr/include/nexus/protocol_datagram.h
-          test -f /usr/include/nexus/protocol_mux.h
-          test -f /usr/include/nexus/protocol_filter.h
-          test -f /usr/include/nexus/protocol_runtime.h
+          linux_plugin_sdk_files sdk_files
+          for source in "${sdk_files[@]}"; do
+            cmp "$source" "/usr/include/nexus/${source##*/}"
+          done
           test -f /usr/share/applications/nexus-desktop.desktop
           cmp desktop/ui/icons/nexus-prism.svg /usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg
           if pacman -Ql nexus-desktop | grep -E 'systemd|\.service$|/usr/bin/(nxd|nxc)$'; then
@@ -954,7 +990,7 @@ jobs:
             target/.build
             !target/.build/*/bin
             target/fuzz-corpus
-          key: quality-build-v3-${{ matrix.check }}-${{ matrix.check == 'tidy' && 'ci' || env.NEXUS_FUZZ_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ hashFiles('mcpp.toml', 'mcpp.lock', 'mcpp/pgo-plugin/**', 'src/**', 'tests/fuzz/**') }}
+          key: quality-build-v3-${{ matrix.check }}-${{ matrix.check == 'tidy' && 'ci' || env.NEXUS_FUZZ_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ hashFiles('mcpp.toml', 'mcpp.lock', 'mcpp/pgo-plugin/**', 'src/**', 'plugins/**', 'include/nexus/**', 'tests/fuzz/**') }}
           restore-keys: |
             quality-build-v3-${{ matrix.check }}-${{ matrix.check == 'tidy' && 'ci' || env.NEXUS_FUZZ_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-
       - name: Run full-workspace libFuzzer + ASan/UBSan/LSan seeded smoke campaign

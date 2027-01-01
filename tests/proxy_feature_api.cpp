@@ -1,60 +1,65 @@
 import std;
 import relay;
+import config;
+import relay.module_loader;
+import platform.os_fs;
+#include "support/stream_credentials.hpp"
 
 auto main() -> int {
     auto server = relay::Server::create();
     if (!server) return 1;
 
-    // The public API exists in each configuration. A disabled protocol
-    // reports that fact; an enabled one reaches its normal validation.
-    auto invalid_exchange = static_cast<relay::TlsKeyExchange>(-1);
-    auto vless = (*server)->add_vless("127.0.0.1", 443, "", "localhost", "", invalid_exchange);
-    if (vless) return 2;
-#if defined(NEXUS_ENABLE_VLESS) || defined(MCPP_FEATURE_VLESS)
-    if (vless.error() != "invalid TLS key exchange") return 3;
-    constexpr auto vless_start_error = std::errc::invalid_argument;
-#else
-    if (vless.error() != "VLESS outbound is not yet available in this build") return 4;
-    constexpr auto vless_start_error = std::errc::operation_not_supported;
-#endif
-    auto vless_start = (*server)->start(0, relay::Inbound::vless);
-    if (vless_start || vless_start.error() != vless_start_error) return 5;
+    using Traffic = relay::TrafficProtocol;
+    using Protocol = config::TcpProxyProtocol;
+    // Distinguish an unavailable module from a malformed configuration. A
+    // failed admission must leave this same server available for later use.
+    auto invalid_setup = [&](std::string const& library) {
+        config::PluginSpec spec{.library=library};
+        auto descriptor = relay::plugin_descriptor(library, {}, 0);
+        config::TcpProxyOutbound proxy{.protocol=Protocol::plugin,
+            .tls=config::TcpProxyTls{.server_name="localhost"}, .plugin=spec, .host="127.0.0.1", .port=443};
+        auto invalid = (*server)->add_tcp_proxy(proxy);
+        if (invalid || invalid.error().empty() || (!descriptor && invalid.error() != descriptor.error())) return false;
+        auto admission = (*server)->prepare_admission(spec, {}, Traffic::plugin, Traffic::plugin_udp, nullptr);
+        if (admission || admission.error().empty()) return false;
+        auto started = (*server)->start(0, relay::Inbound::admission);
+        auto expected = admission.error() == "TLS stream admission is unavailable in this build"
+            ? std::errc::operation_not_supported : std::errc::invalid_argument;
+        return !started && started.error() == expected;
+    };
+    if (!invalid_setup("builtin:vless")) return 2;
+    if (!invalid_setup("builtin:trojan")) return 45;
+    if (!invalid_setup("builtin:anytls")) return 50;
+    config::TcpProxyOutbound malformed_tls{.protocol=Protocol::http_connect,
+        .tls=config::TcpProxyTls{.server_name="localhost", .key_exchange=static_cast<config::TlsKeyExchange>(-1)},
+        .host="127.0.0.1", .port=443};
+    auto exchange = (*server)->add_tcp_proxy(malformed_tls);
+    if (exchange || exchange.error() != "invalid TLS key exchange") return 3;
 
-    auto shadowsocks = (*server)->add_shadowsocks("", 0, {});
-    if (shadowsocks) return 6;
-#if defined(NEXUS_ENABLE_SS2022) || defined(MCPP_FEATURE_SS2022)
-    if (shadowsocks.error() != "invalid Shadowsocks 2022 server or key") return 7;
-    constexpr auto ss_start_error = std::errc::invalid_argument;
+    config::PluginSpec spec{.library="builtin:shadowsocks", .options="2022-blake3-aes-128-gcm"};
+    auto invalid = (*server)->add_tcp_proxy({.protocol=Protocol::plugin, .plugin=spec});
+    if (invalid || invalid.error() != "invalid TCP proxy outbound options") return 6;
+    auto bad_key = (*server)->prepare_keyed_inbound(spec, {}, Traffic::shadowsocks, Traffic::shadowsocks_uot);
+    if (bad_key || bad_key.error().empty()) return 7;
+    auto ss_start = (*server)->start(0, relay::Inbound::plugin);
+    if (ss_start || ss_start.error() != std::errc::invalid_argument) return 9;
+#ifdef MCPP_FEATURE_SS2022
+    stream_test::Credential key("AAAAAAAAAAAAAAAAAAAAAA==");
+    spec.host.emplace().key_files.push_back(key.path.string());
+    auto add_stream = [&](relay::Server& target, std::uint16_t port, std::optional<std::size_t> bootstrap = {},
+                          relay::TcpSocketOptions options = {}) {
+        return target.add_tcp_proxy({.protocol=Protocol::plugin, .udp=true, .plugin=spec, .host="127.0.0.1",
+            .port=port, .bootstrap_index=bootstrap, .tcp_options=options});
+    };
+    auto listener = relay::Server::create();
+    if (!listener || !(*listener)->prepare_keyed_inbound(spec, {}, Traffic::shadowsocks, Traffic::shadowsocks_uot))
+        return 8;
+    if ((*listener)->prepare_keyed_inbound(spec, {}, Traffic::shadowsocks, Traffic::shadowsocks_uot)) return 4;
 #else
-    if (shadowsocks.error() != "Shadowsocks 2022 outbound is not available in this build") return 8;
-    constexpr auto ss_start_error = std::errc::operation_not_supported;
+    auto builtin = relay::plugin_descriptor(spec.library, {}, 0);
+    auto missing = (*server)->add_tcp_proxy({.protocol=Protocol::plugin, .plugin=spec, .host="127.0.0.1", .port=443});
+    if (missing || missing.error().empty() || (!builtin && missing.error() != builtin.error())) return 8;
 #endif
-    auto ss_start = (*server)->start(0, relay::Inbound::shadowsocks);
-    if (ss_start || ss_start.error() != ss_start_error) return 9;
-    auto trojan=(*server)->add_trojan("127.0.0.1",443,"","localhost","",invalid_exchange);
-    if (trojan) return 45;
-#if defined(NEXUS_ENABLE_TROJAN) || defined(MCPP_FEATURE_TROJAN)
-    if (trojan.error()!="invalid TLS key exchange") return 46;
-    constexpr auto trojan_start_error=std::errc::invalid_argument;
-#else
-    if (trojan.error()!="Trojan outbound is not available in this build") return 47;
-    constexpr auto trojan_start_error=std::errc::operation_not_supported;
-#endif
-    auto trojan_start=(*server)->start(0,relay::Inbound::trojan);
-    if (trojan_start || trojan_start.error()!=trojan_start_error) return 48;
-    if ((*server)->prepare_trojan_inbound("","",{})) return 49;
-    auto anytls=(*server)->add_anytls("127.0.0.1",443,"","localhost","",invalid_exchange);
-    if (anytls) return 50;
-#if defined(NEXUS_ENABLE_ANYTLS) || defined(MCPP_FEATURE_ANYTLS)
-    if (anytls.error()!="invalid TLS key exchange") return 51;
-    constexpr auto anytls_start_error=std::errc::invalid_argument;
-#else
-    if (anytls.error()!="AnyTLS outbound is not available in this build") return 52;
-    constexpr auto anytls_start_error=std::errc::operation_not_supported;
-#endif
-    auto anytls_start=(*server)->start(0,relay::Inbound::anytls);
-    if (anytls_start || anytls_start.error()!=anytls_start_error) return 53;
-    if ((*server)->prepare_anytls_inbound("","",{})) return 54;
 
     // Several DNS nodes can share a prerequisite; a rejected replacement must
     // leave the previous routing configuration usable.
@@ -106,9 +111,8 @@ auto main() -> int {
     if (!(*server)->set_direct_tcp_options(tcp)) return 24;
     std::array invalid_detour{relay::OutboundDetour{2,0}};
     if ((*server)->set_outbound_detours(invalid_detour)) return 16;
-#if defined(NEXUS_ENABLE_SS2022) || defined(MCPP_FEATURE_SS2022)
-    std::array<std::uint8_t,16> key{};
-    for (unsigned i=0;i<3;++i) if (!(*server)->add_shadowsocks("127.0.0.1",443,key)) return 17;
+#ifdef MCPP_FEATURE_SS2022
+    for (unsigned i=0;i<3;++i) if (!add_stream(**server,443)) return 17;
     std::array detours{relay::OutboundDetour{4,3},relay::OutboundDetour{3,2}};
     if (!(*server)->set_outbound_detours(detours)) return 18;
     for (auto edge:{relay::OutboundDetour{2,2},{2,1},{2,5},{1,0}}) {
@@ -119,8 +123,8 @@ auto main() -> int {
     if ((*server)->set_outbound_detours(cycle)) return 20;
     std::array duplicates{detours[0],detours[0]};
     if ((*server)->set_outbound_detours(duplicates)) return 21;
-    if ((*server)->add_shadowsocks("127.0.0.1",443,key,{},false,10000,invalid_tcp)) return 25;
-    auto physical=(*server)->add_shadowsocks("127.0.0.1",443,key,{},false,10000,tcp);
+    if (add_stream(**server,443,{},invalid_tcp)) return 25;
+    auto physical=add_stream(**server,443,{},tcp);
     if (!physical) return 26;
     std::array invalid_socket_detour{relay::OutboundDetour{*physical,0}};
     if ((*server)->set_outbound_detours(invalid_socket_detour)) return 27;
@@ -145,10 +149,9 @@ auto main() -> int {
         auto builder = relay::Server::create_routing_only();
         if (!builder) return 60;
         if (!(*builder)->set_dns_routing(dns)) return 61;
-#if defined(NEXUS_ENABLE_SS2022) || defined(MCPP_FEATURE_SS2022)
-        std::array<std::uint8_t,16> key{};
+#ifdef MCPP_FEATURE_SS2022
         for (unsigned i = 0; i < 4; ++i)
-            if (!(*builder)->add_shadowsocks("127.0.0.1", static_cast<std::uint16_t>(443 + i), key, 0)) return 62;
+            if (!add_stream(**builder, static_cast<std::uint16_t>(443 + i), 0)) return 62;
         std::array shared_detours{relay::OutboundDetour{5, 4}, relay::OutboundDetour{4, 3}};
         if (!(*builder)->set_outbound_detours(shared_detours)) return 63;
 #endif
@@ -164,13 +167,13 @@ auto main() -> int {
         auto sep_b = relay::Server::create();
         if (!sep_a || !sep_b) return 67;
         // Bootstrap validation must reject missing DNS when shared outbounds use bootstrap index.
-#if defined(NEXUS_ENABLE_SS2022) || defined(MCPP_FEATURE_SS2022)
+#ifdef MCPP_FEATURE_SS2022
         if ((*sep_a)->use_shared_outbounds(*shared)) return 68;
 #endif
         if (!(*sep_a)->set_dns_routing(dns) || !(*sep_b)->set_dns_routing(dns)) return 69;
         if (!(*sep_a)->use_shared_outbounds(*shared) || !(*sep_b)->use_shared_outbounds(*shared)) return 70;
         if ((*sep_a)->shared_outbounds_handle().get() != (*sep_b)->shared_outbounds_handle().get()) return 71;
-#if defined(NEXUS_ENABLE_SS2022) || defined(MCPP_FEATURE_SS2022)
+#ifdef MCPP_FEATURE_SS2022
         if (!(*sep_a)->has_packet_outbound(5) || (*sep_a)->has_packet_outbound(6)) return 72;
         if (!(*sep_a)->set_indexed_routes({}, 5) || !(*sep_b)->set_indexed_routes({}, 5)) return 73;
         if (!(*sep_a)->compile_route_snapshot({}, 5, {}, {})) return 74;

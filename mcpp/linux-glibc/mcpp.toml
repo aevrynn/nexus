@@ -2,7 +2,7 @@
 name = "nexus-linux-glibc"
 version = "0.1.0"
 standard = "c++26"
-mcpp = ">=2026.12.29.2"
+mcpp = ">=2026.12.31.1"
 
 [toolchain]
 default = "llvm@23.1.6"
@@ -46,7 +46,7 @@ ndebug = true
 trim_paths = true
 lto = true
 strip = true
-ldflags = ["-Wl,--lto-O3", "-Wl,--lto-CGO3"]
+ldflags = ["-Wl,--lto-O3", "-Wl,--lto-CGO3", "-Wl,-z,pack-relative-relocs"]
 
 [targets.nxd]
 required_features = ["daemon"]

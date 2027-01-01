@@ -8,7 +8,7 @@ import config.desugar;
 export namespace config::desugar_detail {
     using namespace config::kdl;
 
-    inline auto extract_outbound_defaults(Node& outbounds, std::vector<Node>& hoisted,
+    [[gnu::cold, clang::minsize]] inline auto extract_outbound_defaults(Node& outbounds, std::vector<Node>& hoisted,
         std::unordered_set<std::string_view>& hoisted_keys) -> std::expected<void, std::string> {
         std::vector<Node> kept;
         kept.reserve(outbounds.children.size());
@@ -28,7 +28,7 @@ export namespace config::desugar_detail {
                 continue;
             }
             if (!hoisted_keys.insert(canonical).second)
-                return error("duplicate outbound dial default: " + child.name);
+                return error("duplicate outbound dial default: ", child.name);
             child.name = std::string(canonical);
             hoisted.push_back(std::move(child));
         }
@@ -64,7 +64,7 @@ export namespace config::desugar_detail {
         return {};
     }
 
-    inline auto desugar_http_clients(Node& group, std::vector<Node>& hoisted,
+    [[gnu::cold, clang::minsize]] inline auto desugar_http_clients(Node& group, std::vector<Node>& hoisted,
         std::unordered_set<std::string_view>& hoisted_keys) -> std::expected<void, std::string> {
         if (group.tag || !group.arguments.empty() || !group.properties.empty())
             return error("invalid http-clients block");
@@ -139,7 +139,7 @@ export namespace config::desugar_detail {
         return {};
     }
 
-    inline auto desugar_dns_rule_expanded(Node& rule, std::vector<Node>& out)
+    [[gnu::cold, clang::minsize]] inline auto desugar_dns_rule_expanded(Node& rule, std::vector<Node>& out)
         -> std::expected<void, std::string> {
         if (rule.tag) return error("tagged rule node in DNS rules");
         if (property(rule, "server")) return error("DNS rule server was removed. Use to instead");
@@ -234,7 +234,7 @@ export namespace config::desugar_detail {
         return {};
     }
 
-    inline auto desugar_dns_block(Node& dns, std::vector<Node>& hoisted,
+    [[gnu::cold, clang::minsize]] inline auto desugar_dns_block(Node& dns, std::vector<Node>& hoisted,
         std::unordered_set<std::string_view>& hoisted_keys) -> std::expected<void, std::string> {
         bool rules_seen = false;
         bool rulesets_seen = false;

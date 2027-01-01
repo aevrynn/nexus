@@ -1,4 +1,9 @@
 import mcpp;
+import std;
 import nexus.mplugin.pgo;
 
-int main() { return nexus::mplugin::pgo::apply(); }
+int main() {
+    if (std::string_view(mcpp::target_os()) == "linux")
+        mcpp::source_cxxflag("socket_options.cppm", "-DNEXUS_SCM_RIGHTS");
+    return nexus::mplugin::pgo::apply();
+}

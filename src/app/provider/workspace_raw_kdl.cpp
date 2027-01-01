@@ -157,6 +157,10 @@ namespace provider::ws_detail {
                 return n.name == "services" || n.name == "certificate-providers" ||
                        n.name == "control" || n.name == "state" || n.name == "log";
             });
+        } else if (std::ranges::any_of(*base_doc, contains_plugin_directive)) {
+            // The standalone override entry also accepts local raw KDL.
+            // Inspect it before host settings replace any original blocks.
+            return provider_error("workspace cannot install plugins");
         }
 
         auto upsert = [&](std::string_view kdl_snippet, std::string_view name) {
@@ -260,6 +264,7 @@ namespace provider {
         if (!overridden) return fail(overridden.error());
         auto validated = config::parse_kdl(*overridden);
         if (!validated) return fail("KDL validation failed: " + validated.error());
+        if (validated->declares_libraries) return fail("workspace cannot install plugins");
         res.ok = true;
         res.warnings = std::move(ctx.warnings);
         res.diagnostics = std::move(ctx.diagnostics);

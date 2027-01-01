@@ -19,7 +19,7 @@ export namespace relay::endpoints {
         }
         return peer;
     }
-    enum class VpnDnsKind : std::uint8_t { openvpn, openconnect };
+    enum class VpnDnsKind : std::uint8_t { openvpn, openconnect, plugin };
 
     struct VpnDnsSnapshot {
         std::vector<std::string> servers;

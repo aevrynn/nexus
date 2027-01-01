@@ -77,7 +77,7 @@ namespace config {
         }
     }
 
-    [[gnu::cold]] auto parse_logging(glaze::KdlNode const& node) -> std::expected<logging::Config, std::string> {
+    [[gnu::cold, clang::minsize]] auto parse_logging(glaze::KdlNode const& node) -> std::expected<logging::Config, std::string> {
         using namespace kdl;
         if (node.tag || !node.arguments.empty() || !node.properties.empty())
             return error("log accepts only child nodes");
@@ -91,7 +91,7 @@ namespace config {
             if (child.name == "sink") {
                 if (config.sinks.size() == 4) return error("log supports at most four sinks");
                 auto sink = parse_sink(child);
-                if (!sink) return std::unexpected(sink.error());
+                if (!sink) return std::unexpected(std::move(sink.error()));
                 if (std::ranges::any_of(config.sinks, [&](auto const& existing) {
                     return existing.kind == sink->kind && existing.path == sink->path;
                 })) return error("duplicate log sink");
@@ -104,7 +104,7 @@ namespace config {
             if (std::exchange(seen[index], true)) return error("duplicate log option");
             if (child.name == "domain-levels") {
                 auto result = parse_domains(child, config);
-                if (!result) return std::unexpected(result.error());
+                if (!result) return std::unexpected(std::move(result.error()));
                 continue;
             }
             if (child.name == "ring-capacity") {

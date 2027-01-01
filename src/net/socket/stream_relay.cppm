@@ -4,6 +4,7 @@ import capy;
 import corosio;
 import platform.byte_pool;
 import net.principal_bytes;
+export import net.stream_views;
 import platform.socket_fast_io;
 import platform.socket_options;
 
@@ -21,10 +22,17 @@ export namespace net::stream_relay {
 
     enum class ReadState { data, eof, failure };
 
-    template<class Adapter,class Result>
-    auto read_state(Adapter& adapter,Result const& result,std::size_t size) -> ReadState {
-        if constexpr (Adapter::socket_input) {
+    template<class Adapter>
+    constexpr auto socket_peer(Adapter& adapter) noexcept -> decltype(auto) {
+        if constexpr (requires {adapter.socket_peer();}) return adapter.socket_peer();
+        else return (adapter);
+    }
+
+    template<bool Socket,class Adapter,class Result>
+    auto read_state(Adapter&& adapter,Result const& result,std::size_t size,std::size_t& got) -> ReadState {
+        if constexpr (Socket) {
             auto const& [error,n]=result;
+            got=n;
             if (adapter.eof(error,n)) {
                 if (n && (n>size || adapter.invalid_read(std::error_code{},n,size))) return ReadState::failure;
                 return ReadState::eof;
@@ -33,16 +41,9 @@ export namespace net::stream_relay {
             return ReadState::data;
         } else {
             if (adapter.invalid_read(result) || *result > size) return ReadState::failure;
-            return *result ? ReadState::data : ReadState::eof;
+            got=*result;
+            return got ? ReadState::data : ReadState::eof;
         }
-    }
-
-    template<class Adapter,class Result>
-    auto read_size(Result const& result) -> std::size_t {
-        if constexpr (Adapter::socket_input) {
-            auto const& [error,n]=result;
-            (void)error; return n;
-        } else return *result;
     }
 
     // Share the cold allocation and release paths across the adapters.
@@ -50,14 +51,12 @@ export namespace net::stream_relay {
     class TransferBuffer {
         PooledRelayBuffer<16640,16> small_;
         PooledRelayBuffer<NEXUS_STREAM_RELAY_LARGE_BYTES,NEXUS_STREAM_RELAY_POOL_CAP> large_;
+        [[gnu::noinline]] auto replace(bool,std::span<std::uint8_t>) noexcept -> std::span<std::uint8_t>;
     public:
         static constexpr std::size_t initial_size=decltype(small_)::size;
         static constexpr std::size_t promoted_size=decltype(large_)::size;
 
-        auto acquire() noexcept -> std::span<std::uint8_t> {
-            if (!small_.acquire()) return {};
-            return {small_.get(),small_.size};
-        }
+        [[gnu::noinline]] auto acquire() noexcept -> std::span<std::uint8_t>;
         // Count complete TLS records as busy reads even though the staging
         // buffer includes header space. Separate thresholds avoid oscillation.
         static constexpr unsigned grow_reads=4, shrink_reads=8;
@@ -67,18 +66,9 @@ export namespace net::stream_relay {
             if (large ? size>4096 : size<16384) { streak=0; return current; }
             if (++streak<(large ? shrink_reads : grow_reads)) return current;
             streak=0;
-            // Acquire first. A failed replacement leaves the existing buffer
-            // valid and a later burst can try again.
-            if (large) {
-                if (!small_.acquire()) return current;
-                large_.reset();
-                return {small_.get(),initial_size};
-            }
-            if (!large_.acquire()) return current;
-            small_.reset();
-            return {large_.get(),promoted_size};
+            return replace(large,current);
         }
-        ~TransferBuffer() noexcept = default;
+        [[gnu::noinline]] ~TransferBuffer() noexcept;
     };
 
     // A reservation lives across the write. Only a temporary denial needs
@@ -104,6 +94,57 @@ export namespace net::stream_relay {
         }
     };
 
+    // A native socket and an optional routed stream share the same
+    // coroutine frame. The route is selected once, before the first read.
+    // Plain socket and framed adapters compile out the unused alternative.
+    template<class Adapter>
+    constexpr auto uses_tunnel(Adapter const& adapter) noexcept -> bool {
+        if constexpr (requires { adapter.tunneled; }) return adapter.tunneled;
+        else return false;
+    }
+
+    // No bytes and data status asks the caller to fall back to async I/O.
+    template<class Adapter>
+    auto try_read(Adapter&& adapter,std::span<std::uint8_t> buf,std::size_t& got) -> ReadState {
+        auto handle=platform::kInvalidSocketHandle;
+        if constexpr (requires { { adapter.input_handle() } -> std::convertible_to<std::uintptr_t>; })
+            handle=static_cast<std::uintptr_t>(adapter.input_handle());
+        else if constexpr (requires { { adapter.input_fd() } -> std::convertible_to<int>; })
+            handle=platform::to_socket_handle(adapter.input_fd());
+        if (handle==platform::kInvalidSocketHandle) return ReadState::data;
+        if (adapter.invalid_read(std::error_code{},1,1)) return ReadState::failure;
+        auto const res=platform::try_recv_nonblock(handle,std::as_writable_bytes(buf));
+        if (res.status==platform::FastIoStatus::eof) return ReadState::eof;
+        if (res.status==platform::FastIoStatus::error) return ReadState::failure;
+        if (res.status==platform::FastIoStatus::ok) {
+            got=res.bytes;
+            if (!got || got>buf.size() || adapter.invalid_read(std::error_code{},got,buf.size())) return ReadState::failure;
+        }
+        return ReadState::data;
+    }
+
+    template<class Adapter>
+    auto try_write(Adapter&& adapter,std::span<std::uint8_t>& pending) -> bool {
+        auto handle=platform::kInvalidSocketHandle;
+        if constexpr (requires { { adapter.output_handle() } -> std::convertible_to<std::uintptr_t>; })
+            handle=static_cast<std::uintptr_t>(adapter.output_handle());
+        else if constexpr (requires { { adapter.output_fd() } -> std::convertible_to<int>; })
+            handle=platform::to_socket_handle(adapter.output_fd());
+        if (handle==platform::kInvalidSocketHandle) return true;
+        if (adapter.invalid_write(std::error_code{},1,1)) return false;
+        while (!pending.empty()) {
+            auto const res=platform::try_send_nonblock(handle,std::as_bytes(pending));
+            if (res.status==platform::FastIoStatus::would_block || res.status==platform::FastIoStatus::unsupported) break;
+            auto const n=res.bytes;
+            if (res.status!=platform::FastIoStatus::ok || !n || n>pending.size()) return false;
+            if constexpr (requires { adapter.delivered(n); }) adapter.delivered(n);
+            if (adapter.invalid_write(std::error_code{},n,pending.size())) return false;
+            adapter.after_write();
+            pending=pending.subspan(n);
+        }
+        return true;
+    }
+
     // Adapters describe a single direction. Socket operations expose partial
     // writes; framed streams expose complete writes. The owner drains the task.
     template<template<class> class Coroutine=capy::task,class Adapter>
@@ -111,96 +152,58 @@ export namespace net::stream_relay {
         if constexpr (requires { adapter.delegates(); adapter.delegate(); })
             if (adapter.delegates()) co_return co_await adapter.delegate();
         if (!adapter.start()) co_return false;
-        constexpr std::size_t limit=[]{
+        auto const cap=[&]() -> std::size_t {
+            if constexpr (requires {adapter.read_limit();}) return adapter.read_limit();
             if constexpr (requires {Adapter::max_read_size;})
-                if (Adapter::max_read_size) return std::size_t(Adapter::max_read_size);
+                if (Adapter::max_read_size) return Adapter::max_read_size;
             return std::numeric_limits<std::size_t>::max();
         }();
-        constexpr bool can_grow=TransferBuffer::promoted_size>TransferBuffer::initial_size &&
-            limit>TransferBuffer::initial_size;
         TransferBuffer buffer;
         auto buf=buffer.acquire();
         if (buf.empty()) { adapter.read_failed(); co_return false; }
-        if (buf.size()>limit) buf=buf.first(limit);
+        if (buf.size()>cap) buf=buf.first(cap);
         [[maybe_unused]] unsigned streak=0;
         constexpr bool accounts=requires(StreamCredit& c) {
             adapter.meters_output(); adapter.reserve_output(c,std::size_t{});
         };
         [[maybe_unused]] std::conditional_t<accounts,StreamCredit,std::monostate> credit;
+        [[maybe_unused]] bool const tunnel=uses_tunnel(adapter);
         bool try_nonblock_read=false;
         bool eof=false;
         while (!eof) {
             std::size_t got=0;
-            bool need_async_read=true;
+            ReadState state=ReadState::data;
             if constexpr (Adapter::socket_input) {
-                if (try_nonblock_read) {
-                    auto handle = platform::kInvalidSocketHandle;
-                    if constexpr (requires { { adapter.input_handle() } -> std::convertible_to<std::uintptr_t>; })
-                        handle = static_cast<std::uintptr_t>(adapter.input_handle());
-                    else if constexpr (requires { { adapter.input_fd() } -> std::convertible_to<int>; })
-                        handle = platform::to_socket_handle(adapter.input_fd());
-                    if (handle != platform::kInvalidSocketHandle) {
-                        if (adapter.invalid_read(std::error_code{}, std::size_t{1}, std::size_t{1})) {
-                            adapter.read_failed(); co_return false;
-                        }
-                        auto const res = platform::try_recv_nonblock(handle, std::as_writable_bytes(buf));
-                        if (res.status == platform::FastIoStatus::ok) {
-                            got = res.bytes;
-                            if (adapter.invalid_read(std::error_code{}, got, buf.size())) {
-                                adapter.read_failed(); co_return false;
-                            }
-                            try_nonblock_read = (got == buf.size());
-                            need_async_read = false;
-                        } else if (res.status == platform::FastIoStatus::eof) {
-                            break;
-                        } else if (res.status == platform::FastIoStatus::error) {
-                            adapter.read_failed(); co_return false;
-                        }
+                if constexpr (requires {adapter.read_tunnel(buf);}) {
+                    if (tunnel) {
+                        auto result=co_await adapter.read_tunnel(buf);
+                        state=read_state<false>(adapter,result,buf.size(),got);
                     }
                 }
-            }
-            if (need_async_read) {
+                if (!tunnel) {
+                    if (try_nonblock_read) state=try_read(socket_peer(adapter),buf,got);
+                    if (state==ReadState::data && !got) {
+                        auto result=co_await adapter.read(buf);
+                        state=read_state<true>(socket_peer(adapter),result,buf.size(),got);
+                    }
+                    try_nonblock_read=(got==buf.size());
+                }
+            } else {
                 auto result=co_await adapter.read(buf);
-                auto state=read_state(adapter,result,buf.size());
-                if (state==ReadState::failure) { adapter.read_failed(); co_return false; }
-                got=read_size<Adapter>(result);
-                // An EOF may accompany the final bytes. Drain them through the
-                // normal credit and write paths before half-closing exactly once.
-                eof=state==ReadState::eof;
-                if (eof && !got) break;
-                if constexpr (Adapter::socket_input) try_nonblock_read=(got==buf.size());
+                state=read_state<false>(adapter,result,buf.size(),got);
             }
+            if (state==ReadState::failure) { adapter.read_failed(); co_return false; }
+            // An EOF may accompany the final bytes. Drain them through the
+            // normal credit and write paths before half-closing exactly once.
+            eof=state==ReadState::eof;
+            if (eof && !got) break;
             adapter.after_read();
             auto pending=buf.first(got);
             [[maybe_unused]] bool metered=false;
             if constexpr (accounts) metered=adapter.meters_output();
             if constexpr (Adapter::socket_output) {
-                if (!metered) {
-                    auto handle = platform::kInvalidSocketHandle;
-                    if constexpr (requires { { adapter.output_handle() } -> std::convertible_to<std::uintptr_t>; })
-                        handle = static_cast<std::uintptr_t>(adapter.output_handle());
-                    else if constexpr (requires { { adapter.output_fd() } -> std::convertible_to<int>; })
-                        handle = platform::to_socket_handle(adapter.output_fd());
-                    if (handle != platform::kInvalidSocketHandle) {
-                        if (adapter.invalid_write(std::error_code{}, std::size_t{1}, std::size_t{1})) {
-                            adapter.write_failed(); co_return false;
-                        }
-                        while (!pending.empty()) {
-                            auto const res = platform::try_send_nonblock(handle, std::as_bytes(pending));
-                            if (res.status == platform::FastIoStatus::ok && res.bytes > 0) {
-                                auto const n = res.bytes;
-                                if constexpr (requires { adapter.delivered(n); }) adapter.delivered(n);
-                                if (adapter.invalid_write(std::error_code{}, n, pending.size())) {
-                                    adapter.write_failed(); co_return false;
-                                }
-                                adapter.after_write();
-                                pending = pending.subspan(n);
-                                continue;
-                            }
-                            if (res.status == platform::FastIoStatus::would_block) break;
-                            adapter.write_failed(); co_return false;
-                        }
-                    }
+                if (!tunnel && !metered && !try_write(socket_peer(adapter),pending)) {
+                    adapter.write_failed(); co_return false;
                 }
             }
             if constexpr (Adapter::locked_output) {
@@ -220,24 +223,30 @@ export namespace net::stream_relay {
                 }
                 std::size_t written=output.size();
                 if constexpr (Adapter::socket_output) {
-                    auto [error,n]=co_await adapter.write(output);
-                    written=n<=output.size() ? n : 0;
-                    if constexpr (accounts) if (metered) credit.complete(written);
-                    if constexpr (requires { adapter.delivered(written); })
-                        if (written) adapter.delivered(written);
-                    if (adapter.invalid_write(error,n,output.size())) { adapter.write_failed(); co_return false; }
-                    adapter.after_write();
-                } else {
-                    if (!co_await adapter.write(output)) co_return false;
-                    if constexpr (accounts) if (metered) credit.complete(written);
-                    if constexpr (requires { adapter.delivered(written); }) adapter.delivered(written);
-                }
+                    if constexpr (requires {adapter.write_tunnel(output);}) {
+                        if (tunnel && !co_await adapter.write_tunnel(output)) co_return false;
+                    }
+                    if (!tunnel) {
+                        auto [error,n]=co_await adapter.write(output);
+                        written=n<=output.size() ? n : 0;
+                        if constexpr (accounts) if (metered) credit.complete(written);
+                        auto&& peer=socket_peer(adapter);
+                        if constexpr (requires { peer.delivered(written); })
+                            if (written) peer.delivered(written);
+                        if (peer.invalid_write(error,n,output.size())) { adapter.write_failed(); co_return false; }
+                        peer.after_write();
+                        pending=pending.subspan(written);
+                        continue;
+                    }
+                } else if (!co_await adapter.write(output)) co_return false;
+                if constexpr (accounts) if (metered) credit.complete(written);
+                if constexpr (requires { adapter.delivered(written); }) adapter.delivered(written);
                 pending=pending.subspan(written);
             }
             // All writes (including partial and metered writes) have drained.
-            if constexpr (can_grow) if (!eof) {
+            if constexpr (TransferBuffer::promoted_size>TransferBuffer::initial_size) if (!eof && cap>TransferBuffer::initial_size) {
                 buf=buffer.adjust(buf,got,streak);
-                if (buf.size()>limit) buf=buf.first(limit);
+                if (buf.size()>cap) buf=buf.first(cap);
             }
         }
         if constexpr (Adapter::locked_output) {
@@ -245,8 +254,11 @@ export namespace net::stream_relay {
             if (lock_error || adapter.canceled()) co_return false;
             if (!co_await adapter.close_locked()) { adapter.cancel(); co_return false; }
             co_return true;
-        } else if constexpr (requires { adapter.close_now(); }) co_return adapter.close_now();
-        else co_return co_await adapter.close_output();
+        } else if constexpr (requires { adapter.close_now(); }) {
+            if constexpr (requires { adapter.close_tunnel(); })
+                if (tunnel) co_return co_await adapter.close_tunnel();
+            co_return adapter.close_now();
+        } else co_return co_await adapter.close_output();
     }
 
     // Existing outbound adapters map their socket-to-stream direction here.
@@ -318,13 +330,13 @@ export namespace net::stream_relay {
 export namespace net {
     // A plain stream already owns authentication/framing. Reuse the shared
     // directional loops for protocols that expose read/send/close_output.
-    template<class Local,class Stream,class Touch>
+    template<class Local,class Stream,class Touch,class Count>
     struct ByteRelayAdapter {
         Local& socket;
-        Stream& stream;
+        Stream stream;
         Touch touch;
         bool cancel_local=true;
-        stream_relay::Delivery delivery;
+        Count delivery;
         static constexpr bool locked_upload=false;
         auto local() const -> Local& { return socket; }
         auto start_upload() const -> bool { return true; }
@@ -340,6 +352,26 @@ export namespace net {
         auto receive(std::span<std::uint8_t> bytes) const { return stream.read(bytes); }
         auto shutdown_local() const -> bool { (void)socket.shutdown(corosio::shutdown_send); return true; }
     };
+
+    template<class Local,class Stream,class Touch,class Count>
+    ByteRelayAdapter(Local&,Stream&,Touch,bool,Count) -> ByteRelayAdapter<Local,Stream&,Touch,Count>;
+
+    namespace stream_relay {
+        // Derived adapters may override start or use a custom operation.
+        // Only exact byte adapters can borrow a directional view here.
+        template<class L,class S,class T,class C>
+        auto upload(ByteRelayAdapter<L,S&,T,C> a) -> capy::task<bool> {
+            auto out=cancelable(a.stream,Writer::bind(a.stream));
+            using Shared=ByteRelayAdapter<L,decltype(out),T,C>;
+            return transfer(UploadAdapter<Shared>{{a.socket,out,a.touch,a.cancel_local,a.delivery}});
+        }
+        template<class L,class S,class T,class C>
+        auto download(ByteRelayAdapter<L,S&,T,C> a) -> capy::task<bool> {
+            auto in=cancelable(a.stream,reader(a.stream));
+            using Shared=ByteRelayAdapter<L,decltype(in),T,C>;
+            return transfer(DownloadAdapter<Shared>{{a.socket,in,a.touch,a.cancel_local,a.delivery}});
+        }
+    }
 
     // Adapts a framed byte stream to the partial-I/O interface used by TLS
     // and protocol handshakes. send() must consume the entire borrowed span on
@@ -411,6 +443,24 @@ export namespace net {
 module :private;
 
 namespace net::stream_relay {
+    TransferBuffer::~TransferBuffer() noexcept = default;
+    auto TransferBuffer::acquire() noexcept -> std::span<std::uint8_t> {
+        if (!small_.acquire()) return {};
+        return {small_.get(),initial_size};
+    }
+    // Acquire first. A failed replacement preserves the borrowed span.
+    auto TransferBuffer::replace(bool was_large,std::span<std::uint8_t> current) noexcept -> std::span<std::uint8_t> {
+        if (was_large) {
+            auto next=acquire();
+            if (next.empty()) return current;
+            large_.reset();
+            return next;
+        }
+        if (!large_.acquire()) return current;
+        small_.reset();
+        return {large_.get(),promoted_size};
+    }
+
     auto StreamCredit::attempt(PrincipalBytes const& budget,bool upstream,std::size_t size,Clock::time_point now)
         -> std::optional<Clock::duration> {
         using namespace std::chrono_literals;

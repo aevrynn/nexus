@@ -1,30 +1,29 @@
-export module ss_udp.listener;
+export module net.udp_runtime.listener;
 import std;
+import corosio;
+import net.udp_flow_dispatch;
 import containers.ring_queue;
 import platform.socket_fast_io;
 import platform.socket_options;
 import platform.udp_batch;
 import platform.wall_clock;
-import crypto;
-import shadowsocks.key;
-import shadowsocks.identity;
 import rules;
 import relay;
 import relay.principal_limits;
 import relay.session_quota;
 import net.udp_socket;
 import dns.policy;
-import ss_udp.ordered_route;
-import ss_udp.ordered_sniff;
-export import ss_udp.listener_state;
-export import ss_udp.listener_ingress;
-export import ss_udp.listener_traffic;
-export import ss_udp.listener_route;
-import ss_udp.listener_receive;
-import ss_udp.relay_waiter;
-export import ss_udp.resolve;
+import net.udp_runtime.ordered_route;
+import net.udp_runtime.ordered_sniff;
+export import net.udp_runtime.listener_state;
+export import net.udp_runtime.listener_ingress;
+export import net.udp_runtime.listener_traffic;
+export import net.udp_runtime.listener_route;
+import net.udp_runtime.listener_receive;
+import net.udp_runtime.relay_waiter;
+export import net.udp_runtime.resolve;
 
-export namespace shadowsocks::detail {
+export namespace net::udp_flow::detail {
     using UdpDnsRouting = UdpResponseRouting;
 
     template<class Lookup>
@@ -39,7 +38,7 @@ export namespace shadowsocks::detail {
         std::uint64_t generation_;
         std::vector<udp_io::endpoint> endpoints_;
         std::span<std::optional<UdpIdentityRoute> const> identities_;
-        std::vector<std::stop_source> receive_stops_;
+        std::vector<UdpListenerIngress::Registration> registrations_;
         std::vector<std::unique_ptr<udp_io::udp_socket>> sockets_;
         // Borrowed policies remain stable until the listener and all DNS work drain.
         std::span<rules::RouteProgram const> policies_;
@@ -59,6 +58,7 @@ export namespace shadowsocks::detail {
         bool has_response_program_=false;
 #endif
         bool started_=false,stopped_=false,timer_active_=false,timer_waiting_=false,relay_active_=false,attached_=false,stop_ordered_=true,reuse_port_=false;
+        std::atomic_bool* stopped_notice_ = nullptr;
         std::atomic_bool running_atomic_{false}; std::size_t receive_active_=0;
         std::stop_source timer_stop_,relay_stop_;
         UdpRelayWaiter relay_waiter_;
@@ -239,7 +239,7 @@ export namespace shadowsocks::detail {
             if(stopped_)return UdpTunnelReplyResult::error;
             if(send_pending_>=16)return UdpTunnelReplyResult::busy;
             auto seconds=wall();if(!seconds)return UdpTunnelReplyResult::error;
-            auto response=state_.dispatcher().tunnel_response(state_.key(),session,source,payload,Clock::now(),*seconds);
+            auto response=state_.dispatcher().tunnel_response(session,source,payload,Clock::now(),*seconds);
             if(!response)return UdpTunnelReplyResult::error;
             if(!*response)return UdpTunnelReplyResult::dropped;
             (**response).outbound=outbound;
@@ -275,6 +275,7 @@ export namespace shadowsocks::detail {
                 state_.set_attached(false);
             }
         }
+        auto notify_on_stop(std::atomic_bool& flag) noexcept -> void { stopped_notice_ = &flag; }
         auto set_stop_ordered(bool value) noexcept -> void { stop_ordered_ = value; }
         auto set_reuse_port(bool value) noexcept -> void { reuse_port_ = value; }
         BasicUdpListener(BasicUdpListener const&)=delete;
@@ -285,10 +286,10 @@ export namespace shadowsocks::detail {
         // All sockets share a single serialized session/replay owner. The
         // latest authenticated request selects the socket used for replies.
         [[nodiscard]] auto start(std::span<udp_io::endpoint const> listens,std::span<rules::RouteProgram const> policies={},
-            std::span<relay::Server* const> traffic_listeners={},std::span<std::optional<UdpIdentityRoute> const> identities={})
+            std::span<UdpTrafficTarget const> traffic_listeners={},std::span<std::optional<UdpIdentityRoute> const> identities={})
             -> std::error_code {
             if (started_ || stopped_) return std::make_error_code(std::errc::operation_not_permitted);
-            if ((state_.key().size()!=16 && state_.key().size()!=32) || tick_interval_<=std::chrono::milliseconds::zero() ||
+            if (tick_interval_<=std::chrono::milliseconds::zero() ||
                 listens.empty() || (!policies.empty() && policies.size()!=listens.size())) return std::make_error_code(std::errc::invalid_argument);
             if (state_.attached()) return std::make_error_code(std::errc::operation_not_permitted);
             if (!traffic_listeners.empty() && traffic_listeners.size()!=listens.size())
@@ -301,7 +302,8 @@ export namespace shadowsocks::detail {
                 return std::make_error_code(std::errc::invalid_argument);
             if (!validate_dns()) return std::make_error_code(std::errc::invalid_argument);
             if (ordered_) sniff_owner_.emplace(state_.dispatcher(),ordered_->sniff_timeout,ordered_->sniff_max_packets,ordered_->sniff_max_bytes,ordered_->sniff_max_flows);
-            std::vector<std::uint8_t> receivers(listens.size(), 0);
+            registrations_.clear();
+            registrations_.resize(listens.size());
             identities_=identities;
             try {
                 for (std::size_t index=0;index<listens.size();++index) {
@@ -309,28 +311,28 @@ export namespace shadowsocks::detail {
                     auto receiver=bind_socket(*socket,listens[index],identity_route(index)!=nullptr);
                     if (!receiver) {sockets_.clear();return receiver.error();}
                     platform::tune_udp_buffers_native(platform::to_socket_handle(socket->native_handle()));
-                    receivers[index] = *receiver ? 1 : 0;
+                    if (*receiver) registrations_[index].receiver = std::stop_source{};
                     sockets_.push_back(std::move(socket));
                 }
                 if (ingress_) endpoints_.assign(listens.begin(),listens.end());
-                receive_stops_.resize(sockets_.size());
                 senders_.resize(sockets_.size());
-                std::shared_ptr<relay::ShadowsocksDynamicUser> dyn_user =
+                std::shared_ptr<relay::ListenerAccount> dyn_user =
                     (!identities.empty() && identities[0]) ? identities[0]->dynamic_user : nullptr;
-                if (dyn_user || std::ranges::any_of(traffic_listeners,[](auto* listener) {return listener!=nullptr;}))
-                    traffic_.emplace(state_.dispatcher(),traffic_listeners,state_.session_limit(),std::move(dyn_user));
+                if (dyn_user || std::ranges::any_of(traffic_listeners,[](auto const& listener) {return listener.owner!=nullptr;}))
+                    traffic_.emplace(state_.dispatcher(),traffic_listeners,std::move(dyn_user));
                 register_ingress();
             } catch (...) {
-                if (ingress_) ingress_->remove(this);
+                if (ingress_) ingress_->remove(registrations_);
                 sockets_.clear();
                 throw;
             }
             policies_=policies;
+            state_.dispatcher().attach_direct(context_);
             state_.set_attached(true); attached_=true; started_=true; running_atomic_.store(true,std::memory_order_release);
             for (std::size_t i=0;i<sockets_.size();++i) {
-                if (!receivers[i]) continue;
+                if (!registrations_[i].receiver.stop_possible()) continue;
                 ++receive_active_;
-                try { udp_capy::run_async(context_.get_executor(),receive_stops_[i].get_token(),[this] { --receive_active_; },
+                try { udp_capy::run_async(context_.get_executor(),registrations_[i].receiver.get_token(),[this] { --receive_active_; },
                     [this](std::exception_ptr) noexcept { --receive_active_; stop(); })(receive(i)); }
                 catch (...) { --receive_active_; stop(); throw; }
             }
@@ -377,7 +379,7 @@ export namespace shadowsocks::detail {
         [[nodiscard]] auto drain_replies(std::optional<std::uint64_t> key,Clock::time_point now,
             std::uint64_t seconds,unsigned budget) -> bool {
             for (unsigned i=0;i<budget && !stopped_ && send_pending_<16;++i) {
-                auto ready=state_.dispatcher().poll_into(reply_,key,state_.key(),now,seconds);
+                auto ready=state_.dispatcher().poll_into(reply_,key,now,seconds);
                 if (!ready) {
                     // Relay errors close only the affected socket.
                     if (std::holds_alternative<UdpRelayFailure>(ready.error())) break;
@@ -419,7 +421,7 @@ export namespace shadowsocks::detail {
             auto now=Clock::now(); auto seconds=wall(); if (!seconds) { stop(); return false; }
             resolver_.cancel_expired(now);
             if (!state_.dispatcher().expire(now,*seconds)) { stop(); return false; }
-            if (traffic_) traffic_->maintain(now);
+            if (traffic_ && !traffic_->maintain(now)) { stop(); return false; }
             if (sniff_owner_) {sniff_owner_->tick(now);drain_ordered();now=Clock::now();}
             return drain_replies({},now,*seconds,64);
         }
@@ -427,9 +429,10 @@ export namespace shadowsocks::detail {
         auto stop() noexcept -> void {
             if (stopped_) return;
             stopped_=true; running_atomic_.store(false,std::memory_order_release);
+            if (stopped_notice_) stopped_notice_->store(true, std::memory_order_release);
             if (attached_) state_.dispatcher().observe_fds({});
-            if (ingress_) ingress_->remove(this);
-            for (auto& receive : receive_stops_) receive.request_stop();
+            if (ingress_) ingress_->remove(registrations_);
+            for (auto& slot : registrations_) slot.receiver.request_stop();
             timer_stop_.request_stop();
             relay_stop_.request_stop();
             relay_waiter_.stop();
@@ -444,12 +447,13 @@ export namespace shadowsocks::detail {
         [[nodiscard]] auto running() const noexcept -> bool { return running_atomic_.load(std::memory_order_acquire); }
         [[nodiscard]] auto relay_sockets() const noexcept -> std::size_t { return state_.dispatcher().sockets(); }
         [[nodiscard]] auto idle() const noexcept -> bool {
-            return !state_.dispatcher().active() && !send_pending_ && resolver_.drained() &&
+            return !state_.dispatcher().active() && state_.dispatcher().direct_drained() && !send_pending_ && resolver_.drained() &&
                 (!sniff_owner_ || sniff_owner_->empty());
         }
         [[nodiscard]] auto drained() const noexcept -> bool {
             if (ordered_ && stop_ordered_) { try { if (!ordered_->drained()) return false; } catch (...) { std::terminate(); } }
-            return !receive_active_ && !timer_active_ && !relay_active_ && !send_active_ && !send_pending_ && replies_.drained() && resolver_.drained() &&
+            return !receive_active_ && !timer_active_ && !relay_active_ && !send_active_ && !send_pending_ &&
+                state_.dispatcher().direct_drained() && replies_.drained() && resolver_.drained() &&
                 (!sniff_owner_ || sniff_owner_->empty());
         }
     };

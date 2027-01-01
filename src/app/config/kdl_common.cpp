@@ -6,9 +6,19 @@ import platform.ip_address;
 import platform.platform_defaults;
 
 namespace config::kdl {
-    // Keep construction and allocation for literal diagnostics off the parse path.
-    auto error(char const* text) -> std::unexpected<std::string> {
-        return std::unexpected<std::string>(std::in_place, text);
+    auto error(std::initializer_list<std::string_view> parts) -> std::unexpected<std::string> {
+        std::size_t size = 0;
+        for (auto part : parts) size += part.size();
+        std::string text;
+        text.reserve(size);
+        for (auto part : parts) text.append(part);
+        return std::unexpected(std::move(text));
+    }
+    auto error(std::string_view first, std::string_view second) -> std::unexpected<std::string> {
+        return error({first, second});
+    }
+    auto error(std::string_view first, std::string_view second, std::string_view third) -> std::unexpected<std::string> {
+        return error({first, second, third});
     }
     auto error(std::string text) -> std::unexpected<std::string> { return std::unexpected(std::move(text)); }
     auto string(Value const& value) -> std::string const* {
@@ -127,7 +137,7 @@ namespace config::kdl {
         auto p = pval ? integer(*pval) : std::nullopt;
         if (child.tag || !child.arguments.empty() || !child.children.empty() || child.properties.size() != 2 ||
             !h || !endpoint_name(*h) || !p || !*p || *p > 65535)
-            return error("invalid " + std::string(label));
+            return error("invalid ", label);
         host = *h;
         port = static_cast<std::uint16_t>(*p);
         return {};
@@ -164,7 +174,7 @@ namespace config::kdl {
             return true;
         }
         if (alpn && field.name == "alpn") {
-            if (auto ok = parse_alpn_list(field, *alpn); !ok) return std::unexpected(ok.error());
+            if (auto ok = parse_alpn_list(field, *alpn); !ok) return std::unexpected(std::move(ok.error()));
             return true;
         }
         if (field.name == "cert-hot-reload") {
@@ -191,7 +201,7 @@ namespace config::kdl {
             if (!path || !absolute_path(*path)) return error("inbound TLS requires absolute file paths");
             if (field.name == "certificate-file" && cert.empty()) cert = *path;
             else if (field.name == "private-key-file" && key.empty()) key = *path;
-            else return error("unsupported or duplicate inbound TLS field: " + field.name);
+            else return error("unsupported or duplicate inbound TLS field: ", field.name);
         }
         if (!provider.empty()) {
             if (!cert.empty() || !key.empty() || cert_hot_reload)
@@ -326,7 +336,7 @@ namespace config::kdl {
                 std::ranges::any_of(*text, [](unsigned char c) { return c < 33 || c > 126; }))
                 return error("alpn protocol must be 1..255 printable ASCII bytes");
             if (std::ranges::contains(out, *text))
-                return error("duplicate alpn protocol: " + *text);
+                return error("duplicate alpn protocol: ", *text);
             out.push_back(*text);
         }
         return {};

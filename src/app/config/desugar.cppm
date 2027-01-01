@@ -19,7 +19,7 @@ export namespace config::desugar_detail {
         return std::pair{std::string(parsed->host), parsed->port};
     }
 
-    inline auto desugar_endpoints(Node& node) -> std::expected<void, std::string> {
+    [[gnu::cold, clang::minsize]] inline auto desugar_endpoints(Node& node) -> std::expected<void, std::string> {
         for (auto& child : node.children) {
             if (child.name == "options") {
                 // Plugin settings use the plugin's own vocabulary, including
@@ -32,7 +32,7 @@ export namespace config::desugar_detail {
                     child.arguments.size() == 1) {
                     if (auto raw = string(child.arguments.front())) {
                         auto parsed = parse_host_port(*raw);
-                        if (!parsed) return error("invalid " + child.name + " host:port endpoint");
+                        if (!parsed) return error("invalid ", child.name, " host:port endpoint");
                         child.arguments.clear();
                         child.properties.push_back({"host", {std::move(parsed->first), {}}});
                         child.properties.push_back({"port", {std::int64_t{parsed->second}, {}}});
@@ -45,7 +45,7 @@ export namespace config::desugar_detail {
         return {};
     }
 
-    inline auto desugar_group_members(Node& outbound, bool provider_manifest) -> std::expected<void, std::string> {
+    [[gnu::cold, clang::minsize]] inline auto desugar_group_members(Node& outbound, bool provider_manifest) -> std::expected<void, std::string> {
         auto type = text_property(outbound, "type");
         if (!type || (*type != "selector" && *type != "fallback" &&
                       *type != "url-test" && *type != "load-balance"))
@@ -58,14 +58,14 @@ export namespace config::desugar_detail {
             if (child.name == "members") {
                 if (child.tag || !child.properties.empty() || !child.children.empty() ||
                     child.arguments.empty())
-                    return error(child.name + " requires one or more names");
+                    return error(child.name, " requires one or more names");
                 if (expanded.empty()) {
                     expanded.reserve(outbound.children.size() + child.arguments.size() - 1);
                     expanded.insert(expanded.end(), std::make_move_iterator(outbound.children.begin()),
                         std::make_move_iterator(it));
                 }
                 for (auto& arg : child.arguments) {
-                    if (!string(arg)) return error(child.name + " arguments must be strings");
+                    if (!string(arg)) return error(child.name, " arguments must be strings");
                     auto& member = expanded.emplace_back();
                     member.name = "member";
                     member.arguments.push_back(std::move(arg));
@@ -136,7 +136,7 @@ export namespace config::desugar_detail {
         return {};
     }
 
-    inline auto push_multi_arg_predicate(Node& r, std::string_view kw, std::size_t start_arg) -> void {
+    [[gnu::cold, clang::minsize]] inline auto push_multi_arg_predicate(Node& r, std::string_view kw, std::size_t start_arg) -> void {
         if (kw == "dscp") {
             Node pred{.name = "dscp"};
             pred.arguments.assign(r.arguments.begin() + static_cast<std::ptrdiff_t>(start_arg), r.arguments.end());
@@ -151,7 +151,7 @@ export namespace config::desugar_detail {
         }
     }
 
-    inline auto desugar_ergonomic_route_rule(Node& r, std::vector<Node>& defaults_out,
+    [[gnu::cold, clang::minsize]] inline auto desugar_ergonomic_route_rule(Node& r, std::vector<Node>& defaults_out,
         std::vector<Node>& program_out, SubRuleMap const& sub_rules,
         std::vector<std::string_view>& visiting, std::size_t& remaining, bool allow_default, bool force_child_ruleset = false,
         std::vector<Node> const& inherited_guards = {}) -> std::expected<void, std::string> {
@@ -184,9 +184,9 @@ export namespace config::desugar_detail {
             if (property(r, "action") || property(r, "to") || visiting.size() >= 8)
                 return error("invalid sub-rule invocation or nesting exceeds limit");
             auto found = sub_rules.find(*sub_target);
-            if (found == sub_rules.end()) return error("unknown sub-rule: " + *sub_target);
+            if (found == sub_rules.end()) return error("unknown sub-rule: ", *sub_target);
             if (std::ranges::contains(visiting, std::string_view(*sub_target)))
-                return error("cyclic sub-rule reference: " + *sub_target);
+                return error("cyclic sub-rule reference: ", *sub_target);
             if (!r.arguments.empty()) {
                 auto kw = string(r.arguments.front());
                 if (!kw || *kw == "rule" || *kw == "default" || *kw == "final")
@@ -242,14 +242,14 @@ export namespace config::desugar_detail {
             }
             if (*kw == "sniff" || *kw == "resolve" || *kw == "route-options" || *kw == "hijack-dns" || *kw == "reject") {
                 if (r.arguments.size() != 1 || property(r, "action"))
-                    return error("invalid ergonomic " + *kw + " rule");
+                    return error("invalid ergonomic ", *kw, " rule");
                 r.properties.push_back({"action", {*kw, {}}});
             } else if (*kw == "bypass" || *kw == "route") {
                 if (property(r, "action") || r.arguments.size() > 2)
-                    return error("invalid ergonomic " + *kw + " rule");
+                    return error("invalid ergonomic ", *kw, " rule");
                 if (r.arguments.size() == 2) {
                     if (!string(r.arguments[1]) || property(r, "to"))
-                        return error("invalid outbound argument in ergonomic " + *kw + " rule");
+                        return error("invalid outbound argument in ergonomic ", *kw, " rule");
                     r.properties.push_back({"to", r.arguments[1]});
                 }
                 r.properties.push_back({"action", {*kw, {}}});
@@ -265,7 +265,7 @@ export namespace config::desugar_detail {
                 }
             } else if (r.arguments.size() == 1 && is_implicit_true_predicate(*kw)) {
                 if (!r.children.empty())
-                    return error("invalid ergonomic " + *kw + " rule");
+                    return error("invalid ergonomic ", *kw, " rule");
                 r.children.push_back(Node{.name = *kw, .arguments = {Value{true, {}}}});
             } else {
                 if (r.arguments.size() < 2 || !r.children.empty() || *kw == "rule")
@@ -338,9 +338,9 @@ export namespace config::desugar_detail {
                 }
                 if (child.tag || !child.properties.empty() || !child.children.empty() ||
                     child.arguments.size() != 1)
-                    return error("rule-set field " + child.name + " requires one value");
+                    return error("rule-set field ", child.name, " requires one value");
                 if (property(rule_set, child.name))
-                    return error("duplicate rule-set field " + child.name);
+                    return error("duplicate rule-set field ", child.name);
                 rule_set.properties.push_back({std::move(child.name), std::move(child.arguments.front())});
             }
             rule_set.children = std::move(kept);
@@ -350,7 +350,7 @@ export namespace config::desugar_detail {
         return {};
     }
 
-    inline auto canonicalize_rulesets_block(Node& block, bool& seen)
+    [[gnu::cold, clang::minsize]] inline auto canonicalize_rulesets_block(Node& block, bool& seen)
         -> std::expected<void, std::string> {
         if (seen || block.tag || !block.arguments.empty() || !block.properties.empty())
             return error("invalid or duplicate rulesets block");
@@ -377,7 +377,7 @@ export namespace config::desugar_detail {
         return {};
     }
 
-    inline auto desugar_routing(Node& routing) -> std::expected<void, std::string> {
+    [[gnu::cold, clang::minsize]] inline auto desugar_routing(Node& routing) -> std::expected<void, std::string> {
         bool rules_seen = false;
         bool rulesets_seen = false;
         SubRuleMap sub_rules;
@@ -389,7 +389,7 @@ export namespace config::desugar_detail {
             for (auto const& item : child.children)
                 if (item.name != "-") return error("sub-rule accepts only - nodes");
             if (!sub_rules.emplace(*name, child.children).second)
-                return error("duplicate sub-rule: " + *name);
+                return error("duplicate sub-rule: ", *name);
         }
         std::vector<Node> out_children;
         out_children.reserve(routing.children.size());

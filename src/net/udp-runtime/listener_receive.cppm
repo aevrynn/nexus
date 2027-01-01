@@ -1,17 +1,17 @@
 // Receive ownership, authentication dispatch, and staged socket binding.
-export module ss_udp.listener_receive;
+export module net.udp_runtime.listener_receive;
 import std;
 import capy;
 import corosio;
-import shadowsocks.udp_dispatch;
+import net.udp_flow_dispatch;
 import platform.socket_fast_io;
 import platform.socket_options;
-import ss_udp.listener_ingress;
-import ss_udp.listener_route;
-import ss_udp.ordered_route;
-import ss_udp.receive_drain;
+import net.udp_runtime.listener_ingress;
+import net.udp_runtime.listener_route;
+import net.udp_runtime.ordered_route;
+import net.udp_runtime.receive_drain;
 
-export namespace shadowsocks::detail {
+export namespace net::udp_flow::detail {
     struct ListenerReceiveOps {
         // A false result permits a retired policy on the same binding to
         // try authentication with its own key or accept a known old session.
@@ -29,7 +29,7 @@ export namespace shadowsocks::detail {
             auto policy = owner.policies_.empty() ? nullptr : &owner.policies_[index];
             auto rejected = UdpSessionError::invalid_state;
             UdpListenerAdmission admission{allow_new, &rejected, identity};
-            auto pending = owner.state_.dispatcher().begin_listener(owner.state_.key(), wire, remote, now, seconds,
+            auto pending = owner.state_.dispatcher().begin_listener(wire, remote, now, seconds,
                 deadline, policy, admission, owner.sniff_owner_.has_value());
             if (!pending) return rejected != UdpSessionError::packet && rejected != UdpSessionError::other_listener_generation;
             struct PendingGuard {
@@ -72,7 +72,7 @@ export namespace shadowsocks::detail {
             // Only IOCP requires a private destination across suspension.
             std::unique_ptr<UdpRelay::ReceiveBuffer> buffer;
             if (!ready_only) buffer=std::make_unique_for_overwrite<UdpRelay::ReceiveBuffer>();
-            auto const& cancellation = owner.receive_stops_[index];
+            auto const& cancellation = owner.registrations_[index].receiver;
             while (!cancellation.stop_requested() && owner.ingress_ && owner.ingress_->generation() < owner.generation_) {
                 auto& event = owner.ingress_->generation_event();
                 event.clear();
@@ -167,9 +167,7 @@ export namespace shadowsocks::detail {
                        std::optional<UdpRequestIdentity> identity) {
                         return handle_datagram(*static_cast<Listener*>(ptr), slot, wire, source, allow_new, identity);
                     },
-                    [](void* ptr, std::size_t slot) noexcept {
-                        static_cast<Listener*>(ptr)->receive_stops_[slot].request_stop();
-                    });
+                    owner.registrations_[index]);
         }
     };
 }

@@ -29,6 +29,15 @@ export namespace net::stream_datagrams {
             return std::optional<UnmeteredDatagram>(std::in_place);
     }
 
+    // Called after the whole datagram has committed. A zero-byte packet
+    // consumes no byte credit but is still a delivery for packet accounting.
+    template<class Session>
+    auto count_datagram_delivery(Session& session, bool upstream, std::size_t size, bool proxy, std::size_t outbound) {
+        if constexpr (requires { session.count_datagram(upstream, size, proxy, outbound); })
+            session.count_datagram(upstream, size, proxy, outbound);
+        else session.count_traffic(upstream, size, proxy, outbound);
+    }
+
     template<class Stream>
     inline constexpr bool has_sync_send_packet =
         !requires(Stream& s) { s.accounts_download; } &&
@@ -78,7 +87,7 @@ export namespace net::stream_datagrams {
                 if (res==ReplySendStatus::dropped) { credit->complete(0); return SyncReplyResult::sent; }
             } else if (!res) return SyncReplyResult::failed;
             credit->complete(payload.size());
-            state.session.count_traffic(false,payload.size(),is_proxy,outbound);
+            count_datagram_delivery(state.session,false,payload.size(),is_proxy,outbound);
             state.session.touched=now;
             return SyncReplyResult::sent;
         }
@@ -108,7 +117,9 @@ export namespace net::stream_datagrams {
         if constexpr (requires { state.incoming.accounts_download; }) {
             // A transport with asynchronous datagram completion settles its
             // own replies, including deliberate drops.
-            if constexpr (requires { state.incoming.send_packet(address,payload,is_proxy); }) {
+            if constexpr (requires { state.incoming.send_packet(address,payload,is_proxy,outbound); }) {
+                if (!co_await state.incoming.send_packet(address,payload,is_proxy,outbound)) co_return false;
+            } else if constexpr (requires { state.incoming.send_packet(address,payload,is_proxy); }) {
                 if (!co_await state.incoming.send_packet(address,payload,is_proxy)) co_return false;
             } else if (!co_await state.incoming.send_packet(address,payload)) co_return false;
         } else {
@@ -131,7 +142,7 @@ export namespace net::stream_datagrams {
                 if (!co_await state.incoming.send(*wire,deadline)) co_return false;
             }
             credit->complete(payload.size());
-            state.session.count_traffic(false,payload.size(),is_proxy,outbound);
+            count_datagram_delivery(state.session,false,payload.size(),is_proxy,outbound);
         }
         state.session.touched=Clock::now();
         co_return true;

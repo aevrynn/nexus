@@ -67,7 +67,7 @@ namespace config {
                         auto n = integer(v);
                         if (!n || *n > 65535) return error("invalid finalmask fragment max-split");
                         cfg.max_split = static_cast<std::uint32_t>(*n);
-                    } else return error("unsupported finalmask fragment property: " + k);
+                    } else return error("unsupported finalmask fragment property: ", k);
                 }
                 out.tcp.push_back({net::finalmask::TcpMaskKind::fragment, cfg, {}});
                 return {};
@@ -106,7 +106,7 @@ namespace config {
                 out.tcp.push_back({net::finalmask::TcpMaskKind::header, {}, std::move(hdr)});
                 return {};
             }
-            return error("unsupported finalmask tcp mask: " + item.name);
+            return error("unsupported finalmask tcp mask: ", item.name);
         }
 
         auto parse_udp_mask(Node const& item, net::finalmask::Config& out) -> std::expected<void, std::string> {
@@ -126,7 +126,7 @@ namespace config {
                         if (!endpoint_name(*dom)) return error("invalid finalmask dns header domain");
                         cfg.dns_domain = *dom;
                     }
-                } else return error("unsupported finalmask udp header type: " + *type);
+                } else return error("unsupported finalmask udp header type: ", *type);
                 out.udp.push_back({net::finalmask::UdpMaskKind::header, std::move(cfg), {}, {}});
                 return {};
             }
@@ -187,11 +187,11 @@ namespace config {
                 out.udp.push_back({net::finalmask::UdpMaskKind::noise, {}, {}, std::move(cfg)});
                 return {};
             }
-            return error("unsupported finalmask udp mask: " + item.name);
+            return error("unsupported finalmask udp mask: ", item.name);
         }
     }
 
-    auto parse_finalmask(Node const& node) -> std::expected<net::finalmask::Config, std::string> {
+    [[gnu::cold, clang::minsize]] auto parse_finalmask(Node const& node) -> std::expected<net::finalmask::Config, std::string> {
         if (node.tag || !node.arguments.empty() || !node.properties.empty() || node.children.empty())
             return error("invalid finalmask block");
         net::finalmask::Config cfg;
@@ -201,15 +201,15 @@ namespace config {
                 if (tcp_seen || sec.tag || !sec.arguments.empty() || !sec.properties.empty() || sec.children.empty())
                     return error("invalid finalmask tcp block");
                 for (auto const& item : sec.children)
-                    if (auto ok = parse_tcp_mask(item, cfg); !ok) return std::unexpected(ok.error());
+                    if (auto ok = parse_tcp_mask(item, cfg); !ok) return std::unexpected(std::move(ok.error()));
                 tcp_seen = true;
             } else if (sec.name == "udp") {
                 if (udp_seen || sec.tag || !sec.arguments.empty() || !sec.properties.empty() || sec.children.empty())
                     return error("invalid finalmask udp block");
                 for (auto const& item : sec.children)
-                    if (auto ok = parse_udp_mask(item, cfg); !ok) return std::unexpected(ok.error());
+                    if (auto ok = parse_udp_mask(item, cfg); !ok) return std::unexpected(std::move(ok.error()));
                 udp_seen = true;
-            } else return error("unsupported finalmask section: " + sec.name);
+            } else return error("unsupported finalmask section: ", sec.name);
         }
         return cfg;
     }

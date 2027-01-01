@@ -1,12 +1,12 @@
-// Linux recvmmsg batch drain helper for Shadowsocks UDP listener receive.
-export module ss_udp.receive_drain;
+// Linux recvmmsg batch drain helper for native UDP listener receive.
+export module net.udp_runtime.receive_drain;
 import std;
 import platform.byte_pool;
 import platform.socket_fast_io;
 import platform.udp_batch;
-import shadowsocks.udp_dispatch;
+import net.udp_flow_dispatch;
 
-export namespace shadowsocks::detail {
+export namespace net::udp_flow::detail {
     struct ReadyDatagramDrainer {
         template<class OnDatagram>
         [[nodiscard]] static auto drain(std::uintptr_t handle,

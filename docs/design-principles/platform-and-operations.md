@@ -10,12 +10,12 @@
 
 ## 2. Android 免 Root 系统集成
 
-- Android 应用进程承载 Compose UI、`NexusVpnService` 和通过 JNI 加载的 `libnexus_workspace.so`。转发程序 `libnxp.so` 由 Android NDK 构建，动态链接 Bionic，以独立进程运行并使用 `epoll`。TUN 描述符交接后，数据包直接由转发进程读写。
+- Android 应用进程承载 Compose UI、`NexusVpnService` 和通过 JNI 加载的 `libnexus_workspace.so`。转发程序 `libnxd.so` 由 Android NDK 构建，动态链接 Bionic，以独立进程运行并使用 `epoll`。TUN 描述符交接后，数据包直接由转发进程读写。
 - **私有 UDS 与 FD 泄漏防护**：`protect` 与控制 socket 置于 `noBackupFilesDir` 且路径远小于 108 字节，禁用 Abstract Namespace；Kotlin 侧收到 `SCM_RIGHTS` FD 并完成 `VpnService.protect(fd)` 后**必须立即关闭本进程副本**，防止 `RLIMIT_NOFILE` 耗尽。
 - VPN 声明的 DNS 地址需要落在 TUN 路由内。`AndroidDnsBridge` 在当前物理网络上调用 `DnsResolver.rawQuery`，`DefaultNetworkMonitor` 记录 Private DNS 的状态和服务器名。
 - **切网、Doze 唤醒与路由兼容**：仅监听 `NET_CAPABILITY_NOT_VPN` 物理网，去抖推送 `network-change`，并在退出 Android Doze 休眠时主动触发 `network-change` 清理半开 socket 与过期 DNS 池；断网时向 `setUnderlyingNetworks` 传空数组而非 `null`；Android 13+ 用原生 `excludeRoute`，Android 12 及以下先做用户态 CIDR 减法；分应用路由优先使用内核 `addDisallowedApplication` 零开销通道。
 - **安全 MTU 与多用户进程归一化**：Android VpnService MTU 上限钳制在 `9000` 以规避部分厂商内核在超大 MTU 下的 `ENOBUFS` 丢包；进程归属路由对多用户/工作资料 UID 执行 `uid % 100000` AppID 归一化，并过滤 `/system/bin/app_process*`（Zygote）可执行路径噪声。
-- APK 使用 `useLegacyPackaging = true`，让系统将 `libnxp.so` 解压到可执行目录。`CoreProcessSupervisor` 监控转发进程，服务在当前进程意外退出时释放 VPN 并报告错误。`WorkspaceCoordinator.withWorkspaceLock` 串行处理工作区变更和同步。
+- APK 使用 `useLegacyPackaging = true`，让系统将 `libnxd.so` 和 14 个 `libnxd-*.so` 协议模块解压到同一目录。服务启动前按 `assets/nxd.sha256` 核对这些文件。`CoreProcessSupervisor` 监控转发进程，服务在当前进程意外退出时释放 VPN 并报告错误。`WorkspaceCoordinator.withWorkspaceLock` 串行处理工作区变更和同步。
 
 ## 3. macOS / iOS 原生安全与网络扩展
 

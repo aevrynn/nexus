@@ -30,7 +30,7 @@ Linux TUN 的严格路由会给物理出口自动添加绕行标记。独立 DNS
 
 `net::UdpDialSockets` 直接持两个原 `UdpSocket`（单个 32 字节，内含 `cached_local_`）、借用稳定不可变 policy，无 heap owner 或虚分派。空策略使用原一个 dual-stack fd；只有配置了逐族源地址才按实际访问懒开两个 fd。64 位平台对象为 96 字节固定栈/内联布局。固定轮转保持两族公平；peek/consume 保持同一 fd，raw receive 保持默认每个 SS 包一个 recvfrom。设置失败关闭这组 fd 并保留原系统错误，授权仍在原协议层完成。
 
-同一策略已传入 SOCKS UDP、共享 UoT/Trojan/AnyTLS stream datagrams、SS native UDP relay、VLESS/Vision/HTTPUpgrade XUDP ServerDirect。原 reply authorization、空包、MTU、会话代次和背压/取消规则不变；新数据报 owner 只负责物理 socket 准备。SS listener registry 借用的 policy 活过所有 dispatcher/socket，先停止并排空再销毁。
+SOCKS UDP、UoT、Trojan、AnyTLS 和 XUDP 的直连套接字均使用这套绑定策略。Shadowsocks 2022 原生 UDP 经[宿主数据报过滤器](../../src/relay/udp/packet_filter.cppm)收发。直连时由宿主先绑定并完成套接字保护，经过 `detour` 时由下层出站准备物理套接字。插件负责报文编解码与认证，宿主检查来源、报文边界和回包授权。取消后先排空在途操作，再释放关联和配置。
 
 ## 验收覆盖
 
@@ -56,10 +56,17 @@ mcpp --offline --locked run --target x86_64-linux-gnu \
 | 双栈数值源地址 | 按实际候选分别绑定 | 按地址族使用各自源地址 | 按对端族绑定 | 按对端族绑定 |
 | `udp-bind-port`、`udp-fragment` | 仅用于该出站的数据报路径 | 发送前执行 | QUIC 握手前执行 | 外层发送前执行 |
 | TCP 保活、`bind-address-no-port`、MPTCP、TFO | 物理 TCP 路径执行，TFO 受协议和首发数据条件限制 | 仅用于该出站的 TCP 路径 | Hy2、TUIC、MASQUE 拒绝 TCP-only 选项 | 拒绝 TCP-only 选项 |
-| `netns`、`protect-path` | 创建及连接前 | 创建及绑定前 | 创建及握手前 | 具名出站外层创建及绑定前 |
+| `netns` | 创建前 | 创建前 | 创建前 | 具名出站外层创建前 |
+| `protect-path` | 连接前 | 首包前 | 握手及迁移切换前 | 具名出站外层连接或首包前 |
 
 `net.udp_connect` 统一 Hysteria 2、TUIC 和 MASQUE 打开与绑定物理 UDP 的路径，已有 detour 保持由底层承载准备 socket。普通 TCP 的准备沿用 `net.tcp_connect`。
 
 ## 按源地址前缀选择
 
 `inet4-bind-address "192.168.1.0/24"` 和 `inet6-bind-address "2001:db8::/64"` 在每次建立物理套接字时查询网络快照。先满足显式网卡约束，再优先选默认出口，最后按接口索引和地址排序。没有匹配时返回 `address_not_available`。前缀匹配不能跨网络命名空间。IPv4 的 `/32` 和 IPv6 的 `/128` 等同于指定单个地址。
+
+## 物理套接字保护
+
+Linux 和 Android 通过本地流套接字传递文件描述符。只在配置了 `protect-path` 时，宿主才[异步等待保护确认](../../src/net/socket/socket_protection_linux.cppm)。接收 `0x00` 后才允许连接或发包。控制通道异常、非零响应或超时直接失败。等待上限是拨号剩余时间与 250 毫秒的较小值，取消操作会中断等待。同步发送路径拒绝未经确认的保护请求。
+
+UDP 首发完成保护后复用套接字。QUIC 迁移在候选套接字上单独申请保护，成功后才切换端口。新的迁移、切网或关闭撤销待定请求，过期的确认不会替换当前套接字。验证入口见 [Android 套接字交接](../platform/android/non-root-integration-guide.md#62-保护套接字的握手)。

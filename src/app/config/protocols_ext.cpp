@@ -1,11 +1,10 @@
 module config;
 import std;
-import http.header;
 import config.kdl_common;
 import glaze;
 
 namespace config {
-    auto parse_masque_spki_der(std::string_view) -> std::expected<std::vector<std::uint8_t>, std::string>;
+    auto parse_quic_spki_der(std::string_view) -> std::expected<std::vector<std::uint8_t>, std::string>;
     auto dns_ipv4(std::string_view) -> std::optional<std::array<std::uint8_t,4>>;
     auto dns_ipv6(std::string_view) -> std::optional<std::array<std::uint8_t,16>>;
     auto dns_hostname(std::string_view) -> bool;
@@ -61,7 +60,7 @@ namespace config {
                               bool require_explicit_verify_and_sni = true)
         -> std::expected<void, std::string> {
         if (child.tag || !child.arguments.empty() || !child.properties.empty())
-            return error("invalid " + std::string(label) + " TLS");
+            return error("invalid ", label, " TLS");
         bool verify = false, kx_seen = false, fp_seen = false;
         for (auto const& field : child.children) {
             auto val = scalar(field);
@@ -69,209 +68,40 @@ namespace config {
             else if (field.name == "ca-file" && ca.empty() && val && absolute_path(*val)) ca = *val;
             else if (remote_public_key_spki && field.name == "remote-public-key") {
                 if (!remote_public_key_spki->empty() || !val)
-                    return error("invalid or duplicate " + std::string(label) + " TLS remote-public-key");
-                auto parsed = parse_masque_spki_der(*val);
-                if (!parsed) return error("invalid " + std::string(label) + " TLS remote-public-key: " + parsed.error());
+                    return error("invalid or duplicate ", label, " TLS remote-public-key");
+                auto parsed = parse_quic_spki_der(*val);
+                if (!parsed) return error({"invalid ", label, " TLS remote-public-key: ", parsed.error()});
                 *remote_public_key_spki = std::move(*parsed);
             } else if (field.name == "certificate-sha256") {
-                if (auto ok = parse_certificate_sha256(field, pins); !ok) return std::unexpected(ok.error());
+                if (auto ok = parse_certificate_sha256(field, pins); !ok) return std::unexpected(std::move(ok.error()));
             } else if (field.name == "key-exchange" && !kx_seen && val) {
                 if (*val == "x25519") exchange = TlsKeyExchange::x25519;
                 else if (*val == "x25519-mlkem768") exchange = TlsKeyExchange::x25519_mlkem768;
                 else if (*val == "x25519-mlkem768-only") exchange = TlsKeyExchange::x25519_mlkem768_only;
-                else return error("invalid " + std::string(label) + " TLS key-exchange");
+                else return error("invalid ", label, " TLS key-exchange");
                 kx_seen = true;
             } else if (field.name == "fingerprint" && !fp_seen && val) {
                 auto parsed = parse_tls_fingerprint(*val);
-                if (!parsed || *parsed == TlsFingerprint::tls12) return error("invalid " + std::string(label) + " TLS fingerprint");
+                if (!parsed || *parsed == TlsFingerprint::tls12) return error("invalid ", label, " TLS fingerprint");
                 fp = *parsed;
                 fp_seen = true;
             } else if (field.name == "verify" && !verify && boolean(field) == true) verify = true;
             else if (!parse_quic_ech_field(field, ech))
-                return error("unsupported or duplicate " + std::string(label) + " TLS field");
+                return error("unsupported or duplicate ", label, " TLS field");
         }
         if (!kx_seen && fingerprint_defaults_pq(fp))
             exchange = TlsKeyExchange::x25519_mlkem768;
         if (require_explicit_verify_and_sni && (!verify || sni.empty()))
-            return error(std::string(label) + " requires authenticated TLS");
+            return error(label, " requires authenticated TLS");
         if (remote_public_key_spki && !remote_public_key_spki->empty()) {
             if (!ca.empty())
-                return error(std::string(label) + " TLS remote-public-key cannot be combined with ca-file");
+                return error(label, " TLS remote-public-key cannot be combined with ca-file");
             if (!pins.empty())
-                return error(std::string(label) + " TLS remote-public-key cannot be combined with certificate-sha256");
+                return error(label, " TLS remote-public-key cannot be combined with certificate-sha256");
             if (ech.dns || !ech.config_file.empty() || !ech.query_server_name.empty())
-                return error(std::string(label) + " TLS remote-public-key cannot be combined with ECH");
+                return error(label, " TLS remote-public-key cannot be combined with ECH");
         }
         return {};
     }
 
-    [[gnu::cold]] auto parse_tuic_outbound(Node const& node, TuicOutbound& cfg) -> std::expected<void, std::string> {
-        bool server = false, auth = false, tls = false, cc = false, uos = false, hb = false, hs_t = false, idle_t = false, mem = false, to = false, zrt = false;
-        for (auto const& child : node.children) {
-            if (child.name == "server") {
-                if (server) return error("duplicate TUIC server");
-                if (auto ok = parse_endpoint_node(child, cfg.host, cfg.port, "TUIC server"); !ok) return std::unexpected(ok.error());
-                server = true;
-            } else if (child.name == "authentication") {
-                if (auth || child.tag || !child.arguments.empty() || !child.properties.empty()) return error("invalid TUIC auth");
-                for (auto const& f : child.children) {
-                    auto v = scalar(f);
-                    if (!v || !absolute_path(*v)) return error("TUIC auth requires absolute file paths");
-                    if (f.name == "uuid-file" && cfg.uuid_file.empty()) cfg.uuid_file = *v;
-                    else if (f.name == "password-file" && cfg.password_file.empty()) cfg.password_file = *v;
-                    else return error("invalid or duplicate TUIC auth field");
-                }
-                if (cfg.uuid_file.empty() || cfg.password_file.empty()) return error("TUIC requires uuid-file and password-file");
-                auth = true;
-            } else if (child.name == "tls") {
-                if (tls) return error("duplicate TUIC TLS");
-                if (auto ok = parse_quic_tls_block(child, cfg.server_name, cfg.ca_file, cfg.key_exchange, cfg.fingerprint, cfg.ech, cfg.certificate_sha256, "TUIC"); !ok)
-                    return std::unexpected(ok.error());
-                tls = true;
-            } else if (child.name == "congestion-control") {
-                auto v = scalar(child); if (cc || !v || !kdl::valid_quic_cc(*v)) return error("invalid TUIC congestion-control");
-                cfg.congestion_control = *v; cc = true;
-            } else if (child.name == "udp-over-stream") {
-                auto v = boolean(child); if (uos || !v) return error("invalid TUIC udp-over-stream");
-                cfg.udp_over_stream = *v; uos = true;
-            } else if (child.name == "zero-rtt-handshake") {
-                auto v = boolean(child); if (zrt || !v) return error("invalid TUIC zero-rtt-handshake");
-                cfg.zero_rtt_handshake = *v; zrt = true;
-            } else if (child.name == "heartbeat-ms") {
-                auto v = integer(child); if (hb || !v || !*v || *v > 3600000) return error("invalid TUIC heartbeat-ms");
-                cfg.heartbeat_ms = static_cast<std::uint32_t>(*v); hb = true;
-            } else if (child.name == "handshake-timeout-ms") {
-                auto v = integer(child); if (hs_t || !v || !*v || *v > 3600000) return error("invalid TUIC handshake-timeout-ms");
-                cfg.handshake_timeout_ms = static_cast<std::uint32_t>(*v); hs_t = true;
-            } else if (child.name == "idle-timeout-ms") {
-                auto v = integer(child); if (idle_t || !v || !*v || *v > 86400000) return error("invalid TUIC idle-timeout-ms");
-                cfg.idle_timeout_ms = static_cast<std::uint32_t>(*v); idle_t = true;
-            } else if (child.name == "native-bytes") {
-                auto v = integer(child); if (mem || !v || *v < 65536 || *v > 1024ull * 1024 * 1024) return error("invalid TUIC native-bytes");
-                cfg.native_bytes = static_cast<std::size_t>(*v); mem = true;
-            } else if (child.name == "connect-timeout-ms") {
-                auto v = connect_timeout(child); if (to || !v) return error("invalid TUIC connect-timeout-ms");
-                cfg.connect_timeout_ms = *v; to = true;
-            } else if (child.name == "domain-resolver" || child.name == "detour") {
-                auto v = scalar(child); auto& t = child.name == "detour" ? cfg.detour : cfg.bootstrap_resolver;
-                if (t || !v || !valid_name(*v)) return error("invalid TUIC outbound dependency");
-                t = *v;
-            } else if (child.name == "finalmask") {
-                if (cfg.finalmask) return error("duplicate TUIC finalmask");
-                auto fm = parse_finalmask(child);
-                if (!fm) return std::unexpected(fm.error());
-                if (fm->has_tcp()) return error("TUIC finalmask only supports udp masks");
-                cfg.finalmask = std::move(*fm);
-            } else {
-                auto opt = parse_tcp_dial_option(child, cfg.tcp_options);
-                if (!opt) return std::unexpected(opt.error());
-                if (!*opt) return error("unsupported TUIC outbound field: " + child.name);
-            }
-        }
-        if (!server || !auth || !tls) return error("TUIC requires server, authentication and TLS");
-        if (cfg.tcp_options.tcp_configured()) return error("TCP-only dial options are not valid for TUIC");
-        return {};
-    }
-
-    [[gnu::cold]] auto parse_masque_outbound(Node const& node, MasqueOutbound& cfg) -> std::expected<void, std::string> {
-        bool server = false, authority = false, auth = false, tls = false, hs_t = false, idle_t = false, mem = false, to = false;
-        bool protocol_seen=false, path_seen=false, mtu_seen=false, mode_seen=false;
-        for (auto const& child : node.children) {
-            if (child.name == "server") {
-                if (server) return error("duplicate MASQUE server");
-                if (auto ok = parse_endpoint_node(child, cfg.host, cfg.port, "MASQUE server"); !ok) return std::unexpected(ok.error());
-                server = true;
-            } else if (child.name == "authority") {
-                auto v = scalar(child);
-                if (authority || !v || !endpoint_name(*v) || std::ranges::any_of(*v, [](unsigned char c) {
-                    return c == '/' || c == '?' || c == '#' || c == '@' || c == '\\'; }))
-                    return error("invalid MASQUE authority");
-                cfg.authority = *v; authority = true;
-            } else if (child.name == "authentication") {
-                if (auth || child.tag || !child.arguments.empty() || !child.properties.empty() ||
-                    child.children.size() != 1 || child.children[0].name != "bearer-file")
-                    return error("MASQUE requires one bearer-file");
-                auto f = scalar(child.children[0]);
-                if (!f || !absolute_path(*f)) return error("MASQUE bearer-file must be absolute");
-                cfg.bearer_file = *f; auth = true;
-            } else if (child.name == "tls") {
-                if (tls) return error("duplicate MASQUE TLS");
-                if (auto ok = parse_quic_tls_block(child, cfg.server_name, cfg.ca_file, cfg.key_exchange, cfg.fingerprint, cfg.ech, cfg.certificate_sha256, "MASQUE", &cfg.remote_public_key_spki); !ok)
-                    return std::unexpected(ok.error());
-                tls = true;
-            } else if (child.name == "handshake-timeout-ms") {
-                auto v = integer(child); if (hs_t || !v || !*v || *v > 3600000) return error("invalid MASQUE handshake-timeout-ms");
-                cfg.handshake_timeout_ms = static_cast<std::uint32_t>(*v); hs_t = true;
-            } else if (child.name == "idle-timeout-ms") {
-                auto v = integer(child); if (idle_t || !v || !*v || *v > 86400000) return error("invalid MASQUE idle-timeout-ms");
-                cfg.idle_timeout_ms = static_cast<std::uint32_t>(*v); idle_t = true;
-            } else if (child.name == "native-bytes") {
-                auto v = integer(child); if (mem || !v || *v < 65536 || *v > 1024ull * 1024 * 1024) return error("invalid MASQUE native-bytes");
-                cfg.native_bytes = static_cast<std::size_t>(*v); mem = true;
-            } else if (child.name == "connect-timeout-ms") {
-                auto v = connect_timeout(child); if (to || !v) return error("invalid MASQUE connect-timeout-ms");
-                cfg.connect_timeout_ms = *v; to = true;
-            } else if (child.name == "domain-resolver" || child.name == "detour") {
-                auto v = scalar(child);
-                auto& setting = child.name == "detour" ? cfg.detour : cfg.bootstrap_resolver;
-                if (setting || !v || !valid_name(*v)) return error("invalid MASQUE " + child.name);
-                setting = *v;
-            } else if (child.name == "mode") {
-                auto v = scalar(child);
-                if (std::exchange(mode_seen,true) || !v || (*v != "connect-udp" && *v != "connect-ip")) return error("invalid MASQUE mode");
-                cfg.connect_ip = (*v == "connect-ip");
-            } else if (child.name=="protocol") {
-                auto value=scalar(child);
-                if (std::exchange(protocol_seen,true) || !value || value->empty() || value->size()>64 ||
-                    !std::ranges::all_of(*value,http::header_token)) return error("invalid MASQUE protocol");
-                cfg.protocol=*value;
-            } else if (child.name=="header") {
-                if (child.tag || !child.properties.empty() || !child.children.empty() || child.arguments.size()!=2)
-                    return error("invalid MASQUE CONNECT header");
-                auto name=child.arguments[0].tag ? nullptr : std::get_if<std::string>(&child.arguments[0].data);
-                auto value=child.arguments[1].tag ? nullptr : std::get_if<std::string>(&child.arguments[1].data);
-                if (!name || name->empty() || name->size()>64 || !std::ranges::all_of(*name,http::header_token) ||
-                    !value || value->size()>4096 || !http::valid_header_field_value(*value))
-                    return error("invalid MASQUE CONNECT header");
-                auto lower=*name;
-                for (auto& c:lower) if (c>='A' && c<='Z') c=static_cast<char>(c-'A'+'a');
-                if (lower=="host" || lower=="capsule-protocol" || lower=="proxy-authorization" ||
-                    lower=="connection" || lower=="content-length" || lower=="transfer-encoding" ||
-                    std::ranges::any_of(cfg.connect_headers,[&](auto const& h){return h.first==lower;}))
-                    return error("reserved or duplicate MASQUE CONNECT header");
-                cfg.connect_headers.emplace_back(std::move(lower),*value);
-            } else if (child.name == "path") {
-                auto v = scalar(child);
-                if (std::exchange(path_seen,true) || !v || v->empty() || v->size()>2048 || v->front()!='/' ||
-                    std::ranges::any_of(*v,[](unsigned char c){return c<=32 || c>=127 || c=='#';})) return error("invalid MASQUE path");
-                cfg.path = *v;
-            } else if (child.name == "mtu") {
-                auto v = integer(child);
-                if (std::exchange(mtu_seen,true) || !v || *v < 68 || *v > 1500) return error("MASQUE mtu must be 68..1500");
-                cfg.mtu = static_cast<std::uint16_t>(*v);
-            } else if (child.name == "local-address") {
-                auto v = scalar(child);
-                if (!v) return error("invalid MASQUE local-address");
-                auto s = std::string_view(*v);
-                if (auto sl = s.find('/'); sl != std::string_view::npos) s = s.substr(0, sl);
-                if (auto a4 = dns_ipv4(s)) cfg.local_v4 = *a4;
-                else if (auto a6 = dns_ipv6(s)) cfg.local_v6 = *a6;
-                else return error("invalid MASQUE local-address");
-            } else {
-                auto opt = parse_tcp_dial_option(child, cfg.tcp_options);
-                if (!opt) return std::unexpected(opt.error());
-                if (!*opt) return error("unsupported MASQUE outbound field: " + child.name);
-            }
-        }
-        if (!server || !authority || !auth || !tls)
-            return error("MASQUE outbound requires server, authority, authentication and TLS");
-        if (!cfg.connect_ip && (protocol_seen || path_seen || mtu_seen || !cfg.connect_headers.empty() || cfg.local_v4 || cfg.local_v6))
-            return error("MASQUE CONNECT-IP settings require mode connect-ip");
-        if (cfg.connect_ip && cfg.mtu<1280 && (!cfg.local_v4 || cfg.local_v6))
-            return error("MASQUE IPv6 or dynamically assigned addresses require MTU at least 1280");
-        if (cfg.protocol!="connect-ip" && !cfg.local_v4 && !cfg.local_v6)
-            return error("alternate MASQUE protocol requires a static local-address");
-        if (cfg.tcp_options.tcp_configured()) return error("TCP-only dial options are not valid for MASQUE");
-        return {};
-    }
 }

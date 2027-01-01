@@ -1,6 +1,10 @@
+#include "../include/nexus/protocol_quic_profile.h"
 import std;
 import config;
-import hysteria2.salamander;
+import config.kdl_common;
+import platform.os_fs;
+import relay.quic_application_profile;
+import relay.quic_application_wire;
 import net.datagram_driver;
 import quic.datagram_port;
 import rules;
@@ -8,6 +12,7 @@ import socks5;
 import udp;
 import corosio;
 
+#include "support/quic_fixture_options.hpp"
 namespace {
     int failures = 0;
 
@@ -71,7 +76,7 @@ namespace {
         auto next_expiry() const noexcept -> net::DatagramDeadline { return std::nullopt; }
         auto expire(net::DatagramClock::time_point) -> std::expected<void, Failure> { return {}; }
         auto transmitted(std::uint64_t, net::DatagramClock::time_point) -> std::expected<void, Failure> { return {}; }
-        auto receive(corosio::endpoint const& peer, std::span<std::uint8_t>, net::DatagramClock::time_point)
+        auto receive(corosio::endpoint const& peer, std::span<std::uint8_t const>, net::DatagramClock::time_point)
             -> std::expected<void, Failure> {
             last_rx = peer;
             return {};
@@ -86,7 +91,8 @@ namespace {
     };
 
     auto test_protocol_gaps_kdl_and_hopping() -> void {
-        auto ok = config::parse_kdl(R"(
+        stream_test::Credential file("test-password");
+        std::string document = R"(
             inbounds {
                 inbound "tr-ws" type="trojan" {
                     listen host="127.0.0.1" port=14443
@@ -122,7 +128,7 @@ namespace {
                 }
                 outbound "hy2-hop" type="hysteria2" {
                     server host="127.0.0.1" port=20000
-                    authentication { password-file "/tmp/p1"; }
+                    authentication { password-file "/private/hy2-password"; }
                     tls { server-name "example.com"; ca-file "/tmp/ca.pem"; verify #true; }
                     quic { ports "20001-20005,20010"; hop-interval-ms 1000; }
                 }
@@ -132,37 +138,58 @@ namespace {
                 }
             }
             routing { final "sel"; }
-        )");
+        )";
+        constexpr std::string_view placeholder = "/private/hy2-password";
+        document.replace(document.find(placeholder),placeholder.size(),file.path.generic_string());
+        auto ok = config::parse_kdl(document);
         expect(ok.has_value(), ok ? "149C: kdl ok" : "149C: kdl failed: " + ok.error());
         if (ok) {
-            expect(ok->inbounds[0].trojan && ok->inbounds[0].trojan->transport && ok->inbounds[0].trojan->transport->websocket, "149C: trojan ws inbound");
-            expect(ok->inbounds[1].anytls && ok->inbounds[1].anytls->grpc && ok->inbounds[1].anytls->grpc->service_name == "tun", "149C: anytls grpc inbound");
-            expect(ok->trojan_outbounds[0].config.transport && !ok->trojan_outbounds[0].config.transport->websocket, "149C: trojan hu outbound");
-            expect(ok->anytls_outbounds[0].config.connection.transport && ok->anytls_outbounds[0].config.connection.transport->websocket, "149C: anytls ws outbound");
-            expect(ok->snell_outbounds[0].config.version == 6, "149C: snell v6 outbound");
-            expect(ok->hysteria2_outbounds[0].config.transport.port_ranges.size() == 2 &&
-                   ok->hysteria2_outbounds[0].config.transport.hop_interval_ms == 1000, "149C: hy2 port hopping config");
+            expect(ok->inbounds[0].admission && ok->inbounds[0].admission->transport && ok->inbounds[0].admission->transport->websocket, "149C: trojan ws inbound");
+            expect(ok->inbounds[1].admission && ok->inbounds[1].admission->grpc && ok->inbounds[1].admission->grpc->service_name == "tun", "149C: anytls grpc inbound");
+            expect(ok->tcp_proxy_outbounds[0].config.transport && !ok->tcp_proxy_outbounds[0].config.transport->websocket, "149C: trojan hu outbound");
+            expect(ok->tcp_proxy_outbounds[1].config.transport && ok->tcp_proxy_outbounds[1].config.transport->websocket, "149C: anytls ws outbound");
+            auto const& snell = ok->tcp_proxy_outbounds.at(2).config.plugin;
+            expect(snell && snell->library == "builtin:snell" && snell->options.empty() &&
+                   std::ranges::any_of(snell->structured_options.nodes(), [](auto const& node) {
+                       return node.name == "version" && config::kdl::integer(node) == 6;
+                   }), "149C: snell v6 outbound");
+            auto binding = relay::quic_app::Binding::load(ok->quic_app_outbounds.at(0).config);
+            expect(binding && (*binding)->settings.path_selection, "149C: hy2 port hopping config");
+            if (binding) {
+                auto& b = **binding;
+                std::uint32_t delay{};
+                expect(b.factory->contains_port(b.configuration,20001) &&
+                       b.factory->contains_port(b.configuration,20010) &&
+                       !b.factory->contains_port(b.configuration,20006) &&
+                       b.factory->next_port(b.configuration,0,&delay) && delay == 1000, "149C: hop intervals and membership");
+            }
         }
 
-        // Direct SalamanderPort periodic port hopping test
         MockPort mock{};
         mock.primary = 20000;
-        hysteria2::SalamanderPort<MockPort> port(mock, std::nullopt);
-        auto t0 = net::DatagramClock::now();
-        std::array<std::pair<std::uint16_t, std::uint16_t>, 1> ranges{{{20001, 20004}}};
-        port.configure_hopping(20000, ranges, std::chrono::milliseconds(1000), t0);
-        auto p1 = port.active_hop_port();
-        expect(p1 >= 20001 && p1 <= 20004, "149C: initial hop port within range");
+        auto binding = quic_test::hy2_config(R"(ports "20001-20004"; hop-interval-ms 1000)");
+        expect(binding.has_value(), "149C: port hopping profile");
+        if (!binding) return;
+        relay::quic_app::Wire port(mock,**binding);
+        auto start = net::DatagramClock::now();
+        expect(port.initialize(mock.primary).has_value(), "149C: wire initialization");
+        auto interval = std::chrono::milliseconds(1000);
         auto exp = port.next_expiry();
-        expect(exp && *exp == t0 + std::chrono::milliseconds(1000), "149C: hop expiry scheduled");
+        expect(exp && *exp >= start + interval && *exp <= net::DatagramClock::now() + interval, "149C: hop expiry scheduled");
+        if (!exp) return;
+        auto t0 = *exp - interval;
         std::array<std::uint8_t, 64> buf{};
         auto out1 = port.output(buf, t0);
-        expect(out1 && *out1 && (**out1).peer.port() == p1, "149C: output rewrites peer port to active hop port");
-        expect(port.expire(t0 + std::chrono::milliseconds(1000)).has_value(), "149C: expire triggers hop");
-        auto p2 = port.active_hop_port();
+        expect(out1 && *out1, "149C: initial hop");
+        if (!out1 || !*out1) return;
+        auto p1 = (**out1).peer.port();
+        expect(p1 >= 20001 && p1 <= 20004, "149C: initial hop port within range");
+        expect(port.expire(*exp).has_value(), "149C: expire triggers hop");
+        auto out2 = port.output(buf, *exp);
+        expect(out2 && *out2, "149C: second hop");
+        if (!out2 || !*out2) return;
+        auto p2 = (**out2).peer.port();
         expect(p2 >= 20001 && p2 <= 20004 && p2 != p1, "149C: hopped to a distinct port in range");
-        auto out2 = port.output(buf, t0 + std::chrono::milliseconds(1000));
-        expect(out2 && *out2 && (**out2).peer.port() == p2, "149C: output uses new hopped port");
         std::array<std::uint8_t, 4> rx{1, 2, 3, 4};
         expect(port.receive(corosio::endpoint{corosio::ipv4_address::loopback(), p2}, rx, t0).has_value(), "149C: receive from hopped port");
         expect(mock.last_rx.port() == 20000, "149C: receive normalizes logical peer port back to primary");

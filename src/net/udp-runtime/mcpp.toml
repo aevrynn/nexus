@@ -5,7 +5,7 @@ version = "0.1.0"
 [build-dependencies]
 nexus-pgo-plugin = { path = "../../../mcpp/pgo-plugin", host-module = true }
 
-# The SS UDP listener owns its executor, DNS operations and cache lifetime.
+# The native UDP listener owns its executor, DNS operations and cache lifetime.
 # Protocol codecs and the proxy's routing model remain in their own members.
 [dependencies]
 policy = { path = "../rules" }
@@ -13,8 +13,8 @@ net-core = { path = "../core" }
 app-config = { path = "../../app/config" }
 dns = { path = "../dns" }
 platform = { path = "../../base/platform", default-features = false }
-protocols = { path = "../../protocols", features = ["ss2022"] }
-relay-runtime = { path = "../../relay", default-features = false }
+protocols = { path = "../../protocols", features = ["plugin-keys"] }
+relay-runtime = { path = "../../relay", default-features = false, features = ["keyed-listener"] }
 containers = { path = "../../base/containers" }
 functional = { path = "../../base/functional" }
 utility = { path = "../../base/utility" }
@@ -26,7 +26,10 @@ dns-response = { implies = ["relay-runtime/dns-response"], defines = ["NEXUS_DNS
 shared-proxy = ["relay-runtime/request-standard"]
 
 [build]
-sources = ["response_resolve.cppm", "resolve.cppm", "ordered_route.cppm", "ordered_sniff.cppm", "listener_state.cppm", "listener_ingress.cppm", "listener_traffic.cppm", "listener_route.cppm", "listener_receive.cppm", "listener.cppm", "ordered_sender.cppm", "ordered_sender.cpp", "inbounds.cppm"]
+sources = [
+    "flow_cache.cppm", "flow_sessions.cppm", "flow_sessions.cpp", "flow_relay.cppm", "flow_relay.cpp",
+    "flow_server.cppm", "flow_server.cpp", "flow_route.cppm", "flow_route.cpp", "flow_dispatch.cppm", "flow_dispatch.cpp",
+    "response_resolve.cppm", "resolve.cppm", "ordered_route.cppm", "ordered_sniff.cppm", "listener_state.cppm", "listener_ingress.cppm", "listener_traffic.cppm", "listener_route.cppm", "listener_receive.cppm", "listener.cppm", "ordered_sender.cppm", "ordered_sender.cpp", "inbound_setup.cppm", "inbounds.cppm"]
 
 [target.'cfg(os = "linux")'.build]
 sources = ["receive_drain_linux.cppm", "relay_waiter_linux.cppm", "relay_waiter_linux.cpp"]

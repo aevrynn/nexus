@@ -1,26 +1,50 @@
+#include "../include/nexus/protocol_quic_tunnel.h"
 import std;
-import masque.connect_udp;
-import masque.bearer;
-import http.header;
-namespace m=masque;
-namespace h=http;
+import platform.ip_address;
+import plugin.masque.address;
+import plugin.masque.capsule;
+import plugin.masque.packet;
+import plugin.masque.headers;
+import plugin.masque.control;
+import plugin.masque.config;
+import plugin.masque.connection;
+#include "masque_fixture.hpp"
+
+namespace m = plugin::masque;
+using masque_fixture::Port;
+
 auto main() -> int {
-    std::vector<h::HeaderField> request{{":method","CONNECT"},{":protocol","connect-udp"},{":scheme","https"},{":authority","proxy.example"},{":path","/.well-known/masque/udp/a/53/"}};
-    auto parsed=m::parse_connect_udp_request(request);if(!parsed || parsed->authority!="proxy.example" || parsed->path!="/.well-known/masque/udp/a/53/")return 1;
-    request.push_back({"content-length","0"});if(m::parse_connect_udp_request(request))return 2;request.pop_back();
-    request.push_back({":path","/other"});if(m::parse_connect_udp_request(request))return 3;request.pop_back();
-    request[1].value="websocket";if(m::parse_connect_udp_request(request).error()!=m::ConnectUdpError::not_connect_udp)return 4;
-    for(auto [status,accepted]:std::array<std::pair<std::string_view,bool>,7>{{{"200",true},{"299",true},{"204",false},{"205",false},{"206",false},{"403",false},{"20a",false}}}) {
-        std::array<h::HeaderField,1> fields{{{":status",status}}};if(bool(m::parse_connect_udp_response(fields))!=accepted)return 5;
+    constexpr std::string_view path = "/.well-known/masque/udp/a/53/";
+    std::vector request{
+        m::field(":method", "CONNECT"), m::field(":protocol", "connect-udp"),
+        m::field(":scheme", "https"), m::field(":authority", "proxy.example"),
+        m::field(":path", path), m::field("proxy-authorization", "bEaReR approved")
+    };
+    Port port(true);
+    auto parsed = m::parse_headers(request, false);
+    if (!parsed || parsed->authority != "proxy.example" || parsed->path != path ||
+        !port.config.authenticate(*parsed)) return 1;
+    request.push_back(m::field("content-length", "0"));
+    if (m::parse_headers(request, false)) return 2;
+    request.back() = m::field(":path", "/other");
+    if (m::parse_headers(request, false)) return 3;
+    request.back() = m::field("proxy-authorization", "Bearer approved");
+    if (m::parse_headers(request, false)) return 4;
+    if (port.request(path, "Bearer approved", "websocket") || port.status != "403" || !port.destroy(4)) return 5;
+    for (auto [status, accepted] : std::array<std::pair<std::string_view, bool>, 7>{{
+        {"200", true}, {"299", true}, {"204", false}, {"205", false}, {"206", false},
+        {"403", false}, {"20a", false}}}) {
+        auto fields = std::array{m::field(":status", status)};
+        auto response = m::parse_headers(fields, true);
+        if (bool(response && response->status >= 200 && response->status < 300) != accepted) return 6;
     }
-    std::array<h::HeaderField,2> invalid{{{":status","200"},{"content-type","x"}}};if(m::parse_connect_udp_response(invalid))return 6;
-    constexpr std::string_view secret="approved";
-    auto credential=m::BearerCredential::create({reinterpret_cast<std::uint8_t const*>(secret.data()),secret.size()});if(!credential)return 7;
-    std::array<h::HeaderField,1> auth{{{"proxy-authorization","bEaReR approved"}}};
-    if(!credential->authenticate(auth))return 8;
-    auth[0].value="Bearer rejected";if(credential->authenticate(auth))return 9;
-    std::array<h::HeaderField,2> duplicate{{{"proxy-authorization","Bearer approved"},{"proxy-authorization","Bearer approved"}}};if(credential->authenticate(duplicate))return 10;
-    constexpr std::string_view invalid_token="bad=token";
-    if(m::BearerCredential::create({reinterpret_cast<std::uint8_t const*>(invalid_token.data()),invalid_token.size()}))return 11;
-    std::println("CONNECT-UDP request/response structural policy passed");
+    auto invalid = std::array{m::field(":status", "200"), m::field("content-type", "x")};
+    if (m::parse_headers(invalid, true)) return 7;
+    if (port.request(path, "Bearer rejected") || port.status != "403" || !port.destroy(8)) return 8;
+    if (port.request(path, "Bearer approved", "connect-udp", NX_QUIC_HTTP | NX_QUIC_EARLY) ||
+        port.status != "403" || !port.destroy(12)) return 9;
+    if (port.request(path, "bEaReR approved") || !port.flow.generation || !port.status.empty()) return 10;
+    if (m::valid_token("bad=token") || m::valid_token("=bad") || m::valid_token("") ||
+        !m::valid_token("a-._~+/==")) return 11;
+    std::println("CONNECT-UDP request, authentication and response policy passed");
 }

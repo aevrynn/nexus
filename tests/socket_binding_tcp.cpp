@@ -384,14 +384,14 @@ namespace {
         tun.socket_mark = cfg.direct_tcp_options.binding.routing_mark = 0x100;
         tun.inet4_address = "10.0.0.1/24";
         auto& dns = cfg.dns.emplace(); dns.listen.emplace();
-        cfg.vless_outbounds.resize(3);
-        auto& physical = cfg.vless_outbounds[0].config;
+        cfg.tcp_proxy_outbounds.resize(3);
+        auto& physical = cfg.tcp_proxy_outbounds[0].config;
         physical.host = "192.0.2.3";
-        auto& binding = physical.mutable_tcp_options().binding;
+        auto& binding = physical.tcp_options.binding;
         binding.routing_mark = 0x100;
-        cfg.vless_outbounds[1].config.detour_index = 2;
-        cfg.vless_outbounds[2].config.host = physical.host;
-        cfg.vless_outbounds[2].config.detour_index = 0;
+        cfg.tcp_proxy_outbounds[1].config.detour_index = 2;
+        cfg.tcp_proxy_outbounds[2].config.host = physical.host;
+        cfg.tcp_proxy_outbounds[2].config.detour_index = 0;
         for (auto index : {3, 3, 4}) {
             auto& peer = dns.servers.emplace_back().upstream.emplace();
             peer.detour_index = index; peer.ipv6 = true;

@@ -104,11 +104,18 @@ namespace {
         if (c1 && c2) {
             auto p1 = config::parse_kdl(c1->first);
             auto p2 = config::parse_kdl(c2->first);
-            check(p1 && p2 && p1->vless_outbounds.size() == 1 && p2->vless_outbounds.size() == 1,
-                  "C-H10 both converted configs parse");
-            if (p1 && p2 && !p1->vless_outbounds.empty() && !p2->vless_outbounds.empty()) {
-                auto f1 = std::string(p1->vless_outbounds[0].config.uuid_file.view());
-                auto f2 = std::string(p2->vless_outbounds[0].config.uuid_file.view());
+            auto uuid_file = [](config::Config const& cfg) -> std::string {
+                if (cfg.tcp_proxy_outbounds.size() != 1) return {};
+                auto const& proxy = cfg.tcp_proxy_outbounds.front().config;
+                if (!proxy.plugin || proxy.plugin->library != "builtin:vless") return {};
+                endpoint_options::Profile options(*proxy.plugin);
+                return std::string(options.child("authentication").text("uuid-file"));
+            };
+            check(p1 && p2, "C-H10 both converted configs parse");
+            if (p1 && p2) {
+                auto f1 = uuid_file(*p1);
+                auto f2 = uuid_file(*p2);
+                check(!f1.empty() && !f2.empty(), "C-H10 both VLESS plugins reference UUID files");
                 check(f1 != f2, "C-H10 distinct secrets produce distinct content-addressed filenames");
                 auto b1 = provider::read_safe_secret_file(ca_dir, std::filesystem::path(f1).filename());
                 auto b2 = provider::read_safe_secret_file(ca_dir, std::filesystem::path(f2).filename());

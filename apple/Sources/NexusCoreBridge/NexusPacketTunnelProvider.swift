@@ -288,12 +288,6 @@ open class NexusPacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendabl
         let bearerToken = KeychainTokenStore(accessGroup: launch.appGroupIdentifier).loadToken()
         let client = HttpControlClient(port: launch.httpControlPort, bearerToken: bearerToken)
 
-        if let utun = packetFlow.value(forKeyPath: "socket.fileDescriptor") as? Int32, utun >= 0 {
-            if let utunName = resolveInterfaceName(for: utun) {
-                pathWatcher.registerMyInterface(utunName)
-            }
-        }
-
         let embedded = sessionState.getOrCreateEmbeddedCore {
             EmbeddedCoreBridge(hooks: .embeddedCAPI(includeWorkspace: false))
         }
@@ -433,15 +427,6 @@ open class NexusPacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendabl
             return PacketTunnelLaunchConfig()
         }
         return decoded
-    }
-
-    private func resolveInterfaceName(for fd: Int32) -> String? {
-        var name = [CChar](repeating: 0, count: Int(IFNAMSIZ))
-        var len = socklen_t(name.count)
-        let rc = getsockopt(fd, 2 /* SYSPROTO_CONTROL */, 2 /* UTUN_OPT_IFNAME */, &name, &len)
-        guard rc == 0 else { return nil }
-        let bytes = name.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
-        return String(decoding: bytes, as: UTF8.self)
     }
 }
 #endif

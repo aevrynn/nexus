@@ -1,7 +1,10 @@
+#include "../include/nexus/protocol_quic_profile.h"
 import std;
 import config;
-import hysteria2.transport_options;
-import hysteria2.receive_buffer;
+import quic.transport_options;
+import relay.quic_application_profile;
+import relay.quic_application_buffer;
+import platform.os_fs;
 import quic.native_memory;
 import reality.client;
 import reality.server_auth;
@@ -11,42 +14,54 @@ import tls.server_keys;
 import tls.server_hello;
 import tls.key_share;
 
+#include "support/quic_fixture_options.hpp"
 namespace {
     auto check(bool passes,std::string_view what) -> void {
         if (!passes) throw std::runtime_error(std::string(what));
     }
 
-    auto config_windows(std::string_view fields) {
-        return config::parse_kdl(std::format(R"kdl(
+    auto config_windows(std::string_view fields) -> quic_test::Bound {
+        stream_test::Credential file("test-password");
+        auto parsed = config::parse_kdl(std::format(R"kdl(
 inbounds {{ inbound "edge" type="socks5" {{ listen host="127.0.0.1" port=1080; authentication "none"; }} }}
 outbounds {{
     outbound "direct" type="direct"
     outbound "hy" type="hysteria2" {{
         server host="127.0.0.1" port=443
-        authentication {{ password-file "/private/password"; }}
+        authentication {{ password-file "{}"; }}
         tls {{ server-name "localhost"; ca-file "/private/cert"; verify #true; }}
         quic {{ {}; }}
     }}
 }}
 routing {{ final "hy"; }}
-)kdl",fields));
+)kdl",file.path.generic_string(),fields));
+        if (!parsed) return std::unexpected(parsed.error());
+        return relay::quic_app::Binding::load(parsed->quic_app_outbounds.at(0).config);
+    }
+    auto inbound(std::string text) -> quic_test::Bound {
+        stream_test::Credential file("test-password");
+        constexpr std::string_view placeholder = "/private/password";
+        text.replace(text.find(placeholder),placeholder.size(),file.path.generic_string());
+        auto parsed = config::parse_kdl(text);
+        if (!parsed) return std::unexpected(parsed.error());
+        return relay::quic_app::Binding::load(parsed->inbounds.at(0).quic_app.value());
     }
 
     auto windows() -> void {
-        using Profile=hysteria2::TransportProfile<16,16384>;
+        using Profile=quic::TransportProfile<16,16384>;
         constexpr std::string_view valid="init-stream-receive-window 65536; max-stream-receive-window 131072; "
             "init-conn-receive-window 262144; max-conn-receive-window 524288";
         auto parsed=config_windows(valid);
         check(parsed.has_value(),parsed ? "" : parsed.error());
-        hysteria2::TransportOptions options;
-        options.receive_windows=parsed->hysteria2_outbounds.front().config.transport.receive_windows;
+        quic::TransportOptions options;
+        options.receive_windows=(*parsed)->transport.receive_windows;
         auto settings=Profile::settings(options);
         auto params=Profile::parameters(options);
         check(settings && params,"transport configuration");
         check(settings->max_stream_window==131072 && settings->max_window==524288,"autotune caps");
         check(params->initial_max_stream_data_bidi_local==65536 && params->initial_max_stream_data_bidi_remote==65536 &&
             params->initial_max_data==262144,"initial QUIC parameters");
-        auto defaults=Profile::parameters(hysteria2::TransportOptions{});
+        auto defaults=Profile::parameters(quic::TransportOptions{});
         check(defaults && defaults->initial_max_stream_data_bidi_remote==16384 &&
             defaults->initial_max_data==16*16384+3*16384,"legacy transport parameters");
         for (auto invalid:{
@@ -63,30 +78,30 @@ routing {{ final "hy"; }}
         check(config_windows("init-stream-receive-window 67108864; max-stream-receive-window 67108864; "
             "init-conn-receive-window 67108864; max-conn-receive-window 67108864; native-bytes 134217728").has_value(),"64 MiB windows");
         auto reuse_default=config_windows("udp #true");
-        check(reuse_default && reuse_default->hysteria2_outbounds.front().config.transport.connection_reuse &&
-            reuse_default->hysteria2_outbounds.front().config.transport.congestion_control=="bbr",
+        check(reuse_default && (*reuse_default)->has(NX_QUIC_POOL_TCP) &&
+            (*reuse_default)->settings.congestion==NX_QUIC_BBR,
             "default connection-reuse true and default CC bbr");
         auto reuse_off=config_windows("connection-reuse #false; max-streams-per-connection 32; pool-idle-timeout-ms 120000; congestion-control \"bbr\"");
-        check(reuse_off && !reuse_off->hysteria2_outbounds.front().config.transport.connection_reuse &&
-            reuse_off->hysteria2_outbounds.front().config.transport.max_streams_per_connection==32 &&
-            reuse_off->hysteria2_outbounds.front().config.transport.pool_idle_timeout_ms==120000 &&
-            reuse_off->hysteria2_outbounds.front().config.transport.congestion_control=="bbr","explicit outbound pool & CC options");
+        check(reuse_off && !(*reuse_off)->has(NX_QUIC_POOL_TCP) &&
+            (*reuse_off)->settings.max_streams==32 &&
+            (*reuse_off)->settings.pool_idle_ms==120000 &&
+            (*reuse_off)->settings.congestion==NX_QUIC_BBR,"explicit outbound pool & CC options");
         check(!config_windows("stateless-retry \"off\""),"outbound rejects stateless-retry");
         check(!config_windows("max-sessions 128"),"outbound rejects max-sessions");
         check(!config_windows("congestion-control \"unknown\""),"reject unknown CC");
         auto ms_unbounded=config_windows("max-streams-per-connection 0");
-        check(ms_unbounded && ms_unbounded->hysteria2_outbounds.front().config.transport.max_streams_per_connection==0,"accept max-streams 0 (auto/unbounded)");
+        check(ms_unbounded && (*ms_unbounded)->settings.max_streams==0,"accept max-streams 0 (auto/unbounded)");
         auto ms_high=config_windows("max-streams-per-connection 128");
-        check(ms_high && ms_high->hysteria2_outbounds.front().config.transport.max_streams_per_connection==128,"accept high max-streams without hard 60 clamp");
+        check(ms_high && (*ms_high)->settings.max_streams==128,"accept high max-streams without hard 60 clamp");
         check(!config_windows("max-streams-per-connection -1"),"reject negative max-streams");
-        using ProdProfile=hysteria2::TransportProfile<64,262144>;
-        auto prod_settings=ProdProfile::settings(hysteria2::TransportOptions{});
-        auto prod_params=ProdProfile::parameters(hysteria2::TransportOptions{});
+        using ProdProfile=quic::TransportProfile<64,262144>;
+        auto prod_settings=ProdProfile::settings(quic::TransportOptions{});
+        auto prod_params=ProdProfile::parameters(quic::TransportOptions{});
         check(prod_settings && prod_settings->max_stream_window==4*1024*1024 && prod_settings->max_window==6*1024*1024 &&
             prod_params && prod_params->initial_max_data==4*1024*1024,"production auto-tuned windows within native_bytes");
         check(!config_windows("retry-burst 64"),"outbound rejects retry-burst");
         check(!config_windows("retry-rate-per-second 500"),"outbound rejects retry-rate-per-second");
-        auto inbound_retry=config::parse_kdl(R"kdl(
+        auto inbound_retry=inbound(R"kdl(
 inbounds {
     inbound "hy" type="hysteria2" {
         listen host="127.0.0.1" port=8443
@@ -98,12 +113,12 @@ inbounds {
 outbounds { outbound "direct" type="direct"; }
 routing { final "direct"; }
 )kdl");
-        check(inbound_retry && inbound_retry->inbounds.front().hysteria2->transport.retry_burst==128 &&
-            inbound_retry->inbounds.front().hysteria2->transport.retry_rate_per_second==2000 &&
-            inbound_retry->inbounds.front().hysteria2->transport.stateless_retry=="always" &&
-            inbound_retry->inbounds.front().hysteria2->transport.congestion_control=="bbr" &&
-            inbound_retry->inbounds.front().hysteria2->transport.max_sessions==200,"inbound retry, CC & max-sessions config");
-        auto inbound_unlimited=config::parse_kdl(R"kdl(
+        check(inbound_retry && (*inbound_retry)->transport.retry_burst==128 &&
+            (*inbound_retry)->transport.retry_rate_per_second==2000 &&
+            (*inbound_retry)->transport.stateless_retry==quic::StatelessRetry::always &&
+            (*inbound_retry)->transport.cc==quic::CongestionControl::bbr &&
+            (*inbound_retry)->transport.max_sessions==200,"inbound retry, CC & max-sessions config");
+        auto inbound_unlimited=inbound(R"kdl(
 inbounds {
     inbound "hy" type="hysteria2" {
         listen host="127.0.0.1" port=8443
@@ -115,10 +130,10 @@ inbounds {
 outbounds { outbound "direct" type="direct"; }
 routing { final "direct"; }
 )kdl");
-        check(inbound_unlimited && inbound_unlimited->inbounds.front().hysteria2->transport.retry_rate_per_second==0 &&
-            inbound_unlimited->inbounds.front().hysteria2->transport.congestion_control=="bbr",
+        check(inbound_unlimited && (*inbound_unlimited)->transport.retry_rate_per_second==0 &&
+            (*inbound_unlimited)->transport.cc==quic::CongestionControl::bbr,
             "inbound retry unlimited config and default CC bbr");
-        check(!config::parse_kdl(R"kdl(
+        check(!inbound(R"kdl(
 inbounds {
     inbound "hy" type="hysteria2" {
         listen host="127.0.0.1" port=8443
@@ -130,7 +145,7 @@ inbounds {
 outbounds { outbound "direct" type="direct"; }
 routing { final "direct"; }
 )kdl"),"reject retry-burst with unlimited retry-rate-per-second 0");
-        check(!config::parse_kdl(R"kdl(
+        check(!inbound(R"kdl(
 inbounds {
     inbound "hy" type="hysteria2" {
         listen host="127.0.0.1" port=8443
@@ -144,17 +159,17 @@ routing { final "direct"; }
 )kdl"),"inbound rejects connection-reuse");
 
         quic::NativeMemory<> memory(40000);
-        hysteria2::ReceiveBuffer buffer(memory.http3(),20000);
+        relay::quic_app::ReceiveBuffer buffer(memory.http3(),20000);
         std::vector<std::uint8_t> sent(20000),got(20000);
         for (std::size_t i=0;i<sent.size();++i) sent[i]=i%251;
         check(buffer.append(sent) && !buffer.append(std::span(sent).first(1)) && memory.used()!=0,"receive storage cap");
         check(buffer.pull(std::span(got).first(19000))==19000 &&
               buffer.pull(std::span(got).subspan(19000))==1000 && sent==got && !memory.used(),"receive storage release");
         quic::NativeMemory<> small(16384);
-        hysteria2::ReceiveBuffer denied(small.http3(),65536);
+        relay::quic_app::ReceiveBuffer denied(small.http3(),65536);
         check(!denied.append(sent) && !small.used(),"native budget rejection");
         quic::NativeMemory<> two_blocks(32768);
-        hysteria2::ReceiveBuffer partial(two_blocks.http3(),65536);
+        relay::quic_app::ReceiveBuffer partial(two_blocks.http3(),65536);
         check(partial.append(std::span(sent).first(15000)), "first block accepted");
         auto const charged = two_blocks.used();
         check(!partial.append(sent) && partial.size() == 15000 && two_blocks.used() == charged,

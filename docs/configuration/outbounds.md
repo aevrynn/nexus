@@ -276,10 +276,13 @@ anytls "sg-anytls" {
 - **约束**：仅接受非 TCP 物理拨号选项（禁 `tcp-fast-open`、`tcp-keepalive*` 等）；非 `direct` `detour` 须支持数据报。
 
 ### 4.7 `snell` 出站（Snell v4 / v6）
-- **必填**：`server`、`psk-file "<abs>"`。
-- **可选**：`version 4|6`（默认 `4`；出站仅 v4/v6）、`user-file` / `userkey-file`（可选单用户密钥）、`reuse`（`#bool`，默认 `#false`）、`multiplex`、`tcp-fast-open`。
-  - **仅 v4**：`obfs-mode`/`obfs`（`"none"`\|`"http"`\|`"tls"`，默认 `"none"`）、`obfs-host`（需 `http`/`tls`）、`obfs-uri`（以 `/` 开头，需 `http`）。
-  - **仅 v6**：`mode`（`"default"`\|`"unshaped"`\|`"unsafe-raw"`，默认 `"default"`；禁止所有 `obfs-*`）。
+
+- 必须指定 `server` 和 `psk-file "<abs>"`。密钥为可打印 ASCII，v4 要求 1..255 字节，v6 要求 12..255 字节。可用 `user-file` 指定单用户密钥。
+- `version` 默认为 `4`，可选 `6`。v4 对应 v5 入站，v6 对应 v6 入站。
+- v4 支持 `obfs-mode`，可选 `"none"`（默认）、`"http"` 或 `"tls"`。后两者允许设置 `obfs-host`。仅 HTTP 混淆支持 `obfs-uri`，其值必须以 `/` 开头。
+- v6 支持 `mode`，可选 `"default"`（默认）、`"unshaped"` 或 `"unsafe-raw"`。最后一种模式不加密记录。v6 拒绝所有 `obfs-*` 字段。
+- `reuse` 默认为 `#false`。开启后，双向逻辑流正常结束的 TCP 连接可再次握手。每个工作线程按承载最多保留 10 条空闲连接，空闲时限为 180 秒。UDP 关联独占连接。
+- 公共出站选项支持 `multiplex`、`tcp-fast-open` 和底层出站链。旧字段 `userkey-file` 和 `obfs` 已移除，请分别改用 `user-file` 和 `obfs-mode`。
 
 ### 4.8 `shadowtls` 出站（ShadowTLS v3）
 - **必填**：`server`、`authentication { password-file "<abs>"; }`、`tls`（§2.1，**禁止 ECH 与 `fingerprint "tls12"`**）。

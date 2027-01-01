@@ -4,8 +4,7 @@ import std;
 import cli.endpoint_system_tun;
 import cli.endpoint_tun_config;
 import net.udp_socket;
-import cli.openvpn_server;
-import cli.openvpn_server_tun;
+import cli.ip_listener;
 import cli.outbounds;
 import cli.proxy_http_endpoints;
 import cli.vpn_dns_bridge;
@@ -181,9 +180,26 @@ namespace {
         require((*port)->write_packet(std::array<std::uint8_t, 4>{1, 2, 3, 4}).has_value(), "loopback write_packet");
         auto tx = s_wire->pop_tx(50ms);
         require(tx && tx->size() == 4 && (*tx)[0] == 1, "loopback pop_tx");
+        static_assert(packet::tun_poll_timeout(packet::tun_wait_forever)==-1);
+        static_assert(packet::tun_poll_timeout(-1ms)==0 && packet::tun_poll_timeout(50ms)==50);
+        auto event_wait = [&](auto signal, packet::EndpointTunWaitResult expected) {
+            std::latch entered(1);
+            std::jthread reader([&] {
+                entered.count_down();
+                require((*port)->wait_readable(packet::tun_wait_forever)==expected,"loopback event wake");
+            });
+            entered.wait();
+            signal();
+            reader.join();
+        };
+        event_wait([&] { (*port)->wake(); },packet::EndpointTunWaitResult::woken);
+        require((*port)->wait_readable(0ms)==packet::EndpointTunWaitResult::timeout,"loopback wake consumed");
+        event_wait([] { s_wire->push_rx({7}); },packet::EndpointTunWaitResult::readable);
+        auto queued=(*port)->read_packet(rx_buf);
+        require(queued && *queued && **queued==1 && rx_buf[0]==7,"event-only wait preserves packet");
         multi.mtu = 1380;
         require((*port)->reconfigure(multi).has_value() && (*port)->applied_config().mtu == 1380, "loopback reconfigure");
-        (*port)->close();
+        event_wait([&] { (*port)->close(); },packet::EndpointTunWaitResult::woken);
         require(!(*port)->healthy(), "loopback closed");
     }
 
@@ -200,105 +216,168 @@ namespace {
         auto pw_file = tmp.path / "alice.pw";
         write_private(pw_file, "ep-tun-secret");
 
-        LoopbackSlot slot;
-        g_lb_slot = &slot;
-        auto factory = [](packet::EndpointTunConfig const& cfg)
-            -> std::expected<packet::EndpointTunPort, std::string> {
-            auto w = cfg.interface_name == "ovpns-lb" ? g_lb_slot->srv_wire : g_lb_slot->cli_wire;
-            return packet::EndpointTunPort(std::make_unique<packet::LoopbackEndpointTunDevice>(std::move(w), cfg));
-        };
-        packet::endpoint_tun_detail::ScopedTestPortFactory hook(factory);
+        for (bool alias : {false, true}) {
+            LoopbackSlot slot;
+            g_lb_slot = &slot;
+            auto factory = [](packet::EndpointTunConfig const& cfg)
+                -> std::expected<packet::EndpointTunPort, std::string> {
+                auto w = cfg.interface_name == "ovpns-lb" ? g_lb_slot->srv_wire : g_lb_slot->cli_wire;
+                return packet::EndpointTunPort(std::make_unique<packet::LoopbackEndpointTunDevice>(std::move(w), cfg));
+            };
+            packet::endpoint_tun_detail::ScopedTestPortFactory hook(factory);
 
-        auto srv_cfg_res = config::parse_kdl(std::format(
-            "outbounds {{ outbound \"direct\" type=\"direct\"; }}\n"
-            "endpoints {{ openvpn-server \"ovpn-s\" {{ system #true; interface-name \"ovpns-lb\"; listen host=\"127.0.0.1\" port=11940; "
-            "transport \"udp\"; max-clients 8; address \"10.55.0.1/24\"\n"
-            "users {{ user \"alice\" password-file=\"{}\"; }}\n"
-            "tls {{ certificate-file \"{}\"; private-key-file \"{}\"; client-ca-file \"{}\"; verify-client-certificate \"require\"; }}\n"
-            "push {{ routes \"10.55.0.0/24\"; ping 10; ping-restart 86400; }} }} }}\n"
-            "routing {{ final \"direct\"; }}\n",
-            kdl_path(pw_file), kdl_path(srv_crt), kdl_path(srv_key), kdl_path(ca_crt)));
-        require(srv_cfg_res.has_value(), srv_cfg_res ? "" : srv_cfg_res.error());
-        auto srv_ep = std::get<config::OpenVpnServerEndpoint>(srv_cfg_res->endpoints[0].config);
-        require(srv_ep.push.ping_restart_s == 86400, "server preserves 24h ping-restart");
-        srv_ep.listen_port = 0;
-        auto tun_cfg_chk = cli::openvpn_server_detail::build_openvpn_server_tun_config(srv_ep);
-        require(tun_cfg_chk && tun_cfg_chk->interface_name == "ovpns-lb", "build_openvpn_server_tun_config");
+            auto options = std::format(R"kdl(
+                max-clients 8
+                address "10.55.0.1/24"
+                users {{ user "alice" password-file="{}"; }}
+                push {{ routes "10.55.0.0/24"; ping 10; ping-restart 86400; }}
+            )kdl", kdl_path(pw_file));
+            auto srv_cfg_res = config::parse_kdl(std::format(R"kdl(
+                {}
+                outbounds {{ direct; }}
+                endpoints {{
+                    {} "ovpn-s" {{
+                        system #true
+                        interface-name "ovpns-lb"
+                        listen host="127.0.0.1" port=11940 {}
+                        transport "{}"
+                        tls {{
+                            certificate-file "{}"
+                            private-key-file "{}"
+                            client-ca-file "{}"
+                            verify-client-certificate "require"
+                        }}
+                        {}
+                    }}
+                }}
+                routing {{ final "direct"; }}
+            )kdl", alias ? R"(libraries { library "vpn-listener" builtin="openvpn"; })" : "",
+                alias ? "vpn-listener" : "openvpn-server", alias ? R"(network="tcp")" : "",
+                alias ? "ip-listener" : "udp", kdl_path(srv_crt), kdl_path(srv_key), kdl_path(ca_crt),
+                alias ? "options {" + options + "}" : options));
+            require(srv_cfg_res.has_value(), srv_cfg_res ? "" : srv_cfg_res.error());
+            auto srv_ep = std::get<config::IpListenerEndpoint>(srv_cfg_res->endpoints[0].config);
+            require(srv_ep.stream == alias && srv_ep.application.library == "builtin:openvpn",
+                    "native UDP and aliased TCP select the same OpenVPN module");
+            srv_ep.listen_port = 0;
+            cli::IpListenerRuntime ovpn_srv;
+            require(ovpn_srv.configure_endpoint("ovpn-s", srv_ep).has_value(), "configure ovpn server");
+            auto ports = ovpn_srv.start();
+            require(ports && ports->size() == 1 && (*ports)[0] > 0 && ovpn_srv.device_name(0) == "ovpns-lb",
+                    "start system openvpn-server on loopback TUN");
 
-        cli::OpenVpnServerRuntime ovpn_srv;
-        require(ovpn_srv.configure_endpoint("ovpn-s", srv_ep).has_value(), "configure ovpn server");
-        auto ports = ovpn_srv.start();
-        require(ports && ports->size() == 1 && (*ports)[0] > 0 && ovpn_srv.device_name(0) == "ovpns-lb",
-                "start system openvpn-server on loopback TUN");
-
-        auto cli_cfg = config::parse_kdl(std::format(
-            "outbounds {{ outbound \"direct\" type=\"direct\"; }}\n"
-            "endpoints {{ openvpn-client \"ovpn-c\" {{ system #true; interface-name \"ovpnc-lb\"; server host=\"127.0.0.1\" port={}; transport \"udp\"\n"
-            "tls {{ server-name \"localhost\"; ca-file \"{}\"; client-cert-file \"{}\"; client-key-file \"{}\"; }}\n"
-            "authentication username=\"alice\" password-file=\"{}\"; connect-timeout-ms 4000; }} }}\n"
-            "routing {{ final \"ovpn-c\"; }}\n",
-            (*ports)[0], kdl_path(ca_crt), kdl_path(cli_crt), kdl_path(cli_key), kdl_path(pw_file)));
-        require(cli_cfg.has_value(), cli_cfg ? "" : cli_cfg.error());
-
-        cli::EndpointSystemTunRuntime sys_rt;
-        require(sys_rt.configure_endpoint(cli_cfg->endpoints[0], *cli_cfg, 1).has_value(), "configure system openvpn-client");
-        require(sys_rt.start(nullptr).has_value(), "start system openvpn-client");
-
-        std::optional<std::array<std::uint8_t, 4>> assigned_v4;
-        for (int attempt = 0; attempt < 200; ++attempt) {
             {
-                std::lock_guard lk(slot.cli_wire->mu);
-                if (!slot.cli_wire->history.empty()) {
-                    for (auto const& a : slot.cli_wire->history.back().addresses) {
-                        if ((assigned_v4 = parse_v4_cidr_ip(a))) break;
+                std::lock_guard lock(slot.srv_wire->mu);
+                require(!slot.srv_wire->history.empty(), "listener opened a TUN interface");
+                auto const& applied = slot.srv_wire->history.back();
+                require(applied.interface_name == "ovpns-lb" && applied.mtu == srv_ep.l3.mtu &&
+                        std::ranges::contains(applied.addresses, "10.55.0.1/24") &&
+                        std::ranges::contains(applied.include_routes, "10.55.0.0/24"),
+                        "system TUN applied the gateway and routes returned by the OpenVPN plugin");
+            }
+
+            auto client_options = std::format(R"kdl(
+                server host="127.0.0.1" port={}
+                transport "{}"
+                authentication username="alice" password-file="{}"
+            )kdl", (*ports)[0], alias ? "tcp" : "udp", kdl_path(pw_file));
+            auto client_credentials = std::format(R"kdl(
+                client-cert-file "{}"
+                client-key-file "{}"
+            )kdl", kdl_path(cli_crt), kdl_path(cli_key));
+            auto cli_cfg = config::parse_kdl(std::format(R"kdl(
+                {}
+                outbounds {{ direct; }}
+                endpoints {{
+                    {} "ovpn-c" {{
+                        system #true
+                        interface-name "ovpnc-lb"
+                        connect-timeout-ms 4000
+                        {}
+                        {} {{
+                            server-name "localhost"
+                            ca-file "{}"
+                            verify #true
+                            {}
+                        }}
+                        {}
+                    }}
+                }}
+                routing {{ final "ovpn-c"; }}
+            )kdl", alias ? R"(libraries { library "vpn-client" builtin="openvpn"; })" : "",
+                alias ? "vpn-client" : "openvpn-client",
+                alias ? "options {" + client_options + "}" : client_options,
+                alias ? "host-tls" : "tls", kdl_path(ca_crt),
+                alias ? "" : client_credentials, alias ? client_credentials : ""));
+            require(cli_cfg.has_value(), cli_cfg ? "" : cli_cfg.error());
+            require(cli_cfg->endpoints.front().kind ==
+                    (alias ? config::EndpointKind::plugin : config::EndpointKind::openvpn_client),
+                    "TCP uses the generic plugin client binding");
+
+            cli::EndpointSystemTunRuntime sys_rt;
+            require(sys_rt.configure_endpoint(cli_cfg->endpoints[0], *cli_cfg, 1).has_value(), "configure system openvpn-client");
+            require(sys_rt.start(nullptr).has_value(), "start system openvpn-client");
+
+            std::optional<std::array<std::uint8_t, 4>> assigned_v4;
+            for (int attempt = 0; attempt < 200; ++attempt) {
+                {
+                    std::lock_guard lk(slot.cli_wire->mu);
+                    if (!slot.cli_wire->history.empty()) {
+                        for (auto const& a : slot.cli_wire->history.back().addresses) {
+                            if ((assigned_v4 = parse_v4_cidr_ip(a))) break;
+                        }
                     }
                 }
+                if (assigned_v4) break;
+                std::this_thread::sleep_for(20ms);
             }
-            if (assigned_v4) break;
-            std::this_thread::sleep_for(20ms);
-        }
-        require(assigned_v4.has_value(), "PUSH_REPLY opened client loopback TUN with assigned IPv4");
-        require(sys_rt.healthy() && ovpn_srv.healthy(), "both system TUN runtimes healthy");
+            require(assigned_v4.has_value(), "PUSH_REPLY opened client loopback TUN with assigned IPv4");
+            require(sys_rt.healthy() && ovpn_srv.healthy(), "both system TUN runtimes healthy");
 
-        // Verify Client TUN -> OpenVPN Client -> OpenVPN Server -> Server TUN packet path.
-        auto c2s = make_ipv4_udp(*assigned_v4, {10, 55, 0, 1}, 40001, 5555, "ping-c2s");
-        slot.cli_wire->push_rx(c2s);
-        auto arrived_srv = slot.srv_wire->pop_tx(2000ms);
-        require(arrived_srv && *arrived_srv == c2s, "IPv4 packet forwarded from client TUN to server TUN");
+            // Verify Client TUN -> OpenVPN Client -> OpenVPN Server -> Server TUN packet path.
+            auto c2s = make_ipv4_udp(*assigned_v4, {10, 55, 0, 1}, 40001, 5555, "ping-c2s");
+            slot.cli_wire->push_rx(c2s);
+            auto arrived_srv = slot.srv_wire->pop_tx(2000ms);
+            require(arrived_srv && *arrived_srv == c2s, "IPv4 packet forwarded from client TUN to server TUN");
 
-        // Verify Server TUN -> OpenVPN Server -> OpenVPN Client -> Client TUN reply path.
-        auto s2c = make_ipv4_udp({10, 55, 0, 1}, *assigned_v4, 5555, 40001, "pong-s2c");
-        slot.srv_wire->push_rx(s2c);
-        auto arrived_cli = slot.cli_wire->pop_tx(2000ms);
-        require(arrived_cli && *arrived_cli == s2c, "IPv4 reply forwarded from server TUN to client TUN");
+            // Verify Server TUN -> OpenVPN Server -> OpenVPN Client -> Client TUN reply path.
+            auto s2c = make_ipv4_udp({10, 55, 0, 1}, *assigned_v4, 5555, 40001, "pong-s2c");
+            slot.srv_wire->push_rx(s2c);
+            auto arrived_cli = slot.cli_wire->pop_tx(2000ms);
+            require(arrived_cli && *arrived_cli == s2c, "IPv4 reply forwarded from server TUN to client TUN");
 
-        // Cross two batch boundaries, with an unleased destination between valid packets.
-        std::vector<std::vector<std::uint8_t>> burst;
-        {
-            std::lock_guard lock(slot.srv_wire->mu);
-            for (int i = 0; i < 65; ++i) {
-                if (i == 17) slot.srv_wire->rx_queue.push_back(
-                    make_ipv4_udp({10, 55, 0, 1}, {10, 55, 0, 254}, 5555, 40001, "unleased"));
-                burst.push_back(make_ipv4_udp({10, 55, 0, 1}, *assigned_v4, 5555, 40001, std::to_string(i)));
-                slot.srv_wire->rx_queue.push_back(burst.back());
+            // Cross two batch boundaries, with an unleased destination between valid packets.
+            std::vector<std::vector<std::uint8_t>> burst;
+            {
+                std::lock_guard lock(slot.srv_wire->mu);
+                for (int i = 0; i < 65; ++i) {
+                    if (i == 17) slot.srv_wire->rx_queue.push_back(
+                        make_ipv4_udp({10, 55, 0, 1}, {10, 55, 0, 254}, 5555, 40001, "unleased"));
+                    burst.push_back(make_ipv4_udp({10, 55, 0, 1}, *assigned_v4, 5555, 40001, std::to_string(i)));
+                    slot.srv_wire->rx_queue.push_back(burst.back());
+                }
             }
-        }
-        slot.srv_wire->cv.notify_all();
-        for (auto const& expected : burst) {
-            auto pkt = slot.cli_wire->pop_tx(2000ms);
-            require(pkt && *pkt == expected, "batched server packets retain order across leases");
-        }
+            slot.srv_wire->cv.notify_all();
+            for (auto const& expected : burst) {
+                auto pkt = slot.cli_wire->pop_tx(2000ms);
+                require(pkt && *pkt == expected, "batched server packets retain order across leases");
+            }
 
-        // Verify /v1/endpoints snapshot captures live system TUN status & interface name.
-        auto rt_health = cli::run_detail::EndpointRuntimeHealth{
-            .openvpn_servers = &ovpn_srv, .system_endpoints = &sys_rt};
-        auto rows = cli::run_detail::build_endpoints_snapshot(*cli_cfg, rt_health);
-        require(rows.size() == 1 && rows[0].system && rows[0].interface_name == "ovpnc-lb" && rows[0].state == "running",
-                "endpoints snapshot reports running system openvpn-client");
+            // Verify /v1/endpoints snapshot captures live system TUN status & interface name.
+            auto rt_health = cli::run_detail::EndpointRuntimeHealth{
+                .ip_listeners = &ovpn_srv, .system_endpoints = &sys_rt};
+            auto rows = cli::run_detail::build_endpoints_snapshot(*cli_cfg, rt_health);
+            require(rows.size() == 1 && rows[0].system && rows[0].interface_name == "ovpnc-lb" && rows[0].state == "running",
+                    "endpoints snapshot reports running system openvpn-client");
 
-        sys_rt.stop();
-        ovpn_srv.stop();
-        g_lb_slot = nullptr;
+            auto server_rows = cli::run_detail::build_endpoints_snapshot(*srv_cfg_res, rt_health);
+            require(server_rows.size() == 1 && server_rows[0].role == "server" && server_rows[0].peers == 1 &&
+                    server_rows.front().interface_name == "ovpns-lb", "live IP listener status");
+            sys_rt.stop();
+            ovpn_srv.stop();
+            require(ovpn_srv.drained(), "stop drains listener and accepted streams");
+            g_lb_slot = nullptr;
+        }
     }
 
     auto test_reload_compatibility_all_7_endpoints(TempDir const& tmp) -> void {
@@ -339,22 +418,26 @@ routing {{ final "direct"; }}
         require(base.has_value(), base ? "" : "parse 7-endpoint KDL: " + base.error());
         require(cli::system_endpoints_reload_compatible(*base, *base), "7-endpoint identity compatible");
 
-        auto mod_wg = *base; std::get<config::WireGuardEndpoint>(mod_wg.endpoints[0].config).l3.mtu = 1380;
-        require(!cli::system_endpoints_reload_compatible(*base, mod_wg), "wg change requires restart");
-        auto mod_ts = *base; std::get<config::TailscaleEndpoint>(mod_ts.endpoints[1].config).accept_routes = true;
-        require(!cli::system_endpoints_reload_compatible(*base, mod_ts), "ts change requires restart");
-        auto mod_ovc = *base; std::get<config::OpenVpnClientEndpoint>(mod_ovc.endpoints[2].config).port = 1195;
-        require(!cli::system_endpoints_reload_compatible(*base, mod_ovc), "ovpn-client change requires restart");
-        auto mod_ovs = *base; std::get<config::OpenVpnServerEndpoint>(mod_ovs.endpoints[3].config).l3.mtu = 1360;
-        require(!cli::system_endpoints_reload_compatible(*base, mod_ovs), "ovpn-server system change requires restart");
-        auto mod_oc = *base; std::get<config::OpenConnectEndpoint>(mod_oc.endpoints[4].config).port = 8443;
-        require(!cli::system_endpoints_reload_compatible(*base, mod_oc), "openconnect change requires restart");
-        auto mod_mqc = *base; std::get<config::MasqueClientEndpoint>(mod_mqc.endpoints[5].config).l3.mtu = 1350;
-        require(!cli::system_endpoints_reload_compatible(*base, mod_mqc), "masque-client change requires restart");
-        auto mod_mqs = *base; std::get<config::MasqueServerEndpoint>(mod_mqs.endpoints[6].config).listen_port = 4444;
-        require(!cli::system_endpoints_reload_compatible(*base, mod_mqs), "masque-server change requires restart");
-        auto mod_hop = *base; mod_hop.vless_outbounds[0].config.port = 8443;
-        require(!cli::system_endpoints_reload_compatible(*base, mod_hop), "wg detour hop change requires restart");
+        // Reparse the user-visible input so each candidate changes both
+        // host metadata and any projected, module-owned options.
+        auto incompatible = [&](std::string_view from, std::string_view to, std::string_view reason) {
+            auto edited = kdl;
+            auto at = edited.find(from);
+            require(at != std::string::npos && edited.find(from, at + from.size()) == std::string::npos,
+                    "one unambiguous KDL fixture field");
+            edited.replace(at, from.size(), to);
+            auto candidate = config::parse_kdl(edited);
+            require(candidate.has_value(), candidate ? "" : candidate.error());
+            require(!cli::system_endpoints_reload_compatible(*base, *candidate), reason);
+        };
+        incompatible(R"(interface-name "wg-s0")", R"(interface-name "wg-s0"; mtu 1380)", "wg change requires restart");
+        incompatible("ephemeral #true", "ephemeral #true; accept-routes #true", "ts change requires restart");
+        incompatible("port=1194;", "port=1195;", "ovpn-client change requires restart");
+        incompatible(R"(interface-name "ovs-s0")", R"(interface-name "ovs-s0"; mtu 1360)", "ovpn-server system change requires restart");
+        incompatible(R"("198.51.100.4" port=443)", R"("198.51.100.4" port=8443)", "openconnect change requires restart");
+        incompatible(R"(interface-name "mqc-s0")", R"(interface-name "mqc-s0"; mtu 1350)", "masque-client change requires restart");
+        incompatible("port=4443;", "port=4444;", "masque-server change requires restart");
+        incompatible(R"("198.51.100.50" port=443)", R"("198.51.100.50" port=8443)", "wg detour hop change requires restart");
 
         auto fp1 = cli::system_endpoint_secrets_fingerprint(*base);
         require(fp1.has_value(), "initial secrets fingerprint");

@@ -1,3 +1,4 @@
+#include "../include/nexus/protocol_quic_profile.h"
 // Multi-worker single-acceptor IOCP-style handoff + QUIC child TrafficRegistry unit tests.
 
 import std;
@@ -6,16 +7,17 @@ import corosio;
 import dns.local_config;
 import relay;
 #if !defined(_WIN32) && defined(NEXUS_ENABLE_TUIC) && defined(NEXUS_ENABLE_HY2)
-import hysteria2.client;
-import hysteria2.client_profile;
-import hysteria2.credential;
-import relay.hysteria2_host;
-import relay.tuic_host;
+import config;
+import relay.quic_application_profile;
+import relay.quic_application_gateway;
+import relay.quic_application_routes;
+import relay.quic_application_stream;
+import relay.quic_application_client;
+import relay.quic_application_channel;
+import relay.quic_application_host;
 import tls.fingerprint;
 import tls.server_credential;
-import tuic.client;
-import tuic.transport_options;
-import tuic.wire;
+#include "support/quic_application_fixture.hpp"
 #endif
 
 namespace io = ::corosio;
@@ -366,6 +368,24 @@ namespace {
         }
     };
 
+    // A stream is registered before dialing, and send() only queues bytes
+    // locally. Close by ID after both uploads reach the worker's target.
+    auto wait_for_uploads(relay::Server& parent, relay::TrafficProtocol protocol, std::uint16_t port,
+                          std::size_t bytes) -> capy::task<relay::TrafficSnapshot> {
+        auto deadline = Clock::now() + 1s;
+        for (;;) {
+            auto snapshot = parent.traffic_snapshot();
+            if (snapshot.active.size() == 2 && std::ranges::all_of(snapshot.active, [&](auto const& stream) {
+                    return stream.protocol == protocol && stream.destination_port == port && stream.bytes.upload() == bytes;
+                })) co_return std::move(snapshot);
+            if (Clock::now() >= deadline) {
+                require(false, std::format("expected two {}B uploads on port {}, saw {} active streams and {}B total",
+                        bytes, port, snapshot.active.size(), snapshot.bytes.upload()));
+            }
+            (void)co_await io::delay(5ms);
+        }
+    }
+
     auto test_quic_child_traffic_registries(EchoTarget& echo, EchoTarget& stall) -> void {
         QuicFixture fx; auto cred = fx.credential();
 #if defined(__linux__)
@@ -374,20 +394,19 @@ namespace {
         constexpr unsigned kQuicWorkers = 1;
 #endif
         {
-            auto uuid = tuic::parse_uuid("b7c2f3e8-1d44-4a5b-9e6c-0a1b2c3d4e5f"); require(uuid.has_value(), "tuic uuid");
             relay::Server parent; require(parent.enable_traffic_stats(64), "tuic traffic stats");
-            relay::TuicHost host(parent, cred, {{*uuid, "handoff-quic-pass", "u1"}}, tuic::ClientTransportOptions{});
+            auto profile = qt::server_profile(cred,fx.uuid_file,fx.pass_file);
+            qa::Host host(parent,*profile);
             auto bound = host.start({io::ipv4_address::loopback(), 0}, kQuicWorkers); require(bound.has_value(), "tuic start");
-            auto prof = tuic::ClientProfile::load("localhost", fx.cert_file, fx.uuid_file, fx.pass_file, 0x001d, false,
-                tuic::ClientTransportOptions{}, tls::Fingerprint::chrome);
+            auto prof = qt::client_profile(fx.cert_file,fx.uuid_file,fx.pass_file,tls::Fingerprint::chrome);
             require(prof.has_value(), "tuic prof");
-            io::io_context ctx; tuic::Client<> client(ctx, **prof);
-            require(client.start({io::ipv4_address::loopback(), *bound}).has_value(), "tuic client start");
+            io::io_context ctx; qa::Client client(ctx, **prof);
+            require(qt::start(client,{io::ipv4_address::loopback(), *bound}).has_value(), "tuic client start");
             std::uint64_t up_before = 0, down_before = 0; bool ok = false;
             auto ops = [&]() -> capy::task<capy::results<>> {
-                struct Fin { tuic::Client<>& c; ~Fin() { c.finish(); } } fin{client};
+                qt::Finish fin{client};
                 require(co_await client.ready(Clock::now() + 8s), "tuic ready");
-                auto ch_echo = client.open_channel({tuic::AddressType::ipv4, {}, {127, 0, 0, 1}, echo.port});
+                auto ch_echo = qt::tcp(client,qt::loopback(echo.port));
                 require(ch_echo.has_value(), "tuic echo open");
                 std::string msg(2048, 'T');
                 require(co_await (*ch_echo)->send(as_u8(msg)) && co_await (*ch_echo)->close_output(), "tuic echo send");
@@ -395,12 +414,12 @@ namespace {
                 for (;;) { auto n = co_await (*ch_echo)->read(b); require(n.has_value(), "tuic echo read"); if (*n == 0) break; rx.append(reinterpret_cast<char const*>(b.data()), *n); }
                 require(rx == msg, "tuic echo match");
                 for (int i = 0; i < 60 && !parent.traffic_snapshot().active.empty(); ++i) (void)co_await io::delay(15ms);
-                auto ch1 = client.open_channel({tuic::AddressType::ipv4, {}, {127, 0, 0, 1}, stall.port});
-                auto ch2 = client.open_channel({tuic::AddressType::ipv4, {}, {127, 0, 0, 1}, stall.port});
-                require(ch1 && ch2 && co_await (*ch1)->send(as_u8("hold-1")) && co_await (*ch2)->send(as_u8("hold-2")), "tuic hold");
-                relay::TrafficSnapshot snap;
-                for (int i = 0; i < 50 && (snap = parent.traffic_snapshot()).active.size() < 2; ++i) (void)co_await io::delay(15ms);
-                require(snap.active.size() == 2, "tuic child active visible");
+                auto ch1 = qt::tcp(client,qt::loopback(stall.port));
+                auto ch2 = qt::tcp(client,qt::loopback(stall.port));
+                constexpr std::string_view first = "hold-1", second = "hold-2";
+                static_assert(first.size() == second.size());
+                require(ch1 && ch2 && co_await (*ch1)->send(as_u8(first)) && co_await (*ch2)->send(as_u8(second)), "tuic hold");
+                auto snap = co_await wait_for_uploads(parent,relay::TrafficProtocol::tuic,stall.port,first.size());
                 require(parent.request_traffic_close(snap.active[0].id) == relay::TrafficCloseRequest::queued, "tuic close id");
                 for (int i = 0; i < 60 && parent.traffic_snapshot().active.size() >= 2; ++i) (void)co_await io::delay(20ms);
                 require(parent.traffic_snapshot().active.size() == 1, "tuic close id closed first stream");
@@ -408,56 +427,54 @@ namespace {
                 for (int i = 0; i < 60 && !parent.traffic_snapshot().active.empty(); ++i) (void)co_await io::delay(20ms);
                 auto done_snap = parent.traffic_snapshot();
                 up_before = done_snap.bytes.upload(); down_before = done_snap.bytes.download();
-                ok = done_snap.active.empty() && up_before >= msg.size() && down_before >= msg.size();
+                ok = done_snap.active.empty() && up_before == msg.size() + first.size() + second.size() &&
+                     down_before == msg.size();
                 co_return capy::results<>{};
             };
-            auto run_pair = [](tuic::Client<>& c, capy::task<capy::results<>> t) -> capy::task<> { (void)co_await capy::when_all(c.run(), std::move(t)); };
+            auto run_pair = [](qa::Client& c, capy::task<capy::results<>> t) -> capy::task<> { (void)co_await capy::when_all(c.run(), std::move(t)); };
             capy::run_async(ctx.get_executor())(run_pair(client, ops()));
             ctx.run(); host.stop();
             auto post_stop = parent.traffic_snapshot();
             require(ok && host.healthy() && post_stop.active.empty() &&
-                post_stop.bytes.upload() >= up_before && post_stop.bytes.download() >= down_before,
+                post_stop.bytes.upload() == up_before && post_stop.bytes.download() == down_before,
                 "tuic multi-worker child TrafficRegistry detach_child fold");
         }
         {
-            auto pw = hysteria2::Password::create(as_u8("handoff-quic-pass")); require(pw.has_value(), "hy2 pw");
-            std::array<hysteria2::Password, 1> pws{std::move(*pw)}; std::array<std::string, 1> names{"u1"};
             relay::Server parent; require(parent.enable_traffic_stats(64), "hy2 traffic stats");
-            relay::Hysteria2Host host(parent, cred, pws, names);
-            auto bound = host.start(0, false, kQuicWorkers); require(bound.has_value(), "hy2 start");
-            auto prof = hysteria2::ClientProfile::load("localhost", fx.cert_file, fx.pass_file); require(prof.has_value(), "hy2 prof");
-            io::io_context ctx; hysteria2::Client client(ctx, **prof);
-            require(client.start({io::ipv4_address::loopback(), *bound}).has_value(), "hy2 client start");
+            auto profile = qt::server_profile(cred,{},fx.pass_file);
+            qa::Host host(parent,*profile);
+            auto bound = host.start({io::ipv4_address::loopback(),0}, kQuicWorkers); require(bound.has_value(), "hy2 start");
+            auto prof = qt::client_profile(fx.cert_file,{},fx.pass_file); require(prof.has_value(), "hy2 prof");
+            io::io_context ctx; qa::Client client(ctx, **prof);
+            require(qt::start(client,{io::ipv4_address::loopback(), *bound}).has_value(), "hy2 client start");
             std::uint64_t up_before = 0; bool ok = false;
             auto ops = [&]() -> capy::task<capy::results<>> {
-                struct Fin { hysteria2::Client& c; ~Fin() { c.finish(); c.joined(); } } fin{client};
+                qt::Finish fin{client};
                 require(co_await client.ready(Clock::now() + 8s), "hy2 ready");
-                auto s1 = client.open_tcp("127.0.0.1:" + std::to_string(stall.port));
-                auto s2 = client.open_tcp("127.0.0.1:" + std::to_string(stall.port));
-                require(s1 && s2, "hy2 open 2 streams");
-                (void)client.application().send(*s1, as_u8("hy2-stream-one"), true);
-                (void)client.application().send(*s2, as_u8("hy2-stream-two"), true);
-                client.driver().notify();
-                relay::TrafficSnapshot snap;
-                for (int i = 0; i < 60 && (snap = parent.traffic_snapshot()).active.size() < 2; ++i) (void)co_await io::delay(15ms);
-                require(snap.active.size() == 2, "hy2 child active visible");
+                auto s1 = qt::tcp(client,qt::loopback(stall.port));
+                auto s2 = qt::tcp(client,qt::loopback(stall.port));
+                require(s1 && s2 && co_await (*s1)->ready() && co_await (*s2)->ready(), "hy2 open 2 streams");
+                constexpr std::string_view first = "hy2-stream-one", second = "hy2-stream-two";
+                static_assert(first.size() == second.size());
+                require(co_await (*s1)->send(as_u8(first)) && co_await (*s2)->send(as_u8(second)), "hy2 hold");
+                auto snap = co_await wait_for_uploads(parent,relay::TrafficProtocol::hysteria2,stall.port,first.size());
                 require(parent.request_traffic_close(snap.active[0].id) == relay::TrafficCloseRequest::queued, "hy2 close id");
                 for (int i = 0; i < 60 && parent.traffic_snapshot().active.size() >= 2; ++i) (void)co_await io::delay(20ms);
                 require(parent.traffic_snapshot().active.size() == 1, "hy2 close id closed first stream");
                 require(parent.close_group_sessions("", std::size_t{0}) == 1, "hy2 close_group_sessions closed second stream");
                 for (int i = 0; i < 60 && !parent.traffic_snapshot().active.empty(); ++i) (void)co_await io::delay(20ms);
                 auto done_snap = parent.traffic_snapshot(); up_before = done_snap.bytes.upload();
-                ok = done_snap.active.empty() && up_before >= 28;
+                ok = done_snap.active.empty() && up_before == first.size() + second.size();
                 co_return capy::results<>{};
             };
-            auto run_h = [](hysteria2::Client& c, capy::task<capy::results<>> t) -> capy::task<> { (void)co_await capy::when_all(c.run(), std::move(t)); };
+            auto run_h = [](qa::Client& c, capy::task<capy::results<>> t) -> capy::task<> { (void)co_await capy::when_all(c.run(), std::move(t)); };
             capy::run_async(ctx.get_executor())(run_h(client, ops()));
             ctx.run(); host.stop();
             auto post_stop = parent.traffic_snapshot();
-            require(ok && host.healthy() && post_stop.active.empty() && post_stop.bytes.upload() >= up_before,
+            require(ok && host.healthy() && post_stop.active.empty() && post_stop.bytes.upload() == up_before,
                 "hy2 multi-worker child TrafficRegistry detach_child fold");
         }
-        std::println("  [quic-child-traffic] {}-worker TuicHost & Hysteria2Host child TrafficRegistry + group close + fold PASSED", kQuicWorkers);
+        std::println("  [quic-child-traffic] {}-worker TUIC & Hysteria2 child TrafficRegistry + group close + fold PASSED", kQuicWorkers);
     }
 #endif
 }

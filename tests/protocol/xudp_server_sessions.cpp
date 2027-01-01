@@ -1,67 +1,102 @@
 import std;
-import xudp;
-import xudp.server_sessions;
-namespace x=xudp;
-int main() {
-    x::Address a; a.length=4; a.port=53; a.bytes[0]=127; a.bytes[3]=1;
-    auto b=a; b.port=54; std::array<std::uint8_t,1> data{7};
-    x::ServerSessions alias(1);
-    auto name=a; name.family=x::Family::domain; name.bytes={97,46,105,111};
-    auto named=alias.receive({7,x::Kind::open,true,false,name,{},data});
-    bool implicit=false;
-    if (alias.accepts(named.token,a,&implicit) || implicit || !alias.sent(named.token,a) ||
-        !alias.accepts(named.token,a,&implicit) || !implicit) return 20;
-    auto other=a; other.bytes[3]=2;
-    if (alias.accepts(named.token,other,&implicit) || implicit) return 21;
-    (void)alias.receive({7,x::Kind::data,true,false,other,{},data});
-    if (!alias.accepts(named.token,a,&implicit) || implicit) return 22;
-    (void)alias.receive({7,x::Kind::end});
-    auto replacement=alias.receive({7,x::Kind::open,true,false,name,{},data});
-    if (alias.accepts(named.token,a,&implicit) || alias.accepts(replacement.token,a,&implicit) || implicit) return 23;
-    x::ServerSessions sessions(2);
-    auto first=sessions.receive({1,x::Kind::open,true,false,a,{},data});
-    if (first.action!=x::ServerAction::opened || first.destination!=a || !first.has_data || sessions.accepts(first.token,a)) return 1;
-    if (!sessions.sent(first.token,a) || !sessions.accepts(first.token,a) || sessions.accepts(first.token,b)) return 2;
-    if (sessions.receive({1,x::Kind::open,true,false,a,{},data}).action!=x::ServerAction::duplicate) return 3;
-    auto second=sessions.receive({2,x::Kind::open,false,false,b});
-    if (second.action!=x::ServerAction::opened || second.has_data || !sessions.sent(second.token,b)) return 4;
-    if (sessions.receive({3,x::Kind::open,false,false,a}).action!=x::ServerAction::limit) return 5;
-    auto changed=sessions.receive({1,x::Kind::data,true,false,b,{},data});
-    if (changed.action!=x::ServerAction::datagram || changed.destination!=b || !sessions.sent(first.token,b) || sessions.accepts(second.token,a)) return 6;
-    auto ended=sessions.receive({1,x::Kind::end,true,true,{}, {},data});
-    if (ended.action!=x::ServerAction::ended || !ended.error || sessions.accepts(first.token,a)) return 7;
-    auto reopened=sessions.receive({1,x::Kind::open,true,false,a,{},data});
-    if (reopened.action!=x::ServerAction::opened || reopened.token==first.token || sessions.sent(first.token,b) || sessions.accepts(reopened.token,a)) return 8;
-    if (sessions.receive({9,x::Kind::data,true,false,{}, {},data}).action!=x::ServerAction::unknown) return 9;
-    if (sessions.receive({0,x::Kind::keepalive}).action!=x::ServerAction::ignored) return 10;
-    (void)sessions.receive({1,x::Kind::end});
-    std::array<std::uint8_t,8> global{1};
-    auto with_global=sessions.receive({3,x::Kind::open,true,false,a,global,data});
-    if (with_global.action!=x::ServerAction::opened || sessions.size()!=2) return 11;
-    (void)sessions.receive({3,x::Kind::end});
-    auto zero=sessions.receive({3,x::Kind::open,true,false,a,std::array<std::uint8_t,8>{},{}});
-    if (zero.action!=x::ServerAction::opened || !zero.has_data || !zero.payload.empty()) return 12;
-    for (std::uint16_t port=1000;port<1065;++port) {
-        auto destination=a; destination.port=port;
-        if (!sessions.sent(zero.token,destination)) return 14;
+import net.datagram_frame;
+import net.packet_channel;
+import plugin.vless.wire;
+import plugin.vless.datagram;
+import plugin.vless.association;
+#include "xudp_fixture.hpp"
+
+namespace x = xudp_fixture;
+using Bytes = std::vector<std::uint8_t>;
+
+auto main() -> int {
+    x::Address a{x::Family::ipv4, {127,0,0,1}, 4, 53};
+    auto b = a;
+    b.port = 54;
+    x::Address name{x::Family::domain, {'a','.','i','o'}, 4, 53};
+    Bytes payload{7}, wire;
+    net::PacketCodec sessions(x::transport(), nullptr, NX_ASSOC_LISTEN, 2);
+    auto receive = [&](x::Frame const& frame) { return x::feed(sessions, frame); };
+    auto request = [&](nx_association e, x::Address const& target) {
+        e.peer = net::packet_destination(target);
+        return e;
+    };
+    auto named = receive({7,x::Kind::open,true,false,name,{},payload});
+    if (!named || !(named->event.flags & NX_ASSOC_OPEN)) return 1;
+    auto reply = request(named->event, a);
+    if (sessions.accepts(reply) || !sessions.sent(reply) || !sessions.accepts(reply)) return 2;
+    auto result = sessions.encode(reply, payload, wire);
+    if (!result) return 3;
+    auto implicit = x::parse(result->wire);
+    if (!implicit || implicit->packet.target) return 4;
+    auto other = a;
+    other.bytes[3] = 2;
+    if (sessions.accepts(request(reply, other)) ||
+        !receive({7,x::Kind::data,true,false,other,{},payload})) return 5;
+    result = sessions.encode(reply, payload, wire);
+    if (!result) return 6;
+    auto addressed = x::parse(result->wire);
+    if (!addressed || addressed->address() != a || !receive({7,x::Kind::end})) return 7;
+    auto replacement = receive({7,x::Kind::open,true,false,name,{},payload});
+    if (!replacement || sessions.accepts(reply) || sessions.accepts(request(replacement->event,a)) ||
+        sessions.retire(7, reply.generation) || !sessions.retire(7,replacement->event.generation)) return 8;
+    auto first = receive({1,x::Kind::open,true,false,a,{},payload});
+    if (!first || first->status != NX_READY || !(first->event.flags & NX_ASSOC_PAYLOAD) ||
+        net::packet_address(first->event.peer) != a || sessions.accepts(first->event) || !sessions.sent(first->event) ||
+        !sessions.accepts(first->event) || sessions.accepts(request(first->event,b))) return 9;
+    auto duplicate = receive({1,x::Kind::open,true,false,a,{},payload});
+    if (!duplicate || duplicate->status != NX_ASSOC_DUPLICATE) return 10;
+    auto second = receive({2,x::Kind::open,false,false,b});
+    if (!second || (second->event.flags & NX_ASSOC_PAYLOAD) || !sessions.sent(second->event)) return 11;
+    auto limited = receive({3,x::Kind::open,false,false,a});
+    if (!limited || limited->status != NX_ASSOC_FULL || !(limited->event.flags & NX_ASSOC_CONTROL) ||
+        !(limited->event.flags & NX_ASSOC_ERROR)) return 12;
+    auto changed = receive({1,x::Kind::data,true,false,b,{},payload});
+    if (!changed || changed->status != NX_READY || net::packet_address(changed->event.peer) != b ||
+        !sessions.sent(changed->event) || sessions.accepts(request(second->event,a))) return 13;
+    auto ended = receive({1,x::Kind::end,true,true,{},{},payload});
+    if (!ended || !(ended->event.flags & NX_ASSOC_END) || sessions.accepts(first->event)) return 14;
+    auto reopened = receive({1,x::Kind::open,true,false,a,{},payload});
+    if (!reopened || reopened->event.generation == first->event.generation ||
+        sessions.sent(first->event) || sessions.accepts(reopened->event)) return 15;
+    auto unknown = receive({9,x::Kind::data,true,false,{},{},payload});
+    auto ignored = receive({0,x::Kind::keepalive});
+    if (!unknown || unknown->status != NX_ASSOC_UNKNOWN || !ignored || ignored->status != NX_ASSOC_SKIP ||
+        !receive({1,x::Kind::end})) return 16;
+    auto global = receive({3,x::Kind::open,true,false,a,1,payload});
+    if (!global || global->event.handover != 1 || !receive({3,x::Kind::end})) return 17;
+    auto empty = receive({3,x::Kind::open,true,false,a,0,{}});
+    if (!empty || !(empty->event.flags & NX_ASSOC_PAYLOAD) || empty->event.payload_size) return 18;
+    auto grant = [&](std::uint16_t port) {
+        auto target = a;
+        target.port = port;
+        return request(empty->event, target);
+    };
+    for (std::uint16_t port = 1000; port < 1065; ++port)
+        if (!sessions.sent(grant(port))) return 19;
+    if (sessions.accepts(grant(1000)) || !sessions.accepts(grant(1064)) ||
+        !sessions.sent(grant(1064)) || !sessions.sent(grant(1065)) || sessions.accepts(grant(1001)) ||
+        !sessions.accepts(grant(1064)) || !sessions.accepts(grant(1065))) return 20;
+    net::PacketCodec many(x::transport(), nullptr, NX_ASSOC_LISTEN, 0);
+    for (std::uint16_t i = 1; i <= 300; ++i) {
+        auto opened = x::feed(many, {i,x::Kind::open,false,false,a});
+        if (!opened || !(opened->event.flags & NX_ASSOC_OPEN) || !many.sent(opened->event)) return 21;
     }
-    auto oldest=a; oldest.port=1000; auto newest=a; newest.port=1064;
-    if (sessions.accepts(zero.token,oldest) || !sessions.accepts(zero.token,newest) || sessions.accepts(second.token,newest)) return 15;
-    // Refresh the original inline slot after eviction. The next replacement
-    // must evict the oldest overflow entry rather than that refreshed slot.
-    if (!sessions.sent(zero.token,newest)) return 18;
-    auto next=a; next.port=1065;
-    auto expired=a; expired.port=1001;
-    if (!sessions.sent(zero.token,next) || sessions.accepts(zero.token,expired) ||
-        !sessions.accepts(zero.token,newest) || !sessions.accepts(zero.token,next)) return 19;
-    sessions.close();
-    if (sessions.sent(zero.token,a) || sessions.accepts(second.token,b) || sessions.receive({2,x::Kind::end}).action!=x::ServerAction::closed) return 13;
-    // Unbounded mode (limit=0) allows scaling beyond legacy 256 cap without cross-session auth eviction.
-    x::ServerSessions unbounded(0);
-    for (std::uint16_t sid=1;sid<=300;++sid) {
-        auto ev=unbounded.receive({sid,x::Kind::open,false,false,a});
-        if (ev.action!=x::ServerAction::opened || !unbounded.sent(ev.token,a)) return 16;
+    for (std::uint16_t i = 1; i <= 300; ++i) {
+        auto event = x::feed(many, {i,x::Kind::data,true,false,a,{},payload});
+        if (!event || !many.accepts(event->event) || !many.retire(i, event->event.generation)) return 22;
     }
-    if (unbounded.size()!=300) return 17;
-    std::cout << "XUDP server bounded and unbounded sessions, authorization and generation passed\n";
+    net::PacketCodec routed(x::transport(), nullptr, NX_ASSOC_ROUTED, 0);
+    for (std::uint16_t i = 1; i <= 300; ++i) {
+        auto target = a;
+        target.port = i;
+        if (!x::feed(routed,{i,x::Kind::open,true,false,target,{},payload})) return 23;
+    }
+    for (std::uint16_t i = 1; i <= 300; ++i) {
+        auto encoded = routed.encode(grant(i), payload, wire);
+        if (!encoded) return 24;
+        auto reply_frame = x::parse(encoded->wire);
+        if (!reply_frame || reply_frame->packet.id != i || !x::feed(routed,{i,x::Kind::end})) return 25;
+    }
+    std::println("XUDP server generation, bounded and unbounded grants and routed address lookup passed");
 }

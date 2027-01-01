@@ -1,8 +1,8 @@
 import std;
-import masque.http3;
+import quic.h3_datagram_boundary;
 import quic.http3;
 import nghttp3;
-namespace m=masque;
+namespace m=quic;
 namespace n = ::nghttp3;
 namespace q=quic;
 using Bytes=std::span<std::uint8_t const>;
@@ -128,6 +128,18 @@ auto settings_boundaries() -> int {
         m::LocalSettings s;auto result=s.accepted(data);
         if(result || result.error()!=m::SettingsError::invalid)return 5;
     }
+    auto open = m::Http3StreamState{m::Http3StreamKind::datagram, true, true};
+    for (auto limit : {4u, 64u, 65u, 66u, 67u, 68u, 1200u, 16386u, 16387u, 16388u, 16389u}) {
+        auto gate = m::Http3DatagramBoundary::create(false, 2);
+        if (!gate || !gate->peer_settings(1, 1) || !gate->peer_transport(limit) ||
+            !gate->accepted_stream(2, data) || gate->datagram_limit(0, open, limit, true)) return 31;
+        if (!gate->acknowledged_stream(2, 0, data.size())) return 32;
+        for (auto id : {0u, 252u, 256u, 65536u}) {
+            auto max = gate->datagram_limit(id, open, limit, true);
+            if (max && !gate->send_prefix(id, open, max, limit)) return 33;
+            if (gate->send_prefix(id, open, max + 1, limit)) return 34;
+        }
+    }
     auto invalid=m::Http3DatagramBoundary::create(false,3);
     if(invalid)return 6;
     auto gate=m::Http3DatagramBoundary::create(false,2);if(!gate)return 7;
@@ -135,7 +147,6 @@ auto settings_boundaries() -> int {
     if(!gate->peer_transport(0) || gate->peer_transport(1200) || !gate->accepted_stream(2,data) ||
        !gate->acknowledged_stream(2,0,data.size()) || gate->can_send_datagram())return 9;
     gate->stop();if(gate->can_open_extended_connect() || gate->peer_settings(1,1) || gate->accepted_stream(2,data))return 28;
-    auto open=m::Http3StreamState{m::Http3StreamKind::datagram,true,true};
     for(std::uint64_t limit=1;limit<=3;++limit) {
         auto bounded=m::Http3DatagramBoundary::create(false,2);
         if(!bounded || !bounded->peer_settings(1,1) || !bounded->peer_transport(limit) ||

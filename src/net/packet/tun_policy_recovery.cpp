@@ -126,6 +126,7 @@ namespace packet {
 
         // A crash can leave any subset of the staged transaction installed.
         // Match exact, unique records before reusing normal reverse-order cleanup.
+        policy.recovering_ = true;
         policy.rebuild_route_index();
         auto table = policy.dump_route_table(deadline);
         if (!table) return false;

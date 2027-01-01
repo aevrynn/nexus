@@ -39,7 +39,7 @@ namespace config {
         return true;
     }
 
-    [[gnu::cold]] auto parse_http_clients(Node const& group) -> std::expected<std::vector<NamedHttpClient>, std::string> {
+    [[gnu::cold, clang::minsize]] auto parse_http_clients(Node const& group) -> std::expected<std::vector<NamedHttpClient>, std::string> {
         if (group.tag || !group.arguments.empty() || !group.properties.empty() ||
             group.children.empty()) return error("invalid http-clients block");
         std::vector<NamedHttpClient> clients;
@@ -108,7 +108,7 @@ namespace config {
                 else if (field.name == "protocol" && *value == "h2") client.protocol = HttpProtocol::http2;
                 else if (field.name == "protocol" && *value == "h3") client.protocol = HttpProtocol::http3;
                 else if (field.name == "protocol" && *value == "auto") client.protocol = HttpProtocol::automatic;
-                else return error("invalid HTTP client field: " + field.name);
+                else return error("invalid HTTP client field: ", field.name);
             }
             if (client.outbound.empty())
                 return error("HTTP client requires outbound");

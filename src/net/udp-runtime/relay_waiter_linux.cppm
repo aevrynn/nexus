@@ -1,11 +1,11 @@
-// Event-driven readiness waiter for Shadowsocks UDP relay sockets (Linux).
-export module ss_udp.relay_waiter;
+// Event-driven readiness waiter for native UDP relay sockets (Linux).
+export module net.udp_runtime.relay_waiter;
 import std;
 import containers.flat_hash_map;
 import capy;
 import corosio;
 
-export namespace shadowsocks::detail {
+export namespace net::udp_flow::detail {
     class UdpRelayWaiter {
         int ep_ = -1;
         int wake_efd_ = -1;

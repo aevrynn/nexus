@@ -1,17 +1,24 @@
+#include "../include/nexus/protocol_wireguard.h"
+#include "../include/nexus/protocol_mesh.h"
+
 import std;
-import capy;
-import corosio;
+import plugin.tailscale.services;
+import relay.plugin_keys;
+import relay.module_loader;
+import cli.tailscale_http;
+import plugin.tailscale.http;
 import crypto;
-import tailscale.box;
-import tailscale.control;
-import tailscale.control_key_fetch;
-import tailscale.control_messages;
-import tailscale.derp;
-import tailscale.derp_handshake;
-import tailscale.derp_messages;
-import tailscale.derp_selector;
-import tailscale.map_session;
-import tailscale.snapshot;
+import plugin.tailscale.control;
+import plugin.tailscale.control_key_fetch;
+import plugin.tailscale.control_messages;
+import plugin.tailscale.derp;
+import plugin.tailscale.derp_handshake;
+import plugin.tailscale.derp_messages;
+import plugin.tailscale.derp_selector;
+import plugin.tailscale.map_session;
+import plugin.tailscale.snapshot;
+
+#include "support/tailscale_fixture.hpp"
 
 namespace {
     namespace ckf = tailscale::control_key_fetch;
@@ -51,29 +58,23 @@ namespace {
         return out;
     }
 
-    struct MockAsyncStream {
-        std::string sent;
-        std::string response;
-        std::size_t pos = 0;
-        std::size_t step = 7;
-        bool fail_send = false;
-        bool fail_read = false;
-
-        auto send(std::span<std::uint8_t const> bytes, Clock::time_point) -> capy::task<bool> {
-            if (fail_send) co_return false;
-            sent.append(reinterpret_cast<char const*>(bytes.data()), bytes.size());
-            co_return true;
+    auto parse_http_key_response(tailscale::Bytes input, std::size_t step = 65536)
+        -> std::optional<ckf::ControlPublicKeys> {
+        tailscale::Reply reply(cli::tailscale_endpoint::http_client::api,tailscale::Reply::Type::key);
+        while (!input.empty()) {
+            auto chunk=input.first(std::min(input.size(),step));
+            input=input.subspan(chunk.size());
+            auto body=reply.read(chunk,input.empty());
+            if (!body || !chunk.empty()) return {};
+            if (*body) {
+                if (!input.empty()) return {};
+                auto keys=ckf::parse_key_response_json(**body);
+                if (keys) return *keys;
+                return {};
+            }
         }
-
-        auto read(std::span<std::uint8_t> out, Clock::time_point) -> capy::task<std::optional<std::size_t>> {
-            if (fail_read) co_return std::nullopt;
-            if (pos >= response.size()) co_return std::size_t{0};
-            auto n = std::min({out.size(), step, response.size() - pos});
-            std::memcpy(out.data(), response.data() + pos, n);
-            pos += n;
-            co_return n;
-        }
-    };
+        return {};
+    }
 
     auto test_control_url_parsing() -> void {
         require(ckf::default_control_url == "https://controlplane.tailscale.com", "default control URL constant");
@@ -97,6 +98,10 @@ namespace {
         auto v6 = ckf::parse_control_url("https://[2001:db8::1]:8443/prefix/");
         require(v6 && v6->is_ip && v6->host == "2001:db8::1" && v6->port == 8443 &&
                 v6->authority == "[2001:db8::1]:8443" && v6->base_path == "/prefix", "IPv6 control URL");
+        auto longest = ckf::encode_key_request(*v6, 65535);
+        require(longest && *longest == "GET /prefix/key?v=65535 HTTP/1.1\r\nHost: [2001:db8::1]:8443\r\n"
+                                       "Accept: application/json\r\nConnection: close\r\n\r\n",
+                "five-digit capability version with bracketed IPv6 authority");
 
         auto http_denied = ckf::parse_control_url("http://headscale.local:8080");
         require(!http_denied && http_denied.error().error == ckf::Error::insecure_scheme, "reject plain http by default");
@@ -181,69 +186,56 @@ namespace {
         std::string fixed_wire = std::format(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
             ts_json.size(), ts_json);
-        {
-            ckf::KeyHttpResponseDecoder dec;
-            for (char c : fixed_wire) {
-                auto b = static_cast<std::uint8_t>(c);
-                auto step = dec.feed(std::span(&b, 1));
-                require(step.has_value(), "byte-by-byte fixed feed");
-            }
-            require(dec.complete() && dec.status() == 200, "fixed response complete");
-            auto parsed = dec.finish();
-            require(parsed && *parsed == *ts_keys, "fixed HTTP key decode match");
-        }
+        auto fixed=parse_http_key_response(to_bytes(fixed_wire),1);
+        require(fixed && *fixed==*ts_keys, "byte-by-byte fixed HTTP key decode match");
 
         auto p1 = hs_json.substr(0, 31), p2 = hs_json.substr(31);
         std::string chunked_wire = std::format(
             "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{}\r\n{:x}\r\n{}\r\n0\r\n\r\n",
             p1.size(), p1, p2.size(), p2);
-        auto chunked_parsed = ckf::parse_http_key_response(to_bytes(chunked_wire));
+        auto chunked_parsed = parse_http_key_response(to_bytes(chunked_wire));
         require(chunked_parsed && *chunked_parsed == *hs_keys, "chunked HTTP key decode");
 
         std::string close_wire = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + ts_json;
-        auto close_parsed = ckf::parse_http_key_response(to_bytes(close_wire));
+        auto close_parsed = parse_http_key_response(to_bytes(close_wire));
         require(close_parsed && *close_parsed == *ts_keys, "close-delimited HTTP key decode");
 
-        std::string status404 = "HTTP/1.1 404 Not Found\r\nContent-Length: 90000\r\n\r\nnot found";
-        auto err404 = ckf::parse_http_key_response(to_bytes(status404));
-        require(!err404 && err404.error() == ckf::Failure{ckf::Error::http_status, 404}, "404 fails with http_status");
+        auto status404=fixed_wire;
+        status404.replace(9,6,"404 Not Found");
+        require(!parse_http_key_response(to_bytes(status404)), "reject 404 despite valid key body");
 
         std::string cl_over = "HTTP/1.1 200 OK\r\nContent-Length: 65537\r\n\r\n{}";
-        auto err_cl = ckf::parse_http_key_response(to_bytes(cl_over));
-        require(!err_cl && err_cl.error().error == ckf::Error::size, "reject oversized Content-Length");
+        auto err_cl = parse_http_key_response(to_bytes(cl_over));
+        require(!err_cl, "reject oversized Content-Length");
 
         std::string chunk_over = std::format("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10001\r\n{}\r\n0\r\n\r\n",
                                              std::string(65537, 'x'));
-        auto err_chunk = ckf::parse_http_key_response(to_bytes(chunk_over));
-        require(!err_chunk && err_chunk.error().error == ckf::Error::size, "reject oversized chunked response");
+        auto err_chunk = parse_http_key_response(to_bytes(chunk_over));
+        require(!err_chunk, "reject oversized chunked response");
 
         std::string trunc = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{}";
-        auto err_tr = ckf::parse_http_key_response(to_bytes(trunc));
-        require(!err_tr && err_tr.error().error == ckf::Error::truncated, "reject truncated body");
+        auto err_tr = parse_http_key_response(to_bytes(trunc));
+        require(!err_tr, "reject truncated body");
 
-        std::string conflict = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n{}";
-        require(!ckf::parse_http_key_response(to_bytes(conflict)).has_value(), "reject CL+TE smuggling");
+        auto conflict=chunked_wire;
+        conflict.insert(conflict.find("Transfer-Encoding"),"Content-Length: 2\r\n");
+        require(!parse_http_key_response(to_bytes(conflict)), "reject CL+TE smuggling");
 
-        std::string gzip_wire = "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 2\r\n\r\n{}";
-        require(!ckf::parse_http_key_response(to_bytes(gzip_wire)).has_value(), "reject non-identity encoding");
+        auto gzip_wire=fixed_wire;
+        gzip_wire.insert(gzip_wire.find("Content-Length"),"Content-Encoding: gzip\r\n");
+        require(!parse_http_key_response(to_bytes(gzip_wire)), "reject non-identity encoding");
 
-        // 6. Async stream coroutine fetch test.
-        corosio::io_context ioc;
         auto target = *ckf::parse_control_url("https://hs.example.com:8443/ts/");
-        MockAsyncStream stream{.response = chunked_wire, .step = 9};
-        std::expected<ckf::ControlPublicKeys, ckf::Failure> async_res = std::unexpected(ckf::Failure{ckf::Error::transport});
-        auto run = [&]() -> capy::task<void> {
-            async_res = co_await ckf::fetch_control_key_on_stream(stream, target, Clock::now() + std::chrono::seconds(5), 148);
-        };
-        capy::run_async(ioc.get_executor())(run());
-        ioc.run();
-        require(async_res && *async_res == *hs_keys, "async fetch_control_key_on_stream parsed keys");
-        require(stream.sent.starts_with("GET /ts/key?v=148 HTTP/1.1\r\nHost: hs.example.com:8443\r\n"),
-                "async fetch sent expected GET /key request");
+        auto request = ckf::encode_key_request(target,148);
+        require(request && request->starts_with("GET /ts/key?v=148 HTTP/1.1\r\nHost: hs.example.com:8443\r\n"),
+                "prefix path and port on key request");
+        auto split=parse_http_key_response(to_bytes(chunked_wire),9);
+        require(split && *split == *hs_keys, "parse split chunked key response");
+        require(!parse_http_key_response(to_bytes(fixed_wire+"trailing")), "reject bytes past key response");
     }
 
     auto test_derp_selector_ranking_deltas_and_failover() -> void {
-        auto self_priv = *crypto::X25519Private::generate();
+        auto self_priv = *tailscale::crypto::X25519Private::generate(mesh_fixture::keys());
         auto self_pub = *noise::NodePublic::from_bytes(*self_priv.public_key());
         auto t0 = Clock::time_point{std::chrono::seconds(1000)};
 
@@ -415,8 +407,8 @@ namespace {
 
     auto test_zero_pin_derp_handshake() -> void {
         namespace derp = tailscale::derp;
-        auto client_priv = *crypto::X25519Private::generate();
-        auto server_priv = *crypto::X25519Private::generate();
+        auto client_priv = *tailscale::crypto::X25519Private::generate(mesh_fixture::keys());
+        auto server_priv = *tailscale::crypto::X25519Private::generate(mesh_fixture::keys());
         auto server_pub = *server_priv.public_key();
         auto now = derp::HandshakeClock::now();
 
@@ -431,7 +423,7 @@ namespace {
         require(client_info && hs.server_key() == server_pub, "zero-pin DERP handshake accepted server key");
 
         // Server seals ServerInfo back; client finishes handshake cleanly.
-        auto shared = *tailscale::box::SharedKey::derive(server_priv, *client_priv.public_key());
+        auto shared = *tailscale::box::SharedKey::derive(mesh_fixture::keys(),server_priv.view(), *client_priv.public_key());
         derp::Nonce srv_nonce{};
         require(crypto::random_bytes(srv_nonce).has_value(), "server nonce");
         constexpr std::string_view info_json = R"({"version":2,"TokenBucketBytesPerSecond":10000,"TokenBucketBytesBurst":20000})";
@@ -488,6 +480,7 @@ namespace {
 
 #include "support/tailscale_derp_selection.hpp"
 auto main() -> int {
+    tailscale::ParseScope scope(mesh_fixture::keys());
     test_control_url_parsing();
     test_control_key_json_and_http();
     test_derp_selector_ranking_deltas_and_failover();

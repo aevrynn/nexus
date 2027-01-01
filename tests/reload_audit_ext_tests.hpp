@@ -24,7 +24,7 @@ namespace f3_reload_r2_b2_detail {
             }
         }
 
-        // 2) H-4b: ShadowsocksUdpRuntime pre-allocates retention_slot_ and takes unique_ptr owners with zero allocation!
+        // 2) H-4b: NativeUdpRuntime pre-allocates retention_slot_ and takes unique_ptr owners with zero allocation!
         {
             auto sio = relay::make_shared_io_context();
             check(sio.has_value(), "H-4b create shared io_context");
@@ -42,7 +42,7 @@ namespace f3_reload_r2_b2_detail {
                     std::vector<cli::run_detail::Listener> listeners;
                     listeners.push_back(cli::run_detail::make_listener(std::move(*srv), in_cfg));
 
-                    auto udp = std::make_unique<cli::ShadowsocksUdpRuntime>();
+                    auto udp = std::make_unique<cli::NativeUdpRuntime>();
                     check(udp->prepare_retention_slot(listeners.size()), "H-4b prepare_retention_slot succeeds");
                     udp->retain_dns_owner(std::move(dns_gen));
                     udp->retain_server_owner(std::move(listeners[0].server));
@@ -50,7 +50,7 @@ namespace f3_reload_r2_b2_detail {
                           "H-4b unique_ptr owners transfer cleanly with noexcept move");
                     check(udp->stop(), "H-4b drained udp stops cleanly");
                     udp.reset();
-                    check(!cli::ShadowsocksUdpRuntime::has_retained_shared_context(shared_io.get()),
+                    check(!cli::NativeUdpRuntime::has_retained_shared_context(shared_io.get()),
                           "H-4b drained udp releases retained owners without holding shared_io");
                 }
             }
@@ -164,8 +164,8 @@ namespace f3_reload_r2_b2_detail {
             )kdl");
             check(cfg.has_value(), "R3 H-2 parse config");
             if (cfg) {
-                auto ob1 = cli::build_shared_outbounds(*cfg, {}, nullptr, 101);
-                auto ob2 = cli::build_shared_outbounds(*cfg, {}, nullptr, 102);
+                auto ob1 = cli::build_shared_outbounds(*cfg, {}, 101);
+                auto ob2 = cli::build_shared_outbounds(*cfg, {}, 102);
                 check(ob1 && ob2 && cli::outbounds_config_generation(*ob1) == 101 && cli::outbounds_config_generation(*ob2) == 102,
                       "R3 H-2 outbounds_config_generation tracks SharedOutbounds instance");
                 if (ob1 && ob2) {

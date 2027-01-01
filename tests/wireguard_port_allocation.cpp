@@ -1,17 +1,24 @@
 import std;
-import crypto;
-import wireguard;
-import wireguard.crypto;
-import wireguard.endpoint;
-import wireguard.port_types;
-import wireguard.port;
+import relay.plugin_keys;
+import net.udp_socket;
+import plugin.wireguard.registry;
+import plugin.wireguard.packet;
+import plugin.wireguard.crypto;
+import plugin.wireguard.session;
+import plugin.wireguard.endpoint;
+import plugin.wireguard.port_types;
+import plugin.wireguard.port;
+
+#include "support/wireguard.hpp"
+#include "support/wireguard_port.hpp"
 
 namespace {
     std::ptrdiff_t allowance=-1;
+    std::size_t fail_size = 0;
     bool tracking=false;
     std::size_t calls=0,allocated_bytes=0,live=0;
     auto allocate(std::size_t size,std::size_t alignment=0) -> void* {
-        if (!allowance) throw std::bad_alloc{};
+        if (!allowance || (fail_size && size == fail_size)) throw std::bad_alloc{};
         if (allowance>0) --allowance;
         auto bytes=std::max<std::size_t>(size,1);
         if (alignment && bytes>std::numeric_limits<std::size_t>::max()-(alignment-1)) throw std::bad_alloc{};
@@ -37,18 +44,27 @@ auto operator delete[](void* value,std::size_t,std::align_val_t) noexcept -> voi
 namespace {
     using namespace wireguard;
     using namespace std::chrono_literals;
-    using Port=UdpPort<2,2,256,4>;
-    auto bytes(unsigned first) -> Key { Key result; for (std::size_t i=0;i<32;++i) result[i]=static_cast<std::uint8_t>(first+i); return result; }
+    using Port = UdpPort<wg_test::Socket<>, 2, 2, 256, 4>;
     auto config(unsigned first) -> EndpointConfig {
-        auto identity=::crypto::X25519Private::from_bytes(bytes(first)); if (!identity) std::terminate();
-        auto key=identity->public_key(); if (!key) std::terminate();
-        EndpointConfig result; result.peer_public=*key; result.peer=EndpointAddress{4,{127,0,0,1},10002}; result.allowed_ips={{4,{},0}}; result.mtu=128; return result;
+        return {.peer_public = wg_test::public_key(first),
+                .allowed_ips = {{4, {}, 0}},
+                .peer = EndpointAddress{4, {127, 0, 0, 1}, 10002},
+                .mtu = 128};
     }
-    auto loopback() -> EndpointAddress { return {4,{127,0,0,1},0}; }
+    auto loopback() -> net::UdpEndpoint { return {4, {127, 0, 0, 1}, 0}; }
     auto configure_and_idle() -> bool {
-        calls=allocated_bytes=0; tracking=true;
-        auto port=Port::create(bytes(0)); auto now=Clock::time_point(10s); auto wall=std::chrono::system_clock::now();
-        if (!port || !port->open(loopback(),now)) { tracking=false; return false; }
+        net::UdpSocket transport;
+        if (!transport.bind(loopback())) return false;
+        auto now = Clock::time_point(10s);
+        auto wall = std::chrono::system_clock::now();
+        calls = allocated_bytes = 0;
+        tracking = true;
+        auto port = wg_test::create_port<Port>({}, wg_test::Socket<>{transport});
+        tracking = false;
+        if (!port || calls != 1 || allocated_bytes != sizeof(Port)) return false;
+        calls = allocated_bytes = 0;
+        tracking = true;
+        if (!port->open(now)) { tracking = false; return false; }
         tracking=false;
         if (calls || allocated_bytes) return false;
         auto first=config(32),second=config(64);
@@ -64,12 +80,14 @@ namespace {
         tracking=false;
         if (calls || allocated_bytes) return false;
         port->stop(); if (!port->drained()) return false;
-        std::println("WireGuard port create/open and 1000 idle steps C++ allocations=0; two existing Endpoint queue owners initialized with {} allocations/{} bytes (prepared config vectors excluded)",configuration_calls,configuration_bytes);
+        std::println("WireGuard port owns one allocation. Open and 1000 idle steps allocated nothing. Two peers used {} allocations and {} bytes.",configuration_calls,configuration_bytes);
         return true;
     }
     auto failed_peer_construction_rolls_back() -> bool {
-        auto port=Port::create(bytes(0)); auto now=Clock::time_point(10s);
-        if (!port || !port->open(loopback(),now)) return false;
+        net::UdpSocket transport;
+        auto port = wg_test::create_port<Port>({}, wg_test::Socket<>{transport});
+        auto now = Clock::time_point(10s);
+        if (!port || !transport.bind(loopback()) || !port->open(now)) return false;
         auto before=live; auto peer_config=config(32); auto with_config=live;
         allowance=0; auto failed=port->add_peer(std::move(peer_config)); allowance=-1;
         if (!failed) {
@@ -88,15 +106,26 @@ namespace {
         }
         port->stop(); return port->drained();
     }
-    auto handshake_allocation_failure_stops_all() -> bool {
-        auto port=Port::create(bytes(0)); auto now=Clock::time_point(10s);
-        if (!port || !port->open(loopback(),now)) return false;
+    auto handshake_allocation_failure_stops_all(bool fail_backend) -> bool {
+        net::UdpSocket transport;
+        auto port = wg_test::create_port<Port>({}, wg_test::Socket<>{transport});
+        auto now = Clock::time_point(10s);
+        if (!port || !transport.bind(loopback()) || !port->open(now)) return false;
         auto peer=port->add_peer(config(32));
         if (!peer || !port->assign_route(*peer,{4,{},0})) return false;
         std::array<std::uint8_t,24> packet{0x45,0,0,24,0,0,0,0,64,253,0,0,10,42,0,1,10,42,0,2,1,2,3,4};
         if (!port->enqueue_ip(packet,now)) return false;
-        allowance=0; auto failed=port->poll(now,std::chrono::system_clock::now()); allowance=-1;
-        return !failed && failed.error().code==PortError::allocation && port->drained() && port->native_handle()==-1 && !port->status().registry.reservations;
+        if (fail_backend) allowance = 0;
+        else fail_size = initiation_size;
+        auto failed = port->poll(now, std::chrono::system_clock::now());
+        allowance = -1;
+        fail_size = 0;
+        if (failed || !port->drained() || !wg_test::release_socket(transport) || port->status().registry.reservations)
+            return false;
+        auto const& error = failed.error();
+        if (fail_backend)
+            return error.code == PortError::endpoint && error.endpoint && error.endpoint->protocol == Error::backend;
+        return error.code == PortError::allocation;
     }
 }
 
@@ -104,6 +133,11 @@ auto main() -> int {
     auto baseline=live;
     if (!configure_and_idle() || live!=baseline) { std::println("WireGuard port create/config/idle allocation accounting failed"); return 1; }
     if (!failed_peer_construction_rolls_back() || live!=baseline) { std::println("WireGuard port peer construction allocation rollback failed"); return 2; }
-    if (!handshake_allocation_failure_stops_all() || live!=baseline) { std::println("WireGuard port handshake allocation failure drain failed"); return 3; }
-    std::println("WireGuard port allocation failures leave no peers, reservations, socket, pending sends or C++ allocation leaks; sizeof default={} test={}",sizeof(UdpPort<>),sizeof(Port));
+    for (bool fail_backend : {false, true}) {
+        if (!handshake_allocation_failure_stops_all(fail_backend) || live != baseline) {
+            std::println("WireGuard handshake allocation failure drain failed (backend={})", fail_backend);
+            return 3;
+        }
+    }
+    std::println("WireGuard port drained all failed operations. Default size {}, test size {}",sizeof(UdpPort<wg_test::Socket<>>),sizeof(Port));
 }

@@ -1,303 +1,415 @@
+#include "../include/nexus/protocol_quic_tunnel.h"
 import std;
-import masque.datagram;
-import masque.capsule;
-import masque.ip_control;
-import masque.ip_receiver;
+import platform.ip_address;
+import plugin.masque.address;
+import plugin.masque.capsule;
+import plugin.masque.packet;
+import plugin.masque.headers;
+import plugin.masque.control;
+import plugin.masque.config;
+import plugin.masque.connection;
+import quic.h3_datagram;
 import quic.varint;
-namespace m=masque;
+#include "masque_fixture.hpp"
+
+namespace m = plugin::masque;
+using masque_fixture::Port;
+
 namespace q=quic;
 
 auto test_datagrams() -> int {
     std::array<std::uint8_t,20> bytes{};
     for(auto stream:std::array<std::uint64_t,7>{0,4,252,256,65532,65536,q::max_varint-3}) {
-        auto length=m::write_http3_datagram_prefix(bytes,stream);
+        auto length=q::write_http3_datagram_prefix(bytes,stream);
         if(!length)return 1;
         bytes[*length]=0;bytes[*length+1]=0xaa;
-        auto parsed=m::parse_http3_datagram(std::span(bytes).first(*length+2));
+        auto parsed=q::parse_http3_datagram(std::span(bytes).first(*length+2));
         if(!parsed || parsed->stream_id!=stream || parsed->payload.size()!=2)return 2;
-        auto proxy=m::parse_proxy_datagram(parsed->payload,true);
+        auto proxy=q::parse_proxy_datagram(parsed->payload,true);
         if(!proxy || proxy->context_id || proxy->payload.size()!=1 || proxy->payload[0]!=0xaa)return 3;
-        for(std::size_t n=0;n<*length;++n)if(m::parse_http3_datagram(std::span(bytes).first(n)))return 4;
+        for(std::size_t n=0;n<*length;++n)if(q::parse_http3_datagram(std::span(bytes).first(n)))return 4;
     }
-    if(m::write_http3_datagram_prefix(bytes,1) || m::write_http3_datagram_prefix(bytes,q::max_varint) ||
-       m::write_http3_datagram_prefix(std::span(bytes).first(0),0))return 5;
-    std::array<std::uint8_t,8> oversized{};q::write_varint(oversized,m::max_quarter_stream_id+1);
-    auto invalid=m::parse_http3_datagram(oversized);
-    if(invalid || invalid.error()!=m::DatagramError::malformed)return 6;
+    if(q::write_http3_datagram_prefix(bytes,1) || q::write_http3_datagram_prefix(bytes,q::max_varint) ||
+       q::write_http3_datagram_prefix(std::span(bytes).first(0),0))return 5;
+    std::array<std::uint8_t,8> oversized{};q::write_varint(oversized,q::max_quarter_stream_id+1);
+    auto invalid=q::parse_http3_datagram(oversized);
+    if(invalid || invalid.error()!=q::DatagramError::malformed)return 6;
     // A legal wider prefix is accepted and preserved in the consumed offset.
     std::array<std::uint8_t,4> wider{0x40,0x01,0,0xfe};
-    auto parsed=m::parse_http3_datagram(wider);
+    auto parsed=q::parse_http3_datagram(wider);
     if(!parsed || parsed->stream_id!=4 || parsed->payload.size()!=2)return 7;
-    if(m::parse_proxy_datagram({},true))return 8;
+    if(q::parse_proxy_datagram({},true))return 8;
     std::array<std::uint8_t,1> context{3};
-    auto unknown=m::parse_proxy_datagram(context,true);
+    auto unknown=q::parse_proxy_datagram(context,true);
     if(!unknown || unknown->context_id!=3 || !unknown->payload.empty())return 9;
-    std::vector<std::uint8_t> jumbo(m::max_udp_payload+2,0);
-    auto over=m::parse_proxy_datagram(jumbo,true);
-    if(over || over.error()!=m::DatagramError::payload_too_large || !m::parse_proxy_datagram(jumbo,false))return 10;
-    auto prefix=m::write_proxy_datagram_prefix(bytes,0,m::max_udp_payload,true);
-    if(!prefix || m::write_proxy_datagram_prefix(bytes,0,m::max_udp_payload+1,true) ||
-       !m::write_proxy_datagram_prefix(bytes,1,m::max_udp_payload+1,true))return 11;
-    bytes[0]=0;auto empty=m::parse_proxy_datagram(std::span(bytes).first(1),true);
+    std::vector<std::uint8_t> jumbo(q::max_udp_payload+2,0);
+    auto over=q::parse_proxy_datagram(jumbo,true);
+    if(over || over.error()!=q::DatagramError::payload_too_large || !q::parse_proxy_datagram(jumbo,false))return 10;
+    auto prefix=q::write_proxy_datagram_prefix(bytes,0,q::max_udp_payload,true);
+    if(!prefix || q::write_proxy_datagram_prefix(bytes,0,q::max_udp_payload+1,true) ||
+       !q::write_proxy_datagram_prefix(bytes,1,q::max_udp_payload+1,true))return 11;
+    bytes[0]=0;auto empty=q::parse_proxy_datagram(std::span(bytes).first(1),true);
     if(!empty || !empty->payload.empty())return 12;
     // The same CONNECT-UDP payload has a stream prefix only on QUIC
     // DATAGRAM; its DATAGRAM capsule begins directly with Context ID.
     std::array<std::uint8_t,5> h3{1,0,'a','b','c'};
     std::array<std::uint8_t,6> capsule{0,4,0,'a','b','c'};
-    auto h3_view=m::parse_http3_datagram(h3);
-    auto h3_udp=h3_view ? m::parse_proxy_datagram(h3_view->payload,true) : std::expected<m::ProxyDatagramView,m::DatagramError>{std::unexpected(m::DatagramError::malformed)};
-    m::CapsuleDecoder d;auto begin=d.feed(capsule);
-    auto body=d.feed(std::span(capsule).subspan(begin.consumed));
-    auto capsule_udp=m::parse_proxy_datagram(body.data,true);
-    if(!h3_view || h3_view->stream_id!=4 || !h3_udp || begin.event!=m::CapsuleEvent::begin || begin.type!=0 ||
-       body.event!=m::CapsuleEvent::data || !capsule_udp || !std::ranges::equal(h3_udp->payload,capsule_udp->payload))return 13;
+    auto h3_view=q::parse_http3_datagram(h3);
+    auto h3_udp=h3_view ? q::parse_proxy_datagram(h3_view->payload,true) : std::expected<q::ProxyDatagramView,q::DatagramError>{std::unexpected(q::DatagramError::malformed)};
+    if (!h3_view || h3_view->stream_id != 4 || !h3_udp) return 13;
+    m::Reader decoder;
+    unsigned count = 0;
+    if (!decoder.feed(capsule, false, m::max_udp_payload, [&](m::Capsule kind, m::Bytes data) {
+        ++count;
+        return kind == m::Capsule::datagram && data.data() == capsule.data() + 3 &&
+            std::ranges::equal(data, h3_udp->payload);
+    }) || count != 1 || !decoder.complete()) return 14;
     return 0;
 }
 
 auto test_capsules() -> int {
-    // Unknown type with payload, empty DATAGRAM and a type/length split over
-    // multiple QUIC varints. The decoder yields borrowed fragments in order.
-    std::vector<std::uint8_t> wire{0x40,0x2a,0x03,1,2,3,0,0,0x80,0,0x40,0,0x40,0x04,4,5,6,7};
-    for(std::size_t chunk=1;chunk<=wire.size();++chunk) {
-        m::CapsuleDecoder decoder(64);std::size_t pos=0,begins=0,ends=0;
-        std::vector<std::uint8_t> payload;std::array<std::uint64_t,3> types{},lengths{};
-        while(pos<wire.size() || ends<3) {
-            auto part=std::span(wire).subspan(pos,std::min(chunk,wire.size()-pos));
-            auto result=decoder.feed(part);pos+=result.consumed;
-            if(result.event==m::CapsuleEvent::begin) {
-                if(begins>=3)return 20;types[begins]=result.type;lengths[begins++]=result.length;
-            } else if(result.event==m::CapsuleEvent::data) {
-                payload.insert(payload.end(),result.data.begin(),result.data.end());
-            } else if(result.event==m::CapsuleEvent::end) ++ends;
-            else if(result.event!=m::CapsuleEvent::need_more)return 21;
-            if(pos==wire.size() && !result.consumed && result.event==m::CapsuleEvent::need_more)return 22;
+    // Unknown capsule, empty context-zero datagram, non-minimal type and length, then another datagram.
+    m::Storage wire{0x40,0x2a,3,1,2,3, 0,1,0, 0x80,0,0x40,0,0x40,4,4,5,6,7, 0,2,0,42};
+    for (std::size_t chunk = 1; chunk <= wire.size(); ++chunk) {
+        m::Reader reader;
+        std::vector<m::Storage> data;
+        auto emit = [&](m::Capsule kind, m::Bytes body) {
+            data.emplace_back(body.begin(), body.end());
+            return kind == m::Capsule::datagram;
+        };
+        for (std::size_t pos = 0; pos < wire.size(); pos += chunk) {
+            auto part = std::span(wire).subspan(pos, std::min(chunk, wire.size() - pos));
+            if (!reader.feed(part, false, 64, emit)) return 20;
         }
-        if(types!=std::array<std::uint64_t,3>{42,0,16384} || lengths!=std::array<std::uint64_t,3>{3,0,4} ||
-           payload!=std::vector<std::uint8_t>{1,2,3,4,5,6,7} || decoder.finish()!=m::CapsuleEvent::closed ||
-           decoder.feed({}).event!=m::CapsuleEvent::closed)return 23;
+        if (!reader.complete() || data != std::vector<m::Storage>{{}, {42}}) return 21;
     }
-    std::array<std::uint8_t,16> output;output.fill(0xaa);auto original=output;
-    if(m::write_capsule_prefix(std::span(output).first(1),64,4) || output!=original ||
-       m::write_capsule_prefix(output,q::max_varint+1,0) || output!=original)return 24;
-    auto size=m::write_capsule_prefix(output,64,100);
-    if(!size || *size!=4)return 25;
-    m::CapsuleDecoder limited(99);auto result=limited.feed(std::span(output).first(*size));
-    if(result.event!=m::CapsuleEvent::limit || result.consumed!=*size || limited.finish()!=m::CapsuleEvent::limit)return 26;
-    m::CapsuleDecoder exact;std::array<std::uint8_t,3> one{0,1,0x42};
-    if(exact.feed(one).event!=m::CapsuleEvent::begin || exact.feed(std::span(one).last(1)).event!=m::CapsuleEvent::data ||
-       exact.finish()!=m::CapsuleEvent::end || exact.feed(one).event!=m::CapsuleEvent::closed || exact.finish()!=m::CapsuleEvent::closed)return 28;
-    auto huge_size=m::write_capsule_prefix(output,q::max_varint,q::max_varint);
-    m::CapsuleDecoder huge;
-    if(!huge_size || *huge_size!=16)return 29;
-    auto announced=huge.feed(std::span(output).first(*huge_size));
-    if(announced.event!=m::CapsuleEvent::begin || announced.type!=q::max_varint || announced.length!=q::max_varint ||
-       huge.finish()!=m::CapsuleEvent::truncated)return 46;
-    for(std::size_t n=1;n<wire.size();++n) {
-        // The first capsule is six bytes; EOF at its exact boundary is legal.
-        if(n==6 || n==8)continue;
-        m::CapsuleDecoder d;
-        auto part=std::span(wire).first(n);std::size_t offset=0;
-        while(offset<part.size()) {
-            auto event=d.feed(part.subspan(offset));offset+=event.consumed;
-            if(event.event==m::CapsuleEvent::need_more && !event.consumed)break;
+    auto accept = [](m::Capsule, m::Bytes) { return true; };
+    for (std::size_t n = 1; n < wire.size(); ++n) {
+        m::Reader reader;
+        if (!reader.feed(std::span(wire).first(n), false, 64, accept)) return 22;
+        if (reader.complete() != (n == 6 || n == 9 || n == 19)) return 23;
+    }
+    for (std::uint64_t value : std::array<std::uint64_t, 9>{0, 1, 63, 64, 16383, 16384,
+                                                            (1ull << 30) - 1, 1ull << 30, q::max_varint}) {
+        std::array<std::uint8_t, 8> output{}, reference{};
+        auto n = m::write_integer(output, value);
+        if (q::write_varint(reference, value) != n || reference != output) return 24;
+        for (std::size_t split = 0; split < n; ++split) {
+            m::Integer integer;
+            m::Bytes first = std::span(output).first(split), last = std::span(output).subspan(split, n - split);
+            if (integer.read(first) || !first.empty() || integer.read(last) != value || !last.empty() ||
+                integer.partial()) return 25;
         }
-        if(d.finish()!=m::CapsuleEvent::truncated)return 27;
+    }
+    m::Storage huge;
+    q::append_varint(huge, q::max_varint);
+    q::append_varint(huge, q::max_varint);
+    m::Reader skipped;
+    if (!skipped.feed(huge, true, 64, accept) || skipped.complete()) return 26;
+    m::Storage over{1};
+    q::append_varint(over, 65536);
+    m::Reader limited;
+    auto too_large = limited.feed(over, true, 64, accept);
+    if (too_large || too_large.error() != m::DecodeError::too_large) return 27;
+    for (auto size : {0u, 62u, 63u, 16382u, 16383u, 65527u}) {
+        std::array<std::uint8_t, 6> prefix;
+        auto view = m::datagram_prefix(prefix, size);
+        if (view.front() || view.back() || view.size() != q::varint_size(size + 1) + 2 ||
+            q::read_varint(view.subspan(1)).value != size + 1) return 28;
     }
     return 0;
 }
-auto test_ip_control() -> int {
-    std::array<std::uint8_t,64> output{};
-    m::AddressEntry refusal{7,4,32,{}};
-    if(!m::address_rejection(refusal))return 83;
-    refusal.request_id=0;if(m::address_rejection(refusal))return 84;
-    refusal={9,6,128,{}};if(!m::address_rejection(refusal))return 85;
-    m::AddressEntry ipv4{64,4,24,{192,0,2,0}};
-    auto written=m::write_address_entry(output,ipv4,true);
-    if(!written || *written!=8)return 30;
-    for(std::size_t i=0;i<*written;++i) {
-        auto incomplete=m::read_address_entry(std::span(output).first(i),true);
-        if(incomplete || incomplete.error()!=m::IpControlError::incomplete)return 31;
-    }
-    auto parsed=m::read_address_entry(std::span(output).first(*written),true);
-    if(!parsed || parsed->value.request_id!=64 || parsed->value.address[2]!=2 || parsed->value.prefix_length!=24)return 32;
-    ipv4.address[3]=1;
-    if(m::write_address_entry(output,ipv4,true))return 33;
-    ipv4.address[3]=0;ipv4.request_id=0;
-    if(m::write_address_entry(output,ipv4,true) || !m::write_address_entry(output,ipv4,false))return 34;
-    m::AddressEntry ipv6{q::max_varint,6,65,{0x20,1,0x0d,0xb8,0,0,0,0,0x80}};
-    auto six=m::write_address_entry(output,ipv6,true);
-    if(!six || *six!=26 || !m::read_address_entry(std::span(output).first(*six),true))return 35;
-    ipv6.address[8]=0x81;if(m::write_address_entry(output,ipv6,true))return 36;
-    ipv6.address[8]=0x80;ipv6.prefix_length=129;if(m::write_address_entry(output,ipv6,true))return 37;
-    output[0]=0;output[1]=5;
-    auto invalid=m::read_address_entry(std::span(output).first(2),false);
-    if(invalid || invalid.error()!=m::IpControlError::malformed)return 38;
 
-    m::RouteEntry a{4,6,{192,0,2,0},{192,0,2,127}};
-    m::RouteEntry b{4,6,{192,0,2,128},{192,0,2,255}};
-    m::RouteOrder order;if(!order.accept(a)||!order.accept(b)||order.accept(b))return 39;
-    auto size=m::write_route_entry(output,a);if(!size || *size!=10)return 40;
-    for(std::size_t i=0;i<*size;++i) {
-        auto short_record=m::read_route_entry(std::span(output).first(i));
-        if(short_record || short_record.error()!=m::IpControlError::incomplete)return 41;
+auto test_ip_control() -> int {
+    m::Address refusal{7,{4,32,{}}};
+    if (!refusal.rejection()) return 83;
+    refusal.id = 0;
+    if (refusal.rejection()) return 84;
+    refusal = {9,{6,128,{}}};
+    if (!refusal.rejection()) return 85;
+    m::Address ipv4{64,{4,24,{192,0,2,0}}};
+    m::ControlOutput encoder;
+    auto bytes = encoder.addresses(m::Capsule::request, std::span(&ipv4, 1)).subspan(2);
+    if (bytes.size() != 8) return 30;
+    for (std::size_t i = 0; i < bytes.size(); ++i) {
+        auto truncated = bytes.first(i);
+        if (m::read_address(truncated, true)) return 31;
     }
-    auto route=m::read_route_entry(std::span(output).first(*size));
-    if(!route || route->value.protocol!=6 || route->value.last[3]!=127)return 42;
-    b.first[3]=129;b.last[3]=128;if(m::write_route_entry(output,b))return 43;
-    m::RouteOrder protocols;auto higher=a;higher.protocol=17;
-    if(!protocols.accept(a) || !protocols.accept(higher) || protocols.accept(a))return 44;
-    m::RouteEntry v6{6,0,{0},{0}};if(!protocols.accept(v6) || protocols.accept(a))return 45;
-    return 0;
-}
-auto test_ip_snapshots() -> int {
-    m::IpControlState<2,2,3> state;
-    std::array<std::uint8_t,128> wire{};
-    m::AddressEntry first{1,4,24,{192,0,2,0}},second{2,4,32,{198,51,100,1}};
-    auto a=m::write_address_entry(wire,first,true);
-    auto b=m::write_address_entry(std::span(wire).subspan(*a),second,true);
-    auto both=std::span(wire).first(*a+*b);
-    if(!state.assign(both) || state.addresses().size()!=2)return 50;
-    if(state.assign(both.first(both.size()-1)) || state.addresses().size()!=2 || state.addresses()[1].request_id!=2)return 51;
-    if(!state.assign(std::span(wire).first(*a)) || state.addresses().size()!=1 || !state.assign({}) || !state.addresses().empty())return 52;
-    std::array<m::AddressEntry,3> result{};
-    if(state.request({},result) || !state.request(both,result) || result[0].request_id!=1 || result[1].request_id!=2)return 53;
-    if(state.request(std::span(wire).first(*a),result).error()!=m::IpSnapshotError::reused_request_id)return 54;
-    first.request_id=3;auto c=m::write_address_entry(wire,first,true);
-    // An invalid tail must not reserve the otherwise valid ID.
-    wire[*c]=0xff;
-    if(state.request(std::span(wire).first(*c+1),result) || !state.request(std::span(wire).first(*c),result))return 55;
-    first.request_id=4;c=m::write_address_entry(wire,first,true);
-    if(state.request(std::span(wire).first(*c),result).error()!=m::IpSnapshotError::limit)return 56;
-    m::IpControlState<1,2,3> duplicate;
-    auto d=m::write_address_entry(std::span(wire).subspan(*c),first,true);
-    if(duplicate.request(std::span(wire).first(*c+*d),result).error()!=m::IpSnapshotError::reused_request_id ||
-       !duplicate.request(std::span(wire).first(*c),result))return 57;
-    m::IpControlState<1,1,2> limits;
-    if(!limits.assign(std::span(wire).first(*c)))return 61;
-    if(limits.assign(std::span(wire).first(*c+*d)).error()!=m::IpSnapshotError::limit ||
-       limits.addresses().size()!=1 || limits.addresses()[0].request_id!=4)return 62;
-    result[0].request_id=99;
-    if(limits.request(std::span(wire).first(*c+*d),std::span(result).first(1)).error()!=m::IpSnapshotError::limit ||
-       result[0].request_id!=99 || !limits.request(std::span(wire).first(*c),result))return 63;
-    m::RouteEntry route{4,0,{192,0,2,0},{192,0,2,127}};
-    auto r=m::write_route_entry(wire,route);
-    if(!state.advertise(std::span(wire).first(*r)))return 58;
-    auto specific=route;specific.protocol=6;specific.first[3]=127;specific.last[3]=255;
-    auto s=m::write_route_entry(std::span(wire).subspan(*r),specific);
-    if(state.advertise(std::span(wire).first(*r+*s)) || state.routes().size()!=1 || state.routes()[0].protocol!=0)return 59;
-    specific.first[3]=128;s=m::write_route_entry(std::span(wire).subspan(*r),specific);
-    if(!state.advertise(std::span(wire).first(*r+*s)) || state.routes().size()!=2 ||
-       state.advertise(std::span(wire).first(*r+*s-1)) || state.routes().size()!=2 ||
-       !state.advertise({}) || !state.routes().empty())return 60;
-    if(!limits.advertise(std::span(wire).first(*r)) ||
-       limits.advertise(std::span(wire).first(*r+*s)).error()!=m::IpSnapshotError::limit ||
-       limits.routes().size()!=1)return 64;
-    return 0;
-}
-auto test_ip_capsules() -> int {
-    // Unknown capsules are skipped; known empty and nonempty bodies are
-    // emitted separately even when all bytes arrive in one feed.
-    std::array<std::uint8_t,15> wire{42,3,7,8,9,1,7,0,4,192,0,2,0,24,3};
-    std::vector<std::uint8_t> input(wire.begin(),wire.end());input.push_back(0);
-    for(std::size_t chunk=1;chunk<=input.size();++chunk) {
-        m::IpControlCapsules<7> capsules;std::size_t pos=0,events=0;
-        while(pos<input.size() || events<2) {
-            auto n=std::min(chunk,input.size()-pos);
-            auto result=capsules.feed(std::span(input).subspan(pos,n));pos+=result.consumed;
-            if(result.event==m::IpCapsuleEvent::complete) {
-                if(events==0 && (result.type!=1 || result.body.size()!=7 || result.body[2]!=192))return 65;
-                if(events==1 && (result.type!=3 || !result.body.empty()))return 66;
-                if(++events>2)return 67;
-            } else if(result.event!=m::IpCapsuleEvent::need_more)return 68;
-            if(pos==input.size() && result.event==m::IpCapsuleEvent::need_more)return 69;
-        }
-        if(capsules.finish().event!=m::IpCapsuleEvent::closed || capsules.feed(input).event!=m::IpCapsuleEvent::closed)return 70;
-    }
-    m::IpControlCapsules<6> limited;
-    auto large=limited.feed(input);
-    if(large.event!=m::IpCapsuleEvent::limit || limited.finish().event!=m::IpCapsuleEvent::limit)return 71;
-    for(std::size_t n=6;n<14;++n) {
-        m::IpControlCapsules<7> truncated;
-        auto result=truncated.feed(std::span(input).first(n));
-        if(result.event!=m::IpCapsuleEvent::need_more || truncated.finish().event!=m::IpCapsuleEvent::truncated)return 72;
-    }
-    return 0;
-}
-struct IpSink {
-    unsigned assignments=0,advertisements=0,requests=0,packets=0;
-    std::size_t address_count=0,route_count=0;std::uint64_t request_id=0;
-    std::uint8_t packet_byte=0;bool reject=false;
-    auto assigned(std::span<m::AddressEntry const> entries) noexcept -> bool {
-        if(reject)return false;++assignments;address_count=entries.size();return true;
-    }
-    auto routes(std::span<m::RouteEntry const> entries) noexcept -> bool {
-        if(reject)return false;++advertisements;route_count=entries.size();return true;
-    }
-    auto requested(std::span<m::AddressEntry const> entries) noexcept -> bool {
-        if(reject)return false;++requests;request_id=entries.front().request_id;return true;
-    }
-    auto packet(std::span<std::uint8_t const> data) noexcept -> void {++packets;packet_byte=data.empty() ? 0 : data[0];}
-};
-struct ReentrantIpSink : IpSink {
-    void* owner=nullptr;
-    m::IpReceiveStatus (*probe)(void*) noexcept = nullptr;
-    m::IpReceiveStatus observed=m::IpReceiveStatus::active;
-    auto assigned(std::span<m::AddressEntry const> entries) noexcept -> bool {
-        observed=probe(owner);return IpSink::assigned(entries);
-    }
-};
-auto test_ip_receiver() -> int {
-    using Status=m::IpReceiveStatus;
-    // Control and datagram capsules interleaved on one stream, arriving one
-    // byte at a time, plus a QUIC DATAGRAM with the same Context format.
-    std::array<std::uint8_t,26> wire{1,7,0,4,192,0,2,0,24,2,7,1,4,192,0,2,0,24,0,2,0,55,0,2,1,99};
-    IpSink sink;m::IpReceiver<IpSink,32,2,2,2> receiver(sink);
-    for(auto byte:wire)if(auto r=receiver.feed(std::span(&byte,1));r.status!=Status::active || r.consumed!=1)return 73;
-    if(sink.assignments!=1 || sink.address_count!=1 || sink.requests!=1 || sink.request_id!=1 || sink.packets!=1 || sink.packet_byte!=55)return 74;
-    std::array<std::uint8_t,2> datagram{0,77};
-    if(receiver.datagram(datagram)!=Status::active || sink.packets!=2 || sink.packet_byte!=77)return 75;
-    std::array<std::uint8_t,12> route{3,10,4,192,0,2,0,192,0,2,255,6};
-    if(receiver.feed(route).status!=Status::active || sink.advertisements!=1 || sink.route_count!=1 || receiver.state().routes().size()!=1)return 81;
-    // A failed replacement leaves the previous snapshot, and processing
-    // stops before the following coalesced datagram.
-    sink.reject=true;std::array<std::uint8_t,6> failed{1,0,0,2,0,88};
-    auto result=receiver.feed(failed);
-    if(result.status!=Status::sink_failure || result.consumed!=2 || receiver.state().addresses().size()!=1 || sink.packets!=2 ||
-       receiver.feed(std::span(failed).subspan(2)).consumed!=0 || receiver.datagram(datagram)!=Status::sink_failure)return 76;
-    IpSink second;m::IpReceiver<IpSink,32,2,2,2> duplicate(second);
-    auto request=std::span(wire).subspan(9,9);
-    if(duplicate.feed(request).status!=Status::active || duplicate.feed(request).status!=Status::reused_request_id || second.requests!=1)return 77;
-    IpSink third;m::IpReceiver<IpSink,32,2,2,2> truncated(third);
-    if(truncated.feed(std::span(wire).first(4)).status!=Status::active || truncated.finish()!=Status::malformed || third.assignments)return 78;
-    IpSink fourth;m::IpReceiver<IpSink,3,1,1,1> bounded(fourth);
-    // Oversized DATAGRAM is dropped; a later short datagram remains usable.
-    std::array<std::uint8_t,11> oversized{0,4,0,1,2,3,0,3,0,9,8};
-    if(bounded.feed(oversized).status!=Status::active || fourth.packets!=1 || fourth.packet_byte!=9 || bounded.finish()!=Status::closed)return 79;
-    IpSink fifth;m::IpReceiver<IpSink,32,1,1,1> malformed(fifth);
-    std::array<std::uint8_t,6> bad{0,0,0,2,0,1};
-    auto rejected=malformed.feed(bad);
-    if(rejected.status!=Status::malformed || rejected.consumed!=2 || fifth.packets)return 80;
-    IpSink sixth;m::IpReceiver<IpSink,3,1,1,1> bad_large(sixth);
-    std::array<std::uint8_t,6> incomplete_context{0,4,0xc0,0,0,0};
-    if(bad_large.feed(incomplete_context).status!=Status::malformed || sixth.packets)return 82;
-    IpSink seventh;m::IpReceiver<IpSink,3,1,1,1> split_context(seventh);
-    std::array<std::uint8_t,14> wide{0,8,0xc0,0,0,0,0,0,0,0,0,2,0,7};
-    for(auto byte:wide)if(split_context.feed(std::span(&byte,1)).status!=Status::active)return 86;
-    if(seventh.packets!=1 || seventh.packet_byte!=7)return 87;
-    ReentrantIpSink eighth;m::IpReceiver<ReentrantIpSink,32,1,1,1> guarded(eighth);
-    eighth.owner=&guarded;eighth.probe=[](void* owner) noexcept {
-        auto* receiver=static_cast<m::IpReceiver<ReentrantIpSink,32,1,1,1>*>(owner);
-        std::array<std::uint8_t,2> packet{0,9};return receiver->datagram(packet);
+    auto remaining = bytes;
+    auto parsed = m::read_address(remaining, true);
+    if (!parsed || parsed->id != 64 || parsed->prefix != ipv4.prefix || !remaining.empty()) return 32;
+    m::Storage bad(bytes.begin(), bytes.end());
+    bad[6] = 1;
+    if (m::decode_addresses(bad, true, 8)) return 33;
+    bad = {0,4,192,0,2,0,24};
+    if (m::decode_addresses(bad, true, 8) || !m::decode_addresses(bad, false, 8)) return 34;
+    m::Address ipv6{q::max_varint, {6,65,{0x20,1,0x0d,0xb8,0,0,0,0,0x80}}};
+    m::ControlOutput encoder6;
+    auto six = encoder6.addresses(m::Capsule::request, std::span(&ipv6, 1)).subspan(2);
+    if (six.size() != 26 || !m::decode_addresses(six, true, 8)) return 35;
+    bad.assign_range(six);
+    bad[17] = 0x81;
+    if (m::decode_addresses(bad, true, 8)) return 36;
+    bad[17] = 0x80;
+    bad.back() = 129;
+    if (m::decode_addresses(bad, true, 8)) return 37;
+    if (m::decode_addresses(m::Storage{0,5}, false, 8)) return 38;
+
+    m::Range a{4,6,{192,0,2,0},{192,0,2,127}};
+    m::Range b{4,6,{192,0,2,128},{192,0,2,255}};
+    auto decode = [](auto const& entries) {
+        m::ControlOutput output;
+        auto wire = output.routes(entries);
+        return m::decode_routes(wire.subspan(1 + q::varint_size(wire.size() - 2)));
     };
-    if(guarded.feed(std::span(wire).first(9)).status!=Status::active || eighth.observed!=Status::reentrant || eighth.packets || guarded.state().addresses().size()!=1)return 88;
+    if (!decode(std::array{a,b}) || decode(std::array{a,b,b})) return 39;
+    m::ControlOutput routes;
+    auto route = routes.routes(std::span(&a, 1)).subspan(2);
+    if (route.size() != 10) return 40;
+    for (std::size_t i = 0; i < route.size(); ++i) {
+        auto truncated = route.first(i);
+        if (m::read_route(truncated)) return 41;
+    }
+    if (m::read_route(route) != a || !route.empty()) return 42;
+    b.first[3] = 129;
+    b.last[3] = 128;
+    if (decode(std::array{b})) return 43;
+    auto higher = a;
+    higher.protocol = 17;
+    if (!decode(std::array{a,higher}) || decode(std::array{a,higher,a})) return 44;
+    m::Range v6{6,0,{},{}};
+    if (!decode(std::array{a,higher,v6}) || decode(std::array{v6,a})) return 45;
     return 0;
 }
+
+auto test_lease_pool() -> int {
+    m::LeasePool pool;
+    m::Prefix listen{4,32,{10,1,2,3}};
+    std::array local{m::Prefix{4,29,{10,1,2,1}}};
+    // The listener, local address, broadcast and duplicate pool do not
+    // contribute leases. IPv4 and IPv6 exhaust independently.
+    for (int i = 0; i < 2; ++i) pool.add({4,29,{10,1,2,0}}, local, listen, false);
+    m::Prefix v6{6,128,{0xfd,1}};
+    v6.ip[15] = 9;
+    pool.add(v6, {}, {}, true);
+    using Lease = m::LeasePool::Lease;
+    std::optional<Lease> first(std::in_place, pool);
+    if (first->addresses().size() != 2 || first->addresses()[0] != m::Prefix{4,32,{10,1,2,2}} ||
+        first->addresses()[1] != v6) return 90;
+    std::array<std::optional<Lease>, 3> remaining;
+    for (std::size_t i = 0; i < remaining.size(); ++i) {
+        auto& active = remaining[i].emplace(pool);
+        if (active.addresses().size() != 1 || active.addresses()[0].ip[3] != i + 4) return 91;
+    }
+    Lease unavailable(pool);
+    if (!unavailable.addresses().empty()) return 92;
+    first.reset();
+    Lease replacement(pool);
+    auto leased = replacement.addresses();
+    if (leased.size() != 2 || leased[0].ip[3] != 2 || leased[1] != v6) return 93;
+
+    m::Solicitation pending;
+    auto requests = pending.start(true, true);
+    auto response = m::answer(leased, requests.view());
+    if (!response || response->count != 2 || response->entries[0].id != 4 ||
+        response->entries[1].id != 6 || response->entries[1].prefix != v6) return 94;
+    auto invalid = *response;
+    invalid.entries[1].id = 7;
+    if (pending.acknowledge(invalid.view()) || !pending.acknowledge(response->view()) ||
+        pending.acknowledge(response->view())) return 95;
+    auto missing = m::answer(leased.first(1), requests.view());
+    if (!missing || missing->count != 2 || !missing->entries[1].rejection() || missing->entries[1].id != 6) return 96;
+    return 0;
+}
+
+auto test_ip_snapshots() -> int {
+    Port client(false, true);
+    if (!client.open_ip()) return 49;
+    auto& stream = client.stream;
+    auto feed = [&](m::Bytes bytes) { return client.connection.data(stream, bytes, false); };
+    m::Storage first{0,4,192,0,2,0,24}, second{0,4,198,51,100,1,32};
+    m::Storage both{1,14};
+    both.append_range(first);
+    both.append_range(second);
+    if (feed(both) || client.addresses.size() != 2 || client.revision != 1) return 50;
+    if (feed(both) || client.revision != 1 || client.addresses[1].address.bytes[3] != 1) return 51;
+    m::Storage single{1,7};
+    single.append_range(first);
+    if (feed(single) || client.addresses.size() != 1 || feed(m::Storage{1,0}) || !client.withdrawn ||
+        !client.addresses.empty() || feed(both) || client.withdrawn || client.revision != 4) return 52;
+    first.front() = 1;
+    second.front() = 2;
+    m::Storage request = first;
+    request.append_range(second);
+    m::History history;
+    auto result = history.requests(request, false);
+    if (history.requests({}, false) || !result || result->count != 2 ||
+        result->entries[0].id != 1 || result->entries[1].id != 2) return 53;
+    if (history.requests(first, false)) return 54;
+    first.front() = 3;
+    auto tail = first;
+    tail.push_back(0xff);
+    if (history.requests(tail, false) || !history.requests(first, false)) return 55;
+    first.front() = 4;
+    if (!history.requests(first, false)) return 56;
+    first.front() = 5;
+    if (history.requests(first, false)) return 57;
+    m::History duplicate;
+    m::Storage repeated = first;
+    repeated.append_range(first);
+    if (duplicate.requests(repeated, true) || !duplicate.requests(first, true)) return 58;
+    if (m::decode_addresses(repeated, false, 1) || m::decode_addresses(repeated, true, 2)) return 59;
+    auto route = m::Storage{3,10,4,192,0,2,0,192,0,2,127,0};
+    if (feed(route) || client.routes.size() != 1 || client.revision != 5 ||
+        feed(route) || client.revision != 5) return 60;
+    route[1] = 20;
+    route.append_range(m::Storage{4,192,0,2,128,192,0,2,255,6});
+    if (feed(route) || client.routes.size() != 2 || feed(m::Storage{3,0}) || !client.routes.empty()) return 61;
+    if (feed(route)) return 62;
+    auto revision = client.revision;
+    route[16] = 127;
+    if (feed(route) || client.resets != 1 || client.detached != 1 ||
+        client.routes.size() != 2 || client.revision != revision) return 63;
+    // An over-limit snapshot cannot become visible.
+    m::Storage entries;
+    for (unsigned i = 0; i < 17; ++i) {
+        auto byte = static_cast<std::uint8_t>(i);
+        entries.append_range(m::Storage{4,192,0,2,byte,192,0,2,byte,0});
+    }
+    if (m::decode_routes(entries) || !m::decode_routes(std::span(entries).first(160))) return 64;
+    return 0;
+}
+
+auto test_ip_capsules() -> int {
+    m::Storage wire{42,3,7,8,9,1,7,0,4,192,0,2,0,24,3,0};
+    for (std::size_t chunk = 1; chunk <= wire.size(); ++chunk) {
+        m::Reader reader;
+        unsigned count = 0;
+        auto emit = [&](m::Capsule kind, m::Bytes body) {
+            if (++count == 1) return kind == m::Capsule::assign && body.size() == 7 && body[2] == 192;
+            return count == 2 && kind == m::Capsule::routes && body.empty();
+        };
+        for (std::size_t pos = 0; pos < wire.size(); pos += chunk) {
+            auto part = std::span(wire).subspan(pos, std::min(chunk, wire.size() - pos));
+            if (!reader.feed(part, true, 32, emit)) return 65;
+        }
+        if (count != 2 || !reader.complete()) return 66;
+    }
+    for (std::size_t n = 6; n < 14; ++n) {
+        m::Reader reader;
+        if (!reader.feed(std::span(wire).first(n), true, 32, [](auto, auto) { return false; }) ||
+            reader.complete()) return 67;
+    }
+    return 0;
+}
+
+auto test_ip_receiver() -> int {
+    m::Storage wire{1,7,0,4,192,0,2,0,24,2,7,1,4,192,0,2,0,24,0,2,0,55,0,2,1,99};
+    m::Reader reader;
+    std::vector<m::Capsule> events;
+    auto emit = [&](m::Capsule kind, m::Bytes body) {
+        events.push_back(kind);
+        if (kind == m::Capsule::datagram) return body.size() == 1 && body.front() == 55;
+        auto entries = m::decode_addresses(body, kind == m::Capsule::request, 2);
+        return entries && entries->count == 1 && entries->entries[0].id == (kind == m::Capsule::request);
+    };
+    for (auto byte : wire) if (!reader.feed({&byte, 1}, true, 32, emit)) return 73;
+    if (!reader.complete() || events != std::vector{m::Capsule::assign, m::Capsule::request, m::Capsule::datagram})
+        return 74;
+    unsigned delivered = 0;
+    if (!m::datagram(m::Storage{0,77}, true, 32, [&](m::Bytes bytes) {
+        ++delivered; return bytes.size() == 1 && bytes.front() == 77;
+    }) || delivered != 1) return 75;
+
+    Port rejected(false, true);
+    if (!rejected.open_ip()) return 76;
+    auto& app = rejected.connection;
+    if (app.data(rejected.stream, std::span(wire).first(9), false) || rejected.revision != 1) return 77;
+    rejected.reject = true;
+    if (app.data(rejected.stream, m::Storage{1,0,0,2,0,88}, false) || rejected.resets != 1 ||
+        rejected.revision != 1 || rejected.addresses.size() != 1 || rejected.detached != 1 ||
+        app.data(rejected.stream, std::span(wire).first(9), false) || rejected.publications != 1) return 78;
+
+    Port duplicate(false, true);
+    auto request = std::span(wire).subspan(9,9);
+    if (!duplicate.open_ip() || duplicate.connection.data(duplicate.stream, request, false) ||
+        duplicate.resets || duplicate.connection.data(duplicate.stream, request, false) ||
+        duplicate.resets != 1) return 79;
+    Port truncated(false, true);
+    if (!truncated.open_ip() || truncated.connection.data(truncated.stream, std::span(wire).first(4), true) ||
+        truncated.resets != 1 || truncated.publications) return 80;
+    m::Reader bounded;
+    unsigned count = 0;
+    auto short_packet = [&](m::Capsule, m::Bytes bytes) {
+        ++count;
+        return bytes.size() == 2 && bytes[0] == 9;
+    };
+    if (!bounded.feed(m::Storage{0,4,0,1,2,3,0,3,0,9,8}, true, 2, short_packet) ||
+        count != 1 || !bounded.complete()) return 81;
+    for (auto malformed : {m::Storage{0,0,0,2,0,1}, m::Storage{0,4,0xc0,0,0,0}}) {
+        m::Reader invalid;
+        auto error = invalid.feed(malformed, true, 3, short_packet);
+        if (error || error.error() != m::DecodeError::malformed || count != 1) return 82;
+    }
+    m::Storage wide{0,8,0xc0,0,0,0,0,0,0,0,0,2,0,7};
+    m::Reader split;
+    m::Storage output;
+    for (auto byte : wide)
+        if (!split.feed({&byte, 1}, true, 3, [&](m::Capsule, m::Bytes body) {
+            output.append_range(body);
+            return true;
+        })) return 86;
+    if (!split.complete() || output != m::Storage{7}) return 87;
+    return 0;
+}
+
+auto test_ip_route_publication() -> int {
+    Port client(false, true);
+    if (!client.open_ip()) return 97;
+    auto feed = [&](m::Bytes wire) {
+        return !client.connection.data(client.stream, wire, false) && !client.resets;
+    };
+    std::array<m::Range, 3> advertised{{
+        {4, 0, {10,0,0,0}, {10,0,0,255}},
+        {4, 0, {10,0,1,0}, {10,0,1,255}},
+        {6, 17, {0xfd,0x10}, {0xfd,0x11}}
+    }};
+    auto routes = [&](std::size_t count) {
+        m::ControlOutput output;
+        return feed(output.routes(std::span(advertised).first(count)));
+    };
+    std::array<m::Address, 2> leases{{
+        {0, {4, 32, {192,0,2,5}}},
+        {0, {6, 128, {0xfd,0x12}}}
+    }};
+    auto assign = [&](std::size_t count) {
+        m::ControlOutput output;
+        return feed(output.addresses(m::Capsule::assign, std::span(leases).first(count)));
+    };
+
+    // Routes can arrive before the first lease. Retain them across a
+    // withdrawal and expose only families with usable source addresses.
+    if (!routes(3) || !client.withdrawn || !client.routes.empty()) return 98;
+    if (!assign(2) || client.withdrawn || client.routes.size() != 3 ||
+        client.routes[2].protocol != 17 || client.routes[2].end.bytes[1] != 0x11) return 99;
+    if (!assign(1) || client.routes.size() != 2 || client.routes[1].end.family != 4 ||
+        client.routes[1].start.address.bytes[2] != 1) return 100;
+    if (!assign(0) || !client.withdrawn || !client.routes.empty() ||
+        !assign(2) || client.withdrawn || client.routes.size() != 3) return 101;
+    if (!routes(2) || client.routes.size() != 2 || client.routes[1].end.bytes[3] != 255 ||
+        !routes(3) || client.routes.size() != 3 || client.routes[2].end.family != 6 ||
+        client.revision != 7) return 102;
+    return 0;
+}
+
 auto main() -> int {
-    if(auto result=test_datagrams())return result;
-    if(auto result=test_capsules())return result;
-    if(auto result=test_ip_control())return result;
-    if(auto result=test_ip_snapshots())return result;
-    if(auto result=test_ip_capsules())return result;
-    if(auto result=test_ip_receiver())return result;
+    if (auto result = test_datagrams()) return result;
+    if (auto result = test_capsules()) return result;
+    if (auto result = test_ip_control()) return result;
+    if (auto result = test_lease_pool()) return result;
+    if (auto result = test_ip_snapshots()) return result;
+    if (auto result = test_ip_capsules()) return result;
+    if (auto result = test_ip_receiver()) return result;
+    if (auto result = test_ip_route_publication()) return result;
     std::println("MASQUE HTTP datagram, capsule and IP control boundaries passed");
 }

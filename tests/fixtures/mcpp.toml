@@ -48,12 +48,12 @@ vless = ["nexus/vless", "tls"]
 trojan = ["nexus/trojan", "tls"]
 anytls = ["nexus/anytls", "tls"]
 wireguard = ["nexus/wireguard", "crypto-primitives"]
-tailscale = ["nexus/tailscale", "crypto-primitives"]
-tailscale-control = ["nexus/tailscale-control", "tailscale", "tls", "http2"]
+tailscale = ["nexus/tailscale", "wireguard"]
+tailscale-control = ["net-core/stream-framing", "nexus/tailscale-control", "tailscale", "tls", "http2"]
 tailscale-policy = ["nexus/tailscale-policy"]
 tailscale-map-projection = ["nexus/tailscale-map-projection", "tailscale-control", "tailscale-policy"]
 tailscale-endpoint = ["nexus/tailscale-endpoint", "wireguard"]
-hysteria2-core = ["nexus/hysteria2-core"]
+hysteria2-core = ["nexus/hysteria2-core", "relay-runtime/quic-application"]
 quic-crypto = ["nexus/quic-crypto", "crypto-primitives"]
 quic-sniff = ["nexus/quic-sniff", "quic-crypto", "net-core/stream-datagram-base"]
 quic-native = ["nexus/quic-native"]
@@ -63,7 +63,7 @@ quic-resumption = ["nexus/quic-resumption", "quic-tls", "tls-resumption"]
 datagram-driver = ["nexus/datagram-driver"]
 packet-stream-socket = ["nexus/packet-stream-socket"]
 http3-core = ["nexus/http3-core"]
-masque-core = ["nexus/masque-core"]
+masque-core = ["nexus/masque-core", "net-core/http3-datagram-wire"]
 masque-session = ["nexus/masque-session", "masque-core", "http3-core", "quic-transport"]
 masque-server = ["nexus/masque-server", "masque-session"]
 masque-cli = ["nexus/masque-cli", "masque-host"]
@@ -85,7 +85,7 @@ dns-response-ss = ["nexus/dns-response-ss", "ss2022"]
 ss2022 = ["nexus/ss2022", "crypto-primitives"]
 shadowtls = ["nexus/shadowtls", "crypto-primitives"]
 shadowtls-proxy = ["nexus/shadowtls-proxy", "tls"]
-tuic-core = ["nexus/tuic-core", "crypto-primitives"]
+tuic-core = ["nexus/tuic-core", "crypto-primitives", "relay-runtime/quic-application"]
 tuic = ["nexus/tuic", "tuic-core", "quic-tls", "quic-retry"]
 tun-inbound = ["nexus/tun-inbound"]
 masque-outbound = ["nexus/masque-outbound"]
@@ -96,14 +96,13 @@ acme = ["nexus/acme", "tls"]
 sni-demux = ["nexus/sni-demux"]
 dns-dhcp = ["nexus/dns-dhcp"]
 dns-mdns = ["nexus/dns-mdns"]
-derp-server = ["nexus/derp-server", "crypto-primitives"]
+derp-server = ["nexus/derp-server", "tailscale"]
 ssmapi = ["nexus/ssmapi", "crypto-primitives"]
 openvpn = ["nexus/openvpn", "tls"]
 openconnect = ["nexus/openconnect", "tls"]
 reverse-tunnel = ["nexus/reverse-tunnel"]
 bridge = ["nexus/bridge"]
 tor = ["nexus/tor"]
-client-only = ["nexus/client-only"]
 log-journald = ["nexus/log-journald"]
 control-http-json = ["nexus/control-http-json"]
 metrics-openmetrics = ["nexus/metrics-openmetrics", "control-http-json"]
@@ -136,7 +135,7 @@ test-http3-fixture = { implies = ["http3-core", "hysteria2-core", "quic-tls"], s
 test-datagram-fixture = { implies = ["datagram-driver", "test-http3-fixture"], sources = ["../support/quic_datagram_link.cppm"] }
 test-hy2-production = ["test-hy2-retry-fixture", "hysteria2-listener"]
 test-hy2-retry-fixture = ["test-hy2-fixture", "quic-retry"]
-test-hy2-fixture = ["test-datagram-fixture", "hysteria2-application", "quic-shared-port"]
+test-hy2-fixture = ["relay-runtime/quic-application", "test-datagram-fixture", "hysteria2-application", "quic-shared-port"]
 
 [feature-deps.crypto-primitives]
 crypto = { path = "../../src/base/crypto" }
@@ -174,12 +173,12 @@ sources = []
 [targets.tun-udp-fragments]
 kind = "bin"
 main = "../tun_udp_fragments.cpp"
-required_features = ["tun-inbound", "network-bins"]
+required_features = ["vless", "tun-inbound", "network-bins"]
 
 [targets.tun-auto-redirect-unit]
 kind = "bin"
 main = "../tun_auto_redirect_unit.cpp"
-required_features = ["tun-inbound", "test-bins"]
+required_features = ["tun-inbound", "openconnect", "test-bins"]
 
 [targets.routing-ordered-compile-unit]
 kind = "bin"
@@ -286,15 +285,10 @@ kind = "bin"
 main = "../tls_signature_layout.cpp"
 required_features = ["quic-tls", "test-bins"]
 
-[targets.tls-fingerprint-random]
-kind = "bin"
-main = "../tls_fingerprint_random.cpp"
-required_features = ["tls", "test-bins"]
-
 [targets.packet-stream-socket]
 kind = "bin"
 main = "../packet_stream_socket.cpp"
-required_features = ["packet-stream-socket", "test-bins"]
+required_features = ["vless", "packet-stream-socket", "test-bins"]
 
 [targets.datagram-driver-empty]
 kind = "bin"
@@ -439,7 +433,7 @@ required_features = ["quic-transport", "test-bins"]
 [targets.tailscale-control-connection-probe]
 kind = "bin"
 main = "../tailscale-control-connection-probe.cpp"
-required_features = ["tailscale-control"]
+required_features = ["tailscale-endpoint", "tailscale-control"]
 
 [targets.tailscale-framed-early]
 kind = "bin"
@@ -454,7 +448,7 @@ required_features = ["tailscale-control"]
 [targets.tailscale-framed-unit]
 kind = "bin"
 main = "../tailscale-framed-unit.cpp"
-required_features = ["tailscale-control"]
+required_features = ["tailscale-endpoint", "tailscale-control"]
 
 [targets.tailscale-control-allocation]
 kind = "bin"
@@ -479,7 +473,7 @@ required_features = ["tailscale"]
 [targets.tailscale-derp-connection-test]
 kind = "bin"
 main = "../tailscale_derp_connection.cpp"
-required_features = ["tailscale-endpoint", "wireguard", "test-bins"]
+required_features = ["tailscale", "tailscale-endpoint", "wireguard", "test-bins"]
 
 [targets.tailscale-derp-handshake-test]
 kind = "bin"
@@ -519,7 +513,7 @@ required_features = ["quic-crypto", "test-bins"]
 [targets.stream-datagram-deadline]
 kind = "bin"
 main = "../stream_datagram_deadline.cpp"
-required_features = ["ss2022", "test-bins"]
+required_features = ["vless", "ss2022", "test-bins"]
 
 [targets.lazy-readers]
 kind = "bin"
@@ -719,7 +713,7 @@ required_features = ["tailscale-map-projection"]
 [targets.tailscale-bootstrap-unit]
 kind = "bin"
 main = "../tailscale_bootstrap_unit.cpp"
-required_features = ["tailscale-map-projection"]
+required_features = ["tailscale-endpoint", "tailscale-map-projection"]
 
 [targets.tailscale-dns-cert-unit]
 kind = "bin"
@@ -759,7 +753,7 @@ required_features = ["masque-server", "test-bins"]
 [targets.masque-config-test]
 kind = "bin"
 main = "../masque_config.cpp"
-required_features = ["test-bins"]
+required_features = ["masque-host", "test-bins"]
 
 [targets.shadowtls-v3-test]
 kind = "bin"
@@ -774,7 +768,7 @@ required_features = ["tuic-core", "network-bins"]
 [targets.config-protocols-ext-test]
 kind = "bin"
 main = "../config_protocols_ext.cpp"
-required_features = ["test-bins"]
+required_features = ["tuic-core", "wireguard", "shadowtls", "masque-core", "test-bins"]
 
 [targets.shadowtls-loopback-test]
 kind = "bin"
@@ -799,7 +793,7 @@ required_features = ["vless", "hy2-cli", "test-bins"]
 [targets.xhttp-wire-client-unit]
 kind = "bin"
 main = "../xhttp_wire_client_unit.cpp"
-required_features = ["vless", "http2", "network-bins"]
+required_features = ["xhttp-vless", "http2", "network-bins"]
 
 [targets.utls-profiles-unit]
 kind = "bin"
@@ -894,7 +888,7 @@ required_features = ["srs", "test-bins"]
 [targets.route-mode-control-unit]
 kind = "bin"
 main = "../route_mode_control_unit.cpp"
-required_features = ["test-bins"]
+required_features = ["network-bins", "ss2022"]
 
 [targets.platform-entropy-tun-pump-unit]
 kind = "bin"
@@ -934,7 +928,7 @@ required_features = ["tun-inbound", "dns-fakeip", "vless", "network-bins"]
 [targets.kdl-ergonomics-unit]
 kind = "bin"
 main = "../kdl_ergonomics_unit.cpp"
-required_features = ["test-bins"]
+required_features = ["test-bins", "derp-server"]
 
 [targets.services-e2e-unit]
 kind = "bin"
@@ -1021,6 +1015,11 @@ kind = "bin"
 main = "../quic_audit_regression_unit.cpp"
 required_features = ["hy2-cli", "tuic", "masque-cli", "quic-resumption", "test-bins"]
 
+[targets.quic-multi-worker-handoff]
+kind = "bin"
+main = "../multi_worker_handoff_unit.cpp"
+required_features = ["tuic", "hy2-cli", "test-bins"]
+
 [targets.quic-mw-scale-unit]
 kind = "bin"
 main = "../quic_mw_scale_unit.cpp"
@@ -1044,7 +1043,7 @@ required_features = ["dns-response", "tun-inbound", "test-bins"]
 [targets.tailscale-wg-unit]
 kind = "bin"
 main = "../tailscale_wg_unit.cpp"
-required_features = ["tailscale-endpoint", "wireguard", "test-bins"]
+required_features = ["tailscale", "tailscale-endpoint", "wireguard", "test-bins"]
 
 [targets.openvpn-openconnect-unit]
 kind = "bin"
@@ -1109,7 +1108,7 @@ required_features = ["srs", "test-bins"]
 [targets.scale-outbounds-auth-unit]
 kind = "bin"
 main = "../scale_outbounds_auth_unit.cpp"
-required_features = ["control-http", "vless", "trojan", "anytls", "ss2022", "hy2-cli", "naive", "tuic", "shadowtls-proxy", "tailscale-endpoint", "test-bins"]
+required_features = ["tailscale", "control-http", "vless", "trojan", "anytls", "ss2022", "hy2-cli", "naive", "tuic", "shadowtls-proxy", "tailscale-endpoint", "test-bins"]
 
 [targets.persisted-ruleset-refresh-unit]
 kind = "bin"
@@ -1124,7 +1123,7 @@ required_features = ["dns-response", "http-client", "srs", "test-bins"]
 [targets.runtime-state-audit-unit]
 kind = "bin"
 main = "../runtime_state_audit_unit.cpp"
-required_features = ["http-client", "srs", "test-bins"]
+required_features = ["snell", "http-client", "srs", "test-bins"]
 
 [targets.dns-resolver-audit-unit]
 kind = "bin"

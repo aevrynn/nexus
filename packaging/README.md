@@ -31,7 +31,6 @@ Linux 发布版的 `nxd` 和 `nxc` 动态链接 glibc，运行环境要求 **gli
 bash scripts/build-linux-glibc.sh --features io-uring --out target/linux-glibc/nxd
 bash scripts/build-linux-glibc.sh --tools-only --features io-uring --out target/linux-glibc/nxc
 
-
 # 跨平台 macOS arm64 / Windows x64 2-stage LLVM PGO 构建（均保持 -Oz + LTO + PGO）
 bash scripts/build-core-pgo.sh --target darwin-arm64 --out target/darwin-arm64/nxd
 pwsh -File scripts/build-core-pgo.ps1 -Out target/windows-x64/nxd.exe
@@ -39,20 +38,25 @@ pwsh -File scripts/build-core-pgo.ps1 -Out target/windows-x64/nxd.exe
 
 ---
 
-### Linux 协议模块
+### 随包协议模块
 
-[Linux 构建脚本](../scripts/build-linux-glibc.sh)把配套协议模块输出到内核旁。传入 `--core-bin` 时，打包脚本按[模块清单](linux-modules.list)从指定程序所在目录读取同一次构建的文件。每行第一列为模块文件名，其余列为允许导出的全部入口。链接与打包共用该清单。CI 和发布工作流也按这份清单生成校验和。`nxc` 可以单独分发。
+[模块清单](protocol-modules.list)每行先写模块标识，后面列出分发平台。模块和平台在[随包声明](../plugins/plugins.toml)中维护，修改后从仓库根目录运行 `python3 scripts/generate-protocol-manifest.py`。[构建脚本](../scripts/build-protocol-modules.py)按[源码清单](../plugins/plugins.list)将各协议的 C++26 命名模块独立编译为动态库。每个库只导出 `nexus_protocol`，通过[公共 C ABI](../docs/reference/protocol-plugins.md)与宿主交换角色描述、会话事件和缓冲区。具体工具链和依赖选择见[单独编译插件](../docs/build/mcpp-workspace.md#单独编译插件)。
 
-桌面包和服务包复用同一次构建的内核及全部 17 个模块。未使用的模块不会在启动时加载。
+| 平台 | 随包文件 | 位置 |
+| --- | --- | --- |
+| Linux 独立内核 | `nxd` 和 17 个 `nxd-*.so` | 软件包安装到 `/usr/bin/nxd` 与 `/usr/lib/nexus/`。压缩包放在 `bin/` |
+| Linux 管理工具 | `nxc` 和 17 个模块 | 软件包安装到 `/usr/bin/nxc` 与 `/usr/lib/nexus-tools/`。管理工具压缩包放在 `bin/` |
+| Linux 桌面 | 同一份 `nxd` 和 17 个模块 | 软件包放在 `/usr/lib/nexus-desktop/`，压缩包放在 `lib/nexus-desktop/` |
+| Windows 独立内核与桌面 | `nxd.exe` 和 12 个 `nxd-*.dll` | 各 ZIP 的根目录 |
+| Android ARM64 | `libnxd.so` 和 14 个 `libnxd-*.so` | APK 安装后的 `applicationInfo.nativeLibraryDir` |
 
-| 程序 | 随包文件 | Arch、Debian、RPM 安装目录 | tar.gz 解压后的目录 |
-| --- | --- | --- | --- |
-| `nxd` | 17 个 `nxd-*.so`，包括 `nxd-tor.so` | `/usr/lib/nexus/` | `bin/` |
-| `nxd` | 17 个 `nxd-*.so` | `/usr/lib/nexus-desktop/` | `lib/nexus-desktop/` |
+内核按需加载模块。在 KDL 中直接使用协议名，无需声明 `libraries`。替换文件后重启内核。升级和回退时建议恢复相应发行包的完整文件，并核对校验和。请保护可执行文件及其模块目录的写权限。`nxc` 可以单独安装。
 
-内核首次需要相应协议时加载模块。未使用某个协议时可以移除对应文件，后续升级可能重新安装。启用前应从相同构建恢复文件并重启内核。升级和回退也要一起替换内核及模块。不要混用两个内核的模块，或将它们作为第三方协议插件配置。手工部署时，保持内核文件名和上表布局，并确保其他用户无法改写模块目录和文件。
+Linux、Windows 和 macOS 的独立内核压缩包在 `include/nexus/` 提供插件 SDK。它包含 `core_c_api.h`、`protocol_*.h`、`protocol_*.hpp` 和 C++26 模块源码 `box.cppm`、`stun.cppm`。使用 SDK 时把 `include/` 加入头文件路径，按需用目标工具链编译命名模块。单独的 [SDK 归档](../scripts/package-plugin-sdk.py)还提供安装与编辑工具。Apple XCFramework 在各平台的 `Headers/` 提供同一组源码，Swift 使用的 Clang 模块只包含 C 头。
 
-打包脚本通过 `readelf` 检查模块架构、动态依赖、导出入口、构建标记和宿主程序提供的符号。软件包的 glibc 最低版本取内核及全部配套模块所需版本的最大值，最低为 2.39。符号检查不能证明构建来源，发布前还应核对同批产物的校验和。
+[Linux 构建脚本](../scripts/build-linux-glibc.sh)将模块输出到程序旁。`--split-tools` 只编译一次模块。打包时从 `--core-bin` 和 `--tools-bin` 所指程序各自的目录读取清单中标为 `linux` 的全部模块。单独打工具包使用 `--only tools --tools-bin <路径>`。[打包检查](../scripts/package-linux-files.sh)用 `readelf` 核对 ELF 架构、动态依赖和符号表，拒绝额外导出及对宿主私有符号的依赖。软件包的 glibc 版本要求取程序和模块所需版本的最大值，最低为 2.39。
+
+手动部署时，若程序位于 `<前缀>/bin/`，加载器依次查找 `<前缀>/lib/nexus/`、`<前缀>/lib64/nexus/` 和程序所在目录。`nxc` 将前两个目录中的 `nexus` 换为 `nexus-tools`。找到文件后若加载失败，先检查该文件的架构、权限和 ABI。其他目录中的程序只使用同目录模块。
 
 ## 2. Linux 软件包（`.deb` / `.rpm` / `.pkg.tar.zst`）
 
@@ -60,8 +64,8 @@ pwsh -File scripts/build-core-pgo.ps1 -Out target/windows-x64/nxd.exe
 
 | 软件包 | 安装路径与内容 | Systemd 服务单元 | 是否拥有 `/usr/bin/nxd` |
 | --- | --- | --- | --- |
-| **`nexus`**（独立内核） | `/usr/bin/nxd`（全量内核）、`/usr/lib/nexus/` 内的协议模块、`/usr/include/nexus/core_c_api.h`、`/usr/include/nexus/protocol_plugin.h`、`/usr/include/nexus/protocol_buffer.h`、`/usr/include/nexus/protocol_datagram.h`、`/usr/include/nexus/protocol_mux.h`、`/usr/include/nexus/protocol_filter.h`、`/usr/include/nexus/protocol_runtime.h`、`/usr/lib/sysusers.d/nexus.conf`（静态 `User=nexus`）、`/usr/share/polkit-1/rules.d/50-nexus.rules`（`systemd-resolved` 授权）、Bash/Zsh/Fish 补全、文档 | **包含** `/usr/lib/systemd/system/nxd.service` 与 `nxd@.service` | **是** |
-| **`nexus-tools`**（可选管理工具） | `/usr/bin/nxc`、对应的 Bash/Zsh/Fish 补全、`/usr/share/doc/nexus-tools/` | 可选的 `/usr/lib/systemd/system/nxc-acme.service` | 否 |
+| **`nexus`**（独立内核） | `/usr/bin/nxd`、`/usr/lib/nexus/` 内的协议模块、`/usr/include/nexus/` 内的插件 SDK、`/usr/lib/sysusers.d/nexus.conf`（静态 `User=nexus`）、`/usr/share/polkit-1/rules.d/50-nexus.rules`（`systemd-resolved` 授权）、Bash/Zsh/Fish 补全、文档 | **包含** `/usr/lib/systemd/system/nxd.service` 与 `nxd@.service` | **是** |
+| **`nexus-tools`**（可选管理工具） | `/usr/bin/nxc`、`/usr/lib/nexus-tools/` 内的协议模块、对应的 Bash/Zsh/Fish 补全、`/usr/share/doc/nexus-tools/` | 可选的 `/usr/lib/systemd/system/nxc-acme.service` | 否 |
 | **`nexus-desktop`**（桌面 GUI） | `/usr/bin/nxui`、`/usr/lib/nexus-desktop/nxd`（私有转发内核）与同目录协议模块、可选 `/usr/lib/nexus-desktop/libslint_cpp.so`、`/usr/share/applications/nexus-desktop.desktop`、`/usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg`、文档 | **严格不包含** | **否** |
 
 Linux 的[桌面入口](desktop/nexus-desktop.desktop)使用 `nexus-desktop` 图标。Linux 和 macOS 打包共用[桌面源图](../desktop/ui/icons/nexus-prism.svg)，安装时命名为 `nexus-desktop.svg`。
@@ -120,8 +124,8 @@ bash scripts/package-linux-arch.sh \
 ## 3. Linux `systemd` 单元与 OpenWrt `procd`
 
 - **systemd**：[systemd/nxd.service](systemd/nxd.service)（读取 `/etc/nexus/config.kdl`）、[systemd/nxd@.service](systemd/nxd@.service)（多实例隔离 `/etc/nexus/%i.kdl` 与 `StateDirectory`/`CacheDirectory`/`RuntimeDirectory`）、[systemd/nexus-sysusers.conf](systemd/nexus-sysusers.conf)（安装至 `/usr/lib/sysusers.d/nexus.conf` 自动创建静态 `nexus` 系统用户）及 [systemd/nexus.rules](systemd/nexus.rules)（安装至 `/usr/share/polkit-1/rules.d/50-nexus.rules` 授予 `nexus` 用户调用 `systemd-resolved` D-Bus 的权限）。启用 `User=nexus`、`Group=nexus`、`CAP_NET_BIND_SERVICE`、`CAP_NET_ADMIN`、`ProtectSystem=strict`、`ProtectKernelTunables=no`（保障 `strict-route`/`auto-redirect` 调整 `rp_filter`）、`ProtectKernelLogs=yes` 与原生 `ExecStartPre`/`ExecReload` 配置预检。仅由 `nexus` 独立内核包与 Linux Core 压缩包分发。
-- **OpenWrt**：[openwrt/nxd.init](openwrt/nxd.init)（安装至 `/etc/init.d/nxd`，`USE_PROCD=1`、`respawn 3600 5 5`、易失状态隔离至 `/tmp/nexus`）与 [openwrt/Makefile](openwrt/Makefile)（兼容 `.apk`/`.ipk`）。压缩包中的 `openwrt/` 目录已包含 `Makefile`、`nxd.init` 和 `linux-modules.list`，可单独复制。使用仓库模板时也需一并复制清单。在模板目录提供适配目标系统和架构的 `nxd` 以及清单中全部 `nxd-*.so`。使用 musl 的设备无法直接运行压缩包内的 glibc 二进制。
-- [压缩包脚本](../scripts/package-linux-release.sh) 按传入的二进制分别产出 `nexus-<ver>-linux-<arch>.tar.gz`、`nexus-tools-<ver>-linux-<arch>.tar.gz` 和 `nexus-desktop-<ver>-linux-<arch>.tar.gz`，每个压缩包都有单独的 `.sha256` 文件。内核压缩包在 `include/nexus/` 下提供 `core_c_api.h`、`protocol_plugin.h`、`protocol_buffer.h`、`protocol_datagram.h`、`protocol_mux.h`、`protocol_filter.h` 和 `protocol_runtime.h`。只传 `--tools-bin` 可单独打包工具。
+- **OpenWrt**：[openwrt/nxd.init](openwrt/nxd.init)（安装至 `/etc/init.d/nxd`，`USE_PROCD=1`、`respawn 3600 5 5`、易失状态隔离至 `/tmp/nexus`）与 [openwrt/Makefile](openwrt/Makefile)（兼容 `.apk`/`.ipk`）。压缩包中的 `openwrt/` 目录已包含 `Makefile`、`nxd.init` 和 `protocol-modules.list`，可单独复制。使用仓库模板时也需一并复制清单。在模板目录提供适配目标系统和架构的 `nxd` 以及清单中标为 `linux` 的全部 `nxd-*.so`。使用 musl 的设备无法直接运行压缩包内的 glibc 二进制。
+- [压缩包脚本](../scripts/package-linux-release.sh) 按传入的二进制分别产出 `nexus-<ver>-linux-<arch>.tar.gz`、`nexus-tools-<ver>-linux-<arch>.tar.gz` 和 `nexus-desktop-<ver>-linux-<arch>.tar.gz`，每个压缩包都有单独的 `.sha256` 文件。只传 `--tools-bin` 可单独打包工具。
 
 ---
 
@@ -141,6 +145,7 @@ bash scripts/package-linux-arch.sh \
 
 - **macOS（`arm64`）**：[scripts/package-macos-release.sh](../scripts/package-macos-release.sh) 产出独立 CLI 压缩包 `nexus-<ver>-darwin-arm64.tar.gz`（含 `bin/nxd`、[launchd/org.nexus.core.daemon.plist](launchd/org.nexus.core.daemon.plist)，CLI 服务独占 `org.nexus.core.daemon` / `org.nexus.core.daemon.<name>` 与 Shell 补全）及 `Nexus.app` 应用包（`Contents/MacOS/Nexus` + `Contents/Helpers/nxd` + `Contents/Library/LaunchDaemons/org.nexus.apple.daemon.plist`（含 `BundleProgram` 指向 `Contents/Helpers/nxd`），并在存在 `apple/Frameworks/NexusCore.xcframework` 时自动嵌入 `Contents/Frameworks/NexusCoreC.framework` + ad-hoc 签名，产出 `.app.zip` 与 `.dmg`）。
 - **Windows 运行库**。独立内核和桌面端需要 [Microsoft Visual C++ v14 x64 运行库](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)。提示缺少 `VCRUNTIME140` 或 `MSVCP140` 时，请安装或更新微软提供的 x64 版本。桌面端还需保留压缩包内的 `slint_cpp.dll`。
-- **Windows（`amd64`）**：[scripts/package-windows-release.ps1](../scripts/package-windows-release.ps1) 产出独立内核包 `nexus-<ver>-windows-amd64.zip`（含 `nxd.exe` 和 [windows/install-service.ps1](windows/install-service.ps1)）与桌面端包 `nexus-desktop-<ver>-windows-amd64.zip`（含 `nxui.exe`、同目录私有 `nxd.exe`、可选 `nexus-tun-helper.exe` 与 `slint_cpp.dll`）。手动打包桌面端时必须通过 `-CoreBinary` 提供统一内核。
+- **Windows（`amd64`）**：[scripts/package-windows-release.ps1](../scripts/package-windows-release.ps1) 产出独立内核包 `nexus-<ver>-windows-amd64.zip`（含 `nxd.exe` 和 [windows/install-service.ps1](windows/install-service.ps1)）与桌面端包 `nexus-desktop-<ver>-windows-amd64.zip`（含 `nxui.exe`、同目录私有 `nxd.exe`、可选 `nexus-tun-helper.exe` 与 `slint_cpp.dll`）。手动打包时用 `-CoreBinary` 指定 `nxd.exe`，将全部 12 个协议 DLL 放在该程序旁。
+- **Android ARM64** 通过 [Gradle](../android/app/build.gradle.kts) 打包转发程序、协议模块和独立的 JNI 配置库。运行前按 `nxd.sha256` 核验转发程序和协议模块。详见[非 Root 集成说明](../docs/platform/android/non-root-integration-guide.md)。
 - **Shell 自动补全**：[completions/nxd.bash](completions/nxd.bash)、[completions/_nxd](completions/_nxd)、[completions/nxd.fish](completions/nxd.fish)。
 - [跨平台 CI](../.github/workflows/ci-cross-platform.yml) 和[发布工作流](../.github/workflows/release.yml) 仅在手动触发并选择 Apple 运行器后构建 macOS 产物。`v*` 标签发布包含 Linux、Windows、Android 和 Web 产物。发布目录中的 `SOURCE_COMMIT` 标识源码提交，`SHA256SUMS` 覆盖本次归档的各个文件。

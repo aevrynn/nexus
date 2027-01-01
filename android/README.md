@@ -12,10 +12,10 @@ Android 10 及以上的 ARM64 客户端使用 Kotlin 与 Compose。工作区在�
   - `AndroidDnsBridge` 将本地 DNS 查询交给当前物理网络的 `DnsResolver.rawQuery`。
   - `ConnectionOwnerResolver`：API 29+ `ConnectivityManager.getConnectionOwnerUid` + UID→包名 LRU 缓存
   - `NexusControlClient` / `NexusWsClient`：AF_UNIX `NEXUS/1` 控制与本地 HTTP `/v1/` + `/metrics`、多路复用 `/v1/ws` WebSocket 客户端
-  - `CoreProcessSupervisor` 校验并启动 `nativeLibraryDir/libnxp.so`，读取日志、监控退出并回收转发进程。该文件是客户端内核 `nxp` 的 `aarch64-linux-android` PIE 可执行程序，动态链接 Bionic。
+  - `CoreProcessSupervisor` 从 `nativeLibraryDir/libnxd.so` 启动 `nxd`，读取日志、监控退出并回收转发进程。协议模块位于同一目录，按需加载。
   - `NexusClientDatabase` 使用 SQLite WAL（版本 2）保存工作区、订阅、出站、策略组、路由、遥测和流量账本。
   - `WorkspaceSyncBridge` 调用原生分享和同步接口，`WebDavSyncClient` 传输加密快照。
-  - `CoreArtifactVerifier` 检查转发程序的 ELF 架构和 SHA-256 摘要。
+  - `CoreArtifactVerifier` 在每次启动前读取 APK 签名保护的 `assets/nxd.sha256`，逐个核对 `libnxd.so` 和 `libnxd-<name>.so` 的 ELF 头与 SHA-256。缺失、重复、额外模块、符号链接和摘要不符都会阻止启动。
   - `NexusVpnService` 负责 VPN 授权后的 TUN 建立、描述符交接和网络变化通知。撤销授权或转发进程意外退出时，服务释放 VPN。
 - `:app` 提供 Compose UI、工作区操作、分应用设置、连接诊断、快捷开关和开机启动。
 
@@ -36,23 +36,23 @@ cd android
 
 JVM 单测通过 `:buildHostWorkspace` 加载 Linux x86_64 主机库。APK 通过 `:core-bridge:buildAndroidWorkspace` 打包 ARM64 JNI 库。仅运行上述测试和调试构建无需指定转发程序。
 
-要验证 VPN 或打包完整客户端，在 `android/` 下将 `NEXUS_CORE_BIN` 指向单独构建的 Android ARM64 程序。下面沿用发布工作流的文件名。打包时 `:app:syncNexusCore` 会检查 ELF 架构和 Android 动态加载器，在构建目录中复制为 `libnxp.so` 并生成 `nxp.sha256`。也可用 `-PnexusCoreBin` 指定绝对路径。
+要验证 VPN 或打包 Release，在 `android/` 下将 `NEXUS_CORE_BIN` 或 `-PnexusCoreBin` 指向 Android ARM64 的 `nxd-arm64` 绝对路径。将[协议清单](../packaging/protocol-modules.list)中标有 `android` 的全部 `libnxd-<name>.so` 放在同一目录。`:app:syncNexusCore` 只复制清单指定的模块，并生成摘要文件。切回无内核的调试构建时，任务会清空上轮生成的转发程序、模块和摘要。
 
 ```bash
-bash ../scripts/build-android-core.sh ../dist-android-core/nxp-arm64
-export NEXUS_CORE_BIN="$PWD/../dist-android-core/nxp-arm64"
+bash ../scripts/build-android-core.sh ../dist-android-core/nxd-arm64
+export NEXUS_CORE_BIN="$PWD/../dist-android-core/nxd-arm64"
 ./gradlew :app:assembleRelease
 ```
 
 
 ### 转发内核与 PGO
 
-[内核清单](../mcpp/android-arm64/mcpp.toml)和 JNI 使用相同的 NDK 与 API 29 基线。转发进程使用系统分配器和 `epoll`，内置 Snell、OpenConnect，禁止加载外部协议插件。构建脚本会检查 `/system/bin/linker64`、动态库依赖和 16 KiB 段对齐。CI 调试包也包含转发程序。
+[内核清单](../mcpp/android-arm64/mcpp.toml)和 JNI 使用相同的 NDK 与 API 29 基线。转发进程使用 `profile-sidecar`，启用 OpenVPN 与 OpenConnect，通过 `epoll` 处理 I/O。[协议模块](../docs/build/mcpp-workspace.md#随包协议模块)用 NDK 的 `clang++` 单独编译为 C++26 动态库，静态链接 libc++。每个库通过公开 C ABI 与转发进程交互。Android 只加载随 APK 签名分发的模块。Gradle 逐个检查 ARM64 ELF 类型、16 KiB 加载段对齐和动态依赖，仅允许系统的 `libc.so`、`libm.so`、`libdl.so`。只有转发程序使用 `/system/bin/linker64` 解释器。CI 调试包也包含转发程序和模块。
 
-发布时，[训练脚本](../scripts/build-android-pgo.sh)在 Linux x86_64 上使用 QEMU 用户模式执行插桩后的 Android ARM64 程序。脚本校验官方 API 29 ARM64 镜像的 SHA-256，再从中读取 Bionic 和加载器，训练结束后删除临时文件。Linux 原生 `nxd` 仅充当回环协议对端。合并的配置数据仅来自 Android 客户端，第二阶段使用相同 NDK 和 Full LTO。该过程可验证转发和动态链接，设备上的 VPN 授权与 TUN 交接需单独验证。
+发布时，[训练脚本](../scripts/build-android-pgo.sh)在 Linux x86_64 上使用 QEMU 用户模式执行插桩后的 Android ARM64 程序。脚本校验官方 API 29 ARM64 镜像的 SHA-256，再从中读取 Bionic 和加载器，训练结束后删除临时文件。Linux 原生 `nxd` 仅充当回环协议对端。合并的配置数据仅来自 Android 转发程序，第二阶段使用相同 NDK 和 Full LTO，并复用第一阶段的 14 个发布版协议模块。该过程可验证转发和动态链接，设备上的 VPN 授权与 TUN 交接需单独验证。
 
 本机复现需要 `qemu-user`、`e2fsprogs`、`binutils`、`curl`、`openssl`、Python 3 和同一源码构建的 Linux `nxd`。在仓库根目录运行以下命令。
 
 ```bash
-bash scripts/build-android-pgo.sh target/linux-glibc/nxd dist-android-core/nxp-arm64
+bash scripts/build-android-pgo.sh target/linux-glibc/nxd dist-android-core/nxd-arm64
 ```

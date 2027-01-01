@@ -30,7 +30,9 @@ Linux 和 Windows 客户端使用 Slint 1.19.1。macOS 也可以编译这套界�
 
 ## 连接已有服务
 
-默认由 `nxui` 启动随包的转发内核 `nxd`。Linux 包将它们分别安装到 `/usr/bin/nxui` 和 `/usr/lib/nexus-desktop/nxd`。Windows 将 `nxui.exe` 与 `nxd.exe` 放在同一目录。关闭到托盘时连接继续，退出应用时回收桌面端启动的进程。
+默认由 `nxui` 启动随包的 `nxd`。关闭到托盘时连接继续，退出应用时回收桌面端启动的进程。
+
+桌面包与独立服务复用各平台的内核和[公共 C ABI 协议模块](../packaging/README.md#随包协议模块)。Linux 软件包将 `nxui` 安装到 `/usr/bin/`，将 `nxd` 和 17 个 `nxd-*.so` 安装到 `/usr/lib/nexus-desktop/`。Windows 需将 `nxui.exe`、`nxd.exe` 和 12 个 `nxd-*.dll` 保留在同一目录。自定义内核路径时，请保留所需的模块。
 
 若已使用系统服务（Linux 上为 `nxd.service`），在设置的存储路径中填写“服务”，例如 `/etc/nexus/config.kdl`，应用后重启客户端。也可以在桌面端的 `paths.json` 中设置 `service_config_path`。清空该项并重启即可恢复随包模式。
 
@@ -74,7 +76,7 @@ Linux 和 Windows 客户端使用 Slint 1.19.1。macOS 也可以编译这套界�
 ## 构建与自测（`mcpp`）
 
 ```bash
-# 1. 无 Slint SDK 即可离线编测 C++26 桥接库与 mcpp.toml 中登记的全部测试（可选接入实际的 nxd 客户端内核）
+# 1. 无 Slint SDK 即可离线编测 C++26 桥接库与 mcpp.toml 中登记的全部测试（可选接入实际的 nxd 和随包模块）
 NEXUS_CORE_BIN=/path/to/nxd ./scripts/build-desktop.sh
 # 或直接调用 mcpp：
 (cd desktop && NEXUS_DISABLE_NATIVE_TRAY=1 mcpp --locked test --strict)

@@ -24,16 +24,19 @@ export namespace quic {
         std::string authority_;
         TransportOptions options_;
         tls::Fingerprint fingerprint_ = tls::Fingerprint::native;
+        std::optional<tls::PinnedSpki> pinned_spki_;
 #ifdef NEXUS_QUIC_RESUMPTION
         std::shared_ptr<Http3TicketCache> tickets_;
         std::optional<platform::IpAddress> ip_identity_;
 #endif
 
         Http3ClientProfile(tls::ClientProfile tls, std::string authority, TransportOptions options,
-            tls::Fingerprint fingerprint, std::shared_ptr<Http3TicketCache> tickets);
+            tls::Fingerprint fingerprint, std::shared_ptr<Http3TicketCache> tickets,
+            std::optional<tls::PinnedSpki> pinned);
 
     public:
         ~Http3ClientProfile() = default;
+        Http3ClientProfile(Http3ClientProfile&&) = default;
         Http3ClientProfile(Http3ClientProfile const&) = delete;
         auto operator=(Http3ClientProfile const&) -> Http3ClientProfile& = delete;
 
@@ -55,7 +58,8 @@ export namespace quic {
 
         static auto create(tls::ClientProfile const& tls, std::string_view authority, TransportOptions options,
             tls::Fingerprint fingerprint = tls::Fingerprint::native,
-            std::shared_ptr<Http3TicketCache> tickets = {}) -> Http3ClientProfile;
+            std::shared_ptr<Http3TicketCache> tickets = {},
+            std::optional<tls::PinnedSpki> pinned = {}) -> Http3ClientProfile;
 
         [[nodiscard]] auto tls_client(corosio::endpoint const& peer, EchConfig const* ech) const
             -> std::expected<std::unique_ptr<Tls>, std::string>;
@@ -64,7 +68,7 @@ export namespace quic {
         [[nodiscard]] auto transport() const noexcept -> TransportOptions const& { return options_; }
         [[nodiscard]] auto resumption_enabled() const noexcept -> bool {
 #ifdef NEXUS_QUIC_RESUMPTION
-            return static_cast<bool>(tickets_) && tls_.certificate_pins.empty();
+            return static_cast<bool>(tickets_) && tls_.certificate_pins.empty() && !pinned_spki_;
 #else
             return false;
 #endif

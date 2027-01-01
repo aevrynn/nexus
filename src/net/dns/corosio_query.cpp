@@ -1,17 +1,11 @@
 module dns.corosio_query;
 import std;
 import net.tcp_connect;
-import net.udp_connect;
 import dns.input_budget;
 import capy;
 import corosio;
 
 namespace dns::detail {
-    auto prepare_dns_udp(dns_io::udp_socket& socket,dns_io::endpoint const& endpoint,
-        platform::SocketBinding const& binding) -> std::error_code {
-        return net::prepare_udp_socket(socket,endpoint,&binding);
-    }
-
     auto prepare_dns_tcp(dns_io::tcp_socket& socket,dns_io::endpoint const& endpoint,
         platform::SocketBinding const& binding) -> std::error_code {
         return net::prepare_tcp_socket(socket,endpoint,platform::TcpSocketOptions{.binding=binding});

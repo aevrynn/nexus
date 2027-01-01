@@ -1,13 +1,16 @@
 module net.udp_dial;
 import std;
+import capy;
+import corosio;
+import net.operation_token;
+import net.socket_protection;
 import platform.socket_options;
 import platform.network_selection;
 
 namespace net {
     auto UdpDialSockets::split() const noexcept -> bool { return binding_ && binding_->separate_families(); }
-    auto UdpDialSockets::prepare(std::size_t index,std::uint8_t family,platform::SocketBinding const* binding,
+    auto UdpDialSockets::prepare(UdpSocket& socket,std::uint8_t family,platform::SocketBinding const* binding,
         platform::SocketDeadline deadline) -> std::expected<void,std::error_code> {
-        auto& socket=sockets_[index];
         auto separate=split();
         // A wildcard bind must only reserve this family's port when another
         // socket in the same association will bind that port for the other family.
@@ -49,72 +52,155 @@ namespace net {
         if (!result) socket.discard();
         return result;
     }
-    auto UdpDialSockets::send_first(std::size_t index,UdpEndpoint target,std::span<std::uint8_t const> bytes,
-        platform::SocketDeadline deadline) -> std::expected<void,std::error_code> {
-        if (binding_ && !binding_->valid()) return std::unexpected(std::make_error_code(std::errc::invalid_argument));
-        auto& socket=sockets_[index];
-        auto send_ready=[&] {
-            if (deadline!=platform::SocketDeadline::max() && std::chrono::steady_clock::now()>=deadline)
-                return std::expected<void,std::error_code>(std::unexpected(std::make_error_code(std::errc::timed_out)));
-            return socket.send(target,bytes);
+    namespace {
+        using Clock = std::chrono::steady_clock;
+        using Result = std::expected<void, std::error_code>;
+        struct ProtectedSocket {
+            corosio::io_context& io;
+            UdpSocket& socket;
+            auto context() noexcept -> corosio::io_context& { return io; }
+            auto native_handle() const noexcept -> int { return socket.native_handle(); }
+            auto is_open() const noexcept -> bool { return socket.socket_handle() != platform::kInvalidSocketHandle; }
         };
-        if (binding_ && binding_->network) {
-            bool const v6=target.family==6;
-            auto interfaces=(*binding_->network)(v6);
-            auto selected=*binding_;
-            selected.network.reset();
-            auto error=std::make_error_code(std::errc::network_unreachable);
-            bool saw_bound=false, all_eperm=true;
-            for (std::size_t i=0;i<interfaces.indices.size();++i) {
-                selected.interface_index=interfaces.indices[i];
-                saw_bound=true;
-                auto ready=prepare(index,target.family,&selected,deadline);
-                auto sent=ready ? send_ready() : ready;
-                if (sent) {
-                    if (interfaces.fallback_memory) interfaces.fallback_memory->mark_healthy(selected.interface_index,v6);
-                    return sent;
-                }
-                socket.discard();
-                error=sent.error();
-                if (error!=std::errc::operation_not_permitted) all_eperm=false;
-                if (interfaces.parallel_fallback && interfaces.fallback_memory && i==0 && interfaces.indices.size()>1 &&
-                    error!=std::errc::operation_not_permitted) {
-                    auto now_ms=std::chrono::duration_cast<std::chrono::milliseconds>(
-                        std::chrono::steady_clock::now().time_since_epoch()).count();
-                    interfaces.fallback_memory->mark_failed(interfaces.indices[0],now_ms,v6);
-                }
-                if (!platform::network::retry_interface_error(error)) break;
+
+        // Use the same ordered interface policy for synchronous and protected
+        // first sends. Only all-EPERM fallback permits a final unbound attempt.
+        struct Paths {
+            platform::network::InterfaceCandidates choices;
+            bool ipv6;
+            std::size_t next = 0;
+            bool unbound;
+
+            Paths(platform::SocketBinding const& binding, bool v6)
+                : choices((*binding.network)(v6)), ipv6(v6),
+                  unbound(choices.parallel_fallback && !choices.indices.empty()) {}
+
+            auto select(platform::SocketBinding& binding) noexcept -> bool {
+                if (next < choices.indices.size()) binding.interface_index = choices.indices[next++];
+                else if (std::exchange(unbound, false)) { binding.interface_index = 0; ++next; }
+                else return false;
+                return true;
             }
-            if (interfaces.parallel_fallback && saw_bound && all_eperm) {
-                selected.interface_index=0;
-                auto ready=prepare(index,target.family,&selected,deadline);
-                auto sent=ready ? send_ready() : ready;
-                if (sent) return sent;
-                socket.discard();
-                error=sent.error();
+            auto retry(std::error_code error) noexcept -> bool {
+                if (next > choices.indices.size()) return false;
+                auto index = choices.indices[next - 1];
+                if (!error) {
+                    if (choices.fallback_memory) choices.fallback_memory->mark_healthy(index, ipv6);
+                    return false;
+                }
+                if (error != std::errc::operation_not_permitted) {
+                    unbound = false;
+                    if (choices.parallel_fallback && choices.fallback_memory && next == 1 && choices.indices.size() > 1) {
+                        auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch());
+                        choices.fallback_memory->mark_failed(index, ms.count(), ipv6);
+                    }
+                }
+                return platform::network::retry_interface_error(error);
             }
-            return std::unexpected(error);
+        };
+
+        auto send_ready(UdpSocket& socket, UdpEndpoint target, std::span<std::uint8_t const> bytes,
+                        platform::SocketDeadline deadline) -> Result {
+            if (deadline != platform::SocketDeadline::max() && Clock::now() >= deadline)
+                return std::unexpected(std::make_error_code(std::errc::timed_out));
+            return socket.send(target, bytes);
         }
-        auto ready=prepare(index,target.family,binding_,deadline);
+    }
+
+    auto UdpDialSockets::validate(UdpEndpoint const& target, platform::SocketDeadline deadline) const noexcept -> std::error_code {
+        if (failure_) return failure_;
+        if (closed_) return std::make_error_code(std::errc::bad_file_descriptor);
+        if ((target.family != 4 && target.family != 6) || !target.port ||
+            (target.family == 4 && std::ranges::any_of(std::span(target.address).subspan(4), [](auto b) { return b != 0; })))
+            return std::make_error_code(std::errc::invalid_argument);
+        if (deadline != platform::SocketDeadline::max() && Clock::now() >= deadline)
+            return std::make_error_code(std::errc::timed_out);
+        return {};
+    }
+
+    auto UdpDialSockets::send_first(std::size_t index, UdpEndpoint target, std::span<std::uint8_t const> bytes,
+                                    platform::SocketDeadline deadline) -> Result {
+        if (protecting_) return std::unexpected(std::make_error_code(std::errc::operation_in_progress));
+        if (binding_ && !binding_->protect_path.empty())
+            return std::unexpected(std::make_error_code(std::errc::operation_not_supported));
+        if (binding_ && !binding_->valid()) return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+        auto& socket = sockets_[index];
+        if (binding_ && binding_->network) {
+            Paths paths(*binding_, target.family == 6);
+            auto selected = *binding_;
+            selected.network.reset();
+            Result sent = std::unexpected(std::make_error_code(std::errc::network_unreachable));
+            while (paths.select(selected)) {
+                sent = prepare(socket, target.family, &selected, deadline);
+                if (sent) sent = send_ready(socket, target, bytes, deadline);
+                if (!sent) socket.discard();
+                if (!paths.retry(sent ? std::error_code{} : sent.error())) break;
+            }
+            return sent;
+        }
+        auto ready = prepare(socket, target.family, binding_, deadline);
         if (!ready) {
-            if (ready.error()!=std::errc::timed_out) { failure_=ready.error(); close(); }
+            if (ready.error() != std::errc::timed_out) { failure_ = ready.error(); close(); }
             return ready;
         }
-        return send_ready();
+        return send_ready(socket, target, bytes, deadline);
     }
-    auto UdpDialSockets::send(UdpEndpoint target,std::span<std::uint8_t const> bytes,
-        platform::SocketDeadline deadline) -> std::expected<void,std::error_code> {
-        if (failure_) return std::unexpected(failure_);
-        if (closed_) return std::unexpected(std::make_error_code(std::errc::bad_file_descriptor));
-        if ((target.family!=4 && target.family!=6) || !target.port ||
-            (target.family==4 && std::ranges::any_of(std::span(target.address).subspan(4),[](auto byte) { return byte!=0; })))
-            return std::unexpected(std::make_error_code(std::errc::invalid_argument));
-        if (deadline!=platform::SocketDeadline::max() && std::chrono::steady_clock::now()>=deadline)
-            return std::unexpected(std::make_error_code(std::errc::timed_out));
-        auto index=split() && target.family==6 ? std::size_t{1} : 0;
-        if (sockets_[index].socket_handle()==platform::kInvalidSocketHandle) return send_first(index,target,bytes,deadline);
-        return sockets_[index].send(target,bytes);
+
+    auto UdpDialSockets::send(UdpEndpoint target, std::span<std::uint8_t const> bytes,
+                              platform::SocketDeadline deadline) -> Result {
+        if (auto error = validate(target, deadline)) return std::unexpected(error);
+        auto index = index_for(target);
+        if (sockets_[index].socket_handle() == platform::kInvalidSocketHandle) return send_first(index, target, bytes, deadline);
+        return sockets_[index].send(target, bytes);
     }
+
+    auto UdpDialSockets::send_protected(corosio::io_context& context, UdpEndpoint target,
+        std::span<std::uint8_t const> bytes, platform::SocketDeadline deadline, SendGuard current, void* owner)
+        -> capy::task<Result> {
+        auto stop = co_await capy::this_coro::stop_token;
+        auto canceled = std::make_error_code(std::errc::operation_canceled);
+        if (stop.stop_requested() || (current && !current(owner))) co_return std::unexpected(canceled);
+        if (!needs_protection(target)) co_return send(target, bytes, deadline);
+        if (auto error = validate(target, deadline)) co_return std::unexpected(error);
+        if (!binding_->valid()) co_return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+        if (protecting_) co_return std::unexpected(std::make_error_code(std::errc::operation_in_progress));
+
+        struct Guard {
+            std::stop_source*& active;
+            std::stop_source stop;
+            ~Guard() { active = nullptr; }
+        } guard{protecting_, {}};
+        protecting_ = &guard.stop;
+        auto selected = *binding_;
+        auto path = std::exchange(selected.protect_path, {});
+        std::optional<Paths> paths;
+        if (selected.network) {
+            paths.emplace(selected, target.family == 6);
+            selected.network.reset();
+        }
+        Result sent = std::unexpected(std::make_error_code(std::errc::network_unreachable));
+        while (!paths || paths->select(selected)) {
+            UdpSocket candidate;
+            sent = prepare(candidate, target.family, &selected, deadline);
+            if (sent) {
+                ProtectedSocket socket{context, candidate};
+                auto operation = protect_async(socket, path, deadline);
+                auto error = co_await OperationToken(std::move(operation), guard.stop);
+                if (closed_ || guard.stop.stop_requested() || (current && !current(owner)))
+                    co_return std::unexpected(canceled);
+                if (error) sent = std::unexpected(error);
+                else {
+                    sent = send_ready(candidate, target, bytes, deadline);
+                    // A fixed path retains an acknowledged socket even if the
+                    // first send was transiently blocked, just like send().
+                    if (sent || !paths) candidate.swap(sockets_[index_for(target)]);
+                }
+            }
+            if (!paths || !paths->retry(sent ? std::error_code{} : sent.error())) break;
+        }
+        co_return sent;
+    }
+
     auto UdpDialSockets::peek(std::span<std::uint8_t> bytes) -> std::expected<std::optional<UdpPacket>,std::error_code> {
         if (closed_) return std::unexpected(std::make_error_code(std::errc::bad_file_descriptor));
         if (peeked_>=0) return sockets_[static_cast<std::size_t>(peeked_)].peek(bytes);
@@ -153,7 +239,12 @@ namespace net {
         return std::optional<UdpPacket>{};
     }
     auto UdpDialSockets::close() noexcept -> void {
-        for (auto& socket:sockets_) socket.close();
-        peeked_=-1; closed_=true;
+        closed_ = true;
+        peeked_ = -1;
+        for (auto& socket : sockets_) socket.close();
+        if (protecting_) {
+            auto stop = *protecting_;
+            stop.request_stop();
+        }
     }
 }

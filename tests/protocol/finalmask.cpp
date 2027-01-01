@@ -287,8 +287,8 @@ outbounds {
 routing { final "vless-fm" }
 )";
         auto parsed = config::parse_kdl(kdl);
-        if (!parsed || parsed->vless_outbounds.size() != 1 || !parsed->vless_outbounds[0].config.finalmask) return 24;
-        auto const& f = *parsed->vless_outbounds[0].config.finalmask;
+        if (!parsed || parsed->tcp_proxy_outbounds.size() != 1 || !parsed->tcp_proxy_outbounds[0].config.finalmask) return 24;
+        auto const& f = *parsed->tcp_proxy_outbounds[0].config.finalmask;
         if (f.tcp.size() != 2 || f.udp.size() != 4 || !f.tcp[1].fragment.tls_hello_only || f.tcp[1].fragment.max_split != 8) return 25;
     }
 

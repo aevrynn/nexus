@@ -4,11 +4,13 @@
 
 import std;
 import config;
+import config.kdl_common;
 import glaze;
 import provider;
 import provider.kdl_escape;
 import provider.secret_file;
 import provider.workspace_compose;
+#include "endpoint_options.hpp"
 
 namespace {
     int g_failures = 0;
@@ -252,111 +254,28 @@ namespace {
         check(parsed.has_value(), parsed ? "modern sing-box KDL passes config::parse_kdl" : "parse_kdl failed: " + parsed.error());
         if (!parsed) return;
         check(parsed->endpoints.size() == 5, "parsed 5 L3 endpoints");
-        check(parsed->shadowtls_outbounds.size() == 1, "parsed 1 shadowtls outbound");
-        check(parsed->vless_outbounds.size() == 1 && !parsed->vless_outbounds[0].config.effective_tls_fragment().enabled &&
-              parsed->vless_outbounds[0].config.effective_tls_fragment().record_fragment, "VLESS record fragmentation only");
-        check(parsed->trojan_outbounds.size() == 1 && parsed->trojan_outbounds[0].config.tls_fragment.enabled &&
-              !parsed->trojan_outbounds[0].config.tls_fragment.record_fragment, "Trojan TCP segmentation only");
+        auto find = [&](std::string_view tag) -> config::TcpProxyOutbound const* {
+            auto const& entries = parsed->tcp_proxy_outbounds;
+            auto it = std::ranges::find(entries, tag, &config::NamedTcpProxyOutbound::name);
+            return it == entries.end() ? nullptr : &it->config;
+        };
+        auto matches = [](config::TcpProxyOutbound const* entry, std::string_view library) {
+            return entry && entry->protocol == config::TcpProxyProtocol::plugin && entry->plugin &&
+                entry->plugin->library == library;
+        };
+        check(matches(find("stls-v3"), "builtin:shadowtls"), "parsed ShadowTLS plugin outbound");
+        auto* vless = find("vl-ws");
+        check(matches(vless, "builtin:vless") && vless->tls && !vless->tls->tls_fragment.enabled &&
+              vless->tls->tls_fragment.record_fragment, "VLESS record fragmentation only");
+        auto* trojan = find("tr-grpc");
+        check(matches(trojan, "builtin:trojan") && trojan->tls && trojan->tls->tls_fragment.enabled &&
+              !trojan->tls->tls_fragment.record_fragment, "Trojan TCP segmentation only");
         check(conv->first.contains("tls-record-fragment=#true"), "route-options preserves TLS record fragmentation");
-        check(parsed->snell_outbounds.size() == 2, "parsed 2 snell outbounds (v4 + v6)");
-        check(parsed->tcp_proxy_outbounds.size() == 1 && !parsed->tcp_proxy_outbounds[0].config.udp, "tor outbound is TCP-only socks5");
-    }
-
-    auto test_ovpn_direct_import_and_validation(TempDir const& tmp) -> void {
-        constexpr std::string_view kOvpn = R"ovpn(
-client
-dev tun
-proto udp
-remote vpn1.corp.example 1194 udp
-remote vpn2.corp.example 443 tcp
-remote-random
-data-ciphers AES-256-GCM:CHACHA20-POLY1305
-tun-mtu 1400
-mssfix 1360
-keepalive 10 86400
-reneg-sec 3600
-pull-filter ignore "redirect-gateway"
-explicit-exit-notify 2
-verify-x509-name vpn.corp.example name
-peer-fingerprint 01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef
-<ca>
------BEGIN CERTIFICATE-----
-MIIBCgKCAQEAtestCA
------END CERTIFICATE-----
-</ca>
-<cert>
------BEGIN CERTIFICATE-----
-MIIBCgKCAQEAtestCert
------END CERTIFICATE-----
-</cert>
-<key>
------BEGIN PRIVATE KEY-----
-MIIEvgIBADANtestKey
------END PRIVATE KEY-----
-</key>
-<tls-crypt-v2>
------BEGIN OpenVPN tls-crypt-v2 client key-----
-AAAA
------END OpenVPN tls-crypt-v2 client key-----
-</tls-crypt-v2>
-<auth-user-pass>
-corp-user
-corp-secret-pass
-</auth-user-pass>
-)ovpn";
-
-        auto auto_doc = provider::parse_subscription(kOvpn, provider::ProviderFormat::auto_detect);
-        check(auto_doc.has_value() && auto_doc->detected_format == provider::ProviderFormat::ovpn,
-              auto_doc ? ".ovpn auto-detected cleanly" : ".ovpn auto-detect failed: " + auto_doc.error());
-
-        auto sec_dir = tmp.path / "ovpn-sec";
-        provider::ConvertOptions opts{};
-        opts.format = provider::ProviderFormat::ovpn;
-        opts.secrets_dir = sec_dir.string();
-        auto conv = provider::convert_config_to_kdl(kOvpn, opts);
-        check(conv.has_value(), conv ? ".ovpn converted to KDL" : ".ovpn convert failed: " + conv.error());
-        if (!conv) return;
-        assert_no_legacy_kdl(conv->first, "ovpn import");
-        check(conv->first.contains("endpoints {") && conv->first.contains("type=\"openvpn-client\""),
-              ".ovpn emits openvpn-client inside endpoints {}");
-        check(conv->first.contains("tls-auth-mode \"tls-crypt-v2\""), ".ovpn preserves tls-crypt-v2");
-        check(conv->first.contains("pull-filter \"ignore\" \"redirect-gateway\""), ".ovpn preserves pull-filter");
-
-#if !defined(_WIN32)
-        std::size_t secret_count = 0;
-        for (auto const& ent : std::filesystem::directory_iterator(sec_dir)) {
-            if (!ent.is_regular_file()) continue;
-            struct stat st{};
-            check(::stat(ent.path().c_str(), &st) == 0 && (st.st_mode & 0777) == 0600,
-                  ".ovpn secret file has atomic mode 0600: " + ent.path().string());
-            if (ent.path().filename() != ".nexus-secret.lock") ++secret_count;
-        }
-        check(secret_count == 5, ".ovpn wrote 5 secret files (ca, cert, key, tls-crypt-v2, password)");
-#endif
-
-        auto parsed = config::parse_kdl(conv->first);
-        check(parsed.has_value(), parsed ? ".ovpn KDL passes config::parse_kdl" : ".ovpn parse_kdl failed: " + parsed.error());
-        if (parsed && !parsed->endpoints.empty()) {
-            auto const* ov = std::get_if<config::OpenVpnClientEndpoint>(&parsed->endpoints[0].config);
-            check(ov != nullptr, "endpoint[0] is OpenVpnClientEndpoint");
-            if (ov) {
-                check(ov->servers.size() == 2 && ov->remote_random, "OpenVPN multi-remote + remote-random preserved");
-                check(ov->tls_auth_mode == config::OpenVpnTlsAuthMode::tls_crypt_v2, "tls-crypt-v2 parsed");
-                check(ov->username == "corp-user" && ov->password_file.has_value(), "auth-user-pass parsed");
-                check(ov->keepalive_s == 10 && ov->keepalive_timeout_s == 86400, ".ovpn 24h timeout preserved in KDL");
-                check(ov->mss_fix == 1360 && ov->reneg_sec == 3600 && ov->explicit_exit_notify == 2, "mssfix/reneg/exit-notify parsed");
-                check(ov->pull_filters.size() == 1 && ov->pull_filters[0].prefix == "redirect-gateway", "pull-filter parsed");
-            }
-        }
-
-        // Legacy/insecure .ovpn directives MUST be rejected
-        for (std::string_view bad : {
-                 "client\ndev tap\nremote vpn.test 1194\n",
-                 "client\ndev tun\nremote vpn.test 1194\ncomp-lzo yes\n",
-                 "client\ndev tun\nremote vpn.test 1194\ncipher AES-256-CBC\n"}) {
-            auto r = provider::parse_subscription(bad, provider::ProviderFormat::ovpn);
-            check(!r.has_value(), "legacy .ovpn directive rejected");
-        }
+        check(matches(find("snell-v4"), "builtin:snell") && matches(find("snell-v6"), "builtin:snell"),
+              "parsed Snell v4 and v6 plugin outbounds");
+        auto* tor = find("tor-out");
+        check(tor && tor->protocol == config::TcpProxyProtocol::socks5 && !tor->udp && tor->port == 9150,
+              "tor outbound is TCP-only socks5");
     }
 
     auto test_workspace_v2_endpoints_and_roundtrip(TempDir const& tmp) -> void {
@@ -449,6 +368,21 @@ corp-secret-pass
             {.subscription_id = "sb", .format = provider::ProviderFormat::singbox_json});
         check(frag.ok && frag.workspace_json.contains("\"tls_fragment\":true"), "workspace refresh preserves TLS record fragmentation");
 
+        auto snell = provider::refresh_workspace_subscription(
+            R"({"schema_version":2,"subscriptions":[{"id":"sn","name":"Snell","kind":"node_list"}]})",
+            R"({"outbounds":[{"type":"snell","tag":"edge","server":"192.0.2.1","server_port":9443,
+                 "version":4,"psk":"node-psk","userkey":"node-userkey","reuse":true,"network":"tcp"}]})",
+            {.subscription_id = "sn", .format = provider::ProviderFormat::singbox_json});
+        check(snell.ok && snell.added_nodes == 1, "workspace refresh imports Snell v4");
+        if (snell.ok) {
+            auto rendered = provider::compose_workspace(snell.workspace_json, kHost, copts);
+            check(rendered.ok && rendered.kdl.contains(R"(type="snell")") && rendered.kdl.contains("version 4") &&
+                  rendered.kdl.contains("user-file ") && rendered.kdl.contains("psk-file ") &&
+                  rendered.kdl.contains("reuse #true") && rendered.kdl.contains("udp #false") &&
+                  !rendered.kdl.contains("node-psk") && !rendered.kdl.contains("node-userkey"),
+                  "workspace refresh and compose retain Snell v4 userkey, reuse and TCP-only settings");
+        }
+
         // Verify workspace refresh-subscription --format ovpn imports structured openvpn-client node
         constexpr std::string_view kSubWs = R"json({
           "schema_version": 2,
@@ -469,6 +403,7 @@ corp-secret-pass
     }
 }
 
+#include "openvpn_import_tests.hpp"
 #include "provider_security_audit_tests.hpp"
 #include "provider_edge_audit_tests.hpp"
 #include "provider_regression_audit_tests.hpp"

@@ -20,38 +20,19 @@ export namespace config::routing_detail {
                protocol == wireguard || protocol == tailscale_disco;
     }
 
-    struct PendingOrderedTcpRule {
-        std::optional<std::string> set, outbound;
-        OrderedTcpAction action; OrderedTcpDomain domain;
-        bool ip_cidr_match_source; std::uint32_t connect_timeout_ms; bool route_only;
-        rules::RuleSet predicates;
-        rules::RejectMethod reject_method = rules::RejectMethod::default_rst;
-        bool reject_no_drop = false, tls_record_fragment = false;
-        std::uint16_t tls_fragment_min = 0, tls_fragment_max = 0;
-        std::array<std::uint8_t, 64> tcp_prefix{}; std::uint8_t tcp_prefix_len = 0;
-        std::uint32_t udp_timeout_ms = 0; bool udp_adaptive_timeout = false;
-        std::optional<std::string> override_address{}; std::uint16_t override_port = 0;
-        std::uint32_t tls_fragment_fallback_delay_ms = 0, fallback_delay_ms = 0;
-        OrderedTcpActionExtra extra{};
-        std::optional<std::size_t> set_index{};
-    };
-    struct PendingOrderedTcp {
-        std::uint32_t timeout; bool skip; bool udp; std::vector<PendingOrderedTcpRule> rules;
-        std::uint32_t max_packets = 16, max_bytes = 65535, max_flows = 0;
-        std::optional<std::vector<std::uint16_t>> skip_ports{};
-    };
     struct Route {
         std::vector<NamedRouteFile> files;
+        containers::FlatHashMap<std::string_view, std::size_t> file_index;
         std::optional<std::string> default_outbound;
         std::optional<std::string> global_outbound;
         std::optional<std::string> default_http_client;
-        std::optional<PendingOrderedTcp> ordered_tcp;
+        std::optional<OrderedTcpConfig> ordered_tcp;
         RoutingDefaults defaults{};
     };
 
     // The physical index is complete before reference validation. A selector's
     // members count as references independently of its current selection.
-    inline auto referenced_outbounds(Config const& config, Route const& route) -> std::vector<std::uint8_t> {
+    [[gnu::cold, clang::minsize]] inline auto referenced_outbounds(Config const& config, Route const& route) -> std::vector<std::uint8_t> {
         std::vector<std::uint8_t> refs(config.proxy_count() + 2);
         auto mark = [&](std::string_view name) {
             if (auto it = config.physical_index.find(name); it != config.physical_index.end() && it->second < refs.size())
@@ -66,7 +47,7 @@ export namespace config::routing_detail {
         if (config.dns) for (auto const& s : config.dns->servers) if (s.upstream && s.upstream->detour) mark(*s.upstream->detour);
         if (route.default_outbound) mark(*route.default_outbound);
         if (route.global_outbound) mark(*route.global_outbound);
-        if (route.ordered_tcp) for (auto const& r : route.ordered_tcp->rules) if (r.outbound) mark(*r.outbound);
+        if (route.ordered_tcp) for (auto const& r : route.ordered_tcp->rules) if (r.outbound_name) mark(*r.outbound_name);
         for (auto const& sel : config.selectors) for (auto const& m : sel.members) mark(m);
         config.visit_outbound_lists([&](auto const& entries, std::string_view) {
             for (auto const& entry : entries) {
@@ -87,7 +68,7 @@ export namespace config::routing_detail {
         if (config.dns && config.dns->fakeip) {
             if (std::ranges::any_of(config.inbounds, [](auto const& inbound) {
                 return inbound.type != Inbound::socks5 && inbound.type != Inbound::mixed && inbound.type != Inbound::http &&
-                    inbound.type != Inbound::naive && inbound.type != Inbound::redirect &&
+                    inbound.type != Inbound::redirect &&
                     inbound.type != Inbound::tproxy &&
                     !(inbound.tun && inbound.tun->udp_mapping != UdpNatBehavior::endpoint_independent);
             })) return error("fake-ip requires SOCKS5, Mixed, HTTP, REDIRECT, TPROXY or routed TUN with endpoint-dependent UDP");
@@ -101,10 +82,12 @@ export namespace config::routing_detail {
         return {};
     }
 
-    [[gnu::cold]] inline auto routing(Node const& node) -> std::expected<Route, std::string> {
+    [[gnu::cold, clang::minsize]] inline auto routing(Node const& node, Route& route) -> std::expected<void, std::string> {
         if (node.tag || !node.arguments.empty() || !node.properties.empty())
             return error("routing takes no arguments or properties");
-        Route route;
+        // Rule sets may be declared after the rules. Keep only their borrowed
+        // names until the final pass and build the runtime rules in place.
+        std::vector<std::string const*> rule_sets;
         bool auto_detect_seen = false, default_iface_seen = false, default_mark_seen = false;
         bool default_resolver_seen = false, default_strategy_seen = false, default_net_type_seen = false;
         bool find_process_seen = false, rulesets_seen = false;
@@ -118,7 +101,7 @@ export namespace config::routing_detail {
             if (child.name == "auto-detect-interface" || child.name == "find-process") {
                 auto flag = boolean(child);
                 auto& seen = child.name == "auto-detect-interface" ? auto_detect_seen : find_process_seen;
-                if (seen || !flag) return error("invalid or duplicate routing " + child.name);
+                if (seen || !flag) return error("invalid or duplicate routing ", child.name);
                 if (child.name == "auto-detect-interface") route.defaults.auto_detect_interface = *flag;
                 else route.defaults.find_process = *flag;
                 seen = true;
@@ -184,13 +167,16 @@ export namespace config::routing_detail {
                 if (rulesets_seen || child.tag || !child.arguments.empty() || !child.properties.empty())
                     return error("invalid or duplicate rulesets block");
                 rulesets_seen = true;
+                // Reserve before indexing names, including inline strings.
+                route.files.reserve(child.children.size());
+                route.file_index.reserve(child.children.size());
                 for (auto const& item : child.children) {
                     if (item.tag || !item.arguments.empty()) return error("invalid rule-set entry");
                     auto parsed = parse_rule_set_entry(item, item.name);
-                    if (!parsed ||
-                        std::ranges::any_of(route.files, [&](auto const& file) { return file.name == parsed->first; }))
-                        return error(parsed ? "duplicate rule-set entry" : parsed.error());
-                    route.files.push_back({std::move(parsed->first), std::move(parsed->second)});
+                    if (!parsed) return std::unexpected(std::move(parsed.error()));
+                    auto& file = route.files.emplace_back(std::move(parsed->first), std::move(parsed->second));
+                    if (!route.file_index.try_emplace(std::string_view(file.name), route.files.size() - 1).second)
+                        return error("duplicate rule-set entry");
                 }
             } else if (child.name == "default-http-client") {
                 auto value = scalar(child);
@@ -201,8 +187,11 @@ export namespace config::routing_detail {
                 if (route.ordered_tcp) return error("invalid routing rules options");
                 auto opts = parse_rules_block_options(child);
                 if (!opts) return std::unexpected(std::move(opts.error()));
-                PendingOrderedTcp program{opts->timeout, opts->skip, opts->udp, {},
-                    opts->max_packets, opts->max_bytes, opts->max_flows, std::move(opts->skip_ports)};
+                auto& program = route.ordered_tcp.emplace(opts->timeout, opts->skip, opts->udp,
+                    std::vector<OrderedTcpRule>{}, opts->max_packets, opts->max_bytes, opts->max_flows,
+                    std::move(opts->skip_ports));
+                program.rules.reserve(child.children.size());
+                rule_sets.reserve(child.children.size());
                 static constexpr std::string_view names[] = {
                     "action", "rule-set", "to", "domain-source", "connect-timeout-ms", "ip-cidr-match-source",
                     "route-only", "no-drop", "tls-record-fragment", "tls-fragment-min", "tls-fragment-max",
@@ -345,15 +334,30 @@ export namespace config::routing_detail {
                         else if (*source == "sniffed") domain = OrderedTcpDomain::sniffed;
                         else return error("invalid routing rule domain-source");
                     }
-                    program.rules.push_back({set ? std::optional(*set) : std::nullopt,
-                        outbound ? std::optional(*outbound) : std::nullopt, kind, domain, ip_source && *ip_source,
-                        static_cast<std::uint32_t>(connect_timeout.value_or(0)), route_only && *route_only,
-                        std::move(*normalized), reject_method, no_drop_flag && *no_drop_flag, tls_frag, frag_min, frag_max,
-                        tcp_prefix, tcp_prefix_len, static_cast<std::uint32_t>(udp_to.value_or(0)), udp_adaptive,
-                        ov_addr ? std::optional(*ov_addr) : std::nullopt, static_cast<std::uint16_t>(ov_port.value_or(0)),
-                        static_cast<std::uint32_t>(fdelay.value_or(0)), fb_delay_ms, std::move(extra)});
+                    rule_sets.push_back(set);
+                    auto& rule = program.rules.emplace_back();
+                    rule.action = kind;
+                    rule.domain = domain;
+                    rule.connect_timeout_ms = static_cast<std::uint32_t>(connect_timeout.value_or(0));
+                    if (outbound) rule.outbound_name = *outbound;
+                    rule.route_only = route_only && *route_only;
+                    rule.predicates = std::move(*normalized);
+                    rule.ip_cidr_match_source = ip_source && *ip_source;
+                    rule.reject_method = reject_method;
+                    rule.reject_no_drop = no_drop_flag && *no_drop_flag;
+                    rule.tls_record_fragment = tls_frag;
+                    rule.tls_fragment_min = frag_min;
+                    rule.tls_fragment_max = frag_max;
+                    rule.tcp_prefix = tcp_prefix;
+                    rule.tcp_prefix_len = tcp_prefix_len;
+                    rule.udp_timeout_ms = static_cast<std::uint32_t>(udp_to.value_or(0));
+                    rule.udp_adaptive_timeout = udp_adaptive;
+                    if (ov_addr) rule.override_address = *ov_addr;
+                    rule.override_port = static_cast<std::uint16_t>(ov_port.value_or(0));
+                    rule.tls_fragment_fallback_delay_ms = static_cast<std::uint32_t>(fdelay.value_or(0));
+                    rule.fallback_delay_ms = fb_delay_ms;
+                    rule.extra = std::move(extra);
                 }
-                route.ordered_tcp = std::move(program);
             } else if (child.name == "final") {
                 auto value = scalar(child);
                 if (route.default_outbound || !value || !valid_name(*value))
@@ -364,7 +368,7 @@ export namespace config::routing_detail {
                 if (route.global_outbound || !value || !valid_name(*value))
                     return error("invalid or duplicate routing global-outbound");
                 route.global_outbound = *value;
-            } else return error("unsupported routing node: " + child.name);
+            } else return error("unsupported routing node: ", child.name);
         }
         if (route.defaults.default_network_strategy && route.defaults.default_network_type) {
             route.defaults.default_network_strategy->preferred = *route.defaults.default_network_type;
@@ -376,9 +380,7 @@ export namespace config::routing_detail {
             struct TcpDom { bool ct = true, cf = true; };
             enum class Visit : std::uint8_t { unvisited, visiting, done };
             struct Memo { Visit state = Visit::unvisited; TcpDom dom{}; };
-            std::unordered_map<std::string_view, std::size_t> file_index;
-            file_index.reserve(route.files.size());
-            for (std::size_t i = 0; i < route.files.size(); ++i) file_index.emplace(route.files[i].name, i);
+            auto const& file_index = route.file_index;
             std::vector<Memo> memo(route.files.size());
             std::size_t budget = rules::max_program_nodes;
             auto eval_node = [&](this auto const& self, rules::Rule const& r, auto&& on_set) -> TcpDom {
@@ -428,16 +430,17 @@ export namespace config::routing_detail {
                 }
                 return memo[root].state == Visit::done ? memo[root].dom : TcpDom{true, true};
             };
-            auto can_match_tcp = [&](PendingOrderedTcpRule const& rule) -> bool {
-                if (rule.set) return eval_set(*rule.set).ct;
+            auto can_match_tcp = [&](OrderedTcpRule const& rule) -> bool {
+                if (rule.set_index) return eval_set(route.files[*rule.set_index].name).ct;
                 if (rule.predicates.rules.empty()) return true;
                 TcpDom out{false, true};
                 for (auto const& pr : rule.predicates.rules) { auto c = eval_node(pr, eval_set); out.ct |= c.ct; out.cf &= c.cf; }
                 return out.ct;
             };
-            for (auto& rule : route.ordered_tcp->rules) {
-                if (rule.set) {
-                    auto it = file_index.find(*rule.set);
+            for (std::size_t i = 0; i < rule_sets.size(); ++i) {
+                auto& rule = route.ordered_tcp->rules[i];
+                if (auto set = rule_sets[i]) {
+                    auto it = file_index.find(*set);
                     if (it == file_index.end()) return error("routing rule-set not found");
                     rule.set_index = it->second;
                     if (rule.ip_cidr_match_source && route.files[it->second].file.format != RuleFormat::srs && route.files[it->second].file.format != RuleFormat::nxmm)
@@ -447,51 +450,42 @@ export namespace config::routing_detail {
                     return error("fallback-delay is unsupported on non-TCP routing rules");
             }
         }
-        return route;
+        return {};
     }
 
-    inline auto collect_predicate_rule_sets(rules::RuleSet const& rs, std::vector<std::string>& out) -> void {
+    // Visit each reachable inline set once. External KDL and BEVE files can
+    // introduce unknown references, but TUN references must always resolve.
+    [[gnu::cold, clang::minsize]] inline auto validate_rule_set_refs(Route const& route, Config const& config)
+        -> std::expected<void, std::string> {
+        std::vector<std::uint8_t> used(route.files.size());
+        std::vector<std::size_t> pending;
+        auto mark = [&](std::size_t index) {
+            if (!std::exchange(used[index], 1)) pending.push_back(index);
+        };
+        auto lookup = [&](std::string_view name) {
+            auto it = route.file_index.find(name);
+            if (it == route.file_index.end()) return false;
+            mark(it->second);
+            return true;
+        };
+        for (auto const& entry : config.inbounds) if (entry.tun)
+            for (auto const* sets : {&entry.tun->route_address_sets, &entry.tun->route_exclude_address_sets})
+                for (auto const& tag : *sets) if (!lookup(tag)) return error("TUN rule-set reference not found: ", tag);
         auto visit = [&](this auto const& self, rules::Rule const& r) -> void {
-            if (r.type == "rule-set" && !r.value.empty()) out.push_back(r.value);
+            if (r.type == "rule-set" && !r.value.empty()) lookup(r.value);
             for (auto const& sub : r.children) self(sub);
         };
-        for (auto const& r : rs.rules) visit(r);
-    }
-
-    inline auto collect_used_rule_sets(Route const& route, Config const& config, std::vector<std::string>& used) -> bool {
-        if (route.ordered_tcp) for (auto const& r : route.ordered_tcp->rules) {
-            if (r.set) used.push_back(*r.set);
-            collect_predicate_rule_sets(r.predicates, used);
+        if (route.ordered_tcp) for (auto const& rule : route.ordered_tcp->rules) {
+            if (rule.set_index) mark(*rule.set_index);
+            for (auto const& p : rule.predicates.rules) visit(p);
         }
-        for (auto const& in : config.inbounds) if (in.tun) {
-            for (auto const& tag : in.tun->route_address_sets) used.push_back(tag);
-            for (auto const& tag : in.tun->route_exclude_address_sets) used.push_back(tag);
+        for (std::size_t i = 0; i < pending.size(); ++i) {
+            auto const& file = route.files[pending[i]].file;
+            if (file.inline_rules) {
+                for (auto const& p : file.inline_rules->rules) visit(p);
+            } else if (file.format == RuleFormat::kdl || file.format == RuleFormat::beve) return {};
         }
-        bool can_have_external_refs = false;
-        for (std::size_t i = 0; i < used.size(); ++i) {
-            auto f = std::ranges::find(route.files, used[i], [](auto const& x) noexcept -> auto const& { return x.name; });
-            if (f == route.files.end()) continue;
-            if (f->file.inline_rules) {
-                std::vector<std::string> nested;
-                collect_predicate_rule_sets(*f->file.inline_rules, nested);
-                for (auto& tag : nested) if (!std::ranges::contains(used, tag)) used.push_back(std::move(tag));
-            } else if (f->file.format == RuleFormat::kdl || f->file.format == RuleFormat::beve) {
-                can_have_external_refs = true;
-            }
-        }
-        return !can_have_external_refs;
-    }
-
-    inline auto bind_ordered_resolve_servers(Config& result) -> std::expected<void, std::string> {
-        if (!result.ordered_tcp) return {};
-        for (auto& rule : result.ordered_tcp->rules) {
-            if (!rule.extra.resolve_server_name) continue;
-            if (!result.dns) return error("resolve server requires dns configuration");
-            auto it = std::ranges::find(result.dns->servers, *rule.extra.resolve_server_name, [](auto const& x) noexcept -> auto const& { return x.name; });
-            if (it == result.dns->servers.end())
-                return error("resolve DNS server not found: " + *rule.extra.resolve_server_name);
-            rule.extra.resolve_server = static_cast<std::size_t>(it - result.dns->servers.begin());
-        }
+        if (pending.size() != route.files.size()) return error("unreferenced rule-set");
         return {};
     }
 }

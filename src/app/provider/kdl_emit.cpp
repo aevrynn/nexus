@@ -163,13 +163,14 @@ namespace provider::detail {
             if (p.uot) os << "    udp-over-tcp \"v2\"\n";
             if (auto ok = emit_multiplex_block(os, p); !ok) return std::unexpected(ok.error());
         } else if (p.protocol == ProxyProtocol::hysteria2) {
+            if (auto ok = validate_hysteria2(p); !ok) return std::unexpected(ok.error());
             if (p.secret.empty()) return provider_error("Hysteria2 missing password: ", p.tag);
             auto pf = write_secret(p.tag + "-pass", p.secret);
             if (!pf) return std::unexpected(pf.error());
             os << "    authentication {\n      password-file " << kdl_emit::Quoted(*pf) << "\n    }\n";
             if (auto ok = emit_tls_block(os, p, write_secret, fallback_ca, false, false, true, false); !ok)
                 return std::unexpected(ok.error());
-            bool has_sal = lower_ascii(p.obfs) == "salamander" && !p.obfs_password.empty();
+            bool has_sal = !p.obfs.empty();
             if (has_sal || !p.hy2_ports.empty() || p.hy2_up_mbps > 0 || p.hy2_down_mbps > 0) {
                 os << "    quic {\n";
                 if (has_sal) {
@@ -206,32 +207,10 @@ namespace provider::detail {
             if (urm == "quic") os << "    udp-over-stream #true\n";
             else if (urm == "native") os << "    udp-over-stream #false\n";
         } else if (p.protocol == ProxyProtocol::snell) {
-            if (p.secret.empty()) return provider_error("Snell missing PSK: ", p.tag);
-            auto kf = write_secret(p.tag + "-psk", p.secret);
-            if (!kf) return std::unexpected(kf.error());
-            int ver = (p.snell_version == 6) ? 6 : 4;
-            os << "    version " << ver << '\n';
-            os.quoted_line("    psk-file ", *kf);
-            if (ver == 6) {
-                if (!p.snell_userkey.empty()) {
-                    auto ukf = write_secret(p.tag + "-userkey", p.snell_userkey);
-                    if (!ukf) return std::unexpected(ukf.error());
-                    os.quoted_line("    user-file ", *ukf);
-                }
-                auto mode = lower_ascii(p.snell_mode);
-                if (mode == "default" || mode == "unshaped" || mode == "unsafe-raw")
-                    os.quoted_line("    mode ", mode);
-            } else {
-                auto obfs = lower_ascii(p.obfs);
-                if (obfs == "none" || obfs == "http" || obfs == "tls") {
-                    os.quoted_line("    obfs-mode ", obfs);
-                    if ((obfs == "http" || obfs == "tls") && !p.host_header.empty())
-                        os.quoted_line("    obfs-host ", p.host_header);
-                    if (obfs == "http" && !p.obfs_uri.empty())
-                        os.quoted_line("    obfs-uri ", kdl_emit::leading_slash_opt(p.obfs_uri));
-                }
-            }
-            if (p.snell_reuse) os << "    reuse " << (*p.snell_reuse ? "#true" : "#false") << '\n';
+            auto snell = kdl_emit::emit_snell(os, {p.snell_version, p.secret, p.snell_userkey, p.snell_mode,
+                p.obfs, p.host_header, p.obfs_uri, p.snell_reuse, p.udp},
+                make_secret_sink(write_secret), p.tag, p.tag + "-psk", p.tag + "-userkey");
+            if (!snell) return std::unexpected(std::move(snell.error()));
             if (auto ok = emit_multiplex_block(os, p); !ok) return std::unexpected(ok.error());
         } else if (p.protocol == ProxyProtocol::naive) {
             if (p.username.empty() || p.secret.empty())

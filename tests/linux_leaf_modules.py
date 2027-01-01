@@ -1,29 +1,78 @@
-"""Check standalone protocol modules in both directions with real UDP traffic."""
+"""Exercise credential-backed Linux modules with real TCP and UDP pairs."""
 import asyncio
+import socket
+import subprocess
 
 from bench_ss2022_udp import configs
 from framed_udp import check_udp, vless_pair
-from linux_protocol_modules import mapped_modules
-from quic_loopback import wait_udp
+from quic_loopback import echo, free_port, socks5_connect, wait_udp
 
 
-async def verify_leaf_modules(binary, root, reject, running):
-    for kind in ("shadowsocks", "vless"):
+def snell_pair(folder):
+    secret = folder / "snell.psk"
+    secret.write_text("0123456789abcdef0123456789abcdef")
+    secret.chmod(0o600)
+    server, client = folder / "server.kdl", folder / "client.kdl"
+    port = free_port(socket.SOCK_STREAM)
+    proxy = free_port(socket.SOCK_STREAM)
+    while proxy == port:
+        proxy = free_port(socket.SOCK_STREAM)
+    settings = f'version 6; psk-file "{secret}";'
+    server.write_text(f'''
+workers 1
+inbounds {{ snell "entry" {{ listen host="127.0.0.1" port={port}; {settings} replay-window-seconds 60; }} }}
+outbounds {{ direct; }}
+routing {{ final "direct"; }}
+''')
+    client.write_text(f'''
+workers 1
+inbounds {{ socks5 "local" {{ listen host="127.0.0.1" port={proxy}; authentication "none"; }} }}
+outbounds {{
+    direct
+    snell "edge" {{ server host="127.0.0.1" port={port}; {settings} }}
+}}
+routing {{ final "edge"; }}
+''')
+    return server, port, client, proxy
+
+
+async def check_tcp(proxy):
+    async with asyncio.timeout(10), await asyncio.start_server(echo, "127.0.0.1", 0) as listener:
+        reader, writer = await asyncio.open_connection("127.0.0.1", proxy)
+        try:
+            await socks5_connect(reader, writer, listener.sockets[0].getsockname()[1])
+            payload = bytes(range(256)) * 271 + b"final"
+            writer.write(payload)
+            await writer.drain()
+            assert await reader.readexactly(len(payload)) == payload
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+
+async def verify_leaf_modules(binary, root, reject, running, loaded):
+    pairs = {
+        "shadowsocks": lambda folder: configs(folder, "aes-128-gcm"),
+        "vless": lambda folder: vless_pair(folder, "xudp"),
+        "snell": snell_pair,
+    }
+    for kind, make_pair in pairs.items():
         folder = root / kind
         folder.mkdir()
-        server, port, outbound, proxy = (configs(folder, "aes-128-gcm") if kind == "shadowsocks"
-                                         else vless_pair(folder, "xudp"))
+        server, port, outbound, proxy = make_pair(folder)
+        name = f"nxd-{kind}.so"
         for cfg in (server, outbound):
             cfg.write_text('log { privacy "verbose"; }\n' + cfg.read_text())
-        name = f"{binary.name}-{kind}.so"
-        await reject(root / binary.name, server, server.read_text(), name)
+            await reject(root / "nxd", cfg, cfg.read_text(), name, "check")
+            subprocess.run([binary, "check", "--config", cfg], check=True, timeout=5)
+        await reject(root / "nxd", server, server.read_text(), name)
         async with running(binary, server, port) as sid:
             if kind == "shadowsocks":
                 async with asyncio.timeout(8):
                     await wait_udp(sid, set(), port)
-            await reject(root / binary.name, outbound, outbound.read_text(), name)
+            await reject(root / "nxd", outbound, outbound.read_text(), name)
             async with running(binary, outbound, proxy) as pid:
+                await check_tcp(proxy)
                 await check_udp(proxy)
                 for owner in (sid, pid):
-                    loaded = mapped_modules(owner)
-                    assert loaded == {name}, (name, loaded)
+                    loaded(owner, name)

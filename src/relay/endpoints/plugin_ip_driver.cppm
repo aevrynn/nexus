@@ -1,0 +1,399 @@
+module;
+#include "../../../include/nexus/protocol_ip.h"
+module relay:plugin_ip_driver;
+import std;
+import utility;
+import capy;
+import corosio;
+import :types;
+import :route_interface;
+import :session_interface;
+import :tunnel_facade;
+import :server_interface;
+import :raw_l3_host;
+import :relay_pool;
+import net.udp_socket;
+import platform.socket_options;
+import relay.l3_mux;
+import relay.endpoints.vpn_dns_registry;
+import :plugin_ip;
+import :plugin_ip_channel;
+import :plugin_ip_io;
+import :plugin_ip_network;
+import :ip_datagrams;
+import :l3_tunnel;
+
+namespace relay::endpoints::ip_detail {
+    auto now_ns() noexcept -> std::uint64_t {
+        return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            Clock::now().time_since_epoch()).count());
+    }
+
+    // All callbacks on a worker use the same Io subobject as their public
+    // context. Only the host recovers this type. The plugin owns worker.
+    struct Host : Io, std::enable_shared_from_this<Host> {
+        IpPortHandle config;
+        std::span<TunnelFactory const> network_factories;
+        L3Mux mux{{false, {}, false, {}, 0}, send_ip, this};
+        std::vector<net::UdpEndpoint> resolved_peers;
+        RawL3Callbacks raw_l3;
+        std::stop_source stop_source;
+        capy::async_event ready, wake, finished;
+        capy::async_event* raw_wake = nullptr;
+        std::unique_ptr<IpDatagrams> datagrams;
+        std::unique_ptr<Session> initial;
+        DnsSlot dns;
+        nx_ip_host_v1 callbacks{};
+        void* worker = nullptr;
+        std::uint64_t last_revision = 0, revision = 0, dns_lease = 0;
+        std::uint64_t tun_retry_ns = 0;
+        unsigned tun_backoff = 0;
+        std::atomic<std::uint64_t> raw_revision{0};
+        // Only the control thread reads this copy. Packets and flow setup
+        // use the worker-local mux and revision without synchronization.
+        utility::atomic_shared_ptr<MeshNetwork const> snapshot;
+        bool stopped = false, loop_active = false;
+        bool driving = false, submitting = false, failure = false;
+        std::size_t waiters = 0;
+
+        Host(io::io_context& ctx, IpPortHandle cfg, TcpSocketOptions selected,
+             TunnelFactory const* via, std::uint64_t epoch)
+            : Io(ctx, cfg->binding, std::move(selected), via, epoch), config(std::move(cfg)) {
+            mux.set_batch_sender(send_batch);
+            failure_event = &wake;
+        }
+
+        auto system() const noexcept -> bool { return config->system(); }
+        static auto owner(void* ctx) noexcept -> Host& { return *static_cast<Host*>(static_cast<Io*>(ctx)); }
+        auto live(std::uint64_t epoch) const noexcept -> bool {
+            return generation == epoch && !stopped && !failure && !closing();
+        }
+        auto fail() noexcept -> void {
+            failure = true;
+            wake.set();
+            ready.set();
+        }
+        auto clear_dns() noexcept -> void {
+            if (auto old = std::exchange(dns_lease, 0)) {
+                try { clear_vpn_dns_if_generation(binding.dns_kind, binding.dns_tag, old, config->dns_generation); }
+                catch (...) {}
+            }
+        }
+        auto withdraw(bool release_addresses = false) noexcept -> void {
+            if (!revision) return;
+            revision = 0;
+            tun_retry_ns = tun_backoff = 0;
+            if (system()) raw_revision.store(0, std::memory_order_release);
+            else if (binding.monitor) snapshot.store({}, std::memory_order_release);
+            mux.reset_flows();
+            mux.set_endpoint({false, {}, false, {}, 0});
+            clear_dns();
+            if (system() && raw_l3.on_health) {
+                try { raw_l3.on_health(false, release_addresses ? "withdrawn" : "reconnecting"); } catch (...) {}
+            }
+            ready.set();
+        }
+
+        auto publish(nx_ip_network const& update) -> int {
+            if (submitting || update.revision <= last_revision) return -1;
+            if (update.flags & NX_IP_WITHDRAWN) {
+                if (update.flags != NX_IP_WITHDRAWN || update.address_count || update.include_count ||
+                    update.exclude_count || update.outer_peer_count || update.dns_server_count ||
+                    update.search_domain_count) return -1;
+                last_revision = update.revision;
+                withdraw(true);
+                wake.set();
+                return 0;
+            }
+            Lease next;
+            if (!next.assign(update, system(), observed)) return -1;
+            if (binding.mtu && next.local.mtu > binding.mtu) next.local.mtu = next.network.mtu = binding.mtu;
+            std::shared_ptr<MeshNetwork> status;
+            if (binding.monitor && !system()) {
+                status = std::make_shared<MeshNetwork>();
+                status->revision = update.revision;
+                if (next.local.has_v4) status->ipv4 = next.local.local_v4;
+                if (next.local.has_v6) status->ipv6 = next.local.local_v6;
+            }
+            if (system()) {
+                raw_revision.store(0, std::memory_order_release);
+                if (!raw_l3.on_network_update || !raw_l3.on_network_update(next.network)) {
+                    withdraw();
+                    fail();
+                    return -1;
+                }
+            }
+            std::uint64_t published = 0;
+            if (!binding.dns_tag.empty() && (!next.servers.empty() || !next.domains.empty())) {
+                published = publish_vpn_dns(binding.dns_kind, binding.dns_tag, std::move(next.servers),
+                    std::move(next.domains), (update.flags & NX_IP_DEFAULT_DNS) != 0, config->dns_generation, &context);
+            }
+            clear_dns();
+            dns_lease = published;
+            mux.reset_flows();
+            mux.set_endpoint(next.local);
+            resolved_peers = std::move(next.network.outer_peers);
+            last_revision = revision = update.revision;
+            tun_retry_ns = tun_backoff = 0;
+            if (system()) {
+                raw_revision.store(revision, std::memory_order_release);
+                if (raw_l3.on_health) raw_l3.on_health(true, "connected");
+            } else if (status) snapshot.store(std::move(status), std::memory_order_release);
+            ready.set();
+            wake.set();
+            return 0;
+        }
+
+        auto receive(std::uint64_t lease, nx_ip_packet const* packets, std::size_t count) -> int {
+            if (!revision || lease != revision) return 0;
+            if (submitting || count > std::size_t{std::numeric_limits<int>::max()} || !valid_array(packets, count)) return -1;
+            auto now = now_ns();
+            if (tun_retry_ns) {
+                if (now < tun_retry_ns) return 0;
+                tun_retry_ns = 0;
+            }
+            int accepted = 0;
+            for (auto const& packet : std::span(packets, count)) {
+                if (!packet.data || packet.length > PTRDIFF_MAX) {
+                    fail();
+                    return accepted ? accepted : -1;
+                }
+                // Packets from an authenticated peer can still be malformed
+                // or addressed to another host. Discard only that packet.
+                if (!valid_packet(packet, mux.endpoint(), system())) { ++accepted; continue; }
+                auto data = std::span(packet.data, packet.length);
+                if (system()) {
+                    auto status = raw_l3.on_rx_ip ? raw_l3.on_rx_ip(data) : RawDelivery::failed;
+                    if (status == RawDelivery::blocked) {
+                        // Keep the uncommitted suffix in the module. Only
+                        // active device pressure needs a retry deadline.
+                        tun_retry_ns = now + (std::uint64_t{1'000'000} << tun_backoff);
+                        tun_backoff = std::min(tun_backoff + 1, 5u);
+                        if (!driving) wake.set();
+                        return accepted;
+                    }
+                    if (status == RawDelivery::failed) {
+                        fail();
+                        return accepted ? accepted : -1;
+                    }
+                    tun_backoff = 0;
+                } else mux.on_ip_packet(data, now / 1'000'000, L3Mux::ReceiveMode::deferred);
+                ++accepted;
+            }
+            if (!system() && count && !driving) wake.set();
+            return accepted;
+        }
+
+        static auto send_ip(void* ctx, L3Mux::PacketView packet) -> bool {
+            return send_batch(ctx, {&packet, 1}) == 1;
+        }
+        static auto send_batch(void* ctx, std::span<L3Mux::PacketView const> packets) -> std::size_t {
+            auto& self = *static_cast<Host*>(ctx);
+            if (!self.revision || self.stopped || self.failure || self.submitting || !self.worker) return 0;
+            std::array<nx_ip_packet, L3Mux::send_batch_limit> batch;
+            auto n = std::min(batch.size(), packets.size());
+            if (!n) return 0;
+            for (std::size_t i = 0; i < n; ++i) {
+                auto p = packets[i];
+                if (p.empty() || p.size() > self.mux.endpoint().mtu) return 0;
+                batch[i] = {p.data(), p.size(), static_cast<std::uint8_t>(p.front() >> 4)};
+            }
+            int result = -1;
+            self.submitting = true;
+            try { result = self.config->port.send_ip(self.worker, self.revision, batch.data(), n, now_ns()); }
+            catch (...) {}
+            self.submitting = false;
+            if (result < 0 || static_cast<std::size_t>(result) > n) {
+                self.fail();
+                return 0;
+            }
+            // The mux arms retransmission and admission retries after return.
+            if (!self.driving) self.wake.set();
+            return static_cast<std::size_t>(result);
+        }
+
+        auto make_callbacks(Time until) noexcept -> nx_ip_host_v1 {
+            auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(until.time_since_epoch()).count();
+            auto flags = (config->flags & ~NX_IP_DETOUR) | (lower ? NX_IP_DETOUR : 0u);
+            return {
+                NX_IP_HOST_ABI, sizeof(nx_ip_host_v1), flags, static_cast<Io*>(this),
+                until == Time::max() ? UINT64_MAX : static_cast<std::uint64_t>(ms),
+                [](void* ctx, std::uint64_t gen, nx_ip_network const* network) noexcept -> int {
+                    auto& host = owner(ctx);
+                    if (!host.live(gen) || !network) return -1;
+                    try { return host.publish(*network); } catch (...) { host.fail(); return -1; }
+                },
+                [](void* ctx, std::uint64_t gen, std::uint64_t lease, nx_ip_packet const* batch, std::size_t count) noexcept -> int {
+                    auto& host = owner(ctx);
+                    if (!host.live(gen)) return 0;
+                    try { return host.receive(lease, batch, count); } catch (...) { host.fail(); return -1; }
+                },
+                [](void* ctx, std::uint64_t gen) noexcept {
+                    auto& host = owner(ctx);
+                    if (host.live(gen)) host.wake.set();
+                },
+                [](void* ctx, std::uint64_t gen) noexcept {
+                    auto& host = owner(ctx);
+                    if (host.live(gen)) host.fail();
+                },
+                &Io::api, binding.memory_tls.get(), binding.mtu, nullptr, 0,
+                config->certificate ? config->certificate->data() : nullptr
+            };
+        }
+
+        auto stop(bool stale = false) noexcept -> void {
+            quiesce(stale);
+            if (std::exchange(stopped, true)) return;
+            stop_source.request_stop();
+            dns.cancel();
+            if (datagrams) datagrams->close();
+            withdraw(stale);
+            ready.set();
+            wake.set();
+            if (raw_wake) raw_wake->set();
+        }
+
+        auto join() -> capy::task<> {
+            if (loop_active) (void)co_await finished.wait();
+        }
+
+        auto start(Time until) -> capy::task<bool> {
+            auto const& port = config->port;
+            if (port.udp) {
+                auto& udp = *(datagrams = std::make_unique<IpDatagrams>(context, options.binding, lower, stop_source, wake));
+                if (!co_await udp.connect(*initial, dns, until, binding.bootstrap, config->peers) ||
+                    stopped || Clock::now() >= until) co_return false;
+                auto physical = udp.resolved_peers();
+                observed.assign(physical.begin(), physical.end());
+            } else {
+                attach(std::move(initial));
+            }
+            initial.reset();
+            callbacks = make_callbacks(until);
+            worker = port.create(config->object.get(), &callbacks, generation);
+            if (!worker || failure || stopped) co_return false;
+            if (port.udp) {
+                auto peers = datagrams->resolved();
+                if (port.udp->connected(worker, peers.data(), peers.size(), now_ns())) co_return false;
+            }
+            co_return !failure && !stopped;
+        }
+
+        auto read_datagrams() -> capy::task<capy::results<>> {
+            try { (void)co_await datagrams->run_rx(config->port, worker); } catch (...) {}
+            stop();
+            co_return capy::results<>{};
+        }
+
+        auto drive() -> capy::task<capy::results<>> {
+            try {
+                using namespace std::chrono;
+                unsigned spins = 0;
+                while (!stopped && !failure && !closing()) {
+                    wake.clear();
+                    auto now = now_ns();
+                    auto wall = static_cast<std::uint64_t>(duration_cast<nanoseconds>(system_clock::now().time_since_epoch()).count());
+                    std::uint64_t next = UINT64_MAX;
+                    if (tun_retry_ns <= now) tun_retry_ns = 0;
+                    driving = true;
+                    if (config->port.poll(worker, now, wall, &next) || failure || stopped) break;
+                    if (revision && !system()) {
+                        // poll may synchronously deliver TCP acknowledgements.
+                        // Their timestamps must never be later than this tick.
+                        now = now_ns();
+                        mux.tick(now / 1'000'000);
+                    }
+                    driving = false;
+                    if (failure || stopped) break;
+                    if (datagrams && !co_await datagrams->flush_tx(config->port, worker)) break;
+                    if (tun_retry_ns) next = std::min(next, tun_retry_ns);
+                    if (revision && !system()) {
+                        if (auto tick = mux.next_tick_ms(now / 1'000'000))
+                            next = std::min(next, *tick * std::uint64_t{1'000'000});
+                    }
+                    if (wake.is_set() || next <= now) {
+                        if (++spins == 32) { co_await capy::yield_to_executor(); spins = 0; }
+                        continue;
+                    }
+                    spins = 0;
+                    if (next >= static_cast<std::uint64_t>(INT64_MAX)) {
+                        auto [ec] = co_await wake.wait();
+                        if (ec) break;
+                    } else {
+                        auto at = Time(ceil<Clock::duration>(nanoseconds(next)));
+                        auto [ec] = co_await io::timeout(wake.wait(), at);
+                        if (ec && !capy::is_timeout(ec)) break;
+                    }
+                }
+            } catch (...) {}
+            stop();
+            co_return capy::results<>{};
+        }
+
+        static auto run(std::shared_ptr<Host> self, Time until) -> capy::task<> {
+            try {
+                if (!self->stopped && co_await self->start(until)) {
+                    if (self->datagrams)
+                        (void)co_await capy::when_all(self->read_datagrams(), self->drive());
+                    else (void)co_await self->drive();
+                }
+            } catch (...) {}
+            self->stop();
+            self->begin_close();
+            if (self->worker) {
+                try { self->config->port.stop(self->worker); } catch (...) { self->quiesce(true); }
+            }
+            co_await self->drain();
+            if (auto worker = std::exchange(self->worker, nullptr)) {
+                try { self->config->port.destroy(worker); } catch (...) {}
+            }
+            self->datagrams.reset();
+            self->initial.reset();
+            self->loop_active = false;
+            self->finished.set();
+        }
+
+        auto ensure_started(Session& parent, DnsSlot& slot, Time until) -> capy::task<bool> {
+            if (stopped || failure || parent.closed || slot.canceled || Clock::now() >= until) co_return false;
+            if (revision) co_return true;
+            if (!loop_active) {
+                if (parent.tunnel_factories) network_factories = *parent.tunnel_factories;
+                initial = std::make_unique<Session>(context);
+                inherit(*initial, parent);
+                initial->handshake_deadline = until;
+                loop_active = true;
+                try {
+                    auto self = shared_from_this();
+                    capy::run_async(context.get_executor(), []() noexcept {},
+                        [self](std::exception_ptr) noexcept {
+                            self->stop();
+                            self->loop_active = false;
+                            self->finished.set();
+                        })(run(self, until));
+                } catch (...) { loop_active = false; stop(); co_return false; }
+            }
+            // Cancelling a single connecting flow must not close another
+            // flow's pending handshake. Wake waiters and retire the attempt
+            // only if the last waiter leaves before a first publication.
+            struct Waiter {
+                Host& host;
+                DnsSlot& slot;
+                ~Waiter() {
+                    slot.operation = nullptr;
+                    slot.cancel_operation = nullptr;
+                    if (!--host.waiters && !host.revision) host.stop();
+                }
+            } guard{*this, slot};
+            ++waiters;
+            slot.operation = &ready;
+            slot.cancel_operation = [](void* p) noexcept { static_cast<capy::async_event*>(p)->set(); };
+            for (;;) {
+                if (stopped || failure || parent.closed || slot.canceled || Clock::now() >= until) co_return false;
+                if (revision) co_return true;
+                ready.clear();
+                auto [ec] = co_await io::timeout(ready.wait(), until);
+                if (ec) co_return false;
+            }
+        }
+    };
+}

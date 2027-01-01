@@ -1,4 +1,5 @@
 #pragma once
+#include "endpoint_options.hpp"
 // Pass C1 Codex Audit Workspace v2 regression tests (C-H5, C-M2, C-M4..C-M8, C-M13, C-M14).
 
 namespace {
@@ -115,12 +116,14 @@ namespace {
         auto [ov_res, ov_cfg] = compose_ok(ref.workspace_json);
         require(ov_cfg.endpoints.size() == 1, "C-M4 1 ovpn endpoint");
         auto const* ov = std::get_if<config::OpenVpnClientEndpoint>(&ov_cfg.endpoints[0].config);
-        require(ov && ov->transport == config::OpenVpnTransport::udp &&
-                ov->servers.size() == 2 && ov->servers[0].transport == config::OpenVpnTransport::tcp &&
-                !ov->servers[1].transport.has_value() && ov->remote_random &&
-                ov->keepalive_s == 10 && ov->keepalive_timeout_s == 65536 &&
-                ov->reneg_bytes == 4194304ull && ov->reneg_pkts == 12000ull &&
-                ov->pull_filters.size() == 2,
+        require(ov && ov->application.library == "builtin:openvpn", "OpenVPN client plugin");
+        endpoint_options::Profile profile(ov->application);
+        require(profile.text("transport") == "udp" &&
+                profile.remote_count() == 2 && profile.remote_transport(0) == "tcp" &&
+                profile.remote_transport(1).empty() && profile.enabled("remote-random") &&
+                profile.number("keepalive") == 10 && profile.number("keepalive", 1) == 65536 &&
+                profile.number("reneg-bytes") == 4194304ull && profile.number("reneg-pkts") == 12000ull &&
+                profile.count("pull-filter") == 2,
                 "C-M2/C-M4 OpenVPN multi-remote + remote-random + reneg + pull-filter preserved");
 
         // Tagged sing-box peers become individually routable endpoints. Only
@@ -143,11 +146,16 @@ namespace {
             kWgSubWs, kWgMultiJson, {.subscription_id = "sub_wg", .format = provider::ProviderFormat::singbox_json});
         require(wg_ref.ok && wg_ref.added_nodes == 2, "WireGuard tagged peer refresh");
         auto [wg_res, wg_cfg] = compose_ok(wg_ref.workspace_json);
+        auto reserved = [](auto const& options) {
+            return options.arity("reserved") == 3 && options.number("reserved") == 1 &&
+                options.number("reserved", 1) == 2 && options.number("reserved", 2) == 3;
+        };
         bool main_peer = false, other_peer = false;
         for (auto const& ep : wg_cfg.endpoints) {
             if (auto* wg = std::get_if<config::WireGuardEndpoint>(&ep.config)) {
-                main_peer |= wg->port==51820 && wg->keepalive_s==25 && wg->reserved==std::array<std::uint8_t,3>{1,2,3};
-                other_peer |= wg->port==51821 && wg->keepalive_s==30;
+                endpoint_options::Profile options(wg->application);
+                main_peer |= wg->port == 51820 && options.number("keepalive-s") == 25 && reserved(options);
+                other_peer |= wg->port == 51821 && options.number("keepalive-s") == 30 && !options.count("reserved");
             }
         }
         require(main_peer && other_peer, "WireGuard tagged peer settings remain distinct");
@@ -161,9 +169,14 @@ namespace {
                "allowed_ips":["10.8.0.0/24"],"keepalive_s":30}]}
           }}]})json");
         auto const* wg = native_cfg.endpoints.empty() ? nullptr : std::get_if<config::WireGuardEndpoint>(&native_cfg.endpoints[0].config);
-        require(wg && wg->peers.size() == 2 && wg->tcp_options.binding.udp_bind_port == 51822 &&
-                wg->peers[0].keepalive_s == 25 && wg->peers[0].reserved == std::array<std::uint8_t, 3>{1, 2, 3} &&
-                wg->peers[1].port == 51821 && wg->peers[1].allowed_ips == std::vector<std::string>{"10.8.0.0/24"},
+        require(wg && wg->peers.size() == 2 && wg->tcp_options.binding.udp_bind_port == 51822,
+                "WireGuard native peer transport");
+        endpoint_options::Profile options(wg->application);
+        auto peers = options.child("peers");
+        auto first = peers.child("peer"), second = peers.child("peer", 1);
+        require(peers.count("peer") == 2 && first.number("keepalive-s") == 25 && reserved(first) &&
+                first.text("allowed-ips") == "10.7.0.0/24" && second.number("keepalive-s") == 30 &&
+                wg->peers[1].port == 51821 && second.arity("allowed-ips") == 1 && second.text("allowed-ips") == "10.8.0.0/24",
                 "WireGuard native peer ACLs preserved in Workspace v2");
 
         // C-M6: Tailscale explicit exit-node-allow-lan-access #false
@@ -231,16 +244,18 @@ namespace {
         auto [ap_res, ap_cfg] = compose_ok(kAppleWs);
         require(ap_res.kdl.contains("\\u{2028}\\u{202e}") && ap_res.kdl.contains("\\u{1}\\u{1b}\\u{7f}\\u{202e}"),
                 "C-M8 workspace KDL escapes C0, DEL, line-sep and bidi controls");
-        require(ap_cfg.endpoints.size() == 3 && ap_cfg.snell_outbounds.size() == 1, "C-M14 emitted all Apple nodes");
+        require(ap_cfg.endpoints.size() == 3 && ap_cfg.tcp_proxy_outbounds.size() == 1, "C-M14 emitted all Apple nodes");
         auto const* wg1 = std::get_if<config::WireGuardEndpoint>(&ap_cfg.endpoints[0].config);
-        auto const* mq1 = std::get_if<config::MasqueClientEndpoint>(&ap_cfg.endpoints[1].config);
-        require(wg1 && wg1->keepalive_s == 25 &&
+        auto const* mq1 = std::get_if<config::Http3ClientEndpoint>(&ap_cfg.endpoints[1].config);
+        require(wg1 && endpoint_options::Profile(wg1->application).number("keepalive-s") == 25 &&
                 wg1->l3.on_demand && wg1->l3.idle_timeout_s == 300,
                 "C-M14 WireGuard keepalive and idle timeout parsed");
-        require(mq1 && mq1->disable_version_fallback &&
+        require(mq1 && endpoint_options::Profile(mq1->application).enabled("disable-version-fallback") &&
                 mq1->l3.on_demand && mq1->l3.idle_timeout_s == 180,
                 "C-M14 masque_disable_version_fallback + l3 options parsed");
-        require(ap_cfg.snell_outbounds[0].config.obfs_uri == "/v4-custom", "C-M14 snell_obfs_uri parsed");
+        auto const& snell = ap_cfg.tcp_proxy_outbounds[0].config.plugin;
+        require(snell && snell->library == "builtin:snell" && endpoint_options::Profile(*snell).text("obfs-uri") == "/v4-custom",
+                "C-M14 snell_obfs_uri parsed");
 
         // Share round-trip preserves Apple settings
         auto exp = provider::export_workspace_share(kAppleWs, {"ob_wg1", "ob_mq1", "ob_sn4"});

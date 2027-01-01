@@ -1,10 +1,13 @@
 export module net.unified_stream;
 import std;
 import net.tcp_fast_open_stream;
+import net.socket_stream;
 import capy;
 import corosio;
 
 export namespace net {
+    enum class StreamCarrier : std::uint8_t { physical, layered, fast_open };
+
     // Non-owning unified stream interface for direct TCP, TFO, and detour tunnels.
     // Preserves native_handle() only on physical TCP sockets so Linux kTLS remains intact.
     class UnifiedStreamSocket {
@@ -186,3 +189,6 @@ export namespace net {
         }
     };
 }
+
+// Share the socket bridge coroutines across all carriers.
+template class net::SocketByteStream<net::UnifiedStreamSocket>;

@@ -1,10 +1,10 @@
-// Non-Linux stub for Shadowsocks UDP relay readiness waiter.
-export module ss_udp.relay_waiter;
+// Non-Linux stub for native UDP relay readiness waiter.
+export module net.udp_runtime.relay_waiter;
 import std;
 import capy;
 import corosio;
 
-export namespace shadowsocks::detail {
+export namespace net::udp_flow::detail {
     class UdpRelayWaiter {
     public:
         explicit UdpRelayWaiter(corosio::io_context&) noexcept {}

@@ -57,7 +57,8 @@ namespace {
             R"("ovpn_pull_filters":[{"action":"reject","prefix":"redirect-gateway"},{"action":"ignore","prefix":"dhcp-option DNS"},{"action":"accept","prefix":"route 10.20.0.0"}]}}},)"
             R"({"id":"ob-snell-masque","tag":"ob_snell_masque","name":"Snell Plus","subscription_id":"manual","kind":"protocol",)"
             R"("node":{"protocol":"snell","server":"sn.example.net","port":6160,"password":"psk",)"
-            R"("extra":{"snell_version":4,"snell_obfs":"http","snell_obfs_host":"cdn.example.net","snell_obfs_uri":"/static/app.js","masque_disable_version_fallback":true}}}],)"
+            R"("extra":{"snell_version":4,"snell_userkey":" key with spaces ","snell_reuse":true,"snell_udp":false,)"
+            R"("snell_obfs":"http","snell_obfs_host":"cdn.example.net","snell_obfs_uri":"/static/app.js","masque_disable_version_fallback":true}}}],)"
             R"("rule_sets":[{"tag":"corp-domains","source_type":"remote","format":"srs","url":"https://rules.example.net/corp.srs","http_client":"sub-http","source_subscription_id":"sub-corp","update_interval_ms":7200000}],)"
             R"("http_clients":[{"tag":"sub-http","detour_target":"grp_proxy","domain_resolver":"dns-direct","ca_file":"/etc/ssl/certs/ca-certificates.crt","source_subscription_id":"sub-corp"},)"
             R"({"tag":"direct-http","domain_resolver":"dns-direct"}],)"
@@ -95,6 +96,9 @@ namespace {
                 std::string(stage) + ": ovpn_pull_filters[] preserved");
 
             auto const& sn = d.outbounds[2].node.extra;
+            expect(sn.snell_version == 4 && sn.snell_userkey == " key with spaces " && sn.snell_reuse && !sn.snell_udp,
+                std::string(stage) + " preserves Snell v4 credentials, reuse and TCP-only mode");
+            expect(!wg.snell_reuse && wg.snell_udp, "missing Snell options default to no reuse and UDP enabled");
             expect(sn.snell_obfs_uri == "/static/app.js" && sn.masque_disable_version_fallback,
                 std::string(stage) + ": snell_obfs_uri & masque_disable_version_fallback preserved");
 
@@ -141,6 +145,23 @@ namespace {
 
         // Editing a node in Desktop MUST preserve all non-form NodeExtraConfig fields.
         std::unordered_set<std::string> ids{"ob-wg-multi", "ob-ovpn-adv", "ob-snell-masque"};
+        auto snell_item = from_db->outbounds[2];
+        desktop_ui_helpers::OutboundFormDraft snell_edit{};
+        snell_edit.edit_id = snell_item.id;
+        snell_edit.proto = "snell";
+        snell_edit.tag = "Snell renamed";
+        snell_edit.host = snell_item.node.server;
+        snell_edit.port = std::to_string(snell_item.node.port);
+        snell_edit.secret = snell_item.node.password;
+        snell_edit.snell_userkey = snell_item.node.extra.snell_userkey;
+        for (auto version : {4, 6, 4}) {
+            snell_edit.snell_ver = version;
+            expect(desktop_ui_helpers::apply_outbound_form_edit(snell_item, snell_edit, ids, 3).has_value(),
+                   "edit Snell version");
+            auto const& extra = snell_item.node.extra;
+            expect(extra.snell_version == version && extra.snell_userkey == " key with spaces " &&
+                   extra.snell_reuse && !extra.snell_udp, "form edits preserve hidden Snell settings");
+        }
         auto wg_item = from_db->outbounds[0];
         desktop_ui_helpers::OutboundFormDraft wg_edit{};
         wg_edit.edit_id = wg_item.id; wg_edit.sub_id = wg_item.subscription_id; wg_edit.proto = "wireguard";

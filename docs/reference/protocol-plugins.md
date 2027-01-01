@@ -1,77 +1,165 @@
 # 原生协议插件
 
-官方 SDK 只维护 C 和 C++。两者使用同一套 C ABI。其他语言的绑定和示例不属于官方维护范围。
+协议插件使用 **C++26 命名模块**实现，宿主通过[公开 C ABI](../../include/nexus/protocol_plugin.h)调用。随包动态库、用户声明的共享库和应用静态注册的描述符共用这套接口。一个描述符可以提供入站、出站、端点和服务中的多个角色。
 
-`nxd` 可以从本地 KDL 配置加载可信的入站和出站协议。Linux 使用动态链接 glibc 的发行包，Windows 使用 x64 DLL，macOS 使用动态库。Android 和 iOS 只允许应用预先注册的内置协议，禁止通过配置加载外部代码。
-
-**插件拥有宿主进程的全部权限。** 只加载自己审核过的库，确保配置、库及其父目录不可由非授权用户修改。`nxd check` 也会加载库，执行入口、配置与释放回调。远程订阅、托管 provider 和工作区导入不能指定本地插件。管理工具不会为了转换配置执行插件代码。
+**只加载审核过的本地代码。** 插件拥有宿主进程的全部权限。保护配置文件、库文件和父目录，防止未经授权的修改。对受信配置运行 `nxd check` 也会执行库的初始化、入口、配置和释放回调。远程订阅、托管 provider 和工作区导入不能安装或指定本地代码。查看静态元数据和编辑配置无需加载插件。
 
 ## 独立 SDK
 
-发布工作流生成 `nexus-plugin-sdk-<版本>.zip`。解压后可以直接使用 C11 和 C++20 头文件。安装工具会校验用户提供的 SHA-256，写入新的版本目录。离线表单读取同目录的 `plugin.json` 生成 KDL 片段。安装和编辑均无需执行插件。详见[安装与字段格式](../../tools/plugin-sdk/README.md)。
+`nexus-plugin-sdk-<版本>.zip` 的 `include/nexus/` 提供公共 ABI 头文件、[C++ 辅助函数](../../include/nexus/protocol_plugin.hpp)和可选的公共模块源码。安装工具按用户提供的 SHA-256 核对文件，写入新的版本目录。离线表单使用同目录的 `plugin.json` 生成 KDL 片段。字段格式见[安装与编辑工具](../../tools/plugin-sdk/README.md)。
+
+每个目标平台单独编译。使用支持 C++26 命名模块和 `import std;` 的工具链，向编译器提供 SDK 的 `include` 目录。插件可以引用自己的模块、标准库、选用的 SDK 单元和显式声明的第三方库。所需的 C++ 运行库与第三方依赖由插件构建和分发方负责。不要引入宿主私有头文件、编译器模块文件、对象文件或未公开的链接符号。
+
+[随包模块声明](../../plugins/plugins.toml)生成源码和平台清单。仓库中的[随包构建脚本](../../scripts/build-protocol-modules.py)从[平台清单](../../packaging/protocol-modules.list)选取目标，从[构建声明](../../plugins/plugins.list)取得源码目录、静态构建功能名以及 SDK 模块和第三方依赖。例如，SSH 声明 `boringssl-crypto`，Snell 声明 `argon2`。这些是编译链接依赖。插件在运行时还需要另一个协议模块时，使用下文的 `requires_modules`。
+
+### 编写入口
+
+随包模块把入口放在 `plugin.cppm`，模块名为 `plugin.<标识>`。其他接口单元为 `plugin_*.cppm`，名称在同一模块名前缀下。实现单元为 `plugin_*.cpp`。在全局模块片段包含 SDK 头文件，再声明模块并导入所需单元。独立作者可用自己的构建系统完成相同的编译与链接。
+
+下面摘取[SSH 入口](../../plugins/proxy/ssh/plugin.cppm)的描述符写法。示例假定本模块已定义持有配置的 `ssh::Configuration` 和实现复用工厂的 `ssh::multiplex`。该出站由复用表的 `prepare` 创建配置，根表负责释放配置。
+
+```cpp
+module;
+#include <nexus/protocol_plugin.h>
+#include <nexus/protocol_multiplex.h>
+export module plugin.ssh;
+import std;
+
+// 本模块在此定义配置类型、回调和 nx_multiplex_v1 表。
+
+NX_PLUGIN_ENTRY(ssh) {
+    static constexpr nx_extension extension{NX_MULTIPLEX_EXTENSION, &ssh::multiplex};
+    static constexpr nx_protocol_v4 descriptor{
+        .version = NX_PROTOCOL_ABI,
+        .size = sizeof(nx_protocol_v4),
+        .capabilities = NX_OUTBOUND | NX_KDL_OPTIONS,
+        .release = [](void* config) noexcept {
+            delete static_cast<ssh::Configuration*>(config);
+        },
+        .extensions = &extension,
+        .extension_count = 1,
+        .name = "ssh"
+    };
+    return &descriptor;
+}
+```
+
+动态库只导出 `nexus_protocol`。宏 `NX_PLUGIN_ENTRY(id)` 提供 C 链接和平台导出属性。编译时定义 `NEXUS_STATIC_PLUGIN` 后，同一个宏生成 `nx_builtin_<id>`，使多个静态入口可以共存。宏参数要能构成 C++ 标识符。根表中的 `name` 给出实际的模块标识。
+
+### 选择角色与工厂
+
+先确定角色，再按数据语义和宿主提供的承载选接口。角色位声明了允许的用途。还需要提供该用途对应的工厂、运行回调和清理回调。具体功能受宿主构建和所选承载限制。
+
+| 场景 | 角色 | 工厂或能力 |
+| --- | --- | --- |
+| 普通有序流，握手后可继续编解码 | `NX_INBOUND`、`NX_OUTBOUND` | 根表 `configure`、`open`、`handshake`、`close`，或使用 `nx_transport_v1` 创建已连接流上的状态 |
+| 只做出站握手，或在已认证承载上准入 | `NX_OUTBOUND` 或 `NX_INBOUND` | [`nx_setup_v1`](../../include/nexus/protocol_plugin.h)、[`nx_admission_v1`](../../include/nexus/protocol_admission.h) |
+| 持续过滤、顺序复用或利用 TLS 握手 | 流角色 | [`nx_keyed_v1`](../../include/nexus/protocol_keyed.h)、[`nx_stream_pool_v1`](../../include/nexus/protocol_pool.h)、[`nx_exchange_v1`](../../include/nexus/protocol_secure_stream.h) |
+| 同一物理连接上的并发子流或 HTTP 交换 | 流角色 | [`nx_multiplex_v1`](../../include/nexus/protocol_multiplex.h)、[`nx_http_stream_v1`](../../include/nexus/protocol_http.h) |
+| QUIC 应用、逻辑流和带地址数据报 | 按角色和承载选择 | [`nx_quic_profile_v1`](../../include/nexus/protocol_quic_profile.h)、[`nx_quic_application_v1`](../../include/nexus/protocol_quic_application.h)、[`nx_quic_tunnel_v1`](../../include/nexus/protocol_quic_forward.h) |
+| IP 包端口或用户态端点 | `NX_ENDPOINT` | [`nx_ip_port_v1`](../../include/nexus/protocol_ip.h) 或根表的 [`nx_endpoint_v2`](../../include/nexus/protocol_endpoint.h) |
+| 长期服务、管理命令或被动监听 | `NX_SERVICE` | 根表 `nx_service_v1`，按需组合 [`nx_control_v1`](../../include/nexus/protocol_control.h) 或 [`nx_service_listener_v1`](../../include/nexus/protocol_services.h) |
+
+宿主在绑定时按角色选择工厂。普通流入口中，出站握手、密钥过滤、复用和 TLS 交换这几种配置工厂不能同时命中。控制服务和被动监听服务也有各自的准备入口。同一库需要两个不同的实现时，可用具名选择器返回不同的描述符。[Trojan](../../plugins/proxy/trojan/plugin.cppm) 展示了同一个描述符分别提供出站握手和入站准入，[Tor](../../plugins/service/tor/plugin.cppm) 展示了出站与服务组合。
 
 ## 使用
 
-顶层 `libraries` 统一声明受信任的本地库，名称必须唯一，`path` 必须是绝对路径。入站、出站、端点和服务直接用库名作为节点名，后跟实例名。多协议库用 `库名.协议名` 选择实现。库名不能含点或占用内置类型名。声明顺序不限，未引用的库不会加载。下面是两台主机的配置片段。入站从握手中取得目标，再由正常路由规则转发。
+顶层 `libraries` 每个配置文件只声明一次。每项指定本地别名和一个来源。外部共享库用 `path` 指定绝对路径，已有的安装标识或静态描述符用 `builtin` 选择。别名不能重复、包含点或占用内建类型及保留名。以 `default-` 开头的名称也保留。宿主和 SDK 表单使用同一份保留名声明，裁剪某项功能后仍保留对应名称。别名可与描述符的 `name` 不同。同一路径可有多个不同别名。仅声明未引用的库不会加载。
+
+下面是 Linux 本地配置片段，假定已安装与上述 SSH 描述符相符的共享库。实例的公共拨号参数交给宿主，`options` 里的字段由模块校验。请用从可信渠道取得的 SSH 主机密钥指纹替换示例占位符。
 
 ```kdl
-libraries { library "example" path="/opt/nexus/example-v3.so"; }
-inbounds {
-    example "entry" {
-        listen host="127.0.0.1" port=8300
-        options "server"
-    }
-}
-outbounds { direct "direct"; }
-routing { final "direct"; }
-```
-
-客户端在出站指定对端和同一协议的客户端实现。
-
-```kdl
-libraries { library "example" path="/opt/nexus/example-v3.so"; }
-inbounds {
-    socks5 "local" {
-        listen host="127.0.0.1" port=1080
-        authentication "none"
-    }
+libraries {
+    library "gateway" path="/opt/nexus/modules/nxd-ssh.so"
 }
 outbounds {
-    direct "direct"
-    example "upstream" {
-        server host="127.0.0.1" port=8300
+    gateway "upstream" {
+        server host="gateway.example" port=22
+        options {
+            user "operator"
+            password-file "/run/nexus/gateway.password"
+            host-key-sha256 "SHA256:REPLACE_WITH_THE_TRUSTED_HOST_KEY_FINGERPRINT"
+        }
+    }
+}
+```
+
+### 同库多协议和内置注册
+
+嵌入应用在启动或检查配置前调用 [`nexus_core_register_protocol(descriptor)`](../../include/nexus/core_c_api.h)，传入进程生命周期内有效的描述符并检查返回值，成功为 0。注册只在当前进程生效。库已被使用、名称重复或保留、根表无效时不能用新描述符覆盖。
+
+省略协议后缀使用入口表。`库别名.协议名` 调用一次 `select_protocol` 选择具名描述符。下例假定嵌入应用已注册 `acme_transport`，该库为 `relay` 选择器提供接受文本选项的出站工厂。
+
+```kdl
+libraries { library "local" builtin="acme_transport"; }
+outbounds {
+    local.relay "upstream" {
+        server host="gateway.example" port=443
         options "client"
-        udp #true
-    }
-}
-routing { final "upstream"; }
-```
-
-同一文件中只写一个 `libraries` 块。节点内直接填写路径会报错。`options` 是可选的 UTF-8 字符串，避免在其中内联秘密。出站默认只提供 TCP，设置 `udp #true` 时要求插件声明 `NX_DATAGRAMS`。两端都以 TCP 流为载体。UDP 使用流内数据报，地址和长度格式见 [DatagramFraming](../../src/net/socket/datagram_frame.cppm) 的 UoT 默认值。插件可将此格式转换成自身的线缆格式。原生 UDP 监听使用任务域接口。系统 TUN 仍由宿主管理。
-
-## 同库多协议和内置注册
-
-嵌入应用在启动或检查配置前调用 `nexus_core_register_protocol("demo", descriptor)`，传入在进程生命周期内有效的描述符。检查返回值，成功为 0。每个库声明只能选择 `builtin` 或 `path` 之一。下例要求应用已注册 demo，且该库支持名为 block 的协议。
-
-```kdl
-libraries { library "local" builtin="demo"; }
-outbounds {
-    local.block "upstream" {
-        server host="127.0.0.1" port=8300
-        options { mode "client"; }
-        tls { server-name "localhost"; alpn "nx-test"; verify #true; }
+        tls { server-name "gateway.example"; alpn "relay"; verify #true; }
     }
 }
 ```
 
-省略协议后缀使用入口表，否则由 `select_protocol` 选择具名描述符。结构化 `options` 要求 `NX_KDL_OPTIONS`，宿主把子节点序列化成 KDL 文档交给插件。字符串形式原样传递。启用出站 TLS 后，宿主先完成证书验证和 ALPN 协商，再把字节流交给插件握手。官方模块可复用宿主 HTTP、QUIC、连接池、日志和流量统计，公共 C 接口尚未开放任意 QUIC 流或连接池。
+启用出站 TLS 后，宿主先完成证书验证和所需的 ALPN 协商。出站默认提供 TCP。`udp #true` 要求描述符提供 `NX_DATAGRAMS` 以及适用于所选承载的数据报路径。支持原生数据报的密钥过滤出站可改用 `udp-mode "native"`，不能同时设置 `udp` 或套用流 TLS。流内数据报和原生 UDP 分别保留各自的地址、边界和零长度语义。
+
+### 装载与更新
+
+- 支持外部插件的 Linux glibc、macOS 和 Windows 构建允许显式绝对路径。动态库需匹配目标平台和架构。Android 只加载签名包内的库，iOS 通过静态描述符接入。两端都拒绝外部路径。
+- [加载器](../../src/protocols/module_loader.cppm)缓存文件、加载句柄、安装名与协议选择结果。系统加载器把两个路径解析到同一映射时，宿主只调用一次入口。选择失败和装载失败也会缓存。插件回调期间不持有注册表锁。
+- 升级时使用新的版本目录，排空并重启受影响的进程。不要原地覆盖活动映射。配置释放时只销毁该实例的资源，库保持加载至进程退出。仅更改配置时要允许旧会话和新候选配置同时存在。
+
+## 配置与凭据
+
+宿主解析实例名、监听或拨号、公共承载、上游依赖和路由。协议的参数、身份规则、握手和状态机由模块负责。先看所用配置工厂的函数签名，再决定如何读取 `options`。
+
+| 工厂形参 | 插件看到的输入 |
+| --- | --- |
+| `const nx_options_v1 *`，或 `nx_http_config.options` | 在本次回调有效的结构化视图。没有配置时节点数为零。通用转换将非空原始文本映射为一个无名节点的唯一字符串参数。要求结构化输入的角色可提前拒绝文本 |
+| 根表 `configure`、`nx_setup_v1.prepare` 和 `nx_admission_config.options` 的文本视图 | 设置 `NX_KDL_OPTIONS` 时传入子节点组成的 KDL 文档。未设置时使用文本。此路径上声明和输入形式须一致 |
+| `nx_keyed_v1.prepare` 的方法名和 `nx_key_view` 数组 | `host-key-file` 在 `options` 外声明。宿主按顺序读取、去掉一个末尾 LF 或 CRLF、严格解码 Base64，再借给模块。需要结构化凭据的工厂可使用 `nx_keyed_v1.configure` |
+
+### 结构化选项
+
+[`protocol_options.h`](../../include/nexus/protocol_options.h) 声明节点、属性、值和文件访问接口。先调用 `nx_options_valid(options)`，再遍历 `nodes[0..count)`。每个 `nx_option_node` 包含名称、可选类型标注、位置参数、属性及子节点。节点有序，同名节点可以重复。参数和属性各自保留顺序。KDL 解析器对同一节点的同名属性保留最后一个值，需要重复表达时使用多个节点。
+
+`nx_option_text` 用 `data` 和 `size` 表示长度限定的字节序列。不得依赖末尾 NUL。没有类型标注时 `tag.data` 为空。读取联合体前检查 `kind`。字符串和超出原生范围的数字分别用 `NX_OPTION_STRING` 和 `NX_OPTION_NUMBER` 标记，两者都使用 `text`。其余类型为 `NX_OPTION_NULL`、`NX_OPTION_BOOL`、`NX_OPTION_INT`、`NX_OPTION_UINT` 和 `NX_OPTION_FLOAT`。
+
+按协议规则拒绝未知字段、非法标注、参数个数错误和不允许的重复项。只报告字段名，例如 `nx_options_error(options, "password-file")`。用 `nx_options_error_at(options, node.name)` 可传长度限定的字段名。共享凭据的策略发生冲突并要求重启时用 `nx_options_conflict`。这些辅助函数返回 -1，返回指针的工厂还要显式返回空指针。不要把路径、值、完整 KDL、远端文本或凭据传入诊断。
+
+### 文件和密码
+
+KDL 节点名或属性名以 `-file` 结束时，结构化选项中的字符串值会获得文件编号。用该值的 `file` 定位授权，缺少授权时为 `NX_OPTION_NO_FILE`。宿主按需读取本地绝对路径的常规文件。模块不能给文件回调传入自选路径。KDL 原值仍可能包含路径，切勿记录。配置回调返回后，文件内容、选项节点及其上下文全部失效。
+
+- `nx_options_file(options, &value, &bytes)` 成功返回 0，借用 1 至 1,048,576 字节，保留所有行尾与二进制内容。
+- `nx_options_password` 使用相同参数，接受 1 至 255 个可打印 ASCII 字节。去掉一个末尾 LF，Windows 还会去掉末尾 CR。二进制密钥或采用其他行尾约定的协议应使用原始字节接口。
+- `nx_passwords_v1.digest` 用编号读取分配的密码文件。去掉一个末尾 LF 或 CRLF 后，输入须为 1 至 4096 字节。`NX_SHA224` 的输出为 28 字节，`NX_SHA256` 为 32 字节。仅摘要来源不提供原始内容。模块须在所有退出路径清除临时派生值。
+- `host-password-file` 位于 `options` 外。出站握手的 `NX_SETUP_PASSWORD` 请求准备期摘要。使用 `NX_HOST_AUTH` 的通用配置可通过宿主长期持有的 `host->auth->verify` 校验候选密码，只有返回 1 才表示通过。按工厂声明选取凭据来源。
+- 需要跨会话递增的持久化计数器时，`nx_options_counter` 可为已分配的可读文件取得独立 `nx_counter_v1`。名称只允许 ASCII 字母、数字、下划线和短横线。打开时取初始值和持久化值的较大者，不递增。调用 `try_next` 成功写入下一值后返回 0 并交付原值，1 表示锁忙，负数表示失败。文件 I/O 为同步操作。排空使用者后调用一次 `release`，后续配置失败时也需释放。
 
 ## 实现
 
-协议 ABI v3 通过 `configure` 的首个参数传入只读的 `nx_host_v1`。旧插件需重新编译并适配签名。检查表的版本和所需字段大小后，可在任一工作线程调用，最迟在 `release` 返回时停止使用。宿主新增工具只在表尾追加字段。
+### 描述符、依赖和内存所有权
 
-- `monotonic_ms()` 返回单调时间的毫秒数，可计算间隔，不表示日期，也不阻塞等待。
-- `secure_random(out, length)` 使用系统安全随机源填充调用方缓冲区。成功返回 0，失败返回负数并需丢弃全部输出。只有长度为零时才允许空指针。
+宿主要求版本为 `NX_PROTOCOL_ABI` 且长度至少为 `sizeof(nx_protocol_v4)` 的完整根表。描述符、扩展目录、名称和回调必须在进程生命周期内保持有效。检查每个可选表的版本、覆盖到目标字段末尾的长度和必需回调。例如，读取 `host->keys` 前可以使用 `nx_host_keys(host)`。需要新增兼容字段时在表尾追加，改变既有字段语义或布局时变更版本。
+
+根表的 `name`、具名选择器和运行时依赖名均为 1 至 255 个 ASCII 字母、数字、下划线或短横线。随包模块的根标识须与安装名相符，选择器返回的描述符须与所选协议同名。`requires_modules` 指向 `requirement_count` 个 `nx_requirement`，每项给出安装名和非零能力掩码。依赖不能指定文件路径。宿主检查根表和所选描述符的依赖，拒绝缺失能力、重复声明和依赖环。
+
+配置阶段可用 `host->dependency(self, name, required)` 获取显式声明且已绑定的依赖，`self` 为声明依赖的描述符。请求的能力须包含在声明中。例如 [Tailscale](../../plugins/vpn/tailscale/plugin.cppm) 通过 `{"wireguard", NX_ENDPOINT}` 声明所需端点。对方提供的协议私有扩展仅由明确依赖它的模块消费。宿主只需理解公共角色和能力。
+
+扩展目录条目为 `nx_extension{name, table}`。名称区分大小写，建议使用发布者前缀。表的前两个成员为 `uint32_t version` 和 `uint32_t size`。同名不同版本可以共存。用 `nx_protocol_extension(api, name, version)` 查找后调用对应校验器，或使用适用于单参数校验器的 `nexus::plugin::extension`。在配置时缓存选定的表，避免逐帧检索。
+
+| 对象 | 有效期和释放责任 |
+| --- | --- |
+| 选项、输入报文与同步缓冲视图 | 默认只在提供它的回调内有效。保留内容时复制必要字节，只有明确约定的租约和跨调用视图可以延长有效期 |
+| 配置和宿主能力表 | 配置可由多个工作线程共享。成功创建后由创建它的模块按对应工厂的 `release` 或 `destroy` 约定释放。宿主服务表最迟用到配置释放完成 |
+| 物理会话、逻辑流与工作线程状态 | 在所属执行器上操作。先停止准入并排空在途操作，再释放子流、物理会话、工作线程状态和配置 |
+| 异步任务、租约与回调上下文 | 非零任务编号对应一次延迟完成。即使请求取消也须保持用户上下文有效至完成，按实际完成前缀推进，最后归还租约 |
+| 不透明句柄 | 只交回创建者提供的回调。调用方不得解引用、猜测对象布局或跨库释放 |
+
+跨界仅使用 SDK 定义的 C 类型和函数表。模块内部可以用 RAII 和协程管理自己的对象。不要跨界传递 STL 容器、C++ 引用、宿主执行器、协程句柄或异常。回调内捕获可能抛出的异常并按表的错误约定返回。只有成功交付的对象才转移相应的释放责任。配置和准备阶段不启动网络流量，失败时逆序撤销本次已获取的资源。
+
+通用工厂接收只读的 `nx_host_v1`。`monotonic_ms()` 用于计算时间间隔。`secure_random(out, length)` 成功返回 0，失败时丢弃整个输出。需要运行时或实例认证时使用本配置收到的宿主表。密钥服务的基础宿主表只提供进程级能力。
 
 ### 宿主加密服务
 
@@ -81,23 +169,34 @@ outbounds {
 - `seal` 和 `open` 直接改写 `nx_buffer` 的负载和长度。加密需留 16 字节尾部空间。XChaCha 使用 24 字节 nonce，其他算法使用 12 字节。协议负责确保同一密钥下每次加密的 nonce 唯一。认证失败时丢弃整块数据。
 - `hkdf_sha256` 按 RFC 5869 派生 1 到 8160 字节，输入和输出不得重叠。用 `cleanse` 清除插件持有的临时密钥材料。
 
-### 协议描述符
+需要共用密钥操作时，包含 [`protocol_keyed.h`](../../include/nexus/protocol_keyed.h)。`nx_key_services_base_valid` 检查基础前缀，`nx_key_services_valid` 检查到 `tls10_prf` 的必需字段。会话密钥、分组密钥和流式摘要等句柄在插件内部可由 RAII 对象托管，析构器必须调用创建它的表提供的销毁函数。模块也可使用显式链接的第三方库，库内的私有密钥对象不能跨过 ABI。
 
-[公共 C 头文件](../../include/nexus/protocol_plugin.h) 定义函数表。每个平台需分别编译。导出 `nexus_protocol`，返回在库加载期内有效的只读表，宿主校验版本、大小、方向和回调。Windows 使用 `NX_PROTOCOL_EXPORT` 导出函数。每次配置调用 `configure`，同一配置可跨工作线程共享。每条连接独立调用 `open` 和 `close`。同一路径的库只初始化一次。配置释放时调用 `release`，动态库保留至进程退出。升级时使用新的带版本文件名，排空并重启进程，切勿原地覆盖活动映射。
+认证标签与密文分开存放时，在准备配置时调用 `nx_key_services_has_detached` 检查可选的 `seal_detached` 和 `open_detached`。两个函数都使用 `host->crypto` 创建的上下文，负载输入和输出等长，可以原地处理。16 字节标签缓冲区必须与其他缓冲区完全分离。认证失败时 `open_detached` 返回 `NX_KEY_AUTH_FAILED`。
 
-- 握手返回 `NX_READ` 或 `NX_WRITE` 时在 `count` 中给出所需长度。宿主按连接期限异步完成指定字节数的操作，成功后继续回调。可用表尾的 `handshake_capacity` 和 `result_capacity` 分别声明握手与应答的最大缓冲区大小。字段缺省或为 0 时使用 65,536 字节，超过此值会拒绝加载。成功返回 `NX_READY`，失败返回负值。
-- 编解码回调报告实际消费和写入长度。输出空间不足时返回 `NX_MORE`，每次必须有进展。只在已消费全部输入时返回 `NX_READY`。输入结束时 `final` 为 1，可输出最后一批数据或拒绝残缺帧。
-- 若解码可在原缓冲区完成，可声明 `NX_DECODE_IN_PLACE`。此模式下输入和输出共用内存，每次必须消费全部输入并返回 `NX_READY`，输出不得超过本次输入长度，EOF 时不得追加数据。需要跨块输出或在 EOF 刷新数据的插件继续使用普通解码。
-- 未设置编解码回调的方向直接传递字节。回调只能同步处理内存，不得阻塞等待、保留缓冲区指针或跨 ABI 抛异常。库负责销毁自身分配的对象。网络 I/O、取消、路由、统计和背压由宿主管理。
+### 流握手与编解码
 
-[测试插件](../../tests/fixtures/protocol_plugin.c) 仅用于本机回环，不提供安全保护。用 `NEXUS_IO_BACKEND=epoll python3 tests/protocol_plugin_e2e.py /path/to/nxd` 验证 Linux 动态库、两端握手、TCP、流内 UDP 和错误处理。
+宿主建立底层流后创建会话，首次握手的 `received` 为零。出站读取目标，入站填写目标。所有步骤共用一次握手期限。每次回调都应重新读取当前缓冲区地址和容量。
+
+| 握手结果 | 宿主下一步 |
+| --- | --- |
+| `NX_READ` | 从缓冲区起点读满 `count` 个字节，再调用握手 |
+| `NX_READ_PREFIX` | 保留已有的 `received` 字节，追加一次非空读取，总长度上限为 `count`。必须满足 `received < count` |
+| `NX_WRITE` | 从缓冲区起点发送 `count` 个字节，长度须为正且不能超过当前容量。写完再以空输入继续 |
+| `NX_WAIT` | 按 `count` 毫秒异步计时，之后以空输入继续。需要已有截止时间，延迟须为正且小于剩余时间 |
+| `NX_READY` | 完成握手。已连接流工厂可以用 `count` 交付已解码的前缀。纯握手出站要求 `count == 0` |
+| `NX_FINISH` | 只用于声明了 `NX_LOCAL_SERVICE` 的入站。此前可用 `NX_WRITE` 回应，结束后不再创建出站 |
+| 负数 | 拒绝握手，进入取消和清理流程 |
+
+根表的 `handshake_capacity` 和 `result_capacity` 分别指定初始握手缓冲区与应答缓冲区大小，零表示 65,536 字节，最大为 65,536。可用 `handshake_limit` 允许读取时增长，非零值至少等于有效初始容量且不超过 131,072。增长后的缓冲区在下一次回调交付。写请求不能触发扩容。
+
+编解码回调通过 `nx_io` 报告实际消费和写入长度。输出空间不足时返回 `NX_MORE`，每次必须有进展。消费全部输入后可返回 `NX_READY`。输入结束时 `final` 为 1，插件可输出尾帧或拒绝残缺输入。没有编解码回调的方向可直接转发。声明 `NX_DECODE_IN_PLACE` 时输入和输出共用独占缓冲，每次必须消费全部输入并返回 `NX_READY`，输出不得超过输入长度，EOF 时不得追加数据。
 
 ## 多角色与用户态端点
 
-同一个库可同时声明 `NX_INBOUND | NX_OUTBOUND | NX_ENDPOINT`。宿主按配置实例传入角色，每个实例有独立的配置句柄。库可在内部共享不可变资源。入站的 `principal` 回调返回认证后的用户名，内核将其交给现有 `user-limits` 和流量统计。入站的 `result` 回调可以在目标拨号后生成原始应答。启用嗅探的路由可能先等待首包。流内 UDP 可通过 `NX_SOCKS_ADDRESS` 与 `NX_TRAILING_CRLF` 选择地址格式与帧尾。
+同一个库可同时声明 `NX_INBOUND | NX_OUTBOUND | NX_ENDPOINT`。宿主按配置实例传入角色，每个实例有独立的配置句柄。库可在内部共享不可变资源。以下端点示例假定外部库以 `nx_endpoint_v2` 提供用户态端点，接受文本选项。入站的 `principal` 回调返回认证后的用户名，内核将其交给现有 `user-limits` 和流量统计。入站的 `result` 回调可以在目标拨号后生成原始应答。启用嗅探的路由可能先等待首包。流内 UDP 可通过 `NX_SOCKS_ADDRESS` 与 `NX_TRAILING_CRLF` 选择地址格式与帧尾。
 
 ```kdl
-libraries { library "example" path="/opt/nexus/example-v3.so"; }
+libraries { library "example" path="/opt/nexus/example-v4.so"; }
 endpoints {
     example "mesh" {
         options "mesh"
@@ -106,20 +205,18 @@ endpoints {
 }
 ```
 
-可在路由或选择器中直接引用 `mesh`。端点通过 `nx_endpoint_v2` 报告 IPv4、IPv6 和网络代次，收发完整 IP 数据报。MTU 取值 1280 到 1500。网络变动后必须递增代次并通知所有工作线程。注销线程前必须撤销唤醒回调并等待在途回调结束。端点表的 `version` 必须是 `NX_ENDPOINT_ABI`。接收回调 `receive_batch` 直接向宿主提供的连续缓冲区写入完整 IP 包，第 i 个包从 `data + i * mtu` 开始，长度写入 `lengths[i]`。返回实际包数，空队列返回 0，永久错误返回负数。无需等待凑满一批，后续到包需唤醒工作线程。此接口只支持用户态网络，插件无法通过该接口修改系统路由。
+可在路由或选择器中直接引用 `mesh`。端点通过 `nx_endpoint_v2` 报告 IPv4、IPv6 和网络代次，收发完整 IP 数据报。MTU 受端点和选定承载共同约束。网络地址或可用性变化时先丢弃旧包，递增修订号并通知所有工作线程。注销线程前必须撤销唤醒回调并等待在途回调结束。端点表的 `version` 必须是 `NX_ENDPOINT_ABI`。接收回调 `receive_batch` 直接向宿主提供的连续缓冲区写入完整 IP 包，第 i 个包从 `data + i * mtu` 开始，长度写入 `lengths[i]`。返回实际包数，空队列返回 0，永久错误返回负数。无需等待凑满一批，后续到包需唤醒工作线程。此接口只支持用户态网络，插件无法通过该接口修改系统路由。
 
 ## 可选数据面扩展
 
 - 检查表的 `size` 是否覆盖所需字段。使用 `nx_stream_v1` 的 `encode_block` 时，宿主将只读输入复制到可复用的可写块。插件可以在头尾预留区原地封装，只能修改内容、偏移和长度。不得保留、释放或替换底层存储。写半关闭时处理最终块。
 - `nx_stream_v1.encode_into` 适合用只读输入直接生成帧的编码器。宿主加载配置时按表长选择回调，优先级为 `encode_into`、`encode_block`、`encode`。使用 `nx_stream_v1` 至少要提供前两者之一。每次输入最多 16384 字节，输出区与输入分离，容量为输入长度加 `headroom` 和 `tailroom`，从偏移零开始写入。回调应设置 `written` 并返回 `NX_READY`。宿主等待发送完成再复用输出区。
 - 块编码器与流式 `encode` 均按会话维护状态。半关闭写端时宿主传入空输入和 `final=1`，可写出尾帧。编码错误、输出超长、发送失败或取消会关闭该写方向，避免再次提交已推进状态的数据。正常半关闭后仍可继续读取。
-- 握手返回 `NX_READ` 时从缓冲区起点重新读满 `count` 字节。`NX_READ_PREFIX` 保留前 `received` 字节，再追加一次非空读取。此时 `count` 是累计长度上限，必须满足 `received < count <= capacity`。下次回调收到累计长度，可以继续追加。`NX_WRITE` 和 `NX_WAIT` 会把接收计数重置为零。插件不能跨回调保存缓冲区指针。
-- 握手返回 `NX_WAIT` 时将等待毫秒数写入 count，必须大于零并小于剩余握手期限。宿主异步计时，取消或超期会终止握手。插件无需创建线程。
 - `nx_datagram_v1` 的 `send_batch` 按顺序接收一批借用的 IP 包，返回已接受的连续前缀长度。返回零表示背压，负值表示失败。宿主只推进已确认部分，单包无需等待下一包。
 
 ### UoT 数据报
 
-`protocol_datagram.h` 为每帧携带目标地址的 UoT 流提供三个 C/C++ 内联函数。它们不分配内存，也不依赖宿主符号。地址族 0 表示域名，4 和 6 表示二进制 IP，端口使用主机字节序。载荷可以为空，最长 65,535 字节。
+[`protocol_datagram.h`](../../include/nexus/protocol_datagram.h) 为每帧携带目标地址的 UoT 流提供三个内联函数。它们不分配内存，也不依赖宿主符号。地址族 0 表示域名，4 和 6 表示二进制 IP，端口使用主机字节序。载荷可以为空，最长 65,535 字节。
 
 - `nx_uot_read` 返回第一帧占用的字节数。返回零时保留前缀继续接收，负值表示格式错误。成功时 `nx_uot_view` 的地址和载荷都借用输入。单帧调用须确认返回值等于输入长度，批量调用按返回值逐帧推进。
 - `nx_uot_size` 返回含地址和长度字段的完整帧大小。无效视图返回零。
@@ -129,7 +226,7 @@ endpoints {
 
 ### 按帧接收
 
-固定长度头加可变正文的流可在 `nx_protocol_v3.records` 提供 `nx_record_v1`，与 `decode` 和 `NX_DECODE_IN_PLACE` 互斥。插件在 `configure` 检查 `host->size` 覆盖 `record_abi` 且值等于 `NX_RECORD_ABI`，否则拒绝配置，避免旧宿主直接透传密文。
+固定长度头加可变正文的流可在 `nx_protocol_v4.records` 提供 `nx_record_v1`，与 `decode` 和 `NX_DECODE_IN_PLACE` 互斥。插件在 `configure` 检查 `host->size` 覆盖 `record_abi` 且值等于 `NX_RECORD_ABI`，否则拒绝配置，避免旧宿主直接透传密文。
 
 1. 宿主收齐 `header_bytes` 字节后调用一次 `header`。插件校验头并给出准确的正文长度和输出长度。正文必须非空，输出允许为空。两者不得超过描述符声明的 `max_body` 和 `max_plain`。上限应按协议和实际可用内存设置。
 2. 宿主收齐正文后调用一次 `decode`。插件必须完整验证并写满指定长度，成功返回零。输入、输出只在当前调用内有效。接收状态保存在会话中。
@@ -143,7 +240,7 @@ endpoints {
 
 `nx_endpoint_v2` 末尾追加 `actions` 位掩码与 `command` 回调。只声明实际支持的操作。宿主先检查管理员权限、实例和代次。回调接收单个操作位和预期网络代次，必须在提交前重新核对代次，立即返回 `NX_ACTION_ACCEPTED`、`NX_ACTION_BUSY`、`NX_ACTION_STALE` 或 `NX_ACTION_UNAVAILABLE`。不可等待网络或用户交互。
 
-异步操作期间可通过状态回调报告 `NX_STATUS_PENDING`。取消只作用于当前配置实例的在途操作。宿主在工作线程解绑后、释放配置前调用一次可选的 `stop`，包括仅检查配置而未启动的实例。插件负责取消并回收任务，网络变更时唤醒已注册的工作线程。无操作回调的旧表继续提供只读查询。
+异步操作期间可通过状态回调报告 `NX_STATUS_PENDING`。取消只作用于当前配置实例的在途操作。宿主在工作线程解绑后、释放配置前调用一次可选的 `stop`，包括仅检查配置而未启动的实例。插件负责取消并回收任务，网络变更时唤醒已注册的工作线程。只提供状态查询的端点无需声明操作位。
 
 ### 共享身份和出口
 
@@ -160,120 +257,150 @@ outbounds {
 
 ### 工作线程和异步任务
 
-参见 [protocol_runtime.h](../../include/nexus/protocol_runtime.h)。检查宿主表的大小、运行时指针与版本。按工作线程接收生命周期事件，定时与本地引导 DNS 请求从所属执行器提交。每个被接受的任务都有非零 ID，最终回调一次。取消后仍须保留用户上下文至回调结束。切网后丢弃旧代次结果，停止时不再提交新任务，排空后释放工作线程状态。
+[`nx_lifecycle_v1`](../../include/nexus/protocol_runtime.h) 在配置检查时不会启动。运行时每个身份在每个活动工作线程上有一个任务域。不同工作线程可以并发。只在该域所属执行器的生命周期或完成回调内调用运行时，避免阻塞或重入。启用时调用 `start`，按给定网络代次提交工作。
 
-## Linux 发行包中的协议模块
+- 异步提交返回零表示拒绝，不会有完成回调。每个非零任务编号恰好完成一次，完成回调不会在提交栈内同步执行。取消请求不转移用户上下文的所有权。
+- 网络变化后旧代次先失效，宿主请求取消旧任务，再调用 `network_changed`。晚到的完成仍带提交时的代次。先处理实际完成前缀、归还租约、释放旧资源，禁止把旧连接交给新代次或重发已送出的数据。
+- 停止时调用 `stop` 关闭准入并取消在途任务。等所有完成交付后，`drained` 是该任务域的最后一次回调。归还剩余租约并释放该工作线程状态。此后不能再使用任务域指针。
 
-### 公共请求头接口
+## 角色扩展
 
-`nxd-trojan.so` 采用 [nx_request_v1](../../include/nexus/protocol_plugin.h)，仅导出 `nexus_protocol`。沿用原生 Trojan 入站、出站及 KDL 配置。宿主按需从发行目录加载模块，无需再声明 `libraries`。其他平台在编译时注册同一份 C 实现。
+各类工厂都可以从公开头文件取得。以下引用的随包源码仅说明接口的用法。绑定时以实际描述符、所选平台、宿主功能和配置角色为准。
 
-模块声明 `NX_REQUEST_CODEC` 和 `NX_REQUEST_TRANSPORT`，宿主通过 `nx_request_transport_valid` 检查角色、描述符、工厂和请求表，再检查协议名、密钥长度和请求头上限。此接口供已有宿主传输适配器使用。仅提供请求头表的库不能作为任意协议的通用流插件加载。C++ SDK 的 `request_codec` 只做表长、版本和缓冲区边界校验，不引入额外虚调用。
+### 仅握手的出站
 
-- `derive` 在配置加载时派生用户密钥，宿主提供 SHA-224 回调、密码视图和输出空间。密钥表及用户查找留在宿主。
-- `write` 将完整请求头写入宿主缓冲区。TCP 和流内 UDP 共用接口。宿主在异步发送完成后清除缓冲区。
-- `read` 每次接收从请求头起点开始的连续前缀。返回 `NX_READ` 时等待更多数据。返回 `NX_READY` 时给出目的地址、消耗长度及借用的密钥视图。宿主在覆盖输入前完成认证，保留同批到达的首段载荷。负值拒绝请求，已配置的回落路径仍可读取原始输入。
+`NX_SETUP_EXTENSION` 返回 `nx_setup_v1`。出站用 `prepare` 创建不可变配置，结束时调用描述符的 `release`。同一个出站不再提供 `open`、`handshake`、`transport` 或持续编解码回调。可同时提供下述入站准入接口。
 
-C++ 的 `request_codec::read` 只返回已消费前缀内长度为 `key_bytes` 的密钥视图。读取未完成或失败时，视图为空且 `used` 为零。达到 `max_header` 后仍要求更多输入会返回 `NX_REQUEST_BAD_FRAME`。
+- `requirements` 中的 `NX_SETUP_TLS` 要求通过验证的 TLS 承载。设置 `NX_SETUP_PASSWORD` 时需要 `host-password-file`。宿主用 `nx_passwords_v1` 提供该实例的密码摘要。只能在准备期间调用，不能保存上下文或路径。宿主去掉最后一个 LF 或 CRLF，再校验 1 到 4096 字节的长度。模块必须清除临时摘要和配置中持有的派生值。
+- `step` 使用 `NX_READ`、`NX_READ_PREFIX`、`NX_WRITE` 和 `NX_WAIT`，共享一个连接截止时间。`NX_SETUP_REMOTE_DOMAIN` 表示路由允许时可把尚未解析的域名交给对端。`words` 以 64 位字计，最多 8192。每次尝试从清零的交换区开始，仅允许存放值。每个 gRPC 子流有独立的状态和取消范围。流内 UDP 的 `destination` 在首个对端已知时包含其地址和端口，未知时地址长度和端口均为零。
+- 返回 `NX_READY` 时 `count` 必须为零。宿主清除请求和临时区，直接转发底层流。Tor 出站与 Trojan 出站共用这个接口。
 
-### 已连接流的请求握手
+### 已认证流上的入站准入
 
-Trojan 双向握手使用 `nx_transport_v1`。宿主为每次尝试创建清零的 `nx_request_exchange`，出站填入只读密钥和长度。调用 `open` 时传入 `nx_request_open_v1`，其中的交换区直到 `destroy` 才失效。配置结构和目标只在调用期间有效。模块可以直接使用交换区作为握手状态，握手结束后不再参与数据转发。
+对使用请求前缀准入的 TLS 入站，配置 `tls` 和 `authentication` 后，宿主从 [NX_ADMISSION_EXTENSION](../../include/nexus/protocol_admission.h) 取得 `nx_admission_v1`。宿主传入用户顺序、密码摘要接口、承载、ALPN 和回退配置。模块构造可跨工作线程共享的监听器，提供 ALPN 偏好。只有 `prepare` 成功才会调用 `destroy`，且恰好一次。
 
-- 出站先返回 `NX_WRITE` 和请求长度。宿主完整发送后再次调用握手，模块返回 `NX_READY`。重试必须创建独立状态。
-- 入站以 `NX_READ_PREFIX` 请求追加读取，累计前缀保持不变。返回 `NX_READY` 时 `count` 为零，`consumed` 和 `key_offset` 标识完整请求头和待核验密钥。宿主检查边界、查找用户并保留后续业务字节。格式或认证拒绝时可将原始前缀交给已配置的回退目标。
-- 打开后未成功完成握手时先调用可选的 `interrupt`，随后由宿主调用一次 `destroy`。模块不得保存 I/O 缓冲区指针。TLS、WebSocket、HTTPUpgrade、gRPC、回退和路由由宿主管理。更新模块后重启进程，配置重载继续使用已加载的描述符。
+模块在 `step` 中解析从头开始的连续前缀。`NX_READ_PREFIX` 追加一次读取，`NX_READY` 给出认证后的用户索引、目标和消费长度。宿主按用户执行配额和路由，将同批到达的未消费数据优先交给业务。返回 `NX_ADMISSION_FALLBACK` 时，只有普通 TLS 连接可以回放原始前缀。目标索引必须属于配置中的回退列表或指向已配置的默认目标。超时、取消和读错误不会触发回退。
 
-### 会话与原生数据报编解码
+以下配置片段使用同一库的两个角色。假定该库提供以上 TLS 准入与纯握手接口，入站的用户密码文件和出站的对端密码文件相互独立。
 
-`nxd-shadowsocks.so` 只导出 `nexus_protocol`。宿主按原生 Shadowsocks 2022 配置加载它，检查 `NX_SESSION_CODEC`、角色、表长、版本、名称和全部回调。其他平台编入同一份 C11 实现。仅提供会话编解码表的插件需要对应的宿主适配器。
+```kdl
+libraries { library "demo" path="/opt/nexus/example-v4.so"; }
+inbounds {
+    demo "entry" {
+        listen host="127.0.0.1" port=8300
+        authentication { user "local" password-file="/run/nexus/user.secret"; }
+        tls { certificate-file "/run/nexus/server.crt"; private-key-file "/run/nexus/server.key"; }
+    }
+}
+outbounds {
+    direct
+    demo "upstream" {
+        server host="127.0.0.1" port=8400
+        host-password-file "/run/nexus/upstream.secret"
+        tls { server-name "proxy.example"; ca-file "/run/nexus/ca.crt"; verify #true; }
+        udp #true
+    }
+}
+routing { final "upstream"; }
+```
 
-- `nx_session_v1` 的固定头回调处理方向、时间戳和长度。宿主在认证后调用解析器，核对响应所绑定的请求盐。请求通过固定头检查后，宿主按用户密钥在共享重放表登记盐，再处理可变请求头。
-- `write_request` 和 `read_request` 负责目的地址、填充和首段载荷。解析返回偏移，宿主在借用或复制前检查范围。
-- `write_packet` 只写 16 字节独立头和正文前缀，宿主可以直接使用原始载荷。`read_packet` 在认证后返回包号、时间戳与地址和载荷偏移。客户端会话 ID 只在服务端回复中出现。回调不持有借用的内存。
-- `nx_session_v1.channel` 是按方向创建的有状态接口。检查字段大小和 `nx_channel_valid` 后，将 `nx_channel_state` 清零并填写版本和大小。`start` 绑定宿主持有的密钥上下文和同步 AEAD 回调。状态只能独占转移，不得复制或重新初始化。宿主负责在最后一次回调后销毁上下文。
-- `begin` 一次写入两个握手块，输出区不包含盐与身份链。`accept` 验证固定头并通过一次性回调登记请求盐。回复由宿主核对原请求盐。失败后丢弃整个通道。身份链按宿主索引调用变换函数，原始密钥不会传给编解码器。
-- `frame` 编码整帧，`records` 使用宿主按帧读取器。模块推进每方向的 nonce，宿主执行加解密。套接字、DNS、用户表、密钥上下文和重放窗口继续由宿主管理。
+所选角色支持时，可使用普通 TLS、WebSocket、HTTPUpgrade 或 gRPC 承载。选择 gRPC 时使用 `transport "grpc" { service-name "rpc"; authority "proxy.example"; }`，并协商 `h2`。握手和准入回调只处理其承载已经交付的字节。
 
-### 复用与过滤接口
+### 密钥过滤、用户目录与数据报
 
-`nx_protocol_v3.mux` 和 `filter` 均为可选尾字段。先用 `nx_protocol_v3_has` 判断字段可见，再调用 `nx_mux_valid` 或 `nx_filter_valid`。这四个模块的编解码器可独立编译，随包传输工厂仍需匹配同一构建。
+[`nx_keyed_v1`](../../include/nexus/protocol_keyed.h) 可用密钥字节数组或结构化选项准备配置。流状态由 `transport.open` 创建。工厂在配置阶段接收 `mode`，零表示只处理 TCP，`NX_PACKET_STREAM` 表示流内数据报，`NX_PACKET_NATIVE` 表示原生数据报。支持何种方式由表的 `modes` 指明。采用 `first_record` 时第一条记录的头部与解码回调单独提供。
 
-| 模块 | 公共接口 | 处理范围 |
-| --- | --- | --- |
-| AnyTLS | `mux.frames` | 管理子流编号、准入、释放、帧头和批量 PUSH |
-| VLESS | `mux.requests` | 解析或生成 TCP、UDP、Mux 与 Vision 请求头，借用认证字段和地址 |
-| Snell | `filter.snell`、`filter.snell_wire` | 记录、请求头、UDP 报文、EOF 与连接复用 |
-| ShadowTLS | `filter.shadowtls` | 整批记录、签名和验证回调、切换探测 |
+- 原生数据报过滤器每个关联有独立的 `open` 和 `destroy`。一次 `encode` 或 `decode` 处理一个完整数据报。`NX_PACKET_DROP` 丢弃当前报文，负值终止关联。宿主按 `overhead` 预留空间，插件负责认证和序号。
+- [`nx_listener_v1`](../../include/nexus/protocol_listener.h) 提供静态用户目录和动态覆盖层。静态用户优先，更新失败时旧快照继续生效。包监听器维护身份、重放历史、对端与流编号，宿主保管配额和租约。退役旧代次时不得把过期关联交给新用户。
+- [`nx_packet_stream_v1`](../../include/nexus/protocol_packet_stream.h) 在双向字节流上区分共享通道、固定对端和逐包地址。只有 `NX_ASSOC_PAYLOAD` 标记表示交付数据报，长度为零依然是一个有效数据报。仅有 `NX_ASSOC_OPEN` 时只创建关联。非零发送事务须在整次写操作结束后通过 `finish` 完成一次，短写终止该流。
+- 同一头文件的 `nx_stream_constraints_v1` 在绑定时给出 TLS、可移交流或其他承载要求。模块不能假定每种承载都能交出原始字节流。
+
+### 顺序复用与并发子流
+
+[`nx_stream_pool_v1`](../../include/nexus/protocol_pool.h) 用于按顺序承载多个逻辑会话的连接。逻辑 EOF 用 `NX_STREAM_EOF` 表达，物理 EOF 由 `final=1` 表达。只有双向逻辑会话结束且 I/O 排空后才调用 `park`。返回 1 表示能复用。下一次握手从 `received=0` 开始，继续使用原物理会话。模块保留认证和顺序状态，宿主按配置、工作线程、拨号策略、承载与网络代次隔离池。空闲状态也必须允许直接销毁。
+
+[`nx_multiplex_v1`](../../include/nexus/protocol_multiplex.h) 用于同一物理会话上的并发子流。工厂给出连接池策略，宿主按 `worker`、`create`、`open` 或 `accept` 的层次取得工作线程、物理会话和子流。模块处理协议帧和通道控制。
+
+1. `poll` 返回待写数据、已提交的最大票号、状态和下一次唤醒时间。模块须保持待写字节不变，直至 `commit` 或 `destroy`。宿主完整写出才调用 `commit`，写失败时排空并销毁连接。
+2. `feed` 返回 `NX_READY` 表示消费全部输入，`NX_MORE` 表示消费非空前缀。返回 `NX_WAIT` 时宿主保留未消费后缀，等待空间或写完成。不可保存输入指针。
+3. `open` 可以预留子流编号后等待确认。重试时重用已有编号。提交非零票号后，须等 `committed` 到达该票号。取消只影响指定子流，排空后调用 `release`。只有发生在业务数据发送前的失败才可按表的 `retry` 策略重试。
+4. 使用可选的 `attach` 时，宿主保证从绑定到解绑期间读缓冲独占可写，插件只能追加到 `filled` 位置。传入空指针解绑后，不能保留读取器或其缓冲区。
+
+### HTTP 流
+
+外部插件出站将 `http-version "h2"` 或 `http-version "h3"` 和经过验证的 `tls` 放在 `options` 外，关闭 UDP。HTTP 流使用本承载的认证与连接设置。不要在此路径组合 `host-stream` 等任务域设置。提供选项时使用非空 KDL 块。
+
+[`nx_http_stream_v1`](../../include/nexus/protocol_http.h) 的 `prepare` 接收版本集合、HTTP 认证能力、结构化选项与容量约束，输出头部和正文所需空间、超时及流控参数。只保留明确允许跨调用使用的宿主能力。配置由该表的 `release` 释放。
+
+`nx_http_message` 单独表示伪头字段，普通头按到达顺序保留重复项。客户端从目标 authority 开始，服务端从完整头部开始。模块可以请求认证与配额检查、拨号、回复、转发或直接用有限正文结束。一个逻辑流的失败不应终止其他流。提供正文过滤时同时实现 `encode` 和 `decode`，读取支持原地操作和 EOF 最终调用。单个方向返回 `NX_HTTP_PASSTHROUGH` 后，宿主可绕过该方向的后续过滤。
 
 ### 已连接流的公共工厂
 
-`nx_protocol_v3.transport` 是可选尾字段，读取前使用 `nx_protocol_v3_has` 检查长度。存在时按角色调用 `nx_transport_valid`。不支持的版本、表截断或缺少必需操作会使配置失败。旧的同步编解码接口仍可单独使用。
+`nx_protocol_v4.transport` 是可选的已连接流工厂指针。存在时按角色调用 `nx_transport_valid`。不支持的版本、表截断或缺少必需操作会使配置失败。没有连接工厂时，普通流角色使用根表的 `open` 和 `close`。
 
 - 转发型入站和出站由宿主驱动。底层流就绪后调用 `open`，传入配置、角色、借用的出站目标和宿主单调时钟的绝对截止毫秒。入站目标为空。握手和收发沿用现有表。工厂返回空指针表示拒绝。每个成功创建的状态仅由模块的 `destroy` 释放一次。打开成功后，握手失败、超时或被取消时，宿主在销毁之前调用一次可选的 `interrupt`。该回调只通知中断，不能释放状态。
 - 使用工厂时，握手返回 `NX_READY` 可以通过 `count` 交付缓冲区开头已经解码的业务数据。长度不得超过握手容量。宿主在下一次底层读取前按顺序消费这段数据，支持小输出区分次读取。身份、路由、结果反馈与半关闭沿用现有流程。
 - 本地服务可通过 `accept_local` 接收宿主已经接受的 TCP 流。必须声明 `NX_INBOUND`、`NX_LOCAL_SERVICE` 和生命周期表。每个工作线程使用自己的作用域和网络代次。只在该回调及已有的生命周期、完成回调内使用运行时。返回 `NX_READY` 后服务负责通过 `runtime.tcp.close` 关闭句柄，其他返回值由宿主关闭。切网和停止时宿主统一回收。
 - 本地接管保留连接配额，不提供普通转发的用户识别或路由反馈。不能同时配置用户限额、流编码、解码或握手。需要这些能力的协议应使用转发型工厂。
 
-### Snell 请求和 UDP 报文
+### TLS 交换
 
-通过 `nx_snell_wire(api->filter)` 获取 `nx_snell_wire_v1`。访问器检查两层表的长度、版本和六个操作。随包传输要求同时提供参数准备和报文表。
+[`nx_exchange_v1`](../../include/nexus/protocol_secure_stream.h) 与根表的 `open`、`close`、块编码器及 `decode` 配合。宿主保管 TLS 实现对象和底层连接。客户端通过 `client_hello` 处理首个握手消息，证书验证和握手完成后才收到 `verified`。服务端用 `probe` 请求更多输入、透明转发至后端或进入双向交换。每次拨号前可用 `allow` 检查候选地址。
 
-- `read_request` 接收已认证的明文。返回 `NX_SNELL_MORE` 时保留前缀，追加下一段再读。成功后仅消费 `consumed` 字节，剩余部分是首段业务数据。命令 0 和 6 只带客户端标识，1 和 5 还带目标主机与端口。
-- `read_reply` 和 `write_reply` 处理认证后的隧道回复。类型 0 携带首段业务数据，类型 2 携带错误码和最多 255 字节的消息。读取结果借用输入，错误消息的长度必须与记录完全一致。
-- `read_packet` 和 `write_packet` 一次处理一条完整记录。请求传 1，响应传 0。地址族 0 只用于域名请求，4 和 6 分别表示 IPv4 与 IPv6。端口采用主机字节序。报文总长含头部，v4/v5 上限为 16,383 字节，v6 为 65,535 字节。调用方按协商版本限制输入长度和写入容量。
-- 读取结果借用输入，消费完所有视图后才能回收或修改原始记录。写入区由调用方提供，不能与输入重叠。失败时输出和计数保持原值。接口不保存指针。
-
-### Snell 传输参数
-
-通过 `nx_snell_planner(api->filter)` 取得可选的 `prepare_snell`。只有记录编解码表的模块仍能通过 `nx_filter_valid`，但不能用于随包 Snell 传输。调用前将 `nx_snell_options` 和 `nx_snell_plan` 清零，两者的 `version` 均填 `NX_SNELL_PLAN_ABI`，`size` 填各自的结构大小。
-
-- `direction` 取 `NX_OUTBOUND` 或 `NX_INBOUND`。出站支持线路版本 4 和 6，入站支持 5 和 6。4 和 5 使用 `NX_SNELL_LEGACY`，6 显式选择整形、非整形或原始帧，禁用混淆。
-- 凭据路径、用户名和服务器字段均为以 NUL 结尾的借用字符串。单用户的 `user_file` 与多用户数组互斥。准备阶段不读取文件，不保留输入指针。成功返回空指针，失败返回静态错误字符串，输出保持不变。
-- 入站的 `replay_seconds` 为 1 至 86400 秒。省略容量时主表和探测表分别使用 262144 和 65536。显式设置 `has_capacity=1` 且容量为 0 时两表按需增长。其他容量范围为 16 到 2147483647，探测表使用四分之一且至少为 16。
-- `nx_snell_plan.stream` 由模块填写。不开启复用时 `idle_limit` 和 `idle_ms` 都为零。开启复用时两者必须为正，随包模块默认每个工作线程保留 10 条空闲连接，最多保留 180000 毫秒。此限制只作用于空闲连接。传输工厂要求返回表长覆盖这两个字段，旧短表会在绑定前报错。
-- `nx_stream_carrier(layered, fast_open)` 以链式拨号优先。直接出站继承下层 direct 的实际 Fast Open 设置，显式关闭时不得回退到本地设置。使用其他代理作下层时，物理拨号选项归下层管理。
-- 宿主完成参数准备后，在借用数据仍有效时同步绑定原生工厂。模块持有后续所需的数据。TCP 套接字选项、工厂返回值和协程仍依赖宿主的 C++ 实现，必须使用同批构建。
+`transfer` 对当前方向的输入报告已消费长度，返回的帧可借用此调用的输入或模块持有的内存。宿主在同一方向下一次调用前处理完该帧。切换到最终目标后，`decode` 可能先收到一次空的非最终输入，用于交付提前到达的数据。
 
 ### 配置阶段的资源工厂
 
-`nx_protocol_v3.resource` 是可选的 `nx_resource_v1`。通过 `nx_protocol_resource(api, scope)` 检查版本、字段长度、作用域和创建与销毁回调。返回空指针表示该能力不可用。回调不得阻塞或抛出异常。创建失败返回空指针。创建成功后，宿主必须使用同一张表的 `destroy` 释放一次。
+`nx_protocol_v4.resource` 是可选的 `nx_resource_v1`。通过 `nx_protocol_resource(api, scope)` 检查版本、字段长度、作用域和创建与销毁回调。返回空指针表示该能力不可用。回调不得阻塞或抛出异常。创建失败返回空指针。创建成功后，宿主必须使用同一张表的 `destroy` 释放一次。
 
-- `NX_RESOURCE_BATCH` 只在创建线程有效，嵌套时按创建顺序的逆序释放。VLESS 用它在同批出站间复用 UUID 与证书文件读取结果，缓存不可用时仍逐项加载。
+- `NX_RESOURCE_BATCH` 只在创建线程有效，嵌套时按创建顺序的逆序释放。
 - `NX_RESOURCE_LISTENERS` 可供同一实例的多个监听器和重载候选共享。Snell 用它保留重放窗口。创建失败时拒绝配置。宿主负责引用计数，工厂仅在构建入站时借用句柄，模块内的监听器持有各自所需的缓存引用。
 
-此表只管理配置资源。仅有资源表的库不能直接作为流入站或出站使用。两个混合模块需与本次宿主一起更新。
+此表只管理配置资源。仅有资源表的库不能直接作为流入站或出站使用。
 
-### 仍使用内部工厂的模块
+### QUIC 应用与转发
 
-VLESS、TUIC 和 Hysteria 2 模块提供双向工厂，桌面与服务使用同一实现。DERP 服务由 nxd-derp.so 提供。共享 QUIC 传输仍在宿主。WireGuard 模块处理用户态和系统模式的协议工厂，系统 TUN 与路由由宿主管理。
+[`nx_quic_profile_v1`](../../include/nexus/protocol_quic_profile.h) 从结构化选项产生共享配置和传输设置。[`nx_quic_application_v1`](../../include/nexus/protocol_quic_application.h) 每条物理连接创建一个应用状态。宿主在交付早期流之前提供 `nx_quic_port_v1`，随后传递握手、早期数据、超时、流事件、头字段和数据报。
 
-`nxd-anytls.so` 提供 AnyTLS 双向工厂，`nxd-naive.so` 提供 Naive 出站与 HTTP/2 入站工厂，`nxd-masque.so` 提供 MASQUE 双向工厂，`nxd-tor.so` 提供 Tor 控制服务与出站。
+- 端口 `write` 复制已接受的前缀。写入阻塞时等待可写或终止通知。`NX_QUIC_END` 只有在操作成功且输入全部被接收时才生效。接收时用 `credit` 表示已消费量，其余字节在消费后通过 `consume` 归还额度。不要保留借用的流描述符地址。
+- [`nx_quic_forward_v1` 和 `nx_quic_tunnel_v1`](../../include/nexus/protocol_quic_forward.h) 在宿主转发与应用协议之间交付目标、子流或数据报关联。`NX_QUIC_BLOCKED` 表示未接受数据。数据报返回 `NX_QUIC_PENDING` 时，保持载荷有效直至 `accepted` 确认或 `cancel_send` 取消。同一物理连接同时最多持有一个这样的租约。
+- 使用 [`nx_quic_ip_v1`](../../include/nexus/protocol_quic_tunnel.h) 时，模块把逻辑流绑定至 IP 链路，并按代次和地址租约修订号交付 IP 包。收到 `NX_QUIC_STOPPING` 后关闭准入，等待子流 I/O 和最后一批流通知完成再销毁物理连接状态。
 
-同一构建的 `nxd-snell.so` 提供 Snell v4/v6 出站与 v5/v6 入站，包括共享的重放检测。`nxd-ssh.so` 提供 SSH 出站，`nxd-shadowtls.so` 提供 ShadowTLS 入站和出站。`nxd-openconnect.so` 和 `nxd-openvpn.so` 分别提供 OpenConnect 和 OpenVPN 客户端会话。两个客户端都支持用户态出站和原始 IP 包收发。系统 TUN 的创建、路由更新和回收由宿主负责。OpenVPN 服务端与客户端共用 `nxd-openvpn.so` 中的控制通道、数据帧和会话实现。服务端监听、地址租赁与重协商也由模块处理。配置继续使用各自的协议名。桌面与服务共用同批次的 `nxd-*.so`。包管理器把服务模块安装到 `/usr/lib/nexus`，私有客户端和压缩包从可执行文件所在目录加载模块。这些发行模块按原生协议名加载，无需在 `libraries` 中声明。它们目前使用同一构建的内部工厂，暂时不能作为第三方 C ABI 插件混用。该限制是迁移阶段的实现状态，不是长期接口设计。更新后需重启服务。
+此处由宿主驱动 QUIC 连接。下文任务域里的 `nx_quic_v1` 则由调用者负责数据报路径和连接推进，两种表的发送缓冲区有效期不同。
 
-仍依赖内部工厂的模块在打包时校验构建标记和动态符号，不可在不同主程序或版本之间交换。
+### IP 端口与链路代次
 
-### 服务与原生数据报
+[`nx_ip_port_v1`](../../include/nexus/protocol_ip.h) 的 `prepare` 在没有网络 I/O 的情况下创建配置，根表 `release` 负责释放。每个端口用 `create` 创建工作线程状态，第一次 `poll` 或 `udp.connected` 后才能启动 I/O。`poll` 返回纳秒单位的下一次绝对单调截止时间，`UINT64_MAX` 取消计时。端口的 `stop` 先关闭准入，已接受的操作完成后再 `destroy`。
 
-同一个库可同时声明 `NX_SERVICE` 和其他角色。宿主在配置检查时只调用配置和释放回调。运行时在管理执行器调用 `start`，成功后可选调用 `poll`，销毁前调用一次 `stop`。启动失败时插件自行清理本次部分初始化的资源，宿主停止之前启动成功的服务。诊断回调只接收数值，事件 127 记录服务名、事件号和值。
+宿主用 `generation` 隔离工作线程的网络代次，模块用 `revision` 管理每次地址发布。`publish` 复制完整地址、路由和 DNS 快照。修订号从 1 开始，每次替换或撤销时递增。`NX_IP_WITHDRAWN` 撤销当前租约，旧修订号的数据包随即失效。设备、套接字保护、系统路由变更与恢复由宿主负责。
 
-声明 `NX_LOCAL_SERVICE` 的入站可以用 `NX_READ` 和 `NX_WRITE` 在握手期限内完成本地请求，再返回 `NX_FINISH` 关闭连接。这条路径不会进入出站路由。插件出站可使用宿主提供的 WebSocket、HTTPUpgrade，或经 detour 复用 HTTP/2、HTTP/3 CONNECT。
+`send_ip` 和 `emit_ip` 返回已接受的连续包数。零表示背压或修订号已过期，负值表示永久错误。接收方不能重入反方向的包回调。可选的 `nx_ip_udp_v1` 将外层 UDP 包视图固定到对应的 `complete`，每个索引按顺序完成一次。需要异步读写时，`nx_ip_io_v1` 的调用者须将读写存储保留到完成回调。
 
-[运行时接口](../../include/nexus/protocol_runtime.h) 提供直连 UDP、批量收发和缓冲区租约。每个通道允许同时挂起一次读和一次写。操作结束前不得释放正在使用的租约。启用套接字保护路径时必须使用异步打开接口。该接口与流内数据报独立。
+服务端可用 [`nx_ip_listener_v1`](../../include/nexus/protocol_ip_listener.h) 管理对端租约和重协商。流编号零表示有对端地址的数据报，非零流编号对应宿主接受的 TCP 连接。通过 [`nx_tls_memory_v1`](../../include/nexus/protocol_tls_memory.h) 处理嵌入控制帧中的 TLS 时，模块负责控制帧分片和重传，宿主负责 TLS 握手、证书校验和记录层。参见 [OpenVPN 服务端配置](../configuration/endpoints.md#24-openvpn-server多客户端服务端端点)。
 
-`udp.dial` 异步创建绑定到单一远端的 UDP 套接字，继承宿主绑定和保护策略。发送时可省略目标，显式目标必须与已连接对端一致。内核过滤其他来源。多对端监听使用 `listen` 或带本地地址的 `open_async`。发送批次可混合普通报文和多个 GSO 块，每块最多 64 段。部分完成只会出现在已完成前缀的最后一块，按回调返回的字节数继续。
+监听器用 `peer_id` 关联连接通知和在线控制。宿主用 `resolve` 返回的完整租约修订号排队发送 IP 包，地址重新分配后旧修订号立即失效。`deliver` 可以依次执行本地处理和 TUN 转发。需要在两者之间进行对端路由时，先请求 `NX_IP_DELIVER_LOCAL`，本地未消费且对端路由失败时再请求 `NX_IP_DELIVER_FALLBACK`。需要控制通道、身份与名称服务的端点可使用 [`nx_mesh_v1`](../../include/nexus/protocol_mesh.h)。
+
+### 服务
+
+同一个库可同时声明 `NX_SERVICE` 和其他角色。服务用根表 `configure`、控制表 `prepare` 或监听表 `prepare` 创建配置。配置检查只准备和释放配置。运行时在管理执行器上调用 `start`，返回 `NX_READY` 后可选调用 `poll`，销毁前调用一次 `stop`。启动失败时插件自行撤销本次启动中取得的资源，宿主仍会释放已经成功创建的配置。诊断回调只接受数值，禁止输出凭据。
+
+| 类型 | 运行约定 |
+| --- | --- |
+| [主动控制](../../include/nexus/protocol_control.h) | `open` 为每次管理操作创建独立状态。宿主按 `step` 返回的 `NX_WRITE` 或 `NX_READ_PREFIX` 处理 I/O。写完才能继续，收到完整响应时返回 `NX_READY`。失败诊断使用固定文本。无论成功、失败还是取消，排空后调用一次 `close` |
+| [被动监听](../../include/nexus/protocol_services.h) | `plan` 给出监听、升级、容量与定时参数。`attach` 接收现有状态，`attached` 允许清除临时身份数据。`step` 返回 `NX_WAIT` 请求 HTTP 操作时保留请求的存储，直至恢复或关闭。每个成功的 `open` 对应一次 `close` |
+| 本地接管入站 | 声明 `NX_INBOUND`、`NX_LOCAL_SERVICE` 和生命周期表，经 `accept_local` 接收流，或者在转发型握手中以 `NX_FINISH` 结束。该实例按入站角色绑定 |
+
+## 运行时与分发
 
 ### 移动端分发
 
-官方协议在各平台沿用同一套 KDL 类型名。使用 VLESS 等官方协议无需声明库。可用协议取决于应用构建时选定的功能。
+平台清单决定随包的协议范围。Android 的 `libnxd-<名称>.so` 由签名 APK 分发，宿主从应用原生库目录按需加载。iOS 将选定的描述符静态编入应用。模块更新随签名应用发布。管理进程中注册的静态描述符不会传递给另一个进程中的 `nxd`。
 
-| 平台 | 分发方式 | 扩展更新 |
-| --- | --- | --- |
-| Android ARM64 | `profile-android` 和 `android-sidecar` 将协议编入 `nxp`。APK 将这个 Bionic PIE 程序打包为 `libnxp.so`，启动前校验摘要 | 随签名应用更新 |
-| iOS ARM64 | `profile-embedded` 将选定协议编入 XCFramework 的 iOS 产物，由应用签名并嵌入 | 随应用和网络扩展一起更新 |
+### 原生 UDP
 
-两端均不分发 Linux 的独立协议模块，拒绝 `library` 的 `path`。使用内嵌 C API 的应用可以在检查配置前注册内置描述符，再通过 `builtin` 选择。注册只在当前进程生效，Android 管理进程的注册不会传给独立的 `nxp`。应用未编入的协议不能通过订阅补装。
+[`nx_udp_v1`](../../include/nexus/protocol_runtime.h) 支持直连 UDP、批量收发和缓冲区租约。每个套接字可同时挂起一次读和一次写。操作完成前不得访问或归还正在使用的租约。启用套接字保护时使用异步打开接口。
+
+`udp.dial` 创建绑定到单一远端的套接字，继承宿主绑定和保护策略。发送时可省略目标，显式目标必须与已连接对端一致。多对端监听使用 `listen` 或带本地地址的 `open_async`。发送批次可混合普通报文和多个 GSO 块，每块最多 64 段。只有已完成前缀的最后一块可能部分完成，按回调返回的字节数推进。接收遇到截断应报告失败，已就绪的单个报文无需等待凑满一批。
 
 ### 宿主任务域中的 TCP 与批量缓冲区
 
@@ -303,11 +430,11 @@ Linux 与 Android 的 `protect-path` 使用异步 Unix 套接字握手，等待�
 
 ### 共享出站、认证与统计
 
-插件配置中的 `host-stream "carrier"` 绑定名为 `carrier` 的具体出站。放在与 `options` 同级的位置。仅支持声明 `NX_HOST_STREAM` 且提供生命周期回调的入站、出站或端点插件。不能引用组、拒绝出站或形成依赖环。
+使用通用任务域时，插件配置中的 `host-stream "carrier"` 绑定名为 `carrier` 的具体出站。放在与 `options` 同级的位置。仅支持声明 `NX_HOST_STREAM` 且提供生命周期回调的入站、出站或端点插件。不能引用组、拒绝出站或形成依赖环。
 
 - `tcp.connect` 只用指定出站。它跳过普通分流规则，适合插件自身的上游连接。未绑定时提交返回零。连接失败不会回退直连。需要按规则转发流量时用 `tcp.route`。
 - TLS 和代理认证沿用该出站配置。通过 HTTP/2 或 HTTP/3 CONNECT 拿到的是字节流，TLS 保护范围到代理为止。需要验证最终目标时，配置下文的 `host-tls`。插件不能从流句柄提取 QUIC 会话或发原生 QUIC 数据报。
-- 声明 `NX_HOST_AUTH` 的插件可配置 `host-password-file` 绝对路径。宿主按配置读取密码并提供只读 `host.auth`，未配置时为空。插件调用 `verify` 校验候选密码，返回 1 才表示通过。插件负责拒绝未认证请求。此接口不会向插件返回密码，也不能隔离同进程原生代码。
+- 除上文 `NX_SETUP_PASSWORD` 的准备期摘要外，声明 `NX_HOST_AUTH` 的插件还可配置 `host-password-file` 绝对路径。宿主按配置读取密码并提供只读 `host.auth`，未配置时为空。插件调用 `verify` 校验候选密码，返回 1 才表示通过。插件负责拒绝未认证请求。此接口不会向插件返回密码，也不能隔离同进程原生代码。
 - `runtime.snapshot` 在所属执行器回调内读取当前任务域的 TCP 和 UDP 载荷字节、句柄与待完成任务数。包含本次完成的有效前缀，TCP 句柄包含监听器，待完成数不含当前回调。切网保留累计值，新任务域从零开始。它与全局流量统计可能覆盖同一连接，不能相加。
 
 访问新增表尾前检查表大小和指针，验证器还要检查 `NX_AUTH_ABI`。不要跨配置保存认证对象。
@@ -316,12 +443,14 @@ Linux 与 Android 的 `protect-path` 使用异步 Unix 套接字握手，等待�
 
 插件同时声明 `NX_HOST_STREAM` 与 `NX_HOST_TLS` 时，可在 `host-stream` 同级配置 `host-tls`。这个块描述最终目标的 TLS 身份，出站本身的 TLS 配置仍然只管到代理的连接。即使连接目标是 IP，宿主也始终使用配置中的 `server-name` 验证证书。
 
-- 必须配置 `server-name` 和 `verify #true`。可使用 `ca-file`、`certificate-sha256`、`alpn`、`key-exchange`、`fingerprint` 和 `tls-fragment`。当前不接受 ECH。构建缺少 `http-connect-tls` 时会拒绝该配置。
+- 必须配置 `server-name` 和 `verify #true`。可使用 `ca-file`、`certificate-sha256`、`alpn`、`key-exchange`、`fingerprint` 和 `tls-fragment`。当前不接受 ECH。宿主构建须包含插件 TLS 能力。
 - 检查 `nx_tcp_v1` 的大小和函数指针后调用 `connect_tls`。宿主在同一截止时间内完成出站连接和目标握手，验证成功后才返回流句柄。带 `host-tls` 的配置拒绝普通 `connect`，未配置则拒绝 `connect_tls`。独立的 `dial` 和 `route` 不使用这组配置。
 - `alpn` 成功时返回 1，长度为零表示未协商协议。插件若要求特定协议，须在首次读写前检查。结果借用至关闭或切网。失效句柄和非 TLS 流返回 0。
 - 沿用流读写和缓冲区租约。写方向结束时调用异步 `finish_write` 发送 TLS 关闭通知。同步 `shutdown_write` 会被拒绝。超时或 I/O 失败后关闭流，不要重放可能已发送的数据。
 
 ### QUIC 客户端
+
+本节及后续服务端、认证和复用操作都针对任务域的 [`nx_quic_v1`](../../include/nexus/protocol_runtime.h)。
 
 在插件的入站、出站或端点节点中配置 `host-quic`。它与 `options` 同级，独立于 `host-stream`。插件需声明 `NX_HOST_QUIC` 并提供生命周期回调。构建需包含 `plugin-quic`。配置要求 `server-name`、`verify #true` 和一个 `alpn`，可指定 CA、证书指纹、密钥交换和客户端指纹。只支持 TLS 1.3，拒绝 ECH 和 TCP 分片配置。
 
@@ -333,7 +462,7 @@ Linux 与 Android 的 `protect-path` 使用异步 Unix 套接字握手，等待�
 4. `SEND` 和 `SEND_FIN` 按 `consumed` 推进，直到整个输入被接受才算提交 FIN。已接受的流数据由插件保持不变，收到 `ACK` 后释放对应区间，或在 `CLOSED`、销毁连接时释放剩余部分。发送数据报只借用到本次调用结束。事件中的接收视图只在回调内有效。消费流数据后用 `CONSUME` 归还流控额度，不能超过已交付字节数。
 5. 事件随 `step` 同步交付，回调内不能重入 QUIC 表。单流中止用 `ABORT`。`step` 失败后先调用 `close` 再释放发送数据。切网与排空前宿主销毁连接，旧编号失效。`close` 只释放本地状态，插件仍需管理单独的 UDP 任务和租约。
 
-当前不支持路径迁移和 0-RTT。HTTP/3 CONNECT 仍使用 `tcp.connect`，它只交付字节流。
+这个任务域接口采用固定路径，未提供 0-RTT 操作。通过 `tcp.connect` 使用 HTTP/3 CONNECT 时，只取得字节流。
 
 ### QUIC 服务端与连接关闭
 
@@ -352,9 +481,9 @@ Linux 与 Android 的 `protect-path` 使用异步 Unix 套接字握手，等待�
 
 读取 `nx_quic_v1` 的表尾前检查大小和函数指针。以下接口都在所属工作线程调用。QUIC 事件及 HTTP/3 头字段回调内不能重入 QUIC 表，需在 `step` 返回后操作。
 
-- `export32` 使用已完成握手的 TLS 1.3 exporter，接受二进制标签和上下文，成功时写入 32 字节。只在返回 1 时使用结果，使用后由插件清除。主密钥留在宿主。TUIC 的标签是 UUID 的 16 个原始字节，上下文为密码字节。
+- `export32` 使用已完成握手的 TLS 1.3 exporter，接受二进制标签和上下文，成功时写入 32 字节。只在返回 1 时使用结果，使用后由插件清除。主密钥留在宿主。
 - `enable_h3` 仅用于配置 ALPN 为 `h3` 的连接。在 `create` 或首次 `accept` 后、首次 `step` 前启用。宿主管理 HTTP/3 控制流和 QPACK，保留单向流和双向流 0。其他双向流和数据报仍可直接传递协议载荷。
-- `submit_h3` 用于一次无正文的请求或响应。客户端握手成功后发请求，服务端收到请求头后发响应。每次最多 64 个字段，名称和值合计最多 16 KiB，字段名小写。宿主复制提交的字段，禁止动态索引。收到的字段只在回调内有效。提交后使用 `FLUSH` 发送。Hysteria 2 的身份校验、状态码、速率和 UDP 协商由插件处理。
+- `submit_h3` 用于一次无正文的请求或响应。客户端握手成功后发请求，服务端收到请求头后发响应。每次最多 64 个字段，名称和值合计最多 16 KiB，字段名小写。宿主复制提交的字段，禁止动态索引。收到的字段只在回调内有效。提交后使用 `FLUSH` 发送。应用层身份校验和策略由插件处理。
 - `publish` 将已认证客户端加入当前工作线程的复用池。非零组号由插件分配，每种身份和传输策略应使用独立组号。不要直接使用密码、令牌或截断的身份散列。宿主会检查握手及已启用的 HTTP/3 请求与响应进度，插件负责检查认证结果。
 - `acquire` 按当前任务域、网络代次、组号和远端地址端口匹配，成功时返回已有连接编号并打开一条新的双向流。流编号 0 有效。原连接的回调、数据报路径和定时任务继续生效。返回零时由插件选择等待可写或建立新连接。
 - 用组号零调用 `publish` 可停止接收新请求，已有流继续运行。连接失败、关闭或切网时移除复用记录。连接所有者仍负责驱动超时、发送关闭报文、释放连接及归还租约。未发布的连接不参与共享。
@@ -374,4 +503,16 @@ Linux 与 Android 的 `protect-path` 使用异步 Unix 套接字握手，等待�
 
 ### Linux 随包模块位置
 
-可执行文件位于 `<prefix>/bin` 时，按模块依次查找 `<prefix>/lib/nexus`、`<prefix>/lib64/nexus`、可执行文件同目录。其他布局只在可执行文件同目录查找。找到文件后若加载失败直接报告错误。首次加载的成功和失败结果都驻留至进程退出，补装或替换模块后需要重启进程。
+可执行文件位于 `<prefix>/bin` 时，`nxd` 按模块依次查找 `<prefix>/lib/nexus`、`<prefix>/lib64/nexus`、程序所在目录。`nxc` 的前两个目录分别为 `<prefix>/lib/nexus-tools` 和 `<prefix>/lib64/nexus-tools`。其他布局只查找程序所在目录。发现文件后若加载失败直接报告错误。首次加载的结果会保留至进程退出。补装或替换模块后重启 `nxd`，或重新运行 `nxc`。
+
+### 故障定位
+
+| 现象 | 优先排查 |
+| --- | --- |
+| 找不到库或 `nexus_protocol` | 检查目标平台、绝对路径、文件权限、第三方动态依赖和符号导出。动态库不要定义 `NEXUS_STATIC_PLUGIN` |
+| 描述符、工厂或能力被拒绝 | 检查根表 ABI、`size`、标识、角色位、扩展版本和必需回调。确认该承载在当前构建可用 |
+| 选项被拒绝 | 对照工厂的实际形参检查文本或结构化输入、字段类型、重复项和授权来源。避免把选项全文写入日志 |
+| 配置检查成功，运行时启动失败 | 配置检查不会启动服务或工作线程。另查监听冲突、资源限制、套接字保护和上游连通性 |
+| 更新库后行为未变化 | 载入的映射和失败记录在当前进程中保留。排空旧连接后重启 `nxd`，或重新运行 `nxc` |
+
+查看控制面[能力与状态](control-api.md)时，`present` 仅表示文件存在。`loaded` 和 `failed` 是进程已记录的装载状态。静态查询不会启动插件，也不能替代真实配置的角色绑定和流量验收。

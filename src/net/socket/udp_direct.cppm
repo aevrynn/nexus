@@ -3,6 +3,8 @@ export import net.udp_route;
 export import net.udp_authorization;
 import rules;
 import std;
+import capy;
+import corosio;
 import net.udp_dial;
 import platform.socket_options;
 
@@ -16,6 +18,9 @@ export namespace net {
         UdpDialSockets socket_;
         UdpAuthorization authorization_;
         bool closed_=false;
+        using Result=std::expected<void,UdpDirectError>;
+        auto send_ready(UdpEndpoint,std::span<std::uint8_t const>,platform::SocketDeadline) -> Result;
+        auto commit(std::uint64_t,std::expected<void,std::error_code>,platform::SocketDeadline) -> Result;
     public:
         explicit UdpDirect(rules::RouteProgram const& policy,platform::SocketBinding const* binding=nullptr) noexcept : policy_(policy),socket_(binding) {}
         UdpDirect(UdpDirect const&)=delete;
@@ -25,6 +30,11 @@ export namespace net {
             -> std::expected<void,UdpDirectError>;
         [[nodiscard]] auto send_selected(UdpTarget,UdpEndpoint,std::span<std::uint8_t const>,
             std::optional<std::chrono::steady_clock::time_point> deadline={}) -> std::expected<void,UdpDirectError>;
+        [[nodiscard]] auto needs_protection(UdpEndpoint const& target) const noexcept -> bool {
+            return socket_.needs_protection(target);
+        }
+        [[nodiscard]] auto send_protected(corosio::io_context&,UdpTarget,UdpEndpoint,std::span<std::uint8_t const>,
+            platform::SocketDeadline,bool const& session_closed) -> capy::task<Result>;
         // At most one datagram is consumed. Successful bytes occupy the first
         // size bytes; dropped reports a consumed but untrusted datagram.
         [[nodiscard]] auto poll(std::span<std::uint8_t> buffer,bool* dropped=nullptr)

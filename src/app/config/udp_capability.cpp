@@ -7,7 +7,7 @@ namespace config {
 
     namespace {
         // Packet forwarding and packet detours have distinct transport requirements.
-        enum class UdpSupport { both, neither, route_only, detour_only, shadowsocks_disabled, hysteria2_disabled };
+        enum class UdpSupport { both, neither, route_only, detour_only };
 
         auto udp_support(Config const& config, std::size_t index) noexcept -> UdpSupport {
             using enum UdpSupport;
@@ -21,16 +21,12 @@ namespace config {
                 }
                 auto const& value = entries[index].config;
                 using T = std::remove_cvref_t<decltype(value)>;
-                if constexpr (std::same_as<T, ShadowsocksOutbound>) {
-                    if (!value.udp_over_tcp && !value.udp_native) support = shadowsocks_disabled;
-                } else if constexpr (std::same_as<T, Hysteria2Outbound>) {
-                    if (!value.transport.udp) support = hysteria2_disabled;
-                } else if constexpr (std::same_as<T, ShadowTlsOutbound> || std::same_as<T, SshOutbound>) {
-                    support = neither;
-                } else if constexpr (std::same_as<T, NaiveOutbound>) {
-                    support = value.protocol == NaiveProtocol::h2 ? neither : route_only;
-                } else if constexpr (std::same_as<T, TcpProxyOutbound>) {
+                if constexpr (std::same_as<T, QuicAppOutbound>) {
                     if (!value.udp) support = neither;
+                } else if constexpr (std::same_as<T, TcpProxyOutbound>) {
+                    if (value.plugin && value.protocol == TcpProxyProtocol::http_connect &&
+                        value.http_version == HttpProxyVersion::h3) support = route_only;
+                    else if (!value.udp) support = neither;
                     else if (value.protocol == TcpProxyProtocol::http_connect) support = detour_only;
                 }
                 return false;
@@ -55,17 +51,6 @@ namespace config {
     auto detour_supports_udp(Config const& config, std::size_t index) noexcept -> bool {
         auto support = udp_support(config, index);
         return support == UdpSupport::both || support == UdpSupport::detour_only;
-    }
-
-    auto validate_hysteria2_detour(Config const& config, std::string_view name) -> std::expected<void, std::string> {
-        auto it = config.physical_index.find(name);
-        if (it == config.physical_index.end()) return {};
-        auto support = udp_support(config, it->second);
-        if (support == UdpSupport::shadowsocks_disabled)
-            return kdl::error("Hysteria2 detour requires a Shadowsocks datagram transport");
-        if (support == UdpSupport::hysteria2_disabled)
-            return kdl::error("Hysteria2 detour requires UDP on the lower Hysteria2 outbound");
-        return {};
     }
 
     auto selected_udp_outbound(Config const& config, std::string_view name) noexcept -> std::string_view {

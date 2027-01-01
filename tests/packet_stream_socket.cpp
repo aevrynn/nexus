@@ -1,13 +1,16 @@
 import std;
+import net.datagram_frame;
+import net.packet_channel;
+import plugin.vless.wire;
+import plugin.vless.datagram;
+import plugin.vless.association;
 import net.packet_stream_socket;
 import net.unified_datagram;
-import net.datagram_frame;
-import xudp;
-import xudp.client_io;
 import uot;
 import capy;
 import corosio;
-namespace io = ::corosio;namespace x=xudp;
+#include "protocol/xudp_fixture.hpp"
+namespace io = ::corosio;namespace x=xudp_fixture;
 using namespace std::chrono_literals;
 using Clock=std::chrono::steady_clock;
 struct Stream {
@@ -41,7 +44,7 @@ auto exercise(io::io_context& context,bool ipv6,unsigned mode,bool& ok) -> capy:
     io::endpoint peer=ipv6 ? io::endpoint(io::ipv6_address::loopback(),443) : io::endpoint(io::ipv4_address::loopback(),443);
     auto target=peer_address(peer);
     net::DatagramFraming framing{net::AddressWire::uot,mode==1,mode==2};
-    net::PacketTransport transport{mode==3 ? net::PacketTransportKind::xudp : net::PacketTransportKind::framed,framing,mode==0};
+    auto transport = mode == 3 ? x::transport() : net::PacketTransport{net::PacketTransportKind::framed,framing,mode==0};
     if(!socket.attach(stream,transport,peer) || !co_await socket.prepare(Clock::now()+1s))co_return;
     if(mode==0) {
         auto request=uot::parse_request(stream.output);
@@ -55,7 +58,7 @@ auto exercise(io::io_context& context,bool ipv6,unsigned mode,bool& ok) -> capy:
     if(mode==3) {
         auto skipped=x::encode(x::Frame{1,x::Kind::data,true,false,{}, {},oversized});
         if(!skipped)co_return;
-        auto opened=x::parse(stream.output);if(opened.status!=x::Status::ready || opened.frame.kind!=x::Kind::open || opened.frame.session!=1 || opened.frame.payload.size()!=payload.size())co_return;
+        auto opened=x::parse(stream.output);if(!opened || opened->packet.kind!=x::Kind::open || opened->packet.id!=1 || opened->payload.size()!=payload.size())co_return;
         auto reply=x::encode(x::Frame{1,x::Kind::data,true,false,{}, {},payload});if(!reply)co_return;
         auto empty=x::encode(x::Frame{1,x::Kind::data,true,false,{}, {},{}});if(!empty)co_return;
         stream.push(*skipped);stream.push(*reply);stream.push(*empty);stream.push(*reply);stream.push(*empty);
@@ -94,7 +97,7 @@ auto roaming(io::io_context& context,bool multiplexed,bool& ok) -> capy::task<> 
     Stream stream;
     net::PacketStreamSocket<Stream,true> socket(context);
     io::endpoint first(io::ipv4_address::loopback(),51820),second(io::ipv6_address::loopback(),51821);
-    net::PacketTransport transport{multiplexed ? net::PacketTransportKind::xudp : net::PacketTransportKind::framed};
+    auto transport = multiplexed ? x::transport() : net::PacketTransport{net::PacketTransportKind::framed};
     if(!socket.attach(stream,transport,first,false) || !co_await socket.prepare(Clock::now()+1s))co_return;
     std::array<std::uint8_t,3> payload{4,5,6},reply{};
     for(auto peer:{first,second,first}) {
@@ -103,11 +106,11 @@ auto roaming(io::io_context& context,bool multiplexed,bool& ok) -> capy::task<> 
         if(err || size!=payload.size())co_return;
         if(multiplexed) {
             auto parsed=x::parse(stream.output);
-            if(parsed.status!=x::Status::ready || !std::ranges::equal(parsed.frame.payload,payload))co_return;
-            if(!parsed.frame.address || parsed.frame.address->port!=peer.port())co_return;
-            if(peer==second && (!parsed.frame.address || parsed.frame.address->family!=x::Family::ipv6 ||
-                parsed.frame.address->port!=peer.port()))co_return;
-            auto packet=x::encode(x::Frame{1,x::Kind::data,true,false,parsed.frame.address,{},payload});
+            if(!parsed || !std::ranges::equal(parsed->payload,payload))co_return;
+            if(!parsed->address() || parsed->address()->port!=peer.port())co_return;
+            if(peer==second && (!parsed->address() || parsed->address()->family!=x::Family::ipv6 ||
+                parsed->address()->port!=peer.port()))co_return;
+            auto packet=x::encode(x::Frame{1,x::Kind::data,true,false,parsed->address(),{},payload});
             if(!packet)co_return;
             stream.push(*packet);
         } else {
@@ -131,7 +134,7 @@ auto layered(io::io_context& context,bool multiplexed,bool& ok) -> capy::task<> 
     Stream stream;
     net::UnifiedDatagramSocket socket(context);
     io::endpoint peer(io::ipv4_address::loopback(),443),source;
-    net::PacketTransport transport{multiplexed ? net::PacketTransportKind::xudp : net::PacketTransportKind::framed};
+    auto transport = multiplexed ? x::transport() : net::PacketTransport{net::PacketTransportKind::framed};
     if(socket.is_layered() || socket.attach_detour(stream,transport,{}) || socket.is_layered() || stream.canceled)co_return;
     if(!socket.attach_detour(stream,transport,peer) || !socket.is_layered() || socket.native_handle()!=-1 ||
         !co_await socket.prepare_detour(Clock::now()+1s))co_return;
@@ -152,7 +155,7 @@ auto layered(io::io_context& context,bool multiplexed,bool& ok) -> capy::task<> 
 
 auto concurrent(io::io_context& context,bool& ok) -> capy::task<> {
     Stream stream;stream.hold=true;Socket socket(context);io::endpoint peer(io::ipv4_address::loopback(),443);
-    if(!socket.attach(stream,{net::PacketTransportKind::xudp},peer) || !co_await socket.prepare(Clock::now()+1s))co_return;
+    if(!socket.attach(stream,x::transport(),peer) || !co_await socket.prepare(Clock::now()+1s))co_return;
     std::array<std::uint8_t,4> payload{8,7,6,5},output{};io::endpoint source;
     auto reply=x::encode(x::Frame{1,x::Kind::data,true,false,{}, {},payload});if(!reply)co_return;stream.push(*reply);
     bool sent=false,received=false,blocked=false;
@@ -175,8 +178,8 @@ auto deadline(io::io_context& context,bool& ok) -> capy::task<> {
 }
 auto cancel_backpressure(io::io_context& context,bool xudp,bool& ok) -> capy::task<> {
     Stream stream;stream.hold=true;Socket socket(context);io::endpoint peer(io::ipv4_address::loopback(),443);
-    auto kind=xudp ? net::PacketTransportKind::xudp : net::PacketTransportKind::framed;
-    if(!socket.attach(stream,{kind},peer) || !co_await socket.prepare(Clock::now()+1s))co_return;
+    auto transport = xudp ? x::transport() : net::PacketTransport{net::PacketTransportKind::framed};
+    if(!socket.attach(stream,transport,peer) || !co_await socket.prepare(Clock::now()+1s))co_return;
     std::array<std::uint8_t,4> payload{1,2,3,4},output{};io::endpoint source;
     bool writer_failed=false,reader_failed=false,blocked=false;
     auto writer=[&]() -> capy::task<capy::results<>> {
@@ -197,12 +200,12 @@ auto cancel_backpressure(io::io_context& context,bool xudp,bool& ok) -> capy::ta
 }
 auto domain_channel() -> capy::task<bool> {
     Stream stream;
-    x::PacketChannel<Stream> channel(stream);
+    net::PacketChannel<Stream> channel(stream, x::transport());
     x::Address name{x::Family::domain,{'a','.','t','e','s','t'},6,443};
     std::array<std::uint8_t,1> bytes{42};
     if (!co_await channel.send(name,bytes)) co_return false;
     auto request=x::parse(stream.output);
-    if (request.status!=x::Status::ready || request.frame.address!=name) co_return false;
+    if (!request || request->address()!=name) co_return false;
     // A matching port is insufficient evidence for a numeric reply to a name.
     auto foreign=x::encode({1,x::Kind::data,true,false,x::Address{x::Family::ipv4,{192,0,2,1},4,443},{},bytes});
     auto named=x::encode({1,x::Kind::data,true,false,name,{},bytes});

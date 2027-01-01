@@ -10,6 +10,7 @@ namespace masque_r2_b2_detail {
             std::ofstream out(secret_path, std::ios::binary | std::ios::trunc);
             out << "hop-secret-v1";
         }
+        std::filesystem::permissions(secret_path, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
         auto base_kdl = std::format(R"kdl(
             inbounds {{
                 inbound "socks" type="socks5" {{ listen host="127.0.0.1" port=1080; authentication "none" }}
@@ -69,19 +70,19 @@ namespace masque_r2_b2_detail {
 
         // Unrelated outbound change -> still compatible.
         auto cand_unrelated = *base_cfg;
-        cand_unrelated.trojan_outbounds[1].config.port = 9999;
+        cand_unrelated.tcp_proxy_outbounds[1].config.port = 9999;
         require(cli::system_endpoints_reload_compatible(*base_cfg, cand_unrelated),
                 "M-4 unrelated outbound mutation stays reload-compatible");
 
         // Non-system masque_client change -> still compatible (regular reloadable outbound).
         auto cand_user = *base_cfg;
-        std::get<config::MasqueClientEndpoint>(cand_user.endpoints[2].config).port = 18444;
+        std::get<config::Http3ClientEndpoint>(cand_user.endpoints[2].config).port = 18444;
         require(cli::system_endpoints_reload_compatible(*base_cfg, cand_user),
                 "M-4 non-system masque_client change stays reload-compatible");
 
         // Running masque_server modified -> MUST reject (restart_required)!
         auto cand_srv_mod = *base_cfg;
-        std::get<config::MasqueServerEndpoint>(cand_srv_mod.endpoints[0].config).listen_port = 18445;
+        std::get<config::Http3ServerEndpoint>(cand_srv_mod.endpoints[0].config).listen_port = 18445;
         require(!cli::system_endpoints_reload_compatible(*base_cfg, cand_srv_mod),
                 "M-4 masque_server modification rejects reload");
 
@@ -93,13 +94,18 @@ namespace masque_r2_b2_detail {
 
         // System masque_client modified -> MUST reject!
         auto cand_sys_mod = *base_cfg;
-        std::get<config::MasqueClientEndpoint>(cand_sys_mod.endpoints[1].config).authority = "changed.test";
+        auto& block = std::get<config::Http3ClientEndpoint>(cand_sys_mod.endpoints[1].config).application.structured_options;
+        auto options = block.encode().value();
+        auto authority = options.find("masque.test");
+        require(authority != std::string::npos, "system endpoint retained authority in structured options");
+        options.replace(authority, std::string_view("masque.test").size(), "changed.test");
+        block = config::PluginSpec::parse_options(options).value();
         require(!cli::system_endpoints_reload_compatible(*base_cfg, cand_sys_mod),
                 "M-4 system masque_client modification rejects reload");
 
         // Lower-hop detour outbound modified -> MUST reject!
         auto cand_hop_mod = *base_cfg;
-        cand_hop_mod.trojan_outbounds[0].config.port = 4439;
+        cand_hop_mod.tcp_proxy_outbounds[0].config.port = 4439;
         require(!cli::system_endpoints_reload_compatible(*base_cfg, cand_hop_mod),
                 "M-4 lower-hop detour outbound modification rejects reload");
 

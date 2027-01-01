@@ -89,9 +89,42 @@ namespace config {
             auto type = text_property(node, "type");
             return type && *type == "reference";
         }
+
+        // Index a multi-peer document only when a reference actually uses
+        // it. Each view then copies the common fields and its one subtree.
+        struct PeerOptions {
+            std::vector<Node const*> common;
+            struct Selection { std::size_t position; Node const* block; };
+            std::map<std::string_view, Selection, std::less<>> selected;
+
+            // The source is immutable and the parent endpoint outlives this index.
+            auto index(std::span<Node const> document) -> void {
+                auto remember = [&](Node const& peer) {
+                    if (auto tag = argument(peer)) selected.emplace(*tag, Selection{common.size(), &peer});
+                };
+                for (auto const& field : document) {
+                    if (field.name == "peers") {
+                        for (auto const& peer : field.children) remember(peer);
+                    } else if (field.name == "peer") remember(field);
+                    else common.push_back(&field);
+                }
+            }
+
+            auto select(std::string_view tag) const -> std::expected<OptionBlock, std::string> {
+                auto it = selected.find(tag);
+                if (it == selected.end()) return error("missing endpoint peer options");
+                g::KdlDocument fields;
+                fields.reserve(common.size() + 1);
+                for (std::size_t i = 0; i <= common.size(); ++i) {
+                    if (i == it->second.position) fields.push_back(*it->second.block);
+                    if (i < common.size()) fields.push_back(*common[i]);
+                }
+                return OptionBlock(std::move(fields));
+            }
+        };
     }
 
-    auto normalize_outbound_references(g::KdlDocument& document) -> std::expected<void, std::string> {
+    [[gnu::cold, clang::minsize]] auto normalize_outbound_references(g::KdlDocument& document) -> std::expected<void, std::string> {
         References references;
         Node* outbounds = nullptr;
         for (auto& block : document) {
@@ -128,10 +161,11 @@ namespace config {
         return {};
     }
 
-    auto bind_endpoint_references(g::KdlDocument const& document, Config& config) -> std::expected<void, std::string> {
+    [[gnu::cold, clang::minsize]] auto bind_endpoint_references(g::KdlDocument const& document, Config& config) -> std::expected<void, std::string> {
         auto& entries = config.endpoints;
         std::map<std::string_view, NamedEndpoint*, std::less<>> endpoints;
         std::map<std::pair<std::string_view, std::string_view>, WireGuardPeer const*> peers;
+        std::map<WireGuardEndpoint const*, PeerOptions> peer_options;
         for (auto const& block : document) {
             if (block.name != "outbounds") continue;
             auto count = std::ranges::count_if(block.children, is_reference);
@@ -140,7 +174,7 @@ namespace config {
             // endpoint addresses, keeping the original records stable on append.
             entries.reserve(entries.size() + static_cast<std::size_t>(count));
             for (auto& ep : entries) {
-                if (!endpoints.emplace(ep.name, &ep).second) return error("duplicate endpoint: " + ep.name);
+                if (!endpoints.emplace(ep.name, &ep).second) return error("duplicate endpoint: ", ep.name);
                 if (auto wg = std::get_if<WireGuardEndpoint>(&ep.config))
                     for (auto const& peer : wg->peers)
                         if (!peer.tag.empty()) peers.emplace(std::pair{std::string_view(ep.name), std::string_view(peer.tag)}, &peer);
@@ -151,7 +185,7 @@ namespace config {
                 auto key = reference(node, text_property(node, "endpoint"));
                 if (!name || !key) return error("invalid outbound reference");
                 auto parent = endpoints.find(key->endpoint);
-                if (parent == endpoints.end()) return error("unknown endpoint in outbound reference: " + key->endpoint);
+                if (parent == endpoints.end()) return error("unknown endpoint in outbound reference: ", key->endpoint);
                 if (parent->second->is_system()) return error("cannot derive an outbound from a system interface");
                 auto& base = parent->second->config;
                 auto& view = entries.emplace_back();
@@ -160,7 +194,7 @@ namespace config {
                 if (key->peer) {
                     auto wg = std::get_if<WireGuardEndpoint>(&base);
                     auto found = peers.find({key->endpoint, key->parameter});
-                    if (!wg || found == peers.end()) return error("unknown WireGuard peer on " + key->endpoint);
+                    if (!wg || found == peers.end()) return error("unknown WireGuard peer on ", key->endpoint);
                     if (wg->tcp_options.binding.udp_bind_port.value_or(0))
                         return error("WireGuard peer references cannot share a fixed UDP bind port");
                     auto const& peer = *found->second;
@@ -168,16 +202,19 @@ namespace config {
                     auto& selected = std::get<WireGuardEndpoint>(view.config);
                     selected.l3 = wg->l3;
                     selected.l3.tag = *name;
-                    selected.private_key_file = wg->private_key_file;
-                    selected.local_v4 = wg->local_v4; selected.has_v4 = wg->has_v4;
-                    selected.local_v6 = wg->local_v6; selected.has_v6 = wg->has_v6;
+                    auto [options, inserted] = peer_options.try_emplace(wg);
+                    if (inserted) options->second.index(wg->application.structured_options.nodes());
+                    auto block = options->second.select(peer.tag);
+                    if (!block) return std::unexpected(std::move(block.error()));
+                    selected.application.structured_options = std::move(*block);
+                    selected.host = peer.host;
+                    selected.port = peer.port;
                     selected.addresses = wg->addresses;
                     selected.connect_timeout_ms = wg->connect_timeout_ms;
                     selected.bootstrap_resolver = wg->bootstrap_resolver;
                     selected.detour = wg->detour;
                     selected.tcp_options = wg->tcp_options;
                     selected.peers.push_back(peer);
-                    selected.select_primary();
                 } else if (auto plugin = std::get_if<PluginEndpoint>(&base)) {
                     auto& exit = view.config.emplace<PluginEndpoint>();
                     exit.l3.tag = *name;

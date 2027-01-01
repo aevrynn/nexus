@@ -5,7 +5,7 @@
 ## 命名和依赖
 
 - 仓库内部的包、模块和命名空间直接使用领域名称。例如 `containers.inplace_vector` 导出 `containers::` 下的类型，测试辅助模块使用 `test.*` 和 `test::`。省略重复的 `nexus` 前缀。对外的产品名称、C ABI 和已有兼容约定单独处理。
-- 项目自有 C++ 接口通过命名模块导出。实现放在实现单元或私有模块片段中，保持依赖图无环。新代码和重构不引入文本 `#include`。[第三方桥接模块](../build/third-party-modules.md)负责隔离上游头文件和宏。
+- 项目自有 C++ 接口通过命名模块导出。实现放在实现单元或私有模块片段中，保持依赖图无环。内部 C++ 依赖使用 `import`。宿主与协议插件统一使用 C++26 命名模块，在全局模块片段引入跨边界的 [C ABI 声明](../../include/nexus/)。[第三方桥接模块](../build/third-party-modules.md)负责隔离上游头文件和宏。
 - 可失败操作优先返回 `std::expected`，正常缺失用 `std::optional`。重构模块边界时保留随机数来源、所有权、取消、排空和错误语义。
 
 ## 特性开关与接口
@@ -29,5 +29,7 @@ mcpp --locked build -p policy --features srs
 ```
 
 [net-core 清单](../../src/net/core/mcpp.toml)的 `[defines.*]` 规定 `NEXUS_SNIFF_INLINE_BYTES`、`NEXUS_STREAM_RELAY_LARGE_BYTES` 和 `NEXUS_STREAM_RELAY_POOL_CAP` 的范围与平台默认值。三者仅在包内生效，用 `mcpp why defines` 可追溯来源。
+
+随包插件的编译声明、平台清单和动态与静态选择方式见[随包协议模块](../build/mcpp-workspace.md#随包协议模块)。独立构建时，每个插件仅导入标准库、自己的模块及显式声明的 SDK 单元。跨库的运行时协作通过[描述符依赖](../reference/protocol-plugins.md)建立。
 
 用[独立消费者](../../tests/net-core-consumer/)检查导出的接口。用[依赖隔离测试](../../tests/mcpp_sidecar_isolation.py)核对特性裁剪，确保网络层不依赖代理业务、各协议包之间没有横向依赖。

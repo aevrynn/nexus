@@ -1,0 +1,20 @@
+module relay:secure_proxy;
+import std;
+import config;
+import httpupgrade;
+import tls.profiles;
+import :quic_ech;
+import :reality_client;
+import :tunnel_facade;
+import :tcp_proxy_handshake;
+
+namespace relay::tcp_proxy_detail {
+    struct SecureProfile {
+        tls_dial::Profile tls;
+        quic_ech::Profile ech;
+        std::unique_ptr<httpupgrade::Profile> transport;
+    };
+    auto prepare_secure(std::unique_ptr<BasicTcpProxyProfile<SecureProfile>>, config::TcpProxyOutbound const&, bool dns_available)
+        -> std::expected<TunnelFactory, std::string>;
+    auto secure_factory(std::unique_ptr<BasicTcpProxyProfile<SecureProfile>> profile) -> TunnelFactory;
+}

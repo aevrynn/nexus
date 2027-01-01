@@ -1,5 +1,10 @@
 import std;
 import config;
+import config.kdl_common;
+import glaze;
+import platform.os_fs;
+import relay.plugin;
+#include "support/stream_credentials.hpp"
 
 static auto replace(std::string text, std::string_view before, std::string_view after) -> std::string {
     auto pos = text.find(before);
@@ -7,6 +12,8 @@ static auto replace(std::string text, std::string_view before, std::string_view 
     text.replace(pos, before.size(), after);
     return text;
 }
+
+#include "support/config_stream_plugins.hpp"
 
 int main() {
     std::string const complete = R"(
@@ -36,72 +43,7 @@ routing {
     auto add_outbound = [&](std::string const& base, std::string_view extra) {
         return replace(base, "}\nrouting {", std::string(extra) + "}\nrouting {");
     };
-    auto snell_inbound = [](std::string_view address) {
-        return std::format(R"(    inbound "snell" type="snell" {{
-        listen host="{}" port=1080
-        version 5
-        psk-file "/tmp/snell-psk"
-        replay-window-seconds 60
-    }}
-)", address);
-    };
-    auto with_snell = [&](std::string_view address) { return add_inbound(complete, snell_inbound(address)); };
-    if (!config::parse_kdl(with_snell("127.0.0.2")) ||
-        config::parse_kdl(with_snell("127.0.0.1")) ||
-        config::parse_kdl(with_snell("0.0.0.0")) ||
-        !config::parse_kdl(with_snell("::1")) ||
-        config::parse_kdl(with_snell("not-an-ip"))) return 1;
-    if (!config::parse_kdl(add_inbound(with_snell("127.0.0.2"),
-            replace(snell_inbound("127.0.0.3"), "inbound \"snell\"", "inbound \"snell2\"")))) return 1;
-
-    auto grouped_snell = R"(
-inbounds { snell "in" { listen host="127.0.0.1" port=10080; version 5; psk-file "/tmp/psk"; replay-window-seconds 60; } }
-outbounds { direct "direct"; snell "edge" { server host="127.0.0.1" port=1234; version 4; psk-file "/tmp/psk"; } }
-routing { final "edge"; }
-)";
-    auto snell_groups = config::parse_kdl(grouped_snell);
-    if (!snell_groups) { std::cerr << "grouped Snell: " << snell_groups.error() << '\n'; return 1; }
-    if (snell_groups->inbounds.size() != 1 || snell_groups->inbounds[0].type != config::Inbound::snell ||
-        snell_groups->snell_outbounds.size() != 1 || snell_groups->default_outbound != 2) return 1;
-    for (auto flag : {"#true", "#false"}) {
-        auto fast = config::parse_kdl(replace(grouped_snell, "version 4; psk-file", std::string("tcp-fast-open ") + flag + "; version 4; psk-file"));
-        if (!fast || fast->snell_outbounds[0].config.tcp_fast_open != (std::string_view(flag) == "#true")) return 1;
-    }
-    for (auto field : {"tcp-fast-open 1", "tcp-fast-open #true; tcp-fast-open #false", "tcp-fast-open #true; detour \"direct\""})
-        if (config::parse_kdl(replace(grouped_snell, "version 4; psk-file", std::string(field) + "; version 4; psk-file"))) return 1;
-    if (snell_groups->snell_outbounds[0].config.reuse) return 1;
-    for (auto flag : {"#true", "#false"}) {
-        auto value = config::parse_kdl(replace(grouped_snell, "version 4; psk-file", std::string("reuse ") + flag + "; version 4; psk-file"));
-        if (!value || value->snell_outbounds[0].config.reuse != (std::string_view(flag) == "#true")) return 1;
-    }
-    for (auto field : {"reuse 1", "reuse #true; reuse #false"})
-        if (config::parse_kdl(replace(grouped_snell, "version 4; psk-file", std::string(field) + "; version 4; psk-file"))) return 1;
-    auto snell_obfs = replace(grouped_snell, "version 4; psk-file", R"(obfs "http"; obfs-host "edge.example"; obfs-uri "/path"; version 4; psk-file)");
-    snell_obfs = replace(snell_obfs, "version 5; psk-file", R"(obfs "http"; version 5; psk-file)");
-    auto parsed_snell_obfs = config::parse_kdl(snell_obfs);
-    if (!parsed_snell_obfs || parsed_snell_obfs->inbounds[0].snell->obfs_mode != config::SnellObfsMode::http ||
-        parsed_snell_obfs->snell_outbounds[0].config.obfs_mode != config::SnellObfsMode::http ||
-        parsed_snell_obfs->snell_outbounds[0].config.obfs_host != "edge.example" || parsed_snell_obfs->snell_outbounds[0].config.obfs_uri != "/path") return 1;
-    // Snell v4/v5 accept obfs-mode "tls"; Snell v6 accepts mode "default"|"unshaped"|"unsafe-raw" and rejects obfs.
-    auto snell_tls_obfs = replace(grouped_snell, "version 4; psk-file", R"(obfs-mode "tls"; obfs-host "cdn.example"; version 4; psk-file)");
-    snell_tls_obfs = replace(snell_tls_obfs, "version 5; psk-file", R"(obfs-mode "tls"; version 5; psk-file)");
-    auto parsed_snell_tls = config::parse_kdl(snell_tls_obfs);
-    if (!parsed_snell_tls || parsed_snell_tls->inbounds[0].snell->obfs_mode != config::SnellObfsMode::tls ||
-        parsed_snell_tls->snell_outbounds[0].config.obfs_mode != config::SnellObfsMode::tls) return 1;
-    auto snell_v6 = replace(grouped_snell, "version 4; psk-file", R"(version 6; mode "unshaped"; user-file "/tmp/user"; psk-file)");
-    snell_v6 = replace(snell_v6, "version 5; psk-file", R"(version 6; mode "unsafe-raw"; users { user "u1" user-file="/tmp/p1"; }; psk-file)");
-    auto parsed_v6 = config::parse_kdl(snell_v6);
-    if (!parsed_v6 || parsed_v6->snell_outbounds[0].config.version != 6 ||
-        parsed_v6->snell_outbounds[0].config.mode != config::SnellV6Mode::unshaped ||
-        parsed_v6->inbounds[0].snell->version != 6 ||
-        parsed_v6->inbounds[0].snell->mode != config::SnellV6Mode::unsafe_raw ||
-        parsed_v6->inbounds[0].snell->users.size() != 1) return 1;
-    for (auto field : {R"(obfs "quic")", R"(obfs "http"; obfs "http")", R"(obfs-host "edge.example")",
-                       R"(obfs "http"; obfs-host "bad host")", R"(obfs "http"; obfs-uri "relative")",
-                       R"(version 6; obfs "http")", R"(mode "unshaped")"})
-        if (config::parse_kdl(replace(grouped_snell, "version 4; psk-file", std::string(field) + "; psk-file"))) return 1;
-    if (config::parse_kdl(replace(grouped_snell, "version 5; psk-file", R"(obfs "tls"; version 6; psk-file)"))) return 1;
-
+    if (test_snell_configuration(complete, add_inbound)) return 1;
     auto config = config::parse_kdl(complete);
     auto direct_timeout = replace(complete, "outbound \"direct\" type=\"direct\"", "outbound \"direct\" type=\"direct\" { connect-timeout-ms 12500; }");
     auto parsed_direct_timeout = config::parse_kdl(direct_timeout);
@@ -114,43 +56,7 @@ routing { final "edge"; }
     for (auto host : {"::1%lo", "[::1]", "not-an-ip", "256.0.0.1"})
         if (config::parse_kdl(replace(complete, "127.0.0.1", host))) return 1;
 
-    auto ss = add_outbound(complete, "    outbound \"ss\" type=\"shadowsocks\" { server host=\"127.0.0.1\" port=8388; method \"2022-blake3-aes-128-gcm\"; key-file \"/secret\"; }\n");
-    ss = replace(ss, "final \"direct\"", "final \"ss\"");
-    auto parsed_ss = config::parse_kdl(ss);
-    if (!parsed_ss || parsed_ss->shadowsocks_outbounds.size() != 1 || parsed_ss->default_outbound != 2 ||
-        parsed_ss->shadowsocks_outbounds[0].config.key_file != "/secret" ||
-        parsed_ss->shadowsocks_outbounds[0].config.connect_timeout_ms != 10000) return 1;
-    for (auto flag : {"#true", "#false"}) {
-        auto fast = config::parse_kdl(replace(ss, "key-file \"/secret\"", std::string("key-file \"/secret\"; tcp-fast-open ") + flag));
-        if (!fast || fast->shadowsocks_outbounds[0].config.tcp_fast_open != (std::string_view(flag) == "#true")) return 1;
-    }
-    for (auto field : {"tcp-fast-open 1", "tcp-fast-open #true; tcp-fast-open #false", "tcp-fast-open #true; detour \"direct\""})
-        if (config::parse_kdl(replace(ss, "key-file \"/secret\"", std::string("key-file \"/secret\"; ") + field))) return 1;
-    auto ss_timeout = replace(ss, "key-file \"/secret\"", "key-file \"/secret\"; connect-timeout-ms 12500");
-    auto parsed_ss_timeout = config::parse_kdl(ss_timeout);
-    if (!parsed_ss_timeout || parsed_ss_timeout->shadowsocks_outbounds[0].config.connect_timeout_ms != 12500) return 1;
-    for (auto value : {"0", "3600001", "-1", "\"500\"", "500; connect-timeout-ms 500"})
-        if (config::parse_kdl(replace(ss_timeout, "12500", value))) return 1;
-    for (auto bad : {replace(ss, "key-file \"/secret\"", "key-file \"relative\""),
-                     replace(ss, "2022-blake3-aes-128-gcm", "aes-128-gcm"),
-                     replace(ss, "outbound \"ss\"", "outbound \"direct\""),
-                     replace(ss, "final \"ss\"", "final \"direct\"")})
-        if (config::parse_kdl(bad)) return 1;
-    auto ss_uot = replace(ss, "key-file \"/secret\"", "key-file \"/secret\"; udp-over-tcp \"v2\"");
-    auto parsed_uot = config::parse_kdl(ss_uot);
-    if (!parsed_uot || !parsed_uot->shadowsocks_outbounds[0].config.udp_over_tcp || parsed_ss->shadowsocks_outbounds[0].config.udp_over_tcp ||
-        config::parse_kdl(replace(ss_uot, "udp-over-tcp \"v2\"", "udp-over-tcp \"v1\"")) ||
-        config::parse_kdl(replace(ss_uot, "udp-over-tcp \"v2\"", "udp-over-tcp \"v2\"; udp-over-tcp \"v2\""))) return 1;
-    auto ss_boot = replace(ss, "server host=\"127.0.0.1\"", "domain-resolver \"boot\"; server host=\"edge.test\"");
-    ss_boot = "dns { servers { server \"boot\" type=\"udp\" host=\"127.0.0.1\"; }; }\n" + ss_boot;
-    auto ss_boot_uot = config::parse_kdl(replace(ss_boot, "key-file \"/secret\"", "key-file \"/secret\"; udp-over-tcp \"v2\""));
-    if (!ss_boot_uot || !ss_boot_uot->shadowsocks_outbounds[0].config.udp_over_tcp || ss_boot_uot->shadowsocks_outbounds[0].config.bootstrap_index != 0) return 1;
-    auto parsed_ss_boot = config::parse_kdl(ss_boot);
-    if (!parsed_ss_boot || parsed_ss_boot->shadowsocks_outbounds[0].config.bootstrap_index != 0 ||
-        config::parse_kdl(replace(ss_boot, "domain-resolver \"boot\"", "domain-resolver \"missing\"")) ||
-        config::parse_kdl(replace(ss_boot, "domain-resolver", "bootstrap-resolver")) ||
-        config::parse_kdl(replace(ss_boot, "edge.test", "127.0.0.1")) ||
-        config::parse_kdl(replace(ss_boot, "domain-resolver \"boot\";", "domain-resolver \"boot\"; domain-resolver \"boot\";"))) return 1;
+    if (test_keyed_outbound(complete, add_outbound)) return 1;
 
     if (!config || config->inbounds.empty() || config->inbounds[0].port != 1080 || !config->ordered_tcp || config->ordered_tcp->rules.empty() ||
         config->ordered_tcp->rules[0].set_index != 0 || config->route_sets.empty() || config->route_sets[0].file.path != "rules/blocked.kdl" ||
@@ -186,22 +92,7 @@ routing { final "edge"; }
     auto typed = replace(complete, "inbound \"local\" type=\"socks5\"", "socks5 \"local\"");
     typed = replace(typed, "outbound \"direct\" type=\"direct\"", "direct \"direct\"");
     typed = replace(typed, "outbound \"reject\" type=\"block\"", "block \"reject\"");
-    auto ss_in = replace(typed, R"(socks5 "local" {
-        listen host="127.0.0.1" port=1080
-        authentication "none"
-    })", R"(shadowsocks "local" {
-        listen host="127.0.0.1" port=1080
-        method "2022-blake3-aes-128-gcm"
-        key-file "/secret"
-    })");
-    auto ss_in_config = config::parse_kdl(ss_in);
-    if (!ss_in_config || ss_in_config->inbounds[0].type != config::Inbound::shadowsocks ||
-        !ss_in_config->inbounds[0].shadowsocks || ss_in_config->inbounds[0].shadowsocks->key_file != "/secret") return 1;
-    for (auto bad : {replace(ss_in, "key-file \"/secret\"", "key-file \"relative\""),
-                     replace(ss_in, "2022-blake3-aes-128-gcm", "aes-128-gcm"),
-                     replace(ss_in, "key-file \"/secret\"", "key-file \"/secret\"; key-file \"/secret\""),
-                     replace(ss_in, "key-file \"/secret\"", "authentication \"none\"; key-file \"/secret\"")})
-        if (config::parse_kdl(bad)) return 1;
+    if (test_keyed_inbound(typed)) return 1;
     auto new_style = config::parse_kdl("dns { servers { local \"system\"; udp \"up\" host=\"127.0.0.1\"; }; rules { - domain=\"example.test\" to=\"up\"; }; }\n" + typed);
     if (!new_style || new_style->inbounds.size() != 1 || !new_style->dns || new_style->dns->rules.size() != 1 ||
         new_style->dns->rules[0].server != 1) return 1;

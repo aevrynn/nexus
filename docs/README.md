@@ -12,7 +12,7 @@
 | 选路与解析 | [DNS、FakeIP 与路由](configuration/dns-and-routing.md) · [规则集与格式转换](configuration/rule-sets.md) |
 | 配置服务 | [服务、日志与状态](configuration/services.md) · [Linux 服务部署](operations/linux-service.md) · [安装、升级和回退](../packaging/README.md#安装升级和回退) |
 | 接入控制面 | [HTTP API](reference/control-api.md) · [事件流、WebSocket 与指标](reference/control-api-streams.md) · [本地 IPC](reference/ipc.md) |
-| 开发插件 | [协议插件 API](reference/protocol-plugins.md) · [分批实施计划](planning/plugin-roadmap.md) |
+| 开发插件 | [插件声明](../plugins/plugins.toml) · [随包协议模块](../packaging/README.md#随包协议模块) · [协议插件 API](reference/protocol-plugins.md) · [插件与宿主边界](decisions/0010-protocol-plugin-boundary.md) · [模块迁移与验证](planning/plugin-roadmap.md) |
 
 ## 构建和验证
 
@@ -46,4 +46,4 @@
 - [0003 错误处理](decisions/0003-cpp-error-handling.md) · [0004 现代 C++](decisions/0004-modern-cpp.md)
 - [0005 HTTP 栈](decisions/0005-http-stack.md) · [0006 规则集格式](decisions/0006-rule-set-formats.md)
 - [0007 BoringSSL 与 kTLS](decisions/0007-boringssl-libcrypto-and-ktls.md) · [0008 协议选择](decisions/0008-protocol-priorities-and-vmess-deprecation.md)
-- [0009 转发内核与管理工具的职责边界](decisions/0009-forwarding-core.md)
+- [0009 转发内核与管理工具的职责边界](decisions/0009-forwarding-core.md) · [0010 协议插件与宿主能力](decisions/0010-protocol-plugin-boundary.md)

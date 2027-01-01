@@ -126,19 +126,20 @@ write_info_plist() {
 EOF
 }
 
+# Only C headers belong to Swift's Clang module. C++ consumers compile the
+# adjacent named module sources with their target toolchain.
+HEADERS=("$HEADER" "$ROOT"/include/nexus/protocol_*.h)
+SDK_FILES=("${HEADERS[@]}" "$ROOT"/include/nexus/protocol_*.hpp "$ROOT"/include/nexus/*.cppm)
 write_modulemap() {
-    cat > "$1" <<'EOF'
-framework module NexusCoreC {
-    header "core_c_api.h"
-    header "protocol_plugin.h"
-    header "protocol_buffer.h"
-    header "protocol_datagram.h"
-    header "protocol_mux.h"
-    header "protocol_filter.h"
-    header "protocol_runtime.h"
-    export *
-}
-EOF
+    local header
+    {
+        echo 'framework module NexusCoreC {'
+        for header in "${HEADERS[@]}"; do
+            printf '    header "%s"\n' "${header##*/}"
+        done
+        echo '    export *'
+        echo '}'
+    } > "$1"
 }
 
 STAGE="$OUT_DIR/stage"
@@ -151,7 +152,7 @@ mkdir -p "$MACOS_FW/Versions/A/Headers" "$MACOS_FW/Versions/A/Modules" "$MACOS_F
 cp "$MACOS_DYLIB" "$MACOS_FW/Versions/A/NexusCoreC"
 chmod 755 "$MACOS_FW/Versions/A/NexusCoreC"
 install_name_tool -id "@rpath/NexusCoreC.framework/Versions/A/NexusCoreC" "$MACOS_FW/Versions/A/NexusCoreC"
-cp "$HEADER" "$ROOT"/include/nexus/protocol_{plugin,buffer,datagram,runtime}.h "$MACOS_FW/Versions/A/Headers/"
+cp "${SDK_FILES[@]}" "$MACOS_FW/Versions/A/Headers/"
 write_modulemap "$MACOS_FW/Versions/A/Modules/module.modulemap"
 write_info_plist "$MACOS_FW/Versions/A/Resources/Info.plist" "LSMinimumSystemVersion" "14.0" "MacOSX"
 ln -s A "$MACOS_FW/Versions/Current"
@@ -165,7 +166,7 @@ mkdir -p "$IOS_FW/Headers" "$IOS_FW/Modules"
 cp "$IOS_DYLIB" "$IOS_FW/NexusCoreC"
 chmod 755 "$IOS_FW/NexusCoreC"
 install_name_tool -id "@rpath/NexusCoreC.framework/NexusCoreC" "$IOS_FW/NexusCoreC"
-cp "$HEADER" "$ROOT"/include/nexus/protocol_{plugin,buffer,datagram,runtime}.h "$IOS_FW/Headers/"
+cp "${SDK_FILES[@]}" "$IOS_FW/Headers/"
 write_modulemap "$IOS_FW/Modules/module.modulemap"
 write_info_plist "$IOS_FW/Info.plist" "MinimumOSVersion" "17.0" "iPhoneOS"
 

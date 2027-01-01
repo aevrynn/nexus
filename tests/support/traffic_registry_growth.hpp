@@ -20,5 +20,17 @@ namespace {
         require(registry.find_connection(first_id).has_value(), "stable traffic ID after compaction");
         for (std::size_t i=0; i<burst.size(); i+=2) registry.remove(*burst[i]);
         require(!registry.totals_snapshot().active_sessions, "all growth slots returned");
+
+        int notifications=0, signals=0;
+        auto wake=[](void* context) noexcept { ++*static_cast<int*>(context); };
+        registry.set_close_wake(&notifications,wake);
+        for (auto& item : burst) {
+            item=registry.add({.can_close=true}, {&signals, wake});
+            require(item!=nullptr, "repopulate registry");
+        }
+        require(registry.close_all_sessions()==burst.size() && notifications==1 && signals==1025,
+                "one registry wake and every individual owner notified");
+        for (auto* item : burst) registry.remove(*item);
+        require(!registry.close_all_sessions() && notifications==1, "empty registry has no pending close");
     }
 }

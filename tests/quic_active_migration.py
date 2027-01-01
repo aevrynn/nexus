@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import asyncio
 import http.client
+import os
+import socket
 import pathlib
 import random
 import sys
 import tempfile
 
-from quic_loopback import echo, generate_self_signed, quic_pair, socks5_connect, wait_udp
+from quic_loopback import echo, generate_self_signed, list_process_udp_ports, quic_pair, socks5_connect, wait_udp
 
 
 def trigger_network_change(ctrl_port: int, token: str) -> None:
@@ -58,6 +60,73 @@ async def verify_protocol(binary: pathlib.Path, root: pathlib.Path, cert: pathli
             await writer.wait_closed()
         path = " -> ".join(str(sorted(value)) for value in ports)
         print(f"PASS: {proto} preserved the live stream across 2 handoffs (UDP ports: {path})")
+
+
+def next_protection(server):
+    control, _ = server.accept()
+    try:
+        control.settimeout(2)
+        data, fds, flags, _ = socket.recv_fds(control, 1, 1)
+        try:
+            assert data == b"\x01" and len(fds) == 1 and not flags & socket.MSG_CTRUNC
+            with socket.socket(fileno=os.dup(fds[0])) as candidate:
+                assert candidate.type == socket.SOCK_DGRAM
+                return control, candidate.getsockname()[1]
+        finally:
+            for fd in fds:
+                os.close(fd)
+    except BaseException:
+        control.close()
+        raise
+
+
+async def verify_protected_handoff(binary, root, cert, key, echo_port, proto):
+    path = root / f"{proto}.sock"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+        server.bind(str(path))
+        server.listen(4)
+        server.settimeout(3)
+        async with quic_pair(binary, root, cert, key, proto, protect_path=path) as state:
+            client, _, socks_port, ctrl_port, token = state
+            reader, writer = await asyncio.open_connection("127.0.0.1", socks_port)
+            connect = asyncio.create_task(socks5_connect(reader, writer, echo_port))
+
+            async def round_trip(message):
+                writer.write(message)
+                await writer.drain()
+                assert await asyncio.wait_for(reader.readexactly(len(message)), 3) == message
+
+            try:
+                initial, first_port = await asyncio.to_thread(next_protection, server)
+                with initial:
+                    initial.sendall(b"\0")
+                await asyncio.wait_for(connect, 5)
+                await round_trip(b"before migration")
+                assert first_port in list_process_udp_ports(client)
+                # A second change while the bridge is still deciding revokes
+                # the first attempt. Its candidate must never become active.
+                await asyncio.to_thread(trigger_network_change, ctrl_port, token)
+                stale, _ = await asyncio.to_thread(next_protection, server)
+                with stale:
+                    await round_trip(b"old path still carries traffic")
+                    await asyncio.to_thread(trigger_network_change, ctrl_port, token)
+                    current, next_port = await asyncio.to_thread(next_protection, server)
+                    with current:
+                        assert await asyncio.to_thread(stale.recv, 1) == b""
+                        assert next_port != first_port and first_port in list_process_udp_ports(client)
+                        current.sendall(b"\0")
+                async with asyncio.timeout(4):
+                    while first_port in list_process_udp_ports(client):
+                        await asyncio.sleep(0.01)
+                assert next_port in list_process_udp_ports(client)
+                await round_trip(b"after protected handoff" * 128)
+            finally:
+                if not connect.done():
+                    connect.cancel()
+                await asyncio.gather(connect, return_exceptions=True)
+                writer.close()
+                await writer.wait_closed()
+        print(f"PASS: {proto} protected migration discarded the stale candidate and kept the stream open")
 
 
 class BurstLoss(asyncio.DatagramProtocol):
@@ -124,6 +193,7 @@ async def main() -> int:
             echo_port = server.sockets[0].getsockname()[1]
             for proto in ("hysteria2", "tuic"):
                 await verify_protocol(binary, root, cert, key, echo_port, proto)
+                await verify_protected_handoff(binary, root, cert, key, echo_port, proto)
                 await verify_burst_loss(binary, root, cert, key, echo_port, proto)
     return 0
 

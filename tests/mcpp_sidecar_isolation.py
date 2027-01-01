@@ -54,12 +54,10 @@ def resolve_features(features: str) -> dict[str, dict]:
 
 def check_sidecar_features() -> None:
     for profile, required, expected_forbidden in (
-        ("runtime-only", {"runtime-only"}, {"client-only", "management", "split-tools"}),
-        ("split-tools", {"split-tools", "management"}, {"client-only", "runtime-only"}),
+        ("runtime-only", {"runtime-only"}, {"management", "split-tools"}),
+        ("split-tools", {"split-tools", "management"}, {"runtime-only"}),
         ("profile-sidecar", REQUIRED_SIDECAR, FORBIDDEN_SIDECAR),
         ("profile-embedded", REQUIRED_EMBEDDED, FORBIDDEN_EMBEDDED),
-        ("profile-android", {"client-only", "runtime-only", "control-http-json", "metrics-openmetrics", "trojan-client", "naive-client"},
-         {"ktls", "io-uring", "control-http", "trojan", "naive", "masque-ip-server", "management", "split-tools"}),
     ):
         root_pkg = resolve_features(profile)["nexus"]
         by_name = {item["name"]: item for item in root_pkg["features"]["list"]}
@@ -84,10 +82,10 @@ def check_sidecar_features() -> None:
             raise SystemExit(f"{profile} isolation failed: missing={missing}, leaked={leaked}")
 
     for consumer, expected_features in (
-        ("mcpp/android-arm64/mcpp.toml", {"profile-android", "android-sidecar"}),
+        ("mcpp/android-arm64/mcpp.toml", {"profile-sidecar", "openvpn", "openconnect", "runtime-only", "android-sidecar", "protocol-modules"}),
         ("mcpp/darwin-arm64/mcpp.toml", {"profile-sidecar", "management"}),
-        ("mcpp/windows-x64/mcpp.toml", {"profile-sidecar", "management"}),
-        ("mcpp/ios-arm64/mcpp.toml", {"profile-embedded", "management"}),
+        ("mcpp/windows-x64/mcpp.toml", {"profile-sidecar", "management", "protocol-modules"}),
+        ("mcpp/ios-arm64/mcpp.toml", {"profile-embedded", "management", "tun-inbound"}),
         ("mcpp/linux-glibc/mcpp.toml", set()),
     ):
         data = tomllib.loads((ROOT / consumer).read_text(encoding="utf-8"))
@@ -98,11 +96,12 @@ def check_sidecar_features() -> None:
             features = set()
             for feature in expected_features:
                 features.update(profile_closure(root_pkg, feature))
-            required = ({"ss2022-client", "vless-client", "hy2-client", "tuic-client", "dns-fakeip"}
-                        if "android" in consumer else REQUIRED_EMBEDDED)
-            if "protocol-modules" in features or not required <= features:
-                raise SystemExit(f"{consumer}: invalid built-in protocols, missing {sorted(required - features)}")
-        entry = "nxp" if consumer == "mcpp/android-arm64/mcpp.toml" else "nxd"
+            android = "android" in consumer
+            required = REQUIRED_SIDECAR | {"runtime-only", "protocol-modules"} if android else REQUIRED_EMBEDDED
+            required = required | {"tun-inbound"}
+            if ("protocol-modules" in features) != android or not required <= features:
+                raise SystemExit(f"{consumer}: invalid protocol capabilities, missing {sorted(required - features)}")
+        entry = "nxd"
         if consumer != "mcpp/ios-arm64/mcpp.toml" and data["targets"][entry]["main"] != {"from": "nexus/nexus-cli"}:
             raise SystemExit(f"{consumer} must build nxd from the nexus-cli entry")
 
@@ -244,7 +243,7 @@ def check_subproject_opt_profiles() -> None:
 
     linux_release = {
         "opt": 3, "lto": True, "strip": True, "ndebug": True, "trim_paths": True,
-        "ldflags": ["-Wl,--lto-O3", "-Wl,--lto-CGO3"],
+        "ldflags": ["-Wl,--lto-O3", "-Wl,--lto-CGO3", "-Wl,-z,pack-relative-relocs"],
     }
     pgo_targets = {"android-arm64", "darwin-arm64", "windows-x64"}
     for manifest, profile in profiles.items():
@@ -269,8 +268,6 @@ def check_assignable_defines() -> None:
         "net-core NEXUS_SNIFF_INLINE_BYTES = 2048u",
         "net-core NEXUS_STREAM_RELAY_LARGE_BYTES = 131072u",
         "net-core NEXUS_STREAM_RELAY_POOL_CAP = 4u",
-        "protocols NEXUS_SS2022_POOL_BUF_BYTES = 131072u",
-        "protocols NEXUS_SS2022_POOL_CAP = 16u",
         "relay-runtime NEXUS_RELAY_DIRECT_BUF_BYTES = 131072u",
         "relay-runtime NEXUS_RELAY_DIRECT_POOL_CAP = 32u",
     )
@@ -279,7 +276,6 @@ def check_assignable_defines() -> None:
             raise SystemExit(f"mcpp why defines missing expected entry: {snippet!r}")
     ios_targets = (
         ("src/net/core/mcpp.toml", {"NEXUS_SNIFF_INLINE_BYTES": 1024, "NEXUS_STREAM_RELAY_LARGE_BYTES": 32768, "NEXUS_STREAM_RELAY_POOL_CAP": 2}),
-        ("src/protocols/mcpp.toml", {"NEXUS_SS2022_POOL_BUF_BYTES": 32768, "NEXUS_SS2022_POOL_CAP": 4}),
         ("src/relay/mcpp.toml", {"NEXUS_RELAY_DIRECT_BUF_BYTES": 32768, "NEXUS_RELAY_DIRECT_POOL_CAP": 4}),
     )
     for manifest, expected_ios in ios_targets:
@@ -289,7 +285,7 @@ def check_assignable_defines() -> None:
             actual = ios_defs.get(macro, {}).get("default")
             if actual != expected_val:
                 raise SystemExit(f"{manifest}: iOS target default for {macro} expected {expected_val}, got {actual!r}")
-    print("assignable [defines.<MACRO>] & iOS target defaults ok (7 core macros)")
+    print(f"assignable [defines.<MACRO>] & iOS target defaults ok ({len(expected_lines)} core macros)")
 
 
 def check_layer2_proxy_isolation() -> None:

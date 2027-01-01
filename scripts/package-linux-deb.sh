@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Builds separate Linux Debian packages:
 #   1. nexus_<ver>-<rel>_<arch>.deb         (standalone glibc core + systemd units + completions)
-#   2. nexus-tools_<ver>-<rel>_<arch>.deb (optional management commands + completions)
+#   2. nexus-tools_<ver>-<rel>_<arch>.deb (management commands + private modules + completions)
 #   3. nexus-desktop_<ver>-<rel>_<arch>.deb (Slint GUI + private /usr/lib/nexus-desktop/nxd, NO systemd)
 #
 # Uses dpkg-deb when available, falling back automatically to packaging/deb/build_deb.py
@@ -11,10 +11,10 @@ set -euo pipefail
 #
 # Usage:
 #   ./scripts/package-linux-deb.sh \
-#     --core-bin <nxd> [--tools-bin <nxc>] \
-#     --desktop-bin <nxui> \
+#     [--core-bin <nxd>] [--tools-bin <nxc>] \
+#     [--desktop-bin <nxui>] \
 #     [--slint-lib <libslint_cpp.so>] \
-#     [--version 0.1.0] [--release 1] [--arch amd64] [--out-dir dist/deb] [--only both|core|desktop]
+#     [--version 0.1.0] [--release 1] [--arch amd64] [--out-dir dist/deb] [--only both|core|tools|desktop]
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CORE_BIN=""
@@ -45,7 +45,7 @@ while [ "$#" -gt 0 ]; do
         --arch=*) ARCH="${1#*=}"; shift ;;
         --out-dir) OUT_DIR="${2:?--out-dir requires a path}"; shift 2 ;;
         --out-dir=*) OUT_DIR="${1#*=}"; shift ;;
-        --only) ONLY="${2:?--only requires both|core|desktop}"; shift 2 ;;
+        --only) ONLY="${2:?--only requires both|core|tools|desktop}"; shift 2 ;;
         --only=*) ONLY="${1#*=}"; shift ;;
         -h|--help)
             sed -n '4,18p' "$0" | sed 's/^# \{0,1\}//'
@@ -62,7 +62,8 @@ case "$ARCH" in
 esac
 case "$ONLY" in
     both|core|desktop) ;;
-    *) echo "error: --only must be both, core, or desktop" >&2; exit 2 ;;
+    tools) [ -n "$TOOLS_BIN" ] || { echo "error: --tools-bin required" >&2; exit 2; } ;;
+    *) echo "error: --only must be both, core, tools, or desktop" >&2; exit 2 ;;
 esac
 
 # Strip leading v if tagged (e.g. v0.1.0 -> 0.1.0)
@@ -160,13 +161,7 @@ if [ "$ONLY" = "both" ] || [ "$ONLY" = "core" ]; then
     mkdir -p "$CSTAGE/DEBIAN"
     install -Dm0755 "$CORE_BIN" "$CSTAGE/usr/bin/nxd"
     install_linux_modules "$CORE_BIN" nxd "$CSTAGE/usr/lib/nexus"
-    install -Dm0644 "$ROOT/include/nexus/core_c_api.h" "$CSTAGE/usr/include/nexus/core_c_api.h"
-    install -Dm0644 "$ROOT/include/nexus/protocol_plugin.h" "$CSTAGE/usr/include/nexus/protocol_plugin.h"
-    install -Dm0644 "$ROOT/include/nexus/protocol_buffer.h" "$CSTAGE/usr/include/nexus/protocol_buffer.h"
-    install -Dm0644 "$ROOT/include/nexus/protocol_datagram.h" "$CSTAGE/usr/include/nexus/protocol_datagram.h"
-    install -Dm0644 "$ROOT/include/nexus/protocol_mux.h" "$CSTAGE/usr/include/nexus/protocol_mux.h"
-    install -Dm0644 "$ROOT/include/nexus/protocol_filter.h" "$CSTAGE/usr/include/nexus/protocol_filter.h"
-    install -Dm0644 "$ROOT/include/nexus/protocol_runtime.h" "$CSTAGE/usr/include/nexus/protocol_runtime.h"
+    install_linux_plugin_sdk "$CSTAGE/usr/include/nexus"
     install -Dm0644 "$ROOT/packaging/systemd/nxd.service" "$CSTAGE/usr/lib/systemd/system/nxd.service"
     install -Dm0644 "$ROOT/packaging/systemd/nxd@.service" "$CSTAGE/usr/lib/systemd/system/nxd@.service"
     install -Dm0644 "$ROOT/packaging/systemd/nexus-sysusers.conf" "$CSTAGE/usr/lib/sysusers.d/nexus.conf"
@@ -191,7 +186,7 @@ Suggests: systemd, nexus-tools
 Description: Nexus C++26 modular network proxy core
  Standalone glibc + O3 Full LTO network proxy core with automatic
  Linux io_uring to epoll runtime fallback, hardened systemd service units,
- C ABI and protocol plugin headers, and shell completions.
+ the protocol plugin SDK, and shell completions.
 EOF
     write_unit_hooks "$CSTAGE" nexus
 
@@ -205,6 +200,7 @@ if [ -n "$TOOLS_BIN" ]; then
     TSTAGE="$STAGE/nexus-tools"
     mkdir -p "$TSTAGE/DEBIAN"
     install -Dm0755 "$TOOLS_BIN" "$TSTAGE/usr/bin/nxc"
+    install_linux_modules "$TOOLS_BIN" nxc "$TSTAGE/usr/lib/nexus-tools"
     install -Dm0644 "$ROOT/packaging/systemd/nxc-acme.service" "$TSTAGE/usr/lib/systemd/system/nxc-acme.service"
     bash "$ROOT/packaging/completions/install-linux.sh" nxc "$TSTAGE/usr/share"
     install -Dm0644 "$ROOT/packaging/README.md" "$TSTAGE/usr/share/doc/nexus-tools/README.md"

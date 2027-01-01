@@ -447,12 +447,10 @@ namespace {
         ops.finish_reload(ReloadOutcome{.ok = true});
         require(!ops.reload_status().restart_required && ops.reload_status().restart_reasons.empty(),
             "successful reload clears restart_required");
-        config::Config sn_r{}, sn_c{};
-        sn_r.inbounds.push_back(config::InboundConfig{.name = "sn", .port = 8388, .type = config::Inbound::snell,
-            .snell = config::SnellInbound{.psk_file = "/tmp/sn.psk", .replay_cache_capacity = 65536}});
-        sn_c = sn_r; sn_c.inbounds[0].snell->replay_cache_capacity = 131072;
-        require(std::ranges::contains(cli::run_detail::classify_reload_restart_reasons(sn_r, sn_c, true, false, false),
-            std::string("listeners")), "Snell replay cap change flags listeners restart");
+        auto policy_reasons = cli::run_detail::classify_reload_restart_reasons({}, {}, true, false, false,
+            "inbound: replay-cache-capacity shared credential policy mismatch, restart required");
+        require(std::ranges::contains(policy_reasons, std::string("listeners")),
+                "plugin replay policy conflict flags listener restart");
     }
 
     auto test_171f_async_socket_uid_lookup() -> void {

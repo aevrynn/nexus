@@ -9,7 +9,7 @@ export namespace packet {
     };
 
     enum class StubTunError { unsupported };
-    using PlatformTunFailure = StubTunError;
+    using PlatformTunFailure = std::variant<StubTunError, std::error_code>;
 
     struct PlatformTun {
         [[nodiscard]] auto name() const noexcept -> std::string_view { return {}; }

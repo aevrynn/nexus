@@ -21,7 +21,7 @@ MANIFEST_HEADER = '''[package]
 name = "{name}"
 version = "0.1.0"
 standard = "c++26"
-mcpp = ">=2026.12.29.2"
+mcpp = ">=2026.12.31.1"
 
 [toolchain]
 default = "llvm@23.1.6"
@@ -58,6 +58,8 @@ def objects(build: Path, sources: list[Path]) -> dict[Path, Path]:
         source = (directory / source).resolve()
         if source not in wanted:
             continue
+        if ("-DNEXUS_TEST_LAYOUT" in row["arguments"]) != (source.name == "layout.cppm"):
+            raise RuntimeError(f"source_cxxflag reached the wrong source: {source}")
         if source in found:
             raise RuntimeError(f"multiple compile commands for {source}")
         output = Path(row["output"])
@@ -95,6 +97,12 @@ sources = ["layout.cppm", "model.cppm", "model.cpp"]
 
 [targets.model]
 kind = "lib"
+''')
+        (library / "build.mcpp").write_text('''import mcpp;
+int main() {
+    mcpp::source_cxxflag("layout.cppm", "-DNEXUS_TEST_LAYOUT");
+    return 0;
+}
 ''')
         (consumer / "mcpp.toml").write_text(MANIFEST_HEADER.format(name="incremental-client") + '''
 [dependencies]

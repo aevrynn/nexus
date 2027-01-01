@@ -52,6 +52,22 @@ export namespace socks5 {
             if (record) record(owner,upstream,size,outbound);
         }
     };
+    // Synchronous delivery never allocates a coroutine. Only a new protected
+    // socket has a pending task; the caller retains the admitted packet.
+    struct UdpRouteSend {
+        using Result=std::expected<void,UdpDirectError>;
+        Result result{};
+        std::optional<capy::task<Result>> pending{};
+        UdpRouteSend() = default;
+        UdpRouteSend(Result value) : result(std::move(value)) {}
+        UdpRouteSend(std::unexpected<UdpDirectError> error) : result(std::move(error)) {}
+        UdpRouteSend(capy::task<Result> task) : pending(std::move(task)) {}
+        auto await_ready() const noexcept -> bool { return !pending || pending->await_ready(); }
+        auto await_suspend(std::coroutine_handle<> next,capy::await_context const* ctx) {
+            return pending->await_suspend(next,ctx);
+        }
+        auto await_resume() -> Result { return pending ? pending->await_resume() : std::move(result); }
+    };
     // Single-owner driver. The policy and association outlive it.
     // Domain resolution is opt-in. The caller must drive step, enforce timeouts,
     // complete or discard a pending domain, and close it with the TCP session.
@@ -83,6 +99,11 @@ export namespace socks5 {
             std::chrono::steady_clock::time_point touched;
         };
         std::vector<AliasRelay> aliases_;
+        UdpSocket* pending_alias_=nullptr;
+        auto send_protected(corosio::io_context&,bool const& session_closed,UdpSelection,
+            std::span<std::uint8_t const>,std::optional<AliasRelay> alias={})
+            -> capy::task<UdpRouteSend::Result>;
+        auto delivered(UdpSelection const&,std::size_t) -> void;
         std::size_t next_alias_ = 0;
         bool alias_turn_ = false;
         platform::SocketBinding const* binding_;
@@ -102,7 +123,7 @@ export namespace socks5 {
         auto queue_reply(UdpDatagram const&,std::size_t outbound=0) -> std::expected<UdpReplyStatus,UdpDirectError>;
         auto promote_parked() -> void;
         auto read_lookahead(UdpIngressStep&) -> std::expected<void,UdpDirectError>;
-        std::optional<UdpSelection> tunnel_;
+        std::optional<UdpSelection> tunnel_,protected_route_;
         std::optional<UdpTunnelAlias> tunnel_alias_;
         // Wire length is always nonzero, including a header-only datagram.
         // Retain capacity between deliveries, and release it on close.
@@ -186,13 +207,15 @@ export namespace socks5 {
         }
         [[nodiscard]] auto lookahead_route(std::size_t) const noexcept -> std::optional<UdpRouteLookahead>;
         [[nodiscard]] auto remember_lookahead_sniff(std::size_t,std::optional<std::string>,bool matched=false) -> bool;
-        [[nodiscard]] auto send_selected(UdpPeer candidate,std::size_t outbound,std::optional<std::size_t> rule={},
+        [[nodiscard]] auto pending_direct() const noexcept -> bool { return protected_route_.has_value(); }
+        [[nodiscard]] auto send_pending_direct(corosio::io_context&,bool const& session_closed) -> capy::task<bool>;
+        [[nodiscard]] auto send_selected(corosio::io_context&,bool const& session_closed,UdpPeer candidate,std::size_t outbound,std::optional<std::size_t> rule={},
             bool replaced_address=false,std::uint16_t dial_port=0)
-            -> std::expected<void,UdpDirectError>;
-        [[nodiscard]] auto send_alias(UdpDatagram const& domain,UdpPeer target,
+            -> UdpRouteSend;
+        [[nodiscard]] auto send_alias(corosio::io_context&,bool const& session_closed,UdpDatagram const& domain,UdpPeer target,
             std::shared_ptr<void> lease,std::optional<std::size_t> rule={},
             std::optional<std::size_t> predicate={},std::size_t outbound=0,std::uint16_t dial_port=0)
-            -> std::expected<void,UdpDirectError>;
+            -> UdpRouteSend;
         auto discard_route() noexcept -> void;
         [[nodiscard]] auto reply_route(std::span<std::uint8_t const>) -> std::expected<UdpReplyStatus,UdpDirectError>;
         [[nodiscard]] auto replay_deferred() noexcept -> bool;

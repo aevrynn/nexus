@@ -1,6 +1,6 @@
 // Wave 4B/4C cross-worker CLI glue integration tests:
 // (a) Snell v6 multi-user + v4/v5 TLS obfs configured via KDL -> outbound_config / proxy_listener live loopback.
-// (b) EndpointKind::openvpn_server live startup, mTLS + IP forwarding, reload, drain/stop via openvpn_server_cli.
+// (b) IP listener startup, mTLS + IP forwarding, reload, drain and stop.
 // (c) OpenVPN/OpenConnect live DNS lookup via VpnDnsRegistry bridge + collect_active_dns_context + Server DNS rules.
 #include <cstdlib>
 #include <unistd.h>
@@ -8,9 +8,10 @@ import std;
 import capy;
 import corosio;
 import config;
+import glaze;
 import cli.dns_endpoint_transports;
 import cli.dns_transports;
-import cli.openvpn_server;
+import cli.ip_listener;
 import cli.outbounds;
 import cli.proxy_listener;
 import cli.route_files;
@@ -21,6 +22,7 @@ import dns.message;
 import logging.cli;
 import platform.ip_address;
 import relay;
+import relay.plugin;
 import relay.endpoints.vpn_dns_registry;
 import relay.principal_limits;
 #include "dns_edge_case_tests.hpp"
@@ -92,9 +94,9 @@ namespace {
         for (int i = 0; i < max_ticks && !done.load(std::memory_order_acquire); ++i) { ctx.restart(); (void)ctx.run_for(10ms); }
         require(done.load(std::memory_order_acquire), "async test timed out");
     }
-    auto configure_kdl_listener(relay::Server& srv, config::Config const& cfg, std::shared_ptr<relay::SnellReplayRegistry>& replay, relay::PrincipalRegistry& principals) -> void {
+    auto configure_kdl_listener(relay::Server& srv, config::Config const& cfg, relay::plugin::Resources& replay, relay::PrincipalRegistry& principals) -> void {
         auto dns_tr = cli::prepare_dns_transports(cfg); require(dns_tr.has_value(), dns_tr ? "" : "prepare_dns_transports: " + dns_tr.error());
-        route_config::RouteFiles files{}; auto noop = [](std::span<std::uint8_t const>, std::span<relay::ShadowsocksUserKey const>) {};
+        route_config::RouteFiles files{}; auto noop = [](std::unique_ptr<relay::ListenerKeys>) {};
         auto ok = cli::run_detail::configure_listener(srv, cfg, cfg.inbounds[0], *dns_tr, files, replay, noop, principals);
         require(ok.has_value(), ok ? "" : "configure_listener: " + ok.error());
     }
@@ -105,7 +107,7 @@ namespace {
         write_private(bob, "bob-user-secret-02"); write_private(mallory, "mallory-unauthorized");
         auto shared = relay::make_shared_io_context(); require(shared.has_value(), "snell io_context");
         auto& ctx = **shared; io::tcp_acceptor echo_acc(ctx); auto const echo_port = open_tcp_listener(echo_acc);
-        std::shared_ptr<relay::SnellReplayRegistry> replay; relay::PrincipalRegistry principals;
+        relay::plugin::Resources replay; relay::PrincipalRegistry principals;
         auto srv_cfg = config::parse_kdl(std::format(
             "inbounds {{ inbound \"snell-v6-in\" type=\"snell\" {{ listen host=\"127.0.0.1\" port=18443; version 6; mode \"default\"; psk-file \"{}\"; "
             "users {{ user \"alice\" user-file=\"{}\"; user \"bob\" user-file=\"{}\"; }} }} }}\noutbounds {{ outbound \"direct\" type=\"direct\"; }}\nrouting {{ final \"direct\"; }}\n",
@@ -113,7 +115,7 @@ namespace {
         require(srv_cfg.has_value(), srv_cfg ? "" : "parse snell v6 server kdl: " + srv_cfg.error());
         auto snell_srv = relay::Server::create_shared(ctx); require(snell_srv.has_value(), "create snell v6 srv");
         configure_kdl_listener(**snell_srv, *srv_cfg, replay, principals);
-        auto snell_port = (*snell_srv)->start(0, relay::Inbound::snell, 1, false); require(snell_port.has_value(), "start snell v6 srv");
+        auto snell_port = (*snell_srv)->start(0, relay::Inbound::plugin, 1, false); require(snell_port.has_value(), "start snell v6 srv");
         auto make_v6_cli = [&](fs::path const& ufile) {
             auto c = config::parse_kdl(std::format(
                 "inbounds {{ inbound \"socks-in\" type=\"socks5\" {{ listen host=\"127.0.0.1\" port=1080; authentication \"none\"; }} }}\n"
@@ -143,7 +145,7 @@ namespace {
         require(tls_srv_cfg.has_value(), tls_srv_cfg ? "" : "parse snell tls srv: " + tls_srv_cfg.error());
         auto tls_srv = relay::Server::create_shared(ctx); require(tls_srv.has_value(), "create snell tls srv");
         configure_kdl_listener(**tls_srv, *tls_srv_cfg, replay, principals);
-        auto tls_port = (*tls_srv)->start(0, relay::Inbound::snell, 1, false); require(tls_port.has_value(), "start snell tls srv");
+        auto tls_port = (*tls_srv)->start(0, relay::Inbound::plugin, 1, false); require(tls_port.has_value(), "start snell tls srv");
         auto tls_cli_cfg = config::parse_kdl(std::format(
             "inbounds {{ inbound \"socks-in\" type=\"socks5\" {{ listen host=\"127.0.0.1\" port=1080; authentication \"none\"; }} }}\n"
             "outbounds {{ outbound \"direct\" type=\"direct\"; outbound \"snell-tls\" type=\"snell\" {{ server host=\"127.0.0.1\" port={}; version 4; obfs-mode \"tls\"; obfs-host \"cdn.example.com\"; psk-file \"{}\"; }} }}\nrouting {{ final \"snell-tls\"; }}\n", *tls_port, psk.string()));
@@ -178,7 +180,7 @@ namespace {
             while (!stop.load(std::memory_order_acquire)) { io::endpoint peer{}; auto [ec, n] = co_await sock.recv_from(capy::mutable_buffer(buf.data(), buf.size()), peer); if (ec) break; query_count.fetch_add(1, std::memory_order_relaxed); }
         }
     };
-    auto answer_tunneled_dns_v4(std::span<std::uint8_t const> pkt, std::map<std::string, std::array<std::uint8_t, 4>> const& records, cli::OpenVpnServerPacketHooks::ReplyFn const& reply) -> bool {
+    auto answer_tunneled_dns_v4(std::span<std::uint8_t const> pkt, std::map<std::string, std::array<std::uint8_t, 4>> const& records, cli::IpListenerPacketHooks::ReplyFn const& reply) -> bool {
         if (pkt.size() < 28 || (pkt[0] >> 4u) != 4 || pkt[9] != 17) return false;
         std::size_t ihl = static_cast<std::size_t>(pkt[0] & 0x0fu) * 4u;
         if (ihl < 20 || pkt.size() < ihl + 8 || ((static_cast<std::uint16_t>(pkt[ihl + 2]) << 8u) | pkt[ihl + 3]) != 53) return false;
@@ -249,40 +251,38 @@ namespace {
             "routing {{ final \"direct\"; }}\n",
             pw_file.string(), srv_crt.string(), srv_key.string(), ca_crt.string()));
         require(ovpn_srv_cfg.has_value(), ovpn_srv_cfg ? "" : "parse ovpn srv kdl: " + ovpn_srv_cfg.error());
-        auto srv_ep = std::get<config::OpenVpnServerEndpoint>(ovpn_srv_cfg->endpoints[0].config);
+        auto srv_ep = std::get<config::IpListenerEndpoint>(ovpn_srv_cfg->endpoints[0].config);
         srv_ep.listen_port = 0;
-        { // A-H2 / B-M4 / system-TUN guards
+        { // B-M4 / system-TUN guards
             auto ok_sys = srv_ep; ok_sys.l3.system = true; ok_sys.l3.interface_name = "ovpns-ok";
-            require(cli::openvpn_server_detail::validate_endpoint_spec("sys", ok_sys).has_value(), "accept valid system=true");
+            require(cli::ip_listener_detail::validate_endpoint_spec("sys", ok_sys).has_value(), "accept valid system=true");
             ok_sys.l3.interface_name = "bad/name";
-            require(!cli::openvpn_server_detail::validate_endpoint_spec("sys", ok_sys).has_value(), "reject invalid interface-name");
-            auto bad_cp = srv_ep; bad_cp.certificate_provider = "ts-cert"; bad_cp.certificate_file.clear(); bad_cp.private_key_file.clear();
-            require(!cli::openvpn_server_detail::validate_endpoint_spec("cp", bad_cp).has_value(), "B-M4 reject cert-provider without files");
-            cli::openvpn_server_detail::PeerSourceGuard guard(cli::openvpn_server_detail::parse_server_pools(srv_ep.addresses));
-            auto mk4 = [](std::array<std::uint8_t, 4> s) {
-                std::vector<std::uint8_t> p(20, 0); p[0] = 0x45; p[3] = 20; std::ranges::copy(s, p.begin() + 12); return p;
-            };
-            require(!guard.allow_packet(1, std::vector<std::uint8_t>(10, 0)), "A-H2 short pkt");
-            require(!guard.allow_packet(1, mk4({0, 0, 0, 0})) && !guard.allow_packet(1, mk4({10, 44, 0, 1})) &&
-                    !guard.allow_packet(1, mk4({192, 0, 2, 9})) && !guard.allow_packet(1, mk4({224, 0, 0, 1})), "A-H2 bad src");
-            require(guard.allow_packet(1, mk4({10, 44, 0, 2})) && !guard.allow_packet(1, mk4({10, 44, 0, 3})) &&
-                    !guard.allow_packet(2, mk4({10, 44, 0, 2})) && guard.allow_packet(2, mk4({10, 44, 0, 3})), "A-H2 peer bind & anti-spoof");
-            guard.release(1);
-            require(guard.allow_packet(3, mk4({10, 44, 0, 2})), "A-H2 lease release");
+            require(!cli::ip_listener_detail::validate_endpoint_spec("sys", ok_sys).has_value(), "reject invalid interface-name");
+            require(!config::parse_kdl(R"kdl(
+outbounds { direct; }
+endpoints {
+    openvpn-server "bad" {
+        listen host="127.0.0.1" port=11940
+        address "10.44.0.1/24"
+        tls { certificate-provider "ts-cert"; }
+    }
+}
+routing { final "direct"; }
+)kdl"), "B-M4 reject dynamic certificate provider before loading a module");
         }
 
-        auto hooks = std::make_shared<cli::OpenVpnServerPacketHooks>();
+        auto hooks = std::make_shared<cli::IpListenerPacketHooks>();
         std::atomic<bool> saw_client_ip{false};
         std::atomic<int> tunneled_dns_hits{0};
         std::map<std::string, std::array<std::uint8_t, 4>> tun_dns_records{
             {"svc.ovpn.internal", {127, 0, 0, 1}}, {"echo-ip.ovpn.internal", {127, 0, 0, 1}}};
-        hooks->on_packet = [&](std::uint32_t, std::span<std::uint8_t const> pkt, cli::OpenVpnServerPacketHooks::ReplyFn reply) {
+        hooks->on_packet = [&](std::uint32_t, std::span<std::uint8_t const> pkt, cli::IpListenerPacketHooks::ReplyFn reply) {
             if (pkt.size() >= 20 && (pkt[0] >> 4u) == 4) saw_client_ip.store(true, std::memory_order_release);
             if (answer_tunneled_dns_v4(pkt, tun_dns_records, reply)) { tunneled_dns_hits.fetch_add(1, std::memory_order_relaxed); return true; }
             return false;
         };
         logging::Runtime logs;
-        cli::OpenVpnServerRuntime ovpn_rt;
+        cli::IpListenerRuntime ovpn_rt;
         auto ep_idx = ovpn_rt.configure_endpoint("ovpn-srv", srv_ep, &logs, hooks);
         require(ep_idx && *ep_idx == 0, ep_idx ? "" : "configure ovpn srv: " + ep_idx.error());
         auto ports = ovpn_rt.start();
@@ -306,7 +306,7 @@ namespace {
 
         auto cli_io = relay::make_shared_io_context(); require(cli_io.has_value(), "ovpn cli io_context");
         auto cli_srv = relay::Server::create_shared(**cli_io); require(cli_srv.has_value(), "create ovpn cli srv");
-        std::shared_ptr<relay::SnellReplayRegistry> replay;
+        relay::plugin::Resources replay;
         relay::PrincipalRegistry principals;
         configure_kdl_listener(**cli_srv, *cli_cfg, replay, principals);
         auto cli_socks = (*cli_srv)->start(0, relay::Inbound::socks5, 1, false); require(cli_socks.has_value(), "start ovpn cli");
@@ -334,9 +334,9 @@ namespace {
         drive_until(**cli_io, probe_done);
 
         require(saw_client_ip.load(std::memory_order_acquire) && hooks->clients_connected.load() >= 1 &&
-                hooks->packets_in.load() >= 1, "OpenVpnServerRuntime observed live mTLS client & IP packet");
+                hooks->packets_in.load() >= 1, "IpListenerRuntime observed live mTLS client & IP packet");
         auto st = ovpn_rt.stats(0);
-        require(st.handshakes_completed >= 1 && st.mtls_verified_clients >= 1, "OpenVpnServerRuntime mTLS stats");
+        require(st.handshakes_completed >= 1 && st.mtls_verified_clients >= 1, "IpListenerRuntime mTLS stats");
 
         auto bridged = cli::lookup_vpn_dns(config::DnsServerKind::openvpn, "ovpn-cli");
         require(bridged && bridged->servers.size() == 1 && bridged->servers[0].address.bytes[0] == 10 &&
@@ -357,25 +357,26 @@ namespace {
         (*cli_srv)->stop();
 
         config::Config bad_reload = *ovpn_srv_cfg;
-        std::get<config::OpenVpnServerEndpoint>(bad_reload.endpoints[0].config).certificate_file = "/nonexistent/w4c.crt";
+        std::get<config::IpListenerEndpoint>(bad_reload.endpoints[0].config).certificate_file = "/nonexistent/w4c.crt";
         require(!ovpn_rt.validate_reload(bad_reload).has_value() && !ovpn_rt.reload(bad_reload, &logs).has_value() &&
                 ovpn_rt.healthy() && ovpn_rt.bound_port(0) > 0, "B-M3 invalid reload pre-validated & rejected");
         { // B-M3 bind failure rolls back cleanly to previous host
             io::io_context blocker_ctx; io::udp_socket blocker(blocker_ctx);
             require(!blocker.open() && !blocker.bind(io::endpoint(io::ipv4_address::loopback(), 0)), "bind blocker udp");
             config::Config conflict_reload = *ovpn_srv_cfg;
-            auto& cep = std::get<config::OpenVpnServerEndpoint>(conflict_reload.endpoints[0].config);
+            auto& cep = std::get<config::IpListenerEndpoint>(conflict_reload.endpoints[0].config);
             cep.listen_port = blocker.local_endpoint().port();
             require(ovpn_rt.validate_reload(conflict_reload).has_value(), "B-M3 conflict passes static validation");
             require(!ovpn_rt.reload(conflict_reload, &logs).has_value() && ovpn_rt.healthy() && ovpn_rt.bound_port(0) > 0,
                     "B-M3 bind failure rolled back previous OpenVPN server");
         }
         config::Config good_reload = *ovpn_srv_cfg;
-        auto& next_ep = std::get<config::OpenVpnServerEndpoint>(good_reload.endpoints[0].config);
-        next_ep.listen_port = 0; next_ep.max_clients = 32;
+        auto& next_ep = std::get<config::IpListenerEndpoint>(good_reload.endpoints[0].config);
+        next_ep.listen_port = 0;
+        require(dns_r2_b2_detail::set_max_clients(next_ep, 32), "change OpenVPN client limit");
         require(ovpn_rt.reload(good_reload, &logs).has_value() && ovpn_rt.healthy() && ovpn_rt.bound_port(0) > 0,
                 "valid OpenVPN server reload succeeded");
-        std::println("  [PASS] (b) EndpointKind::openvpn_server live mTLS/IP/A-H2/B-M3/B-M4/B-M12/reload");
+        std::println("  [PASS] (b) IP listener live mTLS, IP forwarding and reload");
 
         // (c) B-H4 (fail-closed + live tunneled DNS) + M-8/#417#1/#419#1 (canonical gen-scoped multi-publisher) + M-14!
         {
@@ -426,7 +427,7 @@ namespace {
         // B-H4 end-to-end live tunneled DNS + Server dns-search-domain & dns-server-address routing through live OpenVPN tunnel!
         ovpn_rt.begin_drain(); ovpn_rt.stop();
         require(ovpn_rt.drained() && ovpn_rt.healthy() && ovpn_rt.bound_port(0) == 0, "ovpn srv drained & stopped");
-        cli::OpenVpnServerRuntime dns_ovpn_rt;
+        cli::IpListenerRuntime dns_ovpn_rt;
         auto dns_ep_idx = dns_ovpn_rt.configure_endpoint("ovpn-srv", srv_ep, &logs, hooks);
         require(dns_ep_idx && *dns_ep_idx == 0 && dns_ovpn_rt.start().has_value() && dns_ovpn_rt.bound_port(0) > 0, "start dns ovpn srv");
         auto dns_ctx_cfg = config::parse_kdl(std::format(

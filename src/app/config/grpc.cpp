@@ -6,19 +6,19 @@ import config.kdl_common;
 
 namespace config {
     auto parse_httpupgrade_transport(glaze::KdlNode const&) -> std::expected<HttpUpgradeTransport,std::string>;
-    auto parse_xhttp(glaze::KdlNode const&,bool) -> std::expected<xhttp::Profile,std::string>;
-    auto parse_vless_transport(glaze::KdlNode const& node,bool outbound)
-        -> std::expected<std::variant<HttpUpgradeTransport,GrpcTransport,xhttp::Profile>,std::string> {
+    auto parse_xhttp(glaze::KdlNode const&,bool) -> std::expected<HttpChannelProfile,std::string>;
+    [[gnu::cold, clang::minsize]] auto parse_stream_transport(glaze::KdlNode const& node,bool outbound)
+        -> std::expected<std::variant<HttpUpgradeTransport,GrpcTransport,HttpChannelProfile>,std::string> {
         if (node.tag || node.arguments.size()!=1 || !node.properties.empty() || !kdl::string(node.arguments[0]))
             return kdl::error("transport requires exactly one untagged type");
         auto type=*kdl::string(node.arguments[0]);
         if (type=="httpupgrade" || type=="websocket") {
-            auto parsed=parse_httpupgrade_transport(node);if (!parsed) return std::unexpected(parsed.error());
+            auto parsed=parse_httpupgrade_transport(node);if (!parsed) return std::unexpected(std::move(parsed.error()));
             return std::move(*parsed);
         }
         if (type=="xhttp") {
             auto parsed=parse_xhttp(node,outbound);
-            if (!parsed) return std::unexpected(parsed.error());
+            if (!parsed) return std::unexpected(std::move(parsed.error()));
             return std::move(*parsed);
         }
         if (type!="grpc") return kdl::error("transport must be httpupgrade, websocket, grpc or xhttp");
@@ -82,7 +82,7 @@ namespace config {
             else if (field.name=="output-bytes") destination=&result.output_bytes;
             else if (field.name=="output-messages") destination=&result.output_messages;
             else if (field.name=="library-bytes") destination=&result.library_bytes;
-            if (!destination) return std::unexpected("unsupported gRPC field: "+field.name);
+            if (!destination) return kdl::error("unsupported gRPC field: ", field.name);
             *destination=static_cast<std::size_t>(*value);
         }
         if (result.authority.empty() && !outbound) return kdl::error("gRPC inbound requires explicit authority");

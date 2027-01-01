@@ -272,7 +272,8 @@ namespace provider {
                 auto sub = glaze::read_kdl_document(kdl);
                 if (!sub || sub->empty()) return provider_error("internal error parsing provider outbound ", orig_tag);
                 for (auto& ob : *sub) {
-                    if (plugin_directive(ob) || libraries.contains(std::string_view(ob.name).substr(0, ob.name.find('.'))))
+                    if (plugin_selector(ob.name) || contains_plugin_directive(ob) ||
+                        libraries.contains(std::string_view(ob.name).substr(0, ob.name.find('.'))))
                         return provider_error("provider cannot install a plugin: ", orig_tag);
                     if (eff_tag != orig_tag && (ob.name == "outbound" || ob.name == "endpoint") && !ob.arguments.empty())
                         ob.arguments.front().data = eff_tag;

@@ -1,7 +1,7 @@
 [package]
 name = "relay-runtime"
 version = "0.1.0"
-mcpp = ">=2026.12.29.2"
+mcpp = ">=2026.12.31.1"
 
 [defines.NEXUS_RELAY_DIRECT_BUF_BYTES]
 type    = "integer"
@@ -32,10 +32,10 @@ nexus-pgo-plugin = { path = "../../mcpp/pgo-plugin", host-module = true }
 # belong to separate members and are shared with non-proxy consumers.
 [dependencies]
 policy = { path = "../net/rules" }
-net-core = { path = "../net/core", features = ["datagram-driver"] }
+net-core = { path = "../net/core", features = ["datagram-driver", "unified-stream"] }
 app-config = { path = "../app/config" }
 dns = { path = "../net/dns" }
-protocols = { path = "../protocols" }
+protocols = { path = "../protocols", features = ["plugin-keys", "stream-datagrams"] }
 containers = { path = "../base/containers" }
 functional = { path = "../base/functional" }
 utility = { path = "../base/utility" }
@@ -44,56 +44,107 @@ platform = { path = "../base/platform" }
 dns-group-core = { path = "../net/dns-shared" }
 
 [features]
-protocol-modules = { implies = ["protocols/protocol-modules"], defines = ["NEXUS_PROTOCOL_MODULES"], sources = ["protocol_modules.cpp", "leaf_dispatch.cpp", "tor_dispatch.cpp", "endpoints/openvpn_dispatch.cpp", "endpoints/wireguard_dispatch.cpp"] }
+protocol-modules = ["protocols/protocol-modules"]
 default = ["request-standard"]
-hy2-inbound = { implies = ["protocols/hysteria2-listener", "protocols/stream-datagrams"], sources = ["hysteria2_masquerade.cppm", "hysteria2_business.cppm", "hysteria2_business.cpp", "hysteria2_host.cppm", "hysteria2_host.cpp"] }
-stream-dial = { implies = ["net-core/unified-stream"], sources = ["stream_dial.cppm"] }
-snell-outbound = { implies = ["stream-dial", "protocols/snell", "stream-datagrams"], defines = ["NEXUS_ENABLE_SNELL"], sources = ["snell_common.cppm", "snell_outbound_core.cppm", "snell_inbound_core.cppm", "snell_dispatch.cpp", "snell_native.cpp", "snell.cpp", "snell_v6.cpp", "snell_inbound.cpp", "snell_v6_inbound.cpp"] }
-plugin-quic = { implies = ["net-core/quic-native-memory", "net-core/quic-shared-port", "net-core/quic-tls-server"], defines = ["NEXUS_PLUGIN_QUIC"], sources = ["plugin_quic.cppm", "plugin_h3.cppm"] }
-hy2-outbound = { implies = ["plugin-quic", "quic-ech", "protocols/hysteria2-client"], defines = ["NEXUS_ENABLE_HY2_CLIENT"], sources = ["hysteria2_outbound_pool.cppm", "hysteria2_outbound.cpp"] }
-shadowtls = { implies = ["stream-dial", "protocols/shadowtls-runtime"], defines = ["NEXUS_ENABLE_SHADOWTLS"], sources = ["shadowtls.cpp", "shadowtls_inbound.cpp"] }
-lower-packet-stream = { implies = ["protocols/packet-stream-socket"], sources = ["lower_packet_stream.cppm"] }
-tuic-outbound = { implies = ["plugin-quic", "quic-ech", "protocols/tuic-client", "protocols/stream-datagrams", "lower-packet-stream"], defines = ["NEXUS_ENABLE_TUIC"], sources = ["tuic.cpp"] }
-tuic = { implies = ["tuic-outbound", "protocols/tuic"], sources = ["tuic_inbound_hooks.cppm", "tuic_host.cppm", "tuic_inbound.cpp"] }
-masque-outbound = { implies = ["quic-ech", "l3-tunnel", "protocols/masque-client", "lower-packet-stream"], defines = ["NEXUS_ENABLE_MASQUE_OUTBOUND"], sources = ["endpoints/masque_ip_addresses.cppm", "endpoints/masque_common.cppm", "endpoints/masque_ip_tunnel.cppm", "endpoints/masque_outbound.cpp"] }
-quic-ech = { implies = ["net-core/tls"], sources = ["quic_ech.cppm", "quic_ech.cpp"] }
-transport-helpers = { implies = ["net-core/websocket", "net-core/grpc-tls"], sources = ["transport_helpers.cppm"] }
-tls-dial = { implies = ["net-core/tls"], sources = ["tls_dial.cppm"] }
-grpc-pool = { implies = ["tls-dial", "quic-ech", "net-core/grpc-tls"], sources = ["grpc_pool.cppm", "transport_workers.cppm"] }
-l3-mux = { sources = ["l3_mux.cppm", "l3_mux.cpp"] }
-l3-tunnel = { implies = ["l3-mux"], sources = ["l3_tunnel.cppm", "endpoints/raw_l3_runner.cppm"] }
-wireguard = { implies = ["l3-tunnel", "net-core/datagram-driver", "protocols/wireguard", "protocols/packet-stream-socket"], defines = ["NEXUS_ENABLE_WIREGUARD"], sources = ["endpoints/wireguard_detour.cppm", "endpoints/wireguard_udp.cppm", "endpoints/wireguard_outbound.cpp"] }
-openvpn = { implies = ["l3-tunnel", "protocols/openvpn", "protocols/packet-stream-socket"], defines = ["NEXUS_ENABLE_OPENVPN"], sources = ["endpoints/vpn_dns_registry.cppm", "endpoints/openvpn_rekey.cppm", "endpoints/openvpn_transport.cppm", "endpoints/openvpn_rekey.cpp", "endpoints/openvpn_transport.cpp", "endpoints/openvpn_outbound.cpp", "endpoints/openvpn_server_pool.cppm", "endpoints/openvpn_server_pool.cpp", "endpoints/openvpn_server_session.cppm", "endpoints/openvpn_server_session.cpp", "endpoints/openvpn_server.cppm", "endpoints/openvpn_server_impl.cppm", "endpoints/openvpn_server_factory.cpp", "endpoints/openvpn_server_tx.cpp", "endpoints/openvpn_server.cpp"] }
-openconnect = { implies = ["tls-dial", "l3-tunnel", "protocols/openconnect"], defines = ["NEXUS_ENABLE_OPENCONNECT"], sources = ["endpoints/vpn_dns_registry.cppm", "endpoints/openconnect_otp.cppm", "endpoints/openconnect_dtls.cppm", "endpoints/openconnect_helpers.cppm", "endpoints/openconnect_outbound.cpp"] }
+quic-worker = { sources = ["quic/quic_worker.cppm"] }
+quic-application = { implies = ["net-core/quic-native-memory", "net-core/quic-shared-port", "net-core/quic-tls-client", "net-core/finalmask"], sources = [
+    "quic/quic_application_profile.cppm", "quic/quic_application_wire.cppm", "quic/quic_application_buffer.cppm",
+    "quic/quic_application_stream.cppm", "quic/quic_application_gateway.cppm", "quic/quic_application_gateway.cpp",
+    "quic/quic_application_events.cpp", "quic/quic_application_http.cpp", "quic/quic_application.cppm",
+    "quic/quic_application_channel.cppm"
+] }
+quic-application-inbound = { implies = ["quic-worker", "quic-application", "stream-datagrams", "net-core/quic-retry", "net-core/quic-tls-server"], sources = [
+    "quic/quic_application_document.cppm", "quic/quic_application_listener.cppm", "quic/quic_application_routes.cppm",
+    "quic/quic_application_routes.cpp", "quic/quic_application_host.cppm", "quic/quic_application_host.cpp"
+] }
+quic-application-outbound = { implies = ["quic-application", "quic-ech", "transport-workers", "lower-packet-stream", "protocols/stream-datagrams"], defines = ["NEXUS_QUIC_APPLICATION_OUTBOUND"], sources = [
+    "quic/quic_application_client_profile.cppm", "quic/quic_application_client_profile.cpp",
+    "quic/quic_application_client.cppm", "quic/quic_application_pool.cppm", "quic/quic_application_outbound.cpp"
+] }
+hy2-inbound = ["protocols/hysteria2-core", "quic-application-inbound"]
+snell-outbound = ["protocols/snell", "stream-pool", "keyed-listener"]
+plugin-quic = { implies = ["net-core/quic-native-memory", "net-core/quic-shared-port", "net-core/quic-tls-server"], defines = ["NEXUS_PLUGIN_QUIC"], sources = ["plugin/plugin_quic.cppm", "plugin/plugin_h3.cppm"] }
+hy2-outbound = ["protocols/hysteria2-core", "quic-application-outbound"]
+shadowtls = ["protocols/shadowtls-runtime", "http-connect-tls"]
+lower-packet-stream = { implies = ["protocols/packet-stream-socket"], sources = ["udp/lower_packet_stream.cppm"] }
+tuic-outbound = ["protocols/tuic-core", "quic-application-outbound"]
+tuic = ["tuic-outbound", "quic-application-inbound"]
+http3-datagram-port = { implies = ["net-core/http3-datagram", "net-core/quic-native-memory", "net-core/quic-shared-port"], sources = ["http3_datagrams/binding.cppm", "http3_datagrams/session.cppm", "http3_datagrams/streams.cppm", "http3_datagrams/network.cppm"] }
+http3-datagram-listener = { implies = ["quic-worker", "http3-datagram-port", "net-core/quic-retry", "net-core/quic-tls-server"], sources = ["http3_datagrams/listener.cppm", "http3_datagrams/forward.cppm"] }
+masque-outbound = { implies = ["protocols/masque-client", "http3-datagram-port", "quic-ech", "l3-tunnel", "net-core/http3-client-profile", "net-core/quic-tls-client", "lower-packet-stream"], defines = ["NEXUS_ENABLE_MASQUE_OUTBOUND"], sources = ["http3_datagrams/profile.cppm", "http3_datagrams/profile.cpp", "http3_datagrams/client.cppm", "http3_datagrams/pool.cppm", "http3_datagrams/ip_tunnel.cppm", "http3_datagrams/outbound.cpp"] }
+quic-ech = { implies = ["net-core/tls"], sources = ["quic/quic_ech.cppm", "quic/quic_ech.cpp"] }
+transport-helpers = { implies = ["net-core/websocket", "net-core/grpc-tls"], sources = ["transport/transport_helpers.cppm"] }
+tls-dial = { implies = ["net-core/reality-client"], sources = ["transport/tls_dial.cppm", "transport/reality_client.cppm"] }
+transport-workers = { implies = ["net-core/unified-stream"], sources = ["transport/transport_workers.cppm"] }
+grpc-pool = { implies = ["tls-dial", "quic-ech", "net-core/grpc-tls", "transport-workers"], sources = ["transport/grpc_pool.cppm"] }
+l3-mux = { sources = ["l3/l3_mux.cppm", "l3/l3_mux.cpp"] }
+l3-tunnel = { implies = ["l3-mux"], sources = ["l3/l3_tunnel.cppm"] }
+vpn-protection = { sources = ["endpoints/vpn_protection.cppm"] }
+plugin-ip = { implies = ["vpn-protection", "l3-tunnel", "net-core/datagram-driver", "lower-packet-stream"], sources = [
+    "endpoints/plugin_ip.cppm", "endpoints/plugin_ip.cpp", "endpoints/plugin_ip_io.cppm",
+    "endpoints/plugin_ip_channel.cppm", "endpoints/plugin_ip_network.cppm", "endpoints/plugin_ip_driver.cppm", "endpoints/vpn_dns_registry.cppm",
+    "endpoints/ip_datagrams.cppm", "endpoints/ip_datagram_detour.cppm", "endpoints/ip_datagrams.cpp",
+    "endpoints/raw_l3_runner.cppm"
+] }
+ip-tls-memory = { implies = ["tls-dial"], sources = ["endpoints/ip_tls_memory.cppm"] }
+ip-listener = { implies = ["plugin-ip", "ip-tls-memory"], sources = [
+    "endpoints/ip_listener.cppm", "endpoints/ip_listener.cpp", "endpoints/ip_listener_tx.cpp",
+    "endpoints/ip_listener_factory.cpp"
+] }
+wireguard = { implies = ["plugin-ip", "protocols/wireguard"], defines = ["NEXUS_ENABLE_WIREGUARD"] }
+openvpn = { implies = ["ip-listener", "protocols/openvpn"], defines = ["NEXUS_ENABLE_OPENVPN"] }
+openconnect = { implies = ["plugin-ip", "tls-dial", "protocols/openconnect"], defines = ["NEXUS_ENABLE_OPENCONNECT"] }
 host-dns = { sources = ["endpoints/host_dns_types.cppm", "endpoints/resolved_dns.cppm"] }
-ssh = { implies = ["protocols/ssh"], defines = ["NEXUS_ENABLE_SSH"], sources = ["ssh.cpp"] }
-quic-retry-inbound = { implies = ["net-core/quic-retry", "net-core/quic-tls-server"], sources = ["quic_retry_inbound.cppm"] }
-naive-outbound = { implies = ["tls-dial", "quic-ech", "protocols/naive-client"], defines = ["NEXUS_ENABLE_NAIVE"], sources = ["naive_outbound_common.cppm", "naive_outbound_h3.cppm", "naive_outbound_h2.cppm", "naive.cpp", "naive_module.cpp"] }
-naive = { implies = ["naive-outbound", "quic-retry-inbound", "protocols/naive"], sources = ["naive_inbound_helpers.cppm", "http_modern_h1.cppm", "modern_h3_connect_udp.cppm", "modern_h3_inbound.cppm", "naive_inbound.cpp", "http_modern_inbound.cpp"] }
-mesh-outbound = { implies = ["l3-tunnel", "protocols/wireguard"], sources = ["endpoints/mesh_outbound.cpp"] }
-dns-response = { implies = ["dns-group-core/dns-response", "app-config/dns-response"], defines = ["NEXUS_DNS_RESPONSE"], sources = ["dns_response_transport.cpp", "dns_response_program.cpp"] }
-tproxy-udp = { implies = ["stream-datagrams"], defines = ["NEXUS_TPROXY_UDP"], sources = ["tproxy_reply_cache.cppm", "tproxy_reply_cache_linux.cpp", "tproxy_udp_linux.cpp", "tproxy_udp_stub.cpp"] }
-http-connect-tls = { defines = ["NEXUS_PLUGIN_TLS"], implies = ["quic-ech", "transport-helpers"], sources = ["tcp_proxy_tls.cpp", "!tcp_proxy.cpp", "probe_tls.cpp", "!probe_no_tls.cpp"] }
-request-standard = { sources = ["request_backend_default.cppm"] }
-fakeip = { implies = ["dns/fakeip"], defines = ["NEXUS_ENABLE_FAKEIP"], sources = ["request_backend_fakeip.cppm", "!request_backend_default.cppm"] }
-h2mux = { implies = ["net-core/h2mux"], defines = ["NEXUS_ENABLE_H2MUX"], sources = ["mux_h2_outbound.cpp"] }
-stream-datagrams = { implies = ["protocols/stream-datagrams"], sources = ["stream_datagrams.cppm"] }
-mux-inbound = { implies = ["stream-datagrams", "h2mux"], sources = ["mux_inbound.cppm"] }
-vless-outbound = { implies = ["quic-ech", "net-core/finalmask", "protocols/vless-client", "protocols/stream-datagrams"], defines = ["NEXUS_ENABLE_VLESS"], sources = ["vless_outbound_common.cppm", "vless.cpp", "vless_enc_outbound.cpp"] }
-vless = { implies = ["vless-outbound", "mux-inbound", "protocols/vless"], sources = ["reality_tcp_server.cppm", "vless_xudp_routed.cppm", "vless_inbound.cpp", "vless_enc_inbound.cpp", "vless_mux.cppm"] }
-grpc-vless-outbound = { implies = ["vless-outbound", "grpc-pool", "net-core/grpc-tls"], defines = ["NEXUS_ENABLE_GRPC_VLESS"], sources = ["grpc_vless.cpp"] }
-grpc-vless = { implies = ["grpc-vless-outbound", "vless"], sources = ["grpc_vless_inbound.cpp"] }
-xhttp-vless-outbound = { implies = ["vless-outbound", "net-core/http2-client", "net-core/http3-client-profile", "net-core/http3-datagram", "net-core/http3-stream-table", "net-core/quic-shared-port", "net-core/quic-native-memory"], defines = ["NEXUS_ENABLE_XHTTP_VLESS"], sources = ["xhttp_http1.cppm", "xhttp_http3_streams.cppm", "xhttp_http3_channel.cppm", "xhttp_http1_dial.cppm", "xhttp_http1_client.cppm", "xhttp_http2_client.cppm", "xhttp_http3_client.cppm", "xhttp_carrier.cppm", "xhttp_http2_pool.cppm", "xhttp_stream_client.cppm", "xhttp_vless.cpp"] }
-xhttp-vless = { implies = ["xhttp-vless-outbound", "vless", "quic-retry-inbound", "net-core/http2-server", "net-core/quic-tls-server", "net-core/quic-retry"], sources = ["xhttp_inbound_types.cppm", "xhttp_http1_ingress.cppm", "xhttp_http2_server.cppm", "xhttp_http3_server.cppm", "xhttp_http3_listener.cppm", "xhttp_vless_inbound.cpp"] }
-trojan-outbound = { implies = ["quic-ech", "transport-helpers", "grpc-pool", "protocols/trojan"], defines = ["NEXUS_ENABLE_TROJAN"], sources = ["trojan_grpc.cppm", "trojan.cpp"] }
-trojan = { implies = ["trojan-outbound", "mux-inbound"], sources = ["trojan_inbound_common.cppm", "trojan_inbound_common.cpp", "trojan_inbound_grpc.cpp", "trojan_fallback.cppm", "trojan_inbound.cpp"] }
-anytls-outbound = { implies = ["quic-ech", "transport-helpers", "grpc-pool", "protocols/anytls"], defines = ["NEXUS_ENABLE_ANYTLS"], sources = ["anytls_grpc.cppm", "anytls.cpp"] }
-anytls = { implies = ["anytls-outbound", "stream-datagrams"], sources = ["anytls_inbound.cpp"] }
-ss2022-outbound = { implies = ["protocols/ss2022-client", "protocols/packet-stream-socket"], defines = ["NEXUS_ENABLE_SS2022"], sources = ["shadowsocks_native.cppm", "shadowsocks.cpp"] }
-ss2022 = { implies = ["ss2022-outbound", "protocols/ss2022", "mux-inbound"], sources = ["shadowsocks_inbound.cpp"] }
-sni-demux = { sources = ["sni_demux.cppm", "sni_demux.cpp"] }
-reverse-tunnel = { sources = ["reverse_tunnel.cppm", "reverse_tunnel.cpp"] }
-tor = { defines = ["NEXUS_ENABLE_TOR"], sources = ["tor_outbound.cppm", "tor_outbound.cpp", "tor_tunnel.cpp"] }
+ssh = ["protocols/ssh", "multiplex-client"]
+quic-retry-inbound = { implies = ["net-core/quic-retry", "net-core/quic-tls-server"], sources = ["quic/quic_retry_inbound.cppm"] }
+naive-outbound = ["http-stream", "protocols/naive-client"]
+http-stream = { implies = ["tls-dial", "transport-workers", "lower-packet-stream", "quic-ech", "net-core/http2-client", "net-core/http3-client-profile", "net-core/http3-datagram", "net-core/http3-stream-table", "net-core/quic-shared-port", "net-core/quic-native-memory"], defines = ["NEXUS_HTTP_STREAM"], sources = [
+    "http/http_stream.cppm", "http/http_stream.cpp", "http/http_h2_connect.cppm", "http/http_h3_connect.cppm",
+    "http/http_h3_client.cppm", "http/http_outbound_common.cppm", "http/http_outbound_h3.cppm",
+    "http/http_outbound_h2.cppm", "http/http_modern_outbound.cpp"
+] }
+naive = ["naive-outbound", "http-server", "protocols/naive"]
+http-server = { implies = ["http-stream", "quic-retry-inbound", "net-core/http2-server"], defines = ["NEXUS_HTTP_SERVER"], sources = [
+    "http/http_h2_server.cppm", "http/http_inbound_helpers.cppm", "http/http_modern_h1.cppm",
+    "http/modern_h3_connect_udp.cppm", "http/modern_h3_inbound.cppm", "http/http_modern_inbound.cpp"
+] }
+mesh-outbound = { implies = ["plugin-ip"], sources = ["endpoints/mesh_outbound.cpp"] }
+dns-response = { implies = ["dns-group-core/dns-response", "app-config/dns-response"], defines = ["NEXUS_DNS_RESPONSE"], sources = ["dns/dns_response_transport.cpp", "dns/dns_response_program.cpp"] }
+tproxy-udp = { implies = ["stream-datagrams"], defines = ["NEXUS_TPROXY_UDP"], sources = ["udp/tproxy_reply_cache.cppm", "udp/tproxy_reply_cache_linux.cpp", "udp/tproxy_udp_linux.cpp", "udp/tproxy_udp_stub.cpp"] }
+http-connect-tls = { defines = ["NEXUS_PLUGIN_TLS"], implies = ["tls-dial", "quic-ech", "transport-helpers", "net-core/websocket", "net-core/finalmask"], sources = ["transport/secure_proxy.cppm", "transport/secure_proxy.cpp", "outbound/tcp_proxy_tls.cpp", "outbound/probe_tls.cpp", "!outbound/probe_no_tls.cpp"] }
+request-standard = { sources = ["routing/request_backend_default.cppm"] }
+fakeip = { implies = ["dns/fakeip"], defines = ["NEXUS_ENABLE_FAKEIP"], sources = ["routing/request_backend_fakeip.cppm", "!routing/request_backend_default.cppm"] }
+h2mux = { implies = ["net-core/h2mux"], defines = ["NEXUS_ENABLE_H2MUX"], sources = ["mux/mux_h2_outbound.cpp"] }
+stream-datagrams = { implies = ["protocols/stream-datagrams"], sources = ["udp/stream_datagrams.cppm"] }
+mux-inbound = { implies = ["stream-datagrams", "h2mux"], sources = ["mux/mux_inbound.cppm"] }
+vless-outbound = ["setup-grpc", "protocols/vless-client", "protocols/stream-datagrams"]
+vless = ["vless-outbound", "stream-admission", "protocols/vless"]
+grpc-vless-outbound = ["vless-outbound"]
+grpc-vless = ["grpc-vless-outbound", "vless"]
+http-channel-outbound = { implies = ["setup-grpc", "net-core/xhttp-client", "net-core/http2-client", "net-core/http3-client-profile", "net-core/http3-datagram", "net-core/http3-stream-table", "net-core/quic-shared-port", "net-core/quic-native-memory"], sources = ["xhttp/xhttp_http1.cppm", "xhttp/xhttp_http3_streams.cppm", "xhttp/xhttp_http3_channel.cppm", "xhttp/xhttp_http1_dial.cppm", "xhttp/xhttp_http1_client.cppm", "xhttp/xhttp_http2_client.cppm", "xhttp/xhttp_http3_client.cppm", "xhttp/xhttp_carrier.cppm", "xhttp/xhttp_http2_pool.cppm", "xhttp/xhttp_stream_client.cppm", "xhttp/http_channel_client.cpp"] }
+http-channel = { implies = ["http-channel-outbound", "stream-admission", "net-core/xhttp", "quic-retry-inbound", "net-core/http2-server", "net-core/quic-tls-server", "net-core/quic-retry"], sources = ["xhttp/xhttp_inbound_types.cppm", "xhttp/xhttp_http1_ingress.cppm", "xhttp/xhttp_http2_server.cppm", "xhttp/xhttp_http3_server.cppm", "xhttp/xhttp_http3_listener.cppm", "xhttp/http_channel_listener.cpp"] }
+xhttp-vless-outbound = ["http-channel-outbound", "vless-outbound"]
+xhttp-vless = ["http-channel", "vless"]
+stream-pool = { implies = ["transport-workers"], sources = ["plugin/plugin_pool.cppm"] }
+packet-filter = { implies = ["lower-packet-stream"], sources = ["udp/packet_filter.cppm"] }
+packet-routing = { implies = ["stream-datagrams", "net-core/stream-datagram-base"], sources = ["udp/packet_listener.cppm", "udp/packet_routing.cppm"] }
+keyed-listener = { implies = ["mux-inbound", "packet-routing"], sources = ["plugin/keyed_listener.cppm", "plugin/keyed_listener.cpp"] }
+multiplex-session = { sources = ["mux/multiplex_session.cppm", "mux/multiplex_session.cpp"] }
+multiplex-client = { implies = ["multiplex-session", "transport-workers"], sources = ["mux/multiplex_client.cppm", "mux/multiplex_pool.cppm", "mux/multiplex_client.cpp"] }
+setup-grpc = { implies = ["http-connect-tls", "grpc-pool", "multiplex-client"], sources = ["transport/setup_grpc.cppm", "mux/multiplex_tls.cppm"] }
+stream-admission = { implies = ["setup-grpc", "mux-inbound", "packet-routing", "net-core/reality"], sources = [
+    "listener/stream_admission.cppm", "listener/stream_admission.cpp", "listener/stream_admission_grpc.cpp", "listener/stream_listener.cpp",
+    "mux/multiplex_inbound.cpp", "transport/reality_tcp_server.cppm"
+] }
+trojan-outbound = ["protocols/trojan", "setup-grpc"]
+trojan = ["trojan-outbound", "stream-admission"]
+anytls-outbound = ["protocols/anytls", "setup-grpc"]
+anytls = ["anytls-outbound", "stream-admission"]
+ss2022-outbound = ["protocols/ss2022-client", "packet-filter"]
+ss2022 = ["ss2022-outbound", "protocols/ss2022", "keyed-listener"]
+sni-demux = { sources = ["listener/sni_demux.cppm", "listener/sni_demux.cpp"] }
+reverse-tunnel = { sources = ["listener/reverse_tunnel.cppm", "listener/reverse_tunnel.cpp"] }
+tor = ["protocols/tor"]
 
 [feature-deps.l3-mux]
 tun = { path = "../net/tun", default-features = false }
@@ -103,40 +154,43 @@ tun = { path = "../net/tun", features = ["network"] }
 
 [build]
 sources = [
-    "dns_backend_group.cppm", "dns_routing.cppm", "dns_state.cppm",
-    "session_quota.cppm", "principal_limits.cppm", "stream_relay.cppm", "tun_tcp_resets.cppm",
-    "types.cppm", "l3_port_pool.cppm", "tunnel_facade.cppm", "route_interface.cppm", "traffic_interface.cppm", "relay_pool.cppm", "shadowsocks_users.cppm", "session_interface.cppm", "internal_decls.cppm", "shared_worker_pool.cppm", "server_interface.cppm", "relay.cppm",
-    "host.cppm", "relay.cpp", "listener_options.cppm", "tcp_listener_helpers.cppm", "relay_platform.cppm", "tcp_listener.cpp", "tcp_handoff.cpp", "fixed_udp_inbound.cpp", "server_runtime.cpp", "shared_worker_pool.cpp",
-    "routing_context.cpp",
-    "session_internal.cppm", "session_udp_types.cppm", "session_udp_alias_tunnel.cppm",
-    "session_traffic.cpp", "session.cpp", "session_direct_relay.cpp", "session_http.cpp", "session_redirect.cpp",
-    "session_udp_framed.cpp", "session_udp_tunnel.cpp", "session_udp_fakeip.cpp", "session_udp_route.cpp",
-    "dns_internal.cppm", "dns.cpp",
-    "dial.cpp", "route_resolve.cpp", "redirect_tcp_dns.cpp", "route_resolve_udp.cpp", "tunnel_connect.cpp",
-    "plugin.cppm", "plugin_loader.cpp", "plugin_runtime.cpp", "plugin_udp.cppm", "physical_dial.cppm", "plugin_tcp.cppm", "plugin_scope.cppm", "plugin_inbound.cpp", "probe_wire.cppm", "tcp_proxy_udp.cppm", "tcp_proxy_handshake.cppm", "tcp_proxy_impl.cppm",
-    "probe_no_tls.cpp", "tcp_proxy.cpp", "http_forward.cpp", "outbound_api.cpp", "outbound_context.cpp", "mux_outbound_pool.cppm", "mux_outbound.cpp",
-    "endpoints/raw_l3_host.cppm", "endpoints/endpoint_factory.cppm", "disabled_stubs.cpp",
+    "dns/dns_backend_group.cppm", "dns/dns_routing.cppm", "dns/dns_state.cppm",
+    "session/session_quota.cppm", "session/principal_limits.cppm", "session/stream_relay.cppm", "platform/tun_tcp_resets.cppm",
+    "types.cppm", "l3/l3_port_pool.cppm", "outbound/tunnel_facade.cppm", "routing/route_interface.cppm", "session/traffic_interface.cppm", "server/relay_pool.cppm", "listener/listener_users.cppm", "session/session_interface.cppm", "internal_decls.cppm", "server/shared_worker_pool.cppm", "server/server_interface.cppm", "relay.cppm",
+    "host.cppm", "relay.cpp", "listener/listener_options.cppm", "listener/tcp_listener_helpers.cppm", "platform/relay_platform.cppm", "listener/tcp_listener.cpp", "listener/tcp_handoff.cpp", "udp/fixed_udp_inbound.cpp", "server/server_runtime.cpp", "server/shared_worker_pool.cpp",
+    "routing/routing_context.cpp",
+    "session/session_internal.cppm", "session/session_udp_types.cppm", "session/session_udp_alias_tunnel.cppm",
+    "session/session_traffic.cpp", "session/session.cpp", "session/session_direct_relay.cpp", "session/session_http.cpp", "session/session_redirect.cpp",
+    "session/session_udp_framed.cpp", "session/session_udp_tunnel.cpp", "session/session_udp_fakeip.cpp", "session/session_udp_route.cpp",
+    "dns/dns_internal.cppm", "dns/dns.cpp",
+    "outbound/dial.cpp", "routing/route_resolve.cpp", "dns/redirect_tcp_dns.cpp", "routing/route_resolve_udp.cpp", "outbound/tunnel_connect.cpp",
+    "http/http_input_ring.cppm", "plugin/stream_constraints.cppm", "plugin/plugin_io.cppm", "plugin/plugin_options.cppm", "plugin/plugin.cppm",
+    "plugin/plugin_handshake.cpp", "plugin/plugin_read.cpp", "plugin/plugin_write.cpp", "plugin/plugin_loader.cpp", "plugin/plugin_stream_config.cpp",
+    "plugin/plugin_admission.cpp", "plugin/plugin_exchange.cpp", "plugin/stream_exchange.cpp", "plugin/plugin_runtime.cpp",
+    "plugin/plugin_udp.cppm", "outbound/physical_dial.cppm", "outbound/stream_dial.cppm", "plugin/plugin_tcp.cppm", "plugin/plugin_scope.cppm", "plugin/plugin_inbound.cpp", "outbound/probe_wire.cppm", "outbound/tcp_proxy_udp.cppm", "outbound/tcp_proxy_handshake.cppm", "outbound/tcp_proxy_stream.cppm", "outbound/tcp_proxy_impl.cppm",
+    "outbound/probe_no_tls.cpp", "outbound/tcp_proxy.cpp", "http/http_forward.cpp", "outbound/outbound_api.cpp", "outbound/outbound_context.cpp", "mux/mux_outbound_pool.cppm", "mux/mux_outbound.cpp",
+    "endpoints/raw_l3_host.cppm", "disabled_stubs.cpp",
 ]
 
 [target.'cfg(not(os = "windows"))'.build]
-sources = ["unix_readiness_posix.cppm", "relay_platform_posix.cpp", "unix_listener.cpp"]
+sources = ["platform/unix_readiness_posix.cppm", "platform/relay_platform_posix.cpp", "listener/unix_listener.cpp"]
 
 [target.'cfg(os = "windows")'.build]
-sources = ["unix_readiness_windows.cppm", "relay_platform_windows.cpp", "unix_listener_stub.cpp"]
+sources = ["platform/unix_readiness_windows.cppm", "platform/relay_platform_windows.cpp", "listener/unix_listener_stub.cpp"]
 
 [target.'cfg(os = "linux")'.build]
 sources = [
-    "session_splice_linux.cpp", "socket_uid_linux.cpp", "process_owner_linux.cpp",
-    "relay_platform_linux.cpp", "unix_listener_linux.cpp", "!tproxy_udp_stub.cpp",
+    "session/session_splice_linux.cpp", "platform/socket_uid_linux.cpp", "platform/process_owner_linux.cpp",
+    "platform/relay_platform_linux.cpp", "listener/unix_listener_linux.cpp", "!udp/tproxy_udp_stub.cpp",
 ]
 
 [target.'cfg(all(not(os = "linux"), not(os = "windows")))'.build]
-sources = ["relay_platform_posix_other.cpp", "unix_listener_posix.cpp"]
+sources = ["platform/relay_platform_posix_other.cpp", "listener/unix_listener_posix.cpp"]
 
 [target.'cfg(not(os = "linux"))'.build]
 sources = [
-    "session_splice_stub.cpp", "socket_uid_other.cpp",
-    "!tproxy_reply_cache.cppm", "!tproxy_reply_cache_linux.cpp", "!tproxy_udp_linux.cpp",
+    "session/session_splice_stub.cpp", "platform/socket_uid_other.cpp",
+    "!udp/tproxy_reply_cache.cppm", "!udp/tproxy_reply_cache_linux.cpp", "!udp/tproxy_udp_linux.cpp",
     "!endpoints/host_dns_types.cppm", "!endpoints/resolved_dns.cppm",
 ]
 

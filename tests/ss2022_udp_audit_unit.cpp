@@ -18,7 +18,13 @@ import crypto;
 import platform.wall_clock;
 import relay;
 import rules;
-import shadowsocks.udp_client;
+import relay.plugin_keys;
+import plugin.shadowsocks.client;
+import plugin.shadowsocks.crypto;
+import plugin.shadowsocks.profile;
+import plugin.shadowsocks.wire;
+#include "support/shadowsocks_udp.hpp"
+#include "support/shadowsocks_listener.hpp"
 
 namespace {
     using namespace std::chrono_literals;
@@ -192,9 +198,8 @@ namespace {
             std::vector<cli::run_detail::Listener> listeners;
             listeners.push_back(cli::run_detail::make_listener(std::move(*parent_srv), cfg->inbounds.front()));
             relay::SharedDnsGeneration dns_gen(1, 2, 0);
-            cli::ShadowsocksUdpRuntime udp;
-            udp.resize(1, true);
-            udp.remember(0, psk, {});
+            cli::NativeUdpRuntime udp;
+            if (!ss_test::stage(udp, *cfg, *listeners.front().server)) { check(false, "SS UDP keys"); return; }
             auto configured = cli::run_detail::configure_native_udp(udp, *cfg, *files, listeners, {}, false);
             check(configured.has_value(), configured
                 ? std::format("R6 P2-1 {} configure_native_udp accepts NXMM mmap", label)
@@ -217,12 +222,12 @@ namespace {
             int hits_before = echo_hits.load(std::memory_order_relaxed);
             std::array<std::uint8_t, 8> cid{};
             check(crypto::random_bytes(cid).has_value(), "R6 P2-1 client id random");
-            shadowsocks::UdpClientSession cli(psk, cid, 4);
+            ss_test::UdpClient cli(psk, cid);
             std::array<std::uint8_t, 7> addr{1, 127, 0, 0, 1,
                 static_cast<std::uint8_t>(echo_port >> 8), static_cast<std::uint8_t>(echo_port & 0xff)};
             auto wall = static_cast<std::uint64_t>(platform::calibrated_wall_seconds());
             auto req = cli.request(addr, {reinterpret_cast<std::uint8_t const*>(payload.data()), payload.size()},
-                {}, std::chrono::steady_clock::now(), wall);
+                std::chrono::steady_clock::now(), wall);
             check(req.has_value(), std::format("R6 P2-1 {} encode SS UDP request", label));
             if (req) {
                 std::uint16_t cli_port = 0;
@@ -249,7 +254,7 @@ namespace {
             }
             stop_udp.store(true, std::memory_order_relaxed);
             udp_thr.join();
-            udp.stop();
+            (void)udp.stop();
         };
 
         // 1a: rule 0 (127.0.0.1/32 -> direct) preempts rule 1 (127.0.0.0/8 -> block) via NXMM mmap.
@@ -276,9 +281,9 @@ namespace {
                         rules::ProgramRule{rules::RuleSet{}, rules::ProgramAction{rules::ProgramActionKind::route, 1},
                             rules::DomainSource::explicit_target, mm_ptr, false}
                     }};
-                    cli::ShadowsocksUdpRuntime udp;
-                    udp.resize(1, true);
-                    udp.remember(0, psk, {});
+                    cli::NativeUdpRuntime udp;
+                    auto server = relay::Server::create();
+                    if (!server || !ss_test::stage(udp, *cfg, **server)) { check(false, "SS UDP keys"); stop_echo = true; return; }
                     auto res = udp.configure(*cfg, raw_rules);
                     check(res.has_value(), res ? "R6 P2-1 raw NXMM bytes fallback succeeded" : ("R6 P2-1 raw fallback: " + res.error()));
                 }
@@ -421,9 +426,8 @@ namespace {
         std::vector<cli::run_detail::Listener> listeners;
         listeners.push_back(cli::run_detail::make_listener(std::move(*parent_srv), cfg->inbounds.front()));
         relay::SharedDnsGeneration dns_gen(1, 2, 0);
-        cli::ShadowsocksUdpRuntime udp;
-        udp.resize(1, true);
-        udp.remember(0, psk, {});
+        cli::NativeUdpRuntime udp;
+        if (!ss_test::stage(udp, *cfg, *listeners.front().server)) { check(false, "SS UDP keys"); stop_echo = true; return; }
         auto configured = cli::run_detail::configure_native_udp(udp, *cfg, files, listeners, {}, false);
         check(configured.has_value(), configured ? "configure_native_udp (127.0.0.2 + 260 DNS rules)" : configured.error());
         if (!configured) { stop_echo = true; return; }
@@ -433,9 +437,9 @@ namespace {
         check(started.has_value(), started ? "udp.start succeeded on 127.0.0.2 with 260 DNS rules" : started.error());
         if (!started) { stop_echo = true; return; }
         auto v6_srv = relay::Server::create();
-        check(v6_srv.has_value() && (*v6_srv)->prepare_shadowsocks_inbound(psk, {}, relay::ShadowsocksCipher::aes).has_value(), "prepare IPv6 SS TCP server");
+        check(v6_srv.has_value() && ss_test::prepare(**v6_srv, cfg->inbounds.front()).has_value(), "prepare IPv6 SS TCP server");
         if (v6_srv) {
-            auto v6_bound = (*v6_srv)->start(0, relay::Inbound::shadowsocks, 1, true, std::nullopt);
+            auto v6_bound = (*v6_srv)->start(0, relay::Inbound::plugin, 1, true, std::nullopt);
             check(v6_bound.has_value() && *v6_bound != 0, "SS-2022 TCP listener starts on IPv6 ::1");
             (*v6_srv)->stop();
         }
@@ -449,11 +453,11 @@ namespace {
         std::jthread udp_thr([&] { while (!stop_udp.load(std::memory_order_relaxed)) udp.poll(); });
         std::array<std::uint8_t, 8> cid{};
         check(crypto::random_bytes(cid).has_value(), "127.0.0.2 client id random");
-        shadowsocks::UdpClientSession cli(psk, cid, 4);
+        ss_test::UdpClient cli(psk, cid);
         std::array<std::uint8_t, 7> addr{1, 127, 0, 0, 1, static_cast<std::uint8_t>(echo_port >> 8), static_cast<std::uint8_t>(echo_port & 0xff)};
         auto wall = static_cast<std::uint64_t>(platform::calibrated_wall_seconds());
         constexpr std::string_view kMsg = "ss-udp-127-0-0-2";
-        auto req = cli.request(addr, {reinterpret_cast<std::uint8_t const*>(kMsg.data()), kMsg.size()}, {}, std::chrono::steady_clock::now(), wall);
+        auto req = cli.request(addr, {reinterpret_cast<std::uint8_t const*>(kMsg.data()), kMsg.size()}, std::chrono::steady_clock::now(), wall);
         check(req.has_value(), "encode 127.0.0.2 SS UDP request");
         if (req) {
             std::uint16_t cli_port = 0;
@@ -470,7 +474,7 @@ namespace {
                       "SS UDP echo payload matched on 127.0.0.2");
             }
         }
-        stop_udp = true; udp_thr.join(); udp.stop(); stop_echo = true;
+        stop_udp = true; udp_thr.join(); (void)udp.stop(); stop_echo = true;
     }
 }
 

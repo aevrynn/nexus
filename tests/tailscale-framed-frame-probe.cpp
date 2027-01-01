@@ -1,10 +1,19 @@
+#include "../include/nexus/protocol_wireguard.h"
+#include "../include/nexus/protocol_mesh.h"
+
+import relay.plugin_keys;
+import relay.module_loader;
+import plugin.tailscale.services;
+import plugin.tailscale.control;
 import std;
-import httpupgrade.stream;
 import net.socket_stream;
 import net.buffered_input;
 import net.framed_stream;
-import tailscale.control_record_codec;
 import capy;
+
+#include "support/tailscale_fixture.hpp"
+#include "support/tailscale_records.hpp"
+
 using Deadline=net::StreamDeadline;
 std::size_t ordinary=0,aligned=0;
 auto operator new(std::size_t size) -> void* {++ordinary;if (auto p=std::malloc(size ? size : 1)) return p;throw std::bad_alloc();}
@@ -32,9 +41,10 @@ struct Lower {
     auto close_output(Deadline) -> capy::task<bool> {co_return true;}
     auto cancel() noexcept -> void {++canceled;}
 };
-using Codec=tailscale::control::RecordCodec;
+using Codec=mesh_fixture::RecordStream;
 using Frame=net::FramedByteStream<Lower,Codec>;
 auto main() -> int {
+    (void)mesh_fixture::keys();
     Lower lower;auto old_ordinary=ordinary,old_aligned=aligned;
     for (unsigned i=0;i<1000;++i) {Frame frame(lower);}
     auto construct_ordinary=ordinary-old_ordinary,construct_aligned=aligned-old_aligned;
@@ -46,6 +56,6 @@ auto main() -> int {
     capy::set_current_frame_allocator(original);
     std::println("construct1000 ordinary={} aligned={}",construct_ordinary,construct_aligned);
     std::println("task-read count={} bytes={} live={}; send count={} bytes={} live={}; close count={} bytes={} live={}",read.count,read.bytes,read.live,send.count,send.bytes,send.live,close.count,close.bytes,close.live);
-    std::println("layout window={} codec={} frame={} header-state={} input-step={} failure={}",sizeof(Frame::Window),sizeof(Codec),sizeof(Frame),sizeof(httpupgrade::detail::HeaderReadState),sizeof(net::InputStep),sizeof(Frame::Failure));
+    std::println("layout window={} codec={} frame={} input-step={} failure={}",sizeof(Frame::Window),sizeof(Codec),sizeof(Frame),sizeof(net::InputStep),sizeof(Frame::Failure));
     return construct_ordinary || construct_aligned || read.count!=1 || send.count!=1 || close.count!=1 || read.live || send.live || close.live ? 1 : 0;
 }

@@ -485,11 +485,11 @@ namespace {
         require(pipes_after_stop.size() <= baseline_pipes.size(), "server stop closed all pooled splice pipes");
     }
 }
-
 #include "support/traffic_registry_growth.hpp"
-
+#include "support/principal_registry.hpp"
 int main() {
     test_traffic_registry();
+    test_principal_registry();
     test_172a();
     test_172b();
     test_172c();

@@ -1,3 +1,5 @@
+#include "../include/nexus/protocol_ip.h"
+
 import std;
 import corosio;
 import dns.cache;
@@ -8,7 +10,9 @@ import platform.network_state;
 import state;
 import state.fakeip_disk;
 import state.maintenance;
-import tailscale.multi_worker;
+import cli.tailscale_workers;
+
+#include "support/tailscale_workers.hpp"
 
 using namespace std::chrono_literals;
 
@@ -337,14 +341,14 @@ namespace {
     }
 
     auto test_tailscale_multi_worker_ring_scale() -> void {
-        tailscale::MultiWorkerMeshHub hub(4);
+        MeshHub hub(4);
         check(hub.outbound_cap() == 2048 && hub.worker_rx_cap() == 1024 && hub.max_tracked_flows() == 65536,
             "MultiWorkerMeshHub raised default queue & flow caps (2048 / 1024 / 65536)");
-        hub.update_network(tailscale::MultiWorkerMeshHub::Network{std::array<std::uint8_t, 4>{100, 64, 0, 1}, std::nullopt, 1});
+        hub.update_network(MeshHub::Network{std::array<std::uint8_t, 4>{100, 64, 0, 1}, std::nullopt, 1});
         check(hub.bind_worker() == 0, "bind source worker");
         auto rev = hub.network()->revision;
 
-        tailscale::MultiWorkerMeshHub::OutboundPacket out;
+        MeshHub::OutboundPacket out;
         // > 256 outbound packets (1000) accepted and drained in FIFO order.
         for (std::uint16_t i = 0; i < 1000; ++i) {
             auto pkt = make_udp_ipv4_packet({100, 64, 0, 1}, static_cast<std::uint16_t>(10000 + (i % 500)),
@@ -352,18 +356,18 @@ namespace {
             check(hub.send_from_worker(0, rev, pkt), "MultiWorkerMeshHub outbound accepts > 256 packets");
         }
         for (std::uint16_t i = 0; i < 1000; ++i) {
-            auto popped = hub.pop_outbound(out);
+            auto popped = hub.pop_outbound(std::span(&out,1));
             auto const* pkt = &out.bytes;
             check(popped && pkt->size() == 32 && ((std::uint16_t((*pkt)[28]) << 8) | (*pkt)[29]) == i,
                 "MultiWorkerMeshHub outbound FIFO order preserved across 1000 packets");
         }
-        check(!hub.pop_outbound(out), "outbound ring empty after drain");
+        check(!hub.pop_outbound(std::span(&out,1)), "outbound ring empty after drain");
 
         // > 128 worker RX packets (500) accepted and drained in FIFO order.
         for (std::uint16_t i = 0; i < 500; ++i) {
             auto reply = make_udp_ipv4_packet({100, 64, 0, 2}, static_cast<std::uint16_t>(20000 + i),
                                               {100, 64, 0, 1}, static_cast<std::uint16_t>(10000 + (i % 500)), i);
-            check(hub.dispatch_inbound(reply), "MultiWorkerMeshHub worker RX accepts > 128 packets");
+            check(dispatch(hub,reply), "MultiWorkerMeshHub worker RX accepts > 128 packets");
         }
         std::array<std::vector<std::uint8_t>, 32> packets;
         check(!hub.drain_worker(0, rev + 1, packets), "stale revision leaves the queue untouched");
@@ -377,21 +381,21 @@ namespace {
         }
 
         // Configurable queue caps enforce exact backpressure and power-of-two ring wrap-around.
-        tailscale::MultiWorkerMeshHub custom(2, {}, {.outbound_cap = 300, .worker_rx_cap = 200, .max_flows = 1024});
+        MeshHub custom(2, {.outbound_cap = 300, .worker_rx_cap = 200, .max_flows = 1024});
         check(custom.outbound_cap() == 300 && custom.worker_rx_cap() == 200 && custom.max_tracked_flows() == 1024,
             "MultiWorkerMeshHub custom Options applied");
-        custom.update_network(tailscale::MultiWorkerMeshHub::Network{std::array<std::uint8_t, 4>{100, 64, 0, 1}, std::nullopt, 1});
+        custom.update_network(MeshHub::Network{std::array<std::uint8_t, 4>{100, 64, 0, 1}, std::nullopt, 1});
         check(custom.bind_worker() == 0, "bind custom worker");
         auto crev = custom.network()->revision;
         auto sample_tx = make_udp_ipv4_packet({100, 64, 0, 1}, 10001, {100, 64, 0, 2}, 443, 1);
         for (int i = 0; i < 300; ++i) check(custom.send_from_worker(0, crev, sample_tx), "custom outbound fill to 300");
         check(!custom.send_from_worker(0, crev, sample_tx), "custom outbound backpressure at 301");
-        check(custom.pop_outbound(out) && custom.send_from_worker(0, crev, sample_tx), "outbound ring wrap-around after pop");
+        check(custom.pop_outbound(std::span(&out,1)) && custom.send_from_worker(0, crev, sample_tx), "outbound ring wrap-around after pop");
 
         auto sample_rx = make_udp_ipv4_packet({100, 64, 0, 2}, 443, {100, 64, 0, 1}, 10001, 2);
-        for (int i = 0; i < 200; ++i) check(custom.dispatch_inbound(sample_rx), "custom RX fill to 200");
-        check(!custom.dispatch_inbound(sample_rx), "custom RX backpressure at 201");
-        check(custom.receive_for_worker(0, crev).has_value() && custom.dispatch_inbound(sample_rx), "RX ring wrap-around after pop");
+        for (int i = 0; i < 200; ++i) check(dispatch(custom,sample_rx), "custom RX fill to 200");
+        check(!dispatch(custom,sample_rx), "custom RX backpressure at 201");
+        check(custom.receive_for_worker(0, crev).has_value() && dispatch(custom,sample_rx), "RX ring wrap-around after pop");
         std::cout << "  [PASS] Tailscale MultiWorkerMeshHub power-of-two ring queues (>256/>128 + backpressure)\n";
     }
 }

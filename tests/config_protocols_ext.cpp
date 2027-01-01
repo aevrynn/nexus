@@ -1,7 +1,23 @@
+#include "../include/nexus/protocol_keyed.h"
+#include "../include/nexus/protocol_quic_profile.h"
+#include "../include/nexus/protocol_secure_stream.h"
 import std;
 import config;
+import config.kdl_common;
+import relay.plugin_keys;
+import relay.plugin_options;
+import plugin.shadowtls.config;
+import plugin.shadowtls.replay;
+import plugin.tuic.profile;
+import plugin.wireguard.packet;
+import plugin.wireguard.multi_peer_outbound;
+import plugin.wireguard.config;
+import plugin.masque.address;
+import plugin.masque.config;
+#include "support/protocol_config_profiles.hpp"
 
 auto main() -> int {
+    if (!test_plugin_files()) return 1;
     auto rejects_field = [](std::string doc, std::string_view before, std::string_view field) {
         auto pos = doc.find(before);
         return pos != doc.npos && !config::parse_kdl(doc.insert(pos, field));
@@ -29,14 +45,20 @@ outbounds {
 routing { final "stls-out"; }
 )";
     auto stls_parsed = config::parse_kdl(shadowtls_cfg);
-    if (!stls_parsed || !stls_parsed->inbounds.front().shadowtls ||
-        stls_parsed->shadowtls_outbounds.size() != 1 ||
-        stls_parsed->shadowtls_outbounds.front().config.strict_tls13 ||
-        stls_parsed->shadowtls_outbounds.front().config.connection.tcp_fast_open != true ||
-        stls_parsed->shadowtls_outbounds.front().config.connection.fingerprint != config::TlsFingerprint::chrome)
-        return 1;
+    if (!stls_parsed || !stls_parsed->inbounds.front().plugin || stls_parsed->tcp_proxy_outbounds.size() != 1) return 1;
+    auto const& outbound = stls_parsed->tcp_proxy_outbounds.front().config;
+    auto const& keys = *relay::plugin::key_services();
+    shadowtls::Configuration client(keys, nullptr, true);
+    if (!outbound.plugin || outbound.plugin->library != "builtin:shadowtls" ||
+        !shadow_settings(*outbound.plugin, client) || client.strict || outbound.tcp_options.tcp_fast_open != true ||
+        !outbound.tls || outbound.tls->fingerprint != config::TlsFingerprint::chrome) return 1;
 
-    for (auto field : {R"(alpn "h2"; )", "record-size-limit 4096; ", "tls-fragment #true; "})
+    auto custom_alpn = std::string(shadowtls_cfg);
+    custom_alpn.insert(custom_alpn.find("verify #true"), R"(alpn "h2"; )");
+    auto with_alpn = config::parse_kdl(custom_alpn);
+    if (!with_alpn || !with_alpn->tcp_proxy_outbounds.front().config.tls ||
+        with_alpn->tcp_proxy_outbounds.front().config.tls->alpn != std::vector<std::string>{"h2"}) return 1;
+    for (auto field : {R"(alpn ""; )", "record-size-limit 4096; ", "tls-fragment #true; "})
         if (!rejects_field(shadowtls_cfg, "verify #true", field)) return 1;
     for (auto field : {"multiplex { enabled #true; }; ", R"(transport "grpc" { service-name "edge"; }; )",
                        R"(finalmask { tcp { fragment packets="tlshello" length="12-24" interval-ms="0-1"; }; }; )"})
@@ -66,12 +88,11 @@ outbounds {
 routing { final "tuic-out"; }
 )";
     auto tuic_parsed = config::parse_kdl(tuic_cfg);
-    if (!tuic_parsed || !tuic_parsed->inbounds.front().tuic ||
-        tuic_parsed->inbounds.front().tuic->congestion_control != "bbr" ||
-        tuic_parsed->tuic_outbounds.size() != 1 || !tuic_parsed->tuic_outbounds.front().config.udp_over_stream ||
-        tuic_parsed->tuic_outbounds.front().config.fingerprint != config::TlsFingerprint::firefox ||
-        tuic_parsed->tuic_outbounds.front().config.certificate_sha256.size() != 1)
-        return 2;
+    if (!tuic_parsed || !tuic_parsed->inbounds.front().quic_app || tuic_parsed->quic_app_outbounds.size() != 1) return 2;
+    auto const& tc = tuic_parsed->quic_app_outbounds.front().config;
+    if (!tuic_settings(tuic_parsed->inbounds.front().quic_app->plugin, NX_INBOUND, false, false, NX_QUIC_BBR) ||
+        !tuic_settings(tc.plugin, NX_OUTBOUND, false, true, NX_QUIC_BBR) ||
+        tc.fingerprint != config::TlsFingerprint::firefox || tc.certificate_sha256.size() != 1) return 2;
     auto old_pin = std::string(tuic_cfg);
     constexpr std::string_view pin_name = "certificate-sha256";
     old_pin.replace(old_pin.find(pin_name), pin_name.size(), "peer-fingerprint");
@@ -96,8 +117,9 @@ outbounds {
 routing { final "mq"; }
 )";
     auto mq_parsed = config::parse_kdl(masque_out_cfg);
-    if (!mq_parsed || mq_parsed->masque_outbounds.size() != 1 ||
-        mq_parsed->masque_outbounds.front().config.authority != "proxy.example" ||
+    if (!mq_parsed || mq_parsed->masque_outbounds.size() != 1) return 3;
+    auto mq = masque_settings(mq_parsed->masque_outbounds.front().config);
+    if (!mq || mq->authority != "proxy.example" || mq->ip ||
         mq_parsed->masque_outbounds.front().config.fingerprint != config::TlsFingerprint::safari)
         return 3;
 
@@ -183,10 +205,9 @@ routing { final "wg"; }
     if (!wg_parsed || wg_parsed->endpoints.size() != 1 || wg_parsed->endpoints.front().kind != config::EndpointKind::wireguard)
         return 8;
     auto const& wg_ep = std::get<config::WireGuardEndpoint>(wg_parsed->endpoints.front().config);
-    if (wg_ep.port != 51820 || !wg_ep.has_v4 || !wg_ep.has_v6 || !wg_ep.warp ||
-        wg_ep.reserved != std::array<std::uint8_t, 3>{1, 2, 3} ||
-        wg_ep.l3.mtu != 1380 || wg_ep.keepalive_s != 25 || wg_ep.tcp_options.binding.routing_mark != 42u)
-        return 8;
+    if (wg_ep.port != 51820 || wg_ep.addresses != std::vector<std::string>{"10.9.0.2/32", "fd09::2/128"} ||
+        !wireguard_settings(wg_ep, std::chrono::seconds(25)) ||
+        wg_ep.l3.mtu != 1380 || wg_ep.tcp_options.binding.routing_mark != 42u) return 8;
 
     auto wg_b64 = config::parse_kdl(R"(
 inbounds { inbound "socks" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
@@ -203,8 +224,7 @@ routing { final "wg"; }
 )");
     if (!wg_b64 || wg_b64->endpoints.size() != 1) return 9;
     auto const& wg_b64_ep = std::get<config::WireGuardEndpoint>(wg_b64->endpoints.front().config);
-    if (!wg_b64_ep.warp || wg_b64_ep.reserved != std::array<std::uint8_t, 3>{1, 2, 3})
-        return 9;
+    if (!wireguard_settings(wg_b64_ep, std::chrono::seconds(0))) return 9;
 
     auto mq_ip = config::parse_kdl(R"(
 inbounds { inbound "socks" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
@@ -224,10 +244,10 @@ outbounds {
 }
 routing { final "mq-ip"; }
 )");
-    if (!mq_ip || mq_ip->masque_outbounds.size() != 1 || !mq_ip->masque_outbounds.front().config.connect_ip ||
-        mq_ip->masque_outbounds.front().config.mtu != 1360 || !mq_ip->masque_outbounds.front().config.local_v4 ||
-        !mq_ip->masque_outbounds.front().config.local_v6)
-        return 10;
+    if (!mq_ip || mq_ip->masque_outbounds.size() != 1) return 10;
+    auto ip = masque_settings(mq_ip->masque_outbounds.front().config);
+    if (!ip || !ip->ip || ip->mtu != 1360 || ip->local.size() != 2 ||
+        ip->local[0].family != 4 || ip->local[1].family != 6) return 10;
 
     // Wave 31E: ShadowTLS handshake-for-server-name (flat + block) & wildcard-sni.
     auto stls_w31 = config::parse_kdl(R"(
@@ -248,16 +268,17 @@ inbounds {
 outbounds { outbound "direct" type="direct"; }
 routing { final "direct"; }
 )");
-    if (!stls_w31 || !stls_w31->inbounds.front().shadowtls) return 11;
-    auto const& s_in = *stls_w31->inbounds.front().shadowtls;
-    if (s_in.wildcard_sni != "authed" || s_in.handshake_for_server_name.size() != 3 ||
-        s_in.handshake_for_server_name[0].first != "alt.example.com" ||
-        s_in.handshake_for_server_name[0].second.port != 9444 ||
-        s_in.handshake_for_server_name[1].first != "cdn.example.com" ||
-        s_in.handshake_for_server_name[1].second.port != 9445 ||
-        s_in.handshake_for_server_name[2].first != "api.example.com" ||
-        s_in.handshake_for_server_name[2].second.port != 9446)
-        return 12;
+    if (!stls_w31 || !stls_w31->inbounds.front().plugin) return 11;
+    shadowtls::ReplayWindow::Registry history;
+    shadowtls::Configuration listener(keys, &history, false);
+    if (!shadow_settings(*stls_w31->inbounds.front().plugin, listener) ||
+        listener.wildcard != shadowtls::Wildcard::authed || listener.bindings.size() != 3) return 12;
+    for (auto [name, port] : {std::pair{"alt.example.com", 9444}, std::pair{"cdn.example.com", 9445},
+                              std::pair{"api.example.com", 9446}}) {
+        nx_exchange_plan plan{};
+        listener.select(name, false, plan);
+        if (plan.backend.port != port) return 12;
+    }
     // Reject invalid wildcard-sni, duplicate SNI (case-insensitive), and IPv4 SNI.
     for (auto bad_s : {
         R"(wildcard-sni "invalid")",
@@ -276,7 +297,11 @@ inbounds {{
 outbounds {{ outbound "direct" type="direct"; }}
 routing {{ final "direct"; }}
 )", bad_s);
-        if (config::parse_kdl(doc)) return 13;
+        auto parsed = config::parse_kdl(doc);
+        if (!parsed || !parsed->inbounds.front().plugin) return 13;
+        shadowtls::Configuration invalid(keys, &history, false);
+        auto rc = shadow_settings(*parsed->inbounds.front().plugin, invalid);
+        if (rc || rc.error() != std::string_view(bad_s).substr(0, std::string_view(bad_s).find(' '))) return 13;
     }
 
     // TUIC zero-rtt-handshake (inbound + outbound) and ech-query-server-name.
@@ -302,9 +327,9 @@ outbounds {
 routing { final "tuic-out"; }
 )");
     if (tuic_w31) {
-        if (!tuic_w31->inbounds.front().tuic->zero_rtt_handshake ||
-            !tuic_w31->tuic_outbounds.front().config.zero_rtt_handshake ||
-            tuic_w31->tuic_outbounds.front().config.ech.query_server_name != "cloudflare-ech.com")
+        if (!tuic_settings(tuic_w31->inbounds.front().quic_app->plugin, NX_INBOUND, true) ||
+            !tuic_settings(tuic_w31->quic_app_outbounds.front().config.plugin, NX_OUTBOUND, true) ||
+            tuic_w31->quic_app_outbounds.front().config.ech.query_server_name != "cloudflare-ech.com")
             return 14;
     } else if (tuic_w31.error() != "ech-dns requires the dns-response feature") {
         return 14;
@@ -325,8 +350,8 @@ outbounds {
 routing { final "tuic-out"; }
 )");
     if (ech_order) {
-        if (ech_order->tuic_outbounds.front().config.ech.query_server_name != "ech.example.net" ||
-            ech_order->tuic_outbounds.front().config.zero_rtt_handshake)
+        if (ech_order->quic_app_outbounds.front().config.ech.query_server_name != "ech.example.net" ||
+            !tuic_settings(ech_order->quic_app_outbounds.front().config.plugin, NX_OUTBOUND, false))
             return 15;
     } else if (ech_order.error() != "ech-dns requires the dns-response feature") {
         return 15;
@@ -417,8 +442,8 @@ routing {{ final "mq-pin"; }}
                  {std::format(R"(server-name "s"; ca-file "/tmp/ca.pem"; remote-public-key "{}"; verify #true;)", kP256Spki), "cannot be combined with ca-file"},
                  {std::format(R"(server-name "s"; certificate-sha256 "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"; remote-public-key "{}"; verify #true;)", kP256Spki), "cannot be combined with certificate-sha256"},
                  {std::format(R"(server-name "s.example"; ech-config-file "/tmp/ech.bin"; remote-public-key "{}"; verify #true;)", kP256Spki), "cannot be combined with ECH"},
-                 {std::format(R"(server-name "s"; remote-public-key "{}"; remote-public-key "{}"; verify #true;)", kP256Spki, kEd25519Spki), "invalid or duplicate MASQUE TLS remote-public-key"},
-                 {std::format(R"(server-name "s"; remote-public-key "{}";)", kP256Spki), "MASQUE requires authenticated TLS"},
+                 {std::format(R"(server-name "s"; remote-public-key "{}"; remote-public-key "{}"; verify #true;)", kP256Spki, kEd25519Spki), "invalid or duplicate HTTP/3 TLS remote-public-key"},
+                 {std::format(R"(server-name "s"; remote-public-key "{}";)", kP256Spki), "HTTP/3 requires authenticated TLS"},
                  {R"(server-name "s"; remote-public-key "not-valid-base64!!!"; verify #true;)", "invalid remote-public-key base64"},
                  {std::format(R"(server-name "s"; remote-public-key "{}"; verify #true;)", kRsa1024Spki), "invalid, unsupported, weak, or non-canonical remote-public-key SPKI DER"},
                  {std::format(R"(server-name "s"; remote-public-key "{}"; verify #true;)", kRsaPrimeSpki), "invalid, unsupported, weak, or non-canonical remote-public-key SPKI DER"},

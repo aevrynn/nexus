@@ -135,6 +135,15 @@ routing {{ {} final "direct"; }}
     constexpr auto automatic = R"(url-test "group" { member "direct"; probe-url "http://example.test"; };)";
     auto old = config::parse_kdl(ss(tcp_only), &current);
     expect(old && !uses_native_udp(*old), "Shadowsocks starts without UDP when disabled in routing");
+#ifndef MCPP_FEATURE_SS2022
+    // The small host can parse this document, but cannot activate this
+    // listener. The network fixture exercises the enabled generation below.
+    auto unavailable = preflight(*old, current, ss(with_udp), true);
+    expect(!unavailable.ok && !unavailable.restart_required &&
+           unavailable.error.contains("shadowsocks is not available in this build"),
+           "missing inbound must be rejected during reload preflight");
+    return;
+#endif
     for (auto routing : {with_udp, ""}) {
         auto source = ss(routing);
         config::ReloadIdentities ids;

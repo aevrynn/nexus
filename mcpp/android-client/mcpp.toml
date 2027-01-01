@@ -2,7 +2,7 @@
 name = "nexus-android-client"
 version = "0.1.0"
 standard = "c++26"
-mcpp = ">=2026.12.29.2"
+mcpp = ">=2026.12.31.1"
 
 [toolchain]
 default = "llvm@23.1.6"

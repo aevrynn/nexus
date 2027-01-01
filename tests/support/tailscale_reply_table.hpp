@@ -2,10 +2,10 @@ namespace {
     auto test_discovery_reset() -> void {
         using namespace std::chrono_literals;
         namespace disco = tailscale::discovery;
-        namespace stun = tailscale::stun;
+        namespace stun = nexus::stun;
         disco::Key node{};
         disco::Address server{4,{192,0,2,53},3478}, mapped{4,{198,51,100,1},4321};
-        disco::Paths paths(node, false, server);
+        disco::Paths paths(mesh_fixture::keys(),node, false, server);
         auto now = disco::Clock::now();
         std::optional<stun::Transaction> tx;
         auto send = [&](auto const&, auto bytes) {
@@ -31,11 +31,11 @@ namespace {
 
     auto test_tailscale_reply_table() -> void {
         using namespace std::chrono_literals;
-        namespace tun = tailscale::wireguard_tun::detail;
+        namespace tun = tailscale;
         auto now = std::chrono::steady_clock::now();
         tun::ReplyTable replies;
         using Match = tun::ReplyTable::Match;
-        wireguard::routing::PeerHandle first{1, 1}, second{2, 1}, reused{1, 2};
+        tun::Peer first{1, 1}, second{2, 1}, reused{1, 2};
         auto accepts = [&](tun::Flow const& packet, auto at) {
             return replies.match(packet, first, at, true) == Match::accepted;
         };

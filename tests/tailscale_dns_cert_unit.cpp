@@ -1,15 +1,21 @@
+#include "../include/nexus/protocol_wireguard.h"
+#include "../include/nexus/protocol_mesh.h"
+
 import std;
-import capy;
-import corosio;
+import plugin.tailscale.services;
+import relay.plugin_keys;
+import relay.module_loader;
 import crypto;
-import http2.client_channel;
-import tailscale.cert_client;
-import tailscale.control;
-import tailscale.control_messages;
-import tailscale.dns_transport;
-import tailscale.magic_dns;
-import tailscale.map_session;
-import tailscale.snapshot;
+import plugin.tailscale.http;
+import plugin.tailscale.cert_client;
+import plugin.tailscale.control;
+import plugin.tailscale.control_messages;
+import plugin.tailscale.dns_transport;
+import plugin.tailscale.magic_dns;
+import plugin.tailscale.map_session;
+import plugin.tailscale.snapshot;
+
+#include "support/tailscale_fixture.hpp"
 
 namespace {
     namespace cc = tailscale::cert_client;
@@ -18,7 +24,6 @@ namespace {
     namespace md = tailscale::magic_dns;
     namespace ms = tailscale::map_session;
     namespace noise = tailscale::control;
-    using Clock = std::chrono::steady_clock;
 
     auto require(bool cond, std::string_view msg) -> void {
         if (!cond) {
@@ -50,63 +55,77 @@ namespace {
         return out;
     }
 
-    // Minimal mock H2 ClientChannel matching control_application/cert_client channel concept.
-    struct MockH2Channel {
-        struct ResponseView {
-            unsigned status = 200;
-            bool remote_end = true;
-            bool closed = true;
-            bool failure = false;
-        };
-
-        std::string last_method, last_path, last_authority, last_body;
-        unsigned reply_status = 200;
-        std::string reply_body = "{}";
-        std::size_t consumed = 0;
-        bool released = false;
-        bool canceled = false;
-
-        auto submit(std::span<http2::FieldView const> headers, http2::BodyView body)
-            -> std::optional<http2::StreamTicket> {
-            consumed = 0;
-            released = false;
-            last_method.clear();
-            last_path.clear();
-            last_authority.clear();
-            for (auto const& h : headers) {
-                if (h.name == ":method") last_method = std::string(h.value);
-                else if (h.name == ":path") last_path = std::string(h.value);
-                else if (h.name == ":authority") last_authority = std::string(h.value);
+    struct MockChannel {
+        std::string method, path, authority, body, reply="{}";
+        std::size_t consumed{};
+        bool released{}, can_release{};
+        auto handle() noexcept -> nx_mesh_http* { return reinterpret_cast<nx_mesh_http*>(this); }
+        static auto state(nx_mesh_http* p) noexcept -> MockChannel& { return *reinterpret_cast<MockChannel*>(p); }
+        static auto submit(nx_mesh_http* p,nx_http_message const* msg,nx_mesh_request* ticket) -> int {
+            auto& self=state(p);
+            self.method.assign(msg->method.data,msg->method.size);
+            self.path.assign(msg->target.data,msg->target.size);
+            self.authority.assign(msg->authority.data,msg->authority.size);
+            self.body.assign(msg->body.data,msg->body.size);
+            self.consumed=0;
+            self.released=false;
+            *ticket={1,1,1};
+            if (msg->version!=2 || !msg->has_length || msg->length!=msg->body.size) return -1;
+            auto expected=std::to_string(msg->body.size);
+            bool found=false;
+            for (auto const& header:std::span(msg->headers,msg->count)) {
+                if (std::string_view(header.name.data,header.name.size)!="content-length") continue;
+                if (found || std::string_view(header.value.data,header.value.size)!=expected) return -1;
+                found=true;
             }
-            last_body.assign(reinterpret_cast<char const*>(body.bytes.data()), body.bytes.size());
-            return http2::StreamTicket{1, 1};
+            return found ? 0 : -1;
         }
-
-        auto response(http2::StreamTicket) const -> std::optional<ResponseView> {
-            return ResponseView{reply_status, true, true, false};
+        static auto response(nx_mesh_http* p,nx_mesh_request,nx_http_message* out) -> int {
+            auto& self=state(p);
+            auto remaining=std::string_view(self.reply).substr(self.consumed);
+            out->status=200;
+            out->body={remaining.data(),std::min<std::size_t>(3,remaining.size())};
+            out->remote_end=remaining.empty();
+            return 0;
         }
-
-        auto peek(http2::StreamTicket) const -> std::optional<std::span<std::uint8_t const>> {
-            return std::span<std::uint8_t const>(
-                reinterpret_cast<std::uint8_t const*>(reply_body.data()) + consumed,
-                reply_body.size() - consumed);
+        static auto consume(nx_mesh_http* p,nx_mesh_request,std::size_t n) -> int {
+            auto& self=state(p);
+            self.consumed+=n;
+            return self.consumed<=self.reply.size() ? 0 : -1;
         }
-
-        auto consume(http2::StreamTicket, std::size_t n) -> bool {
-            consumed += n;
-            return consumed <= reply_body.size();
+        static auto release(nx_mesh_http* p,nx_mesh_request) -> int {
+            auto& self=state(p);
+            self.released=self.can_release;
+            return self.released;
         }
-
-        auto release(http2::StreamTicket) -> std::optional<bool> {
-            released = true;
-            return true;
-        }
-
-        auto wait_change(Clock::time_point) -> capy::task<bool> { co_return false; }
-        auto drained() const noexcept -> bool { return true; }
-        auto failure() const noexcept -> bool { return false; }
-        auto cancel() noexcept -> void { canceled = true; }
+        static inline constexpr nx_mesh_http_v1 api{
+            .version=NX_MESH_HTTP_ABI,.size=sizeof(nx_mesh_http_v1),
+            .submit=submit,.response=response,.consume=consume,.release=release};
     };
+
+    auto test_batch_dns_delta() -> void {
+        std::string input=R"({"Nameservers":["1.1.1.1","8.8.8.8"],"Resolvers":[{"Addr":"8.8.8.8"}],"Routes":{"Corp.Internal.":[)";
+        for (unsigned i=0;i<67;++i) {
+            if (i) input+=',';
+            input+=R"({"Addr":"tls://resolver.test","UseWithExitNode":true})";
+        }
+        input+=R"(],"local.":[]},"ExtraRecords":[{"Name":"Host.TS.NET.","Type":"txt","Value":"a\u0020b"}]})";
+        std::optional<md::DnsConfig> live;
+        auto apply=[&](std::string_view json) {
+            return md::apply_dns_delta(live,{cm::Presence::value,json},{});
+        };
+        require(apply(input) && live && live->resolvers.size()==2 && live->resolvers[0].addr=="8.8.8.8",
+                "prioritize explicit resolvers and deduplicate legacy nameservers");
+        require(live->split_routes.contains("local") && live->split_routes["local"].empty() &&
+                live->split_routes["corp.internal"].size()==67 &&
+                live->split_routes["corp.internal"].back().use_with_exit_node,"retain route groups across callback batches");
+        require(live->extra_records.size()==1 && live->extra_records[0].type=="TXT" &&
+                live->extra_records[0].value=="a b","decode escaped extra record");
+        input.insert(input.size()-1,R"(,"Proxied":5)");
+        require(!apply(input) && live && live->split_routes["corp.internal"].size()==67 &&
+                live->extra_records.size()==1,"discard a partially staged DNS batch on failure");
+        require(!apply(R"({"Resolvers":[{"BootstrapResolution":[123]}]})"),"reject invalid bootstrap list");
+    }
 
     auto test_dns_transport_engine() -> void {
         auto self_priv = *crypto::X25519Private::generate();
@@ -157,6 +176,10 @@ namespace {
 
         // 1. Default options: accept_default_resolvers=false, accept_search_domain=false.
         dt::TailscaleDnsEngine engine;
+        auto resolve=[&](std::string_view name,std::uint16_t type) {
+            auto opts=engine.options();
+            return engine.resolve(name,type,opts.accept_default_resolvers,opts.accept_search_domain);
+        };
         require(engine.sync_from_state(*state) == 1 && engine.ready(), "engine synced from MapSession");
         require(engine.search_domains().size() == 2 && engine.search_domains()[0] == "tailnet.ts.net" &&
                 engine.search_domains()[1] == "corp.internal", "search_domains exposed");
@@ -165,59 +188,59 @@ namespace {
                 std::ranges::find(srv_addrs, "1.1.1.1") != srv_addrs.end(), "server_addresses collected");
 
         // MagicDNS A / AAAA / unsupported QTYPE (MX -> NOERROR/NODATA) + expired peer excluded!
-        auto a_exit = engine.resolve("EXIT-US.tailnet.ts.net.", dt::qtype_a);
+        auto a_exit = resolve("EXIT-US.tailnet.ts.net.", dt::qtype_a);
         require(a_exit.action == dt::Action::answer_local && a_exit.ipv4.size() == 1 &&
                 a_exit.ipv4[0] == std::array<std::uint8_t, 4>{100, 64, 0, 2} && a_exit.ipv6.empty(),
                 "MagicDNS A lookup");
-        auto aaaa_exit = engine.resolve("exit-us.tailnet.ts.net", dt::qtype_aaaa);
+        auto aaaa_exit = resolve("exit-us.tailnet.ts.net", dt::qtype_aaaa);
         require(aaaa_exit.action == dt::Action::answer_local && aaaa_exit.ipv4.empty() && aaaa_exit.ipv6.size() == 1 &&
                 aaaa_exit.ipv6[0] == std::array<std::uint8_t, 16>{0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2},
                 "MagicDNS AAAA lookup");
-        auto mx_exit = engine.resolve("exit-us.tailnet.ts.net", 15 /*MX*/);
+        auto mx_exit = resolve("exit-us.tailnet.ts.net", 15 /*MX*/);
         require(mx_exit.action == dt::Action::answer_local && mx_exit.ipv4.empty() && mx_exit.ipv6.empty(),
                 "existing MagicDNS host with MX qtype returns NOERROR/NODATA");
-        auto exp_res = engine.resolve("old-box.tailnet.ts.net", dt::qtype_a);
+        auto exp_res = resolve("old-box.tailnet.ts.net", dt::qtype_a);
         require(exp_res.action == dt::Action::nxdomain, "expired peer excluded -> NXDOMAIN");
 
         // ExtraRecords under resolver-less local route answered locally; unknown under same route -> NXDOMAIN (not forwarded!).
-        auto extra_a = engine.resolve("portal.localonly.corp.internal", dt::qtype_any);
+        auto extra_a = resolve("portal.localonly.corp.internal", dt::qtype_any);
         require(extra_a.action == dt::Action::answer_local && extra_a.ipv4.size() == 1 && extra_a.ipv6.size() == 1 &&
                 extra_a.ipv4[0] == std::array<std::uint8_t, 4>{10, 200, 0, 10}, "ExtraRecords A+AAAA");
-        auto local_nx = engine.resolve("missing.localonly.corp.internal", dt::qtype_a);
+        auto local_nx = resolve("missing.localonly.corp.internal", dt::qtype_a);
         require(local_nx.action == dt::Action::nxdomain && local_nx.forwards.empty(),
                 "resolver-less route returns NXDOMAIN without forwarding to parent corp.internal");
 
         // 4via6 resolution.
-        auto via = engine.resolve("10-20-30-40-via-0x10a.tailnet.ts.net", dt::qtype_aaaa);
+        auto via = resolve("10-20-30-40-via-0x10a.tailnet.ts.net", dt::qtype_aaaa);
         require(via.action == dt::Action::answer_local && via.ipv6.size() == 1 &&
                 via.ipv6[0] == std::array<std::uint8_t, 16>{0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0, 0x0b, 0x1a, 0, 0, 0x01, 0x0a, 10, 20, 30, 40},
                 "4via6 AAAA resolution");
 
         // PTR reverse DNS lookups (IPv4 & IPv6 Tailnet peers + unassigned Tailnet IP -> NXDOMAIN).
-        auto ptr4 = engine.resolve("2.0.64.100.in-addr.arpa.", dt::qtype_ptr);
+        auto ptr4 = resolve("2.0.64.100.in-addr.arpa.", dt::qtype_ptr);
         require(ptr4.action == dt::Action::answer_local && ptr4.ptr_targets.size() == 1 &&
                 ptr4.ptr_targets[0] == "exit-us.tailnet.ts.net.", "IPv4 PTR resolution");
-        auto ptr6 = engine.resolve("2.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.e.1.a.c.5.1.1.a.7.d.f.ip6.arpa.", dt::qtype_ptr);
+        auto ptr6 = resolve("2.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.e.1.a.c.5.1.1.a.7.d.f.ip6.arpa.", dt::qtype_ptr);
         require(ptr6.action == dt::Action::answer_local && ptr6.ptr_targets.size() == 1 &&
                 ptr6.ptr_targets[0] == "exit-us.tailnet.ts.net.", "IPv6 PTR resolution");
-        auto ptr_nx = engine.resolve("99.0.64.100.in-addr.arpa", dt::qtype_ptr);
+        auto ptr_nx = resolve("99.0.64.100.in-addr.arpa", dt::qtype_ptr);
         require(ptr_nx.action == dt::Action::nxdomain, "unassigned Tailscale CGNAT IP PTR -> authoritative NXDOMAIN");
         require(!dt::parse_reverse_ip("01.0.64.100.in-addr.arpa").has_value(), "reject leading-zero reverse IPv4");
 
         // Split-DNS longest suffix match.
-        auto sp_eng = engine.resolve("svc.eng.corp.internal", dt::qtype_a);
+        auto sp_eng = resolve("svc.eng.corp.internal", dt::qtype_a);
         require(sp_eng.action == dt::Action::forward && sp_eng.forwards.size() == 1 &&
                 sp_eng.forwards[0].upstreams.size() == 1 && sp_eng.forwards[0].upstreams[0].addr == "10.99.1.53" &&
                 sp_eng.forwards[0].upstreams[0].port == 5353 && !sp_eng.forwards[0].is_default_resolver,
                 "split-DNS longest suffix eng.corp.internal");
-        auto sp_corp = engine.resolve("mail.corp.internal", dt::qtype_a);
+        auto sp_corp = resolve("mail.corp.internal", dt::qtype_a);
         require(sp_corp.action == dt::Action::forward && sp_corp.forwards[0].upstreams[0].addr == "10.99.0.53",
                 "split-DNS parent corp.internal");
 
         // External domain with accept_default_resolvers=false -> NXDOMAIN; single-label with accept_search_domain=false -> NXDOMAIN!
-        require(engine.resolve("example.com", dt::qtype_a).action == dt::Action::nxdomain,
+        require(resolve("example.com", dt::qtype_a).action == dt::Action::nxdomain,
                 "external domain rejected when accept_default_resolvers=false");
-        require(engine.resolve("db-srv", dt::qtype_a).action == dt::Action::nxdomain,
+        require(resolve("db-srv", dt::qtype_a).action == dt::Action::nxdomain,
                 "single-label NOT expanded when accept_search_domain=false");
         require(!engine.preferred_domain("db-srv") && !engine.preferred_domain("example.com") &&
                 engine.preferred_domain("db-srv.tailnet.ts.net") && engine.preferred_domain("svc.corp.internal") &&
@@ -226,22 +249,22 @@ namespace {
         // 2. Enable accept_default_resolvers=true + accept_search_domain=true!
         engine.set_options(dt::Options{.accept_default_resolvers = true, .accept_search_domain = true, .via_exit_node = false});
 
-        auto ext = engine.resolve("example.com", dt::qtype_a);
+        auto ext = resolve("example.com", dt::qtype_a);
         require(ext.action == dt::Action::forward && ext.forwards.size() == 1 && ext.forwards[0].is_default_resolver &&
                 ext.forwards[0].upstreams.size() == 2 && ext.forwards[0].upstreams[0].addr == "1.1.1.1",
                 "external domain forwards to default resolvers when accept_default_resolvers=true");
 
         engine.set_options(dt::Options{.accept_default_resolvers = true, .accept_search_domain = true, .via_exit_node = true});
-        auto ext_exit = engine.resolve("example.com", dt::qtype_a);
+        auto ext_exit = resolve("example.com", dt::qtype_a);
         require(ext_exit.action == dt::Action::forward && ext_exit.forwards[0].upstreams.size() == 1 &&
                 ext_exit.forwards[0].upstreams[0].addr == "1.1.1.1", "via_exit_node filters UseWithExitNode resolvers");
 
         // Search domain expansion: local peer "db-srv" resolves via tailnet.ts.net; unknown "api" expands to api.corp.internal!
-        auto sd_local = engine.resolve("db-srv", dt::qtype_a);
+        auto sd_local = resolve("db-srv", dt::qtype_a);
         require(sd_local.action == dt::Action::answer_local && sd_local.canonical_qname == "db-srv" &&
                 sd_local.matched_fqdn == "db-srv.tailnet.ts.net" && sd_local.ipv4.size() == 1 &&
                 sd_local.ipv4[0] == std::array<std::uint8_t, 4>{100, 64, 0, 3}, "search domain hits local MagicDNS");
-        auto sd_fwd = engine.resolve("api", dt::qtype_a);
+        auto sd_fwd = resolve("api", dt::qtype_a);
         require(sd_fwd.action == dt::Action::forward && sd_fwd.forwards.size() == 1 &&
                 sd_fwd.forwards[0].query_name == "api.corp.internal" && !sd_fwd.forwards[0].is_default_resolver &&
                 sd_fwd.forwards[0].upstreams[0].addr == "10.99.0.53", "search domain expands to split-DNS route");
@@ -263,7 +286,7 @@ namespace {
         require(forward_calls == 1 && ex.action == dt::Action::answer_local && ex.canonical_qname == "db-srv" &&
                 ex.matched_fqdn == "db-srv.tailnet.ts.net" && ex.ipv4[0] == std::array<std::uint8_t, 4>{100, 64, 0, 3},
                 "sequential exchange falls through from split-DNS NXDOMAIN to local MagicDNS");
-        require(engine.resolve("example.com", dt::qtype_a).action == dt::Action::no_default_resolvers,
+        require(resolve("example.com", dt::qtype_a).action == dt::Action::no_default_resolvers,
                 "accept_default_resolvers=true with no default resolvers returns no_default_resolvers");
 
         // Concurrent reader/writer safety stress test (ASan/UBSan).
@@ -271,8 +294,9 @@ namespace {
         std::vector<std::thread> readers;
         for (int i = 0; i < 4; ++i) {
             readers.emplace_back([&] {
+                tailscale::ParseScope scope(mesh_fixture::keys());
                 while (!stop.load(std::memory_order_relaxed)) {
-                    auto r = engine.resolve("exit-us.tailnet.ts.net", dt::qtype_a);
+                    auto r = resolve("exit-us.tailnet.ts.net", dt::qtype_a);
                     require(!engine.ready() || (r.action == dt::Action::answer_local && r.ipv4.size() == 1),
                             "concurrent DNS read");
                 }
@@ -367,6 +391,10 @@ namespace {
         auto tok_req = cc::encode_id_token_request({self_pub, "https://vault.example", 148});
         require(tok_req && tok_req->contains(R"("CapVersion":148)") &&
                 tok_req->contains(R"("Audience":"https://vault.example")"), "encode TokenRequest");
+        auto escaped = cc::encode_id_token_request({self_pub, "a\"b\\c", 148});
+        require(escaped && escaped->contains(R"("Audience":"a\"b\\c")"), "escape quotes and backslashes in token request");
+        auto utf = cc::parse_id_token_response(200, to_bytes(R"({"IDToken":"A\u0042\uD83D\uDE00"})"));
+        require(utf && utf->id_token=="AB\xf0\x9f\x98\x80", "decode JSON escapes in token response");
         auto tok_resp = cc::parse_id_token_response(200, to_bytes(R"({"IDToken":"eyJ.abc.def"})"));
         require(tok_resp && tok_resp->id_token == "eyJ.abc.def", "parse TokenResponse");
         require(!cc::parse_id_token_response(200, to_bytes(R"({"IDToken":""})")).has_value(), "reject empty IDToken");
@@ -392,29 +420,41 @@ namespace {
         require(!coord.get_certificate("app.gw.tailnet.ts.net", 2000).has_value(),
                 "revoked cert domain purged from cache");
 
-        // 4. Async TS2021 Noise H2 channel helpers (post_set_dns & post_id_token).
-        corosio::io_context ioc;
-        MockH2Channel channel;
-        std::expected<void, cc::Failure> post_res = std::unexpected(cc::Failure{cc::Error::transport});
-        std::expected<cc::IdTokenResponse, cc::Failure> id_res = std::unexpected(cc::Failure{cc::Error::transport});
-        auto run = [&]() -> capy::task<void> {
-            post_res = co_await cc::post_set_dns(channel, "controlplane.tailscale.com", *dns_req,
-                                                 Clock::now() + std::chrono::seconds(5));
-            require(post_res.has_value() && channel.last_method == "POST" && channel.last_path == "/machine/set-dns" &&
-                    channel.last_authority == "controlplane.tailscale.com" && channel.released,
-                    "post_set_dns H2 exchange");
-            channel.reply_body = R"({"IDToken":"jwt.test.token"})";
-            id_res = co_await cc::post_id_token(channel, "controlplane.tailscale.com",
-                                                {self_pub, "aud-1", 148}, Clock::now() + std::chrono::seconds(5));
+        MockChannel channel;
+        tailscale::Request request;
+        auto post=[&](std::string_view path,std::string_view body) {
+            return request.submit(channel.api,channel.handle(),"controlplane.tailscale.com",path,to_bytes(body),123);
         };
-        capy::run_async(ioc.get_executor())(run());
-        ioc.run();
-        require(id_res && id_res->id_token == "jwt.test.token" && channel.last_path == "/machine/id-token",
-                "post_id_token H2 exchange");
+        auto collect=[&] {
+            return request.collect(channel.api,channel.handle(),cc::max_control_reply_bytes);
+        };
+        require(post(cc::set_dns_path,*encoded) && request.pending && request.deadline==123 &&
+                channel.method=="POST" && channel.path=="/machine/set-dns" &&
+                channel.authority=="controlplane.tailscale.com" && channel.body==*encoded,"submit set-dns over H2");
+        auto status=collect();
+        require(status && !*status && request.pending && !channel.released,"wait for provider release");
+        channel.can_release=true;
+        status=collect();
+        require(status && *status==200 && !request.pending && channel.released &&
+                cc::parse_set_dns_response(*status,request.response).has_value(),"finish set-dns H2 exchange");
+
+        channel.reply=R"({"IDToken":"jwt.test.token"})";
+        require(post(cc::id_token_path,*tok_req) && channel.path=="/machine/id-token" && channel.body==*tok_req,
+                "submit id-token over H2");
+        status=collect();
+        require(status && *status==200 && channel.released && channel.consumed==channel.reply.size(),
+                "collect segmented id-token response");
+        auto result=cc::parse_id_token_response(*status,request.response);
+        require(result && result->id_token=="jwt.test.token","parse H2 id-token response");
+        channel.reply.assign(cc::max_control_reply_bytes+1,'x');
+        require(post(cc::id_token_path,*tok_req) && !collect() && !channel.released,
+                "oversized control reply requires session retirement");
     }
 }
 
 auto main() -> int {
+    tailscale::ParseScope scope(mesh_fixture::keys());
+    test_batch_dns_delta();
     test_dns_transport_engine();
     test_cert_domains_and_set_dns_client();
     std::cout << "tailscale_dns_cert_unit: ALL PASSED\n";

@@ -1,6 +1,24 @@
 "use strict";
 const groups = {inbounds:"入站", outbounds:"出站", endpoints:"端点", services:"服务"};
 const identifier = /^[A-Za-z_][A-Za-z0-9_-]*$/;
+const protocolId = /^[A-Za-z0-9_-]{1,255}$/;
+// BEGIN generated library names
+// Generated from plugins/plugins.toml by scripts/generate-protocol-manifest.py.
+const reservedNames = new Set([
+    "acme", "anytls", "auto-detect-interface", "block", "bridge", "default", "derp-server", "direct",
+    "endpoint", "fallback", "fixed-tcp", "fixed-udp", "http", "http-connect", "hysteria2", "inbound",
+    "interface", "libraries", "library", "load-balance", "mark", "masque", "masque-client", "masque-server",
+    "memory-watchdog", "mixed", "naive", "network-strategy", "network-type", "openconnect",
+    "openvpn-client", "openvpn-server", "outbound", "plugin", "redirect", "reference", "reverse-tunnel",
+    "selector", "shadowsocks", "shadowtls", "snell", "sni-demux", "socks5", "ssh", "ssmapi", "tailscale",
+    "tor", "tproxy", "trojan", "tuic", "tun", "url-test", "vless", "wireguard"
+]);
+const reservedPrefixes = ["default-"];
+// END generated library names
+function validateLibrary(name) {
+    check(typeof name === "string" && name.length <= 255 && identifier.test(name), "库名无效");
+    check(!reservedNames.has(name) && !reservedPrefixes.some(prefix => name.startsWith(prefix)), "库名与保留名称冲突");
+}
 function check(ok, message) { if (!ok) throw Error(message); }
 function quote(s) {
     check(typeof s === "string" && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029\ud800-\udfff]/u.test(s), "文本含无效字符");
@@ -35,17 +53,16 @@ function choices(f) {
     return list && [["","请选择"], ...list];
 }
 function validate(info) {
-    check(typeof info.library === "string" && identifier.test(info.library), "库名无效");
+    validateLibrary(info.library);
     check((Object.hasOwn(info, "path") !== Object.hasOwn(info, "builtin")) &&
         (info.path ? absolute.test(info.path) : !!info.builtin), "需要绝对路径或内置标识");
     quote(info.path || info.builtin);
-    if (info.builtin) check(!/[\s\\/:]/u.test(info.builtin) &&
-        new TextEncoder().encode(info.builtin).length <= 255, "内置标识无效");
+    if (info.builtin) check(protocolId.test(info.builtin), "内置标识无效");
     check(Array.isArray(info.protocols) && info.protocols.length, "缺少协议");
     const seen = new Set();
     for (const p of info.protocols) {
         check(typeof p.role === "string" && Object.hasOwn(groups, p.role) && (p.name === undefined ||
-            (typeof p.name === "string" && p.name.split(".").every(part => identifier.test(part)))), "协议或角色无效");
+            (typeof p.name === "string" && protocolId.test(p.name))), "协议或角色无效");
         const key = p.role + "." + (p.name || "");
         check(!seen.has(key), "重复的协议和角色");
         seen.add(key);
@@ -80,6 +97,7 @@ function validate(info) {
     return info;
 }
 function renderKdl(info, p, input) {
+    validateLibrary(info.library);
     const name = info.library + (p.name ? "." + p.name : "");
     const src = info.path ? "path=" + quote(info.path) : "builtin=" + quote(info.builtin);
     check(input.tag.trim() && new TextEncoder().encode(input.tag).length <= 255, "请输入有效实例名");

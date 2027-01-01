@@ -25,7 +25,7 @@ namespace config {
                 if (seen_proto || !v) return error("invalid multiplex protocol");
                 if (*v == "smux-v2") cfg.protocol = MultiplexProtocol::smux_v2;
                 else if (*v == "h2mux") cfg.protocol = MultiplexProtocol::h2mux;
-                else return error("unsupported multiplex protocol: " + *v);
+                else return error("unsupported multiplex protocol: ", *v);
                 seen_proto = true;
             } else if (child.name == "max-connections") {
                 auto v = integer(child);
@@ -56,7 +56,7 @@ namespace config {
                 cfg.only_tcp = *v;
                 seen_only_tcp = true;
             } else {
-                return error("unsupported multiplex field: " + child.name);
+                return error("unsupported multiplex field: ", child.name);
             }
         }
         if (seen_min_streams && !seen_max_streams) cfg.max_streams = 0;
@@ -89,7 +89,7 @@ namespace config {
                 cfg.max_streams = static_cast<std::uint32_t>(*v);
                 seen_max_streams = true;
             } else {
-                return error("unsupported inbound multiplex field: " + child.name);
+                return error("unsupported inbound multiplex field: ", child.name);
             }
         }
         return cfg;

@@ -107,14 +107,16 @@ export namespace net {
         [[nodiscard]] auto finish() noexcept -> bool {
             return overflow_.empty() && !failure_ && reader_.finish();
         }
-        [[nodiscard]] auto drain(auto const& api,void* state,std::span<std::uint8_t const>& input,
-                                 std::span<std::uint8_t> out) -> std::expected<std::size_t,int> {
+        template<class Api>
+        [[nodiscard]] auto drain(Api const& api,void* state,std::span<std::uint8_t const>& input,
+                                 std::span<std::uint8_t> out, Api const** first=nullptr) -> std::expected<std::size_t,int> {
             if (failure_) return std::unexpected(*failure_);
             if (out.empty()) return std::unexpected(0);
             if (!overflow_.empty()) return copy_pending(out);
             std::size_t written=0;
             while (!input.empty() && written<out.size()) {
-                auto step=reader_.feed(api,state,input,out.subspan(written),overflow_,written!=0);
+                auto const& current = first && *first ? **first : api;
+                auto step=reader_.feed(current,state,input,out.subspan(written),overflow_,written!=0);
                 if (!step) {
                     failure_=step.error();
                     if (written) break;
@@ -122,6 +124,8 @@ export namespace net {
                 }
                 input=input.subspan(step->consumed);
                 if (!step->has_frame) break;
+                // Keep the initial format through all header and body fragments.
+                if (first && *first) *first = nullptr;
                 if (step->has_overflow) return copy_pending(out);
                 written+=step->direct_written;
             }

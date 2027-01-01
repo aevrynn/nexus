@@ -27,7 +27,7 @@ export namespace quic {
         crypto::Bytes first_,retry_;
         std::uint8_t last_alert_=0;
         auto alpn() const noexcept -> std::span<std::uint8_t const> { return {reinterpret_cast<std::uint8_t const*>(alpn_.data()),alpn_.size()}; }
-        template<class Connection,class... Recovery> auto fail(Connection& connection,std::uint8_t alert,int code=ngtcp2::err_crypto,Recovery&... recovery) noexcept -> int {
+        template<class Connection,class... Recovery> [[gnu::cold, gnu::noinline]] auto fail(Connection& connection,std::uint8_t alert,int code=ngtcp2::err_crypto,Recovery&... recovery) noexcept -> int {
             last_alert_=alert; connection.tls_alert(alert); cancel(recovery...); return code;
         }
         template<class Connection,class... Recovery> auto initial_message(Connection& connection,std::uint8_t type,std::span<std::uint8_t const> wire,Recovery&... recovery) -> int {

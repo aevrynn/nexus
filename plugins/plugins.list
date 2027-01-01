@@ -1,0 +1,17 @@
+proxy/anytls anytls
+service/derp derp-server plugin.sdk.box plugin.sdk.stun
+proxy/hysteria2 hysteria2-core
+vpn/masque masque-core
+proxy/naive naive-client
+vpn/openconnect openconnect
+vpn/openvpn openvpn
+proxy/shadowsocks ss2022-client
+proxy/shadowtls shadowtls
+proxy/snell snell argon2
+proxy/ssh ssh boringssl-crypto
+vpn/tailscale tailscale plugin.sdk.box plugin.sdk.stun beman-inplace-vector
+service/tor tor
+proxy/trojan trojan
+proxy/tuic tuic-core
+proxy/vless vless-client
+vpn/wireguard wireguard

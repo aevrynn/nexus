@@ -4,6 +4,7 @@ import config.kdl_common;
 import platform.ip_address;
 import rules;
 namespace config {
+    auto validate_certificate_providers(Config const&) -> std::expected<void, std::string>;
     auto make_outbound_distribution(Config const& config, std::string_view direct,
                                     std::optional<std::string> const& block)
         -> std::shared_ptr<rules::OutboundDistribution const>;
@@ -77,7 +78,7 @@ namespace config {
                 if (auto it=config.selector_index.find(member); it!=config.selector_index.end())
                     edges.push_back({index,it->second});
                 else if (!config.physical_index.contains(member))
-                    return std::unexpected("unknown selector member: "+member);
+                    return kdl::error("unknown selector member: ", member);
             }
         }
         auto order=policy::dependency_order(config.selectors.size(),edges);
@@ -239,7 +240,7 @@ namespace config {
         for (std::size_t index=0;index<config.selectors.size();++index)
             for (auto const& member : config.selectors[index].members) {
                 auto target = declared(member);
-                if (!target) return std::unexpected("unknown selector member: " + member);
+                if (!target) return kdl::error("unknown selector member: ", member);
                 dependencies.push_back({group_base + index, *target});
             }
         auto bind_detour = [&](std::string_view name, std::optional<std::size_t>& target_index, std::size_t index) {
@@ -254,8 +255,13 @@ namespace config {
             return true;
         };
         auto bind = [&](auto& outbound, std::size_t index) {
-            if constexpr (requires { outbound.plugin; })
+            if constexpr (requires { outbound.plugin.has_value(); }) {
                 if (outbound.plugin && !bind_stream(*outbound.plugin, index)) return false;
+            } else if constexpr (requires { outbound.plugin.library; }) {
+                if (!bind_stream(outbound.plugin, index)) return false;
+            } else if constexpr (requires { outbound.application.library; }) {
+                if (!bind_stream(outbound.application, index)) return false;
+            }
             if (outbound.detour) {
                 if constexpr (requires { outbound.effective_tcp_options(); }) {
                     if (outbound.effective_tcp_options().configured()) return false;
@@ -286,19 +292,17 @@ namespace config {
         };
         if (!config.visit_outbound_lists(bind_list)) {
             if (invalid_protocol.empty()) return kdl::error("SOCKS5 UDP requires a physical or direct detour outbound");
-            if (invalid_protocol == "Hysteria2")
-                return kdl::error("invalid Hysteria2 detour or physical UDP socket settings on a layered node");
-            return std::unexpected("invalid " + std::string(invalid_protocol) + " detour or socket settings on a layered node");
+            return kdl::error("invalid ", invalid_protocol, " detour or socket settings on a layered node");
         }
         for (auto& ep : config.endpoints) {
             if (!ep.is_routable()) {
                 if (auto* ts = std::get_if<TailscaleEndpoint>(&ep.config); ts && ts->detour) {
                     if (auto const* g = find_selector(config, *ts->detour);
                         g && (g->uses_probe || g->uses_balance))
-                        return std::unexpected("invalid endpoint detour or socket settings on " + ep.name);
+                        return kdl::error("invalid endpoint detour or socket settings on ", ep.name);
                     auto target = outbound_index(config, direct, block, *ts->detour);
                     if (!target || *target == 1 || (*target >= 2 && ts->tcp_options.configured()))
-                        return std::unexpected("invalid endpoint detour or socket settings on " + ep.name);
+                        return kdl::error("invalid endpoint detour or socket settings on ", ep.name);
                     ts->detour_index = *target;
                 }
                 continue;
@@ -310,45 +314,50 @@ namespace config {
                 dependencies.push_back({next, *parent});
             }
             auto ok = std::visit([&](auto& c) {
+                if constexpr (std::same_as<std::remove_cvref_t<decltype(c)>, PluginEndpoint>)
+                    if (!ep.is_exit_view() && !bind_stream(c.spec, next)) return false;
                 if constexpr (requires { c.detour; c.detour_index; c.bootstrap_index; c.tcp_options; })
                     return bind(c, next);
-                else if constexpr (std::same_as<std::remove_cvref_t<decltype(c)>, PluginEndpoint>) return ep.is_exit_view() || bind_stream(c.spec, next);
                 else return true;
             }, ep.config);
-            if (!ok) return std::unexpected("invalid endpoint detour or socket settings on " + ep.name);
+            if (!ok) return kdl::error("invalid endpoint detour or socket settings on ", ep.name);
             ++next;
         }
         auto packet_capable = [&](std::optional<std::size_t> index) { return !index || detour_supports_udp(config, *index); };
-        for(auto const& entry:config.tcp_proxy_outbounds)
-            if(entry.config.udp && entry.config.protocol==TcpProxyProtocol::http_connect && !packet_capable(entry.config.detour_index))
-                return kdl::error("HTTP CONNECT-UDP detour requires a datagram-capable outbound");
-        for(auto const& entry:config.naive_outbounds)
-            if(entry.config.protocol==NaiveProtocol::h3 && !packet_capable(entry.config.detour_index))
-                return kdl::error("NaiveProxy H3 detour requires a datagram-capable outbound");
-        for(auto const& entry:config.shadowsocks_outbounds)
-            if(entry.config.udp_native && !packet_capable(entry.config.detour_index))
-                return kdl::error("Shadowsocks native UDP detour requires a datagram-capable outbound");
-        for(auto const& entry:config.tuic_outbounds)
+        for (auto const& entry : config.tcp_proxy_outbounds)
+            if (entry.config.http_version == HttpProxyVersion::h3 && entry.config.protocol == TcpProxyProtocol::http_connect &&
+                !packet_capable(entry.config.detour_index))
+                return kdl::error("HTTP/3 detour requires a datagram-capable outbound");
+        for (auto const& entry : config.tcp_proxy_outbounds)
+            if (entry.config.plugin && entry.config.plugin->native_datagrams && !packet_capable(entry.config.detour_index))
+                return kdl::error("native UDP detour requires a datagram-capable outbound");
+        for(auto const& entry:config.quic_app_outbounds)
             if(!packet_capable(entry.config.detour_index))
-                return kdl::error("TUIC detour requires a datagram-capable outbound");
+                return kdl::error("QUIC detour requires a datagram-capable outbound");
         for(auto const& entry:config.masque_outbounds)
             if(!packet_capable(entry.config.detour_index))
                 return kdl::error("MASQUE detour requires a datagram-capable outbound");
         for (auto const& ep : config.endpoints) {
-            if (auto const* mc = std::get_if<MasqueClientEndpoint>(&ep.config); mc && !packet_capable(mc->detour_index))
+            if (auto const* mc = std::get_if<Http3ClientEndpoint>(&ep.config); mc && !packet_capable(mc->detour_index))
                 return kdl::error("MASQUE client endpoint detour requires a datagram-capable outbound");
-            if (auto const* oc = std::get_if<OpenConnectEndpoint>(&ep.config); oc && oc->dtls && !oc->dtls_fallback && oc->detour_index && *oc->detour_index != 0)
-                return kdl::error("OpenConnect strict DTLS cannot use non-direct TCP detour");
+            if (auto const* wg = std::get_if<WireGuardEndpoint>(&ep.config); wg && !packet_capable(wg->detour_index))
+                return kdl::error("IP endpoint detour requires a datagram-capable outbound");
         }
         if (config.dns) {
-            for (auto const& srv : config.dns->servers) {
-                if (srv.kind != DnsServerKind::tailscale && srv.kind != DnsServerKind::openvpn && srv.kind != DnsServerKind::openconnect)
-                    continue;
+            for (std::size_t i = 0; i < config.dns->servers.size(); ++i) {
+                auto const& srv = config.dns->servers[i];
+                if (srv.kind != DnsServerKind::tailscale && !uses_ip_lease(srv.kind)) continue;
                 auto expected = srv.kind == DnsServerKind::tailscale ? EndpointKind::tailscale :
-                                srv.kind == DnsServerKind::openvpn ? EndpointKind::openvpn_client : EndpointKind::openconnect;
+                                srv.kind == DnsServerKind::openvpn ? EndpointKind::openvpn_client :
+                                srv.kind == DnsServerKind::openconnect ? EndpointKind::openconnect : EndpointKind::plugin;
                 auto ep = std::ranges::find(config.endpoints, srv.endpoint_tag, &NamedEndpoint::name);
                 if (ep == config.endpoints.end() || ep->kind != expected || ep->is_exit_view())
-                    return std::unexpected("DNS server '" + srv.name + "' references missing or mismatched endpoint '" + srv.endpoint_tag + "'");
+                    return kdl::error({"DNS server '", srv.name, "' references missing or mismatched endpoint '", srv.endpoint_tag, "'"});
+                if (auto plugin = std::get_if<PluginEndpoint>(&ep->config)) plugin->dns_lease = true;
+                // A lookup may start its own endpoint. Its bootstrap path
+                // therefore cannot route back through this resolver.
+                if (uses_ip_lease(srv.kind))
+                    if (auto target = physical(ep->name)) dependencies.push_back({count + i, *target});
             }
             std::shared_ptr<rules::OutboundDistribution const> distribution;
             for (std::size_t i=0;i<config.dns->servers.size();++i) {
@@ -450,50 +459,16 @@ namespace config {
             }
             auto target=inbound_names.find(*detour);
             if (target==inbound_names.end())
-                return std::unexpected("unknown inbound detour target: "+*detour);
+                return kdl::error("unknown inbound detour target: ", *detour);
             auto idx=target->second;
-            if (idx==i) return std::unexpected("inbound cannot detour to itself: "+*detour);
+            if (idx==i) return kdl::error("inbound cannot detour to itself: ", *detour);
             if (config.inbounds[idx].type==Inbound::tun)
-                return std::unexpected("inbound detour target cannot be a TUN inbound: "+*detour);
+                return kdl::error("inbound detour target cannot be a TUN inbound: ", *detour);
             config.inbounds[i].detour_index=idx;
             inbound_edges.push_back({i,idx});
         }
         if (!inbound_edges.empty() && !policy::validate_dependencies(config.inbounds.size(),inbound_edges))
             return kdl::error("inbound detour cycle");
-        for (auto const& cp : config.certificate_providers) {
-            if (cp.kind == CertificateProviderKind::tailscale) {
-                auto ep = std::ranges::find(config.endpoints, cp.endpoint_tag, &NamedEndpoint::name);
-                if (ep == config.endpoints.end() || ep->kind != EndpointKind::tailscale || ep->is_exit_view())
-                    return std::unexpected("certificate-provider '" + cp.name + "' requires a tailscale endpoint: " + cp.endpoint_tag);
-            }
-        }
-        auto check_cert_provider = [&](std::string_view provider) -> std::expected<void, std::string> {
-            if (provider.empty()) return {};
-            if (provider == "acme" && config.services.acme.has_value()) return {};
-            if (std::ranges::any_of(config.certificate_providers, [&](auto const& p) { return p.name == provider; }))
-                return {};
-            return std::unexpected("TLS certificate-provider references unconfigured provider: " + std::string(provider));
-        };
-        for (auto const& in : config.inbounds) {
-            if (in.vless) { if (auto ok = check_cert_provider(in.vless->certificate_provider); !ok) return ok;
-                if (in.vless->xhttp && in.vless->xhttp->endpoint.version == xhttp::HttpVersion::http3 && !in.vless->ech_key_file.empty())
-                    return kdl::error("VLESS XHTTP HTTP/3 inbound does not support TLS ech-key-file"); }
-            if (in.trojan) { if (auto ok = check_cert_provider(in.trojan->certificate_provider); !ok) return ok; }
-            if (in.anytls) { if (auto ok = check_cert_provider(in.anytls->certificate_provider); !ok) return ok; }
-            if (in.hysteria2) { if (auto ok = check_cert_provider(in.hysteria2->connection.certificate_provider); !ok) return ok; }
-            if (in.tuic) { if (auto ok = check_cert_provider(in.tuic->certificate_provider); !ok) return ok; }
-            if (in.masque) { if (auto ok = check_cert_provider(in.masque->certificate_provider); !ok) return ok; }
-            if (in.http) { if (auto ok = check_cert_provider(in.http->certificate_provider); !ok) return ok;
-                if (in.http->has_tls && in.http->http3 && !in.http->ech_key_file.empty())
-                    return kdl::error("HTTP/3 inbound does not support TLS ech-key-file"); }
-            if (in.naive) { if (auto ok = check_cert_provider(in.naive->certificate_provider); !ok) return ok;
-                if (in.naive->protocol != NaiveProtocol::h2 && !in.naive->ech_key_file.empty())
-                    return kdl::error("NaiveProxy HTTP/3 inbound does not support TLS ech-key-file"); }
-        }
-        for (auto const& ep : config.endpoints) {
-            if (auto const* os = std::get_if<OpenVpnServerEndpoint>(&ep.config)) { if (auto ok = check_cert_provider(os->certificate_provider); !ok) return ok; }
-            else if (auto const* ms = std::get_if<MasqueServerEndpoint>(&ep.config)) { if (auto ok = check_cert_provider(ms->certificate_provider); !ok) return ok; }
-        }
-        return {};
+        return validate_certificate_providers(config);
     }
 }

@@ -26,7 +26,7 @@ public struct AppleNetworkSnapshot: Sendable, Equatable {
 }
 
 /// Watches the active non-TUN physical interface via Apple Network.framework NWPathMonitor.
-/// Filters out our own utun interface name to prevent self-triggered network-change loops.
+/// Excludes packet tunnels from every fallback to avoid self-triggered changes.
 ///
 /// Concurrency invariant (`@unchecked Sendable`):
 /// All mutable properties are exclusively
@@ -65,11 +65,12 @@ public final class NetworkPathWatcher: @unchecked Sendable {
             let m = NWPathMonitor()
             m.pathUpdateHandler = { [weak self] path in
                 guard let self, self.subscription == id else { return }
-                let primary = path.availableInterfaces.first { iface in
-                    !self.ignoredInterfaces.contains(iface.name) && iface.type != .other && path.usesInterfaceType(iface.type)
-                } ?? path.availableInterfaces.first { iface in
-                    !self.ignoredInterfaces.contains(iface.name) && iface.type != .other
-                } ?? path.availableInterfaces.first { !self.ignoredInterfaces.contains($0.name) }
+                let candidates = path.availableInterfaces.lazy.filter { iface in
+                    !iface.name.hasPrefix("utun") && !self.ignoredInterfaces.contains(iface.name)
+                }
+                let primary = candidates.first { iface in
+                    iface.type != .other && path.usesInterfaceType(iface.type)
+                } ?? candidates.first { $0.type != .other } ?? candidates.first
 
                 let next = AppleNetworkSnapshot(
                     interfaceName: primary?.name,

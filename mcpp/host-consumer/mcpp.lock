@@ -5,6 +5,10 @@
 # file must not change depending on which command ran last.
 version = 2
 
+[target."x86_64-linux-gnu"]
+identity = "x86_64-linux-gnu"
+provider = "glibc"
+
 [package."beman-inplace-vector"]
 namespace = "mcpplibs"
 version = "0.1.1"

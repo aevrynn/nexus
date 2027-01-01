@@ -1,8 +1,8 @@
 import std;
-import wireguard;
-import wireguard.endpoint;
-import wireguard.registry;
-import wireguard.host;
+import plugin.wireguard.packet;
+import plugin.wireguard.endpoint;
+import plugin.wireguard.registry;
+import plugin.wireguard.host;
 
 namespace {
     using namespace wireguard;
@@ -10,7 +10,7 @@ namespace {
         ReceiverIndexes result{}; result[0]={true,reservation.index,reservation.ticket}; return result;
     }
     auto transport(std::uint32_t index) -> std::array<std::uint8_t,transport_overhead> {
-        std::array<std::uint8_t,transport_overhead> wire{}; wire[0]=4; store_le32(std::span(wire).subspan<4,4>(),index); return wire;
+        std::array<std::uint8_t,transport_overhead> wire{}; wire[0]=4; store_integer<std::endian::little, std::uint32_t>(std::span(wire).subspan<4,4>(),index); return wire;
     }
     auto source() -> EndpointAddress { return {4,{198,51,100,1},10001}; }
     auto reservations_and_transactions() -> bool {
@@ -54,6 +54,21 @@ namespace {
         auto reused=registry.reserve(*replacement,1,7,IndexMode::exact);
         return reused && registry.sync(*replacement,snapshot(*reused),1) && registry.lookup(7)->peer==*replacement && registry.lookup(8)->peer==*b;
     }
+    auto rotate_in_place() -> bool {
+        PeerRegistry<1> registry;
+        auto a=registry.add();
+        if (!a || !registry.sync(*a,{},1)) return false;
+        auto first=registry.reserve(*a,1,7,IndexMode::exact);
+        if (!first || registry.rotate(*a,[](PeerHandle) noexcept { return false; }) ||
+            !registry.valid(*first) || registry.latest(*a)!=1) return false;
+        auto b=registry.rotate(*a,[&](PeerHandle next) noexcept {
+            return next.slot==a->slot && next.generation==a->generation+1;
+        });
+        if (!b || registry.valid(*a) || registry.valid(*first) || registry.latest(*b)!=0 ||
+            registry.add() || !registry.sync(*b,{},1)) return false;
+        auto second=registry.reserve(*b,1,7,IndexMode::exact);
+        return second && !registry.release(*first) && registry.valid(*second);
+    }
     auto bounded_indexes_and_wrap() -> bool {
         PeerRegistry<1> registry; auto peer=registry.add(); if (!peer) return false;
         ReceiverIndexes owned{};
@@ -90,7 +105,7 @@ namespace {
         if (refused || refused.error().code!=HostError::initiation_peer_required) return false;
         data[1]=1; refused=registry.classify(data);
         if (refused || refused.error().protocol!=Error::invalid_reserved) return false;
-        data[1]=0; store_le32(std::span(data).subspan<4,4>(),999);
+        data[1]=0; store_integer<std::endian::little, std::uint32_t>(std::span(data).subspan<4,4>(),999);
         refused=registry.classify(data);
         return !refused && refused.error().code==HostError::no_peer;
     }
@@ -122,7 +137,7 @@ namespace {
         if (!host.enqueue_initiation(*reused,initiation,source(),true)) return false;
         auto candidate=host.take();
         if (!candidate || candidate->binding || candidate->peer!=*reused || !host.valid(*candidate)) return false;
-        std::array<std::uint8_t,257> huge{}; huge[0]=4; store_le32(std::span(huge).subspan<4,4>(),remaining->binding->index);
+        std::array<std::uint8_t,257> huge{}; huge[0]=4; store_integer<std::endian::little, std::uint32_t>(std::span(huge).subspan<4,4>(),remaining->binding->index);
         auto oversized=host.enqueue_indexed(huge,source(),true);
         if (oversized || oversized.error().code!=HostError::packet_too_large || host.status().packets) return false;
         auto valid_wire=transport(remaining->binding->index);
@@ -145,6 +160,7 @@ namespace {
 }
 
 auto main() -> int {
+    if (!rotate_in_place()) { std::println("WireGuard in-place peer rotation failed"); return 6; }
     if (!reservations_and_transactions()) { std::println("WireGuard global reservations/transaction rollback failed"); return 1; }
     if (!bounded_indexes_and_wrap()) { std::println("WireGuard registry capacity/index wrap failed"); return 2; }
     if (!wire_classification()) { std::println("WireGuard receiver-index classification failed"); return 3; }

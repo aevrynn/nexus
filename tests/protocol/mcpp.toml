@@ -2,10 +2,13 @@
 name = "protocol-tests"
 version = "0.1.0"
 
-# These are protocol integration and cryptographic tests, not a copy of the
-# server build: they exercise the real package with its VLESS feature enabled.
+# Protocol tests import the static C++ modules and exercise the public
+# descriptors. The default host and its tests stay independent of plugins.
 [dependencies]
-nexus = { path = "../..", features = ["vless", "snell-core", "masque-core"] }
+nexus = { path = "../..", features = ["vless", "snell", "masque-core", "trojan", "anytls", "wireguard"] }
+net-core = { path = "../../src/net/core", features = ["http3-datagram-wire"] }
+protocols = { path = "../../src/protocols", features = ["plugin-keys"] }
+relay-runtime = { path = "../../src/relay" }
 
 [features]
 ss-relay = ["nexus/ss2022"]
@@ -15,12 +18,15 @@ sources = []
 
 [test]
 discover = [
+    "vision.cpp", "vless.cpp", "vless_mux.cpp", "xudp.cpp", "trojan.cpp",
+    "anytls.cpp", "anytls_settings.cpp", "anytls_padding.cpp", "anytls_pool.cpp", "anytls_streams.cpp",
+    "wireguard.cpp", "wireguard_blake2s.cpp",
     "crypto.cpp", "crypto_mlkem.cpp", "reality_auth.cpp", "reality_server_auth.cpp",
     "reality_server_probe.cpp", "reality_mldsa65.cpp", "vless_encryption.cpp", "finalmask.cpp", "pq_finalmask_fuzz.cpp", "utls_h3_corpus_fuzz.cpp", "tls_hello.cpp", "tls_record.cpp", "tls_schedule.cpp",
     "tls_transcript.cpp", "tls_hybrid.cpp", "vision_random.cpp", "vless_vision_client.cpp",
     "tls_client_hello_driver.cpp", "tls_client_handshake_io.cpp", "vision_corosio_writer.cpp",
     "vless_vision_server.cpp", "xudp_client_io.cpp", "xudp_client_sessions.cpp",
-    "xudp_server_direct.cpp", "xudp_server_io.cpp", "xudp_server_sessions.cpp",
+    "xudp_server_direct.cpp", "xudp_server_io.cpp", "xudp_protection.cpp", "xudp_server_sessions.cpp",
     "snell_tls_obfs.cpp", "snell_v6.cpp", "snell_v6_io.cpp", "snell_pool.cpp",
 ]
 

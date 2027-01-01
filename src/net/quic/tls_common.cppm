@@ -1,5 +1,6 @@
 export module quic.tls_common;
 import std;
+import functional;
 import crypto;
 import quic.packet_keys;
 import quic.transport_parameters;
@@ -30,10 +31,11 @@ export namespace quic {
     }
     // The common TLS decoder bounds pending messages. It accepts at most one
     // record-sized input slice, but QUIC may deliver larger CRYPTO ranges.
-    // Completed messages are recreated as exact raw Handshake wire messages;
-    // there is no TLSPlaintext/TLSCiphertext record adaptation in this path.
-    template<class Handler>
-    auto feed_tls_messages(tls::HandshakeDecoder& decoder,std::span<std::uint8_t const> bytes,std::size_t message_limit,Handler&& handler) -> int {
+    // Borrow the callback only for this call. The decoder and framing loop
+    // are shared across handshake phases, ticket caches and application types.
+    using HandshakeHandler = functional::function_ref<int(std::uint8_t, std::span<std::uint8_t const>)>;
+    [[gnu::noinline]] auto feed_tls_messages(tls::HandshakeDecoder& decoder,
+        std::span<std::uint8_t const> bytes, std::size_t message_limit, HandshakeHandler handler) -> int {
         while (!bytes.empty()) {
             auto count=std::min<std::size_t>(bytes.size(),16384);
             auto messages=decoder.feed(bytes.first(count),message_limit);

@@ -20,17 +20,7 @@ import tempfile
 import threading
 import time
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-
-
-def find_nexus() -> pathlib.Path:
-    if env := os.environ.get("NEXUS_BIN"):
-        return pathlib.Path(env)
-    cands = sorted((ROOT / "target").glob("*/*/bin/nxd"), key=lambda p: p.stat().st_mtime, reverse=True)
-    for c in cands:
-        if c.is_file():
-            return c
-    raise FileNotFoundError("Set NEXUS_BIN to the nxd executable")
+from e2e_harness import core_binary, tools_binary
 
 
 def free_tcp_port() -> int:
@@ -189,7 +179,8 @@ def run_pair(nexus: pathlib.Path, tmp: pathlib.Path, name: str, srv_kdl: str, cl
 
 
 def main() -> int:
-    nexus = find_nexus()
+    nexus = core_binary()
+    tools = tools_binary(nexus)
     print(f"Using nxd: {nexus}")
     with tempfile.TemporaryDirectory(prefix="nexus-pq-fm-e2e-") as td:
         tmp = pathlib.Path(td)
@@ -205,18 +196,18 @@ def main() -> int:
         os.chmod(key, 0o600)
 
         # 1. Test `nxc generate` PQ commands
-        dsa_out = subprocess.check_output([str(nexus), "generate", "mldsa65"], text=True)
+        dsa_out = subprocess.check_output([tools, "generate", "mldsa65"], text=True)
         dsa_seed = re.search(r"Seed:\s*(\S+)", dsa_out).group(1)
         dsa_verify = re.search(r"Verify:\s*(\S+)", dsa_out).group(1)
 
-        rk_out = subprocess.check_output([str(nexus), "generate", "reality-keypair"], text=True)
+        rk_out = subprocess.check_output([tools, "generate", "reality-keypair"], text=True)
         rk_priv_b64 = re.search(r"PrivateKey:\s*(\S+)", rk_out).group(1)
         rk_pub_b64 = re.search(r"PublicKey:\s*(\S+)", rk_out).group(1)
         b64url_to_hex = lambda s: base64.urlsafe_b64decode(s + "=" * (-len(s) % 4)).hex()
         rk_priv = b64url_to_hex(rk_priv_b64)
         rk_pub = b64url_to_hex(rk_pub_b64)
 
-        ve_out = subprocess.check_output([str(nexus), "generate", "vless-enc"], text=True)
+        ve_out = subprocess.check_output([tools, "generate", "vless-enc"], text=True)
         decs = re.findall(r'"decryption":\s*"([^"]+)"', ve_out)
         encs = re.findall(r'"encryption":\s*"([^"]+)"', ve_out)
         assert len(decs) == 2 and len(encs) == 2, f"unexpected vless-enc output: {ve_out}"

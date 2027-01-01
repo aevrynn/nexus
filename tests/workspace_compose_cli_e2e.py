@@ -8,7 +8,9 @@
 - SimpleDNS FakeIP prefix preservation and bounds, block_aaaa/block_svcb_https, ProtectDomainList, underscore strategy
 - Hy2 mport/upmbps/downmbps & WireGuard reserved (base64 & CSV) URI parsing
 """
+import base64
 import json
+import re
 import stat
 import subprocess
 import sys
@@ -16,6 +18,9 @@ import tempfile
 from pathlib import Path
 
 from e2e_harness import tools_binary
+
+WG_PRIVATE = base64.b64encode(b"\x01" * 32).decode("ascii")
+WG_PEER = base64.b64encode(b"\x02" * 32).decode("ascii")
 
 
 def compose(nexus: str, root: Path, name: str, ws: dict, host: dict,
@@ -342,9 +347,9 @@ def test_uri_parser_hy2_mport_and_wg_reserved(nexus: str, root: Path) -> None:
         "hy2://mypw@198.51.100.20:443?sni=hy2.test&mport=20000-20100,30000&hop-interval=15&upmbps=100&downmbps=200#Hy2-Hop",
         "hy2://mypw@198.51.100.23:443?sni=hy2b.test&mport=20000-20100&hop-interval=600#Hy2-Sec600",
         "hy2://mypw@198.51.100.24:443?sni=hy2c.test&mport=20000-20100&hop-interval-ms=750#Hy2-Ms750",
-        "wg://cHJpdmF0ZWtleXNlY3JldA==@198.51.100.21:51820?publickey=cHVibGlja2V5c2VjcmV0&address=172.16.0.2/32&reserved=1,2,3#WG-CSV",
-        "wg://cHJpdmF0ZWtleXNlY3JldA==@198.51.100.22:51820?publickey=cHVibGlja2V5c2VjcmV0&address=172.16.0.3/32&reserved=AQID#WG-B64",
-        "wg://cHJpdmF0ZWtleXNlY3JldA==@198.51.100.25:51820?publickey=cHVibGlja2V5c2VjcmV0&address=172.16.0.4/32&reserved=1,2,3,4#WG-BadCSV",
+        f"wg://{WG_PRIVATE}@198.51.100.21:51820?publickey={WG_PEER}&address=172.16.0.2/32&reserved=1,2,3#WG-CSV",
+        f"wg://{WG_PRIVATE}@198.51.100.22:51820?publickey={WG_PEER}&address=172.16.0.3/32&reserved=AQID#WG-B64",
+        f"wg://{WG_PRIVATE}@198.51.100.25:51820?publickey={WG_PEER}&address=172.16.0.4/32&reserved=1,2,3,4#WG-BadCSV",
     ]) + "\n"
     p = subprocess.run(
         [tools_binary(nexus), "convert-config", "--emit-nodes-json", "--from", "uri", "--secrets-dir", str(sec_d), "-"],
@@ -360,11 +365,29 @@ def test_uri_parser_hy2_mport_and_wg_reserved(nexus: str, root: Path) -> None:
     assert "reserved 1 2 3" in nodes["WG-CSV"]["kdl"], nodes["WG-CSV"]["kdl"]
     assert "reserved 1 2 3" in nodes["WG-B64"]["kdl"], nodes["WG-B64"]["kdl"]
     assert "reserved " not in nodes["WG-BadCSV"]["kdl"], nodes["WG-BadCSV"]["kdl"]
+    assert not sec_d.exists() or not any(sec_d.iterdir()), "JSON preview wrote credentials"
+
+    # Only a trusted KDL conversion creates files for the plugin configuration check.
+    converted = subprocess.run(
+        [tools_binary(nexus), "convert-config", "--from", "uri", "--secrets-dir", str(sec_d), "-"],
+        input=uris, text=True, capture_output=True, timeout=15,
+    )
+    assert converted.returncode == 0, converted.stderr
+
+    def credential(match: re.Match[str]) -> str:
+        stem = match.group(1)
+        files = [f for f in sec_d.iterdir() if f.name.startswith(stem + "-") and f.suffix == ".secret"]
+        assert len(files) == 1 and str(files[0]) in converted.stdout, stem
+        assert files[0].is_file() and stat.S_IMODE(files[0].stat().st_mode) == 0o600, stem
+        return str(files[0])
+
     for tag, n in nodes.items():
         probe = root / f"uri-{tag}.kdl"
-        is_ep = n["kdl"].lstrip().startswith("endpoint ")
-        ob_block = 'outbounds {\noutbound "direct" type="direct"\n' + ("" if is_ep else n["kdl"]) + '}\n'
-        ep_block = ('endpoints {\n' + n["kdl"] + '}\n') if is_ep else ""
+        kdl, count = re.subn(r'/etc/nexus/secrets/([^/"]+)\.secret', credential, n["kdl"])
+        assert count == (2 if n["protocol"] == "wireguard" else 1), tag
+        is_ep = kdl.lstrip().startswith("endpoint ")
+        ob_block = 'outbounds {\noutbound "direct" type="direct"\n' + ("" if is_ep else kdl) + '}\n'
+        ep_block = ('endpoints {\n' + kdl + '}\n') if is_ep else ""
         probe.write_text(
             'certificate { store "system"; }\n'
             'inbounds { inbound "i" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }\n'
@@ -423,7 +446,7 @@ def test_review_kernel_regressions(nexus: str, root: Path) -> None:
 
     # WG 4-byte reserved rejected in compose; workers_spec + workers_max + fail-closed invalid workers_spec
     ws_wg_bad = {"schema_version": 2, "outbounds": [make_ob("ob_w1", "WG", proto="wireguard", server="198.51.100.48", port=51820,
-                 extra={"wg_peer_public_key": "cHVibGlja2V5c2VjcmV0", "wg_local_addresses": ["172.16.0.2/32"], "wg_reserved": "1,2,3,4"})]}
+                 password=WG_PRIVATE, extra={"wg_peer_public_key": WG_PEER, "wg_local_addresses": ["172.16.0.2/32"], "wg_reserved": "1,2,3,4"})]}
     rc, r_wg, _, _ = compose(nexus, root, "p2-wg", ws_wg_bad, host, active="ob_w1")
     assert rc == 1 and not r_wg["ok"] and any("reserved" in e for e in r_wg["errors"]), r_wg
 

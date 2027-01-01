@@ -325,7 +325,7 @@ export namespace quic {
                                                   packet.mtu_probe,packet.mtu_recoverable};
         }
 
-        auto close_packet(std::span<std::uint8_t> bytes,net::DatagramClock::time_point now)
+        [[gnu::cold, clang::minsize]] auto close_packet(std::span<std::uint8_t> bytes,net::DatagramClock::time_point now)
             -> OutputResult<net::DatagramOutput> requires Graceful {
             if(!active_count_)return {};
             std::size_t remaining=active_count_,pos=cursor_%active_count_;
@@ -420,7 +420,7 @@ export namespace quic {
             if(!result)failed(*entry,result.error());else if(session_of(*entry)->stopping() && (!Graceful || !quiescing_ || entry->close_started))retire(*entry);else {sync_expiry(idx);wr_push(idx);}
             return {};
         }
-        auto mtu_rejected(std::uint64_t token,net::DatagramClock::time_point now) -> std::expected<void,Failure> {
+        [[gnu::cold, gnu::noinline]] auto mtu_rejected(std::uint64_t token,net::DatagramClock::time_point now) -> std::expected<void,Failure> {
             if(!pending_ || pending_->token!=token || !pending_->owner.generation || !enter())return std::unexpected(Failure{DatagramPortError::invalid_token});Call call{*this};
             auto pending=*pending_;auto* entry=slot(pending.owner);
             if(!entry)return std::unexpected(Failure{DatagramPortError::invalid_token});

@@ -6,6 +6,7 @@ Requires iproute2, wireguard-tools, unshare and Linux WireGuard support.
 import asyncio
 import ipaddress
 import os
+import socket
 from pathlib import Path
 import struct
 import subprocess
@@ -21,7 +22,7 @@ def command(*args, data=None):
     return subprocess.check_output(args, input=data)
 
 
-def setup(root, family=0):
+def setup(root, family=0, protect_path=None):
     def addresses(i):
         values = {4: f"10.40.0.{i}/32", 6: f"fd40::{i}/128"}
         return " ".join(f'"{addr}"' for version, addr in values.items() if not family or family == version)
@@ -51,6 +52,7 @@ def setup(root, family=0):
       allowed-ips {addresses(i)}
     }}
 ''')
+    protect = f'protect-path "{protect_path}"' if protect_path else ""
     config = root / "wg.kdl"
     config.write_text(f'''
 workers 1
@@ -58,6 +60,7 @@ inbounds {{ socks5 "local" {{ listen host="127.0.0.1" port=1080; authentication 
 outbounds {{ direct; }}
 endpoints {{
   wireguard "tunnel" {{
+    {protect}
     private-key-file "{root}/client"
     local-address {addresses(1)}
     on-demand #true
@@ -113,7 +116,41 @@ async def stream(addr, *, reject=False, burst=False):
         await writer.wait_closed()
 
 
-async def exercise(binary, config, family):
+async def acknowledge_families(bridge):
+    # No UDP exchange can begin before both outer sockets are approved.
+    # SOCKS negotiation must still progress on the same single worker.
+    loop = asyncio.get_running_loop()
+    families = set()
+    for _ in range(2):
+        peer, _ = await loop.sock_accept(bridge)
+        with peer:
+            readable = asyncio.Event()
+            loop.add_reader(peer, readable.set)
+            try:
+                await readable.wait()
+            finally:
+                loop.remove_reader(peer)
+            data, fds, flags, _ = socket.recv_fds(peer, 1, 1)
+            try:
+                assert data == b"\x01" and len(fds) == 1 and not flags & socket.MSG_CTRUNC
+                with socket.socket(fileno=os.dup(fds[0])) as udp:
+                    assert udp.type == socket.SOCK_DGRAM and udp.getsockname()[1]
+                    families.add(udp.family)
+            finally:
+                for fd in fds:
+                    os.close(fd)
+            reader, writer = await asyncio.open_connection("127.0.0.1", 1080)
+            try:
+                writer.write(b"\x05\x01\x00")
+                assert await reader.readexactly(2) == b"\x05\x00"
+                await loop.sock_sendall(peer, b"\x00")
+            finally:
+                writer.close()
+                await writer.wait_closed()
+    assert families == {socket.AF_INET, socket.AF_INET6}, families
+
+
+async def exercise(binary, config, family, bridge=None):
     addresses = ["10.40.0.2", "fd40::3", "10.40.0.3", "fd40::2"]
     servers = [await asyncio.start_server(echo, addr, 17777) for addr in addresses]
     try:
@@ -123,7 +160,11 @@ async def exercise(binary, config, family):
                 # Both outer transports must work even for a single inner family.
                 allowed = [a for a in addresses if ipaddress.ip_address(a).version == family]
                 disabled = next(a for a in addresses if a not in allowed)
-                await asyncio.wait_for(asyncio.gather(*(stream(a, burst=True) for a in allowed)), 18)
+                async with asyncio.timeout(18), asyncio.TaskGroup() as tasks:
+                    if bridge:
+                        tasks.create_task(acknowledge_families(bridge))
+                    for addr in allowed:
+                        tasks.create_task(stream(addr, burst=True))
                 await asyncio.wait_for(stream(disabled, reject=True), 5)
                 print(f"IPv{family}-only tunnel passed on IPv4 and IPv6 peers", flush=True)
                 return
@@ -150,4 +191,13 @@ if __name__ == "__main__":
     enter_test_network()
     family = int(sys.argv[2])
     with tempfile.TemporaryDirectory() as tmp:
-        asyncio.run(exercise(binary, setup(Path(tmp), family), family))
+        root = Path(tmp)
+        if family == 4:
+            path = root / "protect.sock"
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as bridge:
+                bridge.bind(str(path))
+                bridge.listen()
+                bridge.setblocking(False)
+                asyncio.run(exercise(binary, setup(root, family, path), family, bridge))
+        else:
+            asyncio.run(exercise(binary, setup(root, family), family))

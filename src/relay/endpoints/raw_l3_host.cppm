@@ -8,6 +8,7 @@ import config;
 import functional;
 import net.udp_socket;
 import platform.ip_address;
+import platform.network_state;
 import proxy.v4;
 import :server_interface;
 
@@ -25,24 +26,33 @@ export namespace relay::endpoints {
         std::vector<std::string> addresses;
         RawRouteHints routes;
         std::vector<net::UdpEndpoint> outer_peers;
+        std::uint64_t revision = 0;
         auto operator==(RawIpNetworkSpec const&) const -> bool = default;
     };
 
+    enum class RawDelivery { accepted, blocked, failed };
+    enum class RawAdmission { accepted, accepted_full, unavailable };
     struct RawL3Callbacks {
-        functional::copyable_function<void(std::span<std::uint8_t const>)> on_rx_ip;
-        functional::copyable_function<void(RawIpNetworkSpec const&)> on_network_update;
+        functional::copyable_function<RawDelivery(std::span<std::uint8_t const>)> on_rx_ip;
+        functional::copyable_function<bool(RawIpNetworkSpec const&)> on_network_update;
         functional::copyable_function<void(bool healthy, std::string_view detail)> on_health;
+        functional::copyable_function<void()> on_writable;
     };
 
     PRO_DEF_MEM_DISPATCH(RawL3Start, start);
     PRO_DEF_MEM_DISPATCH(RawL3SendIp, send_ip);
+    PRO_DEF_MEM_DISPATCH(RawL3Reconnect, reconnect);
+    PRO_DEF_MEM_DISPATCH(RawL3NetworkChange, network_change);
     PRO_DEF_MEM_DISPATCH(RawL3Stop, stop);
     PRO_DEF_MEM_DISPATCH(RawL3Drained, drained);
     PRO_DEF_MEM_DISPATCH(RawL3Healthy, healthy);
     PRO_DEF_MEM_DISPATCH(RawL3Failure, failure);
     struct RawL3SessionFacade : pro::facade_builder
         ::add_convention<RawL3Start, std::expected<void, std::string>(std::shared_ptr<relay::Server>, std::optional<std::size_t>)>
-        ::add_convention<RawL3SendIp, bool(std::span<std::uint8_t const>)>
+        ::add_convention<RawL3SendIp, RawAdmission(std::span<std::uint8_t const>)>
+        ::add_convention<RawL3Reconnect, void() noexcept>
+        ::add_convention<RawL3NetworkChange, void(std::shared_ptr<platform::network::Snapshot const>,
+                                                std::shared_ptr<platform::network::Snapshot const>) noexcept>
         ::add_convention<RawL3Stop, void() noexcept>
         ::add_convention<RawL3Drained, bool() const noexcept>
         ::add_convention<RawL3Healthy, bool() const noexcept>
@@ -50,13 +60,7 @@ export namespace relay::endpoints {
         ::build {};
     using RawL3Session = pro::proxy<RawL3SessionFacade>;
 
-    [[nodiscard]] auto make_wireguard_raw_l3(config::WireGuardEndpoint const& cfg, RawL3Callbacks callbacks)
-        -> std::expected<RawL3Session, std::string>;
-    [[nodiscard]] auto make_openvpn_raw_l3(config::OpenVpnClientEndpoint const& cfg,
-                                           std::uint64_t config_generation, RawL3Callbacks callbacks)
-        -> std::expected<RawL3Session, std::string>;
-    [[nodiscard]] auto make_openconnect_raw_l3(config::OpenConnectEndpoint const& cfg,
-                                               std::uint64_t config_generation, RawL3Callbacks callbacks)
+    [[nodiscard]] auto make_ip_raw(IpPortHandle, RawL3Callbacks)
         -> std::expected<RawL3Session, std::string>;
 }
 

@@ -3,9 +3,25 @@
 #include <clang-tidy/ClangTidyCheck.h>
 #include <clang/AST/ASTContext.h>
 #include <clang/ASTMatchers/ASTMatchFinder.h>
+#include <clang/Basic/SourceManager.h>
 #include <clang/Lex/Preprocessor.h>
 
 namespace nexus::tidy {
+
+inline bool is_project_location(clang::SourceManager const& sm, clang::SourceLocation loc) {
+    if (loc.isInvalid()) return false;
+    auto exp = sm.getExpansionLoc(loc);
+    if (sm.isInSystemHeader(exp)) return false;
+    auto path = sm.getFilename(exp);
+    if (path.empty()) return false;
+    if (path.contains("/3rdparty/") || path.contains("\\3rdparty\\")) return false;
+    if (path.contains("/.mcpp/") || path.contains("\\.mcpp\\")) return false;
+    if (path.contains("/tests/") || path.contains("\\tests\\")) return false;
+    return path.contains("/src/") || path.contains("\\src\\") ||
+           path.contains("/plugins/") || path.contains("\\plugins\\") ||
+           path.starts_with("src/") || path.starts_with("src\\") ||
+           path.starts_with("plugins/") || path.starts_with("plugins\\");
+}
 
 class NoVirtualDispatchCheck final : public clang::tidy::ClangTidyCheck {
 public:

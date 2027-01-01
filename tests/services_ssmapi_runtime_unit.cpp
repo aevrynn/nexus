@@ -25,22 +25,30 @@ import logging;
 import logging.cli;
 import memory.watchdog;
 import ntp;
+import platform.os_fs;
 import platform.socket_options;
 import platform.wall_clock;
 import reality.auth;
 import reality.server_auth;
 import relay;
 import rules;
-import shadowsocks.corosio_client;
-import shadowsocks.frame;
-import shadowsocks.key;
-import shadowsocks.replay;
-import shadowsocks.udp_client;
-import ss_udp.inbounds;
-import ss_udp.listener_ingress;
+import net.socket_stream;
+import net.udp_runtime.inbounds;
+import net.udp_runtime.listener_ingress;
+import relay.plugin;
+import relay.plugin_keys;
+import relay.keyed_listener;
+import plugin.shadowsocks.client;
+import plugin.shadowsocks.clock;
+import plugin.shadowsocks.crypto;
+import plugin.shadowsocks.profile;
+import plugin.shadowsocks.salts;
+import plugin.shadowsocks.wire;
 import tls.hello;
 import tls.key_share;
 import utility;
+#include "support/shadowsocks_udp.hpp"
+#include "support/stream_credentials.hpp"
 
 namespace {
     using namespace std::chrono_literals;
@@ -51,94 +59,11 @@ namespace {
             std::exit(1);
         }
     }
+}
 
-    struct Fd {
-        int fd = -1;
-        Fd() = default;
-        explicit Fd(int f) noexcept : fd(f) {}
-        ~Fd() { if (fd >= 0) ::close(fd); }
-        Fd(Fd const&) = delete;
-        auto operator=(Fd const&) -> Fd& = delete;
-    };
+#include "support/ssmapi_loopback.hpp"
 
-    auto wait_readable(int fd, std::chrono::steady_clock::time_point dl) -> int {
-        for (;;) {
-            auto now = std::chrono::steady_clock::now();
-            if (now >= dl) { errno = EAGAIN; return 0; }
-            auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(dl - now).count();
-            pollfd pfd{fd, POLLIN, 0};
-            int r = ::poll(&pfd, 1, static_cast<int>(std::clamp<long long>(rem, 1, 1000)));
-            if (r < 0 && errno == EINTR) continue;
-            return r;
-        }
-    }
-
-    auto recv_exact(int fd, void* dst, std::size_t n, std::chrono::milliseconds to = 1000ms) -> ssize_t {
-        auto* out = static_cast<std::uint8_t*>(dst);
-        auto dl = std::chrono::steady_clock::now() + to;
-        for (std::size_t got = 0; got < n; ) {
-            if (wait_readable(fd, dl) <= 0) return -1;
-            auto r = ::recv(fd, out + got, n - got, MSG_DONTWAIT);
-            if (r < 0) { if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue; return -1; }
-            if (r == 0) return 0;
-            got += static_cast<std::size_t>(r);
-        }
-        return static_cast<ssize_t>(n);
-    }
-
-    auto recv_dgram_retry(int fd, void* dst, std::size_t cap, std::chrono::milliseconds to = 400ms) -> ssize_t {
-        auto dl = std::chrono::steady_clock::now() + to;
-        for (;;) {
-            if (wait_readable(fd, dl) <= 0) return -1;
-            auto r = ::recv(fd, dst, cap, MSG_DONTWAIT);
-            if (r < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
-            return r;
-        }
-    }
-
-    auto echo_session(corosio::tcp_socket sock) -> capy::task<> {
-        std::array<char, 128> b{};
-        auto [re, n] = co_await sock.read_some(capy::mutable_buffer(b.data(), b.size()));
-        if (!re && n) (void)co_await sock.write_some(capy::const_buffer(b.data(), n));
-    }
-
-    auto echo_accept_loop(corosio::io_context& ctx, corosio::tcp_acceptor& acc, std::atomic<bool>& stop) -> capy::task<> {
-        while (!stop) {
-            auto [ec, s] = co_await acc.accept();
-            if (ec) break;
-            capy::run_async(ctx.get_executor())(echo_session(std::move(s)));
-        }
-    }
-
-    auto ss_tcp_client_task(corosio::io_context& ctx, std::uint16_t ss_port, std::uint16_t echo_port,
-        std::span<std::uint8_t const> u_psk, std::array<std::uint8_t, 32> i_psk32, std::string_view msg, bool& ok) -> capy::task<> {
-        corosio::tcp_socket s(ctx);
-        if (s.open()) co_return;
-        auto dl = std::chrono::steady_clock::now() + 2s;
-        auto [ce] = co_await corosio::timeout(s.connect({corosio::ipv4_address::loopback(), ss_port}), dl);
-        if (ce) co_return;
-        std::vector<std::uint8_t> addr{1, 127, 0, 0, 1, static_cast<std::uint8_t>(echo_port >> 8), static_cast<std::uint8_t>(echo_port)};
-        std::array<std::array<std::uint8_t, 32>, 1> ids{i_psk32};
-        auto st = co_await shadowsocks::detail::start_request(s, u_psk, addr, dl, ids);
-        if (!st) co_return;
-        shadowsocks::FrameEncoder enc(std::move(st->cipher));
-        std::span<std::uint8_t const> p(reinterpret_cast<std::uint8_t const*>(msg.data()), msg.size());
-        if (!co_await shadowsocks::detail::send_frame(s, enc, p, dl)) co_return;
-        auto rx = co_await shadowsocks::detail::receive_response(s, u_psk, st->salt, dl);
-        if (!rx) co_return;
-        ok = std::string_view(reinterpret_cast<char const*>(rx->payload.data()), rx->payload.size()) == msg;
-    }
-
-    auto alloc_udp_port() -> std::uint16_t {
-        Fd f(::socket(AF_INET, SOCK_DGRAM, 0));
-        require(f.fd >= 0, "udp socket");
-        sockaddr_in addr{.sin_family = AF_INET, .sin_port = 0, .sin_addr = {htonl(INADDR_LOOPBACK)}};
-        require(::bind(f.fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0, "udp bind");
-        socklen_t len = sizeof(addr);
-        require(::getsockname(f.fd, reinterpret_cast<sockaddr*>(&addr), &len) == 0, "udp getsockname");
-        return ntohs(addr.sin_port);
-    }
-
+namespace {
     auto test_170a_raii_reverse_teardown() -> void {
         std::vector<int> destroyed;
         struct Item {
@@ -318,10 +243,18 @@ namespace {
             std::chrono::system_clock::now().time_since_epoch()).count());
         require(cal_s >= raw_s + 58 && cal_s <= raw_s + 62, "calibrated_wall_seconds +60s");
 
-        shadowsocks::ReplayTable rt(64);
+        auto provider = ss2022::Crypto::resolve(*relay::plugin::key_services(), ss_test::aes128);
+        require(provider.has_value(), "SS-2022 key service");
+        auto read_clock = [&] { return provider->sample(); };
+        auto now = read_clock();
+        require(now && now->wall >= cal_s && now->wall <= cal_s + 2, "plugin sees calibrated time");
+        ss2022::SaltTable replay;
         std::array<std::uint8_t, 16> s1{}, s2{1};
-        require(rt.admit_current(s1, cal_s).has_value(), "SS-2022 uses calibrated wall clock");
-        require(!rt.admit_current(s2, raw_s).has_value(), "uncalibrated timestamp rejected after +60s calibration");
+        require(replay.admit(s1, *now, cal_s, read_clock).has_value(), "SS-2022 uses calibrated wall clock");
+        auto stale = replay.admit(s2, *now, raw_s, read_clock);
+        require(!stale && stale.error() == ss2022::Error::timestamp, "uncalibrated timestamp rejected after +60s calibration");
+        auto repeated = replay.admit(s1, *now, cal_s, read_clock);
+        require(!repeated && repeated.error() == ss2022::Error::duplicate, "duplicate calibrated salt rejected");
 
         auto cli_k = *crypto::X25519Private::generate();
         auto srv_k = *crypto::X25519Private::generate();
@@ -349,7 +282,7 @@ namespace {
         auto tcp_echo_port = tcp_echo.local_endpoint().port();
         std::atomic<bool> stop{false};
         capy::run_async(echo_ctx.get_executor())(echo_accept_loop(echo_ctx, tcp_echo, stop));
-        std::jthread echo_thr([&] { echo_ctx.run_for(10s); });
+        std::jthread echo_thr([&] { echo_ctx.run_for(40s); });
 
         Fd udp_echo(::socket(AF_INET, SOCK_DGRAM, 0));
         sockaddr_in ua{.sin_family = AF_INET, .sin_port = 0, .sin_addr = {htonl(INADDR_LOOPBACK)}};
@@ -369,29 +302,57 @@ namespace {
         });
 
         std::array<std::uint8_t, 16> i_psk{}; i_psk.fill(0x55);
-        std::array<std::uint8_t, 32> i_psk32{}; std::ranges::copy(i_psk, i_psk32.begin());
-        auto dir = std::make_shared<relay::ShadowsocksUserDirectory>();
+        auto dir = std::make_shared<relay::ListenerUserDirectory>();
 
-        // 1. SS-2022 TCP Server with ssmapi user directory.
+        // Stage both transports with the private file and plugin descriptor
+        // used by a real CLI listener, then release the transient key storage.
+        stream_test::Credential credential("VVVVVVVVVVVVVVVVVVVVVQ==\n");
+        config::PluginSpec spec{.library="builtin:shadowsocks", .options=std::string(ss_test::aes128),
+            .native_datagrams=true};
+        spec.host.emplace().key_files.push_back(credential.path.string());
         auto ss_tcp = relay::Server::create();
         require(ss_tcp.has_value(), "ss_tcp create");
-        (*ss_tcp)->set_shadowsocks_dynamic_users(dir);
-        require((*ss_tcp)->prepare_shadowsocks_inbound(i_psk).has_value(), "ss_tcp prep");
+        (*ss_tcp)->set_listener_users(dir);
+        auto staged = (*ss_tcp)->prepare_keyed_inbound(spec, {}, relay::TrafficProtocol::shadowsocks,
+            relay::TrafficProtocol::shadowsocks_uot);
+        require(staged && std::ranges::equal((*staged)->primary, i_psk), "load TCP and UDP primary credential");
         require((*ss_tcp)->set_indexed_routes({}, 0).has_value(), "ss_tcp routes");
-        auto ss_tcp_port = (*ss_tcp)->start(0, relay::Inbound::shadowsocks, 1);
+        auto ss_tcp_port = (*ss_tcp)->start(0, relay::Inbound::plugin, 1);
         require(ss_tcp_port.has_value(), "ss_tcp start");
         std::jthread tcp_thr([&] { while (!stop) (*ss_tcp)->poll(5ms); (*ss_tcp)->stop(); });
 
         // 2. SS-2022 UDP Inbounds with dynamic base.
+        net::udp_flow::detail::UdpListenerIngress ingress;
         relay::udp_runtime::UdpInbounds udp_in;
+        udp_in.set_ingress(ingress, 1);
         auto pol = rules::RouteProgram::compile_policy({}, 0, 2);
         require(pol.has_value(), "udp pol");
         std::uint16_t ss_udp_port = alloc_udp_port();
-        require(udp_in.add_dynamic_base(i_psk, ss_udp_port, *pol, nullptr, dir).has_value(), "add_dynamic_base");
+        auto binding = relay::plugin::ListenerBinding::load(spec);
+        require(binding.has_value(), "resolve UDP listener");
+        auto added = udp_in.add(*binding, (*staged)->primary, (*staged)->users,
+            {corosio::ipv4_address::loopback(), ss_udp_port}, *pol, {}, dir);
+        require(added.has_value(), "install native UDP directory");
+        staged->reset();
         relay::DnsRouting drouting{{relay::DnsServer{}}, {}, 0};
         require(!udp_in.start(drouting), "udp_in start");
-        std::mutex udp_mu;
-        std::jthread udp_thr([&] { while (!stop) { std::lock_guard lk(udp_mu); udp_in.poll(5ms); std::this_thread::sleep_for(2ms); } udp_in.stop(); });
+        ingress.publish(1);
+        std::atomic<std::uint64_t> published{dir->revision()};
+        std::jthread udp_thr([&] {
+            while (!stop) {
+                auto revision = dir->revision();
+                udp_in.poll(5ms);
+                if (udp_in.poll_dynamic_users()) published.store(revision, std::memory_order_release);
+            }
+            require(udp_in.stop(), "drain UDP listener");
+        });
+        auto wait_for_directory = [&] {
+            auto revision = dir->revision();
+            auto deadline = std::chrono::steady_clock::now() + 2s;
+            while (published.load(std::memory_order_acquire) != revision && std::chrono::steady_clock::now() < deadline)
+                std::this_thread::sleep_for(1ms);
+            require(published.load(std::memory_order_acquire) == revision, "UDP listener applied directory change");
+        };
 
         // 3. HttpControlServer with ssmapi attached.
         control_api::HttpControlServer ctl;
@@ -411,61 +372,91 @@ namespace {
         std::array<std::uint8_t, 16> chk{};
         require(encoding::decode_key(std::span<char const>(u_b64.data(), u_b64.size()), chk) && chk == u_psk, "b64 test vector");
 
-        auto ss_tcp_roundtrip = [&](std::string_view msg) -> bool {
+        auto ss_tcp_roundtrip = [&](std::string_view msg, bool primary = false) -> bool {
+            auto user = ss2022::view(u_psk);
+            auto identity = ss2022::view(i_psk);
+            std::array keys{primary ? identity : user, identity};
+            auto profile = relay::plugin::bind_keyed(binding->api, false, ss_test::aes128,
+                std::span(keys).first(primary ? 1 : 2), 0);
+            require(profile.has_value(), "bind SS-2022 client");
             corosio::io_context cctx;
             bool ok = false;
-            capy::run_async(cctx.get_executor())(ss_tcp_client_task(cctx, *ss_tcp_port, tcp_echo_port, u_psk, i_psk32, msg, ok));
+            capy::run_async(cctx.get_executor())(ss_tcp_client_task(cctx, *ss_tcp_port, tcp_echo_port, **profile, msg, ok));
             cctx.run_for(3s);
             return ok;
         };
 
-        auto ss_udp_roundtrip = [&](std::string_view msg) -> bool {
+        auto ss_udp_roundtrip = [&](std::string_view msg, bool primary = false) -> bool {
             std::array<std::uint8_t, 8> cid{}; require(crypto::random_bytes(cid).has_value(), "cid");
-            shadowsocks::UdpClientSession cli(u_psk, cid, 4);
+            ss_test::UdpClient cli(primary ? i_psk : u_psk, cid, ss_test::aes128,
+                primary ? ss_test::View{} : ss_test::View{i_psk});
             std::array<std::uint8_t, 7> addr{1, 127, 0, 0, 1, static_cast<std::uint8_t>(udp_echo_port >> 8), static_cast<std::uint8_t>(udp_echo_port)};
-            std::array<std::array<std::uint8_t, 32>, 1> ids{i_psk32};
             auto wall = static_cast<std::uint64_t>(platform::calibrated_wall_seconds());
-            auto req = *cli.request(addr, {reinterpret_cast<std::uint8_t const*>(msg.data()), msg.size()}, {}, std::chrono::steady_clock::now(), wall, ids);
+            auto req = cli.request(addr, {reinterpret_cast<std::uint8_t const*>(msg.data()), msg.size()},
+                std::chrono::steady_clock::now(), wall);
+            require(req.has_value(), "encode SS-2022 UDP request");
             Fd sock(::socket(AF_INET, SOCK_DGRAM, 0));
             sockaddr_in dst{.sin_family = AF_INET, .sin_port = htons(ss_udp_port), .sin_addr = {htonl(INADDR_LOOPBACK)}};
-            (void)::sendto(sock.fd, req.data(), req.size(), 0, reinterpret_cast<sockaddr*>(&dst), sizeof(dst));
+            require(::sendto(sock.fd, req->data(), req->size(), 0, reinterpret_cast<sockaddr*>(&dst), sizeof(dst)) ==
+                static_cast<ssize_t>(req->size()), "send SS-2022 UDP request");
             std::array<std::uint8_t, 512> buf{};
             auto n = recv_dgram_retry(sock.fd, buf.data(), buf.size());
             if (n <= 0) return false;
             auto pkt = cli.receive(std::span(buf.data(), static_cast<std::size_t>(n)), std::chrono::steady_clock::now(), wall);
-            return pkt && std::string_view(reinterpret_cast<char const*>(pkt->payload.data()), pkt->payload.size()) == msg;
+            return pkt && std::ranges::equal(pkt->address, addr) && std::string_view(reinterpret_cast<char const*>(pkt->payload.data()), pkt->payload.size()) == msg;
         };
 
         // Before POST: both rejected.
         require(!ss_tcp_roundtrip("hello-170"), "TCP rejected before ssmapi POST");
         require(!ss_udp_roundtrip("udp-170"), "UDP rejected before ssmapi POST");
 
+        require(!ss_tcp_roundtrip("empty-primary", true), "empty directory rejects primary TCP");
+        require(!ss_udp_roundtrip("empty-primary", true), "empty directory rejects primary UDP");
+
         // POST alice: both succeed without restart + byte/packet counters update.
         auto r_post = http("POST", "/ssmapi/users", std::format(R"({{"username":"alice","uPSK":"{}","enabled":true,"byteQuota":4096}})", u_b64));
         require(r_post.contains("201 Created"), "POST alice");
-        std::this_thread::sleep_for(30ms);
+        wait_for_directory();
         require(ss_tcp_roundtrip("hello-tcp-ssmapi!"), "TCP works immediately after ssmapi POST");
         require(ss_udp_roundtrip("hello-udp-ssmapi!"), "UDP works immediately after ssmapi POST");
 
-        auto r_user = http("GET", "/ssmapi/users/alice");
-        require(r_user.contains("200 OK") && !r_user.contains("\"uplinkBytes\":0") && !r_user.contains("\"downlinkBytes\":0") && !r_user.contains("\"uplinkPackets\":0"), "traffic & packets recorded");
+        constexpr auto charged = std::string_view("hello-tcp-ssmapi!").size() + std::string_view("hello-udp-ssmapi!").size();
+        await_counters(http, charged, 1);
 
         // PUT disable -> both rejected immediately.
         require(http("PUT", "/ssmapi/users/alice", std::format(R"({{"uPSK":"{}","enabled":false,"byteQuota":4096}})", u_b64)).contains("200 OK"), "PUT disable");
-        std::this_thread::sleep_for(20ms);
+        wait_for_directory();
         require(!ss_tcp_roundtrip("disabled"), "TCP rejected when disabled");
         require(!ss_udp_roundtrip("disabled"), "UDP rejected when disabled");
 
         // PUT re-enable with tiny quota < already-used bytes -> both rejected by quota.
         require(http("PUT", "/ssmapi/users/alice", std::format(R"({{"uPSK":"{}","enabled":true,"byteQuota":1}})", u_b64)).contains("200 OK"), "PUT quota");
-        std::this_thread::sleep_for(20ms);
+        wait_for_directory();
         require(!ss_tcp_roundtrip("over-quota"), "TCP rejected over quota");
         require(!ss_udp_roundtrip("over-quota"), "UDP rejected over quota");
 
+        auto before = dir->snapshot()->front();
+        constexpr std::string_view next_key = "AgICAgICAgICAgICAgICAg==";
+        require(http("PUT", "/ssmapi/users/alice", std::format(R"({{"uPSK":"{}","enabled":true,"byteQuota":4096}})",
+            next_key)).contains("200 OK"), "PUT rotate key");
+        wait_for_directory();
+        auto after = dir->snapshot()->front();
+        require(before->token != after->token && !dir->account("alice", before->token) &&
+                dir->account("alice", after->token) == after && before->usage == after->usage,
+            "rotation preserves accounting and invalidates the old token");
+        require(!ss_tcp_roundtrip("old-key") && !ss_udp_roundtrip("old-key"), "rotation rejects old credential");
+        u_psk.fill(2);
+        require(ss_tcp_roundtrip("new-key") && ss_udp_roundtrip("new-key"), "rotation admits new credential");
+
+        await_counters(http, charged + 2 * std::string_view("new-key").size(), 2);
+
         // DELETE alice -> 404 on GET & rejected.
         require(http("DELETE", "/ssmapi/users/alice").contains("204 No Content"), "DELETE alice");
-        std::this_thread::sleep_for(20ms);
+        wait_for_directory();
         require(http("GET", "/ssmapi/users/alice").contains("404 Not Found"), "GET after DELETE 404");
+        require(!ss_tcp_roundtrip("removed") && !ss_udp_roundtrip("removed"), "deleted credential rejected");
+        require(!ss_tcp_roundtrip("primary", true) && !ss_udp_roundtrip("primary", true),
+            "removing the final user does not activate the primary credential");
 
         stop = true; tcp_thr.join(); udp_thr.join(); uecho_thr.join(); echo_ctx.stop(); echo_thr.join(); tcp_echo.close();
     }
@@ -483,7 +474,13 @@ namespace {
         { config::ServicesConfig c; c.reverse_tunnel = config::ReverseTunnelServiceConfig{}; check_fail(c, "reverse-tunnel empty token"); }
         { config::ServicesConfig c; c.bridge = config::BridgeServiceConfig{.physical_interface = "nx_no_if99"}; check_fail(c, "bridge missing iface"); }
         { config::ServicesConfig c; c.tor = config::TorServiceConfig{.socks_host = "198.51.100.1", .allow_remote_socks = false}; check_fail(c, "tor remote socks rejected"); }
-        { config::ServicesConfig c; c.derp_server = config::DerpServerServiceConfig{.listen_host = "not-an-ip"}; check_fail(c, "derp-server invalid host"); }
+        {
+            config::ServicesConfig c;
+            auto options = config::PluginSpec::parse_options(R"(derp-server listen-host="not-an-ip")");
+            require(options.has_value(), "DERP options syntax");
+            c.plugins.push_back({"derp-server", {.library = "builtin:derp", .structured_options = std::move(*options)}});
+            check_fail(c, "derp-server invalid host");
+        }
     }
 }
 

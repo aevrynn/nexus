@@ -5,10 +5,8 @@ module;
 #include <net/if.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
-#include <poll.h>
 #include <sched.h>
 #include <sys/socket.h>
-#include <sys/un.h>
 #include <unistd.h>
 module platform.socket_options;
 import std;
@@ -22,7 +20,6 @@ namespace platform {
     static_assert(SO_REUSEADDR == 2 && SO_KEEPALIVE == 9 && SO_REUSEPORT == 15);
     static_assert(SO_BINDTODEVICE == 25 && SO_MARK == 36 && SO_DOMAIN == 39);
     static_assert(O_CLOEXEC == 524288 && O_NONBLOCK == 2048);
-    static_assert(POLLIN == 1 && POLLOUT == 4 && POLLERR == 8 && POLLHUP == 16 && POLLNVAL == 32 && POLLRDHUP == 0x2000);
 #if defined(__aarch64__)
     static_assert(O_NOFOLLOW == 32768);
 #elif defined(__x86_64__)
@@ -39,63 +36,6 @@ namespace platform {
         }
 
         using OwnedFd = platform::UniqueFd;
-
-        using Clock = std::chrono::steady_clock;
-
-        auto wait_for_socket(int fd, short events, Clock::time_point deadline) noexcept -> std::error_code {
-            pollfd event{fd, events, 0};
-            for (;;) {
-                auto now = Clock::now();
-                if (now >= deadline) return std::make_error_code(std::errc::timed_out);
-                auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - now).count();
-                int wait_ms = static_cast<int>(std::clamp<std::int64_t>(remaining, 1, 50));
-                event.revents = 0;
-                auto result = ::poll(&event, 1, wait_ms);
-                if (result > 0) {
-                    if (event.revents & POLLNVAL) return std::make_error_code(std::errc::bad_file_descriptor);
-                    return {};
-                }
-                if (result < 0 && errno != EINTR) return socket_error();
-            }
-        }
-
-        auto protect_socket(int fd, std::string const& path, SocketDeadline deadline) noexcept -> std::error_code {
-            auto now = Clock::now();
-            if (now >= deadline) return std::make_error_code(std::errc::timed_out);
-            deadline = std::min(deadline, now + std::chrono::milliseconds(250));
-            sockaddr_un address{};
-            if (path.size() >= sizeof(address.sun_path)) return std::make_error_code(std::errc::filename_too_long);
-            address.sun_family = AF_UNIX;
-            std::ranges::copy(path, address.sun_path);
-            OwnedFd control(::socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0));
-            if (!control) return socket_error();
-            if (::connect(control.get(), reinterpret_cast<sockaddr const*>(&address), sizeof(address)) < 0) {
-                if (errno != EINPROGRESS && errno != EINTR) return socket_error();
-                if (auto error = wait_for_socket(control.get(), POLLOUT, deadline)) return error;
-                int status = 0;
-                socklen_t size = sizeof(status);
-                if (::getsockopt(control.get(), SOL_SOCKET, SO_ERROR, &status, &size) < 0) return socket_error();
-                if (status) return {status, std::generic_category()};
-            }
-            char byte = 1;
-            for (;;) {
-                if (Clock::now() >= deadline) return std::make_error_code(std::errc::timed_out);
-                auto ec = send_protect_request(control.get(), fd);
-                if (!ec) break;
-                if (ec == std::errc::interrupted) continue;
-                if (ec != std::errc::resource_unavailable_try_again) return ec;
-                if (auto error = wait_for_socket(control.get(), POLLOUT, deadline)) return error;
-            }
-            for (;;) {
-                if (Clock::now() >= deadline) return std::make_error_code(std::errc::timed_out);
-                auto received = ::recv(control.get(), &byte, sizeof(byte), 0);
-                if (received == 1) return {};
-                if (received == 0) return std::make_error_code(std::errc::permission_denied);
-                if (errno == EINTR) continue;
-                if (errno != EAGAIN && errno != EWOULDBLOCK) return socket_error();
-                if (auto error = wait_for_socket(control.get(), POLLIN, deadline)) return error;
-            }
-        }
     }
 
     auto send_protect_request(int control, int fd) noexcept -> std::error_code {
@@ -181,9 +121,11 @@ namespace platform {
     }
 
     auto apply_socket_binding(std::uintptr_t handle, SocketBinding const& options, bool datagram,
-        SocketDeadline deadline) noexcept -> std::error_code {
+        SocketDeadline) noexcept -> std::error_code {
         int const fd = to_fd(handle);
         if (!options.valid()) return std::make_error_code(std::errc::invalid_argument);
+        // Only the executor can wait for an SCM_RIGHTS acknowledgement.
+        if (!options.protect_path.empty()) return std::make_error_code(std::errc::operation_not_supported);
         using namespace linux_socket_abi;
         auto name = options.interface_name();
         if (!name.empty()) {
@@ -226,8 +168,7 @@ namespace platform {
                 if (auto error = socket_detail::set(fd, ipv6_level, ipv6_mtu_discover, value)) return error;
             }
         }
-        if (auto error = invoke_protect_fd(fd)) return error;
-        return options.protect_path.empty() ? std::error_code{} : protect_socket(fd, options.protect_path, deadline);
+        return invoke_protect_fd(fd);
     }
 
     auto apply_tcp_options(std::uintptr_t handle, TcpSocketOptions const& options,

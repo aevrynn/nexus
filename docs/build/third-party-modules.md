@@ -5,6 +5,7 @@
 | 范围 | 核对位置 |
 | --- | --- |
 | C++ 核心 | [本地索引](../../3rdparty/mcpp-index/pkgs/)中的配方声明归档地址、版本和 SHA-256。[补丁目录](../../3rdparty/patches/)保存精确补丁，[根锁文件](../../mcpp.lock)记录解析结果。 |
+| 协议插件 | [随包声明](../../plugins/plugins.toml)记录各库的 SDK 模块和第三方编译依赖。[独立构建脚本](../../scripts/build-protocol-modules.py)读取生成的[源码清单](../../plugins/plugins.list)，通过[工具链脚本](../../scripts/protocol_toolchain.py)使用固定源码和补丁。插件不链接宿主对象。 |
 | 桌面 | [桌面锁文件](../../desktop/mcpp.lock)固定 [Slint SDK](../../3rdparty/mcpp-index/pkgs/s/slint-cpp-sdk.lua) 等依赖。[SQLite 源码](../../3rdparty/vendor/sqlite3/README.md)单独维护，仅供桌面桥接层保存工作区。 |
 | Web | [包清单](../../web/package.json)声明依赖，[pnpm 锁文件](../../web/pnpm-lock.yaml)固定版本。构建后预压缩静态资源，通过 `#embed` 打包进管理工具 `nxc`，运行时无需 Node.js。 |
 
@@ -19,10 +20,10 @@
 | [glaze-kdl](../../3rdparty/mcpp-index/pkgs/g/glaze-kdl.lua) | `glaze` 模块提供 KDL 2.0 和 BEVE 读写，关闭 `GLZ_REFLECTION26`。`config` 和 `policy` 负责配置校验和[规则集转换](../configuration/rule-sets.md)。 |
 | [proxy](../../3rdparty/mcpp-index/pkgs/p/proxy.lua) | 使用上游的 `proxy.v4` 模块构建 `functional` 和转发层的多态接口，区分持有值与借用对象的生命周期。 |
 | [capy](../../3rdparty/mcpp-index/pkgs/c/capy.lua)、[corosio](../../3rdparty/mcpp-index/pkgs/c/corosio.lua)、[liburing](../../3rdparty/mcpp-index/pkgs/l/liburing.lua) | 协程、取消、异步唤醒和套接字。Linux 支持 `io_uring` 和 `epoll`，Darwin 用 `kqueue`，Windows 用 IOCP。`liburing` 仅在 Linux 静态编译。 |
-| [boringssl-crypto](../../3rdparty/mcpp-index/pkgs/b/boringssl-crypto.lua) | `boringssl` 仅封装 `libcrypto` 原语。由 `crypto` 和底层适配负责资源生命周期，业务 API 不暴露 C 句柄。 |
-| [blake3](../../3rdparty/mcpp-index/pkgs/b/blake3.lua)、[argon2](../../3rdparty/mcpp-index/pkgs/a/argon2.lua) | BLAKE3 使用上游 C 实现，在 x86-64 编入 SSE2 后端，在 ARM64 编入 NEON 后端，用于 Shadowsocks 2022 和状态完整性校验。Argon2 用于口令派生。 |
+| [boringssl-crypto](../../3rdparty/mcpp-index/pkgs/b/boringssl-crypto.lua) | 宿主通过 `boringssl` 模块使用 `libcrypto` 原语。SSH 插件按相同配方单独静态链接 `libcrypto`。密钥和第三方库对象在创建它们的模块中释放。 |
+| [blake3](../../3rdparty/mcpp-index/pkgs/b/blake3.lua)、[argon2](../../3rdparty/mcpp-index/pkgs/a/argon2.lua) | BLAKE3 使用上游 C 实现，在 x86-64 编入 SSE2 后端，在 ARM64 编入 NEON 后端，用于宿主密钥服务和状态完整性校验。Snell 插件使用带符号前缀的 Argon2 进行口令派生。 |
 | [zlib](../../3rdparty/mcpp-index/pkgs/z/zlib.lua)、[brotli](../../3rdparty/mcpp-index/pkgs/b/brotli.lua)、[zstd](../../3rdparty/mcpp-index/pkgs/z/zstd.lua) | 静态压缩库，供证书压缩等功能使用。 |
-| [beman-inplace-vector](../../3rdparty/mcpp-index/pkgs/b/beman-inplace-vector.lua) | 提供 `containers::inplace_vector` 所用的固定容量容器。 |
+| [beman-inplace-vector](../../3rdparty/mcpp-index/pkgs/b/beman-inplace-vector.lua) | 提供 `containers::inplace_vector` 所用的固定容量容器。Tailscale 插件单独声明同一份头文件依赖。 |
 | [nghttp2](../../3rdparty/mcpp-index/pkgs/n/nghttp2.lua) | `http2` 适配层管理会话、帧事件、流控和内存预算。只编译静态协议核心，不引入工具、示例及附带的事件循环。 |
 | [ngtcp2](../../3rdparty/mcpp-index/pkgs/n/ngtcp2.lua)、[nghttp3](../../3rdparty/mcpp-index/pkgs/n/nghttp3.lua) | 分别提供 QUIC 和 HTTP/3 的协议核心，特性开关和生成步骤见下节。 |
 

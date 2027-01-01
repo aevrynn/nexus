@@ -64,6 +64,7 @@ export namespace tls {
     class ShapedClientProfile {
         ClientProfile profile_;
         Fingerprint selected_;
+        bool tls13_only_ = false;
         std::optional<std::uint16_t> record_size_limit_;
         ShapedClientProfile(ClientProfile profile,Fingerprint selected,std::optional<std::uint16_t> limit)
             :profile_(std::move(profile)),selected_(selected),record_size_limit_(limit) {}
@@ -71,6 +72,7 @@ export namespace tls {
         static auto create(ClientProfile profile,Fingerprint selected,std::optional<std::uint16_t> limit={},
             std::optional<SharedClientCredential> client_credential=std::nullopt)
             -> std::expected<ShapedClientProfile,std::string>;
+        auto require_tls13(this ShapedClientProfile& self) noexcept -> void { self.tls13_only_ = true; }
         auto set_client_credential(SharedClientCredential credential) noexcept -> void { profile_.client_credential=std::move(credential); }
         [[nodiscard]] auto client_credential() const noexcept -> SharedClientCredential const& { return profile_.client_credential; }
         [[nodiscard]] auto profile() const noexcept -> ClientProfile const& { return profile_; }
@@ -260,8 +262,10 @@ namespace tls {
 
     auto ShapedClientProfile::handshake(std::uint64_t now,std::uint64_t deadline,std::int64_t verification_time,
         std::span<std::uint8_t const> target,quic::EchConfig const* ech) const -> std::expected<ClientHandshakeIo,std::string> {
+        if (tls13_only_) target = {};
         if(selected_==Fingerprint::native && !record_size_limit_)return profile_.handshake(now,deadline,verification_time,target,ech);
         auto config=make_profile_fingerprint_config(selected_,profile_.key_share,profile_.hybrid_only,HandshakeTransport::tcp,record_size_limit_);
+        if (tls13_only_) config.allow_tls12 = false;
         return profile_.handshake(now,deadline,verification_time,config,target,ech);
     }
 

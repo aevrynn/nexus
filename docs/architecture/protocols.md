@@ -14,11 +14,13 @@ HTTP/1.1 及其 HTTPS 组合由 Nexus 自研，HTTP/2 与 HTTP/3 分别基于无
 
 ## 协议家族覆盖与边界
 
+[随包声明](../../plugins/plugins.toml)生成[平台清单](../../packaging/protocol-modules.list)和[类型目录](../../src/app/runtime/protocol_catalog.inc)。前者列出各发行包的库，后者记录根包特性、KDL 类型、角色和选择器。插件通过公共 C ABI 提供编解码和协议状态管理，宿主负责通用传输和运行时适配。配置继续使用原协议名。查询 [`GET /v1/capabilities`](../reference/control-api.md#get-v1capabilities) 可以区分内置能力、已安装文件和实际加载状态。
+
 全部现代代理协议（SOCKS5/Mixed、HTTP CONNECT H1/H2/H3、Shadowsocks 2022、VLESS + REALITY(`ML-DSA-65`)/VLESS Encryption(`mlkem768x25519plus`)/Vision/XHTTP/gRPC/WS/HTTPUpgrade、Trojan、AnyTLS、Hysteria 2、TUIC v5、正交 `FinalMask`、NaiveProxy、Snell、ShadowTLS v3、SSH）与 7 类顶层 L3 端点（WireGuard、Tailscale、OpenVPN、OpenConnect、MASQUE）均已接入双后端生产构建；过时协议（VMess、SOCKS4/4a、经典 SS AEAD、`smux-v1`）按[决策 0008](../decisions/0008-protocol-priorities-and-vmess-deprecation.md)明确排除，完整明细见[支持矩阵](../planning/proxy-kernel-support-matrix.md)。
 
 Trojan 的 `trojan` feature 提供 TLS 1.2/1.3 上的 TCP/UDP 客户端和服务端、密码文件认证、DNS/流量上下文与混合 detour，双后端已完成双向互通、分片/合包、空包、TLS 身份拒绝、半关闭与队满恢复验证。
 
-AnyTLS 的密码文件/TLS、跨业务预热/复用池、入站多逻辑流、有序子流路由与 UoT v2 已接入双后端生产构建。其 FIN 表示整个逻辑流关闭，不沿用普通 TCP 的独立半关闭语义；池与流表采用 `containers::FlatHashMap` 与 `WorkerEpoch` / `reap_context` / `pinned_egress` 管理，拥有独立传输状态并按 worker、身份和配置代次隔离，客户端元数据默认留空。
+[AnyTLS](../../plugins/proxy/anytls/) 支持密码文件认证、TLS、连接预热与复用、入站多逻辑流、有序子流路由和 UoT v2。FIN 关闭整个逻辑流。插件在首条流使用内联槽，需要同时服务更多流时才分配[流表](../../plugins/proxy/anytls/plugin_streams.cppm)。[宿主连接池](../../src/relay/mux/multiplex_pool.cppm)管理工作线程、承载、会话寿命和切网代次。客户端元数据默认留空。
 
 ## 分离的职责
 
@@ -57,7 +59,7 @@ AnyTLS 的密码文件/TLS、跨业务预热/复用池、入站多逻辑流、�
 - 连接已确认、可提前写入或仍需确认的状态；TLS/协议 early data 的重放限制不能被连接优化隐去。
 - 半关闭、取消、deadline、会话寿命及必要的协议封装器。
 
-普通转发器管理公平性、背压、计数和终止；协议 framing/加密包装器在其生命期继续工作。复用协议由 parent session 拥有承载、认证、池与预算，逻辑子流独立路由/关闭（Mux / H2Mux 停机经 `!reaper_active_ && quiesced()` 排空屏障确保后台回收协程完整退出；AnyTLS、Snell、Trojan、Shadowsocks、ShadowTLS、TUIC 与 TCP 代理工厂统一接入 `reap_context` / `pinned_egress` / `WorkerEpoch` 缓存；Snell 内部移除冗余 `http_obfs` 布尔字段并统一收敛至 `obfs-mode`）；不能把一条底层连接误算成单个业务会话。见[性能设计](performance.md)。
+普通转发器管理公平性、背压、计数和终止。协议的分帧与加密状态由插件持有。复用连接的父会话持有承载和共享预算，各逻辑子流独立路由、计数和关闭。[Mux 与 H2Mux 连接池](../../src/relay/mux/mux_outbound_pool.cppm)在后台回收协程和全部承载退出后才完成排空。出站工厂按需提供 `reap_context`、`pinned_egress` 和工作线程缓存。Snell 的混淆方式由插件的 `obfs-mode` 配置。见[性能设计](performance.md)。
 
 ## 组合与依赖图
 
@@ -83,7 +85,7 @@ selector/健康策略输出当前目标出口的受控引用或快照，和实�
 
 ## 注册、裁剪与生命周期
 
-模块提供显式注册函数，app 的编译能力清单决定启用哪些 inbound、outbound、承载、DNS、endpoint 和平台后端。注册记录含类型、方向、配置构造/校验、组件工厂及能力要求；重复类型或方向冲突明确失败。工厂注册与流量分发分开，热路径不按类型字符串反复查工厂。
+[生成器](../../scripts/generate-protocol-manifest.py)检查随包类型重名、保留名冲突和同库选择器重复。配置绑定时，[加载器](../../src/protocols/module_loader.cppm)按模块名、可选选择器及所需角色解析描述符，并核对实际能力和依赖。一个库可提供多个类型。静态目录的枚举不执行插件，已绑定的会话通过操作表收发数据。
 
 候选构造先解析/校验配置和引用，再检查编译能力、平台可用性与组合条件；不在配置读取阶段打开监听或安装路由。缺失组件分别诊断未知类型、方向不支持、未编译、平台不支持、权限不足及参数冲突，不能用可选空对象静默退化。
 
@@ -91,7 +93,7 @@ selector/健康策略输出当前目标出口的受控引用或快照，和实�
 
 入站先准备、依赖就绪后接入；出站可以按需连接但先验证依赖。停止时先停止接入和新子流，再排空/取消会话，最后关闭共享承载、endpoint 和平台租约。池与会话不能跨身份或配置代次误复用，具体规则与[组件生命周期](component-model.md)一致。
 
-这里的“可插拔”指源码组件和显式注册。C++ Modules、proxy facade 不自动提供跨版本稳定 ABI，当前不设计加载任意共享库的插件系统。
+动态加载和嵌入注册共用[公开 C 接口](../reference/protocol-plugins.md)。C++ 模块和代理对象留在各自编译边界内。随包库和本地可信插件的职责见[决策 0010](../decisions/0010-protocol-plugin-boundary.md)，每个模块的实际迁移进度见[执行计划](../planning/plugin-roadmap.md)。
 
 ## 验收要求
 

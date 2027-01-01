@@ -32,7 +32,10 @@ export namespace quic {
         struct Record { tls::ServerTicketEntry entry; std::uint16_t cipher_suite = 0; bool early_used = false; };
         mutable std::mutex mu_;
         containers::inplace_vector<Record, Capacity> entries_;
-        std::deque<std::array<std::uint8_t, 32>> used_orphan_;
+        // The orphan list only supports lookup and FIFO replacement. Grow
+        // on demand and overwrite the oldest slot once the bound is reached.
+        std::vector<std::array<std::uint8_t, 32>> used_orphan_;
+        std::size_t next_orphan_ = 0;
         static constexpr std::size_t max_orphan = Capacity * 4;
         auto find_record_locked(std::span<std::uint8_t const> id) noexcept -> Record* {
             for (auto& r : entries_) if (std::ranges::equal(r.entry.identity, id)) return &r;
@@ -40,13 +43,14 @@ export namespace quic {
         }
         auto consume_orphan_locked(std::span<std::uint8_t const> id) -> bool {
             for (auto const& used : used_orphan_) if (std::ranges::equal(used, id)) return false;
-            if (used_orphan_.size() >= max_orphan) used_orphan_.pop_front();
-            std::array<std::uint8_t, 32> copy{}; std::ranges::copy(id, copy.begin());
-            used_orphan_.push_back(copy); return true;
+            if (used_orphan_.size() < max_orphan) used_orphan_.emplace_back();
+            std::ranges::copy(id, used_orphan_[next_orphan_].begin());
+            if (++next_orphan_ == max_orphan) next_orphan_ = 0;
+            return true;
         }
     public:
         [[nodiscard]] auto size() const noexcept -> std::size_t { std::lock_guard lk(mu_); return entries_.size(); }
-        auto clear() noexcept -> void { std::lock_guard lk(mu_); entries_.clear(); used_orphan_.clear(); }
+        auto clear() noexcept -> void { std::lock_guard lk(mu_); entries_.clear(); used_orphan_.clear(); next_orphan_ = 0; }
         [[nodiscard]] auto contains(std::span<std::uint8_t const> identity) const noexcept -> bool {
             std::lock_guard lk(mu_); return std::ranges::any_of(entries_, [&](auto const& r) { return std::ranges::equal(identity, r.entry.identity); });
         }
@@ -175,7 +179,7 @@ export namespace quic {
             return {reinterpret_cast<std::uint8_t const*>(alpn_.data()), alpn_.size()};
         }
         template<class Connection>
-        auto fail(Connection& connection, std::uint8_t alert, int code = ngtcp2::err_crypto) noexcept -> int {
+        [[gnu::cold, gnu::noinline]] auto fail(Connection& connection, std::uint8_t alert, int code = ngtcp2::err_crypto) noexcept -> int {
             last_alert_ = alert; connection.tls_alert(alert); cancel(); return code;
         }
         auto make_secrets_for_early(tls::ClientHello const& client, std::span<std::uint8_t const> wire,

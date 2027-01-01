@@ -15,22 +15,16 @@ namespace dns {
     namespace {
         using namespace doh_detail;
 
-        struct FixedResolver {
-            Endpoint endpoint;
-            auto cancel() noexcept -> void {}
-            auto operator()(Clock::time_point) const -> capy::task<std::optional<std::vector<Endpoint>>> {
-                co_return std::vector{endpoint};
-            }
-        };
+        using tls::detail::FixedPeer;
 
         template<class Connector>
         struct Physical {
             Connector connector;
             Physical(Io& context,Endpoint peer,tls::ClientProfile const& tls,platform::TcpSocketOptions const& options)
-                :connector(context,FixedResolver{peer},tls,options) {}
+                :connector(context,FixedPeer{peer},tls,options) {}
         };
-        using PhysicalTcp=Physical<tls::detail::PhysicalConnector<FixedResolver,tls::ClientProfile>>;
-        using PhysicalFastOpen=Physical<tls::detail::FastOpenPhysicalConnector<FixedResolver,tls::ClientProfile>>;
+        using PhysicalTcp=Physical<tls::detail::PhysicalConnector<FixedPeer,tls::ClientProfile>>;
+        using PhysicalFastOpen=Physical<tls::detail::FastOpenPhysicalConnector<FixedPeer,tls::ClientProfile>>;
     }
 
     auto stop_https_queries(corosio::io_context& context) noexcept -> void {

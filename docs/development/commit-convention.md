@@ -22,17 +22,17 @@ Nexus 仓库采用统一、克制、机器易检索的子系统前缀提交规�
 | 前缀 | 负责范围与典型目录 |
 | --- | --- |
 | `tls` | 自研 TLS 1.3、uTLS 指纹、REALITY、ECH、kTLS、证书信任缓存与热重载（`src/net/tls/`、`src/base/crypto/`） |
-| `quic` | 自研 QUIC 传输、连接迁移、Hysteria 2 / TUIC / HTTP/3 / MASQUE 底层承载（`src/net/quic/`、`src/protocols/vpn/masque/`） |
+| `quic` | 自研 QUIC 传输、连接迁移、Hysteria 2 / TUIC / HTTP/3 / MASQUE 底层承载（`src/net/quic/`、`plugins/vpn/masque/`） |
 | `net-core` | 通用异步网络框架、嗅探、传输层与正交 TCP/UDP FinalMask 遮罩（`src/net/core/`、`src/net/transport/`、`src/net/sniff/`） |
-| `protocols` | 代理/VPN 协议状态机与编码实现（`src/protocols/`） |
+| `protocols` | 代理、VPN 与服务插件的状态机和编解码，以及宿主的协议加载与注册（`plugins/`、`src/protocols/`） |
 | `relay` | 代理转发运行时、入出站装配、路由执行引擎、策略组探活与连接复用（`src/relay/`、`src/net/rules/`、`src/net/udp-runtime/`） |
 | `dns` | DNS 协议编解码、DoT/DoH/DoQ/DoH3、FakeIP、视图分流、乐观缓存与反向域名映射（`src/net/dns/`、`src/net/dns-shared/`） |
 | `tun` | 用户态网络栈、Linux/Darwin/Windows TUN 适配、策略路由、`auto-redirect` 与 `systemd-resolved`（`src/net/tun/`） |
 | `platform` | 跨平台 OS 适配、网络事件监听、路由/邻居表与基础支撑（`src/base/platform/`、`src/base/logging/`、`src/base/state/`） |
 | `config` | KDL 2.0 解析器、语法糖脱糖、多文件合并、热重载边界校验与 Schema（`src/app/config/`） |
 | `provider` | 本地/远程节点提供源同步、外部订阅导入转换（`convert-config`）与 Workspace v2 同步（`src/app/provider/`、`src/app/tools/provider_*`、`src/app/tools/workspace_*`） |
-| `control` | HTTP 控制面（`/v1/*`、`/v1/ws`、`/metrics`、`ssmapi`）、本地 `NEXUS/1` IPC 与静态控制台服务（`src/app/control_api/`、`src/app/tools/control*`、`src/app/tools/proxy_control*`） |
-| `tools` | 独立内核 CLI 入口、规则工具、系统服务/系统代理管理与网络诊断子命令（`src/app/tools/`） |
+| `control` | HTTP 控制面（`/v1/*`、`/v1/ws`、`/metrics`、`ssmapi`）、本地 `NEXUS/1` IPC 与静态控制台服务（`src/app/control_api/`、`src/app/runtime/control/`） |
+| `tools` | 独立内核 CLI 入口、规则工具、系统服务/系统代理管理与网络诊断子命令（`src/app/cli/`、`src/app/tools/`） |
 | `desktop` | Linux / Windows 原生桌面客户端（Slint + C++26，`desktop/`） |
 | `android` | Android 客户端与 VPN Bridge（Kotlin + Compose，`android/`） |
 | `apple` | macOS / iOS 客户端与 Network Extension Bridge（Swift 6 + SwiftUI，`apple/`） |

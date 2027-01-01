@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Batch 150 live end-to-end SSHv2 outbound integration tests against real unprivileged sshd."""
-import base64, concurrent.futures, hashlib, os, pathlib, signal, socket, struct, subprocess, sys, tempfile, threading, time
+import base64, concurrent.futures, hashlib, os, pathlib, pwd, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-_C = sorted((ROOT / "target").glob("**/bin/nxd"), key=lambda p: p.stat().st_mtime, reverse=True)
-NEXUS_BIN = pathlib.Path(os.environ.get("NEXUS_BIN", str(_C[0]) if _C else str(ROOT / "target/bin/nxd")))
-SSHD_BIN = pathlib.Path("/usr/bin/sshd")
-SSH_KEYGEN = pathlib.Path("/usr/bin/ssh-keygen")
+if binary := os.environ.get("NEXUS_BIN"):
+    NEXUS_BIN = pathlib.Path(binary)
+else:
+    NEXUS_BIN = max((ROOT / "target").glob("**/bin/nxd"), key=lambda p: p.stat().st_mtime,
+                    default=ROOT / "target/bin/nxd")
+SSHD_BIN = pathlib.Path(shutil.which("sshd") or "/usr/sbin/sshd").resolve()
+SSH_KEYGEN = pathlib.Path(shutil.which("ssh-keygen") or "/usr/bin/ssh-keygen")
 
 
 def free_port() -> int:
@@ -188,7 +191,7 @@ def socks5_echo(proxy_port: int, dst_port: int, payload: bytes, host: str = "127
 def write_ssh_config(path: pathlib.Path, socks_port: int, ssh_port: int, key_file: pathlib.Path, pin: str,
                      cipher: str = "chacha20-poly1305@openssh.com", max_sessions: int = 4,
                      detour_socks_port: int | None = None) -> None:
-    user = os.environ.get("USER") or "nobody"
+    user = pwd.getpwuid(os.getuid()).pw_name
     extra_ob = ""
     detour_line = ""
     if detour_socks_port is not None:
@@ -259,7 +262,6 @@ def main() -> int:
 
         # 150.4: kill & restart sshd (process tree incl. forked sshd-session) -> auto-reconnect
         stop_proc(sshd_proc, tree=True)
-        time.sleep(0.1)
         failed = False
         try:
             res = socks5_echo(socks1, echo.port, b"must-fail")
@@ -346,7 +348,7 @@ def main() -> int:
         for p, tree in reversed(procs):
             stop_proc(p, tree=tree)
         echo.close()
-        subprocess.run(["rm", "-rf", str(tmp_dir)], check=False)
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

@@ -1,10 +1,34 @@
 # Nexus 插件 SDK
 
-解压后将 `include` 加入编译器头文件路径。C11 使用 `<nexus/protocol_plugin.h>`。C++20 使用 `<nexus/protocol_plugin.hpp>`，提供借用缓冲区视图、由宿主释放的 AEAD 密钥句柄和描述符初始化。两者都导出 C 入口 `nexus_protocol`。无须链接内核。静态注册仅供嵌入宿主使用，需要宿主实现 `core_c_api.h`。
+解压后将 `include/` 加入编译器头文件路径。插件与宿主之间使用 `<nexus/protocol_plugin.h>` 声明的公开 C ABI。动态库只导出一个入口 `nexus_protocol`，返回由插件持有且在进程内一直有效的只读描述符。插件无须链接内核。
+
+## 编译与接入
+
+随包插件使用 C++26 命名模块。在全局模块片段中包含 SDK 头，在模块声明后写 `import std;`。入口用 `NX_PLUGIN_ENTRY(id)` 定义，参数为 C++ 标识符。在动态库中，默认生成带 C 链接的导出函数。其他符号保持隐藏。每个插件独立编译自己的接口和实现单元，跨边界只传递公开表、缓冲区视图和不透明句柄。禁止跨库传递 C++ 对象、协程或异常。
+
+| SDK 文件 | 使用方式 |
+| --- | --- |
+| `protocol_plugin.h`、`protocol_*.h` | 根描述符、能力表和可选扩展。只包含所用接口的头文件。 |
+| `protocol_plugin.hpp` | 可选的 C++ 辅助函数，提供借用缓冲区视图、由宿主回调释放的 AEAD 密钥句柄和描述符初始化。 |
+| `box.cppm`、`stun.cppm` | 可选的 C++26 模块源码，分别声明 `plugin.sdk.box` 和 `plugin.sdk.stun`。用插件的目标工具链和标准库编译所需单元，导入相应名称并将模块对象链接进插件。 |
+| `core_c_api.h` | 嵌入宿主的静态注册接口。只为静态插件单元定义 `NEXUS_STATIC_PLUGIN`，用生成的 `nx_builtin_<id>` 取得描述符，在启动前交给 `nexus_core_register_protocol`。 |
+
+## 选择接口
+
+使用 `nx_protocol_v4` 的完整根表，设置 `version = NX_PROTOCOL_ABI`、`size = sizeof(nx_protocol_v4)`、`name` 和所需角色。模块标识和具名选择器接受 1 到 255 个 ASCII 字母、数字、下划线或短横线。依赖在 `requires_modules` 中按安装名和所需能力声明，填写 `requirement_count`。配置阶段通过 `nx_host_v1::dependency` 取得已绑定的依赖，缓存所需的函数表。
+
+通用插件可以在一张描述符中同时提供入站、出站、端点和服务，也可通过 `select_protocol` 选择协议。宿主对每个角色分别检查表长、版本、能力位和必需回调。控制面读取本地元数据时不会执行库代码。
+
+- 仅在出站建立时协商的协议可使用 `nx_setup_v1`。用 `prepare` 创建共享配置，按需申请已验证的 TLS 和配置期密码摘要。握手完成后直接转发底层流，模块无需为每条连接保留对象。
+- TLS 承载上的请求准入可包含 `<nexus/protocol_admission.h>` 并提供 `nx_admission_v1`。模块返回用户索引、目标与消费长度或配置中的回退索引。
+- 有状态传输可使用 `nx_transport_v1` 和流、按帧接收、批量数据报接口。宿主提供运行时、取消、异步定时、缓冲区租约和加密服务。内存由分配方释放。
+- `nx_protocol_v4.extensions` 提供带名称和版本的扩展表。调用 `nx_protocol_extension` 后用对应类型的校验函数检查，或使用 `nexus::plugin::extension` 同时完成查找和校验。配置和角色绑定完成后，数据路径直接复用已验证的表。
+- 在 `protocol_options.h` 中，`nx_options_v1` 供支持结构化配置的工厂读取有序节点、参数、属性和子节点。需要保留的数据在配置回调内复制。使用 `invalid_field` 报告字段名，避免回显凭据。
+- 按角色和承载选择 `protocol_listener.h`、`protocol_multiplex.h`、`protocol_http.h`、`protocol_quic_application.h`、`protocol_ip.h` 或 `protocol_services.h`。每个声明的角色都需要提供相应的工厂和释放回调。异步操作须按接口约定保留租约，直到收到完成通知。
 
 ## 安装本地库
 
-仅安装已审核的本机原生库。向发布者独立核实 SHA-256 和描述文件内容。使用 Python 3.10 或更高版本运行 `python3 install.py <库文件> <描述文件> <新目录> --sha256 <可信摘要>`。每个版本使用新目录，确保运行内核的账号能遍历目录和读取库。工具复制单个库并生成 `plugin.json`，不运行库，不验证 ABI，不修改服务。替换已加载的库时，先检查新配置，再重启宿主。Android 和 iOS 只使用应用构建时内置的协议。
+仅安装已审核的本机原生库。向发布者独立核实 SHA-256 和描述文件内容。使用 Python 3.10 或更高版本运行 `python3 install.py <库文件> <描述文件> <新目录> --sha256 <可信摘要>`。每个版本使用新目录，确保运行内核的账号能遍历目录和读取库。工具复制单个库并生成 `plugin.json`，不运行库，不验证 ABI，不修改服务。替换已加载的库时，先检查新配置，再重启宿主。Android 仅加载签名 APK 随包模块，iOS 使用签名内置模块。两端都不接受外部代码。
 
 ## 描述文件与配置
 

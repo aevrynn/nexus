@@ -1,5 +1,5 @@
 // Ordered routing & DNS launch helpers for BasicUdpListener.
-export module ss_udp.listener_route;
+export module net.udp_runtime.listener_route;
 import std;
 import functional;
 import capy;
@@ -8,10 +8,10 @@ import dns.corosio_local;
 import dns.address_route;
 import dns.policy;
 import rules;
-import ss_udp.ordered_route;
-export import ss_udp.resolve;
+import net.udp_runtime.ordered_route;
+export import net.udp_runtime.resolve;
 
-export namespace shadowsocks::detail {
+export namespace net::udp_flow::detail {
     enum class UdpTunnelReplyResult { delivered, dropped, busy, error };
     // A listener can retire independently of the shared sender. Keep its slots
     // linked until both I/O completions have released their listener references.

@@ -21,8 +21,6 @@ export namespace packet {
         namespace a=platform::netlink_abi; namespace n=platform::netlink; namespace r=platform::routing; namespace t=tun_network_detail;
         using Clock=std::chrono::steady_clock; inline constexpr std::size_t kInlineRuleExcludeCap=64;
         inline auto same_key(r::Rule const& l,r::Rule const& r) noexcept -> bool {return r::same_selector(l,r);}
-        inline auto valid_ifname(std::array<char,16> const& name) noexcept -> bool { auto nul=std::ranges::find(name,'\0'); return name[0]!='\0' && nul!=name.end() && std::ranges::all_of(std::span(name).subspan(static_cast<std::size_t>(nul-name.begin())),[](char c){return c=='\0';}); }
-        inline auto valid_policy_prefix(TunAddress const& p,bool allow_default) noexcept -> bool { return (allow_default && !p.prefix) ? ((p.family==4 || p.family==6) && std::ranges::all_of(p.bytes,[](auto b){return b==0;})) : (p.prefix && t::valid(p,true)); }
     }
     inline constexpr std::size_t max_tun_excludes=65536;
     struct TunDefaultOptions { std::uint32_t capture_table=60000,bypass_table=60001,priority=10000,mark=0x6e780001; std::optional<platform::RoutingMarkFilter> include_mark, exclude_mark; std::uint32_t route_table=60002; bool dynamic_route_table=false; std::uint32_t mark_mask=0xffffffffU; bool block_disabled_family=false; };
@@ -39,7 +37,7 @@ export namespace packet {
         std::array<tun_policy_detail::DefaultRoutePath, 2> default_paths_;
         std::array<bool,2> enabled_{}, blocked_{}; std::array<std::optional<std::array<std::uint8_t,16>>,2> tun_source_{};
         std::uint32_t capture_priority_=0,last_priority_=0; std::int32_t index_=0;
-        bool starting_=false,started_=false,stopped_=false,drift_=false,uncertain_=false,watch_local_=false,fib_local_=false,use_route_table_=false,route_index_valid_=false;
+        bool starting_=false,started_=false,stopped_=false,drift_=false,uncertain_=false,watch_local_=false,fib_local_=false,use_route_table_=false,route_index_valid_=false,recovering_=false;
         struct Pending {std::uint16_t type=0;std::uint32_t sequence=0;bool seen=false;};
         Pending pending_; TunPolicyCleanup cleanup_;
         friend struct TunPolicyRecovery;
@@ -82,7 +80,7 @@ export namespace packet {
                 auto copy=message;
                 if(message.header.nlmsg_type==d::a::RTM_NEWRULE || message.header.nlmsg_type==d::a::RTM_DELRULE) {
                     copy.header.nlmsg_type=d::a::RTM_NEWRULE;
-                    auto parsed=d::r::parse_rule(copy);if(!parsed)return std::unexpected(parsed.error());
+                    auto parsed=d::parse_policy_rule(copy,recovering_);if(!parsed)return std::unexpected(parsed.error());
                     event(message,*parsed,rules_);
                     if(message.header.nlmsg_pid!=socket_.port_id() &&
                        (parsed->priority<=last_priority_ || ((parsed->mask&options_.mark_mask) && ((parsed->mark^options_.mark)&parsed->mask&options_.mark_mask)==0) || owns_table(parsed->table)))drift_=true;
@@ -120,7 +118,7 @@ export namespace packet {
         auto same_link(std::int32_t index,std::array<char,16> name,Clock::time_point deadline) -> bool { auto l=tun_network_detail::View(socket_,index,deadline).link(); return l && *l && (**l).name==name && ((**l).flags&platform::netlink_abi::IFF_UP); }
         template<class Visitor> auto rules(std::uint8_t family,Clock::time_point deadline,Visitor&& visitor) -> std::expected<void,platform::netlink::Failure> {
             namespace d=tun_policy_detail;
-            return socket_.dump(d::a::RTM_GETRULE,d::t::native_family(family),deadline,[&](d::n::Message message)->std::expected<void,d::n::Failure> { auto p=d::r::parse_rule(message); return !p ? std::unexpected(p.error()) : visitor(*p); });
+            return socket_.dump(d::a::RTM_GETRULE,d::t::native_family(family),deadline,[&](d::n::Message message)->std::expected<void,d::n::Failure> { auto p=d::parse_policy_rule(message,recovering_); return !p ? std::unexpected(p.error()) : visitor(*p); });
         }
         template<class Record> auto count(Record const& desired,Clock::time_point deadline,bool recovering=false) -> std::expected<std::size_t,TunPolicyFailure> {
             namespace d=tun_policy_detail; std::size_t found=0; bool conflict=false;
@@ -263,9 +261,12 @@ export namespace packet {
                     r.action=d::a::FR_ACT_TO_TBL; r.protocol=d::a::RTPROT_STATIC; r.table=options_.bypass_table; r.priority=priority++; rules_.push_back({r});
                     r.priority=priority++; r.table=0; r.action=d::a::FR_ACT_UNREACHABLE; rules_.push_back({r});
                 };
+                // Replies injected by the userspace stack have no socket mark.
+                // Forward them to the client without routing them back into this TUN.
+                emit_bypass_pair(Rule{.family=family,.iifname=device_name});
                 if (options_.exclude_mark) emit_bypass_pair(Rule{.family=family,.mark=options_.exclude_mark->mark,.mask=options_.exclude_mark->mask});
                 for (auto const& u : std::span(redirect.exclude_uids).first(redirect.exclude_uid_count)) emit_bypass_pair(Rule{.family=family,.uid_range=d::r::UidRange{u.min,u.max}});
-                for (auto const& ifn : std::span(redirect.exclude_interfaces).first(redirect.exclude_if_count)) emit_bypass_pair(Rule{.family=family,.iifname=ifn});
+                for (auto const& ifn : std::span(redirect.exclude_interfaces).first(redirect.exclude_if_count)) if (ifn!=device_name) emit_bypass_pair(Rule{.family=family,.iifname=ifn});
                 auto capture_protected=[&](Rule take,std::uint32_t tbl) {
                     take.mask=options_.include_mark ? options_.include_mark->mask : 0; take.mark=options_.include_mark ? options_.include_mark->mark : 0; take.table=tbl; take.action=d::a::FR_ACT_TO_TBL;
                     if (!redirect.include_uid_count && !redirect.include_if_count) { take.priority=priority++; rules_.push_back({take}); return; }
@@ -318,7 +319,7 @@ export namespace packet {
                 !options_.mark || (options_.mark & ~options_.mark_mask) || !options.priority || network.route_count || !d::t::validate(network)) return fail(TunPolicyError::configuration);
             for (auto const& prefix : includes) if (!d::valid_policy_prefix(prefix,true) || !std::ranges::any_of(std::span(network.addresses).first(network.address_count),[&](auto const& addr){return addr.family==prefix.family;})) return fail(TunPolicyError::configuration);
             std::size_t cap_selectors = (redirect.include_uid_count || redirect.include_if_count) ? (std::size_t(redirect.include_uid_count) + redirect.include_if_count) : std::size_t{1};
-            std::size_t pre_slots = 2 + (options.exclude_mark ? 2u : 0u) + 2u*redirect.exclude_uid_count + 2u*redirect.exclude_if_count + cap_selectors*(redirect.protected_count + redirect.tcp_dns + redirect.udp_dns) + (use_route_table_ ? 0u : 2u*excludes.size());
+            std::size_t pre_slots = 4 + (options.exclude_mark ? 2u : 0u) + 2u*redirect.exclude_uid_count + 2u*redirect.exclude_if_count + cap_selectors*(redirect.protected_count + redirect.tcp_dns + redirect.udp_dns) + (use_route_table_ ? 0u : 2u*excludes.size());
             std::size_t cap_slots = cap_selectors * ((options.include_mark && !use_route_table_) ? 2u : 1u);
             if (options.priority > 32765 || pre_slots + cap_slots > 32766u - options.priority) return fail(TunPolicyError::configuration);
             capture_priority_=static_cast<std::uint32_t>(options.priority+pre_slots); last_priority_=static_cast<std::uint32_t>(capture_priority_+cap_slots-1);

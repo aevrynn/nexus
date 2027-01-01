@@ -3,10 +3,14 @@
 
 import std;
 import config;
+import config.kdl_common;
+import glaze;
 import cli.route_files;
 import platform.socket_options;
 import rules;
 import utility;
+
+#include "endpoint_options.hpp"
 
 namespace {
     auto require(bool cond, std::string_view msg) -> void {
@@ -224,8 +228,8 @@ routing {
                 parsed->defaults.default_network_strategy->strategy == platform::network::Strategy::hybrid &&
                 parsed->defaults.default_network_strategy->preferred == platform::network::Type::wifi,
             "outbounds dial defaults parsed cleanly");
-        require(parsed->vless_outbounds.size() == 1 && parsed->vless_outbounds[0].config.uuid_file == "/tmp/vless.uuid" &&
-                parsed->vless_outbounds[0].config.bootstrap_resolver == "sys",
+        require(parsed->tcp_proxy_outbounds.size() == 1 && endpoint_options::Profile(*parsed->tcp_proxy_outbounds[0].config.plugin).child("authentication").text("uuid-file") == "/tmp/vless.uuid" &&
+                parsed->tcp_proxy_outbounds[0].config.bootstrap_resolver == "sys",
             "vless direct uuid-file sugar + inherited dns.default");
         require(parsed->http_clients.size() == 1 && parsed->http_clients[0].ca_file == "/tmp/global-ca.pem" &&
                 parsed->http_clients[0].resolver == "sys",

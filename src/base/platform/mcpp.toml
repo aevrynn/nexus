@@ -1,6 +1,7 @@
 [package]
 name = "platform"
 version = "0.1.0"
+mcpp = ">=2026.12.31.1"
 
 [build-dependencies]
 nexus-pgo-plugin = { path = "../../../mcpp/pgo-plugin", host-module = true }
@@ -37,8 +38,11 @@ sources = [
 sources = [
     "os_fs_posix.cpp", "os_socket_posix.cpp", "socket_fast_io_posix.cpp",
     "udp_batch_posix.cppm", "udp_batch_posix_common.cpp", "unix_socket.cppm", "unix_socket_posix.cpp",
-    "unique_fd_posix.cpp", "service_manager_posix.cpp", "system_proxy_posix.cpp",
+    "unique_fd_posix.cpp",
 ]
+
+[target.'cfg(all(not(os = "windows"), not(os = "ios")))'.build]
+sources = ["service_manager_posix.cpp", "system_proxy_posix.cpp"]
 
 [target.'cfg(os = "linux")'.build]
 sources = [
@@ -60,9 +64,20 @@ sources = [
 [target.'cfg(any(os = "macos", os = "ios"))'.build]
 sources = [
     "platform_defaults_host_darwin.cppm", "linux_random_darwin.cpp",
-    "os_fs_darwin.cpp", "process_owner_darwin.cpp", "socket_namespace_darwin.cpp",
+    "os_fs_darwin.cpp", "socket_namespace_darwin.cpp",
+    "network_state_darwin_interfaces.cppm",
+]
+
+[target.'cfg(os = "macos")'.build]
+sources = [
+    "process_owner_darwin.cpp", "service_manager_darwin.cpp", "system_proxy_darwin.cpp",
     "network_state_backend_darwin.cppm", "network_state_darwin.cpp", "network_state_darwin_watch.cpp",
-    "service_manager_darwin.cpp", "system_proxy_darwin.cpp",
+]
+
+[target.'cfg(os = "ios")'.build]
+sources = [
+    "process_owner_other.cpp", "service_manager_ios.cpp", "system_proxy_ios.cpp",
+    "network_state_backend_ios.cppm", "network_state_ios.cpp",
 ]
 
 [target.'cfg(all(not(os = "windows"), not(os = "macos"), not(os = "ios")))'.build]

@@ -1,22 +1,21 @@
 import std;
-import crypto;
-import wireguard;
-import wireguard.crypto;
-import wireguard.noise;
-import wireguard.session;
-import wireguard.endpoint;
-import wireguard.registry;
-import wireguard.routing;
+import relay.plugin_keys;
+import plugin.wireguard.packet;
+import plugin.wireguard.crypto;
+import plugin.wireguard.noise;
+import plugin.wireguard.session;
+import plugin.wireguard.endpoint;
+import plugin.wireguard.registry;
+import plugin.wireguard.routing;
+
+#include "support/wireguard.hpp"
 
 namespace {
     using namespace wireguard;
     using namespace std::chrono_literals;
     static_assert(std::same_as<AllowedPrefix,routing::Prefix> && std::same_as<PeerHandle,routing::PeerHandle>);
-    auto key(unsigned first) -> ::crypto::X25519Private {
-        Key bytes; for (std::size_t i=0;i<32;++i) bytes[i]=static_cast<std::uint8_t>(first+i);
-        auto value=::crypto::X25519Private::from_bytes(bytes); if (!value) std::terminate(); return std::move(*value);
-    }
-    auto public_key(unsigned first) -> Key { auto private_key=key(first); auto value=private_key.public_key(); if (!value) std::terminate(); return *value; }
+    using wg_test::key;
+    using wg_test::public_key;
     auto outer(unsigned node,unsigned suffix=0) -> EndpointAddress { return {4,{198,51,100,static_cast<std::uint8_t>(node)},static_cast<std::uint16_t>(10000+node+suffix)}; }
     auto prefix(unsigned node,bool ipv6) -> AllowedPrefix {
         AllowedPrefix result{ipv6 ? std::uint8_t{6} : std::uint8_t{4},{},ipv6 ? std::uint8_t{128} : std::uint8_t{32}};
@@ -43,7 +42,7 @@ namespace {
     }
     struct Pair {
         unsigned node;
-        ::crypto::X25519Private remote_identity;
+        wireguard::crypto::X25519Private remote_identity;
         std::expected<Endpoint,EndpointFailure> local;
         std::expected<Handshake,Error> remote;
         std::optional<Session> session;
@@ -53,7 +52,8 @@ namespace {
     auto establish(Pair& pair,SourcePolicyView policy,Clock::time_point now,unsigned epoch=1) -> bool {
         if (!pair.local || !pair.remote) return false;
         auto timestamp=make_timestamp(epoch,0); if (!timestamp) return false;
-        auto hello=pair.remote->initiate(100+pair.node,*timestamp,key(96+pair.node+epoch)); if (!hello) return false;
+        auto hello=pair.remote->initiate(100+pair.node,*timestamp,key(96+pair.node+epoch));
+        if (!hello || !detail::add_mac1(*hello, public_key(0))) return false;
         auto received=pair.local->receive(*hello,outer(pair.node),true,now,false,policy);
         if (!received || !received->handshake) return false;
         auto response=pair.local->respond(*received->handshake,7,key(128+pair.node+epoch),now+1ms);
@@ -72,7 +72,7 @@ namespace {
         if (!peer || !table.activate(*peer)) return false;
         Pair pair; auto policy=table.view(*peer);
         if (!establish(pair,policy,now)) return false;
-        auto bytes=packet(2,false); auto wire=pair.session->seal(bytes,now+3ms);
+        auto bytes=packet(2,false); auto wire=wg_test::seal(*pair.session, bytes,now+3ms);
         if (!wire) return false;
         auto refused=receive(pair,*wire,1,now+3ms,policy);
         if (refused || refused.error().code!=EndpointError::disallowed_source || pair.local->status().current || !pair.local->status().pending || pair.local->status().peer!=outer(2)) return false;
@@ -80,11 +80,11 @@ namespace {
         if (replay || replay.error().protocol!=Error::replay || pair.local->status().current || pair.local->status().peer!=outer(2)) return false;
         // Keepalive carries no inner address; an active peer may confirm its
         // authenticated key even when the enabled routing table has no IPs.
-        wire=pair.session->seal({},now+5ms); if (!wire) return false;
+        wire=wg_test::seal(*pair.session, {},now+5ms); if (!wire) return false;
         auto confirmed=receive(pair,*wire,3,now+5ms,policy);
         if (!confirmed || !confirmed->keepalive || !confirmed->key_confirmed || !pair.local->status().current || pair.local->status().pending || pair.local->status().peer!=outer(2,3)) return false;
         // The prior synchronous view is not retained by the Endpoint.
-        wire=pair.session->seal(bytes,now+6ms); if (!wire) return false;
+        wire=wg_test::seal(*pair.session, bytes,now+6ms); if (!wire) return false;
         auto accepted=receive(pair,*wire,4,now+6ms);
         return accepted && accepted->packet==bytes && pair.local->status().peer==outer(2,4) && !table.status().prefixes;
     }
@@ -97,15 +97,15 @@ namespace {
         if (!establish(first,table.view(*b),now) || !establish(second,table.view(*c),now)) return false;
         std::vector<std::uint8_t> old;
         for (bool ipv6:{false,true}) {
-            auto bytes=packet(2,ipv6); auto wire=first.session->seal(bytes,now+3ms); if (!wire) return false;
+            auto bytes=packet(2,ipv6); auto wire=wg_test::seal(*first.session, bytes,now+3ms); if (!wire) return false;
             if (!ipv6) old=*wire;
             auto refused=receive(first,*wire,1,now+3ms,table.view(*b));
             if (refused || refused.error().code!=EndpointError::disallowed_source || first.local->status().current || !first.local->status().pending || first.local->status().peer!=outer(2)) return false;
-            auto authorized=second.session->seal(bytes,now+3ms); if (!authorized) return false;
+            auto authorized=wg_test::seal(*second.session, bytes,now+3ms); if (!authorized) return false;
             auto accepted=receive(second,*authorized,1,now+3ms,table.view(*c));
             if (!accepted || accepted->packet!=bytes || !second.local->status().current || second.local->status().peer!=outer(3,1)) return false;
         }
-        auto bytes=packet(2,false); auto valid=first.session->seal(bytes,now+4ms); if (!valid) return false;
+        auto bytes=packet(2,false); auto valid=wg_test::seal(*first.session, bytes,now+4ms); if (!valid) return false;
         auto corrupted=*valid; corrupted.back()^=1;
         auto refused=receive(first,corrupted,2,now+4ms,table.view(*b));
         if (refused || refused.error().protocol!=Error::authentication || first.local->status().current || first.local->status().peer!=outer(2)) return false;
@@ -118,7 +118,7 @@ namespace {
         if (table.lookup(4,std::span(destination.address).first(4))!=*b) return false;
         auto replay=receive(first,old,4,now+6ms,table.view(*b));
         if (replay || replay.error().protocol!=Error::replay || first.local->status().peer!=outer(2,3)) return false;
-        auto now_unauthorized=second.session->seal(bytes,now+4ms); if (!now_unauthorized) return false;
+        auto now_unauthorized=wg_test::seal(*second.session, bytes,now+4ms); if (!now_unauthorized) return false;
         refused=receive(second,*now_unauthorized,2,now+4ms,table.view(*c));
         return !refused && refused.error().code==EndpointError::disallowed_source && second.local->status().peer==outer(3,1) && second.local->status().current;
     }
@@ -129,17 +129,17 @@ namespace {
         Pair pair(2,true); auto policy=table.view(*peer);
         if (!establish(pair,policy,now)) return false;
         for (bool ipv6:{false,true}) {
-            auto spoofed=packet(99,ipv6); auto wire=pair.session->seal(spoofed,now+3ms);
+            auto spoofed=packet(99,ipv6); auto wire=wg_test::seal(*pair.session, spoofed,now+3ms);
             auto source=prefix(99,ipv6);
             if (!wire || !policy.permits(source.family,std::span(source.address).first(ipv6 ? 16 : 4))) return false;
             auto refused=receive(pair,*wire,1,now+3ms,policy);
             if (refused || refused.error().code!=EndpointError::disallowed_source || pair.local->status().current || pair.local->status().peer!=outer(2)) return false;
             auto malformed=packet(2,ipv6); malformed[ipv6 ? 5 : 3]=255;
-            wire=pair.session->seal(malformed,now+3ms); if (!wire) return false;
+            wire=wg_test::seal(*pair.session, malformed,now+3ms); if (!wire) return false;
             refused=receive(pair,*wire,2,now+3ms,policy);
             if (refused || refused.error().code!=EndpointError::invalid_packet || pair.local->status().current || pair.local->status().peer!=outer(2)) return false;
         }
-        auto bytes=packet(2,true); auto wire=pair.session->seal(bytes,now+4ms); if (!wire) return false;
+        auto bytes=packet(2,true); auto wire=wg_test::seal(*pair.session, bytes,now+4ms); if (!wire) return false;
         auto accepted=receive(pair,*wire,3,now+4ms,policy);
         return accepted && accepted->key_confirmed && accepted->packet==bytes && pair.local->status().peer==outer(2,3);
     }
@@ -170,14 +170,14 @@ namespace {
             Replies permissive{*b,*b,source.family,bytes,now+10ms};
             auto view=table.view(*b,permissive);
             if (!establish(restricted,view,now)) return false;
-            auto wire=restricted.session->seal(bytes,now+3ms);
+            auto wire=wg_test::seal(*restricted.session, bytes,now+3ms);
             if (!wire || receive(restricted,*wire,3,now+3ms,view) || permissive.attempts) return false;
         }
         Pair pair;
         if (!establish(pair,table.view(*b,replies),now)) return false;
         auto deliver=[&](auto const& data,unsigned suffix) {
             auto at=now+std::chrono::milliseconds(suffix);
-            auto wire=pair.session->seal(data,at);
+            auto wire=wg_test::seal(*pair.session, data,at);
             return wire && receive(pair,*wire,suffix,at,table.view(*b,replies)).has_value();
         };
         // No route, correct exit but wrong peer binding. A refused reply
@@ -208,9 +208,9 @@ namespace {
         if (!peer || !table.activate(*peer) || !table.assign(*peer,{4,{},0})) return false;
         Pair old; auto old_view=table.view(*peer);
         if (!establish(old,old_view,now)) return false;
-        auto keepalive=old.session->seal({},now+3ms); if (!keepalive || !receive(old,*keepalive,1,now+3ms,old_view)) return false;
-        auto held_keepalive=old.session->seal({},now+4ms); if (!held_keepalive) return false;
-        auto old_wire=old.session->seal(packet(2,false),now+4ms); if (!old_wire) return false;
+        auto keepalive=wg_test::seal(*old.session, {},now+3ms); if (!keepalive || !receive(old,*keepalive,1,now+3ms,old_view)) return false;
+        auto held_keepalive=wg_test::seal(*old.session, {},now+4ms); if (!held_keepalive) return false;
+        auto old_wire=wg_test::seal(*old.session, packet(2,false),now+4ms); if (!old_wire) return false;
         if (!registry.erase(*peer) || !table.erase(*peer) || old_view.current()) return false;
         auto rejected=receive(old,*old_wire,2,now+4ms,old_view);
         if (rejected || rejected.error().code!=EndpointError::disallowed_source || old.local->status().peer!=outer(2,1)) return false;
@@ -219,11 +219,11 @@ namespace {
         if (!replacement || replacement->generation==peer->generation || !table.activate(*replacement) || table.status().prefixes) return false;
         Pair fresh; auto fresh_view=table.view(*replacement); now+=1s;
         if (!establish(fresh,fresh_view,now,2)) return false;
-        auto wire=fresh.session->seal(packet(2,false),now+3ms); if (!wire) return false;
+        auto wire=wg_test::seal(*fresh.session, packet(2,false),now+3ms); if (!wire) return false;
         rejected=receive(fresh,*wire,1,now+3ms,fresh_view);
         if (rejected || rejected.error().code!=EndpointError::disallowed_source || fresh.local->status().current || fresh.local->status().peer!=outer(2)) return false;
         if (!table.assign(*replacement,{4,{},0}) || table.erase(*peer) || table.activate(*peer) || table.status().prefixes!=1) return false;
-        wire=fresh.session->seal(packet(2,false),now+4ms); if (!wire) return false;
+        wire=wg_test::seal(*fresh.session, packet(2,false),now+4ms); if (!wire) return false;
         rejected=receive(fresh,*wire,2,now+4ms,old_view);
         if (rejected || rejected.error().code!=EndpointError::disallowed_source || fresh.local->status().current || fresh.local->status().peer!=outer(2)) return false;
         auto accepted=receive(fresh,*wire,3,now+5ms,fresh_view);
@@ -232,7 +232,7 @@ namespace {
         // still fail AEAD after the host slot has been reused.
         rejected=receive(fresh,*old_wire,4,now+6ms,fresh_view);
         if (rejected || rejected.error().protocol!=Error::authentication || fresh.local->status().peer!=outer(2,3) || fresh.local->status().current!=7) return false;
-        auto next=fresh.session->seal(packet(2,false),now+7ms); if (!next) return false;
+        auto next=wg_test::seal(*fresh.session, packet(2,false),now+7ms); if (!next) return false;
         accepted=receive(fresh,*next,5,now+7ms,fresh_view);
         return accepted && accepted->packet==packet(2,false) && fresh.local->status().peer==outer(2,5);
     }

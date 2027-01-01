@@ -1,10 +1,13 @@
+module;
+#include "../../include/nexus/protocol_quic_profile.h"
 export module test.http3_link;
 import std;
 import crypto;
 import quic.connection;
 import quic.http3;
 import quic.http3_headers;
-import hysteria2.auth;
+import plugin.hysteria2.auth;
+import plugin.hysteria2.wire;
 import http.header;
 import ngtcp2;
 import nghttp3;
@@ -14,13 +17,21 @@ export namespace test::http3_link {
     namespace n = ::ngtcp2;
     namespace h3 = ::nghttp3;
     namespace q=quic;
-    namespace h=hysteria2;
+
     namespace support=test::quic_tls;
     using View=std::span<std::uint8_t const>;
     template<std::size_t Count> auto fields(std::array<http::HeaderField,Count> const& source) -> std::array<h3::nghttp3_nv,Count> {
         std::array<h3::nghttp3_nv,Count> out{};
         for (std::size_t i=0;i<Count;++i) { auto const& field=source[i]; out[i]={reinterpret_cast<std::uint8_t const*>(field.name.data()),reinterpret_cast<std::uint8_t const*>(field.value.data()),field.name.size(),field.value.size(),h3::nv_flag_none}; }
         return out;
+    }
+    auto authentication(std::span<http::HeaderField const> fields, bool server) noexcept
+        -> std::optional<hy2_plugin::Claim> {
+        std::array<nx_h3_field,64> views{};
+        if (fields.size() > views.size()) return {};
+        for (std::size_t i = 0; i < fields.size(); ++i)
+            views[i] = hy2_plugin::field(fields[i].name, fields[i].value);
+        return hy2_plugin::read_headers(std::span(views).first(fields.size()), server);
     }
     struct Slot {
         std::int64_t id=-1;
@@ -58,7 +69,7 @@ export namespace test::http3_link {
         }
         auto refs_valid() noexcept -> bool {
             if (!authenticated) return true;
-            auto parsed=server ? h::parse_client_auth(slots[0].headers.fields()).has_value() : h::parse_server_auth(slots[0].headers.fields()).has_value();
+            auto parsed=authentication(slots[0].headers.fields(),server);
             if (!parsed || !slots[0].headers.size()) return false;
             for (std::size_t i=0;i<borrow_count;++i) if (hash(borrowed[i].bytes)!=borrowed[i].hash) return false;
             return true;
@@ -152,18 +163,19 @@ export namespace test::http3_link {
             auto& state=slot(id); state.ended=true;
             if (server) {
                 if (id==0) {
-                    auto parsed=h::parse_client_auth(state.headers.fields());
-                    if (!parsed || parsed->credential!="test-password") return h3::err_callback_failure;
-                    auto headers=h::ServerAuthHeaders::create({true,true,0}); if (!headers) return h3::err_callback_failure;
-                    std::array<h3::nghttp3_nv,8> encoded{}; auto source=headers->fields();
-                    for (std::size_t i=0;i<source.size();++i) encoded[i]={reinterpret_cast<std::uint8_t const*>(source[i].name.data()),reinterpret_cast<std::uint8_t const*>(source[i].value.data()),source[i].name.size(),source[i].value.size(),h3::nv_flag_none};
-                    auto error=owner.response(id,std::span(encoded).first(source.size())); if (!error) authenticated=true; return error;
+                    auto parsed = authentication(state.headers.fields(), true);
+                    if (!parsed || parsed->secret != "test-password") return h3::err_callback_failure;
+                    std::array<http::HeaderField,3> response{{{":status","233"},
+                        {"hysteria-udp","true"},{"hysteria-cc-rx","auto"}}};
+                    auto error = owner.response(id,fields(response));
+                    if (!error) authenticated = true;
+                    return error;
                 }
                 std::array<http::HeaderField,3> response{{{":status","200"},{"content-length","12000"},{"server","native-h3-transport"}}};
                 for (std::size_t i=0;i<state.body.size();++i) state.body[i]=static_cast<std::uint8_t>(i*73);
                 return owner.response(id,fields(response),true);
             }
-            if (id==0) { auto parsed=h::parse_server_auth(state.headers.fields()); if (!parsed || !parsed->udp) return h3::err_callback_failure; authenticated=true; }
+            if (id==0) { auto parsed=authentication(state.headers.fields(),false); if (!parsed || !parsed->datagrams) return h3::err_callback_failure; authenticated=true; }
             return 0;
         }
         auto read_data(Http3&,std::int64_t id,std::span<h3::nghttp3_vec> output,std::uint32_t& flags,void*) -> h3::nghttp3_ssize {
@@ -213,9 +225,11 @@ export namespace test::http3_link {
             std::array<http::HeaderField,5> request{{{":method","GET"},{":scheme","https"},{":authority","cover.example"},{":path","/"},{"user-agent",stream==4 ? "first-dynamic-agent" : "second-dynamic-agent"}}};
             return peer.app.http3.request(stream,fields(request));
         }
-        auto headers=h::ClientAuthHeaders::create("test-password",125000,"padding"); if (!headers) return h3::err_callback_failure;
-        auto source=headers->fields(); std::array<h3::nghttp3_nv,8> encoded{};
-        for (std::size_t i=0;i<source.size();++i) encoded[i]={reinterpret_cast<std::uint8_t const*>(source[i].name.data()),reinterpret_cast<std::uint8_t const*>(source[i].value.data()),source[i].name.size(),source[i].value.size(),static_cast<std::uint8_t>(source[i].name=="hysteria-auth" ? h3::nv_flag_never_index : h3::nv_flag_none)};
-        return peer.app.http3.request(stream,std::span(encoded).first(source.size()));
+        std::array<http::HeaderField,7> source{{{":method","POST"},{":scheme","https"},
+            {":authority","hysteria"},{":path","/auth"},{"hysteria-auth","test-password"},
+            {"hysteria-cc-rx","125000"},{"hysteria-padding","padding"}}};
+        auto encoded = fields(source);
+        encoded[4].flags = h3::nv_flag_never_index;
+        return peer.app.http3.request(stream,encoded);
     }
 }

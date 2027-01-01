@@ -1,17 +1,20 @@
 #ifndef NEXUS_PROTOCOL_PLUGIN_H
 #define NEXUS_PROTOCOL_PLUGIN_H
 #include <stddef.h>
+#include "protocol_inline.h"
 #include <stdint.h>
+#include <string.h>
 #include "protocol_buffer.h"
 #include "protocol_datagram.h"
-#include "protocol_mux.h"
-#include "protocol_filter.h"
+#include "protocol_endpoint.h"
+#include "protocol_identity.h"
+#include "protocol_options.h"
 #include "protocol_runtime.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define NX_PROTOCOL_ABI 3u
+#define NX_PROTOCOL_ABI 4u
 #define NX_HOST_ABI 1u
 #define NX_INBOUND 1u
 #define NX_OUTBOUND 2u
@@ -26,6 +29,12 @@ extern "C" {
 #define NX_MORE 3
 #define NX_WAIT 4
 #define NX_READ_PREFIX 6
+/* encode/decode may finish one direction of a filter. Commit the produced
+   bytes first, then relay the unconsumed suffix verbatim. DETACH additionally
+   switches this direction from the secure carrier to its underlying stream
+   after draining any buffered plaintext. */
+#define NX_PASSTHROUGH 8
+#define NX_DETACH 9
 /* End an inbound handshake locally after emitting any response via NX_WRITE.
    Only allowed with NX_LOCAL_SERVICE. No outbound or route is created. */
 #define NX_FINISH 5
@@ -53,96 +62,6 @@ typedef struct nx_io {
     uint8_t *output;
     size_t capacity, produced;
 } nx_io;
-
-/* Userspace IP endpoint. Both address arrays are in network order. A ready
-   snapshot has at least one family and a nonzero, strictly increasing revision.
-   Keep the same revision while the network is unchanged. Before publishing a
-   replacement (including after a withdrawal), discard stale packets. */
-typedef struct nx_endpoint_network {
-    uint64_t revision;
-    uint8_t has_ipv4, has_ipv6, ipv4[4], ipv6[16];
-} nx_endpoint_network;
-
-/* Optional, read-only endpoint metrics. Host initializes version and size.
-   Write only fields that fit and set their flags. Never include credentials.
-   Called on the control thread, concurrently with workers. Do not perform I/O,
-   change state or retain the output. The revision is zero when disconnected. */
-#define NX_STATUS_ABI 1u
-#define NX_STATUS_LATENCY 1u
-#define NX_STATUS_PEERS 2u
-#define NX_STATUS_NEEDS_LOGIN 4u
-#define NX_STATUS_PENDING 8u
-
-/* Optional per-instance endpoint control. Each action is one bit. The host
-   serializes commands on the control thread. Callbacks must only enqueue work
-   or change local state, never wait for network I/O. Check revision again
-   before accepting work. Cancel pending work before releasing configuration. */
-#define NX_ENDPOINT_RECONNECT 1u
-#define NX_ENDPOINT_LOGIN 2u
-#define NX_ENDPOINT_LOGOUT 4u
-#define NX_ENDPOINT_CANCEL 8u
-#define NX_ENDPOINT_SELECT_EXIT 16u
-#define NX_ENDPOINT_PING 32u
-#define NX_ENDPOINT_CLOSE_IDLE 64u
-#define NX_ACTION_ACCEPTED 0
-#define NX_ACTION_BUSY 1
-#define NX_ACTION_STALE 2
-#define NX_ACTION_UNAVAILABLE 3
-typedef struct nx_endpoint_status {
-    uint32_t version, size, flags;
-    uint32_t latency_ms, peers;
-} nx_endpoint_status;
-
-/* Borrowed stable exit IDs. emit returns 0 on success. Stop on any
-   nonzero result. Never retain emit or its context. */
-typedef int (*nx_exit_emit)(void *context, const char *id, size_t length, int selected);
-typedef void (*nx_endpoint_wake)(void *context);
-#define NX_ENDPOINT_ABI 2u
-typedef struct nx_endpoint_v2 {
-    uint32_t version, size;
-    /* 1 ready, 0 temporarily unavailable, negative on permanent failure. */
-    int (*network)(void *configuration, nx_endpoint_network *out);
-    int (*failed)(void *configuration); /* 0 healthy, nonzero on permanent failure */
-    /* Host-assigned worker IDs are unique within this configuration. Return 0
-       on success. A failed bind retains neither wake nor context. On success
-       notify the worker asynchronously when packets arrive or status changes.
-       Notify every registered worker on address/revision changes or failure.
-       Unbind revokes the callback and context before returning. No callback
-       may remain in flight afterwards. All workers unbind before release. */
-    int (*bind_worker)(void *configuration, uint32_t worker_id, uint16_t mtu,
-                       nx_endpoint_wake wake, void *context);
-    void (*unbind_worker)(void *configuration, uint32_t worker_id);
-    /* Send one complete IPv4/IPv6 packet. Return 1 on success, 0 on
-       backpressure or stale revision, negative on permanent failure. */
-    int (*send)(void *configuration, uint32_t worker_id, uint64_t revision,
-                const uint8_t *packet, size_t length);
-    /* Drain up to capacity packets for this worker without waiting. Return
-       the count, 0 on empty/stale revision, negative on permanent failure.
-       Slot i begins at data + i * mtu. Set lengths[i] to 1..mtu. A short
-       batch means the queue is drained; wake the worker on new arrivals. */
-    int (*receive_batch)(void *configuration, uint32_t worker_id, uint64_t revision,
-                         uint8_t *data, uint16_t mtu, uint16_t *lengths, size_t capacity);
-    /* 1 snapshot for this revision, 0 unavailable or stale, negative on
-       reporting error. Reporting failures do not terminate the data plane. */
-    int (*status)(void *configuration, uint64_t revision, nx_endpoint_status *out);
-    /* Both fields are optional as a pair. Only advertise supported actions.
-       Login starts the plugin's own authentication flow. No credentials are
-       transported here. Return NX_ACTION_* or a negative error on failure. */
-    uint32_t actions;
-    int (*command)(void *configuration, uint32_t action, uint64_t revision);
-    /* Called once after workers detach and before release. Signal cancellation
-       without waiting. Also valid for a configured but never started instance. */
-    void (*stop)(void *configuration);
-    /* Derive a distinct configuration sharing this identity. No I/O during
-       construction. The host stops and releases each view before its parent. */
-    void *(*derive_exit)(void *configuration, const char *id, size_t length);
-    /* Nonblocking local snapshot. 1 complete, 0 stale, negative error. */
-    int (*exits)(void *configuration, uint64_t revision, nx_exit_emit emit, void *context);
-    /* SELECT_EXIT or PING. Validate the borrowed target and revision before
-       enqueueing. Use CANCEL to abort and status to report latency. */
-    int (*target_command)(void *configuration, uint32_t action, uint64_t revision,
-                          const char *target, size_t length);
-} nx_endpoint_v2;
 
 #define NX_CRYPTO_ABI 1u
 #define NX_AES_128_GCM 1u
@@ -174,13 +93,13 @@ typedef struct nx_crypto_v1 {
 
 /* Small inline validator shared by C and C++ plugins. It only inspects the
    advertised table and never calls into the host. */
-static inline int nx_crypto_v1_has_keys(const nx_crypto_v1 *api) {
+NX_SDK_INLINE int nx_crypto_v1_has_keys(const nx_crypto_v1 *api) {
     return api && api->version == NX_CRYPTO_ABI &&
            api->size >= offsetof(nx_crypto_v1, destroy) + sizeof(api->destroy) &&
            api->create && api->destroy;
 }
 
-static inline int nx_crypto_v1_valid(const nx_crypto_v1 *api) {
+NX_SDK_INLINE int nx_crypto_v1_valid(const nx_crypto_v1 *api) {
     return nx_crypto_v1_has_keys(api) &&
            api->size >= offsetof(nx_crypto_v1, cleanse) + sizeof(api->cleanse) &&
            api->seal && api->open && api->hkdf_sha256 && api->cleanse;
@@ -194,6 +113,9 @@ typedef struct nx_auth_v1 {
     const void *context;
     int (*verify)(const void *context, const uint8_t *candidate, size_t length);
 } nx_auth_v1;
+
+struct nx_key_services_v1;
+struct nx_protocol_v4;
 
 /* Shared immutable host services. Safe on any worker until release returns.
    Check version and size before use. New services append to this table. */
@@ -210,6 +132,12 @@ typedef struct nx_host_v1 {
     const nx_auth_v1 *auth;
     /* Check size and NX_RECORD_ABI during configure before using records. */
     uint32_t record_abi;
+    const struct nx_key_services_v1 *keys;
+    /* Only during configuration. A role may obtain a descriptor for one
+       of its explicit, validated dependencies. Cache the returned pointer
+       rather than performing lookups in the data path. */
+    const struct nx_protocol_v4 *(*dependency)(const struct nx_protocol_v4 *self,
+                                               const char *name, uint32_t required);
 } nx_host_v1;
 
 #define NX_SERVICE_ABI 1u
@@ -226,164 +154,17 @@ typedef struct nx_service_v1 {
     int (*start)(void *configuration, void *context, nx_service_emit emit);
     void (*poll)(void *configuration, uint64_t monotonic_ms);
     void (*stop)(void *configuration);
+    /* Optional passive service, defined in protocol_services.h. */
+    const struct nx_service_listener_v1 *listener;
 } nx_service_v1;
 
-#define NX_REQUEST_ABI 1u
-#define NX_REQUEST_CODEC 32768u
-#define NX_REQUEST_BAD_KEY -1
-#define NX_REQUEST_BAD_COMMAND -2
-#define NX_REQUEST_BAD_ADDRESS -3
-#define NX_REQUEST_BAD_FRAME -4
-#define NX_REQUEST_NO_SPACE -5
-/* Stateless request header codecs. The host owns transport, user lookup
-   and all storage. A codec-only descriptor does not require session hooks.
-   derive runs at configuration time. sha224 writes 28 bytes on success. */
-typedef int (*nx_sha224)(const uint8_t *, size_t, uint8_t *);
-typedef struct nx_request_v1 {
-    uint32_t version, size;
-    const char *name;
-    uint32_t key_bytes, max_header;
-    int (*derive)(nx_sha224 sha224, const uint8_t *password, size_t length, uint8_t *key);
-    /* Return NX_READY and set used, or a negative NX_REQUEST_* error.
-       key and output have key_bytes and capacity bytes respectively. */
-    int (*write)(const uint8_t *key, const nx_destination *destination,
-                 uint8_t *output, size_t capacity, size_t *used);
-    /* Input always starts at the beginning of the header. NX_READ needs
-       another chunk. NX_READY returns a borrowed key within the consumed
-       prefix, and leaves any application payload with the host. */
-    int (*read)(const uint8_t *input, size_t length, nx_destination *destination,
-                const uint8_t **key, size_t *used);
-} nx_request_v1;
-
-/* Connected request transports run only during the initial exchange. The
-   host owns one zero-initialized exchange per attempt, stable until destroy.
-   Pass nx_request_open_v1 as the configuration to transport.open. The key
-   is outbound only and borrowed until destroy. The plugin may return the
-   exchange itself as state, or allocate its own state and release it in
-   destroy. No pointer to the destination or I/O buffer may be retained.
-   Inbound NX_READY reports the authenticated-key candidate and header by
-   offsets into the unmodified prefix. The host authenticates before routing.
-   count must be zero on NX_READY. Payload starts at consumed. */
-#define NX_REQUEST_TRANSPORT 524288u
-#define NX_REQUEST_OPEN_ABI 1u
-typedef struct nx_request_exchange {
-    const uint8_t *key;
-    size_t key_size, key_offset, consumed;
-    uint32_t phase;
-} nx_request_exchange;
-
-typedef struct nx_request_open_v1 {
-    uint32_t version, size;
-    nx_request_exchange *exchange;
-} nx_request_open_v1;
-
-/* Authenticated session framing. Host adapters own keys, identity selection,
-   replay admission and packet numbers. Codecs see only authenticated plaintext
-   on read. Synchronous, allocation-free, borrowed buffers, no retained state.
-   Offsets in nx_session_fields are relative to the supplied plaintext body.
-   For stream requests address starts at zero. For native datagrams payload
-   follows address immediately. Never include payload in write_packet. */
-#define NX_SESSION_CODEC 65536u
-#define NX_SESSION_ABI 1u
-#define NX_SESSION_LENGTH -1
-#define NX_SESSION_TYPE -2
-#define NX_SESSION_TIME -3
-#define NX_SESSION_BINDING -4
-#define NX_SESSION_ADDRESS -5
-#define NX_SESSION_PADDING -6
-#define NX_SESSION_COLLISION -7
-typedef struct nx_session_fields {
-    uint64_t timestamp, packet_id;
-    size_t address_offset, address_size, payload_offset;
-} nx_session_fields;
-/* One direction per channel. The host owns the key context and the state
-   storage. Move state only by transferring exclusive ownership. Never reuse
-   a channel after an error. All callbacks are synchronous. */
-#define NX_CHANNEL_ABI 1u
-#define NX_SESSION_AUTH -8
-#define NX_SESSION_CLOSED -9
-#define NX_SESSION_BACKEND -10
-#define NX_SESSION_REPLAY -11
-typedef int (*nx_channel_apply)(void *key, const uint8_t nonce[12], const uint8_t *input,
-                                size_t length, uint8_t *output, size_t exact_size);
-typedef struct nx_channel_state {
-    uint32_t version, size;
-    void *key;
-    nx_channel_apply apply;
-    uint8_t nonce[12], sealing, active;
-} nx_channel_state;
-
-/* The identity callback receives only indexes into an immutable host chain.
-   For native UDP, mask is the 16-byte separate header. For TCP it is NULL.
-   The host performs a whole identity transform without exporting raw keys. */
-typedef int (*nx_identity_transform)(void *context, size_t index, const uint8_t *mask, uint8_t out[16]);
-/* Admission is scoped to the selected user. Call only after authentication
-   and timestamp validation, once per request. The host owns the replay table. */
-typedef int (*nx_replay_admit)(void *context, uint64_t timestamp);
-
-typedef struct nx_channel_v1 {
-    uint32_t version, size;
-    int (*start)(nx_channel_state *state, void *key, nx_channel_apply apply, int sealing);
-    int (*chunk)(nx_channel_state *state, const uint8_t *input, size_t length,
-                 uint8_t *output, size_t capacity);
-    /* One complete length-prefixed frame, 34 bytes of expansion. */
-    int (*frame)(nx_channel_state *state, const uint8_t *input, size_t length,
-                 uint8_t *output, size_t capacity);
-    /* Authenticated fixed prefix. Request reads require a replay callback.
-       A reply carries the original salt, checked by the host before use. */
-    int (*accept)(nx_channel_state *state, const uint8_t *input, size_t length,
-                  int response, uint64_t now, size_t binding_size, uint8_t *binding,
-                  uint16_t *next_length, nx_replay_admit admit, void *context);
-    int (*identities)(size_t count, const uint8_t *mask, uint8_t *output, size_t capacity,
-                      nx_identity_transform transform, void *context);
-    const nx_record_v1 *records;
-    /* Seal fixed and variable blocks into an exact-sized output, excluding
-       salt and identity chain. No binding for requests, no address or padding
-       for responses. apply must support exact in-place seal. */
-    int (*begin)(nx_channel_state *state, uint8_t *output, size_t size, uint64_t time,
-                 const uint8_t *binding, size_t binding_size, const uint8_t *address,
-                 size_t address_size, const uint8_t *padding, size_t padding_size,
-                 const uint8_t *payload, size_t payload_size);
-} nx_channel_v1;
-
-static inline int nx_channel_valid(const nx_channel_v1 *api) {
-    return api && api->version == NX_CHANNEL_ABI &&
-           api->size >= offsetof(nx_channel_v1, begin) + sizeof(api->begin) &&
-           api->begin && api->start && api->chunk && api->frame && api->accept && api->identities &&
-           nx_record_valid(api->records);
+NX_SDK_INLINE const struct nx_service_listener_v1 *nx_service_listener(const nx_service_v1 *s) {
+    return s && s->version == NX_SERVICE_ABI &&
+           s->size >= offsetof(nx_service_v1, listener) + sizeof(s->listener) ? s->listener : NULL;
 }
 
-typedef struct nx_session_v1 {
-    uint32_t version, size;
-    const char *name;
-    /* Request binding is empty. Response binding is the original request
-       salt. The host compares the echoed bytes at binding_offset before use. */
-    int (*write_fixed)(uint8_t *out, size_t capacity, int response, uint64_t time,
-                       uint16_t length, const uint8_t *binding, size_t binding_size);
-    int (*read_fixed)(const uint8_t *in, size_t size, int response, uint64_t now,
-                      size_t binding_size, uint64_t *time, uint16_t *length, size_t *binding_offset);
-    int (*write_request)(uint8_t *out, size_t size, const uint8_t *address, size_t address_size,
-                         const uint8_t *padding, size_t padding_size, const uint8_t *payload, size_t payload_size);
-    int (*read_request)(const uint8_t *in, size_t size, nx_session_fields *fields);
-    /* 16-byte separate header, 8-byte session IDs. A non-null client ID
-       denotes a server reply. The body prefix excludes the borrowed payload. */
-    int (*write_packet)(uint8_t *header, uint8_t *prefix, size_t capacity,
-                        const uint8_t *session, uint64_t id, uint64_t time, const uint8_t *client,
-                        const uint8_t *address, size_t address_size, const uint8_t *padding, size_t padding_size);
-    int (*read_packet)(const uint8_t *header, const uint8_t *body, size_t size, uint64_t now,
-                       const uint8_t *client, nx_session_fields *fields);
-    const nx_channel_v1 *channel; /* optional tail */
-} nx_session_v1;
-
-static inline int nx_session_valid(const nx_session_v1 *api) {
-    return api && api->version == NX_SESSION_ABI &&
-           api->size >= offsetof(nx_session_v1, read_packet) + sizeof(api->read_packet) &&
-           api->name && api->write_fixed && api->read_fixed && api->write_request &&
-           api->read_request && api->write_packet && api->read_packet;
-}
-
-/* Module-owned configuration resources. A batch is thread-local and must
-   unwind in reverse creation order on the creating thread. A listener group
+/* Module-owned configuration resources. A batch is confined to its
+   configuration pass and unwinds in reverse order on the creating thread. A listener group
    may span workers and reloads. The host shares its ownership and passes only
    borrowed pointers to factories in the originating module. No I/O, no
    exceptions. NULL indicates creation failure. Destroy exactly once. */
@@ -424,7 +205,7 @@ typedef struct nx_transport_v1 {
                         uint64_t generation, uint64_t stream);
 } nx_transport_v1;
 
-static inline int nx_transport_valid(const nx_transport_v1 *t, uint32_t role) {
+NX_SDK_INLINE int nx_transport_valid(const nx_transport_v1 *t, uint32_t role) {
     if (!t || t->version != NX_TRANSPORT_ABI ||
         t->size < offsetof(nx_transport_v1, accept_local) + sizeof(t->accept_local) ||
         (role != NX_INBOUND && role != NX_OUTBOUND)) return 0;
@@ -432,10 +213,60 @@ static inline int nx_transport_valid(const nx_transport_v1 *t, uint32_t role) {
     return t->open && t->destroy;
 }
 
-typedef struct nx_protocol_v3 {
+/* A setup-only outbound uses the normal host stream and returns it to the
+   relay as soon as negotiation succeeds. No per-session object, close hook,
+   framing or post-handshake callbacks. The host supplies zeroed, persistent
+   scratch words for this exchange only. They may not own resources. The
+   same step contract as handshake applies, except NX_READY requires count=0.
+   The configuration may be shared across workers. No borrowed pointers may
+   survive a step. Hosts without this extension reject the missing open hook. */
+#define NX_SETUP_EXTENSION "nexus.setup"
+#define NX_SETUP_ABI 1u
+#define NX_SETUP_TLS 1u
+#define NX_SETUP_PASSWORD 2u
+#define NX_SETUP_REMOTE_DOMAIN 4u /* Forward unresolved names when routing permits. */
+typedef struct nx_setup_v1 {
+    uint32_t version, size;
+    uint32_t words; /* 0..8192 uint64_t values, NULL at zero */
+    uint32_t requirements; /* NX_SETUP_TLS, NX_SETUP_PASSWORD, NX_SETUP_REMOTE_DOMAIN */
+    /* Replaces configure for this outbound. release owns the result.
+       The password source is NULL unless NX_SETUP_PASSWORD is set. */
+    void *(*prepare)(const nx_host_v1 *host, const char *options, size_t length,
+                     const nx_passwords_v1 *passwords);
+    int (*step)(const void *configuration, uint64_t *scratch,
+                const nx_destination *destination, uint8_t *buffer,
+                size_t capacity, size_t received, size_t *count);
+} nx_setup_v1;
+
+NX_SDK_INLINE int nx_setup_valid(const nx_setup_v1 *s) {
+    return s && s->version == NX_SETUP_ABI &&
+        s->size >= offsetof(nx_setup_v1, step) + sizeof(s->step) &&
+        s->words <= 8192 && !(s->requirements & ~(NX_SETUP_TLS | NX_SETUP_PASSWORD | NX_SETUP_REMOTE_DOMAIN)) &&
+        s->prepare && s->step;
+}
+
+/* Fixed-size directory entry. Names are case-sensitive, NUL-terminated
+   and namespaced by their publisher. The first two fields of every table
+   are uint32_t version and size. The module owns all entries and tables
+   for its lifetime. A protocol may offer several versions of a table. */
+typedef struct nx_extension {
+    const char *name;
+    const void *table;
+} nx_extension;
+
+/* A dependency names a trusted installed or statically registered module.
+   It cannot name a path. The loader binds the complete acyclic dependency
+   graph before configuration. No module is started by this declaration. */
+typedef struct nx_requirement {
+    const char *name;
+    uint32_t capabilities;
+} nx_requirement;
+
+typedef struct nx_protocol_v4 {
     uint32_t version, size, capabilities;
-    /* NX_KDL_OPTIONS accepts a KDL document as options. Its contents are
-       borrowed during configure. Configuration format is per descriptor. */
+    /* Optional generic configuration. NX_KDL_OPTIONS selects a KDL document.
+       Its contents are borrowed during configure. Typed role extensions
+       supply their own preparation function instead of configure. */
     void *(*configure)(const nx_host_v1 *host, uint32_t role, const char *options, size_t length);
     void (*release)(void *configuration);
     void *(*open)(const void *configuration);
@@ -464,58 +295,119 @@ typedef struct nx_protocol_v3 {
     const char *(*principal)(void *session, size_t *length);
     /* Optional raw response sent after the host resolves an inbound request. */
     int (*result)(void *session, int connected, uint8_t *out, size_t capacity, size_t *written);
-    /* Required with NX_ENDPOINT. configure receives NX_ENDPOINT as its role.
-       Endpoint-only plugins may omit the stream callbacks. */
+    /* Shared userspace endpoints use configure(NX_ENDPOINT) and this table.
+       An IP port or QUIC application instead supplies its own preparation
+       and packet operations in the extension directory. */
     const nx_endpoint_v2 *endpoint;
     /* Optional maximum scratch space for handshake and result callbacks.
        Zero selects 65536. A smaller value reduces per-connection allocation.
        Append fields only, and read them only if size includes the field. */
     uint32_t handshake_capacity;
+    /* Optional growth limit on READ, at most 131072. A zero limit uses
+       the initial capacity. The next step sees the expanded storage. */
+    uint32_t handshake_limit;
     uint32_t result_capacity;
     /* Optional extensions. Omit a table by setting its pointer to NULL. */
     const nx_stream_v1 *stream;
     const nx_datagram_v1 *datagram;
-    /* Optional library-level selector. Name is borrowed, length-delimited
-       UTF-8. Return a stable descriptor or NULL. No recursive selection. */
-    const struct nx_protocol_v3 *(*select_protocol)(const char *name, size_t length);
+    /* Optional library-level selector. The borrowed, length-delimited name
+       must match the returned descriptor. Results, including NULL, are
+       cached for the process lifetime. No recursive selection. */
+    const struct nx_protocol_v4 *(*select_protocol)(const char *name, size_t length);
     /* Optional worker-scoped host tasks. */
     const nx_lifecycle_v1 *lifecycle;
     /* NX_SERVICE only. start is never called during configuration checks.
        On start failure undo partial setup before returning a negative code. */
     const nx_service_v1 *service;
-    const nx_request_v1 *request; /* NX_REQUEST_CODEC, optional tail */
     /* Optional stream receive path, mutually exclusive with decode.
        Fail configure on hosts without record_abi to avoid raw passthrough. */
     const nx_record_v1 *records;
-    const nx_session_v1 *session_codec; /* NX_SESSION_CODEC */
-    const nx_mux_v1 *mux;
-    const nx_filter_v1 *filter;
     const nx_resource_v1 *resource; /* optional configuration scope */
     const nx_transport_v1 *transport; /* optional connected stream factory */
-} nx_protocol_v3;
+    const nx_extension *extensions;
+    size_t extension_count;
+    /* Stable module identity, independent of the local configuration alias.
+       Top-level descriptors must identify their library. The selector can
+       return a different named descriptor for a protocol in that library. */
+    const char *name;
+    const nx_requirement *requires_modules;
+    size_t requirement_count;
+} nx_protocol_v4;
 
-typedef const nx_protocol_v3 *(*nx_protocol_entry)(void);
+typedef const nx_protocol_v4 *(*nx_protocol_entry)(void);
 
-static inline int nx_request_transport_valid(const nx_protocol_v3 *api, uint32_t role) {
-    const uint32_t required = NX_REQUEST_CODEC | NX_REQUEST_TRANSPORT | role;
-    if (!api || api->version != NX_PROTOCOL_ABI ||
-        api->size < offsetof(nx_protocol_v3, transport) + sizeof(api->transport) ||
-        (api->capabilities & required) != required || !api->handshake ||
-        !nx_transport_valid(api->transport, role) || api->transport->accept_local) return 0;
-    const nx_request_v1 *r = api->request;
-    return r && r->version == NX_REQUEST_ABI && r->size >= sizeof(*r) && r->name &&
-           r->key_bytes && r->key_bytes <= r->max_header && r->derive && r->read && r->write;
-}
-
-/* Safely test an optional tail field before reading it. The subtraction form
+/* Safely test a field before reading it. The subtraction form
    avoids wraparound when a malformed descriptor advertises a tiny table. */
-static inline int nx_protocol_v3_has(const nx_protocol_v3 *api, size_t offset, size_t bytes) {
+NX_SDK_INLINE int nx_protocol_v4_has(const nx_protocol_v4 *api, size_t offset, size_t bytes) {
     return api && offset <= api->size && bytes <= api->size - offset;
 }
 
-static inline const nx_resource_v1 *nx_protocol_resource(const nx_protocol_v3 *api, uint32_t scope) {
+#define NX_ROLES (NX_INBOUND | NX_OUTBOUND | NX_ENDPOINT | NX_SERVICE)
+
+/* Only the current root layout is accepted. Optional capabilities live
+   behind independently versioned tables. Never probe a truncated tail. */
+NX_SDK_INLINE int nx_protocol_valid(const nx_protocol_v4 *api) {
+    if (!api || api->version != NX_PROTOCOL_ABI || api->size < sizeof(*api) ||
+        !nx_protocol_name_valid(api->name) ||
+        (!(api->capabilities & NX_ROLES) && !api->select_protocol) ||
+        (api->extension_count && !api->extensions) ||
+        api->extension_count > SIZE_MAX / sizeof(nx_extension) ||
+        (api->requirement_count && !api->requires_modules) ||
+        api->requirement_count > SIZE_MAX / sizeof(nx_requirement)) return 0;
+    for (size_t i = 0; i < api->requirement_count; ++i) {
+        const nx_requirement *r = api->requires_modules + i;
+        if (!nx_protocol_name_valid(r->name) || !r->capabilities) return 0;
+        for (size_t j = 0; j < i; ++j)
+            if (!strcmp(r->name, api->requires_modules[j].name)) return 0;
+    }
+    for (size_t i = 0; i < api->extension_count; ++i) {
+        const nx_extension *e = api->extensions + i;
+        if (!e->name || !*e->name || !e->table) return 0;
+        uint32_t header[2];
+        memcpy(header, e->table, sizeof(header));
+        if (!header[0] || header[1] < sizeof(header)) return 0;
+        for (size_t j = 0; j < i; ++j) {
+            const nx_extension *prior = api->extensions + j;
+            if (!strcmp(e->name, prior->name) && !memcmp(e->table, prior->table, sizeof(uint32_t))) return 0;
+        }
+    }
+    return 1;
+}
+
+/* Resolve only at registration. Validate required callbacks with the typed
+   table helper and cache the result. Never scan the directory per packet. */
+NX_SDK_INLINE const void *nx_protocol_extension(const nx_protocol_v4 *api, const char *name, uint32_t version) {
+    if (!api || api->version != NX_PROTOCOL_ABI || !name || !*name ||
+        !nx_protocol_v4_has(api, offsetof(nx_protocol_v4, extension_count), sizeof(api->extension_count)) ||
+        !api->extensions || api->extension_count > SIZE_MAX / sizeof(nx_extension)) return NULL;
+    for (size_t i = 0; i < api->extension_count; ++i) {
+        const nx_extension *entry = &api->extensions[i];
+        if (!entry->name || !entry->table || strcmp(name, entry->name)) continue;
+        uint32_t header[2];
+        memcpy(header, entry->table, sizeof(header));
+        if (header[0] == version && header[1] >= sizeof(header)) return entry->table;
+    }
+    return NULL;
+}
+
+NX_SDK_INLINE const nx_setup_v1 *nx_protocol_setup(const nx_protocol_v4 *api) {
+    return (const nx_setup_v1 *)nx_protocol_extension(api, NX_SETUP_EXTENSION, NX_SETUP_ABI);
+}
+
+/* A listener in the same descriptor may have its own admission extension.
+   The setup path never allocates a session or calls the stream codecs. */
+NX_SDK_INLINE int nx_setup_role_valid(const nx_protocol_v4 *api, const nx_setup_v1 *setup) {
+    return api && api->version == NX_PROTOCOL_ABI && api->size >= sizeof(*api) &&
+           (api->capabilities & NX_OUTBOUND) && nx_setup_valid(setup) && api->release &&
+           api->handshake_capacity <= 65536 && !api->stream && !api->records &&
+           !api->encode && !api->decode && !api->open && !api->close &&
+           !api->result && !api->principal && !(api->capabilities & NX_DECODE_IN_PLACE) &&
+           !api->transport && !api->handshake;
+}
+
+NX_SDK_INLINE const nx_resource_v1 *nx_protocol_resource(const nx_protocol_v4 *api, uint32_t scope) {
     if (!api || api->version != NX_PROTOCOL_ABI ||
-        !nx_protocol_v3_has(api, offsetof(nx_protocol_v3, resource), sizeof(api->resource))) return NULL;
+        !nx_protocol_v4_has(api, offsetof(nx_protocol_v4, resource), sizeof(api->resource))) return NULL;
     const nx_resource_v1 *r = api->resource;
     if (!r || r->version != NX_RESOURCE_ABI ||
         r->size < offsetof(nx_resource_v1, destroy) + sizeof(r->destroy) ||
@@ -529,7 +421,17 @@ static inline const nx_resource_v1 *nx_protocol_resource(const nx_protocol_v3 *a
 #else
 #define NX_PROTOCOL_EXPORT __attribute__((visibility("default")))
 #endif
-const nx_protocol_v3 *nexus_protocol(void);
+const nx_protocol_v4 *nexus_protocol(void);
+
+#ifdef __cplusplus
+/* Bundled C++ modules and external providers use the same immutable
+   descriptor. Only the entry symbol changes for static registration. */
+#ifdef NEXUS_STATIC_PLUGIN
+#define NX_PLUGIN_ENTRY(id) extern "C" auto nx_builtin_##id() -> nx_protocol_v4 const*
+#else
+#define NX_PLUGIN_ENTRY(id) extern "C" NX_PROTOCOL_EXPORT auto nexus_protocol() -> nx_protocol_v4 const*
+#endif
+#endif
 #ifdef __cplusplus
 }
 #endif

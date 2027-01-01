@@ -1,11 +1,14 @@
-
+#include "../include/nexus/protocol_services.h"
+#include "../include/nexus/protocol_keyed.h"
 import std;
-import crypto;
-import tailscale.derp;
-import tailscale.derp_messages;
-import tailscale.derp_server;
-import tailscale.stun;
-import tailscale.box;
+import config;
+import plugin.tailscale.services;
+import plugin.tailscale.derp_messages;
+import plugin.sdk.stun;
+import plugin.sdk.box;
+import relay.plugin;
+import relay.plugin_keys;
+import cli.svc_listener_state;
 import control_api.ssmapi;
 import memory.watchdog;
 
@@ -14,68 +17,24 @@ inline auto require(T const& cond, std::source_location loc = std::source_locati
     if (!static_cast<bool>(cond)) { std::cerr << "FAIL " << loc.file_name() << ":" << loc.line() << "\n"; std::exit(1); }
 }
 
-namespace {
-    auto make_client_info(crypto::X25519Private const& cli, tailscale::derp::Key const& srv_pub)
-        -> std::vector<std::uint8_t> {
-        auto cli_pub = *cli.public_key();
-        auto shared = *tailscale::box::SharedKey::derive(cli, srv_pub);
-        tailscale::derp::Nonce nonce{};
-        require(crypto::random_bytes(nonce).has_value());
-        std::string_view info = "{\"version\":2}";
-        std::vector<std::uint8_t> sealed(info.size() + tailscale::box::tag_size);
-        auto n = *shared.seal_to(sealed, nonce,
-            std::span(reinterpret_cast<std::uint8_t const*>(info.data()), info.size()));
-        sealed.resize(n);
-        return *tailscale::derp::encode_client_info(cli_pub, nonce, sealed);
-    }
-}
+#include "support/derp_fixture.hpp"
+#include "support/derp_frames.hpp"
 
 int main() {
-    // 1. Standalone DERP relay
-    auto srv = tailscale::derp::DerpRelayServer::generate(16);
-    require(srv.has_value());
-    auto alice = *crypto::X25519Private::generate();
-    auto bob = *crypto::X25519Private::generate();
-    auto alice_pub = *alice.public_key();
-    auto bob_pub = *bob.public_key();
-
-    require(srv->accept_connection(1).has_value());
-    require(srv->accept_connection(2).has_value());
-
-    {
-        tailscale::derp::Decoder d1, d2;
-        auto ci1 = make_client_info(alice, srv->public_key());
-        auto ci2 = make_client_info(bob, srv->public_key());
-        require(d1.feed(ci1).ready && d2.feed(ci2).ready);
-        auto r1 = srv->handle_frame(1, *d1.frame(), 100);
-        auto r2 = srv->handle_frame(2, *d2.frame(), 101);
-        require(r1 && r1->size() == 1 && r2 && r2->size() == 1);
-        require(srv->has_peer(alice_pub) && srv->has_peer(bob_pub) && srv->stats().connected_peers == 2);
-    }
-
-    std::vector<std::uint8_t> payload{0xde, 0xad, 0xbe, 0xef};
-    auto send_wire = *tailscale::derp::encode_packet(tailscale::derp::Type::send_packet, bob_pub, payload);
-    {
-        tailscale::derp::Decoder d;
-        require(d.feed(send_wire).ready);
-        auto fwd = srv->handle_frame(1, *d.frame(), 200);
-        require(fwd && fwd->size() == 1 && (*fwd)[0].connection_id == 2);
-        tailscale::derp::Decoder d_out;
-        require(d_out.feed((*fwd)[0].frame).ready);
-        auto recv = *tailscale::derp::parse_packet(*d_out.frame(), tailscale::derp::Type::recv_packet);
-        require(recv.peer == alice_pub && std::ranges::equal(recv.bytes, payload));
-    }
-
-    std::array<std::uint8_t, 8> ping_tok{1, 2, 3, 4, 5, 6, 7, 8};
-    auto ping_wire = *tailscale::derp::encode_ping(tailscale::derp::Type::ping, ping_tok);
-    {
-        tailscale::derp::Decoder d;
-        require(d.feed(ping_wire).ready);
-        auto pr = srv->handle_frame(1, *d.frame(), 210);
-        require(pr && pr->size() == 1 && srv->stats().pings_replied == 1);
-    }
-    auto gone = srv->disconnect(2);
-    require(gone.size() == 1 && !srv->has_peer(bob_pub) && srv->stats().connected_peers == 1);
+    derp_fixture::relay_packets();
+    derp_fixture::departure_notifications();
+    derp_fixture::fragmented_frames();
+    derp_fixture::changed_destination();
+    derp_fixture::authorization();
+    derp_fixture::verify_remote();
+    derp_fixture::verify_directory();
+    for (auto bad : {"unknown=42", "max-peers=-1", "listen-port=65536", "keepalive-timeout-ms=7200001",
+                     R"(listen-host="not-an-address")", R"({ verify-client-key "short"; })"})
+        require(!relay::plugin::load_service(derp_fixture::Service::options(bad)));
+    auto mixed = derp_fixture::Service::options("max-peers=2");
+    mixed.options = "derp-server max-peers=4";
+    auto invalid = relay::plugin::load_service(mixed);
+    require(!invalid && invalid.error().contains(config::PluginSpec::mixed_options_error));
 
     // 2. ssmapi multi-user CRUD, quota & HTTP routing
     control_api::ssmapi::UserStore users;
@@ -183,32 +142,21 @@ int main() {
         require(bob && bob->u_psk == "kBBBB" && bob->uplink_bytes == 77 && bob->downlink_bytes == 88);
         std::filesystem::remove_all(cache_dir, ec);
 
-        auto srv2 = *tailscale::derp::DerpRelayServer::generate(8);
-        auto allowed = *crypto::X25519Private::generate();
-        auto denied = *crypto::X25519Private::generate();
-        srv2.set_allowed_peers({*allowed.public_key()});
-        {
-            auto w_denied = make_client_info(denied, srv2.public_key());
-            tailscale::derp::Decoder dd;
-            require(dd.feed(w_denied).ready);
-            require(!srv2.handle_frame(1, *dd.frame(), 1000).has_value());
-            auto w_allowed = make_client_info(allowed, srv2.public_key());
-            tailscale::derp::Decoder da;
-            require(da.feed(w_allowed).ready);
-            require(srv2.handle_frame(2, *da.frame(), 1000).has_value());
-        }
-        auto ka_ok = srv2.collect_keepalives(1050, 500);
-        require(ka_ok.size() == 1 && !ka_ok[0].close_after && !ka_ok[0].frame.empty());
-        auto ka_evict = srv2.collect_keepalives(1600, 500);
-        require(ka_evict.size() == 1 && ka_evict[0].close_after);
-
         // Minimal 20-byte RFC 5389 STUN Binding Request (no SOFTWARE attribute)
         std::array<std::uint8_t, 20> bare_stun{};
         bare_stun[0] = 0x00; bare_stun[1] = 0x01;
-        std::ranges::copy(tailscale::stun::cookie, bare_stun.begin() + 4);
+        std::ranges::copy(nexus::stun::cookie, bare_stun.begin() + 4);
         bare_stun[8] = 0x42; bare_stun[19] = 0x99;
-        auto parsed_tx = tailscale::stun::parse_rfc5389_binding_request(bare_stun);
+        auto parsed_tx = nexus::stun::parse_binding_request(bare_stun, std::nullopt);
         require(parsed_tx.has_value() && (*parsed_tx)[0] == 0x42 && (*parsed_tx)[11] == 0x99);
+        derp_fixture::Service relay("stun-enabled=#true stun-port=0");
+        nx_socket_address from{.ip = {4, {192, 0, 2, 1}}, .port = 3478};
+        std::array<std::uint8_t, 44> buffer{};
+        std::ranges::copy(bare_stun, buffer.begin());
+        nx_buffer reply{buffer.data(), buffer.size()};
+        require(relay.api->datagram(relay.owner->configuration, &from, buffer.data(), bare_stun.size(), &reply) == 1);
+        auto answer = nexus::stun::parse_response({nx_buffer_data(&reply), reply.length}, *parsed_tx);
+        require(answer && answer->mapped == nexus::stun::Endpoint{4, {192, 0, 2, 1}, 3478});
     }
 
     std::println("derp-ssmapi-memory-watchdog-unit passed");

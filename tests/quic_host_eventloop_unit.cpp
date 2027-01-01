@@ -1,3 +1,4 @@
+#include "../include/nexus/protocol_quic_profile.h"
 #if !defined(_WIN32)
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -15,6 +16,11 @@
 #include <openssl/x509v3.h>
 
 import std;
+import relay.quic_application_gateway;
+import relay.quic_application_routes;
+import relay.quic_application_client;
+import relay.quic_application_channel;
+import relay.quic_application_host;
 import capy;
 import corosio;
 import config;
@@ -22,17 +28,13 @@ import crypto;
 import rules;
 import socks5;
 import relay;
-import relay.tuic_host;
-import relay.hysteria2_host;
-import hysteria2.credential;
 import cli.masque_enabled;
 import tls.fingerprint;
 import tls.server_credential;
-import tuic.wire;
-import tuic.application;
-import tuic.client;
-import tuic.transport_options;
 
+#include "masque_test_listener.hpp"
+
+#include "support/quic_application_fixture.hpp"
 namespace io = ::corosio;
 using Clock = std::chrono::steady_clock;
 
@@ -119,7 +121,7 @@ namespace {
         return fd;
     }
 
-    auto run_client_pair(tuic::Client<>& client, capy::task<capy::results<>> ops) -> capy::task<> {
+    auto run_client_pair(qa::Client& client, capy::task<capy::results<>> ops) -> capy::task<> {
         (void)co_await capy::when_all(client.run(), std::move(ops));
     }
 
@@ -230,10 +232,6 @@ namespace {
         p->deadline = Clock::now() + timeout;
         return p;
     }
-    auto make_tuic_v4(std::uint16_t port) -> tuic::TargetAddress { return {tuic::AddressType::ipv4, {}, {127, 0, 0, 1}, port}; }
-    auto make_tuic_v6(std::uint16_t port) -> tuic::TargetAddress {
-        tuic::TargetAddress t{}; t.type = tuic::AddressType::ipv6; t.address[15] = 1; t.port = port; return t;
-    }
     auto wait_probe_result(relay::OutboundProbe const& p, std::chrono::milliseconds limit) -> std::uint32_t {
         for (auto const dl = Clock::now() + limit; Clock::now() < dl; ) {
             if (auto r = p.result.load(std::memory_order_acquire); r != 0) return r;
@@ -278,10 +276,10 @@ namespace {
     }
 
     auto test_tuic_high_rate_udp_and_features(TempFixture const& fx, UdpEchoServer& udp4, UdpEchoServer& udp6, TcpTestServer& tcp_echo) -> void {
-        auto uuid = tuic::parse_uuid("b7c2f3e8-1d44-4a5b-9e6c-0a1b2c3d4e5f"); require(uuid.has_value(), "uuid");
         auto cred = fx.credential();
         relay::Server parent; require(parent.enable_traffic_stats(64), "tuic single traffic");
-        relay::TuicHost host(parent, cred, {tuic::UserCredential{*uuid, "quic-evloop-pass", "u1"}}, tuic::ClientTransportOptions{});
+        auto profile = qt::server_profile(cred,fx.uuid_file,fx.pass_file);
+        qa::Host host(parent,*profile);
         auto bound = host.start(io::endpoint(io::ipv4_address::loopback(), 0), 1);
         require(bound.has_value() && *bound != 0, "tuic single-worker start");
         auto const server_ep = io::endpoint(io::ipv4_address::loopback(), *bound);
@@ -289,50 +287,50 @@ namespace {
         long long native_ms = 0, uos_ms = 0;
         {
             io::io_context ctx;
-            auto prof = tuic::ClientProfile::load("localhost", fx.cert_file, fx.uuid_file, fx.pass_file, 0x001d, false,
-                tuic::ClientTransportOptions{.udp_over_stream = false}, tls::Fingerprint::chrome);
+            auto prof = qt::client_profile(fx.cert_file,fx.uuid_file,fx.pass_file,tls::Fingerprint::chrome);
             require(prof.has_value(), "tuic native profile");
-            tuic::Client<> client(ctx, **prof);
-            require(client.start(server_ep).has_value(), "tuic client start");
+            qa::Client client(ctx, **prof);
+            require(qt::start(client,server_ep).has_value(), "tuic client start");
             bool ok = false;
             auto ops = [&]() -> capy::task<capy::results<>> {
-                struct Fin { tuic::Client<>& c; ~Fin() { c.finish(); } } fin{client};
+                qt::Finish fin{client};
                 auto const dl = Clock::now() + std::chrono::seconds(8);
                 require(co_await client.ready(dl), "tuic client ready");
-                auto const t4 = make_tuic_v4(udp4.port());
-                require(client.send_udp(1, t4, as_u8("warmup")), "udp warmup send");
-                auto w = co_await client.wait_udp(dl);
-                require(w && w->assoc_id == 1 && payload_sv(w->payload) == "warmup", "udp warmup recv");
+                auto flow = qt::udp(client); require(flow.has_value(), "open UDP association");
+                auto const t4 = qt::loopback(udp4.port());
+                require(co_await qt::send(client,*flow,t4, as_u8("warmup"),dl), "udp warmup send");
+                auto w = co_await qt::receive(client,*flow,dl);
+                require(w && payload_sv(w->bytes) == "warmup", "udp warmup recv");
 
                 // 200 sequential ping-pong UDP packets (old 10ms polling loop took ~1000-2000ms)
                 auto const t0 = Clock::now();
                 for (int i = 0; i < 200; ++i) {
                     std::string msg = "ping-" + std::to_string(i);
-                    require(client.send_udp(1, t4, as_u8(msg)), "udp ping send");
-                    auto pkt = co_await client.wait_udp(dl);
-                    require(pkt && pkt->assoc_id == 1 && payload_sv(pkt->payload) == msg, "udp ping echo mismatch");
+                    require(co_await qt::send(client,*flow,t4, as_u8(msg),dl), "udp ping send");
+                    auto pkt = co_await qt::receive(client,*flow,dl);
+                    require(pkt && payload_sv(pkt->bytes) == msg, "udp ping echo mismatch");
                 }
                 native_ms = ms_since(t0);
                 require(native_ms < 300, "200 sequential TUIC UDP ping-pongs too slow (" + std::to_string(native_ms) + "ms)");
 
                 // 0-byte UDP payload
-                require(client.send_udp(1, t4, {}), "udp zero-byte send");
-                auto z = co_await client.wait_udp(dl);
-                require(z && z->assoc_id == 1 && z->payload.empty(), "udp zero-byte echo");
+                require(co_await qt::send(client,*flow,t4, {},dl), "udp zero-byte send");
+                auto z = co_await qt::receive(client,*flow,dl);
+                require(z && z->bytes.empty(), "udp zero-byte echo");
 
                 // Interleaved IPv6 + IPv4 on the same assoc_id
                 if (udp6) {
-                    auto const t6 = make_tuic_v6(udp6.port());
-                    require(client.send_udp(1, t6, as_u8("v6-pkt")), "udp v6 send");
-                    auto r6 = co_await client.wait_udp(dl);
-                    require(r6 && r6->assoc_id == 1 && r6->destination.type == tuic::AddressType::ipv6 && payload_sv(r6->payload) == "v6-pkt", "udp v6 echo");
-                    require(client.send_udp(1, t4, as_u8("v4-after-v6")), "udp v4 after v6");
-                    auto r4 = co_await client.wait_udp(dl);
-                    require(r4 && r4->assoc_id == 1 && r4->destination.type == tuic::AddressType::ipv4 && payload_sv(r4->payload) == "v4-after-v6", "udp v4 echo");
+                    auto const t6 = qt::loopback(udp6.port(),true);
+                    require(co_await qt::send(client,*flow,t6, as_u8("v6-pkt"),dl), "udp v6 send");
+                    auto r6 = co_await qt::receive(client,*flow,dl);
+                    require(r6 && r6->peer.family == 6 && payload_sv(r6->bytes) == "v6-pkt", "udp v6 echo");
+                    require(co_await qt::send(client,*flow,t4, as_u8("v4-after-v6"),dl), "udp v4 after v6");
+                    auto r4 = co_await qt::receive(client,*flow,dl);
+                    require(r4 && r4->peer.family == 4 && payload_sv(r4->bytes) == "v4-after-v6", "udp v4 echo");
                 }
 
                 // TCP stream echo (16 KiB)
-                auto ch = client.open_channel(make_tuic_v4(tcp_echo.port()));
+                auto ch = qt::tcp(client,qt::loopback(tcp_echo.port()));
                 require(ch.has_value(), "tuic open tcp");
                 std::string big(16384, 'x');
                 for (std::size_t i = 0; i < big.size(); ++i) big[i] = static_cast<char>('a' + (i % 26));
@@ -342,9 +340,9 @@ namespace {
                 require(rx == big, "tuic tcp echo exact");
                 auto has_udp = [&] { return std::ranges::any_of(parent.traffic_snapshot().active, [](auto const& r) { return r.protocol == relay::TrafficProtocol::tuic_udp; }); };
                 require(has_udp(), "tuic udp active before dissociate");
-                require(client.dissociate(1), "tuic dissociate");
+                client.close_udp(*flow);
                 for (int i = 0; i < 40 && has_udp(); ++i) (void)co_await io::delay(std::chrono::milliseconds(10));
-                require(!has_udp() && client.active(), "tuic dissociate closed server udp association");
+                require(!has_udp() && client.application().authenticated(), "tuic dissociate closed server udp association");
                 ok = true; co_return capy::results<>{};
             };
             capy::run_async(ctx.get_executor())(run_client_pair(client, ops()));
@@ -352,23 +350,23 @@ namespace {
         }
         {
             io::io_context ctx;
-            auto prof = tuic::ClientProfile::load("localhost", fx.cert_file, fx.uuid_file, fx.pass_file, 0x001d, false,
-                tuic::ClientTransportOptions{.udp_over_stream = true}, tls::Fingerprint::safari);
+            auto prof = qt::client_profile(fx.cert_file,fx.uuid_file,fx.pass_file,tls::Fingerprint::safari,"udp-over-stream #true");
             require(prof.has_value(), "tuic uos profile");
-            tuic::Client<> client(ctx, **prof);
-            require(client.start(server_ep).has_value(), "tuic uos start");
+            qa::Client client(ctx, **prof);
+            require(qt::start(client,server_ep).has_value(), "tuic uos start");
             bool ok = false;
             auto ops = [&]() -> capy::task<capy::results<>> {
-                struct Fin { tuic::Client<>& c; ~Fin() { c.finish(); } } fin{client};
+                qt::Finish fin{client};
                 auto const dl = Clock::now() + std::chrono::seconds(8);
                 require(co_await client.ready(dl), "tuic uos ready");
-                auto const t4 = make_tuic_v4(udp4.port());
+                auto flow = qt::udp(client); require(flow.has_value(), "open UDP association");
+                auto const t4 = qt::loopback(udp4.port());
                 auto const t0 = Clock::now();
                 for (int i = 0; i < 100; ++i) {
                     std::string msg = "uos-" + std::to_string(i);
-                    require(client.send_udp(2, t4, as_u8(msg)), "uos send");
-                    auto pkt = co_await client.wait_udp(dl);
-                    require(pkt && pkt->assoc_id == 2 && payload_sv(pkt->payload) == msg, "uos echo");
+                    require(co_await qt::send(client,*flow,t4, as_u8(msg),dl), "uos send");
+                    auto pkt = co_await qt::receive(client,*flow,dl);
+                    require(pkt && payload_sv(pkt->bytes) == msg, "uos echo");
                 }
                 uos_ms = ms_since(t0);
                 require(uos_ms < 350, "100 sequential TUIC UoS ping-pongs too slow (" + std::to_string(uos_ms) + "ms)");
@@ -385,10 +383,10 @@ namespace {
 
 #if defined(__linux__)
     auto test_tuic_multi_worker_lifecycle(TempFixture const& fx, UdpEchoServer& udp4, TcpTestServer& tcp_echo) -> void {
-        auto uuid = tuic::parse_uuid("b7c2f3e8-1d44-4a5b-9e6c-0a1b2c3d4e5f"); require(uuid.has_value(), "uuid");
         auto cred = fx.credential();
         relay::Server parent; require(parent.enable_traffic_stats(64), "tuic single traffic");
-        relay::TuicHost host(parent, cred, {tuic::UserCredential{*uuid, "quic-evloop-pass", "u1"}}, tuic::ClientTransportOptions{});
+        auto profile = qt::server_profile(cred,fx.uuid_file,fx.pass_file);
+        qa::Host host(parent,*profile);
         require(!host.start(io::endpoint(io::ipv4_address::loopback(), 0), 0).has_value(), "workers=0 rejected");
 
         auto bound = host.start(io::endpoint(io::ipv4_address::loopback(), 0), 4);
@@ -397,21 +395,21 @@ namespace {
 
         auto run_client = [&](int id) {
             io::io_context ctx;
-            auto prof = tuic::ClientProfile::load("localhost", fx.cert_file, fx.uuid_file, fx.pass_file, 0x001d, false,
-                tuic::ClientTransportOptions{}, tls::Fingerprint::chrome);
+            auto prof = qt::client_profile(fx.cert_file,fx.uuid_file,fx.pass_file,tls::Fingerprint::chrome);
             require(prof.has_value(), "mw client profile");
-            tuic::Client<> client(ctx, **prof);
-            require(client.start(server_ep).has_value(), "mw client start");
+            qa::Client client(ctx, **prof);
+            require(qt::start(client,server_ep).has_value(), "mw client start");
             bool ok = false;
             auto ops = [&]() -> capy::task<capy::results<>> {
-                struct Fin { tuic::Client<>& c; ~Fin() { c.finish(); } } fin{client};
+                qt::Finish fin{client};
                 auto const dl = Clock::now() + std::chrono::seconds(8);
                 require(co_await client.ready(dl), "mw client ready");
+                auto flow = qt::udp(client); require(flow.has_value(), "open UDP association");
                 std::string msg = "mw-client-" + std::to_string(id);
-                require(client.send_udp(static_cast<std::uint16_t>(id + 1), make_tuic_v4(udp4.port()), as_u8(msg)), "mw udp send");
-                auto pkt = co_await client.wait_udp(dl);
-                require(pkt && payload_sv(pkt->payload) == msg, "mw udp echo");
-                auto ch = client.open_channel(make_tuic_v4(tcp_echo.port()));
+                require(co_await qt::send(client,*flow,qt::loopback(udp4.port()), as_u8(msg),dl), "mw udp send");
+                auto pkt = co_await qt::receive(client,*flow,dl);
+                require(pkt && payload_sv(pkt->bytes) == msg, "mw udp echo");
+                auto ch = qt::tcp(client,qt::loopback(tcp_echo.port()));
                 require(ch.has_value() && co_await (*ch)->send(as_u8(msg)) && co_await (*ch)->close_output(), "mw tcp send");
                 std::array<std::uint8_t, 64> buf{}; std::string rx;
                 for (;;) { auto n = co_await (*ch)->read(buf); require(n.has_value(), "mw tcp read"); if (*n == 0) break; rx.append(reinterpret_cast<char const*>(buf.data()), *n); }
@@ -447,9 +445,9 @@ namespace {
     auto test_all_host_wakeups(TempFixture const& fx, TcpTestServer& fast_srv, TcpTestServer& stall_srv) -> void {
         auto cred = fx.credential();
         {
-            auto uuid = tuic::parse_uuid("b7c2f3e8-1d44-4a5b-9e6c-0a1b2c3d4e5f");
             relay::Server parent;
-            relay::TuicHost host(parent, cred, {tuic::UserCredential{*uuid, "quic-evloop-pass", "u1"}}, tuic::ClientTransportOptions{});
+            auto profile = qt::server_profile(cred,fx.uuid_file,fx.pass_file);
+            qa::Host host(parent,*profile);
 #if defined(__linux__)
             constexpr unsigned kTuicWakeWorkers = 2;
 #else
@@ -461,19 +459,18 @@ namespace {
                 [&] { host.stop(); }, [&] { return host.healthy(); });
         }
         {
-            auto pass = hysteria2::Password::create(as_u8("quic-evloop-pass")); require(pass.has_value(), "hy2 pass");
-            std::array<hysteria2::Password, 1> passes{std::move(*pass)}; std::array<std::string, 1> names{"u1"};
-            relay::Server parent; relay::Hysteria2Host host(parent, cred, passes, names);
+            relay::Server parent;
+            auto profile = qt::server_profile(cred,{},fx.pass_file);
+            qa::Host host(parent,*profile);
             verify_host_wakeups("hy2-host", fast_srv, stall_srv,
-                [&] { return host.start(0, false, 2).has_value(); }, [&](auto p) { return host.queue_outbound_probe(std::move(p)); },
+                [&] { return host.start({io::ipv4_address::loopback(),0}, 2).has_value(); }, [&](auto p) { return host.queue_outbound_probe(std::move(p)); },
                 [&] { host.stop(); }, [&] { return host.healthy() && !host.failure().has_value(); });
         }
         {
             cli::masque_enabled::Runtime rt(io::should_use_uring()); rt.resize(1);
             config::InboundConfig entry{}; entry.listen_ipv6 = false; auto& m = entry.masque.emplace();
-            m.listen_host = "127.0.0.1"; m.listen_address = {127, 0, 0, 1}; m.authority = "localhost";
-            m.certificate_file = fx.cert_file; m.private_key_file = fx.key_file; m.bearer_file = fx.pass_file;
-            m.destinations.push_back({{127, 0, 0, 1}, 4, 32, 1, 65535});
+            m.listen_host = "127.0.0.1"; m.listen_address = {127, 0, 0, 1}; m.application = masque_test::inbound(fx.pass_file);
+            m.certificate_file = fx.cert_file; m.private_key_file = fx.key_file;
             require(rt.configure(0, entry).has_value(), "masque configure");
             relay::Server accounting;
             verify_host_wakeups("masque-host", fast_srv, stall_srv,

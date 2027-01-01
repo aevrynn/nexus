@@ -24,24 +24,30 @@ LIVE_TESTS = {
     "tests/reverse_dns_ruleset_cache_e2e.py", "tests/protocols_e2e.py", "tests/tcp_tls_ech_e2e.py",
     "tests/naive_h2_h3_connect_udp_e2e.py", "tests/log_ring_drain_tls_fragment_e2e.py",
     "scripts/install-interop-peers.sh", "tests/interop_singbox_xray.py", "tests/interop_xray.py",
+    "tests/interop_openvpn.py", "tests/interop_openconnect.py", "tests/sdk_vpn.py",
     "tests/interop_ss2022_udp.py", "tests/mux_e2e.py", "tests/wireguard_multi_peer_e2e.py", "tests/bench_wireguard.py",
 }
 
-# These implementations are also exercised against an independent peer or
-# the host kernel. Match complete names so that STUN does not select TUN.
+# Include the plugins and import paths exercised by linux-live, including
+# Snell profiles converted by nxc. Match complete names so STUN does not select TUN.
 LIVE_IMPLEMENTATION = re.compile(
-    r"src/(?:protocols/(?:vpn/wireguard|proxy/shadowsocks)/|net/(?:tun|tcp|packet|udp|udp-runtime)/"
-    r"|relay/l3_(?:mux|tunnel)\.cppm?$"
-    r"|relay/(?:grpc_pool|xhttp_http2_pool|mux_outbound_pool|vless|vless_outbound_common|vless_enc_outbound)\.cppm?$"
-    r"|(?:app/tools/dns_proxy_plain|net/socket/connect_stage|net/dns/address_route|net/transport/mux/\w+_session)\.cppm?$"
+    r"plugins/(?:vpn/(?:masque|openconnect|openvpn|wireguard)"
+    r"|proxy/(?:anytls|hysteria2|naive|shadowsocks|shadowtls|snell|trojan|tuic|vless))/"
+    r"|src/(?:net/(?:tun|tcp|packet|udp|udp-runtime)/"
+    r"|app/provider/(?:singbox_json|singbox_validate|kdl_emit)\.cpp$"
+    r"|relay/l3/l3_(?:mux|tunnel)\.cppm?$"
+    r"|relay/(?:transport/grpc_pool|xhttp/xhttp_http2_pool|mux/mux_outbound_pool|plugin/plugin_\w+"
+    r"|quic/quic_application\w*|listener/stream_admission\w*)\.cppm?$"
+    r"|(?:app/runtime/dns/dns_proxy_plain|net/socket/connect_stage|net/dns/address_route|net/transport/mux/\w+_session)\.cppm?$"
     r"|(?:base/platform/(?:dbus_wire|resolved_\w+|netlink_watch)|relay/endpoints/resolved_dns)\.cppm?$"
     r"|(?:[^/]+/)*(?:[^/]+_)?(?:wireguard|tun|ss2022|shadowsocks)(?:[_.]|$))"
 )
 
 NETWORK_TEST = re.compile(
-    r"tests/(?:support/)?(?:quic_|hy2_|tuic_|tailscale_|derp_ssmapi_|wireguard_udp|datagram_driver|packet_stream_socket"
+    r"tests/(?:support/)?(?:quic_|hy2_|tuic_|tailscale_|derp_|wireguard|datagram_driver|packet_stream_socket"
     r"|hysteria2_(?:udp|fragment_allocation)|mux_unit|shared_pool|xhttp_wire_client_unit|grpc_retire|multiplex|dns_(?:response_race_walk|address_race_local|race_admission)"
-    r"|socket_binding_tcp|core_c_api_unit|control_state_audit_unit|ss2022_udp_|shadowsocks_udp_dispatch|udp_fastpath_unit|tun_udp_fragments|containers_utility_process_owner_unit)"
+    r"|socket_binding_tcp|tcp_attempt_dispatch|core_c_api_unit|control_state_audit_unit|route_mode_"
+    r"|ss2022_udp_|shadowsocks_|udp_fastpath_unit|traffic_registry_growth|tun_udp_fragments|containers_utility_process_owner_unit)"
     r"[^/]*\.(?:cpp|cppm|hpp)$"
 )
 
@@ -60,26 +66,39 @@ def select(paths):
             "scripts/run-clang-tidy.sh", "scripts/run-libfuzzer.sh", "tests/nexus_tidy_plugin_test.py",
         }:
             jobs.add("quality")
+        elif path in {"scripts/build-protocol-modules.py", "scripts/protocol_toolchain.py",
+                      "packaging/protocol-modules.list"}:
+            jobs.update(("linux", "windows", "windows_core", "android"))
+        elif path.startswith("include/nexus/") or path in {
+            "plugins/plugins.list", "plugins/plugins.toml", "scripts/generate-protocol-manifest.py",
+        }:
+            jobs.update(("linux", "windows", "windows_core", "android", "apple", "core", "quality", "network"))
         elif (path.startswith("mcpp/windows-x64/") or path in {
+            "scripts/build-core-pgo.ps1", "tests/windows_protocol_modules.py",
             "src/base/platform/windows_service_wait.cppm", "src/base/platform/service_manager_windows.cpp",
         }):
             jobs.update(("windows", "windows_core"))
-        elif re.fullmatch(r"src/(?:app/tools|base/platform)/\w+_linux\.cppm?", path):
+        elif re.fullmatch(r"src/(?:app/(?:cli|tools|runtime(?:/\w+)?)|base/platform)/\w+_linux\.cppm?", path):
             # Keep Android's Linux-based core and the full native Linux checks.
             jobs.update(("android", "linux", "core", "quality", "network"))
         elif path.startswith(("mcpp/darwin-arm64/", "mcpp/ios-arm64/", "mcpp/apple-client/")) or path in {
-            "scripts/build-macos-workspace.sh", "tests/workspace_library.py"
+            "scripts/build-macos-workspace.sh", "scripts/build-apple-xcframework.sh", "tests/workspace_library.py"
         }:
             jobs.add("apple")
+        elif path == "tests/sdk_modules.py":
+            jobs.update(("linux", "windows", "windows_core"))
+        elif re.fullmatch(r"tests/(?:plugin_\w+\.py|fixtures/\w+\.cppm)", path):
+            jobs.add("linux")
         elif path.startswith(("mcpp/linux-glibc/", "tools/plugin-sdk/")) or path in {
-            "tests/plugin_sdk.py", "tests/fixtures/protocol_session.c", "tests/fixtures/protocol_mux.c", "tests/fixtures/protocol_filter.c", "scripts/package-plugin-sdk.py", "include/nexus/protocol_plugin.hpp",
-            "scripts/build-linux-glibc.sh", "scripts/link-protocol-modules.py",
+            "tests/sdk_mesh.py", "tests/ssh_outbound_e2e.py",
+            "scripts/package-plugin-sdk.py",
+            "scripts/build-linux-glibc.sh", "scripts/remove-build-rpath.cmake",
             "tests/control_lifecycle_e2e.py", "tests/control_ws_probe_e2e.py", "tests/control_ws.py", "tests/control_h2_probe.py",
             "tests/corpus_cli_replay.py", "tests/quic_active_migration.py", "tests/runtime_entry.py",
             "tests/config_boundary_cli_e2e.py", "tests/provider_watch_cli.py",
+            "tests/standalone_tools.py", "tests/udp_protect_e2e.py", "tests/vless_pq_finalmask_e2e.py",
             "tests/bench_xudp.py", "tests/xudp_handover.py", "tests/bench_protocols.py", "tests/bench_protocols_test.py", "tests/release_benchmarks.py",
-            "tests/plugin_services.py", "tests/plugin_transport.py", "tests/fixtures/protocol_service.c",
-            "tests/protocol_plugin_e2e.py", "tests/plugin_actions.py", "tests/linux_protocol_modules.py", "tests/plugin_runtime.py", "tests/fixtures/protocol_plugin.c", "tests/fixtures/protocol_udp.c", "tests/fixtures/protocol_quic.c", "tests/fixtures/protocol_tcp.c", "tests/fixtures/protocol_local.c", "tests/linux_leaf_modules.py",
+            "tests/protocol_plugin_e2e.py", "tests/linux_protocol_modules.py", "tests/linux_module_loader.py", "tests/linux_leaf_modules.py",
             "tests/framed_udp.py", "tests/snell_hopping_dashboard_rule_explain_e2e.py",
             "tests/tun_hot_reload_e2e.py", "tests/tun_mobile_e2e.py", "tests/soak_handover_stability_e2e.py",
             "tests/bench_native.py", "tests/bench_ss2022_udp.py", "tests/bench_fixed_udp.py",
@@ -88,12 +107,13 @@ def select(paths):
             jobs.add("linux")
         elif path == "scripts/test-linux-network.sh":
             jobs.add("network")
-        elif NETWORK_TEST.fullmatch(path) or path.startswith(("tests/http2/", "tests/tun/", "tests/platform/")):
+        elif (NETWORK_TEST.fullmatch(path) or path == "tests/fixtures/core_protocol_registration.inc"
+              or path.startswith(("tests/http2/", "tests/tun/", "tests/platform/", "tests/protocol/", "tests/fingerprint/"))):
             jobs.update(("core", "network"))
         elif (path == "tests/mcpp_module_incremental.py"
               or re.fullmatch(r"tests/(?:support/)?[^/]+\.(?:cpp|hpp)", path)):
             jobs.add("core")
-        elif path.startswith(("android/", "mcpp/android-client/", "mcpp/android-arm64/", ".github/actions/setup-android/")) or path.startswith("scripts/build-android"):
+        elif path == "tests/android_protocol_modules.py" or path.startswith(("android/", "mcpp/android-client/", "mcpp/android-arm64/", ".github/actions/setup-android/")) or path.startswith("scripts/build-android"):
             jobs.add("android")
         elif path.startswith(("apple/", "packaging/launchd/")) or path == "scripts/package-macos-release.sh":
             jobs.add("apple")

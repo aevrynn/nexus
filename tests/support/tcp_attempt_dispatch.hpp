@@ -34,8 +34,10 @@
                 unsigned admitted = 0;
                 auto condition = [&](std::error_code const&, io::endpoint const&) { return ++admitted <= limit; };
                 std::uint32_t selected = 42;
-                auto [ec, endpoint] = co_await net::connect_tcp_candidates(socket, std::span(candidates).first(count), condition,
-                    invalid, prep_failed, platform::SocketDeadline::max(), &selected);
+                auto operation = net::connect_tcp_endpoints(socket, std::span(candidates).first(count),
+                    invalid, prep_failed, platform::SocketDeadline::max(), &selected, condition);
+                if (admitted || selected) co_return;
+                auto [ec, endpoint] = co_await std::move(operation);
                 if (ec != std::errc::invalid_argument || !prep_failed || admitted != count || selected || socket.is_open())
                     co_return;
             }
@@ -62,6 +64,17 @@
             // No valid candidate. The stream remains alive but should no
             // longer own the selection policy after the dial has drained.
             std::weak_ptr<platform::network::InterfaceSelection const> policy = dynamic.binding.network;
+            // The one-address path owns its endpoint and selection policy
+            // until the operation drains, including cancellation before I/O.
+            for (bool cancel : {false, true}) {
+                net::FastOpenStream fixed(ctx, io::endpoint{}, platform::SocketDeadline::max(), dynamic);
+                if (policy.use_count() != 2) co_return;
+                if (cancel) {
+                    fixed.cancel();
+                    if (policy.use_count() != 1) co_return;
+                }
+                if (co_await fixed.close_output() || policy.use_count() != 1 || fixed.remote_endpoint().port()) co_return;
+            }
             net::FastOpenStream stream(ctx, std::vector<io::endpoint>(65),
                 platform::SocketDeadline::max(), std::move(dynamic));
             if (co_await stream.close_output() || !policy.expired() || stream.remote_endpoint().port()) co_return;

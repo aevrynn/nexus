@@ -5,7 +5,7 @@ members = ["sqlite3", "slint-plugin"]
 name = "nexus-desktop"
 version = "0.1.0"
 standard = "c++26"
-mcpp = ">=2026.12.29.2"
+mcpp = ">=2026.12.31.1"
 
 [toolchain]
 default = "llvm@23.1.6"
@@ -164,6 +164,7 @@ ldflags = ["-Wl,-z,noexecstack", "-Wl,-z,relro,-z,now", "-Wl,--as-needed", "-Wl,
 [target.'cfg(os = "windows")'.build]
 sources = [
     "src/win_utf.cppm",
+    "src/tun_protocols_win.cppm",
     "src/os_platform_windows.cpp",
     "src/os_process_windows.cpp",
     "src/core_supervisor_win.cpp",

@@ -285,6 +285,16 @@ export namespace platform::network {
             return live_.version(std::memory_order_acquire);
         }
         [[nodiscard]] auto started() const noexcept -> bool;
+        // Hosts with their own path watcher signal monitors through the existing
+        // network-change request. Native watchers continue to drive their own poll.
+        template<class Backend = detail::MonitorBackend>
+        [[nodiscard]] static auto notify_host_change() noexcept -> bool {
+            if constexpr (requires { Backend::notify_host_change(); }) {
+                Backend::notify_host_change();
+                return true;
+            }
+            return false;
+        }
         auto enable_neighbors() noexcept -> void;
         auto set_neighbor_limit(std::size_t limit) noexcept -> void {
             neighbor_limit_ = std::clamp<std::size_t>(limit, 1, max_neighbor_limit);

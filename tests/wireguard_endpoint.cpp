@@ -1,20 +1,19 @@
 import std;
-import crypto;
-import wireguard;
-import wireguard.crypto;
-import wireguard.noise;
-import wireguard.session;
-import wireguard.endpoint;
+import relay.plugin_keys;
+import plugin.wireguard.packet;
+import plugin.wireguard.crypto;
+import plugin.wireguard.noise;
+import plugin.wireguard.session;
+import plugin.wireguard.endpoint;
+import plugin.wireguard.routing;
+
+#include "support/wireguard.hpp"
 
 namespace {
     using namespace wireguard;
     using namespace std::chrono_literals;
-    namespace crypto = ::crypto;
-    auto key(unsigned first) -> crypto::X25519Private {
-        Key bytes; for (std::size_t i=0;i<32;++i) bytes[i]=static_cast<std::uint8_t>(first+i);
-        auto value=crypto::X25519Private::from_bytes(bytes); if (!value) std::terminate(); return std::move(*value);
-    }
-    auto public_key(unsigned first) -> Key { auto private_key=key(first); auto value=private_key.public_key(); if (!value) std::terminate(); return *value; }
+    using wg_test::key;
+    using wg_test::public_key;
     auto outer(bool a,unsigned suffix=0) -> EndpointAddress { return {4,{198,51,100,static_cast<std::uint8_t>(a ? 1 : 2)},static_cast<std::uint16_t>((a ? 10001 : 10002)+suffix)}; }
     auto prefix(bool a,bool ipv6) -> AllowedPrefix {
         AllowedPrefix result; result.family=ipv6 ? 6 : 4; result.bits=ipv6 ? 128 : 32;
@@ -75,7 +74,7 @@ namespace {
     }
     auto send(Endpoint& from,Endpoint& to,bool a,bool ipv6,Clock::time_point now,unsigned marker=1) -> std::optional<EndpointDatagram> {
         auto packet=inner(a,ipv6,marker);
-        if (!from.enqueue(packet,now)) return {};
+        if (!wg_test::enqueue(from, packet,now)) return {};
         auto output=from.poll(now); if (!output || !output->datagram) return {};
         auto sent=std::move(*output->datagram);
         if (!from.complete_send(sent.serial,true,now)) return {};
@@ -102,7 +101,7 @@ namespace {
             auto invalid=packet; invalid[0]=ipv6 ? 0x70 : 0x44; if (parse_inner_packet(invalid)) return false;
         }
         auto before=pair.a->status();
-        if (pair.a->enqueue(inner(false,false),Clock::time_point(1s)) || pair.a->status().queued_packets!=before.queued_packets) return false;
+        if (wg_test::enqueue(*pair.a, inner(false,false),Clock::time_point(1s)) || pair.a->status().queued_packets!=before.queued_packets) return false;
         pair.a->close(); auto polled=pair.a->poll(Clock::time_point(2s));
         return !polled && polled.error().code==EndpointError::closed && !pair.a->status().indexes;
     }
@@ -115,9 +114,9 @@ namespace {
             now+=1s;
             auto packet=inner(true,ipv6,7,endpoint_max_inner_mtu-(ipv6 ? 40 : 20));
             auto too_big=inner(true,ipv6,8,endpoint_max_inner_mtu+1-(ipv6 ? 40 : 20));
-            auto rejected=pair.a->enqueue(too_big,now);
+            auto rejected=wg_test::enqueue(*pair.a, too_big,now);
             if (rejected || rejected.error().code!=EndpointError::invalid_packet || pair.a->status().queued_packets) return false;
-            if (!pair.a->enqueue(packet,now)) return false;
+            if (!wg_test::enqueue(*pair.a, packet,now)) return false;
             auto output=pair.a->poll(now);
             if (!output || !output->datagram || output->datagram->bytes.size()!=endpoint_max_outer_payload || !pair.a->complete_send(output->datagram->serial,true,now)) return false;
             auto received=pair.b->receive(output->datagram->bytes,outer(true),true,now);
@@ -134,7 +133,7 @@ namespace {
         if (!send(*pair.a,*pair.b,true,false,start+10ms) || !send(*pair.b,*pair.a,false,true,start+11ms)) return false;
         // Keep a valid old-generation packet unobserved until after rekey.
         auto old=inner(true,true,9);
-        if (!pair.a->enqueue(old,start+12ms)) return false;
+        if (!wg_test::enqueue(*pair.a, old,start+12ms)) return false;
         auto held=pair.a->poll(start+12ms);
         if (!held || !held->datagram || !pair.a->complete_send(held->datagram->serial,true,start+12ms)) return false;
         Exchange second;
@@ -155,7 +154,7 @@ namespace {
         auto bad=pair.b->receive(forged,outer(true,11),true,start+30s+9ms);
         if (bad || pair.b->status().peer!=outer(true,9)) return false;
         // Unknown indexes and disallowed outer sources do not roam the peer.
-        forged=confirm->datagram->bytes; store_le32(std::span(forged).subspan<4,4>(),123456);
+        forged=confirm->datagram->bytes; store_integer<std::endian::little, std::uint32_t>(std::span(forged).subspan<4,4>(),123456);
         if (pair.b->receive(forged,outer(true,12),true,start+30s+10ms) || pair.b->receive(second.initiation.bytes,outer(true,13),false,start+30s+11ms) || pair.b->status().peer!=outer(true,9)) return false;
         auto expired=pair.b->receive(held->datagram->bytes,outer(true,14),true,start+180s+3ms);
         if (expired || pair.b->status().previous || pair.b->status().indexes!=1 || pair.b->status().peer!=outer(true,9)) return false;
@@ -168,34 +167,98 @@ namespace {
         auto identity=key(0); auto remote=public_key(32);
         auto client=Handshake::create(identity,remote); if (!client) return false;
         auto stamp=make_timestamp(1,0); if (!stamp) return false;
-        auto hello=client->initiate(111,*stamp,key(64)); if (!hello) return false;
+        auto hello=client->initiate(111,*stamp,key(64));
+        if (!hello || !detail::add_mac1(*hello, remote)) return false;
         auto accepted=pair.b->receive(*hello,outer(true),true,start);
         if (!accepted || !accepted->handshake) return false;
         auto reply=pair.b->respond(*accepted->handshake,0,key(96),start+1ms);
         if (!reply || !pair.b->complete_send(reply->serial,true,start+1ms) || !client->consume_response(reply->bytes)) return false;
         auto session=client->finish(start+2ms); if (!session) return false;
         auto invalid=inner(true,false); invalid[3]=255;
-        auto wire=session->seal(invalid,start+3ms); if (!wire) return false;
+        auto wire=wg_test::seal(*session, invalid,start+3ms); if (!wire) return false;
         auto rejected=pair.b->receive(*wire,outer(true,1),true,start+3ms);
         if (rejected || rejected.error().code!=EndpointError::invalid_packet || pair.b->status().peer!=outer(true) || pair.b->status().current || !pair.b->status().pending) return false;
         auto spoofed=inner(true,false); spoofed[15]=99;
-        wire=session->seal(spoofed,start+4ms); if (!wire) return false;
+        wire=wg_test::seal(*session, spoofed,start+4ms); if (!wire) return false;
         rejected=pair.b->receive(*wire,outer(true,2),true,start+4ms);
         if (rejected || rejected.error().code!=EndpointError::disallowed_source || pair.b->status().peer!=outer(true) || pair.b->status().current) return false;
         // Even a rejected inner packet consumes its authenticated replay bit.
         auto replay=pair.b->receive(*wire,outer(true,3),true,start+5ms);
         if (replay || replay.error().protocol!=Error::replay || pair.b->status().peer!=outer(true)) return false;
-        wire=session->seal({},start+6ms); if (!wire) return false;
+        wire=wg_test::seal(*session, {},start+6ms); if (!wire) return false;
         auto confirmed=pair.b->receive(*wire,outer(true,4),true,start+6ms);
         if (!confirmed || !confirmed->key_confirmed || !confirmed->keepalive || pair.b->status().current!=0 || pair.b->status().pending || pair.b->status().peer!=outer(true,4)) return false;
         // Outbound routing checks destination; receive routing checks source.
         Pair both; Exchange complete;
         if (!exchange(both,start,complete)) return false;
-        if (!both.a->enqueue(spoofed,start+10ms)) return false;
+        if (!wg_test::enqueue(*both.a, spoofed,start+10ms)) return false;
         auto output=both.a->poll(start+10ms);
         if (!output || !output->datagram || !both.a->complete_send(output->datagram->serial,true,start+10ms)) return false;
         rejected=both.b->receive(output->datagram->bytes,outer(true,5),true,start+11ms);
         return !rejected && rejected.error().code==EndpointError::disallowed_source && both.b->status().peer==outer(true);
+    }
+    // No clock advance to the 5s retry or 15s pending timeout is allowed.
+    auto crossed_initiations(bool relay,bool data_first,bool deferred_response) -> bool {
+        auto a=config(true),b=config(false);
+        if (relay) { a.peer.reset(); b.peer.reset(); a.relay_only=b.relay_only=true; }
+        Pair pair(std::move(a),std::move(b));
+        if (!pair.a || !pair.b) return false;
+        routing::RouteTable<2,2> routes;
+        routing::PeerHandle aa{0,1},bb{1,1};
+        if (!routes.activate(aa) || !routes.activate(bb) ||
+            !routes.assign(aa,prefix(true,false)) || !routes.assign(bb,prefix(false,false))) return false;
+        auto now=Clock::time_point(10s);
+        auto receive=[&](bool from_a,EndpointDatagram const& dg) {
+            auto& target=from_a ? *pair.b : *pair.a;
+            auto policy=routes.view(from_a ? aa : bb);
+            now+=1ms;
+            return relay ? target.receive_relay(dg.bytes,now,policy)
+                         : target.receive(dg.bytes,outer(from_a),true,now,false,policy);
+        };
+        auto initiate=[&](Endpoint& ep,bool from_a) -> std::optional<EndpointDatagram> {
+            if (!wg_test::enqueue(ep, inner(from_a,false),now)) return {};
+            auto poll=ep.poll(now);
+            auto stamp=make_timestamp(1,0);
+            if (!poll || !poll->handshake || !stamp) return {};
+            auto dg=ep.initiate(*poll->handshake,7,key(from_a ? 64 : 96),*stamp,0ms,now);
+            if (!dg || !ep.complete_send(dg->serial,true,now)) return {};
+            return std::move(*dg);
+        };
+        auto first=initiate(*pair.a,true),second=initiate(*pair.b,false);
+        if (!first || !second) return false;
+        auto inbound_b=receive(true,*first);
+        auto inbound_a=receive(false,*second);
+        if (!inbound_a || !inbound_b || !inbound_a->handshake || !inbound_b->handshake ||
+            pair.a->status().handshake!=7 || pair.b->status().handshake!=7) return false;
+        auto reply_b=pair.b->respond(*inbound_b->handshake,8,key(128),now);
+        if (!reply_b || !pair.b->complete_send(reply_b->serial,true,now)) return false;
+        if (deferred_response && !receive(false,*reply_b)) return false;
+        auto next=pair.a->poll(now);
+        if (!next || !next->handshake || next->handshake->reason!=HandshakeReason::response) return false;
+        auto reply_a=pair.a->respond(*next->handshake,8,key(160),now);
+        if (!reply_a || !pair.a->complete_send(reply_a->serial,true,now)) return false;
+        if (!deferred_response && !receive(false,*reply_b)) return false;
+        if (!data_first && !receive(true,*reply_a)) return false;
+        auto deliver=[&](Endpoint& ep,bool from_a) {
+            auto poll=ep.poll(now);
+            if (!poll || !poll->datagram || poll->datagram->kind!=OutboundKind::data ||
+                !ep.complete_send(poll->datagram->serial,true,now)) return false;
+            auto received=receive(from_a,*poll->datagram);
+            return received && received->packet==inner(from_a,false);
+        };
+        if (!deliver(*pair.a,true)) return false;
+        if (data_first) {
+            auto late=receive(true,*reply_a);
+            if (late || late.error().code!=EndpointError::stale_attempt ||
+                pair.b->status().indexes!=1 || pair.b->status().current!=8) return false;
+        } else if (pair.b->status().current!=7 || pair.b->status().previous!=8) return false;
+        if (!deliver(*pair.b,false)) return false;
+        for (auto* ep:{&*pair.a,&*pair.b}) {
+            if (ep->status().handshake || ep->status().queued_packets || ep->status().queued_bytes) return false;
+            ep->close();
+            if (ep->status().indexes) return false;
+        }
+        return true;
     }
     auto stale_attempts_and_indexes() -> bool {
         Pair pair; auto start=Clock::time_point(10s);
@@ -233,7 +296,7 @@ namespace {
     auto queue_retry_and_stop() -> bool {
         auto limited=config(true); limited.queue_packets=2;
         auto endpoint=Endpoint::create(key(0),limited); auto now=Clock::time_point(10s);
-        if (!endpoint || !endpoint->enqueue(inner(true,false),now) || !endpoint->enqueue(inner(true,true),now) || endpoint->enqueue(inner(true,false),now)) return false;
+        if (!endpoint || !wg_test::enqueue(*endpoint, inner(true,false),now) || !wg_test::enqueue(*endpoint, inner(true,true),now) || wg_test::enqueue(*endpoint, inner(true,false),now)) return false;
         auto request=endpoint->poll(now); auto stamp=make_timestamp(1,0);
         if (!request || !request->handshake || !stamp) return false;
         auto wire=endpoint->initiate(*request->handshake,7,key(64),*stamp,333ms,now);
@@ -244,7 +307,7 @@ namespace {
         auto gave_up=endpoint->poll(now+90s);
         if (!gave_up || !gave_up->gave_up || gave_up->handshake || endpoint->status().queued_packets || endpoint->status().queued_bytes || endpoint->status().indexes) return false;
         auto idle=endpoint->poll(now+91s); if (!idle || idle->gave_up || idle->handshake) return false;
-        if (!endpoint->enqueue(inner(true,false),now+92s)) return false;
+        if (!wg_test::enqueue(*endpoint, inner(true,false),now+92s)) return false;
         auto resumed=endpoint->poll(now+92s); if (!resumed || !resumed->handshake || resumed->handshake->ticket<=retry->handshake->ticket) return false;
         auto reversed=endpoint->poll(now+91s); if (reversed || reversed.error().code!=EndpointError::clock || endpoint->status().queued_packets!=1) return false;
         endpoint->close();
@@ -253,20 +316,20 @@ namespace {
         if (stopped || stopped.error().code!=EndpointError::closed) return false;
         auto bytes=config(true); bytes.mtu=68; bytes.queue_bytes=68;
         auto byte_limited=Endpoint::create(key(0),std::move(bytes));
-        if (!byte_limited || !byte_limited->enqueue(inner(true,false,1,48),now) || byte_limited->enqueue(inner(true,false,2),now) || byte_limited->status().queued_bytes!=68) return false;
+        if (!byte_limited || !wg_test::enqueue(*byte_limited, inner(true,false,1,48),now) || wg_test::enqueue(*byte_limited, inner(true,false,2),now) || byte_limited->status().queued_bytes!=68) return false;
         // Fresh traffic must not extend an existing 90s retry window.
         auto continuous=Endpoint::create(key(0),config(true));
-        if (!continuous || !continuous->enqueue(inner(true,false),now)) return false;
+        if (!continuous || !wg_test::enqueue(*continuous, inner(true,false),now)) return false;
         auto first=continuous->poll(now); if (!first || !first->handshake) return false;
         for (unsigned step=1;step<9;++step) {
             auto at=now+std::chrono::seconds(step*10);
-            if (!continuous->enqueue(inner(true,false,step),at)) return false;
+            if (!wg_test::enqueue(*continuous, inner(true,false,step),at)) return false;
             auto retrying=continuous->poll(at);
             if (!retrying || !retrying->handshake || retrying->gave_up) return false;
         }
         auto abandoned=continuous->poll(now+90s);
         if (!abandoned || !abandoned->gave_up || abandoned->handshake || continuous->status().queued_packets || continuous->status().queued_bytes) return false;
-        if (!continuous->enqueue(inner(true,false),now+91s)) return false;
+        if (!wg_test::enqueue(*continuous, inner(true,false),now+91s)) return false;
         auto restarted=continuous->poll(now+91s);
         return restarted && restarted->handshake && restarted->handshake->ticket>first->handshake->ticket;
     }
@@ -290,7 +353,7 @@ namespace {
         Pair idle_pair; Exchange idle_setup;
         if (!exchange(idle_pair,start,idle_setup)) return false;
         auto old=idle_pair.a->poll(start+120s+3ms);
-        if (!old || old->handshake || old->datagram || !idle_pair.a->enqueue(inner(true,false),start+120s+3ms)) return false;
+        if (!old || old->handshake || old->datagram || !wg_test::enqueue(*idle_pair.a, inner(true,false),start+120s+3ms)) return false;
         auto rekey=idle_pair.a->poll(start+120s+3ms);
         if (!rekey || !rekey->handshake || rekey->handshake->reason!=HandshakeReason::rekey || idle_pair.a->status().queued_packets!=1) return false;
         Pair received; Exchange received_setup;
@@ -304,14 +367,31 @@ namespace {
         due=persistent.a->poll(start+5003ms);
         if (!due || !due->datagram || due->datagram->kind!=OutboundKind::keepalive) return false;
         Pair pending; Exchange pending_setup;
-        if (!exchange(pending,start,pending_setup,1,false) || !pending.b->enqueue(inner(false,false),start+4ms)) return false;
+        if (!exchange(pending,start,pending_setup,1,false) || !wg_test::enqueue(*pending.b, inner(false,false),start+4ms)) return false;
         early=pending.b->poll(start+14999ms); if (!early || early->handshake || early->datagram) return false;
         auto lost_confirmation=pending.b->poll(start+15s+2ms);
-        return lost_confirmation && lost_confirmation->handshake && !pending.b->status().pending && !pending.b->status().indexes;
+        if (!lost_confirmation || !lost_confirmation->handshake || !pending.b->status().pending ||
+            pending.b->status().indexes!=1) return false;
+        auto stamp=make_timestamp(2,0);
+        if (!stamp) return false;
+        auto retry=pending.b->initiate(*lost_confirmation->handshake,8,key(128),*stamp,0ms,start+15s+3ms);
+        if (!retry || pending.b->status().indexes!=2) return false;
+        // A late confirmation cancels the unsent retry, including its index.
+        auto confirmation=pending.a->poll(start+15s+4ms);
+        if (!confirmation || !confirmation->datagram ||
+            !pending.a->complete_send(confirmation->datagram->serial,true,start+15s+4ms)) return false;
+        auto accepted=pending.b->receive(confirmation->datagram->bytes,outer(true),true,start+15s+5ms);
+        return accepted && accepted->key_confirmed && !pending.b->output_valid(retry->serial) &&
+            pending.b->status().current==7 && pending.b->status().indexes==1;
     }
 }
 
 auto main() -> int {
+    for (bool relay:{false,true}) for (bool data_first:{false,true}) for (bool deferred:{false,true})
+        if (!crossed_initiations(relay,data_first,deferred)) {
+            std::println("endpoint crossed initiations failed (relay={}, data first={}, deferred={})",relay,data_first,deferred);
+            return 8;
+        }
     if (!configuration_and_ip()) { std::println("endpoint configuration/IP checks failed"); return 1; }
     if (!maximum_mtu()) { std::println("endpoint maximum UDP MTU checks failed"); return 7; }
     if (!generation_and_roaming()) { std::println("endpoint generations/roaming checks failed"); return 2; }

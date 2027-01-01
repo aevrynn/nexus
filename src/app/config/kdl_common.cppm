@@ -9,8 +9,23 @@ export namespace config::kdl {
     inline constexpr auto valid_quic_cc(std::string_view name) noexcept -> bool {
         return name == "cubic" || name == "reno" || name == "bbr";
     }
-    [[gnu::cold, gnu::noinline]] auto error(char const* text) -> std::unexpected<std::string>;
+    // Literal diagnostics construct the final expected in place. Share the cold
+    // constructor per result type, regardless of literal length or call site.
+    struct LiteralError {
+        char const* text;
+        template<class T>
+        [[gnu::cold, gnu::noinline, clang::minsize]] operator std::expected<T, std::string>() const {
+            return std::expected<T, std::string>(std::unexpect, text);
+        }
+    };
+    inline auto error(char const* text) noexcept -> LiteralError { return {text}; }
     [[gnu::cold, gnu::noinline]] auto error(std::string text) -> std::unexpected<std::string>;
+    [[gnu::cold, gnu::noinline]] auto error(std::string_view first, std::string_view second)
+        -> std::unexpected<std::string>;
+    [[gnu::cold, gnu::noinline]] auto error(std::string_view first, std::string_view second, std::string_view third)
+        -> std::unexpected<std::string>;
+    [[gnu::cold, gnu::noinline]] auto error(std::initializer_list<std::string_view> parts)
+        -> std::unexpected<std::string>;
     auto string(Value const& value) -> std::string const*;
     // Share KDL validation across protocol parsers even under Full LTO.
     [[gnu::noinline]] auto argument(Node const& node) -> std::string const*;
@@ -72,6 +87,28 @@ export namespace config::kdl {
     [[gnu::noinline]] auto integer(Node const& node) -> std::optional<std::uint64_t>;
     [[gnu::noinline]] auto boolean(Node const& node) -> std::optional<bool>;
     auto read_document(std::string_view input, std::size_t limit = 0) -> std::expected<glaze::KdlDocument, std::string>;
+    constexpr auto plugin_file_field(std::string_view name) noexcept -> bool { return name.ends_with("-file"); }
+    // Keep an immutable option subtree separate from its owning configuration.
+    // The projected fields can be shared by copies of a candidate generation.
+    class OptionBlock {
+        struct Data;
+        std::shared_ptr<Data const> data_;
+    public:
+        struct Layout {
+            std::size_t nodes{}, arguments{}, properties{};
+            bool too_deep{};
+        };
+        OptionBlock() = default;
+        OptionBlock(glaze::KdlDocument nodes);
+        [[nodiscard]] static auto parse(std::string_view input) -> std::expected<OptionBlock, std::string>;
+        [[nodiscard]] explicit operator bool() const noexcept { return bool(data_); }
+        [[nodiscard]] auto nodes() const noexcept -> std::span<Node const>;
+        [[nodiscard]] auto layout() const noexcept -> Layout;
+        [[nodiscard]] auto files() const noexcept -> std::span<std::string_view const>;
+        [[nodiscard]] auto encode() const -> std::expected<std::string, std::string>;
+        [[nodiscard]] auto operator==(OptionBlock const&) const noexcept -> bool;
+    };
+    auto plugin_files(OptionBlock const& input, std::vector<std::string_view>& files) -> std::expected<void, std::string>;
     auto parse_certificate_sha256(Node const& field, std::vector<std::array<std::uint8_t, 32>>& out)
         -> std::expected<void, std::string>;
     auto parse_alpn_list(Node const& node, std::vector<std::string>& out) -> std::expected<void, std::string>;

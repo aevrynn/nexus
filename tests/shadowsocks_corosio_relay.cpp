@@ -1,17 +1,17 @@
 import std;
-import shadowsocks.key;
-import shadowsocks.chunk;
-import shadowsocks.frame;
-import shadowsocks.response;
-import shadowsocks.corosio_client;
-import shadowsocks.corosio_relay;
 import net.stream_relay;
+import net.socket_stream;
+import net.datagram_frame;
+import relay.plugin;
+import relay.module_loader;
 import capy;
 import corosio;
-namespace io = ::corosio; namespace s=shadowsocks;
+#include "support/shadowsocks_stream.hpp"
+
+namespace {
+namespace io = ::corosio;
 using namespace std::chrono_literals;
-using Socket=io::local_stream_socket;
-using Relay=s::detail::DuplexRelay<Socket,Socket>;
+using namespace ss_test;
 struct Result { bool done=false,ok=false; std::vector<std::uint8_t> bytes; };
 struct FramedTransport {
     Socket& socket; bool fail_close=false; unsigned closes=0,cancels=0;
@@ -32,23 +32,32 @@ struct FramedTransport {
     auto close_output() -> capy::task<bool> { ++closes; co_return !fail_close && !socket.shutdown(io::shutdown_send); }
     auto cancel() noexcept -> void { ++cancels; socket.cancel(); }
 };
-auto close_relay(auto& relay,Result& result) -> capy::task<> {
-    result.ok=co_await relay.close_output(); result.done=true;
+auto run_task(capy::task<bool> task, Result& result) -> capy::task<> {
+    result.ok = co_await std::move(task);
+    result.done = true;
 }
-auto async_close(bool uring,bool fail) -> int {
-    auto context=io::make_io_context(uring);
-    Socket local(context),remote(context),peer(context);
-    if (io::connect_pair(remote,peer)) return 1;
-    std::array<std::uint8_t,16> psk{},salt{};
-    auto key=s::SessionKey::derive(psk,salt); if (!key) return 2;
-    auto cipher=s::ChunkCipher::create(std::move(*key),true); if (!cipher) return 3;
-    s::detail::StartedRequest started{s::KeyBytes(salt.begin(),salt.end()),std::move(*cipher)};
-    FramedTransport transport{remote,fail}; net::ByteStreamAdapter stream(transport);
-    s::detail::DuplexRelay relay(local,stream,psk,std::move(started)); Result result;
-    capy::run_async(context.get_executor())(close_relay(relay,result)); context.run_for(1s);
-    if (!result.done || result.ok==fail || transport.closes!=1 || transport.cancels!=(fail ? 1u : 0u)) return 4;
-    return 0;
+
+auto async_close(bool uring, bool fail) -> int {
+    auto context = io::make_io_context(uring);
+    Socket remote(context), peer(context);
+    if (io::connect_pair(remote, peer)) return 1;
+    FramedTransport transport{remote, fail};
+    net::ByteStreamAdapter stream(transport);
+    net::SocketByteStream carrier(stream);
+    Pair pair(carrier, peer);
+    if (!pair.establish(context)) return 2;
+    Result result;
+    context.restart();
+    capy::run_async(context.get_executor())(run_task(pair.client.close_output(), result));
+    context.run_for(1s);
+    if (!result.done || result.ok == fail || transport.closes != 1 || transport.cancels != (fail ? 1u : 0u)) return 3;
+    Result again;
+    context.restart();
+    capy::run_async(context.get_executor())(run_task(pair.client.close_output(), again));
+    context.run_for(1s);
+    return again.done && !again.ok && transport.closes == 1 ? 0 : 4;
 }
+
 auto write_close(Socket& socket,std::span<std::uint8_t const> bytes,Result& result) -> capy::task<> {
     while (!bytes.empty()) {
         auto [error,n]=co_await socket.write_some(capy::const_buffer(bytes.data(),bytes.size()));
@@ -66,81 +75,70 @@ auto read_all(Socket& socket,Result& result) -> capy::task<> {
     }
     result.done=true;
 }
-auto upload(auto& relay,Result& result) -> capy::task<> { result.ok=co_await relay.upload(); result.done=true; }
-auto download(auto& relay,Result& result) -> capy::task<> { result.ok=co_await relay.download(); result.done=true; }
-auto framed_exchange(bool uring) -> int {
-    auto context=io::make_io_context(uring);
-    Socket client(context),local(context),remote(context),peer(context);
-    if (io::connect_pair(client,local) || io::connect_pair(remote,peer)) return 1;
-    std::array<std::uint8_t,16> psk{},request_salt{},response_salt{}; request_salt[0]=1; response_salt[0]=2;
-    auto key=s::SessionKey::derive(psk,request_salt); auto cipher=s::ChunkCipher::create(std::move(*key),true);
-    auto receive_key=s::SessionKey::derive(psk,request_salt); auto receive_cipher=s::ChunkCipher::create(std::move(*receive_key),false);
-    auto wall=std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    std::array<std::uint8_t,5> hello{'h','e','l','l','o'},world{'w','o','r','l','d'};
-    auto response=s::encode_response(psk,response_salt,request_salt,wall,world); if (!response) return 2;
-    s::detail::StartedRequest started{s::KeyBytes(request_salt.begin(),request_salt.end()),std::move(*cipher)};
-    FramedTransport transport{remote}; net::ByteStreamAdapter stream(transport);
-    s::detail::DuplexRelay relay(local,stream,psk,std::move(started));
-    Result local_send,peer_send,local_read,peer_read,up,down; auto ex=context.get_executor();
-    capy::run_async(ex)(write_close(client,hello,local_send)); capy::run_async(ex)(write_close(peer,response->wire,peer_send));
-    capy::run_async(ex)(upload(relay,up)); capy::run_async(ex)(download(relay,down));
-    capy::run_async(ex)(read_all(client,local_read)); capy::run_async(ex)(read_all(peer,peer_read)); context.run_for(3s);
-    if (!local_send.done || !peer_send.done || !local_read.done || !peer_read.done || !up.done || !down.done ||
-        !local_send.ok || !peer_send.ok || !local_read.ok || !peer_read.ok || !up.ok || !down.ok || transport.closes!=1) {
-        std::cerr << "framed relay: sent=" << local_send.done << local_send.ok << peer_send.done << peer_send.ok
-                  << " read=" << local_read.done << local_read.ok << peer_read.done << peer_read.ok
-                  << " relay=" << up.done << up.ok << down.done << down.ok
-                  << " closes=" << transport.closes << " cancels=" << transport.cancels << '\n';
-        return 3;
+auto respond(Stream& server, std::span<std::uint8_t const> bytes, Result& result) -> capy::task<> {
+    if (co_await server.send(bytes)) result.ok = co_await server.close_output();
+    result.done = true;
+}
+
+auto collect(Stream& server, Result& result) -> capy::task<> {
+    std::array<std::uint8_t, 512> bytes;
+    for (;;) {
+        auto read = co_await server.read(bytes);
+        if (!read) break;
+        if (!*read) { result.ok = true; break; }
+        result.bytes.insert(result.bytes.end(), bytes.begin(), bytes.begin() + *read);
     }
-    if (!std::ranges::equal(local_read.bytes,world)) return 4;
-    s::FrameDecoder decoder(std::move(*receive_cipher)); auto step=decoder.feed(peer_read.bytes);
-    if (!step || !step->payload || !std::ranges::equal(*step->payload,hello) || !decoder.finish()) return 5;
-    return 0;
+    result.done = true;
 }
-auto run(bool use_uring) -> int {
-    auto context=io::make_io_context(use_uring);
-    Socket client(context),local(context),remote(context),peer(context);
-    if (io::connect_pair(client,local) || io::connect_pair(remote,peer)) return 1;
-    std::array<std::uint8_t,16> psk{},request_salt{},response_salt{}; request_salt[0]=1; response_salt[0]=2;
-    auto key=s::SessionKey::derive(psk,request_salt); auto send_cipher=s::ChunkCipher::create(std::move(*key),true);
-    auto receive_key=s::SessionKey::derive(psk,request_salt); auto receive_cipher=s::ChunkCipher::create(std::move(*receive_key),false);
-    auto wall=std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    std::array<std::uint8_t,5> hello{'h','e','l','l','o'},world{'w','o','r','l','d'};
-    auto response=s::encode_response(psk,response_salt,request_salt,wall,world); if (!response) return 2;
-    s::detail::StartedRequest started{s::KeyBytes(request_salt.begin(),request_salt.end()),std::move(*send_cipher)};
-    Relay relay(local,remote,psk,std::move(started));
-    Result local_send,peer_send,local_read,peer_read,up,down; auto ex=context.get_executor();
-    capy::run_async(ex)(write_close(client,hello,local_send)); capy::run_async(ex)(write_close(peer,response->wire,peer_send));
-    capy::run_async(ex)(upload(relay,up)); capy::run_async(ex)(download(relay,down));
-    capy::run_async(ex)(read_all(client,local_read)); capy::run_async(ex)(read_all(peer,peer_read));
+
+auto exchange(bool uring, bool framed, bool cancel) -> int {
+    auto context = io::make_io_context(uring);
+    Socket client(context), local(context), remote(context), peer(context);
+    if (io::connect_pair(client, local) || io::connect_pair(remote, peer)) return 1;
+    FramedTransport transport{remote};
+    net::ByteStreamAdapter stream(transport);
+    net::SocketByteStream raw(remote);
+    net::SocketByteStream wrapped(stream);
+    auto carrier = framed ? relay::plugin::StreamIo(wrapped) : relay::plugin::StreamIo(raw);
+    Pair pair(carrier, peer);
+    if (!pair.establish(context)) return 2;
+    net::ByteRelayAdapter relay{local, pair.client, []{}, true, net::stream_relay::Delivery{}};
+    Result local_send, peer_send, local_read, peer_read, up, down;
+    std::array<std::uint8_t,5> hello{'h','e','l','l','o'}, world{'w','o','r','l','d'};
+    auto ex = context.get_executor();
+    context.restart();
+    capy::run_async(ex)(run_task(net::stream_relay::upload(relay), up));
+    capy::run_async(ex)(run_task(net::stream_relay::download(relay), down));
+    if (cancel) {
+        context.run_for(30ms);
+        if (up.done || down.done) return 3;
+        relay.cancel();
+        context.restart();
+        context.run_for(1s);
+        if (!up.done || !down.done || up.ok || down.ok || !context.stopped()) return 4;
+        return 0;
+    }
+    capy::run_async(ex)(write_close(client, hello, local_send));
+    capy::run_async(ex)(respond(pair.server, world, peer_send));
+    capy::run_async(ex)(read_all(client, local_read));
+    capy::run_async(ex)(collect(pair.server, peer_read));
     context.run_for(3s);
-    if (!local_send.done || !peer_send.done || !local_read.done || !peer_read.done || !up.done || !down.done ||
-        !local_send.ok || !peer_send.ok || !local_read.ok || !peer_read.ok || !up.ok || !down.ok) return 3;
-    if (!std::ranges::equal(local_read.bytes,world)) return 4;
-    s::FrameDecoder decoder(std::move(*receive_cipher)); auto step=decoder.feed(peer_read.bytes);
-    if (!step || !step->payload || !std::ranges::equal(*step->payload,hello) || !decoder.finish()) return 5;
-    client.close(); local.close(); remote.close(); peer.close(); context.restart(); context.run_for(1s);
-    Socket client2(context),local2(context),remote2(context),peer2(context);
-    if (io::connect_pair(client2,local2) || io::connect_pair(remote2,peer2)) return 6;
-    auto key2=s::SessionKey::derive(psk,request_salt); auto cipher2=s::ChunkCipher::create(std::move(*key2),true);
-    s::detail::StartedRequest started2{s::KeyBytes(request_salt.begin(),request_salt.end()),std::move(*cipher2)};
-    Relay relay2(local2,remote2,psk,std::move(started2)); Result pending_up,pending_down;
-    context.restart(); capy::run_async(ex)(upload(relay2,pending_up)); capy::run_async(ex)(download(relay2,pending_down)); context.run_for(30ms);
-    if (pending_up.done || pending_down.done) return 7;
-    relay2.cancel(); context.restart(); context.run_for(1s);
-    if (!pending_up.done || !pending_down.done || pending_up.ok || pending_down.ok || !context.stopped()) return 8;
-    client2.close(); local2.close(); remote2.close(); peer2.close(); context.restart(); context.run_for(1s);
+    for (auto const* result : {&local_send, &peer_send, &local_read, &peer_read, &up, &down})
+        if (!result->done || !result->ok) return 5;
+    if (!std::ranges::equal(local_read.bytes, world) || !std::ranges::equal(peer_read.bytes, hello)) return 6;
+    if (framed && (transport.closes != 1 || transport.cancels)) return 7;
     return 0;
 }
+}
+
 int main() {
-    if (auto result=run(false)) return result;
-    if (auto result=async_close(false,false)) return 10+result;
-    if (auto result=async_close(false,true)) return 20+result;
-    if (auto result=framed_exchange(false)) return 50+result;
-    if (io::has_uring) if (auto result=run(true)) return result;
-    if (io::has_uring) if (auto result=async_close(true,false)) return 30+result;
-    if (io::has_uring) if (auto result=async_close(true,true)) return 40+result;
-    if (io::has_uring) if (auto result=framed_exchange(true)) return 60+result;
-    std::cout << "Shadowsocks 2022 Corosio duplex relay and cancellation passed\n";
+    for (bool uring : {false, true}) {
+        if (uring && !corosio::has_uring) continue;
+        for (bool fail : {false, true})
+            if (auto result = async_close(uring, fail)) return (fail ? 20 : 10) + result;
+        for (bool framed : {false, true})
+            for (bool cancel : {false, true})
+                if (auto result = exchange(uring, framed, cancel)) return (framed ? 50 : 30) + (cancel ? 10 : 0) + result;
+    }
+    std::println("Shadowsocks 2022 Corosio duplex relay and cancellation passed");
 }

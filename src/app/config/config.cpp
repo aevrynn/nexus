@@ -3,6 +3,7 @@ import std;
 import logging.options;
 import glaze;
 import config.kdl_common;
+import containers.flat_hash_set;
 import config.rule_set_parse;
 import http.header;
 import http.connect;
@@ -33,21 +34,20 @@ namespace config {
 
 
     auto parse_logging(g::KdlNode const&) -> std::expected<logging::Config,std::string>;
-    auto parse_services_node(g::KdlNode const&, ServicesConfig&) -> std::expected<void, std::string>;
+    auto parse_services_node(g::KdlNode&, ServicesConfig&) -> std::expected<void, std::string>;
     auto parse_certificate_providers_node(kdl::Node const&, std::vector<CertificateProviderConfig>&) -> std::expected<void, std::string>;
     auto logging_paths(g::KdlDocument const&) -> std::vector<std::string>;
     auto dns_ipv4(std::string_view) -> std::optional<std::array<std::uint8_t,4>>;
     auto dns_hostname(std::string_view) -> bool;
-    auto parse_dns(g::KdlNode const&) -> std::expected<DnsRouting,std::string>;
+    auto parse_dns(g::KdlNode const&, DnsRouting&) -> std::expected<void, std::string>;
     auto apply_routing_defaults(Config&) -> std::expected<void,std::string>;
-    auto tun_endpoints_overlap(std::optional<TunInbound> const&,std::optional<TunInbound> const&) noexcept -> bool;
+    auto validate_listeners(Config const&, bool native_udp) -> std::expected<void, std::string>;
     auto configure_tun_network(Config&) -> std::expected<void,std::string>;
-    auto validate_tun_rule_set_refs(Config const&,std::span<std::string const>,bool,std::span<std::string const>) -> std::expected<void,std::string>;
-    auto parse_physical_outbound(kdl::Node const&, std::string const&, std::string_view, Config&,
+    auto parse_physical_outbound(kdl::Node&, std::string const&, std::string_view, Config&,
                                  std::optional<std::string>&, std::optional<std::string>&)
         -> std::expected<bool, std::string>;
     auto bind_endpoint_references(g::KdlDocument const&, Config&) -> std::expected<void, std::string>;
-    auto append_endpoint(g::KdlNode const&, std::vector<NamedEndpoint>&) -> std::expected<void, std::string>;
+    auto append_endpoint(g::KdlNode&, std::vector<NamedEndpoint>&) -> std::expected<void, std::string>;
     auto validate_outbounds(Config&, std::span<std::uint8_t const>) -> std::expected<void, std::string>;
     auto bind_indexed_dependencies(Config&, std::string_view, std::optional<std::string> const&)
         -> std::expected<void, std::string>;
@@ -68,20 +68,41 @@ namespace config {
     auto parse_process_option(kdl::Node const&, Config&) -> std::expected<void, std::string>;
     auto parse_workers_node(kdl::Node const&, Config&, bool&) -> std::expected<void, std::string>;
     auto normalized_reload_identities(g::KdlDocument&) -> std::expected<ReloadIdentities, std::string>;
-    auto parse_kdl(std::string_view input, ReloadIdentities* identities) -> std::expected<Config, std::string> {
+    [[gnu::cold, clang::minsize]] static auto bind_ordered_resolve_servers(Config& result) -> std::expected<void, std::string> {
+        if (!result.ordered_tcp) return {};
+        for (auto& rule : result.ordered_tcp->rules) {
+            if (!rule.extra.resolve_server_name) continue;
+            if (!result.dns) return error("resolve server requires dns configuration");
+            auto it = std::ranges::find(result.dns->servers, *rule.extra.resolve_server_name, [](auto const& x) noexcept -> auto const& { return x.name; });
+            if (it == result.dns->servers.end())
+                return error("resolve DNS server not found: ", *rule.extra.resolve_server_name);
+            rule.extra.resolve_server = static_cast<std::size_t>(it - result.dns->servers.begin());
+        }
+        return {};
+    }
+
+    [[gnu::cold, clang::minsize, gnu::noinline]]
+    static auto assemble_config(std::string_view input, ReloadIdentities* identities, Config& result)
+        -> std::expected<void, std::string> {
         auto document = kdl::read_document(input);
-        if (!document) return std::unexpected(document.error());
-        Config result; result.host_parallelism = detect_host_parallelism();
-        if (auto norm=normalize_groups(*document,false,&result.outbound_display_names); !norm) return std::unexpected(norm.error());
+        if (!document) return std::unexpected(std::move(document.error()));
+        // Group normalization resolves aliases and discards even unused
+        // declarations. Record their origin before that information is lost.
+        result.declares_libraries = std::ranges::contains(*document, "libraries", &Node::name);
+        result.host_parallelism = detect_host_parallelism();
+        if (auto norm=normalize_groups(*document,false,&result.outbound_display_names); !norm) return norm;
         if (identities) {
             auto ids = normalized_reload_identities(*document);
             if (!ids) return std::unexpected(std::move(ids.error()));
             *identities = std::move(*ids);
         }
-        bool inbound_seen = false, workers_seen = false, dns_seen = false;
+        bool workers_seen = false;
         std::optional<std::string> direct, block;
         std::optional<Route> route;
-        std::vector<Node*> nodes;
+        // Keep one span per block. Validate their shape before parsing so
+        // diagnostics retain document order without allocating per-child pointers.
+        std::vector<std::span<Node>> blocks;
+        blocks.reserve(document->size());
         bool inbounds_block=false, outbounds_block=false, endpoints_block=false;
         bool has_log = false;
         for (auto& node : *document) {
@@ -89,71 +110,94 @@ namespace config {
                 auto& seen = node.name=="inbounds" ? inbounds_block : node.name=="outbounds" ? outbounds_block : endpoints_block;
                 auto expected = node.name=="inbounds" ? "inbound" : node.name=="outbounds" ? "outbound" : "endpoint";
                 if (seen || node.tag || !node.arguments.empty() || !node.properties.empty())
-                    return error("invalid or duplicate " + node.name + " block");
+                    return error("invalid or duplicate ", node.name, " block");
                 seen=true;
-                for (auto& child : node.children) {
-                    if (child.name!=expected) return error("invalid child in " + node.name);
-                    nodes.push_back(&child);
-                }
+                for (auto const& child : node.children)
+                    if (child.name != expected) return error("invalid child in ", node.name);
+                blocks.emplace_back(node.children);
             } else if (node.name=="inbound" || node.name=="outbound" || node.name=="endpoint") {
-                return error("top-level " + node.name + " is removed; wrap in " + node.name + "s { ... }");
+                return error({"top-level ", node.name, " is removed; wrap in ", node.name, "s { ... }"});
             } else {
                 if (node.name == "log") has_log = true;
-                nodes.push_back(&node);
+                blocks.emplace_back(&node, 1);
             }
         }
-        // Inbound parsers consume their own children. Protect every original file path first.
+        // Parsers transfer option subtrees to their owners. Collect paths
+        // before the first move, including host-only credential fields.
         if (has_log) result.log_protected_paths = logging_paths(*document);
-        for (auto* item : nodes) {
-            auto const& node=*item;
+        auto require = [&](std::string_view type, ProtocolRole role) {
+            if (std::ranges::none_of(result.protocols, [&](auto const& p) {
+                    return p.name == type && p.role == role;
+                })) result.protocols.emplace_back(std::string(type), role);
+        };
+        std::size_t inbound_count = 0;
+        containers::FlatHashSet<std::string_view> inbound_names;
+        for (auto block_nodes : blocks) for (auto& node : block_nodes) {
             if (node.name == "log") {
                 if (result.log) return error("duplicate log block");
                 auto parsed = parse_logging(node);
-                if (!parsed) return std::unexpected(parsed.error());
+                if (!parsed) return std::unexpected(std::move(parsed.error()));
                 result.log = std::move(*parsed);
             } else if (node.name == "state") {
                 if (result.state) return error("duplicate state block");
                 auto parsed=parse_state_options(node);
-                if (!parsed) return std::unexpected(parsed.error());
+                if (!parsed) return std::unexpected(std::move(parsed.error()));
                 result.state=std::move(*parsed);
             } else if (node.name == "certificate") {
                 if (result.certificate) return error("duplicate certificate block");
                 auto parsed=parse_certificate_block(node);
-                if (!parsed) return std::unexpected(parsed.error());
+                if (!parsed) return std::unexpected(std::move(parsed.error()));
                 result.certificate=std::move(*parsed);
             } else if (node.name == "ntp") {
                 if (result.ntp) return error("duplicate ntp block");
                 auto parsed=parse_ntp_block(node);
-                if (!parsed) return std::unexpected(parsed.error());
+                if (!parsed) return std::unexpected(std::move(parsed.error()));
                 result.ntp=std::move(*parsed);
             } else if (node.name == "services") {
-                if (auto ok=parse_services_node(node,result.services); !ok) return std::unexpected(std::move(ok.error()));
+                bool derp = std::ranges::contains(node.children, "derp-server", &Node::name);
+                if (auto ok=parse_services_node(node,result.services); !ok) return ok;
+                if (derp) require("derp-server", ProtocolRole::service);
+                if (result.services.tor) {
+                    require("tor", ProtocolRole::service);
+                    require("tor", ProtocolRole::outbound);
+                }
             } else if (node.name == "certificate-providers") {
                 if (auto ok=parse_certificate_providers_node(node,result.certificate_providers); !ok)
-                    return std::unexpected(std::move(ok.error()));
+                    return ok;
             } else if (node.name == "workers") {
-                if (auto ok = parse_workers_node(node, result, workers_seen); !ok) return std::unexpected(std::move(ok.error()));
+                if (auto ok = parse_workers_node(node, result, workers_seen); !ok) return ok;
             } else if (is_process_option(node.name)) {
-                if (auto parsed=parse_process_option(node,result); !parsed) return std::unexpected(std::move(parsed.error()));
+                if (auto parsed=parse_process_option(node,result); !parsed) return parsed;
             } else if (node.name == "dns") {
-                if (dns_seen) return error("only one DNS configuration is supported");
-                auto parsed=parse_dns(node);
-                if (!parsed) return std::unexpected(parsed.error());
-                result.dns=std::move(*parsed); dns_seen=true;
+                if (result.dns) return error("only one DNS configuration is supported");
+                if (auto parsed = parse_dns(node, result.dns.emplace()); !parsed) return parsed;
             } else if (node.name == "http-clients") {
                 if(!result.http_clients.empty())return error("duplicate http-clients block");
                 auto clients=parse_http_clients(node);
-                if(!clients)return std::unexpected(clients.error());
+                if(!clients)return std::unexpected(std::move(clients.error()));
                 result.http_clients=std::move(*clients);
             } else if (node.name == "inbound") {
-                auto name=argument(node);
-                if (!name || std::ranges::any_of(result.inbounds,
-                    [&](auto const& entry) { return entry.name==*name; })) return error("invalid or duplicate inbound name");
-                auto& parsed = result.inbounds.emplace_back();
+                auto name = argument(node);
+                if (!name) return error("invalid or duplicate inbound name");
+                // A single validated block supplies the final count. Avoid
+                // moving every protocol's optional state as the vector grows.
+                if (!inbound_count) {
+                    result.inbounds = std::vector<InboundConfig>(block_nodes.size());
+                    if (block_nodes.size() > 1) inbound_names.reserve(block_nodes.size());
+                }
+                auto& parsed = result.inbounds[inbound_count++];
                 parsed.name = *name;
-                if (auto ok = inbound_with_limits(*item, parsed); !ok)
-                    return std::unexpected(std::move(ok.error()));
-                inbound_seen = true;
+                if (block_nodes.size() > 1 && !inbound_names.insert(parsed.name).second)
+                    return error("invalid or duplicate inbound name");
+                if (auto ok = inbound_with_limits(node, parsed); !ok) return ok;
+                // A native name can project onto the HTTP or plugin listener.
+                // Keep the requested catalog role before that distinction is lost.
+                auto type = text_property(node, "type");
+                if (!type) return error("inbound requires a type");
+                if (*type != "socks5" && *type != "mixed" && *type != "http" && *type != "plugin" &&
+                    *type != "fixed-tcp" && *type != "fixed-udp" && *type != "redirect" &&
+                    *type != "tproxy" && *type != "tun")
+                    require(*type, ProtocolRole::inbound);
             } else if (node.name == "outbound") {
                 auto name = argument(node);
                 auto type = text_property(node, "type");
@@ -168,94 +212,33 @@ namespace config {
                     auto parsed = parse_physical_outbound(node, *name, *type, result, direct, block);
                     if (!parsed) return std::unexpected(std::move(parsed.error()));
                     if (!*parsed) return error("unsupported or duplicate outbound type");
+                    if (*type != "direct" && *type != "block" && *type != "socks5" &&
+                        *type != "http-connect" && *type != "plugin") require(*type, ProtocolRole::outbound);
                 }
             } else if (node.name == "endpoint") {
-                if (auto parsed = append_endpoint(node, result.endpoints); !parsed) return std::unexpected(std::move(parsed.error()));
+                if (auto parsed = append_endpoint(node, result.endpoints); !parsed) return parsed;
+                if (auto type = text_property(node, "type"); type && *type != "plugin")
+                    require(endpoint_kind_name(result.endpoints.back().kind), ProtocolRole::endpoint);
             } else if (node.name == "routing") {
                 if (route) return error("only one routing node is supported");
-                auto parsed = routing(node);
-                if (!parsed) return std::unexpected(parsed.error());
-                route = std::move(*parsed);
-            } else return error("unsupported configuration node: " + node.name);
+                if (auto parsed = routing(node, route.emplace()); !parsed) return parsed;
+            } else return error("unsupported configuration node: ", node.name);
+            // References skipped above are the only entries needed by
+            // bind_endpoint_references. Keep the enclosing block stable.
+            node = {};
         }
-        if (auto bound = bind_endpoint_references(*document, result); !bound) return std::unexpected(std::move(bound.error()));
+        if (auto bound = bind_endpoint_references(*document, result); !bound) return bound;
+        document->clear();
         if (result.workers > 16 && std::ranges::any_of(result.endpoints, [](auto const& ep) { return ep.kind == EndpointKind::tailscale; }))
             return error("Tailscale endpoint supports at most 16 workers");
-        if (auto applied=apply_state_options(result); !applied) return std::unexpected(applied.error());
-        if (auto certs=apply_certificate_defaults(result); !certs) return std::unexpected(certs.error());
-        if ((!inbound_seen && result.endpoints.empty()) || !direct || !route)
+        if (auto applied=apply_state_options(result); !applied) return applied;
+        if (auto certs=apply_certificate_defaults(result); !certs) return certs;
+        if ((result.inbounds.empty() && result.endpoints.empty()) || !direct || !route)
             return error("inbound or endpoint, direct outbound and routing are required");
-        {
-            bool ss_native_udp = !route->ordered_tcp || route->ordered_tcp->udp;
-            auto listen_address=[](InboundConfig const& entry) {
-                std::array<std::uint8_t,16> address{};
-                if (entry.listen_address) return *entry.listen_address;
-                if (entry.hysteria2) return entry.hysteria2->listen_address;
-                if (entry.snell) return entry.snell->listen_address;
-                if (entry.masque) return entry.masque->listen_address;
-                if (entry.shadowtls) return entry.shadowtls->listen_address;
-                if (entry.tuic) return entry.tuic->listen_address;
-                if (entry.redirect_address) return *entry.redirect_address;
-                if (entry.fixed_udp) return entry.fixed_udp->listen_address;
-                if (entry.naive) return entry.naive->listen_address;
-                if (entry.http && entry.http->has_tls) return entry.http->listen_address;
-                if (entry.listen_ipv6) address[15]=1;
-                else {address[0]=127;address[3]=1;}
-                return address;
-            };
-            auto uses_tcp=[](InboundConfig const& entry) noexcept {
-                if (entry.transparent_udp) return true;
-                if (entry.type==Inbound::naive) return !entry.naive || entry.naive->protocol!=NaiveProtocol::h3;
-                if (entry.type==Inbound::http) return !entry.http || !entry.http->has_tls || entry.http->http2 || !entry.http->http3;
-                if (entry.type==Inbound::vless && entry.vless && entry.vless->xhttp &&
-                    entry.vless->xhttp->endpoint.version==xhttp::HttpVersion::http3) return false;
-                return entry.type!=Inbound::hysteria2 && entry.type!=Inbound::masque && entry.type!=Inbound::tuic && entry.type!=Inbound::fixed_udp;
-            };
-            auto uses_udp=[ss_native_udp](InboundConfig const& entry) noexcept {
-                if (entry.transparent_udp) return true;
-                if (entry.type==Inbound::shadowsocks) return ss_native_udp;
-                if (entry.type==Inbound::naive) return entry.naive && entry.naive->protocol!=NaiveProtocol::h2;
-                if (entry.type==Inbound::http) return entry.http && entry.http->has_tls && entry.http->http3;
-                if (entry.type==Inbound::vless && entry.vless && entry.vless->xhttp &&
-                    entry.vless->xhttp->endpoint.version==xhttp::HttpVersion::http3) return true;
-                return entry.type==Inbound::hysteria2 || entry.type==Inbound::masque || entry.type==Inbound::tuic || entry.type==Inbound::fixed_udp;
-            };
-            auto wildcard=[](auto const& value) {return std::ranges::all_of(value,[](auto byte){return byte==0;});};
-            for (std::size_t i=0; i<result.inbounds.size(); ++i) {
-                auto const& right=result.inbounds[i];
-                auto address=listen_address(right);
-                auto right_tcp=uses_tcp(right), right_udp=uses_udp(right);
-                for (std::size_t j=0; j<i; ++j) {
-                    auto const& entry=result.inbounds[j];
-                    if (entry.type==Inbound::tun || right.type==Inbound::tun) {
-                        if (tun_endpoints_overlap(entry.tun,right.tun)) return error("inbound listen endpoints overlap");
-                        continue;
-                    }
-                    if (!entry.unix_path.empty() || !right.unix_path.empty()) {
-                        if (entry.unix_path==right.unix_path) return error("inbound listen endpoints overlap");
-                        continue;
-                    }
-                    if (entry.listen.netns!=right.listen.netns || entry.port!=right.port || entry.listen_ipv6!=right.listen_ipv6) continue;
-                    if (!((uses_tcp(entry) && right_tcp) || (uses_udp(entry) && right_udp))) continue;
-                    auto existing=listen_address(entry);
-                    if (existing==address || wildcard(existing) || wildcard(address))
-                        return error("inbound listen endpoints overlap");
-                }
-            }
-        }
-        {
-            std::vector<std::string_view> sys_ifs;
-            for (auto const& in : result.inbounds)
-                if (in.tun && !in.tun->interface_name.empty()) sys_ifs.push_back(in.tun->interface_name);
-            for (auto const& ep : result.endpoints) {
-                if (!ep.is_system() || ep.l3().interface_name.empty()) continue;
-                if (std::ranges::contains(sys_ifs, std::string_view(ep.l3().interface_name)))
-                    return error("duplicate system TUN interface-name: " + ep.l3().interface_name);
-                sys_ifs.push_back(ep.l3().interface_name);
-            }
-        }
+        if (auto bound = validate_listeners(result, !route->ordered_tcp || route->ordered_tcp->udp); !bound)
+            return bound;
         if (auto bound = bind_outbound_selectors(result, *direct, block); !bound)
-            return std::unexpected(std::move(bound.error()));
+            return bound;
         // Slots 0 and 1 are reserved for direct and block, even when block is absent.
         if (result.physical_index.size() != 1 + std::size_t{block.has_value()} + result.tunnel_count())
             return error("outbound names must be unique");
@@ -293,16 +276,16 @@ namespace config {
                 return error("remote rule-set requires a configured http-client or http-clients default");
             auto [it,inserted]=remote_sha256.emplace(kdl::normalize_remote_url(spec.url),spec.sha256);
             if (!inserted && it->second!=spec.sha256)
-                return error("conflicting sha256 declarations for remote rule-set URL: "+spec.url);
+                return error("conflicting sha256 declarations for remote rule-set URL: ", spec.url);
             return {};
         };
         for (auto& file : route->files)
-            if (auto ok=bind_remote_client(file.file); !ok) return std::unexpected(std::move(ok.error()));
+            if (auto ok=bind_remote_client(file.file); !ok) return ok;
         if (result.dns) for (auto& entry : result.dns->rule_files)
-            if (auto ok=bind_remote_client(entry.file); !ok) return std::unexpected(std::move(ok.error()));
+            if (auto ok=bind_remote_client(entry.file); !ok) return ok;
         for (auto& inbound_config:result.inbounds) {
-            if (!inbound_config.vless || !inbound_config.vless->reality) continue;
-            auto& reality=*inbound_config.vless->reality;
+            if (!inbound_config.admission || !inbound_config.admission->reality) continue;
+            auto& reality=*inbound_config.admission->reality;
             if (!reality.fallback_resolver) continue;
             if (!result.dns || !dns_hostname(reality.fallback_host) || dns_ipv4(reality.fallback_host))
                 return error("Reality fallback-resolver requires DNS configuration and a domain fallback host");
@@ -311,15 +294,15 @@ namespace config {
             reality.fallback_resolver_index=static_cast<std::size_t>(found-result.dns->servers.begin());
         }
         if (auto valid = validate_outbounds(result, routing_detail::referenced_outbounds(result, *route)); !valid)
-            return std::unexpected(std::move(valid.error()));
+            return valid;
         result.defaults=std::move(route->defaults);
-        if (auto applied=apply_routing_defaults(result); !applied) return std::unexpected(applied.error());
+        if (auto applied=apply_routing_defaults(result); !applied) return applied;
         auto outbound=[&](std::string const& name) -> std::optional<std::size_t> {
             return outbound_index(result,*direct,block,name);
         };
         if (auto valid = bind_indexed_dependencies(result, *direct, block); !valid)
-            return std::unexpected(std::move(valid.error()));
-        if (auto valid=configure_tun_network(result); !valid) return std::unexpected(valid.error());
+            return valid;
+        if (auto valid=configure_tun_network(result); !valid) return valid;
         auto fallback=outbound(*route->default_outbound);
         if (!fallback || *fallback==1) return error("routing final must name a direct or tunnel outbound");
         if (std::ranges::any_of(result.inbounds,[](auto const& entry) {
@@ -336,7 +319,7 @@ namespace config {
         }
         result.direct_outbound_name=*direct;
         result.block_outbound_name=block;
-        if (auto checked=valid_fakeip_routing(result,*route); !checked) return std::unexpected(std::move(checked.error()));
+        if (auto checked=valid_fakeip_routing(result,*route); !checked) return checked;
         auto tun_dns_tcp=std::ranges::any_of(result.inbounds,[](auto const& entry) {
             return entry.tun && entry.tun->dns_hijack_tcp;
         });
@@ -345,34 +328,21 @@ namespace config {
         });
         if (tun_dns_tcp && (!dns_hijack || !result.dns))
             return error("TUN dns-hijack-tcp requires DNS and an ordered hijack-dns rule");
-        {
-            std::vector<std::string> avail, used_r;
-            avail.reserve(route->files.size()); for (auto const& f : route->files) avail.push_back(f.name);
-            bool check_unused = routing_detail::collect_used_rule_sets(*route, result, used_r);
-            if (auto ok=validate_tun_rule_set_refs(result,avail,check_unused,used_r); !ok) return std::unexpected(ok.error());
-        }
+        if (auto ok = routing_detail::validate_rule_set_refs(*route, result); !ok) return ok;
         if(route->ordered_tcp) {
-            auto dns_udp_in=[](auto const& e){return e.type==Inbound::socks5||e.type==Inbound::mixed||e.type==Inbound::plugin||e.type==Inbound::fixed_udp||e.type==Inbound::trojan||e.type==Inbound::vless||e.type==Inbound::anytls||e.type==Inbound::snell||(e.type==Inbound::tproxy&&e.transparent_udp)||e.tun.has_value();};
+            auto dns_udp_in=[](auto const& e){return e.type==Inbound::socks5||e.type==Inbound::mixed||e.type==Inbound::plugin||e.type==Inbound::fixed_udp||e.type==Inbound::admission||(e.type==Inbound::tproxy&&e.transparent_udp)||e.tun.has_value();};
             auto dns_udp_inbounds=std::ranges::any_of(result.inbounds,dns_udp_in);
             if (dns_hijack && (!result.dns || (!route->ordered_tcp->udp && !tun_dns_tcp) ||
                 (route->ordered_tcp->udp && !dns_udp_inbounds)))
                 return error("hijack-dns requires DNS and an enabled interception path");
-            OrderedTcpConfig program{route->ordered_tcp->timeout,route->ordered_tcp->skip,route->ordered_tcp->udp,{},
-                route->ordered_tcp->max_packets,route->ordered_tcp->max_bytes,
-                route->ordered_tcp->max_flows,std::move(route->ordered_tcp->skip_ports)};
-            program.rules.reserve(route->ordered_tcp->rules.size());
-            for(auto& rule:route->ordered_tcp->rules) {
-                std::size_t index=0;
-                if(rule.outbound) {auto selected=outbound(*rule.outbound);if(!selected)return error("routing rule outbound not found");index=*selected;}
-                program.rules.push_back({rule.set_index,rule.action,rule.domain,index,rule.connect_timeout_ms,
-                    std::move(rule.outbound),rule.route_only,std::move(rule.predicates),rule.ip_cidr_match_source,
-                    rule.reject_method,rule.reject_no_drop,rule.tls_record_fragment,rule.tls_fragment_min,
-                    rule.tls_fragment_max,rule.tcp_prefix,rule.tcp_prefix_len,rule.udp_timeout_ms,
-                    rule.udp_adaptive_timeout,std::move(rule.override_address),rule.override_port,
-                    rule.tls_fragment_fallback_delay_ms,rule.fallback_delay_ms,std::move(rule.extra)});
+            for (auto& rule : route->ordered_tcp->rules) {
+                if (!rule.outbound_name) continue;
+                auto selected = outbound(*rule.outbound_name);
+                if (!selected) return error("routing rule outbound not found");
+                rule.outbound = *selected;
             }
-            result.ordered_tcp=std::move(program);
-            if (auto bound=routing_detail::bind_ordered_resolve_servers(result); !bound) return error(std::move(bound.error()));
+            result.ordered_tcp = std::move(route->ordered_tcp);
+            if (auto bound=bind_ordered_resolve_servers(result); !bound) return bound;
         }
         result.route_sets = std::move(route->files);
         // This MASQUE slice uses its explicit CIDR allowlist and system local
@@ -380,9 +350,15 @@ namespace config {
         if(std::ranges::any_of(result.inbounds,[](auto const& entry){return entry.masque.has_value();}) &&
            (result.inbounds.size()!=1 || result.dns || result.ordered_tcp || result.default_outbound!=0 || result.tunnel_count() || block || result.direct_network || result.direct_tcp_options.configured() || result.direct_connect_timeout_ms!=10000))
             return error("MASQUE currently requires a single inbound, direct default, local DNS and no global routing options");
-        result.vless_outbounds.shrink_to_fit(); result.shadowsocks_outbounds.shrink_to_fit(); result.trojan_outbounds.shrink_to_fit();
-        result.anytls_outbounds.shrink_to_fit(); result.hysteria2_outbounds.shrink_to_fit(); result.tuic_outbounds.shrink_to_fit();
+        result.quic_app_outbounds.shrink_to_fit();
         result.selectors.shrink_to_fit();
+        return {};
+    }
+
+    auto parse_kdl(std::string_view input, ReloadIdentities* identities) -> std::expected<Config, std::string> {
+        std::expected<Config, std::string> result(std::in_place);
+        if (auto status = assemble_config(input, identities, *result); !status)
+            result = std::unexpected(std::move(status.error()));
         return result;
     }
 }

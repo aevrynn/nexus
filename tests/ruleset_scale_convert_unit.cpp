@@ -23,6 +23,7 @@ import logging.cli;
 import platform.network_state;
 import platform.socket_options;
 import relay;
+import relay.plugin;
 import rules;
 import rules.convert_external;
 import rules.srs_payload;
@@ -147,7 +148,7 @@ namespace {
         std::shared_ptr<relay::RouteSnapshots> route_snapshots;
         std::optional<route_config::RouteFiles> group_route_files;
         std::optional<cli::run_detail::OutboundGroupHealth> group_health;
-        std::shared_ptr<relay::SnellReplayRegistry> replay;
+        relay::plugin::Resources resources;
         std::shared_ptr<platform::network::Monitor> network;
         std::string reload_identity = ids1->full;
         std::shared_ptr<dns::ReverseCache> reverse_cache;
@@ -157,7 +158,7 @@ namespace {
         cli::run_detail::ReloadFiles sources(remote_rulesets, (tmp.path / "r5_sel.kdl").string());
         cli::run_detail::ListenerReloadRuntime rt{
             listeners, running, dns_gen, dns_messages, route_snapshots, group_route_files, group_health,
-            replay, network, reload_identity, logs, reverse_cache, sources};
+            resources, network, reload_identity, logs, reverse_cache, sources};
         auto applied = reloader.apply(rt, std::move(*cfg2), ids2, false, udp);
         check(bool(applied), applied ? "R5 P2-3 listener reload succeeded" : ("R5 P2-3 reload error: " + applied.error()));
         check(route_snapshots != nullptr && group_route_files.has_value() && running && running->selectors.size() == 1,

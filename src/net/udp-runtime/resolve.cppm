@@ -1,8 +1,8 @@
-export module ss_udp.resolve;
+export module net.udp_runtime.resolve;
 import std;
 import containers.flat_id_map;
 export import dns.corosio_local;
-export import shadowsocks.udp_dispatch;
+export import net.udp_flow_dispatch;
 import dns.policy;
 import rules;
 import dns.response_program;
@@ -11,9 +11,9 @@ import dns.response_race_walk;
 import dns.response_query;
 import dns.local_response;
 import dns.predefined;
-export import ss_udp.response_resolve;
+export import net.udp_runtime.response_resolve;
 
-export namespace shadowsocks::detail {
+export namespace net::udp_flow::detail {
     // Lookup owns the in-flight resolver. Cache and reader are borrowed until
     // the enclosing operation returns, including after cancel().
     template<class CacheType>

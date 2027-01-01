@@ -1,5 +1,5 @@
 // Response-stage resolution types & helpers for SS UDP resolve operations.
-export module ss_udp.response_resolve;
+export module net.udp_runtime.response_resolve;
 import std;
 import functional;
 import corosio;
@@ -14,9 +14,9 @@ import dns.response_program;
 import dns.response_query;
 import dns.response_race_walk;
 import rules;
-import shadowsocks.udp_dispatch;
+import net.udp_flow_dispatch;
 
-export namespace shadowsocks::detail {
+export namespace net::udp_flow::detail {
     namespace udp_io = ::corosio;
     namespace udp_capy = ::capy;
 

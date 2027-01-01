@@ -29,6 +29,7 @@ struct Socket {
         ++state.writing; Guard guard{state,state.writing}; state.changed.set();
         co_return co_await raw.write_some(buffer);
     }
+    auto shutdown(auto direction) { return raw.shutdown(direction); }
     auto cancel() noexcept -> void { ++state.cancels; raw.cancel(); }
 };
 auto secret(unsigned value) -> t::Secret { return t::Secret(c::Bytes(32,static_cast<std::uint8_t>(value))); }

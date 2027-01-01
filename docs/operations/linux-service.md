@@ -2,7 +2,7 @@
 
 Linux 发布包需要 glibc 2.39 或更高版本。部署前运行 `getconf GNU_LIBC_VERSION` 核对宿主机版本。
 
-`nexus` 包安装全协议内核 `/usr/bin/nxd` 和官方 systemd 单元 `nxd.service`。系统服务可独立运行。需要通过终端管理订阅、生成凭据或访问本地控制面时，另装 `nexus-tools` 包，使用其中的 `/usr/bin/nxc`。桌面包 `nexus-desktop` 提供 `nxui` 和私有内核 `nxd`。安装方式见[发行打包说明](../../packaging/README.md)，命令参数见 [CLI 参考](../reference/cli.md)。
+`nexus` 包安装 `/usr/bin/nxd`、`/usr/lib/nexus/` 下的 17 个[协议模块](../../packaging/README.md#随包协议模块)和官方 systemd 单元 `nxd.service`。系统服务可独立运行。需要通过终端管理订阅、生成凭据或访问本地控制面时，另装 `nexus-tools` 包，使用其中的 `/usr/bin/nxc`。桌面包 `nexus-desktop` 提供 `nxui` 和私有内核 `nxd`。安装方式见[发行打包说明](../../packaging/README.md)，命令参数见 [CLI 参考](../reference/cli.md)。
 
 ## 1. 标准目录布局与多实例隔离
 

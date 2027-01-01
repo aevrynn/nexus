@@ -1,9 +1,9 @@
-# Android VPN process. Select the epoll client without host KTLS or runtime plugins.
+# Android uses the same nxd sidecar with APK-bundled protocol libraries.
 [package]
 name = "nexus-android-arm64"
 version = "0.1.0"
 standard = "c++26"
-mcpp = ">=2026.12.29.2"
+mcpp = ">=2026.12.31.1"
 
 [toolchain]
 default = "llvm@23.1.6"
@@ -19,7 +19,7 @@ nexus-pgo-plugin = { path = "../pgo-plugin", host-module = true }
 default = { path = "../../3rdparty/mcpp-index" }
 
 [dependencies]
-nexus = { path = "../..", default-features = false, features = ["profile-android", "android-sidecar"] }
+nexus = { path = "../..", default-features = false, features = ["profile-sidecar", "openvpn", "openconnect", "runtime-only", "android-sidecar", "protocol-modules"] }
 
 [build]
 lock_wait = "5m"
@@ -39,6 +39,6 @@ opt = "z"
 lto = false
 strip = false
 
-[targets.nxp]
+[targets.nxd]
 kind = "bin"
 main = { from = "nexus/nexus-cli" }

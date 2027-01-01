@@ -5,6 +5,17 @@
 #pragma once
 
 namespace dns_r2_b2_detail {
+    inline auto set_max_clients(config::IpListenerEndpoint& endpoint, std::uint64_t limit) -> bool {
+        auto& options = endpoint.application.structured_options;
+        auto nodes = options.nodes();
+        glaze::KdlDocument fields(nodes.begin(), nodes.end());
+        auto field = std::ranges::find(fields, "max-clients", &glaze::KdlNode::name);
+        if (field == fields.end() || field->arguments.size() != 1) return false;
+        field->arguments.front().data = limit;
+        options = std::move(fields);
+        return true;
+    }
+
     inline auto ip4_checksum(std::span<std::uint8_t const> hdr) noexcept -> std::uint16_t {
         std::uint32_t sum = 0;
         for (std::size_t i = 0; i + 1 < hdr.size(); i += 2)
@@ -100,7 +111,7 @@ namespace dns_r2_b2_detail {
 
     inline auto handle_r2_tunneled_packet(std::span<std::uint8_t const> pkt,
                                           TunneledDnsAuditState& st,
-                                          cli::OpenVpnServerPacketHooks::ReplyFn const& reply) -> bool {
+                                          cli::IpListenerPacketHooks::ReplyFn const& reply) -> bool {
         if (pkt.size() < 20 || (pkt[0] >> 4u) != 4) return false;
         std::size_t const ihl = static_cast<std::size_t>(pkt[0] & 0x0fu) * 4u;
         if (ihl < 20 || pkt.size() < ihl + 8) return false;
@@ -182,16 +193,16 @@ namespace dns_r2_b2_detail {
 
     template<class RequireFn, class DriveFn>
     inline auto run_r2_b2_live_dns_and_ovpn_reload_tests(
-        config::Config const& ovpn_srv_cfg, config::OpenVpnServerEndpoint const& srv_ep_template,
+        config::Config const& ovpn_srv_cfg, config::IpListenerEndpoint const& srv_ep_template,
         std::filesystem::path const& ca_crt, std::filesystem::path const& cli_crt,
         std::filesystem::path const& cli_key, std::filesystem::path const& pw_file,
         logging::Runtime& logs, RequireFn&& require, DriveFn&& drive_until) -> void {
         namespace io = ::corosio;
         using namespace std::chrono_literals;
 
-        // 1) M-9 + #417#2: Atomic OpenVpnServerRuntime prepare_reload / rollback_reload / commit_reload!
+        // 1) M-9 + #417#2: Atomic IpListenerRuntime prepare_reload / rollback_reload / commit_reload!
         {
-            cli::OpenVpnServerRuntime rt;
+            cli::IpListenerRuntime rt;
             auto ep0 = srv_ep_template;
             ep0.listen_port = 0;
             require(rt.configure_endpoint("ovpn-m9", ep0, &logs).has_value() && rt.start().has_value(),
@@ -203,14 +214,17 @@ namespace dns_r2_b2_detail {
             io::udp_socket blocker(blocker_ctx);
             require(!blocker.open() && !blocker.bind(io::endpoint(io::ipv4_address::loopback(), 0)), "M-9 bind blocker");
             config::Config conflict_cfg = ovpn_srv_cfg;
-            std::get<config::OpenVpnServerEndpoint>(conflict_cfg.endpoints[0].config).listen_port = blocker.local_endpoint().port();
+            auto replacement_port = blocker.local_endpoint().port();
+            std::get<config::IpListenerEndpoint>(conflict_cfg.endpoints[0].config).listen_port = replacement_port;
             auto bad_stage = rt.prepare_reload(conflict_cfg, &logs);
             require(!bad_stage.has_value() && rt.healthy() && rt.bound_port(0) == orig_port,
                     "M-9 prepare_reload port conflict leaves running server intact");
+            blocker.close();
 
             config::Config staged_cfg = ovpn_srv_cfg;
-            std::get<config::OpenVpnServerEndpoint>(staged_cfg.endpoints[0].config).listen_port = 0;
-            std::get<config::OpenVpnServerEndpoint>(staged_cfg.endpoints[0].config).max_clients = 24;
+            auto& staged_listener = std::get<config::IpListenerEndpoint>(staged_cfg.endpoints[0].config);
+            staged_listener.listen_port = replacement_port;
+            require(set_max_clients(staged_listener, 24), "project replacement OpenVPN client limit");
             auto staged1 = rt.prepare_reload(staged_cfg, &logs);
             require(staged1.has_value() && rt.bound_port(0) == orig_port, "M-9 prepare_reload binds replacement without touching live");
             rt.rollback_reload(std::move(*staged1));
@@ -219,14 +233,23 @@ namespace dns_r2_b2_detail {
             auto staged2 = rt.prepare_reload(staged_cfg, &logs);
             require(staged2.has_value(), "M-9 second prepare_reload");
             rt.commit_reload(std::move(*staged2));
-            require(rt.healthy() && rt.endpoint_healthy(0) && rt.bound_port(0) > 0, "M-9 commit_reload promoted staged server");
+            require(rt.healthy() && rt.endpoint_healthy(0) && rt.bound_port(0) == replacement_port,
+                    "M-9 commit_reload promoted staged server");
 
             // R3 M-9: Dropping StagedReload without commit/rollback auto-unwinds paused host & stops staged entries!
             {
                 auto orig2 = rt.bound_port(0);
+                require(set_max_clients(staged_listener, 18), "drop a changed, fully prepared replacement");
                 auto staged_drop = rt.prepare_reload(staged_cfg, &logs);
-                require(staged_drop.has_value(), "R3 M-9 prepare_reload before RAII drop");
+                require(staged_drop && rt.bound_port(0) == 0, "same-port prepare suspends the previous listener");
+                auto held = pw_file;
+                held += ".held";
+                std::error_code ec;
+                std::filesystem::rename(pw_file, held, ec);
+                require(!ec, "temporarily withhold credential during rollback");
                 { auto tmp = std::move(*staged_drop); }
+                std::filesystem::rename(held, pw_file, ec);
+                require(!ec, "restore temporary credential after rollback");
                 require(rt.healthy() && rt.endpoint_healthy(0) && rt.bound_port(0) == orig2,
                         "R3 M-9 StagedReload destructor restores running server intact");
                 auto staged3 = rt.prepare_reload(staged_cfg, &logs);
@@ -241,11 +264,11 @@ namespace dns_r2_b2_detail {
         // 2) H-2 + M-1 + M-2: Cold OpenVPN start on first DNS query, responder IP/port spoofing, and TC=1 -> TCP fallback!
         {
             TunneledDnsAuditState st;
-            auto hooks = std::make_shared<cli::OpenVpnServerPacketHooks>();
-            hooks->on_packet = [&](std::uint32_t, std::span<std::uint8_t const> pkt, cli::OpenVpnServerPacketHooks::ReplyFn reply) {
+            auto hooks = std::make_shared<cli::IpListenerPacketHooks>();
+            hooks->on_packet = [&](std::uint32_t, std::span<std::uint8_t const> pkt, cli::IpListenerPacketHooks::ReplyFn reply) {
                 return handle_r2_tunneled_packet(pkt, st, reply);
             };
-            cli::OpenVpnServerRuntime rt;
+            cli::IpListenerRuntime rt;
             auto ep = srv_ep_template;
             ep.listen_port = 0;
             require(rt.configure_endpoint("ovpn-dns-r2", ep, &logs, hooks).has_value() && rt.start().has_value(),

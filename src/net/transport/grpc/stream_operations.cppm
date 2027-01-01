@@ -27,20 +27,45 @@ export namespace grpc::detail {
                 if(!co_await host().wait(deadline)){host().wait_failed(deadline);break;}
             }co_return std::unexpected(host().failed());
         }
-        auto read(std::span<std::uint8_t> output,Deadline deadline={}) -> capy::task<std::expected<std::size_t,typename ReadPolicy::Error>> {
-            if(host().reading_)co_return std::unexpected(ReadPolicy::convert(Failure{Error::state}));
-            OperationGuard guard{*this};host().reading_=true;ReaderGuard reader_guard{host().reading_};
-            while(!host().canceled()){
-                if(Host::expired(host().limit(deadline))){host().stop({Error::timeout});break;}
-                auto uncredited=host().protocol().uncredited_bytes();auto pulled=host().protocol().pull(output);
-                if(!pulled){host().stop(pulled.error());break;}
-                if(host().protocol().uncredited_bytes()<uncredited)host().wake();
-                if(pulled->size||pulled->eof||output.empty()){
-                    if constexpr(requires{host().read_ended();})if(pulled->eof)host().read_ended();
-                    guard.released=true;co_return pulled->size;
+        auto read(std::span<std::uint8_t> output, Deadline deadline = {}, bool preserve = false)
+            -> capy::task<std::expected<std::size_t, typename ReadPolicy::Error>> {
+            if (host().reading_) co_return std::unexpected(ReadPolicy::convert(Failure{Error::state}));
+            OperationGuard guard{*this};
+            host().reading_ = true;
+            ReaderGuard reader_guard{host().reading_};
+            // Only the caller's temporary sniff deadline is recoverable.
+            // A peer or physical transport deadline still resets the stream.
+            auto advisory = [&] {
+                return preserve && Host::expired(deadline) && !Host::expired(host().limit({})) && !host().canceled();
+            };
+            while (!host().canceled()) {
+                if (Host::expired(host().limit(deadline))) {
+                    if (advisory()) {
+                        guard.released = true;
+                        co_return std::unexpected(ReadPolicy::convert(Failure{Error::timeout}));
+                    }
+                    host().stop({Error::timeout});
+                    break;
                 }
-                if(!co_await host().wait(deadline)){host().wait_failed(deadline);break;}
-            }co_return std::unexpected(ReadPolicy::convert(host().failed()));
+                auto uncredited = host().protocol().uncredited_bytes();
+                auto pulled = host().protocol().pull(output);
+                if (!pulled) { host().stop(pulled.error()); break; }
+                if (host().protocol().uncredited_bytes() < uncredited) host().wake();
+                if (pulled->size || pulled->eof || output.empty()) {
+                    if constexpr (requires { host().read_ended(); }) if (pulled->eof) host().read_ended();
+                    guard.released = true;
+                    co_return pulled->size;
+                }
+                if (!co_await host().wait(deadline)) {
+                    if (advisory()) {
+                        guard.released = true;
+                        co_return std::unexpected(ReadPolicy::convert(Failure{Error::timeout}));
+                    }
+                    host().wait_failed(deadline);
+                    break;
+                }
+            }
+            co_return std::unexpected(ReadPolicy::convert(host().failed()));
         }
         auto send(std::span<std::uint8_t const> input,Deadline deadline={}) -> capy::task<bool> {
             OperationGuard guard{*this};auto absolute=host().limit(deadline);auto operation=host().writer_.scoped_lock();

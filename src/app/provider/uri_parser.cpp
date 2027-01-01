@@ -7,7 +7,7 @@ namespace provider {
     using namespace detail;
 
     namespace {
-        auto parse_query(std::string_view query) -> std::vector<std::pair<std::string, std::string>> {
+        auto parse_query(std::string_view query, bool hysteria2) -> std::vector<std::pair<std::string, std::string>> {
             std::vector<std::pair<std::string, std::string>> kv;
             while (!query.empty()) {
                 auto amp = query.find('&');
@@ -15,6 +15,8 @@ namespace provider {
                 auto eq = pair.find('=');
                 if (eq != std::string_view::npos)
                     kv.emplace_back(lower_ascii(percent_decode(pair.substr(0, eq))), percent_decode(pair.substr(eq + 1)));
+                else if (hysteria2 && !pair.empty())
+                    kv.emplace_back(lower_ascii(percent_decode(pair)), std::string{});
                 if (amp == std::string_view::npos) break;
                 query.remove_prefix(amp + 1);
             }
@@ -93,7 +95,7 @@ namespace provider {
         }
         std::vector<std::pair<std::string, std::string>> query;
         if (auto q = rest.find('?'); q != std::string_view::npos) {
-            query = parse_query(rest.substr(q + 1));
+            query = parse_query(rest.substr(q + 1), out.protocol == ProxyProtocol::hysteria2);
             rest = rest.substr(0, q);
         }
 
@@ -297,6 +299,17 @@ namespace provider {
         out.obfs = qget({"obfs"});
         out.obfs_password = qget({"obfs-password"});
         if (out.protocol == ProxyProtocol::hysteria2) {
+            bool mode_seen = false, password_seen = false;
+            for (auto const& [key, value] : query) {
+                if ((key == "obfs" && std::exchange(mode_seen, true)) ||
+                    (key == "obfs-password" && std::exchange(password_seen, true)))
+                    return provider_error("skipped ambiguous Hysteria2 obfs parameters on ", out.tag);
+                if ((key == "mimic" || key == "mimic.enabled") && !mimic_disabled(value))
+                    return provider_error("skipped unsupported Hysteria2 Mimic on ", out.tag);
+            }
+            // The official Hysteria client treats "plain" as no obfuscation.
+            if (equals_lower_ascii(out.obfs, "plain")) out.obfs.clear();
+            if (auto ok = validate_hysteria2(out); !ok) return std::unexpected(ok.error());
             out.hy2_ports = qget({"mport", "ports"});
             if (out.hy2_ports.empty() && !authority_hy2_ports.empty()) out.hy2_ports = std::move(authority_hy2_ports);
             auto parse_u32 = [](std::string_view s) -> std::uint32_t {
@@ -429,7 +442,9 @@ namespace provider::detail {
     auto parse_uri_list(std::string_view body, bool was_base64) -> std::expected<ParsedDocument, std::string> {
         ParsedDocument doc{};
         doc.detected_format = was_base64 ? ProviderFormat::base64_uri : ProviderFormat::uri_list;
+        std::size_t line_number = 0;
         while (!body.empty()) {
+            ++line_number;
             auto nl = body.find('\n');
             auto line = trim(nl == std::string_view::npos ? body : body.substr(0, nl));
             body = nl == std::string_view::npos ? std::string_view{} : body.substr(nl + 1);
@@ -437,8 +452,10 @@ namespace provider::detail {
             if (line.size() >= 9 && lower_ascii(line.substr(0, 9)) == "plugin://")
                 return provider_error("subscriptions cannot install plugins");
             auto p = parse_share_uri(line);
-            if (!p) doc.warnings.push_back(std::string(line.substr(0, 32)) + ": " + p.error());
-            else doc.proxies.push_back(std::move(*p));
+            if (p) doc.proxies.push_back(std::move(*p));
+            else if (hysteria2_uri(line))
+                doc.warnings.push_back("Hysteria2 URI line " + std::to_string(line_number) + ": " + p.error());
+            else doc.warnings.push_back(std::string(line.substr(0, 32)) + ": " + p.error());
         }
         if (doc.proxies.empty() && doc.warnings.empty())
             return provider_error("subscription contains no proxy URIs");

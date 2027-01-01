@@ -1,7 +1,6 @@
 module control_api.ssmapi_bridge;
 import std;
 import relay;
-import blake3;
 import crypto;
 import encoding.base64_key;
 import encoding.json;
@@ -24,26 +23,18 @@ namespace control_api {
         };
     }
     namespace {
-        auto decode_ss2022_psk(std::string_view b64, std::array<std::uint8_t, 32>& key, std::uint8_t& len,
-            std::array<std::uint8_t, 16>& hash) noexcept -> bool {
+        auto decode_ss2022_psk(std::string_view b64, std::array<std::uint8_t, 32>& key, std::uint8_t& len) noexcept -> bool {
             std::span<char const> in(b64.data(), b64.size());
             if (encoding::decode_key(in, std::span(key).first<16>())) len = 16;
             else if (encoding::decode_key(in, std::span(key).first<32>())) len = 32;
             else return false;
-            struct HashGuard {
-                blake3::blake3_hasher h{};
-                ~HashGuard() { crypto::cleanse(std::span{reinterpret_cast<std::uint8_t*>(&h), sizeof(h)}); }
-            } hg;
-            blake3::blake3_hasher_init(&hg.h);
-            blake3::blake3_hasher_update(&hg.h, key.data(), len);
-            blake3::blake3_hasher_finalize(&hg.h, hash.data(), hash.size());
             return true;
         }
     }
 
     auto SsmApiBridge::sync_stats() -> void {
         if (!users_) return;
-        users_->drain_stats([&](std::string_view name, relay::ShadowsocksDynamicUser::StatDelta const& d) {
+        users_->drain_stats([&](std::string_view name, relay::ListenerAccount::StatDelta const& d) {
             if (d.up_bytes || d.down_bytes || d.up_packets || d.down_packets)
                 (void)store_.record_traffic(name, d.up_bytes, d.down_bytes, d.up_packets, d.down_packets);
             (void)store_.set_sessions(name, d.tcp_sessions, d.udp_sessions);
@@ -56,9 +47,8 @@ namespace control_api {
         struct KeyWipe { std::array<std::uint8_t, 32> k{}; ~KeyWipe() { crypto::cleanse(k); } } kw;
         for (auto& rec : listed) {
             std::uint8_t klen = 0;
-            std::array<std::uint8_t, 16> khash{};
-            if (decode_ss2022_psk(rec.u_psk, kw.k, klen, khash)) {
-                users_->upsert(rec.username, std::span(kw.k.data(), klen), khash, rec.enabled,
+            if (decode_ss2022_psk(rec.u_psk, kw.k, klen)) {
+                users_->upsert(rec.username, std::span(kw.k.data(), klen), rec.enabled,
                     rec.byte_quota, rec.uplink_bytes, rec.downlink_bytes);
             }
         }
@@ -99,7 +89,7 @@ namespace control_api {
         return {};
     }
 
-    auto SsmApiBridge::attach_users(std::shared_ptr<relay::ShadowsocksUserDirectory> users) noexcept -> void {
+    auto SsmApiBridge::attach_users(std::shared_ptr<relay::ListenerUserDirectory> users) noexcept -> void {
         users_ = std::move(users);
         try { sync_directory_from_store(); } catch (...) {}
     }
@@ -152,7 +142,6 @@ namespace control_api {
         constexpr std::string_view uprefix = "/v1/ssmapi/users/";
         struct KeyWipe { std::array<std::uint8_t, 32> k{}; ~KeyWipe() { crypto::cleanse(k); } } kw;
         std::uint8_t klen = 0;
-        std::array<std::uint8_t, 16> khash{};
         std::string prechecked_name;
         bool has_key = false;
         bool is_write = (method == "POST" && rewritten == "/v1/ssmapi/users") ||
@@ -161,7 +150,7 @@ namespace control_api {
             detail::SsmBridgeWire wire{};
             if (glaze::read<glaze::opts{.error_on_unknown_keys = false}>(wire, body))
                 return std::pair{400, std::string("{\"error\":\"invalid JSON body\"}")};
-            if (!decode_ss2022_psk(wire.uPSK, kw.k, klen, khash))
+            if (!decode_ss2022_psk(wire.uPSK, kw.k, klen))
                 return std::pair{400, std::string("{\"error\":\"invalid ss2022 uPSK\"}")};
             prechecked_name = method == "PUT" ? rewritten.substr(uprefix.size()) : wire.username;
             has_key = true;
@@ -184,8 +173,8 @@ namespace control_api {
                     }
                 }
                 if (rec) {
-                    if (has_key || decode_ss2022_psk(rec->u_psk, kw.k, klen, khash)) {
-                        users_->upsert(rec->username, std::span(kw.k.data(), klen), khash, rec->enabled,
+                    if (has_key || decode_ss2022_psk(rec->u_psk, kw.k, klen)) {
+                        users_->upsert(rec->username, std::span(kw.k.data(), klen), rec->enabled,
                             rec->byte_quota, rec->uplink_bytes, rec->downlink_bytes);
                     }
                 }

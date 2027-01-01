@@ -67,9 +67,8 @@ namespace provider::ws_detail {
         out << "  }\n  outbound \"block\" type=\"block\"\n";
     }
 
-    auto emit_custom_outbound(ComposeContext& ctx, std::string_view raw_kdl, std::string_view tag,
-                              std::string_view display_name, std::string_view detour)
-        -> std::expected<std::string, std::string> {
+    auto expand_custom_outbound(std::string_view raw_kdl, std::string_view tag, std::string_view detour)
+        -> std::expected<glaze::KdlDocument, std::string> {
         std::string text(raw_kdl);
         auto replace_all = [](std::string& s, std::string_view from, std::string_view to) {
             for (std::size_t pos = 0; (pos = s.find(from, pos)) != std::string::npos; pos += to.size())
@@ -80,13 +79,19 @@ namespace provider::ws_detail {
         auto doc = glaze::read_kdl_document(text);
         if (!doc || doc->size() != 1)
             return provider_error("custom_kdl must contain exactly one outbound node on ", tag);
-        auto& node = doc->front();
+        return std::move(*doc);
+    }
+
+    auto emit_custom_outbound(ComposeContext& ctx, glaze::KdlDocument& doc, std::string_view tag,
+                              std::string_view display_name, std::string_view detour)
+        -> std::expected<std::string, std::string> {
+        auto& node = doc.front();
         if (node.name == "reference") {
             if (detour.empty()) return provider_error("reference requires endpoint target on ", tag);
             node.arguments = {glaze::KdlValue{std::string(tag), {}}};
             std::erase_if(node.properties, [](auto const& kv) { return kv.first == "endpoint"; });
             node.properties.push_back({"endpoint", glaze::KdlValue{std::string(detour), {}}});
-            auto rendered = glaze::write_kdl_document(*doc);
+            auto rendered = glaze::write_kdl_document(doc);
             if (!rendered) return provider_error("failed to serialize reference on ", tag);
             return *rendered;
         }
@@ -117,7 +122,7 @@ namespace provider::ws_detail {
                     if (k == "host") if (auto* s = std::get_if<std::string>(&v.data)) ctx.note_protect_host(*s);
         if (!detour.empty() && !std::ranges::any_of(node.children, [](auto const& c) { return c.name == "detour"; }))
             node.children.push_back(glaze::KdlNode{.name = "detour", .arguments = {glaze::KdlValue{std::string(detour), {}}}});
-        auto rendered = glaze::write_kdl_document(*doc);
+        auto rendered = glaze::write_kdl_document(doc);
         if (!rendered) return provider_error("failed to serialize custom_kdl on ", tag);
         return *rendered;
     }

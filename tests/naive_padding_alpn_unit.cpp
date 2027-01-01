@@ -1,11 +1,17 @@
+#include "../include/nexus/protocol_http.h"
 import std;
 import config;
 import crypto;
-import naive.padding;
-import socks5;
+import encoding.base64;
+import http.connect;
+import relay;
+import relay.module_loader;
+import relay.plugin;
+import rulefile;
 import tls.profiles;
 import tls.server_credential;
 import tls.server_handshake_io;
+#include "support/naive_http.hpp"
 
 namespace {
     int failures = 0;
@@ -17,134 +23,159 @@ namespace {
         }
     }
 
-    struct TempCertDir {
-        std::filesystem::path dir;
-        std::string cert_file;
-        std::string key_file;
-        TempCertDir(std::filesystem::path d, std::string c, std::string k)
-            : dir(std::move(d)), cert_file(std::move(c)), key_file(std::move(k)) {}
-        TempCertDir(TempCertDir&& o) noexcept
-            : dir(std::exchange(o.dir, {})), cert_file(std::move(o.cert_file)), key_file(std::move(o.key_file)) {}
-        TempCertDir& operator=(TempCertDir&&) = delete;
-        ~TempCertDir() { if (!dir.empty()) { std::error_code ec; std::filesystem::remove_all(dir, ec); } }
-    };
-
-    auto make_temp_cert() -> std::optional<TempCertDir> {
-        auto dir = std::filesystem::temp_directory_path() /
-                   ("nexus-b151-unit-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-        std::filesystem::create_directories(dir);
-        TempCertDir out{dir, (dir / "cert.pem").string(), (dir / "key.pem").string()};
-        auto cmd = std::format(
-            "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes "
-            "-keyout '{}' -out '{}' -subj /CN=localhost -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' -days 1 >/dev/null 2>&1",
-            out.key_file, out.cert_file);
-        if (std::system(cmd.c_str()) != 0) return std::nullopt;
-        return out;
-    }
-
-    auto read_bytes(std::string const& path) -> std::vector<std::uint8_t> {
-        std::ifstream f(path, std::ios::binary);
-        return {std::istreambuf_iterator<char>(f), {}};
-    }
+    using namespace naive_test;
 
     auto test_naive_auth_and_headers() -> void {
-        auto hdr = naive::make_basic_auth("alice", "s3cr3t");
-        expect(hdr.starts_with("Basic "), "151B: make_basic_auth prefix");
-        std::vector<naive::UserCredential> users;
-        users.emplace_back("alice-tag", "alice", "s3cr3t");
-        users.emplace_back("bob-tag", "bob", "hunter2");
-        auto matched = naive::verify_basic_auth(hdr, users);
-        expect(matched && *matched == "alice-tag", "151B: verify_basic_auth valid user");
-        expect(naive::verify_basic_auth("basic " + hdr.substr(6), users) == std::optional<std::string_view>{"alice-tag"},
-            "151B: verify_basic_auth case-insensitive scheme");
-        expect(!naive::verify_basic_auth(naive::make_basic_auth("alice", "wrong"), users).has_value(),
-            "151B: reject wrong password");
-        expect(!naive::verify_basic_auth("Bearer token", users).has_value(), "151B: reject non-Basic auth");
-        expect(!naive::verify_basic_auth("Basic !!!", users).has_value(), "151B: reject corrupt base64");
-
-        auto p1 = naive::generate_padding_header();
-        auto p2 = naive::generate_padding_header();
-        expect(!p1.empty() && p1.size() >= 16 && p1.size() <= 32 && p1 != p2, "151B: generate_padding_header");
-        expect(!p1.contains('\r') && !p1.contains('\n'), "151B: padding header single-line ASCII");
-
-        expect(naive::parse_padding_type_request("1, 0"), "151B: padding-type-request 1,0");
-        expect(naive::parse_padding_type_request("0,1"), "151B: padding-type-request 0,1");
-        expect(!naive::parse_padding_type_request("0"), "151B: padding-type-request 0 only");
-        expect(naive::parse_padding_type_reply("1"), "151B: padding-type-reply 1");
-        expect(!naive::parse_padding_type_reply("0"), "151B: padding-type-reply 0");
-
-        auto dom = naive::parse_connect_authority("example.com:8443");
-        expect(dom && dom->address_type == 3 && dom->port == 8443, "151B: parse domain authority");
-        auto v4 = naive::parse_connect_authority("127.0.0.1:443");
-        expect(v4 && v4->address_type == 1 && v4->port == 443, "151B: parse IPv4 authority");
-        auto v6 = naive::parse_connect_authority("[::1]:8443");
-        expect(v6 && v6->address_type == 4 && v6->port == 8443, "151B: parse IPv6 authority");
-        expect(!naive::parse_connect_authority("example.com").has_value() &&
-               !naive::parse_connect_authority(":443").has_value() &&
-               !naive::parse_connect_authority("example.com:0").has_value(),
-            "151B: reject invalid CONNECT authorities");
-
-        expect(naive::decoy_html_body(404).contains("404 Not Found") && naive::decoy_html_body(200).contains("Welcome"),
-            "151B: decoy HTML bodies");
+        Credentials files;
+        auto parsed = config::parse_kdl(R"(
+            libraries { library "web" builtin="naive"; }
+            inbounds { web "in" {
+                listen host="127.0.0.1" port=8443
+                http2 #true; http3 #true
+                tls { certificate-file "/tmp/cert"; private-key-file "/tmp/key"; }
+                authentication { user "alice-tag" username="alice" password-file="/tmp/a"
+                                 user "bob-tag" username="bob" password-file="/tmp/b"; }
+                options { padding #true; }
+            }; }
+            outbounds { direct; }
+            routing { final "direct"; }
+        )");
+        if (!parsed || parsed->inbounds.size() != 1 || !parsed->inbounds.front().http ||
+            parsed->inbounds.front().http->users.size() != 2)
+            return expect(false, parsed ? "HTTP alias binding" : parsed.error());
+        auto& in = *parsed->inbounds.front().http;
+        in.users[0].password_file = files.write("alice", "s3cr3t");
+        in.users[1].password_file = files.write("bob", "hunter2");
+        auto header = basic("alice:s3cr3t");
+        auto result = Probe::run(in, [&](Binding b) {
+            expect(b.plan.h1_prefix_bytes == 4096 && b.plan.h3_datagrams, "Naive listener transport policy");
+            expect(admitted(b, header, "alice-tag"), "Basic principal");
+            expect(admitted(b, "basic " + header.substr(6), "alice-tag"), "case-insensitive Basic scheme");
+            expect(admitted(b, basic("alice:wrong"), "") && admitted(b, "Bearer token", "") &&
+                   admitted(b, "Basic !!!", ""), "bad password, scheme and base64 are refused");
+            for (auto offer : {"1, 0", "0,1", "0"}) {
+                std::array fields{nx_http_field{text("proxy-authorization"), text(header)},
+                                  nx_http_field{text("padding-type-request"), text(offer)}};
+                nx_http_message msg{.method = text("CONNECT"), .authority = text("[::1]:443"),
+                                    .headers = fields.data(), .count = fields.size(), .version = 3, .secure = 1};
+                for (bool ordered : {false, true}) {
+                    Stream stream(b);
+                    expect(stream.step(NX_HTTP_START, &msg) == NX_HTTP_ADMIT, "admission precedes dialing");
+                    auto first = stream.step(NX_HTTP_ADMITTED, nullptr, ordered);
+                    if (!ordered) {
+                        expect(first == NX_HTTP_DIAL, "dial before reply");
+                        first = stream.step(NX_HTTP_DIALED);
+                    }
+                    bool active = std::string_view(offer) != "0";
+                    expect(first == NX_HTTP_REPLY && stream.out.message.status == 200 &&
+                           stream.out.filter == active && (stream.field("padding-type-reply") == "1") == active,
+                           "negotiated padding matches offered types");
+                    auto next = stream.step(NX_HTTP_REPLIED);
+                    if (ordered) {
+                        expect(next == NX_HTTP_DIAL, "reply before ordered route");
+                        next = stream.step(NX_HTTP_DIALED);
+                    }
+                    expect(next == NX_HTTP_RELAY, "relay only after both operations");
+                }
+                Stream refused(b);
+                expect(refused.step(NX_HTTP_START, &msg) == NX_HTTP_ADMIT &&
+                       refused.step(NX_HTTP_DENIED) == NX_HTTP_LOCAL && refused.out.message.status == 404 &&
+                       view(refused.out.message.body).contains("404 Not Found"), "default local response on denied admission");
+                fields[1] = fields[0];
+                Stream duplicate(b);
+                expect(duplicate.step(NX_HTTP_START, &msg) == NX_HTTP_LOCAL, "duplicate credentials rejected");
+            }
+        });
+        expect(bool(result), result ? "" : result.error());
+        for (auto [authority, kind, port] : {std::tuple{"example.com:8443", http::HostKind::domain, 8443},
+                                             std::tuple{"127.0.0.1:443", http::HostKind::ipv4, 443},
+                                             std::tuple{"[::1]:8443", http::HostKind::ipv6, 8443}}) {
+            auto parsed = http::parse_destination_authority(authority);
+            expect(parsed.status == http::ConnectStatus::accepted && parsed.kind == kind && parsed.port == port,
+                   "CONNECT destination authority");
+        }
+        for (auto value : {"example.com", ":443", "example.com:0"}) {
+            auto parsed = http::parse_destination_authority(value);
+            expect(parsed.status != http::ConnectStatus::accepted || !parsed.port, "invalid CONNECT destination");
+        }
     }
 
-    auto test_naive_padding_framing() -> void {
-        naive::PaddingEncoder plain_enc{false};
-        naive::PaddingDecoder plain_dec{false};
-        expect(plain_enc.in_passthrough() && plain_dec.in_passthrough(), "151B: disabled padding is passthrough");
-        std::array<std::uint8_t, 5> sample{1, 2, 3, 4, 5};
-        std::vector<std::uint8_t> out;
-        expect(plain_enc.encode(sample, out) && out.size() == 5 && std::ranges::equal(sample, out),
-            "151B: disabled encoder passthrough");
+    auto test_naive_padding_framing(Binding b) -> void {
+        expect(b.plan.stream_window == 131072 && b.plan.connection_window == 2097152,
+               "Naive HTTP/3 receive windows reach the transport");
+        nx_http_attempt attempt{.leases = 2, .reused = true, .usable = true, .open_timeout = true};
+        expect(b.api.retry(b.instance, &attempt) == NX_HTTP_RETRY_SKIP, "keep an active shared connection");
+        attempt.leases = 1;
+        expect(b.api.retry(b.instance, &attempt) == NX_HTTP_RETRY_RETIRE, "retire a timed-out idle connection");
+        attempt.retry = true;
+        expect(b.api.retry(b.instance, &attempt) == NX_HTTP_RETRY_STOP, "do not repeat a failed retry");
+        nx_http_message target{.authority = text("example.com:443"), .version = 3, .secure = 1};
+        Stream stream(b);
+        expect(stream.step(NX_HTTP_START, &target) == NX_HTTP_REQUEST &&
+               stream.field("proxy-authorization") == basic("alice:s3cr3t") &&
+               stream.field("padding-type-request") == "1, 0" && stream.field("x-probe") == "1",
+               "client prepares authentication and ordered headers");
+        auto padding = stream.field("padding");
+        expect(padding.size() >= 16 && padding.size() <= 32 && !padding.contains('\r') && !padding.contains('\n'),
+               "padding is single-line ASCII");
+        nx_http_field selected{text("padding-type-reply"), text("1")};
+        nx_http_message reply{.headers = &selected, .count = 1, .status = 200, .version = 3, .secure = 1};
+        Stream plain(b);
+        expect(plain.step(NX_HTTP_START, &target) == NX_HTTP_REQUEST && plain.field("padding") != padding,
+               "independent header randomness");
+        selected.value = text("0");
+        expect(plain.step(NX_HTTP_RESPONSE, &reply) == NX_HTTP_RELAY && !plain.out.filter,
+               "peer may decline padding");
+        selected.value = text("1");
+        expect(stream.step(NX_HTTP_RESPONSE, &reply) == NX_HTTP_RELAY && stream.out.filter,
+               "peer may negotiate padding");
 
-        naive::PaddingEncoder enc{true};
-        naive::PaddingDecoder dec{true};
-        expect(!enc.in_passthrough() && !dec.in_passthrough(), "151B: enabled padding starts active");
-
-        std::vector<std::uint8_t> expected_stream;
-        std::vector<std::uint8_t> encoded_wire;
-        std::vector<std::uint8_t> large(70000);
-        for (std::size_t i = 0; i < large.size(); ++i) large[i] = static_cast<std::uint8_t>((i * 31) & 0xff);
-
+        std::vector<std::uint8_t> expected, wire, decoded;
+        bool active = true;
         for (unsigned step = 0; step < 12; ++step) {
-            std::vector<std::uint8_t> chunk;
-            if (step == 2) chunk.clear();
-            else if (step == 5) chunk = large;
-            else {
-                chunk.resize(13 + step * 7);
-                for (std::size_t i = 0; i < chunk.size(); ++i) chunk[i] = static_cast<std::uint8_t>((step + i) & 0xff);
-            }
-            expected_stream.insert(expected_stream.end(), chunk.begin(), chunk.end());
-            expect(enc.encode(chunk, encoded_wire), "151B: encode chunk");
-            if (step >= 7) {
-                // Note step 5 (`large` = 70000B > 65535B) already consumed >= 2 frames!
-                expect(enc.in_passthrough(), "151B: encoder switches to passthrough after 8 frames");
-            }
+            std::vector<std::uint8_t> chunk(step == 2 ? 0 : step == 5 ? 70000 : 13 + step * 7);
+            for (std::size_t i = 0; i < chunk.size(); ++i) chunk[i] = static_cast<std::uint8_t>((step + i * 31) & 255);
+            expected.append_range(chunk);
+            if (chunk.empty() || !active) { wire.append_range(chunk); continue; }
+            auto pos = wire.size();
+            wire.resize(pos + chunk.size() + b.plan.expansion);
+            nx_io io{chunk.data(), chunk.size(), 0, wire.data() + pos, wire.size() - pos, 0};
+            auto rc = b.api.encode(b.instance, &stream.state, &io);
+            expect(io.consumed == chunk.size() && io.produced <= io.capacity &&
+                   rc == (step == 7 ? NX_HTTP_PASSTHROUGH : NX_READY), "eighth frame ends write filtering");
+            if (rc < 0 || io.produced > io.capacity) return;
+            active = rc != NX_HTTP_PASSTHROUGH;
+            wire.resize(pos + io.produced);
         }
-
-        // Feed 1 byte at a time to test extreme TLS/H2/H3 fragmentation safety.
-        std::vector<std::uint8_t> decoded_stream;
-        for (std::size_t i = 0; i < encoded_wire.size(); ++i) {
-            expect(dec.feed(std::span<std::uint8_t const>(&encoded_wire[i], 1), decoded_stream),
-                "151B: 1-byte fragmented decode");
+        expect(!active, "large payload split into two frames");
+        active = true;
+        for (auto byte : wire) {
+            if (!active) { decoded.push_back(byte); continue; }
+            nx_io io{&byte, 1, 0, &byte, 1, 0};
+            auto rc = b.api.decode(b.instance, &stream.state, &io, false);
+            if (rc < 0 || io.consumed != 1 || io.produced > 1) { expect(false, "one-byte decode"); return; }
+            if (io.produced) decoded.push_back(byte);
+            active = rc != NX_HTTP_PASSTHROUGH;
         }
-        expect(decoded_stream == expected_stream, "151B: 1-byte fragmented roundtrip matches byte-for-byte");
-        expect(dec.in_passthrough() && dec.frames_received() == 8, "151B: decoder switched to passthrough at frame 8");
-
-        naive::PaddingEncoder manual_enc{true};
-        naive::PaddingDecoder manual_dec{true};
-        std::vector<std::uint8_t> fw, fp;
-        std::array<std::uint8_t, 3> p3{9, 8, 7};
-        expect(manual_enc.encode_with_pad_len(p3, 19, fw) && fw.size() == 3 + 3 + 19, "151B: exact pad_len wire size");
-        expect(manual_dec.feed(fw, fp) && fp.size() == 3 && std::ranges::equal(p3, fp), "151B: manual pad_len decode");
+        expect(!active && decoded == expected, "fragmented roundtrip including raw suffix");
+        for (std::size_t length : {1u, 2u, 4u, 24u, 25u}) {
+            Stream manual(b);
+            expect(manual.step(NX_HTTP_START, &target) == NX_HTTP_REQUEST &&
+                   manual.step(NX_HTTP_RESPONSE, &reply) == NX_HTTP_RELAY, "manual framing handshake");
+            std::array<std::uint8_t, 25> frame{0, 3, 19, 9, 8, 7};
+            nx_io io{frame.data(), length, 0, frame.data(), length, 0}, eof{};
+            expect(b.api.decode(b.instance, &manual.state, &io, false) == NX_READY && io.consumed == length,
+                   "in-place decode with explicit padding length");
+            expect((b.api.decode(b.instance, &manual.state, &eof, true) == NX_READY) == (length == frame.size()),
+                   "reject truncated header, payload or padding at EOF");
+            if (length == frame.size()) expect(io.produced == 3 && frame[0] == 9 && frame[1] == 8 && frame[2] == 7,
+                                               "manual frame body");
+        }
     }
 
-    auto test_multi_alpn_server_handshake() -> void {
-        auto tmp = make_temp_cert();
-        expect(tmp.has_value(), "151A: generate ephemeral test cert");
-        if (!tmp) return;
-        auto cert = read_bytes(tmp->cert_file);
-        auto key = read_bytes(tmp->key_file);
+    auto test_multi_alpn_server_handshake(TempCertDir const& tmp) -> void {
+        auto cert = read_bytes(tmp.cert_file);
+        auto key = read_bytes(tmp.key_file);
         auto cred = tls::ServerCredential::create_file_contents(cert, key);
         crypto::cleanse(key);
         expect(cred.has_value(), "151A: load test ServerCredential");
@@ -167,7 +198,7 @@ namespace {
         expect(mk.has_value(), "151A: tls::make_server_handshake multi-ALPN succeeds");
     }
 
-    auto test_kdl_configs() -> void {
+    auto test_kdl_configs(std::string const& ca) -> void {
         constexpr std::string_view naive_kdl = R"(
             dns { servers { server "boot" type="udp" host="1.1.1.1" port=53; }; final "boot"; }
             inbounds {
@@ -198,6 +229,8 @@ namespace {
                     }
                     padding #true
                     extra-header "X-Probe" "1"
+                    stream-receive-window 131072
+                    connection-receive-window 2097152
                     max-sessions 4
                     domain-resolver "boot"
                 }
@@ -227,17 +260,54 @@ namespace {
         reject_alias(naive_kdl, R"(protocol "both")", R"(protocol "quic")");
         reject_alias(naive_kdl, R"(protocol "h2")", R"(protocol "https")");
         reject_alias(naive_kdl, R"(protocol "h3")", R"(protocol "quic")");
+        Credentials secrets;
+        auto password = secrets.write("alice", "s3cr3t");
         if (ok_naive) {
-            expect(!ok_naive->inbounds.empty() && ok_naive->inbounds[0].type == config::Inbound::naive &&
-                   ok_naive->inbounds[0].naive &&
-                   ok_naive->inbounds[0].naive->protocol == config::NaiveProtocol::both &&
-                   ok_naive->inbounds[0].naive->fallback_status == 200 &&
-                   ok_naive->inbounds[0].naive->users.size() == 1 &&
-                   ok_naive->naive_outbounds.size() == 2 &&
-                   ok_naive->naive_outbounds[0].config.protocol == config::NaiveProtocol::h3 &&
-                   ok_naive->naive_outbounds[0].config.extra_headers.size() == 1 &&
-                   ok_naive->naive_outbounds[1].config.tcp_fast_open == std::optional<bool>{true},
-                "151B: parsed naive inbound/outbound fields");
+            auto& inbound = ok_naive->inbounds.front();
+            auto& out = ok_naive->tcp_proxy_outbounds;
+            auto ok = inbound.type == config::Inbound::http && inbound.http &&
+                inbound.http->http2 && inbound.http->http3 && inbound.http->users.size() == 1 &&
+                inbound.http->handshake_timeout_ms == 5000 && inbound.http->idle_timeout_ms == 30000 &&
+                inbound.http->native_bytes == 4194304 && out.size() == 2 &&
+                out[0].config.tls && out[1].config.tls && out[0].config.plugin && out[1].config.plugin &&
+                out[0].config.http_version == config::HttpProxyVersion::h3 && out[0].config.max_sessions == 4 &&
+                out[1].config.http_version == config::HttpProxyVersion::h2 && out[1].config.tcp_options.tcp_fast_open == true;
+            expect(ok, "Naive uses both HTTP transports and retains carrier settings");
+            if (!ok) return;
+            for (auto& entry : out) entry.config.tls->ca_file = ca;
+            inbound.http->users.front().password_file = password;
+            auto server = Probe::run(*inbound.http, [](Binding b) {
+                for (auto method : {"GET", "HEAD"}) {
+                    Stream stream(b);
+                    nx_http_message msg{.method = text(method), .version = 1, .secure = 1};
+                    expect(stream.step(NX_HTTP_START, &msg) == NX_HTTP_LOCAL && stream.out.message.status == 200 &&
+                           stream.out.message.has_length && stream.out.message.length &&
+                           (std::string_view(method) == "HEAD" ? !stream.out.message.body.size :
+                               view(stream.out.message.body).contains("Welcome")), "configured H1 local reply");
+                }
+            });
+            expect(bool(server), server ? "" : server.error());
+            out[0].config.password_file = password;
+            auto client = Probe::run(out[0].config, test_naive_padding_framing);
+            expect(bool(client), client ? "" : client.error());
+            auto invalid_windows = out[0].config;
+            invalid_windows.native_bytes = 2097152;
+            relay::plugin::ConfigurationBatch batch;
+            auto check = relay::validate_tcp_proxy(invalid_windows, true, batch);
+            expect(!check && check.error().contains("native-bytes"), "reject undersized HTTP/3 native memory");
+            out[1].config.password_file = password;
+            out[1].config.plugin->structured_options = config::PluginSpec::parse_options("padding #false\n").value();
+            auto plain = Probe::run(out[1].config, [](Binding b) {
+                Stream stream(b);
+                nx_http_message msg{.authority = text("example.com:443"), .version = 2, .secure = 1};
+                expect(stream.step(NX_HTTP_START, &msg) == NX_HTTP_REQUEST && stream.field("padding").empty() &&
+                       stream.field("padding-type-request").empty(), "padding disabled omits negotiation");
+                nx_http_field offer{text("padding-type-reply"), text("1")};
+                nx_http_message reply{.headers = &offer, .count = 1, .status = 200};
+                expect(stream.step(NX_HTTP_RESPONSE, &reply) == NX_HTTP_RELAY && !stream.out.filter,
+                       "peer cannot enable disabled filter");
+            });
+            expect(bool(plain), plain ? "" : plain.error());
         }
 
         constexpr std::string_view http_kdl = R"(
@@ -328,7 +398,7 @@ namespace {
             routing { final "hc"; }
         )").has_value(), "151A: reject http-connect udp without h3");
 
-        expect(!config::parse_kdl(R"(
+        auto invalid_status = config::parse_kdl(R"(
             inbounds {
                 inbound "n" type="naive" {
                     listen host="127.0.0.1" port=8443
@@ -338,7 +408,16 @@ namespace {
                 }
             }
             outbounds { outbound "d" type="direct"; }; routing { final "d"; }
-        )").has_value(), "151B: reject naive fallback-status 407");
+        )");
+        bool has_server = invalid_status && invalid_status->inbounds.size() == 1 && invalid_status->inbounds.front().http &&
+                          invalid_status->inbounds.front().http->users.size() == 1;
+        expect(has_server, "invalid status reaches the role factory");
+        if (has_server) {
+            auto& cfg = *invalid_status->inbounds.front().http;
+            cfg.users.front().password_file = password;
+            auto result = relay::validate_http_stream(cfg);
+            expect(!result && result.error().contains("fallback-status"), "plugin rejects fallback-status 407");
+        }
 
         expect(!config::parse_kdl(R"(
             inbounds { inbound "s" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
@@ -353,7 +432,7 @@ namespace {
             routing { final "n"; }
         )").has_value(), "151B: reject naive h3 with tls12 fingerprint");
 
-        expect(!config::parse_kdl(R"(
+        auto invalid_header = config::parse_kdl(R"(
             inbounds { inbound "s" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
             outbounds {
                 outbound "n" type="naive" {
@@ -365,15 +444,29 @@ namespace {
                 outbound "direct" type="direct"
             }
             routing { final "n"; }
-        )").has_value(), "151B: reject forbidden Proxy-Authorization extra-header");
+        )");
+        bool has_client = invalid_header && invalid_header->tcp_proxy_outbounds.size() == 1 &&
+                          invalid_header->tcp_proxy_outbounds.front().config.tls;
+        expect(has_client, "reserved header reaches the role factory");
+        if (has_client) {
+            auto& cfg = invalid_header->tcp_proxy_outbounds.front().config;
+            cfg.password_file = password;
+            cfg.tls->ca_file = ca;
+            relay::plugin::ConfigurationBatch batch;
+            auto result = relay::validate_tcp_proxy(cfg, false, batch);
+            expect(!result && result.error().contains("extra-header"), "plugin rejects Proxy-Authorization override");
+        }
     }
 }
 
 auto main() -> int {
     test_naive_auth_and_headers();
-    test_naive_padding_framing();
-    test_multi_alpn_server_handshake();
-    test_kdl_configs();
+    auto cert = naive_test::make_temp_cert();
+    expect(cert.has_value(), "generate ephemeral TLS test cert");
+    if (cert) {
+        test_multi_alpn_server_handshake(*cert);
+        test_kdl_configs(cert->cert_file);
+    }
     if (failures) {
         std::cerr << "naive-padding-alpn-unit FAILED (" << failures << " checks)\n";
         return 1;

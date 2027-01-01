@@ -160,7 +160,11 @@ namespace dns {
                 } else {
                     auto& client=std::get<std::unique_ptr<Physical>>(carrier_)->client;
                     std::error_code socket_error;
-                    if (!client.start(peer_,&binding,nullptr,{},until,&socket_error))
+                    auto started=binding.protect_path.empty() ?
+                        client.start(peer_,&binding,nullptr,{},until,&socket_error) :
+                        co_await client.start_protected(peer_,binding,nullptr,until,socket_error,stop);
+                    if (stopped_ || stop.stop_requested()) co_return Handshake::failed;
+                    if (!started)
                         co_return platform::network::retry_interface_error(socket_error) ?
                             Handshake::try_interface : Handshake::failed;
                 }
@@ -292,6 +296,7 @@ namespace dns {
                         guard.ready=true;
                         co_return std::move(connection);
                     }
+                    if (Clock::now()>=deadline) co_return std::unexpected(Error::timeout);
                     if (result==Handshake::failed) co_return std::unexpected(profile->binding.network && !profile->route ? Error::protocol : Error::transport);
                 }
                 co_return std::unexpected(Clock::now()>=deadline ? Error::timeout : Error::transport);

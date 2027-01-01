@@ -1,6 +1,8 @@
 // Comprehensive Wave 4B-1 verification: unified endpoints {}, modern fields, and zero-legacy deletions.
 import std;
 import config;
+import config.kdl_common;
+import glaze;
 import rules;
 
 namespace {
@@ -11,6 +13,8 @@ namespace {
         }
     }
 }
+
+#include "config_endpoint_projection.hpp"
 
 auto main() -> int {
     auto const base = std::filesystem::temp_directory_path() / "nexus_cfg_ep_test";
@@ -235,35 +239,7 @@ routing {{
             full->dns->servers[2].kind == config::DnsServerKind::openvpn && !full->dns->servers[2].accept_search_domain &&
             full->dns->servers[3].kind == config::DnsServerKind::openconnect, "VPN DNS servers parsed");
 
-    auto const& wg = std::get<config::WireGuardEndpoint>(full->endpoints[0].config);
-    require(wg.l3.tag == "wg0" && wg.l3.system && wg.l3.interface_name == "nx-wg0" && wg.l3.mtu == 1400 &&
-            wg.tcp_options.binding.udp_bind_port == 51820 && wg.route_excludes.size() == 1 &&
-            wg.l3.on_demand && wg.l3.idle_timeout_s == 90,
-            "WireGuard L3 options + tag");
-    auto const& ts_a = std::get<config::TailscaleEndpoint>(full->endpoints[1].config);
-    require(ts_a.l3.tag == "ts-a" && ts_a.control_url == "https://controlplane.tailscale.com" && !ts_a.control_key && !ts_a.ca_file, "Tailscale zero-pin defaults + tag");
-    auto const& ts_b = std::get<config::TailscaleEndpoint>(full->endpoints[2].config);
-    require(ts_b.l3.tag == "ts-b" && !ts_b.l3.system && ts_b.l3.mtu == 1360, "Tailscale MTU + tag");
-    auto const& ov_c = std::get<config::OpenVpnClientEndpoint>(full->endpoints[3].config);
-    require(ov_c.l3.tag == "ovpn-c" && ov_c.servers.size() == 2 && ov_c.remote_random && ov_c.data_ciphers.size() == 2 &&
-            ov_c.tls_auth_mode == config::OpenVpnTlsAuthMode::tls_crypt_v2 && ov_c.pull_filters.size() == 3 &&
-            ov_c.keepalive_s == 10 && ov_c.keepalive_timeout_s == 65536 &&
-            ov_c.route_no_pull && ov_c.explicit_exit_notify == 2 && ov_c.reneg_sec == 1800 && ov_c.mss_fix == 1360,
-            "OpenVPN client modern fields + tag");
-    auto const& ov_s = std::get<config::OpenVpnServerEndpoint>(full->endpoints[4].config);
-    require(ov_s.l3.tag == "ovpn-s" && ov_s.max_clients == 64 && ov_s.addresses.size() == 2 && ov_s.users.size() == 1 &&
-            ov_s.verify_client_certificate == config::ClientCertVerify::optional &&
-            ov_s.push.ping_restart_s == 86400 && ov_s.push.redirect_gateway && ov_s.push.dns.size() == 1 && ov_s.push.search_domains.size() == 1,
-            "OpenVPN server modern fields + tag");
-    auto const& oc_c = std::get<config::OpenConnectEndpoint>(full->endpoints[5].config);
-    require(oc_c.l3.tag == "oc-c" && oc_c.token_mode == config::OpenConnectTokenMode::totp && oc_c.token_secret_file && oc_c.user_agent == "AnyConnect Test 1.0",
-            "OpenConnect modern fields + tag");
-    auto const& mq_c = std::get<config::MasqueClientEndpoint>(full->endpoints[6].config);
-    require(mq_c.l3.tag == "mq-c" && mq_c.version == 2 && mq_c.disable_version_fallback && mq_c.headers.size() == 1 && mq_c.advertise_routes.size() == 1,
-            "MASQUE client modern fields + tag");
-    auto const& mq_s = std::get<config::MasqueServerEndpoint>(full->endpoints[7].config);
-    require(mq_s.l3.tag == "mq-s" && mq_s.versions.size() == 2 && mq_s.certificate_provider == "ts-cert" && mq_s.allow_ips.size() == 1,
-            "MASQUE server modern fields + tag");
+    check_endpoint_profiles(*full);
     require(full->ordered_tcp && full->ordered_tcp->rules[0].fallback_delay_ms == 300 &&
             full->ordered_tcp->rules[2].action == config::OrderedTcpAction::bypass,
             "route fallback-delay duration + bypass action");
@@ -330,10 +306,11 @@ endpoints {{
 }}
 routing {{ final "direct"; }}
 )kdl", timeout, np("c.pem"), np("k.pem")));
-        if (timeout > 86400) require(!server, "OpenVPN server rejects timeout over 24h");
-        else require(server && server->endpoints[0].is_system() &&
-                     std::get<config::OpenVpnServerEndpoint>(server->endpoints[0].config).push.ping_restart_s == timeout,
-                     "system OpenVPN server preserves ping-restart");
+        // Plugin tests check the 24-hour limit. This layer must forward even an out-of-range value without truncation.
+        require(server && server->endpoints[0].is_system(), "system OpenVPN server");
+        auto const& settings = std::get<config::IpListenerEndpoint>(server->endpoints[0].config).application;
+        require(endpoint_options::Profile(settings).child("push").number("ping-restart") == timeout,
+                "system OpenVPN server preserves ping-restart");
     }
     require(!config::parse_kdl(std::format(R"kdl(
 inbounds {{ inbound "tun0" type="tun" {{ interface-name "nx-dup"; inet4-address "172.19.0.1/30"; }}; }}
@@ -481,12 +458,7 @@ routing { final "direct"; }
     require(elapsed_ms < 2000, std::format("R3B1-M2 diamond ruleset validation stalled: {}ms", elapsed_ms));
     require(!d_udp && d_udp.error().contains("fallback-delay") && !d_and && d_and.error().contains("fallback-delay"), "R3B1-M2 diamond UDP-only rejected");
     require(d_tcp.has_value() && d_cyc.has_value(), "R3B1-M2 diamond TCP & cyclic rulesets parsed cleanly");
-    // B2-M6/M7 & SPKI validation for MASQUE endpoints.
-    auto make_mq_kdl = [&](std::string_view name, std::string_view extra) {
-        return std::format("endpoints {{ masque-server \"{}\" {{ listen \"127.0.0.1:8443\"; authority \"masque.example\"; {} authentication {{ bearer-file \"{}\"; }}; tls {{ certificate-file \"{}\"; private-key-file \"{}\"; }}; address \"10.71.0.1/24\"; client-address \"10.71.0.2/24\"; advertise-routes \"10.71.0.0/24\"; allow-ip \"10.71.0.0/24\"; }}; }}\noutbounds {{ direct \"direct\"; }}\nrouting {{ final \"direct\"; }}\n", name, extra, np("mq.bearer"), np("ca.pem"), np("cli.key"));
-    };
-    require(!config::parse_kdl(make_mq_kdl("mq-bad", "system #true;")).has_value(), "B2-M7 reject system masque-server client-address with host bits");
-    require(config::parse_kdl(make_mq_kdl("mq-pool", "")).has_value(), "B2-M6 accept userspace masque-server host-bit lease pool");
+    // Host TLS validation runs before loading the application. Lease-pool checks live in masque_config.
     auto bad_spki = config::parse_kdl(std::format("{}endpoints {{ masque-client \"mq-rpk\" {{ server host=\"masque.example\" port=443; tls {{ server-name \"masque.example\"; remote-public-key \"bm90LWEtZGVyLXNwa2k=\"; }}; }}; }}\noutbounds {{ direct \"direct\"; }}\nrouting {{ final \"direct\"; }}\n", kInb));
     require(!bad_spki && bad_spki.error().contains("remote-public-key"), "MASQUE client endpoint rejects non-DER remote-public-key");
     std::println("config_endpoints: ALL PASSED");

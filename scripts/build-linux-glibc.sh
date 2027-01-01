@@ -31,7 +31,7 @@ done
 PROGRAM=nxd BUILD_FEATURES=full
 if ((SPLIT_TOOLS)); then BUILD_FEATURES=split-tools; fi
 if ((TOOLS_ONLY)); then PROGRAM=nxc; BUILD_FEATURES=tools; fi
-if ((!TOOLS_ONLY)); then BUILD_FEATURES+=,protocol-modules; fi
+BUILD_FEATURES+=,protocol-modules
 BUILD_FEATURES+="${FEATURES:+,$FEATURES}"
 OUT_BIN="$(realpath -m "${OUT_BIN:-$ROOT/target/linux-glibc/$PROGRAM}")"
 if ((SPLIT_TOOLS)) && [[ ${OUT_BIN##*/} == nxc ]]; then fail "core output conflicts with nxc"; fi
@@ -47,14 +47,16 @@ pkg="$ROOT/mcpp/linux-glibc"
 (cd "$pkg" && mcpp "${flags[@]}" build --profile "$PROFILE" --target "$ARCH-linux-gnu" --strict \
     --features "$BUILD_FEATURES" "${targets[@]}")
 products="$pkg/target/$ARCH-linux-gnu/$PROFILE/bin"
-mkdir -p "$(dirname "$OUT_BIN")"
+python3 "$ROOT/scripts/build-protocol-modules.py" --platform linux \
+    --mcpp-result "$pkg/target/.last-result.json" --out-dir "$(dirname "$OUT_BIN")"
 for program in "${targets[@]}"; do
     dest="$OUT_BIN"
     if [[ "$program" != "$PROGRAM" ]]; then dest="$(dirname "$OUT_BIN")/$program"; fi
-    if [[ "$program" != nxc ]]; then
-        python3 "$ROOT/scripts/link-protocol-modules.py" "$pkg/target/.last-result.json" "$program" "$dest" "$PROFILE"
+    install -m755 "$products/$program" "$dest"
+    if command -v patchelf >/dev/null; then
+        patchelf --remove-rpath "$dest"
     else
-        install -m755 "$products/$program" "$dest"
+        cmake "-DPROGRAM=$dest" -P "$ROOT/scripts/remove-build-rpath.cmake"
     fi
     if ((VERIFY)); then
         check_linux_runtime_elf "$dest" "$ARCH" "$program"

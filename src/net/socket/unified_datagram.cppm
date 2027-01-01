@@ -62,16 +62,15 @@ export namespace net {
 
         auto prepare_physical(corosio::endpoint peer, platform::SocketBinding const* binding,
                               platform::SocketDeadline deadline) -> std::error_code {
+            if (layered_ || (binding && !binding->protect_path.empty()))
+                return std::make_error_code(std::errc::operation_not_supported);
             return net::prepare_udp_socket(udp_, peer, binding, deadline);
         }
 
-        auto prepare_fresh_physical(corosio::endpoint peer, platform::SocketBinding const* binding,
-                                    platform::SocketDeadline deadline)
-            -> std::expected<corosio::udp_socket, std::error_code> {
-            if (layered_) return std::unexpected(std::make_error_code(std::errc::operation_not_supported));
-            corosio::udp_socket fresh(context_);
-            if (auto err = net::prepare_udp_socket(fresh, peer, binding, deadline)) return std::unexpected(err);
-            return fresh;
+        auto prepare_protected(corosio::endpoint const& peer, platform::SocketBinding const& binding,
+                               platform::SocketDeadline deadline) -> capy::task<std::error_code> {
+            if (layered_ || udp_.is_open()) return reject_protection();
+            return net::prepare_protected_udp(udp_, peer, binding, deadline);
         }
 
         auto commit_physical(corosio::udp_socket&& fresh) noexcept -> void {
@@ -122,6 +121,10 @@ export namespace net {
         }
 
     private:
+        static auto reject_protection() -> capy::task<std::error_code> {
+            co_return std::make_error_code(std::errc::operation_not_supported);
+        }
+
         auto recv_physical(capy::mutable_buffer buf, corosio::endpoint& from) -> capy::task<capy::results<std::size_t>> {
             co_return co_await udp_.recv_from(buf, from);
         }

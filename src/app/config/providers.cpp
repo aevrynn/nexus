@@ -9,18 +9,18 @@ import rules.regex;
 namespace config {
     using namespace config::kdl;
     auto normalize_groups(g::KdlDocument&, bool, FlatNameMap<std::string>*) -> std::expected<void, std::string>;
-    auto parse_dns(g::KdlNode const&) -> std::expected<DnsRouting, std::string>;
+    auto parse_dns(g::KdlNode const&, DnsRouting&) -> std::expected<void, std::string>;
     auto parse_http_clients(g::KdlNode const&) -> std::expected<std::vector<NamedHttpClient>, std::string>;
     auto parse_state_options(g::KdlNode const&) -> std::expected<StateOptions, std::string>;
     auto parse_certificate_block(g::KdlNode const&) -> std::expected<CertificateConfig, std::string>;
     auto apply_state_options(Config&) -> std::expected<void, std::string>;
     auto apply_certificate_defaults(Config&) -> std::expected<void, std::string>;
     auto parse_outbound_selector(g::KdlNode const&, std::string_view, std::string_view) -> std::expected<OutboundSelector, std::string>;
-    auto parse_physical_outbound(kdl::Node const&, std::string const&, std::string_view, Config&,
+    auto parse_physical_outbound(kdl::Node&, std::string const&, std::string_view, Config&,
                                  std::optional<std::string>&, std::optional<std::string>&)
         -> std::expected<bool, std::string>;
     auto bind_endpoint_references(g::KdlDocument const&, Config&) -> std::expected<void, std::string>;
-    auto append_endpoint(kdl::Node const&, std::vector<NamedEndpoint>&) -> std::expected<void, std::string>;
+    auto append_endpoint(kdl::Node&, std::vector<NamedEndpoint>&) -> std::expected<void, std::string>;
     auto find_selector(Config const&, std::string_view) noexcept -> OutboundSelector const*;
 
     namespace {
@@ -70,7 +70,7 @@ namespace config {
             if (!forced_type.empty()) {
                 if (forced_type == "http") cfg.type = ProxyProviderType::http;
                 else if (forced_type == "file") cfg.type = ProxyProviderType::file;
-                else return error("unsupported proxy-provider type: " + std::string(forced_type));
+                else return error("unsupported proxy-provider type: ", forced_type);
             }
             auto t = text_property(node, "type");
             if (t) {
@@ -90,12 +90,12 @@ namespace config {
                     filter_block = true;
                     for (auto const& fc : c.children) {
                         auto ok = parse_filter_field(fc, cfg.filter);
-                        if (!ok) return std::unexpected(ok.error());
-                        if (!*ok) return error("unsupported proxy-provider filter field: " + fc.name);
+                        if (!ok) return std::unexpected(std::move(ok.error()));
+                        if (!*ok) return error("unsupported proxy-provider filter field: ", fc.name);
                     }
                     continue;
                 }
-                if (auto fk = parse_filter_field(c, cfg.filter); !fk) return std::unexpected(fk.error());
+                if (auto fk = parse_filter_field(c, cfg.filter); !fk) return std::unexpected(std::move(fk.error()));
                 else if (*fk) continue;
 
                 if (c.name == "type") {
@@ -140,7 +140,7 @@ namespace config {
                     cfg.update_interval_ms = static_cast<std::uint32_t>(*iv);
                     interval_seen = true;
                 } else {
-                    return error("unsupported proxy-provider field: " + c.name);
+                    return error("unsupported proxy-provider field: ", c.name);
                 }
             }
             if (cfg.type == ProxyProviderType::file && cfg.path.empty())
@@ -161,7 +161,7 @@ namespace config {
                 (c.name == "provider" ? std::string_view{} : std::string_view{"?"});
             if (forced == "?") return error("proxy-providers accepts provider, file or http nodes");
             auto p = parse_one_provider(c, forced);
-            if (!p) return std::unexpected(p.error());
+            if (!p) return std::unexpected(std::move(p.error()));
             providers.push_back(std::move(*p));
         }
         return {};
@@ -170,14 +170,15 @@ namespace config {
     auto parse_provider_manifest(std::string_view input) -> std::expected<ProviderManifest, std::string> {
         auto doc = kdl::read_document(input);
         if (!doc) return std::unexpected(std::move(doc.error()));
-        if (auto norm = normalize_groups(*doc, true, nullptr); !norm) return std::unexpected(std::move(norm.error()));
         ProviderManifest manifest;
         auto& out = manifest.config;
+        out.declares_libraries = std::ranges::contains(*doc, "libraries", &Node::name);
+        if (auto norm = normalize_groups(*doc, true, nullptr); !norm) return std::unexpected(std::move(norm.error()));
         std::optional<std::string> direct, block, default_resolver;
         // Borrow names from the normalized document until all provider declarations
         // are bound. No provider references are retained by runtime selectors.
         std::vector<std::pair<std::string_view, std::string_view>> group_provider_refs;
-        auto parse_manifest_outbound = [&](Node const& ob, bool parse_physical) -> std::expected<void, std::string> {
+        auto parse_manifest_outbound = [&](Node& ob, bool parse_physical) -> std::expected<void, std::string> {
             auto t = text_property(ob, "type");
             if (!t || *t == "reference") return {};
             auto n = argument(ob);
@@ -206,32 +207,33 @@ namespace config {
             if (!named || !parse_physical) return {};
             auto parsed = parse_physical_outbound(ob, *n, *t, out, direct, block);
             if (!parsed) return std::unexpected(std::move(parsed.error()));
+            // Group names and use arguments are borrowed until validation.
+            // Physical entries cannot supply either and have been consumed.
+            ob = {};
             return {};
         };
-        std::vector<Node const*> outbound_blocks, endpoint_blocks;
-        for (auto const& node : *doc) {
+        std::vector<Node*> outbound_blocks, endpoint_blocks;
+        for (auto& node : *doc) {
             if (node.name == "proxy-providers") {
                 manifest.has_provider_block = true;
                 if (auto ok = parse_proxy_providers(node, manifest.providers); !ok) return std::unexpected(std::move(ok.error()));
             } else if (node.name == "http-clients") {
                 if (!out.http_clients.empty()) return error("duplicate http-clients block");
                 auto clients = parse_http_clients(node);
-                if (!clients) return std::unexpected(clients.error());
+                if (!clients) return std::unexpected(std::move(clients.error()));
                 out.http_clients = std::move(*clients);
             } else if (node.name == "dns") {
                 if (out.dns) return error("duplicate dns block");
-                auto dns = parse_dns(node);
-                if (!dns) return std::unexpected(dns.error());
-                out.dns = std::move(*dns);
+                if (auto dns = parse_dns(node, out.dns.emplace()); !dns) return std::unexpected(std::move(dns.error()));
             } else if (node.name == "state") {
                 if (out.state) return error("duplicate state block");
                 auto st = parse_state_options(node);
-                if (!st) return std::unexpected(st.error());
+                if (!st) return std::unexpected(std::move(st.error()));
                 out.state = std::move(*st);
             } else if (node.name == "certificate") {
                 if (out.certificate) return error("duplicate certificate block");
                 auto cert = parse_certificate_block(node);
-                if (!cert) return std::unexpected(cert.error());
+                if (!cert) return std::unexpected(std::move(cert.error()));
                 out.certificate = std::move(*cert);
             } else if (node.name == "outbounds") {
                 outbound_blocks.push_back(&node);
@@ -254,20 +256,21 @@ namespace config {
             }
         }
         bool const parse_physical = !manifest.providers.empty();
-        for (auto const* block_node : outbound_blocks)
-            for (auto const& c : block_node->children)
-                if (auto ok = parse_manifest_outbound(c, parse_physical); !ok) return std::unexpected(ok.error());
+        for (auto* block_node : outbound_blocks)
+            for (auto& c : block_node->children)
+                if (auto ok = parse_manifest_outbound(c, parse_physical); !ok) return std::unexpected(std::move(ok.error()));
         if (parse_physical) {
-            for (auto const* block_node : endpoint_blocks)
-                for (auto const& c : block_node->children) {
+            for (auto* block_node : endpoint_blocks)
+                for (auto& c : block_node->children) {
                     if (auto parsed = append_endpoint(c, out.endpoints); !parsed) return std::unexpected(std::move(parsed.error()));
+                    c = {};
                 }
             if (auto bound = bind_endpoint_references(*doc, out); !bound) return std::unexpected(std::move(bound.error()));
         }
         out.direct_outbound_name = direct.value_or("direct");
         out.block_outbound_name = block;
-        if (auto ok = apply_state_options(out); !ok) return std::unexpected(ok.error());
-        if (auto ok = apply_certificate_defaults(out); !ok) return std::unexpected(ok.error());
+        if (auto ok = apply_state_options(out); !ok) return std::unexpected(std::move(ok.error()));
+        if (auto ok = apply_certificate_defaults(out); !ok) return std::unexpected(std::move(ok.error()));
         // Bind only selectors whose members are all statically defined in this manifest.
         std::vector<OutboundSelector> static_selectors;
         for (auto& sel : out.selectors) {
@@ -278,14 +281,14 @@ namespace config {
         out.selectors = std::move(static_selectors);
         if (!out.selectors.empty()) {
             if (auto bound = bind_outbound_selectors(out, out.direct_outbound_name, block); !bound)
-                return std::unexpected(bound.error());
+                return std::unexpected(std::move(bound.error()));
         }
         std::unordered_map<std::string_view, bool> http_names;
         std::unordered_set<std::string_view> seen_providers;
         seen_providers.reserve(manifest.providers.size());
         for (auto& p : manifest.providers) {
             if (!seen_providers.insert(p.name).second)
-                return error("duplicate proxy-provider name: " + p.name);
+                return error("duplicate proxy-provider name: ", p.name);
             if (p.type == ProxyProviderType::http) {
                 if (http_names.empty()) {
                     http_names.reserve(out.http_clients.size());
@@ -299,16 +302,16 @@ namespace config {
             }
             for (auto const& pat : p.filter.include_regexes) {
                 if (!provider::compile_filter_regex(pat))
-                    return error("invalid proxy-provider include regex: " + p.name);
+                    return error("invalid proxy-provider include regex: ", p.name);
             }
             for (auto const& pat : p.filter.exclude_regexes) {
                 if (!provider::compile_filter_regex(pat))
-                    return error("invalid proxy-provider exclude regex: " + p.name);
+                    return error("invalid proxy-provider exclude regex: ", p.name);
             }
         }
         for (auto const& [group, name] : group_provider_refs) {
             if (!seen_providers.contains(name))
-                return error("selector '" + std::string(group) + "' references unknown proxy-provider: " + std::string(name));
+                return error({"selector '", group, "' references unknown proxy-provider: ", name});
         }
         for (auto& client : out.http_clients) {
             if (!out.dns) return error("HTTP client requires a DNS block");

@@ -4,7 +4,11 @@ import config.kdl_common;
 import glaze;
 
 namespace config {
-    auto parse_httpupgrade_transport(glaze::KdlNode const&) -> std::expected<HttpUpgradeTransport,std::string>;
+    auto parse_reality_client(kdl::Node const&) -> std::expected<RealityClient, std::string>;
+    auto parse_finalmask(kdl::Node const&) -> std::expected<net::finalmask::Config, std::string>;
+    auto parse_stream_transport(glaze::KdlNode const&, bool)
+        -> std::expected<std::variant<HttpUpgradeTransport, GrpcTransport, HttpChannelProfile>, std::string>;
+    auto parse_outbound_multiplex(kdl::Node const&) -> std::expected<MultiplexConfig, std::string>;
     auto parse_tcp_dial_option(kdl::Node const&,TcpSocketOptions&) -> std::expected<bool,std::string>;
     auto parse_quic_ech_field(kdl::Node const&,QuicEchOptions&) -> bool;
     auto parse_outbound_tls_fragment(kdl::Node const&,OutboundTlsFragment&) -> std::expected<void,std::string>;
@@ -16,64 +20,76 @@ namespace config {
             target = *value;
             return true;
         }
-        auto parse_tcp_proxy_tls(kdl::Node const& node, std::string* quic_cc = nullptr) -> std::optional<TcpProxyTls> {
+        [[nodiscard]] auto parse_tcp_proxy_tls(kdl::Node const& node, std::string* quic_cc = nullptr,
+                                               bool stream = false) -> std::expected<TcpProxyTls, std::string> {
             using namespace kdl;
             if (node.tag || !node.arguments.empty() || !node.properties.empty() || node.children.empty())
-                return std::nullopt;
+                return error("TLS requires a block of settings");
             TcpProxyTls result;
-            bool verified=false,kx_seen=false,fp_seen=false,frag_seen=false;
-            for (auto const& field:node.children) {
-                auto value=scalar(field);
-                if (field.name=="server-name" && result.server_name.empty() && value && endpoint_name(*value))
-                    result.server_name=*value;
-                else if (field.name=="ca-file" && result.ca_file.empty() && value && absolute_path(*value))
-                    result.ca_file=*value;
-                else if (field.name=="certificate-sha256") {
-                    if (!parse_certificate_sha256(field,result.certificate_sha256)) return std::nullopt;
+            bool verified = false, exchange = false, fingerprint = false, fragment = false;
+            for (auto const& field : node.children) {
+                auto value = scalar(field);
+                if (field.name == "server-name" && result.server_name.empty() && value && endpoint_name(*value)) {
+                    result.server_name = *value;
+                } else if (field.name == "ca-file" && result.ca_file.empty() && value && absolute_path(*value)) {
+                    result.ca_file = *value;
+                } else if (field.name == "certificate-sha256") {
+                    if (auto parsed = parse_certificate_sha256(field, result.certificate_sha256); !parsed)
+                        return std::unexpected(std::move(parsed.error()));
+                } else if (stream && field.name == "reality" && !result.reality) {
+                    auto parsed = parse_reality_client(field);
+                    if (!parsed) return std::unexpected(std::move(parsed.error()));
+                    result.reality = std::make_shared<RealityClient>(std::move(*parsed));
+                } else if (stream && field.name == "record-size-limit" && !result.record_size_limit) {
+                    auto limit = integer(field);
+                    if (!limit || *limit < 64 || *limit > 16385)
+                        return error("TLS record-size-limit must be 64..16385");
+                    result.record_size_limit = static_cast<std::uint16_t>(*limit);
+                } else if (field.name == "key-exchange" && !std::exchange(exchange, true) && value) {
+                    if (*value == "x25519") result.key_exchange = TlsKeyExchange::x25519;
+                    else if (*value == "x25519-mlkem768") result.key_exchange = TlsKeyExchange::x25519_mlkem768;
+                    else if (*value == "x25519-mlkem768-only") result.key_exchange = TlsKeyExchange::x25519_mlkem768_only;
+                    else return error("invalid TLS key exchange");
+                } else if (field.name == "fingerprint" && !std::exchange(fingerprint, true) && value) {
+                    auto fp = parse_tls_fingerprint(*value);
+                    if (!fp) return error("invalid TLS fingerprint");
+                    result.fingerprint = *fp;
+                } else if (field.name == "tls-fragment" && !std::exchange(fragment, true)) {
+                    if (auto parsed = parse_outbound_tls_fragment(field, result.tls_fragment); !parsed)
+                        return std::unexpected(std::move(parsed.error()));
+                } else if (field.name == "alpn") {
+                    if (auto parsed = parse_alpn_list(field, result.alpn); !parsed)
+                        return std::unexpected(std::move(parsed.error()));
+                } else if (quic_cc && field.name == "congestion-control") {
+                    if (!parse_cc(field, *quic_cc)) return error("invalid or duplicate QUIC congestion-control");
+                } else if (field.name == "verify" && !verified && boolean(field).value_or(false)) {
+                    verified = true;
+                } else if (!parse_quic_ech_field(field, result.ech)) {
+                    return error("unsupported, invalid or duplicate TLS field: ", field.name);
                 }
-                else if (field.name=="key-exchange" && !kx_seen && value) {
-                    if (*value=="x25519") result.key_exchange=TlsKeyExchange::x25519;
-                    else if (*value=="x25519-mlkem768") result.key_exchange=TlsKeyExchange::x25519_mlkem768;
-                    else if (*value=="x25519-mlkem768-only") result.key_exchange=TlsKeyExchange::x25519_mlkem768_only;
-                    else return std::nullopt;
-                    kx_seen=true;
-                }
-                else if (field.name=="fingerprint" && !fp_seen && value) {
-                    auto fp=parse_tls_fingerprint(*value);
-                    if (!fp) return std::nullopt;
-                    result.fingerprint=*fp;
-                    fp_seen=true;
-                }
-                else if (field.name=="tls-fragment") {
-                    if (std::exchange(frag_seen,true) || !parse_outbound_tls_fragment(field,result.tls_fragment)) return std::nullopt;
-                }
-                else if (field.name=="alpn") {
-                    if (!parse_alpn_list(field,result.alpn)) return std::nullopt;
-                }
-                else if (quic_cc && field.name == "congestion-control") {
-                    if (!parse_cc(field, *quic_cc)) return std::nullopt;
-                }
-                else if (field.name=="verify" && !verified && boolean(field).value_or(false))
-                    verified=true;
-                else if (!parse_quic_ech_field(field,result.ech)) return std::nullopt;
             }
-            if (!kx_seen && fingerprint_defaults_pq(result.fingerprint))
-                result.key_exchange=TlsKeyExchange::x25519_mlkem768;
-            if (!verified || result.server_name.empty() ||
-                (result.fingerprint==TlsFingerprint::tls12 && result.key_exchange!=TlsKeyExchange::x25519))
-                return std::nullopt;
+            if (!exchange && (result.reality || fingerprint_defaults_pq(result.fingerprint)))
+                result.key_exchange = TlsKeyExchange::x25519_mlkem768;
+            if (result.reality && (verified || !result.ca_file.empty() || !result.certificate_sha256.empty() ||
+                result.fingerprint == TlsFingerprint::tls12 || result.ech.dns || !result.ech.config_file.empty()))
+                return error("Reality cannot be combined with certificate verification, TLS 1.2 or ECH");
+            if ((!verified && !result.reality) || result.server_name.empty())
+                return error("TCP proxy requires authenticated TLS and a server-name");
+            if (result.fingerprint == TlsFingerprint::tls12 &&
+                (result.key_exchange != TlsKeyExchange::x25519 || result.record_size_limit))
+                return error("TLS 1.2 fingerprint requires X25519 and cannot use record-size-limit");
             return result;
         }
     }
 
-    auto parse_plugin_spec(kdl::Node const& node, std::optional<PluginSpec>& result) -> std::expected<void, std::string> {
+    [[gnu::cold, clang::minsize]] static auto parse_plugin_fields(kdl::Node& node, PluginSpec& spec,
+        kdl::Node*& block) -> std::expected<void, std::string> {
         auto fail = [&](std::string_view field, std::string_view reason) {
             auto tag = kdl::argument(node);
-            return kdl::error(std::format("plugin '{}' {}: {}", tag ? std::string_view(*tag) : std::string_view{}, field, reason));
+            return kdl::error({"plugin '", tag ? std::string_view(*tag) : std::string_view{}, "' ", field, ": ", reason});
         };
-        auto& spec = result.emplace();
         bool options_seen = false;
-        for (auto const& child : node.children) {
+        for (auto& child : node.children) {
             if (child.name == "library") {
                 auto path = kdl::scalar(child);
                 if (!spec.library.empty() || !path ||
@@ -84,9 +100,7 @@ namespace config {
             } else if (child.name == "protocol") {
                 auto name = kdl::scalar(child);
                 if (!spec.protocol.empty()) return fail("protocol", "duplicate name");
-                if (!name || !kdl::valid_name(*name) || std::ranges::any_of(*name, [](unsigned char c) {
-                    return c <= 0x20 || c == 0x7f || c == '/' || c == '\\';
-                })) return fail("protocol", "invalid protocol name");
+                if (!name || !PluginSpec::valid_builtin(*name)) return fail("protocol", "invalid protocol name");
                 spec.protocol = *name;
             } else if (child.name == "host-quic-server") {
                 if (!spec.host) spec.host.emplace();
@@ -118,12 +132,17 @@ namespace config {
                 auto& target = quic ? spec.host->quic : spec.host->tls;
                 if (target) return fail(child.name, "duplicate setting");
                 auto settings = parse_tcp_proxy_tls(child, quic ? &spec.host->congestion : nullptr);
-                if (!settings) return fail(child.name, "expected authenticated TLS settings");
+                if (!settings) return fail(child.name, settings.error());
                 if (settings->ech != QuicEchOptions{}) return fail(child.name, "ECH is unavailable for host streams");
                 if (quic && (settings->alpn.size() != 1 || settings->fingerprint == TlsFingerprint::tls12 ||
                              settings->tls_fragment != OutboundTlsFragment{}))
                     return fail(child.name, "requires one ALPN and TLS 1.3 without TCP fragmentation");
                 target.emplace(std::move(*settings));
+            } else if (child.name == "host-key-file") {
+                auto path = kdl::scalar(child);
+                if (!path || !kdl::absolute_path(*path)) return fail(child.name, "expected absolute path");
+                if (!spec.host) spec.host.emplace();
+                spec.host->key_files.push_back(*path);
             } else if (child.name == "host-stream" || child.name == "host-password-file") {
                 auto value = kdl::scalar(child);
                 bool stream = child.name == "host-stream";
@@ -141,10 +160,7 @@ namespace config {
                 } else {
                     if (child.tag || !child.arguments.empty() || !child.properties.empty() || child.children.empty())
                         return fail("options", "expected a string or a nonempty KDL block");
-                    auto encoded = glaze::write_kdl_document(child.children);
-                    if (!encoded) return fail("options", "cannot serialize KDL block");
-                    spec.options = std::move(*encoded);
-                    spec.structured_options = true;
+                    block = &child;
                 }
             }
         }
@@ -152,15 +168,51 @@ namespace config {
         return {};
     }
 
-    [[gnu::cold]] auto parse_tcp_proxy_outbound(kdl::Node const& node,TcpProxyProtocol protocol, TcpProxyOutbound& result) -> std::expected<void, std::string> {
+    auto parse_plugin_spec(kdl::Node& node, std::optional<PluginSpec>& result)
+        -> std::expected<void, std::string> {
+        kdl::Node* block = nullptr;
+        auto& spec = result.emplace();
+        if (auto ok = parse_plugin_fields(node, spec, block); !ok) return ok;
+        if (block) spec.structured_options = std::move(block->children);
+        return {};
+    }
+
+    // The transport filters host-only fields and supplies the final option
+    // block. Validate the envelope without copying the original tree first.
+    auto parse_transport_plugin(kdl::Node& node, PluginSpec& result)
+        -> std::expected<void, std::string> {
+        kdl::Node* block = nullptr;
+        PluginSpec spec;
+        if (auto ok = parse_plugin_fields(node, spec, block); !ok) return ok;
+        if (spec.host || !block)
+            return kdl::error("transport plugin requires structured options and no host-* fields");
+        result = std::move(spec);
+        return {};
+    }
+
+    [[gnu::cold, clang::minsize]] static auto parse_tcp_carrier(kdl::Node& node, TcpProxyProtocol protocol,
+        TcpProxyOutbound& result, std::string_view module) -> std::expected<void, std::string> {
         using namespace kdl;
-        result.protocol=protocol;
-        if (protocol == TcpProxyProtocol::plugin) {
+        glaze::KdlDocument options;
+        auto has = [&](std::string_view field) { return std::ranges::contains(node.children, field, &Node::name); };
+        if (!module.empty()) {
+            result.udp = true;
+            result.plugin.emplace().library = std::format("builtin:{}", module);
+        } else if (protocol == TcpProxyProtocol::plugin) {
             if (auto ok = parse_plugin_spec(node, result.plugin); !ok) return ok;
+            if (has("http-version")) {
+                if (result.plugin->host || (has("options") && !result.plugin->structured_options))
+                    return error("HTTP stream plugins require structured options and HTTP transport fields");
+                protocol = TcpProxyProtocol::http_connect;
+            }
         }
+        result.protocol = protocol;
         bool timeout_seen=false,authentication_seen=false,udp_seen=false,ver_seen=false,max_seen=false,hs_seen=false,idle_seen=false,mem_seen=false;
-        for (auto const& child:node.children) {
-            if (result.plugin && PluginSpec::is_field(child.name)) continue;
+        for (auto& child:node.children) {
+            if (result.plugin && PluginSpec::is_field(child.name)) {
+                if (!module.empty()) return error("unexpected stream declaration field: ", child.name);
+                continue;
+            }
             if (child.name=="server") {
                 auto host=text_property(child,"host");
                 auto port=property(child,"port");
@@ -199,7 +251,7 @@ namespace config {
                 auto v=integer(child);
                 if (std::exchange(mem_seen,true) || !v || *v<65536 || *v>1024ull*1024*1024) return error("invalid HTTP proxy native-bytes");
                 result.native_bytes=static_cast<std::size_t>(*v);
-            } else if (!result.plugin && child.name=="authentication") {
+            } else if (protocol != TcpProxyProtocol::plugin && child.name=="authentication") {
                 auto username=text_property(child,"username");
                 auto password=text_property(child,"password-file");
                 if (authentication_seen || child.tag || !child.arguments.empty() || !child.children.empty() ||
@@ -221,17 +273,34 @@ namespace config {
                 auto name=scalar(child);
                 if (dependency || !name || !valid_name(*name)) return error("invalid TCP proxy outbound dependency");
                 dependency=*name;
-            } else if (result.plugin && child.name=="transport") {
-                if (result.transport) return error("duplicate plugin transport");
-                auto transport=parse_httpupgrade_transport(child);
-                if (!transport) return std::unexpected(transport.error());
-                result.transport=std::move(*transport);
+            } else if (protocol == TcpProxyProtocol::plugin && child.name=="transport") {
+                if (result.transport || result.grpc || result.http_channel) return error("duplicate plugin transport");
+                auto transport = parse_stream_transport(child, true);
+                if (!transport) return std::unexpected(std::move(transport.error()));
+                if (auto* grpc = std::get_if<GrpcTransport>(&*transport)) result.grpc = std::move(*grpc);
+                else if (auto* http = std::get_if<HttpUpgradeTransport>(&*transport)) result.transport = std::move(*http);
+                else result.http_channel.emplace(std::move(std::get<HttpChannelProfile>(*transport)));
+            } else if (protocol == TcpProxyProtocol::plugin && child.name == "finalmask") {
+                if (result.finalmask) return error("duplicate plugin finalmask");
+                auto mask = parse_finalmask(child);
+                if (!mask) return std::unexpected(std::move(mask.error()));
+                result.finalmask.emplace(std::move(*mask));
             } else if (child.name=="tls") {
                 if (protocol==TcpProxyProtocol::socks5 || result.tls)
                     return error("tls is supported once on HTTP CONNECT and plugin outbounds");
-                result.tls=parse_tcp_proxy_tls(child);
-                if (!result.tls) return error("TCP proxy requires authenticated TLS");
-            } else if (child.name=="udp") {
+                auto tls = parse_tcp_proxy_tls(child, nullptr, protocol == TcpProxyProtocol::plugin);
+                if (!tls) return std::unexpected(std::move(tls.error()));
+                result.tls.emplace(std::move(*tls));
+            } else if (child.name == "multiplex" && protocol == TcpProxyProtocol::plugin) {
+                if (result.multiplex) return error("duplicate plugin multiplex");
+                auto mux = parse_outbound_multiplex(child);
+                if (!mux) return std::unexpected(std::move(mux.error()));
+                result.multiplex = std::move(*mux);
+            } else if (child.name == "udp-mode" && protocol == TcpProxyProtocol::plugin && module.empty()) {
+                auto mode = scalar(child);
+                if (udp_seen || !mode || *mode != "native") return error("invalid plugin udp-mode");
+                result.plugin->native_datagrams = result.udp = udp_seen = true;
+            } else if (child.name=="udp" && module.empty()) {
                 auto enabled=boolean(child);
                 if (udp_seen || !enabled) return error("TCP proxy outbound udp requires one boolean");
                 result.udp=*enabled;
@@ -242,16 +311,36 @@ namespace config {
                 result.tcp_options.tcp_fast_open=*enabled;
             } else {
                 auto option=parse_tcp_dial_option(child,result.tcp_options);
-                if (!option) return std::unexpected(option.error());
-                if (!*option) return error("unsupported TCP proxy outbound field: "+child.name);
+                if (!option) return std::unexpected(std::move(option.error()));
+                if (!*option) {
+                    if (module.empty()) return error("unsupported TCP proxy outbound field: ", child.name);
+                    options.push_back(std::move(child));
+                }
             }
         }
-        if (result.transport) {
-            if (!result.tls) return error("plugin transport requires authenticated TLS");
-            auto const& protocols=result.tls->alpn;
-            if (!protocols.empty() && (protocols.size()!=1 || protocols.front()!="http/1.1"))
-                return error("plugin transport requires HTTP/1.1 ALPN");
+        if (!module.empty()) {
+            if (options.empty()) return error("missing stream plugin options");
+            result.plugin->structured_options = std::move(options);
         }
+        if (result.http_channel) {
+            if (result.detour || result.tcp_options.tcp_fast_open.value_or(false) ||
+                (result.multiplex && result.multiplex->enabled) ||
+                (result.tls && result.tls->fingerprint == TlsFingerprint::tls12))
+                return error("invalid HTTP channel transport layering");
+            if (result.http_channel->endpoint.version == xhttp::HttpVersion::http3 &&
+                (!result.tls || result.tls->reality || result.tls->tls_fragment.enabled ||
+                 result.tls->tls_fragment.record_fragment)) return error("HTTP/3 channel requires ordinary TLS");
+        }
+        if (!result.tls && (result.grpc || (result.transport && result.transport->websocket)))
+            return error("gRPC and WebSocket require authenticated TLS");
+        if (result.tls && (result.transport || result.grpc)) {
+            auto const& protocols = result.tls->alpn;
+            if (!protocols.empty() && !std::ranges::contains(protocols, result.grpc ? "h2" : "http/1.1"))
+                return error(result.grpc ? "plugin gRPC requires HTTP/2 ALPN" : "plugin transport requires HTTP/1.1 ALPN");
+        }
+        if (protocol == TcpProxyProtocol::http_connect && result.plugin &&
+            (result.udp || (result.http_version != HttpProxyVersion::h2 && result.http_version != HttpProxyVersion::h3)))
+            return error("HTTP stream plugins require http-version h2 or h3 with UDP disabled");
         if (result.connection_rotation_ms && result.http_version==HttpProxyVersion::h1)
             return error("connection rotation requires HTTP/2 or HTTP/3");
         if (!result.port) return error("TCP proxy outbound requires a server");
@@ -271,5 +360,14 @@ namespace config {
                 return error("TCP-only dial options are not valid for HTTP/3");
         }
         return {};
+    }
+
+    auto parse_tcp_proxy_outbound(kdl::Node& node, TcpProxyProtocol protocol, TcpProxyOutbound& result)
+        -> std::expected<void, std::string> {
+        return parse_tcp_carrier(node, protocol, result, {});
+    }
+    auto parse_stream_outbound(kdl::Node& node, std::string_view module, TcpProxyOutbound& result)
+        -> std::expected<void, std::string> {
+        return parse_tcp_carrier(node, TcpProxyProtocol::plugin, result, module);
     }
 }

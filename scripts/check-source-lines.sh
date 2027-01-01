@@ -25,7 +25,7 @@ rg --files --hidden -0 \
     -g '!web/node_modules/**' -g '!web/dist/**' \
     -g '!android/**/build/**' -g '!apple/.build/**' \
     -g '*.c' -g '*.cc' -g '*.cpp' -g '*.cxx' -g '*.h' -g '*.hpp' \
-    -g '*.hxx' -g '*.ixx' -g '*.cppm' -g '*.mcpp' -g '*.lua' -g '*.py' -g '*.sh' \
+    -g '*.inc' -g '*.hxx' -g '*.ixx' -g '*.cppm' -g '*.mcpp' -g '*.lua' -g '*.py' -g '*.sh' \
     -g '*.kt' -g '*.swift' -g '*.slint' -g '*.ts' -g '*.tsx' \
     -g '!3rdparty/modules/ngtcp2.cppm' -g '!3rdparty/modules/nghttp3.cppm' > "$list_file" || rg_rc=$?
 if (( rg_rc != 0 )); then

@@ -72,168 +72,25 @@ export namespace config {
         std::uint32_t sniff_max_flows = 0;
         std::optional<std::vector<std::uint16_t>> sniff_skip_ports{};
     };
-    struct OutboundTlsExtras {
-        std::vector<std::array<std::uint8_t,32>> certificate_sha256;
-        QuicEchOptions ech;
-        OutboundTlsFragment tls_fragment{};
-        std::vector<std::string> alpn;
-        [[nodiscard]] auto empty() const noexcept -> bool {
-            return certificate_sha256.empty() && !ech.dns && ech.config_file.empty() && ech.query_server_name.empty() &&
-                !tls_fragment.enabled && !tls_fragment.record_fragment && alpn.empty();
-        }
-    };
-    struct VlessOutbound {
-        struct Reality {
-            std::array<std::uint8_t,32> public_key{};
-            std::array<std::uint8_t,8> short_id{};
-            std::vector<std::uint8_t> mldsa65_verify{};
-        };
+    struct QuicAppOutbound {
         std::string host;
         std::uint16_t port = 0;
-        utility::SharedString uuid_file;
-        std::string server_name;
-        utility::SharedString ca_file;
+        std::string server_name, ca_file;
+        std::vector<std::array<std::uint8_t,32>> certificate_sha256;
         TlsKeyExchange key_exchange = TlsKeyExchange::x25519;
         TlsFingerprint fingerprint = TlsFingerprint::native;
-        bool vision = false, packetaddr = false, fixed_udp = false;
-        std::optional<bool> tcp_fast_open;
-        std::optional<std::uint16_t> record_size_limit;
         std::uint32_t connect_timeout_ms = 10000;
-        utility::IndirectOptional<Reality> reality;
-        utility::IndirectOptional<std::string> bootstrap_resolver;
-        std::optional<std::size_t> bootstrap_index;
-        utility::IndirectOptional<std::string> detour;
-        std::optional<std::size_t> detour_index;
-        utility::IndirectOptional<TcpSocketOptions> tcp_options;
-        utility::IndirectOptional<OutboundTlsExtras> tls_extras;
-        utility::IndirectOptional<HttpUpgradeTransport> transport;
-        utility::IndirectOptional<GrpcTransport> grpc;
-        utility::IndirectOptional<xhttp::Profile> xhttp;
-        utility::IndirectOptional<MultiplexConfig> multiplex;
-        std::string encryption;
-        utility::IndirectOptional<net::finalmask::Config> finalmask;
-
-        [[nodiscard]] auto effective_tcp_options() const noexcept -> TcpSocketOptions const& {
-            static TcpSocketOptions const kDefault{};
-            return tcp_options ? *tcp_options : kDefault;
-        }
-        [[nodiscard]] auto mutable_tcp_options() -> TcpSocketOptions& {
-            if (!tcp_options) tcp_options.emplace();
-            return *tcp_options;
-        }
-        [[nodiscard]] auto effective_ech() const noexcept -> QuicEchOptions const& {
-            static QuicEchOptions const kDefault{};
-            return tls_extras ? tls_extras->ech : kDefault;
-        }
-        [[nodiscard]] auto effective_tls_fragment() const noexcept -> OutboundTlsFragment const& {
-            static OutboundTlsFragment const kDefault{};
-            return tls_extras ? tls_extras->tls_fragment : kDefault;
-        }
-        [[nodiscard]] auto effective_certificate_sha256() const noexcept -> std::span<std::array<std::uint8_t,32> const> {
-            return tls_extras ? std::span<std::array<std::uint8_t,32> const>{tls_extras->certificate_sha256}
-                              : std::span<std::array<std::uint8_t,32> const>{};
-        }
-        [[nodiscard]] auto effective_alpn() const noexcept -> std::span<std::string const> {
-            return tls_extras ? std::span<std::string const>{tls_extras->alpn} : std::span<std::string const>{};
-        }
-        [[nodiscard]] auto mutable_tls_extras() -> OutboundTlsExtras& {
-            if (!tls_extras) tls_extras.emplace();
-            return *tls_extras;
-        }
-    };
-    struct NamedVlessOutbound { std::string name; VlessOutbound config; };
-    struct ShadowsocksOutbound {
-        std::string host; std::uint16_t port = 0; std::string method, key_file;
-        bool udp_over_tcp = false,udp_native = false;
-        std::uint32_t connect_timeout_ms = 10000;
-        std::optional<std::string> bootstrap_resolver;
-        std::optional<std::size_t> bootstrap_index;
-        std::optional<std::string> detour;
-        std::optional<std::size_t> detour_index;
-        TcpSocketOptions tcp_options;
-        std::optional<bool> tcp_fast_open;
-        std::vector<std::string> identity_key_files; std::optional<MultiplexConfig> multiplex;
-    };
-    struct NamedShadowsocksOutbound { std::string name; ShadowsocksOutbound config; };
-    struct PasswordTlsOutbound {
-        std::string host; std::uint16_t port=0;
-        std::string password_file,server_name,ca_file; std::vector<std::array<std::uint8_t,32>> certificate_sha256;
-        TlsKeyExchange key_exchange=TlsKeyExchange::x25519;
-        TlsFingerprint fingerprint=TlsFingerprint::native;
-        std::optional<std::uint16_t> record_size_limit;
-        std::uint32_t connect_timeout_ms=10000;
-        utility::IndirectOptional<std::string> bootstrap_resolver;
-        std::optional<std::size_t> bootstrap_index;
-        utility::IndirectOptional<std::string> detour;
-        std::optional<std::size_t> detour_index;
-        TcpSocketOptions tcp_options;
-        std::optional<bool> tcp_fast_open;
-        QuicEchOptions ech;
-        utility::IndirectOptional<HttpUpgradeTransport> transport; utility::IndirectOptional<GrpcTransport> grpc; utility::IndirectOptional<MultiplexConfig> multiplex;
-        OutboundTlsFragment tls_fragment{}; std::vector<std::string> alpn;
-        utility::IndirectOptional<net::finalmask::Config> finalmask;
-    };
-    using TrojanOutbound=PasswordTlsOutbound;
-    struct NamedTrojanOutbound { std::string name; TrojanOutbound config; };
-    struct AnyTlsPool {
-        std::size_t max_sessions=0,min_idle=0; // 0 = unbounded (aligned with sing-box)
-        std::uint32_t idle_timeout_ms=30000,check_interval_ms=30000;
-    };
-    struct AnyTlsOutbound { PasswordTlsOutbound connection; AnyTlsPool pool; };
-    struct NamedAnyTlsOutbound { std::string name; AnyTlsOutbound config; };
-    struct SnellOutbound {
-        std::string host,psk_file;std::uint16_t port=0;std::uint8_t version=4;
-        SnellV6Mode mode=SnellV6Mode::default_shaped;SnellObfsMode obfs_mode=SnellObfsMode::none;
-        std::optional<std::string> user_file,bootstrap_resolver,detour;
-        std::optional<std::size_t> bootstrap_index,detour_index;std::uint32_t connect_timeout_ms=10000;TcpSocketOptions tcp_options;
-        std::optional<bool> tcp_fast_open;bool reuse=false;std::string obfs_host,obfs_uri; std::optional<MultiplexConfig> multiplex;
-    };
-    struct NamedSnellOutbound {std::string name;SnellOutbound config;};
-    struct Hysteria2Outbound {PasswordTlsOutbound connection;Hysteria2Transport transport;};
-    struct NamedHysteria2Outbound {std::string name;Hysteria2Outbound config;};
-    struct ShadowTlsOutbound {
-        PasswordTlsOutbound connection;
-        bool strict_tls13=true;
-    };
-    struct NamedShadowTlsOutbound {std::string name;ShadowTlsOutbound config;};
-    struct TuicOutbound {
-        std::string host; std::uint16_t port=0;
-        std::string uuid_file,password_file,server_name,ca_file; std::vector<std::array<std::uint8_t,32>> certificate_sha256;
-        TlsKeyExchange key_exchange=TlsKeyExchange::x25519;
-        TlsFingerprint fingerprint=TlsFingerprint::native;
-        std::string congestion_control="cubic";
-        bool udp_over_stream=false;
-        std::uint32_t heartbeat_ms=10000,handshake_timeout_ms=10000,idle_timeout_ms=30000,connect_timeout_ms=10000;
-        std::size_t native_bytes=8*1024*1024;
-        std::optional<std::string> bootstrap_resolver,detour;
-        std::optional<std::size_t> bootstrap_index,detour_index;
+        std::optional<std::string> bootstrap_resolver, detour;
+        std::optional<std::size_t> bootstrap_index, detour_index;
         TcpSocketOptions tcp_options;
         QuicEchOptions ech;
-        bool zero_rtt_handshake=false;
         utility::IndirectOptional<net::finalmask::Config> finalmask;
+        PluginSpec plugin;
+        bool udp = true;
+        auto operator==(QuicAppOutbound const&) const -> bool = default;
     };
-    struct NamedTuicOutbound {std::string name;TuicOutbound config;};
-    struct MasqueOutbound {
-        std::string host; std::uint16_t port=0;
-        std::string authority,bearer_file,server_name,ca_file;
-        std::vector<std::array<std::uint8_t,32>> certificate_sha256;
-        std::vector<std::uint8_t> remote_public_key_spki;
-        TlsKeyExchange key_exchange=TlsKeyExchange::x25519;
-        TlsFingerprint fingerprint=TlsFingerprint::native;
-        std::uint32_t handshake_timeout_ms=10000,idle_timeout_ms=300000,connect_timeout_ms=10000;
-        std::size_t native_bytes=8*1024*1024;
-        bool connect_ip=false;
-        std::string path="/.well-known/masque/ip/*/*/",protocol="connect-ip";
-        std::vector<std::pair<std::string,std::string>> connect_headers;
-        std::uint16_t mtu=1280;
-        std::optional<std::array<std::uint8_t,4>> local_v4;
-        std::optional<std::array<std::uint8_t,16>> local_v6;
-        std::optional<std::string> bootstrap_resolver,detour;
-        std::optional<std::size_t> bootstrap_index,detour_index;
-        TcpSocketOptions tcp_options;
-        QuicEchOptions ech;
-    };
-    struct NamedMasqueOutbound {std::string name;MasqueOutbound config;};
+    struct NamedQuicAppOutbound { std::string name; QuicAppOutbound config; };
+    struct NamedHttp3Tunnel { std::string name; Http3TunnelPlan config; };
     enum class TcpProxyProtocol { socks5, http_connect, plugin };
     struct TcpProxyOutbound {
         TcpProxyProtocol protocol=TcpProxyProtocol::socks5;
@@ -245,6 +102,10 @@ export namespace config {
         std::size_t native_bytes=8*1024*1024;
         std::optional<TcpProxyTls> tls;
         std::optional<PluginSpec> plugin;
+        utility::IndirectOptional<net::finalmask::Config> finalmask;
+        utility::IndirectOptional<HttpChannelProfile> http_channel;
+        std::optional<MultiplexConfig> multiplex;
+        utility::IndirectOptional<GrpcTransport> grpc;
         utility::IndirectOptional<HttpUpgradeTransport> transport;
         std::string host,username,password_file;
         std::uint16_t port=0;
@@ -351,7 +212,13 @@ export namespace config {
         std::size_t dns_cache_max_bytes=4*1024*1024, ruleset_cache_max_bytes=64*1024*1024;
         bool fakeip_per_mapping=false;
     };
+    enum class ProtocolRole { inbound, outbound, endpoint, service };
+    struct ProtocolUse {
+        std::string name;
+        ProtocolRole role;
+    };
     struct Config {
+        std::vector<ProtocolUse> protocols;
         std::optional<StateOptions> state;
         std::optional<logging::Config> log;
         std::vector<std::string> log_protected_paths;
@@ -375,17 +242,8 @@ export namespace config {
         std::uint32_t direct_connect_timeout_ms = 10000;
         TcpSocketOptions direct_tcp_options;
         std::optional<platform::network::Policy> direct_network;
-        std::vector<NamedVlessOutbound> vless_outbounds;
-        std::vector<NamedShadowsocksOutbound> shadowsocks_outbounds;
-        std::vector<NamedTrojanOutbound> trojan_outbounds;
-        std::vector<NamedAnyTlsOutbound> anytls_outbounds;
-        std::vector<NamedHysteria2Outbound> hysteria2_outbounds;
-        std::vector<NamedSnellOutbound> snell_outbounds;
-        std::vector<NamedShadowTlsOutbound> shadowtls_outbounds;
-        std::vector<NamedTuicOutbound> tuic_outbounds;
-        std::vector<NamedMasqueOutbound> masque_outbounds;
-        std::vector<NamedSshOutbound> ssh_outbounds;
-        std::vector<NamedNaiveOutbound> naive_outbounds;
+        std::vector<NamedQuicAppOutbound> quic_app_outbounds;
+        std::vector<NamedHttp3Tunnel> masque_outbounds;
         std::vector<NamedTcpProxyOutbound> tcp_proxy_outbounds;
         std::vector<NamedEndpoint> endpoints;
         std::vector<CertificateProviderConfig> certificate_providers;
@@ -405,17 +263,8 @@ export namespace config {
         // Physical slots 0 and 1 are reserved for direct and block. These lists
         // start at 2, followed by routable endpoints. Return false to stop early.
         static auto visit_outbound_members(auto&& visit) -> bool {
-            return visit(&Config::vless_outbounds, "vless") &&
-                   visit(&Config::shadowsocks_outbounds, "shadowsocks") &&
-                   visit(&Config::trojan_outbounds, "Trojan") &&
-                   visit(&Config::anytls_outbounds, "AnyTLS") &&
-                   visit(&Config::hysteria2_outbounds, "Hysteria2") &&
-                   visit(&Config::snell_outbounds, "Snell") &&
-                   visit(&Config::shadowtls_outbounds, "ShadowTLS") &&
-                   visit(&Config::tuic_outbounds, "TUIC") &&
+            return visit(&Config::quic_app_outbounds, "QUIC") &&
                    visit(&Config::masque_outbounds, "MASQUE") &&
-                   visit(&Config::ssh_outbounds, "SSH") &&
-                   visit(&Config::naive_outbounds, "NaiveProxy") &&
                    visit(&Config::tcp_proxy_outbounds, "TCP proxy");
         }
         auto visit_outbound_lists(this auto& self, auto&& visit) -> bool {
@@ -437,6 +286,9 @@ export namespace config {
         std::optional<NtpConfig> ntp;
         ServicesConfig services;
         RoutingDefaults defaults{};
+        // Source provenance only. Native spellings can produce identical
+        // PluginSpec values without a library declaration in the document.
+        bool declares_libraries = false;
     };
     [[nodiscard]] auto selector_index(Config const& config,std::string_view name) noexcept
         -> std::optional<std::size_t>;
@@ -460,7 +312,7 @@ export namespace config {
     [[nodiscard]] auto selected_udp_outbound(Config const&,std::string_view) noexcept -> std::string_view;
     [[nodiscard]] auto outbound_supports_udp(Config const&,std::string_view) noexcept -> bool;
     struct ReloadIdentities { std::string full, dns_policy, tun_live; };
-    [[nodiscard, gnu::cold]] auto reload_identities(std::string_view input) -> std::expected<ReloadIdentities,std::string>;
+    [[nodiscard, gnu::cold, clang::minsize]] auto reload_identities(std::string_view input) -> std::expected<ReloadIdentities,std::string>;
     [[nodiscard]] auto detect_host_parallelism() noexcept -> unsigned;
     [[nodiscard]] auto detect_auto_parallelism() noexcept -> unsigned;
     [[nodiscard]] auto validate_workers_spec(std::string_view spec) noexcept -> bool;
@@ -470,7 +322,7 @@ export namespace config {
     // Project the local control endpoint without resolving providers or loading routing resources.
     [[nodiscard]] auto parse_control_http(std::string_view input)
         -> std::expected<std::optional<ControlHttpConfig>, std::string>;
-    [[nodiscard, gnu::cold]] auto parse_kdl(std::string_view input, ReloadIdentities* identities = nullptr) -> std::expected<Config, std::string>;
+    [[nodiscard, gnu::cold, clang::minsize]] auto parse_kdl(std::string_view input, ReloadIdentities* identities = nullptr) -> std::expected<Config, std::string>;
 #ifdef NEXUS_CONFIG_PROVIDER
     // Management callers resolve subscriptions using the statically available
     // configuration, then validate the expanded document with parse_kdl.
@@ -480,7 +332,7 @@ export namespace config {
         // An empty block still needs removal when publishing native KDL.
         bool has_provider_block = false;
     };
-    [[nodiscard, gnu::cold]] auto parse_provider_manifest(std::string_view input) -> std::expected<ProviderManifest, std::string>;
+    [[nodiscard, gnu::cold, clang::minsize]] auto parse_provider_manifest(std::string_view input) -> std::expected<ProviderManifest, std::string>;
 #endif
     auto outbound_index(Config const&,std::string_view,std::optional<std::string> const&,std::string_view) -> std::optional<std::size_t>;
     auto bind_outbound_selectors(Config&,std::string_view,std::optional<std::string> const&) -> std::expected<void,std::string>;

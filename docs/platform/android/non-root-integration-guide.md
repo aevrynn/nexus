@@ -20,7 +20,7 @@ flowchart LR
         CTRL["NexusControlClient<br/>(c.sock, NEXUS/1 & HTTP)"]
     end
 
-    subgraph NATIVE["独立原生子进程 (jniLibs/arm64-v8a/libnxp.so)"]
+    subgraph NATIVE["独立原生子进程 (jniLibs/arm64-v8a/libnxd.so)"]
         TUN["LinuxTun::attach(device-fd)<br/>+ 自研 TCP/IP/UDP 栈"]
         CORE["epoll + 协议/路由/FakeIP/state/logging"]
         SOCK["出站物理 Socket"]
@@ -44,7 +44,7 @@ flowchart LR
 
 1. **按套接字保护**。启动时通过 `t.sock` 交接 TUN 描述符。直连 UDP 和 FakeIP 解析后的直连 UDP 都继承出站绑定配置。内核创建物理套接字时通过 `p.sock` 请求保护，同一套接字后续收发的数据包直接经过原生进程和系统内核。
 2. **进程隔离**。Compose UI 和 `NexusVpnService` 在应用进程运行。`CoreProcessSupervisor` 监控独立的原生子进程，意外退出时由服务记录错误并释放 VPN。
-3. **配置与转发**。应用通过 [WorkspaceNative](../../../android/core-bridge/src/main/kotlin/org/nexus/android/bridge/workspace/WorkspaceNative.kt) 和 [JNI 入口](../../../mcpp/android-client/jni.cpp) 调用 `libnexus_workspace.so`。工作区和宿主数据通过 UTF-8 字节数组传入，配置结果在应用进程内返回。应用将运行用的 KDL 写入私有目录，再由 `NexusVpnService` 启动独立的 `libnxp.so`。工作区操作不借助管理 CLI，JNI 不参与逐包转发。
+3. **配置与转发**。应用通过 [WorkspaceNative](../../../android/core-bridge/src/main/kotlin/org/nexus/android/bridge/workspace/WorkspaceNative.kt) 和 [JNI 入口](../../../mcpp/android-client/jni.cpp) 调用 `libnexus_workspace.so`。工作区和宿主数据通过 UTF-8 字节数组传入，配置结果在应用进程内返回。应用将运行用的 KDL 写入私有目录，再由 `NexusVpnService` 启动独立的 `libnxd.so`。工作区操作不借助管理 CLI，JNI 不参与逐包转发。
 
 ---
 
@@ -122,9 +122,10 @@ VPN 模式下，`NexusVpnService` 配置 `VpnService.Builder`。仅代理模式�
 
 1. `UdsServerSocket.bind` 使用 `LocalSocketAddress.Namespace.FILESYSTEM` 绑定私有路径，将文件权限设为 `0600`，再用该描述符创建 `LocalServerSocket`。
 2. `ProtectSocketServer` 核对连接的 UID，读取一个请求字节，通过 `ancillaryFileDescriptors` 取得 `SCM_RIGHTS` 传入的套接字。它为每个描述符创建临时副本，调用 `VpnService.protect(fd)`，并在清理时关闭副本和接收到的描述符。
-3. 全部成功后，服务回写一个 `0x00` 字节。保护失败时直接关闭连接。内核将收到一个字节视为成功，**失败时不能发送非零字节**。
+3. 全部成功后，服务回写一个 `0x00` 字节。保护失败时直接关闭连接。内核只接受一个 `0x00` 字节。非零响应、提前断开和超时都会终止这次建连或首发。
+4. 内核异步等待确认，最多 250 毫秒，拨号剩余时间更短时以拨号截止时间为准。UDP 首包和 QUIC 迁移都先等待确认。同一套接字后续发包直接复用保护结果。
 
-Linux CI 用 `tests/tun_mobile_e2e.py` 通过文件描述符模拟移动端交接。它覆盖双栈直连和 FakeIP、拒绝保护、源地址绑定、TUN 路由标记和连续回包。系统 VPN 授权、真实 `protect` 调用和跨网络切换仍需在 Android 上验证。
+Linux CI 用 `tests/tun_mobile_e2e.py` 通过文件描述符模拟移动端交接。它覆盖双栈直连和 FakeIP、拒绝保护、源地址绑定、TUN 路由标记、并发首包、停机和连续回包。`tests/udp_protect_e2e.py` 覆盖 HTTP/3、DoQ 和 DoH3，`tests/quic_active_migration.py` 检查迁移中迟到的确认。系统 VPN 授权、真实 `protect` 调用和跨网络切换仍需在 Android 上验证。
 
 ---
 
@@ -140,13 +141,18 @@ Linux CI 用 `tests/tun_mobile_e2e.py` 通过文件描述符模拟移动端交�
 
 ## 8. 原生组件的构建与打包
 
-APK 内有两个文件都以 `.so` 结尾，加载方式和用途不同。
+APK 中的 JNI 配置库、转发程序和协议模块都以 `.so` 结尾。它们由不同进程加载。
 
 | 文件 | 构建入口 | 使用方式 |
 | --- | --- | --- |
 | `libnexus_workspace.so` | [mcpp/android-client](../../../mcpp/android-client/mcpp.toml)，`aarch64-linux-android`，NDK `30.0.16248370`，API 29 | `:core-bridge:buildAndroidWorkspace` 将生成目录接入 `jniLibs`。Kotlin 通过 `System.loadLibrary("nexus_workspace")` 加载共享库。 |
-| `libnxp.so` | [mcpp/android-arm64](../../../mcpp/android-arm64/mcpp.toml) 使用 NDK 30、API 29 构建 `aarch64-linux-android` PIE，动态链接 Bionic，使用 `android-sidecar` 与 `epoll`，仅内置协议 | `:app:syncNexusCore` 从 `-PnexusCoreBin` 或 `NEXUS_CORE_BIN` 复制 `nxp` 并生成 `nxp.sha256`。服务通过 `ProcessBuilder` 从 `applicationInfo.nativeLibraryDir` 启动它。 |
+| `libnxd.so` | [mcpp/android-arm64](../../../mcpp/android-arm64/mcpp.toml) 使用 NDK 30、API 29 构建 `nxd`。它是动态链接 Bionic 的 ARM64 PIE，使用 epoll | 服务通过 `ProcessBuilder` 从 `applicationInfo.nativeLibraryDir` 启动 |
+| 14 个 `libnxd-*.so` | [模块脚本](../../../scripts/build-protocol-modules.py)按[分发清单](../../../packaging/protocol-modules.list)选择标为 `android` 的插件，用 NDK 的 `clang++` 独立编译 C++26 命名模块 | 转发程序从自身目录按需加载，通过公共 C ABI 调用 `nexus_protocol`。配置不能指定外部库 |
 
-[主机单测](../../../android/build.gradle.kts)单独构建 `x86_64-linux-gnu` 版本的配置库，设置 `java.library.path` 供 JVM 加载。主机产物不进入 APK。`NEXUS_CORE_BIN` 只选择转发程序，不能替代 JNI 库。
+[主机单测](../../../android/build.gradle.kts)单独构建 `x86_64-linux-gnu` 版本的配置库，设置 `java.library.path` 供 JVM 加载。主机产物不进入 APK。
 
-[应用打包配置](../../../android/app/build.gradle.kts)启用 `useLegacyPackaging = true`，确保系统解压转发可执行文件。工作区加载失败时，检查 APK 的 ARM64 JNI 库及其导出。转发启动失败时，检查独立程序、架构、摘要和运行配置。
+协议插件和转发程序使用相同的 NDK、ARM64 架构和 API 29 基线。插件独立编译 `std.cppm`，静态链接 libc++，使用 `-Oz` 和 Full LTO，保留 16 KiB 加载段对齐。宿主的 PGO 训练和最终打包使用同一批插件。插件只能使用[源码清单](../../../plugins/plugins.list)中声明的编译依赖和公开 SDK，构建和部署细节见[随包协议模块](../../build/mcpp-workspace.md#随包协议模块)。
+
+[构建脚本](../../../scripts/build-android-core.sh)默认输出 `dist-android-core/nxd-arm64` 和同目录的协议模块。`-PnexusCoreBin` 或 `NEXUS_CORE_BIN` 指向该程序。[Gradle 的 `:app:syncNexusCore`](../../../android/app/build.gradle.kts) 复制程序和模块，为这 15 个文件生成 `assets/nxd.sha256`。`useLegacyPackaging = true` 让系统解压原生组件。
+
+启动失败时，先检查 APK 中的 `lib/arm64-v8a/` 和摘要清单。[启动校验](../../../android/core-bridge/src/main/kotlin/org/nexus/android/bridge/core/CoreArtifactVerifier.kt)核对程序和模块。若只有工作区加载失败，检查 JNI 配置库及其导出。

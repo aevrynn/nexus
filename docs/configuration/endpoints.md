@@ -1,6 +1,6 @@
 # Nexus 顶层 `endpoints` 与 `certificate-providers` 配置详表
 
-本文档为 Nexus 主配置顶层 **`endpoints { ... }`**、**`certificate-providers { ... }`** 及配套 VPN DNS 的权威逐字段参考，与 `src/app/config/endpoints*.cpp`、`endpoint_types.cppm` 与 `services.cpp` 当前源码完全一致。
+本文说明顶层 `endpoints { ... }`、`certificate-providers { ... }` 和配套 VPN DNS 的字段与约束。宿主解析[端点和证书提供方配置](../../src/app/config/endpoints.cpp)。各端点的协议状态和认证逻辑见 [VPN 插件](../../plugins/vpn/)。
 
 > **相关参考**：[主配置总纲](spec.md) · [`outbounds` 与拨号选项](outbounds.md) · [`dns` 与 `routing`](dns-and-routing.md) · [系统态 TUN 架构规范](../architecture/endpoint-system-tun.md) · [WireGuard 示例](examples/wireguard/client.kdl)
 
@@ -14,7 +14,8 @@
 - **可路由性**：
   - **可路由端点**（与 `outbounds` 共享唯一 `<tag>` 命名空间，可用于 `routing`、`detour` 与策略组）：`wireguard`、`openvpn-client`、`openconnect`、`masque-client`，以及 **`system #false` 的 `tailscale`**。
   - **不可路由端点**：`openvpn-server`、`masque-server`，以及 **`system #true` 的 `tailscale`**（`NamedEndpoint::is_routable()` 返回 `#false`）。
-- **跨平台双模式**：全部 7 类在 Linux / macOS / Windows 上均支持用户态 L3 栈（`system #false`，默认）与系统态 OS TUN（`system #true`）；所有 `tun` 入站与 `system #true` 端点的 `interface-name` 必须全局唯一。
+- 用户态 L3 栈默认使用 `system #false`。启用 `system #true` 需要相应的协议角色和[平台 TUN 支持](../architecture/endpoint-system-tun.md)。所有 `tun` 入站与系统态端点的 `interface-name` 必须全局唯一。
+- Linux 全协议发行包包含这 7 种端点。标准 macOS 和 Windows 构建启用 WireGuard 与 MASQUE 客户端。Android 包另含 OpenVPN 和 OpenConnect，设备接管由 Android VPN 宿主负责。具体角色以 [`GET /v1/capabilities`](../reference/control-api.md#get-v1capabilities) 和[平台清单](../../packaging/protocol-modules.list)为准。
 - **独立运行**：声明至少 1 个 `endpoints` 时可省略 `inbounds`（仍须保留 `outbounds { direct; }` 与 `routing { final ...; }`）。配置含任意 `tailscale` 端点时 `workers <= 16`。
 
 ### 1.2 L3 端点选项
@@ -47,11 +48,15 @@
 | **单对端字段**（与 `peer`/`peers` 互斥） | 条件必填 | `server`（默认端口 `51820`）、`peer-public-key-file`（必填）、`preshared-key-file`、`reserved`（3 个 `0..255` 整数或 3 字节 Base64，非零自动设 `warp #true`）、`warp #bool`（默认 `#false`）、`keepalive-s`（`0..65535`，默认 `0`） | — | — |
 | **多对端块** `peer { ... }` 或 `peers { peer { ... } }` | 条件必填 | 无硬上限；每 `peer` 必填 `server`、`peer-public-key-file`；可选 `preshared-key-file`、`allowed-ips`（允许 `/0`）、`mtu`（不得超过接口 MTU，IPv6 最小 1280）、`reserved`、`warp`、`keepalive-s` | — | 与单对端字段互斥。 |
 
-### 2.2 `tailscale`（零静态 Pin 自动引导）
+### 2.2 `tailscale`
+
+控制面默认使用 HTTPS。显式指定 `http://` 且未固定 `control-key` 时，首次 `/key` 响应无法验证服务端身份。请使用 HTTPS 或通过可信渠道预先取得并固定公钥。DERP 通道使用 TLS。
+
+要跨进程重启保留节点身份，请设置 `state-dir` 并保持 `ephemeral #false`。省略目录或启用临时节点时，身份只在当前进程中使用。Linux 上，状态目录必须属于运行账号，权限为 `0700`。身份文件由同一账号持有，权限为 `0600`。
 
 | KDL 键 | 类型 / 范围 | 默认值 | 说明与约束 |
 | --- | --- | --- | --- |
-| `control-url` | `"http(s)://..."` | `"https://controlplane.tailscale.com"` | 支持任意 Headscale 控制面。 |
+| `control-url` | `"http(s)://..."` | `"https://controlplane.tailscale.com"` | 可配置兼容的 Headscale 控制面。 |
 | `control-address` | `"<host>"` 或 `host="<h>" port=<1..65535>` | DNS 自动解析（端口默认 `443`） | 可选直连地址覆盖。 |
 | `control-server-name` / `ca-file` / `control-key` | 字符串 / 绝对路径 / 公钥串 | 系统 CA；省略 `control-key` 时自动 `GET /key?v=<capver>` 拉取 | 显式填 `control-key` 启用强公钥固定。 |
 | `derp { ... }` 或可重复 `derp-candidate { ... }` | 互斥；省略时自动消费控制面动态 `DERPMap` | 自动选择 `home_derp` | 块内字段：**必填 `region`（`1..65535`）+ `server`（或 `server-address`）且端口非零**；可选 `server-url`（`https://...`）、`authority`、`server-name`、`ca-file`、`public-key`。 |
@@ -66,7 +71,7 @@
 
 | KDL 键 | 必填 | 类型 / 范围 | 默认值 | 说明与约束 |
 | --- | --- | --- | --- | --- |
-| `server` 或 `servers { server\|remote ... }` | **是** | `host="<h>" [port=1194] [transport="udp"\|"tcp"]` | 端口 `1194` | 支持多远端回退与 `remote-random #bool`（默认 `#false`）。 |
+| `server` 或 `servers { server\|remote ... }` | **是** | `host="<h>" port=<1..65535> [transport="udp"\|"tcp"]` | 必须指定端口 | 支持多远端回退与 `remote-random #bool`（默认 `#false`）。 |
 | `transport` | 否 | `"udp"` \| `"tcp"` | `"udp"` | `udp` 时拒绝 TCP 拨号选项。 |
 | `cipher` / `data-ciphers` | 否 | `"aes-256-gcm"` \| `"aes-128-gcm"` \| `"chacha20-poly1305"` | `"aes-256-gcm"` | 仅现代 AEAD；拒绝历史 CBC、真实 LZO/LZ4 压缩与 L2 `tap`。 |
 | `tls` | 否 | 共享 VPN `tls`（§1.3） | — | 支持 mTLS `client-cert-file` + `client-key-file` 与 `certificate-sha256`。 |
@@ -83,13 +88,41 @@
 
 | KDL 键 | 必填 | 类型 / 范围 | 默认值 | 说明与约束 |
 | --- | --- | --- | --- | --- |
-| `listen` | **是** | 数值 IP + 端口（默认 `1194`） | — | — |
-| `address` | **是** | 可重复 CIDR | — | 客户端租约地址池。 |
+| `listen` | **是** | `host="<数值 IP>" port=<1..65535>` | 必须指定端口 | — |
+| `address` | **是** | IPv4 前缀长度 8 至 30，IPv6 前缀长度 1 至 127 | — | 每个地址族最多一个 CIDR，双栈租约同时分配两个地址。 |
 | `tls` | **是** | 必填 `certificate-file` + `private-key-file`；可选 `client-ca-file`、`verify-client-certificate "require"\|"optional"\|"none"`（默认 `"require"`） | — | **不支持 `certificate-provider`**。 |
 | `transport` / `max-clients` | 否 | `"udp"\|"tcp"` / `1..65535` | `"udp"` / `256` | — |
 | `users` | 否 | `user "<name>" password-file="<abs>"`（或子节点） | 空 | 多用户口令认证。 |
+| `issue-auth-token` | 否 | `#bool` | `#true` | 口令认证通过后，为当前会话签发重协商令牌。 |
 | `static-key-file` / `tls-auth-mode` / `key-direction` / `tls-auth-sha1` / `data-ciphers` / `reneg-sec` / `mss-fix` | 否 | 同 `openvpn-client` | 同上 | — |
 | `push { ... }` | 否 | `routes`（CIDR）、`dns`（IP）、`search-domains`、`redirect-gateway`（默认 `#false`）、`ping`（`0..3600`，默认 `10`）、`ping-restart`（`0..86400`，默认 `60`） | 默认值 | `PUSH_REPLY` 下发参数。 |
+
+`tls-auth` 的 `key-direction` 表示本端的密钥方向，与 OpenVPN 配置文件一致。两端使用同一份静态密钥，通常服务端填 `key-direction 0`、客户端填 `key-direction 1`，也可以反过来。若两端都省略该项或设为 `"bidirectional"`，收发共用同一把认证密钥。旧版 Nexus 两端曾使用相同的数字，升级服务端时需把服务端的方向改为客户端的相反值。`tls-crypt` 和 `tls-crypt-v2` 无需设置方向。
+
+原生 `openvpn-client` 与 `openvpn-server` 直接选择随包的 `openvpn` 模块。也可在 [`libraries`](../reference/protocol-plugins.md#使用) 声明库，用别名选择 IP 监听器。宿主处理 `listen`、`tls` 和共享 L3 选项，将 `options` 中的地址池、用户、密钥和推送策略交给插件。此时 `transport` 固定为 `"ip-listener"`，由 `listen` 的 `network` 选择 `"udp"`（默认）或 `"tcp"`。将 `mtu` 放在 `options` 外。以下示例要求客户端提供受信任的证书。
+
+```kdl
+libraries {
+    library "vpn-listener" builtin="openvpn"
+}
+endpoints {
+    vpn-listener "office" {
+        transport "ip-listener"
+        listen host="0.0.0.0" port=1194 network="udp"
+        mtu 1400
+        tls {
+            certificate-file "/etc/nexus/vpn.crt"
+            private-key-file "/etc/nexus/vpn.key"
+            client-ca-file "/etc/nexus/clients-ca.crt"
+            verify-client-certificate "require"
+        }
+        options {
+            address "10.8.0.1/24"
+            max-clients 100
+        }
+    }
+}
+```
 
 ### 2.5 `openconnect`（HTTPS/CSTP + DTLS 1.2）
 

@@ -11,9 +11,9 @@ import corosio;
 
 namespace quic {
     Http3ClientProfile::Http3ClientProfile(tls::ClientProfile tls, std::string authority, TransportOptions options,
-        tls::Fingerprint fingerprint, std::shared_ptr<Http3TicketCache> tickets)
+        tls::Fingerprint fingerprint, std::shared_ptr<Http3TicketCache> tickets, std::optional<tls::PinnedSpki> pinned)
         : tls_(std::move(tls)), authority_(std::move(authority)), options_(std::move(options)),
-          fingerprint_(fingerprint)
+          fingerprint_(fingerprint), pinned_spki_(std::move(pinned))
 #ifdef NEXUS_QUIC_RESUMPTION
         , tickets_(std::move(tickets))
 #endif
@@ -27,6 +27,7 @@ namespace quic {
 
     auto Http3ClientProfile::CertificatePolicy::operator()(std::span<std::span<std::uint8_t const> const> chain) const
         -> std::expected<void, tls::CertificateTrustError> {
+        if (profile_.pinned_spki_) return tls::verify_server_certificate_spki(chain, *profile_.pinned_spki_);
         auto now = std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
         auto const& name = profile_.tls_.server_name;
@@ -40,6 +41,7 @@ namespace quic {
     auto Http3ClientProfile::CertificatePolicy::verify_outer_dns(
         std::span<std::span<std::uint8_t const> const> chain, std::string_view dns_name) const
         -> std::expected<void, tls::CertificateTrustError> {
+        if (profile_.pinned_spki_) return std::unexpected(tls::CertificateTrustError::verification_failed);
         auto now = std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
         auto identity = std::span(reinterpret_cast<std::uint8_t const*>(dns_name.data()), dns_name.size());
@@ -48,12 +50,13 @@ namespace quic {
     }
 
     auto Http3ClientProfile::create(tls::ClientProfile const& tls, std::string_view authority, TransportOptions options,
-        tls::Fingerprint fingerprint, std::shared_ptr<Http3TicketCache> tickets) -> Http3ClientProfile {
-        return Http3ClientProfile(tls, std::string(authority), std::move(options), fingerprint, std::move(tickets));
+        tls::Fingerprint fingerprint, std::shared_ptr<Http3TicketCache> tickets, std::optional<tls::PinnedSpki> pinned) -> Http3ClientProfile {
+        return Http3ClientProfile(tls, std::string(authority), std::move(options), fingerprint, std::move(tickets), std::move(pinned));
     }
 
     auto Http3ClientProfile::tls_client(corosio::endpoint const& peer, EchConfig const* ech) const
         -> std::expected<std::unique_ptr<Tls>, std::string> {
+        if (pinned_spki_ && ech) return std::unexpected("pinned public key cannot be combined with ECH");
         constexpr std::array<std::string_view, 1> alpn{"h3"};
         auto sni = platform::parse_ip_address(tls_.server_name)
             ? std::optional<std::string_view>{} : std::optional<std::string_view>{tls_.server_name};
@@ -61,10 +64,10 @@ namespace quic {
             fingerprint_, tls_.key_share, tls_.hybrid_only, tls::HandshakeTransport::quic);
         auto shaped = tls::make_fingerprint_hello(
             sni, alpn, config, tls::HandshakeTransport::quic, std::span<std::uint8_t const>{},
-            std::nullopt, ech != nullptr);
+            pinned_spki_ ? std::optional(pinned_spki_->required_signature_scheme()) : std::nullopt, ech != nullptr);
         if (!shaped) return std::unexpected("cannot create HTTP/3 ClientHello");
 #ifdef NEXUS_QUIC_RESUMPTION
-        if (tickets_ && !ech && tls_.certificate_pins.empty()) {
+        if (tickets_ && !ech && tls_.certificate_pins.empty() && !pinned_spki_) {
             auto const& name = tls_.server_name;
             auto identity = ip_identity_ ? ip_identity_->view() :
                 std::span(reinterpret_cast<std::uint8_t const*>(name.data()), name.size());

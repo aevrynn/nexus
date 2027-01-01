@@ -1,15 +1,19 @@
-
+#include "../include/nexus/protocol_ip.h"
 import std;
-import crypto;
 import packet;
-import openvpn.types;
-import openvpn.wire;
-import openvpn.session;
-import openconnect.types;
-import openconnect.auth;
-import openconnect.cstp;
+import plugin.openvpn.session;
+import plugin.openconnect.types;
+import plugin.openconnect.config;
+import plugin.openconnect.http;
+import plugin.openconnect.xml;
+import plugin.openconnect.cstp;
+import plugin.openconnect.port;
+import plugin.openconnect.stream;
+import relay.plugin_keys;
 import relay.reverse_tunnel;
 import packet.bridge;
+
+#include "openconnect_test_io.hpp"
 
 template <class T>
 inline auto require(T const& cond, std::source_location loc = std::source_location::current()) -> void {
@@ -19,8 +23,8 @@ inline auto require(T const& cond, std::source_location loc = std::source_locati
 int main() {
     // 1. OpenVPN control packet wire + HKDF + AEAD DataChannel + replay + reconnect
     {
-        openvpn::ControlPacket reset_req{
-            .opcode = openvpn::Opcode::control_hard_reset_client_v2,
+        ovpn::ControlPacket reset_req{
+            .opcode = ovpn::Opcode::control_hard_reset_client_v2,
             .key_id = 1,
             .session_id = 0x1122334455667788ull,
             .acks = {1, 2},
@@ -28,71 +32,88 @@ int main() {
             .packet_id = 7,
             .payload = {0xaa, 0xbb, 0xcc},
         };
-        auto wire = *openvpn::encode_control_packet(reset_req);
-        auto decoded = *openvpn::decode_control_packet(wire);
-        require(decoded.opcode == reset_req.opcode && decoded.key_id == 1 && decoded.session_id == reset_req.session_id);
-        require(decoded.acks == reset_req.acks && decoded.remote_session_id == reset_req.remote_session_id);
-        require(decoded.packet_id == 7 && decoded.payload == reset_req.payload);
+        auto wire = ovpn::encode_control_packet(reset_req);
+        require(wire);
+        auto decoded = ovpn::decode_control_packet(*wire);
+        require(decoded && decoded->opcode == reset_req.opcode && decoded->key_id == 1 &&
+                decoded->session_id == reset_req.session_id);
+        require(decoded->acks == reset_req.acks && decoded->remote_session_id == reset_req.remote_session_id);
+        require(decoded->packet_id == 7 && decoded->payload == reset_req.payload);
 
+        auto const& keys = *relay::plugin::key_services();
         std::array<std::uint8_t, 48> pre_master{};
         std::array<std::uint8_t, 32> cr1{}, sr1{}, cr2{}, sr2{};
         pre_master[0] = 0x42; cr1[0] = 0x11; sr1[0] = 0x22; cr2[0] = 0x33; sr2[0] = 0x44;
-        auto km_cli = *openvpn::derive_key_method2_keys(pre_master, cr1, sr1, cr2, sr2, 0x101, 0x202, false);
-        auto km_srv = *openvpn::derive_key_method2_keys(pre_master, cr1, sr1, cr2, sr2, 0x101, 0x202, true);
-
-        openvpn::DataChannel cli, srv;
-        require(cli.init(openvpn::Cipher::aes_256_gcm, km_cli, 0x001234u, 2).has_value());
-        require(srv.init(openvpn::Cipher::aes_256_gcm, km_srv, 0x001234u, 2).has_value());
-
-        std::vector<std::uint8_t> msg{0x45, 0x00, 0x00, 0x1c, 1, 2, 3, 4};
-        auto pkt = *cli.seal_data_v2(msg);
-        auto plain = *srv.open_data_v2(pkt);
-        require(plain == msg);
-        require(!srv.open_data_v2(pkt).has_value()); // anti-replay rejects duplicate packet_id
-
-        auto tampered = *cli.seal_data_v2(msg);
-        tampered.back() ^= 0xff;
-        require(!srv.open_data_v2(tampered).has_value()); // auth tag mismatch
-
-        openvpn::DataChannel cc_cli, cc_srv;
-        require(cc_cli.init(openvpn::Cipher::chacha20_poly1305, km_cli, 77, 0).has_value());
-        require(cc_srv.init(openvpn::Cipher::chacha20_poly1305, km_srv, 77, 0).has_value());
-        require(*cc_srv.open_data_v2(*cc_cli.seal_data_v2(msg)) == msg);
+        auto km_cli = ovpn::derive_key_method2_keys(keys, pre_master, cr1, sr1, cr2, sr2, 0x101, 0x202, false);
+        auto km_srv = ovpn::derive_key_method2_keys(keys, pre_master, cr1, sr1, cr2, sr2, 0x101, 0x202, true);
+        require(km_cli && km_srv);
+        for (auto cipher : {ovpn::Cipher::aes_256_gcm, ovpn::Cipher::chacha20_poly1305}) {
+            ovpn::DataChannel cli(keys), srv(keys);
+            require(cli.init(cipher, *km_cli, 0x001234u, 2));
+            require(srv.init(cipher, *km_srv, 0x001234u, 2));
+            std::vector<std::uint8_t> msg{0x45, 0x00, 0x00, 0x1c, 1, 2, 3, 4};
+            std::vector<std::uint8_t> packet(msg.size() + cli.overhead()), plain(msg.size());
+            require(cli.seal_data_to(packet, msg) == packet.size());
+            require(srv.open_data_to(plain, packet, 3) == msg.size() && plain == msg);
+            require(!srv.open_data_to(plain, packet, 4));
+            require(cli.seal_data_to(packet, msg) == packet.size());
+            packet.back() ^= 0xff;
+            require(!srv.open_data_to(plain, packet, 5));
+            packet.back() ^= 0xff;
+            require(srv.open_data_to(plain, packet, 6) == msg.size() && plain == msg);
+        }
     }
 
-    // 2. OpenConnect XML auth + CSTP framing + DPD/reconnect
+    // 2. XML auth, CSTP packet framing, fragmented reads and disconnect.
     {
-        auto xml = openconnect::build_config_auth_xml({.username = "alice", .password = "s&p<1>", .group = "eng"});
+        using namespace openconnect;
+        oc_test::Fixture f;
+        std::string xml;
+        write_auth_request(xml, {.host = "gw.example.com", .agent = "AnyConnect", .username = "alice",
+                                 .password = "s&p<1>", .group = "eng", .step = AuthStep::primary});
         require(xml.contains("s&amp;p&lt;1&gt;"));
-        auto auth = *openconnect::parse_config_auth_response(
-            "<config-auth><auth id=\"success\"/><session-token>tok-abc</session-token><banner>Welcome</banner></config-auth>");
-        require(auth.authenticated && auth.cookie == "tok-abc" && auth.banner == "Welcome");
+        Authentication auth(f.keys);
+        require(parse_auth(auth, R"(<config-auth><auth id="success"/><session-token>tok-abc</session-token><banner>Welcome</banner></config-auth>)"));
+        require(auth.cookie == "tok-abc" && auth.banner == "Welcome");
+        std::string request;
+        write_connect_request(request, "gw.example.com", "AnyConnect", auth.cookie, 1380, {});
+        require(request.contains("Cookie: webvpn=tok-abc"));
+        Negotiation conn;
+        require(conn.parse(f.profile, "HTTP/1.1 200 OK\r\nX-CSTP-Address: 10.99.0.5\r\n"
+                                     "X-CSTP-MTU: 1360\r\nX-DTLS-Session-ID: deadbeef\r\n\r\n"));
+        require(conn.ipv4.address.family == 4 && conn.ipv4.address.bytes[3] == 5 &&
+                conn.mtu == 1360 && conn.session == "deadbeef");
+        Negotiation disabled;
+        require(disabled.parse(f.profile, "HTTP/1.1 200 OK\r\nX-CSTP-DPD: disabled\r\nX-CSTP-Keepalive: DISABLED\r\n"
+                                          "X-DTLS-DPD: Disabled\r\nX-DTLS-Keepalive: disabled\r\n\r\n"));
+        require(!disabled.dpd && !disabled.keepalive && disabled.dtls_dpd == 0 && !disabled.dtls_keepalive);
+        CstpTimers timers;
+        timers.start(disabled, 0);
+        std::uint64_t next = never;
+        auto event = timers.poll(1000000, true, next);
+        require(event && !*event && next == never);
+        Bytes pl{0x45, 20, 30, 40};
+        auto wire = oc_test::frame(CstpType::data, pl);
+        auto partial = decode_frame(View(wire).first(4));
+        require(!partial && partial.error() == Error::incomplete);
+        auto decoded = decode_frame(wire);
+        require(decoded && decoded->type == CstpType::data && std::ranges::equal(decoded->payload, pl));
 
-        auto req_hdr = openconnect::build_cstp_connect_headers("gw.example.com", auth.cookie, 1380);
-        require(req_hdr.contains("Cookie: webvpn=tok-abc"));
-        auto conn = *openconnect::parse_cstp_connect_headers(
-            "HTTP/1.1 200 OK\r\nX-CSTP-Address: 10.99.0.5\r\nX-CSTP-MTU: 1360\r\nX-DTLS-Session-ID: deadbeef\r\n\r\n");
-        require(conn.ipv4_address == "10.99.0.5" && conn.mtu == 1360 && !conn.dtls_session_id.empty());
-
-        auto disabled_timers = *openconnect::parse_cstp_connect_headers(
-            "HTTP/1.1 200 OK\r\nX-CSTP-DPD: disabled\r\nX-CSTP-Keepalive: DISABLED\r\n"
-            "X-DTLS-DPD: Disabled\r\nX-DTLS-Keepalive: disabled\r\n\r\n");
-        require(disabled_timers.dpd_s == 0 && disabled_timers.keepalive_s == 0 &&
-               disabled_timers.dtls_dpd_s == 0 && disabled_timers.dtls_keepalive_s == 0);
-
-        std::vector<std::uint8_t> pl{10, 20, 30, 40};
-        auto frame_bytes = *openconnect::encode_cstp_frame(openconnect::CstpType::data, pl);
-        require(!openconnect::decode_cstp_frame(std::span(frame_bytes).first(4)).has_value());
-        auto [decoded, consumed] = *openconnect::decode_cstp_frame(frame_bytes);
-        require(consumed == frame_bytes.size() && decoded.type == openconnect::CstpType::data && decoded.payload == pl);
-
-        openconnect::Session oc;
-        oc.on_connected(true);
-        require(oc.state() == openconnect::Session::State::connected && oc.dtls_active());
-        auto dpd = oc.handle_frame({.type = openconnect::CstpType::dpd_req, .payload = {1, 2}});
-        require(dpd && dpd->type == openconnect::CstpType::dpd_resp && dpd->payload == std::vector<std::uint8_t>({1, 2}));
-        (void)oc.handle_frame({.type = openconnect::CstpType::disconnect});
-        require(oc.state() == openconnect::Session::State::reconnecting && !oc.dtls_active());
+        f.revision = 1;
+        Port port{f.profile, f.host, 1, 1};
+        Stream stream(port);
+        stream.start(f.tls, View(wire).first(4), 0);
+        f.read_tls.deliver(View(wire).subspan(4));
+        require(f.delivered.size() == 1 && f.delivered.front() == pl);
+        Bytes probe{1, 2};
+        f.read_tls.deliver(oc_test::frame(CstpType::dpd_req, probe));
+        require(std::ranges::equal(f.write_tls.output, oc_test::frame(CstpType::dpd_resp, probe)));
+        f.write_tls.written();
+        f.read_tls.deliver(oc_test::frame(CstpType::disconnect));
+        require(f.failed && !port.active());
+        stream.stop();
+        f.drain();
+        require(f.closed_tls);
     }
 
     // 3. Reverse tunnel multiplexing + half-close + heartbeat + reconnect

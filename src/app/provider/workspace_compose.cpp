@@ -2,6 +2,7 @@
 module provider.workspace_compose;
 import std;
 import provider.kdl_escape;
+import provider.import_policy;
 import config;
 import glaze;
 import provider.types;
@@ -12,11 +13,6 @@ namespace provider {
     using namespace ws_detail;
 
     namespace {
-        auto has_plugin(config::Config const& cfg) -> bool {
-            return std::ranges::any_of(cfg.inbounds, [](auto const& in) { return in.plugin.has_value(); }) ||
-                   std::ranges::any_of(cfg.tcp_proxy_outbounds, [](auto const& out) { return out.config.plugin.has_value(); });
-        }
-
         struct CompiledGroupFilter {
             std::string subscription_id;
             std::vector<rules::BoundedRegex> inc, exc;
@@ -135,7 +131,7 @@ namespace provider {
             if (!overridden) return fail(overridden.error());
             auto validated = config::parse_kdl(*overridden);
             if (!validated) return fail("KDL validation failed: " + validated.error());
-            if (has_plugin(*validated)) return fail("workspace cannot install plugins");
+            if (validated->declares_libraries) return fail("workspace cannot install plugins");
             res.ok = true;
             res.active_tag = it->id;
             res.warnings = std::move(ctx.warnings);
@@ -360,9 +356,18 @@ namespace provider {
                     continue;
                 }
             }
-            auto kdl = (ob.kind == "custom_kdl")
-                ? emit_custom_outbound(ctx, ob.custom_kdl, ob.tag, ob.name, detour_tag)
-                : emit_node_outbound(ctx, ob.node, ob.tag, ob.name, detour_tag);
+            std::expected<std::string, std::string> kdl;
+            if (ob.kind == "custom_kdl") {
+                auto doc = expand_custom_outbound(ob.custom_kdl, ob.tag, detour_tag);
+                // A placeholder can form a selector after import. A forbidden
+                // module must abort composition, even on an optional route.
+                if (doc && (plugin_selector(doc->front().name) || contains_plugin_directive(doc->front())))
+                    return fail("workspace cannot install plugins");
+                kdl = doc ? emit_custom_outbound(ctx, *doc, ob.tag, ob.name, detour_tag)
+                          : std::unexpected(std::move(doc.error()));
+            } else {
+                kdl = emit_node_outbound(ctx, ob.node, ob.tag, ob.name, detour_tag);
+            }
             if (!kdl) {
                 failed_ob_ids.insert(ob.id);
                 if (ob.id == opts.active_profile_id) active_ob_error = kdl.error();
@@ -449,7 +454,7 @@ namespace provider {
         // 9. Mandatory full in-memory validation via Core parser
         auto validated = config::parse_kdl(final_kdl);
         if (!validated) return fail("KDL validation failed: " + validated.error());
-        if (has_plugin(*validated)) return fail("workspace cannot install plugins");
+        if (validated->declares_libraries) return fail("workspace cannot install plugins");
 
         // 10. Optional prev-gen-safe orphan secret GC (only on successful compose!)
         if (opts.gc_orphan_secrets && !opts.secrets_dir.empty()) {

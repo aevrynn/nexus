@@ -1,6 +1,6 @@
 # Nexus `inbounds`（18 类入站与 TUN）配置详表
 
-本文档完整列出 `inbounds { ... }` 中全部 18 种入站类型、共享监听选项（`ListenOptions`）、多用户限额（`user-limits`）、服务端 TLS / REALITY 以及用户态 TUN（35+ 字段）的精确 KDL 2.0 键名、类型、默认值与约束，与 `src/app/config/{inbound,listen_types,user_limits,tun,hysteria2,trojan,anytls,snell,masque,naive,protocols_ext_inbounds}.cpp` 源码严格一致。
+本文列出 `inbounds { ... }` 中 18 种入站类型、共享监听选项（`ListenOptions`）、多用户限额（`user-limits`）、服务端 TLS / REALITY 和用户态 TUN 的 KDL 2.0 字段、类型、默认值与约束。宿主的[入站解析器](../../src/app/config/inbound.cpp)分派各配置类型，Trojan 和 AnyTLS 共用[密码流配置](../../src/app/config/password_stream.cpp)，Hysteria 2 和 TUIC 共用 [QUIC 应用配置](../../src/app/config/quic_application.cpp)。协议专有选项由[对应插件](../../plugins/proxy/)在绑定时进一步校验。
 
 > **相关参考**：[主配置总纲](spec.md) · [`outbounds` 与传输层详表](outbounds.md) · [`dns` 与 `routing` 详表](dns-and-routing.md) · [顶层 `endpoints`](endpoints.md)
 
@@ -240,15 +240,17 @@ vless "vless-in" {
 
 | KDL 键 | 必填 | 类型 / 范围 | 默认值 | 约束 |
 | --- | --- | --- | --- | --- |
-| `listen` | **是** | `"ip:port"` | — | TCP + UDP。 |
-| `psk-file` | **是** | 绝对路径 | — | 预共享密钥文件。 |
-| `version` | 否 | `5` \| `6` | `5` | 入站仅支持 v5 / v6（出站为 v4 / v6）。 |
-| `user-file` / `userkey-file` | 否 | 绝对路径 | 未设置 | 单用户密钥文件；与 `users` 互斥。 |
-| `users` | 否 | `users { user "<name>" user-file="<abs>"; ... }` | 空 | 多用户（支持 `userkey-file=` 属性或子节点）；与 `user-file` 互斥。 |
-| `replay-window-seconds` | 否 | `1..86400` | `60` | 重放时间窗口（秒）。 |
-| `replay-cache-capacity` | 否 | `0` 或 `16..2147483647` | 未设置 | `0` 表示不限重放缓存条数。 |
-| `obfs-mode` / `obfs` | 否 | `"none"` \| `"http"` \| `"tls"` | `"none"` | **仅 `version 5`**（`version 6` 拒绝）。 |
-| `mode` | 否 | `"default"` \| `"unshaped"` \| `"unsafe-raw"` | `"default"` | **仅 `version 6`**（`version 5` 拒绝）。 |
+| `listen` | **是** | `listen host="<ip>" port=<port>` | — | TCP 监听，UDP 数据报通过同类连接传输。 |
+| `psk-file` | **是** | 绝对路径 | — | 可打印 ASCII 密钥。v5 为 1..255 字节，v6 为 12..255 字节。 |
+| `version` | 否 | `5` \| `6` | `5` | v5 入站对应 v4 出站，v6 两端使用相同版本和模式。 |
+| `user-file` | 否 | 绝对路径 | 未设置 | 单用户密钥文件，与 `users` 互斥。 |
+| `users` | 否 | `users { user "<name>" user-file="<abs>"; }` | 未设置 | 可重复 `user`。名称和密钥均须唯一。`user-file` 也可作为 `user` 的子节点。 |
+| `replay-window-seconds` | 否 | `1..86400` | `60` | 重放保护时长，单位为秒。 |
+| `replay-cache-capacity` | 否 | `0` 或 `16..2147483647` | `262144` | `0` 表示不设配置上限。探测请求单独计数。 |
+| `obfs-mode` | 否 | `"none"` \| `"http"` \| `"tls"` | `"none"` | 仅 v5。 |
+| `mode` | 否 | `"default"` \| `"unshaped"` \| `"unsafe-raw"` | `"default"` | 仅 v6。`unsafe-raw` 不加密记录。 |
+
+共享同一预共享密钥的监听器必须使用相同的重放时长和容量。重载时沿用重放记录。修改这两个参数需要重启。旧字段 `userkey-file` 和 `obfs` 已移除，请分别改用 `user-file` 和 `obfs-mode`。
 
 ### 2.10 `masque` 入站（HTTP/3 `CONNECT-UDP` / 遗留 `connect-ip`）
 

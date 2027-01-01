@@ -3,11 +3,12 @@
 
 import ipaddress
 import os
+import select
 import socket
 import struct
 import sys
 import tempfile
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from e2e_harness import DnsPeer, dns_request, enter_test_network, ip, isolated_network, listener_ports, process
@@ -51,7 +52,8 @@ def hand_over_tun(server, device):
         assert socket.send_fds(peer, [b"\x00"], [device.fileno()]) == 1
 
 
-def confirm_binding(server, accept=True):
+@contextmanager
+def pending_binding(server):
     # Like ProtectSocketServer, acknowledge only after the host has the socket.
     with server.accept()[0] as peer:
         peer.settimeout(3)
@@ -63,8 +65,7 @@ def confirm_binding(server, accept=True):
             with socket.socket(fileno=os.dup(fds[0])) as sock:
                 assert sock.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE) == socket.SOCK_DGRAM
                 assert sock.getsockopt(socket.SOL_SOCKET, socket.SO_MARK) == MARK
-        if accept:
-            peer.sendall(b"\x00")
+        yield peer
 
 
 def exercise(tun, protect, echo, destination, bound, source_port):
@@ -72,18 +73,32 @@ def exercise(tun, protect, echo, destination, bound, source_port):
     source = ipaddress.ip_address("fd98::2" if ipv6 else "10.98.0.2").packed
     target = socket.inet_pton(echo.family, destination)
     port = echo.getsockname()[1]
-    # A host that declines protection closes without an acknowledgement.
-    # The next echo must be from the accepted flow, never this datagram.
-    tun.send(packet(source, target, source_port - 1, port, b"denied"))
-    confirm_binding(protect, accept=False)
+    # Hold one first send, queue its successor and let an unrelated flow
+    # reach the host before the original request is acknowledged.
+    tun.send(packet(source, target, source_port, port, b"first"))
+    with pending_binding(protect) as first:
+        tun.send(packet(source, target, source_port, port, b"second"))
+        tun.send(packet(source, target, source_port - 1, port, b"denied"))
+        with pending_binding(protect):
+            # Queue a retry before denying this flow with EOF. Both flows
+            # must remain silent until their own successful protection.
+            tun.send(packet(source, target, source_port - 1, port, b"retry"))
+            assert not select.select([echo], [], [], 0)[0]
+        first.sendall(b"\x00")
+    first_data, first_peer = echo.recvfrom(2048)
+    second_data, second_peer = echo.recvfrom(2048)
+    assert (first_data, second_data) == (b"first", b"second")
+    assert first_peer == second_peer and first_peer[0] == bound
+    # Retry on exactly the denied tuple. It needs a new protection handshake.
+    with pending_binding(protect) as retry:
+        retry.sendall(b"\x00")
+    assert echo.recvfrom(2048)[0] == b"retry"
     # An immediate reply can land in the same batch as the aliased send. Reuse
     # the flow across clock ticks and number the messages to catch stale replies.
     large = bytes(range(256)) * 5
     for index in range(256):
         payload = bytes([index]) + (large if index % 2 else b"nexus")
         tun.send(packet(source, target, source_port, port, payload))
-        if index == 0:
-            confirm_binding(protect)
         data, peer = echo.recvfrom(2048)
         assert data == payload and peer[0] == bound, (destination, peer, index)
         echo.sendto(data[::-1], peer)
@@ -158,8 +173,12 @@ routing {{ final "direct"; }}
             assert code == 0 and ipaddress.ip_address(alias) in ipaddress.ip_network(pool)
             exercise(host, protect, echo, alias, bound, 29003)
             assert (NAME, kind) in dns.queries
-            child.terminate()
-            assert child.wait(timeout=5) == 0
+            source = ipaddress.ip_address("fd98::2" if ipv6 else "10.98.0.2").packed
+            target = socket.inet_pton(echo.family, loopback)
+            host.send(packet(source, target, 29005, echo.getsockname()[1], b"shutdown"))
+            with pending_binding(protect):
+                child.terminate()
+                assert child.wait(timeout=5) == 0
     print(f"PASS Android TUN descriptor, IPv{version} direct and FakeIP UDP socket policy, clean shutdown")
 
 

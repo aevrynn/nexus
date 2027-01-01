@@ -293,30 +293,14 @@ namespace provider::detail {
                 return p;
             } else if (type == "hysteria2") {
                 p.protocol = ProxyProtocol::hysteria2; p.secret = get_str(ob, "password");
-                if (auto* obfs = ob.get("obfs")) { p.obfs = get_str(*obfs, "type"); p.obfs_password = get_str(*obfs, "password"); }
+                if (auto ok = parse_hysteria2_obfs(ob, p); !ok) return std::unexpected(ok.error());
                 if (auto* sp = ob.get("server_ports")) p.hy2_ports = sb_join_str_or_array(sp, ',');
                 if (auto* hi = ob.get("hop_interval")) p.hy2_hop_interval_ms = parse_duration_ms(hi->as_str());
                 if (auto* up = ob.get("up_mbps"); up && up->as_int() && *up->as_int() > 0) p.hy2_up_mbps = static_cast<std::uint32_t>(*up->as_int());
                 if (auto* dn = ob.get("down_mbps"); dn && dn->as_int() && *dn->as_int() > 0) p.hy2_down_mbps = static_cast<std::uint32_t>(*dn->as_int());
             } else if (type == "snell") {
                 p.protocol = ProxyProtocol::snell; p.tls_enabled = false;
-                p.secret = first_str(ob, {"psk", "password"});
-                if (auto* v = ob.get("version"); v && v->as_int()) {
-                    auto iv = *v->as_int();
-                    if (iv < 4 || iv > 6) return std::unexpected("unsupported Snell version " + std::to_string(iv) + " on " + p.tag + " (supported: 4, 5, 6)");
-                    p.snell_version = static_cast<int>(iv);
-                }
-                if (auto* om = ob.get("obfs_mode")) p.obfs = lower_ascii(om->as_str());
-                if (auto* oh = ob.get("obfs_host")) p.host_header = oh->as_str();
-                if (auto* ou = ob.get("obfs_uri")) p.obfs_uri = ou->as_str();
-                if (auto* obfs = ob.get("obfs_opts"); obfs && obfs->kind == JsonVal::Kind::obj_v) {
-                    if (p.obfs.empty()) p.obfs = lower_ascii(get_str(*obfs, "mode"));
-                    if (p.host_header.empty()) p.host_header = get_str(*obfs, "host");
-                    if (p.obfs_uri.empty()) p.obfs_uri = get_str(*obfs, "uri");
-                }
-                if (auto* md = ob.get("mode")) p.snell_mode = lower_ascii(md->as_str());
-                p.snell_userkey = first_str(ob, {"userkey", "user_key", "user"});
-                if (auto* re = ob.get("reuse")) p.snell_reuse = re->as_bool(true);
+                if (auto ok = parse_snell_options(ob, p); !ok) return std::unexpected(std::move(ok.error()));
                 parse_multiplex(ob, p);
                 return p;
             } else if (type == "shadowtls") {
@@ -366,8 +350,8 @@ namespace provider::detail {
         auto root = parser.parse();
         if (!root) return std::unexpected(root.error());
         parser.skip_ws();
-        if (parser.pos != parser.src.size())
-            return provider_error("unexpected trailing JSON token");
+        if (parser.pos != parser.src.size()) return provider_error("unexpected trailing JSON token");
+        if (subscription_declares_plugin(*root)) return provider_error("subscriptions cannot install plugins");
         ParsedDocument doc{};
         if (hint == ProviderFormat::sip008_json || root->kind == JsonVal::Kind::arr_v || root->get("servers")) {
             auto const* arr = root->kind == JsonVal::Kind::arr_v ? &*root : root->get("servers");
@@ -458,7 +442,7 @@ namespace provider::detail {
                 auto dr = targets.domain_resolver(ob.get("domain_resolver"), "outbounds[].domain_resolver");
                 if (!dr) return std::unexpected(dr.error());
                 auto p = parse_singbox_proxy(ob, targets, doc.warnings, allow_external_files);
-                if (!p && type == "naive") return std::unexpected(p.error());
+                if (!p && (type == "naive" || type == "snell")) return std::unexpected(std::move(p.error()));
                 if (!p) {
                     if (first) doc.default_outbound_raw = doc.default_outbound = {};
                     doc.warnings.push_back(p.error());

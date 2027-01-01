@@ -1,11 +1,11 @@
 // Ready-only burst drain for non-Linux POSIX sockets. Windows uses async recv_from.
-export module ss_udp.receive_drain;
+export module net.udp_runtime.receive_drain;
 import std;
 import platform.byte_pool;
 import platform.socket_fast_io;
-import shadowsocks.udp_dispatch;
+import net.udp_flow_dispatch;
 
-export namespace shadowsocks::detail {
+export namespace net::udp_flow::detail {
     struct ReadyDatagramDrainer {
         template<class OnDatagram>
         [[nodiscard]] static auto drain(std::uintptr_t handle,

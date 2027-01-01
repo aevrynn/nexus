@@ -108,6 +108,8 @@ data class NodeExtraConfig(
     val snellObfsHost: String = "",
     val snellObfsUri: String = "",
     val snellUserkey: String = "",
+    val snellReuse: Boolean = false,
+    val snellUdp: Boolean = true,
     val shadowtlsStrictTls13: Boolean = true,
     val sshHostKeySha256: List<String> = emptyList(),
     val sshPrivateKeyPassphrase: String = "",

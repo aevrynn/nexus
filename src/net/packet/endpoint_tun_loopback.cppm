@@ -80,10 +80,9 @@ export namespace packet {
         [[nodiscard]] auto wait_readable(std::chrono::milliseconds timeout) -> EndpointTunWaitResult {
             if (!wire_) return EndpointTunWaitResult::error;
             std::unique_lock lk(wire_->mu);
-            bool signaled = wire_->cv.wait_for(lk, timeout, [&] {
-                return wire_->closed || wire_->wake_pending || !wire_->rx_queue.empty();
-            });
-            if (!signaled) return EndpointTunWaitResult::timeout;
+            auto ready = [&] { return wire_->closed || wire_->wake_pending || !wire_->rx_queue.empty(); };
+            if (timeout==tun_wait_forever) wire_->cv.wait(lk,ready);
+            else if (!wire_->cv.wait_for(lk,timeout,ready)) return EndpointTunWaitResult::timeout;
             if (!wire_->rx_queue.empty()) return EndpointTunWaitResult::readable;
             if (wire_->wake_pending || wire_->closed) {
                 wire_->wake_pending = false;

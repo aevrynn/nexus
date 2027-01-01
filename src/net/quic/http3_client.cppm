@@ -122,28 +122,47 @@ export namespace quic {
 
         auto socket() noexcept -> Socket& { return socket_; }
 
+        // Only direct protected sockets need a suspension before the QUIC
+        // handshake. Both paths commit the same socket exactly once.
+        auto start_protected(corosio::endpoint peer, platform::SocketBinding const& binding,
+            EchConfig const* ech, platform::SocketDeadline deadline, std::error_code& socket_error,
+            std::stop_token external = {}) -> capy::task<std::expected<void, std::string>>
+            requires std::same_as<Socket, corosio::udp_socket> {
+            if (started_) co_return std::unexpected("HTTP/3 client already started");
+            if (binding.protect_path.empty()) co_return std::unexpected("HTTP/3 protection path is missing");
+            auto stop = co_await capy::this_coro::stop_token;
+            if (external.stop_possible() && stop.stop_possible() && stop != external) {
+                std::stop_source linked;
+                std::stop_callback parent(stop, [&]() noexcept { linked.request_stop(); });
+                std::stop_callback other(external, [&]() noexcept { linked.request_stop(); });
+                socket_error = co_await capy::run(linked.get_token())(
+                    net::prepare_protected_udp(socket_, peer, binding, deadline));
+            } else {
+                socket_error = co_await capy::run(external.stop_possible() ? external : stop)(
+                    net::prepare_protected_udp(socket_, peer, binding, deadline));
+            }
+            if (socket_error) co_return std::unexpected(socket_error.message());
+            if (stop.stop_requested() || external.stop_requested()) {
+                socket_.close();
+                socket_error = std::make_error_code(std::errc::operation_canceled);
+                co_return std::unexpected(socket_error.message());
+            }
+            co_return start_prepared(peer, ech, {}, deadline);
+        }
+
         auto start(corosio::endpoint peer, platform::SocketBinding const* binding = nullptr,
             EchConfig const* ech = nullptr, std::chrono::nanoseconds keep_alive = {},
             platform::SocketDeadline deadline = platform::SocketDeadline::max(),
             std::error_code* socket_error = nullptr) -> std::expected<void, std::string> {
             if (started_) return std::unexpected("HTTP/3 client already started");
-            if constexpr (std::same_as<Socket, corosio::udp_socket>) {
-                if (auto error = net::prepare_udp_socket(socket_, peer, binding, deadline)) {
-                    if (socket_error) *socket_error = error;
-                    return std::unexpected(error.message());
-                }
-            } else if constexpr (requires { socket_.is_layered(); }) {
-                if (!socket_.is_layered()) {
-                    if (auto error = socket_.prepare_physical(peer, binding, deadline)) {
-                        if (socket_error) *socket_error = error;
-                        return std::unexpected(error.message());
-                    }
-                } else if (binding) {
-                    return std::unexpected("socket binding belongs to the lower datagram transport");
-                }
-            } else if (binding) {
-                return std::unexpected("socket binding belongs to the lower datagram transport");
-            }
+            auto prepared = net::prepare_datagram_client(socket_, peer, binding, deadline, socket_error);
+            if (!prepared) return prepared;
+            return start_prepared(peer, ech, keep_alive, deadline);
+        }
+
+    private:
+        auto start_prepared(corosio::endpoint peer, EchConfig const* ech, std::chrono::nanoseconds keep_alive,
+            platform::SocketDeadline deadline) -> std::expected<void, std::string> {
             local_ = socket_.local_endpoint();
             auto reserved = port_.registry().reserve();
             if (!reserved) {
@@ -196,6 +215,7 @@ export namespace quic {
             return {};
         }
 
+    public:
         auto run() -> capy::task<capy::results<>> { return driver_.run(); }
 
         auto wait_ready(Clock::time_point deadline, std::stop_token external = {}) -> capy::task<bool> {

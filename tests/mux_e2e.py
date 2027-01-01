@@ -1,4 +1,4 @@
-"""Exercise concurrent VLESS+TLS streams on a single, initially cold carrier."""
+"""Exercise concurrent VLESS and Trojan streams on shared TLS carriers."""
 import argparse
 import asyncio
 from contextlib import ExitStack
@@ -266,6 +266,47 @@ async def mux_network_change(root, binary, protocol, origin):
             await writer.wait_closed()
 
 
+async def mux_traffic_labels(root, binary, protocol, origin):
+    from core_control_e2e import http_req
+
+    port, control, proxy = listener_ports(2, tcp_udp=True)
+    server, client = pair(root, binary, None, port, proxy, protocol, False)
+    for name in ("server.kdl", "client.kdl"):
+        path = root / name
+        config = path.read_text().replace('type="vless"', 'type="trojan"')
+        path.write_text(config.replace("uuid-file", "password-file"))
+    secret = root / "traffic-token"
+    secret.write_text(str(uuid.uuid4()))
+    secret.chmod(0o600)
+    with (root / "server.kdl").open("a") as cfg:
+        cfg.write(f'control http-listen="127.0.0.1:{control}" bearer-token-file="{secret}"\n')
+    auth = {"Authorization": "Bearer " + secret.read_text()}
+    observed = []
+
+    # Snapshot before replying. Both children are active on the same carrier.
+    def echo_and_observe(data, _):
+        code, _, body = http_req(control, "GET", "/v1/connections", auth)
+        assert code == 200
+        observed.extend(item["protocol"] for item in json.loads(body)["connections"])
+        return data
+
+    async with server, client, asyncio.timeout(15):
+        await asyncio.gather(wait_tcp(port), wait_tcp(proxy), wait_tcp(control))
+        reader, writer = await asyncio.open_connection("127.0.0.1", proxy)
+        try:
+            await socks5_connect(reader, writer, origin)
+            writer.write(b"open")
+            assert await reader.readexactly(4) == b"open"
+            with udp_responders(echo=echo_and_observe) as udp:
+                response = await asyncio.to_thread(socks5_udp_echo, proxy, udp["echo"], b"mux", bind_client=True)
+                assert response == b"mux"
+            assert {"trojan", "trojan-udp"} <= set(observed), (protocol, observed)
+            assert not {"vless", "xudp"}.intersection(observed), (protocol, observed)
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+
 async def run(root, binary, interop):
     generate_self_signed(root)
     user = root / "uuid"
@@ -293,6 +334,7 @@ async def run(root, binary, interop):
             if not sing:
                 await mux_capacity_and_udp(root, binary, protocol, origin)
                 await mux_network_change(root, binary, protocol, origin)
+                await mux_traffic_labels(root, binary, protocol, origin)
     await h2mux_goaway(root, binary)
 
 

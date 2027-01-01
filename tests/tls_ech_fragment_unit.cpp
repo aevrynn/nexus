@@ -419,16 +419,16 @@ outbounds {
 routing { final "grp" }
 )kdl";
         auto cfg = config::parse_kdl(kdl_ok);
-        check(cfg && cfg->vless_outbounds.size() == 1 && cfg->vless_outbounds[0].config.effective_tls_fragment().enabled &&
-              cfg->vless_outbounds[0].config.effective_tls_fragment().record_fragment &&
-              cfg->vless_outbounds[0].config.effective_tls_fragment().min_bytes == 12 &&
-              cfg->vless_outbounds[0].config.effective_tls_fragment().max_bytes == 64 &&
-              cfg->vless_outbounds[0].config.effective_tls_fragment().fallback_delay_ms == 250 &&
-              std::ranges::equal(cfg->vless_outbounds[0].config.effective_alpn(), std::array<std::string_view, 2>{"h2", "http/1.1"}) &&
-              cfg->tcp_proxy_outbounds.size() == 1 && cfg->tcp_proxy_outbounds[0].config.tls &&
-              cfg->tcp_proxy_outbounds[0].config.tls->tls_fragment.enabled &&
-              !cfg->tcp_proxy_outbounds[0].config.tls->tls_fragment.record_fragment &&
-              cfg->tcp_proxy_outbounds[0].config.tls->alpn == std::vector<std::string>{"http/1.1"},
+        check(cfg && cfg->tcp_proxy_outbounds.size() == 2 && cfg->tcp_proxy_outbounds[0].config.tls && cfg->tcp_proxy_outbounds[0].config.tls->tls_fragment.enabled &&
+              cfg->tcp_proxy_outbounds[0].config.tls->tls_fragment.record_fragment &&
+              cfg->tcp_proxy_outbounds[0].config.tls->tls_fragment.min_bytes == 12 &&
+              cfg->tcp_proxy_outbounds[0].config.tls->tls_fragment.max_bytes == 64 &&
+              cfg->tcp_proxy_outbounds[0].config.tls->tls_fragment.fallback_delay_ms == 250 &&
+              std::ranges::equal(cfg->tcp_proxy_outbounds[0].config.tls->alpn, std::array<std::string_view, 2>{"h2", "http/1.1"}) &&
+              cfg->tcp_proxy_outbounds.size() == 2 && cfg->tcp_proxy_outbounds[1].config.tls &&
+              cfg->tcp_proxy_outbounds[1].config.tls->tls_fragment.enabled &&
+              !cfg->tcp_proxy_outbounds[1].config.tls->tls_fragment.record_fragment &&
+              cfg->tcp_proxy_outbounds[1].config.tls->alpn == std::vector<std::string>{"http/1.1"},
               "parse KDL tls-fragment boolean/block and alpn");
         std::string_view kdl_bad = R"kdl(
 inbounds { inbound "in" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none" } }

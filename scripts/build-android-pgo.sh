@@ -4,7 +4,7 @@
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 peer="$(realpath "${1:?expected native nxd peer}")"
-out="$(realpath -m "${2:-$root/dist-android-core/nxp-arm64}")"
+out="$(realpath -m "${2:-$root/dist-android-core/nxd-arm64}")"
 test -x "$peer"
 qemu="$(command -v qemu-aarch64 || command -v qemu-aarch64-static)" || {
     echo 'Install qemu-user to run ARM64 Android PGO training' >&2
@@ -14,7 +14,7 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 work="$(realpath "$work")"
 cd "$work"
-bash "$root/scripts/build-android-core.sh" "$work/nxp" --pgo-generate "$work/profiles"
+bash "$root/scripts/build-android-core.sh" "$work/nxd" --pgo-generate "$work/profiles"
 
 # Use the system linker and Bionic from the official API 29 emulator image.
 # The NDK sysroot only contains link-time stubs. Pin the exact GPT/super
@@ -44,22 +44,22 @@ done
 rm "$img" system.ext4
 cat > run-client <<'SH'
 #!/bin/sh
-exec "$NEXUS_QEMU" -L "$NEXUS_ANDROID_ROOT/sysroot" "$NEXUS_ANDROID_ROOT/nxp" "$@"
+exec "$NEXUS_QEMU" -L "$NEXUS_ANDROID_ROOT/sysroot" "$NEXUS_ANDROID_ROOT/nxd" "$@"
 SH
 chmod +x run-client
 export NEXUS_QEMU="$qemu" NEXUS_ANDROID_ROOT="$work" NEXUS_IO_BACKEND=epoll
-python3 "$root/scripts/pgo-train-loopback.py" "$work/run-client" --client-only --require-backend epoll \
+python3 "$root/scripts/pgo-train-loopback.py" "$work/run-client" --require-backend epoll \
     --server-binary "$peer" --profraw-dir "$work/profiles"
 ndk_version="$(sed -n 's/^toolchain = "android-ndk@\([^"]*\)"/\1/p' "$root/mcpp/android-arm64/mcpp.toml")"
 ndk="${MCPP_HOME:-$HOME/.mcpp}/registry/data/xpkgs/xim-x-android-ndk/$ndk_version"
 python3 "$root/scripts/pgo_profiles.py" "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-profdata" \
     "$work/profiles" "$work/merged.profdata"
-bash "$root/scripts/build-android-core.sh" "$out" --pgo-use "$work/merged.profdata"
+NEXUS_PGO_STAGE1_DIR="$work" bash "$root/scripts/build-android-core.sh" "$out" --pgo-use "$work/merged.profdata"
 "$qemu" -L "$work/sysroot" "$out" --version --json | python3 -c '
 import json, sys
 info = json.load(sys.stdin)
 assert info["os"] == "android" and info["arch"] == "aarch64" and info["backend"] == "epoll", info
-assert {"client-only", "snell", "openconnect", "tun-inbound"} <= set(info["features"]), info
+assert {"runtime-only", "protocol-modules", "snell", "openconnect", "tun-inbound"} <= set(info["features"]), info
 '
 
 cat > "$work/plugin.kdl" <<'KDL'

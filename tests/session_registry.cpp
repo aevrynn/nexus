@@ -254,6 +254,11 @@ auto test_traffic_registry_children_and_ids() -> bool {
     // Group close propagates to parent + children.
     if (parent->close_group_sessions("grp") != 2) return false;
     if (!p_slot->close_requested.load(std::memory_order_relaxed)) return false;
+    p_slot->close_requested.store(false);
+    a_slot->close_requested.store(false);
+    if (parent->close_group_sessions("") != 0 || p_slot->close_requested || a_slot->close_requested) return false;
+    if (parent->close_all_sessions() != 2 || !p_slot->close_requested || !a_slot->close_requested ||
+        b_slot->close_requested) return false;
 
     // Finish child_a session, then detach child_a: its finished bytes must fold into parent cleanly!
     child_a->remove(*a_slot);

@@ -1,4 +1,5 @@
 #pragma once
+#include "endpoint_options.hpp"
 // Round-2 Codex Audit Workspace v2 regression tests (C-H1, C-H4 #2, C-H5 #1/#2,
 // C-M2, C-M4, C-M13 explicit direct detour, and r2c2 M-12 custom_kdl sync bundling).
 
@@ -134,8 +135,10 @@ namespace {
         require(ov_ref.ok && ov_ref.added_nodes == 1, "C-M2 workspace .ovpn refresh ok");
         auto [ov_res, ov_cfg] = compose_ok(ov_ref.workspace_json);
         auto const* ov = ov_cfg.endpoints.empty() ? nullptr : std::get_if<config::OpenVpnClientEndpoint>(&ov_cfg.endpoints[0].config);
-        require(ov && ov->transport == config::OpenVpnTransport::udp &&
-                ov->servers.size() == 1 && ov->servers[0].transport == config::OpenVpnTransport::tcp,
+        require(ov != nullptr, "workspace emitted an OpenVPN client");
+        endpoint_options::Profile projected(ov->application);
+        require(projected.text("transport") == "udp" && projected.remote_count() == 1 &&
+                projected.remote_transport(0) == "tcp",
                 "C-M2 workspace single-remote preserves endpoint udp + remote tcp override");
 
         // C-M4: Workspace rejects empty-prefix pull-filter fail-closed
@@ -250,8 +253,17 @@ namespace {
         // Remove source secrets entirely to prove restored workspace relies ONLY on dst_sec!
         std::filesystem::remove_all(src_sec);
         auto [rt_res, rt_cfg] = compose_ok(opened.workspace_json);
-        require(rt_cfg.endpoints.size() == 1 && rt_cfg.trojan_outbounds.size() == 1,
+        require(rt_cfg.endpoints.size() == 1 && rt_cfg.tcp_proxy_outbounds.size() == 1,
                 "M-12 restored workspace composes and parses cleanly");
+        auto const& restored = rt_cfg.tcp_proxy_outbounds.front().config;
+        require(restored.plugin && restored.plugin->library == "builtin:trojan" && restored.plugin->host,
+                "M-12 restored stream still selects Trojan");
+        auto const& vpn = std::get<config::OpenVpnClientEndpoint>(rt_cfg.endpoints.front().config);
+        endpoint_options::Profile vpn_options(vpn.application);
+        auto const& password = restored.plugin->host->password_file;
+        require(!password.empty() && vpn_options.child("authentication").text("password-file") == password &&
+                std::filesystem::path(password).parent_path() == dst_sec,
+                "M-12 restored protocols share the same relocated password file");
 
 #if !defined(_WIN32)
         // Symlink inside secrets_dir referenced by custom_kdl MUST be rejected during seal

@@ -80,6 +80,7 @@ export namespace provider {
         std::string snell_obfs_uri;
         std::string snell_mode;
         std::string snell_userkey;
+        bool snell_reuse = false, snell_udp = true;
         bool shadowtls_strict_tls13 = true;
         std::vector<std::string> ssh_host_key_sha256;
         std::string ssh_private_key_passphrase, ssh_client_version;

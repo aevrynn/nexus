@@ -135,6 +135,26 @@ export namespace quic {
         auto can_send_datagram() const noexcept -> bool {
             return peer_supports_datagram() && local_.sent_and_acked() && local_.datagram();
         }
+        // RFC 9221's negotiated limit includes the type and length as well
+        // as the HTTP context. The path budget already excludes QUIC framing.
+        [[nodiscard]] auto datagram_limit(this Http3DatagramBoundary const& self,
+                                          std::uint64_t id, Http3StreamState state,
+                                          std::size_t budget, bool require_ack) noexcept -> std::size_t {
+            if (!self.peer_supports_datagram() || (self.local_.complete() && !self.local_.datagram()) ||
+                (require_ack && !self.can_send_datagram()) || !state.send_open ||
+                state.kind != Http3StreamKind::datagram || (id & 3) || id > max_varint) return 0;
+            auto prefix = varint_size(id / 4);
+            auto upper = std::min<std::uint64_t>(budget, self.peer_max_frame_);
+            if (upper <= prefix || self.peer_max_frame_ < prefix + 2) return 0;
+            auto size = upper;
+            if (size + 1 + varint_size(size) > self.peer_max_frame_) {
+                size = self.peer_max_frame_ - 2;
+                if (size >= 64) size = std::max<std::uint64_t>(63, self.peer_max_frame_ - 3);
+                if (size >= 16384) size = std::max<std::uint64_t>(16383, self.peer_max_frame_ - 5);
+                if (size >= (1ull << 30)) size = std::max<std::uint64_t>((1ull << 30) - 1, self.peer_max_frame_ - 9);
+            }
+            return size > prefix ? static_cast<std::size_t>(size - prefix) : 0;
+        }
         auto datagram_eligible(std::uint64_t stream_id, Http3StreamState state, std::size_t payload_size, std::size_t payload_budget) const noexcept -> bool {
             if (!peer_supports_datagram() || (local_.complete() && !local_.datagram())) return false;
             if (!state.send_open || state.kind != Http3StreamKind::datagram) return false;

@@ -32,10 +32,10 @@ define Package/nexus/conffiles
 endef
 
 # Release archives put the shared manifest next to this standalone template.
-NEXUS_MODULE_LIST:=$(firstword $(wildcard $(CURDIR)/linux-modules.list $(CURDIR)/../linux-modules.list))
-NEXUS_MODULES:=$(filter nxd-%.so,$(file <$(NEXUS_MODULE_LIST)))
+NEXUS_MODULE_LIST:=$(firstword $(wildcard $(CURDIR)/protocol-modules.list $(CURDIR)/../protocol-modules.list))
+NEXUS_MODULES:=$(shell awk '{ for (i = 2; i <= NF; ++i) if ($$i == "linux") print "nxd-" $$1 ".so" }' "$(NEXUS_MODULE_LIST)")
 ifeq ($(strip $(NEXUS_MODULES)),)
-  $(error Missing nxd modules in linux-modules.list)
+  $(error Missing nxd modules in protocol-modules.list)
 endif
 
 define Build/Prepare

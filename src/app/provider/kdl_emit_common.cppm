@@ -109,6 +109,57 @@ export namespace provider::kdl_emit {
         return p.front() == '/' ? std::string(p) : "/" + std::string(p);
     }
 
+    struct SnellOptions {
+        int version;
+        std::string_view secret, user, mode, obfs, host, uri;
+        std::optional<bool> reuse;
+        bool udp;
+    };
+
+    // A v5 server accepts a v4 client. Only formats that allow a server
+    // version as a hint reach this step with version 5 (e.g. mihomo).
+    [[gnu::cold, gnu::noinline]] inline auto emit_snell(Writer& os, SnellOptions const& p, SecretSink sink,
+        std::string_view tag, std::string_view psk_hint, std::string_view user_hint)
+        -> std::expected<void, std::string> {
+        if (p.secret.empty()) return provider_error("Snell missing PSK on ", tag);
+        if (p.version != 4 && p.version != 5 && p.version != 6)
+            return provider_error("unsupported Snell version on ", tag);
+        auto mode = detail::lower_ascii(p.mode);
+        auto obfs = detail::lower_ascii(p.obfs);
+        if (p.version == 6) {
+            if (!mode.empty() && mode != "default" && mode != "unshaped" && mode != "unsafe-raw")
+                return provider_error("unsupported Snell mode on ", tag);
+            if ((!obfs.empty() && obfs != "none") || !p.host.empty() || !p.uri.empty())
+                return provider_error("Snell v6 does not support obfs on ", tag);
+        } else {
+            if (!mode.empty() && mode != "default") return provider_error("Snell mode requires v6 on ", tag);
+            if (!obfs.empty() && obfs != "none" && obfs != "http" && obfs != "tls")
+                return provider_error("unsupported Snell obfs on ", tag);
+            if (!p.host.empty() && obfs != "http" && obfs != "tls")
+                return provider_error("Snell obfs host requires http or tls on ", tag);
+            if (!p.uri.empty() && obfs != "http") return provider_error("Snell obfs URI requires http on ", tag);
+        }
+        auto key = sink.write(psk_hint, p.secret);
+        if (!key) return std::unexpected(std::move(key.error()));
+        os << "    version " << (p.version == 6 ? 6 : 4) << '\n';
+        os.quoted_line("    psk-file ", *key);
+        if (!p.user.empty()) {
+            auto user = sink.write(user_hint, p.user);
+            if (!user) return std::unexpected(std::move(user.error()));
+            os.quoted_line("    user-file ", *user);
+        }
+        if (p.version == 6) {
+            if (!mode.empty()) os.quoted_line("    mode ", mode);
+        } else {
+            if (!obfs.empty()) os.quoted_line("    obfs-mode ", obfs);
+            if (!p.host.empty()) os.quoted_line("    obfs-host ", p.host);
+            if (!p.uri.empty()) os.quoted_line("    obfs-uri ", leading_slash_opt(p.uri));
+        }
+        if (p.reuse) os << "    reuse " << (*p.reuse ? "#true" : "#false") << '\n';
+        if (!p.udp) os << "    udp #false\n";
+        return {};
+    }
+
     inline auto outbound_alpn(std::string_view protocol, std::span<std::string const> alpn) noexcept
         -> std::span<std::string const> {
         if (protocol == "tuic" || protocol == "hysteria2" || protocol == "hy2" ||

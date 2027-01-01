@@ -179,7 +179,7 @@
     struct MockTailscaleServers {
         tls::ServerCredential cred;
         noise::ControlPrivate ctrl_priv;
-        crypto::X25519Private derp_priv;
+        tailscale::crypto::X25519Private derp_priv;
         std::uint16_t dns_port = 0;
         std::uint16_t ctrl_port = 0;
         std::uint16_t derp_port = 0;
@@ -196,7 +196,7 @@
         std::string last_set_dns_body;
         std::jthread worker;
 
-        MockTailscaleServers(tls::ServerCredential c, noise::ControlPrivate cp, crypto::X25519Private dp, std::uint16_t dport)
+        MockTailscaleServers(tls::ServerCredential c, noise::ControlPrivate cp, tailscale::crypto::X25519Private dp, std::uint16_t dport)
             : cred(std::move(c)), ctrl_priv(std::move(cp)), derp_priv(std::move(dp)), dns_port(dport) {}
 
         auto notify() -> void { std::lock_guard lk(mu); cv.notify_all(); }
@@ -278,7 +278,7 @@
             if (client_frame->type != derp::Type::client_info || client_frame->payload.size() < 56) co_return;
             derp::Key client_pub{};
             std::copy_n(client_frame->payload.begin(), 32, client_pub.begin());
-            auto shared = tailscale::box::SharedKey::derive(derp_priv, client_pub);
+            auto shared = tailscale::box::SharedKey::derive(mesh_fixture::keys(),derp_priv.view(),client_pub);
             if (!shared) co_return;
             derp::Nonce nonce{};
             require(crypto::random_bytes(nonce).has_value(), "derp nonce");
@@ -364,8 +364,8 @@
             auto b64 = std::string_view(req).substr(hpos + 23, hend - (hpos + 23));
             auto init_bytes = encoding::decode_base64_flexible(b64);
             if (!init_bytes || init_bytes->size() != noise::initiation_size) co_return;
-            noise::ServerHandshake nhs(ctrl_priv, Clock::now(), dl);
-            auto eph = noise::EphemeralPrivate::generate();
+            noise::ServerHandshake nhs(mesh_fixture::port(),ctrl_priv, Clock::now(), dl);
+            auto eph = noise::EphemeralPrivate::generate(mesh_fixture::keys());
             if (!eph) co_return;
             auto init_span = std::span<std::uint8_t const>{
                 reinterpret_cast<std::uint8_t const*>(init_bytes->data()), init_bytes->size()};
@@ -373,7 +373,7 @@
             if (!resp_msg) co_return;
             auto keys = nhs.take_transport();
             if (!keys) co_return;
-            noise::Records records;
+            noise::Records records(mesh_fixture::keys());
             if (!records.install(std::move(*keys))) co_return;
             constexpr std::string_view k101 =
                 "HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: tailscale-control-protocol\r\n\r\n";

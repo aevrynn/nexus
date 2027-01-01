@@ -69,11 +69,11 @@ WireGuard、OpenConnect 和 OpenVPN 客户端只上报地址、MTU、路由建�
 
 ## 4. 运行时装配、热重载边界与控制面观测
 
-1. **运行时托管（`src/app/tools/`）**：
-   - `EndpointSystemTunRuntime`（`cli.endpoint_system_tun`）统一托管客户端系统态端点（`wireguard`、`tailscale`、`openvpn-client`、`openconnect`）；
-   - `MasqueTunHost`（`src/app/tools/masque_tun.cppm`）与 `masque::ServerHost`（`src/app/tools/masque_ip_server.cppm`）升级至 `EndpointSystemTunDevice`，消除 Linux 独占限制；MASQUE 与 OpenVPN 出站拨号按解析候选顺序遍历全部端点（MASQUE 同时复用连接池）；
-   - `OpenVpnServerRuntime`（`openvpn-server system #true`）通过 `OpenVpnServerOps::submit_tun` 提交当前可读的 IP 包，每批至多 32 包，读空即提交。模块按目标 IP 查询租赁池，在服务端执行器内直接转发客户端之间的流量；
-   - `Tailscale` 后台网络工作线程 `NetlinkWorker`（`src/protocols/vpn/tailscale/netlink_worker.cppm`）基于 `EndpointSystemTunDevice` 实现，移除 Linux `netlink`/`epoll` 硬绑定。
+1. **运行时托管**
+   - [EndpointSystemTunRuntime](../../src/app/runtime/endpoints/endpoint_system_tun.cpp) 托管系统态客户端端点，包括 `wireguard`、`tailscale`、`openvpn-client` 和 `openconnect`。
+   - [MasqueTunHost](../../src/app/runtime/masque/masque_tun.cppm) 和 [MASQUE 服务端设备](../../src/app/runtime/masque/masque_ip_server.cpp)使用 `EndpointSystemTunDevice`。MASQUE 与 OpenVPN 出站拨号按候选地址顺序尝试，MASQUE 还可复用连接池。
+   - `openvpn-server system #true` 由[通用 IP 监听器](../../src/app/runtime/endpoints/ip_listener_cli.cppm)装配。[TUN 桥接](../../src/app/runtime/endpoints/ip_listener_tun.cpp)每批最多读取 32 包，读空即提交。宿主的 [IpListenerHost::submit_tun](../../src/relay/endpoints/ip_listener_tx.cpp) 通过插件接口按目标 IP 查找租约。
+   - Tailscale 的宿主线程 [NetlinkWorker](../../src/app/runtime/tailscale/tailscale_tun.cppm) 也通过 `EndpointSystemTunDevice` 访问设备，平台实现负责等待和唤醒。
 2. **统一重载兼容性契约（`system_endpoints_reload_compatible`）**：
    - 配置中任何 `system #true` 端点（7 类任一）或 `masque-server` 发生新增、删除、重排、参数变更、下级 `detour` 链变更或相关密钥轮换（`system_endpoint_secrets_fingerprint`），热重载不破坏旧运行时并明确标记 `restart_required: true` 与 `restart_reasons[]`（HTTP `POST /v1/reload` 返回 `202 Accepted` 附带重启原因，`/v1/health` 与 `/v1/status` 同步可见）；
    - 纯 `system #false` 端点（含用户态 `openvpn-server`）维持安全热重载与双槽轮换能力。

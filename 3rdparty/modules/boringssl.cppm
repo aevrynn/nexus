@@ -21,6 +21,7 @@ module;
 #include <openssl/rand.h>
 #include <openssl/rsa.h>
 #include <openssl/stack.h>
+#include <openssl/tls_prf.h>
 #include <openssl/x509.h>
 
 // Exact C declarations checked by tests/boringssl_poly1305_boundary.py against
@@ -51,6 +52,7 @@ export namespace boringssl {
     using boringssl_chacha_abi::CRYPTO_chacha_20;
     using ::X25519;
     using ::AES_KEY;
+    using ::AES_ctr128_encrypt;
     using ::AES_decrypt;
     using ::AES_encrypt;
     using ::AES_set_decrypt_key;
@@ -94,6 +96,7 @@ export namespace boringssl {
     using ::CBS;
     using ::CBS_init;
     using ::CRYPTO_memcmp;
+    using ::CRYPTO_tls1_prf;
     using ::ED25519_keypair_from_seed;
     using ::ED25519_sign;
     using ::ED25519_verify;
@@ -137,6 +140,7 @@ export namespace boringssl {
     using ::EVP_AEAD_CTX_init;
     using ::EVP_AEAD_CTX_cleanup;
     using ::EVP_AEAD_CTX_open;
+    using ::EVP_AEAD_CTX_open_gather;
     using ::EVP_AEAD_CTX_seal;
     using ::EVP_AEAD_CTX_seal_scatter;
     using ::EVP_AEAD_key_length;
@@ -184,6 +188,7 @@ export namespace boringssl {
     using ::EVP_aead_xchacha20_poly1305;
     using ::EVP_sha224;
     using ::EVP_md5;
+    using ::EVP_md5_sha1;
     using ::EVP_sha1;
     using ::EVP_sha256;
     using ::EVP_sha384;

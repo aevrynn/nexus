@@ -5,7 +5,13 @@
 // 3) Live dns type "tailscale" (MagicDNS A/AAAA, search-domain, split-DNS, default resolvers)
 //    + "openvpn" / "openconnect" DNS hook + collect_active_dns_context.
 // 4) Live certificate-provider "tailscale" + TS2021 /machine/set-dns DNS-01 + AtomicServerCredential.
+#include "../include/nexus/protocol_wireguard.h"
+#include "../include/nexus/protocol_mesh.h"
+
 import std;
+import plugin.tailscale.services;
+import relay.plugin_keys;
+import relay.module_loader;
 import capy;
 import corosio;
 import config;
@@ -23,11 +29,10 @@ import memory.budget;
 import platform.ip_address;
 import relay;
 import rules;
-import tailscale.box;
-import tailscale.control;
-import tailscale.control_key_fetch;
-import tailscale.derp;
-import tailscale.derp_messages;
+import plugin.tailscale.control;
+import plugin.tailscale.control_key_fetch;
+import plugin.tailscale.derp;
+import plugin.tailscale.derp_messages;
 import tls.byte_stream;
 import tls.connector;
 import tls.corosio_application;
@@ -41,11 +46,13 @@ import cli.outbounds;
 import cli.proxy_services;
 import cli.tailscale_bootstrap;
 import cli.tailscale_endpoint;
-import tailscale.derp_selector;
+import plugin.tailscale.config;
+import plugin.tailscale.cert_client;
+import plugin.tailscale.management;
 import cli.tailscale_outbound;
 import cli.tailscale_registry;
-import cli.tailscale_relay_runner;
-#include "tailscale_edge_case_tests.hpp"
+
+#include "support/tailscale_fixture.hpp"
 
 namespace {
     namespace io = ::corosio;
@@ -62,11 +69,6 @@ namespace {
 
     auto test_resolver(io::io_context& ctx, bool& done) -> capy::task<> {
         namespace ts = cli::tailscale_endpoint;
-        tailscale::derp_selector::DerpTarget target;
-        target.host_name = "relay.test";
-        target.port = 8443;
-        target.ipv4 = "127.0.0.1";
-        target.ipv6 = "::1";
         auto deadline = Clock::now() + std::chrono::seconds(5);
         auto first = tls::detail::dial_deadline(deadline, 2);
         require(first > Clock::now() && first < deadline && tls::detail::dial_deadline(deadline, 1) == deadline,
@@ -79,20 +81,21 @@ namespace {
                 co_return std::vector<io::endpoint>{io::endpoint(io::ipv4_address::loopback(), port),
                                                     io::endpoint(io::ipv6_address::loopback(), port)};
             });
-        auto resolver = ts::bootstrap_detail::make_derp_resolver(ctx, target, {}, lookup);
-        resolver.on_resolved = [](std::vector<io::endpoint>& eps) {
+        ts::bootstrap_detail::DynamicResolver resolver{
+            .context=&ctx,.static_ep=io::endpoint(io::ipv4_address::loopback(),8443),
+            .host="relay.test",.port=8443,.custom_lookup=lookup,
+            .alternate_ep=io::endpoint(io::ipv6_address::loopback(),8443)};
+        resolver.on_resolved = [](std::vector<io::endpoint>& eps,Clock::time_point) -> capy::task<bool> {
             require(eps.size() == 2 && !eps[0].is_v6() && eps[1].is_v6(), "protect both DERP addresses");
             eps.erase(eps.begin());
-            return true;
+            co_return true;
         };
         auto eps = co_await resolver(deadline);
         require(eps && eps->size() == 1 && eps->front().is_v6() && !lookups, "static IPv6 fallback without DNS");
         resolver.cancel();
         require(!(co_await resolver(deadline)), "canceled resolver");
-        target.ipv4.reset();
-        target.ipv6.reset();
-        target.ipv4_disabled = true;
-        auto dns = ts::bootstrap_detail::make_derp_resolver(ctx, target, {}, lookup);
+        ts::bootstrap_detail::DynamicResolver dns{
+            .context=&ctx,.host="relay.test",.port=8443,.custom_lookup=lookup,.disable_ipv4=true};
         eps = co_await dns(deadline);
         require(lookups == 1 && eps && eps->size() == 1 && eps->front().is_v6(), "disabled family excluded after DNS");
         done = true;
@@ -134,7 +137,11 @@ namespace {
     }
 }
 
+#include "support/tailscale_registry.hpp"
+#include "tailscale_edge_case_tests.hpp"
+
 auto main() -> int {
+    tailscale::ParseScope scope(mesh_fixture::keys());
     {
         io::io_context ctx;
         bool done = false;
@@ -148,8 +155,8 @@ auto main() -> int {
     auto cred = tls::ServerCredential::create_file_contents(cert_bytes, key_bytes);
     crypto::cleanse(key_bytes);
     require(cred.has_value(), "load server credential");
-    auto ctrl_priv = noise::ControlPrivate::generate();
-    auto derp_priv = crypto::X25519Private::generate();
+    auto ctrl_priv = noise::ControlPrivate::generate(mesh_fixture::keys());
+    auto derp_priv = tailscale::crypto::X25519Private::generate(mesh_fixture::keys());
     require(ctrl_priv.has_value() && derp_priv.has_value(), "generate keys");
 
     MockDnsServer mock_dns;
@@ -231,15 +238,22 @@ auto main() -> int {
     // Wait for BOTH zero-pin endpoints to discover /key, complete TS2021 MapResponse, and zero-pin TLS DERP handshake!
     {
         std::unique_lock lk(ts_srv.mu);
+        auto active=[](auto const& service,std::string_view name) {
+            auto binding=service->binding();
+            if (!binding) return false;
+            nx_mesh_status status{};
+            binding->mesh->status(binding->configuration,&status,nullptr,nullptr);
+            std::uint32_t ttl{};
+            auto action=binding->mesh->query(binding->configuration,tailscale::text(name),1,0,&ttl,
+                [](void*,nx_mesh_value const*){},nullptr);
+            return status.connected && status.region==901 && action==NX_MESH_DNS_LOCAL;
+        };
         bool ready = ts_srv.cv.wait_for(lk, std::chrono::seconds(10), [&] {
             auto a = cli::tailscale_endpoint::EndpointRegistry::instance().find("ts-a");
             auto b = cli::tailscale_endpoint::EndpointRegistry::instance().find("ts-b");
             return ts_srv.key_fetches.load() >= 2 && ts_srv.map_sent.load() >= 2 &&
                    ts_srv.derp_handshakes.load() >= 2 && a && b &&
-                   a->control_key_discovered() && b->control_key_discovered() &&
-                   a->home_derp() == 901 && b->home_derp() == 901 &&
-                   a->dns_engine() && a->dns_engine()->ready() &&
-                   b->dns_engine() && b->dns_engine()->ready();
+                   active(a,"peer-a.tailnet-a.ts.net") && active(b,"peer-b.tailnet-b.ts.net");
         });
         require(ready, "both zero-pin Tailscale endpoints bootstrapped control + DERP + DNS");
         require(ts_srv.key_fetches.load() == 2 &&
@@ -378,66 +392,9 @@ auto main() -> int {
                 "fresh provider reuses endpoint credential");
     }
 
-    // B-H3: WakeCallback safe across concurrent submit_set_dns + detach!
-    {
-        struct TestBridge {
-            std::atomic<int> wakes{0};
-            auto notify() noexcept -> void { wakes.fetch_add(1, std::memory_order_relaxed); }
-        };
-        auto svc = std::make_shared<cli::tailscale_endpoint::EndpointServices>("ts-b-h3");
-        auto bridge = std::make_shared<TestBridge>();
-        cli::tailscale_endpoint::WakeCallback wake_cb = [bridge]() noexcept { bridge->notify(); };
-        svc->attach_dns01_wake(wake_cb);
-        std::jthread t1([&] {
-            for (int i = 0; i < 64; ++i)
-                svc->submit_set_dns("node.ts.net", "tok", Clock::now() + std::chrono::seconds(1), [](auto) {});
-        });
-        std::jthread t2([&] {
-            for (int i = 0; i < 32; ++i) { svc->attach_dns01_wake({}); svc->attach_dns01_wake(wake_cb); }
-            svc->attach_dns01_wake({});
-        });
-        t1.join(); t2.join();
-        int before = bridge->wakes.load();
-        svc->submit_set_dns("node.ts.net", "after-detach", Clock::now() + std::chrono::seconds(1), [](auto) {});
-        require(bridge->wakes.load() == before, "B-H3 detached WakeBridge not invoked after detach");
-    }
-
-    // B-M1: ScopedRegistryStaging abort preserves live endpoint; commit promotes & stale registration dtor is a no-op!
-    {
-        auto& reg = cli::tailscale_endpoint::EndpointRegistry::instance();
-        auto s1 = std::make_shared<cli::tailscale_endpoint::EndpointServices>("ts-stage-test");
-        auto s2 = std::make_shared<cli::tailscale_endpoint::EndpointServices>("ts-stage-test");
-        auto s3 = std::make_shared<cli::tailscale_endpoint::EndpointServices>("ts-stage-test");
-        std::optional<cli::tailscale_endpoint::EndpointRegistry::Registration> r1 = reg.register_endpoint("ts-stage-test", s1);
-        {
-            cli::tailscale_outbound::ScopedRegistryStaging aborted;
-            auto r2 = reg.register_endpoint("ts-stage-test", s2);
-            require(reg.find("ts-stage-test") == s1, "B-M1 staged candidate does not overwrite active entry before commit");
-        }
-        require(reg.find("ts-stage-test") == s1, "B-M1 aborted reload staging leaves live entry intact");
-        std::optional<cli::tailscale_endpoint::EndpointRegistry::Registration> r3;
-        {
-            cli::tailscale_outbound::ScopedRegistryStaging committed;
-            r3 = reg.register_endpoint("ts-stage-test", s3);
-            require(reg.find("ts-stage-test") == s1, "B-M1 still active until commit()");
-            committed.commit();
-        }
-        require(reg.find("ts-stage-test") == s3, "B-M1 commit() promotes staged entry");
-        r1.reset();
-        require(reg.find("ts-stage-test") == s3, "B-M1 stale generation dtor does not evict newer entry");
-        r3.reset();
-        require(reg.find("ts-stage-test") == nullptr, "B-M1 matching generation dtor unregisters cleanly");
-    }
-
-    // B-M12: Tailscale system=true is rejected as a userspace mesh outbound in prepare_one (uses make_system_service).
-    {
-        config::TailscaleEndpoint sys_ep{};
-        sys_ep.l3.system = true;
-        auto sys_srv = relay::Server::create_routing_only();
-        require(sys_srv.has_value(), "routing server for B-M12");
-        auto ok = cli::tailscale_outbound::prepare_one(**sys_srv, sys_ep, "ts-sys", nullptr);
-        require(!ok.has_value(), "B-M12 reject Tailscale system=true in userspace prepare_one");
-    }
+    test_dns_wake_detach();
+    test_registry_reload();
+    test_system_endpoint_rejected();
 
     // B-M9: reanchor_search_response preserves CNAME targets, TXT/MX/A, class, RDATA decompression & NODATA SOA!
     {

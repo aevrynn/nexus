@@ -1,11 +1,35 @@
 export module packet.tun_policy_routes;
 import std;
 import platform.netlink_abi;
+import platform.netlink_codec;
+import platform.routing_rule;
 import containers.inplace_vector;
 import packet.tun_network_types;
 import packet.tun_network_records;
 
 export namespace packet::tun_policy_detail {
+    inline auto parse_policy_rule(platform::netlink::Message message, bool recovering)
+        -> std::expected<platform::routing::Rule, platform::netlink::Failure> {
+        auto rule = platform::routing::parse_rule(message);
+        // Linux reports FIB_RULE_IIF_DETACHED after the last TUN fd closes.
+        // This is live link state, never a flag to send in RTM_DELRULE.
+        // Only recovery, after proving the device is gone, may ignore it.
+        constexpr std::uint32_t iif_detached = 0x00000008;
+        if (recovering && rule && rule->iifname) rule->flags &= ~iif_detached;
+        return rule;
+    }
+
+    inline auto valid_ifname(std::array<char,16> const& name) noexcept -> bool {
+        auto nul = std::ranges::find(name, '\0');
+        return name.front() && nul != name.end() &&
+            std::ranges::all_of(nul, name.end(), [](char c) { return c == '\0'; });
+    }
+    inline auto valid_policy_prefix(TunAddress const& p, bool allow_default) noexcept -> bool {
+        if (p.prefix) return tun_network_detail::valid(p, true);
+        return allow_default && (p.family == 4 || p.family == 6) &&
+            std::ranges::all_of(p.bytes, [](auto b) { return b == 0; });
+    }
+
     template<class Record> struct Entry {Record value;bool attempted=false,owned=false;};
     template<class T,std::size_t InlineN> class SmallList {
         containers::inplace_vector<T,InlineN> head_; std::vector<T> tail_;

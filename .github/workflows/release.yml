@@ -56,6 +56,8 @@ jobs:
     name: Verify existing Windows packages
     runs-on: windows-latest
     timeout-minutes: 5
+    env:
+      NEXUS_WINDOWS_REFERENCE: .windows-release-data
     permissions:
       actions: read
       contents: read
@@ -64,6 +66,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Require a successful release build from this repository
+        id: release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -71,11 +74,28 @@ jobs:
         run: |
           if ($env:RELEASE_RUN -notmatch '^[1-9][0-9]+$') { throw 'Invalid run ID' }
           $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:RELEASE_RUN" | ConvertFrom-Json
-          if ($run.path -ne '.github/workflows/release.yml' -or $run.conclusion -ne 'success' -or
+          if ($LASTEXITCODE -ne 0 -or [string]$run.id -ne $env:RELEASE_RUN -or $run.head_sha -cnotmatch '^[0-9a-f]{40}$' -or
+              $run.path -ne '.github/workflows/release.yml' -or $run.conclusion -ne 'success' -or
               $run.head_repository.full_name -ne $env:GITHUB_REPOSITORY -or $run.event -notin 'push','workflow_dispatch') {
             throw 'Not a trusted release run'
           }
           Write-Host "Release build $($run.html_url) at $($run.head_sha)"
+          "sha=$($run.head_sha)" >> "$env:GITHUB_OUTPUT"
+      # Only the packaged file inventory and SDK are version-dependent.
+      # The workflow and the test harness stay on the invoking revision.
+      - name: Read the original release manifest and SDK
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.release.outputs.sha }}
+          path: ${{ env.NEXUS_WINDOWS_REFERENCE }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /packaging/protocol-modules.list
+            /include/nexus/core_c_api.h
+            /include/nexus/protocol_*.h
+            /include/nexus/protocol_*.hpp
+            /include/nexus/*.cppm
       - uses: actions/download-artifact@v8
         with:
           name: release-assets-windows
@@ -134,6 +154,12 @@ jobs:
             mcpp/linux-glibc/.mcpp
           key: release-linux-mcpp-${{ env.MCPP_VER }}-${{ hashFiles('mcpp.lock', 'mcpp/linux-glibc/mcpp.lock', 'desktop/mcpp.lock', '3rdparty/mcpp-index/**/*.lua', '3rdparty/patches/**', 'desktop/mcpp.toml') }}
           restore-keys: release-linux-mcpp-${{ env.MCPP_VER }}-
+      - name: Prepare SDK loopback peers
+        run: |
+          if ! dpkg-query -W -f='${db:Status-Status}\n' libsodium23 openssh-server | grep -xc installed | grep -qx 2; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends libsodium23 openssh-server
+          fi
       - name: Build and check the glibc runtime
         env:
           BINARY: nxd
@@ -143,6 +169,7 @@ jobs:
           "dist-linux-bins/$BINARY" --version --json | grep -q '"backend":"epoll"'
           python3 tests/rules_format.py dist-linux-bins/nxc
           python3 tests/runtime_entry.py dist-linux-bins/nxd --tools dist-linux-bins/nxc
+          python3 tests/standalone_tools.py dist-linux-bins/nxc --layout both
           python3 tests/protocol_plugin_e2e.py dist-linux-bins/nxd
           python3 tests/plugin_sdk.py --require-modules dist-linux-bins/nxd
       - uses: ./.github/actions/linux-runtime
@@ -278,6 +305,7 @@ jobs:
           pacman -U --noconfirm release-arch/*.pkg.tar.zst
           source scripts/package-linux-files.sh
           compare_linux_modules "$bins" nxd /usr/lib/nexus
+          compare_linux_modules "$bins" nxc /usr/lib/nexus-tools
           cmp "$bins/nxd" /usr/bin/nxd
           cmp "$bins/nxc" /usr/bin/nxc
           NEXUS_IO_BACKEND=epoll /usr/bin/nxd --version --json | grep -q '"backend":"epoll"'
@@ -404,9 +432,11 @@ jobs:
       - *native-cache
       - uses: actions/download-artifact@v8
         with:
-          pattern: native-pgo-Windows-*
-          merge-multiple: true
+          name: native-pgo-Windows-nxd
           path: dist-win
+      - name: Verify transferred Windows core and protocol DLLs
+        shell: pwsh
+        run: python tests/windows_protocol_modules.py dist-win/nxd.exe
       - uses: ./.github/actions/setup-slint-windows
       - name: Test and build nxui.exe (mcpp)
         shell: pwsh
@@ -419,7 +449,7 @@ jobs:
           $cmd = "call `"$vcvars`" x64 && cd /d desktop && mcpp --locked test --strict && mcpp --locked build --target x86_64-windows-msvc --profile release --strict --features gui,tun-helper nxui nexus-tun-helper"
           cmd /c $cmd
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Package Windows Core & Desktop zip bundles
+      - name: Package Windows Core and Desktop with protocol DLLs
         shell: pwsh
         env:
           VER: ${{ needs.resolve-version.outputs.version }}
@@ -519,12 +549,12 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends qemu-user e2fsprogs
           chmod +x "$RUNNER_TEMP/linux-peer/nxd"
-          bash scripts/build-android-pgo.sh "$RUNNER_TEMP/linux-peer/nxd" dist-android-core/nxp-arm64
+          bash scripts/build-android-pgo.sh "$RUNNER_TEMP/linux-peer/nxd" dist-android-core/nxd-arm64
       - name: Upload Android arm64 core binary
         uses: ./.github/actions/upload-build
         with:
           name: release-android-arm64-core
-          path: dist-android-core/nxp-arm64
+          path: dist-android-core/*
 
   android-arm64-apk:
     name: Android arm64-v8a Release APK
@@ -543,7 +573,7 @@ jobs:
       - name: Bundle arm64-v8a core, test, sign & verify release APK
         working-directory: android
         env:
-          NEXUS_CORE_BIN: ${{ github.workspace }}/dist-android-core/nxp-arm64
+          NEXUS_CORE_BIN: ${{ github.workspace }}/dist-android-core/nxd-arm64
           NEXUS_VERSION_NAME: ${{ needs.resolve-version.outputs.version }}
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -555,7 +585,7 @@ jobs:
           mkdir -p ../release-android
           RAW_APK="$(ls app/build/outputs/apk/release/*.apk | head -n 1)"
           test -f "$RAW_APK"
-          unzip -p "$RAW_APK" lib/arm64-v8a/libnxp.so | cmp "$NEXUS_CORE_BIN" -
+          python3 ../tests/android_protocol_modules.py "$RAW_APK" "$NEXUS_CORE_BIN"
           OUT_APK="../release-android/nexus-android-arm64-v8a.apk"
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -maxdepth 2 -name apksigner -type f | sort -V | tail -n 1)"
           test -n "$APKSIGNER" && test -x "$APKSIGNER"

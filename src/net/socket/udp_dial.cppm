@@ -1,5 +1,7 @@
 export module net.udp_dial;
 import std;
+import capy;
+import corosio;
 export import net.udp_socket;
 import platform.socket_options;
 
@@ -15,8 +17,13 @@ export namespace net {
         std::uint8_t next_=0;
         std::int8_t peeked_=-1;
         bool closed_=false;
+        std::stop_source* protecting_=nullptr;
+        auto index_for(UdpEndpoint const& target) const noexcept -> std::size_t {
+            return target.family == 6 && split() ? 1 : 0;
+        }
+        auto validate(UdpEndpoint const&, platform::SocketDeadline) const noexcept -> std::error_code;
         auto split() const noexcept -> bool;
-        auto prepare(std::size_t index,std::uint8_t family,platform::SocketBinding const* binding,
+        auto prepare(UdpSocket& socket,std::uint8_t family,platform::SocketBinding const* binding,
             platform::SocketDeadline deadline) -> std::expected<void,std::error_code>;
         auto send_first(std::size_t index,UdpEndpoint target,std::span<std::uint8_t const> bytes,
             platform::SocketDeadline deadline) -> std::expected<void,std::error_code>;
@@ -25,6 +32,17 @@ export namespace net {
             : binding_(binding),avoid_local_port_(avoid_local_port) {}
         UdpDialSockets(UdpDialSockets const&)=delete;
         auto operator=(UdpDialSockets const&) -> UdpDialSockets& = delete;
+        // First sends are serialized by one executor. A candidate is private
+        // until protection is acknowledged. close() cancels the pending wait.
+        // Both the owner and payload must survive through completion.
+        [[nodiscard]] auto needs_protection(UdpEndpoint const& target) const noexcept -> bool {
+            return binding_ && !binding_->protect_path.empty() &&
+                   sockets_[index_for(target)].socket_handle() == platform::kInvalidSocketHandle;
+        }
+        using SendGuard = bool (*)(void*) noexcept;
+        [[nodiscard]] auto send_protected(corosio::io_context& context, UdpEndpoint target,
+            std::span<std::uint8_t const> bytes, platform::SocketDeadline deadline=platform::SocketDeadline::max(),
+            SendGuard current=nullptr, void* owner=nullptr) -> capy::task<std::expected<void,std::error_code>>;
         [[nodiscard]] auto send(UdpEndpoint target,std::span<std::uint8_t const> bytes,
             platform::SocketDeadline deadline=platform::SocketDeadline::max()) -> std::expected<void,std::error_code>;
         [[nodiscard]] auto peek(std::span<std::uint8_t> bytes) -> std::expected<std::optional<UdpPacket>,std::error_code>;

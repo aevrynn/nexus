@@ -13,8 +13,15 @@ import std;
 import cli.proxy_providers;
 #endif
 import config;
+import config.kdl_common;
+import encoding.base64;
+import glaze;
 import provider;
+import provider.node_convert;
+import provider.workspace_types;
 import rulefile;
+
+#include "endpoint_options.hpp"
 
 namespace {
 #ifndef MCPP_FEATURE_RUNTIME_ONLY
@@ -28,6 +35,8 @@ namespace {
             std::cerr << "FAIL: " << msg << '\n';
         }
     }
+
+#include "provider_snell_hysteria2.hpp"
 
     struct TempDir {
         std::filesystem::path path;
@@ -74,9 +83,9 @@ namespace {
         auto first = provider::convert_config_to_kdl(valid_uri, {.secrets_dir = sec_dir.string()});
         check(bool(first), first ? "first valid import succeeds" : first.error());
         auto first_parsed = first ? config::parse_kdl(first->first) : std::unexpected(std::string("no kdl"));
-        check(bool(first_parsed) && first_parsed->vless_outbounds.size() == 1, "first import parsed vless outbound");
-        std::filesystem::path secret_file = first_parsed && !first_parsed->vless_outbounds.empty()
-            ? std::filesystem::path(first_parsed->vless_outbounds[0].config.uuid_file.view()) : std::filesystem::path{};
+        check(bool(first_parsed) && first_parsed->tcp_proxy_outbounds.size() == 1, "first import parsed vless outbound");
+        std::filesystem::path secret_file = first_parsed && !first_parsed->tcp_proxy_outbounds.empty()
+            ? std::filesystem::path(endpoint_options::Profile(*first_parsed->tcp_proxy_outbounds[0].config.plugin).child("authentication").text("uuid-file")) : std::filesystem::path{};
         check(secret_file.filename().string().starts_with("edge-uuid-") &&
               secret_file.filename().string().ends_with(".secret"),
               "C-H10: provider secret uses content-addressed filename");
@@ -123,10 +132,10 @@ routing {{ final "proxy"; }}
         auto exp = publish_provider(raw_cfg, cfg_path.string());
         check(bool(exp), exp ? "provider initial load succeeds" : exp.error());
         auto parsed_exp = exp ? config::parse_kdl(exp->expanded_kdl) : std::unexpected(std::string("no expanded kdl"));
-        check(bool(parsed_exp) && parsed_exp->vless_outbounds.size() == 1,
+        check(bool(parsed_exp) && parsed_exp->tcp_proxy_outbounds.size() == 1,
               parsed_exp ? "provider expanded VLESS outbound parsed" : parsed_exp.error());
-        std::filesystem::path prov_sec = parsed_exp && !parsed_exp->vless_outbounds.empty()
-            ? std::filesystem::path(parsed_exp->vless_outbounds[0].config.uuid_file.view()) : std::filesystem::path{};
+        std::filesystem::path prov_sec = parsed_exp && !parsed_exp->tcp_proxy_outbounds.empty()
+            ? std::filesystem::path(endpoint_options::Profile(*parsed_exp->tcp_proxy_outbounds[0].config.plugin).child("authentication").text("uuid-file")) : std::filesystem::path{};
         auto prov_before = rulefile::read_regular_file(prov_sec.string());
         check(prov_before && *prov_before == "11111111-1111-1111-1111-111111111111", "provider secret created");
 
@@ -229,7 +238,8 @@ rules:
               "server_ports": ["20000:20010", "30000"], "hop_interval": "30s", "up_mbps": 50, "down_mbps": 200,
               "tls": { "enabled": true, "server_name": "hy2.example",
                 "certificate_public_key_sha256": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789" } },
-            { "type": "snell", "tag": "snell-v5", "server": "sn.example", "server_port": 8388, "password": "psk", "version": 5 },
+            { "type": "snell", "tag": "snell-v4", "server": "sn.example", "server_port": 8388, "psk": "audit-psk", "version": 4,
+              "userkey": "audit-userkey", "reuse": true, "network": "tcp" },
             { "type": "selector", "tag": "auto", "outbounds": ["vl-ech", "vl-ech", "wg-ep", "direct", "direct"] }
           ],
           "dns": { "servers": [
@@ -243,6 +253,7 @@ rules:
         check(doc.has_value(), doc ? "sing-box JSON parsed" : "sing-box JSON failed: " + doc.error());
         if (!doc) return;
         check(doc->proxies.size() == 4, "4 proxies imported (3 outbounds + 1 endpoint)");
+        if (doc->proxies.size() != 4) return;
         check(doc->proxies[0].tag == "vl-ech" &&
               doc->proxies[0].certificate_sha256 == std::vector<std::string>{"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"} &&
               doc->proxies[0].alpn == std::vector<std::string>{"h2", "http/1.1"} &&
@@ -255,7 +266,10 @@ rules:
               doc->proxies[1].hy2_down_mbps == 200 &&
               doc->proxies[1].certificate_sha256 == std::vector<std::string>{"abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"},
               "Hysteria2 ports/hop/bps + pk_sha256 imported");
-        check(doc->proxies[2].protocol == provider::ProxyProtocol::snell && doc->proxies[2].snell_version == 5, "Snell imported");
+        auto const& snell = doc->proxies[2];
+        check(snell.protocol == provider::ProxyProtocol::snell && snell.snell_version == 4 &&
+              snell.secret == "audit-psk" && snell.snell_userkey == "audit-userkey" &&
+              snell.snell_reuse == true && !snell.udp, "Snell v4 imports userkey, reuse and TCP-only policy");
         check(doc->proxies[3].protocol == provider::ProxyProtocol::wireguard && doc->proxies[3].tag == "wg-ep" &&
               doc->proxies[3].wg_mtu == 1380 && doc->proxies[3].port == 51820, "WireGuard endpoint imported");
         check(doc->groups.size() == 1 &&
@@ -268,6 +282,10 @@ rules:
         check(kdl.has_value() && kdl->first.contains("ech-dns #true") && kdl->first.contains("ech-query-server-name \"ech.example\"") &&
               kdl->first.contains("alpn \"h2\" \"http/1.1\"") && kdl->first.contains("max-connections 4"),
               "KDL emission includes ECH, ALPN, and multiplex options");
+        check(kdl && kdl->first.contains(R"(outbound "snell-v4" type="snell")") &&
+              kdl->first.contains("user-file ") && kdl->first.contains("reuse #true") &&
+              kdl->first.contains("udp #false") && !kdl->first.contains("audit-psk") &&
+              !kdl->first.contains("audit-userkey"), "Snell v4 emits two file references and preserves transport options");
     }
 
     auto test_tls_pin_base64_rotation_and_fail_closed(TempDir const& tmp) -> void {
@@ -294,8 +312,8 @@ rules:
             auto expected = std::format("certificate-sha256 \"{}\" \"{}\"", kPin1Hex, kPin2Hex);
             check(conv->first.contains(expected), "Base64 rotation pins emitted as canonical hex in order");
             auto parsed = config::parse_kdl(conv->first);
-            check(parsed.has_value() && parsed->vless_outbounds.size() == 1 &&
-                  parsed->vless_outbounds[0].config.effective_certificate_sha256().size() == 2,
+            check(parsed.has_value() && parsed->tcp_proxy_outbounds.size() == 1 &&
+                  parsed->tcp_proxy_outbounds[0].config.tls->certificate_sha256.size() == 2,
                   "emitted multi-pin KDL parses cleanly into 2 certificate pins");
         }
         for (auto [label, bad_pin] : std::array<std::pair<std::string_view, std::string_view>, 3>{{
@@ -382,6 +400,8 @@ int main() {
 #endif
     test_r3_p1_4_forward_referenced_subgroups(tmp);
     test_singbox_json_import(tmp);
+    test_snell_provider_imports();
+    test_hysteria2_provider_imports();
     test_tls_pin_base64_rotation_and_fail_closed(tmp);
     test_unknown_provider_use_rejected();
     if (g_failures == 0) std::cout << "WAVE 34 PROVIDER AUDIT TESTS PASSED\n";

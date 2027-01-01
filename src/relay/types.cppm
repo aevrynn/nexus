@@ -12,76 +12,44 @@ import utility;
 import config;
 import rules;
 import socks5;
-import anytls.pool;
 import platform.socket_options;
 export import relay.l3_port_pool;
 
 export namespace relay {
     using TcpSocketOptions = platform::TcpSocketOptions;
-    using AnyTlsOptions = anytls::PoolOptions;
     using HttpUpgradeTransport = config::HttpUpgradeTransport;
     using GrpcTransport = config::GrpcTransport;
     using TlsFingerprint = config::TlsFingerprint;
     using QuicEchOptions = config::QuicEchOptions;
 
-    enum class TlsKeyExchange { x25519, x25519_mlkem768, x25519_mlkem768_only };
-    struct Reality {
-        std::array<std::uint8_t, 32> public_key{};
-        std::array<std::uint8_t, 8> short_id{};
-        std::vector<std::uint8_t> mldsa65_verify{};
-    };
-    struct RealityInbound {
-        std::string private_key_file, certificate_file, signing_key_file, fallback_host;
-        std::uint16_t fallback_port = 0;
-        std::vector<std::string> server_names;
-        std::vector<std::array<std::uint8_t, 8>> short_ids;
-        std::uint64_t max_time_difference_seconds = 60;
-        std::optional<std::size_t> fallback_resolver;
-        std::string mldsa65_seed_file{};
-    };
     struct InboundTlsRuntime {
         std::shared_ptr<void> atomic_credential{};
         std::vector<std::string> alpn{};
         std::string ech_key_file{};
     };
-    struct MasqueIpOptions {
-        bool enabled = false;
-        std::string path = "/.well-known/masque/ip/*/*/";
-        std::uint16_t mtu = 1280;
-        std::optional<std::array<std::uint8_t, 4>> local_v4;
-        std::optional<std::array<std::uint8_t, 16>> local_v6;
-        std::string protocol = "connect-ip";
-        std::vector<std::pair<std::string, std::string>> headers;
-    };
-    struct Hysteria2DialTuning {
-        bool connection_reuse = true;
-        std::size_t max_streams_per_connection = 0; // 0 = auto up to QUIC carrier limit
-        std::uint32_t pool_idle_timeout_ms = 60000;
-        std::string_view congestion_control = "cubic";
-    };
 
     class Server;
-#ifdef MCPP_FEATURE_XHTTP_VLESS
-    // The listener owns its transport, workers and credentials across restarts.
-    class Xhttp3Inbound {
-    public:
-        virtual ~Xhttp3Inbound() = default;
-        virtual auto restart_owner() -> std::shared_ptr<Xhttp3Inbound> = 0;
-        virtual auto start(corosio::endpoint) -> std::expected<corosio::endpoint, std::error_code> = 0;
-        virtual auto drain() noexcept -> void = 0;
-        virtual auto stop() noexcept -> void = 0;
-        virtual auto drained() const noexcept -> bool = 0;
-    };
+#ifdef MCPP_FEATURE_HTTP_CHANNEL
+    class HttpChannelListener;
 #endif
     struct Session;
-    struct SnellReplayRegistry;
-    auto create_snell_replay_registry() -> std::shared_ptr<SnellReplayRegistry>;
 
-    struct ShadowsocksUserKey {
+    struct KeyedDirectory;
+    struct KeyedUser {
         std::string_view name;
         std::span<std::uint8_t const> key;
     };
-    enum class ShadowsocksCipher { aes, chacha20 };
+    // A single read feeds both listener transports. The configuration owns
+    // names until the synchronous UDP staging phase finishes.
+    struct ListenerKeys {
+        std::vector<std::array<std::uint8_t, 32>> storage;
+        std::span<std::uint8_t const> primary;
+        std::vector<KeyedUser> users;
+        explicit ListenerKeys(std::size_t count) : storage(count + 1) { users.reserve(count); }
+        ListenerKeys(ListenerKeys const&) = delete;
+        auto operator=(ListenerKeys const&) -> ListenerKeys& = delete;
+        ~ListenerKeys() { for (auto& key : storage) utility::secure_zero(std::span{key}); }
+    };
 
     using OutboundProbeMode = config::OutboundProbeMode;
     struct OutboundProbeTarget {
@@ -139,6 +107,7 @@ export namespace relay {
     };
     PRO_DEF_MEM_DISPATCH(MeshLinkNetwork, network);
     PRO_DEF_MEM_DISPATCH(MeshLinkFailed, failed);
+    PRO_DEF_MEM_DISPATCH(MeshLinkNetworkChange, request_network_change);
     PRO_DEF_MEM_DISPATCH(MeshLinkBindWorker, bind_worker);
     PRO_DEF_MEM_DISPATCH(MeshLinkUnbindWorker, unbind_worker);
     PRO_DEF_MEM_DISPATCH(MeshLinkSend, send);
@@ -150,6 +119,7 @@ export namespace relay {
     struct MeshLinkFacade : pro::facade_builder
         ::add_convention<MeshLinkNetwork, std::optional<MeshNetwork>() const>
         ::add_convention<MeshLinkFailed, bool() const noexcept>
+        ::add_convention<MeshLinkNetworkChange, void(std::uint64_t, std::uint64_t) noexcept>
         ::add_convention<MeshLinkBindWorker, std::optional<MeshWorkerBinding>(void (*)(void*) noexcept, void*)>
         ::add_convention<MeshLinkUnbindWorker, void(std::size_t) noexcept>
         ::add_convention<MeshLinkSend, bool(std::size_t, std::uint64_t, std::span<std::uint8_t const>)>
@@ -157,10 +127,10 @@ export namespace relay {
         ::support_copy<pro::constraint_level::nothrow>
         ::build {};
     using MeshLink = pro::proxy<MeshLinkFacade>;
-    enum class Inbound { socks5, mixed, vless, shadowsocks, trojan, anytls, snell, shadowtls, redirect, tproxy, http, fixed_tcp, fixed_udp, naive, plugin };
+    enum class Inbound { socks5, mixed, admission, redirect, tproxy, http, fixed_tcp, fixed_udp, plugin };
     struct RoutingOnly {};
     enum class RuleFormat { kdl, beve, srs, nxmm, json, domain_list, ipcidr_list, classical, adguard };
-    enum class RouteAction { direct, block, vless };
+    enum class RouteAction { direct, block, proxy };
     struct RouteRule { std::string_view data; RuleFormat format; RouteAction action; };
     struct IndexedRouteRule {
         std::string_view data; RuleFormat format; std::size_t outbound; bool ip_cidr_match_source = false;

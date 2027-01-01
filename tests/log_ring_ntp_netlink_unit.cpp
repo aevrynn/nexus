@@ -420,14 +420,14 @@ routing { final "pool" }
         expect(cert_cfg.has_value(), cert_cfg ? std::string_view("ok") : std::string_view(cert_cfg.error()));
         if (cert_cfg) {
             expect(cert_cfg->ntp && cert_cfg->ntp->host == "127.0.0.1" && cert_cfg->ntp->port == 1123, "148D: ntp parsed");
-            expect(cert_cfg->vless_outbounds[0].config.ca_file == "/etc/ssl/certs/test-ca.pem", "148D: vless inherited CA");
-            expect(cert_cfg->vless_outbounds[0].config.effective_certificate_sha256().size() == 1, "148D: vless pin parsed");
-            expect(cert_cfg->tcp_proxy_outbounds[0].config.tls->ca_file == "/etc/ssl/certs/test-ca.pem", "148D: http inherited CA");
-            expect(cert_cfg->tcp_proxy_outbounds[0].config.tls->certificate_sha256.size() == 1, "148D: http pin parsed");
-            expect(cert_cfg->hysteria2_outbounds[0].config.connection.ca_file == "/etc/ssl/certs/test-ca.pem", "148D: hy2 inherited CA");
-            expect(cert_cfg->hysteria2_outbounds[0].config.connection.certificate_sha256.size() == 1, "148D: hy2 pin parsed");
-            expect(cert_cfg->tuic_outbounds[0].config.ca_file == "/etc/ssl/certs/test-ca.pem", "148D: tuic inherited CA");
-            expect(cert_cfg->tuic_outbounds[0].config.certificate_sha256.size() == 1, "148D: tuic pin parsed");
+            expect(cert_cfg->tcp_proxy_outbounds[0].config.tls->ca_file == "/etc/ssl/certs/test-ca.pem", "148D: vless inherited CA");
+            expect(cert_cfg->tcp_proxy_outbounds[0].config.tls->certificate_sha256.size() == 1, "148D: vless pin parsed");
+            expect(cert_cfg->tcp_proxy_outbounds[1].config.tls->ca_file == "/etc/ssl/certs/test-ca.pem", "148D: http inherited CA");
+            expect(cert_cfg->tcp_proxy_outbounds[1].config.tls->certificate_sha256.size() == 1, "148D: http pin parsed");
+            expect(cert_cfg->quic_app_outbounds[0].config.ca_file == "/etc/ssl/certs/test-ca.pem", "148D: hy2 inherited CA");
+            expect(cert_cfg->quic_app_outbounds[0].config.certificate_sha256.size() == 1, "148D: hy2 pin parsed");
+            expect(cert_cfg->quic_app_outbounds[1].config.ca_file == "/etc/ssl/certs/test-ca.pem", "148D: tuic inherited CA");
+            expect(cert_cfg->quic_app_outbounds[1].config.certificate_sha256.size() == 1, "148D: tuic pin parsed");
             expect(cert_cfg->masque_outbounds[0].config.ca_file == "/etc/ssl/certs/test-ca.pem", "148D: masque inherited CA");
             expect(cert_cfg->masque_outbounds[0].config.certificate_sha256.size() == 1, "148D: masque pin parsed");
         }

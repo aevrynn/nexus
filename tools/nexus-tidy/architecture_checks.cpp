@@ -1,7 +1,6 @@
 #include "checks.hpp"
 
 #include <clang/AST/DeclCXX.h>
-#include <clang/Basic/SourceManager.h>
 #include <clang/Lex/PPCallbacks.h>
 #include <clang/Lex/Token.h>
 
@@ -10,19 +9,6 @@ namespace {
 
 using namespace clang;
 using namespace clang::ast_matchers;
-
-bool is_project_location(SourceManager const& sm, SourceLocation loc) {
-    if (loc.isInvalid()) return false;
-    auto exp = sm.getExpansionLoc(loc);
-    if (sm.isInSystemHeader(exp)) return false;
-    auto path = sm.getFilename(exp);
-    if (path.empty()) return false;
-    if (path.contains("/3rdparty/") || path.contains("\\3rdparty\\")) return false;
-    if (path.contains("/.mcpp/") || path.contains("\\.mcpp\\")) return false;
-    if (path.contains("/tests/") || path.contains("\\tests\\")) return false;
-    return path.contains("/src/") || path.contains("\\src\\") ||
-           path.starts_with("src/") || path.starts_with("desktop/src/");
-}
 
 bool overrides_external_virtual(CXXMethodDecl const* method, SourceManager const& sm) {
     if (!method || method->size_overridden_methods() == 0) return false;

@@ -1,5 +1,8 @@
 import std;
 import config;
+import config.kdl_common;
+import glaze;
+import relay.plugin;
 import rules;
 
 namespace {
@@ -213,10 +216,12 @@ routing {
         require(cfg.has_value(), cfg ? "" : "expanded typed: " + cfg.error());
         require(cfg->inbounds.size() == 3 &&
             cfg->inbounds[0].fixed_tcp && cfg->inbounds[0].fixed_tcp->port == 8080 &&
-            cfg->inbounds[1].type == config::Inbound::shadowtls &&
-            cfg->inbounds[2].type == config::Inbound::tuic, "expanded inbound types + fixed-tcp target");
-        require(cfg->naive_outbounds.size() == 1 && cfg->ssh_outbounds.size() == 1 &&
-            cfg->ssh_outbounds[0].config.port == 2222, "expanded outbound types");
+            cfg->inbounds[1].plugin && cfg->inbounds[1].plugin->library == "builtin:shadowtls" &&
+            cfg->inbounds[2].quic_app && cfg->inbounds[2].quic_app->plugin.library == "builtin:tuic", "expanded inbound types + fixed-tcp target");
+        require(cfg->tcp_proxy_outbounds.size() == 2 &&
+            cfg->tcp_proxy_outbounds[0].config.plugin->library == "builtin:naive" &&
+            cfg->tcp_proxy_outbounds[1].config.plugin->library == "builtin:ssh" &&
+            cfg->tcp_proxy_outbounds[1].config.port == 2222, "expanded outbound types");
         require(cfg->default_outbound_name == "mix", "routing final outbound");
     }
 
@@ -269,15 +274,27 @@ services {
                 services.reverse_tunnel && services.reverse_tunnel->control_port==4000 &&
                 services.reverse_tunnel->target_port==1234 && services.reverse_tunnel->expose_port==4321 &&
                 services.tor && !services.tor->isolate_streams && services.tor->socks_port==9100 && services.tor->control_port==9101 &&
-                services.derp_server && services.derp_server->stun_enabled && services.derp_server->stun_port==3479 &&
-                services.derp_server->listen_port==8443, "service property types and ranges");
+                services.plugins.size() == 1 && services.plugins.front().spec.library == "builtin:derp",
+                "service property types and ranges");
+        auto const& spec = services.plugins.front().spec;
+        auto settings = spec.structured_options.nodes();
+        require(spec.options.empty() && settings.size() == 1 && settings.front().name == "derp-server",
+                "DERP service retains a structured node");
+        auto const& derp = settings.front();
+        auto enabled = config::kdl::property(derp, "stun-enabled");
+        auto stun_port = config::kdl::property(derp, "stun-port");
+        auto listen_port = config::kdl::property(derp, "listen-port");
+        auto flag = enabled ? std::get_if<bool>(&enabled->data) : nullptr;
+        require(flag && *flag && stun_port && config::kdl::integer(*stun_port) == 3479 &&
+                listen_port && config::kdl::integer(*listen_port) == 8443, "typed DERP service properties preserved");
         for (auto service : {R"(tor isolate-streams="false")", R"(tor extra=#false)", R"(tor socks-port=65536)",
                              R"(derp-server stun-enabled=1)", R"(derp-server unknown=1)",
                              R"(reverse-tunnel token="test" mode="client" target-port=65536)",
                              R"(reverse-tunnel token="" mode="client")",
                              R"(acme state-dir="/tmp/acme" directory-url="https://acme.test" dns01-poll-interval-ms=99 { domain "edge.test"; })"}) {
-            require(!config::parse_kdl(base(std::format("services {{ {}; }}\nrouting {{ final \"direct\"; }}\n",service))),
-                    "invalid service property accepted");
+            auto invalid = config::parse_kdl(base(std::format("services {{ {}; }}\nrouting {{ final \"direct\"; }}\n",service)));
+            require(!invalid || (invalid->services.plugins.size() == 1 &&
+                   !relay::plugin::load_service(invalid->services.plugins.front().spec)), "invalid service property accepted");
         }
         for (auto server : {R"(udp "u" host="127.0.0.1" server-name="ns.test")",
                             R"(udp "u" host="127.0.0.1" bind-interface=#false)",

@@ -1,6 +1,6 @@
 # 源码目录与包边界
 
-从下表按职责找实现。各层按目录组织，具体编译依赖由包内 `mcpp.toml` 和所选特性决定。运行时数据流见[总体架构](overview.md)，接口设计见[模块与可选功能](modules.md)。
+宿主各包通过 `mcpp.toml` 和所选特性声明编译依赖，随包模块在 `plugins/plugins.toml` 中声明。运行时数据流见[总体架构](overview.md)，接口设计见[模块与可选功能](modules.md)。
 
 ## 内核源码
 
@@ -29,19 +29,35 @@
 | [rules](../../src/net/rules/mcpp.toml) | `policy` 编译和求值路由规则，处理 KDL、BEVE、SRS 和 NXMM。文件操作在 `rulefile/`。 |
 | [tun](../../src/net/tun/mcpp.toml) | `tun` 管理系统 TUN 和用户态包栈，组合 `packet/`、`tcp/` 和 `udp/`。 |
 | [dns](../../src/net/dns/mcpp.toml)、[dns-shared](../../src/net/dns-shared/mcpp.toml) | `dns` 负责异步解析和 FakeIP，`dns-group-core` 供 DNS 分组共享。 |
-| [udp-shared](../../src/net/udp-shared/mcpp.toml)、[udp-runtime](../../src/net/udp-runtime/mcpp.toml) | `dns-group-udp` 和 `ss-udp-runtime` 分别组织共享 UDP 能力与 Shadowsocks 2022 UDP 运行时。 |
+| [udp-shared](../../src/net/udp-shared/mcpp.toml)、[udp-runtime](../../src/net/udp-runtime/mcpp.toml) | `dns-group-udp` 组织共享 UDP 能力，`ss-udp-runtime` 管理原生 UDP 监听、路由、DNS 与会话缓存。报文编解码由插件提供。 |
 
-### 协议
+[TLS](../../src/net/tls/) 按职责拆分。握手共用逻辑在 `handshake/`，两端流程在 `client/` 和 `server/`。`certificate/` 负责证书与信任，`fingerprint/` 负责浏览器指纹。记录处理、流读写和会话恢复分别在 `record/`、`io/` 和 `resumption/`。TLS 1.2 与内核 TLS 的专用代码在 `tls12/` 和 `ktls/`。
 
-[protocols 清单](../../src/protocols/mcpp.toml)按特性选择协议实现。同一协议族的状态机与编解码放在一起，共用的传输能力经网络层复用。
+### 宿主协议与随包插件
 
-- [proxy](../../src/protocols/proxy/) 包含 SOCKS5、Shadowsocks、VLESS、Trojan、Hysteria 2 和 TUIC 等代理协议。
-- [vpn](../../src/protocols/vpn/) 包含 WireGuard、Tailscale、OpenVPN、OpenConnect 和 MASQUE。
-- [service](../../src/protocols/service/) 包含 ACME 和 NTP。
+[宿主协议包](../../src/protocols/mcpp.toml)提供[加载器](../../src/protocols/module_loader.cppm)、静态注册、描述符校验和共享密钥服务。[proxy](../../src/protocols/proxy/) 保留 SOCKS5 与 UoT，[service](../../src/protocols/service/) 保留 ACME 与 NTP。
+
+[随包插件](../../plugins/)和宿主各自使用 C++26 命名模块。两者通过 [公开 C ABI](../../include/nexus/) 交互。动态入口 `nexus_protocol` 和静态入口返回相同格式的描述符。宿主按配置需要绑定角色。控制面通过[静态目录](../../src/app/runtime/protocol_catalog.cppm)枚举能力，无需执行插件。
+
+| 插件目录 | 协议 |
+| --- | --- |
+| [proxy](../../plugins/proxy/) | AnyTLS、Hysteria 2、Naive、Shadowsocks 2022、ShadowTLS、Snell、SSH、Trojan、TUIC、VLESS |
+| [vpn](../../plugins/vpn/) | MASQUE、OpenConnect、OpenVPN、Tailscale、WireGuard |
+| [service](../../plugins/service/) | DERP、Tor |
+
+每个插件目录以 `plugin.cppm` 为入口，辅助单元使用 `plugin_*`。[发行声明](../../plugins/plugins.toml)集中记录编译特性、平台、编译依赖、类型、角色与选择器。一个库可以有多个类型，跨库运行时依赖由描述符声明。维护步骤见[随包协议模块](../build/mcpp-workspace.md#随包协议模块)。
 
 ### 转发与端点
 
-[relay-runtime](../../src/relay/mcpp.toml) 组合应用配置、协议、网络与规则包，管理监听、拨号、会话、流量和转发。[endpoints](../../src/relay/endpoints/) 负责三层隧道转发、VPN DNS 和系统 TUN 桥接。Tailscale 的宿主装配另见 [tailscale_endpoint.cpp](../../src/app/tools/tailscale_endpoint.cpp)。
+[relay-runtime](../../src/relay/mcpp.toml) 组合配置、网络与规则包，驱动入站、出站和会话。
+
+| 位置 | 职责 |
+| --- | --- |
+| [server](../../src/relay/server/)、[listener](../../src/relay/listener/)、[session](../../src/relay/session/) | 工作线程、监听准入、连接生命周期、流量和配额 |
+| [plugin](../../src/relay/plugin/)、[outbound](../../src/relay/outbound/)、[transport](../../src/relay/transport/) | 对接插件操作表，装配出站工厂和底层承载 |
+| [routing](../../src/relay/routing/)、[dns](../../src/relay/dns/)、[udp](../../src/relay/udp/) | 路由选择、DNS 和数据报转发 |
+| [http](../../src/relay/http/)、[http3_datagrams](../../src/relay/http3_datagrams/)、[mux](../../src/relay/mux/)、[quic](../../src/relay/quic/)、[xhttp](../../src/relay/xhttp/) | HTTP、复用、QUIC 及 XHTTP 的公共收发与连接池 |
+| [endpoints](../../src/relay/endpoints/)、[l3](../../src/relay/l3/)、[platform](../../src/relay/platform/) | IP 端口、VPN DNS、三层隧道与平台适配 |
 
 ### 应用与宿主
 
@@ -52,8 +68,11 @@
 | [client](../../src/app/client/) | [工作区 C 接口](../../src/app/client/workspace_c_api.cpp)。macOS 配置库见 [apple-client](../../mcpp/apple-client/)，Android 的 JNI 入口见 [android-client](../../mcpp/android-client/jni.cpp) |
 | [app-policy](../../src/app/policy/) | 本地规则加载、DNS 策略、全局出站选择与离线路由解释。GUI 使用结构化结果，CLI 提供输出格式和断言 |
 | [diagnostics](../../src/app/diagnostics/) | 可由客户端与命令行复用的诊断逻辑 |
-| [control_api](../../src/app/control_api/) | 本地 IPC、HTTP API、事件流、指标与Web 控制台 |
-| [tools](../../src/app/tools/) | [`nxd` 的运行入口](../../src/app/tools/main.cpp)、[`nxc` 管理入口](../../src/app/tools/tools_main.cpp)、[管理命令](../../src/app/tools/management.cpp)、[运行时装配](../../src/app/tools/proxy_run.cppm)、[运行时 C 接口](../../src/app/tools/core_c_api.cpp)及平台集成。公共头文件见 [core_c_api.h](../../include/nexus/core_c_api.h)。 |
+| [cli](../../src/app/cli/) | [nxd 入口](../../src/app/cli/main.cpp)、[nxc 入口](../../src/app/cli/tools_main.cpp)、配置检查和管理命令分派 |
+| [runtime](../../src/app/runtime/) | [运行时装配](../../src/app/runtime/proxy_run.cppm)、[运行时 C 接口](../../src/app/runtime/core_c_api.cpp)、监听、出站、路由、DNS、服务和平台集成。公共头文件见 [core_c_api.h](../../include/nexus/core_c_api.h) |
+| [control](../../src/app/runtime/control/)、[control_api](../../src/app/control_api/) | 本地 IPC、控制操作、HTTP API、事件流、指标和 Web 控制台 |
+| [endpoints](../../src/app/runtime/endpoints/)、[tun](../../src/app/runtime/tun/)、[masque](../../src/app/runtime/masque/)、[tailscale](../../src/app/runtime/tailscale/) | 端点和系统 TUN 装配、设备管理及平台桥接 |
+| [tools](../../src/app/tools/) | 订阅与工作区命令、规则工具、系统服务和代理管理、网络诊断、[远程获取](../../src/app/tools/fetch/)与内嵌控制台资源 |
 
 ## 其他目录
 

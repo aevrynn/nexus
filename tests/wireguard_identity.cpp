@@ -1,38 +1,40 @@
 import std;
-import crypto;
-import wireguard;
-import wireguard.cookie;
-import wireguard.crypto;
-import wireguard.noise;
-import wireguard.admission;
-import wireguard.initiation;
-import wireguard.identity;
-import wireguard.routing;
+import relay.plugin_keys;
+import plugin.wireguard.packet;
+import plugin.wireguard.cookie;
+import plugin.wireguard.crypto;
+import plugin.wireguard.endpoint;
+import plugin.wireguard.session;
+import plugin.wireguard.noise;
+import plugin.wireguard.admission;
+import plugin.wireguard.initiation;
+import plugin.wireguard.identity;
+import plugin.wireguard.routing;
+
+#include "support/wireguard.hpp"
 
 namespace {
     using namespace wireguard;
     using namespace std::chrono_literals;
     template<class KeyArgument> concept CanBorrowIdentity=requires(KeyArgument&& key) { IdentityIngress::create(std::forward<KeyArgument>(key)); };
-    static_assert(CanBorrowIdentity<::crypto::X25519Private&> && CanBorrowIdentity<::crypto::X25519Private const&>);
-    static_assert(!CanBorrowIdentity<::crypto::X25519Private> && !CanBorrowIdentity<::crypto::X25519Private const>);
+    static_assert(CanBorrowIdentity<wireguard::crypto::X25519Private&> && CanBorrowIdentity<wireguard::crypto::X25519Private const&>);
+    static_assert(!CanBorrowIdentity<wireguard::crypto::X25519Private> && !CanBorrowIdentity<wireguard::crypto::X25519Private const>);
     struct Counts {
         static inline unsigned dh=0,decrypt=0;
         static auto static_dh() noexcept -> void { ++dh; }
         static auto static_decrypt() noexcept -> void { ++decrypt; }
         static auto reset() noexcept -> void { dh=decrypt=0; }
     };
-    auto key(unsigned first) -> ::crypto::X25519Private {
-        Key bytes; for (std::size_t i=0;i<32;++i) bytes[i]=static_cast<std::uint8_t>(first+i);
-        auto value=::crypto::X25519Private::from_bytes(bytes); if (!value) std::terminate(); return std::move(*value);
-    }
-    auto public_key(unsigned first) -> Key { auto value=key(first).public_key(); if (!value) std::terminate(); return *value; }
+    using wg_test::key;
+    using wg_test::public_key;
     auto secret(unsigned first) -> SecretKey {
         SecretKey result; for (std::size_t i=0;i<32;++i) result.writable()[i]=static_cast<std::uint8_t>(first+i); return result;
     }
     auto outer(unsigned suffix=0) -> admission::Address { return {4,{198,51,100,2},static_cast<std::uint16_t>(10002+suffix)}; }
     auto hello(unsigned remote_key=32,unsigned epoch=1) -> std::array<std::uint8_t,initiation_size> {
         auto remote=key(remote_key); auto attempt=Handshake::create(remote,public_key(0)); auto timestamp=make_timestamp(epoch,0);
-        if (!attempt || !timestamp) std::terminate(); auto wire=attempt->initiate(7,*timestamp,key(96+epoch)); if (!wire) std::terminate(); return *wire;
+        if (!attempt || !timestamp) std::terminate(); auto wire=attempt->initiate(7,*timestamp,key(96+epoch)); if (!wire || !detail::add_mac1(*wire, public_key(0))) std::terminate();
+        return *wire;
     }
     auto fixed_keys_and_tombstones() -> bool {
         PeerKeys<2> peers; routing::PeerHandle a{0,1},b{1,1}; auto ka=public_key(32),kb=public_key(64);
@@ -77,13 +79,13 @@ namespace {
         if (!state || moved.valid() || moved.take() || state->remote_public!=public_key(32) || state->sender!=7) return false;
         state->clear();
         if (std::ranges::any_of(state->remote_public,[](auto c) { return c!=0; }) || std::ranges::any_of(state->transcript.chain.view(),[](auto c) { return c!=0; })) return false;
-        auto bad=wire; bad[40]^=1; auto macs=CookieGenerator::create(public_key(0));
+        auto bad=wire; bad[40]^=1; auto macs=CookieGenerator::create(wg_test::services(), public_key(0));
         if (!macs || !macs->apply(bad,Clock::time_point(10s))) return false;
         Counts::reset(); auto broken=OpenedInitiation::open<Counts>(local,bad);
         if (broken || broken.error()!=Error::authentication || Counts::dh!=1 || Counts::decrypt!=1) return false;
         bad=wire; bad[116]^=1; Counts::reset(); broken=OpenedInitiation::open<Counts>(local,bad);
         if (broken || broken.error()!=Error::authentication || Counts::dh || Counts::decrypt) return false;
-        auto admitted=AdmittedHandshake::authenticate(public_key(0),wire); if (!admitted) return false;
+        auto admitted=AdmittedHandshake::authenticate(wg_test::services(), public_key(0),wire); if (!admitted) return false;
         auto wrong=key(64); Counts::reset(); broken=OpenedInitiation::open<Counts>(wrong,std::move(*admitted));
         if (broken || broken.error()!=Error::authentication || Counts::dh || Counts::decrypt) return false;
         return !admitted->take();
@@ -112,7 +114,7 @@ namespace {
         auto local=key(0); auto ingress=IdentityIngress::create(local); PeerKeys<2> peers;
         routing::PeerHandle peer{0,1}; auto now=Clock::time_point(10s); std::array<std::uint8_t,24> nonce{};
         if (!ingress || !peers.activate(peer,public_key(32))) return false;
-        auto wire=hello(); auto generator=CookieGenerator::create(public_key(0));
+        auto wire=hello(); auto generator=CookieGenerator::create(wg_test::services(), public_key(0));
         if (!generator || !generator->apply(wire,now) || !ingress->rotate_cookie_secret(secret(128),now)) return false;
         Counts::reset(); auto gated=ingress->receive<Counts>(wire,outer(),true,now+1ms,peers.view(),true);
         if (!gated || !gated->cookie || gated->selected || Counts::dh || Counts::decrypt) return false;

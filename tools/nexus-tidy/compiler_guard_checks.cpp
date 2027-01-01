@@ -6,26 +6,12 @@
 #include <clang/AST/RecursiveASTVisitor.h>
 #include <clang/AST/StmtCXX.h>
 #include <clang/Basic/Module.h>
-#include <clang/Basic/SourceManager.h>
 
 namespace nexus::tidy {
 namespace {
 
 using namespace clang;
 using namespace clang::ast_matchers;
-
-bool is_project_location(SourceManager const& sm, SourceLocation loc) {
-    if (loc.isInvalid()) return false;
-    auto exp = sm.getExpansionLoc(loc);
-    if (sm.isInSystemHeader(exp)) return false;
-    auto path = sm.getFilename(exp);
-    if (path.empty()) return false;
-    if (path.contains("/3rdparty/") || path.contains("\\3rdparty\\")) return false;
-    if (path.contains("/.mcpp/") || path.contains("\\.mcpp\\")) return false;
-    if (path.contains("/tests/") || path.contains("\\tests\\")) return false;
-    return path.contains("/src/") || path.contains("\\src\\") ||
-           path.starts_with("src/") || path.starts_with("desktop/src/");
-}
 
 bool is_cppm_location(SourceManager const& sm, SourceLocation loc) {
     if (loc.isInvalid()) return false;

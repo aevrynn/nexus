@@ -469,7 +469,7 @@ namespace control_api {
     }
 
     auto HttpControlServer::attach_ssmapi_users(this HttpControlServer& self,
-        std::shared_ptr<relay::ShadowsocksUserDirectory> users) noexcept -> void { self.ssmapi_.attach_users(std::move(users)); }
+        std::shared_ptr<relay::ListenerUserDirectory> users) noexcept -> void { self.ssmapi_.attach_users(std::move(users)); }
 
     auto HttpControlServer::stop(this HttpControlServer& self) noexcept -> void {
         self.listen_fd_.close();

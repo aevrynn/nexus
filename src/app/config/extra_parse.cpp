@@ -25,7 +25,7 @@ namespace config {
                 cfg.system_store = (*val == "system");
                 store_seen = true;
             } else {
-                return error("unsupported certificate field: " + child.name);
+                return error("unsupported certificate field: ", child.name);
             }
         }
         if (cfg.ca_file.empty() && cfg.system_store) {
@@ -69,7 +69,7 @@ namespace config {
                 cfg.timeout_ms = static_cast<std::uint32_t>(*v);
                 timeout_seen = true;
             } else {
-                return error("unsupported ntp field: " + child.name);
+                return error("unsupported ntp field: ", child.name);
             }
         }
         if (!server_seen) return error("ntp requires a server");
@@ -84,27 +84,19 @@ namespace config {
                 if constexpr (std::same_as<std::remove_cvref_t<decltype(ca)>, utility::SharedString>) ca = shared_fallback;
                 else ca = std::string(fallback);
             }
-            if (ca.empty()) return error(std::string(label) + " requires authenticated TLS ca-file");
+            if (ca.empty()) return error(label, " requires authenticated TLS ca-file");
             return {};
         };
-        for (auto& e : config.vless_outbounds)
-            if (!e.config.reality && ((!e.config.xhttp && e.config.encryption.empty()) || !e.config.server_name.empty()))
-                if (auto ok = fill(e.config.ca_file, "vless"); !ok) return ok;
-        for (auto& e : config.trojan_outbounds) if (auto ok = fill(e.config.ca_file, "Trojan"); !ok) return ok;
-        for (auto& e : config.anytls_outbounds) if (auto ok = fill(e.config.connection.ca_file, "AnyTLS"); !ok) return ok;
-        for (auto& e : config.hysteria2_outbounds) if (auto ok = fill(e.config.connection.ca_file, "Hysteria2"); !ok) return ok;
-        for (auto& e : config.shadowtls_outbounds) if (auto ok = fill(e.config.connection.ca_file, "ShadowTLS"); !ok) return ok;
-        for (auto& e : config.tuic_outbounds) if (auto ok = fill(e.config.ca_file, "TUIC"); !ok) return ok;
+        for (auto& e : config.quic_app_outbounds) if (auto ok = fill(e.config.ca_file, "QUIC"); !ok) return ok;
         for (auto& e : config.masque_outbounds)
             if (e.config.remote_public_key_spki.empty())
                 if (auto ok = fill(e.config.ca_file, "MASQUE"); !ok) return ok;
-        for (auto& e : config.naive_outbounds) if (auto ok = fill(e.config.ca_file, "NaiveProxy"); !ok) return ok;
         for (auto& ep : config.endpoints) {
             auto ok = std::visit([&](auto& c) -> std::expected<void, std::string> {
                 using T = std::remove_cvref_t<decltype(c)>;
                 if constexpr (std::same_as<T, OpenVpnClientEndpoint>) { return fill(c.ca_file, "OpenVPN"); }
                 else if constexpr (std::same_as<T, OpenConnectEndpoint>) { return fill(c.ca_file, "OpenConnect"); }
-                else if constexpr (std::same_as<T, MasqueClientEndpoint>) {
+                else if constexpr (std::same_as<T, Http3ClientEndpoint>) {
                     if (c.remote_public_key_spki.empty()) return fill(c.ca_file, "MASQUE");
                 } else if constexpr (std::same_as<T, TailscaleEndpoint>) {
                     if (!c.ca_file && !fallback.empty()) c.ca_file = std::string(fallback);
@@ -114,7 +106,7 @@ namespace config {
             if (!ok) return ok;
         }
         for (auto& e : config.tcp_proxy_outbounds)
-            if (e.config.tls) {
+            if (e.config.tls && !e.config.tls->reality) {
                 auto label = e.config.protocol == TcpProxyProtocol::plugin ? "plugin" : "HTTP CONNECT";
                 if (auto ok = fill(e.config.tls->ca_file, label); !ok) return ok;
             }
@@ -167,7 +159,7 @@ namespace config {
                     return error("tls-fragment fallback-delay-ms must be 0..30000");
                 parsed.fallback_delay_ms = static_cast<std::uint32_t>(*v);
             } else {
-                return error("unsupported tls-fragment field: " + child.name);
+                return error("unsupported tls-fragment field: ", child.name);
             }
         }
         if (parsed.min_bytes > parsed.max_bytes)

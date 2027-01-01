@@ -1,12 +1,13 @@
+#include "../include/nexus/protocol_quic_profile.h"
 import std;
 import nghttp3;
 import http.header;
 import quic.varint;
-import hysteria2.auth;
-import hysteria2.dispatch;
-import hysteria2.wire;
+import plugin.hysteria2.auth;
+import plugin.hysteria2.wire;
+#include "support/hy2_wire.hpp"
 
-namespace h=hysteria2;
+namespace h=hy2_plugin;
 namespace q=quic;
 namespace n = ::nghttp3;
 namespace {
@@ -31,7 +32,11 @@ namespace {
             return result;
         }
     };
-    struct RoutedStream { h::StreamDispatch dispatch; std::vector<std::uint8_t> tcp; bool rejected=false; };
+    struct RoutedStream {
+        h::Header decoder;
+        std::vector<std::uint8_t> payload;
+        bool rejected{}, http{}, tcp{};
+    };
     struct Peer {
         n::nghttp3_conn* connection=nullptr;
         bool server,authenticated=false,poisoned=false;
@@ -42,7 +47,7 @@ namespace {
         explicit Peer(bool server_):server(server_) {
             n::nghttp3_settings settings{};
             n::nghttp3_settings_default_versioned(n::settings_version,&settings);
-            settings.max_field_section_size=h::max_auth_bytes;
+            settings.max_field_section_size=16384;
             settings.qpack_max_dtable_capacity=4096; settings.qpack_encoder_max_dtable_capacity=4096; settings.qpack_blocked_streams=16;
             n::nghttp3_callbacks callbacks{};
             callbacks.begin_headers=[](n::nghttp3_conn*,std::int64_t stream,void* owner,void*) -> int {
@@ -52,8 +57,8 @@ namespace {
                 try {
                     auto& section=static_cast<Peer*>(owner)->sections.at(stream);
                     auto key=n::nghttp3_rcbuf_get_buf(name),text=n::nghttp3_rcbuf_get_buf(value);
-                    if (section.owned.size()==h::max_auth_fields || key.len>h::max_auth_bytes-section.bytes ||
-                        text.len>h::max_auth_bytes-section.bytes-key.len) return n::err_callback_failure;
+                    if (section.owned.size()==64 || key.len>16384-section.bytes ||
+                        text.len>16384-section.bytes-key.len) return n::err_callback_failure;
                     section.bytes+=key.len+text.len;
                     section.owned.emplace_back(std::string(reinterpret_cast<char const*>(key.base),key.len),std::string(reinterpret_cast<char const*>(text.base),text.len));
                     return 0;
@@ -87,24 +92,23 @@ namespace {
         auto operator=(Peer const&) -> Peer& = delete;
         auto end_headers(std::int64_t stream,int) -> void {
             auto& section=sections.at(stream); section.ended=true;
-            auto views=section.views();
+            std::vector<nx_h3_field> views;
+            for (auto const& [key,value] : section.owned) views.push_back(h::field(key, value));
+            auto parsed = h::read_headers(views, server);
             if (server) {
-                auto parsed=h::parse_client_auth(views);
                 if (parsed) {
-                    if (parsed->credential!="test-password" || parsed->receive_bps!=125000) throw std::runtime_error("auth mismatch");
-                    auto response=h::ServerAuthHeaders::create({true,true,0}); if (!response) throw std::runtime_error("auth response");
-                    auto encoded=fields(response->fields());
+                    if (parsed->secret!="test-password" || parsed->receive!=125000) throw std::runtime_error("auth mismatch");
+                    http::HeaderField response[]{{":status","233"},{"hysteria-udp","true"},{"hysteria-cc-rx","auto"}};
+                    auto encoded=fields(response);
                     check(n::nghttp3_conn_submit_response(connection,stream,encoded.data(),encoded.size(),nullptr));
                     authenticated=true; ++auth_sections;
                 } else {
-                    if (parsed.error()!=h::AuthError::not_auth) throw std::runtime_error("malformed request");
                     std::array<http::HeaderField,2> response{{{":status","200"},{"server","nexus-quic-dispatch"}}};
                     auto encoded=fields(response);
                     check(n::nghttp3_conn_submit_response(connection,stream,encoded.data(),encoded.size(),nullptr));
                 }
             } else if (stream==0) {
-                auto parsed=h::parse_server_auth(views);
-                if (!parsed || !parsed->udp || !parsed->automatic) throw std::runtime_error("auth response mismatch");
+                if (!parsed || !parsed->datagrams || !parsed->automatic) throw std::runtime_error("auth response mismatch");
                 authenticated=true; ++auth_sections;
             }
         }
@@ -117,18 +121,23 @@ namespace {
         auto receive(std::int64_t stream,std::span<std::uint8_t const> bytes,bool fin) -> void {
             if (!server || (stream&3)!=0) { http3(stream,bytes,fin); return; }
             auto& state=routes[stream];
-            auto previous=state.dispatch.route();
-            auto result=state.dispatch.feed(bytes,authenticated,fin);
-            if (result.route==h::StreamRoute::pending) return;
-            if (result.route==h::StreamRoute::rejected) { state.rejected=true; return; }
-            if (previous==h::StreamRoute::pending) {
-                auto prefix=state.dispatch.prefix();
-                if (result.route==h::StreamRoute::tcp) state.tcp.insert(state.tcp.end(),prefix.begin(),prefix.end());
-                else http3(stream,prefix,fin && result.consumed==bytes.size());
+            if (state.rejected) return;
+            if (state.http) { http3(stream, bytes, fin); return; }
+            if (!state.tcp) {
+                auto result = state.decoder.feed(bytes,true,authenticated,fin);
+                if (result == h::Parse::more) return;
+                if (result == h::Parse::malformed) { state.rejected = true; return; }
+                if (result == h::Parse::http) {
+                    state.http = true;
+                    auto prefix = state.decoder.prefix();
+                    http3(stream, {prefix.data,prefix.size}, fin && bytes.empty());
+                    if (!bytes.empty()) http3(stream,bytes,fin);
+                    return;
+                }
+                if (result != h::Parse::request) throw std::runtime_error("invalid dispatch");
+                state.tcp = true;
             }
-            auto remaining=bytes.subspan(result.consumed);
-            if (result.route==h::StreamRoute::tcp) state.tcp.insert(state.tcp.end(),remaining.begin(),remaining.end());
-            else if (!remaining.empty() || (fin && previous!=h::StreamRoute::pending)) http3(stream,remaining,fin);
+            state.payload.append_range(bytes);
         }
         auto capture() -> std::vector<Frame> {
             std::vector<Frame> result;
@@ -165,41 +174,48 @@ namespace {
         auto encoded=fields(request); check(n::nghttp3_conn_submit_request(client.connection,stream,encoded.data(),encoded.size(),nullptr,nullptr));
     }
     auto prefix_cases() -> int {
-        for (auto width:{2u,4u,8u}) {
-            std::array<std::uint8_t,9> bytes{}; if (!q::write_varint(bytes,0x401,width)) return 1; bytes[width]=99;
-            for (unsigned split=0;split<=width;++split) {
-                h::StreamDispatch gate;
-                auto first=gate.feed(std::span(bytes).first(split),true);
-                if (first.consumed!=split || first.route!=(split==width ? h::StreamRoute::tcp : h::StreamRoute::pending)) return 2;
-                auto rest=gate.feed(std::span(bytes).subspan(split,width+1-split),true);
-                if (rest.route!=h::StreamRoute::tcp || rest.consumed!=width-split || gate.prefix().size()!=width ||
-                    !std::ranges::equal(gate.prefix(),std::span(bytes).first(width))) return 3;
-                if (gate.feed(bytes,false,true).route!=h::StreamRoute::tcp || gate.prefix().size()!=width) return 4;
+        for (auto width : {2u,4u,8u}) {
+            std::array<std::uint8_t,13> bytes{};
+            if (!q::write_varint(bytes,0x401,width)) return 1;
+            std::array<std::uint8_t,5> tail{3,'x',':','1',0};
+            std::ranges::copy(tail, bytes.begin()+width);
+            for (unsigned split = 0; split <= width; ++split) {
+                h::Header gate;
+                auto first = h::Bytes(bytes).first(split);
+                auto rest = h::Bytes(bytes).subspan(split,width+5-split);
+                if (gate.feed(first,true,true,false) != h::Parse::more || !first.empty()) return 2;
+                if (gate.feed(rest,true,true,true) != h::Parse::request || !rest.empty() ||
+                    gate.address() != "x:1") return 3;
             }
         }
-        h::StreamDispatch preauth;
-        if (preauth.feed(std::array<std::uint8_t,1>{0x44},false).route!=h::StreamRoute::pending) return 5;
-        auto rejected=preauth.feed(std::array<std::uint8_t,1>{1},true);
-        if (rejected.route!=h::StreamRoute::rejected || rejected.error!=h::DispatchError::unauthenticated) return 6;
-        for (std::size_t size=0;size<8;++size) {
-            h::StreamDispatch truncated;
+        h::Header preauth;
+        std::array<std::uint8_t,2> tag{0x44,1};
+        auto start = h::Bytes(tag).first(1), end = h::Bytes(tag).last(1);
+        if (preauth.feed(start,true,false,false) != h::Parse::more) return 5;
+        if (preauth.feed(end,true,true,false) != h::Parse::malformed) return 6;
+        for (std::size_t n = 0; n < 8; ++n) {
+            h::Header decoder;
             std::array<std::uint8_t,8> prefix{0xc0};
-            auto result=truncated.feed(std::span(prefix).first(size),true,true);
-            if (result.route!=h::StreamRoute::rejected || result.error!=h::DispatchError::truncated) return 7;
+            auto part = h::Bytes(prefix).first(n);
+            if (decoder.feed(part,true,true,true) != h::Parse::malformed) return 7;
         }
-        h::StreamDispatch ordinary;
-        if (ordinary.feed(std::array<std::uint8_t,2>{1,0xff},false).route!=h::StreamRoute::http3 || ordinary.prefix().size()!=1) return 8;
+        h::Header ordinary;
+        tag = {1,0xff};
+        auto bytes = h::Bytes(tag);
+        if (ordinary.feed(bytes,true,false,false) != h::Parse::http || ordinary.prefix().size != 1 ||
+            ordinary.prefix().data[0] != 1 || bytes.size() != 1) return 8;
         return 0;
     }
     auto mixed_connection(std::size_t fragment) -> int {
         Peer client(false),server(true); pump(client,server,fragment);
         if (client.settings_received!=1 || server.settings_received!=1 || client.authenticated || server.authenticated) return 1;
-        auto raw=h::encode_tcp_request("example.com:443"); if (!raw) return 2;
+        auto raw=hy2_test::header(h::connect_type,"example.com:443"); if (!raw) return 2;
         raw->insert(raw->end(),{7,8,9});
         server.receive(4,*raw,true);
-        if (!server.routes.at(4).rejected || !server.routes.at(4).tcp.empty() || server.poisoned) return 3;
-        auto auth=h::ClientAuthHeaders::create("test-password",125000,"pad"); if (!auth) return 4;
-        auto encoded=fields(auth->fields()); check(n::nghttp3_conn_submit_request(client.connection,0,encoded.data(),encoded.size(),nullptr,nullptr));
+        if (!server.routes.at(4).rejected || !server.routes.at(4).payload.empty() || server.poisoned) return 3;
+        http::HeaderField auth[]{{":method","POST"},{":scheme","https"},{":authority","hysteria"},
+            {":path","/auth"},{"hysteria-auth","test-password"},{"hysteria-cc-rx","125000"},{"hysteria-padding","pad"}};
+        auto encoded=fields(auth); check(n::nghttp3_conn_submit_request(client.connection,0,encoded.data(),encoded.size(),nullptr,nullptr));
         pump(client,server,fragment);
         if (!client.authenticated || !server.authenticated || client.auth_sections!=1 || server.auth_sections!=1 || !client.sections.at(0).fin || !server.sections.at(0).fin) return 5;
         auto h3_before=server.input;
@@ -210,10 +226,9 @@ namespace {
             for (std::size_t offset=0;offset<wire.size();) {
                 auto count=std::min(fragment,wire.size()-offset); server.receive(stream,std::span(wire).subspan(offset,count),offset+count==wire.size()); offset+=count;
             }
-            auto const& tcp=server.routes.at(stream).tcp;
-            h::TcpRequestDecoder decoder; auto result=decoder.feed(tcp);
-            if (result.status!=h::WireStatus::accepted || !decoder.request() || decoder.request()->address!="example.com:443" ||
-                !std::ranges::equal(std::span(tcp).subspan(result.consumed),std::array<std::uint8_t,3>{7,8,9})) return 6;
+            auto const& route = server.routes.at(stream);
+            if (!route.tcp || route.decoder.address() != "example.com:443" ||
+                !std::ranges::equal(route.payload,std::array<std::uint8_t,3>{7,8,9})) return 6;
         }
         if (server.input!=h3_before) return 7;
         // Feed a later HTTP field section before its new QPACK encoder bytes.

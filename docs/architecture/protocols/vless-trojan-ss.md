@@ -6,7 +6,7 @@
 
 基础 VLESS（version 0）请求包含版本、16 字节用户 UUID、长度受限的 addons、命令字及目标地址/端口；响应包含版本与 addons。普通 TCP、普通 UDP（Command=2）与 XUDP / Mux 采用各自独立帧格式，数据报边界绝不与连续字节流混同。
 
-- **协议核心与承载组合**：`vless` 模块实现 version 0 请求/响应头增量编解码（支持 IPv4、IPv6 与 1..255B ASCII 域名，拒绝零端口及未知命令/addons，完整保留预读载荷），并完整接入自研 TLS 1.3/1.2、REALITY（含 `X25519MLKEM768`、`ML-DSA-65` 后量子证书签名与 fallback）、**VLESS Encryption**（Xray-core `mlkem768x25519plus` 后量子流加密，支持 `native`/`xorpub`/`random` 模式、1-RTT/0-RTT 会话票据、多跳 X25519+ML-KEM-768、AES-256-GCM/ChaCha20-Poly1305 自动协商与分片填充，可独立无 TLS 或叠层 TLS/REALITY 运行，密钥可由 `nxc generate vless-enc` 生成）、**FinalMask** 正交外层 TCP/UDP 流量遮罩（`net.finalmask`）、Vision、WebSocket、HTTPUpgrade、gRPC、XHTTP（`packet-up` / `stream-one` / `stream-up`）以及固定目标 UDP / XUDP / `packetaddr`。
+- **协议核心与承载组合**：[VLESS 插件](../../../plugins/proxy/vless/)实现 version 0 请求/响应头增量编解码（支持 IPv4、IPv6 与 1..255B ASCII 域名，拒绝零端口及未知命令/addons，完整保留预读载荷），并完整接入自研 TLS 1.3/1.2、REALITY（含 `X25519MLKEM768`、`ML-DSA-65` 后量子证书签名与 fallback）、**VLESS Encryption**（Xray-core `mlkem768x25519plus` 后量子流加密，支持 `native`/`xorpub`/`random` 模式、1-RTT/0-RTT 会话票据、多跳 X25519+ML-KEM-768、AES-256-GCM/ChaCha20-Poly1305 自动协商与分片填充，可独立无 TLS 或叠层 TLS/REALITY 运行，密钥可由 `nxc generate vless-enc` 生成）、**FinalMask** 正交外层 TCP/UDP 流量遮罩（`net.finalmask`）、Vision、WebSocket、HTTPUpgrade、gRPC、XHTTP（`packet-up` / `stream-one` / `stream-up`）以及固定目标 UDP / XUDP / `packetaddr`。
 - **异步驱动与握手预算**：客户端允许响应前发送首段载荷并在解析响应时保留同记录尾部；服务端在目标拨号成功后写出响应并移交预读数据。VLESS/TLS 入站为单次 TLS 握手施加 8 MiB 固定逻辑预算，应用记录交接完成后释放交接预留，超限时直接关闭连接。
 - **安全边界与 Vision 互操作**：基础 VLESS UUID 仅作用户身份标识，不提供外层机密性或完整性保护，部署须配合经验证的 TLS、REALITY 或 VLESS Encryption（`mlkem768x25519plus`）承载。Vision 流控独立验证内层握手与直通切换条件，不绕过外层身份与传输边界；与 `sing-box` / `Xray-core` 服务端语义对齐，配置 `flow "xtls-rprx-vision"` 的入站按单连接请求头自动分流——携带 `xtls-rprx-vision` 的 TCP/XUDP 走 Vision，无 `flow` 头的普通 TCP、裸 UDP（`Command=2`/`packetaddr`）与普通 XUDP 平滑降级为标准 VLESS 转发。
 
@@ -14,7 +14,7 @@
 
 同一入站配置下，只有认证用户、非零 `GlobalId` 和套接字绑定均一致时，新连接才能接管旧连接已释放的直连 UDP 套接字，保留原有源端口。活动连接独占套接字。显式结束会话立即回收，经路由转发的多路复用会话由原转发链管理。
 
-每份入站配置最多保留 64 个待接管套接字。候选在最后活动 30 秒后失效，在存入和取出时清理。实现见 [ServerDirect](../../../src/protocols/proxy/vless/xudp/server_direct.cppm)，回归见[跨连接端口测试](../../../tests/xudp_handover.py)。
+每份入站配置最多保留 64 个待接管套接字。候选在最后活动 30 秒后失效，在存入和取出时清理。[VLESS 插件](../../../plugins/proxy/vless/plugin_association.cppm)提取接管标识，宿主的 [ServerDirect](../../../src/net/socket/packet_ports.cppm) 管理套接字。回归见[跨连接端口测试](../../../tests/xudp_handover.py)。
 
 ## Trojan
 
@@ -27,16 +27,16 @@ Trojan 在经严格身份验证的 TLS 1.2/1.3 隧道内以密码的 SHA-224 小
 
 协议依据 [SIP022](https://shadowsocks.org/doc/sip022.html) 与 [SIP023](https://shadowsocks.org/doc/sip023.html)，支持 `2022-blake3-aes-128-gcm`、`2022-blake3-aes-256-gcm` 与 `2022-blake3-chacha20-poly1305`（PSK 由安全随机源生成，经 Base64 编码保存在 `0600` 凭据文件中；AEAD-2022 不提供前向保密）。
 
-- **密码学与分块**：基于离线锁定的 `BLAKE3` 模块派生会话子密钥，使用 AES-GCM 或 XChaCha20-Poly1305 加密分块（12 字节小端 nonce 严格单调递增，认证失败即终止连接）。
-- **TCP 抗重放**：每条连接生成随机 salt，校验 30 秒墙钟时间窗与服务端响应中的 request salt；服务端以线程安全有界表将已认证请求 salt 精确保存至少 60 秒（单调时钟与墙钟双校验），满表时拒绝新请求而非提前驱逐未过期记录。
+- **密码学与分块**。插件调用宿主提供的 [BLAKE3 和 AEAD 服务](../../../plugins/proxy/shadowsocks/plugin_crypto.cppm)。TCP 使用 AES-GCM 或 ChaCha20-Poly1305 加密分块，12 字节小端 nonce 单调递增，认证失败即结束连接。ChaCha 系列的原生 UDP 使用 XChaCha20-Poly1305 和 24 字节随机 nonce。
+- **TCP 抗重放**。每条连接生成随机 salt，校验 30 秒墙钟时间窗和响应中的请求 salt。服务端的[分片表](../../../plugins/proxy/shadowsocks/plugin_salts.cppm)按单调时钟保存已认证请求的 salt，62 秒后才可回收。墙钟偏移和回拨另由[时钟状态](../../../plugins/proxy/shadowsocks/plugin_clock.cppm)检查。容量不足时拒绝新请求。
 - **UDP 会话与 EIH**：支持 TCP、原生 UDP（入出站）及流内 UoT v2；按 session ID 与 packet ID 维护每会话 `8192` 包的环形位图。仅在认证和语义校验通过后推进窗口与更新对端地址。顺序包只写一个位，跳号时清除跳过的槽位，跨越整个窗口时清空位图。服务端会话表至少保留 62 秒，并支持 AES EIH 多用户身份头（热重载时隔离新旧用户代次）。
-- **重放状态作用域**：同一进程内共享同一密钥的所有监听器与 worker 共用同一内存重放表（进程重启后释放，不同进程/主机间不共享内存表）；UDP 服务端为全部未过期会话动态追踪活跃客户端与已发服务端 session ID，并在会话过期（`>= 62` 秒空闲、超出 SS-2022 `±30` 秒时间戳窗口）后随表项一并回收，无固定生命周期上限，既避免 AES UDP 双向派生子密钥/nonce 冲突，又支持长期高并发运行，也不以异步快照冒充跨重启防重放承诺。
+- **重放状态作用域**。同一插件实例内使用相同密钥的监听器和工作线程共享 TCP 防重放历史。静态密钥的历史随插件保留。动态用户目录释放引用后，后续发布在发现历史闲置至少 90 秒时可将其回收。进程重启后历史丢失。UDP 服务端在会话存续期追踪客户端与服务端会话 ID，避免双向派生密钥和 nonce 冲突。
 
 ### SS2022 原生 UDP 的数据所有权
 
 监听器只缓存本地端点的地址和哈希。热更新后按当前代次重新选择策略和用户。数字地址通过共享的 UDP 路由校验，IPv4 映射地址保留原始 IPv6 形式供规则匹配，转发使用归一化地址。按目标分流时使用域名或标准文本 IP，IPv6 使用压缩写法。
 
-客户端按需分配首个服务端会话的重放窗口，出现新服务端 ID 时再扩展。切换 ID 后原窗口继续生效。客户端直接把完整回包写入读取方提供的缓冲，空间不足时保存未读数据。服务端在验包和重放检查通过后为每个待转发请求独立保存地址和载荷，直接转发成功后可回收一组小缓冲。
+客户端按需分配首个服务端会话的重放窗口，出现新服务端 ID 时再扩展。切换 ID 后原窗口继续生效。[插件](../../../plugins/proxy/shadowsocks/plugin_client.cppm)在收到的数据报上解密，返回认证后的帧视图。[宿主](../../../src/relay/udp/packet_filter.cppm)在读取方缓冲足够大时直接用它接收。需要分次交付时，宿主持有接收缓冲的租约直到取完剩余字节。服务端为待转发请求独立保存地址和载荷。
 
 同步回包在接收缓冲区有效期间完成封装，逐段提交协议头和载荷给 AEAD。发送队列独立持有密文，待处理 DNS 查询独立持有域名。大包按实际需要扩容，保留的缓冲区容量不限制可收发的数据报长度。验证方法见[原生 UDP 回环](../../operations/benchmarks.md#ss2022-原生-udp-回环)。
 

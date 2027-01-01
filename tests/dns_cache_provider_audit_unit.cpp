@@ -26,7 +26,13 @@ import relay;
 import relay.principal_limits;
 import rulefile;
 import rules;
-import shadowsocks.udp_client;
+import relay.plugin;
+import plugin.shadowsocks.client;
+import plugin.shadowsocks.crypto;
+import plugin.shadowsocks.profile;
+import plugin.shadowsocks.wire;
+#include "support/shadowsocks_udp.hpp"
+#include "support/shadowsocks_listener.hpp"
 
 namespace io = ::corosio;
 namespace fs = std::filesystem;
@@ -219,9 +225,9 @@ namespace {
         auto srv = relay::Server::create();
         check(bool(rf) && bool(dt) && bool(srv), "prepare socks host");
         if (!rf || !dt || !srv) return nullptr;
-        std::shared_ptr<relay::SnellReplayRegistry> snell; relay::PrincipalRegistry principals;
-        auto noop_ss = [](std::span<std::uint8_t const>, std::span<relay::ShadowsocksUserKey const>) {};
-        auto ok = cli::run_detail::configure_listener(**srv, h->cfg, h->cfg.inbounds[0], *dt, *rf, snell, noop_ss, principals);
+        relay::plugin::Resources resources; relay::PrincipalRegistry principals;
+        auto no_keys = [](std::unique_ptr<relay::ListenerKeys>) {};
+        auto ok = cli::run_detail::configure_listener(**srv, h->cfg, h->cfg.inbounds[0], *dt, *rf, resources, no_keys, principals);
         check(bool(ok), ok ? "configure_listener" : std::format("configure_listener: {}", ok.error()));
         if (!ok) return nullptr;
         h->dns_gen = std::make_unique<relay::SharedDnsGeneration>(1, 1, 0);
@@ -324,20 +330,20 @@ dns {{ servers {{ udp "up" host="127.0.0.1" port={}; }}
         check(bool(cfg) && bool(files) && bool(parent), "R5-2: setup SS UDP"); if (!cfg || !files || !parent) return;
         check(bool(cli::configure_outbounds(**parent, *cfg, {})), "R5-2: outbounds");
         std::vector<cli::run_detail::Listener> listeners; listeners.push_back(cli::run_detail::make_listener(std::move(*parent), cfg->inbounds[0]));
-        relay::SharedDnsGeneration gen(1, 2, 0); cli::ShadowsocksUdpRuntime udp;
-        udp.resize(1, true); udp.remember(0, psk, {});
+        relay::SharedDnsGeneration gen(1, 2, 0); cli::NativeUdpRuntime udp;
+        if (!ss_test::stage(udp, *cfg, *listeners.front().server)) { check(false, "SS UDP keys"); return; }
         check(bool(cli::run_detail::configure_native_udp(udp, *cfg, *files, listeners, {}, false)) && udp.bind_shared_dns(gen, 0, 0), "R5-2: bind");
         gen.seal(); check(bool(udp.start()), "R5-2: start");
         std::atomic<bool> stop_udp{false};
         std::jthread udp_thr([&] { while (!stop_udp.load(std::memory_order_relaxed)) udp.poll(); });
         auto send_dom = [&](std::array<std::uint8_t, 8> cid, std::string_view dom) -> std::string {
-            shadowsocks::UdpClientSession cli(psk, cid, 4);
+            ss_test::UdpClient cli(psk, cid);
             std::vector<std::uint8_t> addr{3, static_cast<std::uint8_t>(dom.size())};
             addr.insert(addr.end(), dom.begin(), dom.end());
             addr.push_back(static_cast<std::uint8_t>(echo1.port >> 8)); addr.push_back(static_cast<std::uint8_t>(echo1.port & 0xff));
             auto wall = static_cast<std::uint64_t>(platform::calibrated_wall_seconds());
             std::array<std::uint8_t, 4> pay{'p','i','n','g'};
-            auto req = cli.request(addr, pay, {}, Clock::now(), wall); if (!req) return {};
+            auto req = cli.request(addr, pay, Clock::now(), wall); if (!req) return {};
             auto dst = addr4({127, 0, 0, 1}, ss_port);
             (void)::sendto(cli_sock.fd, req->data(), req->size(), 0, reinterpret_cast<sockaddr*>(&dst), sizeof(dst));
             if (!wait_readable(cli_sock.fd, 1500)) return {};
@@ -350,7 +356,7 @@ dns {{ servers {{ udp "up" host="127.0.0.1" port={}; }}
             udp_dns.aaaa_hits.load() == (dual ? 1 : 0), "R5-2: SS UDP strategy with a typed rule");
         check(send_dom({2,2,2,2,2,2,2,2}, "fallback.test") == "ok-udp" && udp_dns.a_hits.load() == 2 &&
             udp_dns.aaaa_hits.load() == (dual ? 2 : 0), "R5-2: SS UDP strategy on the fallback route");
-        stop_udp.store(true); udp_thr.join(); udp.stop();
+        stop_udp.store(true); udp_thr.join(); (void)udp.stop();
     }
 
     // R5-3 [P2]: Concurrent evaluate (race=#true) applies route resolve rewrite-ttl BEFORE matching response-record-ttl-max.
@@ -433,11 +439,11 @@ routing {{ final "g"; }})kdl", global_ca, ca_cli.string(), cache_dir.string(), c
         check(watch && ProviderFixture::fetches == 2, "new watch uses the unexpired disk cache");
         if (!watch) return;
         auto parsed = config::parse_kdl(watch->expanded_kdl);
-        check(parsed && parsed->trojan_outbounds.size() == 2 &&
-              std::ranges::all_of(parsed->trojan_outbounds, [&](auto const& ob) { return ob.config.ca_file == ca2.string(); }),
+        check(parsed && parsed->tcp_proxy_outbounds.size() == 2 &&
+              std::ranges::all_of(parsed->tcp_proxy_outbounds, [&](auto const& ob) { return ob.config.tls && ob.config.tls->ca_file == ca2.string(); }),
               "cached subscription nodes use the current global CA");
-        if (!parsed || parsed->trojan_outbounds.empty()) return;
-        auto live_path = parsed->trojan_outbounds.front().config.password_file;
+        if (!parsed || parsed->tcp_proxy_outbounds.empty()) return;
+        auto live_path = parsed->tcp_proxy_outbounds.front().config.plugin->host->password_file;
         check(watch->persist_secrets().has_value(), "reuse initial credential");
         watch->published();
 
@@ -448,9 +454,9 @@ routing {{ final "g"; }})kdl", global_ca, ca_cli.string(), cache_dir.string(), c
         auto update = watch->expand_kdl(raw);
         if (!update) { check(false, update.error()); return; }
         auto candidate = config::parse_kdl(*update);
-        check(candidate && candidate->trojan_outbounds.size() == 2, "refresh retains the unchanged second provider");
-        if (!candidate || candidate->trojan_outbounds.empty()) return;
-        auto staged_path = candidate->trojan_outbounds.front().config.password_file;
+        check(candidate && candidate->tcp_proxy_outbounds.size() == 2, "refresh retains the unchanged second provider");
+        if (!candidate || candidate->tcp_proxy_outbounds.empty()) return;
+        auto staged_path = candidate->tcp_proxy_outbounds.front().config.plugin->host->password_file;
         check(!fs::exists(staged_path) && rulefile::read_regular_file(live_path) == "pw-v1",
               "staged refresh does not write credentials before publication");
         check(watch->persist_secrets() && rulefile::read_regular_file(staged_path) == "pw-v2" &&

@@ -6,6 +6,7 @@ import encoding.hex;
 import encoding.json;
 import platform.ip_address;
 import rules.regex;
+import provider.import_policy;
 import provider.kdl_escape;
 import provider.secret_file;
 import provider.types;
@@ -277,11 +278,91 @@ namespace provider::detail {
         }
     };
 
+    // Both subscription formats can discard unsupported roles or skip
+    // individual entries during conversion. Reject explicit module selections
+    // before conversion, including entries that would otherwise be ignored.
+    inline auto subscription_declares_plugin(auto const& root) noexcept -> bool {
+        auto fields = [](auto const& entry) -> auto const& {
+            if constexpr (requires { entry.map; }) return entry.map;
+            else return entry.obj;
+        };
+        auto selects = [&](auto const& entry) {
+            for (auto const& [key, value] : fields(entry))
+                if (key == "library" || key == "libraries" || (key == "type" && plugin_selector(value.sval)))
+                    return true;
+            return false;
+        };
+        if (selects(root) || std::ranges::any_of(root.arr, selects)) return true;
+        static constexpr std::string_view roles[]{
+            "inbounds", "outbounds", "endpoints", "services", "servers", "proxies", "proxy-groups"};
+        for (auto const& [key, entries] : fields(root))
+            if (std::ranges::contains(roles, key) && std::ranges::any_of(entries.arr, selects)) return true;
+        return false;
+    }
+
     // Use the same scalar conversion and alias order for endpoint and proxy imports.
     template<class Scalar>
     [[gnu::noinline]] auto get_str(Scalar const& object, std::string_view key) -> std::string {
         auto const* value = object.get(key);
         return value ? value->as_str() : std::string{};
+    }
+
+    inline auto hysteria2_uri(std::string_view text) noexcept -> bool {
+        text = trim(text);
+        for (std::string_view prefix : {"hy2://", "hysteria2://"})
+            if (equals_lower_ascii(text.substr(0, prefix.size()), prefix)) return true;
+        return false;
+    }
+
+    inline auto mimic_disabled(std::string_view value) noexcept -> bool {
+        return value == "0" || equals_lower_ascii(value, "false") ||
+               equals_lower_ascii(value, "no") || equals_lower_ascii(value, "off");
+    }
+
+    // Check before structured conversion discards the obfs type, and before
+    // writing secrets when callers provide a ParsedProxy directly.
+    [[nodiscard]] inline auto validate_hysteria2(ParsedProxy const& p) -> std::expected<void, std::string> {
+        if (hysteria2_uri(p.host))
+            return provider_error("skipped Hysteria2 share URI in server field (import the URI directly)");
+        if (p.obfs.empty()) {
+            if (!p.obfs_password.empty())
+                return provider_error("skipped Hysteria2 obfs password without obfs type on ", p.tag);
+        } else if (!equals_lower_ascii(p.obfs, "salamander")) {
+            if (equals_lower_ascii(p.obfs, "webrtc"))
+                return provider_error("skipped unsupported Hysteria2 obfs 'webrtc' on ", p.tag);
+            if (equals_lower_ascii(p.obfs, "gecko"))
+                return provider_error("skipped unsupported Hysteria2 obfs 'gecko' on ", p.tag);
+            return provider_error("skipped unsupported Hysteria2 obfs on ", p.tag, " (only salamander is supported)");
+        } else if (p.obfs_password.empty()) {
+            return provider_error("skipped Hysteria2 salamander without obfs password on ", p.tag);
+        }
+        return {};
+    }
+
+    template<class Value>
+    [[nodiscard]] auto parse_hysteria2_obfs(Value const& item, ParsedProxy& p) -> std::expected<void, std::string> {
+        // A fallback tag can contain server text. Do not echo a nested URI.
+        if (hysteria2_uri(p.host)) return validate_hysteria2(p);
+        if (auto* mimic = item.get("mimic"); mimic && mimic->kind != Value::Kind::null_v) {
+            auto* enabled = mimic->get("enabled");
+            if (!mimic_disabled((enabled ? enabled : mimic)->as_str()))
+                return provider_error("skipped unsupported Hysteria2 Mimic on ", p.tag);
+        }
+        auto* obfs = item.get("obfs");
+        if constexpr (std::same_as<Value, YamlVal>) {
+            if (obfs && obfs->kind != Value::Kind::null_v) {
+                if (obfs->kind != Value::Kind::str_v)
+                    return provider_error("skipped invalid Hysteria2 obfs on ", p.tag, " (expected a Clash mode string)");
+                p.obfs = obfs->sval;
+            }
+            p.obfs_password = get_str(item, "obfs-password");
+        } else if (obfs && obfs->kind != Value::Kind::null_v) {
+            p.obfs = get_str(*obfs, "type");
+            if (p.obfs.empty())
+                return provider_error("skipped invalid Hysteria2 obfs on ", p.tag, " (expected a sing-box object with type)");
+            p.obfs_password = get_str(*obfs, "password");
+        }
+        return validate_hysteria2(p);
     }
 
     auto first_str(JsonVal const& object, std::initializer_list<std::string_view> keys) -> std::string {
@@ -357,6 +438,7 @@ namespace provider::detail {
         -> std::expected<std::vector<SingboxPeer>, std::string>;
 
     [[nodiscard]] auto parse_duration_ms(std::string_view s) -> std::uint32_t;
+    [[nodiscard]] auto parse_snell_options(JsonVal const&, ParsedProxy&) -> std::expected<void, std::string>;
     [[nodiscard]] auto parse_naive_options(JsonVal const&, ParsedProxy&) -> std::expected<void, std::string>;
     [[nodiscard]] auto validate_singbox_deprecated(JsonVal const& root) -> std::expected<void, std::string>;
     [[nodiscard]] auto sb_join_str_or_array(JsonVal const* val, char sep = '\n') -> std::string;

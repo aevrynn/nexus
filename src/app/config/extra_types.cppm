@@ -39,54 +39,8 @@ export namespace config {
         }
     }
 
-    enum class NaiveProtocol : std::uint8_t { h2, h3, both };
     enum class HttpProxyVersion : std::uint8_t { h1, auto_h2, h2, h3 };
 
-    struct NaiveUser {
-        std::string name, username, password_file;
-    };
-
-    struct NaiveOutbound {
-        std::uint32_t connection_rotation_ms = 0;
-        std::size_t stream_window = 0, connection_window = 0;
-        NaiveProtocol protocol = NaiveProtocol::h2;
-        std::string host;
-        std::uint16_t port = 443;
-        std::string username, password_file;
-        std::string server_name, ca_file;
-        std::vector<std::array<std::uint8_t, 32>> certificate_sha256;
-        TlsKeyExchange key_exchange = TlsKeyExchange::x25519;
-        TlsFingerprint fingerprint = TlsFingerprint::native;
-        bool padding = true;
-        std::vector<std::pair<std::string, std::string>> extra_headers;
-        std::size_t max_sessions = 0; // 0 = unbounded
-        std::uint32_t connect_timeout_ms = 10000, handshake_timeout_ms = 10000, idle_timeout_ms = 60000;
-        std::size_t native_bytes = 8 * 1024 * 1024;
-        std::optional<std::string> bootstrap_resolver, detour;
-        std::optional<std::size_t> bootstrap_index, detour_index;
-        platform::TcpSocketOptions tcp_options;
-        std::optional<bool> tcp_fast_open;
-        QuicEchOptions ech;
-        OutboundTlsFragment tls_fragment{};
-        std::vector<std::string> alpn;
-    };
-    struct NamedNaiveOutbound { std::string name; NaiveOutbound config; };
-
-    struct SshOutbound {
-        std::string host;
-        std::uint16_t port = 22;
-        std::string user;
-        std::optional<std::string> password_file, private_key_file, private_key_passphrase_file;
-        std::vector<std::array<std::uint8_t, 32>> host_key_sha256;
-        std::string cipher, client_version;
-        std::optional<std::string> bootstrap_resolver, detour;
-        std::optional<std::size_t> bootstrap_index, detour_index;
-        std::uint32_t connect_timeout_ms = 10000, keepalive_interval_ms = 30000;
-        std::size_t max_sessions = 0; // 0 = unbounded (aligned with sing-box)
-        platform::TcpSocketOptions tcp_options;
-        std::optional<bool> tcp_fast_open;
-    };
-    struct NamedSshOutbound { std::string name; SshOutbound config; };
 
     enum class MultiplexProtocol : std::uint8_t { smux_v2, h2mux };
     struct MultiplexConfig {
@@ -104,13 +58,6 @@ export namespace config {
         bool padding = false;
         std::uint32_t max_streams = 0; // 0 = unbounded (aligned with sing-box)
         auto operator==(InboundMultiplexConfig const&) const -> bool = default;
-    };
-
-    enum class SnellObfsMode : std::uint8_t { none, http, tls };
-    enum class SnellV6Mode : std::uint8_t { default_shaped, unshaped, unsafe_raw };
-    struct SnellInboundUser {
-        std::string name, user_file;
-        auto operator==(SnellInboundUser const&) const -> bool = default;
     };
 
     struct OrderedTcpActionExtra {

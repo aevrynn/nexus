@@ -23,7 +23,7 @@ export namespace control_api {
             if (enabled) return std::unexpected("control-http feature is not enabled in this build");
             return {};
         }
-        auto attach_ssmapi_users(this HttpControlServer&, std::shared_ptr<relay::ShadowsocksUserDirectory>) noexcept -> void {}
+        auto attach_ssmapi_users(this HttpControlServer&, std::shared_ptr<relay::ListenerUserDirectory>) noexcept -> void {}
         [[nodiscard]] auto handle_direct_http_for_test(this HttpControlServer&, std::string_view,
             SnapshotBuilder, CommandHandler) -> std::string { return {}; }
         [[nodiscard]] auto handle_direct_http_for_test(this HttpControlServer&, std::string_view,

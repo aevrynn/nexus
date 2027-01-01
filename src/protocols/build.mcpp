@@ -1,4 +1,115 @@
 import mcpp;
+import std;
 import nexus.mplugin.pgo;
 
-int main() { return nexus::mplugin::pgo::apply(); }
+namespace {
+    namespace fs = std::filesystem;
+
+    // Argon2 is a source-only upstream C dependency. Keep the same symbol
+    // renames as the independent build. No project C++ unit sees these flags.
+    auto add_argon2(fs::path const& root) -> bool {
+        auto const package = fs::path(mcpp::dep_dir("argon2"));
+        if (package.empty()) return false;
+        auto const recipe = root / "../../3rdparty/mcpp-index/pkgs/a/argon2.lua";
+        mcpp::rerun_if_changed(recipe.string().c_str());
+        std::ifstream input(recipe);
+        std::string text(std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{});
+        auto list = [&](std::string_view key) {
+            std::vector<std::string> items;
+            auto start = text.find(key);
+            if (start == std::string::npos) return items;
+            auto end = text.find('}', start);
+            for (auto i = text.find('"', start); i < end; i = text.find('"', i + 1)) {
+                auto close = text.find('"', i + 1);
+                if (close >= end) break;
+                items.push_back(text.substr(i + 1, close - i - 1));
+                i = close;
+            }
+            return items;
+        };
+        auto const files = list("sources = {");
+        auto const defines = list("defines = {");
+        if (files.empty() || defines.empty()) return false;
+        for (auto const& dir : fs::directory_iterator(package)) {
+            if (!fs::is_regular_file(dir.path() / "include/argon2.h")) continue;
+            mcpp::include_dir((dir.path() / "include").string().c_str());
+            mcpp::include_dir((dir.path() / "src").string().c_str());
+            for (auto const& file : files)
+                mcpp::source((dir.path() / file.substr(2)).string().c_str());
+            for (auto const& name : defines) mcpp::cflag(("-D" + name).c_str());
+            if (std::string_view(mcpp::target_os()) == "windows")
+                mcpp::cflag("-D_CRT_SECURE_NO_WARNINGS");
+            return true;
+        }
+        return false;
+    }
+
+    auto add_static_plugins() -> int {
+        auto root = fs::path(mcpp::manifest_dir());
+        // Keep source flags and glob watches relative to this package on
+        // every platform. The plugin tree has no dependency on this package.
+        constexpr std::string_view plugins = "../../plugins/";
+        auto list = std::string(plugins) + "plugins.list";
+        mcpp::rerun_if_changed(list.c_str());
+        std::ifstream manifest(root / list);
+        if (!manifest) {
+            std::println("Cannot open {}", list);
+            return 1;
+        }
+        // Keep the plugin entry macro out of the loader, SDK units, host
+        // services and all downstream packages, including embedded clients.
+        std::set<std::string> sdk;
+        for (std::string line; std::getline(manifest, line);) {
+            std::istringstream fields(line);
+            std::string folder, feature;
+            if (!(fields >> folder >> feature)) {
+                std::println("Invalid plugin declaration: {}", line);
+                return 1;
+            }
+            if (!mcpp::has_feature(feature.c_str())) continue;
+            folder.insert(0, plugins);
+            for (std::string dep; fields >> dep;) {
+                constexpr std::string_view prefix = "plugin.sdk.";
+                if (dep.starts_with(prefix))
+                    sdk.insert("../../include/nexus/" + dep.substr(prefix.size()) + ".cppm");
+                else if (dep == "argon2" && !add_argon2(root)) {
+                    std::println("Cannot resolve the pinned Argon2 package for {}", folder);
+                    return 1;
+                }
+            }
+            mcpp::rerun_if_changed_glob((folder + "/plugin*.cpp*").c_str());
+            std::set<std::string> units;
+            for (auto const& entry : fs::directory_iterator(root / folder)) {
+                auto name = entry.path().filename().string();
+                if (name == "plugin.cppm" || (name.starts_with("plugin_") &&
+                    (name.ends_with(".cppm") || name.ends_with(".cpp"))))
+                    units.insert(folder + "/" + name);
+            }
+            if (!units.contains(folder + "/plugin.cppm")) {
+                std::println("Missing entry module in {}", folder);
+                return 1;
+            }
+            for (auto const& unit : units) {
+                mcpp::source(unit.c_str());
+                mcpp::source_cxxflag(unit.c_str(), "-DNEXUS_STATIC_PLUGIN");
+            }
+        }
+        for (auto const& source : sdk)
+            mcpp::source((root / source).lexically_normal().string().c_str());
+        return 0;
+    }
+}
+
+int main() {
+    auto const os = std::string_view(mcpp::target_os());
+    auto const env = std::string_view(mcpp::target_env());
+    auto const dynamic = mcpp::has_feature("protocol-modules");
+    if (os == "windows")
+        mcpp::source_cxxflag("module_loader.cppm", "-DNEXUS_PROTOCOL_WINDOWS");
+    else if (env == "android" && dynamic)
+        mcpp::source_cxxflag("module_loader.cppm", "-DNEXUS_PROTOCOL_ANDROID");
+    else if (os == "macos" || (os == "linux" && env == "gnu"))
+        mcpp::source_cxxflag("module_loader.cppm", "-DNEXUS_PROTOCOL_PLUGINS");
+    if (!dynamic && add_static_plugins() != 0) return 1;
+    return nexus::mplugin::pgo::apply();
+}

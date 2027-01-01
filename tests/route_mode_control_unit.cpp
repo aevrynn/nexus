@@ -352,6 +352,26 @@ routing {{ final "up"; }})kdl", pw_file.string());
         expect(request(std::array<std::string_view, 3>{"close", "1", id_text}) == "queued\n", "close endpoint by exposed index");
         expect(request(std::array<std::string_view, 3>{"close", "0", id_text}) == "queued\n", "legacy endpoint close index");
 
+        {
+            std::vector<relay::TrafficRegistration> newer;
+            auto& owner = *active_listeners.front().server;
+            for (unsigned i = 0; i < 95; ++i)
+                newer.push_back(owner.track_traffic(relay::TrafficProtocol::socks5, relay::ConnectPath::direct, {}, 443));
+            auto first = request(cmd_list);
+            auto cursor = std::to_string(newer[93].id());
+            auto final_id = std::to_string(newer.back().id());
+            expect(first && first->starts_with("id=" + conn_id_str + " ") &&
+                first->ends_with("next=" + cursor + "\n") && std::ranges::count(*first, '\n') == 97 &&
+                !first->contains("id=" + final_id + " "), "96 ordered rows and cursor across generations");
+            auto second = request(std::array<std::string_view, 3>{"connections", "0", cursor});
+            expect(second && second->starts_with("id=" + final_id + " ") && std::ranges::count(*second, '\n') == 1,
+                "last page excludes cursor and has no next token");
+            expect(request(std::array<std::string_view, 3>{"connections", "0", final_id}) == "", "exhausted page");
+            newer.pop_back();
+            auto full = request(cmd_list);
+            expect(full && !full->contains("next=") && std::ranges::count(*full, '\n') == 96, "exact full page");
+        }
+
         // `close-any <id>` and `close-all` MUST queue close on retired_tcp!
         std::array<std::string_view, 2> cmd_close_any{"close-any", conn_id_str};
         auto ca_res = cli::run_detail::control_request(active_listeners, running, 1, names, cmd_close_any, pub, std::nullopt,

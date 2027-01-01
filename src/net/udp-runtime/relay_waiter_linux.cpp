@@ -1,16 +1,16 @@
-// Event-driven epoll readiness waiter for Shadowsocks UDP relay sockets (Linux).
+// Event-driven epoll readiness waiter for native UDP relay sockets (Linux).
 module;
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <unistd.h>
 
-module ss_udp.relay_waiter;
+module net.udp_runtime.relay_waiter;
 import std;
 import containers.flat_hash_map;
 import capy;
 import corosio;
 
-namespace shadowsocks::detail {
+namespace net::udp_flow::detail {
     UdpRelayWaiter::UdpRelayWaiter(corosio::io_context& ctx) {
         ep_ = ::epoll_create1(EPOLL_CLOEXEC);
         if (ep_ < 0) return;

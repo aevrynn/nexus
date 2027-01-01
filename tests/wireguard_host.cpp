@@ -1,20 +1,20 @@
 import std;
-import crypto;
-import wireguard;
-import wireguard.crypto;
-import wireguard.endpoint;
-import wireguard.registry;
-import wireguard.host;
+import relay.plugin_keys;
+import plugin.wireguard.packet;
+import plugin.wireguard.crypto;
+import plugin.wireguard.session;
+import plugin.wireguard.endpoint;
+import plugin.wireguard.registry;
+import plugin.wireguard.host;
+
+#include "support/wireguard.hpp"
 
 namespace {
     using namespace wireguard;
     using namespace std::chrono_literals;
     using Host=PeerHost<2,4,512,2>;
-    auto key(unsigned first) -> ::crypto::X25519Private {
-        Key bytes; for (std::size_t i=0;i<32;++i) bytes[i]=static_cast<std::uint8_t>(first+i);
-        auto value=::crypto::X25519Private::from_bytes(bytes); if (!value) std::terminate(); return std::move(*value);
-    }
-    auto public_key(unsigned first) -> Key { auto private_key=key(first); auto value=private_key.public_key(); if (!value) std::terminate(); return *value; }
+    using wg_test::key;
+    using wg_test::public_key;
     auto address(unsigned node,unsigned suffix=0) -> EndpointAddress { return {4,{198,51,100,static_cast<std::uint8_t>(node)},static_cast<std::uint16_t>(10000+node+suffix)}; }
     auto prefix(unsigned node) -> AllowedPrefix { return {4,{10,0,0,static_cast<std::uint8_t>(node)},32}; }
     auto config(unsigned remote,unsigned remote_key) -> EndpointConfig {
@@ -36,8 +36,9 @@ namespace {
     auto queue_dispatch(Host& host,PeerHandle peer,Endpoint& endpoint,std::span<std::uint8_t const> wire,EndpointAddress source,Clock::time_point now)
         -> std::expected<EndpointReceived,EndpointFailure> {
         if (!host.enqueue_indexed(wire,source,true)) return std::unexpected(EndpointFailure{EndpointError::protocol,{}});
-        auto candidate=host.take();
-        if (!candidate || candidate->peer!=peer || !host.valid(*candidate)) return std::unexpected(EndpointFailure{EndpointError::protocol,{}});
+        auto candidate=host.take_view();
+        if (!candidate || candidate->peer!=peer || !host.valid(*candidate) ||
+            !std::ranges::equal(candidate->wire(),wire) || host.queued_packets()) return std::unexpected(EndpointFailure{EndpointError::protocol,{}});
         auto result=endpoint.receive(candidate->wire(),candidate->source,true,now);
         if (!host.registry().sync(peer,endpoint)) return std::unexpected(EndpointFailure{EndpointError::protocol,{}});
         return result;
@@ -64,7 +65,7 @@ namespace {
         return accepted && accepted->key_confirmed && host.registry().sync(peer,local);
     }
     auto emit(Endpoint& endpoint,unsigned source,unsigned destination,unsigned marker,Clock::time_point now) -> std::optional<EndpointDatagram> {
-        if (!endpoint.enqueue(inner(source,destination,marker),now)) return {};
+        if (!wg_test::enqueue(endpoint, inner(source,destination,marker),now)) return {};
         auto output=endpoint.poll(now);
         if (!output || !output->datagram || output->datagram->kind!=OutboundKind::data || !endpoint.complete_send(output->datagram->serial,true,now)) return {};
         return std::move(*output->datagram);

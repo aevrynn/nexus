@@ -1,12 +1,12 @@
-export module ss_udp.ordered_route;
+export module net.udp_runtime.ordered_route;
 import std;
 import rules;
 import dns.message;
-import shadowsocks.udp_dispatch;
+import net.udp_flow_dispatch;
 import sniff.udp_quic;
 import sniff.route_udp;
 
-export namespace shadowsocks::detail {
+export namespace net::udp_flow::detail {
     enum class OrderedUdpStop { resolve,sniff_wait,route,reject,uncertain,error };
     struct OrderedUdpStep {OrderedUdpStop stop;std::size_t outbound=0;};
     // The immutable program must outlive this owner. Packet-derived input is

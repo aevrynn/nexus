@@ -10,7 +10,7 @@ Checks: >
   cppcoreguidelines-noexcept-swap,
   nexus-*
 
-HeaderFilterRegex: '^(src|desktop/src)/'
+HeaderFilterRegex: '^(src|plugins|desktop/src)/'
 FormatStyle: none
 WarningsAsErrors: ''
 ...

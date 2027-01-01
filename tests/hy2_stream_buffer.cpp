@@ -1,11 +1,19 @@
+#include "../include/nexus/protocol_quic_profile.h"
 import std;
-import hysteria2.stream_state;
-import hysteria2.receive_buffer;
-import hysteria2.wire;
+import relay.quic_application_stream;
+import relay.quic_application_buffer;
+import plugin.hysteria2.wire;
+import quic.stream_output;
 import nghttp3;
 import ngtcp2;
 import quic.connection;
 import quic.stream_slots;
+
+#include "support/hy2_wire.hpp"
+namespace qa = relay::quic_app;
+namespace h = hy2_plugin;
+template<std::size_t Capacity>
+using StreamBuffer = quic::StreamOutput<Capacity,4096,16384,65536,262144,524288>;
 
 namespace {
     template<std::size_t Limit>
@@ -43,19 +51,20 @@ namespace {
     }
 
     auto stream_prefix() -> bool {
-        using namespace hysteria2;
-        std::string address(max_address_bytes, 'a');
-        std::vector<std::uint8_t> padding(max_padding_bytes, 0x7b);
-        auto header = TcpHeader::request(address, padding);
-        auto bytes = encode_tcp_request(address, padding);
-        if (!header || !bytes || header->size() != bytes->size()) return false;
+        std::string address(h::max_text,'a');
+        std::vector<std::uint8_t> padding(h::max_padding,0x7b);
+        auto bytes = hy2_test::header(h::connect_type,address,padding);
+        if (!bytes) return false;
         StreamBuffer<8192> output;
-        auto encode = [&](auto out) noexcept { return header->write(out); };
-        if (output.write_prefix(8193, encode) || output.write_prefix(header->size() - 1, encode) || !output.empty()) return false;
-        if (!output.write_prefix(header->size(), encode) || output.write_prefix(header->size(), encode)) return false;
-        if (!std::ranges::equal(output.view()[0], *bytes)) return false;
-        if (!output.accept(bytes->size()) || !output.acknowledge(0, bytes->size())) return false;
-        return !output.write_prefix(header->size(), encode) && output.empty();
+        auto encode = [&](auto out) noexcept {
+            return h::encode_header(out,h::connect_type,address,padding) == out.size();
+        };
+        auto n = bytes->size();
+        if (output.write_prefix(8193,encode) || output.write_prefix(n-1,encode) || !output.empty()) return false;
+        if (!output.write_prefix(n,encode) || output.write_prefix(n,encode)) return false;
+        if (!std::ranges::equal(output.view()[0],*bytes)) return false;
+        if (!output.accept(n) || !output.acknowledge(0,n)) return false;
+        return !output.write_prefix(n,encode) && output.empty();
     }
 
     auto stream_queues() -> bool {
@@ -85,37 +94,39 @@ namespace {
     }
 
     auto stream_headers() -> bool {
-        using namespace hysteria2;
-        using State = StreamState<262144>;
-        auto const memory = *nghttp3_abi::nghttp3_mem_default();
-        State incoming(0, 1, true, memory, 262144);
-        State outgoing(0, 2, false, memory, 262144);
-        auto const encoded = encode_tcp_request("example.org:443");
-        if (!encoded || !std::holds_alternative<TcpResponseDecoder>(outgoing.header)) return false;
-        auto& decoder = std::get<TcpRequestDecoder>(incoming.header);
-        for (auto const& byte : *encoded) {
-            if (decoder.feed({&byte, 1}).consumed != 1) return false;
+        auto memory = *nghttp3_abi::nghttp3_mem_default();
+        qa::Stream incoming(0,1,memory,262144);
+        qa::Stream outgoing(4,2,memory,262144);
+        auto encoded = hy2_test::header(h::connect_type,"example.org:443");
+        if (!encoded || incoming.http || outgoing.http) return false;
+        h::Header decoder;
+        for (std::size_t i = 0; i < encoded->size(); ++i) {
+            auto bytes = h::Bytes(*encoded).subspan(i,1);
+            auto expected = i + 1 == encoded->size() ? h::Parse::request : h::Parse::more;
+            if (decoder.feed(bytes,true,true,false) != expected || !bytes.empty()) return false;
         }
-        incoming.clear_headers();
-        if (incoming.address() != "example.org:443" || !incoming.headers().empty()) return false;
-        outgoing.begin_headers();
-        if (!std::holds_alternative<State::Headers>(outgoing.header) || !outgoing.address().empty()) return false;
-        outgoing.clear_headers();
-        static_assert(sizeof(incoming.header) < sizeof(std::variant<TcpRequestDecoder, TcpResponseDecoder>) + sizeof(State::Headers));
-        std::println("Hy2 stream state {} bytes, shared header {} bytes, separate decoders and fields {} bytes",
-                     sizeof(State), sizeof(incoming.header),
-                     sizeof(std::variant<TcpRequestDecoder, TcpResponseDecoder>) + sizeof(State::Headers));
-        return outgoing.headers().empty();
+        auto name = decoder.address();
+        auto peer = qa::destination({nullptr,name.data(),name.size()},NX_TCP);
+        if (!peer) return false;
+        incoming.target = std::make_unique<nx_destination>(*peer);
+        outgoing.http = std::make_unique<qa::HttpStream>();
+        outgoing.http->headers.clear();
+        std::array<char,256> address{};
+        auto n = qa::authority(incoming.target.get(),address.data(),address.size());
+        return !incoming.http && !outgoing.target && !outgoing.http->headers.size() &&
+               std::string_view(address.data(),n) == "example.org:443";
     }
 
     auto response_body() -> bool {
-        hysteria2::Http3ResponseBody body{std::vector<std::uint8_t>(16385)};
+        qa::HttpStream body;
+        body.body.resize(16385);
+        body.end = true;
         std::uint32_t flags = 0;
         std::array<nghttp3::nghttp3_vec, 1> vectors{};
         if (body.read({}, flags) != nghttp3::err_wouldblock || body.sent || flags) return false;
-        if (body.read(vectors, flags) != 1 || vectors[0].base != body.bytes.data() ||
+        if (body.read(vectors, flags) != 1 || vectors[0].base != body.body.data() ||
             vectors[0].len != 16384 || flags) return false;
-        if (body.read(vectors, flags) != 1 || vectors[0].base != body.bytes.data() + 16384 ||
+        if (body.read(vectors, flags) != 1 || vectors[0].base != body.body.data() + 16384 ||
             vectors[0].len != 1 || !(flags & nghttp3::data_flag_eof)) return false;
         flags = 0;
         return body.read({}, flags) == 0 && (flags & nghttp3::data_flag_eof);
@@ -171,35 +182,45 @@ namespace {
     }
 
     auto ready_turns() -> bool {
-        using State = hysteria2::StreamState<8192>;
+        using State = qa::Stream;
         std::array<std::unique_ptr<State>, 3> streams;
         quic::StreamQueue<&State::tx> ready;
         for (std::uint32_t i = 0; i < streams.size(); ++i) {
             auto& s = streams[i];
-            s = std::make_unique<State>(4 * i, 1, true, *nghttp3_abi::nghttp3_mem_default(), 8192);
-            s->tcp = true;
+            s = std::make_unique<State>(4 * i, 1, *nghttp3_abi::nghttp3_mem_default(), 8192);
+            s->phase = qa::Phase::ready;
             s->output_fin = true;
             std::array<std::uint8_t, 2> bytes{std::uint8_t(i), std::uint8_t(i+10)};
             if (i < 2 && !s->output.append(bytes)) return false;
             ready.push(streams, i);
         }
         Writer writer{1, {}};
-        auto turn = [&] { return hysteria2::detail::write_tcp(ready, streams, writer, {}, 0, nullptr); };
+        auto send = [&](std::uint32_t slot) {
+            auto& s = *streams[slot];
+            if (!s.pending_output()) return false;
+            auto result = s.output.write_to(writer,{},nullptr,s.id,s.output_fin,1,writer.max_data_left());
+            if (!result) return false;
+            if (!s.output.pending()) s.fin_accepted = true;
+            if (!s.pending_output()) ready.remove(streams,slot);
+            return true;
+        };
         writer.credit = false;
-        if (turn() != 1 || !streams[2]->fin_accepted || ready.count != 2 || ready.head != 0) return false;
-        if (turn() != 0 || ready.count != 2 || ready.head != 0) return false;
+        if (ready.rotate(streams) != 0 || ready.rotate(streams) != 1 ||
+            !send(ready.rotate(streams)) || !streams[2]->fin_accepted || ready.count != 2 || ready.head != 0) return false;
         writer.credit = true;
         writer.blocked = 0;
-        if (turn() != 1 || ready.count != 1 || ready.head != 1 || ready.tail != 1) return false;
+        if (send(ready.rotate(streams))) return false;
+        ready.remove(streams,0);
+        if (!send(ready.rotate(streams)) || ready.count != 1 || ready.head != 1 || ready.tail != 1) return false;
         writer.blocked = -1;
-        ready.push(streams, 0);
-        if (turn() != 1 || !streams[1]->fin_accepted || ready.count != 1) return false;
-        return turn() == 1 && turn() == 1 && !ready.count && streams[0]->fin_accepted &&
+        ready.push(streams,0);
+        if (!send(ready.rotate(streams)) || !streams[1]->fin_accepted || ready.count != 1) return false;
+        return send(ready.rotate(streams)) && send(ready.rotate(streams)) && !ready.count && streams[0]->fin_accepted &&
                writer.received == std::vector<std::uint8_t>{1,11,0,10};
     }
 
     auto wrapped_next_ring() -> bool {
-        hysteria2::StreamBuffer<65536> output;
+        StreamBuffer<65536> output;
         std::vector<std::uint8_t> payload(12024);
         for (std::size_t i = 0; i < payload.size(); ++i) payload[i] = static_cast<std::uint8_t>(i % 251);
         auto bytes = std::span(payload);
@@ -216,7 +237,7 @@ namespace {
     }
 
     auto growth_and_fin() -> bool {
-        hysteria2::StreamBuffer<65536> output;
+        StreamBuffer<65536> output;
         std::vector<std::uint8_t> payload(32900);
         for (std::size_t i = 0; i < payload.size(); ++i) payload[i] = static_cast<std::uint8_t>(i % 251);
         auto bytes = std::span(payload);
@@ -260,7 +281,6 @@ auto main() -> int {
     if (!response_body()) return 17;
     if (!growth_and_fin()) return 14;
     if (!wrapped_next_ring()) return 16;
-    using hysteria2::StreamBuffer;
     StreamBuffer<11> output;
     std::array<std::uint8_t,9> first{1,2,3,4,5,6,7,8,9};
     if (!output.append(first)) return 1;
@@ -278,7 +298,7 @@ auto main() -> int {
     std::array<std::uint8_t,8> expected{8,9,10,11,12,13,14,15};
     std::vector<std::uint8_t> joined; joined.insert(joined.end(),pending[0].begin(),pending[0].end()); joined.insert(joined.end(),pending[1].begin(),pending[1].end());
     if (!std::ranges::equal(joined,expected) || !output.accept(8) || !output.acknowledge(5,10) || output.size()) return 6;
-    hysteria2::ReceiveBuffer input(*nghttp3_abi::nghttp3_mem_default(),11); if (!input.append(first)) return 7;
+    qa::ReceiveBuffer input(*nghttp3_abi::nghttp3_mem_default(),11); if (!input.append(first)) return 7;
     std::array<std::uint8_t,6> pulled{}; if (input.pull(pulled)!=6 || !input.append(second)) return 8;
     std::array<std::uint8_t,9> all{}; if (input.pull(all)!=9) return 9;
     if (all!=std::array<std::uint8_t,9>{7,8,9,10,11,12,13,14,15}) return 10;

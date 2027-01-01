@@ -1,11 +1,16 @@
+#include "../include/nexus/protocol_quic_profile.h"
 import std;
-import hysteria2.salamander;
-import hysteria2.transport_options;
+import config;
+import platform.os_fs;
+import relay.quic_application_profile;
+import relay.quic_application_wire;
+import quic.transport_options;
 import quic.datagram_port;
 import net.datagram_driver;
 import corosio;
 
-namespace h=hysteria2;
+#include "support/stream_credentials.hpp"
+namespace qa = relay::quic_app;
 namespace n=net;
 struct Port {
     using Failure=quic::DatagramPortError;
@@ -27,20 +32,34 @@ struct Port {
 };
 int main() {
     constexpr std::array<std::uint8_t,8> salt{0,1,2,3,4,5,6,7};
-    constexpr std::array<std::uint8_t,8> password{'p','a','s','s','w','o','r','d'};
-    h::TransportOptions options;
-    auto normal=h::TransportProfile<16,16384>::settings(options);
-    options.salamander_password=std::span<std::uint8_t const>(password);
-    auto obfuscated=h::TransportProfile<16,16384>::settings(options);
+    stream_test::Credential file("password");
+    auto path = file.path.generic_string();
+    auto block = config::PluginSpec::parse_options(std::format(R"(authentication {{ password-file "{0}"; }}
+quic {{ salamander-password-file "{0}"; }}
+)",path));
+    if (!block || !std::ranges::equal(block->files(),std::array<std::string_view,2>{path,path})) return 16;
+    auto binding = qa::Binding::load(
+        {.library="builtin:hysteria2",.structured_options=std::move(*block)},false,nullptr);
+    if (!binding || (*binding)->settings.prefix != salt.size()) return 14;
+    auto transform = [&](std::span<std::uint8_t> bytes) {
+        std::vector<std::uint8_t> data(salt.begin(),salt.end());
+        data.append_range(bytes);
+        if ((*binding)->factory->transform((*binding)->configuration,0,data.data(),data.size()) != NX_QUIC_OK)
+            throw std::runtime_error("Salamander transform failed");
+        std::ranges::copy(std::span(data).subspan(salt.size()),bytes.begin());
+    };
+    quic::TransportOptions options;
+    auto normal=quic::TransportProfile<16,16384>::settings(options);
+    auto obfuscated=quic::TransportProfile<16,16384>::settings(options,8);
     if(!normal || !obfuscated || obfuscated->max_tx_udp_payload_size+8!=normal->max_tx_udp_payload_size || obfuscated->no_pmtud)return 7;
     for(std::size_t limit:{std::size_t{1208},std::size_t{1280},std::size_t{1500}}) {
         options.max_udp_payload_size=limit;options.disable_path_mtu_discovery=true;
-        auto selected=h::TransportProfile<16,16384>::settings(options);
+        auto selected=quic::TransportProfile<16,16384>::settings(options,8);
         if(!selected || selected->max_tx_udp_payload_size!=limit-8 || !selected->no_pmtud)return 8;
     }
-    options.max_udp_payload_size=1207;if(options.valid() || h::TransportProfile<16,16384>::settings(options))return 9;
-    options.salamander_password.reset();options.max_udp_payload_size=1200;options.disable_path_mtu_discovery=false;
-    auto minimum=h::TransportProfile<16,16384>::settings(options);
+    options.max_udp_payload_size=1207;if(options.valid(8) || quic::TransportProfile<16,16384>::settings(options,8))return 9;
+    options.max_udp_payload_size=1200;options.disable_path_mtu_discovery=false;
+    auto minimum=quic::TransportProfile<16,16384>::settings(options);
     if(!minimum || minimum->max_tx_udp_payload_size!=1200 || minimum->no_pmtud)return 10;
     options.max_udp_payload_size=1501;if(options.valid())return 11;
     constexpr std::array<std::uint8_t,40> expected{
@@ -49,28 +68,29 @@ int main() {
         0x91,0xa7,0x14,0x67,0xab,0x08,0x7f,0x47};
     std::array<std::uint8_t,40> payload{};
     for(std::size_t i=0;i<payload.size();++i)payload[i]=static_cast<std::uint8_t>(i);
-    h::salamander_transform(payload,password,salt);
+    transform(payload);
     if(payload!=expected)return 1;
-    h::salamander_transform(payload,password,salt);
+    transform(payload);
     for(std::size_t i=0;i<payload.size();++i)if(payload[i]!=i)return 2;
-    Port port;h::SalamanderPort<Port> wire(port,std::span<std::uint8_t const>(password));
+    Port port; qa::Wire wire(port,**binding);
+    if (!wire.initialize(0)) return 15;
     std::array<std::uint8_t,64> datagram{};auto now=n::DatagramClock::now();
     auto packet=wire.output(datagram,now);
     if(!packet || !*packet || (**packet).size!=48 || (**packet).token!=7)return 3;
     if(!wire.receive({},std::span(datagram).first(48),now) || !std::ranges::equal(port.received,payload))return 4;
     port.received.clear();if(!wire.receive({},std::span(datagram).first(7),now) || !port.received.empty())return 5;
-    h::SalamanderPort<Port> plain(port,{});packet=plain.output(datagram,now);
+    qa::Binding raw; qa::Wire plain(port,raw); packet=plain.output(datagram,now);
     if(!packet || !*packet || (**packet).size!=40 || !std::ranges::equal(std::span(datagram).first(40),payload))return 6;
     for(std::size_t len:{std::size_t{0},std::size_t{1},std::size_t{31},std::size_t{32},std::size_t{33},std::size_t{64},std::size_t{127},std::size_t{1300}}) {
         std::vector<std::uint8_t> buf(len);
         for(std::size_t i=0;i<len;++i) buf[i]=static_cast<std::uint8_t>((i*37+13)&0xff);
         auto orig=buf;
-        h::salamander_transform(buf,password,salt);
+        transform(buf);
         for(std::size_t i=0;i<std::min<std::size_t>(len,40);++i) {
             std::uint8_t mask_byte=expected[i]^static_cast<std::uint8_t>(i);
             if(buf[i]!=(orig[i]^mask_byte)) return 12;
         }
-        h::salamander_transform(buf,password,salt);
+        transform(buf);
         if(buf!=orig) return 13;
     }
     return 0;

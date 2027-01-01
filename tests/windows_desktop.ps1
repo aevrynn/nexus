@@ -176,6 +176,8 @@ try {
         $standalone = $archives[0].Name -replace '^nexus-desktop-', 'nexus-'
         Test-WindowsCore (Join-Path $PackageDir $standalone) "$temp\standalone"
         Test-WindowsCore $archives[0].FullName "$temp\app"
+        & python "$PSScriptRoot\windows_protocol_modules.py" "$temp\standalone\nxd.exe" --desktop "$temp\app\nxd.exe"
+        if ($LASTEXITCODE -ne 0) { throw 'Windows protocol package verification failed' }
         if (!(Test-Path -LiteralPath "$temp\app\slint_cpp.dll" -PathType Leaf)) { throw 'Missing slint_cpp.dll' }
         $DesktopBinary = "$temp\app\nxui.exe"
     }

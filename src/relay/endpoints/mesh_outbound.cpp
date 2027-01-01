@@ -21,7 +21,7 @@ namespace relay {
             std::optional<MeshWorkerBinding> binding;
             std::optional<std::uint64_t> revision;
             L3Mux mux;
-            bool stopped=false, loop_active=false, connecting=false, in_drive=false;
+            bool stopped=false, loop_active=false, in_drive=false;
             std::stop_source stop_source;
 
             static auto on_mesh_wake(void* ctx) noexcept -> void {
@@ -179,12 +179,15 @@ namespace relay {
                 auto host = l3_detail::get_or_create_l3_host<MeshHost>(*profile, context, [&] {
                     return std::make_shared<MeshHost>(profile->link, context, profile->mtu);
                 });
-                return host ? pro::make_proxy<TunnelFacade,L3Tunnel<MeshHost>>(session, std::move(host), 10000, relay) : pro::proxy<TunnelFacade>{};
+                return host ? pro::make_proxy<TunnelFacade,L3Tunnel>(session, std::move(host), 10000, relay) : pro::proxy<TunnelFacade>{};
             },
             10000
         };
         factory.plugin_profile = std::move(runtime);
         factory.self_detour = true;
+        factory.network_change = [profile](std::uint64_t previous, std::uint64_t current) noexcept {
+            profile->link->request_network_change(previous, current);
+        };
         l3_detail::attach_l3_factory_lifecycle(factory, profile);
         auto index=outbounds.size()+2;
         if (monitor.snapshot) endpoint_monitors.push_back(std::move(monitor));

@@ -1,5 +1,5 @@
 import std;
-import wireguard.routing;
+import plugin.wireguard.routing;
 
 namespace {
     using namespace wireguard::routing;
@@ -87,6 +87,23 @@ namespace {
         if (!exhausted.activate(last) || !exhausted.assign(last,defaults) || !exhausted.erase(last) || exhausted.activate(last) || exhausted.activate(a)) return false;
         return table.status().peers==2 && !exhausted.status().prefixes && !exhausted.status().peers;
     }
+    auto dynamic_growth_and_rebind() -> bool {
+        RouteTable<0,0> table;
+        auto local=v4({10,1,0,0},16),host=v4({10,1,0,1},32);
+        if (!table.activate(a) || !table.assign(a,local)) return false;
+        auto original=table.view(a);
+        if (!table.activate({100,1})) return false;
+        for (unsigned i=0;i<64;i++) {
+            if (!table.assign(a,v4({192,0,2,static_cast<std::uint8_t>(i)},32))) return false;
+            if (!permitted(original,host)) return false;
+        }
+        PeerHandle a2{a.slot,2};
+        if (!table.rebind_peer(a,a2) || table.valid(a) || permitted(original,host) || !permitted(table.view(a2),host))
+            return false;
+        if (table.rebind_peer(a2,a) || table.rebind_peer(a,a2) || query(table,host)!=a2) return false;
+        return table.rebind_peer(a2,b) && !table.valid(a2) && query(table,host)==b &&
+            table.status().prefixes==65 && table.status().peers==2;
+    }
     auto capacity_failure_and_slot_reuse() -> bool {
         RouteTable<3,3> table;
         if (!table.activate(a) || !table.activate(b) || !table.activate(c)) return false;
@@ -144,6 +161,7 @@ namespace {
 }
 
 auto main() -> int {
+    if (!dynamic_growth_and_rebind()) { std::println("WireGuard dynamic routing rebind failed"); return 8; }
     if (!defaults_and_validation()) { std::println("WireGuard routing defaults/validation failed"); return 1; }
     if (!ipv4_overlap_and_exact_updates()) { std::println("WireGuard routing IPv4 LPM/exact reassignment failed"); return 2; }
     if (!ipv6_and_non_byte_prefixes()) { std::println("WireGuard routing IPv6/non-byte prefixes failed"); return 3; }

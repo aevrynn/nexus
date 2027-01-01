@@ -86,7 +86,6 @@ internal struct NodeEndpointProtocolFieldsSection: View {
                             if draft.extra.snellMode.isEmpty { draft.extra.snellMode = "default" }
                         } else {
                             draft.extra.snellMode = "default"
-                            draft.extra.snellUserKey = ""
                         }
                     }
                 )) {

@@ -31,8 +31,8 @@ go version -m "$work/peer" | grep -F "vcs.revision=$revision"
 install -m755 "$work/peer" "$dest/sing-box"
 printf '%s\n' "$revision" > "$dest/sing-box.commit"
 
-xray=26.12.22
-fetch XTLS/Xray-core "v$xray" Xray-linux-64.zip 70d9c5eaee8950b117c1a00ee118ae1e65d3bfd4217c7447a4b37b0cb9d7d34e
+xray=26.12.31
+fetch XTLS/Xray-core "v$xray" Xray-linux-64.zip 0bbcb82064445b3bac014f36769a5edb0450572648663980b37348c4ecd2b6dd
 unzip -q "$work/Xray-linux-64.zip" xray -d "$work"
 install -m755 "$work/xray" "$dest/xray"
 (cd "$dest" && sha256sum sing-box xray > SHA256SUMS)

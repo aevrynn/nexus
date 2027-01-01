@@ -29,6 +29,7 @@ import config;
 import logging;
 import logging.cli;
 import relay;
+import relay.plugin;
 import rulefile;
 import rules;
 import tls.application_io;
@@ -222,11 +223,11 @@ routing { final "g"; })kdl";
             check(bool(exp), exp ? "Bug3 expand" : exp.error());
             if (!exp) return;
             auto parsed = config::parse_kdl(exp->expanded_kdl);
-            check(bool(parsed) && parsed->trojan_outbounds.size() == 2, parsed ? "Bug3 2 trojans" : parsed.error());
-            if (!parsed || parsed->trojan_outbounds.size() != 2) return;
-            auto const &a = parsed->trojan_outbounds[0].config, &b = parsed->trojan_outbounds[1].config;
-            check(a.password_file != b.password_file, std::string("Bug3 distinct password_file (") + std::string(label) + ")");
-            auto pa = rulefile::read_regular_file(a.password_file), pb = rulefile::read_regular_file(b.password_file);
+            check(bool(parsed) && parsed->tcp_proxy_outbounds.size() == 2, parsed ? "Bug3 2 trojans" : parsed.error());
+            if (!parsed || parsed->tcp_proxy_outbounds.size() != 2) return;
+            auto const &a = parsed->tcp_proxy_outbounds[0].config, &b = parsed->tcp_proxy_outbounds[1].config;
+            check(a.plugin->host->password_file != b.plugin->host->password_file, std::string("Bug3 distinct password_file (") + std::string(label) + ")");
+            auto pa = rulefile::read_regular_file(a.plugin->host->password_file), pb = rulefile::read_regular_file(b.plugin->host->password_file);
             bool match = (a.host == "198.51.100.1" && pa == "pw-from-dot" && b.host == "198.51.100.2" && pb == "pw-from-dash") ||
                          (b.host == "198.51.100.1" && pb == "pw-from-dot" && a.host == "198.51.100.2" && pa == "pw-from-dash");
             check(match, std::string("Bug3 exact distinct passwords preserved (") + std::string(label) + ")");
@@ -386,9 +387,20 @@ routing {{
         check(cli::run_detail::reclaim_retired_generations(ret, false, rec, 2) && rec.size() == 1 && rec[0].direct_upload == 300, "R4 bucket_cap");
         auto ap = tmp.path / "a.psk", bp = tmp.path / "b.psk"; write_file(ap, "supersecretpsk123456\n"); write_file(bp, "supersecretpsk123456\n");
         std::error_code pec; std::filesystem::permissions(ap, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write, pec); std::filesystem::permissions(bp, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write, pec);
-        config::Config zcfg{}, sc{}; zcfg.direct_outbound_name = "d"; zcfg.dns = config::DnsRouting{}; zcfg.dns->servers.push_back({.name = "u"}); zcfg.dns->final = 0; route_config::RouteFiles zfiles{}; std::vector<cli::run_detail::Listener> no_l; auto snaps = std::make_shared<relay::RouteSnapshots>();
-        sc.inbounds = {{.snell = config::SnellInbound{.psk_file = ap.string(), .replay_window_seconds = 60}}, {.snell = config::SnellInbound{.psk_file = bp.string(), .replay_window_seconds = 120}}};
-        check(bool(cli::run_detail::publish_group_routes(no_l, *snaps, zcfg, zfiles)) && cli::run_detail::dns_rule_source(snaps)().view == 1 && cli::run_detail::snell_candidate_has_internal_conflict(sc), "R4/R5 0-in DNS & Snell conflict");
+        config::Config zcfg{}; zcfg.direct_outbound_name = "d"; zcfg.dns = config::DnsRouting{}; zcfg.dns->servers.push_back({.name = "u"}); zcfg.dns->final = 0; route_config::RouteFiles zfiles{}; std::vector<cli::run_detail::Listener> no_l; auto snaps = std::make_shared<relay::RouteSnapshots>();
+        check(bool(cli::run_detail::publish_group_routes(no_l, *snaps, zcfg, zfiles)) &&
+              cli::run_detail::dns_rule_source(snaps)().view == 1, "R4/R5 0-in DNS");
+        relay::plugin::ListenerResources resources;
+        auto bind = [&](std::filesystem::path const& path, unsigned window) {
+            auto block = std::format("psk-file {:?}; replay-window-seconds {}", path.generic_string(), window);
+            config::PluginSpec spec{.library = "builtin:snell",
+                .structured_options = config::PluginSpec::parse_options(block).value()};
+            return relay::plugin::load(spec, true, false, false, nullptr, &resources);
+        };
+        auto first = bind(ap, 60);
+        auto conflict = bind(bp, 120);
+        check(first && !conflict && conflict.error().contains("shared credential policy mismatch") &&
+              bind(bp, 60), "Snell listeners reject conflicting replay windows for the same key");
     }
 }
 

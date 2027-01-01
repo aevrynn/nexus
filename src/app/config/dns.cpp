@@ -52,9 +52,8 @@ namespace config {
     }
     auto parse_fakeip(kdl::Node const&) -> std::expected<std::pair<DnsFakeIp, std::string>, std::string>;
 
-    [[gnu::cold]] auto parse_dns(Node const& node) -> std::expected<DnsRouting, std::string> {
+    [[gnu::cold, clang::minsize]] auto parse_dns(Node const& node, DnsRouting& result) -> std::expected<void, std::string> {
         if (node.tag || !node.arguments.empty() || !node.properties.empty()) return error("dns takes no arguments or properties");
-        DnsRouting result;
         std::vector<DnsRuleNames> bindings;
         containers::FlatHashMap<std::string_view,std::size_t> server_index,view_index;
         struct NamedFile {
@@ -174,11 +173,12 @@ namespace config {
                         return error("invalid DNS dhcp/mdns server properties");
                     server_entry.kind = (*type=="dhcp") ? DnsServerKind::dhcp : DnsServerKind::mdns;
                     if (iface) server_entry.interface_name = *iface;
-                } else if (*type=="tailscale" || *type=="openvpn" || *type=="openconnect") {
+                } else if (*type=="tailscale" || *type=="openvpn" || *type=="openconnect" || *type=="plugin") {
                     server_entry.kind = *type=="tailscale" ? DnsServerKind::tailscale :
-                                        *type=="openvpn" ? DnsServerKind::openvpn : DnsServerKind::openconnect;
+                                        *type=="openvpn" ? DnsServerKind::openvpn :
+                                        *type=="openconnect" ? DnsServerKind::openconnect : DnsServerKind::plugin;
                     auto ep=text_property(child,"endpoint");
-                    if (!ep || !valid_name(*ep)) return error("DNS "+*type+" server requires a valid endpoint");
+                    if (!ep || !valid_name(*ep)) return error("DNS ", *type, " server requires a valid endpoint");
                     server_entry.endpoint_tag=*ep;
                     std::size_t exp=2u;
                     if (auto p=property(child,"accept-default-resolvers")) {
@@ -264,7 +264,7 @@ namespace config {
                 views.emplace_back(*name,*fallback);
             } else if (child.name=="rule-set") {
                 auto parsed=parse_rule_set_spec(child);
-                if (!parsed) return error(parsed.error());
+                if (!parsed) return std::unexpected(std::move(parsed.error()));
                 if (!rule_files.try_emplace(std::move(parsed->first),NamedFile{std::move(parsed->second)}).second)
                     return error("duplicate DNS rule-set entry");
             } else if (child.name=="rule") {
@@ -328,7 +328,7 @@ namespace config {
                     return error("DNS cache-max-bytes requires a non-negative integer");
                 result.cache_max_bytes=static_cast<std::size_t>(*bytes);
                 max_bytes_seen=true;
-            } else return error("unsupported DNS node: " + child.name);
+            } else return error("unsupported DNS node: ", child.name);
         }
         if (result.servers.empty()) return error("dns requires at least one server");
         auto index=[&](std::string_view name) -> std::optional<std::size_t> {
@@ -338,9 +338,9 @@ namespace config {
         };
         result.views.reserve(views.size());
         for (auto& [name,fallback] : views) {
-            if (index(name)) return error("DNS view conflicts with server: "+name);
+            if (index(name)) return error("DNS view conflicts with server: ", name);
             auto selected=index(fallback);
-            if (!selected) return error("DNS view "+name+" final server not found: "+fallback);
+            if (!selected) return error({"DNS view ", name, " final server not found: ", fallback});
             result.views.push_back({std::move(name),*selected});
         }
         result.final=0;
@@ -418,6 +418,6 @@ namespace config {
             if (!upstream) return error("fake-ip server is unknown");
             result.fakeip->upstream=*upstream;
         }
-        return result;
+        return {};
     }
 }

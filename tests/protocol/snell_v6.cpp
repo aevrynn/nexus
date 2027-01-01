@@ -1,155 +1,65 @@
 import std;
-import crypto;
-import snell.record;
-import snell.cipher;
-import snell.users;
-import snell.owner;
-import snell.replay;
-import snell.async_record;
-import snell.server_start;
-import snell.client_start;
-import snell.client_owner;
-import snell.v6_profile;
-import snell.v6_record;
-import snell.v6_async;
-import snell.v6_server;
-import snell.v6_client;
-import capy;
-import corosio;
-
-namespace io = ::corosio;
-using namespace std::chrono_literals;
+import relay.module_loader;
+import relay.plugin_keys;
+import plugin.snell.crypto;
+import plugin.snell.config;
+import plugin.snell.identity;
+import plugin.snell.replay;
+import plugin.snell.record;
+import plugin.snell.wire;
+#include "snell_records.hpp"
 
 namespace {
-    auto to_bytes(std::string_view s) -> snell::Bytes { return snell::Bytes(s.begin(), s.end()); }
+    using namespace snell_test;
 
-    auto from_hex(std::string_view hex) -> snell::Bytes {
-        auto nibble = [](char c) -> std::uint8_t {
-            if (c >= '0' && c <= '9') return static_cast<std::uint8_t>(c - '0');
-            if (c >= 'a' && c <= 'f') return static_cast<std::uint8_t>(c - 'a' + 10);
-            if (c >= 'A' && c <= 'F') return static_cast<std::uint8_t>(c - 'A' + 10);
-            return 0;
-        };
-        snell::Bytes out;
-        out.reserve(hex.size() / 2);
-        for (std::size_t i = 0; i + 1 < hex.size(); i += 2)
-            out.push_back(static_cast<std::uint8_t>((nibble(hex[i]) << 4) | nibble(hex[i + 1])));
-        return out;
-    }
-
-    struct PipeHalf {
-        std::deque<std::uint8_t> buf;
-        capy::async_event readable;
-        bool peer_closed = false, canceled = false;
-    };
-
-    struct PipeEnd {
-        std::shared_ptr<PipeHalf> rx, tx;
-        std::size_t max_chunk = 128;
-
-        auto cancel() noexcept -> void { rx->canceled = true; rx->readable.set(); tx->peer_closed = true; tx->readable.set(); }
-
-        auto read_some(capy::mutable_buffer out) -> capy::task<capy::results<std::size_t>> {
-            for (;;) {
-                if (rx->canceled) co_return capy::results<std::size_t>{std::make_error_code(std::errc::operation_canceled), 0};
-                if (!rx->buf.empty()) {
-                    auto const n = std::min({out.size(), max_chunk, rx->buf.size()});
-                    auto* dst = static_cast<std::uint8_t*>(out.data());
-                    for (std::size_t i = 0; i < n; ++i) { dst[i] = rx->buf.front(); rx->buf.pop_front(); }
-                    if (rx->buf.empty() && !rx->peer_closed) rx->readable.clear();
-                    co_return capy::results<std::size_t>{std::error_code{}, n};
-                }
-                if (rx->peer_closed) co_return capy::results<std::size_t>{std::error_code{}, 0};
-                auto [ec] = co_await rx->readable.wait();
-                if (ec) co_return capy::results<std::size_t>{ec, 0};
+    auto validation() -> void {
+        Credentials creds;
+        auto listeners = resources();
+        for (bool inbound : {true, false}) {
+            for (auto n : {0, 1, 11, 256}) {
+                creds.psk = std::string(n, 'k');
+                check(!creds.prepare(inbound, "default", listeners.get()) && creds.field == "psk-file", "reject invalid PSK");
+            }
+            for (auto n : {12, 32, 255}) {
+                creds.psk = std::string(n, 'k');
+                check(bool(creds.prepare(inbound, "default", listeners.get())), "accept valid PSK");
+            }
+            check(!creds.prepare(inbound, "bogus", listeners.get()) && creds.field == "mode", "unknown v6 mode");
+            for (auto field : {"obfs", "userkey-file", "unknown"}) {
+                check(!creds.prepare(inbound, "default", listeners.get(), false, 16, 60, field) && creds.field == field,
+                      "reject old spellings and unknown fields");
             }
         }
+        creds.users = {{"a", ""}};
+        check(!creds.prepare(true, "default", listeners.get()), "reject empty key");
+        creds.users = {{"a", std::string(256, 'x')}};
+        check(!creds.prepare(true, "default", listeners.get()), "reject long key");
+        creds.users = {{"a", "same"}, {"b", "same"}};
+        check(!creds.prepare(true, "default", listeners.get()), "reject duplicate keys");
+        creds.users = {{"a", "one"}, {"a", "two"}};
+        check(!creds.prepare(true, "default", listeners.get()), "reject duplicate names");
+        creds.users = {{"a", "one"}, {"b", "two"}};
+        creds.user = "one";
+        check(!creds.prepare(true, "default", listeners.get()), "reject mixed single and multi-user credentials");
 
-        auto write_some(capy::const_buffer in) -> capy::task<capy::results<std::size_t>> {
-            if (rx->canceled || tx->peer_closed) co_return capy::results<std::size_t>{std::make_error_code(std::errc::broken_pipe), 0};
-            auto const n = std::min(in.size(), max_chunk);
-            auto const* p = static_cast<std::uint8_t const*>(in.data());
-            tx->buf.insert(tx->buf.end(), p, p + n);
-            tx->readable.set();
-            co_return capy::results<std::size_t>{std::error_code{}, n};
+        snell::Directory directory(*relay::plugin::key_services());
+        check(!directory.allocate(0) && directory.allocate(2000), "directory capacity");
+        for (int i = 0; i < 2000; ++i) {
+            auto id = bytes(std::format("k{:04d}-0123456789abcdef", i));
+            check(bool(directory.add(std::format("u{:04d}", i), id)), "insert credential");
         }
-    };
-
-    auto make_pipe(std::size_t chunk = 128) -> std::pair<PipeEnd, PipeEnd> {
-        auto a = std::make_shared<PipeHalf>(), b = std::make_shared<PipeHalf>();
-        return {PipeEnd{a, b, chunk}, PipeEnd{b, a, chunk}};
+        for (int i : {0, 1500, 1999}) {
+            auto hit = directory.authenticate(bytes(std::format("k{:04d}-0123456789abcdef", i)));
+            check(hit && hit->slot == static_cast<std::size_t>(i) && hit->name == std::format("u{:04d}", i),
+                  "look up retained name and original index");
+        }
+        check(!directory.authenticate({}) && !directory.authenticate(bytes("k0000-0123456789abcde")) &&
+              !directory.authenticate(bytes("k0000-0123456789abcdefx")), "reject empty, short or long credential");
     }
 
-    template<class F>
-    auto as_unit(F&& fn) -> capy::task<capy::results<>> {
-        co_await fn();
-        co_return capy::results<>{};
-    }
-
-    template<class A, class B>
-    auto run_pair(A&& a, B&& b) -> capy::task<> {
-        (void)co_await capy::when_all(as_unit(std::forward<A>(a)), as_unit(std::forward<B>(b)));
-    }
-
-    auto test_validation_and_users() -> bool {
-        if (snell::v6::parse_mode("") != snell::v6::Mode::default_shaped) return false;
-        if (snell::v6::parse_mode("default") != snell::v6::Mode::default_shaped) return false;
-        if (snell::v6::parse_mode("unshaped") != snell::v6::Mode::unshaped) return false;
-        if (snell::v6::parse_mode("unsafe-raw") != snell::v6::Mode::unsafe_raw) return false;
-        if (snell::v6::parse_mode("invalid").has_value()) return false;
-
-        for (std::size_t bad : {std::size_t{0}, std::size_t{1}, std::size_t{11}, std::size_t{256}}) {
-            if (snell::v6::ClientCredential::create(snell::Bytes(bad, 'k'), snell::v6::Mode::default_shaped).has_value()) return false;
-            if (snell::v6::ServerCredential::create(snell::Bytes(bad, 'k'), snell::v6::Mode::unshaped).has_value()) return false;
-            if (snell::v6::Profile::derive(snell::Bytes(bad, 'k')).has_value()) return false;
-        }
-        for (std::size_t good : {std::size_t{12}, std::size_t{32}, std::size_t{255}}) {
-            if (!snell::v6::ClientCredential::create(snell::Bytes(good, 'k'), snell::v6::Mode::default_shaped)) return false;
-            if (!snell::v6::ServerCredential::create(snell::Bytes(good, 'k'), snell::v6::Mode::default_shaped)) return false;
-        }
-
-        std::array<bool, 4> seen_gen{};
-        std::array<bool, 3> seen_mix{};
-        for (int i = 0; i < 64; ++i) {
-            auto prof = snell::v6::Profile::derive(to_bytes("snell-v6-profile-coverage-" + std::to_string(i)));
-            if (!prof) return false;
-            seen_gen[prof->generator()] = true;
-            seen_mix[prof->mix_mode()] = true;
-            std::array<std::uint8_t, 16> salt{};
-            for (std::size_t k = 0; k < 16; ++k) salt[k] = static_cast<std::uint8_t>(i + k * 13);
-            snell::Bytes block(prof->salt_block_len());
-            prof->fill_padding(0xffffffffu, block);
-            prof->write_salt_block(salt, block);
-            if (prof->extract_salt(block) != salt) return false;
-        }
-        if (!std::ranges::all_of(seen_gen, std::identity{}) || !std::ranges::all_of(seen_mix, std::identity{})) return false;
-
-        if (snell::UserTable::create({}).error() != snell::UserTableError::no_users) return false;
-        std::vector<snell::SnellUser> bad_empty{{"a", {}}}, bad_long{{"a", snell::Bytes(256, 'x')}};
-        std::vector<snell::SnellUser> bad_dup{{"a", to_bytes("same")}, {"b", to_bytes("same")}};
-        if (snell::UserTable::create(bad_empty).error() != snell::UserTableError::empty_userkey) return false;
-        if (snell::UserTable::create(bad_long).error() != snell::UserTableError::userkey_too_long) return false;
-        if (snell::UserTable::create(bad_dup).error() != snell::UserTableError::duplicate_userkey) return false;
-
-        std::vector<snell::SnellUser> users{{"alice", to_bytes("alice-key-1")}, {"", to_bytes("unnamed-key-2")}, {"charlie", to_bytes("charlie-longer-userkey-3")}};
-        auto table = snell::UserTable::create(users);
-        if (!table || table->size() != 3) return false;
-        auto m0 = table->authenticate(to_bytes("alice-key-1"));
-        auto m1 = table->authenticate(to_bytes("unnamed-key-2"));
-        auto m2 = table->authenticate(to_bytes("charlie-longer-userkey-3"));
-        if (!m0 || m0->index != 0 || m0->name != "alice") return false;
-        if (!m1 || m1->index != 1 || !m1->name.empty()) return false;
-        if (!m2 || m2->index != 2 || m2->name != "charlie") return false;
-        if (table->authenticate(to_bytes("alice-key-1x")).has_value() || table->authenticate(to_bytes("alice-key-")).has_value() || table->authenticate({}).has_value())
-            return false;
-        return true;
-    }
-
-    auto test_sing_snell_golden_vectors() -> capy::task<bool> {
-        auto dl = std::chrono::steady_clock::now() + 5s;
-        auto const psk = to_bytes("snell-v6-vec-psk-00");
-        auto const user = to_bytes("alice-key");
-
+    auto golden_vectors() -> void {
+        // Original Go sing-snell captures. Decode, extract the sender salt and
+        // reproduce the complete records, including all v6 padding and AAD.
         constexpr std::string_view go_default_hex =
             "9242c690d2131a5473d79423f9c32777101751a00514502495e7a77335a041d1"
             "35431871f69cc93619b871d1f054e26ea27061c472c9278853b5c8e511a519f5"
@@ -186,34 +96,6 @@ namespace {
             "37082078f3729039a513b1c93144516088d939a0a961a2c907b352f2502545a4"
             "45a676e07901b9491eaea3992de32bc87c813c928330999e731769d2d0201ae6"
             "0445c9f498c8ba431c71894576904c03c7c9e58e";
-        {
-            auto [cli, srv] = make_pipe(37);
-            auto wire = from_hex(go_default_hex);
-            srv.rx->buf.insert(srv.rx->buf.end(), wire.begin(), wire.end());
-            srv.rx->peer_closed = true;
-            srv.rx->readable.set();
-            auto cred = snell::v6::ServerCredential::create_multi(psk, snell::v6::Mode::default_shaped, {{"alice", user}});
-            if (!cred) co_return false;
-            snell::v6::ServerOwner<64> owner(std::move(*cred), 60s, std::make_shared<snell::ReplayCache<64>>());
-            auto st = co_await owner.start(srv, dl);
-            if (!st || st->request.command != 5 || st->request.host != "example.com" || st->request.port != 443 ||
-                st->early != to_bytes("hi-v6") || st->user_index != 0 || owner.user_name(st->user_index) != "alice") co_return false;
-            // Bit-for-bit deterministic re-encode match against Go sing-snell's 1108-byte shaped wire capture!
-            auto prof = snell::v6::Profile::derive(psk);
-            if (!prof || !st->reader.salt()) co_return false;
-            auto writer = snell::v6::RecordWriter::create_with_salt(
-                snell::v6::Mode::default_shaped, psk, &*prof, *st->reader.salt());
-            auto req_bytes = snell::encode_request(snell::Request{5, "example.com", 443}, user);
-            if (!writer || !req_bytes) co_return false;
-            auto parsed = snell::parse_request(*req_bytes);
-            if (!parsed || parsed->client_id.data() != req_bytes->data() + 3 ||
-                !std::ranges::equal(parsed->client_id, user)) co_return false;
-            auto early_hi = to_bytes("hi-v6");
-            req_bytes->insert(req_bytes->end(), early_hi.begin(), early_hi.end());
-            snell::Bytes reencoded;
-            if (!writer->encode_stream(*req_bytes, 1700000000, reencoded) || reencoded != wire) co_return false;
-        }
-
         constexpr std::string_view go_unshaped_hex =
             "3ffc773bf7898be0807fb8f2c8c69984f575c246aaab29b32bf1a54c130a4bd1"
             "1b67279f299bd2009d06841641f8f06fd468ddac223018b035ecf5d5ee626914"
@@ -223,275 +105,126 @@ namespace {
         constexpr std::string_view go_raw_hex =
             "04000000000021010509616c6963652d6b65790b6578616d706c652e636f6d01"
             "bb70696e672d7636040000000000052d6d6f726504000000000000";
-        for (auto [mode, hex] : std::array<std::pair<snell::v6::Mode, std::string_view>, 2>{
-                 {{snell::v6::Mode::unshaped, go_unshaped_hex}, {snell::v6::Mode::unsafe_raw, go_raw_hex}}}) {
-            auto [cli, srv] = make_pipe(13);
-            auto wire = from_hex(hex);
-            srv.rx->buf.insert(srv.rx->buf.end(), wire.begin(), wire.end());
-            srv.rx->peer_closed = true;
-            srv.rx->readable.set();
-            auto cred = snell::v6::ServerCredential::create_multi(psk, mode, {{"alice", user}});
-            if (!cred) co_return false;
-            snell::v6::ServerOwner<64> owner(std::move(*cred), 60s, std::make_shared<snell::ReplayCache<64>>());
-            auto st = co_await owner.start(srv, dl);
-            if (!st || st->request.host != "example.com" || st->request.port != 443 || st->early != to_bytes("ping-v6"))
-                co_return false;
-            auto next = co_await snell::v6::receive_record(srv, st->reader, {}, dl);
-            auto eof = co_await snell::v6::receive_record(srv, st->reader, {}, dl);
-            if (!next || *next != to_bytes("-more") || !eof || !eof->empty()) co_return false;
-            // Bit-for-bit deterministic re-encode match against Go sing-snell unshaped & unsafe-raw captures!
-            std::array<std::uint8_t, 16> salt{};
-            if (st->reader.salt()) salt = *st->reader.salt();
-            auto writer = snell::v6::RecordWriter::create_with_salt(mode, psk, nullptr, salt);
-            auto req_bytes = snell::encode_request(snell::Request{5, "example.com", 443}, user);
-            if (!writer || !req_bytes) co_return false;
-            auto early_p = to_bytes("ping-v6");
-            req_bytes->insert(req_bytes->end(), early_p.begin(), early_p.end());
-            snell::Bytes r1, r2, r3, all;
-            if (!writer->encode_stream(*req_bytes, 1700000000, r1) ||
-                !writer->encode_stream(to_bytes("-more"), 1700000000, r2) ||
-                !writer->encode_eof(1700000000, r3)) co_return false;
-            all.insert(all.end(), r1.begin(), r1.end());
-            all.insert(all.end(), r2.begin(), r2.end());
-            all.insert(all.end(), r3.begin(), r3.end());
-            if (all != wire) co_return false;
+        using Vector = std::pair<std::string_view, std::string_view>;
+        for (auto [mode, hex] : std::array<Vector, 3>{{
+                {"default", go_default_hex}, {"unshaped", go_unshaped_hex}, {"unsafe-raw", go_raw_hex}}}) {
+            Credentials creds{.psk = "snell-v6-vec-psk-00", .users = {{"alice", "alice-key"}}};
+            auto capture = from_hex(hex);
+            Source source(creds.psk, mode);
+            snell::Reader reader(source.cfg);
+            auto wire = View(capture);
+            auto header = read_record(reader, wire);
+            auto early = mode == "default" ? "hi-v6" : "ping-v6";
+            auto expected = raw_request(5, "alice-key", "example.com", 443, early);
+            check(header == expected, "Go request bytes");
+            auto request = snell::parse_request(header);
+            check(request && request->user.data() == header.data() + 3 &&
+                  std::ranges::equal(request->user, bytes("alice-key")), "borrow original identity");
+            if (mode != "unsafe-raw") source.salt(reader.salt());
+            snell::Writer writer(source.cfg);
+            auto encoded = records(writer, expected);
+            if (mode != "default") {
+                check(read_record(reader, wire) == bytes("-more") && read_record(reader, wire).empty(),
+                      "Go continuation and EOF");
+                encoded.append_range(records(writer, bytes("-more")));
+                encoded.append_range(records(writer, {}));
+            }
+            check(wire.empty() && encoded == capture, "reproduce Go capture byte for byte");
+            auto group = resources();
+            auto cfg = creds.prepare(true, mode, group.get());
+            check(bool(cfg), "prepare Go vector listener");
+            Peer peer(cfg);
+            wire = capture;
+            check(peer.consume(wire) == NX_READY && peer.principal() == "alice" && peer.data() == bytes(early),
+                  "public handshake and early data");
+            check(peer.destination.family == 0 && peer.destination.port == 443 &&
+                  std::string_view(reinterpret_cast<char const*>(peer.destination.host), peer.destination.length) == "example.com",
+                  "route decoded destination");
+            if (mode != "default") {
+                (void)peer.reply();
+                Bytes data;
+                check(peer.decode(wire, data, 13, 2) == NX_STREAM_EOF && data == bytes("-more"), "fragmented Go continuation");
+            }
         }
-        co_return true;
     }
 
-    auto test_security_and_edge_cases() -> capy::task<bool> {
-        auto dl = std::chrono::steady_clock::now() + 5s;
-        auto const psk = to_bytes("snell-v6-sec-psk-abcdefghijkl");
-        std::array<std::uint8_t, 16> fixed_salt{};
-        for (std::size_t i = 0; i < 16; ++i) fixed_salt[i] = static_cast<std::uint8_t>(0xa0 + i);
-
-        // 1. Replay rejection + unauthenticated attempts must NOT pollute replay cache.
-        for (auto mode : {snell::v6::Mode::default_shaped, snell::v6::Mode::unshaped}) {
-            auto replay = std::make_shared<snell::ReplayCache<64>>();
-            auto sc = snell::v6::ServerCredential::create_multi(psk, mode, {{"good", to_bytes("good-key")}});
-            auto bad_cc = snell::v6::ClientCredential::create(psk, mode, to_bytes("wrong-key"));
-            auto good_cc = snell::v6::ClientCredential::create(psk, mode, to_bytes("good-key"));
-            if (!sc || !bad_cc || !good_cc) co_return false;
-            snell::v6::ServerOwner<64> srv_owner(std::move(*sc), 60s, replay);
-            snell::v6::ClientOwner bad_cli(std::move(*bad_cc)), good_cli(std::move(*good_cc));
-
-            {
-                auto [c, s] = make_pipe(128);
-                std::expected<snell::v6::RecordWriter, snell::IoError> w = std::unexpected(snell::IoError::state);
-                std::expected<snell::v6::ServerStart, snell::StartError> st = std::unexpected(snell::StartError::request);
-                co_await run_pair(
-                    [&]() -> capy::task<> { w = co_await bad_cli.start_with_salt(c, snell::Request{5, "a.test", 443}, {}, fixed_salt, dl); },
-                    [&]() -> capy::task<> { st = co_await srv_owner.start(s, dl); });
-                if (!w || st.has_value() || st.error() != snell::StartError::unauthorized) co_return false;
-            }
-            {
-                auto [c, s] = make_pipe(128);
-                std::expected<snell::v6::RecordWriter, snell::IoError> w = std::unexpected(snell::IoError::state);
-                std::expected<snell::v6::ServerStart, snell::StartError> st = std::unexpected(snell::StartError::request);
-                co_await run_pair(
-                    [&]() -> capy::task<> { w = co_await good_cli.start_with_salt(c, snell::Request{5, "a.test", 443}, {}, fixed_salt, dl); },
-                    [&]() -> capy::task<> { st = co_await srv_owner.start(s, dl); });
-                if (!w || !st || srv_owner.user_name(st->user_index) != "good") co_return false;
-            }
-            {
-                auto [c, s] = make_pipe(128);
-                std::expected<snell::v6::RecordWriter, snell::IoError> w = std::unexpected(snell::IoError::state);
-                std::expected<snell::v6::ServerStart, snell::StartError> st = std::unexpected(snell::StartError::request);
-                co_await run_pair(
-                    [&]() -> capy::task<> { w = co_await good_cli.start_with_salt(c, snell::Request{5, "a.test", 443}, {}, fixed_salt, dl); },
-                    [&]() -> capy::task<> { st = co_await srv_owner.start(s, dl); });
-                if (!w || st.has_value() || st.error() != snell::StartError::replay) co_return false;
-            }
+    auto profiles_and_tampering() -> void {
+        for (int i = 0; i < 64; ++i) {
+            Source source("snell-v6-profile-coverage-" + std::to_string(i), "default");
+            auto const& shape = *source.cfg.shape;
+            snell::Salt salt, recovered;
+            for (std::size_t k = 0; k < salt.size(); ++k) salt[k] = static_cast<Byte>(i + k * 13);
+            Bytes block(shape.salt_size());
+            shape.insert(salt, block);
+            shape.extract(block, recovered);
+            check(recovered == salt, "salt permutation is reversible");
+            auto payload = sequence(4096);
+            auto encoded = message(source, payload);
+            snell::Reader reader(source.cfg);
+            View input = encoded;
+            Bytes decoded;
+            while (!input.empty()) decoded.append_range(read_record(reader, input));
+            check(payload == decoded, "profile generators and mixing round trip");
         }
 
-        // 2. UDP tunnel handshake with trailing bytes must be rejected.
-        {
-            auto sc = snell::v6::ServerCredential::create(psk, snell::v6::Mode::default_shaped);
-            auto cc = snell::v6::ClientCredential::create(psk, snell::v6::Mode::default_shaped);
-            if (!sc || !cc) co_return false;
-            snell::v6::ServerOwner<32> srv_owner(std::move(*sc), 60s, std::make_shared<snell::ReplayCache<32>>());
-            snell::v6::ClientOwner cli_owner(std::move(*cc));
-            auto [c, s] = make_pipe(128);
-            std::expected<snell::v6::RecordWriter, snell::IoError> w = std::unexpected(snell::IoError::state);
-            std::expected<snell::v6::ServerStart, snell::StartError> st = std::unexpected(snell::StartError::transport);
-            co_await run_pair(
-                [&]() -> capy::task<> { w = co_await cli_owner.start(c, snell::Request{6, {}, 0}, to_bytes("trailing-dgram"), dl); },
-                [&]() -> capy::task<> { st = co_await srv_owner.start(s, dl); });
-            if (!w || st.has_value() || st.error() != snell::StartError::request) co_return false;
+        Source source("snell-v6-sec-psk-abcdefghijkl", "default");
+        auto const& shape = *source.cfg.shape;
+        auto record = message(source, bytes("authentic-payload-data"));
+        auto salt_size = shape.salt_size();
+        auto header = salt_size + shape.prefix_size(0);
+        snell::Salt original, changed;
+        shape.extract(record, original);
+        std::size_t flip = 0;
+        for (; flip < salt_size; ++flip) {
+            record[flip] ^= 1;
+            shape.extract(record, changed);
+            record[flip] ^= 1;
+            if (original != changed) break;
         }
-
-        // 3. Large userkey (200B) + long host (160B) spanning >1 shaped record on initial handshake.
-        {
-            snell::Bytes big_key(200, 'u');
-            std::string big_host(160, 'h');
-            auto sc = snell::v6::ServerCredential::create_multi(psk, snell::v6::Mode::default_shaped, {{"big", big_key}});
-            auto cc = snell::v6::ClientCredential::create(psk, snell::v6::Mode::default_shaped, big_key);
-            if (!sc || !cc) co_return false;
-            snell::v6::ServerOwner<32> srv_owner(std::move(*sc), 60s, std::make_shared<snell::ReplayCache<32>>());
-            snell::v6::ClientOwner cli_owner(std::move(*cc));
-            auto [c, s] = make_pipe(128);
-            std::expected<snell::v6::RecordWriter, snell::IoError> w = std::unexpected(snell::IoError::state);
-            std::expected<snell::v6::ServerStart, snell::StartError> st = std::unexpected(snell::StartError::request);
-            co_await run_pair(
-                [&]() -> capy::task<> { w = co_await cli_owner.start(c, snell::Request{5, big_host, 8443}, to_bytes("early!"), dl); },
-                [&]() -> capy::task<> { st = co_await srv_owner.start(s, dl); });
-            if (!w || !st || st->request.host != big_host || st->request.port != 8443 ||
-                st->early != to_bytes("early!") || srv_owner.user_name(st->user_index) != "big") co_return false;
+        check(flip < salt_size, "find a salt position");
+        for (auto pos : {flip, salt_size, header, header + 23, record.size() - 1}) {
+            auto corrupted = record;
+            corrupted[pos] ^= 1;
+            View wire = corrupted;
+            snell::Reader reader(source.cfg);
+            auto result = reader.next(wire);
+            check(!result && result.error() == snell::Error::authentication, "reject tampered authenticated record");
         }
-
-        // 4. Tampering with salt, prefix AAD, header, padding AAD, or payload fails auth.
-        {
-            auto prof = snell::v6::Profile::derive(psk);
-            if (!prof) co_return false;
-            auto writer = snell::v6::RecordWriter::create(snell::v6::Mode::default_shaped, psk, &*prof);
-            if (!writer) co_return false;
-            snell::Bytes wire;
-            if (!writer->encode_stream(to_bytes("authentic-payload-data"), 1700000000, wire)) co_return false;
-            auto const salt_sz = prof->salt_block_len(), pref_sz = prof->record_prefix_len(0);
-            auto const orig_salt = prof->extract_salt(snell::View(wire).first(salt_sz));
-            std::size_t salt_flip = salt_sz;
-            for (std::size_t k = 0; k < salt_sz; ++k) {
-                auto probe = wire;
-                probe[k] ^= 0x01;
-                if (prof->extract_salt(snell::View(probe).first(salt_sz)) != orig_salt) { salt_flip = k; break; }
-            }
-            if (salt_flip == salt_sz) co_return false;
-            for (std::size_t pos : {salt_flip, salt_sz, salt_sz + pref_sz, salt_sz + pref_sz + 23, wire.size() - 1}) {
-                auto corrupted = wire;
-                corrupted[pos] ^= 0x01;
-                auto reader = snell::v6::RecordReader::create(snell::v6::Mode::default_shaped, &*prof);
-                if (!reader || !reader->init_salt_block(snell::View(corrupted).first(salt_sz), psk)) co_return false;
-                if (auto hdr = reader->read_header(snell::View(corrupted).subspan(salt_sz, reader->header_wire_size())); hdr) {
-                    auto const off = salt_sz + pref_sz + snell::v6::header_cipher_len;
-                    auto const bsz = reader->body_wire_size();
-                    if (off + bsz <= corrupted.size()) {
-                        snell::Bytes mut(corrupted.begin() + static_cast<std::ptrdiff_t>(off),
-                                         corrupted.begin() + static_cast<std::ptrdiff_t>(off + bsz));
-                        if (reader->read_body(mut).has_value()) co_return false;
-                    }
-                }
-            }
-        }
-
-        // 5. v5 ServerOwner multi-user + ping auth & replay isolation check (A-M12).
-        {
-            auto v5_psk = to_bytes("snell-v5-multi-psk");
-            auto v5_cred = snell::Credential::create_multi(v5_psk, {{"u0", to_bytes("k0")}, {"u1", to_bytes("k1")}});
-            auto v5_cli_cred = snell::Credential::create(v5_psk, to_bytes("k1"));
-            auto v5_no_user = snell::Credential::create(v5_psk, std::nullopt);
-            if (!v5_cred || !v5_cli_cred || !v5_no_user) co_return false;
-            snell::ServerOwner<2> srv_owner(std::move(*v5_cred), 60s, std::make_shared<snell::ReplayCache<2>>());
-            snell::ClientOwner cli_owner(std::move(*v5_cli_cred)), unauth_cli(std::move(*v5_no_user));
-            // Unauthenticated ping rejected on multi-user v5 server.
-            {
-                auto [c, s] = make_pipe(128);
-                std::expected<snell::ServerStart, snell::StartError> st = std::unexpected(snell::StartError::request);
-                co_await run_pair(
-                    [&]() -> capy::task<> { (void)co_await unauth_cli.start(c, snell::Request{0, {}, 0}, {}, dl); },
-                    [&]() -> capy::task<> { st = co_await srv_owner.start(s, dl); });
-                if (st.has_value() || st.error() != snell::StartError::unauthorized) co_return false;
-            }
-            // Authenticated pings use dedicated ping_replay_ and do NOT exhaust the 2-slot tunnel replay cache!
-            for (int i = 0; i < 4; ++i) {
-                auto [c, s] = make_pipe(128);
-                std::expected<snell::ServerStart, snell::StartError> st = std::unexpected(snell::StartError::request);
-                co_await run_pair(
-                    [&]() -> capy::task<> { (void)co_await cli_owner.start(c, snell::Request{0, {}, 0}, {}, dl); },
-                    [&]() -> capy::task<> { st = co_await srv_owner.start(s, dl); });
-                if (!st || st->request.command != 0 || srv_owner.user_name(st->user_index) != "u1") co_return false;
-            }
-            for (int i = 0; i < 2; ++i) {
-                auto [c, s] = make_pipe(128);
-                std::expected<snell::Record<snell::Cipher>, snell::IoError> w = std::unexpected(snell::IoError::state);
-                std::expected<snell::ServerStart, snell::StartError> st = std::unexpected(snell::StartError::request);
-                co_await run_pair(
-                    [&]() -> capy::task<> { w = co_await cli_owner.start(c, snell::Request{5, "v5.test", 443}, to_bytes("hi"), dl); },
-                    [&]() -> capy::task<> { st = co_await srv_owner.start(s, dl); });
-                if (!w || !st || st->user_index != 1 || srv_owner.user_name(st->user_index) != "u1" || st->early != to_bytes("hi")) co_return false;
-            }
-        }
-        // 6. Multi-record encode_stream single pre-reserve accuracy & round-trip across all 3 modes (~200 KiB payload).
-        {
-            auto prof = snell::v6::Profile::derive(psk);
-            if (!prof) co_return false;
-            snell::Bytes big(200u * 1024u);
-            for (std::size_t i = 0; i < big.size(); ++i) big[i] = static_cast<std::uint8_t>((i * 37u + 11u) & 0xffu);
-            for (auto mode : {snell::v6::Mode::default_shaped, snell::v6::Mode::unshaped, snell::v6::Mode::unsafe_raw}) {
-                auto const* p = mode == snell::v6::Mode::default_shaped ? &*prof : nullptr;
-                auto writer = snell::v6::RecordWriter::create(mode, psk, p);
-                auto reader = snell::v6::RecordReader::create(mode, p);
-                if (!writer || !reader) co_return false;
-                snell::Bytes wire;
-                if (!writer->encode_stream(big, 1700000100, wire) || wire.empty()) co_return false;
-                if (wire.capacity() != wire.size()) co_return false; // Exact single reserve: zero extra reallocations!
-                std::size_t off = 0;
-                if (!reader->initialized()) {
-                    auto const ssz = reader->salt_wire_size();
-                    if (off + ssz > wire.size() || !reader->init_salt_block(snell::View(wire).subspan(off, ssz), psk)) co_return false;
-                    off += ssz;
-                }
-                snell::Bytes decoded;
-                decoded.reserve(big.size());
-                while (off < wire.size()) {
-                    auto const hsz = reader->header_wire_size();
-                    if (off + hsz > wire.size() || !reader->read_header(snell::View(wire).subspan(off, hsz))) co_return false;
-                    off += hsz;
-                    auto const bsz = reader->body_wire_size();
-                    if (off + bsz > wire.size()) co_return false;
-                    auto body = reader->read_body(std::span(wire).subspan(off, bsz));
-                    if (!body) co_return false;
-                    decoded.insert(decoded.end(), body->begin(), body->end());
-                    off += bsz;
-                }
-                if (decoded != big) co_return false;
-            }
-        }
-        co_return true;
     }
 
-    auto run_all(bool& ok) -> capy::task<> {
-        ok = false;
-        if (!test_validation_and_users()) co_return;
-        if (!co_await test_sing_snell_golden_vectors()) co_return;
-        if (!co_await test_security_and_edge_cases()) co_return;
-        {
-            snell::ReplayCache<0> dyn_cache;
-            auto t0 = std::chrono::steady_clock::now();
-            auto make_salt = [](std::uint32_t i) {
-                std::array<std::uint8_t, 16> s{};
-                for (int b = 0; b < 4; ++b) s[b] = static_cast<std::uint8_t>((i >> (b * 8)) & 0xffu);
-                return s;
-            };
-            for (std::uint32_t i = 0; i < 5000; ++i) {
-                auto s = make_salt(i);
-                if (dyn_cache.publish(s, t0, 10s) != snell::ReplayCache<0>::Result::accepted) co_return;
-            }
-            if (dyn_cache.publish(make_salt(42), t0 + 1s, 10s) != snell::ReplayCache<0>::Result::replay) co_return;
-            if (dyn_cache.publish(make_salt(42), t0 + 11s, 10s) != snell::ReplayCache<0>::Result::accepted) co_return;
-            snell::ReplayCache<0> cap_cache{16};
-            for (std::uint32_t i = 0; i < 16; ++i)
-                if (cap_cache.publish(make_salt(i), t0, 10s) != snell::ReplayCache<0>::Result::accepted) co_return;
-            if (cap_cache.publish(make_salt(16), t0, 10s) != snell::ReplayCache<0>::Result::full) co_return;
-            snell::ReplayCache<0> unlim_cache{0};
-            if (unlim_cache.capacity_limit() <= snell::ReplayCache<0>::kDefaultDynamicCap) co_return;
-            std::vector<snell::SnellUser> many;
-            many.reserve(2000);
-            for (int i = 0; i < 2000; ++i)
-                many.push_back({std::format("u{:04d}", i), to_bytes(std::format("k{:04d}-0123456789abcdef", i))});
-            auto tbl = snell::UserTable::create(many);
-            auto hit = tbl ? tbl->authenticate(many[1500].userkey) : std::nullopt;
-            if (!tbl || !hit || hit->name != "u1500" || tbl->authenticate(to_bytes("wrong"))) co_return;
+    auto replay_window() -> void {
+        static std::int64_t clock = 0;
+        auto services = *relay::plugin::key_services();
+        services.monotonic_ns = [] { return clock; };
+        snell::ReplayWindow history(0), limited(16);
+        auto publish = [&](snell::ReplayWindow& window, std::uint32_t i) {
+            snell::Salt salt{};
+            std::memcpy(salt.data(), &i, sizeof(i));
+            return window.admit(services, salt, i % 11, 10);
+        };
+        for (std::uint32_t i = 0; i < 5000; ++i)
+            check(bool(publish(history, i)), "grow unbounded replay index");
+        clock = 1;
+        auto duplicate = publish(history, 42);
+        check(!duplicate && duplicate.error() == snell::Error::replay, "detect replay with hash collisions");
+        clock = 10;
+        check(bool(publish(history, 42)), "expire at the exact deadline");
+        for (std::uint32_t i = 0; i < 16; ++i) {
+            clock += 1;
+            check(bool(limited.admit(services, snell::Salt{static_cast<Byte>(i)}, 0, 32)), "fill bounded replay window");
         }
-        ok = true;
+        auto full = publish(limited, 16);
+        check(!full && full.error() == snell::Error::full, "full window never evicts live salts");
+        clock = 43;
+        check(bool(limited.admit(services, snell::Salt{16}, 0, 32)), "reuse one expired ring slot");
+        check(!limited.admit(services, snell::Salt{1}, 0, 32), "retain next live salt after wrap");
     }
 }
 
-int main() {
-    auto ctx = io::make_io_context(false);
-    bool ok = false, done = false;
-    capy::run_async(ctx.get_executor(), [&]() noexcept { done = true; }, [&](std::exception_ptr) noexcept { done = true; })(run_all(ok));
-    (void)ctx.run_for(10s);
-    if (!done || !ok) return 1;
-    std::println("Snell v6 validation, multi-user, golden vectors, replay & tampering tests passed");
-    return 0;
+auto main() -> int {
+    validation();
+    golden_vectors();
+    profiles_and_tampering();
+    replay_window();
+    std::println("Snell validation, multi-user, golden vectors, replay and tampering passed");
 }

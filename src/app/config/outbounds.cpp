@@ -7,22 +7,23 @@ namespace config {
     using kdl::Node;
     using kdl::error;
     auto parse_direct_dial(Node const&, Config&) -> std::expected<void, std::string>;
-    auto parse_vless_outbound(Node const&, VlessOutbound&) -> std::expected<void, std::string>;
-    auto shadowsocks_outbound(Node const&, ShadowsocksOutbound&) -> std::expected<void, std::string>;
-    auto parse_trojan_outbound(Node const&, TrojanOutbound&) -> std::expected<void, std::string>;
-    auto parse_anytls_outbound(Node const&, AnyTlsOutbound&) -> std::expected<void, std::string>;
-    auto parse_hysteria2_outbound(Node const&, Hysteria2Outbound&) -> std::expected<void, std::string>;
-    auto parse_snell_outbound(Node const&, SnellOutbound&) -> std::expected<void, std::string>;
-    auto parse_shadowtls_outbound(Node const&, ShadowTlsOutbound&) -> std::expected<void, std::string>;
-    auto parse_tuic_outbound(Node const&, TuicOutbound&) -> std::expected<void, std::string>;
-    auto parse_masque_outbound(Node const&, MasqueOutbound&) -> std::expected<void, std::string>;
-    auto parse_ssh_outbound(Node const&, SshOutbound&) -> std::expected<void, std::string>;
-    auto parse_naive_outbound(Node const&, NaiveOutbound&) -> std::expected<void, std::string>;
-    auto parse_tcp_proxy_outbound(Node const&, TcpProxyProtocol, TcpProxyOutbound&) -> std::expected<void, std::string>;
+    auto parse_stream_outbound(Node&, std::string_view, TcpProxyOutbound&) -> std::expected<void, std::string>;
+    auto shadowsocks_outbound(Node&, TcpProxyOutbound&) -> std::expected<void, std::string>;
+    auto parse_password_tls_outbound(Node&, std::string_view, TcpProxyOutbound&)
+        -> std::expected<void, std::string>;
+    auto quic_application(Node const&, std::string_view) -> bool;
+    auto parse_quic_outbound(Node&, std::string_view, QuicAppOutbound&) -> std::expected<void, std::string>;
+    auto parse_snell_outbound(Node&, TcpProxyOutbound&) -> std::expected<void, std::string>;
+    auto parse_shadowtls_outbound(Node&, TcpProxyOutbound&) -> std::expected<void, std::string>;
+    auto http3_datagram_transport(Node const&, std::string_view) -> bool;
+    auto parse_http3_tunnel(Node&, Http3TunnelPlan&) -> std::expected<void, std::string>;
+    auto parse_ssh_outbound(Node&, TcpProxyOutbound&) -> std::expected<void, std::string>;
+    auto parse_naive_outbound(Node&, TcpProxyOutbound&) -> std::expected<void, std::string>;
+    auto parse_tcp_proxy_outbound(Node&, TcpProxyProtocol, TcpProxyOutbound&) -> std::expected<void, std::string>;
 
     // A partial provider manifest skips unrecognized entries. Recognized protocols
     // use the same parser and propagate the same errors as a complete configuration.
-    [[gnu::cold]] auto parse_physical_outbound(Node const& node, std::string const& name, std::string_view type, Config& out,
+    [[gnu::cold, clang::minsize]] auto parse_physical_outbound(Node& node, std::string const& name, std::string_view type, Config& out,
                                  std::optional<std::string>& direct, std::optional<std::string>& block)
         -> std::expected<bool, std::string> {
         if (type == "direct" && !direct) {
@@ -45,17 +46,16 @@ namespace config {
             entry.name = name;
             return true;
         };
-        if (type == "vless") return append(out.vless_outbounds, parse_vless_outbound);
-        if (type == "shadowsocks") return append(out.shadowsocks_outbounds, shadowsocks_outbound);
-        if (type == "trojan") return append(out.trojan_outbounds, parse_trojan_outbound);
-        if (type == "anytls") return append(out.anytls_outbounds, parse_anytls_outbound);
-        if (type == "hysteria2") return append(out.hysteria2_outbounds, parse_hysteria2_outbound);
-        if (type == "snell") return append(out.snell_outbounds, parse_snell_outbound);
-        if (type == "shadowtls") return append(out.shadowtls_outbounds, parse_shadowtls_outbound);
-        if (type == "tuic") return append(out.tuic_outbounds, parse_tuic_outbound);
-        if (type == "masque") return append(out.masque_outbounds, parse_masque_outbound);
-        if (type == "ssh") return append(out.ssh_outbounds, parse_ssh_outbound);
-        if (type == "naive") return append(out.naive_outbounds, parse_naive_outbound);
+        if (type == "vless") return append(out.tcp_proxy_outbounds, parse_stream_outbound, type);
+        if (type == "shadowsocks") return append(out.tcp_proxy_outbounds, shadowsocks_outbound);
+        if (type == "trojan" || type == "anytls")
+            return append(out.tcp_proxy_outbounds, parse_password_tls_outbound, type);
+        if (quic_application(node, type)) return append(out.quic_app_outbounds, parse_quic_outbound, type);
+        if (type == "snell") return append(out.tcp_proxy_outbounds, parse_snell_outbound);
+        if (type == "shadowtls") return append(out.tcp_proxy_outbounds, parse_shadowtls_outbound);
+        if (http3_datagram_transport(node, type)) return append(out.masque_outbounds, parse_http3_tunnel);
+        if (type == "ssh") return append(out.tcp_proxy_outbounds, parse_ssh_outbound);
+        if (type == "naive") return append(out.tcp_proxy_outbounds, parse_naive_outbound);
         if (type == "socks5" || type == "http-connect" || type == "plugin") {
             auto protocol = type == "socks5" ? TcpProxyProtocol::socks5 :
                 type == "plugin" ? TcpProxyProtocol::plugin : TcpProxyProtocol::http_connect;
@@ -73,17 +73,16 @@ namespace config {
                                std::string const& resolver, std::optional<std::size_t>& index)
             -> std::expected<void, std::string> {
             if (!config.dns || !dns_hostname(host) || dns_ipv4(host))
-                return error(std::string(kind) + " domain-resolver requires DNS and a domain host");
+                return error(kind, " domain-resolver requires DNS and a domain host");
             index = config.dns->resolver_index(resolver);
             if (!index)
-                return error(std::string(kind) + " domain-resolver references unknown DNS server or view: " + resolver);
+                return error(kind, " domain-resolver references unknown DNS server or view: ", resolver);
             return {};
         }
     }
 
-    auto validate_hysteria2_detour(Config const&, std::string_view) -> std::expected<void, std::string>;
 
-    [[gnu::cold]] auto validate_outbounds(Config& config, std::span<std::uint8_t const> refs) -> std::expected<void, std::string> {
+    [[gnu::cold, clang::minsize]] auto validate_outbounds(Config& config, std::span<std::uint8_t const> refs) -> std::expected<void, std::string> {
         std::size_t index = 2;
         std::string_view unused;
         config.visit_outbound_lists([&](auto const& entries, std::string_view kind) {
@@ -96,8 +95,7 @@ namespace config {
             return true;
         });
         if (!unused.empty())
-            return error(std::string(unused) + (unused == "MASQUE" ? " outbound" : "") +
-                         " must be referenced by routing or a detour");
+            return error(unused, (unused == "MASQUE" ? " outbound" : ""), " must be referenced by routing or a detour");
 
         auto bootstrap = [&](auto& value, std::string_view kind) -> std::expected<void, std::string> {
             if (!value.bootstrap_resolver) return {};
@@ -106,62 +104,18 @@ namespace config {
         auto ech = [&](auto const& tls) {
             return validate_quic_ech(tls.ech, tls.server_name, config.dns.has_value());
         };
-        auto password_tls = [&](PasswordTlsOutbound& value, std::string_view kind) -> std::expected<void, std::string> {
-            if (auto ok = ech(value); !ok) return ok;
-            return bootstrap(value, kind);
-        };
-        {
-            std::unordered_map<std::string_view, utility::SharedString> interned_paths;
-            auto intern_path = [&](utility::SharedString& path) {
-                if (path.empty()) return;
-                auto [it, added] = interned_paths.try_emplace(path.view(), path);
-                if (!added) path = it->second;
-            };
-            for (auto& entry : config.vless_outbounds) {
-                auto& value = entry.config;
-                intern_path(value.uuid_file);
-                intern_path(value.ca_file);
-                if (auto ok = bootstrap(value, "vless"); !ok) return ok;
-                if (auto ok = validate_quic_ech(value.effective_ech(), value.server_name, config.dns.has_value()); !ok)
-                    return ok;
-            }
-        }
-        for (auto& entry : config.shadowsocks_outbounds) {
-            if (auto ok = bootstrap(entry.config, "shadowsocks"); !ok) return ok;
-        }
-        for (auto& entry : config.trojan_outbounds) {
-            if (auto ok = password_tls(entry.config, "Trojan"); !ok) return ok;
-        }
-        for (auto& entry : config.anytls_outbounds) {
-            if (auto ok = password_tls(entry.config.connection, "AnyTLS"); !ok) return ok;
-        }
-        for (auto& entry : config.hysteria2_outbounds) {
-            auto& value = entry.config.connection;
-            if (auto ok = password_tls(value, "Hysteria2"); !ok) return ok;
-            if (value.detour)
-                if (auto ok = validate_hysteria2_detour(config, *value.detour); !ok) return ok;
-        }
-        for (auto& entry : config.snell_outbounds) {
-            if (auto ok = bootstrap(entry.config, "Snell"); !ok) return ok;
-        }
         for (auto& entry : config.tcp_proxy_outbounds) {
             if (auto ok = bootstrap(entry.config, "TCP proxy"); !ok) return ok;
             if (entry.config.tls)
                 if (auto ok = ech(*entry.config.tls); !ok) return ok;
         }
-        for (auto& entry : config.shadowtls_outbounds) {
-            if (auto ok = bootstrap(entry.config.connection, "ShadowTLS"); !ok) return ok;
-        }
-        for (auto& entry : config.tuic_outbounds) {
-            if (auto ok = bootstrap(entry.config, "TUIC"); !ok) return ok;
+        for (auto& entry : config.quic_app_outbounds) {
+            if (auto ok = bootstrap(entry.config, "QUIC"); !ok) return ok;
             if (auto ok = ech(entry.config); !ok) return ok;
         }
         for (auto& entry : config.masque_outbounds) {
             if (auto ok = ech(entry.config); !ok) return ok;
             if (auto ok = bootstrap(entry.config, "MASQUE"); !ok) return ok;
-        }
-        for (auto& entry : config.ssh_outbounds) {
-            if (auto ok = bootstrap(entry.config, "SSH"); !ok) return ok;
         }
         // Server endpoints and system Tailscale reserve names without becoming route targets.
         std::unordered_set<std::string_view> non_routable;
@@ -173,22 +127,19 @@ namespace config {
                 using T = std::remove_cvref_t<decltype(value)>;
                 if constexpr (requires { value.bootstrap_resolver; value.bootstrap_index; value.host; }) {
                     if (auto b = bootstrap(value, endpoint_kind_name(ep.kind)); !b) return b;
-                } else if constexpr (std::same_as<T, TailscaleEndpoint>) {
+                } else if constexpr (std::same_as<T, TailscaleEndpoint> || std::same_as<T, PluginEndpoint>) {
                     if (value.bootstrap_resolver) {
-                        if (!config.dns) return error("tailscale domain-resolver requires DNS");
+                        auto kind = endpoint_kind_name(ep.kind);
+                        if (!config.dns) return error(kind, " domain-resolver requires DNS");
                         value.bootstrap_index = config.dns->resolver_index(*value.bootstrap_resolver);
                         if (!value.bootstrap_index)
-                            return error("tailscale domain-resolver references unknown DNS server or view: " + *value.bootstrap_resolver);
+                            return error(kind, " domain-resolver references unknown DNS server or view: ", *value.bootstrap_resolver);
                     }
                 }
-                if constexpr (std::same_as<T, MasqueClientEndpoint>) return ech(value);
+                if constexpr (std::same_as<T, Http3ClientEndpoint>) return ech(value);
                 return {};
             }, ep.config);
             if (!ok) return ok;
-        }
-        for (auto& entry : config.naive_outbounds) {
-            if (auto ok = bootstrap(entry.config, "NaiveProxy"); !ok) return ok;
-            if (auto ok = ech(entry.config); !ok) return ok;
         }
         return {};
     }

@@ -1,33 +1,31 @@
-// Multi-worker QUIC/TUIC/Hysteria2 scaling & zero-allocation regression tests:
+#include "../include/nexus/protocol_quic_profile.h"
+// Multi-worker QUIC/TUIC/Hysteria2 regression tests:
 // - Zero-collision client Initial DCID[0] monotonic lane spread (TUIC & Hysteria2)
 // - 4-worker Hysteria2 Linux SO_ATTACH_REUSEPORT_CBPF CID steering + 6x NAT rebind + Salamander bypass
-// - Lock-free client outbound worker lookup + epoch invalidation across restart
-// - Zero-alloc / batch-packed TUIC & Hysteria2 UDP burst relay (inbound + outbound)
+// - Client outbound worker lookup + epoch invalidation across restart
+// - TUIC & Hysteria2 UDP burst relay (inbound + outbound)
 #if !defined(_WIN32)
 #include "support/quic_audit_fixtures.hpp"
 #endif
 
 import std;
+import config;
+import relay.quic_application_profile;
+import relay.quic_application_gateway;
+import relay.quic_application_routes;
+import relay.quic_application_stream;
+import relay.quic_application_client;
+import relay.quic_application_channel;
+import relay.quic_application_host;
 import capy;
 import corosio;
 import crypto;
-import hysteria2.auth;
-import hysteria2.client;
-import hysteria2.client_profile;
-import hysteria2.credential;
-import hysteria2.listener;
-import hysteria2.sessions;
-import hysteria2.transport_options;
 import quic.cid_registry;
 import relay;
-import relay.hysteria2_host;
-import relay.tuic_host;
 import tls.fingerprint;
 import tls.server_credential;
-import tuic.client;
-import tuic.transport_options;
-import tuic.wire;
 
+#include "support/quic_application_fixture.hpp"
 namespace io = ::corosio;
 using Clock = std::chrono::steady_clock;
 
@@ -78,13 +76,13 @@ namespace {
 #endif
 
     auto capture_initial_dcid(int sink_fd, std::uint16_t sink_port, bool is_tuic,
-                              tuic::ClientProfile const& tprof, hysteria2::ClientProfile const& hprof)
+                              qa::ClientProfile const& tprof, qa::ClientProfile const& hprof)
         -> std::array<std::uint8_t, 16> {
         io::io_context ctx;
         std::array<std::uint8_t, 2048> pkt{};
         ssize_t got = -1;
         auto run_capture = [&](auto& client) {
-            require(client.start({io::ipv4_address::loopback(), sink_port}).has_value(), "capture client start");
+            require(qt::start(client,{io::ipv4_address::loopback(), sink_port}).has_value(), "capture client start");
             auto poll_sink = [&]() -> capy::task<capy::results<>> {
                 auto dl = Clock::now() + std::chrono::seconds(3);
                 while (Clock::now() < dl) {
@@ -96,7 +94,7 @@ namespace {
                     (void)co_await io::delay(std::chrono::milliseconds(1));
                 }
                 client.finish();
-                if constexpr (requires { client.joined(); }) client.joined();
+                client.joined();
                 co_return capy::results<>{};
             };
             auto pair = [](auto& c, capy::task<capy::results<>> t) -> capy::task<> {
@@ -105,8 +103,8 @@ namespace {
             capy::run_async(ctx.get_executor())(pair(client, poll_sink()));
             ctx.run();
         };
-        if (is_tuic) { tuic::Client<> c(ctx, tprof); run_capture(c); }
-        else { hysteria2::Client c(ctx, hprof); run_capture(c); }
+        qa::Client client(ctx,is_tuic ? tprof : hprof);
+        run_capture(client);
         require(got >= 22, "captured QUIC Initial packet");
         require((pkt[0] & 0x80u) != 0, "Initial has QUIC long header");
         require(pkt[1] == 0 && pkt[2] == 0 && pkt[3] == 0 && pkt[4] == 1, "Initial QUIC v1");
@@ -117,9 +115,8 @@ namespace {
     }
 
     auto test_initial_dcid_spread(Fixture const& fx) -> void {
-        auto tprof = tuic::ClientProfile::load("localhost", fx.cert_file, fx.uuid_file, fx.pass_file,
-            0x001d, false, tuic::ClientTransportOptions{}, tls::Fingerprint::native);
-        auto hprof = hysteria2::ClientProfile::load("localhost", fx.cert_file, fx.pass_file);
+        auto tprof = qt::client_profile(fx.cert_file,fx.uuid_file,fx.pass_file,tls::Fingerprint::native);
+        auto hprof = qt::client_profile(fx.cert_file,{},fx.pass_file);
         require(tprof.has_value() && hprof.has_value(), "dcid spread profiles");
 
         int sink = open_nb_sock(SOCK_DGRAM);
@@ -148,41 +145,29 @@ namespace {
         std::println("  [dcid-spread] TUIC & Hysteria2 collision-free Initial DCID[0] across w=4/w=8 PASSED");
     }
 
-    struct Hy2StubHooks {
-        auto authenticate(hysteria2::ClientAuthView) noexcept -> std::optional<std::size_t> { return std::nullopt; }
-        auto datagram(quic::SessionHandle, std::span<std::uint8_t const>) noexcept -> int { return 0; }
-        auto serve(auto&) -> capy::task<> { co_return; }
-    };
-
     auto test_hy2_listener_guards(Fixture const& fx) -> void {
-        auto cred = fx.credential();
-        io::io_context ctx;
-        Hy2StubHooks hooks;
-        auto ep = io::endpoint(io::ipv4_address::loopback(), 0);
-        {
-            hysteria2::Listener<Hy2StubHooks, 4, 4> l(ctx, hooks, cred);
-            require(!l.prepare(ep, false, 0, 2).has_value(), "hy2 prepare rejects count>1 without reuse");
-            require(!l.prepare(ep, true, 2, 2).has_value(), "hy2 prepare rejects index>=count");
-            require(!l.prepare(ep, true, 0, 0).has_value(), "hy2 prepare rejects count==0");
-            require(!l.prepare(ep, true, 0, 257).has_value(), "hy2 prepare rejects count>256");
-            l.stop();
-        }
-        auto pw = hysteria2::Password::create(as_u8("scale-secret-pass")); require(pw.has_value(), "hy2 pw");
-        std::array<hysteria2::Password, 1> pws{std::move(*pw)}; std::array<std::string, 1> names{"u1"};
         relay::Server parent;
-        relay::Hysteria2Host host(parent, cred, pws, names);
-        auto over = host.start(ep, 257);
-        require(!over.has_value() && std::holds_alternative<std::error_code>(over.error()) &&
-                std::get<std::error_code>(over.error()) == std::errc::invalid_argument, "hy2 host rejects count>256");
+        auto profile = qt::server_profile(fx.credential(),{},fx.pass_file);
+        auto ep = io::endpoint(io::ipv4_address::loopback(),0);
+        {
+            capy::async_event wake;
+            qa::Listener listener(parent,*profile,wake);
+            require(!listener.prepare(ep,2,2), "hy2 prepare rejects index>=count");
+            require(!listener.prepare(ep,0,0), "hy2 prepare rejects count==0");
+            require(!listener.prepare(ep,0,257), "hy2 prepare rejects count>256");
+            listener.stop();
+        }
+        qa::Host host(parent,*profile);
+        require(!host.start(ep,257) && !host.start(ep,0), "hy2 host worker guards");
         std::println("  [hy2-guards] Hysteria2 listener & host worker-count guards PASSED");
     }
 
-    auto run_hy2_echo_round(hysteria2::Client& client, std::uint16_t tcp_port, std::uint16_t udp_port,
-                            hysteria2::UdpSessionHandle udp_h, std::uint16_t& pkt_id, std::string const& msg,
+    auto run_hy2_echo_round(qa::Client& client, std::uint16_t tcp_port, std::uint16_t udp_port,
+                            nx_quic_flow udp_h, std::string const& msg,
                             Clock::time_point dl) -> capy::task<> {
-        auto s = client.open_tcp("127.0.0.1:" + std::to_string(tcp_port));
+        auto s = qt::tcp(client,qt::loopback(tcp_port),dl);
         require(s.has_value(), "hy2 open tcp");
-        hysteria2::Client::Channel ch(client.application(), client.driver(), *s);
+        auto& ch = **s;
         require(co_await ch.ready(dl), "hy2 tcp channel ready");
         require(co_await ch.send(as_u8(msg)) && co_await ch.close_output(), "hy2 tcp send");
         std::array<std::uint8_t, 128> b{};
@@ -196,62 +181,40 @@ namespace {
         }
         require(rx == msg, "hy2 tcp echo exact");
 
-        std::string udp_addr = "127.0.0.1:" + std::to_string(udp_port);
-        auto ticket = client.submit_udp(udp_h, ++pkt_id, udp_addr, as_u8(msg));
-        require(ticket.has_value(), "hy2 udp submit");
-        while (Clock::now() < dl) {
-            client.driver().changed().clear();
-            auto done = client.udp_sent(*ticket);
-            require(done.has_value(), "hy2 udp_sent");
-            if (*done) break;
-            auto [ec] = co_await io::timeout(client.driver().changed().wait(), dl);
-            require(!ec, "hy2 udp sent wait");
-        }
-        bool got_udp = false;
-        while (Clock::now() < dl) {
-            client.driver().changed().clear();
-            if (auto pkt = client.udp_packet()) {
-                if (pkt->owner == udp_h && payload_sv(pkt->payload) == msg) got_udp = true;
-                (void)client.consume_udp();
-                if (got_udp) break;
-                continue;
-            }
-            auto [ec] = co_await io::timeout(client.driver().changed().wait(), dl);
-            require(!ec, "hy2 udp recv wait");
-        }
-        require(got_udp, "hy2 udp echo exact");
+        require(co_await qt::send(client,udp_h,qt::loopback(udp_port),as_u8(msg),dl),"hy2 udp submit");
+        auto reply = co_await qt::receive(client,udp_h,dl);
+        require(reply && reply->peer.port == udp_port && payload_sv(reply->bytes) == msg,"hy2 udp echo exact");
     }
 
 #if defined(__linux__)
     auto test_hy2_4worker_cid_steering_and_salamander(Fixture const& fx, UdpEcho& udp_echo, TcpServer& tcp_echo) -> void {
         auto cred = fx.credential();
-        auto pw = hysteria2::Password::create(as_u8("scale-secret-pass")); require(pw.has_value(), "hy2 pw");
-        std::array<hysteria2::Password, 1> pws{std::move(*pw)}; std::array<std::string, 1> names{"u1"};
-        auto cprof = hysteria2::ClientProfile::load("localhost", fx.cert_file, fx.pass_file); require(cprof.has_value(), "hy2 cprof");
 
-        // 1. 4-worker Hysteria2Host: 4 concurrent clients + 6x NAT source-port migration
+        auto cprof = qt::client_profile(fx.cert_file,{},fx.pass_file); require(cprof.has_value(), "hy2 cprof");
+
+        // 1. 4-worker Hysteria2 listener, 4 concurrent clients + 6x NAT source-port migration
         {
             relay::Server parent;
-            relay::Hysteria2Host host(parent, cred, pws, names);
+            auto profile = qt::server_profile(cred,{},fx.pass_file);
+            qa::Host host(parent,*profile);
             auto bound = host.start({io::ipv4_address::loopback(), 0}, 4);
             require(bound.has_value() && *bound != 0, "4-worker Hy2 start");
 
             auto run_one_client = [&](int id) {
                 io::io_context ctx;
-                hysteria2::Client client(ctx, **cprof);
-                require(client.start({io::ipv4_address::loopback(), *bound}).has_value(), "4w hy2 cli start");
+                qa::Client client(ctx, **cprof);
+                require(qt::start(client,{io::ipv4_address::loopback(), *bound}).has_value(), "4w hy2 cli start");
                 bool ok = false;
                 auto ops = [&]() -> capy::task<capy::results<>> {
-                    struct Fin { hysteria2::Client& c; ~Fin() { c.finish(); c.joined(); } } fin{client};
+                    qt::Finish fin{client};
                     auto dl = Clock::now() + std::chrono::seconds(10);
                     require(co_await client.ready(dl), "4w hy2 cli ready");
-                    auto uh = client.open_udp(1); require(uh.has_value(), "4w hy2 open_udp");
-                    std::uint16_t pid = 0;
-                    co_await run_hy2_echo_round(client, tcp_echo.port, udp_echo.port, *uh, pid, "hy2-4w-" + std::to_string(id), dl);
+                    auto uh = qt::udp(client); require(uh.has_value(), "4w hy2 open_udp");
+                    co_await run_hy2_echo_round(client, tcp_echo.port, udp_echo.port, *uh, "hy2-4w-" + std::to_string(id), dl);
                     ok = true;
                     co_return capy::results<>{};
                 };
-                auto pair = [](hysteria2::Client& c, capy::task<capy::results<>> t) -> capy::task<> {
+                auto pair = [](qa::Client& c, capy::task<capy::results<>> t) -> capy::task<> {
                     (void)co_await capy::when_all(c.run(), std::move(t));
                 };
                 capy::run_async(ctx.get_executor())(pair(client, ops()));
@@ -265,23 +228,22 @@ namespace {
             // 6x NAT source-port rebinds on 4-worker Hysteria2 CID-steered listener
             NatRebindProxy nat(*bound);
             io::io_context ctx;
-            hysteria2::Client client(ctx, **cprof);
-            require(client.start({io::ipv4_address::loopback(), nat.front_port}).has_value(), "hy2 nat cli start");
+            qa::Client client(ctx, **cprof);
+            require(qt::start(client,{io::ipv4_address::loopback(), nat.front_port}).has_value(), "hy2 nat cli start");
             bool nat_ok = false;
             auto ops = [&]() -> capy::task<capy::results<>> {
-                struct Fin { hysteria2::Client& c; ~Fin() { c.finish(); c.joined(); } } fin{client};
+                qt::Finish fin{client};
                 auto dl = Clock::now() + std::chrono::seconds(10);
                 require(co_await client.ready(dl), "hy2 nat ready");
-                auto uh = client.open_udp(1); require(uh.has_value(), "hy2 nat open_udp");
-                std::uint16_t pid = 0;
+                auto uh = qt::udp(client); require(uh.has_value(), "hy2 nat open_udp");
                 for (int round = 0; round < 6; ++round) {
                     if (round > 0) nat.trigger_rebind();
-                    co_await run_hy2_echo_round(client, tcp_echo.port, udp_echo.port, *uh, pid, "hy2-nat-" + std::to_string(round), dl);
+                    co_await run_hy2_echo_round(client, tcp_echo.port, udp_echo.port, *uh, "hy2-nat-" + std::to_string(round), dl);
                 }
                 nat_ok = true;
                 co_return capy::results<>{};
             };
-            auto pair = [](hysteria2::Client& c, capy::task<capy::results<>> t) -> capy::task<> {
+            auto pair = [](qa::Client& c, capy::task<capy::results<>> t) -> capy::task<> {
                 (void)co_await capy::when_all(c.run(), std::move(t));
             };
             capy::run_async(ctx.get_executor())(pair(client, ops()));
@@ -290,34 +252,31 @@ namespace {
             require(nat_ok && host.healthy() && !host.failure().has_value(), "4-worker Hy2 NAT migration");
         }
 
-        // 2. 2-worker Hysteria2Host with Salamander obfuscation (must bypass QUIC CID BPF!)
+        // 2. 2-worker Hysteria2 listener with Salamander obfuscation (must bypass QUIC CID BPF!)
         {
-            auto skey = hysteria2::SalamanderKey::create(as_u8("salamander-obfs-key")); require(skey.has_value(), "salamander key");
-            hysteria2::TransportOptions sopts{};
-            sopts.salamander_password = skey->bytes();
+            auto fields = std::format(R"(quic {{ salamander-password-file "{}"; }})",fx.salamander_file);
+            auto profile = qt::server_profile(cred,{},fx.pass_file,fields);
             relay::Server parent;
-            relay::Hysteria2Host host(parent, cred, pws, names, sopts);
-            auto bound = host.start({io::ipv4_address::loopback(), 0}, 2);
+            qa::Host host(parent,*profile);
+            auto bound = host.start({io::ipv4_address::loopback(),0},2);
             require(bound.has_value() && *bound != 0, "2-worker Salamander Hy2 start");
-            auto sprof = hysteria2::ClientProfile::load("localhost", fx.cert_file, fx.pass_file, 0x001d, false,
-                hysteria2::TransportOptions{}, fx.salamander_file);
+            auto sprof = qt::client_profile(fx.cert_file,{},fx.pass_file,tls::Fingerprint::native,fields);
             require(sprof.has_value(), "salamander client profile");
             io::io_context ctx;
-            hysteria2::Client client(ctx, **sprof);
-            require(client.start({io::ipv4_address::loopback(), *bound}).has_value(), "salamander cli start");
+            qa::Client client(ctx, **sprof);
+            require(qt::start(client,{io::ipv4_address::loopback(), *bound}).has_value(), "salamander cli start");
             bool sal_ok = false;
             auto ops = [&]() -> capy::task<capy::results<>> {
-                struct Fin { hysteria2::Client& c; ~Fin() { c.finish(); c.joined(); } } fin{client};
+                qt::Finish fin{client};
                 auto dl = Clock::now() + std::chrono::seconds(10);
                 require(co_await client.ready(dl), "salamander ready");
-                auto uh = client.open_udp(1); require(uh.has_value(), "salamander open_udp");
-                std::uint16_t pid = 0;
+                auto uh = qt::udp(client); require(uh.has_value(), "salamander open_udp");
                 for (int r = 0; r < 4; ++r)
-                    co_await run_hy2_echo_round(client, tcp_echo.port, udp_echo.port, *uh, pid, "salamander-" + std::to_string(r), dl);
+                    co_await run_hy2_echo_round(client, tcp_echo.port, udp_echo.port, *uh, "salamander-" + std::to_string(r), dl);
                 sal_ok = true;
                 co_return capy::results<>{};
             };
-            auto pair = [](hysteria2::Client& c, capy::task<capy::results<>> t) -> capy::task<> {
+            auto pair = [](qa::Client& c, capy::task<capy::results<>> t) -> capy::task<> {
                 (void)co_await capy::when_all(c.run(), std::move(t));
             };
             capy::run_async(ctx.get_executor())(pair(client, ops()));
@@ -434,37 +393,35 @@ namespace {
         require(expected.empty(), std::format("{} burst missing {}/{} packets", tag, expected.size(), count));
     }
 
-    auto test_outbound_lockfree_and_udp_burst(Fixture const& fx, UdpEcho& udp_echo, TcpServer& tcp_echo) -> void {
+    auto test_outbound_restart_and_udp_burst(Fixture const& fx, UdpEcho& udp_echo, TcpServer& tcp_echo) -> void {
         auto cred = fx.credential();
-        auto uuid = tuic::parse_uuid("b7c2f3e8-1d44-4a5b-9e6c-0a1b2c3d4e5f"); require(uuid.has_value(), "uuid");
-        auto pw = hysteria2::Password::create(as_u8("scale-secret-pass")); require(pw.has_value(), "hy2 pw");
-        std::array<hysteria2::Password, 1> pws{std::move(*pw)}; std::array<std::string, 1> names{"u1"};
+
 #if defined(__linux__)
         constexpr unsigned kWorkers = 4;
 #else
         constexpr unsigned kWorkers = 1;
 #endif
         relay::Server tuic_parent, hy2_parent;
-        relay::TuicHost tuic_host(tuic_parent, cred, {{*uuid, "scale-secret-pass", "u1"}}, tuic::ClientTransportOptions{});
-        relay::Hysteria2Host hy2_host(hy2_parent, cred, pws, names);
+        auto tuic = qt::server_profile(cred,fx.uuid_file,fx.pass_file);
+        auto hy2 = qt::server_profile(cred,{},fx.pass_file);
+        qa::Host tuic_host(tuic_parent,*tuic), hy2_host(hy2_parent,*hy2);
         auto tport = tuic_host.start({io::ipv4_address::loopback(), 0}, kWorkers); require(tport.has_value(), "tuic host start");
         auto hport = hy2_host.start({io::ipv4_address::loopback(), 0}, kWorkers); require(hport.has_value(), "hy2 host start");
 
         auto run_proxy_cycle = [&](std::uint16_t backend_port, bool is_tuic) {
             relay::Server proxy;
-            std::expected<std::size_t, std::string> ob = is_tuic
-                ? proxy.add_tuic("127.0.0.1", backend_port, fx.uuid_file, fx.pass_file, "localhost", fx.cert_file)
-                : proxy.add_hysteria2("127.0.0.1", backend_port, fx.pass_file, "localhost", fx.cert_file,
-                    relay::TlsKeyExchange::x25519, {}, 10000, {}, 10000, 60000, 8 * 1024 * 1024, true);
-            require(ob.has_value(), is_tuic ? "add_tuic" : "add_hysteria2");
+            auto settings = qt::outbound(fx.cert_file,is_tuic ? std::string_view(fx.uuid_file) : std::string_view{},
+                fx.pass_file,tls::Fingerprint::native,{},"localhost",backend_port);
+            auto ob = proxy.add_quic_application(settings);
+            require(ob.has_value(), is_tuic ? "add TUIC" : "add Hysteria2");
             require(proxy.set_indexed_routes({}, *ob).has_value(), "set_indexed_routes");
             for (int cycle = 0; cycle < 2; ++cycle) {
                 auto sport = proxy.start(0, relay::Inbound::socks5, kWorkers);
                 require(sport.has_value() && *sport != 0, "socks5 proxy start");
-                // Repeated TCP connections across workers hit thread_local lock-free cache & epoch invalidation across restart.
+                // Repeated TCP connections across workers hit outbound cache and epoch invalidation across restart.
                 for (int i = 0; i < 8; ++i)
                     socks5_tcp_echo(*sport, tcp_echo.port, std::format("{}-c{}-t{}", is_tuic ? "tuic" : "hy2", cycle, i));
-                // 24-packet UDP burst exercises zero-alloc formatter, direct-into-bytes batch read, & inbound direct fast-path.
+                // Exercise both directions of the production datagram path in one burst.
                 socks5_udp_burst_echo(*sport, udp_echo.port, 24, is_tuic ? "tuic" : "hy2");
                 proxy.stop();
                 require(!proxy.failure().has_value(), "proxy cycle clean");
@@ -475,7 +432,7 @@ namespace {
         tuic_host.stop();
         hy2_host.stop();
         require(tuic_host.healthy() && hy2_host.healthy() && !hy2_host.failure().has_value(), "hosts healthy after burst");
-        std::println("  [outbound-burst] 4-worker TUIC & Hysteria2 lock-free lookup + restart epoch + 24-pkt UDP burst PASSED");
+        std::println("  [outbound-burst] 4-worker TUIC & Hysteria2 outbound lookup + restart epoch + 24-pkt UDP burst PASSED");
     }
 #endif
 }
@@ -488,7 +445,7 @@ int main() {
 #if defined(__linux__)
     test_hy2_4worker_cid_steering_and_salamander(fx, udp_echo, tcp_echo);
 #endif
-    test_outbound_lockfree_and_udp_burst(fx, udp_echo, tcp_echo);
+    test_outbound_restart_and_udp_burst(fx, udp_echo, tcp_echo);
 #endif
     std::println("quic_mw_scale_unit: ALL PASSED");
     return 0;
