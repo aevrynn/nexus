@@ -116,10 +116,19 @@ final class HttpControlClientExtrasTests: XCTestCase {
         XCTAssertEqual(dns.answers.count, 1)
         XCTAssertEqual(dns.answers[0].data, "93.184.216.34")
 
-        let pendingDnsJSON = Data(#"{"id":9,"name":"slow.example","type":"AAAA","state":"pending"}"#.utf8)
-        let pendingDns = try HttpControlClient.decodeDnsQuery(pendingDnsJSON)
-        XCTAssertEqual(pendingDns.state, "pending")
-        XCTAssertTrue(pendingDns.answers.isEmpty)
+        let negativeJSON = Data(#"{"name":"absent.example","type":"AAAA","rcode":3,"elapsed_ms":9,"answers":[]}"#.utf8)
+        let negative = try HttpControlClient.decodeDnsQuery(negativeJSON)
+        XCTAssertEqual(negative.rcodeName, "NXDOMAIN")
+        XCTAssertTrue(negative.answers.isEmpty)
+
+        // HTTP waits for a DNS result. An internal pending status has no response code.
+        let pendingJSON = Data(#"{"id":9,"name":"slow.example","type":"AAAA","state":"pending"}"#.utf8)
+        XCTAssertThrowsError(try HttpControlClient.decodeDnsQuery(pendingJSON)) { error in
+            guard case DecodingError.keyNotFound(let key, _) = error else {
+                return XCTFail("Expected a missing DNS response code, got \(error)")
+            }
+            XCTAssertEqual(key.stringValue, "rcode")
+        }
 
         let probeJSON = Data(#"{"outbound":"hk-1","resolved_outbound":"hk-1","state":"up","latency_ms":42,"status_code":204,"url":"https://www.gstatic.com/generate_204"}"#.utf8)
         let probe = try HttpControlClient.decodeOutboundProbe(probeJSON)
