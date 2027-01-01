@@ -69,7 +69,8 @@ export namespace relay::quic_app {
         std::uint64_t generation, received{}, deferred{};
         std::uint32_t slot{}, active_pos{};
         nx_quic_stream descriptor;
-        quic::StreamLink tx, pending, shutdown;
+        enum Queue : std::size_t { tx, pending, shutdown, queue_count };
+        std::array<quic::StreamLink, queue_count> links{};
         Phase phase = Phase::opening;
         RequestKind request{};
         bool local : 1 = false, control : 1 = false, expanded : 1 = false;

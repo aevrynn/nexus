@@ -68,11 +68,14 @@ namespace {
     }
 
     auto stream_queues() -> bool {
-        struct Entry { quic::StreamLink pending, tx; };
+        struct Entry {
+            enum Queue : std::size_t { pending, tx, queue_count };
+            std::array<quic::StreamLink, queue_count> links{};
+        };
         std::array<std::unique_ptr<Entry>, 5> streams;
         for (auto& stream : streams) stream = std::make_unique<Entry>();
-        quic::StreamQueue<&Entry::pending> requests, masquerades;
-        quic::StreamQueue<&Entry::tx> tx;
+        quic::StreamQueue<Entry::pending> requests, masquerades;
+        quic::StreamQueue<Entry::tx> tx;
         for (auto i : {3u, 1u, 4u, 2u}) {
             requests.push(streams, i);
             tx.push(streams, i);
@@ -184,7 +187,8 @@ namespace {
     auto ready_turns() -> bool {
         using State = qa::Stream;
         std::array<std::unique_ptr<State>, 3> streams;
-        quic::StreamQueue<&State::tx> ready;
+        quic::StreamQueue<State::tx> ready;
+        quic::StreamQueue<State::shutdown> resets;
         for (std::uint32_t i = 0; i < streams.size(); ++i) {
             auto& s = streams[i];
             s = std::make_unique<State>(4 * i, 1, *nghttp3_abi::nghttp3_mem_default(), 8192);
@@ -193,7 +197,10 @@ namespace {
             std::array<std::uint8_t, 2> bytes{std::uint8_t(i), std::uint8_t(i+10)};
             if (i < 2 && !s->output.append(bytes)) return false;
             ready.push(streams, i);
+            resets.push(streams, i);
         }
+        resets.remove(streams, 1);
+        if (resets.pop(streams) != 0 || resets.pop(streams) != 2 || resets.count || ready.count != 3) return false;
         Writer writer{1, {}};
         auto send = [&](std::uint32_t slot) {
             auto& s = *streams[slot];

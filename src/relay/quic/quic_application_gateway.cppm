@@ -50,8 +50,8 @@ export namespace relay::quic_app {
         Native* native_{};
         std::vector<std::unique_ptr<Stream>> streams_;
         quic::StreamSlots<0> slots_;
-        quic::StreamQueue<&Stream::tx> tx_;
-        quic::StreamQueue<&Stream::pending> requests_;
+        quic::StreamQueue<Stream::tx> tx_;
+        quic::StreamQueue<Stream::pending> requests_;
         quic::OutputTurns<3> turns_;
         std::uint64_t generation_ = 1, now_{};
         std::size_t stream_limit_;
@@ -68,7 +68,7 @@ export namespace relay::quic_app {
         PacketLease* lease_{};
         std::optional<Handle> priority_;
         bool replaying_{};
-        quic::StreamQueue<&Stream::shutdown> resets_;
+        quic::StreamQueue<Stream::shutdown> resets_;
         Export exporter_;
         Ticket ticket_;
         nx_quic_port_v1 port_;

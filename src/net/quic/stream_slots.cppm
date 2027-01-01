@@ -101,28 +101,34 @@ export namespace quic {
         static constexpr std::uint32_t none = std::numeric_limits<std::uint32_t>::max();
         std::uint32_t prev = none, next = none;
     };
-    // Each independent queue uses a separate link in the stream.
-    template<auto Link>
+    // Select a separate link at compile time. A numeric index also avoids
+    // mangling an imported pointer-to-member in the Microsoft ABI.
+    template<std::size_t Link>
     struct StreamQueue {
+    private:
+        static auto at(auto& streams, std::uint32_t slot) noexcept -> StreamLink& {
+            return std::get<Link>(streams[slot]->links);
+        }
+    public:
         static constexpr auto none = StreamLink::none;
         std::uint32_t head = none, tail = none;
         std::size_t count = 0;
 
         auto push(auto& streams, std::uint32_t idx) noexcept -> void {
-            auto& link = (*streams[idx]).*Link;
+            auto& link = at(streams, idx);
             if (head == idx || link.prev != none) return;
             link.prev = tail;
-            if (tail != none) ((*streams[tail]).*Link).next = idx;
+            if (tail != none) at(streams, tail).next = idx;
             else head = idx;
             tail = idx;
             ++count;
         }
         auto remove(auto& streams, std::uint32_t idx) noexcept -> void {
-            auto& link = (*streams[idx]).*Link;
-            if (link.prev != none) ((*streams[link.prev]).*Link).next = link.next;
+            auto& link = at(streams, idx);
+            if (link.prev != none) at(streams, link.prev).next = link.next;
             else if (head == idx) head = link.next;
             else return;
-            if (link.next != none) ((*streams[link.next]).*Link).prev = link.prev;
+            if (link.next != none) at(streams, link.next).prev = link.prev;
             else tail = link.prev;
             link = {};
             --count;
@@ -132,11 +138,11 @@ export namespace quic {
         auto rotate(auto& streams) noexcept -> std::uint32_t {
             auto const idx = head;
             if (head == tail) return idx;
-            auto& link = (*streams[idx]).*Link;
+            auto& link = at(streams, idx);
             head = link.next;
-            ((*streams[head]).*Link).prev = none;
+            at(streams, head).prev = none;
             link = {tail, none};
-            ((*streams[tail]).*Link).next = idx;
+            at(streams, tail).next = idx;
             tail = idx;
             return idx;
         }
