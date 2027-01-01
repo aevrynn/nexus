@@ -46,7 +46,7 @@ namespace {
         expect(!r.byte().has_value(), "150A: Reader rejects truncated read");
 
         constexpr std::string_view cipher = "chacha20-poly1305@openssh.com";
-        ssh::KeyExchange exchange;
+        ssh::KeyExchange exchange{ssh_test::services()};
         auto packet = exchange.offer(cipher, false);
         expect(packet && exchange.negotiate(cipher, *packet) && !exchange.strict(),
             "150A: KEXINIT encode and negotiate");
@@ -83,13 +83,14 @@ namespace {
         ssh::Writer transcript;
         transcript.string("SSH-2.0-Nexus_0.1").string("SSH-2.0-OpenSSH_10.0").string(kex_c)
                   .string(kex_s).string(hblob).string(qc).string(qs).mpint(secret);
-        auto hash = ssh::sha256(transcript.buf);
+        auto hash = ssh_test::sha256(transcript.buf);
         auto reference = crypto::digest(crypto::Hash::sha256, transcript.buf);
         expect(reference && std::ranges::equal(*reference, hash), "150A: exchange transcript digest");
 
+        ssh::PacketPadding padding{ssh_test::services()};
         for (auto kind : {ssh::CipherKind::chacha20_poly1305, ssh::CipherKind::aes256_gcm, ssh::CipherKind::aes128_gcm}) {
             auto keys = [&]() { return ssh_test::direction(kind, secret, hash, hash, true); };
-            ssh::PacketCipher enc, dec;
+            ssh::PacketCipher enc(padding), dec(padding);
             expect(enc.activate(keys(), true) && dec.activate(keys(), true), "150A: activate cipher");
             ssh::Buffer packet;
             for (std::uint32_t seq = 0; seq < 3; ++seq) {
@@ -124,7 +125,7 @@ namespace {
                 return ssh_test::direction(ssh::CipherKind::chacha20_poly1305, secret, hash, hash, true);
             };
             constexpr auto sequence = (1u << 30) + 42u;
-            ssh::PacketCipher enc(sequence), dec(sequence), reset(sequence);
+            ssh::PacketCipher enc(padding, sequence), dec(padding, sequence), reset(padding, sequence);
             ssh::Buffer packet;
             auto payload = ssh::bytes_of("after rekey");
             bool active = enc.activate(keys(), false) && dec.activate(keys(), false) && reset.activate(keys(), true);
@@ -137,17 +138,17 @@ namespace {
             }
         }
 
-        auto pk = ssh::PrivateKey::parse(ssh_test::ed25519_pem(1));
+        auto pk = ssh::PrivateKey::parse(ssh_test::services(), ssh_test::ed25519_pem(1));
         expect(pk && pk->algorithm() == "ssh-ed25519", "150A: parse Ed25519 OpenSSH key");
         if (!pk) return;
         auto sig = pk->sign(hash);
         expect(sig.has_value(), "150A: sign exchange hash with Ed25519");
-        auto fingerprint = ssh::sha256(pk->pub_blob);
+        auto fingerprint = ssh_test::sha256(pk->pub_blob);
         auto pin = ssh::parse_pin("SHA256:" + encoding::encode_base64(fingerprint, false, false));
         expect(pin && *pin == fingerprint, "150A: OpenSSH fingerprint roundtrip");
         if (!pin || !sig) return;
         auto verify = [&](ssh::Fingerprint const& candidate, ssh::Bytes signature, std::string_view algorithm) {
-            return ssh::verify_host_key(pk->pub_blob, std::span{&candidate, 1}, hash, signature, algorithm).has_value();
+            return ssh::verify_host_key(ssh_test::services(), pk->pub_blob, std::span{&candidate, 1}, hash, signature, algorithm).has_value();
         };
         expect(verify(*pin, *sig, pk->algorithm()), "150A: matching pin and signature");
         auto wrong_pin = *pin;
@@ -243,7 +244,7 @@ namespace {
 
         // Wave 8: SSH randomized banner, passphrase-file & client-version KDL, unbounded optimistic-cache-seconds,
         // VLESS per-user flow, REALITY+WS/gRPC combos, http-clients default max-redirects=10, and split TCP/UDP url-test!
-        auto banner = ssh::client_banner();
+        auto banner = ssh::client_banner(ssh_test::services());
         expect(banner.starts_with("SSH-2.0-OpenSSH_"), "Wave8: randomized OpenSSH client banner");
         auto ssh_ext = config::parse_kdl(R"(
             inbounds { inbound "local" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }

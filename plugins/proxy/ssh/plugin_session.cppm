@@ -16,6 +16,12 @@ export namespace ssh {
         explicit Configuration(nx_host_v1 const& services) : host(services) {}
     };
 
+    struct Worker {
+        Configuration const& config;
+        PacketPadding padding;
+        explicit Worker(Configuration const& c) noexcept : config(c), padding(*c.host.keys) {}
+    };
+
     class Session {
         enum class Phase { banner, offer, reply, keys, service, key_login, password_login, active };
         enum class Pending { none, banner, offer, ephemeral, new_keys, service, key_login, password_login };
@@ -57,8 +63,10 @@ export namespace ssh {
                 if (self.phase_ == Phase::reply) self.pending_ = Pending::ephemeral;
                 return offer && self.tx_.seal(self.wire_, *offer);
             }
-            case Pending::ephemeral:
-                return self.tx_.seal(self.wire_, self.exchange_->ephemeral());
+            case Pending::ephemeral: {
+                auto packet = self.exchange_->ephemeral();
+                return packet && self.tx_.seal(self.wire_, *packet);
+            }
             case Pending::new_keys: {
                 constexpr std::array<Byte, 1> next{std::to_underlying(Message::new_keys)};
                 return self.tx_.seal(self.wire_, next) && self.exchange_->install_tx(self.tx_, self.strict_);
@@ -86,7 +94,7 @@ export namespace ssh {
         [[nodiscard]] auto accept_offer(this Session& self, Bytes packet) -> bool {
             bool peer_first = self.phase_ == Phase::active;
             if (peer_first) {
-                self.exchange_.emplace();
+                self.exchange_.emplace(*self.config_.host.keys);
                 self.rekey_deadline_ = after(self.clock(), 30000);
             }
             if (!self.exchange_->negotiate(self.ciphers(), packet)) return false;
@@ -164,7 +172,7 @@ export namespace ssh {
             if (self.server_.starts_with("SSH-2.0-") || self.server_.starts_with("SSH-1.99-")) {
                 self.phase_ = Phase::offer;
                 self.pending_ = Pending::offer;
-                self.exchange_.emplace();
+                self.exchange_.emplace(*self.config_.host.keys);
                 return true;
             }
             if (self.server_.starts_with("SSH-") || ++self.banner_lines_ == 64) return false;
@@ -227,7 +235,7 @@ export namespace ssh {
                 auto due = self.tx_.used() || self.rx_.used() ? self.next_rekey_ : never;
                 if (self.rekey_requested_ || self.rx_.needs_rekey() || self.tx_.needs_rekey() || now >= due) {
                     if (self.wire_.empty()) {
-                        self.exchange_.emplace();
+                        self.exchange_.emplace(*self.config_.host.keys);
                         self.rekey_requested_ = false;
                         self.rekey_deadline_ = after(now, 30000);
                         self.pending_ = Pending::offer;
@@ -261,8 +269,14 @@ export namespace ssh {
         }
 
     public:
-        explicit Session(Configuration const& config)
-            : config_(config), client_(config.auth.client_version.empty() ? client_banner() : config.auth.client_version) {}
+        explicit Session(Worker& worker)
+            : config_(worker.config), tx_(worker.padding), rx_(worker.padding),
+              client_(config_.auth.client_version.empty() ? client_banner(*config_.host.keys) : config_.auth.client_version) {}
+
+        [[nodiscard]] auto fail(this Session& self) noexcept -> int {
+            self.failed_ = true;
+            return -1;
+        }
 
         [[nodiscard]] auto poll(this Session& self, std::uint64_t now, nx_multiplex_state& out) -> int {
             if (self.failed_ || (self.pending_ != Pending::none && self.wire_.empty() && !self.send_handshake()))

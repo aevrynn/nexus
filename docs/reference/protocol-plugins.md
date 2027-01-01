@@ -10,7 +10,7 @@
 
 每个目标平台单独编译。使用支持 C++26 命名模块和 `import std;` 的工具链，向编译器提供 SDK 的 `include` 目录。插件可以引用自己的模块、标准库、选用的 SDK 单元和显式声明的第三方库。所需的 C++ 运行库与第三方依赖由插件构建和分发方负责。不要引入宿主私有头文件、编译器模块文件、对象文件或未公开的链接符号。
 
-[随包模块声明](../../plugins/plugins.toml)生成源码和平台清单。仓库中的[随包构建脚本](../../scripts/build-protocol-modules.py)从[平台清单](../../packaging/protocol-modules.list)选取目标，从[构建声明](../../plugins/plugins.list)取得源码目录、静态构建功能名以及 SDK 模块和第三方依赖。例如，SSH 声明 `boringssl-crypto`，Snell 声明 `argon2`。这些是编译链接依赖。插件在运行时还需要另一个协议模块时，使用下文的 `requires_modules`。
+[随包模块声明](../../plugins/plugins.toml)生成源码和平台清单。仓库中的[随包构建脚本](../../scripts/build-protocol-modules.py)从[平台清单](../../packaging/protocol-modules.list)选取目标，从[构建声明](../../plugins/plugins.list)取得源码目录、静态构建功能名以及 SDK 模块和第三方依赖。SSH 和 OpenVPN 导入 SDK 源码 [`plugin.sdk.bytes`](../../include/nexus/bytes.cppm) 处理 Base64 和敏感缓冲区，Snell 声明 `argon2`。这些是编译链接依赖。插件在运行时还需要另一个协议模块时，使用下文的 `requires_modules`。
 
 ### 编写入口
 
@@ -170,6 +170,10 @@ KDL 节点名或属性名以 `-file` 结束时，结构化选项中的字符串�
 - `hkdf_sha256` 按 RFC 5869 派生 1 到 8160 字节，输入和输出不得重叠。用 `cleanse` 清除插件持有的临时密钥材料。
 
 需要共用密钥操作时，包含 [`protocol_keyed.h`](../../include/nexus/protocol_keyed.h)。`nx_key_services_base_valid` 检查基础前缀，`nx_key_services_valid` 检查到 `tls10_prf` 的必需字段。会话密钥、分组密钥和流式摘要等句柄在插件内部可由 RAII 对象托管，析构器必须调用创建它的表提供的销毁函数。模块也可使用显式链接的第三方库，库内的私有密钥对象不能跨过 ABI。
+
+宿主可以在表尾提供流加密与签名服务。准备配置时用 `nx_key_services_has_chacha20` 检查 IETF ChaCha20，用 `nx_key_signing` 取得经过版本、长度和函数指针检查的 `nx_signing_v1`。旧宿主或裁剪构建可以不提供这些字段。缺少必需操作时，插件应拒绝该配置并说明原因。
+
+签名表接受 PEM、Ed25519 种子、P-256 标量或 RSA 参数。导入后插件可立即清除输入。私钥句柄支持并发签名，最后一个使用者通过同一张表的 `destroy` 释放它。传入原始消息，Ed25519 的摘要参数为 0，P-256 使用 SHA-256 和 64 字节的 IEEE P1363 签名，RSA 使用 SHA-256 或 SHA-512 和 PKCS#1 v1.5。SSH 的 OpenSSH 容器、算法协商、消息编码和主机指纹策略由 [SSH 插件](../../plugins/proxy/ssh/)处理。
 
 认证标签与密文分开存放时，在准备配置时调用 `nx_key_services_has_detached` 检查可选的 `seal_detached` 和 `open_detached`。两个函数都使用 `host->crypto` 创建的上下文，负载输入和输出等长，可以原地处理。16 字节标签缓冲区必须与其他缓冲区完全分离。认证失败时 `open_detached` 返回 `NX_KEY_AUTH_FAILED`。
 

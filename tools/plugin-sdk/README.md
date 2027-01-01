@@ -10,7 +10,7 @@
 | --- | --- |
 | `protocol_plugin.h`、`protocol_*.h` | 根描述符、能力表和可选扩展。只包含所用接口的头文件。 |
 | `protocol_plugin.hpp` | 可选的 C++ 辅助函数，提供借用缓冲区视图、由宿主回调释放的 AEAD 密钥句柄和描述符初始化。 |
-| `box.cppm`、`stun.cppm` | 可选的 C++26 模块源码，分别声明 `plugin.sdk.box` 和 `plugin.sdk.stun`。用插件的目标工具链和标准库编译所需单元，导入相应名称并将模块对象链接进插件。 |
+| `box.cppm`、`stun.cppm`、`bytes.cppm` | 可选的 C++26 模块源码，分别声明 `plugin.sdk.box`、`plugin.sdk.stun` 和 `plugin.sdk.bytes`。用插件的目标工具链和标准库编译所需单元，导入相应名称并将模块对象链接进插件。 |
 | `core_c_api.h` | 嵌入宿主的静态注册接口。只为静态插件单元定义 `NEXUS_STATIC_PLUGIN`，用生成的 `nx_builtin_<id>` 取得描述符，在启动前交给 `nexus_core_register_protocol`。 |
 
 ## 选择接口

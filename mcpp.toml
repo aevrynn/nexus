@@ -297,7 +297,7 @@ masque-ip-endpoint = { implies = ["tun-inbound", "masque-outbound", "packet-stre
 ] }
 masque-outbound = { implies = ["quic-tls-client", "quic-shared-port", "protocols/masque-client", "relay-runtime/masque-outbound"], defines = ["NEXUS_ENABLE_MASQUE_OUTBOUND"] }
 wireguard-outbound = { implies = ["wireguard", "endpoint-system-tun", "relay-runtime/wireguard"], defines = ["NEXUS_ENABLE_WIREGUARD"] }
-ssh = ["crypto", "protocols/ssh", "relay-runtime/ssh"]
+ssh = ["protocols/ssh", "relay-runtime/ssh"]
 naive-client = ["tls", "http2-client", "quic-tls-client", "quic-shared-port", "packet-stream-socket", "protocols/naive-client", "relay-runtime/naive-outbound"]
 naive = ["tls", "http2", "quic-tls", "quic-retry", "quic-shared-port", "packet-stream-socket", "protocols/naive", "relay-runtime/naive"]
 memory-budget = { implies = ["net-core/memory-budget"], sources = ["src/app/runtime/services/svc_watchdog.cpp"] }

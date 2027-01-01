@@ -116,8 +116,6 @@ export namespace boringssl {
     using ::EC_KEY_generate_key;
     using ::EC_KEY_get0_private_key;
     using ::EC_KEY_get0_public_key;
-    using ::EC_KEY_set_private_key;
-    using ::EC_KEY_set_public_key;
     using ::EC_POINT_new;
     using ::EC_POINT_free;
     using ::EC_POINT_point2oct;
@@ -130,7 +128,8 @@ export namespace boringssl {
     using ::ECDSA_SIG_new;
     using ::ECDSA_SIG_set0;
     using ::ECDSA_do_sign;
-    using ::ECDSA_do_verify;
+    using ::ECDSA_sign_p1363;
+    using ::ECDSA_verify_p1363;
     using boringssl_ecdh_abi::ECDH_compute_key;
     inline constexpr auto point_conversion_uncompressed=POINT_CONVERSION_UNCOMPRESSED;
     using ::EC_GROUP_get_curve_name;
@@ -163,9 +162,13 @@ export namespace boringssl {
     using ::EVP_PKEY_ALG;
     using ::EVP_PKEY_CTX;
     using ::EVP_PKEY_assign_RSA;
+    using ::EVP_PKEY_from_ec_private_scalar;
+    using ::EVP_PKEY_from_ec_uncompressed_point;
+    using ::EVP_PKEY_from_raw_private_key;
     using ::EVP_PKEY_generate_from_alg;
     using ::EVP_PKEY_get0_RSA;
     using ::EVP_PKEY_new;
+    using ::EVP_pkey_ec_p256;
     using ::EVP_pkey_ed25519;
     using ::EVP_pkey_ml_dsa_44;
     using ::EVP_pkey_ml_dsa_65;
@@ -234,12 +237,8 @@ export namespace boringssl {
     using ::RSA_check_key;
     using ::RSA_free;
     using ::RSA_get0_key;
-    using ::RSA_new;
-    using ::RSA_set0_crt_params;
-    using ::RSA_set0_factors;
-    using ::RSA_set0_key;
-    using ::d2i_RSAPrivateKey;
-    using ::i2d_RSAPrivateKey;
+    using ::RSA_new_private_key;
+    using ::RSA_new_public_key;
     using ::X25519_public_from_private;
     using ::X509;
     using ::X509_new;

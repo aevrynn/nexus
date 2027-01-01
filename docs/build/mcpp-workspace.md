@@ -138,7 +138,7 @@ python3 scripts/build-protocol-modules.py --platform linux --clang "$LLVM/bin/cl
 
 `--module` 可重复使用，省略时构建指定平台的全部模块。`--manifest` 可指定另一份源码清单，默认先找源码根下的 `plugins.list`，再找仓库中的 `plugins/plugins.list`。`--std-module` 可指定同一工具链的标准库模块源码。Windows 在 VS x64 开发者命令行下运行。并行任务数可通过 `MCPP_JOBS` 设置。
 
-DERP 和 Tailscale 共同使用 SDK 源码 `plugin.sdk.box`、`plugin.sdk.stun`。Snell、SSH 和 Tailscale 还分别声明了 `argon2`、`boringssl-crypto`、`beman-inplace-vector`。平台脚本沿用 mcpp 已按锁文件解析的依赖源码。独立编译时可用 `--dependency 名称=源码根目录` 分别传入，路径下应直接包含 `include/`。BoringSSL 源码需要包含[仓库补丁](../../3rdparty/patches/boringssl/mcpp-exact.patch)。[工具链脚本](../../scripts/protocol_toolchain.py)按[本地索引](../../3rdparty/mcpp-index/pkgs/)中的源码清单、宏和平台选项编译插件私有静态库。
+DERP 和 Tailscale 共同使用 SDK 源码 `plugin.sdk.box`、`plugin.sdk.stun`。SSH 和 OpenVPN 共用 `plugin.sdk.bytes`。SSH 通过宿主密钥表使用签名和加密服务。Snell 和 Tailscale 分别声明 `argon2` 和 `beman-inplace-vector`。平台脚本沿用 mcpp 已按锁文件解析的依赖源码。独立编译时可用 `--dependency 名称=源码根目录` 分别传入，路径下应直接包含 `include/`。[工具链脚本](../../scripts/protocol_toolchain.py)按[本地索引](../../3rdparty/mcpp-index/pkgs/)中的源码清单、宏和平台选项为 Snell 编译私有的 Argon2 静态库。
 
 核对体积时分别记录宿主、必装基础库、单协议的传递依赖和全部模块。安装位置见[随包协议模块](../../packaging/README.md#随包协议模块)，验收进度见[迁移计划](../planning/plugin-roadmap.md)。
 

@@ -15,7 +15,7 @@ import shutil
 import tempfile
 
 from protocol_toolchain import (DEPENDENCIES, PLATFORMS, PLUGINS, ROOT, Toolchain,
-                                dependency_root, mcpp_inputs, upstream_archive)
+                                argon2_archive, dependency_root, mcpp_inputs)
 
 
 def libraries(target, selected):
@@ -132,9 +132,8 @@ def build(toolchain, names, declarations, args):
         tasks[dep] = toolchain.interface, source, dep, local, common
         order.add(dep, "std")
     archives = {}
-    for dep, root in external.items():
-        if dep != "beman-inplace-vector":
-            archives[dep] = upstream_archive(toolchain, dep, root, order, tasks)
+    if "argon2" in external:
+        archives["argon2"] = argon2_archive(toolchain, external["argon2"], order, tasks)
     for name, (folder, deps) in declarations.items():
         directory = toolchain.stage / name
         flags = [*common, f"-fprebuilt-module-path={directory}"]
@@ -150,9 +149,6 @@ def build(toolchain, names, declarations, args):
                 flags += ["-I", external[dep] / "include"]
                 if dep in archives:
                     libs.append(archives[dep])
-                if dep == "boringssl-crypto" and toolchain.target == "windows":
-                    flags.append("-DOPENSSL_NO_ASM")
-                    libs += ["-lws2_32", "-lbcrypt"]
         sources = units(args.source_root / folder, directory, name)
         for key, (source, imports) in sources.items():
             if missing := imports - public - sources.keys():

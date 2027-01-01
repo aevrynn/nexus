@@ -36,7 +36,7 @@ type.shadowtls = { inbound = "shadowtls-proxy", outbound = "shadowtls-proxy" }
 family = "proxy"
 feature = "ssh"
 platforms = ["linux", "android", "windows"]
-dependencies = ["boringssl-crypto"]
+dependencies = ["plugin.sdk.bytes"]
 type.ssh = { outbound = "ssh" }
 
 [module.tor]
@@ -76,6 +76,7 @@ type.tailscale = { endpoint = "tailscale-outbound" }
 family = "vpn"
 feature = "openvpn"
 platforms = ["linux", "android"]
+dependencies = ["plugin.sdk.bytes"]
 type.openvpn-client = { endpoint = "openvpn" }
 type.openvpn-server = { endpoint = "openvpn" }
 

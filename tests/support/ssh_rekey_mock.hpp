@@ -28,7 +28,8 @@ namespace ssh_rekey_test {
         ssh::PrivateKey key_ = ssh_test::key_from_vector(1);
         nx_multiplex_v1 const* api_{};
         Object configuration_{nullptr, nullptr}, worker_{nullptr, nullptr}, session_{nullptr, nullptr};
-        ssh::PacketCipher tx_, rx_;
+        ssh::PacketPadding padding_{*services_.keys};
+        ssh::PacketCipher tx_{padding_}, rx_{padding_};
         ssh::Fingerprint session_id_{};
         std::string client_banner_;
         std::uint64_t committed_ = 0;
@@ -71,7 +72,7 @@ namespace ssh_rekey_test {
             require(protocol.has_value(), "SSH module descriptor");
             api_ = nx_protocol_multiplex(*protocol);
             require(nx_multiplex_valid(api_, NX_OUTBOUND), "SSH multiplexer table");
-            auto pin = "SHA256:" + encoding::encode_base64(ssh::sha256(key_.pub_blob), false, false);
+            auto pin = "SHA256:" + encoding::encode_base64(ssh_test::sha256(key_.pub_blob), false, false);
             auto name = [](std::string_view s) -> nx_option_text { return {s.data(), s.size()}; };
             auto value = [&](std::string_view s, std::size_t file = NX_OPTION_NO_FILE) {
                 return nx_option_value{.kind = NX_OPTION_STRING, .file = file, .text = name(s)};
@@ -165,7 +166,7 @@ namespace ssh_rekey_test {
             Writer transcript;
             transcript.string(self.client_banner_).string(banner).string(client).string(server.buf)
                       .string(key.pub_blob).string(*qc).string(*qs).mpint(shared->view());
-            auto hash = ssh::sha256(transcript.buf);
+            auto hash = ssh_test::sha256(transcript.buf);
             if (initial) self.session_id_ = hash;
             auto signature = key.sign(hash);
             require(signature.has_value(), "sign peer transcript");

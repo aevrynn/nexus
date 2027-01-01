@@ -1,29 +1,26 @@
+module;
+#include <nexus/protocol_keyed.h>
 export module plugin.ssh.keys;
 import std;
 import plugin.ssh.wire;
 
 export namespace ssh {
-    enum class KeyKind { ed25519, ecdsa_p256, rsa };
-
-    [[nodiscard]] auto sha256(Bytes input) noexcept -> Fingerprint;
+    [[nodiscard]] inline auto sha256(Services const& services, Bytes input, Fingerprint& output) noexcept -> bool {
+        return services.digest(NX_SHA256, view(input), {}, output.data(), output.size()) == 0;
+    }
 
     struct PrivateKey {
-        KeyKind kind = KeyKind::ed25519;
+        nx_signing_v1 const& signer;
+        std::unique_ptr<nx_signing_key, decltype(nx_signing_v1::destroy)> key;
+        int kind;
         Buffer pub_blob;
-        Buffer secret_raw;
-        PrivateKey() = default;
-        ~PrivateKey() { cleanse(secret_raw); }
-        PrivateKey(PrivateKey const&) = delete;
-        auto operator=(PrivateKey const&) -> PrivateKey& = delete;
-        PrivateKey(PrivateKey&&) noexcept = default;
-        auto operator=(PrivateKey&&) -> PrivateKey& = delete;
 
-        [[nodiscard]] static auto parse(std::string_view pem, std::string_view passphrase = {})
+        [[nodiscard]] static auto parse(Services const& services, std::string_view pem, std::string_view passphrase = {})
             -> std::expected<PrivateKey, std::string>;
 
         [[nodiscard]] auto algorithm(this PrivateKey const& self) noexcept -> std::string_view {
-            if (self.kind == KeyKind::ed25519) return "ssh-ed25519";
-            if (self.kind == KeyKind::rsa) return "rsa-sha2-256";
+            if (self.kind == NX_KEY_ED25519) return "ssh-ed25519";
+            if (self.kind == NX_KEY_RSA) return "rsa-sha2-256";
             return "ecdsa-sha2-nistp256";
         }
         [[nodiscard]] auto sign(this PrivateKey const& self, Bytes message) -> std::expected<Buffer, std::string>;
@@ -56,10 +53,11 @@ export namespace ssh {
         return std::move(request->buf);
     }
 
-    [[nodiscard]] auto verify_host_key(Bytes host_key, std::span<Fingerprint const> pins,
+    [[nodiscard]] auto verify_host_key(Services const& services, Bytes host_key, std::span<Fingerprint const> pins,
                                        Bytes exchange_hash, Bytes signature, std::string_view algorithm)
         -> std::expected<void, std::string>;
 
     // OpenBSD bcrypt_pbkdf for encrypted OpenSSH private keys.
-    [[nodiscard]] auto bcrypt_pbkdf(Bytes password, Bytes salt, std::uint32_t rounds, std::span<Byte> output) -> bool;
+    [[nodiscard]] auto bcrypt_pbkdf(Services const& services, Bytes password, Bytes salt,
+                                    std::uint32_t rounds, std::span<Byte> output) -> bool;
 }

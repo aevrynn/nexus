@@ -1,13 +1,16 @@
 module;
-#include <openssl/base64.h>
-#include <openssl/mem.h>
+#include <nexus/protocol_keyed.h>
 export module plugin.ssh.wire;
 import std;
+import plugin.sdk.bytes;
 
 export namespace ssh {
+    using nexus::bytes::cleanse;
+    using nexus::bytes::Wipe;
     using Byte = std::uint8_t;
     using Bytes = std::span<Byte const>;
     using Buffer = std::vector<Byte>;
+    using Services = nx_key_services_v1;
     using Fingerprint = std::array<Byte, 32>;
 
     inline constexpr std::size_t max_packet = 262144;
@@ -27,18 +30,13 @@ export namespace ssh {
         adjust = 93, data = 94, extended = 95, eof = 96, close = 97
     };
 
+    [[nodiscard]] inline auto view(Bytes bytes) noexcept -> nx_key_view {
+        return {bytes.data(), bytes.size()};
+    }
+
     inline auto bytes_of(std::string_view text) noexcept -> Bytes {
         return {reinterpret_cast<Byte const*>(text.data()), text.size()};
     }
-
-    inline auto cleanse(std::span<Byte> bytes) noexcept -> void {
-        if (!bytes.empty()) OPENSSL_cleanse(bytes.data(), bytes.size());
-    }
-
-    struct Wipe {
-        std::span<Byte> bytes;
-        ~Wipe() { cleanse(bytes); }
-    };
 
     inline auto read_be32(std::span<Byte const, 4> bytes) noexcept -> std::uint32_t {
         return (std::uint32_t{bytes[0]} << 24) | (std::uint32_t{bytes[1]} << 16) |
@@ -143,22 +141,7 @@ export namespace ssh {
     }
 
     [[nodiscard]] inline auto decode_base64(std::string_view pem) -> std::optional<Buffer> {
-        Buffer encoded;
-        encoded.reserve(pem.size() + 3);
-        for (auto c : pem)
-            if (c != ' ' && c != '\t' && c != '\r' && c != '\n') encoded.push_back(static_cast<Byte>(c));
-        if (!encoded.empty() && encoded.back() != '=')
-            while (encoded.size() % 4) encoded.push_back('=');
-        Wipe wipe{encoded};
-        if (encoded.empty() || encoded.size() % 4) return {};
-        Buffer output(encoded.size() / 4 * 3);
-        std::size_t size = 0;
-        if (!EVP_DecodeBase64(output.data(), &size, output.size(), encoded.data(), encoded.size())) {
-            cleanse(output);
-            return {};
-        }
-        output.resize(size);
-        return output;
+        return nexus::bytes::decode_base64_pem(pem, nexus::bytes::TailBits::ignore);
     }
 
     [[nodiscard]] inline auto parse_pin(std::string_view text) -> std::optional<Fingerprint> {

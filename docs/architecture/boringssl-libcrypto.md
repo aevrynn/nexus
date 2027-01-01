@@ -17,7 +17,7 @@
 - **固定归档与精确补丁**：源码提交、SHA-256 校验和及跨平台汇编文件清单均由 `3rdparty/mcpp-index/pkgs/b/boringssl-crypto.lua` 与 `mcpp.lock` 统一固定，仅编译静态 `crypto` 目标。精确补丁 `3rdparty/patches/boringssl/mcpp-exact.patch` 确保 `x509_pubkey_changed` 在清理不支持算法错误时保留本地内存分配失败诊断。
 - **升级维护策略**：BoringSSL 上游不承诺长期 ABI 稳定，项目通过定期显式更新锁定提交与校验和跟进安全修复，并复跑全量密码向量与 TLS 互通测试。
 - **接口封装**：宿主用 `boringssl`（`3rdparty/modules/boringssl.cppm`）与 `crypto`（`src/base/crypto/`）封装 BoringSSL。插件可通过[公共密钥服务](../../include/nexus/protocol_keyed.h)调用宿主提供的原语。BoringSSL 对象留在创建它的模块内。对象以 RAII 管理，依据函数返回值即刻转换为 `std::expected` 错误码，敏感密钥材料（私钥、共享秘密、派生密钥、kTLS blob）均为不可复制对象，移动后使源失效并在析构时通过 `crypto::cleanse`（`utility::secure_zero`）擦除；单次 AEAD、摘要/HMAC 快照及 ML-KEM-768 公钥序列化热路径（`src/base/crypto/crypto.cpp`、`mlkem.cpp`）直接采用栈上初始化原语（`EVP_AEAD_CTX_init`、`EVP_MD_CTX_init`、`HMAC_CTX_init`、`CBB_init_fixed`）配合 RAII 清理守卫，消除按操作堆分配。
-- **独立插件的链接边界**。SSH 插件通过[编译依赖声明](../../plugins/plugins.toml)引入同一版本的 `boringssl-crypto`，用于密钥解析、签名与报文保护。动态构建为 SSH 单独链接私有静态库。宿主与插件均不依赖系统 OpenSSL。
+- **独立插件的链接边界**。[SSH 插件](../../plugins/proxy/ssh/)通过[宿主密钥表](../../include/nexus/protocol_keyed.h)完成密钥导入、签名与报文保护。宿主持有 BoringSSL 对象并负责释放，插件持有不透明句柄。宿主与插件均不依赖系统 OpenSSL。
 
 ## `crypto` 模块原语约定
 

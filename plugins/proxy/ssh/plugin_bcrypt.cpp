@@ -1,5 +1,5 @@
 module;
-#include <openssl/sha2.h>
+#include <nexus/protocol_keyed.h>
 module plugin.ssh.keys;
 import std;
 import plugin.ssh.wire;
@@ -244,34 +244,27 @@ namespace ssh {
         }
     }
 
-    auto bcrypt_pbkdf(std::span<std::uint8_t const> password,
-                      std::span<std::uint8_t const> salt,
-                      std::uint32_t rounds,
-                      std::span<std::uint8_t> out) -> bool {
+    auto bcrypt_pbkdf(Services const& services, Bytes password, Bytes salt,
+                      std::uint32_t rounds, std::span<Byte> out) -> bool {
         if (rounds == 0 || rounds > 1000000u || out.empty() || out.size() > 1024u || salt.empty() || salt.size() > 1024u)
             return false;
         std::array<Byte, 64> sha2pass, digest;
         Wipe wipe_pass{sha2pass}, wipe_digest{digest};
-        SHA512(password.data(), password.size(), sha2pass.data());
+        if (services.digest(NX_SHA512, view(password), {}, sha2pass.data(), sha2pass.size())) return false;
 
         std::size_t const stride = (out.size() + 31u) / 32u;
         std::size_t const amt = (out.size() + stride - 1u) / stride;
-        std::vector<std::uint8_t> countsalt(salt.size() + 4u);
-        std::ranges::copy(salt, countsalt.begin());
-        Wipe wipe_cs{countsalt};
         std::array<std::uint8_t, 32> block{}, tmp{};
         Wipe wb{block}, wt{tmp};
 
         for (std::uint32_t count = 1; count <= stride; ++count) {
-            countsalt[salt.size() + 0] = static_cast<std::uint8_t>((count >> 24) & 0xffu);
-            countsalt[salt.size() + 1] = static_cast<std::uint8_t>((count >> 16) & 0xffu);
-            countsalt[salt.size() + 2] = static_cast<std::uint8_t>((count >> 8) & 0xffu);
-            countsalt[salt.size() + 3] = static_cast<std::uint8_t>(count & 0xffu);
-            SHA512(countsalt.data(), countsalt.size(), digest.data());
+            std::array<Byte, 4> index;
+            write_be32(index, count);
+            if (services.digest(NX_SHA512, view(salt), view(index), digest.data(), digest.size())) return false;
             bcrypt_hash(sha2pass, digest, tmp);
             block = tmp;
             for (std::uint32_t r = 1; r < rounds; ++r) {
-                SHA512(tmp.data(), tmp.size(), digest.data());
+                if (services.digest(NX_SHA512, view(tmp), {}, digest.data(), digest.size())) return false;
                 bcrypt_hash(sha2pass, digest, tmp);
                 for (std::size_t i = 0; i < 32; ++i) block[i] ^= tmp[i];
             }

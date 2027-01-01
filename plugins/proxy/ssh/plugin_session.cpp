@@ -36,10 +36,7 @@ namespace ssh {
         Writer packet(54 + host.size());
         packet.message(Message::open).string("direct-tcpip").u32(channel.id).u32(window_size).u32(max_chunk)
               .string(host).u32(destination.port).string("127.0.0.1").u32(0);
-        if (!self.tx_.seal(self.wire_, packet.buf)) {
-            self.failed_ = true;
-            return -1;
-        }
+        if (!self.tx_.seal(self.wire_, packet.buf)) return self.fail();
         handle = std::uint64_t{channel.id} + 1;
         ticket = self.committed_ + 1;
         return NX_WAIT;
@@ -54,10 +51,7 @@ namespace ssh {
             channel->local_eof || channel->local_close || data.empty()) return -1;
         auto count = std::min<std::size_t>(data.size(), std::min(channel->credit, channel->limit));
         if (!count || !self.ready_to_write(count + data_header)) return NX_WAIT;
-        if (!self.tx_.seal(self.wire_, data.first(count), channel->peer)) {
-            self.failed_ = true;
-            return -1;
-        }
+        if (!self.tx_.seal(self.wire_, data.first(count), channel->peer)) return self.fail();
         channel->credit -= static_cast<std::uint32_t>(count);
         used = count;
         ticket = self.committed_ + 1;
@@ -73,10 +67,7 @@ namespace ssh {
         std::array<Byte, 5> payload;
         payload[0] = std::to_underlying(Message::eof);
         write_be32(std::span(payload).last<4>(), channel->peer);
-        if (!self.tx_.seal(self.wire_, payload)) {
-            self.failed_ = true;
-            return -1;
-        }
+        if (!self.tx_.seal(self.wire_, payload)) return self.fail();
         self.channels_.half_close(*channel);
         ticket = self.committed_ + 1;
         return NX_READY;

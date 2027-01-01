@@ -15,7 +15,7 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 PLUGINS = ROOT / "plugins"
 PLATFORMS = {"linux": "nxd-{}.so", "android": "libnxd-{}.so", "windows": "nxd-{}.dll"}
-DEPENDENCIES = {"boringssl-crypto", "argon2", "beman-inplace-vector"}
+DEPENDENCIES = {"argon2", "beman-inplace-vector"}
 PACKAGES = {"linux": "linux-glibc", "android": "android-arm64", "windows": "windows-x64"}
 HOME = Path(os.environ.get("MCPP_HOME") or Path.home() / ".mcpp")
 
@@ -173,8 +173,7 @@ class Toolchain:
 
 
 def dependency_root(name, target, includes=()):
-    # The lock also identifies the *patched* source tree. Never fall back to
-    # the pristine BoringSSL archive or to headers under /usr/include.
+    # Match the locked source identity, including any patch variant.
     pkg = ROOT / "mcpp" / PACKAGES[target]
     lock = pkg / "mcpp.lock"
     if not lock.is_file():
@@ -197,59 +196,45 @@ def dependency_root(name, target, includes=()):
     raise RuntimeError(f"missing pinned {name} sources, use --dependency {name}=PATH")
 
 
-def upstream_archive(toolchain, name, root, order, tasks):
-    """Add a pinned source-only package to the independent build graph."""
-    if name not in ("boringssl-crypto", "argon2"):
-        raise ValueError(f"unsupported plugin dependency {name}")
-    recipe = ROOT / "3rdparty/mcpp-index/pkgs" / name[0] / (name + ".lua")
+def argon2_archive(toolchain, root, order, tasks):
+    """Build the same pinned Argon2 sources and symbol renames as the static plugin."""
+    recipe = ROOT / "3rdparty/mcpp-index/pkgs/a/argon2.lua"
     settings = recipe.read_text(encoding="utf-8").split("mcpp = {", 1)[1]
 
-    # These descriptors contain literal lists. In particular take *all* the
-    # Argon2 symbol renames and all preprocessor-guarded assembly sources.
     def words(key, block=settings):
         match = re.search(r"\b" + key + r"\s*=\s*\{([^{}]*)\}", block)
         return re.findall(r'"([^"]+)"', match[1]) if match else []
 
     files = [root / item.removeprefix("*/") for item in words("sources")]
-    if not files or not words("defines"):
+    defines = words("defines")
+    if not files or not defines:
         raise RuntimeError(f"missing source or define list in {recipe}")
-    flags = [*toolchain.common, *(f"-D{word}" for word in words("defines"))]
+    flags = [*toolchain.common, "-x", "c", "-std=gnu11", *(f"-D{word}" for word in defines)]
     for item in words("include_dirs"):
         flags += ["-I", root / item.removeprefix("*/")]
-    windows = settings.split("windows = {", 1)[1] if toolchain.target == "windows" else ""
-    build = toolchain.stage / name
+    windows = toolchain.target == "windows"
+    build = toolchain.stage / "argon2"
     build.mkdir()
     flags += [f"-ffile-prefix-map={root}=."]
-    cpp = [*toolchain.cpp, *words("cxxflags"), *words("cxxflags", windows)]
-    c = words("cflags", windows)
-    if windows and name == "argon2":
+    if windows:
         # Under _MSC_VER the reference header defaults to dllexport.
         # Use its Clang visibility annotations for this private archive.
-        c.append("-DA2_VISCTL")
-    if "-DOPENSSL_NO_ASM" in c:
-        files = [source for source in files if source.suffix != ".S"]
+        flags += [*words("cflags", settings.split("windows = {", 1)[1]), "-DA2_VISCTL"]
 
     objects = []
     for index, source in enumerate(files):
         obj = build / f"{index}.o"
-        if source.suffix == ".S":
-            options = ["-x", "assembler-with-cpp", "-Wno-unused-command-line-argument", *c]
-        elif source.suffix == ".c":
-            options = ["-x", "c", "-std=gnu11", *c]
-        else:
-            options = cpp
-        tasks[obj] = toolchain.run, *flags, *options, "-c", source, "-o", obj
+        tasks[obj] = toolchain.run, *flags, "-c", source, "-o", obj
         order.add(obj)
         objects.append(obj)
 
-    archive = build / f"lib{name}.a"
+    archive = build / "libargon2.a"
     ar = toolchain.cxx.with_name("llvm-ar.exe" if windows else "llvm-ar")
 
     def pack():
-        # Short names avoid Windows' command-line size limit.
         subprocess.run([ar, "rcs", archive, *(obj.name for obj in objects)],
                        cwd=build, env=toolchain.environment, check=True)
 
-    tasks[name] = (pack,)
-    order.add(name, *objects)
+    tasks["argon2"] = (pack,)
+    order.add("argon2", *objects)
     return archive

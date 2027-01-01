@@ -32,6 +32,42 @@ typedef struct nx_key_view {
 typedef struct nx_block_key nx_block_key;
 typedef struct nx_hmac_sha1 nx_hmac_sha1;
 typedef struct nx_mlkem nx_mlkem;
+typedef struct nx_signing_key nx_signing_key;
+
+#define NX_SIGNING_ABI 1u
+#define NX_KEY_ED25519 1u
+#define NX_KEY_P256 2u
+#define NX_KEY_RSA 3u
+#define NX_RSA_MAX_BYTES 1024u
+
+/* Unsigned big-endian integers. iqmp is the inverse of q modulo p. */
+typedef struct nx_rsa_parts {
+    nx_key_view n, e, d, p, q, iqmp;
+} nx_rsa_parts;
+
+/* Imports copy the key and borrow no input past the call. A key may sign
+   concurrently on multiple workers. Destroy it once after the last user.
+   Output buffers must be empty and disjoint from all other inputs/outputs.
+   Failed operations leave their lengths unchanged. */
+typedef struct nx_signing_v1 {
+    uint32_t version, size;
+    nx_signing_key *(*from_pem)(nx_key_view pem, nx_key_view passphrase);
+    /* A 32-byte Ed25519 seed or a 32-byte big-endian P-256 scalar. */
+    nx_signing_key *(*from_raw)(uint32_t kind, nx_key_view secret);
+    /* RSA keys must have a 2048..8192 bit modulus. */
+    nx_signing_key *(*from_rsa)(const nx_rsa_parts *parts);
+    void (*destroy)(nx_signing_key *key);
+    /* Returns NX_KEY_* or -1. Ed25519 is raw (32 bytes), P-256 is an
+       uncompressed point (65 bytes). RSA uses the unsigned big-endian
+       modulus and exponent. The exponent is empty for other key types. */
+    int (*public_key)(const nx_signing_key *key, nx_buffer *data, nx_buffer *exponent);
+    /* Supply the original message. Ed25519 takes hash 0. P-256 takes
+       NX_SHA256 and uses a 64-byte IEEE P1363 signature (r || s). RSA
+       uses PKCS#1 v1.5 with NX_SHA256 or NX_SHA512. Zero means success. */
+    int (*sign)(const nx_signing_key *key, uint32_t hash, nx_key_view message, nx_buffer *signature);
+    int (*verify)(uint32_t kind, uint32_t hash, nx_key_view data, nx_key_view exponent,
+                  nx_key_view message, nx_key_view signature);
+} nx_signing_v1;
 
 /* Shared by all workers. Views are borrowed for one call. NULL is valid for
    an empty slice. Unless specified, integer operations return zero on success
@@ -118,6 +154,12 @@ typedef struct nx_key_services_v1 {
                          nx_key_view aad, uint8_t *output, uint8_t tag[16]);
     int (*open_detached)(const nx_aead *key, nx_key_view nonce, nx_key_view data,
                          nx_key_view aad, uint8_t *output, const uint8_t tag[16]);
+    /* IETF ChaCha20. Output is data.size bytes, in place or disjoint.
+       Keep the nonce and key disjoint from output. Never reuse a block
+       under the same key and nonce. The counter must not wrap. */
+    int (*chacha20)(const uint8_t key[32], const uint8_t nonce[12], uint32_t counter,
+                    nx_key_view data, uint8_t *output);
+    const nx_signing_v1 *signing;
 } nx_key_services_v1;
 
 NX_SDK_INLINE int nx_key_services_base_valid(const nx_key_services_v1 *s) {
@@ -147,6 +189,22 @@ NX_SDK_INLINE int nx_key_services_has_detached(const nx_key_services_v1 *s) {
     return nx_key_services_valid(s) &&
         s->size >= offsetof(nx_key_services_v1, open_detached) + sizeof(s->open_detached) &&
         s->seal_detached && s->open_detached;
+}
+
+NX_SDK_INLINE int nx_key_services_has_chacha20(const nx_key_services_v1 *s) {
+    return nx_key_services_valid(s) &&
+        s->size >= offsetof(nx_key_services_v1, chacha20) + sizeof(s->chacha20) && s->chacha20;
+}
+
+NX_SDK_INLINE const nx_signing_v1 *nx_key_signing(const nx_key_services_v1 *s) {
+    const nx_signing_v1 *p;
+    if (!nx_key_services_valid(s) ||
+        s->size < offsetof(nx_key_services_v1, signing) + sizeof(s->signing)) return NULL;
+    p = s->signing;
+    return p && p->version == NX_SIGNING_ABI &&
+        p->size >= offsetof(nx_signing_v1, verify) + sizeof(p->verify) &&
+        p->from_pem && p->from_raw && p->from_rsa && p->destroy &&
+        p->public_key && p->sign && p->verify ? p : NULL;
 }
 
 NX_SDK_INLINE const nx_key_services_v1 *nx_host_keys(const nx_host_v1 *host) {

@@ -20,7 +20,7 @@
 | [glaze-kdl](../../3rdparty/mcpp-index/pkgs/g/glaze-kdl.lua) | `glaze` 模块提供 KDL 2.0 和 BEVE 读写，关闭 `GLZ_REFLECTION26`。`config` 和 `policy` 负责配置校验和[规则集转换](../configuration/rule-sets.md)。 |
 | [proxy](../../3rdparty/mcpp-index/pkgs/p/proxy.lua) | 使用上游的 `proxy.v4` 模块构建 `functional` 和转发层的多态接口，区分持有值与借用对象的生命周期。 |
 | [capy](../../3rdparty/mcpp-index/pkgs/c/capy.lua)、[corosio](../../3rdparty/mcpp-index/pkgs/c/corosio.lua)、[liburing](../../3rdparty/mcpp-index/pkgs/l/liburing.lua) | 协程、取消、异步唤醒和套接字。Linux 支持 `io_uring` 和 `epoll`，Darwin 用 `kqueue`，Windows 用 IOCP。`liburing` 仅在 Linux 静态编译。 |
-| [boringssl-crypto](../../3rdparty/mcpp-index/pkgs/b/boringssl-crypto.lua) | 宿主通过 `boringssl` 模块使用 `libcrypto` 原语。SSH 插件按相同配方单独静态链接 `libcrypto`。密钥和第三方库对象在创建它们的模块中释放。 |
+| [boringssl-crypto](../../3rdparty/mcpp-index/pkgs/b/boringssl-crypto.lua) | 宿主通过 `boringssl` 模块使用 `libcrypto` 原语。SSH 插件通过宿主的 `nx_key_services_v1` 复用这些原语。密钥和第三方库对象在创建它们的模块中释放。 |
 | [blake3](../../3rdparty/mcpp-index/pkgs/b/blake3.lua)、[argon2](../../3rdparty/mcpp-index/pkgs/a/argon2.lua) | BLAKE3 使用上游 C 实现，在 x86-64 编入 SSE2 后端，在 ARM64 编入 NEON 后端，用于宿主密钥服务和状态完整性校验。Snell 插件使用带符号前缀的 Argon2 进行口令派生。 |
 | [zlib](../../3rdparty/mcpp-index/pkgs/z/zlib.lua)、[brotli](../../3rdparty/mcpp-index/pkgs/b/brotli.lua)、[zstd](../../3rdparty/mcpp-index/pkgs/z/zstd.lua) | 静态压缩库，供证书压缩等功能使用。 |
 | [beman-inplace-vector](../../3rdparty/mcpp-index/pkgs/b/beman-inplace-vector.lua) | 提供 `containers::inplace_vector` 所用的固定容量容器。Tailscale 插件单独声明同一份头文件依赖。 |

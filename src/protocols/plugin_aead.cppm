@@ -17,6 +17,11 @@ export namespace relay::plugin::key_detail {
 
     auto valid(nx_key_view view) noexcept -> bool { return valid(view.data, view.size); }
 
+    auto disjoint(Byte const* out, Size length, nx_key_view input) noexcept -> bool {
+        auto dst = reinterpret_cast<std::uintptr_t>(out), src = reinterpret_cast<std::uintptr_t>(input.data);
+        return !input.size || (valid(input) && (dst < src ? src - dst >= length : dst - src >= input.size));
+    }
+
     auto bytes(nx_key_view view) noexcept -> std::span<Byte const> { return {view.data, view.size}; }
 
     // Opaque handles are created, used and destroyed only by this module.

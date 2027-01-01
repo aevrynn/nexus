@@ -94,7 +94,7 @@ namespace ssh {
             if (passphrase && !pem) return std::unexpected("private-key-passphrase-file");
             if (!pem && auth.password.empty()) return std::unexpected("password-file");
             if (pem) {
-                auto key = PrivateKey::parse(*pem, passphrase.value_or(std::string_view{}));
+                auto key = PrivateKey::parse(*config.host.keys, *pem, passphrase.value_or(std::string_view{}));
                 if (!key) return std::unexpected("private-key-file");
                 auth.private_key.emplace(std::move(*key));
             }
@@ -102,9 +102,10 @@ namespace ssh {
         }
 
         auto prepare(nx_host_v1 const* host, std::uint32_t role, nx_options_v1 const* options,
-                     nx_multiplex_policy* policy) noexcept -> void* {
-            if (role != NX_OUTBOUND || !nx_host_keys(host) || !host->monotonic_ms ||
-                !nx_options_valid(options) || !policy) return nullptr;
+                     nx_multiplex_policy* policy) noexcept -> void* try {
+            auto* keys = nx_host_keys(host);
+            if (role != NX_OUTBOUND || !nx_key_services_has_chacha20(keys) || !nx_key_signing(keys) ||
+                !host->monotonic_ms || !nx_options_valid(options) || !policy) return nullptr;
             auto config = std::make_unique<Configuration>(*host);
             *policy = {.max_streams = max_channels, .idle_timeout_ms = 120000, .check_interval_ms = 30000,
                        .open_timeout_ms = 3600000, .write_timeout_ms = 300000, .channel_timeout_ms = 300000};
@@ -115,11 +116,7 @@ namespace ssh {
                 return nullptr;
             }
             return config.release();
-        }
-
-        struct Worker {
-            Configuration const& config;
-        };
+        } catch (...) { return nullptr; }
 
         auto session(void* ptr) noexcept -> Session& { return *static_cast<Session*>(ptr); }
 
@@ -128,31 +125,39 @@ namespace ssh {
             .requirements = NX_MULTIPLEX_SERIAL_DIAL,
             .prepare = prepare,
             .worker = [](void const* profile) noexcept -> void* {
-                return new Worker{*static_cast<Configuration const*>(profile)};
+                return new (std::nothrow) Worker(*static_cast<Configuration const*>(profile));
             },
             .destroy_worker = [](void* worker) noexcept { delete static_cast<Worker*>(worker); },
-            .create = [](void* worker) noexcept -> void* { return new Session(static_cast<Worker*>(worker)->config); },
+            .create = [](void* worker) noexcept -> void* {
+                try { return new Session(*static_cast<Worker*>(worker)); }
+                catch (...) { return nullptr; }
+            },
             .destroy = [](void* state) noexcept { delete static_cast<Session*>(state); },
             .poll = [](void* state, std::uint64_t now, nx_multiplex_state* out) noexcept {
-                return session(state).poll(now, *out);
+                try { return session(state).poll(now, *out); }
+                catch (...) { return -1; }
             },
             .feed = [](void* state, Byte* data, std::size_t size, std::size_t* used) noexcept {
-                return session(state).feed({data, size}, *used);
+                try { return session(state).feed({data, size}, *used); }
+                catch (...) { return -1; }
             },
             .commit = [](void* state) noexcept { return session(state).commit(); },
             .open = [](void* state, nx_destination const* destination, std::uint64_t deadline,
                        std::uint64_t* id, std::uint64_t* ticket) noexcept {
-                return session(state).open(*destination, deadline, *id, *ticket);
+                try { return session(state).open(*destination, deadline, *id, *ticket); }
+                catch (...) { return session(state).fail(); }
             },
             .read = [](void* state, std::uint64_t id, Byte* data, std::size_t size, std::size_t* count) noexcept {
                 return session(state).read(id, {data, size}, *count);
             },
             .write = [](void* state, std::uint64_t id, Byte const* data, std::size_t size,
                         std::size_t* used, std::uint64_t* ticket) noexcept {
-                return session(state).write(id, {data, size}, *used, *ticket);
+                try { return session(state).write(id, {data, size}, *used, *ticket); }
+                catch (...) { return session(state).fail(); }
             },
             .finish = [](void* state, std::uint64_t id, std::uint64_t* ticket) noexcept {
-                return session(state).finish(id, *ticket);
+                try { return session(state).finish(id, *ticket); }
+                catch (...) { return session(state).fail(); }
             },
             .cancel = [](void* state, std::uint64_t id) noexcept { session(state).release(id); },
             .release = [](void* state, std::uint64_t id) noexcept { session(state).release(id); },

@@ -1,6 +1,5 @@
 module;
-#include <openssl/curve25519.h>
-#include <openssl/rand.h>
+#include <nexus/protocol_keyed.h>
 export module plugin.ssh.kex;
 import std;
 import plugin.ssh.wire;
@@ -11,9 +10,9 @@ export namespace ssh {
     inline constexpr std::string_view default_ciphers =
         "chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com";
 
-    [[nodiscard]] inline auto client_banner() -> std::string {
+    [[nodiscard]] inline auto client_banner(Services const& services) -> std::string {
         std::array<Byte, 2> random{};
-        if (!RAND_bytes(random.data(), random.size())) return "SSH-2.0-OpenSSH_9.6";
+        if (services.host->secure_random(random.data(), random.size())) return "SSH-2.0-OpenSSH_9.6";
         std::string banner{"SSH-2.0-OpenSSH_"};
         banner.push_back(static_cast<char>('8' + (random[0] & 1)));
         banner.push_back('.');
@@ -29,6 +28,7 @@ export namespace ssh {
             "ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-512,rsa-sha2-256";
         static constexpr std::string_view macs = "hmac-sha2-256,hmac-sha2-512";
 
+        Services const& services_;
         Buffer local_, remote_;
         std::string_view host_algorithm_;
         std::array<Byte, 32> private_key_{}, public_key_{};
@@ -48,8 +48,8 @@ export namespace ssh {
 
         // RFC 4253 section 7.2. A direction needs at most two SHA-256
         // outputs. Keep the shared secret and every expansion on the stack.
-        static auto derive(Bytes secret, Fingerprint const& hash, Fingerprint const& session,
-                           char letter, std::span<Byte> output) noexcept -> void {
+        static auto derive(Services const& services, Bytes secret, Fingerprint const& hash,
+                           Fingerprint const& session, char letter, std::span<Byte> output) noexcept -> bool {
             std::array<Byte, 4 + 33 + 32 + 33> data;
             Wipe wipe{data};
             while (!secret.empty() && secret.front() == 0) secret = secret.subspan(1);
@@ -62,18 +62,20 @@ export namespace ssh {
             auto offset = 4 + count + hash.size();
             data[offset] = static_cast<Byte>(letter);
             std::ranges::copy(session, data.begin() + offset + 1);
-            auto digest = sha256(std::span(data).first(offset + 33));
+            Fingerprint digest;
             Wipe wipe_digest{digest};
+            if (!sha256(services, std::span(data).first(offset + 33), digest)) return false;
             std::copy_n(digest.begin(), std::min(output.size(), digest.size()), output.begin());
             if (output.size() == 64) {
                 std::ranges::copy(digest, data.begin() + offset);
-                digest = sha256(std::span(data).first(offset + digest.size()));
+                if (!sha256(services, std::span(data).first(offset + digest.size()), digest)) return false;
                 std::ranges::copy(digest, output.begin() + 32);
             }
+            return true;
         }
 
     public:
-        KeyExchange() = default;
+        explicit KeyExchange(Services const& services) noexcept : services_(services) {}
         KeyExchange(KeyExchange const&) = delete;
         auto operator=(KeyExchange const&) -> KeyExchange& = delete;
         ~KeyExchange() { cleanse(private_key_); }
@@ -81,7 +83,7 @@ export namespace ssh {
         [[nodiscard]] auto offer(this KeyExchange& self, std::string_view ciphers, bool initial)
             -> std::optional<Bytes> {
             std::array<Byte, 16> cookie{};
-            if (!RAND_bytes(cookie.data(), cookie.size())) return {};
+            if (self.services_.host->secure_random(cookie.data(), cookie.size())) return {};
             Writer body(256 + ciphers.size() * 2);
             body.message(Message::kexinit).raw(cookie).string(initial ? strict_client : kex).string(host_keys)
                 .string(ciphers).string(ciphers).string(macs).string(macs).string("none").string("none")
@@ -120,8 +122,9 @@ export namespace ssh {
             return type >= 30 && type <= 49 && std::exchange(self.skip_guess_, false);
         }
 
-        [[nodiscard]] auto ephemeral(this KeyExchange& self) -> Buffer {
-            X25519_keypair(self.public_key_.data(), self.private_key_.data());
+        [[nodiscard]] auto ephemeral(this KeyExchange& self) -> std::optional<Buffer> {
+            if (self.services_.host->secure_random(self.private_key_.data(), self.private_key_.size()) ||
+                self.services_.x25519_public(self.private_key_.data(), self.public_key_.data())) return {};
             Writer body(37);
             body.message(Message::ecdh_init).string(self.public_key_);
             return std::move(body.buf);
@@ -136,24 +139,24 @@ export namespace ssh {
                 signature->empty() || !reader.empty()) return false;
             Fingerprint secret;
             Wipe wipe{secret};
-            if (!X25519(secret.data(), self.private_key_.data(), peer->data())) return false;
+            auto const& services = self.services_;
+            if (services.x25519(self.private_key_.data(), peer->data(), secret.data())) return false;
             cleanse(self.private_key_);
             Writer transcript(client.size() + server.size() + self.local_.size() + self.remote_.size() +
                               key->size() + 7 * 4 + 2 * 32 + 37);
             transcript.string(client).string(server).string(self.local_).string(self.remote_)
                       .string(*key).string(self.public_key_).string(*peer).mpint(secret);
-            auto hash = sha256(transcript.buf);
-            cleanse(transcript.buf);
-            if (!verify_host_key(*key, pins, hash, *signature, self.host_algorithm_)) return false;
+            Fingerprint hash;
+            auto hashed = sha256(services, transcript.buf, hash);
+            services.host->crypto->cleanse(transcript.buf.data(), transcript.buf.size());
+            if (!hashed || !verify_host_key(services, *key, pins, hash, *signature, self.host_algorithm_)) return false;
             if (initial) session = hash;
             auto direction = [&](DirectionKeys& keys, char iv, char base) {
-                if (keys.cipher != CipherKind::chacha20_poly1305)
-                    derive(secret, hash, session, iv, keys.iv);
-                derive(secret, hash, session, base, std::span(keys.key).first(keys.key_bytes()));
+                if (keys.cipher != CipherKind::chacha20_poly1305 &&
+                    !derive(services, secret, hash, session, iv, keys.iv)) return false;
+                return derive(services, secret, hash, session, base, std::span(keys.key).first(keys.key_bytes()));
             };
-            direction(self.tx_, 'A', 'C');
-            direction(self.rx_, 'B', 'D');
-            return true;
+            return direction(self.tx_, 'A', 'C') && direction(self.rx_, 'B', 'D');
         }
 
         [[nodiscard]] auto install_tx(this KeyExchange& self, PacketCipher& tx, bool reset) -> bool {

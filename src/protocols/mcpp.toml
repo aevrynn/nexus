@@ -19,8 +19,11 @@ capy-corosio = { path = "../../3rdparty/mcpp-corosio" }
 [features]
 # build.mcpp adds only the selected static plugins. Dynamic hosts compile the
 # registry and the shared services without opening any plugin source directory.
-protocol-modules = []
+protocol-modules = ["plugin-signing"]
 plugin-keys = { implies = ["net-core/blake3"], sources = ["plugin_aead.cppm", "plugin_keys.cppm"] }
+# Dynamic hosts serve third-party signers. Static builds can omit PEM and
+# public-key import entirely when their selected plugins need no signer.
+plugin-signing = { implies = ["plugin-keys"], sources = ["plugin_signing.cppm"] }
 packet-stream-socket = { implies = ["net-core/unified-datagram"], sources = ["../net/socket/packet_stream_socket.cppm"] }
 stream-datagrams = { implies = ["net-core/stream-datagram-base"], sources = ["../net/socket/stream_datagram_route.cppm", "../net/socket/stream_datagrams.cppm"] }
 ntp = { sources = ["service/ntp/sntp.cppm", "service/ntp/sntp.cpp", "service/ntp/sntp_posix.cpp", "service/ntp/sntp_windows.cpp"] }
@@ -33,7 +36,7 @@ vless-client = []
 vless = ["vless-client"]
 snell = []
 anytls = []
-ssh = []
+ssh = ["plugin-signing"]
 wireguard = []
 tailscale = []
 tailscale-policy = ["tailscale"]
@@ -70,9 +73,6 @@ crypto = { path = "../base/crypto" }
 # Resolve the same pinned source tree in either mode. Only the image owning
 # Snell compiles these units, via build.mcpp or build-protocol-modules.py.
 argon2 = { version = "=20190702", embed = true, exclude = ["*/src/*.c", "*/src/blake2/*.c"] }
-
-[feature-deps.ssh]
-crypto = { path = "../base/crypto" }
 
 [build]
 include_dirs = ["../../include"]

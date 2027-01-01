@@ -2,8 +2,13 @@ module;
 #include <nexus/protocol_keyed.h>
 export module plugin.openvpn.bytes;
 import std;
+import plugin.sdk.bytes;
 
 export namespace ovpn {
+    using nexus::bytes::cleanse;
+    using nexus::bytes::Wipe;
+    using nexus::bytes::decode_base64_pem;
+    using nexus::bytes::encode_base64;
     using Bytes = std::vector<std::uint8_t>;
     using Packet = std::span<std::uint8_t const>;
     using Services = nx_key_services_v1;
@@ -25,21 +30,9 @@ export namespace ovpn {
         return {reinterpret_cast<char const*>(p.data()), p.size()};
     }
 
-    // Secrets in value types can outlive a worker. Keep their destructors
-    // independent of any borrowed service table, including failed setup.
-    inline auto cleanse(std::span<std::uint8_t> value) noexcept -> void {
-        volatile std::uint8_t* p = value.data();
-        for (auto n = value.size(); n; --n) *p++ = 0;
-    }
-
     inline auto cleanse(std::string& value) noexcept -> void {
         cleanse({reinterpret_cast<std::uint8_t*>(value.data()), value.size()});
     }
-
-    struct Wipe {
-        std::span<std::uint8_t> data;
-        ~Wipe() { cleanse(data); }
-    };
 
     [[nodiscard]] inline auto random(Services const& api, std::span<std::uint8_t> target) noexcept -> bool {
         return api.host->secure_random(target.data(), target.size()) == 0;
@@ -107,57 +100,6 @@ export namespace ovpn {
         for (std::size_t i = 0; i < raw.size(); ++i) {
             result[2*i] = digits[raw[i] >> 4];
             result[2*i + 1] = digits[raw[i] & 15];
-        }
-        return result;
-    }
-
-    inline constexpr std::string_view alphabet =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-    [[nodiscard]] inline auto encode_base64(Packet input) -> std::string {
-        std::string result;
-        result.reserve(4 * ((input.size() + 2) / 3));
-        std::uint32_t value{};
-        unsigned bits{};
-        for (auto b : input) {
-            value = value << 8 | b;
-            bits += 8;
-            while (bits >= 6) {
-                bits -= 6;
-                result += alphabet[(value >> bits) & 63];
-            }
-        }
-        if (bits) result += alphabet[(value << (6 - bits)) & 63];
-        while (result.size() % 4) result += '=';
-        return result;
-    }
-
-    [[nodiscard]] inline auto decode_base64_pem(std::string_view input) -> std::optional<Bytes> {
-        static constexpr auto table = [] {
-            std::array<std::uint8_t, 256> values{};
-            values.fill(255);
-            for (std::size_t i = 0; i < alphabet.size(); ++i)
-                values[static_cast<unsigned char>(alphabet[i])] = static_cast<std::uint8_t>(i);
-            return values;
-        }();
-        Bytes result;
-        result.reserve(input.size() / 4 * 3 + 2);
-        std::uint32_t value{};
-        unsigned bits{}, padding{};
-        for (unsigned char c : input) {
-            if (c == ' ' || c == '\r' || c == '\n' || c == '\t') continue;
-            if (c == '=' && padding < 2) { ++padding; continue; }
-            if (padding || table[c] == 255) { cleanse(result); return std::nullopt; }
-            value = (value << 6) | table[c];
-            bits += 6;
-            if (bits >= 8) {
-                bits -= 8;
-                result.push_back(static_cast<std::uint8_t>(value >> bits));
-            }
-        }
-        if (bits == 6 || (padding && padding * 2 != bits) || (value & ((1u << bits) - 1))) {
-            cleanse(result);
-            return std::nullopt;
         }
         return result;
     }

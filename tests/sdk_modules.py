@@ -129,7 +129,7 @@ def build_isolated(tmp, include):
     if any(out.iterdir()):
         raise AssertionError("a failed build published an image")
     for dep in sorted(dependencies):
-        if dep in ("argon2", "boringssl-crypto"):
+        if dep == "argon2":
             recipe = Path("3rdparty/mcpp-index/pkgs") / dep[0] / (dep + ".lua")
             copy(ROOT / recipe, root / recipe)
         args.extend(["--dependency", f"{dep}={dependency_root(dep, 'linux')}"])

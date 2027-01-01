@@ -1,6 +1,14 @@
 #pragma once
 
 namespace ssh_test {
+    inline auto services() -> ssh::Services const& { return *relay::plugin::host_services()->keys; }
+
+    inline auto sha256(ssh::Bytes input) -> ssh::Fingerprint {
+        ssh::Fingerprint result;
+        if (!ssh::sha256(services(), input, result)) throw std::runtime_error("SSH digest failed");
+        return result;
+    }
+
     inline auto ed25519_pem(std::uint8_t seed_byte) -> std::string {
         // Test-only Ed25519 keys from public RFC 8032 test vectors.
         static constexpr std::array<std::uint8_t, 32> tv1_seed{
@@ -36,7 +44,7 @@ namespace ssh_test {
     }
 
     inline auto key_from_vector(std::uint8_t number) -> ssh::PrivateKey {
-        auto key = ssh::PrivateKey::parse(ed25519_pem(number));
+        auto key = ssh::PrivateKey::parse(services(), ed25519_pem(number));
         if (!key) throw std::runtime_error(key.error());
         return std::move(*key);
     }
