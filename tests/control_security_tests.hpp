@@ -74,7 +74,7 @@ namespace control_r2_b2_detail {
         logging::Runtime logs;
         cli::DnsMessageRuntime dns_rt(logs);
         std::vector<cli::run_detail::Listener> listeners;
-        MockHealthRuntime udp_ok{true}, quic_ok{true};
+        MockHealthRuntime udp_ok{true};
         MockMasqueHealthRuntime masque_ok{true, {true}, {8443}};
         MockMasqueHealthRuntime masque_bad{true, {false}, {0}};
         MockTunHealthRuntime tun_ok{true, {true}};
@@ -85,22 +85,22 @@ namespace control_r2_b2_detail {
         masque_only.endpoints.push_back(cfg.endpoints[2]);
         std::optional<config::Config> opt_masque = masque_only;
         auto comp_ok = cli::run_detail::build_runtime_components(
-            listeners, opt_masque, dns_rt, udp_ok, quic_ok, masque_ok, tun_ok);
+            listeners, opt_masque, dns_rt, udp_ok, masque_ok, tun_ok);
         require(comp_ok.endpoints.state == "running" && comp_ok.endpoints.healthy && comp_ok.endpoints.count == 2);
 
         auto comp_msrv_bad = cli::run_detail::build_runtime_components(
-            listeners, opt_masque, dns_rt, udp_ok, quic_ok, masque_bad, tun_ok);
+            listeners, opt_masque, dns_rt, udp_ok, masque_bad, tun_ok);
         require(comp_msrv_bad.endpoints.state == "degraded" && !comp_msrv_bad.endpoints.healthy &&
                comp_msrv_bad.endpoints.detail == "masque-server-failed");
 
         auto comp_mtun_bad = cli::run_detail::build_runtime_components(
-            listeners, opt_masque, dns_rt, udp_ok, quic_ok, masque_ok, tun_bad);
+            listeners, opt_masque, dns_rt, udp_ok, masque_ok, tun_bad);
         require(comp_mtun_bad.endpoints.state == "degraded" && !comp_mtun_bad.endpoints.healthy &&
                comp_mtun_bad.endpoints.detail == "masque-tun-failed");
 
         std::optional<config::Config> opt_all = cfg;
         auto comp_ts_stopped = cli::run_detail::build_runtime_components(
-            listeners, opt_all, dns_rt, udp_ok, quic_ok, masque_ok, tun_ok);
+            listeners, opt_all, dns_rt, udp_ok, masque_ok, tun_ok);
         require(comp_ts_stopped.endpoints.state == "degraded" && !comp_ts_stopped.endpoints.healthy &&
                comp_ts_stopped.endpoints.detail == "tailscale-stopped");
         logs.shutdown();

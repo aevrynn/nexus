@@ -38,7 +38,7 @@
 
 ### MASQUE 服务端的迁移
 
-现有 MASQUE 插件已接收 HTTP/3 请求头与数据报，维护 Capsule、CONNECT-UDP 会话和 CONNECT-IP 流。剩余的专用接线集中在 `cli.masque_enabled::Runtime`。它加载凭据，组装 H3 监听，为 CONNECT-IP 创建用户态或系统端口，并管理 worker、探测和排空。宿主将这部分分别并入通用 QUIC 应用监听和 IP 端口驱动。两类 MASQUE 入站都由清单选择插件角色，可共享同一个宿主监听实现。[插件描述符](../../plugins/vpn/masque/plugin.cppm) · [现有监听装配](../../src/app/runtime/masque/masque_cli.cpp) · [IP 端口实现](../../src/app/runtime/masque/masque_ip_server_userspace.cpp)
+MASQUE 插件接收 HTTP/3 请求头和数据报，维护 Capsule、CONNECT-UDP 会话及 CONNECT-IP 流。宿主的 QUIC 监听入口为所有 QUIC 应用准备结构化角色、TLS 凭据及监听工作线程。HTTP/3 数据报载体将选定的固定 UDP 流与 IP 链路交给共享的转发和设备能力。[插件描述符](../../plugins/vpn/masque/plugin.cppm) · [QUIC 监听](../../src/app/runtime/listeners/quic_application_cli.cpp) · [IP 附着](../../src/app/runtime/listeners/http3_listener_ip_userspace.cpp)
 
 | 首个接入场景 | 宿主提供 | 插件负责 |
 | --- | --- | --- |

@@ -89,8 +89,8 @@ export namespace cli::run_detail {
         for (auto const& listener : listeners) {
             if (!listener.unix_path.empty()) { std::cout << "Fixed TCP listening on " << listener.unix_path << '\n'; continue; }
             if (listener.tun) { std::cout << "TUN listening on " << listener.host << '\n'; continue; }
-            std::cout << (listener.masque ? "MASQUE" : (listener.quic_app || listener.inbound == relay::Inbound::plugin) ? listener.plugin_label : listener.inbound == relay::Inbound::fixed_tcp ? "Fixed TCP" : listener.inbound == relay::Inbound::http ? "HTTP" : listener.inbound == relay::Inbound::mixed ? "Mixed" : listener.inbound == relay::Inbound::admission ? "TLS stream" : listener.inbound == relay::Inbound::redirect ? "Redirect TCP" : listener.inbound == relay::Inbound::tproxy ? "TPROXY TCP" : "SOCKS5")
-                      << " listening on " << ((listener.quic_app || listener.masque || listener.address) ? (listener.ipv6 ? "[" + listener.host + "]:" : listener.host + ":") : (listener.ipv6 ? "[::1]:" : "127.0.0.1:")) << listener.port << '\n';
+            std::cout << ((listener.quic_app || listener.inbound == relay::Inbound::plugin) ? listener.plugin_label : listener.inbound == relay::Inbound::fixed_tcp ? "Fixed TCP" : listener.inbound == relay::Inbound::http ? "HTTP" : listener.inbound == relay::Inbound::mixed ? "Mixed" : listener.inbound == relay::Inbound::admission ? "TLS stream" : listener.inbound == relay::Inbound::redirect ? "Redirect TCP" : listener.inbound == relay::Inbound::tproxy ? "TPROXY TCP" : "SOCKS5")
+                      << " listening on " << ((listener.quic_app || listener.address) ? (listener.ipv6 ? "[" + listener.host + "]:" : listener.host + ":") : (listener.ipv6 ? "[::1]:" : "127.0.0.1:")) << listener.port << '\n';
         }
         std::cout.flush();
     }
@@ -432,13 +432,12 @@ export namespace cli::run_detail {
 
     inline auto report_exit(logging::Runtime& logs, bool failed, bool udp_failed, std::uint64_t generation,
                             std::vector<Listener> const& listeners,
-                            auto& masque, auto& quic_app, auto& tun) -> int {
+                            auto& quic_app, auto& tun) -> int {
         using logging::Domain;
         if (!failed) {
             logs.emit(logging::Level::info, Domain::core, 105, {.generation = generation}, "proxy stopped");
             return 0;
         }
-        if (auto error = masque.failure()) return log_failure(logs, Domain::quic, "MASQUE listener failed", *error);
         if (auto error = quic_app.failure()) return log_failure(logs, Domain::quic, "QUIC listener failed", *error);
         if (auto error = tun.failure()) return log_failure(logs, Domain::tun, "TUN listener failed", *error);
         if (udp_failed) {

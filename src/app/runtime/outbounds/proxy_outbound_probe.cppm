@@ -176,16 +176,14 @@ export namespace cli::run_detail {
         });
     }
 
-    template<class Listeners, class TunRuntime, class QuicRuntime, class MasqueRuntime>
-    inline auto queue_probe_on_listeners(Listeners const& listeners, TunRuntime& tun, QuicRuntime& quic_app,
-        MasqueRuntime& masque, std::shared_ptr<relay::OutboundProbe> probe) -> bool {
+    template<class Listeners, class TunRuntime, class QuicRuntime>
+    inline auto queue_probe_on_listeners(Listeners const& listeners, TunRuntime& tun, QuicRuntime& quic_app, std::shared_ptr<relay::OutboundProbe> probe) -> bool {
         for (std::size_t i = 0; i < listeners.size(); ++i) {
             auto const& l = listeners[i];
             if (l.tun && !l.routed_tun) continue;
             bool ok = false;
             if (l.routed_tun) ok = tun.queue_outbound_probe(i, probe);
             else if (l.quic_app) ok = quic_app.queue_outbound_probe(i, probe);
-            else if (l.masque) ok = masque.queue_outbound_probe(i, probe);
             else if (l.server) ok = l.server->queue_outbound_probe(probe);
             if (ok) return true;
         }

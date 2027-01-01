@@ -12,8 +12,7 @@ import relay.http3_datagrams.client;
 import relay;
 import tls.fingerprint;
 import tls.server_credential;
-import cli.masque_enabled;
-import cli.masque_ip_server;
+import cli.quic_application;
 import cli.outbounds;
 import cli.proxy_control_operations;
 import cli.proxy_services;
@@ -162,7 +161,7 @@ namespace {
         require(ok.has_value(), ok ? "" : ok.error());
 
         // 3. MASQUE server endpoint validation: versions without 3 rejected; disjoint advertise/allow rejected.
-        cli::masque_enabled::Runtime rt(false);
+        cli::quic_application::Runtime rt;
         config::Http3ServerEndpoint bad_srv{};
         bad_srv.listen_host = "127.0.0.1";
         bad_srv.listen_address = {127, 0, 0, 1};
@@ -275,14 +274,14 @@ advertise-routes "10.99.0.0/24"
         // Start masque-server endpoint on ephemeral port 0 using the dynamic certificate-provider!
         auto srv_ep = std::get<config::Http3ServerEndpoint>(parsed->endpoints[1].config);
         srv_ep.listen_port = 0; // bind ephemeral port for loopback test
-        auto hooks = std::make_shared<cli::masque_enabled::MasqueUserspacePortHooks>();
+        auto hooks = std::make_shared<cli::quic_application::Http3UserspacePortHooks>();
 
         // B-H2: pass a shared_ptr<relay::Server> accounting owner and drop caller's reference BEFORE running live sessions!
         auto acct_srv_exp = relay::Server::create_routing_only();
         require(acct_srv_exp.has_value(), "create accounting server for B-H2");
         std::shared_ptr<relay::Server> acct_srv(std::move(*acct_srv_exp));
 
-        cli::masque_enabled::Runtime server_rt(false);
+        cli::quic_application::Runtime server_rt;
         auto idx = server_rt.configure_endpoint("ms-srv", srv_ep, nullptr, nullptr, hooks);
         require(idx.has_value(), idx ? "" : idx.error());
         auto ports = server_rt.start_endpoints(acct_srv, 1);
@@ -296,7 +295,7 @@ advertise-routes "10.99.0.0/24"
             auto multi_srv_exp = relay::Server::create_routing_only();
             require(multi_srv_exp.has_value(), "create multi accounting server");
             std::shared_ptr<relay::Server> multi_srv(std::move(*multi_srv_exp));
-            cli::masque_enabled::Runtime multi_rt(false);
+            cli::quic_application::Runtime multi_rt;
             auto i1 = multi_rt.configure_endpoint("ms-a", srv_ep);
             auto i2 = multi_rt.configure_endpoint("ms-b", srv_ep);
             require(i1.has_value() && i2.has_value(), "configure two masque endpoints");

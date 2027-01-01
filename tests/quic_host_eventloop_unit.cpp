@@ -28,7 +28,7 @@ import crypto;
 import rules;
 import socks5;
 import relay;
-import cli.masque_enabled;
+import cli.quic_application;
 import tls.fingerprint;
 import tls.server_credential;
 
@@ -467,14 +467,14 @@ namespace {
                 [&] { host.stop(); }, [&] { return host.healthy() && !host.failure().has_value(); });
         }
         {
-            cli::masque_enabled::Runtime rt(io::should_use_uring()); rt.resize(1);
+            cli::quic_application::Runtime rt; rt.resize(1);
             config::InboundConfig entry{}; entry.listen_ipv6 = false; auto& m = entry.masque.emplace();
             m.listen_host = "127.0.0.1"; m.listen_address = {127, 0, 0, 1}; m.application = masque_test::inbound(fx.pass_file);
             m.certificate_file = fx.cert_file; m.private_key_file = fx.key_file;
             require(rt.configure(0, entry).has_value(), "masque configure");
             relay::Server accounting;
             verify_host_wakeups("masque-host", fast_srv, stall_srv,
-                [&] { return rt.start(0, accounting, 0, 1).has_value(); }, [&](auto p) { return rt.queue_outbound_probe(0, std::move(p)); },
+                [&] { return rt.start(0, accounting, 0, false, 1).has_value(); }, [&](auto p) { return rt.queue_outbound_probe(0, std::move(p)); },
                 [&] { rt.stop(); accounting.stop(); }, [&] { return rt.healthy(); });
         }
     }

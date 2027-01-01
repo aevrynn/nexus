@@ -1,5 +1,5 @@
 // Cross-platform CONNECT-IP system TUN server port backed by EndpointSystemTunDevice.
-module cli.masque_ip_server;
+module cli.http3_listener_ip;
 import std;
 import proxy.v5;
 import config;
@@ -8,7 +8,7 @@ import packet.endpoint_tun;
 import packet.tun_network_plan;
 import platform.ip_address;
 
-namespace cli::masque_enabled {
+namespace cli::quic_application {
     namespace {
         using namespace relay::http3_datagrams;
 

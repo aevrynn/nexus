@@ -169,14 +169,13 @@ export namespace cli::run_detail {
         return endpoint ? endpoint->shared_outbounds_handle() : relay::SharedOutboundsHandle{};
     }
 
-    template<class Listeners, class Udp, class QuicRuntime, class Masque, class Tun>
+    template<class Listeners, class Udp, class QuicRuntime, class Tun>
     auto build_runtime_components(
         Listeners const& listeners,
         std::optional<config::Config> const& running,
         DnsMessageRuntime const& dns_messages,
         Udp const& udp,
         QuicRuntime const& quic_app,
-        Masque const& masque,
         Tun const& tun,
         cli::IpListenerRuntime const* ip_listeners = nullptr,
         cli::EndpointSystemTunRuntime const* system_endpoints = nullptr, relay::Server const* endpoint = nullptr) -> control_api::RuntimeComponents {
@@ -185,15 +184,14 @@ export namespace cli::run_detail {
         bool ordinary_ok = true;
         for (auto const& l : listeners) {
             if (l.tun) { ++tun_count; continue; }
-            if (!l.quic_app && !l.masque && l.server && !l.server->healthy()) ordinary_ok = false;
+            if (!l.quic_app && l.server && !l.server->healthy()) ordinary_ok = false;
         }
-        bool listeners_ok = ordinary_ok && quic_app.healthy() && masque.healthy() && udp.healthy();
+        bool listeners_ok = ordinary_ok && quic_app.healthy() && udp.healthy();
         comp.listeners.count = listeners.size();
         comp.listeners.healthy = listeners_ok;
         comp.listeners.state = listeners.empty() ? "disabled" : (listeners_ok ? "running" : "degraded");
         if (!listeners_ok) {
             comp.listeners.detail = !quic_app.healthy() ? "quic-failed" :
-                !masque.healthy() ? "masque-failed" :
                 !udp.healthy() ? "udp-failed" : "listener-failed";
         }
         bool has_dns = running && running->dns.has_value();
@@ -211,7 +209,7 @@ export namespace cli::run_detail {
         comp.tun.state = tun_count == 0 ? "disabled" : (tun_ok ? "running" : "degraded");
         if (tun_count > 0 && !tun_ok) comp.tun.detail = "tun-failed";
 
-        auto ep_health = capture_endpoint_runtime_health(masque, tun, ip_listeners, system_endpoints,
+        auto ep_health = capture_endpoint_runtime_health(quic_app, tun, ip_listeners, system_endpoints,
             active_endpoint_table(listeners, dns_messages, endpoint));
         auto ep_rows = running ? build_endpoints_snapshot(*running, ep_health) : std::vector<control_api::EndpointStatusMetric>{};
         std::size_t const ep_count = ep_rows.size();
@@ -229,19 +227,18 @@ export namespace cli::run_detail {
         return comp;
     }
 
-    template<class Listeners, class Udp, class QuicRuntime, class Masque, class Tun>
+    template<class Listeners, class Udp, class QuicRuntime, class Tun>
     auto sync_runtime_health(
         Listeners const& listeners,
         std::optional<config::Config> const& running,
         DnsMessageRuntime const& dns_messages,
         Udp const& udp,
         QuicRuntime const& quic_app,
-        Masque const& masque,
         Tun const& tun,
         ControlOperations const& operations,
         cli::IpListenerRuntime const* ip_listeners = nullptr,
         cli::EndpointSystemTunRuntime const* system_endpoints = nullptr, relay::Server const* endpoint = nullptr) -> control_api::RuntimeComponents {
-        auto comp = build_runtime_components(listeners, running, dns_messages, udp, quic_app, masque, tun,
+        auto comp = build_runtime_components(listeners, running, dns_messages, udp, quic_app, tun,
             ip_listeners, system_endpoints, endpoint);
         auto rs = operations.reload_status();
         publish_runtime_health({

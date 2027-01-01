@@ -51,17 +51,17 @@ export namespace cli::run_detail {
 
     };
 
-    template<class Masque, class Tun>
-    inline auto capture_endpoint_runtime_health(Masque const& masque, Tun const& tun,
+    template<class QuicRuntime, class Tun>
+    inline auto capture_endpoint_runtime_health(QuicRuntime const& quic_app, Tun const& tun,
         cli::IpListenerRuntime const* ip_listeners = nullptr,
         cli::EndpointSystemTunRuntime const* system_endpoints = nullptr,
         relay::SharedOutboundsHandle outbounds = {}) -> EndpointRuntimeHealth {
-        EndpointRuntimeHealth h{.masque_runtime_healthy = masque.healthy(), .tun_runtime_healthy = tun.healthy(),
+        EndpointRuntimeHealth h{.masque_runtime_healthy = quic_app.healthy(), .tun_runtime_healthy = tun.healthy(),
                                 .ip_listeners = ip_listeners, .system_endpoints = system_endpoints, .outbounds = std::move(outbounds)};
-        for (std::size_t i = 0, n = masque.endpoint_count(); i < n; ++i) {
-            h.masque_server_healthy.push_back(masque.endpoint_healthy(i));
-            h.masque_server_ports.push_back(masque.endpoint_bound_port(i));
-            h.masque_server_devices.push_back(masque.endpoint_device_name(i));
+        for (std::size_t i = 0, n = quic_app.endpoint_count(); i < n; ++i) {
+            h.masque_server_healthy.push_back(quic_app.endpoint_healthy(i));
+            h.masque_server_ports.push_back(quic_app.endpoint_bound_port(i));
+            h.masque_server_devices.push_back(quic_app.endpoint_device_name(i));
         }
         for (std::size_t i = 0, n = tun.endpoint_count(); i < n; ++i) {
             h.masque_tun_healthy.push_back(tun.endpoint_healthy(i));

@@ -26,7 +26,7 @@ export namespace cli::run_detail {
         std::unique_ptr<relay::Server> server;
         std::uint16_t port;
         relay::Inbound inbound;
-        bool ipv6 = false, quic_app = false, masque = false, tun = false;
+        bool ipv6 = false, quic_app = false, tun = false;
         std::string host, unix_path;
         std::optional<std::array<std::uint8_t, 16>> address;
         bool routed_tun = false;
@@ -61,14 +61,16 @@ export namespace cli::run_detail {
         listener.host = entry.listen_host;
         listener.address = entry.listen_address;
         listener.unix_path = entry.unix_path;
-        listener.quic_app = entry.quic_app.has_value();
-        listener.masque = entry.masque.has_value();
+        listener.quic_app = entry.quic_app.has_value() || entry.masque.has_value();
         listener.tun = entry.tun.has_value();
         if (entry.quic_app) {
             listener.host = entry.quic_app->listen_host;
             listener.plugin_label = entry.quic_app->display_name();
         }
-        if (entry.masque) listener.host = entry.masque->listen_host;
+        if (entry.masque) {
+            listener.host = entry.masque->listen_host;
+            listener.plugin_label = entry.masque->application.protocol;
+        }
         if (entry.http && entry.http->has_tls) {
             listener.host = entry.http->listen_host;
             listener.address = entry.http->listen_address;

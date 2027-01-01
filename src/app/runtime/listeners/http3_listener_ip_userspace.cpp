@@ -1,11 +1,11 @@
-module cli.masque_ip_server;
+module cli.http3_listener_ip;
 import std;
 import proxy.v5;
 import config;
 import functional;
 import relay.http3_datagrams.network;
 
-namespace cli::masque_enabled {
+namespace cli::quic_application {
     namespace {
         using namespace relay::http3_datagrams;
         auto ip_checksum(std::span<std::uint8_t const> data) noexcept -> std::uint16_t {
@@ -45,12 +45,12 @@ namespace cli::masque_enabled {
         class UserspaceIpServerPort {
             Network network_;
             std::deque<std::vector<std::uint8_t>> rx_queue_;
-            std::shared_ptr<MasqueUserspacePortHooks> hooks_;
+            std::shared_ptr<Http3UserspacePortHooks> hooks_;
             bool open_ = false;
             static constexpr std::size_t max_queue_ = 64;
 
         public:
-            explicit UserspaceIpServerPort(std::shared_ptr<MasqueUserspacePortHooks> hooks)
+            explicit UserspaceIpServerPort(std::shared_ptr<Http3UserspacePortHooks> hooks)
                 : hooks_(std::move(hooks)) {}
             ~UserspaceIpServerPort() { close(); }
 
@@ -124,12 +124,12 @@ namespace cli::masque_enabled {
     }
 
     auto make_userspace_ip_server_port(config::Http3ServerEndpoint const&,
-        std::shared_ptr<MasqueUserspacePortHooks> hooks) -> std::expected<Device, std::string> {
+        std::shared_ptr<Http3UserspacePortHooks> hooks) -> std::expected<Device, std::string> {
         return pro::make_proxy<DeviceFacade, UserspaceIpServerPort>(std::move(hooks));
     }
 
     auto make_endpoint_ip_server_port(config::Http3ServerEndpoint const& ep,
-        std::shared_ptr<MasqueUserspacePortHooks> hooks) -> std::expected<Device, std::string> {
+        std::shared_ptr<Http3UserspacePortHooks> hooks) -> std::expected<Device, std::string> {
         if (ep.l3.system) return make_system_endpoint_ip_server_port(ep);
         return make_userspace_ip_server_port(ep, std::move(hooks));
     }

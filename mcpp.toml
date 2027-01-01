@@ -215,13 +215,13 @@ http3-core = ["net-core/http3-core"]
 masque-core = ["protocols/masque-core"]
 masque-session = ["masque-core", "http3-core", "quic-transport", "protocols/masque-session"]
 masque-server = ["masque-session", "protocols/masque-server"]
-masque-cli = { implies = ["masque-host", "quic-listener-tls"], defines = ["NEXUS_ENABLE_MASQUE"], sources = [
-    "src/app/runtime/masque/masque_cli.cppm", "src/app/runtime/masque/masque_cli.cpp",
-    "src/app/runtime/masque/masque_ip_server.cppm", "src/app/runtime/masque/masque_ip_server_userspace.cpp",
-    "src/app/runtime/masque/masque_ip_server_disabled.cpp", "!src/app/runtime/masque/masque_cli_disabled.cppm",
+masque-cli = { implies = ["masque-host", "quic-application-cli"], defines = ["NEXUS_ENABLE_MASQUE"], sources = [
+    "src/app/runtime/listeners/http3_listener_profile.cppm", "src/app/runtime/listeners/http3_listener_cli.cpp",
+    "src/app/runtime/listeners/http3_listener_ip.cppm", "src/app/runtime/listeners/http3_listener_ip_userspace.cpp",
+    "src/app/runtime/listeners/http3_listener_ip_disabled.cpp",
 ] }
 masque-ip-server = { implies = ["masque-cli"], sources = [
-    "src/app/runtime/masque/masque_ip_server.cpp", "!src/app/runtime/masque/masque_ip_server_disabled.cpp",
+    "src/app/runtime/listeners/http3_listener_ip.cpp", "!src/app/runtime/listeners/http3_listener_ip_disabled.cpp",
 ] }
 masque-host = ["masque-server", "quic-shared-port", "quic-tls", "relay-runtime/http3-datagram-listener"]
 grpc = ["http2-client", "net-core/grpc"]
@@ -388,7 +388,6 @@ sources = [
     "src/app/runtime/dns/dns_message_runtime.cppm", "src/app/runtime/dns/dns_message_runtime.cpp",
     "src/app/runtime/dns/fakeip_state.cpp",
     "src/app/runtime/listeners/quic_application_cli_disabled.cppm",
-    "src/app/runtime/masque/masque_cli_disabled.cppm",
     "src/app/runtime/tun/tun_cli_disabled.cppm",
     "src/app/runtime/listeners/udp_cli.cppm",
     "src/app/runtime/endpoints/endpoint_system_tun_disabled.cppm",

@@ -160,15 +160,15 @@ export namespace cli::run_detail {
         return srv;
     }
 
-    template<class Masque, class Tun>
-    inline auto configure_proxy_endpoints(config::Config const& cfg, Masque& masque, Tun& tun,
+    template<class QuicRuntime, class Tun>
+    inline auto configure_proxy_endpoints(config::Config const& cfg, QuicRuntime& quic_app, Tun& tun,
         cli::IpListenerRuntime& ip_listeners, cli::EndpointSystemTunRuntime& system_endpoints,
         cli::CertReloaderHub* cert_reloaders, logging::Runtime const* logs)
         -> std::expected<void, std::string> {
         for (auto const& ep : cfg.endpoints) {
             if (ep.kind() == config::EndpointKind::http3_server) {
                 auto const& srv = std::get<config::Http3ServerEndpoint>(ep.config);
-                if (auto ok = masque.configure_endpoint(ep.name, srv, cert_reloaders, logs); !ok)
+                if (auto ok = quic_app.configure_endpoint(ep.name, srv, cert_reloaders, logs); !ok)
                     return std::unexpected("MASQUE server endpoint configuration: " + ok.error());
             } else if (ep.kind() == config::EndpointKind::http3_client && ep.is_system()) {
                 if (auto ok = tun.configure_endpoint(ep, cfg); !ok)
@@ -209,13 +209,12 @@ export namespace cli::run_detail {
         return retired.empty();
     }
 
-    template<class Udp, class QuicRuntime, class Masque, class Tun>
+    template<class Udp, class QuicRuntime, class Tun>
     struct ProxyHost {
         std::vector<Listener>& listeners;
         DnsMessageRuntime& dns;
         std::unique_ptr<Udp>& udp;
         QuicRuntime& quic_app;
-        Masque& masque;
         Tun& tun;
         std::vector<std::unique_ptr<RetiredTcpGeneration>>& retired;
         relay::Host lifecycle{};
@@ -320,7 +319,7 @@ export namespace cli::run_detail {
 
     private:
         static auto ordinary(Listener const& listener) noexcept -> bool {
-            return !listener.quic_app && !listener.masque && !listener.tun;
+            return !listener.quic_app && !listener.tun;
         }
 
         [[nodiscard]] auto udp_owns_wait() const noexcept -> bool {
@@ -349,7 +348,6 @@ export namespace cli::run_detail {
                         if (!started) return std::unexpected(started.error().message());
                         return 0;
                     }
-                    if (listener.masque) return masque.start(index, *listener.server, listener.port, workers);
                     if (listener.quic_app) return quic_app.start(index, *listener.server, listener.port, listener.ipv6, workers);
                     if (admission) {
                         auto staged = listener.server->stage_tcp(admission, 1, listener.port, listener.inbound, workers,
@@ -361,12 +359,12 @@ export namespace cli::run_detail {
                         {listener.port, listener.inbound, workers, listener.ipv6, listener.address});
                 }();
                 if (!bound) {
-                    std::string_view name = listener.masque ? "MASQUE" : listener.quic_app ? listener.plugin_label : "proxy";
+                    std::string_view name = listener.quic_app ? listener.plugin_label : "proxy";
                     return std::unexpected(std::format("cannot listen {}: {}", name, bound.error()));
                 }
                 listener.port = *bound;
             }
-            if (!endpoint_server && (masque.has_endpoints() || tun.has_endpoints() ||
+            if (!endpoint_server && (quic_app.has_endpoints() || tun.has_endpoints() ||
                                       (system_endpoints && system_endpoints->has_endpoints()))) {
                 auto created = relay::Server::create_routing_only();
                 if (!created) return std::unexpected("cannot create endpoint accounting context");
@@ -375,8 +373,8 @@ export namespace cli::run_detail {
             }
             if (endpoint_server && traffic_stats && !endpoint_server->enable_traffic_stats(64, outbound_counters))
                 return std::unexpected("cannot enable endpoint traffic statistics");
-            if (auto ok = masque.start_endpoints(endpoint_server, workers); !ok)
-                return std::unexpected("cannot listen MASQUE server endpoint: " + ok.error());
+            if (auto ok = quic_app.start_endpoints(endpoint_server, workers); !ok)
+                return std::unexpected("cannot listen HTTP/3 tunnel endpoint: " + ok.error());
             if (auto ok = tun.start_endpoints(endpoint_server); !ok)
                 return std::unexpected("cannot start MASQUE TUN endpoint: " + ok.error());
             if (system_endpoints) {
@@ -394,7 +392,6 @@ export namespace cli::run_detail {
             if (system_endpoints) system_endpoints->stop();
             if (ip_listeners) ip_listeners->stop();
             quic_app.stop();
-            masque.stop();
             tun.stop();
             for (auto& listener : listeners) listener.server->stop();
         }
@@ -402,7 +399,7 @@ export namespace cli::run_detail {
         auto listeners_healthy() const -> bool {
             return (!system_endpoints || system_endpoints->healthy()) &&
                 (!ip_listeners || ip_listeners->healthy()) &&
-                quic_app.healthy() && masque.healthy() && tun.healthy() &&
+                quic_app.healthy() && tun.healthy() &&
                 std::ranges::all_of(listeners, [](auto const& item) {
                     return !ordinary(item) || item.server->healthy();
                 });

@@ -51,7 +51,7 @@ export import cli.proxy_mode;
 export import cli.proxy_control;
 export import cli.proxy_http_control;
 using namespace cli::run_detail;
-export template<class UdpRuntime,class QuicRuntime,class MasqueRuntime,class TunRuntime>
+export template<class UdpRuntime,class QuicRuntime,class TunRuntime>
 auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*ready)(void*) = nullptr, void* ctx = nullptr) -> int {
     cli::ensure_vpn_dns_bridge_registered();
     auto parsed_args = parse_run_args(argc, argv);
@@ -94,7 +94,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
         if (udp && udp->has_listeners() && !udp->drained() && !udp->stop())
             retain_udp_owners(*udp,dns_generation,listeners);
     });
-    QuicRuntime quic_app; TunRuntime tun{&logs}; MasqueRuntime masque{corosio::should_use_uring()}; cli::IpListenerRuntime ip_listeners; cli::EndpointSystemTunRuntime system_endpoints;
+    QuicRuntime quic_app; TunRuntime tun{&logs}; cli::IpListenerRuntime ip_listeners; cli::EndpointSystemTunRuntime system_endpoints;
     {
         auto input = cli::read_config_source(run_args.config_path, config_is_dir, run_args.host_override_path);
         if (!input) { std::cerr << "configuration: " << input.error() << '\n'; return 1; }
@@ -150,7 +150,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
         selected_mesh=cli::mesh_outbound::pin_selected(*config);
         auto dns_transports=cli::prepare_dns_transports(*config,{},*shared_outbounds,1);
         if(!dns_transports) {return log_failure(logs,logging::Domain::core,"proxy configuration failed",dns_transports.error());}
-        quic_app.resize(config->inbounds.size());masque.resize(config->inbounds.size());tun.resize(config->inbounds.size());
+        quic_app.resize(config->inbounds.size());tun.resize(config->inbounds.size());
         if (auto ok = init_run_listeners(*config, workers, listeners, shared_io, &shared_pool); !ok) return log_failure(logs,logging::Domain::core,"cannot initialize proxy",ok.error());
         if (auto pipes=config->tcp_splice_pipes.value_or(default_tcp_splice_pipes()); pipes && !configure_splice(listeners,pipes)) return log_failure(logs,logging::Domain::core,"cannot configure TCP splice");
         auto route_files=route_config::load_route_files(*config,rule_input);
@@ -165,13 +165,9 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
             auto remember=[&](std::unique_ptr<relay::ListenerKeys> keys) { udp->remember(index,std::move(keys)); };
             if (auto result=configure_listener(server,*config,entry,*dns_transports,*route_files,listener_resources,remember,listener_reload.principals,&cert_reloaders,&logs,*shared_outbounds,1); !result)
                 return log_failure(logs,logging::Domain::proxy,"listener configuration failed",result.error());
-            if (entry.quic_app) {
+            if (entry.quic_app || entry.masque) {
                 if (auto ok=quic_app.configure(index,entry,&cert_reloaders,&logs); !ok)
                     return log_failure(logs,logging::Domain::core,"QUIC application configuration",ok.error());
-            }
-            if (entry.masque) {
-                if (auto ok=masque.configure(index,entry,&cert_reloaders,&logs); !ok)
-                    return log_failure(logs,logging::Domain::core,"MASQUE configuration",ok.error());
             }
             if (!entry.tun) return 0;
             auto expanded=entry;
@@ -190,7 +186,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
             return 0;
         };
         for (std::size_t i=0; i<listeners.size(); ++i) if (configure(*listeners[i].server,i)) return 1;
-        if (auto ok = configure_proxy_endpoints(*config, masque, tun, ip_listeners, system_endpoints,
+        if (auto ok = configure_proxy_endpoints(*config, quic_app, tun, ip_listeners, system_endpoints,
                 &cert_reloaders, &logs); !ok)
             return log_failure(logs, logging::Domain::core, "endpoint configuration", ok.error());
         if (auto ep_srv = init_endpoint_server(*config, *dns_transports, *shared_outbounds, network, group_hooks, 1); !ep_srv)
@@ -225,8 +221,10 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
         }
         bool has_route_files=!config->route_sets.empty();
         bool has_dns_rule_files=config->dns && !config->dns->rule_files.empty();
-        bool specialized_listener=has_udp || std::ranges::any_of(listeners,[](auto const& item) {
-            return item.masque || (item.tun && !item.routed_tun);
+        bool specialized_listener=has_udp ||
+            std::ranges::any_of(config->inbounds, [](auto const& entry) { return entry.masque.has_value(); }) ||
+            std::ranges::any_of(listeners,[](auto const& item) {
+            return item.tun && !item.routed_tun;
         });
         auto active_groups=active_outbound_groups(*config,specialized_listener);
         if (!active_groups) return log_failure(logs,logging::Domain::core,active_groups.error());
@@ -268,13 +266,13 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
         if (auto msec=cli::system_endpoint_secrets_fingerprint(*config, &rule_input, functional::function_ref<std::optional<std::string>(std::size_t)>(hosts_hash_fn)); !msec) return log_failure(logs,logging::Domain::core,"outbound credentials",msec.error());
         else masque_secrets_id=std::move(*msec);
         if (route_snapshots || listener_reload.tcp_admission || !control_socket.empty() || control_http_config ||
-            masque.has_endpoints() || tun.has_endpoints() || ip_listeners.endpoint_count() > 0 || system_endpoints.has_endpoints())
+            quic_app.has_endpoints() || tun.has_endpoints() || ip_listeners.endpoint_count() > 0 || system_endpoints.has_endpoints())
             reload_config.emplace(std::move(*config));
         else startup_services.emplace(std::move(config->services));
     }
     if (stop.stop_requested() || win_stop.signaled()) return 0;
     ControlEventBridge control_wake;
-    ProxyHost host{listeners,dns_messages,udp,quic_app,masque,tun,listener_reload.retired_tcp,{},tun.owns_dns_listener(),{},shared_io.get(),&control_wake,&ip_listeners,&system_endpoints,endpoint_server,
+    ProxyHost host{listeners,dns_messages,udp,quic_app,tun,listener_reload.retired_tcp,{},tun.owns_dns_listener(),{},shared_io.get(),&control_wake,&ip_listeners,&system_endpoints,endpoint_server,
         control_http_config ? listener_reload.outbound_traffic.emplace().bind(route_outbound_names) : nullptr};
     // Service callbacks borrow host hooks and the owner executor. Drain
     // them before either disappears, including failed startup paths.
@@ -301,7 +299,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
     report_ready(logs,listeners,workers,traffic_stats,workers_clamped_from,host_parallelism);
     ::platform::reclaim_thread_buffers();
     utility::scope_exit clear_health([]() noexcept { clear_runtime_health(); });
-    auto sync_health = [&] { return sync_runtime_health(listeners, reload_config, dns_messages, *udp, quic_app, masque, tun, control_operations, &ip_listeners, &system_endpoints, host.endpoint_server.get()); };
+    auto sync_health = [&] { return sync_runtime_health(listeners, reload_config, dns_messages, *udp, quic_app, tun, control_operations, &ip_listeners, &system_endpoints, host.endpoint_server.get()); };
     (void)sync_health();
     if (reload_config) remote_rulesets.start_background(*reload_config, logs);
     if (reload_config && route_snapshots) local_rulesets.start(*reload_config,run_args.config_path,&logs);
@@ -419,7 +417,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
                     auto snapshot = network ? network->get() : nullptr;
                     auto comp = control_api::has_field(fields, control_api::SnapshotFields::meta) ? std::optional(sync_health()) : std::nullopt;
                     auto ep_health = control_api::has_field(fields, control_api::SnapshotFields::endpoints)
-                        ? std::optional(capture_endpoint_runtime_health(masque, tun, &ip_listeners, &system_endpoints,
+                        ? std::optional(capture_endpoint_runtime_health(quic_app, tun, &ip_listeners, &system_endpoints,
                             active_endpoint_table(listeners, dns_messages, host.endpoint_server.get()))) : std::nullopt;
                     return build_control_api_snapshot(listeners, reload_config, workers, route_outbound_names, snapshot.get(),
                         group_health ? &*group_health : nullptr, control_operations, control, &route_mode, fields, cid, listener_reload.retired_tcp,
@@ -468,10 +466,10 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
                     for (auto const& f : dial_failures)
                         if (auto sel = group_health->record_dial_failure_by_index(*reload_config, f.group_tag, f.outbound, net_gen)) publish_sel(*sel);
                 }
-                if (auto picked = group_health->poll([&](std::shared_ptr<relay::OutboundProbe> probe) { return queue_probe_on_listeners(listeners, tun, quic_app, masque, std::move(probe)); }, *reload_config, net_gen)) publish_sel(*picked);
+                if (auto picked = group_health->poll([&](std::shared_ptr<relay::OutboundProbe> probe) { return queue_probe_on_listeners(listeners, tun, quic_app, std::move(probe)); }, *reload_config, net_gen)) publish_sel(*picked);
             } catch(std::bad_alloc const&) { logs.emit(logging::Level::error,logging::Domain::route,108,{},"outbound probe selection: out of memory"); }
         }
-        if (outbound_prober.has_pending()) outbound_prober.poll([&](std::shared_ptr<relay::OutboundProbe> probe) { return queue_probe_on_listeners(listeners, tun, quic_app, masque, std::move(probe)); });
+        if (outbound_prober.has_pending()) outbound_prober.poll([&](std::shared_ptr<relay::OutboundProbe> probe) { return queue_probe_on_listeners(listeners, tun, quic_app, std::move(probe)); });
         auto wait = compute_host_poll_wait(shared_io != nullptr, control_wake.has_events(), !shared_io && workers == 1, listeners.size(),
             control.next_poll_delay(), http_control.next_poll_delay(), !listener_reload.retired_tcp.empty(), group_health.has_value() || outbound_prober.has_pending() || services_runtime.active_count() > 0);
         host.poll(wait);
@@ -488,8 +486,8 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
     host.stop();
     http_control.stop(); // Include the traffic completed during listener drain in the final cache write.
     if (network) network->stop();
-    failed|=!quic_app.healthy() || !masque.healthy() || !tun.healthy() || !ip_listeners.healthy() || !system_endpoints.healthy() || host.udp_undrained();
-    auto status=report_exit(logs,failed,udp_failed || host.udp_undrained(),listener_reload.listener_generation,listeners,masque,quic_app,tun);
+    failed|=!quic_app.healthy() || !tun.healthy() || !ip_listeners.healthy() || !system_endpoints.healthy() || host.udp_undrained();
+    auto status=report_exit(logs,failed,udp_failed || host.udp_undrained(),listener_reload.listener_generation,listeners,quic_app,tun);
     host.retain_undrained_if_needed(dns_generation);
     logs.shutdown();
     return status;
