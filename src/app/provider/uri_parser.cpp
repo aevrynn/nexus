@@ -13,10 +13,11 @@ namespace provider {
                 auto amp = query.find('&');
                 auto pair = amp == std::string_view::npos ? query : query.substr(0, amp);
                 auto eq = pair.find('=');
+                auto key = lower_ascii(percent_decode(pair.substr(0, eq)));
                 if (eq != std::string_view::npos)
-                    kv.emplace_back(lower_ascii(percent_decode(pair.substr(0, eq))), percent_decode(pair.substr(eq + 1)));
-                else if (hysteria2 && !pair.empty())
-                    kv.emplace_back(lower_ascii(percent_decode(pair)), std::string{});
+                    kv.emplace_back(std::move(key), percent_decode(pair.substr(eq + 1)));
+                else if ((hysteria2 && !pair.empty()) || GrpcImport::multi_key(key))
+                    kv.emplace_back(std::move(key), std::string{});
                 if (amp == std::string_view::npos) break;
                 query.remove_prefix(amp + 1);
             }
@@ -86,7 +87,7 @@ namespace provider {
         else if (scheme == "socks5" || scheme == "socks5h" || scheme == "socks") { out.protocol = ProxyProtocol::socks5; out.tls_enabled = false; }
         else if (scheme == "https" || scheme == "http") { out.protocol = ProxyProtocol::http_connect; out.tls_enabled = (scheme == "https"); }
         else if (scheme == "wg" || scheme == "wireguard") { out.protocol = ProxyProtocol::wireguard; out.tls_enabled = false; }
-        else return provider_error("unsupported URI scheme: ", scheme);
+        else return provider_error("unsupported URI scheme");
 
         std::string fragment;
         if (auto hash = rest.find('#'); hash != std::string_view::npos) {
@@ -284,10 +285,18 @@ namespace provider {
         if (out.protocol == ProxyProtocol::socks5 && out.tls_enabled)
             return provider_error("TLS over SOCKS5 is not supported: ", out.tag);
 
-        auto rt = lower_ascii(qget({"type"}));
-        out.transport = rt == "ws" ? "websocket" : (rt == "splithttp" ? "xhttp" : rt);
-        out.path = qget({"path", "servicename", "service-name"});
-        out.service_name = qget({"servicename", "service-name"});
+        if (GrpcImport::is_grpc(query)) {
+            GrpcImport grpc;
+            if (auto ok = grpc.accept(query); !ok) return std::unexpected(std::move(ok.error()));
+            out.transport = "grpc";
+            out.service_name = std::move(grpc.service_name);
+        } else {
+            auto rt = lower_ascii(qget({"type"}));
+            out.transport = rt == "ws" ? "websocket" : (rt == "splithttp" ? "xhttp" : rt);
+            out.path = qget({"path", "servicename", "service-name"});
+            out.service_name = qget({"servicename", "service-name"});
+            out.xhttp_mode = qget({"mode"});
+        }
         out.host_header = qget({"host", "authority"});
         if (auto ed = qget({"ed"}); !ed.empty()) {
             std::uint32_t v = 0;
@@ -295,7 +304,6 @@ namespace provider {
             if (ec == std::errc{} && e == ed.data() + ed.size()) out.ws_max_early_data = v;
         }
         if (auto eh = qget({"eh"}); !eh.empty()) out.ws_early_data_header_name = std::move(eh);
-        out.xhttp_mode = qget({"mode"});
         out.obfs = qget({"obfs"});
         out.obfs_password = qget({"obfs-password"});
         if (out.protocol == ProxyProtocol::hysteria2) {
@@ -455,7 +463,7 @@ namespace provider::detail {
             if (p) doc.proxies.push_back(std::move(*p));
             else if (hysteria2_uri(line))
                 doc.warnings.push_back("Hysteria2 URI line " + std::to_string(line_number) + ": " + p.error());
-            else doc.warnings.push_back(std::string(line.substr(0, 32)) + ": " + p.error());
+            else doc.warnings.push_back("URI line " + std::to_string(line_number) + ": " + p.error());
         }
         if (doc.proxies.empty() && doc.warnings.empty())
             return provider_error("subscription contains no proxy URIs");

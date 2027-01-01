@@ -35,6 +35,10 @@ namespace desktop_ui_helpers {
         for (auto const& line : decode_subscription_lines(sv)) {
             auto item = build_outbound_from_share_uri(line, "manual", current_count + result.outbounds.size());
             if (item) result.outbounds.push_back(std::move(*item));
+            else {
+                if (!result.skipped) result.first_error = std::move(item.error());
+                ++result.skipped;
+            }
         }
         return result;
     }

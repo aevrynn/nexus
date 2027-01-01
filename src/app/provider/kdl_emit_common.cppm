@@ -344,8 +344,8 @@ export namespace provider::kdl_emit {
         std::map<std::string, std::string> const* headers = nullptr;
     };
 
-    inline auto emit_transport_block(Writer& os, TransportBlockParams const& p, bool allow_xhttp,
-                                     std::vector<std::string>* warnings = nullptr, std::string_view tag = {}) -> void {
+    [[nodiscard]] inline auto emit_transport_block(Writer& os, TransportBlockParams const& p, bool allow_xhttp,
+        std::vector<std::string>* warnings = nullptr, std::string_view tag = {}) -> std::expected<void, std::string> {
         auto kind = detail::lower_ascii(p.type);
         if (kind == "ws") kind = "websocket";
         if (kind == "splithttp") kind = "xhttp";
@@ -369,10 +369,13 @@ export namespace provider::kdl_emit {
                     if (!k.empty()) os << "      header " << Quoted(k) << ' ' << Quoted(v) << '\n';
             os << "    }\n";
         } else if (kind == "grpc") {
+            // Older workspace imports kept the URI mode in xhttp_mode, even for gRPC.
+            GrpcImport grpc;
+            if (auto ok = grpc.accept("mode", p.xhttp_mode); !ok) return ok;
+            if (auto ok = grpc.accept("service_name", p.service_name); !ok) return ok;
+            if (auto ok = grpc.accept("path", p.path); !ok) return ok;
             os << "    transport \"grpc\" {\n";
-            auto sn = std::string(!p.service_name.empty() ? p.service_name : p.path);
-            if (!sn.empty() && sn.front() == '/') sn.erase(sn.begin());
-            if (!sn.empty()) os.quoted_line("      service-name ", sn);
+            if (!grpc.service_name.empty()) os.quoted_line("      service-name ", grpc.service_name);
             auto auth = !p.authority.empty() ? p.authority : p.host;
             if (!auth.empty()) os.quoted_line("      authority ", auth);
             if (p.grpc_idle_timeout_ms > 0)
@@ -399,6 +402,7 @@ export namespace provider::kdl_emit {
                 }
             os << "    }\n";
         }
+        return {};
     }
 
     struct MultiplexBlockParams {

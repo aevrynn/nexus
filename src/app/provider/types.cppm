@@ -23,6 +23,68 @@ export namespace provider {
         auto operator==(SubscriptionUserinfo const&) const -> bool = default;
     };
 
+    // Feed every decoded field, including repeated keys. Each native gRPC
+    // message carries one Hunk, and /<service>/Tun preserves service name case.
+    class GrpcImport {
+        using Query = std::span<std::pair<std::string, std::string> const>;
+        bool named_ = false;
+        static constexpr auto equal(std::string_view text, std::string_view lower) noexcept -> bool {
+            return std::ranges::equal(text, lower, [](char c, char expected) {
+                return (c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c) == expected;
+            });
+        }
+    public:
+        std::string service_name;
+        [[nodiscard]] auto named() const noexcept -> bool { return named_; }
+        [[nodiscard]] static auto is_grpc(Query query) noexcept -> bool {
+            constexpr std::string_view spaces = " \t\r\n\f\v";
+            for (auto const& [key, value] : query | std::views::reverse) {
+                if (!equal(key, "type")) continue;
+                auto first = value.find_first_not_of(spaces);
+                if (first == value.npos) continue;
+                return equal(std::string_view(value).substr(first, value.find_last_not_of(spaces) - first + 1), "grpc");
+            }
+            return false;
+        }
+        [[nodiscard]] static constexpr auto multi_key(std::string_view key) noexcept -> bool {
+            return equal(key, "multimode") || equal(key, "multi-mode") || equal(key, "multi_mode");
+        }
+        [[nodiscard]] static constexpr auto service_key(std::string_view key) noexcept -> bool {
+            return equal(key, "servicename") || equal(key, "service-name") || equal(key, "service_name");
+        }
+        [[nodiscard]] auto accept(std::string_view key, std::string_view value)
+            -> std::expected<void, std::string> {
+            if (multi_key(key)) {
+                if (value == "0" || equal(value, "false") || equal(value, "no")) return {};
+                return provider_error("unsupported gRPC multiMode (expected false)");
+            }
+            if (equal(key, "mode")) {
+                if (value.empty() || equal(value, "gun")) return {};
+                if (equal(value, "multi")) return provider_error("unsupported gRPC mode=multi");
+                return provider_error("unsupported gRPC mode (only gun is supported)");
+            }
+            if (value.empty() || (!service_key(key) && !equal(key, "path"))) return {};
+            if (value.starts_with('/')) {
+                value.remove_prefix(1);
+                if (!value.ends_with("/Tun")) return provider_error("unsupported custom gRPC path");
+                value.remove_suffix(4);
+            }
+            if (value.size() > 255 || !std::ranges::all_of(value, [](char c) {
+                return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                       c == '_' || c == '-' || c == '.';
+            })) return provider_error("unsupported gRPC service name or custom path");
+            if (named_ && service_name != value) return provider_error("conflicting gRPC service names or paths");
+            service_name = value;
+            named_ = true;
+            return {};
+        }
+        [[nodiscard]] auto accept(Query query) -> std::expected<void, std::string> {
+            for (auto const& [key, value] : query)
+                if (auto ok = accept(key, value); !ok) return ok;
+            return {};
+        }
+    };
+
     enum class ProxyProtocol {
         vless, trojan, shadowsocks, hysteria2, tuic, anytls,
         snell, naive, ssh, socks5, http_connect, shadowtls, tor,

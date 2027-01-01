@@ -192,15 +192,15 @@ namespace provider::detail {
             }
         }
 
-        auto parse_transport_block(JsonVal const& ob, ParsedProxy& p) -> void {
+        auto parse_transport_block(JsonVal const& ob, ParsedProxy& p) -> std::expected<void, std::string> {
             auto* tr = ob.get("transport");
-            if (!tr || tr->kind != JsonVal::Kind::obj_v) return;
+            if (!tr || tr->kind != JsonVal::Kind::obj_v) return {};
             auto tt = lower_ascii(get_str(*tr, "type"));
             if (tt == "ws") p.transport = "websocket";
             else if (tt == "http" || tt == "splithttp" || tt == "xhttp") p.transport = "xhttp";
             else p.transport = tt;
+            if (tt == "grpc") return parse_grpc_transport(*tr, p);
             if (auto* pa = tr->get("path")) p.path = pa->as_str();
-            if (auto* sn = tr->get("service_name")) p.service_name = sn->as_str();
             auto first_value = [](JsonVal const& v) {
                 return v.kind == JsonVal::Kind::arr_v && !v.arr.empty() ? v.arr.front().as_str() : v.as_str();
             };
@@ -217,9 +217,7 @@ namespace provider::detail {
             if (auto* med = tr->get("max_early_data"); med && med->as_int() && *med->as_int() > 0)
                 p.ws_max_early_data = static_cast<std::uint32_t>(*med->as_int());
             if (auto* edh = tr->get("early_data_header_name")) p.ws_early_data_header_name = edh->as_str();
-            if (auto* it = tr->get("idle_timeout")) p.grpc_idle_timeout_ms = parse_duration_ms(it->as_str());
-            if (auto* pt = tr->get("ping_timeout")) p.grpc_ping_timeout_ms = parse_duration_ms(pt->as_str());
-            if (auto* pws = tr->get("permit_without_stream")) p.grpc_permit_without_stream = pws->as_bool(false);
+            return {};
         }
 
         auto convert_sip008_list(JsonVal const& arr, ParsedDocument& doc) -> void {
@@ -338,7 +336,7 @@ namespace provider::detail {
                 return provider_error("unsupported sing-box outbound type: ", type);
             }
             if (auto ok = parse_singbox_tls_block(ob, p, allow_external_files); !ok) return std::unexpected(ok.error());
-            parse_transport_block(ob, p);
+            if (auto ok = parse_transport_block(ob, p); !ok) return std::unexpected(std::move(ok.error()));
             parse_multiplex(ob, p);
             return p;
         }

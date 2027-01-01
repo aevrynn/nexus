@@ -257,8 +257,10 @@ public enum NexusDisplayCopy {
         if let shareError = error as? ShareLinkError {
             switch shareError {
             case .missingScheme: return "缺少协议头"
-            case .unsupportedScheme(let s): return "不支持的协议：\(s)"
-            case .unsupportedVersion(let v): return "不支持的版本：\(v)"
+            case .unsupportedScheme: return "不支持的协议"
+            case .unsupportedVersion: return "不支持的协议版本或加密方式"
+            case .unsupportedGRPCMode: return "gRPC 仅支持 gun 模式"
+            case .invalidGRPCService: return "gRPC 服务名或路径不受支持或互相冲突"
             case .invalidAuthority: return "服务器地址格式无效"
             case .invalidCredential: return "凭据格式无效"
             }

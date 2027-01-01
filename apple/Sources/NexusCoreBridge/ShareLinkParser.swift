@@ -117,14 +117,18 @@ public enum ShareLinkError: Error, LocalizedError, Sendable {
     case missingScheme
     case unsupportedScheme(String)
     case unsupportedVersion(String)
+    case unsupportedGRPCMode
+    case invalidGRPCService
     case invalidAuthority
     case invalidCredential
 
     public var errorDescription: String? {
         switch self {
         case .missingScheme: "Missing URI scheme"
-        case .unsupportedScheme(let s): "Unsupported URI scheme: \(s)"
-        case .unsupportedVersion(let v): "Unsupported protocol version: \(v)"
+        case .unsupportedScheme: "Unsupported URI scheme"
+        case .unsupportedVersion: "Unsupported protocol version or cipher"
+        case .unsupportedGRPCMode: "Only gRPC gun mode is supported"
+        case .invalidGRPCService: "Unsupported or conflicting gRPC service name or path"
         case .invalidAuthority: "Invalid userinfo@host:port"
         case .invalidCredential: "Invalid or empty credential"
         }
@@ -134,6 +138,10 @@ public enum ShareLinkError: Error, LocalizedError, Sendable {
 /// Parses standard proxy share URIs (vless://, trojan://, anytls://, hy2://, tuic://, snell://, ss://, ssh://)
 /// and converts them into canonical Layer 1 `WorkspaceOutbound` models.
 public enum ShareLinkParser {
+    private static let multiModeKeys: Set<String> = ["multimode", "multi-mode", "multi_mode"]
+    private static let serviceKeys: Set<String> = ["servicename", "service-name", "service_name", "path"]
+    private static let asciiWhitespace = CharacterSet(charactersIn: " \t\r\n\u{c}\u{b}")
+
     public static func parse(_ rawURI: String) throws -> ParsedOutbound {
         let trimmed = rawURI.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let sep = trimmed.range(of: "://") else { throw ShareLinkError.missingScheme }
@@ -167,14 +175,27 @@ public enum ShareLinkParser {
             rest = String(rest[..<hash])
         }
         var query: [String: String] = [:]
+        var grpcFields: [(String, String)] = []
+        var isGRPC = false
         if let q = rest.firstIndex(of: "?") {
             let queryStr = String(rest[rest.index(after: q)...])
             rest = String(rest[..<q])
             for pair in queryStr.split(separator: "&") {
-                if let eq = pair.firstIndex(of: "=") {
-                    let k = (String(pair[..<eq]).removingPercentEncoding ?? String(pair[..<eq])).lowercased()
-                    let v = String(pair[pair.index(after: eq)...]).removingPercentEncoding ?? ""
-                    query[k] = v
+                let eq = pair.firstIndex(of: "=") ?? pair.endIndex
+                let rawKey = String(pair[..<eq])
+                let key = (rawKey.removingPercentEncoding ?? rawKey).lowercased()
+                if eq == pair.endIndex {
+                    if multiModeKeys.contains(key) { grpcFields.append((key, "")) }
+                    continue
+                }
+                let rawValue = String(pair[pair.index(after: eq)...])
+                let value = rawValue.removingPercentEncoding
+                query[key] = value ?? ""
+                if key == "type" {
+                    let type = (value ?? rawValue).trimmingCharacters(in: asciiWhitespace)
+                    if !type.isEmpty { isGRPC = type.lowercased() == "grpc" }
+                } else if key == "mode" || multiModeKeys.contains(key) || serviceKeys.contains(key) {
+                    grpcFields.append((key, value ?? rawValue))
                 }
             }
         }
@@ -260,13 +281,19 @@ public enum ShareLinkParser {
                 if scheme == .ssh { guard !username.isEmpty else { throw ShareLinkError.invalidCredential } }
             }
         }
-        let rawTransport = (query["type"] ?? "").lowercased()
+        let rawTransport = isGRPC ? "grpc" : (query["type"] ?? "").lowercased()
         let transport: String = switch rawTransport {
         case "ws", "websocket": "websocket"
         case "httpupgrade": "httpupgrade"
         case "grpc": "grpc"
         case "xhttp", "splithttp": "xhttp"
         default: rawTransport
+        }
+        let path: String
+        if isGRPC {
+            path = try grpcService(grpcFields)
+        } else {
+            path = query["path"] ?? query["servicename"] ?? query["service-name"] ?? ""
         }
         let certPin = query["host-key-sha256"] ?? query["host_key_sha256"]
             ?? query["certificate-sha256"] ?? query["certificate_sha256"]
@@ -349,9 +376,9 @@ public enum ShareLinkParser {
             realityPublicKey: query["pbk"] ?? "",
             realityShortId: query["sid"] ?? "",
             transport: transport,
-            path: query["path"] ?? query["servicename"] ?? query["service-name"] ?? "",
+            path: path,
             hostHeader: query["host"] ?? query["authority"] ?? "",
-            xhttpMode: scheme == .snell ? "" : (query["mode"] ?? ""),
+            xhttpMode: scheme == .snell || isGRPC ? "" : (query["mode"] ?? ""),
             snellVersion: scheme == .snell ? snellVer : 0,
             snellMode: scheme == .snell ? (query["mode"] ?? "") : "",
             obfs: query["obfs-mode"] ?? query["obfs"] ?? "",
@@ -372,6 +399,29 @@ public enum ShareLinkParser {
             vlessEncryption: vlessEnc,
             realityMldsa65Verify: pqv
         )
+    }
+
+    private static func grpcService(_ fields: [(String, String)]) throws -> String {
+        var service: String?
+        for (key, value) in fields {
+            if multiModeKeys.contains(key) {
+                guard ["0", "false", "no"].contains(value.lowercased()) else { throw ShareLinkError.unsupportedGRPCMode }
+            } else if key == "mode" {
+                guard value.isEmpty || value.lowercased() == "gun" else { throw ShareLinkError.unsupportedGRPCMode }
+            } else if !value.isEmpty {
+                var name = value
+                if name.hasPrefix("/") {
+                    let path = name.dropFirst()
+                    guard path.hasSuffix("/Tun") else { throw ShareLinkError.invalidGRPCService }
+                    name = String(path.dropLast(4))
+                }
+                guard name.utf8.count <= 255, name.allSatisfy({ ch in
+                    ch.isASCII && (ch.isLetter || ch.isNumber || ch == "-" || ch == "_" || ch == ".")
+                }), service == nil || service == name else { throw ShareLinkError.invalidGRPCService }
+                service = name
+            }
+        }
+        return service ?? ""
     }
 
     private static func parseHy2Authority(_ hp: String) -> (host: String, port: UInt16, ports: String)? {

@@ -99,7 +99,7 @@ object ShareLinkParser {
                 OutboundScheme.NAIVE
             }
             "https" -> OutboundScheme.HTTP_CONNECT
-            else -> error("Unsupported URI scheme: $schemeStr")
+            else -> error("Unsupported URI scheme")
         }
 
         var rest = trimmed.substring(sep + 3)
@@ -110,13 +110,14 @@ object ShareLinkParser {
                 frag
             } else ""
         }
-        val query = rest.indexOf('?').let { idx ->
+        val fields = rest.indexOf('?').let { idx ->
             if (idx >= 0) {
                 val q = parseQuery(rest.substring(idx + 1))
                 rest = rest.substring(0, idx)
                 q
-            } else emptyMap()
+            } else emptyList()
         }
+        val query = fields.toMap()
 
         val at = rest.lastIndexOf('@')
         val allowAnonymous = scheme == OutboundScheme.HTTP_CONNECT || scheme == OutboundScheme.TOR
@@ -158,7 +159,7 @@ object ShareLinkParser {
             require(colon > 0 && colon + 1 < decoded.length) { "Invalid ss:// method:key" }
             val method = decoded.substring(0, colon)
             require(method in SS2022_METHODS) {
-                "Unsupported legacy Shadowsocks cipher '$method' (Nexus supports SS-2022 only)"
+                "Unsupported Shadowsocks cipher (expected SS-2022)"
             }
             return@runCatching ParsedOutbound(
                 scheme = scheme,
@@ -196,7 +197,12 @@ object ShareLinkParser {
                 if (scheme == OutboundScheme.SSH) require(username.isNotEmpty()) { "Invalid ssh:// username" }
             }
         }
-        val rawTransport = query["type"].orEmpty().lowercase(Locale.ROOT)
+        val selectedType = fields.asReversed().firstNotNullOfOrNull { (key, value) ->
+            if (key == "type") value.trim { it == ' ' || it in '\t'..'\r' }.ifEmpty { null } else null
+        }
+        val rawTransport = if (selectedType.equals("grpc", ignoreCase = true)) {
+            "grpc"
+        } else query["type"].orEmpty().lowercase(Locale.ROOT)
         val transport = when (rawTransport) {
             "ws", "websocket" -> "websocket"
             "httpupgrade" -> "httpupgrade"
@@ -216,11 +222,11 @@ object ShareLinkParser {
             "pcs",
         )
         val snellVer = if (scheme == OutboundScheme.SNELL) {
-            when (val rawVer = firstQuery(query, "version", "v")) {
+            when (firstQuery(query, "version", "v")) {
                 "", "5" -> 5
                 "4" -> 4
                 "6" -> 6
-                else -> error("Unsupported snell version: $rawVer")
+                else -> error("Unsupported Snell version")
             }
         } else 0
         val snellMode = if (scheme == OutboundScheme.SNELL) query["mode"].orEmpty() else ""
@@ -300,9 +306,9 @@ object ShareLinkParser {
             realityMldsa65Verify = realityMldsa65,
             vlessEncryption = vlessEncryption,
             transport = transport,
-            path = firstQuery(query, "path", "servicename", "service-name"),
+            path = if (transport == "grpc") grpcService(fields) else firstQuery(query, "path", "servicename", "service-name"),
             hostHeader = firstQuery(query, "host", "authority"),
-            xhttpMode = query["mode"].orEmpty(),
+            xhttpMode = if (transport == "grpc") "" else query["mode"].orEmpty(),
             snellVersion = if (scheme == OutboundScheme.SNELL) snellVer else 0,
             snellMode = snellMode,
             snellUserkey = snellUserkey,
@@ -367,22 +373,67 @@ object ShareLinkParser {
         return Triple(host, 443, "")
     }
 
-    private fun decodePercent(s: String): String = URLDecoder.decode(s.replace("+", "%2B"), Charsets.UTF_8.name())
+    private fun decodePercent(s: String): String = try {
+        URLDecoder.decode(s.replace("+", "%2B"), Charsets.UTF_8.name())
+    } catch (_: IllegalArgumentException) {
+        throw IllegalArgumentException("Invalid URI encoding")
+    }
 
     private fun decodeBase64Url(s: String): String {
         val norm = s.replace('-', '+').replace('_', '/').let {
             it + "=".repeat((4 - it.length % 4) % 4)
         }
-        return String(Base64.getDecoder().decode(norm), Charsets.UTF_8)
+        return try {
+            String(Base64.getDecoder().decode(norm), Charsets.UTF_8)
+        } catch (_: IllegalArgumentException) {
+            throw IllegalArgumentException("Invalid ss:// base64 userinfo")
+        }
     }
 
-    private fun parseQuery(q: String): Map<String, String> = q.split('&')
-        .mapNotNull { part ->
+    private val multiModeKeys = setOf("multimode", "multi-mode", "multi_mode")
+    private val disabledMultiMode = setOf("0", "false", "no")
+
+    private fun parseQuery(q: String): List<Pair<String, String>> =
+        q.split('&').mapNotNull { part ->
             val idx = part.indexOf('=')
-            if (idx <= 0) null
-            else decodePercent(part.substring(0, idx)).lowercase(Locale.ROOT) to decodePercent(part.substring(idx + 1))
+            if (idx == 0 || part.isEmpty()) return@mapNotNull null
+            if (idx < 0) {
+                val key = try {
+                    decodePercent(part).lowercase(Locale.ROOT)
+                } catch (_: IllegalArgumentException) {
+                    return@mapNotNull null
+                }
+                if (key in multiModeKeys) key to "" else null
+            } else decodePercent(part.substring(0, idx)).lowercase(Locale.ROOT) to decodePercent(part.substring(idx + 1))
         }
-        .toMap()
+
+    // Validate every occurrence before treating serviceName and path as aliases.
+    private fun grpcService(fields: List<Pair<String, String>>): String {
+        var service: String? = null
+        for ((key, raw) in fields) {
+            when (key) {
+                in multiModeKeys -> require(raw.lowercase(Locale.ROOT) in disabledMultiMode) {
+                    "Unsupported gRPC multiMode (expected false)"
+                }
+                "mode" -> require(raw.isEmpty() || raw.equals("gun", true)) {
+                    "Unsupported gRPC mode (only gun is supported)"
+                }
+                "servicename", "service-name", "service_name", "path" -> {
+                    if (raw.isEmpty()) continue
+                    val name = if (raw.startsWith('/')) {
+                        require(raw.length >= 5 && raw.endsWith("/Tun")) { "Unsupported custom gRPC path" }
+                        raw.substring(1, raw.length - 4)
+                    } else raw
+                    require(name.length <= 255 && name.all {
+                        it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it in "_.-"
+                    }) { "Unsupported gRPC service name or custom path" }
+                    require(service == null || service == name) { "Conflicting gRPC service names or paths" }
+                    service = name
+                }
+            }
+        }
+        return service.orEmpty()
+    }
 
     private fun validateHost(host: String, isBracketed: Boolean) {
         require(host.isNotEmpty() && host.length <= 253) { "Invalid server host" }
@@ -405,7 +456,7 @@ object ShareLinkParser {
         }
         validateHost(host, isBracketed)
         val port = portStr.toIntOrNull()
-        require(port != null && port in 1..65535) { "Invalid server port: $portStr" }
+        require(port != null && port in 1..65535) { "Invalid server port" }
         return host to port
     }
 

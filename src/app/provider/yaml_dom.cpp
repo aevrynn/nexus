@@ -11,7 +11,11 @@ namespace provider::detail {
 
     auto YamlVal::set(std::string key, YamlVal val) -> void {
         kind = Kind::map_v;
-        for (auto& [k, v] : map) { if (k == key) { v = std::move(val); return; } }
+        for (auto& [k, v] : map) if (k == key) {
+            v = std::move(val);
+            v.repeated_key = true;
+            return;
+        }
         map.emplace_back(std::move(key), std::move(val));
     }
 
@@ -100,9 +104,9 @@ namespace provider::detail {
                 std::int64_t iv = 0;
                 auto [e, ec] = std::from_chars(s.data(), s.data() + s.size(), iv);
                 if (ec == std::errc{} && e == s.data() + s.size())
-                    return YamlVal{YamlVal::Kind::int_v, false, iv};
+                    return YamlVal{.kind = YamlVal::Kind::int_v, .ival = iv};
             }
-            return YamlVal{YamlVal::Kind::str_v, false, 0, std::move(s)};
+            return YamlVal{.kind = YamlVal::Kind::str_v, .sval = std::move(s)};
         }
 
         auto parse_flow_impl(std::string_view& s, unsigned depth) -> std::expected<YamlVal, std::string>;

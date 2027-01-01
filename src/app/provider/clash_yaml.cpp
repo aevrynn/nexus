@@ -271,6 +271,10 @@ namespace provider::detail {
                 if (nt == "ws") p.transport = "websocket";
                 else if (nt == "grpc" || nt == "httpupgrade" || nt == "xhttp") p.transport = nt;
             }
+            if (p.transport == "grpc") {
+                if (auto ok = parse_grpc_transport(item, p); !ok) return std::unexpected(std::move(ok.error()));
+                return p;
+            }
             if (auto* ws = item.get("ws-opts")) {
                 if (auto* hu = ws->get("v2ray-http-upgrade"); hu && hu->as_bool(false)) p.transport = "httpupgrade";
                 if (auto* pa = ws->get("path")) p.path = pa->as_str();
@@ -282,9 +286,6 @@ namespace provider::detail {
                     p.ws_max_early_data = static_cast<std::uint32_t>(*ed->as_int());
                 if (auto* eh = ws->get("early-data-header-name"); eh && !eh->as_str().empty())
                     p.ws_early_data_header_name = eh->as_str();
-            }
-            if (auto* gr = item.get("grpc-opts")) {
-                if (auto* sn = gr->get("grpc-service-name")) p.service_name = sn->as_str();
             }
             if (auto* xh = item.get("xhttp-opts")) {
                 if (auto* pa = xh->get("path")) p.path = pa->as_str();

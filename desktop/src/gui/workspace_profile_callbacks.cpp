@@ -39,7 +39,11 @@ namespace desktop_ui_helpers {
                 break;
             }
             auto added = content.outbounds.size();
-            if (added == 0) { push_toast(ctx.ui, tr(en, "无有效分享链接", "No valid URIs"), "error"); return; }
+            auto message = added ? std::format("{} ({})", tr(en, "已导入出站", "Imported"), added)
+                                 : tr(en, "无有效分享链接", "No valid URIs");
+            if (content.skipped)
+                message += std::format(" · {} ({}) · {}", tr(en, "已跳过", "Skipped"), content.skipped, content.first_error);
+            if (added == 0) { push_toast(ctx.ui, message, "error"); return; }
             auto next_doc = ctx.doc;
             append_share_outbounds(next_doc, std::move(content.outbounds));
             auto last_id = next_doc.outbounds.back().id;
@@ -48,7 +52,7 @@ namespace desktop_ui_helpers {
             if (!commit_workspace_mutation(ctx, std::move(next_doc))) return;
             sync_workspace_to_ui(ctx);
             if (ctx.sync_tray) ctx.sync_tray();
-            push_toast(ctx.ui, std::format("{} ({})", tr(en, "已导入出站", "Imported"), added), "success");
+            push_toast(ctx.ui, message, content.skipped ? "warn" : "success");
             recompose_active_workspace(ctx, last_id);
         }
     }

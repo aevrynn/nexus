@@ -59,7 +59,8 @@ namespace provider::detail {
             return kdl_emit::emit_tls_block(os, params, make_secret_sink(write_secret));
         }
 
-        auto emit_transport_block(kdl_emit::Writer& os, ParsedProxy const& p, bool allow_xhttp) -> void {
+        auto emit_transport_block(kdl_emit::Writer& os, ParsedProxy const& p, bool allow_xhttp)
+            -> std::expected<void, std::string> {
             kdl_emit::TransportBlockParams params{
                 .type = p.transport,
                 .host = p.host_header,
@@ -73,7 +74,7 @@ namespace provider::detail {
                 .grpc_permit_without_stream = p.grpc_permit_without_stream,
                 .xhttp_mode = p.xhttp_mode,
             };
-            kdl_emit::emit_transport_block(os, params, allow_xhttp);
+            return kdl_emit::emit_transport_block(os, params, allow_xhttp);
         }
 
         auto emit_multiplex_block(kdl_emit::Writer& os, ParsedProxy const& p)
@@ -130,7 +131,7 @@ namespace provider::detail {
             } else if (!p.certificate_sha256.empty()) {
                 return provider_error("certificate-sha256 requires TLS on ", p.tag);
             }
-            emit_transport_block(os, p, !is_vision);
+            if (auto ok = emit_transport_block(os, p, !is_vision); !ok) return std::unexpected(std::move(ok.error()));
             if (!is_vision && !is_xhttp) {
                 if (auto ok = emit_multiplex_block(os, p); !ok) return std::unexpected(ok.error());
             }
@@ -141,7 +142,7 @@ namespace provider::detail {
             os << "    authentication {\n      password-file " << kdl_emit::Quoted(*pf) << "\n    }\n";
             if (auto ok = emit_tls_block(os, p, write_secret, fallback_ca, false, true, true, true); !ok)
                 return std::unexpected(ok.error());
-            emit_transport_block(os, p, false);
+            if (auto ok = emit_transport_block(os, p, false); !ok) return std::unexpected(std::move(ok.error()));
             if (p.protocol == ProxyProtocol::trojan) {
                 if (auto ok = emit_multiplex_block(os, p); !ok) return std::unexpected(ok.error());
             }

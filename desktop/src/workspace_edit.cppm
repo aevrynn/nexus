@@ -32,6 +32,8 @@ export namespace desktop_ui_helpers {
         Kind kind = Kind::empty;
         std::string text;
         std::vector<desktop::OutboundItem> outbounds;
+        std::size_t skipped = 0;
+        std::string first_error{};
     };
     [[nodiscard]] auto prepare_clipboard_import(std::string_view text, std::size_t current_count) -> ClipboardImport;
     auto append_share_outbounds(desktop::WorkspaceDocument& doc, std::vector<desktop::OutboundItem> items) -> void;

@@ -1,6 +1,7 @@
 module desktop.share_link;
 
 import std;
+import provider.types;
 
 namespace desktop {
     namespace {
@@ -112,14 +113,19 @@ namespace desktop {
                    m == "2022-blake3-chacha20-poly1305";
         }
 
-        auto parse_query(std::string_view query) -> std::map<std::string, std::string> {
-            std::map<std::string, std::string> kv;
+        using Query = std::vector<std::pair<std::string, std::string>>;
+
+        auto parse_query(std::string_view query) -> Query {
+            Query kv;
             while (!query.empty()) {
                 auto amp = query.find('&');
                 auto pair = amp == std::string_view::npos ? query : query.substr(0, amp);
                 auto eq = pair.find('=');
+                auto key = lower_ascii(percent_decode(pair.substr(0, eq)));
                 if (eq != std::string_view::npos)
-                    kv[lower_ascii(percent_decode(pair.substr(0, eq)))] = percent_decode(pair.substr(eq + 1));
+                    kv.emplace_back(std::move(key), percent_decode(pair.substr(eq + 1)));
+                else if (provider::GrpcImport::multi_key(key))
+                    kv.emplace_back(std::move(key), std::string{});
                 if (amp == std::string_view::npos) break;
                 query.remove_prefix(amp + 1);
             }
@@ -154,14 +160,14 @@ namespace desktop {
             out.protocol = "h3";
         } else if (scheme_str == "https") {
             out.scheme = OutboundScheme::http_connect;
-        } else return std::unexpected("unsupported URI scheme: " + std::string(scheme_str));
+        } else return std::unexpected("unsupported URI scheme");
 
         std::string fragment;
         if (auto hash = rest.find('#'); hash != std::string_view::npos) {
             fragment = percent_decode(rest.substr(hash + 1));
             rest = rest.substr(0, hash);
         }
-        std::map<std::string, std::string> query;
+        Query query;
         if (auto q = rest.find('?'); q != std::string_view::npos) {
             query = parse_query(rest.substr(q + 1));
             rest = rest.substr(0, q);
@@ -198,7 +204,7 @@ namespace desktop {
                 return std::unexpected("invalid ss:// method:password");
             auto method = lower_ascii(decoded->substr(0, colon));
             if (!is_ss2022_method(method))
-                return std::unexpected("unsupported legacy Shadowsocks cipher (Nexus supports SS-2022 only): " + method);
+                return std::unexpected("unsupported Shadowsocks cipher (expected SS-2022)");
             out.method = std::move(method);
             out.secret = decoded->substr(colon + 1);
             out.tls_enabled = false;
@@ -233,8 +239,13 @@ namespace desktop {
             out.secret = std::move(userinfo);
         }
         auto qget = [&](std::initializer_list<char const*> keys) -> std::string {
-            for (auto* k : keys)
-                if (auto it = query.find(k); it != query.end() && !it->second.empty()) return it->second;
+            for (auto* k : keys) {
+                for (auto const& [name, value] : query | std::views::reverse) {
+                    if (name != k) continue;
+                    if (!value.empty()) return value;
+                    break;
+                }
+            }
             return {};
         };
         bool const non_tls_scheme =
@@ -270,18 +281,25 @@ namespace desktop {
         out.reality_mldsa65_verify = out.tls_enabled ? qget({"pqv", "mldsa65verify", "mldsa65-verify", "mldsa65_verify"}) : std::string{};
         out.finalmask_type = qget({"finalmask", "finalmask-type", "finalmask_type", "fm"});
         out.finalmask_param = qget({"finalmask-param", "finalmask_param", "fm-param", "fm_param"});
-        auto raw_t = lower_ascii(qget({"type"}));
-        if (raw_t == "ws") out.transport = "websocket";
-        else if (raw_t == "splithttp") out.transport = "xhttp";
-        else out.transport = std::move(raw_t);
-        out.path = qget({"path", "servicename", "service-name"});
+        if (provider::GrpcImport::is_grpc(query)) {
+            provider::GrpcImport grpc;
+            if (auto ok = grpc.accept(query); !ok) return std::unexpected(std::move(ok.error()));
+            out.transport = "grpc";
+            out.path = std::move(grpc.service_name);
+        } else {
+            auto raw_t = lower_ascii(qget({"type"}));
+            if (raw_t == "ws") out.transport = "websocket";
+            else if (raw_t == "splithttp") out.transport = "xhttp";
+            else out.transport = std::move(raw_t);
+            out.path = qget({"path", "servicename", "service-name"});
+            out.xhttp_mode = qget({"mode"});
+        }
         out.host_header = qget({"host", "authority"});
-        out.xhttp_mode = qget({"mode"});
         if (out.scheme == OutboundScheme::snell) {
             auto ver = qget({"version", "v"});
             if (ver.empty() || ver == "4") out.snell_version = 4;
             else if (ver == "6") out.snell_version = 6;
-            else return std::unexpected("unsupported snell version (expected 4 or 6): " + ver);
+            else return std::unexpected("unsupported Snell version (expected 4 or 6)");
             out.snell_mode = qget({"mode"});
             out.snell_userkey = qget({"userkey", "user-key", "user_key"});
             out.obfs = qget({"obfs", "obfs-mode", "obfs_mode"});

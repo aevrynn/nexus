@@ -222,7 +222,7 @@ namespace provider {
         auto trimmed = detail::trim(raw_body);
         if (trimmed.empty()) return provider_error("empty subscription input");
         if (fmt == ProviderFormat::ovpn) return detail::parse_ovpn_document(trimmed, allow_external_files);
-        if (fmt == ProviderFormat::uri_list) return detail::parse_uri_list(trimmed, false);
+        if (fmt == ProviderFormat::uri_list) return detail::parse_uri_list(raw_body, false);
         if (fmt == ProviderFormat::clash_yaml) return detail::parse_clash_yaml(trimmed, allow_external_files);
         if (fmt == ProviderFormat::base64_uri) {
             auto dec = detail::base64_decode(trimmed);
@@ -238,7 +238,7 @@ namespace provider {
         };
         if (looks_clash_yaml(trimmed)) return detail::parse_clash_yaml(trimmed, allow_external_files);
         if (detail::looks_like_ovpn(trimmed)) return detail::parse_ovpn_document(trimmed, allow_external_files);
-        if (trimmed.contains("://")) return detail::parse_uri_list(trimmed, false);
+        if (trimmed.contains("://")) return detail::parse_uri_list(raw_body, false);
         if (auto dec = detail::base64_decode(trimmed)) {
             std::string_view dec_raw = *dec;
             if (dec_raw.size() >= 3 && dec_raw.substr(0, 3) == "\xef\xbb\xbf") dec_raw.remove_prefix(3);
@@ -247,7 +247,7 @@ namespace provider {
                 return detail::parse_singbox_or_sip008(dec_raw, ProviderFormat::auto_detect, allow_external_files);
             if (looks_clash_yaml(dec_sv)) return detail::parse_clash_yaml(dec_sv, allow_external_files);
             if (detail::looks_like_ovpn(dec_sv)) return detail::parse_ovpn_document(dec_sv, allow_external_files);
-            if (dec_sv.contains("://")) return detail::parse_uri_list(dec_sv, true);
+            if (dec_sv.contains("://")) return detail::parse_uri_list(dec_raw, true);
         }
         return provider_error("unrecognized subscription or configuration format");
     }

@@ -169,6 +169,7 @@ namespace provider::detail {
     struct YamlVal {
         enum class Kind { null_v, bool_v, int_v, str_v, arr_v, map_v } kind = Kind::null_v;
         bool bval = false;
+        bool repeated_key = false;
         std::int64_t ival = 0;
         std::string sval;
         std::vector<YamlVal> arr;
@@ -437,6 +438,8 @@ namespace provider::detail {
     [[nodiscard]] auto bind_singbox_targets(JsonVal& root, ParsedDocument& doc, SingboxTargetRegistry& targets)
         -> std::expected<std::vector<SingboxPeer>, std::string>;
 
+    [[nodiscard]] auto parse_grpc_transport(JsonVal const& transport, ParsedProxy&) -> std::expected<void, std::string>;
+    [[nodiscard]] auto parse_grpc_transport(YamlVal const& proxy, ParsedProxy&) -> std::expected<void, std::string>;
     [[nodiscard]] auto parse_duration_ms(std::string_view s) -> std::uint32_t;
     [[nodiscard]] auto parse_snell_options(JsonVal const&, ParsedProxy&) -> std::expected<void, std::string>;
     [[nodiscard]] auto parse_naive_options(JsonVal const&, ParsedProxy&) -> std::expected<void, std::string>;

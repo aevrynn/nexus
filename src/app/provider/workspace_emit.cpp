@@ -104,7 +104,7 @@ namespace provider::ws_detail {
         }
 
         auto emit_transport(ComposeContext& ctx, kdl_emit::Writer& os, WorkspaceTransport const& tr,
-                            std::string_view tag, bool allow_xhttp) -> void {
+                            std::string_view tag, bool allow_xhttp) -> std::expected<void, std::string> {
             kdl_emit::TransportBlockParams params{
                 .type = tr.type,
                 .host = tr.host,
@@ -121,7 +121,7 @@ namespace provider::ws_detail {
                 .xhttp_protocol = tr.xhttp_protocol,
                 .headers = &tr.headers,
             };
-            kdl_emit::emit_transport_block(os, params, allow_xhttp, &ctx.warnings, tag);
+            return kdl_emit::emit_transport_block(os, params, allow_xhttp, &ctx.warnings, tag);
         }
 
         auto emit_multiplex(kdl_emit::Writer& os, WorkspaceMultiplex const& mux, std::string_view tag)
@@ -213,7 +213,8 @@ namespace provider::ws_detail {
                         !is_vision && n.tls.reality_public_key.empty() && !is_xhttp, true, true, !is_h3); !ok)
                     return std::unexpected(ok.error());
             }
-            emit_transport(ctx, os, n.transport, tag, !is_vision);
+            if (auto ok = emit_transport(ctx, os, n.transport, tag, !is_vision); !ok)
+                return std::unexpected(std::move(ok.error()));
             if (!is_vision && !is_xhttp) {
                 if (auto ok = emit_multiplex(os, n.multiplex, tag); !ok) return std::unexpected(ok.error());
             }
@@ -224,7 +225,8 @@ namespace provider::ws_detail {
             if (!pf) return std::unexpected(pf.error());
             os << "    authentication {\n      password-file " << kdl_emit::Quoted(*pf) << "\n    }\n";
             if (auto ok = emit_tls(ctx, os, n, tag, false, true, true, true, true); !ok) return std::unexpected(ok.error());
-            emit_transport(ctx, os, n.transport, tag, false);
+            if (auto ok = emit_transport(ctx, os, n.transport, tag, false); !ok)
+                return std::unexpected(std::move(ok.error()));
             if (proto == "trojan") {
                 if (auto ok = emit_multiplex(os, n.multiplex, tag); !ok) return std::unexpected(ok.error());
             }
