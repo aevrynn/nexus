@@ -15,11 +15,10 @@ _nxd() {
         'workspace:Compose, share, and synchronize Nexus workspace configs'
         'convert-config:Convert external proxy/URI configs to Nexus KDL'
         'provider:Inspect, publish or watch subscriptions'
-        'system-proxy:Manage OS system proxy settings'
         'service:Manage systemd, launchd, or Windows service'
         'version:Print Nexus version and build features'
     )
-    local -a rule_cmds control_cmds state_cmds provider_cmds workspace_cmds generate_cmds tools_cmds sysproxy_cmds service_cmds
+    local -a rule_cmds control_cmds state_cmds provider_cmds workspace_cmds generate_cmds tools_cmds service_cmds
     rule_cmds=(
         'convert:Convert rules between kdl, beve, nxmm, srs, json, and text formats'
         'merge:Merge multiple rule sets into one output'
@@ -85,13 +84,6 @@ _nxd() {
     tools_cmds=(
         'fetch:HTTP fetch via configured client'
         'connect:TCP connectivity check'
-        'stun:Run RFC 5780 STUN NAT probe'
-        'udp-probe:Run UDP NAT/STUN reachability probe'
-    )
-    sysproxy_cmds=(
-        'status:Show OS system proxy status'
-        'on:Enable OS system proxy'
-        'off:Disable OS system proxy'
     )
     service_cmds=(
         'install:Install OS background service'
@@ -254,23 +246,6 @@ _nxd() {
                         '--tag-prefix[Tag prefix]:prefix:' \
                         '--help[Show help]' \
                         '*:file:_files'
-                    ;;
-                system-proxy)
-                    if (( CURRENT == 2 )); then
-                        _describe -t sysproxy-commands 'system-proxy subcommand' sysproxy_cmds
-                    else
-                        _arguments \
-                            '--host[Proxy host]:host:' \
-                            '--port[HTTP proxy port]:port:' \
-                            '--http-port[HTTP proxy port]:port:' \
-                            '--socks-port[SOCKS proxy port]:port:' \
-                            '--bypass[Bypass list]:bypass:' \
-                            '--pac-url[PAC URL]:url:' \
-                            '--dry-run[Preview changes]' \
-                            '--shell-env[Emit shell export/unset lines]' \
-                            '--json[JSON output]' \
-                            '--help[Show help]'
-                    fi
                     ;;
                 service)
                     if (( CURRENT == 2 )); then

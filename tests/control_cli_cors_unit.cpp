@@ -1,4 +1,4 @@
-// Wave 30 Track 30C unit tests: /v1/rules, /v1/dns/query, FakeIP flush, CORS, tools fetch, RFC 5780 STUN.
+// Wave 30 Track 30C unit tests: /v1/rules, /v1/dns/query, FakeIP flush, CORS, tools fetch.
 #include <arpa/inet.h>
 #include <cstring>
 #include <netinet/in.h>
@@ -14,7 +14,6 @@ import cli.dns_transports;
 import cli.proxy_http_control;
 import cli.proxy_listener;
 import cli.proxy_providers;
-import cli.stun_rfc5780;
 import cli.tools_fetch;
 import config;
 import control_api;
@@ -270,60 +269,6 @@ namespace {
 
 #include "support/tools_fetch_tests.hpp"
 
-    auto test_stun_rfc5780_codec_and_classifier() -> void {
-        using namespace cli::stun;
-        std::array<std::uint8_t, 12> tx{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
-        auto req0 = build_binding_request(tx, false, false);
-        require(req0.size() == 20 && req0[0] == 0x00 && req0[1] == 0x01 && req0[3] == 0x00);
-        auto req_both = build_binding_request(tx, true, true);
-        require(req_both.size() == 28 && req_both[20] == 0x00 && req_both[21] == 0x03 && req_both[27] == 0x06);
-        auto req_port = build_binding_request(tx, false, true);
-        require(req_port.size() == 28 && req_port[27] == 0x02);
-
-        // Build synthetic Binding Success Response with XOR-MAPPED-ADDRESS (203.0.113.5:54321) + OTHER-ADDRESS (198.51.100.2:3479)
-        std::vector<std::uint8_t> pkt(20 + 12 + 12, 0);
-        pkt[0] = 0x01; pkt[1] = 0x01; // Binding Success
-        pkt[2] = 0x00; pkt[3] = 24;   // message length = 24
-        pkt[4] = 0x21; pkt[5] = 0x12; pkt[6] = 0xa4; pkt[7] = 0x42;
-        std::ranges::copy(tx, pkt.begin() + 8);
-        // XOR-MAPPED-ADDRESS (0x0020)
-        pkt[20] = 0x00; pkt[21] = 0x20; pkt[22] = 0x00; pkt[23] = 8;
-        pkt[25] = 0x01;
-        std::uint16_t xport = 54321u ^ 0x2112u;
-        pkt[26] = static_cast<std::uint8_t>(xport >> 8); pkt[27] = static_cast<std::uint8_t>(xport & 0xffu);
-        pkt[28] = 203 ^ 0x21; pkt[29] = 0 ^ 0x12; pkt[30] = 113 ^ 0xa4; pkt[31] = 5 ^ 0x42;
-        // OTHER-ADDRESS (0x802c)
-        pkt[32] = 0x80; pkt[33] = 0x2c; pkt[34] = 0x00; pkt[35] = 8;
-        pkt[37] = 0x01;
-        pkt[38] = static_cast<std::uint8_t>(3479u >> 8); pkt[39] = static_cast<std::uint8_t>(3479u & 0xffu);
-        pkt[40] = 198; pkt[41] = 51; pkt[42] = 100; pkt[43] = 2;
-
-        auto parsed = parse_binding_response(pkt, tx);
-        require(parsed && parsed->mapped && parsed->other);
-        require(parsed->mapped->format() == "203.0.113.5:54321");
-        require(parsed->other->format() == "198.51.100.2:3479");
-
-        std::array<std::uint8_t, 12> wrong_tx{};
-        require(!parse_binding_response(pkt, wrong_tx).has_value());
-
-        Endpoint local{false, {10, 0, 0, 2}, 40000};
-        Endpoint m1 = *parsed->mapped;
-        Endpoint m2{false, {203, 0, 113, 5}, 54322};
-        Endpoint m3{false, {203, 0, 113, 5}, 54323};
-        require(classify_nat_mapping(m1, m1, std::nullopt, std::nullopt) == NatMapping::direct &&
-               classify_nat_mapping(local, m1, m1, std::nullopt) == NatMapping::endpoint_independent &&
-               classify_nat_mapping(local, m1, m2, m2) == NatMapping::address_dependent &&
-               classify_nat_mapping(local, m1, m2, m3) == NatMapping::address_and_port_dependent &&
-               classify_nat_mapping(local, m1, std::nullopt, std::nullopt) == NatMapping::unknown);
-        require(classify_nat_filtering(true, false) == NatFiltering::endpoint_independent &&
-               classify_nat_filtering(false, true) == NatFiltering::address_dependent &&
-               classify_nat_filtering(false, false) == NatFiltering::address_and_port_dependent);
-        NatBehaviorReport rep{"stun.example:3478", m1, parsed->other, NatMapping::endpoint_independent, NatFiltering::address_dependent, 14.5, true};
-        auto rj = format_report_json(rep);
-        require(rj.contains("\"mapping\":\"Endpoint-Independent\"") && rj.contains("\"filtering\":\"Address-Dependent\"") &&
-               format_report_text(rep).contains("NAT Mapping: Endpoint-Independent"));
-    }
-
     auto test_live_dns_hub_raii_gate_and_eviction() -> void {
         cli::LiveDnsQueryHub hub;
         config::Config cfg{}; cfg.dns.emplace(); cfg.dns->servers.push_back(config::DnsServer{.name = "sys"}); cfg.dns->final = 0;
@@ -417,10 +362,9 @@ int main() {
     test_fakeip_unpinned_flush_and_cache_routes();
     test_cors_config_and_preflight();
     test_tools_fetch_parser_and_loopback();
-    test_stun_rfc5780_codec_and_classifier();
     test_live_dns_hub_raii_gate_and_eviction();
     test_cm1_endpoints_outbounds_health_and_ch2_provider_guard();
     control_r2_b2_detail::run_control_r2_b2_tests();
-    std::cout << "control_cli_cors_stun_unit: all tests passed\n";
+    std::cout << "control_cli_cors_unit: all tests passed\n";
     return 0;
 }

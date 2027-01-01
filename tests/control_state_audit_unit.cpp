@@ -13,7 +13,6 @@ import control_api;
 import control_api.types;
 import logging;
 import logging.cli;
-import platform.system_proxy;
 import platform.tun_bridge;
 
 auto nexus_check(int argc, char** argv) -> int;
@@ -421,54 +420,6 @@ routing { final "direct"; }
         std::println("  [PASS] R6 P2-5 control instance_id generator produces distinct 32-hex IDs");
     }
 
-    auto test_r6_p2_6_kde_pac_url_roundtrip() -> void {
-        TempDir dir("r6-p2-6");
-        auto bin_dir = dir.path / "bin", st_dir = dir.path / "state";
-        std::filesystem::create_directories(bin_dir);
-        std::filesystem::create_directories(st_dir);
-        auto make_exec = [](std::filesystem::path const& p, std::string_view body) {
-            write_text(p, body);
-            std::filesystem::permissions(p, std::filesystem::perms::owner_all);
-        };
-        make_exec(bin_dir / "which", std::format("#!/bin/sh\n[ -x '{}/'$1 ] && printf '%s\\n' '{}/'$1\n", bin_dir.string(), bin_dir.string()));
-        make_exec(bin_dir / "kreadconfig6", std::format(
-            "#!/bin/sh\nk=''\nwhile [ $# -gt 0 ]; do\n"
-            "  if [ \"$1\" = '--key' ]; then k=\"$2\"; shift 2; else shift; fi\n"
-            "done\n[ -f '{}/'\"$k\" ] && IFS= read -r v < '{}/'\"$k\" && printf '%s\\n' \"$v\"\nexit 0\n",
-            st_dir.string(), st_dir.string()));
-        make_exec(bin_dir / "kwriteconfig6", std::format(
-            "#!/bin/sh\n[ -f '{}/.fail' ] && exit 1\nk=''\nv=''\nwhile [ $# -gt 0 ]; do\n"
-            "  case \"$1\" in --file|--group) shift 2;; --key) k=\"$2\"; shift 2;; *) v=\"$1\"; shift;; esac\n"
-            "done\nprintf '%s\\n' \"$v\" > '{}/'\"$k\"\nexit 0\n", st_dir.string(), st_dir.string()));
-        write_text(st_dir / "ProxyType", "2\n");
-        write_text(st_dir / "Proxy Config Script", "https://corp.example/init.pac\n");
-        auto read_key = [&](std::string_view k) -> std::string {
-            std::ifstream in(st_dir / k); std::string line; std::getline(in, line); return line;
-        };
-        struct PathGuard {
-            std::optional<std::string> prev;
-            explicit PathGuard(std::string const& p) {
-                if (auto* cur = std::getenv("PATH")) prev = cur;
-                ::setenv("PATH", p.c_str(), 1);
-            }
-            ~PathGuard() { if (prev) ::setenv("PATH", prev->c_str(), 1); else ::unsetenv("PATH"); }
-        } guard(bin_dir.string());
-
-        auto en = platform::enable_system_proxy({.pac_url = "https://127.0.0.1/nexus.pac"});
-        require(en.has_value(), "KDE enable --pac-url succeeds: " + (en ? std::string{} : en.error()));
-        require(read_key("Proxy Config Script") == "https://127.0.0.1/nexus.pac", "KDE wrote Proxy Config Script");
-        require(read_key("ProxyType") == "2", "KDE wrote ProxyType=2");
-        auto st = platform::query_system_proxy();
-        require(st.supported && st.enabled && st.pac_url == "https://127.0.0.1/nexus.pac", "KDE status reads PAC URL");
-        auto dis = platform::disable_system_proxy();
-        require(dis.has_value(), "KDE disable succeeds");
-        require(read_key("Proxy Config Script") == "https://corp.example/init.pac" && read_key("ProxyType") == "2",
-            "KDE disable restores prior Proxy Config Script and ProxyType");
-        write_text(st_dir / ".fail", "1\n");
-        require(!platform::enable_system_proxy({.pac_url = "https://127.0.0.1/fail.pac"}).has_value(),
-            "KDE write failure propagates error");
-        std::println("  [PASS] R6 P2-6 KDE backend writes/queries/restores Proxy Config Script & fails on write error");
-    }
 }
 
 int main() {
@@ -482,7 +433,6 @@ int main() {
     test_r4_p2_8_http_group_select_auto_and_resolved();
     test_r4_p3_1_http_logs_query_encoded_slash();
     test_r6_p2_5_windows_control_instance_id();
-    test_r6_p2_6_kde_pac_url_roundtrip();
     std::println("ALL Wave 36 Round 4 + Round 6 Track D Core Audit regression tests PASSED (11/11)");
     return 0;
 }

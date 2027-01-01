@@ -12,7 +12,6 @@ auto nexus_rule_watch(int argc, char** argv) -> int;
 auto nexus_convert_config(int argc, char** argv) -> int;
 auto nexus_workspace(int argc, char** argv) -> int;
 auto nexus_provider(int argc, char** argv) -> int;
-auto nexus_system_proxy(int argc, char** argv) -> int;
 auto nexus_service(int argc, char** argv) -> int;
 auto nexus_dashboard(int argc, char** argv) -> int;
 #ifdef MCPP_FEATURE_ACME
@@ -50,7 +49,6 @@ auto nexus_management_commands() -> cli::Commands {
         {"convert-config", nexus_convert_config},
         {"workspace", nexus_workspace},
         {"provider", nexus_provider},
-        {"system-proxy", nexus_system_proxy},
         {"service", nexus_service},
         {"dashboard", nexus_dashboard},
 #ifdef MCPP_FEATURE_ACME

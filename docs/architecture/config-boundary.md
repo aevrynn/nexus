@@ -193,7 +193,7 @@ Workspace operations do not start a management command when the native library i
 - The Slint desktop stores listener ports, LAN access, TUN settings and runtime mode locally. The supervisor stages and checks the generated KDL under the desktop data directory.
 - Android keeps VPN mode, app exclusions, MTU and local ports in host settings. [AndroidStoragePaths](../../android/core-bridge/src/main/kotlin/org/nexus/android/bridge/model/AndroidStoragePaths.kt) places runtime KDL under `filesDir/nexus-app/data/runtime/` and short IPC socket paths under `noBackupFilesDir`.
 
-## 6. Cross-Device E2EE Sync, Portable Share & UDP Probes
+## 6. Cross-Device E2EE Sync & Portable Share
 
 Command names in this section identify the scripting interface. GUI clients use the native calls described above.
 
@@ -208,15 +208,6 @@ All clients use a single encrypted payload. It contains `sync_bundle_version: 1`
 - **Cryptography**: BoringSSL RFC 7914 `EVP_PBE_scrypt` (`N=32768, r=8, p=1`, maxmem `64 MiB`, 32-byte key) + `XChaCha20-Poly1305` (24-byte random nonce), persisted solely under canonical remote blob `nexus-workspace-v2.enc`.
 - **AAD**: `"nexus-sync-v1|" + kdf + "|" + N + "|" + r + "|" + p + "|" + aead + "|" + salt_b64 + "|" + nonce_b64 + "|" + revision + "|" + updated_at_ms`.
 - Sync encodes a Workspace v2 snapshot and managed secrets. Host settings, telemetry and WebDAV credentials remain local. The CLI accepts `--passphrase-file` or `--passphrase-env` and rejects a raw `--passphrase` argument. The Android bridge passes UTF-8 bytes directly to JNI and clears the temporary passphrase array in a `finally` block.
-
-### 6.3 UDP Protocol Probe Suite (`nxd tools udp-probe`)
-
-Android calls the [UDP probe implementation](../../src/app/diagnostics/udp_probe.cpp) through JNI. The command-line entry uses the same protocol checks.
-
-```sh
-nxd tools udp-probe --kind <ntp|dns|stun> [--target <host:port|ip:port>] [--socks5 <host:port>] [--timeout-ms 3000] [--attempts 2] [--json]
-```
-Supports direct UDP (hostname or IP `--target`) and RFC 1928 SOCKS5 `UDP ASSOCIATE` (`0x03`, which requires a numeric IP `--target` `<ip:port>` and rejects hostname `--target`s) with strict protocol verifiers for NTP (48B mode-3 -> mode-4), DNS (random TXID A query -> matching TXID, `QR=1`, `RCODE=0`, `ANCOUNT>0`), and STUN (RFC 5389 Binding Request -> `0x0101` + matching magic/TXID + mapped `ip:port`).
 
 ### 6.4 Workspace C API (`include/nexus/core_c_api.h`)
 - `nexus_core_compose_workspace`, `nexus_core_compose_raw_kdl_override`, `nexus_core_workspace_refresh_subscription`, `nexus_core_workspace_export_share`, `nexus_core_workspace_import_share`, `nexus_core_workspace_seal_sync_v2`, and `nexus_core_workspace_open_sync_v2` (bundling/restoring managed secret files referenced by `custom_kdl` when `secrets_dir` is provided) all follow the `-4` buffer-sizing convention (`0` success, `-2` structured error JSON, `-1` null args).

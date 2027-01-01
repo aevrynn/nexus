@@ -960,9 +960,9 @@ kind = "bin"
 main = "../system_integration_unit.cpp"
 required_features = ["test-bins"]
 
-[targets.control-cli-cors-stun-unit]
+[targets.control-cli-cors-unit]
 kind = "bin"
-main = "../control_cli_cors_stun_unit.cpp"
+main = "../control_cli_cors_unit.cpp"
 required_features = ["control-http", "http-client", "dns-fakeip", "test-bins"]
 
 [targets.srs-nxmm-sniff-unit]

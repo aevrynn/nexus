@@ -9,14 +9,12 @@ import capy;
 import logging;
 import logging.cli;
 import platform.network_state;
-import platform.system_proxy;
 import platform.service_manager;
 import relay;
 import rules;
 import state.core;
 import state.lock;
 
-auto nexus_system_proxy(int argc, char** argv) -> int;
 auto nexus_service(int argc, char** argv) -> int;
 
 namespace {
@@ -36,46 +34,6 @@ namespace {
         for (auto& s : owned) ptrs.push_back(s.data());
         ptrs.push_back(nullptr);
         return fn(static_cast<int>(owned.size()), ptrs.data());
-    }
-
-    auto test_system_proxy() -> void {
-        auto def = platform::default_bypass_list();
-        require(def.size() >= 7 && std::ranges::contains(def, "localhost") &&
-            std::ranges::contains(def, "*.local"), "default bypass list");
-
-        auto parsed = platform::parse_bypass_csv("localhost, 127.0.0.1 ; *.lan,localhost");
-        require(parsed.size() == 3 && parsed[0] == "localhost" && parsed[1] == "127.0.0.1" &&
-            parsed[2] == "*.lan", "parse_bypass_csv dedup and trim");
-
-        platform::SystemProxyConfig cfg{.host = "127.0.0.1", .http_port = 7890, .socks_port = 7891, .bypass = {"10.0.0.0/8", "localhost"}};
-        require(platform::validate_system_proxy_config(cfg).has_value(), "valid system proxy config");
-        require(!platform::validate_system_proxy_config({.host = "bad host", .http_port = 8080}).has_value(),
-            "reject whitespace in host");
-        require(!platform::validate_system_proxy_config({.pac_url = "ftp://x/a.pac"}).has_value(),
-            "reject non-http pac_url");
-        require(platform::validate_system_proxy_config({.pac_url = "https://127.0.0.1/proxy.pac"}).has_value(),
-            "accept https pac_url");
-
-        require(platform::format_windows_bypass(cfg.bypass) == "10.*;localhost;<local>",
-            "windows bypass format");
-        auto win_def = platform::format_windows_bypass(def);
-        require(win_def.contains("127.*;") && win_def.contains("172.16.*;") &&
-            win_def.contains("172.31.*;") && win_def.contains("192.168.*;") &&
-            win_def.ends_with(";<local>"), "windows default bypass CIDR-to-glob expansion");
-        require(platform::format_gnome_ignore_hosts(cfg.bypass) == "['10.0.0.0/8', 'localhost']",
-            "gnome ignore-hosts format");
-
-        auto env_on = platform::format_shell_env_exports(cfg, true);
-        require(env_on.contains("http_proxy=\"http://127.0.0.1:7890\"") &&
-            env_on.contains("all_proxy=\"socks5h://127.0.0.1:7891\"") &&
-            env_on.contains("no_proxy=\"10.0.0.0/8,localhost\""), "shell env export on");
-        auto env_off = platform::format_shell_env_exports(cfg, false);
-        require(env_off.starts_with("unset http_proxy https_proxy"), "shell env export off");
-
-        require(call_cli(nexus_system_proxy, {"system-proxy", "status", "--json"}) == 0, "system-proxy status json");
-        require(call_cli(nexus_system_proxy, {"system-proxy", "on", "--port", "8080", "--socks-port", "1080", "--shell-env"}) == 0,
-            "system-proxy on shell-env");
-        require(call_cli(nexus_system_proxy, {"system-proxy", "off", "--dry-run"}) == 0, "system-proxy off dry-run");
     }
 
     auto test_service_manager() -> void {
@@ -486,7 +444,6 @@ routing { final "g"; }
 }
 
 int main() {
-    test_system_proxy();
     test_service_manager();
     test_c_api_parity();
     test_runtime_resilience();

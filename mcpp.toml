@@ -48,18 +48,18 @@ protocol-modules = ["relay-runtime/protocol-modules"]
 # Keep the development CLI combined. Platform consumers opt into each entry.
 default = ["io-uring", "management", "dns-fakeip"]
 # A dependency with default-features = false can use just the library. Keep
-# the management sources behind the same gate as provider and diagnostics.
+# management sources behind one gate.
 # The HTTP features below select the live fetch clients or their stubs.
 # Group the control CLI units together. mcpp removes exact feature globs
 # before applying active features, including matching platform exclusions.
-management = { implies = ["app-policy/diagnostics", "policy/zlib"], sources = [
+management = { implies = ["app-policy/rule-explain", "policy/zlib"], sources = [
     "src/app/cli/management.cpp",
     "src/app/tools/convert_config.cpp",
     "src/app/runtime/control/{control_cli_posix.cpp,control_probe_batch.cppm}",
-    "src/app/tools/{provider,workspace,service,system_proxy,state,generate,tools,acme,dashboard}_cli.cpp",
+    "src/app/tools/{provider,workspace,service,state,generate,tools,acme,dashboard}_cli.cpp",
     "src/app/runtime/services/acme_issuer.cpp",
     "src/app/tools/rule_{convert,explain,fetch,fetch_disabled}.cpp",
-    "src/app/tools/{cli_gen_tools,stun_rfc5780}.cppm", "src/app/tools/udp_probe.cpp",
+    "src/app/tools/cli_gen_tools.cppm",
     "src/app/tools/fetch/tools_fetch*.cpp*",
     "src/app/runtime/outbounds/proxy_providers.cpp*", "src/app/runtime/outbounds/provider_fetch.cpp",
     "src/app/client/workspace_c_api.cpp",
@@ -98,10 +98,10 @@ runtime-only = { defines = ["NEXUS_RUNTIME_ONLY"], sources = [
     "!src/app/cli/management.cpp",
     "!src/app/tools/convert_config.cpp",
     "!src/app/runtime/control/{control_cli_posix.cpp,control_probe_batch.cppm}",
-    "!src/app/tools/{provider,workspace,service,system_proxy,state,generate,tools,acme,dashboard}_cli.cpp",
+    "!src/app/tools/{provider,workspace,service,state,generate,tools,acme,dashboard}_cli.cpp",
     "!src/app/runtime/services/acme_issuer.cpp",
     "!src/app/tools/rule_{convert,explain,fetch,fetch_disabled}.cpp",
-    "!src/app/tools/{cli_gen_tools,stun_rfc5780}.cppm", "!src/app/tools/udp_probe.cpp",
+    "!src/app/tools/cli_gen_tools.cppm",
     "!src/app/tools/fetch/tools_fetch*.cpp*",
     "!src/app/runtime/outbounds/proxy_providers.cpp*", "!src/app/runtime/outbounds/provider_fetch.cpp",
     "!src/app/client/workspace_c_api.cpp",

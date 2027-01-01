@@ -20,11 +20,6 @@ export namespace cli {
 
     [[nodiscard]] auto probe_tcp_connect(std::string_view host, std::uint16_t port, std::uint32_t timeout_ms = 5000)
         -> std::expected<double, std::string>;
-    [[nodiscard]] auto probe_stun_server(std::string_view host, std::uint16_t port, std::uint32_t timeout_ms = 5000)
-        -> std::expected<std::string, std::string>;
-
-    auto nexus_tools_udp_probe(int argc, char** argv) -> int;
-
     auto nexus_generate(int argc, char** argv) -> int;
     auto nexus_tools(int argc, char** argv) -> int;
 }

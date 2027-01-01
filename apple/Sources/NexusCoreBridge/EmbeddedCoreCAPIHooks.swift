@@ -137,9 +137,6 @@ public extension EmbeddedCoreHooks {
         case "nexus_core_convert_config":
             let fn: @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?, UnsafeMutablePointer<CChar>?, Int) -> Int32 = nexus_core_convert_config
             return cFuncPtr(fn)
-        case "nexus_core_set_system_proxy":
-            let fn: @convention(c) (Int32, UnsafePointer<CChar>?, UInt16, UInt16, UnsafePointer<CChar>?) -> Int32 = nexus_core_set_system_proxy
-            return cFuncPtr(fn)
         case "nexus_core_runtime_info_json":
             let fn: @convention(c) (UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?) -> Int32 = nexus_core_runtime_info_json
             return cFuncPtr(fn)

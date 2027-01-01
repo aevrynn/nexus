@@ -7,15 +7,14 @@ _nxd_completions() {
 
     local top_cmds=""
     top_cmds+="run check "
-    top_cmds+="rule control state generate tools workspace convert-config provider system-proxy service dashboard acme "
+    top_cmds+="rule control state generate tools workspace convert-config provider service dashboard acme "
     local rule_cmds="convert merge explain fetch watch --help"
     local control_cmds="status mode connections connection close close-any close-all select probe probe-outbound probe-batch probe-result group-health user-usage reload clear-cache flush-fakeip dns-query dns-query-result network-change operation events logs diagnostics log-level"
     local state_cmds="inspect clear-cache reset --help"
     local provider_cmds="inspect sync watch --help"
     local workspace_cmds="compose refresh-subscription export-share import-share seal-sync open-sync --help"
     local generate_cmds="uuid reality-keypair mldsa65 vless-enc wg-keypair ss2022-key tls-selfsigned ech-keypair --help"
-    local tools_cmds="fetch connect stun udp-probe --help"
-    local sysproxy_cmds="status on off --help"
+    local tools_cmds="fetch connect --help"
     local service_cmds="install uninstall start stop restart status --help"
     top_cmds+="version -D --directory -V --version --help"
 
@@ -169,13 +168,6 @@ _nxd_completions() {
                         ;;
                 esac
                 COMPREPLY=( $(compgen -W "$options" -- "$cur") )
-            fi
-            ;;
-        system-proxy)
-            if [[ $COMP_CWORD -eq $sub_idx ]]; then
-                COMPREPLY=( $(compgen -W "$sysproxy_cmds" -- "$cur") )
-            else
-                COMPREPLY=( $(compgen -W "--host --port --http-port --socks-port --bypass --pac-url --dry-run --shell-env --json --help" -- "$cur") )
             fi
             ;;
         service)

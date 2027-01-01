@@ -222,7 +222,7 @@ class JobSelection(unittest.TestCase):
                      "src/net/tcp/receive.cpp"):
             self.assertTrue((ROOT / path).is_file(), path)
             self.assertEqual(select([path]), JOBS | {"peers"}, path)
-        for path in ("src/net/sniff/stun.cppm", "src/app/tools/stun_rfc5780.cppm", "src/net/quic/connection.cppm",
+        for path in ("src/net/sniff/stun.cppm", "src/net/quic/connection.cppm",
                      "plugins/service/tor/plugin.cppm", "plugins/proxy/ssh/plugin.cppm",
                      "src/app/provider/singbox_dns.cpp"):
             self.assertTrue((ROOT / path).is_file(), path)

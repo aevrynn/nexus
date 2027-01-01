@@ -18,7 +18,6 @@ extern "C" __attribute__((used, visibility("default"))) void const* const nexus_
     reinterpret_cast<void const*>(&nexus_core_build_features),
     reinterpret_cast<void const*>(&nexus_core_check_config_text),
     reinterpret_cast<void const*>(&nexus_core_convert_config),
-    reinterpret_cast<void const*>(&nexus_core_set_system_proxy),
     reinterpret_cast<void const*>(&nexus_core_runtime_info_json),
     reinterpret_cast<void const*>(&nexus_core_compose_workspace),
     reinterpret_cast<void const*>(&nexus_core_workspace_refresh_subscription),

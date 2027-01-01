@@ -15,7 +15,7 @@ Linux 发行版的 `nxd` 提供运行、校验、管理和诊断命令。systemd
 - [7. 本地控制面客户端 (`control`)](#7-本地控制面客户端-control)
 - [8. 状态与缓存维护 (`state`)](#8-状态与缓存维护-state)
 - [9. 密钥与证书生成 (`generate`)](#9-密钥与证书生成-generate)
-- [10. 系统服务与系统代理 (`service` / `system-proxy`)](#10-系统服务与系统代理-service--system-proxy)
+- [10. 系统服务 (`service`)](#10-系统服务-service)
 - [11. 网络诊断工具 (`tools`)](#11-网络诊断工具-tools)
 - [12. 环境变量](#12-环境变量)
 - [13. 信号处理与进程生命周期](#13-信号处理与进程生命周期)
@@ -417,7 +417,7 @@ nxd generate ech-keypair [--public-name <hostname>]
 
 ---
 
-## 10. 系统服务与系统代理 (`service` / `system-proxy`)
+## 10. 系统服务 (`service`)
 
 ### `nxd service`
 
@@ -434,25 +434,11 @@ nxd service status [--name <svc>] [--user] [--json]
 
 Linux 的 `nexus` 包附带 `nxd.service`、`nxd@.service` 和 `/usr/lib/sysusers.d/nexus.conf`。自行安装服务时，`nxd service install` 默认用同目录的 `nxd` 运行服务，也可用 `--binary` 指定内核绝对路径。管理工具包和桌面包都不安装 systemd 单元。详见 [Linux 系统服务](../operations/linux-service.md)和[跨平台路径](../platform/cross-platform-os-boundaries.md)。
 
-### `nxd system-proxy`
-
-查询或切换当前操作系统的桌面/环境级 HTTP/SOCKS 系统代理设置。
-
-```sh
-nxd system-proxy status [--json]
-nxd system-proxy on  [--host <ip>] [--port <p> | --http-port <p>] [--socks-port <p>] \
-                       [--bypass <csv>] [--pac-url <url>] [--dry-run] [--shell-env]
-nxd system-proxy off [--dry-run] [--shell-env]
-```
-
-- `--shell-env`：不修改 OS 图形设置，改为向 `stdout` 输出可直接 `eval` 的 `export http_proxy=...` / `unset ...` Shell 指令。
-- `--dry-run`：仅打印将要执行的变更计划，不实际写入系统配置。
-
 ---
 
 ## 11. 网络诊断工具 (`tools`)
 
-无需启动完整代理服务器即可执行连通性探测、NAT 类型检测、经由指定出站的 HTTP/1.1/2/3 请求测试与 UDP 连通性诊断。
+工具支持 TCP 建连计时和指定出站的 HTTP/1.1、HTTP/2、HTTP/3 请求。图形客户端提供 UDP 连通性诊断和系统代理设置。
 
 ### `nxd tools connect`
 
@@ -460,14 +446,6 @@ nxd system-proxy off [--dry-run] [--shell-env]
 
 ```sh
 nxd tools connect <host:port> [--timeout-ms <ms>]
-```
-
-### `nxd tools stun`
-
-向 STUN 服务器查询公网映射地址与端口（附加 `--full` 执行 RFC 5780 NAT 映射/过滤行为探测）。
-
-```sh
-nxd tools stun [--server <host:port>] [--timeout-ms <ms>] [--full] [--json]
 ```
 
 ### `nxd tools fetch`
@@ -478,15 +456,6 @@ nxd tools stun [--server <host:port>] [--timeout-ms <ms>] [--full] [--json]
 nxd tools fetch <url> [-c <config.kdl> | --config <config.kdl>] [-o <outbound> | --outbound <outbound>] \
   [-X <GET|HEAD|POST> | --method <...>] [-d <body> | --body <body>] [-H "Header: Value" | --header "..."] \
   [--http <auto|1.1|2|3>] [--timeout-ms <ms>] [--max-body-preview <bytes>] [--ca-file <path>] [--json]
-```
-
-### `nxd tools udp-probe`
-
-验证直连或经由本地 SOCKS5 UDP ASSOCIATE 转发的 UDP 双向连通性（支持 NTP、DNS、STUN 三类探针；使用 `--socks5` 时 `--target` 必须为数值 IP `<ip:port>`，拒绝域名目标）。
-
-```sh
-nxd tools udp-probe --kind <ntp|dns|stun> [--target <host:port|ip:port>] [--socks5 <host:port>] \
-  [--timeout-ms <ms: 默认 3000>] [--attempts <n: 默认 2>] [--json]
 ```
 
 ---

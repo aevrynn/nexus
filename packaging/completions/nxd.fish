@@ -2,7 +2,7 @@
 
 set -l nxd_top version
 set -a nxd_top run check
-set -a nxd_top rule control state generate tools workspace convert-config provider system-proxy service dashboard acme
+set -a nxd_top rule control state generate tools workspace convert-config provider service dashboard acme
 
 complete -c nxd -f
 complete -c nxd -s D -l directory -r -d "Change working directory"
@@ -19,7 +19,6 @@ complete -c nxd -n "not __fish_seen_subcommand_from $nxd_top" -a tools -d "Run n
 complete -c nxd -n "not __fish_seen_subcommand_from $nxd_top" -a workspace -d "Compose and synchronize workspace configs"
 complete -c nxd -n "not __fish_seen_subcommand_from $nxd_top" -a convert-config -d "Convert external proxy/URI configs to Nexus KDL"
 complete -c nxd -n "not __fish_seen_subcommand_from $nxd_top" -a provider -d "Inspect, publish or watch subscriptions"
-complete -c nxd -n "not __fish_seen_subcommand_from $nxd_top" -a system-proxy -d "Manage OS system proxy settings"
 complete -c nxd -n "not __fish_seen_subcommand_from $nxd_top" -a service -d "Manage systemd, launchd, or Windows service"
 complete -c nxd -n "not __fish_seen_subcommand_from $nxd_top" -a version -d "Print Nexus version and build features"
 
@@ -71,7 +70,7 @@ complete -c nxd -n "__fish_seen_subcommand_from state" -l confirm -d "Confirm de
 
 # generate, tools, workspace
 complete -c nxd -n "__fish_seen_subcommand_from generate; and not __fish_seen_subcommand_from uuid reality-keypair mldsa65 vless-enc wg-keypair ss2022-key tls-selfsigned ech-keypair" -a "uuid reality-keypair mldsa65 vless-enc wg-keypair ss2022-key tls-selfsigned ech-keypair"
-complete -c nxd -n "__fish_seen_subcommand_from tools; and not __fish_seen_subcommand_from fetch connect stun udp-probe" -a "fetch connect stun udp-probe"
+complete -c nxd -n "__fish_seen_subcommand_from tools; and not __fish_seen_subcommand_from fetch connect" -a "fetch connect"
 complete -c nxd -n "__fish_seen_subcommand_from workspace; and not __fish_seen_subcommand_from compose refresh-subscription export-share import-share seal-sync open-sync" -a "compose refresh-subscription export-share import-share seal-sync open-sync"
 complete -c nxd -n "__fish_seen_subcommand_from workspace" -l workspace -r -F -d "Workspace JSON file"
 complete -c nxd -n "__fish_seen_subcommand_from workspace" -l host -r -F -d "Host config JSON file"
@@ -99,7 +98,7 @@ complete -c nxd -n "__fish_seen_subcommand_from workspace" -l device-label -r -d
 complete -c nxd -n "__fish_seen_subcommand_from workspace" -l active -r -d "Active profile ID"
 complete -c nxd -n "__fish_seen_subcommand_from workspace" -l gc-secrets -d "GC unreferenced secrets"
 
-# convert-config, provider, system-proxy, service, version
+# convert-config, provider, service, version
 complete -c nxd -n "__fish_seen_subcommand_from convert-config" -l from -r -a "auto uri base64 clash sing-box sip008 ovpn" -d "Source format"
 complete -c nxd -n "__fish_seen_subcommand_from convert-config" -s o -l output -r -F -d "Output KDL path"
 complete -c nxd -n "__fish_seen_subcommand_from convert-config" -l emit-nodes-json -d "Emit portable nodes JSON"
@@ -122,16 +121,6 @@ end
 complete -c nxd -n "__fish_seen_subcommand_from provider; and __fish_seen_subcommand_from sync" -l print-merged -d "Print expanded KDL"
 complete -c nxd -n "__fish_seen_subcommand_from provider" -l offline-cache -d "Allow offline cache"
 complete -c nxd -n "__fish_seen_subcommand_from provider; and __fish_seen_subcommand_from sync watch" -s o -l output -r -F -d "Output KDL path"
-complete -c nxd -n "__fish_seen_subcommand_from system-proxy; and not __fish_seen_subcommand_from status on off" -a "status on off"
-complete -c nxd -n "__fish_seen_subcommand_from system-proxy" -l host -r -d "Proxy host"
-complete -c nxd -n "__fish_seen_subcommand_from system-proxy" -l port -r -d "HTTP proxy port"
-complete -c nxd -n "__fish_seen_subcommand_from system-proxy" -l http-port -r -d "HTTP proxy port"
-complete -c nxd -n "__fish_seen_subcommand_from system-proxy" -l socks-port -r -d "SOCKS proxy port"
-complete -c nxd -n "__fish_seen_subcommand_from system-proxy" -l bypass -r -d "Bypass list"
-complete -c nxd -n "__fish_seen_subcommand_from system-proxy" -l pac-url -r -d "PAC URL"
-complete -c nxd -n "__fish_seen_subcommand_from system-proxy" -l dry-run -d "Preview changes"
-complete -c nxd -n "__fish_seen_subcommand_from system-proxy" -l shell-env -d "Emit shell export/unset lines"
-complete -c nxd -n "__fish_seen_subcommand_from system-proxy" -l json -d "JSON output"
 complete -c nxd -n "__fish_seen_subcommand_from service; and not __fish_seen_subcommand_from install uninstall start stop restart status" -a "install uninstall start stop restart status"
 complete -c nxd -n "__fish_seen_subcommand_from service" -s c -l config -r -F -d "KDL configuration file"
 complete -c nxd -n "__fish_seen_subcommand_from service" -l name -r -d "Service name"

@@ -86,10 +86,6 @@ NEXUS_CORE_EXPORT int nexus_core_check_config_text(const char* kdl_text, char* e
 NEXUS_CORE_EXPORT int nexus_core_convert_config(const char* format, const char* input_text,
     char* out_buf, size_t out_cap, size_t* out_len, char* err_buf, size_t err_cap);
 
-/// Configures or clears (`enabled == 0`) OS system proxy settings; returns 0 on success.
-NEXUS_CORE_EXPORT int nexus_core_set_system_proxy(int enabled, const char* host,
-    unsigned short http_port, unsigned short socks_port, const char* bypass_csv);
-
 /// Writes compact native Nexus runtime metadata JSON into `out_buf`; returns -4 if buffer too small.
 NEXUS_CORE_EXPORT int nexus_core_runtime_info_json(char* out_buf, size_t out_cap, size_t* out_len);
 

@@ -14,9 +14,9 @@ crypto = { path = "../../base/crypto" }
 encoding = { path = "../../base/encoding" }
 
 [features]
-client = ["app-config/dns-response", "policy/srs", "diagnostics"]
-diagnostics = { sources = [
-    "explain_query.cppm", "explain.cppm", "explain.cpp",
+client = ["app-config/dns-response", "policy/srs", "rule-explain", "udp-diagnostics"]
+rule-explain = { sources = ["explain_query.cppm", "explain.cppm", "explain.cpp"] }
+udp-diagnostics = { sources = [
     "../diagnostics/udp_probe.cppm", "../diagnostics/udp_probe.cpp",
 ] }
 

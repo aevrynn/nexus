@@ -9,7 +9,6 @@ import cli.route_files;
 import platform.platform_defaults;
 import platform.socket_options;
 import platform.tun_bridge;
-import platform.system_proxy;
 
 auto nexus_run_embedded(int argc, char** argv, void (*ready)(void*), void* ctx) -> int;
 auto nexus_check(int argc, char** argv) -> int;
@@ -224,22 +223,6 @@ extern "C" {
             return feature_list_literal();
         } catch (...) {
             return "";
-        }
-    }
-
-    int nexus_core_set_system_proxy(int enabled, const char* host,
-        unsigned short http_port, unsigned short socks_port, const char* bypass_csv) {
-        try {
-            if (!enabled) return platform::disable_system_proxy() ? 0 : -1;
-            platform::SystemProxyConfig cfg{
-                .host = (host && host[0]) ? std::string(host) : std::string("127.0.0.1"),
-                .http_port = http_port,
-                .socks_port = socks_port,
-                .bypass = (bypass_csv && bypass_csv[0]) ? platform::parse_bypass_csv(bypass_csv) : platform::default_bypass_list(),
-            };
-            return platform::enable_system_proxy(cfg) ? 0 : -1;
-        } catch (...) {
-            return -1;
         }
     }
 

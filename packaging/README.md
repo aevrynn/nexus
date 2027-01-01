@@ -24,7 +24,7 @@ OpenWrt 将启动脚本切换到 `/etc/init.d/nxd`，按原设置恢复开机启
 Linux 发布版的 `nxd` 动态链接 glibc，运行环境要求 **glibc 2.39 或更新版本**（Ubuntu 24.04 基线）。可用 `getconf GNU_LIBC_VERSION` 核对。程序使用 glibc 的分配器和内置 C++ 运行库。服务端支持全部协议和入站。启动时默认自动选择 `io_uring`，在旧内核或受限容器中回退到 `epoll`。也可以用 `NEXUS_IO_BACKEND=epoll` 显式选择后端。
 
 - 默认构建全协议 `nxd`。服务入口提供 `run`、`check`、`version`，并保留 systemd 停机清理所需的 `--cleanup-tun`。
-- `nxd` 提供 `acme`、`dashboard`、`rule`、`control`、`state`、`generate`、`tools`、`convert-config`、`workspace`、`provider`、`system-proxy`、`service` 和 `version`。例如，用 `nxd generate uuid` 生成 UUID，用 `nxd control /run/nexus/control.sock status` 查询已配置的本地控制端点。
+- `nxd` 提供 `acme`、`dashboard`、`rule`、`control`、`state`、`generate`、`tools`、`convert-config`、`workspace`、`provider`、`service` 和 `version`。例如，用 `nxd generate uuid` 生成 UUID，用 `nxd control /run/nexus/control.sock status` 查询已配置的本地控制端点。
 - Linux 发行与 CI 的内核和模块使用 `-O3` 与 Full LTO，跳过 PGO。构建时通过 `--features io-uring` 加入 io_uring，保留 epoll 回退。
 - 发行包通过 `readelf`（binutils）检查架构、glibc 加载器、动态依赖、PIE、Full RELRO、栈保护与不可执行栈。CI 拒绝引用高于 `GLIBC_2.39` 的符号。本机打包时，若系统较新且程序引用了新符号，软件包会相应提高 glibc 依赖版本。需要 `libgcc_s.so.1` 时，打包脚本会加入对应的运行库依赖。
 
