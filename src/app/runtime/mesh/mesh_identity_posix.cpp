@@ -5,12 +5,12 @@ module;
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
-module cli.tailscale_identity;
+module cli.mesh_identity;
 import std;
 import crypto;
 import platform.unique_fd;
 
-namespace cli::tailscale_identity {
+namespace cli::mesh_identity {
     namespace {
         constexpr char file_name[] = "identity";
         constexpr std::array<std::uint8_t, 8> magic{'N', 'X', 'T', 'A', 'I', 'L', 1, 0};
@@ -21,25 +21,25 @@ namespace cli::tailscale_identity {
             Fd file{::openat(dir, file_name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
             if (file.get() < 0) {
                 if (errno == ENOENT) return false;
-                return std::unexpected("cannot open Tailscale identity");
+                return std::unexpected("cannot open Mesh identity");
             }
             struct stat stat{};
             if (::fstat(file.get(), &stat) || !S_ISREG(stat.st_mode) || (stat.st_mode & 07777) != 0600 ||
                 stat.st_uid != ::geteuid() || stat.st_nlink != 1 || stat.st_size != static_cast<off_t>(record.size()))
-                return std::unexpected("invalid Tailscale identity permissions or size");
+                return std::unexpected("invalid Mesh identity permissions or size");
             auto remaining = std::span(record);
             std::span<std::uint8_t> input = remaining;
             while (!input.empty()) {
                 auto count = ::read(file.get(), input.data(), input.size());
                 if (count < 0 && errno == EINTR) continue;
-                if (count <= 0) return std::unexpected("cannot read complete Tailscale identity");
+                if (count <= 0) return std::unexpected("cannot read complete Mesh identity");
                 input = input.subspan(static_cast<std::size_t>(count));
             }
             std::uint8_t extra{};
             ssize_t excess;
             do { excess = ::read(file.get(), &extra, 1); } while (excess < 0 && errno == EINTR);
             if (excess || !std::ranges::equal(remaining.first(magic.size()), magic))
-                return std::unexpected("invalid Tailscale identity record");
+                return std::unexpected("invalid Mesh identity record");
             return true;
         }
 
@@ -83,13 +83,13 @@ namespace cli::tailscale_identity {
         if (!ephemeral) {
             auto path = std::string(state_dir);
             int dir = ::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-            if (dir < 0) return std::unexpected("cannot open Tailscale state-dir");
+            if (dir < 0) return std::unexpected("cannot open Mesh state-dir");
             keys.handle = static_cast<std::intptr_t>(dir);
             struct stat stat{};
             if (::fstat(dir, &stat) || stat.st_uid != ::geteuid() || (stat.st_mode & 07777) != 0700)
-                return std::unexpected("Tailscale state-dir requires owner and mode 0700");
+                return std::unexpected("Mesh state-dir requires owner and mode 0700");
             if (::flock(dir, (check ? LOCK_SH : LOCK_EX) | LOCK_NB))
-                return std::unexpected("Tailscale state-dir is locked");
+                return std::unexpected("Mesh state-dir is locked");
             auto loaded = load_record(dir, record);
             if (!loaded) return std::unexpected(loaded.error());
             existing = *loaded;
@@ -98,15 +98,15 @@ namespace cli::tailscale_identity {
             if (check) return keys;
             std::ranges::copy(magic, record.begin());
             if (!crypto::random_bytes(std::span(record).subspan(magic.size())))
-                return std::unexpected("cannot generate Tailscale identity");
+                return std::unexpected("cannot generate Mesh identity");
             if (!ephemeral && !store(static_cast<int>(keys.handle), record))
-                return std::unexpected("cannot persist Tailscale identity");
+                return std::unexpected("cannot persist Mesh identity");
         }
         auto payload = std::span(record).subspan(magic.size());
         auto nonzero = [](auto bytes) { return std::ranges::any_of(bytes, [](auto byte) { return byte != 0; }); };
         if (!nonzero(payload.first(32)) || !nonzero(payload.last(32)) ||
             crypto::constant_time_equal(payload.first(32), payload.last(32)))
-            return std::unexpected("invalid Tailscale identity keys");
+            return std::unexpected("invalid Mesh identity keys");
         std::ranges::copy(payload.first(32), keys.machine.writable().begin());
         std::ranges::copy(payload.last(32), keys.node.writable().begin());
         return keys;

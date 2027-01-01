@@ -222,37 +222,36 @@ namespace relay {
         while (cur<level && !memory_reclaim_requested.compare_exchange_weak(cur,level,std::memory_order_release)) {}
         for (auto& w : workers) w->request_memory_reclaim(level);
     }
-    auto Server::request_network_change(std::shared_ptr<platform::network::Snapshot const> previous,
-        std::shared_ptr<platform::network::Snapshot const> current) noexcept -> void {
-        if (!current) return;
+    auto Server::request_network_change(platform::network::Change const& change) noexcept -> void {
+        if (!change.current) return;
         if (!workers.empty()) {
-            for (auto& w : workers) w->request_network_change(previous, current);
+            for (auto& w : workers) w->request_network_change(change);
             return;
         }
         std::lock_guard lock(network_change_mutex);
         // A manual reset (no previous snapshot) dominates later selective updates until consumed.
-        if (!pending_net_curr || !previous) pending_net_prev = std::move(previous);
-        pending_net_curr = std::move(current);
+        if (!pending_network.current || !change.previous) pending_network.previous = change.previous;
+        pending_network.current = change.current;
+        pending_network.id = change.id;
     }
     auto Server::set_listener_users(std::shared_ptr<ListenerUserDirectory> users) noexcept -> void {
         listener_users=std::move(users); for (auto& w : workers) w->set_listener_users(listener_users);
     }
 
-    auto Server::apply_memory_reclaim(std::uint8_t level, platform::network::Snapshot const* prev,
-        platform::network::Snapshot const* curr) noexcept -> void {
+    auto Server::apply_memory_reclaim(std::uint8_t level, platform::network::Change const& change) noexcept -> void {
         if (level>=1) {
             session_resources.direct_buffers.clear();
             session_resources.splice_pipe_pool.clear();
-            if (curr != nullptr) {
+            if (change.current) {
                 dns::detail::RoutedQueries::reset(context);
                 dns::reset_tls_queries(context); dns::reset_https_queries(context); dns::reset_quic_queries(context);
             }
             else { dns::reap_idle_tls_queries(context,Clock::time_point::max()); dns::reap_idle_https_queries(context,Clock::time_point::max()); }
-            if (!curr && plugin_tasks) reap_plugin_streams(*plugin_tasks, Clock::time_point::max());
-            reap_outbound_contexts(prev,curr);
+            if (!change.current && plugin_tasks) reap_plugin_streams(*plugin_tasks, Clock::time_point::max());
+            reap_outbound_contexts(change);
         }
         if (level>=2) {
-            if (curr != nullptr) { clear_dns_caches(); if (dns_coordinator) dns_coordinator->reset_network(); if (dns) dns->reset_network(); }
+            if (change.current) { clear_dns_caches(); if (dns_coordinator) dns_coordinator->reset_network(); if (dns) dns->reset_network(); }
             else if (dns && dns->message_cache) dns->message_cache->clear_entries();
             if (reverse_cache) (void)reverse_cache->clear();
         }
@@ -263,14 +262,13 @@ namespace relay {
         if (!workers.empty()) return std::chrono::milliseconds::max();
         if (dns) dns->sync_wire_clear();
         if (auto rl = memory_reclaim_requested.exchange(0, std::memory_order_acq_rel)) apply_memory_reclaim(rl);
-        std::shared_ptr<platform::network::Snapshot const> net_prev, net_curr;
+        platform::network::Change change;
         {
             std::lock_guard lock(network_change_mutex);
-            net_prev = std::exchange(pending_net_prev, {});
-            net_curr = std::exchange(pending_net_curr, {});
+            change = std::exchange(pending_network, {});
         }
-        if (net_curr) {
-            apply_memory_reclaim(2, net_prev.get(), net_curr.get());
+        if (change.current) {
+            apply_memory_reclaim(2, change);
             if (plugin_tasks) change_plugin_network(*plugin_tasks);
         }
         start_pending_probe();

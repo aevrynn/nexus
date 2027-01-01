@@ -416,16 +416,17 @@ namespace relay {
         catch (...) { return false; }
     }
 
-    auto Server::reap_outbound_contexts(platform::network::Snapshot const* prev,
-        platform::network::Snapshot const* curr) noexcept -> void {
+    auto Server::reap_outbound_contexts(platform::network::Change const& change) noexcept -> void {
         if (!outbound_contexts_started) return;
+        auto* prev = change.previous.get();
+        auto* curr = change.current.get();
         auto const& factories = outbound_factories();
         auto const& order = active_shared_lease ? active_shared_lease->order : outbound_context_order;
         for (auto idx : order) {
             auto const& factory = factories[idx];
             if (!factory.reap_context && !(curr && factory.network_change)) continue;
             if (!network_affects_outbound(&factory, factories, direct_tcp_options.binding, prev, curr)) continue;
-            if (curr && factory.network_change) factory.network_change(prev ? prev->generation : 0, curr->generation);
+            if (curr && factory.network_change) factory.network_change(change.id);
             if (factory.reap_context) factory.reap_context(context, curr ? ReclaimReason::network : ReclaimReason::memory);
         }
     }

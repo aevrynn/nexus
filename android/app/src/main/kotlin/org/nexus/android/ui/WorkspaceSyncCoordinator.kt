@@ -51,7 +51,7 @@ class WorkspaceSyncCoordinator(
             return coordinator.importOvpnConfig(trimmed, "clipboard", running, english).let { it.state to it.message }
         }
         if (!trimmed.startsWith(WorkspaceSyncBridge.SHARE_URI_PREFIX)) {
-            return coordinator.importShareUri(trimmed, running)
+            return coordinator.importShareUri(trimmed, running, english)
         }
         return coordinator.guardWorkspaceMutation {
             val (saved, message) = withContext(Dispatchers.IO) {

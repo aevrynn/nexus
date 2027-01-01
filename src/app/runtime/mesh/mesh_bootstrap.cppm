@@ -1,11 +1,11 @@
 // Transport-only bootstrap, detour and profile reuse for IP endpoint channels.
-export module cli.tailscale_bootstrap;
+export module cli.mesh_bootstrap;
 import std;
 import capy;
 import config.kdl_common;
 import corosio;
 import crypto;
-import cli.tailscale_endpoint;
+import cli.mesh_endpoint;
 import dns.corosio_local;
 import dns.local_config;
 import encoding.hex;
@@ -20,7 +20,7 @@ import rulefile;
 import tls.connector;
 import tls.profiles;
 
-export namespace cli::tailscale_endpoint::bootstrap_detail {
+export namespace cli::mesh_endpoint::bootstrap_detail {
     namespace io = ::corosio;
     namespace capy = ::capy;
     using Clock = std::chrono::steady_clock;
@@ -122,35 +122,50 @@ export namespace cli::tailscale_endpoint::bootstrap_detail {
         std::string host;
         std::uint16_t port = 443;
         std::optional<BootstrapDnsServer> bootstrap_server;
+        dns::detail::ProtectedQuery const* bootstrap_transport = nullptr;
+        std::string_view protect_path;
+        dns::detail::DirectLocalLookup* active_query = nullptr;
         std::shared_ptr<BootstrapLookupFn> custom_lookup;
         functional::copyable_function<capy::task<bool>(std::vector<io::endpoint>&, Clock::time_point)> on_resolved;
         std::optional<io::endpoint> alternate_ep{};
         bool disable_ipv4 = false, disable_ipv6 = false;
         bool stopped = false;
 
-        auto cancel() noexcept -> void { stopped = true; }
+        auto cancel() noexcept -> void {
+            stopped = true;
+            if (active_query) active_query->cancel();
+        }
 
         // Keep the large DNS query state out of numeric, custom and preselected
         // dials. Both DNS policies return the same address representation.
         auto lookup(Clock::time_point deadline) -> capy::task<std::optional<std::vector<io::endpoint>>> {
-            dns::detail::DirectLocalLookup query(*context);
+            platform::SocketBinding binding;
+            if (!bootstrap_transport) binding.protect_path = protect_path;
+            dns::detail::DirectLocalLookup query(*context, {}, std::move(binding));
+            active_query = &query;
+            struct Clear {
+                DynamicResolver& owner;
+                ~Clear() { owner.active_query = nullptr; }
+            } clear{*this};
+            using Strategy = dns::detail::AddressStrategy;
+            auto strategy = disable_ipv4 ? Strategy::ipv6_only : disable_ipv6 ? Strategy::ipv4_only : Strategy::prefer_ipv4;
             std::expected<std::vector<dns::Address>, dns::detail::ResolveError> answer;
-            if (bootstrap_server) {
+            if (bootstrap_transport) {
+                answer = co_await query.resolve({}, false, strategy, host, deadline, bootstrap_transport);
+            } else if (bootstrap_server) {
                 auto const& server = *bootstrap_server;
                 auto const destination = to_corosio_endpoint({
                     .family = static_cast<std::uint8_t>(server.ipv6 ? 6 : 4),
                     .address = server.address, .port = server.port});
-                answer = co_await query.resolve(destination, server.tcp, dns::detail::AddressStrategy::prefer_ipv4,
-                                                host, deadline);
-                if ((!answer || answer->empty()) && !stopped && Clock::now() < deadline)
-                    answer = co_await query.resolve(destination, server.tcp, dns::detail::AddressStrategy::ipv4_only,
-                                                    host, deadline);
+                answer = co_await query.resolve(destination, server.tcp, strategy, host, deadline);
+                if ((!answer || answer->empty()) && !stopped && strategy == Strategy::prefer_ipv4 && Clock::now() < deadline)
+                    answer = co_await query.resolve(destination, server.tcp, Strategy::ipv4_only, host, deadline);
                 query.finish();
             } else {
                 auto snap = dns::system_local_snapshots().acquire();
                 if (!snap) co_return std::nullopt;
                 dns::detail::BasicLocalAddressResolver resolver(
-                    query, snap->config, snap->hosts, dns::detail::AddressStrategy::prefer_ipv4, 0, true);
+                    query, snap->config, snap->hosts, strategy, 0, true);
                 answer = co_await resolver.resolve(host, deadline);
             }
             if (!answer || answer->empty() || stopped) co_return std::nullopt;
@@ -316,7 +331,7 @@ export namespace cli::tailscale_endpoint::bootstrap_detail {
         for (auto const& exit : cfg.exit_nodes) ok = ok && feed_str(exit);
         ok = ok && feed_u64(cfg.profile_ca_files.size());
         for (auto const& path : cfg.profile_ca_files) ok = ok && feed_str(path) && feed_file(path);
-        ok = ok && feed_u64(cfg.bootstrap_server.has_value() ? 1u : 0u);
+        ok = ok && feed_str(cfg.bootstrap_bridge) && feed_u64(cfg.bootstrap_server.has_value() ? 1u : 0u);
         if (cfg.bootstrap_server) {
             ok = ok && feed_bytes(cfg.bootstrap_server->address) &&
                  feed_u64(cfg.bootstrap_server->ipv6 ? 1u : 0u) &&

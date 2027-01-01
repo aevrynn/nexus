@@ -5,8 +5,8 @@ void test_network_notifications() {
     struct Server {
         Snapshot before, after;
         int count = 0;
-        void request_network_change(Snapshot const& prev, Snapshot const& next) {
-            before = prev; after = next; ++count;
+        void request_network_change(platform::network::Change const& change) {
+            before = change.previous; after = change.current; ++count;
         }
     } active, retired, endpoint, tun, system;
     struct Services {

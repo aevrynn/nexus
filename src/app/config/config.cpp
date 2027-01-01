@@ -229,8 +229,8 @@ namespace config {
         }
         if (auto bound = bind_endpoint_references(*document, result); !bound) return bound;
         document->clear();
-        if (result.workers > 16 && std::ranges::any_of(result.endpoints, [](auto const& ep) { return ep.kind == EndpointKind::tailscale; }))
-            return error("Tailscale endpoint supports at most 16 workers");
+        if (result.workers > 16 && std::ranges::any_of(result.endpoints, [](auto const& ep) { return ep.kind == EndpointKind::mesh; }))
+            return error("Mesh endpoint supports at most 16 workers");
         if (auto applied=apply_state_options(result); !applied) return applied;
         if (auto certs=apply_certificate_defaults(result); !certs) return certs;
         if ((result.inbounds.empty() && result.endpoints.empty()) || !direct || !route)

@@ -357,7 +357,7 @@ routing { final "direct"; }
                 consumed.release();
             });
         rt.request_memory_reclaim(2);
-        rt.request_network_change({}, snapshot);
+        rt.request_network_change({{}, snapshot});
         snapshot.reset();
         require(consumed.try_acquire_for(std::chrono::seconds(2)), "idle TUN pump consumed network change");
         require(rt.healthy(), "reclaim and network change preserve TUN");

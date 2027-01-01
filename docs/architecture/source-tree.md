@@ -71,7 +71,8 @@
 | [cli](../../src/app/cli/) | [nxd 入口](../../src/app/cli/main.cpp)、[nxc 入口](../../src/app/cli/tools_main.cpp)、配置检查和管理命令分派 |
 | [runtime](../../src/app/runtime/) | [运行时装配](../../src/app/runtime/proxy_run.cppm)、[运行时 C 接口](../../src/app/runtime/core_c_api.cpp)、监听、出站、路由、DNS、服务和平台集成。公共头文件见 [core_c_api.h](../../include/nexus/core_c_api.h) |
 | [control](../../src/app/runtime/control/)、[control_api](../../src/app/control_api/) | 本地 IPC、控制操作、HTTP API、事件流、指标和 Web 控制台 |
-| [endpoints](../../src/app/runtime/endpoints/)、[tun](../../src/app/runtime/tun/)、[masque](../../src/app/runtime/masque/)、[tailscale](../../src/app/runtime/tailscale/) | 端点和系统 TUN 装配、设备管理及平台桥接 |
+| [endpoints](../../src/app/runtime/endpoints/)、[tun](../../src/app/runtime/tun/)、[masque](../../src/app/runtime/masque/) | 端点和系统 TUN 装配、设备管理及平台桥接 |
+| [mesh](../../src/app/runtime/mesh/) | [Mesh 宿主](../../include/nexus/protocol_mesh.h)复用[通用 IP 端口](../../src/relay/endpoints/plugin_ip_network.cppm)，管理通道、身份文件、出口视图和 DNS 与证书元数据。系统态另接入[通用 TUN](../../src/app/runtime/endpoints/endpoint_tun_config.cppm)。控制协议、DERP 客户端、MagicDNS 和路由选择在 [Tailscale 插件](../../plugins/vpn/tailscale/)中 |
 | [tools](../../src/app/tools/) | 订阅与工作区命令、规则工具、系统服务和代理管理、网络诊断、[远程获取](../../src/app/tools/fetch/)与内嵌控制台资源 |
 
 ## 其他目录

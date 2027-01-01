@@ -148,7 +148,7 @@ data class AndroidHostConfig(
         ),
         android = android.copy(
             tunFdFromEnv = true,
-            protectSocketPath = paths.protectSocket.absolutePath,
+            protectSocketPath = if (android.runMode == AndroidRunMode.VPN) paths.protectSocket.absolutePath else "",
             dnsBridgeSocketPath = paths.dnsBridgeSocket.absolutePath,
         ),
     )

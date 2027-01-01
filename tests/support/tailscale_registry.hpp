@@ -1,5 +1,5 @@
 namespace {
-    auto bind_fixture(cli::tailscale_endpoint::EndpointServices& service) -> tailscale::Config& {
+    auto bind_fixture(cli::mesh_endpoint::EndpointServices& service) -> tailscale::Config& {
         namespace mg=tailscale::management;
         static constexpr nx_protocol_v4 descriptor{.release=mg::release};
         static constexpr nx_mesh_v1 mesh{
@@ -7,7 +7,7 @@ namespace {
             .query=mg::query,.metadata=mg::metadata,.status=mg::status,.known_key=mg::known_key,
             .cert_get=mg::cert_get,.cert_store=mg::cert_store,.set_txt=mg::set_txt};
         auto cfg=std::make_unique<tailscale::Config>(tailscale::Services{mesh_fixture::keys(),mesh_fixture::port()},0);
-        auto binding=std::make_shared<cli::tailscale_endpoint::Binding>(&descriptor,nullptr,&mesh,cfg.get(),0);
+        auto binding=std::make_shared<cli::mesh_endpoint::Binding>(&descriptor,nullptr,&mesh,cfg.get(),0);
         auto* state=cfg.release();
         service.bind(std::move(binding));
         return *state;
@@ -20,7 +20,7 @@ namespace {
             require(slot==tailscale::control_slot,"wake control slot");
             ++static_cast<Counts*>(p)->wakes;
         }};
-        cli::tailscale_endpoint::EndpointServices svc("ts-b-h3");
+        cli::mesh_endpoint::EndpointServices svc("ts-b-h3");
         auto& config=bind_fixture(svc);
         auto binding=svc.binding();
         config.requests.admit(host,&counts);
@@ -50,20 +50,20 @@ namespace {
     }
 
     auto test_registry_reload() -> void {
-        auto& reg = cli::tailscale_endpoint::EndpointRegistry::instance();
-        auto s1 = std::make_shared<cli::tailscale_endpoint::EndpointServices>("ts-stage-test");
-        auto s2 = std::make_shared<cli::tailscale_endpoint::EndpointServices>("ts-stage-test");
-        auto s3 = std::make_shared<cli::tailscale_endpoint::EndpointServices>("ts-stage-test");
-        std::optional<cli::tailscale_endpoint::EndpointRegistry::Registration> r1 = reg.register_endpoint("ts-stage-test", s1);
+        auto& reg = cli::mesh_endpoint::EndpointRegistry::instance();
+        auto s1 = std::make_shared<cli::mesh_endpoint::EndpointServices>("ts-stage-test");
+        auto s2 = std::make_shared<cli::mesh_endpoint::EndpointServices>("ts-stage-test");
+        auto s3 = std::make_shared<cli::mesh_endpoint::EndpointServices>("ts-stage-test");
+        std::optional<cli::mesh_endpoint::EndpointRegistry::Registration> r1 = reg.register_endpoint("ts-stage-test", s1);
         {
-            cli::tailscale_outbound::ScopedRegistryStaging aborted;
+            cli::mesh_outbound::ScopedRegistryStaging aborted;
             auto r2 = reg.register_endpoint("ts-stage-test", s2);
             require(reg.find("ts-stage-test") == s1, "B-M1 staged candidate does not overwrite active entry before commit");
         }
         require(reg.find("ts-stage-test") == s1, "B-M1 aborted reload staging leaves live entry intact");
         {
-            cli::tailscale_outbound::ScopedRegistryStaging failed;
-            auto candidate=std::make_shared<cli::tailscale_endpoint::EndpointServices>("ts-stage-test");
+            cli::mesh_outbound::ScopedRegistryStaging failed;
+            auto candidate=std::make_shared<cli::mesh_endpoint::EndpointServices>("ts-stage-test");
             auto pending=reg.register_endpoint("ts-stage-test",candidate);
             candidate->expect_startup();
             std::jthread worker([&] { candidate->mark_startup_failed("bootstrap failed"); });
@@ -78,9 +78,9 @@ namespace {
             binding->mesh->status(binding->configuration,&status,nullptr,nullptr);
             require(status.needs_login && !status.connected,"transport interruption preserves interactive authorization");
         }
-        std::optional<cli::tailscale_endpoint::EndpointRegistry::Registration> r3;
+        std::optional<cli::mesh_endpoint::EndpointRegistry::Registration> r3;
         {
-            cli::tailscale_outbound::ScopedRegistryStaging committed;
+            cli::mesh_outbound::ScopedRegistryStaging committed;
             r3 = reg.register_endpoint("ts-stage-test", s3);
             require(reg.find("ts-stage-test") == s1, "B-M1 still active until commit()");
             committed.commit();
@@ -93,11 +93,11 @@ namespace {
     }
 
     auto test_system_endpoint_rejected() -> void {
-        config::TailscaleEndpoint sys_ep{};
+        config::MeshEndpoint sys_ep{};
         sys_ep.l3.system = true;
         auto sys_srv = relay::Server::create_routing_only();
         require(sys_srv.has_value(), "routing server for B-M12");
-        auto ok = cli::tailscale_outbound::prepare_one(**sys_srv, sys_ep, "ts-sys", nullptr);
+        auto ok = cli::mesh_outbound::prepare_one(**sys_srv, sys_ep, "ts-sys", nullptr);
         require(!ok.has_value(), "B-M12 reject Tailscale system=true in userspace prepare_one");
     }
 }

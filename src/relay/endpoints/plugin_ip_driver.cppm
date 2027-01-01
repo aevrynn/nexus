@@ -65,9 +65,10 @@ namespace relay::endpoints::ip_detail {
 
         auto system() const noexcept -> bool { return config->system(); }
         static auto owner(void* ctx) noexcept -> Host& { return *static_cast<Host*>(static_cast<Io*>(ctx)); }
-        auto live(std::uint64_t epoch) const noexcept -> bool {
+        auto live(std::uint64_t epoch, bool = false) const noexcept -> bool {
             return generation == epoch && !stopped && !failure && !closing();
         }
+        auto notify() noexcept -> void { wake.set(); }
         auto fail() noexcept -> void {
             failure = true;
             wake.set();
@@ -95,26 +96,15 @@ namespace relay::endpoints::ip_detail {
         }
 
         auto publish(nx_ip_network const& update) -> int {
-            if (submitting || update.revision <= last_revision) return -1;
             if (update.flags & NX_IP_WITHDRAWN) {
-                if (update.flags != NX_IP_WITHDRAWN || update.address_count || update.include_count ||
-                    update.exclude_count || update.outer_peer_count || update.dns_server_count ||
-                    update.search_domain_count) return -1;
-                last_revision = update.revision;
                 withdraw(true);
                 wake.set();
                 return 0;
             }
             Lease next;
-            if (!next.assign(update, system(), observed)) return -1;
-            if (binding.mtu && next.local.mtu > binding.mtu) next.local.mtu = next.network.mtu = binding.mtu;
+            if (!next.assign(update, system(), binding.mtu, observed)) return -1;
             std::shared_ptr<MeshNetwork> status;
-            if (binding.monitor && !system()) {
-                status = std::make_shared<MeshNetwork>();
-                status->revision = update.revision;
-                if (next.local.has_v4) status->ipv4 = next.local.local_v4;
-                if (next.local.has_v6) status->ipv6 = next.local.local_v6;
-            }
+            if (binding.monitor && !system()) status = std::make_shared<MeshNetwork>(next.snapshot());
             if (system()) {
                 raw_revision.store(0, std::memory_order_release);
                 if (!raw_l3.on_network_update || !raw_l3.on_network_update(next.network)) {
@@ -133,7 +123,7 @@ namespace relay::endpoints::ip_detail {
             mux.reset_flows();
             mux.set_endpoint(next.local);
             resolved_peers = std::move(next.network.outer_peers);
-            last_revision = revision = update.revision;
+            revision = update.revision;
             tun_retry_ns = tun_backoff = 0;
             if (system()) {
                 raw_revision.store(revision, std::memory_order_release);
@@ -144,23 +134,22 @@ namespace relay::endpoints::ip_detail {
             return 0;
         }
 
-        auto receive(std::uint64_t lease, nx_ip_packet const* packets, std::size_t count) -> int {
-            if (!revision || lease != revision) return 0;
-            if (submitting || count > std::size_t{std::numeric_limits<int>::max()} || !valid_array(packets, count)) return -1;
+        auto receive(std::span<nx_ip_packet const> packets) -> int {
             auto now = now_ns();
             if (tun_retry_ns) {
                 if (now < tun_retry_ns) return 0;
                 tun_retry_ns = 0;
             }
             int accepted = 0;
-            for (auto const& packet : std::span(packets, count)) {
+            for (auto const& packet : packets) {
                 if (!packet.data || packet.length > PTRDIFF_MAX) {
                     fail();
                     return accepted ? accepted : -1;
                 }
                 // Packets from an authenticated peer can still be malformed
                 // or addressed to another host. Discard only that packet.
-                if (!valid_packet(packet, mux.endpoint(), system())) { ++accepted; continue; }
+                auto const& local = mux.endpoint();
+                if (!valid_packet(packet, local.mtu, system() ? nullptr : &local)) { ++accepted; continue; }
                 auto data = std::span(packet.data, packet.length);
                 if (system()) {
                     auto status = raw_l3.on_rx_ip ? raw_l3.on_rx_ip(data) : RawDelivery::failed;
@@ -180,7 +169,7 @@ namespace relay::endpoints::ip_detail {
                 } else mux.on_ip_packet(data, now / 1'000'000, L3Mux::ReceiveMode::deferred);
                 ++accepted;
             }
-            if (!system() && count && !driving) wake.set();
+            if (!system() && !packets.empty() && !driving) wake.set();
             return accepted;
         }
 
@@ -215,30 +204,12 @@ namespace relay::endpoints::ip_detail {
         auto make_callbacks(Time until) noexcept -> nx_ip_host_v1 {
             auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(until.time_since_epoch()).count();
             auto flags = (config->flags & ~NX_IP_DETOUR) | (lower ? NX_IP_DETOUR : 0u);
-            return {
-                NX_IP_HOST_ABI, sizeof(nx_ip_host_v1), flags, static_cast<Io*>(this),
-                until == Time::max() ? UINT64_MAX : static_cast<std::uint64_t>(ms),
-                [](void* ctx, std::uint64_t gen, nx_ip_network const* network) noexcept -> int {
-                    auto& host = owner(ctx);
-                    if (!host.live(gen) || !network) return -1;
-                    try { return host.publish(*network); } catch (...) { host.fail(); return -1; }
-                },
-                [](void* ctx, std::uint64_t gen, std::uint64_t lease, nx_ip_packet const* batch, std::size_t count) noexcept -> int {
-                    auto& host = owner(ctx);
-                    if (!host.live(gen)) return 0;
-                    try { return host.receive(lease, batch, count); } catch (...) { host.fail(); return -1; }
-                },
-                [](void* ctx, std::uint64_t gen) noexcept {
-                    auto& host = owner(ctx);
-                    if (host.live(gen)) host.wake.set();
-                },
-                [](void* ctx, std::uint64_t gen) noexcept {
-                    auto& host = owner(ctx);
-                    if (host.live(gen)) host.fail();
-                },
-                &Io::api, binding.memory_tls.get(), binding.mtu, nullptr, 0,
-                config->certificate ? config->certificate->data() : nullptr
-            };
+            return Callbacks<Host>::bind({
+                .flags = flags, .context = static_cast<Io*>(this),
+                .deadline_ms = until == Time::max() ? UINT64_MAX : static_cast<std::uint64_t>(ms),
+                .io = &Io::api, .tls = binding.memory_tls.get(), .mtu = binding.mtu,
+                .client_cert_sha256 = config->certificate ? config->certificate->data() : nullptr,
+            });
         }
 
         auto stop(bool stale = false) noexcept -> void {

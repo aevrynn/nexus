@@ -382,7 +382,13 @@ routing { final "upstream"; }
 
 服务端可用 [`nx_ip_listener_v1`](../../include/nexus/protocol_ip_listener.h) 管理对端租约和重协商。流编号零表示有对端地址的数据报，非零流编号对应宿主接受的 TCP 连接。通过 [`nx_tls_memory_v1`](../../include/nexus/protocol_tls_memory.h) 处理嵌入控制帧中的 TLS 时，模块负责控制帧分片和重传，宿主负责 TLS 握手、证书校验和记录层。参见 [OpenVPN 服务端配置](../configuration/endpoints.md#24-openvpn-server多客户端服务端端点)。
 
-监听器用 `peer_id` 关联连接通知和在线控制。宿主用 `resolve` 返回的完整租约修订号排队发送 IP 包，地址重新分配后旧修订号立即失效。`deliver` 可以依次执行本地处理和 TUN 转发。需要在两者之间进行对端路由时，先请求 `NX_IP_DELIVER_LOCAL`，本地未消费且对端路由失败时再请求 `NX_IP_DELIVER_FALLBACK`。需要控制通道、身份与名称服务的端点可使用 [`nx_mesh_v1`](../../include/nexus/protocol_mesh.h)。
+监听器用 `peer_id` 关联连接通知和在线控制。宿主用 `resolve` 返回的完整租约修订号排队发送 IP 包，地址重新分配后旧修订号立即失效。`deliver` 可以依次执行本地处理和 TUN 转发。需要在两者之间进行对端路由时，先请求 `NX_IP_DELIVER_LOCAL`，本地未消费且对端路由失败时再请求 `NX_IP_DELIVER_FALLBACK`。
+
+### Mesh 端点
+
+[Mesh 宿主](../../src/app/runtime/mesh/)要求同一 `NX_ENDPOINT` 描述符提供 [`nx_ip_port_v1`](../../include/nexus/protocol_ip.h) 和 [`nx_mesh_v1`](../../include/nexus/protocol_mesh.h)。启用 `mesh-endpoint` 后，第三方端点可在 `type="plugin"` 下选择 `transport "mesh"`。宿主负责监听、引导解析、身份文件锁与 TLS 信任设置，插件通过 `options` 接收协议字段。系统态另需 `mesh-system-tun`，默认接口名为 `nx0`。随包的 `type="tailscale"` 在系统态继续使用 `ts0`。
+
+`prepare` 后、`create` 前调用一次 `identify`。插件在 `create` 时从 `nx_ip_host_v1.extensions` 取得 `nx_mesh_host_v1`。通道使用 `channel` 和 `event` 声明计划并处理完成通知。共享身份的出口按配置顺序获得从 1 开始的索引，宿主用 `send_view` 发送指定出口的数据，默认路径继续使用 `send_ip`。切网时清理旧租约和未提交的数据，旧通道的完成通知不能更新新通道。
 
 ### 服务
 

@@ -1,8 +1,8 @@
-export module cli.tailscale_identity;
+export module cli.mesh_identity;
 import std;
 import crypto;
 
-export namespace cli::tailscale_identity {
+export namespace cli::mesh_identity {
     class PrivateRecord {
         std::array<std::uint8_t,32> bytes_{};
     public:

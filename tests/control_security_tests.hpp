@@ -32,10 +32,10 @@ namespace control_r2_b2_detail {
 
     inline auto run_control_r2_b2_tests() -> void {
         config::Config cfg{};
-        config::TailscaleEndpoint ts{};
+        config::MeshEndpoint ts{};
         ts.hostname = "ts-node";
         ts.l3.interface_name = "ts0";
-        cfg.endpoints.push_back(config::NamedEndpoint{"ep-ts", config::EndpointKind::tailscale, ts});
+        cfg.endpoints.push_back(config::NamedEndpoint{"ep-ts", config::EndpointKind::mesh, ts});
 
         config::Http3ServerEndpoint msrv{};
         msrv.listen_port = 8443;

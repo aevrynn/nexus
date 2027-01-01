@@ -8,8 +8,8 @@ import relay.module_loader;
 import config;
 import config.kdl_common;
 import glaze;
-import cli.tailscale_endpoint;
-import cli.tailscale_mesh_link;
+import cli.mesh_endpoint;
+import cli.mesh_link;
 import crypto;
 import relay;
 import relay.plugin_options;
@@ -22,8 +22,8 @@ import plugin.sdk.stun;
 import plugin.tailscale.control_messages;
 import plugin.tailscale.magic_dns;
 import plugin.tailscale.map_session;
-import cli.tailscale_workers;
-import cli.tailscale_registry;
+import cli.mesh_workers;
+import cli.mesh_registry;
 import plugin.tailscale.snapshot;
 import plugin.tailscale.wireguard_routes;
 import plugin.tailscale.device;
@@ -308,7 +308,7 @@ namespace {
     }
 
     auto test_detour_cancel() -> void {
-        cli::tailscale_endpoint::DetourRelaySlot relay;
+        cli::mesh_endpoint::DetourRelaySlot relay;
         std::stop_source cancelled;
         cancelled.request_stop();
         require(!relay.wait(cancelled.get_token()), "already cancelled detour");
@@ -356,7 +356,7 @@ namespace {
         return true;
     }
 
-    auto read_config(tailscale::Config& cfg,config::TailscaleEndpoint const& ep) -> bool {
+    auto read_config(tailscale::Config& cfg,config::MeshEndpoint const& ep) -> bool {
         relay::plugin::Options options;
         if (!options.assign(ep.spec)) return false;
         cfg.name=ep.hostname.empty() ? "fixture" : ep.hostname;
@@ -380,8 +380,8 @@ namespace {
             "    peer {{ server host=\"198.51.100.22\" port=51821; peer-public-key-file \"/etc/nexus/p2.pub\"; allowed-ips \"10.10.5.0/24\" \"fd11::/64\"; reserved 1 2 3; keepalive-s 25; }}\n"
             "  }}\n}}\nrouting {{ final \"sel\"; }}\n", pin));
         require(cfg && cfg->workers == 4 && cfg->endpoints.size() == 3, cfg ? "ok" : cfg.error());
-        auto const& ts1 = std::get<config::TailscaleEndpoint>(cfg->endpoints[0].config);
-        auto const& ts2 = std::get<config::TailscaleEndpoint>(cfg->endpoints[1].config);
+        auto const& ts1 = std::get<config::MeshEndpoint>(cfg->endpoints[0].config);
+        auto const& ts2 = std::get<config::MeshEndpoint>(cfg->endpoints[1].config);
         auto const& wg = std::get<config::WireGuardEndpoint>(cfg->endpoints[2].config);
         tailscale::Services services{mesh_fixture::keys(),mesh_fixture::port()};
         tailscale::Config one(services,0),two(services,0);
@@ -430,7 +430,7 @@ routing {{ final "wg"; }}
             auto parsed=config::parse_kdl(input);
             if (!parsed) return false;
             tailscale::Config cfg(services,0);
-            return read_config(cfg,std::get<config::TailscaleEndpoint>(parsed->endpoints.front().config));
+            return read_config(cfg,std::get<config::MeshEndpoint>(parsed->endpoints.front().config));
         };
         auto explicit_mesh=[](std::string_view fields) {
             return config::parse_kdl(std::format(R"(
@@ -442,7 +442,7 @@ routing {{ final "view"; }}
         };
         auto external=explicit_mesh(R"(hostname "node"; options { accept-routes #true; exit-node "relay"; })");
         require(external && external->endpoints.size()==1,"explicit mesh application binding");
-        auto const& ep=std::get<config::TailscaleEndpoint>(external->endpoints.front().config);
+        auto const& ep=std::get<config::MeshEndpoint>(external->endpoints.front().config);
         tailscale::Config structured(services,0);
         require(ep.spec.library=="builtin:tailscale" && ep.spec.structured_options && ep.hostname=="node" &&
                 read_config(structured,ep) && structured.device.accept_routes && structured.device.exit_node=="relay",

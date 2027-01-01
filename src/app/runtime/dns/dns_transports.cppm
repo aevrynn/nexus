@@ -33,8 +33,6 @@ namespace cli {
         -> std::expected<dns::detail::ProtectedQuery,std::string>;
     auto prepare_mdns_transport(config::DnsServer const&)
         -> std::expected<dns::detail::ProtectedQuery,std::string>;
-    auto prepare_local_bridge_dns_transport(config::DnsServer const&)
-        -> std::expected<dns::detail::ProtectedQuery,std::string>;
     auto bind_mdns_ipv4_interface(std::uintptr_t native_socket, std::string const& iface) noexcept -> bool;
     auto prepare_proxy_plain_dns(bool tcp,std::size_t outbound,dns::detail::TransportSnapshotRef,
         std::weak_ptr<relay::SharedOutbounds const> outbounds = {},bool require_outbounds = false)
@@ -92,6 +90,8 @@ namespace cli {
 
 export namespace cli {
     using DnsProtection=dns::detail::Protection;
+    auto prepare_local_bridge_dns_transport(config::DnsServer const&)
+        -> std::expected<dns::detail::ProtectedQuery,std::string>;
 
     enum class DetourTimeout { connect, send, receive };
     inline auto detour_timeout_counts() noexcept -> std::array<std::atomic<std::uint64_t>, 3>& {
@@ -219,7 +219,7 @@ export namespace cli {
     [[nodiscard]] inline auto endpoint_kind_matches_dns(config::EndpointKind ep_kind,
                                                         config::DnsServerKind dns_kind) noexcept -> bool {
         switch (dns_kind) {
-        case config::DnsServerKind::tailscale: return ep_kind == config::EndpointKind::tailscale;
+        case config::DnsServerKind::tailscale: return ep_kind == config::EndpointKind::mesh;
         case config::DnsServerKind::plugin: return ep_kind == config::EndpointKind::plugin;
         case config::DnsServerKind::openvpn: return ep_kind == config::EndpointKind::openvpn_client;
         case config::DnsServerKind::openconnect: return ep_kind == config::EndpointKind::openconnect;

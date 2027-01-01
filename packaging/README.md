@@ -48,7 +48,7 @@ pwsh -File scripts/build-core-pgo.ps1 -Out target/windows-x64/nxd.exe
 | Linux 管理工具 | `nxc` 和 17 个模块 | 软件包安装到 `/usr/bin/nxc` 与 `/usr/lib/nexus-tools/`。管理工具压缩包放在 `bin/` |
 | Linux 桌面 | 同一份 `nxd` 和 17 个模块 | 软件包放在 `/usr/lib/nexus-desktop/`，压缩包放在 `lib/nexus-desktop/` |
 | Windows 独立内核与桌面 | `nxd.exe` 和 12 个 `nxd-*.dll` | 各 ZIP 的根目录 |
-| Android ARM64 | `libnxd.so` 和 14 个 `libnxd-*.so` | APK 安装后的 `applicationInfo.nativeLibraryDir` |
+| Android ARM64 | `libnxd.so` 和 15 个 `libnxd-*.so` | APK 安装后的 `applicationInfo.nativeLibraryDir` |
 
 内核按需加载模块。在 KDL 中直接使用协议名，无需声明 `libraries`。替换文件后重启内核。升级和回退时建议恢复相应发行包的完整文件，并核对校验和。请保护可执行文件及其模块目录的写权限。`nxc` 可以单独安装。
 

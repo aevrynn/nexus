@@ -1,12 +1,14 @@
-export module cli.tailscale_workers;
+module;
+#include "../../../../include/nexus/protocol_ip.h"
+export module cli.mesh_workers;
 import std;
+import relay;
+import relay.l3_mux;
 import containers.flat_hash_map;
 
-
-export namespace cli::tailscale_endpoint {
-    // Thread-safe multi-worker L3 packet router for userspace IP endpoints. Eliminates single-worker contention by partitioning
-    // ephemeral source-port ownership and tracking reverse 5-tuples per worker so
-    // inbound replies always land in the exact originating worker's queue.
+export namespace cli::mesh_endpoint {
+    // Several L3 muxes can share a device and its named exits. Remember
+    // reverse flows and use the shared port owner on a cache miss.
     struct MultiWorkerMeshHubOptions {
         static constexpr std::size_t default_outbound_cap = 2048;
         static constexpr std::size_t default_worker_rx_cap = 1024;
@@ -19,11 +21,8 @@ export namespace cli::tailscale_endpoint {
     class MultiWorkerMeshHub {
     public:
         using Options = MultiWorkerMeshHubOptions;
-        struct Network {
-            std::optional<std::array<std::uint8_t, 4>> ipv4;
-            std::optional<std::array<std::uint8_t, 16>> ipv6;
-            std::uint64_t revision = 0;
-        };
+        using Network = relay::MeshNetwork;
+        using Packet = relay::MeshPacket;
 
         struct PortRange {
             std::uint16_t begin = 1024;
@@ -81,9 +80,6 @@ export namespace cli::tailscale_endpoint {
         public:
             explicit PacketRing(std::size_t cap = 0) noexcept : limit_(cap) {}
             auto set_limit(std::size_t cap) noexcept -> void { slots_.clear(); limit_ = cap; mask_ = head_ = count_ = 0; }
-            [[nodiscard]] auto limit() const noexcept -> std::size_t { return limit_; }
-            [[nodiscard]] auto ring_capacity() const noexcept -> std::size_t { return slots_.size(); }
-            [[nodiscard]] auto size() const noexcept -> std::size_t { return count_; }
             [[nodiscard]] auto empty() const noexcept -> bool { return count_ == 0; }
             auto clear() noexcept -> void {
                 for (std::size_t i = 0; i < count_; ++i) slots_[(head_ + i) & mask_].clear();
@@ -102,17 +98,21 @@ export namespace cli::tailscale_endpoint {
             }
             // Swap the drained TX buffer back into the ring on the next
             // pop. Steady-state bursts can reuse capacity across rotations.
-            auto pop(Slot& out) -> bool {
-                if (!count_) return false;
-                std::swap(out, slots_[head_]);
-                head_ = (head_ + 1) & mask_;
-                --count_;
-                return true;
+            auto pop(std::span<Slot> out) -> std::size_t {
+                auto n = std::min(count_, out.size());
+                for (std::size_t i = 0; i < n; ++i) {
+                    std::swap(out[i], slots_[head_]);
+                    head_ = (head_ + 1) & mask_;
+                }
+                count_ -= n;
+                return n;
             }
         };
 
+        using InboundBatch = std::array<std::vector<std::uint8_t>, relay::mesh_receive_budget>;
         struct WorkerQueue {
             PacketRing<std::vector<std::uint8_t>> inbound;
+            std::shared_ptr<InboundBatch> batch;
             void (*wake_fn)(void*) noexcept = nullptr;
             void* wake_ctx = nullptr;
             std::shared_ptr<Binding> binding;
@@ -138,6 +138,7 @@ export namespace cli::tailscale_endpoint {
         std::size_t max_tracked_flows_ = default_max_tracked_flows;
         std::vector<WorkerQueue> workers_;
         std::optional<Network> network_;
+        relay::L3Endpoint local_{};
         std::optional<std::uint64_t> device_generation_;
         std::uint64_t revision_ = 0;
         std::atomic<std::uint64_t> live_revision_{0};
@@ -148,8 +149,7 @@ export namespace cli::tailscale_endpoint {
         std::atomic_bool failed_{false};
         void (*tx_wake_fn_)(void*) noexcept = nullptr;
         void* tx_wake_ctx_ = nullptr;
-        std::optional<std::size_t> (*port_owner_fn_)(void*, std::uint8_t, std::uint16_t) noexcept = nullptr;
-        void* port_owner_ctx_ = nullptr;
+        relay::L3PortPool const* port_pool_;
 
         static auto parse_flow(std::span<std::uint8_t const> packet, bool outbound) noexcept
             -> std::optional<FlowKey> {
@@ -196,25 +196,24 @@ export namespace cli::tailscale_endpoint {
         }
 
     public:
-        explicit MultiWorkerMeshHub(std::size_t worker_count = 1,
-                                    Options options = {})
+        explicit MultiWorkerMeshHub(std::size_t worker_count = 1, Options options = {},
+                                    relay::L3PortPool const* pool = nullptr)
             : worker_count_(std::max<std::size_t>(1, worker_count)),
               outbound_cap_(std::clamp<std::size_t>(options.outbound_cap, 1, max_queue_cap)),
               worker_rx_cap_(std::clamp<std::size_t>(options.worker_rx_cap, 1, max_queue_cap)),
               max_tracked_flows_(std::clamp<std::size_t>(options.max_flows, 1, 1u << 20)),
-              outbound_(outbound_cap_) {}
+              outbound_(outbound_cap_), port_pool_(pool) {}
 
         [[nodiscard]] auto worker_count() const noexcept -> std::size_t { return worker_count_; }
         [[nodiscard]] auto outbound_cap() const noexcept -> std::size_t { return outbound_cap_; }
         [[nodiscard]] auto worker_rx_cap() const noexcept -> std::size_t { return worker_rx_cap_; }
         [[nodiscard]] auto max_tracked_flows() const noexcept -> std::size_t { return max_tracked_flows_; }
 
-        // Disjoint ephemeral source-port partition per worker so concurrent workers
-        // never collide on local ports when multiplexing over one tailnet IP.
+        // Standalone hubs can partition ports instead of sharing an allocator.
         [[nodiscard]] static auto port_range_for(std::size_t worker_id, std::size_t worker_count) noexcept
             -> PortRange {
-            constexpr std::uint32_t base = 10000;
-            constexpr std::uint32_t span = 50000; // [10000, 60000)
+            constexpr std::uint32_t base = relay::L3PortPool::kBegin;
+            constexpr std::uint32_t span = relay::L3PortPool::kEnd - base + 1;
             auto n = std::max<std::size_t>(1, worker_count);
             auto idx = worker_id % n;
             auto stride = std::max<std::uint32_t>(1, span / static_cast<std::uint32_t>(n));
@@ -225,8 +224,8 @@ export namespace cli::tailscale_endpoint {
 
         [[nodiscard]] auto owner_of_local_port(std::uint16_t local_port) const noexcept
             -> std::optional<std::size_t> {
-            constexpr std::uint32_t base = 10000;
-            constexpr std::uint32_t span = 50000;
+            constexpr std::uint32_t base = relay::L3PortPool::kBegin;
+            constexpr std::uint32_t span = relay::L3PortPool::kEnd - base + 1;
             if (local_port < base || local_port >= base + span) return std::nullopt;
             auto stride = std::max<std::uint32_t>(1, span / static_cast<std::uint32_t>(worker_count_));
             auto idx = static_cast<std::size_t>((local_port - base) / stride);
@@ -263,6 +262,7 @@ export namespace cli::tailscale_endpoint {
             w->wake_fn = nullptr;
             w->wake_ctx = nullptr;
             w->inbound.clear();
+            w->batch.reset();
             if (tx_wake_fn_) tx_wake_fn_(tx_wake_ctx_);
         }
 
@@ -271,12 +271,6 @@ export namespace cli::tailscale_endpoint {
             tx_wake_fn_ = fn;
             tx_wake_ctx_ = ctx;
             if (fn && !outbound_.empty()) fn(ctx);
-        }
-        auto set_port_owner_lookup(std::optional<std::size_t> (*fn)(void*, std::uint8_t, std::uint16_t) noexcept,
-                                   void* ctx) noexcept -> void {
-            std::lock_guard lock(mutex_);
-            port_owner_fn_ = fn;
-            port_owner_ctx_ = ctx;
         }
 
         auto wake_all_workers_locked() noexcept -> void {
@@ -291,37 +285,26 @@ export namespace cli::tailscale_endpoint {
         }
         [[nodiscard]] auto failed() const noexcept -> bool { return failed_.load(std::memory_order_acquire); }
 
-        auto update_network(std::optional<Network> const& device_net) -> void {
+        auto update_network(std::optional<Network> const& device_net) noexcept -> void {
             std::lock_guard lock(mutex_);
-            if (!device_net || device_generation_ != device_net->revision) {
-                live_revision_.store(0, std::memory_order_release);
-                bool const had_net = network_.has_value();
-                outbound_.clear();
-                flow_owner_.clear();
-                flow_order_.clear();
-                for (auto& w : workers_) w.inbound.clear();
-                network_.reset();
-                device_generation_.reset();
-                if (device_net) {
-                    device_generation_ = device_net->revision;
-                    network_.emplace(Network{device_net->ipv4, device_net->ipv6, ++revision_});
-                    if (!failed()) live_revision_.store(revision_, std::memory_order_release);
-                }
-                if (had_net || network_.has_value()) wake_all_workers_locked();
-            }
-        }
-
-        auto withdraw() noexcept -> void {
-            std::lock_guard lock(mutex_);
+            if (device_net && device_generation_ == device_net->revision) return;
             live_revision_.store(0, std::memory_order_release);
-            network_.reset();
-            device_generation_.reset();
             outbound_.clear();
             flow_owner_.clear();
             flow_order_.clear();
             for (auto& w : workers_) w.inbound.clear();
+            network_ = device_net;
+            device_generation_.reset();
+            if (network_) {
+                local_ = relay::endpoints::ip_detail::local_address(*network_, 65535);
+                device_generation_ = network_->revision;
+                network_->revision = ++revision_;
+                if (!failed()) live_revision_.store(revision_, std::memory_order_release);
+            }
             wake_all_workers_locked();
         }
+
+        auto withdraw() noexcept -> void { update_network(std::nullopt); }
 
         [[nodiscard]] auto network() const -> std::optional<Network> {
             std::lock_guard lock(mutex_);
@@ -330,7 +313,6 @@ export namespace cli::tailscale_endpoint {
 
         // The mux submits one ready prefix. Take the queue lock and notify
         // the device at most once per batch, including for a single packet.
-        using Packet=std::span<std::uint8_t const>;
         [[nodiscard]] auto send_batch(std::size_t worker_id, std::uint64_t revision,
                                       std::span<Packet const> packets) -> std::size_t {
             std::lock_guard lock(mutex_);
@@ -353,37 +335,36 @@ export namespace cli::tailscale_endpoint {
             return send_batch(worker_id,revision,{&packet,1})==1;
         }
 
-        // Called by the Tailscale device I/O thread to drain outbound packets.
         [[nodiscard]] auto pop_outbound(std::span<OutboundPacket> out) -> std::size_t {
             std::lock_guard lock(mutex_);
-            std::size_t count=0;
-            while (count<out.size() && outbound_.pop(out[count])) ++count;
-            return count;
+            return outbound_.pop(out);
         }
 
         // An authenticated batch is routed to its worker queues under
         // one lock. Full per-worker queues drop only that worker's traffic.
-        auto dispatch_inbound(auto packets) -> std::size_t {
+        auto dispatch_inbound(std::span<nx_ip_packet const> packets) -> std::size_t {
             std::lock_guard lock(mutex_);
+            if (!network_) return 0;
             std::size_t delivered=0;
-            for (auto const& packet:packets)
+            for (auto const& packet:packets) {
+                if (!relay::endpoints::ip_detail::valid_packet(packet, local_.mtu, &local_)) continue;
                 delivered+=dispatch_packet(std::span(packet.data,packet.length));
+            }
             return delivered;
         }
 
     private:
         auto dispatch_packet(std::span<std::uint8_t const> packet) -> bool {
-            if (!network_) return false;
             std::optional<std::size_t> target;
             if (auto flow = parse_flow(packet, false)) {
                 if (auto it = flow_owner_.find(*flow); it != flow_owner_.end()) {
                     target = it->second;
                 } else {
-                    if (port_owner_fn_) target = port_owner_fn_(port_owner_ctx_, flow->protocol, flow->local_port);
+                    if (port_pool_) target = port_pool_->owner_of(flow->protocol, flow->local_port);
                     else target = owner_of_local_port(flow->local_port);
                 }
             }
-            if (!target && !port_owner_fn_ && worker_count_ == 1) target = 0;
+            if (!target && !port_pool_ && worker_count_ == 1) target = 0;
             auto* q = target ? lookup(*target) : nullptr;
             if (!q) return false;
             bool const notify = q->inbound.empty();
@@ -404,9 +385,25 @@ export namespace cli::tailscale_endpoint {
             std::lock_guard lock(mutex_);
             auto* w = lookup(worker_id);
             if (!w || !network_ || network_->revision != revision) return 0;
-            std::size_t count = 0;
-            while (count < slots.size() && w->inbound.pop(slots[count])) ++count;
-            return count;
+            return w->inbound.pop(slots);
+        }
+
+        auto drain(std::size_t worker_id, std::uint64_t revision, relay::MeshPacketSink deliver) -> std::size_t {
+            // Each worker has a single receive loop. An in-progress delivery
+            // keeps its storage alive even if the worker unbinds synchronously.
+            std::shared_ptr<InboundBatch> batch;
+            std::size_t count;
+            {
+                std::lock_guard lock(mutex_);
+                auto* w = lookup(worker_id);
+                if (!w || !network_ || network_->revision != revision || w->inbound.empty()) return 0;
+                if (!w->batch) w->batch = std::make_shared<InboundBatch>();
+                batch = w->batch;
+                count = w->inbound.pop(*batch);
+            }
+            std::array<Packet, relay::mesh_receive_budget> packets;
+            for (std::size_t i = 0; i < count; ++i) packets[i] = (*batch)[i];
+            return deliver(std::span(packets).first(count), &live_revision_);
         }
 
         [[nodiscard]] auto receive_for_worker(std::size_t worker_id, std::uint64_t revision)

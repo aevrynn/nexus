@@ -98,7 +98,7 @@ namespace config {
                 else if constexpr (std::same_as<T, OpenConnectEndpoint>) { return fill(c.ca_file, "OpenConnect"); }
                 else if constexpr (std::same_as<T, Http3ClientEndpoint>) {
                     if (c.remote_public_key_spki.empty()) return fill(c.ca_file, "MASQUE");
-                } else if constexpr (std::same_as<T, TailscaleEndpoint>) {
+                } else if constexpr (std::same_as<T, MeshEndpoint>) {
                     if (!c.ca_file && !fallback.empty()) c.ca_file = std::string(fallback);
                 }
                 return {};

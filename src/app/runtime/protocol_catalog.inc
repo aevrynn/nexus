@@ -32,7 +32,7 @@
 #if defined(MCPP_FEATURE_WIREGUARD_OUTBOUND)
         {"wireguard", "wireguard", NX_ENDPOINT},
 #endif
-#if defined(MCPP_FEATURE_TAILSCALE_OUTBOUND)
+#if defined(MCPP_FEATURE_TAILSCALE)
         {"tailscale", "tailscale", NX_ENDPOINT},
 #endif
 #if defined(MCPP_FEATURE_OPENVPN)

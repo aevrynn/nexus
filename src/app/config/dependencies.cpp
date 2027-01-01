@@ -296,20 +296,20 @@ namespace config {
         }
         for (auto& ep : config.endpoints) {
             if (!ep.is_routable()) {
-                if (auto* ts = std::get_if<TailscaleEndpoint>(&ep.config); ts && ts->detour) {
-                    if (auto const* g = find_selector(config, *ts->detour);
+                if (auto* mesh = std::get_if<MeshEndpoint>(&ep.config); mesh && mesh->detour) {
+                    if (auto const* g = find_selector(config, *mesh->detour);
                         g && (g->uses_probe || g->uses_balance))
                         return kdl::error("invalid endpoint detour or socket settings on ", ep.name);
-                    auto target = outbound_index(config, direct, block, *ts->detour);
-                    if (!target || *target == 1 || (*target >= 2 && ts->tcp_options.configured()))
+                    auto target = outbound_index(config, direct, block, *mesh->detour);
+                    if (!target || *target == 1 || (*target >= 2 && mesh->tcp_options.configured()))
                         return kdl::error("invalid endpoint detour or socket settings on ", ep.name);
-                    ts->detour_index = *target;
+                    mesh->detour_index = *target;
                 }
                 continue;
             }
             if (ep.is_exit_view()) {
                 auto parent = physical(ep.kind == EndpointKind::plugin
-                    ? std::get<PluginEndpoint>(ep.config).exit_parent : std::get<TailscaleEndpoint>(ep.config).exit_parent);
+                    ? std::get<PluginEndpoint>(ep.config).exit_parent : std::get<MeshEndpoint>(ep.config).exit_parent);
                 if (!parent || *parent < 2 || *parent >= next) return kdl::error("invalid exit parent");
                 dependencies.push_back({next, *parent});
             }
@@ -347,7 +347,7 @@ namespace config {
             for (std::size_t i = 0; i < config.dns->servers.size(); ++i) {
                 auto const& srv = config.dns->servers[i];
                 if (srv.kind != DnsServerKind::tailscale && !uses_ip_lease(srv.kind)) continue;
-                auto expected = srv.kind == DnsServerKind::tailscale ? EndpointKind::tailscale :
+                auto expected = srv.kind == DnsServerKind::tailscale ? EndpointKind::mesh :
                                 srv.kind == DnsServerKind::openvpn ? EndpointKind::openvpn_client :
                                 srv.kind == DnsServerKind::openconnect ? EndpointKind::openconnect : EndpointKind::plugin;
                 auto ep = std::ranges::find(config.endpoints, srv.endpoint_tag, &NamedEndpoint::name);

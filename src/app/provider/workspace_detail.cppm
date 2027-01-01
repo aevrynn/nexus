@@ -274,6 +274,9 @@ namespace provider::ws_detail {
         std::string resolved_ca_file;
         std::string direct_dns_primary;
         std::string remote_dns_primary;
+        bool android_mesh_dns = false;
+        bool android_tailscale_endpoint = false;
+        std::unordered_set<std::string> mesh_resolvers;
         std::unordered_set<std::string> emitted_dns_server_tags;
         std::unordered_map<std::string, std::string> http_client_kdl_tag_by_raw;
 
@@ -389,6 +392,10 @@ namespace provider::ws_detail {
         -> std::expected<std::string, std::string>;
 
     // Implemented in workspace_host.cpp
+    inline constexpr std::string_view mesh_resolver = "android.mesh.bootstrap";
+    auto apply_android_mesh_options(ComposeContext& ctx, glaze::KdlNode& node) -> std::expected<void, std::string>;
+    auto apply_android_mesh_dns(ComposeContext const& ctx, glaze::KdlDocument& nodes)
+        -> std::expected<void, std::string>;
     auto emit_direct_and_block(ComposeContext& ctx, kdl_emit::Writer& out) -> void;
     auto expand_custom_outbound(std::string_view raw_kdl, std::string_view tag, std::string_view detour)
         -> std::expected<glaze::KdlDocument, std::string>;

@@ -275,9 +275,18 @@ namespace provider::ws_detail {
         if (lower_ascii(ctx.ws.dns.mode) == "raw_kdl" && !trim(ctx.ws.dns.raw_kdl).empty()) {
             auto doc = glaze::read_kdl_document(ctx.ws.dns.raw_kdl);
             if (!doc) return provider_error("invalid dns.raw_kdl syntax");
-            if (doc->size() == 1 && doc->front().name == "dns")
-                dns_out << ctx.ws.dns.raw_kdl << (ctx.ws.dns.raw_kdl.ends_with('\n') ? "" : "\n");
-            else dns_out << "dns {\n" << ctx.ws.dns.raw_kdl << "\n}\n";
+            bool wrapped = doc->size() == 1 && doc->front().name == "dns";
+            std::string_view raw = ctx.ws.dns.raw_kdl;
+            std::string augmented;
+            if (ctx.android_mesh_dns || !ctx.mesh_resolvers.empty()) {
+                if (auto ok = apply_android_mesh_dns(ctx, wrapped ? doc->front().children : *doc); !ok) return ok;
+                auto rendered = glaze::write_kdl_document(*doc);
+                if (!rendered) return provider_error("failed to serialize Android mesh DNS");
+                augmented = std::move(*rendered);
+                raw = augmented;
+            }
+            if (wrapped) dns_out << raw << (raw.ends_with('\n') ? "" : "\n");
+            else dns_out << "dns {\n" << raw << "\n}\n";
             ctx.dns_emitted = true;
             ctx.direct_dns_primary = extract_raw_dns_servers(*doc, ctx.emitted_dns_server_tags);
             return {};
@@ -290,6 +299,11 @@ namespace provider::ws_detail {
         if (!boot_srv || !boot_srv->is_ip) boot_srv = ParsedDnsServer{.type = "udp", .host = "223.5.5.5", .port = 53, .is_ip = true};
         emit_dns_server_node(ctx, dns_servers_os, "bootstrap", *boot_srv, (android_protect && boot_srv->encrypted) ? "direct" : "", "");
         ctx.emitted_dns_server_tags.insert("bootstrap");
+        if (ctx.android_mesh_dns) {
+            used_server_names.emplace(mesh_resolver);
+            ctx.emitted_dns_server_tags.emplace(mesh_resolver);
+            emit_dns_server_node(ctx, dns_servers_os, mesh_resolver, ParsedDnsServer{.type = "local"}, {}, {});
+        }
 
         std::vector<std::string> host_rules;
         if (!sd.hosts.empty() || sd.use_system_hosts) {

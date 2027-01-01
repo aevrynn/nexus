@@ -3,6 +3,7 @@ package org.nexus.android.bridge.workspace
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
+import org.nexus.android.bridge.model.RuntimeSocketPaths
 import org.nexus.android.bridge.profile.SecretFileIO
 import java.io.File
 
@@ -26,6 +27,8 @@ data class ComposeResult(
     val errors: List<String> = emptyList(),
     val secretFiles: List<String> = emptyList(),
     val kdl: String = "",
+    val hasTailscaleEndpoint: Boolean = false,
+    val needsTailscaleRoutes: Boolean = false,
 )
 
 data class CoreRefreshSubscriptionResult(
@@ -48,6 +51,22 @@ data class CoreRefreshSubscriptionResult(
 
 class WorkspaceComposer {
     suspend fun composeWorkspace(
+        workspace: WorkspaceDocument,
+        hostJson: String,
+        paths: RuntimeSocketPaths,
+        secretsDir: File,
+        emitKdlFile: File,
+        previousSecretFiles: List<String>? = null,
+    ): ComposeResult = composeAndPublish(emitKdlFile) {
+        val document = workspace.bindTailscaleState(paths)
+        val result = composeDocument(WorkspaceJsonCodec.encode(document, indentSpaces = 0), hostJson, secretsDir, "", previousSecretFiles)
+        if (result.ok && result.hasTailscaleEndpoint && emitKdlFile == paths.composedConfigFile) {
+            document.prepareTailscaleState(paths, result.emittedOutboundTags)
+        }
+        result
+    }
+
+    suspend fun composeWorkspace(
         workspaceJson: String,
         hostJson: String,
         secretsDir: File,
@@ -55,12 +74,23 @@ class WorkspaceComposer {
         emitKdlFile: File,
         previousSecretFiles: List<String>? = null,
     ): ComposeResult = composeAndPublish(emitKdlFile) {
+        composeDocument(workspaceJson, hostJson, secretsDir, activeTargetId, previousSecretFiles)
+    }
+
+    private fun WorkspaceNative.composeDocument(
+        workspaceJson: String,
+        hostJson: String,
+        secretsDir: File,
+        activeTargetId: String,
+        previousSecretFiles: List<String>?,
+    ): ComposeResult {
         // JNI distinguishes "no reliable previous generation" from a verified
         // empty list. Only the latter permits collecting orphaned credentials.
-        compose(
+        val response = compose(
             workspaceJson.encodeToByteArray(), hostJson.encodeToByteArray(), secretsDir.absolutePath.encodeToByteArray(),
             activeTargetId.encodeToByteArray(), previousSecretFiles?.map { it.encodeToByteArray() }?.toTypedArray(),
         )
+        return parseComposeResultJson(response.decodeToString())
     }
 
     suspend fun composeRawKdlOverride(
@@ -72,16 +102,17 @@ class WorkspaceComposer {
         overrideDns: Boolean = false,
         emitKdlFile: File,
     ): ComposeResult = composeAndPublish(emitKdlFile) {
-        composeRaw(
+        val response = composeRaw(
             rawKdlContent.encodeToByteArray(), hostJson.encodeToByteArray(), secretsDir.absolutePath.encodeToByteArray(),
             workspaceDnsJson?.encodeToByteArray(), untrusted, overrideDns,
         )
+        parseComposeResultJson(response.decodeToString())
     }
 
-    private suspend fun composeAndPublish(target: File, operation: WorkspaceNative.() -> ByteArray): ComposeResult {
+    private suspend fun composeAndPublish(target: File, operation: WorkspaceNative.() -> ComposeResult): ComposeResult {
         val context = currentCoroutineContext()
         return workspaceCall({ ComposeResult(false, errors = listOf(it)) }) {
-            val result = parseComposeResultJson(operation().decodeToString())
+            val result = operation()
             context.ensureActive()
             if (!result.ok) return@workspaceCall result
             if (result.kdl.isBlank()) return@workspaceCall ComposeResult(false, errors = listOf("生成的配置为空"))
@@ -133,6 +164,7 @@ class WorkspaceComposer {
                 errors = if (!ok && errors.isEmpty()) listOf("Workspace compose failed") else errors,
                 secretFiles = WorkspaceJsonCodec.readStringList(obj.optJSONArray("secret_files")),
                 kdl = obj.optString("kdl", ""),
+                hasTailscaleEndpoint = obj.optBoolean("android_tailscale_endpoint", false),
             )
         }
 

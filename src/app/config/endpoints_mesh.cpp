@@ -18,7 +18,7 @@ namespace config {
 
     namespace {
         struct MeshOptions {
-            TailscaleEndpoint& out;
+            MeshEndpoint& out;
             glaze::KdlDocument document;
             bool url = false, exit = false, lan = false;
 
@@ -57,13 +57,15 @@ namespace config {
         };
     }
 
-    [[gnu::cold, clang::minsize]] auto parse_tailscale_endpoint(Node& node, TailscaleEndpoint& out)
+    [[gnu::cold, clang::minsize]] auto parse_mesh_endpoint(Node& node, MeshEndpoint& out)
         -> std::expected<void, std::string> {
         auto type = text_property(node, "type");
         bool external = type && *type == "plugin";
         if (external) {
             if (auto ok = parse_transport_plugin(node, out.spec); !ok) return ok;
-            out.control_url.clear();
+        } else {
+            out.spec.library = "builtin:tailscale";
+            out.control_url = "https://controlplane.tailscale.com";
         }
         MeshOptions options{out};
         std::uint16_t l3_seen = 0;

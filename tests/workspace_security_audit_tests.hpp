@@ -189,7 +189,7 @@ namespace {
         })json";
         auto [ts_res, ts_cfg] = compose_ok(kTsWs);
         require(ts_res.kdl.contains("exit-node-allow-lan-access #false"), "C-M6 emits explicit #false");
-        auto const* ts = ts_cfg.endpoints.empty() ? nullptr : std::get_if<config::TailscaleEndpoint>(&ts_cfg.endpoints[0].config);
+        auto const* ts = ts_cfg.endpoints.empty() ? nullptr : std::get_if<config::MeshEndpoint>(&ts_cfg.endpoints[0].config);
         require(ts && !ts->exit_node_allow_lan_access, "C-M6 parsed tailscale allow-lan is false");
     }
 

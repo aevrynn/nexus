@@ -215,6 +215,11 @@ namespace provider::ws_detail {
             if (!h.log_file.empty() && is_host_absolute_path(h.log_file)) l += "  sink \"file\" path=" + kdl_quote_v2(h.log_file) + "\n";
             upsert(l + "}\n", "log");
         }
+        if (h.platform == "android") {
+            for (auto& block : *base_doc) if (block.name == "endpoints")
+                for (auto& endpoint : block.children)
+                    if (auto ok = apply_android_mesh_options(ctx, endpoint); !ok) return std::unexpected(ok.error());
+        }
         // 6. optional dns override (must run BEFORE inbounds so ctx.fake_ip_active is accurate!)
         if (override_dns) {
             kdl_emit::Writer dns_os;
@@ -223,6 +228,11 @@ namespace provider::ws_detail {
             if (auto ok = emit_dns_block(ctx, empty_scheme, "direct", dns_os, dns_remote); !ok)
                 return std::unexpected(ok.error());
             if (!dns_os.view().empty()) upsert(dns_os.view(), "dns");
+        } else if (ctx.android_mesh_dns || !ctx.mesh_resolvers.empty()) {
+            auto it = std::ranges::find(*base_doc, "dns", &glaze::KdlNode::name);
+            if (it == base_doc->end() && !ctx.android_mesh_dns) return provider_error("mesh domain-resolver requires DNS");
+            auto& dns = it != base_doc->end() ? *it : base_doc->emplace_back(glaze::KdlNode{.name = "dns"});
+            if (auto ok = apply_android_mesh_dns(ctx, dns.children); !ok) return std::unexpected(ok.error());
         }
         // 7. inbounds
         kdl_emit::Writer in_os;
@@ -266,6 +276,7 @@ namespace provider {
         if (!validated) return fail("KDL validation failed: " + validated.error());
         if (validated->declares_libraries) return fail("workspace cannot install plugins");
         res.ok = true;
+        res.android_tailscale_endpoint = ctx.android_tailscale_endpoint;
         res.warnings = std::move(ctx.warnings);
         res.diagnostics = std::move(ctx.diagnostics);
         res.secret_files = std::move(ctx.secret_files);

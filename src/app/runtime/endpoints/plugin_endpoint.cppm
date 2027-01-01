@@ -12,27 +12,11 @@ namespace cli::plugin_endpoint {
     namespace {
         using Network = relay::plugin::EndpointNetwork;
         using Packet = std::span<std::uint8_t const>;
+        namespace ip = relay::endpoints::ip_detail;
 
         auto valid_network(Network const& n) noexcept -> bool {
             if (!n.revision || n.has_ipv4 > 1 || n.has_ipv6 > 1 || (!n.has_ipv4 && !n.has_ipv6)) return false;
-            if (n.has_ipv4 && (!n.ipv4[0] || n.ipv4[0] >= 224)) return false;
-            if (n.has_ipv6 && (n.ipv6[0] == 0xff || std::ranges::all_of(n.ipv6, [](auto b) { return !b; })))
-                return false;
-            return true;
-        }
-
-        // L3Mux handles transport checksums and flow matching. The ABI carries
-        // exactly one complete IP packet addressed to this endpoint.
-        auto valid_packet(Packet p, relay::MeshNetwork const& network) noexcept -> bool {
-            if (p.size() < 20) return false;
-            auto size_at = [&](std::size_t offset) { return std::size_t{p[offset]} * 256 + p[offset + 1]; };
-            if ((p[0] >> 4) == 4) {
-                auto header = (p[0] & 15u) * 4;
-                return network.ipv4 && header >= 20 && header <= p.size() && size_at(2) == p.size() &&
-                    std::ranges::equal(p.subspan(16, 4), *network.ipv4);
-            }
-            return (p[0] >> 4) == 6 && network.ipv6 && p.size() >= 40 && size_at(4) + 40 == p.size() &&
-                std::ranges::equal(p.subspan(24, 16), *network.ipv6);
+            return (!n.has_ipv4 || ip::usable_address(n.ipv4)) && (!n.has_ipv6 || ip::usable_address(n.ipv6));
         }
 
         class Link {
@@ -73,7 +57,7 @@ namespace cli::plugin_endpoint {
 
             // The shared endpoint ABI receives resets through worker
             // unbind/rebind. Its control service owns its own network hooks.
-            auto request_network_change(std::uint64_t, std::uint64_t) noexcept -> void {}
+            auto request_network_change(std::uint64_t) noexcept -> void {}
 
             auto failed() const noexcept -> bool {
                 if (!failed_.load(std::memory_order_acquire) && api_.failed(cfg_)) fail();
@@ -196,18 +180,18 @@ namespace cli::plugin_endpoint {
                                            data.data(), mtu_, lengths.data(), lengths.size());
                 if (!n) return 0;
                 if (n < 0 || static_cast<std::size_t>(n) > lengths.size()) { fail(); return 0; }
-                relay::MeshNetwork network;
+                relay::L3Endpoint local;
                 {
                     std::lock_guard lock(network_mutex_);
                     if (revision_.load(std::memory_order_relaxed) != revision) return 0;
-                    network = snapshot_;
+                    local = ip::local_address(snapshot_, mtu_);
                 }
                 std::array<Packet, relay::mesh_receive_budget> packets;
                 auto count = static_cast<std::size_t>(n);
                 for (std::size_t i = 0; i < count; ++i) {
                     if (!lengths[i] || lengths[i] > mtu_) { fail(); return 0; }
                     packets[i] = Packet(data.data() + i * mtu_, lengths[i]);
-                    if (!valid_packet(packets[i], network)) { fail(); return 0; }
+                    if (!ip::valid_packet(packets[i], &local)) { fail(); return 0; }
                 }
                 return deliver(std::span(packets).first(count), &revision_);
             }

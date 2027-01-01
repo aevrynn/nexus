@@ -1,11 +1,11 @@
 module;
 #include "../../../../include/nexus/protocol_mesh.h"
-export module cli.tailscale_management;
+export module cli.mesh_management;
 import std;
 import functional;
-import cli.tailscale_registry;
+import cli.mesh_registry;
 
-export namespace cli::tailscale_endpoint::management {
+export namespace cli::mesh_endpoint::management {
     using Callback=functional::move_only_function<void(std::expected<void,std::string>)>;
     inline auto lookup(std::string_view tag,std::uint64_t generation=0) -> std::shared_ptr<Binding> {
         auto services=EndpointRegistry::instance().find(tag,generation);

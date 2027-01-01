@@ -48,7 +48,7 @@ Nexus 主配置使用 KDL 2.0。`nxd check`、`nxd run` 和重载只接受原生
 
 | 顶层节点 | 必填 | 次数 | 语法、默认值与约束 | 详细文档 |
 | --- | --- | --- | --- | --- |
-| `workers` | 否 | `0..1` | 默认 `1`。详见 [§2.1 `workers` 解析规则](#21-workers-解析规则srcappconfigworkerscpp)；含 `tailscale` 端点时上限为 `16`。 | 本文 §2.1 |
+| `workers` | 否 | `0..1` | 默认 `1`。详见 [§2.1 `workers` 解析规则](#21-workers-解析规则srcappconfigworkerscpp)；含 Mesh 端点时上限为 `16`。 | 本文 §2.1 |
 | `shutdown-grace-ms` | 否 | `0..1` | 整数 `0..30000`（未设置时常规停机默认 `0`，热换代监听器内部默认 `5000` ms）。 | 本文 §2 |
 | `sessions-per-listener` | 否 | `0..1` | 无符号整数 `0..4294967295`（默认 `0` = 不限；低内存环境可按需设置每监听器活跃会话预算）。 | 本文 §2 |
 | `tcp-splice-pipes` | 否 | `0..1` | 整数 `0..65535`（Linux `splice(2)` 管道池大小；Linux 运行期默认 `64`，`0` 禁用）。 | 本文 §2 |
@@ -77,7 +77,7 @@ Nexus 主配置使用 KDL 2.0。`nxd check`、`nxd run` 和重载只接受原生
    - `"auto"` / `"auto-<K>"`：基准 `base = min(H, P-Core 性能核数量)`（在异构大小核 CPU 上优先对齐性能核，避免把关键转发线程调度到能效核）。
    - `"max"` / `"max-<K>"`：基准 `base = H`（使用全部可用逻辑核）。
    - 最终值：`max(1, min(M, base > K ? base - K : 1))`。
-3. **跨块限制**：当配置中存在任意 `tailscale` 端点时，解析后的 `workers` 必须 `<= 16`。
+3. 配置中有 [Mesh 端点](../reference/protocol-plugins.md#mesh-端点)时，解析后的 `workers` 不能超过 16。该限制适用于 `tailscale` 和指定 `transport "mesh"` 的插件端点。
 
 ---
 
@@ -113,7 +113,7 @@ Nexus 主配置使用 KDL 2.0。`nxd check`、`nxd run` 和重载只接受原生
 5. **全局 `certificate` 自动回退**：顶层声明 `certificate { ca-file ... }` 或 `certificate { store "system" }` 后，会自动填充所有未显式填写 `ca-file` 的客户端 TLS 出站（排除 VLESS REALITY 与 MASQUE `remote-public-key`）、VPN/MASQUE/Tailscale 端点、`http-clients` 及策略组 HTTPS 探活。回退后仍为空则拒绝加载。
 6. **端口与设备防冲突**：同一 `(netns, port, ipv6)` 上相同协议（TCP/UDP）若绑定地址相同或含通配地址（`0.0.0.0`/`::`）则拒绝加载；Unix Socket 路径不可重复；所有 `tun` 入站与 `system #true` 端点的 `interface-name`（及 `device-fd`）不可冲突。
 7. **出站 UDP 能力矩阵（`udp_capability.cpp`）**：
-   - **始终支持 UDP**：`direct`、`vless`、`trojan`、`anytls`、`snell`、`tuic`、`masque` 及所有可路由 `endpoints`（注意 `tailscale` 仅在 `system #false` 时可路由）。
+   - **始终支持 UDP**：`direct`、`vless`、`trojan`、`anytls`、`snell`、`tuic`、`masque` 及所有可路由 `endpoints`（Mesh 端点仅在 `system #false` 时可路由）。
    - **按配置支持 UDP**：`shadowsocks`（配置 `udp-over-tcp "v2"` 或 `udp-mode "native"`）、`hysteria2`（`quic { udp #true }`，默认开启）、`naive`（`protocol` 为 `h3`/`quic`）、`socks5`（`udp #true`）。
    - **不支持 UDP**：`block`、`shadowtls`、`ssh`、`http-connect`（在路由/策略组 UDP 选路能力判定中返回不支持）。
 

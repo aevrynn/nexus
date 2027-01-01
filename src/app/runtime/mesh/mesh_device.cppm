@@ -1,0 +1,299 @@
+module;
+#include "../../../../include/nexus/protocol_mesh.h"
+export module cli.mesh_device;
+import std;
+import capy;
+import corosio;
+import cli.mesh_bootstrap;
+import cli.mesh_endpoint;
+import cli.mesh_http;
+import cli.mesh_link;
+import cli.mesh_pkt_wait;
+import cli.mesh_prepare;
+import cli.mesh_registry;
+#ifdef MCPP_FEATURE_MESH_SYSTEM_TUN
+import cli.mesh_system_link;
+#endif
+import net.udp_socket;
+import platform.socket_options;
+import platform.platform_defaults;
+import relay;
+
+export namespace cli::mesh_endpoint::driver {
+    namespace io=::corosio;
+    namespace ip=relay::endpoints::ip_detail;
+    using Clock=std::chrono::steady_clock;
+    using Time=Clock::time_point;
+    using Wake=capy::BoundWake<io::io_context>;
+    using Task=capy::task<capy::results<>>;
+    using Prepared=prepare_detail::PreparedEndpoint;
+    inline auto stamp(auto time) noexcept -> std::uint64_t {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(time.time_since_epoch()).count();
+    }
+    inline auto now() noexcept -> std::uint64_t { return stamp(Clock::now()); }
+    inline auto time_point(std::uint64_t ns) noexcept -> Time {
+        if (ns>std::uint64_t(std::numeric_limits<std::int64_t>::max())) return Time::max();
+        return Time(std::chrono::duration_cast<Clock::duration>(std::chrono::nanoseconds(ns)));
+    }
+    inline auto address(net::UdpEndpoint const& ep) noexcept -> nx_socket_address {
+        nx_socket_address result{.ip={.family=ep.family},.port=ep.port};
+        std::ranges::copy(ep.address,result.ip.bytes);
+        return result;
+    }
+    inline auto endpoint(nx_socket_address const& ep) noexcept -> net::UdpEndpoint {
+        return {ep.ip.family,std::to_array(ep.ip.bytes),ep.port};
+    }
+
+    // The endpoint owner supplies exactly one link for this generation.
+    struct Link {
+        UserspaceLink* userspace{};
+#ifdef MCPP_FEATURE_MESH_SYSTEM_TUN
+        SystemLink* system{};
+#endif
+    };
+
+    class DeviceHost {
+        friend struct ip::Callbacks<DeviceHost>;
+        std::uint64_t generation;
+        Prepared& prepared_;
+        EndpointServices& services_;
+        Link link_;
+        std::uint64_t last_revision{},revision{};
+        bool submitting{},udp_paused_{},ready_logged_{};
+        std::string login_url_;
+        auto report_ready(std::string_view device) -> void {
+            if (std::exchange(ready_logged_,true)) return;
+            std::cerr << std::format("Mesh endpoint {} ready on {} port {}\n",
+                services_.tag(),device,prepared_.bound.port);
+        }
+        auto login(std::string_view url) -> void {
+            if (url==login_url_ || std::ranges::any_of(url,[](unsigned char c){return c<32 || c==127;})) return;
+            login_url_=url;
+            if (url.empty()) return;
+            if constexpr (platform::host_os_name() == "android")
+                std::cerr << std::format("Mesh endpoint {} requires login\n",services_.tag());
+            else
+                std::cerr << std::format("Mesh endpoint {} requires login at {}\n",services_.tag(),url);
+        }
+        nx_mesh_host_v1 mesh_{};
+        nx_extension extension_{};
+        nx_ip_host_v1 host_{};
+
+        static auto owner(void* p) noexcept -> DeviceHost& { return *static_cast<DeviceHost*>(p); }
+        auto live(std::uint64_t epoch,bool withdrawing=false) const noexcept -> bool {
+            // stop() may publish a final withdrawal before releasing its workers.
+            return generation==epoch && (withdrawing || (!failed && !stopped));
+        }
+        auto notify() noexcept -> void { waiter.notify(); }
+        auto fail() noexcept -> void { failed=true; notify(); }
+        auto withdraw() noexcept -> void {
+            revision=0;
+            ready_logged_=false;
+#ifdef MCPP_FEATURE_MESH_SYSTEM_TUN
+            if (link_.system) return link_.system->withdraw();
+#endif
+            link_.userspace->withdraw();
+        }
+        auto publish(nx_ip_network const& network) -> int {
+            if (network.flags&NX_IP_WITHDRAWN) {
+                withdraw();
+                return 0;
+            }
+            ip::Lease lease;
+            if (!lease.assign(network,prepared_.config->system,prepared_.config->mtu)) return -1;
+#ifdef MCPP_FEATURE_MESH_SYSTEM_TUN
+            if (link_.system) {
+                if (!link_.system->publish(std::move(lease.network),prepared_.config->interface)) return -1;
+            } else
+#endif
+            {
+                auto next=lease.snapshot();
+                if (network.address_count!=std::size_t(next.ipv4.has_value())+next.ipv6.has_value()) return -1;
+                link_.userspace->publish(next);
+                report_ready("userspace");
+            }
+            revision=network.revision;
+            return 0;
+        }
+        auto receive(std::span<nx_ip_packet const> packets) -> int {
+#ifdef MCPP_FEATURE_MESH_SYSTEM_TUN
+            if (link_.system) return link_.system->receive(packets);
+#endif
+            return link_.userspace->receive(revision,packets);
+        }
+        auto pump(std::uint64_t current) -> int {
+            struct Guard {
+                bool& active;
+                ~Guard() { active=false; }
+            } guard{submitting};
+            submitting=true;
+#ifdef MCPP_FEATURE_MESH_SYSTEM_TUN
+            if (link_.system) return link_.system->pump(binding,worker,revision,current);
+#endif
+            return link_.userspace->pump(binding,worker,current);
+        }
+        auto initialize_host() -> void {
+            mesh_={
+                .version=NX_MESH_HOST_ABI,.size=sizeof(nx_mesh_host_v1),.local=address(prepared_.bound),
+                .http=&http_client::api,
+                .send_udp=[](void* c,nx_ip_datagram const* packet) -> int {
+                    auto result=owner(c).prepared_.socket.send(endpoint(packet->peer),{packet->data,packet->length});
+                    return result ? 1 : ip::transient(result.error()) ? 0 : -1;
+                },
+                .receive_udp=[](void* c,nx_socket_address* ep,std::uint8_t* data,std::size_t n,std::size_t* size) -> int {
+                    auto result=owner(c).prepared_.socket.receive({data,n});
+                    if (!result) return ip::transient(result.error()) ? 0 : -1;
+                    if (!*result) return 0;
+                    *ep=address((*result)->source);
+                    *size=(*result)->valid ? (*result)->size : n+1;
+                    return 1;
+                },
+                .signal=[](void* c,std::size_t index) {
+                    auto& wakes=owner(c).wakes;
+                    if (index<wakes.size()) (void)wakes[index]->notify();
+                },
+                .metadata_changed=[](void*) {
+                    registry_epoch_detail::bump_metadata_epoch_only();
+                    registry_epoch_detail::notify_metadata_change();
+                },
+                .pause_udp=[](void* c,int paused) { owner(c).udp_paused_=paused!=0; },
+                .login=[](void* c,nx_option_text url) noexcept {
+                    try { owner(c).login(view(url)); } catch (...) { owner(c).fail(); }
+                }
+            };
+#ifdef MCPP_FEATURE_MESH_SYSTEM_TUN
+            if (link_.system) {
+                mesh_.reachable=[](void* c,nx_ip_address const* ip) noexcept {
+                    return ip ? owner(c).link_.system->reachable(*ip) : -1;
+                };
+                mesh_.underlay_revision=[](void* c) noexcept { return owner(c).link_.system->underlay_version(); };
+                mesh_.extra_routes=[](void* c,nx_ip_prefix const* optional,std::size_t n,
+                                      nx_ip_prefix const* lan,std::size_t m) noexcept {
+                    auto& d=owner(c);
+                    try { return d.link_.system->stage_routes(optional,n,lan,m); }
+                    catch (...) { d.fail(); return -1; }
+                };
+            }
+#endif
+            extension_={NX_MESH_HOST_EXTENSION,&mesh_};
+            host_=ip::Callbacks<DeviceHost>::bind({
+                .flags=binding.flags,.context=this,.deadline_ms=UINT64_MAX,
+                .mtu=prepared_.config->mtu,.extensions=&extension_,.extension_count=1});
+        }
+    public:
+        Binding& binding;
+        void* worker{};
+        bool failed=false,stopped=false;
+        PktWaiter waiter;
+        std::vector<std::shared_ptr<Wake>> wakes;
+        DeviceHost(Prepared& prepared,EndpointServices& svc,Link link,std::uint64_t gen)
+            : generation(gen),prepared_(prepared),services_(svc),link_(link),binding(*prepared.binding) {}
+        ~DeviceHost() {
+            if (link_.userspace) link_.userspace->set_wake(nullptr,nullptr);
+#ifdef MCPP_FEATURE_MESH_SYSTEM_TUN
+            if (link_.system) link_.system->detach();
+#endif
+            if (worker) {
+                if (!stopped) stop();
+                binding.ip->destroy(worker);
+            }
+            for (auto& wake:wakes) wake->close();
+            waiter.close();
+        }
+        auto start(io::io_context& context) -> bool {
+            if (!prepared_.config->system && !link_.userspace) return false;
+#ifdef MCPP_FEATURE_MESH_SYSTEM_TUN
+            if (prepared_.config->system != (link_.system != nullptr) || (link_.system && link_.userspace))
+                return false;
+#else
+            if (prepared_.config->system) return false;
+#endif
+            waiter.init(context);
+            wakes.reserve(binding.mesh->channel_count);
+            for (std::size_t i=0;i<binding.mesh->channel_count;++i) {
+                auto& wake=wakes.emplace_back(std::make_shared<Wake>());
+                wake->attach(context);
+            }
+            initialize_host();
+            worker=binding.ip->create(binding.configuration,&host_,generation);
+            if (!worker) return false;
+            services_.bind(prepared_.binding);
+            if (link_.userspace)
+                link_.userspace->set_wake([](void* p) noexcept {owner(p).waiter.notify();},this);
+#ifdef MCPP_FEATURE_MESH_SYSTEM_TUN
+            else link_.system->attach(context,wakes.size(),[](void* p) noexcept {
+                auto& d=owner(p);
+                d.waiter.notify();
+                d.link_.system->notify();
+            },this);
+#endif
+            return true;
+        }
+        auto stop() noexcept -> void {
+            if (std::exchange(stopped,true)) return;
+            if (worker) binding.ip->stop(worker);
+            // A retiring plugin need not publish a final withdrawal. Do not
+            // let its queued traffic or leases escape into the next worker.
+            if (revision) withdraw();
+            waiter.cancel();
+            for (auto& wake:wakes) (void)wake->notify();
+#ifdef MCPP_FEATURE_MESH_SYSTEM_TUN
+            if (link_.system) link_.system->notify(true);
+#endif
+        }
+        auto protect(std::size_t slot,std::vector<io::endpoint>& eps,Time deadline) -> capy::task<bool> {
+            if (stopped || failed) co_return false;
+            std::vector<nx_socket_address> addresses;
+            addresses.reserve(eps.size());
+            for (auto const& ep:eps) addresses.push_back(address(bootstrap_detail::from_corosio_endpoint(ep)));
+            if (binding.mesh->protect(worker,addresses.data(),addresses.size())) co_return false;
+#ifdef MCPP_FEATURE_MESH_SYSTEM_TUN
+            if (link_.system) co_return co_await link_.system->protect(slot,eps,deadline,stopped,failed);
+#else
+            (void)slot;
+            (void)deadline;
+#endif
+            co_return !eps.empty();
+        }
+        auto packets(io::io_context& context) -> Task {
+            unsigned turns=0;
+            while (!stopped && !failed) {
+                std::uint64_t next{};
+                auto current=now();
+#ifdef MCPP_FEATURE_MESH_SYSTEM_TUN
+                if (auto* system=link_.system) {
+                    if (!system->sync()) { failed=true; break; }
+                    if (revision && system->device().empty()) {
+                        if (!co_await waiter.wait(context,platform::kInvalidSocketHandle,-1,system->deadline())) break;
+                        continue;
+                    }
+                    if (revision) report_ready(system->device());
+                }
+#endif
+                if (binding.ip->poll(worker,current,stamp(std::chrono::system_clock::now()),&next)) {
+                    failed=true;
+                    break;
+                }
+                auto sent=pump(current);
+                if (sent<0) { failed=true; break; }
+                if (sent || next<=current) {
+                    if (++turns==32) { turns=0; co_await capy::yield_to_executor(); }
+                    continue;
+                }
+                turns=0;
+                auto socket=revision && !udp_paused_ ? prepared_.socket.socket_handle() : platform::kInvalidSocketHandle;
+                auto until=time_point(next);
+                int fd=-1;
+                std::uint64_t tun_generation=0;
+#ifdef MCPP_FEATURE_MESH_SYSTEM_TUN
+                if (auto* system=link_.system) {
+                    std::tie(fd,tun_generation)=system->descriptor();
+                    until=std::min(until,system->deadline());
+                }
+#endif
+                if (!co_await waiter.wait(context,socket,fd,until,tun_generation)) break;
+            }
+            co_return capy::results<>{};
+        }
+    };
+}

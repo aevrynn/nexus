@@ -136,7 +136,7 @@ export namespace cli::service_listener {
             auto& plan = result.plan;
             if (!nx_service_listener_valid(&api) || api.plan(configuration, &plan) != NX_READY ||
                 !valid(plan, api)) return std::unexpected("invalid service listener plan");
-#ifndef MCPP_FEATURE_TAILSCALE_OUTBOUND
+#ifndef MCPP_FEATURE_MESH_ENDPOINT
             if (plan.flags & NX_SERVICE_PEER_DIRECTORY)
                 return std::unexpected("endpoint peer directory unavailable in this build");
 #endif

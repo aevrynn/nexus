@@ -1,4 +1,4 @@
-// Unified cross-platform system TUN runtime bridging RawL3Session and Tailscale SystemService.
+// Unified cross-platform system TUN runtime bridging RawL3Session and Mesh SystemService.
 module cli.endpoint_system_tun;
 import std;
 import config;
@@ -6,7 +6,7 @@ import platform.network_state;
 import cli.endpoint_tun_config;
 import packet.endpoint_tun;
 import relay;
-import cli.tailscale_outbound;
+import cli.mesh_outbound;
 
 namespace cli {
     namespace endpoint_tun_detail {
@@ -22,7 +22,6 @@ namespace cli {
             std::condition_variable writable;
             bool paused = false;
             packet::EndpointTunPort tun;
-            std::optional<packet::EndpointTunConfig> last_tun_cfg;
             std::jthread reader;
             std::mutex reader_join_mu;
             std::atomic_bool reader_alive{false};
@@ -54,12 +53,6 @@ namespace cli {
                 ready.store(false, std::memory_order_release);
                 std::lock_guard lk(status_mu);
                 detail = std::move(msg);
-            }
-
-            static auto transient(std::error_code error) noexcept -> bool {
-                return error == std::errc::operation_would_block || error == std::errc::resource_unavailable_try_again ||
-                       error == std::errc::interrupted || error == std::errc::no_buffer_space ||
-                       error == std::errc::not_enough_memory;
             }
 
             auto read_packets(std::stop_token stop) -> void {
@@ -127,12 +120,8 @@ namespace cli {
                 {
                     std::lock_guard lock(tun_mu);
                     old = std::move(tun);
-                    last_tun_cfg.reset();
                 }
-                if (old) {
-                    old->close();
-                    if (!old->drained()) all_drained.store(false, std::memory_order_release);
-                }
+                if (!close_tun(std::move(old))) all_drained.store(false, std::memory_order_release);
             }
 
             auto on_network(std::shared_ptr<RawSlot> const& self,
@@ -146,24 +135,12 @@ namespace cli {
                     lock.lock();
                 }
                 if (stopping.load(std::memory_order_acquire) || !all_drained.load(std::memory_order_acquire)) return false;
-                if (!tun) {
-                    bool open_drained = true;
-                    auto opened = packet::EndpointSystemTunDevice::open(tun_cfg, &open_drained);
-                    if (!opened) {
-                        if (!open_drained) all_drained.store(false, std::memory_order_release);
-                        set_tun_error(opened.error());
-                        return false;
-                    }
-                    tun = std::move(*opened);
-                } else if (auto rec = tun->reconfigure(tun_cfg); !rec) {
-                    set_tun_error(rec.error());
+                bool open_drained;
+                if (auto applied = apply_tun(tun, std::move(tun_cfg), open_drained); !applied) {
+                    if (!open_drained) all_drained.store(false, std::memory_order_release);
+                    set_tun_error(std::move(applied.error()));
                     return false;
                 }
-                if (!tun->healthy()) {
-                    set_tun_error("system TUN backend unhealthy");
-                    return false;
-                }
-                last_tun_cfg = std::move(tun_cfg);
                 paused = false;
                 writable.notify_one();
                 if (reader.joinable() && (!reader_alive.load(std::memory_order_acquire) ||
@@ -203,17 +180,16 @@ namespace cli {
             auto revoke_routes_on_reconnect(bool withdrawn) -> void {
                 std::unique_lock lock(tun_mu);
                 if (!tun) return;
-                if (!withdrawn && last_tun_cfg && tun_ok.load(std::memory_order_acquire) && tun->healthy()) {
-                    if (!last_tun_cfg->auto_route && last_tun_cfg->include_routes.empty() &&
-                        last_tun_cfg->exclude_routes.empty()) return;
-                    auto stripped = *last_tun_cfg;
-                    stripped.auto_route = false;
-                    stripped.include_routes.clear();
-                    stripped.exclude_routes.clear();
-                    if (auto rec = tun->reconfigure(stripped); rec) {
-                        last_tun_cfg = std::move(stripped);
-                        return;
-                    } else set_tun_error(rec.error());
+                if (!withdrawn && tun_ok.load(std::memory_order_acquire) && tun->healthy()) {
+                    auto const& applied = tun->applied_config();
+                    if (!applied.auto_route && !applied.exclude_private && applied.include_routes.empty() &&
+                        applied.exclude_routes.empty() && applied.optional_exclude_routes.empty() &&
+                        applied.lan_bypass_routes.empty()) return;
+                    packet::EndpointTunConfig stripped{
+                        .interface_name = applied.interface_name, .mtu = applied.mtu, .addresses = applied.addresses};
+                    auto rec = tun->reconfigure(std::move(stripped), nullptr);
+                    if (rec) return;
+                    set_tun_error(std::move(rec.error()));
                 }
                 // An explicit lease withdrawal must release addresses as
                 // well as routes. Failed rollback needs a fresh device.
@@ -331,18 +307,18 @@ namespace cli {
             }
         };
 
-        struct TsSlot {
+        struct MeshSlot {
             std::string name;
             std::string configured_iface;
-            config::TailscaleEndpoint cfg;
+            config::MeshEndpoint cfg;
             std::optional<config::DnsRouting> dns;
             std::uint64_t config_generation = 0;
-            tailscale_outbound::SystemService svc;
+            mesh_outbound::SystemService svc;
             bool all_drained = true;
 
             auto start(std::shared_ptr<relay::Server> const& endpoint_server) -> std::expected<void, std::string> {
                 all_drained = true;
-                auto built = tailscale_outbound::make_system_service(
+                auto built = mesh_outbound::make_system_service(
                     cfg, name, dns ? &*dns : nullptr, config_generation, endpoint_server);
                 if (!built) return std::unexpected(built.error());
                 svc = std::move(*built);
@@ -365,7 +341,7 @@ namespace cli {
     }
 
     using endpoint_tun_detail::RawSlot;
-    using endpoint_tun_detail::TsSlot;
+    using endpoint_tun_detail::MeshSlot;
 
     EndpointSystemTunRuntime::EndpointSystemTunRuntime() = default;
     EndpointSystemTunRuntime::~EndpointSystemTunRuntime() { stop(); }
@@ -375,7 +351,7 @@ namespace cli {
         if (this != &other) {
             stop();
             raw_slots_ = std::move(other.raw_slots_);
-            ts_slots_ = std::move(other.ts_slots_);
+            mesh_slots_ = std::move(other.mesh_slots_);
             order_ = std::move(other.order_);
         }
         return *this;
@@ -385,15 +361,15 @@ namespace cli {
                                                       std::uint64_t config_generation)
         -> std::expected<void, std::string> {
         if (!ep.is_system()) return std::unexpected("endpoint '" + ep.name + "' is not configured with system=#true");
-        if (ep.kind == config::EndpointKind::tailscale) {
-            auto slot = std::make_unique<TsSlot>();
+        if (ep.kind == config::EndpointKind::mesh) {
+            auto slot = std::make_unique<MeshSlot>();
             slot->name = ep.name;
             slot->configured_iface = ep.l3().interface_name;
-            slot->cfg = std::get<config::TailscaleEndpoint>(ep.config);
+            slot->cfg = std::get<config::MeshEndpoint>(ep.config);
             slot->dns = cfg.dns;
             slot->config_generation = config_generation;
-            order_.emplace_back(true, ts_slots_.size());
-            ts_slots_.push_back(std::move(slot));
+            order_.emplace_back(true, mesh_slots_.size());
+            mesh_slots_.push_back(std::move(slot));
             return {};
         }
         auto slot = std::make_shared<RawSlot>();
@@ -413,8 +389,8 @@ namespace cli {
 
     auto EndpointSystemTunRuntime::start(std::shared_ptr<relay::Server> endpoint_server)
         -> std::expected<void, std::string> {
-        for (auto& ts : ts_slots_) {
-            if (auto r = ts->start(endpoint_server); !r) { stop(); return r; }
+        for (auto& mesh : mesh_slots_) {
+            if (auto r = mesh->start(endpoint_server); !r) { stop(); return r; }
         }
         for (auto& raw : raw_slots_) {
             if (auto r = raw->start(raw, endpoint_server); !r) { stop(); return r; }
@@ -422,48 +398,46 @@ namespace cli {
         return {};
     }
 
-    auto EndpointSystemTunRuntime::request_network_change(
-        std::shared_ptr<platform::network::Snapshot const> const& previous,
-        std::shared_ptr<platform::network::Snapshot const> const& current) noexcept -> void {
-        if (!current) return;
-        for (auto const& slot : ts_slots_)
-            if (slot->svc) slot->svc->request_network_change(previous ? previous->generation : 0, current->generation);
+    auto EndpointSystemTunRuntime::request_network_change(platform::network::Change const& change) noexcept -> void {
+        if (!change.current) return;
+        for (auto const& slot : mesh_slots_)
+            if (slot->svc) slot->svc->request_network_change(change.id);
         for (auto const& slot : raw_slots_) {
             std::lock_guard guard(slot->session_mu);
-            if (slot->session) slot->session->network_change(previous, current);
+            if (slot->session) slot->session->network_change(change);
         }
     }
 
     auto EndpointSystemTunRuntime::endpoint_healthy(std::size_t index) const noexcept -> bool {
         if (index >= order_.size()) return false;
-        auto [is_ts, slot_idx] = order_[index];
-        return is_ts ? ts_slots_[slot_idx]->healthy()
+        auto [is_mesh, slot_idx] = order_[index];
+        return is_mesh ? mesh_slots_[slot_idx]->healthy()
                      : (raw_slots_[slot_idx]->ok.load(std::memory_order_acquire) &&
                         raw_slots_[slot_idx]->tun_ok.load(std::memory_order_acquire) &&
                         raw_slots_[slot_idx]->all_drained.load(std::memory_order_acquire));
     }
     auto EndpointSystemTunRuntime::endpoint_status(std::string_view name) const
         -> std::optional<EndpointSystemTunStatus> {
-        for (auto const& ts : ts_slots_)
-            if (ts->name == name) return ts->status();
+        for (auto const& mesh : mesh_slots_)
+            if (mesh->name == name) return mesh->status();
         for (auto const& raw : raw_slots_)
             if (raw->name == name) return raw->status();
         return std::nullopt;
     }
     auto EndpointSystemTunRuntime::healthy() const noexcept -> bool {
-        for (auto const& ts : ts_slots_) if (!ts->healthy()) return false;
+        for (auto const& mesh : mesh_slots_) if (!mesh->healthy()) return false;
         for (auto const& raw : raw_slots_)
             if (!raw->ok.load(std::memory_order_acquire) || !raw->all_drained.load(std::memory_order_acquire)) return false;
         return true;
     }
     auto EndpointSystemTunRuntime::failure() const -> std::optional<std::string> {
-        for (auto const& ts : ts_slots_) {
-            if (!ts->healthy()) {
-                auto st = ts->status();
+        for (auto const& mesh : mesh_slots_) {
+            if (!mesh->healthy()) {
+                auto st = mesh->status();
                 if (!st.detail.empty()) return st.detail;
-                return (!ts->all_drained || (ts->svc && !ts->svc->healthy() && !ts->svc->drained()))
-                    ? "Tailscale system TUN failed to drain routes/interface"
-                    : "Tailscale system TUN failed";
+                return (!mesh->all_drained || (mesh->svc && !mesh->svc->healthy() && !mesh->svc->drained()))
+                    ? "Mesh system TUN failed to drain routes/interface"
+                    : "Mesh system TUN failed";
             }
         }
         for (auto const& raw : raw_slots_) {
@@ -479,8 +453,8 @@ namespace cli {
         return std::nullopt;
     }
     auto EndpointSystemTunRuntime::drained() const noexcept -> bool {
-        for (auto const& ts : ts_slots_) {
-            if (ts && !ts->drained()) return false;
+        for (auto const& mesh : mesh_slots_) {
+            if (mesh && !mesh->drained()) return false;
         }
         for (auto const& raw : raw_slots_) {
             if (!raw) continue;
@@ -492,6 +466,6 @@ namespace cli {
     }
     auto EndpointSystemTunRuntime::stop() noexcept -> void {
         for (auto& raw : raw_slots_ | std::views::reverse) if (raw) raw->stop();
-        for (auto& ts : ts_slots_ | std::views::reverse) if (ts) ts->stop();
+        for (auto& mesh : mesh_slots_ | std::views::reverse) if (mesh) mesh->stop();
     }
 }

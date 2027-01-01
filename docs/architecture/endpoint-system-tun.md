@@ -1,17 +1,15 @@
-# 7 类顶层 `endpoints` 跨平台系统态 TUN（`system #true`）架构规范
+# 端点系统 TUN 与 Mesh 宿主
 
-本文定义主配置顶层 7 类 `endpoints`（`wireguard`、`tailscale`、`openvpn-client`、`openvpn-server`、`openconnect`、`masque-client`、`masque-server`）在 Linux、macOS 与 Windows 上创建并接管操作系统原生 TUN 网卡（`system #true`）的统一抽象、防环回策略与热重载边界。
+顶层 `endpoints` 默认为用户态（`system #false`）。启用 `system #true` 后，宿主为端点创建原生 TUN，负责路由安装、防环回、切网与撤销。协议插件维护控制会话、对端选择和报文处理。
 
----
+## 1. 系统 TUN 支持范围
 
-## 1. 全端点跨平台支持矩阵
-
-全部 7 类端点在支持对应构建特性的前提下（默认 `profile-sidecar` 继承 `profile-embedded` 的主流协议双端能力并启用 `wireguard-outbound` 与 `masque-ip-endpoint`；开启全部 7 类还需启用 `tailscale-outbound`、`openvpn`、`openconnect`、`masque-ip-server` 等特性）均支持用户态 L3 栈（`system #false`，默认）与系统态 OS TUN（`system #true`）：
+下表列出启用对应角色后可用的系统设备后端。随包协议由[平台清单](../../packaging/protocol-modules.list)和[构建特性](../build/mcpp-workspace.md#3-发布-profile-与跨平台构建入口)共同决定。Linux 全协议包同时选择 `tailscale` 和 `mesh-system-tun`。Android ARM64 仅选择 Tailscale 的用户态路径，VPN 模式沿用 [`VpnService` 的 TUN](../platform/android/non-root-integration-guide.md)，不会为 Mesh 另开系统网卡。
 
 | Endpoint 类型 | Linux (`LinuxTun` + Netlink) | macOS (`DarwinTun` `utun`) | Windows (`WindowsTun` Wintun + IP Helper) | Android (`aarch64-linux-android`) / iOS |
 | --- | --- | --- | --- | --- |
 | `wireguard` | 支持 | 支持 | 支持 | 显式失败（Android 侧车及 iOS 均由系统 VPN 宿主托管） |
-| `tailscale` | 支持 | 支持 | 支持 | 显式失败（由系统 VPN 宿主托管） |
+| `tailscale` | 支持 | 未随包启用 | 未随包启用 | Android 仅用户态，iOS 未启用 |
 | `openvpn-client` | 支持 | 支持 | 支持 | 显式失败（由系统 VPN 宿主托管） |
 | `openvpn-server` | 支持 | 支持 | 支持 | 显式失败（仅宿主服务端） |
 | `openconnect` | 支持 | 支持 | 支持 | 显式失败（由系统 VPN 宿主托管） |
@@ -20,12 +18,12 @@
 
 ---
 
-## 2. 核心抽象：`EndpointSystemTunDevice`（`packet.endpoint_tun`）
+## 2. 系统设备与地址租约
 
-由 `src/net/tun/mcpp.toml` 编排，模块接口（`endpoint_tun.cppm`、`endpoint_tun_loopback.cppm`）与分平台实现（`endpoint_tun_{plan,linux_net,linux_nonet,darwin,windows,stub}.cpp`）均位于 `src/net/packet/`，按 `[target.'cfg(...)'.build]` 条件编译，零业务层宏污染：
+[TUN 包](../../src/net/tun/mcpp.toml)按平台选择 [`EndpointSystemTunDevice`](../../src/net/packet/endpoint_tun.cppm) 的后端。WireGuard、OpenConnect、OpenVPN 客户端和 Mesh 端点共享[网络租约校验](../../src/relay/endpoints/plugin_ip_network.cppm)和[设备配置转换](../../src/app/runtime/endpoints/endpoint_tun_config.cppm)。宿主从插件交付的 `nx_ip_network` 读取地址、MTU、路由建议和外层对端，检查完整快照后再更新设备。
 
 ```text
-RawIpNetworkSpec ─▶ EndpointTunConfig ─▶ RoutePlan (地址/包含路由/排除路由)
+RawIpNetworkSpec ─▶ EndpointTunConfig ─▶ TunRoutePlan (地址/包含路由/排除路由)
                       │
          ┌────────────┼────────────┐
          ▼            ▼            ▼
@@ -37,7 +35,13 @@ RawIpNetworkSpec ─▶ EndpointTunConfig ─▶ RoutePlan (地址/包含路由/
              EndpointTunPort（统一异步就绪 + 批量收发 + 动态重配）
 ```
 
-WireGuard、OpenConnect 和 OpenVPN 客户端只上报地址、MTU、路由建议和外层对端。宿主在握手或重连时根据新快照重建路由计划，逐包收发无需重复解析配置。省略 `system` 时使用用户态设备，与 sing-box testing 的默认值一致。仅启用系统接口不会自动添加默认路由。Nexus 仍会应用显式的 `/0` 和 OpenVPN 的 `redirect-gateway`，使用 `route-no-pull` 时忽略推送路由。
+宿主在握手或重连时根据新快照重建路由计划，逐包收发无需重复解析配置。省略 `system` 时使用用户态设备，与 sing-box testing 的默认值一致。仅启用系统接口不会自动添加默认路由。Nexus 仍会应用显式的 `/0` 和 OpenVPN 的 `redirect-gateway`，使用 `route-no-pull` 时忽略推送路由。
+
+### Mesh 扩展
+
+- [用户态宿主](../../src/app/runtime/mesh/mesh_device.cppm)和[通用 IP 驱动](../../src/relay/endpoints/plugin_ip_driver.cppm)使用同一组 `nx_ip_host_v1` 回调，按工作线程代次和租约修订号拒绝旧数据。[Mesh 扩展](../../include/nexus/protocol_mesh.h)提供身份、可信通道、HTTP、名称和证书服务。多个出口视图共享一个物理端点，按出口批量发送，暂存本批未发送的包。
+- [系统态链路](../../src/app/runtime/mesh/mesh_system_link.cppm)叠加可选排除路由和局域网绕过规则。[设备线程](../../src/app/runtime/mesh/mesh_tun.cppm)负责串行应用、撤销和底层可达性探测。切网先排空旧通道和设备操作，再重新绑定底层套接字。用户态路径不创建设备线程。
+- 每次应用成功后，设备名、路由和实际排除项形成[同一份只读快照](../../src/app/runtime/mesh/mesh_registry.cpp)。宿主按最长前缀判断路径。物理对端必须走底层网络，隧道 DNS 必须走隧道。后端无法确认可选排除项时，受影响的地址暂不用于这两类请求。
 
 ### 接口与不变量
 
@@ -58,12 +62,12 @@ WireGuard、OpenConnect 和 OpenVPN 客户端只上报地址、MTU、路由建�
 ## 3. 配置约束与防环回路由规则
 
 1. **命名与唯一性校验（`src/app/config/`）**：
-   - 省略 `interface-name` 时赋予协议级默认值（`wg0`、`ts0`、`ovpn0`、`ovpns0`、`oc0`、`masque0`、`masques0`；macOS `utun` 由内核分配并回写真实接口名）；
+   - 省略 `interface-name` 时使用协议默认值（`wg0`、`ts0`、`ovpn0`、`ovpns0`、`oc0`、`masque0`、`masques0`）。[Mesh 配置](../../src/app/config/endpoints_mesh.cpp)为 `type="tailscale"` 保留 `ts0`，第三方 `type="plugin"` 配合 `transport "mesh"` 默认使用 `nx0`。macOS `utun` 由内核分配并回写真实接口名。
    - 同份配置中所有 `system #true` 端点及路由式 `tun` 入站禁止出现重复的非空 `interface-name`。
 2. **外层载体与 `detour` 自动排除（防自环）**：
    - 自动将当前已解析的隧道外层对端 IP（WireGuard peer、OpenVPN remote、OpenConnect gateway、MASQUE authority/server、Tailscale control/DERP）及非 L3 `detour` 下一跳主机的 `/32` 或 `/128` 纳入 `exclude_routes`，同时尊重用户显式 `route-exclude` 列表；
    - `masque-client system #true` 不允许经 L3 隧道端点（`wireguard` / `tailscale` / `openvpn-client` / `openconnect` / `masque-client`）再做无效 L3 嵌套 `detour`。
-3. **DNS 协同**：`openvpn-client`、`openconnect` 与 `tailscale` 的系统态运行时仍将对端推送 DNS 与搜索域同步发布至 `VpnDnsRegistry`（附带 `config_generation` 与 `executor_id`）。
+3. **DNS 协同**。OpenVPN 客户端和 OpenConnect 将对端推送的 DNS 与搜索域发布到 [VPN DNS 注册表](../../src/relay/endpoints/vpn_dns_registry.cppm)。Mesh 通过插件的 `query` 和 `metadata` 提供名称服务。系统态的[转发计划](../../src/app/runtime/mesh/mesh_outbound.cpp)在同一份设备快照上筛选所有上游并确定接口名。
 
 ---
 
@@ -73,7 +77,6 @@ WireGuard、OpenConnect 和 OpenVPN 客户端只上报地址、MTU、路由建�
    - [EndpointSystemTunRuntime](../../src/app/runtime/endpoints/endpoint_system_tun.cpp) 托管系统态客户端端点，包括 `wireguard`、`tailscale`、`openvpn-client` 和 `openconnect`。
    - [MasqueTunHost](../../src/app/runtime/masque/masque_tun.cppm) 和 [MASQUE 服务端设备](../../src/app/runtime/masque/masque_ip_server.cpp)使用 `EndpointSystemTunDevice`。MASQUE 与 OpenVPN 出站拨号按候选地址顺序尝试，MASQUE 还可复用连接池。
    - `openvpn-server system #true` 由[通用 IP 监听器](../../src/app/runtime/endpoints/ip_listener_cli.cppm)装配。[TUN 桥接](../../src/app/runtime/endpoints/ip_listener_tun.cpp)每批最多读取 32 包，读空即提交。宿主的 [IpListenerHost::submit_tun](../../src/relay/endpoints/ip_listener_tx.cpp) 通过插件接口按目标 IP 查找租约。
-   - Tailscale 的宿主线程 [NetlinkWorker](../../src/app/runtime/tailscale/tailscale_tun.cppm) 也通过 `EndpointSystemTunDevice` 访问设备，平台实现负责等待和唤醒。
 2. **统一重载兼容性契约（`system_endpoints_reload_compatible`）**：
    - 配置中任何 `system #true` 端点（7 类任一）或 `masque-server` 发生新增、删除、重排、参数变更、下级 `detour` 链变更或相关密钥轮换（`system_endpoint_secrets_fingerprint`），热重载不破坏旧运行时并明确标记 `restart_required: true` 与 `restart_reasons[]`（HTTP `POST /v1/reload` 返回 `202 Accepted` 附带重启原因，`/v1/health` 与 `/v1/status` 同步可见）；
    - 纯 `system #false` 端点（含用户态 `openvpn-server`）维持安全热重载与双槽轮换能力。

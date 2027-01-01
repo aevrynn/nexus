@@ -190,7 +190,7 @@ export namespace relay {
         std::shared_ptr<std::atomic_bool const> memory_shed;
         std::atomic<std::uint8_t> memory_reclaim_requested{0};
         std::mutex network_change_mutex;
-        std::shared_ptr<platform::network::Snapshot const> pending_net_prev, pending_net_curr;
+        platform::network::Change pending_network;
         std::shared_ptr<ListenerUserDirectory> listener_users;
         std::shared_ptr<GroupRuntimeHooks> group_hooks;
         bool find_process_enabled = false;
@@ -210,11 +210,9 @@ export namespace relay {
         friend struct OutboundContext;
         auto start_outbound_contexts() -> bool; auto stop_outbound_contexts(std::optional<Clock::time_point> deadline = {}) noexcept -> void;
         auto finish_outbound_contexts() noexcept -> void;
-        auto reap_outbound_contexts(platform::network::Snapshot const* prev = nullptr,
-            platform::network::Snapshot const* curr = nullptr) noexcept -> void;
+        auto reap_outbound_contexts(platform::network::Change const& change) noexcept -> void;
         [[nodiscard]] auto outbound_contexts_quiesced() const noexcept -> bool;
-        auto apply_memory_reclaim(std::uint8_t level, platform::network::Snapshot const* prev = nullptr,
-            platform::network::Snapshot const* curr = nullptr) noexcept -> void;
+        auto apply_memory_reclaim(std::uint8_t level, platform::network::Change const& change = {}) noexcept -> void;
         mutable std::mutex failure_mutex;
         std::optional<RuntimeFailure> failure_state;
         auto record_failure(RuntimeFailure value) -> void;
@@ -308,8 +306,7 @@ export namespace relay {
             return memory_shed && memory_shed->load(std::memory_order_acquire);
         }
         auto request_memory_reclaim(std::uint8_t level) noexcept -> void;
-        auto request_network_change(std::shared_ptr<platform::network::Snapshot const> previous,
-            std::shared_ptr<platform::network::Snapshot const> current) noexcept -> void;
+        auto request_network_change(platform::network::Change const& change) noexcept -> void;
         auto set_listener_users(std::shared_ptr<ListenerUserDirectory> users) noexcept -> void;
         [[nodiscard]] auto set_session_limit(std::size_t maximum) -> bool;
         [[nodiscard]] auto has_session_limit() const noexcept -> bool { return quota.limit() != std::numeric_limits<std::size_t>::max(); }

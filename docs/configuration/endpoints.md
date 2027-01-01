@@ -10,13 +10,13 @@
 
 ### 1.1 核心约定
 - **双书写形式**：支持简写 `<type> "<tag>" { ... }` 与规范写法 `endpoint "<tag>" type="<type>" { ... }`，均支持 `display-name`（属性或子节点）及 `server`/`listen` `"host:port"` 简写。
-- **恰好 7 类端点**：`wireguard`、`tailscale`、`openvpn-client`、`openvpn-server`、`openconnect`、`masque-client`、`masque-server`（无独立 `warp`、`tun` 或 `derp` 端点类型：WARP 是 `wireguard` 启用 `warp #true`/`reserved`；TUN 属于 `inbounds`；DERP 属于 `services { derp-server }`）。
+- **7 类随包端点**：`wireguard`、`tailscale`、`openvpn-client`、`openvpn-server`、`openconnect`、`masque-client`、`masque-server`（无独立 `warp`、`tun` 或 `derp` 端点类型：WARP 是 `wireguard` 启用 `warp #true`/`reserved`；TUN 属于 `inbounds`；DERP 属于 `services { derp-server }`）。
 - **可路由性**：
-  - **可路由端点**（与 `outbounds` 共享唯一 `<tag>` 命名空间，可用于 `routing`、`detour` 与策略组）：`wireguard`、`openvpn-client`、`openconnect`、`masque-client`，以及 **`system #false` 的 `tailscale`**。
-  - **不可路由端点**：`openvpn-server`、`masque-server`，以及 **`system #true` 的 `tailscale`**（`NamedEndpoint::is_routable()` 返回 `#false`）。
+  - **可路由端点**（与 `outbounds` 共享唯一 `<tag>` 命名空间，可用于 `routing`、`detour` 与策略组）：`wireguard`、`openvpn-client`、`openconnect`、`masque-client`，以及 **`system #false` 的 Mesh 端点（含 `tailscale`）**。
+  - **不可路由端点**：`openvpn-server`、`masque-server`，以及 **`system #true` 的 Mesh 端点（含 `tailscale`）**（`NamedEndpoint::is_routable()` 返回 `#false`）。
 - 用户态 L3 栈默认使用 `system #false`。启用 `system #true` 需要相应的协议角色和[平台 TUN 支持](../architecture/endpoint-system-tun.md)。所有 `tun` 入站与系统态端点的 `interface-name` 必须全局唯一。
-- Linux 全协议发行包包含这 7 种端点。标准 macOS 和 Windows 构建启用 WireGuard 与 MASQUE 客户端。Android 包另含 OpenVPN 和 OpenConnect，设备接管由 Android VPN 宿主负责。具体角色以 [`GET /v1/capabilities`](../reference/control-api.md#get-v1capabilities) 和[平台清单](../../packaging/protocol-modules.list)为准。
-- **独立运行**：声明至少 1 个 `endpoints` 时可省略 `inbounds`（仍须保留 `outbounds { direct; }` 与 `routing { final ...; }`）。配置含任意 `tailscale` 端点时 `workers <= 16`。
+- Linux 全协议发行包包含这 7 种端点。标准 macOS 和 Windows 构建启用 WireGuard 与 MASQUE 客户端。Android ARM64 包另含 OpenVPN、OpenConnect 和用户态 Tailscale，设备接管由 Android VPN 宿主负责。具体角色以 [`GET /v1/capabilities`](../reference/control-api.md#get-v1capabilities) 和[平台清单](../../packaging/protocol-modules.list)为准。
+- **独立运行**：声明至少 1 个 `endpoints` 时可省略 `inbounds`（仍须保留 `outbounds { direct; }` 与 `routing { final ...; }`）。配置含任意 Mesh 端点时 `workers <= 16`，包括 `tailscale`。
 
 ### 1.2 L3 端点选项
 
@@ -49,6 +49,8 @@
 | **多对端块** `peer { ... }` 或 `peers { peer { ... } }` | 条件必填 | 无硬上限；每 `peer` 必填 `server`、`peer-public-key-file`；可选 `preshared-key-file`、`allowed-ips`（允许 `/0`）、`mtu`（不得超过接口 MTU，IPv6 最小 1280）、`reserved`、`warp`、`keepalive-s` | — | 与单对端字段互斥。 |
 
 ### 2.2 `tailscale`
+
+Linux 发行包支持用户态和系统态，保留 `type="tailscale"` 和系统接口默认名 `ts0`。Android ARM64 仅支持用户态，请省略 `system` 或设为 `#false`。VPN 模式复用 `VpnService` 的 TUN。应用中的设置见 [Tailscale 端点和出口节点](../../android/README.md#tailscale-端点和出口节点)。
 
 控制面默认使用 HTTPS。显式指定 `http://` 且未固定 `control-key` 时，首次 `/key` 响应无法验证服务端身份。请使用 HTTPS 或通过可信渠道预先取得并固定公钥。DERP 通道使用 TLS。
 
@@ -143,7 +145,7 @@ endpoints {
 
 ## 3. 配套 `certificate-providers` 与 VPN DNS
 
-- **`certificate-providers {}`**：仅支持 `type="tailscale"`，写法 `tailscale "<tag>" endpoint="<ts-ep>"` 或 `certificate-provider "<tag>" type="tailscale" endpoint="<ts-ep>"`（`endpoint` 可写属性或子节点）。标签 `"acme"` 为保留名（映射至 `services { acme }`），引用的 `<ts-ep>` 必须为已声明的 `tailscale` 端点。
+- **`certificate-providers {}`**：仅支持 `type="tailscale"`，写法 `tailscale "<tag>" endpoint="<ts-ep>"` 或 `certificate-provider "<tag>" type="tailscale" endpoint="<ts-ep>"`（`endpoint` 可写属性或子节点）。标签 `"acme"` 为保留名（映射至 `services { acme }`），引用的 `<ts-ep>` 必须为已声明的 [Mesh 父端点](../reference/protocol-plugins.md#mesh-端点)（含 `tailscale`）。出口视图不能单独作为证书提供方。
 - **VPN DNS**：在 `dns { servers { ... } }` 中声明 `tailscale` / `openvpn` / `openconnect` 服务器绑定对应端点，详见 [dns-and-routing.md §1.3](dns-and-routing.md#13-13-类-dns-上游服务器dns--servers----)。
 
 ```kdl

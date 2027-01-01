@@ -7,7 +7,7 @@ import config.extra_types;
 export namespace config {
     enum class EndpointKind : std::uint8_t {
         wireguard,
-        tailscale,
+        mesh,
         openvpn_client,
         ip_listener,
         openconnect,
@@ -20,7 +20,7 @@ export namespace config {
         switch (k) {
         case EndpointKind::plugin: return "plugin";
         case EndpointKind::wireguard: return "wireguard";
-        case EndpointKind::tailscale: return "tailscale";
+        case EndpointKind::mesh: return "tailscale";
         case EndpointKind::openvpn_client: return "openvpn-client";
         case EndpointKind::ip_listener: return "openvpn-server";
         case EndpointKind::openconnect: return "openconnect";
@@ -33,7 +33,7 @@ export namespace config {
     [[nodiscard]] constexpr auto parse_endpoint_kind(std::string_view s) noexcept -> std::optional<EndpointKind> {
         if (s == "plugin") return EndpointKind::plugin;
         if (s == "wireguard") return EndpointKind::wireguard;
-        if (s == "tailscale") return EndpointKind::tailscale;
+        if (s == "tailscale") return EndpointKind::mesh;
         if (s == "openvpn-client") return EndpointKind::openvpn_client;
         if (s == "openvpn-server") return EndpointKind::ip_listener;
         if (s == "openconnect") return EndpointKind::openconnect;
@@ -43,7 +43,7 @@ export namespace config {
     }
 
     [[nodiscard]] constexpr auto is_routable_endpoint(EndpointKind k) noexcept -> bool {
-        return k == EndpointKind::plugin || k == EndpointKind::wireguard || k == EndpointKind::tailscale ||
+        return k == EndpointKind::plugin || k == EndpointKind::wireguard || k == EndpointKind::mesh ||
                k == EndpointKind::openvpn_client || k == EndpointKind::openconnect ||
                k == EndpointKind::masque_client;
     }
@@ -85,10 +85,10 @@ export namespace config {
             std::ranges::none_of(name, [](unsigned char c) { return c <= 0x20 || c == 0x7f; });
     }
 
-    struct TailscaleEndpoint {
+    struct MeshEndpoint {
         EndpointL3Options l3{.mtu = 1280};
-        PluginSpec spec{.library = "builtin:tailscale"};
-        std::string control_url = "https://controlplane.tailscale.com";
+        PluginSpec spec;
+        std::string control_url;
         std::optional<std::string> ca_file;
         std::vector<std::string> profile_ca_files;
         std::string listen_host = "0.0.0.0";
@@ -103,7 +103,7 @@ export namespace config {
         // Only the parent owns an identity. Views carry the selected exit and parent tag.
         std::vector<std::string> exit_nodes;
         std::string exit_parent;
-        auto operator==(TailscaleEndpoint const&) const -> bool = default;
+        auto operator==(MeshEndpoint const&) const -> bool = default;
     };
 
     enum class ClientCertVerify : std::uint8_t { require, optional, none };
@@ -211,7 +211,7 @@ export namespace config {
 
     using EndpointVariant = std::variant<
         WireGuardEndpoint,
-        TailscaleEndpoint,
+        MeshEndpoint,
         OpenVpnClientEndpoint,
         IpListenerEndpoint,
         OpenConnectEndpoint,
@@ -225,6 +225,8 @@ export namespace config {
         EndpointVariant config;
 
         [[nodiscard]] auto type_name(this NamedEndpoint const& self) noexcept -> std::string_view {
+            if (auto const* mesh = std::get_if<MeshEndpoint>(&self.config);
+                mesh && !mesh->spec.library.empty() && mesh->spec.library != "builtin:tailscale") return "plugin";
             if (auto const* listener = std::get_if<IpListenerEndpoint>(&self.config);
                 listener && listener->application.library != "builtin:openvpn") return "ip-listener";
             return endpoint_kind_name(self.kind);
@@ -232,11 +234,11 @@ export namespace config {
 
         [[nodiscard]] auto is_exit_view() const noexcept -> bool {
             if (auto p = std::get_if<PluginEndpoint>(&config)) return !p->exit_parent.empty();
-            auto const* ts = std::get_if<TailscaleEndpoint>(&config);
-            return ts && !ts->exit_parent.empty();
+            auto const* mesh = std::get_if<MeshEndpoint>(&config);
+            return mesh && !mesh->exit_parent.empty();
         }
         [[nodiscard]] auto is_routable() const noexcept -> bool {
-            return is_routable_endpoint(kind) && !(kind == EndpointKind::tailscale && is_system());
+            return is_routable_endpoint(kind) && !(kind == EndpointKind::mesh && is_system());
         }
         [[nodiscard]] auto is_ip_port() const noexcept -> bool {
             return kind == EndpointKind::plugin || kind == EndpointKind::wireguard ||

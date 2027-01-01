@@ -304,6 +304,10 @@ nxc convert-config [options...] <input-file | ->
 
 Shadowsocks URI 使用 `ss://<userinfo>@<host>:<port>`。可单独对用户信息进行 URL-safe Base64 编码，服务器和端口保留在 `@` 后。整条订阅仍可使用 Base64 封装，不再解析单条 URI 将用户信息、主机和端口整体编码的旧格式。
 
+gRPC 分享链接可省略 `mode` 或使用 `mode=gun`。服务名区分大小写，最多 255 个 ASCII 字母、数字、点、下划线或连字符。分享链接与 Clash 的 `grpc-opts.grpc-service-name` 也可填写完整的 `/服务名/Tun` 路径，例如 `/edge/Tun` 会导入为 `edge`。Clash 省略服务名时采用 `GunService`。sing-box JSON 的 `transport.service_name` 按字面服务名处理，不能含斜杠。
+
+Clash 的 `ping-interval` 按秒转换为 `idle-timeout-ms`。sing-box 的 `idle_timeout`、`ping_timeout` 和 `permit_without_stream` 会保留。转换器会报告 `mode=multi`、`multiMode=true`、互相冲突的服务名或路径、无法保留的自定义方法，以及 Clash 显式指定的自定义 User-Agent 或非零连接池参数。混合订阅中的其他有效节点仍可导入。分享链接出错时，诊断用行号定位，避免输出链接中的凭据。
+
 **sing-box JSON 迁移**
 
 - Snell 出站需要数字 `version`（4 或 6）和非空的 `psk`。可提供 `userkey` 和布尔值 `reuse`。不要用 `password`、`user` 或 `user_key` 代替。v4 用 `obfs_mode` 选择 `none`、`http` 或 `tls`，后两种可指定 `obfs_host`。v6 用 `mode` 选择 `default`、`unshaped` 或 `unsafe-raw`。转换时拒绝混用两种版本的选项。Clash 和分享链接中的 Snell v5 客户端按 v4 出站处理。

@@ -4,7 +4,7 @@
 
 import std;
 import corosio;
-import cli.tailscale_http;
+import cli.mesh_http;
 import plugin.tailscale.config;
 import plugin.tailscale.control;
 import plugin.tailscale.control_messages;
@@ -78,11 +78,11 @@ namespace {
         explicit Probe(corosio::io_context& io) : socket(io) {}
         static auto parser(std::size_t maximum) -> nx_mesh_reply* {
             ++allocated;
-            return cli::tailscale_endpoint::http_client::api.reply(maximum);
+            return cli::mesh_endpoint::http_client::api.reply(maximum);
         }
         static auto discard(nx_mesh_reply* reply) -> void {
             ++released;
-            cli::tailscale_endpoint::http_client::api.discard(reply);
+            cli::mesh_endpoint::http_client::api.discard(reply);
         }
         static auto cancel(void* context, std::size_t slot) -> void {
             auto& self = *static_cast<Probe*>(context);
@@ -99,7 +99,7 @@ namespace {
         Probe probe(context);
         require(!probe.socket.open());
         nx_ip_host_v1 ip{.version = NX_IP_HOST_ABI, .size = sizeof(nx_ip_host_v1), .context = &probe};
-        auto http = cli::tailscale_endpoint::http_client::api;
+        auto http = cli::mesh_endpoint::http_client::api;
         http.reply = Probe::parser;
         http.discard = Probe::discard;
         nx_mesh_host_v1 mesh{

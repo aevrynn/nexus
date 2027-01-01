@@ -82,7 +82,7 @@ def check_sidecar_features() -> None:
             raise SystemExit(f"{profile} isolation failed: missing={missing}, leaked={leaked}")
 
     for consumer, expected_features in (
-        ("mcpp/android-arm64/mcpp.toml", {"profile-sidecar", "openvpn", "openconnect", "runtime-only", "android-sidecar", "protocol-modules"}),
+        ("mcpp/android-arm64/mcpp.toml", {"profile-sidecar", "openvpn", "openconnect", "tailscale", "runtime-only", "android-sidecar", "protocol-modules"}),
         ("mcpp/darwin-arm64/mcpp.toml", {"profile-sidecar", "management"}),
         ("mcpp/windows-x64/mcpp.toml", {"profile-sidecar", "management", "protocol-modules"}),
         ("mcpp/ios-arm64/mcpp.toml", {"profile-embedded", "management", "tun-inbound"}),
@@ -106,7 +106,7 @@ def check_sidecar_features() -> None:
             raise SystemExit(f"{consumer} must build nxd from the nexus-cli entry")
 
     glibc = tomllib.loads((ROOT / "mcpp/linux-glibc/mcpp.toml").read_text(encoding="utf-8"))
-    server = {"nexus/profile-linux-base", "nexus/tailscale-outbound"}
+    server = {"nexus/profile-linux-base", "nexus/tailscale", "nexus/mesh-system-tun"}
     for preset, expected in (
         ("server", server),
         ("daemon", {"server"}),

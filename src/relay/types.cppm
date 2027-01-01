@@ -81,6 +81,7 @@ export namespace relay {
         std::optional<std::array<std::uint8_t, 4>> ipv4;
         std::optional<std::array<std::uint8_t, 16>> ipv6;
         std::uint64_t revision;
+        std::uint16_t mtu{}; // Zero means the port only publishes addresses.
     };
     struct EndpointSnapshot {
         std::vector<std::string> exits;
@@ -119,7 +120,7 @@ export namespace relay {
     struct MeshLinkFacade : pro::facade_builder
         ::add_convention<MeshLinkNetwork, std::optional<MeshNetwork>() const>
         ::add_convention<MeshLinkFailed, bool() const noexcept>
-        ::add_convention<MeshLinkNetworkChange, void(std::uint64_t, std::uint64_t) noexcept>
+        ::add_convention<MeshLinkNetworkChange, void(std::uint64_t) noexcept>
         ::add_convention<MeshLinkBindWorker, std::optional<MeshWorkerBinding>(void (*)(void*) noexcept, void*)>
         ::add_convention<MeshLinkUnbindWorker, void(std::size_t) noexcept>
         ::add_convention<MeshLinkSend, bool(std::size_t, std::uint64_t, std::span<std::uint8_t const>)>

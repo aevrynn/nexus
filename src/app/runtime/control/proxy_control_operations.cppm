@@ -68,6 +68,8 @@ export namespace cli::run_detail {
         if (error_hint.contains("outbound bootstrap resolver")) add("outbound-bootstrap");
         if (error_hint.contains("outbound credentials") || error_hint.contains("system endpoint credential")) add("outbound-credentials");
         if (error_hint.contains("system endpoint change")) add("masque-endpoints");
+        if (error_hint.contains("mesh identity change") || cli::mesh_identity_changed(running, candidate))
+            add("mesh-identity");
         if (error_hint.contains("listener change requires restart") || error_hint.contains("shared credential policy mismatch, restart required")) add("listeners");
 
         auto same_state = [](std::optional<config::StateOptions> const& a, std::optional<config::StateOptions> const& b) noexcept {

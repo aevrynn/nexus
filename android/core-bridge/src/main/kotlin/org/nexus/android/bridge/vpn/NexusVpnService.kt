@@ -2,10 +2,8 @@ package org.nexus.android.bridge.vpn
 
 import android.content.ComponentName
 import android.content.Intent
-import android.net.IpPrefix
 import android.net.ProxyInfo
 import android.net.VpnService
-import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.service.quicksettings.TileService
@@ -26,19 +24,16 @@ import org.nexus.android.bridge.dns.AndroidDnsBridge
 import org.nexus.android.bridge.ipc.NexusControlClient
 import org.nexus.android.bridge.model.AndroidStoragePaths
 import org.nexus.android.bridge.model.RuntimeSocketPaths
-import org.nexus.android.bridge.net.CidrPrefix
-import org.nexus.android.bridge.net.CidrRouteCalculator
 import org.nexus.android.bridge.net.DefaultNetworkMonitor
 import org.nexus.android.bridge.profile.SecretFileIO
 import org.nexus.android.bridge.workspace.AndroidHostConfig
 import org.nexus.android.bridge.workspace.AndroidHostConfigStore
-import org.nexus.android.bridge.workspace.AndroidHostSection
 import org.nexus.android.bridge.workspace.AndroidRunMode
 import org.nexus.android.bridge.workspace.NexusClientDatabase
 import org.nexus.android.bridge.workspace.TelemetryStore
+import org.nexus.android.bridge.workspace.WorkspaceNative
 import org.nexus.android.bridge.workspace.WorkspaceStore
 import java.io.File
-import java.net.InetAddress
 import java.security.SecureRandom
 import java.util.concurrent.atomic.AtomicLong
 import org.nexus.android.bridge.ignoreFailure
@@ -59,7 +54,8 @@ private data class LaunchRequest(
     val configTarget: File,
     val isConfigDir: Boolean,
     val hostOverrideFile: File?,
-    val fakeIpv6Pool: String,
+    val fakeIpv6Pool: String?,
+    val tailscaleRoutes: Boolean?,
 )
 
 /**
@@ -162,12 +158,13 @@ class NexusVpnService : VpnService() {
         val cfgPath = intent?.getStringExtra(EXTRA_CONFIG_PATH) ?: defaultTarget.absolutePath
         val isDir = intent?.getBooleanExtra(EXTRA_CONFIG_IS_DIR, false) ?: false
         val ovPath = intent?.getStringExtra(EXTRA_HOST_OVERRIDE_PATH)?.takeIf { it.isNotBlank() }
-        val fakeIpv6 = intent?.getStringExtra(EXTRA_FAKE_IPV6_POOL).orEmpty()
         return LaunchRequest(
             configTarget = File(cfgPath),
             isConfigDir = isDir,
             hostOverrideFile = ovPath?.let { File(it) },
-            fakeIpv6Pool = fakeIpv6,
+            fakeIpv6Pool = intent?.getStringExtra(EXTRA_FAKE_IPV6_POOL),
+            tailscaleRoutes = intent?.takeIf { it.hasExtra(EXTRA_TAILSCALE_ROUTES) }
+                ?.getBooleanExtra(EXTRA_TAILSCALE_ROUTES, false),
         )
     }
 
@@ -203,50 +200,6 @@ class NexusVpnService : VpnService() {
         val token = bytes.joinToString("") { "%02x".format(it) }
         SecretFileIO.atomicWriteSecret0600(paths.controlTokenFile, "$token\n")
         return token
-    }
-
-    private fun configureRoutes(builder: Builder, host: AndroidHostSection, fakeIpv6Pool: String) {
-        val dns4 = InetAddress.getByName(TUN_DNS_V4)
-        val dns6 = InetAddress.getByName(TUN_DNS_V6)
-        val extra = host.routeExcludeCidrs.mapNotNull { runCatching { CidrPrefix.parse(it) }.getOrNull() }
-        if (!host.bypassLan && extra.isEmpty()) {
-            builder.addRoute("0.0.0.0", 0)
-            if (host.enableIpv6) builder.addRoute("::", 0)
-            return
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            builder.addRoute("0.0.0.0", 0)
-            if (host.bypassLan) CidrRouteCalculator.PRIVATE_IPV4_CIDRS.forEach { c -> ignoreFailure { builder.excludeRoute(IpPrefix(c.address, c.prefixLength)) } }
-            extra.filter { !it.isIpv6 }.forEach { c -> ignoreFailure { builder.excludeRoute(IpPrefix(c.address, c.prefixLength)) } }
-            builder.addRoute(dns4, 32)
-            if (host.enableIpv6) {
-                builder.addRoute("::", 0)
-                if (host.bypassLan) CidrRouteCalculator.PRIVATE_IPV6_CIDRS.forEach { c -> ignoreFailure { builder.excludeRoute(IpPrefix(c.address, c.prefixLength)) } }
-                extra.filter { it.isIpv6 }.forEach { c -> ignoreFailure { builder.excludeRoute(IpPrefix(c.address, c.prefixLength)) } }
-                builder.addRoute(dns6, 128)
-                addExplicitIpv6PoolRoute(builder, fakeIpv6Pool)
-            }
-        } else {
-            CidrRouteCalculator.computeAllowedRoutes(false, host.bypassLan, extra, listOf(dns4))
-                .forEach { r -> builder.addRoute(r.address, r.prefixLength) }
-            if (host.enableIpv6) {
-                CidrRouteCalculator.computeAllowedRoutes(true, host.bypassLan, extra, listOf(dns6))
-                    .forEach { r -> builder.addRoute(r.address, r.prefixLength) }
-                addExplicitIpv6PoolRoute(builder, fakeIpv6Pool)
-            }
-        }
-    }
-
-    private fun addExplicitIpv6PoolRoute(builder: Builder, cidrPool: String) {
-        val trimmed = cidrPool.trim()
-        if (trimmed.isEmpty()) return
-        val slash = trimmed.indexOf('/')
-        if (slash <= 0) return
-        val addrStr = trimmed.substring(0, slash)
-        val prefix = trimmed.substring(slash + 1).toIntOrNull() ?: return
-        if (prefix in 1..128) {
-            ignoreFailure { builder.addRoute(InetAddress.getByName(addrStr), prefix) }
-        }
     }
 
     private suspend fun startTunnelLocked(req: LaunchRequest, hostConfig: AndroidHostConfig) {
@@ -289,13 +242,17 @@ class NexusVpnService : VpnService() {
                         ignoreFailure { builder.setHttpProxy(ProxyInfo.buildDirectProxy(h, p)) }
                     }
                 }
-                val effectiveFakeIpv6 = req.fakeIpv6Pool.ifBlank {
-                    runCatching {
-                        val ws = workspaceStore.loadOrInit()
-                        if (AndroidHostConfig.needsFakeIpv6Route(ws, host)) ws.dns.simple.fakeIpV6Pool else ""
-                    }.getOrDefault("")
-                }
-                configureRoutes(builder, host, effectiveFakeIpv6)
+                val effectiveFakeIpv6 = req.fakeIpv6Pool ?: runCatching {
+                    val workspace = workspaceStore.loadOrInit()
+                    if (AndroidHostConfig.needsFakeIpv6Route(workspace, host)) workspace.dns.simple.fakeIpV6Pool else ""
+                }.getOrDefault("")
+                // Notifications and always-on starts reuse the published file,
+                // which can differ from the newest workspace after a failed reload.
+                val tailscale = host.bypassLan && (req.tailscaleRoutes ?: (
+                    !req.isConfigDir && req.configTarget == paths.composedConfigFile &&
+                        WorkspaceNative.hasTailscaleEndpoint(req.configTarget.readBytes())
+                ))
+                builder.configureRoutes(host, effectiveFakeIpv6, tailscale)
 
                 val plan = AndroidHostConfig.computePerAppPlan(packageName, host)
                 for (pkg in plan.allowedPackages) ignoreFailure { builder.addAllowedApplication(pkg) }
@@ -303,25 +260,29 @@ class NexusVpnService : VpnService() {
 
                 val tun = builder.establish() ?: throw TunnelStartupException(LaunchProblem.tunUnavailable)
                 tunInterface = tun
+                hasTailscaleRoutes = tailscale
 
                 val fdSrv = TunFdSocketServer(paths.tunFdSocket, tun)
                 fdSrv.start()
                 tunFdServer = fdSrv
                 tunSockForCore = paths.tunFdSocket
-
-                val monitor = DefaultNetworkMonitor(applicationContext, scope) { network, _ ->
-                    if (scope.isActive) {
-                        ignoreFailure { setUnderlyingNetworks(if (network != null) arrayOf(network) else emptyArray()) }
-                        val gen = VpnNetworkGeneration.advance()
-                        scope.launch { ignoreFailure { controlClient.notifyNetworkChange(gen) } }
-                    }
-                }.also { it.start() }
-                networkMonitor = monitor
-
-                val bridge = AndroidDnsBridge(paths.dnsBridgeSocket, applicationContext) { monitor.currentPhysicalNetwork }
-                bridge.start()
-                dnsBridge = bridge
             }
+
+            // Both modes use Android's DNS resolver for local and bootstrap queries.
+            val monitor = DefaultNetworkMonitor(applicationContext, scope) { network, _ ->
+                if (scope.isActive) {
+                    if (host.runMode == AndroidRunMode.VPN) {
+                        ignoreFailure { setUnderlyingNetworks(if (network != null) arrayOf(network) else emptyArray()) }
+                    }
+                    val gen = VpnNetworkGeneration.advance()
+                    scope.launch { ignoreFailure { controlClient.notifyNetworkChange(gen) } }
+                }
+            }.also { it.start() }
+            networkMonitor = monitor
+
+            val bridge = AndroidDnsBridge(paths.dnsBridgeSocket, applicationContext) { monitor.currentPhysicalNetwork }
+            bridge.start()
+            dnsBridge = bridge
 
             val started = supervisor.start(
                 configFile = req.configTarget,
@@ -416,6 +377,7 @@ class NexusVpnService : VpnService() {
         supervisor.stop()
         ignoreFailure { tunFdServer?.close() }; tunFdServer = null
         ignoreFailure { tunInterface?.close() }; tunInterface = null
+        hasTailscaleRoutes = false
         ignoreFailure { protectServer?.close() }; protectServer = null
         ignoreFailure { db.shrinkMemory() }
         _startedAtMs.value = 0L; _runningState.value = false
@@ -447,18 +409,21 @@ class NexusVpnService : VpnService() {
         const val EXTRA_CONFIG_IS_DIR = "org.nexus.android.extra.CONFIG_IS_DIR"
         const val EXTRA_HOST_OVERRIDE_PATH = "org.nexus.android.extra.HOST_OVERRIDE_PATH"
         const val EXTRA_FAKE_IPV6_POOL = "org.nexus.android.extra.FAKE_IPV6_POOL"
+        const val EXTRA_TAILSCALE_ROUTES = "org.nexus.android.extra.TAILSCALE_ROUTES"
 
         // The next service instance must wait for the previous TUN and sockets to close.
         private val lifecycleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
         private val lifecycleMutex = Mutex()
-        private const val TUN_DNS_V4 = "172.19.0.2"
-        private const val TUN_DNS_V6 = "fdfe:dcba:9876::2"
 
         private val logSeq = AtomicLong(0L)
         private val logLock = Any()
 
         private val _runningState = MutableStateFlow(false)
         val runningState: StateFlow<Boolean> = _runningState
+
+        @Volatile
+        var hasTailscaleRoutes: Boolean = false
+            private set
 
         private val _tunnelState = MutableStateFlow(VpnTunnelState.STOPPED)
         val tunnelState: StateFlow<VpnTunnelState> = _tunnelState

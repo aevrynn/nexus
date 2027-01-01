@@ -9,6 +9,7 @@ internal object WorkspaceNative {
         System.loadLibrary("nexus_workspace")
     }
 
+    external fun hasTailscaleEndpoint(kdl: ByteArray): Boolean
     external fun compose(
         workspace: ByteArray, host: ByteArray, secrets: ByteArray, active: ByteArray, previous: Array<ByteArray>?,
     ): ByteArray

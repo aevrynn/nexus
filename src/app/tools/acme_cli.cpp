@@ -36,7 +36,7 @@ namespace {
         if (socket.empty()) return std::unexpected("Tailscale issuance requires control-socket");
         auto ep = std::ranges::find(cfg.endpoints, tag, &config::NamedEndpoint::name);
         if (ep == cfg.endpoints.end()) return std::unexpected("missing certificate endpoint");
-        auto ts = std::get_if<config::TailscaleEndpoint>(&ep->config);
+        auto ts = std::get_if<config::MeshEndpoint>(&ep->config);
         if (!ts) return std::unexpected("certificate endpoint is not Tailscale");
         std::array<std::string, 3> discover{"acme", "domains", tag};
         auto names = cli::request_local_control(socket, {}, discover, stop);

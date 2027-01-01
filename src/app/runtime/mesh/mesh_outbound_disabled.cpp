@@ -1,11 +1,11 @@
-// Disabled implementation for cli.tailscale_outbound when tailscale-outbound is not enabled.
-module cli.tailscale_outbound;
+// Disabled implementation for cli.mesh_outbound when mesh-endpoint is not enabled.
+module cli.mesh_outbound;
 import std;
 import config;
 import functional;
 import relay;
 
-namespace cli::tailscale_outbound {
+namespace cli::mesh_outbound {
     struct ScopedRegistryStaging::StagingState {};
 
     ScopedDetourSlot::ScopedDetourSlot() = default;
@@ -21,19 +21,19 @@ namespace cli::tailscale_outbound {
     ScopedRegistryBypass::ScopedRegistryBypass() noexcept = default;
     ScopedRegistryBypass::~ScopedRegistryBypass() = default;
 
-    auto validate_endpoint(config::TailscaleEndpoint const&, std::string_view) -> std::expected<void, std::string> {
+    auto validate_endpoint(config::MeshEndpoint const&, std::string_view) -> std::expected<void, std::string> {
         return std::unexpected("mesh endpoint is unavailable in this build");
     }
 
-    auto prepare_one(relay::Server&, config::TailscaleEndpoint const&, std::string_view,
+    auto prepare_one(relay::Server&, config::MeshEndpoint const&, std::string_view,
                      config::DnsRouting const*, std::uint64_t, ExitLinks*) -> std::expected<void, std::string> {
-        return std::unexpected("Tailscale endpoint is unavailable in this build");
+        return std::unexpected("Mesh endpoint is unavailable in this build");
     }
 
-    auto make_system_service(config::TailscaleEndpoint const&, std::string_view, config::DnsRouting const*,
+    auto make_system_service(config::MeshEndpoint const&, std::string_view, config::DnsRouting const*,
                              std::uint64_t, std::shared_ptr<relay::Server>)
         -> std::expected<SystemService, std::string> {
-        return std::unexpected("Tailscale endpoint is unavailable in this build");
+        return std::unexpected("Mesh endpoint is unavailable in this build");
     }
 
     auto resolve_dns_query(std::string_view, std::string_view, std::uint16_t, bool, bool, std::uint64_t)
@@ -55,22 +55,22 @@ namespace cli::tailscale_outbound {
 
     auto cert_store_for_generation(std::string_view, std::uint64_t, std::string_view, CertPem)
         -> std::expected<void, std::string> {
-        return std::unexpected("Tailscale endpoint is unavailable in this build");
+        return std::unexpected("Mesh endpoint is unavailable in this build");
     }
 
     auto cert_store_for_generation(std::string_view, std::uint64_t, std::string_view, CertPem, CertCommitFn)
         -> std::expected<void, std::string> {
-        return std::unexpected("Tailscale endpoint is unavailable in this build");
+        return std::unexpected("Mesh endpoint is unavailable in this build");
     }
 
     auto cert_commit_cached_for_generation(std::string_view, std::uint64_t, std::string_view, std::int64_t,
                                            CertCommitFn) -> std::expected<void, std::string> {
-        return std::unexpected("Tailscale endpoint is unavailable in this build");
+        return std::unexpected("Mesh endpoint is unavailable in this build");
     }
 
     auto cert_set_dns_txt(std::string_view, std::string_view, std::string_view,
                           std::chrono::steady_clock::time_point,
                           functional::move_only_function<void(std::expected<void, std::string>)> done) -> void {
-        if (done) done(std::unexpected("Tailscale endpoint is unavailable in this build"));
+        if (done) done(std::unexpected("Mesh endpoint is unavailable in this build"));
     }
 }

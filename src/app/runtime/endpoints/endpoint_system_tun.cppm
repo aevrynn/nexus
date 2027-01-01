@@ -1,4 +1,4 @@
-// Unified cross-platform system TUN runtime for wireguard, openvpn-client, openconnect, and tailscale.
+// Unified cross-platform system TUN runtime for wireguard, openvpn-client, openconnect, and mesh endpoints.
 export module cli.endpoint_system_tun;
 import std;
 import config;
@@ -7,7 +7,7 @@ import relay;
 
 namespace cli::endpoint_tun_detail {
     struct RawSlot;
-    struct TsSlot;
+    struct MeshSlot;
 }
 
 export namespace cli {
@@ -21,7 +21,7 @@ export namespace cli {
 
     class EndpointSystemTunRuntime {
         std::vector<std::shared_ptr<endpoint_tun_detail::RawSlot>> raw_slots_;
-        std::vector<std::unique_ptr<endpoint_tun_detail::TsSlot>> ts_slots_;
+        std::vector<std::unique_ptr<endpoint_tun_detail::MeshSlot>> mesh_slots_;
         std::vector<std::pair<bool, std::size_t>> order_;
     public:
         EndpointSystemTunRuntime();
@@ -36,8 +36,7 @@ export namespace cli {
             -> std::expected<void, std::string>;
         [[nodiscard]] auto start(std::shared_ptr<relay::Server> endpoint_server)
             -> std::expected<void, std::string>;
-        auto request_network_change(std::shared_ptr<platform::network::Snapshot const> const&,
-                                    std::shared_ptr<platform::network::Snapshot const> const&) noexcept -> void;
+        auto request_network_change(platform::network::Change const&) noexcept -> void;
         [[nodiscard]] auto has_endpoints() const noexcept -> bool { return !order_.empty(); }
         [[nodiscard]] auto endpoint_count() const noexcept -> std::size_t { return order_.size(); }
         [[nodiscard]] auto endpoint_healthy(std::size_t index) const noexcept -> bool;

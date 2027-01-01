@@ -208,9 +208,9 @@ routing {
         if (!cfg) { std::cerr << cfg.error() << '\n'; return false; }
         if (cfg->endpoints.size() != 5 || cfg->default_outbound_name != "city" ||
             cfg->selectors.size() != 1 || cfg->selectors.front().selected != "city") return false;
-        auto const& ts = std::get<config::TailscaleEndpoint>(cfg->endpoints[0].config);
+        auto const& ts = std::get<config::MeshEndpoint>(cfg->endpoints[0].config);
         if (ts.exit_nodes != std::vector<std::string>{"100.64.1.2", "paris"} || ts.exit_node != "stockholm") return false;
-        auto const& city = std::get<config::TailscaleEndpoint>(cfg->endpoints[3].config);
+        auto const& city = std::get<config::MeshEndpoint>(cfg->endpoints[3].config);
         if (city.exit_parent != "ts" || city.exit_node != "paris" || city.l3.mtu != 1320 ||
             !city.auth_key_file.empty() || city.exit_node_allow_lan_access) return false;
         auto const& wg = std::get<config::WireGuardEndpoint>(cfg->endpoints[4].config);
@@ -435,7 +435,7 @@ routing { final "direct"; })kdl").has_value()) return 16;
         routing { final "ts-u"; }
     )kdl");
     if (!ts_user || ts_user->endpoints.size() != 1) return 18;
-    auto const* ts_u_ep = std::get_if<config::TailscaleEndpoint>(&ts_user->endpoints[0].config);
+    auto const* ts_u_ep = std::get_if<config::MeshEndpoint>(&ts_user->endpoints[0].config);
     if (!ts_u_ep || !ts_u_ep->detour_index || *ts_u_ep->detour_index < 2) return 19;
 
     auto ts_sys = config::parse_kdl(R"kdl(
@@ -445,7 +445,7 @@ routing { final "direct"; })kdl").has_value()) return 16;
         routing { final "direct"; }
     )kdl");
     if (!ts_sys || ts_sys->endpoints.size() != 1) return 20;
-    auto const* ts_s_ep = std::get_if<config::TailscaleEndpoint>(&ts_sys->endpoints[0].config);
+    auto const* ts_s_ep = std::get_if<config::MeshEndpoint>(&ts_sys->endpoints[0].config);
     if (!ts_s_ep || !ts_s_ep->detour_index || *ts_s_ep->detour_index < 2) return 21;
 
     if (config::parse_kdl(R"kdl(

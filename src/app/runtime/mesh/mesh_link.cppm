@@ -1,14 +1,14 @@
 // Host worker fanout and generation leases for IP ports with named views.
 module;
 #include "../../../../include/nexus/protocol_mesh.h"
-export module cli.tailscale_mesh_link;
+export module cli.mesh_link;
 import std;
 import relay;
 import platform.socket_options;
-import cli.tailscale_registry;
-import cli.tailscale_workers;
+import cli.mesh_registry;
+import cli.mesh_workers;
 
-export namespace cli::tailscale_endpoint {
+export namespace cli::mesh_endpoint {
     // All aliases of a physical endpoint share this gate. A routing worker
     // may deliver the same network change through several named exits.
     class NetworkGeneration {
@@ -17,8 +17,7 @@ export namespace cli::tailscale_endpoint {
         void (*cancel_)(void*) noexcept {};
         void* worker_{};
     public:
-        auto request(std::uint64_t previous,std::uint64_t current) noexcept -> void {
-            if (!current || current==previous) return;
+        auto request(std::uint64_t current) noexcept -> void {
             std::lock_guard lock(mutex_);
             if (current<=current_) return;
             current_=current;
@@ -52,9 +51,9 @@ export namespace cli::tailscale_endpoint {
     class UserspaceLink {
         using Network = relay::MeshNetwork;
         using Hub = MultiWorkerMeshHub;
-        static constexpr std::size_t port_buckets = 512;
+        std::shared_ptr<relay::L3PortPool> port_pool_ = std::make_shared<relay::L3PortPool>();
+        Hub hub_{1, {}, port_pool_.get()};
 
-        Hub hub_{port_buckets};
         // Retain the unaccepted suffix across polls. Returning empty slots
         // to the hub recycles their byte capacity on the next rotation.
         using Batch=std::array<Hub::OutboundPacket,32>;
@@ -64,23 +63,12 @@ export namespace cli::tailscale_endpoint {
             while (first_!=end_) (*batch_)[first_++].clear();
         }
         std::optional<std::uint64_t> device_revision_;
-        std::shared_ptr<relay::L3PortPool> port_pool_ = std::make_shared<relay::L3PortPool>();
     public:
         NetworkGeneration changes;
-        UserspaceLink() noexcept {
-            hub_.set_port_owner_lookup([](void* ctx, std::uint8_t proto, std::uint16_t port) noexcept {
-                return static_cast<relay::L3PortPool const*>(ctx)->owner_of(proto, port);
-            }, port_pool_.get());
-        }
-        ~UserspaceLink() noexcept { hub_.set_port_owner_lookup(nullptr, nullptr); }
         auto set_wake(void (*fn)(void*) noexcept, void* ctx) noexcept -> void {
             hub_.set_tx_wake(fn, ctx);
         }
-        auto network() const -> std::optional<Network> {
-            auto n = hub_.network();
-            if (!n) return std::nullopt;
-            return Network{n->ipv4, n->ipv6, n->revision};
-        }
+        auto network() const -> std::optional<Network> { return hub_.network(); }
         auto failed() const noexcept -> bool { return hub_.failed(); }
         auto failure() noexcept -> void { hub_.mark_failed(); }
         auto withdraw() noexcept -> void {
@@ -103,21 +91,10 @@ export namespace cli::tailscale_endpoint {
 
         auto unbind_worker(std::size_t worker_id) noexcept -> void { hub_.unregister_worker(worker_id); }
 
-        auto publish(nx_ip_network const& network) -> bool {
-            if (network.flags&NX_IP_WITHDRAWN) { withdraw(); return true; }
-            Hub::Network next{.revision=network.revision};
-            for (auto const& address:std::span(network.addresses,network.address_count)) {
-                if (address.address.family==4 && !next.ipv4) {
-                    next.ipv4.emplace();
-                    std::copy_n(address.address.bytes,4,next.ipv4->begin());
-                } else if (address.address.family==6 && !next.ipv6) next.ipv6=std::to_array(address.address.bytes);
-                else return false;
-            }
-            if (!next.ipv4 && !next.ipv6) return false;
+        auto publish(Network const& network) -> void {
             discard_pending();
             device_revision_=network.revision;
-            hub_.update_network(next);
-            return true;
+            hub_.update_network(network);
         }
         auto pump(Binding const& binding,void* worker,std::uint64_t now) -> int {
             if (!device_revision_) return 0;
@@ -163,41 +140,26 @@ export namespace cli::tailscale_endpoint {
         auto send(std::size_t worker_id, std::uint64_t revision, std::span<std::uint8_t const> packet) -> bool {
             return hub_.send_from_worker(worker_id, revision, packet);
         }
-        auto live_revision() const noexcept -> std::atomic<std::uint64_t> const& { return hub_.live_revision(); }
+        auto drain(std::size_t worker_id, std::uint64_t revision, relay::MeshPacketSink deliver) -> std::size_t {
+            return hub_.drain(worker_id, revision, deliver);
+        }
         auto drain_worker(std::size_t worker_id, std::uint64_t revision,
                           std::span<std::vector<std::uint8_t>> slots) -> std::size_t {
             return hub_.drain_worker(worker_id, revision, slots);
         }
     };
 
-    class OutboundLink {
-        using Network = relay::MeshNetwork;
-        UserspaceLink link_;
+    class OutboundLink final : public UserspaceLink {
+        // The worker is stopped and joined before the link storage is released.
         std::jthread thread_;
     public:
         explicit OutboundLink(auto run) : thread_([this, run = std::move(run)](std::stop_token stop) mutable {
-            try { if (run(stop, link_) != 0) link_.failure(); }
-            catch (...) { link_.failure(); }
+            try { if (run(stop, *this) != 0) failure(); }
+            catch (...) { failure(); }
         }) {}
         auto stop() noexcept -> void {
             thread_.request_stop();
             if (thread_.joinable()) thread_.join();
-        }
-        auto network() const -> std::optional<Network> { return link_.network(); }
-        auto failed() const noexcept -> bool { return link_.failed(); }
-        auto request_network_change(std::uint64_t previous,std::uint64_t current) noexcept -> void {
-            link_.changes.request(previous,current);
-        }
-        auto bind_worker(void (*wake_fn)(void*) noexcept = nullptr, void* wake_ctx = nullptr, std::size_t exit = 0)
-            -> std::optional<relay::MeshWorkerBinding> { return link_.bind_worker(wake_fn, wake_ctx, exit); }
-        auto unbind_worker(std::size_t worker_id) noexcept -> void { link_.unbind_worker(worker_id); }
-        auto send(std::size_t worker_id, std::uint64_t generation, std::span<std::uint8_t const> packet) -> bool {
-            return link_.send(worker_id, generation, packet);
-        }
-        auto live_revision() const noexcept -> std::atomic<std::uint64_t> const& { return link_.live_revision(); }
-        auto drain_worker(std::size_t worker_id, std::uint64_t generation,
-                          std::span<std::vector<std::uint8_t>> slots) -> std::size_t {
-            return link_.drain_worker(worker_id, generation, slots);
         }
     };
 
@@ -211,8 +173,8 @@ export namespace cli::tailscale_endpoint {
             : target_(std::move(target)), alias_reg_(std::move(alias_reg)), exit_node_(exit_node) {}
         auto network() const -> std::optional<Network> { return target_->network(); }
         auto failed() const noexcept -> bool { return target_->failed(); }
-        auto request_network_change(std::uint64_t previous,std::uint64_t current) noexcept -> void {
-            target_->request_network_change(previous,current);
+        auto request_network_change(std::uint64_t id) noexcept -> void {
+            target_->changes.request(id);
         }
         auto bind_worker(void (*wake_fn)(void*) noexcept = nullptr, void* wake_ctx = nullptr)
             -> std::optional<relay::MeshWorkerBinding> { return target_->bind_worker(wake_fn, wake_ctx, exit_node_); }
@@ -221,12 +183,7 @@ export namespace cli::tailscale_endpoint {
             return target_->send(worker_id, generation, packet);
         }
         auto drain(std::size_t worker_id, std::uint64_t generation, relay::MeshPacketSink deliver) -> std::size_t {
-            std::array<std::vector<std::uint8_t>, relay::mesh_receive_budget> storage;
-            auto count = target_->drain_worker(worker_id, generation, storage);
-            if (!count) return 0;
-            std::array<relay::MeshPacket, relay::mesh_receive_budget> packets;
-            for (std::size_t i = 0; i < count; ++i) packets[i] = storage[i];
-            return deliver(std::span(packets).first(count), &target_->live_revision());
+            return target_->drain(worker_id, generation, deliver);
         }
     };
 

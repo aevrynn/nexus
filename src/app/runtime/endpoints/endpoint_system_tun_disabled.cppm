@@ -31,8 +31,7 @@ export namespace cli {
             return {};
         }
         [[nodiscard]] auto has_endpoints() const noexcept -> bool { return false; }
-        auto request_network_change(std::shared_ptr<platform::network::Snapshot const> const&,
-                                    std::shared_ptr<platform::network::Snapshot const> const&) noexcept -> void {}
+        auto request_network_change(platform::network::Change const&) noexcept -> void {}
         [[nodiscard]] auto endpoint_count() const noexcept -> std::size_t { return 0; }
         [[nodiscard]] auto endpoint_healthy(std::size_t) const noexcept -> bool { return false; }
         [[nodiscard]] auto endpoint_status(std::string_view) const

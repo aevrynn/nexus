@@ -12,11 +12,11 @@ module;
 #pragma comment(lib, "advapi32.lib")
 #endif
 
-module cli.tailscale_identity;
+module cli.mesh_identity;
 import std;
 import crypto;
 
-namespace cli::tailscale_identity {
+namespace cli::mesh_identity {
     namespace {
         constexpr std::array<std::uint8_t, 8> magic{'N', 'X', 'T', 'A', 'I', 'L', 1, 0};
         using Record = std::array<std::uint8_t, 72>;
@@ -117,18 +117,18 @@ namespace cli::tailscale_identity {
                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
             if (f.h == INVALID_HANDLE_VALUE) {
                 if (::GetLastError() == ERROR_FILE_NOT_FOUND) return false;
-                return std::unexpected("cannot open Tailscale identity");
+                return std::unexpected("cannot open Mesh identity");
             }
             BY_HANDLE_FILE_INFORMATION info{};
             if (!::GetFileInformationByHandle(f.h, &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
                 (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
                 info.nFileSizeHigh != 0 || info.nFileSizeLow != record.size() ||
                 !verify_private_acl(f.h))
-                return std::unexpected("invalid Tailscale identity permissions or size");
+                return std::unexpected("invalid Mesh identity permissions or size");
             DWORD got = 0;
             if (!::ReadFile(f.h, record.data(), static_cast<DWORD>(record.size()), &got, nullptr) ||
                 got != record.size() || !std::ranges::equal(std::span(record).first(magic.size()), magic))
-                return std::unexpected("invalid Tailscale identity record");
+                return std::unexpected("invalid Mesh identity record");
             return true;
         }
 
@@ -189,32 +189,32 @@ namespace cli::tailscale_identity {
         bool existing = false;
         std::wstring dir_w, id_w;
         if (!ephemeral) {
-            if (!to_wide(dir_w, state_dir)) return std::unexpected("invalid Tailscale state-dir");
+            if (!to_wide(dir_w, state_dir)) return std::unexpected("invalid Mesh state-dir");
             WinHandle dir_h{::CreateFileW(dir_w.c_str(), READ_CONTROL,
                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
                 FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
-            if (dir_h.h == INVALID_HANDLE_VALUE) return std::unexpected("cannot open Tailscale state-dir");
+            if (dir_h.h == INVALID_HANDLE_VALUE) return std::unexpected("cannot open Mesh state-dir");
             BY_HANDLE_FILE_INFORMATION dinfo{};
             if (!::GetFileInformationByHandle(dir_h.h, &dinfo) ||
                 !(dinfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
                 (dinfo.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
                 !verify_private_acl(dir_h.h))
-                return std::unexpected("insecure Tailscale state-dir permissions");
+                return std::unexpected("insecure Mesh state-dir permissions");
             if (!check) {
                 std::wstring lock_w = dir_w + L"\\.identity.lock";
                 PSECURITY_DESCRIPTOR sd = nullptr;
                 if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;FA;;;OW)", SDDL_REVISION_1, &sd, nullptr))
-                    return std::unexpected("cannot prepare Tailscale lock ACL");
+                    return std::unexpected("cannot prepare Mesh lock ACL");
                 LocalMem sd_guard{sd};
                 SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES), sd, FALSE};
                 WinHandle lk{::CreateFileW(lock_w.c_str(), GENERIC_READ | GENERIC_WRITE | READ_CONTROL, 0, &sa,
                     OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
-                if (lk.h == INVALID_HANDLE_VALUE) return std::unexpected("Tailscale state-dir is locked");
+                if (lk.h == INVALID_HANDLE_VALUE) return std::unexpected("Mesh state-dir is locked");
                 BY_HANDLE_FILE_INFORMATION linfo{};
                 if (!::GetFileInformationByHandle(lk.h, &linfo) ||
                     (linfo.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) ||
                     !verify_private_acl(lk.h))
-                    return std::unexpected("invalid or insecure Tailscale lock file");
+                    return std::unexpected("invalid or insecure Mesh lock file");
                 keys.handle = reinterpret_cast<std::intptr_t>(std::exchange(lk.h, INVALID_HANDLE_VALUE));
             }
             id_w = dir_w + L"\\identity";
@@ -226,15 +226,15 @@ namespace cli::tailscale_identity {
             if (check) return keys;
             std::ranges::copy(magic, record.begin());
             if (!crypto::random_bytes(std::span(record).subspan(magic.size())))
-                return std::unexpected("cannot generate Tailscale identity");
+                return std::unexpected("cannot generate Mesh identity");
             if (!ephemeral && !store_record(dir_w, id_w, record))
-                return std::unexpected("cannot persist Tailscale identity");
+                return std::unexpected("cannot persist Mesh identity");
         }
         auto payload = std::span(record).subspan(magic.size());
         auto nonzero = [](auto bytes) { return std::ranges::any_of(bytes, [](auto byte) { return byte != 0; }); };
         if (!nonzero(payload.first(32)) || !nonzero(payload.last(32)) ||
             crypto::constant_time_equal(payload.first(32), payload.last(32)))
-            return std::unexpected("invalid Tailscale identity keys");
+            return std::unexpected("invalid Mesh identity keys");
         std::ranges::copy(payload.first(32), keys.machine.writable().begin());
         std::ranges::copy(payload.last(32), keys.node.writable().begin());
         return keys;

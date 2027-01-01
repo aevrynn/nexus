@@ -19,7 +19,7 @@ import cli.proxy_run_state;
 import cli.proxy_selector_state;
 import cli.proxy_tun_reload;
 import cli.route_files;
-import cli.tailscale_outbound;
+import cli.mesh_outbound;
 import cli.vpn_dns_bridge;
 import config;
 import corosio;
@@ -112,7 +112,7 @@ export namespace cli::run_detail {
             auto next = listener_generation + 1;
             bool committed = false;
             utility::scope_exit cleanup_vpn_gen([&]() noexcept { if (!committed) cli::retire_vpn_dns_generation(next); });
-            cli::tailscale_outbound::ScopedRegistryStaging ts_staging;
+            cli::mesh_outbound::ScopedRegistryStaging mesh_staging;
             auto shared_outbounds = cli::build_shared_outbounds(*config, {}, next);
             if (!shared_outbounds) return std::unexpected(std::move(shared_outbounds.error()));
             auto protections = cli::prepare_dns_transports(*config, {}, *shared_outbounds, next);
@@ -228,7 +228,7 @@ export namespace cli::run_detail {
             auto retired = std::make_unique<RetiredTcpGeneration>();
             retired->vpn_dns_generation = listener_generation;
             retired_tcp.reserve(retired_tcp.size() + 1);
-            if (auto ts_ready = ts_staging.prepare_commit(); !ts_ready) return ts_ready;
+            if (auto mesh_ready = mesh_staging.prepare_commit(); !mesh_ready) return mesh_ready;
             if (stop.stop_requested() || stopped.load(std::memory_order_acquire) ||
                 !candidate_udp->healthy() || (candidate.messages && !candidate.messages->healthy()) ||
                 !std::ranges::all_of(candidate.listeners, [](auto const& item) { return item.server->healthy(); }))
@@ -236,7 +236,7 @@ export namespace cli::run_detail {
             if (!tcp_admission->publish(next, [&]() noexcept {
                     auto now = std::chrono::steady_clock::now();
                     for (auto const& listener : candidate.listeners) listener.server->publish_principal_bytes(now);
-                    ts_staging.commit_prepared();
+                    mesh_staging.commit_prepared();
                 })) return std::unexpected("cannot publish TCP listeners");
             committed = true;
             retired->armed = true;

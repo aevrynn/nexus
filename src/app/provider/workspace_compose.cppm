@@ -80,6 +80,8 @@ export namespace provider {
         std::string_view secrets_dir = {}) -> StagedWorkspaceSyncOpen;
 
     [[nodiscard]] auto serialize_compose_result_json(WorkspaceComposeResult const& result) -> std::string;
+    /// Inspect an already published Android configuration on a service-only restart.
+    [[nodiscard]] auto has_userspace_tailscale_endpoint(std::string_view kdl) -> bool;
     [[nodiscard]] auto serialize_refresh_result_json(WorkspaceRefreshResult const& result) -> std::string;
     [[nodiscard]] auto serialize_share_export_result_json(WorkspaceShareExportResult const& result) -> std::string;
     [[nodiscard]] auto serialize_share_import_result_json(WorkspaceShareImportResult const& result) -> std::string;

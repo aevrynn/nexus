@@ -1,6 +1,6 @@
 # WireGuard、WARP 与 Tailscale 架构边界
 
-WireGuard 协议核心、L3 TUN 端点、用户态 TCP/UDP 出站（含 Cloudflare WARP 兼容配置）及 Tailscale（含 Headscale / DERP 中继回退与独立 DERP 服务端）均已接入双后端生产运行时，完整构建特性与支持范围见[支持矩阵](../../planning/proxy-kernel-support-matrix.md)与[配置规范](../../configuration/spec.md)。协议依据为 [WireGuard 官方协议](https://www.wireguard.com/protocol/)。
+本文说明 WireGuard、Cloudflare WARP 和 Tailscale 的插件边界。各平台启用的端点和协议选项见[支持矩阵](../../planning/proxy-kernel-support-matrix.md)与[配置规范](../../configuration/spec.md)。协议依据为 [WireGuard 官方协议](https://www.wireguard.com/protocol/)。
 
 ## 职责、报文与加密路由
 
@@ -31,8 +31,13 @@ WireGuard 协议核心、L3 TUN 端点、用户态 TCP/UDP 出站（含 Cloudfla
 - **高负载保护与漫游**：负载高时先验 MAC1 并按规范签发 Cookie Reply / 校验 MAC2，避免未认证流量耗尽状态。已认证报文允许触发合法 endpoint roaming；域名 endpoint 通过显式 bootstrap 路径解析并遵守防环回约束。
 - **双模式接入**：
   - `endpoint-system-tun`（由 `wireguard-outbound` 自动引入）：作为顶层 `endpoints` 下的 L3 隧道端点（`system #true` 时可结合 `tun-host-dns`）直接桥接 Linux/macOS/Windows 系统 TUN；
-  - `wireguard-outbound`：通过内置用户态 TCP/IP/UDP 栈作为普通代理出站，无需宿主特权或创建系统 TUN 设备；
-  - `tailscale-*` / `derp-server`：在 WireGuard 协议核心之上集成控制面快照、私域 DNS、直连穿透与 DERP 中继回退。
+  - `wireguard-outbound` 也能通过用户态 TCP/IP/UDP 栈作为普通代理出站，无需创建系统 TUN 设备。
+
+## Tailscale 与 Mesh 宿主
+
+[Tailscale 插件](../../../plugins/vpn/tailscale/plugin.cppm)声明对 [WireGuard 插件](../../../plugins/vpn/wireguard/plugin.cppm)的端点依赖，维护控制面快照、MagicDNS、直连探测、DERP 回退与出口选择。独立 DERP 服务端由 [`derp-server`](../../../plugins/service/derp/) 提供。
+
+`tailscale` 特性同时选择 WireGuard 和[用户态 Mesh 宿主](../../../src/app/runtime/mesh/)。Linux 发行包另选 `mesh-system-tun` 以启用[系统态设备](../endpoint-system-tun.md)。Android ARM64 使用用户态端点，VPN 模式沿用系统 `VpnService` 交付的 TUN。
 
 ## Cloudflare WARP 兼容边界
 

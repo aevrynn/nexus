@@ -280,7 +280,7 @@ namespace {
         ts_ep += "; }; }\nrouting { final \"ts0\"; }\n";
         auto parsed_ts = config::parse_kdl(ts_ep);
         require(parsed_ts && parsed_ts->endpoints.size() == 1, "Tailscale endpoint");
-        auto const& spec = std::get<config::TailscaleEndpoint>(parsed_ts->endpoints.front().config).spec;
+        auto const& spec = std::get<config::MeshEndpoint>(parsed_ts->endpoints.front().config).spec;
         relay::plugin::Options options;
         require(bool(options.assign(spec)), "Tailscale options");
         auto nodes = std::span(options.get()->nodes, options.get()->count);

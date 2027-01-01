@@ -90,8 +90,7 @@ namespace relay {
                 if(revision==next->revision)return;
                 mux.reset_flows();
                 revision=next->revision;
-                mux.set_endpoint({next->ipv4.has_value(),next->ipv4.value_or(std::array<std::uint8_t,4>{}),
-                    next->ipv6.has_value(),next->ipv6.value_or(std::array<std::uint8_t,16>{}),mtu});
+                mux.set_endpoint(endpoints::ip_detail::local_address(*next, mtu));
                 ready_event.set();
             }
             static auto drive(std::shared_ptr<MeshHost> self) -> capy::task<> {
@@ -185,8 +184,8 @@ namespace relay {
         };
         factory.plugin_profile = std::move(runtime);
         factory.self_detour = true;
-        factory.network_change = [profile](std::uint64_t previous, std::uint64_t current) noexcept {
-            profile->link->request_network_change(previous, current);
+        factory.network_change = [profile](std::uint64_t id) noexcept {
+            profile->link->request_network_change(id);
         };
         l3_detail::attach_l3_factory_lifecycle(factory, profile);
         auto index=outbounds.size()+2;

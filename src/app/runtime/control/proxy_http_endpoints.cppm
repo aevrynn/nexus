@@ -4,7 +4,7 @@ import std;
 import cli.endpoint_system_tun;
 import cli.proxy_control_operations;
 import cli.ip_listener;
-import cli.tailscale_outbound;
+import cli.mesh_outbound;
 import config;
 import platform.ip_address;
 import relay;
@@ -150,15 +150,15 @@ namespace cli::run_detail {
                 apply_system_status(item, ep.name);
                 break;
             }
-            case config::EndpointKind::tailscale: {
-                auto const& t = std::get<config::TailscaleEndpoint>(ep.config);
-                auto ts = cli::tailscale_outbound::endpoint_status(t.exit_parent.empty() ? ep.name : t.exit_parent);
-                item.state = !ts.registered ? "stopped" : (ts.needs_login ? "needs_login" : (ts.control_connected ? "running" : "disconnected"));
-                item.needs_login = ts.needs_login;
-                item.auth_url = std::move(ts.auth_url);
+            case config::EndpointKind::mesh: {
+                auto const& t = std::get<config::MeshEndpoint>(ep.config);
+                auto mesh = cli::mesh_outbound::endpoint_status(t.exit_parent.empty() ? ep.name : t.exit_parent);
+                item.state = !mesh.registered ? "stopped" : (mesh.needs_login ? "needs_login" : (mesh.control_connected ? "running" : "disconnected"));
+                item.needs_login = mesh.needs_login;
+                item.auth_url = std::move(mesh.auth_url);
                 auto base = t.exit_parent.empty() ? (t.hostname.empty() ? t.control_url : t.hostname)
                     : std::format("{} exit={}", t.exit_parent, t.exit_node);
-                item.detail = ts.home_derp ? std::format("{} derp={}", base, ts.home_derp) : std::move(base);
+                item.detail = mesh.home_derp ? std::format("{} derp={}", base, mesh.home_derp) : std::move(base);
                 apply_system_status(item, ep.name);
                 break;
             }

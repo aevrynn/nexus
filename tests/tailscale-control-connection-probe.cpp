@@ -5,7 +5,7 @@ import std;
 import plugin.tailscale.services;
 import relay.plugin_keys;
 import relay.module_loader;
-import cli.tailscale_http;
+import cli.mesh_http;
 
 #include "support/tailscale_fixture.hpp"
 #include "support/tailscale_device.hpp"
@@ -32,7 +32,7 @@ namespace {
         }
     }
     auto text(std::string_view value) noexcept -> nx_option_text { return {value.data(),value.size()}; }
-    auto const& http=cli::tailscale_endpoint::http_client::api;
+    auto const& http=cli::mesh_endpoint::http_client::api;
     std::size_t opened{},discarded{};
     auto reply(std::size_t limit) -> nx_mesh_reply* {
         auto* parser=http.reply(limit);

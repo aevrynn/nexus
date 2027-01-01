@@ -44,6 +44,7 @@ import kotlinx.coroutines.launch
 import org.nexus.android.R
 import org.nexus.android.bridge.workspace.NodeConfig
 import org.nexus.android.bridge.workspace.OutboundKind
+import org.nexus.android.bridge.workspace.isTailscaleControlUrl
 import org.nexus.android.bridge.workspace.WorkspaceOutbound
 import org.nexus.android.bridge.workspace.WorkspaceStore
 import org.nexus.android.bridge.workspace.WorkspaceTags
@@ -148,13 +149,11 @@ internal fun ProfileEditorSheet(
                 }
             }
 
-            if (!nodeDraft.protocol.equals("tailscale", ignoreCase = true)) {
-                PickerTriggerRow(
-                    label = nxT("前置出站", "Upstream outbound"),
-                    valueText = detourDisplay,
-                    onClick = { showDetourPicker = true },
-                )
-            }
+            PickerTriggerRow(
+                label = nxT("前置出站", "Upstream outbound"),
+                valueText = detourDisplay,
+                onClick = { showDetourPicker = true },
+            )
 
             if (isCustomKdl) {
                 Surface(
@@ -295,6 +294,20 @@ internal fun buildEditedOutbound(
     }
     val proto = nodeDraft.protocol.trim().lowercase()
     val normalizedNode = when (proto) {
+        "tailscale" -> nodeDraft.copy(
+            server = "",
+            password = "",
+            extra = nodeDraft.extra.copy(
+                tsControlUrl = nodeDraft.extra.tsControlUrl.trim(),
+                tsAuthKey = nodeDraft.extra.tsAuthKey.ifEmpty { nodeDraft.password }.trim(),
+                tsHostname = nodeDraft.extra.tsHostname.trim(),
+                tsExitNode = nodeDraft.extra.tsExitNode.trim(),
+                tsStateDir = "",
+                endpointSystem = false,
+                endpointInterfaceName = "",
+                endpointOnDemand = false,
+            ),
+        )
         "tor" -> nodeDraft.copy(
             server = nodeDraft.server.ifBlank { "127.0.0.1" },
             port = if (nodeDraft.port in 1..65535) nodeDraft.port else 9050,
@@ -306,14 +319,9 @@ internal fun buildEditedOutbound(
     }
     val isWireGuardWithPeers = (proto == "wireguard" || proto == "wg") &&
         normalizedNode.extra.wgPeers.any { it.server.isNotBlank() && it.port in 1..65535 }
-    val isTailscale = proto == "tailscale"
-    if (isTailscale) {
-        val hasTsConfig = normalizedNode.extra.tsAuthKey.isNotBlank() ||
-            normalizedNode.extra.tsControlUrl.isNotBlank() ||
-            normalizedNode.extra.tsHostname.isNotBlank() ||
-            normalizedNode.server.isNotBlank()
-        if (!hasTsConfig) {
-            return Result.failure(IllegalArgumentException(if (english) "Enter an auth key or an address." else "缺少 Auth Key 或地址"))
+    if (proto == "tailscale") {
+        if (!isTailscaleControlUrl(normalizedNode.extra.tsControlUrl)) {
+            return Result.failure(IllegalArgumentException(if (english) "Enter a valid HTTP or HTTPS control URL." else "请输入有效的 HTTP 或 HTTPS 控制服务器地址"))
         }
     } else if (!isWireGuardWithPeers && (normalizedNode.server.isBlank() || normalizedNode.port !in 1..65535)) {
         return Result.failure(IllegalArgumentException(if (english) "Enter a valid server address and port." else "地址或端口无效"))

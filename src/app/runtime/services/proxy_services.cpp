@@ -4,7 +4,7 @@ module;
 module cli.proxy_services;
 import std;
 import corosio;
-import cli.tailscale_outbound;
+import cli.mesh_outbound;
 import config;
 import relay.plugin;
 import functional;
@@ -24,7 +24,7 @@ namespace cli {
             if (!tag.data || !tag.size || !key || length != 32) return 0;
             std::array<std::uint8_t, 32> public_key;
             std::copy_n(key, public_key.size(), public_key.data());
-            return tailscale_outbound::has_known_node_key({tag.data, tag.size}, public_key);
+            return mesh_outbound::has_known_node_key({tag.data, tag.size}, public_key);
         }
 
         auto PluginServiceState::emit(void* context, std::uint32_t level, std::uint32_t code,
@@ -91,7 +91,7 @@ namespace cli {
         }
 
         auto cert_cache_dir_for(std::string_view endpoint_tag, std::string_view domain) -> std::string {
-            auto root = tailscale_outbound::cert_state_dir(endpoint_tag);
+            auto root = mesh_outbound::cert_state_dir(endpoint_tag);
             return acme_cache_dir(root, {}, domain);
         }
 
@@ -114,7 +114,7 @@ namespace cli {
                 // and endpoint generation BEFORE mutating the live TLS AtomicServerCredential!
                 if (auto valid = cert_provider_detail::validate_credential_pem(bundle.cert_pem, bundle.key_pem); !valid)
                     return std::unexpected(valid.error());
-                tailscale_outbound::CertPem cert;
+                mesh_outbound::CertPem cert;
                 cert.cert_pem = bundle.cert_pem;
                 cert.key_pem = bundle.key_pem;
                 cert.not_before_epoch = bundle.not_before_epoch;
@@ -127,7 +127,7 @@ namespace cli {
                     published_gen = *gen;
                     return {};
                 };
-                if (auto stored = tailscale_outbound::cert_store_for_generation(
+                if (auto stored = mesh_outbound::cert_store_for_generation(
                         endpoint_tag, expected_generation, domain, std::move(cert), commit_tls); !stored)
                     return std::unexpected(stored.error());
                 {
@@ -146,16 +146,16 @@ namespace cli {
             auto sync_now(std::string_view sni, logging::Runtime* logs) -> std::expected<bool, std::string> {
                 auto now_epoch = std::chrono::duration_cast<std::chrono::seconds>(
                     std::chrono::system_clock::now().time_since_epoch()).count();
-                std::optional<tailscale_outbound::CertPem> found;
+                std::optional<mesh_outbound::CertPem> found;
                 std::string matched_domain;
-                auto const expected_gen = tailscale_outbound::endpoint_generation(endpoint_tag);
-                auto domains = tailscale_outbound::cert_domains(endpoint_tag);
+                auto const expected_gen = mesh_outbound::endpoint_generation(endpoint_tag);
+                auto domains = mesh_outbound::cert_domains(endpoint_tag);
                 if (!sni.empty()) {
-                    found = tailscale_outbound::cert_get(endpoint_tag, sni, now_epoch);
+                    found = mesh_outbound::cert_get(endpoint_tag, sni, now_epoch);
                     matched_domain.assign(sni);
                 } else {
                     for (auto const& dom : domains) {
-                        found = tailscale_outbound::cert_get(endpoint_tag, dom, now_epoch);
+                        found = mesh_outbound::cert_get(endpoint_tag, dom, now_epoch);
                         if (found) { matched_domain = dom; break; }
                     }
                 }
@@ -187,7 +187,7 @@ namespace cli {
                     published_gen = *gen;
                     return {};
                 };
-                if (auto committed = tailscale_outbound::cert_commit_cached_for_generation(
+                if (auto committed = mesh_outbound::cert_commit_cached_for_generation(
                         endpoint_tag, expected_gen, matched_domain, now_epoch, commit_tls); !committed)
                     return std::unexpected(committed.error());
                 {
@@ -285,7 +285,7 @@ namespace cli {
 
     auto tailscale_cert_provider_domains(ServiceHandle const& handle) -> std::vector<std::string> {
         auto const* st = static_cast<TailscaleCertProviderState const*>(handle.state.get());
-        return st ? tailscale_outbound::cert_domains(st->endpoint_tag) : std::vector<std::string>{};
+        return st ? mesh_outbound::cert_domains(st->endpoint_tag) : std::vector<std::string>{};
     }
 
     auto tailscale_cert_provider_install_pem(
@@ -311,7 +311,7 @@ namespace cli {
             if (done) done(std::unexpected("Tailscale certificate-provider handle is empty"));
             return;
         }
-        tailscale_outbound::cert_set_dns_txt(st->endpoint_tag, domain, txt_value, deadline, std::move(done));
+        mesh_outbound::cert_set_dns_txt(st->endpoint_tag, domain, txt_value, deadline, std::move(done));
     }
 
     auto acme_cache_dir(std::string_view root, std::string_view socket, std::string_view domain) -> std::string {
@@ -332,8 +332,8 @@ namespace cli {
             if (st->endpoint_tag == tag) { state = st; break; }
         }
         if (!state) return std::unexpected("unknown Tailscale certificate provider");
-        auto generation = tailscale_outbound::endpoint_generation(tag);
-        auto domains = tailscale_outbound::cert_domains(tag);
+        auto generation = mesh_outbound::endpoint_generation(tag);
+        auto domains = mesh_outbound::cert_domains(tag);
         if (!generation || domains.empty()) return std::unexpected("Tailscale certificate domains are not ready");
         auto id = std::to_string(generation);
         if (action == "domains" && args.size() == 2) {
@@ -355,7 +355,7 @@ namespace cli {
                 return std::unexpected("Tailscale DNS update in progress");
             state->dns_deadline = Clock::now() + std::chrono::seconds(15);
             state->dns_result = std::make_shared<std::atomic<int>>(0);
-            tailscale_outbound::cert_set_dns_txt(tag, args[3], args[4], state->dns_deadline,
+            mesh_outbound::cert_set_dns_txt(tag, args[3], args[4], state->dns_deadline,
                 [result = state->dns_result](std::expected<void, std::string> ok) { result->store(ok ? 1 : -1); });
             return std::to_string(++state->ticket);
         }
@@ -366,7 +366,7 @@ namespace cli {
             return std::unexpected("Tailscale DNS update failed or timed out");
         }
         if (action == "install" && args.size() == 3) {
-            auto dir = acme_cache_dir(tailscale_outbound::cert_state_dir(tag), socket, domains.front());
+            auto dir = acme_cache_dir(mesh_outbound::cert_state_dir(tag), socket, domains.front());
             auto bundle = cert_provider_detail::load_persisted_cert_bundle(dir);
             auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
             if (!bundle || bundle->not_before_epoch > now || bundle->not_after_epoch <= now)
@@ -375,7 +375,7 @@ namespace cli {
                 if (!std::ranges::contains(bundle->domains, name))
                     return std::unexpected("Tailscale credential missing authorized domain");
             for (auto const& name : domains) {
-                auto live = tailscale_outbound::cert_get(tag, name, now);
+                auto live = mesh_outbound::cert_get(tag, name, now);
                 if (live && live->cert_pem == bundle->cert_pem &&
                     cert_provider_detail::credential_generation(state->credential)) continue;
                 auto result = state->publish_validated_bundle(name, *bundle, nullptr, generation);

@@ -44,13 +44,13 @@ import cli.dns_message_runtime;
 import cli.dns_transports;
 import cli.outbounds;
 import cli.proxy_services;
-import cli.tailscale_bootstrap;
-import cli.tailscale_endpoint;
+import cli.mesh_bootstrap;
+import cli.mesh_endpoint;
 import plugin.tailscale.config;
 import plugin.tailscale.cert_client;
 import plugin.tailscale.management;
-import cli.tailscale_outbound;
-import cli.tailscale_registry;
+import cli.mesh_outbound;
+import cli.mesh_registry;
 
 #include "support/tailscale_fixture.hpp"
 
@@ -68,7 +68,7 @@ namespace {
     }
 
     auto test_resolver(io::io_context& ctx, bool& done) -> capy::task<> {
-        namespace ts = cli::tailscale_endpoint;
+        namespace ts = cli::mesh_endpoint;
         auto deadline = Clock::now() + std::chrono::seconds(5);
         auto first = tls::detail::dial_deadline(deadline, 2);
         require(first > Clock::now() && first < deadline && tls::detail::dial_deadline(deadline, 1) == deadline,
@@ -249,15 +249,15 @@ auto main() -> int {
             return status.connected && status.region==901 && action==NX_MESH_DNS_LOCAL;
         };
         bool ready = ts_srv.cv.wait_for(lk, std::chrono::seconds(10), [&] {
-            auto a = cli::tailscale_endpoint::EndpointRegistry::instance().find("ts-a");
-            auto b = cli::tailscale_endpoint::EndpointRegistry::instance().find("ts-b");
+            auto a = cli::mesh_endpoint::EndpointRegistry::instance().find("ts-a");
+            auto b = cli::mesh_endpoint::EndpointRegistry::instance().find("ts-b");
             return ts_srv.key_fetches.load() >= 2 && ts_srv.map_sent.load() >= 2 &&
                    ts_srv.derp_handshakes.load() >= 2 && a && b &&
                    active(a,"peer-a.tailnet-a.ts.net") && active(b,"peer-b.tailnet-b.ts.net");
         });
         require(ready, "both zero-pin Tailscale endpoints bootstrapped control + DERP + DNS");
         require(ts_srv.key_fetches.load() == 2 &&
-                !cli::tailscale_endpoint::EndpointRegistry::instance().find(cfg->endpoints.back().name),
+                !cli::mesh_endpoint::EndpointRegistry::instance().find(cfg->endpoints.back().name),
                 "exit views share the parent control session and never register a second identity");
     }
 

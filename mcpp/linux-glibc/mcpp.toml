@@ -21,7 +21,7 @@ nexus = { path = "../..", default-features = false }
 
 [features]
 protocol-modules = ["nexus/protocol-modules"]
-server = ["nexus/profile-linux-base", "nexus/tailscale-outbound"]
+server = ["nexus/profile-linux-base", "nexus/tailscale", "nexus/mesh-system-tun"]
 daemon = ["server"]
 full = ["daemon", "nexus/runtime-only"]
 tools = ["server", "nexus/split-tools"]

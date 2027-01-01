@@ -22,14 +22,15 @@ object SecretFileIO {
     fun decodeSubscriptionLines(payload: String): List<String> {
         val trimmed = payload.trim()
         if (trimmed.isEmpty()) return emptyList()
-        val direct = trimmed.lines().map { it.trim() }.filter { it.contains("://") }
-        if (direct.isNotEmpty()) return direct
-        val decoded = runCatching {
+        val source = if (trimmed.contains("://")) trimmed else runCatching {
             val normalized = trimmed.replace('-', '+').replace('_', '/').replace(Regex("\\s+"), "")
             val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
             String(Base64.getDecoder().decode(padded), Charsets.UTF_8)
-        }.getOrDefault("")
-        return decoded.lines().map { it.trim() }.filter { it.contains("://") }
+        }.getOrNull()?.takeIf { it.contains("://") } ?: trimmed
+        // Keep malformed entries for the import summary, ignoring only comments and blank lines.
+        return source.lineSequence().map { it.trim() }
+            .filterNot { it.isEmpty() || it.startsWith('#') || it.startsWith("//") }
+            .toList()
     }
 
     fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray {

@@ -5,7 +5,7 @@ import std;
 import plugin.tailscale.services;
 import relay.plugin_keys;
 import relay.module_loader;
-import cli.tailscale_http;
+import cli.mesh_http;
 import plugin.tailscale.http;
 import crypto;
 import plugin.tailscale.control;
@@ -60,7 +60,7 @@ namespace {
 
     auto parse_http_key_response(tailscale::Bytes input, std::size_t step = 65536)
         -> std::optional<ckf::ControlPublicKeys> {
-        tailscale::Reply reply(cli::tailscale_endpoint::http_client::api,tailscale::Reply::Type::key);
+        tailscale::Reply reply(cli::mesh_endpoint::http_client::api,tailscale::Reply::Type::key);
         while (!input.empty()) {
             auto chunk=input.first(std::min(input.size(),step));
             input=input.subspan(chunk.size());

@@ -278,7 +278,7 @@ namespace {
             auto parsed = config::parse_kdl(conv_ok->first);
             check(parsed.has_value(), parsed ? "C-H4/C-H5/C-M6/C-M13 KDL valid" : "parse_kdl failed: " + parsed.error());
             if (parsed && !parsed->endpoints.empty()) {
-                auto const* ts = std::get_if<config::TailscaleEndpoint>(&parsed->endpoints[0].config);
+                auto const* ts = std::get_if<config::MeshEndpoint>(&parsed->endpoints[0].config);
                 check(ts && !ts->exit_node_allow_lan_access, "C-M6 parsed tailscale exit_node_allow_lan_access == false");
             }
         }

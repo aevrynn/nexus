@@ -64,7 +64,7 @@ namespace {
         host.mesh.signal = [](void* context, std::size_t slot) {
             if (slot == ts::relay_slot) ++static_cast<mesh_fixture::Host*>(context)->signals;
         };
-        host.mesh.http = &cli::tailscale_endpoint::http_client::api;
+        host.mesh.http = &cli::mesh_endpoint::http_client::api;
         std::vector<std::uint8_t> storage(65536);
         auto candidate = std::make_unique<ts::control_messages::MapCandidate>();
         auto state = std::make_unique<ts::map_session::State>();

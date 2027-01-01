@@ -1,12 +1,13 @@
 // Stage and publish IP endpoint configurations and their host device metadata.
 module;
 #include "../../../../include/nexus/protocol_mesh.h"
-export module cli.tailscale_registry;
+export module cli.mesh_registry;
 import std;
 import packet.tun_network_plan;
 import platform.ip_address;
+import utility;
 
-export namespace cli::tailscale_endpoint {
+export namespace cli::mesh_endpoint {
     inline auto text(std::string_view s) noexcept -> nx_option_text { return {s.data(),s.size()}; }
     inline auto view(nx_option_text s) noexcept -> std::string_view {
         return s.size ? std::string_view(s.data,s.size) : std::string_view{};
@@ -47,12 +48,26 @@ export namespace cli::tailscale_endpoint {
         registry_epoch_detail::metadata_change_hook().store(fn, std::memory_order_release);
     }
 
+    // One immutable application result drives both peer protection and DNS.
+    // active_excludes is absent on backends without per-route feedback.
+    struct AppliedTun {
+        packet::TunRoutePlan plan;
+        std::string device_name;
+        std::optional<std::vector<packet::TunCidr>> active_excludes;
+
+        enum class Path { underlay, tunnel, uncertain };
+        [[nodiscard]] auto path(packet::TunCidr const& target) const noexcept -> Path;
+        [[nodiscard]] auto routes_ip(platform::IpAddress const& ip) const noexcept -> bool;
+    };
+    using TunSnapshot = std::shared_ptr<AppliedTun const>;
+
     class EndpointServices {
         using Clock = std::chrono::steady_clock;
         enum class StartupState : std::uint8_t { none, pending, ready, failed };
         std::string tag_;
         std::string state_dir_;
         std::shared_ptr<Binding> binding_;
+        bool persistent_;
         std::atomic<bool> system_mode_{false};
 
         std::mutex start_mu_;
@@ -60,21 +75,21 @@ export namespace cli::tailscale_endpoint {
         StartupState startup_state_ = StartupState::none;
         std::string startup_error_;
 
-        mutable std::mutex tun_meta_mu_;
-        bool tun_ready_ = false;
-        std::string tun_device_name_;
-        std::vector<packet::TunCidr> tun_routes_;
-        std::vector<packet::TunCidr> tun_excludes_;
+        utility::atomic_shared_ptr<AppliedTun const> tun_;
 
     public:
-        explicit EndpointServices(std::string tag, std::string state_dir = {})
-            : tag_(std::move(tag)), state_dir_(std::move(state_dir)) {}
+        explicit EndpointServices(std::string tag, std::string state_dir = {}, bool ephemeral = false)
+            : tag_(std::move(tag)), state_dir_(std::move(state_dir)),
+              persistent_(!ephemeral && !state_dir_.empty()) {}
 
         EndpointServices(EndpointServices const&) = delete;
         auto operator=(EndpointServices const&) -> EndpointServices& = delete;
 
         [[nodiscard]] auto tag() const noexcept -> std::string_view { return tag_; }
         [[nodiscard]] auto state_dir() const noexcept -> std::string_view { return state_dir_; }
+        [[nodiscard]] auto owns_identity(std::string_view directory) const noexcept -> bool {
+            return persistent_ && directory == state_dir_;
+        }
         auto bind(std::shared_ptr<Binding> binding) -> void;
         [[nodiscard]] auto binding() -> std::shared_ptr<Binding>;
         [[nodiscard]] auto has_known_node_key(std::array<std::uint8_t,32> const& key) noexcept -> bool;
@@ -85,12 +100,12 @@ export namespace cli::tailscale_endpoint {
         auto mark_startup_failed(std::string reason) noexcept -> void;
         [[nodiscard]] auto wait_startup_ready() -> std::expected<void, std::string>;
 
-        auto set_system_tun_state(bool ready, std::string device_name, std::vector<packet::TunCidr> routes,
-                                  std::vector<packet::TunCidr> excludes) -> void;
-        [[nodiscard]] auto is_system_tun_ready() const noexcept -> bool;
-        [[nodiscard]] auto system_tun_device() const -> std::string;
-        [[nodiscard]] auto system_tun_routes_ip(platform::IpAddress const& ip) const noexcept -> bool;
-
+        auto set_system_tun_state(TunSnapshot state) noexcept -> void {
+            tun_.store(std::move(state), std::memory_order_release);
+        }
+        [[nodiscard]] auto system_tun_state() const noexcept -> TunSnapshot {
+            return tun_.load(std::memory_order_acquire);
+        }
     };
 
     class EndpointRegistry {
@@ -193,6 +208,7 @@ export namespace cli::tailscale_endpoint {
         };
 
         static auto instance() -> EndpointRegistry&;
+        [[nodiscard]] auto live_identity(std::string_view directory) const -> bool;
         [[nodiscard]] static auto metadata_epoch() noexcept -> std::uint64_t {
             return registry_epoch_detail::metadata_epoch_counter().load(std::memory_order_acquire);
         }
@@ -207,9 +223,9 @@ export namespace cli::tailscale_endpoint {
             std::lock_guard lock(mutex_);
             auto it = entries_.find(tag);
             if (it == entries_.end() || !it->second.services)
-                return std::unexpected("Tailscale endpoint '" + std::string(tag) + "' is not active");
+                return std::unexpected("Mesh endpoint '" + std::string(tag) + "' is not active");
             if (expected_generation != 0 && it->second.generation != expected_generation)
-                return std::unexpected("Tailscale endpoint '" + std::string(tag) + "' generation changed");
+                return std::unexpected("Mesh endpoint '" + std::string(tag) + "' generation changed");
             return std::forward<Fn>(fn)(it->second.generation, it->second.services);
         }
 

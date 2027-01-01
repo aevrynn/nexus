@@ -133,6 +133,7 @@ namespace provider {
             if (!validated) return fail("KDL validation failed: " + validated.error());
             if (validated->declares_libraries) return fail("workspace cannot install plugins");
             res.ok = true;
+            res.android_tailscale_endpoint = ctx.android_tailscale_endpoint;
             res.active_tag = it->id;
             res.warnings = std::move(ctx.warnings);
             res.diagnostics = std::move(ctx.diagnostics);
@@ -476,6 +477,7 @@ namespace provider {
         if (res.active_tag.empty() && !ctx.emitted_outbound_tags.empty()) res.active_tag = ctx.emitted_outbound_tags.front();
 
         res.ok = true;
+        res.android_tailscale_endpoint = ctx.android_tailscale_endpoint;
         res.emitted_outbound_tags = std::move(ctx.emitted_outbound_tags);
         res.omitted_group_ids = std::move(ctx.omitted_group_ids);
         res.quarantined_rule_ids = std::move(ctx.quarantined_rule_ids);

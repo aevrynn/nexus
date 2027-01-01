@@ -36,6 +36,7 @@ internal fun formatRestartReasonLocalized(reason: String): String {
         "listeners", "inbounds" -> if (isEn) "Inbound listeners" else "监听入站"
         "dns", "dns-listen", "dns-fakeip", "dns-root" -> if (isEn) "DNS engine" else "DNS 引擎"
         "tun" -> "TUN"
+        "mesh-identity", "tailscale-routes" -> if (isEn) "Mesh endpoint" else "Mesh 端点"
         "endpoints" -> if (isEn) "Endpoints" else "端点"
         "workers" -> if (isEn) "Workers" else "工作线程"
         "control", "control_api" -> if (isEn) "Control API" else "控制接口"

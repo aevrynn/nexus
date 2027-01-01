@@ -69,6 +69,12 @@ internal suspend fun WorkspaceCoordinator.reloadCurrentRunning(): ControlOperati
         if (!compose.ok) return@withLock ControlOperationResult(false, "invalid", detail = compose.errors.firstOrNull().orEmpty())
         reloadRollback = ReloadRollback(previous, oldKdl, safe, collectPreviousSecrets)
         collectPreviousSecrets = false
+        // VpnService.Builder routes are immutable once establish() has returned.
+        if (NexusVpnService.runningState.value && compose.needsTailscaleRoutes != NexusVpnService.hasTailscaleRoutes) {
+            return@withLock completeReload(
+                ControlOperationResult(false, "restart_required", restartRequired = true, restartReasons = listOf("tailscale-routes")),
+            )
+        }
         // Once the new KDL is published, finish this single IPC request even
         // when the initiating screen disappears. Do not retry a lost reply.
         withContext(NonCancellable) {

@@ -1,12 +1,12 @@
 module;
 #include "../../../../include/nexus/protocol_mesh.h"
-export module cli.tailscale_http;
+export module cli.mesh_http;
 import std;
 import http.connect;
 import http.header;
 import http2.client;
 
-namespace cli::tailscale_endpoint::http_client {
+namespace cli::mesh_endpoint::http_client {
     using Body=std::span<std::uint8_t const>;
     auto view(nx_http_text s) noexcept -> std::string_view {
         return s.size ? std::string_view(s.data,s.size) : std::string_view{};

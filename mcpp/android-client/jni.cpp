@@ -66,6 +66,19 @@ namespace {
 }
 
 extern "C" {
+    JNIEXPORT jboolean JNICALL Java_org_nexus_android_bridge_workspace_WorkspaceNative_hasTailscaleEndpoint(
+        JNIEnv* env, jobject, jbyteArray kdl) {
+        try {
+            return provider::has_userspace_tailscale_endpoint(bytes(env, kdl)) ? JNI_TRUE : JNI_FALSE;
+        } catch (...) {
+            if (!env->ExceptionCheck()) {
+                if (auto ex = env->FindClass("java/lang/IllegalStateException"))
+                    env->ThrowNew(ex, "Could not inspect the published VPN configuration");
+            }
+            return JNI_FALSE;
+        }
+    }
+
     JNIEXPORT jbyteArray JNICALL Java_org_nexus_android_bridge_workspace_WorkspaceNative_compose(
         JNIEnv* env, jobject, jbyteArray workspace, jbyteArray host, jbyteArray secrets,
         jbyteArray active, jobjectArray previous) {

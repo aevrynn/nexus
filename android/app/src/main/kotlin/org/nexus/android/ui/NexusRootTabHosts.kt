@@ -13,6 +13,7 @@ import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.ensureActive
+import org.nexus.android.bridge.ipc.EndpointStatusSnapshot
 import org.nexus.android.bridge.ipc.ActiveConnectionSnapshot
 import org.nexus.android.bridge.ipc.OutboundProbeResult
 import org.nexus.android.bridge.workspace.AndroidPerAppMode
@@ -27,6 +28,7 @@ internal fun ActiveExitSummary.sameProbeTarget(other: ActiveExitSummary): Boolea
  */
 @Composable
 internal fun OverviewTabHost(
+    onFetchEndpoints: (suspend () -> List<EndpointStatusSnapshot>)? = null,
     heroState: HeroConnectionState,
     running: Boolean,
     powerSave: Boolean,
@@ -106,7 +108,11 @@ internal fun OverviewTabHost(
             onOpenProxies()
         }
     }
+    val endpoints = rememberPendingLogins(
+        running, powerSave, workspaceState.document, telemetry, onFetchEndpoints,
+    )
     OverviewScreen(
+        pendingLogins = endpoints,
         heroState = heroState,
         powerSave = powerSave,
         uptimeMs = telemetry.uptimeMs,

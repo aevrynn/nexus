@@ -177,10 +177,9 @@ tun-host-dns = { implies = ["tun-inbound", "relay-runtime/host-dns"], defines = 
     "src/app/runtime/tun/tun_resolved.cppm", "src/app/runtime/tun/tun_resolved.cpp",
 ] }
 wireguard = ["crypto", "protocols/wireguard"]
-tailscale = ["crypto", "protocols/tailscale"]
-tailscale-control = ["tailscale", "tls", "http2", "protocols/tailscale-control"]
-tailscale-policy = ["protocols/tailscale-policy"]
-tailscale-map-projection = ["tailscale-control", "tailscale-policy", "protocols/tailscale-map-projection"]
+# The host feature works with external mesh ports. The bundled plugin
+# requires the WireGuard transport and can also be selected statically.
+tailscale = ["mesh-endpoint", "wireguard", "protocols/tailscale"]
 ip-port = { implies = ["relay-runtime/plugin-ip", "relay-runtime/mesh-outbound"], sources = [
     "src/app/runtime/endpoints/plugin_endpoint.cppm",
     "src/app/runtime/dns/vpn_dns_bridge.cpp", "!src/app/runtime/dns/vpn_dns_bridge_disabled.cpp",
@@ -191,26 +190,21 @@ endpoint-system-tun = { implies = ["ip-port"], sources = [
     "src/app/runtime/endpoints/endpoint_system_tun.cpp",
     "!src/app/runtime/endpoints/endpoint_system_tun_disabled.cppm",
 ] }
-tailscale-endpoint = { implies = ["ip-port", "wireguard", "tailscale-map-projection", "protocols/tailscale-wireguard-tun"], sources = [
-    "src/app/runtime/tailscale/tailscale_tun.cppm", "src/app/runtime/tailscale/tailscale_workers.cppm",
-    "src/app/runtime/tailscale/tailscale_channels.cppm", "src/app/runtime/tailscale/tailscale_http.cppm",
-    "src/app/runtime/tailscale/tailscale_device.cppm", "src/app/runtime/tailscale/tailscale_management.cppm",
-    "src/app/runtime/tailscale/tailscale_pkt_wait_linux.cppm",
-    "src/app/runtime/tailscale/tailscale_pkt_wait_linux.cpp",
-    "src/app/runtime/tailscale/tailscale_pkt_wait_posix.cppm",
-    "src/app/runtime/tailscale/tailscale_pkt_wait_posix.cpp",
-    "src/app/runtime/tailscale/tailscale_pkt_wait_windows.cppm",
-    "src/app/runtime/tailscale/tailscale_pkt_wait_windows.cpp", "src/app/runtime/tailscale/tailscale_registry.cppm",
-    "src/app/runtime/tailscale/tailscale_registry.cpp", "src/app/runtime/tailscale/tailscale_bootstrap.cppm",
-    "src/app/runtime/tailscale/tailscale_mesh_link.cppm", "src/app/runtime/tailscale/tailscale_relay_runner.cppm",
-    "src/app/runtime/tailscale/tailscale_prepare.cppm", "src/app/runtime/tailscale/tailscale_endpoint.cpp",
-    "src/app/runtime/tailscale/tailscale_identity.cppm", "src/app/runtime/tailscale/tailscale_identity_posix.cpp",
-    "src/app/runtime/tailscale/tailscale_identity_windows.cpp",
-    "!src/app/runtime/tailscale/tailscale_endpoint_disabled.cpp",
+mesh-endpoint = { implies = ["ip-port", "tls", "http2-client"], sources = [
+    "src/app/runtime/mesh/mesh_workers.cppm", "src/app/runtime/mesh/mesh_link.cppm",
+    "src/app/runtime/mesh/mesh_channels.cppm", "src/app/runtime/mesh/mesh_http.cppm",
+    "src/app/runtime/mesh/mesh_device.cppm", "src/app/runtime/mesh/mesh_management.cppm",
+    "src/app/runtime/mesh/mesh_pkt_wait_linux.cppm", "src/app/runtime/mesh/mesh_pkt_wait_linux.cpp",
+    "src/app/runtime/mesh/mesh_pkt_wait_other.cppm", "src/app/runtime/mesh/mesh_pkt_wait_other.cpp",
+    "src/app/runtime/mesh/mesh_registry.cppm", "src/app/runtime/mesh/mesh_registry.cpp",
+    "src/app/runtime/mesh/mesh_bootstrap.cppm", "src/app/runtime/mesh/mesh_relay_runner.cppm",
+    "src/app/runtime/mesh/mesh_prepare.cppm", "src/app/runtime/mesh/mesh_endpoint.cpp",
+    "src/app/runtime/mesh/mesh_identity.cppm", "src/app/runtime/mesh/mesh_identity_posix.cpp",
+    "src/app/runtime/mesh/mesh_identity_windows.cpp", "src/app/runtime/mesh/mesh_outbound.cpp",
+    "!src/app/runtime/mesh/mesh_endpoint_disabled.cpp", "!src/app/runtime/mesh/mesh_outbound_disabled.cpp",
 ] }
-tailscale-outbound = { implies = ["tailscale-endpoint", "endpoint-system-tun", "relay-runtime/mesh-outbound"], sources = [
-    "src/app/runtime/tailscale/tailscale_outbound.cpp",
-    "!src/app/runtime/tailscale/tailscale_outbound_disabled.cpp",
+mesh-system-tun = { implies = ["mesh-endpoint", "endpoint-system-tun"], sources = [
+    "src/app/runtime/mesh/mesh_tun.cppm", "src/app/runtime/mesh/mesh_system_link.cppm",
 ] }
 hysteria2-core = ["protocols/hysteria2-core"]
 quic-crypto = ["crypto", "net-core/quic-crypto"]
@@ -363,6 +357,9 @@ tun = { path = "src/net/tun", default-features = false, features = ["network"] }
 [target.'cfg(not(os = "linux"))'.feature-deps.masque-ip-server]
 tun = { path = "src/net/tun", default-features = false }
 
+[feature-deps.mesh-endpoint]
+tun = { path = "src/net/tun", default-features = false }
+
 [target.'cfg(os = "linux")'.feature-deps.endpoint-system-tun]
 tun = { path = "src/net/tun", default-features = false, features = ["network"] }
 
@@ -403,10 +400,10 @@ sources = [
     "src/app/runtime/tun/tun_cli_disabled.cppm",
     "src/app/runtime/listeners/udp_cli.cppm",
     "src/app/runtime/endpoints/endpoint_system_tun_disabled.cppm",
-    "src/app/runtime/tailscale/tailscale_endpoint.cppm",
-    "src/app/runtime/tailscale/tailscale_endpoint_disabled.cpp",
-    "src/app/runtime/tailscale/tailscale_outbound.cppm",
-    "src/app/runtime/tailscale/tailscale_outbound_disabled.cpp",
+    "src/app/runtime/mesh/mesh_endpoint.cppm",
+    "src/app/runtime/mesh/mesh_endpoint_disabled.cpp",
+    "src/app/runtime/mesh/mesh_outbound.cppm",
+    "src/app/runtime/mesh/mesh_outbound_disabled.cpp",
     "src/app/runtime/services/proxy_ntp_disabled.cppm", "src/app/runtime/services/proxy_services.cppm",
     "src/app/runtime/services/proxy_services.cpp", "src/app/runtime/services/proxy_services_disabled.cpp",
     "src/app/runtime/services/cert_reloader_disabled.cppm",
@@ -441,9 +438,7 @@ sources = [
     "src/app/runtime/control/local_control_posix.cppm", "src/app/runtime/control/control_posix_common.cpp",
     "src/app/runtime/control/proxy_control_wake_posix.cppm", "src/app/runtime/control/proxy_control_wake_posix.cpp",
     "!src/app/control_api/http_socket_windows.cpp",
-    "!src/app/runtime/tailscale/tailscale_identity_windows.cpp",
-    "!src/app/runtime/tailscale/tailscale_pkt_wait_windows.cppm",
-    "!src/app/runtime/tailscale/tailscale_pkt_wait_windows.cpp",
+    "!src/app/runtime/mesh/mesh_identity_windows.cpp",
     "!src/app/runtime/tun/tun_event_wait_windows.cppm", "!src/app/runtime/tun/tun_event_wait_windows.cpp",
     "!src/app/runtime/services/svc_bridge_windows.cpp",
 ]
@@ -456,8 +451,8 @@ sources = [
     "!src/app/runtime/tun/tun_device_runtime_darwin.cppm", "!src/app/runtime/tun/tun_device_runtime_windows.cppm",
     "!src/app/runtime/tun/tun_device_runtime_other.cppm", "!src/app/runtime/tun/tun_strict_network_stub.cppm",
     "!src/app/runtime/tun/tun_event_wait_other.cpp", "!src/app/runtime/tun/tun_env_fd_other.cpp",
-    "!src/app/runtime/tailscale/tailscale_pkt_wait_posix.cppm",
-    "!src/app/runtime/tailscale/tailscale_pkt_wait_posix.cpp",
+    "!src/app/runtime/mesh/mesh_pkt_wait_other.cppm",
+    "!src/app/runtime/mesh/mesh_pkt_wait_other.cpp",
     "!src/app/runtime/services/svc_bridge_posix.cpp",
     "!src/app/runtime/dns/dns_mdns_if_darwin.cpp", "!src/app/runtime/dns/dns_mdns_if_other.cpp",
 ]
@@ -477,8 +472,8 @@ sources = [
     "!src/app/runtime/tun/tun_strict_network_linux.cpp", "!src/app/runtime/tun/tun_recovery_linux.cpp",
     "!src/app/runtime/tun/tun_resolved*", "!src/app/runtime/tun/tun_event_wait_linux.cpp",
     "!src/app/runtime/tun/tun_env_fd_linux.cpp",
-    "!src/app/runtime/tailscale/tailscale_pkt_wait_linux.cppm",
-    "!src/app/runtime/tailscale/tailscale_pkt_wait_linux.cpp",
+    "!src/app/runtime/mesh/mesh_pkt_wait_linux.cppm",
+    "!src/app/runtime/mesh/mesh_pkt_wait_linux.cpp",
     "!src/app/runtime/services/svc_bridge_linux.cpp",
 ]
 
@@ -512,9 +507,7 @@ sources = [
     "src/app/runtime/control/proxy_control_wake_windows.cpp",
     "!src/app/control_api/http_socket_posix.cpp",
     "!src/app/runtime/tun/tun_device_runtime_darwin.cppm", "!src/app/runtime/tun/tun_device_runtime_other.cppm",
-    "!src/app/runtime/tailscale/tailscale_identity_posix.cpp",
-    "!src/app/runtime/tailscale/tailscale_pkt_wait_posix.cppm",
-    "!src/app/runtime/tailscale/tailscale_pkt_wait_posix.cpp",
+    "!src/app/runtime/mesh/mesh_identity_posix.cpp",
     "!src/app/runtime/tun/tun_event_wait_posix.cppm", "!src/app/runtime/tun/tun_event_wait_posix.cpp",
     "!src/app/runtime/tun/tun_event_wait_other.cpp",
     "!src/app/runtime/services/svc_bridge_posix_core.cppm", "!src/app/runtime/services/svc_bridge_posix.cpp",

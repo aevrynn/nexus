@@ -19,7 +19,7 @@ nexus-pgo-plugin = { path = "../pgo-plugin", host-module = true }
 default = { path = "../../3rdparty/mcpp-index" }
 
 [dependencies]
-nexus = { path = "../..", default-features = false, features = ["profile-sidecar", "openvpn", "openconnect", "runtime-only", "android-sidecar", "protocol-modules"] }
+nexus = { path = "../..", default-features = false, features = ["profile-sidecar", "tailscale", "openvpn", "openconnect", "runtime-only", "android-sidecar", "protocol-modules"] }
 
 [build]
 lock_wait = "5m"

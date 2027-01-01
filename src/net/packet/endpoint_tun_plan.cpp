@@ -53,7 +53,8 @@ namespace packet {
             return (fam == 4 && has_v4) || (fam == 6 && has_v6);
         };
         containers::FlatHashSet<TunCidr, TunCidrHash> seen_exc, seen_rt;
-        seen_exc.reserve(cfg.exclude_routes.size() + 7);
+        seen_exc.reserve(cfg.exclude_routes.size() + cfg.optional_exclude_routes.size() +
+                         cfg.lan_bypass_routes.size() + (cfg.exclude_private ? 7 : 0));
         auto push_exc = [&](TunCidr const& c) {
             if (seen_exc.insert(c).second) plan.excludes.push_back(c);
         };
@@ -73,13 +74,11 @@ namespace packet {
                 if (family_enabled(exc.family)) push_exc(exc);
         }
 
-        TunPrefixIndex const hard_exc_index(plan.excludes);
-        containers::FlatHashSet<TunCidr, TunCidrHash> seen_opt;
         auto push_opt = [&](std::string_view raw, std::string_view err_prefix) -> std::expected<void, std::string> {
             auto parsed = parse_endpoint_address_cidr(raw);
             if (!parsed) return std::unexpected(std::string(err_prefix) + std::string(raw));
             auto masked = mask_tun_cidr(*parsed);
-            if (family_enabled(masked.family) && !seen_exc.contains(masked) && seen_opt.insert(masked).second)
+            if (family_enabled(masked.family) && seen_exc.insert(masked).second)
                 plan.optional_excludes.push_back(masked);
             return {};
         };
@@ -88,16 +87,13 @@ namespace packet {
         for (auto const& raw : cfg.lan_bypass_routes)
             if (auto r = push_opt(raw, "invalid endpoint LAN bypass route CIDR: "); !r) return std::unexpected(r.error());
 
-        std::vector<TunCidr> combined_exc = plan.excludes;
-        combined_exc.insert(combined_exc.end(), plan.optional_excludes.begin(), plan.optional_excludes.end());
-        TunPrefixIndex const all_exc_index(combined_exc);
+        if (cfg.include_routes.empty() && !cfg.auto_route) return plan;
+        // Hard exclusions cover narrower routes. Optional ones only suppress
+        // an exact inclusion. Auto capture emits /1s and excludes cannot be
+        // /0, so an optional bypass covering one of those is an exact match.
+        TunPrefixIndex const hard_exc_index(plan.excludes);
         auto emit_include = [&](TunCidr const& candidate) {
-            if (!hard_exc_index.covers(candidate) && !seen_exc.contains(candidate) &&
-                !seen_opt.contains(candidate) && seen_rt.insert(candidate).second)
-                plan.routes.push_back(candidate);
-        };
-        auto emit_auto = [&](TunCidr const& candidate) {
-            if (!all_exc_index.covers(candidate) && seen_rt.insert(candidate).second)
+            if (!hard_exc_index.covers(candidate) && !seen_exc.contains(candidate) && seen_rt.insert(candidate).second)
                 plan.routes.push_back(candidate);
         };
         for (auto const& raw : cfg.include_routes) {
@@ -113,42 +109,55 @@ namespace packet {
         }
         if (cfg.auto_route) {
             if (has_v4) {
-                emit_auto(TunCidr{4, {0}, 1});
-                emit_auto(TunCidr{4, {0x80}, 1});
+                emit_include(TunCidr{4, {0}, 1});
+                emit_include(TunCidr{4, {0x80}, 1});
             }
             if (has_v6) {
-                emit_auto(TunCidr{6, {0}, 1});
-                emit_auto(TunCidr{6, {0x80}, 1});
+                emit_include(TunCidr{6, {0}, 1});
+                emit_include(TunCidr{6, {0x80}, 1});
             }
         }
         return plan;
     }
 
-    auto EndpointSystemTunDevice::open(EndpointTunConfig const& cfg, bool* cleanup_drained_out)
+    auto EndpointSystemTunDevice::open(EndpointTunConfig cfg, bool* cleanup_drained_out, TunRoutePlan* applied_plan)
         -> std::expected<EndpointTunPort, std::string> {
         if (cleanup_drained_out) *cleanup_drained_out = true;
-        if (auto* fn = g_test_port_factory.load(std::memory_order_acquire)) return fn(cfg);
+        auto* factory = g_test_port_factory.load(std::memory_order_acquire);
+        if (factory && !applied_plan) return factory(cfg);
         auto plan = build_endpoint_tun_route_plan(cfg);
         if (!plan) return std::unexpected(plan.error());
-        auto backend = endpoint_tun_detail::open_platform_backend(cfg, *plan, cleanup_drained_out);
+        if (factory) {
+            auto port = factory(cfg);
+            if (port) *applied_plan = std::move(*plan);
+            return port;
+        }
+        // Allocate the owner and transfer configuration before installing any
+        // routes. Once the backend commits, only non-throwing moves remain.
+        auto port = std::unique_ptr<EndpointSystemTunDevice>(new EndpointSystemTunDevice(std::move(cfg)));
+        auto backend = endpoint_tun_detail::open_platform_backend(port->config_, *plan, cleanup_drained_out);
         if (!backend) return std::unexpected(backend.error());
-        auto port = std::unique_ptr<EndpointSystemTunDevice>(
-            new EndpointSystemTunDevice(std::move(*backend), cfg));
+        port->backend_ = std::move(*backend);
+        if (applied_plan) *applied_plan = std::move(*plan);
         return EndpointTunPort(std::move(port));
     }
 
-    auto EndpointSystemTunDevice::reconfigure(EndpointTunConfig const& cfg)
+    auto EndpointSystemTunDevice::reconfigure(EndpointTunConfig cfg, TunRoutePlan* applied_plan)
         -> std::expected<void, std::string> {
         if (!backend_ || !backend_->healthy()) return std::unexpected("endpoint TUN device is closed or unhealthy");
-        if (config_valid_ && cfg == config_ && !backend_->needs_reconfigure_when_unchanged()) return {};
+        bool const refresh = !config_valid_ || backend_->needs_reconfigure_when_unchanged() || cfg != config_;
+        if (!refresh && !applied_plan) return {};
         auto plan = build_endpoint_tun_route_plan(cfg);
         if (!plan) return std::unexpected(plan.error());
-        if (auto ok = backend_->reconfigure(cfg, *plan); !ok) {
-            config_valid_ = false;
-            return std::unexpected(ok.error());
+        if (refresh) {
+            if (auto ok = backend_->reconfigure(cfg, *plan); !ok) {
+                config_valid_ = false;
+                return std::unexpected(ok.error());
+            }
+            config_ = std::move(cfg);
+            config_valid_ = true;
         }
-        config_ = cfg;
-        config_valid_ = true;
+        if (applied_plan) *applied_plan = std::move(*plan);
         return {};
     }
 

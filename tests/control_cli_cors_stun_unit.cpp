@@ -361,8 +361,8 @@ namespace {
         snell.config.plugin.emplace(config::PluginSpec{
             .library = "builtin:snell", .structured_options = std::move(*options)});
         cfg.physical_index.emplace(snell.name, 2);
-        config::TailscaleEndpoint ts{}; ts.hostname = "corp-host"; ts.l3.interface_name = "ts0";
-        cfg.endpoints.push_back(config::NamedEndpoint{"corp-net", config::EndpointKind::tailscale, ts});
+        config::MeshEndpoint ts{}; ts.hostname = "corp-host"; ts.l3.interface_name = "ts0";
+        cfg.endpoints.push_back(config::NamedEndpoint{"corp-net", config::EndpointKind::mesh, ts});
         config::IpListenerEndpoint ov{};
         ov.application.library = "builtin:openvpn";
         ov.listen_port = 1194;

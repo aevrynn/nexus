@@ -222,13 +222,14 @@ namespace config {
                     exit.exit_parent = key->endpoint;
                     exit.exit_node = std::move(key->parameter);
                 } else {
-                    auto ts = std::get_if<TailscaleEndpoint>(&base);
-                    if (!ts) return error("exit-node requires a Tailscale or plugin endpoint");
-                    ts->exit_nodes.push_back(key->parameter);
-                    auto& exit = view.config.emplace<TailscaleEndpoint>();
+                    auto mesh = std::get_if<MeshEndpoint>(&base);
+                    if (!mesh) return error("exit-node requires a mesh or plugin endpoint");
+                    mesh->exit_nodes.push_back(key->parameter);
+                    auto& exit = view.config.emplace<MeshEndpoint>();
                     exit.l3.tag = *name;
-                    exit.l3.mtu = ts->l3.mtu;
-                    exit.exit_node_allow_lan_access = ts->exit_node_allow_lan_access;
+                    exit.l3.mtu = mesh->l3.mtu;
+                    exit.spec.library = mesh->spec.library;
+                    exit.exit_node_allow_lan_access = mesh->exit_node_allow_lan_access;
                     exit.exit_parent = key->endpoint;
                     exit.exit_node = std::move(key->parameter);
                 }

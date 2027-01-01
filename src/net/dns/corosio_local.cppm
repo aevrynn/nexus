@@ -113,15 +113,17 @@ export namespace dns::detail {
         bool canceled_=false;
         template<bool Full>
         auto resolve_impl(dns_io::endpoint endpoint,bool tcp,AddressStrategy strategy,std::string name,
-                          std::chrono::steady_clock::time_point deadline)
+                          std::chrono::steady_clock::time_point deadline,ProtectedQuery const* transport)
             -> dns_capy::task<std::expected<AddressResult<Full>,ResolveError>>;
     public:
         explicit DirectLocalLookup(dns_io::io_context& context,std::optional<ClientSubnet> subnet={},
             platform::SocketBinding binding={})
             : context_(context),subnet_(subnet),binding_(std::move(binding)) {}
         auto cancel() noexcept -> void { canceled_=true; for (auto& slot:active_) if (slot) slot->cancel(); }
+        // A platform resolver owns its transport and does not dial an upstream
+        // socket here. Borrow it only through completion of this lookup.
         auto resolve(dns_io::endpoint endpoint,bool tcp,AddressStrategy strategy,std::string const& name,
-                     std::chrono::steady_clock::time_point deadline)
+                     std::chrono::steady_clock::time_point deadline,ProtectedQuery const* transport=nullptr)
             -> dns_capy::task<std::expected<std::vector<Address>,ResolveError>>;
         auto resolve_answer(dns_io::endpoint endpoint,bool tcp,AddressStrategy strategy,std::string const& name,
                             std::chrono::steady_clock::time_point deadline)

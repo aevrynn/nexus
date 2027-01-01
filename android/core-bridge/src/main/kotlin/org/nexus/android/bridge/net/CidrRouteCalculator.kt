@@ -69,7 +69,17 @@ object CidrRouteCalculator {
         "ff00::/8",
     ).map(CidrPrefix::parse)
 
+    internal val tailscaleIpv4 = CidrPrefix.parse("100.64.0.0/10")
+    internal val tailscaleIpv6 = CidrPrefix.parse("fd7a:115c:a1e0::/48")
+
     private data class Range(val start: BigInteger, val end: BigInteger)
+
+    internal fun subtract(base: CidrPrefix, excludes: List<CidrPrefix>): List<CidrPrefix> {
+        val matching = excludes.filter { it.isIpv6 == base.isIpv6 }
+        if (matching.isEmpty()) return listOf(base)
+        return subtractRanges(listOf(toRange(base)), matching.map(::toRange))
+            .flatMap { rangeToCidrs(it.start, it.end, base.bitWidth) }
+    }
 
     fun computeAllowedRoutes(
         ipv6: Boolean,

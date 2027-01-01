@@ -25,6 +25,20 @@ namespace provider::ws_detail {
             });
         }
 
+        // Only adjust the unmodified Android LAN preset. A user's direct rules
+        // and the rest of fc00::/7 must keep their original order and meaning.
+        auto default_android_lan(WorkspaceRoutingScheme const& scheme, WorkspaceRoutingRule const& rule) -> bool {
+            constexpr std::array<std::string_view, 6> ips{
+                "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "::1/128", "fc00::/7"};
+            return scheme.id == "rs_default" && scheme.source_subscription_id.empty() &&
+                rule.id == "private-lan" && rule.locked && rule.scope == "both" && rule.target == "direct" &&
+                !rule.invert && !rule.tls_fragment && rule.domains.empty() && rule.rule_sets.empty() &&
+                rule.source_ips.empty() && rule.ports.empty() && rule.source_ports.empty() &&
+                rule.networks.empty() && rule.protocols.empty() && rule.android_packages.empty() &&
+                rule.desktop_process.empty() && rule.or_branches.empty() && rule.predicate_groups.empty() &&
+                std::ranges::equal(rule.ips, ips);
+        }
+
         auto format_ip_atom(std::string_view raw_ip, std::string_view cidr_kw, std::string_view priv_kw)
             -> std::optional<std::string> {
             auto t = lower_ascii(trim(raw_ip));
@@ -323,6 +337,8 @@ namespace provider::ws_detail {
             } else {
                 emit_conj(built.groups, r.invert, "      ", false);
             }
+            if (ctx.android_tailscale_endpoint && default_android_lan(scheme, r))
+                rules_os << "      not { ip-cidr \"fd7a:115c:a1e0::/48\" }\n";
             rules_os << "    }\n";
         }
         if (def_block) rules_os << "    - action=\"reject\"\n";

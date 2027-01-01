@@ -284,8 +284,7 @@ export namespace cli::tun_enabled {
             -> std::expected<std::string, std::string>;
         [[nodiscard]] auto healthy() const noexcept -> bool;
         auto request_memory_reclaim(std::uint8_t level) noexcept -> void;
-        auto request_network_change(std::shared_ptr<platform::network::Snapshot const> const& previous,
-            std::shared_ptr<platform::network::Snapshot const> const& current) noexcept -> void;
+        auto request_network_change(platform::network::Change const& change) noexcept -> void;
         [[nodiscard]] auto queue_outbound_probe(std::shared_ptr<relay::OutboundProbe>) -> bool;
         [[nodiscard]] auto failure() const -> std::optional<std::string>;
         [[nodiscard]] auto update_route_sets(config::TunInbound const& next_tun) -> std::expected<void, std::string>;

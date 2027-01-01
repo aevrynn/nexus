@@ -23,8 +23,12 @@ data class EndpointStatusSnapshot(
     val state: String = "unknown",
     val detail: String = "",
     val addresses: List<String> = emptyList(),
+    val needsLogin: Boolean = false,
+    val authUrl: String = "",
 ) {
     val label: String get() = displayName.ifBlank { name }
+    override fun toString(): String =
+        "EndpointStatusSnapshot(name=$name, kind=$kind, state=$state, needsLogin=$needsLogin)"
 }
 
 data class OutboundGroupSnapshot(
@@ -263,6 +267,8 @@ object OutboundJsonParser {
                         state = obj.optString("state", "unknown"),
                         detail = obj.optString("detail").ifEmpty { obj.optString("last_error") },
                         addresses = addrs,
+                        needsLogin = obj.optBoolean("needs_login") || obj.optString("state") == "needs_login",
+                        authUrl = obj.optString("auth_url", ""),
                     ),
                 )
             }

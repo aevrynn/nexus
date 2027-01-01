@@ -45,7 +45,7 @@
 | `local` | 可选属性 `bridge-socket="<abs-path>"`（`< 104` B，用于 Android `AndroidDnsBridge` 异步桥接）；无子节点。 | 基础图 |
 | `hosts` | 可选属性 `file="<abs-path>"`；可选子节点 `entry host="<pattern>" [ip="<ip1,ip2,...>"] [cname="<host>"]`（`ip`/`cname` 至少设其一，`host` 支持 `*.` 与 `.` 前缀）。`file` 与 `entry` 至少设其一。 | 基础图 |
 | `dhcp` / `mdns` | 可选属性 `interface="<ifname>"`（`1..63` B）；无子节点。 | `dns-dhcp` / `dns-mdns` |
-| `tailscale` / `openvpn` / `openconnect` | 仅使用属性。必填 `endpoint="<ep-tag>"`，分别匹配 `tailscale`、`openvpn-client`、`openconnect` 端点。可选 `accept-default-resolvers=#bool` 和 `accept-search-domain=#bool`，均默认 `#false`。 | `tailscale-*` / `openvpn` / `openconnect` |
+| `tailscale` / `openvpn` / `openconnect` | 仅使用属性。必填 `endpoint="<ep-tag>"`，分别匹配 [Mesh 父端点](../reference/protocol-plugins.md#mesh-端点)（含 `tailscale`）、`openvpn-client`、`openconnect` 端点。可选 `accept-default-resolvers=#bool` 和 `accept-search-domain=#bool`，均默认 `#false`。 | `mesh-endpoint` / `openvpn` / `openconnect` |
 | `udp` / `tcp` | 必填 `host="<ip\|domain>"`；可选 `port`（默认 `53`）、`domain-resolver`（`host` 为域名时必填、为数值 IP 时禁止，须无环）、`bind-interface` 与 `detour`（二者互斥；`udp` 经 `detour` 须数据报能力目标）。 | 基础图 |
 | `tls` / `quic` | 同 `udp`/`tcp`（默认端口 `853`），另**必填 `server-name="<host>"`**，可选 `ca-file="<abs>"`；`quic` 专属 `early-data=#bool`（默认 `#false`），经 `detour` 须数据报能力目标。 | `dns-tls` / `dns-quic` |
 | `https` / `https3` | 同 `tls`（默认端口 `443`），另可选 `path="<1..2048B>"`（默认 `"/dns-query"`）；`https3` 经 `detour` 须数据报能力目标。 | `dns-https` / `dns-https3` |

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -16,6 +17,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import org.nexus.android.bridge.workspace.NodeConfig
 import org.nexus.android.ui.theme.NexusTheme
@@ -92,9 +95,11 @@ internal fun EndpointProtocolFields(
 
         "tailscale" -> {
             OutlinedTextField(
-                node.extra.tsAuthKey,
-                { onChange(node.copy(extra = node.extra.copy(tsAuthKey = it))) },
-                label = { Text("Auth Key (tskey-auth-...)") },
+                node.extra.tsAuthKey.ifEmpty { node.password },
+                { onChange(node.copy(password = "", extra = node.extra.copy(tsAuthKey = it))) },
+                label = { Text(nxT("授权密钥（可选）", "Auth key (optional)")) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                visualTransformation = PasswordVisualTransformation(),
                 shape = RoundedCornerShape(8.dp),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
@@ -102,8 +107,9 @@ internal fun EndpointProtocolFields(
             OutlinedTextField(
                 node.extra.tsControlUrl,
                 { onChange(node.copy(extra = node.extra.copy(tsControlUrl = it))) },
-                label = { Text("Control URL") },
+                label = { Text(nxT("控制服务器地址", "Control URL")) },
                 placeholder = { Text("https://controlplane.tailscale.com") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 shape = RoundedCornerShape(8.dp),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
@@ -353,7 +359,7 @@ internal fun EndpointProtocolFields(
 
     val isL3 = NodeConfig.isL3EndpointProtocol(proto) || (proto == "masque" && node.extra.masqueMode == "connect-ip")
     val isMasqueIp = proto == "masque-client" || (proto == "masque" && node.extra.masqueMode == "connect-ip")
-    if (isL3) {
+    if (isL3 && proto != "tailscale") {
         Surface(shape = RoundedCornerShape(8.dp), color = ext.wellSurface, modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(nxT("端点选项", "Endpoint options"), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)

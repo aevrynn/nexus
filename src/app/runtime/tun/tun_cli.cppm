@@ -48,8 +48,7 @@ export namespace cli::tun_enabled {
         [[nodiscard]] auto endpoint_healthy(std::size_t idx) const noexcept -> bool;
         [[nodiscard]] auto endpoint_device_name(std::size_t idx) const -> std::string;
         auto request_memory_reclaim(std::uint8_t level) noexcept -> void;
-        auto request_network_change(std::shared_ptr<platform::network::Snapshot const> const& previous,
-            std::shared_ptr<platform::network::Snapshot const> const& current) noexcept -> void;
+        auto request_network_change(platform::network::Change const& change) noexcept -> void;
         [[nodiscard]] auto queue_outbound_probe(std::size_t,std::shared_ptr<relay::OutboundProbe>) -> bool;
         auto healthy() const noexcept -> bool;
         auto owns_dns_listener() const noexcept -> bool {

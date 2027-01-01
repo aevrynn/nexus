@@ -17,7 +17,7 @@ import cli.masque_ip_server;
 import cli.outbounds;
 import cli.proxy_control_operations;
 import cli.proxy_services;
-import cli.tailscale_outbound;
+import cli.mesh_outbound;
 import cli.tun_enabled;
 import quic.transport_options;
 #include "masque_edge_case_tests.hpp"

@@ -420,6 +420,7 @@ export namespace provider {
         std::vector<std::string> errors;
         std::vector<std::string> secret_files;
         std::string kdl;
+        bool android_tailscale_endpoint = false;
     };
 
     struct WorkspaceRefreshOptions {

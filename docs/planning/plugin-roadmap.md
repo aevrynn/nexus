@@ -4,6 +4,8 @@
 
 ## 体积对照
 
+下表和单协议安装量记录共享签名服务及 Mesh 驱动整合前的基线。
+
 2026-12-31 至 2027-01-01 在同一台 Linux x86_64 主机复现 `4bd99729e46d5d9fd7ea975475d236bb8897eae9`。使用 Clang 23.1.6、glibc、`-O3`、Full LTO、io_uring 和 epoll，无 PGO。按去符号的 `--split-tools` 产物计字节。服务合计不含 `nxc` 和 GUI。
 
 | 阶段 | nxd | nxd 的 .text | 17 个库 | 服务合计 | nxc | 库导入宿主符号次数 |
@@ -104,7 +106,7 @@
 | `vless` | 305,808 | 无 | 17,916,832 |
 | `wireguard` | 432,208 | 无 | 18,043,232 |
 
-SSH 单库最大，独立链接了声明的 BoringSSL 密钥解析与签名依赖。Tailscale 加 WireGuard 的库合计 1,072,136 字节。整库大小仅用于确定排查次序。
+该批次 SSH 单库最大，当时还单独链接了 BoringSSL 密钥解析与签名实现。Tailscale 加 WireGuard 的库合计 1,072,136 字节。整库大小仅用于确定排查次序。
 
 ### 验证范围
 
@@ -150,6 +152,12 @@ Swift 6.4.4 在 Linux 容器内完成 iOS 和 macOS 目标的语法分析、桥�
 
 完整解析次数用保留符号的重链产物在 `read_kdl_document` 入口计数。分配跟踪覆盖 glibc 的 `malloc`、`calloc`、`realloc`、`aligned_alloc`，按成功请求的大小记账，不包含分配器内部开销。峰值 RSS 来自另起的未插桩进程，取三次 `wait4` 结果的中位数。这批数据只反映指定配置的预检成本，不能推算流量吞吐或所有配置的内存变化。
 
+## 2027-01-01 宿主复用
+
+- [签名服务](../../src/protocols/plugin_signing.cppm)按特性编入提供动态协议或 SSH 的宿主。SSH 取消私有 libcrypto 链接，AES-GCM 复用上下文并原地处理报文。ChaCha20 的包头、正文和认证操作增加了跨表调用。每个执行器预留 256 字节按批获取填充随机数，减少逐包取随机数的次数。体积对照要同时计入宿主增加的签名代码和插件减少的链接输入。
+- [Mesh 宿主](../../src/app/runtime/mesh/)和 IP 驱动共享地址、租约检查、用户态三层链路与系统 TUN 配置。Linux 可启用系统设备，Android 只启用用户态链路。身份文件锁、控制通道、DNS、证书和出口视图保留在 Mesh 层。协议状态由 [Tailscale 插件](../../plugins/vpn/tailscale/)维护。
+- 控制面的 [SSMAPI 适配器](../../src/app/control_api/ssmapi_bridge.cppm)把 HTTP 操作和缓存映射到宿主的动态监听用户目录。TCP、UDP 与重载的新监听器共享目录。
+
 ## 设计优化与维护计划
 
 | 范围 | 已落实 | 后续核对 |
@@ -157,5 +165,5 @@ Swift 6.4.4 在 Linux 容器内完成 iOS 和 macOS 目标的语法分析、桥�
 | 统计与连接阶段 | [复用子流](../../src/relay/mux/mux_inbound.cppm)继承入口标签。[公共拨号](../../src/net/tls/io/connector.cppm)在解析、套接字、握手、协议和数据报操作处更新阶段 | SMUX、H2Mux 的身份、配额和统计一致。单次超时不取消其他查询。日志、控制面和指标中的超时阶段一致 |
 | 角色准备与生命周期 | [配置预检](../../src/app/runtime/validate_config.cppm)与实际装配共用 [QUIC](../../src/relay/quic/quic_application_profile.cppm) 和 [HTTP/3](../../src/relay/http3_datagrams/binding.cppm) 的角色绑定。候选持有自己的配置和监听资源 | 预检不监听、不拨号。中途失败要释放完整候选并保留旧代连接。保持按监听器隔离认证和重放状态，覆盖凭据原路径替换、删除和恢复 |
 | 目录、清单与边界 | [源码清单](../../plugins/plugins.list)、[平台文件](../../packaging/protocol-modules.list)、[静态注册](../../src/protocols/module_adapters.inc)和[运行目录](../../src/app/runtime/protocol_catalog.inc)由同一声明生成 | 新插件要能独立使用 SDK。检查短表、错误角色、同库多协议、依赖环、平台特性裁剪与直连零映射。新增公共能力前核对现有角色表、消费者、所有权与取消时机 |
-| 体积与性能 | 主程序、工具、单协议及全套库分别记账。传输复用以相同所有权和错误恢复语义为前提 | 保留热路径的同步完成和批量发送。继续跟踪 `nxc` 独立安装时的订阅、ACME、工作区和具名出站依赖，及 SSH 独立链接的密钥处理成本。工具链或功能集变化时重建可比基线 |
+| 体积与性能 | 主程序、工具、单协议及全套库分别记账。传输复用以相同所有权和错误恢复语义为前提 | 保留热路径的同步完成和批量发送。继续跟踪 `nxc` 独立安装时的订阅、ACME、工作区和具名出站依赖，并比较启用共享签名服务前后的主程序、SSH 和两者合计体积。工具链或功能集变化时重建可比基线 |
 | 上游与平台 | 本轮[源码对照](upstream-parity-watch.md)记录了版本、迁移说明和互通边界 | 新一轮先固定 sing-box `testing` 分支头和对端摘要，再检查配置变更、弃用项和真实互通。单独跟踪 Windows 原生加载、Apple 扩展和 Android 真机生命周期 |

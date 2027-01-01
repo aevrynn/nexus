@@ -65,7 +65,7 @@ export namespace cli::run_detail {
         Dns& dns;
         auto operator()(std::shared_ptr<platform::network::Snapshot const> const& previous,
                         std::shared_ptr<platform::network::Snapshot const> const& current) const -> void {
-            notify(previous, current);
+            notify(platform::network::Change{previous, current});
             dns.reset_network();
         }
         auto retire_idle_detours(std::span<std::size_t const> affected) const -> void {
@@ -76,17 +76,16 @@ export namespace cli::run_detail {
     // Keep the live handles by reference. A reload can replace any of the listener generations.
     inline auto make_network_notifier(auto& listeners, auto const& retired_tcp, auto const& endpoint,
                                       auto& tun, auto& dns, auto& system_endpoints, auto& services) {
-        using Snapshot = std::shared_ptr<platform::network::Snapshot const>;
-        return NetworkNotifier{[&](Snapshot const& previous, Snapshot const& current) {
+        return NetworkNotifier{[&](platform::network::Change const& change) {
             auto notify = [&](auto& active) {
                 for (auto& listener : active)
-                    if (listener.server) listener.server->request_network_change(previous, current);
+                    if (listener.server) listener.server->request_network_change(change);
             };
             notify(listeners);
             for (auto const& generation : retired_tcp) if (generation) notify(generation->listeners);
-            if (endpoint) endpoint->request_network_change(previous, current);
-            tun.request_network_change(previous, current);
-            system_endpoints.request_network_change(previous, current);
+            if (endpoint) endpoint->request_network_change(change);
+            tun.request_network_change(change);
+            system_endpoints.request_network_change(change);
             services.network_changed();
         }, dns};
     }

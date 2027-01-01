@@ -49,7 +49,9 @@ export namespace packet {
         ::add_convention<TunWritePacket, std::expected<void, std::error_code>(std::span<std::uint8_t const>)>
         ::add_convention<TunWaitReadable, EndpointTunWaitResult(std::chrono::milliseconds)>
         ::add_convention<TunWake, void() noexcept>
-        ::add_convention<TunReconfigure, std::expected<void, std::string>(EndpointTunConfig const&)>
+        ::add_convention<TunReconfigure,
+            std::expected<void, std::string>(EndpointTunConfig const&),
+            std::expected<void, std::string>(EndpointTunConfig&&, TunRoutePlan*)>
         ::add_convention<TunNativeFd, int() const noexcept>
         ::add_convention<TunDeviceName, std::string_view() const noexcept>
         ::add_convention<TunAppliedConfig, EndpointTunConfig const&() const noexcept>
@@ -91,15 +93,17 @@ export namespace packet {
         EndpointTunConfig config_;
         bool config_valid_ = true;
 
-        EndpointSystemTunDevice(Backend backend, EndpointTunConfig cfg) noexcept
-            : backend_(std::move(backend)), config_(std::move(cfg)) {}
+        explicit EndpointSystemTunDevice(EndpointTunConfig cfg) noexcept : config_(std::move(cfg)) {}
 
     public:
         ~EndpointSystemTunDevice() { close(); }
         EndpointSystemTunDevice(EndpointSystemTunDevice const&) = delete;
         auto operator=(EndpointSystemTunDevice const&) -> EndpointSystemTunDevice& = delete;
 
-        [[nodiscard]] static auto open(EndpointTunConfig const& cfg, bool* cleanup_drained_out = nullptr)
+        // A caller tracking its own route snapshot can take the validated
+        // plan on success. Actual bypass routes still come from active_excludes.
+        [[nodiscard]] static auto open(EndpointTunConfig cfg, bool* cleanup_drained_out = nullptr,
+                                       TunRoutePlan* applied_plan = nullptr)
             -> std::expected<EndpointTunPort, std::string>;
 
         [[nodiscard]] auto read_packet(std::span<std::uint8_t> out)
@@ -116,7 +120,8 @@ export namespace packet {
             return backend_ ? backend_->wait_readable(timeout) : EndpointTunWaitResult::error;
         }
         auto wake() noexcept -> void { if (backend_) backend_->wake(); }
-        [[nodiscard]] auto reconfigure(EndpointTunConfig const& cfg) -> std::expected<void, std::string>;
+        [[nodiscard]] auto reconfigure(EndpointTunConfig cfg, TunRoutePlan* applied_plan = nullptr)
+            -> std::expected<void, std::string>;
         [[nodiscard]] auto native_fd() const noexcept -> int { return backend_ ? backend_->native_fd() : -1; }
         [[nodiscard]] auto device_name() const noexcept -> std::string_view {
             return backend_ ? backend_->device_name() : std::string_view{};

@@ -178,7 +178,7 @@ namespace cli::tun_enabled {
                     if (base == target_idx) {
                         next_detour = dep.detour_index();
                         if (dep.kind == config::EndpointKind::wireguard ||
-                            dep.kind == config::EndpointKind::tailscale ||
+                            dep.kind == config::EndpointKind::mesh ||
                             dep.kind == config::EndpointKind::masque_client) {
                             reject_reason = "MASQUE system TUN endpoint cannot detour via " +
                                 std::string(config::endpoint_kind_name(dep.kind)) +
@@ -254,9 +254,8 @@ namespace cli::tun_enabled {
         for (auto& e : entries_) if (e && e->host) e->host->request_memory_reclaim(level);
     }
 
-    auto Runtime::request_network_change(std::shared_ptr<platform::network::Snapshot const> const& previous,
-        std::shared_ptr<platform::network::Snapshot const> const& current) noexcept -> void {
-        for (auto& e : entries_) if (e && e->host) e->host->request_network_change(previous, current);
+    auto Runtime::request_network_change(platform::network::Change const& change) noexcept -> void {
+        for (auto& e : entries_) if (e && e->host) e->host->request_network_change(change);
     }
 
     auto Runtime::queue_outbound_probe(std::size_t index,std::shared_ptr<relay::OutboundProbe> probe) -> bool {

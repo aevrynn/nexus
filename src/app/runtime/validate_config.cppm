@@ -8,7 +8,7 @@ import cli.protocol_requirements;
 import cli.svc_listener_state;
 #endif
 import cli.route_files;
-import cli.tailscale_outbound;
+import cli.mesh_outbound;
 import config;
 import relay;
 import relay.plugin;
@@ -153,8 +153,8 @@ export namespace cli {
                     return std::unexpected(ep.name + " IP listener unavailable");
 #endif
                 }
-                if (auto ts = std::get_if<config::TailscaleEndpoint>(&ep.config); ts && ts->exit_parent.empty()) {
-                    if (auto ok = tailscale_outbound::validate_endpoint(*ts, ep.name); !ok)
+                if (auto mesh = std::get_if<config::MeshEndpoint>(&ep.config); mesh && mesh->exit_parent.empty()) {
+                    if (auto ok = mesh_outbound::validate_endpoint(*mesh, ep.name); !ok)
                         return std::unexpected(ep.name + ": " + ok.error());
                 }
             }

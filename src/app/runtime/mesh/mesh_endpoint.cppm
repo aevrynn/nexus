@@ -1,17 +1,18 @@
 module;
 #include <proxy/proxy_macros.h>
-export module cli.tailscale_endpoint;
+export module cli.mesh_endpoint;
 import std;
 import capy;
 import corosio;
 import config.service_types;
+import dns.corosio_query;
 import functional;
 import net.udp_socket;
 import platform.socket_options;
 import proxy.v4;
 import relay;
 
-export namespace cli::tailscale_endpoint {
+export namespace cli::mesh_endpoint {
     struct BootstrapDnsServer {
         std::array<std::uint8_t, 16> address{};
         bool ipv6 = false;
@@ -52,7 +53,7 @@ export namespace cli::tailscale_endpoint {
     };
 
     struct Config {
-        config::PluginSpec spec{.library = "builtin:tailscale"};
+        config::PluginSpec spec;
         std::string tag;
         std::string name, interface, ca_file, auth_key_file, state_dir;
         std::vector<std::string> profile_ca_files;
@@ -61,6 +62,8 @@ export namespace cli::tailscale_endpoint {
         bool system = false, ephemeral = false;
         std::vector<std::string> exit_nodes;
         std::optional<BootstrapDnsServer> bootstrap_server;
+        std::string bootstrap_bridge;
+        dns::detail::Protection bootstrap_transport;
         std::shared_ptr<BootstrapLookupFn> bootstrap_dns;
         std::shared_ptr<relay::Server> bootstrap_relay_server;
         std::optional<std::size_t> bootstrap_relay_index;
@@ -83,7 +86,7 @@ export namespace cli::tailscale_endpoint {
         ::add_convention<SysSvcDeviceName, std::string() const>
         ::add_convention<SysSvcFailure, std::optional<std::string>() const>
         ::add_convention<SysSvcStop, void() noexcept>
-        ::add_convention<SysSvcNetworkChange, void(std::uint64_t, std::uint64_t) noexcept>
+        ::add_convention<SysSvcNetworkChange, void(std::uint64_t) noexcept>
         ::build {};
     using SystemService = pro::proxy<SystemServiceFacade>;
 

@@ -51,7 +51,7 @@ namespace tailscale_r2_b2_detail {
             auto srv2 = relay::Server::create_shared(**sio);
             require(srv1.has_value() && srv2.has_value(), "H-1 create two servers on one io_context");
 
-            cli::tailscale_outbound::ScopedRegistryBypass bypass_h1;
+            cli::mesh_outbound::ScopedRegistryBypass bypass_h1;
             auto h1 = cli::build_shared_outbounds(*cfg_a, {});
             auto h2 = cli::build_shared_outbounds(*cfg_b, {});
             require(h1.has_value() && h2.has_value(), "H-1 build two SharedOutboundsHandle instances");
@@ -147,16 +147,16 @@ namespace tailscale_r2_b2_detail {
 
         // 3) M-6 & M-7: Two-phase prepare_commit/commit_prepared + ScopedRegistryBypass preserves live endpoint!
         {
-            auto& reg = cli::tailscale_endpoint::EndpointRegistry::instance();
-            auto s1 = std::make_shared<cli::tailscale_endpoint::EndpointServices>("ts-m67");
-            auto s2 = std::make_shared<cli::tailscale_endpoint::EndpointServices>("ts-m67");
-            auto s3 = std::make_shared<cli::tailscale_endpoint::EndpointServices>("ts-m67");
+            auto& reg = cli::mesh_endpoint::EndpointRegistry::instance();
+            auto s1 = std::make_shared<cli::mesh_endpoint::EndpointServices>("ts-m67");
+            auto s2 = std::make_shared<cli::mesh_endpoint::EndpointServices>("ts-m67");
+            auto s3 = std::make_shared<cli::mesh_endpoint::EndpointServices>("ts-m67");
             auto r1 = reg.register_endpoint("ts-m67", s1);
             require(reg.find("ts-m67") == s1, "M-6 initial live registration");
 
             // M-6a: prepare_commit without commit_prepared rolls back cleanly!
             {
-                cli::tailscale_outbound::ScopedRegistryStaging st;
+                cli::mesh_outbound::ScopedRegistryStaging st;
                 auto r2 = reg.register_endpoint("ts-m67", s2);
                 auto prep = st.prepare_commit();
                 require(prep.has_value() && reg.find("ts-m67") == s1,
@@ -165,9 +165,9 @@ namespace tailscale_r2_b2_detail {
             require(reg.find("ts-m67") == s1, "M-6 aborted prepared staging restores live intact");
 
             // M-6b: prepare_commit + noexcept commit_prepared atomically promotes!
-            std::optional<cli::tailscale_endpoint::EndpointRegistry::Registration> r3;
+            std::optional<cli::mesh_endpoint::EndpointRegistry::Registration> r3;
             {
-                cli::tailscale_outbound::ScopedRegistryStaging st;
+                cli::mesh_outbound::ScopedRegistryStaging st;
                 r3 = reg.register_endpoint("ts-m67", s3);
                 require(st.prepare_commit().has_value() && reg.find("ts-m67") == s1, "M-6 prepared before swap");
                 st.commit_prepared();
@@ -177,8 +177,8 @@ namespace tailscale_r2_b2_detail {
 
             // M-7: ScopedRegistryBypass prevents temporary standalone DNS server from clobbering or evicting live entry!
             {
-                cli::tailscale_outbound::ScopedRegistryBypass bypass;
-                auto tmp_svc = std::make_shared<cli::tailscale_endpoint::EndpointServices>("ts-m67");
+                cli::mesh_outbound::ScopedRegistryBypass bypass;
+                auto tmp_svc = std::make_shared<cli::mesh_endpoint::EndpointServices>("ts-m67");
                 auto tmp_reg = reg.register_endpoint("ts-m67", tmp_svc);
                 require(reg.find("ts-m67") == s3, "M-7 bypass registration does not replace live endpoint");
             }
@@ -187,12 +187,12 @@ namespace tailscale_r2_b2_detail {
 
         // 4) M-10 & M-11: Tailscale cert auth-before-publish & ACME local control authorization.
         {
-            auto& reg = cli::tailscale_endpoint::EndpointRegistry::instance();
-            auto svc = std::make_shared<cli::tailscale_endpoint::EndpointServices>("ts-m10");
+            auto& reg = cli::mesh_endpoint::EndpointRegistry::instance();
+            auto svc = std::make_shared<cli::mesh_endpoint::EndpointServices>("ts-m10");
             std::array<std::string, 1> allowed{"ok.ts.net"};
             bind_fixture(*svc).cert.update_cert_domains(allowed);
             auto r_live = reg.register_endpoint("ts-m10", svc);
-            auto const live_gen = cli::tailscale_outbound::endpoint_generation("ts-m10");
+            auto const live_gen = cli::mesh_outbound::endpoint_generation("ts-m10");
             require(live_gen != 0, "M-10 registered endpoint has nonzero generation");
 
             logging::Runtime logs;
@@ -223,12 +223,12 @@ namespace tailscale_r2_b2_detail {
                     "M-10 invalid PEM rejected without mutating live TLS credential");
 
             // Stale endpoint generation MUST be rejected by cert_store_for_generation!
-            cli::tailscale_outbound::CertPem dummy_cp{};
+            cli::mesh_outbound::CertPem dummy_cp{};
             dummy_cp.cert_pem = std::string(valid_cert_pem);
             dummy_cp.key_pem = std::string(valid_key_pem);
             dummy_cp.not_before_epoch = now_ep - 60;
             dummy_cp.not_after_epoch = now_ep + 3600;
-            auto stale_store = cli::tailscale_outbound::cert_store_for_generation("ts-m10", live_gen + 999, "ok.ts.net", dummy_cp);
+            auto stale_store = cli::mesh_outbound::cert_store_for_generation("ts-m10", live_gen + 999, "ok.ts.net", dummy_cp);
             require(!stale_store.has_value(), "M-10 stale endpoint generation rejected by cert_store_for_generation");
 
             cli::OptionalServicesRuntime services;
@@ -349,12 +349,12 @@ namespace tailscale_r2_b2_detail {
         // 6) M-14 + L-1 + L-2: Empty search_domains treated as default resolver, DERP map generation wakes retry loop,
         //    and endpoint_dns_metadata_epoch tracks live Tailscale registry & state changes!
         {
-            auto const ep0 = cli::tailscale_outbound::dns_metadata_epoch();
-            require(ep0 != 0 && cli::tailscale_outbound::dns_metadata_epoch() == ep0, "L-2 tailscale metadata epoch stable");
-            auto& reg = cli::tailscale_endpoint::EndpointRegistry::instance();
-            auto svc_l2 = std::make_shared<cli::tailscale_endpoint::EndpointServices>("ts-l2-ep");
+            auto const ep0 = cli::mesh_outbound::dns_metadata_epoch();
+            require(ep0 != 0 && cli::mesh_outbound::dns_metadata_epoch() == ep0, "L-2 tailscale metadata epoch stable");
+            auto& reg = cli::mesh_endpoint::EndpointRegistry::instance();
+            auto svc_l2 = std::make_shared<cli::mesh_endpoint::EndpointServices>("ts-l2-ep");
             auto reg_l2 = reg.register_endpoint("ts-l2-ep", svc_l2);
-            auto const ep1 = cli::tailscale_outbound::dns_metadata_epoch();
+            auto const ep1 = cli::mesh_outbound::dns_metadata_epoch();
             require(ep1 != ep0, "L-2 tailscale metadata epoch advances on registration");
 
             // M-14: Snapshot with empty search_domains and is_default=false MUST still be blocked when accept_default=false!
@@ -380,7 +380,7 @@ namespace tailscale_r2_b2_detail {
                     "M-14 empty search_domains rejected locally when accept_default_resolvers=false");
             cli::clear_vpn_dns_lookup();
             reg_l2.reset();
-            require(cli::tailscale_outbound::dns_metadata_epoch() != ep1, "L-2 tailscale metadata epoch advances on unregister");
+            require(cli::mesh_outbound::dns_metadata_epoch() != ep1, "L-2 tailscale metadata epoch advances on unregister");
         }
     }
 }

@@ -15,6 +15,7 @@ import org.nexus.android.bridge.profile.SecretFileIO
 import org.nexus.android.bridge.workspace.AndroidHostConfig
 import org.nexus.android.bridge.workspace.AndroidHostConfigStore
 import org.nexus.android.bridge.workspace.AndroidHostKey
+import org.nexus.android.bridge.workspace.AndroidRunMode
 import org.nexus.android.bridge.workspace.HostSecretKey
 import org.nexus.android.bridge.workspace.ComposeResult
 import org.nexus.android.bridge.workspace.HostRuntimeAction
@@ -150,20 +151,25 @@ class WorkspaceCoordinator(
                 hostJson = hostJson,
                 secretsDir = effectiveSecretsDir,
                 workspaceDnsJson = if (activeRaw.overrideDns) workspaceStore.workspaceJson(doc) else null,
-                untrusted = activeRaw.untrusted,
+                untrusted = activeRaw.untrusted || activeRaw.subscriptionId.isNotEmpty(),
                 overrideDns = activeRaw.overrideDns,
                 emitKdlFile = emitKdlFile,
             )
         } else {
             composer.composeWorkspace(
-                workspaceJson = workspaceStore.workspaceJson(doc),
+                workspace = doc,
+                paths = socketPaths,
                 hostJson = hostJson,
                 secretsDir = effectiveSecretsDir,
                 emitKdlFile = emitKdlFile,
                 previousSecretFiles = protectedFiles,
             )
         }
-        rawResult.copy(activeInboundTag = inboundTag).also {
+        rawResult.copy(
+            activeInboundTag = inboundTag,
+            needsTailscaleRoutes = rawResult.hasTailscaleEndpoint &&
+                host.android.runMode == AndroidRunMode.VPN && host.android.bypassLan,
+        ).also {
             if (updateLastCompose && it.ok) {
                 lastCompose = it
                 collectPreviousSecrets = activeRaw == null && doc.outbounds.none { ob -> ob.customKdl.isNotBlank() }
@@ -221,14 +227,27 @@ class WorkspaceCoordinator(
         }
     }
 
-    suspend fun importShareUri(uri: String, running: Boolean): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
-        val lines = SecretFileIO.decodeSubscriptionLines(uri).ifEmpty { listOf(uri.trim()) }
-        val parsedList = lines.mapNotNull { ShareLinkParser.parse(it).getOrNull() }
-        if (parsedList.isEmpty()) {
-            val singleErr = ShareLinkParser.parse(uri).exceptionOrNull()?.message ?: "链接无效"
-            return@guardWorkspaceMutation loadInitialState() to "解析失败: $singleErr"
+    suspend fun importShareUri(
+        uri: String, running: Boolean, english: Boolean = false,
+    ): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
+        val lines = SecretFileIO.decodeSubscriptionLines(uri)
+        var firstError: String? = null
+        val parsedList = lines.mapNotNull { line ->
+            ShareLinkParser.parse(line).onFailure { error ->
+                if (firstError == null) firstError = error.message ?: if (english) "Invalid URI" else "无效链接"
+            }.getOrNull()
         }
-        val (lastItem, addedCount) = withContext(Dispatchers.IO) {
+        val skipped = lines.size - parsedList.size
+        val warning = when {
+            skipped == 0 -> ""
+            english -> " · Skipped $skipped · $firstError"
+            else -> " · 跳过 $skipped 条 · $firstError"
+        }
+        if (parsedList.isEmpty()) {
+            val failure = if (english) "No valid URIs" else "无有效分享链接"
+            return@guardWorkspaceMutation loadInitialState() to (failure + warning)
+        }
+        val addedCount = withContext(Dispatchers.IO) {
             workspaceMutex.withLock {
                 val doc = workspaceStore.loadOrInit()
                 val ids = doc.outbounds.map { it.id }.toMutableSet()
@@ -245,11 +264,12 @@ class WorkspaceCoordinator(
                     } else g
                 }
                 workspaceStore.save(doc.copy(outbounds = doc.outbounds + added, groups = nextGroups))
-                last to added.size
+                added.size
             }
         }
-        val msg = if (addedCount > 1) "已导入 $addedCount 个出站" else "已导入 · ${lastItem.displayName}"
-        finishChange(running, msg)
+        val msg = if (english) "Imported $addedCount" else "已导入 $addedCount 个出站"
+        val (state, feedback) = finishChange(running, msg)
+        state to (feedback + warning)
     }
 
     suspend fun saveOutbound(

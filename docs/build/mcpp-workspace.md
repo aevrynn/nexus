@@ -84,9 +84,12 @@ Nexus 通过原生 `build.mcpp` 插件注入 PGO 标志、生成 GUI 源码和�
 | `runtime-only` | 只注册启动、检查和版本命令，并从源文件列表排除管理命令。协议支持由所选 profile 决定 |
 | `split-tools` | 提供独立目标 `nxd`、`nxc`。可单独选择 `nxc`，也可在非 PGO 构建中同时选择两个目标 |
 | `protocol-modules` | 让宿主按需加载随包的协议动态库。Linux、Windows 和 Android 的发行构建启用该特性，构建脚本另行生成各平台的模块 |
-| `profile-linux` | 在 `profile-linux-base` 上启用 `io-uring`，支持运行时回退到 epoll。Linux 发行入口另加 `tailscale-outbound` |
+| `profile-linux` | 在 `profile-linux-base` 上启用 `io-uring`，支持运行时回退到 epoll。Linux 发行入口另选 `tailscale` 和 `mesh-system-tun` |
+| `mesh-endpoint` | 在 `ip-port`、`tls` 和 `http2-client` 上提供[用户态 Mesh 宿主](../../src/app/runtime/mesh/)，可供实现 IP 和 Mesh 两张表的插件使用 |
+| `mesh-system-tun` | 在 `mesh-endpoint` 上启用 `endpoint-system-tun` 和 Mesh 的系统设备、路由与切网处理 |
+| `tailscale` | 选择随包 Tailscale 端点、`mesh-endpoint` 和 WireGuard 依赖。系统态需另选 `mesh-system-tun` |
 
-各单项协议与子系统特性（`crypto`、`tls`、`ktls`、`vless`、`ss2022`、`trojan`、`anytls`、`http2`、`http2-client`、`hy2-cli`、`tuic`、`masque-*`、`wireguard-*`、`tailscale-*`、`tun-inbound`、`dns-fakeip`、`srs`、`control-http`、`metrics-openmetrics` 等；测试夹具开关 `test-bins` 独立定义于 `tests/fixtures/mcpp.toml`）均可独立按需组合，完整支持范围见[代理内核支持矩阵](../planning/proxy-kernel-support-matrix.md)与[QUIC 依赖边界](third-party-modules.md#quic-依赖边界)。
+各单项协议与子系统特性（`crypto`、`tls`、`ktls`、`vless`、`ss2022`、`trojan`、`anytls`、`http2`、`http2-client`、`hy2-cli`、`tuic`、`masque-*`、`wireguard-*`、`tailscale`、`tun-inbound`、`dns-fakeip`、`srs`、`control-http`、`metrics-openmetrics` 等；测试夹具开关 `test-bins` 独立定义于 `tests/fixtures/mcpp.toml`）均可独立按需组合，完整支持范围见[代理内核支持矩阵](../planning/proxy-kernel-support-matrix.md)与[QUIC 依赖边界](third-party-modules.md#quic-依赖边界)。
 
 ### Linux glibc 构建与发布
 
@@ -123,7 +126,7 @@ bash scripts/build-linux-glibc.sh --split-tools --features io-uring
 | --- | --- | --- | --- |
 | Linux | `nxd`、`nxc` | 17 个 `nxd-*.so` | LLVM 23.1.6，静态 libc++、libc++abi 和 libunwind，`-O3`、Full LTO |
 | Windows | `nxd.exe` | 12 个 `nxd-*.dll` | LLVM 23.1.6，MSVC 的 `std.ixx` 和静态运行库，`-Oz`、Full LTO |
-| Android ARM64 | APK 中的 `libnxd.so` | 14 个 `libnxd-*.so` | NDK 30 的 `clang++` 和静态 libc++，API 29，`-Oz`、Full LTO |
+| Android ARM64 | APK 中的 `libnxd.so` | 15 个 `libnxd-*.so` | NDK 30 的 `clang++` 和静态 libc++，API 29，`-Oz`、Full LTO |
 
 仅运行 `mcpp build` 不会生成动态库。制作分发包时使用下列平台脚本，把模块和程序一并交给打包工具。可用 `python3 scripts/build-protocol-modules.py --platform linux --list` 查看文件清单，平台可换成 `windows` 或 `android`。
 
@@ -144,9 +147,9 @@ DERP 和 Tailscale 共同使用 SDK 源码 `plugin.sdk.box`、`plugin.sdk.stun`�
 
 ### `mcpp/` 独立跨平台构建入口
 
-- [mcpp/linux-glibc](../../mcpp/linux-glibc/mcpp.toml) 在 Ubuntu 24.04 上构建，发行包动态链接 glibc 2.39 或更新版本。自行构建可能提高 glibc 最低版本。`full` 组合 `profile-linux-base`、`tailscale-outbound` 和 `runtime-only`。构建脚本为服务启用 `protocol-modules`。默认使用 epoll，传入 `--features io-uring` 可同时启用 io_uring。CI 和发布工作流都启用两种后端。
+- [mcpp/linux-glibc](../../mcpp/linux-glibc/mcpp.toml) 在 Ubuntu 24.04 上构建，发行包动态链接 glibc 2.39 或更新版本。自行构建可能提高 glibc 最低版本。`server` 组合 `profile-linux-base`、`tailscale` 和 `mesh-system-tun`。`full` 另加 `runtime-only`。构建脚本为服务启用 `protocol-modules`。默认使用 epoll，传入 `--features io-uring` 可同时启用 io_uring。CI 和发布工作流都启用两种后端。
 - [mcpp/android-client](../../mcpp/android-client/mcpp.toml) 构建 `libnexus_workspace.so`。Android 目标使用 NDK `30.0.16248370` 和 API 29，Linux x86_64 主机目标供 JVM 单测加载。Gradle 通过 [build-android-workspace.sh](../../scripts/build-android-workspace.sh) 分别构建两种产物。
-- [mcpp/android-arm64](../../mcpp/android-arm64/mcpp.toml) 基于 `profile-sidecar`，增加 OpenVPN、OpenConnect、`runtime-only`、`android-sidecar` 和 `protocol-modules`。[构建脚本](../../scripts/build-android-core.sh)默认输出 `dist-android-core/nxd-arm64` 及同目录的 14 个模块。转发程序是动态链接 Bionic 的 PIE，使用系统分配器和 epoll。Gradle 将程序命名为 `libnxd.so`，连同模块生成 `assets/nxd.sha256`。
+- [mcpp/android-arm64](../../mcpp/android-arm64/mcpp.toml) 基于 `profile-sidecar`，增加 OpenVPN、OpenConnect、`tailscale`、`runtime-only`、`android-sidecar` 和 `protocol-modules`。Tailscale 仅走用户态路径，VPN 模式沿用 `VpnService` 的 TUN。[构建脚本](../../scripts/build-android-core.sh)默认输出 `dist-android-core/nxd-arm64` 及同目录的 15 个模块。转发程序是动态链接 Bionic 的 PIE，使用系统分配器和 epoll。Gradle 将程序命名为 `libnxd.so`，连同模块生成 `assets/nxd.sha256`。
 - [mcpp/apple-client](../../mcpp/apple-client/mcpp.toml) 构建独立的 `libnexus_workspace.dylib`。发布时通过 [build-macos-workspace.sh](../../scripts/build-macos-workspace.sh) 生成，交给 [macOS 打包脚本](../../scripts/package-macos-release.sh) 的 `--workspace-lib` 参数。
 - [mcpp/ios-arm64](../../mcpp/ios-arm64/mcpp.toml) 在 `profile-embedded` 上显式启用 `management` 和 `tun-inbound`，生成供 XCFramework 使用的 `nexus-core-ios`。Network Extension 通过公开的数据包桥读写 TUN，系统接管地址和路由。Swift 的 NWPathMonitor 通知宿主刷新接口快照，桌面服务管理和系统代理修改在 iOS 返回不支持。
 - `mcpp/darwin-arm64`：macOS `aarch64-macos` 核心库与独立命令行 `nxd`

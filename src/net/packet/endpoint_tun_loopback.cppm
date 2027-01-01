@@ -97,7 +97,8 @@ export namespace packet {
             wire_->cv.notify_all();
         }
 
-        [[nodiscard]] auto reconfigure(EndpointTunConfig const& cfg) -> std::expected<void, std::string> {
+        [[nodiscard]] auto reconfigure(EndpointTunConfig const& cfg, TunRoutePlan* applied_plan = nullptr)
+            -> std::expected<void, std::string> {
             if (fail_reconfigure_) return std::unexpected("injected reconfigure failure");
             auto plan = build_endpoint_tun_route_plan(cfg);
             if (!plan) return std::unexpected(plan.error());
@@ -106,6 +107,7 @@ export namespace packet {
                 std::lock_guard lk(wire_->mu);
                 wire_->history.push_back(cfg_);
             }
+            if (applied_plan) *applied_plan = std::move(*plan);
             return {};
         }
 

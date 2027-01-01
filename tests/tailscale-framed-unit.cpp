@@ -7,7 +7,7 @@ import plugin.tailscale.services;
 import plugin.tailscale.control;
 import std;
 import plugin.tailscale.http;
-import cli.tailscale_http;
+import cli.mesh_http;
 import net.buffered_input;
 import net.framed_stream;
 import net.socket_stream;
@@ -74,7 +74,7 @@ auto failures(bool uring) -> bool {
 struct UpgradeState {
     using Result=std::expected<void,h::Error>;
     Frame& frame;
-    tailscale::Reply decoder{cli::tailscale_endpoint::http_client::api,tailscale::Reply::Type::control};
+    tailscale::Reply decoder{cli::mesh_endpoint::http_client::api,tailscale::Reply::Type::control};
     auto input() noexcept -> Frame::Window& {return frame.startup_input();}
     auto abort() noexcept -> void {frame.cancel();}
     auto feed(std::span<std::uint8_t> bytes) -> net::InputStep {

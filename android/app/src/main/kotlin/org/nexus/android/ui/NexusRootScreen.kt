@@ -39,6 +39,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import org.nexus.android.apps.InstalledAppEntry
+import org.nexus.android.bridge.ipc.EndpointStatusSnapshot
 import org.nexus.android.bridge.ipc.ActiveConnectionSnapshot
 import org.nexus.android.bridge.ipc.DnsQueryResult
 import org.nexus.android.bridge.ipc.FakeIpFlushResult
@@ -78,6 +79,7 @@ internal fun NexusRootScreen(
     onImportSubscription: suspend (String, String) -> String = { _, _ -> "" },
     onRefreshMetrics: suspend () -> MetricsSummary,
     onFetchStatus: (suspend () -> LiveStatusSnapshot?)? = null,
+    onFetchEndpoints: (suspend () -> List<EndpointStatusSnapshot>)? = null,
     onClearCache: suspend () -> Boolean,
     onClearCacheTarget: (suspend (String) -> Boolean)? = null,
     onFetchGroups: suspend () -> List<OutboundGroupSnapshot>?,
@@ -296,6 +298,7 @@ internal fun NexusRootScreen(
                         ) { tab ->
                             when (tab) {
                                 NexusTab.OVERVIEW -> OverviewTabHost(
+                                    onFetchEndpoints = onFetchEndpoints,
                                     heroState = heroState,
                                     running = running,
                                     powerSave = powerSave,

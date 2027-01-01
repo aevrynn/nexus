@@ -14,6 +14,21 @@ namespace provider::ws_detail {
                 ? (ip.bytes[0] == 127)
                 : (std::ranges::all_of(std::span(ip.bytes).first(15), [](auto b) { return b == 0; }) && ip.bytes[15] == 1);
         }
+
+        enum class TailscaleMode { absent, userspace, system };
+
+        auto tailscale_mode(glaze::KdlNode const& node) noexcept -> TailscaleMode {
+            if (node.name != "endpoint" || !std::ranges::any_of(node.properties, [](auto const& field) {
+                auto* type = std::get_if<std::string>(&field.second.data);
+                return field.first == "type" && type && *type == "tailscale";
+            })) return TailscaleMode::absent;
+            auto system = std::ranges::find(node.children, "system", &glaze::KdlNode::name);
+            if (system != node.children.end() && system->arguments.size() == 1) {
+                auto flag = std::get_if<bool>(&system->arguments.front().data);
+                if (flag && *flag) return TailscaleMode::system;
+            }
+            return TailscaleMode::userspace;
+        }
     }
 
     auto ComposeContext::write_hashed_secret(std::string_view kind, std::string_view content, std::string_view ext)
@@ -65,6 +80,69 @@ namespace provider::ws_detail {
                 out.quoted_line("    inet6-bind-address ", ctx.host.desktop.inet6_bind_address);
         }
         out << "  }\n  outbound \"block\" type=\"block\"\n";
+    }
+
+    // Both custom endpoints and host-overridden configurations can supply
+    // their own resolver. Add defaults only to unbound mesh endpoints.
+    auto apply_android_mesh_options(ComposeContext& ctx, glaze::KdlNode& node) -> std::expected<void, std::string> {
+        if (ctx.host.platform != "android") return {};
+        auto mode = tailscale_mode(node);
+        if (mode == TailscaleMode::absent) return {};
+        if (mode == TailscaleMode::system) return provider_error("Android Tailscale requires a userspace endpoint");
+        ctx.android_tailscale_endpoint = true;
+        auto lookup = [&](std::string_view name) { return std::ranges::find(node.children, name, &glaze::KdlNode::name); };
+        auto const& host = ctx.host.android;
+        if (!host.dns_bridge_socket_path.empty()) {
+            auto resolver = lookup("domain-resolver");
+            if (resolver == node.children.end()) {
+                node.children.push_back({.name = "domain-resolver", .arguments = {glaze::KdlValue{std::string(mesh_resolver), {}}}});
+                ctx.android_mesh_dns = true;
+            } else if (resolver->arguments.size() == 1) {
+                auto name = std::get_if<std::string>(&resolver->arguments.front().data);
+                if (name) ctx.mesh_resolvers.insert(*name);
+            }
+        }
+        if (!host.protect_socket_path.empty() && lookup("detour") == node.children.end() &&
+            lookup("protect-path") == node.children.end())
+            node.children.push_back({.name = "protect-path", .arguments = {glaze::KdlValue{host.protect_socket_path, {}}}});
+        return {};
+    }
+
+    // Append after the user's servers so an implicit default stays intact.
+    auto apply_android_mesh_dns(ComposeContext const& ctx, glaze::KdlDocument& nodes)
+        -> std::expected<void, std::string> {
+        auto it = std::ranges::find(nodes, "servers", &glaze::KdlNode::name);
+        if (it == nodes.end() && !ctx.android_mesh_dns) return {};
+        auto& servers = (it != nodes.end() ? *it : nodes.emplace_back(glaze::KdlNode{.name = "servers"})).children;
+        auto tag = [](glaze::KdlNode const& n) {
+            return n.arguments.empty() ? nullptr : std::get_if<std::string>(&n.arguments.front().data);
+        };
+        for (auto& server : servers) {
+            auto name = tag(server);
+            if (!name || !ctx.mesh_resolvers.contains(*name)) continue;
+            bool local = false, bound = false;
+            for (auto const& [key, value] : server.properties) {
+                if (key == "bridge-socket") bound = true;
+                auto text = std::get_if<std::string>(&value.data);
+                if (key == "type" && text && *text == "local") local = true;
+            }
+            if (local && !bound)
+                server.properties.push_back({"bridge-socket", glaze::KdlValue{ctx.host.android.dns_bridge_socket_path, {}}});
+        }
+        if (!ctx.android_mesh_dns) return {};
+        auto reserved = [&](glaze::KdlNode const& n) {
+            auto name = tag(n);
+            return name && *name == mesh_resolver;
+        };
+        if (std::ranges::any_of(nodes, [&](auto const& n) { return n.name == "view" && reserved(n); }))
+            return provider_error("DNS name reserved for Android mesh bootstrap: ", mesh_resolver);
+        glaze::KdlNode bridge{.name = "server", .arguments = {glaze::KdlValue{std::string(mesh_resolver), {}}},
+            .properties = {{"type", glaze::KdlValue{std::string("local"), {}}},
+                           {"bridge-socket", glaze::KdlValue{ctx.host.android.dns_bridge_socket_path, {}}}}};
+        auto existing = std::ranges::find_if(servers, reserved);
+        if (existing == servers.end()) servers.push_back(std::move(bridge));
+        else if (*existing != bridge) return provider_error("DNS name reserved for Android mesh bootstrap: ", mesh_resolver);
+        return {};
     }
 
     auto expand_custom_outbound(std::string_view raw_kdl, std::string_view tag, std::string_view detour)
@@ -122,6 +200,7 @@ namespace provider::ws_detail {
                     if (k == "host") if (auto* s = std::get_if<std::string>(&v.data)) ctx.note_protect_host(*s);
         if (!detour.empty() && !std::ranges::any_of(node.children, [](auto const& c) { return c.name == "detour"; }))
             node.children.push_back(glaze::KdlNode{.name = "detour", .arguments = {glaze::KdlValue{std::string(detour), {}}}});
+        if (auto ok = apply_android_mesh_options(ctx, node); !ok) return std::unexpected(ok.error());
         auto rendered = glaze::write_kdl_document(doc);
         if (!rendered) return provider_error("failed to serialize custom_kdl on ", tag);
         return *rendered;
@@ -306,6 +385,17 @@ namespace provider::ws_detail {
 
 namespace provider {
     using namespace ws_detail;
+
+    auto has_userspace_tailscale_endpoint(std::string_view kdl) -> bool {
+        auto doc = glaze::read_kdl_document(kdl);
+        if (!doc) return false;
+        for (auto const& block : *doc) {
+            if (block.name == "endpoints" && std::ranges::any_of(block.children, [](auto const& endpoint) {
+                return tailscale_mode(endpoint) == TailscaleMode::userspace;
+            })) return true;
+        }
+        return false;
+    }
 
     auto gc_orphan_secrets(
         std::string_view secrets_dir,

@@ -1,6 +1,7 @@
 // System TUN bridge implementation for IpListenerRuntime.
 module cli.ip_listener_tun;
 import std;
+import cli.endpoint_tun_config;
 import config;
 import packet.endpoint_tun;
 import packet.tun_network_plan;
@@ -42,10 +43,12 @@ namespace cli::ip_listener_detail {
         open_drained_.store(true, std::memory_order_release);
         auto cfg = build_ip_listener_tun_config(ep, host);
         if (!cfg) return std::unexpected(cfg.error());
-        bool open_drained = true;
-        auto opened = packet::EndpointSystemTunDevice::open(*cfg, &open_drained);
-        if (!opened) { open_drained_.store(open_drained, std::memory_order_release); return std::unexpected(opened.error()); }
-        tun_ = std::move(*opened);
+        bool open_drained;
+        if (auto result = endpoint_tun_detail::apply_tun(tun_, std::move(*cfg), open_drained); !result) {
+            if (!endpoint_tun_detail::close_tun(std::move(tun_))) open_drained = false;
+            open_drained_.store(open_drained, std::memory_order_release);
+            return result;
+        }
         stop_.store(false, std::memory_order_release);
         reader_failed_.store(false, std::memory_order_release);
         reader_ = std::jthread([this, state = host.state](std::stop_token) {
@@ -66,11 +69,7 @@ namespace cli::ip_listener_detail {
                     auto slot = std::span(scratch.get() + used, max_packet);
                     auto rd = tun_->read_packet(slot);
                     if (!rd) {
-                        auto ec = rd.error();
-                        if (ec == std::errc::operation_would_block || ec == std::errc::resource_unavailable_try_again ||
-                            ec == std::errc::interrupted || ec == std::errc::no_buffer_space ||
-                            ec == std::errc::not_enough_memory)
-                            break;
+                        if (endpoint_tun_detail::transient(rd.error())) break;
                         if (count) state->submit_tun(std::span(packets).first(count));
                         reader_failed_.store(true, std::memory_order_release);
                         return;
@@ -90,7 +89,7 @@ namespace cli::ip_listener_detail {
     }
 
     auto IpListenerTunBridge::write_from_peer(std::span<std::uint8_t const> ip_packet) noexcept -> bool {
-        if (!tun_ || stop_.load(std::memory_order_acquire) || ip_packet.empty()) return false;
+        if (stop_.load(std::memory_order_acquire) || ip_packet.empty()) return false;
         std::lock_guard lk(write_mu_);
         if (!tun_ || stop_.load(std::memory_order_acquire)) return false;
         return tun_->write_packet(ip_packet).has_value();
@@ -107,9 +106,11 @@ namespace cli::ip_listener_detail {
         std::lock_guard lk(write_mu_);
         if (tun_) {
             bool ok = tun_->healthy();
-            tun_->close();
-            if (!ok || !tun_->drained()) reader_failed_.store(true, std::memory_order_release);
-            tun_.reset();
+            if (!endpoint_tun_detail::close_tun(std::move(tun_))) {
+                open_drained_.store(false, std::memory_order_release);
+                ok = false;
+            }
+            if (!ok) reader_failed_.store(true, std::memory_order_release);
         }
     }
 

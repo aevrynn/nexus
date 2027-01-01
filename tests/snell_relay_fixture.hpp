@@ -235,7 +235,7 @@ namespace {
                     co_await write_all(stream, {&byte, 1}, dl), "acquire concurrent lease");
         }
         if (reset) {
-            client.request_network_change({}, std::make_shared<platform::network::Snapshot>());
+            client.request_network_change({{}, std::make_shared<platform::network::Snapshot>()});
             (void)client.prepare_poll();
         }
         for (auto& stream : streams) (void)stream.shutdown(io::shutdown_send);

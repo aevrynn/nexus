@@ -101,6 +101,19 @@ export namespace platform::network {
             -> std::vector<std::pair<std::array<std::uint8_t, 16>, std::uint8_t>>;
     };
 
+    // One notification can reach a shared link through several workers and
+    // exits. Manual resets may reuse a snapshot, or have no monitor at all.
+    // Copies of the notification keep its ID independently of the OS view.
+    struct Change {
+        std::shared_ptr<Snapshot const> previous, current;
+        std::uint64_t id = current ? next_id() : 0;
+    private:
+        static auto next_id() noexcept -> std::uint64_t {
+            static std::atomic<std::uint64_t> next{1};
+            return next.fetch_add(1, std::memory_order_relaxed);
+        }
+    };
+
     struct EgressResetScope {
         std::string_view bind_interface{};
         bool auto_detect_interface = false;

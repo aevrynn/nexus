@@ -128,6 +128,7 @@ internal suspend fun startFromWorkspace(context: Context, boot: Boolean): Boolea
     context.startForegroundService(
         Intent(context, NexusVpnService::class.java).setAction(NexusVpnService.ACTION_START)
             .putExtra(NexusVpnService.EXTRA_CONFIG_PATH, target.absolutePath)
+            .putExtra(NexusVpnService.EXTRA_TAILSCALE_ROUTES, coordinator.lastCompose.needsTailscaleRoutes)
             .putExtra(NexusVpnService.EXTRA_FAKE_IPV6_POOL, pool),
     )
     return true

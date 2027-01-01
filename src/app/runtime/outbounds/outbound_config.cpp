@@ -12,7 +12,7 @@ import cli.tor_config;
 import rules;
 import rulefile;
 import state.core;
-import cli.tailscale_outbound;
+import cli.mesh_outbound;
 import cli.vpn_dns_bridge;
 #ifdef MCPP_FEATURE_IP_PORT
 import cli.plugin_endpoint;
@@ -160,7 +160,7 @@ namespace cli {
                 return std::unexpected(named.name + ": " + result.error());
         }
         relay::plugin::EndpointProfiles profiles;
-        cli::tailscale_outbound::ExitLinks exits;
+        cli::mesh_outbound::ExitLinks exits;
         auto endpoint_index=proxies+2;
         for (auto const& ep : config.endpoints) {
             if (!ep.is_routable()) continue;
@@ -187,10 +187,10 @@ namespace cli {
                 return std::unexpected("shared endpoint requires mesh support");
 #endif
             }
-            case config::EndpointKind::tailscale:
-                if (auto r = cli::tailscale_outbound::prepare_one(server, std::get<config::TailscaleEndpoint>(ep.config), ep.name,
+            case config::EndpointKind::mesh:
+                if (auto r = cli::mesh_outbound::prepare_one(server, std::get<config::MeshEndpoint>(ep.config), ep.name,
                         config.dns ? &*config.dns : nullptr, config_generation, &exits); !r)
-                    return configuration_error("Tailscale endpoint configuration: ",r.error());
+                    return configuration_error("Mesh endpoint configuration: ",r.error());
                 break;
             case config::EndpointKind::masque_client: {
                 auto const& client = std::get<config::Http3ClientEndpoint>(ep.config);
@@ -212,7 +212,7 @@ namespace cli {
         std::uint64_t config_generation) -> std::expected<relay::SharedOutboundsHandle, std::string> {
         auto builder = relay::Server::create_routing_only();
         if (!builder) return std::unexpected("cannot initialize shared outbound builder: " + builder.error().message());
-        cli::tailscale_outbound::ScopedDetourSlot ts_slot;
+        cli::mesh_outbound::ScopedDetourSlot mesh_slot;
         if (auto ok = configure_outbounds(**builder, config, protection, config_generation); !ok) return std::unexpected(std::move(ok.error()));
         // Service-provided exits follow the configured route slots. Adding one
         // cannot shadow a user tag or change the default route.
@@ -230,7 +230,7 @@ namespace cli {
         }
         auto shared = (*builder)->share_outbounds(config_generation, service_outbound);
         if (!shared) return std::unexpected(std::move(shared.error()));
-        ts_slot.publish(*shared);
+        mesh_slot.publish(*shared);
         return *shared;
     }
     auto outbounds_config_generation(relay::SharedOutboundsHandle const& handle) noexcept -> std::uint64_t {

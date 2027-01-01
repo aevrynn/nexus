@@ -163,7 +163,7 @@ namespace relay {
         plugin::Handle plugin_profile;
         // Notify the shared endpoint even when this executor has no local
         // flow. Views may share a control plane across several executors.
-        IndirectMoveOnlyFunction<void(std::uint64_t, std::uint64_t) const noexcept> network_change;
+        IndirectMoveOnlyFunction<void(std::uint64_t) const noexcept> network_change;
         // Only the terminal relay owns cancellation of the inbound socket.
         auto operator()(Session& session, io::io_context& context, bool relay_local = true) const -> pro::proxy<TunnelFacade>;
     };

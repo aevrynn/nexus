@@ -1,10 +1,10 @@
 module;
 #include "../../../../include/nexus/protocol_mesh.h"
-export module cli.tailscale_prepare;
+export module cli.mesh_prepare;
 import std;
-import cli.tailscale_endpoint;
-import cli.tailscale_identity;
-import cli.tailscale_registry;
+import cli.mesh_endpoint;
+import cli.mesh_identity;
+import cli.mesh_registry;
 import crypto;
 import functional;
 import net.udp_socket;
@@ -18,7 +18,7 @@ import relay.plugin_options;
 import rulefile;
 import tls.profiles;
 
-namespace cli::tailscale_endpoint::prepare_detail {
+namespace cli::mesh_endpoint::prepare_detail {
     struct Fields {
         std::vector<nx_option_value> values;
         std::vector<nx_option_node> nodes;
@@ -100,12 +100,12 @@ namespace cli::tailscale_endpoint::prepare_detail {
     }
 }
 
-export namespace cli::tailscale_endpoint::prepare_detail {
+export namespace cli::mesh_endpoint::prepare_detail {
     struct PreparedEndpoint {
         std::unique_ptr<Config> config;
         std::shared_ptr<Binding> binding;
         std::vector<tls::ClientProfile> profiles;
-        std::optional<tailscale_identity::Keys> identity_lock;
+        std::optional<mesh_identity::Keys> identity_lock;
         net::UdpSocket socket;
         net::UdpEndpoint bound{};
         [[nodiscard]] auto bind_socket(this PreparedEndpoint& self) -> std::expected<void,std::string> {
@@ -152,6 +152,9 @@ export namespace cli::tailscale_endpoint::prepare_detail {
         }
     };
     [[gnu::cold, clang::minsize]] auto prepare_endpoint(Config&& input,bool check=false) -> std::expected<PreparedEndpoint,std::string> {
+#ifndef MCPP_FEATURE_MESH_SYSTEM_TUN
+        if (input.system) return std::unexpected("Mesh system TUN is unavailable in this build");
+#endif
         auto binding=create_binding(input);
         if (!binding) return std::unexpected(binding.error());
         PreparedEndpoint out;
@@ -172,7 +175,7 @@ export namespace cli::tailscale_endpoint::prepare_detail {
             if (!profile) return std::unexpected(profile.error());
             out.profiles.emplace_back(std::move(*profile));
         }
-        auto keys=tailscale_identity::load(cfg.state_dir,cfg.ephemeral || cfg.state_dir.empty(),check);
+        auto keys=mesh_identity::load(cfg.state_dir,cfg.ephemeral || cfg.state_dir.empty(),check);
         if (!keys) return std::unexpected(keys.error());
         struct Secret {
             std::string value;

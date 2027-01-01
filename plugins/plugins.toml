@@ -68,9 +68,9 @@ type.wireguard = { endpoint = "wireguard-outbound" }
 [module.tailscale]
 family = "vpn"
 feature = "tailscale"
-platforms = ["linux"]
+platforms = ["linux", "android"]
 dependencies = ["plugin.sdk.box", "plugin.sdk.stun", "beman-inplace-vector"]
-type.tailscale = { endpoint = "tailscale-outbound" }
+type.tailscale = { endpoint = "tailscale" }
 
 [module.openvpn]
 family = "vpn"

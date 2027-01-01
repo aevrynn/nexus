@@ -22,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import org.nexus.android.bridge.ipc.EndpointStatusSnapshot
 import org.nexus.android.bridge.ipc.MetricsSummary
 import org.nexus.android.ui.theme.NexusTheme
 
@@ -58,6 +59,7 @@ fun OverviewScreen(
     onProbeActiveExit: (() -> Unit)? = null,
     onCopyListen: ((String) -> Unit)? = null,
     onRestartCore: (() -> Unit)? = null,
+    pendingLogins: List<EndpointStatusSnapshot> = emptyList(),
     modifier: Modifier = Modifier,
 ) {
     val ext = NexusTheme.colors
@@ -138,6 +140,11 @@ fun OverviewScreen(
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        if (running && pendingLogins.isNotEmpty()) {
+            items(count = pendingLogins.size, key = { "login-" + pendingLogins[it].name }) { index ->
+                EndpointLoginCard(pendingLogins[index])
+            }
+        }
         if (running && runtimeHealth.needsAttention) {
             item(key = "runtime_health", contentType = "runtime_health") {
                 RuntimeHealthNoticeCard(

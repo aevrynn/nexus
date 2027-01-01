@@ -1,11 +1,11 @@
 module;
 #include "../../../../include/nexus/protocol_mesh.h"
-module cli.tailscale_registry;
+module cli.mesh_registry;
 import std;
 import packet.tun_network_plan;
 import platform.ip_address;
 
-namespace cli::tailscale_endpoint {
+namespace cli::mesh_endpoint {
     auto EndpointServices::expect_startup() noexcept -> void {
         std::lock_guard lock(start_mu_);
         startup_state_ = StartupState::pending;
@@ -23,7 +23,7 @@ namespace cli::tailscale_endpoint {
         std::lock_guard lock(start_mu_);
         if (startup_state_ != StartupState::ready) {
             startup_state_ = StartupState::failed;
-            startup_error_ = reason.empty() ? "Tailscale endpoint failed during startup" : std::move(reason);
+            startup_error_ = reason.empty() ? "Mesh endpoint failed during startup" : std::move(reason);
         }
         start_cv_.notify_all();
     }
@@ -35,7 +35,7 @@ namespace cli::tailscale_endpoint {
         // interactive authorization must complete before publishing the worker.
         start_cv_.wait(lock, [&] { return startup_state_ != StartupState::pending; });
         if (startup_state_ == StartupState::ready) return {};
-        return std::unexpected(startup_error_.empty() ? "Tailscale endpoint failed during startup" : startup_error_);
+        return std::unexpected(startup_error_.empty() ? "Mesh endpoint failed during startup" : startup_error_);
     }
 
     auto EndpointServices::bind(std::shared_ptr<Binding> binding) -> void {
@@ -51,37 +51,26 @@ namespace cli::tailscale_endpoint {
         return cfg && cfg->mesh->known_key(cfg->configuration,{key.data(),key.size()})==1;
     }
 
-    auto EndpointServices::set_system_tun_state(bool ready, std::string device_name,
-                                                std::vector<packet::TunCidr> routes,
-                                                std::vector<packet::TunCidr> excludes) -> void {
-        std::lock_guard lk(tun_meta_mu_);
-        tun_ready_ = ready;
-        tun_device_name_ = ready ? std::move(device_name) : std::string{};
-        tun_routes_ = ready ? std::move(routes) : std::vector<packet::TunCidr>{};
-        tun_excludes_ = ready ? std::move(excludes) : std::vector<packet::TunCidr>{};
+    auto AppliedTun::path(packet::TunCidr const& target) const noexcept -> Path {
+        int best = -1;
+        for (auto const& route : plan.routes)
+            if (route.prefix > best && packet::tun_cidr_covers(route, target)) best = route.prefix;
+        if (best < 0) return Path::underlay;
+        auto bypass = [&](packet::TunCidr const& route) {
+            return route.prefix >= best && packet::tun_cidr_covers(route, target);
+        };
+        if (std::ranges::any_of(active_excludes ? *active_excludes : plan.excludes, bypass))
+            return Path::underlay;
+        // A tentative exclusion is safe for neither a physical peer nor a
+        // tunnel DNS request until the backend confirms which path it took.
+        if (!active_excludes && std::ranges::any_of(plan.optional_excludes, bypass)) return Path::uncertain;
+        return Path::tunnel;
     }
 
-    auto EndpointServices::is_system_tun_ready() const noexcept -> bool {
-        std::lock_guard lk(tun_meta_mu_);
-        return tun_ready_ && !tun_device_name_.empty();
-    }
-
-    auto EndpointServices::system_tun_device() const -> std::string {
-        std::lock_guard lk(tun_meta_mu_);
-        return tun_device_name_;
-    }
-
-    auto EndpointServices::system_tun_routes_ip(platform::IpAddress const& ip) const noexcept -> bool {
-        std::lock_guard lk(tun_meta_mu_);
-        if (!tun_ready_ || (ip.size != 4 && ip.size != 16)) return false;
-        packet::TunCidr target{static_cast<std::uint8_t>(ip.size == 4 ? 4 : 6), ip.bytes,
-                               static_cast<std::uint8_t>(ip.size == 4 ? 32 : 128)};
-        int best_inc = -1, best_exc = -1;
-        for (auto const& r : tun_routes_)
-            if (packet::tun_cidr_covers(r, target) && static_cast<int>(r.prefix) > best_inc) best_inc = r.prefix;
-        for (auto const& e : tun_excludes_)
-            if (packet::tun_cidr_covers(e, target) && static_cast<int>(e.prefix) > best_exc) best_exc = e.prefix;
-        return best_inc >= 0 && best_inc > best_exc;
+    auto AppliedTun::routes_ip(platform::IpAddress const& ip) const noexcept -> bool {
+        if (ip.size != 4 && ip.size != 16) return false;
+        return path({static_cast<std::uint8_t>(ip.size == 4 ? 4 : 6), ip.bytes,
+                     static_cast<std::uint8_t>(ip.size == 4 ? 32 : 128)}) == Path::tunnel;
     }
 
     auto EndpointRegistry::WeakSlot::resolve() const -> std::shared_ptr<EndpointServices> {
@@ -118,13 +107,13 @@ namespace cli::tailscale_endpoint {
                 if (it == staged_.end()) return {};
                 for (auto const& item : it->second.slots) {
                     auto svc=item.services.lock();
-                    if (!svc) return std::unexpected("Tailscale endpoint '" + item.tag + "' stopped during setup");
+                    if (!svc) return std::unexpected("Mesh endpoint '" + item.tag + "' stopped during setup");
                     to_check.push_back(std::move(svc));
                 }
             }
             for (auto const& svc : to_check) {
                 if (auto r = svc->wait_startup_ready(); !r)
-                    return std::unexpected("Tailscale endpoint '" + std::string(svc->tag()) + "': " + r.error());
+                    return std::unexpected("Mesh endpoint '" + std::string(svc->tag()) + "': " + r.error());
             }
             std::lock_guard lock(mutex_);
             auto it = staged_.find(tx);
@@ -138,7 +127,7 @@ namespace cli::tailscale_endpoint {
             it->second.prepared = true;
             return {};
         } catch (std::bad_alloc const&) {
-            return std::unexpected("out of memory preparing Tailscale registry commit");
+            return std::unexpected("out of memory preparing Mesh registry commit");
         }
     }
 
@@ -252,6 +241,14 @@ namespace cli::tailscale_endpoint {
     auto EndpointRegistry::instance() -> EndpointRegistry& {
         static EndpointRegistry registry;
         return registry;
+    }
+
+    auto EndpointRegistry::live_identity(std::string_view directory) const -> bool {
+        if (directory.empty() || !current_staging_tx() || current_bypass_depth()) return false;
+        std::lock_guard lock(mutex_);
+        return std::ranges::any_of(entries_, [&](auto const& entry) {
+            return entry.second.services && entry.second.services->owns_identity(directory);
+        });
     }
 
     auto EndpointRegistry::register_endpoint(std::string tag, std::shared_ptr<EndpointServices> services,

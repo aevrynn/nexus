@@ -127,7 +127,7 @@ namespace config {
                 using T = std::remove_cvref_t<decltype(value)>;
                 if constexpr (requires { value.bootstrap_resolver; value.bootstrap_index; value.host; }) {
                     if (auto b = bootstrap(value, endpoint_kind_name(ep.kind)); !b) return b;
-                } else if constexpr (std::same_as<T, TailscaleEndpoint> || std::same_as<T, PluginEndpoint>) {
+                } else if constexpr (std::same_as<T, MeshEndpoint> || std::same_as<T, PluginEndpoint>) {
                     if (value.bootstrap_resolver) {
                         auto kind = endpoint_kind_name(ep.kind);
                         if (!config.dns) return error(kind, " domain-resolver requires DNS");

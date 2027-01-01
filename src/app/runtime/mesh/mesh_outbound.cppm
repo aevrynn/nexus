@@ -1,18 +1,18 @@
-export module cli.tailscale_outbound;
+export module cli.mesh_outbound;
 import std;
-import cli.tailscale_endpoint;
+import cli.mesh_endpoint;
 import config;
 import functional;
 import platform.ip_address;
 import relay;
 import utility;
 
-export namespace cli::tailscale_outbound {
-    using SystemService = tailscale_endpoint::SystemService;
+export namespace cli::mesh_outbound {
+    using SystemService = mesh_endpoint::SystemService;
 
     struct ScopedDetourSlot {
-        std::shared_ptr<tailscale_endpoint::DetourRelaySlot> slot;
-        std::shared_ptr<tailscale_endpoint::DetourRelaySlot> prev;
+        std::shared_ptr<mesh_endpoint::DetourRelaySlot> slot;
+        std::shared_ptr<mesh_endpoint::DetourRelaySlot> prev;
         bool published = false;
         ScopedDetourSlot();
         ~ScopedDetourSlot();
@@ -21,14 +21,14 @@ export namespace cli::tailscale_outbound {
         auto publish(relay::SharedOutboundsHandle& h) -> void;
     };
 
-    using ExitLinks = tailscale_endpoint::ExitLinks;
-    [[nodiscard]] auto validate_endpoint(config::TailscaleEndpoint const&, std::string_view tag)
+    using ExitLinks = mesh_endpoint::ExitLinks;
+    [[nodiscard]] auto validate_endpoint(config::MeshEndpoint const&, std::string_view tag)
         -> std::expected<void, std::string>;
-    auto prepare_one(relay::Server&, config::TailscaleEndpoint const&, std::string_view tag,
+    auto prepare_one(relay::Server&, config::MeshEndpoint const&, std::string_view tag,
                      config::DnsRouting const* dns = nullptr, std::uint64_t config_generation = 0,
                      ExitLinks* exits = nullptr)
         -> std::expected<void, std::string>;
-    [[nodiscard]] auto make_system_service(config::TailscaleEndpoint const&, std::string_view tag,
+    [[nodiscard]] auto make_system_service(config::MeshEndpoint const&, std::string_view tag,
                                            config::DnsRouting const* dns = nullptr,
                                            std::uint64_t config_generation = 0,
                                            std::shared_ptr<relay::Server> endpoint_server = {})

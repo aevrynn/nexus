@@ -1,20 +1,19 @@
-export module cli.tailscale_relay_runner;
+export module cli.mesh_relay_runner;
 import std;
 import capy;
 import corosio;
-import cli.tailscale_bootstrap;
-import cli.tailscale_channels;
-import cli.tailscale_device;
-import cli.tailscale_mesh_link;
-import cli.tailscale_registry;
-import cli.tailscale_tun;
-import cli.tailscale_endpoint;
-import cli.tailscale_prepare;
+import cli.mesh_bootstrap;
+import cli.mesh_channels;
+import cli.mesh_device;
+import cli.mesh_link;
+import cli.mesh_registry;
+import cli.mesh_endpoint;
+import cli.mesh_prepare;
 import net.socket_protection;
 import net.udp_socket;
 import platform.socket_options;
 
-export namespace cli::tailscale_endpoint::driver {
+export namespace cli::mesh_endpoint::driver {
     class Runtime {
         Prepared& prepared_;
         EndpointServices& services_;
@@ -60,9 +59,9 @@ export namespace cli::tailscale_endpoint::driver {
             (void)co_await capy::when_all(std::move(tasks));
         }
     public:
-        Runtime(Prepared& prepared,std::stop_token stop,UserspaceLink* userspace,EndpointServices& services,
-                NetlinkWorker& tun,std::uint64_t generation)
-            : prepared_(prepared),services_(services),shutdown_(stop),device_(prepared,services,userspace,tun,generation) {}
+        Runtime(Prepared& prepared,std::stop_token stop,Link link,EndpointServices& services,
+                std::uint64_t generation)
+            : prepared_(prepared),services_(services),shutdown_(stop),device_(prepared,services,link,generation) {}
         Runtime(Runtime const&)=delete;
         auto operator=(Runtime const&) -> Runtime& = delete;
         auto start() -> bool {

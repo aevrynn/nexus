@@ -104,12 +104,17 @@ internal fun NodeProtocolFields(
                 val nextServer = if (key == "tor" && node.server.isBlank()) "127.0.0.1" else node.server
                 val nextPort = if (node.port <= 0 || key == "tor" || key == "wireguard" || key == "openvpn-client") defaultPort else node.port
                 val nextMethod = if (key == "shadowsocks" && node.method.isBlank()) SS_METHODS.first() else node.method
-                onChange(node.copy(protocol = key, server = nextServer, port = nextPort, method = nextMethod))
+                val next = node.copy(protocol = key, server = nextServer, port = nextPort, method = nextMethod)
+                // The native Tailscale importer also accepts a legacy password.
+                // Do not repurpose another protocol's password as an enrollment key.
+                if ((proto == "tailscale") != (key == "tailscale")) {
+                    onChange(next.copy(password = "", extra = next.extra.copy(tsAuthKey = "", tsStateDir = "")))
+                } else onChange(next)
             }
         }
     }
 
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    if (proto != "tailscale") Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedTextField(
             value = node.server,
             onValueChange = { onChange(node.copy(server = it)) },

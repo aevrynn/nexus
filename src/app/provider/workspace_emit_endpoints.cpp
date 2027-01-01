@@ -216,6 +216,8 @@ namespace provider::ws_detail {
                 if (ka > 0) os << "    keepalive-s " << ka << '\n';
             }
         } else if (ep_type == "tailscale") {
+            if (ctx.host.platform == "android" && ex.endpoint_system)
+                return provider_error("Android Tailscale requires a userspace endpoint on ", tag);
             if (!ex.ts_control_url.empty() &&
                 (ex.ts_control_url.starts_with("https://") || ex.ts_control_url.starts_with("http://"))) {
                 os.quoted_line("    control-url ", ex.ts_control_url);
@@ -255,6 +257,10 @@ namespace provider::ws_detail {
             std::uint16_t ts_mtu = (ex.wg_mtu >= 1280 && ex.wg_mtu != 1420) ? ex.wg_mtu : 0;
             if (auto ok = emit_ep_l3_opts(os, ex, tag, ts_mtu, 1280, 1500, false); !ok)
                 return std::unexpected(ok.error());
+            if (ctx.host.platform == "android" && !ctx.host.android.dns_bridge_socket_path.empty()) {
+                os.quoted_line("    domain-resolver ", mesh_resolver);
+                ctx.android_mesh_dns = true;
+            }
         } else if (ep_type == "openvpn-client") {
             std::vector<ParsedWsRemote> remotes;
             for (auto const& rs : ex.ovpn_remotes)
@@ -399,6 +405,7 @@ namespace provider::ws_detail {
         else emit_physical_socket_opts(ctx, os, n.server, detour);
         os << "  }\n";
         guard.ok = true;
+        if (ctx.host.platform == "android" && ep_type == "tailscale") ctx.android_tailscale_endpoint = true;
         return std::move(os).finish();
     }
 }

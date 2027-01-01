@@ -10,7 +10,8 @@ import platform.network_state;
 import state;
 import state.fakeip_disk;
 import state.maintenance;
-import cli.tailscale_workers;
+import relay;
+import cli.mesh_workers;
 
 #include "support/tailscale_workers.hpp"
 

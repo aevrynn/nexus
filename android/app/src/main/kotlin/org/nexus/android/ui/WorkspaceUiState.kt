@@ -50,6 +50,7 @@ internal fun formatRestartReasonLabel(reason: String): String = when (reason.tri
     "listeners", "inbounds" -> "监听入站"
     "dns", "dns-listen", "dns-fakeip", "dns-root" -> "DNS 引擎"
     "tun" -> "TUN"
+    "mesh-identity", "tailscale-routes" -> "Mesh 端点"
     "endpoints" -> "端点"
     "workers" -> "工作线程"
     "control", "control_api" -> "控制接口"

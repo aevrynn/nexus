@@ -263,20 +263,19 @@ namespace relay::raw_l3_detail {
             (void)wake_->notify();
         }
 
-        auto network_change(std::shared_ptr<platform::network::Snapshot const> previous,
-                            std::shared_ptr<platform::network::Snapshot const> current) noexcept -> void {
-            if (!current || stopped_.load(std::memory_order_acquire)) return;
-            (void)wake_->post_work([this, previous = std::move(previous), current = std::move(current)]() noexcept {
+        auto network_change(platform::network::Change const& change) noexcept -> void {
+            if (!change.current || stopped_.load(std::memory_order_acquire)) return;
+            (void)wake_->post_work([this, change]() noexcept {
                 if (stopped_.load(std::memory_order_acquire)) return;
                 std::shared_ptr<Host> host;
                 { std::lock_guard guard(mu_); host = active_; }
                 if (host) {
                     auto const& options = host->lower ? routing_->direct_socket_options() : host->options;
                     auto factories = host->network_factories;
-                    if (network_affects_outbound(host->lower, factories, options.binding, previous.get(), current.get()))
+                    if (network_affects_outbound(host->lower, factories, options.binding, change.previous.get(), change.current.get()))
                         host->stop(true);
                 }
-                routing_->request_network_change(previous, current);
+                routing_->request_network_change(change);
                 try { (void)routing_->prepare_poll(); } catch (...) { fail("IP routing reset failed"); }
             });
         }

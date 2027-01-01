@@ -23,14 +23,13 @@ namespace {
             return Port::send(ctx,0,rev,packets,count,now);
         }};
         nx_mesh_v1 mesh{.send_view=Port::send};
-        cli::tailscale_endpoint::Binding binding(nullptr,&ip,&mesh,nullptr,0);
-        cli::tailscale_endpoint::UserspaceLink link;
+        cli::mesh_endpoint::Binding binding(nullptr,&ip,&mesh,nullptr,0);
+        cli::mesh_endpoint::UserspaceLink link;
         auto wake=[](void* ctx) noexcept { ++*static_cast<unsigned*>(ctx); };
         unsigned tx=0,rx=0;
         auto publish=[&] {
-            nx_ip_prefix local{{4,{100,64,0,1}},32};
-            require(link.publish({.revision=port.revision,.mtu=1280,.addresses=&local,.address_count=1}),
-                    "publish mesh network lease");
+            link.publish({std::array<std::uint8_t,4>{100,64,0,1},std::nullopt,port.revision,1280});
+            require(link.network().has_value(),"publish mesh network lease");
         };
         publish();
         link.set_wake(wake,&tx);
@@ -106,9 +105,9 @@ namespace {
         link.unbind_worker(north->worker_id);
         link.set_wake(nullptr,nullptr);
         auto generation=link.changes.generation();
-        link.changes.request(7,8);
-        link.changes.request(7,8);
-        link.changes.request(6,7);
+        link.changes.request(8);
+        link.changes.request(8);
+        link.changes.request(7);
         require(link.changes.generation()==generation+1,"all aliases share one monotonic network generation");
     }
 

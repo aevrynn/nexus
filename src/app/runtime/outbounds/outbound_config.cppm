@@ -221,6 +221,22 @@ export namespace cli {
         }
     }
 
+    // Staged and live endpoints overlap during a hot reload. An existing
+    // directory can be reused by the same link, never a second physical node.
+    [[nodiscard]] inline auto mesh_identity_changed(config::Config const& running,
+                                                    config::Config const& candidate) -> bool {
+        for (auto const& endpoint : candidate.endpoints) {
+            auto const* next = std::get_if<config::MeshEndpoint>(&endpoint.config);
+            if (!next || next->ephemeral || next->state_dir.empty() || next->l3.system) continue;
+            for (auto const& old : running.endpoints) {
+                auto const* live = std::get_if<config::MeshEndpoint>(&old.config);
+                if (!live || live->ephemeral || live->state_dir != next->state_dir) continue;
+                if (old.name != endpoint.name || *live != *next) return true;
+            }
+        }
+        return false;
+    }
+
     // Verify complete effective compatibility for all non-reloaded endpoints (masque-server and all system #true endpoints + full detour/bootstrap chains).
     [[nodiscard]] inline auto system_endpoints_reload_compatible(
         config::Config const& running, config::Config const& candidate) noexcept -> bool {
@@ -340,7 +356,7 @@ namespace cli {
                     maybe(value.client_cert_file);
                     maybe(value.client_key_file);
                 }
-                if constexpr (std::same_as<T, config::TailscaleEndpoint>) {
+                if constexpr (std::same_as<T, config::MeshEndpoint>) {
                     maybe(value.ca_file);
                     self.add(value.auth_key_file);
                     for (auto const& path : value.profile_ca_files) self.add(path);

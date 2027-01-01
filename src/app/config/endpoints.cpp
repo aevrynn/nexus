@@ -7,7 +7,7 @@ import glaze;
 namespace config {
     using namespace config::kdl;
     auto parse_tcp_dial_option(g::KdlNode const&, TcpSocketOptions&) -> std::expected<bool, std::string>;
-    auto parse_tailscale_endpoint(Node&, TailscaleEndpoint&) -> std::expected<void, std::string>;
+    auto parse_mesh_endpoint(Node&, MeshEndpoint&) -> std::expected<void, std::string>;
     auto parse_openvpn_client_endpoint(Node&, OpenVpnClientEndpoint&) -> std::expected<void, std::string>;
     auto parse_ip_listener_endpoint(Node&, IpListenerEndpoint&) -> std::expected<void, std::string>;
     auto parse_openconnect_endpoint(Node&, OpenConnectEndpoint&) -> std::expected<void, std::string>;
@@ -218,7 +218,7 @@ namespace config {
             if (field.name != "transport") return false;
             auto value = scalar(field);
             return value && *value == "mesh";
-        })) kind = EndpointKind::tailscale;
+        })) kind = EndpointKind::mesh;
         if (*kind == EndpointKind::plugin && std::ranges::any_of(node.children, [](Node const& field) {
             if (field.name != "transport") return false;
             auto value = scalar(field);
@@ -245,7 +245,7 @@ namespace config {
         switch (*kind) {
         case EndpointKind::plugin: return append(parse_plugin_endpoint);
         case EndpointKind::wireguard: return append(parse_wireguard_endpoint);
-        case EndpointKind::tailscale: return append(parse_tailscale_endpoint);
+        case EndpointKind::mesh: return append(parse_mesh_endpoint);
         case EndpointKind::openvpn_client: return append(parse_openvpn_client_endpoint);
         case EndpointKind::ip_listener: return append(parse_ip_listener_endpoint);
         case EndpointKind::openconnect: return append(parse_openconnect_endpoint);
@@ -307,7 +307,7 @@ namespace config {
         for (auto const& cp : config.certificate_providers) {
             if (cp.kind == CertificateProviderKind::tailscale) {
                 auto ep = std::ranges::find(config.endpoints, cp.endpoint_tag, &NamedEndpoint::name);
-                if (ep == config.endpoints.end() || ep->kind != EndpointKind::tailscale || ep->is_exit_view())
+                if (ep == config.endpoints.end() || ep->kind != EndpointKind::mesh || ep->is_exit_view())
                     return kdl::error({"certificate-provider '", cp.name, "' requires a tailscale endpoint: ", cp.endpoint_tag});
             }
         }

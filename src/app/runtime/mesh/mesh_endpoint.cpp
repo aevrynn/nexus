@@ -1,25 +1,29 @@
-module cli.tailscale_endpoint;
+module cli.mesh_endpoint;
 import std;
-import cli.tailscale_bootstrap;
-import cli.tailscale_prepare;
-import cli.tailscale_mesh_link;
-import cli.tailscale_registry;
-import cli.tailscale_relay_runner;
-import cli.tailscale_tun;
+import cli.mesh_bootstrap;
+import cli.mesh_prepare;
+import cli.mesh_link;
+import cli.mesh_registry;
+import cli.mesh_relay_runner;
+import cli.mesh_device;
+#ifdef MCPP_FEATURE_MESH_SYSTEM_TUN
+import cli.mesh_tun;
+import cli.mesh_system_link;
+#endif
 import net.udp_socket;
 import functional;
 import platform.socket_options;
 import relay;
 import proxy.v4;
 
-namespace cli::tailscale_endpoint {
+namespace cli::mesh_endpoint {
     namespace {
         using prepare_detail::PreparedEndpoint;
         using prepare_detail::prepare_endpoint;
         using driver::Runtime;
 
-        auto drive(PreparedEndpoint& prepared,EndpointServices& services,NetlinkWorker& tun,
-                   NetworkGeneration& changes,std::stop_token stop,UserspaceLink* link=nullptr) -> bool {
+        auto drive(PreparedEndpoint& prepared,EndpointServices& services,NetworkGeneration& changes,
+                   std::stop_token stop,driver::Link link) -> bool {
             auto& cfg=*prepared.config;
             // Recreate only the executor and its physical transports. File
             // locks and the shared management configuration retain identity.
@@ -30,13 +34,15 @@ namespace cli::tailscale_endpoint {
             while (!stop.stop_requested()) {
                 auto generation=changes.generation();
                 {
-                    Runtime runtime{prepared,stop,link,services,tun,generation};
+                    Runtime runtime{prepared,stop,link,services,generation};
                     if (!runtime.start()) return false;
                     NetworkGeneration::Lease lease(changes,generation,runtime);
                     if (!runtime.run()) return false;
                     if (!runtime.changed() || stop.stop_requested()) return true;
                 }
-                if (!link && !tun.drain_generation()) return false;
+#ifdef MCPP_FEATURE_MESH_SYSTEM_TUN
+                if (link.system && !link.system->drain_generation()) return false;
+#endif
                 cfg.bootstrap_relay_server=bootstrap;
                 cfg.detour_relay_server=detour;
                 cfg.detour_relay_slot=slot;
@@ -48,20 +54,20 @@ namespace cli::tailscale_endpoint {
 
         auto run_userspace(Config&& config, std::stop_token stop, UserspaceLink& userspace,
                            std::shared_ptr<EndpointServices> const& services) -> int {
-            auto reject = [](std::string_view reason) { std::cerr << "Tailscale endpoint: " << reason << '\n'; return 1; };
+            auto reject = [](std::string_view reason) { std::cerr << "Mesh endpoint: " << reason << '\n'; return 1; };
             auto prepared = prepare_endpoint(std::move(config));
             if (!prepared) {
                 services->mark_startup_failed(prepared.error());
                 return reject(prepared.error());
             }
-            NetlinkWorker tun("");
-            if (!drive(*prepared,*services,tun,userspace.changes,stop,&userspace)) {
+            if (!drive(*prepared,*services,userspace.changes,stop,{.userspace=&userspace})) {
                 services->mark_startup_failed("cannot initialize mesh endpoint");
                 return stop.stop_requested() ? 0 : reject("control or data plane failed");
             }
             if (stop.stop_requested()) services->mark_startup_failed("startup cancelled");
             return 0;
         }
+#ifdef MCPP_FEATURE_MESH_SYSTEM_TUN
         class LiveSystemService final {
             std::optional<PreparedEndpoint> prepared_;
             std::shared_ptr<EndpointServices> services_;
@@ -69,12 +75,12 @@ namespace cli::tailscale_endpoint {
             std::atomic_bool ok_{true};
             bool drained_ = true, stopped_ = false;
             mutable std::mutex err_mu_; std::string err_;
-            NetlinkWorker tun_;
+            TunWorker tun_;
             NetworkGeneration changes_;
             std::jthread thread_;
         public:
             LiveSystemService(PreparedEndpoint p, std::shared_ptr<EndpointServices> s, EndpointRegistry::Registration r)
-                : prepared_(std::move(p)), services_(std::move(s)), reg_(std::move(r)),tun_(prepared_->config->interface),
+                : prepared_(std::move(p)), services_(std::move(s)), reg_(std::move(r)),
                   thread_([this](std::stop_token stop) {
                       auto fail_svc = [&](char const* msg) {
                           services_->mark_startup_failed(msg);
@@ -83,12 +89,14 @@ namespace cli::tailscale_endpoint {
                           ok_.store(false, std::memory_order_release);
                       };
                       try {
-                          if (!drive(*prepared_,*services_,tun_,changes_,stop) && !stop.stop_requested()) fail_svc("Tailscale system TUN control or data plane failed");
-                      } catch (...) { fail_svc("Tailscale system TUN worker threw exception"); }
+                          SystemLink link(tun_,*services_);
+                          if (!drive(*prepared_,*services_,changes_,stop,{.system=&link}) && !stop.stop_requested())
+                              fail_svc("Mesh system TUN control or data plane failed");
+                      } catch (...) { fail_svc("Mesh system TUN worker threw exception"); }
                   }) {}
             ~LiveSystemService() { stop(); }
-            auto request_network_change(std::uint64_t previous,std::uint64_t current) noexcept -> void {
-                changes_.request(previous,current);
+            auto request_network_change(std::uint64_t id) noexcept -> void {
+                changes_.request(id);
             }
             auto healthy() const noexcept -> bool { return !stopped_ && ok_.load(std::memory_order_acquire) && !tun_.failed(); }
             auto drained() const noexcept -> bool { return drained_ && (stopped_ || tun_.drained()); }
@@ -102,15 +110,16 @@ namespace cli::tailscale_endpoint {
                 reg_.reset(); services_.reset(); prepared_.reset();
             }
         };
+#endif
     }
     [[gnu::cold, clang::minsize]] auto make_userspace(Config config, ExitLinks* exits) -> std::expected<relay::MeshLink, std::string> {
-        if (config.system) return std::unexpected("system TUN mode is not supported by userspace Tailscale host");
-        if (!exits && !config.exit_nodes.empty()) return std::unexpected("Tailscale exit references require a shared outbound table");
+        if (config.system) return std::unexpected("system TUN mode is not supported by userspace mesh host");
+        if (!exits && !config.exit_nodes.empty()) return std::unexpected("Mesh exit references require a shared outbound table");
         auto tag = config.tag.empty() ? config.name : config.tag;
         std::ranges::sort(config.exit_nodes);
         if (!config.exit_nodes.empty() && (config.exit_nodes.front().empty() ||
             std::ranges::adjacent_find(config.exit_nodes)!=config.exit_nodes.end()))
-            return std::unexpected("empty or duplicate Tailscale exit reference");
+            return std::unexpected("empty or duplicate mesh exit reference");
         auto views = config.exit_nodes;
         auto bind = [&](std::shared_ptr<OutboundLink> owner, EndpointRegistry::Registration registration) {
             std::size_t index=0;
@@ -129,13 +138,18 @@ namespace cli::tailscale_endpoint {
                     return bind(std::move(reused), std::move(alias_reg));
             }
         }
-        auto services = std::make_shared<EndpointServices>(tag, config.state_dir); services->expect_startup();
+        // A credential file or bootstrap transport can change while the KDL
+        // stays identical. Detect the active owner before opening its lock.
+        if (!config.ephemeral && EndpointRegistry::instance().live_identity(config.state_dir))
+            return std::unexpected("mesh identity change requires restart");
+        auto services = std::make_shared<EndpointServices>(tag, config.state_dir, config.ephemeral);
+        services->expect_startup();
         auto reg = std::make_shared<EndpointRegistry::Registration>(EndpointRegistry::instance().register_endpoint(tag, services, config.config_generation));
         auto slot = config.detour_relay_slot;
         auto options = config.tcp_options;
         auto owned = std::make_shared<OutboundLink>([config = std::move(config), services, reg = std::move(reg)](std::stop_token stop, UserspaceLink& link) mutable {
             try { return run_userspace(std::move(config), std::move(stop), link, services); }
-            catch (...) { services->mark_startup_failed("Tailscale endpoint worker threw during startup"); throw; }
+            catch (...) { services->mark_startup_failed("Mesh endpoint worker threw during startup"); throw; }
         });
         if (slot) slot->retire.emplace_back([link=std::weak_ptr(owned)]() noexcept {
             if (auto endpoint=link.lock()) endpoint->stop();
@@ -144,16 +158,21 @@ namespace cli::tailscale_endpoint {
         return bind(std::move(owned), {});
     }
     auto make_system_service(Config config) -> std::expected<SystemService, std::string> {
-        if (!config.system) return std::unexpected("Tailscale system service requires system = true");
+#ifdef MCPP_FEATURE_MESH_SYSTEM_TUN
+        if (!config.system) return std::unexpected("Mesh system service requires system = true");
         auto tag = config.tag.empty() ? config.name : config.tag;
         auto prepared = prepare_endpoint(std::move(config));
         if (!prepared) return std::unexpected(prepared.error());
-        auto services = std::make_shared<EndpointServices>(tag, prepared->config->state_dir);
+        auto services = std::make_shared<EndpointServices>(tag, prepared->config->state_dir, prepared->config->ephemeral);
         services->set_system_mode(true);
         services->expect_startup();
         auto reg = EndpointRegistry::instance().register_endpoint(tag, services, prepared->config->config_generation);
         auto live=std::make_unique<LiveSystemService>(std::move(*prepared),services,std::move(reg));
         if (auto started=services->wait_startup_ready(); !started) return std::unexpected(started.error());
         return SystemService(std::move(live));
+#else
+        (void)config;
+        return std::unexpected("Mesh system TUN is unavailable in this build");
+#endif
     }
 }

@@ -10,10 +10,10 @@ namespace {
                 wg.tcp_options.binding.udp_bind_port == 51820 && wg_options.count("route-exclude") == 1 &&
                 wg_options.text("route-exclude") == "192.0.2.0/24" && wg.l3.on_demand && wg.l3.idle_timeout_s == 90,
                 "WireGuard L3 options + tag");
-        auto const& ts_a = std::get<config::TailscaleEndpoint>(full.endpoints[1].config);
+        auto const& ts_a = std::get<config::MeshEndpoint>(full.endpoints[1].config);
         require(ts_a.l3.tag == "ts-a" && ts_a.control_url == "https://controlplane.tailscale.com" &&
                 !Profile(ts_a.spec).count("control-key") && !ts_a.ca_file, "Tailscale zero-pin defaults + tag");
-        auto const& ts_b = std::get<config::TailscaleEndpoint>(full.endpoints[2].config);
+        auto const& ts_b = std::get<config::MeshEndpoint>(full.endpoints[2].config);
         require(ts_b.l3.tag == "ts-b" && !ts_b.l3.system && ts_b.l3.mtu == 1360, "Tailscale MTU + tag");
 
         auto const& ov_c = std::get<config::OpenVpnClientEndpoint>(full.endpoints[3].config);

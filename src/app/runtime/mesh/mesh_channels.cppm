@@ -1,14 +1,14 @@
 module;
 #include "../../../../include/nexus/protocol_mesh.h"
-export module cli.tailscale_channels;
+export module cli.mesh_channels;
 import std;
 import capy;
 import corosio;
-import cli.tailscale_bootstrap;
-import cli.tailscale_device;
-import cli.tailscale_endpoint;
-import cli.tailscale_prepare;
-import cli.tailscale_registry;
+import cli.mesh_bootstrap;
+import cli.mesh_device;
+import cli.mesh_endpoint;
+import cli.mesh_prepare;
+import cli.mesh_registry;
 import net.udp_socket;
 import net.udp_connect;
 import net.tcp_connect;
@@ -21,7 +21,7 @@ import tls.byte_stream;
 import tls.connector;
 import tls.profiles;
 
-export namespace cli::tailscale_endpoint::driver {
+export namespace cli::mesh_endpoint::driver {
     class Channel {
         using Connector=bootstrap_detail::Connector;
         using Stream=tls::detail::ByteStream<Connector::Socket>;
@@ -57,6 +57,8 @@ export namespace cli::tailscale_endpoint::driver {
             r.host=view(plan.host);
             r.port=plan.port;
             r.bootstrap_server=cfg.bootstrap_server;
+            r.bootstrap_transport=cfg.bootstrap_transport.get();
+            r.protect_path=cfg.tcp_options.binding.protect_path;
             r.custom_lookup=cfg.bootstrap_dns;
             r.disable_ipv4=plan.flags&NX_MESH_DISABLE_IPV4;
             r.disable_ipv6=plan.flags&NX_MESH_DISABLE_IPV6;

@@ -40,6 +40,7 @@ namespace provider {
         out += ",\"warnings\":"; append_json_string_array(out, r.warnings);
         out += ",\"errors\":"; append_json_string_array(out, r.errors);
         out += ",\"secret_files\":"; append_json_string_array(out, r.secret_files);
+        if (r.android_tailscale_endpoint) out += ",\"android_tailscale_endpoint\":true";
         out += ",\"kdl\":"; out += json_quote(r.kdl);
         out += "}\n";
         return out;

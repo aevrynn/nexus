@@ -265,7 +265,7 @@ class MainActivity : ComponentActivity() {
                             return@launch
                         }
                         if (!restart) applyWorkspace(workspaceCoordinator.loadInitialState())
-                        requestLaunch(state, restart)
+                        requestLaunch(state, restart, composed.needsTailscaleRoutes)
                     }
                 }
 
@@ -373,6 +373,7 @@ class MainActivity : ComponentActivity() {
                     },
                     onRefreshMetrics = { controlClient.fetchMetrics() },
                     onFetchStatus = { controlClient.fetchStatus() },
+                    onFetchEndpoints = { controlClient.fetchEndpoints() },
                     onClearCache = { controlClient.clearCache("all").ok },
                     onClearCacheTarget = { target -> controlClient.clearCache(target).ok },
                     onFetchGroups = {
@@ -430,9 +431,9 @@ class MainActivity : ComponentActivity() {
         pendingLaunch?.let { outState.putBundle("tunnelLaunch", it.save()) }
     }
 
-    private fun requestLaunch(state: WorkspaceUiState, restart: Boolean) {
+    private fun requestLaunch(state: WorkspaceUiState, restart: Boolean, tailscaleRoutes: Boolean) {
         if (pendingLaunch != null) return
-        pendingLaunch = TunnelLaunch.from(state, restart)
+        pendingLaunch = TunnelLaunch.from(state, restart, tailscaleRoutes)
         if (!restart && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !askedNotificationPermission &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -467,6 +468,7 @@ class MainActivity : ComponentActivity() {
                 Intent(this, NexusVpnService::class.java)
                     .setAction(launch.action)
                     .putExtra(NexusVpnService.EXTRA_CONFIG_PATH, socketPaths.composedConfigFile.absolutePath)
+                    .putExtra(NexusVpnService.EXTRA_TAILSCALE_ROUTES, launch.tailscaleRoutes)
                     .putExtra(NexusVpnService.EXTRA_FAKE_IPV6_POOL, launch.fakeIpv6Pool),
             )
         } catch (_: IllegalStateException) {

@@ -1,21 +1,24 @@
 module;
 #include "../../../../include/nexus/protocol_mesh.h"
-module cli.tailscale_outbound;
+module cli.mesh_outbound;
 import std;
 import config;
+import dns.corosio_query;
 import functional;
 import relay;
-import cli.tailscale_endpoint;
-import cli.tailscale_registry;
-import cli.tailscale_prepare;
+import cli.dns_transports;
+import cli.mesh_endpoint;
+import cli.mesh_registry;
+import cli.mesh_prepare;
 import platform.ip_address;
+import platform.platform_defaults;
 import net.udp_socket;
-import cli.tailscale_management;
+import cli.mesh_management;
 
-namespace cli::tailscale_outbound {
-    using tailscale_endpoint::view;
-    using tailscale_endpoint::text;
-    using namespace tailscale_endpoint::management;
+namespace cli::mesh_outbound {
+    using mesh_endpoint::view;
+    using mesh_endpoint::text;
+    using namespace mesh_endpoint::management;
     namespace {
         auto parse_ip_ep(std::string_view text, std::uint16_t port = 0) -> std::optional<net::UdpEndpoint> {
             auto ip = platform::parse_ip_address(text);
@@ -24,25 +27,25 @@ namespace cli::tailscale_outbound {
             return net::UdpEndpoint{fam, ip->bytes, port};
         }
 
-        auto extract_bootstrap(config::TailscaleEndpoint const& cfg, config::DnsRouting const* dns)
-            -> std::optional<tailscale_endpoint::BootstrapDnsServer> {
+        auto extract_bootstrap(config::MeshEndpoint const& cfg, config::DnsRouting const* dns)
+            -> std::optional<mesh_endpoint::BootstrapDnsServer> {
             if (!dns || !cfg.bootstrap_index || *cfg.bootstrap_index >= dns->servers.size()) return std::nullopt;
             auto const& srv = dns->servers[*cfg.bootstrap_index];
             if (srv.kind != config::DnsServerKind::standard || !srv.upstream || !srv.upstream->host.empty() ||
                 !srv.upstream->port || srv.upstream->tls || srv.upstream->detour || srv.upstream->detour_index ||
                 srv.upstream->detour_group || srv.upstream->resolver || srv.upstream->binding.configured())
                 return std::nullopt;
-            return tailscale_endpoint::BootstrapDnsServer{
+            return mesh_endpoint::BootstrapDnsServer{
                 srv.upstream->address, srv.upstream->ipv6, srv.upstream->port, srv.upstream->tcp};
         }
 
-        auto to_endpoint_config(config::TailscaleEndpoint const& cfg, std::string_view tag, config::DnsRouting const* dns)
-            -> std::expected<tailscale_endpoint::Config, std::string> {
-            tailscale_endpoint::Config out;
+        auto to_endpoint_config(config::MeshEndpoint const& cfg, std::string_view tag, config::DnsRouting const* dns)
+            -> std::expected<mesh_endpoint::Config, std::string> {
+            mesh_endpoint::Config out;
             out.spec = cfg.spec;
             out.tag = std::string(tag);
             out.name = cfg.hostname;
-            out.interface = cfg.l3.interface_name.empty() ? "ts0" : cfg.l3.interface_name;
+            out.interface = cfg.l3.interface_name;
             out.mtu = cfg.l3.mtu;
             out.system = cfg.l3.system;
             out.ephemeral = cfg.ephemeral;
@@ -61,33 +64,32 @@ namespace cli::tailscale_outbound {
             return out;
         }
 
-        auto finalize_dns_plan(DnsQueryPlan plan, std::shared_ptr<tailscale_endpoint::EndpointServices> const& svc)
+        auto finalize_dns_plan(DnsQueryPlan plan, std::shared_ptr<mesh_endpoint::EndpointServices> const& svc)
             -> DnsQueryPlan {
             if (!plan.system_mode || plan.action != DnsAction::forward) return plan;
-            if (!svc->is_system_tun_ready()) return DnsQueryPlan{.action = DnsAction::not_ready, .system_mode = true};
-            auto dev = svc->system_tun_device();
-            if (dev.empty()) return DnsQueryPlan{.action = DnsAction::not_ready, .system_mode = true};
+            auto tun = svc->system_tun_state();
+            if (!tun) return DnsQueryPlan{.action = DnsAction::not_ready, .system_mode = true};
             for (auto& step : plan.forwards) {
                 std::erase_if(step.upstreams, [&](DnsUpstreamEndpoint const& u) {
-                    return !svc->system_tun_routes_ip(u.address);
+                    return !tun->routes_ip(u.address);
                 });
             }
             std::erase_if(plan.forwards, [](DnsForwardStep const& s) { return s.upstreams.empty(); });
             if (plan.forwards.empty()) return DnsQueryPlan{.action = DnsAction::not_ready, .system_mode = true};
-            plan.system_tun_interface = std::move(dev);
+            plan.system_tun_interface = tun->device_name;
             return plan;
         }
     }
 
     namespace {
-        inline auto active_detour_slot() noexcept -> std::shared_ptr<tailscale_endpoint::DetourRelaySlot>& {
-            static thread_local std::shared_ptr<tailscale_endpoint::DetourRelaySlot> slot;
+        inline auto active_detour_slot() noexcept -> std::shared_ptr<mesh_endpoint::DetourRelaySlot>& {
+            static thread_local std::shared_ptr<mesh_endpoint::DetourRelaySlot> slot;
             return slot;
         }
     }
 
     ScopedDetourSlot::ScopedDetourSlot()
-        : slot(std::make_shared<tailscale_endpoint::DetourRelaySlot>()), prev(std::move(active_detour_slot())) {
+        : slot(std::make_shared<mesh_endpoint::DetourRelaySlot>()), prev(std::move(active_detour_slot())) {
         active_detour_slot() = slot;
     }
     ScopedDetourSlot::~ScopedDetourSlot() {
@@ -102,7 +104,7 @@ namespace cli::tailscale_outbound {
         if (!slot->retire.empty()) {
             struct Generation {
                 relay::SharedOutboundsHandle factories;
-                std::vector<tailscale_endpoint::DetourRelaySlot::Retire> retire;
+                std::vector<mesh_endpoint::DetourRelaySlot::Retire> retire;
                 ~Generation() {
                     for (auto& stop : retire | std::views::reverse) stop();
                 }
@@ -117,7 +119,7 @@ namespace cli::tailscale_outbound {
     }
 
     struct ScopedRegistryStaging::StagingState {
-        tailscale_endpoint::EndpointRegistry::ScopedStaging staging;
+        mesh_endpoint::EndpointRegistry::ScopedStaging staging;
     };
     ScopedRegistryStaging::ScopedRegistryStaging() : state_(std::make_unique<StagingState>()) {}
     ScopedRegistryStaging::~ScopedRegistryStaging() = default;
@@ -128,8 +130,8 @@ namespace cli::tailscale_outbound {
     auto ScopedRegistryStaging::commit() -> void { state_->staging.commit(); }
 
     namespace {
-        inline auto bypass_depth_guard() noexcept -> std::optional<tailscale_endpoint::EndpointRegistry::ScopedBypass>& {
-            static thread_local std::optional<tailscale_endpoint::EndpointRegistry::ScopedBypass> guard;
+        inline auto bypass_depth_guard() noexcept -> std::optional<mesh_endpoint::EndpointRegistry::ScopedBypass>& {
+            static thread_local std::optional<mesh_endpoint::EndpointRegistry::ScopedBypass> guard;
             return guard;
         }
         inline auto bypass_refcount() noexcept -> std::size_t& {
@@ -144,73 +146,87 @@ namespace cli::tailscale_outbound {
         if (bypass_refcount() > 0 && --bypass_refcount() == 0) bypass_depth_guard().reset();
     }
 
-    auto validate_endpoint(config::TailscaleEndpoint const& cfg, std::string_view tag)
+    auto validate_endpoint(config::MeshEndpoint const& cfg, std::string_view tag)
         -> std::expected<void, std::string> {
         if (!cfg.exit_parent.empty()) return {};
         auto opts = to_endpoint_config(cfg, tag, nullptr);
         if (!opts) return std::unexpected(opts.error());
-        auto prepared = tailscale_endpoint::prepare_detail::prepare_endpoint(std::move(*opts), true);
+        auto prepared = mesh_endpoint::prepare_detail::prepare_endpoint(std::move(*opts), true);
         if (!prepared) return std::unexpected(prepared.error());
         return {};
     }
 
-    auto prepare_one(relay::Server& server, config::TailscaleEndpoint const& cfg, std::string_view tag,
+    auto prepare_one(relay::Server& server, config::MeshEndpoint const& cfg, std::string_view tag,
                      config::DnsRouting const* dns, std::uint64_t config_generation, ExitLinks* exits) -> std::expected<void, std::string> {
         if (cfg.l3.system)
-            return std::unexpected("system-mode Tailscale endpoint cannot be registered as a userspace mesh outbound");
+            return std::unexpected("system-mode Mesh endpoint cannot be registered as a userspace mesh outbound");
         if (!exits && (!cfg.exit_parent.empty() || !cfg.exit_nodes.empty()))
-            return std::unexpected("Tailscale exit references require a shared outbound table");
+            return std::unexpected("Mesh exit references require a shared outbound table");
         if (!cfg.exit_parent.empty()) {
             auto entry = exits->extract({cfg.exit_parent, cfg.exit_node});
-            if (entry.empty()) return std::unexpected("unknown or duplicate Tailscale exit reference");
+            if (entry.empty()) return std::unexpected("unknown or duplicate mesh exit reference");
             auto added = server.add_mesh(std::move(entry.mapped()), cfg.l3.mtu);
             if (!added) return std::unexpected(added.error());
             return {};
         }
         auto opts = to_endpoint_config(cfg, tag, dns);
         if (!opts) return std::unexpected(opts.error());
-        if (cfg.bootstrap_index && !opts->bootstrap_server)
-            return std::unexpected("userspace Tailscale bootstrap resolver requires a direct IP DNS server");
+        if (cfg.bootstrap_index && !opts->bootstrap_server) {
+            if (!dns || *cfg.bootstrap_index >= dns->servers.size() ||
+                dns->servers[*cfg.bootstrap_index].kind != config::DnsServerKind::local_bridge)
+                return std::unexpected("userspace mesh bootstrap requires a direct IP DNS server or local DNS bridge");
+            auto const& source = dns->servers[*cfg.bootstrap_index];
+            // The shared endpoint starts before the full routing table. The
+            // local resolver runs on the underlying network without a detour.
+            auto query = prepare_local_bridge_dns_transport(source);
+            if (!query) return std::unexpected(query.error());
+            opts->bootstrap_bridge = source.bridge_socket;
+            opts->bootstrap_transport = std::make_shared<::dns::detail::ProtectedQuery const>(std::move(*query));
+        }
+        // A detour carries stream channels only. The physical IP listener,
+        // discovery and direct DNS sockets still require VPN protection.
+        if (platform::host_os_name() == "android" && opts->tcp_options.binding.protect_path.empty())
+            opts->tcp_options.binding.protect_path = server.direct_socket_options().binding.protect_path;
         if (cfg.detour_index && *cfg.detour_index >= 2) {
             auto slot = active_detour_slot();
-            if (!slot) return std::unexpected("userspace Tailscale detour requires shared outbound table");
+            if (!slot) return std::unexpected("userspace mesh detour requires shared outbound table");
             opts->detour_relay_slot = std::move(slot);
         }
         opts->config_generation = config_generation;
         auto mtu = opts->mtu;
-        auto link = tailscale_endpoint::make_userspace(std::move(*opts), exits);
+        auto link = mesh_endpoint::make_userspace(std::move(*opts), exits);
         if (!link) return std::unexpected(std::move(link.error()));
         if (auto added = server.add_mesh(std::move(*link), mtu); !added)
             return std::unexpected(added.error());
         return {};
     }
 
-    auto make_system_service(config::TailscaleEndpoint const& cfg, std::string_view tag,
+    auto make_system_service(config::MeshEndpoint const& cfg, std::string_view tag,
                              config::DnsRouting const* dns, std::uint64_t config_generation,
                              std::shared_ptr<relay::Server> endpoint_server)
         -> std::expected<SystemService, std::string> {
-        if (!cfg.l3.system) return std::unexpected("Tailscale system service requires system = true");
+        if (!cfg.l3.system) return std::unexpected("Mesh system service requires system = true");
         auto opts = to_endpoint_config(cfg, tag, dns);
         if (!opts) return std::unexpected(opts.error());
         if (cfg.bootstrap_index && !opts->bootstrap_server) {
             if (!endpoint_server)
-                return std::unexpected("Tailscale bootstrap resolver requires runtime DNS server");
+                return std::unexpected("Mesh bootstrap resolver requires runtime DNS server");
             opts->bootstrap_relay_server = endpoint_server;
             opts->bootstrap_relay_index = *cfg.bootstrap_index;
         }
         if (cfg.detour_index && *cfg.detour_index >= 2) {
             if (!endpoint_server)
-                return std::unexpected("Tailscale system detour requires runtime endpoint server");
+                return std::unexpected("Mesh system detour requires runtime endpoint server");
             opts->detour_relay_server = std::move(endpoint_server);
         }
         opts->config_generation = config_generation;
-        return tailscale_endpoint::make_system_service(std::move(*opts));
+        return mesh_endpoint::make_system_service(std::move(*opts));
     }
 
     auto resolve_dns_query(std::string_view endpoint_tag, std::string_view qname, std::uint16_t qtype,
                            bool accept_default_resolvers, bool accept_search_domain,
                            std::uint64_t config_generation) -> DnsQueryPlan {
-        auto svc = tailscale_endpoint::EndpointRegistry::instance().find(endpoint_tag, config_generation);
+        auto svc = mesh_endpoint::EndpointRegistry::instance().find(endpoint_tag, config_generation);
         if (!svc) return DnsQueryPlan{.action = DnsAction::not_ready};
         DnsQueryPlan plan;
         plan.system_mode=svc->is_system_mode();
@@ -264,11 +280,11 @@ namespace cli::tailscale_outbound {
     }
 
     auto dns_metadata_epoch() noexcept -> std::uint64_t {
-        return tailscale_endpoint::EndpointRegistry::metadata_epoch();
+        return mesh_endpoint::EndpointRegistry::metadata_epoch();
     }
 
     auto set_dns_metadata_change_hook(void(*fn)() noexcept) noexcept -> void {
-        tailscale_endpoint::set_metadata_change_hook(fn);
+        mesh_endpoint::set_metadata_change_hook(fn);
     }
 
     auto endpoint_status(std::string_view endpoint_tag) noexcept -> EndpointStatus {
@@ -287,19 +303,19 @@ namespace cli::tailscale_outbound {
 
     auto endpoint_generation(std::string_view endpoint_tag) noexcept -> std::uint64_t {
         try {
-            return tailscale_endpoint::EndpointRegistry::instance().find_generation(endpoint_tag);
+            return mesh_endpoint::EndpointRegistry::instance().find_generation(endpoint_tag);
         } catch (...) {
             return 0;
         }
     }
 
     auto cert_state_dir(std::string_view endpoint_tag) -> std::string {
-        auto svc = tailscale_endpoint::EndpointRegistry::instance().find(endpoint_tag);
+        auto svc = mesh_endpoint::EndpointRegistry::instance().find(endpoint_tag);
         return svc ? std::string(svc->state_dir()) : std::string{};
     }
 
     auto cert_domains(std::string_view endpoint_tag) -> std::vector<std::string> {
-        auto svc = tailscale_endpoint::EndpointRegistry::instance().find(endpoint_tag);
+        auto svc = mesh_endpoint::EndpointRegistry::instance().find(endpoint_tag);
         std::vector<std::string> result;
         if (auto binding=svc ? svc->binding() : nullptr) binding->mesh->metadata(
             binding->configuration,[](void* p,nx_mesh_value const* entry) {
@@ -310,13 +326,13 @@ namespace cli::tailscale_outbound {
     }
 
     auto has_known_node_key(std::string_view endpoint_tag, std::array<std::uint8_t, 32> const& key) noexcept -> bool {
-        auto svc = tailscale_endpoint::EndpointRegistry::instance().find(endpoint_tag);
+        auto svc = mesh_endpoint::EndpointRegistry::instance().find(endpoint_tag);
         return svc && svc->has_known_node_key(key);
     }
 
     auto cert_get(std::string_view endpoint_tag, std::string_view sni,
                   std::int64_t now_epoch, std::int64_t min_validity_s) -> std::optional<CertPem> {
-        auto svc = tailscale_endpoint::EndpointRegistry::instance().find(endpoint_tag);
+        auto svc = mesh_endpoint::EndpointRegistry::instance().find(endpoint_tag);
         auto binding=svc ? svc->binding() : nullptr;
         if (!binding) return {};
         CertPem out;
@@ -336,13 +352,13 @@ namespace cli::tailscale_outbound {
     auto cert_store_for_generation(std::string_view endpoint_tag, std::uint64_t expected_generation,
                                    std::string_view domain, CertPem cert, CertCommitFn on_authorized)
         -> std::expected<void, std::string> {
-        return tailscale_endpoint::EndpointRegistry::instance().with_authorized_slot(
+        return mesh_endpoint::EndpointRegistry::instance().with_authorized_slot(
             endpoint_tag, expected_generation,
-            [&](std::uint64_t, std::shared_ptr<tailscale_endpoint::EndpointServices> const& svc)
+            [&](std::uint64_t, std::shared_ptr<mesh_endpoint::EndpointServices> const& svc)
                 -> std::expected<void, std::string> {
                 auto binding=svc ? svc->binding() : nullptr;
                 if (!binding)
-                    return std::unexpected("Tailscale endpoint '" + std::string(endpoint_tag) + "' is not active");
+                    return std::unexpected("Mesh endpoint '" + std::string(endpoint_tag) + "' is not active");
                 std::vector<nx_option_text> domains;
                 domains.reserve(cert.domains.size());
                 for (auto const& name:cert.domains) domains.push_back(text(name));
@@ -365,15 +381,15 @@ namespace cli::tailscale_outbound {
                                            std::string_view domain, std::int64_t now_epoch,
                                            CertCommitFn on_authorized)
         -> std::expected<void, std::string> {
-        return tailscale_endpoint::EndpointRegistry::instance().with_authorized_slot(
+        return mesh_endpoint::EndpointRegistry::instance().with_authorized_slot(
             endpoint_tag, expected_generation,
-            [&](std::uint64_t, std::shared_ptr<tailscale_endpoint::EndpointServices> const& svc)
+            [&](std::uint64_t, std::shared_ptr<mesh_endpoint::EndpointServices> const& svc)
                 -> std::expected<void, std::string> {
                 auto binding=svc ? svc->binding() : nullptr;
                 if (!binding)
-                    return std::unexpected("Tailscale endpoint '" + std::string(endpoint_tag) + "' is not active");
+                    return std::unexpected("Mesh endpoint '" + std::string(endpoint_tag) + "' is not active");
                 if (binding->mesh->cert_get(binding->configuration,text(domain),now_epoch,0,nullptr,nullptr)!=1)
-                    return std::unexpected("Tailscale certificate for '" + std::string(domain) + "' is no longer authorized");
+                    return std::unexpected("Mesh certificate for '" + std::string(domain) + "' is no longer authorized");
                 return on_authorized(svc->state_dir());
             });
     }
@@ -383,7 +399,7 @@ namespace cli::tailscale_outbound {
                           functional::move_only_function<void(std::expected<void, std::string>)> done) -> void {
         auto binding=lookup(endpoint_tag);
         if (!binding) {
-            if (done) done(std::unexpected("Tailscale endpoint '"+std::string(endpoint_tag)+"' is not active"));
+            if (done) done(std::unexpected("Mesh endpoint '"+std::string(endpoint_tag)+"' is not active"));
             return;
         }
         auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(deadline.time_since_epoch()).count();

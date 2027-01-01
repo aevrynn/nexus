@@ -464,12 +464,11 @@ namespace cli::tun_enabled {
         routing.request_memory_reclaim(level);
         events.notify_async();
     }
-    auto TunHost::request_network_change(std::shared_ptr<platform::network::Snapshot const> const& previous,
-        std::shared_ptr<platform::network::Snapshot const> const& current) noexcept -> void {
-        if (!current || stop_flag.load(std::memory_order_acquire)) return;
+    auto TunHost::request_network_change(platform::network::Change const& change) noexcept -> void {
+        if (!change.current || stop_flag.load(std::memory_order_acquire)) return;
         // The supervisor has already filtered unrelated topology updates.
         pending_control.fetch_or(reset_udp, std::memory_order_release);
-        routing.request_network_change(previous, current);
+        routing.request_network_change(change);
         events.notify_async();
     }
     auto TunHost::queue_outbound_probe(std::shared_ptr<relay::OutboundProbe> probe) -> bool { return routing.queue_outbound_probe(std::move(probe)); }

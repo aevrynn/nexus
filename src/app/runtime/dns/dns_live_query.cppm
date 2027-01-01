@@ -7,7 +7,7 @@ import corosio;
 import config;
 import cli.dns_transports;
 import cli.outbounds;
-import cli.tailscale_outbound;
+import cli.mesh_outbound;
 import dns.corosio_resolver;
 import dns.message;
 import dns.message_program;
@@ -288,7 +288,7 @@ export namespace cli {
                 auto created = relay::Server::create();
                 if (!created) return std::unexpected("dns-unavailable");
                 auto ok = active_outbounds ? configure_outbounds(**created, cfg, *transports, active_outbounds, config_generation) : [&] {
-                    cli::tailscale_outbound::ScopedRegistryBypass bypass;
+                    cli::mesh_outbound::ScopedRegistryBypass bypass;
                     return configure_outbounds(**created, cfg, *transports, config_generation);
                 }();
                 if (!ok || !(*created)->prepare_routing(1) || !(*created)->activate_context()) return std::unexpected("dns-unavailable");
