@@ -18,11 +18,11 @@ export namespace control_api {
             -> std::expected<void, std::string> {
             return std::unexpected("control-http feature is not enabled in this build");
         }
-        [[nodiscard]] auto mount_listener_users(this HttpControlServer&,
-            std::shared_ptr<relay::ListenerUserDirectory>, config::SsmApiConfig const& adapter)
-            -> std::expected<void, std::string> {
-            if (adapter.enabled) return std::unexpected("control-http feature is not enabled in this build");
-            return {};
+        [[nodiscard]] auto mount_services(this HttpControlServer&, config::ServicesConfig const& services)
+            -> std::expected<std::shared_ptr<relay::ListenerUserDirectory>, std::string> {
+            if (services.listener_users || std::ranges::any_of(services.plugins, [](auto const& s) { return !s.control_http.empty(); }))
+                return std::unexpected("control-http is unavailable in this build");
+            return std::shared_ptr<relay::ListenerUserDirectory>{};
         }
         [[nodiscard]] auto handle_direct_http_for_test(this HttpControlServer&, std::string_view,
             SnapshotBuilder, CommandHandler) -> std::string { return {}; }

@@ -9,8 +9,11 @@ import plugin.sdk.box;
 import relay.plugin;
 import relay.plugin_keys;
 import cli.svc_listener_state;
-import control_api.ssmapi;
+import relay;
+import control_api;
+import control_api.types;
 import memory.watchdog;
+#include "support/control_service.hpp"
 
 template <class T>
 inline auto require(T const& cond, std::source_location loc = std::source_location::current()) -> void {
@@ -36,33 +39,52 @@ int main() {
     auto invalid = relay::plugin::load_service(mixed);
     require(!invalid && invalid.error().contains(config::PluginSpec::mixed_options_error));
 
-    // 2. ssmapi multi-user CRUD, quota & HTTP routing
-    control_api::ssmapi::UserStore users;
-    auto c1 = control_api::ssmapi::handle_http_request(users, "POST", "/v1/ssmapi/users",
-        R"({"username":"alice","uPSK":"kAAAA","enabled":true,"byteQuota":1000})");
-    require(c1.status == 201);
-    require(users.within_quota("alice"));
-    require(users.record_traffic("alice", 600, 450, 5, 6));
-    require(!users.within_quota("alice"));
-    require(control_api::ssmapi::handle_http_request(users, "GET", "/v1/ssmapi/stats", {}).json.contains("\"userCount\":1"));
-    require(control_api::ssmapi::handle_http_request(users, "DELETE", "/v1/ssmapi/users/alice", {}).status == 204);
-    require(!users.get_user("alice").has_value());
+    // Exercise the public service descriptor through the normal HTTP server.
+    using Directory = relay::ListenerUserDirectory;
+    using panel_fixture::request;
+    control_api::HttpControlServer server;
+    auto mounted = server.mount_services(panel_fixture::services());
+    require(mounted && *mounted);
+    auto& users = **mounted;
+    auto post = [&](std::string_view body) { return request(server, "POST", "/server/v1/users", body); };
+    require(post(panel_fixture::alice).contains("201 Created"));
+    require(post(panel_fixture::alice).contains("400 Bad Request"));
+    require(post(R"({"username":"other","uPSK":"kAAAA"})").contains("400 Bad Request"));
+    require(post(R"({"username":"other","uPSK":"AQEBAQEBAQEBAQEBAQEBAQ==","byteQuot":1})").contains("400 Bad Request"));
+    require(post(R"({"username":"other","username":"two","uPSK":"AQEBAQEBAQEBAQEBAQEBAQ=="})").contains("400 Bad Request"));
+    require(request(server, "PUT", "/server/v1/users/absent", panel_fixture::rotate).contains("404 Not Found"));
+    require(request(server, "GET", "/server/v10/users").contains("404 Not Found"));
+    require(request(server, "GET", "/v1/ssmapi/users").contains("404 Not Found"));
+    auto alice = users.find("alice");
+    require(alice && alice->admits() && users.snapshot()->size() == 1);
+    alice->record_bytes(true, 600);
+    alice->record_bytes(false, 450);
+    require(!alice->admits());
+    auto response = request(server, "GET", "/ssmapi/stats");
+    require(response.contains(R"("userCount":1)") && !response.contains("uPSK"));
+    require(request(server, "PUT", "/server/v1/users/alice", panel_fixture::rotate).contains("204 No Content"));
+    require(!users.find("alice")->admits() && !users.account("alice", alice->token));
+    require(request(server, "DELETE", "/ssmapi/users/alice").contains("204 No Content"));
+    require(!users.find("alice"));
 
-    for (auto name : {"one", "two", "three", "four"}) {
-        control_api::ssmapi::UserRecord user;
-        user.username = name;
-        user.u_psk = "test";
-        require(users.upsert_user(std::move(user)).has_value());
-    }
-    require(users.record_traffic("four", 17, 23) && users.remove_user("two"));
-    auto ordered = users.list_users();
-    require(ordered.size() == 3 && ordered[0].username == "one" &&
-            ordered[1].username == "three" && ordered[2].username == "four");
-    auto fourth = users.get_user("four");
-    require(fourth && fourth->uplink_bytes == 17 && users.get_user("three")->username == "three");
-    fourth->uplink_bytes = 0;
-    require(users.upsert_user(*fourth).has_value() && users.get_user("four")->uplink_bytes == 17);
-    require(users.restore_user(*fourth).has_value() && users.get_user("four")->uplink_bytes == 0);
+    std::array<std::uint8_t, 16> key{};
+    for (auto name : {"one", "two", "three", "four"})
+        require(users.upsert(name, key, true, 0) == Directory::Result::ok);
+    auto fourth = users.find("four");
+    fourth->record_bytes(true, 17);
+    fourth->record_bytes(false, 23);
+    require(users.remove("two"));
+    auto ordered = users.snapshot();
+    require(ordered->size() == 3 && (*ordered)[0]->username == "one" &&
+            (*ordered)[1]->username == "three" && (*ordered)[2]->username == "four");
+    require(fourth->stats().up_bytes == 17 && users.find("three")->username == "three");
+    require(users.upsert("four", key, true, 10) == Directory::Result::ok);
+    auto reported = fourth->stats();
+    require(reported.up_bytes == 17);
+    fourth->record_bytes(true, 2);
+    fourth->clear_stats(reported);
+    fourth->clear_stats(reported);
+    require(fourth->stats().up_bytes == 2 && !fourth->admits());
 
     // 3. Low-memory watchdog
     std::vector<memory::PressureLevel> events;
@@ -82,64 +104,76 @@ int main() {
     require(!wd.should_admit_new_session() && events.size() == 4 && wd.stats().emergency_sheds == 1);
     require(memory::sample_process_rss_bytes() > 0);
 
-    // 4. SSMAPI O(1) index & swap-pop > 1024 users
+    // Large directories retain insertion order after slot compaction.
     {
-        control_api::ssmapi::UserStore scale_store;
+        Directory scale;
         for (int i = 0; i < 2500; ++i) {
-            control_api::ssmapi::UserRecord rec;
-            rec.username = std::format("u{:04d}", i);
-            rec.u_psk = "psk-" + std::to_string(i);
-            rec.enabled = (i % 2) == 0;
-            rec.byte_quota = 1000;
-            auto r = scale_store.upsert_user(std::move(rec));
-            require(r.has_value());
+            key[0] = static_cast<std::uint8_t>(i);
+            require(scale.upsert(std::format("u{:04d}", i), key, i % 2 == 0, 1000) == Directory::Result::ok);
         }
-        require(scale_store.get_user("u1500").has_value() && scale_store.within_quota("u1500"));
-        require(scale_store.get_user("u1501").has_value() && !scale_store.within_quota("u1501"));
-        for (int i = 0; i < 1000; ++i) require(scale_store.remove_user(std::format("u{:04d}", i)));
-        require(!scale_store.get_user("u0000").has_value() && !scale_store.get_user("u0999").has_value());
-        for (int i = 1000; i < 2500; ++i) {
-            auto got = scale_store.get_user(std::format("u{:04d}", i));
-            require(got && got->u_psk == "psk-" + std::to_string(i));
+        require(scale.find("u1500")->admits() && !scale.find("u1501")->admits());
+        for (int i = 0; i < 1400; ++i) require(scale.remove(std::format("u{:04d}", i)));
+        require(!scale.find("u0000") && !scale.find("u1399"));
+        auto live = scale.snapshot();
+        require(live->size() == 1100);
+        for (int i = 1400; i < 2500; ++i) {
+            auto got = scale.find(std::format("u{:04d}", i));
+            require(got == (*live)[i - 1400] && got->key_span()[0] == static_cast<std::uint8_t>(i));
         }
-        control_api::ssmapi::UserRecord ov;
-        ov.username = "quota-overflow";
-        ov.u_psk = "k-ov";
-        ov.enabled = true;
-        ov.byte_quota = std::numeric_limits<std::uint64_t>::max() - 5ULL;
-        require(scale_store.upsert_user(std::move(ov)).has_value());
-        require(scale_store.record_traffic("quota-overflow", std::numeric_limits<std::uint64_t>::max() - 10ULL, 20ULL,
-                                          std::numeric_limits<std::uint64_t>::max() - 1ULL, 5ULL));
-        require(scale_store.record_traffic("quota-overflow", 0ULL, 0ULL, 5ULL, 0ULL));
-        require(!scale_store.within_quota("quota-overflow"));
-        auto ov_got = scale_store.get_user("quota-overflow");
-        require(ov_got && ov_got->uplink_packets == std::numeric_limits<std::uint64_t>::max());
+        constexpr auto max = std::numeric_limits<std::uint64_t>::max();
+        require(scale.upsert("quota-overflow", key, true, max - 5, Directory::Write::create,
+                             {max - 10, 0, max - 1, 0}) == Directory::Result::ok);
+        auto ov = scale.find("quota-overflow");
+        ov->record_bytes(false, 20);
+        ov->record_datagram(true, 0);
+        ov->record_datagram(true, 0);
+        require(!ov->admits() && ov->stats().up_packets == max);
     }
 
-    // 5. Wave 8: SSMAPI /server/v1/, GET /, GET /stats?clear=true, cache-path persistence;
-    //    DERP allowlist, keepalive/idle timeout, and RFC 5389 STUN without tailnode SOFTWARE.
+    // The host persists the traffic baseline independently of the service.
     {
-        control_api::ssmapi::UserStore s;
-        require(control_api::ssmapi::handle_http_request(s, "GET", "/server/v1/", {}).json.contains("\"apiVersion\":\"v1\""));
-        require(control_api::ssmapi::handle_http_request(s, "POST", "/server/v1/users",
-            R"({"username":"bob","uPSK":"kBBBB","enabled":true,"byteQuota":0})").status == 201);
-        require(s.record_traffic("bob", 120, 340, 2, 3));
-        auto st1 = control_api::ssmapi::handle_http_request(s, "GET", "/server/v1/stats?clear=true", {});
-        require(st1.status == 200 && st1.json.contains("\"uplinkBytes\":120") && st1.json.contains("\"users\":["));
-        auto st2 = control_api::ssmapi::handle_http_request(s, "GET", "/server/v1/stats", {});
-        require(st2.status == 200 && st2.json.contains("\"uplinkBytes\":0"));
-
-        auto cache_dir = std::filesystem::temp_directory_path() / "nexus-ssmapi-cache-unit";
+        auto cache_dir = std::filesystem::temp_directory_path() /
+            std::format("nexus-listener-cache-{}", std::chrono::steady_clock::now().time_since_epoch().count());
         auto cache_file = cache_dir / "cache.json";
+        auto config = panel_fixture::services(cache_file.string());
+        auto start = [&] {
+            auto attached = server.mount_services(config);
+            require(attached && *attached);
+            return *attached;
+        };
+        server.stop();
+        auto accounts = start();
+        require(request(server, "GET", "/server/v1/").contains(R"("apiVersion":"v1")"));
+        require(post(R"({"username":"bob","uPSK":"AQEBAQEBAQEBAQEBAQEBAQ==","byteQuota":500})").contains("201 Created"));
+        auto bob = accounts->find("bob");
+        bob->record_datagram(true, 120);
+        bob->record_datagram(false, 340);
+        require(request(server, "GET", "/ssmapi/stats?clear=1&clear=0").contains("400 Bad Request"));
+        auto st1 = request(server, "GET", "/server/v1/stats?clear=true");
+        require(st1.contains("200 OK") && st1.contains(R"("uplinkBytes":120)") && st1.contains(R"("users":[)"));
+        auto st2 = request(server, "GET", "/ssmapi/stats");
+        require(st2.contains("200 OK") && st2.contains(R"("uplinkBytes":0)"));
+        server.stop_accepting();
+        bob->record_datagram(true, 77);
+        bob->record_datagram(false, 88);
+        server.stop();
+        require(std::filesystem::is_regular_file(cache_file));
+        auto restored = start();
+        auto copy = restored->find("bob");
+        require(restored->snapshot()->size() == 1 && copy && !copy->admits());
+        require(std::ranges::equal(copy->key_span(), bob->key_span()));
+        auto stats = copy->stats();
+        require(stats.up_bytes == 77 && stats.down_bytes == 88 && stats.up_packets == 1 && stats.down_packets == 1);
+        server.stop();
+        std::string legacy = R"({"version":1,"users":[]})";
+        { std::ofstream file(cache_file); file << legacy; }
+        auto rejected = server.mount_services(config);
+        require(!rejected && rejected.error().contains("version 2"));
+        server.stop();
+        std::string retained;
+        { std::ifstream file(cache_file); file >> retained; }
+        require(retained == legacy);
         std::error_code ec;
-        std::filesystem::remove_all(cache_dir, ec);
-        require(s.record_traffic("bob", 77, 88, 1, 2));
-        require(s.save_to_file(cache_file.string()).has_value());
-        control_api::ssmapi::UserStore reloaded;
-        auto n = reloaded.load_from_file(cache_file.string());
-        require(n && *n == 1);
-        auto bob = reloaded.get_user("bob");
-        require(bob && bob->u_psk == "kBBBB" && bob->uplink_bytes == 77 && bob->downlink_bytes == 88);
         std::filesystem::remove_all(cache_dir, ec);
 
         // Minimal 20-byte RFC 5389 STUN Binding Request (no SOFTWARE attribute)

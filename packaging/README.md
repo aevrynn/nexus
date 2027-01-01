@@ -44,15 +44,15 @@ pwsh -File scripts/build-core-pgo.ps1 -Out target/windows-x64/nxd.exe
 
 | 平台 | 随包文件 | 位置 |
 | --- | --- | --- |
-| Linux 独立内核 | `nxd` 和 17 个 `nxd-*.so` | 软件包安装到 `/usr/bin/nxd` 与 `/usr/lib/nexus/`。压缩包放在 `bin/` |
-| Linux 管理工具 | `nxc` 和 17 个模块 | 软件包安装到 `/usr/bin/nxc` 与 `/usr/lib/nexus-tools/`。管理工具压缩包放在 `bin/` |
-| Linux 桌面 | 同一份 `nxd` 和 17 个模块 | 软件包放在 `/usr/lib/nexus-desktop/`，压缩包放在 `lib/nexus-desktop/` |
+| Linux 独立内核 | `nxd` 和 18 个 `nxd-*.so` | 软件包安装到 `/usr/bin/nxd` 与 `/usr/lib/nexus/`。压缩包放在 `bin/` |
+| Linux 管理工具 | `nxc` 和 18 个模块 | 软件包安装到 `/usr/bin/nxc` 与 `/usr/lib/nexus-tools/`。管理工具压缩包放在 `bin/` |
+| Linux 桌面 | 同一份 `nxd` 和 18 个模块 | 软件包放在 `/usr/lib/nexus-desktop/`，压缩包放在 `lib/nexus-desktop/` |
 | Windows 独立内核与桌面 | `nxd.exe` 和 12 个 `nxd-*.dll` | 各 ZIP 的根目录 |
 | Android ARM64 | `libnxd.so` 和 15 个 `libnxd-*.so` | APK 安装后的 `applicationInfo.nativeLibraryDir` |
 
-内核按需加载模块。在 KDL 中直接使用协议名，无需声明 `libraries`。替换文件后重启内核。升级和回退时建议恢复相应发行包的完整文件，并核对校验和。请保护可执行文件及其模块目录的写权限。`nxc` 可以单独安装。
+内核按需加载模块。在 KDL 中可直接使用已注册的协议名。Linux 随包的 [SSMAPI 管理服务](../docs/configuration/services.md#12-listener-users-与-ssmapi)需在 `libraries` 声明别名。替换文件后重启内核。升级和回退时建议恢复相应发行包的完整文件，并核对校验和。请保护可执行文件及其模块目录的写权限。`nxc` 可以单独安装。
 
-Linux、Windows 和 macOS 的独立内核压缩包在 `include/nexus/` 提供插件 SDK。它包含 `core_c_api.h`、`protocol_*.h`、`protocol_*.hpp` 和 C++26 模块源码 `box.cppm`、`stun.cppm`。使用 SDK 时把 `include/` 加入头文件路径，按需用目标工具链编译命名模块。单独的 [SDK 归档](../scripts/package-plugin-sdk.py)还提供安装与编辑工具。Apple XCFramework 在各平台的 `Headers/` 提供同一组源码，Swift 使用的 Clang 模块只包含 C 头。
+Linux、Windows 和 macOS 的独立内核压缩包在 `include/nexus/` 提供插件 SDK。它包含 `core_c_api.h`、`protocol_*.h`、`protocol_*.hpp` 和 C++26 模块源码 `box.cppm`、`stun.cppm`、`bytes.cppm`。使用 SDK 时把 `include/` 加入头文件路径，按需用目标工具链编译命名模块。单独的 [SDK 归档](../scripts/package-plugin-sdk.py)还提供安装与编辑工具。Apple XCFramework 在各平台的 `Headers/` 提供同一组源码，Swift 使用的 Clang 模块只包含 C 头。
 
 [Linux 构建脚本](../scripts/build-linux-glibc.sh)将模块输出到程序旁。`--split-tools` 只编译一次模块。打包时从 `--core-bin` 和 `--tools-bin` 所指程序各自的目录读取清单中标为 `linux` 的全部模块。单独打工具包使用 `--only tools --tools-bin <路径>`。[打包检查](../scripts/package-linux-files.sh)用 `readelf` 核对 ELF 架构、动态依赖和符号表，拒绝额外导出及对宿主私有符号的依赖。软件包的 glibc 版本要求取程序和模块所需版本的最大值，最低为 2.39。
 

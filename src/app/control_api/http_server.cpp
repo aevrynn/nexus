@@ -3,7 +3,7 @@ module control_api;
 import std;
 import config;
 import control_api.http_socket;
-import control_api.ssmapi_bridge;
+import control_api.plugin_routes;
 import control_api.types;
 import control_api.http_format;
 import control_api.http_security;
@@ -46,23 +46,20 @@ namespace control_api {
     auto HttpControlServer::handle_request(ParsedHttpRequest const& req, std::string_view origin,
         ScopedSnapshotBuilder snapshot, CommandHandler command) -> std::string {
         auto path = req.path;
-        auto const user_path = listener_api_.match(path);
-        bool const is_api = !user_path.empty() || path == "/v1" || path.starts_with("/v1/") || path == "/metrics";
-        if (!is_api) {
-            if (!dashboard_root_.empty()) return serve_dashboard_request(dashboard_root_, req.method, path);
-        }
-        if (is_api && req.method == "OPTIONS" && !cors_allow_origins_.empty()) {
+        bool const builtin = path == "/v1" || path.starts_with("/v1/") || path == "/metrics";
+        auto const* route = builtin ? nullptr : routes_.match(path);
+        if (!builtin && !route && !dashboard_root_.empty())
+            return serve_dashboard_request(dashboard_root_, req.method, path);
+        if ((builtin || route) && req.method == "OPTIONS" && !cors_allow_origins_.empty()) {
             if (origin.empty()) return json_error(403, "Forbidden", "cors-origin-denied", "origin is not allowed");
             return cors_preflight_response(origin);
         }
         if (!check_auth(req.headers, req.query))
             return inject_cors_headers(json_error(401, "Unauthorized", "unauthorized", "missing or invalid bearer token"), origin);
-        if (!user_path.empty()) {
-            auto [status, json] = listener_api_.dispatch(req.method, user_path, req.query, req.body);
-            auto const* reason = status == 201 ? "Created" : status == 204 ? "No Content" :
-                status == 400 ? "Bad Request" : status == 404 ? "Not Found" : "OK";
-            if (!json.empty()) json.push_back('\n');
-            return inject_cors_headers(build_http_response(status, reason, "application/json", json), origin);
+        if (route) {
+            auto limit = max_peer_out_;
+            if (max_total_out_ && (!limit || limit > max_total_out_)) limit = max_total_out_;
+            return routes_.dispatch(*route, req, origin, limit);
         }
         return inject_cors_headers(handle_api_request(req, snapshot, command), origin);
     }
@@ -250,7 +247,7 @@ namespace control_api {
     HttpControlServer::~HttpControlServer() { stop(); }
     HttpControlServer::HttpControlServer(HttpControlServer&& other) noexcept
         : listen_fd_(std::move(other.listen_fd_)), metrics_enabled_(std::exchange(other.metrics_enabled_, false)),
-          listen_host_(std::move(other.listen_host_)), listener_api_(std::move(other.listener_api_)),
+          listen_host_(std::move(other.listen_host_)), routes_(std::move(other.routes_)),
           dashboard_root_(std::move(other.dashboard_root_)), token_(std::move(other.token_)),
           cors_allow_origins_(std::move(other.cors_allow_origins_)), peers_(std::move(other.peers_)),
           ws_peers_(std::move(other.ws_peers_)), authorized_(std::exchange(other.authorized_, 0)),
@@ -263,7 +260,7 @@ namespace control_api {
             listen_fd_ = std::move(other.listen_fd_);
             metrics_enabled_ = std::exchange(other.metrics_enabled_, false);
             listen_host_ = std::move(other.listen_host_);
-            listener_api_ = std::move(other.listener_api_); dashboard_root_ = std::move(other.dashboard_root_);
+            routes_ = std::move(other.routes_); dashboard_root_ = std::move(other.dashboard_root_);
             token_ = std::move(other.token_); cors_allow_origins_ = std::move(other.cors_allow_origins_);
             peers_ = std::move(other.peers_); ws_peers_ = std::move(other.ws_peers_);
             authorized_ = std::exchange(other.authorized_, 0); unauthorized_ = std::exchange(other.unauthorized_, 0);
@@ -304,7 +301,7 @@ namespace control_api {
         if (!sock) return std::unexpected(sock.error());
         next.listen_fd_ = std::move(*sock);
         next.listen_host_ = cfg.host;
-        next.listener_api_ = std::move(self.listener_api_);
+        next.routes_ = std::move(self.routes_);
         self = std::move(next);
         return {};
     }
@@ -374,7 +371,7 @@ namespace control_api {
     auto HttpControlServer::poll(this HttpControlServer& self, ScopedSnapshotBuilder snapshot, CommandHandler command) -> void {
         if (!self.listen_fd_.valid()) return;
         auto now = StreamClock::now();
-        self.listener_api_.maybe_save_cache(now);
+        self.routes_.poll(now);
         auto fetch = [&](SnapshotFields f, std::optional<std::uint64_t> cid) -> ControlSnapshot {
             return self.fetch_snapshot(snapshot, f, cid);
         };
@@ -447,7 +444,9 @@ namespace control_api {
         if (!self.listen_fd_.valid()) return std::nullopt;
         auto now = StreamClock::now();
         auto d1 = compute_peers_poll_delay(self.peers_, now), d2 = compute_ws_peers_poll_delay(self.ws_peers_, now);
-        return (d1 && d2) ? std::optional(std::min(*d1, *d2)) : (d1 ? d1 : d2);
+        auto due = (d1 && d2) ? std::optional(std::min(*d1, *d2)) : (d1 ? d1 : d2);
+        if (auto save = self.routes_.next_poll_delay(now); save && (!due || *save < *due)) return save;
+        return due;
     }
 
     auto HttpControlServer::stop_accepting(this HttpControlServer& self) noexcept -> void {
@@ -459,7 +458,7 @@ namespace control_api {
 
     auto HttpControlServer::stop(this HttpControlServer& self) noexcept -> void {
         self.stop_accepting();
-        self.listener_api_ = {};
+        self.routes_ = {};
         if (!self.token_.empty()) { crypto::cleanse(self.token_); self.token_.clear(); }
         self.cors_allow_origins_.clear(); self.dashboard_root_.clear();
         self.metrics_enabled_ = false;

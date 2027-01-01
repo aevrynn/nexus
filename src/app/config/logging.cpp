@@ -56,7 +56,7 @@ namespace config {
 
         auto path_field(std::string_view name) noexcept -> bool {
             return name == "file" || name == "library" || name == "socket" || name == "ca" || name == "certificate" ||
-                name == "private-key" || name == "public-key" || name.ends_with("-file") ||
+                name == "private-key" || name == "public-key" || name == "cache-path" || name.ends_with("-file") ||
                 name.ends_with("-directory");
         }
 

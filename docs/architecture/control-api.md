@@ -3,7 +3,7 @@
 本文档阐述 Nexus 控制面（本地 IPC、HTTP/JSON、多路复用 WebSocket、Web 控制台与 OpenMetrics）的架构设计、信任边界与流量计数语义。
 
 > **权威协议与端点参考已独立拆分，不再在此重复维护**：
-> - **HTTP 控制面（`/v1/*`、`/v1/ws`、`/metrics`、`/ssmapi/*`、`dashboard-root`）**：见 [HTTP 控制面与 `/metrics` 参考](../reference/control-api.md)
+> - **HTTP 控制面（`/v1/*`、`/v1/ws`、`/metrics`、插件 HTTP 挂载、`dashboard-root`）**：见 [HTTP 控制面与 `/metrics` 参考](../reference/control-api.md)
 > - **本地 IPC（`NEXUS/1` 线规、24 条命令、`SO_PEERCRED` / `getpeereid` / Named Pipe DACL 安全模型）**：见 [本地 IPC (`NEXUS/1`) 参考](../reference/ipc.md)
 > - Linux 使用 [`nxc control`](../reference/cli.md#7-本地控制面客户端-control)，macOS、Windows 和开发版使用 `nxd control`。
 
@@ -33,7 +33,7 @@ flowchart LR
 - **默认关闭**：控制服务默认不启动；仅在配置中显式声明 `control socket="..."` 或 `control http-listen="..."` 时启用。
 - **零 URL 令牌原则**：HTTP 路由严禁通过 `?token=` / `?secret=` 传递凭据（直接返回 `401`）；`/v1/ws` 握手禁止 `?token=` / `?secret=`（直接返回 `400`），浏览器客户端在 `101` 升级后通过首条 WebSocket 文本帧在 5 秒窗口内完成常量时间 Bearer 鉴权（失败/超时回复 Close `4401`，未鉴权阶段忽略 Ping 帧且退出时清零分片缓冲）。
 - **防跨站 WebSocket 劫持（CSWSH）与 CORS 白名单**：HTTP 跨源访问与 `/v1/ws` 升级均执行严格的 `Origin` 校验，仅放行空 `Origin`（原生客户端）、与 `Host` 同源或显式配置的 `cors-allow-origin` 精确白名单（不无条件放行跨端口回环 Origin）；非回环 `http-listen` 绑定强制要求配置 `bearer-token-file`（`16..512` 字节）。
-- **只读Web 控制台沙箱**：`nxc dashboard export` 将资源解压至新目录。`nxd` 对 `dashboard-root` 仅允许 `GET`/`HEAD`，附带零内联脚本 CSP 与 `X-Frame-Options: DENY`，且绝不绕过 `/v1/*`、`/metrics`、`/ssmapi/*` 的鉴权分发。
+- **只读Web 控制台沙箱**：`nxc dashboard export` 将资源解压至新目录。`nxd` 对 `dashboard-root` 仅允许 `GET`/`HEAD`，附带零内联脚本 CSP 与 `X-Frame-Options: DENY`，且绝不绕过 `/v1/*`、`/metrics` 和插件挂载路径的鉴权分发。
 - **持久化与跨代防误操作**：
   - `control-generation` 随每次成功重载或策略组发布递增，进程重启生成全新 `instance` ID。本地 IPC 的 `select` / `close` 可携带 `control-generation` 与 `instance`，不匹配即返回 `stale-generation`。
   - 配置 `selector-state-directory` 时，策略组手动选择经目录独占锁 → 编译候选路由 → 临时文件同步 → 原子替换 `selectors.state` → 发布内存选择，确保异常中断不会留下半写状态。

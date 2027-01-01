@@ -1,6 +1,6 @@
 # Nexus 控制面流式观测、指标与扩展参考
 
-本文档承接 [HTTP 控制面（核心 REST API）参考](control-api.md)，完整规范活动连接管理与 WebSocket 连接流（`/v1/connections`）、环形日志流与动态日志级别（`/v1/logs`、`/v1/log-level`）、多路复用 RFC 6455 WebSocket（`/v1/ws`）、OpenMetrics 1.0.0 指标端点（`/metrics`）、可选 Shadowsocks 多用户管理接口（`/ssmapi/*`）以及Web 控制台（`dashboard-root`）。所有路由、鉴权、CORS 与资源限额均遵循 [HTTP 控制面参考 §1–§2](control-api.md#2-鉴权cors限额与错误格式)。
+本文档承接 [HTTP 控制面（核心 REST API）参考](control-api.md)，完整规范活动连接管理与 WebSocket 连接流（`/v1/connections`）、环形日志流与动态日志级别（`/v1/logs`、`/v1/log-level`）、多路复用 RFC 6455 WebSocket（`/v1/ws`）、OpenMetrics 1.0.0 指标端点（`/metrics`）、显式挂载的 Shadowsocks 多用户管理接口以及 Web 控制台（`dashboard-root`）。所有路由、鉴权、CORS 与资源限额均遵循 [HTTP 控制面参考 §1–§2](control-api.md#2-鉴权cors限额与错误格式)。
 
 > **相关参考**：[HTTP 控制面（核心 REST API）参考](control-api.md) · [KDL 2.0 配置参考](../configuration/spec.md) · [CLI 参考](cli.md) · [本地 IPC (`NEXUS/1`) 参考](ipc.md) · [控制面架构与安全边界](../architecture/control-api.md)
 
@@ -183,19 +183,42 @@ curl -sS http://127.0.0.1:9090/metrics \
 
 ## 5. Shadowsocks 多用户管理 (`ssmapi`)
 
-当二进制启用 `ssmapi` 特性且配置 `services { ssmapi enabled=#true prefix="/ssmapi" cache-path="..." cache-save-interval-ms=60000 }` 时，HTTP 控制面在指定前缀下挂载 SS-2022 多用户管理接口，同时支持 `/v1/ssmapi` 和 `/server/v1` 前缀。所有入口与 `/v1/*` 共用 Bearer 鉴权和 CORS 策略。适配器负责校验 uPSK 和读写缓存，TCP、UDP 和重载后的监听器通过 `ListenerUserDirectory` 共享账户和计量。
+Linux 的 `ssmapi` 插件只处理[配置中显式挂载的路径](../configuration/services.md#12-listener-users-与-ssmapi)。以下示例使用 `/ssmapi`。如还挂载 `/server/v1`，将表中的前缀替换为 `/server/v1` 即可访问同一组账户。宿主统一执行鉴权和 CORS 检查，保留 `/v1` 与 `/metrics` 子树，不提供 `/v1/ssmapi`。
 
-`GET /ssmapi/stats?clear=true` 清零本期统计，已用字节仍计入配额。缓存中可选的 `clearedUplinkBytes` 和 `clearedDownlinkBytes` 保存已清零的字节数，旧缓存缺少这些字段时均按零读取。宿主在启动监听器前恢复用户，停止接收请求并排空连接后保存最后一轮统计。
-
-| 方法与路径（以默认前缀 `/ssmapi` 为例） | 说明 |
+| 方法与路径 | 返回值 |
 | --- | --- |
-| `GET /ssmapi/`（及 `GET /server/v1/`） | 返回服务端元信息与协议能力摘要。 |
-| `GET /ssmapi/stats`（支持 `?clear=true`） | 返回聚合统计与 `users[]` 按用户计量（`userCount`、`uplinkBytes`、`downlinkBytes`、`uplinkPackets`、`downlinkPackets`、`tcpSessions`、`udpSessions`）；附带 `?clear=true` 时原子读取并清零流量计数。 |
-| `GET /ssmapi/users` | 返回 `{"users":[...]}` 用户列表与各自计量（**绝不回显 `uPSK`**）。 |
-| `POST /ssmapi/users` | 创建或更新用户；请求体 `{"username":"alice","uPSK":"<base64>","enabled":true,"byteQuota":0}`；成功返回 `201 Created`。 |
-| `GET /ssmapi/users/{username}` | 查询单个用户状态与计量（`200` / `404`）。 |
-| `PUT /ssmapi/users/{username}` | 更新指定用户的 `uPSK`、`enabled` 或 `byteQuota`（`200` / `400`），递增修订号并由后台按 `cache-save-interval-ms` 异步落盘至 `0600` 缓存（进程退出时同步 flush）。 |
-| `DELETE /ssmapi/users/{username}` | 删除用户并清零内存中的密钥（`204 No Content` / `404`）。 |
+| `GET /ssmapi/` | `200`，返回 `{"server":"nexus","apiVersion":"v1"}`。 |
+| `GET /ssmapi/users` | `200`，返回 `{"users":[...]}`。 |
+| `GET /ssmapi/users/{username}` | `200`，返回单个用户。用户不存在时返回 `404`。 |
+| `POST /ssmapi/users` | 按请求体的 `username` 创建用户。成功返回 `201` 和空响应体，用户名重复返回 `400`。 |
+| `PUT /ssmapi/users/{username}` | 按 URL 中的用户名替换已有用户。成功返回 `204`，用户不存在返回 `404`。请求体可省略 `username`，提供时须与 URL 一致。 |
+| `DELETE /ssmapi/users/{username}` | 删除成功返回 `204`，用户不存在时返回 `404`。 |
+| `GET /ssmapi/stats` | `200`，返回 `userCount`、汇总计量和 `users[]`。可选 `?clear=true` 或 `?clear=1` 清零本期流量。 |
+
+用户名为 1 至 255 个可见 ASCII 字符（`0x21..0x7e`），不含 `/`。路径中的用户名按 `%HH` 解码一次，`+` 保留原义。更新账户使用 [sing-box 的 `PUT`](https://github.com/SagerNet/sing-box/blob/6ce13cc0689d78a035b90d350103a7a5ac3f592c/service/ssmapi/api.go#L40)，不支持 `PATCH`。仅 `GET /stats` 接受非空查询串。省略查询串、`clear=false` 和 `clear=0` 均只读取。GET 和 DELETE 不接受请求体。插件对非法输入返回 `400`，未知路径或方法返回 `404`，错误正文形如 `{"error":"invalid username"}`。
+
+**新增与替换**均使用 `Content-Type: application/json`。请求体示例如下，需替换密钥占位符。
+
+```json
+{"username":"alice","uPSK":"<base64>","enabled":true,"byteQuota":1048576}
+```
+
+- `uPSK` 必填，使用 16 或 32 字节密钥的标准 Base64 编码，必须保留末尾补位符且不含任何空白。密钥长度须与 SS-2022 监听器选用的算法匹配。
+- `enabled` 为布尔值。`byteQuota` 是无符号 64 位整数，配额按上下行合计字节计算，`0` 表示不限额。入站 `user-limits` 的 `byte-quota=0` 表示零配额，迁移时请区分两者。插件拒绝未知字段、重复字段与错误类型。
+- POST 创建用户时，`enabled` 默认 `true`，`byteQuota` 默认 `0`。有限额的账户须显式传入额度。
+- PUT 替换密钥时始终保留已用计量。省略 `enabled` 或 `byteQuota` 会保留对应的旧值。仅轮换密钥可传 `{"uPSK":"<base64>"}`。删除后重建无法保留原计量。
+
+**计量**包括 `uplinkBytes`、`downlinkBytes`、`uplinkPackets`、`downlinkPackets`、`tcpSessions` 和 `udpSessions`。用户对象另含 `username`、`enabled` 和 `byteQuota`，不会回显凭据。按 `username` 关联各次查询。请求清零时先返回本期数据，只有宿主接受成功的 2xx 响应后才扣除该快照中的流量。后续新增流量、会话数与配额已用量都保留。
+
+### 升级旧缓存
+
+HTTP 的 `apiVersion` 仍为 `v1`。宿主的 `listener-users` 缓存使用 JSON `version=2`，分别保存累计计量与清零基线。重启可恢复已用额度和本期流量，会话数不落盘。v2 中的凭据经过 Base64 编码，仍须按密钥文件保护。旧版含明文 `uPSK` 的 v1 缓存和损坏的文件均会导致加载失败，宿主不会覆盖它们。
+
+1. 暂停管理写入和用户流量，等待旧进程正常退出、保存最终计量。备份旧配置、缓存与外部账单，限制访问。保留原文件，勿仅修改版本号。
+2. 按[新配置](../configuration/services.md#12-listener-users-与-ssmapi)替换原 `services { ssmapi ... }`，将 `cache-path` 指向新的绝对路径。先只对管理员开放控制面。
+3. 逐户核算旧已用字节数 `uplinkBytes + downlinkBytes + clearedUplinkBytes + clearedDownlinkBytes`。旧缓存缺少已清零字段时，先核对是否有历史清零记录。缺失的历史用量需从外部账单补齐。
+4. 通过 `POST /ssmapi/users` 逐户创建用户，显式传入用户名、密钥、启用状态和配额。若遇到重名，先核对现有账户与计量。新目录从零开始计量，有限配额只填**剩余字节数**。例如原额度为 10000 字节，累计已用 3500 字节，则传入 `"byteQuota": 6500`。原账户不限额时才使用 `0`。**已耗尽或无法核实余额的账户先不导入，或使用 `"enabled": false` 保持禁用。** 切勿将零余额写成启用且不限额的账户。
+5. 通过 `GET /ssmapi/users` 和 `GET /ssmapi/stats` 核对账户、开关与新配额，确认新缓存已保存后再恢复流量。保留迁移前的计量记录，后续调整额度时仍须计入旧用量。
 
 ---
 

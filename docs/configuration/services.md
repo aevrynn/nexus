@@ -6,9 +6,9 @@
 
 ---
 
-## 1. `services`（8 类常驻运维服务）
+## 1. `services` 服务与插件
 
-顶层 `services {}` 无参数、无属性，最多可包含以下 8 种服务各 1 个：
+顶层 `services {}` 无参数、无属性。以下 8 种原生节点各最多声明一次。还可通过 `libraries` 中的别名添加多个[插件服务](#原生插件服务)，每个实例名须唯一。
 
 ### 1.1 `memory-watchdog`（内存压力看门狗，仅属性）
 | 属性 | 类型 / 范围 | 默认值 | 说明 |
@@ -18,14 +18,39 @@
 | `emergency-mb` | `>= 1` | `104` | 紧急水位（MiB），触发新连接准入泄载。 |
 | `cooldown-ms` | `100..600000` | `5000` | 从实际回收时刻计算。压力短暂恢复后仍沿用冷却时间。超过上次回收级别或重新进入紧急状态时立即处理。 |
 
-### 1.2 `ssmapi`（Shadowsocks Server Management API，仅属性）
-声明 `ssmapi` 节点即自动启用（`enabled` 默认 `#true`）：
+### 1.2 `listener-users` 与 SSMAPI
+
+Linux 随包的 `nxd-ssmapi.so` 提供 Shadowsocks 2022 用户管理 API。将下面的片段合入现有 SS-2022 配置。已有 `libraries` 或 `control` 时，在原节点内补充对应字段。
+
+```kdl
+libraries {
+    library "panel" builtin="ssmapi"
+}
+services {
+    listener-users cache-path="/var/lib/nexus/listener-users-v2.json" cache-save-interval-ms=60000
+    panel "accounts" {
+        control-http "/server/v1" "/ssmapi" users=#true
+    }
+}
+control http-listen="127.0.0.1:9090" bearer-token-file="/etc/nexus/control.token"
+```
+
+`panel` 是库别名，`accounts` 是实例名。宿主沿用 `control http-listen` 上的鉴权与 CORS 策略。非回环地址必须配置令牌，回环地址也建议配置。示例将同一实例挂载到两个前缀，按需保留其中一个即可。Web 控制台使用 `/ssmapi`。没有默认前缀。
+
+- 每个实例最多一个 `control-http`，含 1 至 16 个绝对路径。宿主按完整路径或其下级路径匹配。所有实例的前缀都不能重复或相互包含。`/v1`、`/metrics` 及其子路径保留给宿主，不能挂载 `/v1/ssmapi`。
+- 路径段仅允许 ASCII 字母、数字和 `-._~`，不得为空、`.` 或 `..`。宿主去掉一个末尾的 `/`，拒绝根路径、百分号编码和查询串。
+- SSMAPI 需要 `users=#true` 和一个 `listener-users`。反过来，声明了 `listener-users` 就必须至少有一个服务通过 `users=#true` 申请使用它。TCP、UDP 和热重载后的监听器共用这份用户目录与计量。只有宿主接触缓存路径。
+
+[SS-2022 入站](inbounds.md#26-shadowsocks-入站仅-ss-2022)使用 AES-128-GCM 时匹配 16 字节用户密钥，AES-256-GCM 匹配 32 字节，ChaCha20-Poly1305 不支持多用户。启用目录后，即使目录为空，支持多用户的监听器仍要求用户认证，不能仅凭服务端主密钥登录。静态 `authentication` 用户继续有效。每个动态账户应使用独立的用户密钥，避免与主密钥或静态用户重复。
+
+`listener-users` 只接受下列属性。
+
 | 属性 | 类型 / 范围 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `enabled` | `#bool` | `#true`（声明时） | 显式开关。 |
-| `prefix` | 以 `/` 开头且非 `"/"` | `"/ssmapi"` | 挂载在控制面 HTTP 服务下的路径前缀。 |
-| `cache-path` | 绝对路径 | `""` | 可选 `0600` JSON 用户/统计持久化路径。 |
-| `cache-save-interval-ms` | `1000..86400000` | `60000` | 异步落盘周期（停机时自动 flush）。 |
+| `cache-path` | 绝对路径 | 未设置 | 省略时只在内存维护用户与计量，进程重启后丢失。启用时由宿主写入私有 JSON v2 文件，含敏感凭据。 |
+| `cache-save-interval-ms` | `1000..86400000` | `60000` | 启用持久化后的保存周期，单位为毫秒。 |
+
+旧的 `services { ssmapi ... }` 写法和含明文 `uPSK` 的 v1 缓存都会被拒绝。升级前先备份原文件，再按[迁移说明](../reference/control-api-streams.md#升级旧缓存)通过管理 API 导入账户并保留剩余配额。
 
 ### 1.3 `sni-demux`（TLS SNI/ALPN 前端分流）
 - **属性**：`listen-host`（默认 `"127.0.0.1"`）、`listen-port`（`1..65535`，默认 `443`）、`fallback-upstream`（默认 `"127.0.0.1:8443"`）。
@@ -87,7 +112,6 @@ services {
 ```kdl
 services {
     memory-watchdog soft-mb=96 hard-mb=128 emergency-mb=160 cooldown-ms=5000
-    ssmapi prefix="/ssmapi" cache-path="/var/lib/nexus/ssmapi.json" cache-save-interval-ms=60000
     acme directory-url="https://acme-v02.api.letsencrypt.org/directory" \
          state-dir="/var/lib/nexus/acme" \
          email="ops@example.com" \
@@ -189,4 +213,4 @@ services {
 
 ### 原生插件服务
 
-在 `services` 中使用 `库名 "实例名"` 或 `库名.协议名 "实例名"` 引用顶层 `libraries` 声明的库。`options` 按描述符传递字符串或 KDL 块。服务名不能重复。仅加载受信任的本地库，配置检查也会运行库代码。详见[服务生命周期](../reference/protocol-plugins.md#服务与原生数据报)。
+在 `services` 中使用 `库名 "实例名"` 或 `库名.协议名 "实例名"` 引用顶层 `libraries` 声明的库。`options` 按描述符传递字符串或 KDL 块。宿主解析与 `options` 同级的 [`control-http`](#12-listener-users-与-ssmapi)，控制挂载路径和用户目录授权。服务名不能重复。仅加载受信任的本地库，配置检查也会运行库代码。详见[服务生命周期](../reference/protocol-plugins.md#服务)。

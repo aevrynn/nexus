@@ -9,7 +9,7 @@ Nexus 主配置使用 KDL 2.0。`nxd check`、`nxd run` 和重载只接受原生
 | **[`outbounds`、传输层、策略组与 `proxy-providers` 参考](outbounds.md)** | 共享 `DialOptions`、客户端 `tls`/uTLS/ECH/REALITY/VLESS 加密、`websocket`/`httpupgrade`/`grpc`/`xhttp`/`multiplex`/`finalmask`、15 类叶出站、4 类策略组与节点提供源 |
 | **[`dns`、`fake-ip` 与 `routing` 参考](dns-and-routing.md)** | 13 类 DNS 服务器、FakeIP、乐观缓存、DNS 规则/响应匹配/预定义记录、路由嗅探默认项、`sub-rule`、7 种路由动作与全部谓词 |
 | **[顶层 `endpoints` 与 `certificate-providers` 参考](endpoints.md)** | 7 类 L3 端点（`wireguard`/`tailscale`/`openvpn-client`/`openvpn-server`/`openconnect`/`masque-client`/`masque-server`）、系统态 TUN 与 VPN DNS |
-| **[`services`、`http-clients`、`log`、`state` 与 `control` 参考](services.md)** | 8 类常驻服务（`memory-watchdog`/`ssmapi`/`sni-demux`/`acme`/`reverse-tunnel`/`bridge`/`tor`/`derp-server`）及日志/状态/控制面/HTTP 客户端/证书/NTP 全字段详表 |
+| **[`services`、`http-clients`、`log`、`state` 与 `control` 参考](services.md)** | 8 类原生服务节点（`memory-watchdog`/`listener-users`/`sni-demux`/`acme`/`reverse-tunnel`/`bridge`/`tor`/`derp-server`）、[SSMAPI 插件挂载](services.md#12-listener-users-与-ssmapi)及日志/状态/控制面/HTTP 客户端/证书/NTP 全字段详表 |
 | **[规则集规范](rule-sets.md)** · **[配置示例目录](examples/README.md)** | 谓词规则集（9 种外部格式 + `inline`）、全部 40+ 谓词、BEVE/NXMM/SRS 离线互转与可校验 `.kdl` 示例 |
 
 > **相关参考**：[CLI 参考](../reference/cli.md) · [HTTP 控制面参考](../reference/control-api.md) · [流式观测与 `/metrics`](../reference/control-api-streams.md) · [本地 IPC (`NEXUS/1`) 参考](../reference/ipc.md)
@@ -59,7 +59,8 @@ Nexus 主配置使用 KDL 2.0。`nxd check`、`nxd run` 和重载只接受原生
 | `control` | 否 | `0..1` | 本地 IPC `socket` + `read-uid`、策略组状态目录、HTTP 控制面 `http-listen`、Bearer Token、`/metrics`、Web 控制台与流控上限。 | [services.md](services.md#5-control-本地-ipc-与-http-控制面) |
 | `http-clients` | 否 | `0..1` | 具名出站 HTTP/1.1/H2/H3 客户端池与 `default "<name>"`。 | [services.md](services.md#6-http-clients-具名-http-客户端) |
 | `certificate-providers` | 否 | `0..1` | 托管 TLS 证书提供者（`tailscale`，保留名 `acme` 对应 `services.acme`）。 | [endpoints.md](endpoints.md#3-配套-certificate-providers-与-vpn-dns) |
-| `services` | 否 | `0..1` | 8 类常驻运维与基础设施服务。 | [services.md](services.md#1-services8-类常驻运维服务) |
+| `libraries` | 否 | `0..1` | 为随包插件或受信任的本地库声明别名。 | [原生协议插件](../reference/protocol-plugins.md#使用) |
+| `services` | 否 | `0..n` | 原生服务节点和通过 `libraries` 别名创建的具名服务，跨块共享实例名与 HTTP 挂载路径。 | [services.md](services.md#1-services-服务与插件) |
 | `dns` | 否 | `0..1` | 13 类 DNS 服务器、策略视图、FakeIP、乐观缓存与 DNS 规则/响应匹配。 | [dns-and-routing.md](dns-and-routing.md#1-dns-域名解析与-fakeip) |
 | `inbounds` | 与 `endpoints` 二选一或共用 | `0..1` | 18 类入站监听器（含 `tun`）。无参数、无属性。 | [inbounds.md](inbounds.md) |
 | `endpoints` | 与 `inbounds` 二选一或共用 | `0..1` | 7 类顶层 L3 隧道端点（用户态 / 系统态 OS TUN）。无参数、无属性。 | [endpoints.md](endpoints.md) |

@@ -17,7 +17,7 @@ prefixes = ["default-"]
 inbound = ["socks5", "mixed", "http", "fixed-tcp", "fixed-udp", "redirect", "tproxy", "tun"]
 outbound = ["direct", "block", "socks5", "http-connect", "selector", "fallback", "url-test", "load-balance"]
 endpoint = []
-service = ["memory-watchdog", "ssmapi", "sni-demux", "acme", "reverse-tunnel", "bridge"]
+service = ["memory-watchdog", "listener-users", "sni-demux", "acme", "reverse-tunnel", "bridge"]
 
 [module.snell]
 family = "proxy"
@@ -52,6 +52,14 @@ feature = "derp-server"
 platforms = ["linux"]
 dependencies = ["plugin.sdk.box", "plugin.sdk.stun"]
 type.derp-server = { service = "derp-server" }
+
+[module.ssmapi]
+family = "service"
+feature = "ssmapi"
+platforms = ["linux"]
+dependencies = ["plugin.sdk.bytes"]
+# Only a libraries alias selects the service. There is no native KDL shorthand.
+type.ssmapi = { service = "ssmapi", implicit = ["service"] }
 
 [module.openconnect]
 family = "vpn"

@@ -112,7 +112,7 @@ ntp = { implies = ["protocols/ntp"], defines = ["NEXUS_ENABLE_NTP"], sources = [
     "src/app/runtime/services/proxy_ntp.cppm", "src/app/runtime/services/proxy_ntp_enabled.cpp",
     "!src/app/runtime/services/proxy_ntp_disabled.cppm",
 ] }
-control-http-json = { implies = ["crypto"], defines = ["NEXUS_ENABLE_CONTROL_HTTP"], sources = ["src/app/control_api/http_socket.cppm", "src/app/control_api/http_socket_posix.cpp", "src/app/control_api/http_socket_windows.cpp", "src/app/control_api/http_connection_json.cppm", "src/app/control_api/http_format.cppm", "src/app/control_api/http_capabilities.cppm", "src/app/control_api/http_security.cppm", "src/app/control_api/http_stream.cppm", "src/app/control_api/http_extra_routes.cppm", "src/app/control_api/dashboard_static_disabled.cppm", "src/app/control_api/http_ws.cppm", "src/app/control_api/http_connections.cppm", "src/app/control_api/http_server.cppm", "src/app/control_api/http_server.cpp", "!src/app/control_api/control_api_disabled.cppm"] }
+control-http-json = { implies = ["crypto"], defines = ["NEXUS_ENABLE_CONTROL_HTTP"], sources = ["src/app/control_api/http_socket.cppm", "src/app/control_api/http_socket_posix.cpp", "src/app/control_api/http_socket_windows.cpp", "src/app/control_api/http_connection_json.cppm", "src/app/control_api/http_format.cppm", "src/app/control_api/http_capabilities.cppm", "src/app/control_api/http_security.cppm", "src/app/control_api/http_stream.cppm", "src/app/control_api/http_extra_routes.cppm", "src/app/control_api/dashboard_static_disabled.cppm", "src/app/control_api/http_ws.cppm", "src/app/control_api/http_connections.cppm", "src/app/control_api/http_plugin_routes.cppm", "src/app/control_api/http_server.cppm", "src/app/control_api/http_server.cpp", "!src/app/control_api/control_api_disabled.cppm"] }
 control-http = { implies = ["control-http-json"], sources = ["src/app/control_api/dashboard_static.cppm", "!src/app/control_api/dashboard_static_disabled.cppm"] }
 metrics-openmetrics = { implies = ["control-http-json"], sources = ["src/app/control_api/openmetrics.cppm", "!src/app/control_api/openmetrics_disabled.cppm"] }
 srs = ["policy/srs"]
@@ -306,11 +306,16 @@ dns-mdns = { implies = ["dns/mdns"], sources = [
     "src/app/runtime/dns/dns_mdns_if_darwin.cpp", "src/app/runtime/dns/dns_mdns_if_other.cpp",
 ] }
 derp-server = ["crypto", "service-listener", "protocols/derp-server"]
-service-listener = { implies = ["tls", "net-core/websocket"], sources = [
+service-json = { sources = ["src/app/runtime/services/svc_json.cppm"] }
+service-listener = { implies = ["tls", "net-core/websocket", "service-json"], sources = [
     "src/app/runtime/services/svc_listener.cpp", "src/app/runtime/services/svc_listener_transport.cppm",
     "src/app/runtime/services/svc_listener_http.cppm", "src/app/runtime/services/svc_listener_state.cppm",
 ] }
-ssmapi = { implies = ["crypto"], sources = ["src/app/control_api/ssmapi.cppm", "src/app/control_api/ssmapi.cpp", "src/app/control_api/ssmapi_cache.cpp", "src/app/control_api/ssmapi_bridge.cppm", "src/app/control_api/ssmapi_bridge.cpp", "!src/app/control_api/ssmapi_bridge_disabled.cppm"] }
+control-http-service = { implies = ["control-http-json", "service-json"], sources = [
+    "src/app/control_api/http_plugin_routes.cpp",
+    "src/app/control_api/listener_user_cache.cppm", "src/app/control_api/listener_user_cache.cpp",
+] }
+ssmapi = ["control-http-service", "protocols/ssmapi"]
 openvpn = { implies = ["ip-listener", "protocols/openvpn", "relay-runtime/openvpn"], defines = ["NEXUS_ENABLE_OPENVPN"] }
 ip-listener = { implies = ["ip-tls-memory", "endpoint-system-tun", "relay-runtime/ip-listener"], sources = [
     "src/app/runtime/endpoints/ip_listener_tun.cppm", "src/app/runtime/endpoints/ip_listener_tun.cpp",
@@ -384,7 +389,7 @@ sources = [
     "src/app/runtime/platform/host_platform.cppm", "src/app/runtime/platform/dir_watcher.cppm",
     "src/app/runtime/control/control_types.cppm",
     "src/app/control_api/types.cppm", "src/app/control_api/openmetrics_disabled.cppm",
-    "src/app/control_api/control_api_disabled.cppm", "src/app/control_api/ssmapi_bridge_disabled.cppm",
+    "src/app/control_api/control_api_disabled.cppm",
     "src/app/runtime/dns/dns_endpoint_transports.cppm", "src/app/runtime/dns/dns_endpoint_transports.cpp",
     "src/app/runtime/dns/vpn_dns_bridge.cppm", "src/app/runtime/dns/vpn_dns_bridge_disabled.cpp",
     "src/app/runtime/endpoints/ip_listener_detail.cppm", "src/app/runtime/endpoints/ip_listener_cli.cppm",

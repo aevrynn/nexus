@@ -1,6 +1,6 @@
 # Nexus HTTP 控制面与 `/metrics` 参考
 
-本文档为 Nexus 独立内核 HTTP/1.1 控制面核心 REST 接口（`/v1/*`）的权威协议参考，涵盖编译特性、鉴权与 CORS、资源限额、组件级健康检查（含 `endpoints`）、L3 端点与策略组管理、路由与 DNS 诊断、热重载及缓存控制。流式连接/日志、多路复用 WebSocket（`/v1/ws`）、OpenMetrics（`/metrics`）、`/ssmapi/*` 与Web 控制台（`dashboard-root`）见姊妹篇 [控制面流式观测、指标与扩展参考](control-api-streams.md)。
+本文档为 Nexus 独立内核 HTTP/1.1 控制面核心 REST 接口（`/v1/*`）的权威协议参考，涵盖编译特性、鉴权与 CORS、资源限额、组件级健康检查（含 `endpoints`）、L3 端点与策略组管理、路由与 DNS 诊断、热重载及缓存控制。流式连接/日志、多路复用 WebSocket（`/v1/ws`）、OpenMetrics（`/metrics`）、可选的 SSMAPI 插件与 Web 控制台（`dashboard-root`）见姊妹篇 [控制面流式观测、指标与扩展参考](control-api-streams.md)。
 
 > **相关参考**：[控制面流式观测、指标与扩展参考](control-api-streams.md) · [KDL 2.0 配置参考](../configuration/spec.md) · [顶层 `endpoints` 参考](../configuration/endpoints.md) · [CLI 参考](cli.md) · [本地 IPC (`NEXUS/1`) 参考](ipc.md) · [控制面架构与安全边界](../architecture/control-api.md)
 
@@ -25,7 +25,7 @@ HTTP 控制面默认关闭，需在主配置顶层 `control` 节点显式启用�
 | `/v1/*` JSON / `/v1/ws` | `control-http-json`（被 `control-http` 隐含） | `control http-listen="127.0.0.1:9090"` |
 | Web 控制台 | `control-http` | 将 `dashboard-root` 指向静态目录（省略时不托管 Web UI） |
 | `/metrics` OpenMetrics 1.0.0 | `metrics-openmetrics` | `metrics=#true` |
-| `/ssmapi/*` SS-2022 用户管理 | `ssmapi` | `services { ssmapi enabled=#true prefix="/ssmapi" }` |
+| SS-2022 用户管理 | `control-http-json` 与 `ssmapi` | [声明服务别名、用户目录和挂载路径](../configuration/services.md#12-listener-users-与-ssmapi) |
 
 最小配置示例：
 
@@ -47,12 +47,12 @@ control socket="/run/nexus/control.sock" \
 
 - **Bearer 令牌文件**：`bearer-token-file` 读取受限私有文件（自动剔除末尾单个 `\n`），有效长度为 **`16..512` 字节**。
 - **回环 vs 非回环绑定**：绑定到非回环地址（如 `0.0.0.0:9090` 或局域网 IP）时，配置加载阶段**强制要求**配置 `bearer-token-file`；仅在回环地址（`127.0.0.1` / `::1`）允许省略令牌（建议生产仍配置令牌）。
-- **常量时间校验**：所有 `/v1/*`、`/metrics`、`/ssmapi/*` 请求通过 `Authorization: Bearer <token>` 请求头鉴权，内部使用常量时间比较防止时序侧信道。
+- 配置令牌后，`/v1/*`、`/metrics` 和所有 `control-http` 插件路径共用 `Authorization: Bearer <token>` 请求头鉴权。宿主使用常量时间比较令牌。
 - **严禁 URL 传参携带令牌**：任何在查询字符串中携带 `?token=` 或 `?secret=` 的 HTTP 请求直接返回 `401 Unauthorized`；`/v1/ws` 握手请求携带 `?token=` 或 `?secret=` 直接返回 `400 Bad Request`。
 
 ### 浏览器安全护栏与 CORS
 
-- **Host 防 DNS Rebinding 校验**：所有 `/v1/*`、`/metrics`、`/ssmapi/*` 请求均校验 `Host` 头（仅放行回环与配置绑定地址，非法返回 `400 invalid-host`，未授权主机返回 `403 host-not-allowed`）。
+- **Host 防 DNS Rebinding 校验**：`/v1/*`、`/metrics` 和所有插件挂载路径均校验 `Host` 头（仅放行回环与配置绑定地址，非法返回 `400 invalid-host`，未授权主机返回 `403 host-not-allowed`）。
 - **变更方法 `Content-Type` 强制**：`POST` / `PUT` / `DELETE` 等携带载荷的 API 变更请求校验 `Content-Type: application/json`（不符返回 `415 invalid-content-type`）。
 - **CORS 预检与跨源拦截**：通过 `cors-allow-origin` 显式配置精确的 `scheme://host[:port]` 白名单（也支持 `"*"` 通配，生产不推荐）。
   - 非 `OPTIONS` 的跨源请求若 `Origin` 不在白名单，直接返回 `403 Forbidden`（`error.code = "cors-origin-denied"`）。
@@ -71,7 +71,7 @@ control socket="/run/nexus/control.sock" \
 
 ### 统一错误响应格式
 
-所有 JSON API 响应默认携带 `Content-Type: application/json` 与 `Cache-Control: no-store`。标准错误形态为：
+宿主 JSON API 响应默认携带 `Content-Type: application/json` 与 `Cache-Control: no-store`。插件可能有自己的错误结构。以下示例来自宿主。
 
 ```json
 {"error":{"code":"unknown-group","message":"unknown-group"}}
@@ -104,7 +104,7 @@ control socket="/run/nexus/control.sock" \
 | `GET /v1/logs` / `POST /v1/log-level` | 常驻环形日志查询、实时日志流与动态日志级别调整 | WebSocket `logs` 频道 |
 | `GET /v1/ws` | 多路复用 RFC 6455 WebSocket（`logs` / `connections` / `metrics`） | 双向长连接（[扩展参考 §3](control-api-streams.md#3-多路复用-websocket-get-v1ws)） |
 | `GET /metrics` | OpenMetrics 1.0.0 低基数文本指标 | 同步（[扩展参考 §4](control-api-streams.md#4-openmetrics-指标-get-metrics)） |
-| `/ssmapi/*` / `dashboard-root` | 可选 Shadowsocks 2022 多用户管理与显式启用的 Web 控制台 | 同步（[扩展参考 §5–§6](control-api-streams.md#5-shadowsocks-多用户管理-ssmapi)） |
+| `control-http` 挂载路径 / `dashboard-root` | 可选 Shadowsocks 2022 多用户管理与显式启用的 Web 控制台 | 同步（[扩展参考 §5–§6](control-api-streams.md#5-shadowsocks-多用户管理-ssmapi)） |
 
 ---
 
@@ -133,7 +133,9 @@ control socket="/run/nexus/control.sock" \
 
 ### `GET /v1/capabilities`
 
-沿用控制面鉴权。返回 `instance`、字符串形式的 `control_generation` 和 `protocols` 数组。每项的 `type` 对应 KDL 类型，`roles` 列出该构建支持的 `inbound`、`outbound`、`endpoint` 或 `service`。有独立模块的类型另带逻辑名 `module`。例如 `openvpn-client` 和 `openvpn-server` 都对应 `openvpn`。范围为内置基础转发协议与官方协议模块，不包含策略组、第三方库和通用运维服务。
+沿用控制面鉴权。返回 `instance`、字符串形式的 `control_generation` 和 `protocols` 数组。每项的 `type` 标识能力名称，`roles` 列出该构建支持的 `inbound`、`outbound`、`endpoint` 或 `service`。有独立模块的类型另带逻辑名 `module`。例如 `openvpn-client` 和 `openvpn-server` 都对应 `openvpn`。范围为内置基础转发协议与官方协议模块，不包含策略组、第三方库和通用运维服务。
+
+`ssmapi` 的 `service` 角色表示该构建支持 SSMAPI 服务插件。实际使用需声明 `libraries` 别名和 `control-http` 挂载路径。能力目录不提供当前挂载列表。
 
 | `state` | 含义 |
 | --- | --- |

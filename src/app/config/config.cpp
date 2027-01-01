@@ -35,6 +35,7 @@ namespace config {
 
     auto parse_logging(g::KdlNode const&) -> std::expected<logging::Config,std::string>;
     auto parse_services_node(g::KdlNode&, ServicesConfig&) -> std::expected<void, std::string>;
+    auto validate_service_mounts(ServicesConfig const&, bool http_listener) -> std::expected<void, std::string>;
     auto parse_certificate_providers_node(kdl::Node const&, std::vector<CertificateProviderConfig>&) -> std::expected<void, std::string>;
     auto logging_paths(g::KdlDocument const&) -> std::vector<std::string>;
     auto dns_ipv4(std::string_view) -> std::optional<std::array<std::uint8_t,4>>;
@@ -229,6 +230,8 @@ namespace config {
         }
         if (auto bound = bind_endpoint_references(*document, result); !bound) return bound;
         document->clear();
+        if (auto mounts = validate_service_mounts(result.services, result.control_http.has_value()); !mounts)
+            return mounts;
         if (result.workers > 16 && std::ranges::any_of(result.endpoints, [](auto const& ep) { return ep.kind == EndpointKind::mesh; }))
             return error("Mesh endpoint supports at most 16 workers");
         if (auto applied=apply_state_options(result); !applied) return applied;

@@ -178,6 +178,14 @@ assert(text.includes("count 0") && text.includes("flag #false") && !text.include
 assert(text.includes('host-tls { server-name "localhost"; verify #true; }') &&
        text.includes('host-password-file "/private/key"') && text.includes('detour "up"'));
 assert.throws(() => renderKdl(info,q,{...values,common:{...common,"host-password-file":"relative"}}));
+const handler = {role:"services",common:["control-http"],listenerUsers:true};
+const grant = {tag:"accounts",common:{"control-http":"/server/v1 /panel"}};
+assert.throws(() => renderKdl(schema(handler),handler,grant));
+const renderPanel = path => renderKdl(schema(handler),handler,{...grant,allowUsers:true,common:{"control-http":path}});
+for (const bad of ["/v1", "/v1/users", "/metrics", "/a/..", "/a /a/users", "/a//b", "/"])
+    assert.throws(() => renderPanel(bad));
+const panel = renderPanel("/server/v1/ /panel");
+assert(panel.includes("listener-users") && panel.includes('control-http "/server/v1" "/panel" users=#true'));
 console.log(renderKdl(info,p,{...values,fields:{}}));
 ''', installed, cwd=sdk)
     cfg = tmp / "check.kdl"

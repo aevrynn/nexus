@@ -30,7 +30,7 @@ done
 
 ## 独立内核体积
 
-当前 Linux x86_64 发行包动态链接 glibc 2.39 或更高版本，使用系统分配器。[Web 页面资源](../../src/app/tools/embedded_assets)随管理工具 `nxc` 分发。在 CI 产物解压目录运行 `stat -Lc '%n %s' nxd nxd-*.so nxc` 查看文件字节数。对比转发功能的总大小时，将 `nxd` 与全部 17 个模块相加，单列管理工具和 GUI。
+当前 Linux x86_64 发行包动态链接 glibc 2.39 或更高版本，使用系统分配器。[Web 页面资源](../../src/app/tools/embedded_assets)随管理工具 `nxc` 分发。在 CI 产物解压目录运行 `stat -Lc '%n %s' nxd nxd-*.so nxc` 查看文件字节数。对比转发功能的总大小时，将 `nxd` 与全部 18 个模块相加，单列管理工具和 GUI。
 
 以下为历史基线。表中的 musl 与 mimalloc 构建均为已去除调试符号的静态程序，不含 GUI。旧完整版内嵌了 83,769 字节的 Web 资源，旧精简版省略了服务端与页面。
 

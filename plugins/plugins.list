@@ -9,6 +9,7 @@ proxy/shadowsocks ss2022-client
 proxy/shadowtls shadowtls
 proxy/snell snell argon2
 proxy/ssh ssh plugin.sdk.bytes
+service/ssmapi ssmapi plugin.sdk.bytes
 vpn/tailscale tailscale plugin.sdk.box plugin.sdk.stun beman-inplace-vector
 service/tor tor
 proxy/trojan trojan

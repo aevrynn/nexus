@@ -18,7 +18,7 @@
 
 ### 用发行内核复现专项测试
 
-分别核对 Linux glibc 构建的 `./nxd --help`、`./nxc --help`。桌面与服务使用相同的内核和协议模块，分别验证私有目录与服务目录中的文件。Linux 的 17 个 `nxd-*.so` 需放在[加载器可找到的目录](../../packaging/README.md#随包协议模块)。
+分别核对 Linux glibc 构建的 `./nxd --help`、`./nxc --help`。桌面与服务使用相同的内核和协议模块，分别验证私有目录与服务目录中的文件。Linux 的 18 个 `nxd-*.so` 需放在[加载器可找到的目录](../../packaging/README.md#随包协议模块)。
 
 ```sh
 python3 scripts/generate-protocol-manifest.py --check
@@ -104,8 +104,8 @@ python3 tests/wireguard_multi_peer_e2e.py ./nxd
 | 要验证的问题 | Linux x86-64 产物 | 证据范围 |
 | --- | --- | --- |
 | 开发时筛选改动 | 同工具链、同选项的本地构建 | 定位热点、检查正确性、筛选方案 |
-| 主线提交是否回退 | 两次跨平台 CI 的 `nexus-linux-x86_64-glibc` 中的 `nxd` 和 17 个模块 | glibc 2.39 或更高版本，系统分配器，普通 Release 配置 |
-| 发布版本的实际表现 | 发布工作流 `release-linux-bins` 或同一版发行包内的 `nxd` 和 17 个模块 | `-O3`、Full LTO，单阶段构建。用 `nxd.sha256` 核对程序和模块 |
+| 主线提交是否回退 | 两次跨平台 CI 的 `nexus-linux-x86_64-glibc` 中的 `nxd` 和 18 个模块 | glibc 2.39 或更高版本，系统分配器，普通 Release 配置 |
+| 发布版本的实际表现 | 发布工作流 `release-linux-bins` 或同一版发行包内的 `nxd` 和 18 个模块 | `-O3`、Full LTO，单阶段构建。用 `nxd.sha256` 核对程序和模块 |
 
 比较同类产物，记录提交、工作流运行编号、编译器、特性、二进制和压测端 SHA-256。固定 CPU 亲和性、MTU、负载与后端，在同一台机器上交错运行新旧版本。分别报告 `epoll` 与 `io_uring` 的吞吐、短连接速率、尾延迟、每 GiB CPU 开销及 FD、RSS。加速路径和回退路径分别验证。
 

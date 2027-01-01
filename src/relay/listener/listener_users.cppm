@@ -6,6 +6,19 @@ import relay.plugin_keys;
 
 export namespace relay {
     struct ListenerAccount {
+        struct Counters {
+            std::uint64_t up_bytes = 0;
+            std::uint64_t down_bytes = 0;
+            std::uint64_t up_packets = 0;
+            std::uint64_t down_packets = 0;
+
+            auto operator==(Counters const&) const noexcept -> bool = default;
+            [[nodiscard]] auto within(Counters const& total) const noexcept -> bool {
+                return up_bytes <= total.up_bytes && down_bytes <= total.down_bytes &&
+                    up_packets <= total.up_packets && down_packets <= total.down_packets;
+            }
+        };
+
         struct StatDelta {
             std::uint64_t up_bytes = 0;
             std::uint64_t down_bytes = 0;
@@ -13,6 +26,9 @@ export namespace relay {
             std::uint64_t down_packets = 0;
             std::uint32_t tcp_sessions = 0;
             std::uint32_t udp_sessions = 0;
+        private:
+            friend struct ListenerAccount;
+            Counters through_;
         };
 
         std::string username;
@@ -30,13 +46,23 @@ export namespace relay {
         struct Usage {
             std::atomic<std::uint64_t> total_up_bytes{0};
             std::atomic<std::uint64_t> total_down_bytes{0};
-            std::atomic<std::uint64_t> delta_up_bytes{0};
-            std::atomic<std::uint64_t> delta_down_bytes{0};
-            std::atomic<std::uint64_t> delta_up_packets{0};
-            std::atomic<std::uint64_t> delta_down_packets{0};
+            std::atomic<std::uint64_t> total_up_packets{0};
+            std::atomic<std::uint64_t> total_down_packets{0};
             std::atomic<std::uint32_t> tcp_sessions{0};
             std::atomic<std::uint32_t> udp_sessions{0};
-            Usage(std::uint64_t up, std::uint64_t down) : total_up_bytes(up), total_down_bytes(down) {}
+            // Only the control thread reads or advances this reporting baseline.
+            // Workers and admission checks always operate on lifetime totals.
+            Counters cleared;
+
+            Usage(Counters total, Counters baseline)
+                : total_up_bytes(total.up_bytes), total_down_bytes(total.down_bytes),
+                  total_up_packets(total.up_packets), total_down_packets(total.down_packets),
+                  cleared(baseline) {}
+
+            [[nodiscard]] auto totals() const noexcept -> Counters {
+                return {total_up_bytes.load(std::memory_order_relaxed), total_down_bytes.load(std::memory_order_relaxed),
+                        total_up_packets.load(std::memory_order_relaxed), total_down_packets.load(std::memory_order_relaxed)};
+            }
         };
         std::shared_ptr<Usage> const usage;
 
@@ -74,31 +100,37 @@ export namespace relay {
         }
 
         auto record_bytes(bool upstream, std::uint64_t bytes) noexcept -> void {
-            if (!bytes) return;
-            if (upstream) {
-                sat_fetch_add(usage->total_up_bytes, bytes);
-                sat_fetch_add(usage->delta_up_bytes, bytes);
-            } else {
-                sat_fetch_add(usage->total_down_bytes, bytes);
-                sat_fetch_add(usage->delta_down_bytes, bytes);
-            }
+            if (bytes) sat_fetch_add(upstream ? usage->total_up_bytes : usage->total_down_bytes, bytes);
         }
 
         auto record_datagram(bool upstream, std::uint64_t bytes) noexcept -> void {
             record_bytes(upstream, bytes);
-            if (upstream) usage->delta_up_packets.fetch_add(1, std::memory_order_relaxed);
-            else usage->delta_down_packets.fetch_add(1, std::memory_order_relaxed);
+            sat_fetch_add(upstream ? usage->total_up_packets : usage->total_down_packets, 1);
         }
 
-        [[nodiscard]] auto consume_deltas() noexcept -> StatDelta {
-            return {
-                usage->delta_up_bytes.exchange(0, std::memory_order_relaxed),
-                usage->delta_down_bytes.exchange(0, std::memory_order_relaxed),
-                usage->delta_up_packets.exchange(0, std::memory_order_relaxed),
-                usage->delta_down_packets.exchange(0, std::memory_order_relaxed),
-                usage->tcp_sessions.load(std::memory_order_relaxed),
-                usage->udp_sessions.load(std::memory_order_relaxed),
-            };
+        [[nodiscard]] auto stats() const noexcept -> StatDelta {
+            auto const& base = usage->cleared;
+            StatDelta result;
+            result.through_ = usage->totals();
+            auto const& total = result.through_;
+            result.up_bytes = total.up_bytes - base.up_bytes;
+            result.down_bytes = total.down_bytes - base.down_bytes;
+            result.up_packets = total.up_packets - base.up_packets;
+            result.down_packets = total.down_packets - base.down_packets;
+            result.tcp_sessions = usage->tcp_sessions.load(std::memory_order_relaxed);
+            result.udp_sessions = usage->udp_sessions.load(std::memory_order_relaxed);
+            return result;
+        }
+
+        auto clear_stats(StatDelta const& reported) const noexcept -> void {
+            // Commit exactly the observed totals, even if writes completed while
+            // the response was being prepared or the credential was rotated.
+            auto& base = usage->cleared;
+            auto const& end = reported.through_;
+            base.up_bytes = std::max(base.up_bytes, end.up_bytes);
+            base.down_bytes = std::max(base.down_bytes, end.down_bytes);
+            base.up_packets = std::max(base.up_packets, end.up_packets);
+            base.down_packets = std::max(base.down_packets, end.down_packets);
         }
     };
 
@@ -118,44 +150,58 @@ export namespace relay {
         std::atomic<std::uint64_t> revision_{next_id()};
 
     public:
-        auto upsert(std::string username, std::span<std::uint8_t const> raw_key,
-            bool enabled, std::uint64_t byte_quota,
-            std::uint64_t used_up = 0, std::uint64_t used_down = 0) -> void {
-            if (raw_key.empty() || raw_key.size() > 32) throw std::invalid_argument("invalid directory credential");
+        [[nodiscard]] static auto valid_username(std::string_view name) noexcept -> bool {
+            return !name.empty() && name.size() <= 255 &&
+                std::ranges::all_of(name, [](unsigned char c) { return c >= 0x21 && c <= 0x7e && c != '/'; });
+        }
+
+        enum class Write { upsert, create, update };
+        enum class Result { ok, invalid, exists, missing };
+
+        // Check the requested operation, retain omitted policy fields and
+        // publish the new token under the same lock and name lookup.
+        [[nodiscard]] auto upsert(std::string_view username, std::span<std::uint8_t const> raw_key,
+            std::optional<bool> active, std::optional<std::uint64_t> limit, Write mode = Write::upsert,
+            ListenerAccount::Counters total = {}, ListenerAccount::Counters cleared = {}) -> Result {
+            if (!valid_username(username) || raw_key.empty() || raw_key.size() > 32 || !cleared.within(total))
+                return Result::invalid;
             std::lock_guard lock(mu_);
             if (auto it = index_.find(username); it != index_.end()) {
+                if (mode == Write::create) return Result::exists;
                 auto& cur = entries_[it->second];
+                auto old_active = cur->enabled.load(std::memory_order_relaxed);
+                auto old_limit = cur->byte_quota.load(std::memory_order_relaxed);
+                auto enabled = active.value_or(old_active);
+                auto quota = limit.value_or(old_limit);
                 bool same_key = cur->key_len == raw_key.size() &&
                     plugin::key_services()->equal(cur->key.data(), raw_key.data(), raw_key.size());
                 if (same_key) {
-                    if (cur->enabled.load(std::memory_order_relaxed) == enabled &&
-                        cur->byte_quota.load(std::memory_order_relaxed) == byte_quota) return;
+                    if (old_active == enabled && old_limit == quota) return Result::ok;
                     cur->enabled.store(enabled, std::memory_order_release);
-                    cur->byte_quota.store(byte_quota, std::memory_order_release);
-                    cur->removed.store(false, std::memory_order_release);
-                    revision_.store(next_id(), std::memory_order_release);
-                    return;
+                    cur->byte_quota.store(quota, std::memory_order_release);
+                } else {
+                    auto entry = std::make_shared<ListenerAccount>(
+                        std::string(username), raw_key, next_id(), enabled, quota, cur->usage);
+                    cur->removed.store(true, std::memory_order_release);
+                    cur = std::move(entry);
+                    snap_.reset();
                 }
-                auto entry = std::make_shared<ListenerAccount>(
-                    std::move(username), raw_key, next_id(), enabled, byte_quota, cur->usage);
-                cur->removed.store(true, std::memory_order_release);
-                cur = std::move(entry);
+            } else {
+                if (mode == Write::update) return Result::missing;
+                auto entry = std::make_shared<ListenerAccount>(std::string(username), raw_key, next_id(),
+                    active.value_or(true), limit.value_or(0), std::make_shared<ListenerAccount::Usage>(total, cleared));
+                auto idx = entries_.size();
+                entries_.push_back(std::move(entry));
+                try {
+                    index_.emplace(entries_.back()->username, idx);
+                } catch (...) {
+                    entries_.pop_back();
+                    throw;
+                }
                 snap_.reset();
-                revision_.store(next_id(), std::memory_order_release);
-                return;
             }
-            auto entry = std::make_shared<ListenerAccount>(std::move(username), raw_key, next_id(), enabled,
-                byte_quota, std::make_shared<ListenerAccount::Usage>(used_up, used_down));
-            std::size_t new_idx = entries_.size();
-            entries_.push_back(std::move(entry));
-            try {
-                index_.emplace(entries_.back()->username, new_idx);
-            } catch (...) {
-                entries_.pop_back();
-                throw;
-            }
-            snap_.reset();
             revision_.store(next_id(), std::memory_order_release);
+            return Result::ok;
         }
 
         auto remove(std::string_view username) -> bool {
@@ -164,18 +210,26 @@ export namespace relay {
             if (idx_it == index_.end()) return false;
             std::size_t idx = idx_it->second;
             entries_[idx]->removed.store(true, std::memory_order_release);
-            std::size_t last = entries_.size() - 1;
-            if (idx != last) {
-                if (auto last_it = index_.find(entries_[last]->username); last_it != index_.end()) {
-                    last_it->second = idx;
-                }
-                entries_[idx] = std::move(entries_[last]);
-            }
-            entries_.pop_back();
             index_.erase(idx_it);
+            // Always append new users to retain insertion order. Defer moving
+            // live entries until enough removals have paid for the compaction.
+            entries_[idx].reset();
+            while (!entries_.empty() && !entries_.back()) entries_.pop_back();
+            if (index_.size() < entries_.size() - index_.size()) {
+                std::erase(entries_, nullptr);
+                for (std::size_t i = 0; i < entries_.size(); ++i) index_.find(entries_[i]->username)->second = i;
+            }
             snap_.reset();
             revision_.store(next_id(), std::memory_order_release);
             return true;
+        }
+
+        // Control-plane lookup also returns disabled or over-quota accounts.
+        [[nodiscard]] auto find(std::string_view name) const -> std::shared_ptr<ListenerAccount> {
+            std::lock_guard lock(mu_);
+            auto it = index_.find(name);
+            if (it == index_.end()) return {};
+            return entries_[it->second];
         }
 
         [[nodiscard]] auto account(std::string_view name, std::uint64_t token) const
@@ -191,7 +245,15 @@ export namespace relay {
 
         [[nodiscard]] auto snapshot() const -> std::shared_ptr<List const> {
             std::lock_guard lock(mu_);
-            if (!snap_) snap_ = std::make_shared<List const>(entries_);
+            if (!snap_) {
+                if (entries_.size() == index_.size()) snap_ = std::make_shared<List const>(entries_);
+                else {
+                    auto live = std::make_shared<List>();
+                    live->reserve(index_.size());
+                    for (auto const& entry : entries_) if (entry) live->push_back(entry);
+                    snap_ = std::move(live);
+                }
+            }
             return snap_;
         }
 
@@ -199,10 +261,18 @@ export namespace relay {
             return revision_.load(std::memory_order_acquire);
         }
 
-        template<class Fn>
-        auto drain_stats(Fn&& fn) const -> void {
-            auto current = snapshot();
-            for (auto const& e : *current) fn(e->username, e->consume_deltas());
+        // Publish a validated startup directory in one step. Live accounts
+        // cannot be replaced by a cache or partially restored on failure.
+        [[nodiscard]] auto initialize(ListenerUserDirectory&& staged) -> bool {
+            if (this == &staged) return false;
+            std::scoped_lock lock(mu_, staged.mu_);
+            if (!entries_.empty()) return false;
+            entries_.swap(staged.entries_);
+            index_.swap(staged.index_);
+            snap_ = std::move(staged.snap_);
+            revision_.store(next_id(), std::memory_order_release);
+            staged.revision_.store(next_id(), std::memory_order_release);
+            return true;
         }
     };
 }

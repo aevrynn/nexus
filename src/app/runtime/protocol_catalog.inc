@@ -26,6 +26,9 @@
 #if defined(MCPP_FEATURE_DERP_SERVER)
         {"derp-server", "derp", NX_SERVICE},
 #endif
+#if defined(MCPP_FEATURE_SSMAPI)
+        {"ssmapi", "ssmapi", NX_SERVICE},
+#endif
 #if defined(MCPP_FEATURE_OPENCONNECT)
         {"openconnect", "openconnect", NX_ENDPOINT},
 #endif

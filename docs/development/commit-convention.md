@@ -31,7 +31,7 @@ Nexus 仓库采用统一、克制、机器易检索的子系统前缀提交规�
 | `platform` | 跨平台 OS 适配、网络事件监听、路由/邻居表与基础支撑（`src/base/platform/`、`src/base/logging/`、`src/base/state/`） |
 | `config` | KDL 2.0 解析器、语法糖脱糖、多文件合并、热重载边界校验与 Schema（`src/app/config/`） |
 | `provider` | 本地/远程节点提供源同步、外部订阅导入转换（`convert-config`）与 Workspace v2 同步（`src/app/provider/`、`src/app/tools/provider_*`、`src/app/tools/workspace_*`） |
-| `control` | HTTP 控制面（`/v1/*`、`/v1/ws`、`/metrics`、`ssmapi`）、本地 `NEXUS/1` IPC 与静态控制台服务（`src/app/control_api/`、`src/app/runtime/control/`） |
+| `control` | HTTP 控制面（`/v1/*`、`/v1/ws`、`/metrics`、插件 HTTP 挂载）、本地 `NEXUS/1` IPC 与静态控制台服务（`src/app/control_api/`、`src/app/runtime/control/`） |
 | `tools` | 独立内核 CLI 入口、规则工具、系统服务/系统代理管理与网络诊断子命令（`src/app/cli/`、`src/app/tools/`） |
 | `desktop` | Linux / Windows 原生桌面客户端（Slint + C++26，`desktop/`） |
 | `android` | Android 客户端与 VPN Bridge（Kotlin + Compose，`android/`） |

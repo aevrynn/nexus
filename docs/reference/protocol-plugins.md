@@ -59,6 +59,7 @@ NX_PLUGIN_ENTRY(ssh) {
 | QUIC 应用、逻辑流和带地址数据报 | 按角色和承载选择 | [`nx_quic_profile_v1`](../../include/nexus/protocol_quic_profile.h)、[`nx_quic_application_v1`](../../include/nexus/protocol_quic_application.h)、[`nx_quic_tunnel_v1`](../../include/nexus/protocol_quic_forward.h) |
 | IP 包端口或用户态端点 | `NX_ENDPOINT` | [`nx_ip_port_v1`](../../include/nexus/protocol_ip.h) 或根表的 [`nx_endpoint_v2`](../../include/nexus/protocol_endpoint.h) |
 | 长期服务、管理命令或被动监听 | `NX_SERVICE` | 根表 `nx_service_v1`，按需组合 [`nx_control_v1`](../../include/nexus/protocol_control.h) 或 [`nx_service_listener_v1`](../../include/nexus/protocol_services.h) |
+| 控制面 HTTP 子路径 | `NX_SERVICE` | [`nx_control_http_v1`](../../include/nexus/protocol_control_http.h) 扩展表，按挂载显式授予 `nx_listener_users_v1` |
 
 宿主在绑定时按角色选择工厂。普通流入口中，出站握手、密钥过滤、复用和 TLS 交换这几种配置工厂不能同时命中。控制服务和被动监听服务也有各自的准备入口。同一库需要两个不同的实现时，可用具名选择器返回不同的描述符。[Trojan](../../plugins/proxy/trojan/plugin.cppm) 展示了同一个描述符分别提供出站握手和入站准入，[Tor](../../plugins/service/tor/plugin.cppm) 展示了出站与服务组合。
 
@@ -392,13 +393,31 @@ routing { final "upstream"; }
 
 ### 服务
 
-同一个库可同时声明 `NX_SERVICE` 和其他角色。服务用根表 `configure`、控制表 `prepare` 或监听表 `prepare` 创建配置。配置检查只准备和释放配置。运行时在管理执行器上调用 `start`，返回 `NX_READY` 后可选调用 `poll`，销毁前调用一次 `stop`。启动失败时插件自行撤销本次启动中取得的资源，宿主仍会释放已经成功创建的配置。诊断回调只接受数值，禁止输出凭据。
+同一个库可同时声明 `NX_SERVICE` 和其他角色。带独立生命周期的服务用根表 `configure`、控制表 `prepare` 或监听表 `prepare` 创建配置。配置检查只准备和释放配置。运行时在管理执行器上调用 `start`，返回 `NX_READY` 后可选调用 `poll`，销毁前调用一次 `stop`。启动失败时插件自行撤销本次启动中取得的资源，宿主仍会释放已经成功创建的配置。诊断回调只接受数值，禁止输出凭据。
 
 | 类型 | 运行约定 |
 | --- | --- |
 | [主动控制](../../include/nexus/protocol_control.h) | `open` 为每次管理操作创建独立状态。宿主按 `step` 返回的 `NX_WRITE` 或 `NX_READ_PREFIX` 处理 I/O。写完才能继续，收到完整响应时返回 `NX_READY`。失败诊断使用固定文本。无论成功、失败还是取消，排空后调用一次 `close` |
 | [被动监听](../../include/nexus/protocol_services.h) | `plan` 给出监听、升级、容量与定时参数。`attach` 接收现有状态，`attached` 允许清除临时身份数据。`step` 返回 `NX_WAIT` 请求 HTTP 操作时保留请求的存储，直至恢复或关闭。每个成功的 `open` 对应一次 `close` |
 | 本地接管入站 | 声明 `NX_INBOUND`、`NX_LOCAL_SERVICE` 和生命周期表，经 `accept_local` 接收流，或者在转发型握手中以 `NX_FINISH` 结束。该实例按入站角色绑定 |
+
+### 共享控制面 HTTP
+
+[`protocol_control_http.h`](../../include/nexus/protocol_control_http.h) 定义同步的 `NX_CONTROL_HTTP_EXTENSION`。服务描述符声明 `NX_SERVICE`，省略根表的 `service` 及主动控制表。无状态处理器只实现 `dispatch`。需要配置时，`prepare` 接收 `nx_options_v1`，成功后由同库的根表 `release` 释放配置。预检与启动共用这条路径。预检不启动服务，也不创建缓存。
+
+用 [`control-http`](../configuration/services.md#12-listener-users-与-ssmapi) 在一个或多个前缀上挂载实例。宿主在路径段边界匹配，保留 `/v1` 和 `/metrics`，并在分派前处理 Host、Origin、CORS、Bearer 和请求大小限制。插件收到方法、去掉挂载前缀的原始路径、查询串和正文。根路径为 `/`，查询串不带问号。HTTP 请求头和缓存路径留在宿主。服务或挂载配置变更需要重新启动，普通监听器重载继续使用原有目录。
+
+处理器在控制线程同步运行，先调用 `nx_control_http_request_valid`。需要严格解析 JSON 对象时，`json` 按 `nx_service_scalar` 读取具名字段，拒绝未知项、重复项、类型错误及溢出。`NX_OPTION_UINT` 使用 `unsigned_number`，字符串写入调用方的 `nx_buffer`。成功时调用一次 `reply`，传入状态码和 JSON 正文，待其返回零后返回 `NX_READY`。204 响应正文须为空。`max_reply_bytes` 为包含响应头的字节上限，零表示未设上限。所有视图、回调和目录指针仅在当前请求期间有效。
+
+需要管理监听用户时，同时声明 `NX_CONTROL_HTTP_USERS`、配置 `users=#true` 和宿主的 `listener-users`。未授权的实例收到空指针，授权与能力不匹配则启动失败。用 `nx_listener_users_valid` 检查目录表。
+
+| 操作 | 约定 |
+| --- | --- |
+| `upsert` | 用户名为 1 至 255 个可打印 ASCII 字节，排除空格与斜线。宿主复制 1 至 32 字节原始凭据。模式零允许创建或替换，`NX_USER_CREATE` 仅创建，`NX_USER_UPDATE` 仅更新。更新可按位指定保留启用状态和配额。换密钥使旧准入令牌失效，保留已有计量 |
+| `remove` | 删除指定用户。用户不存在时返回 `NX_USER_NOT_FOUND` |
+| `scan` | 空名称列出全部用户，具名查询只访问一个。访问器只读，不能重入目录。结果含启用状态、配额、本期流量和当前会话数。凭据只写。请求清零时，宿主暂存每个已读计数，仅在访问完成、响应未超限、分派成功且状态为 2xx 时提交。期间新增流量留到下一期，已用配额继续累计 |
+
+[SSMAPI 插件](../../plugins/service/ssmapi/plugin.cppm)展示了完整的无状态实现。[宿主目录](../../src/relay/listener/listener_users.cppm)处理并发计量，[缓存](../../src/app/control_api/listener_user_cache.cpp)负责启动恢复、定时写入和排空后保存。原生库与宿主在同一进程内运行，仍需审核插件来源和权限。
 
 ## 运行时与分发
 

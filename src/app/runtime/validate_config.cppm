@@ -4,6 +4,9 @@ module;
 export module cli.validate_config;
 import std;
 import cli.protocol_requirements;
+#ifdef MCPP_FEATURE_CONTROL_HTTP_SERVICE
+import control_api.plugin_routes;
+#endif
 #ifdef MCPP_FEATURE_SERVICE_LISTENER
 import cli.svc_listener_state;
 #endif
@@ -112,6 +115,15 @@ export namespace cli {
             if (auto ok = prepare_quic_applications(*cfg); !ok) return ok;
             if (auto ok = prepare_http3_applications(*cfg); !ok) return ok;
             for (auto const& service : cfg->services.plugins) {
+                if (!service.control_http.empty()) {
+#ifdef MCPP_FEATURE_CONTROL_HTTP_SERVICE
+                    if (auto check = control_api::PluginRoutes::validate(service); !check)
+                        return std::unexpected(service.name + ": " + check.error());
+                    continue;
+#else
+                    return std::unexpected(service.name + ": control-http-service is unavailable in this build");
+#endif
+                }
                 auto loaded = relay::plugin::load_service(service.spec);
                 if (!loaded) return std::unexpected(service.name + ": " + loaded.error());
                 auto const& profile = **loaded;

@@ -13,7 +13,7 @@ from control_ws_probe_e2e import wait_operation
 from core_control_e2e import http_req
 from framed_udp import check_udp
 from linux_leaf_modules import verify_leaf_modules
-from linux_module_loader import (mapped_modules, require_mappings, verify_listener, verify_loader,
+from linux_module_loader import (mapped_modules, require_mappings, verify_control_service, verify_listener, verify_loader,
                                  verify_mesh, verify_quic_application)
 from quic_loopback import echo, free_port, socks5_connect
 from sdk_modules import linux_modules
@@ -447,6 +447,7 @@ routing {{ final "direct"; }}
 services {{ derp-server listen-host="{HOST}" listen-port=0 stun-enabled=#false; }}
 """
     await verify(binary, "derp", derp, port)
+    await verify_control_service(binary, root, reject, running, loaded, control, api_port, control_headers)
 
     # Server and client adapters share one module. The host must not load
     # unrelated listeners when a single QUIC service is configured.

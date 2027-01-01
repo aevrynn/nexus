@@ -32,6 +32,9 @@ NX_MODULE(snell)
 #ifdef MCPP_FEATURE_SSH
 NX_MODULE(ssh)
 #endif
+#ifdef MCPP_FEATURE_SSMAPI
+NX_MODULE(ssmapi)
+#endif
 #ifdef MCPP_FEATURE_TAILSCALE
 NX_MODULE(tailscale)
 #endif

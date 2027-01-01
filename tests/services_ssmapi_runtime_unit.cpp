@@ -15,7 +15,6 @@ import cli.proxy_ntp;
 import cli.proxy_services;
 import control_api;
 import control_api.types;
-import control_api.ssmapi;
 import crypto;
 import dns.message;
 import dns.message_cache;
@@ -61,6 +60,7 @@ namespace {
     }
 }
 
+#include "support/control_service.hpp"
 #include "support/ssmapi_loopback.hpp"
 
 namespace {
@@ -302,7 +302,10 @@ namespace {
         });
 
         std::array<std::uint8_t, 16> i_psk{}; i_psk.fill(0x55);
-        auto dir = std::make_shared<relay::ListenerUserDirectory>();
+        control_api::HttpControlServer ctl;
+        auto mounted = ctl.mount_services(panel_fixture::services());
+        require(mounted && *mounted, "mount user management plugin before starting listeners");
+        auto dir = std::move(*mounted);
 
         // Stage both transports with the private file and plugin descriptor
         // used by a real CLI listener, then release the transient key storage.
@@ -354,9 +357,6 @@ namespace {
             require(published.load(std::memory_order_acquire) == revision, "UDP listener applied directory change");
         };
 
-        // 3. HttpControlServer with ssmapi attached.
-        control_api::HttpControlServer ctl;
-        require(ctl.mount_listener_users(dir, config::SsmApiConfig{.enabled = true}).has_value(), "ctl ssmapi");
         auto snap_fn = []() -> control_api::ControlSnapshot { return {}; };
         auto cmd_fn = [](std::span<std::string_view const>) -> std::expected<std::string, std::string> { return std::string{"ok"}; };
         auto http = [&](std::string_view method, std::string_view path, std::string_view body = {}) {
@@ -423,13 +423,13 @@ namespace {
         await_counters(http, charged, 1);
 
         // PUT disable -> both rejected immediately.
-        require(http("PUT", "/ssmapi/users/alice", std::format(R"({{"uPSK":"{}","enabled":false,"byteQuota":4096}})", u_b64)).contains("200 OK"), "PUT disable");
+        require(http("PUT", "/ssmapi/users/alice", std::format(R"({{"uPSK":"{}","enabled":false,"byteQuota":4096}})", u_b64)).contains("204 No Content"), "PUT disable");
         wait_for_directory();
         require(!ss_tcp_roundtrip("disabled"), "TCP rejected when disabled");
         require(!ss_udp_roundtrip("disabled"), "UDP rejected when disabled");
 
         // PUT re-enable with tiny quota < already-used bytes -> both rejected by quota.
-        require(http("PUT", "/ssmapi/users/alice", std::format(R"({{"uPSK":"{}","enabled":true,"byteQuota":1}})", u_b64)).contains("200 OK"), "PUT quota");
+        require(http("PUT", "/ssmapi/users/alice", std::format(R"({{"uPSK":"{}","enabled":true,"byteQuota":1}})", u_b64)).contains("204 No Content"), "PUT quota");
         wait_for_directory();
         require(!ss_tcp_roundtrip("over-quota"), "TCP rejected over quota");
         require(!ss_udp_roundtrip("over-quota"), "UDP rejected over quota");
@@ -437,7 +437,7 @@ namespace {
         auto before = dir->snapshot()->front();
         constexpr std::string_view next_key = "AgICAgICAgICAgICAgICAg==";
         require(http("PUT", "/ssmapi/users/alice", std::format(R"({{"uPSK":"{}","enabled":true,"byteQuota":4096}})",
-            next_key)).contains("200 OK"), "PUT rotate key");
+            next_key)).contains("204 No Content"), "PUT rotate key");
         wait_for_directory();
         auto after = dir->snapshot()->front();
         require(before->token != after->token && !dir->account("alice", before->token) &&

@@ -402,3 +402,49 @@ async def verify_mesh(binary, root, reject, running, build_fixture):
         await reload("succeeded")
         await region(17)
     print("Independent mesh application, credential rotation and installed WireGuard socket callbacks passed")
+
+
+async def verify_control_service(binary, root, reject, running, loaded, control, api_port, auth):
+    port = free_port(socket.SOCK_STREAM)
+    cfg = root / "control-service.kdl"
+    target = root / "users-v2.json"
+    panel = control.rstrip() + ' cors-allow-origin="https://panel.example"\n' + f'''
+workers 1
+log {{ privacy "verbose"; }}
+libraries {{ library "panel" builtin="ssmapi"; }}
+services {{
+    listener-users cache-path="{target}"
+    panel "users" {{ control-http "/server/v1" "/manage" users=#true; }}
+}}
+inbounds {{ socks5 "local" {{ listen host="{HOST}" port={port}; authentication "none"; }} }}
+outbounds {{ direct "direct"; }}
+routing {{ final "direct"; }}
+'''
+    lib = "nxd-ssmapi.so"
+    for command in ("check", "run"):
+        await reject(root / binary.name, cfg, panel, lib, command)
+    subprocess.run([binary, "check", "--config", cfg], check=True, timeout=5)
+    assert not target.exists()
+    origin = {"Origin": "https://panel.example"}
+    headers = {**auth, **origin, "Content-Type": "application/json"}
+    users = "/server/v1/users"
+    body = b'{"username":"one","uPSK":"AQEBAQEBAQEBAQEBAQEBAQ==","byteQuota":18446744073709551615}'
+    async with running(binary, cfg, port) as pid:
+        loaded(pid, lib)
+        assert http_req(api_port, "OPTIONS", users, origin)[0] == 204
+        assert http_req(api_port, "GET", users, origin)[0] == 401
+        assert http_req(api_port, "POST", users, {**headers, "Origin": "https://denied.example"}, body)[0] == 403
+        status, fields, _ = http_req(api_port, "POST", users, headers, body)
+        assert status == 201 and fields["access-control-allow-origin"] == origin["Origin"]
+        assert http_req(api_port, "POST", users, headers, body)[0] == 400
+        assert http_req(api_port, "GET", "/manageX/users", auth)[0] == 404
+        assert http_req(api_port, "GET", "/v1/ssmapi/users", auth)[0] == 404
+        assert http_req(api_port, "GET", "/manage/users", auth)[0] == 200
+    assert target.stat().st_mode & 0o777 == 0o600
+    assert json.loads(target.read_text())["version"] == 2
+    async with running(binary, cfg, port) as pid:
+        loaded(pid, lib)
+        status, _, text = http_req(api_port, "GET", users + "/one", auth)
+        assert status == 200 and b"uPSK" not in text and b"AQEBAQ" not in text
+        assert json.loads(text)["byteQuota"] == 2**64 - 1
+        assert http_req(api_port, "DELETE", users + "/one", auth)[0] == 204

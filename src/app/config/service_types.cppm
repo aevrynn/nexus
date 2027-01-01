@@ -61,6 +61,30 @@ export namespace config {
     struct PluginService {
         std::string name;
         PluginSpec spec;
+        std::vector<std::string> control_http{};
+        bool users = false;
+
+        // Mounts own an exact path and descendants at a segment boundary.
+        static constexpr auto matches(std::string_view prefix, std::string_view path) noexcept -> bool {
+            return !prefix.empty() && path.starts_with(prefix) &&
+                   (path.size() == prefix.size() || path[prefix.size()] == '/');
+        }
+        static constexpr auto valid_prefix(std::string_view prefix) noexcept -> bool {
+            if (!prefix.starts_with('/') || prefix.ends_with('/') ||
+                matches("/v1", prefix) || matches("/metrics", prefix)) return false;
+            // Only literal RFC 3986 unreserved characters are allowed in a
+            // segment. The dispatcher compares the path without URL decoding.
+            while (!prefix.empty()) {
+                prefix.remove_prefix(1);
+                auto segment = prefix.substr(0, prefix.find('/'));
+                if (segment.empty() || segment == "." || segment == "..") return false;
+                for (unsigned char c : segment)
+                    if (!(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') &&
+                        !(c >= '0' && c <= '9') && c != '-' && c != '_' && c != '.' && c != '~') return false;
+                prefix.remove_prefix(segment.size());
+            }
+            return true;
+        }
         auto operator==(PluginService const&) const -> bool = default;
     };
 
@@ -72,12 +96,10 @@ export namespace config {
         auto operator==(MemoryWatchdogConfig const&) const -> bool = default;
     };
 
-    struct SsmApiConfig {
-        bool enabled = false;
-        std::string prefix = "/ssmapi";
+    struct ListenerUsersConfig {
         std::string cache_path;
         std::uint32_t cache_save_interval_ms = 60000;
-        auto operator==(SsmApiConfig const&) const -> bool = default;
+        auto operator==(ListenerUsersConfig const&) const -> bool = default;
     };
 
     struct SniDemuxRuleConfig {
@@ -160,7 +182,7 @@ export namespace config {
     struct ServicesConfig {
         std::vector<PluginService> plugins;
         std::optional<MemoryWatchdogConfig> memory_watchdog;
-        std::optional<SsmApiConfig> ssmapi;
+        std::optional<ListenerUsersConfig> listener_users;
         std::optional<SniDemuxConfig> sni_demux;
         std::optional<AcmeServiceConfig> acme;
         std::optional<ReverseTunnelServiceConfig> reverse_tunnel;
@@ -169,7 +191,7 @@ export namespace config {
         auto operator==(ServicesConfig const&) const -> bool = default;
 
         [[nodiscard]] auto any_configured() const noexcept -> bool {
-            return !plugins.empty() || memory_watchdog || (ssmapi && ssmapi->enabled) || sni_demux ||
+            return !plugins.empty() || memory_watchdog || listener_users || sni_demux ||
                    acme || reverse_tunnel || bridge || tor;
         }
     };

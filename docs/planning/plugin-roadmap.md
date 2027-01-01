@@ -1,6 +1,6 @@
 # 协议插件迁移与验收
 
-[决策 0010](../decisions/0010-protocol-plugin-boundary.md) 已落实到 17 个随包协议插件。宿主和插件均用 C++26 命名模块实现，只有跨库边界使用公共 C ABI。随包与外部插件使用相同的角色接口和 [SDK](../../tools/plugin-sdk/README.md)。旧插件需按 [ABI v4](../reference/protocol-plugins.md) 重新编译。平台覆盖范围见[验证记录](#验证范围)。
+[决策 0010](../decisions/0010-protocol-plugin-boundary.md) 已落实到 18 个随包协议插件。宿主和插件均用 C++26 命名模块实现，只有跨库边界使用公共 C ABI。随包与外部插件使用相同的角色接口和 [SDK](../../tools/plugin-sdk/README.md)。旧插件需按 [ABI v4](../reference/protocol-plugins.md) 重新编译。平台覆盖范围见[验证记录](#验证范围)。
 
 ## 体积对照
 
@@ -156,7 +156,7 @@ Swift 6.4.4 在 Linux 容器内完成 iOS 和 macOS 目标的语法分析、桥�
 
 - [签名服务](../../src/protocols/plugin_signing.cppm)按特性编入提供动态协议或 SSH 的宿主。SSH 取消私有 libcrypto 链接，AES-GCM 复用上下文并原地处理报文。ChaCha20 的包头、正文和认证操作增加了跨表调用。每个执行器预留 256 字节按批获取填充随机数，减少逐包取随机数的次数。体积对照要同时计入宿主增加的签名代码和插件减少的链接输入。
 - [Mesh 宿主](../../src/app/runtime/mesh/)和 IP 驱动共享地址、租约检查、用户态三层链路与系统 TUN 配置。Linux 可启用系统设备，Android 只启用用户态链路。身份文件锁、控制通道、DNS、证书和出口视图保留在 Mesh 层。协议状态由 [Tailscale 插件](../../plugins/vpn/tailscale/)维护。
-- 控制面的 [SSMAPI 适配器](../../src/app/control_api/ssmapi_bridge.cppm)把 HTTP 操作和缓存映射到宿主的动态监听用户目录。TCP、UDP 与重载的新监听器共享目录。
+- 控制面先将兼容路由与用户目录分开，随后把 [SSMAPI](../../plugins/service/ssmapi/) 迁到独立服务插件。TCP、UDP 与重载的新监听器共享目录。
 
 ### Linux CI 文件大小
 
@@ -178,6 +178,12 @@ SSH 插件缩小 82.98%，服务合计缩小 5.30%。OpenVPN 减少 176 字节�
 - [Linux 回环](https://github.com/aevrynn/nexus/actions/runs/53086143007/job/164390980484)通过 OpenSSH 的 Ed25519、P-256、ChaCha20-Poly1305、AES-GCM、指纹拒绝、并发与重连。Tailscale 覆盖注册、网络映射、MagicDNS 和 DERP 双向 UDP。
 - [跨实现回环和切网](https://github.com/aevrynn/nexus/actions/runs/53086143007/job/164390980591)使用 sing-box `testing` 提交 `6ce13cc0689d78a035b90d350103a7a5ac3f592c` 和 Xray `v26.12.31`。对端版本见[上游记录](upstream-parity-watch.md)。
 - [Android ARM64](https://github.com/aevrynn/nexus/actions/runs/53086143007/job/164386967468)通过 JVM 单元测试、截图检查和调试 APK 构建。包内内核和 15 个协议库与原始文件逐一比对，包含 Tailscale 和 WireGuard。真机仍需覆盖 VPN 授权、浏览器登录、切网和服务重启。
+
+## 控制面服务插件
+
+[共享控制面](../reference/protocol-plugins.md#共享控制面-http)用宿主配置的前缀匹配请求。未挂载时不加载处理器，内置管理路径直接走原分派逻辑。第 18 个 Linux 插件 SSMAPI 只持有协议实现。旧配置、v1 缓存和 `/v1/ssmapi` 的迁移见[配置说明](../configuration/services.md#12-listener-users-与-ssmapi)。本节之前的 Linux 体积对照均为 17 个插件的历史数据。
+
+[监听用户目录](../../src/relay/listener/listener_users.cppm)保留一份凭据和累计计数。转发每次更新字节数只写一个原子计数器，报表按上次清零时的累计值做差。控制线程负责清零快照和定时持久化。插入时追加记录，删除后按需压紧，读者使用按原顺序生成的连续快照。全量清零需要暂存本期读取结果，普通查询按用户访问。
 
 ## 设计优化与维护计划
 

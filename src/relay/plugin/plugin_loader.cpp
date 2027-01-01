@@ -3,6 +3,7 @@ module;
 #include "../../../include/nexus/protocol_plugin.h"
 #include "../../../include/nexus/protocol_admission.h"
 #include "../../../include/nexus/protocol_control.h"
+#include "../../../include/nexus/protocol_control_http.h"
 #include "../../../include/nexus/protocol_services.h"
 #include "../../../include/nexus/protocol_multiplex.h"
 #include "../../../include/nexus/protocol_secure_stream.h"
@@ -134,6 +135,8 @@ namespace relay::plugin {
         -> std::expected<Handle, std::string> {
         if (!(api->capabilities & role) || (udp && !(api->capabilities & NX_DATAGRAMS)))
             return std::unexpected("unsupported plugin role or transport");
+        if (role == NX_SERVICE && nx_protocol_control_http(api))
+            return std::unexpected("control API service requires an explicit control-http mount");
         bool const connection = role == NX_OUTBOUND || role == NX_INBOUND;
         auto setup = role == NX_OUTBOUND ? nx_protocol_setup(api) : nullptr;
         auto keyed = connection ? nx_protocol_keyed(api) : nullptr;

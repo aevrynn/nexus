@@ -123,12 +123,11 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
         }
         workers=config->workers; host_parallelism=config->host_parallelism; workers_clamped_from=config->workers_clamped_from;
         control_socket=config->control_socket; control_read_uid=config->control_read_uid; control_http_config=config->control_http;
-        if (auto const& api=config->services.ssmapi; api && api->enabled) {
-            if (!control_http_config) return log_failure(logs,logging::Domain::control,"ssmapi requires control-http listener");
-            listener_users=std::make_shared<relay::ListenerUserDirectory>();
-            if (auto ok=http_control.mount_listener_users(listener_users,*api); !ok)
-                return log_failure(logs,logging::Domain::control,"ssmapi startup failed",ok.error());
-            udp->set_dynamic_users(listener_users);
+        if (control_http_config) {
+            auto mounted=http_control.mount_services(config->services);
+            if (!mounted) return log_failure(logs,logging::Domain::control,"control service startup failed",mounted.error());
+            listener_users=std::move(*mounted);
+            if (listener_users) udp->set_dynamic_users(listener_users);
         }
         ntp_config=config->ntp; if (config->services.acme) acme_credential=cli::make_atomic_credential_erased();
         cert_provider_configs=config->certificate_providers;

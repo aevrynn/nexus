@@ -41,6 +41,7 @@ wireguard = []
 tailscale = ["wireguard"]
 tor = []
 derp-server = []
+ssmapi = []
 
 masque-core = []
 masque-session = ["masque-core"]

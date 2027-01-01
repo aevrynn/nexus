@@ -6,7 +6,7 @@ import config;
 import control_api.http_socket;
 import control_api.http_stream;
 import control_api.http_ws;
-import control_api.ssmapi_bridge;
+import control_api.plugin_routes;
 import control_api.types;
 import relay;
 
@@ -23,7 +23,7 @@ export namespace control_api {
         Fd listen_fd_;
         bool metrics_enabled_ = false;
         std::string listen_host_;
-        [[no_unique_address]] SsmApiBridge listener_api_;
+        [[no_unique_address]] PluginRoutes routes_;
         std::filesystem::path dashboard_root_;
         std::vector<std::uint8_t> token_;
         std::vector<std::string> cors_allow_origins_;
@@ -52,10 +52,9 @@ export namespace control_api {
         [[nodiscard]] auto active(this HttpControlServer const& self) noexcept -> bool;
         [[nodiscard]] auto start(this HttpControlServer& self, config::ControlHttpConfig const& cfg)
             -> std::expected<void, std::string>;
-        [[nodiscard]] auto mount_listener_users(this HttpControlServer& self,
-            std::shared_ptr<relay::ListenerUserDirectory> users, config::SsmApiConfig const& adapter)
-            -> std::expected<void, std::string> {
-            return self.listener_api_.mount(std::move(users), adapter);
+        [[nodiscard]] auto mount_services(this HttpControlServer& self, config::ServicesConfig const& services)
+            -> std::expected<std::shared_ptr<relay::ListenerUserDirectory>, std::string> {
+            return self.routes_.mount(services);
         }
         [[nodiscard]] auto handle_direct_http_for_test(this HttpControlServer& self, std::string_view raw,
             SnapshotBuilder snapshot, CommandHandler command) -> std::string;

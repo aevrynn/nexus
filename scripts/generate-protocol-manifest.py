@@ -183,8 +183,11 @@ def generate():
                     raise ValueError(f"{name}: unknown {role} features {sorted(missing)}")
                 if role not in implicit:
                     groups[role].append(name)
-            if not implicit < gates.keys():
-                raise ValueError(f"{name}: expected at least one explicit role and no undeclared implicit roles")
+            # A service can be invoked solely through a declared library.
+            # Other implicit roles need an explicit role to create them.
+            alias_service = entry["family"] == "service" and implicit == gates.keys() == {"service"}
+            if not alias_service and not implicit < gates.keys():
+                raise ValueError(f"{name}: expected an explicit role or an alias-only service")
             types.append((module, name, selector, gates))
 
     def ordered(rows):
@@ -196,7 +199,9 @@ def generate():
         HOST / "module_adapters.inc": NOTICE + "\n" + ordered(adapters),
         ROOT / "src/app/runtime/protocol_catalog.inc": catalog(types),
         ROOT / "src/app/config/protocol_types.inc": config_types(groups, host),
-        EDITOR: editor(reserved, prefixes),
+        # Match the parser's native syntax exactly. A module with only
+        # implicit roles can use its own ID as a declared library alias.
+        EDITOR: editor(set(host["reserved"]).union(*groups.values()), prefixes),
     }
 
 

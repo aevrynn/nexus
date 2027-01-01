@@ -91,6 +91,51 @@ namespace config {
         return cfg;
     }
 
+    // Parse only the host-owned fields. The plugin receives the contents of
+    // its options node through parse_plugin_spec, never these permissions.
+    [[gnu::cold, clang::minsize]] static auto parse_service_http(Node const& node, PluginService& service)
+        -> std::expected<void, std::string> {
+        if (!service.control_http.empty()) return error("duplicate control-http mount");
+        if (node.tag || !node.children.empty() || node.arguments.empty() || node.arguments.size() > 16)
+            return error("control-http requires 1..16 path prefixes");
+        auto users = opt_bool_prop(node, "users", service.users);
+        if (!users) return std::unexpected(std::move(users.error()));
+        if (node.properties.size() != std::size_t(*users))
+            return error("unknown or duplicate control-http property");
+        service.control_http.reserve(node.arguments.size());
+        for (auto const& arg : node.arguments) {
+            auto text = string(arg);
+            if (!text) return error("control-http prefix must be a string");
+            auto prefix = std::string_view(*text);
+            if (prefix.ends_with('/')) prefix.remove_suffix(1);
+            if (!PluginService::valid_prefix(prefix)) return error("invalid or reserved control-http prefix");
+            service.control_http.emplace_back(prefix);
+        }
+        return {};
+    }
+
+    // All service blocks share a single HTTP listener and user directory.
+    // Resolve these references after parsing so block order is immaterial.
+    [[gnu::cold, clang::minsize]] auto validate_service_mounts(ServicesConfig const& services, bool http_listener)
+        -> std::expected<void, std::string> {
+        bool users = false;
+        std::vector<std::string_view> prefixes;
+        for (auto const& service : services.plugins) {
+            if (service.control_http.empty()) continue;
+            if (!http_listener) return error("control-http requires control http-listen");
+            users |= service.users;
+            for (auto const& prefix : service.control_http) {
+                for (auto other : prefixes)
+                    if (PluginService::matches(prefix, other) || PluginService::matches(other, prefix))
+                        return error("duplicate or overlapping control-http prefixes");
+                prefixes.emplace_back(prefix);
+            }
+        }
+        if (users && !services.listener_users) return error("control-http users=#true requires listener-users");
+        if (!users && services.listener_users) return error("listener-users requires a control-http service with users=#true");
+        return {};
+    }
+
     auto parse_plugin_spec(Node&, std::optional<PluginSpec>&) -> std::expected<void, std::string>;
     [[gnu::cold, clang::minsize]] auto parse_services_node(g::KdlNode& node, ServicesConfig& out) -> std::expected<void, std::string> {
         if (node.tag || !node.arguments.empty() || !node.properties.empty())
@@ -101,41 +146,37 @@ namespace config {
                 if (!name || !valid_name(*name) || !child.properties.empty() || (out.tor && *name == "tor") ||
                     std::ranges::find(out.plugins, *name, &PluginService::name) != out.plugins.end())
                     return error("invalid or duplicate service plugin name");
-                for (auto const& field : child.children)
-                    if (!PluginSpec::is_field(field.name)) return error("unsupported service plugin field: ", field.name);
+                PluginService service{.name = *name};
+                for (auto const& field : child.children) {
+                    if (field.name == "control-http") {
+                        if (auto ok = parse_service_http(field, service); !ok) return ok;
+                    } else if (!PluginSpec::is_field(field.name)) {
+                        return error("unsupported service plugin field: ", field.name);
+                    }
+                }
                 std::optional<PluginSpec> spec;
                 if (auto ok = parse_plugin_spec(child, spec); !ok) return ok;
-                out.plugins.push_back({*name, std::move(*spec)});
+                service.spec = std::move(*spec);
+                out.plugins.push_back(std::move(service));
             } else if (child.name == "memory-watchdog") {
                 if (out.memory_watchdog) return error("duplicate memory-watchdog service");
                 auto parsed = parse_memory_watchdog(child);
                 if (!parsed) return std::unexpected(std::move(parsed.error()));
                 out.memory_watchdog = std::move(*parsed);
-            } else if (child.name == "ssmapi") {
-                if (out.ssmapi || child.tag || !child.arguments.empty() || !child.children.empty())
-                    return error("invalid or duplicate ssmapi service");
-                SsmApiConfig cfg{.enabled = true};
-                std::size_t expected = 0;
-                auto en = opt_bool_prop(child, "enabled", cfg.enabled);
-                if (!en) return std::unexpected(std::move(en.error()));
-                expected += *en;
-                auto pfx = opt_str_prop(child, "prefix", cfg.prefix);
-                if (!pfx) return std::unexpected(std::move(pfx.error()));
-                expected += *pfx;
-                auto cp = opt_str_prop(child, "cache-path", cfg.cache_path);
-                if (!cp) return std::unexpected(std::move(cp.error()));
-                expected += *cp;
-                std::uint64_t csi = cfg.cache_save_interval_ms;
-                auto csi_s = opt_u64_prop(child, "cache-save-interval-ms", csi);
-                if (!csi_s) return std::unexpected(std::move(csi_s.error()));
-                expected += *csi_s;
-                while (cfg.prefix.size() > 1 && cfg.prefix.back() == '/') cfg.prefix.pop_back();
-                if (child.properties.size() != expected || !cfg.prefix.starts_with('/') || cfg.prefix == "/" ||
+            } else if (child.name == "listener-users") {
+                if (out.listener_users || child.tag || !child.arguments.empty() || !child.children.empty())
+                    return error("invalid or duplicate listener-users service");
+                ListenerUsersConfig cfg;
+                static constexpr std::string_view names[] = {"cache-path", "cache-save-interval-ms"};
+                static constexpr PropertyIndex index{names};
+                Value const* fields[std::size(names)];
+                std::uint64_t interval = cfg.cache_save_interval_ms;
+                if (!index.collect(child, fields) || !read_service_fields(fields, {&cfg.cache_path}, {&interval}) ||
                     (!cfg.cache_path.empty() && !absolute_path(cfg.cache_path)) ||
-                    (*csi_s && (csi < 1000 || csi > 86400000)))
-                    return error("invalid ssmapi service properties");
-                cfg.cache_save_interval_ms = static_cast<std::uint32_t>(csi);
-                out.ssmapi = std::move(cfg);
+                    interval < 1000 || interval > 86400000)
+                    return error("invalid listener-users cache path or save interval");
+                cfg.cache_save_interval_ms = static_cast<std::uint32_t>(interval);
+                out.listener_users = std::move(cfg);
             } else if (child.name == "sni-demux") {
                 if (out.sni_demux || child.tag || !child.arguments.empty())
                     return error("invalid or duplicate sni-demux service");

@@ -411,6 +411,9 @@ namespace cli {
         if (auto ok = add(cfg.bridge, init_bridge_service); !ok) return ok;
         if (auto ok = add(cfg.tor, init_tor_service); !ok) return ok;
         for (auto const& service : cfg.plugins) {
+            // Mounted handlers belong to the HTTP control executor. Their
+            // directory and cache outlive the ordinary service stop phase.
+            if (!service.control_http.empty()) continue;
             auto profile = relay::plugin::load_service(service.spec);
             if (!profile) { stop(); return std::unexpected(service.name + ": " + profile.error()); }
             if (!hooks.executor && nx_service_listener((*profile)->api->service)) {

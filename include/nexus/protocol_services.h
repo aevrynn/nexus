@@ -35,13 +35,18 @@ typedef struct nx_service_identity {
     size_t key_size;
 } nx_service_identity;
 
-/* A named field from a JSON object. Initialize text with writable storage
-   for NX_OPTION_STRING. NX_OPTION_INT and NX_OPTION_BOOL use number. */
+/* Request each name once. A missing field has present == 0. NX_OPTION_INT
+   and NX_OPTION_BOOL use number, NX_OPTION_UINT uses unsigned_number.
+   NX_OPTION_STRING appends the decoded bytes to the supplied text buffer.
+   Keep writable storage separate from the document and field descriptors. */
 typedef struct nx_service_scalar {
     nx_option_text name;
     uint32_t kind;
     int present;
-    int64_t number;
+    union {
+        int64_t number;
+        uint64_t unsigned_number;
+    };
     nx_buffer text;
 } nx_service_scalar;
 
@@ -58,9 +63,9 @@ typedef struct nx_service_channel_v1 {
     /* Available only when NX_SERVICE_PEER_DIRECTORY was requested.
        Return 1 for a current peer and 0 for missing endpoint or key. */
     int (*known_peer)(void *context, nx_option_text endpoint, const uint8_t *key, size_t size);
-    /* Parse one complete JSON object and select the requested scalar
-       members. Strings are decoded without NUL termination. Returns
-       zero on success. Discard all results on syntax or type errors. */
+    /* Parse one complete JSON object. Reject duplicate requested members
+       and validate but ignore unrelated values. Strings have no trailing
+       NUL. Returns zero on success. Discard all results on failure. */
     int (*json)(nx_option_text document, nx_service_scalar *fields, size_t count);
 } nx_service_channel_v1;
 

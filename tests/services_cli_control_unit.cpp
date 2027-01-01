@@ -35,6 +35,8 @@ import relay;
 import relay.plugin;
 import rules;
 
+#include "support/control_service.hpp"
+
 namespace {
     auto require(bool ok, std::string_view msg) -> void {
         if (!ok) { std::cerr << "FAIL: " << msg << '\n'; std::exit(1); }
@@ -206,7 +208,7 @@ inbounds {{
 outbounds {{ outbound "direct" type="direct"; }}
 services {{
     memory-watchdog soft-mb=32 hard-mb=48 emergency-mb=64 cooldown-ms=1000
-    ssmapi enabled=#true prefix="/ssmapi"
+    listener-users
     sni-demux listen-host="127.0.0.1" listen-port=8443 fallback-upstream="127.0.0.1:9443" {{
         rule "*.example.com" upstream="127.0.0.1:443" alpn="h2"
     }}
@@ -217,7 +219,10 @@ services {{
     bridge tun-interface="nexus-tun9" physical-interface="eth0" mtu=1500 allow-ipv4=#true allow-ipv6=#false drop-link-local=#true
     tor socks-host="127.0.0.1" socks-port=9050 control-host="127.0.0.1" control-port=9051 isolate-streams=#true
     derp-server max-peers=128
+    panel "accounts" {{ control-http "/ssmapi/" "/server/v1" users=#true; }}
 }}
+libraries {{ library "panel" builtin="ssmapi"; }}
+control http-listen="127.0.0.1:9090"
 routing {{
     final "direct"
 }}
@@ -227,7 +232,22 @@ routing {{
         require(cfg.has_value(), cfg ? "" : cfg.error());
         require(cfg->services.any_configured(), "services configured");
         require(cfg->services.memory_watchdog && cfg->services.memory_watchdog->emergency_mb == 64, "watchdog");
-        require(cfg->services.ssmapi && cfg->services.ssmapi->enabled, "ssmapi");
+        require(cfg->services.listener_users && cfg->services.plugins.size() == 2, "listener directory configured");
+        auto const& panel = cfg->services.plugins.back();
+        require(panel.spec.library == "builtin:ssmapi" && panel.users && !panel.spec.structured_options &&
+                panel.control_http == std::vector<std::string>{"/ssmapi", "/server/v1"}, "host owns control mounts");
+        auto reject = [&](std::string_view before, std::string_view after) {
+            auto invalid = kdl;
+            invalid.replace(invalid.find(before), before.size(), after);
+            require(!config::parse_kdl(invalid), "reject invalid control mount or missing grant");
+        };
+        reject("listener-users", "");
+        reject("users=#true", "users=#false");
+        reject(R"("/server/v1")", R"("/ssmapi/users")");
+        for (auto path : {"/", "/v1", "/v1/ssmapi", "/metrics", "/a/..", "/a//b", "/%2f"})
+            reject("/ssmapi/", path);
+        reject(R"(control http-listen="127.0.0.1:9090")", "");
+        reject("listener-users", R"(ssmapi enabled=#true prefix="/ssmapi")");
         require(cfg->services.sni_demux && cfg->services.sni_demux->rules.size() == 1 &&
                 cfg->services.sni_demux->rules.front().required_alpn == "h2", "sni-demux");
         auto obsolete_rule = kdl;
@@ -237,7 +257,7 @@ routing {{
         require(cfg->services.reverse_tunnel && cfg->services.reverse_tunnel->max_streams == 64, "reverse-tunnel");
         require(cfg->services.bridge && cfg->services.bridge->mtu == 1500, "bridge");
         require(cfg->services.tor && cfg->services.tor->socks_port == 9050, "tor");
-        require(cfg->services.plugins.size() == 1 && cfg->services.plugins.front().name == "derp-server" &&
+        require(cfg->services.plugins.front().name == "derp-server" &&
                 cfg->services.plugins.front().spec.library == "builtin:derp" &&
                 cfg->services.plugins.front().spec.structured_options &&
                 cfg->services.plugins.front().spec.options.empty(), "derp-server plugin");
@@ -292,20 +312,25 @@ routing { final "direct" }
     // 2. HTTP control + ssmapi dispatch round-trip.
     {
         control_api::HttpControlServer srv;
-        require(srv.mount_listener_users({}, config::SsmApiConfig{.enabled = true}).has_value(), "configure ssmapi");
+        auto settings = panel_fixture::services();
+        settings.plugins.front().users = false;
+        settings.listener_users.reset();
+        require(!srv.mount_services(settings), "descriptor cannot acquire a missing grant");
+        require(srv.mount_services(panel_fixture::services()).has_value(), "configure ssmapi");
+        require(!srv.mount_services(panel_fixture::services()), "duplicate mount rejected");
         auto snap_fn = []() -> control_api::ControlSnapshot { return {}; };
         auto cmd_fn = [](std::span<std::string_view const>) -> std::expected<std::string, std::string> {
             return std::string{"ok"};
         };
-        std::string_view body = R"({"username":"alice","uPSK":"secret123","enabled":true,"byteQuota":1024})";
+        auto body = panel_fixture::alice;
         std::string post_req = std::format(
             "POST /ssmapi/users HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{}", body.size(), body);
         auto post_resp = srv.handle_direct_http_for_test(post_req, snap_fn, cmd_fn);
-        require(post_resp.contains("201 Created") && post_resp.contains("alice"), "ssmapi POST");
+        require(post_resp.contains("201 Created") && !post_resp.contains("uPSK"), "ssmapi POST");
 
         std::string get_req = "GET /ssmapi/users HTTP/1.1\r\nHost: localhost\r\n\r\n";
         auto get_resp = srv.handle_direct_http_for_test(get_req, snap_fn, cmd_fn);
-        require(get_resp.contains("200 OK") && get_resp.contains("alice"), "ssmapi GET");
+        require(get_resp.contains("200 OK") && get_resp.contains("alice") && !get_resp.contains("uPSK"), "ssmapi GET");
 
         std::string stats_req = "GET /ssmapi/stats HTTP/1.1\r\nHost: localhost\r\n\r\n";
         auto stats_resp = srv.handle_direct_http_for_test(stats_req, snap_fn, cmd_fn);

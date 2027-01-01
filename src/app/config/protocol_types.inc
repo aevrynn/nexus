@@ -13,7 +13,7 @@
             "masque-server"
         };
         static constexpr std::array<std::string_view, 8> service_types{
-            "memory-watchdog", "ssmapi", "sni-demux", "acme", "reverse-tunnel", "bridge", "tor",
+            "memory-watchdog", "listener-users", "sni-demux", "acme", "reverse-tunnel", "bridge", "tor",
             "derp-server"
         };
         static constexpr std::array<std::string_view, 13> reserved_names{

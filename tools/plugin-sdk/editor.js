@@ -7,11 +7,11 @@ const protocolId = /^[A-Za-z0-9_-]{1,255}$/;
 const reservedNames = new Set([
     "acme", "anytls", "auto-detect-interface", "block", "bridge", "default", "derp-server", "direct",
     "endpoint", "fallback", "fixed-tcp", "fixed-udp", "http", "http-connect", "hysteria2", "inbound",
-    "interface", "libraries", "library", "load-balance", "mark", "masque", "masque-client", "masque-server",
-    "memory-watchdog", "mixed", "naive", "network-strategy", "network-type", "openconnect",
-    "openvpn-client", "openvpn-server", "outbound", "plugin", "redirect", "reference", "reverse-tunnel",
-    "selector", "shadowsocks", "shadowtls", "snell", "sni-demux", "socks5", "ssh", "ssmapi", "tailscale",
-    "tor", "tproxy", "trojan", "tuic", "tun", "url-test", "vless", "wireguard"
+    "interface", "libraries", "library", "listener-users", "load-balance", "mark", "masque",
+    "masque-client", "masque-server", "memory-watchdog", "mixed", "naive", "network-strategy",
+    "network-type", "openconnect", "openvpn-client", "openvpn-server", "outbound", "plugin", "redirect",
+    "reference", "reverse-tunnel", "selector", "shadowsocks", "shadowtls", "snell", "sni-demux", "socks5",
+    "ssh", "tailscale", "tor", "tproxy", "trojan", "tuic", "tun", "url-test", "vless", "wireguard"
 ]);
 const reservedPrefixes = ["default-"];
 // END generated library names
@@ -30,7 +30,20 @@ const commonFields = new Map([
     ["host-tls", "宿主 TLS 服务器名称"],
     ["host-password-file", "宿主凭据文件绝对路径"],
     ["detour", "前置出站标签"],
+    ["control-http", "控制面路径前缀（多个用空格分隔）"],
 ]);
+function controlPrefixes(raw) {
+    const paths = raw.trim().split(/\s+/).map(p => p.replace(/\/$/, ""));
+    check(paths.length <= 16, "最多挂载 16 个前缀");
+    paths.forEach((p, i) => {
+        check(p.startsWith("/") && !/^\/(v1|metrics)(\/|$)/.test(p) &&
+            p.slice(1).split("/").every(s => /^[a-zA-Z0-9._~-]+$/.test(s) && s !== "." && s !== ".."),
+            "请输入有效的控制面前缀，/v1 和 /metrics 已保留");
+        check(!paths.slice(0, i).some(q => (p + "/").startsWith(q + "/") || (q + "/").startsWith(p + "/")),
+            "控制面前缀不能重复或相互包含");
+    });
+    return paths.map(quote).join(" ");
+}
 function fieldValue(f, raw) {
     check(typeof raw === "string" && raw !== "", "请填写 " + f.name);
     if (f.type === "integer") {
@@ -72,7 +85,11 @@ function validate(info) {
             check(!p.common.includes("host-tls") || p.common.includes("host-stream"), "宿主 TLS 需要宿主出站");
             check(!p.common.includes("detour") || p.role === "outbounds", "前置出站只适用于出站");
             check(p.role !== "services" || !p.common.includes("host-stream"), "服务不支持宿主出站");
+            check(!p.common.includes("control-http") || (p.role === "services" && p.common.length === 1),
+                "控制面挂载只适用于服务，不能与出站或凭据设置混用");
         }
+        check(p.listenerUsers === undefined || (typeof p.listenerUsers === "boolean" && p.common?.includes("control-http")),
+            "用户目录需要控制面服务");
         if (p.fields === undefined || p.fields === "string") continue;
         check(Array.isArray(p.fields) && p.fields.length > 0, "字段列表无效");
         const names = new Set();
@@ -101,8 +118,12 @@ function renderKdl(info, p, input) {
     const name = info.library + (p.name ? "." + p.name : "");
     const src = info.path ? "path=" + quote(info.path) : "builtin=" + quote(info.builtin);
     check(input.tag.trim() && new TextEncoder().encode(input.tag).length <= 255, "请输入有效实例名");
-    const lines = ["libraries {", "    library " + quote(info.library) + " " + src, "}", "",
-        p.role + " {", "    " + name + " " + quote(input.tag) + " {"];
+    const lines = ["libraries {", "    library " + quote(info.library) + " " + src, "}", "", p.role + " {"];
+    if (p.listenerUsers) {
+        check(input.allowUsers === true, "此服务请求管理监听用户和计量，请确认授权");
+        lines.push("    listener-users");
+    }
+    lines.push("    " + name + " " + quote(input.tag) + " {");
     if (p.role === "inbounds" || p.role === "outbounds") {
         check(input.host.trim() && /^\d+$/.test(input.port) && +input.port > 0 && +input.port <= 65535, "请输入地址和 1–65535 的端口");
         lines.push("        " + (p.role === "inbounds" ? "listen" : "server") +
@@ -112,7 +133,9 @@ function renderKdl(info, p, input) {
         const value = input.common?.[key];
         check(typeof value === "string" && value.trim(), "请填写" + commonFields.get(key));
         if (key === "host-password-file") check(absolute.test(value), "凭据文件需要绝对路径");
-        if (key === "host-tls") lines.push("        host-tls { server-name " + quote(value) + "; verify #true; }");
+        if (key === "control-http") lines.push("        control-http " + controlPrefixes(value) +
+            (p.listenerUsers ? " users=#true" : ""));
+        else if (key === "host-tls") lines.push("        host-tls { server-name " + quote(value) + "; verify #true; }");
         else lines.push("        " + key + " " + quote(value));
     }
     if (p.fields === "string") lines.push("        options " + quote(input.options));
@@ -173,6 +196,8 @@ function editor() {
             }
             const common = new Map();
             for (const key of p.common || []) common.set(key, field(body, commonFields.get(key)));
+            const grant = p.listenerUsers && field(body, "监听用户和流量计量", "",
+                [["", "未授权"], ["allow", "允许管理用户、修改凭据和清零统计"]]);
             if (p.fields === "string") options = field(body, "选项");
             else if (p.fields) {
                 const section = document.createElement("fieldset");
@@ -185,7 +210,7 @@ function editor() {
                     const values = Object.fromEntries(Array.from(fields, ([k, v]) => [k, v.value]));
                     show(renderKdl(info, p, {tag:tag.value, host:host?.value, port:port?.value,
                         common:Object.fromEntries(Array.from(common, ([k,v]) => [k,v.value])),
-                        options:options?.value, fields:values}));
+                        allowUsers:grant?.value === "allow", options:options?.value, fields:values}));
                 } catch (e) { show("", e.message); }
             };
             form.oninput();

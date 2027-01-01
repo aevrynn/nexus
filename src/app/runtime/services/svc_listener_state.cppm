@@ -2,8 +2,7 @@ module;
 #include "../../../../include/nexus/protocol_services.h"
 export module cli.svc_listener_state;
 import std;
-import crypto;
-import glaze;
+import cli.svc_json;
 import http.header;
 import rulefile;
 import platform.os_fs;
@@ -11,94 +10,8 @@ import tls.profiles;
 import tls.server_credential;
 export import cli.svc_listener_http;
 
-namespace cli::service_listener {
-    struct JsonOptions : glaze::opts {
-        bool validate_trailing_whitespace = true;
-        bool validate_skipped = true;
-    };
-
-    constexpr auto strict = [] {
-        JsonOptions o{};
-        o.null_terminated = false;
-        return o;
-    }();
-
-    struct WipedString {
-        std::string value;
-        ~WipedString() {
-            crypto::cleanse({reinterpret_cast<std::uint8_t*>(value.data()), value.size()});
-        }
-    };
-    // Project only requested values. Glaze decodes the name into its
-    // scratch storage and validates skipped values against the same grammar.
-    // Unrelated fields consume one reusable slot, regardless of their count.
-    class JsonProjection {
-        using Item = std::pair<std::string_view, glaze::raw_json_view>;
-        std::array<Item, 4> local_{};
-        std::unique_ptr<Item[]> overflow_;
-        std::span<Item> members_;
-        glaze::raw_json_view ignored_;
-        bool duplicate_{};
-    public:
-        using key_type = std::string;
-        using mapped_type = glaze::raw_json_view;
-        using value_type = Item;
-
-        explicit JsonProjection(std::span<nx_service_scalar> fields)
-            : overflow_(fields.size() > local_.size() ? std::make_unique<Item[]>(fields.size()) : nullptr),
-              members_(overflow_ ? overflow_.get() : local_.data(), fields.size()) {
-            for (std::size_t i = 0; i < fields.size(); ++i) members_[i].first = view(fields[i].name);
-        }
-
-        auto begin(this JsonProjection& self) noexcept { return self.members_.begin(); }
-        auto end(this JsonProjection& self) noexcept { return self.members_.end(); }
-        auto operator[](this JsonProjection& self, std::string_view key) noexcept -> mapped_type& {
-            for (auto& [name, value] : self.members_) {
-                if (name != key) continue;
-                if (!value.str.empty()) self.duplicate_ = true;
-                return value;
-            }
-            return self.ignored_;
-        }
-
-        [[nodiscard]] auto extract(this JsonProjection const& self,
-                                   std::span<nx_service_scalar> fields) noexcept -> bool {
-            if (self.duplicate_) return false;
-            for (std::size_t i = 0; i != fields.size(); ++i) {
-                auto& field = fields[i];
-                auto value = self.members_[i].second.str;
-                field.present = !value.empty();
-                if (!field.present) continue;
-                if (field.kind == NX_OPTION_BOOL) {
-                    if (value != "true" && value != "false") return false;
-                    field.number = value == "true";
-                } else if (field.kind == NX_OPTION_INT) {
-                    auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), field.number);
-                    if (error != std::errc{} || end != value.data() + value.size()) return false;
-                } else if (field.kind == NX_OPTION_STRING) {
-                    WipedString decoded;
-                    if (glaze::read<strict>(decoded.value, value)) return false;
-                    auto out = nx_buffer_append(&field.text, decoded.value.size());
-                    if (!out) return false;
-                    std::memcpy(out, decoded.value.data(), decoded.value.size());
-                } else return false;
-            }
-            return true;
-        }
-    };
-
-}
-
 export namespace cli::service_listener {
-    inline auto json_fields(nx_option_text doc, nx_service_scalar* fields, std::size_t count) noexcept -> int {
-        if (!doc.data || !fields || !count || count > PTRDIFF_MAX / sizeof(*fields)) return -1;
-        auto requested = std::span(fields, count);
-        for (auto const& field : requested) if (!field.name.data) return -1;
-        JsonProjection object(requested);
-        auto document = view(doc);
-        if (glaze::read<strict>(object, document)) return -1;
-        return object.extract(requested) ? 0 : -1;
-    }
+    using service_json::json_fields;
 
     [[nodiscard]] inline auto valid(nx_service_plan const& plan, nx_service_listener_v1 const& api) noexcept -> bool {
         auto host = [](nx_socket_address const& address) {

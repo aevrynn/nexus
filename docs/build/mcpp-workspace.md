@@ -88,6 +88,8 @@ Nexus 通过原生 `build.mcpp` 插件注入 PGO 标志、生成 GUI 源码和�
 | `mesh-endpoint` | 在 `ip-port`、`tls` 和 `http2-client` 上提供[用户态 Mesh 宿主](../../src/app/runtime/mesh/)，可供实现 IP 和 Mesh 两张表的插件使用 |
 | `mesh-system-tun` | 在 `mesh-endpoint` 上启用 `endpoint-system-tun` 和 Mesh 的系统设备、路由与切网处理 |
 | `tailscale` | 选择随包 Tailscale 端点、`mesh-endpoint` 和 WireGuard 依赖。系统态需另选 `mesh-system-tun` |
+| `control-http-service` | 在 `control-http-json` 上提供控制面插件挂载、严格 JSON 投影及可选的监听用户目录缓存 |
+| `ssmapi` | 选择 [SSMAPI 服务插件](../../plugins/service/ssmapi/)和 `control-http-service`，由 `libraries` 选择实例并显式挂载 |
 
 各单项协议与子系统特性（`crypto`、`tls`、`ktls`、`vless`、`ss2022`、`trojan`、`anytls`、`http2`、`http2-client`、`hy2-cli`、`tuic`、`masque-*`、`wireguard-*`、`tailscale`、`tun-inbound`、`dns-fakeip`、`srs`、`control-http`、`metrics-openmetrics` 等；测试夹具开关 `test-bins` 独立定义于 `tests/fixtures/mcpp.toml`）均可独立按需组合，完整支持范围见[代理内核支持矩阵](../planning/proxy-kernel-support-matrix.md)与[QUIC 依赖边界](third-party-modules.md#quic-依赖边界)。
 
@@ -97,9 +99,9 @@ Nexus 通过原生 `build.mcpp` 插件注入 PGO 标志、生成 GUI 源码和�
 
 | 普通 Release 构建命令 | 输出 | 用途 |
 | --- | --- | --- |
-| `bash scripts/build-linux-glibc.sh` | `nxd` 和 17 个 `nxd-*.so` | 全协议服务 |
-| `bash scripts/build-linux-glibc.sh --tools-only` | `nxc` 和 17 个模块 | 独立使用管理工具，支持通过具名出站抓取和更新订阅 |
-| `bash scripts/build-linux-glibc.sh --split-tools` | `nxd`、17 个模块和 `nxc` | 一次生成服务和工具，共用同一份模块 |
+| `bash scripts/build-linux-glibc.sh` | `nxd` 和 18 个 `nxd-*.so` | 全协议服务 |
+| `bash scripts/build-linux-glibc.sh --tools-only` | `nxc` 和 18 个模块 | 独立使用管理工具，支持通过具名出站抓取和更新订阅 |
+| `bash scripts/build-linux-glibc.sh --split-tools` | `nxd`、18 个模块和 `nxc` | 一次生成服务和工具，共用同一份模块 |
 
 CI 和发布工作流使用 `--split-tools`，桌面包与服务包复用同一份内核和协议模块。手动触发发布工作流时，`linux_only` 只构建 Linux 产物及独立 Arch 包，`linux_benchmarks` 可额外生成基准报告。
 
@@ -112,7 +114,7 @@ bash scripts/build-linux-glibc.sh --split-tools --features io-uring
 
 ### 随包协议模块
 
-在 [plugins/plugins.toml](../../plugins/plugins.toml) 维护随包模块。`feature` 对应[宿主协议包](../../src/protocols/mcpp.toml)中的静态特性，每个类型的角色由[根包](../../mcpp.toml)的特性控制。一个库可提供多个类型。指定 `selector` 时由库返回具名描述符，省略时使用根描述符。`implicit` 表示由其他角色创建的能力，例如 Tor 服务的出站。
+在 [plugins/plugins.toml](../../plugins/plugins.toml) 维护随包模块。`feature` 对应[宿主协议包](../../src/protocols/mcpp.toml)中的静态特性，每个类型的角色由[根包](../../mcpp.toml)的特性控制。一个库可提供多个类型。指定 `selector` 时由库返回具名描述符，省略时使用根描述符。`implicit` 标记只出现在能力目录、没有原生配置短名的角色。Tor 出站由 Tor 服务创建，SSMAPI 服务通过 `libraries` 别名调用。
 
 改动声明后在仓库根目录执行 `python3 scripts/generate-protocol-manifest.py`，把生成结果与声明一起提交。加 `--check` 可只检查差异。生成器同步[静态注册](../../src/protocols/module_adapters.inc)、[类型目录](../../src/app/runtime/protocol_catalog.inc)、[配置类型](../../src/app/config/protocol_types.inc)和 [SDK 表单](../../tools/plugin-sdk/editor.js)的保留名。常规构建直接读取已生成的文件。
 
@@ -124,7 +126,7 @@ bash scripts/build-linux-glibc.sh --split-tools --features io-uring
 
 | 平台 | 宿主 | 程序旁的模块 | 动态库工具链与优化 |
 | --- | --- | --- | --- |
-| Linux | `nxd`、`nxc` | 17 个 `nxd-*.so` | LLVM 23.1.6，静态 libc++、libc++abi 和 libunwind，`-O3`、Full LTO |
+| Linux | `nxd`、`nxc` | 18 个 `nxd-*.so` | LLVM 23.1.6，静态 libc++、libc++abi 和 libunwind，`-O3`、Full LTO |
 | Windows | `nxd.exe` | 12 个 `nxd-*.dll` | LLVM 23.1.6，MSVC 的 `std.ixx` 和静态运行库，`-Oz`、Full LTO |
 | Android ARM64 | APK 中的 `libnxd.so` | 15 个 `libnxd-*.so` | NDK 30 的 `clang++` 和静态 libc++，API 29，`-Oz`、Full LTO |
 
@@ -132,7 +134,7 @@ bash scripts/build-linux-glibc.sh --split-tools --features io-uring
 
 #### 单独编译插件
 
-以下示例使用 Python 3.11 及以上版本，在 Linux 上编译一个插件。`LLVM` 指向包含 `bin/clang++`、`share/libc++/v1/std.cppm` 和静态运行库的 LLVM 安装目录。`SDK` 指向解压后的 [SDK](../../scripts/package-plugin-sdk.py) 根目录。`PLUGINS` 指向[插件源码根目录](../../plugins/)。只复制所选插件时保留分类目录，例如 `proxy/trojan/`。
+以下示例使用 Python 3.11 及以上版本，在 Linux 上编译一个插件。`LLVM` 指向包含 `bin/clang++`、`share/libc++/v1/std.cppm` 和静态运行库的 LLVM 安装目录。`SDK` 指向含 [include/nexus/](../../include/nexus/) 的源码根目录或发行 SDK 根目录。`PLUGINS` 指向[插件源码根目录](../../plugins/)。只复制所选插件时保留分类目录，例如 `proxy/trojan/`。
 
 ```sh
 python3 scripts/build-protocol-modules.py --platform linux --clang "$LLVM/bin/clang++" \
@@ -141,7 +143,7 @@ python3 scripts/build-protocol-modules.py --platform linux --clang "$LLVM/bin/cl
 
 `--module` 可重复使用，省略时构建指定平台的全部模块。`--manifest` 可指定另一份源码清单，默认先找源码根下的 `plugins.list`，再找仓库中的 `plugins/plugins.list`。`--std-module` 可指定同一工具链的标准库模块源码。Windows 在 VS x64 开发者命令行下运行。并行任务数可通过 `MCPP_JOBS` 设置。
 
-DERP 和 Tailscale 共同使用 SDK 源码 `plugin.sdk.box`、`plugin.sdk.stun`。SSH 和 OpenVPN 共用 `plugin.sdk.bytes`。SSH 通过宿主密钥表使用签名和加密服务。Snell 和 Tailscale 分别声明 `argon2` 和 `beman-inplace-vector`。平台脚本沿用 mcpp 已按锁文件解析的依赖源码。独立编译时可用 `--dependency 名称=源码根目录` 分别传入，路径下应直接包含 `include/`。[工具链脚本](../../scripts/protocol_toolchain.py)按[本地索引](../../3rdparty/mcpp-index/pkgs/)中的源码清单、宏和平台选项为 Snell 编译私有的 Argon2 静态库。
+DERP 和 Tailscale 共同使用 SDK 源码 `plugin.sdk.box`、`plugin.sdk.stun`。SSH、OpenVPN 和 SSMAPI 共用 `plugin.sdk.bytes`。SSH 通过宿主密钥表使用签名和加密服务。Snell 和 Tailscale 分别声明 `argon2` 和 `beman-inplace-vector`。平台脚本沿用 mcpp 已按锁文件解析的依赖源码。独立编译时可用 `--dependency 名称=源码根目录` 分别传入，路径下应直接包含 `include/`。[工具链脚本](../../scripts/protocol_toolchain.py)按[本地索引](../../3rdparty/mcpp-index/pkgs/)中的源码清单、宏和平台选项为 Snell 编译私有的 Argon2 静态库。
 
 核对体积时分别记录宿主、必装基础库、单协议的传递依赖和全部模块。安装位置见[随包协议模块](../../packaging/README.md#随包协议模块)，验收进度见[迁移计划](../planning/plugin-roadmap.md)。
 

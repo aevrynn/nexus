@@ -3,6 +3,7 @@
 module;
 #include "../../include/nexus/protocol_admission.h"
 #include "../../include/nexus/protocol_control.h"
+#include "../../include/nexus/protocol_control_http.h"
 #include "../../include/nexus/protocol_http_channel.h"
 #include "../../include/nexus/protocol_ip_listener.h"
 #include "../../include/nexus/protocol_listener.h"
@@ -60,6 +61,9 @@ namespace relay::contract {
     }
 
     auto service(Api api) noexcept -> bool {
+        if (auto* http = nx_protocol_control_http(api))
+            return nx_control_http_valid(http) && !api->service && !nx_protocol_control(api) &&
+                   (!http->prepare || api->release);
         auto* s = api->service;
         if (!api->release || !s || s->version != NX_SERVICE_ABI ||
             s->size < offsetof(nx_service_v1, stop) + sizeof(s->stop) || !s->start || !s->stop) return false;
@@ -119,6 +123,7 @@ namespace relay::contract {
             {NX_KEYED_EXTENSION, NX_KEYED_ABI}, {NX_LISTENER_EXTENSION, NX_LISTENER_ABI},
             {NX_STREAM_POOL_EXTENSION, NX_STREAM_POOL_ABI}, {NX_MULTIPLEX_EXTENSION, NX_MULTIPLEX_ABI},
             {NX_EXCHANGE_EXTENSION, NX_EXCHANGE_ABI}, {NX_CONTROL_EXTENSION, NX_CONTROL_ABI},
+            {NX_CONTROL_HTTP_EXTENSION, NX_CONTROL_HTTP_ABI},
             {NX_STREAM_CONSTRAINTS_EXTENSION, NX_STREAM_CONSTRAINTS_ABI},
             {NX_PACKET_STREAM_EXTENSION, NX_PACKET_STREAM_ABI},
             {NX_HTTP_STREAM_EXTENSION, NX_HTTP_STREAM_ABI}, {NX_HTTP_CHANNEL_EXTENSION, NX_HTTP_CHANNEL_ABI},
@@ -155,7 +160,8 @@ namespace relay::contract {
             nx_protocol_admission(api) || api->transport || api->handshake))
             return "invalid QUIC application ABI";
         if ((api->capabilities & NX_ENDPOINT) && !endpoint(api, application)) return "invalid endpoint plugin ABI";
-        if ((api->capabilities & NX_SERVICE) && !service(api)) return "invalid service plugin ABI";
+        if ((api->capabilities & NX_SERVICE) ? !service(api) : nx_protocol_control_http(api) != nullptr)
+            return "invalid service plugin ABI";
         if (!application) {
             if ((api->capabilities & NX_INBOUND) && !stream(api, NX_INBOUND)) return "invalid inbound plugin ABI";
             if ((api->capabilities & NX_OUTBOUND) && !stream(api, NX_OUTBOUND)) return "invalid outbound plugin ABI";
