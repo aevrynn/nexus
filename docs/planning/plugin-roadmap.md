@@ -185,6 +185,23 @@ SSH 插件缩小 82.98%，服务合计缩小 5.30%。OpenVPN 减少 176 字节�
 
 [监听用户目录](../../src/relay/listener/listener_users.cppm)保留一份凭据和累计计数。转发每次更新字节数只写一个原子计数器，报表按上次清零时的累计值做差。控制线程负责清零快照和定时持久化。插入时追加记录，删除后按需压紧，读者使用按原顺序生成的连续快照。全量清零需要暂存本期读取结果，普通查询按用户访问。
 
+### 迁移后的发布体积与验证
+
+Linux x86_64 glibc Release 沿用上表的构建参数。数值单位为字节，服务合计包含 `nxd` 和随包插件。[拆分前 844c0b8c](https://github.com/aevrynn/nexus/actions/runs/53088340737) · [拆分后 4a6652a5](https://github.com/aevrynn/nexus/actions/runs/53096377268)
+
+| 文件 | 844c0b8c | 4a6652a5 | 变化 |
+| --- | ---: | ---: | ---: |
+| `nxd` | 17,616,184 | 17,620,536 | +4,352 |
+| `nxd-ssmapi.so` | — | 200,168 | +200,168 |
+| 全套插件 | 5,011,256（17 个） | 5,211,136（18 个） | +199,880 |
+| 服务合计 | 22,627,440 | 22,831,672 | +204,232 |
+| `nxc` | 14,533,048 | 14,534,184 | +1,136 |
+
+仅启用 SSMAPI 服务时，`nxd` 和该插件共 17,820,704 字节。与共享签名和 Mesh 整理前的 `aaf4dcdf` 相比，全套服务仍少 1,063,232 字节（4.45%）。[Linux 产物与模块映射](https://github.com/aevrynn/nexus/actions/runs/53096377268/job/164422491905)
+
+- epoll 和 io_uring 均确认 18 个插件按需加载。SSMAPI 检查覆盖缺库、显式挂载、Bearer、CORS、目录操作和缓存恢复。网络专项覆盖轮换保留配额、流量清零及旧缓存拒绝。[发布验收](https://github.com/aevrynn/nexus/actions/runs/53096377268/job/164422491905) · [网络专项](https://github.com/aevrynn/nexus/actions/runs/53096377268/job/164419332009)
+- 自动 CI 共 16 项通过，包括 Windows、Android ARM64 和 Linux。Apple 工作流跳过。Android 还需在真机上验证 VPN 授权、Tailscale 登录和切网。[跨平台 CI](https://github.com/aevrynn/nexus/actions/runs/53096377268)
+
 ## 设计优化与维护计划
 
 | 范围 | 已落实 | 后续核对 |
