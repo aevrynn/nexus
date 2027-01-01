@@ -1,7 +1,7 @@
 module http.named_client;
 
 import std;
-import proxy.v4;
+import proxy.v5;
 import cli.dns_transports;
 import cli.outbounds;
 import cli.rule_fetch_h2;

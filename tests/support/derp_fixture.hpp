@@ -5,7 +5,7 @@ namespace derp_fixture {
     using Private = tailscale::crypto::X25519Private;
     using Bytes = std::span<std::uint8_t const>;
     using Buffer = std::vector<std::uint8_t>;
-    using Session = std::unique_ptr<void, decltype(nx_service_listener_v1::close)>;
+    using Session = std::unique_ptr<void, decltype(nx_service_listener_v2::close)>;
 
     struct Message {
         std::uint64_t id;
@@ -56,7 +56,7 @@ namespace derp_fixture {
     // arguments are borrowed. Keep only the write segments we actually accept.
     struct Service {
         relay::plugin::Handle owner;
-        nx_service_listener_v1 const* api{};
+        nx_service_listener_v2 const* api{};
         std::vector<Message> messages;
         nx_service_plan plan{};
         nx_service_request request{};
@@ -97,7 +97,7 @@ namespace derp_fixture {
             auto const* service = owner->api->service;
             api = nx_service_listener(service);
             require(nx_service_listener_valid(api));
-            require(api->size >= offsetof(nx_service_listener_v1, snapshot) + sizeof(api->snapshot) && api->snapshot);
+            require(api->size >= offsetof(nx_service_listener_v2, snapshot) + sizeof(api->snapshot) && api->snapshot);
             require(api->plan(owner->configuration, &plan) == NX_READY);
             if (plan.flags & NX_SERVICE_PEER_DIRECTORY) channel.known_peer = known_peer;
             require(service->start(owner->configuration, this, [](void*, std::uint32_t, std::uint32_t, std::uint64_t) {}) == NX_READY);

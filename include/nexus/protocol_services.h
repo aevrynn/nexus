@@ -6,7 +6,7 @@
 extern "C" {
 #endif
 
-#define NX_SERVICE_LISTENER_ABI 1u
+#define NX_SERVICE_LISTENER_ABI 2u
 #define NX_SERVICE_CHANNEL_ABI 1u
 #define NX_SERVICE_WEBSOCKET 1u
 #define NX_SERVICE_TEXT_FRAMES 2u
@@ -27,6 +27,8 @@ typedef struct nx_service_plan {
     size_t url_count;
     uint32_t flags, handshake_ms, timer_ms;
     uint16_t datagram_bytes; /* max received and reply bytes, zero without UDP */
+    const nx_option_text *peer_endpoints; /* declared lookup tags, kept active while attached */
+    size_t peer_endpoint_count;
 } nx_service_plan;
 
 typedef struct nx_service_identity {
@@ -61,7 +63,7 @@ typedef struct nx_service_channel_v1 {
     int (*send)(void *context, uint64_t id, const uint8_t *prefix, size_t prefix_size,
                 const uint8_t *body, size_t body_size, int close_after);
     /* Available only when NX_SERVICE_PEER_DIRECTORY was requested.
-       Return 1 for a current peer and 0 for missing endpoint or key. */
+       Return 1 for a current peer and 0 for an undeclared or missing tag or key. */
     int (*known_peer)(void *context, nx_option_text endpoint, const uint8_t *key, size_t size);
     /* Parse one complete JSON object. Reject duplicate requested members
        and validate but ignore unrelated values. Strings have no trailing
@@ -85,7 +87,7 @@ typedef struct nx_service_metrics {
     uint64_t messages_forwarded, messages_dropped, probes_replied;
 } nx_service_metrics;
 
-typedef struct nx_service_listener_v1 {
+typedef struct nx_service_listener_v2 {
     uint32_t version, size;
     /* Replaces configure for this role. No I/O or traffic during prepare.
        The service root owns start, stop and release as usual. */
@@ -119,11 +121,11 @@ typedef struct nx_service_listener_v1 {
                     const uint8_t *input, size_t length, nx_buffer *reply);
     /* Optional snapshot, read on the same executor between events. */
     void (*snapshot)(const void *configuration, nx_service_metrics *out);
-} nx_service_listener_v1;
+} nx_service_listener_v2;
 
-NX_SDK_INLINE int nx_service_listener_valid(const nx_service_listener_v1 *api) {
+NX_SDK_INLINE int nx_service_listener_valid(const nx_service_listener_v2 *api) {
     return api && api->version == NX_SERVICE_LISTENER_ABI &&
-        api->size >= offsetof(nx_service_listener_v1, datagram) + sizeof(api->datagram) &&
+        api->size >= offsetof(nx_service_listener_v2, datagram) + sizeof(api->datagram) &&
         api->prepare && api->plan && api->attach && api->attached &&
         api->open && api->step && api->close;
 }

@@ -1,0 +1,84 @@
+--- a/corosio-cb2445182ce848bc436d6a47a49758a47899af1d/include/boost/corosio/detail/scheduler.hpp
++++ b/corosio-cb2445182ce848bc436d6a47a49758a47899af1d/include/boost/corosio/detail/scheduler.hpp
+@@ -48,6 +48,11 @@
+ public:
+     using key_type = scheduler;
+ 
++    enum class kind { other, reactor, uring };
++
++    /// Identify the scheduler family for backend-specific initialization.
++    virtual kind scheduler_kind() const noexcept { return kind::other; }
++
+     ~scheduler() override = default;
+ 
+     /// Post a coroutine handle for deferred execution.
+--- a/corosio-cb2445182ce848bc436d6a47a49758a47899af1d/include/boost/corosio/native/detail/reactor/reactor_scheduler.hpp
++++ b/corosio-cb2445182ce848bc436d6a47a49758a47899af1d/include/boost/corosio/native/detail/reactor/reactor_scheduler.hpp
+@@ -143,6 +143,8 @@
+ class reactor_scheduler : public scheduler
+ {
+ public:
++    kind scheduler_kind() const noexcept final { return kind::reactor; }
++
+     using context_type = reactor_scheduler_context;
+     using mutex_type   = conditionally_enabled_mutex;
+     using lock_type    = mutex_type::scoped_lock;
+--- a/corosio-cb2445182ce848bc436d6a47a49758a47899af1d/include/boost/corosio/native/detail/uring/uring_scheduler.hpp
++++ b/corosio-cb2445182ce848bc436d6a47a49758a47899af1d/include/boost/corosio/native/detail/uring/uring_scheduler.hpp
+@@ -122,6 +122,8 @@
+     : public scheduler
+ {
+ public:
++    kind scheduler_kind() const noexcept override { return kind::uring; }
++
+     using mutex_type = conditionally_enabled_mutex;
+     using lock_type  = mutex_type::scoped_lock;
+     using event_type = conditionally_enabled_event;
+--- a/corosio-cb2445182ce848bc436d6a47a49758a47899af1d/src/corosio/src/io_context.cpp
++++ b/corosio-cb2445182ce848bc436d6a47a49758a47899af1d/src/corosio/src/io_context.cpp
+@@ -209,10 +209,9 @@
+ 
+ #if BOOST_COROSIO_HAS_EPOLL || BOOST_COROSIO_HAS_KQUEUE || \
+     BOOST_COROSIO_HAS_SELECT
+-    // dynamic_cast — when io_uring is also linked, the runtime probe may
+-    // have selected uring_scheduler instead of a reactor_scheduler.
+-    if (auto* reactor = dynamic_cast<detail::reactor_scheduler*>(&sched))
++    if (sched.scheduler_kind() == detail::scheduler::kind::reactor)
+     {
++        auto& reactor = static_cast<detail::reactor_scheduler&>(sched);
+         // Detect "user kept the defaults" by comparing all three to the
+         // io_context-options-defined struct defaults.
+         io_context_options defaults;
+@@ -233,16 +232,17 @@
+             ua   = 0;
+         }
+ 
+-        reactor->configure_reactor(opts.max_events_per_poll, init, max, ua);
++        reactor.configure_reactor(opts.max_events_per_poll, init, max, ua);
+     }
+ #endif
+ 
+ #if BOOST_COROSIO_HAS_URING
+-    if (auto* uring_sched = dynamic_cast<detail::uring_scheduler*>(&sched))
++    if (sched.scheduler_kind() == detail::scheduler::kind::uring)
+     {
+-        uring_sched->configure_inline_budget(opts.inline_budget_max);
++        auto& uring_sched = static_cast<detail::uring_scheduler&>(sched);
++        uring_sched.configure_inline_budget(opts.inline_budget_max);
+         if (opts.enable_sqpoll)
+-            uring_sched->configure_sqpoll(
++            uring_sched.configure_sqpoll(
+                 true, opts.sq_thread_idle_ms, opts.sq_thread_cpu);
+     }
+ #endif
+@@ -256,8 +256,8 @@
+ finish_construction([[maybe_unused]] detail::scheduler& sched)
+ {
+ #if BOOST_COROSIO_HAS_URING
+-    if (auto* uring_sched = dynamic_cast<detail::uring_scheduler*>(&sched))
+-        uring_sched->init_ring();
++    if (sched.scheduler_kind() == detail::scheduler::kind::uring)
++        static_cast<detail::uring_scheduler&>(sched).init_ring();
+ #endif
+ }
+ 

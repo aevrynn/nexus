@@ -12,7 +12,7 @@ import http.corosio_https;
 import http.header;
 import http.rule_fetch_connection;
 import net.connection_pool;
-import proxy.v4;
+import proxy.v5;
 
 export namespace http::detail {
     namespace fetch = cli::rule_fetch;

@@ -11,7 +11,7 @@ namespace config {
 
     auto normalize_outbound_references(g::KdlDocument&) -> std::expected<void, std::string>;
 
-    [[gnu::cold, clang::minsize]] auto normalize_groups(g::KdlDocument& document, bool provider_manifest,
+    [[gnu::cold]] auto normalize_groups(g::KdlDocument& document, bool provider_manifest,
         FlatNameMap<std::string>* outbound_display_names) -> std::expected<void, std::string> {
         if (auto ok = normalize_outbound_references(document); !ok) return ok;
         // Resolve before reload identities are computed. Only referenced paths
@@ -228,7 +228,7 @@ namespace config {
         return error("invalid outbound probe-expected-status type");
     }
 
-    [[gnu::cold, clang::minsize]] auto parse_outbound_selector(g::KdlNode const& node, std::string_view name, std::string_view type)
+    [[gnu::cold]] auto parse_outbound_selector(g::KdlNode const& node, std::string_view name, std::string_view type)
         -> std::expected<OutboundSelector, std::string> {
         OutboundSelector result;
         result.name = name;

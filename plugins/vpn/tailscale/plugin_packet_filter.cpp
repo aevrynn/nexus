@@ -25,6 +25,12 @@ namespace tailscale::packet_filter {
                 return {&self.First,&self.Last};
             }
         };
+        struct GrantJson {Raw Dsts,Caps,CapMap;
+            static constexpr std::array<std::string_view,3> names{"Dsts","Caps","CapMap"};
+            auto members(this GrantJson& self) noexcept -> std::array<Raw*,names.size()> {
+                return {&self.Dsts,&self.Caps,&self.CapMap};
+            }
+        };
     }
     namespace {
         using detail::Raw;
@@ -120,6 +126,48 @@ namespace tailscale::packet_filter {
             if((present(parsed->First) && !read(first,parsed->First.str)) || (present(parsed->Last) && !read(last,parsed->Last.str)) || first>65535 || last>65535)return fail(Error::schema);
             return std::pair{static_cast<std::uint16_t>(first),static_cast<std::uint16_t>(last)};
         }
+        auto relay_targets(Fields& fields,Raw const& grants,std::vector<Range>& targets,std::size_t& address_count)
+            -> std::expected<void,Error> {
+            if (!present(grants)) return {};
+            std::vector<Raw> entries;
+            if (!array(grants.str) || !read(entries,grants.str)) return fail(Error::schema);
+            if (entries.size()>max_rules) return fail(Error::limit);
+            for (auto const& entry:entries) {
+                auto grant=fields_unique<detail::GrantJson>(fields,entry.str);
+                if (!grant) return fail(grant.error());
+                bool target=false;
+                auto cap=[&](std::string_view name) {
+                    if (name=="tailscale.com/cap/relay-target") { target=true; return true; }
+                    return name=="tailscale.com/cap/relay";
+                };
+                std::vector<Raw> items;
+                if (present(grant->Caps)) {
+                    if (!array(grant->Caps.str) || !read(items,grant->Caps.str)) return fail(Error::schema);
+                    for (auto const& item:items) {
+                        auto name=raw_string(item,max_name_bytes);
+                        if (!name || !cap(*name)) return fail(Error::unsupported);
+                    }
+                }
+                if (present(grant->CapMap)) {
+                    if (auto r=object(grant->CapMap.str,fields,64);!r) return r;
+                    for (auto const& field:fields)
+                        if (!cap(field.first)) return fail(Error::unsupported);
+                }
+                if (!target || !present(grant->Dsts)) continue;
+                items.clear();
+                if (!array(grant->Dsts.str) || !read(items,grant->Dsts.str)) return fail(Error::schema);
+                for (auto const& item:items) {
+                    auto name=raw_string(item,max_name_bytes);
+                    if (!name || !name->contains('/')) return fail(Error::schema);
+                    auto ranges=ip_ranges(item);
+                    if (!ranges) return fail(ranges.error());
+                    address_count+=ranges->size();
+                    if (address_count>max_addresses) return fail(Error::limit);
+                    targets.insert(targets.end(),ranges->begin(),ranges->end());
+                }
+            }
+            return {};
+        }
         auto rules(std::string_view json) -> std::expected<std::vector<Rule>,Error> {
             if(!array(json))return fail(Error::schema);
             std::vector<Raw> entries;
@@ -131,8 +179,7 @@ namespace tailscale::packet_filter {
 
             for(auto const& entry:entries) {
                 auto input=fields_unique<RuleJson>(fields,entry.str);if(!input)return std::unexpected(input.error());
-                if((present(input->SrcBits) && !tailscale::json::empty_array(input->SrcBits.str)) ||
-                   (present(input->CapGrant) && !tailscale::json::empty_array(input->CapGrant.str)))return fail(Error::unsupported);
+                if(present(input->SrcBits) && !tailscale::json::empty_array(input->SrcBits.str))return fail(Error::unsupported);
                 Rule rule;
                 if(present(input->SrcIPs)) {
                     items.clear();
@@ -176,6 +223,8 @@ namespace tailscale::packet_filter {
                 auto protocols=trim(input->IPProto.str);
                 auto rc=::tailscale::wire::protocol_mask({protocols.data(),protocols.size()},rule.protocols.data());
                 if (rc) return fail(rc==wire_capacity ? Error::limit : Error::schema);
+                if (auto parsed=relay_targets(fields,input->CapGrant,rule.relay_targets,address_count);!parsed)
+                    return fail(parsed.error());
                 result.push_back(std::move(rule));
             }
             return result;
@@ -188,7 +237,7 @@ namespace tailscale::packet_filter {
                 count+=rules.size();
                 if(++chunks>max_chunks || count>max_rules)return false;
                 for(auto const& rule:rules) {
-                    addresses+=rule.sources.size()+rule.destinations.size();
+                    addresses+=rule.sources.size()+rule.destinations.size()+rule.relay_targets.size();
                     if(addresses>max_addresses)return false;
                 }
                 return true;
@@ -198,18 +247,27 @@ namespace tailscale::packet_filter {
     auto Range::contains(Address const& value) const noexcept -> bool {
         return (value.family==4 || value.family==6) && first.family==value.family && last.family==value.family && order(first,value)<=0 && order(value,last)<=0;
     }
-    auto Rule::matches(Address const& source,Address const& destination,std::uint8_t protocol,std::uint16_t port) const noexcept -> bool {
-        if(source.family!=destination.family || sources.empty())return false;
-        if(!(protocols[protocol/64] & (std::uint64_t{1}<<(protocol%64))))return false;
+    auto Rule::has_source(Address const& source) const noexcept -> bool {
         auto it=std::upper_bound(sources.begin(),sources.end(),source,[](Address const& target,Range const& r) noexcept {
             if(target.family!=r.first.family)return target.family<r.first.family;
             return order(target,r.first)<0;
         });
-        if(it==sources.begin() || !std::prev(it)->contains(source))return false;
+        return it!=sources.begin() && std::prev(it)->contains(source);
+    }
+    auto Rule::matches(Address const& source,Address const& destination,std::uint8_t protocol,std::uint16_t port) const noexcept -> bool {
+        if(source.family!=destination.family || sources.empty())return false;
+        if(!(protocols[protocol/64] & (std::uint64_t{1}<<(protocol%64))) || !has_source(source))return false;
         return std::ranges::any_of(destinations,[&](auto const& value){return value.range.contains(destination) && value.first<=port && port<=value.last;});
     }
     auto Filter::matches(Address const& source,Address const& destination,std::uint8_t protocol,std::uint16_t port) const noexcept -> bool {
         for(auto const& chunk:chunks_)for(auto const& rule:chunk.rules)if(rule.matches(source,destination,protocol,port))return true;
+        return false;
+    }
+    auto Filter::allows_relay_target(Address const& source,Address const& destination) const noexcept -> bool {
+        for (auto const& chunk:chunks_) for (auto const& rule:chunk.rules)
+            if (!rule.relay_targets.empty() && rule.has_source(source) &&
+                std::ranges::any_of(rule.relay_targets,[&](auto const& target){return target.contains(destination);}))
+                return true;
         return false;
     }
     auto Filter::update(std::optional<std::string_view> legacy,std::optional<std::string_view> named) noexcept -> std::expected<void,Error> {

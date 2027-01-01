@@ -4,6 +4,7 @@ export module cli.mesh_channels;
 import std;
 import capy;
 import corosio;
+import config.endpoint_types;
 import cli.mesh_bootstrap;
 import cli.mesh_device;
 import cli.mesh_endpoint;
@@ -20,6 +21,8 @@ import relay;
 import tls.byte_stream;
 import tls.connector;
 import tls.profiles;
+import httpupgrade;
+import websocket.stream;
 
 export namespace cli::mesh_endpoint::driver {
     class Channel {
@@ -28,13 +31,15 @@ export namespace cli::mesh_endpoint::driver {
         DeviceHost& host_;
         io::io_context& context_;
         Prepared& prepared_;
-        relay::Server* detour_;
+        relay::Server* routing_;
+        std::size_t detour_{};
         std::size_t slot_;
         capy::async_event& wake_;
         std::uint64_t generation_{};
         std::optional<tls::ClientProfile> profile_;
         std::optional<Connector> connector_;
         std::optional<Stream> stream_;
+        std::unique_ptr<websocket::TlsByteStream<Connector::Socket>> websocket_;
         io::udp_socket* datagram_{};
         net::UnifiedStreamSocket* raw_{};
         bootstrap_detail::DynamicResolver* lookup_{};
@@ -42,6 +47,8 @@ export namespace cli::mesh_endpoint::driver {
         std::unique_ptr<std::uint8_t[]> output_;
         std::unique_ptr<std::uint8_t[]> input_;
         std::size_t capacity_{};
+        std::size_t input_capacity_{};
+        std::size_t message_limit_{};
 
         auto event(std::uint32_t kind) const noexcept -> nx_mesh_event {
             return {.slot=slot_,.generation=generation_,.now_ns=now(),.kind=kind};
@@ -64,7 +71,7 @@ export namespace cli::mesh_endpoint::driver {
             r.disable_ipv6=plan.flags&NX_MESH_DISABLE_IPV6;
             if (plan.first.ip.family) r.static_ep=bootstrap_detail::to_corosio_endpoint(endpoint(plan.first));
             if (plan.alternate.ip.family) r.alternate_ep=bootstrap_detail::to_corosio_endpoint(endpoint(plan.alternate));
-            if (!detour_) r.on_resolved=[this](std::vector<io::endpoint>& eps,Time deadline) {
+            if (detour_<2) r.on_resolved=[this](std::vector<io::endpoint>& eps,Time deadline) {
                 return host_.protect(slot_,eps,deadline);
             };
             return r;
@@ -72,12 +79,21 @@ export namespace cli::mesh_endpoint::driver {
 
         auto read(auto& stream) -> Task {
             for (;active();) {
-                auto result=co_await stream.read({input_.get(),16384});
-                if (!result || !active()) break;
-                auto e=event(*result ? NX_MESH_INPUT : NX_MESH_EOF);
+                std::optional<std::size_t> size;
+                if constexpr (requires { stream.read_message(std::span<std::uint8_t>{}); }) {
+                    auto result=co_await stream.read_message({input_.get(),message_limit_});
+                    if (!result) break;
+                    size=*result;
+                } else {
+                    auto result=co_await stream.read({input_.get(),16384});
+                    if (!result) break;
+                    if (*result) size=*result;
+                }
+                if (!active()) break;
+                auto e=event(size ? NX_MESH_INPUT : NX_MESH_EOF);
                 e.input=input_.get();
-                e.length=*result;
-                if (submit(e)!=NX_MESH_IDLE || !*result) break;
+                e.length=size.value_or(0);
+                if (submit(e)!=NX_MESH_IDLE || !size) break;
             }
             cancel();
             co_return capy::results<>{};
@@ -88,7 +104,7 @@ export namespace cli::mesh_endpoint::driver {
                 wake_.clear();
                 auto e=event(NX_MESH_WRITE);
                 e.output=output_.get();
-                e.capacity=capacity_;
+                e.capacity=message_limit_ ? message_limit_ : capacity_;
                 auto step=submit(e);
                 if (step==NX_MESH_IDLE) {
                     if (!e.deadline_ns) break;
@@ -96,10 +112,15 @@ export namespace cli::mesh_endpoint::driver {
                     if (error && !capy::is_timeout(error)) break;
                     continue;
                 }
-                if (step!=NX_MESH_TRANSFER || !e.written || e.written>capacity_) break;
+                if (step!=NX_MESH_TRANSFER || !e.written || e.written>e.capacity) break;
                 auto deadline=Clock::now()+std::chrono::seconds(5);
                 if (e.deadline_ns) deadline=std::min(deadline,time_point(e.deadline_ns));
-                if (!co_await stream.send({output_.get(),e.written},deadline) || !active()) break;
+                auto bytes=std::span(output_.get(),e.written);
+                bool sent_ok;
+                if constexpr (requires { stream.send_message(bytes,deadline); })
+                    sent_ok=co_await stream.send_message(bytes,deadline);
+                else sent_ok=co_await stream.send(bytes,deadline);
+                if (!sent_ok || !active()) break;
                 auto sent=event(NX_MESH_SENT);
                 sent.length=e.written;
                 if (submit(sent)!=NX_MESH_IDLE) break;
@@ -111,13 +132,20 @@ export namespace cli::mesh_endpoint::driver {
         auto connect(nx_mesh_channel plan) -> capy::task<int> {
             auto const& cfg=*prepared_.config;
             auto deadline=time_point(plan.deadline_ns);
+            auto require_h2=bool(plan.flags&NX_MESH_TLS_H2);
+            auto use_websocket=bool(plan.flags&NX_MESH_WEBSOCKET);
+            std::optional<httpupgrade::Profile> upgrade;
+            if (use_websocket) {
+                auto requested=httpupgrade::Profile::client(view(plan.authority),view(plan.path),{},true);
+                if (!requested || plan.output_capacity>65535) co_return NX_TASK_FAILED;
+                upgrade.emplace(std::move(*requested));
+            }
             tls::ClientProfile const* profile{};
             if (plan.profile==std::size_t(-1)) {
                 // Reuse the prepared trust store across relay failovers.
                 // No filesystem access or CA parsing occurs on this executor.
                 auto result=prepared_.profiles.front();
                 result.server_name=view(plan.server_name);
-                if (!result.validate()) co_return NX_TASK_FAILED;
                 if (plan.cert_sha256) {
                     std::array<std::uint8_t,32> pin{};
                     std::copy_n(plan.cert_sha256,pin.size(),pin.begin());
@@ -127,7 +155,13 @@ export namespace cli::mesh_endpoint::driver {
                 profile=&*profile_;
             } else if (plan.profile<prepared_.profiles.size()) profile=&prepared_.profiles[plan.profile];
             if (!profile) co_return NX_TASK_FAILED;
-            if (detour_) connector_.emplace(context_,*profile,std::in_place,*detour_,*cfg.detour_index,resolver(plan));
+            if (require_h2 || use_websocket) {
+                if (!profile_) profile_.emplace(*profile);
+                profile_->alpn.assign(1,require_h2 ? "h2" : "http/1.1");
+                profile=&*profile_;
+            }
+            if (profile_ && !profile_->validate()) co_return NX_TASK_FAILED;
+            if (detour_>=2) connector_.emplace(context_,*profile,std::in_place,*routing_,detour_,resolver(plan));
             else connector_.emplace(cfg.tcp_options.tcp_fast_open.value_or(false) ?
                 tls::detail::TransportMode::fast_open : tls::detail::TransportMode::physical,
                 context_,resolver(plan),*profile,cfg.tcp_options);
@@ -135,6 +169,22 @@ export namespace cli::mesh_endpoint::driver {
             if (!active()) co_return NX_TASK_CANCELLED;
             if (status!=tls::detail::ConnectResult::connected || !connector_->application())
                 co_return status==tls::detail::ConnectResult::timeout ? NX_TASK_TIMEOUT : NX_TASK_FAILED;
+            if (require_h2) {
+                auto* negotiated=connector_->negotiated();
+                constexpr std::array<std::uint8_t,2> h2{'h','2'};
+                if (!negotiated || !negotiated->alpn || !std::ranges::equal(*negotiated->alpn,h2))
+                    co_return NX_TASK_FAILED;
+            }
+            if (upgrade) {
+                auto* negotiated=connector_->negotiated();
+                constexpr std::string_view http1="http/1.1";
+                if (negotiated && negotiated->alpn && !std::ranges::equal(*negotiated->alpn,http1))
+                    co_return NX_TASK_FAILED;
+                websocket_=std::make_unique<websocket::TlsByteStream<Connector::Socket>>(*connector_->application());
+                if (!co_await websocket_->activate_websocket(*upgrade,deadline) || !active())
+                    co_return NX_TASK_FAILED;
+                co_return co_await exchange(*websocket_,plan.output_capacity);
+            }
             stream_.emplace(*connector_->application());
             co_return co_await exchange(*stream_,plan.output_capacity);
         }
@@ -142,7 +192,13 @@ export namespace cli::mesh_endpoint::driver {
         auto exchange(auto& stream,std::size_t output_capacity) -> capy::task<int> {
             auto connected=event(NX_MESH_CONNECTED);
             if (submit(connected)!=NX_MESH_IDLE) co_return NX_TASK_FAILED;
-            if (!input_) input_=std::make_unique_for_overwrite<std::uint8_t[]>(16384);
+            message_limit_=0;
+            if constexpr (requires { stream.read_message(std::span<std::uint8_t>{}); }) message_limit_=output_capacity;
+            auto input_capacity=message_limit_ ? message_limit_ : 16384;
+            if (input_capacity>input_capacity_) {
+                input_=std::make_unique_for_overwrite<std::uint8_t[]>(input_capacity);
+                input_capacity_=input_capacity;
+            }
             if (output_capacity>capacity_) {
                 capacity_=output_capacity;
                 output_=std::make_unique_for_overwrite<std::uint8_t[]>(capacity_);
@@ -165,8 +221,8 @@ export namespace cli::mesh_endpoint::driver {
             std::optional<bootstrap_detail::DetourLower> lower;
             std::optional<io::tcp_socket> tcp;
             std::optional<net::FastOpenStream> fast;
-            if (detour_) {
-                lower.emplace(*detour_,*cfg.detour_index,resolver(plan));
+            if (detour_>=2) {
+                lower.emplace(*routing_,detour_,resolver(plan));
                 socket.bind(*lower);
                 bootstrap_detail::DetourLower::Candidates candidates;
                 auto status=co_await lower->connect(until,candidates);
@@ -244,7 +300,7 @@ export namespace cli::mesh_endpoint::driver {
 
     public:
         Channel(DeviceHost& host,io::io_context& ctx,Prepared& prepared,relay::Server* detour,std::size_t slot)
-            : host_(host),context_(ctx),prepared_(prepared),detour_(detour),slot_(slot),wake_(host.wakes[slot]->event()) {}
+            : host_(host),context_(ctx),prepared_(prepared),routing_(detour),slot_(slot),wake_(host.wakes[slot]->event()) {}
         Channel(Channel const&)=delete;
         auto operator=(Channel const&) -> Channel& = delete;
         auto cancel() noexcept -> void {
@@ -252,6 +308,7 @@ export namespace cli::mesh_endpoint::driver {
             if (lookup_) lookup_->cancel();
             if (raw_) raw_->cancel();
             if (stream_) stream_->cancel();
+            if (websocket_) websocket_->cancel();
             if (connector_) connector_->cancel();
             if (datagram_) datagram_->close();
             wake_.set();
@@ -272,12 +329,21 @@ export namespace cli::mesh_endpoint::driver {
                 generation_=plan.generation;
                 int status=NX_TASK_FAILED;
                 auto carrier=plan.flags&~(NX_MESH_DISABLE_IPV4|NX_MESH_DISABLE_IPV6);
+                detour_=prepared_.config->detour_index.value_or(0);
+                if (plan.dial_role.data && plan.dial_role.size &&
+                    carrier!=NX_MESH_PROBE && carrier!=NX_MESH_RESOLVE) {
+                    auto const& overrides=prepared_.config->channel_detours;
+                    auto role=std::ranges::find(overrides,view(plan.dial_role),&config::MeshEndpoint::ChannelDetour::role);
+                    if (role!=overrides.end()) detour_=role->index.value_or(0);
+                }
                 if (carrier==NX_MESH_PROBE || carrier==NX_MESH_RESOLVE) status=co_await probe(plan);
                 else if (plan.output_capacity && plan.output_capacity<=1u<<20) {
-                    if (carrier==NX_MESH_TLS) status=co_await connect(plan);
+                    if (carrier==NX_MESH_TLS || carrier==(NX_MESH_TLS|NX_MESH_TLS_H2) ||
+                        carrier==(NX_MESH_TLS|NX_MESH_WEBSOCKET)) status=co_await connect(plan);
                     else if (carrier==NX_MESH_STREAM) status=co_await plain(plan);
                 }
                 cancel();
+                websocket_.reset();
                 stream_.reset();
                 connector_.reset();
                 profile_.reset();

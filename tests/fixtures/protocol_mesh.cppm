@@ -157,8 +157,8 @@ namespace fixture {
         poll, nullptr
     };
 
-    constexpr nx_mesh_v1 mesh{
-        NX_MESH_PORT_ABI, sizeof(nx_mesh_v1), identify,
+    constexpr nx_mesh_v2 mesh{
+        NX_MESH_PORT_ABI, sizeof(nx_mesh_v2), identify,
         [](void*) -> std::size_t { return 1; },
         [](void*, std::size_t) { return nx_option_text{"localhost", 9}; },
         1,

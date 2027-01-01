@@ -26,7 +26,7 @@ namespace relay::plugin {
         return result;
     }
 
-    [[gnu::cold, clang::minsize]] auto load_admission(config::PluginSpec const& spec,
+    [[gnu::cold]] auto load_admission(config::PluginSpec const& spec,
                         config::StreamInbound const& settings, ListenerResources* shared)
         -> std::expected<Admission, std::string> {
 #ifndef MCPP_FEATURE_STREAM_ADMISSION

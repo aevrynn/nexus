@@ -57,20 +57,20 @@ namespace config {
         };
     }
 
-    [[gnu::cold, clang::minsize]] auto parse_mesh_endpoint(Node& node, MeshEndpoint& out)
+    [[gnu::cold]] auto parse_mesh_endpoint(Node& node, MeshEndpoint& out)
         -> std::expected<void, std::string> {
         auto type = text_property(node, "type");
         bool external = type && *type == "plugin";
         if (external) {
             if (auto ok = parse_transport_plugin(node, out.spec); !ok) return ok;
         } else {
-            out.spec.library = "module:tailscale";
+            out.spec.library = *type == "netbird" ? "module:netbird" : "module:tailscale";
         }
         MeshOptions options{out};
         std::uint16_t l3_seen = 0;
         bool listen = false, transport = false, ephemeral = false;
         for (auto& c : node.children) {
-            auto matched = parse_endpoint_l3_field(c, out.l3, l3_seen, 1280, 1500, false);
+            auto matched = parse_endpoint_l3_field(c, out.l3, l3_seen, 1280, 1500, true);
             if (!matched) return std::unexpected(std::move(matched.error()));
             if (*matched) continue;
             if (external && c.name == "transport") {
@@ -119,6 +119,14 @@ namespace config {
             } else if (c.name == "detour" || c.name == "domain-resolver") {
                 if (auto ok = parse_endpoint_dial_field(c, out.detour, out.bootstrap_resolver, out.tcp_options, "mesh"); !ok)
                     return ok;
+            } else if (c.name == "channel-detour") {
+                auto role=argument(c);
+                auto outbound=text_property(c,"outbound");
+                if (!role || role->empty() || role->size()>32 || !endpoint_name(*role) || !outbound || outbound->empty() ||
+                    c.properties.size()!=1 || !c.children.empty() || out.channel_detours.size()>=16 ||
+                    std::ranges::contains(out.channel_detours,*role,&MeshEndpoint::ChannelDetour::role))
+                    return error("invalid Mesh channel-detour");
+                out.channel_detours.push_back({*role,*outbound,{}});
             } else {
                 auto opt = parse_tcp_dial_option(c, out.tcp_options);
                 if (!opt) return std::unexpected(std::move(opt.error()));
@@ -128,7 +136,10 @@ namespace config {
             }
         }
         if (external && !transport) return error("missing mesh endpoint transport");
-        if (out.l3.system && out.l3.interface_name.empty()) out.l3.interface_name = external ? "nx0" : "ts0";
+        if ((l3_seen & (1u << 4)) && !out.l3.on_demand) return error("idle-timeout-s requires on-demand");
+        if (out.l3.system && out.l3.on_demand) return error("system Mesh TUN does not support on-demand");
+        if (out.l3.system && out.l3.interface_name.empty())
+            out.l3.interface_name = external ? "nx0" : *type == "netbird" ? "nb0" : "ts0";
         out.spec.structured_options = std::move(options.document);
         return {};
     }

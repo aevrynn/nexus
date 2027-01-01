@@ -138,6 +138,7 @@ public struct WorkspaceSecretVault: Sendable {
             try body("extra.wg_peers.\(idx).preshared_key", &outbound.node.extra.wgPeers[idx].presharedKey)
         }
         try body("extra.ts_auth_key", &outbound.node.extra.tsAuthKey)
+        try body("extra.nb_setup_key", &outbound.node.extra.nbSetupKey)
         try body("extra.oc_cookie", &outbound.node.extra.ocCookie)
         try body("extra.oc_token_secret", &outbound.node.extra.ocTokenSecret)
         try body("extra.snell_userkey", &outbound.node.extra.snellUserKey)

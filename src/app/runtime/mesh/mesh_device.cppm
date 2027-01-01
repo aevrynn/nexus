@@ -3,6 +3,7 @@ module;
 export module cli.mesh_device;
 import std;
 import capy;
+import config.endpoint_types;
 import corosio;
 import cli.mesh_bootstrap;
 import cli.mesh_endpoint;
@@ -11,6 +12,8 @@ import cli.mesh_link;
 import cli.mesh_pkt_wait;
 import cli.mesh_prepare;
 import cli.mesh_registry;
+import cli.mesh_state;
+import cli.svc_json;
 #ifdef MCPP_FEATURE_MESH_SYSTEM_TUN
 import cli.mesh_system_link;
 #endif
@@ -20,6 +23,10 @@ import platform.udp_batch;
 import platform.socket_options;
 import platform.platform_defaults;
 import relay;
+#ifdef MCPP_FEATURE_MESH_QUIC
+import relay.plugin;
+import tls.profiles;
+#endif
 
 export namespace cli::mesh_endpoint::driver {
     namespace io=::corosio;
@@ -134,6 +141,75 @@ export namespace cli::mesh_endpoint::driver {
         std::uint64_t last_revision{},revision{};
         bool submitting{},udp_paused_{},ready_logged_{};
         std::string login_url_;
+#ifdef MCPP_FEATURE_MESH_QUIC
+        struct QuicSlot {
+            std::uint64_t id{};
+            std::unique_ptr<relay::plugin::MeshQuicConnection> connection;
+        };
+        std::array<QuicSlot,4> quic_;
+        std::uint64_t next_quic_=1;
+        bool stepping_quic_=false;
+
+        auto create_quic(std::size_t profile,nx_socket_address const* peer,nx_option_text name,nx_option_text alpn,
+                         nx_option_text role,std::uint32_t handshake_ms,nx_quic_event event,void* user) -> std::uint64_t {
+            if (stopped || stepping_quic_ || !access_.socket || !next_quic_ || !peer || !peer->port || !alpn.data ||
+                !alpn.size || alpn.size>255 || view(alpn).contains('\0') || !handshake_ms || handshake_ms>60000)
+                return 0;
+            auto const& detours=prepared_.config->channel_detours;
+            auto route=std::ranges::find(detours,view(role),&config::MeshEndpoint::ChannelDetour::role);
+            if (route!=detours.end() && route->index.value_or(0)>=2) return 0;
+            auto slot=std::ranges::find(quic_,std::uint64_t{0},&QuicSlot::id);
+            if (slot==quic_.end()) return 0;
+            auto local=mesh_.local;
+            if (local.ip.family!=peer->ip.family) {
+                if (peer->ip.family!=4 || local.ip.family!=6 ||
+                    std::ranges::any_of(local.ip.bytes,[](auto octet){return octet!=0;})) return 0;
+                local.ip.family=4;
+            }
+            if (profile!=SIZE_MAX && (profile>=prepared_.profiles.size() || name.size)) return 0;
+            auto trust=prepared_.profiles[profile==SIZE_MAX ? 0 : profile];
+            if (profile==SIZE_MAX) {
+                if (!name.size || !name.data || name.size>253 || view(name).contains('\0')) return 0;
+                trust.server_name=view(name);
+            }
+            trust.alpn.assign(1,std::string(view(alpn)));
+            auto connection=relay::plugin::MeshQuicConnection::create(std::move(trust),local,*peer,handshake_ms,event,user);
+            if (!connection) return 0;
+            slot->connection=std::move(connection);
+            return slot->id=next_quic_++;
+        }
+
+        auto install_quic() noexcept -> void {
+            if (binding.flags&NX_IP_DETOUR) return;
+            static constexpr nx_mesh_quic_v1 api{
+                NX_MESH_QUIC_ABI,sizeof(nx_mesh_quic_v1),
+                [](void* c,std::size_t profile,nx_socket_address const* peer,nx_option_text name,nx_option_text alpn,
+                   nx_option_text role,std::uint32_t handshake_ms,nx_quic_event event,void* user) noexcept -> std::uint64_t {
+                    try { return owner(c).create_quic(profile,peer,name,alpn,role,handshake_ms,event,user); }
+                    catch (...) { return 0; }
+                },
+                [](void* c,std::uint64_t id,nx_quic_op* ops,std::size_t count,std::uint32_t* delay) noexcept -> int {
+                    auto& self=owner(c);
+                    if (!id || self.stopped || self.stepping_quic_ || !delay || (count && !ops)) return 0;
+                    auto slot=std::ranges::find(self.quic_,id,&QuicSlot::id);
+                    if (slot==self.quic_.end()) return 0;
+                    self.stepping_quic_=true;
+                    auto ok=slot->connection->step({ops,count},*delay);
+                    self.stepping_quic_=false;
+                    return ok;
+                },
+                [](void* c,std::uint64_t id) noexcept -> int {
+                    auto& self=owner(c);
+                    if (!id || self.stepping_quic_) return 0;
+                    auto slot=std::ranges::find(self.quic_,id,&QuicSlot::id);
+                    if (slot==self.quic_.end()) return 0;
+                    *slot={};
+                    return 1;
+                },
+            };
+            mesh_.quic=&api;
+        }
+#endif
         auto report_ready(std::string_view device) -> void {
             if (std::exchange(ready_logged_,true)) return;
             std::cerr << std::format("Mesh endpoint {} ready on {} port {}\n",
@@ -238,11 +314,27 @@ export namespace cli::mesh_endpoint::driver {
                 .pause_udp=[](void* c,int paused) { owner(c).udp_paused_=paused!=0; },
                 .login=[](void* c,nx_option_text url) noexcept {
                     try { owner(c).login(view(url)); } catch (...) { owner(c).fail(); }
-                }
+                },
+                .capabilities=NX_MESH_HOST_TLS_H2|NX_MESH_HOST_WEBSOCKET,
+                .json=cli::service_json::json_fields,
             };
+#ifdef MCPP_FEATURE_MESH_QUIC
+            install_quic();
+#endif
             if constexpr (platform::host_os_name()=="linux" || platform::host_os_name()=="android") {
                 udp_batch_={NX_UDP_BATCH_ABI,sizeof(nx_udp_batch_v1),&access_,udp::send,udp::receive};
                 mesh_.udp_batch=&udp_batch_;
+            }
+            if (prepared_.state) {
+                static constexpr nx_mesh_state_host_v1 state{
+                    NX_MESH_STATE_ABI,sizeof(nx_mesh_state_host_v1),
+                    [](void* c,nx_key_view bytes) noexcept {
+                        auto& host=owner(c);
+                        return host.stopped ? std::uint64_t{} : host.prepared_.state->submit(bytes);
+                    },
+                    [](void* c,std::uint64_t ticket) noexcept { return owner(c).prepared_.state->result(ticket); },
+                };
+                mesh_.state=&state;
             }
 #ifdef MCPP_FEATURE_MESH_SYSTEM_TUN
             if (link_.system) {
@@ -272,6 +364,7 @@ export namespace cli::mesh_endpoint::driver {
         DeviceHost(Prepared& prepared,EndpointServices& svc,Link link,std::uint64_t gen)
             : generation(gen),prepared_(prepared),services_(svc),link_(link),binding(*prepared.binding) {}
         ~DeviceHost() {
+            if (prepared_.state) prepared_.state->set_wake(nullptr,nullptr);
             if (link_.userspace) link_.userspace->set_wake(nullptr,nullptr);
 #ifdef MCPP_FEATURE_MESH_SYSTEM_TUN
             if (link_.system) link_.system->detach();
@@ -292,6 +385,7 @@ export namespace cli::mesh_endpoint::driver {
             if (prepared_.config->system) return false;
 #endif
             waiter.init(context);
+            if (prepared_.state) prepared_.state->set_wake([](void* p) noexcept {owner(p).waiter.notify();},this);
             wakes.reserve(binding.mesh->channel_count);
             for (std::size_t i=0;i<binding.mesh->channel_count;++i) {
                 auto& wake=wakes.emplace_back(std::make_shared<Wake>());
@@ -302,6 +396,7 @@ export namespace cli::mesh_endpoint::driver {
             worker=binding.ip->create(binding.configuration,&host_,generation);
             if (!worker) return false;
             services_.bind(prepared_.binding);
+            services_.set_packet_wake(this,[](void* c) noexcept {owner(c).waiter.notify();});
             if (link_.userspace)
                 link_.userspace->set_wake([](void* p) noexcept {owner(p).waiter.notify();},this);
 #ifdef MCPP_FEATURE_MESH_SYSTEM_TUN
@@ -318,7 +413,11 @@ export namespace cli::mesh_endpoint::driver {
         auto enable_udp() noexcept -> void { access_.socket=&prepared_.socket; }
         auto stop() noexcept -> void {
             if (std::exchange(stopped,true)) return;
+            services_.set_packet_wake(nullptr,nullptr);
             if (worker) binding.ip->stop(worker);
+#ifdef MCPP_FEATURE_MESH_QUIC
+            for (auto& slot:quic_) slot={};
+#endif
             access_.socket=nullptr;
             // A retiring plugin need not publish a final withdrawal. Do not
             // let its queued traffic or leases escape into the next worker.

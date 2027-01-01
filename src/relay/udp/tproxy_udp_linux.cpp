@@ -6,7 +6,7 @@ module;
 #include <cerrno>
 
 module relay;
-import proxy.v4;
+import proxy.v5;
 import std;
 import containers.flat_hash_map;
 import containers.lru_slab;

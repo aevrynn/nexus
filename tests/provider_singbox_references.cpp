@@ -157,5 +157,15 @@ int main() {
         nested->http_clients.front().detour!=nested->tailscale_exits.front().tag ||
         nested->proxies.front().detour!=nested->tailscale_exits.front().tag) return 35;
     if (refresh(again.workspace_json, detours).ok) return 36;
+    constexpr auto netbird = R"({
+        "endpoints":[{"type":"netbird","tag":"office","hostname":"desktop","on_demand":true}],
+        "dns":{"servers":[{"type":"netbird","tag":"office-dns","endpoint":"office"}],"final":"office-dns"},
+        "route":{"final":"office"}})";
+    auto imported = provider::convert_config_to_kdl(netbird, provider::ConvertOptions{.format = fmt});
+    if (!imported || !imported->first.contains(R"(type="mesh" endpoint="office")") ||
+        !imported->first.contains("on-demand #true") || !config::parse_kdl(imported->first)) return 37;
+    auto unsupported = provider::parse_subscription(
+        R"({"endpoints":[{"type":"netbird","tag":"office","wireguard_dialer":{"detour":"direct"}}]})", fmt);
+    if (unsupported || !unsupported.error().contains("wireguard_dialer")) return 38;
     return 0;
 }

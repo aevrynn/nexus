@@ -1,6 +1,6 @@
 module relay:xhttp_http1_ingress;
 import std;
-import proxy.v4;
+import proxy.v5;
 import memory.budget;
 import rules;
 import xhttp.config;

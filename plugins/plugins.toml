@@ -83,6 +83,13 @@ dependencies = ["plugin.sdk.box", "plugin.sdk.stun", "beman-inplace-vector"]
 default_control_url = "https://controlplane.tailscale.com"
 type.tailscale = { endpoint = "tailscale" }
 
+[module.netbird]
+family = "vpn"
+feature = "netbird"
+platforms = ["linux", "android", "windows"]
+dependencies = ["plugin.sdk.box", "plugin.sdk.stun", "plugin.sdk.bytes"]
+type.netbird = { endpoint = "netbird" }
+
 [module.openvpn]
 family = "vpn"
 feature = "openvpn"

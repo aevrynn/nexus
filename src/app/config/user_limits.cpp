@@ -9,7 +9,7 @@ namespace config {
     using namespace config::kdl;
     auto inbound(Node&, InboundConfig&) -> std::expected<std::uint16_t, std::string>;
 
-    [[gnu::cold, clang::minsize]] auto parse_user_limits(InboundConfig& inbound, Node const* block) -> std::expected<void, std::string> {
+    [[gnu::cold]] auto parse_user_limits(InboundConfig& inbound, Node const* block) -> std::expected<void, std::string> {
         auto& limits = inbound.user_limits;
         if (inbound.password_auth) limits.push_back({inbound.password_auth->username});
         if (inbound.admission)
@@ -62,7 +62,7 @@ namespace config {
         return {};
     }
 
-    [[gnu::cold, clang::minsize]] auto inbound_with_limits(Node& node, InboundConfig& parsed) -> std::expected<void, std::string> {
+    [[gnu::cold]] auto inbound_with_limits(Node& node, InboundConfig& parsed) -> std::expected<void, std::string> {
         std::optional<Node> limits;
         auto found = std::ranges::find(node.children, std::string_view("user-limits"), &Node::name);
         if (found != node.children.end()) {

@@ -5,11 +5,12 @@ import std;
 import capy;
 import corosio;
 import config.service_types;
+import config.endpoint_types;
 import dns.corosio_query;
 import functional;
 import net.udp_socket;
 import platform.socket_options;
-import proxy.v4;
+import proxy.v5;
 import relay;
 
 export namespace cli::mesh_endpoint {
@@ -24,6 +25,19 @@ export namespace cli::mesh_endpoint {
     using BootstrapLookupFn = functional::copyable_function<
         capy::task<std::expected<std::vector<corosio::endpoint>, int>>(
             corosio::io_context&, std::string_view host, std::uint16_t port, std::chrono::steady_clock::time_point deadline)>;
+
+    class ActivityPin {
+        std::string tag_;
+        void (*release_)(std::string_view) noexcept = nullptr;
+    public:
+        ActivityPin()=default;
+        ActivityPin(std::string tag,void (*release)(std::string_view) noexcept) noexcept
+            : tag_(std::move(tag)),release_(release) {}
+        ActivityPin(ActivityPin&& other) noexcept
+            : tag_(std::move(other.tag_)),release_(std::exchange(other.release_,nullptr)) {}
+        auto operator=(ActivityPin&&) -> ActivityPin& = delete;
+        ~ActivityPin() { if (release_) release_(tag_); }
+    };
 
     struct DetourRelaySlot {
         std::mutex mu;
@@ -60,6 +74,9 @@ export namespace cli::mesh_endpoint {
         net::UdpEndpoint listen{4, {}, 0};
         std::uint16_t mtu = 1280;
         bool system = false, ephemeral = false;
+        bool supplies_certificates = false;
+        bool supplies_names = false;
+        std::chrono::seconds idle_timeout{};
         std::vector<std::string> exit_nodes;
         std::optional<BootstrapDnsServer> bootstrap_server;
         std::string bootstrap_bridge;
@@ -68,10 +85,15 @@ export namespace cli::mesh_endpoint {
         std::shared_ptr<relay::Server> bootstrap_relay_server;
         std::optional<std::size_t> bootstrap_relay_index;
         std::optional<std::size_t> detour_index;
+        std::vector<config::MeshEndpoint::ChannelDetour> channel_detours;
         std::shared_ptr<relay::Server> detour_relay_server;
         std::shared_ptr<DetourRelaySlot> detour_relay_slot;
         platform::TcpSocketOptions tcp_options{};
         std::uint64_t config_generation = 0;
+        auto uses_detour() const noexcept -> bool {
+            return detour_index.value_or(0)>=2 ||
+                std::ranges::any_of(channel_detours,[](auto const& channel){return channel.index.value_or(0)>=2;});
+        }
     };
 
     PRO_DEF_MEM_DISPATCH(SysSvcHealthy, healthy);

@@ -52,7 +52,7 @@ namespace config {
         }
     }
 
-    [[gnu::cold, clang::minsize]] auto parse_naive_outbound(Node& node, TcpProxyOutbound& result)
+    [[gnu::cold]] auto parse_naive_outbound(Node& node, TcpProxyOutbound& result)
         -> std::expected<void, std::string> {
         auto carrier = http_carrier(node, false);
         if (!carrier) return std::unexpected(std::move(carrier.error()));
@@ -62,7 +62,7 @@ namespace config {
         return {};
     }
 
-    [[gnu::cold, clang::minsize]] auto translate_naive_inbound(Node& node) -> std::expected<Node, std::string> {
+    [[gnu::cold]] auto translate_naive_inbound(Node& node) -> std::expected<Node, std::string> {
         if (node.tag || node.properties.size() != 1) return kdl::error("invalid NaiveProxy inbound");
         return http_carrier(node, true);
     }

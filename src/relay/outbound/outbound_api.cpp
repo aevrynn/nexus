@@ -4,7 +4,7 @@ import config;
 import corosio;
 import relay.plugin;
 import xhttp.config;
-import proxy.v4;
+import proxy.v5;
 #ifdef MCPP_FEATURE_PLUGIN_IP
 import :plugin_ip;
 #endif

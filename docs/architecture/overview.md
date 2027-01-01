@@ -15,7 +15,7 @@ Nexus 内核负责接入、选路、拨号、转发和释放流量。配置的�
 | 路由引擎 | 基于 `rules::RouteProgram` 按序求值目标/来源/进程/协议/嗅探与 DNS 元数据，选择出口或动作 |
 | DNS 与 FakeIP | 多视图解析、上游传输（`local`/UDP/TCP/DoT/DoH/DoQ/DoH3/mDNS/DHCP/resolved）、共享乐观缓存、反向域名映射与 FakeIP 分配池 |
 | 缓存与状态 | Core 侧无数据库持久化（原子快照、BEVE 与 FakeIP WAL）；客户端侧 SQLite 3 WAL 工作区与四支柱配置边界 |
-| 抽象接口 | 通过 `ngcpp/proxy`（`proxy.v4`）、静态函数表（如 `UnifiedStreamSocket` 的 `LowerOps`）与命名 concept 表达窄组件能力契约，禁用自有虚接口继承 |
+| 抽象接口 | 通过 `ngcpp/proxy`（`proxy.v5`）、静态函数表（如 `UnifiedStreamSocket` 的 `LowerOps`）与命名 concept 表达窄组件能力契约，禁用自有虚接口继承 |
 | 运行时与传输 | 基于 Corosio/Capy 协程与多 worker 事件循环（Linux 默认 `io_uring -> epoll` 自动回退，macOS `kqueue`，Windows `iocp`） |
 | 平台与宿主 | 窄接口隔离 socket 选项、TUN 设备、策略路由、nftables、`systemd-resolved` 与跨平台保护通道 |
 | TUN 与 TCP/IP | 自研双栈 IPv4/IPv6 包层、用户态 TCP 状态机、UDP 映射桥接与 `TunHost` |

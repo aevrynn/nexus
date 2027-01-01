@@ -3,7 +3,7 @@ import std;
 import functional;
 import relay.plugin;
 import :stream_admission;
-import proxy.v4;
+import proxy.v5;
 import http.connect;
 import http.header;
 import memory.budget;

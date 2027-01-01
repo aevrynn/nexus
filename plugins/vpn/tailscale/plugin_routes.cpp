@@ -78,12 +78,19 @@ namespace tailscale {
         if (!port_ || failed_) return false;
         relay_dirty_=false;
         if (!paths_only) paths_.install(state);
-        std::optional<wireguard_routes::DiscoveryLookup> wire_verified;
+        std::optional<wireguard_routes::DiscoveryLookup> wire_verified,peer_relay;
         if (options_.discover_paths) wire_verified=wireguard_routes::DiscoveryLookup{
             this, [](void* c,control::NodePublic const& node) {
                 Key key;
                 std::ranges::copy(node.view(),key.begin());
                 return static_cast<Device*>(c)->paths_.verified(key);
+            }};
+        if (options_.discover_paths && !options_.force_relay) peer_relay=wireguard_routes::DiscoveryLookup{
+            this, [](void* c,control::NodePublic const& node) {
+                Key key;
+                std::ranges::copy(node.view(),key.begin());
+                auto target=static_cast<Device*>(c)->paths_.relay_target(key);
+                return target ? std::optional(target->address) : std::nullopt;
             }};
         std::optional<wireguard_routes::EndpointReachable> reach;
         if (host_.flags&NX_IP_SYSTEM) reach=wireguard_routes::EndpointReachable{
@@ -97,7 +104,8 @@ namespace tailscale {
             .exit_node_allow_lan_access=options_.allow_lan,.force_relay_only=options_.force_relay,
             .advertise_routes=options_.advertised,.exit_nodes=options_.exit_nodes,
         };
-        auto next=wireguard_routes::plan(state,policy,options_.mtu,mandatory_,Wall::now(),region_,wire_verified,optional_,reach);
+        auto next=wireguard_routes::plan(state,policy,options_.mtu,mandatory_,Wall::now(),region_,wire_verified,
+                                         optional_,reach,peer_relay);
         constexpr auto capacity=decltype(peers_)::capacity();
         if (!next || next->peers.size()>capacity || next->exit_peers.size()!=exits_.size()) return fail();
         auto const& api=services_.port;
@@ -141,6 +149,7 @@ namespace tailscale {
                 settings.relay_only=updated.settings.relay_only;
             } else if (action!=wire_keep) return fail();
             current.config.not_after=updated.not_after;
+            current.config.derp_path=updated.derp_path;
             handles[target]=current.handle;
         }
         if (erased) erase_if(peers_,[](ActivePeer const& p){return !p.handle.generation;});
@@ -163,8 +172,16 @@ namespace tailscale {
                 if (!api.assign_route(port_.get(),added,&route)) return fail();
             }
         }
-        for (std::size_t i=0;i<peers_.size();++i)
-            positions_[peers_[i].handle.slot]=static_cast<std::uint8_t>(i);
+        direct_paths_=relay_paths_=unavailable_paths_=0;
+        for (std::size_t i=0;i<peers_.size();++i) {
+            auto& peer=peers_[i];
+            positions_[peer.handle.slot]=static_cast<std::uint8_t>(i);
+            auto const& settings=peer.config.settings;
+            peer.relay=settings.relay_only ? paths_.relay_target(settings.peer_public) : std::nullopt;
+            if (settings.relay_only) ++relay_paths_;
+            else if (settings.peer) ++direct_paths_;
+            else ++unavailable_paths_;
+        }
         bool bindings_changed=false;
         for (std::size_t i=0;i<exits_.size();++i) {
             auto pos=next->exit_peers[i];
@@ -182,11 +199,29 @@ namespace tailscale {
         if (!attach(*next,!paths_only || bindings_changed)) return fail();
         expires_=next->expires;
         state_=&state;
+        publish_paths();
         return true;
+    }
+
+    auto Device::publish_paths() noexcept -> void {
+        if (!path_snapshot_) return;
+        nx_mesh_path_counts counts{};
+        if (state_) {
+            counts.generation=generation_;
+            counts.direct=direct_paths_;
+            for (auto const& peer:peers_) {
+                if (peer.relay) ++counts.peer_relay;
+                else if (peer.config.settings.relay_only && peer.config.derp_path && relay_ready_ && !relay_dirty_)
+                    ++counts.infrastructure_relay;
+            }
+            counts.unavailable=unavailable_paths_ + relay_paths_ - counts.peer_relay - counts.infrastructure_relay;
+        }
+        path_snapshot_->publish(counts);
     }
 
     auto Device::revoke() noexcept -> void {
         state_=nullptr;
+        publish_paths();
         replies_.clear();
         paths_.clear();
         relay_dirty_=false;
@@ -198,6 +233,7 @@ namespace tailscale {
             if (peer.handle.generation && !services_.port.erase_peer(port_.get(),peer.handle)) failed_=true;
         peers_.clear();
         relay_packets_.reset();
+        peer_relay_input_.clear();
         std::ranges::fill(exits_,Peer{});
         if (network_) {
             network_.reset();

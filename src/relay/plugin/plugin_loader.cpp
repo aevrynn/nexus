@@ -119,7 +119,7 @@ namespace relay::plugin {
                (!password && !host.password_file.empty()) || (!keys && !host.key_files.empty());
     }
 
-    [[gnu::cold, clang::minsize]] static auto bind_role(Descriptor api, config::PluginSpec const& spec, std::uint32_t role, bool udp,
+    [[gnu::cold]] static auto bind_role(Descriptor api, config::PluginSpec const& spec, std::uint32_t role, bool udp,
                           bool tls_carrier, std::string_view password_file,
                           config::TcpProxyTls const* tls_options = nullptr, ListenerResources* resources = nullptr,
                           ConfigurationBatch* batch = nullptr, config::TcpProxyOutbound const* server = nullptr)

@@ -203,6 +203,50 @@ namespace provider::detail {
                 return provider_error("incomplete WireGuard endpoint '", p.tag, "'");
             return p;
         }
+        if (type == "netbird") {
+            using Kind=JsonVal::Kind;
+            constexpr std::string_view strings[]{"type","tag","name","management_url","setup_key","state_directory",
+                                                 "hostname","exit_node","detour"};
+            constexpr std::string_view integers[]{"mtu","listen_port"};
+            for (auto const& [field,value]:ep.obj) {
+                if (value.kind==Kind::null_v) continue;
+                if (std::ranges::contains(strings,field) && value.kind==Kind::str_v) continue;
+                if (std::ranges::contains(integers,field) && value.kind==Kind::int_v) continue;
+                if ((field=="system" || field=="on_demand") && value.kind==Kind::bool_v) continue;
+                if (field=="domain_resolver" || field=="relay_dialer") continue;
+                return provider_error("unsupported or invalid NetBird endpoint field '",field,"'");
+            }
+            if (p.ep_system && p.ep_on_demand) return provider_error("system NetBird endpoint cannot use on_demand");
+            if (auto mtu=ep.get("mtu");mtu && mtu->kind!=Kind::null_v) {
+                if (mtu->ival<1280 || mtu->ival>1500) return provider_error("invalid NetBird mtu");
+                p.wg_mtu=static_cast<std::uint16_t>(mtu->ival);
+            }
+            if (auto port=ep.get("listen_port");port && port->kind!=Kind::null_v &&
+                (port->ival<0 || port->ival>65535)) return provider_error("invalid NetBird listen_port");
+            p.protocol=ProxyProtocol::netbird;
+            p.nb_control_url=get_str(ep,"management_url");
+            p.nb_setup_key=get_str(ep,"setup_key");
+            p.nb_state_dir=get_str(ep,"state_directory");
+            if (!p.nb_state_dir.empty() && (!allow_external_files || !is_host_absolute_path(p.nb_state_dir)))
+                return provider_error("NetBird state_directory requires a trusted absolute path");
+            p.nb_hostname=get_str(ep,"hostname");
+            p.nb_exit_node=get_str(ep,"exit_node");
+            if (!p.nb_control_url.empty() && !p.nb_control_url.starts_with("https://"))
+                return provider_error("NetBird management_url must use HTTPS");
+            if (auto dialer=ep.get("relay_dialer");dialer && dialer->kind!=Kind::null_v) {
+                if (dialer->kind!=Kind::obj_v) return provider_error("invalid NetBird relay_dialer");
+                for (auto const& [field,value]:dialer->obj) {
+                    if (field!="detour" || value.kind!=Kind::str_v || value.sval.empty())
+                        return provider_error("unsupported or invalid NetBird relay_dialer field '",field,"'");
+                    auto resolved=resolve_sb_target(value.sval,targets);
+                    p.nb_relay_detour=resolved.is_direct ? "direct" : std::move(resolved.kdl_tag);
+                    if (p.nb_relay_detour.empty()) return provider_error("undefined NetBird relay_dialer detour");
+                }
+            }
+            p.tag=sb_assigned_tag(ep,"netbird",targets);
+            p.display_name=tag_raw.empty() ? p.tag : tag_raw;
+            return p;
+        }
         if (type == "tailscale") {
             p.protocol = ProxyProtocol::tailscale; p.tls_enabled = false;
             p.ts_control_url = get_str(ep, "control_url"); p.ts_auth_key = get_str(ep, "auth_key");

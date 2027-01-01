@@ -15,7 +15,7 @@ namespace config {
             name == "tcp-splice-pipes" || name == "control";
     }
 
-    [[gnu::cold, clang::minsize]] auto parse_process_option(Node const& node, Config& config) -> std::expected<void, std::string> {
+    [[gnu::cold]] auto parse_process_option(Node const& node, Config& config) -> std::expected<void, std::string> {
         if (node.name == "shutdown-grace-ms") {
             auto value = kdl::integer(node);
             if (config.shutdown_grace_ms || !value || *value > platform::core_shutdown::max_grace_ms)
@@ -191,7 +191,7 @@ namespace config {
     // The KDL writer terminates every top-level node with a newline. Reuse
     // that encoding across the three views without cloning the routing tree.
     // Restore the normalized document for the parser, including selector choices.
-    [[gnu::cold, clang::minsize]] auto normalized_reload_identities(g::KdlDocument& document) -> std::expected<ReloadIdentities, std::string> {
+    [[gnu::cold]] auto normalized_reload_identities(g::KdlDocument& document) -> std::expected<ReloadIdentities, std::string> {
         ReloadIdentities ids;
         g::KdlDocument frame(1);
         auto& node = frame.front();

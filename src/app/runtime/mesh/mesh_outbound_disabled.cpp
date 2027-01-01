@@ -6,6 +6,9 @@ import functional;
 import relay;
 
 namespace cli::mesh_outbound {
+    auto DnsRouteObservation::submit(std::span<DnsRouteAnswer const>) const -> std::uint64_t { return 0; }
+    auto DnsRouteObservation::result(std::uint64_t,std::span<DnsRouteAnswer const>) const -> int { return -1; }
+    auto DnsRouteObservation::release(std::uint64_t) const noexcept -> void {}
     struct ScopedRegistryStaging::StagingState {};
 
     ScopedDetourSlot::ScopedDetourSlot() = default;
@@ -45,6 +48,8 @@ namespace cli::mesh_outbound {
     auto dns_metadata_epoch() noexcept -> std::uint64_t { return 1; }
     auto set_dns_metadata_change_hook(void(*)() noexcept) noexcept -> void {}
     auto endpoint_status(std::string_view, std::string*) noexcept -> EndpointStatus { return {}; }
+    auto pin_activity(std::string) -> ActivityPin { return {}; }
+    auto pin_selected(config::Config const&) -> std::vector<ActivityPin> { return {}; }
     auto endpoint_generation(std::string_view) noexcept -> std::uint64_t { return 0; }
     auto cert_state_dir(std::string_view) -> std::string { return {}; }
     auto cert_domains(std::string_view) -> std::vector<std::string> { return {}; }

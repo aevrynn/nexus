@@ -58,10 +58,10 @@ class WorkspaceComposer {
         emitKdlFile: File,
         previousSecretFiles: List<String>? = null,
     ): ComposeResult = composeAndPublish(emitKdlFile) {
-        val document = workspace.bindTailscaleState(paths)
+        val document = workspace.bindMeshState(paths)
         val result = composeDocument(WorkspaceJsonCodec.encode(document, indentSpaces = 0), hostJson, secretsDir, "", previousSecretFiles)
         if (result.ok && result.hasTailscaleEndpoint && emitKdlFile == paths.composedConfigFile) {
-            document.prepareTailscaleState(paths, result.emittedOutboundTags)
+            document.prepareMeshState(paths, result.emittedOutboundTags)
         }
         result
     }

@@ -18,7 +18,7 @@
 | 配方 | 用途和边界 |
 | --- | --- |
 | [glaze-kdl](../../3rdparty/mcpp-index/pkgs/g/glaze-kdl.lua) | `glaze` 模块提供 KDL 2.0 和 BEVE 读写，关闭 `GLZ_REFLECTION26`。`config` 和 `policy` 负责配置校验和[规则集转换](../configuration/rule-sets.md)。 |
-| [proxy](../../3rdparty/mcpp-index/pkgs/p/proxy.lua) | 使用上游的 `proxy.v4` 模块构建 `functional` 和转发层的多态接口，区分持有值与借用对象的生命周期。 |
+| [proxy](../../3rdparty/mcpp-index/pkgs/p/proxy.lua) | 固定上游 `feature/v5` 的提交 `8b8254c3b90aec0186a76142b9ede613d609663d`。借用回调内联单个分发指针。拥有型回调和多操作转发对象使用紧凑元数据策略，按目标类型共享较大的分发表。 |
 | [capy](../../3rdparty/mcpp-index/pkgs/c/capy.lua)、[corosio](../../3rdparty/mcpp-index/pkgs/c/corosio.lua)、[liburing](../../3rdparty/mcpp-index/pkgs/l/liburing.lua) | 协程、取消、异步唤醒和套接字。Linux 支持 `io_uring` 和 `epoll`，Darwin 用 `kqueue`，Windows 用 IOCP。`liburing` 仅在 Linux 静态编译。 |
 | [boringssl-crypto](../../3rdparty/mcpp-index/pkgs/b/boringssl-crypto.lua) | 宿主通过 `boringssl` 模块使用 `libcrypto` 原语。SSH 插件通过宿主的 `nx_key_services_v1` 复用这些原语。密钥和第三方库对象在创建它们的模块中释放。 |
 | [blake3](../../3rdparty/mcpp-index/pkgs/b/blake3.lua)、[argon2](../../3rdparty/mcpp-index/pkgs/a/argon2.lua) | BLAKE3 使用上游 C 实现，在 x86-64 编入 SSE2 后端，在 ARM64 编入 NEON 后端，用于宿主密钥服务和状态完整性校验。Snell 插件使用带符号前缀的 Argon2 进行口令派生。 |

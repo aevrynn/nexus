@@ -8,9 +8,9 @@
             "snell", "shadowtls", "ssh", "masque", "vless", "trojan", "anytls", "naive", "tuic",
             "hysteria2", "shadowsocks"
         };
-        static constexpr std::array<std::string_view, 7> endpoint_types{
-            "openconnect", "wireguard", "tailscale", "openvpn-client", "openvpn-server", "masque-client",
-            "masque-server"
+        static constexpr std::array<std::string_view, 8> endpoint_types{
+            "openconnect", "wireguard", "tailscale", "netbird", "openvpn-client", "openvpn-server",
+            "masque-client", "masque-server"
         };
         static constexpr std::array<std::string_view, 6> service_types{
             "memory-watchdog", "listener-users", "sni-demux", "acme", "reverse-tunnel", "bridge"

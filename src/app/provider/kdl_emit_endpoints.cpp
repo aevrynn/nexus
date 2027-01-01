@@ -198,7 +198,8 @@ namespace provider::detail {
             if (!ca) return std::unexpected(ca.error());
             if (!ca->empty()) os.quoted_line("    ca-file ", *ca);
             else if (!fallback_ca.empty()) os.quoted_line("    ca-file ", fallback_ca);
-            return emit_l3_common(os, p, p.wg_mtu >= 1280 ? p.wg_mtu : 0, 1280, 1500, false);
+            if (p.ep_system && p.ep_on_demand) return provider_error("system Tailscale endpoint cannot use on-demand: ", p.tag);
+            return emit_l3_common(os, p, p.wg_mtu >= 1280 ? p.wg_mtu : 0, 1280, 1500, true);
         }
 
         auto emit_ovpn_endpoint(kdl_emit::Writer& os, ParsedProxy const& p,
@@ -367,6 +368,19 @@ namespace provider::detail {
         switch (p.protocol) {
         case ProxyProtocol::wireguard: ok = emit_wg_endpoint(os, p, write_secret); break;
         case ProxyProtocol::tailscale: ok = emit_ts_endpoint(os, p, write_secret, fallback_ca); break;
+        case ProxyProtocol::netbird: {
+            auto host=kdl_emit::emit_netbird_options(os,p.tag,p.nb_control_url,p.nb_state_dir,p.nb_hostname,
+                p.nb_exit_node,p.nb_relay_detour,p.ep_listen_port);
+            if (!host) return std::unexpected(host.error());
+            if (!p.nb_setup_key.empty()) {
+                auto secret=write_secret(p.tag+"-netbird-setup",p.nb_setup_key);
+                if (!secret) return std::unexpected(secret.error());
+                os.quoted_line("    auth-key-file ",*secret);
+            }
+            if (!fallback_ca.empty()) os.quoted_line("    ca-file ",fallback_ca);
+            ok=emit_l3_common(os,p,p.wg_mtu,1280,1500,true);
+            break;
+        }
         case ProxyProtocol::openvpn_client: ok = emit_ovpn_endpoint(os, p, write_secret, fallback_ca); break;
         case ProxyProtocol::openconnect: ok = emit_oc_endpoint(os, p, write_secret, fallback_ca); break;
         case ProxyProtocol::masque_client: ok = emit_masque_endpoint(os, p, write_secret, fallback_ca); break;

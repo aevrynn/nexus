@@ -38,6 +38,9 @@
 #if defined(MCPP_FEATURE_TAILSCALE)
         {"tailscale", "tailscale", NX_ENDPOINT},
 #endif
+#if defined(MCPP_FEATURE_NETBIRD)
+        {"netbird", "netbird", NX_ENDPOINT},
+#endif
 #if defined(MCPP_FEATURE_OPENVPN)
         {"openvpn-client", "openvpn", NX_ENDPOINT},
 #endif

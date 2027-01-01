@@ -4,7 +4,7 @@ module relay:plugin_pool;
 import std;
 import capy;
 import corosio;
-import proxy.v4;
+import proxy.v5;
 import utility;
 import functional;
 import net.datagram_frame;

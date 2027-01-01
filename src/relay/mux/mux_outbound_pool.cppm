@@ -1,7 +1,7 @@
 // Shared zero-overhead outbound sing-mux (smux / h2mux) carrier pool and tunnel decorator.
 module relay:mux_outbound_pool;
 import std;
-import proxy.v4;
+import proxy.v5;
 import config;
 import capy;
 import corosio;

@@ -2,7 +2,5 @@ import mcpp;
 import nexus.mplugin.pgo;
 
 int main() {
-    // Import and workspace composition run on demand, outside the forwarding loop.
-    if (mcpp::has_feature("compact")) mcpp::cxxflag("-Oz");
     return nexus::mplugin::pgo::apply();
 }

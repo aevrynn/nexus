@@ -9,7 +9,7 @@ namespace config {
 
     // Normalize the native spelling into a regular stream plugin. File
     // references and repeated key pins stay in their original KDL order.
-    [[gnu::cold, clang::minsize]] auto parse_ssh_outbound(kdl::Node& node, TcpProxyOutbound& out)
+    [[gnu::cold]] auto parse_ssh_outbound(kdl::Node& node, TcpProxyOutbound& out)
         -> std::expected<void, std::string> {
         using namespace kdl;
         Node carrier{.name = node.name, .arguments = node.arguments};

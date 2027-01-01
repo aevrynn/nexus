@@ -4,7 +4,7 @@ module relay:tcp_proxy_stream;
 import std;
 import capy;
 import corosio;
-import proxy.v4;
+import proxy.v5;
 import net.socket_stream;
 import net.tcp_fast_open_stream;
 import net.unified_stream;

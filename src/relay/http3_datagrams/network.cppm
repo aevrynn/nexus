@@ -3,7 +3,7 @@ module;
 #include <proxy/proxy_macros.h>
 export module relay.http3_datagrams.network;
 import std;
-import proxy.v4;
+import proxy.v5;
 import capy;
 import relay.http3_datagrams.binding;
 

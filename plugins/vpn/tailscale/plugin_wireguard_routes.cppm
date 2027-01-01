@@ -25,6 +25,7 @@ export namespace tailscale::wireguard_routes {
         std::optional<std::chrono::sys_seconds> not_after;
         bool managed_path = false;
         bool is_exit_node = false;
+        bool derp_path = false;
         // Explicit userspace exits can authorize /0 without owning that
         // prefix in the global routing table.
         bool exit_ipv4 = false, exit_ipv6 = false;
@@ -134,7 +135,8 @@ export namespace tailscale::wireguard_routes {
                                    std::uint16_t relay_region = 0,
                                    std::optional<DiscoveryLookup> discovery = std::nullopt,
                                    std::span<const SocketAddress> optional_protected_endpoints = {},
-                                   std::optional<EndpointReachable> endpoint_reachable = std::nullopt)
+                                   std::optional<EndpointReachable> endpoint_reachable = std::nullopt,
+                                   std::optional<DiscoveryLookup> peer_relay = std::nullopt)
         -> std::expected<Plan, Error> {
         auto self = state.self();
         if (!self || !usable(*self, now)) return std::unexpected(Error::unauthorized);
@@ -146,7 +148,7 @@ export namespace tailscale::wireguard_routes {
         result.optional_bypass_endpoints.assign(optional_protected_endpoints.begin(),optional_protected_endpoints.end());
         auto peers=state.peers();
         std::size_t total=self->addresses.size()+policy.advertise_routes.size()+protected_endpoints.size()+
-            optional_protected_endpoints.size(),allowed=0;
+            optional_protected_endpoints.size()+(peer_relay ? peers.size() : 0),allowed=0;
         for (auto const& peer:peers) {
             total+=peer.addresses.size()+peer.endpoints.size();
             allowed+=peer.allowed_ips.size();
@@ -180,9 +182,12 @@ export namespace tailscale::wireguard_routes {
                     if (!endpoint_reachable || (*endpoint_reachable)(candidate)) { direct=candidate; break; }
                 }
             }
+            auto relay=!direct && peer_relay ? (*peer_relay)(remote.key) : std::nullopt;
+            if (relay) result.optional_bypass_endpoints.push_back(*relay);
             inputs.push_back({{remote.id,remote.key.view().data(),remote.dns_name.data(),remote.dns_name.size(),1,0,0},
                 remote.home_derp,append(remote.addresses),append(remote.allowed_ips),remote.addresses.size(),
-                remote.allowed_ips.size(),direct.has_value(),0,remote.allowed_ips.empty() ? nullptr : actions.data()+offset});
+                remote.allowed_ips.size(),direct.has_value(),0,remote.allowed_ips.empty() ? nullptr : actions.data()+offset,
+                relay.has_value()});
             offset+=remote.allowed_ips.size();
         }
         auto first_outer=prefixes.size();
@@ -231,7 +236,8 @@ export namespace tailscale::wireguard_routes {
             auto const& direct=paths[cursor++];
             if (!input.path) continue;
             Peer peer{.id=remote.id,.settings={.peer=direct,.mtu=mtu,.relay_only=input.path==wire_path_relay},
-                .not_after=remote.not_after,.managed_path=bool(discovery),.is_exit_node=remote.id==out.selected};
+                .not_after=remote.not_after,.managed_path=bool(discovery),.is_exit_node=remote.id==out.selected,
+                .derp_path=relay_region && remote.home_derp==relay_region};
             std::ranges::copy(remote.key.view(),peer.settings.peer_public.begin());
             for (std::size_t i=0;i<remote.allowed_ips.size();++i) {
                 if (!input.actions[i]) continue;

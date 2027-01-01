@@ -5,7 +5,7 @@ import capy;
 import corosio;
 import functional;
 import http.connect;
-import proxy.v4;
+import proxy.v5;
 import :types;
 import :tunnel_facade;
 import :session_interface;

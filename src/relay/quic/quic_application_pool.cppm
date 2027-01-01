@@ -1,6 +1,6 @@
 module relay:quic_application_pool;
 import std;
-import proxy.v4;
+import proxy.v5;
 import relay.quic_application_client;
 import quic.ech_config;
 import relay.quic_application_client_profile;

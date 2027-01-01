@@ -5,6 +5,7 @@ import std;
 import cli.mesh_endpoint;
 import cli.mesh_identity;
 import cli.mesh_registry;
+import cli.mesh_state;
 import crypto;
 import functional;
 import net.udp_socket;
@@ -55,6 +56,19 @@ namespace cli::mesh_endpoint::prepare_detail {
         auto* mesh=nx_protocol_mesh(api);
         if (!api->release || !nx_ip_port_valid(ip) || !nx_mesh_valid(mesh))
             return std::unexpected("endpoint requires IP and mesh services");
+        if (cfg.supplies_certificates && !nx_mesh_has_certificates(mesh))
+            return std::unexpected("Mesh endpoint does not provide certificate services");
+        if (!cfg.channel_detours.empty()) {
+            auto* roles=static_cast<nx_mesh_dial_roles_v1 const*>(
+                nx_protocol_extension(api,NX_MESH_DIAL_ROLES_EXTENSION,NX_MESH_DIAL_ROLES_ABI));
+            if (!roles || roles->size<sizeof(*roles) || !roles->roles || !roles->count || roles->count>16)
+                return std::unexpected("Mesh endpoint does not declare channel detour roles");
+            auto advertised=std::span(roles->roles,roles->count);
+            for (auto const& channel:cfg.channel_detours)
+                if (!std::ranges::contains(advertised,std::string_view(channel.role),
+                        [](auto role){return role.data && role.size<=32 ? view(role) : std::string_view{};}))
+                    return std::unexpected("unknown Mesh channel detour role " + channel.role);
+        }
 
         relay::plugin::Options source;
         Fields options;
@@ -106,6 +120,8 @@ export namespace cli::mesh_endpoint::prepare_detail {
         std::shared_ptr<Binding> binding;
         std::vector<tls::ClientProfile> profiles;
         std::optional<mesh_identity::Keys> identity_lock;
+        std::unique_ptr<mesh_state::Record> state;
+        bool keep_active = false;
         net::UdpSocket socket;
         net::UdpEndpoint bound{};
         [[nodiscard]] auto bind_socket(this PreparedEndpoint& self) -> std::expected<void,std::string> {
@@ -151,7 +167,7 @@ export namespace cli::mesh_endpoint::prepare_detail {
             return {};
         }
     };
-    [[gnu::cold, clang::minsize]] auto prepare_endpoint(Config&& input,bool check=false) -> std::expected<PreparedEndpoint,std::string> {
+    [[gnu::cold]] auto prepare_endpoint(Config&& input,bool check=false) -> std::expected<PreparedEndpoint,std::string> {
 #ifndef MCPP_FEATURE_MESH_SYSTEM_TUN
         if (input.system) return std::unexpected("Mesh system TUN is unavailable in this build");
 #endif
@@ -161,6 +177,14 @@ export namespace cli::mesh_endpoint::prepare_detail {
         out.binding=std::move(*binding);
         out.config=std::make_unique<Config>(std::move(input));
         auto const& cfg=*out.config;
+        if (cfg.idle_timeout.count()) {
+            auto* activity=nx_mesh_activity(out.binding->api);
+            if (!activity) return std::unexpected("Mesh plugin does not support on-demand operation");
+            auto required=activity->keep_active(out.binding->configuration);
+            if (required<0) return std::unexpected("invalid Mesh on-demand configuration");
+            out.keep_active=required || cfg.supplies_names || cfg.supplies_certificates || cfg.listen.port ||
+                cfg.tcp_options.binding.udp_bind_port.value_or(0);
+        }
         auto count=out.binding->mesh->profile_count(out.binding->configuration);
         if (!count || (!cfg.profile_ca_files.empty() && count!=1+cfg.profile_ca_files.size()))
             return std::unexpected("invalid endpoint TLS profile count");
@@ -204,9 +228,27 @@ export namespace cli::mesh_endpoint::prepare_detail {
             return std::unexpected("invalid endpoint identity or public key");
         keys->machine.clear();
         keys->node.clear();
+        if (auto* api=static_cast<nx_mesh_state_v1 const*>(nx_protocol_extension(
+                out.binding->api,NX_MESH_STATE_EXTENSION,NX_MESH_STATE_ABI))) {
+            if (api->size<sizeof(*api) || !api->restore)
+                return std::unexpected("invalid Mesh registration state ABI");
+            if (!cfg.ephemeral && !cfg.state_dir.empty()) {
+                auto name=std::string_view(out.binding->api->name);
+                if (name.empty() || !std::ranges::all_of(name,[](char c) {
+                    return (c>='a' && c<='z') || (c>='A' && c<='Z') ||
+                        (c>='0' && c<='9') || c=='-' || c=='_' || c=='.';
+                })) return std::unexpected("invalid Mesh registration state module name");
+                out.state=std::make_unique<mesh_state::Record>(cfg.state_dir,name);
+                if (!out.state->restore(*api,out.binding->configuration))
+                    return std::unexpected("cannot restore Mesh registration state");
+            } else if (api->restore(out.binding->configuration,{})) {
+                return std::unexpected("Mesh registration state requires a persistent identity");
+            }
+        }
         if (check) return out;
         out.identity_lock.emplace(std::move(*keys));
-        if (auto result=out.bind_socket(); !result) return std::unexpected(result.error());
+        if (!cfg.idle_timeout.count() || out.keep_active)
+            if (auto result=out.bind_socket(); !result) return std::unexpected(result.error());
         return out;
     }
 }

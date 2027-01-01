@@ -15,7 +15,7 @@ Nexus 定位为高性能通用代理平台，统一覆盖 `client` 与 `server` 
 | 工具链 | Clang（`llvm@23.1.6`，macOS/iOS 固定 `llvm@23.1.3`）+ Linux 宿主使用 `libc++`，预编译 Slint SDK 通过 C 接口隔离内部的 `libstdc++`，Windows 使用 MSVC 标准库 |
 | 构建系统 | `mcpp` 工作区，第三方依赖经 `3rdparty/mcpp-index` 与 `mcpp.lock` 离线锁定 |
 | 配置格式与解析 | KDL 2.0，由锁定的 [aevrynn/glaze-kdl](https://github.com/aevrynn/glaze-kdl) 提供解析与 BEVE 编码能力 |
-| 动态多态抽象 | [ngcpp/proxy](https://github.com/ngcpp/proxy)（`proxy.v4` facade）与热路径静态函数表（如 `UnifiedStreamSocket` `LowerOps`） |
+| 动态多态抽象 | [ngcpp/proxy](https://github.com/ngcpp/proxy)（`proxy.v5` facade）与热路径静态函数表（如 `UnifiedStreamSocket` `LowerOps`） |
 | 协程与异步 I/O | [cppalliance/corosio](https://github.com/cppalliance/corosio) 与 [cppalliance/capy](https://github.com/cppalliance/capy) |
 
 ## 影响

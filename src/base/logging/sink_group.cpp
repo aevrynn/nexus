@@ -1,6 +1,6 @@
 module logging.sink;
 import std;
-import proxy.v4;
+import proxy.v5;
 
 namespace logging {
     namespace {

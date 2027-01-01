@@ -10,7 +10,7 @@ extern "C" {
 #define NX_IP_EXTENSION "nexus.ip"
 #define NX_IP_PORT_ABI 1u
 #define NX_IP_HOST_ABI 1u
-#define NX_IP_UDP_ABI 1u
+#define NX_IP_UDP_ABI 2u
 #define NX_IP_IO_ABI 1u
 
 /* One complete IP packet, no platform-specific header. The IP version
@@ -128,30 +128,32 @@ typedef struct nx_ip_host_v1 {
     const uint8_t *client_cert_sha256; /* 32 bytes or NULL without a credential */
 } nx_ip_host_v1;
 
-/* Optional packet transport for plugins with multiple physical UDP peers.
-   The host resolves all destinations using the assigned bootstrap resolver,
-   binds/protects the sockets and supplies one address per destination. */
-typedef struct nx_ip_udp_v1 {
+/* The host resolves destinations and binds/protects outer sockets.
+   The initial peer snapshot (including failed resolutions) precedes I/O.
+   Later snapshots contain the same number of entries in configuration order.
+   Family zero denotes a temporarily unavailable peer. A plugin must keep
+   that peer's routes isolated from other peers. Views are synchronous. */
+typedef struct nx_ip_udp_v2 {
     uint32_t version, size;
     /* Borrowed immutable destinations live as long as configuration. */
     size_t (*destinations)(void *configuration, const nx_destination **out);
-    int (*connected)(void *worker, const nx_socket_address *peers, size_t count, uint64_t now_ns);
+    int (*peers_changed)(void *worker, const nx_socket_address *peers, size_t count, uint64_t now_ns);
     int (*receive)(void *worker, const nx_ip_datagram *packets, size_t count, uint64_t now_ns);
     /* output views and payloads stay pinned until complete for those indices.
        valid returns one if the indexed packet can still be transmitted.
        Complete in order, exactly once per packet, with NX_TASK_* status.
-       Return zero for success from connected, receive and complete. */
+       Return zero for success from peers_changed, receive and complete. */
     size_t (*output)(void *worker, const nx_ip_datagram **out);
     int (*valid)(void *worker, size_t index);
     int (*complete)(void *worker, size_t first, size_t count, int status, uint64_t now_ns);
     uint32_t receive_capacity; /* 1..65536 bytes for one outer datagram */
-} nx_ip_udp_v1;
+} nx_ip_udp_v2;
 
 /* prepare runs once without network I/O. A port with nexus.endpoint-control
    uses nexus.configure instead and leaves prepare and udp NULL.
    The descriptor's release owns
    the returned configuration. flags describes the requested NX_IP_* mode.
-   Begin I/O from the first poll or udp.connected, never from create.
+   Begin I/O from the first poll or udp.peers_changed, never from create.
    Stop closes admission before cancelling outstanding operations. All
    accepted tasks complete before destroy. A worker belongs to one port
    (a physical tunnel or one logical IP stream), never to a C++ executor
@@ -166,7 +168,7 @@ typedef struct nx_ip_port_v1 {
     int (*send_ip)(void *worker, uint64_t revision, const nx_ip_packet *packets,
                    size_t count, uint64_t now_ns);
     int (*poll)(void *worker, uint64_t now_ns, uint64_t unix_ns, uint64_t *next_ns);
-    const nx_ip_udp_v1 *udp;
+    const nx_ip_udp_v2 *udp;
 } nx_ip_port_v1;
 
 NX_SDK_INLINE int nx_ip_worker_valid(const nx_ip_port_v1 *p) {
@@ -176,9 +178,9 @@ NX_SDK_INLINE int nx_ip_worker_valid(const nx_ip_port_v1 *p) {
 
 NX_SDK_INLINE int nx_ip_port_valid(const nx_ip_port_v1 *p) {
     if (!nx_ip_worker_valid(p) || !p->prepare) return 0;
-    const nx_ip_udp_v1 *u = p->udp;
+    const nx_ip_udp_v2 *u = p->udp;
     return !u || (u->version == NX_IP_UDP_ABI && u->size >= sizeof(*u) &&
-        u->destinations && u->connected && u->receive && u->output && u->valid && u->complete &&
+        u->destinations && u->peers_changed && u->receive && u->output && u->valid && u->complete &&
         u->receive_capacity && u->receive_capacity <= 65536);
 }
 

@@ -195,7 +195,7 @@ export namespace cli::run_detail {
         return {};
     }
 
-    [[gnu::cold, clang::minsize]] auto configure_listener(relay::Server& server, config::Config const& config, config::InboundConfig const& entry,
+    [[gnu::cold]] auto configure_listener(relay::Server& server, config::Config const& config, config::InboundConfig const& entry,
         std::vector<DnsProtection> const& dns_transports, route_config::RouteFiles const& route_files,
         relay::plugin::Resources& listener_resources,
         functional::function_ref<void(std::unique_ptr<relay::ListenerKeys>)> stage_keys,

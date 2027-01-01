@@ -2,6 +2,7 @@ export module cli.mesh_outbound;
 import std;
 import cli.mesh_endpoint;
 import config;
+import control_api.types;
 import functional;
 import platform.ip_address;
 import relay;
@@ -9,6 +10,7 @@ import utility;
 
 export namespace cli::mesh_outbound {
     using SystemService = mesh_endpoint::SystemService;
+    using ActivityPin = mesh_endpoint::ActivityPin;
 
     struct ScopedDetourSlot {
         std::shared_ptr<mesh_endpoint::DetourRelaySlot> slot;
@@ -47,6 +49,16 @@ export namespace cli::mesh_outbound {
         bool is_default_resolver = false;
     };
 
+    struct DnsRouteAnswer { platform::IpAddress address; std::uint32_t ttl_seconds; };
+
+    struct DnsRouteObservation {
+        struct State;
+        std::shared_ptr<State const> state;
+        auto submit(std::span<DnsRouteAnswer const>) const -> std::uint64_t;
+        auto result(std::uint64_t ticket,std::span<DnsRouteAnswer const>) const -> int;
+        auto release(std::uint64_t ticket) const noexcept -> void;
+    };
+
     struct DnsQueryPlan {
         DnsAction action = DnsAction::not_ready;
         bool system_mode = false;
@@ -57,6 +69,7 @@ export namespace cli::mesh_outbound {
         std::vector<std::string> ptr_targets;
         std::vector<DnsForwardStep> forwards;
         std::uint32_t ttl_s = 600;
+        std::optional<DnsRouteObservation> observation;
     };
 
     struct DnsMetadata {
@@ -122,12 +135,16 @@ export namespace cli::mesh_outbound {
     struct EndpointStatus {
         bool registered = false;
         bool control_connected = false;
+        bool suspended = false;
         std::uint16_t home_derp = 0;
         bool needs_login = false;
+        std::optional<control_api::EndpointPaths> paths;
         std::string auth_url;
     };
     [[nodiscard]] auto endpoint_status(std::string_view endpoint_tag, std::string* default_url = nullptr) noexcept -> EndpointStatus;
     [[nodiscard]] auto endpoint_generation(std::string_view endpoint_tag) noexcept -> std::uint64_t;
+    [[nodiscard]] auto pin_activity(std::string tag) -> ActivityPin;
+    [[nodiscard]] auto pin_selected(config::Config const&) -> std::vector<ActivityPin>;
 
     class ScopedRegistryStaging {
         struct StagingState;

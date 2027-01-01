@@ -81,6 +81,7 @@ export namespace tailscale {
         std::uint8_t direct;
         /* Output path and per-prefix wire_route_* flags. */
         std::uint8_t path, *actions;
+        bool peer_relay=false;
     };
     struct RouteNetworkInput {
         const RoutePrefix *local, *underlay, *advertised;
@@ -188,7 +189,7 @@ export namespace tailscale {
         JsonText name, stable_id, expiry, disco, tags, certs, addresses, allowed, endpoints;
         std::int64_t id;
         std::uint16_t home;
-        std::uint8_t key[32], discovery[32], has_discovery, authorized, expired;
+        std::uint8_t key[32], discovery[32], has_discovery, authorized, expired, capability;
     };
     enum FieldError : int { wire_unknown=-15, wire_security=-16, wire_identity=-17, wire_json=-18, wire_limit=-19 };
     struct JsonCursor {

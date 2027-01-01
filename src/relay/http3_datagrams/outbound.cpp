@@ -2,7 +2,7 @@ module;
 #include "../../../include/nexus/protocol_quic_tunnel.h"
 module relay;
 import std;
-import proxy.v4;
+import proxy.v5;
 import config;
 import relay.http3_datagrams.client;
 import platform.ip_address;

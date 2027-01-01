@@ -10,19 +10,19 @@ Nexus 使用 `mcpp`（`>= 2026.12.31.1`）多包工作区统一组织全部 C++2
 
 ### 优化档位
 
-[根清单](../../mcpp.toml)为核心子包和 `3rdparty/mcpp-corosio` 统一选择优化档位。Linux glibc 与 Android 的转发程序、官方协议模块及随包编译的 C/C++ 依赖采用单阶段 `-O3`、Full LTO 和 `NDEBUG`。发行配置对导入、工作区、指定管理命令、配置解析和出站装配使用 `-Oz`。Windows 和启用发布的 macOS 转发程序使用两阶段 PGO。Windows 在训练阶段构建协议动态库，最终阶段重建宿主并复用同一批模块。直接执行 `mcpp build --profile release` 不会启动训练。[共用构建步骤](../../scripts/build-nxd-release.sh)
+[根清单](../../mcpp.toml)为核心子包统一选择优化档位。发行内核和官方插件使用 `-O3`、Full LTO 和 `NDEBUG`，配置、管理和导入代码也使用同一优化等级。Windows 和启用发布的 macOS 转发程序使用两阶段 PGO，直接执行 `mcpp build --profile release` 采用未训练的发行构建。内核默认隐藏 C++ 符号并关闭 RTTI。Corosio 通过调度器类型标记配置各后端，和 Capy 使用一致的编译选项。插件的 C 入口显式导出。[共用构建步骤](../../scripts/build-nxd-release.sh)
 
 | 档位 | 编译与链接 | 用途 |
 | --- | --- | --- |
 | `release` | `-O3`、Full LTO、去除调试符号 | Linux glibc 与 Android 转发内核，CI 和发布均单阶段构建 |
-| `release` | `-Oz`、Full LTO、去除调试符号 | 根工作区、桌面与其他平台入口 |
-| `pgo-gen` | `-Oz`、关闭 LTO、保留符号 | 采样用的中间构建 |
+| `release` | `-O3`、Full LTO、去除调试符号 | 根工作区与发行内核入口 |
+| `pgo-gen` | `-O3`、关闭 LTO、保留符号 | 采样用的中间构建 |
 | `dev` | `-O0`、开启调试信息 | 根工作区开发。`bmi_cutoff = "ignore-locations"` 可避免仅源码位置变化引起的下游重编 |
 | `ci` | `-O0` | 根工作区保留行号。`darwin-arm64` 和 `windows-x64` 入口关闭调试信息 |
 | `asan` | `-O1`、ASan、UBSan | 检查内存错误和未定义行为 |
 | `fuzz`、`fuzz-ci` | libFuzzer、ASan、UBSan | 前者使用 `-O1` 和完整调试信息，后者使用 `-O0` 和行号 |
 
-`pgo-gen` 显式设置 `ndebug = true` 与 `trim_paths = true`，与 `release` 的默认值一致。两阶段的内核和随包编译的 C/C++ 依赖都使用 `-Oz` 和 `NDEBUG`。开发和测试档保留断言。
+`pgo-gen` 显式设置 `ndebug = true` 与 `trim_paths = true`，与 `release` 的默认值一致。两阶段的内核和随包编译的 C/C++ 依赖都使用 `-O3` 和 `NDEBUG`。开发和测试档保留断言。
 
 PGO 插件按包传入编译参数。通过 `embed = true` 将第三方源码交给使用该插件的包编译，保留依赖的专用宏和编译参数。多个模块使用的依赖只编译一次。`policy` 为 SRS 和 TLS 证书压缩提供 zlib，`platform` 为缓冲环和 Corosio 提供 liburing。纯头文件库跳过索引中的占位源。汇编、标准库模块预编译和工具链提供的预编译库不参与源码插桩。
 
@@ -47,7 +47,7 @@ Windows 用 Clang 前端采集分支执行次数（`-fprofile-instr-generate` / 
 
 仅验证 Linux x86-64 发布构建时，可运行 `gh workflow run release.yml --ref main -f linux_only=true`。此模式生成 `nxd`、配套协议模块与 Arch 服务包，跳过其他平台、桌面打包及发布操作。需要双后端基准报告时追加 `-f linux_benchmarks=true`。完整发布仍生成基准报告。从 `release-assets-linux-arch` 下载 `.pkg.tar.zst`。工作流会安装服务包，将 `nxd` 和模块与本次构建输出逐字节比对。
 
-Windows 发布任务在上传前解压两个 ZIP，[核对两份 `nxd.exe` 和 18 个协议 DLL](../../tests/windows_protocol_modules.py) 的内容、加载状态、缺库和错库报错。桌面测试通过 Windows UI Automation 确认 `Ctrl+2` 打开出站、`Ctrl+1` 返回首页。窗口最小化和关闭到托盘后，分别再次启动程序，确认原进程恢复窗口并重新测试快捷键，最后用 `Ctrl+Q` 退出。
+Windows 发布任务在上传前解压两个 ZIP，[核对两份 `nxd.exe` 和 19 个协议 DLL](../../tests/windows_protocol_modules.py) 的内容、加载状态、缺库和错库报错。桌面测试通过 Windows UI Automation 确认 `Ctrl+2` 打开出站、`Ctrl+1` 返回首页。窗口最小化和关闭到托盘后，分别再次启动程序，确认原进程恢复窗口并重新测试快捷键，最后用 `Ctrl+Q` 退出。
 
 要复测已成功构建的 Windows 包，把 `RUN_ID` 换成发布工作流的运行编号。该命令读取保留期内的 `release-assets-windows`，只运行 Windows 测试，不重新构建或更新发布草稿。
 
@@ -81,7 +81,7 @@ Nexus 通过原生 `build.mcpp` 插件注入 PGO 标志、生成 GUI 源码和�
 | `profile-embedded` | 供自行裁剪的嵌入构建选用的基础代理能力 |
 | `profile-sidecar` | 在基础代理上增加 HTTP/3、扩展传输和控制面 |
 | `profile-forwarding` | 各发行平台共用的入站、出站、端点和服务 |
-| `profile-distribution` | 共用转发配置加管理命令，以及配置和管理代码的体积优化 |
+| `profile-distribution` | 共用转发配置和管理命令 |
 | `management` | 启用订阅清单、转换与诊断相关依赖。根工作区默认启用它、`dns-fakeip` 和 `io-uring`，开发时可使用组合命令行 `nxd` |
 | `runtime-only` | 只注册启动、检查和版本命令，并从源文件列表排除管理命令。协议支持由所选 profile 决定 |
 | `protocol-modules` | 让宿主按需加载随包的协议动态库。Linux、Windows 和 Android 的发行构建启用该特性，构建脚本另行生成各平台的模块 |
@@ -100,7 +100,7 @@ Nexus 通过原生 `build.mcpp` 插件注入 PGO 标志、生成 GUI 源码和�
 
 | 普通 Release 构建命令 | 输出 | 用途 |
 | --- | --- | --- |
-| `bash scripts/build-linux-glibc.sh` | `nxd` 和 18 个 `nxd-*.so` | 全协议服务与管理命令 |
+| `bash scripts/build-linux-glibc.sh` | `nxd` 和 19 个 `nxd-*.so` | 全协议服务与管理命令 |
 
 CI 和发布工作流构建同一个 `nxd`，桌面包与服务包复用对应产物与协议模块。手动触发发布工作流时，`linux_only` 只构建 Linux 产物及独立 Arch 包，`linux_benchmarks` 可额外生成基准报告。
 
@@ -125,9 +125,9 @@ bash scripts/build-linux-glibc.sh --features io-uring
 
 | 平台 | 宿主 | 程序旁的模块 | 动态库工具链与优化 |
 | --- | --- | --- | --- |
-| Linux | `nxd` | 18 个 `nxd-*.so` | LLVM 23.1.6，静态 libc++、libc++abi 和 libunwind，`-O3`、Full LTO |
-| Windows | `nxd.exe` | 18 个 `nxd-*.dll` | LLVM 23.1.6，MSVC 的 `std.ixx` 和静态运行库，`-Oz`、Full LTO |
-| Android ARM64 | APK 中的 `libnxd.so` | 18 个 `libnxd-*.so` | NDK 30 的 `clang++` 和静态 libc++，API 29，`-O3`、Full LTO |
+| Linux | `nxd` | 19 个 `nxd-*.so` | LLVM 23.1.6，静态 libc++、libc++abi 和 libunwind，`-O3`、Full LTO |
+| Windows | `nxd.exe` | 19 个 `nxd-*.dll` | LLVM 23.1.6，MSVC 的 `std.ixx` 和静态运行库，`-O3`、Full LTO |
+| Android ARM64 | APK 中的 `libnxd.so` | 19 个 `libnxd-*.so` | NDK 30 的 `clang++` 和静态 libc++，API 29，`-O3`、Full LTO |
 
 仅运行 `mcpp build` 不会生成动态库。制作分发包时使用下列平台脚本，把模块和程序一并交给打包工具。可用 `python3 scripts/build-protocol-modules.py --platform linux --list` 查看文件清单，平台可换成 `windows` 或 `android`。
 
@@ -142,7 +142,7 @@ python3 scripts/build-protocol-modules.py --platform linux --clang "$LLVM/bin/cl
 
 `--module` 可重复使用，省略时构建指定平台的全部模块。`--manifest` 可指定另一份源码清单，默认先找源码根下的 `plugins.list`，再找仓库中的 `plugins/plugins.list`。`--std-module` 可指定同一工具链的标准库模块源码。Windows 在 VS x64 开发者命令行下运行。并行任务数可通过 `MCPP_JOBS` 设置。
 
-DERP 和 Tailscale 共同使用 SDK 源码 `plugin.sdk.box`、`plugin.sdk.stun`。SSH、DERP、SSMAPI、OpenConnect 和 OpenVPN 共用 `plugin.sdk.bytes`。SSH 通过宿主密钥表使用签名和加密服务。Snell 和 Tailscale 分别声明 `argon2` 和 `beman-inplace-vector`。平台脚本沿用 mcpp 已按锁文件解析的依赖源码。独立编译时可用 `--dependency 名称=源码根目录` 分别传入，路径下应直接包含 `include/`。[工具链脚本](../../scripts/protocol_toolchain.py)按[本地索引](../../3rdparty/mcpp-index/pkgs/)中的源码清单、宏和平台选项为 Snell 编译私有的 Argon2 静态库。
+DERP、Tailscale 和 NetBird 复用 SDK 中的 `plugin.sdk.box` 或 `plugin.sdk.stun`。SSH、DERP、SSMAPI、OpenConnect 和 OpenVPN 共用 `plugin.sdk.bytes`。SSH 通过宿主密钥表使用签名和加密服务。Snell 和 Tailscale 分别声明 `argon2` 和 `beman-inplace-vector`。平台脚本沿用 mcpp 已按锁文件解析的依赖源码。独立编译时可用 `--dependency 名称=源码根目录` 分别传入，路径下应直接包含 `include/`。[工具链脚本](../../scripts/protocol_toolchain.py)按[本地索引](../../3rdparty/mcpp-index/pkgs/)中的源码清单、宏和平台选项为 Snell 编译私有的 Argon2 静态库。
 
 核对体积时分别记录宿主、必装基础库、单协议的传递依赖和全部模块。安装位置见[随包协议模块](../../packaging/README.md#随包协议模块)，验收进度见[迁移计划](../planning/plugin-roadmap.md)。
 
@@ -150,11 +150,11 @@ DERP 和 Tailscale 共同使用 SDK 源码 `plugin.sdk.box`、`plugin.sdk.stun`�
 
 - [mcpp/linux-glibc](../../mcpp/linux-glibc/mcpp.toml) 在 Ubuntu 24.04 上构建，发行包动态链接 glibc 2.39 或更新版本。`full` 在 `profile-distribution` 上启用 Linux 系统能力和 `mesh-system-tun`。构建脚本启用 `protocol-modules`。默认使用 epoll，传入 `--features io-uring` 可同时启用 io_uring。CI 和发布工作流都启用两种后端。
 - [mcpp/android-client](../../mcpp/android-client/mcpp.toml) 构建 `libnexus_workspace.so`。Android 目标使用 NDK `30.0.16248370` 和 API 29，Linux x86_64 主机目标供 JVM 单测加载。Gradle 通过 [build-android-workspace.sh](../../scripts/build-android-workspace.sh) 分别构建两种产物。
-- [mcpp/android-arm64](../../mcpp/android-arm64/mcpp.toml) 使用 `profile-distribution`、`android-sidecar` 和 `protocol-modules`。Tailscale 走用户态路径，VPN 模式使用 `VpnService` 的 TUN。构建脚本默认输出 Bionic PIE `dist-android-core/nxd-arm64` 及同目录的 18 个模块。Gradle 将程序命名为 `libnxd.so`，连同模块生成 `assets/nxd.sha256`。[构建脚本](../../scripts/build-android-core.sh)
+- [mcpp/android-arm64](../../mcpp/android-arm64/mcpp.toml) 使用 `profile-distribution`、`android-sidecar` 和 `protocol-modules`。Tailscale 和 NetBird 走用户态路径，VPN 模式使用 `VpnService` 的 TUN。构建脚本默认输出 Bionic PIE `dist-android-core/nxd-arm64` 及同目录的 19 个模块。Gradle 将程序命名为 `libnxd.so`，连同模块生成 `assets/nxd.sha256`。[构建脚本](../../scripts/build-android-core.sh)
 - [mcpp/apple-client](../../mcpp/apple-client/mcpp.toml) 构建独立的 `libnexus_workspace.dylib`。发布时通过 [build-macos-workspace.sh](../../scripts/build-macos-workspace.sh) 生成，交给 [macOS 打包脚本](../../scripts/package-macos-release.sh) 的 `--workspace-lib` 参数。
 - [mcpp/ios-arm64](../../mcpp/ios-arm64/mcpp.toml) 使用 `profile-distribution`，生成供 XCFramework 使用的 `nexus-core-ios`。Network Extension 通过公开的数据包桥读写 TUN，系统接管地址和路由。Swift 的 NWPathMonitor 通知宿主刷新接口快照，桌面服务管理和系统代理修改在 iOS 返回不支持。
 - `mcpp/darwin-arm64`：macOS `aarch64-macos` 核心库与独立命令行 `nxd`
-- [mcpp/windows-x64](../../mcpp/windows-x64/mcpp.toml) 使用 `profile-distribution` 和 `protocol-modules`。[Windows 脚本](../../scripts/build-core-pgo.ps1)部署 `nxd.exe` 和同目录的 18 个 DLL。
+- [mcpp/windows-x64](../../mcpp/windows-x64/mcpp.toml) 使用 `profile-distribution` 和 `protocol-modules`。[Windows 脚本](../../scripts/build-core-pgo.ps1)部署 `nxd.exe` 和同目录的 19 个 DLL。
 - `mcpp/host-consumer`：独立外部消费者嵌入校验入口（验证 `relay.host` 与 `TunHost`）
 
 ## 4. 常用构建、打包与测试命令
@@ -167,7 +167,7 @@ Android CI 和发布任务通过 `.github/actions/setup-android` 使用 Azul Zul
 
 | 任务 | 推送与拉取请求 | 每周计划与手动运行 |
 | --- | --- | --- |
-| Windows 侧车内核 | `ci`，不优化且不生成调试信息 | `pgo-gen`，按体积优化 |
+| Windows 侧车内核 | `ci`，不优化且不生成调试信息 | `pgo-gen`，使用 `-O3` 采集 PGO |
 | Linux 插桩构建 | `fuzz-ci`，不优化，保留行号 | `fuzz`，一级优化，完整调试信息 |
 | Linux glibc 内核、桌面 GUI 和安装包 | `release` | `release` |
 
@@ -218,7 +218,7 @@ mcpp --offline --locked test -p tun-tests --target x86_64-linux-gnu --strict
 
 第三方源码描述符、归档 SHA-256 与补丁均集中维护于 `3rdparty/mcpp-index/`、`3rdparty/patches/` 与 `mcpp.lock`，跨平台源码配方通过 `xpm` 继承（`macosx = { ref = "linux" }`、`windows = { ref = "linux" }`）消除重复 URL/SHA-256 声明，并由 `mcpp --locked`、`mcpp xpkg parse --all-os` 与 `tests/mcpp_sidecar_isolation.py` 强制校验：
 
-- **BoringSSL `libcrypto`**、**`nghttp2`**、**`ngtcp2`**、**`nghttp3`**、**`BLAKE3`**、**`argon2`**、**`beman-inplace-vector`**、**`zlib`**、**`brotli`**、**`zstd`**、**`liburing`**、**`glaze-kdl`**、**`ngcpp/proxy`**、**`capy`**、**`corosio`** 以及桌面端 **`slint-cpp-sdk`**（`1.19.1` 预构建 SDK）全部经自有 `3rdparty/mcpp-index` 无前缀配方离线构建。仅 BoringSSL、ngtcp2 与 proxy 各保留一份精确补丁，复验要求见[上游问题与补丁边界](../development/upstream-issues.md)。
+- **BoringSSL `libcrypto`**、**`nghttp2`**、**`ngtcp2`**、**`nghttp3`**、**`BLAKE3`**、**`argon2`**、**`beman-inplace-vector`**、**`zlib`**、**`brotli`**、**`zstd`**、**`liburing`**、**`glaze-kdl`**、**`ngcpp/proxy`**、**`capy`**、**`corosio`** 以及桌面端 **`slint-cpp-sdk`**（`1.19.1` 预构建 SDK）全部经自有 `3rdparty/mcpp-index` 无前缀配方离线构建。BoringSSL、ngtcp2、Proxy 与 Corosio 各保留一份精确补丁，复验要求见[上游问题与补丁边界](../development/upstream-issues.md)。
 - 第三方接口统一经 `3rdparty/modules/` 封装为无前缀命名模块导出，见[第三方模块封装](third-party-modules.md)。
 
 ## 6. 精简根清单与工作区成员隔离

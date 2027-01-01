@@ -54,8 +54,8 @@ auto buffer_size(Sized auto const& value) -> std::size_t {
 | --- | --- | --- |
 | 调用对象类型可在编译期确定 | concept 约束的模板参数或直接保存具体类型 | 避免无必要的类型擦除 |
 | 同步借用可调用对象，无需取得所有权 | `functional::function_ref<Signature>` | 不延长目标寿命，严禁借用短命对象留待异步调用 |
-| 拥有回调，允许仅移动 | `functional::move_only_function<Signature>`（32B SBO，基于 `proxy.v4`） | 适合持有唯一资源或异步任务回调 |
-| 确实需要复制拥有的回调 | `functional::copyable_function<Signature>`（32B SBO，基于 `proxy.v4`） | 目标应满足复制要求，明确复制的业务含义 |
+| 拥有回调，允许仅移动 | `functional::move_only_function<Signature>`（32B SBO，基于 `proxy.v5`） | 适合持有唯一资源或异步任务回调 |
+| 确实需要复制拥有的回调 | `functional::copyable_function<Signature>`（32B SBO，基于 `proxy.v5`） | 目标应满足复制要求，明确复制的业务含义 |
 
 需要多种操作组成的动态能力接口时使用 `ngcpp/proxy`；单个函数签名的回调按上表选择。`std::function` 仅在既有外部接口约束下使用。
 

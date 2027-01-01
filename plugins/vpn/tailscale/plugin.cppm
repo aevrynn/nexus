@@ -16,6 +16,7 @@ import plugin.tailscale.paths;
 import plugin.tailscale.services;
 
 namespace tailscale {
+    inline constexpr nx_option_text dial_roles[]{{"control",7},{"relay",5}};
     class Worker {
         struct Reservation {
             Config& owner;
@@ -52,7 +53,7 @@ namespace tailscale {
         std::uint64_t generation;
         Worker(Config& config,nx_ip_host_v1 const& host,nx_mesh_host_v1 const& mesh,std::uint64_t gen)
             : reservation_{config},config_(config),control_{host,mesh,control_slot},
-              device_(config.services,host,mesh,gen,config.device,config.identity->device.view()),
+              device_(config.services,host,mesh,gen,config.device,config.identity->device.view(),&config.paths),
               paths_(config,device_,host,mesh),generation(gen) {}
         ~Worker() { stop(); }
         Worker(Worker const&)=delete;
@@ -68,13 +69,18 @@ namespace tailscale {
             if (slot>=channel_count || stopped_ || failed_) return -1;
             ParseScope parse(config_.services.keys);
             plan={.deadline_ns=never};
-            if (slot!=control_slot) return paths_.plan(slot,now,plan);
+            if (slot!=control_slot) {
+                auto result=paths_.plan(slot,now,plan);
+                if (result>0 && slot==relay_slot) plan.dial_role=dial_roles[1];
+                return result;
+            }
             if (now<retry_at_) { plan.deadline_ns=retry_at_; return 0; }
             closing_=false;
             control_.start(discovered_ ? control_.deadline : now+10*second);
             plan={.generation=control_.generation,.deadline_ns=control_.deadline,
                   .flags=config_.url.use_tls ? NX_MESH_TLS : NX_MESH_STREAM,
-                  .host=text(config_.host),.server_name=text(config_.server_name),.port=config_.port,.output_capacity=4096};
+                  .host=text(config_.host),.server_name=text(config_.server_name),.port=config_.port,
+                  .output_capacity=4096,.dial_role=dial_roles[0]};
             if (auto ip=address(config_.host,config_.port)) plan.first=to_socket(*ip);
             return 1;
         }
@@ -193,8 +199,8 @@ namespace tailscale {
                 return get(p).poll(now,epoch,*next);
             },
         };
-        static constexpr nx_mesh_v1 mesh{
-            .version=NX_MESH_PORT_ABI,.size=sizeof(nx_mesh_v1),
+        static constexpr nx_mesh_v2 mesh{
+            .version=NX_MESH_PORT_ABI,.size=sizeof(nx_mesh_v2),
             .identify=management::identify,
             .profile_count=[](void* cfg){return 1+management::owner(cfg).relays.size();},
             .server_name=management::server_name,.channel_count=channel_count,
@@ -205,7 +211,23 @@ namespace tailscale {
             .known_key=management::known_key,.cert_get=management::cert_get,.cert_store=management::cert_store,
             .set_txt=management::set_txt,
         };
-        static constexpr nx_extension extensions[]={{NX_IP_EXTENSION,&port},{NX_MESH_EXTENSION,&mesh}};
+        static constexpr nx_mesh_activity_v1 activity{
+            .version=NX_MESH_ACTIVITY_ABI,.size=sizeof(nx_mesh_activity_v1),
+            .keep_active=[](void const* cfg) noexcept -> int {
+                return !static_cast<Config const*>(cfg)->device.advertised.empty();
+            },
+        };
+        static constexpr nx_mesh_paths_v1 paths{
+            .version=NX_MESH_PATHS_ABI,.size=sizeof(nx_mesh_paths_v1),
+            .snapshot=[](void const* cfg,nx_mesh_path_counts* out) noexcept {
+                *out=static_cast<Config const*>(cfg)->paths.report();
+            },
+        };
+        static constexpr nx_mesh_dial_roles_v1 roles{
+            NX_MESH_DIAL_ROLES_ABI,sizeof(nx_mesh_dial_roles_v1),dial_roles,std::size(dial_roles)};
+        static constexpr nx_extension extensions[]{
+            {NX_IP_EXTENSION,&port},{NX_MESH_EXTENSION,&mesh},{NX_MESH_ACTIVITY_EXTENSION,&activity},
+            {NX_MESH_PATHS_EXTENSION,&paths},{NX_MESH_DIAL_ROLES_EXTENSION,&roles}};
         static constexpr nx_requirement dependencies[]={{"wireguard",NX_ENDPOINT}};
         static constexpr nx_protocol_v4 api{
             .version=NX_PROTOCOL_ABI,.size=sizeof(nx_protocol_v4),.capabilities=NX_ENDPOINT,

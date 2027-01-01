@@ -70,7 +70,7 @@ namespace config {
 
     // Parse owned configuration values. The transport compiles and validates
     // the complete HTTP wire profile before any listener is opened.
-    [[gnu::cold, clang::minsize]] auto parse_httpupgrade_transport(glaze::KdlNode const& node) -> std::expected<HttpUpgradeTransport,std::string> {
+    [[gnu::cold]] auto parse_httpupgrade_transport(glaze::KdlNode const& node) -> std::expected<HttpUpgradeTransport,std::string> {
         auto text=[](auto const& value) -> std::string const* {
             return value.tag ? nullptr : std::get_if<std::string>(&value.data);
         };

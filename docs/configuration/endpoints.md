@@ -10,12 +10,12 @@
 
 ### 1.1 核心约定
 - **双书写形式**：支持简写 `<type> "<tag>" { ... }` 与规范写法 `endpoint "<tag>" type="<type>" { ... }`，均支持 `display-name`（属性或子节点）及 `server`/`listen` `"host:port"` 简写。
-- **7 类随包端点**：`wireguard`、`tailscale`、`openvpn-client`、`openvpn-server`、`openconnect`、`masque-client`、`masque-server`（无独立 `warp`、`tun` 或 `derp` 端点类型：WARP 是 `wireguard` 启用 `warp #true`/`reserved`；TUN 属于 `inbounds`；独立 DERP 中继通过[具名服务](services.md#18-derp-与-stun-中继服务)配置）。
+- **8 类随包端点**：`wireguard`、`tailscale`、`netbird`、`openvpn-client`、`openvpn-server`、`openconnect`、`masque-client`、`masque-server`。WARP 使用 `wireguard`，TUN 入站在 `inbounds` 配置，独立 DERP 中继通过[具名服务](services.md#18-derp-与-stun-中继服务)配置。
 - **可路由性**：
   - **可路由端点**（与 `outbounds` 共享唯一 `<tag>` 命名空间，可用于 `routing`、`detour` 与策略组）：`wireguard`、`openvpn-client`、`openconnect`、`masque-client`，以及 **`system #false` 的 Mesh 端点（含 `tailscale`）**。
   - **不可路由端点**：`openvpn-server`、`masque-server`，以及 **`system #true` 的 Mesh 端点（含 `tailscale`）**（`NamedEndpoint::is_routable()` 返回 `#false`）。
 - 用户态 L3 栈默认使用 `system #false`。启用 `system #true` 需要相应的协议角色和[平台 TUN 支持](../architecture/endpoint-system-tun.md)。所有 `tun` 入站与系统态端点的 `interface-name` 必须全局唯一。
-- Linux 全协议发行包包含这 7 种端点。标准 macOS 和 Windows 构建启用 WireGuard 与 MASQUE 客户端。Android ARM64 包另含 OpenVPN、OpenConnect 和用户态 Tailscale，设备接管由 Android VPN 宿主负责。具体角色以 [`GET /v1/capabilities`](../reference/control-api.md#get-v1capabilities) 和[平台清单](../../packaging/protocol-modules.list)为准。
+- 发行包共用端点角色。系统 TUN 由平台能力决定，Android VPN 使用 VpnService 提供的 TUN 和套接字保护。实际可用角色见 [`GET /v1/capabilities`](../reference/control-api.md#get-v1capabilities) 和[平台清单](../../packaging/protocol-modules.list)。
 - **独立运行**：声明至少 1 个 `endpoints` 时可省略 `inbounds`（仍须保留 `outbounds { direct; }` 与 `routing { final ...; }`）。配置含任意 Mesh 端点时 `workers <= 16`，包括 `tailscale`。
 
 ### 1.2 L3 端点选项
@@ -23,9 +23,9 @@
 | KDL 键 | 类型 / 范围 | 默认值 | 说明与约束 |
 | --- | --- | --- | --- |
 | `system` | `#bool` | `#false` | `#false` 为用户态 L3 栈；`#true` 接管 OS TUN 网卡。 |
-| `interface-name` | `1..15` 字节 `[A-Za-z0-9._-]` | `system #true` 自动赋予：`wg0`/`ts0`/`ovpn0`/`ovpns0`/`oc0`/`masque0`/`masques0` | 同配置全局唯一。 |
+| `interface-name` | `1..15` 字节 `[A-Za-z0-9._-]` | `system #true` 自动赋予：`wg0`/`ts0`/`nb0`/`ovpn0`/`ovpns0`/`oc0`/`masque0`/`masques0` | 同配置全局唯一。 |
 | `mtu` | 整数（WG `68..1500`；TS/MASQUE `1280..1500`；OVPN/OC `576..1500`） | WG `1420`；TS/MASQUE `1280`；OVPN/OC `1400` | 接口 MTU。 |
-| `on-demand` | `#bool` | `#false` | 仅 `wireguard` 和用户态 `masque-client` 支持。WireGuard 禁止与 `detour` 同用。 |
+| `on-demand` | `#bool` | `#false` | `wireguard`、用户态 `masque-client` 及声明该能力的用户态 Mesh 端点支持。WireGuard 禁止与 `detour` 同用。 |
 | `idle-timeout-s` | `10..86400` | `120` | 空闲休眠秒数。须启用 `on-demand #true`。 |
 
 ### 1.3 共享客户端拨号与 VPN TLS 块
@@ -34,7 +34,7 @@
 
 ---
 
-## 2. 7 类 Endpoint 逐字段详表
+## 2. 端点选项
 
 ### 2.1 `wireguard`（含 Cloudflare WARP）
 
@@ -67,7 +67,25 @@ Linux 发行包支持用户态和系统态，保留 `type="tailscale"` 和系统
 | `hostname` / `ephemeral` | `1..63` B / `#bool` | `""` / `#false` | 节点名与临时节点标志。 |
 | `accept-routes` / `advertise-routes` | `#bool` / CIDR 列表（允许 `/0`） | `#false` / 空 | 接收/广播子网路由。 |
 | `exit-node` / `exit-node-allow-lan-access` | 节点名或 IP / `#bool` | `""` / `#true` | 出口节点与局域网直连放行。 |
-| `discover-paths` / `stun-server` | `#bool` / `"<str>"` 或 `host= port=` | `#false` / 空 | 直连路径探测与 STUN。 |
+| `discover-paths` / `stun-server` | `#bool` / `"<str>"` 或 `host= port=` | `#false` / 空 | 启用直连与 Peer Relay 路径探测，可指定 STUN 服务。 |
+
+用户态 Tailscale 支持 `on-demand #true`。活动连接结束后从最后一个流释放时开始计时。端点用于 Mesh DNS 或证书提供、固定 UDP 监听端口或发布路由时保持在线。配置了非直连 detour 时通过 DERP 转发。
+
+可通过 `channel-detour "control" outbound="节点标签"` 和 `channel-detour "relay" outbound="节点标签"` 分别选择控制或 DERP 的拨号出站。未配置的角色沿用端点的默认 detour。仅覆盖流通道时，直连 UDP 仍采用宿主底层。
+
+### `netbird`
+
+NetBird 使用同一套 Mesh 主机接口。配置 `auth-key-file` 可使用 setup key 注册。支持 OAuth 设备授权的控制服务会提供登录 URL，可通过控制 API 查看。建议为长期使用的端点配置绝对路径 `state-dir`，以保留设备身份。Android 工作区会为设备分配本地身份目录。
+
+| KDL 键 | 默认值 | 说明 |
+| --- | --- | --- |
+| `control-url` | `https://api.netbird.io` | HTTPS 管理服务地址，可附端口。 |
+| `state-dir`、`auth-key-file`、`ca-file` | 省略 | 设备身份目录、setup key 文件和信任库路径。 |
+| `hostname`、`listen-port` | 端点标签、`0` | 节点名和 WireGuard UDP 端口。 |
+| `accept-routes`、`exit-node` | `#true`、省略 | 接收分配的路由，出口按节点名或 WireGuard 公钥选取。 |
+| `channel-detour` | 沿用端点 detour | 角色为 `management`、`signal`、`relay`。流式中继 detour 使用 WebSocket。 |
+
+在 DNS 配置中用 `type="mesh" endpoint="端点标签"` 使用下发的本地记录、分流解析和动态域名路由。用户态端点可启用 `on-demand #true`。
 
 ### 2.3 `openvpn-client`
 

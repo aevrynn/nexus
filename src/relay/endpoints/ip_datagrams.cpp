@@ -4,7 +4,7 @@ module relay;
 import std;
 import capy;
 import corosio;
-import proxy.v4;
+import proxy.v5;
 import net.datagram_driver;
 import net.packet_stream_socket;
 import net.udp_socket;
@@ -66,6 +66,10 @@ namespace relay::endpoints {
                 ec == std::errc::connection_refused || ec == std::errc::network_unreachable ||
                 ec == std::errc::host_unreachable || ec == std::errc::no_buffer_space;
         }
+        auto family_failed(std::error_code ec) noexcept -> bool {
+            return ec==std::errc::address_family_not_supported || ec==std::errc::network_down ||
+                ec==std::errc::bad_file_descriptor || ec==std::errc::not_a_socket;
+        }
 
         auto batch_fd(auto& socket) noexcept -> int {
             if constexpr (requires { { socket.native_handle() } -> std::same_as<int>; })
@@ -75,7 +79,7 @@ namespace relay::endpoints {
 
         // Consume a ready prefix synchronously. The thread-local receive lease
         // is always released before the next socket wait or executor yield.
-        auto drain_ready(int fd, nx_ip_udp_v1 const& udp, void* worker) -> bool {
+        auto drain_ready(int fd, nx_ip_udp_v2 const& udp, void* worker) -> std::expected<bool,std::error_code> {
             auto size = static_cast<std::size_t>(udp.receive_capacity);
             auto slab = wire::recv_batch_slab(platform::kUdpBatchMax * size);
             if (!slab) return true;
@@ -85,7 +89,10 @@ namespace relay::endpoints {
                 slots[i].capacity = size;
             }
             auto received = platform::recv_udp_batch(fd, slots);
-            if (!received) return transient(received.error());
+            if (!received) {
+                if (transient(received.error())) return true;
+                return std::unexpected(received.error());
+            }
             std::array<nx_ip_datagram, platform::kUdpBatchMax> batch;
             std::size_t count = 0;
             for (auto const& slot : std::span(slots).first(*received)) {
@@ -98,7 +105,7 @@ namespace relay::endpoints {
 
         // Once GRO is enabled, every read must consume the control message.
         // Finish all segments of this datagram before relinquishing the slab.
-        auto drain_gro(int fd, nx_ip_udp_v1 const& udp, void* worker) -> std::expected<std::size_t, std::error_code> {
+        auto drain_gro(int fd, nx_ip_udp_v2 const& udp, void* worker) -> std::expected<std::size_t, std::error_code> {
             auto slab = wire::recv_batch_slab(platform::kUdpGroBufferSize);
             if (!slab) return std::unexpected(std::make_error_code(std::errc::not_enough_memory));
             std::array<nx_ip_datagram, platform::kUdpBatchMax> batch;
@@ -139,7 +146,7 @@ namespace relay::endpoints {
                  (family == 6 && item.length <= 65527));
         }
 
-        auto send_ready(int fd, nx_ip_udp_v1 const& udp, void* worker, Batch items, std::size_t first)
+        auto send_ready(int fd, nx_ip_udp_v2 const& udp, void* worker, Batch items, std::size_t first)
             -> std::expected<std::size_t, std::error_code> {
             auto const& head = items.front();
             if (items.size() == 1 || items[1].peer.ip.family != head.peer.ip.family)
@@ -161,65 +168,142 @@ namespace relay::endpoints {
         }
     }
 
+    auto IpDatagrams::resolve(this IpDatagrams& self, Session& session, DnsSlot& dns, Clock::time_point deadline,
+                              std::optional<std::size_t> bootstrap, nx_destination const& d)
+        -> capy::task<std::optional<std::vector<io::endpoint>>> {
+        if (self.stopped() || Clock::now() >= deadline) co_return std::nullopt;
+        if (!d.family) {
+            std::string host(reinterpret_cast<char const*>(d.host), d.length);
+            if (host.contains('\0')) co_return std::nullopt;
+            if (bootstrap)
+                co_return co_await resolve_bootstrap_owned(session, self.context_, dns, *bootstrap, std::move(host), d.port, deadline);
+            co_return co_await resolve_local_owned(session, self.context_, dns, std::move(host), d.port, deadline);
+        }
+        nx_socket_address ip{.ip = {.family = d.family}, .port = d.port};
+        std::copy_n(d.host, d.length, ip.ip.bytes);
+        auto peer = target(ip);
+        if (!valid_bootstrap_endpoint(session, peer)) co_return std::nullopt;
+        co_return std::vector{peer};
+    }
+
+    auto IpDatagrams::select(this IpDatagrams& self, Session& session, DnsSlot& dns, Clock::time_point deadline,
+                             std::size_t index,std::span<io::endpoint const> candidates) -> capy::task<nx_socket_address> {
+        VpnDial dial{session, dns, self.stop_, self.binding_, deadline};
+        for (auto const& peer : candidates) {
+            if (dial.expired()) break;
+            auto& family=self.families_[peer.is_v6()];
+            if (family.retiring) continue;
+            auto& socket=family.socket;
+            if (!socket) {
+                io::udp_socket candidate(self.context_);
+                auto ec = self.binding_.protect_path.empty() ? dial.prepare(candidate, peer)
+                                                           : co_await dial.protect(candidate, peer);
+                if (ec || dial.expired()) {
+                    if (ec == std::errc::operation_canceled) break;
+                    continue;
+                }
+                socket.emplace(std::move(candidate));
+            }
+            auto chosen = address(peer);
+            auto& paths=self.peer_paths_[index];
+            paths.clear();
+            paths.push_back(physical(chosen));
+            for (auto const& other : candidates)
+                if (other != peer) paths.push_back(physical(address(other)));
+            co_return chosen;
+        }
+        co_return nx_socket_address{};
+    }
+
     auto IpDatagrams::connect(this IpDatagrams& self, Session& session, DnsSlot& dns, Clock::time_point deadline,
                               std::optional<std::size_t> bootstrap, std::span<nx_destination const> destinations)
         -> capy::task<bool> {
         if (self.stopped() || destinations.empty() || (self.via_ && destinations.size() != 1)) co_return false;
-        VpnDial dial{session, dns, self.stop_, self.binding_, deadline};
-        self.resolved_.reserve(destinations.size());
+        self.resolved_.resize(destinations.size());
         self.physical_.reserve(destinations.size());
-        for (auto const& d : destinations) {
-            if (dial.expired() || !d.port || !d.length || d.network != NX_UDP) co_return false;
-            std::optional<std::vector<io::endpoint>> candidates;
-            if (!d.family) {
-                std::string host(reinterpret_cast<char const*>(d.host), d.length);
-                if (host.contains('\0')) co_return false;
-                candidates = bootstrap
-                    ? co_await resolve_bootstrap_owned(session, self.context_, dns, *bootstrap, std::move(host), d.port, deadline)
-                    : co_await resolve_local_owned(session, self.context_, dns, std::move(host), d.port, deadline);
-                if (self.stopped() || dial.expired() || !candidates || candidates->empty()) co_return false;
-            } else {
-                if ((d.family != 4 || d.length != 4) && (d.family != 6 || d.length != 16)) co_return false;
-                nx_socket_address ip{.ip = {.family = d.family}, .port = d.port};
-                std::copy_n(d.host, d.length, ip.ip.bytes);
-                auto peer = target(ip);
-                if (!valid_bootstrap_endpoint(session, peer)) co_return false;
-                candidates.emplace(1, peer);
-            }
-            if (self.via_) {
-                auto& detour = *(self.detour_ = std::make_unique<IpDatagramDetour>(session, self.context_, candidates->front()));
-                if (!co_await detour.connect(*self.via_, self.context_, deadline) || self.stopped() || dial.expired())
-                    co_return false;
-                self.resolved_.push_back(address(detour.peer));
-                if (!detour.paths.empty()) self.physical_ = std::move(detour.paths);
-                else if (detour.physical.port) self.physical_.push_back(detour.physical);
+        if (self.direct()) self.peer_paths_.resize(destinations.size());
+        for (std::size_t i = 0; i < destinations.size(); ++i) {
+            auto const& destination = destinations[i];
+            // Slow DNS for a peer must not delay publication of numeric
+            // peers. The retained retry job resolves the names independently.
+            if (destinations.size() > 1 && !destination.family) {
+                self.pending_.push_back(i);
                 continue;
             }
-            bool selected = false;
-            for (auto const& peer : *candidates) {
-                auto& socket = peer.is_v6() ? self.v6_ : self.v4_;
-                if (!socket) {
-                    socket.emplace(self.context_);
-                    auto ec = self.binding_.protect_path.empty() ? dial.prepare(*socket, peer)
-                                                               : co_await dial.protect(*socket, peer);
-                    if (self.stopped() || dial.expired() || ec == std::errc::operation_canceled) co_return false;
-                    if (ec) { socket.reset(); continue; }
-                }
-                self.resolved_.push_back(address(peer));
-                self.physical_.push_back(physical(self.resolved_.back()));
-                for (auto const& other : *candidates)
-                    if (other != peer) self.physical_.push_back(physical(address(other)));
-                selected = true;
-                break;
+            auto candidates = co_await self.resolve(session, dns, deadline, bootstrap, destination);
+            if (self.stopped()) co_return false;
+            if (self.via_) {
+                if (!candidates || candidates->empty()) co_return false;
+                auto& detour = *(self.detour_ = std::make_unique<IpDatagramDetour>(session, self.context_, candidates->front()));
+                if (!co_await detour.connect(*self.via_, self.context_, deadline) || self.stopped() || Clock::now() >= deadline)
+                    co_return false;
+                self.resolved_[i] = address(detour.peer);
+                if (!detour.paths.empty()) self.physical_ = std::move(detour.paths);
+                else if (detour.physical.port) self.physical_.push_back(detour.physical);
+            } else {
+                if (candidates) self.resolved_[i] = co_await self.select(session, dns, deadline, i, *candidates);
+                if (!self.resolved_[i].ip.family) self.pending_.push_back(i);
             }
-            if (!selected) co_return false;
         }
-        co_return true;
+        co_return !self.stopped();
     }
 
-    auto IpDatagrams::read_direct(this IpDatagrams& self, io::udp_socket& socket, nx_ip_udp_v1 const& udp, void* worker)
-        -> capy::task<capy::results<>> {
-        auto fd = batch_fd(socket);
+    auto IpDatagrams::retry(this IpDatagrams& self, Session& session, DnsSlot& dns, Clock::time_point deadline,
+                            std::optional<std::size_t> bootstrap, std::span<nx_destination const> destinations)
+        -> capy::task<bool> {
+        for (auto remaining = self.pending_.size(); remaining; --remaining) {
+            if (self.stopped()) co_return false;
+            auto index = self.pending_.front();
+            auto attempt = std::min(deadline, Clock::now() + std::chrono::seconds(2));
+            auto candidates = co_await self.resolve(session, dns, attempt, bootstrap, destinations[index]);
+            if (candidates) self.resolved_[index] = co_await self.select(session, dns, attempt, index, *candidates);
+            if (self.stopped()) co_return false;
+            self.pending_.pop_front();
+            if (self.resolved_[index].ip.family) co_return true;
+            self.pending_.push_back(index);
+            if (self.lost_) co_return false;
+        }
+        co_return false;
+    }
+
+    auto IpDatagrams::retire(this IpDatagrams& self,bool ipv6) -> void {
+        auto& family=self.families_[ipv6];
+        family.retiring=true;
+        family.active=false;
+        family.ready.clear();
+        family.socket->close();
+        for (std::size_t i=0;i<self.resolved_.size();++i) {
+            if (self.resolved_[i].ip.family!=(ipv6 ? 6 : 4)) continue;
+            self.resolved_[i]={};
+            self.peer_paths_[i].clear();
+            self.pending_.push_back(i);
+        }
+        self.lost_=true;
+        self.release_retired(family);
+        self.retry_ready_.set();
+    }
+
+    auto IpDatagrams::release_retired(this IpDatagrams& self,Family& family) noexcept -> void {
+        if (!family.retiring || family.reading || family.writing) return;
+        family.socket.reset();
+        family.retiring=false;
+        self.retry_ready_.set();
+    }
+
+    auto IpDatagrams::await_retry(this IpDatagrams& self,Clock::time_point until) -> capy::task<bool> {
+        self.retry_ready_.clear();
+        if (self.stopped() || self.lost_ || until<=Clock::now()) co_return !self.stopped();
+        if (until==Clock::time_point::max()) {
+            auto [error]=co_await self.retry_ready_.wait();
+            co_return !error && !self.stopped();
+        }
+        auto [error]=co_await io::timeout(self.retry_ready_.wait(),until);
+        co_return (!error || capy::is_timeout(error)) && !self.stopped();
+    }
+
+    auto IpDatagrams::read_socket(this IpDatagrams& self,io::udp_socket& socket,nx_ip_udp_v2 const& udp,void* worker)
+        -> capy::task<bool> {
+        auto fd=batch_fd(socket);
         bool gro = fd >= 0 && wire::supports_udp_gro() && wire::recv_batch_slab(platform::kUdpGroBufferSize) &&
             platform::enable_udp_gro(fd);
         auto buffer = gro ? nullptr : std::make_unique_for_overwrite<std::uint8_t[]>(udp.receive_capacity);
@@ -229,7 +313,8 @@ namespace relay::endpoints {
                 if (self.stopped() || batch_fd(socket) != fd) break;
                 if (ec) { if (transient(ec)) continue; break; }
                 auto received = drain_gro(fd, udp, worker);
-                if (!received) break;
+                if (!received) co_return received.error()!=std::errc::protocol_error &&
+                    received.error()!=std::errc::not_enough_memory;
                 if (*received) self.wake_.set();
                 continue;
             }
@@ -239,14 +324,37 @@ namespace relay::endpoints {
             if (ec) { if (transient(ec)) continue; break; }
             if (size > udp.receive_capacity) continue;
             nx_ip_datagram first{address(source), buffer.get(), size};
-            if (udp.receive(worker, &first, 1, now_ns()) || (fd >= 0 && !drain_ready(fd, udp, worker))) break;
+            if (udp.receive(worker,&first,1,now_ns())) co_return false;
+            if (fd>=0) {
+                auto drained=drain_ready(fd,udp,worker);
+                if (!drained) break;
+                if (!*drained) co_return false;
+            }
             self.wake_.set();
         }
+        co_return true;
+    }
+
+    auto IpDatagrams::read_direct(this IpDatagrams& self, bool ipv6, nx_ip_udp_v2 const& udp, void* worker)
+        -> capy::task<capy::results<>> {
+        auto& family=self.families_[ipv6];
+        try {
+            while (!self.stopped()) {
+                auto [error]=co_await family.ready.wait();
+                if (error || self.stopped()) break;
+                family.reading=true;
+                auto socket_ok=co_await self.read_socket(*family.socket,udp,worker);
+                family.reading=false;
+                if (!socket_ok) break;
+                if (!self.stopped() && family.active) self.retire(ipv6);
+                self.release_retired(family);
+            }
+        } catch (...) {}
         self.close();
         co_return capy::results<>{};
     }
 
-    auto IpDatagrams::read_detour(this IpDatagrams& self, nx_ip_udp_v1 const& udp, void* worker)
+    auto IpDatagrams::read_detour(this IpDatagrams& self, nx_ip_udp_v2 const& udp, void* worker)
         -> capy::task<capy::results<>> {
         auto buffer = std::make_unique_for_overwrite<std::uint8_t[]>(udp.receive_capacity);
         auto& detour = *self.detour_;
@@ -269,10 +377,8 @@ namespace relay::endpoints {
         auto const& udp = *port.udp;
         if (self.detour_) {
             (void)co_await self.read_detour(udp, worker);
-        } else if (self.v4_ && self.v6_) {
-            (void)co_await capy::when_all(self.read_direct(*self.v4_, udp, worker), self.read_direct(*self.v6_, udp, worker));
-        } else if (self.v4_ || self.v6_) {
-            (void)co_await self.read_direct(self.v4_ ? *self.v4_ : *self.v6_, udp, worker);
+        } else {
+            (void)co_await capy::when_all(self.read_direct(false, udp, worker), self.read_direct(true, udp, worker));
         }
         co_return capy::results<>{};
     }
@@ -312,12 +418,12 @@ namespace relay::endpoints {
                 }
                 continue;
             }
-            auto& socket = item.peer.ip.family == 6 ? self.v6_ : self.v4_;
-            if (!socket || !socket->is_open()) {
+            auto& family=self.families_[item.peer.ip.family==6];
+            if (!family.active) {
                 if (!finish(1, NX_TASK_FAILED)) break;
                 continue;
             }
-            if (int fd = batch_fd(*socket); fd >= 0) {
+            if (int fd = batch_fd(*family.socket); fd >= 0) {
                 auto sent = send_ready(fd, udp, worker, items.subspan(first), first);
                 if (sent && *sent) {
                     if (!finish(*sent, NX_TASK_OK)) break;
@@ -325,8 +431,13 @@ namespace relay::endpoints {
                 }
             }
             // Only a zero-length completed prefix reaches this fallback.
-            auto [ec, sent] = co_await socket->send_to(capy::const_buffer(item.data, item.length), target(item.peer));
+            family.writing=true;
+            auto [ec, sent] = co_await family.socket->send_to(capy::const_buffer(item.data, item.length), target(item.peer));
+            family.writing=false;
             if (!finish(1, !ec && sent == item.length ? NX_TASK_OK : NX_TASK_FAILED)) break;
+            if (!self.stopped() && family.active && family_failed(ec))
+                self.retire(item.peer.ip.family==6);
+            self.release_retired(family);
         }
         if (first < count) {
             (void)finish(count - first, NX_TASK_CANCELLED);
@@ -345,8 +456,11 @@ namespace relay::endpoints {
     auto IpDatagrams::close(this IpDatagrams& self) noexcept -> void {
         if (std::exchange(self.closed_, true)) return;
         if (self.detour_) self.detour_->close();
-        if (self.v4_) self.v4_->close();
-        if (self.v6_) self.v6_->close();
+        for (auto& family:self.families_) {
+            if (family.socket) family.socket->close();
+            family.ready.set();
+        }
+        self.retry_ready_.set();
         self.wake_.set();
     }
 }

@@ -18,7 +18,6 @@ encoding = { path = "../../base/encoding" }
 platform = { path = "../../base/platform" }
 
 [features]
-compact = []
 
 [build]
 sources = [

@@ -94,7 +94,7 @@ namespace config {
             return {};
         }
 
-        [[gnu::cold, clang::minsize]] auto parse_wireguard_endpoint(Node& node, WireGuardEndpoint& out)
+        [[gnu::cold]] auto parse_wireguard_endpoint(Node& node, WireGuardEndpoint& out)
             -> std::expected<void, std::string> {
             std::uint16_t seen{};
             bool timeout = false;
@@ -166,7 +166,7 @@ namespace config {
     }
 
     auto parse_plugin_spec(Node&, std::optional<PluginSpec>&) -> std::expected<void, std::string>;
-    [[gnu::cold, clang::minsize]] auto parse_plugin_endpoint(Node& node, PluginEndpoint& result) -> std::expected<void, std::string> {
+    [[gnu::cold]] auto parse_plugin_endpoint(Node& node, PluginEndpoint& result) -> std::expected<void, std::string> {
         std::optional<PluginSpec> spec;
         if (auto ok = parse_plugin_spec(node, spec); !ok) return ok;
         result.spec = std::move(*spec);
@@ -206,7 +206,7 @@ namespace config {
         return {};
     }
 
-    [[gnu::cold, clang::minsize]] auto append_endpoint(Node& node, std::vector<NamedEndpoint>& entries) -> std::expected<void, std::string> {
+    [[gnu::cold]] auto append_endpoint(Node& node, std::vector<NamedEndpoint>& entries) -> std::expected<void, std::string> {
         auto name = argument(node);
         auto type = text_property(node, "type");
         if (!name || !valid_name(*name) || !type || node.properties.size() != 1)
@@ -236,7 +236,7 @@ namespace config {
             return append(parse_plugin_endpoint);
         }
         if (*type == "wireguard") return append(parse_wireguard_endpoint);
-        if (*type == "tailscale") return append(parse_mesh_endpoint);
+        if (*type == "tailscale" || *type == "netbird") return append(parse_mesh_endpoint);
         if (*type == "openvpn-client") return append(parse_openvpn_client_endpoint);
         if (*type == "openvpn-server") return append(parse_ip_listener_endpoint);
         if (*type == "openconnect") return append(parse_openconnect_endpoint);
@@ -245,7 +245,7 @@ namespace config {
         return error("unsupported endpoint type: ", *type);
     }
 
-    [[gnu::cold, clang::minsize]] auto parse_certificate_providers_node(Node const& block, std::vector<CertificateProviderConfig>& out)
+    [[gnu::cold]] auto parse_certificate_providers_node(Node const& block, std::vector<CertificateProviderConfig>& out)
         -> std::expected<void, std::string> {
         if (block.tag || !block.arguments.empty() || !block.properties.empty())
             return error("certificate-providers takes child nodes only");
@@ -287,12 +287,13 @@ namespace config {
         return {};
     }
 
-    [[gnu::cold, clang::minsize]] auto validate_certificate_providers(Config const& config)
+    [[gnu::cold]] auto validate_certificate_providers(Config& config)
         -> std::expected<void, std::string> {
         for (auto const& cp : config.certificate_providers) {
             auto ep = std::ranges::find(config.endpoints, cp.endpoint_tag, &NamedEndpoint::name);
             if (ep == config.endpoints.end() || ep->kind() != EndpointKind::mesh || ep->is_exit_view())
                 return kdl::error({"certificate-provider '", cp.name, "' requires a primary mesh endpoint: ", cp.endpoint_tag});
+            std::get<MeshEndpoint>(ep->config).supplies_certificates = true;
         }
         auto check_cert_provider = [&](std::string_view provider) -> std::expected<void, std::string> {
             if (provider.empty()) return {};

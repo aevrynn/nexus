@@ -191,7 +191,7 @@ namespace config {
         }
     }
 
-    [[gnu::cold, clang::minsize]] auto parse_finalmask(Node const& node) -> std::expected<net::finalmask::Config, std::string> {
+    [[gnu::cold]] auto parse_finalmask(Node const& node) -> std::expected<net::finalmask::Config, std::string> {
         if (node.tag || !node.arguments.empty() || !node.properties.empty() || node.children.empty())
             return error("invalid finalmask block");
         net::finalmask::Config cfg;

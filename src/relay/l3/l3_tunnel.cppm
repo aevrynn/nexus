@@ -26,6 +26,7 @@ namespace relay::l3_detail {
             capy::task<bool> (*start)(void*, Session&, DnsSlot&, Clock::time_point);
             void (*record)(void*, Session&) noexcept;
             void (*sync)(void*) = nullptr;
+            void (*activity)(void*, bool) noexcept = nullptr;
         };
         template<class Host>
         static consteval auto control() -> Control {
@@ -45,6 +46,8 @@ namespace relay::l3_detail {
             };
             if constexpr (requires(Host& host) { host.apply_ip_control(); })
                 ops.sync = [](void* p) { static_cast<Host*>(p)->apply_ip_control(); };
+            if constexpr (requires(Host& host) { host.activity(true); })
+                ops.activity = [](void* p, bool acquire) noexcept { static_cast<Host*>(p)->activity(acquire); };
             return ops;
         }
         template<class Host>
@@ -72,15 +75,18 @@ namespace relay::l3_detail {
         L3Tunnel(Session& session, std::shared_ptr<Host> host, std::uint32_t, bool relay_local,
                  std::shared_ptr<void> owner = {})
             : session_(session), owner_(std::move(owner)), mux_(host->mux), stopped_(host->stopped),
-              control_(operations<Host>), host_(std::move(host)), relay_local_(relay_local) {}
+              control_(operations<Host>), host_(std::move(host)), relay_local_(relay_local) {
+            if (control_.activity) control_.activity(host_.get(), true);
+        }
 
         ~L3Tunnel() { cancel(); }
 
         auto cancel() noexcept -> void {
-            canceled_ = true;
+            auto first = !std::exchange(canceled_, true);
             dns_.cancel();
             if (tcp_) { mux_.close_tcp(*tcp_); tcp_.reset(); }
             if (udp_) { mux_.close_udp(*udp_); udp_.reset(); }
+            if (first && control_.activity) control_.activity(host_.get(), false);
         }
 
         auto connect_until(io::endpoint dst, Clock::time_point deadline) -> capy::task<TunnelConnectResult> {

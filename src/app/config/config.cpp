@@ -69,7 +69,7 @@ namespace config {
     auto parse_process_option(kdl::Node const&, Config&) -> std::expected<void, std::string>;
     auto parse_workers_node(kdl::Node const&, Config&, bool&) -> std::expected<void, std::string>;
     auto normalized_reload_identities(g::KdlDocument&) -> std::expected<ReloadIdentities, std::string>;
-    [[gnu::cold, clang::minsize]] static auto bind_ordered_resolve_servers(Config& result) -> std::expected<void, std::string> {
+    [[gnu::cold]] static auto bind_ordered_resolve_servers(Config& result) -> std::expected<void, std::string> {
         if (!result.ordered_tcp) return {};
         for (auto& rule : result.ordered_tcp->rules) {
             if (!rule.extra.resolve_server_name) continue;
@@ -82,7 +82,7 @@ namespace config {
         return {};
     }
 
-    [[gnu::cold, clang::minsize, gnu::noinline]]
+    [[gnu::cold, gnu::noinline]]
     static auto assemble_config(std::string_view input, ReloadIdentities* identities, Config& result)
         -> std::expected<void, std::string> {
         auto document = kdl::read_document(input);

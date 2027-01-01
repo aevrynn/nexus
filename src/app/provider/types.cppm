@@ -88,7 +88,7 @@ export namespace provider {
     enum class ProxyProtocol {
         vless, trojan, shadowsocks, hysteria2, tuic, anytls,
         snell, naive, ssh, socks5, http_connect, shadowtls, tor,
-        wireguard, tailscale, openvpn_client, openconnect, masque_client
+        wireguard, tailscale, netbird, openvpn_client, openconnect, masque_client
     };
 
     enum class ProviderFormat {
@@ -189,6 +189,7 @@ export namespace provider {
         std::vector<ParsedWireGuardPeer> wg_peers;
         // Tailscale endpoint fields
         std::string ts_control_url, ts_auth_key, ts_state_dir, ts_hostname, ts_exit_node;
+        std::string nb_control_url, nb_setup_key, nb_state_dir, nb_hostname, nb_exit_node, nb_relay_detour;
         bool ts_ephemeral = false, ts_accept_routes = false, ts_exit_node_allow_lan = false;
         std::vector<std::string> ts_advertise_routes;
         // OpenVPN client endpoint fields

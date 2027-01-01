@@ -139,6 +139,15 @@ export namespace control_api::http_detail {
             if (e.pending) out += ",\"pending\":true";
             if (e.network_revision) append_json_number(out, ",\"network_revision\":", *e.network_revision);
             if (e.peers) append_json_number(out, ",\"peers\":", *e.peers);
+            if (auto const& paths = e.paths) {
+                out += ",\"paths\":{";
+                append_json_number(out, "\"generation\":", paths->generation);
+                append_json_number(out, ",\"direct\":", paths->direct);
+                append_json_number(out, ",\"peer_relay\":", paths->peer_relay);
+                append_json_number(out, ",\"infrastructure_relay\":", paths->infrastructure_relay);
+                append_json_number(out, ",\"unavailable\":", paths->unavailable);
+                out.push_back('}');
+            }
             if (!e.addresses.empty()) {
                 out += ",\"addresses\":";
                 append_string_array_json(out, e.addresses);

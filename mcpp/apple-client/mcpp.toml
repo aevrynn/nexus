@@ -22,8 +22,7 @@ app-config = { path = "../../src/app/config" }
 
 [build]
 lock_wait = "5m"
-dialect_cxxflags = ["-D_LIBCPP_ABI_ENABLE_UNIQUE_PTR_TRIVIAL_ABI"]
-cxxflags = ["-fvisibility=hidden"]
+dialect_cxxflags = ["-fvisibility=hidden", "-fno-rtti", "-D_LIBCPP_ABI_ENABLE_UNIQUE_PTR_TRIVIAL_ABI"]
 cxx_runtime = { shared = "self-contained" }
 sources = ["../../src/app/client/workspace_c_api.cpp"]
 
@@ -31,7 +30,7 @@ sources = ["../../src/app/client/workspace_c_api.cpp"]
 ldflags = ["-Wl,-dead_strip", "-Wl,-exported_symbol,_nexus_core_*"]
 
 [profile.release]
-opt = "z"
+opt = 3
 lto = true
 strip = true
 

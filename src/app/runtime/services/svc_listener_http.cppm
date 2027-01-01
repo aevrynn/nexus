@@ -58,7 +58,7 @@ export namespace cli::service_listener {
         }
     };
 
-    [[nodiscard]] inline auto negotiate(nx_service_listener_v1 const& api, void const* config,
+    [[nodiscard]] inline auto negotiate(nx_service_listener_v2 const& api, void const* config,
                                         nx_service_plan const& plan, http::HeaderView const& header) -> Upgrade {
         using httpupgrade::detail::equal_ci;
         auto first = header.first;
@@ -112,7 +112,7 @@ export namespace cli::service_listener {
         return {101, std::move(*proof), subprotocol};
     }
 
-    inline auto read_upgrade(Stream& stream, nx_service_listener_v1 const& api, void const* config,
+    inline auto read_upgrade(Stream& stream, nx_service_listener_v2 const& api, void const* config,
                              nx_service_plan const& plan, Clock::time_point deadline) -> capy::task<Upgrade> {
         http::HeaderBoundary boundary;
         std::string input;

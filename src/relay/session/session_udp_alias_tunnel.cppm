@@ -8,7 +8,7 @@ import containers.swiss_group;
 import net.datagram_frame;
 import net.lazy_readers;
 import relay.request_backend;
-import proxy.v4;
+import proxy.v5;
 import rules;
 import socks5;
 import socks5.udp_ingress;

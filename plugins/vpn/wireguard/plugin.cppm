@@ -11,9 +11,9 @@ import plugin.wireguard.endpoint;
 import plugin.wireguard.mesh;
 import plugin.wireguard.multi_peer_outbound;
 import plugin.wireguard.packet;
+import plugin.wireguard.registry;
 
 namespace wireguard::ip {
-    constexpr std::uint64_t revision = 1;
     constexpr auto max_ns = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
 
     struct Worker {
@@ -21,10 +21,12 @@ namespace wireguard::ip {
         nx_ip_host_v1 const& host;
         std::uint64_t generation;
         std::unique_ptr<MultiPeerOutbound> peers;
+        std::vector<PeerHandle> handles;
         std::vector<OutboundDatagram> pending;
         std::vector<nx_ip_datagram> output;
         std::vector<std::uint8_t> spare;
         std::size_t completed = 0;
+        std::uint64_t revision = 0, last_revision = 0;
         bool stopped = false;
 
         Worker(Profile const& profile, nx_ip_host_v1 const& host, std::uint64_t generation,
@@ -34,11 +36,20 @@ namespace wireguard::ip {
         [[nodiscard]] auto publish(this Worker& self, std::span<nx_socket_address const> resolved, Clock::time_point now) -> int {
             auto const& profile = self.profile;
             if (self.stopped || resolved.size() != profile.peers.size()) return -1;
+            auto const first_snapshot = self.handles.empty();
+            if (first_snapshot) self.handles.reserve(resolved.size());
+            bool available = false;
             for (std::size_t i = 0; i < resolved.size(); ++i) {
+                auto address = endpoint_address(resolved[i]);
+                available |= address.family != 0;
+                if (!first_snapshot) {
+                    if (!self.peers->set_peer_address(self.handles[i], address, now)) return -1;
+                    continue;
+                }
                 auto const& configured = profile.peers[i];
                 OutboundPeerSpec spec{
                     .peer_public = configured.peer_public,
-                    .endpoint = endpoint_address(resolved[i]),
+                    .endpoint = address,
                     .allowed_ips = configured.allowed_ips,
                     .mtu = configured.mtu,
                     .persistent_keepalive = configured.persistent_keepalive,
@@ -47,10 +58,21 @@ namespace wireguard::ip {
                     .idle_timeout = configured.idle_timeout
                 };
                 if (configured.psk) spec.psk.emplace(configured.psk->view());
-                if (!self.peers->add_peer(std::move(spec), now)) return -1;
+                auto peer = self.peers->add_peer(std::move(spec), now);
+                if (!peer) return -1;
+                self.handles.push_back(*peer);
             }
+            if (available == (self.revision != 0)) return 0;
+            ++self.last_revision;
+            if (!available) {
+                self.revision = 0;
+                self.peers->consume_rx(self.peers->received().size());
+                nx_ip_network withdrawn{.revision = self.last_revision, .flags = NX_IP_WITHDRAWN};
+                return self.host.publish(self.host.context, self.generation, &withdrawn);
+            }
+            self.revision = self.last_revision;
             nx_ip_network lease{
-                .revision = revision,
+                .revision = self.revision,
                 .mtu = profile.mtu,
                 .addresses = profile.addresses.data(),
                 .address_count = profile.addresses.size(),
@@ -71,7 +93,7 @@ namespace wireguard::ip {
                     auto const& bytes = queue[i].ip_packet;
                     packets[i] = {bytes.data(), bytes.size(), static_cast<std::uint8_t>(bytes.front() >> 4)};
                 }
-                auto accepted = self.host.emit_ip(self.host.context, self.generation, revision, packets.data(), n);
+                auto accepted = self.host.emit_ip(self.host.context, self.generation, self.revision, packets.data(), n);
                 if (accepted < 0 || static_cast<std::size_t>(accepted) > n) return false;
                 self.peers->consume_rx(static_cast<std::size_t>(accepted));
                 if (static_cast<std::size_t>(accepted) < n) break;
@@ -106,7 +128,7 @@ namespace wireguard::ip {
         return targets.size();
     }
 
-    auto connected(void* opaque, nx_socket_address const* peers, std::size_t count, std::uint64_t now) -> int {
+    auto peers_changed(void* opaque, nx_socket_address const* peers, std::size_t count, std::uint64_t now) -> int {
         if (!peers || now > max_ns) return -1;
         return static_cast<Worker*>(opaque)->publish({peers, count}, time_point(now));
     }
@@ -115,7 +137,7 @@ namespace wireguard::ip {
         -> int {
         auto& w = *static_cast<Worker*>(opaque);
         if (w.stopped || now > max_ns || (count && !packets)) return -1;
-        if (current != revision) return 0;
+        if (!w.revision || current != w.revision) return 0;
         std::size_t done = 0;
         bool queued = false;
         auto at = time_point(now);
@@ -196,8 +218,8 @@ namespace wireguard::ip {
         return 0;
     }
 
-    constexpr nx_ip_udp_v1 udp{
-        NX_IP_UDP_ABI, sizeof(nx_ip_udp_v1), destinations, connected, receive, output, valid, complete, 4096
+    constexpr nx_ip_udp_v2 udp{
+        NX_IP_UDP_ABI, sizeof(nx_ip_udp_v2), destinations, peers_changed, receive, output, valid, complete, 4096
     };
     constexpr nx_ip_port_v1 port{
         NX_IP_PORT_ABI, sizeof(nx_ip_port_v1), config::prepare, create, stop, destroy, send_ip, poll, &udp

@@ -79,7 +79,7 @@ namespace config {
         }
     }
 
-    [[gnu::cold, clang::minsize]] auto parse_tun_inbound(Node const& node, InboundConfig& result) -> std::expected<std::uint16_t, std::string> {
+    [[gnu::cold]] auto parse_tun_inbound(Node const& node, InboundConfig& result) -> std::expected<std::uint16_t, std::string> {
         auto tag = argument(node);
         auto type = text_property(node, "type");
         if (!tag || !valid_name(*tag) || node.properties.size() != 1 || !type || *type != "tun")
@@ -344,7 +344,7 @@ namespace config {
         return {};
     }
 
-    [[gnu::cold, clang::minsize]] auto configure_tun_network(Config& config) -> std::expected<void, std::string> {
+    [[gnu::cold]] auto configure_tun_network(Config& config) -> std::expected<void, std::string> {
         // Binding to the interface depends on TUN readiness even without resolved.
         auto const* listener=config.dns && config.dns->listen ? &*config.dns->listen : nullptr;
         for (auto& entry:config.inbounds) {
@@ -390,7 +390,7 @@ namespace config {
                 if (server.upstream && !apply_mark(server.upstream->binding))
                     return kdl::error("TUN strict-route and DNS server require the same routing mark: ", server.name);
 
-        auto checked = [&] [[gnu::noinline, clang::minsize]] (std::string_view host, bool detour,
+        auto checked = [&] [[gnu::noinline]] (std::string_view host, bool detour,
                 platform::SocketBinding& binding) {
             return (dns_ipv4(host) || dns_ipv6(host)) && (detour || apply_mark(binding));
         };

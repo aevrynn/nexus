@@ -136,6 +136,8 @@ export namespace wireguard {
             -> std::expected<void, MultiPeerError>;
         [[nodiscard]] auto update_peer_endpoint(PeerHandle handle, EndpointAddress endpoint) noexcept
             -> std::expected<void, MultiPeerError>;
+        [[nodiscard]] auto set_peer_address(PeerHandle handle, EndpointAddress endpoint, Clock::time_point now)
+            -> std::expected<void, MultiPeerError>;
 
         // Route an inner IPv4/IPv6 packet by longest AllowedIPs prefix match.
         // If the matched peer is on-demand and asleep, transparently wakes it,

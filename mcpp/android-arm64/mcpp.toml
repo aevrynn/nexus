@@ -20,7 +20,7 @@ nexus = { path = "../..", default-features = false, features = ["profile-distrib
 
 [build]
 lock_wait = "5m"
-dialect_cxxflags = ["-fstack-protector-strong", "-D_LIBCPP_ABI_ENABLE_UNIQUE_PTR_TRIVIAL_ABI"]
+dialect_cxxflags = ["-fstack-protector-strong", "-fvisibility=hidden", "-fno-rtti", "-D_LIBCPP_ABI_ENABLE_UNIQUE_PTR_TRIVIAL_ABI"]
 sources = []
 ldflags = ["-pie", "-Wl,-z,noexecstack", "-Wl,-z,relro,-z,now", "-Wl,-z,max-page-size=16384", "-Wl,--as-needed", "-Wl,--gc-sections", "-Wl,--icf=safe"]
 

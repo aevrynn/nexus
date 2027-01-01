@@ -11,7 +11,7 @@ import rules;
 import socks5;
 import net.stream_relay;
 import platform.unix_socket;
-import proxy.v4;
+import proxy.v5;
 import capy;
 import corosio;
 import :platform;

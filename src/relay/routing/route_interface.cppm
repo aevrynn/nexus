@@ -5,7 +5,7 @@ import capy;
 import corosio;
 import functional;
 import utility;
-import proxy.v4;
+import proxy.v5;
 import rules;
 import dns.corosio_query;
 import dns.policy;

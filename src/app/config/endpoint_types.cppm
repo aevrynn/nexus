@@ -64,10 +64,18 @@ export namespace config {
         bool exit_node_allow_lan_access = true;
         std::optional<std::string> bootstrap_resolver, detour;
         std::optional<std::size_t> bootstrap_index, detour_index;
+        struct ChannelDetour {
+            std::string role, outbound;
+            std::optional<std::size_t> index;
+            auto operator==(ChannelDetour const&) const -> bool = default;
+        };
+        std::vector<ChannelDetour> channel_detours;
         platform::TcpSocketOptions tcp_options;
         // Only the parent owns an identity. Views carry the selected exit and parent tag.
         std::vector<std::string> exit_nodes;
         std::string exit_parent;
+        bool supplies_certificates = false;
+        bool supplies_names = false;
         auto operator==(MeshEndpoint const&) const -> bool = default;
     };
 
@@ -195,6 +203,7 @@ export namespace config {
             case EndpointKind::datagram_ip: return "wireguard";
             case EndpointKind::mesh: {
                 auto const& library = std::get<MeshEndpoint>(config).spec.library;
+                if (library=="module:netbird") return "netbird";
                 return library.empty() || library == "module:tailscale" ? "tailscale" : "plugin";
             }
             case EndpointKind::tls_ip: {

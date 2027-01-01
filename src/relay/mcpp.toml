@@ -63,7 +63,7 @@ quic-application-outbound = { implies = ["quic-application", "quic-ech", "transp
 ] }
 hy2-inbound = ["protocols/hysteria2-core", "quic-application-inbound"]
 snell-outbound = ["protocols/snell", "stream-pool", "keyed-listener"]
-plugin-quic = { implies = ["net-core/quic-native-memory", "net-core/quic-shared-port", "net-core/quic-tls-server"], defines = ["NEXUS_PLUGIN_QUIC"], sources = ["plugin/plugin_quic.cppm", "plugin/plugin_h3.cppm"] }
+plugin-quic = { implies = ["net-core/quic-native-memory", "net-core/quic-shared-port", "net-core/quic-tls-server"], defines = ["NEXUS_PLUGIN_QUIC"], sources = ["plugin/plugin_quic.cppm", "plugin/plugin_h3.cppm", "plugin/mesh_quic.cppm", "plugin/mesh_quic.cpp"] }
 hy2-outbound = ["protocols/hysteria2-core", "quic-application-outbound"]
 shadowtls = ["protocols/shadowtls-runtime", "http-connect-tls"]
 lower-packet-stream = { implies = ["protocols/packet-stream-socket"], sources = ["udp/lower_packet_stream.cppm"] }

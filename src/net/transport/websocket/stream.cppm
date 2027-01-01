@@ -38,6 +38,7 @@ export namespace websocket {
             bool stream_fin_=false, close_sent_=false;
             static constexpr std::array<std::uint8_t,2> normal_close{3,232};
             bool pending_upgrade_=false,upgrading_=false,upgrade_failed_=false;
+            bool message_end_=false;
             std::uint64_t remaining_=0,position_=0;
             std::array<std::uint8_t,4> mask_{};
             bool masked_=false,fragmented_=false,output_closed_=false,input_closed_=false,reading_=false;
@@ -257,6 +258,14 @@ export namespace websocket {
                 co_return true;
             }
 
+            auto send_message(std::span<std::uint8_t const> data,ApplicationDeadline deadline) -> capy::task<bool> {
+                auto operation=writer_.scoped_lock();
+                auto [error,lock]=deadline ? co_await corosio::timeout(std::move(operation),*deadline) :
+                    co_await std::move(operation);
+                if (error || output_closed_ || pending_upgrade_ || upgrade_failed_) co_return false;
+                co_return co_await emit(2,data,deadline);
+            }
+
             auto close_output(ApplicationDeadline deadline) -> capy::task<bool> {
                 auto operation=writer_.scoped_lock();
                 auto [error,lock]=deadline ? co_await corosio::timeout(std::move(operation),*deadline) :
@@ -275,7 +284,9 @@ export namespace websocket {
                 co_return co_await lower_.close_output(deadline);
             }
 
-            auto read(std::span<std::uint8_t> output,ApplicationDeadline deadline,ReadTimeoutPolicy policy)
+        private:
+            template<bool message_only>
+            auto read_data(std::span<std::uint8_t> output,ApplicationDeadline deadline,ReadTimeoutPolicy policy)
                 -> capy::task<Result> {
                 if (reading_) co_return std::unexpected(ByteStreamError::state);
                 if (output.empty() || input_closed_) co_return 0;
@@ -311,6 +322,13 @@ export namespace websocket {
                         position_=0;
                         mask_=frame->mask;
                         masked_=!client_;
+                        if constexpr (message_only) {
+                            if (remaining_>output.size()) co_return fail(ByteStreamError::protocol);
+                            if (!remaining_ && !fragmented_) {
+                                message_end_=true;
+                                co_return 0;
+                            }
+                        }
                         continue;
                     }
                     if (frame->opcode<8 || frame->opcode>10) co_return fail(ByteStreamError::protocol);
@@ -354,7 +372,35 @@ export namespace websocket {
                 }
                 position_+=got;
                 remaining_-=got;
+                if constexpr (message_only) message_end_=!remaining_ && !fragmented_;
                 co_return got;
+            }
+        public:
+            auto read(std::span<std::uint8_t> output,ApplicationDeadline deadline,ReadTimeoutPolicy policy)
+                -> capy::task<Result> {
+                return read_data<false>(output,deadline,policy);
+            }
+            // The one reader owns the entire fragmented message, including
+            // any interleaved control frames. An empty message is valid.
+            auto read_message(std::span<std::uint8_t> output) -> capy::task<std::expected<std::optional<std::size_t>,ByteStreamError>> {
+                std::size_t count=0;
+                message_end_=false;
+                while (!message_end_) {
+                    // Read a possible zero-length final continuation even
+                    // when the accumulated data has reached its limit.
+                    std::uint8_t extra{};
+                    auto remaining=output.subspan(count);
+                    auto piece=co_await read_data<true>(remaining.empty() ? std::span(&extra,1) : remaining,
+                                                      {},ReadTimeoutPolicy::cancel_connection);
+                    if (!piece) co_return std::unexpected(piece.error());
+                    if (*piece>remaining.size()) co_return fail(ByteStreamError::protocol);
+                    if (!*piece && !message_end_) {
+                        if (count || fragmented_) co_return fail(ByteStreamError::protocol);
+                        co_return std::nullopt;
+                    }
+                    count+=*piece;
+                }
+                co_return count;
             }
         };
     }
@@ -393,6 +439,12 @@ export namespace websocket {
         }
         auto send(std::span<std::uint8_t const> data,ApplicationDeadline deadline={}) {
             return frames_ ? frames_->send(data,deadline) : lower_.send(data,deadline);
+        }
+        auto read_message(std::span<std::uint8_t> data) {
+            return frames_->read_message(data);
+        }
+        auto send_message(std::span<std::uint8_t const> data,ApplicationDeadline deadline) {
+            return frames_->send_message(data,deadline);
         }
         auto close_output(ApplicationDeadline deadline={}) {
             return frames_ ? frames_->close_output(deadline) : lower_.close_output(deadline);

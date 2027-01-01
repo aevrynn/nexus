@@ -14,7 +14,7 @@ import net.udp_socket;
 import functional;
 import platform.socket_options;
 import relay;
-import proxy.v4;
+import proxy.v5;
 
 namespace cli::mesh_endpoint {
     namespace {
@@ -23,7 +23,7 @@ namespace cli::mesh_endpoint {
         using driver::Runtime;
 
         auto drive(PreparedEndpoint& prepared,EndpointServices& services,NetworkGeneration& changes,
-                   std::stop_token stop,driver::Link link) -> bool {
+                   std::stop_token stop,driver::Link link,Demand* demand=nullptr) -> bool {
             auto& cfg=*prepared.config;
             // Recreate only the executor and its physical transports. File
             // locks and the shared management configuration retain identity.
@@ -32,13 +32,20 @@ namespace cli::mesh_endpoint {
             auto slot=cfg.detour_relay_slot;
             auto lookup=cfg.bootstrap_dns;
             while (!stop.stop_requested()) {
+                if (demand) {
+                    services.set_suspended(true);
+                    if (!demand->wait(stop)) return true;
+                    services.set_suspended(false);
+                    if (!prepared.bind_socket()) return false;
+                }
                 auto generation=changes.generation();
                 {
-                    Runtime runtime{prepared,stop,link,services,generation};
+                    Runtime runtime{prepared,stop,link,services,generation,demand};
                     if (!runtime.start()) return false;
                     NetworkGeneration::Lease lease(changes,generation,runtime);
                     if (!runtime.run()) return false;
-                    if (!runtime.changed() || stop.stop_requested()) return true;
+                    if ((!runtime.changed() && !runtime.idle()) || stop.stop_requested()) return true;
+                    if (runtime.idle()) changes.advance();
                 }
 #ifdef MCPP_FEATURE_MESH_SYSTEM_TUN
                 if (link.system && !link.system->drain_generation()) return false;
@@ -47,20 +54,30 @@ namespace cli::mesh_endpoint {
                 cfg.detour_relay_server=detour;
                 cfg.detour_relay_slot=slot;
                 cfg.bootstrap_dns=lookup;
-                if (!prepared.bind_socket()) return false;
+                if (demand) prepared.socket.discard();
+                else if (!prepared.bind_socket()) return false;
             }
             return true;
         }
 
         auto run_userspace(Config&& config, std::stop_token stop, UserspaceLink& userspace,
-                           std::shared_ptr<EndpointServices> const& services) -> int {
+                           std::shared_ptr<EndpointServices> const& services,Demand* demand) -> int {
             auto reject = [](std::string_view reason) { std::cerr << "Mesh endpoint: " << reason << '\n'; return 1; };
             auto prepared = prepare_endpoint(std::move(config));
             if (!prepared) {
                 services->mark_startup_failed(prepared.error());
                 return reject(prepared.error());
             }
-            if (!drive(*prepared,*services,userspace.changes,stop,{.userspace=&userspace})) {
+            if (demand) {
+                if (prepared->keep_active) {
+                    demand->keep_alive();
+                    demand=nullptr;
+                } else {
+                    services->bind(prepared->binding);
+                    services->mark_startup_ready();
+                }
+            }
+            if (!drive(*prepared,*services,userspace.changes,stop,{.userspace=&userspace},demand)) {
                 services->mark_startup_failed("cannot initialize mesh endpoint");
                 return stop.stop_requested() ? 0 : reject("control or data plane failed");
             }
@@ -112,7 +129,7 @@ namespace cli::mesh_endpoint {
         };
 #endif
     }
-    [[gnu::cold, clang::minsize]] auto make_userspace(Config config, ExitLinks* exits) -> std::expected<relay::MeshLink, std::string> {
+    [[gnu::cold]] auto make_userspace(Config config, ExitLinks* exits) -> std::expected<relay::MeshLink, std::string> {
         if (config.system) return std::unexpected("system TUN mode is not supported by userspace mesh host");
         if (!exits && !config.exit_nodes.empty()) return std::unexpected("Mesh exit references require a shared outbound table");
         auto tag = config.tag.empty() ? config.name : config.tag;
@@ -147,8 +164,17 @@ namespace cli::mesh_endpoint {
         auto reg = std::make_shared<EndpointRegistry::Registration>(EndpointRegistry::instance().register_endpoint(tag, services, config.config_generation));
         auto slot = config.detour_relay_slot;
         auto options = config.tcp_options;
-        auto owned = std::make_shared<OutboundLink>([config = std::move(config), services, reg = std::move(reg)](std::stop_token stop, UserspaceLink& link) mutable {
-            try { return run_userspace(std::move(config), std::move(stop), link, services); }
+        auto idle = config.idle_timeout;
+        auto owned = std::make_shared<OutboundLink>(idle,[config = std::move(config), services, reg = std::move(reg)]
+            (std::stop_token stop, UserspaceLink& link,Demand* demand) mutable {
+            if (demand) services->set_activity(demand,[](void* context,bool acquire) noexcept {
+                static_cast<Demand*>(context)->activity(acquire);
+            });
+            struct DetachActivity {
+                EndpointServices& services;
+                ~DetachActivity() { services.set_activity(nullptr,nullptr); }
+            } detach{*services};
+            try { return run_userspace(std::move(config), std::move(stop), link, services,demand); }
             catch (...) { services->mark_startup_failed("Mesh endpoint worker threw during startup"); throw; }
         });
         if (slot) slot->retire.emplace_back([link=std::weak_ptr(owned)]() noexcept {

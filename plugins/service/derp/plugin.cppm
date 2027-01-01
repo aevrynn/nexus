@@ -12,7 +12,7 @@ namespace derp {
     namespace {
         struct Service {
             Options const options;
-            std::vector<nx_option_text> destinations;
+            std::vector<nx_option_text> destinations, peer_endpoints;
             ServerKey server;
             Relay relay;
             nx_service_channel_v1 const* channel{};
@@ -22,6 +22,8 @@ namespace derp {
                 : options(std::move(opts)), server(keys) {
                 destinations.reserve(options.urls.size());
                 for (auto const& url : options.urls) destinations.push_back(text(url));
+                peer_endpoints.reserve(options.endpoints.size());
+                for (auto const& endpoint : options.endpoints) peer_endpoints.push_back(text(endpoint));
             }
 
             [[nodiscard]] auto now(this Service const& self) noexcept -> std::uint64_t {
@@ -136,12 +138,14 @@ namespace derp {
             return new Session(owner, id);
         }
 
-        constexpr nx_service_listener_v1 listener{
-            .version = NX_SERVICE_LISTENER_ABI, .size = sizeof(nx_service_listener_v1),
+        constexpr nx_service_listener_v2 listener{
+            .version = NX_SERVICE_LISTENER_ABI, .size = sizeof(nx_service_listener_v2),
             .prepare = prepare,
             .plan = [](void const* state, nx_service_plan* out) noexcept {
                 auto const& owner = *static_cast<Service const*>(state);
                 *out = owner.options.plan(owner.destinations);
+                out->peer_endpoints=owner.peer_endpoints.data();
+                out->peer_endpoint_count=owner.peer_endpoints.size();
                 return NX_READY;
             },
             .attach = [](void* state, nx_service_channel_v1 const* channel, nx_option_text file,

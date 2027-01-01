@@ -54,13 +54,17 @@ namespace provider {
                     dns_lines.push_back("    server " + kdl_quote_v2(ds.tag) + " type=" + kdl_quote_v2(t) + "\n");
                     dns_tags_out.insert(ds.tag);
                     if (first_dns.empty()) first_dns = ds.tag;
-                } else if (t == "tailscale" || t == "openvpn" || t == "openconnect") {
+                } else if (t == "mesh" || t == "tailscale" || t == "openvpn" || t == "openconnect") {
                     auto it = ep_kinds.find(ds.endpoint_tag);
                     bool match = it != ep_kinds.end() &&
-                        ((t == "tailscale" && it->second == ProxyProtocol::tailscale) ||
+                        ((t == "mesh" && it->second == ProxyProtocol::netbird) ||
+                         (t == "tailscale" && it->second == ProxyProtocol::tailscale) ||
                          (t == "openvpn" && it->second == ProxyProtocol::openvpn_client) ||
                          (t == "openconnect" && it->second == ProxyProtocol::openconnect));
-                    if (!match) continue;
+                    if (!match) {
+                        if (t=="mesh") return provider_error("invalid NetBird DNS endpoint: ",ds.endpoint_tag);
+                        continue;
+                    }
                     kdl_emit::Writer l;
                     l << "    server " << kdl_emit::Quoted(ds.tag) << " type=" << kdl_emit::Quoted(t)
                       << " endpoint=" << kdl_emit::Quoted(ds.endpoint_tag);
@@ -275,7 +279,8 @@ namespace provider {
             if (p.skip_cert_verify) any_insecure = true;
             if (p.ech_dns) any_ech_dns = true;
             std::string_view dr;
-            if (!p.domain_resolver.empty() && (p.protocol == ProxyProtocol::tailscale || is_domain_hostname(p.host)))
+            if (!p.domain_resolver.empty() &&
+                (p.protocol==ProxyProtocol::tailscale || p.protocol==ProxyProtocol::netbird || is_domain_hostname(p.host)))
                 dr = p.domain_resolver;
             std::set<std::string> pending_secrets;
             std::vector<StagedSecret> staged_secrets;
@@ -283,7 +288,11 @@ namespace provider {
                 return stage_provider_secret(opts, used_secrets, pending_secrets, staged_secrets, hint, content);
             };
             auto kdl = emit_outbound_kdl_with_resolver(p, writer, fallback_ca, dr);
-            if (!kdl) { doc.warnings.push_back(kdl.error()); continue; }
+            if (!kdl) {
+                if (p.protocol==ProxyProtocol::netbird) return std::unexpected(kdl.error());
+                doc.warnings.push_back(kdl.error());
+                continue;
+            }
             if (auto committed = commit_provider_secrets(opts, used_secrets, staged_secrets); !committed) {
                 doc.warnings.push_back(committed.error()); continue;
             }

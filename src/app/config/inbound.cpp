@@ -137,7 +137,7 @@ namespace config {
         return {};
     }
 
-    [[gnu::cold, clang::minsize]] static auto parse_inbound_protocol(Node& node, InboundConfig& result, std::string const* type)
+    [[gnu::cold]] static auto parse_inbound_protocol(Node& node, InboundConfig& result, std::string const* type)
         -> std::expected<std::uint16_t, std::string> {
         auto name = argument(node);
         if (type && *type == "fixed-tcp") return fixed_tcp_inbound(node, result);

@@ -14,7 +14,7 @@ export namespace config::kdl {
     struct LiteralError {
         char const* text;
         template<class T>
-        [[gnu::cold, gnu::noinline, clang::minsize]] operator std::expected<T, std::string>() const {
+        [[gnu::cold, gnu::noinline]] operator std::expected<T, std::string>() const {
             return std::expected<T, std::string>(std::unexpect, text);
         }
     };

@@ -4,7 +4,7 @@ module relay;
 import std;
 import relay.principal_limits;
 import relay.session_quota;
-import proxy.v4;
+import proxy.v5;
 import config;
 import :http_stream;
 import :http_h2_connect;

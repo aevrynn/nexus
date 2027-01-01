@@ -1,7 +1,7 @@
 // Cross-platform CONNECT-IP system TUN server port backed by EndpointSystemTunDevice.
 module cli.masque_ip_server;
 import std;
-import proxy.v4;
+import proxy.v5;
 import config;
 import relay.http3_datagrams.network;
 import packet.endpoint_tun;

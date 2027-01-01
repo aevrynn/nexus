@@ -3,7 +3,7 @@ module relay:session_udp_types;
 import std;
 import capy;
 import corosio;
-import proxy.v4;
+import proxy.v5;
 import net.datagram_frame;
 import socks5;
 import socks5.udp_ingress;

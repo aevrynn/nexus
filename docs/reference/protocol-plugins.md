@@ -58,7 +58,7 @@ NX_PLUGIN_ENTRY(ssh) {
 | 同一物理连接上的并发子流或 HTTP 交换 | 流角色 | [`nx_multiplex_v1`](../../include/nexus/protocol_multiplex.h)、[`nx_http_stream_v1`](../../include/nexus/protocol_http.h) |
 | QUIC 应用、逻辑流和带地址数据报 | 按角色和承载选择 | [`nx_quic_profile_v1`](../../include/nexus/protocol_quic_profile.h)、[`nx_quic_application_v1`](../../include/nexus/protocol_quic_application.h)、[`nx_quic_tunnel_v1`](../../include/nexus/protocol_quic_forward.h) |
 | IP 包端口或用户态端点 | `NX_ENDPOINT` | [`nx_ip_port_v1`](../../include/nexus/protocol_ip.h)，共享身份另加 [`nx_endpoint_control_v1`](../../include/nexus/protocol_endpoint.h) |
-| 长期服务、管理命令或被动监听 | `NX_SERVICE` | 根表 `nx_service_v1`，按需组合 [`nx_control_v1`](../../include/nexus/protocol_control.h) 或 [`nx_service_listener_v1`](../../include/nexus/protocol_services.h) |
+| 长期服务、管理命令或被动监听 | `NX_SERVICE` | 根表 `nx_service_v1`，按需组合 [`nx_control_v1`](../../include/nexus/protocol_control.h) 或 [`nx_service_listener_v2`](../../include/nexus/protocol_services.h) |
 | 控制面 HTTP 子路径 | `NX_SERVICE` | [`nx_control_http_v1`](../../include/nexus/protocol_control_http.h) 扩展表，按挂载显式授予 `nx_listener_users_v1` |
 
 宿主在绑定时按角色选择工厂。普通流入口中，出站握手、密钥过滤、复用和 TLS 交换这几种配置工厂不能同时命中。控制服务和被动监听服务也有各自的准备入口。同一库需要两个不同的实现时，可用具名选择器返回不同的描述符。[Trojan](../../plugins/proxy/trojan/plugin.cppm) 展示了同一个描述符分别提供出站握手和入站准入，[Tor](../../plugins/service/tor/plugin.cppm) 展示了出站与服务组合。
@@ -411,11 +411,11 @@ Shadowsocks 的第一份密钥是用户密钥，后续身份密钥按从外到�
 
 ### IP 端口与链路代次
 
-普通 [`nx_ip_port_v1`](../../include/nexus/protocol_ip.h) 端口通过 `prepare` 创建配置，[共享身份](#多角色与用户态端点)通过 `nx_configure_v1` 创建配置。两种工厂都禁止在准备阶段执行网络 I/O，由根表 `release` 负责释放。每个端口用 `create` 创建工作线程状态，第一次 `poll` 或 `udp.connected` 后才能启动 I/O。`poll` 返回纳秒单位的下一次绝对单调截止时间，`UINT64_MAX` 取消计时。端口的 `stop` 先关闭准入，已接受的操作完成后再 `destroy`。
+普通 [`nx_ip_port_v1`](../../include/nexus/protocol_ip.h) 端口通过 `prepare` 创建配置，[共享身份](#多角色与用户态端点)通过 `nx_configure_v1` 创建配置。两种工厂都禁止在准备阶段执行网络 I/O，由根表 `release` 负责释放。每个端口用 `create` 创建工作线程状态，第一次 `poll` 或 `udp.peers_changed` 后才能启动 I/O。`poll` 返回纳秒单位的下一次绝对单调截止时间，`UINT64_MAX` 取消计时。端口的 `stop` 先关闭准入，已接受的操作完成后再 `destroy`。
 
 宿主用 `generation` 隔离工作线程的网络代次，模块用 `revision` 管理每次地址发布。`publish` 复制完整地址、路由和 DNS 快照。修订号从 1 开始，每次替换或撤销时递增。`NX_IP_WITHDRAWN` 撤销当前租约，旧修订号的数据包随即失效。设备、套接字保护、系统路由变更与恢复由宿主负责。
 
-`send_ip` 和 `emit_ip` 返回已接受的连续包数。零表示背压或修订号已过期，负值表示永久错误。接收方不能重入反方向的包回调。可选的 `nx_ip_udp_v1` 将外层 UDP 包视图固定到对应的 `complete`，每个索引按顺序完成一次。需要异步读写时，`nx_ip_io_v1` 的调用者须将读写存储保留到完成回调。
+`send_ip` 和 `emit_ip` 返回已接受的连续包数。零表示背压或修订号已过期，负值表示永久错误。接收方不能重入反方向的包回调。可选的 `nx_ip_udp_v2` 将外层 UDP 包视图固定到对应的 `complete`，每个索引按顺序完成一次。`peers_changed` 依照配置中目标的固定顺序返回物理地址，地址族为零表示暂不可用。插件应保留该对端的前缀归属。使用旧版 UDP 子表的插件须迁移到这一回调后重新编译。需要异步读写时，`nx_ip_io_v1` 的调用者须将读写存储保留到完成回调。
 
 服务端可用 [`nx_ip_listener_v1`](../../include/nexus/protocol_ip_listener.h) 管理对端租约和重协商。流编号零表示有对端地址的数据报，非零流编号对应宿主接受的 TCP 连接。通过 [`nx_tls_memory_v1`](../../include/nexus/protocol_tls_memory.h) 处理嵌入控制帧中的 TLS 时，模块负责控制帧分片和重传，宿主负责 TLS 握手、证书校验和记录层。参见 [OpenVPN 服务端配置](../configuration/endpoints.md#24-openvpn-server多客户端服务端端点)。
 
@@ -423,15 +423,31 @@ Shadowsocks 的第一份密钥是用户密钥，后续身份密钥按从外到�
 
 ### Mesh 端点
 
-[Mesh 宿主](../../src/app/runtime/mesh/)要求同一 `NX_ENDPOINT` 描述符提供 [`nx_ip_port_v1`](../../include/nexus/protocol_ip.h) 和 [`nx_mesh_v1`](../../include/nexus/protocol_mesh.h)。启用 `mesh-endpoint` 后，第三方端点可在 `type="plugin"` 下选择 `transport "mesh"`。宿主负责监听、引导解析、身份文件锁与 TLS 信任设置，插件通过 `options` 接收协议字段。系统态另需 `mesh-system-tun`，默认接口名为 `nx0`。随包的 `type="tailscale"` 在系统态继续使用 `ts0`。
+[Mesh 宿主](../../src/app/runtime/mesh/)要求同一 `NX_ENDPOINT` 描述符提供 [`nx_ip_port_v1`](../../include/nexus/protocol_ip.h) 和 [`nx_mesh_v2`](../../include/nexus/protocol_mesh.h)。启用 `mesh-endpoint` 后，第三方端点可在 `type="plugin"` 下选择 `transport "mesh"`。宿主负责监听、引导解析、身份文件锁与 TLS 信任设置，插件通过 `options` 接收协议字段。系统态另需 `mesh-system-tun`，默认接口名为 `nx0`。随包的 `type="tailscale"` 在系统态继续使用 `ts0`。
 
 `nx_mesh_udp_batch` 检查宿主表的长度并取出可选 `nx_udp_batch_v1`。它在同一个已绑定且受保护的 UDP 套接字上就绪即处理。发送只提交返回的成功前缀，接收的空数据报及截断条目均占一个返回项。Tailscale 在 WireGuard 依赖提供 `NX_WIREGUARD_BATCH_EXTENSION` 时借给该端口批量表，缺任一能力时保留标量路径。[批量 ABI](../../include/nexus/protocol_udp_batch.h) · [WireGuard 依赖](../../include/nexus/protocol_wireguard.h)
 
 `prepare` 后、`create` 前调用一次 `identify`。插件在 `create` 时从 `nx_ip_host_v1.extensions` 取得 `nx_mesh_host_v1`。通道使用 `channel` 和 `event` 声明计划并处理完成通知。共享身份的出口按配置顺序获得从 1 开始的索引，宿主用 `send_view` 发送指定出口的数据，默认路径继续使用 `send_ip`。切网时清理旧租约和未提交的数据，旧通道的完成通知不能更新新通道。
 
+插件通过 `nexus.mesh.activity` 声明支持按需托管，并在配置要求持续在线时报告该约束。`nexus.mesh.state` 可在配置阶段恢复一个有界的私有注册记录。运行时通过 Mesh 宿主的可选 `state` 表将记录交给宿主原子写入。通过表长和 `NX_MESH_HOST_TLS_H2` 检查 TLS 通道的 h2 能力。证书操作 `cert_get`、`cert_store`、`set_txt` 成组提供。仅配置证书提供者时才要求该组操作。
+
+可选的 `nx_mesh_quic_v1` 在宿主保护过的 Mesh UDP 套接字上创建 QUIC 客户端。插件提供 TLS 身份、ALPN 和拨号角色，驱动连接并按序发送产出的 UDP 数据报。宿主拒绝要求流式 detour 的角色创建直连 QUIC。流数据须保留到确认或连接销毁，数据报输入只在调用期间借用。
+
+可选的 `nexus.mesh.dns-routes` 允许插件为匹配当前策略的 DNS 应答安装路由。插件校验提交时携带的策略代次，将记录交给端点线程并报告发布结果。宿主交付应答前等待该结果，系统 TUN 模式还会检查生效路由。DNS 取消、超时和配置撤回都会关闭应答票据。
+
+`nx_mesh_http_v2` 复用宿主 HTTP/2 状态机。用 `submit` 和 `provide` 写入一个有限请求或分段上传，通过 `tx_consumed` 判断何时可释放借出的分段。用 `fields` 读取响应头和尾部字段，通过 `consume` 归还接收额度。读写半关闭各自独立。使用 gRPC 的插件负责消息分帧、压缩策略和应用状态码。旧 HTTP 子表须迁移到 v2 后重新编译。
+
+`NX_MESH_TLS | NX_MESH_WEBSOCKET` 请求宿主通过 TLS 启动二进制 WebSocket，计划提供 `authority`、`path` 和消息长度上限。宿主处理分片、遮罩和 WebSocket 控制帧。可选 `nx_mesh_quic_v1` 复用任务域的 `nx_quic_op` 和缓冲区契约，插件通过受保护的 Mesh UDP 套接字推进指定对端的连接。
+
+`nexus.mesh.dial-roles` 声明可独立配置 detour 的流通道角色。宿主在配置阶段验证 `channel-detour "<role>" outbound="<tag>"`，通道计划通过 `dial_role` 选择角色。未配置覆盖时沿用端点默认 detour。插件迁移到 `nx_mesh_v2` 后重新编译。
+
+`nexus.mesh.paths` 提供按已选路径分类的计数。控制面在读取时只拷贝快照，插件不发起探测，也不输出对端身份。休眠或撤销路由后令快照代次为零。
+
 ### 服务
 
 同一个库可同时声明 `NX_SERVICE` 和其他角色。带独立生命周期的服务用通用扩展 `nx_configure_v1.configure`、控制表 `prepare` 或监听表 `prepare` 创建配置。配置检查只准备和释放配置。运行时在管理执行器上调用 `start`，返回 `NX_READY` 后可选调用 `poll`，销毁前调用一次 `stop`。启动失败时插件自行撤销本次启动中取得的资源，宿主仍会释放已经成功创建的配置。诊断回调只接受数值，禁止输出凭据。
+
+`nx_service_listener_v2` 在 `plan` 中声明需要查询的 Mesh 端点。宿主在监听器存续期间保活这些端点，只允许查询已声明的标签。旧监听子表须迁移并重新编译。
 
 | 类型 | 运行约定 |
 | --- | --- |

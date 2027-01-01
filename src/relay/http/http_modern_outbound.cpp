@@ -2,7 +2,7 @@ module;
 #include "../../../include/nexus/protocol_http.h"
 module relay;
 import std;
-import proxy.v4;
+import proxy.v5;
 import config;
 import :http_stream;
 import quic.http3_client_profile;

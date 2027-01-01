@@ -1,6 +1,6 @@
 module dns.tls_query;
 import std;
-import proxy.v4;
+import proxy.v5;
 import dns.corosio_query;
 import dns.input_budget;
 import platform.socket_options;

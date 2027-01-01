@@ -34,7 +34,7 @@ export namespace control_api::http_detail {
         return {};
     }
 
-    [[gnu::noinline, clang::minsize]] auto parse_json_string_at(std::string_view body, std::size_t& pos, std::string* out) -> bool {
+    [[gnu::noinline]] auto parse_json_string_at(std::string_view body, std::size_t& pos, std::string* out) -> bool {
         skip_json_ws(body, pos);
         if (pos >= body.size() || body[pos] != '"') return false;
         ++pos;
@@ -85,7 +85,7 @@ export namespace control_api::http_detail {
         return parse_json_string_at(body, pos, &out);
     }
 
-    [[gnu::noinline, clang::minsize]] auto skip_json_value_at(std::string_view body, std::size_t& pos, unsigned depth) -> bool {
+    [[gnu::noinline]] auto skip_json_value_at(std::string_view body, std::size_t& pos, unsigned depth) -> bool {
         if (depth > 32) return false;
         skip_json_ws(body, pos);
         if (pos >= body.size()) return false;
@@ -145,7 +145,7 @@ export namespace control_api::http_detail {
         return pos == body.size();
     }
 
-    [[gnu::noinline, clang::minsize]] auto find_json_field_pos(std::string_view body, std::string_view key) -> std::optional<std::size_t> {
+    [[gnu::noinline]] auto find_json_field_pos(std::string_view body, std::string_view key) -> std::optional<std::size_t> {
         std::size_t pos = 0;
         skip_json_ws(body, pos);
         if (pos >= body.size() || body[pos++] != '{') return {};

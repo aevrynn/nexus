@@ -46,7 +46,7 @@ namespace config {
             return {};
         }
     }
-    [[gnu::cold, clang::minsize]] auto parse_password_tls_inbound(Node const& node, std::string_view kind, InboundConfig& result)
+    [[gnu::cold]] auto parse_password_tls_inbound(Node const& node, std::string_view kind, InboundConfig& result)
         -> std::expected<std::uint16_t, std::string> {
         bool const external = kind == "plugin";
         bool const admission = external || kind == "trojan";
@@ -127,7 +127,7 @@ namespace config {
 
     // Only translate the native spelling. Both library sources enter the
     // same TCP parser, including the TLS policy, detour and socket options.
-    [[gnu::cold, clang::minsize]] auto parse_password_tls_outbound(
+    [[gnu::cold]] auto parse_password_tls_outbound(
         Node& node, std::string_view kind, TcpProxyOutbound& result) -> std::expected<void, std::string> {
         Node carrier{.name = node.name, .arguments = node.arguments};
         carrier.children.reserve(node.children.size() + 1);

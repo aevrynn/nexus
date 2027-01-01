@@ -151,6 +151,7 @@ export namespace tailscale::wire {
             node.has_discovery=static_cast<std::uint8_t>(discovery);
         }
         node.home=static_cast<std::uint16_t>(home);
+        node.capability=static_cast<std::uint8_t>(cap);
         *out=node;
         return 0;
     }

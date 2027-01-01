@@ -93,7 +93,7 @@ namespace config {
 
     // Parse only the host-owned fields. The plugin receives the contents of
     // its options node through parse_plugin_spec, never these permissions.
-    [[gnu::cold, clang::minsize]] static auto parse_service_http(Node const& node, PluginService& service)
+    [[gnu::cold]] static auto parse_service_http(Node const& node, PluginService& service)
         -> std::expected<void, std::string> {
         if (!service.control_http.empty()) return error("duplicate control-http mount");
         if (node.tag || !node.children.empty() || node.arguments.empty() || node.arguments.size() > 16)
@@ -116,7 +116,7 @@ namespace config {
 
     // All service blocks share a single HTTP listener and user directory.
     // Resolve these references after parsing so block order is immaterial.
-    [[gnu::cold, clang::minsize]] auto validate_service_mounts(ServicesConfig const& services, bool http_listener)
+    [[gnu::cold]] auto validate_service_mounts(ServicesConfig const& services, bool http_listener)
         -> std::expected<void, std::string> {
         bool users = false;
         std::vector<std::string_view> prefixes;
@@ -137,7 +137,7 @@ namespace config {
     }
 
     auto parse_plugin_spec(Node&, std::optional<PluginSpec>&) -> std::expected<void, std::string>;
-    [[gnu::cold, clang::minsize]] auto parse_services_node(g::KdlNode& node, ServicesConfig& out) -> std::expected<void, std::string> {
+    [[gnu::cold]] auto parse_services_node(g::KdlNode& node, ServicesConfig& out) -> std::expected<void, std::string> {
         if (node.tag || !node.arguments.empty() || !node.properties.empty())
             return error("services node takes no arguments or properties");
         for (auto& child : node.children) {

@@ -217,6 +217,9 @@ export namespace wireguard {
         // Drops staged business IP and invalidates only an unfinished data
         // datagram. Used nonces, keys, handshakes and cookies are unchanged.
         auto discard_business() noexcept -> void;
+        auto replace_allowed(std::vector<AllowedPrefix> prefixes) noexcept -> void {
+            config_.allowed_ips=std::move(prefixes);
+        }
         // The route selector has already parsed this packet without padding.
         [[nodiscard]] auto enqueue(InnerPacket const&, Clock::time_point, std::vector<std::uint8_t>&& storage = {})
             -> std::expected<void, EndpointFailure>;

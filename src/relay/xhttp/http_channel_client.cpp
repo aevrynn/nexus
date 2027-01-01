@@ -6,7 +6,7 @@ import :relay_pool;
 import net.datagram_frame;
 import crypto;
 import containers.flat_hash_map;
-import proxy.v4;
+import proxy.v5;
 import http.connect;
 import http.header;
 import http2.client_channel;

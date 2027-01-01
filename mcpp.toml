@@ -7,7 +7,7 @@ mcpp = ">=2026.12.31.1"
 
 [workspace.build]
 # ABI flags must reach the std BMI, module scans and every C++ consumer together.
-dialect_cxxflags = ["-fstack-protector-strong"]
+dialect_cxxflags = ["-fstack-protector-strong", "-fvisibility=hidden", "-fno-rtti"]
 
 [workspace.target.'cfg(not(os = "windows"))'.build]
 dialect_cxxflags = ["-D_LIBCPP_ABI_ENABLE_UNIQUE_PTR_TRIVIAL_ABI"]
@@ -64,7 +64,6 @@ management = { implies = ["app-policy/diagnostics", "policy/zlib"], sources = [
     "src/app/runtime/outbounds/proxy_providers.cpp*", "src/app/runtime/outbounds/provider_fetch.cpp",
     "src/app/client/workspace_c_api.cpp",
 ] }
-compact-management = ["app-provider/compact"]
 # Shipped cores use the common forwarding profile. The smaller presets are
 # available to consumers that explicitly assemble a reduced embedded build.
 profile-embedded = [
@@ -84,10 +83,9 @@ profile-sidecar = [
 ]
 profile-forwarding = [
     "profile-sidecar", "masque-ip-server", "memory-budget", "acme", "derp-server",
-    "sni-demux", "ssmapi", "reverse-tunnel", "tor", "openvpn", "openconnect", "tailscale",
+    "sni-demux", "ssmapi", "reverse-tunnel", "tor", "openvpn", "openconnect", "tailscale", "netbird", "mesh-quic",
 ]
-compact-config = ["app-config/compact"]
-profile-distribution = ["profile-forwarding", "management", "compact-management", "compact-config"]
+profile-distribution = ["profile-forwarding", "management"]
 profile-linux = ["profile-linux-base", "io-uring"]
 # Linux selects the backend separately so the same profile also builds on epoll.
 profile-linux-base = [
@@ -180,6 +178,7 @@ wireguard = ["crypto", "protocols/wireguard"]
 # The host feature works with external mesh ports. The bundled plugin
 # requires the WireGuard transport and can also be selected statically.
 tailscale = ["mesh-endpoint", "wireguard", "protocols/tailscale"]
+netbird = ["mesh-endpoint", "wireguard", "protocols/netbird"]
 ip-port = { implies = ["relay-runtime/plugin-ip"], sources = [
     "src/app/runtime/dns/vpn_dns_bridge.cpp", "!src/app/runtime/dns/vpn_dns_bridge_disabled.cpp",
 ] }
@@ -189,7 +188,7 @@ endpoint-system-tun = { implies = ["ip-port"], sources = [
     "src/app/runtime/endpoints/endpoint_system_tun.cpp",
     "!src/app/runtime/endpoints/endpoint_system_tun_disabled.cppm",
 ] }
-mesh-endpoint = { implies = ["ip-port", "relay-runtime/mesh-outbound", "tls", "http2-client"], sources = [
+mesh-endpoint = { implies = ["ip-port", "relay-runtime/mesh-outbound", "tls", "http2-client", "net-core/websocket", "service-json"], sources = [
     "src/app/runtime/mesh/mesh_workers.cppm", "src/app/runtime/mesh/mesh_link.cppm",
     "src/app/runtime/mesh/mesh_channels.cppm", "src/app/runtime/mesh/mesh_http.cppm",
     "src/app/runtime/mesh/mesh_device.cppm", "src/app/runtime/mesh/mesh_management.cppm",
@@ -198,6 +197,7 @@ mesh-endpoint = { implies = ["ip-port", "relay-runtime/mesh-outbound", "tls", "h
     "src/app/runtime/mesh/mesh_registry.cppm", "src/app/runtime/mesh/mesh_registry.cpp",
     "src/app/runtime/mesh/mesh_bootstrap.cppm", "src/app/runtime/mesh/mesh_relay_runner.cppm",
     "src/app/runtime/mesh/mesh_prepare.cppm", "src/app/runtime/mesh/mesh_endpoint.cpp",
+    "src/app/runtime/mesh/mesh_state.cppm",
     "src/app/runtime/mesh/mesh_identity.cppm", "src/app/runtime/mesh/mesh_identity_posix.cpp",
     "src/app/runtime/mesh/mesh_identity_windows.cpp", "src/app/runtime/mesh/mesh_outbound.cpp",
     "!src/app/runtime/mesh/mesh_endpoint_disabled.cpp", "!src/app/runtime/mesh/mesh_outbound_disabled.cpp",
@@ -205,6 +205,7 @@ mesh-endpoint = { implies = ["ip-port", "relay-runtime/mesh-outbound", "tls", "h
 mesh-system-tun = { implies = ["mesh-endpoint", "endpoint-system-tun"], sources = [
     "src/app/runtime/mesh/mesh_tun.cppm", "src/app/runtime/mesh/mesh_system_link.cppm",
 ] }
+mesh-quic = ["mesh-endpoint", "relay-runtime/plugin-quic"]
 hysteria2-core = ["protocols/hysteria2-core"]
 quic-crypto = ["crypto", "net-core/quic-crypto"]
 quic-sniff = ["quic-crypto", "net-core/quic-sniff"]
@@ -586,14 +587,14 @@ debug = true
 bmi_cutoff = "ignore-locations"
 
 [workspace.profile.release]
-opt = "z"
+opt = 3
 lto = true
 strip = true
 
 [workspace.profile.pgo-gen]
 ndebug = true
 trim_paths = true
-opt = "z"
+opt = 3
 lto = false
 strip = false
 

@@ -274,6 +274,41 @@ namespace cli {
             co_return std::unexpected(last);
         }
 
+        auto publish_mesh_dns_routes(mesh_outbound::DnsRouteObservation const& observer,
+                                     dns::Response const& response,dns::Question const& question,
+                                     std::chrono::steady_clock::time_point deadline,std::stop_token stop)
+            -> capy::task<std::expected<void,dns::detail::UdpError>> {
+            using Error=dns::detail::UdpError;
+            if (response.rcode) co_return std::expected<void,Error>{};
+            auto parsed=dns::detail::address_chain(response,question);
+            if (!parsed) co_return std::unexpected(Error::transport);
+            if (parsed->addresses.empty()) co_return std::expected<void,Error>{};
+            std::vector<mesh_outbound::DnsRouteAnswer> answers;
+            answers.reserve(parsed->addresses.size());
+            for (auto const& address:parsed->addresses)
+                answers.push_back({{.bytes=address.bytes,.size=address.size},parsed->ttl.value_or(0)});
+            auto ticket=observer.submit(answers);
+            if (!ticket) co_return std::unexpected(Error::transport);
+            struct Release {
+                mesh_outbound::DnsRouteObservation const& observer;
+                std::uint64_t ticket;
+                ~Release() { observer.release(ticket); }
+            } release{observer,ticket};
+            capy::async_event wait;
+            auto interval=std::chrono::milliseconds(2);
+            for (;;) {
+                if (stop.stop_requested()) co_return std::unexpected(Error::canceled);
+                auto status=observer.result(ticket,answers);
+                if (status>0) co_return std::expected<void,Error>{};
+                if (status<0) co_return std::unexpected(Error::transport);
+                auto now=std::chrono::steady_clock::now();
+                if (now>=deadline) co_return std::unexpected(Error::timeout);
+                auto [ec]=co_await corosio::timeout(wait.wait(),std::min(deadline,now+interval));
+                if (ec && !capy::is_timeout(ec)) co_return std::unexpected(Error::canceled);
+                interval=std::min(interval*2,std::chrono::milliseconds(32));
+            }
+        }
+
         auto prepare_mesh_dns(config::DnsServer const& server, EndpointDnsBinding binding)
             -> std::expected<dns::detail::ProtectedQuery, std::string> {
             if (server.endpoint_tag.empty())
@@ -296,7 +331,14 @@ namespace cli {
                     case mesh_outbound::DnsAction::not_ready: co_return std::unexpected(Error::transport);
                     case mesh_outbound::DnsAction::no_default_resolvers:
                     case mesh_outbound::DnsAction::nxdomain: co_return make_nxdomain_response(query, id);
-                    case mesh_outbound::DnsAction::answer_local: co_return make_local_mesh_response(plan, query, id);
+                    case mesh_outbound::DnsAction::answer_local: {
+                        auto response=make_local_mesh_response(plan,query,id);
+                        if (response && plan.observation) {
+                            auto installed=co_await publish_mesh_dns_routes(*plan.observation,*response,query.question,deadline,stop);
+                            if (!installed) co_return std::unexpected(installed.error());
+                        }
+                        co_return response;
+                    }
                     case mesh_outbound::DnsAction::forward: {
                         std::optional<dns::Response> last_nx;
                         std::string last_nx_qname;
@@ -317,6 +359,10 @@ namespace cli {
                             }
                             bool expanded = normalize_label(step.query_name) != orig_norm;
                             if (res->rcode != 3) {
+                                if (plan.observation) {
+                                    auto installed=co_await publish_mesh_dns_routes(*plan.observation,*res,fwd.question,deadline,stop);
+                                    if (!installed) co_return std::unexpected(installed.error());
+                                }
                                 if (expanded) co_return reanchor_search_response(*res, step.query_name, query, id);
                                 co_return std::move(*res);
                             }

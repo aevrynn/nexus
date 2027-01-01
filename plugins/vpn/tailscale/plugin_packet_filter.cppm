@@ -21,12 +21,15 @@ export namespace tailscale::packet_filter {
         std::vector<Range> sources;
         std::vector<Destination> destinations;
         std::array<std::uint64_t,4> protocols{};
+        std::vector<Range> relay_targets;
+        auto has_source(Address const& source) const noexcept -> bool;
         auto matches(Address const& source,Address const& destination,std::uint8_t protocol,std::uint16_t port) const noexcept -> bool;
     };
     struct Chunk {std::string name;std::vector<Rule> rules;};
     // All rule predicates require source and destination of the same IP family.
     // Stateless rules only: this does not parse packets, track return flows,
-    // authenticate peers, implement capability grants or authorize installation.
+    // authenticate peers or authorize installation. The relay-target grant
+    // is consumed independently from the IP forwarding predicates.
     // In particular, ICMP and protocols without ports require separate ingress
     // rules; a match with port zero is not an authorization decision.
     // SrcIPs, DstPorts and IPProto have at most 256 entries per rule.
@@ -47,5 +50,6 @@ export namespace tailscale::packet_filter {
         auto received() const noexcept -> bool {return received_;}
         auto chunks() const noexcept -> std::span<Chunk const> {return chunks_;}
         auto matches(Address const& source,Address const& destination,std::uint8_t protocol,std::uint16_t port) const noexcept -> bool;
+        auto allows_relay_target(Address const& source,Address const& destination) const noexcept -> bool;
     };
 }

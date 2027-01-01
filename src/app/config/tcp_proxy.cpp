@@ -82,7 +82,7 @@ namespace config {
         }
     }
 
-    [[gnu::cold, clang::minsize]] static auto parse_plugin_fields(kdl::Node& node, PluginSpec& spec,
+    [[gnu::cold]] static auto parse_plugin_fields(kdl::Node& node, PluginSpec& spec,
         kdl::Node*& block) -> std::expected<void, std::string> {
         auto fail = [&](std::string_view field, std::string_view reason) {
             auto tag = kdl::argument(node);
@@ -192,7 +192,7 @@ namespace config {
         return {};
     }
 
-    [[gnu::cold, clang::minsize]] static auto parse_tcp_carrier(kdl::Node& node, TcpProxyProtocol protocol,
+    [[gnu::cold]] static auto parse_tcp_carrier(kdl::Node& node, TcpProxyProtocol protocol,
         TcpProxyOutbound& result, std::string_view module) -> std::expected<void, std::string> {
         using namespace kdl;
         glaze::KdlDocument options;

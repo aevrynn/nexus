@@ -155,9 +155,13 @@ namespace cli::run_detail {
                     : std::format("{} exit={}", t.exit_parent, t.exit_node);
                 auto mesh = cli::mesh_outbound::endpoint_status(t.exit_parent.empty() ? ep.name : t.exit_parent,
                     item.detail.empty() ? &item.detail : nullptr);
-                item.state = !mesh.registered ? "stopped" : (mesh.needs_login ? "needs_login" : (mesh.control_connected ? "running" : "disconnected"));
+                if (!mesh.registered) item.state = "stopped";
+                else if (mesh.suspended) item.state = "suspended";
+                else if (mesh.needs_login) item.state = "needs_login";
+                else item.state = mesh.control_connected ? "running" : "disconnected";
                 item.needs_login = mesh.needs_login;
                 item.auth_url = std::move(mesh.auth_url);
+                item.paths = mesh.paths;
                 if (item.detail.empty()) item.detail = ep.name;
                 if (mesh.home_derp) item.detail += std::format(" derp={}", mesh.home_derp);
                 apply_system_status(item, ep.name);

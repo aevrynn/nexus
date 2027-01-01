@@ -5,7 +5,7 @@ import relay.plugin;
 import :stream_admission;
 import :relay_pool;
 import containers.flat_hash_set;
-import proxy.v4;
+import proxy.v5;
 import crypto;
 import http.connect;
 import http.header;

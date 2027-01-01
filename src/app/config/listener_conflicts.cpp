@@ -61,7 +61,7 @@ namespace config {
         }
     }
 
-    [[gnu::cold, gnu::noinline, clang::minsize]]
+    [[gnu::cold, gnu::noinline]]
     auto validate_listeners(Config const& cfg, bool native_udp) -> std::expected<void, std::string> {
         constexpr auto conflict = "inbound listen endpoints overlap";
         containers::FlatHashSet<std::string_view> interfaces, paths;

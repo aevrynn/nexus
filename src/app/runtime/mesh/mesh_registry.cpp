@@ -46,6 +46,27 @@ namespace cli::mesh_endpoint {
         std::lock_guard lock(start_mu_);
         return binding_;
     }
+    auto EndpointServices::set_activity(void* context,void (*fn)(void*,bool) noexcept) noexcept -> void {
+        std::lock_guard lock(start_mu_);
+        if (activity_ && activity_pinned_) activity_(activity_context_,false);
+        activity_context_=context;
+        activity_=fn;
+        if (activity_ && activity_pinned_) activity_(activity_context_,true);
+    }
+    auto EndpointServices::pin_activity(bool pinned) noexcept -> void {
+        std::lock_guard lock(start_mu_);
+        if (std::exchange(activity_pinned_,pinned)!=pinned && activity_)
+            activity_(activity_context_,pinned);
+    }
+    auto EndpointServices::set_packet_wake(void* context,void (*wake)(void*) noexcept) noexcept -> void {
+        std::lock_guard lock(start_mu_);
+        packet_context_=context;
+        packet_wake_=wake;
+    }
+    auto EndpointServices::wake_packets() noexcept -> void {
+        std::lock_guard lock(start_mu_);
+        if (packet_wake_) packet_wake_(packet_context_);
+    }
     auto EndpointServices::has_known_node_key(std::array<std::uint8_t,32> const& key) noexcept -> bool {
         auto cfg=binding();
         return cfg && cfg->mesh->known_key(cfg->configuration,{key.data(),key.size()})==1;
@@ -140,8 +161,12 @@ namespace cli::mesh_endpoint {
             auto& nodes = it->second.prepared_nodes;
             while (!nodes.empty()) {
                 auto node = nodes.extract(nodes.begin());
-                if (auto existing = entries_.find(node.key()); existing != entries_.end()) existing->second = std::move(node.mapped());
-                else entries_.insert(std::move(node));
+                if (activity_pins_.contains(node.key())) node.mapped().services->pin_activity(true);
+                if (auto existing = entries_.find(node.key()); existing != entries_.end()) {
+                    if (existing->second.services!=node.mapped().services)
+                        existing->second.services->pin_activity(false);
+                    existing->second = std::move(node.mapped());
+                } else entries_.insert(std::move(node));
             }
             staged_.erase(it);
             registry_epoch_detail::bump_metadata_epoch_only();
@@ -170,6 +195,7 @@ namespace cli::mesh_endpoint {
             std::lock_guard lock(mutex_);
             auto it = entries_.find(tag);
             if (it != entries_.end() && it->second.generation == generation) {
+                it->second.services->pin_activity(false);
                 entries_.erase(it);
                 changed = true;
             }
@@ -271,7 +297,12 @@ namespace cli::mesh_endpoint {
                     return Registration{this, std::move(tag), gen, std::move(services), config_generation};
                 }
             }
-            entries_.insert_or_assign(tag, Slot{gen, services});
+            auto [entry, inserted]=entries_.try_emplace(tag,Slot{gen,services});
+            if (!inserted) {
+                if (entry->second.services!=services) entry->second.services->pin_activity(false);
+                entry->second=Slot{gen,services};
+            }
+            if (activity_pins_.contains(tag)) services->pin_activity(true);
             registry_epoch_detail::bump_metadata_epoch_only();
             notify = true;
         }
@@ -307,5 +338,23 @@ namespace cli::mesh_endpoint {
         std::lock_guard lock(mutex_);
         auto it = entries_.find(tag);
         return it == entries_.end() ? 0 : it->second.generation;
+    }
+
+    auto EndpointRegistry::pin_activity(std::string tag) -> ActivityPin {
+        std::lock_guard lock(mutex_);
+        auto [entry,inserted]=activity_pins_.try_emplace(tag,0);
+        ++entry->second;
+        if (inserted)
+            if (auto current=entries_.find(tag); current!=entries_.end())
+                current->second.services->pin_activity(true);
+        return {std::move(tag),[](std::string_view tag) noexcept { instance().release_activity(tag); }};
+    }
+    auto EndpointRegistry::release_activity(std::string_view tag) noexcept -> void {
+        std::lock_guard lock(mutex_);
+        auto entry=activity_pins_.find(tag);
+        if (entry==activity_pins_.end() || --entry->second) return;
+        activity_pins_.erase(entry);
+        if (auto current=entries_.find(tag); current!=entries_.end())
+            current->second.services->pin_activity(false);
     }
 }

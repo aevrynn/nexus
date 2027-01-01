@@ -69,9 +69,15 @@ namespace provider::detail {
                 if (s.kind != JsonVal::Kind::obj_v) return provider_error("dns.servers[] must be an object");
                 auto type = lower_ascii(get_str(s, "type"));
                 if (type == "h3") type = "https3";
+                if (type == "netbird") {
+                    auto endpoint=get_str(s,"endpoint");
+                    if (endpoint.empty() || !targets.raw_to_kdl_tag.contains(endpoint))
+                        return provider_error("NetBird DNS requires a known endpoint");
+                    type="mesh";
+                }
                 if (type != "local" && type != "udp" && type != "tcp" && type != "tls" && type != "https" &&
                     type != "quic" && type != "https3" && type != "dhcp" && type != "mdns" &&
-                    type != "tailscale" && type != "openvpn" && type != "openconnect") {
+                    type != "mesh" && type != "tailscale" && type != "openvpn" && type != "openconnect") {
                     doc.warnings.push_back("skipped unsupported sing-box DNS server type '" + type + "'");
                     continue;
                 }

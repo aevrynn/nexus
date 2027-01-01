@@ -21,12 +21,12 @@ nexus = { path = "../..", default-features = false, features = ["profile-distrib
 
 [build]
 lock_wait = "5m"
-dialect_cxxflags = ["-D_LIBCPP_ABI_ENABLE_UNIQUE_PTR_TRIVIAL_ABI"]
-cxxflags = ["-fvisibility=hidden", "-fmerge-all-constants"]
+dialect_cxxflags = ["-fvisibility=hidden", "-fno-rtti", "-D_LIBCPP_ABI_ENABLE_UNIQUE_PTR_TRIVIAL_ABI"]
+cxxflags = ["-fmerge-all-constants"]
 sources = ["c_api_anchor.cpp"]
 
 [profile.release]
-opt = "z"
+opt = 3
 lto = true
 strip = true
 

@@ -19,7 +19,7 @@ export namespace config::desugar_detail {
         return std::pair{std::string(parsed->host), parsed->port};
     }
 
-    [[gnu::cold, clang::minsize]] inline auto desugar_endpoints(Node& node) -> std::expected<void, std::string> {
+    [[gnu::cold]] inline auto desugar_endpoints(Node& node) -> std::expected<void, std::string> {
         for (auto& child : node.children) {
             if (child.name == "options") {
                 // Plugin settings use the plugin's own vocabulary, including
@@ -45,7 +45,7 @@ export namespace config::desugar_detail {
         return {};
     }
 
-    [[gnu::cold, clang::minsize]] inline auto desugar_group_members(Node& outbound, bool provider_manifest) -> std::expected<void, std::string> {
+    [[gnu::cold]] inline auto desugar_group_members(Node& outbound, bool provider_manifest) -> std::expected<void, std::string> {
         auto type = text_property(outbound, "type");
         if (!type || (*type != "selector" && *type != "fallback" &&
                       *type != "url-test" && *type != "load-balance"))
@@ -136,7 +136,7 @@ export namespace config::desugar_detail {
         return {};
     }
 
-    [[gnu::cold, clang::minsize]] inline auto push_multi_arg_predicate(Node& r, std::string_view kw, std::size_t start_arg) -> void {
+    [[gnu::cold]] inline auto push_multi_arg_predicate(Node& r, std::string_view kw, std::size_t start_arg) -> void {
         if (kw == "dscp") {
             Node pred{.name = "dscp"};
             pred.arguments.assign(r.arguments.begin() + static_cast<std::ptrdiff_t>(start_arg), r.arguments.end());
@@ -151,7 +151,7 @@ export namespace config::desugar_detail {
         }
     }
 
-    [[gnu::cold, clang::minsize]] inline auto desugar_ergonomic_route_rule(Node& r, std::vector<Node>& defaults_out,
+    [[gnu::cold]] inline auto desugar_ergonomic_route_rule(Node& r, std::vector<Node>& defaults_out,
         std::vector<Node>& program_out, SubRuleMap const& sub_rules,
         std::vector<std::string_view>& visiting, std::size_t& remaining, bool allow_default, bool force_child_ruleset = false,
         std::vector<Node> const& inherited_guards = {}) -> std::expected<void, std::string> {
@@ -350,7 +350,7 @@ export namespace config::desugar_detail {
         return {};
     }
 
-    [[gnu::cold, clang::minsize]] inline auto canonicalize_rulesets_block(Node& block, bool& seen)
+    [[gnu::cold]] inline auto canonicalize_rulesets_block(Node& block, bool& seen)
         -> std::expected<void, std::string> {
         if (seen || block.tag || !block.arguments.empty() || !block.properties.empty())
             return error("invalid or duplicate rulesets block");
@@ -377,7 +377,7 @@ export namespace config::desugar_detail {
         return {};
     }
 
-    [[gnu::cold, clang::minsize]] inline auto desugar_routing(Node& routing) -> std::expected<void, std::string> {
+    [[gnu::cold]] inline auto desugar_routing(Node& routing) -> std::expected<void, std::string> {
         bool rules_seen = false;
         bool rulesets_seen = false;
         SubRuleMap sub_rules;

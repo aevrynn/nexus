@@ -2,7 +2,7 @@ export module relay.stream_relay;
 import std;
 import capy;
 import corosio;
-import proxy.v4;
+import proxy.v5;
 import relay;
 import net.stream_relay;
 import platform.socket_options;

@@ -8,10 +8,10 @@ const reservedNames = new Set([
     "acme", "anytls", "auto-detect-interface", "block", "bridge", "default", "direct", "endpoint",
     "fallback", "fixed-tcp", "fixed-udp", "http", "http-connect", "hysteria2", "inbound", "interface",
     "libraries", "library", "listener-users", "load-balance", "mark", "masque", "masque-client",
-    "masque-server", "memory-watchdog", "mixed", "naive", "network-strategy", "network-type", "openconnect",
-    "openvpn-client", "openvpn-server", "outbound", "plugin", "redirect", "reference", "reverse-tunnel",
-    "selector", "shadowsocks", "shadowtls", "snell", "sni-demux", "socks5", "ssh", "tailscale", "tproxy",
-    "trojan", "tuic", "tun", "url-test", "vless", "wireguard"
+    "masque-server", "memory-watchdog", "mixed", "naive", "netbird", "network-strategy", "network-type",
+    "openconnect", "openvpn-client", "openvpn-server", "outbound", "plugin", "redirect", "reference",
+    "reverse-tunnel", "selector", "shadowsocks", "shadowtls", "snell", "sni-demux", "socks5", "ssh",
+    "tailscale", "tproxy", "trojan", "tuic", "tun", "url-test", "vless", "wireguard"
 ]);
 const reservedPrefixes = ["default-"];
 // END generated library names

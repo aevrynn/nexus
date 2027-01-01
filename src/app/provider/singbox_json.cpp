@@ -460,7 +460,7 @@ namespace provider::detail {
                 if (p) doc.proxies.push_back(std::move(*p));
                 else {
                     auto type = lower_ascii(get_str(ep, "type"));
-                    if (type == "wireguard" || (type == "tailscale" && !doc.tailscale_exits.empty()))
+                    if (type == "wireguard" || type == "netbird" || (type == "tailscale" && !doc.tailscale_exits.empty()))
                         return std::unexpected(p.error());
                     doc.warnings.push_back(p.error());
                 }

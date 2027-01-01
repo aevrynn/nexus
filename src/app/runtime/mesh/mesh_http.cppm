@@ -25,7 +25,7 @@ namespace cli::mesh_endpoint::http_client {
         current.cancel();
         delete &current;
     }
-    auto submit(nx_mesh_http* p,nx_http_message const* msg,nx_mesh_request* out) -> int {
+    auto submit(nx_mesh_http* p,nx_http_message const* msg,int end_stream,nx_mesh_request* out) -> int {
         if (!p || !msg || !out || msg->count>96 || (msg->count && !msg->headers) ||
             !msg->method.data || !msg->authority.data || !msg->target.data ||
             !msg->scheme.data || (msg->body.size && !msg->body.data)) return -1;
@@ -38,21 +38,39 @@ namespace cli::mesh_endpoint::http_client {
             fields[4+i]={view(field.name),view(field.value)};
         }
         Body body(reinterpret_cast<std::uint8_t const*>(msg->body.data),msg->body.size);
-        auto result=client(p).submit(std::span(fields).first(msg->count+4),{body,true});
+        auto result=client(p).submit(std::span(fields).first(msg->count+4),{body,end_stream!=0});
         if (!result) return -1;
         *out={result->slot,result->generation,result->id};
         return 0;
     }
+    auto provide(nx_mesh_http* p,nx_mesh_request request,nx_key_view body,int end_stream) noexcept -> int {
+        if (!p || (body.size && !body.data)) return -1;
+        auto result=client(p).provide(ticket(request),{{body.data,body.size},end_stream!=0});
+        return result ? static_cast<int>(*result) : -1;
+    }
+    auto tx_consumed(nx_mesh_http* p,nx_mesh_request request) noexcept -> int {
+        if (!p) return -1;
+        auto result=client(p).tx_consumed(ticket(request));
+        return result ? static_cast<int>(*result) : -1;
+    }
     auto response(nx_mesh_http* p,nx_mesh_request request,nx_http_message* out) -> int {
         auto result=client(p).response(ticket(request));
-        if (!result) return -1;
-        out->status=static_cast<std::uint16_t>(result->status);
-        if (result->failure) return -1;
+        if (!result || result->failure) return -1;
         auto data=client(p).peek(ticket(request));
         if (!data) return -1;
-        out->version=2;
-        out->body={reinterpret_cast<char const*>(data->data()),data->size()};
-        out->remote_end=result->remote_end && result->closed;
+        *out={.body={reinterpret_cast<char const*>(data->data()),data->size()},
+              .status=static_cast<std::uint16_t>(result->status),.version=2,.remote_end=result->remote_end,
+              .close=result->closed};
+        return 0;
+    }
+    auto fields(nx_mesh_http* p,nx_mesh_request request,int trailers,nx_mesh_field emit,void* context) -> int {
+        if (!p || !emit) return -1;
+        auto result=client(p).response(ticket(request));
+        if (!result || result->failure) return -1;
+        for (auto const& field:trailers ? result->trailers : result->headers) {
+            if (emit(context,{{field.name.data(),field.name.size()},{field.value.data(),field.value.size()}}))
+                return -1;
+        }
         return 0;
     }
     auto consume(nx_mesh_http* p,nx_mesh_request request,std::size_t n) -> int {
@@ -161,8 +179,8 @@ namespace cli::mesh_endpoint::http_client {
         auto bytes=n ? std::string_view(reinterpret_cast<char const*>(data),n) : std::string_view{};
         return reinterpret_cast<Reply*>(p)->parse(bytes,eof!=0,emit,context,*out,*consumed);
     }
-    export inline constexpr nx_mesh_http_v1 api{
-        NX_MESH_HTTP_ABI,sizeof(nx_mesh_http_v1),create,destroy,submit,response,consume,release,input,output,
+    export inline constexpr nx_mesh_http_v2 api{
+        NX_MESH_HTTP_ABI,sizeof(nx_mesh_http_v2),create,destroy,submit,provide,tx_consumed,response,fields,consume,release,input,output,
         reply,discard,parse
     };
 }

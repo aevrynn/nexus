@@ -164,6 +164,7 @@ export namespace tailscale::wire {
                 if (!a->bits && canonical_prefix(a)) { p->peer.offers_exit=1; break; }
             }
             p->path=static_cast<std::uint8_t>(peer_path(p->direct,net->force_relay,p->home,net->region));
+            if (!p->path && p->peer_relay && !net->force_relay) p->path=wire_path_relay;
         }
         std::int64_t primary=resolve_exit(net->primary,peers,n);
         if (net->primary && !primary) return wire_no_exit;

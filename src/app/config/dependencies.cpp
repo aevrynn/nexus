@@ -4,7 +4,7 @@ import config.kdl_common;
 import platform.ip_address;
 import rules;
 namespace config {
-    auto validate_certificate_providers(Config const&) -> std::expected<void, std::string>;
+    auto validate_certificate_providers(Config&) -> std::expected<void, std::string>;
     auto make_outbound_distribution(Config const& config, std::string_view direct,
                                     std::optional<std::string> const& block)
         -> std::shared_ptr<rules::OutboundDistribution const>;
@@ -296,6 +296,16 @@ namespace config {
         }
         for (auto& ep : config.endpoints) {
             if (!ep.is_routable()) {
+                if (auto* mesh=std::get_if<MeshEndpoint>(&ep.config))
+                    for (auto& channel:mesh->channel_detours) {
+                        auto const* group=find_selector(config,channel.outbound);
+                        if (group && (group->uses_probe || group->uses_balance))
+                            return kdl::error("invalid Mesh channel-detour on ",ep.name);
+                        channel.index=physical(group ? std::string_view(group->selected_leaf) : channel.outbound);
+                        if (!channel.index || *channel.index==1 ||
+                            (*channel.index>=2 && mesh->tcp_options.configured()))
+                            return kdl::error("invalid Mesh channel-detour on ",ep.name);
+                    }
                 if (auto* mesh = std::get_if<MeshEndpoint>(&ep.config); mesh && mesh->detour) {
                     if (auto const* g = find_selector(config, *mesh->detour);
                         g && (g->uses_probe || g->uses_balance))
@@ -314,6 +324,10 @@ namespace config {
                 dependencies.push_back({next, *parent});
             }
             auto ok = std::visit([&](auto& c) {
+                if constexpr (std::same_as<std::remove_cvref_t<decltype(c)>, MeshEndpoint>)
+                    for (auto& channel:c.channel_detours)
+                        if (!bind_detour(channel.outbound,channel.index,next) ||
+                            (*channel.index>=2 && c.tcp_options.configured())) return false;
                 if constexpr (std::same_as<std::remove_cvref_t<decltype(c)>, PluginEndpoint>)
                     if (!ep.is_exit_view() && !bind_stream(c.spec, next)) return false;
                 if constexpr (requires { c.detour; c.detour_index; c.bootstrap_index; c.tcp_options; })
@@ -351,6 +365,7 @@ namespace config {
                 if (ep == config.endpoints.end() || !ep->supplies_dns(srv.kind))
                     return kdl::error({"DNS server '", srv.name, "' references missing or mismatched endpoint '", srv.endpoint_tag, "'"});
                 if (auto plugin = std::get_if<PluginEndpoint>(&ep->config)) plugin->dns_lease = true;
+                if (auto mesh = std::get_if<MeshEndpoint>(&ep->config)) mesh->supplies_names = true;
                 // A lookup may start its own endpoint. Its bootstrap path
                 // therefore cannot route back through this resolver.
                 if (uses_ip_lease(srv.kind))

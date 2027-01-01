@@ -82,9 +82,9 @@ if [ "$DRY_RUN" -eq 1 ]; then
     echo "Nexus macOS arm64 PGO build plan:"
     echo "  target:      darwin-arm64 (aarch64-macos)"
     if [ -n "$PGO_GENERATE" ]; then
-        echo "  profile:     pgo-gen (-Oz)"
+        echo "  profile:     pgo-gen (-O3)"
     else
-        echo "  profile:     release (-Oz + LTO)"
+        echo "  profile:     release (-O3 + LTO)"
     fi
     echo "  pgo:         $USE_PGO (native build.mcpp NEXUS_PGO_GENERATE -> train -> llvm-profdata -> NEXUS_PGO_USE)"
     [ -z "$PGO_GENERATE" ] || echo "  generate:    $PGO_GENERATE (Stage 1 only)"
@@ -186,7 +186,7 @@ else
 
     python3 "$ROOT/scripts/pgo_profiles.py" "$PROFDATA_BIN" "$PROFRAW_DIR" "$MERGED_PROF"
 
-    echo "==> [macOS PGO 3/3] Building release binary (-Oz + LTO + PGO)..."
+    echo "==> [macOS PGO 3/3] Building release binary (-O3 + LTO + PGO)..."
     build_darwin_stage "$PKG_DIR" "$OUT_BIN" "use" "$MERGED_PROF"
 fi
 

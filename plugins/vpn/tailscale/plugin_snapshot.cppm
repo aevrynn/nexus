@@ -14,6 +14,7 @@ export namespace tailscale::snapshot {
         inplace_vector<cm::Prefix,cm::max_prefixes> addresses,allowed_ips;
         inplace_vector<cm::Endpoint,cm::max_endpoints> endpoints;
         bool machine_authorized=false,expired=false;
+        std::uint8_t capability=0;
         std::optional<std::chrono::sys_seconds> not_after;
         std::optional<cm::DiscoKey> discovery;
         std::string dns_name;
@@ -60,7 +61,7 @@ export namespace tailscale::snapshot {
         static auto own(cm::PeerCandidate const& p) -> Peer {
             auto const& f=p.fields;
             Peer peer{.id=f.id,.home_derp=f.home,.key=*control::NodePublic::from_bytes(f.key),
-                .machine_authorized=bool(f.authorized),.expired=bool(f.expired),
+                .machine_authorized=bool(f.authorized),.expired=bool(f.expired),.capability=f.capability,
                 .dns_name=decode_name(f.name),.cert_domains=decode_cert_domains(f.certs)};
             if (f.has_discovery) peer.discovery=std::to_array(f.discovery);
             if (p.has_expiry) peer.not_after=std::chrono::sys_seconds(std::chrono::seconds(p.expiry_seconds));

@@ -1,6 +1,6 @@
 module cli.masque_ip_server;
 import std;
-import proxy.v4;
+import proxy.v5;
 import config;
 import functional;
 import relay.http3_datagrams.network;

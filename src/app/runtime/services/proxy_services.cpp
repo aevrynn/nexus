@@ -447,7 +447,7 @@ namespace cli {
             auto state = svc.get_if<svc_detail::PluginServiceState>();
             if (!state || !state->listener.state || state->name != name) continue;
             auto api = nx_service_listener(state->profile->api->service);
-            if (!api || api->size < offsetof(nx_service_listener_v1, snapshot) + sizeof(api->snapshot) ||
+            if (!api || api->size < offsetof(nx_service_listener_v2, snapshot) + sizeof(api->snapshot) ||
                 !api->snapshot) break;
             ListenerMetrics data{};
             api->snapshot(state->profile->configuration, &data);

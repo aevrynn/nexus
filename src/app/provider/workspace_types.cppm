@@ -89,6 +89,7 @@ export namespace provider {
         bool endpoint_on_demand = false;
         std::uint32_t l3_idle_timeout_s = 0;
         std::string ts_control_url, ts_auth_key, ts_state_dir, ts_hostname, ts_exit_node;
+        std::string nb_control_url, nb_setup_key, nb_state_dir, nb_hostname, nb_exit_node, nb_relay_detour;
         bool ts_ephemeral = false, ts_accept_routes = false, ts_exit_node_allow_lan = false;
         std::vector<std::string> ts_advertise_routes;
         std::string ovpn_transport, ovpn_cipher, ovpn_tls_auth_mode, ovpn_static_key_pem;

@@ -38,7 +38,7 @@ if (-not $McppHome) {
 if ($DryRun) {
     Write-Host "Nexus Windows x64 PGO build plan:"
     Write-Host "  target:      x86_64-windows-msvc"
-    $stageProfile = if ($BuildProfile) { $BuildProfile } elseif ($PgoGenerate) { "pgo-gen" } else { "release (-Oz + LTO)" }
+    $stageProfile = if ($BuildProfile) { $BuildProfile } elseif ($PgoGenerate) { "pgo-gen" } else { "release (-O3 + LTO)" }
     Write-Host "  profile:     $stageProfile"
     Write-Host "  pgo:         $(-not ($NoPgo -or $BuildProfile)) (native build.mcpp NEXUS_PGO_GENERATE -> train -> llvm-profdata -> NEXUS_PGO_USE)"
     if ($PgoGenerate) { Write-Host "  generate:    $PgoGenerate (Stage 1 only)" }
@@ -155,7 +155,7 @@ try {
         & $py (Join-Path $RepoRoot "scripts\pgo_profiles.py") $profdataBin $profrawDir $mergedProf
         if ($LASTEXITCODE -ne 0) { throw "PGO profile verification failed with exit code $LASTEXITCODE" }
 
-        Write-Host "==> [Windows PGO 3/3] Building release nxd.exe (-Oz + LTO + PGO)..."
+        Write-Host "==> [Windows PGO 3/3] Building release nxd.exe (-O3 + LTO + PGO)..."
         Invoke-McppWindowsBuild $pkgDir $Out "use" $mergedProf (Join-Path $workRoot "mcpp-use.log")
     }
 

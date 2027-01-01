@@ -1,6 +1,6 @@
 export module functional;
 import std;
-import proxy.v4;
+import proxy.v5;
 
 export namespace functional {
     namespace detail {
@@ -24,18 +24,18 @@ export namespace functional {
         template<bool Noexcept, class R, class... Args>
         struct view_callable_facade : pro::facade_builder
             ::template add_convention<pro::operator_dispatch<"()">, call_overload_t<true, Noexcept, R, Args...>>
-            ::template add_skill<pro::skills::slim>
-            ::template support_copy<pro::constraint_level::trivial>
-            ::template support_relocation<pro::constraint_level::trivial>
-            ::template support_destruction<pro::constraint_level::trivial>
+            ::template restrict_layout<sizeof(void*), alignof(void*)>
+            ::template support_copy<pro::lifetime_requirement::trivial>
+            ::template support_relocation<pro::lifetime_requirement::trivial>
+            ::template support_destruction<pro::lifetime_requirement::trivial>
             ::build {};
 
         template<bool Copyable, bool IsConst, bool Noexcept, class R, class... Args>
         struct owning_callable_facade : pro::facade_builder
             ::template add_convention<pro::operator_dispatch<"()">, call_overload_t<IsConst, Noexcept, R, Args...>>
             ::template restrict_layout<callable_sbo_bytes, alignof(std::max_align_t)>
-            ::template support_copy<Copyable ? pro::constraint_level::nontrivial : pro::constraint_level::none>
-            ::template support_relocation<pro::constraint_level::nothrow>
+            ::template support_copy<Copyable ? pro::lifetime_requirement::supported : pro::lifetime_requirement::none>
+            ::template support_relocation<pro::lifetime_requirement::nothrow>
             ::build {};
 
         template<bool IsConst, bool Noexcept, class R, class T, class... Args>
@@ -64,7 +64,7 @@ export namespace functional {
         template<bool IsConst, bool Noexcept, class R, class... Args>
         class function_ref_impl {
             using Facade = view_callable_facade<Noexcept, R, Args...>;
-            pro::proxy<Facade> proxy_;
+            pro::proxy<Facade, pro::inline_metadata> proxy_;
 
             template<class Obj>
             static auto make_target_ptr(Obj& obj) noexcept {
@@ -79,7 +79,7 @@ export namespace functional {
             template<class Fn>
                 requires std::is_function_v<Fn> &&
                     (Noexcept ? std::is_nothrow_invocable_r_v<R, Fn*, Args...> : std::is_invocable_r_v<R, Fn*, Args...>)
-            function_ref_impl(Fn* fn) noexcept : proxy_(pro::make_proxy_inplace<Facade>(fn)) {}
+            function_ref_impl(Fn* fn) noexcept : proxy_(pro::make_proxy_inplace<Facade, Fn*, pro::inline_metadata>(fn)) {}
 
             template<class F>
                 requires view_callable_target<function_ref_impl, IsConst, Noexcept, R, F, Args...>
@@ -136,10 +136,9 @@ export namespace functional {
 
             template<class F>
                 requires owning_callable_target<owning_fn_impl, Copyable, IsConst, Noexcept, R, F, Args...>
-            owning_fn_impl(F&& fn) {
-                if (is_null_target(fn)) return;
-                proxy_ = pro::make_proxy<Facade, std::decay_t<F>>(std::forward<F>(fn));
-            }
+            owning_fn_impl(F&& fn)
+                : proxy_(is_null_target(fn) ? pro::proxy<Facade>{}
+                                            : pro::make_proxy<Facade, std::decay_t<F>>(std::forward<F>(fn))) {}
 
             auto reset() noexcept -> void { proxy_.reset(); }
             [[nodiscard]] explicit operator bool() const noexcept { return proxy_.has_value(); }

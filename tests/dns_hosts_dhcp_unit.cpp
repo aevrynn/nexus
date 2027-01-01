@@ -1,7 +1,7 @@
 import std;
 import capy;
 import corosio;
-import proxy.v4;
+import proxy.v5;
 import config;
 import cli.dns_transports;
 import cli.dns_message_runtime;

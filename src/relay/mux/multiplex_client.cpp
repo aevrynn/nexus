@@ -5,7 +5,7 @@ module relay;
 import std;
 import capy;
 import corosio;
-import proxy.v4;
+import proxy.v5;
 import relay.plugin;
 import net.operation_token;
 import net.connection_pool;

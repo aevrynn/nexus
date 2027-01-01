@@ -13,7 +13,7 @@ export import cli.svc_listener_http;
 export namespace cli::service_listener {
     using service_json::json_fields;
 
-    [[nodiscard]] inline auto valid(nx_service_plan const& plan, nx_service_listener_v1 const& api) noexcept -> bool {
+    [[nodiscard]] inline auto valid(nx_service_plan const& plan, nx_service_listener_v2 const& api) noexcept -> bool {
         auto host = [](nx_socket_address const& address) {
             return (address.ip.family == 4 || address.ip.family == 6) && address.scope_id == 0;
         };
@@ -32,6 +32,10 @@ export namespace cli::service_listener {
             if (token.size && (!clean(token) || !std::ranges::all_of(view(token), http::header_token))) return false;
         for (auto dest : std::span(plan.urls, plan.url_count))
             if (!clean(dest)) return false;
+        if (bool(plan.flags & NX_SERVICE_PEER_DIRECTORY)!=bool(plan.peer_endpoint_count) ||
+            plan.peer_endpoint_count>1024 || (plan.peer_endpoint_count && !plan.peer_endpoints)) return false;
+        for (auto endpoint : std::span(plan.peer_endpoints,plan.peer_endpoint_count))
+            if (!endpoint.size || endpoint.size>256 || !clean(endpoint)) return false;
         return true;
     }
 
@@ -43,7 +47,7 @@ export namespace cli::service_listener {
         std::optional<tls::ServerCredential> credential;
         std::vector<Destination> destinations;
 
-        [[nodiscard]] static auto prepare(nx_service_listener_v1 const& api, void const* configuration)
+        [[nodiscard]] static auto prepare(nx_service_listener_v2 const& api, void const* configuration)
             -> std::expected<Binding, std::string> {
             Binding result;
             auto& plan = result.plan;
@@ -68,7 +72,7 @@ export namespace cli::service_listener {
         }
     };
 
-    [[nodiscard]] inline auto attach(nx_service_listener_v1 const& api, void* configuration,
+    [[nodiscard]] inline auto attach(nx_service_listener_v2 const& api, void* configuration,
                                      nx_service_channel_v1 const& channel, std::string_view path)
         -> std::expected<std::vector<std::uint8_t>, std::string> {
         std::optional<rulefile::PrivateFile> existing;
@@ -86,7 +90,7 @@ export namespace cli::service_listener {
             }
         }
         struct Finish {
-            nx_service_listener_v1 const& api;
+            nx_service_listener_v2 const& api;
             void* configuration;
             ~Finish() { api.attached(configuration); }
         } finish{api, configuration};

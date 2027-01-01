@@ -325,7 +325,7 @@ export namespace quic {
                                                   packet.mtu_probe,packet.mtu_recoverable};
         }
 
-        [[gnu::cold, clang::minsize]] auto close_packet(std::span<std::uint8_t> bytes,net::DatagramClock::time_point now)
+        [[gnu::cold]] auto close_packet(std::span<std::uint8_t> bytes,net::DatagramClock::time_point now)
             -> OutputResult<net::DatagramOutput> requires Graceful {
             if(!active_count_)return {};
             std::size_t remaining=active_count_,pos=cursor_%active_count_;

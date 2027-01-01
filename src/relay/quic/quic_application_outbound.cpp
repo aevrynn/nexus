@@ -2,7 +2,7 @@ module;
 #include "../../../include/nexus/protocol_quic_profile.h"
 module relay;
 import std;
-import proxy.v4;
+import proxy.v5;
 import relay.quic_application_client;
 import relay.quic_application_client_profile;
 import relay.quic_application_gateway;

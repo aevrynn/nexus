@@ -75,7 +75,7 @@ namespace {
     struct TestIpPort {
         nx_protocol_v4 const& descriptor = *wireguard_descriptor();
         nx_ip_port_v1 const& api = *nx_protocol_ip(&descriptor);
-        nx_ip_udp_v1 const& udp = *api.udp;
+        nx_ip_udp_v2 const& udp = *api.udp;
         static constexpr std::uint64_t generation = 71;
         std::size_t peer_count;
         std::uint64_t revision = 0, next = 0;
@@ -122,7 +122,7 @@ namespace {
                 resolved[i] = local_address(port);
             }
             worker = api.create(configuration, &host, generation);
-            require(worker && !revision && !udp.connected(worker, resolved.data(), count, now_ns) && revision == 1,
+            require(worker && !revision && !udp.peers_changed(worker, resolved.data(), count, now_ns) && revision == 1,
                     "publish lease after UDP connect");
         }
         TestIpPort(TestIpPort const&) = delete;

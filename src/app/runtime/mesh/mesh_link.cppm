@@ -3,6 +3,8 @@ module;
 #include "../../../../include/nexus/protocol_mesh.h"
 export module cli.mesh_link;
 import std;
+import capy;
+import corosio;
 import relay;
 import platform.socket_options;
 import cli.mesh_registry;
@@ -27,6 +29,10 @@ export namespace cli::mesh_endpoint {
         auto generation() -> std::uint64_t {
             std::lock_guard lock(mutex_);
             return generation_;
+        }
+        auto advance() noexcept -> void {
+            std::lock_guard lock(mutex_);
+            ++generation_;
         }
         class Lease {
             NetworkGeneration& owner_;
@@ -149,14 +155,71 @@ export namespace cli::mesh_endpoint {
         }
     };
 
+    class Demand {
+        using Clock = std::chrono::steady_clock;
+        using Wake = capy::BoundWake<corosio::io_context>;
+        std::mutex lock_;
+        std::condition_variable_any changed_;
+        std::size_t active_ = 0;
+        Clock::time_point deadline_{};
+        std::chrono::seconds idle_;
+        Wake* wake_ = nullptr;
+        std::atomic_bool sleeping_{true};
+        std::atomic_bool managed_{true};
+    public:
+        explicit Demand(std::chrono::seconds idle) noexcept : idle_(idle) {}
+        auto activity(bool acquire) noexcept -> void {
+            if (!managed_.load(std::memory_order_relaxed)) return;
+            std::lock_guard guard(lock_);
+            if (acquire) {
+                if (active_++ != 0) return;
+                changed_.notify_one();
+            } else {
+                if (--active_ != 0) return;
+                deadline_ = Clock::now() + idle_;
+            }
+            if (wake_) (void)wake_->notify();
+        }
+        auto wait(std::stop_token stop) -> bool {
+            std::unique_lock guard(lock_);
+            if (!changed_.wait(guard, stop, [&] { return active_ != 0; }) || stop.stop_requested()) return false;
+            sleeping_.store(false, std::memory_order_release);
+            return true;
+        }
+        auto sleeping() const noexcept -> bool { return sleeping_.load(std::memory_order_acquire); }
+        auto keep_alive() noexcept -> void {
+            managed_.store(false,std::memory_order_relaxed);
+            sleeping_.store(false,std::memory_order_release);
+        }
+        auto set_wake(Wake* wake) noexcept -> void {
+            std::lock_guard guard(lock_);
+            wake_ = wake;
+        }
+        auto deadline() noexcept -> Clock::time_point {
+            std::lock_guard guard(lock_);
+            if (active_) return Clock::time_point::max();
+            if (Clock::now() >= deadline_) sleeping_.store(true, std::memory_order_release);
+            return deadline_;
+        }
+    };
+
     class OutboundLink final : public UserspaceLink {
+        std::optional<Demand> demand_;
         // The worker is stopped and joined before the link storage is released.
         std::jthread thread_;
     public:
-        explicit OutboundLink(auto run) : thread_([this, run = std::move(run)](std::stop_token stop) mutable {
-            try { if (run(stop, *this) != 0) failure(); }
-            catch (...) { failure(); }
-        }) {}
+        explicit OutboundLink(std::chrono::seconds idle, auto run) {
+            if (idle.count()) demand_.emplace(idle);
+            thread_ = std::jthread([this, run = std::move(run)](std::stop_token stop) mutable {
+                try { if (run(stop, *this, demand_ ? &*demand_ : nullptr) != 0) failure(); }
+                catch (...) { failure(); }
+            });
+        }
+        auto activity(bool acquire) noexcept -> void { if (demand_) demand_->activity(acquire); }
+        auto network() const -> std::optional<relay::MeshNetwork> {
+            if (demand_ && demand_->sleeping()) return {};
+            return UserspaceLink::network();
+        }
         auto stop() noexcept -> void {
             thread_.request_stop();
             if (thread_.joinable()) thread_.join();
@@ -173,6 +236,7 @@ export namespace cli::mesh_endpoint {
             : target_(std::move(target)), alias_reg_(std::move(alias_reg)), exit_node_(exit_node) {}
         auto network() const -> std::optional<Network> { return target_->network(); }
         auto failed() const noexcept -> bool { return target_->failed(); }
+        auto activity(bool acquire) noexcept -> void { target_->activity(acquire); }
         auto request_network_change(std::uint64_t id) noexcept -> void {
             target_->changes.request(id);
         }

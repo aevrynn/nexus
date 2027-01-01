@@ -278,6 +278,23 @@ export namespace wireguard {
             auto assigned=routes_.assign(peer,prefix); if (!assigned) return port_detail::route_failure(assigned.error());
             ++policy_epoch_; discard_business(); return {};
         }
+        [[nodiscard]] auto remove_route(PeerHandle peer,AllowedPrefix const& prefix) noexcept -> std::expected<void,PortFailure> {
+            if (!host_.registry().valid(peer)) return port_detail::failure(PortError::stale_peer);
+            if (policy_epoch_==std::numeric_limits<std::uint64_t>::max()) return port_detail::failure(PortError::policy_exhausted);
+            auto removed=routes_.unassign(peer,prefix);
+            if (!removed) return port_detail::route_failure(removed.error());
+            ++policy_epoch_;
+            discard_business();
+            return {};
+        }
+        [[nodiscard]] auto replace_allowed(PeerHandle peer,std::vector<AllowedPrefix> prefixes) noexcept -> bool {
+            if (!host_.registry().valid(peer) || prefixes.empty() || !routing::prepare_prefixes(prefixes) ||
+                policy_epoch_==std::numeric_limits<std::uint64_t>::max()) return false;
+            peers_[peer.slot].endpoint->replace_allowed(std::move(prefixes));
+            ++policy_epoch_;
+            discard_business();
+            return true;
+        }
         [[nodiscard]] auto erase_peer(PeerHandle peer) noexcept -> std::expected<void,PortFailure> {
             if (!host_.registry().valid(peer)) return port_detail::failure(PortError::stale_peer);
             if (policy_epoch_==std::numeric_limits<std::uint64_t>::max()) return port_detail::failure(PortError::policy_exhausted);

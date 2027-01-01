@@ -56,6 +56,12 @@ public struct WorkspaceNodeExtraConfig: Sendable, Equatable {
     public var tsControlUrl: String
     public var tsAuthKey: String
     public var tsStateDir: String
+    public var nbControlUrl: String
+    public var nbSetupKey: String
+    public var nbStateDir: String
+    public var nbHostname: String
+    public var nbExitNode: String
+    public var nbRelayDetour: String
     public var tsHostname: String
     public var tsEphemeral: Bool
     public var tsAcceptRoutes: Bool
@@ -144,6 +150,12 @@ public struct WorkspaceNodeExtraConfig: Sendable, Equatable {
         case tsControlUrl = "ts_control_url"
         case tsAuthKey = "ts_auth_key"
         case tsStateDir = "ts_state_dir"
+        case nbControlUrl = "nb_control_url"
+        case nbSetupKey = "nb_setup_key"
+        case nbStateDir = "nb_state_dir"
+        case nbHostname = "nb_hostname"
+        case nbExitNode = "nb_exit_node"
+        case nbRelayDetour = "nb_relay_detour"
         case tsHostname = "ts_hostname"
         case tsEphemeral = "ts_ephemeral"
         case tsAcceptRoutes = "ts_accept_routes"
@@ -225,6 +237,12 @@ public struct WorkspaceNodeExtraConfig: Sendable, Equatable {
         tsControlUrl: String = "",
         tsAuthKey: String = "",
         tsStateDir: String = "",
+        nbControlUrl: String = "",
+        nbSetupKey: String = "",
+        nbStateDir: String = "",
+        nbHostname: String = "",
+        nbExitNode: String = "",
+        nbRelayDetour: String = "",
         tsHostname: String = "",
         tsEphemeral: Bool = false,
         tsAcceptRoutes: Bool = false,
@@ -304,6 +322,12 @@ public struct WorkspaceNodeExtraConfig: Sendable, Equatable {
         self.tsControlUrl = tsControlUrl
         self.tsAuthKey = tsAuthKey
         self.tsStateDir = tsStateDir
+        self.nbControlUrl = nbControlUrl
+        self.nbSetupKey = nbSetupKey
+        self.nbStateDir = nbStateDir
+        self.nbHostname = nbHostname
+        self.nbExitNode = nbExitNode
+        self.nbRelayDetour = nbRelayDetour
         self.tsHostname = tsHostname
         self.tsEphemeral = tsEphemeral
         self.tsAcceptRoutes = tsAcceptRoutes

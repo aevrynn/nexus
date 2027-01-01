@@ -153,10 +153,10 @@ typedef struct nx_service_v1 {
     void (*poll)(void *configuration, uint64_t monotonic_ms);
     void (*stop)(void *configuration);
     /* Optional passive service, defined in protocol_services.h. */
-    const struct nx_service_listener_v1 *listener;
+    const struct nx_service_listener_v2 *listener;
 } nx_service_v1;
 
-NX_SDK_INLINE const struct nx_service_listener_v1 *nx_service_listener(const nx_service_v1 *s) {
+NX_SDK_INLINE const struct nx_service_listener_v2 *nx_service_listener(const nx_service_v1 *s) {
     return s && s->version == NX_SERVICE_ABI &&
            s->size >= offsetof(nx_service_v1, listener) + sizeof(s->listener) ? s->listener : NULL;
 }

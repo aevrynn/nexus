@@ -55,6 +55,11 @@ export namespace control_api {
         std::string interface_name;
     };
 
+    struct EndpointPaths {
+        std::uint64_t generation;
+        std::uint32_t direct, peer_relay, infrastructure_relay, unavailable;
+    };
+
     struct EndpointStatusMetric {
         std::string name;
         std::string display_name;
@@ -65,6 +70,7 @@ export namespace control_api {
         std::string interface_name;
         std::optional<std::uint32_t> latency_ms;
         std::optional<std::uint32_t> peers;
+        std::optional<EndpointPaths> paths;
         std::vector<std::string> addresses;
         std::string detail;
         bool needs_login = false;

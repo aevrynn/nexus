@@ -1,7 +1,7 @@
 module relay;
 import :session_internal;
 import crypto;
-import proxy.v4;
+import proxy.v5;
 import std;
 import platform.socket_fast_io;
 import rules;

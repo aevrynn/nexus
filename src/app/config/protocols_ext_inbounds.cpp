@@ -31,7 +31,7 @@ namespace config {
 
     }
 
-    [[gnu::cold, clang::minsize]] auto parse_shadowtls_inbound(Node& node, InboundConfig& result)
+    [[gnu::cold]] auto parse_shadowtls_inbound(Node& node, InboundConfig& result)
         -> std::expected<std::uint16_t, std::string> {
         auto tag = argument(node);
         auto type = text_property(node, "type");
@@ -67,7 +67,7 @@ namespace config {
         return result.port;
     }
 
-    [[gnu::cold, clang::minsize]] auto parse_shadowtls_outbound(Node& node, TcpProxyOutbound& out)
+    [[gnu::cold]] auto parse_shadowtls_outbound(Node& node, TcpProxyOutbound& out)
         -> std::expected<void, std::string> {
         Node carrier{.name = node.name, .arguments = node.arguments};
         carrier.children.push_back(Node{.name = "library", .arguments = {{std::string{"module:shadowtls"}, {}}}});

@@ -282,9 +282,11 @@ curl -sS -X PUT http://127.0.0.1:9090/v1/mode \
 
 在 `/v1/ws` 订阅 `endpoints` 频道 会先收到 `endpoints` 事件，此后按指定间隔采样并只发送变化的完整快照。间隔范围为 200 到 10000 毫秒。每个事件的数据格式与普通 GET 相同。可用出口在 `exits` 字段，已选出口为 `selected_exit`。使用 `pending` 判断是否有待处理的操作。
 
+按需 Mesh 端点休眠时返回 `state: "suspended"`，下一条使用该端点的流会唤醒它。发布路径快照的 Mesh 插件额外返回 `paths`，其中 `generation` 为工作线程代次，`direct`、`peer_relay`、`infrastructure_relay` 和 `unavailable` 为各类路径的对端数。状态来自当前选路，路径计数可用时随同一个快照返回。
+
 插件端点使用当前生效的出站表。网络可用时附带 `network_revision` 和 `addresses`。插件可选报 `latency_ms`、`peers` 和 `needs_login`。未注册、暂无网络、永久失败和状态回调错误分别显示 `stopped`、`disconnected`、`failed`、`degraded`。控制查询不会自动登录或启动隧道。
 
-返回主配置顶层 `endpoints {}` 中声明的全部 8 类 L3 端点（`plugin`、`wireguard`、`tailscale`、`openvpn-client`、`openvpn-server`、`openconnect`、`masque-client`、`masque-server`）的运行期状态摘要，**绝不输出私钥、预共享密钥、证书私钥或口令**。当 `tailscale` 端点处于待交互登录或密钥过期需重认证状态时，`state` 返回 `"needs_login"` 并附加 `needs_login: true` 与 `auth_url`（由控制面下发的登录链接）。
+返回主配置顶层 `endpoints {}` 中各 L3 端点的运行状态。支持交互注册的 Mesh 插件在需要授权时报告 `state: "needs_login"` 和 `needs_login: true`。控制服务有可用验证地址时，还会提供 `auth_url`。
 
 ```json
 {

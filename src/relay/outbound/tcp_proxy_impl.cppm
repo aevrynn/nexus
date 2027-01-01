@@ -14,7 +14,7 @@ import net.tcp_fast_open_stream;
 import net.udp_connect;
 import platform.socket_options;
 import relay.dns_routing;
-import proxy.v4;
+import proxy.v5;
 import rulefile;
 import socks5;
 import utility;
@@ -301,7 +301,7 @@ namespace relay::tcp_proxy_detail {
         return factory;
     }
 
-    [[gnu::cold, clang::minsize]] auto make_tcp_proxy_factory(config::TcpProxyOutbound const& config, bool dns_available,
+    [[gnu::cold]] auto make_tcp_proxy_factory(config::TcpProxyOutbound const& config, bool dns_available,
                                 plugin::ConfigurationBatch* batch) -> std::expected<TunnelFactory, std::string> {
         using Protocol = config::TcpProxyProtocol;
         if (config.tls) {

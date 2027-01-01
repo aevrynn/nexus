@@ -312,7 +312,7 @@ export namespace config {
     [[nodiscard]] auto selected_udp_outbound(Config const&,std::string_view) noexcept -> std::string_view;
     [[nodiscard]] auto outbound_supports_udp(Config const&,std::string_view) noexcept -> bool;
     struct ReloadIdentities { std::string full, dns_policy, tun_live; };
-    [[nodiscard, gnu::cold, clang::minsize]] auto reload_identities(std::string_view input) -> std::expected<ReloadIdentities,std::string>;
+    [[nodiscard, gnu::cold]] auto reload_identities(std::string_view input) -> std::expected<ReloadIdentities,std::string>;
     [[nodiscard]] auto detect_host_parallelism() noexcept -> unsigned;
     [[nodiscard]] auto detect_auto_parallelism() noexcept -> unsigned;
     [[nodiscard]] auto validate_workers_spec(std::string_view spec) noexcept -> bool;
@@ -325,7 +325,7 @@ export namespace config {
         bool tun_inbound = false;
     };
     [[nodiscard]] auto parse_launch_settings(std::string_view input) -> std::expected<LaunchSettings, std::string>;
-    [[nodiscard, gnu::cold, clang::minsize]] auto parse_kdl(std::string_view input, ReloadIdentities* identities = nullptr) -> std::expected<Config, std::string>;
+    [[nodiscard, gnu::cold]] auto parse_kdl(std::string_view input, ReloadIdentities* identities = nullptr) -> std::expected<Config, std::string>;
 #ifdef NEXUS_CONFIG_PROVIDER
     // Management callers resolve subscriptions using the statically available
     // configuration, then validate the expanded document with parse_kdl.
@@ -335,7 +335,7 @@ export namespace config {
         // An empty block still needs removal when publishing native KDL.
         bool has_provider_block = false;
     };
-    [[nodiscard, gnu::cold, clang::minsize]] auto parse_provider_manifest(std::string_view input) -> std::expected<ProviderManifest, std::string>;
+    [[nodiscard, gnu::cold]] auto parse_provider_manifest(std::string_view input) -> std::expected<ProviderManifest, std::string>;
 #endif
     auto outbound_index(Config const&,std::string_view,std::optional<std::string> const&,std::string_view) -> std::optional<std::size_t>;
     auto bind_outbound_selectors(Config&,std::string_view,std::optional<std::string> const&) -> std::expected<void,std::string>;

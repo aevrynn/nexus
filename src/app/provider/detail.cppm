@@ -199,6 +199,7 @@ namespace provider::detail {
         case ProxyProtocol::tor: return "tor";
         case ProxyProtocol::wireguard: return "wireguard";
         case ProxyProtocol::tailscale: return "tailscale";
+        case ProxyProtocol::netbird: return "netbird";
         case ProxyProtocol::openvpn_client: return "openvpn-client";
         case ProxyProtocol::openconnect: return "openconnect";
         case ProxyProtocol::masque_client: return "masque-client";
@@ -207,7 +208,7 @@ namespace provider::detail {
     }
 
     inline auto is_endpoint_protocol(ProxyProtocol p) noexcept -> bool {
-        return p == ProxyProtocol::wireguard || p == ProxyProtocol::tailscale ||
+        return p == ProxyProtocol::wireguard || p == ProxyProtocol::tailscale || p == ProxyProtocol::netbird ||
                p == ProxyProtocol::openvpn_client || p == ProxyProtocol::openconnect ||
                p == ProxyProtocol::masque_client;
     }

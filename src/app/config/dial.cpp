@@ -39,7 +39,7 @@ namespace config {
             return validator.interface_name() == text && validator.valid();
         }
     }
-    [[gnu::cold, clang::minsize]] auto parse_tcp_dial_option(glaze::KdlNode const& node,TcpSocketOptions& options) -> std::expected<bool,std::string> {
+    [[gnu::cold]] auto parse_tcp_dial_option(glaze::KdlNode const& node,TcpSocketOptions& options) -> std::expected<bool,std::string> {
         if (node.name=="netns" || node.name=="protect-path") {
             auto path = kdl::scalar(node);
             auto& target=node.name=="netns" ? options.binding.network_namespace : options.binding.protect_path;
@@ -186,7 +186,7 @@ namespace config {
         return {};
     }
 
-    [[gnu::cold, clang::minsize]] auto parse_listen_option(glaze::KdlNode const& node, ListenOptions& listen) -> std::expected<bool, std::string> {
+    [[gnu::cold]] auto parse_listen_option(glaze::KdlNode const& node, ListenOptions& listen) -> std::expected<bool, std::string> {
         if (node.name == "bind-interface") {
             auto text = kdl::scalar(node);
             if (!text || !listen.bind_interface.empty() || !parse_iface_name(*text))
@@ -263,7 +263,7 @@ namespace config {
         },ep.config);
     }
 
-    [[gnu::noinline, clang::minsize]] static auto inherit_binding(RoutingDefaults const& d,
+    [[gnu::noinline]] static auto inherit_binding(RoutingDefaults const& d,
         platform::SocketBinding& b, bool has_explicit_network = false) -> void {
         if (d.default_mark && !b.routing_mark) b.routing_mark = *d.default_mark;
         bool const can_pick_iface = b.interface_name().empty() && b.network_namespace.empty() &&
@@ -282,7 +282,7 @@ namespace config {
     }
 
     // Only the resolver storage varies across protocols (optional or indirect).
-    [[gnu::noinline, clang::minsize]] static auto inherit_resolver(RoutingDefaults const& d, std::string_view host,
+    [[gnu::noinline]] static auto inherit_resolver(RoutingDefaults const& d, std::string_view host,
         auto& resolver, std::optional<std::size_t>& index) -> void {
         if (d.default_domain_resolver && d.default_domain_resolver_index && !resolver &&
             dns_hostname(host) && !platform::parse_ip_address(host)) {
@@ -291,7 +291,7 @@ namespace config {
         }
     }
 
-    [[gnu::cold, clang::minsize]] auto apply_routing_defaults(Config& config) -> std::expected<void, std::string> {
+    [[gnu::cold]] auto apply_routing_defaults(Config& config) -> std::expected<void, std::string> {
         auto& d = config.defaults;
         if (!d.configured()) return {};
         if (d.default_domain_resolver) {

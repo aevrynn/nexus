@@ -45,10 +45,10 @@ pwsh -File scripts/build-core-pgo.ps1 -Out target/windows-x64/nxd.exe
 
 | 平台 | 随包文件 | 位置 |
 | --- | --- | --- |
-| Linux 独立内核 | `nxd` 和 18 个 `nxd-*.so` | 软件包安装到 `/usr/bin/nxd` 与 `/usr/lib/nexus/`。压缩包放在 `bin/` |
-| Linux 桌面 | 同一份 `nxd` 和 18 个模块 | 软件包放在 `/usr/lib/nexus-desktop/`，压缩包放在 `lib/nexus-desktop/` |
-| Windows 独立内核与桌面 | `nxd.exe` 和 18 个 `nxd-*.dll` | 各 ZIP 的根目录 |
-| Android ARM64 | `libnxd.so` 和 18 个 `libnxd-*.so` | APK 安装后的 `applicationInfo.nativeLibraryDir` |
+| Linux 独立内核 | `nxd` 和 19 个 `nxd-*.so` | 软件包安装到 `/usr/bin/nxd` 与 `/usr/lib/nexus/`。压缩包放在 `bin/` |
+| Linux 桌面 | 同一份 `nxd` 和 19 个模块 | 软件包放在 `/usr/lib/nexus-desktop/`，压缩包放在 `lib/nexus-desktop/` |
+| Windows 独立内核与桌面 | `nxd.exe` 和 19 个 `nxd-*.dll` | 各 ZIP 的根目录 |
+| Android ARM64 | `libnxd.so` 和 19 个 `libnxd-*.so` | APK 安装后的 `applicationInfo.nativeLibraryDir` |
 
 内核按需加载模块。在 KDL 中可直接使用已注册的协议名。随包的 [SSMAPI 管理服务](../docs/configuration/services.md#12-listener-users-与-ssmapi)需在 `libraries` 声明别名。替换文件后重启内核。升级和回退时建议恢复相应发行包的完整文件，并核对校验和。请保护可执行文件及其模块目录的写权限。
 
@@ -140,7 +140,7 @@ bash scripts/package-linux-arch.sh \
 
 - **macOS（`arm64`）**：[scripts/package-macos-release.sh](../scripts/package-macos-release.sh) 产出独立 CLI 压缩包 `nexus-<ver>-darwin-arm64.tar.gz`（含 `bin/nxd`、[launchd/org.nexus.core.daemon.plist](launchd/org.nexus.core.daemon.plist)，CLI 服务独占 `org.nexus.core.daemon` / `org.nexus.core.daemon.<name>` 与 Shell 补全）及 `Nexus.app` 应用包（`Contents/MacOS/Nexus` + `Contents/Helpers/nxd` + `Contents/Library/LaunchDaemons/org.nexus.apple.daemon.plist`（含 `BundleProgram` 指向 `Contents/Helpers/nxd`），并在存在 `apple/Frameworks/NexusCore.xcframework` 时自动嵌入 `Contents/Frameworks/NexusCoreC.framework` + ad-hoc 签名，产出 `.app.zip` 与 `.dmg`）。
 - **Windows 运行库**。独立内核和桌面端需要 [Microsoft Visual C++ v14 x64 运行库](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)。提示缺少 `VCRUNTIME140` 或 `MSVCP140` 时，请安装或更新微软提供的 x64 版本。桌面端还需保留压缩包内的 `slint_cpp.dll`。
-- **Windows（`amd64`）**：[scripts/package-windows-release.ps1](../scripts/package-windows-release.ps1) 产出独立内核包 `nexus-<ver>-windows-amd64.zip`（含 `nxd.exe` 和 [windows/install-service.ps1](windows/install-service.ps1)）与桌面端包 `nexus-desktop-<ver>-windows-amd64.zip`（含 `nxui.exe`、同目录私有 `nxd.exe`、可选 `nexus-tun-helper.exe` 与 `slint_cpp.dll`）。手动打包时用 `-CoreBinary` 指定 `nxd.exe`，将全部 18 个协议 DLL 放在该程序旁。
+- **Windows（`amd64`）**：[scripts/package-windows-release.ps1](../scripts/package-windows-release.ps1) 产出独立内核包 `nexus-<ver>-windows-amd64.zip`（含 `nxd.exe` 和 [windows/install-service.ps1](windows/install-service.ps1)）与桌面端包 `nexus-desktop-<ver>-windows-amd64.zip`（含 `nxui.exe`、同目录私有 `nxd.exe`、可选 `nexus-tun-helper.exe` 与 `slint_cpp.dll`）。手动打包时用 `-CoreBinary` 指定 `nxd.exe`，将全部 19 个协议 DLL 放在该程序旁。
 - **Android ARM64** 通过 [Gradle](../android/app/build.gradle.kts) 打包转发程序、协议模块和独立的 JNI 配置库。运行前按 `nxd.sha256` 核验转发程序和协议模块。详见[非 Root 集成说明](../docs/platform/android/non-root-integration-guide.md)。
 - **Shell 自动补全**：[completions/nxd.bash](completions/nxd.bash)、[completions/_nxd](completions/_nxd)、[completions/nxd.fish](completions/nxd.fish)。
 - [跨平台 CI](../.github/workflows/ci-cross-platform.yml) 和[发布工作流](../.github/workflows/release.yml) 仅在手动触发并选择 Apple 运行器后构建 macOS 产物。`v*` 标签发布包含 Linux、Windows、Android 和 Web 产物。发布目录中的 `SOURCE_COMMIT` 标识源码提交，`SHA256SUMS` 覆盖本次归档的各个文件。

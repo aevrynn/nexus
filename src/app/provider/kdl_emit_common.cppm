@@ -466,6 +466,25 @@ export namespace provider::kdl_emit {
         return authority;
     }
 
+    inline auto emit_netbird_options(Writer& out,std::string_view tag,std::string_view control,
+                                     std::string_view state,std::string_view hostname,std::string_view exit,
+                                     std::string_view relay,std::uint16_t port)
+        -> std::expected<std::string_view,std::string> {
+        if (!control.empty() && (!control.starts_with("https://") ||
+            (control.substr(8).ends_with('/') ? control.substr(8,control.size()-9) : control.substr(8)).contains('/')))
+            return provider_error("invalid NetBird management URL on ",tag);
+        if (!state.empty() && !is_host_absolute_path(state))
+            return provider_error("NetBird state-dir must be absolute on ",tag);
+        auto host=emit_mesh_control_url(out,control,tag);
+        if (!host) return std::unexpected(host.error());
+        if (!state.empty()) out.quoted_line("    state-dir ",state);
+        if (!hostname.empty()) out.quoted_line("    hostname ",hostname);
+        if (!exit.empty()) out.quoted_line("    exit-node ",exit);
+        if (!relay.empty()) out << "    channel-detour \"relay\" outbound=" << Quoted(relay) << '\n';
+        if (port) out << "    listen-port " << port << '\n';
+        return host;
+    }
+
     struct L3CommonParams {
         bool system = false;
         std::string_view interface_name{};

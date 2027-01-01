@@ -3,6 +3,7 @@ module;
 #include "../../../../include/nexus/protocol_mesh.h"
 export module cli.mesh_registry;
 import std;
+import cli.mesh_endpoint;
 import packet.tun_network_plan;
 import platform.ip_address;
 import utility;
@@ -16,10 +17,10 @@ export namespace cli::mesh_endpoint {
     struct Binding {
         nx_protocol_v4 const* api;
         nx_ip_port_v1 const* ip;
-        nx_mesh_v1 const* mesh;
+        nx_mesh_v2 const* mesh;
         void* configuration;
         std::uint32_t flags;
-        Binding(nx_protocol_v4 const* root,nx_ip_port_v1 const* port,nx_mesh_v1 const* control,
+        Binding(nx_protocol_v4 const* root,nx_ip_port_v1 const* port,nx_mesh_v2 const* control,
                 void* cfg,std::uint32_t mode) noexcept
             : api(root),ip(port),mesh(control),configuration(cfg),flags(mode) {}
         Binding(Binding const&)=delete;
@@ -69,6 +70,12 @@ export namespace cli::mesh_endpoint {
         std::shared_ptr<Binding> binding_;
         bool persistent_;
         std::atomic<bool> system_mode_{false};
+        std::atomic<bool> suspended_{false};
+        bool activity_pinned_=false;
+        void* activity_context_=nullptr;
+        void (*activity_)(void*,bool) noexcept = nullptr;
+        void* packet_context_=nullptr;
+        void (*packet_wake_)(void*) noexcept = nullptr;
 
         std::mutex start_mu_;
         std::condition_variable start_cv_;
@@ -95,6 +102,12 @@ export namespace cli::mesh_endpoint {
         [[nodiscard]] auto has_known_node_key(std::array<std::uint8_t,32> const& key) noexcept -> bool;
         auto set_system_mode(bool v) noexcept -> void { system_mode_.store(v, std::memory_order_release); }
         [[nodiscard]] auto is_system_mode() const noexcept -> bool { return system_mode_.load(std::memory_order_acquire); }
+        auto set_suspended(bool v) noexcept -> void { suspended_.store(v, std::memory_order_release); }
+        [[nodiscard]] auto suspended() const noexcept -> bool { return suspended_.load(std::memory_order_acquire); }
+        auto set_activity(void*,void (*)(void*,bool) noexcept) noexcept -> void;
+        auto pin_activity(bool pinned) noexcept -> void;
+        auto set_packet_wake(void*,void (*)(void*) noexcept) noexcept -> void;
+        auto wake_packets() noexcept -> void;
         auto expect_startup() noexcept -> void;
         auto mark_startup_ready() noexcept -> void;
         auto mark_startup_failed(std::string reason) noexcept -> void;
@@ -142,11 +155,13 @@ export namespace cli::mesh_endpoint {
         std::uint64_t next_generation_ = 1;
         std::uint64_t next_staging_tx_ = 1;
         EntryMap entries_;
+        std::map<std::string,std::size_t,std::less<>> activity_pins_;
         std::map<ConfigGenKey, WeakSlot> by_config_gen_;
         std::map<std::uint64_t, StagedTx> staged_;
 
         static auto current_staging_tx() noexcept -> std::uint64_t&;
         static auto current_bypass_depth() noexcept -> std::uint32_t&;
+        auto release_activity(std::string_view tag) noexcept -> void;
         auto begin_staging() -> std::uint64_t;
         auto prepare_staging_commit(std::uint64_t tx) -> std::expected<void, std::string>;
         auto commit_prepared_staging(std::uint64_t tx) noexcept -> void;
@@ -232,5 +247,6 @@ export namespace cli::mesh_endpoint {
         [[nodiscard]] auto find(std::string_view tag, std::uint64_t config_generation = 0) const
             -> std::shared_ptr<EndpointServices>;
         [[nodiscard]] auto find_generation(std::string_view tag) const -> std::uint64_t;
+        [[nodiscard]] auto pin_activity(std::string tag) -> ActivityPin;
     };
 }

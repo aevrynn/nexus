@@ -1,7 +1,7 @@
 // Per-executor stream transport workers for standalone and multiplexed clients.
 module relay:transport_workers;
 import std;
-import proxy.v4;
+import proxy.v5;
 import corosio;
 import net.unified_stream;
 import :types;

@@ -4,7 +4,7 @@ import std;
 import containers.inplace_vector;
 import capy;
 import corosio;
-import proxy.v4;
+import proxy.v5;
 import relay.request_backend;
 import relay.session_quota;
 import relay.principal_limits;

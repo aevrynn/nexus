@@ -12,17 +12,20 @@ import relay.plugin;
 import tls.profiles;
 import tls.server_credential;
 import tls.corosio_server_handshake;
+import cli.mesh_outbound;
 
 namespace cli::service_listener {
     namespace {
         struct Listener {
             corosio::io_context& io;
-            nx_service_listener_v1 const& api;
+            nx_service_listener_v2 const& api;
             void* config;
             nx_service_plan plan;
             nx_service_channel_v1 channel;
             std::optional<tls::ServerCredential> credential;
             std::vector<Destination> destinations;
+            std::vector<mesh_outbound::ActivityPin> endpoint_pins;
+            decltype(nx_service_channel_v1::known_peer) lookup_peer;
             corosio::tcp_acceptor acceptor;
             std::optional<corosio::udp_socket> udp;
             containers::FlatHashMap<std::uint64_t, Connection*> clients;
@@ -31,12 +34,25 @@ namespace cli::service_listener {
             bool restart{}, active{};
             std::uint64_t next_id{1};
 
-            Listener(corosio::io_context& executor, nx_service_listener_v1 const& listener, void* application,
+            Listener(corosio::io_context& executor, nx_service_listener_v2 const& listener, void* application,
                      Binding&& binding, decltype(nx_service_channel_v1::known_peer) known)
                 : io(executor), api(listener), config(application), plan(binding.plan),
                   channel{NX_SERVICE_CHANNEL_ABI, sizeof(nx_service_channel_v1), this, send,
-                          (plan.flags & NX_SERVICE_PEER_DIRECTORY) ? known : nullptr, json_fields},
-                  credential(std::move(binding.credential)), destinations(std::move(binding.destinations)), acceptor(io) {}
+                          (plan.flags & NX_SERVICE_PEER_DIRECTORY) ? known_peer : nullptr, json_fields},
+                  credential(std::move(binding.credential)), destinations(std::move(binding.destinations)),
+                  lookup_peer(known), acceptor(io) {
+                endpoint_pins.reserve(plan.peer_endpoint_count);
+                for (auto tag:std::span(plan.peer_endpoints,plan.peer_endpoint_count))
+                    endpoint_pins.push_back(mesh_outbound::pin_activity(std::string(view(tag))));
+            }
+
+            static auto known_peer(void* context,nx_option_text tag,std::uint8_t const* key,std::size_t length) noexcept -> int {
+                if (!tag.data || !tag.size) return 0;
+                auto& self=*static_cast<Listener*>(context);
+                auto names=std::span(self.plan.peer_endpoints,self.plan.peer_endpoint_count);
+                return std::ranges::contains(names,view(tag),[](auto endpoint){return view(endpoint);}) &&
+                    self.lookup_peer(context,tag,key,length);
+            }
 
             Listener(Listener const&) = delete;
             auto operator=(Listener const&) -> Listener& = delete;

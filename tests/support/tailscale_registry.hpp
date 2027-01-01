@@ -2,8 +2,8 @@ namespace {
     auto bind_fixture(cli::mesh_endpoint::EndpointServices& service) -> tailscale::Config& {
         namespace mg=tailscale::management;
         static constexpr nx_protocol_v4 descriptor{.release=mg::release};
-        static constexpr nx_mesh_v1 mesh{
-            .version=NX_MESH_PORT_ABI,.size=sizeof(nx_mesh_v1),
+        static constexpr nx_mesh_v2 mesh{
+            .version=NX_MESH_PORT_ABI,.size=sizeof(nx_mesh_v2),
             .query=mg::query,.metadata=mg::metadata,.status=mg::status,.known_key=mg::known_key,
             .cert_get=mg::cert_get,.cert_store=mg::cert_store,.set_txt=mg::set_txt};
         auto cfg=std::make_unique<tailscale::Config>(tailscale::Services{mesh_fixture::keys(),mesh_fixture::port()},0);

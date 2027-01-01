@@ -233,11 +233,23 @@ namespace wireguard::mesh {
         if (!out || (!key && n) || (!a && an) || (!b && bn)) return 0;
         return blake2s::hmac_to(std::span<std::uint8_t, 32>(out, 32), {key, n}, {{a, an}, {b, bn}}).has_value();
     }
+    auto replace_allowed(nx_wg_port* owner,nx_wg_handle peer,nx_wg_prefix const* routes,std::size_t count) noexcept -> int {
+        if (!owner || !routes || !count || count>8192) return 0;
+        try {
+            std::vector<AllowedPrefix> prefixes;
+            prefixes.reserve(count);
+            for (auto const& route:std::span(routes,count)) prefixes.push_back(prefix(route));
+            return port(owner).replace_allowed(peer_id(peer),std::move(prefixes));
+        } catch (...) { return 0; }
+    }
+    auto remove_route(nx_wg_port* owner,nx_wg_handle peer,nx_wg_prefix const* route) noexcept -> int {
+        return owner && route && port(owner).remove_route(peer_id(peer),prefix(*route)).has_value();
+    }
 
     export inline constexpr nx_wireguard_port_v1 extension{
         NX_WIREGUARD_PORT_ABI, sizeof(nx_wireguard_port_v1), create, destroy, open, send_auxiliary, poll,
         add_peer, erase_peer, change_peer_path, assign_route, route_peer, enqueue_ip, receive_relay,
-        take_packet, valid_output, inner, digest, hmac
+        take_packet, valid_output, inner, digest, hmac, replace_allowed, remove_route
     };
     export inline constexpr nx_wireguard_batch_v1 batch_extension{
         NX_WIREGUARD_BATCH_ABI, sizeof(nx_wireguard_batch_v1),

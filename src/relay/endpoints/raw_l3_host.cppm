@@ -8,7 +8,7 @@ import config;
 import functional;
 import net.udp_socket;
 import platform.network_state;
-import proxy.v4;
+import proxy.v5;
 import :server_interface;
 
 export namespace relay::endpoints {

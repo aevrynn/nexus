@@ -9,7 +9,7 @@ import sniff.tcp;
 import sniff.tcp_io;
 import sniff.route_tcp;
 import config;
-import proxy.v4;
+import proxy.v5;
 import net.connect_stage;
 import relay.tun_tcp_resets;
 #ifdef NEXUS_ENABLE_FAKEIP

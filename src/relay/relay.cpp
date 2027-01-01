@@ -1,5 +1,5 @@
 module relay;
-import proxy.v4;
+import proxy.v5;
 import std;
 #ifdef NEXUS_ENABLE_FAKEIP
 import dns.fakeip_shared;

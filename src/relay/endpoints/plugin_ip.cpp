@@ -6,7 +6,7 @@ module relay;
 import std;
 import config;
 import corosio;
-import proxy.v4;
+import proxy.v5;
 import platform.socket_options;
 import relay.module_loader;
 import relay.plugin;

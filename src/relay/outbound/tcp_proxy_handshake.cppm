@@ -9,7 +9,7 @@ import http.connect;
 import http.header;
 import socks5;
 import utility;
-import proxy.v4;
+import proxy.v5;
 import :types;
 import :tunnel_facade;
 import :internal_decls;

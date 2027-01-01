@@ -14,6 +14,9 @@ NX_MODULE(masque)
 #ifdef MCPP_FEATURE_NAIVE_CLIENT
 NX_MODULE(naive)
 #endif
+#ifdef MCPP_FEATURE_NETBIRD
+NX_MODULE(netbird)
+#endif
 #ifdef MCPP_FEATURE_OPENCONNECT
 NX_MODULE(openconnect)
 #endif

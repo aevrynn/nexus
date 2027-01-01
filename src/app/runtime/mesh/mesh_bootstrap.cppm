@@ -72,7 +72,7 @@ export namespace cli::mesh_endpoint::bootstrap_detail {
             stop();
             owner = &cfg;
             bool const need_bootstrap = !cfg.bootstrap_dns && cfg.bootstrap_relay_server && cfg.bootstrap_relay_index;
-            bool const need_detour = cfg.detour_index && *cfg.detour_index >= 2 && (cfg.detour_relay_server || cfg.detour_relay_slot);
+            bool const need_detour = cfg.uses_detour() && (cfg.detour_relay_server || cfg.detour_relay_slot);
             if (!need_bootstrap && !need_detour) return true;
             auto fail_closed = [&] {
                 if (need_bootstrap) {
@@ -269,7 +269,7 @@ export namespace cli::mesh_endpoint::bootstrap_detail {
     using Connector = tls::detail::UnifiedConnector<DynamicResolver, DetourLower, tls::ClientProfile>;
 
     inline auto userspace_config_fingerprint(Config const& cfg) -> std::string {
-        if (cfg.detour_index && *cfg.detour_index >= 2) return {};
+        if (cfg.uses_detour()) return {};
         // The option text only identifies paths. A live link can be reused
         // across generations only if the files assigned to its factory match.
         std::vector<std::string_view> files;
@@ -334,8 +334,12 @@ export namespace cli::mesh_endpoint::bootstrap_detail {
                   feed_str(cfg.tag) && feed_str(cfg.name) && feed_str(cfg.interface) &&
                   feed_str(cfg.ca_file) && feed_str(cfg.auth_key_file) && feed_str(cfg.state_dir) &&
                   feed_ep(cfg.listen) && feed_u64(cfg.mtu) && feed_u64(cfg.system) &&
-                  feed_u64(cfg.ephemeral) && feed_u64(cfg.exit_nodes.size());
+                  feed_u64(cfg.ephemeral) && feed_u64(cfg.supplies_certificates) && feed_u64(cfg.supplies_names) &&
+                  feed_u64(cfg.idle_timeout.count()) && feed_u64(cfg.exit_nodes.size());
         for (auto const& exit : cfg.exit_nodes) ok = ok && feed_str(exit);
+        ok = ok && feed_u64(cfg.detour_index.value_or(0)) && feed_u64(cfg.channel_detours.size());
+        for (auto const& channel : cfg.channel_detours)
+            ok = ok && feed_str(channel.role) && feed_u64(channel.index.value_or(0));
         ok = ok && feed_u64(cfg.profile_ca_files.size());
         for (auto const& path : cfg.profile_ca_files) ok = ok && feed_str(path) && feed_file(path);
         ok = ok && feed_str(cfg.bootstrap_bridge) && feed_u64(cfg.bootstrap_server.has_value() ? 1u : 0u);

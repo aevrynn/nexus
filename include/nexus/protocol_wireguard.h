@@ -15,7 +15,7 @@ extern "C" {
    All byte views are synchronous. Times are monotonic nanoseconds, except
    unix_ns which is a UTC timestamp. Values must fit in INT64_MAX. */
 #define NX_WIREGUARD_EXTENSION "nexus.wireguard.port"
-#define NX_WIREGUARD_PORT_ABI 1u
+#define NX_WIREGUARD_PORT_ABI 2u
 #define NX_WG_PACKET_BYTES 2048u
 struct nx_host_v1;
 typedef struct nx_wg_port nx_wg_port;
@@ -108,6 +108,10 @@ typedef struct nx_wireguard_port_v1 {
     /* BLAKE2s-256 or HMAC-BLAKE2s over a || b. Zero-length parts may be NULL. */
     int (*digest)(uint8_t out[32], const uint8_t *a, size_t, const uint8_t *b, size_t);
     int (*hmac)(uint8_t out[32], const uint8_t *key, size_t, const uint8_t *a, size_t, const uint8_t *b, size_t);
+    /* Replace packet admission without discarding the peer or its keys.
+       Update assigned routes separately on the same executor turn. */
+    int (*replace_allowed)(nx_wg_port *, nx_wg_handle, const nx_wg_prefix *, size_t);
+    int (*remove_route)(nx_wg_port *, nx_wg_handle, const nx_wg_prefix *);
 } nx_wireguard_port_v1;
 
 NX_SDK_INLINE int nx_wireguard_valid(const nx_wireguard_port_v1 *p) {
@@ -115,7 +119,7 @@ NX_SDK_INLINE int nx_wireguard_valid(const nx_wireguard_port_v1 *p) {
            p->create && p->destroy && p->open && p->send_auxiliary && p->poll &&
            p->add_peer && p->erase_peer && p->change_peer_path && p->assign_route &&
            p->route_peer && p->enqueue_ip && p->receive_relay && p->take_packet &&
-           p->valid_output && p->inner && p->digest && p->hmac;
+           p->valid_output && p->inner && p->digest && p->hmac && p->replace_allowed && p->remove_route;
 }
 #ifdef __cplusplus
 }

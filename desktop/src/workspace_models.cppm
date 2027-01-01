@@ -112,6 +112,12 @@ export namespace desktop {
         std::string ts_control_url;
         std::string ts_auth_key;
         std::string ts_state_dir;
+        std::string nb_control_url;
+        std::string nb_setup_key;
+        std::string nb_state_dir;
+        std::string nb_hostname;
+        std::string nb_exit_node;
+        std::string nb_relay_detour;
         std::string ts_hostname;
         bool ts_ephemeral = false;
         bool ts_accept_routes = false;

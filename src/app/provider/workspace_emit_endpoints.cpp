@@ -120,7 +120,7 @@ namespace provider::ws_detail {
     }
 
     auto is_workspace_endpoint_protocol(std::string_view proto, std::string_view masque_mode) noexcept -> bool {
-        if (proto == "wireguard" || proto == "tailscale" || proto == "openvpn-client" ||
+        if (proto == "wireguard" || proto == "tailscale" || proto == "netbird" || proto == "openvpn-client" ||
             proto == "openconnect" || proto == "masque-client")
             return true;
         return proto == "masque" && lower_ascii(masque_mode) == "connect-ip";
@@ -215,7 +215,27 @@ namespace provider::ws_detail {
                 }
                 if (ka > 0) os << "    keepalive-s " << ka << '\n';
             }
+        } else if (ep_type == "netbird") {
+            if (ex.endpoint_system && (ctx.host.platform=="android" || ex.endpoint_on_demand))
+                return provider_error("NetBird system mode is unavailable for this endpoint on ",tag);
+            auto host=kdl_emit::emit_netbird_options(os,tag,ex.nb_control_url,ex.nb_state_dir,ex.nb_hostname,
+                ex.nb_exit_node,ex.nb_relay_detour,ex.wg_listen_port);
+            if (!host) return std::unexpected(host.error());
+            ctx.note_protect_host(host->empty() ? std::string_view("api.netbird.io") : *host);
+            if (!ex.nb_setup_key.empty()) {
+                auto secret=ctx.write_hashed_secret("netbird-setup",ex.nb_setup_key);
+                if (!secret) return std::unexpected(secret.error());
+                os.quoted_line("    auth-key-file ",*secret);
+            }
+            if (!ctx.resolved_ca_file.empty()) os.quoted_line("    ca-file ",ctx.resolved_ca_file);
+            if (auto ok=emit_ep_l3_opts(os,ex,tag,ex.wg_mtu,1280,1500,true);!ok) return std::unexpected(ok.error());
+            if (ctx.host.platform=="android" && !ctx.host.android.dns_bridge_socket_path.empty()) {
+                os.quoted_line("    domain-resolver ",mesh_resolver);
+                ctx.android_mesh_dns=true;
+            }
         } else if (ep_type == "tailscale") {
+            if (ex.endpoint_system && ex.endpoint_on_demand)
+                return provider_error("system Tailscale endpoint cannot use on-demand: ", tag);
             if (ctx.host.platform == "android" && ex.endpoint_system)
                 return provider_error("Android Tailscale requires a userspace endpoint on ", tag);
             auto host = kdl_emit::emit_mesh_control_url(os, ex.ts_control_url, tag);
@@ -250,7 +270,7 @@ namespace provider::ws_detail {
                 os.quoted_line("    ca-file ", ctx.resolved_ca_file);
             }
             std::uint16_t ts_mtu = (ex.wg_mtu >= 1280 && ex.wg_mtu != 1420) ? ex.wg_mtu : 0;
-            if (auto ok = emit_ep_l3_opts(os, ex, tag, ts_mtu, 1280, 1500, false); !ok)
+            if (auto ok = emit_ep_l3_opts(os, ex, tag, ts_mtu, 1280, 1500, true); !ok)
                 return std::unexpected(ok.error());
             if (ctx.host.platform == "android" && !ctx.host.android.dns_bridge_socket_path.empty()) {
                 os.quoted_line("    domain-resolver ", mesh_resolver);

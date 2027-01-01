@@ -1,7 +1,7 @@
 // Pooled gRPC carrier for handshake-only and filtered stream protocols.
 module relay:setup_grpc;
 import std;
-import proxy.v4;
+import proxy.v5;
 import relay.plugin;
 import grpc.headers;
 import grpc.session;

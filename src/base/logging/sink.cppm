@@ -2,7 +2,7 @@ module;
 #include <proxy/proxy_macros.h>
 export module logging.sink;
 import std;
-import proxy.v4;
+import proxy.v5;
 import logging.core;
 
 export namespace logging {

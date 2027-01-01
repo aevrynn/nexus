@@ -6,6 +6,7 @@ import std;
 import plugin.tailscale.control;
 import plugin.tailscale.control_messages;
 import plugin.tailscale.discovery;
+import plugin.tailscale.peer_relay;
 import plugin.tailscale.map_session;
 import plugin.tailscale.packet_filter;
 import plugin.tailscale.replies;
@@ -23,6 +24,20 @@ export namespace tailscale {
         std::vector<control_messages::Prefix> advertised;
     };
 
+    struct PathSnapshot {
+        std::mutex mutex;
+        nx_mesh_path_counts counts{};
+
+        auto publish(nx_mesh_path_counts next) noexcept -> void {
+            std::lock_guard lock(mutex);
+            counts=next;
+        }
+        auto report() noexcept -> nx_mesh_path_counts {
+            std::lock_guard lock(mutex);
+            return counts;
+        }
+    };
+
     // The host serializes every operation on one executor. This object owns
     // policy and the borrowed peer table from the active Map stream.
     class Device {
@@ -30,7 +45,11 @@ export namespace tailscale {
         enum class SendResult { accepted, blocked, dropped };
         struct RelayPacket { Key peer; std::vector<std::uint8_t> bytes; };
     private:
-        struct ActivePeer { Peer handle; wireguard_routes::Peer config; };
+        struct ActivePeer {
+            Peer handle;
+            wireguard_routes::Peer config;
+            std::optional<peer_relay::Target> relay;
+        };
         struct DropPort {
             PortApi const& api;
             auto operator()(nx_wg_port* port) const noexcept -> void { api.destroy(port); }
@@ -40,6 +59,8 @@ export namespace tailscale {
         nx_mesh_host_v1 const& mesh_;
         std::uint64_t generation_;
         DeviceOptions const& options_;
+        PathSnapshot* path_snapshot_;
+        std::uint32_t direct_paths_{}, relay_paths_{}, unavailable_paths_{};
         discovery::Paths paths_;
         std::unique_ptr<nx_wg_port,DropPort> port_;
         std::vector<SocketAddress> mandatory_,optional_;
@@ -67,6 +88,7 @@ export namespace tailscale {
             }
         };
         std::unique_ptr<RelayQueue> relay_packets_;
+        std::deque<RelayPacket> peer_relay_input_;
         mutable ReplyTable replies_;
         map_session::State const* state_{};
         // Keep only the unaccepted IP suffix. WireGuard fills each slot
@@ -80,6 +102,7 @@ export namespace tailscale {
         bool paused_{};
 
         auto active_peer(Peer) const noexcept -> ActivePeer const*;
+        auto publish_paths() noexcept -> void;
         auto tuple(Bytes) const noexcept -> std::optional<Flow>;
         auto outer_peer_allowed(Peer,SocketAddress const&) const noexcept -> bool;
         auto outer_allowed(SocketAddress const&) const noexcept -> bool;
@@ -101,7 +124,7 @@ export namespace tailscale {
         auto emit(Clock::time_point now,bool& repoll) -> bool;
 
     public:
-        Device(Services,nx_ip_host_v1 const&,nx_mesh_host_v1 const&,std::uint64_t,DeviceOptions const&,Bytes);
+        Device(Services,nx_ip_host_v1 const&,nx_mesh_host_v1 const&,std::uint64_t,DeviceOptions const&,Bytes,PathSnapshot* = nullptr);
         Device(Device const&)=delete;
         auto operator=(Device const&) -> Device& = delete;
         ~Device() { revoke(); }

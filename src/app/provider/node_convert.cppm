@@ -40,6 +40,7 @@ namespace provider {
             case ProxyProtocol::tor: return "tor";
             case ProxyProtocol::wireguard: return "wireguard";
             case ProxyProtocol::tailscale: return "tailscale";
+            case ProxyProtocol::netbird: return "netbird";
             case ProxyProtocol::openvpn_client: return "openvpn-client";
             case ProxyProtocol::openconnect: return "openconnect";
             case ProxyProtocol::masque_client: return "masque-client";
@@ -62,6 +63,7 @@ namespace provider {
             case ProxyProtocol::openvpn_client:
             case ProxyProtocol::openconnect:
             case ProxyProtocol::tailscale:
+            case ProxyProtocol::netbird:
             case ProxyProtocol::trojan:
             case ProxyProtocol::anytls:
             case ProxyProtocol::shadowtls:
@@ -211,6 +213,16 @@ namespace provider {
                     wp.reserved = std::format("{},{},{}", peer.reserved[0], peer.reserved[1], peer.reserved[2]);
                 n.extra.wg_peers.push_back(std::move(wp));
             }
+            break;
+        case ProxyProtocol::netbird:
+            n.extra.nb_control_url=p.nb_control_url;
+            n.extra.nb_setup_key=p.nb_setup_key;
+            n.extra.nb_state_dir=p.nb_state_dir;
+            n.extra.nb_hostname=p.nb_hostname;
+            n.extra.nb_exit_node=p.nb_exit_node;
+            n.extra.nb_relay_detour=p.nb_relay_detour;
+            n.extra.wg_mtu=p.wg_mtu;
+            n.extra.wg_listen_port=p.ep_listen_port;
             break;
         case ProxyProtocol::tailscale:
             n.extra.ts_control_url = p.ts_control_url;

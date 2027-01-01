@@ -377,7 +377,7 @@ routing {{ final "direct"; }}
                 assert rows["snell"]["state"] == "present"
                 assert rows["ssh"]["roles"] == ["outbound"]
                 assert rows["openvpn-server"]["roles"] == ["endpoint"]
-            required = (name, "nxd-wireguard.so") if kind == "tailscale" else (name,)
+            required = (name, "nxd-wireguard.so") if kind in ("tailscale", "netbird") else (name,)
             loaded(pid, *required)
 
     for kind in ("trojan", "tuic", "hysteria2"):
@@ -416,6 +416,11 @@ routing {{ final "direct"; }}
     ephemeral #true
 }}"""
     await verify(binary, "tailscale", mesh_config(ts), port)
+    nb = """netbird "nb" {
+    control-url "https://127.0.0.1:9"
+    on-demand #true
+}"""
+    await verify(binary, "netbird", mesh_config(nb), port)
     # A real mesh module loads its UDP transport by its declared dependency.
     mesh, transport = root / "nxd-tailscale.so", root / "nxd-wireguard.so"
     mesh.symlink_to(binary.with_name(mesh.name))

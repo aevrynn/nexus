@@ -340,3 +340,36 @@ Linux 的管理命令、REST、WebSocket、协议插件和流量回归通过。A
 两端各有 17 个插件摘要一致，库体积变化来自 Tailscale。Linux 主程序自维护前累计缩小 751,616 字节。本轮未测量吞吐和配置重载耗时。
 
 通过 Linux 的 18 个插件装载及通信回归、配置检查和重载、WebSocket 分片及 DERP 分段测试。复核 sing-box `testing` 为 `6ce13cc0689d78a035b90d350103a7a5ac3f592c`，Xray `main` 为 `b1ed35bdafa1625a8764fe8df95009fc66df0841`，使用摘要一致的构建通过回环互通。Android 通过 145 项 JVM 测试、APK 内 18 个库的校验和 QEMU 的 Tailscale DERP 双向 UDP。[上游构建](upstream-parity-watch.md#2026-12-31-插件订阅和切网) · [插件回归](../../tests/protocol_plugin_e2e.py) · [DERP 分段用例](../../tests/tailscale_derp_connection.cpp)
+
+### 端点能力下一阶段
+
+实施按宿主、SDK、插件的依赖顺序推进。宿主阶段完成接口、运行实现、配置约束及代码路径优化，之后接入对应插件。公共扩展单独协商版本和表长，保留根描述符 v4。同一能力由 Linux 和 Android 共用源码，Android 沿用 VpnService 交付的设备和套接字保护。所有关联生产代码完成后，集中新增或调整用例、构建、验证和量体积。[目标契约](../architecture/endpoint-system-tun.md#5-端点能力扩展设计)
+
+| 顺序 | 交付项 | 完成条件 |
+| --- | --- | --- |
+| 1 | **宿主与 SDK**。逐 UDP 对端状态及重绑、显式按需生命周期、Mesh 承载分配与实例状态、可选证书能力及路径快照 | UDP 子表直接升级到 v2；配置能明确拒绝能力不符的组合；故障、取消、晚到完成和租约回滚可推导；默认转发路径保留同步完成和批量收发 |
+| 2 | **WireGuard**。接入逐对端恢复 | 一个地址族或对端离线时其余对端仍转发；恢复后只更新受影响的路径；原先所属的前缀在失败时不会转交给不同对端 |
+| 3 | **Tailscale**。接入按需启停、Peer Relay 客户端及路径状态 | 配置导入与工作区保留 `on_demand`；MagicDNS、证书、活动流、共享出口和发布路由在使用中保活；具备直连、Peer Relay 和 DERP 三条可观测路径；切网和超时恢复 |
+| 4 | **NetBird** 独立 Mesh 插件 | 复用通用 IP、DNS、出口视图和状态能力；实现注册、管理、信令及中继客户端；与上游服务实测，按实现范围声明角色并对无法转换的配置明确报错 |
+| 5 | **集中验收** | 对比同架构、同特性发行产物的 `nxd` 文件和 `.text`、单插件及依赖闭包。覆盖 Linux 两种事件循环、Android 真机单栈和切网、各端加载或静态注册、独立 SDK 插件、休眠及异常退出。对照实际调用次数、分配、复制和唤醒，性能数字分别记录实测条件 |
+
+参考 sing-box `testing` 提交 `6ce13cc0689d78a035b90d350103a7a5ac3f592c`。该轮修复 WireGuard 地址族与重绑恢复以及 Tailscale Peer Relay。按需端点的依赖来源可以借鉴其路由引用管理。NetBird 的协议范围由该提交锁定的实现及其互通用例确认。[WireGuard 重绑](https://github.com/SagerNet/sing-box/commit/32bc77ac6b19252011428ef430c16e46127b2d6d) · [Peer Relay](https://github.com/SagerNet/sing-box/commit/e4020452f9324402702a8acce09dbb7fb02a84e6) · [按需引用](https://github.com/SagerNet/sing-box/blob/6ce13cc0689d78a035b90d350103a7a5ac3f592c/route/reference.go#L145) · [NetBird](https://github.com/SagerNet/sing-box/blob/6ce13cc0689d78a035b90d350103a7a5ac3f592c/protocol/netbird/endpoint.go)
+
+NetBird 的依赖基线为 `sing-netbird 6569766d03f49fd6869bf071bce67d3eee587b94`。互通范围包括管理和信令 gRPC、ICE/STUN/TURN、QUIC 或 WebSocket 中继，以及网络图下发的 DNS 和路由。管理、信令和中继复用宿主的分路拨号和 TLS 策略，协议数据与认证由插件持有。需要核查按需、控制面断连、静态和动态 DNS、注册恢复、直连和中继切换。按配置明确报告无法转换的选项。[锁定版本](https://github.com/SagerNet/sing-box/blob/6ce13cc0689d78a035b90d350103a7a5ac3f592c/go.mod) · [NetBird 承载](https://github.com/SagerNet/sing-netbird/tree/6569766d03f49fd6869bf071bce67d3eee587b94)
+
+当前变更迁移了 UDP、Mesh 端口、Mesh HTTP 和服务监听子表。WireGuard 接入地址族独立恢复。Tailscale 接入按需、路径快照及通过当前 DERP 区域发现的 Peer Relay，已选 Peer Relay 端点随当前工作代次失效。
+
+NetBird 接入原生端点和发行清单，支持 setup key、OAuth 设备授权、管理与信令 gRPC、ICE/STUN、UDP TURN、主中继 QUIC 与 WebSocket 回退，以及管理服务下发地址范围内的跨实例 WebSocket 中继。网络图投影覆盖静态路由、出口视图、DNS 分流和本地记录。动态域名路由经 Mesh DNS 交付，在回复 A 或 AAAA 记录前等待路由发布。WireGuard 更新路由时保留现有密钥与对端路径。会话授权到期会撤回网络代次。sing-box 导入覆盖端点和 Mesh DNS，无法转换的选项会返回错误。[插件源码](../../plugins/vpn/netbird/plugin.cppm) · [导入回归](../../tests/provider_singbox_references.cpp)
+
+Linux 的 epoll 和 io_uring 通过 19 个插件的 ABI 装载和通信回归。NetBird 与固定提交的 sing-box 对端和本地管理服务完成设备授权、身份恢复、WebSocket 中继、动态 DNS 和 TCP 转发。Linux 系统 TUN 检查了动态地址写入系统路由、流量转发和 TTL 到期撤回。Android ARM64 在 QEMU 中通过 NetBird 用户态和 Tailscale DERP 回环，以及 VPN 描述符交接和双栈 UDP 验证。Android 的 145 项 JVM 测试和 APK 内 19 个插件检查通过。Android 真机和 Windows、Apple 原生发行构建待验证。[协议插件回归](../../tests/protocol_plugin_e2e.py) · [Tailscale 回环](../../tests/sdk_mesh.py) · [VPN 描述符](../../tests/tun_mobile_e2e.py) · [APK 校验](../../tests/android_protocol_modules.py)
+
+发行内核和官方插件使用 `-O3`、Full LTO、隐藏 C++ 符号和关闭 RTTI。Corosio 通过调度器类型标记配置后端。Proxy 固定到 `feature/v5`，借用回调内联单个分发指针，拥有型回调直接构造目标，多操作转发对象按目标类型共享分发表。回归覆盖借用回调的两个指针布局，以及其复制、析构和调用约定。[构建与第三方依赖](../build/third-party-modules.md) · [回调实现](../../src/base/functional/functional.cppm) · [回调回归](../../tests/containers_utility_process_owner_unit.cpp)
+
+本地两轮产物均含 19 个插件。体积变化包含优化档位、编译选项和源码变化。这轮没有测量吞吐。
+
+| 产物 | 切换前（字节） | 本轮发行（字节） | 变化（字节） |
+| --- | ---: | ---: | ---: |
+| Linux x86_64 `nxd` | 19,628,584 | 20,356,584 | +728,000 |
+| Linux 19 个插件 | 6,198,904 | 6,190,456 | −8,448 |
+| Android ARM64 `nxd` | 16,886,320 | 17,549,936 | +663,616 |
+| Android 19 个插件 | 3,290,832 | 3,281,552 | −9,280 |

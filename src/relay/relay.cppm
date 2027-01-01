@@ -18,6 +18,9 @@ export import :stream_datagrams;
 export import :shared_worker_pool;
 export import :server_interface;
 export import :raw_l3_host;
+#ifdef NEXUS_PLUGIN_QUIC
+export import :mesh_quic;
+#endif
 #ifdef MCPP_FEATURE_PLUGIN_IP
 export import :plugin_ip_network;
 #endif

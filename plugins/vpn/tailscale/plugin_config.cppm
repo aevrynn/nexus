@@ -120,6 +120,7 @@ export namespace tailscale {
         std::uint16_t port{};
         control_key_fetch::ParsedControlUrl url;
         DeviceOptions device;
+        mutable PathSnapshot paths;
         bool ephemeral=false,fixed=false;
         std::optional<control::ControlPublic> pin;
         std::vector<RelayConfig> relays;

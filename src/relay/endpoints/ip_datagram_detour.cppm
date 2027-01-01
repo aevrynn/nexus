@@ -2,7 +2,7 @@ module relay:ip_datagram_detour;
 import std;
 import capy;
 import corosio;
-import proxy.v4;
+import proxy.v5;
 import net.datagram_frame;
 import net.packet_stream_socket;
 import net.udp_socket;

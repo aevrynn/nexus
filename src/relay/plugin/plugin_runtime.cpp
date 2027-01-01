@@ -9,6 +9,9 @@ import :plugin_scope;
 #ifdef NEXUS_PLUGIN_QUIC
 import :plugin_quic;
 import :plugin_h3;
+import tls.fingerprint;
+import tls.profiles;
+import quic.transport_options;
 #endif
 import :plugin_tcp;
 import relay.plugin;

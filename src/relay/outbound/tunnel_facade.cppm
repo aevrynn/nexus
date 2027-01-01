@@ -1,5 +1,8 @@
 // Tunnel facade and factory declarations for proxy runtime.
 module;
+#include <tuple>
+#include <type_traits>
+#include <utility>
 #include <proxy/proxy_macros.h>
 
 export module relay:tunnel_facade;
@@ -9,16 +12,30 @@ import corosio;
 import config;
 import relay.plugin;
 import functional;
-import proxy.v4;
+import proxy.v5;
 import utility;
 import net.connect_stage;
 import net.datagram_frame;
 import platform.socket_options;
 import :types;
 
+extern "C++" {
+    PRO5_ENABLE_MEMBER(connect_until);
+    PRO5_ENABLE_MEMBER(send);
+    PRO5_ENABLE_MEMBER(read);
+    PRO5_ENABLE_MEMBER(upload);
+    PRO5_ENABLE_MEMBER(download);
+    PRO5_ENABLE_MEMBER(cancel);
+    PRO5_ENABLE_MEMBER(close_output);
+    PRO5_ENABLE_MEMBER(packet_transport);
+}
+
 namespace relay {
     using TunnelConnectResult = net::ConnectResult;
-    PRO_DEF_MEM_DISPATCH(TunnelConnectUntil, connect_until);
+    using TunnelRead = pro::member_dispatch<"read">;
+    using TunnelSend = pro::member_dispatch<"send">;
+    using TunnelCloseOutput = pro::member_dispatch<"close_output">;
+    using TunnelCancel = pro::member_dispatch<"cancel">;
     PRO_DEF_MEM_DISPATCH(TunnelConnectDomainMember, connect_domain);
     struct TunnelConnectDomain : TunnelConnectDomainMember {
         using TunnelConnectDomainMember::operator();
@@ -31,13 +48,6 @@ namespace relay {
             co_return TunnelConnectResult::failed;
         }
     };
-    PRO_DEF_MEM_DISPATCH(TunnelSend, send);
-    PRO_DEF_MEM_DISPATCH(TunnelRead, read);
-    PRO_DEF_MEM_DISPATCH(TunnelUpload, upload);
-    PRO_DEF_MEM_DISPATCH(TunnelDownload, download);
-    PRO_DEF_MEM_DISPATCH(TunnelCancel, cancel);
-    PRO_DEF_MEM_DISPATCH(TunnelCloseOutput, close_output);
-    PRO_DEF_MEM_DISPATCH(TunnelPacketTransport, packet_transport);
     PRO_DEF_MEM_DISPATCH(TunnelConnectPacketsMember, connect_packets);
     struct TunnelConnectPackets : TunnelConnectPacketsMember {
         using TunnelConnectPacketsMember::operator();
@@ -51,15 +61,15 @@ namespace relay {
         }
     };
     struct TunnelFacade : pro::facade_builder
-        ::add_convention<TunnelPacketTransport, net::PacketTransport() const noexcept>
+        ::add_convention<pro::member_dispatch<"packet_transport">, net::PacketTransport() const noexcept>
         ::add_convention<TunnelConnectPackets, capy::task<TunnelConnectResult>(Clock::time_point),
             capy::task<TunnelConnectResult>(net::ProxyAddress const&, Clock::time_point)>
-        ::add_convention<TunnelConnectUntil, capy::task<TunnelConnectResult>(io::endpoint, Clock::time_point)>
+        ::add_convention<pro::member_dispatch<"connect_until">, capy::task<TunnelConnectResult>(io::endpoint, Clock::time_point)>
         ::add_convention<TunnelConnectDomain, capy::task<TunnelConnectResult>(std::string_view, std::uint16_t, Clock::time_point)>
         ::add_convention<TunnelSend, capy::task<bool>(std::span<std::uint8_t const>)>
         ::add_convention<TunnelRead, capy::task<std::expected<std::size_t, std::string>>(std::span<std::uint8_t>)>
-        ::add_convention<TunnelUpload, capy::task<bool>()>
-        ::add_convention<TunnelDownload, capy::task<bool>()>
+        ::add_convention<pro::member_dispatch<"upload">, capy::task<bool>()>
+        ::add_convention<pro::member_dispatch<"download">, capy::task<bool>()>
         ::add_convention<TunnelCloseOutput, capy::task<bool>()>
         ::add_convention<TunnelCancel, void() noexcept>::build {};
 

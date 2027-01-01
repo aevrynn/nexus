@@ -7,7 +7,7 @@ import std;
 import capy;
 import corosio;
 import net.datagram_frame;
-import proxy.v4;
+import proxy.v5;
 import socks5;
 import socks5.udp_ingress;
 import socks5.udp_tunnel_authorization;

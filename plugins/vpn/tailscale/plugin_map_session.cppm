@@ -83,6 +83,14 @@ export namespace tailscale::map_session {
             return ready() && filter_.matches(source, target, protocol, port);
         }
         auto policy_chunks() const noexcept -> std::span<pf::Chunk const> {return ready() ? filter_.chunks() : std::span<pf::Chunk const>{};}
+        auto allows_relay_target(sn::Peer const& peer, sn::Peer const& local) const noexcept -> bool {
+            if (!ready() || peer.capability<121) return false;
+            auto host=[](auto const& address){return address.bits==(address.family==4 ? 32 : 128);};
+            for (auto const& source:peer.addresses) if (host(source))
+                for (auto const& destination:local.addresses) if (host(destination) && source.family==destination.family)
+                    return filter_.allows_relay_target({source.address,source.family},{destination.address,destination.family});
+            return false;
+        }
     };
 
     // One owner per Map stream, serialized on one executor. The frame backing

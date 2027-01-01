@@ -7,14 +7,15 @@
 
 ---
 
-## 一、现保留本地补丁（3 份）
+## 一、现保留本地补丁（4 份）
 
-除下列 3 份精确补丁外，其余全部第三方依赖（含 `capy 0.2.26`、`corosio 0.3.28`、`glaze-kdl`、`nghttp2`、`nghttp3`、`liburing` 等）均**零本地补丁**直用：
+除下列 4 份精确补丁外，其余第三方依赖（含 `capy 0.2.26`、`glaze-kdl`、`nghttp2`、`nghttp3`、`liburing` 等）均**零本地补丁**直用：
 
 | 补丁文件 | 目标依赖与版本 | 修改边界 | 移除条件 |
 | --- | --- | --- | --- |
 | [boringssl/mcpp-exact.patch](../../3rdparty/patches/boringssl/mcpp-exact.patch) | `BoringSSL libcrypto` `0.1.16` | 在 `crypto/x509/x_pubkey.cc`（`x509_pubkey_changed`）清理不支持的 SPKI 算法错误时保留 `ERR_R_MALLOC_FAILURE`，使调用方可区分本地 OOM 与不支持算法。 | 上游在 `x509_pubkey_changed` 中不再清空分配失败错误码。 |
-| [proxy/mcpp-exact.patch](../../3rdparty/patches/proxy/mcpp-exact.patch) | `ngcpp/proxy` `4.1.0` | 仅在 `defined(__clang__) && defined(_MSC_VER)` 下生效：① 对 `reflection_meta` / `inplace_ptr` / `alloc_aware` 的空非 `final` 基类改用 `__declspec(empty_bases)` EBO，规避 `llvm#143245`；② 关闭 `PRO4D_DEBUG` 避免 `&accessor::fn` 跨模块触发 `llvm#167638`。 | Windows Clang 工具链包含 `llvm#143245` 与 `llvm#167638` 两项修复（或上游 `proxy` 原生内置对应兼容）。 |
+| [proxy/mcpp-exact.patch](../../3rdparty/patches/proxy/mcpp-exact.patch) | `ngcpp/proxy` `5.0.0-alpha.1` | 仅在 `defined(__clang__) && defined(_MSC_VER)` 下生效：① 对 `reflection_meta` / `inplace_ptr` / `alloc_aware` 的空非 `final` 基类改用 `__declspec(empty_bases)` EBO，规避 `llvm#143245`；② 关闭 `PRO5D_DEBUG` 避免 `&accessor::fn` 跨模块触发 `llvm#167638`。 | Windows Clang 工具链包含 `llvm#143245` 与 `llvm#167638` 两项修复（或上游 `proxy` 原生内置对应兼容）。 |
+| [corosio/scheduler-kind.patch](../../3rdparty/patches/corosio/scheduler-kind.patch) | `corosio` `0.3.28` | 以调度器类型标记选择 reactor 和 io_uring 初始化路径，允许整套协程运行时关闭 RTTI。 | 上游移除这三处对 RTTI 的依赖。 |
 | [ngtcp2/mcpp-exact.patch](../../3rdparty/patches/ngtcp2/mcpp-exact.patch) | `ngtcp2` `1.27.1` | 项目专属扩展：① 在 `ngtcp2_conn` 内置 Hysteria 2 Brutal 拥塞控制钩子与运行时切换 `nexus_ngtcp2_set_brutal`；② 暴露 `nexus_ngtcp2_restart_pmtud`，支持 `EMSGSIZE` 后重置路径确认 MTU 并重启 PMTUD。 | 长期自持扩展（非上游缺陷）；每次升级 `ngtcp2` 时同步 rebase 并跑通 QUIC / Hy2 回归。 |
 
 ---
@@ -30,7 +31,7 @@ CI 和发布流程使用 [mcpp 2026.12.31.1](https://github.com/mcpp-community/m
 | 上游 Issue / PR | 当前状态 | 问题根因 | Nexus 侧规避与自动门禁 | 解除条件 |
 | --- | --- | --- | --- | --- |
 | [llvm/llvm-project#143245](https://github.com/llvm/llvm-project/issues/143245) | `open` | Clang-MSVC 下基类字段使用 `[[msvc::no_unique_address]]` 时布局计算错误。 | [proxy/mcpp-exact.patch](../../3rdparty/patches/proxy/mcpp-exact.patch) 改用 `__declspec(empty_bases)` EBO 继承。 | 升级至修复 `#143245` 的 LLVM 后移除补丁对应段落。 |
-| [llvm/llvm-project#167638](https://github.com/llvm/llvm-project/issues/167638)（归属 [#174067](https://github.com/llvm/llvm-project/issues/174067)） | `open` | 跨 C++26 模块的 `available_externally` 内联/成员函数使用 `&Struct::field` / `&Struct::fn` 时，源模块未序列化 `MSInheritanceAttr` 导致 Clang-MSVC 空指针崩溃（`0xC0000005`）。 | ① `.cppm` 中 `std::ranges::*` 投影统一使用 lambda，由 `nexus-tidy` 规则 **`nexus-no-cross-module-member-ptr`** 自动拦截；② `proxy` 补丁关闭 `PRO4D_DEBUG`。 | 升级至修复 `#167638` 的 LLVM 后用三模块复现用例验证并移除规避。 |
+| [llvm/llvm-project#167638](https://github.com/llvm/llvm-project/issues/167638)（归属 [#174067](https://github.com/llvm/llvm-project/issues/174067)） | `open` | 跨 C++26 模块的 `available_externally` 内联/成员函数使用 `&Struct::field` / `&Struct::fn` 时，源模块未序列化 `MSInheritanceAttr` 导致 Clang-MSVC 空指针崩溃（`0xC0000005`）。 | ① `.cppm` 中 `std::ranges::*` 投影统一使用 lambda，由 `nexus-tidy` 规则 **`nexus-no-cross-module-member-ptr`** 自动拦截；② `proxy` 补丁关闭 `PRO5D_DEBUG`。 | 升级至修复 `#167638` 的 LLVM 后用三模块复现用例验证并移除规避。 |
 | [llvm/llvm-project#226735](https://github.com/llvm/llvm-project/issues/226735) · 修复 PR [#252003](https://github.com/llvm/llvm-project/pull/252003) | `open`（PR 审阅中） | WinEH 协程含嵌套 `try/catch` 时，`CoroSplitPass`（`rewritePHIsForCleanupPad`）生成非支配 `.corodispatch` PHI，在后续 `correlated-propagation` 崩溃。 | 含 `co_await` 的外层 `try` 内禁止嵌套同步 `try/catch`（拆为 `[[gnu::noinline]] noexcept` 辅助函数），由 `nexus-tidy` 规则 **`nexus-no-coro-nested-try`** 自动拦截。 | `#252003` 合并并升级至包含该修复的 LLVM 版本。 |
 | [llvm/llvm-project#246162](https://github.com/llvm/llvm-project/issues/246162) · 修复 PR [#248767](https://github.com/llvm/llvm-project/pull/248767) | `closed`（`main` 已合入，待发布） | `-fmodules-reduced-bmi` 在菱形模块导入隐式合成跨模块成员析构函数时缺失 `CXXDestructorDecl*`，触发 `MicrosoftCXXABI::EmitDestructorCall` 空指针崩溃。 | Windows 构建通过 `mcpp/windows-x64/mcpp.toml`、`desktop/mcpp.toml` 与 `scripts/build-core-pgo.ps1` 启用 `-fno-modules-reduced-bmi`。 | 升级至 LLVM 24（或含 `#248767` 回移的 `23.1.8+`）后恢复默认 reduced BMI。 |
 

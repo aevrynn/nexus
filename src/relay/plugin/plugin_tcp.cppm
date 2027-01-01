@@ -12,7 +12,7 @@ import sniff.tcp_io;
 import net.datagram_frame;
 import socks5;
 import rules;
-import proxy.v4;
+import proxy.v5;
 import std;
 import capy;
 import corosio;

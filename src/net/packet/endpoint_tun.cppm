@@ -4,7 +4,7 @@ module;
 export module packet.endpoint_tun;
 import std;
 import platform.ip_address;
-import proxy.v4;
+import proxy.v5;
 export import packet.tun_network_plan;
 
 export namespace packet {

@@ -4,7 +4,7 @@ module relay:stream_dial;
 import std;
 import capy;
 import corosio;
-import proxy.v4;
+import proxy.v5;
 import net.tcp_fast_open_stream;
 import net.unified_stream;
 import net.connect_stage;

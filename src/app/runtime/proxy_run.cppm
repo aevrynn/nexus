@@ -27,6 +27,7 @@ import control_api;
 import control_api.types;
 import cli.outbounds;
 import cli.endpoint_system_tun;
+import cli.mesh_outbound;
 import cli.ip_listener;
 import cli.vpn_dns_bridge;
 import cli.route_files;
@@ -85,6 +86,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
     std::vector<config::CertificateProviderConfig> cert_provider_configs; cli::CertificateProviderScope cert_providers;
     cli::NtpRuntime ntp_runtime; cli::CertReloaderHub cert_reloaders; std::shared_ptr<void> acme_credential;
     std::shared_ptr<relay::ListenerUserDirectory> listener_users; cli::SelectorState selector_state;
+    std::vector<cli::mesh_outbound::ActivityPin> selected_mesh;
     std::shared_ptr<::platform::network::Monitor> network; std::shared_ptr<relay::GroupRuntimeHooks> group_hooks;
     ::platform::network::EgressResetTracker network_reset; bool need_interrupt_traffic = false;
     std::string control_socket; std::optional<std::uint32_t> control_read_uid; ControlOperations control_operations; RuntimeRouteModeController route_mode;
@@ -146,6 +148,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
         }
         auto shared_outbounds=cli::build_shared_outbounds(*config,{},1);
         if (!shared_outbounds) return log_failure(logs,logging::Domain::proxy,"listener configuration failed",shared_outbounds.error());
+        selected_mesh=cli::mesh_outbound::pin_selected(*config);
         auto dns_transports=cli::prepare_dns_transports(*config,{},*shared_outbounds,1);
         if(!dns_transports) {return log_failure(logs,logging::Domain::core,"proxy configuration failed",dns_transports.error());}
         quic_app.resize(config->inbounds.size());masque.resize(config->inbounds.size());tun.resize(config->inbounds.size());
@@ -326,6 +329,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
             return std::unexpected("system endpoint change requires restart");
         ReloadFiles reload_files(remote_rulesets, run_args.config_path, masque_secrets_id, stop);
         if (auto ok = reload_files.check_system(requested); !ok) return ok;
+        auto next_mesh=cli::mesh_outbound::pin_selected(requested);
         auto staged_listeners = ip_listeners.prepare_reload(requested, &logs, secrets_changed);
         if (!staged_listeners) return std::unexpected(std::move(staged_listeners.error()));
         auto res = dispatch_reload_routes(listener_reload, tun_live_reload,
@@ -339,6 +343,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
             traffic_stats || control.active() || http_control.active() || need_interrupt_traffic,
             control.active() || http_control.active(), route_outbound_names, route_mode, selector_state, std::move(pruned), udp);
         if (!res) { ip_listeners.rollback_reload(std::move(*staged_listeners)); return res; }
+        selected_mesh=std::move(next_mesh);
         ip_listeners.commit_reload(std::move(*staged_listeners));
         if (!ip_listeners.healthy())
             return std::unexpected(ip_listeners.failure().value_or("IP listener reload failed"));
@@ -354,10 +359,12 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
             durable=*persisted; return {};
         };
         auto staged_mode = route_mode.prepare(candidate, false);
+        auto next_mesh=cli::mesh_outbound::pin_selected(candidate);
         auto published=persist ? publish_group_routes(listeners,*route_snapshots,candidate,*group_route_files,false,
             functional::function_ref<std::expected<void,std::string>()>{save},group_health ? &*group_health : nullptr,route_mode.shared,0,{},dns_messages.shared_outbounds_handle()) :
             publish_group_routes(listeners,*route_snapshots,candidate,*group_route_files,false,{},group_health ? &*group_health : nullptr,route_mode.shared,0,{},dns_messages.shared_outbounds_handle());
         if (!published) return std::unexpected(std::move(published.error()));
+        selected_mesh=std::move(next_mesh);
         route_mode.commit(std::move(staged_mode));
         if (reload_config) (void)interrupt_group_sessions(listeners, *reload_config, candidate);
         return persist ? durable : true;
@@ -462,7 +469,11 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
                 auto net_gen = snapshot ? std::optional(snapshot->generation) : std::nullopt;
                 auto publish_sel = [&](OutboundGroupHealth::Selection const& sel) {
                     auto ok = apply_group_health_selection(listeners, *route_snapshots, *reload_config, *group_route_files, *group_health, sel, &route_mode, dns_messages.shared_outbounds_handle());
-                    if (ok) { control_operations.published(); control_operations.record(ControlOperations::EventKind::selector_changed); }
+                    if (ok) {
+                        selected_mesh=cli::mesh_outbound::pin_selected(*reload_config);
+                        control_operations.published();
+                        control_operations.record(ControlOperations::EventKind::selector_changed);
+                    }
                     else log_failure(logs,logging::Domain::route,"outbound probe selection failed",ok.error());
                 };
                 if (group_hooks) {

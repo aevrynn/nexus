@@ -47,7 +47,7 @@ export namespace cli::run_detail {
 
     using cli::system_endpoints_reload_compatible;
 
-    [[gnu::cold, clang::minsize]] auto classify_reload_restart_reasons(
+    [[gnu::cold]] auto classify_reload_restart_reasons(
         config::Config const& running,
         config::Config const& candidate,
         bool tcp_admission_reloadable,

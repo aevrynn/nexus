@@ -47,7 +47,7 @@ Trojan 的 `trojan` feature 提供 TLS 1.2/1.3 上的 TCP/UDP 客户端和服务
 
 ## 数据面能力契约
 
-建议分别建模字节流连接、固定目标数据报会话、逐包携带目标的数据报关联、L3 包端口及长期隧道 endpoint。由 concept 表达静态组合条件，运行时选择使用 `ngcpp/proxy`（`4.1.0`）的窄 facade 或热路径静态函数表（如 `UnifiedStreamSocket` 的 32 字节静态 `LowerOps` 表；流连接统一经 `connect_until` / `connect_domain`，数据报/UoT/XUDP 统一经 `packet_transport()` / `connect_packets()`，并修正固定 UDP 入站与 H3 `CONNECT-UDP` 的 UoT 请求封帧），不要求全部对象支持一个巨型接口。
+建议分别建模字节流连接、固定目标数据报会话、逐包携带目标的数据报关联、L3 包端口及长期隧道 endpoint。由 concept 表达静态组合条件，运行时选择使用 `ngcpp/proxy`（`5.0.0-alpha.1`）的窄 facade 或热路径静态函数表（如 `UnifiedStreamSocket` 的 32 字节静态 `LowerOps` 表；流连接统一经 `connect_until` / `connect_domain`，数据报/UoT/XUDP 统一经 `packet_transport()` / `connect_packets()`，并修正固定 UDP 入站与 H3 `CONNECT-UDP` 的 UoT 请求封帧），不要求全部对象支持一个巨型接口。
 
 数据报接口必须说明边界、来源/目标、最大负载、截断、顺序、可靠性及返回路径。UDP 经流封装需要明确编码与会话策略，不能直接把包写成连续字节；只有字节流能力的出口不能声称承接任意 L3 包。
 

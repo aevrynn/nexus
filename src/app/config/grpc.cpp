@@ -7,7 +7,7 @@ import config.kdl_common;
 namespace config {
     auto parse_httpupgrade_transport(glaze::KdlNode const&) -> std::expected<HttpUpgradeTransport,std::string>;
     auto parse_xhttp(glaze::KdlNode const&,bool) -> std::expected<HttpChannelProfile,std::string>;
-    [[gnu::cold, clang::minsize]] auto parse_stream_transport(glaze::KdlNode const& node,bool outbound)
+    [[gnu::cold]] auto parse_stream_transport(glaze::KdlNode const& node,bool outbound)
         -> std::expected<std::variant<HttpUpgradeTransport,GrpcTransport,HttpChannelProfile>,std::string> {
         if (node.tag || node.arguments.size()!=1 || !node.properties.empty() || !kdl::string(node.arguments[0]))
             return kdl::error("transport requires exactly one untagged type");

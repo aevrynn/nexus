@@ -32,7 +32,7 @@ export namespace config::routing_detail {
 
     // The physical index is complete before reference validation. A selector's
     // members count as references independently of its current selection.
-    [[gnu::cold, clang::minsize]] inline auto referenced_outbounds(Config const& config, Route const& route) -> std::vector<std::uint8_t> {
+    [[gnu::cold]] inline auto referenced_outbounds(Config const& config, Route const& route) -> std::vector<std::uint8_t> {
         std::vector<std::uint8_t> refs(config.proxy_count() + 2);
         auto mark = [&](std::string_view name) {
             if (auto it = config.physical_index.find(name); it != config.physical_index.end() && it->second < refs.size())
@@ -82,7 +82,7 @@ export namespace config::routing_detail {
         return {};
     }
 
-    [[gnu::cold, clang::minsize]] inline auto routing(Node const& node, Route& route) -> std::expected<void, std::string> {
+    [[gnu::cold]] inline auto routing(Node const& node, Route& route) -> std::expected<void, std::string> {
         if (node.tag || !node.arguments.empty() || !node.properties.empty())
             return error("routing takes no arguments or properties");
         // Rule sets may be declared after the rules. Keep only their borrowed
@@ -455,7 +455,7 @@ export namespace config::routing_detail {
 
     // Visit each reachable inline set once. External KDL and BEVE files can
     // introduce unknown references, but TUN references must always resolve.
-    [[gnu::cold, clang::minsize]] inline auto validate_rule_set_refs(Route const& route, Config const& config)
+    [[gnu::cold]] inline auto validate_rule_set_refs(Route const& route, Config const& config)
         -> std::expected<void, std::string> {
         std::vector<std::uint8_t> used(route.files.size());
         std::vector<std::size_t> pending;

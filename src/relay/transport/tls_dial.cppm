@@ -5,7 +5,7 @@ import std;
 import net.connect_stage;
 import capy;
 import corosio;
-import proxy.v4;
+import proxy.v5;
 import tls.profiles;
 import tls.connector;
 import quic.ech_config;

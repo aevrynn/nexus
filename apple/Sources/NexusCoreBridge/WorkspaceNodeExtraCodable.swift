@@ -49,6 +49,12 @@ extension WorkspaceNodeExtraConfig: Codable {
         self.tsControlUrl = try c.decodeIfPresent(String.self, forKey: .tsControlUrl) ?? ""
         self.tsAuthKey = try c.decodeIfPresent(String.self, forKey: .tsAuthKey) ?? ""
         self.tsStateDir = try c.decodeIfPresent(String.self, forKey: .tsStateDir) ?? ""
+        self.nbControlUrl = try c.decodeIfPresent(String.self, forKey: .nbControlUrl) ?? ""
+        self.nbSetupKey = try c.decodeIfPresent(String.self, forKey: .nbSetupKey) ?? ""
+        self.nbStateDir = try c.decodeIfPresent(String.self, forKey: .nbStateDir) ?? ""
+        self.nbHostname = try c.decodeIfPresent(String.self, forKey: .nbHostname) ?? ""
+        self.nbExitNode = try c.decodeIfPresent(String.self, forKey: .nbExitNode) ?? ""
+        self.nbRelayDetour = try c.decodeIfPresent(String.self, forKey: .nbRelayDetour) ?? ""
         self.tsHostname = try c.decodeIfPresent(String.self, forKey: .tsHostname) ?? ""
         self.tsEphemeral = try c.decodeIfPresent(Bool.self, forKey: .tsEphemeral) ?? false
         self.tsAcceptRoutes = try c.decodeIfPresent(Bool.self, forKey: .tsAcceptRoutes) ?? false
@@ -132,6 +138,12 @@ extension WorkspaceNodeExtraConfig: Codable {
         if !tsControlUrl.isEmpty { try c.encode(tsControlUrl, forKey: .tsControlUrl) }
         if !tsAuthKey.isEmpty { try c.encode(tsAuthKey, forKey: .tsAuthKey) }
         if !tsStateDir.isEmpty { try c.encode(tsStateDir, forKey: .tsStateDir) }
+        if !nbControlUrl.isEmpty { try c.encode(nbControlUrl, forKey: .nbControlUrl) }
+        if !nbSetupKey.isEmpty { try c.encode(nbSetupKey, forKey: .nbSetupKey) }
+        if !nbStateDir.isEmpty { try c.encode(nbStateDir, forKey: .nbStateDir) }
+        if !nbHostname.isEmpty { try c.encode(nbHostname, forKey: .nbHostname) }
+        if !nbExitNode.isEmpty { try c.encode(nbExitNode, forKey: .nbExitNode) }
+        if !nbRelayDetour.isEmpty { try c.encode(nbRelayDetour, forKey: .nbRelayDetour) }
         if !tsHostname.isEmpty { try c.encode(tsHostname, forKey: .tsHostname) }
         if tsEphemeral { try c.encode(tsEphemeral, forKey: .tsEphemeral) }
         if tsAcceptRoutes { try c.encode(tsAcceptRoutes, forKey: .tsAcceptRoutes) }

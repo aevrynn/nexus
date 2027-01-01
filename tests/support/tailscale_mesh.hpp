@@ -22,7 +22,7 @@ namespace {
                                      std::size_t count,std::uint64_t now) {
             return Port::send(ctx,0,rev,packets,count,now);
         }};
-        nx_mesh_v1 mesh{.send_view=Port::send};
+        nx_mesh_v2 mesh{.send_view=Port::send};
         cli::mesh_endpoint::Binding binding(nullptr,&ip,&mesh,nullptr,0);
         cli::mesh_endpoint::UserspaceLink link;
         auto wake=[](void* ctx) noexcept { ++*static_cast<unsigned*>(ctx); };

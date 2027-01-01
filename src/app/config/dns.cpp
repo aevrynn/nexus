@@ -52,7 +52,7 @@ namespace config {
     }
     auto parse_fakeip(kdl::Node const&) -> std::expected<std::pair<DnsFakeIp, std::string>, std::string>;
 
-    [[gnu::cold, clang::minsize]] auto parse_dns(Node const& node, DnsRouting& result) -> std::expected<void, std::string> {
+    [[gnu::cold]] auto parse_dns(Node const& node, DnsRouting& result) -> std::expected<void, std::string> {
         if (node.tag || !node.arguments.empty() || !node.properties.empty()) return error("dns takes no arguments or properties");
         std::vector<DnsRuleNames> bindings;
         containers::FlatHashMap<std::string_view,std::size_t> server_index,view_index;

@@ -1,6 +1,6 @@
 module relay:http_outbound_h3;
 import std;
-import proxy.v4;
+import proxy.v5;
 import :http_stream;
 import :http_h3_connect;
 import :http_h3_client;

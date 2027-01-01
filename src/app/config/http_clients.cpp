@@ -39,7 +39,7 @@ namespace config {
         return true;
     }
 
-    [[gnu::cold, clang::minsize]] auto parse_http_clients(Node const& group) -> std::expected<std::vector<NamedHttpClient>, std::string> {
+    [[gnu::cold]] auto parse_http_clients(Node const& group) -> std::expected<std::vector<NamedHttpClient>, std::string> {
         if (group.tag || !group.arguments.empty() || !group.properties.empty() ||
             group.children.empty()) return error("invalid http-clients block");
         std::vector<NamedHttpClient> clients;

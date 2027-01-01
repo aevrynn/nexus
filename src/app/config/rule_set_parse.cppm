@@ -74,7 +74,7 @@ export namespace config::kdl {
         return {};
     }
 
-    [[gnu::cold, clang::minsize]] inline auto parse_rule_set_entry(Node const& child, std::string_view name, bool encode_for_dns = false)
+    [[gnu::cold]] inline auto parse_rule_set_entry(Node const& child, std::string_view name, bool encode_for_dns = false)
         -> std::expected<std::pair<std::string, BlockRules>, std::string> {
         if (!valid_name(name)) return error("invalid rule-set name");
         auto path = text_property(child, "path");

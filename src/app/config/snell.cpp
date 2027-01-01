@@ -41,7 +41,7 @@ namespace config {
         }
     }
 
-    [[gnu::cold, clang::minsize]] auto parse_snell_outbound(Node& node, TcpProxyOutbound& result)
+    [[gnu::cold]] auto parse_snell_outbound(Node& node, TcpProxyOutbound& result)
         -> std::expected<void, std::string> {
         auto carrier = stream_carrier(node, &result);
         if (!carrier) return std::unexpected(std::move(carrier.error()));
@@ -53,7 +53,7 @@ namespace config {
         return {};
     }
 
-    [[gnu::cold, clang::minsize]] auto parse_snell_inbound(Node& node, InboundConfig& result)
+    [[gnu::cold]] auto parse_snell_inbound(Node& node, InboundConfig& result)
         -> std::expected<std::uint16_t, std::string> {
         auto carrier = stream_carrier(node, nullptr);
         if (!carrier) return std::unexpected(std::move(carrier.error()));

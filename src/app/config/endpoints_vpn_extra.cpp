@@ -12,7 +12,7 @@ namespace config {
     auto parse_endpoint_l3_field(Node const&, EndpointL3Options&, std::uint16_t&, std::uint16_t, std::uint16_t, bool = false)
         -> std::expected<bool, std::string>;
 
-    [[gnu::cold, clang::minsize]] auto parse_ip_listener_endpoint(Node& node, IpListenerEndpoint& out)
+    [[gnu::cold]] auto parse_ip_listener_endpoint(Node& node, IpListenerEndpoint& out)
         -> std::expected<void, std::string> {
         auto type = text_property(node, "type");
         bool external = type && *type == "plugin";

@@ -23,7 +23,7 @@ namespace config {
 
     // A partial provider manifest skips unrecognized entries. Recognized protocols
     // use the same parser and propagate the same errors as a complete configuration.
-    [[gnu::cold, clang::minsize]] auto parse_physical_outbound(Node& node, std::string const& name, std::string_view type, Config& out,
+    [[gnu::cold]] auto parse_physical_outbound(Node& node, std::string const& name, std::string_view type, Config& out,
                                  std::optional<std::string>& direct, std::optional<std::string>& block)
         -> std::expected<bool, std::string> {
         if (type == "direct" && !direct) {
@@ -82,7 +82,7 @@ namespace config {
     }
 
 
-    [[gnu::cold, clang::minsize]] auto validate_outbounds(Config& config, std::span<std::uint8_t const> refs) -> std::expected<void, std::string> {
+    [[gnu::cold]] auto validate_outbounds(Config& config, std::span<std::uint8_t const> refs) -> std::expected<void, std::string> {
         std::size_t index = 2;
         std::string_view unused;
         config.visit_outbound_lists([&](auto const& entries, std::string_view kind) {

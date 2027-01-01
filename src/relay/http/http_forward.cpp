@@ -1,5 +1,5 @@
 module relay;
-import proxy.v4;
+import proxy.v5;
 import std;
 import capy;
 import corosio;

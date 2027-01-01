@@ -160,18 +160,6 @@ void configure_named_runners() {
 
 int main() {
     if (int rc = nexus::mplugin::pgo::apply({.link = true, .warn_non_clang = true}); rc != 0) return rc;
-    if (mcpp::has_feature("compact-config"))
-        mcpp::source_cxxflag("src/app/runtime/outbounds/outbound_config.cpp", "-Oz");
-    if (mcpp::has_feature("compact-management")) {
-        // These translation units are only reached by explicit CLI commands.
-        for (auto unit : {"src/app/cli/management.cpp", "src/app/tools/convert_config.cpp",
-                          "src/app/tools/workspace_cli.cpp", "src/app/tools/provider_cli.cpp",
-                          "src/app/tools/system_proxy_cli.cpp", "src/app/tools/service_cli.cpp",
-                          "src/app/tools/state_cli.cpp", "src/app/tools/generate_cli.cpp",
-                          "src/app/tools/acme_cli.cpp", "src/app/tools/dashboard_cli.cpp",
-                          "src/app/tools/tools_cli.cpp", "src/app/tools/fetch/tools_fetch.cpp"})
-            mcpp::source_cxxflag(unit, "-Oz");
-    }
     configure_linux_pack_formats();
     configure_opt_in_checks();
     configure_named_runners();

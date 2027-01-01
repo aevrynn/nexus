@@ -1,6 +1,6 @@
 module relay:xhttp_http2_server;
 import std;
-import proxy.v4;
+import proxy.v5;
 import relay.session_quota;
 import http2.driver;
 import http2.server_streams;

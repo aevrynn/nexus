@@ -61,7 +61,7 @@ namespace {
         bool released{}, can_release{};
         auto handle() noexcept -> nx_mesh_http* { return reinterpret_cast<nx_mesh_http*>(this); }
         static auto state(nx_mesh_http* p) noexcept -> MockChannel& { return *reinterpret_cast<MockChannel*>(p); }
-        static auto submit(nx_mesh_http* p,nx_http_message const* msg,nx_mesh_request* ticket) -> int {
+        static auto submit(nx_mesh_http* p,nx_http_message const* msg,int end_stream,nx_mesh_request* ticket) -> int {
             auto& self=state(p);
             self.method.assign(msg->method.data,msg->method.size);
             self.path.assign(msg->target.data,msg->target.size);
@@ -70,7 +70,7 @@ namespace {
             self.consumed=0;
             self.released=false;
             *ticket={1,1,1};
-            if (msg->version!=2 || !msg->has_length || msg->length!=msg->body.size) return -1;
+            if (!end_stream || msg->version!=2 || !msg->has_length || msg->length!=msg->body.size) return -1;
             auto expected=std::to_string(msg->body.size);
             bool found=false;
             for (auto const& header:std::span(msg->headers,msg->count)) {
@@ -86,6 +86,7 @@ namespace {
             out->status=200;
             out->body={remaining.data(),std::min<std::size_t>(3,remaining.size())};
             out->remote_end=remaining.empty();
+            out->close=out->remote_end;
             return 0;
         }
         static auto consume(nx_mesh_http* p,nx_mesh_request,std::size_t n) -> int {
@@ -98,9 +99,9 @@ namespace {
             self.released=self.can_release;
             return self.released;
         }
-        static inline constexpr nx_mesh_http_v1 api{
-            .version=NX_MESH_HTTP_ABI,.size=sizeof(nx_mesh_http_v1),
-            .submit=submit,.response=response,.consume=consume,.release=release};
+        static inline constexpr nx_mesh_http_v2 api{
+            .version=NX_MESH_HTTP_ABI,.size=sizeof(nx_mesh_http_v2),
+            .submit=submit,.tx_consumed=[](nx_mesh_http*,nx_mesh_request){return 1;},.response=response,.consume=consume,.release=release};
     };
 
     auto test_batch_dns_delta() -> void {

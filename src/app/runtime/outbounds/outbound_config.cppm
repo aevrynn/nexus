@@ -77,6 +77,7 @@ export namespace cli {
         }
         struct Dependencies {
             std::optional<std::size_t> detour, resolver, host;
+            std::span<config::MeshEndpoint::ChannelDetour const> channels;
             explicit Dependencies(auto const& outbound) noexcept
                 : detour(outbound.detour_index), resolver(outbound.bootstrap_index) {
                 if constexpr (requires { outbound.plugin; }) {
@@ -89,13 +90,17 @@ export namespace cli {
             }
             Dependencies(config::Config const& cfg, config::NamedEndpoint const& endpoint)
                 : detour(endpoint.detour_index()), resolver(endpoint.bootstrap_index()) {
+                if (auto* mesh=std::get_if<config::MeshEndpoint>(&endpoint.config)) channels=mesh->channel_detours;
                 host = std::visit([&](auto const& value) {
                     if constexpr (requires { value.exit_parent; })
                         if (!value.exit_parent.empty()) return config::configured_outbound_index(cfg, value.exit_parent);
                     return host_stream(endpoint_plugin(value));
                 }, endpoint.config);
             }
-            auto operator==(Dependencies const&) const -> bool = default;
+            auto operator==(Dependencies const& other) const -> bool {
+                return detour==other.detour && resolver==other.resolver && host==other.host &&
+                    std::ranges::equal(channels,other.channels);
+            }
         };
 
         // Use the same physical order as registration. Two lists can shift
@@ -204,6 +209,8 @@ export namespace cli {
                     auto deps = matching_dependencies(running, candidate, cur);
                     if (!deps || !self_dns(self_dns, self_out, deps->resolver)) return false;
                     if (deps->host && !self_out(self_out, self_dns, *deps->host)) return false;
+                    for (auto const& channel:deps->channels)
+                        if (channel.index && !self_out(self_out,self_dns,*channel.index)) return false;
                     return !deps->detour || self_out(self_out, self_dns, *deps->detour);
                 };
                 return check_dns(check_dns, check_out, start_boot) &&
@@ -218,6 +225,8 @@ export namespace cli {
                              std::optional<std::size_t>& resolver) -> bool {
             auto deps = matching_dependencies(running, candidate, index);
             if (!deps || (deps->host && !same_chain(running, candidate, deps->host, {}))) return false;
+            for (auto const& channel:deps->channels)
+                if (!same_chain(running,candidate,channel.index,{})) return false;
             detour = deps->detour;
             resolver = deps->resolver;
             return true;
@@ -278,6 +287,8 @@ export namespace cli {
             if (deps != Dependencies(candidate, ce) ||
                 !same_chain(running, candidate, deps.detour, deps.resolver) ||
                 (deps.host && !same_chain(running, candidate, deps.host, {}))) return false;
+            for (auto const& channel:deps.channels)
+                if (!same_chain(running,candidate,channel.index,{})) return false;
         }
         if (!has_sys_client) return true;
         auto cand_direct = candidate.direct_tcp_options;

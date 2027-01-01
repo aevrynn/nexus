@@ -116,8 +116,9 @@ namespace wireguard {
     auto MultiPeerOutbound::add_peer(OutboundPeerSpec spec, Clock::time_point now)
         -> std::expected<PeerHandle, MultiPeerError> {
         if (auto ok = observe(now); !ok) return std::unexpected(ok.error());
-        if (spec.allowed_ips.empty() || !spec.endpoint.port ||
-            (spec.endpoint.family != 4 && spec.endpoint.family != 6))
+        if (spec.allowed_ips.empty() || (spec.endpoint.family
+            ? !spec.endpoint.port || (spec.endpoint.family != 4 && spec.endpoint.family != 6)
+            : spec.endpoint.port != 0))
             return std::unexpected(MultiPeerError::configuration);
         if (spec.on_demand && spec.idle_timeout.count() <= 0)
             return std::unexpected(MultiPeerError::configuration);
@@ -149,7 +150,7 @@ namespace wireguard {
             if (activated.error().code==identity::ErrorCode::invalid_key) return std::unexpected(MultiPeerError::configuration);
             return std::unexpected(MultiPeerError::full);
         }
-        if (slot.spec.on_demand) slot.state=PeerActivationState::asleep;
+        if (slot.spec.on_demand || !slot.spec.endpoint.family) slot.state=PeerActivationState::asleep;
         else {
             auto created=create_endpoint_for(slot);
             if (!created) return std::unexpected(created.error());
@@ -192,6 +193,23 @@ namespace wireguard {
         return {};
     }
 
+    auto MultiPeerOutbound::set_peer_address(PeerHandle handle, EndpointAddress endpoint, Clock::time_point now)
+        -> std::expected<void, MultiPeerError> {
+        if (auto ok = observe(now); !ok) return ok;
+        auto* slot = find_by_public(handle);
+        if (!slot) return std::unexpected(MultiPeerError::peer_not_found);
+        if (slot->spec.endpoint == endpoint) return {};
+        if (!endpoint.family && !endpoint.port) {
+            sleep_slot(*slot);
+            slot->spec.endpoint = {};
+            return {};
+        }
+        bool const was_unavailable = !slot->spec.endpoint.family;
+        if (auto updated = update_peer_endpoint(handle, endpoint); !updated) return updated;
+        if (was_unavailable && !slot->spec.on_demand) return wake_slot(*slot, now);
+        return {};
+    }
+
     auto MultiPeerOutbound::enqueue_ip(Bytes input, Clock::time_point now, std::vector<std::uint8_t>&& storage)
         -> std::expected<PeerHandle, MultiPeerError> {
         if (auto ok = observe(now); !ok) return std::unexpected(ok.error());
@@ -200,7 +218,7 @@ namespace wireguard {
         auto dst = std::span(packet->destination).first(packet->family == 4 ? 4u : 16u);
         auto owner = routes_.lookup(packet->family, dst);
         auto* slot = owner ? find_by_internal(*owner) : nullptr;
-        if (!slot) {
+        if (!slot || !slot->spec.endpoint.family) {
             ++stats_.route_misses;
             return std::unexpected(MultiPeerError::no_route);
         }
@@ -243,7 +261,7 @@ namespace wireguard {
             if (!rec || !rec->selected) return false;
             auto ih = rec->selected->peer();
             auto* slot = find_by_internal(ih);
-            if (!slot) return false;
+            if (!slot || !slot->spec.endpoint.family) return false;
             if (has_nonzero_reserved && slot->spec.reserved.provider() == Provider::standard) return false;
             bool const was_asleep = (slot->state == PeerActivationState::asleep);
             if (was_asleep) {

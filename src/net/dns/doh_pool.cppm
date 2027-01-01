@@ -4,7 +4,7 @@ module;
 export module dns.doh_pool;
 import std;
 export import functional;
-import proxy.v4;
+import proxy.v5;
 import dns.corosio_query;
 import dns.doh_exchange;
 import dns.input_budget;

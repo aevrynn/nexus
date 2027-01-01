@@ -1,6 +1,6 @@
 module dns.https_query;
 import std;
-import proxy.v4;
+import proxy.v5;
 import dns.corosio_query;
 import dns.doh_exchange;
 import dns.doh_pool;

@@ -1,23 +1,24 @@
---- a/proxy-9eddcb196f8019092ead0f41cbb79ae62d50d998/include/proxy/v4/detail/compatibility_check.h
-+++ b/proxy-9eddcb196f8019092ead0f41cbb79ae62d50d998/include/proxy/v4/detail/compatibility_check.h
+--- a/proxy-8b8254c3b90aec0186a76142b9ede613d609663d/include/proxy/v5/detail/compatibility_check.h
++++ b/proxy-8b8254c3b90aec0186a76142b9ede613d609663d/include/proxy/v5/detail/compatibility_check.h
 @@ -11,7 +11,7 @@
  
  // clang-cl miscalculates the layout of an empty [[msvc::no_unique_address]]
  // member in a base class (llvm/llvm-project#143245), corrupting pro::proxy.
 -#if __has_cpp_attribute(msvc::no_unique_address)
 +#if __has_cpp_attribute(msvc::no_unique_address) && !defined(__clang__)
- namespace pro::inline v4::detail::compatibility_check {
+ namespace pro::inline v5::detail::compatibility_check {
  struct empty {};
  struct base {
-@@ -23,6 +23,19 @@ struct derived : base {
+@@ -22,6 +22,19 @@
+ };
  static_assert(sizeof(derived) == sizeof(char),
                "[[msvc::no_unique_address]] is broken");
- } // namespace pro::inline v4::detail::compatibility_check
++} // namespace pro::inline v5::detail::compatibility_check
 +#elif defined(__clang__) && defined(_MSC_VER)
 +// On Clang targeting the MSVC ABI, empty non-final types in reflection_meta,
 +// inplace_ptr, and alloc_aware use __declspec(empty_bases) EBO instead of
 +// [[msvc::no_unique_address]] to avoid llvm/llvm-project#143245.
-+namespace pro::inline v4::detail::compatibility_check {
++namespace pro::inline v5::detail::compatibility_check {
 +struct empty {};
 +struct __declspec(empty_bases) base : private empty {};
 +struct __declspec(empty_bases) derived : base {
@@ -25,52 +26,51 @@
 +};
 +static_assert(sizeof(derived) == sizeof(char),
 +              "__declspec(empty_bases) EBO is broken");
-+} // namespace pro::inline v4::detail::compatibility_check
+ } // namespace pro::inline v5::detail::compatibility_check
  #endif
  
- #endif // MSFT_PROXY_V4_DETAIL_COMPATIBILITY_CHECK_H_
---- a/proxy-9eddcb196f8019092ead0f41cbb79ae62d50d998/include/proxy/v4/detail/core.h
-+++ b/proxy-9eddcb196f8019092ead0f41cbb79ae62d50d998/include/proxy/v4/detail/core.h
-@@ -462,9 +462,28 @@ struct reflection_meta {
+--- a/proxy-8b8254c3b90aec0186a76142b9ede613d609663d/include/proxy/v5/detail/core.h
++++ b/proxy-8b8254c3b90aec0186a76142b9ede613d609663d/include/proxy/v5/detail/core.h
+@@ -551,9 +551,28 @@
              std::in_place_type<typename std::pointer_traits<P>::element_type>) {
    }
  
-+  constexpr const R& get_reflector() const noexcept { return reflector; }
++  constexpr const M& get_metadata() const noexcept { return metadata; }
 +
-   [[PRO4D_NO_UNIQUE_ADDRESS_ATTRIBUTE]]
-   R reflector;
+   [[PRO5D_NO_UNIQUE_ADDRESS_ATTRIBUTE]]
+   M metadata;
  };
 +#if defined(__clang__) && defined(_MSC_VER)
-+template <bool IsDirect, class R>
-+  requires(std::is_empty_v<R> && !std::is_final_v<R>)
-+struct PRO4D_ENFORCE_EBO reflection_meta<IsDirect, R> : private R {
++template <bool IsDirect, class M>
++  requires(std::is_empty_v<M> && !std::is_final_v<M>)
++struct PRO5D_ENFORCE_EBO reflection_meta<IsDirect, M> : private M {
 +  reflection_meta() = default;
 +  template <class P>
 +    requires(IsDirect)
 +  constexpr explicit reflection_meta(std::in_place_type_t<P>)
-+      : R(std::in_place_type<P>) {}
++      : M(std::in_place_type<P>) {}
 +  template <class P>
 +    requires(!IsDirect)
 +  constexpr explicit reflection_meta(std::in_place_type_t<P>)
-+      : R(std::in_place_type<typename std::pointer_traits<P>::element_type>) {}
++      : M(std::in_place_type<typename std::pointer_traits<P>::element_type>) {}
 +
-+  constexpr const R& get_reflector() const noexcept { return *this; }
++  constexpr const M& get_metadata() const noexcept { return *this; }
 +};
 +#endif // defined(__clang__) && defined(_MSC_VER)
  
- template <class T, bool IsDirect, class R>
- consteval bool is_reflector_well_formed() {
-@@ -793,6 +812,30 @@ private:
-   [[PRO4D_NO_UNIQUE_ADDRESS_ATTRIBUTE]]
+ template <class T, bool IsDirect, class M>
+ consteval bool is_metadata_well_formed() {
+@@ -1097,6 +1116,30 @@
+   [[PRO5D_NO_UNIQUE_ADDRESS_ATTRIBUTE]]
    T value_;
  };
 +#if defined(__clang__) && defined(_MSC_VER)
 +template <class T>
 +  requires(std::is_empty_v<T> && !std::is_final_v<T>)
-+class PRO4D_ENFORCE_EBO inplace_ptr<T> : private T {
++class PRO5D_ENFORCE_EBO inplace_ptr<T> : private T {
 +public:
-+  template <class... Args>
-+  explicit inplace_ptr(std::in_place_t, Args&&... args)
++  template <class Ignore, class... Args>
++  explicit inplace_ptr(const Ignore&, Args&&... args)
 +      : T(std::forward<Args>(args)...) {}
 +  inplace_ptr() = default;
 +  inplace_ptr(const inplace_ptr&) = default;
@@ -89,42 +89,42 @@
 +};
 +#endif // defined(__clang__) && defined(_MSC_VER)
  
- template <class D, class O, class P, class... Args>
- ret_t<O> invoke_impl(P&& p, Args&&... args) {
-@@ -922,7 +965,7 @@ public:
-   template <class R>
-   friend const R& reflect(const proxy_indirect_accessor& p) noexcept {
-     return detail::proxy_helper::get_meta<detail::reflection_meta<false, R>>(p)
--        .reflector;
-+        .get_reflector();
+ template <class F, class MP, qualifier_type Q>
+ add_qualifier_t<proxy<F, MP>, Q>
+@@ -1159,7 +1202,7 @@
+   template <class M>
+   friend const M& reflect(const proxy_indirect_accessor& p) noexcept {
+     return detail::proxy_helper::get_meta<detail::reflection_meta<false, M>>(p)
+-        .metadata;
++        .get_metadata();
    }
  };
  
-@@ -1160,7 +1203,7 @@ public:
-   template <class R>
-   friend const R& reflect(const proxy& p) noexcept {
-     return detail::proxy_helper::get_meta<detail::reflection_meta<true, R>>(p)
--        .reflector;
-+        .get_reflector();
+@@ -1485,7 +1528,7 @@
+   template <class M>
+   friend const M& reflect(const proxy& p) noexcept {
+     return detail::proxy_helper::get_meta<detail::reflection_meta<true, M>>(p)
+-        .metadata;
++        .get_metadata();
    }
  
  private:
---- a/proxy-9eddcb196f8019092ead0f41cbb79ae62d50d998/include/proxy/v4/detail/proxy_creation.h
-+++ b/proxy-9eddcb196f8019092ead0f41cbb79ae62d50d998/include/proxy/v4/detail/proxy_creation.h
-@@ -85,10 +85,22 @@ template <class Alloc>
- struct alloc_aware {
+--- a/proxy-8b8254c3b90aec0186a76142b9ede613d609663d/include/proxy/v5/detail/proxy_creation.h
++++ b/proxy-8b8254c3b90aec0186a76142b9ede613d609663d/include/proxy/v5/detail/proxy_creation.h
+@@ -87,9 +87,22 @@
    explicit alloc_aware(const Alloc& alloc) noexcept : alloc(alloc) {}
    alloc_aware(const alloc_aware&) noexcept = default;
+ 
 +  Alloc& get_alloc() noexcept { return alloc; }
 +  const Alloc& get_alloc() const noexcept { return alloc; }
- 
-   [[PRO4D_NO_UNIQUE_ADDRESS_ATTRIBUTE]]
++
+   [[PRO5D_NO_UNIQUE_ADDRESS_ATTRIBUTE]]
    Alloc alloc;
  };
 +#if defined(__clang__) && defined(_MSC_VER)
 +template <class Alloc>
 +  requires(std::is_empty_v<Alloc> && !std::is_final_v<Alloc>)
-+struct PRO4D_ENFORCE_EBO alloc_aware<Alloc> : private Alloc {
++struct PRO5D_ENFORCE_EBO alloc_aware<Alloc> : private Alloc {
 +  explicit alloc_aware(const Alloc& alloc) noexcept : Alloc(alloc) {}
 +  alloc_aware(const alloc_aware&) noexcept = default;
 +  Alloc& get_alloc() noexcept { return *this; }
@@ -134,31 +134,32 @@
  template <class T>
  class indirect_ptr {
  public:
-@@ -114,15 +126,15 @@ public:
-   allocated_ptr(const Alloc& alloc, Args&&... args)
+@@ -115,15 +128,15 @@
+   wide_ptr(const Alloc& alloc, Args&&... args)
        : alloc_aware<Alloc>(alloc),
          indirect_ptr<inplace_ptr<T>>(allocate<inplace_ptr<T>>(
 -            this->alloc, std::in_place, std::forward<Args>(args)...)) {}
 +            this->get_alloc(), std::in_place, std::forward<Args>(args)...)) {}
-   allocated_ptr(const allocated_ptr& rhs)
+   wide_ptr(const wide_ptr& rhs)
      requires(std::is_copy_constructible_v<T>)
        : alloc_aware<Alloc>(rhs),
          indirect_ptr<inplace_ptr<T>>(
 -            allocate<inplace_ptr<T>>(this->alloc, std::in_place, *rhs)) {}
 +            allocate<inplace_ptr<T>>(this->get_alloc(), std::in_place, *rhs)) {}
-   allocated_ptr(allocated_ptr&& rhs) = delete;
-   ~allocated_ptr() noexcept(std::is_nothrow_destructible_v<T>) {
+   wide_ptr(wide_ptr&& rhs) = delete;
+   ~wide_ptr() noexcept(std::is_nothrow_destructible_v<T>) {
 -    deallocate(this->alloc, this->ptr_);
 +    deallocate(this->get_alloc(), this->ptr_);
    }
  };
  
-@@ -146,10 +158,10 @@ public:
+@@ -147,10 +160,11 @@
    compact_ptr(const compact_ptr& rhs)
      requires(std::is_copy_constructible_v<T>)
        : indirect_ptr<Storage>(
 -            allocate<Storage>(rhs.ptr_->alloc, rhs.ptr_->alloc, *rhs)) {}
-+            allocate<Storage>(rhs.ptr_->get_alloc(), rhs.ptr_->get_alloc(), *rhs)) {}
++            allocate<Storage>(rhs.ptr_->get_alloc(), rhs.ptr_->get_alloc(),
++                              *rhs)) {}
    compact_ptr(compact_ptr&& rhs) = delete;
    ~compact_ptr() noexcept(std::is_nothrow_destructible_v<T>) {
 -    deallocate(this->ptr_->alloc, this->ptr_);
@@ -166,7 +167,7 @@
    }
  };
  
-@@ -183,7 +195,7 @@ public:
+@@ -184,7 +198,7 @@
    shared_compact_ptr(shared_compact_ptr&& rhs) = delete;
    ~shared_compact_ptr() noexcept(std::is_nothrow_destructible_v<T>) {
      if (this->ptr_->ref_count.fetch_sub(1, std::memory_order::acq_rel) == 1) {
@@ -175,25 +176,27 @@
      }
    }
  };
-@@ -192,7 +204,7 @@ struct strong_weak_compact_ptr_storage_base {
+@@ -193,8 +207,8 @@
    std::atomic_long strong_count = 1, weak_count = 1;
  };
  template <class T, class Alloc>
 -struct strong_weak_compact_ptr_storage : strong_weak_compact_ptr_storage_base,
-+struct PRO4D_ENFORCE_EBO strong_weak_compact_ptr_storage : strong_weak_compact_ptr_storage_base,
-                                          alloc_aware<Alloc> {
+-                                         alloc_aware<Alloc> {
++struct PRO5D_ENFORCE_EBO strong_weak_compact_ptr_storage
++    : strong_weak_compact_ptr_storage_base, alloc_aware<Alloc> {
    template <class... Args>
    explicit strong_weak_compact_ptr_storage(const Alloc& alloc, Args&&... args)
-@@ -225,7 +237,7 @@ public:
+       : alloc_aware<Alloc>(alloc) {
+@@ -226,7 +240,7 @@
      if (ptr_->strong_count.fetch_sub(1, std::memory_order::acq_rel) == 1) {
-       std::destroy_at(operator->());
+       operator->()->~T();
        if (ptr_->weak_count.fetch_sub(1u, std::memory_order::release) == 1) {
 -        deallocate(ptr_->alloc, ptr_);
 +        deallocate(ptr_->get_alloc(), ptr_);
        }
      }
    }
-@@ -258,7 +270,7 @@ public:
+@@ -259,7 +273,7 @@
    weak_compact_ptr(weak_compact_ptr&& rhs) = delete;
    ~weak_compact_ptr() noexcept {
      if (ptr_->weak_count.fetch_sub(1u, std::memory_order::acq_rel) == 1) {
@@ -202,16 +205,15 @@
      }
    }
    auto lock() const noexcept {
---- a/proxy-9eddcb196f8019092ead0f41cbb79ae62d50d998/include/proxy/v4/proxy_macros.h
-+++ b/proxy-9eddcb196f8019092ead0f41cbb79ae62d50d998/include/proxy/v4/proxy_macros.h
-@@ -23,7 +23,9 @@
- #define PRO4D_ENFORCE_EBO
+--- a/proxy-8b8254c3b90aec0186a76142b9ede613d609663d/include/proxy/v5/proxy_macros.h
++++ b/proxy-8b8254c3b90aec0186a76142b9ede613d609663d/include/proxy/v5/proxy_macros.h
+@@ -23,7 +23,8 @@
+ #define PRO5D_ENFORCE_EBO
  #endif // _MSC_VER
  
 -#ifdef NDEBUG
-+// On Clang + MSVC ABI with C++20 modules, PRO4D_DEBUG emits `&accessor::fn`
-+// member-function pointers that crash CodeGen on missing MSInheritanceAttr.
++// Clang MSVC modules cannot emit the accessor member-function pointers.
 +#if defined(NDEBUG) || (defined(__clang__) && defined(_MSC_VER))
- #define PRO4D_DEBUG(...)
+ #define PRO5D_DEBUG(...)
  #else
- #define PRO4D_DEBUG(...) __VA_ARGS__
+ #define PRO5D_DEBUG(...) __VA_ARGS__

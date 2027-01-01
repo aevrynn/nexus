@@ -19,6 +19,13 @@ namespace cli::mesh_outbound {
     using mesh_endpoint::view;
     using mesh_endpoint::text;
     using namespace mesh_endpoint::management;
+    struct DnsRouteObservation::State {
+        std::shared_ptr<mesh_endpoint::EndpointServices> endpoint;
+        std::shared_ptr<mesh_endpoint::Binding> binding;
+        nx_mesh_dns_routes_v1 const& routes;
+        std::string name;
+        std::uint64_t policy;
+    };
     namespace {
         auto parse_ip_ep(std::string_view text, std::uint16_t port = 0) -> std::optional<net::UdpEndpoint> {
             auto ip = platform::parse_ip_address(text);
@@ -49,12 +56,16 @@ namespace cli::mesh_outbound {
             out.mtu = cfg.l3.mtu;
             out.system = cfg.l3.system;
             out.ephemeral = cfg.ephemeral;
+            out.supplies_certificates = cfg.supplies_certificates;
+            out.supplies_names = cfg.supplies_names;
+            if (cfg.l3.on_demand) out.idle_timeout = std::chrono::seconds(cfg.l3.idle_timeout_s);
             out.exit_nodes = cfg.exit_nodes;
             out.profile_ca_files = cfg.profile_ca_files;
             if (cfg.ca_file) out.ca_file = *cfg.ca_file;
             out.auth_key_file = cfg.auth_key_file;
             out.state_dir = cfg.state_dir;
             out.detour_index = cfg.detour_index;
+            out.channel_detours = cfg.channel_detours;
             out.tcp_options = cfg.tcp_options;
             out.bootstrap_server = extract_bootstrap(cfg, dns);
 
@@ -187,7 +198,7 @@ namespace cli::mesh_outbound {
         // discovery and direct DNS sockets still require VPN protection.
         if (platform::host_os_name() == "android" && opts->tcp_options.binding.protect_path.empty())
             opts->tcp_options.binding.protect_path = server.direct_socket_options().binding.protect_path;
-        if (cfg.detour_index && *cfg.detour_index >= 2) {
+        if (opts->uses_detour()) {
             auto slot = active_detour_slot();
             if (!slot) return std::unexpected("userspace mesh detour requires shared outbound table");
             opts->detour_relay_slot = std::move(slot);
@@ -214,7 +225,7 @@ namespace cli::mesh_outbound {
             opts->bootstrap_relay_server = endpoint_server;
             opts->bootstrap_relay_index = *cfg.bootstrap_index;
         }
-        if (cfg.detour_index && *cfg.detour_index >= 2) {
+        if (opts->uses_detour()) {
             if (!endpoint_server)
                 return std::unexpected("Mesh system detour requires runtime endpoint server");
             opts->detour_relay_server = std::move(endpoint_server);
@@ -265,7 +276,41 @@ namespace cli::mesh_outbound {
         };
         auto rc=binding->mesh->query(binding->configuration,text(qname),qtype,flags,&plan.ttl_s,emit,&sink);
         if (rc>0 && rc<=NX_MESH_DNS_NO_DEFAULT) plan.action=static_cast<DnsAction>(rc);
+        if (qtype==1 || qtype==28) {
+            auto* routes=static_cast<nx_mesh_dns_routes_v1 const*>(nx_protocol_extension(
+                binding->api,NX_MESH_DNS_ROUTES_EXTENSION,NX_MESH_DNS_ROUTES_ABI));
+            if (routes && routes->size>=sizeof(*routes) && routes->match && routes->submit && routes->result && routes->release) {
+                auto name=plan.canonical_qname.empty() ? qname : std::string_view(plan.canonical_qname);
+                if (auto policy=routes->match(binding->configuration,text(name)))
+                    plan.observation.emplace(DnsRouteObservation{std::make_shared<DnsRouteObservation::State const>(
+                        DnsRouteObservation::State{svc,binding,*routes,std::string(name),policy})});
+            }
+        }
         return finalize_dns_plan(std::move(plan),svc);
+    }
+
+    auto DnsRouteObservation::submit(std::span<DnsRouteAnswer const> answers) const -> std::uint64_t {
+        if (answers.empty() || answers.size()>64) return 0;
+        std::array<nx_mesh_dns_route_answer,64> projected;
+        for (std::size_t i=0;i<answers.size();++i) {
+            auto const& answer=answers[i];
+            projected[i]={{.family=static_cast<std::uint8_t>(answer.address.size==4 ? 4 : 6)},answer.ttl_seconds};
+            std::ranges::copy(answer.address.bytes,projected[i].address.bytes);
+        }
+        auto ticket=state->routes.submit(state->binding->configuration,state->policy,text(state->name),
+                                         projected.data(),answers.size());
+        if (ticket) state->endpoint->wake_packets();
+        return ticket;
+    }
+    auto DnsRouteObservation::result(std::uint64_t ticket,std::span<DnsRouteAnswer const> answers) const -> int {
+        auto status=state->routes.result(state->binding->configuration,ticket);
+        if (status!=1 || !state->endpoint->is_system_mode()) return status;
+        auto tun=state->endpoint->system_tun_state();
+        if (!tun) return 0;
+        return std::ranges::all_of(answers,[&](auto const& answer){return tun->routes_ip(answer.address);}) ? 1 : 0;
+    }
+    auto DnsRouteObservation::release(std::uint64_t ticket) const noexcept -> void {
+        state->routes.release(state->binding->configuration,ticket);
     }
 
     auto dns_metadata(std::string_view endpoint_tag, std::uint64_t config_generation) -> DnsMetadata {
@@ -288,9 +333,15 @@ namespace cli::mesh_outbound {
     }
 
     auto endpoint_status(std::string_view endpoint_tag, std::string* default_url) noexcept -> EndpointStatus {
-        auto binding=lookup(endpoint_tag);
+        std::shared_ptr<mesh_endpoint::EndpointServices> svc;
+        try {
+            svc=mesh_endpoint::EndpointRegistry::instance().find(endpoint_tag);
+        } catch (...) {
+            return {};
+        }
+        auto binding=svc ? svc->binding() : nullptr;
         if (!binding) return {};
-        EndpointStatus out{.registered=true};
+        EndpointStatus out{.registered=true,.suspended=svc->suspended()};
         struct Sink { EndpointStatus& out; std::string* fallback; } sink{out,default_url};
         nx_mesh_status status{};
         binding->mesh->status(binding->configuration,&status,[](void* c,nx_mesh_value const* value) noexcept {
@@ -305,6 +356,15 @@ namespace cli::mesh_outbound {
         out.control_connected=status.connected;
         out.needs_login=status.needs_login;
         out.home_derp=status.region;
+        auto* paths=static_cast<nx_mesh_paths_v1 const*>(
+            nx_protocol_extension(binding->api,NX_MESH_PATHS_EXTENSION,NX_MESH_PATHS_ABI));
+        if (paths && paths->size>=sizeof(*paths) && paths->snapshot) {
+            nx_mesh_path_counts current{};
+            paths->snapshot(binding->configuration,&current);
+            if (current.generation)
+                out.paths=control_api::EndpointPaths{current.generation,current.direct,
+                    current.peer_relay,current.infrastructure_relay,current.unavailable};
+        }
         return out;
     }
 
@@ -315,6 +375,34 @@ namespace cli::mesh_outbound {
             return 0;
         }
     }
+    auto pin_activity(std::string tag) -> ActivityPin {
+        return mesh_endpoint::EndpointRegistry::instance().pin_activity(std::move(tag));
+    }
+    auto pin_selected(config::Config const& current) -> std::vector<ActivityPin> {
+        std::set<std::string_view> tags;
+        auto select=[&](std::string_view member) {
+            if (member.empty()) return;
+            auto endpoint=std::ranges::find(current.endpoints,member,&config::NamedEndpoint::name);
+            if (endpoint==current.endpoints.end()) return;
+            auto* mesh=std::get_if<config::MeshEndpoint>(&endpoint->config);
+            if (!mesh) return;
+            if (!mesh->exit_parent.empty()) {
+                endpoint=std::ranges::find(current.endpoints,mesh->exit_parent,&config::NamedEndpoint::name);
+                if (endpoint==current.endpoints.end()) return;
+                mesh=std::get_if<config::MeshEndpoint>(&endpoint->config);
+            }
+            if (mesh && mesh->l3.on_demand) tags.emplace(endpoint->name);
+        };
+        for (auto const& group:current.selectors) {
+            if (group.uses_balance) continue;
+            select(group.selected_leaf);
+            select(group.selected_udp_leaf);
+        }
+        std::vector<ActivityPin> pins;
+        pins.reserve(tags.size());
+        for (auto tag:tags) pins.push_back(pin_activity(std::string(tag)));
+        return pins;
+    }
 
     auto cert_state_dir(std::string_view endpoint_tag) -> std::string {
         auto svc = mesh_endpoint::EndpointRegistry::instance().find(endpoint_tag);
@@ -324,7 +412,8 @@ namespace cli::mesh_outbound {
     auto cert_domains(std::string_view endpoint_tag) -> std::vector<std::string> {
         auto svc = mesh_endpoint::EndpointRegistry::instance().find(endpoint_tag);
         std::vector<std::string> result;
-        if (auto binding=svc ? svc->binding() : nullptr) binding->mesh->metadata(
+        if (auto binding=svc ? svc->binding() : nullptr; binding && nx_mesh_has_certificates(binding->mesh))
+            binding->mesh->metadata(
             binding->configuration,[](void* p,nx_mesh_value const* entry) {
                 if (entry->kind==NX_MESH_CERT_DOMAIN)
                     static_cast<std::vector<std::string>*>(p)->emplace_back(view(entry->text));
@@ -341,7 +430,7 @@ namespace cli::mesh_outbound {
                   std::int64_t now_epoch, std::int64_t min_validity_s) -> std::optional<CertPem> {
         auto svc = mesh_endpoint::EndpointRegistry::instance().find(endpoint_tag);
         auto binding=svc ? svc->binding() : nullptr;
-        if (!binding) return {};
+        if (!binding || !nx_mesh_has_certificates(binding->mesh)) return {};
         CertPem out;
         auto rc=binding->mesh->cert_get(binding->configuration,text(sni),now_epoch,min_validity_s,
             [](void* p,nx_mesh_certificate const* cert) {
@@ -366,6 +455,8 @@ namespace cli::mesh_outbound {
                 auto binding=svc ? svc->binding() : nullptr;
                 if (!binding)
                     return std::unexpected("Mesh endpoint '" + std::string(endpoint_tag) + "' is not active");
+                if (!nx_mesh_has_certificates(binding->mesh))
+                    return std::unexpected("Mesh endpoint does not provide certificate services");
                 std::vector<nx_option_text> domains;
                 domains.reserve(cert.domains.size());
                 for (auto const& name:cert.domains) domains.push_back(text(name));
@@ -395,6 +486,8 @@ namespace cli::mesh_outbound {
                 auto binding=svc ? svc->binding() : nullptr;
                 if (!binding)
                     return std::unexpected("Mesh endpoint '" + std::string(endpoint_tag) + "' is not active");
+                if (!nx_mesh_has_certificates(binding->mesh))
+                    return std::unexpected("Mesh endpoint does not provide certificate services");
                 if (binding->mesh->cert_get(binding->configuration,text(domain),now_epoch,0,nullptr,nullptr)!=1)
                     return std::unexpected("Mesh certificate for '" + std::string(domain) + "' is no longer authorized");
                 return on_authorized(svc->state_dir());
@@ -407,6 +500,10 @@ namespace cli::mesh_outbound {
         auto binding=lookup(endpoint_tag);
         if (!binding) {
             if (done) done(std::unexpected("Mesh endpoint '"+std::string(endpoint_tag)+"' is not active"));
+            return;
+        }
+        if (!nx_mesh_has_certificates(binding->mesh)) {
+            if (done) done(std::unexpected("Mesh endpoint does not provide certificate services"));
             return;
         }
         auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(deadline.time_since_epoch()).count();

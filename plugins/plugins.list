@@ -3,6 +3,7 @@ service/derp derp-server plugin.sdk.box plugin.sdk.stun plugin.sdk.bytes
 proxy/hysteria2 hysteria2-core
 vpn/masque masque-core
 proxy/naive naive-client
+vpn/netbird netbird plugin.sdk.box plugin.sdk.stun plugin.sdk.bytes
 vpn/openconnect openconnect plugin.sdk.bytes
 vpn/openvpn openvpn plugin.sdk.bytes
 proxy/shadowsocks ss2022-client

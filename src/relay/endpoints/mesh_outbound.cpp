@@ -2,7 +2,7 @@ module relay;
 import std;
 import containers.flat_hash_map;
 import containers.flat_hash_set;
-import proxy.v4;
+import proxy.v5;
 import capy;
 import corosio;
 import relay.l3_mux;
@@ -66,6 +66,7 @@ namespace relay {
             }
 
             [[nodiscard]] auto usable() const noexcept -> bool { return !stopped && binding.has_value(); }
+            auto activity(bool acquire) noexcept -> void { link->activity(acquire); }
             auto stop() noexcept -> void {
                 stopped=true;
                 stop_source.request_stop();

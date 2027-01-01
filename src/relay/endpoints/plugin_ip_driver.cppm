@@ -24,6 +24,7 @@ import :ip_datagrams;
 import :l3_tunnel;
 
 namespace relay::endpoints::ip_detail {
+    using namespace std::chrono_literals;
     auto now_ns() noexcept -> std::uint64_t {
         return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
             Clock::now().time_since_epoch()).count());
@@ -49,6 +50,8 @@ namespace relay::endpoints::ip_detail {
         std::span<TunnelFactory const> network_factories;
         L3Mux mux{{false, {}, false, {}, 0}, send_ip, this};
         std::vector<net::UdpEndpoint> resolved_peers;
+        std::vector<net::UdpEndpoint> datagram_hints;
+        std::unique_ptr<RawIpNetworkSpec> datagram_routes;
         RawL3Callbacks raw_l3;
         std::stop_source stop_source;
         capy::async_event ready, local_wake, finished;
@@ -102,9 +105,15 @@ namespace relay::endpoints::ip_detail {
                 catch (...) {}
             }
         }
+        auto merge_datagram_routes() -> void {
+            resolved_peers = observed;
+            for (auto const& peer:datagram_hints)
+                if (!std::ranges::contains(resolved_peers,peer)) resolved_peers.push_back(peer);
+        }
         auto withdraw(bool release_addresses = false) noexcept -> void {
             if (!revision) return;
             revision = 0;
+            datagram_routes.reset();
             tun_retry_ns = tun_backoff = 0;
             if (system()) raw_revision.store(0, std::memory_order_release);
             else if (binding.monitor) snapshot.store({}, std::memory_order_release);
@@ -124,7 +133,14 @@ namespace relay::endpoints::ip_detail {
                 return 0;
             }
             Lease next;
-            if (!next.assign(update, system(), binding.mtu, observed)) return -1;
+            bool const direct = datagrams && datagrams->direct();
+            if (!next.assign(update, system(), binding.mtu, direct ? std::span<net::UdpEndpoint const>{} : observed))
+                return -1;
+            if (direct) {
+                datagram_hints=std::move(next.network.outer_peers);
+                merge_datagram_routes();
+                next.network.outer_peers=resolved_peers;
+            }
             std::shared_ptr<MeshNetwork> status;
             if (binding.monitor && !system()) status = std::make_shared<MeshNetwork>(next.snapshot());
             if (system()) {
@@ -144,7 +160,11 @@ namespace relay::endpoints::ip_detail {
             dns_lease = published;
             mux.reset_flows();
             mux.set_endpoint(next.local);
-            resolved_peers = std::move(next.network.outer_peers);
+            if (system() && direct) {
+                datagram_routes = std::make_unique<RawIpNetworkSpec>(std::move(next.network));
+            } else if (!direct) {
+                resolved_peers = std::move(next.network.outer_peers);
+            }
             revision = update.revision;
             tun_retry_ns = tun_backoff = 0;
             if (system()) {
@@ -267,8 +287,6 @@ namespace relay::endpoints::ip_detail {
                 auto& udp = *(datagrams = std::make_unique<IpDatagrams>(context, options.binding, lower, stop_source, wake));
                 if (!co_await udp.connect(*initial, dns, until, binding.bootstrap, config->peers) ||
                     stopped || Clock::now() >= until) co_return false;
-                auto physical = udp.resolved_peers();
-                observed.assign(physical.begin(), physical.end());
             } else if (remote) {
                 auto token = config->identity->failure.get_token();
                 if (token.stop_requested()) co_return false;
@@ -277,20 +295,60 @@ namespace relay::endpoints::ip_detail {
             } else {
                 attach(std::move(initial));
             }
-            initial.reset();
+            if (!datagrams || !datagrams->direct()) initial.reset();
             callbacks = make_callbacks(until);
             worker = port.create(config->configuration(), &callbacks, generation);
             if (!worker || failure || stopped) co_return false;
-            if (port.udp) {
-                auto peers = datagrams->resolved();
-                if (port.udp->connected(worker, peers.data(), peers.size(), now_ns())) co_return false;
-            }
+            if (port.udp && !publish_datagram_peers()) co_return false;
             co_return !failure && !stopped;
+        }
+
+        auto publish_datagram_peers() -> bool {
+            auto physical = datagrams->resolved_peers();
+            observed.assign(physical.begin(), physical.end());
+            if (revision && datagrams->direct()) merge_datagram_routes();
+            if (datagram_routes && datagram_routes->outer_peers!=resolved_peers) {
+                datagram_routes->outer_peers=resolved_peers;
+                // Only outer bypasses changed. Retain the IP lease and
+                // userspace flows for peers already using this generation.
+                if (!raw_l3.on_network_update(*datagram_routes)) return false;
+            }
+            auto peers = datagrams->resolved();
+            if (config->port.udp->peers_changed(worker, peers.data(), peers.size(), now_ns())) return false;
+            datagrams->activate_sockets();
+            return true;
         }
 
         auto read_datagrams() -> capy::task<capy::results<>> {
             try { (void)co_await datagrams->run_rx(config->port, worker); } catch (...) {}
             stop();
+            co_return capy::results<>{};
+        }
+
+        auto retry_datagram_peers() -> capy::task<capy::results<>> {
+            try {
+                using namespace std::chrono;
+                auto delay = 0ms;
+                while (!stopped) {
+                    auto deadline=datagrams->needs_retry() ? Clock::now()+delay : Time::max();
+                    if (!co_await datagrams->await_retry(deadline)) break;
+                    if (datagrams->lost_paths()) {
+                        if (!publish_datagram_peers()) { stop(); break; }
+                        wake.set();
+                    }
+                    auto changed = co_await datagrams->retry(*initial, dns, Time::max(), binding.bootstrap, config->peers);
+                    if (stopped) break;
+                    if (changed) {
+                        if (!publish_datagram_peers()) {
+                            stop();
+                            break;
+                        }
+                        wake.set();
+                    }
+                    delay = changed ? 0ms : std::clamp(delay * 2, 250ms, 8000ms);
+                }
+            } catch (...) { stop(); }
+            initial.reset();
             co_return capy::results<>{};
         }
 
@@ -347,7 +405,9 @@ namespace relay::endpoints::ip_detail {
         static auto run(std::shared_ptr<Host> self, Time until) -> capy::task<> {
             try {
                 if (!self->stopped && co_await self->start(until)) {
-                    if (self->datagrams)
+                    if (self->datagrams && self->datagrams->direct())
+                        (void)co_await capy::when_all(self->read_datagrams(), self->drive(), self->retry_datagram_peers());
+                    else if (self->datagrams)
                         (void)co_await capy::when_all(self->read_datagrams(), self->drive());
                     else (void)co_await self->drive();
                 }

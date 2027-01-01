@@ -6,7 +6,7 @@ module;
 #include <io.h>
 module logging.sink;
 import std;
-import proxy.v4;
+import proxy.v5;
 import logging.fd;
 
 namespace logging {

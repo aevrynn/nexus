@@ -9,7 +9,7 @@ import plugin.tailscale.services;
 export namespace tailscale {
     using Event=nx_mesh_event;
     using Plan=nx_mesh_channel;
-    using Http=nx_mesh_http_v1;
+    using Http=nx_mesh_http_v2;
     struct Channel {
         nx_ip_host_v1 const& ip;
         nx_mesh_host_v1 const& host;
@@ -54,8 +54,8 @@ export namespace tailscale {
                 .method=as_http("POST"),.target=as_http(path),.authority=as_http(authority),.scheme=as_http("https"),
                 .headers=headers.data(),.count=headers.size(),
                 .body={reinterpret_cast<char const*>(body.data()),body.size()},.length=body.size(),
-                .version=2,.secure=1,.remote_end=1,.has_length=1};
-            if (api.submit(client,&message,&request.ticket)) return false;
+                .version=2,.secure=1,.has_length=1};
+            if (api.submit(client,&message,1,&request.ticket)) return false;
             request.response.clear();
             request.deadline=deadline;
             request.pending=true;
@@ -75,7 +75,7 @@ export namespace tailscale {
                     if (api.consume(client,req.ticket,response.body.size)) return std::unexpected(-1);
                     continue;
                 }
-                if (!response.remote_end) return 0;
+                if (!response.remote_end || !response.close) return 0;
                 auto released=api.release(client,req.ticket);
                 if (released<0) return std::unexpected(-1);
                 if (!released) return 0;

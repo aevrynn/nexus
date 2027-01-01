@@ -12,7 +12,7 @@
 
 能力抽象遵循[C++ 编码与错误处理规范](../development/cpp-guidelines.md)：
 - 静态组合约束使用命名 `concept` 与 `requires`。
-- 项目自有运行时多态使用 `ngcpp/proxy`（`proxy.v4`）窄 facade 或静态函数表（如 `UnifiedStreamSocket` 的 32 字节静态 `LowerOps` 表；流、数据报、L3 包端口分别建模），禁止以虚函数继承实现动态多态。
+- 项目自有运行时多态使用 `ngcpp/proxy`（`proxy.v5`）窄 facade 或静态函数表（如 `UnifiedStreamSocket` 的 32 字节静态 `LowerOps` 表；流、数据报、L3 包端口分别建模），禁止以虚函数继承实现动态多态。
 - 单签名回调按所有权需求选用 `functional::function_ref`、`functional::move_only_function` 或 `functional::copyable_function`。
 - 构造、校验与可失败操作返回 `std::expected<T, Error>`，正常缺失返回 `std::optional<T>`；异步操作在 `capy::task` 边界显式传播 `capy::results` 或子系统 `std::expected`。
 

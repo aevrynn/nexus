@@ -13,7 +13,7 @@ namespace config {
     auto parse_inbound_multiplex(Node const&) -> std::expected<InboundMultiplexConfig,std::string>;
     auto parse_finalmask(Node const&) -> std::expected<net::finalmask::Config,std::string>;
 
-    [[gnu::cold, clang::minsize]] auto parse_reality_client(Node const& field) -> std::expected<RealityClient, std::string> {
+    [[gnu::cold]] auto parse_reality_client(Node const& field) -> std::expected<RealityClient, std::string> {
         if (field.tag || !field.arguments.empty() || !field.properties.empty()) return error("invalid TLS REALITY");
         RealityClient reality;
         bool public_seen=false, short_seen=false, mldsa_seen=false;
@@ -43,7 +43,7 @@ namespace config {
         return reality;
     }
 
-    [[gnu::cold, clang::minsize]] auto parse_stream_tls(Node const& child, StreamInbound& profile) -> std::expected<void, std::string> {
+    [[gnu::cold]] auto parse_stream_tls(Node const& child, StreamInbound& profile) -> std::expected<void, std::string> {
         if (child.tag || !child.arguments.empty() || !child.properties.empty()) return error("invalid stream TLS");
         bool reload_seen = false;
         for (auto const& field : child.children) {
@@ -121,7 +121,7 @@ namespace config {
         return {};
     }
 
-    [[gnu::cold, clang::minsize]] auto parse_stream_inbound(Node& node, std::string_view module, InboundConfig& result)
+    [[gnu::cold]] auto parse_stream_inbound(Node& node, std::string_view module, InboundConfig& result)
         -> std::expected<std::uint16_t, std::string> {
         glaze::KdlDocument options;
         if (!module.empty()) result.plugin.emplace().library = std::format("module:{}", module);

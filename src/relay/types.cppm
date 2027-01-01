@@ -4,7 +4,7 @@ module;
 
 export module relay:types;
 import std;
-import proxy.v4;
+import proxy.v5;
 import capy;
 import corosio;
 import functional;
@@ -109,6 +109,7 @@ export namespace relay {
     PRO_DEF_MEM_DISPATCH(MeshLinkNetwork, network);
     PRO_DEF_MEM_DISPATCH(MeshLinkFailed, failed);
     PRO_DEF_MEM_DISPATCH(MeshLinkNetworkChange, request_network_change);
+    PRO_DEF_MEM_DISPATCH(MeshLinkActivity, activity);
     PRO_DEF_MEM_DISPATCH(MeshLinkBindWorker, bind_worker);
     PRO_DEF_MEM_DISPATCH(MeshLinkUnbindWorker, unbind_worker);
     PRO_DEF_MEM_DISPATCH(MeshLinkSend, send);
@@ -121,11 +122,12 @@ export namespace relay {
         ::add_convention<MeshLinkNetwork, std::optional<MeshNetwork>() const>
         ::add_convention<MeshLinkFailed, bool() const noexcept>
         ::add_convention<MeshLinkNetworkChange, void(std::uint64_t) noexcept>
+        ::add_convention<MeshLinkActivity, void(bool) noexcept>
         ::add_convention<MeshLinkBindWorker, std::optional<MeshWorkerBinding>(void (*)(void*) noexcept, void*)>
         ::add_convention<MeshLinkUnbindWorker, void(std::size_t) noexcept>
         ::add_convention<MeshLinkSend, bool(std::size_t, std::uint64_t, std::span<std::uint8_t const>)>
         ::add_convention<MeshLinkReceive, std::size_t(std::size_t, std::uint64_t, MeshPacketSink)>
-        ::support_copy<pro::constraint_level::nothrow>
+        ::support_copy<pro::lifetime_requirement::nothrow>
         ::build {};
     using MeshLink = pro::proxy<MeshLinkFacade>;
     enum class Inbound { socks5, mixed, admission, redirect, tproxy, http, fixed_tcp, fixed_udp, plugin };

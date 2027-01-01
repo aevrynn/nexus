@@ -1,12 +1,15 @@
+#include <tuple>
+#include <type_traits>
+#include <utility>
 #include <proxy/proxy_macros.h>
 
 import std;
-import proxy.v4;
+import proxy.v5;
 
-PRO_DEF_MEM_DISPATCH(ReadValue, value);
+PRO5_ENABLE_MEMBER(value);
 
 struct ValueFacade : pro::facade_builder
-    ::add_convention<ReadValue, int() const>
+    ::add_convention<pro::member_dispatch<"value">, int() const>
     ::build {};
 
 struct Value {

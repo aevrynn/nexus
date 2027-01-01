@@ -6,7 +6,7 @@ version = "0.1.0"
 nexus-pgo-plugin = { path = "../../../mcpp/pgo-plugin", host-module = true }
 
 [dependencies]
-proxy = { version = "=4.1.0", patches = ["../../../3rdparty/patches/proxy/mcpp-exact.patch"], embed = true }
+proxy = { version = "=5.0.0-alpha.1", patches = ["../../../3rdparty/patches/proxy/mcpp-exact.patch"], embed = true }
 
 [build]
 sources = ["functional.cppm"]

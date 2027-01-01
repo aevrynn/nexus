@@ -104,11 +104,11 @@ class Toolchain:
             self.environment.pop(key, None)
         llvm = self.cxx.parent.parent
         self.std = std_module or llvm / "share/libc++/v1/std.cppm"
-        optim = "-Oz" if target == "windows" else "-O3"
+        optim = "-O3"
         self.common = ["--no-default-config", optim, "-flto",
                        "-fvisibility=hidden", "-ffunction-sections", "-fdata-sections",
                        "-fstack-protector-all", "-DNDEBUG", f"-ffile-prefix-map={stage}=."]
-        self.cpp = ["-std=c++26", "-fvisibility-inlines-hidden"]
+        self.cpp = ["-std=c++26", "-fvisibility-inlines-hidden", "-fno-rtti"]
         self.link = ["--no-default-config", "-shared", "-flto", "-fuse-ld=lld", optim]
         self.libs = []
         if target == "windows":

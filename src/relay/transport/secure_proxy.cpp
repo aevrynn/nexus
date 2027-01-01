@@ -9,7 +9,7 @@ import std;
 import capy;
 import corosio;
 import config;
-import proxy.v4;
+import proxy.v5;
 import httpupgrade;
 import websocket.stream;
 import net.datagram_frame;

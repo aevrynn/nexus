@@ -6,7 +6,7 @@ import std;
 import functional;
 import http.header;
 import tls.byte_stream;
-import proxy.v4;
+import proxy.v5;
 import capy;
 
 export namespace cli::rule_fetch {

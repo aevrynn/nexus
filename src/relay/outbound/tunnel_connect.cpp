@@ -1,7 +1,7 @@
 module relay;
 import std;
 import net.connect_stage;
-import proxy.v4;
+import proxy.v5;
 import rules;
 import relay.plugin;
 import capy;

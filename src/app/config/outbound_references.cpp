@@ -124,7 +124,7 @@ namespace config {
         };
     }
 
-    [[gnu::cold, clang::minsize]] auto normalize_outbound_references(g::KdlDocument& document) -> std::expected<void, std::string> {
+    [[gnu::cold]] auto normalize_outbound_references(g::KdlDocument& document) -> std::expected<void, std::string> {
         References references;
         Node* outbounds = nullptr;
         for (auto& block : document) {
@@ -161,7 +161,7 @@ namespace config {
         return {};
     }
 
-    [[gnu::cold, clang::minsize]] auto bind_endpoint_references(g::KdlDocument const& document, Config& config) -> std::expected<void, std::string> {
+    [[gnu::cold]] auto bind_endpoint_references(g::KdlDocument const& document, Config& config) -> std::expected<void, std::string> {
         auto& entries = config.endpoints;
         std::map<std::string_view, NamedEndpoint*, std::less<>> endpoints;
         std::map<std::pair<std::string_view, std::string_view>, WireGuardPeer const*> peers;

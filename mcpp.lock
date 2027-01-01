@@ -47,11 +47,13 @@ version = "0.2.26"
 source  = "index+mcpplibs@0.2.26"
 hash    = "fnv1a:94c043aa3abac8c4"
 
-[package."corosio"]
+[package."corosio+pfd48c41d8b81"]
 namespace = "mcpplibs"
 version = "0.3.28"
 source  = "index+mcpplibs@0.3.28"
-hash    = "fnv1a:2a64d6c53195b05e"
+hash    = "fnv1a:d1085046910e861c"
+variant = "fd48c41d8b815d744caf5f79809f5c9b93be04decddfd241d1b8b8473e80c6eb"
+patches = ["3rdparty/patches/corosio/scheduler-kind.patch#sha256:83dfc94922344d7a41e3491ca62f7a06d244780beb7dfbbbae92bdf782e6cfa5"]
 
 [package."glaze-kdl"]
 namespace = "mcpplibs"
@@ -85,13 +87,13 @@ hash    = "fnv1a:af05a5c12eabe5d1"
 variant = "c03e6ef44c3d354b9838eaee6d8df432c44461afbdb425da790ef91a976f5eea"
 patches = ["3rdparty/patches/ngtcp2/mcpp-exact.patch#sha256:6068f44788130773102caa094fadad82e3f6fdbcb698600e25805f3e3f27e918"]
 
-[package."proxy+p3fafc5528f2a"]
+[package."proxy+p3d0901ffc478"]
 namespace = "mcpplibs"
-version = "4.1.0"
-source  = "index+mcpplibs@4.1.0"
-hash    = "fnv1a:c66294539f963411"
-variant = "3fafc5528f2aafc1a2ba39b00bbfc1d97d254ebbb80b51d22b7b80a69db9355f"
-patches = ["3rdparty/patches/proxy/mcpp-exact.patch#sha256:2a2596b7d319836ed12a5a27d125acb8fa423827d1c241935a88d891be690b34"]
+version = "5.0.0-alpha.1"
+source  = "index+mcpplibs@5.0.0-alpha.1"
+hash    = "fnv1a:4ada3e84dcccfe28"
+variant = "3d0901ffc478d4abaef41f1a5ee19e56a688bb5d134e7429bec5cb563602c506"
+patches = ["3rdparty/patches/proxy/mcpp-exact.patch#sha256:89a3740458afc5d676abbb0c2460096232032e13d98a7838d92da0ff6fc0f4ee"]
 
 [package."zlib"]
 namespace = "mcpplibs"

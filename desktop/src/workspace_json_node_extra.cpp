@@ -111,6 +111,12 @@ namespace desktop::ws_codec {
             {"endpoint_on_demand", e.endpoint_on_demand},
             {"l3_idle_timeout_s", static_cast<std::int64_t>(e.l3_idle_timeout_s)},
             {"ts_control_url", e.ts_control_url}, {"ts_auth_key", e.ts_auth_key},
+            {"nb_control_url", e.nb_control_url},
+            {"nb_setup_key", e.nb_setup_key},
+            {"nb_state_dir", e.nb_state_dir},
+            {"nb_hostname", e.nb_hostname},
+            {"nb_exit_node", e.nb_exit_node},
+            {"nb_relay_detour", e.nb_relay_detour},
             {"ts_state_dir", e.ts_state_dir}, {"ts_hostname", e.ts_hostname},
             {"ts_ephemeral", e.ts_ephemeral}, {"ts_accept_routes", e.ts_accept_routes},
             {"ts_exit_node", e.ts_exit_node}, {"ts_exit_node_allow_lan", e.ts_exit_node_allow_lan},
@@ -195,6 +201,12 @@ namespace desktop::ws_codec {
         e.ts_control_url = json_as_string(field("ts_control_url"));
         e.ts_auth_key = json_as_string(field("ts_auth_key"));
         e.ts_state_dir = json_as_string(field("ts_state_dir"));
+        e.nb_control_url = json_as_string(field("nb_control_url"));
+        e.nb_setup_key = json_as_string(field("nb_setup_key"));
+        e.nb_state_dir = json_as_string(field("nb_state_dir"));
+        e.nb_hostname = json_as_string(field("nb_hostname"));
+        e.nb_exit_node = json_as_string(field("nb_exit_node"));
+        e.nb_relay_detour = json_as_string(field("nb_relay_detour"));
         e.ts_hostname = json_as_string(field("ts_hostname"));
         e.ts_ephemeral = json_as_bool(field("ts_ephemeral"));
         e.ts_accept_routes = json_as_bool(field("ts_accept_routes"));

@@ -7,6 +7,7 @@ import plugin.tailscale.control_messages;
 import plugin.tailscale.discovery;
 import plugin.tailscale.map_session;
 import plugin.tailscale.packet_filter;
+import plugin.tailscale.peer_relay;
 import plugin.tailscale.replies;
 import plugin.tailscale.services;
 import plugin.tailscale.wireguard_routes;
@@ -23,8 +24,8 @@ namespace tailscale {
     }
 
     Device::Device(Services services,nx_ip_host_v1 const& host,nx_mesh_host_v1 const& mesh,std::uint64_t generation,
-                   DeviceOptions const& options,Bytes key)
-        : services_(services),host_(host),mesh_(mesh),generation_(generation),options_(options),
+                   DeviceOptions const& options,Bytes key,PathSnapshot* paths)
+        : services_(services),host_(host),mesh_(mesh),generation_(generation),options_(options),path_snapshot_(paths),
           paths_(services.keys,key,options.discover_paths,options.stun_server),port_(nullptr,DropPort{services.port}),
           mandatory_(options.protected_endpoints) {
         mandatory_.push_back(local_endpoint());
@@ -40,7 +41,9 @@ namespace tailscale {
                 auto* active=d.active_peer(p);
                 if (!active || !active->config.permits_exit(family) || !d.state_ || !d.network_) return 0;
                 auto const& peer=active->config;
-                if (peer.settings.relay_only) return d.relay_ready_ && !d.relay_dirty_;
+                if (peer.settings.relay_only)
+                    return active->relay.has_value() ||
+                        (peer.derp_path && d.relay_ready_ && !d.relay_dirty_);
                 return peer.settings.peer && (!peer.managed_path ||
                     d.paths_.verified(peer.settings.peer_public)==peer.settings.peer);
             },
@@ -103,13 +106,29 @@ namespace tailscale {
         }
     }
     auto Device::send_relay(Peer peer,Bytes bytes) -> int {
-        if (relay_packets_ && relay_packets_->full()) return 0;
         auto* active=active_peer(peer);
-        return active && send_relay_node(active->config.settings.peer_public,bytes) ? 1 : -1;
+        if (!active || !state_) return -1;
+        auto const& node=active->config.settings.peer_public;
+        if (auto const& target=active->relay) {
+            std::array<std::uint8_t,2048> packet;
+            if (bytes.size()<=packet.size()-peer_relay::header_size) {
+                peer_relay::encode_header(packet.data(),{target->vni,peer_relay::wireguard_packet,false});
+                std::ranges::copy(bytes,packet.begin()+peer_relay::header_size);
+                nx_ip_datagram datagram{to_socket(target->address),packet.data(),peer_relay::header_size+bytes.size()};
+                auto sent=mesh_.send_udp(host_.context,&datagram);
+                if (sent>=0) return sent;
+                paths_.reject_relay(node);
+                peers_[positions_[peer.slot]].relay.reset();
+            }
+        }
+        if (!active->config.derp_path) return -1;
+        if (relay_packets_ && relay_packets_->full()) return 0;
+        return send_relay_node(node,bytes) ? 1 : -1;
     }
     auto Device::relay_ready(bool ready) noexcept -> void {
+        if (std::exchange(relay_ready_,ready)==ready) return;
         if (!ready) relay_packets_.reset();
-        relay_ready_=ready;
+        publish_paths();
     }
     auto Device::select_relay(std::uint16_t region) noexcept -> void {
         if (std::exchange(region_,region)==region) return;
@@ -172,6 +191,13 @@ namespace tailscale {
     }
 
     auto Device::receive_auxiliary(SocketAddress source, Bytes bytes, Clock::time_point now) -> bool {
+        if (options_.discover_paths && paths_.receive_peer_relay(source,bytes,now,
+            [this](auto target,auto packet){return send_auxiliary(target,packet);},
+            [this](auto const& peer,auto packet) noexcept {
+                if (peer_relay_input_.size()>=RelayQueue::capacity) return;
+                try { peer_relay_input_.push_back({peer,{packet.begin(),packet.end()}}); }
+                catch (...) { failed_=true; }
+            })) return true;
         return paths_.receive(
             source, bytes, now,
             [this](auto target, auto wire) { return send_auxiliary(target, wire); },
@@ -301,7 +327,13 @@ namespace tailscale {
         if (expires_ && Wall::now()>=*expires_ && !install_map(*state_,false)) return false;
         if (relay_dirty_ && !update_paths()) return false;
         nx_wg_progress step{};
-        if (!services_.port.poll(port_.get(),now,unix_ns,&step)) return fail();
+        if (!services_.port.poll(port_.get(),now,unix_ns,&step) || failed_) return fail();
+        if (!peer_relay_input_.empty()) {
+            for (auto const& packet:peer_relay_input_)
+                if (!services_.port.receive_relay(port_.get(),packet.peer.data(),packet.bytes.data(),packet.bytes.size(),now))
+                    return fail();
+            peer_relay_input_.clear();
+        }
         bool repoll=!step.write_blocked && ((step.sent && step.business_packets) ||
             ((step.received || step.processed) && step.next_poll<=now));
         if (step.next_poll>now) next=std::min(next,step.next_poll);
@@ -310,8 +342,8 @@ namespace tailscale {
         auto relay_space=relay_ready_ ? RelayQueue::capacity-(relay_packets_ ? relay_packets_->queued : 0) : 0;
         paths_.poll(time(now),
             [this](auto target,auto wire){return send_auxiliary(target,wire);},
-            [this](auto const& peer,auto wire){return send_relay_node(peer,wire);},addresses,relay_space);
-        bool dirty=paths_.changed();
+            [this](auto const& peer,auto wire){return send_relay_node(peer,wire);},addresses,relay_space,region_);
+        bool dirty=paths_.changed() | paths_.relay_changed();
         if (host_.flags&NX_IP_SYSTEM) {
             auto revision=mesh_.underlay_revision(host_.context);
             if (std::exchange(underlay_version_,revision)!=revision) dirty=true;

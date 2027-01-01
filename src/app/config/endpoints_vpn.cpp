@@ -73,7 +73,7 @@ namespace config {
 
         // GUI and subscription parsing never executes a plugin. Preserve the
         // ordered application fields for the trusted configuration factory.
-        [[gnu::cold, clang::minsize]] auto client_options(Node& node, TlsIpEndpoint& out,
+        [[gnu::cold]] auto client_options(Node& node, TlsIpEndpoint& out,
                                                          std::string_view label, bool forward_timeout)
             -> std::expected<glaze::KdlDocument, std::string> {
             std::uint16_t seen{};
@@ -106,7 +106,7 @@ namespace config {
         }
     }
 
-    [[gnu::cold, clang::minsize]] auto parse_openvpn_client_endpoint(Node& node, TlsIpEndpoint& out)
+    [[gnu::cold]] auto parse_openvpn_client_endpoint(Node& node, TlsIpEndpoint& out)
         -> std::expected<void, std::string> {
         out.application.library = "module:openvpn";
         out.port = 1194;
@@ -142,7 +142,7 @@ namespace config {
         return {};
     }
 
-    [[gnu::cold, clang::minsize]] auto parse_openconnect_endpoint(Node& node, TlsIpEndpoint& out)
+    [[gnu::cold]] auto parse_openconnect_endpoint(Node& node, TlsIpEndpoint& out)
         -> std::expected<void, std::string> {
         out.application.library = "module:openconnect";
         out.port = 443;

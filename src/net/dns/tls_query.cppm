@@ -4,7 +4,7 @@ module;
 export module dns.tls_query;
 import std;
 export import functional;
-import proxy.v4;
+import proxy.v5;
 import dns.corosio_query;
 import dns.https_query;
 import platform.socket_options;

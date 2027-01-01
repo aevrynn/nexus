@@ -1,6 +1,6 @@
 module cli.dns_transports;
 import std;
-import proxy.v4;
+import proxy.v5;
 import cli.dns_proxy_stream;
 import dns.corosio_query;
 import dns.doh_exchange;

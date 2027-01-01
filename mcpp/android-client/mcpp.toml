@@ -26,13 +26,12 @@ encoding = { path = "../../src/base/encoding" }
 
 [build]
 lock_wait = "5m"
-dialect_cxxflags = ["-fstack-protector-strong"]
-cxxflags = ["-fvisibility=hidden"]
+dialect_cxxflags = ["-fvisibility=hidden", "-fno-rtti", "-fstack-protector-strong"]
 cxx_runtime = { shared = "self-contained" }
 sources = ["jni.cpp"]
 
 [profile.release]
-opt = "z"
+opt = 3
 lto = true
 strip = true
 
