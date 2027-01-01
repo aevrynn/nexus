@@ -404,7 +404,15 @@ Linux 的 epoll 和 io_uring 通过 19 个插件的 ABI 装载和通信回归。
 | 随包 20 个模块 | 6,382,696 B（不变） | 3,332,360 B（不变） |
 | 独立客户端配置库 | 5,006,504 B（Linux 上构建的 macOS 布局对应库） | 4,215,832 B（JNI） |
 
-Linux 的实际链接输入无工作区、订阅展开和 ACME 签发对象。独立配置库通过合成、分享、同步和无效输入检查。Linux 原生 KDL 校验、重载、远程 HTTP 抓取和 20 个模块装载通过。Android 调试 APK 中 20 个模块及内核摘要一致，QEMU 跑通 XHTTP H1/H3 的 TCP 与 UDP。Apple 原生发行及 Android 真机待验证。[配置库检查](../../tests/workspace_library.py) · [配置边界检查](../../tests/config_boundary_cli_e2e.py) · [APK 校验](../../tests/android_protocol_modules.py)
+Linux 和 Android 的实际链接输入均无工作区、订阅展开和 ACME 签发对象。独立配置库通过合成、分享、同步和无效输入检查。Linux 原生 KDL 校验、重载、远程 HTTP 抓取和 20 个模块装载通过。Android 调试 APK 中 20 个模块及内核摘要一致，QEMU 跑通 XHTTP H1/H3 的 TCP 与 UDP。Apple 原生发行及 Android 真机待验证。[配置库检查](../../tests/workspace_library.py) · [配置边界检查](../../tests/config_boundary_cli_e2e.py) · [APK 校验](../../tests/android_protocol_modules.py)
+
+### 共用 QUIC 监听与 HTTP 流 I/O
+
+MASQUE 的独立服务端运行类已移除。QUIC 应用入口共用角色表和 TLS 凭据装配，启动和退役通过同一个工作线程管理器。HTTP/3 数据报载体继续以固定 UDP、IP 链路能力区分行为，插件控制 CONNECT 协议、认证和租约。现有连接的收发沿用各载体的具体类型，共用管理器只在工作线程的启动和退出时调用其接口。HTTP/3 数据报监听维持单工作线程，QUIC 原生流的多工作线程分流继续独立验证。[QUIC 工作线程](../../src/relay/quic/quic_listener_workers.cpp) · [监听装配](../../src/app/runtime/listeners/quic_application_cli.cpp)
+
+XHTTP 和 HTTP CONNECT 共用 H2 服务端的流票据、响应发送、流信用和取消。提交 DATA 之后调用方等待发送消费，取消会在唤醒前撤销借用。响应正文省掉了 HTTP/2 流内的复制和独立发送缓冲，nghttp2 仍把数据写入外层连接缓冲。Linux 的 CONNECT、Naive、XHTTP 池及 Xray 互通通过，QUIC 专用回归覆盖 MASQUE CONNECT-IP 用户态、CONNECT-UDP、错误认证、地址租约与 Capsule 回退，以及 TUIC 多工作线程与空闲停机。[H2 字节流](../../src/relay/http/http_h2_stream_io.cppm) · [QUIC 回归](../../tests/quic_host_eventloop_unit.cpp) · [MASQUE 回归](../../tests/masque_endpoints_loopback_unit.cpp)
+
+相对客户端拆分后的发行基线，Linux `nxd` 减少 6,912 B（`.text` 减少 7,800 B），Android 减少 3,520 B（`.text` 减少 4,112 B）。
 
 ### 可选传输插件化
 
