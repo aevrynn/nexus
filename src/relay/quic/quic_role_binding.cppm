@@ -48,7 +48,8 @@ export namespace relay::quic_app {
             auto* context = binding.factory->prepare(plugin::host_services(), role, options.get(), &binding.settings);
             if (!context) {
                 auto field = options.error();
-                return std::unexpected(std::format("{} QUIC configuration rejected ({})", api->name,
+                auto direction = role == NX_INBOUND ? "inbound" : role == NX_OUTBOUND ? "outbound" : "endpoint";
+                return std::unexpected(std::format("{} {} configuration rejected ({})", api->name, direction,
                     field.empty() ? "options" : field));
             }
             binding.configuration_ = decltype(binding.configuration_)(context, Release{api->release});
