@@ -16,12 +16,14 @@ export namespace ss2022 {
             Aead rx;
         };
         struct Family {
-            Id id = 0;
+            Id id;
             ClientHistory history;
             Aead tx;
             // A server replacement can leave replies in flight on both
             // sessions. Keep just two keys, independent of the replay limit.
             Receiver current, previous;
+
+            Family(Id session, Aead&& key) noexcept : id(session), tx(std::move(key)) {}
         };
 
         Profile const& profile_;
@@ -43,10 +45,7 @@ export namespace ss2022 {
                 tx = crypto.session(self.profile_.key.get(), salt);
                 if (!tx) return std::unexpected(Error::backend);
             }
-            auto& created = selected.emplace();
-            created.id = *id;
-            created.tx = std::move(tx);
-            return &created;
+            return &selected.emplace(*id, std::move(tx));
         }
 
         [[nodiscard]] auto decrypt(this Client& self, Writable input, OpenPacket& packet) -> Result<void> {
