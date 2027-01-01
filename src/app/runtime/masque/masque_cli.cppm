@@ -3,7 +3,7 @@ import std;
 import config;
 import relay;
 import relay.http3_datagrams.listener;
-import relay.quic_worker;
+import relay.quic_listener_workers;
 import tls.ech_server;
 import tls.server_credential;
 import cli.cert_reloader;
@@ -19,8 +19,7 @@ export namespace cli::masque_enabled {
     class Runtime {
         struct Worker : relay::QuicWorker {
             relay::Server& accounting;
-            std::atomic_bool& stop_requested;
-            std::atomic_bool& failed;
+            relay::QuicListenerWorkers& workers;
             relay::http3_datagrams::Device* ip_port = nullptr;
             relay::http3_datagrams::Listener listener;
             static auto on_ip_wake(void* p) noexcept -> void { (void)static_cast<capy::BoundWake<corosio::io_context>*>(p)->notify(); }
@@ -29,11 +28,11 @@ export namespace cli::masque_enabled {
                 routing.inherit_routing(parent,index,count,std::nullopt,true);
                 return routing.executor_context();
             }
-            Worker(std::atomic_bool& stop, std::atomic_bool& failed, relay::Server& parent,
+            Worker(relay::QuicListenerWorkers& owner, relay::Server& parent,
                 std::size_t index,std::size_t count,relay::http3_datagrams::ListenerConfig const& config,
                 tls::ServerCredential const* credential,std::shared_ptr<tls::AtomicServerCredential> atomic_credential,
                 relay::http3_datagrams::Device* ip,std::shared_ptr<tls::EchServerKeys const> ech_keys)
-                :accounting(parent),stop_requested(stop),failed(failed),ip_port(ip),
+                :accounting(parent),workers(owner),ip_port(ip),
                  listener(inherit_context(routing,parent,index,count),config,credential,std::move(atomic_credential),
                      dns::system_local_snapshots(),ip,parent,std::move(ech_keys)) {
                 attach_wake();
@@ -41,7 +40,7 @@ export namespace cli::masque_enabled {
                 if(ip_port && *ip_port) (*ip_port)->set_wake(&Worker::on_ip_wake, wake.get());
             }
             auto stopping(this Worker const& self) noexcept -> bool {
-                return self.stop_requested.load(std::memory_order_acquire) || self.failed.load(std::memory_order_acquire);
+                return self.workers.stopping() || !self.workers.healthy();
             }
             auto dispatch(this Worker& self) -> Activity {
                 auto active = self.listener.sessions() > 0;
@@ -56,7 +55,7 @@ export namespace cli::masque_enabled {
             auto update(this Worker& self) -> Progress {
                 self.listener.maintain();
                 if (!self.listener.failed()) return Progress::idle;
-                self.failed.store(true, std::memory_order_release);
+                self.workers.record("HTTP/3 tunnel listener failed");
                 return Progress::stop;
             }
             auto begin_shutdown(this Worker& self) noexcept -> bool {
@@ -74,10 +73,22 @@ export namespace cli::masque_enabled {
             auto drained(this Worker const& self) noexcept -> bool { return self.listener.drained(); }
             auto drain(this Worker& self) noexcept -> void { self.listener.maintain(); }
             auto failure(this Worker& self, std::exception_ptr) noexcept -> void {
-                self.failed.store(true, std::memory_order_release);
+                self.workers.record("HTTP/3 tunnel listener failed");
             }
-            auto run_loop(this Worker& self) noexcept -> void { run_worker(self); }
-            ~Worker();
+            auto prepare(corosio::endpoint local, unsigned, unsigned)
+                -> std::expected<std::uint16_t, std::string> override {
+                auto bound = listener.prepare(local, false);
+                if (!bound) return std::unexpected(bound.error().message());
+                return bound->port();
+            }
+            auto start() -> void override { listener.start(); }
+            auto run_loop() noexcept -> void override {
+                run_worker(*this);
+                listener.set_wake(nullptr);
+                if (!listener.clean() || listener.failed()) workers.record("HTTP/3 tunnel listener failed");
+                routing.stop();
+            }
+            ~Worker() override;
         };
         struct Profile {
             std::optional<tls::ServerCredential> credential;
@@ -90,17 +101,13 @@ export namespace cli::masque_enabled {
             std::string endpoint_name;
             std::shared_ptr<relay::Server> accounting_owner;
             std::unique_ptr<relay::Server> endpoint_server;
-            std::vector<std::unique_ptr<Worker>> workers;
-            std::vector<std::thread> threads;
-            std::mutex probe_mu;
-            std::atomic_bool stopped{false},failed{false};
+            relay::QuicListenerWorkers workers;
             Profile(std::optional<tls::ServerCredential> key,std::shared_ptr<tls::AtomicServerCredential> atomic_key,
                 std::shared_ptr<tls::EchServerKeys const> ech,relay::http3_datagrams::ListenerConfig value)
                 :credential(std::move(key)),atomic_credential(std::move(atomic_key)),ech_keys(std::move(ech)),config(std::move(value)) {}
         };
         std::vector<std::unique_ptr<Profile>> profiles_;
         std::vector<std::unique_ptr<Profile>> endpoint_profiles_;
-        static auto loop(Profile&,Worker&) noexcept -> void;
         static auto start_profile(Profile&,relay::Server&,std::uint16_t,unsigned) -> std::expected<std::uint16_t,std::string>;
         static auto stop_profile(Profile&) noexcept -> void;
     public:
@@ -127,16 +134,15 @@ export namespace cli::masque_enabled {
         }
         [[nodiscard]] auto endpoint_healthy(std::size_t idx) const noexcept -> bool {
             return idx<endpoint_profiles_.size() && endpoint_profiles_[idx] &&
-                !endpoint_profiles_[idx]->failed.load(std::memory_order_acquire) &&
-                !endpoint_profiles_[idx]->stopped.load(std::memory_order_acquire) &&
+                endpoint_profiles_[idx]->workers.healthy() && !endpoint_profiles_[idx]->workers.stopping() &&
                 endpoint_profiles_[idx]->bound_port != 0;
         }
         [[nodiscard]] auto queue_outbound_probe(std::size_t,std::shared_ptr<relay::OutboundProbe>) -> bool;
         auto healthy() const noexcept -> bool {
-            auto ok=[](auto const& p){return !p || !p->failed.load(std::memory_order_acquire);};
+            auto ok=[](auto const& p){return !p || p->workers.healthy();};
             return std::ranges::all_of(profiles_,ok) && std::ranges::all_of(endpoint_profiles_,ok);
         }
-        auto failure() const -> std::optional<std::string> {return healthy() ? std::nullopt : std::optional<std::string>{"MASQUE listener worker failed"};}
+        auto failure() const -> std::optional<std::string> {return healthy() ? std::nullopt : std::optional<std::string>{"HTTP/3 tunnel listener worker failed"};}
         auto stop() noexcept -> void {
             for(auto& p:endpoint_profiles_)if(p)stop_profile(*p);
             for(auto& p:profiles_)if(p)stop_profile(*p);

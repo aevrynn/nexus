@@ -237,7 +237,7 @@ export namespace relay::http3_datagrams {
             : binding(binding), streams(binding.settings.max_streams), application(tls, *this, server, memory),
               forward(forward), registry(registry), notify(notify), server(server) {
             install();
-            connection = binding.app->create(binding.configuration(), binding.role, &port_, now_ns());
+            connection = binding.application->create(binding.configuration(), binding.role, &port_, now_ns());
         }
         Session(Session const&) = delete;
         auto operator=(Session const&) -> Session& = delete;
@@ -245,13 +245,13 @@ export namespace relay::http3_datagrams {
             if (!connection) return;
             stopping();
             for (auto const& item : streams.all()) if (item && !item->closed) destroy(*item, 0, 0);
-            binding.app->destroy(connection);
+            binding.application->destroy(connection);
         }
 
         auto changed(this Session& s) noexcept -> void { s.notify(); }
         auto stopping(this Session& s) noexcept -> void {
             if (std::exchange(s.stopped, true)) return;
-            if (s.connection) (void)s.binding.app->signal(s.connection, NX_QUIC_STOPPING, now_ns(), 0);
+            if (s.connection) (void)s.binding.application->signal(s.connection, NX_QUIC_STOPPING, now_ns(), 0);
             if (s.forward.stopping) s.forward.stopping(s.forward.context);
             for (auto const& item : s.streams.all()) if (item) {
                 item->event.set();
@@ -266,7 +266,7 @@ export namespace relay::http3_datagrams {
         auto transport_closed(this Session& s) noexcept -> void { s.stopping(); }
         auto stream_capacity(this Session const& s) noexcept -> std::size_t { return s.streams.all().size(); }
         auto handshake_ready(this Session& s, std::uint64_t limit) -> int {
-            return s.binding.app->signal(s.connection, NX_QUIC_HANDSHAKE_DONE, now_ns(), limit);
+            return s.binding.application->signal(s.connection, NX_QUIC_HANDSHAKE_DONE, now_ns(), limit);
         }
         auto add_connection_id(this Session& s, ngtcp2::ngtcp2_cid const& id,
                                ngtcp2::ngtcp2_stateless_reset_token const&) noexcept -> int {
@@ -282,13 +282,13 @@ export namespace relay::http3_datagrams {
             return {quic::Http3StreamKind::datagram, item->rx, item->tx};
         }
         auto datagram(this Session& s, std::uint64_t id, Bytes data) -> int {
-            return s.binding.app->datagram(s.connection, id, {data.data(), data.size()}, now_ns());
+            return s.binding.application->datagram(s.connection, id, {data.data(), data.size()}, now_ns());
         }
         auto datagram_budget(this Session const&) noexcept -> std::size_t { return 65535; }
         auto datagram_output(this Session& s) noexcept -> std::optional<View> { return s.streams.front(); }
         auto writable(this Session& s, Stream& item) noexcept -> void {
             if (!std::exchange(item.blocked, false) || item.closed || item.canceled) return;
-            if (s.binding.app->stream_event(s.connection, &item.handle, NX_QUIC_STREAM_WRITABLE, 0, 0))
+            if (s.binding.application->stream_event(s.connection, &item.handle, NX_QUIC_STREAM_WRITABLE, 0, 0))
                 s.streams.abort(item, nghttp3::h3_request_cancelled);
             if (s.forward.writable) s.forward.writable(s.forward.context, item.handle.id);
             item.writable.set();
@@ -343,7 +343,7 @@ export namespace relay::http3_datagrams {
                 }
             }
             auto flags = NX_QUIC_HTTP | (fin ? NX_QUIC_END : 0) | (trailers ? NX_QUIC_TRAILERS : 0);
-            return s.binding.app->headers(s.connection, &item->handle, fields.data(), input.size(), flags)
+            return s.binding.application->headers(s.connection, &item->handle, fields.data(), input.size(), flags)
                 ? nghttp3::err_callback_failure : 0;
         }
         auto data(this Session& s, std::int64_t id, Bytes data, void* state) -> int {
@@ -351,7 +351,7 @@ export namespace relay::http3_datagrams {
             if (!item) return nghttp3::err_callback_failure;
             if (item->canceled) return 0;
             std::size_t credit = 0;
-            auto error = s.binding.app->data(s.connection, &item->handle, item->offset, {data.data(), data.size()},
+            auto error = s.binding.application->data(s.connection, &item->handle, item->offset, {data.data(), data.size()},
                                              NX_QUIC_HTTP, &credit);
             if (error || credit != data.size()) return nghttp3::err_callback_failure;
             item->offset += data.size();
@@ -362,7 +362,7 @@ export namespace relay::http3_datagrams {
             if (!item) return 0;
             item->rx = false;
             std::size_t credit = 0;
-            auto rc = s.binding.app->data(s.connection, &item->handle, item->offset, {},
+            auto rc = s.binding.application->data(s.connection, &item->handle, item->offset, {},
                                           NX_QUIC_HTTP | NX_QUIC_END, &credit);
             item->event.set();
             return rc ? nghttp3::err_callback_failure : 0;
@@ -376,7 +376,7 @@ export namespace relay::http3_datagrams {
             auto offset = std::exchange(item->acknowledged, item->acknowledged + size);
             item->event.set();
             s.changed();
-            return s.binding.app->stream_event(s.connection, &item->handle, NX_QUIC_STREAM_ACK, offset, size)
+            return s.binding.application->stream_event(s.connection, &item->handle, NX_QUIC_STREAM_ACK, offset, size)
                 ? nghttp3::err_callback_failure : 0;
         }
         auto read_data(this Session& s, std::int64_t id, std::span<nghttp3::nghttp3_vec> out,
@@ -388,7 +388,7 @@ export namespace relay::http3_datagrams {
         auto destroy(this Session& s, Stream& item, std::uint64_t rx, std::uint64_t tx) noexcept -> void {
             item.closed = true;
             s.streams.discard(item);
-            auto event = s.binding.app->stream_event;
+            auto event = s.binding.application->stream_event;
             (void)event(s.connection, &item.handle, NX_QUIC_STREAM_CLOSED, rx, tx);
             (void)event(s.connection, &item.handle, NX_QUIC_STREAM_DESTROY, 0, 0);
             item.event.set();
@@ -402,14 +402,14 @@ export namespace relay::http3_datagrams {
         auto receive_closed(this Session& s, std::int64_t id, std::uint64_t code) noexcept -> void {
             if (auto* item = s.streams.find(id)) {
                 item->rx = false;
-                (void)s.binding.app->stream_event(s.connection, &item->handle, NX_QUIC_STREAM_RESET, item->offset, code);
+                (void)s.binding.application->stream_event(s.connection, &item->handle, NX_QUIC_STREAM_RESET, item->offset, code);
                 item->event.set();
             }
         }
         auto send_closed(this Session& s, std::int64_t id, std::uint64_t code) noexcept -> void {
             if (auto* item = s.streams.find(id)) {
                 item->tx = false;
-                (void)s.binding.app->stream_event(s.connection, &item->handle, NX_QUIC_STREAM_STOP, 0, code);
+                (void)s.binding.application->stream_event(s.connection, &item->handle, NX_QUIC_STREAM_STOP, 0, code);
                 item->event.set();
                 item->writable.set();
             }

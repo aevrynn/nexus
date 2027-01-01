@@ -10,6 +10,12 @@ export namespace relay {
     // Packet, stream and socket callbacks keep their concrete types.
     class QuicWorker {
     public:
+        virtual ~QuicWorker() = default;
+        virtual auto prepare(corosio::endpoint, unsigned index, unsigned count)
+            -> std::expected<std::uint16_t, std::string> = 0;
+        virtual auto start() -> void = 0;
+        virtual auto run_loop() noexcept -> void = 0;
+
         using Clock = std::chrono::steady_clock;
         struct Activity { bool sessions, tasks; };
         enum class Progress { idle, ready, stop };

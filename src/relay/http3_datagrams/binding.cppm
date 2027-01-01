@@ -2,9 +2,7 @@ module;
 #include "../../../include/nexus/protocol_quic_tunnel.h"
 export module relay.http3_datagrams.binding;
 import std;
-import relay.module_loader;
-import relay.plugin;
-import relay.plugin_options;
+import relay.quic_role_binding;
 import config;
 
 export namespace relay::http3_datagrams {
@@ -16,46 +14,25 @@ export namespace relay::http3_datagrams {
             std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count());
     }
 
-    // Retain the module-owned configuration only after negotiated
-    // callbacks and transport capabilities have been checked.
-    class Binding {
-        struct Release {
-            void (*release)(void*) = nullptr;
-            auto operator()(void* config) const noexcept -> void { release(config); }
-        };
-        std::unique_ptr<void, Release> config_{nullptr, Release{}};
+    class Binding : public quic_app::RoleBinding {
+        explicit Binding(RoleBinding&& role) noexcept : RoleBinding(std::move(role)) {}
 
-        static auto bind(ModuleDescriptor descriptor, std::uint32_t role, bool listener, plugin::Options& options)
+        static auto bind(config::PluginSpec const& spec, std::uint32_t role, bool listener)
             -> std::expected<Binding, std::string> {
-            if (!descriptor) return std::unexpected(std::move(descriptor.error()));
-            auto* api = *descriptor;
-            auto* profile = static_cast<nx_quic_profile_v1 const*>(
-                nx_protocol_extension(api, NX_QUIC_PROFILE_EXTENSION, NX_QUIC_PROFILE_ABI));
-            Binding result;
-            result.role = role;
-            result.app = static_cast<nx_quic_application_v1 const*>(
-                nx_protocol_extension(api, NX_QUIC_APPLICATION_EXTENSION, NX_QUIC_APPLICATION_ABI));
-            result.tunnel = static_cast<nx_quic_tunnel_v1 const*>(
-                nx_protocol_extension(api, NX_QUIC_TUNNEL_EXTENSION, NX_QUIC_TUNNEL_ABI));
-            result.ip = static_cast<nx_quic_ip_v1 const*>(
-                nx_protocol_extension(api, NX_QUIC_IP_EXTENSION, NX_QUIC_IP_ABI));
-            if (!api->release || !nx_quic_profile_valid(profile, result.tunnel) ||
-                (!listener && !result.tunnel->open_outbound) ||
-                !nx_quic_application_valid(result.app) || !result.app->headers)
-                return std::unexpected("invalid HTTP/3 tunnel application");
-            auto* config = profile->prepare(plugin::host_services(), role, options.get(), &result.settings);
-            if (!config) {
-                auto field = options.error();
-                return std::unexpected(field.empty() ? std::string("HTTP/3 plugin rejected the configuration") :
-                    std::string("invalid HTTP/3 plugin field: ") + field);
+            auto prepared = RoleBinding::prepare(spec, role);
+            if (!prepared) return std::unexpected(std::move(prepared.error()));
+            Binding result(std::move(*prepared));
+            if (result.has(NX_QUIC_LINK)) {
+                result.ip = static_cast<nx_quic_ip_v1 const*>(nx_protocol_extension(
+                    result.descriptor, NX_QUIC_IP_EXTENSION, NX_QUIC_IP_ABI));
             }
-            result.config_ = decltype(result.config_)(config, Release{api->release});
             auto const flags = result.settings.flags;
             auto const alpn = result.settings.alpn;
             constexpr auto supported = NX_QUIC_HTTP3 | NX_QUIC_DATAGRAMS | NX_QUIC_LINK |
                                        NX_QUIC_FIXED_UDP | NX_QUIC_POOL_UDP | NX_QUIC_LISTENER;
             if (!result.settings.max_streams || result.settings.max_streams > 65535 ||
-                (flags & ~supported) || result.tunnel->pending ||
+                (flags & ~supported) || !result.application->headers || result.tunnel->pending ||
+                (!listener && !result.tunnel->open_outbound) ||
                 (alpn.size && (!alpn.data || std::string_view(alpn.data, alpn.size) != "h3")) ||
                 !(flags & NX_QUIC_HTTP3) || !(flags & NX_QUIC_DATAGRAMS) ||
                 !(flags & (NX_QUIC_FIXED_UDP | NX_QUIC_LINK)) ||
@@ -70,14 +47,8 @@ export namespace relay::http3_datagrams {
         }
 
     public:
-        std::uint32_t role = 0;
-        nx_quic_settings settings{};
-        nx_quic_application_v1 const* app = nullptr;
-        nx_quic_tunnel_v1 const* tunnel = nullptr;
         nx_quic_ip_v1 const* ip = nullptr;
-        [[nodiscard]] auto configuration(this Binding const& self) noexcept -> void const* {
-            return self.config_.get();
-        }
+
         [[nodiscard]] auto has_link(this Binding const& self) noexcept -> bool {
             return self.settings.flags & NX_QUIC_LINK;
         }
@@ -90,11 +61,9 @@ export namespace relay::http3_datagrams {
         }
         [[nodiscard]] static auto load(config::PluginSpec const& spec, Role requested)
             -> std::expected<Binding, std::string> {
-            plugin::Options options;
-            if (auto parsed = options.assign(spec); !parsed) return std::unexpected(std::move(parsed.error()));
             auto role = requested == Role::inbound ? NX_INBOUND : requested == Role::outbound ? NX_OUTBOUND : NX_ENDPOINT;
             bool listener = requested == Role::inbound || requested == Role::server;
-            return bind(plugin_descriptor(spec.library, spec.protocol, role), role, listener, options);
+            return bind(spec, role, listener);
         }
     };
 }

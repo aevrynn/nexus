@@ -24,7 +24,7 @@ export namespace relay::quic_app {
         auto advance(this Wire& self, Time now) noexcept -> void {
             std::uint32_t delay{};
             auto& profile = self.binding_;
-            auto selected = profile.factory->next_port(profile.configuration, self.active_, &delay);
+            auto selected = profile.factory->next_port(profile.configuration(), self.active_, &delay);
             if (selected) self.active_ = selected;
             self.next_ = now + std::chrono::milliseconds(std::max(delay, 1u));
         }
@@ -72,10 +72,10 @@ export namespace relay::quic_app {
             -> std::expected<void, Failure> {
             auto const& binding = self.binding_;
             if (self.primary_ && peer.port() != self.primary_ &&
-                (peer.port() == self.active_ || binding.factory->contains_port(binding.configuration, peer.port())))
+                (peer.port() == self.active_ || binding.factory->contains_port(binding.configuration(), peer.port())))
                 peer = corosio::endpoint(peer.address(), self.primary_);
             if (auto n = binding.settings.prefix) {
-                if (bytes.size() < n || binding.factory->transform(binding.configuration, 0, bytes.data(), bytes.size()))
+                if (bytes.size() < n || binding.factory->transform(binding.configuration(), 0, bytes.data(), bytes.size()))
                     return {};
                 bytes = bytes.subspan(n);
             }
@@ -91,7 +91,7 @@ export namespace relay::quic_app {
                                                 : self.masked_.output(bytes.subspan(n), now);
             if (n && result && *result) {
                 (**result).size += n;
-                if (binding.factory->transform(binding.configuration, 1, bytes.data(), (**result).size))
+                if (binding.factory->transform(binding.configuration(), 1, bytes.data(), (**result).size))
                     return std::unexpected(Failure{quic::DatagramPortError::random});
             }
             self.select(result, now);

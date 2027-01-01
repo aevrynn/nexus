@@ -46,8 +46,9 @@ dns-group-core = { path = "../net/dns-shared" }
 [features]
 protocol-modules = ["protocols/protocol-modules"]
 default = ["request-standard"]
-quic-worker = { sources = ["quic/quic_worker.cppm"] }
-quic-application = { implies = ["net-core/quic-native-memory", "net-core/quic-shared-port", "net-core/quic-tls-client", "net-core/finalmask"], sources = [
+quic-role-binding = { sources = ["quic/quic_role_binding.cppm"] }
+quic-worker = { sources = ["quic/quic_worker.cppm", "quic/quic_listener_workers.cppm", "quic/quic_listener_workers.cpp"] }
+quic-application = { implies = ["quic-role-binding", "net-core/quic-native-memory", "net-core/quic-shared-port", "net-core/quic-tls-client", "net-core/finalmask"], sources = [
     "quic/quic_application_profile.cppm", "quic/quic_application_wire.cppm", "quic/quic_application_buffer.cppm",
     "quic/quic_application_stream.cppm", "quic/quic_application_gateway.cppm", "quic/quic_application_gateway.cpp",
     "quic/quic_application_events.cpp", "quic/quic_application_http.cpp", "quic/quic_application.cppm",
@@ -69,7 +70,7 @@ shadowtls = ["protocols/shadowtls-runtime", "http-connect-tls"]
 lower-packet-stream = { implies = ["protocols/packet-stream-socket"], sources = ["udp/lower_packet_stream.cppm"] }
 tuic-outbound = ["protocols/tuic-core", "quic-application-outbound"]
 tuic = ["tuic-outbound", "quic-application-inbound"]
-http3-datagram-port = { implies = ["net-core/http3-datagram", "net-core/quic-native-memory", "net-core/quic-shared-port"], sources = ["http3_datagrams/binding.cppm", "http3_datagrams/session.cppm", "http3_datagrams/streams.cppm", "http3_datagrams/network.cppm"] }
+http3-datagram-port = { implies = ["quic-role-binding", "net-core/http3-datagram", "net-core/quic-native-memory", "net-core/quic-shared-port"], sources = ["http3_datagrams/binding.cppm", "http3_datagrams/session.cppm", "http3_datagrams/streams.cppm", "http3_datagrams/network.cppm"] }
 http3-datagram-listener = { implies = ["quic-worker", "http3-datagram-port", "net-core/quic-retry", "net-core/quic-tls-server"], sources = ["http3_datagrams/listener.cppm", "http3_datagrams/forward.cppm"] }
 masque-outbound = { implies = ["protocols/masque-client", "http3-datagram-port", "quic-ech", "l3-tunnel", "net-core/http3-client-profile", "net-core/quic-tls-client", "lower-packet-stream"], defines = ["NEXUS_ENABLE_MASQUE_OUTBOUND"], sources = ["http3_datagrams/profile.cppm", "http3_datagrams/profile.cpp", "http3_datagrams/client.cppm", "http3_datagrams/pool.cppm", "http3_datagrams/ip_tunnel.cppm", "http3_datagrams/outbound.cpp"] }
 quic-ech = { implies = ["net-core/tls"], sources = ["quic/quic_ech.cppm", "quic/quic_ech.cpp"] }

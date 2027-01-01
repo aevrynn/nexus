@@ -197,7 +197,7 @@ namespace relay::quic_app {
           stream_limit_(Profile::auto_stream_window(binding.transport)),
           exporter_(exporter), ticket_(ticket), port_(port(this)) {
         now_ = timestamp();
-        application_ = binding_.application->create(binding_.configuration, binding_.server ? NX_INBOUND : NX_OUTBOUND,
+        application_ = binding_.application->create(binding_.configuration(), binding_.role,
                                                      &port_, now_);
     }
     Gateway::~Gateway() {

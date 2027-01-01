@@ -215,7 +215,7 @@ http3-core = ["net-core/http3-core"]
 masque-core = ["protocols/masque-core"]
 masque-session = ["masque-core", "http3-core", "quic-transport", "protocols/masque-session"]
 masque-server = ["masque-session", "protocols/masque-server"]
-masque-cli = { implies = ["masque-host"], defines = ["NEXUS_ENABLE_MASQUE"], sources = [
+masque-cli = { implies = ["masque-host", "quic-listener-tls"], defines = ["NEXUS_ENABLE_MASQUE"], sources = [
     "src/app/runtime/masque/masque_cli.cppm", "src/app/runtime/masque/masque_cli.cpp",
     "src/app/runtime/masque/masque_ip_server.cppm", "src/app/runtime/masque/masque_ip_server_userspace.cpp",
     "src/app/runtime/masque/masque_ip_server_disabled.cpp", "!src/app/runtime/masque/masque_cli_disabled.cppm",
@@ -241,7 +241,8 @@ hysteria2-application = ["protocols/hysteria2-application"]
 http2-client = ["net-core/http2-client"]
 http2 = ["http2-client", "net-core/http2"]
 h2mux = ["http2", "net-core/h2mux", "relay-runtime/h2mux"]
-quic-application-cli = { implies = ["relay-runtime/quic-application-inbound"], sources = [
+quic-listener-tls = { sources = ["src/app/runtime/listeners/quic_listener_tls.cppm"] }
+quic-application-cli = { implies = ["quic-listener-tls", "relay-runtime/quic-application-inbound"], sources = [
     "src/app/runtime/listeners/quic_application_cli.cppm", "src/app/runtime/listeners/quic_application_cli.cpp",
     "!src/app/runtime/listeners/quic_application_cli_disabled.cppm",
 ] }

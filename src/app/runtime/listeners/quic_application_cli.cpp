@@ -5,11 +5,10 @@ import relay;
 import relay.quic_application_host;
 import relay.quic_application_profile;
 import cli.cert_reloader;
-import cli.proxy_services;
+import cli.quic_listener_tls;
 import logging.cli;
 import tls.ech_server;
 import tls.server_credential;
-import tls.profiles;
 import corosio;
 
 namespace cli::quic_application {
@@ -29,25 +28,12 @@ namespace cli::quic_application {
         using Protocol = relay::TrafficProtocol;
         if (cfg.label == Label::tuic) profile.labels = {Protocol::tuic, Protocol::tuic_udp};
         if (cfg.label == Label::hysteria2) profile.labels = {Protocol::hysteria2, Protocol::hysteria2_udp};
-        if (!cfg.certificate_provider.empty()) {
-            auto provider = cli::resolve_certificate_provider(cfg.certificate_provider);
-            if (!provider) return std::unexpected("QUIC certificate provider is unavailable");
-            profile.current = std::static_pointer_cast<tls::AtomicServerCredential>(std::move(provider));
-        } else if (cfg.cert_hot_reload) {
-            if (!reloaders) return std::unexpected("QUIC certificate reload is unavailable");
-            auto watching = reloaders->watch(cfg.certificate_file, cfg.private_key_file, logs);
-            if (!watching) return std::unexpected(watching.error());
-            profile.current = std::static_pointer_cast<tls::AtomicServerCredential>(*watching);
-        } else {
-            auto credential = tls::load_server_credential(cfg.certificate_file, cfg.private_key_file);
-            if (!credential) return std::unexpected(credential.error());
-            profile.credential.emplace(std::move(*credential));
-        }
-        if (!cfg.ech_key_file.empty()) {
-            auto ech = tls::load_ech_server_keys_file(cfg.ech_key_file);
-            if (!ech) return std::unexpected(ech.error());
-            profile.ech = std::move(*ech);
-        }
+        auto tls = prepare_quic_listener_tls(cfg.certificate_file, cfg.private_key_file, cfg.certificate_provider,
+            cfg.ech_key_file, cfg.cert_hot_reload, reloaders, logs);
+        if (!tls) return std::unexpected(std::move(tls.error()));
+        profile.credential = std::move(tls->credential);
+        profile.current = std::move(tls->current);
+        profile.ech = std::move(tls->ech);
         listener->address = cfg.listen_address;
         listeners_[index] = std::move(listener);
         return {};

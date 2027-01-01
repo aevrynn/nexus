@@ -121,7 +121,7 @@ export namespace relay::quic_app {
         auto release(std::size_t bytes) noexcept -> void {
             auto const& binding = profile_.binding();
             if (bytes && binding.factory->reserve_payload)
-                binding.factory->release_payload(binding.configuration, bytes);
+                binding.factory->release_payload(binding.configuration(), bytes);
             buffered_ -= bytes;
         }
         auto deliver(Flow flow, Destination const& peer, Bytes bytes) -> int {
@@ -143,7 +143,7 @@ export namespace relay::quic_app {
                 (!cap && (buffered_ + bytes.size() > 1024 * 1024 ||
                           (inbox_.size() > 1 && q->packets && q->packets->size() >= 512)))) return NX_QUIC_BLOCKED;
             if (bytes.size() && binding.factory->reserve_payload &&
-                binding.factory->reserve_payload(binding.configuration, bytes.size())) return NX_QUIC_BLOCKED;
+                binding.factory->reserve_payload(binding.configuration(), bytes.size())) return NX_QUIC_BLOCKED;
             if (!q->packets) q->packets = std::make_unique<std::deque<Packet>>();
             q->packets->push_back({peer, {bytes.begin(), bytes.end()}});
             buffered_ += bytes.size();

@@ -44,7 +44,7 @@ quic {{ salamander-password-file "{0}"; }}
     auto transform = [&](std::span<std::uint8_t> bytes) {
         std::vector<std::uint8_t> data(salt.begin(),salt.end());
         data.append_range(bytes);
-        if ((*binding)->factory->transform((*binding)->configuration,0,data.data(),data.size()) != NX_QUIC_OK)
+        if ((*binding)->factory->transform((*binding)->configuration(),0,data.data(),data.size()) != NX_QUIC_OK)
             throw std::runtime_error("Salamander transform failed");
         std::ranges::copy(std::span(data).subspan(salt.size()),bytes.begin());
     };
