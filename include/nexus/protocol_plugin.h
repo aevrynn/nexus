@@ -421,11 +421,11 @@ NX_SDK_INLINE const nx_resource_v1 *nx_protocol_resource(const nx_protocol_v4 *a
 #else
 #define NX_PROTOCOL_EXPORT __attribute__((visibility("default")))
 #endif
-const nx_protocol_v4 *nexus_protocol(void);
 
 #ifdef __cplusplus
 /* Bundled C++ modules and external providers use the same immutable
-   descriptor. Only the entry symbol changes for static registration. */
+   descriptor. The loader uses nx_protocol_entry. Let the definition
+   declare the symbol so dllexport appears on its first declaration. */
 #ifdef NEXUS_STATIC_PLUGIN
 #define NX_PLUGIN_ENTRY(id) extern "C" auto nx_builtin_##id() -> nx_protocol_v4 const*
 #else
