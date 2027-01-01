@@ -11,13 +11,10 @@ _nxd() {
         'state:Inspect, clear caches, or reset persistent state'
         'generate:Generate UUIDs, keys, and self-signed certificates'
         'tools:Run network diagnostics and utility probes'
-        'workspace:Compose, share, and synchronize Nexus workspace configs'
-        'convert-config:Convert external proxy/URI configs to Nexus KDL'
-        'provider:Inspect, publish or watch subscriptions'
         'service:Manage systemd, launchd, or Windows service'
         'version:Print Nexus version and build features'
     )
-    local -a rule_cmds control_cmds state_cmds provider_cmds workspace_cmds generate_cmds tools_cmds service_cmds
+    local -a rule_cmds control_cmds state_cmds generate_cmds tools_cmds service_cmds
     rule_cmds=(
         'convert:Convert rules between kdl, beve, nxmm, srs, json, and text formats'
         'merge:Merge multiple rule sets into one output'
@@ -56,19 +53,6 @@ _nxd() {
         'inspect:Inspect durable state directory'
         'clear-cache:Clear DNS and/or ruleset caches'
         'reset:Reset fakeip or selector durable state'
-    )
-    provider_cmds=(
-        'inspect:Inspect configured proxy providers'
-        'sync:Synchronize and expand proxy providers'
-        'watch:Publish subscriptions as they change'
-    )
-    workspace_cmds=(
-        'compose:Compose workspace JSON + host config into KDL'
-        'refresh-subscription:Parse a local subscription payload into workspace JSON'
-        'export-share:Export workspace nodes as a nexus:// share bundle'
-        'import-share:Import a nexus:// or external share URI into workspace JSON'
-        'seal-sync:Encrypt workspace snapshot into a v2 sync envelope'
-        'open-sync:Decrypt a v2 sync envelope into workspace JSON'
     )
     generate_cmds=(
         'uuid:Generate random UUIDv4'
@@ -164,80 +148,11 @@ _nxd() {
                             '--help[Show help]'
                     fi
                     ;;
-                provider)
-                    if (( CURRENT == 2 )); then
-                        _describe -t provider-commands 'provider subcommand' provider_cmds
-                    else
-                        local -a publication
-                        if [[ "$words[2]" == sync || "$words[2]" == watch ]]; then
-                            publication+=('(-o --output)'{-o,--output}'[Output KDL file]:file:_files')
-                            [[ "$OSTYPE" == linux* ]] && publication+=('--reload[Request a service reload]')
-                            [[ "$words[2]" == sync ]] && publication+=('--print-merged[Print expanded KDL]')
-                        fi
-                        _arguments \
-                            '(-c --config)'{-c,--config}'[Configuration file]:config file:_files -g "*.kdl"' \
-                            '(-C --config-dir)'{-C,--config-dir}'[Configuration directory]:dir:_files -/' \
-                            '--offline-cache[Allow offline cache]' \
-                            '--host-override[Host overrides]:file:_files' \
-                            "${publication[@]}" \
-                            '--help[Show help]'
-                    fi
-                    ;;
-                workspace)
-                    if (( CURRENT == 2 )); then
-                        _describe -t workspace-commands 'workspace subcommand' workspace_cmds
-                    else
-                        _arguments \
-                            '--workspace[Workspace JSON file]:file:_files' \
-                            '--host[Host config JSON file]:file:_files' \
-                            '--out[Output path]:file:_files' \
-                            '--out-workspace[Output workspace JSON file]:file:_files' \
-                            '--emit-kdl[Emit composed KDL output]:file:_files' \
-                            '--secrets-dir[Secrets directory]:dir:_files -/' \
-                            '--format[Subscription format]:format:(auto uri base64 clash sing-box sip008 ovpn)' \
-                            '--subscription-id[Subscription identifier]:id:' \
-                            '--payload[Subscription payload file]:file:_files' \
-                            '--passphrase-file[Sync passphrase file]:file:_files' \
-                            '--passphrase-env[Sync passphrase env var]:var:' \
-                            '--previous-secret[Previous sync passphrase file]:file:_files' \
-                            '--envelope[Sync envelope file]:file:_files' \
-                            '--uri[Share URI string]:uri:' \
-                            '--uri-file[Share URI file]:file:_files' \
-                            '--id[Target item ID]:id:' \
-                            '--json-result[Emit structured JSON result]' \
-                            '--raw-kdl[Raw KDL override file]:file:_files -g "*.kdl"' \
-                            '--host-override[Apply host override block]' \
-                            '--untrusted[Sandbox untrusted raw KDL or share]' \
-                            '--override-dns[Override DNS config]' \
-                            '--now-ms[Explicit timestamp in milliseconds]:ms:' \
-                            '--device-label[Device label for sync envelope]:label:' \
-                            '--active[Active profile ID]:id:' \
-                            '--gc-secrets[Garbage-collect unreferenced secrets]' \
-                            '--help[Show help]'
-                    fi
-                    ;;
                 generate)
                     _describe -t generate-commands 'generate subcommand' generate_cmds
                     ;;
                 tools)
                     _describe -t tools-commands 'tools subcommand' tools_cmds
-                    ;;
-                convert-config)
-                    _arguments \
-                        '--from[Source format]:format:(auto uri base64 clash sing-box sip008 ovpn)' \
-                        '(-o --output)'{-o,--output}'[Output file]:file:_files' \
-                        '--emit-nodes-json[Emit portable nodes JSON]' \
-                        '--secrets-dir[Secrets directory]:dir:_files -/' \
-                        '--inline-placeholders[Emit inline secret placeholders]' \
-                        '--ca-file[Fallback CA file]:file:_files' \
-                        '--inbound-listen[Inbound listen address]:addr:' \
-                        '--inbound-type[Inbound type]:type:(mixed socks5 http)' \
-                        '--default-group[Default group name]:name:' \
-                        '--include[Include regex]:regex:' \
-                        '--exclude[Exclude regex]:regex:' \
-                        '--tag-prefix[Tag prefix]:prefix:' \
-                        '--help[Show help]' \
-                        '*:file:_files'
                     ;;
                 service)
                     if (( CURRENT == 2 )); then

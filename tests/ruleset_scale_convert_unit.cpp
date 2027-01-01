@@ -10,7 +10,6 @@ import cli.proxy_host;
 import cli.proxy_http_control;
 import cli.proxy_listener;
 import cli.proxy_listener_reload;
-import cli.proxy_providers;
 import cli.proxy_run_state;
 import cli.route_files;
 import cli.udp;

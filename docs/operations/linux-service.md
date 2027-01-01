@@ -37,9 +37,7 @@ Linux 发布包需要 glibc 2.39 或更高版本。部署前运行 `getconf GNU_
 
 ### 用订阅生成服务配置
 
-把含 `proxy-providers` 或策略组 `use` 的清单与服务配置分开保存。首次用 `nxd provider sync -c manifest.kdl -o config.kdl` 生成原生配置，检查后让服务直接读取该文件。清单中的 `cache-dir` 也可能保存生成的凭据，应为服务账号保留读取权限。
-
-服务启动后，可用 [`provider sync` 或 `watch` 的 `--reload` 选项](../reference/cli.md#4-节点提供源-provider)请求应用更新。源清单中应声明服务使用的本机套接字，例如 `control socket="/run/nexus/control.sock"`。以服务的有效 UID 执行工具，确保原有输出是普通文件，且该账号可在输出目录中创建锁文件和原子替换输出。默认由 root 管理的 `/etc/nexus` 若不允许服务账号写入，可由管理员发布配置后执行 `systemctl reload nxd.service`。
+用 `nxd check` 校验候选 KDL。把校验后的文件发布到服务配置路径，保证服务账号能读取该配置及其引用的凭据和规则，然后执行 `systemctl reload nxd.service`。
 
 `watch` 只在启动时读取清单，之后按每个来源的间隔刷新订阅。服务核对发布内容指纹，工具按操作 ID 和实例 ID 确认结果。服务明确拒绝时工具尝试恢复原文件。看到 `reload unconfirmed` 时请核实服务实际状态和磁盘配置，再决定如何处理。
 
@@ -62,7 +60,7 @@ run0 install -d -o nexus -g nexus -m 0700 /etc/nexus/secrets
 
 顶层目录允许普通用户列出文件名。无内联凭据且允许本地用户查看的主配置和规则可使用 `0644`。含敏感信息时可用 `root:nexus`、`0640`。凭据文件权限由管理员设置，服务账号需有读取权限。`nxd generate` 将结果写到标准输出，重定向创建文件时由 shell 和 `umask` 决定权限。配置里的远程规则、缓存及状态目录应独立于旧服务。不要把旧服务的缓存数据库作为 Nexus 状态文件。
 
-从 sing-box 迁移时，逐项核对入站、出站链、DNS、路由顺序和控制面。`nxd convert-config` 只能辅助导入，无法自动复现整套系统路由。特别注意以下几项。
+从 sing-box 迁移时，逐项核对入站、出站链、DNS、路由顺序和控制面。客户端导入可辅助转换，系统路由需要逐项核对。特别注意以下几项。
 
 - 当 `dns.listen` 绑定本机 TUN 的 IPv4 或 IPv6 地址时，Nexus 会等接口完成地址配置再启动 DNS 监听。此顺序也适用于自行管理系统 DNS 的部署。
 - 开启 `host-dns "resolved"` 前确认 `systemd-resolved` 正在运行，并将 `dns.listen` 绑定到本机 TUN 地址的 53 端口。分别检查 UDP/53 和 TCP/53。若需劫持转发中的 TCP DNS 请求，还要设置 `dns-hijack-tcp #true`。

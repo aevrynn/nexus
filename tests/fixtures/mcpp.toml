@@ -847,6 +847,7 @@ required_features = ["network-bins"]
 [targets.core-c-api-unit]
 kind = "bin"
 main = "../core_c_api_unit.cpp"
+sources = ["../../src/app/client/workspace_c_api.cpp"]
 required_features = ["network-bins"]
 
 [targets.sni-demux-unit]
@@ -947,6 +948,7 @@ required_features = ["tun-inbound", "dns-fakeip", "test-bins"]
 [targets.system-integration-unit]
 kind = "bin"
 main = "../system_integration_unit.cpp"
+sources = ["../../src/app/client/workspace_c_api.cpp"]
 required_features = ["test-bins"]
 
 [targets.control-cli-cors-unit]

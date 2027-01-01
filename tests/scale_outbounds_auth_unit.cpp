@@ -10,7 +10,6 @@
 #include "../include/nexus/protocol_admission.h"
 import std;
 import config;
-import provider;
 import relay;
 import rules;
 import cli.proxy_selector_state;
@@ -183,28 +182,12 @@ namespace {
             }
             kdl += "  }\n";
         }
-        kdl += "}\nproxy-providers {\n";
-        std::string long_regex = "^(";
-        for (int i = 0; i < 45; ++i) {
-            if (i) long_regex.push_back('|');
-            long_regex += std::format("region{:02d}", i);
-        }
-        long_regex += ")$";
-        require(long_regex.size() > 256, "test regex exceeds old 256B cap");
-        std::string long_prefix = "provider_region_cluster_asia_pacific_node_prefix_01_";
-        require(long_prefix.size() > 32, "test tag-prefix exceeds old 32B cap");
-        for (int i = 0; i < 72; ++i) {
-            kdl += std::format(
-                "  provider \"pr{:02d}\" type=\"file\" {{\n    path \"/etc/nexus/p{:02d}.kdl\"\n", i, i);
-            if (i == 0) {
-                kdl += std::format("    include \"{}\"\n    include \"^extra-[0-9]+$\"\n    exclude \"^blocked-[0-9]+$\"\n    tag-prefix \"{}\"\n",
-                                   long_regex, long_prefix);
-            }
-            kdl += "  }\n";
-        }
-        kdl += "}\ninbounds { inbound \"in0\" type=\"socks5\" { listen host=\"127.0.0.1\" port=1080; authentication \"none\"; }; }\n"
-               "outbounds {\n"
-               "  outbound \"direct\" type=\"direct\"\n"
+        kdl += "}\n";
+        kdl += "inbounds { inbound \"in0\" type=\"socks5\" { listen host=\"127.0.0.1\" port=1080; authentication \"none\"; }; }\n"
+               "outbounds {\n";
+        for (int i = 0; i < 72; ++i)
+            kdl += std::format("  socks5 \"node-{:02d}\" {{ server \"127.0.0.1:1089\"; }}\n", i);
+        kdl += "  outbound \"direct\" type=\"direct\"\n"
                "  outbound \"ss-mux\" type=\"shadowsocks\" {\n"
                "    server host=\"127.0.0.1\" port=8388; method \"2022-blake3-aes-256-gcm\"; key-file \"/etc/nexus/k\";\n"
                "    multiplex { protocol \"smux-v2\"; max-connections 256; min-streams 4; max-streams 2048; }\n"
@@ -216,41 +199,18 @@ namespace {
                "    probe-expected-status";
         for (int s = 200; s < 224; ++s) kdl += std::format(" {}", s);
         kdl += "\n";
-        for (int i = 0; i < 72; ++i) kdl += std::format("    use \"pr{:02d}\"\n", i);
+        for (int i = 0; i < 72; ++i) kdl += std::format("    member \"node-{:02d}\"\n", i);
         kdl += "  }\n}\nrouting { final \"grp\"; }\n";
 
-        auto manifest = config::parse_provider_manifest(kdl);
-        require(manifest && manifest->providers.size() == 72, "72 proxy-providers");
-        std::map<std::string, std::vector<std::pair<std::string, std::string>>> feeds;
-        for (auto const& spec : manifest->providers) {
-            auto tag = "node-" + spec.name;
-            feeds[spec.name].emplace_back(tag, std::format("outbound \"{}\" type=\"socks5\" {{ server \"127.0.0.1:1089\"; }}\n", tag));
-        }
-        auto expanded = provider::expand_providers_in_kdl(kdl, feeds);
-        require(bool(expanded), expanded ? "" : expanded.error());
-        auto cfg = config::parse_kdl(*expanded);
+        auto cfg = config::parse_kdl(kdl);
         require(cfg.has_value(), cfg ? "" : "track1 config caps parse: " + cfg.error());
         require(cfg->tcp_splice_pipes == 512, "tcp-splice-pipes 512");
         require(cfg->control_http && cfg->control_http->cors_allow_origins.size() == 48, "48 cors-allow-origin entries");
         require(cfg->http_clients.size() == 24, "24 http-clients");
         require(cfg->http_clients[0].headers.size() == 24, "24 custom headers on http-client");
-        auto const& filter = manifest->providers.front().filter;
-        require(filter.include_regexes.size() == 2, "dynamic multi-include regex list");
-        require(filter.include_regexes.front() == long_regex, "include regex > 256B");
-        require(filter.tag_prefix == long_prefix, "tag-prefix > 32B");
-        {
-            std::vector<provider::ParsedProxy> sample;
-            sample.push_back({.tag = "region00"});
-            sample.push_back({.tag = "region44"});
-            sample.push_back({.tag = "extra-7"});
-            sample.push_back({.tag = "blocked-1"});
-            sample.push_back({.tag = "region99"});
-            auto applied = provider::apply_filter(sample, filter);
-            require(applied.has_value() && sample.size() == 3, "provider::apply_filter handles >256B regex & multi-include");
-        }
         auto ss = std::ranges::find(cfg->tcp_proxy_outbounds, "ss-mux", &config::NamedTcpProxyOutbound::name);
         require(ss != cfg->tcp_proxy_outbounds.end() && ss->config.multiplex && ss->config.multiplex->max_connections == 256, "mux max-connections 256");
-        require(cfg->selectors.size() == 1 && cfg->selectors[0].members.size() == 74, "72 expanded provider members plus two static members");
+        require(cfg->selectors.size() == 1 && cfg->selectors[0].members.size() == 74, "74 native group members");
         require(cfg->selectors[0].probe.probe_concurrency == 64, "probe-concurrency 64");
         require(cfg->selectors[0].probe.expected_status.size() == 24, "24 probe-expected-status ranges");
 

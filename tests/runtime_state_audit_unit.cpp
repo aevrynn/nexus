@@ -1,5 +1,5 @@
 // Regression tests for route-mode persist-before-publish, HTTP pool Authorization rotation,
-// provider name isolation, offline cache preservation, and multi-TUN rollback.
+// and multi-TUN rollback.
 #include <openssl/asn1.h>
 #include <openssl/ec.h>
 #include <openssl/evp.h>
@@ -22,7 +22,6 @@ import cli.proxy_http_control;
 import control_api.types;
 import cli.proxy_listener;
 import cli.proxy_mode;
-import cli.proxy_providers;
 import cli.proxy_tun_reload;
 import cli.route_files;
 import config;
@@ -40,7 +39,6 @@ import tls.profiles;
 import tls.server_handshake_io;
 
 namespace {
-#include "support/provider_publish.hpp"
     int g_failures = 0;
     auto check(bool ok, std::string_view msg) -> void { if (!ok) { ++g_failures; std::cerr << "FAIL: " << msg << '\n'; } }
 
@@ -203,89 +201,6 @@ routing { final "g"; })kdl";
             "Bug1: succeeding save publishes direct only after persistence succeeds");
     }
 
-#include "support/provider_refresh.hpp"
-
-    // Bug 3: team.a vs team-a must NEVER collide on credential files or HTTP cache stems.
-    auto test_bug3_provider_name_credential_isolation(TempDir const& tmp, std::filesystem::path const& cert) -> void {
-        auto sub1 = tmp.path / "dot.txt", sub2 = tmp.path / "dash.txt";
-        write_file(sub1, "trojan://pw-from-dot@198.51.100.1:443?sni=dot.test#edge\n");
-        write_file(sub2, "trojan://pw-from-dash@198.51.100.2:443?sni=dash.test#edge\n");
-        auto verify_pair = [&](std::string_view label, std::string const& extra_state, std::string const& extra_cache) {
-            auto cfg_p = tmp.path / (std::string(label) + ".kdl");
-            auto raw = std::format(
-                "certificate {{ ca-file \"{}\"; }}\n{}\nproxy-providers {{\n"
-                "  provider \"team.a\" {{ type \"file\"; path \"{}\"; {} }}\n"
-                "  provider \"team-a\" {{ type \"file\"; path \"{}\"; {} }}\n}}\n"
-                "inbounds {{ inbound \"in\" type=\"socks5\" {{ listen \"127.0.0.1:1080\"; authentication \"none\"; }} }}\n"
-                "outbounds {{ direct; selector \"g1\" {{ use \"team.a\"; }}; selector \"g2\" {{ use \"team-a\"; }}; }}\n"
-                "routing {{ final \"g1\"; }}\n", cert.string(), extra_state, sub1.string(), extra_cache, sub2.string(), extra_cache);
-            auto exp = publish_provider(raw, cfg_p.string());
-            check(bool(exp), exp ? "Bug3 expand" : exp.error());
-            if (!exp) return;
-            auto parsed = config::parse_kdl(exp->expanded_kdl);
-            check(bool(parsed) && parsed->tcp_proxy_outbounds.size() == 2, parsed ? "Bug3 2 trojans" : parsed.error());
-            if (!parsed || parsed->tcp_proxy_outbounds.size() != 2) return;
-            auto const &a = parsed->tcp_proxy_outbounds[0].config, &b = parsed->tcp_proxy_outbounds[1].config;
-            check(a.plugin->host->password_file != b.plugin->host->password_file, std::string("Bug3 distinct password_file (") + std::string(label) + ")");
-            auto pa = rulefile::read_regular_file(a.plugin->host->password_file), pb = rulefile::read_regular_file(b.plugin->host->password_file);
-            bool match = (a.host == "198.51.100.1" && pa == "pw-from-dot" && b.host == "198.51.100.2" && pb == "pw-from-dash") ||
-                         (b.host == "198.51.100.1" && pb == "pw-from-dot" && a.host == "198.51.100.2" && pa == "pw-from-dash");
-            check(match, std::string("Bug3 exact distinct passwords preserved (") + std::string(label) + ")");
-        };
-        verify_pair("default-dir", "", "");
-        verify_pair("shared-cache-dir", "", std::format("cache-dir \"{}\";", (tmp.path / "shared-c").string()));
-        verify_pair("state-cache-dir", std::format("state {{ cache-directory \"{}\"; }}", (tmp.path / "state-c").string()), "");
-        check(std::get<0>(cli::provider_cache_paths(tmp.path / "c", "team.a", "https://example.test/sub")) !=
-              std::get<0>(cli::provider_cache_paths(tmp.path / "c", "team-a", "https://example.test/sub")),
-            "Bug3 team.a vs team-a have distinct HTTP cache paths");
-    }
-
-    // Bug 6: Valid HTTP 200 whose nodes are all filtered out must NOT overwrite last-good offline cache.
-    auto test_bug6_filtered_empty_http_200_preserves_cache(TempDir const& tmp, AuditHttpsServer& srv,
-        std::filesystem::path const& cert) -> void {
-        auto cache_dir = tmp.path / "filt-cache";
-        auto cfg_path = (tmp.path / "filt.kdl").string();
-        std::string url = std::format("https://127.0.0.1:{}/filter-sub", srv.port);
-        auto kdl = std::format(
-            "certificate {{ ca-file \"{}\" }}\n"
-            "dns {{ servers {{ local \"sys\" }}; final \"sys\"; }}\n"
-            "http-clients {{ c {{ outbound \"direct\"; domain-resolver \"sys\"; ca-file \"{}\"; protocol \"http/1.1\"; timeout-ms 5000; }} }}\n"
-            "proxy-providers {{ http \"sub\" {{ url \"{}\"; http-client \"c\"; format \"uri\"; "
-            "include \"SG\"; update-interval-ms 3600000; cache-dir \"{}\"; }} }}\n"
-            "inbounds {{ inbound \"s\" type=\"socks5\" {{ listen \"127.0.0.1:1080\"; authentication \"none\"; }} }}\n"
-            "outbounds {{ direct; selector \"auto\" {{ use \"sub\"; }}; }}\nrouting {{ final \"auto\"; }}\n",
-            cert.string(), cert.string(), url, cache_dir.string());
-        auto watch = cli::ProxyProviderManager::prepare_readonly(kdl, cfg_path, true);
-        check(watch && watch->expanded_kdl.contains("198.51.100.10"), "Bug6 initial SG node loaded");
-        if (!watch) return;
-        if (auto ok = watch->persist_secrets(); !ok) { check(false, ok.error()); return; }
-        watch->published();
-
-        { std::lock_guard lk(srv.mu); srv.filter_body = "trojan://pw-us@198.51.100.20:443?sni=us.test#US-01\n"; }
-        std::vector<std::string> errors;
-        check(!watch->refresh_due(watch->next_refresh(), {}, nullptr, errors) && errors.size() == 1 &&
-              watch->expand_kdl(kdl) == watch->expanded_kdl, "Bug6 filtered-empty HTTP 200 leaves previous nodes intact");
-        auto cached = cli::read_provider_cache(cache_dir, "sub", url);
-        check(cached && cached->body.contains("SG-01") && !cached->body.contains("US-01"),
-            "Bug6 filtered-empty HTTP 200 preserves last-good offline cache");
-        if (!cached) return;
-
-        { std::lock_guard lk(srv.mu); srv.filter_body = "trojan://pw-sg2@198.51.100.30:443?sni=sg2.test#SG-02\n"; }
-        errors.clear();
-        check(watch->refresh_due(watch->next_refresh(), {}, nullptr, errors) && errors.empty(),
-              "Bug6 next scheduled refresh recovers after a filtered-empty subscription");
-        auto update = watch->expand_kdl(kdl);
-        check(update && update->contains("198.51.100.30"), "Bug6 unpublished candidate includes SG-02");
-        auto still_sg1 = cli::read_provider_cache(cache_dir, "sub", url);
-        check(still_sg1 && still_sg1->body == cached->body, "Bug6 unpublished candidate preserves the disk cache");
-
-        srv.stop();
-        if (!still_sg1) return;
-        still_sg1->fetched_at = 1;
-        check(cli::write_provider_cache(cache_dir, "sub", url, *still_sg1).has_value(), "Bug6 expire cached metadata");
-        auto offline = publish_provider(kdl, cfg_path);
-        check(offline && offline->expanded_kdl.contains("198.51.100.10"), "Bug6 offline restart uses the published SG-01 cache");
-    }
 
     // Bug 4 & Bug 7: Multi-TUN update rolls back device #0 on device #1 failure; platform error leaves applied_route_sets intact.
     auto test_bug4_and_bug7_multi_tun_rollback_and_platform_error(TempDir const& tmp) -> void {
@@ -407,8 +322,8 @@ routing {{
 auto main() -> int {
     TempDir tmp("nexus-w38-audit"); auto cert = tmp.path / "srv.pem", key = tmp.path / "srv.key";
     check(make_loopback_cert(cert, key), "generate loopback cert");
-    test_bug1_route_mode_persist_before_publish(); test_bug3_provider_name_credential_isolation(tmp, cert); test_bug4_and_bug7_multi_tun_rollback_and_platform_error(tmp); test_r4_bucket_cap_close_and_zero_inbound(tmp);
+    test_bug1_route_mode_persist_before_publish(); test_bug4_and_bug7_multi_tun_rollback_and_platform_error(tmp); test_r4_bucket_cap_close_and_zero_inbound(tmp);
     AuditHttpsServer srv; check(srv.start(cert, key), "start loopback HTTPS audit server");
-    if (srv.port != 0) { test_bug2_http_pool_authorization_rotation(tmp, srv, cert); test_bug6_filtered_empty_http_200_preserves_cache(tmp, srv, cert); }
+    if (srv.port != 0) { test_bug2_http_pool_authorization_rotation(tmp, srv, cert); }
     srv.stop(); if (g_failures != 0) { std::cerr << g_failures << " failure(s)\n"; return 1; } std::println("PASS runtime_state_audit_unit"); return 0;
 }

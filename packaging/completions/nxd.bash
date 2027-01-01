@@ -7,12 +7,10 @@ _nxd_completions() {
 
     local top_cmds=""
     top_cmds+="run check "
-    top_cmds+="rule control state generate tools workspace convert-config provider service dashboard "
+    top_cmds+="rule control state generate tools service dashboard "
     local rule_cmds="convert merge explain fetch watch --help"
     local control_cmds="status mode connections connection close close-any close-all select probe probe-outbound probe-batch probe-result group-health user-usage reload clear-cache flush-fakeip dns-query dns-query-result network-change operation events logs diagnostics log-level"
     local state_cmds="inspect clear-cache reset --help"
-    local provider_cmds="inspect sync watch --help"
-    local workspace_cmds="compose refresh-subscription export-share import-share seal-sync open-sync --help"
     local generate_cmds="uuid reality-keypair mldsa65 vless-enc wg-keypair ss2022-key tls-selfsigned ech-keypair --help"
     local tools_cmds="fetch connect --help"
     local service_cmds="install uninstall start stop restart status --help"
@@ -123,41 +121,6 @@ _nxd_completions() {
             ;;
         tools)
             COMPREPLY=( $(compgen -W "$tools_cmds" -- "$cur") )
-            ;;
-        workspace)
-            if [[ $COMP_CWORD -eq $sub_idx ]]; then
-                COMPREPLY=( $(compgen -W "$workspace_cmds" -- "$cur") )
-            elif [[ "$prev" == "--format" ]]; then
-                COMPREPLY=( $(compgen -W "auto uri base64 clash sing-box sip008 ovpn" -- "$cur") )
-            else
-                COMPREPLY=( $(compgen -W "--workspace --host --out --out-workspace --emit-kdl --secrets-dir --format --subscription-id --payload --passphrase-file --passphrase-env --previous-secret --envelope --uri --uri-file --id --json-result --raw-kdl --host-override --untrusted --override-dns --now-ms --device-label --active --gc-secrets --help" -- "$cur") $(compgen -f -- "$cur") )
-            fi
-            ;;
-        convert-config)
-            if [[ "$prev" == "--from" ]]; then
-                COMPREPLY=( $(compgen -W "auto uri base64 clash sing-box sip008 ovpn" -- "$cur") )
-            else
-                COMPREPLY=( $(compgen -W "--from --output -o --emit-nodes-json --secrets-dir --inline-placeholders --ca-file --inbound-listen --inbound-type --default-group --include --exclude --tag-prefix --help" -- "$cur") $(compgen -f -- "$cur") )
-            fi
-            ;;
-        provider)
-            if [[ $COMP_CWORD -eq $sub_idx ]]; then
-                COMPREPLY=( $(compgen -W "$provider_cmds" -- "$cur") )
-            elif [[ "$prev" == "-c" || "$prev" == "--config" || "$prev" == "--host-override" || "$prev" == "-o" || "$prev" == "--output" ]]; then
-                COMPREPLY=( $(compgen -f -X '!*.kdl' -- "$cur") )
-            elif [[ "$prev" == "-C" || "$prev" == "--config-dir" ]]; then
-                COMPREPLY=( $(compgen -d -- "$cur") )
-            else
-                local options="-c --config -C --config-dir --host-override --offline-cache --help"
-                case "${COMP_WORDS[$sub_idx]}" in
-                    sync|watch)
-                        options+=" -o --output"
-                        [[ "$OSTYPE" == linux* ]] && options+=" --reload"
-                        [[ "${COMP_WORDS[$sub_idx]}" == sync ]] && options+=" --print-merged"
-                        ;;
-                esac
-                COMPREPLY=( $(compgen -W "$options" -- "$cur") )
-            fi
             ;;
         service)
             if [[ $COMP_CWORD -eq $sub_idx ]]; then

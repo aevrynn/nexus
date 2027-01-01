@@ -36,7 +36,7 @@ Hysteria、sing-tun、Tailscale 和 Android 分支头同上轮。[Apple](https:/
 
 | 对照范围 | 对 Nexus 的影响 |
 | --- | --- |
-| [sing-box Snell](https://github.com/SagerNet/sing-box/blob/6ce13cc0689d78a035b90d350103a7a5ac3f592c/option/snell.go)、[mihomo Alpha](https://github.com/MetaCubeX/mihomo/blob/4cb85144ac6a58518806046f4caf80ea079bab9f/adapter/outbound/snell.go) | [JSON 导入](../../src/app/provider/singbox_validate.cpp)只接受 v4 和 v6 出站。Clash 和 URI 中的 v5 客户端按 v4 处理。工作区保留用户密钥、复用和 UDP 开关。详见[导入限制](../reference/cli.md#6-配置导入转换-convert-config)。 |
+| [sing-box Snell](https://github.com/SagerNet/sing-box/blob/6ce13cc0689d78a035b90d350103a7a5ac3f592c/option/snell.go)、[mihomo Alpha](https://github.com/MetaCubeX/mihomo/blob/4cb85144ac6a58518806046f4caf80ea079bab9f/adapter/outbound/snell.go) | [JSON 导入](../../src/app/provider/singbox_validate.cpp)只接受 v4 和 v6 出站。Clash 和 URI 中的 v5 客户端按 v4 处理。工作区保留用户密钥、复用和 UDP 开关。详见[导入限制](../architecture/config-boundary.md#7-客户端配置导入限制)。 |
 | [Hysteria](https://github.com/HyNetworks/hysteria/tree/8dcf134363dfbb333ad7c312a745d463aa8f5218)、[sing-quic](https://github.com/SagerNet/sing-quic/tree/dcf9ddea54eaaf2280b9ef29ee0b4191f8929042) | Hysteria 2 保留 Salamander 和显式无混淆。转换前检查不可表示的混淆和 Mimic。TUIC v5 后续片可接受空目标或一致的重复目标，发送端仍逐片带目标。 |
 | [sing-tun](https://github.com/SagerNet/sing-tun/tree/d68d7f3ac45dee9d7ba2994f570057e6493918a7)、[Android](https://github.com/SagerNet/sing-box-for-android/tree/176cc080b440283b41133efaecd086ff4e3f34c3)、[sing-wireguard](https://github.com/SagerNet/sing-wireguard/tree/60c18057d1a08c37660874a4e5e8ffdd09b3238f) | Linux 严格路由对从当前 TUN 回注的包先查旁路表，失败时终止，避免再次捕获。[恢复逻辑](../../src/net/packet/tun_policy_recovery.cpp)兼容设备消失后的接口标记。双栈套接字、网络切换和移动端保护仍由宿主管理。 |
 | [sing-tailscale](https://github.com/SagerNet/sing-tailscale/tree/4f42be399a899bb75461b189411970e22bf09a56)、[Tailscale](https://github.com/tailscale/tailscale/tree/b3c6c81757947c70eb17104a2c5403dfbf3580a5) | 拓扑更新可唤醒退避中的 DERP 连接。探针接受查询串，服务密钥接受上游的 `PrivateKey`。不提供 Fast Start 和门户挑战应答。 |
@@ -62,7 +62,7 @@ Hysteria、sing-tun、Tailscale 和 Android 分支头同上轮。[Apple](https:/
 
 ## 2026-12-28 导入格式与互通
 
-CI 从 sing-box 的 `testing` 分支构建 Linux 对端，并在运行摘要和 `sing-box.commit` 中保存实际提交。本轮核对 [364ff31c 的弃用清单](https://github.com/SagerNet/sing-box/blob/364ff31cce3efa40cd19f273efda32d23be0bc76/experimental/deprecated/constants.go) 和对应的解析器。字段迁移见[导入说明](../reference/cli.md#6-配置导入转换-convert-config)和 [DNS 配置](../configuration/dns-and-routing.md)。
+CI 从 sing-box 的 `testing` 分支构建 Linux 对端，并在运行摘要和 `sing-box.commit` 中保存实际提交。本轮核对 [364ff31c 的弃用清单](https://github.com/SagerNet/sing-box/blob/364ff31cce3efa40cd19f273efda32d23be0bc76/experimental/deprecated/constants.go) 和对应的解析器。字段迁移见[导入说明](../architecture/config-boundary.md#7-客户端配置导入限制)和 [DNS 配置](../configuration/dns-and-routing.md)。
 
 - [TLS 分片](https://github.com/SagerNet/sing-box/blob/364ff31cce3efa40cd19f273efda32d23be0bc76/option/tls.go#L170)按方法字符串解析。工作区保留路由的 TLS 记录分片设置。
 - [Naive](https://github.com/SagerNet/sing-box/blob/364ff31cce3efa40cd19f273efda32d23be0bc76/option/naive.go#L27) 使用 `quic` 选择 HTTP/3，接收窗口按字节导入。远程规则集要求显式指定 HTTP 客户端。

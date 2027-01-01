@@ -14,7 +14,6 @@ import corosio;
 import cli.dns_transports;
 import cli.outbounds;
 import cli.proxy_listener;
-import cli.proxy_providers;
 import cli.proxy_run_state;
 import cli.route_files;
 import cli.udp_enabled;
@@ -383,97 +382,6 @@ routing {{ rules sniff-timeout-ms=100 unknown="skip" udp=#true {{
         check(got == "e1-ttl60", std::format("R5-3: concurrent evaluate matches response-record-ttl-max=60 after rewrite-ttl=60 (got='{}')", got));
     }
 
-    struct ProviderFixture {
-        static inline int fetches = 0;
-        static inline std::string body;
-        static inline std::stop_source cancel;
-
-        static auto fetch(config::Config const&, config::ProxyProviderConfig const& spec,
-            std::string_view, bool, std::stop_token stop, void*) -> std::expected<cli::ManagedProviderFetchResult, std::string> {
-            ++fetches;
-            if (stop == cancel.get_token()) cancel.request_stop();
-            cli::ManagedProviderFetchResult res;
-            if (spec.name == "p1") {
-                res.body = body;
-                if (auto parsed = res.ensure_nodes(spec.format); !parsed) return std::unexpected(parsed.error());
-                res.nodes->warnings.emplace_back("fetcher parsed p1");
-            } else res.body = "trojan://pw-p2@198.51.100.8:443?sni=p2.test#P2\n";
-            return res;
-        }
-    };
-
-    auto test_provider_cached_global_ca_and_refresh(TempDir const& tmp) -> void {
-        ProviderFixture::fetches = 0;
-        ProviderFixture::body = "trojan://pw-v1@198.51.100.1:443?sni=p1.test#P1\n";
-        cli::register_managed_provider_fetcher(&ProviderFixture::fetch);
-        struct Reset { ~Reset() { cli::register_managed_provider_fetcher(nullptr); } } reset;
-        auto ca_cli = tmp.path / "client-ca.pem", ca1 = tmp.path / "global-ca1.pem", ca2 = tmp.path / "global-ca2.pem";
-        for (auto const& p : {ca_cli, ca1, ca2}) { std::ofstream(p) << "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"; }
-        auto cache_dir = tmp.path / "prov-cache";
-        auto cfg_path = (tmp.path / "prov.kdl").string();
-        auto make_kdl = [&](std::string_view global_ca) {
-            return std::format(R"kdl(
-certificate {{ ca-file "{}" }}
-dns {{ servers {{ local "sys" }}; final "sys"; }}
-http-clients {{ hc {{ outbound "direct"; domain-resolver "sys"; ca-file "{}"; }} }}
-proxy-providers {{
-  http "p1" {{ url "https://sub.test/p1"; http-client "hc"; format "uri"; update-interval-ms 60000; cache-dir "{}"; }}
-  http "p2" {{ url "https://sub.test/p2"; http-client "hc"; format "uri"; update-interval-ms 60000; cache-dir "{}"; }}
-}}
-inbounds {{ socks5 "in" {{ listen "127.0.0.1:1080"; authentication "none"; }} }}
-outbounds {{ direct; selector "g" {{ use "p1"; use "p2"; }} }}
-routing {{ final "g"; }})kdl", global_ca, ca_cli.string(), cache_dir.string(), cache_dir.string());
-        };
-        using Providers = cli::ProxyProviderManager;
-        auto initial = Providers::prepare_readonly(make_kdl(ca1.string()), cfg_path, false);
-        check(initial && initial->needs_http_pool() && ProviderFixture::fetches == 2, "fetch both HTTP subscriptions");
-        if (!initial) return;
-        auto summaries = initial->summaries();
-        check(summaries.size() == 2 && std::ranges::contains(summaries[0].warnings, "fetcher parsed p1") &&
-              summaries[1].proxy_count == 1, "reuse validated p1 and parse body-only p2");
-        check(initial->persist_secrets().has_value(), "write initial provider credentials");
-        initial->published();
-
-        // A new invocation can reuse the HTTP body under a different global CA.
-        auto raw = make_kdl(ca2.string());
-        auto watch = Providers::prepare_readonly(raw, cfg_path, false);
-        check(watch && ProviderFixture::fetches == 2, "new watch uses the unexpired disk cache");
-        if (!watch) return;
-        auto parsed = config::parse_kdl(watch->expanded_kdl);
-        check(parsed && parsed->tcp_proxy_outbounds.size() == 2 &&
-              std::ranges::all_of(parsed->tcp_proxy_outbounds, [&](auto const& ob) { return ob.config.tls && ob.config.tls->ca_file == ca2.string(); }),
-              "cached subscription nodes use the current global CA");
-        if (!parsed || parsed->tcp_proxy_outbounds.empty()) return;
-        auto live_path = parsed->tcp_proxy_outbounds.front().config.plugin->host->password_file;
-        check(watch->persist_secrets().has_value(), "reuse initial credential");
-        watch->published();
-
-        ProviderFixture::body = "trojan://pw-v2@198.51.100.2:443?sni=p1.test#P1\n";
-        std::vector<std::string> errors;
-        check(watch->refresh_due(watch->next_refresh(), {}, nullptr, errors) && errors.empty(),
-              "watch stages a changed subscription");
-        auto update = watch->expand_kdl(raw);
-        if (!update) { check(false, update.error()); return; }
-        auto candidate = config::parse_kdl(*update);
-        check(candidate && candidate->tcp_proxy_outbounds.size() == 2, "refresh retains the unchanged second provider");
-        if (!candidate || candidate->tcp_proxy_outbounds.empty()) return;
-        auto staged_path = candidate->tcp_proxy_outbounds.front().config.plugin->host->password_file;
-        check(!fs::exists(staged_path) && rulefile::read_regular_file(live_path) == "pw-v1",
-              "staged refresh does not write credentials before publication");
-        check(watch->persist_secrets() && rulefile::read_regular_file(staged_path) == "pw-v2" &&
-              rulefile::read_regular_file(live_path) == "pw-v1", "persisting a replacement keeps both versions readable");
-        auto cached = cli::read_provider_cache(cache_dir, "p1", "https://sub.test/p1");
-        check(cached && cached->body.contains("pw-v1"), "persisting credentials does not advance the offline cache");
-        watch->published();
-        cached = cli::read_provider_cache(cache_dir, "p1", "https://sub.test/p1");
-        check(cached && cached->body == ProviderFixture::body, "publication advances the offline cache");
-        ProviderFixture::body = "trojan://ignored@198.51.100.3:443?sni=p1.test#P1\n";
-        auto before = ProviderFixture::fetches;
-        auto stop = ProviderFixture::cancel.get_token();
-        check(!watch->refresh_due(Clock::time_point::max(), stop, nullptr, errors) && stop.stop_requested() &&
-              ProviderFixture::fetches == before + 1 && errors.empty() && watch->expand_kdl(raw) == update,
-              "canceled watch ignores a successful response and skips subsequent subscriptions");
-    }
 }
 
 auto main() -> int {
@@ -481,7 +389,6 @@ auto main() -> int {
     test_r5_0_clear_cache_inflight_hijack_dns(); test_r5_1_resolve_server_inherits_global_disable_cache();
     for (bool dual : {false, true}) test_r5_2_ss_udp_honors_dns_strategy(tmp, dual);
     test_r5_3_concurrent_evaluate_rewrite_ttl();
-    test_provider_cached_global_ca_and_refresh(tmp);
     if (g_failures) { std::cerr << "dns_cache_provider_audit_unit FAILED (" << g_failures << ")\n"; return 1; }
     std::println("dns_cache_provider_audit_unit: PASS"); return 0;
 }

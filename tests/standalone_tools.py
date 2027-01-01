@@ -18,7 +18,6 @@ ROOT = Path(__file__).resolve().parents[1]
 HOST = "127.0.0.1"
 MODULE = "nxd-trojan.so"
 PASSWORD = "standalone-tools-fixture"
-FEED = b"trojan://subscription-fixture@127.0.0.1:443?sni=localhost#loopback-node\n"
 
 
 def fixture_tls(root):
@@ -52,7 +51,8 @@ class Peers:
                 method, path, version = request.split(b"\r\n", 1)[0].split()
                 assert (method, version) == (b"GET", b"HTTP/1.1")
                 self.requests.append(path)
-                body = {b"/fetch": b"loopback-ok", b"/feed": FEED}[path]
+                assert path == b"/fetch"
+                body = b"loopback-ok"
                 writer.write(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: " +
                              str(len(body)).encode() + b"\r\n\r\n" + body)
                 await writer.drain()
@@ -147,42 +147,22 @@ outbounds {{
 }}
 routing {{ final "group"; }}
 """)
-    manifest = work / "manifest.kdl"
-    manifest.write_text(config.read_text() + f"""
-http-clients {{ hc {{ outbound "edge"; domain-resolver "sys"; ca-file "{cert}"; protocol "http/1.1"; timeout-ms 5000; }} }}
-proxy-providers {{ http "p" {{ url "https://{HOST}:{peers.https}/feed"; http-client "hc"; format "uri"; cache-dir "{work}/cache"; }} }}
-""")
-    target = f"http://{HOST}:{peers.http}/fetch"
-    fetch = ("tools", "fetch", target, "--timeout-ms", "5000", "--json", "-c", config, "-o")
-    provider = ("provider", "inspect", "-c", manifest)
-    await call(*fetch, "edge", missing=True)
-    await call(*fetch, "group", missing=True)
-    await call(*provider, missing=True)
-    direct = json.loads(await call(*fetch, "direct", hits=(b"/fetch",)))
+    async def fetch(url, tag, *, missing=False, hits=()):
+        return await call("tools", "fetch", url, "--timeout-ms", "5000", "--json", "-c", config,
+                          "--ca-file", cert, "-o", tag, missing=missing, hits=hits)
+
+    plain = f"http://{HOST}:{peers.http}/fetch"
+    secure = f"https://{HOST}:{peers.https}/fetch"
+    await fetch(plain, "edge", missing=True)
+    await fetch(plain, "group", missing=True)
+    direct = json.loads(await fetch(plain, "direct", hits=(b"/fetch",)))
     assert direct["status"] == 200 and direct["body_preview"] == "loopback-ok", direct
 
-    workspace, host = work / "workspace.json", work / "host.json"
-    workspace.write_text(json.dumps({
-        "schema_version": 2,
-        "outbounds": [{"id": "edge", "tag": "edge", "name": "Local", "kind": "protocol",
-                       "node": {"protocol": "trojan", "server": HOST, "port": peers.proxy,
-                                "password": PASSWORD, "tls": {"enabled": True, "sni": "localhost"}}}],
-        "routing_schemes": [{"id": "local", "name": "Local", "default_target": "edge", "rules": []}],
-        "active_routing_scheme_id": "local",
-    }))
-    host.write_text(json.dumps({"schema_version": 2, "platform": "desktop-linux",
-                                "inbounds": [{"tag": "local", "type": "mixed", "listen": f"{HOST}:7890"}]}))
-    result = json.loads(await call("workspace", "compose", "--workspace", workspace, "--host", host,
-                                   "--secrets-dir", work / "secrets", "--json-result"))
-    assert result["ok"] and "trojan" in result["kdl"] and PASSWORD not in result["kdl"], result
-
     shutil.copy2(module, dest)
-    for tag in ("edge", "group"):
-        result = json.loads(await call(*fetch, tag, hits=(peers.http, b"/fetch")))
+    for tag, origin, url in (("edge", peers.http, plain), ("group", peers.https, secure)):
+        result = json.loads(await fetch(url, tag, hits=(origin, b"/fetch")))
         assert result["status"] == 200 and result["body_preview"] == "loopback-ok", result
-    summary = await call(*provider, hits=(peers.https, b"/feed"))
-    assert b"provider=p type=http proxies=1" in summary, summary
-    print(f"Verified nxd commands ({layout}): isolated workspace, direct, Trojan, selector and HTTPS provider")
+    print(f"Verified nxd fetch ({layout}): direct, Trojan, selector and HTTPS")
 
 
 async def main():

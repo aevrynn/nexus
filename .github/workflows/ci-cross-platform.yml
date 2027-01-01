@@ -511,7 +511,6 @@ jobs:
           NEXUS_IO_BACKEND=epoll python3 tests/protocol_plugin_e2e.py dist-glibc/nxd
           NEXUS_IO_BACKEND=epoll python3 tests/plugin_sdk.py --require-modules dist-glibc/nxd
           NEXUS_IO_BACKEND=epoll python3 tests/config_boundary_cli_e2e.py dist-glibc/nxd
-          NEXUS_IO_BACKEND=epoll python3 tests/provider_watch_cli.py dist-glibc/nxd
           python3 tests/corpus_cli_replay.py dist-glibc/nxd
           NEXUS_IO_BACKEND=epoll python3 tests/control_lifecycle_e2e.py dist-glibc/nxd
           NEXUS_IO_BACKEND=epoll python3 tests/control_ws_probe_e2e.py dist-glibc/nxd
@@ -600,7 +599,7 @@ jobs:
   linux-live:
     needs: [audit, linux-glibc-build, linux-peers]
     if: needs.audit.outputs.peers == 'true'
-    name: Workspace, independent peers & network handover
+    name: Independent peers and network handover
     runs-on: ubuntu-24.04
     timeout-minutes: 80
     env:
@@ -631,10 +630,8 @@ jobs:
           python3 tests/relay_http_pool_e2e.py "$NEXUS_BIN"
           python3 tests/interop_xray.py
           python3 tests/interop_ss2022_udp.py "$NEXUS_BIN"
-      - name: Check workspace composition, recovery and DNS updates
+      - name: Check reverse DNS and rule-set cache updates
         run: |
-          python3 tests/workspace_compose_cli_e2e.py "$NEXUS_BIN"
-          python3 tests/workspace_share_sync_cli_e2e.py "$NEXUS_BIN"
           python3 tests/reverse_dns_ruleset_cache_e2e.py "$NEXUS_BIN"
       - name: Check TLS, HTTP and session lifecycle on loopback
         run: |

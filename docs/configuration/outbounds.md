@@ -1,6 +1,6 @@
-# Nexus `outbounds`、传输层、策略组与 `proxy-providers` 配置详表
+# Nexus `outbounds`、传输层、策略组配置详表
 
-本文列出原生 `outbounds` 的拨号默认值、共享 `DialOptions`、客户端 TLS / uTLS / ECH / REALITY / VLESS 加密、传输层、15 类叶出站和 4 类策略组。[第 5.2 节](#52-proxy-providers-节点提供源)单独介绍管理清单中的 `proxy-providers`。
+本文列出原生 `outbounds` 的拨号默认值、共享 `DialOptions`、客户端 TLS / uTLS / ECH / REALITY / VLESS 加密、传输层、15 类叶出站和 4 类策略组。
 
 > **相关参考**：[主配置总纲](spec.md) · [`inbounds` 详表](inbounds.md) · [`dns` 与 `routing` 详表](dns-and-routing.md) · [顶层 `endpoints`](endpoints.md)
 
@@ -318,7 +318,7 @@ Naive 和支持复用连接的 HTTP CONNECT 可用 `connection-rotation-interval
 
 ---
 
-## 5. 4 类策略组与 `proxy-providers`
+## 5. 4 类策略组
 
 ### 5.1 策略组（`selector` / `fallback` / `url-test` / `load-balance`）
 
@@ -339,42 +339,3 @@ Naive 和支持复用连接的 HTTP CONNECT 可用 `connection-rotation-interval
 | `idle-timeout-ms` | 同上 | `0..86400000` | `1800000`（30m） | 无流量后暂停探活的空闲阈值。 |
 | `probe-concurrency` | 同上 | `1..1024` | `4` | 最大并发探活数。 |
 | `tolerance-ms` | **仅 `url-test`** | `0..10000` | `50` | 延迟切换迟滞容差，避免抖动。 |
-
-### 5.2 `proxy-providers` 节点提供源
-
-**仅用于管理清单。** 清单可在顶层 `proxy-providers {}` 中声明 `file "<name>" { ... }`、`http "<name>" { ... }` 或 `provider "<name>" [type="file"|"http"] { ... }`。四类策略组都可用 `use "p1" "p2"` 引用已声明的源，同一组内不能重复引用同一来源。工具将 `use` 展开成具体 `member`，并移除 `proxy-providers`。有重名节点时，可用 `tag-prefix` 区分来源。
-
-| KDL 键 | 类型 / 范围 | 默认值 | 说明与约束 |
-| --- | --- | --- | --- |
-| `type` | `"file"` \| `"http"` | `"file"`（设 `url` 时自动为 `"http"`） | — |
-| `path` | 绝对路径（`<= 1024` B） | `""` | `type="file"` 时**必填**。 |
-| `url` | `"https://..."`（`<= 2048` B） | `""` | `type="http"` 时**必填**（仅 HTTPS）。 |
-| `http-client` | 有效 `http-clients` 名 | `http-clients { default }` | HTTPS 源需要显式或默认客户端。出站必须能在订阅展开前确定，不能依赖待拉取的节点或自动选路组。 |
-| `cache-dir` | 绝对路径 | `""` | 指定时，HTTPS 订阅缓存写入其 `providers/`，生成的凭据写入 `secrets/`。保留生效配置和回退配置引用的凭据。 |
-| `format` | `"auto"` \| `"uri"`(`"uri-list"`) \| `"base64"` \| `"clash"`(`"clash-yaml"`) \| `"sing-box"`(`"singbox"`\|`"singbox-json"`) \| `"sip008"` | `"auto"` | 注：`.ovpn` 经 CLI `convert-config` / `workspace refresh-subscription` 转为 `endpoints { openvpn-client }`，不在此处解析。 |
-| `update-interval-ms` | `1000..604800000`（1 秒至 7 天） | `3600000`（1 小时） | `provider watch` 检查本地文件或刷新 HTTPS 订阅的间隔。 |
-| `filter { ... }`（或直写子节点） | `include "<regex>"`（可重复）、`exclude "<regex>"`（可重复）、`tag-prefix "<str<=128B>"`、`detour "<tag>"`、`ca-file "<abs>"` | 空 | 正则限长 `1..4096` B（按 `\|` 自动拆分为 `<= 64` 段、每段 `<= 255` B）。 |
-
-以下片段在管理清单中引用已配置的 HTTP 客户端 `direct-h2`。若清单已有 `outbounds` 块，只需将 `selector` 加入该块。使用 [`nxd provider sync` 或 `watch`](../reference/cli.md#4-节点提供源-provider) 发布完整原生配置，再交给 `nxd check` 和 `nxd run`。服务自身不监视订阅，托管远程规则集仍由服务刷新。
-
-```kdl
-proxy-providers {
-    http "airport" {
-        url "https://sub.example.com/profile"
-        http-client "direct-h2"
-        format "auto"
-        update-interval-ms 3600000
-        filter {
-            tag-prefix "hk-"
-            include "HK|SG|JP"
-            exclude "Expired|Traffic"
-        }
-    }
-}
-outbounds {
-    direct
-    selector "proxy" {
-        use "airport"
-    }
-}
-```

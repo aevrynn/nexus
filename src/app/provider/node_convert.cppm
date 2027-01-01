@@ -5,7 +5,7 @@ import provider.types;
 import provider.workspace_types;
 
 export namespace provider {
-    // Returns true when clients consuming convert-config --emit-nodes-json can represent the node
+    // Returns true when clients consuming structured import results can represent the node
     // losslessly as a structured kind="protocol" WorkspaceNode (without dropping external file paths
     // or advanced fields not yet modeled in all client local editors).
     [[nodiscard]] auto can_emit_lossless_structured_node(

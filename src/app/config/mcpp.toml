@@ -18,7 +18,6 @@ encoding = { path = "../../base/encoding" }
 platform = { path = "../../base/platform" }
 
 [features]
-provider = { defines = ["NEXUS_CONFIG_PROVIDER"], sources = ["../provider/types.cppm", "provider_types.cppm", "providers.cpp"] }
 dns-response = { implies = ["policy/dns-response"], defines = ["NEXUS_DNS_RESPONSE"] }
 
 [build]

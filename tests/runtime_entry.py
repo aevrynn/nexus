@@ -39,7 +39,7 @@ def main():
             return [line.strip() for line in help_text.splitlines()
                     if line.startswith("  ") and not line.startswith("   ")]
 
-        management = {"generate", "workspace", "convert-config", "provider", "rule", "control",
+        management = {"generate", "rule", "control",
                       "service", "state", "tools", "dashboard"}
         runtime = {"run", "check", "version"}
         assert set(commands()) == (runtime | management if args.management else runtime)
@@ -54,11 +54,10 @@ def main():
 
         if args.management:
             assert json.loads(call("-V", "--json")) == version
-            assert "nxd workspace" in call("workspace", "--help")
-            assert "nxd provider watch" in call("provider", "--help")
             assert len(call("generate", "uuid").strip()) == 36
             call("system-proxy", "--help", code=2)
-            call("acme", "--help", code=2)
+            for removed in ("acme", "workspace", "provider", "convert-config"):
+                call(removed, "--help", code=2)
             for subcommand in ("stun", "udp-probe"):
                 call("tools", subcommand, "--help", code=2)
             unit = call("service", "install", "--dry-run", "--render-target", "systemd",

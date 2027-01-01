@@ -9,9 +9,6 @@
 #endif
 
 import std;
-#ifndef MCPP_FEATURE_RUNTIME_ONLY
-import cli.proxy_providers;
-#endif
 import config;
 import config.kdl_common;
 import encoding.base64;
@@ -24,9 +21,6 @@ import rulefile;
 #include "endpoint_options.hpp"
 
 namespace {
-#ifndef MCPP_FEATURE_RUNTIME_ONLY
-#include "support/provider_publish.hpp"
-#endif
     int g_failures = 0;
 
     auto check(bool ok, std::string_view msg) -> void {
@@ -57,11 +51,6 @@ namespace {
             std::filesystem::remove_all(path, ec);
         }
     };
-
-    auto write_text(std::filesystem::path const& p, std::string_view content) -> void {
-        std::ofstream f(p, std::ios::out | std::ios::binary | std::ios::trunc);
-        f.write(content.data(), static_cast<std::streamsize>(content.size()));
-    }
 
     auto find_selector(config::Config const& cfg, std::string_view name) -> config::OutboundSelector const* {
         auto it = std::ranges::find(cfg.selectors, name, &config::OutboundSelector::name);
@@ -114,43 +103,8 @@ namespace {
         }
         check(!has_tmp, "R3 P1-1: no leftover temp secret files after failed imports");
 
-#ifndef MCPP_FEATURE_RUNTIME_ONLY
-        // A broken subscription must not replace a previously published credential.
-        auto sub = tmp.path / "p1_sub.txt";
-        auto pcache = tmp.path / "p1_cache";
-        auto cfg_path = tmp.path / "p1.kdl";
-        write_text(sub, valid_uri);
-        auto raw_cfg = std::format(R"kdl(
-proxy-providers {{
-  provider "sub" {{ type "file"; path "{}"; cache-dir "{}"; ca-file "{}"; }}
-}}
-inbounds {{ inbound "in" type="socks5" {{ listen "127.0.0.1:1080"; authentication "none"; }} }}
-outbounds {{ direct; selector "proxy" {{ use "sub"; }}; }}
-routing {{ final "proxy"; }}
-)kdl", sub.string(), pcache.string(), (tmp.path / "ca.pem").string());
-        write_text(cfg_path, raw_cfg);
-        auto exp = publish_provider(raw_cfg, cfg_path.string());
-        check(bool(exp), exp ? "provider initial load succeeds" : exp.error());
-        auto parsed_exp = exp ? config::parse_kdl(exp->expanded_kdl) : std::unexpected(std::string("no expanded kdl"));
-        check(bool(parsed_exp) && parsed_exp->tcp_proxy_outbounds.size() == 1,
-              parsed_exp ? "provider expanded VLESS outbound parsed" : parsed_exp.error());
-        std::filesystem::path prov_sec = parsed_exp && !parsed_exp->tcp_proxy_outbounds.empty()
-            ? std::filesystem::path(endpoint_options::Profile(*parsed_exp->tcp_proxy_outbounds[0].config.plugin).child("authentication").text("uuid-file")) : std::filesystem::path{};
-        auto prov_before = rulefile::read_regular_file(prov_sec.string());
-        check(prov_before && *prov_before == "11111111-1111-1111-1111-111111111111", "provider secret created");
-
-        write_text(sub, bad_reality_uri);
-        auto exp2 = publish_provider(raw_cfg, cfg_path.string());
-        check(!exp2, "broken provider subscription rejected");
-        auto prov_after = rulefile::read_regular_file(prov_sec.string());
-        check(prov_after && *prov_after == "11111111-1111-1111-1111-111111111111",
-              "R3 P1-1: failed provider load must preserve existing provider secret file");
-#endif
     }
 
-#ifndef MCPP_FEATURE_RUNTIME_ONLY
-#include "support/provider_cli_tests.hpp"
-#endif
     auto test_r3_p1_4_forward_referenced_subgroups(TempDir const& tmp) -> void {
         constexpr std::string_view clash_yaml = R"yaml(
 proxies:
@@ -347,57 +301,11 @@ rules:
         check(uri.has_value() && uri->certificate_sha256.size() == 2, "URI comma-separated Base64 pins preserved");
     }
 
-    auto test_unknown_provider_use_rejected() -> void {
-        constexpr std::string_view kTypoKdl =
-            "proxy-providers { file \"work\" { path \"/tmp/work.txt\"; } }\n"
-            "inbounds { inbound \"in\" type=\"socks5\" { listen host=\"127.0.0.1\" port=1080; authentication \"none\"; } }\n"
-            "outbounds { direct \"direct\"; block \"block\"; selector \"auto\" { use \"work\"; use \"bakcup\"; } }\nrouting { final \"auto\"; }\n";
-        auto manifest = config::parse_provider_manifest(kTypoKdl);
-        check(!manifest.has_value() && manifest.error().contains("bakcup"),
-              "parse_provider_manifest rejects typo provider alongside valid use");
-        std::map<std::string, std::vector<std::pair<std::string, std::string>>> pmap;
-        pmap["work"] = {{"edge", "  outbound \"edge\" type=\"socks5\" {\n    server host=\"198.51.100.1\" port=1080\n  }\n"}};
-        constexpr std::string_view local = "outbounds { direct; }";
-        decltype(pmap) injected;
-        for (auto entry : {R"(plugin "edge" { library "/tmp/edge.so"; })",
-                           R"(outbound "edge" type="plugin" { library "/tmp/edge.so"; })"}) {
-            injected["work"] = {{"edge", entry}};
-            auto blocked = provider::expand_providers_in_kdl(local, injected);
-            check(!blocked && blocked.error().contains("plugin"), "provider cannot install native code");
-        }
-        constexpr std::string_view with_library = R"(libraries { - "demo" module="local"; }
-outbounds { direct; demo "native"; })";
-        injected["work"] = {{"edge", R"(demo.other "edge")"}};
-        check(!provider::expand_providers_in_kdl(with_library, injected), "provider cannot select local plugin");
-        auto local_plugin = provider::expand_providers_in_kdl(with_library, pmap);
-        check(local_plugin && local_plugin->contains("native"), "local plugin retained during provider expansion");
-        auto remote = provider::parse_subscription(R"({"outbounds":[{"type":"direct"},{"type":"plugin"}]})",
-                                                   provider::ProviderFormat::singbox_json);
-        check(!remote && remote.error().contains("plugin"), "mixed subscription rejects native plugin");
-        auto lines = provider::parse_subscription("trojan://pw@proxy.example:443\nplugin://native",
-                                                  provider::ProviderFormat::uri_list);
-        check(!lines && lines.error().contains("plugin"), "mixed URI list rejects native plugin");
-        auto expanded = provider::expand_providers_in_kdl(kTypoKdl, pmap);
-        check(!expanded.has_value() && expanded.error().contains("bakcup"),
-              "expand_providers_in_kdl fails closed on unknown provider use");
-        constexpr std::string_view kPluralTypoKdl =
-            "proxy-providers { file \"work\" { path \"/tmp/work.txt\"; } }\n"
-            "inbounds { inbound \"in\" type=\"socks5\" { listen host=\"127.0.0.1\" port=1080; authentication \"none\"; } }\n"
-            "outbounds { direct \"direct\"; block \"block\"; selector \"auto\" { use \"work\" \"bakcup\"; } }\nrouting { final \"auto\"; }\n";
-        check(!config::parse_provider_manifest(kPluralTypoKdl).has_value() &&
-              !provider::expand_providers_in_kdl(kPluralTypoKdl, pmap).has_value(),
-              "plural use containing unknown provider rejected in manifest and expansion");
-    }
 }
 
 int main() {
     TempDir tmp("nexus-w34-prov");
     test_r3_p1_1_failed_import_preserves_existing_secret(tmp);
-#ifndef MCPP_FEATURE_RUNTIME_ONLY
-    test_provider_manifest_fast_path(tmp);
-    test_r3_p1_3_multi_provider_collision(tmp);
-    test_r3_p2_3_use_and_member_order_independence(tmp);
-#endif
     test_r3_p1_4_forward_referenced_subgroups(tmp);
     test_singbox_json_import(tmp);
     test_snell_provider_imports();

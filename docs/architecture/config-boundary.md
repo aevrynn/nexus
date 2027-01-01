@@ -18,7 +18,7 @@ Key architectural invariants:
 - A `node_list` refresh replaces the feed's outbounds and reconciles references. A `full_config` refresh also updates the feed's imported graph or raw KDL. Host settings remain local.
 - Custom profiles under `custom/<id>.kdl` are never mutated on disk to inject `device-fd`, control sockets, or runtime outbound modes.
 - Live `rule` / `global` / `direct` outbound-mode switching uses the Control API (`mode` command) rather than rewriting KDL files.
-- The [provider package](../../src/app/provider/) handles share URIs, `.ovpn` profiles and third-party subscription feeds. It produces native KDL for the [configuration parser](../../src/app/config/). `nxd convert-config` exposes this conversion for scripts.
+- The [provider package](../../src/app/provider/) handles share URIs, `.ovpn` profiles and third-party subscription feeds. It produces native KDL for the [configuration parser](../../src/app/config/).
 
 ## 2. Core CLI Primitives
 
@@ -66,19 +66,14 @@ Merge semantics (strictly AST-level, zero regex rewriting):
 ```sh
 nxd check [--config|-c <file> | --config-dir|-C <dir>] [--host-override <file>] [--print-merged]
 ```
-The runtime merges host overrides, validates native KDL, loads rule files and compiles routes for each applicable inbound. Both `run` and `check` reject provider manifests. Expand `proxy-providers` and group `use` with [`nxd provider sync` or `watch`](../reference/cli.md#4-节点提供源-provider) first. On Linux, `--reload` checks the fingerprint of the published configuration against the input the service reads. Apply any override during publication so that both inputs match.
+The runtime merges host overrides, validates native KDL, loads rule files and compiles routes for each applicable inbound. Supply explicit native outbounds, endpoints and group members. Run the same check against every candidate configuration before asking the service to load it.
 
 - A successful check prints `configuration valid` by default.
 - With `--print-merged`: writes ONLY the validated merged KDL to `stdout` on exit `0` (enabling privileged TUN helpers with pinned runtime directories to stage `00-effective.kdl` without re-prompting for elevation; `desktop/src/tun_helper_kdl_stage.cpp` enforces a strict KDL staging sandbox rejecting privileged blocks at top/nested depth, raw/multi-line strings, line continuations, type annotations, `\r`/`\v`/`\f` newline/nesting bypasses, and secret/filesystem path directives outside pinned `secrets_dir`/`workdir`).
 
-### 2.4 Structured Node Import (`nxd convert-config --emit-nodes-json`)
-```sh
-nxd convert-config --emit-nodes-json \
-  [--from <format>] \
-  [--secrets-dir <dir>] [--include <re>] [--exclude <re>] [--tag-prefix <p>] \
-  [-o <output>] <input|->
-```
-Parses share URIs, base64 lists, or external subscription documents through `provider::parse_subscription` + `provider::apply_filter` + `provider::emit_outbound_kdl`, writes credentials atomically with mode `0600` inside `--secrets-dir` when specified, emits warnings exclusively to `stderr`, and writes strict RFC 8259 JSON to `stdout`:
+### 2.4 Structured Node Import
+
+The client library parses subscription payloads and emits structured nodes or KDL fragments. The desktop uses `provider::visit_converted_nodes`, and Android calls `provider::convert_config_to_nodes_json` through JNI. The result can contain credentials and should be treated as sensitive. Managed credential files are published atomically with mode `0600`.
 
 ```json
 {
@@ -130,33 +125,22 @@ When hiding to tray or backgrounding, clients execute `PRAGMA shrink_memory; PRA
 
 ## 4. Shared workspace compiler (`v2`)
 
-Clients keep portable workspace data and host settings separate. The `workspace.json` and `host.json` names below describe the two JSON inputs. A client can serialize its current state in memory and pass it directly to the compiler. A CLI caller can supply files. The compiler resolves detours and group references, prepares managed secrets, generates routing and DNS policy, and parses the resulting KDL.
+Clients keep portable workspace data and host settings separate. The `workspace.json` and `host.json` names below describe the two JSON inputs. A client can serialize its current state in memory and pass it directly to the compiler. The compiler resolves detours and group references, prepares managed secrets, generates routing and DNS policy, and parses the resulting KDL.
 
 ### 4.1 Client entry points
 
 | Caller | In-process configuration path | Forwarding path |
 | --- | --- | --- |
 | Slint desktop (`nxui`) | [C++ workspace calls](../../desktop/src/gui/workspace_recompose.cpp) to `app-provider` | [Service supervisor](../../desktop/src/core_supervisor.cpp) checks and launches the bundled `nxd` runtime, or [attaches to a local `nxd` service](../../desktop/src/control_config.cpp) without taking ownership of its process. |
-| Android | [WorkspaceNative](../../android/core-bridge/src/main/kotlin/org/nexus/android/bridge/workspace/WorkspaceNative.kt) passes UTF-8 bytes through [JNI](../../mcpp/android-client/jni.cpp) to `libnexus_workspace.so`. | `NexusVpnService` starts `libnxd.so` as a separate executable with 18 APK-bundled `libnxd-*.so` modules. |
+| Android | [WorkspaceNative](../../android/core-bridge/src/main/kotlin/org/nexus/android/bridge/workspace/WorkspaceNative.kt) passes UTF-8 bytes through [JNI](../../mcpp/android-client/jni.cpp) to `libnexus_workspace.so`. | `NexusVpnService` starts `libnxd.so` as a separate executable with APK-bundled `libnxd-*.so` modules. |
 | macOS SwiftUI | [Swift bindings](../../apple/Sources/NexusCoreBridge/EmbeddedCoreCAPIHooks.swift) resolve the workspace C API. The release app bundles `Contents/Frameworks/libnexus_workspace.dylib`. | `Contents/Helpers/nxd` or the installed privileged service handles forwarding. |
-| iOS | The host calls workspace symbols in the embedded framework. | The packet tunnel extension runs the embedded forwarding runtime. |
+| iOS | The app imports native KDL and calls the runtime C API to validate the file. | The packet tunnel extension runs the embedded forwarding runtime. |
 
 Slint and Android also call [app-policy](../../src/app/policy/) to explain a route from a draft or an isolated snapshot. The binding returns the action, selected outbound, DNS decision and zero-based rule index. CLI flags, formatting and assertions stay in [rule_explain.cpp](../../src/app/tools/rule_explain.cpp).
 
 Workspace operations do not start a management command when the native library is missing. In-process KDL validation checks the generated document. The runtime still needs to load referenced resources and prepare the active configuration.
 
-- **Optional CLI for scripts**
-  ```sh
-  nxd workspace compose \
-    --workspace <workspace.json> --host <host.json> --secrets-dir <dir> \
-    [--emit-kdl <out.kdl>] [--json-result]
-  ```
-  With `--json-result`, the command writes UTF-8 JSON to `stdout`. A successful result can look like this.
-  ```json
-  {"ok":true,"active_tag":"proxy","selector_tag":"proxy","selector_members":["HK-Edge","JP-Edge"],"warnings":[],"errors":[],"secret_files":["/path/to/secrets/vless-uuid-....secret"],"kdl":"..."}
-  ```
-  For raw KDL, scripts can use `nxd workspace compose --host-override --raw-kdl <file.kdl> --host <host.json> [--secrets-dir <dir>] [--workspace <workspace.json>] [--untrusted] [--override-dns]`. Clients call the corresponding library function.
-- **[Workspace C API](../../include/nexus/core_c_api.h)** implemented in [workspace_c_api.cpp](../../src/app/client/workspace_c_api.cpp)
+- **[Workspace C API](../../include/nexus/workspace_c_api.h)** implemented in [workspace_c_api.cpp](../../src/app/client/workspace_c_api.cpp)
   ```c
   int nexus_core_compose_workspace(
       const char* workspace_json, const char* host_json,
@@ -195,19 +179,40 @@ Workspace operations do not start a management command when the native library i
 
 ## 6. Cross-Device E2EE Sync & Portable Share
 
-Command names in this section identify the scripting interface. GUI clients use the native calls described above.
-
 ### 6.1 Portable `nexus://share/v1/` Bundle
 - **Format**: `nexus://share/v1/<base64url-unpadded-json>` carrying a strict `schema_version: 2` bundle: `{"schema_version":2,"kind":"bundle","outbounds":[...],"groups":[...],"root_ids":["ob_1"]}`.
-- `nxd workspace export-share` transitively collects selected `outbounds[]` and `groups[]`, remaps IDs to portable identifiers, rewrites non-empty subscription filters to `"self"`, strips `subscription_id`, and rejects `raw_configs` (both direct and transitive).
-- `nxd workspace import-share` enforces `schema_version == 2`, decoded size `<= 256 KiB`, valid UTF-8, zero `raw_configs`, zero DAG/detour cycles, rejects privileged endpoint fields (`ts_state_dir`, `endpoint_system`, `endpoint_interface_name`), allocates fresh collision-free IDs, binds `"self"` to optional `--subscription-id`, and writes `--out-workspace` atomically with mode `0600`.
+- Workspace export transitively collects selected `outbounds[]` and `groups[]`, remaps IDs to portable identifiers, rewrites non-empty subscription filters to `"self"`, strips `subscription_id`, and rejects `raw_configs` (both direct and transitive).
+- Workspace import enforces `schema_version == 2`, decoded size `<= 256 KiB`, valid UTF-8, zero `raw_configs`, zero DAG/detour cycles, rejects privileged endpoint fields (`ts_state_dir`, `endpoint_system`, `endpoint_interface_name`), allocates fresh collision-free IDs, and binds `"self"` to an optional client subscription ID.
 
 ### 6.2 E2EE Sync Envelope (`nexus-sync-v1` / `nexus-workspace-v2.enc`)
 
 All clients use a single encrypted payload. It contains `sync_bundle_version: 1`, a `workspace` with explicit `schema_version: 2`, and a `bundled_secrets` map that may be empty. The writer omits declared protocol defaults. Opening a snapshot restores a compact workspace and verifies that the revision and timestamp match the envelope. Export older unwrapped snapshots with the previous client before upgrading.
 - **Cryptography**: BoringSSL RFC 7914 `EVP_PBE_scrypt` (`N=32768, r=8, p=1`, maxmem `64 MiB`, 32-byte key) + `XChaCha20-Poly1305` (24-byte random nonce), persisted solely under canonical remote blob `nexus-workspace-v2.enc`.
 - **AAD**: `"nexus-sync-v1|" + kdf + "|" + N + "|" + r + "|" + p + "|" + aead + "|" + salt_b64 + "|" + nonce_b64 + "|" + revision + "|" + updated_at_ms`.
-- Sync encodes a Workspace v2 snapshot and managed secrets. Host settings, telemetry and WebDAV credentials remain local. The CLI accepts `--passphrase-file` or `--passphrase-env` and rejects a raw `--passphrase` argument. The Android bridge passes UTF-8 bytes directly to JNI and clears the temporary passphrase array in a `finally` block.
+- Sync encodes a Workspace v2 snapshot and managed secrets. Host settings, telemetry and WebDAV credentials remain local. The Android bridge passes UTF-8 bytes directly to JNI and clears the temporary passphrase array in a `finally` block.
 
-### 6.4 Workspace C API (`include/nexus/core_c_api.h`)
+### 6.4 Workspace C API (`include/nexus/workspace_c_api.h`)
 - `nexus_core_compose_workspace`, `nexus_core_compose_raw_kdl_override`, `nexus_core_workspace_refresh_subscription`, `nexus_core_workspace_export_share`, `nexus_core_workspace_import_share`, `nexus_core_workspace_seal_sync_v2`, and `nexus_core_workspace_open_sync_v2` (bundling/restoring managed secret files referenced by `custom_kdl` when `secrets_dir` is provided) all follow the `-4` buffer-sizing convention (`0` success, `-2` structured error JSON, `-1` null args).
+
+## 7. 客户端配置导入限制
+
+Shadowsocks URI 使用 `ss://<userinfo>@<host>:<port>`。可单独对用户信息进行 URL-safe Base64 编码，服务器和端口保留在 `@` 后。整条订阅仍可使用 Base64 封装，不再解析单条 URI 将用户信息、主机和端口整体编码的旧格式。
+
+gRPC 分享链接可省略 `mode` 或使用 `mode=gun`。服务名区分大小写，最多 255 个 ASCII 字母、数字、点、下划线或连字符。分享链接与 Clash 的 `grpc-opts.grpc-service-name` 也可填写完整的 `/服务名/Tun` 路径，例如 `/edge/Tun` 会导入为 `edge`。Clash 省略服务名时采用 `GunService`。sing-box JSON 的 `transport.service_name` 按字面服务名处理，不能含斜杠。
+
+Clash 的 `ping-interval` 按秒转换为 `idle-timeout-ms`。sing-box 的 `idle_timeout`、`ping_timeout` 和 `permit_without_stream` 会保留。转换器会报告 `mode=multi`、`multiMode=true`、互相冲突的服务名或路径、无法保留的自定义方法，以及 Clash 显式指定的自定义 User-Agent 或非零连接池参数。混合订阅中的其他有效节点仍可导入。分享链接出错时，诊断用行号定位，避免输出链接中的凭据。
+
+**sing-box JSON 迁移**
+
+- Snell 出站需要数字 `version`（4 或 6）和非空的 `psk`。可提供 `userkey` 和布尔值 `reuse`。不要用 `password`、`user` 或 `user_key` 代替。v4 用 `obfs_mode` 选择 `none`、`http` 或 `tls`，后两种可指定 `obfs_host`。v6 用 `mode` 选择 `default`、`unshaped` 或 `unsafe-raw`。转换时拒绝混用两种版本的选项。Clash 和分享链接中的 Snell v5 客户端按 v4 出站处理。
+- Snell 的 `network` 可填字符串或数组。默认允许 TCP 和 UDP，`"tcp"` 会生成 `udp #false`。仅 UDP 的出站无法转换。订阅刷新和工作区编辑会保留用户密钥、连接复用及 UDP 设置。
+- Hysteria 2 支持 Salamander 混淆。转换器会报告无法表示的混淆方式和启用的 Mimic 设置。混合订阅可以跳过这些节点并继续导入其余节点。请核对警告和最终选中的出站。
+- WireGuard 使用顶层 `endpoints`。字符串出站名选择第一个对端。使用 `{"tag":"wg","peer":"east"}` 选取带 `tag` 的额外对端。导入器只为实际引用的额外对端生成目标，拒绝重复标签、旧 `allowed_ips` 和无法拆分的共享监听端口或系统接口。需要保留来源前缀限制时直接使用[原生 WireGuard 配置](../configuration/endpoints.md)。
+- Naive 使用 `quic: true` 开启 HTTP/3。需要设置接收窗口时同时提供 `stream_receive_window` 和 `connection_receive_window`，范围为 64 KiB 到 64 MiB，流窗口不大于连接窗口。可使用整数字节数或带单位的字符串，如 `"128KB"`、`"2MB"`。移除 `network` 和 `quic_session_receive_window`。
+- 省略 `route.final` 或留空时，完整导入和转换采用首个声明的出站。首个出站被过滤或无法转换时会报错。仅包含 `direct` 和 `block` 的配置也可转换。默认出站指向 `block` 时，转换器在路由末尾添加无条件拦截规则。
+- 远程规则集使用 `http_client` 或 `route.default_http_client`。移除 `download_detour`。
+- `dns.final` 对应 Nexus 的 `dns { final "…" }`，决定一般查询的默认服务器。`route.default_domain_resolver` 对应 `dns { default "…" }`，决定拨号时的默认解析器，单独设置的 `domain_resolver` 优先。声明多台 DNS 服务器且代理通过域名直接拨号时，需要指定其中一个拨号解析器。使用域名地址的 DNS 服务器自身也需要指定 `domain_resolver`，防止意外使用本机解析。未命名的 DNS 服务器按原始下标引用，从 `"0"` 开始。解析器名称按原始标签精确匹配，重复或未定义的引用会报错。
+- 导入器校验 `dns.rules` 的字段冲突并提示手动迁移。要按反向域名中的地址匹配，可在 [DNS 规则](../configuration/dns-and-routing.md)中使用 `ip-match-ptr=#true` 和对应的地址条件。
+- 导入 sing-box JSON 时，支持 TCP 分片的出站可将 `tls.fragment` 设为 `"segment"`（TCP 分段）或 `"record"`（TLS 记录分片）。路由规则的 `tls_fragment` 仅支持 `"record"`。两个字段都可省略或设为空字符串来关闭分片。导入器拒绝旧布尔值、`tls.record_fragment`、`tls_record_fragment`、`"disorder"` 和自定义分片回退延迟。Nexus 原生 KDL 的分片配置保持不变。
+
+通过客户端选择 `.ovpn` 文件可生成原生 `openvpn-client` 端点。客户端为内联证书和凭据创建受限文件，并在生成的 KDL 中引用这些文件。

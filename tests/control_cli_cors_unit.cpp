@@ -13,7 +13,6 @@ import cli.dns_message_runtime;
 import cli.dns_transports;
 import cli.proxy_http_control;
 import cli.proxy_listener;
-import cli.proxy_providers;
 import cli.tools_fetch;
 import config;
 import control_api;
@@ -23,7 +22,6 @@ import dns.fakeip;
 import dns.message;
 import logging.cli;
 import platform.unique_fd;
-import provider;
 #include "control_security_tests.hpp"
 
 namespace {
@@ -296,7 +294,7 @@ namespace {
         require(!called); hub.unregister_hooks(&owner);
     }
 
-    auto test_cm1_endpoints_outbounds_health_and_ch2_provider_guard() -> void {
+    auto test_cm1_endpoints_outbounds_health() -> void {
         config::Config cfg{};
         auto& snell = cfg.tcp_proxy_outbounds.emplace_back();
         snell.name = "edge-fast";
@@ -346,13 +344,6 @@ namespace {
         auto r_h_bad = srv.handle_direct_http_for_test("GET /v1/health HTTP/1.1\r\nHost: x\r\n\r\n", snap_fn, cmd_fn);
         require(r_h_bad.starts_with("HTTP/1.1 503 Service Unavailable\r\n") && r_h_bad.contains("\"status\":\"degraded\""));
 
-        // C-H2: remote provider rejects untrusted local file paths!
-        provider::ParsedProxy clean{}; clean.tag = "ok";
-        require(cli::provider_detail::reject_untrusted_local_paths(clean).has_value());
-        provider::ParsedProxy evil_ovpn = clean; evil_ovpn.ovpn_static_key_file = "/etc/shadow";
-        require(!cli::provider_detail::reject_untrusted_local_paths(evil_ovpn).has_value());
-        provider::ParsedProxy evil_ca = clean; evil_ca.ca_file = "/etc/ssl/ca.pem";
-        require(!cli::provider_detail::reject_untrusted_local_paths(evil_ca).has_value());
     }
 }
 
@@ -363,7 +354,7 @@ int main() {
     test_cors_config_and_preflight();
     test_tools_fetch_parser_and_loopback();
     test_live_dns_hub_raii_gate_and_eviction();
-    test_cm1_endpoints_outbounds_health_and_ch2_provider_guard();
+    test_cm1_endpoints_outbounds_health();
     control_r2_b2_detail::run_control_r2_b2_tests();
     std::cout << "control_cli_cors_unit: all tests passed\n";
     return 0;

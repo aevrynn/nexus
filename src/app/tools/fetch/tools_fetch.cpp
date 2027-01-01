@@ -6,7 +6,6 @@ import capy;
 import corosio;
 import cli.dns_transports;
 import cli.outbounds;
-import cli.proxy_providers;
 import cli.route_files;
 import cli.rule_fetch_response;
 import cli.tools_fetch_h2;
@@ -226,12 +225,8 @@ namespace cli::fetch {
             if (!opts.config_path.empty()) {
                 auto raw = cli::read_config_source(opts.config_path, false, {});
                 if (!raw) return std::unexpected("config read: " + raw.error());
-                auto expanded = cli::ProxyProviderManager::prepare_readonly(*raw, opts.config_path);
-                if (!expanded) return std::unexpected("provider expand: " + expanded.error());
-                auto parsed = config::parse_kdl(expanded->expanded_kdl);
+                auto parsed = config::parse_kdl(*raw);
                 if (!parsed) return std::unexpected("config parse: " + parsed.error());
-                if (auto ok = expanded->persist_secrets(); !ok) return std::unexpected(std::move(ok.error()));
-                expanded->published();
                 cfg = std::move(*parsed);
             } else {
                 cfg.direct_outbound_name = "direct";

@@ -47,67 +47,6 @@ outbound "block" type="block"
 )");
     }
 
-    auto provider_leaf_parsing() -> bool {
-        auto manifest = config::parse_provider_manifest(R"(
-            proxy-providers { file "feed" { path "/tmp/provider.txt"; }; }
-            outbounds {
-                direct "net"
-                socks5 "hop" { server "127.0.0.1:1089"; }
-                selector "static" { member "hop"; }
-                selector "remote" { use "feed"; }
-                outbound "future" type="unknown"
-                http-connect "offset" { server "127.0.0.1:1090"; }
-                socks5 "last" { server "127.0.0.1:1091"; }
-            }
-        )");
-        if (!manifest || manifest->providers.size() != 1 || manifest->providers.front().name != "feed") return false;
-        auto const& cfg = manifest->config;
-        if (cfg.direct_outbound_name != "net" || cfg.selectors.size() != 1 ||
-            config::configured_outbound_index(cfg, "static") != 2 ||
-            cfg.tcp_proxy_outbounds.size() != 3 || cfg.tcp_proxy_outbounds[1].name != "offset" ||
-            cfg.tcp_proxy_outbounds.back().config.port != 1091) return false;
-        auto malformed = config::parse_provider_manifest(R"(
-            proxy-providers { file "feed" { path "/tmp/provider.txt"; }; }
-            outbounds {
-                direct
-                socks5 "first" { server "127.0.0.1:1089"; }
-                socks5 "hop" { server host="127.0.0.1" port=0; }
-            }
-        )");
-        return !malformed && !parse("outbound \"exit\" type=\"unknown\"\n");
-    }
-
-    auto provider_client_binding() -> bool {
-        auto raw = [](std::string_view client) {
-            return std::format(R"(
-                dns {{ servers {{ local "sys"; }}; default "sys"; final "sys"; }}
-                http-clients {{
-                    default "{}"
-                    bootstrap {{ outbound "static"; ca-file "/tmp/ca.pem"; }}
-                    deferred {{ outbound "remote"; ca-file "/tmp/ca.pem"; }}
-                    balanced {{ outbound "auto"; ca-file "/tmp/ca.pem"; }}
-                }}
-                proxy-providers {{ http "feed" {{ url "https://example.com/feed"; }} }}
-                outbounds {{
-                    direct
-                    selector "static" {{ member "direct"; }}
-                    selector "remote" {{ use "feed"; }}
-                    load-balance "auto" {{ member "direct"; }}
-                }}
-            )", client);
-        };
-        auto manifest = config::parse_provider_manifest(raw("bootstrap"));
-        if (!manifest || manifest->providers.size() != 1 || manifest->providers.front().http_client != "bootstrap")
-            return false;
-        auto const& clients = manifest->config.http_clients;
-        if (clients.size() != 3 || clients[0].resolver != "sys" || clients[0].outbound_index != 0 ||
-            clients[1].outbound_index != 1 || clients[2].outbound_index != 1) return false;
-        for (auto client : {"deferred", "balanced", "unknown"}) {
-            if (config::parse_provider_manifest(raw(client))) return false;
-        }
-        return true;
-    }
-
     auto provider_boundary() -> bool {
         constexpr std::string_view providers = R"(
             proxy-providers {
@@ -115,42 +54,23 @@ outbound "block" type="block"
                 file "last" { path "/tmp/last.txt"; }
             }
         )";
-        auto absent = config::parse_provider_manifest("// proxy-providers { use }\noutbounds { direct; }\n");
-        if (!absent || absent->has_provider_block || !absent->providers.empty()) return false;
         for (std::string_view node : {providers, std::string_view{"proxy-providers {}\n"},
                 std::string_view{R"("\u{70}roxy-providers" {}
 )"}}) {
             auto result = parse(ss("exit"), node);
-            if (result || !result.error().contains("provider sync")) return false;
-            auto manifest = config::parse_provider_manifest(node);
-            if (!manifest || !manifest->has_provider_block || manifest->providers.size() != (node==providers ? 2u : 0u))
-                return false;
+            if (result || !result.error().contains("is unsupported")) return false;
             auto reload = config::reload_identities(node);
-            if (reload || !reload.error().contains("provider sync")) return false;
+            if (reload || !reload.error().contains("is unsupported")) return false;
         }
         for (auto group : {"selector", "fallback", "url-test", "load-balance"}) {
-            auto raw = std::format(R"(outbounds {{ {} "exit" {{ use "first" "last"; }} }}
-{})", group, providers);
-            auto manifest = config::parse_provider_manifest(raw);
-            if (!manifest || manifest->providers.size() != 2 || !manifest->config.selectors.empty()) return false;
             auto result = parse(std::format("{} \"exit\" {{ member \"direct\"; use \"first\"; }}\n", group));
-            if (result || !result.error().contains("provider sync")) return false;
+            if (result || !result.error().contains("is unsupported")) return false;
         }
         auto escaped = parse(R"(outbound "exit" type="selector" { member "direct"; "\u{75}se" "first"; }
 )");
-        if (escaped || !escaped.error().contains("provider sync")) return false;
+        if (escaped || !escaped.error().contains("is unsupported")) return false;
         auto reload = config::reload_identities("outbounds { selector \"exit\" { use \"first\"; } }\n");
-        if (reload || !reload.error().contains("provider sync")) return false;
-        for (auto uses : {"use \"first\" \"first\"", "use \"first\"; use \"first\"", "use \"unknown\"",
-                          "use", "use 1", "use \"first\" invalid=#true"}) {
-            auto raw = std::format("{}\noutbounds {{ selector \"exit\" {{ {}; }} }}\n", providers, uses);
-            if (config::parse_provider_manifest(raw)) return false;
-        }
-        if (config::parse_provider_manifest(R"(outbounds { selector "exit" { use "first"; } })") ||
-            config::parse_provider_manifest(R"(outbounds { selector { use "first"; } })") ||
-            config::parse_provider_manifest(R"(proxy-providers { file "a" { path "/tmp/a"; include "["; } })") ||
-            config::parse_provider_manifest(R"(proxy-providers { http "a" { url "https://example.com"; } })"))
-            return false;
+        if (reload || !reload.error().contains("is unsupported")) return false;
         auto expanded = parse(R"(selector "exit" display-name="use proxy-providers" {
             member "direct"
             members "block"
@@ -329,9 +249,7 @@ int main() {
     if (!parameterized()) { std::cerr << "endpoint reference mismatch\n"; return 28; }
     if (!index_order_and_udp()) { std::cerr << "physical index or UDP role mismatch\n"; return 23; }
     if (!namespace_collisions()) { std::cerr << "incorrect outbound name validation\n"; return 24; }
-    if (!provider_leaf_parsing()) { std::cerr << "provider leaf parsing mismatch\n"; return 25; }
     if (!provider_boundary()) { std::cerr << "provider expansion boundary mismatch\n"; return 26; }
-    if (!provider_client_binding()) { std::cerr << "provider HTTP client binding mismatch\n"; return 27; }
     auto middle=R"(outbound "middle" type="vless" {
 server host="middle.test" port=443
 detour "front"

@@ -76,15 +76,16 @@ verify_dylib() {
         _nexus_core_run_args \
         _nexus_core_run_args_with_ready \
         _nexus_core_request_network_change \
-        _nexus_core_compose_workspace \
-        _nexus_core_workspace_seal_sync_v2 \
-        _nexus_core_workspace_open_sync_v2 \
         _nexus_core_tun_bridge_enable; do
         if ! grep -Eq "(^| )$sym\$" <<<"$exports"; then
             echo "error: $dylib is missing exported symbol $sym" >&2
             exit 1
         fi
     done
+    if grep -Eq ' _nexus_core_(workspace_|compose_|convert_config$|check_config_text$)' <<<"$exports"; then
+        echo "error: $dylib exports client workspace operations" >&2
+        exit 1
+    fi
     deps="$(otool -L "$dylib" | tail -n +2 | awk '{print $1}')"
     bad_dep="$(grep -Ev '^(/System/Library/|/usr/lib/)' <<<"$deps" || true)"
     if [ -n "$bad_dep" ]; then

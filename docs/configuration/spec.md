@@ -1,12 +1,12 @@
 # Nexus 独立内核 KDL 2.0 主配置权威规范
 
-Nexus 主配置使用 KDL 2.0。`nxd check`、`nxd run` 和重载只接受原生配置。包含 [`proxy-providers` 或策略组 `use`](outbounds.md#52-proxy-providers-节点提供源) 的文件属于管理清单，先用 [`nxd provider sync` 或 `watch`](../reference/cli.md#4-节点提供源-provider) 生成原生配置。
+Nexus 主配置使用 KDL 2.0。`nxd check`、`nxd run` 和重载只接受原生配置。策略组引用已声明的出站或端点。
 
 | 配置手册 | 覆盖范围 |
 | --- | --- |
 | **[主配置总纲（本文档）](spec.md)** | KDL 2.0 语法基线、原始类型校验、多文件合并、容量策略、顶层全部节点、9 条自动脱糖规则、跨块 DAG 约束、热重载/重启边界矩阵与完整示例 |
 | **[`inbounds` 18 类入站与 TUN 参考](inbounds.md)** | 共享 `ListenOptions`、`user-limits`、服务端 `tls` / REALITY、17 类代理/透明入站与用户态 `tun`（35+ 字段）逐字段详表与示例 |
-| **[`outbounds`、传输层、策略组与 `proxy-providers` 参考](outbounds.md)** | 共享 `DialOptions`、客户端 `tls`/uTLS/ECH/REALITY/VLESS 加密、`websocket`/`httpupgrade`/`grpc`/`xhttp`/`multiplex`/`finalmask`、15 类叶出站、4 类策略组与节点提供源 |
+| **[`outbounds`、传输层、策略组参考](outbounds.md)** | 共享 `DialOptions`、客户端 `tls`/uTLS/ECH/REALITY/VLESS 加密、`websocket`/`httpupgrade`/`grpc`/`xhttp`/`multiplex`/`finalmask`、15 类叶出站、4 类策略组 |
 | **[`dns`、`fake-ip` 与 `routing` 参考](dns-and-routing.md)** | 13 类 DNS 服务器、FakeIP、乐观缓存、DNS 规则/响应匹配/预定义记录、路由嗅探默认项、`sub-rule`、7 种路由动作与全部谓词 |
 | **[顶层 `endpoints` 与 `certificate-providers` 参考](endpoints.md)** | 7 类 L3 端点（`wireguard`/`tailscale`/`openvpn-client`/`openvpn-server`/`openconnect`/`masque-client`/`masque-server`）、系统态 TUN 与 VPN DNS |
 | **[`services`、`http-clients`、`log`、`state` 与 `control` 参考](services.md)** | 宿主服务、Tor 和 DERP 插件、[SSMAPI 插件挂载](services.md#12-listener-users-与-ssmapi)及日志/状态/控制面/HTTP 客户端/证书/NTP 全字段详表 |

@@ -63,7 +63,7 @@ namespace config {
     auto parse_certificate_block(kdl::Node const&) -> std::expected<CertificateConfig, std::string>;
     auto parse_ntp_block(kdl::Node const&) -> std::expected<NtpConfig, std::string>;
     auto apply_certificate_defaults(Config&) -> std::expected<void, std::string>;
-    auto normalize_groups(g::KdlDocument&, bool, FlatNameMap<std::string>*) -> std::expected<void, std::string>;
+    auto normalize_groups(g::KdlDocument&, FlatNameMap<std::string>*) -> std::expected<void, std::string>;
     auto parse_outbound_selector(g::KdlNode const&, std::string_view, std::string_view) -> std::expected<OutboundSelector, std::string>;
     auto is_process_option(std::string_view) noexcept -> bool;
     auto parse_process_option(kdl::Node const&, Config&) -> std::expected<void, std::string>;
@@ -91,7 +91,7 @@ namespace config {
         // declarations. Record their origin before that information is lost.
         result.declares_libraries = std::ranges::contains(*document, "libraries", &Node::name);
         result.host_parallelism = detect_host_parallelism();
-        if (auto norm=normalize_groups(*document,false,&result.outbound_display_names); !norm) return norm;
+        if (auto norm=normalize_groups(*document,&result.outbound_display_names); !norm) return norm;
         if (identities) {
             auto ids = normalized_reload_identities(*document);
             if (!ids) return std::unexpected(std::move(ids.error()));

@@ -1,6 +1,5 @@
 import std;
 import cli.commands;
-import cli.proxy_providers;
 import policy.explain;
 import rulefile;
 
@@ -41,9 +40,7 @@ auto nexus_rule_explain(int argc,char** argv) -> int {
 
     auto data=::rulefile::read_regular_file(argv[1]);
     if (!data) return fail(data.error());
-    auto expanded=cli::ProxyProviderManager::prepare_readonly(*data,argv[1],true);
-    if (!expanded) return fail(expanded.error());
-    auto result = diagnostics::explain(expanded->expanded_kdl, argv[1], argv[2], std::move(*query),
+    auto result = diagnostics::explain(*data, argv[1], argv[2], std::move(*query),
         oneline ? nullptr : &std::cout);
     if (!result) return fail(result.error());
     auto const& out = *result;

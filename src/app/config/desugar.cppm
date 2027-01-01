@@ -45,7 +45,7 @@ export namespace config::desugar_detail {
         return {};
     }
 
-    [[gnu::cold]] inline auto desugar_group_members(Node& outbound, bool provider_manifest) -> std::expected<void, std::string> {
+    [[gnu::cold]] inline auto desugar_group_members(Node& outbound) -> std::expected<void, std::string> {
         auto type = text_property(outbound, "type");
         if (!type || (*type != "selector" && *type != "fallback" &&
                       *type != "url-test" && *type != "load-balance"))
@@ -53,8 +53,8 @@ export namespace config::desugar_detail {
         std::vector<Node> expanded;
         for (auto it = outbound.children.begin(); it != outbound.children.end(); ++it) {
             auto& child = *it;
-            if (child.name == "use" && !provider_manifest)
-                return error("outbound group use requires expansion before loading. Run nxd provider sync first");
+            if (child.name == "use")
+                return error("outbound group use is unsupported. Supply native group members");
             if (child.name == "members") {
                 if (child.tag || !child.properties.empty() || !child.children.empty() ||
                     child.arguments.empty())

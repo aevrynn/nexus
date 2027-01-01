@@ -1,4 +1,5 @@
 #include "../include/nexus/core_c_api.h"
+#include "../include/nexus/workspace_c_api.h"
 #include "../include/nexus/protocol_plugin.h"
 
 #include <cerrno>

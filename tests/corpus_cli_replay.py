@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Fast end-to-end adversarial corpus replay against the `nxd` commands.
 
-Feeds malformed/hostile KDL 2.0 configs, external subscriptions (URI/Base64/Clash/sing-box/OVPN),
-and rule-set inputs into `nxd check`, `nxd convert-config`, and `nxd rule convert`, verifying
+Feeds malformed KDL 2.0 and rule-set inputs into `nxd check` and `nxd rule convert`, verifying
 zero crashes (no negative signal exit codes), zero hangs, and strict rejection of invalid inputs.
 """
 import subprocess
@@ -73,25 +72,7 @@ def main() -> int:
             if r.returncode == 0:
                 raise AssertionError(f"malformed KDL #{idx} unexpectedly accepted")
 
-        # 3. Malformed external subscriptions across URI / Clash / sing-box / OVPN.
-        bad_subs: list[tuple[str, bytes]] = [
-            ("uri", b"vless://not-a-uuid@[::1:443?pbk=$$$\n"),
-            ("base64", b"!!!invalid-base64!!!\x00\xff"),
-            ("clash", b"proxies:\n  - {name: [unclosed\n"),
-            ("sing-box", b'{"outbounds":[{"type":"vless","server":12345}]}'),
-            ("sip008", b'{"version":1,"servers":[{"server_port":"nan"}]}'),
-            ("ovpn", b"client\ndev tun\nproto udp\nremote 198.51.100.1 1194\nca /etc/passwd\n"),
-            ("ovpn", b"client\n<ca>\nUNTERMINATED_BLOCK"),
-        ]
-        for idx, (fmt, payload) in enumerate(bad_subs):
-            src = root / f"sub_{idx}.txt"
-            out = root / f"sub_{idx}.kdl"
-            src.write_bytes(payload)
-            r = run_cli(tools, ["convert-config", "--from", fmt, str(src), "-o", str(out)])
-            if r.returncode == 0:
-                raise AssertionError(f"malformed {fmt} subscription #{idx} unexpectedly succeeded")
-
-        # 4. Malformed binary/text rule-sets (SRS / BEVE / JSON / KDL) must fail closed.
+        # 3. Malformed binary/text rule-sets (SRS / BEVE / JSON / KDL) must fail closed.
         bad_rules: list[tuple[str, bytes]] = [
             ("srs", b"SRS\x99\xff\xff\xff\xff\x00"),
             ("beve", b"\xff\xfe\xfd\xfc\x00\x01"),
@@ -106,7 +87,7 @@ def main() -> int:
             if r.returncode == 0:
                 raise AssertionError(f"malformed {fmt} ruleset #{idx} unexpectedly converted")
 
-    print(f"PASS: corpus_cli_replay ({len(bad_kdls)} KDL + {len(bad_subs)} provider + {len(bad_rules)} ruleset adversarial cases)")
+    print(f"PASS: corpus_cli_replay ({len(bad_kdls)} KDL + {len(bad_rules)} ruleset adversarial cases)")
     return 0
 
 

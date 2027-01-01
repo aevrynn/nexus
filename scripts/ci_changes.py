@@ -20,7 +20,6 @@ WINDOWS_GUI_INPUTS = (
 LIVE_TESTS = {
     "tests/tun_inbound_e2e.py", "tests/tun_dns_support.py", "tests/tun_resolved_support.py", "tests/tun_udp_policy_support.py",
     "tests/e2e_harness.py", "tests/quic_loopback.py", "tests/dns_detour_support.py", "tests/relay_http_pool_e2e.py",
-    "tests/workspace_compose_cli_e2e.py", "tests/workspace_share_sync_cli_e2e.py",
     "tests/reverse_dns_ruleset_cache_e2e.py", "tests/protocols_e2e.py", "tests/tcp_tls_ech_e2e.py",
     "tests/naive_h2_h3_connect_udp_e2e.py", "tests/log_ring_drain_tls_fragment_e2e.py",
     "scripts/install-interop-peers.sh", "tests/interop_singbox_xray.py", "tests/interop_xray.py",
@@ -28,13 +27,11 @@ LIVE_TESTS = {
     "tests/interop_ss2022_udp.py", "tests/mux_e2e.py", "tests/wireguard_multi_peer_e2e.py", "tests/bench_wireguard.py",
 }
 
-# Include the plugins and import paths exercised by linux-live, including
-# Snell profiles converted by nxd. Match complete names so STUN does not select TUN.
+# Match plugins exercised by linux-live. Complete names keep STUN distinct from TUN.
 LIVE_IMPLEMENTATION = re.compile(
     r"plugins/(?:vpn/(?:masque|openconnect|openvpn|wireguard)"
     r"|proxy/(?:anytls|hysteria2|naive|shadowsocks|shadowtls|snell|trojan|tuic|vless)|transport/[^/]+)/"
     r"|src/(?:net/(?:tun|tcp|packet|udp|udp-runtime)/"
-    r"|app/provider/(?:singbox_json|singbox_validate|kdl_emit)\.cpp$"
     r"|relay/l3/l3_(?:mux|tunnel)\.cppm?$"
     r"|relay/(?:transport/grpc_pool|xhttp/xhttp_http2_pool|mux/mux_outbound_pool|plugin/plugin_\w+"
     r"|quic/quic_application\w*|listener/stream_admission\w*)\.cppm?$"
@@ -97,7 +94,7 @@ def select(paths):
             "scripts/build-linux-glibc.sh", "scripts/remove-build-rpath.cmake",
             "tests/control_lifecycle_e2e.py", "tests/control_ws_probe_e2e.py", "tests/control_ws.py", "tests/control_h2_probe.py",
             "tests/corpus_cli_replay.py", "tests/quic_active_migration.py", "tests/runtime_entry.py",
-            "tests/config_boundary_cli_e2e.py", "tests/provider_watch_cli.py",
+            "tests/config_boundary_cli_e2e.py",
             "tests/standalone_tools.py", "tests/udp_protect_e2e.py", "tests/vless_pq_finalmask_e2e.py",
             "tests/bench_xudp.py", "tests/xudp_handover.py", "tests/bench_protocols.py", "tests/bench_protocols_test.py", "tests/release_benchmarks.py",
             "tests/protocol_plugin_e2e.py", "tests/linux_protocol_modules.py", "tests/linux_module_loader.py", "tests/linux_leaf_modules.py",

@@ -29,47 +29,19 @@ struct CanceledFetch {
         return cli::ManagedRulesetFetchResult{"canceled.test\n", {"etag", {}}, false};
     }
 
-    static auto provider(config::Config const&, config::ProxyProviderConfig const& spec,
-        std::string_view, bool, std::stop_token stop, void*) -> std::expected<cli::ManagedProviderFetchResult, std::string> {
-        cancel(stop);
-        return cli::ManagedProviderFetchResult{.body = "socks5://127.0.0.1:1081#" + spec.name + "\n"};
-    }
 };
 
 auto test_config_fetch_stop(TempDir const& tmp) -> void {
     using namespace cli::run_detail;
     cli::register_managed_ruleset_fetcher(&CanceledFetch::rules);
-    cli::register_managed_provider_fetcher(&CanceledFetch::provider);
     struct Reset {
         ~Reset() {
             cli::register_managed_ruleset_fetcher(nullptr);
-            cli::register_managed_provider_fetcher(nullptr);
             cli::reset_proxy_signals();
         }
     } reset;
 
     auto path = (tmp.path / "stop.kdl").string();
-    constexpr std::string_view manifest = R"kdl(
-dns { servers { udp "sys" host="127.0.0.1" port=53; }; final "sys"; }
-http-clients { hc { outbound "direct"; domain-resolver "sys"; ca-file "/tmp/ca.pem"; }; }
-proxy-providers {
-    http "a" { url "https://mock.test/a"; http-client "hc"; format "uri"; }
-    http "b" { url "https://mock.test/b"; http-client "hc"; format "uri"; }
-}
-inbounds { socks5 "in" { listen "127.0.0.1:1080"; authentication "none"; }; }
-outbounds { direct; selector "g" { use "a"; use "b"; }; }
-routing { final "g"; })kdl";
-    cli::reset_proxy_signals();
-    {
-        ProxyRunStop run;
-        auto stop = run.fetch_stop(false);
-        auto staged = cli::ProxyProviderManager::prepare_readonly(manifest, path, true, stop);
-        check(!staged && staged.error().contains("canceled") &&
-            CanceledFetch::calls == 1 && CanceledFetch::canceled == 1,
-            "stop cancels the first provider and skips later downloads");
-        check(!cli::ProxyProviderManager::prepare_readonly(manifest, path, true, stop) && CanceledFetch::calls == 1,
-            "pre-canceled provider startup never issues a request");
-    }
     config::Config cfg;
     for (auto name : {"first", "second"})
         cfg.route_sets.push_back({name, {.format = config::RuleFormat::domain_list,
@@ -81,8 +53,8 @@ routing { final "g"; })kdl";
         route_config::RuleFileInput input(path);
         auto initial = manager.fetch_initial(cfg, input, run.fetch_stop(false));
         check(!initial && initial.error().contains("canceled") && !manager.has_remote() &&
-            CanceledFetch::calls == 2 && CanceledFetch::canceled == 2,
-            "a second embedded run has a fresh stop source and skips the second rule-set on stop");
+            CanceledFetch::calls == 1 && CanceledFetch::canceled == 1,
+            "stop cancels the first rule-set fetch and skips the second");
     }
     {
         cli::reset_proxy_signals();
@@ -93,7 +65,7 @@ routing { final "g"; })kdl";
         route_config::RuleFileInput input(path);
         auto candidate = manager.prepare_reload(cfg, input, run.fetch_stop(CanceledFetch::from_signal));
         check(!candidate && candidate.error().contains("canceled") && !manager.has_remote() &&
-            CanceledFetch::calls == 3 && CanceledFetch::canceled == 3,
+            CanceledFetch::calls == 2 && CanceledFetch::canceled == 2,
             "stop also interrupts a foreground rule-set refresh");
     }
     cli::reset_proxy_signals();
@@ -137,7 +109,7 @@ routing {
         for (int i = 0; i < 2; ++i) {
             auto status = nexus_core_run_args_with_ready(3, argv, mark_ready, &ready);
             check(status == 0 && !ready && !nexus_core_is_running() &&
-                CanceledFetch::calls == 4 + i && CanceledFetch::canceled == 4 + i,
+                CanceledFetch::calls == 3 + i && CanceledFetch::canceled == 3 + i,
                 "embedded cancellation suppresses readiness and releases the lifecycle for another run");
         }
     }

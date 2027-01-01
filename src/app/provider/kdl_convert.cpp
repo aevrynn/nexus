@@ -1,4 +1,4 @@
-// Standalone convert-config KDL assembly (DNS, http-clients, outbounds, endpoints, groups, routing).
+// Native configuration assembly (DNS, http-clients, outbounds, endpoints, groups, routing).
 module provider;
 import std;
 import provider.kdl_escape;

@@ -35,7 +35,7 @@ Linux 发布包动态链接 glibc 2.39 或更高版本，使用系统分配器�
 
 [插件 SDK](tools/plugin-sdk/README.md) 提供公共 ABI 头文件、C++26 模块源码、安装工具和离线 KDL 表单。Linux、Windows 和 macOS 允许在本地原生配置中声明可信的[外部协议插件](docs/reference/protocol-plugins.md)。Android 和 iOS 仅使用应用签名包内提供的协议。
 
-含 `proxy-providers` 或策略组 `use` 的清单先用 `nxd provider sync -c manifest.kdl -o config.kdl` 生成原生配置，再交给 `nxd check` 和 `nxd run`。
+把第三方配置导入客户端，或直接编写原生 KDL 后运行 `nxd check` 和 `nxd run`。
 
 ## 选择客户端
 

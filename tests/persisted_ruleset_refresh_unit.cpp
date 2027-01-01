@@ -13,9 +13,7 @@ import capy;
 import corosio;
 import config;
 import cli.proxy_dns_reload;
-import cli.proxy_providers;
 import cli.route_files;
-import provider;
 import rules;
 import rules.rule_input;
 import state;
@@ -28,7 +26,6 @@ import tls.profiles;
 import tls.server_handshake_io;
 
 namespace {
-#include "support/provider_publish.hpp"
     int g_failures = 0;
     auto check(bool ok, std::string_view msg) -> void { if (!ok) { ++g_failures; std::cerr << "FAIL: " << msg << '\n'; } }
     struct TempDir {
@@ -86,18 +83,14 @@ namespace {
     constexpr std::string_view kRsBodyA = "rule type=\"domain\" value=\"a.refresh.test\"\n";
     constexpr std::string_view kRsBodyB = "rule type=\"domain\" value=\"b.refresh.test\"\n";
     constexpr std::string_view kRsDomainList = "list.refresh.test\n";
-    constexpr std::string_view kSubBodyA = "trojan://pw-a@198.51.100.1:443?sni=a.test#node-a\n";
-    constexpr std::string_view kSubBodyB = "trojan://pw-b@198.51.100.2:443?sni=b.test#node-b\n";
-    constexpr std::string_view kSipBody = R"({"version":1,"servers":[{"remarks":"sip-node","server":"198.51.100.8","server_port":8388,"password":"AAAAAAAAAAAAAAAAAAAAAA==","method":"2022-blake3-aes-128-gcm"}]})";
 
     struct RefreshHttpsServer {
         ::corosio::io_context ctx;
         ::corosio::tcp_acceptor acc{ctx};
         std::uint16_t port = 0;
         std::optional<tls::ServerCredential> cred;
-        std::atomic<bool> stopping{false}, sub_a_corrupt{false}, sub_b_no_etag{false};
+        std::atomic<bool> stopping{false};
         std::atomic<int> rs_a_hits{0}, rs_a_304{0}, rs_b_hits{0}, rs_fmt_hits{0};
-        std::atomic<int> sub_a_hits{0}, sub_a_304{0}, sub_b_hits{0}, sip_hits{0};
         std::mutex mu;
         std::string rs_fmt_body{kRsDomainList};
         std::jthread worker;
@@ -145,13 +138,7 @@ namespace {
                     std::string body;
                     { std::lock_guard lk(mu); body = rs_fmt_body; }
                     resp = ok_resp("\"rs-fmt\"", body);
-                } else if (req.starts_with("GET /sub-a ")) {
-                    sub_a_hits.fetch_add(1, std::memory_order_relaxed);
-                    if (sub_a_corrupt.load(std::memory_order_relaxed)) resp = ok_resp("\"bad-200\"", "<html>captive</html>");
-                    else if (lreq.contains("if-none-match: \"sub-a\"")) {
-                        sub_a_304.fetch_add(1, std::memory_order_relaxed);
-                        resp = "HTTP/1.1 304 Not Modified\r\nETag: \"sub-a\"\r\nConnection: close\r\n\r\n";
-                    } else resp = ok_resp("\"sub-a\"", kSubBodyA);
+                } else resp = ok_resp("\"sub-a\"", kSubBodyA);
                 } else if (req.starts_with("GET /sub-b ")) {
                     sub_b_hits.fetch_add(1, std::memory_order_relaxed);
                     resp = ok_resp(sub_b_no_etag.load(std::memory_order_relaxed) ? "" : "\"sub-b\"", kSubBodyB);
@@ -360,117 +347,6 @@ namespace {
         check(hot_reload(m_fmt, k_fmt2) && srv.rs_fmt_hits.load() == 3, "RS format change on hot reload triggers refetch");
     }
 
-    auto test_http_provider_persisted_refresh(TempDir const& tmp, RefreshHttpsServer& srv,
-        std::filesystem::path const& cert) -> void {
-        auto cache_dir = tmp.path / "prov-cache";
-        auto cfg_path = (tmp.path / "prov.kdl").string();
-        auto make_kdl = [&](std::string_view path, std::string_view fmt, std::uint32_t interval_ms,
-            std::string_view hc, std::string_view c1_tag) {
-            return std::format(
-                "certificate {{ ca-file \"{}\" }}\nstate {{ cache-directory \"{}\" }}\n"
-                "dns {{ servers {{ local \"sys\" }}; final \"sys\"; }}\n"
-                "http-clients {{\n"
-                "  c1 {{ outbound \"direct\"; domain-resolver \"sys\"; ca-file \"{}\"; protocol \"http/1.1\"; timeout-ms 5000; header \"x-client-tag\" \"{}\"; }}\n"
-                "  c2 {{ outbound \"direct\"; domain-resolver \"sys\"; ca-file \"{}\"; protocol \"http/1.1\"; timeout-ms 5000; header \"x-client-tag\" \"c2\"; }}\n"
-                "}}\n"
-                "proxy-providers {{ http \"p\" {{ url \"https://127.0.0.1:{}{}\"; http-client \"{}\"; format \"{}\"; update-interval-ms {}; cache-dir \"{}\"; }} }}\n"
-                "inbounds {{ inbound \"s\" type=\"socks5\" {{ listen \"127.0.0.1:1080\"; authentication \"none\"; }} }}\n"
-                "outbounds {{ direct; selector \"auto\" {{ use \"p\"; }}; }}\nrouting {{ final \"auto\"; }}\n",
-                cert.string(), cache_dir.string(), cert.string(), c1_tag, cert.string(), srv.port, path, hc, fmt, interval_ms, cache_dir.string());
-        };
-        std::string const url_a = std::format("https://127.0.0.1:{}/sub-a", srv.port);
-        auto k1 = make_kdl("/sub-a", "uri", 3'600'000, "c1", "v1");
-
-        auto start_watch = [&](std::string_view input) {
-            auto staged = publish_provider(input, cfg_path);
-            if (!staged) check(false, staged.error());
-            return staged;
-        };
-        auto initial = publish_provider(k1, cfg_path);
-        check(initial && initial->expanded_kdl.contains("198.51.100.1") && srv.sub_a_hits.load() == 1, "Provider initial fetch");
-        auto meta_path = cli::provider_cache_meta_path(cache_dir, "p", url_a);
-        struct stat mst{};
-        check(::stat(meta_path.c_str(), &mst) == 0 && (mst.st_mode & 0777) == 0600, "Provider .meta mode is 0600");
-
-        auto watch = start_watch(k1);
-        if (!watch) return;
-        check(watch->expanded_kdl.contains("198.51.100.1") && srv.sub_a_hits.load() == 1,
-            "Provider watch starts from a fresh disk cache");
-        auto due = watch->next_refresh();
-        auto remaining = remaining_ms(due);
-        check(remaining > 0 && remaining <= 3'600'000, "Provider watch observes the persisted cooldown");
-        std::vector<std::string> errors;
-        check(!watch->refresh_due(due - std::chrono::milliseconds(1), {}, nullptr, errors) &&
-            errors.empty() && srv.sub_a_hits.load() == 1, "Provider watch skips early requests");
-        check(!watch->refresh_due(due, {}, nullptr, errors) && errors.empty() &&
-            srv.sub_a_hits.load() == 2 && srv.sub_a_304.load() == 1, "A due 304 leaves the published KDL intact");
-
-        auto cached = cli::read_provider_cache(cache_dir, "p", url_a);
-        check(cached && !cached->http_client_sig.empty(), "Provider cache meta populated");
-        if (!cached) return;
-        auto now_u = cli::current_unix_seconds();
-        auto rewrite_meta = [&](std::uint64_t ts) {
-            cached->fetched_at = ts;
-            check(cli::write_provider_cache(cache_dir, "p", url_a, *cached).has_value(), "rewrite provider cache meta");
-        };
-        rewrite_meta(now_u - 30);
-        auto partial = start_watch(make_kdl("/sub-a", "uri", 120'000, "c1", "v1"));
-        auto longer = start_watch(make_kdl("/sub-a", "uri", 240'000, "c1", "v1"));
-        if (!partial || !longer) return;
-        auto rp = remaining_ms(partial->next_refresh());
-        check(rp > 0 && rp <= 91'000 && srv.sub_a_hits.load() == 2, "Provider restart observes elapsed time");
-        check(longer->next_refresh() > partial->next_refresh() + std::chrono::seconds(60),
-            "Provider restart lengthens the interval without refetching");
-        auto shortened = make_kdl("/sub-a", "uri", 15'000, "c1", "v1");
-        check(publish_provider(shortened, cfg_path) && srv.sub_a_hits.load() == 3,
-            "Provider restart with a shortened interval revalidates an expired entry");
-
-        rewrite_meta(now_u + 300);
-        check(publish_provider(k1, cfg_path) && srv.sub_a_hits.load() == 4,
-            "Provider future clock skew triggers refetch");
-        auto sub_path = std::get<0>(cli::provider_cache_paths(cache_dir, "p", url_a));
-        write_file(sub_path, ":::not-a-valid-subscription:::");
-        auto repaired = publish_provider(k1, cfg_path);
-        auto restored = cli::read_provider_cache(cache_dir, "p", url_a);
-        check(repaired && restored && restored->body == kSubBodyA && srv.sub_a_hits.load() == 5,
-            "Provider corrupt .sub triggers unconditional refetch and repairs the cache");
-
-        auto k_auto = make_kdl("/sub-a", "auto", 3'600'000, "c1", "v1");
-        check(publish_provider(k_auto, cfg_path) && srv.sub_a_hits.load() == 6,
-            "Provider format change triggers refetch");
-        check(publish_provider(make_kdl("/sub-a", "auto", 3'600'000, "c1", "v2"), cfg_path) &&
-            srv.sub_a_hits.load() == 7, "Provider header change alone invalidates the cached subscription");
-        check(publish_provider(make_kdl("/sub-a", "auto", 3'600'000, "c2", "v1"), cfg_path) &&
-            srv.sub_a_hits.load() == 8, "Provider HTTP client change triggers refetch");
-
-        auto other = start_watch(make_kdl("/sub-b", "uri", 3'600'000, "c1", "v1"));
-        if (!other) return;
-        check(other->expanded_kdl.contains("198.51.100.2") && srv.sub_b_hits.load() == 1,
-            "Provider URL change with the same provider name fetches its own subscription");
-        auto k_sip = make_kdl("/sub-sip", "sip008", 3'600'000, "c1", "v1");
-        check(publish_provider(k_sip, cfg_path) && srv.sip_hits.load() == 1, "Provider sip008 initial ok");
-        auto sip = start_watch(k_sip);
-        check(sip && srv.sip_hits.load() == 1 && remaining_ms(sip->next_refresh()) > 0, "Provider sip008 restart skips network");
-
-        write_file(meta_path, std::format("fetched_at={}\nclient={}\n", now_u, cached->http_client_sig));
-        auto broken = cli::read_provider_cache(cache_dir, "p", url_a);
-        watch = start_watch(k_auto);
-        check(broken && !broken->fetched_at && watch && srv.sub_a_hits.load() == 9,
-            "Provider truncated .meta fails closed for auto format");
-        if (!watch) return;
-        srv.sub_a_corrupt.store(true, std::memory_order_relaxed);
-        check(!watch->refresh_due(watch->next_refresh(), {}, nullptr, errors) && errors.size() == 1,
-            "Provider watch rejects malformed 200 OK");
-        srv.sub_a_corrupt.store(false, std::memory_order_relaxed);
-        auto kept = cli::read_provider_cache(cache_dir, "p", url_a);
-        check(kept && kept->body == kSubBodyA && kept->etag == "\"sub-a\"", "Provider malformed 200 preserves valid disk cache");
-        srv.sub_b_no_etag.store(true, std::memory_order_relaxed);
-        errors.clear();
-        check(!other->refresh_due(other->next_refresh(), {}, nullptr, errors) && errors.empty() && srv.sub_b_hits.load() == 2,
-            "Provider watch accepts an identical body without a validator");
-        auto b_cached = cli::read_provider_cache(cache_dir, "p", std::format("https://127.0.0.1:{}/sub-b", srv.port));
-        check(b_cached && b_cached->etag.empty(), "Provider ETag-less 200 clears stale ETag");
-    }
 }
 
 auto main() -> int {
@@ -483,7 +359,6 @@ auto main() -> int {
     check(srv.start(cert, key), "start loopback HTTPS refresh server");
     if (srv.port != 0) {
         test_remote_ruleset_persisted_refresh(tmp, srv, cert);
-        test_http_provider_persisted_refresh(tmp, srv, cert);
     }
     srv.stop();
     if (g_failures != 0) { std::cerr << g_failures << " failure(s)\n"; return 1; }

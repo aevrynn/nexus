@@ -11,7 +11,7 @@ namespace config {
 
     auto normalize_outbound_references(g::KdlDocument&) -> std::expected<void, std::string>;
 
-    [[gnu::cold]] auto normalize_groups(g::KdlDocument& document, bool provider_manifest,
+    [[gnu::cold]] auto normalize_groups(g::KdlDocument& document,
         FlatNameMap<std::string>* outbound_display_names) -> std::expected<void, std::string> {
         if (auto ok = normalize_outbound_references(document); !ok) return ok;
         // Resolve before reload identities are computed. Only referenced paths
@@ -136,13 +136,13 @@ namespace config {
                     for (auto& child : node.children) {
                         if (auto ok = hoist_display_name(child); !ok) return ok;
                         if (node.name == "outbounds") {
-                            if (auto ok = desugar_detail::desugar_group_members(child, provider_manifest); !ok) return ok;
+                            if (auto ok = desugar_detail::desugar_group_members(child); !ok) return ok;
                             if (auto ok = desugar_detail::desugar_vless_outbound_auth(child); !ok) return ok;
                         }
                     }
                 }
-            } else if (!provider_manifest && node.name == "proxy-providers") {
-                return error("proxy-providers requires expansion before loading. Run nxd provider sync first");
+            } else if (node.name == "proxy-providers") {
+                return error("proxy-providers is unsupported. Supply native outbounds and group members");
             } else if (node.name == "outbound" || node.name == "endpoint") {
                 if (auto ok = hoist_display_name(node); !ok) return ok;
             } else if (node.name == "services") {
@@ -160,19 +160,15 @@ namespace config {
                 if (auto ok = desugar_detail::desugar_dns_block(node, hoisted, hoisted_keys); !ok) return ok;
             }
         }
-        if (!hoisted.empty()) {
-            if (routing_node) {
-                for (auto& item : hoisted) routing_node->children.push_back(std::move(item));
-            } else if (provider_manifest) {
-                document.push_back(Node{.name = "routing", .children = std::move(hoisted)});
-            }
+        if (routing_node) {
+            for (auto& item : hoisted) routing_node->children.push_back(std::move(item));
         }
         if (libraries_seen) std::erase_if(document, [](auto const& node) { return node.name == "libraries"; });
         return {};
     }
 
     auto normalize_groups(g::KdlDocument& document) -> std::expected<void, std::string> {
-        return normalize_groups(document, false, nullptr);
+        return normalize_groups(document, nullptr);
     }
 
     auto parse_probe_status_items(g::KdlValue const& value, std::vector<OutboundStatusRange>& out) -> std::expected<void, std::string> {

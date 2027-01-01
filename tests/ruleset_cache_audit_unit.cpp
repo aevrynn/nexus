@@ -1,39 +1,21 @@
-#include <openssl/asn1.h>
-#include <openssl/ec.h>
-#include <openssl/evp.h>
-#include <openssl/nid.h>
-#include <openssl/pem.h>
-#include <openssl/x509.h>
-#include <openssl/x509v3.h>
 #include <unistd.h>
 #include <zlib.h>
 
 import std;
-import capy;
-import corosio;
 import config;
 import cli.proxy_dns_reload;
 import cli.dns_transports;
-import cli.proxy_providers;
 import cli.route_files;
 import policy.route_files_nxmm;
-import provider;
 import rules;
 import rules.rule_input;
 import state;
 import state.ruleset_storage;
-import tls.application_io;
-import tls.byte_stream;
-import tls.corosio_application;
-import tls.corosio_server_handshake;
-import tls.profiles;
-import tls.server_handshake_io;
 
 auto nexus_state(int argc, char** argv) -> int;
 auto nexus_rule_fetch(int argc, char** argv) -> int;
 
 namespace {
-#include "support/provider_publish.hpp"
     int g_failures = 0;
     auto check(bool ok, std::string_view msg) -> void {
         if (!ok) { ++g_failures; std::cerr << "FAIL: " << msg << '\n'; }
@@ -68,110 +50,6 @@ namespace {
         }
         return out;
     }
-
-    auto make_loopback_cert(std::filesystem::path const& cert_path, std::filesystem::path const& key_path) -> bool {
-        EVP_PKEY* pkey = EVP_PKEY_new(); EC_KEY* ec = EC_KEY_new_by_curve_name(NID_X9_62_prime256v1); X509* x = X509_new();
-        bool ok = false;
-        if (pkey && ec && x && EC_KEY_generate_key(ec) && EVP_PKEY_assign_EC_KEY(pkey, ec)) {
-            ec = nullptr; X509_set_version(x, 2); ASN1_INTEGER_set(X509_get_serialNumber(x), 1);
-            X509_gmtime_adj(X509_getm_notBefore(x), 0); X509_gmtime_adj(X509_getm_notAfter(x), 86400); X509_set_pubkey(x, pkey);
-            X509_NAME* sub = X509_get_subject_name(x);
-            X509_NAME_add_entry_by_txt(sub, "CN", MBSTRING_ASC, reinterpret_cast<unsigned char const*>("localhost"), 9, -1, 0);
-            X509_set_issuer_name(x, sub);
-            X509_EXTENSION* ext = X509V3_EXT_nconf_nid(nullptr, nullptr, NID_subject_alt_name, const_cast<char*>("IP:127.0.0.1,DNS:localhost"));
-            if (ext && X509_add_ext(x, ext, -1) && X509_sign(x, pkey, EVP_sha256())) {
-                FILE* cf = std::fopen(cert_path.c_str(), "wb"); FILE* kf = std::fopen(key_path.c_str(), "wb");
-                if (cf && kf && PEM_write_X509(cf, x) && PEM_write_PrivateKey(kf, pkey, nullptr, nullptr, 0, nullptr, nullptr)) ok = true;
-                if (cf) std::fclose(cf); if (kf) std::fclose(kf);
-            }
-            if (ext) X509_EXTENSION_free(ext);
-        }
-        if (ec) EC_KEY_free(ec); if (x) X509_free(x); if (pkey) EVP_PKEY_free(pkey);
-        if (ok) { std::error_code sec; std::filesystem::permissions(key_path, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write, std::filesystem::perm_options::replace, sec); }
-        return ok;
-    }
-
-    struct ProviderHttpsServer {
-        ::corosio::io_context ctx;
-        ::corosio::tcp_acceptor acc{ctx};
-        std::uint16_t port = 0;
-        std::optional<tls::ServerCredential> cred;
-        std::string body_a, body_b;
-        std::atomic<bool> stopping{false};
-        std::atomic<int> req_b_count{0}, req_b_had_inm{0}, req_c_count{0};
-        std::jthread worker;
-
-        auto serve_loop() -> ::capy::task<> {
-            auto now_ms = []() noexcept {
-                return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                    std::chrono::steady_clock::now().time_since_epoch()).count());
-            };
-            while (!stopping.load(std::memory_order_relaxed)) {
-                auto [ec, sock] = co_await acc.accept();
-                if (ec) co_return;
-                auto hs = tls::make_server_handshake(*cred, now_ms(), now_ms() + 4000);
-                if (!hs) continue;
-                auto res = co_await tls::detail::server_handshake(sock, *hs);
-                if (!res) continue;
-                tls::detail::ApplicationConnection<::corosio::tcp_socket> app(
-                    sock, std::move(res->records), std::move(res->unread));
-                tls::detail::ByteStream<::corosio::tcp_socket> stream(app);
-                std::string req;
-                std::array<std::uint8_t, 4096> buf{};
-                while (!req.contains("\r\n\r\n")) {
-                    auto r = co_await stream.read(buf);
-                    if (!r || *r == 0) break;
-                    req.append(reinterpret_cast<char const*>(buf.data()), *r);
-                }
-                std::string lreq = req;
-                for (auto& c : lreq) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-                bool has_inm = lreq.contains("if-none-match:");
-                std::string resp;
-                if (req.starts_with("GET /sub-a ")) {
-                    resp = lreq.contains("if-none-match: \"etag-a\"")
-                        ? "HTTP/1.1 304 Not Modified\r\nETag: \"etag-a\"\r\nConnection: close\r\n\r\n"
-                        : std::format("HTTP/1.1 200 OK\r\nETag: \"etag-a\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                            body_a.size(), body_a);
-                } else if (req.starts_with("GET /sub-b ")) {
-                    req_b_count.fetch_add(1, std::memory_order_relaxed);
-                    if (has_inm) {
-                        req_b_had_inm.fetch_add(1, std::memory_order_relaxed);
-                        resp = "HTTP/1.1 304 Not Modified\r\nETag: \"etag-a\"\r\nConnection: close\r\n\r\n";
-                    } else {
-                        resp = std::format("HTTP/1.1 200 OK\r\nETag: \"etag-b\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                            body_b.size(), body_b);
-                    }
-                } else if (req.starts_with("GET /sub-c ")) {
-                    req_c_count.fetch_add(1, std::memory_order_relaxed);
-                    resp = "HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n";
-                } else {
-                    resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                }
-                (void)co_await stream.send(std::span(
-                    reinterpret_cast<std::uint8_t const*>(resp.data()), resp.size()));
-                (void)co_await stream.close_output();
-            }
-        }
-
-        auto start(std::filesystem::path const& cert, std::filesystem::path const& key) -> bool {
-            auto c = tls::load_server_credential(cert.string(), key.string());
-            if (!c) return false;
-            cred = std::move(*c);
-            if (acc.open() || acc.bind(::corosio::endpoint(::corosio::ipv4_address::loopback(), 0)) || acc.listen())
-                return false;
-            port = acc.local_endpoint().port();
-            ::capy::run_async(ctx.get_executor())(serve_loop());
-            worker = std::jthread([this] { ctx.run_for(std::chrono::seconds(10)); });
-            return true;
-        }
-        auto stop() -> void {
-            stopping.store(true, std::memory_order_relaxed);
-            ctx.stop();
-            if (worker.joinable()) worker.join();
-            acc.close();
-        }
-        ~ProviderHttpsServer() { stop(); }
-    };
 
     auto push_varint(std::vector<std::uint8_t>& out, std::uint64_t v) -> void {
         while (v >= 0x80u) { out.push_back(static_cast<std::uint8_t>((v & 0x7fu) | 0x80u)); v >>= 7; }
@@ -232,63 +110,6 @@ namespace {
             "zlib compress2 SRS");
         out.resize(4 + out_len);
         return out;
-    }
-
-    auto test_r6_p1_1_provider_cache_url_identity(TempDir const& tmp) -> void {
-        auto cache_root = tmp.path / "prov-cache";
-        cli::ManagedProviderFetchResult res_a{"body-a", "\"etag-a\"", std::nullopt, false};
-        check(cli::write_provider_cache(cache_root, "shared", "https://EXAMPLE.TEST:443/sub-a", res_a).has_value(),
-            "R6 P1-1 write_provider_cache for /sub-a");
-        auto hit = cli::read_provider_cache(cache_root, "shared", "https://example.test/sub-a");
-        check(hit && hit->body == "body-a" && hit->etag == "\"etag-a\"", "R6 P1-1 canonical URL hits cache");
-        check(!cli::read_provider_cache(cache_root, "shared", "https://example.test/sub-b").has_value(),
-            "R6 P1-1 different path misses cache");
-        check(!cli::read_provider_cache(cache_root, "shared", "https://other.test/sub-a").has_value(),
-            "R6 P1-1 different host misses cache");
-        write_file(cache_root / "providers" / "shared.sub", "legacy-body");
-        write_file(cache_root / "providers" / "shared.etag", "\"legacy-etag\"");
-        check(!cli::read_provider_cache(cache_root, "shared", "https://example.test/sub-legacy").has_value(),
-            "R6 P1-1 legacy name-only cache files ignored");
-
-        auto cert = tmp.path / "srv.pem", key = tmp.path / "srv.key";
-        check(make_loopback_cert(cert, key), "generate loopback cert");
-        ProviderHttpsServer srv;
-        srv.body_a = "proxies:\n  - {name: node-a, type: trojan, server: 198.51.100.1, port: 443, password: pw-a, sni: a.test}\n";
-        srv.body_b = "proxies:\n  - {name: node-b, type: trojan, server: 198.51.100.2, port: 443, password: pw-b, sni: b.test}\n";
-        check(srv.start(cert, key), "start loopback HTTPS provider server");
-        auto live_cache = tmp.path / "live-prov-cache";
-        auto make_cfg = [&](std::string_view url_path, std::uint16_t port) {
-            return std::format(R"kdl(
-certificate {{ ca-file "{}" }}
-state {{ cache-directory "{}" }}
-dns {{ servers {{ local "sys" }}; final "sys"; }}
-http-clients {{ c1 {{ outbound "direct"; domain-resolver "sys"; ca-file "{}"; protocol "http/1.1"; timeout-ms 5000; }} }}
-proxy-providers {{
-    http "shared" {{ url "https://127.0.0.1:{}{}"; http-client "c1"; format "clash"; cache-dir "{}"; }}
-}}
-inbounds {{ inbound "s" type="socks5" {{ listen "127.0.0.1:1080"; authentication "none"; }} }}
-outbounds {{ direct; selector "auto" {{ use "shared"; }}; }}
-routing {{ final "auto"; }}
-)kdl", cert.string(), live_cache.string(), cert.string(), port, url_path, live_cache.string());
-        };
-        auto cfg_path = (tmp.path / "prov.kdl").string();
-        auto exp_a = publish_provider(make_cfg("/sub-a", srv.port), cfg_path);
-        check(bool(exp_a), exp_a ? "R6 P1-1 initial /sub-a ok" : exp_a.error());
-        if (exp_a) check(exp_a->expanded_kdl.contains("198.51.100.1"), "R6 P1-1 /sub-a yields node-a");
-
-        auto exp_b = publish_provider(make_cfg("/sub-b", srv.port), cfg_path);
-        check(bool(exp_b), exp_b ? "R6 P1-1 switched /sub-b ok" : exp_b.error());
-        check(srv.req_b_count.load() == 1 && srv.req_b_had_inm.load() == 0,
-            "R6 P1-1 /sub-b received zero If-None-Match from /sub-a");
-        if (exp_b) check(exp_b->expanded_kdl.contains("198.51.100.2") && !exp_b->expanded_kdl.contains("198.51.100.1"),
-            "R6 P1-1 /sub-b serves node-b and never leaks node-a");
-
-        auto exp_c = publish_provider(make_cfg("/sub-c", srv.port), cfg_path);
-        check(!exp_c && srv.req_c_count.load() == 1, "R6 P1-1 unprompted 304 rejected");
-
-        srv.stop();
-        auto exp_offline = publish_provider(make_cfg("/sub-offline", srv.port), cfg_path);
-        check(!exp_offline, "R6 P1-1 unreachable new URL never reuses old URL offline cache");
     }
 
 #include "support/remote_ruleset_validation.hpp"
@@ -407,7 +228,6 @@ routing {{ final "auto"; }}
 
 auto main() -> int {
     TempDir tmp("nexus-r6-cache");
-    test_r6_p1_1_provider_cache_url_identity(tmp);
     test_r6_p1_2_remote_ruleset_sha256();
     test_shared_remote_nxmm();
     test_r6_p2_4_nxmm_budget_and_clear(tmp);

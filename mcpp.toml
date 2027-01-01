@@ -54,14 +54,11 @@ default = ["io-uring", "management", "dns-fakeip"]
 # before applying active features, including matching platform exclusions.
 management = { implies = ["app-policy/rule-explain", "policy/zlib"], sources = [
     "src/app/cli/management.cpp",
-    "src/app/tools/convert_config.cpp",
     "src/app/runtime/control/{control_cli_posix.cpp,control_probe_batch.cppm}",
-    "src/app/tools/{provider,workspace,service,state,generate,tools,dashboard}_cli.cpp",
+    "src/app/tools/{service,state,generate,tools,dashboard}_cli.cpp",
     "src/app/tools/rule_{convert,explain,fetch,fetch_disabled}.cpp",
     "src/app/tools/cli_gen_tools.cppm",
     "src/app/tools/fetch/tools_fetch*.cpp*",
-    "src/app/runtime/outbounds/proxy_providers.cpp*", "src/app/runtime/outbounds/provider_fetch.cpp",
-    "src/app/client/workspace_c_api.cpp",
 ] }
 # Shipped cores use the common forwarding profile. The smaller presets are
 # available to consumers that explicitly assemble a reduced embedded build.
@@ -95,14 +92,11 @@ profile-linux-base = [
 # direct build explicitly selects the runtime or client profile.
 runtime-only = { defines = ["NEXUS_RUNTIME_ONLY"], sources = [
     "!src/app/cli/management.cpp",
-    "!src/app/tools/convert_config.cpp",
     "!src/app/runtime/control/{control_cli_posix.cpp,control_probe_batch.cppm}",
-    "!src/app/tools/{provider,workspace,service,state,generate,tools,dashboard}_cli.cpp",
+    "!src/app/tools/{service,state,generate,tools,dashboard}_cli.cpp",
     "!src/app/tools/rule_{convert,explain,fetch,fetch_disabled}.cpp",
     "!src/app/tools/cli_gen_tools.cppm",
     "!src/app/tools/fetch/tools_fetch*.cpp*",
-    "!src/app/runtime/outbounds/proxy_providers.cpp*", "!src/app/runtime/outbounds/provider_fetch.cpp",
-    "!src/app/client/workspace_c_api.cpp",
 ] }
 log-journald = ["net-core/log-journald"]
 ntp = { implies = ["protocols/ntp"], defines = ["NEXUS_ENABLE_NTP"], sources = [
@@ -327,7 +321,6 @@ android-sidecar = ["net-core/android-sidecar"]
 
 [feature-deps.management]
 zlib = "=1.4.0"
-app-provider = { path = "src/app/provider" }
 
 [feature-deps.crypto-primitives]
 crypto = { path = "src/base/crypto" }

@@ -12,9 +12,6 @@ export import quic.receive_windows;
 export import xhttp.config;
 export import net.finalmask_config;
 export import config.extra_types;
-#ifdef NEXUS_CONFIG_PROVIDER
-export import config.provider_types;
-#endif
 export import config.dns_extra_types;
 export import config.group_types;
 export import config.tun_types;
@@ -319,24 +316,13 @@ export namespace config {
     [[nodiscard]] auto resolve_workers_spec(std::string_view spec, std::optional<unsigned> max_cap, unsigned host_parallelism,
         std::optional<unsigned> auto_parallelism = {}) -> std::expected<unsigned, std::string>;
     void attach_source_monitor(Config&, std::shared_ptr<platform::network::Monitor>&);
-    // Project launch settings without resolving providers or loading routing resources.
+    // Project launch settings without loading routing resources.
     struct LaunchSettings {
         std::optional<ControlHttpConfig> control_http;
         bool tun_inbound = false;
     };
     [[nodiscard]] auto parse_launch_settings(std::string_view input) -> std::expected<LaunchSettings, std::string>;
     [[nodiscard, gnu::cold]] auto parse_kdl(std::string_view input, ReloadIdentities* identities = nullptr) -> std::expected<Config, std::string>;
-#ifdef NEXUS_CONFIG_PROVIDER
-    // Management callers resolve subscriptions using the statically available
-    // configuration, then validate the expanded document with parse_kdl.
-    struct ProviderManifest {
-        Config config;
-        std::vector<ProxyProviderConfig> providers;
-        // An empty block still needs removal when publishing native KDL.
-        bool has_provider_block = false;
-    };
-    [[nodiscard, gnu::cold]] auto parse_provider_manifest(std::string_view input) -> std::expected<ProviderManifest, std::string>;
-#endif
     auto outbound_index(Config const&,std::string_view,std::optional<std::string> const&,std::string_view) -> std::optional<std::size_t>;
     auto bind_outbound_selectors(Config&,std::string_view,std::optional<std::string> const&) -> std::expected<void,std::string>;
     auto bind_outbound_dependencies(Config&,std::string_view,std::optional<std::string> const&) -> std::expected<void,std::string>;

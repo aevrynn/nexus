@@ -2,7 +2,7 @@
 
 set -l nxd_top version
 set -a nxd_top run check
-set -a nxd_top rule control state generate tools workspace convert-config provider service dashboard
+set -a nxd_top rule control state generate tools service dashboard
 
 complete -c nxd -f
 complete -c nxd -s D -l directory -r -d "Change working directory"
@@ -15,9 +15,6 @@ complete -c nxd -n "not __fish_seen_subcommand_from $nxd_top" -a control -d "Sen
 complete -c nxd -n "not __fish_seen_subcommand_from $nxd_top" -a state -d "Inspect, clear caches, or reset state"
 complete -c nxd -n "not __fish_seen_subcommand_from $nxd_top" -a generate -d "Generate UUIDs, keys, and certificates"
 complete -c nxd -n "not __fish_seen_subcommand_from $nxd_top" -a tools -d "Run network diagnostic tools"
-complete -c nxd -n "not __fish_seen_subcommand_from $nxd_top" -a workspace -d "Compose and synchronize workspace configs"
-complete -c nxd -n "not __fish_seen_subcommand_from $nxd_top" -a convert-config -d "Convert external proxy/URI configs to Nexus KDL"
-complete -c nxd -n "not __fish_seen_subcommand_from $nxd_top" -a provider -d "Inspect, publish or watch subscriptions"
 complete -c nxd -n "not __fish_seen_subcommand_from $nxd_top" -a service -d "Manage systemd, launchd, or Windows service"
 complete -c nxd -n "not __fish_seen_subcommand_from $nxd_top" -a version -d "Print Nexus version and build features"
 
@@ -63,59 +60,10 @@ complete -c nxd -n "__fish_seen_subcommand_from state" -l rulesets -d "Clear rul
 complete -c nxd -n "__fish_seen_subcommand_from state" -l target -r -a "fakeip selectors" -d "Reset target"
 complete -c nxd -n "__fish_seen_subcommand_from state" -l confirm -d "Confirm destructive reset"
 
-# generate, tools, workspace
+# generate, tools
 complete -c nxd -n "__fish_seen_subcommand_from generate; and not __fish_seen_subcommand_from uuid reality-keypair mldsa65 vless-enc wg-keypair ss2022-key tls-selfsigned ech-keypair" -a "uuid reality-keypair mldsa65 vless-enc wg-keypair ss2022-key tls-selfsigned ech-keypair"
 complete -c nxd -n "__fish_seen_subcommand_from tools; and not __fish_seen_subcommand_from fetch connect" -a "fetch connect"
-complete -c nxd -n "__fish_seen_subcommand_from workspace; and not __fish_seen_subcommand_from compose refresh-subscription export-share import-share seal-sync open-sync" -a "compose refresh-subscription export-share import-share seal-sync open-sync"
-complete -c nxd -n "__fish_seen_subcommand_from workspace" -l workspace -r -F -d "Workspace JSON file"
-complete -c nxd -n "__fish_seen_subcommand_from workspace" -l host -r -F -d "Host config JSON file"
-complete -c nxd -n "__fish_seen_subcommand_from workspace" -l out -r -F -d "Output path"
-complete -c nxd -n "__fish_seen_subcommand_from workspace" -l out-workspace -r -F -d "Output workspace JSON"
-complete -c nxd -n "__fish_seen_subcommand_from workspace" -l emit-kdl -r -F -d "Emit composed KDL"
-complete -c nxd -n "__fish_seen_subcommand_from workspace" -l secrets-dir -r -d "Secrets directory"
-complete -c nxd -n "__fish_seen_subcommand_from workspace" -l format -r -a "auto uri base64 clash sing-box sip008 ovpn" -d "Subscription format"
-complete -c nxd -n "__fish_seen_subcommand_from workspace" -l subscription-id -r -d "Subscription ID"
-complete -c nxd -n "__fish_seen_subcommand_from workspace" -l payload -r -F -d "Payload file"
-complete -c nxd -n "__fish_seen_subcommand_from workspace" -l passphrase-file -r -F -d "Passphrase file"
-complete -c nxd -n "__fish_seen_subcommand_from workspace" -l passphrase-env -r -d "Passphrase env var"
-complete -c nxd -n "__fish_seen_subcommand_from workspace" -l previous-secret -r -F -d "Previous sync passphrase file"
-complete -c nxd -n "__fish_seen_subcommand_from workspace" -l envelope -r -F -d "Sync envelope file"
-complete -c nxd -n "__fish_seen_subcommand_from workspace" -l uri -r -d "Share URI"
-complete -c nxd -n "__fish_seen_subcommand_from workspace" -l uri-file -r -F -d "Share URI file"
-complete -c nxd -n "__fish_seen_subcommand_from workspace" -l id -r -d "Target ID"
-complete -c nxd -n "__fish_seen_subcommand_from workspace" -l json-result -d "JSON output"
-complete -c nxd -n "__fish_seen_subcommand_from workspace" -l raw-kdl -r -F -d "Raw KDL file"
-complete -c nxd -n "__fish_seen_subcommand_from workspace" -l host-override -d "Apply host override block"
-complete -c nxd -n "__fish_seen_subcommand_from workspace" -l untrusted -d "Sandbox untrusted raw KDL or share"
-complete -c nxd -n "__fish_seen_subcommand_from workspace" -l override-dns -d "Override DNS config"
-complete -c nxd -n "__fish_seen_subcommand_from workspace" -l now-ms -r -d "Timestamp in milliseconds"
-complete -c nxd -n "__fish_seen_subcommand_from workspace" -l device-label -r -d "Device label for sync envelope"
-complete -c nxd -n "__fish_seen_subcommand_from workspace" -l active -r -d "Active profile ID"
-complete -c nxd -n "__fish_seen_subcommand_from workspace" -l gc-secrets -d "GC unreferenced secrets"
-
-# convert-config, provider, service, version
-complete -c nxd -n "__fish_seen_subcommand_from convert-config" -l from -r -a "auto uri base64 clash sing-box sip008 ovpn" -d "Source format"
-complete -c nxd -n "__fish_seen_subcommand_from convert-config" -s o -l output -r -F -d "Output KDL path"
-complete -c nxd -n "__fish_seen_subcommand_from convert-config" -l emit-nodes-json -d "Emit portable nodes JSON"
-complete -c nxd -n "__fish_seen_subcommand_from convert-config" -l secrets-dir -r -d "Secrets directory"
-complete -c nxd -n "__fish_seen_subcommand_from convert-config" -l inline-placeholders -d "Emit inline placeholders"
-complete -c nxd -n "__fish_seen_subcommand_from convert-config" -l ca-file -r -F -d "Fallback CA file"
-complete -c nxd -n "__fish_seen_subcommand_from convert-config" -l inbound-listen -r -d "Generated inbound listen address"
-complete -c nxd -n "__fish_seen_subcommand_from convert-config" -l inbound-type -r -a "mixed socks5 http" -d "Generated inbound type"
-complete -c nxd -n "__fish_seen_subcommand_from convert-config" -l default-group -r -d "Default selector group tag"
-complete -c nxd -n "__fish_seen_subcommand_from convert-config" -l include -r -d "Include node filter regex"
-complete -c nxd -n "__fish_seen_subcommand_from convert-config" -l exclude -r -d "Exclude node filter regex"
-complete -c nxd -n "__fish_seen_subcommand_from convert-config" -l tag-prefix -r -d "Prefix added to imported tags"
-complete -c nxd -n "__fish_seen_subcommand_from provider; and not __fish_seen_subcommand_from inspect sync watch" -a "inspect sync watch"
-complete -c nxd -n "__fish_seen_subcommand_from provider" -s c -l config -r -F -d "KDL configuration file"
-complete -c nxd -n "__fish_seen_subcommand_from provider" -s C -l config-dir -r -d "KDL configuration directory"
-complete -c nxd -n "__fish_seen_subcommand_from provider" -l host-override -r -F -d "Host overrides"
-if test (uname -s) = Linux
-    complete -c nxd -n "__fish_seen_subcommand_from provider; and __fish_seen_subcommand_from sync watch" -l reload -d "Request a service reload"
-end
-complete -c nxd -n "__fish_seen_subcommand_from provider; and __fish_seen_subcommand_from sync" -l print-merged -d "Print expanded KDL"
-complete -c nxd -n "__fish_seen_subcommand_from provider" -l offline-cache -d "Allow offline cache"
-complete -c nxd -n "__fish_seen_subcommand_from provider; and __fish_seen_subcommand_from sync watch" -s o -l output -r -F -d "Output KDL path"
+# service
 complete -c nxd -n "__fish_seen_subcommand_from service; and not __fish_seen_subcommand_from install uninstall start stop restart status" -a "install uninstall start stop restart status"
 complete -c nxd -n "__fish_seen_subcommand_from service" -s c -l config -r -F -d "KDL configuration file"
 complete -c nxd -n "__fish_seen_subcommand_from service" -l name -r -d "Service name"

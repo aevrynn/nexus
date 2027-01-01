@@ -30,7 +30,9 @@ GUI 把配置库生成的原生 KDL、规则和凭据写入候选代次，调用
 
 ## 当前接缝
 
-当前发行仍通过 `profile-distribution` 启用 `management`，并借此链接 `app-provider`。独立配置库已供桌面、Android 和 macOS 使用。iOS 的运行库锚点还直接引用工作区符号。迁移应先让客户端显式依赖配置组件，再删除运行库导出及 CLI 参数。[构建图](../../mcpp.toml) · [桌面配置组合](../../desktop/src/workspace_composer.cpp) · [Android JNI](../../mcpp/android-client/mcpp.toml) · [Apple 运行库锚点](../../mcpp/ios-arm64/c_api_anchor.cpp)
+发行内核通过 `profile-distribution` 提供管理命令，客户端配置库由 Slint、Android 和 macOS 各自加载。Apple 转发框架只导出运行时接口，iOS 通过该接口校验并加载原生 KDL。订阅管理清单和策略组的 `use` 在运行入口报错，远程规则集仍由运行时刷新。[构建图](../../mcpp.toml) · [客户端配置接口](../../include/nexus/workspace_c_api.h) · [转发接口](../../include/nexus/core_c_api.h)
+
+ACME 续期由外部工具负责，运行时按配置加载并热更新 PEM。Linux 的服务管理保留原生配置校验、发布后的重载以及 IPC。桌面端保留原生系统代理，客户端策略库提供与排障相关的 UDP 探测。
 
 与 sing-box `testing` 的 `6ce13cc0689d78a035b90d350103a7a5ac3f592c` 对照了入口。其 CLI 提供原生配置的 `run`、`check`、`format`、`merge` 及规则管理，未提供通用订阅转换入口。上游还提供 ACME 和系统代理选项，Nexus 按客户端和独立运维组件的职责调整这两项。[固定提交的 CLI](https://github.com/SagerNet/sing-box/tree/6ce13cc0689d78a035b90d350103a7a5ac3f592c/cmd/sing-box) · [固定提交的配置类型](https://github.com/SagerNet/sing-box/tree/6ce13cc0689d78a035b90d350103a7a5ac3f592c/option)
 

@@ -195,9 +195,24 @@ def snell_pairs(tmp: pathlib.Path, core: pathlib.Path, singbox: str, echo: int) 
                                           "outbounds": [{"type": "direct"}]}))
             socks = {"type": "socks", "listen": "127.0.0.1", "listen_port": proxy}
             client.write_text(json.dumps({"log": {"level": "error"}, "inbounds": [socks], "outbounds": [outbound]}))
-            subprocess.run([tools_binary(core), "convert-config", "--from", "sing-box", "--secrets-dir", tmp,
-                            "--inbound-type", "socks5", "--inbound-listen", f"127.0.0.1:{proxy}", "-o", outgoing,
-                            "-"], input=json.dumps({"outbounds": [outbound]}), check=True, text=True, timeout=10)
+            obfs_host = 'obfs-host "cdn.example.test"' if mode in ("http", "tls") else ""
+            outgoing.write_text(f'''
+workers 1
+inbounds {{ socks5 "proxy" {{ listen host="127.0.0.1" port={proxy}; authentication "none"; }} }}
+outbounds {{
+    direct
+    snell "sn" {{
+        server host="127.0.0.1" port={port}
+        version {version}
+        psk-file "{tmp / 'psk'}"
+        user-file "{tmp / 'user'}"
+        {key.replace('_', '-')} "{mode}"
+        {obfs_host}
+        reuse #true
+    }}
+}}
+routing {{ final "sn"; }}
+''')
             incoming.write_text(f'''
 workers 1
 inbounds {{

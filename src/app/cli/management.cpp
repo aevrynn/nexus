@@ -9,9 +9,6 @@ auto nexus_rule_merge(int argc, char** argv) -> int;
 auto nexus_rule_fetch(int argc, char** argv) -> int;
 auto nexus_state(int argc, char** argv) -> int;
 auto nexus_rule_watch(int argc, char** argv) -> int;
-auto nexus_convert_config(int argc, char** argv) -> int;
-auto nexus_workspace(int argc, char** argv) -> int;
-auto nexus_provider(int argc, char** argv) -> int;
 auto nexus_service(int argc, char** argv) -> int;
 auto nexus_dashboard(int argc, char** argv) -> int;
 
@@ -43,9 +40,6 @@ auto nexus_management_commands() -> cli::Commands {
         {"state", nexus_state},
         {"generate", cli::nexus_generate},
         {"tools", cli::nexus_tools},
-        {"convert-config", nexus_convert_config},
-        {"workspace", nexus_workspace},
-        {"provider", nexus_provider},
         {"service", nexus_service},
         {"dashboard", nexus_dashboard},
     };

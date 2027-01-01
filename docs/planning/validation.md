@@ -60,14 +60,14 @@ python3 tests/wireguard_multi_peer_e2e.py ./nxd
 
 ## 3. Linux 系统集成验证
 
-互通对端的获取方式见本节下方。运行 `NEXUS_BIN="$PWD/nxd" NEXUS_TOOLS_BIN="$PWD/nxd" python3 tests/interop_singbox_xray.py` 时，Snell 用同一份出站 JSON 分别启动 sing-box 和通过 `nxd convert-config` 导入的 Nexus 客户端，交换两端角色。v4 到 v5 覆盖无混淆、HTTP、TLS，v6 覆盖三种模式，每组依次执行 TCP、UDP 和第二次 TCP。每轮保留完整提交和对端摘要，见[上游记录](upstream-parity-watch.md)。
+互通对端的获取方式见本节下方。运行 `NEXUS_BIN="$PWD/nxd" python3 tests/interop_singbox_xray.py` 时，Snell 为 sing-box 和 Nexus 生成等效的原生配置，交换两端角色。v4 到 v5 覆盖无混淆、HTTP、TLS，v6 覆盖三种模式，每组依次执行 TCP、UDP 和第二次 TCP。每轮保留完整提交和对端摘要，见[上游记录](upstream-parity-watch.md)。
 
 以下命令需要 Linux 网络命名空间。TUN 用例还需要 `/dev/net/tun`，WireGuard 用例需要 `iproute2`、`wireguard-tools` 和内核支持。CI 使用 `epoll`，本地可通过 `NEXUS_IO_BACKEND` 切换后端。
 
 | 命令 | 检查内容 |
 | --- | --- |
 | `python3 tests/tun_hot_reload_e2e.py ./nxd` | IPv4 TUN 热重载、绑定回环或隧道地址时的 DNS 切换和严格路由 |
-| `NEXUS_TOOLS_BIN="$PWD/nxd" python3 tests/tun_inbound_e2e.py ./nxd` | 双栈 TUN 入站、严格路由、崩溃恢复和转发。需将 `sing-box` 放入 `PATH`。使用 `sudo env` 时显式传入工具路径 |
+| `python3 tests/tun_inbound_e2e.py ./nxd` | 双栈 TUN 入站、严格路由、崩溃恢复和转发。需将 `sing-box` 放入 `PATH`。使用 `sudo env` 时显式传入工具路径 |
 | `python3 tests/wireguard_multi_peer_e2e.py ./nxd` | 与 Linux WireGuard 多个对端双向互通，覆盖双栈、IPv4 和 IPv6 单栈、512 KiB 连续写入及空闲后恢复 |
 | `python3 tests/soak_handover_stability_e2e.py ./nxd --isolated --duration 60` | 同时运行 DNS、UDP、TCP 和控制流，检查切网、重载和资源回收 |
 
@@ -143,7 +143,7 @@ NEXUS_IO_BACKEND=epoll taskset -c 4,5,7 python3 tests/bench_wireguard.py ./new/n
 
 | 场景 | 预期行为 |
 | --- | --- |
-| Linux 服务与工具 | 仅安装 `nexus` 包即可用 `nxd` 校验和运行原生配置，检查 `nxd.service` 的启动和重载。管理清单须先由 `nxd provider sync` 或 `watch` 展开。检查 `--reload` 的成功确认、明确拒绝后的文件恢复和应答丢失时的结果提示。 |
+| Linux 服务与工具 | 仅安装 `nexus` 包即可用 `nxd` 校验和运行原生配置，检查 `nxd.service` 的启动和重载。校验候选配置后，通过 systemd 请求重新加载并检查服务结果。 |
 | 连接管理与重载 | 按 ID 批量断开时区分空集合、重复、过期和部分失败。重载超时后跟踪原操作，忙碌或失败时保留可恢复的状态。 |
 | 选路与流量 | 修改规则后检查既有 TCP 连接和后续 UDP 选路。用重名出站验证切换按标签生效，流量按实际出站累计。 |
 | 网络变化与测速 | 检查超时、取消、切网、断线重连和迟到结果。旧结果不能覆盖新一轮测速。检查 DNS 和策略组刷新、WireGuard 重新握手、Tailscale 直连恢复与 DERP 回退。 |
