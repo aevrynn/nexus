@@ -72,7 +72,7 @@ namespace relay::http_stream {
         auto send_raw_chunk(std::span<std::uint8_t const> bytes, bool end_stream, H2Deadline until = {}) -> capy::task<bool> {
             if (!responded_) co_return false;
             for (;;) {
-                auto res = driver_.protocol().provide(ticket_, {bytes, end_stream});
+                auto res = driver_.protocol().provide_borrowed(ticket_, {bytes, end_stream});
                 if (!res) co_return false;
                 if (*res) break;
                 if (!co_await driver_.wait_change(until)) co_return false;

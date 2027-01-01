@@ -298,18 +298,23 @@ export namespace http2 {
             stream->end_requested=end;
             return {};
         }
-        auto provide(StreamTicket ticket,BodyView data) noexcept -> std::expected<bool,ClientFailure> {
+    private:
+        auto provide_data(StreamTicket ticket, BodyView data, bool borrow) noexcept
+            -> std::expected<bool, ClientFailure> {
             auto stream=active_stream(ticket);
             if (!stream || !core_.usable() || stream->closed || stream->failure || !state().slots[ticket.slot].responded ||
                 stream->end_requested) return error();
             if (!stream->body.empty()) return false;
             if (data.bytes.size()>core_.available() || data.bytes.size()>state().limits.max_body_chunk) return error(ClientError::limit);
             if (!data.bytes.empty()) {
-                try {
-                    stream->owned_body.assign(data.bytes.begin(),data.bytes.end());
-                } catch (...) {return error(ClientError::allocation);}
-                stream->body={stream->owned_body.data(),stream->owned_body.size()};
-                state().set_stream_body_reserved(*stream,stream->owned_body.size());
+                if (borrow) {
+                    stream->body = data.bytes;
+                } else {
+                    try { stream->owned_body.assign(data.bytes.begin(), data.bytes.end()); }
+                    catch (...) { return error(ClientError::allocation); }
+                    stream->body = stream->owned_body;
+                }
+                state().set_stream_body_reserved(*stream, data.bytes.size());
             }
             stream->end_requested=data.end_stream;
             if (stream->deferred) {
@@ -325,6 +330,17 @@ export namespace http2 {
             }
             return true;
         }
+    public:
+        auto provide(StreamTicket ticket, BodyView data) noexcept -> std::expected<bool, ClientFailure> {
+            return provide_data(ticket, data, false);
+        }
+
+        // The caller pins the bytes through tx_consumed(), stream failure, or
+        // synchronous release(ticket, true). The budget also bounds borrows.
+        auto provide_borrowed(StreamTicket ticket, BodyView data) noexcept -> std::expected<bool, ClientFailure> {
+            return provide_data(ticket, data, true);
+        }
+
         auto tx_consumed(StreamTicket ticket) noexcept -> std::expected<bool,ClientFailure> {
             auto stream=active_stream(ticket);
             if (!stream || !core_.usable()) return error();
@@ -358,10 +374,12 @@ export namespace http2 {
         auto release(StreamTicket ticket,bool reset=true) noexcept -> void {
             auto stream=active_stream(ticket);
             if (!stream || !core_.usable()) return;
-            if (reset && !stream->closed &&
-                state().reject(core_,*stream,ClientError::canceled,detail::h2::NGHTTP2_CANCEL)) {
-                stop_native(*core_.failure());
-                return;
+            if (reset && !stream->closed) {
+                if (state().reject(core_, *stream, ClientError::canceled, detail::h2::NGHTTP2_CANCEL)) {
+                    stop_native(*core_.failure());
+                    return;
+                }
+                state().release_stream_body(*stream);
             }
             auto& slot=state().slots[ticket.slot];
             slot.accepted=false;
