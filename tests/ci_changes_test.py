@@ -32,6 +32,16 @@ class ProtocolManifest(unittest.TestCase):
                    for p in (ROOT / "plugins").glob("*/*/plugin.cppm")}
         self.assertEqual(entries, {f"{spec['family']}/{name}" for name, spec in modules.items()})
 
+    def test_platform_exclusions_survive_feature_selection(self):
+        # Before expanding globs, mcpp removes every exact feature rule from
+        # the base sources, including exclusions from matching target blocks.
+        manifest = tomllib.loads((ROOT / "mcpp.toml").read_text(encoding="utf-8"))
+        feature_rules = {rule for feature in manifest["features"].values() if isinstance(feature, dict)
+                         for rule in feature.get("sources", []) if rule.startswith("!")}
+        for target, config in manifest["target"].items():
+            rules = config.get("build", {}).get("sources", [])
+            self.assertFalse(feature_rules.intersection(rules), target)
+
     def generate_with_trojan(self, **override):
         source = ROOT / "plugins/plugins.toml"
         read, generate = self.script["read"], self.script["generate"]

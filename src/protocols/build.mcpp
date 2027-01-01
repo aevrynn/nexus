@@ -37,8 +37,11 @@ namespace {
             for (auto const& file : files)
                 mcpp::source((dir.path() / file.substr(2)).string().c_str());
             for (auto const& name : defines) mcpp::cflag(("-D" + name).c_str());
-            if (std::string_view(mcpp::target_os()) == "windows")
+            if (std::string_view(mcpp::target_os()) == "windows") {
                 mcpp::cflag("-D_CRT_SECURE_NO_WARNINGS");
+                // Keep the reference library's entry points private to this image.
+                mcpp::cflag("-DA2_VISCTL");
+            }
             return true;
         }
         return false;

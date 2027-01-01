@@ -222,6 +222,10 @@ def upstream_archive(toolchain, name, root, order, tasks):
     flags += [f"-ffile-prefix-map={root}=."]
     cpp = [*toolchain.cpp, *words("cxxflags"), *words("cxxflags", windows)]
     c = words("cflags", windows)
+    if windows and name == "argon2":
+        # Under _MSC_VER the reference header defaults to dllexport.
+        # Use its Clang visibility annotations for this private archive.
+        c.append("-DA2_VISCTL")
     if "-DOPENSSL_NO_ASM" in c:
         files = [source for source in files if source.suffix != ".S"]
 

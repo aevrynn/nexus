@@ -115,9 +115,12 @@ SSH 单库最大，独立链接了声明的 BoringSSL 密钥解析与签名依�
 | 互通 | 固定版本的 sing-box 和 Xray 通过[跨实现用例](../../tests/interop_singbox_xray.py)。其中 Snell 由 v4 客户端接入 v5 服务端，另测 v6 双端，六种模式双向共 12 组，覆盖 TCP、UDP 和第二次连接。另测系统 SSH、Linux WireGuard、OpenVPN 2.7.10 双向 8 种组合。ocserv 1.3.0 在两种后端均通过密码及双向 TLS 认证和 CSTP 内 TCP、UDP 往返，未启用 DTLS |
 | 资源与交付 | 60 秒并发切网、重载期间文件描述符 34 → 82 → 34。两种后端的发行基准快速检查通过。桌面 16 项和 GUI 发布构建通过。服务、工具和桌面 tar.gz、Arch、Debian、RPM 均解包核对，程序和 17 个插件与原始产物一致。独立嵌入程序覆盖 SOCKS5、端口冲突、TUN 描述符借用、接管与复用 |
 | Android arm64 | 发布内核 8,533,232 字节，14 个库合计 2,197,152 字节。JVM 145 项、截图 16 项、调试 APK 构建和包内文件、摘要、导出与 16 KiB 对齐检查通过。用户态 QEMU 下运行 ARM64 产物，覆盖网络变更、双栈 TUN、套接字保护、WireGuard、OpenVPN、OpenConnect 及 TCP、UDP、DNS。未覆盖真机的 VPN 授权、切网与进程生命周期 |
-| 其他平台 | Windows 清单列 12 个 DLL。Apple 通过构建参数预演和部分 C++ 源文件的可移植性检查。iOS 通过公开的 packetFlow 读写包，网络变更回调未传递主接口索引，默认出口仍按可用接口选择。Windows 和 Apple 原生构建、加载与运行须在对应平台核对 |
+| Windows x64 | 清单列 12 个 DLL。检查管理入口与仅运行时配置的文件选择。Windows 上的 Argon2 私有依赖使用 Clang 可见性声明。原生构建与加载由 [Windows 作业](../../.github/workflows/ci-cross-platform.yml)检查 |
+| Apple | 通过构建参数预演和部分 C++ 源文件的可移植性检查。iOS 通过公开的 packetFlow 读写包，网络变更回调未传递主接口索引，默认出口仍按可用接口选择。Apple 原生构建、加载与运行须在对应平台核对 |
 
 Android 运行检查使用 API 29 的 Bionic 动态加载器和运行库，搭配 QEMU 10.2.0 用户态和隔离的 Linux 网络命名空间。为验证套接字保护，本地 QEMU 将 `SO_MARK` 转发给 Linux 内核。该环境没有 Android 系统服务与真实无线接口。
+
+Swift 6.4.4 在 Linux 容器内完成 iOS 和 macOS 目标的语法分析、桥接层与 C 头文件的类型检查及 86 个 XCTest 用例。临时副本引入 FoundationNetworking 和 SQLite3 模块映射，并让 App Group 容器查询走现有回退分支。检查范围不含 Apple SDK 类型、真实 App Group 和 Network Extension 运行环境。
 
 复现入口见[专项验证](validation.md)。以上结果覆盖列出的组合。部分协议仍依赖本项目回环或独立夹具，不能据此宣称每个版本、角色和平台均已同外部产品互通。
 
