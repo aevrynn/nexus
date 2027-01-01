@@ -10,7 +10,7 @@ namespace oc_test {
         constexpr std::string_view field = "X-DTLS-Master-Secret: ";
         auto start = request.find(field);
         Master master{};
-        expect(start != request.npos && decode_hex(request.substr(start + field.size(), 96), master),
+        expect(start != request.npos && decode_hex_exact(request.substr(start + field.size(), 96), master),
                "capture the negotiated DTLS master from the test TLS channel");
         f.write_tls.written();
         f.read_tls.deliver(bytes("HTTP/1.1 200 OK\r\nX-CSTP-Address: 10.99.0.2\r\nX-CSTP-DPD: disabled\r\n"));
