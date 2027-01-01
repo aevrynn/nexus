@@ -9,6 +9,8 @@ import net.datagram_frame;
 import plugin.vless.wire;
 import capy;
 import corosio;
+import relay.module_loader;
+#include "support/grpc_test_profile.hpp"
 #include "protocol/vless_stream_fixture.hpp"
 namespace g=grpc;
 namespace fixture=vless_fixture;
@@ -82,7 +84,7 @@ auto main() -> int {
     for (bool uring:{false,true}) for (bool mux:{false,true}) {
         auto context=io::make_io_context(uring);io::local_stream_socket left(context),right(context);
         if (io::connect_pair(left,right)) return 1;
-        auto profile=g::RequestProfile::create("nexus.Service","host",false);if (!profile) return 2;
+        auto profile=grpc_test_profile("nexus.Service","host",false);if (!profile) return 2;
         g::Limits limits{2048,1032,1024,131072,64,4194304};
         auto cp=g::Session::create(g::Role::client,*profile,g::ResponsePolicy::standard,limits);
         auto sp=g::Session::create(g::Role::server,*profile,g::ResponsePolicy::standard,limits);if (!cp || !sp) return 3;

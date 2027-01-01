@@ -5,6 +5,9 @@ NX_MODULE(anytls)
 #ifdef MCPP_FEATURE_DERP_SERVER
 NX_MODULE(derp)
 #endif
+#ifdef MCPP_FEATURE_GRPC
+NX_MODULE(grpc)
+#endif
 #ifdef MCPP_FEATURE_HYSTERIA2_CORE
 NX_MODULE(hysteria2)
 #endif

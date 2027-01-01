@@ -1,6 +1,6 @@
 import std;
-import grpc.message;
-namespace g=grpc;
+import plugin.grpc.message;
+namespace g=nexus::grpc_wire;
 auto main() -> int {
     for (auto size:{0u,1u,127u,128u,16384u,1048576u}) {
         std::vector<std::uint8_t> data(size,173);

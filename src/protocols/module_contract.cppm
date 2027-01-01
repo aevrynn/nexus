@@ -6,6 +6,7 @@ module;
 #include "../../include/nexus/protocol_control_http.h"
 #include "../../include/nexus/protocol_endpoint.h"
 #include "../../include/nexus/protocol_http_channel.h"
+#include "../../include/nexus/protocol_http_record.h"
 #include "../../include/nexus/protocol_ip_listener.h"
 #include "../../include/nexus/protocol_listener.h"
 #include "../../include/nexus/protocol_mesh.h"
@@ -117,6 +118,7 @@ namespace relay::contract {
             {NX_STREAM_CONSTRAINTS_EXTENSION, NX_STREAM_CONSTRAINTS_ABI},
             {NX_PACKET_STREAM_EXTENSION, NX_PACKET_STREAM_ABI},
             {NX_HTTP_STREAM_EXTENSION, NX_HTTP_STREAM_ABI}, {NX_HTTP_CHANNEL_EXTENSION, NX_HTTP_CHANNEL_ABI},
+            {NX_HTTP_RECORD_EXTENSION, NX_HTTP_RECORD_ABI},
             {NX_QUIC_APPLICATION_EXTENSION, NX_QUIC_APPLICATION_ABI}, {NX_QUIC_PROFILE_EXTENSION, NX_QUIC_PROFILE_ABI},
             {NX_QUIC_TUNNEL_EXTENSION, NX_QUIC_TUNNEL_ABI}, {NX_QUIC_IP_EXTENSION, NX_QUIC_IP_ABI},
             {NX_IP_EXTENSION, NX_IP_PORT_ABI}, {NX_IP_LISTENER_EXTENSION, NX_IP_LISTENER_ABI},
@@ -141,15 +143,17 @@ namespace relay::contract {
         if (!nx_protocol_valid(api)) return "invalid protocol plugin ABI";
         if (auto name = incompatible_table(api); !name.empty()) return name;
         auto* channel = nx_protocol_http_channel(api);
+        auto* record = nx_protocol_http_record(api);
         if (api->capabilities & NX_TRANSPORT) {
-            if (api->capabilities != NX_TRANSPORT || !nx_http_channel_valid(channel) ||
+            if (api->capabilities != NX_TRANSPORT || (!channel && !record) ||
+                (channel && !nx_http_channel_valid(channel)) || (record && !nx_http_record_valid(record)) ||
                 api->open || api->handshake || api->encode || api->decode || api->close ||
                 api->service || api->stream || api->transport || api->records ||
                 api->release || api->resource || api->lifecycle || api->result || api->principal)
-                return "invalid HTTP channel transport ABI";
+                return "invalid HTTP transport ABI";
             return {};
-        } else if (channel) {
-            return "HTTP channel requires a transport descriptor";
+        } else if (channel || record) {
+            return "HTTP transport capability requires a transport descriptor";
         }
         if (auto* factory = nx_protocol_configure(api); factory && !nx_configure_valid(factory))
             return "invalid configuration factory ABI";

@@ -1,13 +1,15 @@
 import std;
 import grpc.headers;
-import grpc.message;
+import plugin.grpc.message;
 import grpc.session;
+import relay.module_loader;
+#include "support/grpc_test_profile.hpp"
 namespace g=grpc;
 struct Pair {
     std::unique_ptr<g::Session> client,server;
     bool failed=false;
     Pair(g::Limits limits={},g::ResponsePolicy policy=g::ResponsePolicy::standard) {
-        auto profile=g::RequestProfile::create("nexus.Service","127.0.0.1:443",false);
+        auto profile=grpc_test_profile("nexus.Service","127.0.0.1:443",false);
         if (!profile) { failed=true; return; }
         auto c=g::Session::create(g::Role::client,*profile,policy,limits),s=g::Session::create(g::Role::server,*profile,g::ResponsePolicy::standard,limits);
         if (!c || !s) { failed=true; return; }
@@ -197,7 +199,7 @@ auto scope_errors() -> bool {
     return !eof && eof.error().error==g::Error::truncated;
 }
 auto limits() -> bool {
-    auto profile=g::RequestProfile::create("nexus.Service","host",false); if (!profile) return false;
+    auto profile=grpc_test_profile("nexus.Service","host",false); if (!profile) return false;
     for (auto mode:{0,1,2,3,4}) {
         g::Limits limit;
         if (mode==0) limit.input_window=limit.message_bytes;

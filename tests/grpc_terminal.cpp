@@ -4,6 +4,8 @@ import grpc.session;
 import grpc.stream;
 import capy;
 import corosio;
+import relay.module_loader;
+#include "support/grpc_test_profile.hpp"
 namespace g=grpc;
 namespace io = ::corosio;
 using namespace std::chrono_literals;
@@ -118,7 +120,7 @@ auto run(Channel& channel,Result& result,int mode) -> capy::task<> {
 }
 auto exercise(bool uring,int mode) -> bool {
     auto context=io::make_io_context(uring);
-    auto profile=g::RequestProfile::create("nexus.Service","cover.example",false); if (!profile) return false;
+    auto profile=grpc_test_profile("nexus.Service","cover.example",false); if (!profile) return false;
     auto client=g::Session::create(g::Role::client,*profile),server=g::Session::create(g::Role::server,*profile);
     if (!client || !server) return false;
     Lower lower(std::move(*server),mode); lower.local=client->get();

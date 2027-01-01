@@ -15,8 +15,8 @@
         static constexpr std::array<std::string_view, 5> service_types{
             "memory-watchdog", "listener-users", "sni-demux", "reverse-tunnel", "bridge"
         };
-        static constexpr std::array<std::string_view, 1> transport_types{
-            "xhttp"
+        static constexpr std::array<std::string_view, 2> transport_types{
+            "grpc", "xhttp"
         };
         static constexpr std::array<std::string_view, 13> reserved_names{
             "plugin", "library", "libraries", "reference", "default", "inbound", "outbound", "endpoint",

@@ -2,6 +2,8 @@ import std;
 import grpc.multiplex;
 import grpc.session;
 import grpc.headers;
+import relay.module_loader;
+#include "support/grpc_test_profile.hpp"
 
 using namespace grpc;
 static auto require(bool value,std::string_view label)->void {if(!value)throw std::runtime_error(std::string(label));}
@@ -28,7 +30,7 @@ template<class P>static auto bytes(P& peer,RpcTicket ticket,std::span<std::uint8
     require(std::ranges::equal(received,expected),"payload equal");
 }
 static auto run(std::size_t fragment)->void {
-    auto profile=take(RequestProfile::create("test","localhost",false).transform_error([](auto){return Failure{Error::headers};}),"profile");
+    auto profile=take(grpc_test_profile("test","localhost",false).transform_error([](auto){return Failure{Error::headers};}),"profile");
     using Peer=MultiplexSession;
     auto client=take(Peer::create(Role::client,profile,ResponsePolicy::standard,limits(4)),"client");
     auto server=take(Peer::create(Role::server,profile,ResponsePolicy::standard,limits(4)),"server");
@@ -74,7 +76,7 @@ static auto run(std::size_t fragment)->void {
     std::println("fragment {} passed client-size {} server-size {} library-peak {}/{}",fragment,sizeof(*client),sizeof(*server),client->library_peak(),server->library_peak());
 }
 static auto pressure(std::size_t fragment)->void {
-    auto profile=*RequestProfile::create("test","localhost",false);
+    auto profile=*grpc_test_profile("test","localhost",false);
     auto client=take(MultiplexSession::create(Role::client,profile,ResponsePolicy::standard,limits(4)),"pressure client");
     auto server=take(MultiplexSession::create(Role::server,profile,ResponsePolicy::standard,limits(2)),"pressure server");
     pump(*client,*server,fragment);auto c0=take(client->open(),"pressure open0"),c1=take(client->open(),"pressure open1");
@@ -102,7 +104,7 @@ static auto pressure(std::size_t fragment)->void {
     std::println("pressure fragment {} passed window8192 isolated reset and slot recovery",fragment);
 }
 static auto refused(std::size_t fragment)->void{
-    auto profile=*RequestProfile::create("test","localhost",false),bad=*RequestProfile::create("other","localhost",false);
+    auto profile=*grpc_test_profile("test","localhost",false),bad=*grpc_test_profile("other","localhost",false);
     auto client=take(MultiplexSession::create(Role::client,profile,ResponsePolicy::standard,limits(4)),"reject client");
     auto server=take(MultiplexSession::create(Role::server,profile,ResponsePolicy::standard,limits(2)),"reject server");
     pump(*client,*server,fragment);auto good=take(client->open(),"good call");pump(*client,*server,fragment);auto accepted=server->accept();require(accepted.has_value(),"good accepted");
@@ -117,7 +119,7 @@ static auto refused(std::size_t fragment)->void{
     std::println("reject fragment {} passed 12 preaccept failures with automatic slot reclamation",fragment);
 }
 static auto goaway_unprocessed(std::size_t fragment)->void{
-    auto profile=*RequestProfile::create("test","localhost",false);
+    auto profile=*grpc_test_profile("test","localhost",false);
     auto client=take(MultiplexSession::create(Role::client,profile,ResponsePolicy::standard,limits(4)),"goaway client");
     auto server=take(MultiplexSession::create(Role::server,profile,ResponsePolicy::standard,limits(4)),"goaway server");
     pump(*client,*server,fragment);auto ticket=take(client->open(),"not yet sent request");require(bool(server->shutdown()),"server rejects future work");
@@ -128,7 +130,7 @@ static auto goaway_unprocessed(std::size_t fragment)->void{
     std::println("GOAWAY fragment {} passed unprocessed stream isolation",fragment);
 }
 static auto write_completion(std::size_t fragment)->void{
-    auto profile=*RequestProfile::create("test","localhost",false);
+    auto profile=*grpc_test_profile("test","localhost",false);
     auto client=take(MultiplexSession::create(Role::client,profile,ResponsePolicy::standard,limits(4)),"write client");
     auto server=take(MultiplexSession::create(Role::server,profile,ResponsePolicy::standard,limits(4)),"write server");
     pump(*client,*server,fragment);auto a=take(client->open(),"write open0"),b=take(client->open(),"write open1");pump(*client,*server,fragment);
@@ -154,7 +156,7 @@ static auto write_completion(std::size_t fragment)->void{
     throw std::runtime_error("write fence did not complete");
 }
 static auto unbounded_burst(std::size_t fragment)->void{
-    auto profile=*RequestProfile::create("test","localhost",false);
+    auto profile=*grpc_test_profile("test","localhost",false);
     auto lim=limits(0);
     auto client=take(MultiplexSession::create(Role::client,profile,ResponsePolicy::standard,lim),"unbounded client");
     auto server=take(MultiplexSession::create(Role::server,profile,ResponsePolicy::standard,lim),"unbounded server");

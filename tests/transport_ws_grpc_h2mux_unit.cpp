@@ -20,6 +20,8 @@ import mux.smux_wire;
 import mux.smux_streams;
 import mux.smux_session;
 import mux.h2mux_session;
+import relay.module_loader;
+#include "support/grpc_test_profile.hpp"
 
 namespace io = ::corosio;
 using namespace std::chrono_literals;
@@ -76,7 +78,7 @@ namespace {
             auto ctx = io::make_io_context(false);
             io::local_stream_socket cs(ctx), ss(ctx);
             require(!io::connect_pair(cs, ss), "grpc ka pair");
-            auto prof = grpc::RequestProfile::create("nexus.Service", "cover.example", false);
+            auto prof = grpc_test_profile("nexus.Service", "cover.example", false);
             grpc::Limits clim{}; clim.idle_timeout_ms = 35; clim.ping_timeout_ms = 250; clim.permit_without_stream = true;
             auto csess = grpc::MultiplexSession::create(grpc::Role::client, *prof, grpc::ResponsePolicy::standard, clim);
             auto ssess = grpc::MultiplexSession::create(grpc::Role::server, *prof, grpc::ResponsePolicy::standard, {});
@@ -95,7 +97,7 @@ namespace {
             auto ctx = io::make_io_context(false);
             io::local_stream_socket cs(ctx), ss(ctx);
             require(!io::connect_pair(cs, ss), "grpc ka no-stream pair");
-            auto prof = grpc::RequestProfile::create("nexus.Service", "cover.example", false);
+            auto prof = grpc_test_profile("nexus.Service", "cover.example", false);
             grpc::Limits clim{}; clim.idle_timeout_ms = 30; clim.ping_timeout_ms = 200; clim.permit_without_stream = false;
             auto csess = grpc::MultiplexSession::create(grpc::Role::client, *prof, grpc::ResponsePolicy::standard, clim);
             auto ssess = grpc::MultiplexSession::create(grpc::Role::server, *prof, grpc::ResponsePolicy::standard, {});
@@ -111,7 +113,7 @@ namespace {
             auto ctx = io::make_io_context(false);
             io::local_stream_socket active_sock(ctx), blackhole(ctx);
             require(!io::connect_pair(active_sock, blackhole), "grpc blackhole pair");
-            auto prof = grpc::RequestProfile::create("nexus.Service", "cover.example", false);
+            auto prof = grpc_test_profile("nexus.Service", "cover.example", false);
             grpc::Limits lim{}; lim.idle_timeout_ms = 35; lim.ping_timeout_ms = 60; lim.permit_without_stream = true;
             auto sess = grpc::MultiplexSession::create(
                 test_server ? grpc::Role::server : grpc::Role::client, *prof, grpc::ResponsePolicy::standard, lim);

@@ -1,3 +1,5 @@
+module;
+#include "../../../../include/nexus/protocol_http_record.h"
 export module grpc.headers;
 import std;
 import http.header;
@@ -50,16 +52,19 @@ export namespace grpc {
     }
     class RequestProfile {
         std::string authority_,path_,scheme_;
+        nx_http_record_v1 const* record_ = nullptr;
     public:
-        static auto create(std::string_view service,std::string_view authority,bool secure)
+        static auto create(std::string_view service,std::string_view authority,bool secure,
+                           nx_http_record_v1 const* record = nullptr)
             -> std::expected<RequestProfile,HeaderStatus> {
             if (service.size()>255 || !std::ranges::all_of(service,[](char c) {
                 return (c>='a' && c<='z') || (c>='A' && c<='Z') || (c>='0' && c<='9') || c=='_' || c=='-' || c=='.'; })) return std::unexpected(HeaderStatus::path);
             if (authority.empty() || authority.size()>512 || std::ranges::any_of(authority,[](unsigned char c) {
                 return c<33 || c>126 || std::string_view("/?#@\\").contains(char(c)); })) return std::unexpected(HeaderStatus::malformed);
             RequestProfile result; result.authority_=authority; result.path_="/"; result.path_.append(service); result.path_.append("/Tun");
-            result.scheme_=secure ? "https" : "http"; return result;
+            result.scheme_=secure ? "https" : "http"; result.record_ = record; return result;
         }
+        auto record() const noexcept -> nx_http_record_v1 const* { return record_; }
         auto path() const noexcept -> std::string_view { return path_; }
         auto authority() const noexcept -> std::string_view { return authority_; }
         auto scheme() const noexcept -> std::string_view { return scheme_; }

@@ -77,7 +77,7 @@ quic-ech = { implies = ["net-core/tls"], sources = ["quic/quic_ech.cppm", "quic/
 transport-helpers = { implies = ["net-core/websocket", "net-core/grpc-tls"], sources = ["transport/transport_helpers.cppm"] }
 tls-dial = { implies = ["net-core/reality-client"], sources = ["transport/tls_dial.cppm", "transport/reality_client.cppm"] }
 transport-workers = { implies = ["net-core/unified-stream"], sources = ["transport/transport_workers.cppm"] }
-grpc-pool = { implies = ["tls-dial", "quic-ech", "net-core/grpc-tls", "transport-workers"], sources = ["transport/grpc_pool.cppm"] }
+grpc-pool = { implies = ["protocols/grpc", "tls-dial", "quic-ech", "net-core/grpc-tls", "transport-workers"], sources = ["transport/grpc_pool.cppm"] }
 l3-mux = { sources = ["l3/l3_mux.cppm", "l3/l3_mux.cpp"] }
 l3-tunnel = { implies = ["l3-mux"], sources = ["l3/l3_tunnel.cppm"] }
 vpn-protection = { sources = ["endpoints/vpn_protection.cppm"] }

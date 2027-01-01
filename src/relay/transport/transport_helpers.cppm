@@ -1,9 +1,12 @@
 // Relay transports share TLS setup, HTTP upgrades and gRPC stream adaptation.
+module;
+#include "../../../include/nexus/protocol_http_record.h"
 module relay:transport_helpers;
 import std;
 import httpupgrade;
 import httpupgrade.stream;
 import grpc.headers;
+import relay.module_loader;
 import grpc.session;
 import grpc.multiplex;
 import platform.ip_address;
@@ -74,7 +77,11 @@ namespace relay::transport_detail {
                 authority = bracketed;
             }
         }
-        auto req = grpc::RequestProfile::create(cfg.service_name, authority, true);
+        auto loaded = relay::plugin_descriptor("module:grpc", {}, NX_TRANSPORT);
+        if (!loaded) return std::unexpected(std::move(loaded.error()));
+        auto* codec = nx_protocol_http_record(*loaded);
+        if (!nx_http_record_valid(codec)) return std::unexpected("invalid gRPC record transport");
+        auto req = grpc::RequestProfile::create(cfg.service_name, authority, true, codec);
         auto resp = cfg.response_policy == GrpcTransport::ResponsePolicy::standard
             ? grpc::ResponsePolicy::standard : grpc::ResponsePolicy::sing_box_lite;
         grpc::Limits lim{cfg.input_window, cfg.message_bytes, cfg.hunk_bytes,

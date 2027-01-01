@@ -1,5 +1,6 @@
 proxy/anytls anytls
 service/derp derp-server plugin.sdk.box plugin.sdk.stun plugin.sdk.bytes
+transport/grpc grpc
 proxy/hysteria2 hysteria2-core
 vpn/masque masque-core
 proxy/naive naive-client

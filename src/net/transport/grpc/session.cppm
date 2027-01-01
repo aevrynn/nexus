@@ -1,13 +1,16 @@
+module;
+#include "../../../../include/nexus/protocol_http_record.h"
 export module grpc.session;
 import std;
 import grpc.headers;
-import grpc.message;
 import http2.headers;
 import http2.session_core;
 import nghttp2;
 
 export namespace grpc {
     namespace h2 = ::nghttp2;
+    inline constexpr std::size_t max_message_bytes = 4 * 1024 * 1024;
+    inline constexpr std::size_t max_hunk_bytes = 1024 * 1024;
     enum class Role { client,server };
     enum class Error { state,limit,allocation,http2,headers,message,reset,goaway,truncated,transport,timeout,canceled };
     struct Failure { Error error; int code=0; };
@@ -101,7 +104,7 @@ export namespace grpc {
         RequestProfile profile_;
         MessageLimits limits_;
         ResponseHeaders response_;
-        Record record_{MessageStatus::incomplete};
+        nx_http_record record_{};
         std::int32_t stream_=0;
         std::optional<Failure> failure_;
         std::optional<std::chrono::nanoseconds> peer_timeout_;
@@ -125,7 +128,7 @@ export namespace grpc {
         }
         auto core_fail(http2::detail::CoreError error,int code=0) noexcept -> int { auto value=core_error(error,code); return fail(value.error,value.code); }
         auto memory_charge() const noexcept -> std::size_t { return 0; }
-        auto cleanup() noexcept -> void { outgoing_.clear(); std::vector<std::uint8_t>{}.swap(input_); input_offset_=0; record_ = {MessageStatus::incomplete}; }
+        auto cleanup() noexcept -> void { outgoing_.clear(); std::vector<std::uint8_t>{}.swap(input_); input_offset_=0; record_ = {}; }
         auto accepts_header(std::int32_t id) const noexcept -> bool { return id==stream_; }
         static auto nv(FieldView field) noexcept -> h2::nghttp2_nv {
             return {reinterpret_cast<std::uint8_t*>(const_cast<char*>(field.name.data())),
@@ -257,7 +260,7 @@ export namespace grpc {
             uncredited_ -= bytes;
             input_offset_ += bytes;
             payload_offset_ = 0;
-            record_ = {MessageStatus::incomplete};
+            record_ = {};
             if (input_offset_ == input_.size()) {
                 input_.clear();
                 input_offset_ = 0;
@@ -268,12 +271,22 @@ export namespace grpc {
         template<class Core> auto queue(Core& core,std::span<std::uint8_t const> payload) noexcept -> std::expected<bool,Failure> {
             if (!core.usable() || close_requested_ || closed_ || (role_==Role::server && !ready_)) return std::unexpected(failure_.value_or(Failure{Error::state}));
             if (payload.size()>limits_.hunk_bytes) return std::unexpected(Failure{Error::limit});
-            std::size_t varint=1; for (auto value=payload.size();value>=128;value>>=7) ++varint;
-            auto size=5+(payload.empty() ? 0 : 1+varint+payload.size());
-            if (size>limits_.output_bytes) return std::unexpected(Failure{Error::limit});
-            if (outgoing_.size()>=limits_.output_messages || size>limits_.output_bytes-outgoing_reserved_) return false;
-            try { auto encoded=encode_message(payload,limits_.hunk_bytes); if (!encoded) return std::unexpected(Failure{Error::message}); outgoing_.push_back(std::move(*encoded)); }
-            catch (...) { return std::unexpected(Failure{Error::allocation}); }
+            std::array<std::uint8_t, NX_HTTP_RECORD_PREFIX_CAPACITY> prefix;
+            std::size_t written = 0;
+            if (!profile_.record() || profile_.record()->prefix(payload.size(), limits_.hunk_bytes,
+                prefix.data(), &written) != NX_HTTP_RECORD_READY || !written || written > prefix.size())
+                return std::unexpected(Failure{Error::message});
+            auto size = written + payload.size();
+            if (size > limits_.output_bytes) return std::unexpected(Failure{Error::limit});
+            if (outgoing_.size() >= limits_.output_messages || size > limits_.output_bytes - outgoing_reserved_)
+                return false;
+            try {
+                std::vector<std::uint8_t> encoded;
+                encoded.reserve(size);
+                encoded.append_range(std::span(prefix).first(written));
+                encoded.append_range(payload);
+                outgoing_.push_back(std::move(encoded));
+            } catch (...) { return std::unexpected(Failure{Error::allocation}); }
             outgoing_bytes_+=size; outgoing_reserved_+=size;
             if (!resume(core)) return std::unexpected(*failure_); return true;
         }
@@ -289,20 +302,34 @@ export namespace grpc {
             for (;;) {
                 if (input_offset_ < input_.size()) {
                     auto input = std::span(input_).subspan(input_offset_);
-                    if (!record_.wire_bytes) record_ = inspect_record(input, limits_.message_bytes, limits_.hunk_bytes);
-                    if (record_.status == MessageStatus::accepted) {
-                        auto count = std::min(bytes.size(), record_.payload_bytes - payload_offset_);
-                        if (count) std::memcpy(bytes.data(), input.data() + record_.payload_offset + payload_offset_, count);
-                        payload_offset_ += count;
-                        if (payload_offset_ == record_.payload_bytes && !consume_record(core))
+                    if (!record_.wire_bytes) {
+                        if (!profile_.record()) { fail(Error::state); return std::unexpected(*failure_); }
+                        auto status = profile_.record()->inspect(input.data(), input.size(),
+                            limits_.message_bytes, limits_.hunk_bytes, &record_);
+                        if (status == NX_HTTP_RECORD_INCOMPLETE) {
+                            if (!remote_end_ && !closed_) return Pull{};
+                            if (closed_ && !remote_end_) {
+                                fail(Error::reset, h2::NGHTTP2_NO_ERROR);
+                                return std::unexpected(*failure_);
+                            }
+                            fail(Error::truncated);
                             return std::unexpected(*failure_);
-                        if (count) return Pull{count};
-                        continue;
+                        }
+                        if (status != NX_HTTP_RECORD_READY || !record_.wire_bytes ||
+                            record_.wire_bytes > input.size() || record_.payload_offset > record_.wire_bytes ||
+                            record_.payload_bytes > record_.wire_bytes - record_.payload_offset ||
+                            record_.payload_bytes > limits_.hunk_bytes) {
+                            fail(Error::message, status);
+                            return std::unexpected(*failure_);
+                        }
                     }
-                    if (record_.status != MessageStatus::incomplete) {
-                        fail(Error::message, static_cast<int>(record_.status));
+                    auto count = std::min(bytes.size(), record_.payload_bytes - payload_offset_);
+                    if (count) std::memcpy(bytes.data(), input.data() + record_.payload_offset + payload_offset_, count);
+                    payload_offset_ += count;
+                    if (payload_offset_ == record_.payload_bytes && !consume_record(core))
                         return std::unexpected(*failure_);
-                    }
+                    if (count) return Pull{count};
+                    continue;
                 }
                 if (remote_end_) {
                     if (input_offset_ != input_.size()) { fail(Error::truncated); return std::unexpected(*failure_); }

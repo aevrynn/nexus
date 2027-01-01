@@ -5,6 +5,8 @@ import grpc.stream;
 import net.socket_stream;
 import capy;
 import corosio;
+import relay.module_loader;
+#include "support/grpc_test_profile.hpp"
 namespace g=grpc;
 namespace io = ::corosio;
 using namespace std::chrono_literals;
@@ -57,7 +59,7 @@ auto bidirectional(bool uring) -> bool {
     auto context=io::make_io_context(uring);
     io::local_stream_socket left(context),right(context);
     if (io::connect_pair(left,right)) return false;
-    auto profile=g::RequestProfile::create("nexus.Service","cover.example",false); if (!profile) return false;
+    auto profile=grpc_test_profile("nexus.Service","cover.example",false); if (!profile) return false;
     g::Limits limits{2048,1032,1024,128*1024,64,4*1024*1024};
     auto c=g::Session::create(g::Role::client,*profile,g::ResponsePolicy::standard,limits);
     auto s=g::Session::create(g::Role::server,*profile,g::ResponsePolicy::standard,limits);
@@ -93,7 +95,7 @@ auto lifecycle(bool uring,bool cancel) -> bool {
     auto context=io::make_io_context(uring);
     io::local_stream_socket socket(context),peer(context);
     if (io::connect_pair(socket,peer)) return false;
-    auto profile=g::RequestProfile::create("nexus.Service","host",false); if (!profile) return false;
+    auto profile=grpc_test_profile("nexus.Service","host",false); if (!profile) return false;
     auto protocol=g::Session::create(g::Role::server,*profile); if (!protocol) return false;
     Lower lower(socket); Channel channel(lower,std::move(*protocol)); Pending pending;
     capy::run_async(context.get_executor())(lifecycle_run(channel,g::Clock::now()+(cancel ? 5s : 40ms),pending));
@@ -121,7 +123,7 @@ auto abandon_wait(Stream& channel) -> capy::task<capy::results<>> {
 auto abandoned(io::io_context& context,AbandonState& state) -> capy::task<> {
     io::local_stream_socket socket(context),peer(context);
     if (io::connect_pair(socket,peer)) co_return;
-    auto profile=g::RequestProfile::create("nexus.Service","host",false); if (!profile) co_return;
+    auto profile=grpc_test_profile("nexus.Service","host",false); if (!profile) co_return;
     auto protocol=g::Session::create(g::Role::server,*profile); if (!protocol) co_return;
     TrackedLower lower{Lower(socket),state};
     g::Channel channel(lower,std::move(*protocol),g::Clock::now()+5s);

@@ -3,7 +3,6 @@ import std;
 import containers.flat_hash_map;
 import grpc.session;
 import grpc.headers;
-import grpc.message;
 import http2.session_core;
 import nghttp2;
 

@@ -6,12 +6,12 @@ const protocolId = /^[A-Za-z0-9_-]{1,255}$/;
 // Generated from plugins/plugins.toml by scripts/generate-protocol-manifest.py.
 const reservedNames = new Set([
     "anytls", "auto-detect-interface", "block", "bridge", "default", "direct", "endpoint", "fallback",
-    "fixed-tcp", "fixed-udp", "http", "http-connect", "hysteria2", "inbound", "interface", "libraries",
-    "library", "listener-users", "load-balance", "mark", "masque", "masque-client", "masque-server",
-    "memory-watchdog", "mixed", "naive", "netbird", "network-strategy", "network-type", "openconnect",
-    "openvpn-client", "openvpn-server", "outbound", "plugin", "redirect", "reference", "reverse-tunnel",
-    "selector", "shadowsocks", "shadowtls", "snell", "sni-demux", "socks5", "ssh", "tailscale", "tproxy",
-    "trojan", "tuic", "tun", "url-test", "vless", "wireguard", "xhttp"
+    "fixed-tcp", "fixed-udp", "grpc", "http", "http-connect", "hysteria2", "inbound", "interface",
+    "libraries", "library", "listener-users", "load-balance", "mark", "masque", "masque-client",
+    "masque-server", "memory-watchdog", "mixed", "naive", "netbird", "network-strategy", "network-type",
+    "openconnect", "openvpn-client", "openvpn-server", "outbound", "plugin", "redirect", "reference",
+    "reverse-tunnel", "selector", "shadowsocks", "shadowtls", "snell", "sni-demux", "socks5", "ssh",
+    "tailscale", "tproxy", "trojan", "tuic", "tun", "url-test", "vless", "wireguard", "xhttp"
 ]);
 const reservedPrefixes = ["default-"];
 // END generated library names

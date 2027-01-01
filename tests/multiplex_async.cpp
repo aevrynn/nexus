@@ -7,6 +7,8 @@ import grpc.stream;
 import net.socket_stream;
 import capy;
 import corosio;
+import relay.module_loader;
+#include "support/grpc_test_profile.hpp"
 namespace g=grpc;
 namespace io = ::corosio;
 using namespace std::chrono_literals;
@@ -94,7 +96,7 @@ auto selective_exercise(Channel& client,Channel& server,std::span<std::uint8_t c
 }
 auto selective(bool uring,bool manual)->bool{
     auto context=io::make_io_context(uring);io::local_stream_socket left(context),right(context);if(io::connect_pair(left,right))return false;
-    auto profile=*g::RequestProfile::create("multiplex","localhost",false);g::Limits limits{8192,4160,4096,65536,64,4*1024*1024};limits.max_concurrent_streams=4;
+    auto profile=*grpc_test_profile("multiplex","localhost",false);g::Limits limits{8192,4160,4096,65536,64,4*1024*1024};limits.max_concurrent_streams=4;
     auto c=g::MultiplexSession::create(g::Role::client,profile,g::ResponsePolicy::standard,limits),s=g::MultiplexSession::create(g::Role::server,profile,g::ResponsePolicy::standard,limits);if(!c||!s)return false;
     Lower clower(left),slower(right);Channel client(clower,std::move(*c),g::Clock::now()+3s),server(slower,std::move(*s),g::Clock::now()+3s);
     std::vector<std::uint8_t> payload(128*1024,17);Result result;
@@ -106,7 +108,7 @@ auto selective(bool uring,bool manual)->bool{
 auto test(bool uring)->bool{
     auto context=io::make_io_context(uring);io::local_stream_socket left(context),right(context);
     if(io::connect_pair(left,right))return false;
-    auto profile=*g::RequestProfile::create("multiplex","localhost",false);
+    auto profile=*grpc_test_profile("multiplex","localhost",false);
     g::Limits limits{8192,4160,4096,65536,64,4*1024*1024};limits.max_concurrent_streams=4;
     auto c=g::MultiplexSession::create(g::Role::client,profile,g::ResponsePolicy::standard,limits);
     auto s=g::MultiplexSession::create(g::Role::server,profile,g::ResponsePolicy::standard,limits);if(!c||!s)return false;

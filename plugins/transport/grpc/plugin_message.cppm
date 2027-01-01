@@ -1,7 +1,7 @@
-export module grpc.message;
+export module plugin.grpc.message;
 import std;
 
-export namespace grpc {
+export namespace nexus::grpc_wire {
     inline constexpr std::size_t max_message_bytes=4*1024*1024,max_hunk_bytes=1024*1024;
     enum class MessageStatus { incomplete,accepted,malformed,compressed,too_large,truncated,closed };
     struct Varint { MessageStatus status=MessageStatus::incomplete; std::size_t consumed=0; std::uint64_t value=0; };
@@ -51,7 +51,7 @@ export namespace grpc {
 
 module :private;
 
-namespace grpc {
+namespace nexus::grpc_wire {
     auto read_varint(std::span<std::uint8_t const> input) noexcept -> Varint {
         std::uint64_t value=0;
         for (std::size_t index=0;index<std::min(input.size(),std::size_t{10});++index) {

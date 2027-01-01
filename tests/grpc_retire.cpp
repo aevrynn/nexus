@@ -1,8 +1,10 @@
 import std;
 import grpc.headers;
-import grpc.message;
+import plugin.grpc.message;
 import grpc.session;
 import http2.client;
+import relay.module_loader;
+#include "support/grpc_test_profile.hpp"
 namespace g=grpc;
 namespace h=http2;
 struct Test {
@@ -12,7 +14,7 @@ struct Test {
     std::vector<std::uint8_t> received,wire;
     bool failed=false;
     Test() {
-        auto profile=g::RequestProfile::create("nexus.Service","host",false);if (!profile) {failed=true;return;}
+        auto profile=grpc_test_profile("nexus.Service","host",false);if (!profile) {failed=true;return;}
         auto s=g::Session::create(g::Role::server,*profile);auto c=h::Client::create();if (!s || !c) {failed=true;return;}
         server=std::move(*s);client=std::move(*c);
     }
@@ -79,7 +81,7 @@ auto main() -> int {
         std::vector<std::uint8_t> payload(524288);for (std::size_t i=0;i<payload.size();++i) payload[i]=static_cast<std::uint8_t>(i*17);
         auto queued=test.server->queue(payload);if (!queued || !*queued || !test.server->close_output()) return 14;
         test.pump(chunk);if (test.failed || test.server->failure() || test.client->failure()) return 15;
-        auto response=test.client->response(*test.first);auto encoded=g::encode_message(payload);
+        auto response=test.client->response(*test.first);auto encoded=nexus::grpc_wire::encode_message(payload);
         if (!response || response->failure || !response->remote_end || !response->closed || !encoded || test.received!=*encoded) return 16;
     }
     std::println("Single-RPC graceful GOAWAY0 actual accepted ID, new request before/after retirement races, old512KiB+trailers+EOF, four fragmentation sizes passed");
