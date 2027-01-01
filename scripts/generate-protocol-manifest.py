@@ -16,7 +16,7 @@ from protocol_toolchain import DEPENDENCIES, PLATFORMS, PLUGINS, ROOT
 HOST = ROOT / "src/protocols"
 EDITOR = ROOT / "tools/plugin-sdk/editor.js"
 ANDROID_WORKSPACE = ROOT / "android/core-bridge/src/main/kotlin/org/nexus/android/bridge/workspace"
-ROLES = ("inbound", "outbound", "endpoint", "service")
+ROLES = ("inbound", "outbound", "endpoint", "service", "transport")
 NOTICE = "// Generated from plugins/plugins.toml by scripts/generate-protocol-manifest.py."
 
 
@@ -43,7 +43,7 @@ def macro(feature):
 
 
 def role_cases(gates):
-    """Match the largest enabled set first, with at most four roles.
+    """Match the largest enabled set first.
 
     A client feature can supply the outbound role alone. A full feature
     often enables both directions, whereas MASQUE gates them independently.
@@ -137,7 +137,7 @@ def generate():
         if module == "tailscale":
             required += ("default_control_url",)
         fields(entry, required, ("dependencies",))
-        if not re.fullmatch("[a-z][a-z0-9]{0,254}", module) or entry["family"] not in ("proxy", "vpn", "service"):
+        if not re.fullmatch("[a-z][a-z0-9]{0,254}", module) or entry["family"] not in ("proxy", "vpn", "service", "transport"):
             raise ValueError(f"invalid module directory for {module}")
         path = entry["family"] + "/" + module
         if not (PLUGINS / path / "plugin.cppm").is_file():

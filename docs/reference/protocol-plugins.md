@@ -1,6 +1,6 @@
 # 原生协议插件
 
-协议插件使用 **C++26 命名模块**实现，宿主通过[公开 C ABI](../../include/nexus/protocol_plugin.h)调用。随包动态库、用户声明的共享库和应用静态注册的描述符共用这套接口。一个描述符可以提供入站、出站、端点和服务中的多个角色。
+协议插件使用 **C++26 命名模块**实现，宿主通过[公开 C ABI](../../include/nexus/protocol_plugin.h)调用。随包动态库、用户声明的共享库和应用静态注册的描述符共用这套接口。代理、端点和服务可以组合角色。独立传输使用专用描述符。
 
 **只加载审核过的本地代码。** 插件拥有宿主进程的全部权限。保护配置文件、库文件和父目录，防止未经授权的修改。对受信配置运行 `nxd check` 也会执行库的初始化、入口、配置和释放回调。远程订阅、托管 provider 和工作区导入不能安装或指定本地代码。查看静态元数据和编辑配置无需加载插件。
 
@@ -56,12 +56,15 @@ NX_PLUGIN_ENTRY(ssh) {
 | 只做出站握手，或在已认证承载上准入 | `NX_OUTBOUND` 或 `NX_INBOUND` | [`nx_setup_v2`](../../include/nexus/protocol_plugin.h)、[`nx_admission_v2`](../../include/nexus/protocol_admission.h) |
 | 持续过滤、顺序复用或利用 TLS 握手 | 流角色 | [`nx_keyed_v2`](../../include/nexus/protocol_keyed.h)、[`nx_stream_pool_v1`](../../include/nexus/protocol_pool.h)、[`nx_exchange_v1`](../../include/nexus/protocol_secure_stream.h) |
 | 同一物理连接上的并发子流或 HTTP 交换 | 流角色 | [`nx_multiplex_v1`](../../include/nexus/protocol_multiplex.h)、[`nx_http_stream_v1`](../../include/nexus/protocol_http.h) |
+| 一个或多个 HTTP 请求承载逻辑字节流 | `NX_TRANSPORT` | [`nx_http_channel_v2`](../../include/nexus/protocol_http_channel.h) |
 | QUIC 应用、逻辑流和带地址数据报 | 按角色和承载选择 | [`nx_quic_profile_v1`](../../include/nexus/protocol_quic_profile.h)、[`nx_quic_application_v1`](../../include/nexus/protocol_quic_application.h)、[`nx_quic_tunnel_v1`](../../include/nexus/protocol_quic_forward.h) |
 | IP 包端口或用户态端点 | `NX_ENDPOINT` | [`nx_ip_port_v1`](../../include/nexus/protocol_ip.h)，共享身份另加 [`nx_endpoint_control_v1`](../../include/nexus/protocol_endpoint.h) |
 | 长期服务、管理命令或被动监听 | `NX_SERVICE` | 根表 `nx_service_v1`，按需组合 [`nx_control_v1`](../../include/nexus/protocol_control.h) 或 [`nx_service_listener_v2`](../../include/nexus/protocol_services.h) |
 | 控制面 HTTP 子路径 | `NX_SERVICE` | [`nx_control_http_v1`](../../include/nexus/protocol_control_http.h) 扩展表，按挂载显式授予 `nx_listener_users_v1` |
 
 宿主在绑定时按角色选择工厂。普通流入口中，出站握手、密钥过滤、复用和 TLS 交换这几种配置工厂不能同时命中。控制服务和被动监听服务也有各自的准备入口。同一库需要两个不同的实现时，可用具名选择器返回不同的描述符。[Trojan](../../plugins/proxy/trojan/plugin.cppm) 展示了同一个描述符分别提供出站握手和入站准入，[Tor](../../plugins/service/tor/plugin.cppm) 展示了出站与服务组合。
+
+流的 `transport "xhttp"` 通过模块 ID 绑定独立的 XHTTP 描述符。宿主负责 HTTP 版本、对端、TLS 和 HTTP 会话，插件在准备阶段检查路径和协议选项，并负责请求、配对、上传序列与池策略。配置中使用此传输的流仍单独选择代理模块。带有旧 HTTP 通道表的代理描述符会在装载时被拒绝。
 
 ## 使用
 

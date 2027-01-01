@@ -11,7 +11,7 @@ const reservedNames = new Set([
     "masque-server", "memory-watchdog", "mixed", "naive", "netbird", "network-strategy", "network-type",
     "openconnect", "openvpn-client", "openvpn-server", "outbound", "plugin", "redirect", "reference",
     "reverse-tunnel", "selector", "shadowsocks", "shadowtls", "snell", "sni-demux", "socks5", "ssh",
-    "tailscale", "tproxy", "trojan", "tuic", "tun", "url-test", "vless", "wireguard"
+    "tailscale", "tproxy", "trojan", "tuic", "tun", "url-test", "vless", "wireguard", "xhttp"
 ]);
 const reservedPrefixes = ["default-"];
 // END generated library names

@@ -39,7 +39,7 @@ def plugins(manifest, names):
     result = {}
     for line in manifest.read_text(encoding="utf-8").splitlines():
         folder, _, *deps = line.split()
-        if not re.fullmatch(r"(proxy|vpn|service)/[a-z0-9]+", folder):
+        if not re.fullmatch(r"(proxy|vpn|service|transport)/[a-z0-9]+", folder):
             raise ValueError(f"invalid plugin directory: {folder}")
         name = Path(folder).name
         if name not in names:

@@ -6,7 +6,7 @@ import config.kdl_common;
 
 namespace config {
     auto parse_httpupgrade_transport(glaze::KdlNode const&) -> std::expected<HttpUpgradeTransport,std::string>;
-    auto parse_xhttp(glaze::KdlNode const&,bool) -> std::expected<HttpChannelProfile,std::string>;
+    auto parse_http_channel(glaze::KdlNode const&, std::string_view, bool) -> std::expected<HttpChannelProfile,std::string>;
     [[gnu::cold]] auto parse_stream_transport(glaze::KdlNode const& node,bool outbound)
         -> std::expected<std::variant<HttpUpgradeTransport,GrpcTransport,HttpChannelProfile>,std::string> {
         if (node.tag || node.arguments.size()!=1 || !node.properties.empty() || !kdl::string(node.arguments[0]))
@@ -16,12 +16,12 @@ namespace config {
             auto parsed=parse_httpupgrade_transport(node);if (!parsed) return std::unexpected(std::move(parsed.error()));
             return std::move(*parsed);
         }
-        if (type=="xhttp") {
-            auto parsed=parse_xhttp(node,outbound);
+        if (type!="grpc") {
+            if (!PluginSpec::valid_protocol_id(type)) return kdl::error("invalid stream transport module ID");
+            auto parsed=parse_http_channel(node,type,outbound);
             if (!parsed) return std::unexpected(std::move(parsed.error()));
             return std::move(*parsed);
         }
-        if (type!="grpc") return kdl::error("transport must be httpupgrade, websocket, grpc or xhttp");
         GrpcTransport result;
         containers::inplace_vector<std::string_view,24> seen;
         for (auto const& field:node.children) {

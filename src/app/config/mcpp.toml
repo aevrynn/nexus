@@ -23,7 +23,7 @@ dns-response = { implies = ["policy/dns-response"], defines = ["NEXUS_DNS_RESPON
 
 [build]
 sources = [
-    "xhttp.cpp", "logging.cpp", "kdl_common.cppm", "kdl_common.cpp", "plugin_options.cpp",
+    "http_channel.cpp", "logging.cpp", "kdl_common.cppm", "kdl_common.cpp", "plugin_options.cpp",
     "tls_types.cppm", "service_types.cppm", "extra_types.cppm", "dns_extra_types.cppm",
     "group_types.cppm", "tun_types.cppm", "endpoint_types.cppm",
     "listen_types.cppm", "listen_types.cpp", "listener_conflicts.cpp", "routing_defaults_types.cppm",

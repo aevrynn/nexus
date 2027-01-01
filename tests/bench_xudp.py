@@ -103,7 +103,7 @@ async def measure(pid, port, ctx, user, sessions, packets, window, idle):
             pass
 
 
-def server_config(root):
+def server_config(root, *, transport=""):
     cert, key = generate_self_signed(root)
     user = uuid.uuid4()
     path = root / "uuid"
@@ -119,6 +119,7 @@ inbounds {{
     listen host="127.0.0.1" port={port}
     authentication {{ user "alice" uuid-file="{path}"; }}
     tls {{ certificate-file "{cert}"; private-key-file "{key}"; }}
+    {transport}
   }}
 }}
 outbounds {{ outbound "direct" type="direct"; }}

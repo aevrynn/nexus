@@ -1,12 +1,10 @@
 module;
 #include <nexus/protocol_plugin.h>
-#include <nexus/protocol_http_channel.h>
 #include <nexus/protocol_keyed.h>
 #include <nexus/protocol_packet_stream.h>
 export module plugin.vless;
 import std;
 import plugin.vless.wire;
-import plugin.vless.http;
 import plugin.vless.options;
 import plugin.vless.session;
 import plugin.vless.association;
@@ -61,7 +59,6 @@ namespace nexus::vless {
         {NX_KEYED_EXTENSION, &keyed},
         {NX_STREAM_CONSTRAINTS_EXTENSION, &constraints},
         {NX_PACKET_STREAM_EXTENSION, &packets},
-        {NX_HTTP_CHANNEL_EXTENSION, &channel::api}
     };
     constexpr nx_protocol_v4 descriptor{
         .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v4),

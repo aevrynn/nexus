@@ -56,3 +56,6 @@ NX_MODULE(vless)
 #ifdef MCPP_FEATURE_WIREGUARD
 NX_MODULE(wireguard)
 #endif
+#ifdef MCPP_FEATURE_XHTTP
+NX_MODULE(xhttp)
+#endif

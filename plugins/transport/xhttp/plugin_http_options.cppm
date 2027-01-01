@@ -1,12 +1,32 @@
 module;
 #include <nexus/protocol_http_channel.h>
-export module plugin.vless.http_options;
+export module plugin.xhttp.http_options;
 import std;
-import plugin.vless.http_state;
+import plugin.xhttp.http_state;
 
-namespace nexus::vless::channel {
+namespace nexus::xhttp::channel {
     [[nodiscard]] auto view(nx_option_text text) noexcept -> std::string_view {
         return text.data ? std::string_view(text.data, text.size) : std::string_view{};
+    }
+
+    [[nodiscard]] auto set_path(nx_http_text input, std::string& path) -> bool {
+        if (!input.data || !input.size || input.size > 1024 || input.data[0] != '/') return false;
+        auto value = std::string_view(input.data, input.size);
+        auto rest = value.substr(1);
+        while (!rest.empty()) {
+            auto split = rest.find('/');
+            auto segment = rest.substr(0, split);
+            if (segment.empty() || segment == "." || segment == ".." ||
+                !std::ranges::all_of(segment, [](char c) {
+                    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                        (c >= '0' && c <= '9') || std::string_view("-_.~").contains(c);
+                })) return false;
+            if (split == rest.npos) break;
+            rest.remove_prefix(split + 1);
+        }
+        path.assign(value);
+        if (path.back() != '/') path.push_back('/');
+        return true;
     }
     [[nodiscard]] auto field(nx_option_node const& node) noexcept -> nx_option_value const* {
         if (node.tag.data || node.argument_count != 1 || node.property_count || node.child_count ||
@@ -113,8 +133,8 @@ namespace nexus::vless::channel {
     }
 }
 
-export namespace nexus::vless::channel {
-    [[nodiscard]] auto prepare(nx_channel_config const* cfg, nx_channel_plan* plan) noexcept -> int {
+export namespace nexus::xhttp::channel {
+    [[nodiscard]] auto prepare(nx_channel_config const* cfg, nx_channel_plan* plan) noexcept -> int try {
         if (!cfg || !plan || !nx_options_valid(cfg->options) || cfg->options->passwords ||
             (cfg->count && !cfg->headers) || (cfg->role != NX_INBOUND && cfg->role != NX_OUTBOUND) ||
             !cfg->upload || cfg->upload > 3 || !cfg->download || cfg->download > 3) return -1;
@@ -122,6 +142,10 @@ export namespace nexus::vless::channel {
                  .window = 30, .sessions = 64};
         bool client = cfg->role == NX_OUTBOUND;
         auto policy = std::make_unique<Policy>();
+        if (!set_path(cfg->upload_path, policy->upload_path))
+            return nx_options_error(cfg->options, "path");
+        if (cfg->separate && (!client || !set_path(cfg->download_path, policy->download_path)))
+            return nx_options_error(cfg->options, "download-settings");
         std::set<std::string_view> seen;
         for (auto const& node : std::span(cfg->options->nodes, cfg->options->count)) {
             if (!seen.insert(view(node.name)).second || !option(*policy, *plan, node, client))
@@ -149,5 +173,7 @@ export namespace nexus::vless::channel {
         plan->concurrency = policy->pool.concurrency;
         plan->policy = policy.release();
         return NX_READY;
+    } catch (...) {
+        return -1;
     }
 }

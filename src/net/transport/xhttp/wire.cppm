@@ -5,31 +5,9 @@ import std;
 import xhttp.config;
 
 export namespace xhttp {
-    enum class WireError { path };
     using Field=std::pair<std::string,std::string>;
 
-    [[nodiscard]] constexpr auto path_byte(char c) noexcept -> bool {
-        return (c>='a' && c<='z') || (c>='A' && c<='Z') || (c>='0' && c<='9') ||
-            c=='-' || c=='_' || c=='.' || c=='~';
-    }
-
-    [[nodiscard]] inline auto normalize_path(std::string_view path) -> std::expected<std::string,WireError> {
-        if (path.empty() || path.front()!='/' || path.size()>1024) return std::unexpected(WireError::path);
-        auto rest=path.substr(1);
-        while (!rest.empty()) {
-            auto split=rest.find('/');
-            auto segment=rest.substr(0,split);
-            if (segment.empty() || segment=="." || segment==".." || !std::ranges::all_of(segment,path_byte))
-                return std::unexpected(WireError::path);
-            if (split==rest.npos) break;
-            rest.remove_prefix(split+1);
-        }
-        auto result=std::string(path);
-        if (path.back()!='/') result.push_back('/');
-        return result;
-    }
-
-    using Wire = nx_http_channel_v1;
+    using Wire = nx_http_channel_v2;
     using Header = nx_http_field;
     using Incoming = nx_channel_incoming;
     [[nodiscard]] inline auto wire(nx_protocol_v4 const* api) noexcept -> Wire const* {
@@ -69,7 +47,9 @@ export namespace xhttp {
         std::vector<Header> headers;
         headers.reserve(cfg.headers.size());
         for (auto const& [name, value] : cfg.headers) headers.push_back({text(name), text(value)});
-        nx_channel_config input{options, headers.data(), headers.size(), inbound ? NX_INBOUND : NX_OUTBOUND,
+        nx_channel_config input{options, headers.data(), headers.size(), text(cfg.endpoint.path),
+                                 cfg.download ? text(cfg.download->endpoint.path) : nx_http_text{},
+                                 inbound ? NX_INBOUND : NX_OUTBOUND,
                                  upload, download, cfg.download.has_value(), authenticated};
         nx_channel_plan plan{};
         if (api.prepare(&input, &plan) || !plan.policy)
@@ -91,7 +71,7 @@ export namespace xhttp {
         return channel;
     }
     [[nodiscard]] inline auto format(Channel const& p, Endpoint const& ep, bool secure) noexcept -> nx_channel_format {
-        return {text(ep.path), text(ep.authority), p.policy.get(), version(ep.version),
+        return {text(ep.authority), p.policy.get(), version(ep.version),
                 secure || ep.version == HttpVersion::http3};
     }
     [[nodiscard]] inline auto session_id(Wire const& api, std::array<std::uint8_t, 16> const& random) -> std::string {

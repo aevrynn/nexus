@@ -1,11 +1,11 @@
 module;
 #include <nexus/protocol_http_channel.h>
-export module plugin.vless.http;
+export module plugin.xhttp.http;
 import std;
-import plugin.vless.http_state;
-import plugin.vless.http_options;
+import plugin.xhttp.http_state;
+import plugin.xhttp.http_options;
 
-namespace nexus::vless::channel {
+namespace nexus::xhttp::channel {
     using namespace std::string_view_literals;
     constexpr auto key_size = 36u;
     constexpr auto marker = "?x_padding="sv;
@@ -19,8 +19,7 @@ namespace nexus::vless::channel {
         return (!value.size || value.data) && view(value).find_first_of("\r\n\0"sv) == std::string_view::npos;
     }
     [[nodiscard]] auto valid(nx_channel_format const& f) noexcept -> bool {
-        return f.policy && f.version && f.version <= 3 && f.path.size && f.path.size <= 1025 &&
-               f.authority.size <= 65535 && safe(f.path) && safe(f.authority);
+        return f.policy && f.version && f.version <= 3 && f.authority.size <= 65535 && safe(f.authority);
     }
     [[nodiscard]] auto policy(nx_channel_format const& f) noexcept -> Policy const& {
         return *static_cast<Policy const*>(f.policy);
@@ -104,9 +103,10 @@ namespace nexus::vless::channel {
     [[nodiscard]] auto classify(nx_channel_format const& f, nx_http_message const& m) noexcept -> std::optional<Route> {
         auto path = view(m.target);
         path = path.substr(0, path.find('?'));
-        if (!path.starts_with(view(f.path))) return {};
-        path.remove_prefix(f.path.size);
-        auto mode = policy(f).mode;
+        auto const& settings = policy(f);
+        if (!path.starts_with(settings.upload_path)) return {};
+        path.remove_prefix(settings.upload_path.size());
+        auto mode = settings.mode;
         auto method = view(m.method);
         if (path.empty()) {
             if (method != "POST" || m.version == 1 || (mode != Mode::automatic && mode != Mode::duplex)) return {};
@@ -126,7 +126,7 @@ namespace nexus::vless::channel {
             return Route{Kind::upload, key};
         }
         if (mode == Mode::split || !path.starts_with('/') || (!m.has_length && m.version == 1) ||
-            (m.has_length && (!m.length || m.length > policy(f).max_body))) return {};
+            (m.has_length && (!m.length || m.length > settings.max_body))) return {};
         path.remove_prefix(1);
         if (path.empty() || path.size() > 20 || (path.size() > 1 && path.front() == '0')) return {};
         std::uint64_t sequence = 0;
@@ -197,7 +197,9 @@ namespace nexus::vless::channel {
             auto end = std::to_chars(digits.data(), digits.data() + digits.size(), q->sequence).ptr;
             sequence = {digits.data(), end};
         }
-        auto base = f->path.size + (q->kind ? key_size : 0) + (sequence.empty() ? 0 : sequence.size() + 1);
+        auto target = std::string_view(kind == Kind::download && !settings.download_path.empty() ?
+                                       settings.download_path : settings.upload_path);
+        auto base = target.size() + (q->kind ? key_size : 0) + (sequence.empty() ? 0 : sequence.size() + 1);
         auto header = settings.placement == Placement::header;
         auto referer = settings.placement == Placement::referer;
         auto pad = header ? 0 : pad_size(*f, q->entropy);
@@ -222,7 +224,6 @@ namespace nexus::vless::channel {
         }
         // The Referer contains the complete request target before its
         // padding query. Both views can reference that single copy.
-        auto target = view(f->path);
         if (!header || q->kind) {
             auto start = dest;
             append(target);
@@ -275,9 +276,9 @@ namespace nexus::vless::channel {
     }
 }
 
-export namespace nexus::vless::channel {
-    inline constexpr nx_http_channel_v1 api{
-            NX_HTTP_CHANNEL_ABI, sizeof(nx_http_channel_v1),
+export namespace nexus::xhttp::channel {
+    inline constexpr nx_http_channel_v2 api{
+            NX_HTTP_CHANNEL_ABI, sizeof(nx_http_channel_v2),
             prepare, [](void* p) { delete static_cast<Policy*>(p); },
             session, request, reply, inspect, attach, admit, consume, progress, next_open, begin_post, post_reply,
             [](void const* policy, std::uint16_t concurrency) noexcept -> void* {

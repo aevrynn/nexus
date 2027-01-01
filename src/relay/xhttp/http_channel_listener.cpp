@@ -1,7 +1,10 @@
+module;
+#include "../../../include/nexus/protocol_plugin.h"
 module relay;
 import std;
 import config;
 import relay.plugin;
+import relay.module_loader;
 import :stream_admission;
 import :relay_pool;
 import containers.flat_hash_set;
@@ -121,9 +124,11 @@ namespace relay {
                                   InboundTlsRuntime const& tls_rt, TrafficProtocol tcp, TrafficProtocol udp, bool preflight)
         -> std::expected<std::unique_ptr<http_channel::InboundProfile>, std::string> {
         if (!cfg.http_channel || !filter) return std::unexpected("missing HTTP channel profile");
-        auto* wire = xhttp::wire(filter->api);
-        if (!wire) return std::unexpected("missing HTTP channel extension");
         auto const& transport = *cfg.http_channel;
+        auto carrier = module_descriptor(transport.module, NX_TRANSPORT);
+        if (!carrier) return std::unexpected(std::move(carrier.error()));
+        auto* wire = xhttp::wire(*carrier);
+        if (!wire) return std::unexpected("missing HTTP channel extension");
         if (transport.endpoint.version == xhttp::HttpVersion::http3 &&
             (cfg.reality || !tls_rt.ech_key_file.empty() ||
              (!tls_rt.atomic_credential && cfg.certificate_provider.empty() && cfg.certificate_file.empty())))

@@ -1,5 +1,6 @@
 module relay:xhttp_http3_server;
 import std;
+import :http_h3_stream_io;
 import nghttp3;
 import http2.client_types;
 import http2.server_streams;
@@ -33,7 +34,7 @@ namespace relay::http_channel {
             if (headers.size()>fields.size()) return false;
             std::size_t count=0;
             for (auto const& [name,value]:headers)
-                fields[count++]=h3_field(xhttp::view(name),xhttp::view(value));
+                fields[count++]=http_stream::h3_nv(xhttp::view(name),xhttp::view(value));
             return channel_.respond(id_,std::span(fields).first(count),body);
         }
         auto read(std::span<std::uint8_t> output, Deadline until = {}) -> capy::task<std::expected<std::size_t, IoError>> {

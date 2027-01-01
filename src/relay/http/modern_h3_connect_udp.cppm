@@ -1,5 +1,6 @@
 module relay:modern_h3_connect_udp;
 import std;
+import :http_h3_stream_io;
 import relay.principal_limits;
 import relay.session_quota;
 import :http_h3_connect;

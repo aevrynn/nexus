@@ -2,7 +2,7 @@
 
 Nexus separates user-portable proxy configuration from platform-specific host runtime bindings so Desktop, Mobile, and headless CLI deployments can share one library format without mutating user profiles in place.
 
-The desktop GUI calls the [configuration library](../../src/app/provider/) directly. Linux packages ship `nxd` for forwarding, validation and management commands. See the [forwarding boundary](../decisions/0009-forwarding-core.md).
+The desktop GUI calls the [configuration library](../../src/app/provider/) directly. The commands below document current releases. The [forwarding boundary](../decisions/0009-forwarding-core.md) moves workspace composition and subscription import into the client and makes native KDL the deployment input for `nxd`.
 
 ## 1. Portable settings and host bindings
 

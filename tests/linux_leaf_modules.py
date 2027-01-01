@@ -76,3 +76,24 @@ async def verify_leaf_modules(binary, root, reject, running, loaded):
                 await check_udp(proxy)
                 for owner in (sid, pid):
                     loaded(owner, name)
+    await verify_http_channel(binary, root, reject, running, loaded)
+
+
+async def verify_http_channel(binary, root, reject, running, loaded):
+    folder = root / "xhttp"
+    folder.mkdir()
+    server, port, client, proxy = vless_pair(
+        folder, "xudp", transport='transport "xhttp" { path "/split"; mode "stream-one"; }')
+    isolated = root / "nxd"
+    inner = root / "nxd-vless.so"
+    inner.symlink_to(binary.with_name(inner.name).resolve())
+    try:
+        for cfg in (server, client):
+            await reject(isolated, cfg, cfg.read_text(), "nxd-xhttp.so", "check")
+    finally:
+        inner.unlink()
+    async with running(binary, server, port) as sid, running(binary, client, proxy) as pid:
+        for owner in (sid, pid):
+            loaded(owner, "nxd-xhttp.so", "nxd-vless.so")
+        await check_tcp(proxy)
+        await check_udp(proxy)

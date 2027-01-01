@@ -29,10 +29,7 @@ namespace config {
             auto text=scalar(field);
             if (!text) return false;
             if (field.name=="host" && authority(*text)) {endpoint.authority=*text;return true;}
-            if (field.name=="path") {
-                auto path=xhttp::normalize_path(*text);
-                if (path) {endpoint.path=std::move(*path);return true;}
-            }
+            if (field.name=="path") {endpoint.path=*text;return true;}
             if (field.name=="protocol") {
                 auto parsed=version(*text);
                 if (parsed) {endpoint.version=*parsed;return true;}
@@ -78,25 +75,27 @@ namespace config {
 
     }
 
-    auto parse_xhttp(Node const& node,bool outbound) -> std::expected<HttpChannelProfile,std::string> {
+    auto parse_http_channel(Node const& node, std::string_view module, bool outbound)
+        -> std::expected<HttpChannelProfile,std::string> {
         HttpChannelProfile out;
+        out.module = module;
         std::set<std::string_view> seen;
         std::size_t header_bytes=0;
         glaze::KdlDocument options;
         for (auto const& field:node.children) {
             if (field.name=="header") {
                 if (field.tag || !field.properties.empty() || !field.children.empty() || field.arguments.size()!=2)
-                    return error("XHTTP header requires a lowercase name and value");
+                    return error("HTTP channel header requires a lowercase name and value");
                 auto name=string(field.arguments[0]),data=string(field.arguments[1]);
                 if (!name || !data || !xhttp::valid_header(*name,*data) || out.headers.size()==32 ||
                     std::ranges::contains(out.headers,*name,&xhttp::Field::first))
-                    return error("invalid or duplicate XHTTP header");
+                    return error("invalid or duplicate HTTP channel header");
                 header_bytes+=name->size()+data->size()+32;
-                if (header_bytes>8192) return error("XHTTP custom headers exceed 8192 bytes");
+                if (header_bytes>8192) return error("HTTP channel custom headers exceed 8192 bytes");
                 out.headers.emplace_back(*name,*data);
                 continue;
             }
-            if (!seen.insert(field.name).second) return error("duplicate XHTTP field: ", field.name);
+            if (!seen.insert(field.name).second) return error("duplicate HTTP channel field: ", field.name);
             if (field.name == "host" || field.name == "path" || field.name == "protocol") {
                 if (!endpoint_field(field, out.endpoint)) return error("invalid HTTP channel endpoint field: ", field.name);
             } else if (outbound && field.name == "download-settings") {

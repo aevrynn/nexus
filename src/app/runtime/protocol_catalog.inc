@@ -7,6 +7,7 @@
         case NX_SERVICE: return "\"service\"";
         case NX_ENDPOINT: return "\"endpoint\"";
         case NX_INBOUND: return "\"inbound\"";
+        case NX_TRANSPORT: return "\"transport\"";
         default: std::unreachable();
         }
     }
@@ -64,6 +65,9 @@
         {"vless", "vless", NX_INBOUND | NX_OUTBOUND},
 #elif defined(MCPP_FEATURE_VLESS_CLIENT)
         {"vless", "vless", NX_OUTBOUND},
+#endif
+#if defined(MCPP_FEATURE_XHTTP_VLESS) || defined(MCPP_FEATURE_XHTTP_VLESS_CLIENT)
+        {"xhttp", "xhttp", NX_TRANSPORT},
 #endif
 #if defined(MCPP_FEATURE_TROJAN)
         {"trojan", "trojan", NX_INBOUND | NX_OUTBOUND},

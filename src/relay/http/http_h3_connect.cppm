@@ -1,7 +1,8 @@
 module relay:http_h3_connect;
 import std;
 import :http_stream;
-import :http_input_ring;
+import :http_buffers;
+import :http_h3_stream_io;
 import http.header;
 import http2.headers;
 import http2.client_types;
@@ -31,20 +32,8 @@ import corosio;
 namespace relay::http_stream {
     namespace h3 = ::nghttp3;
     namespace q = ::ngtcp2;
-    using H3Clock = std::chrono::steady_clock;
-    using H3Deadline = std::optional<H3Clock::time_point>;
-
     inline constexpr std::size_t kH3StreamCapacity = 32;
-    inline constexpr std::size_t kH3Window = 128 * 1024;
     inline constexpr std::size_t kH3MaxDatagramQueue = 256;
-
-    inline auto h3_nv(std::string_view key, std::string_view value) noexcept -> h3::nghttp3_nv {
-        bool const sensitive = header_ci_equal(key, "authorization") || header_ci_equal(key, "proxy-authorization") ||
-                               header_ci_equal(key, "cookie") || header_ci_equal(key, "set-cookie");
-        return {reinterpret_cast<std::uint8_t const*>(key.data()),
-                reinterpret_cast<std::uint8_t const*>(value.data()),
-                key.size(), value.size(), static_cast<std::uint8_t>(sensitive ? h3::nv_flag_never_index : h3::nv_flag_none)};
-    }
 
     inline auto build_connect_udp_path(std::string_view host, std::uint16_t port) -> std::optional<std::string> {
         if (host.empty() || host.size() > 255 || host == "." || host == "..") return std::nullopt;
@@ -71,17 +60,11 @@ namespace relay::http_stream {
         return encoded;
     }
 
-    struct H3ConnectStream {
+    struct H3ConnectStream : H3ByteStream {
         using DatagramQueue = std::deque<std::vector<std::uint8_t>>;
-        LazyInputRing input{kH3Window};
-        std::vector<http2::Header> headers;
-        WriteBuffer output;
         // Only a CONNECT-UDP stream can receive datagrams. Keep ordinary
         // byte streams free of deque blocks even with eager allocators.
         std::unique_ptr<DatagramQueue> rx_dgrams;
-        std::size_t header_bytes = 0, acked = 0;
-        bool accepted = false, complete = false, failed = false, closed = false, retired = false, abort = false;
-        bool remote_end = false, fin_requested = false, fin_written = false, supplied = false, credited = false;
         bool is_datagram = false;
     };
 
@@ -181,23 +164,11 @@ namespace relay::http_stream {
         auto state() noexcept { return bundle_.hooks.find(id_); }
 
         auto wait(H3Deadline deadline = {}) -> capy::task<bool> {
-            if (bundle_.hooks.dead) co_return false;
-            auto& event = driver_.changed();
-            event.clear();
-            auto [error] = deadline ? co_await corosio::timeout(event.wait(), *deadline) : co_await event.wait();
-            co_return !error && !bundle_.hooks.dead;
+            return wait_h3_stream_change(bundle_, driver_, deadline);
         }
 
         auto respond(std::span<h3::nghttp3_nv const> fields, bool body) -> bool {
-            auto* s = state();
-            if (!s || s->failed || s->closed) return false;
-            if (bundle_.app.h3().response(id_, fields, body)) {
-                if (bundle_.app.h3().terminal_error()) { bundle_.app.request_stop(); driver_.notify(); }
-                return false;
-            }
-            if (auto* cur = state()) cur->fin_requested = !body;
-            driver_.notify();
-            return true;
+            return respond_h3_stream(bundle_, driver_, id_, fields, body);
         }
 
         auto reply(Output& out, bool local) -> bool {
@@ -324,24 +295,7 @@ namespace relay::http_stream {
 
         auto release() noexcept -> void {
             if (std::exchange(released_, true)) return;
-            auto* s = state();
-            if (!s || s->retired) return;
-            bundle_.app.discard_body(s->input.size());
-            s->input.discard();
-            if (s->is_datagram)
-                std::erase_if(bundle_.hooks.tx_dgrams, [id = id_](auto const& p) { return p.stream == id; });
-            if (s->closed) {
-                bundle_.hooks.streams.erase(id_);
-                if ((id_ & 3) == 0) bundle_.app.extend_client_streams(1);
-            } else {
-                s->retired = true;
-                if (!s->remote_end || !s->fin_written) {
-                    bundle_.hooks.fail(*s);
-                    if (!bundle_.app.stopping() && bundle_.app.flush_pending())
-                        bundle_.app.request_stop();
-                }
-            }
-            driver_.notify();
+            retire_h3_stream(bundle_, driver_, id_);
         }
     };
 }

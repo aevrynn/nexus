@@ -55,6 +55,6 @@ export NEXUS_CORE_BIN="$PWD/../dist-android-core/nxd-arm64"
 
 ### 转发内核发布构建
 
-[内核清单](../mcpp/android-arm64/mcpp.toml)和 JNI 使用相同的 NDK 与 API 29 基线。转发进程使用各端共用的 `profile-distribution`，支持通用入站、出站、端点和服务，通过 `epoll` 处理 I/O。19 个[协议模块](../docs/build/mcpp-workspace.md#随包协议模块)用 NDK 的 `clang++` 编译为 C++26 动态库，静态链接 libc++，通过公开 C ABI 与内核交互。Android 只加载随 APK 签名分发的模块。Gradle 逐个检查 ARM64 ELF 类型、16 KiB 对齐和动态依赖。转发程序使用 `/system/bin/linker64`。CI 调试包也包含转发程序和模块。
+[内核清单](../mcpp/android-arm64/mcpp.toml)和 JNI 使用相同的 NDK 与 API 29 基线。转发进程使用各端共用的 `profile-distribution`，支持通用入站、出站、端点和服务，通过 `epoll` 处理 I/O。20 个[协议模块](../docs/build/mcpp-workspace.md#随包协议模块)用 NDK 的 `clang++` 编译为 C++26 动态库，静态链接 libc++，通过公开 C ABI 与内核交互。Android 只加载随 APK 签名分发的模块。Gradle 逐个检查 ARM64 ELF 类型、16 KiB 对齐和动态依赖。转发程序使用 `/system/bin/linker64`。CI 调试包也包含转发程序和模块。
 
 CI 和发布流程通过与 Linux 共用的[构建步骤](../scripts/build-nxd-release.sh)单阶段构建 `nxd` 和随包模块，统一采用 `-O3` 与 Full LTO。Android 的 NDK、Bionic、APK 清单和 16 KiB ELF 对齐由平台入口处理。设备上的 VPN 授权与 TUN 交接需在真机验证。

@@ -10,7 +10,7 @@ import memory.budget;
 import http2.client;
 import http2.server_streams;
 #include "../include/nexus/protocol_http_channel.h"
-extern "C" auto nx_builtin_vless() -> nx_protocol_v4 const*;
+extern "C" auto nx_builtin_xhttp() -> nx_protocol_v4 const*;
 
 namespace {
     auto require(bool condition,std::string_view label) -> void {
@@ -18,7 +18,7 @@ namespace {
     }
 
     auto api_table() -> xhttp::Wire const& {
-        auto* table = xhttp::wire(nx_builtin_vless());
+        auto* table = xhttp::wire(nx_builtin_xhttp());
         require(table != nullptr, "HTTP channel extension");
         return *table;
     }
@@ -43,12 +43,13 @@ namespace {
         random[4]=0xAF;
         auto id=xhttp::session_id(api, random);
         require(id=="00000000-af00-4000-8000-000000000000","canonical UUID");
-        auto prefix=xhttp::normalize_path("/api/edge");
-        require(prefix && *prefix=="/api/edge/","normalize endpoint");
-        for (auto invalid:{"/./web","/edge/../next","/%2e%2e/","/api%2fedge/","/api//","/api\\edge","/path?query"})
-            require(!xhttp::normalize_path(invalid),invalid);
         config::HttpChannelProfile cfg;
-        cfg.endpoint={.authority="example.test",.path=*prefix};
+        for (auto invalid:{"/./web","/edge/../next","/%2e%2e/","/api%2fedge/","/api//","/api\\edge","/path?query"}) {
+            cfg.endpoint.path = invalid;
+            require(!settings(cfg), invalid);
+        }
+        std::string prefix = "/api/edge/";
+        cfg.endpoint={.authority="example.test",.path="/api/edge"};
         for (auto place : {"referer","query","header"}) {
             cfg.options = block(std::format(R"(mode "packet-up"; x-padding-bytes "100-1000";
                 x-padding-placement "{}"; x-padding-header "padding-unit";)",place));
@@ -77,14 +78,14 @@ namespace {
             return h.start(profile) && h.add(":method","POST") && h.add(":authority",cfg.endpoint.authority) &&
                    h.add(":path",target) && h.finish(profile,true).has_value();
         };
-        require(valid_target(*prefix+id+"/0"),"valid sequence");
+        require(valid_target(prefix+id+"/0"),"valid sequence");
         for (auto [pos, value] : {std::pair{8u,'0'}, {9u,'A'}, {10u,'g'}, {14u,'1'}, {19u,'7'}, {35u,':'}}) {
             auto changed = id;
             changed[pos]=value;
-            require(!valid_target(*prefix+changed+"/0"),"invalid UUID");
+            require(!valid_target(prefix+changed+"/0"),"invalid UUID");
         }
         for (auto suffix:{"/00","/-1","/1/", "/18446744073709551615"})
-            require(!valid_target(*prefix+id+suffix),"invalid sequence");
+            require(!valid_target(prefix+id+suffix),"invalid sequence");
         require(!valid_target("/api/edge2/"+id+"/0"),"strict prefix boundary");
     }
 
@@ -347,8 +348,8 @@ routing {{ final "edge"; }}
                 "HTTP channel projection");
         auto const& options=*parsed->tcp_proxy_outbounds.front().config.http_channel;
         auto channel=prepare(options);
-        require(options.endpoint.path=="/edge/" && options.download && options.download->port==9001 &&
-            options.download->endpoint.path=="/read/" && channel.mux.connections==3,"XHTTP config wired to VLESS");
+        require(options.module=="xhttp" && options.download && options.download->port==9001 &&
+            channel.mux.connections==3,"independent HTTP channel configuration");
         xhttp::Request sample;
         auto const& api = api_table();
         auto id = xhttp::session_id(api,{});
@@ -356,6 +357,10 @@ routing {{ final "edge"; }}
                 "projected padding");
         auto head = sample.http1();
         require(head && head->contains(std::string(40,'X')) && !head->contains("application/grpc"),"padding and gRPC policy");
+        require(head->starts_with("POST /edge/" + id + "/0 "), "normalized upload path");
+        require(sample.build(api, channel, options.download->endpoint, xhttp::RequestKind::download, id, 0, 0,
+                             false, 19) && xhttp::view(sample.fields()[2].value) == "/read/" + id,
+                "normalized separate download path");
         auto accepts=[](std::string_view mode,std::string_view extra) {
             auto value = parse(mode,"h1",extra);
             if (!value || value->tcp_proxy_outbounds.empty()) return false;

@@ -72,7 +72,7 @@ namespace relay::contract {
         if (int(setup != nullptr) + int(admission != nullptr) + int(keyed != nullptr) +
             int(mux != nullptr) + int(exchange != nullptr) + int(http != nullptr) > 1) return false;
         if (!keyed && (nx_protocol_stream_pool(api) || nx_protocol_listener(api) || nx_protocol_packet_stream(api) ||
-                       nx_protocol_constraints(api) || nx_protocol_http_channel(api))) return false;
+                       nx_protocol_constraints(api))) return false;
         if (http) return nx_http_stream_valid(http, role);
         if (admission) return nx_admission_valid(admission);
         if (!api->release) return false;
@@ -99,7 +99,6 @@ namespace relay::contract {
         if (auto* packets = nx_protocol_packet_stream(api); packets &&
             (!(api->capabilities & NX_DATAGRAMS) || !nx_packet_stream_valid(packets))) return false;
         if (auto* limits = nx_protocol_constraints(api); limits && !nx_stream_constraints_valid(limits)) return false;
-        if (auto* http = nx_protocol_http_channel(api); http && !nx_http_channel_valid(http)) return false;
         return true;
     }
 
@@ -141,6 +140,17 @@ namespace relay::contract {
             return "obsolete endpoint packet tables, use nexus.ip";
         if (!nx_protocol_valid(api)) return "invalid protocol plugin ABI";
         if (auto name = incompatible_table(api); !name.empty()) return name;
+        auto* channel = nx_protocol_http_channel(api);
+        if (api->capabilities & NX_TRANSPORT) {
+            if (api->capabilities != NX_TRANSPORT || !nx_http_channel_valid(channel) ||
+                api->open || api->handshake || api->encode || api->decode || api->close ||
+                api->service || api->stream || api->transport || api->records ||
+                api->release || api->resource || api->lifecycle || api->result || api->principal)
+                return "invalid HTTP channel transport ABI";
+            return {};
+        } else if (channel) {
+            return "HTTP channel requires a transport descriptor";
+        }
         if (auto* factory = nx_protocol_configure(api); factory && !nx_configure_valid(factory))
             return "invalid configuration factory ABI";
         auto capacity = api->handshake_capacity ? api->handshake_capacity : 65536u;

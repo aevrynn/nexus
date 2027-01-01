@@ -133,7 +133,7 @@ control socket="/run/nexus/control.sock" \
 
 ### `GET /v1/capabilities`
 
-沿用控制面鉴权。返回 `instance`、字符串形式的 `control_generation` 和 `protocols` 数组。每项的 `type` 标识能力名称，`roles` 列出该构建支持的 `inbound`、`outbound`、`endpoint` 或 `service`。有独立模块的类型另带逻辑名 `module`。例如 `openvpn-client` 和 `openvpn-server` 都对应 `openvpn`。范围为内置基础转发协议与官方协议模块，不包含策略组、第三方库和通用运维服务。
+沿用控制面鉴权。返回 `instance`、字符串形式的 `control_generation` 和 `protocols` 数组。每项的 `type` 标识能力名称，`roles` 列出该构建支持的 `inbound`、`outbound`、`endpoint`、`service` 或 `transport`。有独立模块的类型另带逻辑名 `module`。例如 `openvpn-client` 和 `openvpn-server` 都对应 `openvpn`，`xhttp` 对应独立传输模块。范围为内置基础转发协议与官方模块，不包含策略组、第三方库和通用运维服务。
 
 `ssmapi` 的 `service` 角色表示该构建支持 SSMAPI 服务插件。实际使用需声明 `libraries` 别名和 `control-http` 挂载路径。能力目录不提供当前挂载列表。
 

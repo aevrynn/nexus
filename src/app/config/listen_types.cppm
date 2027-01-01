@@ -11,6 +11,7 @@ import config.tun_types;
 
 export namespace config {
     struct HttpChannelProfile : xhttp::Profile {
+        std::string module;
         kdl::OptionBlock options;
         auto operator==(HttpChannelProfile const&) const -> bool = default;
     };

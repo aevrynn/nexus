@@ -2,6 +2,7 @@ module;
 #include "../../../include/nexus/protocol_http.h"
 module relay;
 import std;
+import :http_buffers;
 import config;
 import relay.plugin;
 import relay.plugin_options;

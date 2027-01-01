@@ -17,6 +17,7 @@ prefixes = ["default-"]
 inbound = ["socks5", "mixed", "http", "fixed-tcp", "fixed-udp", "redirect", "tproxy", "tun"]
 outbound = ["direct", "block", "socks5", "http-connect", "selector", "fallback", "url-test", "load-balance"]
 endpoint = []
+transport = []
 service = ["memory-watchdog", "listener-users", "sni-demux", "acme", "reverse-tunnel", "bridge"]
 
 [module.snell]
@@ -111,6 +112,12 @@ family = "proxy"
 feature = "vless-client"
 platforms = ["linux", "android", "windows"]
 type.vless = { inbound = "vless", outbound = ["vless", "vless-client"] }
+
+[module.xhttp]
+family = "transport"
+feature = "xhttp"
+platforms = ["linux", "android", "windows"]
+type.xhttp = { transport = ["xhttp-vless", "xhttp-vless-client"] }
 
 [module.trojan]
 family = "proxy"

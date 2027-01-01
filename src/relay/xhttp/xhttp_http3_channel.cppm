@@ -4,6 +4,7 @@ import nghttp3;
 import capy;
 import corosio;
 import :types;
+import :http_h3_stream_io;
 import :xhttp_http1;
 import :xhttp_http3_streams;
 
@@ -16,25 +17,16 @@ namespace relay::http_channel {
     public:
         Http3Channel(Bundle& bundle, Driver& driver) noexcept : bundle_(bundle), driver_(driver) {}
         auto wait(Deadline deadline = {}) -> capy::task<bool> {
-            if (bundle_.hooks.dead) co_return false;
-            auto& event = driver_.changed();
-            event.clear();
-            auto [error] = deadline ? co_await corosio::timeout(event.wait(), *deadline) : co_await event.wait();
-            co_return !error && !bundle_.hooks.dead;
+            return http_stream::wait_h3_stream_change(bundle_, driver_, deadline);
         }
         auto state(std::int64_t id) noexcept { return bundle_.hooks.find(id); }
         auto respond(std::int64_t id, std::span<h3::nghttp3_nv const> fields, bool body) -> bool {
-            auto* stream = state(id);
-            if (!stream || stream->failed || stream->closed ||
-                bundle_.app.h3().response(id, fields, body)) return false;
-            if (auto* cur = state(id)) cur->fin_requested = !body;
-            driver_.notify();
-            return true;
+            return http_stream::respond_h3_stream(bundle_, driver_, id, fields, body);
         }
         auto body(std::int64_t id, std::span<std::uint8_t const> bytes, bool fin) -> bool {
             auto* stream = state(id);
             if (!stream || stream->failed || stream->closed || stream->fin_requested || !stream->output.empty()) return false;
-            stream->output.assign(bytes.begin(), bytes.end());
+            stream->output.assign(bytes);
             stream->fin_requested = fin;
             if (bundle_.app.h3().resume(id)) {
                 release(id);
@@ -75,19 +67,7 @@ namespace relay::http_channel {
             }
         }
         auto release(std::int64_t id) noexcept -> void {
-            auto* stream = state(id);
-            if (!stream || stream->retired) return;
-            bundle_.app.discard_body(stream->input.size());
-            stream->input.discard();
-            if (stream->closed) bundle_.hooks.streams.erase(id);
-            else {
-                stream->retired = true;
-                if (!stream->remote_end || !stream->fin_written) {
-                    bundle_.hooks.fail(*stream);
-                    if (!bundle_.app.stopping() && bundle_.app.flush_pending()) bundle_.app.request_stop();
-                }
-            }
-            driver_.notify();
+            http_stream::retire_h3_stream(bundle_, driver_, id);
         }
     };
 }

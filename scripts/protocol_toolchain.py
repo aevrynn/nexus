@@ -26,7 +26,7 @@ def check_host_unit(unit):
     args = unit["arguments"]
     # Check both the standalone tree and stale inputs under the protocols
     # package. The host's relay/plugin adapters also use plugin_*.cpp.
-    if re.search(r"(?:^|/)(?:plugins|src/protocols|mcpplibs\.protocols)/(?:proxy|vpn|service)/"
+    if re.search(r"(?:^|/)(?:plugins|src/protocols|mcpplibs\.protocols)/(?:proxy|vpn|service|transport)/"
                  r"[^/]+/plugin(?:_\w+)?(?:\.private)?\.cppm?$", source):
         raise RuntimeError(f"protocol implementation in dynamic host: {source}")
     if any(arg.startswith(("-fmodule-file=plugin.", "-DNEXUS_STATIC_PLUGIN", "/DNEXUS_STATIC_PLUGIN"))

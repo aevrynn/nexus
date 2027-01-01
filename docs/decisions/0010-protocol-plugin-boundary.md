@@ -12,7 +12,7 @@
 
 ## 责任和变化方向
 
-源码按交付职责组织。[协议插件](../../plugins/)分为 `proxy`、`vpn`、`service` 三组，每个目录以 `plugin.cppm` 为入口。宿主的[加载器](../../src/protocols/module_loader.cppm)、[运行时适配](../../src/relay/plugin/)与[公共 SDK](../../include/nexus/)分别维护。动态宿主不得导入协议实现模块。静态构建通过同一份描述符绑定已链接的入口。
+源码按交付职责组织。[插件](../../plugins/)分为 `proxy`、`vpn`、`service` 和 `transport`，每个目录以 `plugin.cppm` 为入口。宿主的[加载器](../../src/protocols/module_loader.cppm)、[运行时适配](../../src/relay/plugin/)与[公共 SDK](../../include/nexus/)分别维护。动态宿主不得导入协议实现模块。静态构建通过同一份描述符绑定已链接的入口。[通用网络载体与传输插件](0011-transport-plugins.md)
 
 增删随包协议时修改[插件清单](../../plugins/plugins.toml)，执行 `python3 scripts/generate-protocol-manifest.py` 并一并提交生成文件。CI 用 `--check` 比较源码、平台、静态注册、配置类型、运行目录和 SDK 表单结果。安装目录、插件标识和 C++ 模块名独立于源码路径。第三方插件可独立使用 [SDK](../../tools/plugin-sdk/README.md)。
 
@@ -22,7 +22,7 @@
 | TCP、UDP、TLS、QUIC、HTTP、WebSocket、gRPC | 可复用的宿主传输 | 有序字节流、带地址数据报、HTTP 请求和响应、独立逻辑流 |
 | 接入、目标解析、分流、出站链、配额、统计和回收 | 转发宿主 | 目标、身份、路由结果、会话与代次 |
 | TUN、套接字保护、接口和系统路由 | 平台与设备所有者 | IP 包端口、链路状态与撤销通知 |
-| 订阅、分享、表单、部署和密钥存储 | CLI 或 GUI | 静态元数据、原生配置、校验与控制接口 |
+| 订阅、分享、表单、部署和密钥存储 | 客户端或独立运维组件 | 静态元数据、原生配置、校验与控制接口 |
 
 宿主保留直连、拒绝、固定转发、SOCKS5、Mixed、HTTP CONNECT、DNS 和 TUN。协议插件可同时提供入站、出站、端点和服务。一个身份可以启动多个角色或导出多个出口视图。配置、工作线程、物理连接、逻辑流与一次 I/O 分别拥有生命周期。宿主借用的协议对象只能交回创建它的模块。
 
@@ -35,6 +35,24 @@
 3. **承载**决定如何取得下一层。宿主为每条依赖边绑定承载、解析器与套接字策略。只允许前置条件匹配的组合。TLS 验证与 ALPN 在上层首个字节之前完成。QUIC 需要数据报路径，HTTP/3 需要已协商的 QUIC 连接。协议只消费声明过的能力。
 
 连接经过底层出站、TLS、WebSocket 和一个请求头协议时，前三层分别提供流。模块交付握手结果与未消费前缀后，无后续编解码的连接直接交给公共转发。改用复用 HTTP 连接时，流的结束只释放该子流。对于 VPN 端点，模块处理隧道与地址租约，同一 IP 包端口可接用户态协议栈或系统 TUN。设备路由由宿主恢复。
+
+### MASQUE 服务端的迁移
+
+现有 MASQUE 插件已接收 HTTP/3 请求头与数据报，维护 Capsule、CONNECT-UDP 会话和 CONNECT-IP 流。剩余的专用接线集中在 `cli.masque_enabled::Runtime`。它加载凭据，组装 H3 监听，为 CONNECT-IP 创建用户态或系统端口，并管理 worker、探测和排空。宿主将这部分分别并入通用 QUIC 应用监听和 IP 端口驱动。两类 MASQUE 入站都由清单选择插件角色，可共享同一个宿主监听实现。[插件描述符](../../plugins/vpn/masque/plugin.cppm) · [现有监听装配](../../src/app/runtime/masque/masque_cli.cpp) · [IP 端口实现](../../src/app/runtime/masque/masque_ip_server_userspace.cpp)
+
+| 首个接入场景 | 宿主提供 | 插件负责 |
+| --- | --- | --- |
+| 监听与握手 | 地址、TLS 凭据、ALPN、QUIC 连接和 H3 字段。每条连接由宿主现有执行器驱动 | 结构化协议选项及其错误字段，声明需要的 QUIC/H3、数据报和 IP 附着能力 |
+| CONNECT-UDP | 通用目标路由、上游建连和数据报收发以及计量与背压 | 请求方法、路径、鉴权、目标限制、数据报上下文及 Capsule 语义 |
+| CONNECT-IP | 同一逻辑流绑定可撤销的 IP 端口。按设备与部署授权接用户态或系统 TUN，校验地址范围并管理路由及清理 | 请求准入、地址租约和协议通告，按流代次提交包与撤销 |
+
+先将 `nx_quic_profile_v1`、`nx_quic_application_v1`、QUIC 转发表以及 `nx_quic_link_v1` / `nx_quic_ip_v1` 接到共同角色入口。已有 `bind` / `unbind` 和包完成前缀保留。若通用宿主缺少真实用例必需的准备或观测字段，在受影响的能力表追加字段或独立版本扩展。配置准备阶段只绑定一次表，事件在拥有者执行器上串行交付，停机顺序依次为停止准入、撤销租约、结算已接受的前缀和释放连接/设备。先移除专用服务端 `Runtime`、配置分支和 C++ 类型依赖，再复用同一边界评估客户端专用装配。[QUIC 配置表](../../include/nexus/protocol_quic_profile.h) · [应用事件](../../include/nexus/protocol_quic_application.h) · [路由与数据报](../../include/nexus/protocol_quic_forward.h) · [IP 流附着](../../include/nexus/protocol_quic_tunnel.h)
+
+### 剩余适配的边界
+
+逐角色沿配置解析、工厂、收发和重载追踪一次。按协议名选择握手、鉴权、封帧或私有生命周期的实现归插件。宿主把监听、拨号、规则、通用安全策略与系统资源统一交给角色装配器。TCP/UDP、QUIC、H2/H3、通用 L3/TUN 和连接池仍共享，XHTTP/gRPC 与 MUX 的协议载荷和策略通过现有 HTTP 通道、数据报或复用接口交给插件。角色装配函数接收配置中的类型和能力声明，路由与监控沿用通用实例标识。
+
+Corosio 协程留在完成宿主 I/O 的一侧。插件收到就绪、输入、结束和取消事件后推进自己的状态机，可独立使用 C++ 实现。没有持续协议工作的流，在准入完成后立即走宿主转发。需要持续协议处理的流或报文按已有窗口借用缓冲或完成一批，保留首包时延、取消、半关闭和背压语义。跨模块数据走进程内 C 表，无附加工作线程或进程间往返。
 
 ```mermaid
 flowchart TD

@@ -246,7 +246,7 @@ Linux x86_64 glibc Release 沿用上表的构建参数。数值单位为字节�
 
 #### 合并 `nxd` 命令入口
 
-Linux 发行版使用现有组合入口，交付一个 `nxd` 和一套协议插件。默认保留原有管理和诊断命令，包括规则、订阅、工作区、配置转换、系统代理、服务管理、Dashboard、状态维护、密钥生成与证书续期。在线运维通过现有控制接口，配置检查由 `nxd check` 执行。ACME 和订阅监视各自按配置运行，`nxd run` 只初始化本次转发所需的能力。[命令入口](../../src/app/cli/main.cpp) · [管理命令](../../src/app/cli/management.cpp) · [运行职责](../decisions/0009-forwarding-core.md#最小运行条件)
+该轮 Linux 发行版交付一个 `nxd` 和一套协议插件，包含规则、订阅、工作区、配置转换、系统代理、服务管理、Dashboard、状态维护、密钥生成与证书续期命令。在线运维通过控制接口，配置检查由 `nxd check` 执行。ACME 和订阅监视各自按配置运行，`nxd run` 只初始化本次转发所需的能力。后续职责调整见[收敛计划](#收敛-nxd-与协议适配)。[命令入口](../../src/app/cli/main.cpp) · [管理命令](../../src/app/cli/management.cpp)
 
 桌面端启动前用所选的 `nxd` 完成完整配置校验。在线重载复用控制接口，等待操作返回应用结果后更新界面。配置编辑、工作区同步和离线导入继续共享 C++ 配置库。Android 和嵌入式侧按自身平台特性构建。[桌面校验](../../desktop/src/core_supervisor.cpp) · [控制操作](../../desktop/src/gui/control_operation.cpp) · [配置边界](../architecture/config-boundary.md)
 
@@ -373,3 +373,42 @@ Linux 的 epoll 和 io_uring 通过 19 个插件的 ABI 装载和通信回归。
 | Linux 19 个插件 | 6,198,904 | 6,190,456 | −8,448 |
 | Android ARM64 `nxd` | 16,886,320 | 17,549,936 | +663,616 |
 | Android 19 个插件 | 3,290,832 | 3,281,552 | −9,280 |
+
+## 收敛 nxd 与协议适配
+
+目标是所有发行端使用同一套转发功能和角色装配。无界面部署继续独立运行，桌面与移动客户端通过配置文件和运行控制接口协作。协议插件继续独立分发，系统 TUN、QUIC 和通用流/报文执行器在宿主共享。以 [转发内核职责](../decisions/0009-forwarding-core.md) 和 [协议插件边界](../decisions/0010-protocol-plugin-boundary.md#masque-服务端的迁移) 为验收依据。
+
+本地 Bloaty 和 LLD map 对照显示，Linux x86_64 `nxd` 为 19.41 MiB，Android ARM64 为 16.74 MiB。Linux/Android 的 `relay-runtime` 各占约 3.86/3.40 MiB 的 `.text`，`app-provider` 各占约 1.10/0.95 MiB。后者承担工作区和配置导入，优先从转发依赖图移出。Full LTO 会跨包内联，实际减量以重新链接后的发行文件为准。转发层后续按通用热路径与协议私有适配核算。
+
+| 阶段 | 生产改动 | 验收 |
+| --- | --- | --- |
+| 1. 客户端配置库独立 | 保留桌面和 Android 已有的直接调用，先把 Apple App 的配置入口与 Network Extension 的运行入口分开。将仍在用的导入能力放到客户端库。删除 `nxd workspace`、`convert-config`、`provider sync/watch`、provider 展开脚本入口和仅供它们使用的构建开关。把 `app-provider` 从转发目标依赖中移除。 | 四端 GUI 可以发布原生 KDL，运行时只加载发布后的配置与资源。确认 `app-provider`、工作区导出和转换器均未进入 `nxd` 或 Apple 转发框架。拒绝旧的 provider 清单，保留原生 KDL 和规则集远程刷新。 |
+| 2. 清理部署与诊断工具 | 移除 ACME 签发、命令、挑战接线、证书提供器中的 ACME 分支和发行续期单元。保留通用证书加载、验证和热换。系统代理由应用的平台适配层处理。删除独立 STUN 与 UDP 诊断命令，已被 GUI 使用的 UDP 探测留在客户端。同步清理补全、控制入口、脚本、跨平台打包与引用文档。 | 证书轮换失败时保留旧凭据，签发器不可用时转发继续运行。桌面系统代理可恢复，移动 VPN 保留套接字保护和路由回滚。验证 STUN 嗅探、Tailscale/NetBird 直连探测和 DERP 自有 STUN 服务仍可用。 |
+| 3. MASQUE 角色装配 | 用现有 QUIC 配置、应用、转发和 IP 附着能力统一 H3 监听装配，迁移 CONNECT-UDP 和 CONNECT-IP。插件解析自己的网络选项和访问策略，宿主解析通用绑定和系统权限。删除专用 server runtime、重复的证书装配及仅供旧路径的驱动。 | 通过同一工厂装载随包与独立 MASQUE 描述符。覆盖 CONNECT-UDP、CONNECT-IP 用户态及平台支持的系统 TUN，核对部分接受、停机排空、租约撤销、切网和错误回滚。Android 与 Linux 使用同一角色，按平台报告能否申请系统设备。 |
+| 4. 完成其余协议适配 | 按角色逐个追踪结构化选项、工厂绑定、协议收发与生命周期。先消除为协议保留的宿主参数和专有入口，再处理只服务单个协议的继续执行、认证或状态代码。新增 ABI 用现有监听、流、数据报、池、HTTP、Mesh 或 IP 用例说明缺口。 | 新插件仅靠公开 SDK 与声明接入，`relay/` 无协议专有解析、状态机或工厂分支。用动态符号、链接 map 和独立构建检查宿主、共享传输和插件的代码归属。 |
+
+每一阶段先完成生产代码，再集中验证。保留全量 `-O3`、Full LTO 及相同平台特性作为体积对照。分别报告去符号后的 `nxd`、强制随包库、插件依赖闭包及移到客户端的库。把热路径上的 I/O、分配、复制和调度变化按执行路径写明，同时检查旧代次和异常恢复。
+
+### 可选传输插件化
+
+[ADR 0011](../decisions/0011-transport-plugins.md) 细化原路线图中 HTTP 和流复用的职责。先交付独立 XHTTP 角色和装配期选表，再收敛 H1/H2/H3 通用载体。接下来按 gRPC 与 HTTP 升级、REALITY 与 FinalMask、SMUX 与 H2Mux 的顺序迁移。每批删除对应的宿主专用路径，使用前一批的真实调用方验证宿主能力。Workspace、ACME 和 MASQUE 仍按上表推进。传输能力通过显式依赖或已绑定句柄复用，禁止把可选协议再静态拉入 TLS、QUIC 或通用入站。
+
+配置迁移以单一语法和单一装配路径为准。插件包缺失应在校验期报告角色与模块。发布记录包括出站与入站的承载组合、无插件直通路径、取消与半关闭、回收背压，以及实际 ELF 装载和体积。仅把 C++ 源码换目录视为中间步骤。
+
+#### XHTTP 独立装载
+
+XHTTP 以 `NX_TRANSPORT` 描述符和 `nx_http_channel_v2` 独立发布。VLESS 普通流仅装载 VLESS，配置 XHTTP 时分别装载两个模块。宿主绑定时缓存函数表。插件在准备阶段检查并保存上传和下载路径，后续请求直接使用结果。请求、填充、配对规则、上传序列与 XMUX 策略均由插件实现。H1/H2/H3 请求执行和队列仍由宿主提供。链接 map 可归因到当前 HTTP 通道载体的 `.text` 在 Linux 约 329 KiB，在 Android 约 295 KiB，下一步以共享 HTTP 驱动和池替代这里的重复实现。[XHTTP 入口](../../plugins/transport/xhttp/plugin.cppm) · [通道契约](../../include/nexus/protocol_http_channel.h)
+
+与 `99521a59` 的同档位产物比较，两端继续使用 `-O3` 和 Full LTO。不同的加载组合分别计算实际 DSO 文件大小。
+
+| 产物 | Linux x86_64 | Android ARM64 |
+| --- | ---: | ---: |
+| `nxd` 文件变化 | +1,088 B | +1,088 B |
+| `nxd` 的 `.text` 变化 | +1,056 B | +752 B |
+| VLESS 模块文件变化 | −29,848 B | −32,144 B |
+| 独立 XHTTP 模块 | 221,648 B | 81,880 B |
+| 随包模块总变化 | +191,800 B | +49,736 B |
+
+Linux 通过 20 个模块的装载和通信回归，包含普通 VLESS 的映射检查和缺 XHTTP 模块的配置拒绝。XHTTP H1、H2、H3 均通过回环转发。H2 池复用和替换通过 epoll 与 io_uring。Xray `b1ed35bdafa1625a8764fe8df95009fc66df0841` 通过 XHTTP 双向 stream-one 和 Nexus 客户端 packet-up 互通。sing-box `testing` 的 `6ce13cc0689d78a035b90d350103a7a5ac3f592c` 用于现有协议回归。Android 在 QEMU 通过 XHTTP 池回环，调试 APK 校验了内核和 20 个模块。Windows、Apple 原生发行及 Android 真机待验证。[Linux 装载回归](../../tests/protocol_plugin_e2e.py) · [池回归](../../tests/relay_http_pool_e2e.py) · [Xray 互通](../../tests/interop_xray.py) · [APK 校验](../../tests/android_protocol_modules.py)
+
+XHTTP 和 HTTP CONNECT 共用 H3 字节流状态、响应提交、等待及退役。关闭后回收的服务端流会归还 QUIC 并发信用。提交失败会释放已取得的原生流。XHTTP 的 H2/H3 请求头转换使用共用的小缓冲，8 个及以下字段省一次堆分配，较长的头列表保留堆回退。相对上表，Linux `nxd` 增加 384 B，Android 增加 768 B。Linux 的 HTTP CONNECT、CONNECT-UDP、Naive 和 XHTTP 回环通过。池装配和 gRPC 接入仍是后续工作。[H3 流 I/O](../../src/relay/http/http_h3_stream_io.cppm) · [HTTP CONNECT 回归](../../tests/naive_h2_h3_connect_udp_e2e.py)

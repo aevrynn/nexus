@@ -1,7 +1,10 @@
+module;
+#include "../../../include/nexus/protocol_plugin.h"
 module relay;
 import std;
 import config;
 import relay.plugin;
+import relay.module_loader;
 import :relay_pool;
 import net.datagram_frame;
 import crypto;
@@ -196,9 +199,11 @@ namespace relay {
         -> std::expected<TunnelFactory, std::string> {
         using namespace http_channel;
         if (!cfg.http_channel || !filter) return std::unexpected("missing HTTP channel configuration");
-        auto* api = xhttp::wire(filter->api);
-        if (!api) return std::unexpected("missing HTTP channel extension");
         auto const& transport = *cfg.http_channel;
+        auto carrier = module_descriptor(transport.module, NX_TRANSPORT);
+        if (!carrier) return std::unexpected(std::move(carrier.error()));
+        auto* api = xhttp::wire(*carrier);
+        if (!api) return std::unexpected("missing HTTP channel extension");
         auto const& options = cfg.tcp_options;
         if (!cfg.connect_timeout_ms || cfg.connect_timeout_ms > 3600000 || !options.valid())
             return std::unexpected("invalid HTTP channel limits");

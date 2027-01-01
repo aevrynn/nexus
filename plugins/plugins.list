@@ -17,3 +17,4 @@ proxy/trojan trojan
 proxy/tuic tuic-core
 proxy/vless vless-client
 vpn/wireguard wireguard
+transport/xhttp xhttp

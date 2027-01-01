@@ -1,5 +1,7 @@
 module relay:xhttp_http3_client;
 import std;
+import :http_h3_stream_io;
+import :http_buffers;
 import crypto;
 import http2.client_types;
 import quic.transport_options;
@@ -112,8 +114,8 @@ namespace relay::http_channel {
                 ~Unattached() { if (active) port.registry().release(owner); }
             } release{port_, *owner};
             auto tls = profile_.tls_client(peer, ech);
-            auto settings = quic::TransportProfile<16, h3_window>::settings(profile_.transport());
-            auto params = quic::TransportProfile<16, h3_window>::parameters(profile_.transport());
+            auto settings = quic::TransportProfile<16, http_stream::kH3Window>::settings(profile_.transport());
+            auto params = quic::TransportProfile<16, http_stream::kH3Window>::parameters(profile_.transport());
             if (!tls || !settings || !params) return false;
             std::array<std::uint8_t, 8> src_bytes;
             std::array<std::uint8_t, 16> dst_bytes;
@@ -247,9 +249,12 @@ namespace relay::http_channel {
         }
         auto open(xhttp::Request const& request, http2::BodyView body, Clock::time_point until)
             -> capy::task<std::optional<Ticket>> {
-            std::vector<h3::nghttp3_nv> fields;
-            fields.reserve(request.fields().size());
-            for (auto const& [name,value]:request.fields()) fields.push_back(h3_field(xhttp::view(name),xhttp::view(value)));
+            auto headers = request.fields();
+            http_stream::Storage<h3::nghttp3_nv, 8> scratch(headers.size());
+            auto fields = std::span(scratch.data(), headers.size());
+            std::ranges::transform(headers, fields.begin(), [](auto const& field) {
+                return http_stream::h3_nv(xhttp::view(field.name), xhttp::view(field.value));
+            });
             std::int64_t id = -1;
             for (;;) {
                 if (failed() || bundle_->hooks.streams.size() == capacity) co_return std::nullopt;
@@ -257,11 +262,21 @@ namespace relay::http_channel {
                 if (!rc) break;
                 if (rc != q::err_stream_id_blocked || !co_await channel_->wait(until)) co_return std::nullopt;
             }
-            auto* stream = bundle_->hooks.open(id);
-            if (!stream) co_return std::nullopt;
-            stream->output.assign(body.bytes.begin(), body.bytes.end());
-            stream->fin_requested = body.end_stream;
+            try {
+                auto* stream = bundle_->hooks.open(id);
+                if (!stream) {
+                    http_stream::abort_h3_native_stream(*bundle_, driver_, id);
+                    co_return std::nullopt;
+                }
+                stream->output.assign(body.bytes);
+                stream->fin_requested = body.end_stream;
+            } catch (...) {
+                bundle_->hooks.streams.erase(id);
+                http_stream::abort_h3_native_stream(*bundle_, driver_, id);
+                throw;
+            }
             if (bundle_->app.h3().request(id, fields, !body.bytes.empty() || !body.end_stream)) {
+                if (bundle_->app.h3().terminal_error()) bundle_->app.request_stop();
                 release(id);
                 co_return std::nullopt;
             }

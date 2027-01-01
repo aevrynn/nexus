@@ -35,6 +35,7 @@ acme = { implies = ["net-core/tls"], sources = ["service/acme/types.cppm", "serv
 trojan = []
 vless-client = []
 vless = ["vless-client"]
+xhttp = []
 snell = []
 anytls = []
 ssh = ["plugin-signing", "plugin-chacha20-packets"]

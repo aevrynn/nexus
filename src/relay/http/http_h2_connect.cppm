@@ -1,5 +1,6 @@
 module relay:http_h2_connect;
 import std;
+import :http_buffers;
 import :http_stream;
 import http2.headers;
 import http2.client_types;

@@ -1,5 +1,6 @@
 module relay:xhttp_http3_listener;
 import std;
+import :http_h3_stream_io;
 import relay.session_quota;
 import quic.transport_options;
 import quic.h3_datagram_session;
@@ -109,7 +110,7 @@ namespace relay {
                 if (tasks.active()) co_await tasks.drain();
             }
         };
-        using Transport = quic::TransportProfile<Hooks::stream_capacity(), http_channel::h3_window>;
+        using Transport = quic::TransportProfile<Hooks::stream_capacity(), http_stream::kH3Window>;
         using Factory = quic_inbound_detail::RetrySessionFactory<
             HttpChannelListener, Native, std::unique_ptr<Bundle>, Transport, capacity>;
         using Port = quic::DatagramPort<Factory, capacity, quic::server_cid_slots, 8, true>;

@@ -1,9 +1,9 @@
 module;
 #include <nexus/protocol_http_channel.h>
-export module plugin.vless.http_state;
+export module plugin.xhttp.http_state;
 import std;
 
-export namespace nexus::vless::channel {
+export namespace nexus::xhttp::channel {
     enum class Mode : unsigned { automatic, duplex, packet, split };
     enum class Kind : unsigned {
         duplex = NX_CHANNEL_BIDI, download = NX_CHANNEL_DOWNLOAD,
@@ -23,6 +23,7 @@ export namespace nexus::vless::channel {
         Placement placement{};
         std::uint16_t minimum = 100, maximum = 1000;
         std::string field = "x-padding";
+        std::string upload_path, download_path;
         bool no_grpc{};
         PoolLimits pool;
         std::size_t max_body = 1000000;

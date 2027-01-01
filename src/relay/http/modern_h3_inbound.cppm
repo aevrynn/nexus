@@ -2,6 +2,7 @@ module;
 #include "../../../include/nexus/protocol_http.h"
 module relay:modern_h3_inbound;
 import std;
+import :http_h3_stream_io;
 import relay.principal_limits;
 import relay.session_quota;
 import functional;

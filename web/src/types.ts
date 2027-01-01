@@ -59,7 +59,7 @@ export interface HealthResponse {
 
 export interface ProtocolCapability {
   type: string;
-  roles: ('inbound' | 'outbound' | 'endpoint' | 'service')[];
+  roles: ('inbound' | 'outbound' | 'endpoint' | 'service' | 'transport')[];
   module?: string;
   state: 'builtin' | 'present' | 'missing' | 'loaded' | 'failed' | 'unknown';
 }

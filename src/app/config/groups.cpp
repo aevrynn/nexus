@@ -21,7 +21,8 @@ namespace config {
             return std::ranges::any_of(reserved_prefixes, [name](auto prefix) { return name.starts_with(prefix); }) ||
                    std::ranges::contains(reserved_names, name) ||
                    std::ranges::contains(inbound_types, name) || std::ranges::contains(outbound_types, name) ||
-                   std::ranges::contains(endpoint_types, name) || std::ranges::contains(service_types, name);
+                   std::ranges::contains(endpoint_types, name) || std::ranges::contains(service_types, name) ||
+                   std::ranges::contains(transport_types, name);
         };
         containers::FlatHashMap<std::string_view, std::string> libraries;
         bool libraries_seen = false;

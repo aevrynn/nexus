@@ -2,8 +2,9 @@ module;
 #include "../../../include/nexus/protocol_http.h"
 module relay:http_h3_client;
 import std;
+import :http_h3_stream_io;
 import :http_stream;
-import :http_input_ring;
+import :http_buffers;
 import http2.headers;
 import :http_h3_connect;
 import quic.http3_client_profile;
@@ -307,9 +308,7 @@ namespace relay::http_stream {
             try {
                 auto* stream = factory_.bundle->hooks.open(id, datagram_stream);
                 if (!stream) {
-                    if (factory_.bundle->session.transport().active())
-                        (void)q::ngtcp2_conn_shutdown_stream(factory_.bundle->session.transport().native(), 0, id, h3::h3_request_cancelled);
-                    driver_.notify();
+                    abort_h3_native_stream(*factory_.bundle, driver_, id);
                     co_return nullptr;
                 }
                 if (auto limit = profile_.transport().receive_windows.max_stream)
@@ -317,9 +316,7 @@ namespace relay::http_stream {
                 co_return std::make_unique<StreamHandle>(*factory_.bundle, driver_, id);
             } catch (...) {
                 factory_.bundle->hooks.streams.erase(id);
-                if (factory_.bundle->session.transport().active())
-                    (void)q::ngtcp2_conn_shutdown_stream(factory_.bundle->session.transport().native(), 0, id, h3::h3_request_cancelled);
-                driver_.notify();
+                abort_h3_native_stream(*factory_.bundle, driver_, id);
                 throw;
             }
         }

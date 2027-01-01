@@ -2,6 +2,7 @@ module;
 #include "../../../include/nexus/protocol_http.h"
 module relay:http_stream;
 import std;
+import :http_buffers;
 import config;
 import http.header;
 import http.connect;
@@ -68,17 +69,6 @@ namespace relay::http_stream {
         [[nodiscard]] auto retry(this Profile const& self, Attempt const&) noexcept -> Retry;
     };
 
-    template<class T, std::size_t Inline>
-    class Storage {
-        std::array<T, Inline> local_;
-        std::unique_ptr<T[]> extra_;
-    public:
-        explicit Storage(std::size_t count) {
-            if (count > Inline) extra_ = std::make_unique_for_overwrite<T[]>(count);
-        }
-        auto data(this Storage& self) noexcept -> T* { return self.extra_ ? self.extra_.get() : self.local_.data(); }
-    };
-
     struct Input {
         Storage<Field, 4> fields;
         Message message{};
@@ -133,28 +123,6 @@ namespace relay::http_stream {
                 append("content-length", {self.length.data(), end});
             }
             return {values, count};
-        }
-    };
-
-    class WriteBuffer {
-        std::unique_ptr<std::uint8_t[]> memory_;
-        std::size_t capacity_ = 0, size_ = 0;
-    public:
-        auto clear(this WriteBuffer& self) noexcept -> void { self.size_ = 0; }
-        auto size(this WriteBuffer const& self) noexcept -> std::size_t { return self.size_; }
-        auto empty(this WriteBuffer const& self) noexcept -> bool { return !self.size_; }
-        auto data(this WriteBuffer& self) noexcept -> std::uint8_t* { return self.memory_.get(); }
-        auto bytes(this WriteBuffer& self) noexcept -> std::span<std::uint8_t const> { return {self.data(), self.size_}; }
-        auto reserve(this WriteBuffer& self, std::size_t n) -> void {
-            if (n <= self.capacity_) return;
-            self.memory_ = std::make_unique_for_overwrite<std::uint8_t[]>(n);
-            self.capacity_ = n;
-        }
-        auto commit(this WriteBuffer& self, std::size_t n) noexcept -> void { self.size_ = n; }
-        auto assign(this WriteBuffer& self, std::span<std::uint8_t const> bytes) -> void {
-            self.reserve(bytes.size());
-            if (!bytes.empty()) std::memcpy(self.data(), bytes.data(), bytes.size());
-            self.commit(bytes.size());
         }
     };
 

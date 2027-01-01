@@ -32,7 +32,7 @@ LIVE_TESTS = {
 # Snell profiles converted by nxd. Match complete names so STUN does not select TUN.
 LIVE_IMPLEMENTATION = re.compile(
     r"plugins/(?:vpn/(?:masque|openconnect|openvpn|wireguard)"
-    r"|proxy/(?:anytls|hysteria2|naive|shadowsocks|shadowtls|snell|trojan|tuic|vless))/"
+    r"|proxy/(?:anytls|hysteria2|naive|shadowsocks|shadowtls|snell|trojan|tuic|vless)|transport/[^/]+)/"
     r"|src/(?:net/(?:tun|tcp|packet|udp|udp-runtime)/"
     r"|app/provider/(?:singbox_json|singbox_validate|kdl_emit)\.cpp$"
     r"|relay/l3/l3_(?:mux|tunnel)\.cppm?$"

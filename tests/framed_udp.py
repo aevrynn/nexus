@@ -22,8 +22,8 @@ async def check_udp(proxy, *, large=False):
                 await exchange(client, echo, relay, epoch, 8, 4 if size <= 4096 else 1, size)
 
 
-def vless_pair(root, encoding):
-    server, port, _, _ = server_config(root)
+def vless_pair(root, encoding, *, transport=""):
+    server, port, _, _ = server_config(root, transport=transport)
     proxy = free_port(socket.SOCK_STREAM)
     while proxy == port:
         proxy = free_port(socket.SOCK_STREAM)
@@ -38,6 +38,7 @@ outbounds {{
         authentication {{ uuid-file "{root / 'uuid'}"; }}
         packet-encoding "{encoding}"
         tls {{ server-name "localhost"; ca-file "{root / 'server.crt'}"; verify #true; }}
+        {transport}
     }}
 }}
 routing {{ final "vl"; }}
