@@ -906,7 +906,7 @@ jobs:
           restore-keys: |
             core-tests-mcpp-v${{ env.MCPP_VER }}-
       - name: Test core with the locked Linux graph
-        run: mcpp --locked test --profile ci --target x86_64-linux-gnu --strict
+        run: mcpp --locked test --profile ci --target x86_64-linux-gnu --strict --features client-config-tests
       - name: Verify module consumers rebuild only after interface changes
         run: python3 tests/mcpp_module_incremental.py
 
